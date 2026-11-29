@@ -54,8 +54,13 @@ function setup(options: { playing: boolean, currentRequest: number }) {
   return { pause, isPlaying, commandSequence }
 }
 
+function flushPromises() {
+  return new Promise(resolve => setTimeout(resolve, 0))
+}
+
 async function emitOutputRemoved(requestGeneration: number) {
   await listeners.get('player:output-device-removed')?.({ payload: { requestGeneration } })
+  await flushPromises()
 }
 
 describe('player events: output device removed', () => {
@@ -129,10 +134,31 @@ describe('player events: output device removed', () => {
     expect(pause).not.toHaveBeenCalled()
   })
 
-  it('does nothing when already paused', async () => {
-    const { pause } = setup({ playing: false, currentRequest: 7 })
+  it('holds a notice that arrives before startup commits isPlaying', async () => {
+    const { pause, isPlaying } = setup({ playing: false, currentRequest: 7 })
     await emitOutputRemoved(7)
     expect(invoke).not.toHaveBeenCalled()
+
+    // play() 提交后后端仍停在拔出造成的暂停上：补做同步
+    isPlaying.value = true
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('confirm_output_removed_pause', { requestGeneration: 7 })
+    expect(pause).toHaveBeenCalledWith('local_safety')
+  })
+
+  it('drops a held notice once the user resumed on purpose', async () => {
+    const { pause, isPlaying } = setup({ playing: false, currentRequest: 7 })
+    await emitOutputRemoved(7)
+    invoke.mockResolvedValue(false)
+    isPlaying.value = true
+    await flushPromises()
     expect(pause).not.toHaveBeenCalled()
+
+    // 已经消费过，之后再暂停/继续不会重复处理
+    invoke.mockClear()
+    isPlaying.value = false
+    isPlaying.value = true
+    await flushPromises()
+    expect(invoke).not.toHaveBeenCalled()
   })
 })

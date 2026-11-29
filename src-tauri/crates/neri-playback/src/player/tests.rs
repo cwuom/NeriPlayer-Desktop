@@ -2174,3 +2174,23 @@ fn only_sound_server_pcms_follow_sink_removal() {
     assert!(!super::routes_through_sound_server("front:CARD=USB0,DEV=0"));
     assert!(!super::routes_through_sound_server("hw:CARD=PCH,DEV=0"));
 }
+
+#[test]
+fn removal_pause_records_the_generation_from_before_a_concurrent_resume() {
+    let signal = super::OutputRemovedSignal::default();
+    let transition = AtomicU64::new(4);
+    // 原生 pause 进行中，引擎那边发起了淡入继续并推进了代际
+    super::record_output_removed_pause(&signal, &transition, 8, || {
+        transition.fetch_add(1, Ordering::AcqRel);
+    });
+    let recorded = signal.lock().unwrap().unwrap();
+    assert_eq!(recorded.playback_generation, 8);
+    assert_eq!(recorded.transition_generation, 4);
+
+    // 引擎据此会作废信号，不把继续当成拔出暂停
+    let (mut player, _commands) = player_without_output(8);
+    player.transition_generation.store(5, Ordering::Release);
+    *player.output_removed.lock().unwrap() = Some(recorded);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.is_playing);
+}

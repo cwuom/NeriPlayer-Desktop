@@ -54,19 +54,37 @@ fn pause_for_removed_output(
     if session.shared.paused.load(Ordering::Acquire) {
         return;
     }
-    session.pause();
+    record_output_removed_pause(
+        output_removed,
+        transition_generation,
+        session.playback_generation,
+        || session.pause(),
+    );
     log::info!(
         target: "cpal-output",
         "output device removed, playback paused generation={}",
         session.playback_generation,
     );
-    // 代际在信号锁内读取，引擎的 seek 持同一把锁推进代际，避免读到旧代际后被 seek 作废
+}
+
+/// 持信号锁、先读切换代际再暂停，最后发布信号
+///
+/// 暂停过程中（含原生 `stream.pause()`）到达的继续会推进代际，信号随之作废，
+/// 不会被记到这次拔出头上；seek 持同一把锁推进代际，要么先于这里，要么把信号带到新代际
+pub(super) fn record_output_removed_pause(
+    output_removed: &OutputRemovedSignal,
+    transition_generation: &AtomicU64,
+    playback_generation: u64,
+    pause: impl FnOnce(),
+) {
     let mut signal = output_removed
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let transition = transition_generation.load(Ordering::Acquire);
+    pause();
     *signal = Some(OutputRemovedPause {
-        playback_generation: session.playback_generation,
-        transition_generation: transition_generation.load(Ordering::Acquire),
+        playback_generation,
+        transition_generation: transition,
     });
 }
 

@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue'
+import { ref, watch, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { createLogger } from '@/utils/logger'
@@ -88,6 +88,15 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     return false
   }
 
+  /** 启动提交前收到的拔出通知，等 isPlaying 置为 true 后再确认 */
+  let pendingOutputRemoval: number | null = null
+
+  async function syncOutputRemovedPause(requestGeneration: number) {
+    if (!await confirmOutputRemovedPause(requestGeneration)) return
+    if (!isCurrentRequest(requestGeneration) || !isPlaying.value) return
+    void pause('local_safety')
+  }
+
   function initEvents() {
     if (eventsInitialized) return
     eventsInitialized = true
@@ -146,13 +155,23 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     // 和睡眠定时一样属于安全操作，一起听里也要生效
     // 通知发出后用户可能已经继续播放（同一 tick 先发出的媒体键、等待期间的操作），
     // 先向后端确认仍停在拔出造成的暂停上，不覆盖用户的意图
-    listen<{ requestGeneration: number }>('player:output-device-removed', async (e) => {
+    listen<{ requestGeneration: number }>('player:output-device-removed', (e) => {
       const { requestGeneration } = e.payload
-      if (!isCurrentRequest(requestGeneration) || !isPlaying.value) return
-      if (!await confirmOutputRemovedPause(requestGeneration)) return
-      if (!isCurrentRequest(requestGeneration) || !isPlaying.value) return
-      void pause('local_safety')
+      if (!isCurrentRequest(requestGeneration)) return
+      // play() 要等加载与延迟 seek 完成才置 isPlaying；后端只通知一次，先暂存，提交后再确认
+      if (!isPlaying.value) {
+        pendingOutputRemoval = requestGeneration
+        return
+      }
+      void syncOutputRemovedPause(requestGeneration)
     })
+    watch(isPlaying, (playing) => {
+      const requestGeneration = pendingOutputRemoval
+      if (!playing || requestGeneration === null) return
+      pendingOutputRemoval = null
+      // 若是用户后来自己继续播放，后端确认会返回 false，不会被这条旧通知暂停
+      if (isCurrentRequest(requestGeneration)) void syncOutputRemovedPause(requestGeneration)
+    }, { flush: 'sync' })
 
     listen('media:play', () => {
       void resume()
