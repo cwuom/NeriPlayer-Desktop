@@ -14,12 +14,14 @@ impl PlayerEngine {
         let effects = EffectsControl::new_shared();
         let seek_generation = Arc::new(AtomicU64::new(0));
         let transition_generation = Arc::new(AtomicU64::new(0));
+        let output_removed = OutputRemovedSignal::default();
         let (cmd_tx, thread_alive) = spawn_audio_thread(
             Arc::clone(&shared_audio_level),
             Arc::clone(&effects),
             Arc::clone(&playback_generation),
             Arc::clone(&seek_generation),
             Arc::clone(&transition_generation),
+            Arc::clone(&output_removed),
         );
         Self {
             cmd_tx,
@@ -39,6 +41,7 @@ impl PlayerEngine {
             ended_transition: None,
             clock: None,
             audio_info: None,
+            output_removed,
         }
     }
 
@@ -53,6 +56,7 @@ impl PlayerEngine {
             Arc::clone(&self.playback_generation),
             Arc::clone(&self.seek_generation),
             Arc::clone(&self.transition_generation),
+            Arc::clone(&self.output_removed),
         );
         self.cmd_tx = cmd_tx;
         self.thread_alive = thread_alive;
@@ -292,7 +296,33 @@ impl PlayerEngine {
         }
     }
 
+    /// 输出设备被拔出后音频线程已经自行暂停，这里把引擎状态对齐成暂停
+    ///
+    /// 返回 true 表示刚因拔出而暂停，调用方应通知前端。期间换过歌或用户
+    /// 操作过暂停/继续（代际变了）时信号作废，不覆盖用户之后的意图。
+    pub fn take_output_removed_pause(&mut self) -> bool {
+        let Some(signal) = self
+            .output_removed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        else {
+            return false;
+        };
+        if !self.is_playing
+            || self.loaded_generation != Some(signal.playback_generation)
+            || self.transition_generation() != signal.transition_generation
+        {
+            return false;
+        }
+        self.transition_generation.fetch_add(1, Ordering::AcqRel);
+        self.is_playing = false;
+        true
+    }
+
     pub fn resume(&mut self) {
+        // 设备刚被拔出、状态还没对齐时 is_playing 仍为 true，先对齐，否则这次继续会被吞掉
+        self.take_output_removed_pause();
         if !self.is_playing && self.current_path.is_some() {
             self.transition_generation.fetch_add(1, Ordering::AcqRel);
             let _ = self.cmd_tx.send(AudioCmd::Resume);

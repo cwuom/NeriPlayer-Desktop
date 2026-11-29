@@ -116,6 +116,13 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
       recoverStalledPlayback(e.payload.positionMs)
     })
 
+    // 正在用的输出设备被拔出（耳机、蓝牙断开）：后端已立即暂停，这里同步成暂停态。
+    // 和睡眠定时一样属于安全操作，一起听里也要生效
+    listen<{ requestGeneration: number }>('player:output-device-removed', (e) => {
+      if (!isCurrentRequest(e.payload.requestGeneration) || !isPlaying.value) return
+      void pause('local_safety')
+    })
+
     listen('media:play', () => {
       void resume()
     })

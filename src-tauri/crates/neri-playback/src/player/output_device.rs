@@ -335,6 +335,11 @@ pub(super) fn output_device_to_switch(
     (current != Some(target)).then(|| target.to_string())
 }
 
+/// 正在用的设备不在最新的枚举结果里，即已被拔出或断开
+pub(super) fn output_device_removed(current: Option<&str>, available: &[String]) -> bool {
+    current.is_some_and(|name| !available.iter().any(|item| item == name))
+}
+
 /// Snapshot for the device watcher: ALSA device names plus the ALSA default.
 ///
 /// Deliberately not `list_audio_output_devices()`: that one may list sound server

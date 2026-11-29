@@ -160,12 +160,14 @@ fn report_device_lost(
     shared: &Arc<PlaybackShared>,
     loopback_tx: &mpsc::Sender<AudioCmd>,
     playback_generation: u64,
+    device_removed: bool,
 ) {
     shared.begin_rebuffering();
     if !shared.device_lost.swap(true, Ordering::AcqRel) {
         let _ = loopback_tx.send(AudioCmd::DeviceLost {
             playback_generation,
             session_cancelled: Arc::clone(&shared.cancelled),
+            device_removed,
         });
     }
 }
@@ -205,9 +207,14 @@ fn build_exclusive_stream(
                 &metrics::OUTPUT_METRICS,
             ),
         },
-        move |error| {
-            log::error!(target: "cpal-output", "exclusive stream error: {error}");
-            report_device_lost(&shared, &loopback_tx, playback_generation);
+        move |error: super::wasapi_exclusive::ExclusiveStreamError| {
+            log::error!(target: "cpal-output", "exclusive stream error: {}", error.message);
+            report_device_lost(
+                &shared,
+                &loopback_tx,
+                playback_generation,
+                error.device_removed,
+            );
         },
     )
 }
@@ -283,7 +290,8 @@ where
                 // 输出设备失效（拔耳机/蓝牙断连）恢复：向控制线程上报一次
                 // DeviceLost，由它以默认设备原地重建会话。此回调运行在音频
                 // 线程，仅做无阻塞 send（std mpsc 无界通道，不会等待）
-                report_device_lost(&shared, &loopback_tx, playback_generation);
+                let device_removed = matches!(error, cpal::StreamError::DeviceNotAvailable);
+                report_device_lost(&shared, &loopback_tx, playback_generation, device_removed);
             },
             None,
         )

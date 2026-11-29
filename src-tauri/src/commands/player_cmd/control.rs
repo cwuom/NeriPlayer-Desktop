@@ -17,6 +17,8 @@ pub async fn resume(state: State<'_, AppState>) -> AppResult<()> {
 #[tauri::command]
 pub async fn toggle_play_pause(state: State<'_, AppState>) -> AppResult<bool> {
     let mut player = state.player.lock();
+    // 耳机刚拔出、ticker 还没对齐时 is_playing 仍为 true，不对齐会把"继续"当成"暂停"
+    player.take_output_removed_pause();
     if player.is_playing {
         player.pause();
     } else {

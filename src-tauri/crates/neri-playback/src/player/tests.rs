@@ -387,6 +387,7 @@ fn player_without_output(generation: u64) -> (super::PlayerEngine, mpsc::Receive
             ended_transition: None,
             clock: Some(Arc::new(PlaybackClock::new(42))),
             audio_info: None,
+            output_removed: super::OutputRemovedSignal::default(),
         },
         receiver,
     )
@@ -1974,4 +1975,61 @@ fn remote_cache_entry_follows_the_committed_session() {
     assert_eq!(player.current_cache_entry.as_deref(), Some("ab12"));
     player.stop();
     assert!(player.current_cache_entry.is_none());
+}
+
+#[test]
+fn removed_output_device_is_detected_only_when_the_current_one_disappears() {
+    let speaker_only = vec!["speaker".to_string()];
+    assert!(super::output_device_removed(Some("headphones"), &speaker_only));
+    assert!(!super::output_device_removed(Some("speaker"), &speaker_only));
+    // 插上新设备（默认设备变了但旧设备还在）不算拔出，照常切换继续播
+    let both = vec!["speaker".to_string(), "headphones".to_string()];
+    assert!(!super::output_device_removed(Some("speaker"), &both));
+    assert!(!super::output_device_removed(None, &speaker_only));
+}
+
+fn signal_output_removed(player: &super::PlayerEngine, playback_generation: u64) {
+    *player.output_removed.lock().unwrap() = Some(super::OutputRemovedPause {
+        playback_generation,
+        transition_generation: player.transition_generation(),
+    });
+}
+
+#[test]
+fn output_removal_pauses_the_engine_once() {
+    let (mut player, commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    let before = player.transition_generation();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+    // 旧的继续/暂停命令按代际作废，后续用户操作要能正常生效
+    assert!(player.transition_generation() > before);
+    // 音频线程已自行暂停，不需要再发命令
+    assert!(commands.try_recv().is_err());
+    assert!(!player.take_output_removed_pause());
+}
+
+#[test]
+fn output_removal_signal_is_dropped_after_a_newer_user_action_or_track() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    player.pause();
+    player.resume();
+    assert!(!player.take_output_removed_pause());
+    assert!(player.is_playing);
+
+    let (mut player, _commands) = player_without_output(9);
+    signal_output_removed(&player, 8);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.is_playing);
+}
+
+#[test]
+fn resume_right_after_output_removal_is_not_swallowed() {
+    let (mut player, commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    // ticker 还没来得及对齐时用户就点了继续
+    player.resume();
+    assert!(matches!(commands.try_recv(), Ok(AudioCmd::Resume)));
+    assert!(player.is_playing);
 }

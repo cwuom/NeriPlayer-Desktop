@@ -287,8 +287,19 @@ enum AudioCmd {
     DeviceLost {
         playback_generation: u64,
         session_cancelled: Arc<AtomicBool>,
+        /// 设备本身没了（而不是流出了别的错）：正在播放就先暂停，不能改从外放出声
+        device_removed: bool,
     },
 }
+
+/// 控制线程因输出设备被拔出而自行暂停的那一刻；引擎据此把 `is_playing` 对齐为暂停
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OutputRemovedPause {
+    playback_generation: u64,
+    transition_generation: u64,
+}
+
+type OutputRemovedSignal = Arc<Mutex<Option<OutputRemovedPause>>>;
 
 #[derive(Clone)]
 pub struct PlaybackStarted {
@@ -557,6 +568,7 @@ pub struct PlayerEngine {
     ended_transition: Option<u64>,
     clock: Option<Arc<PlaybackClock>>,
     audio_info: Option<SourceAudioInfo>,
+    output_removed: OutputRemovedSignal,
 }
 
 impl Default for PlayerEngine {
