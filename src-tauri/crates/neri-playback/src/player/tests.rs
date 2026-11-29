@@ -2174,6 +2174,17 @@ fn sound_server_default_switch_without_removal_keeps_playing() {
 }
 
 #[test]
+fn sound_server_sink_removal_is_retried_after_a_failed_sink_listing() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    // 蓝牙断开那一轮列 sink 失败：不能把外放当成新基线
+    assert!(!watch.observe(true, || Some("speaker".into()), || None));
+    // 下一轮默认 sink 仍是外放，要重新核实并报告移除
+    assert!(watch.observe(true, || Some("speaker".into()), || sinks(&["speaker"])));
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+}
+
+#[test]
 fn sound_server_sink_watch_resets_its_baseline_while_idle() {
     let mut watch = super::SoundServerSinkWatch::default();
     assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));

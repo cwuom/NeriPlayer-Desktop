@@ -392,13 +392,20 @@ impl SoundServerSinkWatch {
         };
         let Some(previous) = self
             .last_default
-            .replace(current.clone())
-            .filter(|previous| *previous != current)
+            .as_ref()
+            .filter(|previous| **previous != current)
         else {
+            self.last_default = Some(current);
+            return false;
+        };
+        // 列不出 sink 时保留原基线，下一轮重新核实，不能就此丢掉这次移除
+        let Some(names) = sink_names() else {
             return false;
         };
         // 默认 sink 变了但原来那个还在：插入了新设备或手动切换，照常播放
-        sink_names().is_some_and(|names| !names.contains(&previous))
+        let removed = !names.contains(previous);
+        self.last_default = Some(current);
+        removed
     }
 }
 
