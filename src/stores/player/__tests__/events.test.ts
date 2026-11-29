@@ -80,13 +80,38 @@ describe('player events: output device removed', () => {
     expect(pause).not.toHaveBeenCalled()
   })
 
-  it('keeps a playback control issued while the confirmation is in flight', async () => {
+  it('still syncs the pause when a seek lands while the confirmation is in flight', async () => {
+    const { pause, commandSequence } = setup({ playing: true, currentRequest: 7 })
+    // seek 不改变后端的暂停态，重新确认后仍应同步暂停
+    invoke.mockImplementationOnce(async () => {
+      commandSequence.value++
+      return true
+    })
+    await emitOutputRemoved(7)
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(pause).toHaveBeenCalledWith('local_safety')
+  })
+
+  it('keeps a resume issued while the confirmation is in flight', async () => {
+    const { pause, commandSequence } = setup({ playing: true, currentRequest: 7 })
+    invoke
+      .mockImplementationOnce(async () => {
+        commandSequence.value++
+        return true
+      })
+      .mockResolvedValueOnce(false)
+    await emitOutputRemoved(7)
+    expect(pause).not.toHaveBeenCalled()
+  })
+
+  it('gives up when playback controls keep arriving during confirmation', async () => {
     const { pause, commandSequence } = setup({ playing: true, currentRequest: 7 })
     invoke.mockImplementation(async () => {
       commandSequence.value++
       return true
     })
     await emitOutputRemoved(7)
+    expect(invoke).toHaveBeenCalledTimes(3)
     expect(pause).not.toHaveBeenCalled()
   })
 

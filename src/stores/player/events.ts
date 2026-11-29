@@ -6,6 +6,8 @@ import type { TrackInfo } from '@/types/track'
 import type { PlaybackCommandSource, PlaybackControl, SeekControl } from './types'
 
 const log = createLogger('player')
+/** 确认期间不断有新的播放控制时最多重试的次数，超过就交给用户的操作 */
+const OUTPUT_REMOVED_CONFIRM_ATTEMPTS = 3
 
 export interface PlayerEventsContext {
   currentTrack: Ref<TrackInfo | null>
@@ -65,6 +67,27 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     void handleTrackEnded().catch(error => log.warn('track advancement failed:', error))
   }
 
+  /**
+   * 等待确认期间若又有播放控制就重新确认：继续会先到后端而返回 false，
+   * seek 不改变暂停态、后端仍确认，从而不因 seek 漏掉同步
+   */
+  async function confirmOutputRemovedPause(requestGeneration: number) {
+    for (let attempt = 0; attempt < OUTPUT_REMOVED_CONFIRM_ATTEMPTS; attempt++) {
+      const sequence = lastCommandSequence()
+      let stillPaused: boolean
+      try {
+        stillPaused = await invoke<boolean>('confirm_output_removed_pause', { requestGeneration })
+      } catch (error) {
+        // 确认不了时按安全优先处理：宁可暂停，也不要从外放出声
+        log.warn('output removal confirmation failed:', error)
+        stillPaused = true
+      }
+      if (!stillPaused) return false
+      if (sequence === lastCommandSequence()) return true
+    }
+    return false
+  }
+
   function initEvents() {
     if (eventsInitialized) return
     eventsInitialized = true
@@ -122,21 +145,12 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     // 正在用的输出设备被拔出（耳机、蓝牙断开）：后端已立即暂停，这里同步成暂停态。
     // 和睡眠定时一样属于安全操作，一起听里也要生效
     // 通知发出后用户可能已经继续播放（同一 tick 先发出的媒体键、等待期间的操作），
-    // 先向后端确认仍是暂停态，等待期间又有新的播放控制也放弃，不覆盖用户的意图
+    // 先向后端确认仍停在拔出造成的暂停上，不覆盖用户的意图
     listen<{ requestGeneration: number }>('player:output-device-removed', async (e) => {
       const { requestGeneration } = e.payload
       if (!isCurrentRequest(requestGeneration) || !isPlaying.value) return
-      const sequence = lastCommandSequence()
-      let stillPaused: boolean
-      try {
-        stillPaused = await invoke<boolean>('confirm_output_removed_pause', { requestGeneration })
-      } catch (error) {
-        // 确认不了时按安全优先处理：宁可暂停，也不要从外放出声
-        log.warn('output removal confirmation failed:', error)
-        stillPaused = true
-      }
-      if (!stillPaused || sequence !== lastCommandSequence()
-        || !isCurrentRequest(requestGeneration) || !isPlaying.value) return
+      if (!await confirmOutputRemovedPause(requestGeneration)) return
+      if (!isCurrentRequest(requestGeneration) || !isPlaying.value) return
       void pause('local_safety')
     })
 

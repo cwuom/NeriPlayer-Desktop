@@ -388,6 +388,7 @@ fn player_without_output(generation: u64) -> (super::PlayerEngine, mpsc::Receive
             clock: Some(Arc::new(PlaybackClock::new(42))),
             audio_info: None,
             output_removed: super::OutputRemovedSignal::default(),
+            output_removed_transition: None,
         },
         receiver,
     )
@@ -2072,4 +2073,38 @@ fn stale_removal_signal_does_not_cancel_a_queued_play_request() {
     assert!(!player.take_output_removed_pause());
     assert_eq!(player.transition_generation(), before);
     assert!(player.is_playing);
+}
+
+#[test]
+fn removal_signal_waits_for_the_startup_commit_of_its_session() {
+    let (mut player, _commands) = player_without_output(8);
+    // 音频线程已开始会话 9 并因拔出暂停了它，但 complete_start 还没提交
+    player.playback_generation.store(9, Ordering::Release);
+    signal_output_removed(&player, 9);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.output_removed.lock().unwrap().is_some());
+
+    player.loaded_generation = Some(9);
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+}
+
+#[test]
+fn removal_notice_still_applies_after_a_seek() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    assert!(player.take_output_removed_pause());
+    let _seek = player.request_seek(60, 8).unwrap();
+    assert!(player.output_removed_pause_applies(8));
+}
+
+#[test]
+fn removal_notice_does_not_apply_during_a_fade_in_resume() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    assert!(player.take_output_removed_pause());
+    // 淡入完成前 is_playing 仍为 false，但用户已经继续播放
+    let _fade = player.request_resume_with_fade(300).unwrap();
+    assert!(!player.is_playing);
+    assert!(!player.output_removed_pause_applies(8));
 }

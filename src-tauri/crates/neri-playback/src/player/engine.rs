@@ -42,6 +42,7 @@ impl PlayerEngine {
             clock: None,
             audio_info: None,
             output_removed,
+            output_removed_transition: None,
         }
     }
 
@@ -301,37 +302,49 @@ impl PlayerEngine {
     /// 返回 true 表示刚因拔出而暂停，调用方应通知前端。期间换过歌或用户
     /// 操作过暂停/继续（代际变了）时信号作废，不覆盖用户之后的意图。
     pub fn take_output_removed_pause(&mut self) -> bool {
-        let Some(signal) = self
+        let mut pending = self
             .output_removed
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        else {
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(signal) = *pending else {
             return false;
         };
+        let shared_generation = self.playback_generation.load(Ordering::Acquire);
+        // 音频线程已开始新会话、complete_start 还没提交：信号属于当前请求，留到提交后再对齐
+        if signal.playback_generation == shared_generation
+            && self.loaded_generation != Some(signal.playback_generation)
+        {
+            return false;
+        }
+        *pending = None;
+        drop(pending);
         // 新的播放请求已入队但尚未装载时，共享播放代际已经前进；旧会话迟到的信号
         // 若在此推进切换代际，会让那次请求在音频线程被当成过期而丢弃
         if !self.is_playing
             || self.loaded_generation != Some(signal.playback_generation)
-            || self.playback_generation.load(Ordering::Acquire) != signal.playback_generation
+            || shared_generation != signal.playback_generation
             || self.transition_generation() != signal.transition_generation
         {
             return false;
         }
-        self.transition_generation.fetch_add(1, Ordering::AcqRel);
+        let paused_at = self.transition_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.output_removed_transition = Some(paused_at);
         self.is_playing = false;
         true
     }
 
-    /// 前端收到拔出通知时确认：这次播放仍处于暂停态才需要同步暂停。
-    /// 通知发出后用户若已继续播放，继续命令先到后端，这里会返回 false
+    /// 前端收到拔出通知时确认：这次播放仍停在拔出造成的暂停上才需要同步暂停。
+    /// 之后的继续（含淡入，淡入完成前 is_playing 仍为 false）、暂停、换歌都会推进代际，
+    /// 只有 seek 会把记录带到新代际
     pub fn output_removed_pause_applies(&self, request_generation: u64) -> bool {
-        self.loaded_generation == Some(request_generation) && !self.is_playing
+        self.loaded_generation == Some(request_generation)
+            && !self.is_playing
+            && self.output_removed_transition == Some(self.transition_generation())
     }
 
-    /// seek 不改变暂停与否：推进代际时让尚未对齐的拔出信号跟上，否则会被误判为用户操作过而作废。
+    /// seek 不改变暂停与否：推进代际时让拔出信号和拔出暂停记录跟上，否则会被误判为用户操作过而作废。
     /// 持信号锁推进，音频线程写信号时在同一把锁里读代际，两者不会交错
-    fn advance_transition_for_seek(&self) {
+    fn advance_transition_for_seek(&mut self) {
         let mut signal = self
             .output_removed
             .lock()
@@ -342,6 +355,9 @@ impl PlayerEngine {
             .filter(|pending| pending.transition_generation == previous)
         {
             pending.transition_generation = previous + 1;
+        }
+        if self.output_removed_transition == Some(previous) {
+            self.output_removed_transition = Some(previous + 1);
         }
     }
 
