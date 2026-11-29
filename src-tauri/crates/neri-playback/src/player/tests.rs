@@ -2061,3 +2061,15 @@ fn removal_notice_applies_only_while_the_same_playback_stays_paused() {
     player.resume();
     assert!(!player.output_removed_pause_applies(8));
 }
+
+#[test]
+fn stale_removal_signal_does_not_cancel_a_queued_play_request() {
+    let (mut player, _commands) = player_without_output(8);
+    // 新请求已推进共享播放代际，旧会话 8 仍装载着，它的拔出信号迟到
+    player.playback_generation.store(9, Ordering::Release);
+    signal_output_removed(&player, 8);
+    let before = player.transition_generation();
+    assert!(!player.take_output_removed_pause());
+    assert_eq!(player.transition_generation(), before);
+    assert!(player.is_playing);
+}

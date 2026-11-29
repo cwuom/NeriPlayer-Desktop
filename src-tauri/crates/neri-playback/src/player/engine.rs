@@ -309,8 +309,11 @@ impl PlayerEngine {
         else {
             return false;
         };
+        // 新的播放请求已入队但尚未装载时，共享播放代际已经前进；旧会话迟到的信号
+        // 若在此推进切换代际，会让那次请求在音频线程被当成过期而丢弃
         if !self.is_playing
             || self.loaded_generation != Some(signal.playback_generation)
+            || self.playback_generation.load(Ordering::Acquire) != signal.playback_generation
             || self.transition_generation() != signal.transition_generation
         {
             return false;
