@@ -389,6 +389,7 @@ fn player_without_output(generation: u64) -> (super::PlayerEngine, mpsc::Receive
             audio_info: None,
             output_removed: super::OutputRemovedSignal::default(),
             output_removed_transition: None,
+            fade_resume_transition: None,
         },
         receiver,
     )
@@ -2107,4 +2108,19 @@ fn removal_notice_does_not_apply_during_a_fade_in_resume() {
     let _fade = player.request_resume_with_fade(300).unwrap();
     assert!(!player.is_playing);
     assert!(!player.output_removed_pause_applies(8));
+}
+
+#[test]
+fn removal_signal_waits_for_the_fade_in_resume_commit() {
+    let (mut player, _commands) = player_without_output(8);
+    player.is_playing = false;
+    let _fade = player.request_resume_with_fade(300).unwrap();
+    // 淡入已在音频线程完成并随即因拔出暂停，commit_fade_resume 还没执行
+    signal_output_removed(&player, 8);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.output_removed.lock().unwrap().is_some());
+
+    player.commit_fade_resume();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
 }

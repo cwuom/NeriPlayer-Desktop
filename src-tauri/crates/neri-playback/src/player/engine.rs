@@ -43,6 +43,7 @@ impl PlayerEngine {
             audio_info: None,
             output_removed,
             output_removed_transition: None,
+            fade_resume_transition: None,
         }
     }
 
@@ -313,6 +314,13 @@ impl PlayerEngine {
         // 音频线程已开始新会话、complete_start 还没提交：信号属于当前请求，留到提交后再对齐
         if signal.playback_generation == shared_generation
             && self.loaded_generation != Some(signal.playback_generation)
+        {
+            return false;
+        }
+        // 淡入继续已在音频线程完成、commit_fade_resume 还没提交（引擎仍是暂停态）：留到提交后再对齐
+        if !self.is_playing
+            && self.fade_resume_transition == Some(signal.transition_generation)
+            && self.transition_generation() == signal.transition_generation
         {
             return false;
         }
@@ -650,6 +658,7 @@ impl PlayerEngine {
                 reply: reply_tx,
             })
             .map_err(|_| AppError::Audio("Audio thread disconnected".into()))?;
+        self.fade_resume_transition = Some(transition_generation);
         Ok(reply_rx)
     }
 
@@ -660,6 +669,7 @@ impl PlayerEngine {
 
     /// 淡化完成后的状态提交（两段式第二段收尾，短锁内调用）
     pub fn commit_fade_resume(&mut self) {
+        self.fade_resume_transition = None;
         self.is_playing = true;
     }
 
@@ -676,7 +686,7 @@ impl PlayerEngine {
         let reply_rx = self.request_resume_with_fade(duration_ms)?;
         let result = receive_fade_result(reply_rx, duration_ms);
         if result.is_ok() {
-            self.is_playing = true;
+            self.commit_fade_resume();
         }
         result
     }

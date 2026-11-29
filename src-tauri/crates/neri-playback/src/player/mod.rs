@@ -571,6 +571,8 @@ pub struct PlayerEngine {
     output_removed: OutputRemovedSignal,
     /// 因拔出而暂停后的切换代际；seek 会带着它前进，其余控制推进代际即失效
     output_removed_transition: Option<u64>,
+    /// 两段式淡入继续已发出、尚未 commit_fade_resume 时的切换代际
+    fade_resume_transition: Option<u64>,
 }
 
 impl Default for PlayerEngine {
