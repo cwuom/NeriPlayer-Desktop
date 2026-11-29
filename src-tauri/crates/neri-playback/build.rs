@@ -17,6 +17,7 @@ fn build_ffmpeg_shim() {
     build.cpp(true).file("native/ffmpeg/neri_ffmpeg.cpp");
     // cc 默认开 /W4 或 -Wall -Wextra；FFmpeg 头文件按外部头处理，告警只针对垫片自己的代码
     if build.get_compiler().is_like_msvc() {
+        disable_constexpr_mutex(&mut build);
         build
             .flag("/std:c++17")
             .flag("/utf-8")
@@ -50,9 +51,17 @@ fn build_native_dsp() {
     }
     build.file("native/dsp/tests/host_test_bridge.cpp");
     if build.get_compiler().is_like_msvc() {
+        disable_constexpr_mutex(&mut build);
         build.flag("/std:c++17").flag("/utf-8").flag("/EHsc");
     } else {
         build.flag("-std=c++17");
     }
     build.compile("neri_dsp");
+}
+
+/// VS 2022 17.10 起 std::mutex 的构造函数改成 constexpr，不再调用运行库初始化；
+/// 用户机器上的 MSVCP140.dll 早于 14.40 时，第一次 lock 就会访问违例（0xc0000005）。
+/// 我们动态链接 CRT，无法保证用户装了新版 VC++ 运行库，所以退回旧的构造方式。
+fn disable_constexpr_mutex(build: &mut cc::Build) {
+    build.define("_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR", None);
 }
