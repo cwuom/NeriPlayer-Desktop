@@ -760,7 +760,21 @@ impl NeteaseClient {
         }
 
         let result = parse_song_url_response(&body);
-        log::debug!(target: "netease", "song url result: has_url={}, br={}", result.url.is_some(), result.br);
+        // 问题报告只收 INFO 以上：只播 30 秒时要能区分是接口给了试听片段（登录失效 / 无会员）还是播放端提前结束
+        if result.is_preview || result.url.is_none() {
+            log::info!(
+                target: "netease",
+                "song url degraded: id={song_id}, requested={level}, returned={:?}, preview={}, has_url={}, reason={:?}, logged_in={}, code={:?}",
+                result.level,
+                result.is_preview,
+                result.url.is_some(),
+                result.unavailable_reason,
+                self.has_login(),
+                body["code"],
+            );
+        } else {
+            log::debug!(target: "netease", "song url result: has_url=true, br={}", result.br);
+        }
         Ok(result)
     }
 
