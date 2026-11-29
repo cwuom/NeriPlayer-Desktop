@@ -2312,3 +2312,17 @@ fn lost_output_session_of_an_older_track_is_dropped() {
     assert_eq!(player.take_lost_output_session(), None);
     assert!(player.output_session_lost.lock().unwrap().is_none());
 }
+
+#[test]
+fn lost_output_session_waits_for_the_startup_commit_of_its_session() {
+    let (mut player, _commands) = player_without_output(8);
+    player.is_playing = false;
+    // 会话 9 已在音频线程开始，重建失败被丢弃，但 complete_start 还没提交
+    player.playback_generation.store(9, Ordering::Release);
+    *player.output_session_lost.lock().unwrap() = Some(9);
+    assert_eq!(player.take_lost_output_session(), None);
+    assert!(player.output_session_lost.lock().unwrap().is_some());
+
+    player.loaded_generation = Some(9);
+    assert_eq!(player.take_lost_output_session(), Some(9));
+}

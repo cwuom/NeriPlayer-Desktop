@@ -356,7 +356,10 @@ impl PlayerEngine {
             .unwrap_or_else(PoisonError::into_inner);
         let generation = (*lost)?;
         if self.loaded_generation != Some(generation) {
-            *lost = None;
+            // 新会话已在音频线程开始、complete_start 还没提交：信号属于当前请求，留到提交后
+            if self.playback_generation.load(Ordering::Acquire) != generation {
+                *lost = None;
+            }
             return None;
         }
         if self.is_playing {
