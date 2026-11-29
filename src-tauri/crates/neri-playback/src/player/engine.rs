@@ -15,6 +15,7 @@ impl PlayerEngine {
         let seek_generation = Arc::new(AtomicU64::new(0));
         let transition_generation = Arc::new(AtomicU64::new(0));
         let output_removed = OutputRemovedSignal::default();
+        let output_session_lost = OutputSessionLostSignal::default();
         let (cmd_tx, thread_alive) = spawn_audio_thread(
             Arc::clone(&shared_audio_level),
             Arc::clone(&effects),
@@ -22,6 +23,7 @@ impl PlayerEngine {
             Arc::clone(&seek_generation),
             Arc::clone(&transition_generation),
             Arc::clone(&output_removed),
+            Arc::clone(&output_session_lost),
         );
         Self {
             cmd_tx,
@@ -44,6 +46,7 @@ impl PlayerEngine {
             output_removed,
             output_removed_transition: None,
             fade_resume_transition: None,
+            output_session_lost,
         }
     }
 
@@ -59,6 +62,7 @@ impl PlayerEngine {
             Arc::clone(&self.seek_generation),
             Arc::clone(&self.transition_generation),
             Arc::clone(&self.output_removed),
+            Arc::clone(&self.output_session_lost),
         );
         self.cmd_tx = cmd_tx;
         self.thread_alive = thread_alive;
@@ -339,6 +343,27 @@ impl PlayerEngine {
         self.output_removed_transition = Some(paused_at);
         self.is_playing = false;
         true
+    }
+
+    /// 输出会话重建失败被丢弃、而引擎处于暂停时取出该次播放代际
+    ///
+    /// ticker 的卡死恢复只在播放中检查，暂停态下丢了会话没人发现；调用方据此通知前端
+    /// 下次继续时重新装载，不自动开始播放。播放中交给卡死恢复，换过歌则丢弃
+    pub fn take_lost_output_session(&mut self) -> Option<u64> {
+        let mut lost = self
+            .output_session_lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let generation = (*lost)?;
+        if self.loaded_generation != Some(generation) {
+            *lost = None;
+            return None;
+        }
+        if self.is_playing {
+            return None;
+        }
+        *lost = None;
+        Some(generation)
     }
 
     /// 前端收到拔出通知时确认：这次播放仍停在拔出造成的暂停上才需要同步暂停。

@@ -9,6 +9,7 @@ pub(super) fn spawn_audio_thread(
     seek_generation: Arc<AtomicU64>,
     transition_generation: Arc<AtomicU64>,
     output_removed: OutputRemovedSignal,
+    output_session_lost: OutputSessionLostSignal,
 ) -> (mpsc::Sender<AudioCmd>, Arc<AtomicBool>) {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let alive = Arc::new(AtomicBool::new(true));
@@ -29,6 +30,7 @@ pub(super) fn spawn_audio_thread(
                         seek_generation,
                         transition_generation,
                         output_removed,
+                        output_session_lost,
                     },
                 );
             }));
@@ -96,6 +98,7 @@ struct ControlLoopShared {
     seek_generation: Arc<AtomicU64>,
     transition_generation: Arc<AtomicU64>,
     output_removed: OutputRemovedSignal,
+    output_session_lost: OutputSessionLostSignal,
 }
 
 fn audio_control_loop(
@@ -110,9 +113,11 @@ fn audio_control_loop(
         seek_generation,
         transition_generation,
         output_removed,
+        output_session_lost,
     } = shared;
     let mut current: Option<PlaybackSession> = None;
-    let output_watch = spawn_output_device_watch(loopback_tx.clone());
+    let output_watch =
+        spawn_output_device_watch(loopback_tx.clone(), Arc::clone(&playback_generation));
     let mut output_was_in_use = false;
     let mut volume = 1.0f32;
     let mut speed = 1.0f32;
@@ -178,15 +183,19 @@ fn audio_control_loop(
                 available,
                 default,
                 sound_server_sink_removed,
+                observed_playback_generation,
             } => {
                 // 声音服务器移除了在用的 sink（如蓝牙断开）：ALSA 这边设备都还在、不需要切换，
-                // 所以要在下面判断切换之前处理。只对经由服务器输出的 PCM 生效，没档案时用的是默认 PCM
-                if sound_server_sink_removed
-                    && output_profile
+                // 所以要在下面判断切换之前处理
+                if sound_server_sink_removal_applies(
+                    sound_server_sink_removed,
+                    observed_playback_generation,
+                    current.as_ref().map(|session| session.playback_generation),
+                    output_profile
                         .profile
                         .as_ref()
-                        .is_none_or(|profile| routes_through_sound_server(&profile.name))
-                {
+                        .map(|profile| profile.name.as_str()),
+                ) {
                     pause_for_removed_output(
                         current.as_ref(),
                         &transition_generation,
@@ -859,6 +868,11 @@ fn audio_control_loop(
                         target: "cpal-output",
                         "device-lost rebuild failed generation={lost_generation}, session dropped",
                     );
+                    // 引擎若处于暂停（拔出暂停或用户暂停），ticker 的卡死恢复不会检查，
+                    // 记下来让前端把曲目标记为待重新装载，下次继续时重建而不自动开播
+                    *output_session_lost
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(lost_generation);
                 }
             }
         }

@@ -23,6 +23,7 @@ function setup(options: { playing: boolean, currentRequest: number }) {
   const isPlaying = ref(options.playing)
   const commandSequence = ref(0)
   const pause = vi.fn(async () => {})
+  const markNeedsReload = vi.fn()
   const noop = () => {}
   const ctx: PlayerEventsContext = {
     currentTrack: ref(null),
@@ -32,6 +33,7 @@ function setup(options: { playing: boolean, currentRequest: number }) {
     isCurrentRequest: token => token === options.currentRequest,
     isLoadedRequest: token => token === options.currentRequest,
     lastCommandSequence: () => commandSequence.value,
+    markNeedsReload,
     hasPendingSeek: () => false,
     isWithinSeekGuard: () => false,
     isInterpolating: () => false,
@@ -51,7 +53,7 @@ function setup(options: { playing: boolean, currentRequest: number }) {
     seekTo: vi.fn(async () => {}),
   }
   createPlayerEvents(ctx).initEvents()
-  return { pause, isPlaying, commandSequence }
+  return { pause, isPlaying, commandSequence, markNeedsReload }
 }
 
 function flushPromises() {
@@ -139,8 +141,10 @@ describe('player events: output device removed', () => {
     await emitOutputRemoved(7)
     expect(invoke).not.toHaveBeenCalled()
 
-    // play() 提交后后端仍停在拔出造成的暂停上：补做同步
+    // play() 提交后后端仍停在拔出造成的暂停上：补做同步。
+    // 确认推迟到下一个任务，让同步发出的继续命令先到后端
     isPlaying.value = true
+    expect(invoke).not.toHaveBeenCalled()
     await flushPromises()
     expect(invoke).toHaveBeenCalledWith('confirm_output_removed_pause', { requestGeneration: 7 })
     expect(pause).toHaveBeenCalledWith('local_safety')
@@ -160,5 +164,13 @@ describe('player events: output device removed', () => {
     isPlaying.value = true
     await flushPromises()
     expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('marks the current track for reload when its output session was lost', async () => {
+    const { markNeedsReload } = setup({ playing: false, currentRequest: 7 })
+    await listeners.get('player:output-session-lost')?.({ payload: { requestGeneration: 6 } })
+    expect(markNeedsReload).not.toHaveBeenCalled()
+    await listeners.get('player:output-session-lost')?.({ payload: { requestGeneration: 7 } })
+    expect(markNeedsReload).toHaveBeenCalledOnce()
   })
 })

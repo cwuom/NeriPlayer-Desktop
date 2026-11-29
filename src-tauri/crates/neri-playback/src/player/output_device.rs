@@ -345,6 +345,19 @@ pub(super) fn routes_through_sound_server(pcm_name: &str) -> bool {
     matches!(pcm_name, "default" | "pipewire" | "pulse")
 }
 
+/// sink 移除的观察要对应到当时那次播放：新的播放请求已取代它时不暂停新曲目；
+/// 只对经由服务器输出的 PCM 生效，没档案时用的是默认 PCM
+pub(super) fn sound_server_sink_removal_applies(
+    removed: bool,
+    observed_playback_generation: u64,
+    session_playback_generation: Option<u64>,
+    profile_name: Option<&str>,
+) -> bool {
+    removed
+        && session_playback_generation == Some(observed_playback_generation)
+        && profile_name.is_none_or(routes_through_sound_server)
+}
+
 /// 跟踪声音服务器（PipeWire / PulseAudio）的默认 sink
 ///
 /// 蓝牙耳机断开时服务器移除它的 sink、把流改路由到剩下的 sink，ALSA 枚举和 cpal
@@ -413,6 +426,7 @@ fn poll_alsa_output_devices() -> AppResult<(Vec<String>, Option<String>)> {
 /// 播放、seek、暂停命令都得排队等它。控制线程断开后，监视线程随之退出
 pub(super) fn spawn_output_device_watch(
     commands: mpsc::Sender<AudioCmd>,
+    playback_generation: Arc<AtomicU64>,
 ) -> Option<mpsc::Sender<bool>> {
     let (activity_tx, activity_rx) = mpsc::channel();
     let spawned = thread::Builder::new()
@@ -424,6 +438,8 @@ pub(super) fn spawn_output_device_watch(
             #[cfg(target_os = "linux")]
             let mut sink_watch = SoundServerSinkWatch::default();
             while wait_for_output_device_poll(&activity_rx, &mut active, &mut went_inactive) {
+                // 先于 pactl 查询读取：查询期间发起的新播放请求算作更新，观察结果不作用于它
+                let observed_playback_generation = playback_generation.load(Ordering::Acquire);
                 // 暂停过（哪怕很快又恢复）就丢掉基线，暂停期间拔掉的设备不算恢复后刚拔出
                 #[cfg(target_os = "linux")]
                 if std::mem::take(&mut went_inactive) {
@@ -458,6 +474,7 @@ pub(super) fn spawn_output_device_watch(
                         available,
                         default,
                         sound_server_sink_removed,
+                        observed_playback_generation,
                     })
                     .is_err()
                 {

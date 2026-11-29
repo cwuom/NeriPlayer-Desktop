@@ -20,6 +20,8 @@ export interface PlayerEventsContext {
   isLoadedRequest: (token: number) => boolean
   /** 每次播放控制（播放、暂停、继续、seek 等）递增 */
   lastCommandSequence: () => number
+  /** 后端会话已丢失：下次继续时重新装载当前曲目 */
+  markNeedsReload: () => void
   /** 有 seek 还在等后端位置收敛 */
   hasPendingSeek: () => boolean
   /** seek 刚发出，后端还可能报告旧位置 */
@@ -45,7 +47,7 @@ export interface PlayerEventsContext {
 /** 后端播放事件与系统媒体键的监听（首次播放时才注册），以及原生曲终通知的去重 */
 export function createPlayerEvents(ctx: PlayerEventsContext) {
   const {
-    currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, hasPendingSeek,
+    currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, markNeedsReload, hasPendingSeek,
     isWithinSeekGuard, isInterpolating, _startInterpolationLoop, shouldAcceptPositionAfterSeek,
     normalizePositionAfterPause, commitBackendPosition, maybeAutoSkipBiliVideoInterval, maybePersistProgress,
     recoverStalledPlayback, handleTrackEnded, resume, pause, togglePlayPause, next, previous, seekTo,
@@ -169,9 +171,17 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
       const requestGeneration = pendingOutputRemoval
       if (!playing || requestGeneration === null) return
       pendingOutputRemoval = null
-      // 若是用户后来自己继续播放，后端确认会返回 false，不会被这条旧通知暂停
-      if (isCurrentRequest(requestGeneration)) void syncOutputRemovedPause(requestGeneration)
+      // resume() 先置 isPlaying 再同步发出继续命令；推迟到下一个任务再确认，
+      // 让继续先到后端，用户主动继续时确认返回 false，不会被这条旧通知暂停
+      setTimeout(() => {
+        if (isCurrentRequest(requestGeneration)) void syncOutputRemovedPause(requestGeneration)
+      }, 0)
     }, { flush: 'sync' })
+
+    // 暂停态下输出会话重建失败被丢弃：下次继续时从当前位置重新装载，不自动开始播放
+    listen<{ requestGeneration: number }>('player:output-session-lost', (e) => {
+      if (isCurrentRequest(e.payload.requestGeneration)) markNeedsReload()
+    })
 
     listen('media:play', () => {
       void resume()

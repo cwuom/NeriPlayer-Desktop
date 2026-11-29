@@ -283,6 +283,8 @@ enum AudioCmd {
         default: Option<String>,
         /// Linux 声音服务器下播放中在用的默认 sink 已消失（ALSA 枚举看不出来）
         sound_server_sink_removed: bool,
+        /// 这轮观察开始时的共享播放代际，用来排除已被新播放请求取代的观察
+        observed_playback_generation: u64,
     },
     /// 输出设备失效（拔掉耳机/蓝牙断连等，由 cpal 流错误回调上报）。
     /// 控制线程收到后丢弃缓存的设备档案并以当前默认设备原地重建会话
@@ -302,6 +304,9 @@ struct OutputRemovedPause {
 }
 
 type OutputRemovedSignal = Arc<Mutex<Option<OutputRemovedPause>>>;
+
+/// 输出会话重建失败、会话已被丢弃的那次播放代际
+type OutputSessionLostSignal = Arc<Mutex<Option<u64>>>;
 
 #[derive(Clone)]
 pub struct PlaybackStarted {
@@ -575,6 +580,7 @@ pub struct PlayerEngine {
     output_removed_transition: Option<u64>,
     /// 两段式淡入继续已发出、尚未 commit_fade_resume 时的切换代际
     fade_resume_transition: Option<u64>,
+    output_session_lost: OutputSessionLostSignal,
 }
 
 impl Default for PlayerEngine {

@@ -408,6 +408,7 @@ fn player_without_output(generation: u64) -> (super::PlayerEngine, mpsc::Receive
             output_removed: super::OutputRemovedSignal::default(),
             output_removed_transition: None,
             fade_resume_transition: None,
+            output_session_lost: super::OutputSessionLostSignal::default(),
         },
         receiver,
     )
@@ -2249,4 +2250,65 @@ fn quick_pause_and_resume_is_reported_so_the_sink_baseline_resets() {
     watch.reset();
     // 暂停期间拔掉了耳机，恢复后的默认 sink 是新基线，不是刚拔出
     assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+}
+
+#[test]
+fn sink_removal_applies_only_to_the_observed_playback() {
+    assert!(super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(8),
+        Some("default")
+    ));
+    assert!(super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(8),
+        None
+    ));
+    // 观察之后又发起了新的播放请求：不能暂停新曲目
+    assert!(!super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(9),
+        Some("default")
+    ));
+    assert!(!super::sound_server_sink_removal_applies(
+        true, 8, None, None
+    ));
+    // 明确选了 ALSA 硬件设备时不受声音服务器 sink 影响
+    assert!(!super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(8),
+        Some("hw:CARD=PCH,DEV=0")
+    ));
+    assert!(!super::sound_server_sink_removal_applies(
+        false,
+        8,
+        Some(8),
+        Some("default")
+    ));
+}
+
+#[test]
+fn lost_output_session_is_reported_once_the_engine_is_paused() {
+    let (mut player, _commands) = player_without_output(8);
+    *player.output_session_lost.lock().unwrap() = Some(8);
+    // 播放中交给 ticker 的卡死恢复，标记保留
+    assert_eq!(player.take_lost_output_session(), None);
+    assert!(player.output_session_lost.lock().unwrap().is_some());
+
+    player.is_playing = false;
+    assert_eq!(player.take_lost_output_session(), Some(8));
+    assert_eq!(player.take_lost_output_session(), None);
+}
+
+#[test]
+fn lost_output_session_of_an_older_track_is_dropped() {
+    let (mut player, _commands) = player_without_output(9);
+    player.is_playing = false;
+    *player.output_session_lost.lock().unwrap() = Some(8);
+    assert_eq!(player.take_lost_output_session(), None);
+    assert!(player.output_session_lost.lock().unwrap().is_none());
 }

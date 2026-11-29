@@ -236,6 +236,7 @@ export const usePlayerStore = defineStore('player', () => {
     currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
     isLoadedRequest: token => token === loadedPlaybackRequestToken,
     lastCommandSequence: () => lastCommandSequence.value,
+    markNeedsReload: () => { _needsReload = !!currentTrack.value },
     hasPendingSeek: () => pendingSeek !== null,
     isWithinSeekGuard: () => Date.now() < seekGuardUntil,
     isInterpolating: () => _interpIsPlaying,

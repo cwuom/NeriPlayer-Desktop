@@ -302,12 +302,13 @@ fn main() {
                     }
 
                     // 快速快照（锁持有 <1μs）
-                    let (snapshot, output_removed_generation) = {
+                    let (snapshot, output_removed_generation, lost_session_generation) = {
                         let mut player = state.player.lock();
                         // 先对齐拔出耳机导致的暂停，下面的快照才是暂停态
                         let output_removed_generation = player
                             .take_output_removed_pause()
                             .then(|| player.loaded_generation().unwrap_or(0));
+                        let lost_session_generation = player.take_lost_output_session();
                         let snapshot = player.current_path.is_some().then(|| {
                             (
                                 player.is_playing,
@@ -318,12 +319,19 @@ fn main() {
                                 player.shared_audio_level.clone(),
                             )
                         });
-                        (snapshot, output_removed_generation)
+                        (snapshot, output_removed_generation, lost_session_generation)
                     }; // <- 锁在此释放
 
                     if let Some(request_generation) = output_removed_generation {
                         let _ = handle_ticker.emit(
                             "player:output-device-removed",
+                            serde_json::json!({ "requestGeneration": request_generation }),
+                        );
+                    }
+                    // 暂停态下输出会话重建失败被丢弃：让前端下次继续时重新装载
+                    if let Some(request_generation) = lost_session_generation {
+                        let _ = handle_ticker.emit(
+                            "player:output-session-lost",
                             serde_json::json!({ "requestGeneration": request_generation }),
                         );
                     }
