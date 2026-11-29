@@ -320,6 +320,28 @@ impl PlayerEngine {
         true
     }
 
+    /// 前端收到拔出通知时确认：这次播放仍处于暂停态才需要同步暂停。
+    /// 通知发出后用户若已继续播放，继续命令先到后端，这里会返回 false
+    pub fn output_removed_pause_applies(&self, request_generation: u64) -> bool {
+        self.loaded_generation == Some(request_generation) && !self.is_playing
+    }
+
+    /// seek 不改变暂停与否：推进代际时让尚未对齐的拔出信号跟上，否则会被误判为用户操作过而作废。
+    /// 持信号锁推进，音频线程写信号时在同一把锁里读代际，两者不会交错
+    fn advance_transition_for_seek(&self) {
+        let mut signal = self
+            .output_removed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let previous = self.transition_generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(pending) = signal
+            .as_mut()
+            .filter(|pending| pending.transition_generation == previous)
+        {
+            pending.transition_generation = previous + 1;
+        }
+    }
+
     pub fn resume(&mut self) {
         // 设备刚被拔出、状态还没对齐时 is_playing 仍为 true，先对齐，否则这次继续会被吞掉
         self.take_output_removed_pause();
@@ -495,7 +517,7 @@ impl PlayerEngine {
         }
         let seeking_after_end = self.ended_transition().is_some();
         let position_ms = clamp_position(position_ms, self.duration_ms);
-        self.transition_generation.fetch_add(1, Ordering::AcqRel);
+        self.advance_transition_for_seek();
         let seek_generation = self.seek_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let (reply_tx, reply_rx) = mpsc::channel();
         self.cmd_tx

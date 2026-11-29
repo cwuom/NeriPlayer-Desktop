@@ -27,6 +27,18 @@ pub async fn toggle_play_pause(state: State<'_, AppState>) -> AppResult<bool> {
     Ok(player.is_playing)
 }
 
+/// 前端处理拔出通知前确认后端仍是暂停态，避免覆盖通知发出后用户的继续操作
+#[tauri::command]
+pub async fn confirm_output_removed_pause(
+    request_generation: u64,
+    state: State<'_, AppState>,
+) -> AppResult<bool> {
+    Ok(state
+        .player
+        .lock()
+        .output_removed_pause_applies(request_generation))
+}
+
 #[tauri::command]
 pub async fn set_volume(level: f32, state: State<'_, AppState>) -> AppResult<()> {
     state.player.lock().set_volume(level);

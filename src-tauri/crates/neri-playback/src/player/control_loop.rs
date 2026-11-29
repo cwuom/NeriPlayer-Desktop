@@ -60,9 +60,11 @@ fn pause_for_removed_output(
         "output device removed, playback paused generation={}",
         session.playback_generation,
     );
-    *output_removed
+    // 代际在信号锁内读取，引擎的 seek 持同一把锁推进代际，避免读到旧代际后被 seek 作废
+    let mut signal = output_removed
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(OutputRemovedPause {
+        .unwrap_or_else(PoisonError::into_inner);
+    *signal = Some(OutputRemovedPause {
         playback_generation: session.playback_generation,
         transition_generation: transition_generation.load(Ordering::Acquire),
     });

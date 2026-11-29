@@ -1980,8 +1980,14 @@ fn remote_cache_entry_follows_the_committed_session() {
 #[test]
 fn removed_output_device_is_detected_only_when_the_current_one_disappears() {
     let speaker_only = vec!["speaker".to_string()];
-    assert!(super::output_device_removed(Some("headphones"), &speaker_only));
-    assert!(!super::output_device_removed(Some("speaker"), &speaker_only));
+    assert!(super::output_device_removed(
+        Some("headphones"),
+        &speaker_only
+    ));
+    assert!(!super::output_device_removed(
+        Some("speaker"),
+        &speaker_only
+    ));
     // 插上新设备（默认设备变了但旧设备还在）不算拔出，照常切换继续播
     let both = vec!["speaker".to_string(), "headphones".to_string()];
     assert!(!super::output_device_removed(Some("speaker"), &both));
@@ -2032,4 +2038,26 @@ fn resume_right_after_output_removal_is_not_swallowed() {
     player.resume();
     assert!(matches!(commands.try_recv(), Ok(AudioCmd::Resume)));
     assert!(player.is_playing);
+}
+
+#[test]
+fn output_removal_signal_survives_a_seek_before_the_ticker_reconciles() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    // seek 保留会话的暂停态，信号不能因代际推进被当作用户操作而作废
+    let _seek = player.request_seek(60, 8).unwrap();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+}
+
+#[test]
+fn removal_notice_applies_only_while_the_same_playback_stays_paused() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    assert!(player.take_output_removed_pause());
+    assert!(player.output_removed_pause_applies(8));
+    assert!(!player.output_removed_pause_applies(9));
+    // 通知发出后用户已继续播放：前端不能再把它暂停
+    player.resume();
+    assert!(!player.output_removed_pause_applies(8));
 }

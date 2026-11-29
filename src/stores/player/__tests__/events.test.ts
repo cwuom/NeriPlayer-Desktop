@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
-type EventHandler = (event: { payload: unknown }) => void
+type EventHandler = (event: { payload: unknown }) => unknown
 
 const listeners = new Map<string, EventHandler>()
+const invoke = vi.fn()
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (event: string, handler: EventHandler) => {
@@ -12,10 +13,15 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }))
 
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (command: string, args?: unknown) => invoke(command, args),
+}))
+
 import { createPlayerEvents, type PlayerEventsContext } from '../events'
 
 function setup(options: { playing: boolean, currentRequest: number }) {
   const isPlaying = ref(options.playing)
+  const commandSequence = ref(0)
   const pause = vi.fn(async () => {})
   const noop = () => {}
   const ctx: PlayerEventsContext = {
@@ -25,6 +31,7 @@ function setup(options: { playing: boolean, currentRequest: number }) {
     beatImpulse: ref(0),
     isCurrentRequest: token => token === options.currentRequest,
     isLoadedRequest: token => token === options.currentRequest,
+    lastCommandSequence: () => commandSequence.value,
     hasPendingSeek: () => false,
     isWithinSeekGuard: () => false,
     isInterpolating: () => false,
@@ -44,32 +51,63 @@ function setup(options: { playing: boolean, currentRequest: number }) {
     seekTo: vi.fn(async () => {}),
   }
   createPlayerEvents(ctx).initEvents()
-  return { pause, isPlaying }
+  return { pause, isPlaying, commandSequence }
 }
 
-function emitOutputRemoved(requestGeneration: number) {
-  listeners.get('player:output-device-removed')?.({ payload: { requestGeneration } })
+async function emitOutputRemoved(requestGeneration: number) {
+  await listeners.get('player:output-device-removed')?.({ payload: { requestGeneration } })
 }
 
 describe('player events: output device removed', () => {
-  beforeEach(() => listeners.clear())
+  beforeEach(() => {
+    listeners.clear()
+    invoke.mockReset()
+    invoke.mockResolvedValue(true)
+  })
 
-  it('pauses as a safety action so a listen-together restriction cannot block it', () => {
+  it('pauses as a safety action once the backend confirms it is still paused', async () => {
     const { pause } = setup({ playing: true, currentRequest: 7 })
-    emitOutputRemoved(7)
+    await emitOutputRemoved(7)
+    expect(invoke).toHaveBeenCalledWith('confirm_output_removed_pause', { requestGeneration: 7 })
     expect(pause).toHaveBeenCalledOnce()
     expect(pause).toHaveBeenCalledWith('local_safety')
   })
 
-  it('ignores a notice for a superseded playback request', () => {
-    const { pause } = setup({ playing: true, currentRequest: 8 })
-    emitOutputRemoved(7)
+  it('keeps a resume that reached the backend after the notice was emitted', async () => {
+    invoke.mockResolvedValue(false)
+    const { pause } = setup({ playing: true, currentRequest: 7 })
+    await emitOutputRemoved(7)
     expect(pause).not.toHaveBeenCalled()
   })
 
-  it('does nothing when already paused', () => {
+  it('keeps a playback control issued while the confirmation is in flight', async () => {
+    const { pause, commandSequence } = setup({ playing: true, currentRequest: 7 })
+    invoke.mockImplementation(async () => {
+      commandSequence.value++
+      return true
+    })
+    await emitOutputRemoved(7)
+    expect(pause).not.toHaveBeenCalled()
+  })
+
+  it('still pauses for safety when the confirmation fails', async () => {
+    invoke.mockRejectedValue(new Error('ipc closed'))
+    const { pause } = setup({ playing: true, currentRequest: 7 })
+    await emitOutputRemoved(7)
+    expect(pause).toHaveBeenCalledWith('local_safety')
+  })
+
+  it('ignores a notice for a superseded playback request', async () => {
+    const { pause } = setup({ playing: true, currentRequest: 8 })
+    await emitOutputRemoved(7)
+    expect(invoke).not.toHaveBeenCalled()
+    expect(pause).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when already paused', async () => {
     const { pause } = setup({ playing: false, currentRequest: 7 })
-    emitOutputRemoved(7)
+    await emitOutputRemoved(7)
+    expect(invoke).not.toHaveBeenCalled()
     expect(pause).not.toHaveBeenCalled()
   })
 })

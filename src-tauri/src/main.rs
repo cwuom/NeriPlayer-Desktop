@@ -501,6 +501,7 @@ fn main() {
             player_cmd::pause,
             player_cmd::resume,
             player_cmd::toggle_play_pause,
+            player_cmd::confirm_output_removed_pause,
             player_cmd::set_volume,
             player_cmd::list_audio_output_devices,
             player_cmd::set_audio_output_device,

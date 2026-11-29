@@ -1,4 +1,5 @@
 import { ref, type Ref } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { createLogger } from '@/utils/logger'
 import type { TrackInfo } from '@/types/track'
@@ -15,6 +16,8 @@ export interface PlayerEventsContext {
   isCurrentRequest: (token: number) => boolean
   /** 后端当前装载的正是 token 这次请求 */
   isLoadedRequest: (token: number) => boolean
+  /** 每次播放控制（播放、暂停、继续、seek 等）递增 */
+  lastCommandSequence: () => number
   /** 有 seek 还在等后端位置收敛 */
   hasPendingSeek: () => boolean
   /** seek 刚发出，后端还可能报告旧位置 */
@@ -40,7 +43,7 @@ export interface PlayerEventsContext {
 /** 后端播放事件与系统媒体键的监听（首次播放时才注册），以及原生曲终通知的去重 */
 export function createPlayerEvents(ctx: PlayerEventsContext) {
   const {
-    currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, hasPendingSeek,
+    currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, hasPendingSeek,
     isWithinSeekGuard, isInterpolating, _startInterpolationLoop, shouldAcceptPositionAfterSeek,
     normalizePositionAfterPause, commitBackendPosition, maybeAutoSkipBiliVideoInterval, maybePersistProgress,
     recoverStalledPlayback, handleTrackEnded, resume, pause, togglePlayPause, next, previous, seekTo,
@@ -118,8 +121,22 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
 
     // 正在用的输出设备被拔出（耳机、蓝牙断开）：后端已立即暂停，这里同步成暂停态。
     // 和睡眠定时一样属于安全操作，一起听里也要生效
-    listen<{ requestGeneration: number }>('player:output-device-removed', (e) => {
-      if (!isCurrentRequest(e.payload.requestGeneration) || !isPlaying.value) return
+    // 通知发出后用户可能已经继续播放（同一 tick 先发出的媒体键、等待期间的操作），
+    // 先向后端确认仍是暂停态，等待期间又有新的播放控制也放弃，不覆盖用户的意图
+    listen<{ requestGeneration: number }>('player:output-device-removed', async (e) => {
+      const { requestGeneration } = e.payload
+      if (!isCurrentRequest(requestGeneration) || !isPlaying.value) return
+      const sequence = lastCommandSequence()
+      let stillPaused: boolean
+      try {
+        stillPaused = await invoke<boolean>('confirm_output_removed_pause', { requestGeneration })
+      } catch (error) {
+        // 确认不了时按安全优先处理：宁可暂停，也不要从外放出声
+        log.warn('output removal confirmation failed:', error)
+        stillPaused = true
+      }
+      if (!stillPaused || sequence !== lastCommandSequence()
+        || !isCurrentRequest(requestGeneration) || !isPlaying.value) return
       void pause('local_safety')
     })
 
