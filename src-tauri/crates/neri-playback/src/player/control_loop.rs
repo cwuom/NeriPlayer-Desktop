@@ -156,7 +156,25 @@ fn audio_control_loop(
         );
         let Some(command) = command else { continue };
         match command {
-            AudioCmd::OutputDevicesListed { available, default } => {
+            AudioCmd::OutputDevicesListed {
+                available,
+                default,
+                sound_server_sink_removed,
+            } => {
+                // 声音服务器移除了在用的 sink（如蓝牙断开）：ALSA 这边设备都还在、不需要切换，
+                // 所以要在下面判断切换之前处理。只对经由服务器输出的 PCM 生效，没档案时用的是默认 PCM
+                if sound_server_sink_removed
+                    && output_profile
+                        .profile
+                        .as_ref()
+                        .is_none_or(|profile| routes_through_sound_server(&profile.name))
+                {
+                    pause_for_removed_output(
+                        current.as_ref(),
+                        &transition_generation,
+                        &output_removed,
+                    );
+                }
                 let Some(name) = output_device_to_switch(
                     output_profile.preferred_name.as_deref(),
                     &available,

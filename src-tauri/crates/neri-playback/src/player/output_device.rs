@@ -340,6 +340,51 @@ pub(super) fn output_device_removed(current: Option<&str>, available: &[String])
     current.is_some_and(|name| !available.iter().any(|item| item == name))
 }
 
+/// 走声音服务器的 ALSA PCM：真正的输出设备是服务器的默认 sink，PCM 本身不会随设备消失
+pub(super) fn routes_through_sound_server(pcm_name: &str) -> bool {
+    matches!(pcm_name, "default" | "pipewire" | "pulse")
+}
+
+/// 跟踪声音服务器（PipeWire / PulseAudio）的默认 sink
+///
+/// 蓝牙耳机断开时服务器移除它的 sink、把流改路由到剩下的 sink，ALSA 枚举和 cpal
+/// 流错误都看不出来。只在播放中查询默认 sink（一次轻量 `pactl`），默认 sink 变了
+/// 才列一次 sink，判断原来那个是不是已经没了。
+#[cfg(any(target_os = "linux", test))]
+#[derive(Default)]
+pub(super) struct SoundServerSinkWatch {
+    last_default: Option<String>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl SoundServerSinkWatch {
+    /// 返回 true 表示播放中在用的默认 sink 已从服务器消失。
+    /// 空闲时清掉基线，免得恢复播放时把暂停期间的变化当成刚刚拔出
+    pub(super) fn observe(
+        &mut self,
+        active: bool,
+        current_default: impl FnOnce() -> Option<String>,
+        sink_names: impl FnOnce() -> Option<Vec<String>>,
+    ) -> bool {
+        if !active {
+            self.last_default = None;
+            return false;
+        }
+        let Some(current) = current_default() else {
+            return false;
+        };
+        let Some(previous) = self
+            .last_default
+            .replace(current.clone())
+            .filter(|previous| *previous != current)
+        else {
+            return false;
+        };
+        // 默认 sink 变了但原来那个还在：插入了新设备或手动切换，照常播放
+        sink_names().is_some_and(|names| !names.contains(&previous))
+    }
+}
+
 /// Snapshot for the device watcher: ALSA device names plus the ALSA default.
 ///
 /// Deliberately not `list_audio_output_devices()`: that one may list sound server
@@ -371,7 +416,17 @@ pub(super) fn spawn_output_device_watch(
         .spawn(move || {
             let mut last_error: Option<String> = None;
             let mut active = false;
+            #[cfg(target_os = "linux")]
+            let mut sink_watch = SoundServerSinkWatch::default();
             while wait_for_output_device_poll(&activity_rx, &mut active) {
+                #[cfg(target_os = "linux")]
+                let sound_server_sink_removed = sink_watch.observe(
+                    active,
+                    crate::system_sinks::default_sink,
+                    crate::system_sinks::sink_names,
+                );
+                #[cfg(not(target_os = "linux"))]
+                let sound_server_sink_removed = false;
                 let (available, default) = match poll_alsa_output_devices() {
                     Ok(snapshot) => {
                         if last_error.take().is_some() {
@@ -389,7 +444,11 @@ pub(super) fn spawn_output_device_watch(
                     }
                 };
                 if commands
-                    .send(AudioCmd::OutputDevicesListed { available, default })
+                    .send(AudioCmd::OutputDevicesListed {
+                        available,
+                        default,
+                        sound_server_sink_removed,
+                    })
                     .is_err()
                 {
                     break;

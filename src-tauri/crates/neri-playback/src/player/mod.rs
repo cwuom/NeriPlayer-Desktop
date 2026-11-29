@@ -281,6 +281,8 @@ enum AudioCmd {
     OutputDevicesListed {
         available: Vec<String>,
         default: Option<String>,
+        /// Linux 声音服务器下播放中在用的默认 sink 已消失（ALSA 枚举看不出来）
+        sound_server_sink_removed: bool,
     },
     /// 输出设备失效（拔掉耳机/蓝牙断连等，由 cpal 流错误回调上报）。
     /// 控制线程收到后丢弃缓存的设备档案并以当前默认设备原地重建会话

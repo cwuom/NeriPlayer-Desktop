@@ -2124,3 +2124,53 @@ fn removal_signal_waits_for_the_fade_in_resume_commit() {
     assert!(player.take_output_removed_pause());
     assert!(!player.is_playing);
 }
+
+fn sinks(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|name| name.to_string()).collect())
+}
+
+#[test]
+fn sound_server_sink_removal_is_reported_when_the_used_sink_disappears() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    // 第一次只建立基线
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    // 蓝牙断开：默认 sink 换成外放，原来的 bluez 不在列表里
+    assert!(watch.observe(true, || Some("speaker".into()), || sinks(&["speaker"])));
+    // 之后默认 sink 不变就不再报告
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+}
+
+#[test]
+fn sound_server_default_switch_without_removal_keeps_playing() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+    // 插上蓝牙耳机或手动切换：原来的 speaker 还在
+    assert!(!watch.observe(
+        true,
+        || Some("bluez".into()),
+        || sinks(&["speaker", "bluez"])
+    ));
+    // 列不出 sink 时不确定，不暂停
+    assert!(!watch.observe(true, || Some("hdmi".into()), || None));
+}
+
+#[test]
+fn sound_server_sink_watch_resets_its_baseline_while_idle() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    // 暂停期间不查询，基线清空；恢复播放时的默认 sink 是新基线，不算刚拔出
+    assert!(!watch.observe(false, || unreachable!(), || unreachable!()));
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+    // 查询失败时保留原基线
+    assert!(!watch.observe(true, || None, || unreachable!()));
+    assert!(watch.observe(true, || Some("hdmi".into()), || sinks(&["hdmi"])));
+}
+
+#[test]
+fn only_sound_server_pcms_follow_sink_removal() {
+    assert!(super::routes_through_sound_server("default"));
+    assert!(super::routes_through_sound_server("pipewire"));
+    assert!(super::routes_through_sound_server("pulse"));
+    assert!(!super::routes_through_sound_server("front:CARD=USB0,DEV=0"));
+    assert!(!super::routes_through_sound_server("hw:CARD=PCH,DEV=0"));
+}
