@@ -350,8 +350,8 @@ impl PlayerEngine {
             && self.output_removed_transition == Some(self.transition_generation())
     }
 
-    /// seek 不改变暂停与否：推进代际时让拔出信号和拔出暂停记录跟上，否则会被误判为用户操作过而作废。
-    /// 持信号锁推进，音频线程写信号时在同一把锁里读代际，两者不会交错
+    /// seek 不改变暂停与否：推进代际时让拔出信号、拔出暂停记录和未提交的淡入继续标记一起跟上，
+    /// 否则会被误判为用户操作过而作废。持信号锁推进，音频线程写信号时在同一把锁里读代际，两者不会交错
     fn advance_transition_for_seek(&mut self) {
         let mut signal = self
             .output_removed
@@ -364,9 +364,13 @@ impl PlayerEngine {
         {
             pending.transition_generation = previous + 1;
         }
-        if self.output_removed_transition == Some(previous) {
-            self.output_removed_transition = Some(previous + 1);
-        }
+        let carry = |marker: &mut Option<u64>| {
+            if *marker == Some(previous) {
+                *marker = Some(previous + 1);
+            }
+        };
+        carry(&mut self.output_removed_transition);
+        carry(&mut self.fade_resume_transition);
     }
 
     pub fn resume(&mut self) {

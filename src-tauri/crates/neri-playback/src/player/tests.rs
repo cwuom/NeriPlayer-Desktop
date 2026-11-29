@@ -2194,3 +2194,19 @@ fn removal_pause_records_the_generation_from_before_a_concurrent_resume() {
     assert!(!player.take_output_removed_pause());
     assert!(player.is_playing);
 }
+
+#[test]
+fn removal_signal_waits_for_the_fade_in_commit_across_a_seek() {
+    let (mut player, _commands) = player_without_output(8);
+    player.is_playing = false;
+    let _fade = player.request_resume_with_fade(300).unwrap();
+    signal_output_removed(&player, 8);
+    // 提交淡入前用户 seek 了一下：信号和淡入标记都要带到新代际
+    let _seek = player.request_seek(60, 8).unwrap();
+    assert!(!player.take_output_removed_pause());
+    assert!(player.output_removed.lock().unwrap().is_some());
+
+    player.commit_fade_resume();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+}
