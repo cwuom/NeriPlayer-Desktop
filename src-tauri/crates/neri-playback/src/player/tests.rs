@@ -137,8 +137,14 @@ fn output_device_watch_polls_on_playback_start_after_idle_updates() {
     sender.send(false).unwrap();
     sender.send(true).unwrap();
     let mut active = false;
-    assert!(super::wait_for_output_device_poll(&receiver, &mut active));
+    let mut went_inactive = false;
+    assert!(super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
     assert!(active);
+    assert!(went_inactive);
 }
 
 #[test]
@@ -148,8 +154,14 @@ fn output_device_watch_does_not_poll_on_pause_or_duplicate_updates() {
     sender.send(false).unwrap();
     drop(sender);
     let mut active = true;
-    assert!(!super::wait_for_output_device_poll(&receiver, &mut active));
+    let mut went_inactive = false;
+    assert!(!super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
     assert!(!active);
+    assert!(went_inactive);
 }
 
 #[test]
@@ -157,7 +169,13 @@ fn output_device_watch_exits_when_the_controller_disconnects() {
     let (sender, receiver) = std::sync::mpsc::channel();
     drop(sender);
     let mut active = false;
-    assert!(!super::wait_for_output_device_poll(&receiver, &mut active));
+    let mut went_inactive = false;
+    assert!(!super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
+    assert!(!went_inactive);
 }
 
 #[test]
@@ -2209,4 +2227,26 @@ fn removal_signal_waits_for_the_fade_in_commit_across_a_seek() {
     player.commit_fade_resume();
     assert!(player.take_output_removed_pause());
     assert!(!player.is_playing);
+}
+
+#[test]
+fn quick_pause_and_resume_is_reported_so_the_sink_baseline_resets() {
+    // 播放中暂停又在空闲轮询前恢复：等待函数只在恢复时返回，但要告诉调用方暂停过
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender.send(false).unwrap();
+    sender.send(true).unwrap();
+    let mut active = true;
+    let mut went_inactive = false;
+    assert!(super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
+    assert!(active && went_inactive);
+
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    watch.reset();
+    // 暂停期间拔掉了耳机，恢复后的默认 sink 是新基线，不是刚拔出
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
 }

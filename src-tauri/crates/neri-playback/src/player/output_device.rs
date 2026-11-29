@@ -358,6 +358,10 @@ pub(super) struct SoundServerSinkWatch {
 
 #[cfg(any(target_os = "linux", test))]
 impl SoundServerSinkWatch {
+    pub(super) fn reset(&mut self) {
+        self.last_default = None;
+    }
+
     /// 返回 true 表示播放中在用的默认 sink 已从服务器消失。
     /// 空闲时清掉基线，免得恢复播放时把暂停期间的变化当成刚刚拔出
     pub(super) fn observe(
@@ -367,7 +371,7 @@ impl SoundServerSinkWatch {
         sink_names: impl FnOnce() -> Option<Vec<String>>,
     ) -> bool {
         if !active {
-            self.last_default = None;
+            self.reset();
             return false;
         }
         let Some(current) = current_default() else {
@@ -416,9 +420,15 @@ pub(super) fn spawn_output_device_watch(
         .spawn(move || {
             let mut last_error: Option<String> = None;
             let mut active = false;
+            let mut went_inactive = false;
             #[cfg(target_os = "linux")]
             let mut sink_watch = SoundServerSinkWatch::default();
-            while wait_for_output_device_poll(&activity_rx, &mut active) {
+            while wait_for_output_device_poll(&activity_rx, &mut active, &mut went_inactive) {
+                // 暂停过（哪怕很快又恢复）就丢掉基线，暂停期间拔掉的设备不算恢复后刚拔出
+                #[cfg(target_os = "linux")]
+                if std::mem::take(&mut went_inactive) {
+                    sink_watch.reset();
+                }
                 #[cfg(target_os = "linux")]
                 let sound_server_sink_removed = sink_watch.observe(
                     active,
@@ -464,9 +474,11 @@ pub(super) fn spawn_output_device_watch(
     }
 }
 
+/// `went_inactive` 记下等待期间是否收到过“停止播放”，暂停后很快恢复时不会单独轮询一次
 pub(super) fn wait_for_output_device_poll(
     receiver: &mpsc::Receiver<bool>,
     active: &mut bool,
+    went_inactive: &mut bool,
 ) -> bool {
     loop {
         let interval = if *active {
@@ -476,6 +488,7 @@ pub(super) fn wait_for_output_device_poll(
         };
         match receiver.recv_timeout(interval) {
             Ok(next_active) => {
+                *went_inactive |= !next_active;
                 let started_playing = next_active && !*active;
                 *active = next_active;
                 // 状态变化直接唤醒，不需要另设空闲 tick；恢复播放时立即检查设备
