@@ -56,6 +56,12 @@ pub struct ExclusiveStream {
     pub buffer_frames: u32,
 }
 
+pub struct ExclusiveStreamError {
+    pub message: String,
+    /// 端点失效（设备被拔出或禁用）
+    pub device_removed: bool,
+}
+
 impl ExclusiveStream {
     /// endpoint 为 None 时用系统默认输出；名字与 cpal 的设备名（友好名称）一致
     pub fn open<R, E>(
@@ -67,7 +73,7 @@ impl ExclusiveStream {
     ) -> Result<Self, String>
     where
         R: FnMut(ExclusiveBuffer<'_>) + Send + 'static,
-        E: FnMut(String) + Send + 'static,
+        E: FnMut(ExclusiveStreamError) + Send + 'static,
     {
         let (commands, command_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -163,7 +169,7 @@ fn run<R, E>(
     ready: mpsc::SyncSender<Result<(ExclusiveFormat, u32), String>>,
 ) where
     R: FnMut(ExclusiveBuffer<'_>),
-    E: FnMut(String),
+    E: FnMut(ExclusiveStreamError),
 {
     if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
         let _ = ready.send(Err(format!("CoInitializeEx failed: {error}")));
@@ -214,7 +220,10 @@ fn run<R, E>(
         match command {
             Some(Command::Play) if !running => {
                 if let Err(error) = unsafe { opened.client.Start() } {
-                    on_error(format!("exclusive Start failed: {error}"));
+                    on_error(ExclusiveStreamError {
+                        message: format!("exclusive Start failed: {error}"),
+                        device_removed: error.code() == AUDCLNT_E_DEVICE_INVALIDATED,
+                    });
                     break;
                 }
                 running = true;
@@ -263,16 +272,21 @@ fn run<R, E>(
     let _ = unsafe { opened.client.Stop() };
 }
 
-fn report_stream_error<E: FnMut(String)>(
+fn report_stream_error<E: FnMut(ExclusiveStreamError)>(
     on_error: &mut E,
     step: &str,
     error: &windows::core::Error,
 ) {
-    if error.code() == AUDCLNT_E_DEVICE_INVALIDATED {
-        on_error(format!("exclusive output device invalidated during {step}"));
+    let device_removed = error.code() == AUDCLNT_E_DEVICE_INVALIDATED;
+    let message = if device_removed {
+        format!("exclusive output device invalidated during {step}")
     } else {
-        on_error(format!("exclusive {step} failed: {error}"));
-    }
+        format!("exclusive {step} failed: {error}")
+    };
+    on_error(ExclusiveStreamError {
+        message,
+        device_removed,
+    });
 }
 
 unsafe fn prefill_silence(opened: &Opened) -> Result<(), String> {

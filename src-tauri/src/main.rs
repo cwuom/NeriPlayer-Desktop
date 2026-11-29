@@ -302,9 +302,14 @@ fn main() {
                     }
 
                     // 快速快照（锁持有 <1μs）
-                    let snapshot = {
-                        let player = state.player.lock();
-                        player.current_path.is_some().then(|| {
+                    let (snapshot, output_removed_generation, lost_session_generation) = {
+                        let mut player = state.player.lock();
+                        // 先对齐拔出耳机导致的暂停，下面的快照才是暂停态
+                        let output_removed_generation = player
+                            .take_output_removed_pause()
+                            .then(|| player.loaded_generation().unwrap_or(0));
+                        let lost_session_generation = player.take_lost_output_session();
+                        let snapshot = player.current_path.is_some().then(|| {
                             (
                                 player.is_playing,
                                 player.position_ms(),
@@ -313,8 +318,23 @@ fn main() {
                                 player.ended_transition(),
                                 player.shared_audio_level.clone(),
                             )
-                        })
+                        });
+                        (snapshot, output_removed_generation, lost_session_generation)
                     }; // <- 锁在此释放
+
+                    if let Some(request_generation) = output_removed_generation {
+                        let _ = handle_ticker.emit(
+                            "player:output-device-removed",
+                            serde_json::json!({ "requestGeneration": request_generation }),
+                        );
+                    }
+                    // 暂停态下输出会话重建失败被丢弃：让前端下次继续时重新装载
+                    if let Some(request_generation) = lost_session_generation {
+                        let _ = handle_ticker.emit(
+                            "player:output-session-lost",
+                            serde_json::json!({ "requestGeneration": request_generation }),
+                        );
+                    }
 
                     // 托盘更新会等主线程执行，必须在 player 锁外调用
                     tray_cmd::sync_playing(
@@ -489,6 +509,7 @@ fn main() {
             player_cmd::pause,
             player_cmd::resume,
             player_cmd::toggle_play_pause,
+            player_cmd::confirm_output_removed_pause,
             player_cmd::set_volume,
             player_cmd::list_audio_output_devices,
             player_cmd::set_audio_output_device,

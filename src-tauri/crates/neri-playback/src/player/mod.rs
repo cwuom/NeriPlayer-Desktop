@@ -281,14 +281,32 @@ enum AudioCmd {
     OutputDevicesListed {
         available: Vec<String>,
         default: Option<String>,
+        /// Linux 声音服务器下播放中在用的默认 sink 已消失（ALSA 枚举看不出来）
+        sound_server_sink_removed: bool,
+        /// 这轮观察开始时的共享播放代际，用来排除已被新播放请求取代的观察
+        observed_playback_generation: u64,
     },
     /// 输出设备失效（拔掉耳机/蓝牙断连等，由 cpal 流错误回调上报）。
     /// 控制线程收到后丢弃缓存的设备档案并以当前默认设备原地重建会话
     DeviceLost {
         playback_generation: u64,
         session_cancelled: Arc<AtomicBool>,
+        /// 设备本身没了（而不是流出了别的错）：正在播放就先暂停，不能改从外放出声
+        device_removed: bool,
     },
 }
+
+/// 控制线程因输出设备被拔出而自行暂停的那一刻；引擎据此把 `is_playing` 对齐为暂停
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OutputRemovedPause {
+    playback_generation: u64,
+    transition_generation: u64,
+}
+
+type OutputRemovedSignal = Arc<Mutex<Option<OutputRemovedPause>>>;
+
+/// 输出会话重建失败、会话已被丢弃的那次播放代际
+type OutputSessionLostSignal = Arc<Mutex<Option<u64>>>;
 
 #[derive(Clone)]
 pub struct PlaybackStarted {
@@ -557,6 +575,12 @@ pub struct PlayerEngine {
     ended_transition: Option<u64>,
     clock: Option<Arc<PlaybackClock>>,
     audio_info: Option<SourceAudioInfo>,
+    output_removed: OutputRemovedSignal,
+    /// 因拔出而暂停后的切换代际；seek 会带着它前进，其余控制推进代际即失效
+    output_removed_transition: Option<u64>,
+    /// 两段式淡入继续已发出、尚未 commit_fade_resume 时的切换代际
+    fade_resume_transition: Option<u64>,
+    output_session_lost: OutputSessionLostSignal,
 }
 
 impl Default for PlayerEngine {

@@ -137,8 +137,14 @@ fn output_device_watch_polls_on_playback_start_after_idle_updates() {
     sender.send(false).unwrap();
     sender.send(true).unwrap();
     let mut active = false;
-    assert!(super::wait_for_output_device_poll(&receiver, &mut active));
+    let mut went_inactive = false;
+    assert!(super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
     assert!(active);
+    assert!(went_inactive);
 }
 
 #[test]
@@ -148,8 +154,14 @@ fn output_device_watch_does_not_poll_on_pause_or_duplicate_updates() {
     sender.send(false).unwrap();
     drop(sender);
     let mut active = true;
-    assert!(!super::wait_for_output_device_poll(&receiver, &mut active));
+    let mut went_inactive = false;
+    assert!(!super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
     assert!(!active);
+    assert!(went_inactive);
 }
 
 #[test]
@@ -157,7 +169,13 @@ fn output_device_watch_exits_when_the_controller_disconnects() {
     let (sender, receiver) = std::sync::mpsc::channel();
     drop(sender);
     let mut active = false;
-    assert!(!super::wait_for_output_device_poll(&receiver, &mut active));
+    let mut went_inactive = false;
+    assert!(!super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
+    assert!(!went_inactive);
 }
 
 #[test]
@@ -387,6 +405,10 @@ fn player_without_output(generation: u64) -> (super::PlayerEngine, mpsc::Receive
             ended_transition: None,
             clock: Some(Arc::new(PlaybackClock::new(42))),
             audio_info: None,
+            output_removed: super::OutputRemovedSignal::default(),
+            output_removed_transition: None,
+            fade_resume_transition: None,
+            output_session_lost: super::OutputSessionLostSignal::default(),
         },
         receiver,
     )
@@ -1974,4 +1996,344 @@ fn remote_cache_entry_follows_the_committed_session() {
     assert_eq!(player.current_cache_entry.as_deref(), Some("ab12"));
     player.stop();
     assert!(player.current_cache_entry.is_none());
+}
+
+#[test]
+fn removed_output_device_is_detected_only_when_the_current_one_disappears() {
+    let speaker_only = vec!["speaker".to_string()];
+    assert!(super::output_device_removed(
+        Some("headphones"),
+        &speaker_only
+    ));
+    assert!(!super::output_device_removed(
+        Some("speaker"),
+        &speaker_only
+    ));
+    // 插上新设备（默认设备变了但旧设备还在）不算拔出，照常切换继续播
+    let both = vec!["speaker".to_string(), "headphones".to_string()];
+    assert!(!super::output_device_removed(Some("speaker"), &both));
+    assert!(!super::output_device_removed(None, &speaker_only));
+}
+
+fn signal_output_removed(player: &super::PlayerEngine, playback_generation: u64) {
+    *player.output_removed.lock().unwrap() = Some(super::OutputRemovedPause {
+        playback_generation,
+        transition_generation: player.transition_generation(),
+    });
+}
+
+#[test]
+fn output_removal_pauses_the_engine_once() {
+    let (mut player, commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    let before = player.transition_generation();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+    // 旧的继续/暂停命令按代际作废，后续用户操作要能正常生效
+    assert!(player.transition_generation() > before);
+    // 音频线程已自行暂停，不需要再发命令
+    assert!(commands.try_recv().is_err());
+    assert!(!player.take_output_removed_pause());
+}
+
+#[test]
+fn output_removal_signal_is_dropped_after_a_newer_user_action_or_track() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    player.pause();
+    player.resume();
+    assert!(!player.take_output_removed_pause());
+    assert!(player.is_playing);
+
+    let (mut player, _commands) = player_without_output(9);
+    signal_output_removed(&player, 8);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.is_playing);
+}
+
+#[test]
+fn resume_right_after_output_removal_is_not_swallowed() {
+    let (mut player, commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    // ticker 还没来得及对齐时用户就点了继续
+    player.resume();
+    assert!(matches!(commands.try_recv(), Ok(AudioCmd::Resume)));
+    assert!(player.is_playing);
+}
+
+#[test]
+fn output_removal_signal_survives_a_seek_before_the_ticker_reconciles() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    // seek 保留会话的暂停态，信号不能因代际推进被当作用户操作而作废
+    let _seek = player.request_seek(60, 8).unwrap();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+}
+
+#[test]
+fn removal_notice_applies_only_while_the_same_playback_stays_paused() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    assert!(player.take_output_removed_pause());
+    assert!(player.output_removed_pause_applies(8));
+    assert!(!player.output_removed_pause_applies(9));
+    // 通知发出后用户已继续播放：前端不能再把它暂停
+    player.resume();
+    assert!(!player.output_removed_pause_applies(8));
+}
+
+#[test]
+fn stale_removal_signal_does_not_cancel_a_queued_play_request() {
+    let (mut player, _commands) = player_without_output(8);
+    // 新请求已推进共享播放代际，旧会话 8 仍装载着，它的拔出信号迟到
+    player.playback_generation.store(9, Ordering::Release);
+    signal_output_removed(&player, 8);
+    let before = player.transition_generation();
+    assert!(!player.take_output_removed_pause());
+    assert_eq!(player.transition_generation(), before);
+    assert!(player.is_playing);
+}
+
+#[test]
+fn removal_signal_waits_for_the_startup_commit_of_its_session() {
+    let (mut player, _commands) = player_without_output(8);
+    // 音频线程已开始会话 9 并因拔出暂停了它，但 complete_start 还没提交
+    player.playback_generation.store(9, Ordering::Release);
+    signal_output_removed(&player, 9);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.output_removed.lock().unwrap().is_some());
+
+    player.loaded_generation = Some(9);
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+}
+
+#[test]
+fn removal_notice_still_applies_after_a_seek() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    assert!(player.take_output_removed_pause());
+    let _seek = player.request_seek(60, 8).unwrap();
+    assert!(player.output_removed_pause_applies(8));
+}
+
+#[test]
+fn removal_notice_does_not_apply_during_a_fade_in_resume() {
+    let (mut player, _commands) = player_without_output(8);
+    signal_output_removed(&player, 8);
+    assert!(player.take_output_removed_pause());
+    // 淡入完成前 is_playing 仍为 false，但用户已经继续播放
+    let _fade = player.request_resume_with_fade(300).unwrap();
+    assert!(!player.is_playing);
+    assert!(!player.output_removed_pause_applies(8));
+}
+
+#[test]
+fn removal_signal_waits_for_the_fade_in_resume_commit() {
+    let (mut player, _commands) = player_without_output(8);
+    player.is_playing = false;
+    let _fade = player.request_resume_with_fade(300).unwrap();
+    // 淡入已在音频线程完成并随即因拔出暂停，commit_fade_resume 还没执行
+    signal_output_removed(&player, 8);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.output_removed.lock().unwrap().is_some());
+
+    player.commit_fade_resume();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+}
+
+fn sinks(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|name| name.to_string()).collect())
+}
+
+#[test]
+fn sound_server_sink_removal_is_reported_when_the_used_sink_disappears() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    // 第一次只建立基线
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    // 蓝牙断开：默认 sink 换成外放，原来的 bluez 不在列表里
+    assert!(watch.observe(true, || Some("speaker".into()), || sinks(&["speaker"])));
+    // 之后默认 sink 不变就不再报告
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+}
+
+#[test]
+fn sound_server_default_switch_without_removal_keeps_playing() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+    // 插上蓝牙耳机或手动切换：原来的 speaker 还在
+    assert!(!watch.observe(
+        true,
+        || Some("bluez".into()),
+        || sinks(&["speaker", "bluez"])
+    ));
+    // 列不出 sink 时不确定，不暂停
+    assert!(!watch.observe(true, || Some("hdmi".into()), || None));
+}
+
+#[test]
+fn sound_server_sink_removal_is_retried_after_a_failed_sink_listing() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    // 蓝牙断开那一轮列 sink 失败：不能把外放当成新基线
+    assert!(!watch.observe(true, || Some("speaker".into()), || None));
+    // 下一轮默认 sink 仍是外放，要重新核实并报告移除
+    assert!(watch.observe(true, || Some("speaker".into()), || sinks(&["speaker"])));
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+}
+
+#[test]
+fn sound_server_sink_watch_resets_its_baseline_while_idle() {
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    // 暂停期间不查询，基线清空；恢复播放时的默认 sink 是新基线，不算刚拔出
+    assert!(!watch.observe(false, || unreachable!(), || unreachable!()));
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+    // 查询失败时保留原基线
+    assert!(!watch.observe(true, || None, || unreachable!()));
+    assert!(watch.observe(true, || Some("hdmi".into()), || sinks(&["hdmi"])));
+}
+
+#[test]
+fn only_sound_server_pcms_follow_sink_removal() {
+    assert!(super::routes_through_sound_server("default"));
+    assert!(super::routes_through_sound_server("pipewire"));
+    assert!(super::routes_through_sound_server("pulse"));
+    assert!(!super::routes_through_sound_server("front:CARD=USB0,DEV=0"));
+    assert!(!super::routes_through_sound_server("hw:CARD=PCH,DEV=0"));
+}
+
+#[test]
+fn removal_pause_records_the_generation_from_before_a_concurrent_resume() {
+    let signal = super::OutputRemovedSignal::default();
+    let transition = AtomicU64::new(4);
+    // 原生 pause 进行中，引擎那边发起了淡入继续并推进了代际
+    super::record_output_removed_pause(&signal, &transition, 8, || {
+        transition.fetch_add(1, Ordering::AcqRel);
+    });
+    let recorded = signal.lock().unwrap().unwrap();
+    assert_eq!(recorded.playback_generation, 8);
+    assert_eq!(recorded.transition_generation, 4);
+
+    // 引擎据此会作废信号，不把继续当成拔出暂停
+    let (mut player, _commands) = player_without_output(8);
+    player.transition_generation.store(5, Ordering::Release);
+    *player.output_removed.lock().unwrap() = Some(recorded);
+    assert!(!player.take_output_removed_pause());
+    assert!(player.is_playing);
+}
+
+#[test]
+fn removal_signal_waits_for_the_fade_in_commit_across_a_seek() {
+    let (mut player, _commands) = player_without_output(8);
+    player.is_playing = false;
+    let _fade = player.request_resume_with_fade(300).unwrap();
+    signal_output_removed(&player, 8);
+    // 提交淡入前用户 seek 了一下：信号和淡入标记都要带到新代际
+    let _seek = player.request_seek(60, 8).unwrap();
+    assert!(!player.take_output_removed_pause());
+    assert!(player.output_removed.lock().unwrap().is_some());
+
+    player.commit_fade_resume();
+    assert!(player.take_output_removed_pause());
+    assert!(!player.is_playing);
+}
+
+#[test]
+fn quick_pause_and_resume_is_reported_so_the_sink_baseline_resets() {
+    // 播放中暂停又在空闲轮询前恢复：等待函数只在恢复时返回，但要告诉调用方暂停过
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender.send(false).unwrap();
+    sender.send(true).unwrap();
+    let mut active = true;
+    let mut went_inactive = false;
+    assert!(super::wait_for_output_device_poll(
+        &receiver,
+        &mut active,
+        &mut went_inactive
+    ));
+    assert!(active && went_inactive);
+
+    let mut watch = super::SoundServerSinkWatch::default();
+    assert!(!watch.observe(true, || Some("bluez".into()), || unreachable!()));
+    watch.reset();
+    // 暂停期间拔掉了耳机，恢复后的默认 sink 是新基线，不是刚拔出
+    assert!(!watch.observe(true, || Some("speaker".into()), || unreachable!()));
+}
+
+#[test]
+fn sink_removal_applies_only_to_the_observed_playback() {
+    assert!(super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(8),
+        Some("default")
+    ));
+    assert!(super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(8),
+        None
+    ));
+    // 观察之后又发起了新的播放请求：不能暂停新曲目
+    assert!(!super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(9),
+        Some("default")
+    ));
+    assert!(!super::sound_server_sink_removal_applies(
+        true, 8, None, None
+    ));
+    // 明确选了 ALSA 硬件设备时不受声音服务器 sink 影响
+    assert!(!super::sound_server_sink_removal_applies(
+        true,
+        8,
+        Some(8),
+        Some("hw:CARD=PCH,DEV=0")
+    ));
+    assert!(!super::sound_server_sink_removal_applies(
+        false,
+        8,
+        Some(8),
+        Some("default")
+    ));
+}
+
+#[test]
+fn lost_output_session_is_reported_once_the_engine_is_paused() {
+    let (mut player, _commands) = player_without_output(8);
+    *player.output_session_lost.lock().unwrap() = Some(8);
+    // 播放中交给 ticker 的卡死恢复，标记保留
+    assert_eq!(player.take_lost_output_session(), None);
+    assert!(player.output_session_lost.lock().unwrap().is_some());
+
+    player.is_playing = false;
+    assert_eq!(player.take_lost_output_session(), Some(8));
+    assert_eq!(player.take_lost_output_session(), None);
+}
+
+#[test]
+fn lost_output_session_of_an_older_track_is_dropped() {
+    let (mut player, _commands) = player_without_output(9);
+    player.is_playing = false;
+    *player.output_session_lost.lock().unwrap() = Some(8);
+    assert_eq!(player.take_lost_output_session(), None);
+    assert!(player.output_session_lost.lock().unwrap().is_none());
+}
+
+#[test]
+fn lost_output_session_waits_for_the_startup_commit_of_its_session() {
+    let (mut player, _commands) = player_without_output(8);
+    player.is_playing = false;
+    // 会话 9 已在音频线程开始，重建失败被丢弃，但 complete_start 还没提交
+    player.playback_generation.store(9, Ordering::Release);
+    *player.output_session_lost.lock().unwrap() = Some(9);
+    assert_eq!(player.take_lost_output_session(), None);
+    assert!(player.output_session_lost.lock().unwrap().is_some());
+
+    player.loaded_generation = Some(9);
+    assert_eq!(player.take_lost_output_session(), Some(9));
 }
