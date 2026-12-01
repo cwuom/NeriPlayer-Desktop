@@ -8,10 +8,17 @@ import { usePlaylistFavorite } from '../usePlaylistFavorite'
 const mocks = vi.hoisted(() => ({
   router: null as ReturnType<typeof import('@/stores/__tests__/storeTestUtils').createInvokeRouter> | null,
   toasts: [] as string[],
+  listeners: [] as { event: string, handler: () => void }[],
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: Record<string, unknown>) => mocks.router!.invoke(command, args),
+}))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: (event: string, handler: () => void) => {
+    mocks.listeners.push({ event, handler })
+    return Promise.resolve(() => { mocks.listeners = mocks.listeners.filter(entry => entry.handler !== handler) })
+  },
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/utils/logger', () => ({
@@ -39,6 +46,7 @@ describe('usePlaylistFavorite', () => {
     router = createInvokeRouter()
     mocks.router = router
     mocks.toasts = []
+    mocks.listeners = []
   })
 
   it('stays unavailable until the playlist has loaded, then reads the saved state', async () => {
@@ -144,6 +152,21 @@ describe('usePlaylistFavorite', () => {
     favorite.syncLoaded()
     await flushPromises()
     expect(router.callsOf('refresh_playlist_favorite')).toHaveLength(0)
+  })
+
+  it('re-reads the saved state when a sync changes the favorites', async () => {
+    router.on('is_playlist_favorite', () => false, () => true)
+    const scope = effectScope()
+    const favorite = scope.run(() => usePlaylistFavorite(() => netease('1'), () => [track]))!
+    await flushPromises()
+    expect(favorite.isFavorite.value).toBe(false)
+
+    mocks.listeners.filter(entry => entry.event === 'playlists-changed').forEach(entry => entry.handler())
+    await flushPromises()
+    expect(favorite.isFavorite.value).toBe(true)
+
+    scope.stop()
+    expect(mocks.listeners).toHaveLength(0)
   })
 
   it('refreshes the saved snapshot after a full load and skips it before the playlist is known', async () => {
