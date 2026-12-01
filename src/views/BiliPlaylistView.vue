@@ -110,12 +110,14 @@ const { fabVisible: locateFabVisible, locate: locateCurrentTrack } = useLocateCu
 let loadGeneration = 0
 const loadingMorePages = ref(false)
 const partialLoadError = ref<string | null>(null)
+// 翻页到安全上限仍有下一页时只拿到了前面一部分，不能当收藏快照
+const detailCapped = ref(false)
 
 // 收藏歌单：收藏夹要等新鲜的文件夹信息给出归属 mid，才能区分自建 / 订阅（对齐 Android BiliPlaylistKind）
 const folderOwner = ref<{ mid: string, fid: string, name: string } | null>(null)
 const archiveKind = computed(() => (route.query.kind === 'collection' ? 'COLLECTION' : route.query.kind === 'series' ? 'SERIES' : null))
 const favoriteReady = computed(() =>
-  !error.value && !!folderName.value && !loadingMorePages.value && !partialLoadError.value
+  !error.value && !!folderName.value && !loadingMorePages.value && !partialLoadError.value && !detailCapped.value
   && (archiveKind.value !== null || folderOwner.value !== null))
 const {
   isFavorite: isFavoritePlaylist,
@@ -152,6 +154,7 @@ async function loadDetail() {
   error.value = null
   partialLoadError.value = null
   loadingMorePages.value = false
+  detailCapped.value = false
   folderOwner.value = null
   if (!mediaId) {
     error.value = t('player.load_failed')
@@ -194,6 +197,7 @@ async function loadDetail() {
       page++
       if (page > 50) break // 安全上限
     }
+    detailCapped.value = hasMore
 
     tracks.value = allItems
       .filter(item => dig(item, 'type') === 2) // 仅视频
@@ -212,7 +216,7 @@ async function loadDetail() {
       fid: String(biliOwnerId(info.fid) ?? ''),
       name: String(dig(info, 'upper', 'name') || ''),
     }
-    syncFavorite()
+    if (!detailCapped.value) syncFavorite()
     // 收藏夹归属（决定 CREATED/COLLECTED）只有新鲜的文件夹信息里有，缓存预览不记
     recordPlaylistOpen({
       source: 'bili',
@@ -271,6 +275,7 @@ async function loadArchive(request: number, contentId: number, kind: 'collection
   }
   const seen = new Set<string>()
   const collected: TrackInfo[] = []
+  let hasMore = false
   try {
     for (let page = 1; page <= ARCHIVE_MAX_PAGES; page++) {
       const loaded = await invoke<ArchivePage>('get_bili_artist_collection', { mid, contentId, kind, page })
@@ -287,12 +292,14 @@ async function loadArchive(request: number, contentId: number, kind: 'collection
       }
       if (!showingCache || !loaded.hasMore) tracks.value = [...collected]
       loadingMorePages.value = loaded.hasMore
+      hasMore = loaded.hasMore
       if (!loaded.hasMore) break
     }
     loadingMorePages.value = false
+    detailCapped.value = hasMore
     tracks.value = [...collected]
     saveDetailCache(cacheKey)
-    syncFavorite()
+    if (!detailCapped.value) syncFavorite()
     recordPlaylistOpen({
       source: 'bili',
       id: contentId,

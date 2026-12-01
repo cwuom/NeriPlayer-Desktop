@@ -232,7 +232,8 @@ async function loadDetail() {
         audioUrl: '',
       }))
     }
-    saveDetailCache(cacheKey)
+    // 缓存不记完整性：残缺结果写进去，下次预览会被当成完整列表拿去收藏
+    if (!detailIncomplete.value) saveDetailCache(cacheKey)
     recordOpen()
     // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
     if (Number(route.params.id) === id && !detailIncomplete.value) syncFavorite()
