@@ -28,6 +28,7 @@ import {
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen } from '@/modules/library/playlistUsage'
+import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import { asArray, asRecord, dig } from '@/utils/json'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 
@@ -110,6 +111,34 @@ let loadGeneration = 0
 const loadingMorePages = ref(false)
 const partialLoadError = ref<string | null>(null)
 
+// 收藏歌单：收藏夹要等新鲜的文件夹信息给出归属 mid，才能区分自建 / 订阅（对齐 Android BiliPlaylistKind）
+const folderOwner = ref<{ mid: string, fid: string, name: string } | null>(null)
+const archiveKind = computed(() => (route.query.kind === 'collection' ? 'COLLECTION' : route.query.kind === 'series' ? 'SERIES' : null))
+const favoriteReady = computed(() =>
+  !error.value && !!folderName.value && !loadingMorePages.value && (archiveKind.value !== null || folderOwner.value !== null))
+const {
+  isFavorite: isFavoritePlaylist,
+  busy: favoriteBusy,
+  toggle: toggleFavorite,
+  syncLoaded: syncFavorite,
+} = usePlaylistFavorite(
+  () => {
+    if (!favoriteReady.value) return null
+    const kind = archiveKind.value
+    return {
+      source: 'bili',
+      id: String(route.params.mediaId),
+      name: folderName.value,
+      coverUrl: coverUrl.value,
+      trackCount: mediaCount.value || tracks.value.length,
+      ...(kind
+        ? { biliKind: kind, mid: String(route.query.mid || ''), subtitle: String(route.query.uploader || '') || undefined }
+        : { mid: folderOwner.value?.mid, fid: folderOwner.value?.fid, subtitle: folderOwner.value?.name || undefined }),
+    }
+  },
+  () => tracks.value,
+)
+
 /** 收藏夹归属 id：接口给数字或字符串，其它形态视为缺失 */
 function biliOwnerId(value: unknown): string | number | undefined {
   return typeof value === 'number' || typeof value === 'string' ? value : undefined
@@ -122,6 +151,7 @@ async function loadDetail() {
   error.value = null
   partialLoadError.value = null
   loadingMorePages.value = false
+  folderOwner.value = null
   if (!mediaId) {
     error.value = t('player.load_failed')
     isLoading.value = false
@@ -176,6 +206,12 @@ async function loadDetail() {
         audioUrl: '',
       }))
     saveDetailCache(cacheKey)
+    folderOwner.value = {
+      mid: String(biliOwnerId(info.mid ?? dig(info, 'upper', 'mid')) ?? ''),
+      fid: String(biliOwnerId(info.fid) ?? ''),
+      name: String(dig(info, 'upper', 'name') || ''),
+    }
+    syncFavorite()
     // 收藏夹归属（决定 CREATED/COLLECTED）只有新鲜的文件夹信息里有，缓存预览不记
     recordPlaylistOpen({
       source: 'bili',
@@ -255,6 +291,7 @@ async function loadArchive(request: number, contentId: number, kind: 'collection
     loadingMorePages.value = false
     tracks.value = [...collected]
     saveDetailCache(cacheKey)
+    syncFavorite()
     recordPlaylistOpen({
       source: 'bili',
       id: contentId,
@@ -499,6 +536,17 @@ onMounted(() => {
             <button class="play-all-btn" @click="playAll">
               <span class="material-symbols-rounded filled">play_arrow</span>
               {{ t('player.play_all') }}
+            </button>
+            <button
+              class="hero-icon-btn favorite-btn"
+              :class="{ active: isFavoritePlaylist }"
+              :disabled="favoriteBusy || !favoriteReady"
+              :title="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-label="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-pressed="isFavoritePlaylist"
+              @click="toggleFavorite"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: isFavoritePlaylist }">favorite</span>
             </button>
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>

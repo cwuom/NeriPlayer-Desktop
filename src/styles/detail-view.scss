@@ -238,6 +238,13 @@
   .material-symbols-rounded { font-size: 21px; }
   &:hover { background: color-mix(in srgb, var(--md-on-surface) 8%, var(--md-surface-container-high)); }
   &:active { transform: scale(0.95); }
+  &:disabled { opacity: 0.45; cursor: default; transform: none; }
+
+  /* 已收藏：主色填充图标 */
+  &.active {
+    color: var(--md-primary);
+    background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-container-high));
+  }
 }
 
 /* 窄内容区：封面与信息上下排列，居中对齐 */

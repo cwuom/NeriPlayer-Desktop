@@ -30,6 +30,7 @@ import {
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen } from '@/modules/library/playlistUsage'
+import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { asArray, asRecord, dig } from '@/utils/json'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
@@ -88,6 +89,27 @@ function saveDetailCache(cacheKey: string) {
     tracks: tracks.value,
   })
 }
+
+// 收藏歌单（对齐 Android 详情页顶栏的收藏按钮）
+const favoriteReady = computed(() => !error.value && !!playlistName.value)
+const {
+  isFavorite: isFavoritePlaylist,
+  busy: favoriteBusy,
+  toggle: toggleFavorite,
+  syncLoaded: syncFavorite,
+} = usePlaylistFavorite(
+  () => (favoriteReady.value
+    ? {
+        source: props.isAlbum ? 'neteaseAlbum' : 'netease',
+        id: String(route.params.id),
+        name: playlistName.value,
+        coverUrl: coverUrl.value,
+        trackCount: trackCount.value || tracks.value.length,
+        subtitle: creator.value || undefined,
+      }
+    : null),
+  () => tracks.value,
+)
 
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, trackSearchTokens))
 
@@ -208,6 +230,7 @@ async function loadDetail() {
     }
     saveDetailCache(cacheKey)
     recordOpen()
+    syncFavorite()
   } catch (e) {
     if (await cached.shown()) recordOpen()
     else error.value = String(e ?? '') || t('player.load_failed')
@@ -465,6 +488,17 @@ onMounted(() => {
             <button class="play-all-btn" @click="playAll">
               <span class="material-symbols-rounded filled">play_arrow</span>
               {{ t('player.play_all') }}
+            </button>
+            <button
+              class="hero-icon-btn favorite-btn"
+              :class="{ active: isFavoritePlaylist }"
+              :disabled="favoriteBusy || !favoriteReady"
+              :title="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-label="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-pressed="isFavoritePlaylist"
+              @click="toggleFavorite"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: isFavoritePlaylist }">favorite</span>
             </button>
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>

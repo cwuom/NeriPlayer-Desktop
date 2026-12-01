@@ -2,8 +2,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { normalizeTrack, usePlayerStore, type TrackInfo } from '@/stores/player'
-import { fetchPlaybackStatTracks } from '@/modules/playback/playbackStatTracks'
 import {
   STATS_PERIODS,
   usePlaybackStatsStore,
@@ -27,12 +25,12 @@ import StatsBarChart from '@/components/stats/StatsBarChart.vue'
 import StatsHourlyRhythm from '@/components/stats/StatsHourlyRhythm.vue'
 import StatsRangeCompare from '@/components/stats/StatsRangeCompare.vue'
 import StatsTrackList from '@/components/stats/StatsTrackList.vue'
+import { useStatTrackPlayback } from '@/components/stats/useStatTrackPlayback'
 import { useToastStore } from '@/stores/toast'
 
 type StatsView = 'overview' | 'tracks'
 
 const router = useRouter()
-const player = usePlayerStore()
 const stats = usePlaybackStatsStore()
 const toast = useToastStore()
 const { t } = useI18n()
@@ -74,53 +72,7 @@ function selectPeriod(period: StatsPeriod) {
   stats.activePeriod = period
 }
 
-function isFilesystemPath(value: string): boolean {
-  return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('/') || value.startsWith('\\\\')
-}
-
-// 本地歌曲要有本机文件路径才能播放；其他设备同步来的 content:// 等地址在桌面端打不开
-function isPlayable(track: TrackInfo): boolean {
-  return track.source !== 'local' || isFilesystemPath(track.audioUrl)
-}
-
-const startingIdentity = ref('')
-
-/// 同步来的统计 id 和本机曲目 id 形态不同，同时比对同步身份键
-function isCurrent(item: TrackStat): boolean {
-  const current = player.currentTrack
-  return !!current && (current.id === item.id || current.playlistKey === item.identityKey)
-}
-
-/// 对齐 Android（onSongClick(listOf(stat.toSongItem()), 0)）：只播点中的这一首。
-/// 统计记录的身份由后端按同步模型还原（Android 同步来的是裸 id + 平台标记）
-/** 按统计记录还原可播放的曲目；还原不了时提示原因并返回 null */
-async function resolveStatTrack(item: TrackStat): Promise<TrackInfo | null> {
-  if (startingIdentity.value) return null
-  startingIdentity.value = item.identityKey
-  try {
-    const [raw] = await fetchPlaybackStatTracks([item.identityKey])
-    const selected = raw ? normalizeTrack(raw) : null
-    if (!selected || !isPlayable(selected)) {
-      toast.show(t(selected?.source === 'local' ? 'stats.local_file_unavailable' : 'stats.track_unavailable'), 'info')
-      return null
-    }
-    return selected
-  } catch (error) {
-    toast.error(String(error))
-    return null
-  } finally {
-    startingIdentity.value = ''
-  }
-}
-
-function playResolved(track: TrackInfo) {
-  player.playAll([track], track.id, track.playlistKey)
-}
-
-async function playStat(item: TrackStat) {
-  const track = await resolveStatTrack(item)
-  if (track) playResolved(track)
-}
+const { startingIdentity, isCurrent, resolveStatTrack, playResolved, playStat } = useStatTrackPlayback()
 
 const trackMenuRef = ref<InstanceType<typeof TrackContextMenu> | null>(null)
 

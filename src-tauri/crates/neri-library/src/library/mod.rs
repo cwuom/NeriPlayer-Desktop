@@ -1,4 +1,5 @@
 pub mod bili_video_skip;
+pub mod favorite_playlist;
 pub mod favorites;
 pub mod local_file_tags;
 pub mod local_index;

@@ -500,22 +500,6 @@
 }
 
 
-.platform-summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-  margin-bottom: 8px;
-  border-radius: 20px;
-  border: 1px solid var(--hairline);
-  background:
-    radial-gradient(circle at 12% 20%, color-mix(in srgb, var(--platform-color) 22%, transparent), transparent 34%),
-    var(--md-surface-container);
-
-  &.bilibili { --platform-color: #00a1d6; }
-  &.youtube { --platform-color: #ff0033; }
-}
-
 .tab-brand-icon {
   display: inline-block;
   flex-shrink: 0;
@@ -538,22 +522,52 @@
   flex-shrink: 0;
 }
 
-.platform-title {
-  font-size: var(--fs-14);
-  font-weight: 800;
-}
-
-.platform-desc {
-  margin-top: 2px;
-  font-size: var(--fs-12);
-  color: var(--md-on-surface-variant);
-}
-
 /* 云端列表的刷新状态贴在标题行右侧，出现和消失都不挤动下面的列表 */
 .platform-sync {
   margin-left: auto;
   flex-shrink: 0;
   align-self: center;
+
+  /* 没有分类栏的平台（YouTube Music）：单独一行靠右 */
+  &.standalone {
+    display: flex;
+    width: fit-content;
+    margin-bottom: 8px;
+  }
+}
+
+/* 热点：图标用主色调，右侧叠放本期前几首的封面 */
+.pl-icon.hot-icon {
+  background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-container-high));
+  color: var(--md-primary);
+}
+
+.hot-covers {
+  display: flex;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+
+.hot-cover {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: -10px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--md-surface-container-highest);
+  box-shadow: 0 0 0 2px var(--md-surface);
+  color: var(--md-on-surface-variant);
+
+  &:first-child { margin-left: 0; }
+
+  :deep(img) { width: 100%; height: 100%; object-fit: cover; }
+  .material-symbols-rounded { font-size: 16px; opacity: 0.5; }
+}
+
+@container (max-width: 520px) {
+  .hot-covers { display: none; }
 }
 
 .empty-circle.platform-empty {

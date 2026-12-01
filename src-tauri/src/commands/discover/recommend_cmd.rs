@@ -96,6 +96,18 @@ pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) ->
                 }
             }
 
+            // 对齐 Android：订阅的收藏夹和合集拉取失败不影响自建收藏夹
+            let collected = match fetch_collected_favorites(&state, mid).await {
+                Ok(list) => list,
+                Err(e) => {
+                    log::warn!(target: "recommend", "bilibili collected favorites failed: {}", e);
+                    Vec::new()
+                }
+            };
+            if let Some(data) = resp.get_mut("data").and_then(Value::as_object_mut) {
+                data.insert("collected".into(), Value::Array(collected));
+            }
+
             Ok(resp)
         }
         "youtube" => {
@@ -464,5 +476,76 @@ pub async fn validate_auth(platform: String, state: State<'_, AppState>) -> AppR
             }
         }
         _ => Err(AppError::Api(format!("Unknown platform: {}", platform))),
+    }
+}
+
+const BILI_COLLECTED_PAGE_SIZE: u32 = 20;
+/// 防止接口 count 异常时无限翻页
+const BILI_COLLECTED_MAX_PAGES: u32 = 50;
+
+async fn fetch_collected_favorites(state: &State<'_, AppState>, mid: u64) -> AppResult<Vec<Value>> {
+    let client = state.bilibili();
+    let mut out = Vec::new();
+    for page in 1..=BILI_COLLECTED_MAX_PAGES {
+        let resp = client
+            .get_user_collected_favorites(mid, page, BILI_COLLECTED_PAGE_SIZE)
+            .await?;
+        if !append_collected_page(&mut out, &resp) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// 追加一页订阅列表，返回是否还需要翻下一页
+fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
+    let data = &resp["data"];
+    let items = data["list"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        return false;
+    }
+    out.extend(items);
+    match data["has_more"].as_bool() {
+        Some(more) => more,
+        None => out.len() < data["count"].as_u64().unwrap_or(0) as usize,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_collected_page;
+    use serde_json::json;
+
+    #[test]
+    fn collected_paging_stops_when_count_reached() {
+        let mut out = Vec::new();
+        let page = json!({"data": {"count": 3, "list": [{"id": 1}, {"id": 2}]}});
+        assert!(append_collected_page(&mut out, &page));
+        let last = json!({"data": {"count": 3, "list": [{"id": 3, "type": 21}]}});
+        assert!(!append_collected_page(&mut out, &last));
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn collected_paging_stops_on_empty_or_missing_data() {
+        let mut out = Vec::new();
+        assert!(!append_collected_page(
+            &mut out,
+            &json!({"code": -101, "data": null})
+        ));
+        assert!(!append_collected_page(
+            &mut out,
+            &json!({"data": {"count": 9, "list": []}})
+        ));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn collected_paging_respects_has_more_flag() {
+        let mut out = Vec::new();
+        let page = json!({"data": {"count": 0, "has_more": true, "list": [{"id": 1}]}});
+        assert!(append_collected_page(&mut out, &page));
+        let last = json!({"data": {"count": 0, "has_more": false, "list": [{"id": 2}]}});
+        assert!(!append_collected_page(&mut out, &last));
     }
 }

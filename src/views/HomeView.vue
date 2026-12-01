@@ -28,6 +28,8 @@ import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionLinks'
 import { buildYoutubeHomeSections } from '@/modules/youtube/youtubeHomeLayout'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { biliPlaylistKindOf } from '@/modules/library/biliLibraryPlaylists'
+import { platformPlaylistFavoriteTarget, type PlatformPlaylistSummary } from '@/modules/library/playlistFavorite'
 
 const router = useRouter()
 const player = usePlayerStore()
@@ -226,7 +228,7 @@ const quickTiles = computed<QuickTile[]>(() => {
       coverUrl: pl.coverUrl,
       meta: t('home.my_playlists'),
       open: () => openPlatformPlaylist(pl),
-      menu: event => openPlaylistMenu(event, pl.platform, pl.id),
+      menu: event => openPlaylistMenu(event, pl.platform, pl),
     })
   }
   // 双列/四列布局下奇数个会剩半行，超过 2 个时截成偶数
@@ -234,7 +236,9 @@ const quickTiles = computed<QuickTile[]>(() => {
   return tiles.slice(0, count > 2 ? count - (count % 2) : count)
 })
 
-const bilibiliPlaylists = computed(() => (recommend.userPlaylists.bilibili || []).slice(0, 12))
+// 首页只放自建收藏夹；订阅的收藏夹和合集在音乐库里看，合集打开还要带 UP 主 mid
+const bilibiliPlaylists = computed(() =>
+  (recommend.userPlaylists.bilibili || []).filter(playlist => biliPlaylistKindOf(playlist) === 'CREATED_FAVORITE').slice(0, 12))
 
 // 首页 YouTube 推荐随国际化开关显示，仅在当前登录会话复用
 const showYoutubeFeed = computed(() => settings.internationalizationEnabled && auth.youtube.loggedIn)
@@ -282,8 +286,9 @@ function platformPlaylistTarget(platform: string | undefined, rawId: string | nu
 
 const collectionMenuRef = ref<InstanceType<typeof CollectionContextMenu> | null>(null)
 
-function openPlaylistMenu(event: MouseEvent, platform: string | undefined, id: string | number) {
-  collectionMenuRef.value?.open(event, platformPlaylistTarget(platform, id))
+/// 远端歌单卡片的右键菜单带「收藏歌单」（对齐 Android 首页长按收藏）；platformPlaylistFavoriteTarget 对本地等来源返回 null
+function openPlaylistMenu(event: MouseEvent, platform: string | undefined, playlist: PlatformPlaylistSummary) {
+  collectionMenuRef.value?.open(event, platformPlaylistTarget(platform, playlist.id), platformPlaylistFavoriteTarget(platform, playlist))
 }
 
 function openPlatformPlaylist(pl: { platform?: string; id: string | number }) {
@@ -436,7 +441,7 @@ function formatNotifTime(ts: number): string {
         :section="{ songs: section.songs, playlists: section.playlists, loading: false, error: null }"
         @play="playHomeSongs"
         @song-menu="openSongMenu"
-        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'youtube', playlist.id)"
+        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'youtube', playlist)"
         @playlist="playlist => router.push({ name: 'youtube-playlist', params: { browseId: playlist.id } })"
       />
     </template>
@@ -472,7 +477,7 @@ function formatNotifTime(ts: number): string {
         @retry="homeFeed.retry(block.definition.key)"
         @play="playHomeSongs"
         @song-menu="openSongMenu"
-        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'netease', playlist.id)"
+        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'netease', playlist)"
         @playlist="playlist => router.push({ name: 'netease-playlist', params: { id: playlist.id } })"
       />
       <HomeShelf
@@ -484,7 +489,7 @@ function formatNotifTime(ts: number): string {
         <template #icon>
           <span class="platform-inline-icon" style="--platform-color: #00a1d6; mask-image: url('/icons/ic_bilibili.svg')" />
         </template>
-        <button v-for="playlist in bilibiliPlaylists" :key="playlist.id" type="button" class="shelf-card" @click="router.push({ name: 'bili-playlist', params: { mediaId: playlist.id } })" @contextmenu="openPlaylistMenu($event, 'bilibili', playlist.id)">
+        <button v-for="playlist in bilibiliPlaylists" :key="playlist.id" type="button" class="shelf-card" @click="router.push({ name: 'bili-playlist', params: { mediaId: playlist.id } })" @contextmenu="openPlaylistMenu($event, 'bilibili', { ...playlist, kind: biliPlaylistKindOf(playlist) })">
           <span class="shelf-cover">
             <span class="material-symbols-rounded filled cover-fallback">video_library</span>
             <BilibiliCoverImage v-if="playlist.coverUrl" :src="playlist.coverUrl" :alt="playlist.name" />
@@ -502,7 +507,7 @@ function formatNotifTime(ts: number): string {
         type="button"
         class="shelf-card"
         @click="openPlatformPlaylist(pl)"
-        @contextmenu="openPlaylistMenu($event, pl.platform, pl.id)"
+        @contextmenu="openPlaylistMenu($event, pl.platform, pl)"
       >
         <span class="shelf-cover">
           <span class="material-symbols-rounded filled cover-fallback">queue_music</span>

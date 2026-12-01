@@ -453,6 +453,25 @@ impl BiliClient {
         .await
     }
 
+    /// 获取用户订阅的收藏夹与合集（单页）；合集条目 type 为 21，id 是 season_id
+    pub async fn get_user_collected_favorites(
+        &self,
+        mid: u64,
+        page: u32,
+        page_size: u32,
+    ) -> AppResult<Value> {
+        let mut params = BTreeMap::new();
+        params.insert("up_mid".into(), mid.to_string());
+        params.insert("pn".into(), page.to_string());
+        params.insert("ps".into(), page_size.to_string());
+        params.insert("platform".into(), "web".into());
+        self.api_get(
+            "https://api.bilibili.com/x/v3/fav/folder/collected/list",
+            &params,
+        )
+        .await
+    }
+
     /// 获取收藏夹内容
     pub async fn get_favorite_items(&self, media_id: u64, page: u32) -> AppResult<Value> {
         let mut params = BTreeMap::new();
