@@ -20,9 +20,9 @@ export function usePlaylistFavorite(target: () => PlaylistFavoriteTarget | null,
   const toast = useToastStore()
   const isFavorite = ref(false)
   const saving = ref(false)
-  // 初始状态没查回来之前 isFavorite 只是默认的 false，此时允许点击会把已收藏的歌单再收藏一次
-  const loading = ref(false)
-  const busy = computed(() => saving.value || loading.value)
+  // 状态没查回来（或查询失败）时 isFavorite 只是默认的 false，此时允许点击会把已收藏的歌单再收藏一次
+  const stateUnknown = ref(false)
+  const busy = computed(() => saving.value || stateUnknown.value)
   // 切到另一个歌单或点了收藏后，更早发出的查询结果不能再写进来
   let generation = 0
   // 详情页卸载后，仍在路上的旧加载完成时 target() 会读到新路由的 id，再刷新会把旧歌单写进新歌单的收藏
@@ -38,15 +38,15 @@ export function usePlaylistFavorite(target: () => PlaylistFavoriteTarget | null,
       const request = ++generation
       isFavorite.value = false
       const current = target()
-      loading.value = !!key && !!current
-      if (!loading.value || !current) return
+      stateUnknown.value = !!key && !!current
+      if (!stateUnknown.value || !current) return
       try {
         const favorite = await isPlaylistFavorite(current)
-        if (request === generation) isFavorite.value = favorite
+        if (request !== generation) return
+        isFavorite.value = favorite
+        stateUnknown.value = false
       } catch (error) {
         log.warn('load favorite state failed:', error)
-      } finally {
-        if (request === generation) loading.value = false
       }
     },
     { immediate: true },

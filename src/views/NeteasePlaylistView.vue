@@ -230,7 +230,8 @@ async function loadDetail() {
     }
     saveDetailCache(cacheKey)
     recordOpen()
-    syncFavorite()
+    // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
+    if (Number(route.params.id) === id) syncFavorite()
   } catch (e) {
     if (await cached.shown()) recordOpen()
     else error.value = String(e ?? '') || t('player.load_failed')

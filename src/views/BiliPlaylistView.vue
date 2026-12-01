@@ -115,7 +115,8 @@ const partialLoadError = ref<string | null>(null)
 const folderOwner = ref<{ mid: string, fid: string, name: string } | null>(null)
 const archiveKind = computed(() => (route.query.kind === 'collection' ? 'COLLECTION' : route.query.kind === 'series' ? 'SERIES' : null))
 const favoriteReady = computed(() =>
-  !error.value && !!folderName.value && !loadingMorePages.value && (archiveKind.value !== null || folderOwner.value !== null))
+  !error.value && !!folderName.value && !loadingMorePages.value && !partialLoadError.value
+  && (archiveKind.value !== null || folderOwner.value !== null))
 const {
   isFavorite: isFavoritePlaylist,
   busy: favoriteBusy,

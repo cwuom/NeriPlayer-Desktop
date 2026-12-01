@@ -234,6 +234,17 @@ describe('playbackStats store', () => {
       await stats.refresh()
       expect(stats.summaries.day.totalPlayCount).toBe(1)
       expect(stats.loading).toBe(false)
+      expect(stats.loadError).toBe('db locked')
+    })
+
+    it('clears the load error once a refresh succeeds', async () => {
+      router.on('get_playback_stats_overview', () => { throw 'db locked' }, () => [summary('week', 2)])
+      const stats = usePlaybackStatsStore()
+
+      await stats.refresh()
+      expect(stats.loadError).toBe('db locked')
+      await stats.refresh()
+      expect(stats.loadError).toBeNull()
     })
 
     it('reloads after clearing or removing tracks, and skips an empty removal', async () => {

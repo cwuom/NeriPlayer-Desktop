@@ -31,10 +31,13 @@ async function openStatMenu(event: MouseEvent, item: TrackStat) {
   if (track) trackMenuRef.value?.openAt(clientX, clientY, track)
 }
 
-onMounted(async () => {
+async function load() {
+  loaded.value = false
   await stats.flushAndRefresh()
   loaded.value = true
-})
+}
+
+onMounted(load)
 </script>
 
 <template>
@@ -71,6 +74,11 @@ onMounted(async () => {
 
     <div v-if="!loaded && hot.tracks.length === 0" class="state-center">
       <span class="material-symbols-rounded spinning">progress_activity</span>
+    </div>
+    <div v-else-if="hot.tracks.length === 0 && stats.loadError" class="hot-empty" role="alert">
+      <p class="hot-empty-title">{{ t('player.load_failed') }}</p>
+      <p class="hot-empty-hint">{{ stats.loadError }}</p>
+      <button type="button" class="hot-retry-btn" @click="load">{{ t('player.retry') }}</button>
     </div>
     <div v-else-if="hot.tracks.length === 0" class="hot-empty">
       <p class="hot-empty-title">{{ t('library.hot_empty') }}</p>
@@ -125,5 +133,22 @@ onMounted(async () => {
   margin: 0;
   font-size: var(--fs-13);
   color: var(--md-on-surface-variant);
+}
+
+.hot-retry-btn {
+  margin-top: 10px;
+  padding: 8px 20px;
+  border: none;
+  border-radius: 999px;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font: inherit;
+  font-size: var(--fs-13);
+  cursor: pointer;
+}
+
+.hot-retry-btn:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
 }
 </style>

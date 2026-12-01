@@ -96,16 +96,17 @@ pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) ->
                 }
             }
 
-            // 对齐 Android：订阅的收藏夹和合集拉取失败不影响自建收藏夹
-            let collected = match fetch_collected_favorites(&state, mid).await {
-                Ok(list) => list,
+            // 对齐 Android：订阅的收藏夹和合集拉取失败不影响自建收藏夹；
+            // 失败时不写 collected，前端据此保留缓存里的订阅，而不是当成空列表覆盖掉
+            match fetch_collected_favorites(&state, mid).await {
+                Ok(collected) => {
+                    if let Some(data) = resp.get_mut("data").and_then(Value::as_object_mut) {
+                        data.insert("collected".into(), Value::Array(collected));
+                    }
+                }
                 Err(e) => {
                     log::warn!(target: "recommend", "bilibili collected favorites failed: {}", e);
-                    Vec::new()
                 }
-            };
-            if let Some(data) = resp.get_mut("data").and_then(Value::as_object_mut) {
-                data.insert("collected".into(), Value::Array(collected));
             }
 
             Ok(resp)

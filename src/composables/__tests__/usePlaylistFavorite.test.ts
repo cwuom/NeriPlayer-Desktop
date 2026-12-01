@@ -122,6 +122,17 @@ describe('usePlaylistFavorite', () => {
     expect(favorite.isFavorite.value).toBe(false)
   })
 
+  it('stays disabled when the saved state cannot be read', async () => {
+    router.on('is_playlist_favorite', () => { throw 'db locked' })
+    router.on('set_playlist_favorite', args => args?.favorite)
+    const favorite = usePlaylistFavorite(() => netease('1'), () => [track])
+    await flushPromises()
+
+    expect(favorite.busy.value).toBe(true)
+    await favorite.toggle()
+    expect(router.callsOf('set_playlist_favorite')).toHaveLength(0)
+  })
+
   it('does not refresh once the detail page is gone, since the route already points elsewhere', async () => {
     router.on('is_playlist_favorite', () => true)
     router.on('refresh_playlist_favorite', () => true)

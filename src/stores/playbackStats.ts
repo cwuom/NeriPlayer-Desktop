@@ -63,6 +63,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     all: emptySummary('all'),
   })
   const loading = ref(false)
+  // 最近一次刷新失败的原因；页面据此区分“加载失败”和“确实没有数据”
+  const loadError = ref<string | null>(null)
   const activePeriod = ref<StatsPeriod>('all')
   const current = computed(() => summaries.value[activePeriod.value])
 
@@ -177,8 +179,11 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
       const next = { ...summaries.value }
       for (const summary of overview) next[summary.period] = summary
       summaries.value = next
+      loadError.value = null
     } catch (e) {
-      if (request === refreshSequence) log.error('load playback stats failed:', e)
+      if (request !== refreshSequence) return
+      log.error('load playback stats failed:', e)
+      loadError.value = String(e)
     } finally {
       if (request === refreshSequence) loading.value = false
     }
@@ -211,6 +216,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     current,
     activePeriod,
     loading,
+    loadError,
     attach,
     detach,
     refresh,

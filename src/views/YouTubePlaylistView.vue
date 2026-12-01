@@ -78,7 +78,9 @@ function saveDetailCache(cacheKey: string) {
 }
 
 // 收藏歌单（对齐 Android：完整加载后才能收藏，曲目快照一起存下）
-const favoriteReady = computed(() => !error.value && !!playlistName.value)
+// 后端分页中断时只拿到前几页，这种结果不能当收藏快照；缓存只在完整加载时写入，可视为完整
+const detailIncomplete = ref(false)
+const favoriteReady = computed(() => !error.value && !detailIncomplete.value && !!playlistName.value)
 const {
   isFavorite: isFavoritePlaylist,
   busy: favoriteBusy,
@@ -154,6 +156,7 @@ async function loadDetail() {
   const cacheKey = playlistDetailCacheKey('youtube-playlist-v3', browseId)
   isLoading.value = true
   error.value = null
+  detailIncomplete.value = false
   const cached = previewCachedDetail<YouTubeDetailCache>(cacheKey, (detail) => {
     applyDetailCache(detail)
     isLoading.value = false
@@ -170,6 +173,7 @@ async function loadDetail() {
       return
     }
     cached.markFresh()
+    detailIncomplete.value = incomplete
     applyPlaylistMeta(freshMeta)
     tracks.value = freshTracks
     // header 封面偶发缺失时用首曲封面兜底, 避免大图占位空白
@@ -179,7 +183,8 @@ async function loadDetail() {
     }
     if (!incomplete) saveDetailCache(cacheKey)
     recordOpen(browseId)
-    if (!incomplete) syncFavorite()
+    // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
+    if (!incomplete && route.params.browseId === browseId) syncFavorite()
   } catch (e) {
     if (await cached.shown()) recordOpen(browseId)
     else error.value = String(e ?? '') || t('player.load_failed')

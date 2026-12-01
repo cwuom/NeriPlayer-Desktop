@@ -62,8 +62,11 @@ export function useStatTrackPlayback() {
     if (startingIdentity.value || items.length === 0) return
     const first = start ?? items[0]
     startingIdentity.value = first.identityKey
+    // 还原整张列表要等后端；这期间用户若已从别处换了歌，回来再整体替换队列会打断他的选择
+    const selectionBefore = player.currentTrack?.id ?? ''
     try {
       const raws = await fetchPlaybackStatTracks(items.map(item => item.identityKey))
+      if ((player.currentTrack?.id ?? '') !== selectionBefore) return
       const resolved = items.map((item, index) => {
         const raw = raws[index]
         const track = raw ? normalizeTrack(raw) : null

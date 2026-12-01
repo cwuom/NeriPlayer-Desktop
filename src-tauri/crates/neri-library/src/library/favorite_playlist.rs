@@ -246,20 +246,25 @@ pub fn refresh(
     else {
         return false;
     };
-    let songs = if songs.is_empty() {
-        existing.songs.clone()
-    } else {
+    // 远端确认歌单已清空（数量为 0）时空列表也是完整快照；数量不为 0 却没带曲目说明这次没拿到，保留旧快照
+    let full_snapshot = !songs.is_empty() || playlist.track_count == 0;
+    let songs = if full_snapshot {
         dedupe_songs(songs)
+    } else {
+        existing.songs.clone()
     };
     let cover_url = if playlist.cover_url.is_empty() {
         existing.cover_url.clone()
     } else {
         playlist.cover_url
     };
-    let track_count = playlist
-        .track_count
-        .max(songs.len() as i32)
-        .max(existing.track_count);
+    // 拿到完整曲目时以最新数量为准（远端删歌后要能变少），没带曲目时不让数量倒退
+    let track_count = playlist.track_count.max(songs.len() as i32);
+    let track_count = if full_snapshot {
+        track_count
+    } else {
+        track_count.max(existing.track_count)
+    };
     let browse_id = playlist.browse_id.or_else(|| existing.browse_id.clone());
     let playlist_id = playlist
         .playlist_id
@@ -476,5 +481,34 @@ mod tests {
         assert!(refresh(&mut favorites, resolved("1"), vec![renamed], 20));
         assert_eq!(favorites[0].songs[0].name, "新歌名");
         assert_eq!(favorites[0].modified_at, 20);
+    }
+
+    #[test]
+    fn refresh_clears_the_snapshot_when_the_remote_playlist_is_emptied() {
+        let mut favorites = Vec::new();
+        add(&mut favorites, resolved("1"), vec![song("1"), song("2")], 10);
+        let mut emptied = resolved("1");
+        emptied.track_count = 0;
+        assert!(refresh(&mut favorites, emptied, Vec::new(), 20));
+        assert!(favorites[0].songs.is_empty());
+        assert_eq!(favorites[0].track_count, 0);
+    }
+
+    #[test]
+    fn refresh_lets_the_track_count_shrink_after_a_full_load() {
+        let mut favorites = Vec::new();
+        add(
+            &mut favorites,
+            resolved("1"),
+            vec![song("1"), song("2")],
+            10,
+        );
+        assert_eq!(favorites[0].track_count, 2);
+        assert!(!refresh(&mut favorites, resolved("1"), Vec::new(), 15));
+        assert_eq!(favorites[0].track_count, 2, "no snapshot keeps the count");
+        let mut shrunk = resolved("1");
+        shrunk.track_count = 1;
+        assert!(refresh(&mut favorites, shrunk, vec![song("1")], 20));
+        assert_eq!(favorites[0].track_count, 1);
     }
 }

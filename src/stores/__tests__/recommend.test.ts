@@ -129,6 +129,23 @@ describe('recommend store', () => {
       expect(router.callsOf('get_bili_fav_folder_info').map(call => call.args)).toEqual([{ mediaId: 20 }])
     })
 
+    it('keeps cached subscriptions when the subscribed list could not be fetched', async () => {
+      const subscribed = { id: 30, title: 'Season', media_count: 9, type: 21, upper: { mid: 88, name: 'Maker' } }
+      router.on(
+        'get_user_playlists',
+        () => ({ data: { list: [{ id: 1, title: 'Mine', cover: 'c', media_count: 3 }], collected: [subscribed] } }),
+        () => ({ data: { list: [{ id: 1, title: 'Mine v2', cover: 'c', media_count: 4 }] } }),
+      )
+      const recommend = useRecommendStore()
+      await recommend.fetchUserPlaylists('bilibili')
+      await recommend.fetchUserPlaylists('bilibili')
+
+      expect(recommend.userPlaylists.bilibili?.map(p => [p.name, p.kind])).toEqual([
+        ['Mine v2', 'CREATED_FAVORITE'],
+        ['Season', 'COLLECTION'],
+      ])
+    })
+
     it('shares one request between concurrent callers', async () => {
       const response = deferred<unknown>()
       router.on('get_user_playlists', () => response.promise)
