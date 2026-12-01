@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToastStore } from '@/stores/toast'
 import type { TrackInfo } from '@/types/track'
@@ -19,9 +19,15 @@ export function usePlaylistFavorite(target: () => PlaylistFavoriteTarget | null,
   const { t } = useI18n()
   const toast = useToastStore()
   const isFavorite = ref(false)
-  const busy = ref(false)
-  // 切到另一个歌单（同一组件复用）后，旧歌单的查询结果不能写进来
+  const saving = ref(false)
+  // 初始状态没查回来之前 isFavorite 只是默认的 false，此时允许点击会把已收藏的歌单再收藏一次
+  const loading = ref(false)
+  const busy = computed(() => saving.value || loading.value)
+  // 切到另一个歌单或点了收藏后，更早发出的查询结果不能再写进来
   let generation = 0
+  // 详情页卸载后，仍在路上的旧加载完成时 target() 会读到新路由的 id，再刷新会把旧歌单写进新歌单的收藏
+  let disposed = false
+  if (getCurrentScope()) onScopeDispose(() => { disposed = true })
 
   watch(
     () => {
@@ -32,12 +38,15 @@ export function usePlaylistFavorite(target: () => PlaylistFavoriteTarget | null,
       const request = ++generation
       isFavorite.value = false
       const current = target()
-      if (!key || !current) return
+      loading.value = !!key && !!current
+      if (!loading.value || !current) return
       try {
         const favorite = await isPlaylistFavorite(current)
         if (request === generation) isFavorite.value = favorite
       } catch (error) {
         log.warn('load favorite state failed:', error)
+      } finally {
+        if (request === generation) loading.value = false
       }
     },
     { immediate: true },
@@ -47,8 +56,8 @@ export function usePlaylistFavorite(target: () => PlaylistFavoriteTarget | null,
     const current = target()
     if (!current || busy.value) return
     const next = !isFavorite.value
-    const request = generation
-    busy.value = true
+    const request = ++generation
+    saving.value = true
     try {
       await setPlaylistFavorite(current, tracks(), next)
       if (request === generation) isFavorite.value = next
@@ -56,13 +65,13 @@ export function usePlaylistFavorite(target: () => PlaylistFavoriteTarget | null,
     } catch (error) {
       toast.error(String(error))
     } finally {
-      busy.value = false
+      saving.value = false
     }
   }
 
   /** 歌单完整加载后调用：已收藏的歌单顺带更新名称、封面与曲目快照 */
   function syncLoaded() {
-    const current = target()
+    const current = disposed ? null : target()
     if (!current) return
     void refreshPlaylistFavorite(current, tracks()).catch(error => log.warn('refresh favorite failed:', error))
   }

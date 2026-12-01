@@ -33,5 +33,8 @@ describe('platformPlaylistFavoriteTarget', () => {
       expect(platformPlaylistFavoriteTarget(platform, { id: 1, name: 'A' })).toBeNull()
     }
     expect(platformPlaylistFavoriteTarget('netease', { id: 1, name: '  ' })).toBeNull()
+    expect(platformPlaylistFavoriteTarget('youtube', { id: ' ', name: 'A' })).toBeNull()
+    // 旧缓存里可能缺 id
+    expect(platformPlaylistFavoriteTarget('youtube', { id: undefined as unknown as string, name: 'A' })).toBeNull()
   })
 })

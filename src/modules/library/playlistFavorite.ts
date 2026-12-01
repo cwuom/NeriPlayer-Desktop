@@ -37,7 +37,8 @@ function payload(target: PlaylistFavoriteTarget) {
 
 /** 同一个歌单在两种收藏状态之间切换前后应当得到同一个键，用于丢弃过期的查询结果 */
 export function playlistFavoriteKey(target: PlaylistFavoriteTarget): string {
-  return [target.source, target.id ?? '', target.browseId ?? '', target.playlistId ?? '', target.biliKind ?? '', target.mid ?? ''].join('|')
+  const { source, id, browseId, playlistId, biliKind, mid } = target
+  return [source, id, browseId, playlistId, biliKind, mid].map(part => part ?? '').join('|')
 }
 
 export function isPlaylistFavorite(target: PlaylistFavoriteTarget): Promise<boolean> {
@@ -70,6 +71,35 @@ export interface PlatformPlaylistSummary {
   uploader?: string
 }
 
+type FavoriteBase = Pick<PlaylistFavoriteTarget, 'name' | 'coverUrl' | 'trackCount'>
+type TargetBuilder = (id: string, base: FavoriteBase, playlist: PlatformPlaylistSummary, album: boolean) => PlaylistFavoriteTarget | null
+
+const POSITIVE_ID = /^[1-9]\d*$/
+
+function neteaseTarget(id: string, base: FavoriteBase, _playlist: PlatformPlaylistSummary, album: boolean): PlaylistFavoriteTarget | null {
+  return POSITIVE_ID.test(id) ? { ...base, source: album ? 'neteaseAlbum' : 'netease', id } : null
+}
+
+function biliTarget(id: string, base: FavoriteBase, playlist: PlatformPlaylistSummary): PlaylistFavoriteTarget | null {
+  // 合集 / 视频列表要靠 UP 主 mid 才能拼出 Android 同款引用
+  const archive = playlist.kind === 'COLLECTION' || playlist.kind === 'SERIES'
+  if (!POSITIVE_ID.test(id) || (archive && !POSITIVE_ID.test(playlist.mid ?? ''))) return null
+  const { kind: biliKind, mid, fid, uploader } = playlist
+  return { ...base, source: 'bili', id, biliKind, mid, fid, subtitle: uploader || undefined }
+}
+
+function youtubeTarget(id: string, base: FavoriteBase): PlaylistFavoriteTarget | null {
+  // MPRE 开头的是专辑，不是歌单
+  if (/^MPRE/i.test(id)) return null
+  return { ...base, source: 'youtubeMusic', browseId: id, playlistId: youtubePlaylistIdFromBrowseId(id) }
+}
+
+const TARGET_BUILDERS = new Map<string, TargetBuilder>([
+  ['netease', neteaseTarget],
+  ['bilibili', biliTarget],
+  ['youtube', youtubeTarget],
+])
+
 /// 卡片右键菜单里收藏用的目标（对齐 Android 首页长按、音乐库列表菜单的收藏，曲目快照留到打开详情页时补）；
 /// 只有远端歌单能收藏，其它平台、YouTube 专辑、缺 UP 主 mid 的合集一律返回 null
 export function platformPlaylistFavoriteTarget(
@@ -77,26 +107,10 @@ export function platformPlaylistFavoriteTarget(
   playlist: PlatformPlaylistSummary,
   options: { album?: boolean } = {},
 ): PlaylistFavoriteTarget | null {
+  const build = TARGET_BUILDERS.get(platform ?? '')
   const id = String(playlist.id ?? '').trim()
   const name = playlist.name.trim()
-  if (!id || !name) return null
+  if (!build || !id || !name) return null
   const base = { name, coverUrl: playlist.coverUrl || undefined, trackCount: playlist.trackCount || 0 }
-  switch (platform) {
-    case 'netease':
-      return /^[1-9]\d*$/.test(id) ? { ...base, source: options.album ? 'neteaseAlbum' : 'netease', id } : null
-    case 'bilibili': {
-      if (!/^[1-9]\d*$/.test(id)) return null
-      const archive = playlist.kind === 'COLLECTION' || playlist.kind === 'SERIES'
-      if (archive && !/^[1-9]\d*$/.test(playlist.mid ?? '')) return null
-      return {
-        ...base, source: 'bili', id, biliKind: playlist.kind, mid: playlist.mid, fid: playlist.fid, subtitle: playlist.uploader || undefined,
-      }
-    }
-    case 'youtube':
-      // MPRE 开头的是专辑，不是歌单
-      if (/^MPRE/i.test(id)) return null
-      return { ...base, source: 'youtubeMusic', browseId: id, playlistId: youtubePlaylistIdFromBrowseId(id) }
-    default:
-      return null
-  }
+  return build(id, base, playlist, !!options.album)
 }

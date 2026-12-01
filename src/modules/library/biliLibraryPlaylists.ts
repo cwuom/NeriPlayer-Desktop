@@ -33,26 +33,42 @@ function https(url: string): string {
   return url.startsWith('http://') ? `https://${url.slice(7)}` : url.startsWith('//') ? `https:${url}` : url
 }
 
+function folderKind(raw: unknown, fallbackKind: BiliPlaylistKind): BiliPlaylistKind {
+  return Number(dig(raw, 'type')) === BILI_RESOURCE_TYPE_COLLECTION ? 'COLLECTION' : fallbackKind
+}
+
+function folderTrackCount(raw: unknown): number {
+  return Number(dig(raw, 'media_count') ?? dig(raw, 'total')) || 0
+}
+
+/** 收藏夹的 mid / fid / UP 主名；自建收藏夹不带 UP 主名 */
+function folderOwner(raw: unknown, kind: BiliPlaylistKind, currentMid: string): Pick<BiliLibraryPlaylist, 'mid' | 'fid' | 'uploader'> {
+  const mid = positiveId(dig(raw, 'mid')) || positiveId(dig(raw, 'upper', 'mid'))
+  const fid = positiveId(dig(raw, 'fid'))
+  const upperName = String(dig(raw, 'upper', 'name') ?? '').trim()
+  const fallbackName = mid !== currentMid ? mid : ''
+  const uploader = kind === 'CREATED_FAVORITE' ? '' : upperName || fallbackName
+  return {
+    ...(mid ? { mid } : {}),
+    ...(fid ? { fid } : {}),
+    ...(uploader ? { uploader } : {}),
+  }
+}
+
 function mapFolder(raw: unknown, fallbackKind: BiliPlaylistKind, currentMid: string): BiliLibraryPlaylist | null {
   // 对齐 Android mapBiliFolders：state 非 0 是已失效的收藏夹
   if (Number(dig(raw, 'state') ?? 0) !== 0) return null
   const id = platformId(dig(raw, 'id'))
   const name = String(dig(raw, 'title') ?? dig(raw, 'name') ?? '').trim()
   if (!positiveId(id) || !name) return null
-  const kind = Number(dig(raw, 'type')) === BILI_RESOURCE_TYPE_COLLECTION ? 'COLLECTION' : fallbackKind
-  const mid = positiveId(dig(raw, 'mid')) || positiveId(dig(raw, 'upper', 'mid'))
-  const fid = positiveId(dig(raw, 'fid'))
-  const upperName = String(dig(raw, 'upper', 'name') ?? '').trim()
-  const uploader = upperName || (mid && mid !== currentMid ? mid : '')
+  const kind = folderKind(raw, fallbackKind)
   return {
     id,
     name,
     coverUrl: https(String(dig(raw, 'cover') ?? '')),
-    trackCount: Number(dig(raw, 'media_count') ?? dig(raw, 'total')) || 0,
+    trackCount: folderTrackCount(raw),
     kind,
-    ...(mid ? { mid } : {}),
-    ...(fid ? { fid } : {}),
-    ...(kind !== 'CREATED_FAVORITE' && uploader ? { uploader } : {}),
+    ...folderOwner(raw, kind, currentMid),
   }
 }
 

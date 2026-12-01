@@ -265,19 +265,15 @@ pub fn refresh(
         .playlist_id
         .or_else(|| existing.playlist_id.clone());
     let subtitle = playlist.subtitle.or_else(|| existing.subtitle.clone());
-    let song_keys = |songs: &[SyncSong]| {
-        songs
-            .iter()
-            .map(|song| song.identity().stable_key())
-            .collect::<Vec<_>>()
-    };
+    // 同一首歌的标题、歌手、封面、时长也会变，只比身份会让快照一直停在旧数据
+    let snapshot = |songs: &[SyncSong]| serde_json::to_value(songs).ok();
     let changed = existing.name != playlist.name
         || existing.cover_url != cover_url
         || existing.track_count != track_count
         || existing.browse_id != browse_id
         || existing.playlist_id != playlist_id
         || existing.subtitle != subtitle
-        || song_keys(&existing.songs) != song_keys(&songs);
+        || snapshot(&existing.songs) != snapshot(&songs);
     if !changed {
         return false;
     }
@@ -467,5 +463,18 @@ mod tests {
 
         remove(&mut favorites, SOURCE_NETEASE, "1", 40);
         assert!(!refresh(&mut favorites, resolved("1"), vec![song("1")], 50));
+    }
+
+    #[test]
+    fn refresh_saves_song_metadata_changes_with_the_same_ids() {
+        let mut favorites = Vec::new();
+        add(&mut favorites, resolved("1"), vec![song("1")], 10);
+        let renamed: SyncSong = serde_json::from_value(
+            serde_json::json!({ "id": "1", "name": "新歌名", "album": "A" }),
+        )
+        .expect("song fixture");
+        assert!(refresh(&mut favorites, resolved("1"), vec![renamed], 20));
+        assert_eq!(favorites[0].songs[0].name, "新歌名");
+        assert_eq!(favorites[0].modified_at, 20);
     }
 }

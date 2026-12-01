@@ -1,4 +1,4 @@
-import { nextTick, ref } from 'vue'
+import { effectScope, nextTick, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInvokeRouter, deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { PlaylistFavoriteTarget } from '@/modules/library/playlistFavorite'
@@ -101,6 +101,38 @@ describe('usePlaylistFavorite', () => {
     expect(favorite.isFavorite.value).toBe(false)
     expect(favorite.busy.value).toBe(false)
     expect(mocks.toasts).toEqual(['error:disk full'])
+  })
+
+  it('blocks toggling until the saved state is known, so a saved playlist is not added twice', async () => {
+    const state = deferred<boolean>()
+    router.on('is_playlist_favorite', () => state.promise)
+    router.on('set_playlist_favorite', args => args?.favorite)
+    const favorite = usePlaylistFavorite(() => netease('1'), () => [track])
+    await flushPromises()
+    expect(favorite.busy.value).toBe(true)
+
+    await favorite.toggle()
+    expect(router.callsOf('set_playlist_favorite')).toHaveLength(0)
+
+    state.resolve(true)
+    await flushPromises()
+    expect(favorite.busy.value).toBe(false)
+    await favorite.toggle()
+    expect(router.callsOf('set_playlist_favorite')[0].args?.favorite).toBe(false)
+    expect(favorite.isFavorite.value).toBe(false)
+  })
+
+  it('does not refresh once the detail page is gone, since the route already points elsewhere', async () => {
+    router.on('is_playlist_favorite', () => true)
+    router.on('refresh_playlist_favorite', () => true)
+    const scope = effectScope()
+    const favorite = scope.run(() => usePlaylistFavorite(() => netease('2'), () => [track]))!
+    await flushPromises()
+    scope.stop()
+
+    favorite.syncLoaded()
+    await flushPromises()
+    expect(router.callsOf('refresh_playlist_favorite')).toHaveLength(0)
   })
 
   it('refreshes the saved snapshot after a full load and skips it before the playlist is known', async () => {
