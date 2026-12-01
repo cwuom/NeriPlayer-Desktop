@@ -290,8 +290,9 @@ pub async fn get_netease_playlist_detail(
         for chunk in missing_ids.chunks(300) {
             match client.get_song_detail(chunk).await {
                 Ok(batch) => {
-                    if let Some(songs) = batch["songs"].as_array() {
-                        all_extra_songs.extend(songs.iter().cloned());
+                    if !append_song_batch(&mut all_extra_songs, &batch) {
+                        log::warn!(target: "recommend", "get_song_detail batch rejected: code={}", batch["code"]);
+                        complete = false;
                     }
                 }
                 Err(e) => {
@@ -309,6 +310,18 @@ pub async fn get_netease_playlist_detail(
 
 /// 补全的曲目有批次失败时打上的标记：前端仍展示已拿到的曲目，但不能把这份残缺列表存成收藏快照
 const NETEASE_TRACKS_INCOMPLETE_FLAG: &str = "_neriTracksIncomplete";
+
+/// 追加一批歌曲详情；接口在 HTTP 200 里返回错误码或缺 songs 时视为这批没拿到
+fn append_song_batch(out: &mut Vec<Value>, batch: &Value) -> bool {
+    let ok = batch["code"].as_i64().is_none_or(|code| code == 200);
+    match batch["songs"].as_array() {
+        Some(songs) if ok => {
+            out.extend(songs.iter().cloned());
+            true
+        }
+        _ => false,
+    }
+}
 
 fn merge_extra_tracks(detail: &mut Value, extra: Vec<Value>, complete: bool) {
     if let Some(tracks) = detail["playlist"]["tracks"].as_array_mut() {
@@ -527,8 +540,23 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_collected_page, merge_extra_tracks};
+    use super::{append_collected_page, append_song_batch, merge_extra_tracks};
     use serde_json::json;
+
+    #[test]
+    fn song_batch_with_an_api_error_counts_as_missing() {
+        let mut out = Vec::new();
+        assert!(append_song_batch(
+            &mut out,
+            &json!({ "code": 200, "songs": [{ "id": 1 }] })
+        ));
+        assert!(!append_song_batch(
+            &mut out,
+            &json!({ "code": 301, "msg": "need login" })
+        ));
+        assert!(!append_song_batch(&mut out, &json!({ "code": 200 })));
+        assert_eq!(out.len(), 1);
+    }
 
     #[test]
     fn netease_detail_is_flagged_when_a_track_batch_failed() {

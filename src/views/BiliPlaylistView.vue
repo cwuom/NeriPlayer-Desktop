@@ -210,7 +210,8 @@ async function loadDetail() {
         coverUrl: String(dig(item, 'cover') || ''),
         audioUrl: '',
       }))
-    saveDetailCache(cacheKey)
+    // 缓存不记完整性：被上限截断的列表写进去，下次预览会被当成完整列表拿去收藏
+    if (!detailCapped.value) saveDetailCache(cacheKey)
     folderOwner.value = {
       mid: String(biliOwnerId(info.mid ?? dig(info, 'upper', 'mid')) ?? ''),
       fid: String(biliOwnerId(info.fid) ?? ''),
@@ -298,7 +299,7 @@ async function loadArchive(request: number, contentId: number, kind: 'collection
     loadingMorePages.value = false
     detailCapped.value = hasMore
     tracks.value = [...collected]
-    saveDetailCache(cacheKey)
+    if (!detailCapped.value) saveDetailCache(cacheKey)
     if (!detailCapped.value) syncFavorite()
     recordPlaylistOpen({
       source: 'bili',
