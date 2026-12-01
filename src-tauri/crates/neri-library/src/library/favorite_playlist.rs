@@ -486,7 +486,12 @@ mod tests {
     #[test]
     fn refresh_clears_the_snapshot_when_the_remote_playlist_is_emptied() {
         let mut favorites = Vec::new();
-        add(&mut favorites, resolved("1"), vec![song("1"), song("2")], 10);
+        add(
+            &mut favorites,
+            resolved("1"),
+            vec![song("1"), song("2")],
+            10,
+        );
         let mut emptied = resolved("1");
         emptied.track_count = 0;
         assert!(refresh(&mut favorites, emptied, Vec::new(), 20));

@@ -285,6 +285,7 @@ pub async fn get_netease_playlist_detail(
         // 取缺失部分的 ID，每批 300 个
         let missing_ids: Vec<u64> = track_ids[existing_count..].to_vec();
         let mut all_extra_songs: Vec<Value> = Vec::new();
+        let mut complete = true;
 
         for chunk in missing_ids.chunks(300) {
             match client.get_song_detail(chunk).await {
@@ -295,17 +296,29 @@ pub async fn get_netease_playlist_detail(
                 }
                 Err(e) => {
                     log::warn!(target: "recommend", "get_song_detail batch failed: {}", e);
+                    complete = false;
                 }
             }
         }
 
-        // 合并到 tracks 数组
-        if let Some(tracks) = detail["playlist"]["tracks"].as_array_mut() {
-            tracks.extend(all_extra_songs);
-        }
+        merge_extra_tracks(&mut detail, all_extra_songs, complete);
     }
 
     Ok(detail)
+}
+
+/// 补全的曲目有批次失败时打上的标记：前端仍展示已拿到的曲目，但不能把这份残缺列表存成收藏快照
+const NETEASE_TRACKS_INCOMPLETE_FLAG: &str = "_neriTracksIncomplete";
+
+fn merge_extra_tracks(detail: &mut Value, extra: Vec<Value>, complete: bool) {
+    if let Some(tracks) = detail["playlist"]["tracks"].as_array_mut() {
+        tracks.extend(extra);
+    }
+    if !complete {
+        if let Some(object) = detail.as_object_mut() {
+            object.insert(NETEASE_TRACKS_INCOMPLETE_FLAG.into(), Value::Bool(true));
+        }
+    }
 }
 
 /// 歌手头部信息 (名称/封面/头像/别名/简介/统计)
@@ -514,8 +527,22 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::append_collected_page;
+    use super::{append_collected_page, merge_extra_tracks};
     use serde_json::json;
+
+    #[test]
+    fn netease_detail_is_flagged_when_a_track_batch_failed() {
+        let mut detail = json!({ "playlist": { "tracks": [{ "id": 1 }] } });
+        merge_extra_tracks(&mut detail, vec![json!({ "id": 2 })], true);
+        assert_eq!(
+            detail["playlist"]["tracks"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert!(detail.get("_neriTracksIncomplete").is_none());
+
+        merge_extra_tracks(&mut detail, Vec::new(), false);
+        assert_eq!(detail["_neriTracksIncomplete"], json!(true));
+    }
 
     #[test]
     fn collected_paging_stops_when_count_reached() {

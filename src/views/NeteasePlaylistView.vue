@@ -91,7 +91,9 @@ function saveDetailCache(cacheKey: string) {
 }
 
 // 收藏歌单（对齐 Android 详情页顶栏的收藏按钮）
-const favoriteReady = computed(() => !error.value && !!playlistName.value)
+// 后端补全曲目有批次失败时只拿到一部分，这种结果不能当收藏快照
+const detailIncomplete = ref(false)
+const favoriteReady = computed(() => !error.value && !detailIncomplete.value && !!playlistName.value)
 const {
   isFavorite: isFavoritePlaylist,
   busy: favoriteBusy,
@@ -174,6 +176,7 @@ async function loadDetail() {
   )
   isLoading.value = true
   error.value = null
+  detailIncomplete.value = false
   const cached = previewCachedDetail<NeteaseDetailCache>(cacheKey, (detail) => {
     applyDetailCache(detail)
     isLoading.value = false
@@ -210,6 +213,7 @@ async function loadDetail() {
     } else {
       const data = await invoke<unknown>('get_netease_playlist_detail', { playlistId: id })
       cached.markFresh()
+      detailIncomplete.value = dig(data, '_neriTracksIncomplete') === true
       const pl = asRecord(dig(data, 'playlist')) ?? {}
       playlistName.value = String(pl.name || '')
       coverUrl.value = resolveNeteaseCover(pl.coverImgUrl, pl.picUrl, pl.cover)
@@ -231,7 +235,7 @@ async function loadDetail() {
     saveDetailCache(cacheKey)
     recordOpen()
     // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
-    if (Number(route.params.id) === id) syncFavorite()
+    if (Number(route.params.id) === id && !detailIncomplete.value) syncFavorite()
   } catch (e) {
     if (await cached.shown()) recordOpen()
     else error.value = String(e ?? '') || t('player.load_failed')
