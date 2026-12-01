@@ -5,7 +5,7 @@ import {
   isArtistFavoriteSource,
   type FavoritePlaylist,
 } from '@/modules/library/favoriteArtists'
-import { biliPlaylistRoute, parseBiliPlaylistReference } from '@/modules/library/biliPlaylistReference'
+import { biliArchiveKind, biliPlaylistRoute, parseBiliPlaylistReference } from '@/modules/library/biliPlaylistReference'
 
 /// 对齐 Android LibraryScreen: 按 source 跳平台详情页懒加载曲目,
 /// 无法定位平台页时才退回同步曲目快照的本地详情
@@ -54,11 +54,17 @@ export function favoriteWebUrl(fpl: FavoritePlaylist): string | undefined {
     webUrl = collectionWebUrl('youtube', 'playlist', fpl.playlistId || fpl.browseId)
   } else if (fpl.source === 'bili') {
     const reference = parseBiliPlaylistReference(fpl.browseId)
-    if (reference && ['COLLECTION', 'SERIES'].includes(reference.kind)) {
-      if (/^[1-9]\d*$/.test(reference.mid) && /^[1-9]\d*$/.test(fpl.id)) {
-        webUrl = `https://space.bilibili.com/${reference.mid}/lists/${fpl.id}?type=${reference.kind === 'SERIES' ? 'series' : 'season'}`
-      }
-    } else webUrl = collectionWebUrl('bilibili', 'playlist', fpl.id)
+    webUrl = biliPlaylistWebUrl(reference?.kind, fpl.id, reference?.mid)
   }
   return webUrl
+}
+
+/// B 站歌单的网页地址：合集 / 视频列表在 UP 主空间下，缺 mid 时不编造地址；收藏夹走 medialist
+export function biliPlaylistWebUrl(kind: string | null | undefined, id: string | number, mid?: string | null): string | undefined {
+  const archive = biliArchiveKind(kind)
+  if (!archive) return collectionWebUrl('bilibili', 'playlist', id) || undefined
+  const fid = String(id)
+  const owner = String(mid ?? '')
+  if (!/^[1-9]\d*$/.test(owner) || !/^[1-9]\d*$/.test(fid)) return undefined
+  return `https://space.bilibili.com/${owner}/lists/${fid}?type=${archive === 'series' ? 'series' : 'season'}`
 }

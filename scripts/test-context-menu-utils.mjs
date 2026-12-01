@@ -62,6 +62,11 @@ function menuRuntime(native, { nativeError = false, browserError = false } = {})
     '@/modules/library/localTrack': localTrack,
     '@/utils/clipboard': clipboard,
     '@/utils/logger': { createLogger: () => ({ warn() {} }) },
+    // 收藏项的行为由 collectionContextMenu.test.ts 覆盖，这里只测剪贴板
+    '@/modules/library/playlistFavorite': {
+      isPlaylistFavorite: async () => false,
+      setPlaylistFavorite: async () => true,
+    },
   }
   const context = {
     navigator,

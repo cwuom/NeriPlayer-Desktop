@@ -7,6 +7,8 @@ import { createLogger } from '@/utils/logger'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
 import { parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubeHomeFeed } from '@/modules/youtube/youtubePlaylistParse'
 import type { HomeFeedItem, HomeFeedShelf } from '@/modules/youtube/youtubeHomeLayout'
+import { biliPlaylistKindOf, parseBiliLibraryPlaylists } from '@/modules/library/biliLibraryPlaylists'
+import type { BiliPlaylistKind } from '@/modules/library/biliPlaylistReference'
 
 const log = createLogger('recommend')
 
@@ -19,6 +21,11 @@ export interface PlaylistInfo {
   trackCount: number
   description?: string
   creator?: string
+  /** 仅 B 站：收藏夹 / 合集种类、所属 UP 主 mid 与名字 */
+  kind?: BiliPlaylistKind
+  mid?: string
+  fid?: string
+  uploader?: string
 }
 
 export interface HomeRecommendationSong {
@@ -355,15 +362,15 @@ export const useRecommendStore = defineStore('recommend', () => {
           creator: rawText(dig(p, 'creator', 'nickname') || ''),
         }))
       } else if (platform === 'bilibili') {
-        playlists = asArray(dig(data, 'data', 'list')).map(f => ({
-          id: platformId(dig(f, 'id')),
-          name: rawText(dig(f, 'title')),
-          coverUrl: rawText(dig(f, 'cover') || ''),
-          trackCount: Number(dig(f, 'media_count')) || 0,
-        }))
+        playlists = parseBiliLibraryPlaylists(data)
+        // 后端拉订阅列表失败时不带 collected：沿用缓存里的订阅收藏夹与合集，免得一次超时把它们全清掉
+        if (dig(data, 'data', 'collected') === undefined) {
+          const cached = (userPlaylists.value.bilibili || []).filter(p => biliPlaylistKindOf(p) !== 'CREATED_FAVORITE')
+          playlists = [...playlists, ...cached]
+        }
 
-        // For folders missing cover, fetch from folder info API
-        const needCover = playlists.filter(p => !p.coverUrl && p.trackCount > 0)
+        // 合集不是收藏夹，查收藏夹详情补不了封面
+        const needCover = playlists.filter(p => !p.coverUrl && p.trackCount > 0 && p.kind !== 'COLLECTION' && p.kind !== 'SERIES')
         if (needCover.length > 0) {
           await Promise.allSettled(
             needCover.map(async (p) => {

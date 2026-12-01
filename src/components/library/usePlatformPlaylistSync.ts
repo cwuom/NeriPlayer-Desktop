@@ -57,7 +57,7 @@ export function usePlatformPlaylistSync(options: PlatformPlaylistSyncOptions) {
     recommend.userAlbums.filter((album: NeteaseAlbumSummary) => searchMatches(query.value, album.name, album.artist)),
   )
   const filteredBiliPlaylists = computed(() =>
-    biliPlaylists.value.filter((bpl) => searchMatches(query.value, bpl.name)),
+    biliPlaylists.value.filter((bpl) => searchMatches(query.value, bpl.name, bpl.uploader ?? '')),
   )
   const filteredYoutubePlaylists = computed(() =>
     youtubePlaylists.value.filter((ypl) => searchMatches(query.value, ypl.name)),

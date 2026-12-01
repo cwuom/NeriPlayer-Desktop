@@ -97,12 +97,53 @@ describe('recommend store', () => {
       await recommend.fetchUserPlaylists('bilibili')
 
       expect(recommend.userPlaylists.bilibili).toEqual<PlaylistInfo[]>([
-        { id: 1, name: 'Has cover', coverUrl: 'https://i0.hdslb.com/a.jpg', trackCount: 3 },
-        { id: 2, name: 'Needs cover', coverUrl: 'https://i0.hdslb.com/folder-2.jpg', trackCount: 5 },
-        { id: 3, name: 'Empty', coverUrl: '', trackCount: 0 },
+        { id: 1, name: 'Has cover', coverUrl: 'https://i0.hdslb.com/a.jpg', trackCount: 3, kind: 'CREATED_FAVORITE' },
+        { id: 2, name: 'Needs cover', coverUrl: 'https://i0.hdslb.com/folder-2.jpg', trackCount: 5, kind: 'CREATED_FAVORITE' },
+        { id: 3, name: 'Empty', coverUrl: '', trackCount: 0, kind: 'CREATED_FAVORITE' },
       ])
       expect(router.callsOf('get_bili_fav_folder_info').map(call => call.args)).toEqual([{ mediaId: 2 }])
       expect(recommend.userPlaylistsStatus.bilibili).toEqual({ loading: false, error: null })
+    })
+
+    it('keeps subscribed Bilibili folders and collections without backfilling collection covers', async () => {
+      router.on('get_user_playlists', () => ({
+        data: {
+          list: [{ id: 1, title: 'Mine', cover: 'https://i0.hdslb.com/a.jpg', media_count: 3 }],
+          collected: [
+            { id: 20, title: 'Subscribed', media_count: 4, mid: 77, upper: { mid: 77, name: 'UP' } },
+            { id: 30, title: 'Season', media_count: 9, type: 21, upper: { mid: 88, name: 'Maker' } },
+            { id: 40, title: 'Gone', media_count: 2, state: 1 },
+          ],
+        },
+      }))
+      router.on('get_bili_fav_folder_info', args => ({ data: { cover: `https://i0.hdslb.com/folder-${String(args?.mediaId)}.jpg` } }))
+      const recommend = useRecommendStore()
+
+      await recommend.fetchUserPlaylists('bilibili')
+
+      expect(recommend.userPlaylists.bilibili).toEqual<PlaylistInfo[]>([
+        { id: 1, name: 'Mine', coverUrl: 'https://i0.hdslb.com/a.jpg', trackCount: 3, kind: 'CREATED_FAVORITE' },
+        { id: 20, name: 'Subscribed', coverUrl: 'https://i0.hdslb.com/folder-20.jpg', trackCount: 4, kind: 'COLLECTED_FAVORITE', mid: '77', uploader: 'UP' },
+        { id: 30, name: 'Season', coverUrl: '', trackCount: 9, kind: 'COLLECTION', mid: '88', uploader: 'Maker' },
+      ])
+      expect(router.callsOf('get_bili_fav_folder_info').map(call => call.args)).toEqual([{ mediaId: 20 }])
+    })
+
+    it('keeps cached subscriptions when the subscribed list could not be fetched', async () => {
+      const subscribed = { id: 30, title: 'Season', media_count: 9, type: 21, upper: { mid: 88, name: 'Maker' } }
+      router.on(
+        'get_user_playlists',
+        () => ({ data: { list: [{ id: 1, title: 'Mine', cover: 'c', media_count: 3 }], collected: [subscribed] } }),
+        () => ({ data: { list: [{ id: 1, title: 'Mine v2', cover: 'c', media_count: 4 }] } }),
+      )
+      const recommend = useRecommendStore()
+      await recommend.fetchUserPlaylists('bilibili')
+      await recommend.fetchUserPlaylists('bilibili')
+
+      expect(recommend.userPlaylists.bilibili?.map(p => [p.name, p.kind])).toEqual([
+        ['Mine v2', 'CREATED_FAVORITE'],
+        ['Season', 'COLLECTION'],
+      ])
     })
 
     it('shares one request between concurrent callers', async () => {

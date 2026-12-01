@@ -30,6 +30,7 @@ import {
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen } from '@/modules/library/playlistUsage'
+import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { asArray, asRecord, dig } from '@/utils/json'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
@@ -88,6 +89,29 @@ function saveDetailCache(cacheKey: string) {
     tracks: tracks.value,
   })
 }
+
+// 收藏歌单（对齐 Android 详情页顶栏的收藏按钮）
+// 后端补全曲目有批次失败时只拿到一部分，这种结果不能当收藏快照
+const detailIncomplete = ref(false)
+const favoriteReady = computed(() => !error.value && !detailIncomplete.value && !!playlistName.value)
+const {
+  isFavorite: isFavoritePlaylist,
+  busy: favoriteBusy,
+  toggle: toggleFavorite,
+  syncLoaded: syncFavorite,
+} = usePlaylistFavorite(
+  () => (favoriteReady.value
+    ? {
+        source: props.isAlbum ? 'neteaseAlbum' : 'netease',
+        id: String(route.params.id),
+        name: playlistName.value,
+        coverUrl: coverUrl.value,
+        trackCount: trackCount.value || tracks.value.length,
+        subtitle: creator.value || undefined,
+      }
+    : null),
+  () => tracks.value,
+)
 
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, trackSearchTokens))
 
@@ -152,6 +176,7 @@ async function loadDetail() {
   )
   isLoading.value = true
   error.value = null
+  detailIncomplete.value = false
   const cached = previewCachedDetail<NeteaseDetailCache>(cacheKey, (detail) => {
     applyDetailCache(detail)
     isLoading.value = false
@@ -188,6 +213,7 @@ async function loadDetail() {
     } else {
       const data = await invoke<unknown>('get_netease_playlist_detail', { playlistId: id })
       cached.markFresh()
+      detailIncomplete.value = dig(data, '_neriTracksIncomplete') === true
       const pl = asRecord(dig(data, 'playlist')) ?? {}
       playlistName.value = String(pl.name || '')
       coverUrl.value = resolveNeteaseCover(pl.coverImgUrl, pl.picUrl, pl.cover)
@@ -206,8 +232,11 @@ async function loadDetail() {
         audioUrl: '',
       }))
     }
-    saveDetailCache(cacheKey)
+    // 缓存不记完整性：残缺结果写进去，下次预览会被当成完整列表拿去收藏
+    if (!detailIncomplete.value) saveDetailCache(cacheKey)
     recordOpen()
+    // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
+    if (Number(route.params.id) === id && !detailIncomplete.value) syncFavorite()
   } catch (e) {
     if (await cached.shown()) recordOpen()
     else error.value = String(e ?? '') || t('player.load_failed')
@@ -465,6 +494,17 @@ onMounted(() => {
             <button class="play-all-btn" @click="playAll">
               <span class="material-symbols-rounded filled">play_arrow</span>
               {{ t('player.play_all') }}
+            </button>
+            <button
+              class="hero-icon-btn favorite-btn"
+              :class="{ active: isFavoritePlaylist }"
+              :disabled="favoriteBusy || !favoriteReady"
+              :title="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-label="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-pressed="isFavoritePlaylist"
+              @click="toggleFavorite"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: isFavoritePlaylist }">favorite</span>
             </button>
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
