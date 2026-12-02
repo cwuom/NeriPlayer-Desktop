@@ -894,12 +894,15 @@ fn has_match_signal(request: &MatchRequest, candidate: &MatchCandidate) -> bool 
     keyword_score > 0 && !keyword_names_artist(request)
 }
 
-/// 关键字里有没有作为独立词出现的曲目歌手；歌名里碰巧含歌手名（歌手「信」、搜「信仰」）不算
+/// 关键字里有没有作为独立词出现的曲目歌手；歌名里碰巧含歌手名（歌手「信」、搜「信仰」）不算。
+/// 两边都和 score_keyword 的模糊匹配一样去掉重音，输入「Beyonce」也认得出「Beyoncé」
 fn keyword_names_artist(request: &MatchRequest) -> bool {
-    let keyword = format!(" {} ", normalize_text(&request.keyword));
+    let fold = |value: &str| normalize_text(&fold_search_text(value, true));
+    let keyword = format!(" {} ", fold(&request.keyword));
     split_artists(&request.artist)
         .iter()
-        .any(|artist| keyword.contains(&format!(" {artist} ")))
+        .map(|artist| fold(artist))
+        .any(|artist| !artist.is_empty() && keyword.contains(&format!(" {artist} ")))
 }
 
 /// 至少 3 行、所有行时间戳都一样：时间轴塌缩，不能用来同步
@@ -1615,6 +1618,17 @@ mod tests {
         assert!(
             rank(&request, vec![original, unrelated]).is_empty(),
             "关键字带了歌手时仍按歌手把关"
+        );
+    }
+
+    #[test]
+    fn artist_named_without_accents_still_counts() {
+        let mut request = request("Halo", "Beyoncé", 261_000);
+        let tribute = candidate(MatchSource::Netease, "Halo", "Beyonce Tribute", 261_000);
+        request.keyword = "Halo Beyonce".into();
+        assert!(
+            rank(&request, vec![tribute]).is_empty(),
+            "去掉重音写出的歌手同样按歌手把关"
         );
     }
 
