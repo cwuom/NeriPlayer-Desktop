@@ -23,7 +23,10 @@ const compiled = ts.transpileModule(names.map(name => functions.get(name)).join(
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
 
-function fixture({ inRoom = true, controller = false, last = false, pendingReplay = -1 } = {}) {
+function fixture({
+  inRoom = true, controller = false, last = false, pendingReplay = -1,
+  shuffle = false, shuffleBag = [], shuffleFuture = [], sleepTimerMode = null,
+} = {}) {
   let releasePause
   const pauseAck = new Promise(resolve => { releasePause = resolve })
   const calls = [], reports = []
@@ -35,16 +38,18 @@ function fixture({ inRoom = true, controller = false, last = false, pendingRepla
   const context = {
     currentTrack, durationMs: ref(180000), isPlaying: ref(true), isLoadingAudio: ref(false),
     hasPlaybackSession: ref(true), queue: ref(last ? [currentTrack.value] : [currentTrack.value, { id: 'netease:2' }]),
-    queueIndex: ref(0), shuffleEnabled: ref(false), repeatMode: ref('off'), sleepTimerMode: ref(null),
+    queueIndex: ref(0), shuffleEnabled: ref(shuffle), repeatMode: ref('off'), sleepTimerMode: ref(sleepTimerMode),
+    shuffleBag: ref(shuffleBag), shuffleFuture: ref(shuffleFuture),
     pendingReplayIndex: () => pendingReplay,
     useListenTogetherStore: () => lt,
     blockedByListenTogether: () => false, currentAudioFileMutation: () => null,
     markCommandSource() {}, freezeRenderedPosition() {}, persistCurrentLongFormProgress() {},
-    persistLongFormProgress() {}, savePlayerState() {}, cancelSleepTimer() {},
+    persistLongFormProgress() {}, savePlayerState() {}, cancelSleepTimer() { calls.push('cancelSleepTimer') },
     playbackStartupWatchdog: { cancel() {} },
     useSettingsStore: () => ({ fadeIn: false }),
     invoke: async command => { calls.push(command); await pauseAck },
     next: async () => { calls.push('next') }, play: async () => { calls.push('play') },
+    seekTo: async (ms, source, options) => { calls.push(`seekTo:${ms}:${source}:refresh=${options?.refreshStream !== false}`) },
   }
   const methods = new Function(...Object.keys(context), `
     let playbackRequestToken = 1, loadedPlaybackRequestToken = 1
@@ -117,6 +122,50 @@ await test('a pending replay advances a last track with repeat off', async () =>
   const state = fixture({ inRoom: false, last: true, pendingReplay: 0 })
   await state.handleTrackEnded()
   assert.deepEqual(state.calls, ['next'], 'the queued replay must be consumed instead of stopping at the queue end')
+})
+
+// Issue #99：队列末尾停下后，后端仍停在曲尾，界面却显示 ⏸ 或归零，前后端状态对不上
+await test('the last track stops and rewinds the backend while staying paused', async () => {
+  const state = fixture({ inRoom: false, last: true })
+  const ended = state.handleTrackEnded()
+  state.releasePause()
+  await ended
+  assert.deepEqual(state.calls, ['pause', 'seekTo:0:local_safety:refresh=false'],
+    'a stopped queue must rewind the native session too, without re-resolving the stream and starting playback')
+})
+
+await test('an exhausted shuffle bag stops at the queue end instead of leaving the player marked as playing', async () => {
+  const state = fixture({ inRoom: false, last: true, shuffle: true })
+  const ended = state.handleTrackEnded()
+  state.releasePause()
+  await ended
+  assert.deepEqual(state.calls, ['pause', 'seekTo:0:local_safety:refresh=false'],
+    'next(false) returns without playing once the shuffle bag is empty, so the end must be handled here')
+})
+
+for (const config of [{ shuffleBag: [1] }, { shuffleFuture: [1] }]) {
+  await test(`shuffle with unplayed tracks still advances (${JSON.stringify(config)})`, async () => {
+    const state = fixture({ inRoom: false, shuffle: true, ...config })
+    await state.handleTrackEnded()
+    assert.deepEqual(state.calls, ['next'])
+  })
+}
+
+await test('the end-of-queue sleep timer also fires when the shuffle bag is exhausted', async () => {
+  const state = fixture({ inRoom: false, last: true, shuffle: true, sleepTimerMode: 'end_of_queue' })
+  const ended = state.handleTrackEnded()
+  state.releasePause()
+  await ended
+  assert.deepEqual(state.calls, ['pause', 'cancelSleepTimer'])
+})
+
+await test('a playback request started during the stop pause is not rewound', async () => {
+  const state = fixture({ inRoom: false, last: true })
+  const ended = state.handleTrackEnded()
+  state.replaceTrack('netease:2')
+  state.releasePause()
+  await ended
+  assert.deepEqual(state.calls, ['pause'], 'the rewind belongs to the finished request only')
 })
 
 console.log(`playback ended tests: ${passed} passed, ${failed} failed`)

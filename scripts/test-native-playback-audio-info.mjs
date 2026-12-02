@@ -260,9 +260,34 @@ await run('a repeated native EOF is counted once even when the playback request 
   r.events.get('player:track-ended')({ payload })
   r.events.get('player:position')({ payload })
   await flush()
-  assert.equal(r.store.isPlaying, true, 'the exhausted shuffle queue leaves the current request in place')
+  // Issue #99：随机池耗尽时曾停在「播放中」，界面一直显示 ⏸
+  assert.equal(r.store.isPlaying, false, 'the exhausted shuffle queue stops instead of staying marked as playing')
   assert.equal(r.calls.filter(call => call.command === 'play_url_streaming').length, 1)
   assert.equal(r.store.nativeTrackEndCount, 1)
+})
+
+await run('the queue end pauses and rewinds the native session so the controls match the audio', async () => {
+  const r = await runtime()
+  r.store.playAll([track('101')])
+  await flush()
+  r.store.initEvents()
+  const generation = r.calls.find(call => call.command === 'play_url_streaming').args.requestGeneration
+  const playbackCommands = () => r.calls
+    .filter(call => ['pause', 'resume', 'seek'].includes(call.command))
+    .map(call => call.command === 'seek' ? `seek:${call.args.positionMs}` : call.command)
+  r.events.get('player:track-ended')({
+    payload: { requestGeneration: generation, positionMs: 180000, durationMs: 180000, endedTransition: 1 },
+  })
+  await flush()
+  assert.equal(r.store.isPlaying, false)
+  assert.equal(r.store.positionMs, 0)
+  // 后端曲终后仍停在曲尾且未暂停；不倒回的话，下次「播放」会立刻又播完，拖动进度条则会在 ▶ 下出声
+  assert.deepEqual(playbackCommands(), ['pause', 'seek:0'])
+
+  await r.store.togglePlayPause()
+  await flush()
+  assert.equal(r.store.isPlaying, true)
+  assert.deepEqual(playbackCommands(), ['pause', 'seek:0', 'resume'], 'playing again resumes the rewound session')
 })
 
 await run('a tray or system media action can start a restored queue before any playback', async () => {

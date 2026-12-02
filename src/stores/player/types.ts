@@ -70,4 +70,9 @@ export type PlayFunction = (
 ) => Promise<void>
 
 export type PlaybackControl = (commandSource?: PlaybackCommandSource) => Promise<void>
-export type SeekControl = (ms: number, commandSource?: PlaybackCommandSource) => Promise<void>
+export interface SeekOptions {
+  /** 地址需要换新时是否重新解析并起播；为 false 时只发后端 seek，不会因此开始播放 */
+  refreshStream?: boolean
+}
+
+export type SeekControl = (ms: number, commandSource?: PlaybackCommandSource, options?: SeekOptions) => Promise<void>
