@@ -884,8 +884,19 @@ fn has_match_signal(request: &MatchRequest, candidate: &MatchCandidate) -> bool 
     let title_score = score_title(&request.title, &candidate.title);
     let artist_score = score_artist(&request.artist, &candidate.artist);
     let keyword_score = score_keyword(&request.keyword, candidate);
-    (title_score >= 20 || keyword_score > 0)
-        && (artist_score >= MIN_RELIABLE_ARTIST_SCORE || candidate.artist.trim().is_empty())
+    if artist_score >= MIN_RELIABLE_ARTIST_SCORE || candidate.artist.trim().is_empty() {
+        return title_score >= 20 || keyword_score > 0;
+    }
+    // 关键字没带曲目歌手，说明用户只按歌名搜：B 站翻唱的「歌手」是 UP 主，按歌手卡会把原唱歌词
+    // 全部滤掉（#53）。此时只要候选对得上关键字就列出，仍是低置信度，由用户预览核对
+    keyword_score > 0 && !keyword_names_artist(request)
+}
+
+fn keyword_names_artist(request: &MatchRequest) -> bool {
+    let keyword = normalize_text(&request.keyword);
+    split_artists(&request.artist)
+        .iter()
+        .any(|artist| keyword.contains(artist.as_str()))
 }
 
 /// 至少 3 行、所有行时间戳都一样：时间轴塌缩，不能用来同步
@@ -1582,6 +1593,26 @@ mod tests {
         empty.lines = vec![line(0, "  ")];
         let unrelated = candidate(MatchSource::Netease, "Peach", "Somebody", 255_000);
         assert!(rank(&request, vec![collapsed, empty, unrelated]).is_empty());
+    }
+
+    #[test]
+    fn title_only_keyword_lists_other_artists_for_review() {
+        // B 站翻唱：歌手是 UP 主，用户把关键字改成歌名后，原唱歌词也要能列出来（#53）
+        let mut request = request("【洛天依】《夜航星》翻唱", "某UP主", 240_000);
+        let original = candidate(MatchSource::Netease, "夜航星", "不才", 243_000);
+        let unrelated = candidate(MatchSource::Qq, "晴天", "周杰伦", 240_000);
+
+        request.keyword = "夜航星".into();
+        let ranked = rank(&request, vec![original.clone(), unrelated.clone()]);
+        assert_eq!(ranked.len(), 1, "对不上关键字的候选仍不列出");
+        assert_eq!(ranked[0].title, "夜航星");
+        assert_eq!(ranked[0].confidence, MatchConfidence::Low);
+
+        request.keyword = "夜航星 某UP主".into();
+        assert!(
+            rank(&request, vec![original, unrelated]).is_empty(),
+            "关键字带了歌手时仍按歌手把关"
+        );
     }
 
     #[test]

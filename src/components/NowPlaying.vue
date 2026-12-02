@@ -43,6 +43,7 @@ import { getTrackCoverUrl } from '@/utils/trackCover'
 import AudioEffectsPanel from './AudioEffectsPanel.vue'
 import ContextMenu from './ui/ContextMenu.vue'
 import NowPlayingMoreSheet from './now-playing/NowPlayingMoreSheet.vue'
+import LyricsAutoMatchPrompt from './now-playing/LyricsAutoMatchPrompt.vue'
 import { wheelAdjustedVolume } from '@/utils/volume'
 import { writeClipboardText } from '@/utils/clipboard'
 import { playbackSessionTrackKey } from '@/modules/playback/playbackRequest'
@@ -500,6 +501,13 @@ watch(() => player.hasPlaybackSession, (hasSession) => {
 })
 
 const displayLyrics = computed(() => currentLyrics.lines)
+const moreSheetRef = ref<InstanceType<typeof NowPlayingMoreSheet> | null>(null)
+
+function openTrackLyricMatch() {
+  closeToolbarPopovers()
+  showMoreSheet.value = true
+  moreSheetRef.value?.openLyricsFill()
+}
 
 // 更多选项面板子视图
 const moreSheetView = ref<MoreSheetView>('main')
@@ -1143,6 +1151,7 @@ provideNowPlayingSheetContext({
           <span class="material-symbols-rounded" style="font-size: 36px">lyrics</span>
           <p>{{ t('player.no_lyrics') }}</p>
         </div>
+        <LyricsAutoMatchPrompt @rematch="openTrackLyricMatch" />
       </section>
     </div>
 
@@ -1157,7 +1166,7 @@ provideNowPlayingSheetContext({
     <CommentsPanel v-model:open="showComments" :track="player.currentTrack" />
     <ListenTogetherPanel v-if="player.hasPlaybackSession" v-model:open="showLtPanel" />
 
-    <NowPlayingMoreSheet />
+    <NowPlayingMoreSheet ref="moreSheetRef" />
 
     <CoverPreview
       :open="coverPreviewOpen"

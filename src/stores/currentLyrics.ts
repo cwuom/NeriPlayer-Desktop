@@ -48,6 +48,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   const lines = shallowRef<LyricLine[]>([])
   const loading = ref(false)
   const subtitle = shallowRef<BiliSubtitleLyrics | null>(null)
+  /** 当前歌词是按歌名自动搜来的（含缓存的自动结果），而不是同步、本地、编辑或字幕；界面据此请用户核对 */
+  const autoMatched = ref(false)
   let consumers = 0
   let request = 0
   /** 已经按哪首歌、哪套歌词设置取过；没有界面时换歌只清空，下次 acquire 再取 */
@@ -175,6 +177,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     // 换曲瞬间立即撤下旧词：旧词挂着时歌词视图会把归零的进度当成大幅回跳
     lines.value = []
     subtitle.value = null
+    autoMatched.value = false
     if (!track) {
       loading.value = false
       return
@@ -218,6 +221,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       const preferredSource = preferredLyricMatchSource(getPlaybackSourceKind(track), settings.defaultLyricSource)
       if (preferredSource) {
         if (cached?.length && normalizeLyricSource(lyricSourceOf(track)) === preferredSource) {
+          autoMatched.value = true
           backfillSecondaryLyrics(track, id)
           return
         }
@@ -227,6 +231,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         if (preferred?.lines.length) {
           rememberLyricSource(track, preferred.source)
           lines.value = preferred.lines
+          autoMatched.value = true
           cache(track, preferred.lines)
           backfillSecondaryLyrics(track, id)
           return
@@ -244,6 +249,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       }
 
       if (cached?.length) {
+        autoMatched.value = true
         if (!preferredSource) upgradeWordTimed(track, id)
         backfillSecondaryLyrics(track, id)
         return
@@ -254,6 +260,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       if (id !== request) return
       rememberLyricSource(track, fetched.source)
       lines.value = fetched.lines
+      autoMatched.value = fetched.lines.length > 0
       cache(track, fetched.lines)
       upgradeWordTimed(track, id)
       backfillSecondaryLyrics(track, id)
@@ -276,6 +283,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     loadedKey = null
     lines.value = []
     subtitle.value = null
+    autoMatched.value = false
     loading.value = false
   })
 
@@ -307,8 +315,9 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     loading.value = false
     lines.value = next
     subtitle.value = null
+    autoMatched.value = false
   }
 
   const displayLines = computed(() => subtitle.value ? lines.value : filterLyricCreditMetadataLines(lines.value, player.currentTrack))
-  return { lines: displayLines, loading, subtitle, acquire, replace }
+  return { lines: displayLines, loading, subtitle, autoMatched, acquire, replace }
 })

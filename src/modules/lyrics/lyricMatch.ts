@@ -49,6 +49,15 @@ export function defaultLyricMatchKeyword(title?: string | null, artist?: string 
   return [extractQuotedSongTitle(title) ?? title, artist].map(value => (value || '').trim()).filter(Boolean).join(' ')
 }
 
+/**
+ * 交给后端打分、兜底搜索的歌名：非网易云、QQ 曲目标题带书名号时用其中的歌名。
+ * 整段视频标题既搜不到，也会把正确候选的标题分压到门槛以下
+ */
+export function lyricMatchTitle(title: string, playbackSource?: string | null): string {
+  if (playbackSource === 'netease' || playbackSource === 'qq') return title
+  return extractQuotedSongTitle(title) ?? title
+}
+
 function isSource(value: unknown): value is LyricMatchSource {
   return (LYRIC_MATCH_SOURCES as readonly unknown[]).includes(value)
 }
