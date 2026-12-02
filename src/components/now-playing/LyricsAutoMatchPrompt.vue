@@ -1,10 +1,15 @@
 <script setup lang="ts">
 // 按书名号里的歌名自动匹配到歌词后，在歌词区左下角常驻询问是否对应（#53）；不点按钮不会消失
-import { computed, reactive } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
-import { autoLyricMatchTitle, confirmAutoLyricMatch, isAutoLyricMatchConfirmed } from '@/modules/lyrics/autoLyricConfirm'
+import {
+  autoLyricMatchTitle,
+  confirmAutoLyricMatch,
+  dismissAutoLyricMatch,
+  isAutoLyricMatchHandled,
+} from '@/modules/lyrics/autoLyricConfirm'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 
 const emit = defineEmits<{ rematch: [] }>()
@@ -12,26 +17,23 @@ const emit = defineEmits<{ rematch: [] }>()
 const { t } = useI18n()
 const player = usePlayerStore()
 const currentLyrics = useCurrentLyricsStore()
-// 本次运行里已确认或关掉的曲目；确认的另外持久化，关掉的下次启动还会再问
-const handled = reactive(new Set<string>())
 
 const matchedTitle = computed(() => {
   const track = player.currentTrack
   if (!track || !currentLyrics.autoMatched || currentLyrics.loading || !currentLyrics.lines.length) return null
-  if (handled.has(track.id) || isAutoLyricMatchConfirmed(track.id)) return null
+  if (isAutoLyricMatchHandled(track.id)) return null
   return autoLyricMatchTitle(track, getPlaybackSourceKind(track))
 })
 
 function confirm() {
   const track = player.currentTrack
   if (!track) return
-  confirmAutoLyricMatch(track.id)
-  handled.add(track.id)
+  if (track) confirmAutoLyricMatch(track.id)
 }
 
 function dismiss() {
   const track = player.currentTrack
-  if (track) handled.add(track.id)
+  if (track) dismissAutoLyricMatch(track.id)
 }
 </script>
 

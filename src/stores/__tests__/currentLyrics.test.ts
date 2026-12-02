@@ -313,6 +313,29 @@ describe('currentLyrics store', () => {
     expect(store.autoMatched).toBe(true)
   })
 
+  it('does not ask about sidecar files or YouTube lyrics found by fetch_lyrics', async () => {
+    mocks.automatic = async () => ({ lines: lines('sidecar'), source: 'local' })
+    playing(track('local:1', { title: '《夜航星》 live' }))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    expect(texts(store)).toEqual(['sidecar'])
+    expect(store.autoMatched).toBe(false)
+
+    mocks.automatic = async () => ({ lines: lines('from video'), source: 'youtube' })
+    playing(track('youtube:abc', { title: '《夜航星》 MV' }))
+    await flushPromises()
+    expect(texts(store)).toEqual(['from video'])
+    expect(store.autoMatched).toBe(false)
+
+    // 缓存下来的 YouTube 歌词同样不问；真实缓存读出时会记下来源
+    mocks.cached = [(target) => { rememberLyricSource(target, 'youtube'); return lines('cached video') }]
+    playing(track('youtube:def', { title: '《夜航星》 MV' }))
+    await flushPromises()
+    expect(texts(store)).toEqual(['cached video'])
+    expect(store.autoMatched).toBe(false)
+  })
+
   it('lets an edit replace lyrics that are still loading', async () => {
     const slow = deferred<Fetched>()
     mocks.automatic = () => slow.promise

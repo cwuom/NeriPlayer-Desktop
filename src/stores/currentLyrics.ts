@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlayerStore, type LyricLine, type TrackInfo } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { biliSubtitlePreferences, biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
+import { isGuessedLyricSource } from '@/modules/lyrics/autoLyricConfirm'
 import { biliSubtitleRevision, loadBiliSubtitleLyrics, type BiliSubtitleLyrics } from '@/modules/lyrics/biliSubtitleLoader'
 import { getCachedLyrics, saveCachedLyrics } from '@/modules/lyrics/lyricsCache'
 import { hasWordTimedLyrics, loadLyricsSingleFlight } from '@/modules/lyrics/lyricsRequest'
@@ -249,7 +250,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       }
 
       if (cached?.length) {
-        autoMatched.value = true
+        autoMatched.value = isGuessedLyricSource(lyricSourceOf(track))
         if (!preferredSource) upgradeWordTimed(track, id)
         backfillSecondaryLyrics(track, id)
         return
@@ -260,7 +261,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       if (id !== request) return
       rememberLyricSource(track, fetched.source)
       lines.value = fetched.lines
-      autoMatched.value = fetched.lines.length > 0
+      // fetch_lyrics 会先读音频旁的歌词文件，YouTube 曲目还有视频自带歌词，这些都不用核对
+      autoMatched.value = fetched.lines.length > 0 && isGuessedLyricSource(fetched.source)
       cache(track, fetched.lines)
       upgradeWordTimed(track, id)
       backfillSecondaryLyrics(track, id)

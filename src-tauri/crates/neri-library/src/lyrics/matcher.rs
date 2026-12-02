@@ -1,8 +1,9 @@
 //! 编辑器「匹配歌词」：按所选平台搜索候选歌词，统一打分排序后交给用户挑选
 //!
 //! 打分、置信度和排序逐条对齐 Android EditableLyricsMatcher / EditableLyricMatchPolicy /
-//! SearchTextMatcher（关键字模糊匹配不含拼音候选）。与自动取歌词不同，这里把所有像样的
-//! 候选都列出来；每个候选带完整歌词行，前端可以先预览再应用。各平台并发搜索。
+//! SearchTextMatcher（关键字模糊匹配不含拼音候选），唯一差异见 has_match_signal。
+//! 与自动取歌词不同，这里把所有像样的候选都列出来；每个候选带完整歌词行，
+//! 前端可以先预览再应用。各平台并发搜索。
 
 use super::external::{self, AmllEntry, ExternalLyricsClient, KugouSong};
 use super::parser::{self, LyricLine};
@@ -887,8 +888,9 @@ fn has_match_signal(request: &MatchRequest, candidate: &MatchCandidate) -> bool 
     if artist_score >= MIN_RELIABLE_ARTIST_SCORE || candidate.artist.trim().is_empty() {
         return title_score >= 20 || keyword_score > 0;
     }
-    // 关键字没带曲目歌手，说明用户只按歌名搜：B 站翻唱的「歌手」是 UP 主，按歌手卡会把原唱歌词
-    // 全部滤掉（#53）。此时只要候选对得上关键字就列出，仍是低置信度，由用户预览核对
+    // 与 Android hasLyricMatchSignal 的差异（#53，Android 待同步）：关键字没带曲目歌手，说明用户
+    // 只按歌名搜。B 站翻唱的「歌手」是 UP 主，按歌手卡会把原唱歌词全部滤掉，此时只要候选对得上
+    // 关键字就列出，仍是低置信度，由用户预览核对
     keyword_score > 0 && !keyword_names_artist(request)
 }
 
