@@ -1,27 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  autoLyricMatchTitle,
+  autoSearchTitleOf,
   confirmAutoLyricMatch,
   dismissAutoLyricMatch,
   isAutoLyricMatchHandled,
   isGuessedLyricSource,
+  rememberAutoSearchTitle,
 } from '@/modules/lyrics/autoLyricConfirm'
 import { lyricMatchTitle } from '@/modules/lyrics/lyricMatch'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 
-describe('autoLyricMatchTitle', () => {
-  const bili = { id: 'bilibili:BV1xx:1', title: '【洛天依】《夜航星》翻唱' }
-
-  it('asks about lyrics that were found through the quoted song name', () => {
-    expect(autoLyricMatchTitle(bili, 'bilibili')).toBe('夜航星')
-    expect(autoLyricMatchTitle({ id: 'local:1', title: '《赤伶》 live' }, null)).toBe('赤伶')
+describe('auto search titles', () => {
+  it('remembers the title that found the lyrics and forgets it on request', () => {
+    expect(autoSearchTitleOf('search:1')).toBeNull()
+    rememberAutoSearchTitle('search:1', '夜航星')
+    expect(autoSearchTitleOf('search:1')).toBe('夜航星')
+    rememberAutoSearchTitle('search:1', null)
+    expect(autoSearchTitleOf('search:1')).toBeNull()
   })
 
-  it('stays quiet for platform tracks, plain titles and missing tracks', () => {
-    expect(autoLyricMatchTitle({ id: 'netease:1', title: '《红楼梦》序曲' }, 'netease')).toBeNull()
-    expect(autoLyricMatchTitle({ id: 'qq:1', title: '《红楼梦》序曲' }, 'qq')).toBeNull()
-    expect(autoLyricMatchTitle({ id: 'bilibili:BV2', title: 'Lemon 翻唱' }, 'bilibili')).toBeNull()
-    expect(autoLyricMatchTitle(null, 'bilibili')).toBeNull()
+  it('keeps only the most recent tracks', () => {
+    for (let index = 0; index < 205; index++) rememberAutoSearchTitle(`bounded:${index}`, `title ${index}`)
+    expect(autoSearchTitleOf('bounded:4')).toBeNull()
+    expect(autoSearchTitleOf('bounded:5')).toBe('title 5')
+    expect(autoSearchTitleOf('bounded:204')).toBe('title 204')
   })
 })
 

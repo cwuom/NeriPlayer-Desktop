@@ -4,6 +4,7 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
 const { fetchAutomaticLyrics } = await import('@/modules/lyrics/lyricsFetch')
+const { autoSearchTitleOf } = await import('@/modules/lyrics/autoLyricConfirm')
 
 const lineLevel = { source: 'lrclib', lines: [{ start_ms: 0, duration_ms: 3000, text: '歌词' }] }
 const wordTimed = {
@@ -68,6 +69,28 @@ describe('fetchAutomaticLyrics', () => {
 
     expect(titles).toEqual(['歌名', biliTrack.title])
     expect(result.source).toBe('lrclib')
+    // 按原标题搜到的不是猜的，不请用户核对
+    expect(autoSearchTitleOf(biliTrack.id)).toBeNull()
+  })
+
+  it('remembers the quoted song title only when it actually found the lyrics', async () => {
+    respond({ fetch_lyrics: () => lineLevel })
+    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
+    expect(autoSearchTitleOf(biliTrack.id)).toBe('歌名')
+
+    // 旁挂文件或视频自带的歌词与搜索词无关
+    invoke.mockReset()
+    respond({ fetch_lyrics: () => ({ ...lineLevel, source: 'local' }) })
+    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
+    expect(autoSearchTitleOf(biliTrack.id)).toBeNull()
+
+    invoke.mockReset()
+    respond({ fetch_lyrics: () => lineLevel })
+    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
+    invoke.mockReset()
+    respond({ fetch_lyrics: () => empty })
+    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
+    expect(autoSearchTitleOf(biliTrack.id)).toBeNull()
   })
 
   it('keeps the platform title for tracks fetched by NetEase id', async () => {

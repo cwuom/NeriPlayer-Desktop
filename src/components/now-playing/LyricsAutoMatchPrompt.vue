@@ -5,12 +5,11 @@ import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import {
-  autoLyricMatchTitle,
+  autoSearchTitleOf,
   confirmAutoLyricMatch,
   dismissAutoLyricMatch,
   isAutoLyricMatchHandled,
 } from '@/modules/lyrics/autoLyricConfirm'
-import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 
 const emit = defineEmits<{ rematch: [] }>()
 
@@ -22,7 +21,8 @@ const matchedTitle = computed(() => {
   const track = player.currentTrack
   if (!track || !currentLyrics.autoMatched || currentLyrics.loading || !currentLyrics.lines.length) return null
   if (isAutoLyricMatchHandled(track.id)) return null
-  return autoLyricMatchTitle(track, getPlaybackSourceKind(track))
+  // 只显示实际搜到歌词所用的歌名；不知道时不问
+  return autoSearchTitleOf(track.id)
 })
 
 function confirm() {

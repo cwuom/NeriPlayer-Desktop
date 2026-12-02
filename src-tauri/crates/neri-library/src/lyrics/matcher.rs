@@ -894,11 +894,12 @@ fn has_match_signal(request: &MatchRequest, candidate: &MatchCandidate) -> bool 
     keyword_score > 0 && !keyword_names_artist(request)
 }
 
+/// 关键字里有没有作为独立词出现的曲目歌手；歌名里碰巧含歌手名（歌手「信」、搜「信仰」）不算
 fn keyword_names_artist(request: &MatchRequest) -> bool {
-    let keyword = normalize_text(&request.keyword);
+    let keyword = format!(" {} ", normalize_text(&request.keyword));
     split_artists(&request.artist)
         .iter()
-        .any(|artist| keyword.contains(artist.as_str()))
+        .any(|artist| keyword.contains(&format!(" {artist} ")))
 }
 
 /// 至少 3 行、所有行时间戳都一样：时间轴塌缩，不能用来同步
@@ -1614,6 +1615,23 @@ mod tests {
         assert!(
             rank(&request, vec![original, unrelated]).is_empty(),
             "关键字带了歌手时仍按歌手把关"
+        );
+    }
+
+    #[test]
+    fn artist_inside_the_song_name_does_not_count_as_naming_the_artist() {
+        let mut request = request("信仰", "信", 240_000);
+        let cover = candidate(MatchSource::Netease, "信仰", "张信哲", 240_000);
+
+        request.keyword = "信仰".into();
+        let ranked = rank(&request, vec![cover.clone()]);
+        assert_eq!(ranked.len(), 1, "歌名里含歌手名不算带了歌手");
+        assert_eq!(ranked[0].artist, "张信哲");
+
+        request.keyword = "信仰 信".into();
+        assert!(
+            rank(&request, vec![cover]).is_empty(),
+            "单独写出歌手时仍按歌手把关"
         );
     }
 

@@ -7,7 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlayerStore, type LyricLine, type TrackInfo } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { biliSubtitlePreferences, biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
-import { isGuessedLyricSource } from '@/modules/lyrics/autoLyricConfirm'
+import { isGuessedLyricSource, rememberAutoSearchTitle } from '@/modules/lyrics/autoLyricConfirm'
 import { biliSubtitleRevision, loadBiliSubtitleLyrics, type BiliSubtitleLyrics } from '@/modules/lyrics/biliSubtitleLoader'
 import { getCachedLyrics, saveCachedLyrics } from '@/modules/lyrics/lyricsCache'
 import { hasWordTimedLyrics, loadLyricsSingleFlight } from '@/modules/lyrics/lyricsRequest'
@@ -222,7 +222,6 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       const preferredSource = preferredLyricMatchSource(getPlaybackSourceKind(track), settings.defaultLyricSource)
       if (preferredSource) {
         if (cached?.length && normalizeLyricSource(lyricSourceOf(track)) === preferredSource) {
-          autoMatched.value = true
           backfillSecondaryLyrics(track, id)
           return
         }
@@ -230,9 +229,10 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
           .catch(error => { log.warn('preferred lyric source unavailable:', summarizeLogError(error)); return null })
         if (id !== request) return
         if (preferred?.lines.length) {
+          // 默认歌词源只收歌名、歌手、时长都对得上的高置信度结果，不必再请用户核对
           rememberLyricSource(track, preferred.source)
+          rememberAutoSearchTitle(track.id, null)
           lines.value = preferred.lines
-          autoMatched.value = true
           cache(track, preferred.lines)
           backfillSecondaryLyrics(track, id)
           return

@@ -39,6 +39,7 @@ const fetchModule = await loadModule('../src/modules/lyrics/lyricsFetch.ts', {
   './lyricMatch': { defaultLyricMatchKeyword: () => '', matchLyrics: async () => [] },
   './lyricsRequest': { hasWordTimedLyrics },
   './lyricSearchTitle': await loadModule('../src/modules/lyrics/lyricSearchTitle.ts', {}),
+  './autoLyricConfirm': await loadModule('../src/modules/lyrics/autoLyricConfirm.ts', { vue: { reactive: value => value } }),
 })
 const { fetchAutomaticLyrics, fetchLyricsArgsFor } = fetchModule
 
