@@ -44,7 +44,7 @@ import {
 import { createStreamShare } from './player/streamShare'
 import { tracePlaybackUi } from './player/trace'
 import { createTrackEditing } from './player/trackEditing'
-import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot } from './player/types'
+import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot, SeekOptions } from './player/types'
 
 const log = createLogger('player')
 
@@ -990,7 +990,12 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  async function seekTo(ms: number, commandSource: PlaybackCommandSource = 'local') {
+  async function seekTo(
+    ms: number,
+    commandSource: PlaybackCommandSource = 'local',
+    options: SeekOptions = {},
+  ) {
+    const refreshStream = options.refreshStream !== false
     if (blockedByListenTogether(commandSource)) return
     markCommandSource(commandSource)
     const roundedMs = Math.max(0, Math.round(ms))
@@ -1018,7 +1023,8 @@ export const usePlayerStore = defineStore('player', () => {
     // YouTube 直链缺 PoToken、快过期或无法按范围读取时，先换新地址再从目标位置起播（对齐 Android）；
     // 下方 403 的被动重解析保留为兜底
     const seekTrack = currentTrack.value
-    if (seekTrack && shouldRefreshUrlBeforeSeek(getPlaybackSourceKind(seekTrack) === 'youtube', currentStreamUrl.value)) {
+    if (refreshStream && seekTrack
+      && shouldRefreshUrlBeforeSeek(getPlaybackSourceKind(seekTrack) === 'youtube', currentStreamUrl.value)) {
       log.info('Refreshing YouTube stream URL before seek')
       void play(seekTrack, commandSource, safePosMs, true)
       return
@@ -1048,7 +1054,7 @@ export const usePlayerStore = defineStore('player', () => {
       // 直链本身已不可用于该偏移，唯一出路是重新解析 URL 并从目标位置起播
       // （对齐 Android YouTubeSeekRefreshPolicy 的 seek 前刷新语义）
       const message = String((e as Error)?.message ?? e ?? '')
-      if (message.includes('remote range request forbidden')
+      if (refreshStream && message.includes('remote range request forbidden')
         && currentTrack.value && isRemotePlaybackTrack(currentTrack.value)) {
         log.warn('Seek hit forbidden range, re-resolving stream URL:', message)
         void play(currentTrack.value, commandSource, safePosMs, true)
@@ -1118,17 +1124,20 @@ export const usePlayerStore = defineStore('player', () => {
     }
 
     // 睡眠定时器；以下都是播放器自己的推进，不是用户操作
-    const isLast = !shuffleEnabled.value && queueIndex.value >= queue.value.length - 1
     // A queued replay of the current track is a valid reason to advance even at the
     // physical end of the queue with repeat off.
     const hasPendingReplay = !shuffleEnabled.value && pendingReplayIndex() >= 0
+    // 与 next(false) 的判断一致：随机播放的未播池耗尽时它会直接返回，不能当作还有下一首
+    const canAdvance = shuffleEnabled.value
+      ? shuffleFuture.value.length > 0 || shuffleBag.value.length > 0
+      : queueIndex.value < queue.value.length - 1 || hasPendingReplay
     if (sleepTimerMode.value === 'end_of_track') {
       await pause('local_safety')
       cancelSleepTimer()
       return
     }
     if (sleepTimerMode.value === 'end_of_queue') {
-      if (isLast && !hasPendingReplay && repeatMode.value !== 'all') {
+      if (!canAdvance && repeatMode.value !== 'all') {
         await pause('local_safety')
         cancelSleepTimer()
         return
@@ -1145,12 +1154,15 @@ export const usePlayerStore = defineStore('player', () => {
       await next(true, 'local_safety')
     } else {
       // 顺序播放：还有下一首则推进，否则停止
-      if (shuffleEnabled.value || queueIndex.value < queue.value.length - 1 || hasPendingReplay) {
+      if (canAdvance) {
         await next(false, 'local_safety')
       } else {
         // 停止播放但保留队列（对齐 Android stopPlaybackPreservingQueue）
         await pause('local_safety')
-        positionMs.value = 0
+        if (finishedRequestToken !== playbackRequestToken) return
+        // 后端还停在曲尾：只把界面归零的话，再按播放会立刻又播完。
+        // 暂停态下倒回开头，换新地址会直接起播，这里不允许
+        await seekTo(0, 'local_safety', { refreshStream: false })
       }
     }
   }
