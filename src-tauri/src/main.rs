@@ -738,6 +738,7 @@ fn main() {
             tray_cmd::tray_popup_ready,
             tray_cmd::tray_popup_action,
             tray_cmd::quit_app,
+            tray_cmd::tray_available,
             update_cmd::update_check,
             update_cmd::update_download,
             update_cmd::update_cancel,
@@ -774,6 +775,7 @@ fn main() {
                 ..
             } if label == "main" && tray_cmd::is_available() => {
                 // 关闭主窗口 = 收进托盘，播放继续；是否改为退出由前端按设置决定（quit_app）。
+                // 没有托盘时不拦截：前端挂上后由它走退出流程（tray_available），没挂上就直接关窗退出。
                 // prevent_close 在 GTK 层真正取消 delete-event，不会重发；前端若在 JS 侧
                 // hide()/close() 回退会与平台关闭状态互扰，在 WebKitGTK 下造成
                 // CloseRequested 死循环并拖垮 GPU 上下文。桌面歌词、托盘面板照常关闭销毁

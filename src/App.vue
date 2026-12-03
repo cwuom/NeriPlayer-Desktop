@@ -13,6 +13,7 @@ import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge, quitApp } from '@/integrations/tray'
+import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { syncFrequencyDelayMs, useSyncStore } from '@/stores/sync'
 import { useAuthStore } from '@/stores/auth'
 import { useRecommendStore } from '@/stores/recommend'
@@ -268,7 +269,7 @@ async function handleCloseRequested(event: { preventDefault: () => void }) {
   if (closeFlushing) return
   closeFlushing = true
   try {
-    if (settingsStore.closeToTray) await flushBeforeExit()
+    if (await closeHidesToTray(settingsStore.closeToTray)) await flushBeforeExit()
     else await quitApp(flushBeforeExit)
   } catch {
     // 落盘失败不阻塞

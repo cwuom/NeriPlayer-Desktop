@@ -975,6 +975,12 @@ pub fn quit_app(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
     Ok(())
 }
 
+/// 前端的关闭处理拿到窗口关闭的决定权：托盘不可用时它要走退出流程，而不是只落盘等着收进托盘
+#[tauri::command]
+pub fn tray_available() -> bool {
+    is_available()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
