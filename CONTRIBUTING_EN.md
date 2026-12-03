@@ -74,6 +74,9 @@ Follow the [official Tauri prerequisites](https://v2.tauri.app/start/prerequisit
 
 - Windows requires an MSVC Rust toolchain, Microsoft C++ Build Tools with desktop C++ development,
   and WebView2.
+  The repository's `.cargo/config.toml` links the C/C++ runtime statically for MSVC builds, so users do not
+  need the VC++ redistributable. A `RUSTFLAGS` environment variable overrides that file; include
+  `-C target-feature=+crt-static` in it, or the `neri-playback` build stops with an error.
 - macOS desktop development requires Xcode Command Line Tools.
 - Linux requires WebKitGTK 4.1, GTK, OpenSSL, tray, and ALSA development libraries.
   For Ubuntu 22.04, use the example below; map package names using the official guide on other distributions:

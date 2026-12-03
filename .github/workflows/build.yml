@@ -303,6 +303,13 @@ jobs:
         run: |
           cargo test --locked --workspace --target ${{ matrix.target }} --lib -- config_backup::tests auth:: commands::auth_cmd::tests commands::sync_cmd::tests api::youtube::account::tests api::youtube::client::tests api::youtube::session::tests api::bilibili:: settings::store:: --test-threads=1
 
+      # 测试程序与发布的 exe 用同一套 C 运行库链接方式：这里依赖了 VC++ 运行库，
+      # 发布包在没装运行库的电脑上就会报缺 MSVCP140.dll、打不开
+      - name: Check Windows runtime dependencies
+        if: ${{ runner.os == 'Windows' && runner.arch == 'X64' && startsWith(matrix.target, 'x86_64-') }}
+        shell: bash
+        run: node scripts/windows/check-runtime-deps.mjs src-tauri/target/${{ matrix.target }}/debug/deps
+
   ffmpeg:
     name: FFmpeg
     uses: ./.github/workflows/ffmpeg.yml

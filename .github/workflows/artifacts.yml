@@ -225,6 +225,15 @@ jobs:
         shell: bash
         run: bash scripts/macos/build-dmg.sh ${{ matrix.target }}
 
+      # 发布的 exe 与 FFmpeg 动态库只能依赖系统自带的 DLL，不能要求用户另装 VC++ 运行库
+      - name: Check Windows runtime dependencies
+        if: runner.os == 'Windows'
+        shell: bash
+        run: >-
+          node scripts/windows/check-runtime-deps.mjs
+          src-tauri/target/${{ matrix.target }}/release/neri-player-desktop.exe
+          .cache/ffmpeg-build/${{ matrix.ffmpeg_target }}
+
       - name: Check Linux glibc floor
         if: runner.os == 'Linux'
         shell: bash

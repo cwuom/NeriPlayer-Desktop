@@ -449,6 +449,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path update-tree | Out-Null
           tar -cf "update-tree/${{ matrix.update_platform }}.tar" -C $installDir .
 
+      # 检查用户实际装到的文件：exe、卸载程序与 FFmpeg 只能依赖系统自带的 DLL，不能要求另装 VC++ 运行库
+      - name: Check Windows runtime dependencies
+        if: matrix.os == 'windows'
+        shell: bash
+        run: node scripts/windows/check-runtime-deps.mjs "$RUNNER_TEMP/neri-install"
+
       - name: Check Linux glibc floor
         if: matrix.os == 'linux'
         shell: bash
