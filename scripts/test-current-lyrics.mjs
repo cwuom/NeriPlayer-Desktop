@@ -102,6 +102,10 @@ const { useCurrentLyricsStore } = await loadModule('../src/stores/currentLyrics.
   '@/stores/player': { usePlayerStore: () => player },
   '@/stores/settings': { useSettingsStore: () => settings },
   '@/modules/lyrics/biliSubtitle': subtitle,
+  '@/modules/lyrics/autoLyricConfirm': await loadModule('../src/modules/lyrics/autoLyricConfirm.ts', {
+    // 本脚本的 vue 桩不做响应式，这里同样原样返回
+    vue: { reactive: value => value }, './lyricSearchTitle': await loadModule('../src/modules/lyrics/lyricSearchTitle.ts', {}),
+  }),
   '@/modules/lyrics/biliSubtitleLoader': {
     biliSubtitleRevision: { value: 0 },
     loadBiliSubtitleLyrics: async () => ({ source: 'bilibili_cc', lines: [] }),

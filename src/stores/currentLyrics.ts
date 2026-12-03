@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlayerStore, type LyricLine, type TrackInfo } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { biliSubtitlePreferences, biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
+import { isGuessedLyricSource, rememberAutoSearchTitle } from '@/modules/lyrics/autoLyricConfirm'
 import { biliSubtitleRevision, loadBiliSubtitleLyrics, type BiliSubtitleLyrics } from '@/modules/lyrics/biliSubtitleLoader'
 import { getCachedLyrics, saveCachedLyrics } from '@/modules/lyrics/lyricsCache'
 import { hasWordTimedLyrics, loadLyricsSingleFlight } from '@/modules/lyrics/lyricsRequest'
@@ -48,6 +49,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   const lines = shallowRef<LyricLine[]>([])
   const loading = ref(false)
   const subtitle = shallowRef<BiliSubtitleLyrics | null>(null)
+  /** 当前歌词是按歌名自动搜来的（含缓存的自动结果），而不是同步、本地、编辑或字幕；界面据此请用户核对 */
+  const autoMatched = ref(false)
   let consumers = 0
   let request = 0
   /** 已经按哪首歌、哪套歌词设置取过；没有界面时换歌只清空，下次 acquire 再取 */
@@ -175,6 +178,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     // 换曲瞬间立即撤下旧词：旧词挂着时歌词视图会把归零的进度当成大幅回跳
     lines.value = []
     subtitle.value = null
+    autoMatched.value = false
     if (!track) {
       loading.value = false
       return
@@ -225,7 +229,9 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
           .catch(error => { log.warn('preferred lyric source unavailable:', summarizeLogError(error)); return null })
         if (id !== request) return
         if (preferred?.lines.length) {
+          // 默认歌词源只收歌名、歌手、时长都对得上的高置信度结果，不必再请用户核对
           rememberLyricSource(track, preferred.source)
+          rememberAutoSearchTitle(track.id, null)
           lines.value = preferred.lines
           cache(track, preferred.lines)
           backfillSecondaryLyrics(track, id)
@@ -244,6 +250,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       }
 
       if (cached?.length) {
+        autoMatched.value = isGuessedLyricSource(lyricSourceOf(track))
         if (!preferredSource) upgradeWordTimed(track, id)
         backfillSecondaryLyrics(track, id)
         return
@@ -254,6 +261,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       if (id !== request) return
       rememberLyricSource(track, fetched.source)
       lines.value = fetched.lines
+      // fetch_lyrics 会先读音频旁的歌词文件，YouTube 曲目还有视频自带歌词，这些都不用核对
+      autoMatched.value = fetched.lines.length > 0 && isGuessedLyricSource(fetched.source)
       cache(track, fetched.lines)
       upgradeWordTimed(track, id)
       backfillSecondaryLyrics(track, id)
@@ -276,6 +285,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     loadedKey = null
     lines.value = []
     subtitle.value = null
+    autoMatched.value = false
     loading.value = false
   })
 
@@ -307,8 +317,9 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     loading.value = false
     lines.value = next
     subtitle.value = null
+    autoMatched.value = false
   }
 
   const displayLines = computed(() => subtitle.value ? lines.value : filterLyricCreditMetadataLines(lines.value, player.currentTrack))
-  return { lines: displayLines, loading, subtitle, acquire, replace }
+  return { lines: displayLines, loading, subtitle, autoMatched, acquire, replace }
 })

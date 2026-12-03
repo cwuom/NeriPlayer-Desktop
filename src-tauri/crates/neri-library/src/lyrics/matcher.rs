@@ -1,8 +1,9 @@
 //! 编辑器「匹配歌词」：按所选平台搜索候选歌词，统一打分排序后交给用户挑选
 //!
 //! 打分、置信度和排序逐条对齐 Android EditableLyricsMatcher / EditableLyricMatchPolicy /
-//! SearchTextMatcher（关键字模糊匹配不含拼音候选）。与自动取歌词不同，这里把所有像样的
-//! 候选都列出来；每个候选带完整歌词行，前端可以先预览再应用。各平台并发搜索。
+//! SearchTextMatcher（关键字模糊匹配不含拼音候选），唯一差异见 has_match_signal。
+//! 与自动取歌词不同，这里把所有像样的候选都列出来；每个候选带完整歌词行，
+//! 前端可以先预览再应用。各平台并发搜索。
 
 use super::external::{self, AmllEntry, ExternalLyricsClient, KugouSong};
 use super::parser::{self, LyricLine};
@@ -884,8 +885,24 @@ fn has_match_signal(request: &MatchRequest, candidate: &MatchCandidate) -> bool 
     let title_score = score_title(&request.title, &candidate.title);
     let artist_score = score_artist(&request.artist, &candidate.artist);
     let keyword_score = score_keyword(&request.keyword, candidate);
-    (title_score >= 20 || keyword_score > 0)
-        && (artist_score >= MIN_RELIABLE_ARTIST_SCORE || candidate.artist.trim().is_empty())
+    if artist_score >= MIN_RELIABLE_ARTIST_SCORE || candidate.artist.trim().is_empty() {
+        return title_score >= 20 || keyword_score > 0;
+    }
+    // 与 Android hasLyricMatchSignal 的差异（#53，Android 待同步）：关键字没带曲目歌手，说明用户
+    // 只按歌名搜。B 站翻唱的「歌手」是 UP 主，按歌手卡会把原唱歌词全部滤掉，此时只要候选对得上
+    // 关键字就列出，仍是低置信度，由用户预览核对
+    keyword_score > 0 && !keyword_names_artist(request)
+}
+
+/// 关键字里有没有作为独立词出现的曲目歌手；歌名里碰巧含歌手名（歌手「信」、搜「信仰」）不算。
+/// 两边都和 score_keyword 的模糊匹配一样去掉重音，输入「Beyonce」也认得出「Beyoncé」
+fn keyword_names_artist(request: &MatchRequest) -> bool {
+    let fold = |value: &str| normalize_text(&fold_search_text(value, true));
+    let keyword = format!(" {} ", fold(&request.keyword));
+    split_artists(&request.artist)
+        .iter()
+        .map(|artist| fold(artist))
+        .any(|artist| !artist.is_empty() && keyword.contains(&format!(" {artist} ")))
 }
 
 /// 至少 3 行、所有行时间戳都一样：时间轴塌缩，不能用来同步
@@ -1582,6 +1599,54 @@ mod tests {
         empty.lines = vec![line(0, "  ")];
         let unrelated = candidate(MatchSource::Netease, "Peach", "Somebody", 255_000);
         assert!(rank(&request, vec![collapsed, empty, unrelated]).is_empty());
+    }
+
+    #[test]
+    fn title_only_keyword_lists_other_artists_for_review() {
+        // B 站翻唱：歌手是 UP 主，用户把关键字改成歌名后，原唱歌词也要能列出来（#53）
+        let mut request = request("【洛天依】《夜航星》翻唱", "某UP主", 240_000);
+        let original = candidate(MatchSource::Netease, "夜航星", "不才", 243_000);
+        let unrelated = candidate(MatchSource::Qq, "晴天", "周杰伦", 240_000);
+
+        request.keyword = "夜航星".into();
+        let ranked = rank(&request, vec![original.clone(), unrelated.clone()]);
+        assert_eq!(ranked.len(), 1, "对不上关键字的候选仍不列出");
+        assert_eq!(ranked[0].title, "夜航星");
+        assert_eq!(ranked[0].confidence, MatchConfidence::Low);
+
+        request.keyword = "夜航星 某UP主".into();
+        assert!(
+            rank(&request, vec![original, unrelated]).is_empty(),
+            "关键字带了歌手时仍按歌手把关"
+        );
+    }
+
+    #[test]
+    fn artist_named_without_accents_still_counts() {
+        let mut request = request("Halo", "Beyoncé", 261_000);
+        let tribute = candidate(MatchSource::Netease, "Halo", "Beyonce Tribute", 261_000);
+        request.keyword = "Halo Beyonce".into();
+        assert!(
+            rank(&request, vec![tribute]).is_empty(),
+            "去掉重音写出的歌手同样按歌手把关"
+        );
+    }
+
+    #[test]
+    fn artist_inside_the_song_name_does_not_count_as_naming_the_artist() {
+        let mut request = request("信仰", "信", 240_000);
+        let cover = candidate(MatchSource::Netease, "信仰", "张信哲", 240_000);
+
+        request.keyword = "信仰".into();
+        let ranked = rank(&request, vec![cover.clone()]);
+        assert_eq!(ranked.len(), 1, "歌名里含歌手名不算带了歌手");
+        assert_eq!(ranked[0].artist, "张信哲");
+
+        request.keyword = "信仰 信".into();
+        assert!(
+            rank(&request, vec![cover]).is_empty(),
+            "单独写出歌手时仍按歌手把关"
+        );
     }
 
     #[test]

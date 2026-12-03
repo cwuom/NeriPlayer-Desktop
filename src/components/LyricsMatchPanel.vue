@@ -8,6 +8,7 @@ import {
   defaultLyricMatchSources,
   formatMatchDelta,
   formatMatchDuration,
+  lyricMatchTitle,
   matchLyrics,
   type LyricMatchResult,
   type LyricMatchSource,
@@ -87,7 +88,7 @@ async function search() {
   try {
     const found = await matchLyrics({
       keyword: query,
-      title: props.title,
+      title: lyricMatchTitle(props.title, props.playbackSource),
       artist: props.artist,
       album: props.album || '',
       durationMs: props.durationMs,

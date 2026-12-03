@@ -70,6 +70,9 @@ async function runtime() {
       throw new Error(command)
     } },
     '@/modules/lyrics/biliSubtitle': subtitle,
+    '@/modules/lyrics/autoLyricConfirm': loadModule('../src/modules/lyrics/autoLyricConfirm.ts', {
+      vue, './lyricSearchTitle': loadModule('../src/modules/lyrics/lyricSearchTitle.ts'),
+    }),
     '@/modules/lyrics/biliSubtitleLoader': { biliSubtitleRevision: revision, loadBiliSubtitleLyrics: async (track, preferences) => {
       if (!preferences.enabled || !subtitle.biliSubtitleTarget(track)) return { source: 'bilibili_cc', lines: [] }
       calls.cc.push([track, preferences]); return handlers.cc(track, preferences)

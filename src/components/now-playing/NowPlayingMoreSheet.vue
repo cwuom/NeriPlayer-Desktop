@@ -119,6 +119,9 @@ function openLyricsFill() {
   openLyricMatch('track')
 }
 
+// 正在播放页的「自动匹配核对」提示直接打开歌词匹配
+defineExpose({ openLyricsFill })
+
 const isQualitySwitching = ref(false)
 
 async function switchQuality(key: string) {
