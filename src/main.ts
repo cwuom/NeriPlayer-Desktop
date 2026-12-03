@@ -16,6 +16,7 @@ import { installDragClickGuard } from './integrations/dragClickGuard'
 import { installMacTrafficLightAlignment } from './integrations/macTrafficLights'
 import { installRangeFill } from './integrations/rangeFill'
 import { installClipboardPasteGuard } from './integrations/clipboardPaste'
+import { bootMainWindow, describeBootError, renderBootFailure } from './integrations/mainWindowBoot'
 import { useSettingsStore } from './stores/settings'
 import { installUiScale } from './modules/settings/uiScale'
 import '@fontsource-variable/fraunces'
@@ -49,6 +50,20 @@ async function mountWindow() {
     return
   }
 
+  const bootLog = createLogger('startup')
+  await bootMainWindow({
+    mount: mountMainWindow,
+    // Vue 挂载完成后显示窗口，避免闪烁；挂载失败也要显示，否则窗口一直藏着像是打不开
+    show: () => (isTauri() ? getCurrentWindow().show() : Promise.resolve()),
+    onFailure: (error) => {
+      bootLog.error('main window failed to mount:', describeBootError(error))
+      const root = document.getElementById('app')
+      if (root) renderBootFailure(root, error)
+    },
+  })
+}
+
+async function mountMainWindow() {
   const { default: App } = await import('./App.vue')
   const router = createRouter({
     history: createWebHistory(),
@@ -106,9 +121,6 @@ async function mountWindow() {
   installHostBackgroundSync()
   installMacTrafficLightAlignment()
   installRangeFill()
-
-  // Vue 挂载完成后显示窗口，避免闪烁
-  if (isTauri()) void getCurrentWindow().show().catch(() => {})
 }
 
 void mountWindow()

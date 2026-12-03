@@ -162,8 +162,12 @@ fn main() {
                 pause_rendering_while_minimized(win);
             }
 
-            // 系统托盘：关闭主窗口后收进托盘继续播放
-            tray_cmd::setup(app)?;
+            // 系统托盘：关闭主窗口后收进托盘继续播放。托盘建不出来（资源管理器没起来、精简版系统）
+            // 不该让整个应用打不开，没有托盘时关闭主窗口改为直接退出
+            if let Err(error) = tray_cmd::setup(app) {
+                log::error!(target: "tray", "system tray unavailable, continuing without it: {error}");
+            }
+            neri_player_desktop::startup::reveal_main_window_when_stuck(&handle);
             if let Some(win) = app.get_webview_window("main") {
                 neri_player_desktop::taskbar_thumbbar::install(&handle, &win);
             }
@@ -756,7 +760,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
+        .unwrap_or_else(|error| neri_player_desktop::startup::exit_on_startup_failure(error))
         .run(|app_handle, event| match event {
             tauri::RunEvent::ExitRequested { .. } => {
                 // 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
@@ -768,7 +772,7 @@ fn main() {
                 label,
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
-            } if label == "main" => {
+            } if label == "main" && tray_cmd::is_available() => {
                 // 关闭主窗口 = 收进托盘，播放继续；是否改为退出由前端按设置决定（quit_app）。
                 // prevent_close 在 GTK 层真正取消 delete-event，不会重发；前端若在 JS 侧
                 // hide()/close() 回退会与平台关闭状态互扰，在 WebKitGTK 下造成

@@ -16,6 +16,8 @@ pub mod logging;
 pub mod macos_traffic_lights;
 pub mod platform_webview;
 pub mod settings;
+/// 启动失败时的可见提示与主窗口兜底显示
+pub mod startup;
 pub mod state;
 pub mod sync_state;
 /// Windows 任务栏缩略图工具栏（上一首 / 播放暂停 / 下一首）

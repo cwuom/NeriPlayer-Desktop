@@ -486,6 +486,11 @@ fn build_native_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, NativeMenu)> 
     Ok((menu, items))
 }
 
+/// 托盘是否建好；建不出来时关闭主窗口要直接退出，否则窗口收起后再也找不回来
+pub fn is_available() -> bool {
+    TRAY.lock().is_some()
+}
+
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
     let native = if USE_POPUP {
