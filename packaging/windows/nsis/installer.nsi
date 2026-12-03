@@ -25,6 +25,7 @@ ManifestDPIAwareness PerMonitorV2
 !include WinMessages.nsh
 !include FileFunc.nsh
 !include x64.nsh
+!include WinVer.nsh
 !include WordFunc.nsh
 !include "utils.nsh"
 !include "FileAssociation.nsh"
@@ -148,6 +149,19 @@ UninstPage instfiles "" un.InstFilesShow
 UninstPage custom un.DonePageCreate
 
 Function .onInit
+  ; The Rust standard library and WebView2 both need Windows 10, and an x64 build cannot start on
+  ; 32-bit Windows. Without this check the files install fine but the app never opens.
+  ${IfNot} ${AtLeastWin10}
+    MessageBox MB_ICONSTOP "$(neriUnsupportedSystem)" /SD IDOK
+    Abort
+  ${EndIf}
+  !if "${ARCH}" == "x64"
+    ${IfNot} ${RunningX64}
+      MessageBox MB_ICONSTOP "$(neriUnsupportedSystem)" /SD IDOK
+      Abort
+    ${EndIf}
+  !endif
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -346,8 +360,16 @@ Section WebView2
   ${Else}
     ReadRegStr $4 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
   ${EndIf}
+  ; Microsoft's detection rule: an empty pv or 0.0.0.0 (left behind after the runtime is removed)
+  ; means WebView2 is not installed; skipping the install then leaves an app that cannot open
+  ${If} $4 == "0.0.0.0"
+    StrCpy $4 ""
+  ${EndIf}
   ${If} $4 == ""
     ReadRegStr $4 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+    ${If} $4 == "0.0.0.0"
+      StrCpy $4 ""
+    ${EndIf}
   ${EndIf}
 
   ${If} $4 == ""
