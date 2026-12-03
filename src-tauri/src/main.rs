@@ -55,6 +55,8 @@ fn classify_playback_finish(
 fn main() {
     // 崩溃收集必须最早安装：之后任何线程 panic 都会把现场落盘
     neri_player_desktop::logging::install_panic_hook(env!("CARGO_PKG_VERSION"));
+    // 主线程 panic（WebView2 建不起来、setup 失败）会让进程直接退出，落盘后再弹出可见的说明
+    neri_player_desktop::startup::install_fatal_error_dialog();
     // 播放引擎的远程拉流与 Tauri 命令共用同一 tokio 运行时，reqwest 连接池不跨运行时
     neri_playback::runtime::install(tauri::async_runtime::handle().inner().clone());
     // 强制 WebView2 (Chromium) 启用 GPU 硬件加速
@@ -763,6 +765,8 @@ fn main() {
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| neri_player_desktop::startup::exit_on_startup_failure(error))
         .run(|app_handle, event| match event {
+            // 窗口与 setup 都已成功，之后的致命错误不再算启动失败
+            tauri::RunEvent::Ready => neri_player_desktop::startup::mark_started(),
             tauri::RunEvent::ExitRequested { .. } => {
                 // 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
                 // Set-Cookie 轮换令牌若不落盘，下次启动会重放旧令牌导致偶发掉登录（AU-05）

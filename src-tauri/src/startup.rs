@@ -2,6 +2,7 @@
 //! 用户看到的只是「双击没反应」，所以失败要弹出可见的说明，页面卡住也要把窗口显示出来
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
@@ -58,11 +59,31 @@ pub fn reveal_main_window_when_stuck(app: &AppHandle) {
     }
 }
 
-/// 启动失败时的说明：中英双语，附错误原文与日志位置，方便用户截图反馈
-pub fn startup_failure_message(error: &str, log_dir: &Path) -> String {
+/// 出错时应用所处的阶段，决定说明的标题
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureStage {
+    Startup,
+    Running,
+}
+
+/// 事件循环收到 Ready 时置位：配置里的窗口和 setup 钩子都在这之前执行
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// 在 `RunEvent::Ready` 时调用，之后的致命错误不再算作启动失败
+pub fn mark_started() {
+    STARTED.store(true, Ordering::Release);
+}
+
+/// 致命错误的说明：中英双语，附错误原文与日志位置，方便用户截图反馈
+pub fn failure_message(stage: FailureStage, error: &str, log_dir: &Path) -> String {
+    let title = match stage {
+        FailureStage::Startup => "NeriPlayer 启动失败\nNeriPlayer failed to start",
+        FailureStage::Running => {
+            "NeriPlayer 遇到错误，需要关闭\nNeriPlayer ran into an error and has to close"
+        }
+    };
     let mut message = format!(
-        "NeriPlayer 启动失败\nNeriPlayer failed to start\n\n{error}\n\n\
-         日志与崩溃报告 / Logs and crash reports:\n{}",
+        "{title}\n\n{error}\n\n日志与崩溃报告 / Logs and crash reports:\n{}",
         log_dir.display()
     );
     if error.to_ascii_lowercase().contains("webview") {
@@ -78,45 +99,92 @@ pub fn startup_failure_message(error: &str, log_dir: &Path) -> String {
     message
 }
 
-/// 构建 Tauri 应用失败（WebView 建不起来、数据目录不可写等）时弹出说明后退出，
+/// `Builder::build` 失败（插件初始化失败等）时弹出说明后退出。
 /// 不再 panic：窗口程序没有控制台，panic 只会让进程悄悄消失
 pub fn exit_on_startup_failure(error: tauri::Error) -> ! {
-    let message = startup_failure_message(&error.to_string(), &crate::logging::log_dir());
+    let message = failure_message(
+        FailureStage::Startup,
+        &error.to_string(),
+        &crate::logging::log_dir(),
+    );
     log::error!(target: "startup", "{message}");
     eprintln!("{message}");
-    show_failure_dialog(&message);
+    show_failure_dialog(message);
     std::process::exit(1);
 }
 
+/// 主线程跑着事件循环，在那里 panic 整个进程都会退出。配置里的窗口（WebView2 起不来）和
+/// setup 钩子都在 `run()` 里执行、失败时由 Tauri panic，`build()` 的返回值接不住，
+/// 所以在 panic 钩子里补上可见的说明。必须在 `logging::install_panic_hook` 之后安装，
+/// 先写崩溃报告再弹窗
+pub fn install_fatal_error_dialog() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        if std::thread::current().name() != Some("main") {
+            return;
+        }
+        let stage = if STARTED.load(Ordering::Acquire) {
+            FailureStage::Running
+        } else {
+            FailureStage::Startup
+        };
+        // 没装 WebView2 时 Tauri 建窗口前已经弹过安装说明，这里的 panic 就是它的后续，不再叠一个
+        if stage == FailureStage::Startup && webview_runtime_missing() {
+            return;
+        }
+        show_failure_dialog(failure_message(
+            stage,
+            &info.to_string(),
+            &crate::logging::log_dir(),
+        ));
+    }));
+}
+
 #[cfg(windows)]
-fn show_failure_dialog(message: &str) {
+fn webview_runtime_missing() -> bool {
+    tauri::webview_version().is_err()
+}
+
+#[cfg(not(windows))]
+fn webview_runtime_missing() -> bool {
+    false
+}
+
+/// 在单独的线程里弹窗并等它关闭：出错时主线程可能正处在事件循环的窗口回调里，
+/// 对话框自带的消息循环跑在主线程上会把消息再派发回出错的窗口
+#[cfg(windows)]
+fn show_failure_dialog(message: String) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+        MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
     };
 
-    // 没装 WebView2 时 Tauri 已经弹过安装说明，不再叠一个
-    if tauri::webview_version().is_err() {
-        return;
-    }
-    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (text, caption) = (wide(message), wide("NeriPlayer"));
-    // SAFETY: 两个字符串都以 0 结尾，在调用期间有效；无父窗口
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
-        );
+    let dialog = std::thread::Builder::new()
+        .name("failure-dialog".into())
+        .spawn(move || {
+            let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (text, caption) = (wide(&message), wide("NeriPlayer"));
+            // SAFETY: 两个字符串都以 0 结尾，在调用期间有效；无父窗口
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    caption.as_ptr(),
+                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+                );
+            }
+        });
+    if let Ok(dialog) = dialog {
+        let _ = dialog.join();
     }
 }
 
 #[cfg(not(windows))]
-fn show_failure_dialog(_message: &str) {}
+fn show_failure_dialog(_message: String) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{startup_failure_message, wait_until};
+    use super::{failure_message, wait_until, FailureStage};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -160,7 +228,8 @@ mod tests {
 
     #[test]
     fn failure_message_carries_the_error_and_log_location() {
-        let message = startup_failure_message(
+        let message = failure_message(
+            FailureStage::Startup,
             "failed to create the data directory",
             Path::new("C:\\Users\\张三\\AppData\\Roaming\\NeriPlayer\\logs"),
         );
@@ -172,11 +241,27 @@ mod tests {
     }
 
     #[test]
-    fn webview_failures_point_to_the_webview2_runtime() {
-        let message = startup_failure_message(
-            "runtime error: failed to create webview: WebView2 error: WindowsError(0x8007139F)",
+    fn failures_after_startup_are_not_called_startup_failures() {
+        let message = failure_message(
+            FailureStage::Running,
+            "panicked at src/main.rs:1:1:\nindex out of bounds",
             Path::new("/tmp/logs"),
         );
+        assert!(message.starts_with("NeriPlayer 遇到错误，需要关闭\nNeriPlayer ran into an error"));
+        assert!(!message.contains("启动失败"));
+        assert!(message.contains("index out of bounds"));
+    }
+
+    /// Tauri 在 run() 里建配置窗口失败时 panic 的原文：弹窗要指向 WebView2
+    #[test]
+    fn webview_failures_point_to_the_webview2_runtime() {
+        let message = failure_message(
+            FailureStage::Startup,
+            "panicked at tauri-2.12.1/src/app.rs:1443:11:\nFailed to setup app: runtime error: \
+             failed to create webview: WebView2 error: WindowsError(0x8007139F)",
+            Path::new("/tmp/logs"),
+        );
+        assert!(message.contains("Failed to setup app"));
         assert!(message.contains("WebView2 Runtime"));
         assert!(message.contains("https://go.microsoft.com/fwlink/p/?LinkId=2124703"));
     }
