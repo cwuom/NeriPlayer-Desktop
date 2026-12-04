@@ -72,6 +72,8 @@
 平台前置条件参见 [Tauri 官方文档](https://v2.tauri.app/start/prerequisites/)：
 
 - Windows 使用 MSVC Rust 工具链、Microsoft C++ Build Tools 的桌面 C++ 工作负载与 WebView2。
+  仓库的 `.cargo/config.toml` 让 MSVC 构建静态链接 C/C++ 运行库，用户不必另装 VC++ 运行库；
+  自行设置 `RUSTFLAGS` 会覆盖该文件，需同时带上 `-C target-feature=+crt-static`，否则 `neri-playback` 构建会报错。
 - macOS 桌面开发需要 Xcode Command Line Tools。
 - Linux 需要 WebKitGTK 4.1、GTK、OpenSSL、托盘和 ALSA 开发依赖。
   Ubuntu 22.04 可参考以下命令，其他发行版需按官方文档映射包名：

@@ -486,6 +486,11 @@ fn build_native_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, NativeMenu)> 
     Ok((menu, items))
 }
 
+/// 托盘是否建好；建不出来时关闭主窗口要直接退出，否则窗口收起后再也找不回来
+pub fn is_available() -> bool {
+    TRAY.lock().is_some()
+}
+
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
     let native = if USE_POPUP {
@@ -968,6 +973,12 @@ pub fn quit_app(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
     QUITTING.store(true, Ordering::Release);
     app.exit(0);
     Ok(())
+}
+
+/// 前端的关闭处理拿到窗口关闭的决定权：托盘不可用时它要走退出流程，而不是只落盘等着收进托盘
+#[tauri::command]
+pub fn tray_available() -> bool {
+    is_available()
 }
 
 #[cfg(test)]

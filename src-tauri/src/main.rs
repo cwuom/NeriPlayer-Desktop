@@ -55,6 +55,8 @@ fn classify_playback_finish(
 fn main() {
     // 崩溃收集必须最早安装：之后任何线程 panic 都会把现场落盘
     neri_player_desktop::logging::install_panic_hook(env!("CARGO_PKG_VERSION"));
+    // 主线程 panic（WebView2 建不起来、setup 失败）会让进程直接退出，落盘后再弹出可见的说明
+    neri_player_desktop::startup::install_fatal_error_dialog();
     // 播放引擎的远程拉流与 Tauri 命令共用同一 tokio 运行时，reqwest 连接池不跨运行时
     neri_playback::runtime::install(tauri::async_runtime::handle().inner().clone());
     // 强制 WebView2 (Chromium) 启用 GPU 硬件加速
@@ -162,8 +164,12 @@ fn main() {
                 pause_rendering_while_minimized(win);
             }
 
-            // 系统托盘：关闭主窗口后收进托盘继续播放
-            tray_cmd::setup(app)?;
+            // 系统托盘：关闭主窗口后收进托盘继续播放。托盘建不出来（资源管理器没起来、精简版系统）
+            // 不该让整个应用打不开，没有托盘时关闭主窗口改为直接退出
+            if let Err(error) = tray_cmd::setup(app) {
+                log::error!(target: "tray", "system tray unavailable, continuing without it: {error}");
+            }
+            neri_player_desktop::startup::reveal_main_window_when_stuck(&handle);
             if let Some(win) = app.get_webview_window("main") {
                 neri_player_desktop::taskbar_thumbbar::install(&handle, &win);
             }
@@ -734,6 +740,7 @@ fn main() {
             tray_cmd::tray_popup_ready,
             tray_cmd::tray_popup_action,
             tray_cmd::quit_app,
+            tray_cmd::tray_available,
             update_cmd::update_check,
             update_cmd::update_download,
             update_cmd::update_cancel,
@@ -756,8 +763,10 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
+        .unwrap_or_else(|error| neri_player_desktop::startup::exit_on_startup_failure(error))
         .run(|app_handle, event| match event {
+            // 窗口与 setup 都已成功，之后的致命错误不再算启动失败
+            tauri::RunEvent::Ready => neri_player_desktop::startup::mark_started(),
             tauri::RunEvent::ExitRequested { .. } => {
                 // 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
                 // Set-Cookie 轮换令牌若不落盘，下次启动会重放旧令牌导致偶发掉登录（AU-05）
@@ -768,8 +777,9 @@ fn main() {
                 label,
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
-            } if label == "main" => {
+            } if label == "main" && tray_cmd::is_available() => {
                 // 关闭主窗口 = 收进托盘，播放继续；是否改为退出由前端按设置决定（quit_app）。
+                // 没有托盘时不拦截：前端挂上后由它走退出流程（tray_available），没挂上就直接关窗退出。
                 // prevent_close 在 GTK 层真正取消 delete-event，不会重发；前端若在 JS 侧
                 // hide()/close() 回退会与平台关闭状态互扰，在 WebKitGTK 下造成
                 // CloseRequested 死循环并拖垮 GPU 上下文。桌面歌词、托盘面板照常关闭销毁
