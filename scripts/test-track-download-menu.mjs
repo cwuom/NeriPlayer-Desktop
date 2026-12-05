@@ -83,6 +83,7 @@ for (const file of ['src/views/RecentView.vue', 'src/views/FavoritePlaylistView.
       downloadMenuItem: computed(() => item), downloadFromMenu: () => { downloads++ },
       trackMenu: ref({ track }), closeTrackMenu: () => {},
       player: { queue: [track] }, queueContextMenuTrack: { value: track }, closeQueueContextMenu: () => {},
+      queueContextMenuSlot: 0, resolveQueueEntryIndex: (queue, entry) => queue.indexOf(entry),
       canDislike: () => true, dislikeLabel: () => 'player.heartbeat_dislike_action',
       toggleDislike: target => disliked.push(target.id),
     }

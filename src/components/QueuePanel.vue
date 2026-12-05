@@ -8,6 +8,7 @@ import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
+import { resolveQueueEntryIndex } from '@/modules/playback/playbackQueue'
 import {
   createContextMenuItem,
   createContextMenuSeparator,
@@ -223,6 +224,7 @@ const queueContextMenuOpen = ref(false)
 const queueContextMenuPosition = ref<ContextMenuPosition>({ x: 0, y: 0 })
 // 记下菜单对应的那首歌而不是下标：菜单开着时心动推荐可能插进队列，下标会指到别的歌
 const queueContextMenuTrack = ref<TrackInfo | null>(null)
+let queueContextMenuSlot = -1
 
 const { downloadMenuItem, downloadFromMenu } = useTrackDownloadMenu(
   () => queueContextMenuTrack.value,
@@ -281,6 +283,7 @@ function openQueueContextMenu(event: MouseEvent, index: number) {
     ? { x: rect.right, y: rect.bottom }
     : { x: event.clientX, y: event.clientY }
   queueContextMenuTrack.value = player.queue[index] ?? null
+  queueContextMenuSlot = index
   queueContextMenuOpen.value = true
 }
 
@@ -291,7 +294,7 @@ function closeQueueContextMenu() {
 
 function handleQueueContextMenuClick(item: ContextMenuActionItem) {
   const track = queueContextMenuTrack.value
-  const index = track ? player.queue.indexOf(track) : -1
+  const index = track ? resolveQueueEntryIndex(player.queue, track, queueContextMenuSlot) : -1
   if (!track || index < 0) return
 
   switch (item.id) {

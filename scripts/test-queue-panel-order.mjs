@@ -9,7 +9,7 @@ const parsed = ts.createSourceFile('QueuePanel.ts', script, ts.ScriptTarget.ES20
 const names = [
   'showPlaybackOrder', 'isPlaybackOrderView', 'queueEntryCache', 'displayQueue', 'currentDisplayIndex',
   'queueListRef', 'queuePanelUnmounted', 'locateCurrentTrack', 'canReorderQueue',
-  'playFromQueue', 'removeFromQueue', 'openQueueContextMenu', 'handleQueueContextMenuClick',
+  'playFromQueue', 'removeFromQueue', 'queueContextMenuSlot', 'openQueueContextMenu', 'handleQueueContextMenuClick',
 ]
 const declarations = names.map(name => {
   const node = parsed.statements.find(item =>
@@ -30,6 +30,11 @@ const incrementalSource = await readFile(new URL('../src/composables/useIncremen
 const incrementalCompiled = ts.transpileModule(incrementalSource.replace(/^import .*$/m, '').replace('export function', 'function'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
+const queueModuleSource = await readFile(new URL('../src/modules/playback/playbackQueue.ts', import.meta.url), 'utf8')
+const queueModuleCompiled = ts.transpileModule(queueModuleSource.replace(/^export /gm, ''), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText
+const resolveQueueEntryIndex = new Function(`${queueModuleCompiled}\nreturn resolveQueueEntryIndex`)()
 const useIncrementalList = new Function('computed', 'ref', 'watch', `${incrementalCompiled}\nreturn useIncrementalList`)(computed, ref, watch)
 
 function fixture({ count = 300, current = 240, shuffle = false, order, orderCurrent = 0, reduced = false } = {}) {
@@ -58,7 +63,7 @@ function fixture({ count = 300, current = 240, shuffle = false, order, orderCurr
     onMounted: fn => mounted.push(fn), onUnmounted: fn => unmounted.push(fn),
     window: { matchMedia: () => ({ matches: reduced }) }, HTMLElement: class {},
     ensureIndex: index => { ensured.push(index); return incremental.ensureIndex(index) },
-    downloadFromMenu: () => calls.push(['download']),
+    downloadFromMenu: () => calls.push(['download']), resolveQueueEntryIndex,
   }
   scope.run(() => {
     methods = new Function(...Object.keys(context), `${compiled}\nreturn {
@@ -131,6 +136,16 @@ await test('a context menu action still targets its song after the queue shifts 
   state.player.queue.splice(2, 1)
   state.handleQueueContextMenuClick({ id: 'remove' })
   assert.deepEqual(state.calls, [['remove', 2]], 'a song that left the queue must not be acted on')
+  state.dispose()
+})
+
+await test('a context menu action follows its song when the queue entry is replaced by a copy', async () => {
+  const state = fixture({ count: 4, current: 0 })
+  state.openQueueContextMenu({ type: 'contextmenu', clientX: 1, clientY: 1 }, 2)
+  // 下载文件被删时队列条目会换成清空 audioUrl 的新对象
+  state.player.queue = state.player.queue.map(track => ({ ...track, audioUrl: '' }))
+  state.handleQueueContextMenuClick({ id: 'play' })
+  assert.deepEqual(state.calls, [['play', 2]])
   state.dispose()
 })
 

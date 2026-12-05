@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   resolvePlaybackQueueStartIndex,
+  resolveQueueEntryIndex,
   type PlaybackQueueTrackIdentity,
 } from '@/modules/playback/playbackQueue'
 
@@ -26,5 +27,22 @@ describe('resolvePlaybackQueueStartIndex', () => {
   it('prefers the playlist membership key over the track id', () => {
     expect(resolvePlaybackQueueStartIndex(tracks, 'second', 'membership:second-b')).toBe(2)
     expect(resolvePlaybackQueueStartIndex(tracks, 'second', 'missing-membership')).toBe(1)
+  })
+})
+
+describe('resolveQueueEntryIndex', () => {
+  it('follows the same object after the queue shifts', () => {
+    const entry = tracks[2]
+    expect(resolveQueueEntryIndex([{ id: 'new' }, ...tracks], entry, 2)).toBe(3)
+  })
+
+  it('finds a replaced copy by identity, nearest to where the menu was opened', () => {
+    const copies = [{ id: 'x' }, { ...tracks[1] }, { id: 'y' }, { id: 'z' }, { ...tracks[1] }]
+    expect(resolveQueueEntryIndex(copies, tracks[1], 4)).toBe(4)
+    expect(resolveQueueEntryIndex(copies, tracks[1], 0)).toBe(1)
+  })
+
+  it('returns -1 once the entry has left the queue', () => {
+    expect(resolveQueueEntryIndex(tracks.filter(track => track !== tracks[3]), tracks[3], 3)).toBe(-1)
   })
 })
