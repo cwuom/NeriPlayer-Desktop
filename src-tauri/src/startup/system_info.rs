@@ -5,9 +5,30 @@ use std::sync::OnceLock;
 
 static SUMMARY: OnceLock<String> = OnceLock::new();
 
+const NOT_COLLECTED: &str = "system info: not collected yet";
+
 /// 多行摘要；第一次调用时收集，之后直接返回缓存
 pub fn summary() -> &'static str {
     SUMMARY.get_or_init(collect)
+}
+
+/// 启动一开始就在后台收集，建窗阶段的原生崩溃也能带上系统信息
+pub fn prefetch() {
+    let _ = std::thread::Builder::new()
+        .name("system-info".into())
+        .spawn(|| {
+            summary();
+        });
+}
+
+/// 崩溃路径用：只读已收集好的摘要。崩溃若发生在收集过程中，再去 `get_or_init`
+/// 同一线程会死锁、别的线程会一直等到超时，报告就写不出来了
+pub fn collected() -> &'static str {
+    cached_or_placeholder(&SUMMARY)
+}
+
+fn cached_or_placeholder(cell: &OnceLock<String>) -> &str {
+    cell.get().map_or(NOT_COLLECTED, String::as_str)
 }
 
 fn collect() -> String {
@@ -146,7 +167,11 @@ mod registry {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_basic_display_adapter, is_long_term_servicing, summary, windows_product_label};
+    use super::{
+        cached_or_placeholder, is_basic_display_adapter, is_long_term_servicing, summary,
+        windows_product_label, NOT_COLLECTED,
+    };
+    use std::sync::{mpsc, OnceLock};
 
     #[test]
     fn windows_11_is_named_by_its_build_number() {
@@ -177,5 +202,24 @@ mod tests {
     #[test]
     fn summary_always_names_the_platform() {
         assert!(summary().starts_with("platform: "));
+    }
+
+    #[test]
+    fn crash_paths_do_not_wait_for_a_collection_in_progress() {
+        static CELL: OnceLock<String> = OnceLock::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let collector = std::thread::spawn(move || {
+            CELL.get_or_init(|| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                "platform: test".into()
+            });
+        });
+        started_rx.recv().unwrap();
+        assert_eq!(cached_or_placeholder(&CELL), NOT_COLLECTED);
+        release_tx.send(()).unwrap();
+        collector.join().unwrap();
+        assert_eq!(cached_or_placeholder(&CELL), "platform: test");
     }
 }

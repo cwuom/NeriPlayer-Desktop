@@ -223,7 +223,7 @@ mod imp {
             &now.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
             stage,
             &guard::describe_active_mode(),
-            crate::startup::system_info::summary(),
+            crate::startup::system_info::collected(),
             &logs,
         );
         let dir = crate::logging::crash_dir();

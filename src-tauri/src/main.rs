@@ -59,6 +59,8 @@ fn main() {
     neri_player_desktop::startup::install_fatal_error_dialog();
     // 访问违例这类原生崩溃不经过 panic 钩子，单独落盘
     neri_player_desktop::startup::native_crash::install(env!("CARGO_PKG_VERSION"));
+    // 崩溃报告只读已收集好的系统信息，尽早在后台收一份
+    neri_player_desktop::startup::system_info::prefetch();
     // 播放引擎的远程拉流与 Tauri 命令共用同一 tokio 运行时，reqwest 连接池不跨运行时
     neri_playback::runtime::install(tauri::async_runtime::handle().inner().clone());
     // WebView2 的渲染方式：默认交给 Chromium 按显卡与驱动决定。以前对所有机器强开 GPU 光栅化与

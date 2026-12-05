@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -372,6 +372,8 @@ struct Session {
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 static READY: AtomicBool = AtomicBool::new(false);
+/// 本进程用的渲染方式，启动后不再变。另存一份给崩溃报告读，出错的线程可能正拿着 SESSION 的锁
+static ACTIVE_MODE: OnceLock<(GraphicsMode, ModeOrigin)> = OnceLock::new();
 
 fn guard_path() -> Option<PathBuf> {
     crate::logging::app_config_dir().map(|dir| dir.join(GUARD_FILE_NAME))
@@ -434,6 +436,7 @@ pub fn begin(version: &str) -> LaunchPlan {
     for pid in &plan.wait_for_exit {
         platform::wait_for_exit(*pid, PREVIOUS_EXIT_TIMEOUT_MS);
     }
+    let _ = ACTIVE_MODE.set((plan.mode, plan.origin));
     let session = Session {
         path,
         state: plan.state.clone(),
@@ -581,10 +584,12 @@ pub fn status() -> GraphicsStatus {
     })
 }
 
-/// 本次运行的渲染方式，写进日志与崩溃报告
+/// 本次运行的渲染方式，写进日志与崩溃报告；不拿锁，崩溃路径上也能调用
 pub fn describe_active_mode() -> String {
-    with_session(|session| format!("{:?} ({:?})", session.mode, session.origin))
-        .unwrap_or_else(|| "unknown".into())
+    ACTIVE_MODE.get().map_or_else(
+        || "unknown".into(),
+        |(mode, origin)| format!("{mode:?} ({origin:?})"),
+    )
 }
 
 #[cfg(windows)]
@@ -1085,5 +1090,14 @@ mod tests {
             ),
             WebviewReaction::Ignore
         );
+    }
+
+    #[test]
+    fn the_active_mode_is_described_without_the_session_lock() {
+        let _ = ACTIVE_MODE.set((GraphicsMode::Compatibility, ModeOrigin::Recovery));
+        let _held = SESSION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(describe_active_mode(), "Compatibility (Recovery)");
     }
 }

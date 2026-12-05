@@ -168,7 +168,7 @@ pub fn install_panic_hook(app_version: &'static str) {
             std::env::consts::ARCH,
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
             info,
-            crate::startup::system_info::summary(),
+            crate::startup::system_info::collected(),
             backtrace,
             tail,
         );
