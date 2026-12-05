@@ -54,6 +54,15 @@ describe('WASAPI exclusive output toggle', () => {
     expect(settings.audioOutputSwitching.value).toBe(false)
   })
 
+  it('explains that exclusive output has to wait until the LAN room is left', async () => {
+    const settings = usePlaybackSettings(ipcWith(vi.fn(async () => { throw 'LAN_ACTIVE' })))
+
+    await settings.changeAudioExclusiveMode(true)
+
+    expect(state.audioExclusiveMode).toBe(false)
+    expect(toastError).toHaveBeenCalledWith('lan.errors.OUTPUT')
+  })
+
   it('ignores repeated clicks while a rebuild is in flight and no-op toggles', async () => {
     let finish: () => void = () => {}
     const setExclusive = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))

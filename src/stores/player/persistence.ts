@@ -19,6 +19,7 @@ import {
 import { normalizeTrack } from '@/modules/playback/trackModel'
 import { createLogger } from '@/utils/logger'
 import type { RepeatMode, TrackInfo } from '@/types/track'
+import { lanTakeover } from './lanTakeover'
 import type { PlayerCoreState } from './types'
 
 const uiLog = createLogger('playback-ui')
@@ -57,10 +58,14 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
   // 状态持久化函数
   function persistedPlayerState(compact = false): PersistedPlayerState {
     const settings = useSettingsStore()
+    const session = lanTakeover()?.persistedSession() ?? {
+      tracks: queue.value, index: queueIndex.value, current: currentTrack.value,
+      positionMs: currentRenderedPosition(), repeat: repeatMode.value, shuffle: shuffleEnabled.value,
+    }
     const persistedQueue = buildPersistedPlaybackQueue(
-      queue.value,
-      queueIndex.value,
-      currentTrack.value,
+      session.tracks,
+      session.index,
+      session.current,
       compact,
     )
     const state: PersistedPlayerState = {
@@ -68,11 +73,11 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
       volume: volume.value,
     }
     if (settings.keepProgress) {
-      state.positionMs = currentRenderedPosition()
+      state.positionMs = session.positionMs
     }
     if (settings.keepPlaybackMode) {
-      state.repeatMode = repeatMode.value
-      state.shuffleEnabled = shuffleEnabled.value
+      state.repeatMode = session.repeat
+      state.shuffleEnabled = session.shuffle
     }
     return state
   }

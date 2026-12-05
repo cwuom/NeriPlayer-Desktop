@@ -1,4 +1,14 @@
-import type { TrackInfo } from '@/types/track'
+import type { RepeatMode, TrackInfo } from '@/types/track'
+
+/** 落盘用的本机播放上下文 */
+export interface LanPersistedSession {
+  tracks: TrackInfo[]
+  index: number
+  current: TrackInfo | null
+  positionMs: number
+  repeat: RepeatMode
+  shuffle: boolean
+}
 
 /**
  * 局域网一起听接管播放器期间，本地的播放与队列操作都转成房间请求：
@@ -22,6 +32,11 @@ export interface LanTakeoverHandlers {
   remove(index: number): void
   clear(): void
   setMode(repeatMode: 'off' | 'one' | 'all', shuffle: boolean): void
+  /**
+   * 成员进房前的本机播放；接管期间落盘用它而不是房间队列，
+   * 未离房就退出时重启后仍回到自己的播放（房间里的私有曲目重启后也没有来源）
+   */
+  persistedSession(): LanPersistedSession | null
 }
 
 let handlers: LanTakeoverHandlers | null = null

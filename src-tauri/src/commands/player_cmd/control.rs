@@ -98,12 +98,20 @@ pub async fn set_audio_output_device(
 
 /// 开关 WASAPI 独占输出。只有值真的变了、且平台支持时才强制重建当前输出流；
 /// 独占打不开时引擎会回退共享模式，这里不把它当成错误
+/// 前端据此提示先离开局域网房间
+const EXCLUSIVE_LAN_ACTIVE: &str = "LAN_ACTIVE";
+
 #[tauri::command]
 pub async fn set_audio_exclusive_mode(
     enabled: bool,
     name: Option<String>,
     state: State<'_, AppState>,
+    lan: State<'_, crate::lan::LanService>,
 ) -> AppResult<()> {
+    // 独占输出不经过起播闸门的出声延迟记录，房间里切过去会按旧延迟对齐
+    if enabled && lan.state().active() {
+        return Err(AppError::Other(EXCLUSIVE_LAN_ACTIVE.into()));
+    }
     let previous = neri_playback::player::set_exclusive_output(enabled);
     if previous == enabled || !neri_playback::player::EXCLUSIVE_OUTPUT_SUPPORTED {
         return Ok(());

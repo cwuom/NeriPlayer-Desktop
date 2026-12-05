@@ -19,7 +19,7 @@ function localActions(): LocalQueueActions {
 
 function lanHandlers() {
   const keys = ['toggle', 'pause', 'suspend', 'resume', 'seek', 'next', 'previous', 'playTrack', 'playQueue', 'playQueueItem',
-    'addNext', 'addEnd', 'move', 'remove', 'clear', 'setMode'] as const
+    'addNext', 'addEnd', 'move', 'remove', 'clear', 'setMode', 'persistedSession'] as const
   return Object.fromEntries(keys.map(key => [key, vi.fn()])) as unknown as { [K in keyof LanTakeoverHandlers]: ReturnType<typeof vi.fn> }
 }
 

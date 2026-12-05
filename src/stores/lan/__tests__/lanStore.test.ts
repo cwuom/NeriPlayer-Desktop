@@ -270,6 +270,8 @@ describe('lan store', () => {
     mocks.player!.shuffleEnabled = true
     await lan.join('10.0.0.2:4000', null, 'Desk')
     emit(roomState())
+    // 未离房就退出时落盘的是进房前的本机播放，而不是房间队列
+    expect(mocks.takeover!.persistedSession()).toMatchObject({ index: 0, current: before, positionMs: 12_000, shuffle: true })
     emit({ ...EMPTY_LAN_STATE, engineGeneration: 11 })
     const restored = (mocks.player!.adopted as Array<Record<string, unknown>>).at(-1)!
     expect(restored).toMatchObject({ index: 0, positionMs: 12_000, generation: 11, detached: true, playing: false, shuffle: true })
@@ -298,6 +300,7 @@ describe('lan store', () => {
     const request = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as { tracks: Array<{ stableKey: string }>, currentIndex: number }
     expect(request.currentIndex).toBe(0)
     emit(roomState({ hosting: true }))
+    expect(mocks.takeover!.persistedSession()).toBeNull()
     mocks.listeners.get('lan:host_source')!({ payload: { request: 81, generation: 8, track: { stableKey: request.tracks[0].stableKey, channelId: 'local' } } })
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(mocks.calls.find(([command]) => command === 'lan_publish_source')?.[1]).toEqual({

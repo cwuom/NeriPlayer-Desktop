@@ -223,7 +223,7 @@ async fn serve(
     );
     let (mut write, mut read) = socket.split();
     let writer_queued = Arc::clone(&queued);
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(next) = rx.recv().await {
             match next {
                 Outgoing::Text(text) => {
@@ -249,48 +249,58 @@ async fn serve(
                 }
             }
         }
-        let _ = write.close().await;
+        let _ = tokio::time::timeout(Duration::from_millis(1_500), write.close()).await;
     });
 
-    let mut window_start = now_ms();
-    let mut count = 0u32;
-    while let Some(Ok(message)) = read.next().await {
-        let received_at = now_ms();
-        let text = match message {
-            Message::Text(text) => text,
-            Message::Close(_) => break,
-            Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
-            Message::Binary(_) => {
-                let _ = tx.send(Outgoing::Close(1008, "Invalid message"));
+    let read_loop = async {
+        let mut window_start = now_ms();
+        let mut count = 0u32;
+        while let Some(Ok(message)) = read.next().await {
+            let received_at = now_ms();
+            let text = match message {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+                Message::Binary(_) => {
+                    let _ = tx.send(Outgoing::Close(1008, "Invalid message"));
+                    break;
+                }
+            };
+            if received_at - window_start >= 1_000.0 {
+                window_start = received_at;
+                count = 0;
+            }
+            count += 1;
+            if count > MAX_MESSAGES_PER_SECOND {
+                let _ = tx.send(Outgoing::Close(1008, "Rate limit"));
                 break;
             }
-        };
-        if received_at - window_start >= 1_000.0 {
-            window_start = received_at;
-            count = 0;
+            if let Some(reply) = fast_reply(&text, received_at) {
+                queued.fetch_add(reply.len(), Ordering::AcqRel);
+                let _ = tx.send(Outgoing::Text(reply));
+            }
+            if events
+                .send(ServerEvent::Text {
+                    peer: peer.clone(),
+                    text,
+                    received_at,
+                })
+                .is_err()
+            {
+                break;
+            }
         }
-        count += 1;
-        if count > MAX_MESSAGES_PER_SECOND {
-            let _ = tx.send(Outgoing::Close(1008, "Rate limit"));
-            break;
-        }
-        if let Some(reply) = fast_reply(&text, received_at) {
-            queued.fetch_add(reply.len(), Ordering::AcqRel);
-            let _ = tx.send(Outgoing::Text(reply));
-        }
-        if events
-            .send(ServerEvent::Text {
-                peer: peer.clone(),
-                text,
-                received_at,
-            })
-            .is_err()
-        {
-            break;
-        }
-    }
+    };
+    // 写端退出（关闭帧已发或写超时）后对端可能既不回关闭也不再发消息：
+    // 读端随之结束，连接不再占着名额
+    let writer_done = tokio::select! {
+        () = read_loop => false,
+        _ = &mut writer => true,
+    };
     shared.lock().peers.remove(&peer);
     drop(tx);
-    let _ = tokio::time::timeout(Duration::from_secs(5), writer).await;
+    if !writer_done {
+        let _ = tokio::time::timeout(Duration::from_secs(5), writer).await;
+    }
     let _ = events.send(ServerEvent::Closed { peer });
 }

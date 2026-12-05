@@ -165,6 +165,10 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     setMode(repeat, shuffle) {
       ctx.editQueue({ type: 'MODE', repeatMode: REPEAT_TO_WIRE[repeat], shuffleEnabled: shuffle })
     },
+    persistedSession() {
+      const saved = guestSession()
+      return saved && { ...saved, current: saved.tracks[saved.index] ?? null }
+    },
   }
 
   function rememberLocalSession() {
@@ -189,9 +193,14 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
   }
 
   /** 主控的房间队列来自本机，离房后保留；成员恢复进房前自己的播放上下文 */
-  function handBack(): LocalSession {
+  function guestSession(): LocalSession | null {
     const wasHost = ctx.state.value.hosting || ctx.hostTracks.size > 0
-    if (!wasHost && localSession) return localSession
+    return wasHost ? null : localSession
+  }
+
+  function handBack(): LocalSession {
+    const saved = guestSession()
+    if (saved) return saved
     const player = usePlayerStore()
     return {
       tracks: player.queue.filter(track => track.source !== 'lan'),

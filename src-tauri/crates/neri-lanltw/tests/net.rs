@@ -140,3 +140,28 @@ async fn media_server_requires_member_token_and_serves_ranges() {
     assert!(revoked.starts_with("HTTP/1.1 401"), "{revoked}");
     media.stop();
 }
+
+#[tokio::test]
+async fn closing_a_silent_peer_frees_its_connection() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (server_tx, mut server_rx) = mpsc::unbounded_channel();
+    let server = LanWsServer::start(server_tx, ntp_reply()).await.unwrap();
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws", server.port()))
+            .await
+            .unwrap();
+    socket.send(Message::Text("{}".into())).await.unwrap();
+    let ServerEvent::Text { peer, .. } = next(&mut server_rx).await else {
+        panic!("expected text")
+    };
+
+    // 对端从此既不读也不写，关闭帧得不到回应：服务端也必须回收这条连接
+    server.disconnect(&peer);
+    let ServerEvent::Closed { peer: closed } = next(&mut server_rx).await else {
+        panic!("expected close")
+    };
+    assert_eq!(closed, peer);
+    drop(socket);
+}
