@@ -94,7 +94,7 @@ webview2-com = "0.39"
 # 与 webview2-com 0.39 同版本，用来转换 WebView2 COM 接口
 windows-core = "0.62"
 winreg = "0.55"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 alsa = "0.9"
 # WASAPI 独占输出；与 cpal 0.15 同版本，不会引入第二份 windows crate
 windows = { version = "0.54", features = ["Win32_Media_Audio", "Win32_Foundation", "Win32_Devices_Properties", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
@@ -158,7 +158,8 @@ webview2-com.workspace = true
 winreg.workspace = true
 # WebView2 子进程失败事件的参数要转成新版接口才能读到原因与退出码
 windows-core.workspace = true
-# 桌面歌词锁定时直接读鼠标左键状态，解锁不依赖穿透窗口能否收到点击；原生崩溃报告、启动时等待旧进程退出
+# 桌面歌词锁定时直接读鼠标左键状态，解锁不依赖穿透窗口能否收到点击；原生崩溃报告、启动时等待旧进程退出；
+# 核对自动下载的 WebView2 安装器是不是微软签名的
 windows-sys.workspace = true
 # 任务栏缩略图工具栏（ITaskbarList3 是 COM 接口，windows-sys 没有）；沿用工作区已有的 0.54
 windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

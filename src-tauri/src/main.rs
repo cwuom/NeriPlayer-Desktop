@@ -55,7 +55,7 @@ fn classify_playback_finish(
 fn main() {
     // 崩溃收集必须最早安装：之后任何线程 panic 都会把现场落盘
     neri_player_desktop::logging::install_panic_hook(env!("CARGO_PKG_VERSION"));
-    // 主线程 panic（WebView2 建不起来、setup 失败）会让进程直接退出，落盘后再弹出可见的说明
+    // 主线程 panic（setup 失败等）会让进程直接退出，落盘后再弹出可见的说明
     neri_player_desktop::startup::install_fatal_error_dialog();
     // 访问违例这类原生崩溃不经过 panic 钩子，单独落盘
     neri_player_desktop::startup::native_crash::install(env!("CARGO_PKG_VERSION"));
@@ -67,6 +67,9 @@ fn main() {
     // zero-copy，绕过了 Chromium 的驱动黑名单，部分显卡（反馈多为 AMD）上 GPU 进程起不来、界面
     // 出不来。上次启动失败、按住 Shift 或带 --safe-mode 时改用兼容渲染（关闭硬件加速）
     let launch = neri_player_desktop::startup::guard::begin(env!("CARGO_PKG_VERSION"));
+    // 没有可用的 WebView2 运行时就问用户要不要现在装上；必须在建 Tauri 应用之前，
+    // Tauri 建应用时就记下了运行时在不在
+    let runtime_install_note = neri_player_desktop::startup::webview_runtime::ensure_installed();
 
     // Linux NVIDIA 私有驱动：在 GTK/WebKit 初始化前应用兼容设置，消除页面切换闪烁。
     // 默认关闭 DMA-BUF atlas 并改用定时 vblank（仍走 DMA-BUF 硬件合成，不强制 SHM）；
@@ -112,6 +115,12 @@ fn main() {
             // 日志插件初始化时把 max_level 放到了 Trace，这里收回到设置的级别
             neri_player_desktop::logging::set_runtime_level(log_cfg.level);
             neri_player_desktop::startup::log_launch(&launch);
+            if let Some(note) = &runtime_install_note {
+                log::info!(target: "webview", "{note}");
+            }
+            // 主窗口在这里建（配置里 create: false）：WebView2 建不起来时先自救，不让 Tauri 直接 panic。
+            // 下面用到主窗口的都要排在它后面
+            neri_player_desktop::startup::main_window::create(app);
             #[cfg(windows)]
             if let Some(win) = app.get_webview_window("main") {
                 neri_player_desktop::startup::webview_watch::install(&handle, &win);

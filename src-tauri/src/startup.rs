@@ -3,10 +3,16 @@
 
 /// 启动守护与兼容渲染模式
 pub mod guard;
+/// 主窗口的创建与建不起来时的自救
+pub mod main_window;
 /// 访问违例等原生崩溃的现场记录
 pub mod native_crash;
 /// 系统、显卡与 WebView2 版本摘要
 pub mod system_info;
+/// 主窗口 WebView2 建不起来时的自救顺序
+pub mod webview_recovery;
+/// 没有可用的 WebView2 运行时时帮用户装上
+pub mod webview_runtime;
 /// 主窗口 WebView2 子进程失败时的处理
 #[cfg(windows)]
 pub mod webview_watch;
@@ -22,7 +28,7 @@ use crate::commands::tray_cmd;
 /// 前端通常一秒内就显示窗口；首次启动 WebView2 要建数据目录，慢的机器也远低于这个时间
 pub const MAIN_WINDOW_REVEAL_TIMEOUT: Duration = Duration::from_secs(15);
 const REVEAL_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const WEBVIEW2_DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+pub(crate) const WEBVIEW2_DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
 /// 在 `timeout` 内轮询 `condition`，成立就返回 true
 pub fn wait_until(mut condition: impl FnMut() -> bool, timeout: Duration, poll: Duration) -> bool {
@@ -166,8 +172,54 @@ pub fn exit_on_startup_failure(error: tauri::Error) -> ! {
     std::process::exit(1);
 }
 
-/// 主线程跑着事件循环，在那里 panic 整个进程都会退出。配置里的窗口（WebView2 起不来）和
-/// setup 钩子都在 `run()` 里执行、失败时由 Tauri panic，`build()` 的返回值接不住，
+/// 不经 panic 结束的启动失败也在崩溃目录留一份现场：默认不写日志文件，
+/// 不落盘的话内存里的日志（包括每一步自救）随进程一起没了，反馈问题时什么都拿不出来
+pub(crate) fn write_failure_report(detail: &str) {
+    let now = chrono::Local::now();
+    let logs = crate::logging::try_recent_log_lines(FAILURE_REPORT_LOG_LINES).unwrap_or_default();
+    let report = format_failure_report(
+        env!("CARGO_PKG_VERSION"),
+        &now.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+        &guard::describe_active_mode(),
+        detail,
+        // 不在崩溃路径上，可以等后台把系统信息收完
+        system_info::summary(),
+        &logs,
+    );
+    let dir = crate::logging::crash_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let name = format!("crash-{}-startup.txt", now.format("%Y%m%d-%H%M%S%.3f"));
+    let _ = std::fs::write(dir.join(name), report);
+    crate::logging::rotate_crash_reports(&dir);
+}
+
+const FAILURE_REPORT_LOG_LINES: usize = 120;
+
+fn format_failure_report(
+    version: &str,
+    time: &str,
+    graphics: &str,
+    detail: &str,
+    system: &str,
+    logs: &[String],
+) -> String {
+    format!(
+        "NeriPlayer Desktop startup failure report\n\
+         version: {version}\n\
+         os: {} {}\n\
+         time: {time}\n\
+         graphics: {graphics}\n\n\
+         failure:\n{detail}\n\n\
+         system:\n{system}\n\n\
+         recent logs (oldest first):\n{}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        logs.join("\n"),
+    )
+}
+
+/// 主线程跑着事件循环，在那里 panic 整个进程都会退出。setup 钩子在 `run()` 里执行、
+/// 失败时由 Tauri panic，`build()` 的返回值接不住（主窗口建不起来由 `main_window` 自己处理），
 /// 所以在 panic 钩子里补上可见的说明。必须在 `logging::install_panic_hook` 之后安装，
 /// 先写崩溃报告再弹窗
 pub fn install_fatal_error_dialog() {
@@ -344,6 +396,24 @@ mod tests {
             config.app.windows[1].additional_browser_args.as_deref(),
             Some("--disable-gpu --disable-gpu-compositing")
         );
+    }
+
+    #[test]
+    fn startup_failure_reports_carry_the_failure_system_and_logs() {
+        let report = super::format_failure_report(
+            "1.2.3",
+            "2026-12-05 10:00:00.000",
+            "Auto (Default)",
+            "failed to create webview: HRESULT(0x8000FFFF)",
+            "os: Windows 11",
+            &["1 [webview] [ERROR] could not create the main window".into()],
+        );
+        assert!(report.starts_with("NeriPlayer Desktop startup failure report"));
+        assert!(report.contains("version: 1.2.3"));
+        assert!(report.contains("graphics: Auto (Default)"));
+        assert!(report.contains("HRESULT(0x8000FFFF)"));
+        assert!(report.contains("os: Windows 11"));
+        assert!(report.contains("could not create the main window"));
     }
 
     /// Tauri 在 run() 里建配置窗口失败时 panic 的原文：弹窗要指向 WebView2
