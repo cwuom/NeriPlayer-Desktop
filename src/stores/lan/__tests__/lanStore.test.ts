@@ -278,6 +278,23 @@ describe('lan store', () => {
     expect((restored.tracks as unknown[])).toHaveLength(1)
   })
 
+  it('treats a member as a guest after an earlier room creation was rejected', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const before = mocks.player!.currentTrack
+    mocks.player!.queue = [before]
+    mocks.failures.set('lan_host', 'OUTPUT')
+    await lan.host('Desk')
+    mocks.failures.delete('lan_host')
+    await lan.join('10.0.0.2:4000', null, 'Desk')
+    emit(roomState())
+    expect(mocks.takeover!.persistedSession()).toMatchObject({ current: before })
+    emit({ ...EMPTY_LAN_STATE, engineGeneration: 12 })
+    const restored = (mocks.player!.adopted as Array<{ tracks: unknown[], detached?: boolean }>).at(-1)!
+    expect(restored.detached).toBe(true)
+    expect(restored.tracks).toEqual([before])
+  })
+
   it('toasts each new room error once and stays quiet while loading', async () => {
     const lan = useLanStore()
     await lan.init()

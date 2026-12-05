@@ -172,7 +172,7 @@ export const useLanStore = defineStore('lan', () => {
       hostTracks.clear()
       mapped.sources.forEach((item, key) => hostTracks.set(key, item))
       bridge.rememberLocalSession()
-      await run('lan_host', {
+      const started = await run('lan_host', {
         request: {
           name: name.trim(),
           tracks: mapped.tracks,
@@ -183,6 +183,8 @@ export const useLanStore = defineStore('lan', () => {
           shuffleEnabled: player.shuffleEnabled,
         },
       })
+      // 建房被拒时会话没有开始，留下的条目会让之后以成员身份入房被当成主控
+      if (!started && !active.value) hostTracks.clear()
     } finally {
       starting.value = false
     }
@@ -192,6 +194,7 @@ export const useLanStore = defineStore('lan', () => {
     if (!isValidLanNickname(name) || starting.value) return
     starting.value = true
     try {
+      if (!active.value) hostTracks.clear()
       bridge.rememberLocalSession()
       await run('lan_join', { address, roomId, name: name.trim() })
     } finally {
