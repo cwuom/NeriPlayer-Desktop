@@ -49,6 +49,10 @@ pub(crate) enum OutputEvent {
         media_id: String,
         code: &'static str,
     },
+    /// 整份下载完成并通过摘要校验
+    Downloaded {
+        media_id: String,
+    },
     PauseDue {
         revision: i64,
         position: f64,
@@ -68,6 +72,9 @@ struct Download {
     media_id: String,
     buffer: GrowingAudioBuffer,
     task: JoinHandle<()>,
+    /// 带长度和摘要的整份文件：校验通过前不报告就绪（对齐 Android 先下完再起播）
+    complete_file: bool,
+    done: bool,
 }
 
 struct Prepared {
@@ -151,6 +158,29 @@ fn local_ns(local_ms: f64) -> u64 {
 }
 
 impl Output {
+    /// 整份文件还没下完或没校验时，边下边解码的预缓冲不算就绪：
+    /// 慢速连接下提前起播会欠载，内容损坏也会先放出来
+    fn awaiting_complete_file(&self) -> bool {
+        let Some((_, media_id)) = self.pending_ready.as_ref() else {
+            return false;
+        };
+        self.download.as_ref().is_some_and(|download| {
+            download.media_id == *media_id && download.complete_file && !download.done
+        })
+    }
+
+    fn mark_downloaded(&mut self, media_id: &str) -> bool {
+        let Some(download) = self
+            .download
+            .as_mut()
+            .filter(|download| download.media_id == media_id)
+        else {
+            return false;
+        };
+        download.done = true;
+        true
+    }
+
     pub(crate) fn current_epoch(&self, epoch: u64) -> bool {
         self.epoch == epoch
     }
@@ -316,6 +346,12 @@ async fn download(
     }
     buffer.finish();
     report(received, received.max(total));
+    let _ = tx.send(Input::Output(
+        epoch,
+        OutputEvent::Downloaded {
+            media_id: media_id.clone(),
+        },
+    ));
 }
 
 impl Session {
@@ -388,6 +424,8 @@ impl Session {
             media_id: resource.media_id.clone(),
             buffer: buffer.clone(),
             task,
+            complete_file: resource.complete_file().is_some(),
+            done: false,
         });
         buffer
     }
@@ -749,7 +787,7 @@ impl Session {
 
     /// 校时完成前不报告就绪，否则房间会按错误的时钟安排起播
     pub(super) fn flush_ready(&mut self) {
-        if !self.ui.synced || !self.connected {
+        if !self.ui.synced || !self.connected || self.output.awaiting_complete_file() {
             return;
         }
         if let Some((load_generation, media_id)) = self.output.pending_ready.take() {
@@ -881,6 +919,11 @@ impl Session {
                     code: Some(code.into()),
                     ..LanMessage::new("LAN_LOAD_FAILED")
                 });
+            }
+            OutputEvent::Downloaded { media_id } => {
+                if self.output.mark_downloaded(&media_id) {
+                    self.flush_ready();
+                }
             }
             OutputEvent::PauseDue { revision, position } => {
                 if revision != self.output.revision {
@@ -1019,8 +1062,41 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::local_ns;
+    use super::{local_ns, Download, Output};
     use neri_lanltw::net::clock::now_ms;
+    use neri_playback::growing::GrowingAudioBuffer;
+
+    fn downloading(complete_file: bool) -> Output {
+        Output {
+            download: Some(Download {
+                media_id: "m".into(),
+                buffer: GrowingAudioBuffer::new(),
+                task: tokio::spawn(async {}),
+                complete_file,
+                done: false,
+            }),
+            pending_ready: Some((Some(3), "m".into())),
+            ..Output::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_files_report_ready_only_after_verification() {
+        let mut output = downloading(true);
+        assert!(output.awaiting_complete_file());
+        assert!(!output.mark_downloaded("other"));
+        assert!(output.awaiting_complete_file());
+        assert!(output.mark_downloaded("m"));
+        assert!(!output.awaiting_complete_file());
+    }
+
+    #[tokio::test]
+    async fn streamed_sources_report_ready_after_prebuffer() {
+        assert!(!downloading(false).awaiting_complete_file());
+        let mut idle = downloading(true);
+        idle.pending_ready = None;
+        assert!(!idle.awaiting_complete_file());
+    }
 
     #[test]
     fn room_deadlines_map_onto_monotonic_nanoseconds() {

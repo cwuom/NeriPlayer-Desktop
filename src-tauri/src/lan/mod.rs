@@ -111,13 +111,15 @@ pub(crate) enum UiCommand {
     },
     Nudge(i32),
     Sync,
+    /// 本机安全暂停（睡眠定时、输出设备拔出）：不受房间权限限制
+    Suspend,
     PublishSource {
-        generation: i64,
+        request: u64,
         source: PublishedSource,
         cover_url: Option<String>,
     },
     SourceFailed {
-        generation: i64,
+        request: u64,
         code: String,
     },
 }

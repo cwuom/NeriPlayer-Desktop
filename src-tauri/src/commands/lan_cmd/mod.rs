@@ -133,15 +133,20 @@ pub async fn lan_sync(service: State<'_, LanService>) -> AppResult<()> {
 }
 
 #[tauri::command]
+pub async fn lan_suspend(service: State<'_, LanService>) -> AppResult<()> {
+    service.send(UiCommand::Suspend).await.map_err(lan_error)
+}
+
+#[tauri::command]
 pub async fn lan_publish_source(
-    generation: i64,
+    request: u64,
     source: PublishedSource,
     cover_url: Option<String>,
     service: State<'_, LanService>,
 ) -> AppResult<()> {
     service
         .send(UiCommand::PublishSource {
-            generation,
+            request,
             source,
             cover_url,
         })
@@ -151,13 +156,13 @@ pub async fn lan_publish_source(
 
 #[tauri::command]
 pub async fn lan_source_failed(
-    generation: i64,
+    request: u64,
     code: Option<String>,
     service: State<'_, LanService>,
 ) -> AppResult<()> {
     let code = code.unwrap_or_else(|| "SOURCE".into());
     service
-        .send(UiCommand::SourceFailed { generation, code })
+        .send(UiCommand::SourceFailed { request, code })
         .await
         .map_err(lan_error)
 }

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use neri_lanltw::client::{
@@ -59,6 +60,8 @@ pub(crate) enum Input {
     Stop(oneshot::Sender<()>),
 }
 
+static SOURCE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Clone)]
 struct InitialPlayback {
     track: LanTrack,
@@ -97,6 +100,8 @@ pub(super) struct Session {
     pending_playback_revision: i64,
     host: Option<HostRoom>,
     source_generation: Option<i64>,
+    /// 交给前端解析音源的请求号，跨会话唯一：旧房间迟到的结果不会落到新房间的同号代际上
+    source_request: Option<u64>,
     source_track: Option<LanTrack>,
     source_task: Option<tokio::task::JoinHandle<()>>,
     /// 每次发布一个编号，同一代际重复发布时只认最后一次
@@ -254,6 +259,7 @@ impl Session {
             pending_playback_revision: -1,
             host: None,
             source_generation: None,
+            source_request: None,
             source_track: None,
             source_task: None,
             source_attempt: 0,
@@ -547,6 +553,7 @@ impl Session {
         }
         self.source_attempt += 1;
         self.source_generation = None;
+        self.source_request = None;
     }
 
     pub(super) async fn leave(&mut self, error: Option<&str>) {
@@ -574,11 +581,7 @@ impl Session {
         state.player.lock().set_speed(self.local_speed);
         let mut idle = LanUiState::idle(self.ui.nudge_ms, error.map(str::to_string));
         // 会话里推进过的播放代际交还前端，离房后的本机播放请求才不会被当成过期
-        idle.engine_generation = Some(
-            state
-                .playback_generation
-                .load(std::sync::atomic::Ordering::Acquire),
-        );
+        idle.engine_generation = Some(state.playback_generation.load(Ordering::Acquire));
         self.service().publish_state(&self.app, idle.clone());
         self.ui = idle;
     }
@@ -1045,6 +1048,7 @@ impl Session {
 
     pub(super) fn clear_error(&mut self) {
         self.ui.error = None;
+        self.ui.audio_suspended = false;
         self.ui.preparing = false;
         self.ui.received_bytes = 0;
         self.ui.total_bytes = 0;
@@ -1144,15 +1148,20 @@ impl Session {
                 self.output.reset_recovery();
                 self.send(LanMessage::new("SYNC"));
             }
+            UiCommand::Suspend => {
+                // 与 Android 的本机音频挂起一致：本机先静音，再按可重试的装载失败上报，房间保持等待重试
+                self.ui.audio_suspended = true;
+                self.fail_output("AUDIO_SUSPENDED");
+            }
             UiCommand::PublishSource {
-                generation,
+                request,
                 source,
                 cover_url,
             } => {
-                self.publish_source(generation, source, cover_url);
+                self.publish_source(request, source, cover_url);
             }
-            UiCommand::SourceFailed { generation, code } => {
-                if self.ui.hosting && self.source_generation == Some(generation) {
+            UiCommand::SourceFailed { request, code } => {
+                if let Some(generation) = self.source_generation_for(request) {
                     self.source_generation = None;
                     self.send(LanMessage {
                         load_generation: Some(generation),
@@ -1242,7 +1251,9 @@ impl Session {
             return;
         };
         self.cancel_source();
+        let request = SOURCE_REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
         self.source_generation = Some(generation);
+        self.source_request = Some(request);
         self.source_track = Some(track.clone());
         self.ui.preparing = true;
         self.ui.received_bytes = 0;
@@ -1250,19 +1261,25 @@ impl Session {
         self.ui.error = None;
         let _ = self.app.emit(
             EVENT_HOST_SOURCE,
-            serde_json::json!({ "generation": generation, "track": track }),
+            serde_json::json!({ "request": request, "generation": generation, "track": track }),
         );
+    }
+
+    /// 只认当前这次音源请求的回复
+    fn source_generation_for(&self, request: u64) -> Option<i64> {
+        self.source_generation
+            .filter(|_| self.ui.hosting && self.source_request == Some(request))
     }
 
     fn publish_source(
         &mut self,
-        generation: i64,
+        request: u64,
         source: super::PublishedSource,
         cover_url: Option<String>,
     ) {
-        if !self.ui.hosting || self.source_generation != Some(generation) {
+        let Some(generation) = self.source_generation_for(request) else {
             return;
-        }
+        };
         let Some(host) = self.host.as_ref() else {
             return;
         };
@@ -1335,20 +1352,24 @@ impl Session {
     }
 
     fn stalled(&mut self, generation: u64) {
-        if !self.output.finished(generation) || !self.connected {
-            return;
+        if self.output.finished(generation) && self.connected {
+            self.fail_output("SOURCE");
         }
-        let Some(media_id) = self.output.media_id.clone() else {
+    }
+
+    /// 本机输出无法继续：静音并向主控报告当前音源装载失败
+    fn fail_output(&mut self, code: &str) {
+        self.output.silence_local(&self.app);
+        self.report_error(code);
+        let Some(media_id) = self.output.media_id.clone().filter(|_| self.connected) else {
             return;
         };
         let revision = self.output.revision;
-        self.output.silence_local(&self.app);
-        self.report_error("SOURCE");
         self.send(LanMessage {
             revision: Some(revision),
             load_generation: Some(revision),
             media_id: Some(media_id),
-            code: Some("SOURCE".into()),
+            code: Some(code.into()),
             ..LanMessage::new("LAN_LOAD_FAILED")
         });
     }

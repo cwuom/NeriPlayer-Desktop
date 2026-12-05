@@ -127,6 +127,7 @@ describe('lan store', () => {
     takeover.clear()
     takeover.setMode('all', true)
     takeover.pause()
+    takeover.suspend()
     await new Promise(resolve => setTimeout(resolve, 0))
     const sent = mocks.calls.filter(([command]) => command !== 'lan_state')
     expect(sent.map(([command, args]) => [command, args?.intent ?? (args?.edit as { type?: string })?.type])).toEqual([
@@ -139,6 +140,7 @@ describe('lan store', () => {
       ['lan_queue_edit', 'REMOVE'],
       ['lan_queue_edit', 'MODE'],
       ['lan_request_playback', 'PAUSE'],
+      ['lan_suspend', undefined],
     ])
     expect(sent[1][1]?.positionSeconds).toBe(30)
     expect(sent[2][1]?.edit).toMatchObject({ placement: 'next', baseRevision: 2 })
@@ -151,6 +153,10 @@ describe('lan store', () => {
     emit(roomState({ room: { ...roomState().room!, permissions: { playPause: false, seek: false, volume: false } } }))
     lan.request('PAUSE', null, 0)
     lan.request('SEEK', null, 1)
+    // 睡眠定时等安全暂停不看房间权限
+    mocks.takeover!.suspend()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.calls.some(([command]) => command === 'lan_suspend')).toBe(true)
     expect(mocks.toasts).toEqual(['t:lan.errors.DENIED', 't:lan.errors.DENIED'])
     expect(lan.errorText('NOPE')).toBe('unknown:NOPE')
     expect(lan.errorText(null)).toBe('')
@@ -167,19 +173,19 @@ describe('lan store', () => {
     const hosted = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as Record<string, unknown>
     expect(hosted).toMatchObject({ name: 'Desk', currentIndex: 0, positionSeconds: 12 })
     emit(roomState({ hosting: true }))
-    mocks.listeners.get('lan:host_source')!({ payload: { generation: 5, track: track('1') } })
+    mocks.listeners.get('lan:host_source')!({ payload: { request: 51, generation: 5, track: track('1') } })
     await new Promise(resolve => setTimeout(resolve, 0))
     const published = mocks.calls.find(([command]) => command === 'lan_publish_source')![1]
-    expect(published).toMatchObject({ generation: 5, source: { kind: 'url', url: 'https://cdn/a.mp3' } })
+    expect(published).toMatchObject({ request: 51, source: { kind: 'url', url: 'https://cdn/a.mp3' } })
   })
 
   it('reports an unresolvable host source to the room', async () => {
     const lan = useLanStore()
     await lan.init()
     emit(roomState({ hosting: true }))
-    mocks.listeners.get('lan:host_source')!({ payload: { generation: 6, track: { ...track('x'), stableKey: 'local:x', channelId: 'local' } } })
+    mocks.listeners.get('lan:host_source')!({ payload: { request: 61, generation: 6, track: { ...track('x'), stableKey: 'local:x', channelId: 'local' } } })
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(mocks.calls.find(([command]) => command === 'lan_source_failed')?.[1]).toEqual({ generation: 6, code: 'SOURCE' })
+    expect(mocks.calls.find(([command]) => command === 'lan_source_failed')?.[1]).toEqual({ request: 61, code: 'SOURCE' })
   })
 
   it('toggles discovery once and clears nearby rooms when stopped', async () => {
@@ -261,11 +267,12 @@ describe('lan store', () => {
     await lan.init()
     const before = mocks.player!.currentTrack
     mocks.player!.queue = [before]
+    mocks.player!.shuffleEnabled = true
     await lan.join('10.0.0.2:4000', null, 'Desk')
     emit(roomState())
     emit({ ...EMPTY_LAN_STATE, engineGeneration: 11 })
     const restored = (mocks.player!.adopted as Array<Record<string, unknown>>).at(-1)!
-    expect(restored).toMatchObject({ index: 0, positionMs: 12_000, generation: 11, detached: true, playing: false })
+    expect(restored).toMatchObject({ index: 0, positionMs: 12_000, generation: 11, detached: true, playing: false, shuffle: true })
     expect((restored.tracks as unknown[])).toHaveLength(1)
   })
 
@@ -291,10 +298,10 @@ describe('lan store', () => {
     const request = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as { tracks: Array<{ stableKey: string }>, currentIndex: number }
     expect(request.currentIndex).toBe(0)
     emit(roomState({ hosting: true }))
-    mocks.listeners.get('lan:host_source')!({ payload: { generation: 8, track: { stableKey: request.tracks[0].stableKey, channelId: 'local' } } })
+    mocks.listeners.get('lan:host_source')!({ payload: { request: 81, generation: 8, track: { stableKey: request.tracks[0].stableKey, channelId: 'local' } } })
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(mocks.calls.find(([command]) => command === 'lan_publish_source')?.[1]).toEqual({
-      generation: 8, source: { kind: 'file', path: '/m/a.flac' }, coverUrl: 'https://c/a.jpg',
+      request: 81, source: { kind: 'file', path: '/m/a.flac' }, coverUrl: 'https://c/a.jpg',
     })
   })
 })

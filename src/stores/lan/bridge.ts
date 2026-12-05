@@ -19,6 +19,7 @@ interface BridgeContext {
   hostTracks: Map<string, TrackInfo>
   request: (intent: string, track: unknown, positionSeconds: number) => void
   editQueue: (edit: LanQueueEdit) => void
+  suspend: () => void
 }
 
 interface LocalSession {
@@ -104,6 +105,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
   const handlers: LanTakeoverHandlers = {
     toggle() { ctx.request('TOGGLE', currentLanTrack(), positionSeconds()) },
     pause() { if (ctx.state.value.outputPlaying || ctx.state.value.pendingPlayback) ctx.request('PAUSE', currentLanTrack(), positionSeconds()) },
+    suspend() { ctx.suspend() },
     resume() { if (!ctx.state.value.outputPlaying) ctx.request('PLAY_PAUSE', currentLanTrack(), positionSeconds()) },
     seek(positionMs) { ctx.request('SEEK', currentLanTrack(), Math.max(0, positionMs) / 1000) },
     next() { ctx.editQueue({ type: 'STEP', placement: 'next' }) },
@@ -210,7 +212,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       index: restore.index,
       playing: false,
       repeat: restore.repeat,
-      shuffle: false,
+      shuffle: restore.shuffle,
       // 会话期间后端推进过代际，接过来后本机下一次播放才不会被判为过期请求
       generation: ctx.state.value.engineGeneration,
       positionMs: restore.positionMs,

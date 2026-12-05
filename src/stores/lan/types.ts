@@ -116,6 +116,8 @@ export interface LanNearbyRoom {
 
 /** 主控需要为某首歌准备音源：前端解析后回传给后端发布 */
 export interface LanHostSourceRequest {
+  /** 后端为这次请求分配的编号，跨会话唯一；回复只带它，旧房间的迟到结果会被后端丢弃 */
+  request: number
   generation: number
   track: ListenTogetherTrack
 }

@@ -897,7 +897,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   async function pause(commandSource: PlaybackCommandSource = 'local') {
     const lan = lanTakeover()
-    if (lan) { lan.pause(); return }
+    if (lan) { if (commandSource === 'local_safety') lan.suspend(); else lan.pause(); return }
     if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {

@@ -7,6 +7,8 @@ import type { TrackInfo } from '@/types/track'
 export interface LanTakeoverHandlers {
   toggle(): void
   pause(): void
+  /** 睡眠定时、输出拔出等安全暂停：只停本机，不需要房间的播放控制权限 */
+  suspend(): void
   resume(): void
   seek(positionMs: number): void
   next(): void

@@ -748,6 +748,7 @@ fn main() {
             lan_cmd::lan_set_volume,
             lan_cmd::lan_nudge,
             lan_cmd::lan_sync,
+            lan_cmd::lan_suspend,
             lan_cmd::lan_publish_source,
             lan_cmd::lan_source_failed,
             listen_together_cmd::lt_create_room,

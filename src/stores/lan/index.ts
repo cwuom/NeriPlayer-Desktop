@@ -106,7 +106,7 @@ export const useLanStore = defineStore('lan', () => {
     return text === key ? t('lan.errors.UNKNOWN', { code }) : text
   }
 
-  const bridge = createLanPlayerBridge({ state, presentation, hostTracks, request, editQueue })
+  const bridge = createLanPlayerBridge({ state, presentation, hostTracks, request, editQueue, suspend })
 
   function applyState(next: LanUiState) {
     const wasActive = active.value
@@ -249,16 +249,20 @@ export const useLanStore = defineStore('lan', () => {
     void run('lan_sync')
   }
 
+  function suspend() {
+    void run('lan_suspend')
+  }
+
   async function resolveHostSource(requestPayload: LanHostSourceRequest) {
-    const { generation, track } = requestPayload
+    const { request, track } = requestPayload
     const known = hostTracks.get(track.stableKey) ?? bridge.resolveKnownTrack(track)
     try {
       const source = await publishableSource(known)
       if (!source) throw new Error('SOURCE')
-      await invoke('lan_publish_source', { generation, source, coverUrl: httpCover(known) })
+      await invoke('lan_publish_source', { request, source, coverUrl: httpCover(known) })
     } catch (error) {
       log.warn('lan host source failed', error)
-      await invoke('lan_source_failed', { generation, code: 'SOURCE' }).catch(() => {})
+      await invoke('lan_source_failed', { request, code: 'SOURCE' }).catch(() => {})
     }
   }
 
