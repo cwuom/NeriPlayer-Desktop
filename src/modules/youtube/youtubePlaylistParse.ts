@@ -430,17 +430,47 @@ function findPlaylistShelfContents(root: unknown): unknown[] {
   return []
 }
 
-function parseListItemTrack(renderer: unknown): TrackInfo | null {
+/** 专辑页页头里的专辑信息，用来补齐曲目行 */
+interface AlbumContext {
+  title: string
+  artist: string
+  coverUrl: string
+}
+
+/// 专辑页（MPREb_）的规范链接和页头播放按钮都指向 OLAK5uy_ 专辑歌单，普通歌单不会
+function isAlbumDetail(data: unknown, header: unknown): boolean {
+  const canonical = asString(dig(data, 'microformat', 'microformatDataRenderer', 'urlCanonical')) ?? ''
+  if (canonical.includes('list=OLAK5uy_')) return true
+  return collectStrings(dig(header, 'buttons'), 'playlistId').some(id => id.startsWith('OLAK5uy_'))
+}
+
+/// 专辑页的曲目行通常不带封面，个别行只带视频截图；歌手列常为空，
+/// 第三列是播放量而不是专辑名，所以拿页头的专辑信息补上
+function findAlbumContext(data: unknown): AlbumContext | null {
+  const header = findPlaylistHeaderRenderer(data)
+  if (!header || !isAlbumDetail(data, header)) return null
+  return {
+    title: extractText(dig(header, 'title')).trim(),
+    artist: extractText(dig(header, 'straplineTextOne')).trim(),
+    coverUrl: extractHeaderCoverUrl(header),
+  }
+}
+
+function parseListItemTrack(renderer: unknown, albumContext: AlbumContext | null = null): TrackInfo | null {
   const flexColumns = dig(renderer, 'flexColumns')
   const videoId = extractTrackVideoId(renderer)
   const title = extractColumnText(flexColumns, 0, 'musicResponsiveListItemFlexColumnRenderer')
   if (!videoId || !title.trim()) return null
 
   const durationMs = parseDurationTextToMs(extractTrackDurationText(renderer))
-  const coverUrl = extractMusicThumbnailUrl(dig(renderer, 'thumbnail'))
+  const coverUrl = albumContext?.coverUrl || extractMusicThumbnailUrl(dig(renderer, 'thumbnail'))
 
   const artist = extractColumnText(flexColumns, 1, 'musicResponsiveListItemFlexColumnRenderer')
-  const album = extractColumnText(flexColumns, 2, 'musicResponsiveListItemFlexColumnRenderer')
+    || albumContext?.artist
+    || ''
+  const album = albumContext
+    ? albumContext.title
+    : extractColumnText(flexColumns, 2, 'musicResponsiveListItemFlexColumnRenderer')
 
   return {
     id: `youtube:${videoId}`,
@@ -469,11 +499,12 @@ function parseListItemTrack(renderer: unknown): TrackInfo | null {
 export function parseYouTubePlaylistTracks(data: unknown): TrackInfo[] {
   const result: TrackInfo[] = []
   const seen = new Set<string>()
+  const albumContext = findAlbumContext(data)
   const contents = findPlaylistShelfContents(data)
   for (const item of contents) {
     const renderer = dig(item, 'musicResponsiveListItemRenderer')
     if (!renderer) continue
-    const track = parseListItemTrack(renderer)
+    const track = parseListItemTrack(renderer, albumContext)
     if (!track || seen.has(track.id)) continue
     seen.add(track.id)
     result.push(track)
@@ -489,7 +520,7 @@ export function parseYouTubePlaylistTracks(data: unknown): TrackInfo[] {
       visited.add(node)
       const listItem = dig(node, 'musicResponsiveListItemRenderer')
       if (listItem) {
-        const track = parseListItemTrack(listItem)
+        const track = parseListItemTrack(listItem, albumContext)
         if (track && !seen.has(track.id)) {
           seen.add(track.id)
           result.push(track)
