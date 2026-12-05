@@ -54,6 +54,8 @@ import { useAudioInfoRow } from './now-playing/useAudioInfoRow'
 import { useAudioQuality } from './now-playing/useAudioQuality'
 import { useNowPlayingContextMenu } from './now-playing/useNowPlayingContextMenu'
 import { useNowPlayingCover } from './now-playing/useNowPlayingCover'
+import { useShuffleModeButton } from '@/composables/useShuffleModeButton'
+import ShuffleModeIcon from './player/ShuffleModeIcon.vue'
 import type {
   EditableLyrics,
   InfoSearchResult,
@@ -354,9 +356,11 @@ function handleTogglePlayPause() {
   player.togglePlayPause()
 }
 
+const shuffleMode = useShuffleModeButton()
+
 function handleToggleShuffle() {
   triggerControlFeedbackPulse('misc')
-  player.toggleShuffle()
+  shuffleMode.cycle()
 }
 
 function handleToggleRepeatMode() {
@@ -880,13 +884,18 @@ provideNowPlayingSheetContext({
         >
           <button
             class="ctrl-btn"
-            :class="{ active: player.shuffleEnabled }"
-            :title="t('shortcuts.shuffle')"
-            :aria-label="t('shortcuts.shuffle')"
-            :aria-pressed="player.shuffleEnabled"
+            :class="{ active: shuffleMode.mode.value !== 'off' }"
+            :title="shuffleMode.label.value"
+            :aria-label="shuffleMode.label.value"
+            :aria-pressed="shuffleMode.mode.value !== 'off'"
             @click="handleToggleShuffle()"
           >
-            <span class="material-symbols-rounded">shuffle</span>
+            <ShuffleModeIcon
+              :mode="shuffleMode.mode.value"
+              :badge="shuffleMode.badge.value"
+              :searching="shuffleMode.searching.value"
+              :playing="player.isPlaying"
+            />
           </button>
 
           <button

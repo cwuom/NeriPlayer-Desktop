@@ -83,11 +83,20 @@ for (const file of ['src/views/RecentView.vue', 'src/views/FavoritePlaylistView.
       downloadMenuItem: computed(() => item), downloadFromMenu: () => { downloads++ },
       trackMenu: ref({ track }), closeTrackMenu: () => {},
       player: { queue: [track] }, queueContextMenuIndex: ref(0), closeQueueContextMenu: () => {},
+      canDislike: () => true, dislikeLabel: () => 'player.heartbeat_dislike_action',
+      toggleDislike: target => disliked.push(target.id),
     }
+    const disliked = []
     const actual = evaluate(declarations(source, [menuName, handlerName]), context, [menuName, handlerName])
     assert.ok(actual[menuName].value.some(entry => entry.id === 'download'))
     actual[handlerName](item)
     assert.equal(downloads, 1)
+    if (queue) {
+      const dislike = actual[menuName].value.find(entry => entry.id === 'dislike')
+      assert.ok(dislike, 'queue menu offers the heartbeat dislike action for NetEase songs')
+      actual[handlerName](dislike)
+      assert.deepEqual(disliked, ['netease:1'])
+    }
   })
 }
 

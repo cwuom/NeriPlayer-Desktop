@@ -13,6 +13,8 @@ import { wheelAdjustedVolume } from '@/utils/volume'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { formatTimeMs as formatTime } from '@/utils/timeFormat'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { useShuffleModeButton } from '@/composables/useShuffleModeButton'
+import ShuffleModeIcon from './player/ShuffleModeIcon.vue'
 import { useToastStore } from '@/stores/toast'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 
@@ -31,6 +33,7 @@ const props = withDefaults(defineProps<{
   coverFallbackSrc: '',
 })
 const player = usePlayerStore()
+const shuffleMode = useShuffleModeButton()
 const lt = useListenTogetherStore()
 const { t } = useI18n()
 const toast = useToastStore()
@@ -275,13 +278,18 @@ defineExpose({
       <div class="mp-center">
         <button
           class="mp-ctrl-btn small"
-          :class="{ active: player.shuffleEnabled }"
-          :title="t('shortcuts.shuffle')"
-          :aria-label="t('shortcuts.shuffle')"
-          :aria-pressed="player.shuffleEnabled"
-          @click="player.toggleShuffle()"
+          :class="{ active: shuffleMode.mode.value !== 'off' }"
+          :title="shuffleMode.label.value"
+          :aria-label="shuffleMode.label.value"
+          :aria-pressed="shuffleMode.mode.value !== 'off'"
+          @click="shuffleMode.cycle()"
         >
-          <span class="material-symbols-rounded">shuffle</span>
+          <ShuffleModeIcon
+            :mode="shuffleMode.mode.value"
+            :badge="shuffleMode.badge.value"
+            :searching="shuffleMode.searching.value"
+            :playing="player.isPlaying"
+          />
         </button>
         <button class="mp-ctrl-btn" :title="t('tray.previous')" :aria-label="t('tray.previous')" @click="player.previous()">
           <span class="material-symbols-rounded filled">skip_previous</span>
