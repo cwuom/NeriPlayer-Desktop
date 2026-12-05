@@ -3218,6 +3218,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "urlencoding",
  "windows 0.54.0",
 ]
 
