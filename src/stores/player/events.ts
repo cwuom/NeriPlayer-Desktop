@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { createLogger } from '@/utils/logger'
 import type { TrackInfo } from '@/types/track'
+import { lanTakeover } from './lanTakeover'
 import type { PlaybackCommandSource, PlaybackControl, SeekControl } from './types'
 
 const log = createLogger('player')
@@ -149,7 +150,8 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     // 系统媒体键事件（SMTC / MPRIS，来自 Rust 后端）
     // 曲中断流: 后端发 stalled 而非 track-ended, 从当前位置重试当前曲, 超限再跳（PB-02）
     listen<{ positionMs: number; requestGeneration: number }>('player:playback-stalled', (e) => {
-      if (!isCurrentRequest(e.payload.requestGeneration)) return
+      // 局域网房间的音源由房间重新准备，本机不自行重试或跳歌
+      if (!isCurrentRequest(e.payload.requestGeneration) || lanTakeover()) return
       recoverStalledPlayback(e.payload.positionMs)
     })
 

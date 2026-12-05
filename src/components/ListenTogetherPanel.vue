@@ -8,12 +8,47 @@ import {
   type ListenTogetherRoomSettings,
 } from '@/stores/listenTogether/protocol'
 import { useI18n } from 'vue-i18n'
+import { useLanStore } from '@/stores/lan'
+import LanLobby from './listen-together/LanLobby.vue'
+import LanRoomView from './listen-together/LanRoomView.vue'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 
 const lt = useListenTogetherStore()
+const lan = useLanStore()
 const { t } = useI18n()
+
+// 「云端」「局域网」两个页签：打开时默认停在当前房间所属的页签，否则沿用上次的选择
+type PanelTab = 'cloud' | 'lan'
+const TAB_STORAGE_KEY = 'lt-panel-tab'
+const tab = ref<PanelTab>(localStorage.getItem(TAB_STORAGE_KEY) === 'lan' ? 'lan' : 'cloud')
+const tabTransition = ref('lt-pane-forward')
+const cloudBusy = computed(() => lt.isConnected || lt.connectionState === 'connecting' || !!lt.roomId)
+
+function selectTab(next: PanelTab) {
+  if (next === tab.value) return
+  tabTransition.value = next === 'lan' ? 'lt-pane-forward' : 'lt-pane-back'
+  tab.value = next
+  localStorage.setItem(TAB_STORAGE_KEY, next)
+}
+
+function handleTabKey(event: KeyboardEvent) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  selectTab(tab.value === 'cloud' ? 'lan' : 'cloud')
+}
+
+// 页签内容高度变化时由外层平滑过渡，而不是跳变
+const stageInner = ref<HTMLElement | null>(null)
+const stageHeight = ref<number | null>(null)
+let stageObserver: ResizeObserver | null = null
+watch(stageInner, element => {
+  stageObserver?.disconnect()
+  if (!element) return
+  stageObserver = new ResizeObserver(() => { stageHeight.value = element.offsetHeight })
+  stageObserver.observe(element)
+})
 // 编辑草稿不读取默认名回退，避免删空时被重新填入
 const nicknameDraft = ref(lt.nickname)
 const nicknameInvalid = computed(() => !isValidLtNickname(nicknameDraft.value))
@@ -185,6 +220,8 @@ function formatRelativeTime(timestamp?: number | null) {
 // 组件常驻挂载, 剪贴板检测跟随弹窗打开时机
 watch(() => props.open, (open) => {
   if (open) {
+    if (lan.active) tab.value = 'lan'
+    else if (cloudBusy.value) tab.value = 'cloud'
     nicknameDraft.value = lt.nickname
     checkClipboard()
   }
@@ -195,6 +232,7 @@ function checkClipboardWhenOpen() {
 }
 
 onMounted(() => {
+  void lan.init()
   nowTimer = setInterval(() => {
     nowTick.value = Date.now()
   }, 15_000)
@@ -204,6 +242,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  stageObserver?.disconnect()
   if (nowTimer) clearInterval(nowTimer)
   window.removeEventListener('focus', checkClipboardWhenOpen)
   document.removeEventListener('keydown', handleKeydown)
@@ -228,11 +267,20 @@ onUnmounted(() => {
       <div class="lt-header-text">
         <h3>{{ t('listen_together.title') }}</h3>
         <div class="lt-status">
-          <span class="lt-status-dot" :style="{ background: statusColor }" />
-          <span class="lt-status-text">{{ statusText }}</span>
-          <span v-if="lt.isConnected" class="lt-role-badge" :class="lt.role || ''">
-            {{ lt.isController ? t('listen_together.role_controller') : t('listen_together.role_listener') }}
-          </span>
+          <template v-if="tab === 'cloud'">
+            <span class="lt-status-dot" :style="{ background: statusColor }" />
+            <span class="lt-status-text">{{ statusText }}</span>
+            <span v-if="lt.isConnected" class="lt-role-badge" :class="lt.role || ''">
+              {{ lt.isController ? t('listen_together.role_controller') : t('listen_together.role_listener') }}
+            </span>
+          </template>
+          <template v-else>
+            <span class="lt-status-dot" :style="{ background: lan.active ? 'var(--md-primary)' : 'var(--md-outline)' }" />
+            <span class="lt-status-text">{{ lan.active ? t('lan.in_room') : t('lan.same_network') }}</span>
+            <span v-if="lan.active" class="lt-role-badge" :class="{ controller: lan.isHost }">
+              {{ lan.isHost ? t('lan.host') : t('lan.member') }}
+            </span>
+          </template>
         </div>
       </div>
       <button class="lt-close" @click="close">
@@ -240,8 +288,63 @@ onUnmounted(() => {
       </button>
     </header>
 
+    <div class="lt-tabs" role="tablist" :aria-label="t('listen_together.title')" @keydown="handleTabKey">
+      <span class="lt-tabs-indicator" :class="tab" aria-hidden="true" />
+      <button
+        role="tab"
+        class="lt-tab"
+        :class="{ selected: tab === 'cloud' }"
+        :aria-selected="tab === 'cloud'"
+        :tabindex="tab === 'cloud' ? 0 : -1"
+        @click="selectTab('cloud')"
+      >
+        <span class="material-symbols-rounded">cloud</span>
+        {{ t('lan.tab_cloud') }}
+        <span v-if="cloudBusy" class="lt-tab-live" />
+      </button>
+      <button
+        role="tab"
+        class="lt-tab"
+        :class="{ selected: tab === 'lan' }"
+        :aria-selected="tab === 'lan'"
+        :tabindex="tab === 'lan' ? 0 : -1"
+        @click="selectTab('lan')"
+      >
+        <span class="material-symbols-rounded">wifi_tethering</span>
+        {{ t('lan.tab_lan') }}
+        <span v-if="lan.active" class="lt-tab-live" />
+      </button>
+    </div>
+
+    <div class="lt-stage" :style="stageHeight === null ? undefined : { height: `${stageHeight}px` }">
+    <div ref="stageInner" class="lt-stage-inner">
+    <Transition :name="tabTransition" mode="out-in">
+    <div v-if="tab === 'lan'" key="lan" class="lt-body">
+      <div v-if="cloudBusy && !lan.active" class="lt-banner warning">
+        <span class="material-symbols-rounded">block</span>
+        <div class="lt-banner-content">
+          <strong>{{ t('lan.cloud_active_title') }}</strong>
+          <small>{{ t('lan.cloud_active_desc') }}</small>
+        </div>
+      </div>
+      <Transition name="lan-fade" mode="out-in">
+        <LanRoomView v-if="lan.active" key="room" />
+        <LanLobby v-else-if="!cloudBusy" key="lobby" />
+      </Transition>
+    </div>
+
+    <div v-else key="cloud" class="lt-cloud">
     <!-- 未连接状态 -->
-    <div v-if="!lt.isConnected && lt.connectionState !== 'connecting'" class="lt-body">
+    <div v-if="lan.active" class="lt-body">
+      <div class="lt-banner warning">
+        <span class="material-symbols-rounded">block</span>
+        <div class="lt-banner-content">
+          <strong>{{ t('lan.lan_active_title') }}</strong>
+          <small>{{ t('lan.lan_active_desc') }}</small>
+        </div>
+      </div>
+    </div>
+    <div v-else-if="!lt.isConnected && lt.connectionState !== 'connecting'" class="lt-body">
       <div class="lt-field">
         <label for="lt-nickname">{{ t('listen_together.nickname') }}</label>
         <input
@@ -398,6 +501,10 @@ onUnmounted(() => {
         {{ t('listen_together.leave_room') }}
       </button>
     </div>
+    </div>
+    </Transition>
+    </div>
+    </div>
         </div>
       </div>
     </Transition>
@@ -418,9 +525,11 @@ onUnmounted(() => {
 }
 
 .lt-dialog {
-  width: 400px;
+  --lt-dialog-max: min(84vh, 720px);
+  --lt-stage-max: calc(var(--lt-dialog-max) - 132px);
+  width: 420px;
   max-width: calc(100vw - 48px);
-  max-height: min(80vh, 680px);
+  max-height: var(--lt-dialog-max);
   background: var(--clean-dialog-surface);
   border-radius: var(--radius-xl);
   display: flex;
@@ -499,8 +608,104 @@ onUnmounted(() => {
   .material-symbols-rounded { font-size: 20px; }
 }
 
+.lt-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 2px 24px 10px;
+  padding: 4px;
+  border-radius: var(--radius-full);
+  background: var(--md-surface-container);
+  flex-shrink: 0;
+}
+
+.lt-tabs-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  border-radius: var(--radius-full);
+  background: var(--md-surface-container-highest);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.14), 0 0 0 1px var(--hairline);
+  transition: transform var(--duration-medium) var(--ease-emphasized);
+
+  &.lan { transform: translateX(100%); }
+}
+
+.lt-tab {
+  position: relative;
+  z-index: 1;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  transition: color var(--duration-medium) var(--ease-standard);
+
+  .material-symbols-rounded {
+    font-size: 18px;
+    transition: transform var(--duration-medium) var(--ease-emphasized);
+  }
+
+  &.selected {
+    color: var(--md-on-surface);
+    .material-symbols-rounded { transform: scale(1.08); color: var(--md-primary); }
+  }
+
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+}
+
+.lt-tab-live {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--md-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 20%, transparent);
+}
+
+.lt-stage {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  transition: height var(--duration-medium) var(--ease-emphasized);
+}
+
+.lt-stage-inner {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--lt-stage-max);
+}
+
+.lt-cloud {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: var(--lt-stage-max);
+}
+
+.lt-pane-forward-enter-active,
+.lt-pane-forward-leave-active,
+.lt-pane-back-enter-active,
+.lt-pane-back-leave-active {
+  transition:
+    opacity 160ms var(--ease-standard),
+    transform var(--duration-medium) var(--ease-emphasized);
+}
+
+.lt-pane-forward-enter-from,
+.lt-pane-back-leave-to { opacity: 0; transform: translateX(18px); }
+.lt-pane-forward-leave-to,
+.lt-pane-back-enter-from { opacity: 0; transform: translateX(-18px); }
+
 .lt-body {
   flex: 1;
+  min-height: 0;
+  max-height: var(--lt-stage-max);
   overflow-y: auto;
   padding: 8px 24px 24px;
   display: flex;
@@ -523,39 +728,6 @@ onUnmounted(() => {
   color: var(--md-on-surface-variant);
 }
 
-.lt-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-
-  label {
-    font-size: var(--fs-12);
-    font-weight: 600;
-    color: var(--md-on-surface-variant);
-    margin-left: 4px;
-  }
-}
-
-.lt-input {
-  height: 46px;
-  padding: 0 16px;
-  border-radius: 14px;
-  border: 1.5px solid transparent;
-  background: var(--md-surface-container);
-  color: var(--md-on-surface);
-  font-size: var(--fs-14);
-  outline: none;
-  transition: border-color 160ms, background 160ms;
-
-  &::placeholder { color: var(--md-on-surface-variant); opacity: 0.55; }
-  &:hover { background: var(--md-surface-container-highest); }
-  &:focus {
-    border-color: var(--md-primary);
-    background: var(--md-surface-container-low);
-  }
-  &[aria-invalid='true'] { border-color: var(--md-error); }
-}
-
 .lt-textarea {
   height: auto;
   min-height: 72px;
@@ -566,19 +738,6 @@ onUnmounted(() => {
   overflow-wrap: anywhere;
 }
 
-.lt-field-hint {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: 4px;
-  font-size: var(--fs-12);
-  color: var(--md-on-surface-variant);
-
-  .material-symbols-rounded { font-size: var(--fs-15); }
-  &.ready { color: var(--md-primary); }
-  &.error { color: var(--md-error); }
-}
-
 .lt-actions {
   display: flex;
   gap: 10px;
@@ -586,50 +745,6 @@ onUnmounted(() => {
 
   .lt-btn { flex: 1; }
 }
-
-.lt-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 40px;
-  padding: 0 16px;
-  border-radius: var(--radius-full);
-  font-size: var(--fs-14);
-  font-weight: 600;
-  background: var(--md-surface-container-high);
-  color: var(--md-on-surface);
-  transition: background 150ms, filter 150ms, transform 120ms var(--easing-emphasized, cubic-bezier(0.2, 0, 0, 1));
-
-  .material-symbols-rounded { font-size: 19px; }
-
-  &:hover { filter: brightness(1.05); }
-  &:active { transform: scale(0.97); }
-  &:disabled { opacity: 0.4; pointer-events: none; }
-
-  &.primary {
-    background: var(--md-primary);
-    color: var(--md-on-primary);
-    &:hover { filter: brightness(1.06); }
-  }
-
-  &.danger {
-    background: var(--md-error-container);
-    color: var(--md-on-error-container);
-    &:hover { filter: brightness(1.04); }
-  }
-
-  &.compact {
-    flex-shrink: 0;
-    height: 36px;
-    padding: 0 14px;
-    font-size: var(--fs-13);
-
-    .material-symbols-rounded { font-size: 17px; }
-  }
-}
-
-.lt-leave { margin-top: 2px; }
 
 .lt-error {
   font-size: var(--fs-12);
@@ -682,14 +797,6 @@ onUnmounted(() => {
   &.controller {
     background: var(--md-primary-container);
     color: var(--md-on-primary-container);
-  }
-}
-
-.lt-section {
-  h4 {
-    font-size: var(--fs-13);
-    font-weight: 600;
-    margin: 0 0 6px;
   }
 }
 
@@ -818,52 +925,6 @@ onUnmounted(() => {
   color: var(--md-on-surface-variant);
 }
 
-.lt-setting-list {
-  display: flex;
-  flex-direction: column;
-  border-radius: 12px;
-  background: var(--md-surface-container-low);
-  border: 1px solid var(--hairline);
-  overflow: hidden;
-}
-
-.lt-setting-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  cursor: pointer;
-  transition: background var(--duration-short, 150ms);
-
-  & + & { border-top: 1px solid var(--hairline); }
-  &:hover { background: var(--md-surface-container); }
-}
-
-.lt-setting-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.lt-setting-title {
-  font-size: var(--fs-13);
-  font-weight: 600;
-}
-
-.lt-setting-desc {
-  font-size: var(--fs-11);
-  line-height: 1.4;
-  color: var(--md-on-surface-variant);
-}
-
-.spinning {
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin { to { transform: rotate(360deg); } }
-
 // 过渡动画（对齐 AddToPlaylistDialog 的房屋风格）
 .dialog-enter-active {
   transition: opacity 200ms ease-out;
@@ -883,9 +944,168 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .lt-stage,
+  .lt-tabs-indicator { transition: none; }
+  .lt-pane-forward-enter-active,
+  .lt-pane-forward-leave-active,
+  .lt-pane-back-enter-active,
+  .lt-pane-back-leave-active { transition: opacity 80ms linear; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
   .dialog-enter-active,
   .dialog-leave-active,
   .dialog-enter-active .lt-dialog,
   .dialog-leave-active .lt-dialog { transition: none; }
 }
 </style>
+
+<!-- 输入框、按钮、开关等基础样式由云端与局域网两个页签共用 -->
+<style lang="scss">
+.lt-dialog {
+  .lt-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+
+    label {
+      font-size: var(--fs-12);
+      font-weight: 600;
+      color: var(--md-on-surface-variant);
+      margin-left: 4px;
+    }
+  }
+
+  .lt-input {
+    height: 46px;
+    padding: 0 16px;
+    border-radius: 14px;
+    border: 1.5px solid transparent;
+    background: var(--md-surface-container);
+    color: var(--md-on-surface);
+    font-size: var(--fs-14);
+    outline: none;
+    transition: border-color 160ms, background 160ms;
+
+    &::placeholder { color: var(--md-on-surface-variant); opacity: 0.55; }
+    &:hover { background: var(--md-surface-container-highest); }
+    &:focus {
+      border-color: var(--md-primary);
+      background: var(--md-surface-container-low);
+    }
+    &[aria-invalid='true'] { border-color: var(--md-error); }
+  }
+
+  .lt-field-hint {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 4px;
+    font-size: var(--fs-12);
+    color: var(--md-on-surface-variant);
+
+    .material-symbols-rounded { font-size: var(--fs-15); }
+    &.ready { color: var(--md-primary); }
+    &.error { color: var(--md-error); }
+  }
+
+  .lt-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 40px;
+    padding: 0 16px;
+    border-radius: var(--radius-full);
+    font-size: var(--fs-14);
+    font-weight: 600;
+    background: var(--md-surface-container-high);
+    color: var(--md-on-surface);
+    transition: background 150ms, filter 150ms, transform 120ms var(--easing-emphasized, cubic-bezier(0.2, 0, 0, 1));
+
+    .material-symbols-rounded { font-size: 19px; }
+
+    &:hover { filter: brightness(1.05); }
+    &:active { transform: scale(0.97); }
+    &:disabled { opacity: 0.4; pointer-events: none; }
+
+    &.primary {
+      background: var(--md-primary);
+      color: var(--md-on-primary);
+      &:hover { filter: brightness(1.06); }
+    }
+
+    &.danger {
+      background: var(--md-error-container);
+      color: var(--md-on-error-container);
+      &:hover { filter: brightness(1.04); }
+    }
+
+    &.compact {
+      flex-shrink: 0;
+      height: 36px;
+      padding: 0 14px;
+      font-size: var(--fs-13);
+
+      .material-symbols-rounded { font-size: 17px; }
+    }
+  }
+
+  .lt-leave { margin-top: 2px; }
+
+  .lt-section {
+    h4 {
+      font-size: var(--fs-13);
+      font-weight: 600;
+      margin: 0 0 6px;
+    }
+  }
+
+  .lt-setting-list {
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    background: var(--md-surface-container-low);
+    border: 1px solid var(--hairline);
+    overflow: hidden;
+  }
+
+  .lt-setting-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: background var(--duration-short, 150ms);
+
+    & + & { border-top: 1px solid var(--hairline); }
+    &:hover { background: var(--md-surface-container); }
+  }
+
+  .lt-setting-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .lt-setting-title {
+    font-size: var(--fs-13);
+    font-weight: 600;
+  }
+
+  .lt-setting-desc {
+    font-size: var(--fs-11);
+    line-height: 1.4;
+    color: var(--md-on-surface-variant);
+  }
+
+  .spinning {
+    animation: lt-spin 1s linear infinite;
+  }
+
+  @keyframes lt-spin { to { transform: rotate(360deg); } }
+}
+</style>
+<style lang="scss" src="./listen-together/lanShared.scss"></style>

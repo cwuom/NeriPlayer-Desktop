@@ -7,9 +7,10 @@ use neri_player_desktop::commands::discover::{
     comment_cmd, explore_cmd, recommend_cmd, search_cmd,
 };
 use neri_player_desktop::commands::{
-    auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, library_cmd,
-    listen_together_cmd, local_files_cmd, lyrics_cmd, playback_fallback_cmd, player_cmd,
-    settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd, update_cmd, user_data_cmd,
+    auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, lan_cmd,
+    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, playback_fallback_cmd,
+    player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd, update_cmd,
+    user_data_cmd,
 };
 use neri_player_desktop::state::AppState;
 use std::sync::mpsc;
@@ -109,6 +110,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new())
+        .manage(neri_player_desktop::lan::LanService::default())
         .manage(update_cmd::UpdaterState::default())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -479,6 +481,11 @@ fn main() {
                         let stalled = (finish_state == PlaybackFinishState::Stalled)
                             .then_some((queried_generation, queried_transition));
                         if stalled.is_some() && stalled != last_stalled {
+                            if let Some(generation) = queried_generation {
+                                handle_ticker
+                                    .state::<neri_player_desktop::lan::LanService>()
+                                    .playback_stalled(generation);
+                            }
                             let _ = handle_ticker.emit(
                                 "player:playback-stalled",
                                 serde_json::json!({
@@ -489,6 +496,11 @@ fn main() {
                         }
                         last_stalled = stalled;
                         if finished {
+                            if let Some(generation) = queried_generation {
+                                handle_ticker
+                                    .state::<neri_player_desktop::lan::LanService>()
+                                    .track_ended(generation);
+                            }
                             let _ = handle_ticker.emit(
                                 "player:track-ended",
                                 serde_json::json!({
@@ -725,6 +737,19 @@ fn main() {
             download_cmd::set_download_dir,
             download_cmd::get_default_download_dir,
             download_cmd::reveal_file,
+            lan_cmd::lan_state,
+            lan_cmd::lan_host,
+            lan_cmd::lan_join,
+            lan_cmd::lan_leave,
+            lan_cmd::lan_discovery,
+            lan_cmd::lan_request_playback,
+            lan_cmd::lan_queue_edit,
+            lan_cmd::lan_set_permissions,
+            lan_cmd::lan_set_volume,
+            lan_cmd::lan_nudge,
+            lan_cmd::lan_sync,
+            lan_cmd::lan_publish_source,
+            lan_cmd::lan_source_failed,
             listen_together_cmd::lt_create_room,
             listen_together_cmd::lt_join_room,
             listen_together_cmd::lt_get_room_state,

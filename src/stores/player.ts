@@ -43,6 +43,8 @@ import {
 } from './player/sourceLoader'
 import { createStreamShare } from './player/streamShare'
 import { tracePlaybackUi } from './player/trace'
+import { lanTakeover } from './player/lanTakeover'
+import { createLanAdoption, createLanRouting, effectivePlaybackRate } from './player/lanRouting'
 import { createTrackEditing } from './player/trackEditing'
 import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot, SeekOptions } from './player/types'
 
@@ -205,7 +207,8 @@ export const usePlayerStore = defineStore('player', () => {
     needsReload: () => _needsReload,
   })
   const {
-    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, discardSupersededReplay,
+    next: nextLocal, previous: previousLocal, toggleShuffle: toggleShuffleLocal, pendingReplayIndex,
+    addToQueueNext: addToQueueNextLocal, discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, handlePlaybackFailure, recoverStalledPlayback,
   } = createQueueNavigation({
     ...core, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
@@ -214,12 +217,25 @@ export const usePlayerStore = defineStore('player', () => {
   })
   const {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
-    toggleRepeatMode, playMode, cyclePlayMode, applyListenTogetherPlaybackMode, localPlaylistIdFor,
-    playAll, shufflePlay, playQueueItem, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
+    toggleRepeatMode: toggleRepeatModeLocal, playMode, cyclePlayMode: cyclePlayModeLocal,
+    applyListenTogetherPlaybackMode, localPlaylistIdFor,
+    playAll: playAllLocal, shufflePlay: shufflePlayLocal, playQueueItem: playQueueItemLocal,
+    addToQueueEnd: addToQueueEndLocal, moveQueueItem: moveQueueItemLocal,
+    removeFromQueue: removeFromQueueLocal, clearQueue: clearQueueLocal,
   } = createQueueEditing({
     ...core, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
-    rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
+    rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle: toggleShuffleLocal,
   })
+  // 局域网一起听接管期间，队列与切歌操作都转成房间请求（见 player/lanRouting）
+  const {
+    next, previous, addToQueueNext, addToQueueEnd, playAll, shufflePlay, playQueueItem, moveQueueItem,
+    removeFromQueue, clearQueue, toggleRepeatMode, toggleShuffle, cyclePlayMode,
+  } = createLanRouting({
+    next: nextLocal, previous: previousLocal, addToQueueNext: addToQueueNextLocal, addToQueueEnd: addToQueueEndLocal,
+    playAll: playAllLocal, shufflePlay: shufflePlayLocal, playQueueItem: playQueueItemLocal,
+    moveQueueItem: moveQueueItemLocal, removeFromQueue: removeFromQueueLocal, clearQueue: clearQueueLocal,
+    toggleRepeatMode: toggleRepeatModeLocal, toggleShuffle: toggleShuffleLocal, cyclePlayMode: cyclePlayModeLocal,
+  }, { repeatMode, shuffleEnabled })
   const {
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
   } = createTrackEditing(currentTrack, queue)
@@ -530,6 +546,8 @@ export const usePlayerStore = defineStore('player', () => {
     requestedQueueIndex?: number,
     shuffleNavigation = false,
   ) {
+    const lan = lanTakeover()
+    if (lan) { lan.playTrack(track); return }
     if (blockedByListenTogether(commandSource) || blocksLocalSongInRoom(track, commandSource)) return
     const fileMutation = !isRemotePlaybackTrack(track) && audioFileMutations.get(audioFilePathKey(track.audioUrl))
     if (fileMutation) {
@@ -808,6 +826,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function togglePlayPause(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { lan.toggle(); return }
     const mutation = currentAudioFileMutation()
     if (mutation) {
       markCommandSource(commandSource)
@@ -876,6 +896,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function pause(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { lan.pause(); return }
     if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {
@@ -937,6 +959,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function resume(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { lan.resume(); return }
     if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {
@@ -995,6 +1019,8 @@ export const usePlayerStore = defineStore('player', () => {
     commandSource: PlaybackCommandSource = 'local',
     options: SeekOptions = {},
   ) {
+    const lan = lanTakeover()
+    if (lan) { lan.seek(ms); return }
     const refreshStream = options.refreshStream !== false
     if (blockedByListenTogether(commandSource)) return
     markCommandSource(commandSource)
@@ -1096,6 +1122,8 @@ export const usePlayerStore = defineStore('player', () => {
    * - off: 还有下一首则推进，否则停止播放但保留队列
    */
   async function handleTrackEnded() {
+    // 局域网房间由主控上报播完并决定下一首，本机不推进
+    if (lanTakeover()) return
     const finishedRequestToken = playbackRequestToken
     // Track End 去重：200ms ticker 可能重复触发
     const trackId = currentTrack.value?.id ?? null
@@ -1167,6 +1195,22 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  // 房间状态接管播放器显示（见 player/lanRouting）
+  const { adoptLanPlayback } = createLanAdoption(core, {
+    setRenderedPosition: (position) => { setRenderedPosition(position) },
+    commitBackendPosition: (position) => commitBackendPosition(position, undefined, true),
+    adoptGeneration: (generation, trackKey) => {
+      // 后端代际只增不减，较小的值来自已经过期的快照
+      if (generation <= playbackRequestToken) return
+      playbackRequestToken = generation
+      loadedPlaybackRequestToken = generation
+      loadedPlaybackTrackKey.value = trackKey
+    },
+    markNeedsReload: (value) => { _needsReload = value },
+    startClock: startInterpolationFromRenderedPosition,
+    stopClock: () => { _interpIsPlaying = false; freezeRenderedPosition() },
+  })
+
   // 播放速度
   const playbackSpeed = ref(normalizePlaybackSpeed(settings.playbackSpeed))
   const playbackPitch = ref(normalizePlaybackPitch(settings.playbackPitch))
@@ -1174,8 +1218,7 @@ export const usePlayerStore = defineStore('player', () => {
   let listenTogetherSyncRateMultiplier: number | null = null
 
   function effectivePlaybackSpeed(): number {
-    const multiplier = listenTogetherSyncRateMultiplier ?? 1
-    return Math.max(0.1, Math.min(4, playbackSpeed.value * multiplier))
+    return effectivePlaybackRate(playbackSpeed.value, listenTogetherSyncRateMultiplier)
   }
 
   function setListenTogetherSyncPlaybackRate(multiplier: number | null) {
@@ -1498,7 +1541,7 @@ export const usePlayerStore = defineStore('player', () => {
     deleteAudioEffectsPreset, exportAudioEffectsPreset, importAudioEffectsPreset, importAutoEq, refreshAudioEffectsStats,
     progress, interpolatedPositionMs, interpolatedProgress, livePositionMs, isPlaybackClockAdvancing, effectivePlaybackSpeed,
     currentTimeFormatted, durationFormatted,
-    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous,
+    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
     flushPlayerState,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,

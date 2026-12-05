@@ -1,0 +1,67 @@
+[English](#english) | [中文](#中文)
+
+# neri-lanltw
+
+## 中文
+
+NeriPlayer 局域网一起听 v9 的协议和房间逻辑。宿主注入 `LanClock`，调用引擎方法后按 `take_outbox()` 的顺序发送消息。`net` 提供传输与发现，会话编排和播放器由宿主负责。
+
+| 模块 | 职责 |
+| --- | --- |
+| `model`、`codec` | Android JSON 模型、默认值和消息校验 |
+| `queue_transfer`、`room_queue` | 队列分片、重组、编辑、重复曲目与播放顺序 |
+| `engine` | 成员管理、房间事件、权限和播放准备 |
+| `policy`、`schedule`、`timing`、`ntp` | 播放策略、时钟校准、就绪屏障和传输期限 |
+| `client`、`artwork` | 客户端准入与初始队列交接、共享封面引用 |
+| `net` | WebSocket 服务端/客户端、会话媒体服务（Bearer 令牌 + Range）、上游中继和 mDNS 发现 |
+
+按 Android 规则省略 JSON 默认值。HELLO 或 WELCOME 缺少 `protocolVersion` 时按 v2 读取。
+
+```bash
+cargo test -p neri-lanltw
+```
+
+## English
+
+The protocol and room logic for NeriPlayer LAN Listen Together v9. The host supplies a `LanClock` and sends messages in the order returned by `take_outbox()` after calling the engine. `net` provides transport and discovery; the host owns session orchestration and playback.
+
+| Module | Responsibility |
+| --- | --- |
+| `model`, `codec` | Android JSON models, defaults, and message validation |
+| `queue_transfer`, `room_queue` | Queue chunking, reassembly, edits, duplicate entries, and playback order |
+| `engine` | Membership, room events, permissions, and playback preparation |
+| `policy`, `schedule`, `timing`, `ntp` | Playback policy, clock alignment, readiness, and transfer deadlines |
+| `client`, `artwork` | Client admission, initial queue handoff, and shared cover references |
+| `net` | WebSocket server/client, session media server (Bearer token + Range), upstream relay, and mDNS discovery |
+
+JSON defaults are omitted according to Android rules. A HELLO or WELCOME without `protocolVersion` is decoded as v2.
+
+```bash
+cargo test -p neri-lanltw
+```
+
+## BeatSync
+
+时钟估算与调度沿用 Android 引入的 BeatSync `94c38ab` 算法。 Clock estimation and scheduling follow the BeatSync `94c38ab` algorithms used by Android.
+
+MIT License
+
+Copyright (c) 2025 freeman-jiang
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

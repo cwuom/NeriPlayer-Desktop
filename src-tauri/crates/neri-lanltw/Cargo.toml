@@ -1,0 +1,22 @@
+[package]
+name = "neri-lanltw"
+description = "局域网一起听协议、共享队列和房间状态机"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+base64.workspace = true
+uuid.workspace = true
+rand.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+mdns-sd.workspace = true
+sha2.workspace = true
+

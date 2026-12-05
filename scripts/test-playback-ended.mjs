@@ -36,6 +36,7 @@ function fixture({
     reportTrackFinished: id => reports.push(id),
   }
   const context = {
+    lanTakeover: () => null,
     currentTrack, durationMs: ref(180000), isPlaying: ref(true), isLoadingAudio: ref(false),
     hasPlaybackSession: ref(true), queue: ref(last ? [currentTrack.value] : [currentTrack.value, { id: 'netease:2' }]),
     queueIndex: ref(0), shuffleEnabled: ref(shuffle), repeatMode: ref('off'), sleepTimerMode: ref(sleepTimerMode),

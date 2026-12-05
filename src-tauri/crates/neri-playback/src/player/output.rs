@@ -308,7 +308,14 @@ where
     device
         .build_output_stream(
             config,
-            move |output: &mut [T], _| {
+            move |output: &mut [T], info: &cpal::OutputCallbackInfo| {
+                let stamp = info.timestamp();
+                start_gate::record_callback(
+                    stamp
+                        .playback
+                        .duration_since(&stamp.callback)
+                        .and_then(|latency| u64::try_from(latency.as_nanos()).ok()),
+                );
                 render_output(
                     &callback_shared,
                     output,
@@ -375,6 +382,74 @@ impl OutputChain {
 /// 倍速、独立音调和音效参数都在这里实时生效，改它们不需要重建解码会话
 /// 播放中途取空 ring 记一次欠载；解码已结束后自然排空不算。
 pub(super) fn render_output<T>(
+    shared: &PlaybackShared,
+    output: &mut [T],
+    chain: &mut OutputChain,
+    counters: &OutputMetrics,
+) where
+    T: SizedSample + FromSample<f32>,
+{
+    let channels = shared.channels.max(1);
+    start_gate::record_buffer(
+        shared.buffered_frames(),
+        shared.sample_rate,
+        shared.finished.load(Ordering::Acquire),
+    );
+    if shared.paused.load(Ordering::Acquire) {
+        render_music(shared, output, chain, counters);
+        return;
+    }
+    let silence = T::from_sample(0.0);
+    let frames = output.len() / channels;
+    // 定时起播：闸门放行前只写静音，时钟不走，首个音乐样本落在计划的那一帧
+    let prefix =
+        start_gate::silent_prefix_frames(metrics::monotonic_ns(), frames, shared.sample_rate);
+    if prefix >= frames {
+        output.fill(silence);
+        counters.record_callback(0, 0, false, 0);
+        return;
+    }
+    output[..prefix * channels].fill(silence);
+    let mut rest = &mut output[prefix * channels..];
+    let shift = start_gate::take_shift(rest.len() / channels);
+    if shift > 0 {
+        let inserted = usize::try_from(shift).unwrap_or(0) * channels;
+        rest[..inserted].fill(silence);
+        rest = &mut rest[inserted..];
+    } else if shift < 0 {
+        let wanted = usize::try_from(-shift).unwrap_or(0);
+        let skipped = skip_frames(shared, chain, wanted);
+        start_gate::defer_skip(wanted - skipped);
+    }
+    render_music(shared, rest, chain, counters);
+}
+
+/// 提前播放时直接丢掉 ring 里的样本，时钟随之前进，保持与房间时间轴一致
+fn skip_frames(shared: &PlaybackShared, chain: &mut OutputChain, frames: usize) -> usize {
+    let channels = shared.channels.max(1);
+    let chunk_frames = (chain.scratch.len() / channels).max(1);
+    let mut left = frames;
+    let mut skipped = 0usize;
+    while left > 0 {
+        let take = left.min(chunk_frames);
+        let popped = shared
+            .ring
+            .pop_frames(&mut chain.scratch[..take * channels], channels);
+        if popped == 0 {
+            break;
+        }
+        skipped += popped;
+        left -= popped.min(left);
+    }
+    let skipped_us = skipped as u64 * 1_000_000 / u64::from(shared.sample_rate.max(1));
+    shared
+        .clock
+        .position_us
+        .fetch_add(skipped_us, Ordering::AcqRel);
+    skipped
+}
+
+fn render_music<T>(
     shared: &PlaybackShared,
     output: &mut [T],
     chain: &mut OutputChain,
