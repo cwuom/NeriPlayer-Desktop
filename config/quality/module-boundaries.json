@@ -41,6 +41,9 @@
           "neri-common"
         ]
       },
+      "neri-lanltw": {
+        "allowed": []
+      },
       "neri-update": {
         "allowed": []
       }

@@ -27,6 +27,7 @@ neri-platform = { path = "crates/neri-platform" }
 neri-playback = { path = "crates/neri-playback" }
 neri-library = { path = "crates/neri-library" }
 neri-listentogether = { path = "crates/neri-listentogether" }
+neri-lanltw = { path = "crates/neri-lanltw" }
 neri-update = { path = "crates/neri-update", default-features = false }
 
 # 第三方依赖：版本集中声明，成员 crate 只引用需要的部分
@@ -82,6 +83,7 @@ souvlaki = "0.7"
 raw-window-handle = "0.6"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
+mdns-sd = "0.22"
 tauri-plugin-clipboard-manager = "2.3.2"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
@@ -115,6 +117,7 @@ neri-platform.workspace = true
 neri-playback.workspace = true
 neri-library.workspace = true
 neri-listentogether.workspace = true
+neri-lanltw.workspace = true
 neri-update = { workspace = true, features = ["client"] }
 # image-png: 歌词海报复制图片到剪贴板走 Image.fromBytes(PNG)，核心解码需要它
 tauri = { workspace = true, features = ["protocol-asset", "tray-icon", "image-png"] }

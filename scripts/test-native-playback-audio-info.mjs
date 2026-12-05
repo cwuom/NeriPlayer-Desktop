@@ -131,6 +131,8 @@ async function runtime(options = {}) {
     '@/modules/audioEffects/listening': listeningTuning,
     vue, pinia, '@tauri-apps/api/core': core,
     '@tauri-apps/api/event': { listen: async (name, callback) => { events.set(name, callback); return () => events.delete(name) } },
+    './lanTakeover': { lanTakeover: () => null, setLanTakeover() {} },
+    './player/lanTakeover': { lanTakeover: () => null, setLanTakeover() {} },
     './history': { useHistoryStore: () => options.history ?? { record: () => {}, rememberedPosition: () => 0, updateResumePosition() {} } },
     './toast': { useToastStore: () => ({ error: message => options.toasts?.push(message) }) },
     './settings': { ...soundNormalization, useSettingsStore: () => settings, MIN_MEDIA_CACHE_SIZE_MB: 128, MAX_MEDIA_CACHE_SIZE_MB: 16384 },

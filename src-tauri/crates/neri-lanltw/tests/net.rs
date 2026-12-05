@@ -1,0 +1,142 @@
+//! 回环上的网络层：握手前后的消息流、校时快速回包、房间销毁关闭码和媒体服务鉴权与分段
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use neri_lanltw::codec;
+use neri_lanltw::model::LanMessage;
+use neri_lanltw::net::media_server::{LanMediaServer, MediaBody};
+use neri_lanltw::net::ws_client::{ClientEvent, LanWsClient};
+use neri_lanltw::net::ws_server::{LanWsServer, ServerEvent};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+async fn next<T>(rx: &mut mpsc::UnboundedReceiver<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("timed out")
+        .expect("closed")
+}
+
+fn ntp_reply() -> neri_lanltw::net::ws_server::FastReply {
+    Arc::new(|text: &str, received_at: f64| {
+        let request = codec::decode(text).filter(|m| m.r#type == "NTP_REQUEST")?;
+        codec::encode(&LanMessage {
+            t0: request.t0,
+            t1: Some(received_at),
+            t2: Some(received_at),
+            probe_group_id: request.probe_group_id,
+            probe_group_index: request.probe_group_index,
+            ..LanMessage::new("NTP_RESPONSE")
+        })
+        .ok()
+    })
+}
+
+#[tokio::test]
+async fn websocket_round_trip_answers_probes_and_reports_room_destroyed() {
+    let (server_tx, mut server_rx) = mpsc::unbounded_channel();
+    let server = LanWsServer::start(server_tx, ntp_reply()).await.unwrap();
+    let (client_tx, mut client_rx) = mpsc::unbounded_channel();
+    let hello = codec::encode(&LanMessage {
+        name: Some("Desk".into()),
+        ..LanMessage::new("HELLO")
+    })
+    .unwrap();
+    let client = LanWsClient::connect(
+        format!("ws://127.0.0.1:{}/ws", server.port()),
+        hello,
+        client_tx,
+    );
+
+    let ServerEvent::Text { peer, text, .. } = next(&mut server_rx).await else {
+        panic!("expected hello")
+    };
+    assert_eq!(codec::decode(&text).unwrap().r#type, "HELLO");
+    server.mark_joined(&peer);
+
+    let probe = LanMessage {
+        t0: Some(1.0),
+        probe_group_id: Some(3),
+        probe_group_index: Some(1),
+        ..LanMessage::new("NTP_REQUEST")
+    };
+    assert!(client.send(codec::encode(&probe).unwrap()));
+    let ClientEvent::Text { text, .. } = next(&mut client_rx).await else {
+        panic!("expected response")
+    };
+    let response = codec::decode(&text).unwrap();
+    assert_eq!(
+        (
+            response.r#type.as_str(),
+            response.probe_group_id,
+            response.probe_group_index
+        ),
+        ("NTP_RESPONSE", Some(3), Some(1))
+    );
+
+    server.send_to(
+        &peer,
+        codec::encode(&LanMessage::new("LIVENESS_PING")).unwrap(),
+    );
+    let ClientEvent::Text { text, .. } = next(&mut client_rx).await else {
+        panic!("expected ping")
+    };
+    assert_eq!(codec::decode(&text).unwrap().r#type, "LIVENESS_PING");
+
+    server.destroy_room();
+    loop {
+        match next(&mut client_rx).await {
+            ClientEvent::RoomClosed => break,
+            ClientEvent::Text { .. } => continue,
+            ClientEvent::Failed => panic!("room destruction must not look like a network failure"),
+        }
+    }
+    server.stop(Duration::from_millis(50)).await;
+}
+
+async fn http(port: u16, request: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[tokio::test]
+async fn media_server_requires_member_token_and_serves_ranges() {
+    let media = LanMediaServer::start().await.unwrap();
+    let id = "0123abcd-0123-4567-89ab-0123456789ab";
+    media.publish(
+        id,
+        "audio/mpeg",
+        MediaBody::Bytes(Arc::new(b"0123456789".to_vec())),
+    );
+    let token = media.grant("member");
+
+    let anonymous = http(
+        media.port(),
+        &format!("GET /media/{id} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(anonymous.starts_with("HTTP/1.1 401"), "{anonymous}");
+
+    let ranged = http(
+        media.port(),
+        &format!("GET /media/{id} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nRange: bytes=2-5\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(ranged.starts_with("HTTP/1.1 206"), "{ranged}");
+    assert!(ranged.contains("Content-Range: bytes 2-5/10"), "{ranged}");
+    assert!(ranged.ends_with("2345"), "{ranged}");
+
+    media.revoke("member");
+    let revoked = http(media.port(), &format!("GET /media/{id} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n")).await;
+    assert!(revoked.starts_with("HTTP/1.1 401"), "{revoked}");
+    media.stop();
+}

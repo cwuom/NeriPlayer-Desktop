@@ -39,6 +39,7 @@ mod output;
 mod output_device;
 mod pipeline;
 mod resample;
+pub mod start_gate;
 mod transition;
 #[cfg(target_os = "windows")]
 mod wasapi_exclusive;

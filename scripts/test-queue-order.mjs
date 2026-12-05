@@ -50,6 +50,7 @@ function fixture({ tracks = ['a', 'b', 'c', 'd', 'e'].map(id => track(id)), curr
   const queue = ref(tracks), queueIndex = ref(current), currentTrack = ref(tracks[current] ?? null)
   const shuffleBag = ref([...bag]), shuffleHistory = ref([...history]), shuffleFuture = ref([...future])
   const context = {
+    lanTakeover: () => null,
     ref, computed, buildQueueDisplayOrder, queue, queueIndex, currentTrack,
     shuffleBag, shuffleHistory, shuffleFuture, shuffleEnabled: ref(shuffle), repeatMode: ref('off'),
     queueSelectionNeedsPlayback: ref(false),

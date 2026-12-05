@@ -32,8 +32,11 @@ const compiled = ts.transpileModule([
     }
     visit(parsed)
     assert.ok(play)
-    // 一起听拦截判断 + 等待文件操作的两条语句
-    return `async function blockedPlay(${play.parameters.map(node => node.getText(parsed)).join(', ')}) { ${play.body.statements.slice(0, 3).map(node => node.getText(parsed)).join('\n')} }`
+    // 一起听拦截判断 + 等待文件操作的语句，截到 if (fileMutation) 为止
+    const statements = play.body.statements
+    const waitIndex = statements.findIndex(node => node.getText(parsed).startsWith('if (fileMutation)'))
+    assert.ok(waitIndex > 0)
+    return `async function blockedPlay(${play.parameters.map(node => node.getText(parsed)).join(', ')}) { ${statements.slice(0, waitIndex + 1).map(node => node.getText(parsed)).join('\n')} }`
   })(),
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
@@ -45,6 +48,7 @@ function runtime({ playing = true, releaseError = false, switching = false } = {
   const positionMs = ref(43000), audioInfo = ref({ format: 'FLAC' }), hasPlaybackSession = ref(true)
   const release = deferred(), calls = [], playRequests = [], mutations = new Map()
   const context = {
+    lanTakeover: () => null,
     currentTrack, queue, isPlaying, isLoadingAudio, isPlayingFromDownload, positionMs, audioInfo, hasPlaybackSession,
     isPlayingFromCache: ref(false), audioFileMutations: mutations,
     getPlaybackSourceKind: () => 'netease', isRemotePlaybackTrack: track => !track.id.startsWith('local:'),
