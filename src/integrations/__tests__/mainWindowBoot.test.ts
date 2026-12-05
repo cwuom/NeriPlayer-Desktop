@@ -36,6 +36,30 @@ describe('bootMainWindow', () => {
     expect(show).toHaveBeenCalledOnce()
   })
 
+  it('reports the start as ready after the window is shown, even when mounting failed', async () => {
+    for (const mount of [async () => {}, async () => { throw new Error('mount failed') }]) {
+      const calls: string[] = []
+      await bootMainWindow({
+        mount,
+        show: async () => { calls.push('show') },
+        onFailure: () => { calls.push('failure') },
+        ready: async () => { calls.push('ready') },
+      })
+      expect(calls.slice(-2)).toEqual(['show', 'ready'])
+    }
+  })
+
+  it('still reports ready when showing the window is refused, and swallows ready errors', async () => {
+    const ready = vi.fn(async () => { throw new Error('startup_ready not registered') })
+    await expect(bootMainWindow({
+      mount: async () => {},
+      show: async () => { throw new Error('window.show not allowed') },
+      onFailure: () => {},
+      ready,
+    })).resolves.toBeUndefined()
+    expect(ready).toHaveBeenCalledOnce()
+  })
+
   it('does not reject when showing the window is refused', async () => {
     await expect(bootMainWindow({
       mount: async () => {},

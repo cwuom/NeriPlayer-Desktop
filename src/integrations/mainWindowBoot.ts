@@ -5,9 +5,14 @@ export interface MainWindowBoot {
   mount: () => Promise<void>
   show: () => Promise<void>
   onFailure: (error: unknown) => void | Promise<void>
+  /**
+   * 页面已经画出来（正常界面或错误说明）：告诉后端这次启动成功。后端据此判断上次启动有没有卡在
+   * WebView 里，接连卡住会改用兼容渲染。挂载出错不算渲染故障，同样要报
+   */
+  ready?: () => Promise<void>
 }
 
-export async function bootMainWindow({ mount, show, onFailure }: MainWindowBoot): Promise<void> {
+export async function bootMainWindow({ mount, show, onFailure, ready }: MainWindowBoot): Promise<void> {
   try {
     await mount()
   } catch (error) {
@@ -18,6 +23,7 @@ export async function bootMainWindow({ mount, show, onFailure }: MainWindowBoot)
     }
   }
   await show().catch(() => {})
+  await ready?.().catch(() => {})
 }
 
 export function describeBootError(error: unknown): string {

@@ -152,6 +152,8 @@ The current scope:
 4. Sign in to NetEase, Bilibili, or YouTube in Settings as needed, or start by importing local music
 5. Adjust the output device, playback quality, download directory, lyrics, and shortcuts; configure sync separately if needed
 
+If NeriPlayer shows no window on Windows, or the window stays blank or black, see [Windows startup and graphics compatibility](#windows-startup-and-graphics-compatibility).
+
 Windows installers are currently unsigned. macOS packages use ad-hoc signing and are not notarized by Apple.
 Read the included `macOS-install.txt` first; for system security prompts, see
 [Apple's instructions](https://support.apple.com/en-us/102445).
@@ -479,6 +481,8 @@ They have no fixed schedule.
 2. Click the **version number seven times** in Settings to enable developer mode, then open Debug for recent logs, crash reports, or diagnostic report export
 3. For persistent logs, enable file logging in Settings and restart the app before reproducing the issue. The file logging switch takes effect after restart; log-level changes apply immediately
 4. Open [Issues](https://github.com/cwuom/NeriPlayer-Desktop/issues) and use the appropriate template
+5. If the app will not open on Windows, Settings is out of reach: attach the crash reports in `%APPDATA%\NeriPlayer\logs\crashes`
+   and `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json` (see [Windows startup and graphics compatibility](#windows-startup-and-graphics-compatibility))
 
 For playback or lyric issues, include the platform, recording version, and actions taken.
 For interoperability issues, include desktop, Android, and server versions.
@@ -516,6 +520,38 @@ do not attach full configuration exports or databases.
   If flickering remains, follow the [contribution guide](./CONTRIBUTING_EN.md).
 - **Sync boundary**: remote sync transfers metadata only. Prepare local audio, downloads, device paths, and account authorization separately.
   Back up and confirm client compatibility before V4 upgrades or concurrent multi-device use.
+
+### Windows startup and graphics compatibility
+
+The interface runs in Microsoft Edge WebView2, which renders through the graphics driver. Some drivers (old ones, the
+fallback "Microsoft Basic Display Adapter", or incomplete drivers on LTSC and stripped-down systems) keep WebView2's GPU
+process from starting. NeriPlayer then shows no window after a double-click, or the window stays blank or black.
+When the same installer works on another computer, this is the most likely cause.
+
+- **Automatic handling**: by default WebView2 decides whether to use hardware acceleration for the GPU and driver, and falls back
+  to software rendering on its own for blocklisted drivers. If WebView2 reports during startup that its browser process exited or
+  its GPU process keeps crashing, the app turns hardware acceleration off, switches to compatibility rendering, and restarts.
+  If the process crashes or is ended before it can react, two starts in a row without an interface also switch it on the next start.
+  A notice explains the switch.
+- **Turning it on by hand**:
+  - Hold Shift while NeriPlayer starts, until the window appears: compatibility rendering is saved and used on later starts;
+  - Add `--safe-mode` (same as `--disable-gpu`) to the shortcut target: applies to that start only;
+  - Set the environment variable `NERI_GRAPHICS_MODE=compatibility` (`auto` restores automatic): applies to starts that carry it;
+  - If the interface opens, use Settings → Motion Settings → Compatibility rendering. It takes effect after a restart.
+- **Costs and conflicts**: compatibility rendering draws the interface on the CPU, so animations are slower than with hardware
+  acceleration; Low performance mode helps. Only the interface is affected, not audio decoding or playback.
+  Launch options and the environment variable take priority over the setting, and a launch option wins over the variable.
+  After updating the driver from the vendor's website (AMD, Intel, NVIDIA), you can turn compatibility rendering off and try again;
+  the generic drivers delivered by Windows Update are sometimes too old.
+- **Other common causes**:
+  - WebView2 removed by "remove Edge" or system-slimming tools: the installer reinstalls it; on offline computers, download the
+    WebView2 Evergreen Standalone Installer from Microsoft.
+  - Software that injects DLLs into other processes (some security suites, recording or game overlays, network accelerators) can crash
+    WebView2 or leave it blank. Add `NeriPlayer.exe` and `msedgewebview2.exe` as exceptions, or use compatibility rendering.
+  - Remote Desktop and virtual machines without GPU passthrough always render WebView2 in software; a slower interface is expected there.
+- **Reporting**: logs and crash reports are in `%APPDATA%\NeriPlayer\logs`. The `crashes\` folder holds panic and native crash reports
+  (access violations and similar) with the OS version (including an LTSC marker), CPU, GPU and driver version, WebView2 version, and
+  the faulting module. The start record is `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`.
 
 ---
 

@@ -1,4 +1,4 @@
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SETTINGS_SEARCH_INDEX } from '@/modules/settings/searchIndex'
 import { isMacPlatform, isWindowsPlatform } from '@/modules/shortcuts/platform'
@@ -33,7 +33,7 @@ export function useSettingsSearch(sections: SettingsSections) {
   const { t } = useI18n()
   const {
     expandedSections, activeSettingsSection, settingsContentRef, settingsNavGroups,
-    persistSettingsUiState, restoreSettingsScrollPosition, selectSettingsSection,
+    persistSettingsUiState, restoreSettingsScrollPosition, selectSettingsSection, requestedSettingsItem,
   } = sections
 
   const settingsQuery = ref('')
@@ -70,22 +70,38 @@ export function useSettingsSearch(sections: SettingsSections) {
   function openSettingsSearchResult(result: SettingsSearchResult | undefined) {
     if (!result) return
     settingsQuery.value = ''
-    const collapseKeys = SECTION_COLLAPSE_KEYS[result.section] ?? []
+    if (result.isSection) {
+      expandCollapsedGroups(result.section)
+      selectSettingsSection(result.section)
+      return
+    }
+    revealSettingsItem(result.section, result.title)
+  }
+
+  function expandCollapsedGroups(section: SettingsSectionId) {
+    const collapseKeys = SECTION_COLLAPSE_KEYS[section] ?? []
     if (collapseKeys.length) {
       expandedSections.value = new Set([...expandedSections.value, ...collapseKeys])
       persistSettingsUiState()
     }
-    if (result.isSection) {
-      selectSettingsSection(result.section)
-      return
-    }
-    if (result.section === activeSettingsSection.value) {
-      void nextTick(() => focusSettingsItem(result.section, result.title))
-      return
-    }
-    pendingSearchFocus = { section: result.section, title: result.title }
-    selectSettingsSection(result.section)
   }
+
+  /** 打开分区并定位到标题为 `title` 的设置项；换分区时等新面板进场后再定位 */
+  function revealSettingsItem(section: SettingsSectionId, title: string) {
+    expandCollapsedGroups(section)
+    if (section === activeSettingsSection.value) {
+      void nextTick(() => focusSettingsItem(section, title))
+      return
+    }
+    pendingSearchFocus = { section, title }
+    selectSettingsSection(section)
+  }
+
+  watch(requestedSettingsItem, (request) => {
+    if (!request) return
+    requestedSettingsItem.value = null
+    revealSettingsItem(request.section, t(request.titleKey))
+  })
 
   /// 找到标题文字一致的设置卡片，滚到可视区中间并闪一下
   const audioEffectsSettingsRef = ref<{ revealSetting: (title: string) => Promise<void> } | null>(null)

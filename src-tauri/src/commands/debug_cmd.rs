@@ -34,6 +34,15 @@ pub fn export_debug_report(app: tauri::AppHandle) -> AppResult<String> {
         std::env::consts::ARCH,
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
     ));
+    let graphics = crate::startup::guard::status();
+    body.push_str(&format!(
+        "== system ==\n{}\ngraphics: {:?} ({:?}), saved {:?}\nlast start failure: {:?}\n\n",
+        crate::startup::system_info::summary(),
+        graphics.active_mode,
+        graphics.active_origin,
+        graphics.saved_mode,
+        graphics.last_failure,
+    ));
     body.push_str("== crash reports ==\n");
     for report in list_crash_reports().unwrap_or_default() {
         body.push_str(&format!(

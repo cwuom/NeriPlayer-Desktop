@@ -136,8 +136,32 @@ function exploreSearch(args: Record<string, unknown> | undefined): unknown {
   }
 }
 
+// 浏览器预览没有 Windows 的 WebView2，按 Windows 的样子给出渲染方式，设置页才看得到这一项；
+// 想看自动切换后的说明，先在控制台 localStorage.setItem('preview:graphics-notice', 'recovery')
+let previewGraphics = {
+  supported: true,
+  savedMode: 'auto',
+  savedOrigin: null as string | null,
+  activeMode: 'auto',
+  activeOrigin: 'default',
+  lastFailure: null,
+}
+
+function takePreviewGraphicsNotice(): string | null {
+  const notice = localStorage.getItem('preview:graphics-notice')
+  localStorage.removeItem('preview:graphics-notice')
+  return notice
+}
+
 function respond(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
+    case 'get_graphics_status':
+      return previewGraphics
+    case 'set_graphics_mode':
+      previewGraphics = { ...previewGraphics, savedMode: String(args?.mode ?? 'auto'), savedOrigin: 'user' }
+      return previewGraphics
+    case 'take_graphics_notice':
+      return takePreviewGraphicsNotice()
     case 'explore_search':
       return exploreSearch(args)
     case 'get_netease_home_section':
