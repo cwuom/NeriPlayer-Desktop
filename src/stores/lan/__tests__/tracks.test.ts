@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TrackInfo } from '@/types/track'
-import { fromLanTrack, toLanTrack } from '../tracks'
+import { fromLanTrack, fromWireModes, isLocalFile, isPrivateChannel, toLanQueue, toLanTrack } from '../tracks'
 
 function track(overrides: Partial<TrackInfo>): TrackInfo {
   return {
@@ -44,5 +44,41 @@ describe('lan track mapping', () => {
     expect(shown.source).toBe('lan')
     expect(shown.audioUrl).toBe('')
     expect(shown.title).toBe('N')
+  })
+
+  it('clips long text and reuses a known host entry for display', async () => {
+    const mapped = await toLanTrack(track({ id: 'netease:1', title: 'x'.repeat(600), album: '', durationMs: -5 }))
+    expect(mapped?.name).toHaveLength(512)
+    expect(mapped?.album).toBeUndefined()
+    expect(mapped?.durationMs).toBe(0)
+    const known = track({ id: 'netease:1' })
+    expect(fromLanTrack(mapped!, known)).toBe(known)
+    expect(fromLanTrack(mapped!).source).toBe('netease')
+  })
+
+  it('maps a queue, skips unsupported tracks and keeps the current position', async () => {
+    const items = [
+      track({ id: 'qq:1', source: 'qq' as TrackInfo['source'] }),
+      track({ id: 'netease:2' }),
+      track({ id: 'netease:3' }),
+    ]
+    const mapped = await toLanQueue(items, 2, () => true)
+    expect(mapped.tracks.map(item => item.stableKey)).toEqual(['netease:2', 'netease:3'])
+    expect(mapped.currentIndex).toBe(1)
+    expect(mapped.sources.get('netease:3')).toBe(items[2])
+    const dropped = await toLanQueue(items, 0, item => item.audioId !== '2')
+    expect(dropped.currentIndex).toBe(-1)
+    expect(dropped.tracks).toHaveLength(1)
+  })
+
+  it('classifies private sources and reads room play modes', () => {
+    expect(isPrivateChannel('subsonic')).toBe(true)
+    expect(isPrivateChannel('netease')).toBe(false)
+    expect(isLocalFile(track({ id: 'local:/a.mp3', source: 'local', audioUrl: '/a.mp3' }))).toBe(true)
+    expect(isLocalFile(track({ id: 'local:/a.mp3', source: 'local', audioUrl: '' }))).toBe(false)
+    expect(isLocalFile(track({ id: 'netease:1' }))).toBe(false)
+    expect(fromWireModes(null)).toEqual({ repeat: 'off', shuffle: false })
+    expect(fromWireModes({ repeatMode: 2, shuffleEnabled: true })).toEqual({ repeat: 'all', shuffle: true })
+    expect(fromWireModes({ repeatMode: 9 })).toEqual({ repeat: 'off', shuffle: false })
   })
 })

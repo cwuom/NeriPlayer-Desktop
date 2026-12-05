@@ -481,6 +481,11 @@ fn main() {
                         let stalled = (finish_state == PlaybackFinishState::Stalled)
                             .then_some((queried_generation, queried_transition));
                         if stalled.is_some() && stalled != last_stalled {
+                            if let Some(generation) = queried_generation {
+                                handle_ticker
+                                    .state::<neri_player_desktop::lan::LanService>()
+                                    .playback_stalled(generation);
+                            }
                             let _ = handle_ticker.emit(
                                 "player:playback-stalled",
                                 serde_json::json!({

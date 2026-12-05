@@ -16,7 +16,7 @@ const settingsSource = await read('../src/stores/settings.ts')
 const parse = (name, source) => ts.createSourceFile(name, source, ts.ScriptTarget.ES2022, true)
 const playerTree = parse('player.ts', playerSource)
 const settingsTree = parse('settings.ts', settingsSource)
-const names = new Set(['setSpeed', 'setPitch', 'effectivePlaybackSpeed', 'setListenTogetherSyncPlaybackRate',
+const names = new Set(['setSpeed', 'setPitch', 'effectivePlaybackSpeed', 'effectivePlaybackRate', 'setListenTogetherSyncPlaybackRate',
   'setVinylEffect', 'effectivePlaybackPitch', 'resetAudioEffects', 'setLoudnessGain', 'setEqualizer', 'setEqualizerPreset', 'applyPersistedSettings', 'setAudioExclusiveMode',
   'applyNativeAudioEffects', 'scheduleNativeAudioEffects', 'applyPlaybackParameter', 'updateAudioEffects', 'updateAudioEffectsProfile', 'updateAudioEffectsSound',
   'setAudioEffectsPreset', 'setListeningTuning', 'resetListeningTuning', 'resetAudioEffectsSection', 'saveAudioEffectsPreset', 'deleteAudioEffectsPreset',
@@ -24,7 +24,8 @@ const names = new Set(['setSpeed', 'setPitch', 'effectivePlaybackSpeed', 'setLis
   'importAutoEq', 'refreshAudioEffectsStats'])
 const fragments = []
 function collect(node) {
-  if (ts.isFunctionDeclaration(node) && names.has(node.name?.text)) fragments.push(node.getText(playerTree))
+  // 切片里导出的辅助函数在拼接后的作用域里按普通函数使用
+  if (ts.isFunctionDeclaration(node) && names.has(node.name?.text)) fragments.push(node.getText(playerTree).replace(/^export /, ''))
   if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
     && node.expression.expression.getText(playerTree) === 'watch'
     && /settings\.(playbackSpeed|playbackPitch|vinylEffectEnabled|loudnessGainMb|equalizerEnabled|audioEffects|audioOutputDevice)/.test(node.expression.arguments[0]?.getText(playerTree))) {
@@ -68,7 +69,7 @@ function runtime(options = {}) {
     clearTimeout: id => timers.delete(id),
     currentRenderedPosition: () => 12_000,
     performance: { now: () => 100 }, interpolatedPositionMs: ref(12_000), lastSeekCommand: ref({ seq: 0 }),
-    playbackRequestToken: 1, log: { warn() {} },
+    playbackRequestToken: 1, log: { warn() {} }, lanTakeover: () => null,
   }
   const scope = effectScope()
   const api = scope.run(() => new Function(...Object.keys(context), `

@@ -10,7 +10,7 @@ import { setLanTakeover, type LanTakeoverHandlers } from '@/stores/player/lanTak
 import { useToastStore } from '@/stores/toast'
 import type { RepeatMode, TrackInfo } from '@/types/track'
 import type { ListenTogetherTrack } from '@/stores/listenTogether/protocol'
-import { fromLanTrack, toLanTrack } from './tracks'
+import { fromLanTrack, isPrivateChannel, fromWireModes, REPEAT_TO_WIRE, toLanQueue, toLanTrack } from './tracks'
 import type { LanPresentation, LanQueueEdit, LanUiState } from './types'
 
 interface BridgeContext {
@@ -29,22 +29,26 @@ interface LocalSession {
   shuffle: boolean
 }
 
-const REPEAT_FROM_WIRE: RepeatMode[] = ['off', 'one', 'all']
-const REPEAT_TO_WIRE: Record<RepeatMode, number> = { off: 0, one: 1, all: 2 }
-
 export function createLanPlayerBridge(ctx: BridgeContext) {
   let stopWatch: WatchStopHandle | null = null
   let localSession: LocalSession | null = null
 
-  const entries = () => ctx.state.value.room?.queue?.entries ?? []
-  const currentLanTrack = () => ctx.state.value.room?.playback?.track
-    ?? entries().find(entry => entry.id === ctx.state.value.room?.queue?.currentId)?.track
-    ?? null
+  const roomQueue = () => ctx.state.value.room?.queue
+  const entries = () => roomQueue()?.entries ?? []
+  const currentIndex = () => entries().findIndex(entry => entry.id === roomQueue()?.currentId)
+  const playingTrack = () => ctx.state.value.room?.playback?.track
+  const currentLanTrack = () => playingTrack() ?? entries()[currentIndex()]?.track ?? null
+
+  /** 成员显示主控共享的名称和封面（主控自己的条目本来就完整） */
+  function sharedPresentation(track: ListenTogetherTrack): LanPresentation | null {
+    const shared = ctx.presentation.value
+    return !ctx.state.value.hosting && shared?.trackKey === track.stableKey ? shared : null
+  }
 
   function displayTrack(track: ListenTogetherTrack): TrackInfo {
     const base = fromLanTrack(track, ctx.hostTracks.get(track.stableKey))
-    const shared = ctx.presentation.value
-    if (ctx.state.value.hosting || !shared || shared.trackKey !== track.stableKey) return base
+    const shared = sharedPresentation(track)
+    if (!shared) return base
     return {
       ...base,
       title: shared.name || base.title,
@@ -54,29 +58,22 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     }
   }
 
-  function apply() {
-    const player = usePlayerStore()
-    const lan = ctx.state.value
-    const room = lan.room
-    const queue = room?.queue
-    const list = queue?.entries ?? []
-    let tracks = list.map(entry => displayTrack(entry.track))
-    let index = list.findIndex(entry => entry.id === queue?.currentId)
-    const playingTrack = room?.playback?.track
+  function queueView(): { tracks: TrackInfo[], index: number } {
+    const index = currentIndex()
+    const playing = playingTrack()
     // 还没收到队列快照时先显示房间正在放的那首
-    if (index < 0 && playingTrack) {
-      tracks = [displayTrack(playingTrack)]
-      index = 0
-    }
-    const playback = room?.playback
-    player.adoptLanPlayback({
-      tracks,
-      index,
+    if (index < 0 && playing) return { tracks: [displayTrack(playing)], index: 0 }
+    return { tracks: entries().map(entry => displayTrack(entry.track)), index }
+  }
+
+  function apply() {
+    const lan = ctx.state.value
+    usePlayerStore().adoptLanPlayback({
+      ...queueView(),
+      ...fromWireModes(roomQueue()),
       playing: lan.outputPlaying,
-      repeat: REPEAT_FROM_WIRE[queue?.repeatMode ?? 0] ?? 'off',
-      shuffle: queue?.shuffleEnabled ?? false,
       generation: lan.engineGeneration,
-      positionMs: playback ? Math.round((playback.positionSeconds ?? 0) * 1000) : 0,
+      positionMs: Math.round((lan.room?.playback?.positionSeconds ?? 0) * 1000),
     })
   }
 
@@ -84,18 +81,22 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     return usePlayerStore().livePositionMs() / 1000
   }
 
+  const entryFor = (track: ListenTogetherTrack) => entries().find(entry => entry.track.stableKey === track.stableKey)
+
+  /** 本地文件只能由主控加入：成员的文件对其他设备不可达；已在房间里的条目可以直接选中 */
+  function reachable(track: ListenTogetherTrack): boolean {
+    return ctx.state.value.hosting || !isPrivateChannel(track.channelId) || !!entryFor(track)
+  }
+
+  function fail(code: string): null {
+    useToastStore().error(i18n.global.t(`lan.errors.${code}`))
+    return null
+  }
+
   async function lanTrackFor(track: TrackInfo): Promise<ListenTogetherTrack | null> {
     const lanTrack = await toLanTrack(track)
-    if (!lanTrack) {
-      useToastStore().error(i18n.global.t('lan.errors.UNSUPPORTED_TRACK'))
-      return null
-    }
-    if (!ctx.state.value.hosting && (lanTrack.channelId === 'local' || lanTrack.channelId === 'subsonic')
-      && !entries().some(entry => entry.track.stableKey === lanTrack.stableKey)) {
-      // 本地文件只能由主控加入：成员的文件对其他设备不可达
-      useToastStore().error(i18n.global.t('lan.errors.PRIVATE_SOURCE'))
-      return null
-    }
+    if (!lanTrack) return fail('UNSUPPORTED_TRACK')
+    if (!reachable(lanTrack)) return fail('PRIVATE_SOURCE')
     if (ctx.state.value.hosting) ctx.hostTracks.set(lanTrack.stableKey, track)
     return lanTrack
   }
@@ -111,24 +112,17 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       void (async () => {
         const lanTrack = await lanTrackFor(track)
         if (!lanTrack) return
-        const existing = entries().find(entry => entry.track.stableKey === lanTrack.stableKey)
+        const existing = entryFor(lanTrack)
         if (existing) ctx.editQueue({ type: 'SELECT', targetId: existing.id })
         else ctx.editQueue({ type: 'REPLACE_CURRENT', tracks: [lanTrack] })
       })()
     },
     playQueue(tracks, index) {
       void (async () => {
-        const mapped: ListenTogetherTrack[] = []
-        let currentIndex = -1
-        for (const [position, item] of tracks.entries()) {
-          const lanTrack = await toLanTrack(item)
-          if (!lanTrack || (!ctx.state.value.hosting && lanTrack.channelId === 'local')) continue
-          if (ctx.state.value.hosting) ctx.hostTracks.set(lanTrack.stableKey, item)
-          if (position === index) currentIndex = mapped.length
-          mapped.push(lanTrack)
-        }
-        if (mapped.length === 0) { useToastStore().error(i18n.global.t('lan.errors.UNSUPPORTED_TRACK')); return }
-        ctx.editQueue({ type: 'REPLACE', tracks: mapped, currentIndex: Math.max(0, currentIndex) })
+        const mapped = await toLanQueue(tracks, index, track => ctx.state.value.hosting || !isPrivateChannel(track.channelId))
+        if (mapped.tracks.length === 0) { fail('UNSUPPORTED_TRACK'); return }
+        if (ctx.state.value.hosting) mapped.sources.forEach((item, key) => ctx.hostTracks.set(key, item))
+        ctx.editQueue({ type: 'REPLACE', tracks: mapped.tracks, currentIndex: Math.max(0, mapped.currentIndex) })
       })()
     },
     playQueueItem(index) {
@@ -192,30 +186,41 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     )
   }
 
+  /** 主控的房间队列来自本机，离房后保留；成员恢复进房前自己的播放上下文 */
+  function handBack(): LocalSession {
+    const wasHost = ctx.state.value.hosting || ctx.hostTracks.size > 0
+    if (!wasHost && localSession) return localSession
+    const player = usePlayerStore()
+    return {
+      tracks: player.queue.filter(track => track.source !== 'lan'),
+      index: Math.max(0, player.queueIndex),
+      positionMs: player.livePositionMs(),
+      repeat: player.repeatMode,
+      shuffle: false,
+    }
+  }
+
   function detach() {
     stopWatch?.()
     stopWatch = null
     setLanTakeover(null)
-    const player = usePlayerStore()
-    const wasHost = ctx.state.value.hosting || ctx.hostTracks.size > 0
-    // 主控的房间队列来自本机，离房后保留；成员恢复进房前自己的播放上下文
-    const restore = !wasHost && localSession ? localSession : null
-    player.adoptLanPlayback({
-      tracks: restore?.tracks ?? [...player.queue].filter(track => track.source !== 'lan'),
-      index: restore?.index ?? Math.max(0, player.queueIndex),
+    const restore = handBack()
+    usePlayerStore().adoptLanPlayback({
+      tracks: restore.tracks,
+      index: restore.index,
       playing: false,
-      repeat: restore?.repeat ?? player.repeatMode,
+      repeat: restore.repeat,
       shuffle: false,
-      generation: null,
-      positionMs: restore?.positionMs ?? player.livePositionMs(),
+      // 会话期间后端推进过代际，接过来后本机下一次播放才不会被判为过期请求
+      generation: ctx.state.value.engineGeneration,
+      positionMs: restore.positionMs,
       detached: true,
     })
     localSession = null
   }
 
   function resolveKnownTrack(track: ListenTogetherTrack): TrackInfo | null {
-    if (track.channelId === 'local' || track.channelId === 'subsonic') return null
-    return fromLanTrack(track)
+    return isPrivateChannel(track.channelId) ? null : fromLanTrack(track)
   }
 
   return { attach, detach, rememberLocalSession, resolveKnownTrack }

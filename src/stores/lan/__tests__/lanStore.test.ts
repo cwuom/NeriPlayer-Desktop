@@ -1,0 +1,300 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
+import { EMPTY_LAN_STATE, type LanUiState } from '../types'
+
+const mocks = vi.hoisted(() => ({
+  calls: [] as Array<[string, Record<string, unknown> | undefined]>,
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  toasts: [] as string[],
+  failures: new Map<string, unknown>(),
+  takeover: null as Record<string, (...args: unknown[]) => void> | null,
+  player: null as Record<string, unknown> | null,
+}))
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: async (command: string, args?: Record<string, unknown>) => {
+    mocks.calls.push([command, args])
+    if (mocks.failures.has(command)) throw mocks.failures.get(command)
+    return command === 'lan_state' ? { ...EMPTY_LAN_STATE } : undefined
+  },
+  convertFileSrc: (path: string) => `asset://${path}`,
+}))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (name: string, callback: (event: { payload: unknown }) => void) => {
+    mocks.listeners.set(name, callback)
+    return () => mocks.listeners.delete(name)
+  },
+}))
+vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, params?: Record<string, unknown>) => (params?.code ? `unknown:${params.code}` : key.endsWith('NOPE') ? key : `t:${key}`) } } }))
+vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ error: (text: string) => mocks.toasts.push(text) }) }))
+vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({ nickname: 'Desk' }) }))
+vi.mock('@/stores/player/lanTakeover', () => ({ setLanTakeover: (next: Record<string, (...args: unknown[]) => void> | null) => { mocks.takeover = next } }))
+vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.player }))
+
+import { isValidLanNickname, normalizeLanAddress, useLanStore } from '../index'
+
+const track = (id: string) => ({ stableKey: `netease:${id}`, channelId: 'netease', audioId: id, name: id, artist: 'A', durationMs: 1000 })
+
+function roomState(overrides: Partial<LanUiState> = {}): LanUiState {
+  return {
+    ...EMPTY_LAN_STATE,
+    phase: 'CONNECTED',
+    selfId: 'me',
+    engineGeneration: 7,
+    room: {
+      id: 'r', name: 'Room',
+      members: [{ clientId: 'me', username: 'Me', volume: 0.4 }, { clientId: 'h', username: 'H', isAdmin: true }],
+      permissions: { playPause: true, seek: true, volume: false },
+      playback: { track: track('2'), positionSeconds: 3, playing: true, revision: 4 },
+      queue: { revision: 2, currentId: 'b', entries: [{ id: 'a', track: track('1') }, { id: 'b', track: track('2') }] },
+    },
+    ...overrides,
+  }
+}
+
+function emit(state: LanUiState) {
+  mocks.listeners.get('lan:state')!({ payload: state })
+}
+
+describe('lan store', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    mocks.calls.length = 0
+    mocks.toasts.length = 0
+    mocks.listeners.clear()
+    mocks.failures.clear()
+    mocks.takeover = null
+    mocks.player = reactive({
+      volume: 1, queue: [] as unknown[], queueIndex: 0, repeatMode: 'off', shuffleEnabled: false, isPlaying: false,
+      currentTrack: { id: 'netease:1', title: 'One', artist: 'A', album: '', durationMs: 1000, coverUrl: '', audioUrl: '', source: 'netease' },
+      livePositionMs: () => 12_000,
+      setVolume(value: number) { this.volume = value },
+      adopted: [] as unknown[],
+      adoptLanPlayback(snapshot: unknown) { (this.adopted as unknown[]).push(snapshot) },
+      resolveShareableStreamUrls: async () => ['https://cdn/a.mp3#q'],
+    })
+  })
+
+  it('validates nicknames and manual addresses like Android', () => {
+    expect(isValidLanNickname('  ')).toBe(false)
+    expect(isValidLanNickname('a'.repeat(25))).toBe(false)
+    expect(isValidLanNickname(' Desk ')).toBe(true)
+    expect(normalizeLanAddress('192.168.1.2:4000')).not.toBeNull()
+    expect(normalizeLanAddress('')).toBeNull()
+  })
+
+  it('attaches to the player while in a room and hands control back on leave', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    expect(mocks.calls[0][0]).toBe('lan_state')
+    emit(roomState())
+    expect(lan.active).toBe(true)
+    expect(mocks.takeover).not.toBeNull()
+    expect(mocks.player!.volume).toBe(0.4)
+    const adopted = (mocks.player!.adopted as Array<{ index: number, generation: number }>).at(-1)!
+    expect(adopted.index).toBe(1)
+    expect(adopted.generation).toBe(7)
+
+    emit({ ...EMPTY_LAN_STATE, engineGeneration: 9 })
+    expect(lan.active).toBe(false)
+    expect(mocks.takeover).toBeNull()
+    expect((mocks.player!.adopted as Array<{ generation: number, detached?: boolean }>).at(-1)).toMatchObject({ generation: 9, detached: true })
+  })
+
+  it('reports local volume changes to the room for this device only', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState())
+    mocks.player!.volume = 0.8
+    await Promise.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.calls.find(([command]) => command === 'lan_set_volume')?.[1]).toEqual({ value: 0.8, member: 'me' })
+  })
+
+  it('turns player controls into room requests', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState({ outputPlaying: true }))
+    const takeover = mocks.takeover!
+    takeover.toggle()
+    takeover.seek(30_000)
+    takeover.next()
+    takeover.previous()
+    takeover.playQueueItem(0)
+    takeover.remove(1)
+    takeover.clear()
+    takeover.setMode('all', true)
+    takeover.pause()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const sent = mocks.calls.filter(([command]) => command !== 'lan_state')
+    expect(sent.map(([command, args]) => [command, args?.intent ?? (args?.edit as { type?: string })?.type])).toEqual([
+      ['lan_request_playback', 'TOGGLE'],
+      ['lan_request_playback', 'SEEK'],
+      ['lan_queue_edit', 'STEP'],
+      ['lan_queue_edit', 'STEP'],
+      ['lan_queue_edit', 'SELECT'],
+      ['lan_queue_edit', 'REMOVE'],
+      ['lan_queue_edit', 'REMOVE'],
+      ['lan_queue_edit', 'MODE'],
+      ['lan_request_playback', 'PAUSE'],
+    ])
+    expect(sent[1][1]?.positionSeconds).toBe(30)
+    expect(sent[2][1]?.edit).toMatchObject({ placement: 'next', baseRevision: 2 })
+    expect(sent[7][1]?.edit).toMatchObject({ repeatMode: 2, shuffleEnabled: true })
+  })
+
+  it('denies controls the host has not granted and explains failures', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState({ room: { ...roomState().room!, permissions: { playPause: false, seek: false, volume: false } } }))
+    lan.request('PAUSE', null, 0)
+    lan.request('SEEK', null, 1)
+    expect(mocks.toasts).toEqual(['t:lan.errors.DENIED', 't:lan.errors.DENIED'])
+    expect(lan.errorText('NOPE')).toBe('unknown:NOPE')
+    expect(lan.errorText(null)).toBe('')
+    mocks.failures.set('lan_join', 'CLOUD_ACTIVE')
+    await lan.join('10.0.0.2:4000', null, 'Desk')
+    expect(mocks.toasts.at(-1)).toBe('t:lan.errors.CLOUD_ACTIVE')
+  })
+
+  it('creates a room from the current queue and publishes the host source', async () => {
+    mocks.player!.queue = [mocks.player!.currentTrack]
+    const lan = useLanStore()
+    await lan.init()
+    await lan.host(' Desk ')
+    const hosted = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as Record<string, unknown>
+    expect(hosted).toMatchObject({ name: 'Desk', currentIndex: 0, positionSeconds: 12 })
+    emit(roomState({ hosting: true }))
+    mocks.listeners.get('lan:host_source')!({ payload: { generation: 5, track: track('1') } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const published = mocks.calls.find(([command]) => command === 'lan_publish_source')![1]
+    expect(published).toMatchObject({ generation: 5, source: { kind: 'url', url: 'https://cdn/a.mp3' } })
+  })
+
+  it('reports an unresolvable host source to the room', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState({ hosting: true }))
+    mocks.listeners.get('lan:host_source')!({ payload: { generation: 6, track: { ...track('x'), stableKey: 'local:x', channelId: 'local' } } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.calls.find(([command]) => command === 'lan_source_failed')?.[1]).toEqual({ generation: 6, code: 'SOURCE' })
+  })
+
+  it('toggles discovery once and clears nearby rooms when stopped', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    await lan.setDiscovery(true)
+    await lan.setDiscovery(true)
+    mocks.listeners.get('lan:nearby')!({ payload: [{ key: 'r', name: 'R', address: '10.0.0.2', port: 1 }] })
+    expect(lan.nearby).toHaveLength(1)
+    await lan.setDiscovery(false)
+    expect(lan.nearby).toEqual([])
+    expect(mocks.calls.filter(([command]) => command === 'lan_discovery')).toHaveLength(2)
+    lan.nudge(20)
+    lan.resync()
+    lan.setPermissions({ volume: true })
+    lan.setVolume(2)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.calls.find(([command]) => command === 'lan_set_volume')?.[1]).toEqual({ value: 1, member: null })
+  })
+
+  it('shows the host presentation to members and the playing track before the queue arrives', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const base = roomState()
+    emit({ ...base, room: { ...base.room!, queue: undefined } })
+    let adopted = (mocks.player!.adopted as Array<{ tracks: Array<{ id: string, title: string }>, index: number, repeat: string }>).at(-1)!
+    expect(adopted.index).toBe(0)
+    expect(adopted.tracks.map(item => item.id)).toEqual(['netease:2'])
+    expect(adopted.repeat).toBe('off')
+
+    mocks.listeners.get('lan:presentation')!({ payload: { trackKey: 'netease:2', name: 'Shared', artist: '', album: '', coverPath: '/c.jpg' } })
+    emit({ ...base, room: { ...base.room!, playback: { ...base.room!.playback!, track: undefined, positionSeconds: undefined } } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    adopted = (mocks.player!.adopted as typeof adopted[]).at(-1)!
+    expect(adopted.index).toBe(1)
+    expect(adopted.tracks[1]).toMatchObject({ title: 'Shared', artist: 'A', coverUrl: 'asset:///c.jpg' })
+    expect(adopted.tracks[0].title).toBe('1')
+
+    mocks.takeover!.toggle()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const toggled = mocks.calls.find(([command]) => command === 'lan_request_playback')![1]!
+    expect((toggled.track as { stableKey: string }).stableKey).toBe('netease:2')
+  })
+
+  it('maps tracks a member picks and refuses files other devices cannot reach', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState())
+    const takeover = mocks.takeover!
+    const online = (id: string) => ({ id: `netease:${id}`, title: id, artist: 'A', album: '', durationMs: 1000, coverUrl: '', audioUrl: '', source: 'netease' })
+    takeover.playTrack(online('1'))
+    takeover.playTrack(online('9'))
+    takeover.addNext(online('9'))
+    takeover.addEnd(online('9'))
+    takeover.addEnd({ ...online('x'), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' })
+    takeover.addEnd({ ...online('q'), id: 'qq:1', source: 'qq' })
+    takeover.playQueue([{ ...online('x'), id: 'local:/m/x.flac', source: 'local' }, online('7'), online('8')], 2)
+    takeover.playQueue([{ ...online('q'), id: 'qq:1', source: 'qq' }], 0)
+    takeover.resume()
+    takeover.move(0, 1)
+    takeover.move(1, 1)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const edits = mocks.calls.filter(([command]) => command === 'lan_queue_edit').map(([, args]) => args!.edit as Record<string, unknown>)
+    expect(edits.map(edit => [edit.type, edit.placement ?? edit.targetId ?? edit.currentIndex])).toEqual([
+      ['MOVE', 'after'],
+      ['SELECT', 'a'],
+      ['REPLACE_CURRENT', undefined],
+      ['INSERT', 'next'],
+      ['INSERT', 'end'],
+      ['REPLACE', 1],
+    ])
+    // 本地曲目要先算摘要，提示的先后不固定
+    expect([...mocks.toasts].sort()).toEqual(['t:lan.errors.PRIVATE_SOURCE', 't:lan.errors.UNSUPPORTED_TRACK', 't:lan.errors.UNSUPPORTED_TRACK'])
+    expect(mocks.calls.filter(([command]) => command === 'lan_request_playback').map(([, args]) => args!.intent)).toEqual(['PLAY_PAUSE'])
+  })
+
+  it('gives a member back the playback it had before joining', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const before = mocks.player!.currentTrack
+    mocks.player!.queue = [before]
+    await lan.join('10.0.0.2:4000', null, 'Desk')
+    emit(roomState())
+    emit({ ...EMPTY_LAN_STATE, engineGeneration: 11 })
+    const restored = (mocks.player!.adopted as Array<Record<string, unknown>>).at(-1)!
+    expect(restored).toMatchObject({ index: 0, positionMs: 12_000, generation: 11, detached: true, playing: false })
+    expect((restored.tracks as unknown[])).toHaveLength(1)
+  })
+
+  it('toasts each new room error once and stays quiet while loading', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState({ error: 'LOADING' }))
+    emit(roomState({ error: 'SOURCE' }))
+    emit(roomState({ error: 'SOURCE' }))
+    expect(mocks.toasts).toEqual(['t:lan.errors.SOURCE'])
+  })
+
+  it('publishes local files by path and refuses to host without a track', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    mocks.player!.currentTrack = null
+    await lan.host('Desk')
+    expect(mocks.toasts).toEqual(['t:lan.errors.SOURCE'])
+    const file = { id: 'local:/m/a.flac', title: 'a', artist: '', album: '', durationMs: 1, coverUrl: 'https://c/a.jpg', audioUrl: '/m/a.flac', source: 'local' }
+    mocks.player!.currentTrack = file
+    mocks.player!.queue = []
+    await lan.host('Desk')
+    const request = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as { tracks: Array<{ stableKey: string }>, currentIndex: number }
+    expect(request.currentIndex).toBe(0)
+    emit(roomState({ hosting: true }))
+    mocks.listeners.get('lan:host_source')!({ payload: { generation: 8, track: { stableKey: request.tracks[0].stableKey, channelId: 'local' } } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.calls.find(([command]) => command === 'lan_publish_source')?.[1]).toEqual({
+      generation: 8, source: { kind: 'file', path: '/m/a.flac' }, coverUrl: 'https://c/a.jpg',
+    })
+  })
+})

@@ -54,6 +54,8 @@ pub(crate) enum Input {
         extras: Vec<String>,
     },
     TrackEnded(u64),
+    /// 播放中途断流（输出重建失败、解码饿死），本机不自行重试，交给房间重新准备
+    Stalled(u64),
     Stop(oneshot::Sender<()>),
 }
 
@@ -99,6 +101,7 @@ pub(super) struct Session {
     source_task: Option<tokio::task::JoinHandle<()>>,
     /// 每次发布一个编号，同一代际重复发布时只认最后一次
     source_attempt: u64,
+    local_speed: f32,
     host_ticks: u32,
     finished: bool,
 }
@@ -254,6 +257,7 @@ impl Session {
             source_track: None,
             source_task: None,
             source_attempt: 0,
+            local_speed: 1.0,
             host_ticks: 0,
             finished: false,
         }
@@ -266,6 +270,13 @@ impl Session {
     async fn begin(&mut self, start: Start) {
         // 入房后本机输出由房间计划接管，原来的播放先静音
         self.output.silence_local(&self.app);
+        // 房间按计划时刻对齐，变速会让成员越走越远；离房时恢复本机倍速
+        {
+            let state = self.app.state::<crate::state::AppState>();
+            let mut player = state.player.lock();
+            self.local_speed = player.speed;
+            player.set_speed(1.0);
+        }
         match start {
             Start::Host(request) => {
                 let (room, events) =
@@ -409,6 +420,7 @@ impl Session {
                 }
             }
             Input::TrackEnded(generation) => self.track_ended(generation),
+            Input::Stalled(generation) => self.stalled(generation),
             Input::Stop(_) => {}
         }
     }
@@ -470,13 +482,23 @@ impl Session {
         self.connect_deadline = Some(Instant::now() + CONNECT_TIMEOUT);
     }
 
+    /// 重连沿用房间里的个人音量；首次连接用本机当前音量，入房不会突然变响
     fn self_volume(&self) -> Option<f32> {
-        let room = self.ui.room.as_ref()?;
-        let id = self.ui.self_id.as_deref()?;
-        room.members
-            .iter()
-            .find(|member| member.id == id)
-            .map(|member| member.volume)
+        let member = self.ui.room.as_ref().and_then(|room| {
+            let id = self.ui.self_id.as_deref()?;
+            room.members
+                .iter()
+                .find(|member| member.id == id)
+                .map(|member| member.volume)
+        });
+        Some(member.unwrap_or_else(|| {
+            self.app
+                .state::<crate::state::AppState>()
+                .player
+                .lock()
+                .volume
+                .clamp(0.0, 1.0)
+        }))
     }
 
     pub(super) fn send(&mut self, message: LanMessage) {
@@ -548,7 +570,15 @@ impl Session {
         let _ = self
             .app
             .emit(super::EVENT_PRESENTATION, serde_json::Value::Null);
-        let idle = LanUiState::idle(self.ui.nudge_ms, error.map(str::to_string));
+        let state = self.app.state::<crate::state::AppState>();
+        state.player.lock().set_speed(self.local_speed);
+        let mut idle = LanUiState::idle(self.ui.nudge_ms, error.map(str::to_string));
+        // 会话里推进过的播放代际交还前端，离房后的本机播放请求才不会被当成过期
+        idle.engine_generation = Some(
+            state
+                .playback_generation
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
         self.service().publish_state(&self.app, idle.clone());
         self.ui = idle;
     }
@@ -1302,6 +1332,25 @@ impl Session {
                 });
             }
         }
+    }
+
+    fn stalled(&mut self, generation: u64) {
+        if !self.output.finished(generation) || !self.connected {
+            return;
+        }
+        let Some(media_id) = self.output.media_id.clone() else {
+            return;
+        };
+        let revision = self.output.revision;
+        self.output.silence_local(&self.app);
+        self.report_error("SOURCE");
+        self.send(LanMessage {
+            revision: Some(revision),
+            load_generation: Some(revision),
+            media_id: Some(media_id),
+            code: Some("SOURCE".into()),
+            ..LanMessage::new("LAN_LOAD_FAILED")
+        });
     }
 
     fn track_ended(&mut self, generation: u64) {

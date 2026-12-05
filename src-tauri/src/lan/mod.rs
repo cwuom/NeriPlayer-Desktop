@@ -267,6 +267,16 @@ impl LanService {
     }
 }
 
+impl LanService {
+    pub fn playback_stalled(&self, generation: u64) {
+        if let Ok(running) = self.running.try_lock() {
+            if let Some(running) = running.as_ref() {
+                let _ = running.tx.send(session::Input::Stalled(generation));
+            }
+        }
+    }
+}
+
 async fn stop_running(running: Running) {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     if running.tx.send(session::Input::Stop(done_tx)).is_ok() {

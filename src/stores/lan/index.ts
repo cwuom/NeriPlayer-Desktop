@@ -13,7 +13,7 @@ import { useListenTogetherStore } from '@/stores/listenTogether'
 import { createLogger } from '@/utils/logger'
 import type { TrackInfo } from '@/types/track'
 import { createLanPlayerBridge } from './bridge'
-import { toLanTrack } from './tracks'
+import { isLocalFile, REPEAT_TO_WIRE, toLanQueue, toLanTrack, type LanQueueMapping } from './tracks'
 import {
   EMPTY_LAN_STATE, LAN_NICKNAME_MAX_LENGTH,
   type LanHostSourceRequest, type LanNearbyRoom, type LanPermissions, type LanPresentation,
@@ -22,6 +22,39 @@ import {
 
 const log = createLogger('lan')
 const DEFAULT_PERMISSIONS: LanPermissions = { playPause: true, seek: true, volume: false }
+// 加载中和断线重连期间由房间界面自己展示，不弹提示
+const QUIET_ERRORS = new Set(['LOADING', 'NETWORK'])
+
+function freshError(next: string | null | undefined, previous: string | null | undefined): next is string {
+  return !!next && next !== previous && !QUIET_ERRORS.has(next)
+}
+
+/** 主控建房：房间队列取本机队列；当前曲目不在可共享的队列里时单独放到队首 */
+async function hostQueue(queue: readonly TrackInfo[], queueIndex: number, current: TrackInfo | null): Promise<LanQueueMapping | null> {
+  if (!current) return null
+  const mapped = await toLanQueue(queue, queueIndex, () => true)
+  if (mapped.currentIndex >= 0) return mapped
+  const track = await toLanTrack(current)
+  if (!track) return null
+  mapped.sources.set(track.stableKey, current)
+  mapped.tracks.unshift(track)
+  mapped.currentIndex = 0
+  return mapped
+}
+
+/** 主控为房间准备音源：本地文件交路径，在线曲目解析出完整直链交给后端中继 */
+async function publishableSource(known: TrackInfo | null): Promise<LanPublishedSource | null> {
+  if (!known) return null
+  if (isLocalFile(known)) return { kind: 'file', path: known.audioUrl }
+  const urls = await usePlayerStore().resolveShareableStreamUrls(known)
+  const url = urls[0]?.split('#')[0]
+  return url ? { kind: 'url', url } : null
+}
+
+function httpCover(track: TrackInfo | null): string | null {
+  const cover = track?.coverUrl
+  return cover?.startsWith('http') ? cover : null
+}
 
 export function isValidLanNickname(value: string): boolean {
   const trimmed = value.trim()
@@ -79,9 +112,7 @@ export const useLanStore = defineStore('lan', () => {
     const wasActive = active.value
     const previousError = state.value.error
     state.value = next
-    if (next.error && next.error !== previousError && next.error !== 'LOADING' && next.error !== 'NETWORK') {
-      toast().error(errorText(next.error))
-    }
+    if (freshError(next.error, previousError)) toast().error(errorText(next.error))
     if (!wasActive && active.value) bridge.attach()
     syncRoomVolume(next)
     if (wasActive && !active.value) {
@@ -134,36 +165,21 @@ export const useLanStore = defineStore('lan', () => {
   async function host(name: string) {
     if (!isValidLanNickname(name) || starting.value) return
     const player = usePlayerStore()
-    const current = player.currentTrack
-    if (!current) { toast().error(errorText('SOURCE')); return }
     starting.value = true
     try {
+      const mapped = await hostQueue(player.queue, player.queueIndex, player.currentTrack)
+      if (!mapped) { toast().error(errorText('SOURCE')); return }
       hostTracks.clear()
-      const tracks = []
-      let currentIndex = -1
-      for (const [index, item] of player.queue.entries()) {
-        const track = await toLanTrack(item)
-        if (!track) continue
-        if (index === player.queueIndex) currentIndex = tracks.length
-        hostTracks.set(track.stableKey, item)
-        tracks.push(track)
-      }
-      if (currentIndex < 0) {
-        const track = await toLanTrack(current)
-        if (!track) { toast().error(errorText('SOURCE')); return }
-        hostTracks.set(track.stableKey, current)
-        tracks.splice(0, 0, track)
-        currentIndex = 0
-      }
+      mapped.sources.forEach((item, key) => hostTracks.set(key, item))
       bridge.rememberLocalSession()
       await run('lan_host', {
         request: {
           name: name.trim(),
-          tracks,
-          currentIndex,
+          tracks: mapped.tracks,
+          currentIndex: mapped.currentIndex,
           positionSeconds: player.livePositionMs() / 1000,
           playing: player.isPlaying,
-          repeatMode: player.repeatMode === 'one' ? 1 : player.repeatMode === 'all' ? 2 : 0,
+          repeatMode: REPEAT_TO_WIRE[player.repeatMode],
           shuffleEnabled: player.shuffleEnabled,
         },
       })
@@ -233,23 +249,13 @@ export const useLanStore = defineStore('lan', () => {
     void run('lan_sync')
   }
 
-  /** 主控为房间准备音源：本地文件交路径，在线曲目解析出完整直链交给后端中继 */
   async function resolveHostSource(requestPayload: LanHostSourceRequest) {
     const { generation, track } = requestPayload
-    const player = usePlayerStore()
     const known = hostTracks.get(track.stableKey) ?? bridge.resolveKnownTrack(track)
     try {
-      let source: LanPublishedSource | null = null
-      const coverUrl = known?.coverUrl?.startsWith('http') ? known.coverUrl : null
-      if (known && (known.source === 'local' || known.id.startsWith('local:')) && known.audioUrl) {
-        source = { kind: 'file', path: known.audioUrl }
-      } else if (known) {
-        const urls = await player.resolveShareableStreamUrls(known)
-        const url = urls[0]?.split('#')[0]
-        if (url) source = { kind: 'url', url }
-      }
+      const source = await publishableSource(known)
       if (!source) throw new Error('SOURCE')
-      await invoke('lan_publish_source', { generation, source, coverUrl })
+      await invoke('lan_publish_source', { generation, source, coverUrl: httpCover(known) })
     } catch (error) {
       log.warn('lan host source failed', error)
       await invoke('lan_source_failed', { generation, code: 'SOURCE' }).catch(() => {})
