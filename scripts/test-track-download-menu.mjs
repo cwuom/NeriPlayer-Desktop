@@ -82,7 +82,7 @@ for (const file of ['src/views/RecentView.vue', 'src/views/FavoritePlaylistView.
       createContextMenuSeparator: () => ({ separator: true }),
       downloadMenuItem: computed(() => item), downloadFromMenu: () => { downloads++ },
       trackMenu: ref({ track }), closeTrackMenu: () => {},
-      player: { queue: [track] }, queueContextMenuIndex: ref(0), closeQueueContextMenu: () => {},
+      player: { queue: [track] }, queueContextMenuTrack: { value: track }, closeQueueContextMenu: () => {},
       canDislike: () => true, dislikeLabel: () => 'player.heartbeat_dislike_action',
       toggleDislike: target => disliked.push(target.id),
     }

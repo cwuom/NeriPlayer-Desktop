@@ -22,18 +22,41 @@ export function heartbeatSongId(track: Pick<TrackInfo, 'id'> | null | undefined)
   return Number.isSafeInteger(id) && id > 0 ? id : null
 }
 
-/** 当前歌后面紧挨着的心动歌数量 */
+const NO_KEYS: ReadonlySet<string> = new Set()
+
+/**
+ * 当前歌之后的插入点和还没播的心动歌数量。插入点越过紧跟着的心动歌和用户「下一首播放」，
+ * 也越过被拖到后面去的心动歌：新一批始终接在所有未播心动歌之后，用户点的下一首不会被挤后
+ */
+function upcomingRun(
+  queue: readonly TrackInfo[],
+  currentIndex: number,
+  inserted: ReadonlySet<string>,
+  pinned: ReadonlySet<string>,
+): { end: number; heartbeat: number } {
+  const owned = (index: number) => {
+    const key = heartbeatKey(queue[index])
+    return inserted.has(key) || pinned.has(key)
+  }
+  let end = currentIndex + 1
+  while (end < queue.length && owned(end)) end++
+  let heartbeat = 0
+  for (let index = currentIndex + 1; index < queue.length; index++) {
+    if (!inserted.has(heartbeatKey(queue[index]))) continue
+    heartbeat++
+    end = Math.max(end, index + 1)
+  }
+  return { end, heartbeat }
+}
+
+/** 当前歌后面还没播的心动歌数量（越过用户「下一首播放」的歌） */
 export function upcomingHeartbeatCount(
   queue: readonly TrackInfo[],
   currentIndex: number,
   inserted: ReadonlySet<string>,
+  pinned: ReadonlySet<string> = NO_KEYS,
 ): number {
-  let count = 0
-  for (let index = currentIndex + 1; index < queue.length; index++) {
-    if (!inserted.has(heartbeatKey(queue[index]))) break
-    count++
-  }
-  return count
+  return upcomingRun(queue, currentIndex, inserted, pinned).heartbeat
 }
 
 export interface HeartbeatInsertion {
@@ -43,7 +66,7 @@ export interface HeartbeatInsertion {
 }
 
 /**
- * 新一批接在还没播的心动歌后面，不打乱它们；已经在队列里的歌不重复插。
+ * 新一批接在还没播的心动歌和用户「下一首播放」的歌后面，不打乱它们；已经在队列里的歌不重复插。
  * 没有可插的歌或当前下标无效时返回 null
  */
 export function planHeartbeatInsertion(
@@ -51,6 +74,7 @@ export function planHeartbeatInsertion(
   currentIndex: number,
   inserted: ReadonlySet<string>,
   batch: readonly TrackInfo[],
+  pinned: ReadonlySet<string> = NO_KEYS,
 ): HeartbeatInsertion | null {
   if (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= queue.length) return null
   const existing = new Set(queue.map(heartbeatKey))
@@ -61,7 +85,7 @@ export function planHeartbeatInsertion(
     return true
   })
   if (added.length === 0) return null
-  const insertAt = currentIndex + 1 + upcomingHeartbeatCount(queue, currentIndex, inserted)
+  const insertAt = upcomingRun(queue, currentIndex, inserted, pinned).end
   const next = [...queue]
   next.splice(insertAt, 0, ...added)
   return { queue: next, added, insertAt }
@@ -122,6 +146,17 @@ export function planShuffleModeSteps(
   if (shuffleEnabled !== wantShuffle) steps.push({ kind: 'shuffle', enabled: wantShuffle })
   if (!heartbeatEnabled && wantHeartbeat) steps.push({ kind: 'heartbeat', enabled: true })
   return steps
+}
+
+/** 按计划依次改开关；心动被拒绝（如在一起听房间里）就停在当前档 */
+export async function runShuffleModeSteps(
+  steps: readonly ShuffleModeStep[],
+  actions: { setHeartbeat: (enabled: boolean) => boolean; setShuffle: (enabled: boolean) => Promise<void> },
+): Promise<void> {
+  for (const step of steps) {
+    if (step.kind === 'shuffle') await actions.setShuffle(step.enabled)
+    else if (!actions.setHeartbeat(step.enabled)) return
+  }
 }
 
 /**

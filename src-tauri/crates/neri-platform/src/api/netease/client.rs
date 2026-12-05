@@ -1080,9 +1080,9 @@ impl NeteaseClient {
     }
 
     /// 「我喜欢的音乐」歌单 id，心动模式请求必须带真实 id，不能用 0 占位
-    pub async fn get_liked_playlist_id(&self, uid: u64) -> AppResult<Option<u64>> {
+    pub async fn get_liked_playlist(&self, uid: u64) -> AppResult<super::playmode::LikedPlaylist> {
         let body = self.get_user_playlists(uid, 1000, 0).await?;
-        Ok(super::playmode::find_liked_playlist_id(&body, uid))
+        Ok(super::playmode::parse_liked_playlist(&body, uid))
     }
 
     /// 心动模式单页推荐（对齐 Android getPlaymodeIntelligenceListCancellable）。

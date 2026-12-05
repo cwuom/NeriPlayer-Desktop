@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   HeartbeatFailureGate, heartbeatSongId, nextShuffleButtonMode, planHeartbeatInsertion, planHeartbeatRemoval,
-  planShuffleModeSteps, resolveShuffleButtonMode, upcomingHeartbeatCount,
+  planShuffleModeSteps, resolveShuffleButtonMode, runShuffleModeSteps, upcomingHeartbeatCount,
 } from '@/modules/playback/heartbeat'
 import type { TrackInfo } from '@/types/track'
 
@@ -24,10 +24,10 @@ describe('heartbeatSongId', () => {
 describe('heartbeat queue plan', () => {
   const queue = ['a', 'b', 'h1', 'h2', 'c'].map(track)
 
-  it('counts only the heartbeat songs directly after the current one', () => {
+  it('counts the heartbeat songs still ahead of the current one', () => {
     const inserted = new Set(['h1', 'h2'])
     expect(upcomingHeartbeatCount(queue, 1, inserted)).toBe(2)
-    expect(upcomingHeartbeatCount(queue, 0, inserted)).toBe(0)
+    expect(upcomingHeartbeatCount(queue, 3, inserted)).toBe(0)
   })
 
   it('appends a new batch after unplayed heartbeat songs and skips songs already queued', () => {
@@ -38,6 +38,23 @@ describe('heartbeat queue plan', () => {
     expect(ids(plan!.queue)).toEqual(['a', 'b', 'h1', 'h2', 'h3', 'h4', 'c'])
     // 原数组不被改动，调用方整体替换队列
     expect(ids(queue)).toEqual(['a', 'b', 'h1', 'h2', 'c'])
+  })
+
+  it('keeps songs the user queued with Play Next ahead of a new batch', () => {
+    const withNext = ['a', 'next', 'h1', 'c'].map(track)
+    const inserted = new Set(['h1'])
+    const pinned = new Set(['next'])
+    expect(upcomingHeartbeatCount(withNext, 0, inserted, pinned)).toBe(1)
+    const plan = planHeartbeatInsertion(withNext, 0, inserted, [track('h2')], pinned)
+    expect(ids(plan!.queue)).toEqual(['a', 'next', 'h1', 'h2', 'c'])
+  })
+
+  it('appends after heartbeat songs the user dragged further down the queue', () => {
+    const dragged = ['cur', 'h1', 'user', 'h2', 'tail'].map(track)
+    const inserted = new Set(['h1', 'h2'])
+    expect(upcomingHeartbeatCount(dragged, 0, inserted)).toBe(2)
+    const plan = planHeartbeatInsertion(dragged, 0, inserted, [track('h3')])
+    expect(ids(plan!.queue)).toEqual(['cur', 'h1', 'user', 'h2', 'h3', 'tail'])
   })
 
   it('returns null when nothing new can be inserted or the index is invalid', () => {
@@ -94,5 +111,24 @@ describe('HeartbeatFailureGate', () => {
     expect(gate.recordFailure()).toBe(false)
     gate.reset()
     expect(gate.isOpen).toBe(false)
+  })
+})
+
+describe('runShuffleModeSteps', () => {
+  it('applies steps in order and stops when heartbeat is refused', async () => {
+    const calls: string[] = []
+    const actions = {
+      setHeartbeat: (enabled: boolean) => { calls.push(`heartbeat:${enabled}`); return !enabled },
+      setShuffle: async (enabled: boolean) => { calls.push(`shuffle:${enabled}`) },
+    }
+    await runShuffleModeSteps([
+      { kind: 'heartbeat', enabled: false },
+      { kind: 'shuffle', enabled: true },
+    ], actions)
+    await runShuffleModeSteps([
+      { kind: 'heartbeat', enabled: true },
+      { kind: 'shuffle', enabled: false },
+    ], actions)
+    expect(calls).toEqual(['heartbeat:false', 'shuffle:true', 'heartbeat:true'])
   })
 })

@@ -23,7 +23,7 @@ import { summarizeLogError } from '@/utils/logSanitizer'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
 import { normalizeTrack } from '@/modules/playback/trackModel'
 import type { LyricLine, LyricWord, RepeatMode, TrackInfo } from '@/types/track'
-import { planShuffleModeSteps, type ShuffleButtonMode } from '@/modules/playback/heartbeat'
+import { planShuffleModeSteps, runShuffleModeSteps, type ShuffleButtonMode } from '@/modules/playback/heartbeat'
 import {
   BiliVideoSkipTracker, intervalsForBiliVideoSkipPlayback, isBiliVideoSkipTrack, normalizeBiliVideoSkipTarget,
   resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget, type BiliVideoSkipTarget,
@@ -199,7 +199,8 @@ export const usePlayerStore = defineStore('player', () => {
   } = createPlaybackPrefetch(core)
   const {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle,
-    releaseHeartbeatOwnership, clearHeartbeatInsertedSongs, restoreHeartbeatState, isHeartbeatInserted,
+    releaseHeartbeatOwnership, forgetHeartbeatTrack, clearHeartbeatInsertedSongs, restoreHeartbeatState,
+    isHeartbeatInserted,
   } = createHeartbeat({ ...core, savePlayerState, maybePrefetchNext })
   const {
     currentStreamUrl, setResolvedStreamUrls, rememberStreamQualities,
@@ -223,7 +224,7 @@ export const usePlayerStore = defineStore('player', () => {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
     toggleRepeatMode, playMode, cyclePlayMode, applyListenTogetherPlaybackMode, localPlaylistIdFor,
     playAll: replaceQueueAndPlay, shufflePlay: shuffleQueueAndPlay, playQueueItem, addToQueueEnd: appendToQueue,
-    moveQueueItem, removeFromQueue, clearQueue: clearQueueItems,
+    moveQueueItem, removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
   } = createQueueEditing({
     ...core, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
     rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
@@ -237,13 +238,10 @@ export const usePlayerStore = defineStore('player', () => {
 
   /** 随机键三档（默认 / 随机 / 心动）按计划顺序改两个开关，按钮看到的就是实际生效的 */
   async function applyShuffleButtonMode(target: ShuffleButtonMode) {
-    for (const step of planShuffleModeSteps(target, shuffleEnabled.value, heartbeatEnabled.value)) {
-      if (step.kind === 'heartbeat') {
-        if (!setHeartbeatEnabled(step.enabled)) return
-      } else if (shuffleEnabled.value !== step.enabled) {
-        await toggleShuffleOrder()
-      }
-    }
+    await runShuffleModeSteps(planShuffleModeSteps(target, shuffleEnabled.value, heartbeatEnabled.value), {
+      setHeartbeat: setHeartbeatEnabled,
+      setShuffle: enabled => shuffleEnabled.value === enabled ? Promise.resolve() : toggleShuffleOrder(),
+    })
   }
 
   function playAll(...args: Parameters<typeof replaceQueueAndPlay>) {
@@ -258,13 +256,19 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function addToQueueNext(track: TrackInfo) {
-    releaseHeartbeatOwnership(track)
+    releaseHeartbeatOwnership(track, { playNext: true })
     insertQueueNext(track)
   }
 
   function addToQueueEnd(track: TrackInfo) {
     releaseHeartbeatOwnership(track)
     appendToQueue(track)
+  }
+
+  function removeFromQueue(index: number) {
+    const track = queue.value[index]
+    if (track) forgetHeartbeatTrack(track)
+    removeQueueItem(index)
   }
 
   function clearQueue() {

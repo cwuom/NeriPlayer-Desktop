@@ -221,18 +221,19 @@ async function moveQueueByKeyboard(event: KeyboardEvent, index: number) {
 
 const queueContextMenuOpen = ref(false)
 const queueContextMenuPosition = ref<ContextMenuPosition>({ x: 0, y: 0 })
-const queueContextMenuIndex = ref(-1)
+// 记下菜单对应的那首歌而不是下标：菜单开着时心动推荐可能插进队列，下标会指到别的歌
+const queueContextMenuTrack = ref<TrackInfo | null>(null)
 
 const { downloadMenuItem, downloadFromMenu } = useTrackDownloadMenu(
-  () => player.queue[queueContextMenuIndex.value],
+  () => queueContextMenuTrack.value,
   closeQueueContextMenu,
 )
 
 const { canDislike, dislikeLabel, toggleDislike } = useHeartbeatDislike()
 
 const queueContextMenuItems = computed<readonly ContextMenuItem[]>(() => {
-  const track = player.queue[queueContextMenuIndex.value]
-  if (queueContextMenuIndex.value < 0 || !track) return []
+  const track = queueContextMenuTrack.value
+  if (!track) return []
 
   return [
     createContextMenuItem(t('player.play_all'), {
@@ -279,19 +280,19 @@ function openQueueContextMenu(event: MouseEvent, index: number) {
   queueContextMenuPosition.value = isMoreButton
     ? { x: rect.right, y: rect.bottom }
     : { x: event.clientX, y: event.clientY }
-  queueContextMenuIndex.value = index
+  queueContextMenuTrack.value = player.queue[index] ?? null
   queueContextMenuOpen.value = true
 }
 
 function closeQueueContextMenu() {
   queueContextMenuOpen.value = false
-  queueContextMenuIndex.value = -1
+  queueContextMenuTrack.value = null
 }
 
 function handleQueueContextMenuClick(item: ContextMenuActionItem) {
-  const index = queueContextMenuIndex.value
-  const track = player.queue[index]
-  if (!track) return
+  const track = queueContextMenuTrack.value
+  const index = track ? player.queue.indexOf(track) : -1
+  if (!track || index < 0) return
 
   switch (item.id) {
     case 'play':

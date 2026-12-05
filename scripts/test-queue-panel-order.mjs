@@ -44,7 +44,7 @@ function fixture({ count = 300, current = 240, shuffle = false, order, orderCurr
     addToQueueEnd: track => calls.push(['end', track.id]),
   })
   const calls = [], scrolls = [], mounted = [], unmounted = [], ensured = []
-  const queueDragIndex = ref(-1), queueContextMenuOpen = ref(false), queueContextMenuIndex = ref(-1)
+  const queueDragIndex = ref(-1), queueContextMenuOpen = ref(false), queueContextMenuTrack = ref(null)
   const list = {
     querySelectorAll: () => Array.from({ length: incremental.visibleItems.value.length }, (_, index) => ({
       scrollIntoView: options => scrolls.push({ index, ...options }),
@@ -53,7 +53,7 @@ function fixture({ count = 300, current = 240, shuffle = false, order, orderCurr
   let incremental, methods
   const scope = effectScope()
   const context = {
-    computed, ref, watch, nextTick, player, queueDragIndex, queueContextMenuOpen, queueContextMenuIndex,
+    computed, ref, watch, nextTick, player, queueDragIndex, queueContextMenuOpen, queueContextMenuTrack,
     queueContextMenuPosition: ref({ x: 0, y: 0 }), listenTogether: reactive({ localControlRestriction: null }),
     onMounted: fn => mounted.push(fn), onUnmounted: fn => unmounted.push(fn),
     window: { matchMedia: () => ({ matches: reduced }) }, HTMLElement: class {},
@@ -69,7 +69,7 @@ function fixture({ count = 300, current = 240, shuffle = false, order, orderCurr
     methods.queueListRef.value = list
   })
   return {
-    ...methods, player, calls, scrolls, ensured, queueDragIndex, queueContextMenuIndex, queueContextMenuOpen,
+    ...methods, player, calls, scrolls, ensured, queueDragIndex, queueContextMenuTrack, queueContextMenuOpen,
     listenTogether: context.listenTogether, incremental,
     mount: () => mounted.forEach(fn => fn()),
     dispose: () => { unmounted.forEach(fn => fn()); scope.stop() },
@@ -118,6 +118,19 @@ await test('shuffle projection preserves original slot indices and only marks th
   state.handleQueueContextMenuClick({ id: 'play-next' })
   state.handleQueueContextMenuClick({ id: 'queue-end' })
   assert.deepEqual(state.calls, [['play', 1], ['remove', 3], ['play', 0], ['next', 'track:0'], ['end', 'track:0']])
+  state.dispose()
+})
+
+await test('a context menu action still targets its song after the queue shifts underneath it', async () => {
+  const state = fixture({ count: 4, current: 0 })
+  state.openQueueContextMenu({ type: 'contextmenu', clientX: 1, clientY: 1 }, 1)
+  // 菜单开着时心动推荐插到了当前歌后面
+  state.player.queue.splice(1, 0, { id: 'heartbeat:1', title: 'Pick' })
+  state.handleQueueContextMenuClick({ id: 'remove' })
+  assert.deepEqual(state.calls, [['remove', 2]])
+  state.player.queue.splice(2, 1)
+  state.handleQueueContextMenuClick({ id: 'remove' })
+  assert.deepEqual(state.calls, [['remove', 2]], 'a song that left the queue must not be acted on')
   state.dispose()
 })
 

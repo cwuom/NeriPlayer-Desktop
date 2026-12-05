@@ -115,14 +115,32 @@ pub fn parse_playmode_page(body: &Value) -> PlaymodePage {
     PlaymodePage::Songs(songs)
 }
 
-/// 从红心歌单列表里找「我喜欢的音乐」：创建者是本人且 `specialType == 5`
-pub fn find_liked_playlist_id(body: &Value, uid: u64) -> Option<u64> {
-    body["playlist"].as_array()?.iter().find_map(|playlist| {
-        let creator = json_i64(&playlist["creator"]["userId"])?;
-        let special = json_i64(&playlist["specialType"]).unwrap_or(0);
-        let id = song_id(playlist)?;
-        (creator == uid as i64 && special == 5).then_some(id)
-    })
+/// 「我喜欢的音乐」歌单的查找结果；歌单接口的业务错误要和「确实没有红心歌单」分开
+#[derive(Debug, Clone, PartialEq)]
+pub enum LikedPlaylist {
+    Found(u64),
+    Missing,
+    Unavailable(PlaymodeBatchStatus),
+}
+
+/// 创建者是本人且 `specialType == 5` 的歌单；`code` 非 200 时按登录失效或请求失败处理
+pub fn parse_liked_playlist(body: &Value, uid: u64) -> LikedPlaylist {
+    match json_i64(&body["code"]) {
+        Some(CODE_OK) => {}
+        Some(CODE_REQUIRES_LOGIN) => {
+            return LikedPlaylist::Unavailable(PlaymodeBatchStatus::LoginRequired)
+        }
+        _ => return LikedPlaylist::Unavailable(PlaymodeBatchStatus::Failed),
+    }
+    let found = body["playlist"].as_array().and_then(|playlists| {
+        playlists.iter().find_map(|playlist| {
+            let creator = json_i64(&playlist["creator"]["userId"])?;
+            let special = json_i64(&playlist["specialType"]).unwrap_or(0);
+            let id = song_id(playlist)?;
+            (creator == uid as i64 && special == 5).then_some(id)
+        })
+    });
+    found.map_or(LikedPlaylist::Missing, LikedPlaylist::Found)
 }
 
 /// 以上一页最后一首为起点往后翻页，直到凑够 `limit` 首、某页没有新歌或达到翻页上限。
@@ -272,9 +290,28 @@ mod tests {
             {"id": 2, "specialType": 0, "creator": {"userId": 42}},
             {"id": 3, "specialType": 5, "creator": {"userId": 42}}
         ]});
-        assert_eq!(find_liked_playlist_id(&body, 42), Some(3));
-        assert_eq!(find_liked_playlist_id(&body, 7), None);
-        assert_eq!(find_liked_playlist_id(&json!({"code": 200}), 42), None);
+        assert_eq!(parse_liked_playlist(&body, 42), LikedPlaylist::Found(3));
+        assert_eq!(parse_liked_playlist(&body, 7), LikedPlaylist::Missing);
+        assert_eq!(
+            parse_liked_playlist(&json!({"code": 200}), 42),
+            LikedPlaylist::Missing
+        );
+    }
+
+    #[test]
+    fn liked_playlist_business_errors_are_not_reported_as_missing() {
+        assert_eq!(
+            parse_liked_playlist(&json!({"code": 301}), 42),
+            LikedPlaylist::Unavailable(PlaymodeBatchStatus::LoginRequired)
+        );
+        assert_eq!(
+            parse_liked_playlist(&json!({"code": 500, "playlist": []}), 42),
+            LikedPlaylist::Unavailable(PlaymodeBatchStatus::Failed)
+        );
+        assert_eq!(
+            parse_liked_playlist(&json!({"msg": "oops"}), 42),
+            LikedPlaylist::Unavailable(PlaymodeBatchStatus::Failed)
+        );
     }
 
     #[tokio::test]

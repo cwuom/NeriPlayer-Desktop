@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
-import { createHeartbeat, readPersistedHeartbeatState } from '@/stores/player/heartbeat'
+import { createHeartbeat, readPersistedHeartbeatState, type HeartbeatContext } from '@/stores/player/heartbeat'
 import { useDislikedSongsStore } from '@/stores/dislikedSongs'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
@@ -39,7 +39,7 @@ function setup(queueIds = ['netease:1', 'netease:2', 'netease:3'], index = 0) {
   const queue = ref(queueIds.map(track))
   const queueIndex = ref(index)
   const ctx = {
-    settings: reactive({ keepPlaybackMode: true }) as never,
+    settings: reactive({ keepPlaybackMode: true }) as unknown as HeartbeatContext['settings'],
     queue,
     queueIndex,
     currentTrack: ref<TrackInfo | null>(queue.value[index] ?? null),
@@ -182,5 +182,79 @@ describe('createHeartbeat', () => {
     state.releaseHeartbeatOwnership(track('netease:2'))
     state.setHeartbeatEnabled(false)
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:3'])
+  })
+
+  it('keeps a Play Next pick ahead of a batch that was already in flight', async () => {
+    const state = setup()
+    const pending = deferred<unknown>()
+    mocks.invoke = async (_command, args) => {
+      requests.push(args)
+      return pending.promise
+    }
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    // 请求还没回来时用户点了「下一首播放」
+    const next = track('netease:9')
+    state.releaseHeartbeatOwnership(next, { playNext: true })
+    state.queue.value = [state.queue.value[0], next, ...state.queue.value.slice(1)]
+    pending.resolve({ status: 'ok', songs: [song(10)] })
+    await flushPromises()
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:9', 'netease:10', 'netease:2', 'netease:3'])
+  })
+
+  it('drops a batch when the user switches away and back to the same song mid-request', async () => {
+    const state = setup()
+    const first = deferred<unknown>()
+    mocks.invoke = async (_command, args) => {
+      requests.push(args)
+      return requests.length === 1 ? first.promise : { status: 'ok', songs: [song(30)] }
+    }
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    state.currentTrack.value = state.queue.value[1]
+    await flushPromises()
+    state.currentTrack.value = state.queue.value[0]
+    await flushPromises()
+    first.resolve({ status: 'ok', songs: [song(10)] })
+    await flushPromises()
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:30', 'netease:2', 'netease:3'])
+  })
+
+  it('stops owning a recommendation the user removed from the queue', async () => {
+    const state = setup()
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    const removed = state.queue.value[1]
+    state.forgetHeartbeatTrack(removed)
+    expect(state.isHeartbeatInserted(removed)).toBe(false)
+    // 之后从别处再加回来并关掉心动，这首不会被当成推荐删掉
+    state.setHeartbeatEnabled(false)
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:10', 'netease:2', 'netease:3'])
+  })
+
+  it('saves the heartbeat snapshot as soon as remembering the play mode is turned on', async () => {
+    const state = setup()
+    state.settings.keepPlaybackMode = false
+    expect(state.setHeartbeatEnabled(true)).toBe(true)
+    expect(state.setHeartbeatEnabled(true)).toBe(true)
+    await flushPromises()
+    expect(localStorage.getItem('neri:heartbeat-state')).toBeNull()
+    state.settings.keepPlaybackMode = true
+    await flushPromises()
+    expect(readPersistedHeartbeatState(localStorage.getItem('neri:heartbeat-state'))).toEqual({
+      enabled: true, insertedKeys: ['netease:10', 'netease:11'],
+    })
+  })
+})
+
+describe('readPersistedHeartbeatState', () => {
+  it('rejects missing, corrupt or malformed snapshots and drops bad keys', () => {
+    expect(readPersistedHeartbeatState(null)).toBeNull()
+    expect(readPersistedHeartbeatState('{oops')).toBeNull()
+    expect(readPersistedHeartbeatState('null')).toBeNull()
+    expect(readPersistedHeartbeatState('{"insertedKeys":[]}')).toBeNull()
+    expect(readPersistedHeartbeatState('{"enabled":true,"insertedKeys":"x"}')).toEqual({ enabled: true, insertedKeys: [] })
+    expect(readPersistedHeartbeatState('{"enabled":false,"insertedKeys":["a",1,""]}'))
+      .toEqual({ enabled: false, insertedKeys: ['a'] })
   })
 })
