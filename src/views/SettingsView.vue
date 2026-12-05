@@ -33,6 +33,7 @@ import CustomSelect from '@/components/ui/CustomSelect.vue'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
 import ShortcutSettings from '@/components/settings/ShortcutSettings.vue'
 import CacheLocationSetting from '@/components/settings/CacheLocationSetting.vue'
+import GraphicsModeSetting from '@/components/graphics/GraphicsModeSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
@@ -1173,6 +1174,7 @@ useEscapeClose(
       </div>
       <label class="m3-switch"><input type="checkbox" v-model="lowPerformanceMode" /><span class="track"><span class="thumb"><span v-if="lowPerformanceMode" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
     </div>
+    <GraphicsModeSetting />
         </div>
 
     <!-- 播放源 -->

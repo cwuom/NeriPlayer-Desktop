@@ -36,6 +36,7 @@ import SideNav from '@/components/SideNav.vue'
 import AppToast from '@/components/AppToast.vue'
 import BiliVideoPartsDialog from '@/components/bilibili/BiliVideoPartsDialog.vue'
 import UpdateDialog from '@/components/UpdateDialog.vue'
+import GraphicsCompatNotice from '@/components/graphics/GraphicsCompatNotice.vue'
 import { useUpdateStore } from '@/stores/update'
 import TitleBar from '@/components/TitleBar.vue'
 import i18n, { setLocale } from '@/i18n'
@@ -754,6 +755,7 @@ onUnmounted(() => {
     <AppToast />
     <BiliVideoPartsDialog />
     <UpdateDialog />
+    <GraphicsCompatNotice />
   </div>
 </template>
 

@@ -3,7 +3,7 @@ import { createLogger } from '@/utils/logger'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { isTauri } from '@tauri-apps/api/core'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import i18n, { setViewTransitionSupported } from './i18n'
 import { initTheme } from './utils/theme'
 import { detectPlatform } from './utils/platform'
@@ -60,6 +60,7 @@ async function mountWindow() {
       const root = document.getElementById('app')
       if (root) renderBootFailure(root, error)
     },
+    ready: () => (isTauri() ? invoke('startup_ready') : Promise.resolve()),
   })
 }
 
