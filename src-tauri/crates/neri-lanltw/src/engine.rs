@@ -738,7 +738,10 @@ impl<C: LanClock> LanRoomEngine<C> {
                 target_id: Some(entry.id.clone()),
                 ..LanQueueEdit::default()
             };
-            self.queue.edit(&edit, true, true);
+            // 选择没提交时房间仍停在旧条目，此时起播会让下一次播完又算出同一首
+            if self.queue.edit(&edit, true, true).state.is_none() {
+                return false;
+            }
             self.broadcast_queue();
         }
         self.request_host_stream(&owner, track, 0.0, true);

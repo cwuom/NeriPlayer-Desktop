@@ -559,3 +559,79 @@ fn legacy_selection_can_populate_an_empty_queue_but_cannot_exceed_its_entry_limi
     assert!(full.select_track(&track(2000), false));
     assert_eq!(state(&full).entries.len(), 2000);
 }
+
+fn padded(total: usize) -> Vec<LanTrack> {
+    (0..2_000usize)
+        .map(|index| LanTrack {
+            artist: "a".repeat(400),
+            album: Some("b".repeat(total.saturating_sub(index * 512).min(512))),
+            ..track(index as i32)
+        })
+        .collect()
+}
+
+fn initial(total: usize) -> (LanRoomQueue, LanQueueChange) {
+    let mut queue = LanRoomQueue::default();
+    let change = queue.edit(
+        &LanQueueEdit {
+            tracks: padded(total),
+            current_index: Some(0),
+            ..LanQueueEdit::new("INITIAL")
+        },
+        true,
+        true,
+    );
+    (queue, change)
+}
+
+#[test]
+fn queues_accepted_at_the_size_limit_can_still_advance() {
+    // 找出刚好能被接纳的最大队列：每加一个字节快照就多一个字节
+    let (mut low, mut high) = (0usize, 2_000 * 512);
+    assert!(initial(low).1.error.is_none());
+    assert_eq!(initial(high).1.error, Some("QUEUE_LIMIT"));
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if initial(middle).1.error.is_none() {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let (mut queue, _) = initial(low);
+    // 从最短的条目号选到最长的条目号，再连续切几次让版本号变长，都不能因超限失败
+    let last = state(&queue).entries.last().unwrap().id.clone();
+    for target in [last, state(&queue).entries[0].id.clone()]
+        .into_iter()
+        .cycle()
+        .take(20)
+    {
+        let change = edit(
+            &mut queue,
+            LanQueueEdit {
+                target_id: Some(target.clone()),
+                ..LanQueueEdit::new("SELECT")
+            },
+        );
+        assert_eq!(change.error, None);
+        assert_eq!(state(&queue).current_id.as_deref(), Some(target.as_str()));
+    }
+    assert!(queue.select_track(&state(&queue).entries[1].track.clone(), false));
+}
+
+#[test]
+fn appended_selection_never_carries_local_paths_or_direct_links() {
+    let mut queue = LanRoomQueue::default();
+    let local = LanTrack {
+        media_uri: Some("/Users/me/Music/a.flac".into()),
+        stream_url: Some("https://cdn.example/a.mp3?token=1".into()),
+        stream_urls: vec!["https://cdn.example/a.mp3?token=1".into()],
+        ..track(7)
+    };
+    assert!(queue.select_track(&local, true));
+    let shared = &state(&queue).entries[0].track;
+    assert_eq!(shared.media_uri, None);
+    assert_eq!(shared.stream_url, None);
+    assert!(shared.stream_urls.is_empty());
+    assert_eq!(shared.stable_key, "netease:7");
+}

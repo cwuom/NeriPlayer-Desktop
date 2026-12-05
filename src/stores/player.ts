@@ -1542,6 +1542,8 @@ export const usePlayerStore = defineStore('player', () => {
     progress, interpolatedPositionMs, interpolatedProgress, livePositionMs, isPlaybackClockAdvancing, effectivePlaybackSpeed,
     currentTimeFormatted, durationFormatted,
     initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
+    // 入房前交给后端对齐代际基线（见 lan_cmd）
+    playbackGenerationFloor: () => playbackRequestToken,
     flushPlayerState,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,

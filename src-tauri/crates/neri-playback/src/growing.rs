@@ -1,7 +1,7 @@
 use crate::remote::RemoteReadCancellation;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Condvar, Mutex,
 };
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ struct GrowingAudioInner {
     spool: Option<Mutex<std::fs::File>>,
     cv: Condvar,
     aborted: AtomicBool,
+    /// 正在读这块缓冲的播放源个数
+    sources: AtomicUsize,
 }
 
 struct GrowingAudioState {
@@ -61,6 +63,7 @@ impl GrowingAudioBuffer {
                 spool: tempfile::tempfile().ok().map(Mutex::new),
                 cv: Condvar::new(),
                 aborted: AtomicBool::new(false),
+                sources: AtomicUsize::new(0),
             }),
         }
     }
@@ -196,6 +199,16 @@ impl GrowingAudioBuffer {
 }
 
 impl GrowingAudioReader {
+    /// 播放源开始读这块缓冲；同一缓冲可以先后交给多个源（seek 重建、局域网重新装载）
+    pub fn attach_source(&self) {
+        self.inner.sources.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 播放源释放；返回 true 表示已经没有源在读，可以停止生产者
+    pub fn detach_source(&self) -> bool {
+        self.inner.sources.fetch_sub(1, Ordering::AcqRel) == 1
+    }
+
     pub fn abort(&self) {
         self.inner.aborted.store(true, Ordering::SeqCst);
         // 必须持锁置 complete 后再 notify：read 的临界区存在「已检查

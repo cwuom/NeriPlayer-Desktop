@@ -2447,3 +2447,18 @@ fn start_gate_delay_inserts_silence_before_the_next_sample() {
     assert!((output[48] - 1.0 / 100_000.0).abs() < 1e-9);
     super::start_gate::reset_for_test();
 }
+
+/// LAN re-prepares the same resource: releasing the replaced source must not abort the buffer the new one reads
+#[test]
+fn replacing_a_growing_source_keeps_the_shared_buffer_alive() {
+    use crate::growing::GrowingAudioBuffer;
+
+    let buffer = GrowingAudioBuffer::new();
+    buffer.append(&[1, 2, 3]);
+    let old = super::AudioSource::growing(buffer.reader(), 0);
+    let new = super::AudioSource::growing(buffer.reader(), 0);
+    drop(old);
+    assert!(!buffer.is_aborted());
+    drop(new);
+    assert!(buffer.is_aborted());
+}

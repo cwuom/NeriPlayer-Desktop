@@ -1037,7 +1037,10 @@ impl Session {
             self.pending_playback_revision = -1;
         }
         if code == "LOADING" {
-            self.ui.error = None;
+            self.ui.error = self
+                .ui
+                .audio_suspended
+                .then(|| "AUDIO_SUSPENDED".to_string());
             self.ui.preparing = true;
         } else {
             self.ui.error = Some(code.to_string());
@@ -1047,8 +1050,11 @@ impl Session {
     }
 
     pub(super) fn clear_error(&mut self) {
-        self.ui.error = None;
-        self.ui.audio_suspended = false;
+        // 挂起只由用户恢复解除；期间照常准备的新曲目不能把提示清掉
+        self.ui.error = self
+            .ui
+            .audio_suspended
+            .then(|| "AUDIO_SUSPENDED".to_string());
         self.ui.preparing = false;
         self.ui.received_bytes = 0;
         self.ui.total_bytes = 0;
@@ -1102,6 +1108,11 @@ impl Session {
                     self.report_error("NETWORK");
                     return;
                 }
+                // 本机挂起时的播放键只恢复本机：重新对齐房间，而不是去暂停或重试整个房间
+                if self.ui.audio_suspended && matches!(intent.as_str(), "TOGGLE" | "PLAY_PAUSE") {
+                    self.resync();
+                    return;
+                }
                 let intent = if intent == "TOGGLE" {
                     play_pause_intent(&self.client_state(), self.output.play_scheduled())
                         .to_string()
@@ -1144,15 +1155,8 @@ impl Session {
                     self.nudge_changed(next - previous);
                 }
             }
-            UiCommand::Sync => {
-                self.output.reset_recovery();
-                self.send(LanMessage::new("SYNC"));
-            }
-            UiCommand::Suspend => {
-                // 与 Android 的本机音频挂起一致：本机先静音，再按可重试的装载失败上报，房间保持等待重试
-                self.ui.audio_suspended = true;
-                self.fail_output("AUDIO_SUSPENDED");
-            }
+            UiCommand::Sync => self.resync(),
+            UiCommand::Suspend => self.suspend(),
             UiCommand::PublishSource {
                 request,
                 source,
@@ -1349,6 +1353,24 @@ impl Session {
                 });
             }
         }
+    }
+
+    /// 本机安全暂停（睡眠定时、输出设备拔出）：只静音这台设备，房间和其他成员照常播放。
+    /// 主控的本机输出决定房间何时播完，主控的安全暂停由前端转成房间暂停
+    fn suspend(&mut self) {
+        self.ui.audio_suspended = true;
+        self.output.silence_local(&self.app);
+        self.report_error("AUDIO_SUSPENDED");
+    }
+
+    /// 重新对齐房间；本机挂起也由此解除
+    fn resync(&mut self) {
+        if self.ui.audio_suspended {
+            self.ui.audio_suspended = false;
+            self.ui.error = None;
+        }
+        self.output.reset_recovery();
+        self.send(LanMessage::new("SYNC"));
     }
 
     fn stalled(&mut self, generation: u64) {

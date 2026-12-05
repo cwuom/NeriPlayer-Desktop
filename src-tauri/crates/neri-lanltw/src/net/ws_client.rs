@@ -12,6 +12,8 @@ use super::clock::now_ms;
 use super::ws_server::{MAX_MESSAGE_BYTES, ROOM_DESTROYED_CLOSE_CODE};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// 主控不再读取时发送缓冲会被填满，写入不能无限等待，否则既收不到消息也无法离房
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_QUEUED: usize = 256;
 
 #[derive(Debug)]
@@ -51,7 +53,8 @@ impl LanWsClient {
                 return;
             };
             let (mut write, mut read) = socket.split();
-            if write.send(Message::Text(hello)).await.is_err() {
+            let sent = tokio::time::timeout(WRITE_TIMEOUT, write.send(Message::Text(hello))).await;
+            if !matches!(sent, Ok(Ok(()))) {
                 let _ = events.send(ClientEvent::Failed);
                 return;
             }
@@ -63,7 +66,8 @@ impl LanWsClient {
                             let _ = tokio::time::timeout(Duration::from_millis(500), write.send(Message::Close(Some(frame)))).await;
                             break None;
                         };
-                        if write.send(Message::Text(text)).await.is_err() {
+                        let sent = tokio::time::timeout(WRITE_TIMEOUT, write.send(Message::Text(text))).await;
+                        if !matches!(sent, Ok(Ok(()))) {
                             break Some(ClientEvent::Failed);
                         }
                     }

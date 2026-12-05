@@ -164,9 +164,20 @@ impl Output {
         let Some((_, media_id)) = self.pending_ready.as_ref() else {
             return false;
         };
-        self.download.as_ref().is_some_and(|download| {
-            download.media_id == *media_id && download.complete_file && !download.done
-        })
+        let download = self
+            .download
+            .as_ref()
+            .filter(|download| download.media_id == *media_id);
+        // 下载记录被移走（失败或换源）时以绑定的资源为准：整份文件必须有校验通过的记录
+        let complete_file = download.map_or_else(
+            || {
+                self.bound.as_ref().is_some_and(|(_, resource)| {
+                    resource.media_id == *media_id && resource.complete_file().is_some()
+                })
+            },
+            |download| download.complete_file,
+        );
+        complete_file && !download.is_some_and(|download| download.done)
     }
 
     fn mark_downloaded(&mut self, media_id: &str) -> bool {
@@ -343,6 +354,13 @@ async fn download(
     }
     if received == 0 {
         return fail("SOURCE");
+    }
+    // 摘要只说明收到的字节没被改过，短了的响应体同样不是完整文件
+    if resource
+        .byte_length
+        .is_some_and(|length| length != received)
+    {
+        return fail("AUDIO_CONTENT");
     }
     buffer.finish();
     report(received, received.max(total));
@@ -665,6 +683,11 @@ impl Session {
             self.reject_barrier(message, media_id);
             return;
         }
+        if self.ui.audio_suspended {
+            // 本机挂起期间照常参与房间的准备与屏障，只是不出声
+            self.output.armed = None;
+            return;
+        }
         let target = at - self.offset - f64::from(self.ui.nudge_ms);
         let late = now_ms() - target;
         if late > MAX_LATE_COMMIT_MS {
@@ -910,6 +933,15 @@ impl Session {
                     return;
                 }
                 self.output.download = None;
+                // 校验失败的资源不能再按预缓冲报告就绪
+                if self
+                    .output
+                    .pending_ready
+                    .as_ref()
+                    .is_some_and(|(_, pending)| *pending == media_id)
+                {
+                    self.output.pending_ready = None;
+                }
                 self.report_error(code);
                 let revision = self.output.revision;
                 self.send(LanMessage {
@@ -1088,6 +1120,23 @@ mod tests {
         assert!(output.awaiting_complete_file());
         assert!(output.mark_downloaded("m"));
         assert!(!output.awaiting_complete_file());
+    }
+
+    #[tokio::test]
+    async fn complete_files_without_a_verified_download_stay_pending() {
+        let resource = neri_lanltw::model::LanStreamResource {
+            media_id: "00000000-0000-4000-8000-000000000001".into(),
+            mime_type: "audio/flac".into(),
+            byte_length: Some(10),
+            sha256: Some("a".repeat(64)),
+            ..Default::default()
+        };
+        let output = Output {
+            bound: Some((neri_lanltw::model::LanTrack::default(), resource.clone())),
+            pending_ready: Some((Some(3), resource.media_id.clone())),
+            ..Output::default()
+        };
+        assert!(output.awaiting_complete_file());
     }
 
     #[tokio::test]

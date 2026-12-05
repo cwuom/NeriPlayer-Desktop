@@ -101,9 +101,19 @@ impl GenerationToken {
 
 struct GrowingSourceLifetime(GrowingAudioReader);
 
+impl GrowingSourceLifetime {
+    fn new(reader: GrowingAudioReader) -> Self {
+        reader.attach_source();
+        Self(reader)
+    }
+}
+
 impl Drop for GrowingSourceLifetime {
     fn drop(&mut self) {
-        self.0.abort();
+        // 换源时新源可能沿用同一块缓冲：只有最后一个源释放才中止
+        if self.0.detach_source() {
+            self.0.abort();
+        }
     }
 }
 
@@ -118,7 +128,7 @@ enum AudioSource {
 impl AudioSource {
     fn growing(reader: GrowingAudioReader, hint: u64) -> Self {
         // seek 重建会共享下载缓冲，只有最后一个源释放时才停止生产者
-        let lifetime = Arc::new(GrowingSourceLifetime(reader.clone()));
+        let lifetime = Arc::new(GrowingSourceLifetime::new(reader.clone()));
         Self::Growing(reader, hint, lifetime)
     }
 

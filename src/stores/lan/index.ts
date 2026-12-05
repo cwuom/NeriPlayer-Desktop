@@ -173,6 +173,7 @@ export const useLanStore = defineStore('lan', () => {
       mapped.sources.forEach((item, key) => hostTracks.set(key, item))
       bridge.rememberLocalSession()
       const started = await run('lan_host', {
+        generationFloor: player.playbackGenerationFloor(),
         request: {
           name: name.trim(),
           tracks: mapped.tracks,
@@ -196,7 +197,7 @@ export const useLanStore = defineStore('lan', () => {
     try {
       if (!active.value) hostTracks.clear()
       bridge.rememberLocalSession()
-      await run('lan_join', { address, roomId, name: name.trim() })
+      await run('lan_join', { address, roomId, name: name.trim(), generationFloor: usePlayerStore().playbackGenerationFloor() })
     } finally {
       starting.value = false
     }
@@ -219,12 +220,14 @@ export const useLanStore = defineStore('lan', () => {
     }
   }
 
+  function allowed(intent: string): boolean {
+    if (intent === 'SEEK' || intent === 'NEXT') return canEditQueue.value
+    // 本机挂起时的播放键只恢复这台设备，不需要房间权限
+    return canControlPlayback.value || (state.value.audioSuspended && (intent === 'TOGGLE' || intent === 'PLAY_PAUSE'))
+  }
+
   function request(intent: string, track: unknown, positionSeconds: number) {
-    if (!canControlPlayback.value && intent !== 'SEEK' && intent !== 'NEXT') {
-      toast().error(errorText('DENIED'))
-      return
-    }
-    if ((intent === 'SEEK' || intent === 'NEXT') && !canEditQueue.value) {
+    if (!allowed(intent)) {
       toast().error(errorText('DENIED'))
       return
     }

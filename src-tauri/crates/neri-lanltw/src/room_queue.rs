@@ -64,7 +64,9 @@ impl LanRoomQueue {
             return rejected(error);
         };
         committed.revision = revision;
-        if !fits_snapshot(&committed) {
+        // 只换当前曲目的操作不再预留余量；其它修改要为之后的切歌留出空间
+        let reserve = !matches!(kind, "SELECT" | "STEP");
+        if !fits_snapshot(&committed, reserve) {
             self.shuffle_restore = restore;
             return rejected("QUEUE_LIMIT");
         }
@@ -93,17 +95,19 @@ impl LanRoomQueue {
         }
         let previous_id = self.next_id;
         let mut committed = before.clone();
+        let reserve = existing.is_none();
         let selected = if let Some(existing) = existing {
             existing.id.clone()
         } else {
-            let entry = self.entry(track.clone());
+            // 追加进共享队列的条目同样不能带本机路径和直链
+            let entry = self.entry(clean_track(track));
             let id = entry.id.clone();
             committed.entries.push(entry);
             id
         };
         committed.current_id = Some(selected);
         committed.revision = committed.revision.wrapping_add(1);
-        if !fits_snapshot(&committed) {
+        if !fits_snapshot(&committed, reserve) {
             self.next_id = previous_id;
             return false;
         }
@@ -399,12 +403,21 @@ fn clean_track(track: &LanTrack) -> LanTrack {
     }
 }
 
-fn fits_snapshot(queue: &LanQueueState) -> bool {
+/// 切歌只改 currentId（条目号最多 13 位）和版本号：接纳队列时为它们预留空间，
+/// 否则恰好贴着上限的队列会在自然切歌时因超限无法提交
+const SELECTION_HEADROOM: usize = 64;
+
+fn fits_snapshot(queue: &LanQueueState, reserve: bool) -> bool {
     let message = LanMessage {
         queue_state: Some(queue.clone()),
         ..LanMessage::new("LAN_QUEUE_STATE")
     };
-    encode(&message).is_ok_and(|text| text.len() <= MAX_BYTES)
+    let limit = if reserve {
+        MAX_BYTES - SELECTION_HEADROOM
+    } else {
+        MAX_BYTES
+    };
+    encode(&message).is_ok_and(|text| text.len() <= limit)
 }
 
 fn select(edit: &LanQueueEdit, mut before: LanQueueState) -> Option<LanQueueState> {

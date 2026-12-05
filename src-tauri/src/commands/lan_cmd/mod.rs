@@ -1,13 +1,23 @@
 //! 局域网一起听命令：前端只发意图，房间协议和播放调度都在 `crate::lan`
 
 use neri_lanltw::model::{LanPermissions, LanQueueEdit, LanTrack};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::lan::{LanHostRequest, LanService, LanUiState, PublishedSource, Start, UiCommand};
 use neri_common::error::{AppError, AppResult};
 
 fn lan_error(error: String) -> AppError {
     AppError::Other(error)
+}
+
+/// 前端的播放请求号从启动时刻起算，后端代际在冷启动时从 0 起算。
+/// 入房前把后端抬到前端的基线，房间装载递增出的代际才会被前端认作当前请求
+fn raise_generation_floor(app: &AppHandle, floor: Option<u64>) {
+    if let Some(floor) = floor {
+        app.state::<crate::state::AppState>()
+            .playback_generation
+            .fetch_max(floor, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 #[tauri::command]
@@ -18,9 +28,11 @@ pub fn lan_state(service: State<'_, LanService>) -> LanUiState {
 #[tauri::command]
 pub async fn lan_host(
     request: LanHostRequest,
+    generation_floor: Option<u64>,
     app: AppHandle,
     service: State<'_, LanService>,
 ) -> AppResult<()> {
+    raise_generation_floor(&app, generation_floor);
     service
         .start(&app, Start::Host(request))
         .await
@@ -32,9 +44,11 @@ pub async fn lan_join(
     address: String,
     room_id: Option<String>,
     name: String,
+    generation_floor: Option<u64>,
     app: AppHandle,
     service: State<'_, LanService>,
 ) -> AppResult<()> {
+    raise_generation_floor(&app, generation_floor);
     service
         .start(
             &app,

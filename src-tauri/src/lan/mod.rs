@@ -141,6 +141,8 @@ struct Running {
 #[derive(Default)]
 pub struct LanService {
     running: tokio::sync::Mutex<Option<Running>>,
+    /// 播放器线程的通知走这里：命令占着 running 锁时也不能丢掉播完或断流
+    player_events: Mutex<Option<mpsc::UnboundedSender<session::Input>>>,
     state: Mutex<Option<LanUiState>>,
     nudge_ms: AtomicI32,
     discovery: Mutex<Option<Arc<LanDiscovery>>>,
@@ -201,11 +203,13 @@ impl LanService {
         let nudge = self.nudge_ms.load(Ordering::Acquire);
         let (tx, rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(session::run(app.clone(), start, nudge, tx.clone(), rx));
+        *self.player_events.lock() = Some(tx.clone());
         *running = Some(Running { tx, task });
         Ok(())
     }
 
     pub async fn leave(&self, app: &AppHandle) {
+        *self.player_events.lock() = None;
         if let Some(previous) = self.running.lock().await.take() {
             stop_running(previous).await;
         }
@@ -261,20 +265,17 @@ impl LanService {
 
     /// 播放器报告自然播完；只有本会话驱动的那一代才算房间曲目结束
     pub fn track_ended(&self, generation: u64) {
-        if let Ok(running) = self.running.try_lock() {
-            if let Some(running) = running.as_ref() {
-                let _ = running.tx.send(session::Input::TrackEnded(generation));
-            }
-        }
+        self.notify(session::Input::TrackEnded(generation));
     }
-}
 
-impl LanService {
+    /// 播放器报告断流；会话按代际判断是不是自己驱动的输出
     pub fn playback_stalled(&self, generation: u64) {
-        if let Ok(running) = self.running.try_lock() {
-            if let Some(running) = running.as_ref() {
-                let _ = running.tx.send(session::Input::Stalled(generation));
-            }
+        self.notify(session::Input::Stalled(generation));
+    }
+
+    fn notify(&self, input: session::Input) {
+        if let Some(tx) = self.player_events.lock().as_ref() {
+            let _ = tx.send(input);
         }
     }
 }

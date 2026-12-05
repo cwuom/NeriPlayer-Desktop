@@ -94,8 +94,18 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     return null
   }
 
-  async function lanTrackFor(track: TrackInfo): Promise<ListenTogetherTrack | null> {
+  // 映射本地曲目要逐首算摘要：期间换了播放选择或离开了房间，旧结果不能再提交
+  let choice = 0
+  let session = 0
+  const claimChoice = () => ++choice
+
+  function still(expectedChoice: number, expectedSession: number) {
+    return expectedChoice === choice && expectedSession === session
+  }
+
+  async function lanTrackFor(track: TrackInfo, valid: () => boolean): Promise<ListenTogetherTrack | null> {
     const lanTrack = await toLanTrack(track)
+    if (!valid()) return null
     if (!lanTrack) return fail('UNSUPPORTED_TRACK')
     if (!reachable(lanTrack)) return fail('PRIVATE_SOURCE')
     if (ctx.state.value.hosting) ctx.hostTracks.set(lanTrack.stableKey, track)
@@ -105,14 +115,19 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
   const handlers: LanTakeoverHandlers = {
     toggle() { ctx.request('TOGGLE', currentLanTrack(), positionSeconds()) },
     pause() { if (ctx.state.value.outputPlaying || ctx.state.value.pendingPlayback) ctx.request('PAUSE', currentLanTrack(), positionSeconds()) },
-    suspend() { ctx.suspend() },
+    // 主控的本机输出决定房间何时播完，主控的安全暂停就是暂停房间；成员只挂起本机
+    suspend() {
+      if (ctx.state.value.hosting) ctx.request('PAUSE', currentLanTrack(), positionSeconds())
+      else ctx.suspend()
+    },
     resume() { if (!ctx.state.value.outputPlaying) ctx.request('PLAY_PAUSE', currentLanTrack(), positionSeconds()) },
     seek(positionMs) { ctx.request('SEEK', currentLanTrack(), Math.max(0, positionMs) / 1000) },
-    next() { ctx.editQueue({ type: 'STEP', placement: 'next' }) },
-    previous() { ctx.editQueue({ type: 'STEP', placement: 'previous' }) },
+    next() { claimChoice(); ctx.editQueue({ type: 'STEP', placement: 'next' }) },
+    previous() { claimChoice(); ctx.editQueue({ type: 'STEP', placement: 'previous' }) },
     playTrack(track) {
+      const token = [claimChoice(), session] as const
       void (async () => {
-        const lanTrack = await lanTrackFor(track)
+        const lanTrack = await lanTrackFor(track, () => still(...token))
         if (!lanTrack) return
         const existing = entryFor(lanTrack)
         if (existing) ctx.editQueue({ type: 'SELECT', targetId: existing.id })
@@ -120,24 +135,29 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       })()
     },
     playQueue(tracks, index) {
+      const token = [claimChoice(), session] as const
       void (async () => {
         const mapped = await toLanQueue(tracks, index, track => ctx.state.value.hosting || !isPrivateChannel(track.channelId))
+        if (!still(...token)) return
         if (mapped.tracks.length === 0) { fail('UNSUPPORTED_TRACK'); return }
         if (ctx.state.value.hosting) mapped.sources.forEach((item, key) => ctx.hostTracks.set(key, item))
         ctx.editQueue({ type: 'REPLACE', tracks: mapped.tracks, currentIndex: Math.max(0, mapped.currentIndex) })
       })()
     },
     playQueueItem(index) {
+      claimChoice()
       const entry = entries()[index]
       if (entry) ctx.editQueue({ type: 'SELECT', targetId: entry.id })
     },
     addNext(track) {
-      void lanTrackFor(track).then(lanTrack => {
+      const current = session
+      void lanTrackFor(track, () => current === session).then(lanTrack => {
         if (lanTrack) ctx.editQueue({ type: 'INSERT', placement: 'next', tracks: [lanTrack] })
       })
     },
     addEnd(track) {
-      void lanTrackFor(track).then(lanTrack => {
+      const current = session
+      void lanTrackFor(track, () => current === session).then(lanTrack => {
         if (lanTrack) ctx.editQueue({ type: 'INSERT', placement: 'end', tracks: [lanTrack] })
       })
     },
@@ -212,6 +232,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
   }
 
   function detach() {
+    session++
     stopWatch?.()
     stopWatch = null
     setLanTakeover(null)

@@ -70,6 +70,7 @@ describe('lan store', () => {
       volume: 1, queue: [] as unknown[], queueIndex: 0, repeatMode: 'off', shuffleEnabled: false, isPlaying: false,
       currentTrack: { id: 'netease:1', title: 'One', artist: 'A', album: '', durationMs: 1000, coverUrl: '', audioUrl: '', source: 'netease' },
       livePositionMs: () => 12_000,
+      playbackGenerationFloor: () => 4242,
       setVolume(value: number) { this.volume = value },
       adopted: [] as unknown[],
       adoptLanPlayback(snapshot: unknown) { (this.adopted as unknown[]).push(snapshot) },
@@ -157,7 +158,13 @@ describe('lan store', () => {
     mocks.takeover!.suspend()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(mocks.calls.some(([command]) => command === 'lan_suspend')).toBe(true)
-    expect(mocks.toasts).toEqual(['t:lan.errors.DENIED', 't:lan.errors.DENIED'])
+    // 挂起后按播放只恢复本机，同样不看房间权限
+    const denied = roomState({ room: { ...roomState().room!, permissions: { playPause: false, seek: false, volume: false } } })
+    emit({ ...denied, audioSuspended: true, error: 'AUDIO_SUSPENDED' })
+    mocks.takeover!.toggle()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.calls.find(([command]) => command === 'lan_request_playback')?.[1]).toMatchObject({ intent: 'TOGGLE' })
+    expect(mocks.toasts).toEqual(['t:lan.errors.DENIED', 't:lan.errors.DENIED', 't:lan.errors.AUDIO_SUSPENDED'])
     expect(lan.errorText('NOPE')).toBe('unknown:NOPE')
     expect(lan.errorText(null)).toBe('')
     mocks.failures.set('lan_join', 'CLOUD_ACTIVE')
@@ -172,6 +179,8 @@ describe('lan store', () => {
     await lan.host(' Desk ')
     const hosted = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as Record<string, unknown>
     expect(hosted).toMatchObject({ name: 'Desk', currentIndex: 0, positionSeconds: 12 })
+    // 冷启动时后端代际从 0 起算，入房前要抬到前端的请求号基线
+    expect(mocks.calls.find(([command]) => command === 'lan_host')![1]!.generationFloor).toBe(4242)
     emit(roomState({ hosting: true }))
     mocks.listeners.get('lan:host_source')!({ payload: { request: 51, generation: 5, track: track('1') } })
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -236,30 +245,49 @@ describe('lan store', () => {
     emit(roomState())
     const takeover = mocks.takeover!
     const online = (id: string) => ({ id: `netease:${id}`, title: id, artist: 'A', album: '', durationMs: 1000, coverUrl: '', audioUrl: '', source: 'netease' })
+    const settle = () => new Promise(resolve => setTimeout(resolve, 10))
     takeover.playTrack(online('1'))
+    await settle()
     takeover.playTrack(online('9'))
     takeover.addNext(online('9'))
     takeover.addEnd(online('9'))
     takeover.addEnd({ ...online('x'), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' })
     takeover.addEnd({ ...online('q'), id: 'qq:1', source: 'qq' })
+    await settle()
     takeover.playQueue([{ ...online('x'), id: 'local:/m/x.flac', source: 'local' }, online('7'), online('8')], 2)
+    await settle()
     takeover.playQueue([{ ...online('q'), id: 'qq:1', source: 'qq' }], 0)
     takeover.resume()
     takeover.move(0, 1)
     takeover.move(1, 1)
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await settle()
     const edits = mocks.calls.filter(([command]) => command === 'lan_queue_edit').map(([, args]) => args!.edit as Record<string, unknown>)
     expect(edits.map(edit => [edit.type, edit.placement ?? edit.targetId ?? edit.currentIndex])).toEqual([
-      ['MOVE', 'after'],
       ['SELECT', 'a'],
       ['REPLACE_CURRENT', undefined],
       ['INSERT', 'next'],
       ['INSERT', 'end'],
       ['REPLACE', 1],
+      ['MOVE', 'after'],
     ])
     // 本地曲目要先算摘要，提示的先后不固定
     expect([...mocks.toasts].sort()).toEqual(['t:lan.errors.PRIVATE_SOURCE', 't:lan.errors.UNSUPPORTED_TRACK', 't:lan.errors.UNSUPPORTED_TRACK'])
     expect(mocks.calls.filter(([command]) => command === 'lan_request_playback').map(([, args]) => args!.intent)).toEqual(['PLAY_PAUSE'])
+  })
+
+  it('drops a slow queue mapping once a newer choice or leaving has replaced it', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState({ hosting: true }))
+    const online = (id: string) => ({ id: `netease:${id}`, title: id, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '', source: 'netease' })
+    // 映射是异步的：完成前用户已经点了队列里的另一首，随后又离开了房间
+    mocks.takeover!.playQueue([online('5'), online('6')], 0)
+    mocks.takeover!.playQueueItem(0)
+    mocks.takeover!.addEnd(online('7'))
+    emit({ ...EMPTY_LAN_STATE })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const edits = mocks.calls.filter(([command]) => command === 'lan_queue_edit').map(([, args]) => (args!.edit as { type: string }).type)
+    expect(edits).toEqual(['SELECT'])
   })
 
   it('gives a member back the playback it had before joining', async () => {
@@ -269,6 +297,7 @@ describe('lan store', () => {
     mocks.player!.queue = [before]
     mocks.player!.shuffleEnabled = true
     await lan.join('10.0.0.2:4000', null, 'Desk')
+    expect(mocks.calls.find(([command]) => command === 'lan_join')![1]).toMatchObject({ generationFloor: 4242 })
     emit(roomState())
     // 未离房就退出时落盘的是进房前的本机播放，而不是房间队列
     expect(mocks.takeover!.persistedSession()).toMatchObject({ index: 0, current: before, positionMs: 12_000, shuffle: true })
@@ -318,6 +347,11 @@ describe('lan store', () => {
     expect(request.currentIndex).toBe(0)
     emit(roomState({ hosting: true }))
     expect(mocks.takeover!.persistedSession()).toBeNull()
+    // 主控的本机输出决定房间进度，主控的安全暂停就是暂停房间
+    mocks.takeover!.suspend()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(mocks.calls.some(([command]) => command === 'lan_suspend')).toBe(false)
+    expect(mocks.calls.find(([command]) => command === 'lan_request_playback')?.[1]).toMatchObject({ intent: 'PAUSE' })
     mocks.listeners.get('lan:host_source')!({ payload: { request: 81, generation: 8, track: { stableKey: request.tracks[0].stableKey, channelId: 'local' } } })
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(mocks.calls.find(([command]) => command === 'lan_publish_source')?.[1]).toEqual({
