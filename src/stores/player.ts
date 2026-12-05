@@ -23,6 +23,7 @@ import { summarizeLogError } from '@/utils/logSanitizer'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
 import { normalizeTrack } from '@/modules/playback/trackModel'
 import type { LyricLine, LyricWord, RepeatMode, TrackInfo } from '@/types/track'
+import { planShuffleModeSteps, runShuffleModeSteps, type ShuffleButtonMode } from '@/modules/playback/heartbeat'
 import {
   BiliVideoSkipTracker, intervalsForBiliVideoSkipPlayback, isBiliVideoSkipTrack, normalizeBiliVideoSkipTarget,
   resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget, type BiliVideoSkipTarget,
@@ -31,6 +32,7 @@ import { createAudioEffects } from './player/audioEffects'
 import { createAudioInfoReaders } from './player/audioInfo'
 import { createCommandSource } from './player/commandSource'
 import { createPlayerEvents } from './player/events'
+import { createHeartbeat } from './player/heartbeat'
 import { createAudioLevel, createProgressDisplay, createSlowLoadingFlag } from './player/playbackIndicators'
 import { createPauseGuard } from './player/pauseGuard'
 import { createPlayerPersistence } from './player/persistence'
@@ -196,6 +198,11 @@ export const usePlayerStore = defineStore('player', () => {
     prefetchIntent, prefetchPlaybackTracks, takePrefetchedPlaybackUrl, hasCompleteCachedAudio,
   } = createPlaybackPrefetch(core)
   const {
+    heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle,
+    releaseHeartbeatOwnership, forgetHeartbeatTrack, clearHeartbeatInsertedSongs, restoreHeartbeatState,
+    isHeartbeatInserted,
+  } = createHeartbeat({ ...core, savePlayerState, maybePrefetchNext })
+  const {
     currentStreamUrl, setResolvedStreamUrls, rememberStreamQualities,
     getCurrentStreamUrl, getCurrentStreamUrls, resolveShareableStreamUrls,
   } = createStreamShare(currentTrack, playbackSourceSettings)
@@ -205,7 +212,8 @@ export const usePlayerStore = defineStore('player', () => {
     needsReload: () => _needsReload,
   })
   const {
-    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, discardSupersededReplay,
+    next, previous, toggleShuffle: toggleShuffleOrder, pendingReplayIndex, addToQueueNext: insertQueueNext,
+    discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, handlePlaybackFailure, recoverStalledPlayback,
   } = createQueueNavigation({
     ...core, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
@@ -215,11 +223,58 @@ export const usePlayerStore = defineStore('player', () => {
   const {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
     toggleRepeatMode, playMode, cyclePlayMode, applyListenTogetherPlaybackMode, localPlaylistIdFor,
-    playAll, shufflePlay, playQueueItem, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
+    playAll: replaceQueueAndPlay, shufflePlay: shuffleQueueAndPlay, playQueueItem, addToQueueEnd: appendToQueue,
+    moveQueueItem, removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
   } = createQueueEditing({
     ...core, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
     rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
   })
+
+  /** 随机与心动互斥：任何入口开随机前都先关心动（对齐 Android turnOffHeartbeatBeforeShuffle） */
+  async function toggleShuffle() {
+    if (!shuffleEnabled.value) turnOffHeartbeatBeforeShuffle()
+    await toggleShuffleOrder()
+  }
+
+  /** 随机键三档（默认 / 随机 / 心动）按计划顺序改两个开关，按钮看到的就是实际生效的 */
+  async function applyShuffleButtonMode(target: ShuffleButtonMode) {
+    await runShuffleModeSteps(planShuffleModeSteps(target, shuffleEnabled.value, heartbeatEnabled.value), {
+      setHeartbeat: setHeartbeatEnabled,
+      setShuffle: enabled => shuffleEnabled.value === enabled ? Promise.resolve() : toggleShuffleOrder(),
+    })
+  }
+
+  function playAll(...args: Parameters<typeof replaceQueueAndPlay>) {
+    clearHeartbeatInsertedSongs()
+    replaceQueueAndPlay(...args)
+  }
+
+  /** 歌单「随机播放」也是开随机的入口，心动要先关；队列整体替换，不必还原 */
+  function shufflePlay(...args: Parameters<typeof shuffleQueueAndPlay>) {
+    if (heartbeatEnabled.value) setHeartbeatEnabled(false, { restoreQueue: false })
+    shuffleQueueAndPlay(...args)
+  }
+
+  function addToQueueNext(track: TrackInfo) {
+    releaseHeartbeatOwnership(track, { playNext: true })
+    insertQueueNext(track)
+  }
+
+  function addToQueueEnd(track: TrackInfo) {
+    releaseHeartbeatOwnership(track)
+    appendToQueue(track)
+  }
+
+  function removeFromQueue(index: number) {
+    const track = queue.value[index]
+    if (track) forgetHeartbeatTrack(track)
+    removeQueueItem(index)
+  }
+
+  function clearQueue() {
+    clearHeartbeatInsertedSongs()
+    clearQueueItems()
+  }
   const {
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
   } = createTrackEditing(currentTrack, queue)
@@ -1479,6 +1534,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   // 初始化：恢复持久化状态
   loadPlayerState()
+  restoreHeartbeatState()
   void applyPersistedSettings()
   void loadDecoderCapabilities()
 
@@ -1487,6 +1543,8 @@ export const usePlayerStore = defineStore('player', () => {
     queueDisplayIndices, queueDisplayCurrentIndex,
     repeatMode, shuffleEnabled, volume, lyrics, playError, isLoadingAudio, isLoadingAudioSlow,
     hasPlaybackSession, loadedPlaybackTrackKey,
+    heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, applyShuffleButtonMode,
+    isHeartbeatInserted,
     audioLevel, beatImpulse, audioInfo, isPlayingFromDownload, isPlayingFromCache,
     lastCommandSource, lastCommandSequence, lastSeekCommand, isRemoteSyncGuardActive, nativeTrackEndCount,
     playbackSpeed, playbackPitch, vinylEffectEnabled, effectivePlaybackPitch, setVinylEffect, setAudioExclusiveMode,

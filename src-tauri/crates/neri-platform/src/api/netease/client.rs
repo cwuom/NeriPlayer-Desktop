@@ -19,6 +19,7 @@ const EAPI_BASE_URL: &str = "https://interface.music.163.com";
 const CLOUDSEARCH_WEAPI_PATH: &str = "/weapi/cloudsearch/get/web";
 const CLOUDSEARCH_EAPI_PATH: &str = "/eapi/cloudsearch/pc";
 const LEGACY_SEARCH_WEAPI_PATH: &str = "/weapi/search/get";
+const PLAYMODE_EAPI_PATH: &str = "/eapi/playmode/intelligence/list";
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const EAPI_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 10; NeriPlayer) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
@@ -1076,6 +1077,50 @@ impl NeteaseClient {
         });
         self.weapi_post(&format!("{}/weapi/album/sublist", BASE_URL), &params)
             .await
+    }
+
+    /// 「我喜欢的音乐」歌单 id，心动模式请求必须带真实 id，不能用 0 占位
+    pub async fn get_liked_playlist(&self, uid: u64) -> AppResult<super::playmode::LikedPlaylist> {
+        let body = self.get_user_playlists(uid, 1000, 0).await?;
+        Ok(super::playmode::parse_liked_playlist(&body, uid))
+    }
+
+    /// 心动模式单页推荐（对齐 Android getPlaymodeIntelligenceListCancellable）。
+    /// 只能走 eapi：明文 POST 只回空 body，api 模式有额外校验；已登录却回 301 时预热会话重试一次
+    pub async fn get_playmode_intelligence(
+        &self,
+        song_id: u64,
+        playlist_id: u64,
+        start_music_id: u64,
+        count: u32,
+    ) -> AppResult<Value> {
+        let params = json!({
+            "songId": song_id.to_string(),
+            "type": "fromPlayOne",
+            "playlistId": playlist_id.to_string(),
+            "startMusicId": start_music_id.to_string(),
+            "count": count.clamp(1, super::playmode::PLAYMODE_PAGE_SIZE).to_string(),
+        });
+        let mut body = self.playmode_eapi_post(&params).await?;
+        if json_i64(&body["code"]) == Some(301) && self.has_login() {
+            self.ensure_weapi_session().await;
+            body = self.playmode_eapi_post(&params).await?;
+        }
+        Ok(body)
+    }
+
+    async fn playmode_eapi_post(&self, params: &Value) -> AppResult<Value> {
+        let encrypted = crypto::eapi_encrypt(PLAYMODE_EAPI_PATH, &serde_json::to_string(params)?);
+        let response = self
+            .send_with_fallback(|client| {
+                client
+                    .post(format!("{EAPI_BASE_URL}{PLAYMODE_EAPI_PATH}"))
+                    .header("User-Agent", EAPI_USER_AGENT)
+                    .header("Referer", BASE_URL)
+                    .form(&[("params", encrypted.as_str())])
+            })
+            .await?;
+        parse_json_response(response, "netease eapi playmode").await
     }
 }
 
