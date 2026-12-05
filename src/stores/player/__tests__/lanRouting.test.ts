@@ -182,6 +182,20 @@ describe('lan adoption', () => {
     expect(hook.startClock).not.toHaveBeenCalled()
   })
 
+  it('keeps a current track that is not in the queue, as after clearing the local queue', () => {
+    const state = core(null)
+    const hook = hooks()
+    const kept = track('k')
+    createLanAdoption(state, hook).adoptLanPlayback({
+      tracks: [], index: -1, current: kept, playing: false, repeat: 'off', shuffle: false, generation: null, positionMs: 900, detached: true,
+    })
+    expect(state.currentTrack.value).toEqual(kept)
+    expect(state.queueIndex.value).toBe(-1)
+    expect(state.hasPlaybackSession.value).toBe(true)
+    expect(hook.markNeedsReload).toHaveBeenCalledWith(true)
+    expect(hook.setRenderedPosition).toHaveBeenCalledWith(900)
+  })
+
   it('clears the player for an empty room and marks a detached engine for reload', () => {
     const state = core(track('a'), true)
     const hook = hooks()

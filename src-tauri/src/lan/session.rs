@@ -442,6 +442,7 @@ impl Session {
         if self.connected && now - self.response_at > LIVENESS_MS {
             self.lost();
         }
+        self.check_underrun();
         self.host_ticks += 1;
         if self.host_ticks >= HOST_TICK_EVERY {
             self.host_ticks = 0;

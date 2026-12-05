@@ -279,6 +279,23 @@ impl Output {
     }
 }
 
+/// 中继在上游 30 秒没有数据时才断开，成员多留一些余量
+const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// 与主控发布整份文件的上限一致
+const MAX_MEDIA_BYTES: i64 = 1024 * 1024 * 1024;
+
+/// 写进本机缓冲之前限制字节数：超出声明长度的不是这份文件，没有声明长度的也不能无限写盘
+fn admit_chunk(received: i64, len: usize, declared: Option<i64>) -> Result<(), &'static str> {
+    let next = received.saturating_add(i64::try_from(len).unwrap_or(i64::MAX));
+    if declared.is_some_and(|length| next > length) {
+        return Err("AUDIO_CONTENT");
+    }
+    if next > MAX_MEDIA_BYTES {
+        return Err("MEMORY_LIMIT");
+    }
+    Ok(())
+}
+
 async fn download(
     client: reqwest::Client,
     endpoint: MediaEndpoint,
@@ -327,10 +344,20 @@ async fn download(
     let mut received = 0i64;
     let mut reported_at = f64::NEG_INFINITY;
     let mut body = response.bytes_stream();
-    while let Some(chunk) = body.next().await {
+    loop {
+        // 起播后准备期限不再生效：连接不再来数据时必须让缓冲失败，房间才能走装载失败的恢复
+        let Ok(next) = tokio::time::timeout(CHUNK_IDLE_TIMEOUT, body.next()).await else {
+            return fail("SOURCE");
+        };
+        let Some(chunk) = next else {
+            break;
+        };
         let Ok(chunk) = chunk else {
             return fail("SOURCE");
         };
+        if let Err(code) = admit_chunk(received, chunk.len(), resource.byte_length) {
+            return fail(code);
+        }
         if let Some(hasher) = hasher.as_mut() {
             hasher.update(&chunk);
         }
@@ -770,6 +797,14 @@ impl Session {
         });
     }
 
+    /// 起播后本机欠载会一直落后于房间：重新进入房间的准备与屏障
+    pub(super) fn check_underrun(&mut self) {
+        let underruns = start_gate::take_underruns();
+        if underruns > 0 && self.output.committed && self.connected && !self.ui.audio_suspended {
+            self.recover();
+        }
+    }
+
     fn recover(&mut self) {
         if self
             .output
@@ -1137,6 +1172,18 @@ mod tests {
             ..Output::default()
         };
         assert!(output.awaiting_complete_file());
+    }
+
+    #[test]
+    fn media_chunks_are_bounded_before_they_reach_the_spool() {
+        use super::{admit_chunk, MAX_MEDIA_BYTES};
+        assert_eq!(admit_chunk(90, 10, Some(100)), Ok(()));
+        assert_eq!(admit_chunk(95, 10, Some(100)), Err("AUDIO_CONTENT"));
+        assert_eq!(admit_chunk(MAX_MEDIA_BYTES - 10, 10, None), Ok(()));
+        assert_eq!(
+            admit_chunk(MAX_MEDIA_BYTES - 10, 11, None),
+            Err("MEMORY_LIMIT")
+        );
     }
 
     #[tokio::test]

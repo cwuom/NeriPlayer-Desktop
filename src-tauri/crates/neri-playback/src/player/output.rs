@@ -524,6 +524,9 @@ fn render_music<T>(
             // 变速器里已经取出的帧和叠加状态照常保留，恢复后接着放
             silent_frames = frames - rendered.frames;
             shared.begin_rebuffering();
+            if !draining {
+                start_gate::record_underrun();
+            }
         }
     }
     shared

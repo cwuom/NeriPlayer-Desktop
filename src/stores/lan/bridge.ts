@@ -6,9 +6,9 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { watch, type Ref, type WatchStopHandle } from 'vue'
 import i18n from '@/i18n'
 import { usePlayerStore } from '@/stores/player'
-import { setLanTakeover, type LanTakeoverHandlers } from '@/stores/player/lanTakeover'
+import { setLanTakeover, type LanPersistedSession, type LanTakeoverHandlers } from '@/stores/player/lanTakeover'
 import { useToastStore } from '@/stores/toast'
-import type { RepeatMode, TrackInfo } from '@/types/track'
+import type { TrackInfo } from '@/types/track'
 import type { ListenTogetherTrack } from '@/stores/listenTogether/protocol'
 import { fromLanTrack, isPrivateChannel, fromWireModes, REPEAT_TO_WIRE, toLanQueue, toLanTrack } from './tracks'
 import type { LanPresentation, LanQueueEdit, LanUiState } from './types'
@@ -22,13 +22,8 @@ interface BridgeContext {
   suspend: () => void
 }
 
-interface LocalSession {
-  tracks: TrackInfo[]
-  index: number
-  positionMs: number
-  repeat: RepeatMode
-  shuffle: boolean
-}
+// 当前曲目单独记下：清空队列后仍在播放的那首不在队列里
+type LocalSession = LanPersistedSession
 
 export function createLanPlayerBridge(ctx: BridgeContext) {
   let stopWatch: WatchStopHandle | null = null
@@ -186,8 +181,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       ctx.editQueue({ type: 'MODE', repeatMode: REPEAT_TO_WIRE[repeat], shuffleEnabled: shuffle })
     },
     persistedSession() {
-      const saved = guestSession()
-      return saved && { ...saved, current: saved.tracks[saved.index] ?? null }
+      return guestSession()
     },
   }
 
@@ -196,6 +190,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     localSession = {
       tracks: [...player.queue],
       index: player.queueIndex,
+      current: player.currentTrack,
       positionMs: player.livePositionMs(),
       repeat: player.repeatMode,
       shuffle: player.shuffleEnabled,
@@ -225,6 +220,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     return {
       tracks: player.queue.filter(track => track.source !== 'lan'),
       index: Math.max(0, player.queueIndex),
+      current: player.currentTrack?.source === 'lan' ? null : player.currentTrack,
       positionMs: player.livePositionMs(),
       repeat: player.repeatMode,
       shuffle: false,
@@ -240,6 +236,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     usePlayerStore().adoptLanPlayback({
       tracks: restore.tracks,
       index: restore.index,
+      current: restore.current,
       playing: false,
       repeat: restore.repeat,
       shuffle: restore.shuffle,

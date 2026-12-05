@@ -109,6 +109,8 @@ export interface LanPlaybackSnapshot {
   playing: boolean
   repeat: RepeatMode
   shuffle: boolean
+  /** 不在队列里的当前曲目（清空队列后仍在播放的那首）；队列里有对应条目时以条目为准 */
+  current?: TrackInfo | null
   generation: number | null
   positionMs?: number | null
   /** 离开房间后交还本地播放：引擎里还是房间音频，下次播放必须重新装载 */
@@ -167,7 +169,7 @@ export function createLanAdoption(core: AdoptionState, hooks: LanAdoptionHooks) 
   }
 
   function adoptLanPlayback(snapshot: LanPlaybackSnapshot) {
-    const current = snapshot.tracks[snapshot.index] ?? null
+    const current = snapshot.tracks[snapshot.index] ?? snapshot.current ?? null
     const trackChanged = core.currentTrack.value?.id !== current?.id
     adoptQueue(snapshot, current)
     adoptTrack(snapshot, current, trackChanged)

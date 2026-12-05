@@ -1121,9 +1121,15 @@ export const usePlayerStore = defineStore('player', () => {
    * - repeat_all: next(force=true) 强制推进
    * - off: 还有下一首则推进，否则停止播放但保留队列
    */
+  async function stopLanAtTrackEnd() {
+    if (sleepTimerMode.value !== 'end_of_track') return
+    await pause('local_safety')
+    cancelSleepTimer()
+  }
+
   async function handleTrackEnded() {
-    // 局域网房间由主控上报播完并决定下一首，本机不推进
-    if (lanTakeover()) return
+    // 局域网房间由主控上报播完并决定下一首，本机不推进；播完即停的睡眠定时只停这台设备
+    if (lanTakeover()) return stopLanAtTrackEnd()
     const finishedRequestToken = playbackRequestToken
     // Track End 去重：200ms ticker 可能重复触发
     const trackId = currentTrack.value?.id ?? null
@@ -1205,6 +1211,10 @@ export const usePlayerStore = defineStore('player', () => {
       playbackRequestToken = generation
       loadedPlaybackRequestToken = generation
       loadedPlaybackTrackKey.value = trackKey
+      // 上一代（本机播放）还没确认的 seek 不能拿来过滤房间推来的位置
+      deferredPlaybackSeek = null
+      pendingSeek = null
+      seekGuardUntil = 0
     },
     markNeedsReload: (value) => { _needsReload = value },
     startClock: startInterpolationFromRenderedPosition,

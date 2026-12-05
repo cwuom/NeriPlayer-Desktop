@@ -22,6 +22,8 @@ struct Gate {
     sample_rate: AtomicU32,
     /// 待生效的帧偏移：正数是还要插入的静音帧，负数是还要跳过的样本帧
     pending_shift_frames: AtomicI64,
+    /// 按计划起播之后的欠载次数
+    underruns: AtomicU64,
 }
 
 impl Gate {
@@ -35,6 +37,7 @@ impl Gate {
             started_ns: AtomicU64::new(0),
             sample_rate: AtomicU32::new(48_000),
             pending_shift_frames: AtomicI64::new(0),
+            underruns: AtomicU64::new(0),
         }
     }
 }
@@ -61,6 +64,7 @@ fn gate() -> &'static Gate {
 /// 关闭闸门：之后的回调只写静音，直到 [`release_at`] 或 [`open`]
 pub fn hold() {
     gate().started_ns.store(0, Ordering::Release);
+    gate().underruns.store(0, Ordering::Release);
     gate().pending_shift_frames.store(0, Ordering::Release);
     gate().target_ns.store(HOLD, Ordering::Release);
 }
@@ -116,6 +120,18 @@ pub fn shift_ms(delta_ms: i64) {
     gate()
         .pending_shift_frames
         .fetch_sub(frames, Ordering::AcqRel);
+}
+
+/// 欠载后本机会从同一样本接着放，时钟就此落后于房间；只记按计划起播之后的
+pub(super) fn record_underrun() {
+    if gate().started_ns.load(Ordering::Acquire) != 0 {
+        gate().underruns.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// 取走累计的欠载次数，由房间会话决定是否重新对齐
+pub fn take_underruns() -> u64 {
+    gate().underruns.swap(0, Ordering::AcqRel)
 }
 
 pub(super) fn record_callback(latency_ns: Option<u64>) {
@@ -188,6 +204,7 @@ fn frames_for_ns(ns: u64, sample_rate: u32) -> u64 {
 #[cfg(test)]
 pub(super) fn reset_for_test() {
     open();
+    gate().underruns.store(0, Ordering::Release);
     gate().output_latency_ns.store(0, Ordering::Release);
     gate().started_ns.store(0, Ordering::Release);
 }

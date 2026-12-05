@@ -2462,3 +2462,28 @@ fn replacing_a_growing_source_keeps_the_shared_buffer_alive() {
     drop(new);
     assert!(buffer.is_aborted());
 }
+
+#[test]
+fn start_gate_counts_underruns_only_after_a_scheduled_start() {
+    super::start_gate::reset_for_test();
+    let shared = gated_shared(96);
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = vec![0.5f32; 2_400];
+    // 普通本地播放的欠载不归房间管
+    callback.render(&shared, &mut output, &counters);
+    assert_eq!(super::start_gate::take_underruns(), 0);
+
+    let shared = gated_shared(96);
+    let mut callback = CallbackState::new(&shared);
+    super::start_gate::hold();
+    super::start_gate::release_at(crate::metrics::monotonic_ns());
+    callback.render(&shared, &mut output, &counters);
+    assert_ne!(super::start_gate::started_ns(), 0);
+    assert!(
+        super::start_gate::take_underruns() > 0,
+        "按计划起播后的欠载要报告给房间"
+    );
+    assert_eq!(super::start_gate::take_underruns(), 0);
+    super::start_gate::reset_for_test();
+}

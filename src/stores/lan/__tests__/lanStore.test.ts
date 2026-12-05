@@ -324,6 +324,19 @@ describe('lan store', () => {
     expect(restored.tracks).toEqual([before])
   })
 
+  it('restores the playing track a member had after clearing its queue', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const before = mocks.player!.currentTrack
+    mocks.player!.queue = []
+    mocks.player!.queueIndex = -1
+    await lan.join('10.0.0.2:4000', null, 'Desk')
+    emit(roomState())
+    emit({ ...EMPTY_LAN_STATE, engineGeneration: 13 })
+    const restored = (mocks.player!.adopted as Array<Record<string, unknown>>).at(-1)!
+    expect(restored).toMatchObject({ tracks: [], index: -1, current: before, detached: true })
+  })
+
   it('toasts each new room error once and stays quiet while loading', async () => {
     const lan = useLanStore()
     await lan.init()
