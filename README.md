@@ -151,6 +151,8 @@ NeriPlayer Desktop 使用 **Vue 3 + TypeScript** 构建界面，
 4. 启动后按需在设置中登录网易云、Bilibili 或 YouTube，也可先导入本地音乐
 5. 根据需要调整输出设备、播放音质、下载目录、歌词和快捷键；同步服务另行配置
 
+Windows 上双击后没有窗口、窗口一直空白或黑屏，见 [Windows 启动与显卡兼容](#windows-启动与显卡兼容)。
+
 Windows 安装包当前未做代码签名。macOS 使用 ad-hoc 签名，未经 Apple 公证；
 请先阅读发布附带的 `macOS-install.txt`，系统拦截的处理方式参考
 [Apple 官方说明](https://support.apple.com/en-us/102445)。
@@ -451,6 +453,8 @@ WebDAV 远端同样不是端到端加密备份，用户名、密码与配置导�
 2. 在设置页连续点击**版本号 7 次**开启开发者模式，进入 Debug 查看最近日志、崩溃报告或导出调试报告
 3. 需要持久日志时，在设置中开启文件日志并重启应用后重新复现；日志级别调整即时生效
 4. 前往 [Issues](https://github.com/cwuom/NeriPlayer-Desktop/issues)，使用相应模板提交
+5. Windows 上打不开时进不了设置页，直接附上 `%APPDATA%\NeriPlayer\logs\crashes` 里的崩溃报告与
+   `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`（见 [Windows 启动与显卡兼容](#windows-启动与显卡兼容)）
 
 播放或歌词问题请说明平台、曲目版本和操作过程；跨端问题请同时提供桌面、Android 与服务端版本。
 分享日志前检查个人路径、临时播放地址与凭据，不要附上完整配置或数据库。
@@ -483,6 +487,32 @@ WebDAV 远端同样不是端到端加密备份，用户名、密码与配置导�
   应用在 2.54.x 上默认退回旧合成器规避（`WEBKIT_USE_SKIA_FOR_COMPOSITION=0`），但首次运行仍会关闭动态背景并提示；仍有闪烁时可按 [贡献指南](./CONTRIBUTING.md#调试与日志--debugging--logs)排查。
 - **同步边界**：远端只同步元数据；本地音频、下载、设备路径和账号授权需另行准备。
   V4 升级和多设备并发仍应先备份并确认客户端兼容。
+
+### Windows 启动与显卡兼容
+
+界面运行在 Microsoft Edge WebView2 里，渲染依赖显卡驱动。部分驱动（版本较旧、只有「Microsoft 基本显示适配器」，
+或 LTSC、精简版系统上装得不全的驱动）会让 WebView2 的 GPU 进程起不来，表现为双击后没有窗口，或窗口一直空白、黑屏。
+同一安装包在另一台电脑上正常，多半就是这个原因。
+
+- **自动处理**：默认由 WebView2 按显卡与驱动决定是否启用硬件加速，遇到驱动黑名单会自己退回软件渲染。
+  启动时 WebView2 报告浏览器进程退出或 GPU 进程反复崩溃，应用会关闭硬件加速、改用兼容渲染并自动重启；
+  进程直接崩溃或被结束、来不及处理时，接连两次没出界面，下次启动也会切换。切换后会弹出说明。
+- **手动进入**：
+  - 按住 Shift 键启动 NeriPlayer，直到窗口出现：改用兼容渲染并保存，之后正常启动也沿用；
+  - 给快捷方式的目标加上 `--safe-mode`（同 `--disable-gpu`），只对这一次生效；
+  - 设置环境变量 `NERI_GRAPHICS_MODE=compatibility`（`auto` 恢复自动），只对带这个变量的启动生效；
+  - 能进界面时，在「设置 → 动效设置 → 兼容渲染模式」开关，重启后生效。
+- **代价与冲突**：兼容渲染由 CPU 绘制界面，动效比硬件加速慢，可同时打开「低性能模式」；只影响界面，不影响音频解码和播放。
+  启动参数与环境变量的优先级高于设置里的选择，同时存在时以启动参数为准。
+  从显卡厂商官网（AMD、Intel、NVIDIA）更新驱动后，可以关掉兼容渲染再试；Windows 更新推送的通用驱动有时不够新。
+- **其他常见原因**：
+  - WebView2 被「去 Edge」或系统精简工具删除：安装程序会重新安装；离线电脑请从微软下载 WebView2 Evergreen 独立安装包。
+  - 往其他进程注入 DLL 的软件（部分安全软件、录屏或游戏叠加层、加速器）可能让 WebView2 崩溃或白屏，
+    可把 `NeriPlayer.exe` 与 `msedgewebview2.exe` 加入例外，或改用兼容渲染。
+  - 远程桌面、没有显卡直通的虚拟机里 WebView2 本来就是软件渲染，界面偏慢属于预期。
+- **需要反馈时**：日志与崩溃报告在 `%APPDATA%\NeriPlayer\logs`，其中 `crashes\` 收录 panic 与原生崩溃（访问违例等），
+  报告里有系统版本（含 LTSC 标记）、CPU、显卡及驱动版本、WebView2 版本和出错模块；启动记录在
+  `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`。
 
 ---
 
