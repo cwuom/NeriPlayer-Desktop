@@ -120,23 +120,34 @@ fn release_needed(holds_exclusive: bool, next_exclusive: bool) -> bool {
     holds_exclusive || next_exclusive
 }
 
-/// 按设备档案建流：请求了独占就先试独占，失败（设备被占用、格式不支持）回退共享流。
-/// 独占流沿用共享混音格式的采样率和声道数，所以回退不需要重建 ring 与时钟
-pub(super) fn open_output_stream(
-    profile: &OutputDeviceProfile,
-    shared: Arc<PlaybackShared>,
-    loopback_tx: mpsc::Sender<AudioCmd>,
-    playback_generation: u64,
-) -> Result<OutputStream, String> {
+/// 建流前先定下的会话采样率；ring、时钟、重采样和音效都按它建
+pub(super) struct OutputPlan {
+    pub(super) sample_rate: u32,
+    /// 已协商好、占着设备的独占流，等会话状态建好后再交回调
+    #[cfg(target_os = "windows")]
+    exclusive: Option<super::wasapi_exclusive::PendingExclusiveStream>,
+}
+
+/// 请求了独占就先按音源采样率协商独占流，设备不支持该采样率时用混音格式；
+/// 独占打不开（设备被占用、格式都不支持）回退共享流，采样率跟着回到混音格式
+pub(super) fn plan_output(profile: &OutputDeviceProfile, source_rate: u32) -> OutputPlan {
+    let mix_rate = profile.config.sample_rate.0;
     #[cfg(target_os = "windows")]
     if profile.exclusive {
-        match build_exclusive_stream(
-            profile,
-            Arc::clone(&shared),
-            loopback_tx.clone(),
-            playback_generation,
+        use super::exclusive_format::exclusive_sample_rates;
+        use super::wasapi_exclusive::PendingExclusiveStream;
+        // 默认设备也按名字找：名字就是 cpal 取的端点友好名称，与当前默认端点一致
+        match PendingExclusiveStream::open(
+            Some(profile.name.clone()),
+            exclusive_sample_rates(source_rate, mix_rate),
+            profile.config.channels,
         ) {
-            Ok(stream) => return Ok(OutputStream::Exclusive(stream)),
+            Ok(pending) => {
+                return OutputPlan {
+                    sample_rate: pending.sample_rate,
+                    exclusive: Some(pending),
+                }
+            }
             Err(error) => log::warn!(
                 target: "cpal-output",
                 "exclusive output unavailable on {}, falling back to shared mode: {error}",
@@ -144,6 +155,30 @@ pub(super) fn open_output_stream(
             ),
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = source_rate;
+    OutputPlan {
+        sample_rate: mix_rate,
+        #[cfg(target_os = "windows")]
+        exclusive: None,
+    }
+}
+
+/// 按 plan 建流：已协商好的独占流交上回调，否则建共享流（采样率即混音格式）
+pub(super) fn open_output_stream(
+    plan: OutputPlan,
+    profile: &OutputDeviceProfile,
+    shared: Arc<PlaybackShared>,
+    loopback_tx: mpsc::Sender<AudioCmd>,
+    playback_generation: u64,
+) -> Result<OutputStream, String> {
+    #[cfg(target_os = "windows")]
+    if let Some(pending) = plan.exclusive {
+        return attach_exclusive_stream(pending, shared, loopback_tx, playback_generation)
+            .map(OutputStream::Exclusive);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = plan;
     build_output_stream(
         &profile.device,
         &profile.config,
@@ -173,20 +208,16 @@ fn report_device_lost(
 }
 
 #[cfg(target_os = "windows")]
-fn build_exclusive_stream(
-    profile: &OutputDeviceProfile,
+fn attach_exclusive_stream(
+    pending: super::wasapi_exclusive::PendingExclusiveStream,
     shared: Arc<PlaybackShared>,
     loopback_tx: mpsc::Sender<AudioCmd>,
     playback_generation: u64,
 ) -> Result<super::wasapi_exclusive::ExclusiveStream, String> {
-    use super::wasapi_exclusive::{ExclusiveBuffer, ExclusiveStream};
+    use super::wasapi_exclusive::ExclusiveBuffer;
     let callback_shared = Arc::clone(&shared);
     let mut chain = OutputChain::new(&shared);
-    // 默认设备也按名字找：名字就是 cpal 取的端点友好名称，与当前默认端点一致
-    ExclusiveStream::open(
-        Some(profile.name.clone()),
-        profile.config.sample_rate.0,
-        profile.config.channels,
+    pending.attach(
         move |buffer| match buffer {
             ExclusiveBuffer::F32(output) => render_output(
                 &callback_shared,

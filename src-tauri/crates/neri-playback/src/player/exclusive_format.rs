@@ -1,8 +1,8 @@
 //! WASAPI 独占模式的格式协商（纯计算部分，三端都编译以便单测）
 //!
 //! 独占模式绕过系统混音器，设备只接受它硬件真正支持的格式，所以按「32 位浮点 →
-//! 32 位整数 → 24 位有效位的 32 位容器 → 16 位整数」依次尝试。采样率和声道数沿用
-//! 共享模式的混音格式：这样独占失败回退共享流时，ring、时钟和重采样都不需要重建。
+//! 32 位整数 → 24 位有效位的 32 位容器 → 16 位整数」依次尝试。采样率先试音源的原生
+//! 采样率（直通、不经重采样），设备不支持再退回共享模式的混音格式；声道数沿用混音格式。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -96,6 +96,43 @@ pub fn frames_to_hns(frames: u32, sample_rate: u32) -> i64 {
     ((10_000_000u64 * u64::from(frames) + rate / 2) / rate) as i64
 }
 
+#[cfg(any(target_os = "windows", test))]
+/// 独占流依次尝试的采样率：先按音源采样率直通，设备不支持再用混音格式。
+/// 混音格式是用户在系统里设的固定值（常见 48k/192k），一直用它就是每首歌都在重采样
+pub fn exclusive_sample_rates(source_rate: u32, mix_rate: u32) -> Vec<u32> {
+    let mut rates = Vec::with_capacity(2);
+    for rate in [source_rate, mix_rate] {
+        if rate > 0 && !rates.contains(&rate) {
+            rates.push(rate);
+        }
+    }
+    rates
+}
+
+#[cfg(any(target_os = "windows", test))]
+/// 独占渲染线程的唤醒统计，暂停或停止时打进日志，用来判断爆音是否出在输出端
+///
+/// 设备每个周期触发一次事件，每次都要在一个周期内交出数据。两次唤醒相隔超过两个
+/// 周期，说明中间那次事件晚了不止一个周期才处理，必然错过了截止时间。
+/// 判据偏保守，只统计确定错过的；ring 欠载另有 underruns 计数
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExclusiveWakeStats {
+    pub wakeups: u64,
+    pub late_wakeups: u64,
+    pub max_gap_us: u64,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl ExclusiveWakeStats {
+    pub fn observe(&mut self, gap_us: u64, period_us: u64) {
+        self.wakeups += 1;
+        self.max_gap_us = self.max_gap_us.max(gap_us);
+        if gap_us > period_us.saturating_mul(2) {
+            self.late_wakeups += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +173,38 @@ mod tests {
         assert_eq!(frames_to_hns(441, 44_100), 100_000);
         assert_eq!(frames_to_hns(448, 44_100), 101_587);
         assert_eq!(frames_to_hns(10, 0), 100_000_000);
+    }
+
+    #[test]
+    fn exclusive_rates_try_source_rate_before_mix_format() {
+        // 回归 #97：系统设成 192k 时 44.1k 的歌也被重采样到 192k 输出
+        assert_eq!(
+            exclusive_sample_rates(44_100, 192_000),
+            vec![44_100, 192_000]
+        );
+        assert_eq!(exclusive_sample_rates(96_000, 48_000), vec![96_000, 48_000]);
+        assert_eq!(exclusive_sample_rates(48_000, 48_000), vec![48_000]);
+        assert_eq!(exclusive_sample_rates(0, 48_000), vec![48_000]);
+        assert!(exclusive_sample_rates(0, 0).is_empty());
+    }
+
+    #[test]
+    fn wake_stats_count_only_gaps_beyond_two_periods_as_late() {
+        let mut stats = ExclusiveWakeStats::default();
+        // 10ms 周期：正常抖动和刚好两个周期都不算错过
+        stats.observe(10_400, 10_000);
+        stats.observe(20_000, 10_000);
+        assert_eq!(stats.late_wakeups, 0);
+        stats.observe(20_001, 10_000);
+        stats.observe(35_000, 10_000);
+        assert_eq!(
+            stats,
+            ExclusiveWakeStats {
+                wakeups: 4,
+                late_wakeups: 2,
+                max_gap_us: 35_000,
+            }
+        );
     }
 
     #[test]
