@@ -504,9 +504,11 @@ pub(super) fn prepare_session(
         );
     }
 
-    let config = &output.config;
-    let channels = usize::from(config.channels.max(1));
-    let sample_rate = config.sample_rate.0.max(1);
+    let channels = usize::from(output.config.channels.max(1));
+    // 独占输出要先按音源采样率协商好设备，会话里的一切都按协商结果建；
+    // 采样率一致时重采样器原样直通，不再把每首歌都转成系统混音格式的采样率
+    let output_plan = plan_output(output, decoder.sample_rate());
+    let sample_rate = output_plan.sample_rate.max(1);
     let capacity_samples = duration_to_frames(PCM_CAPACITY, sample_rate)
         .saturating_mul(channels)
         .max(channels * 2);
@@ -566,6 +568,7 @@ pub(super) fn prepare_session(
     )?;
     let output_started = Instant::now();
     let stream = match open_output_stream(
+        output_plan,
         output,
         Arc::clone(&shared),
         loopback_tx.clone(),
