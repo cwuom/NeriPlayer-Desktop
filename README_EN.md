@@ -533,6 +533,13 @@ When the same installer works on another computer, this is the most likely cause
   its GPU process keeps crashing, the app turns hardware acceleration off, switches to compatibility rendering, and restarts.
   If the process crashes or is ended before it can react, two starts in a row without an interface also switch it on the next start.
   A notice explains the switch.
+- **WebView2 cannot be created** (the startup error mentions `failed to create webview`, often `0x8000FFFF` "Catastrophic failure"):
+  this usually means the WebView2 data folder has broken permissions or contents. The app first recreates the view once. If that
+  fails, it renames `%LOCALAPPDATA%\moe.ouom.neriplayer.desktop\EBWebView` to `EBWebView.broken-<time>` in the same place so
+  WebView2 builds a fresh one, then restarts once with compatibility rendering, and only explains the problem when all of that fails.
+  Settings, playlists, play history, and sign-ins are stored elsewhere and are not affected; the little data the interface keeps
+  there, such as the unfinished download queue, stays in the renamed folder and has to be added again. The folder is moved at most
+  once per run of failures, and old folders are never deleted automatically; remove them by hand once everything works.
 - **Turning it on by hand**:
   - Hold Shift while NeriPlayer starts, until the window appears: compatibility rendering is saved and used on later starts;
   - Add `--safe-mode` (same as `--disable-gpu`) to the shortcut target: applies to that start only;
@@ -544,14 +551,15 @@ When the same installer works on another computer, this is the most likely cause
   After updating the driver from the vendor's website (AMD, Intel, NVIDIA), you can turn compatibility rendering off and try again;
   the generic drivers delivered by Windows Update are sometimes too old.
 - **Other common causes**:
-  - WebView2 removed by "remove Edge" or system-slimming tools: the installer reinstalls it; on offline computers, download the
-    WebView2 Evergreen Standalone Installer from Microsoft.
+  - WebView2 removed by "remove Edge" or system-slimming tools: at startup NeriPlayer offers to download and install it from Microsoft
+    (for the current user only, no administrator rights needed, and only after checking Microsoft's signature), and running the
+    installer again also reinstalls it; on offline computers, download the WebView2 Evergreen Standalone Installer from Microsoft.
   - Software that injects DLLs into other processes (some security suites, recording or game overlays, network accelerators) can crash
     WebView2 or leave it blank. Add `NeriPlayer.exe` and `msedgewebview2.exe` as exceptions, or use compatibility rendering.
   - Remote Desktop and virtual machines without GPU passthrough always render WebView2 in software; a slower interface is expected there.
-- **Reporting**: logs and crash reports are in `%APPDATA%\NeriPlayer\logs`. The `crashes\` folder holds panic and native crash reports
-  (access violations and similar) with the OS version (including an LTSC marker), CPU, GPU and driver version, WebView2 version, and
-  the faulting module. The start record is `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`.
+- **Reporting**: logs and crash reports are in `%APPDATA%\NeriPlayer\logs`. The `crashes\` folder holds panic, native crash
+  (access violations and similar), and startup failure reports with the OS version (including an LTSC marker), CPU, GPU and
+  driver version, WebView2 version, and the faulting module. The start record is `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`.
 
 ---
 

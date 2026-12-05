@@ -75,6 +75,8 @@ pub enum FailureKind {
     UnfinishedStart,
     Panic,
     NativeCrash,
+    /// WebView2 子进程失败，或主窗口的 WebView2 建不起来（区别看 detail）。
+    /// 不为后者另加种类：旧版本读到不认识的值会把整个文件当坏文件丢掉
     WebviewProcessFailed,
 }
 
@@ -110,6 +112,25 @@ pub struct GuardState {
     pub notice: Option<NoticeReason>,
     /// 自动恢复重启前记下的旧进程，新进程先等它们退出
     pub wait_for_exit: Vec<u32>,
+    /// 为救主窗口要把 WebView2 数据目录挪到的位置，挪之前就记下，界面就绪后清掉。
+    /// 记的是路径而不是「挪过了」：挪到一半进程被结束时，下次启动看备份在不在就知道挪成没有
+    pub webview_profile_backup: Option<PathBuf>,
+}
+
+impl GuardState {
+    /// 界面就绪：这次启动成功，之前的失败都不再算数
+    fn on_ready(&mut self) {
+        self.pending_start = None;
+        self.failed_starts = 0;
+        self.webview_profile_backup = None;
+    }
+
+    /// 这一轮失败里已经把数据目录挪走了：记着的备份确实在磁盘上
+    fn profile_reset_done(&self) -> bool {
+        self.webview_profile_backup
+            .as_deref()
+            .is_some_and(|backup| std::fs::symlink_metadata(backup).is_ok())
+    }
 }
 
 /// 启动时从外部读到的信号
@@ -386,18 +407,23 @@ fn load_state(path: &Path) -> GuardState {
         .unwrap_or_default()
 }
 
-/// 先写临时文件再改名，进程在写的时候没了也不会留下半个文件
-fn save_state(path: &Path, state: &GuardState) {
+/// 先写临时文件再改名，进程在写的时候没了也不会留下半个文件。返回是否写成
+fn save_state(path: &Path, state: &GuardState) -> bool {
     let Ok(content) = serde_json::to_vec_pretty(state) else {
-        return;
+        return false;
     };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let temp = path.with_extension("json.tmp");
-    if std::fs::write(&temp, content).is_ok() && std::fs::rename(&temp, path).is_err() {
-        let _ = std::fs::remove_file(&temp);
+    if std::fs::write(&temp, content).is_err() {
+        return false;
     }
+    if std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    true
 }
 
 fn now_ms() -> i64 {
@@ -411,10 +437,12 @@ fn with_session<T>(update: impl FnOnce(&mut Session) -> T) -> Option<T> {
     guard.as_mut().map(update)
 }
 
-fn persist(session: &Session) {
-    if let Some(path) = &session.path {
-        save_state(path, &session.state);
-    }
+/// 返回是否写成；没有配置目录时也算没写成
+fn persist(session: &Session) -> bool {
+    session
+        .path
+        .as_deref()
+        .is_some_and(|path| save_state(path, &session.state))
 }
 
 /// 在建 Tauri 应用之前调用：读状态、看启动参数，决定这次的渲染方式。
@@ -470,8 +498,35 @@ pub fn mark_ready() {
         return;
     }
     with_session(|session| {
-        session.state.pending_start = None;
-        session.state.failed_starts = 0;
+        session.state.on_ready();
+        persist(session);
+    });
+}
+
+/// 这一轮失败里还没挪过 WebView2 数据目录。读不到状态时不挪：没有记录就可能每次启动都挪一遍
+pub fn profile_reset_allowed() -> bool {
+    with_session(|session| !session.state.profile_reset_done()).unwrap_or(false)
+}
+
+/// 挪 WebView2 数据目录之前先把要挪到的位置记下来，直到界面就绪前都不再挪。记不下来就不能挪：
+/// 下次启动不知道挪过，会把新建的目录再挪一遍
+pub fn begin_profile_reset(backup: &Path) -> bool {
+    with_session(|session| {
+        session.state.webview_profile_backup = Some(backup.to_path_buf());
+        if persist(session) {
+            true
+        } else {
+            session.state.webview_profile_backup = None;
+            false
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// 记下了要挪，结果没挪成：撤回记录，这一轮里还可以再试
+pub fn cancel_profile_reset() {
+    with_session(|session| {
+        session.state.webview_profile_backup = None;
         persist(session);
     });
 }
@@ -506,12 +561,14 @@ pub fn can_recover() -> bool {
     .unwrap_or(false)
 }
 
-/// 切到兼容渲染模式，供紧接着的重启使用。`wait_for_exit` 是新进程启动前要等的旧进程
+/// 切到兼容渲染模式，供紧接着的重启使用。`wait_for_exit` 是新进程启动前要等的旧进程。
+/// 写不进文件时返回 false 且不改动状态：新进程读不到兼容模式，重启只会原样再失败一次，接着又重启
 pub fn prepare_recovery(detail: &str, wait_for_exit: Vec<u32>) -> bool {
     if !can_recover() {
         return false;
     }
     with_session(|session| {
+        let previous = session.state.clone();
         session.state.graphics_mode = GraphicsMode::Compatibility;
         session.state.graphics_origin = Some(ModeOrigin::Recovery);
         session.state.notice = Some(NoticeReason::Recovery);
@@ -526,8 +583,12 @@ pub fn prepare_recovery(detail: &str, wait_for_exit: Vec<u32>) -> bool {
             version: session.version.clone(),
             graphics_mode: session.mode,
         });
-        persist(session);
-        true
+        if persist(session) {
+            true
+        } else {
+            session.state = previous;
+            false
+        }
     })
     .unwrap_or(false)
 }
@@ -967,6 +1028,83 @@ mod tests {
         assert_eq!(compose_browser_args(Some("  "), GraphicsMode::Auto), None);
     }
 
+    /// 挪过数据目录后界面出来了：这轮失败已经过去，下次再坏还能再挪一次
+    #[test]
+    fn reaching_the_interface_ends_the_failure_streak() {
+        let mut state = GuardState {
+            pending_start: Some(pending(42, GraphicsMode::Auto, 500)),
+            failed_starts: 1,
+            webview_profile_backup: Some(PathBuf::from("EBWebView.broken-1")),
+            graphics_mode: GraphicsMode::Compatibility,
+            ..GuardState::default()
+        };
+        state.on_ready();
+        assert_eq!(state.pending_start, None);
+        assert_eq!(state.failed_starts, 0);
+        assert_eq!(state.webview_profile_backup, None);
+        assert_eq!(state.graphics_mode, GraphicsMode::Compatibility);
+    }
+
+    /// 挪过数据目录、界面还没出来就又失败：下次启动不能再挪一次
+    #[test]
+    fn a_profile_reset_survives_an_unfinished_start() {
+        let backup = PathBuf::from("EBWebView.broken-1");
+        let state = GuardState {
+            pending_start: Some(pending(42, GraphicsMode::Auto, 500)),
+            webview_profile_backup: Some(backup.clone()),
+            ..GuardState::default()
+        };
+        let plan = plan_launch(state, signals(), true);
+        assert_eq!(plan.state.webview_profile_backup, Some(backup));
+    }
+
+    /// 记下了要挪、还没挪成进程就没了：备份不在，下次启动还要再挪；挪成了就不再挪
+    #[test]
+    fn a_reset_counts_as_done_only_when_the_backup_exists() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let backup = dir.path().join("EBWebView.broken-1");
+        let mut state = GuardState::default();
+        assert!(!state.profile_reset_done());
+        state.webview_profile_backup = Some(backup.clone());
+        assert!(!state.profile_reset_done());
+        std::fs::create_dir_all(&backup).expect("backup");
+        assert!(state.profile_reset_done());
+    }
+
+    /// 旧版本写的文件里没有新字段
+    #[test]
+    fn guard_files_from_older_versions_still_load() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(GUARD_FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{"graphicsMode":"compatibility","failedStarts":1,"waitForExit":[]}"#,
+        )
+        .expect("write");
+        let state = load_state(&path);
+        assert_eq!(state.graphics_mode, GraphicsMode::Compatibility);
+        assert_eq!(state.failed_starts, 1);
+        assert_eq!(state.webview_profile_backup, None);
+    }
+
+    /// 写不进去要让调用方知道：自动重启和挪数据目录都靠这份记录防止循环
+    #[test]
+    fn a_failed_save_is_reported_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, "file").expect("write");
+        let path = blocker.join(GUARD_FILE_NAME);
+        assert!(!save_state(&path, &GuardState::default()));
+
+        let taken = dir.path().join("taken");
+        std::fs::create_dir_all(taken.join("child")).expect("dir");
+        assert!(!save_state(&taken, &GuardState::default()));
+        assert!(!taken.with_extension("json.tmp").exists());
+
+        let good = dir.path().join(GUARD_FILE_NAME);
+        assert!(save_state(&good, &GuardState::default()));
+    }
+
     #[test]
     fn a_damaged_or_old_guard_file_falls_back_to_defaults() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -994,6 +1132,7 @@ mod tests {
             last_failure: None,
             notice: Some(NoticeReason::Recovery),
             wait_for_exit: vec![1, 2],
+            webview_profile_backup: Some(PathBuf::from("EBWebView.broken-3")),
         };
         save_state(&path, &state);
         assert_eq!(load_state(&path), state);
