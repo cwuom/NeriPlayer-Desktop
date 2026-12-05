@@ -57,13 +57,14 @@ fn main() {
     neri_player_desktop::logging::install_panic_hook(env!("CARGO_PKG_VERSION"));
     // 主线程 panic（WebView2 建不起来、setup 失败）会让进程直接退出，落盘后再弹出可见的说明
     neri_player_desktop::startup::install_fatal_error_dialog();
+    // 访问违例这类原生崩溃不经过 panic 钩子，单独落盘
+    neri_player_desktop::startup::native_crash::install(env!("CARGO_PKG_VERSION"));
     // 播放引擎的远程拉流与 Tauri 命令共用同一 tokio 运行时，reqwest 连接池不跨运行时
     neri_playback::runtime::install(tauri::async_runtime::handle().inner().clone());
-    // 强制 WebView2 (Chromium) 启用 GPU 硬件加速
-    // 仅 Windows 生效：WEBVIEW2_* 对 macOS 的 WKWebView、Linux 的 WebKitGTK 均为 no-op
-    #[cfg(target_os = "windows")]
-    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        "--enable-gpu --enable-gpu-rasterization --enable-zero-copy --enable-features=CanvasOopRasterization");
+    // WebView2 的渲染方式：默认交给 Chromium 按显卡与驱动决定。以前对所有机器强开 GPU 光栅化与
+    // zero-copy，绕过了 Chromium 的驱动黑名单，部分显卡（反馈多为 AMD）上 GPU 进程起不来、界面
+    // 出不来。上次启动失败、按住 Shift 或带 --safe-mode 时改用兼容渲染（关闭硬件加速）
+    let launch = neri_player_desktop::startup::guard::begin(env!("CARGO_PKG_VERSION"));
 
     // Linux NVIDIA 私有驱动：在 GTK/WebKit 初始化前应用兼容设置，消除页面切换闪烁。
     // 默认关闭 DMA-BUF atlas 并改用定时 vblank（仍走 DMA-BUF 硬件合成，不强制 SHM）；
@@ -83,6 +84,8 @@ fn main() {
     // 在其余插件之前初始化统一日志：启动期直接读取持久化设置决定
     // 是否写文件与日志级别（此时尚无 app handle）
     let log_cfg = neri_player_desktop::logging::load_bootstrap_config();
+    let mut context = tauri::generate_context!();
+    neri_player_desktop::startup::apply_graphics_mode(context.config_mut(), launch.mode);
 
     tauri::Builder::default()
         // 单实例保护必须最先注册：双实例会共享 deviceId 与 causal counter，
@@ -106,6 +109,11 @@ fn main() {
             let handle = app.handle().clone();
             // 日志插件初始化时把 max_level 放到了 Trace，这里收回到设置的级别
             neri_player_desktop::logging::set_runtime_level(log_cfg.level);
+            neri_player_desktop::startup::log_launch(&launch);
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window("main") {
+                neri_player_desktop::startup::webview_watch::install(&handle, &win);
+            }
 
             #[cfg(target_os = "linux")]
             if let Some(quirk) = neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds() {
@@ -627,6 +635,10 @@ fn main() {
             settings_cmd::get_build_info,
             settings_cmd::get_linux_graphics_compat,
             settings_cmd::claim_linux_first_run_notice,
+            settings_cmd::startup_ready,
+            settings_cmd::get_graphics_status,
+            settings_cmd::set_graphics_mode,
+            settings_cmd::take_graphics_notice,
             settings_cmd::get_system_accent_color,
             settings_cmd::probe_platform_connectivity,
             debug_cmd::get_recent_logs,
@@ -762,7 +774,9 @@ fn main() {
                 app_handler(invoke)
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
+        // 单实例检查在 build() 里，二次启动已经在那里退出：走到这里的是唯一的实例，从现在起记作一次启动
+        .inspect(|_| neri_player_desktop::startup::guard::mark_primary_instance())
         .unwrap_or_else(|error| neri_player_desktop::startup::exit_on_startup_failure(error))
         .run(|app_handle, event| match event {
             // 窗口与 setup 都已成功，之后的致命错误不再算启动失败

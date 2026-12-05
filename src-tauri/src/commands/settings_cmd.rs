@@ -1,5 +1,6 @@
 use crate::settings::media_cache;
 use crate::settings::store::{self, AppSettings, SettingsLoadResult};
+use crate::startup;
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
 use neri_platform::api::bilibili::client::{
@@ -655,6 +656,39 @@ pub fn get_linux_graphics_compat() -> LinuxGraphicsCompat {
         dmabuf_disabled: false,
         software_compositing: false,
     }
+}
+
+/// 前端挂载完、主窗口已显示：这次启动算成功，启动守护清掉未完成记录
+#[tauri::command]
+pub fn startup_ready() {
+    startup::guard::mark_ready();
+}
+
+/// 渲染方式：保存的设置、这次实际用的，以及最近一次启动失败的原因
+#[tauri::command]
+pub fn get_graphics_status() -> startup::guard::GraphicsStatus {
+    startup::guard::status()
+}
+
+/// 保存渲染方式；`restart` 为真时立即重启使之生效
+#[tauri::command]
+pub fn set_graphics_mode(
+    app: AppHandle,
+    mode: startup::guard::GraphicsMode,
+    restart: bool,
+) -> startup::guard::GraphicsStatus {
+    startup::guard::set_saved_mode(mode);
+    log::info!(target: "startup", "graphics mode set to {mode:?} by the user (restart now: {restart})");
+    if restart {
+        app.request_restart();
+    }
+    startup::guard::status()
+}
+
+/// 自动切到兼容渲染、或按住 Shift 启动后，界面要说明一次；读过即清
+#[tauri::command]
+pub fn take_graphics_notice() -> Option<startup::guard::NoticeReason> {
+    startup::guard::take_notice()
 }
 
 /// “Linux 首次运行提示已展示过”的标记文件，放在应用数据目录。

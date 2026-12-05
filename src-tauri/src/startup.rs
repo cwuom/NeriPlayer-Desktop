@@ -1,6 +1,16 @@
 //! 启动兜底：主窗口默认隐藏，等前端挂载完才显示。WebView 建不起来、页面脚本没跑通时，
 //! 用户看到的只是「双击没反应」，所以失败要弹出可见的说明，页面卡住也要把窗口显示出来
 
+/// 启动守护与兼容渲染模式
+pub mod guard;
+/// 访问违例等原生崩溃的现场记录
+pub mod native_crash;
+/// 系统、显卡与 WebView2 版本摘要
+pub mod system_info;
+/// 主窗口 WebView2 子进程失败时的处理
+#[cfg(windows)]
+pub mod webview_watch;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -26,6 +36,36 @@ pub fn wait_until(mut condition: impl FnMut() -> bool, timeout: Duration, poll: 
             return false;
         }
         std::thread::sleep(poll.min(deadline - now));
+    }
+}
+
+/// 把渲染方式写进窗口配置的附加浏览器参数。所有窗口都经 `MainBrowserArgs` 读主窗口这一份，
+/// 同一个 WebView2 用户数据目录下参数一致，之后再建的窗口才不会因环境参数不同而失败
+pub fn apply_graphics_mode(config: &mut tauri::Config, mode: guard::GraphicsMode) {
+    for window in &mut config.app.windows {
+        window.additional_browser_args =
+            guard::compose_browser_args(window.additional_browser_args.as_deref(), mode);
+    }
+}
+
+/// 日志插件就绪后记下这次的渲染方式与系统摘要：默认不写日志文件，内存日志会进崩溃报告与诊断报告
+pub fn log_launch(plan: &guard::LaunchPlan) {
+    log::info!(
+        target: "startup",
+        "graphics mode {:?} ({:?}), consecutive unfinished starts {}",
+        plan.mode,
+        plan.origin,
+        plan.state.failed_starts,
+    );
+    if plan.switched_to_compatibility {
+        log::warn!(
+            target: "startup",
+            "previous starts never reached the interface ({:?}); hardware acceleration is off from now on",
+            plan.state.last_failure.as_ref().map(|failure| &failure.detail),
+        );
+    }
+    for line in system_info::summary().lines() {
+        log::info!(target: "system", "{line}");
     }
 }
 
@@ -74,6 +114,11 @@ pub fn mark_started() {
     STARTED.store(true, Ordering::Release);
 }
 
+/// 配置里的窗口与 setup 钩子是否都已跑完
+pub fn has_started() -> bool {
+    STARTED.load(Ordering::Acquire)
+}
+
 /// 致命错误的说明：中英双语，附错误原文与日志位置，方便用户截图反馈
 pub fn failure_message(stage: FailureStage, error: &str, log_dir: &Path) -> String {
     let title = match stage {
@@ -91,6 +136,14 @@ pub fn failure_message(stage: FailureStage, error: &str, log_dir: &Path) -> Stri
             "\n\n可尝试修复或重新安装 Microsoft Edge WebView2 Runtime：\n\
              Try repairing or reinstalling the Microsoft Edge WebView2 Runtime:\n{WEBVIEW2_DOWNLOAD_URL}"
         ));
+    }
+    if cfg!(windows) && stage == FailureStage::Startup {
+        message.push_str(
+            "\n\n显卡驱动不兼容时，可按住 Shift 键启动 NeriPlayer，改用兼容渲染模式（关闭硬件加速）；\
+             也建议从显卡厂商官网更新驱动。\n\
+             If the graphics driver is the problem, hold Shift while starting NeriPlayer to use \
+             compatibility rendering (hardware acceleration off), and update the driver from the vendor's website.",
+        );
     }
     message.push_str(
         "\n\n问题持续时请到 GitHub Issues 反馈并附上以上信息。\n\
@@ -124,11 +177,14 @@ pub fn install_fatal_error_dialog() {
         if std::thread::current().name() != Some("main") {
             return;
         }
-        let stage = if STARTED.load(Ordering::Acquire) {
+        let stage = if has_started() {
             FailureStage::Running
         } else {
             FailureStage::Startup
         };
+        if stage == FailureStage::Startup {
+            guard::record_failure(guard::FailureKind::Panic, &info.to_string());
+        }
         // 没装 WebView2 时 Tauri 建窗口前已经弹过安装说明，这里的 panic 就是它的后续，不再叠一个
         if stage == FailureStage::Startup && webview_runtime_missing() {
             return;
@@ -250,6 +306,44 @@ mod tests {
         assert!(message.starts_with("NeriPlayer 遇到错误，需要关闭\nNeriPlayer ran into an error"));
         assert!(!message.contains("启动失败"));
         assert!(message.contains("index out of bounds"));
+    }
+
+    /// 启动失败的说明要告诉 Windows 用户怎么进兼容渲染模式；运行中出错与其他平台不提
+    #[test]
+    fn startup_failures_on_windows_mention_compatibility_rendering() {
+        let startup = failure_message(FailureStage::Startup, "boom", Path::new("/tmp/logs"));
+        assert_eq!(startup.contains("Shift"), cfg!(windows));
+        let running = failure_message(FailureStage::Running, "boom", Path::new("/tmp/logs"));
+        assert!(!running.contains("Shift"));
+    }
+
+    /// 兼容渲染的开关要写进每个配置窗口，其余窗口经 MainBrowserArgs 读到同一份
+    #[test]
+    fn graphics_mode_is_written_into_every_configured_window() {
+        let mut config: tauri::Config = serde_json::from_value(serde_json::json!({
+            "identifier": "moe.ouom.neriplayer.test",
+            "app": { "windows": [
+                { "label": "main", "additionalBrowserArgs": "--disable-pinch" },
+                { "label": "other" }
+            ] }
+        }))
+        .expect("config");
+        super::apply_graphics_mode(&mut config, super::guard::GraphicsMode::Auto);
+        assert_eq!(
+            config.app.windows[0].additional_browser_args.as_deref(),
+            Some("--disable-pinch")
+        );
+        assert_eq!(config.app.windows[1].additional_browser_args, None);
+
+        super::apply_graphics_mode(&mut config, super::guard::GraphicsMode::Compatibility);
+        assert_eq!(
+            config.app.windows[0].additional_browser_args.as_deref(),
+            Some("--disable-pinch --disable-gpu --disable-gpu-compositing")
+        );
+        assert_eq!(
+            config.app.windows[1].additional_browser_args.as_deref(),
+            Some("--disable-gpu --disable-gpu-compositing")
+        );
     }
 
     /// Tauri 在 run() 里建配置窗口失败时 panic 的原文：弹窗要指向 WebView2

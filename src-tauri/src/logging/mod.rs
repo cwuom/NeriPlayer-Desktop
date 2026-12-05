@@ -87,6 +87,23 @@ fn push_recent(record: &log::Record, message: &std::fmt::Arguments) {
     }
 }
 
+/// 崩溃现场用：拿不到锁（崩溃线程正持有它）就放弃，返回旧→新的格式化行
+pub(crate) fn try_recent_log_lines(limit: usize) -> Option<Vec<String>> {
+    let logs = RECENT_LOGS.try_lock().ok()?;
+    let skip = logs.len().saturating_sub(limit);
+    Some(
+        logs.iter()
+            .skip(skip)
+            .map(|entry| {
+                format!(
+                    "{} [{}] [{}] {}",
+                    entry.timestamp_ms, entry.target, entry.level, entry.message
+                )
+            })
+            .collect(),
+    )
+}
+
 /// 取最近日志（新→旧），可按最低级别过滤
 pub fn recent_logs(limit: usize, min_level: Option<log::Level>) -> Vec<RecentLogEntry> {
     let Ok(logs) = RECENT_LOGS.lock() else {
@@ -128,26 +145,17 @@ pub fn install_panic_hook(app_version: &'static str) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
-        let tail = recent_logs(80, None)
-            .into_iter()
-            .rev()
-            .map(|entry| {
-                format!(
-                    "{} [{}] [{}] {}",
-                    entry.timestamp_ms, entry.target, entry.level, entry.message
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(
-                "
-",
-            );
+        // 在写日志时 panic 的话锁还在本线程手里，再去等它会卡死，所以拿不到就不附日志
+        let tail = try_recent_log_lines(80).unwrap_or_default().join("\n");
         let report = format!(
             "NeriPlayer Desktop crash report
              version: {}
              os: {} {}
              time: {}
              panic: {}
+
+             system:
+{}
 
              backtrace:
 {}
@@ -160,6 +168,7 @@ pub fn install_panic_hook(app_version: &'static str) {
             std::env::consts::ARCH,
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
             info,
+            crate::startup::system_info::summary(),
             backtrace,
             tail,
         );
@@ -183,7 +192,7 @@ const MAX_CRASH_REPORTS: usize = 20;
 ///
 /// 文件名内嵌 `%Y%m%d-%H%M%S%.3f` 时间戳，字典序即时间序，
 /// 不依赖 mtime（用户拷贝/恢复文件会污染 mtime）
-fn rotate_crash_reports(dir: &Path) {
+pub(crate) fn rotate_crash_reports(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -237,6 +246,11 @@ pub fn log_dir() -> PathBuf {
 
 /// 应用标识（与 tauri.conf.json 的 identifier 保持一致）
 const APP_IDENTIFIER: &str = "moe.ouom.neriplayer.desktop";
+
+/// 应用配置目录（plugin-store 的 settings.json 也在这里）；建 Tauri 应用之前就要用，所以不经 app handle
+pub(crate) fn app_config_dir() -> Option<PathBuf> {
+    dirs_next::config_dir().map(|dir| dir.join(APP_IDENTIFIER))
+}
 /// tauri-plugin-store 的设置文件名
 const SETTINGS_STORE_FILE: &str = "settings.json";
 /// settings.json 中的顶层键
@@ -264,11 +278,10 @@ impl Default for BootstrapConfig {
 /// （`config_dir/{identifier}/settings.json`）解析。任何缺失或解析失败
 /// 都回退到默认配置，绝不 panic。
 pub fn load_bootstrap_config() -> BootstrapConfig {
-    let mut path = match dirs_next::config_dir() {
+    let mut path = match app_config_dir() {
         Some(p) => p,
         None => return BootstrapConfig::default(),
     };
-    path.push(APP_IDENTIFIER);
     path.push(SETTINGS_STORE_FILE);
 
     let content = match std::fs::read_to_string(&path) {
@@ -431,6 +444,32 @@ pub fn build_plugin<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::redact_sensitive;
+
+    /// 崩溃现场取日志：按旧到新给出最后几条；锁被占着时立即放弃，不能卡住崩溃路径
+    #[test]
+    fn crash_log_tail_is_oldest_first_and_never_waits_for_the_lock() {
+        let mut logs = super::RECENT_LOGS.lock().expect("recent logs");
+        let saved = std::mem::take(&mut *logs);
+        for (index, message) in ["first", "second", "third"].into_iter().enumerate() {
+            logs.push_back(super::RecentLogEntry {
+                timestamp_ms: index as i64,
+                level: "INFO".into(),
+                target: "startup".into(),
+                message: message.into(),
+            });
+        }
+        // 持锁期间（相当于崩溃线程正在写日志）取不到
+        assert!(super::try_recent_log_lines(2).is_none());
+        drop(logs);
+        assert_eq!(
+            super::try_recent_log_lines(2).expect("tail"),
+            vec![
+                "1 [startup] [INFO] second".to_string(),
+                "2 [startup] [INFO] third".to_string(),
+            ]
+        );
+        *super::RECENT_LOGS.lock().expect("recent logs") = saved;
+    }
 
     #[test]
     fn runtime_level_round_trips_every_filter() {
