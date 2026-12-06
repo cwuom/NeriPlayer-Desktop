@@ -170,7 +170,7 @@ pub unsafe fn string_at(ptr: *const c_char) -> String {
     }
 }
 
-/// 只取 IPv4：房间服务只监听 IPv4
+/// 只取 IPv4：同网段都有 IPv4，链路本地 IPv6 还要带接口 scope 才连得上
 pub unsafe fn ipv4_at(address: *const SockAddr) -> Option<IpAddr> {
     if address.is_null() || (*address).family != AF_INET {
         return None;

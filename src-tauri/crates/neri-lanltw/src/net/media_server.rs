@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::io::SeekFrom;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -11,7 +10,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use super::spool::Spool;
@@ -59,7 +58,7 @@ pub struct LanMediaServer {
 
 impl LanMediaServer {
     pub async fn start() -> std::io::Result<Self> {
-        let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await?;
+        let listener = super::listen::any_address()?;
         let port = listener.local_addr()?.port();
         let registry = Arc::new(Mutex::new(Registry::default()));
         let stopped = Arc::new(AtomicBool::new(false));

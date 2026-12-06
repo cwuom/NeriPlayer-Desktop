@@ -2,14 +2,13 @@
 //! 握手与房间语义由上层处理。校时请求在读循环里直接回包，接收时刻不受房间队列影响
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
@@ -82,7 +81,7 @@ impl LanWsServer {
         events: mpsc::UnboundedSender<ServerEvent>,
         fast_reply: FastReply,
     ) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await?;
+        let listener = super::listen::any_address()?;
         let port = listener.local_addr()?.port();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let stopped = Arc::new(AtomicBool::new(false));

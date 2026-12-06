@@ -20,6 +20,7 @@ reqwest.workspace = true
 sha2.workspace = true
 log.workspace = true
 if-addrs.workspace = true
+socket2.workspace = true
 
 # macOS 由系统 mDNSResponder 收发（见 neri-dnssd），其他平台自己收发 mDNS
 [target.'cfg(target_os = "macos")'.dependencies]

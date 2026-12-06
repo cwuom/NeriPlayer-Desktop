@@ -165,3 +165,66 @@ async fn closing_a_silent_peer_frees_its_connection() {
     assert_eq!(closed, peer);
     drop(socket);
 }
+
+/// 成员可能从系统广播里拿到 IPv6 地址：房间和媒体服务都要在同一端口同时接受 IPv4 和 IPv6
+#[tokio::test]
+async fn room_and_media_servers_accept_ipv4_and_ipv6_on_one_port() {
+    let (server_tx, mut server_rx) = mpsc::unbounded_channel();
+    let server = LanWsServer::start(server_tx, ntp_reply()).await.unwrap();
+    let media = LanMediaServer::start().await.unwrap();
+    // 代理的 TUN 等会让本机 IPv6 回环不通，这时只能验证 IPv4 一侧（双栈属性见 listen.rs 单测）
+    let hosts: &[&str] = if ipv6_loopback_works() {
+        &["127.0.0.1", "[::1]"]
+    } else {
+        eprintln!("IPv6 loopback unusable here, checking IPv4 only");
+        &["127.0.0.1"]
+    };
+    for &host in hosts {
+        let (client_tx, _client_rx) = mpsc::unbounded_channel();
+        let hello = codec::encode(&LanMessage::new("HELLO")).unwrap();
+        let client = LanWsClient::connect(
+            format!("ws://{host}:{}/ws", server.port()),
+            hello,
+            client_tx,
+        );
+        // 上一轮连接关闭的事件可能先到
+        let text = loop {
+            if let ServerEvent::Text { text, .. } = next(&mut server_rx).await {
+                break text;
+            }
+        };
+        assert_eq!(codec::decode(&text).unwrap().r#type, "HELLO", "over {host}");
+        drop(client);
+
+        let address = host.trim_matches(['[', ']']);
+        let mut stream = tokio::net::TcpStream::connect((address, media.port()))
+            .await
+            .unwrap_or_else(|error| panic!("media over {host}: {error}"));
+        stream
+            .write_all(b"GET /media/0123abcd-0123-4567-89ab-0123456789ab HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            response.starts_with(b"HTTP/1.1 401"),
+            "media over {host}: {}",
+            String::from_utf8_lossy(&response)
+        );
+    }
+    media.stop();
+    server.stop(Duration::from_millis(50)).await;
+}
+
+fn ipv6_loopback_works() -> bool {
+    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
+        return false;
+    };
+    let Ok(address) = listener.local_addr() else {
+        return false;
+    };
+    std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok()
+}

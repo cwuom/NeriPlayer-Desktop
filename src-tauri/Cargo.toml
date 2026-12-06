@@ -86,6 +86,7 @@ tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
 mdns-sd = "0.22"
 if-addrs = "0.15"
+socket2 = "0.6"
 tauri-plugin-clipboard-manager = "2.3.2"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

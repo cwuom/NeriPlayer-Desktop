@@ -22,7 +22,7 @@ pub(super) struct Backend {
 impl Backend {
     pub(super) fn new() -> Result<Self, String> {
         let daemon = ServiceDaemon::new().map_err(|error| error.to_string())?;
-        // 房间服务只监听 IPv4，广播里不能出现连不上的 IPv6 地址
+        // 只广播 IPv4：链路本地 IPv6 要带接口 scope 才连得上，混进广播只会让成员挑到连不上的地址
         daemon
             .disable_interface(mdns_sd::IfKind::IPv6)
             .map_err(|error| error.to_string())?;
