@@ -41,14 +41,14 @@ const compiled = ts.transpileModule([
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 const path = 'C:/Music/song.flac'
-function runtime({ playing = true, releaseError = false, switching = false } = {}) {
+function runtime({ playing = true, releaseError = false, switching = false, lan = null } = {}) {
   const currentTrack = ref({ id: switching ? 'netease:2' : 'netease:1', audioUrl: switching ? '' : path, title: 'Song' })
   const queue = ref([{ ...currentTrack.value }])
   const isPlaying = ref(playing), isLoadingAudio = ref(switching), isPlayingFromDownload = ref(true)
   const positionMs = ref(43000), audioInfo = ref({ format: 'FLAC' }), hasPlaybackSession = ref(true)
   const release = deferred(), calls = [], playRequests = [], mutations = new Map()
   const context = {
-    lanTakeover: () => null,
+    lanTakeover: () => lan,
     currentTrack, queue, isPlaying, isLoadingAudio, isPlayingFromDownload, positionMs, audioInfo, hasPlaybackSession,
     isPlayingFromCache: ref(false), audioFileMutations: mutations,
     getPlaybackSourceKind: () => 'netease', isRemotePlaybackTrack: track => !track.id.startsWith('local:'),
@@ -84,6 +84,17 @@ function runtime({ playing = true, releaseError = false, switching = false } = {
   assert.equal(r.currentTrack.value.audioUrl, '')
   assert.equal(r.queue.value[0].audioUrl, '')
   assert.deepEqual(r.calls.at(-1), { resume: 'netease:1', pos: 43000, url: '' })
+  assert.equal(r.audioFileMutations.size, 0)
+}
+{
+  // 局域网房间接管时恢复播放会变成在房间里重新点这首：只释放文件，不碰本地播放
+  const r = runtime({ lan: { playTrack: () => { throw new Error('must not select in the room') } } }); let changed = false
+  r.release.resolve()
+  await r.withReleasedAudioFile(path, async () => { changed = true })
+  assert.equal(changed, true)
+  assert.deepEqual(r.calls, ['release_audio_file'], 'a room-owned engine must not be reloaded or restarted')
+  assert.equal(r.playRequests.length, 0)
+  assert.equal(r.isPlaying.value, true)
   assert.equal(r.audioFileMutations.size, 0)
 }
 {

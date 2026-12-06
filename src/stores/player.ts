@@ -1501,7 +1501,9 @@ export const usePlayerStore = defineStore('player', () => {
     const key = audioFilePathKey(filePath)
     if (audioFileMutations.has(key)) throw new Error('An operation on this audio file is already in progress')
     const track = currentTrack.value
-    const usesFile = !!track && (
+    // 局域网房间接管时引擎播的是房间下发的音频：只释放文件，不重置也不恢复本地播放，
+    // 否则恢复会变成在房间里重新点这首，所有人从头播放
+    const usesFile = !!track && !lanTakeover() && (
       (!isLoadingAudio.value && loadedPlaybackRequestToken === playbackRequestToken && audioFilePathKey(_currentLoadedFromDownloadPath) === key)
       || audioFilePathKey(track.audioUrl) === key
       || (isLoadingAudio.value && audioFilePathKey(downloadedTrackForPlayback(track)?.filePath) === key)
