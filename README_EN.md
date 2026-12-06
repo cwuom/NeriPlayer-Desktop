@@ -211,6 +211,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   category search, load-more lists, multi-selection, drag-and-drop, and context menus.
 - **Queue and resume**: shuffle, repeat, reordering, saved playback progress, and long-form resume.
   Shuffle shows the actual playback order; switch to the original order to drag tracks into place.
+- **Heartbeat mode**: with a NetEase login the shuffle button gains a heartbeat step that queues NetEase's
+  official recommendations after the current song, refills before they run out, and restores the original
+  queue when turned off. Songs can be marked as disliked; unavailable in Listen Together rooms.
 - **Native audio and effects**: output devices, channel balance, 0.1x–4x speed, 0.25x–2x independent pitch,
   vinyl mode, loudness normalization, graphic/parametric EQ, AutoEQ, tone and spatial processing,
   user presets, and per-device memory.

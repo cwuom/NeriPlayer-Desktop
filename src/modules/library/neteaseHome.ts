@@ -71,7 +71,8 @@ function artists(value: unknown): string[] {
   return Array.isArray(value) ? value.map(item => text(record(item)?.name)).filter(Boolean) : []
 }
 
-function parseSong(value: unknown): TrackInfo | null {
+/** 网易云歌曲对象（song/detail、推荐、心动模式同构）→ 曲目 */
+export function parseNeteaseSong(value: unknown): TrackInfo | null {
   const container = record(value)
   const song = record(container?.song) ?? container
   if (!song) return null
@@ -120,7 +121,7 @@ export function normalizeHomeSection(raw: unknown, kind: HomeSectionKind): Pick<
   const data = record(root.data)
   if (kind === 'songs') {
     const songs = firstArray([data?.dailySongs, data?.songs, root.data, root.result, root.songs, record(root.playlist)?.tracks])
-    return { songs: uniqueItems(songs, parseSong), playlists: [] }
+    return { songs: uniqueItems(songs, parseNeteaseSong), playlists: [] }
   }
   const playlists = firstArray([root.result, root.recommend, root.playlists, data?.playlists, data?.list])
   return { songs: [], playlists: uniqueItems(playlists, parsePlaylist) }

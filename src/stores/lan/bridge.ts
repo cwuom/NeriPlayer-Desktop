@@ -198,6 +198,12 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
   }
 
   function attach() {
+    // 房间队列由房间同步，心动补的歌不会被房间播放；与在线一起听一样进房即关
+    const player = usePlayerStore()
+    if (player.heartbeatEnabled) {
+      player.setHeartbeatEnabled(false, { restoreQueue: false })
+      useToastStore().show(i18n.global.t('player.heartbeat_room_auto_disabled'))
+    }
     setLanTakeover(handlers)
     stopWatch?.()
     stopWatch = watch(

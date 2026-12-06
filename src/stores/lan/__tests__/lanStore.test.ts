@@ -28,7 +28,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }))
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, params?: Record<string, unknown>) => (params?.code ? `unknown:${params.code}` : key.endsWith('NOPE') ? key : `t:${key}`) } } }))
-vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ error: (text: string) => mocks.toasts.push(text) }) }))
+vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ error: (text: string) => mocks.toasts.push(text), show: (text: string) => mocks.toasts.push(text) }) }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({ nickname: 'Desk' }) }))
 vi.mock('@/stores/player/lanTakeover', () => ({ setLanTakeover: (next: Record<string, (...args: unknown[]) => void> | null) => { mocks.takeover = next } }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.player }))
@@ -72,6 +72,13 @@ describe('lan store', () => {
       livePositionMs: () => 12_000,
       playbackGenerationFloor: () => 4242,
       setVolume(value: number) { this.volume = value },
+      heartbeatEnabled: false,
+      heartbeatOff: [] as unknown[],
+      setHeartbeatEnabled(enabled: boolean, options: unknown) {
+        (this.heartbeatOff as unknown[]).push(options)
+        this.heartbeatEnabled = enabled
+        return true
+      },
       adopted: [] as unknown[],
       adoptLanPlayback(snapshot: unknown) { (this.adopted as unknown[]).push(snapshot) },
       resolveShareableStreamUrls: async () => ['https://cdn/a.mp3#q'],
@@ -102,6 +109,17 @@ describe('lan store', () => {
     expect(lan.active).toBe(false)
     expect(mocks.takeover).toBeNull()
     expect((mocks.player!.adopted as Array<{ generation: number, detached?: boolean }>).at(-1)).toMatchObject({ generation: 9, detached: true })
+  })
+
+  it('turns heartbeat mode off once when a room takes over playback', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    mocks.player!.heartbeatEnabled = true
+    emit(roomState())
+    emit(roomState({ engineGeneration: 8 }))
+    expect(mocks.player!.heartbeatEnabled).toBe(false)
+    expect(mocks.player!.heartbeatOff).toEqual([{ restoreQueue: false }])
+    expect(mocks.toasts).toEqual(['t:player.heartbeat_room_auto_disabled'])
   })
 
   it('reports local volume changes to the room for this device only', async () => {

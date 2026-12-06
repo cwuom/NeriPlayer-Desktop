@@ -28,6 +28,7 @@ import { useLyricOffsetControls } from './useLyricOffsetControls'
 import { useLyricsEditing } from './useLyricsEditing'
 import { useTrackInfoEditing } from './useTrackInfoEditing'
 import { useTrackNavigation } from './useTrackNavigation'
+import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 
 const log = createLogger('now-playing')
 
@@ -35,6 +36,7 @@ const player = usePlayerStore()
 const settings = useSettingsStore()
 const toast = useToastStore()
 const currentLyrics = useCurrentLyricsStore()
+const { canDislike, dislikeLabel, toggleDislike, isDisliked } = useHeartbeatDislike()
 const { t } = useI18n()
 
 const context = useNowPlayingSheetContext()
@@ -193,6 +195,17 @@ async function switchQuality(key: string) {
                 <span class="np-more-list-headline">{{ t('player.comments') }}</span>
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
+            </button>
+            <button
+              v-if="canDislike(player.currentTrack)"
+              class="np-more-list-item"
+              :aria-pressed="isDisliked(player.currentTrack)"
+              @click="toggleDislike(player.currentTrack)"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: isDisliked(player.currentTrack) }">thumb_down</span>
+              <div class="np-more-list-info">
+                <span class="np-more-list-headline">{{ dislikeLabel(player.currentTrack) }}</span>
+              </div>
             </button>
           </div>
 
