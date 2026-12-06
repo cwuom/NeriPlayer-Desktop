@@ -73,6 +73,8 @@ describe('lan store', () => {
       livePositionMs: () => 12_000,
       playbackGenerationFloor: () => 4242,
       setVolume(value: number) { this.volume = value },
+      playbackSpeed: 1, speeds: [] as number[],
+      setSpeed(value: number) { (this.speeds as number[]).push(value); return Promise.resolve() },
       heartbeatEnabled: false,
       heartbeatOff: [] as unknown[],
       setHeartbeatEnabled(enabled: boolean, options: unknown) {
@@ -106,9 +108,12 @@ describe('lan store', () => {
     expect(adopted.index).toBe(1)
     expect(adopted.generation).toBe(7)
 
+    mocks.player!.playbackSpeed = 1.5
     emit({ ...EMPTY_LAN_STATE, engineGeneration: 9 })
     expect(lan.active).toBe(false)
     expect(mocks.takeover).toBeNull()
+    // 房间里改过的倍速偏好离房后重新生效
+    expect(mocks.player!.speeds).toEqual([1.5])
     expect((mocks.player!.adopted as Array<{ generation: number, detached?: boolean }>).at(-1)).toMatchObject({ generation: 9, detached: true })
   })
 

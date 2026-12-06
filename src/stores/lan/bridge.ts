@@ -252,6 +252,9 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       detached: true,
     })
     localSession = null
+    // 房间里引擎固定 1× 而后端离房只还原进房前的速度；房间期间改过的偏好要重新下发，否则音频和进度插值速度不一致
+    const player = usePlayerStore()
+    void player.setSpeed(player.playbackSpeed)
   }
 
   function resolveKnownTrack(track: ListenTogetherTrack): TrackInfo | null {
