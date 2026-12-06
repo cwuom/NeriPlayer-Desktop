@@ -13,7 +13,7 @@ import { useListenTogetherStore } from '@/stores/listenTogether'
 import { createLogger } from '@/utils/logger'
 import type { TrackInfo } from '@/types/track'
 import { createLanPlayerBridge } from './bridge'
-import { isLocalFile, REPEAT_TO_WIRE, toLanQueue, toLanTrack, type LanQueueMapping } from './tracks'
+import { inPlaybackOrder, isLocalFile, REPEAT_TO_WIRE, toLanQueue, toLanTrack, type LanQueueMapping } from './tracks'
 import {
   EMPTY_LAN_STATE, LAN_NICKNAME_MAX_LENGTH,
   type LanHostSourceRequest, type LanNearbyRoom, type LanPermissions, type LanPresentation,
@@ -167,7 +167,8 @@ export const useLanStore = defineStore('lan', () => {
     const player = usePlayerStore()
     starting.value = true
     try {
-      const mapped = await hostQueue(player.queue, player.queueIndex, player.currentTrack)
+      const order = inPlaybackOrder(player.queue, player.queueIndex, player.queueDisplayIndices, player.queueDisplayCurrentIndex)
+      const mapped = await hostQueue(order.tracks, order.index, player.currentTrack)
       if (!mapped) { toast().error(errorText('SOURCE')); return }
       hostTracks.clear()
       mapped.sources.forEach((item, key) => hostTracks.set(key, item))

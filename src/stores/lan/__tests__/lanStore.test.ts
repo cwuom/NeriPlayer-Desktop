@@ -68,6 +68,7 @@ describe('lan store', () => {
     mocks.takeover = null
     mocks.player = reactive({
       volume: 1, queue: [] as unknown[], queueIndex: 0, repeatMode: 'off', shuffleEnabled: false, isPlaying: false,
+      queueDisplayIndices: [] as number[], queueDisplayCurrentIndex: -1,
       currentTrack: { id: 'netease:1', title: 'One', artist: 'A', album: '', durationMs: 1000, coverUrl: '', audioUrl: '', source: 'netease' },
       livePositionMs: () => 12_000,
       playbackGenerationFloor: () => 4242,
@@ -204,6 +205,23 @@ describe('lan store', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     const published = mocks.calls.find(([command]) => command === 'lan_publish_source')![1]
     expect(published).toMatchObject({ request: 51, source: { kind: 'url', url: 'https://cdn/a.mp3' } })
+  })
+
+  it('creates a shuffled room in the order this device was going to play', async () => {
+    const tracks = ['1', '2', '3'].map(id => ({ ...(mocks.player!.currentTrack as object), id: `netease:${id}`, title: id }))
+    Object.assign(mocks.player!, {
+      queue: tracks, queueIndex: 0, currentTrack: tracks[0], shuffleEnabled: true,
+      queueDisplayIndices: [2, 0, 1], queueDisplayCurrentIndex: 1,
+    })
+    const lan = useLanStore()
+    await lan.init()
+    await lan.host('Desk')
+    const request = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as {
+      tracks: Array<{ stableKey: string }>, currentIndex: number, shuffleEnabled: boolean
+    }
+    expect(request.tracks.map(item => item.stableKey)).toEqual(['netease:3', 'netease:1', 'netease:2'])
+    expect(request.currentIndex).toBe(1)
+    expect(request.shuffleEnabled).toBe(true)
   })
 
   it('reports an unresolvable host source to the room', async () => {

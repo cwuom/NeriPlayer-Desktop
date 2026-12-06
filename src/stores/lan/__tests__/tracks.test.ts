@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TrackInfo } from '@/types/track'
-import { fromLanTrack, fromWireModes, isLocalFile, isPrivateChannel, toLanQueue, toLanTrack } from '../tracks'
+import { fromLanTrack, fromWireModes, inPlaybackOrder, isLocalFile, isPrivateChannel, toLanQueue, toLanTrack } from '../tracks'
 
 function track(overrides: Partial<TrackInfo>): TrackInfo {
   return {
@@ -80,5 +80,21 @@ describe('lan track mapping', () => {
     expect(fromWireModes(null)).toEqual({ repeat: 'off', shuffle: false })
     expect(fromWireModes({ repeatMode: 2, shuffleEnabled: true })).toEqual({ repeat: 'all', shuffle: true })
     expect(fromWireModes({ repeatMode: 9 })).toEqual({ repeat: 'off', shuffle: false })
+  })
+})
+
+describe('playback order for a new room', () => {
+  const queue = ['a', 'b', 'c', 'd'].map(id => track({ id }))
+
+  it('uploads the shuffled play order with the current entry at its position in it', () => {
+    const { tracks, index } = inPlaybackOrder(queue, 3, [1, 3, 0, 2], 1)
+    expect(tracks.map(item => item.id)).toEqual(['b', 'd', 'a', 'c'])
+    expect(index).toBe(1)
+  })
+
+  it('keeps the queue as it is when the order does not cover it', () => {
+    const { tracks, index } = inPlaybackOrder(queue, 2, [0, 1], 0)
+    expect(tracks.map(item => item.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(index).toBe(2)
   })
 })

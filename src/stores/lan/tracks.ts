@@ -98,3 +98,14 @@ export function fromLanTrack(track: ListenTogetherTrack, known?: TrackInfo): Tra
   }
   return ltTrackToTrackInfo({ ...track, streamUrl: undefined, streamUrls: [] })
 }
+
+/**
+ * 本机实际的播放顺序。房间把建房时的队列当作排好的顺序逐条往后播，
+ * 随机模式下要按这个顺序上传，否则房间显示随机却按原顺序播，关闭循环时还会提前停下
+ */
+export function inPlaybackOrder(
+  queue: readonly TrackInfo[], queueIndex: number, order: readonly number[], orderIndex: number,
+): { tracks: TrackInfo[], index: number } {
+  if (order.length !== queue.length) return { tracks: [...queue], index: queueIndex }
+  return { tracks: order.map(index => queue[index]), index: orderIndex }
+}
