@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 局域网一起听要访问同网段设备；macOS 15 起未获本地网络授权的进程连局域网地址会得到 No route to host -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>NeriPlayer uses the local network to find and join Listen Together rooms on nearby devices.</string>
+	<!-- 与 neri-lanltw 广播和浏览的服务类型一致，未声明的 Bonjour 类型会被系统拦截 -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_neriplayer._tcp</string>
+	</array>
+</dict>
+</plist>
