@@ -153,8 +153,27 @@ function takePreviewGraphicsNotice(): string | null {
   return notice
 }
 
+// 想看网易云登录后才有的入口（如心动模式），先在控制台 localStorage.setItem('preview:netease-login', '1')
+function previewAuthStatus() {
+  const account = (platform: string, loggedIn: boolean) => ({
+    platform, logged_in: loggedIn, nickname: loggedIn ? 'Preview' : null, avatar_url: null,
+  })
+  const netease = localStorage.getItem('preview:netease-login') === '1'
+  return { netease: account('netease', netease), bilibili: account('bilibili', false), youtube: account('youtube', false) }
+}
+
+function heartbeatSongs(args?: Record<string, unknown>) {
+  const excluded = new Set(Array.isArray(args?.excludeIds) ? args.excludeIds : [])
+  const songs = neteaseSongs(40).map(song => ({ ...song, id: song.id + 500 })).filter(song => !excluded.has(song.id))
+  return { status: 'ok', songs: songs.slice(0, Number(args?.limit ?? 30)) }
+}
+
 function respond(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
+    case 'check_auth_status':
+      return previewAuthStatus()
+    case 'get_netease_heartbeat_songs':
+      return heartbeatSongs(args)
     case 'get_graphics_status':
       return previewGraphics
     case 'set_graphics_mode':

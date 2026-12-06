@@ -1,0 +1,318 @@
+import { computed, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import i18n from '@/i18n'
+import { useAuthStore } from '@/stores/auth'
+import { useDislikedSongsStore } from '@/stores/dislikedSongs'
+import { useListenTogetherStore } from '@/stores/listenTogether'
+import { useToastStore } from '@/stores/toast'
+import { parseNeteaseSong } from '@/modules/library/neteaseHome'
+import {
+  HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate,
+  heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
+} from '@/modules/playback/heartbeat'
+import { createLogger } from '@/utils/logger'
+import type { TrackInfo } from '@/types/track'
+import type { PlayerCoreState } from './types'
+
+const log = createLogger('heartbeat')
+
+const STORAGE_KEY = 'neri:heartbeat-state'
+
+interface HeartbeatBatchResponse {
+  status: 'ok' | 'login_required' | 'empty' | 'failed'
+  songs: unknown[]
+}
+
+interface PersistedHeartbeatState {
+  enabled: boolean
+  insertedKeys: string[]
+}
+
+export function readPersistedHeartbeatState(raw: string | null): PersistedHeartbeatState | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedHeartbeatState> | null
+    if (!parsed || typeof parsed.enabled !== 'boolean') return null
+    const insertedKeys = Array.isArray(parsed.insertedKeys)
+      ? parsed.insertedKeys.filter((key): key is string => typeof key === 'string' && !!key)
+      : []
+    return { enabled: parsed.enabled, insertedKeys }
+  } catch {
+    return null
+  }
+}
+
+export interface HeartbeatContext extends Pick<PlayerCoreState,
+  'settings' | 'queue' | 'queueIndex' | 'currentTrack' | 'isPlaying' | 'shuffleEnabled'> {
+  savePlayerState: () => void
+  maybePrefetchNext: () => void
+}
+
+/**
+ * 网易云心动模式（对齐 Android PlaybackHeartbeat）：开启时在当前歌后面补一批官方推荐，
+ * 快播完再补；关闭时把插进去的歌删掉，队列回到开启前的样子
+ */
+export function createHeartbeat(ctx: HeartbeatContext) {
+  const { settings, queue, queueIndex, currentTrack, isPlaying, savePlayerState, maybePrefetchNext } = ctx
+  const t = i18n.global.t
+
+  const heartbeatEnabled = ref(false)
+  /** 开启后第一批推荐还没回来，按钮据此显示「正在寻找」 */
+  const heartbeatSearching = ref(false)
+  /** 心动插进队列的歌；随状态一起落盘，冷启动后关闭也能还原原队列 */
+  const insertedKeys = ref(new Set<string>())
+  const failureGate = new HeartbeatFailureGate()
+  /** 每次开关变化 +1：上一轮会话在途的请求回来后整份丢弃，不会串到新会话里 */
+  let sessionGeneration = 0
+  /** 每次切歌 +1：请求期间 A→B→A 切回来，锚点歌曲虽然一样，结果也算过期 */
+  let trackRevision = 0
+  let fillInFlight = false
+  /** 「拿不到推荐」每个会话只说一次，熔断时不再重复 */
+  let failureNoticeShown = false
+  let recheckAfterFill = false
+
+  const heartbeatAvailable = computed(() =>
+    useAuthStore().netease.loggedIn && heartbeatSongId(currentTrack.value) !== null)
+
+  function persistHeartbeatState() {
+    try {
+      if (!settings.keepPlaybackMode) {
+        localStorage.removeItem(STORAGE_KEY)
+        return
+      }
+      const state: PersistedHeartbeatState = { enabled: heartbeatEnabled.value, insertedKeys: [...insertedKeys.value] }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    } catch (error) {
+      log.warn('persist heartbeat state failed:', error)
+    }
+  }
+
+  function setInsertedKeys(keys: Iterable<string>) {
+    insertedKeys.value = new Set(keys)
+  }
+
+  function inRoom(): boolean {
+    return !!useListenTogetherStore().roomId
+  }
+
+  /** 用户「下一首播放」的歌：补歌插入点要越过它们，播到或换队列后失效 */
+  let pinnedNextKeys = new Set<string>()
+
+  function shouldFill(): boolean {
+    if (!heartbeatEnabled.value || failureGate.isOpen || inRoom()) return false
+    if (!heartbeatAvailable.value) return false
+    if (queueIndex.value < 0 || queueIndex.value >= queue.value.length) return false
+    const upcoming = upcomingHeartbeatCount(queue.value, queueIndex.value, insertedKeys.value, pinnedNextKeys)
+    return upcoming <= HEARTBEAT_REFILL_THRESHOLD
+  }
+
+  function excludedSongIds(): number[] {
+    const keys = [...queue.value.map(heartbeatKey), ...useDislikedSongsStore().keys]
+    const ids = keys.map(id => heartbeatSongId({ id })).filter((id): id is number => id !== null)
+    return [...new Set(ids)]
+  }
+
+  async function requestBatch(seedSongId: number): Promise<TrackInfo[]> {
+    try {
+      const response = await invoke<HeartbeatBatchResponse>('get_netease_heartbeat_songs', {
+        seedSongId, limit: HEARTBEAT_BATCH_SIZE, excludeIds: excludedSongIds(),
+      })
+      if (response.status !== 'ok') log.info('heartbeat batch unavailable:', response.status)
+      const disliked = useDislikedSongsStore().snapshot()
+      return response.songs.map(parseNeteaseSong)
+        .filter((track): track is TrackInfo => !!track && !disliked.has(heartbeatKey(track)))
+    } catch (error) {
+      log.warn('heartbeat batch request failed:', error)
+      return []
+    }
+  }
+
+  /** 可以发起补歌时返回锚定的当前歌；正在补时只记下补完后再查一次 */
+  function claimFillAnchor(): TrackInfo | null {
+    if (!shouldFill()) return null
+    if (fillInFlight) {
+      recheckAfterFill = true
+      return null
+    }
+    const anchor = currentTrack.value
+    return heartbeatSongId(anchor) === null ? null : anchor
+  }
+
+  async function fetchFillBatch(anchor: TrackInfo, generation: number, showSearching: boolean) {
+    fillInFlight = true
+    heartbeatSearching.value = showSearching
+    try {
+      return await requestBatch(heartbeatSongId(anchor)!)
+    } finally {
+      fillInFlight = false
+      if (generation === sessionGeneration) heartbeatSearching.value = false
+    }
+  }
+
+  function isStaleFill(generation: number, revision: number): boolean {
+    return generation !== sessionGeneration || revision !== trackRevision || !heartbeatEnabled.value
+  }
+
+  /** 首批就拿不到要立刻说明，否则用户点了心动却什么都没发生；之后连续失败到熔断再说，每个会话只说一次 */
+  function noteEmptyFill(reason: string) {
+    const tripped = failureGate.recordFailure()
+    if (failureNoticeShown || !(tripped || reason === 'enable')) return
+    failureNoticeShown = true
+    useToastStore().show(t('player.heartbeat_candidates_insufficient'))
+  }
+
+  function insertFillBatch(batch: TrackInfo[], reason: string): boolean {
+    const plan = planHeartbeatInsertion(queue.value, queueIndex.value, insertedKeys.value, batch, pinnedNextKeys)
+    if (!plan) return false
+    failureGate.recordSuccess()
+    queue.value = plan.queue
+    setInsertedKeys([...insertedKeys.value, ...plan.added.map(heartbeatKey)])
+    log.info(`heartbeat inserted ${plan.added.length} (reason=${reason}, queue=${queue.value.length})`)
+    savePlayerState()
+    persistHeartbeatState()
+    maybePrefetchNext()
+    return true
+  }
+
+  /**
+   * 在当前歌后面补一批心动歌。期间开关被切过或用户切走了歌，结果整份丢弃，
+   * 切走的情况按新的当前歌再检查一次。拿不到歌按原有顺序继续播，不打断播放
+   */
+  async function fillHeartbeatQueue(reason: string) {
+    const anchor = claimFillAnchor()
+    if (!anchor) return
+    const generation = sessionGeneration
+    const revision = trackRevision
+    const batch = await fetchFillBatch(anchor, generation, reason === 'enable')
+    if (inRoom()) return
+    if (isStaleFill(generation, revision)) {
+      log.debug(`heartbeat batch dropped (reason=${reason})`)
+    } else if (!insertFillBatch(batch, reason)) {
+      noteEmptyFill(reason)
+      return
+    }
+    void recheck()
+  }
+
+  async function recheck() {
+    if (!recheckAfterFill) return
+    recheckAfterFill = false
+    await fillHeartbeatQueue('recheck')
+  }
+
+  function removeHeartbeatSongs(restoreQueue: boolean) {
+    const keys = insertedKeys.value
+    setInsertedKeys([])
+    if (!restoreQueue || keys.size === 0 || queue.value.length === 0) return
+    const plan = planHeartbeatRemoval(queue.value, queueIndex.value, keys)
+    if (plan.removed === 0) return
+    queue.value = plan.queue
+    queueIndex.value = plan.currentIndex
+    log.info(`heartbeat off, restored queue (removed=${plan.removed})`)
+    savePlayerState()
+    maybePrefetchNext()
+  }
+
+  /** 一起听房间里只拦开启，关闭永远放行，否则进房间后就再也关不掉了；界面不可用时不提供心动档，这里只是兜底 */
+  function canEnableHeartbeat(): boolean {
+    if (inRoom()) {
+      useToastStore().show(t('player.heartbeat_room_cannot_enable'))
+      return false
+    }
+    return heartbeatAvailable.value
+  }
+
+  function startHeartbeatSession(enabled: boolean) {
+    sessionGeneration++
+    recheckAfterFill = false
+    heartbeatSearching.value = false
+    failureGate.reset()
+    failureNoticeShown = false
+    heartbeatEnabled.value = enabled
+    log.info('heartbeat ->', enabled)
+  }
+
+  /** 开启或关闭心动模式；返回是否真的切到了目标状态 */
+  function setHeartbeatEnabled(enabled: boolean, options: { restoreQueue?: boolean } = {}): boolean {
+    if (enabled && !canEnableHeartbeat()) return false
+    if (heartbeatEnabled.value === enabled) return true
+    startHeartbeatSession(enabled)
+    if (enabled) {
+      setInsertedKeys([])
+      void fillHeartbeatQueue('enable')
+    } else {
+      removeHeartbeatSongs(options.restoreQueue ?? true)
+    }
+    persistHeartbeatState()
+    return true
+  }
+
+  /** 随机与心动互斥：开随机前先关心动，删掉插进来的歌后随机池才是原队列 */
+  function turnOffHeartbeatBeforeShuffle() {
+    if (heartbeatEnabled.value) setHeartbeatEnabled(false)
+  }
+
+  /**
+   * 用户自己把这首歌加进队列后，它不再算心动插入的，关心动时不能删。
+   * 「下一首播放」还要记下来，之后补进来的推荐排在它后面
+   */
+  function releaseHeartbeatOwnership(track: TrackInfo, options: { playNext?: boolean } = {}) {
+    const key = heartbeatKey(track)
+    if (options.playNext) pinnedNextKeys = new Set([...pinnedNextKeys, key])
+    if (!insertedKeys.value.has(key)) return
+    setInsertedKeys([...insertedKeys.value].filter(item => item !== key))
+    persistHeartbeatState()
+  }
+
+  /** 用户从队列删掉的歌之后再被别处加回来，就是用户自己的歌了，关心动时不能删 */
+  function forgetHeartbeatTrack(track: TrackInfo) {
+    pinnedNextKeys.delete(heartbeatKey(track))
+    releaseHeartbeatOwnership(track)
+  }
+
+  /** 整体替换队列（换歌单播放、清空）后，队列里的歌都不归心动模式所有 */
+  function clearHeartbeatInsertedSongs() {
+    pinnedNextKeys = new Set()
+    if (insertedKeys.value.size === 0) return
+    setInsertedKeys([])
+    persistHeartbeatState()
+  }
+
+  /** 冷启动只恢复开关和插入记录，不补歌：开始播放或切歌时再检查 */
+  function restoreHeartbeatState() {
+    const state = settings.keepPlaybackMode ? readPersistedHeartbeatState(localStorage.getItem(STORAGE_KEY)) : null
+    if (!state) return
+    const queued = new Set(queue.value.map(heartbeatKey))
+    setInsertedKeys(state.insertedKeys.filter(key => queued.has(key)))
+    heartbeatEnabled.value = state.enabled
+  }
+
+  function isHeartbeatInserted(track: TrackInfo): boolean {
+    return insertedKeys.value.has(heartbeatKey(track))
+  }
+
+  watch(() => currentTrack.value?.id, (id) => {
+    trackRevision++
+    if (!id) return
+    // 播到的「下一首」已经兑现，不再挡在推荐前面
+    pinnedNextKeys.delete(id)
+    void fillHeartbeatQueue('songChanged')
+  })
+  // 关着「记住播放模式」时不落盘；中途打开要立刻补存一份，否则重启后插进来的推荐就删不掉了
+  watch(() => settings.keepPlaybackMode, persistHeartbeatState)
+  watch(isPlaying, (playing) => {
+    if (playing) void fillHeartbeatQueue('resume')
+  })
+  // 一起听房间里的播放由房间控制，心动选出来的歌没人会听；进房间直接关，队列交给房间同步
+  watch(() => useListenTogetherStore().roomId, (roomId) => {
+    if (!roomId || !heartbeatEnabled.value) return
+    setHeartbeatEnabled(false, { restoreQueue: false })
+    useToastStore().show(t('player.heartbeat_room_auto_disabled'))
+  })
+
+  return {
+    heartbeatEnabled, heartbeatAvailable, heartbeatSearching,
+    setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle, releaseHeartbeatOwnership, forgetHeartbeatTrack,
+    clearHeartbeatInsertedSongs, restoreHeartbeatState, isHeartbeatInserted, fillHeartbeatQueue,
+  }
+}

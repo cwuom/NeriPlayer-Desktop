@@ -605,3 +605,73 @@ mod tests {
         assert!(!append_collected_page(&mut out, &last));
     }
 }
+
+/// 红心歌单 id 在同一账号登录期间不变；心动模式每次补歌都要用，按 uid 记住，换号自然失效
+static LIKED_PLAYLIST_CACHE: parking_lot::Mutex<Option<(u64, u64)>> = parking_lot::Mutex::new(None);
+
+/// 心动模式批量取歌（对齐 Android NeteasePlaymodeIntelligenceRepository.fetchSongBatch）。
+/// 从不因接口失败报错：未登录、没有红心歌单、接口异常都折算成状态，由前端按原队列继续播放
+#[tauri::command]
+pub async fn get_netease_heartbeat_songs(
+    seed_song_id: u64,
+    limit: u32,
+    exclude_ids: Vec<u64>,
+    state: State<'_, AppState>,
+) -> AppResult<neri_platform::api::netease::playmode::PlaymodeBatch> {
+    use neri_platform::api::netease::playmode::{
+        collect_playmode_batch, LikedPlaylist, PlaymodeBatch, PlaymodeBatchStatus,
+        PLAYMODE_PAGE_SIZE,
+    };
+    let uid = {
+        let auth = state.auth.lock();
+        auth.netease.as_ref().and_then(|auth| auth.user_id)
+    };
+    let Some(uid) = uid else {
+        return Ok(PlaymodeBatch::with_status(
+            PlaymodeBatchStatus::LoginRequired,
+        ));
+    };
+    if seed_song_id == 0 || limit == 0 {
+        return Ok(PlaymodeBatch::with_status(PlaymodeBatchStatus::Empty));
+    }
+    let client = state.netease();
+    let cached = *LIKED_PLAYLIST_CACHE.lock();
+    let playlist_id = match cached {
+        Some((owner, id)) if owner == uid => id,
+        _ => match client.get_liked_playlist(uid).await {
+            Ok(LikedPlaylist::Found(id)) => {
+                *LIKED_PLAYLIST_CACHE.lock() = Some((uid, id));
+                id
+            }
+            Ok(LikedPlaylist::Missing) => {
+                log::warn!(target: "netease", "heartbeat skipped: liked playlist not found");
+                return Ok(PlaymodeBatch::with_status(PlaymodeBatchStatus::Empty));
+            }
+            Ok(LikedPlaylist::Unavailable(status)) => {
+                log::warn!(target: "netease", "heartbeat liked playlist unavailable: {status:?}");
+                return Ok(PlaymodeBatch::with_status(status));
+            }
+            Err(error) => {
+                log::warn!(target: "netease", "heartbeat liked playlist lookup failed: {error}");
+                return Ok(PlaymodeBatch::with_status(PlaymodeBatchStatus::Failed));
+            }
+        },
+    };
+    let excluded = exclude_ids.into_iter().collect();
+    let batch = collect_playmode_batch(seed_song_id, limit.min(50) as usize, &excluded, |seed| {
+        let client = &client;
+        async move {
+            client
+                .get_playmode_intelligence(seed, playlist_id, seed, PLAYMODE_PAGE_SIZE)
+                .await
+        }
+    })
+    .await;
+    log::debug!(
+        target: "netease",
+        "heartbeat batch: status={:?}, songs={}",
+        batch.status,
+        batch.songs.len()
+    );
+    Ok(batch)
+}

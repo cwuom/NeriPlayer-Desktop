@@ -68,6 +68,7 @@ const trackModelText = await readFile(new URL('modules/playback/trackModel.ts', 
 const localInfoText = await readFile(new URL('modules/playback/localAudioInfo.ts', root), 'utf8')
 const failure = await load(await readFile(new URL('modules/playback/playbackFailure.ts', root), 'utf8'))
 const longForm = await load(await readFile(new URL('modules/playback/longFormProgress.ts', root), 'utf8'))
+const heartbeat = await load(await readFile(new URL('modules/playback/heartbeat.ts', root), 'utf8'))
 const biliVideoSkip = await load(await readFile(new URL('modules/playback/biliVideoSkip.ts', root), 'utf8'))
 const ltProtocol = await load(await readFile(new URL('stores/listenTogether/protocol.ts', root), 'utf8'))
 const streamQuality = await load(await readFile(new URL('stores/listenTogether/streamQuality.ts', root), 'utf8'), { './protocol': ltProtocol })
@@ -172,6 +173,10 @@ async function runtime(options = {}) {
       finishLegacyPlayerStateCleanup: () => {},
     },
     '@/modules/playback/playbackTransition': transition,
+    '@/modules/playback/heartbeat': heartbeat,
+    '@/modules/library/neteaseHome': { parseNeteaseSong: () => null },
+    '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: false } }) },
+    '@/stores/dislikedSongs': { useDislikedSongsStore: () => ({ keys: [], snapshot: () => new Set() }) },
     '@/modules/audioEffects/eqPresets': eqPresets,
   }
   // 切片按别名引用其它 store，指向同一组替身
