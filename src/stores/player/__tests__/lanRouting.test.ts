@@ -139,7 +139,7 @@ describe('lan adoption', () => {
   function hooks() {
     return {
       setRenderedPosition: vi.fn(), commitBackendPosition: vi.fn(), adoptGeneration: vi.fn(),
-      markNeedsReload: vi.fn(), startClock: vi.fn(), stopClock: vi.fn(),
+      markNeedsReload: vi.fn(), publishMetadata: vi.fn(), startClock: vi.fn(), stopClock: vi.fn(),
     }
   }
   const tracks = ['a', 'b', 'c', 'd'].map(id => track(id, { durationMs: id.charCodeAt(0) }))
@@ -165,6 +165,7 @@ describe('lan adoption', () => {
     expect(hook.commitBackendPosition).toHaveBeenCalledWith(1500)
     expect(hook.startClock).toHaveBeenCalledOnce()
     expect(hook.markNeedsReload).not.toHaveBeenCalled()
+    expect(hook.publishMetadata).toHaveBeenCalledWith(tracks[2])
   })
 
   it('keeps the running clock for the same playing track and only swaps the entry', () => {
@@ -180,6 +181,7 @@ describe('lan adoption', () => {
     expect(hook.commitBackendPosition).not.toHaveBeenCalled()
     expect(hook.adoptGeneration).not.toHaveBeenCalled()
     expect(hook.startClock).not.toHaveBeenCalled()
+    expect(hook.publishMetadata).not.toHaveBeenCalled()
   })
 
   it('keeps a current track that is not in the queue, as after clearing the local queue', () => {
@@ -210,6 +212,7 @@ describe('lan adoption', () => {
     expect(hook.adoptGeneration).toHaveBeenCalledWith(3, null)
     expect(hook.markNeedsReload).toHaveBeenCalledWith(false)
     expect(hook.stopClock).toHaveBeenCalledOnce()
+    expect(hook.publishMetadata).not.toHaveBeenCalled()
 
     adoptLanPlayback({ tracks, index: 0, playing: false, repeat: 'off', shuffle: false, generation: 4, positionMs: 0, detached: true })
     expect(hook.markNeedsReload).toHaveBeenLastCalledWith(true)

@@ -123,6 +123,8 @@ export interface LanAdoptionHooks {
   commitBackendPosition(positionMs: number): void
   adoptGeneration(generation: number, trackKey: string | null): void
   markNeedsReload(value: boolean): void
+  /** 系统媒体会话读的是后端元数据镜像，房间换歌不经过本地提交曲目，要单独推送 */
+  publishMetadata(track: TrackInfo): void
   startClock(): void
   stopClock(): void
 }
@@ -153,6 +155,7 @@ export function createLanAdoption(core: AdoptionState, hooks: LanAdoptionHooks) 
       core.durationMs.value = current?.durationMs ?? 0
       hooks.setRenderedPosition(snapshot.positionMs ?? 0)
     }
+    if (current && trackChanged) hooks.publishMetadata(current)
     core.hasPlaybackSession.value = !!current
     core.isLoadingAudio.value = false
     if (snapshot.detached) hooks.markNeedsReload(!!current)

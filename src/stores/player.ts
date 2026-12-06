@@ -38,6 +38,7 @@ import { createPauseGuard } from './player/pauseGuard'
 import { createPlayerPersistence } from './player/persistence'
 import { createPlaybackPrefetch } from './player/prefetch'
 import { createQueueEditing, createShuffleOrder } from './player/queueEditing'
+import { publishMediaMetadata } from './player/mediaMetadata'
 import { createQueueNavigation } from './player/queueNavigation'
 import { createSleepTimer } from './player/sleepTimer'
 import {
@@ -1258,6 +1259,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   // 房间状态接管播放器显示（见 player/lanRouting）
   const { adoptLanPlayback } = createLanAdoption(core, {
+    publishMetadata: publishMediaMetadata,
     setRenderedPosition: (position) => { setRenderedPosition(position) },
     commitBackendPosition: (position) => commitBackendPosition(position, undefined, true),
     adoptGeneration: (generation, trackKey) => {
