@@ -41,6 +41,14 @@
           "neri-common"
         ]
       },
+      "neri-lanltw": {
+        "allowed": [
+          "neri-dnssd"
+        ]
+      },
+      "neri-dnssd": {
+        "allowed": []
+      },
       "neri-update": {
         "allowed": []
       }

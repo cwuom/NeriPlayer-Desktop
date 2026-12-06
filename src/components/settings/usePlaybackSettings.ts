@@ -104,7 +104,8 @@ export function usePlaybackSettings(ipc: SettingsIpc) {
       audioExclusiveMode.value = enabled
     } catch (error) {
       log.warn('failed to toggle exclusive output:', error)
-      toast.error(t('settings.audio_exclusive_failed'))
+      // 局域网一起听需要可预测的出声时刻，房间里不能切到独占输出
+      toast.error(t(String(error).includes('LAN_ACTIVE') ? 'lan.errors.OUTPUT' : 'settings.audio_exclusive_failed'))
     } finally {
       audioOutputSwitching.value = false
     }

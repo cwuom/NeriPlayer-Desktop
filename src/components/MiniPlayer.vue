@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watchEffect } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { useListenTogetherStore } from '@/stores/listenTogether'
+import { useLanStore } from '@/stores/lan'
 import { useI18n } from 'vue-i18n'
 import QueuePanel from './QueuePanel.vue'
 import ListenTogetherPanel from './ListenTogetherPanel.vue'
@@ -35,6 +36,7 @@ const props = withDefaults(defineProps<{
 const player = usePlayerStore()
 const shuffleMode = useShuffleModeButton()
 const lt = useListenTogetherStore()
+const lan = useLanStore()
 const { t } = useI18n()
 const toast = useToastStore()
 
@@ -382,12 +384,12 @@ defineExpose({
         </div>
         <button
           class="mp-tool-btn"
-          :class="{ active: lt.isConnected }"
+          :class="{ active: lt.isConnected || lan.active }"
           :title="t('listen_together.title')"
           :aria-label="t('listen_together.title')"
           @click="showLtPanel = !showLtPanel; if (showLtPanel) showQueue = false"
         >
-          <span class="material-symbols-rounded">group</span>
+          <span class="material-symbols-rounded">{{ lt.isConnected || lan.active ? 'radar' : 'group' }}</span>
         </button>
         <button
           class="mp-tool-btn"

@@ -1,0 +1,31 @@
+[package]
+name = "neri-lanltw"
+description = "局域网一起听协议、共享队列和房间状态机"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+base64.workspace = true
+uuid.workspace = true
+rand.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+log.workspace = true
+if-addrs.workspace = true
+socket2.workspace = true
+
+# macOS 由系统 mDNSResponder 收发（见 neri-dnssd），其他平台自己收发 mDNS
+[target.'cfg(target_os = "macos")'.dependencies]
+neri-dnssd.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+mdns-sd.workspace = true
+

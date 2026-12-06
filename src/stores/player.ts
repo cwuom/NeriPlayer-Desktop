@@ -38,6 +38,7 @@ import { createPauseGuard } from './player/pauseGuard'
 import { createPlayerPersistence } from './player/persistence'
 import { createPlaybackPrefetch } from './player/prefetch'
 import { createQueueEditing, createShuffleOrder } from './player/queueEditing'
+import { publishMediaMetadata } from './player/mediaMetadata'
 import { createQueueNavigation } from './player/queueNavigation'
 import { createSleepTimer } from './player/sleepTimer'
 import {
@@ -45,6 +46,8 @@ import {
 } from './player/sourceLoader'
 import { createStreamShare } from './player/streamShare'
 import { tracePlaybackUi } from './player/trace'
+import { lanTakeover } from './player/lanTakeover'
+import { createLanAdoption, createLanRouting, effectivePlaybackRate } from './player/lanRouting'
 import { createTrackEditing } from './player/trackEditing'
 import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot, SeekOptions } from './player/types'
 
@@ -212,8 +215,8 @@ export const usePlayerStore = defineStore('player', () => {
     needsReload: () => _needsReload,
   })
   const {
-    next, previous, toggleShuffle: toggleShuffleOrder, pendingReplayIndex, addToQueueNext: insertQueueNext,
-    discardSupersededReplay,
+    next: nextLocal, previous: previousLocal, toggleShuffle: toggleShuffleOrder, pendingReplayIndex,
+    addToQueueNext: insertQueueNext, discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, handlePlaybackFailure, recoverStalledPlayback,
   } = createQueueNavigation({
     ...core, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
@@ -222,58 +225,72 @@ export const usePlayerStore = defineStore('player', () => {
   })
   const {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
-    toggleRepeatMode, playMode, cyclePlayMode, applyListenTogetherPlaybackMode, localPlaylistIdFor,
-    playAll: replaceQueueAndPlay, shufflePlay: shuffleQueueAndPlay, playQueueItem, addToQueueEnd: appendToQueue,
-    moveQueueItem, removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
+    toggleRepeatMode: toggleRepeatModeLocal, playMode, cyclePlayMode: cyclePlayModeLocal,
+    applyListenTogetherPlaybackMode, localPlaylistIdFor,
+    playAll: replaceQueueAndPlay, shufflePlay: shuffleQueueAndPlay, playQueueItem: playQueueItemLocal,
+    addToQueueEnd: appendToQueue, moveQueueItem: moveQueueItemLocal,
+    removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
   } = createQueueEditing({
     ...core, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
-    rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
+    rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle: toggleShuffleLocal,
   })
 
   /** 随机与心动互斥：任何入口开随机前都先关心动（对齐 Android turnOffHeartbeatBeforeShuffle） */
-  async function toggleShuffle() {
+  async function toggleShuffleLocal() {
     if (!shuffleEnabled.value) turnOffHeartbeatBeforeShuffle()
     await toggleShuffleOrder()
   }
 
-  /** 随机键三档（默认 / 随机 / 心动）按计划顺序改两个开关，按钮看到的就是实际生效的 */
-  async function applyShuffleButtonMode(target: ShuffleButtonMode) {
-    await runShuffleModeSteps(planShuffleModeSteps(target, shuffleEnabled.value, heartbeatEnabled.value), {
-      setHeartbeat: setHeartbeatEnabled,
-      setShuffle: enabled => shuffleEnabled.value === enabled ? Promise.resolve() : toggleShuffleOrder(),
-    })
-  }
-
-  function playAll(...args: Parameters<typeof replaceQueueAndPlay>) {
+  function playAllLocal(...args: Parameters<typeof replaceQueueAndPlay>) {
     clearHeartbeatInsertedSongs()
     replaceQueueAndPlay(...args)
   }
 
   /** 歌单「随机播放」也是开随机的入口，心动要先关；队列整体替换，不必还原 */
-  function shufflePlay(...args: Parameters<typeof shuffleQueueAndPlay>) {
+  function shufflePlayLocal(...args: Parameters<typeof shuffleQueueAndPlay>) {
     if (heartbeatEnabled.value) setHeartbeatEnabled(false, { restoreQueue: false })
     shuffleQueueAndPlay(...args)
   }
 
-  function addToQueueNext(track: TrackInfo) {
+  function addToQueueNextLocal(track: TrackInfo) {
     releaseHeartbeatOwnership(track, { playNext: true })
     insertQueueNext(track)
   }
 
-  function addToQueueEnd(track: TrackInfo) {
+  function addToQueueEndLocal(track: TrackInfo) {
     releaseHeartbeatOwnership(track)
     appendToQueue(track)
   }
 
-  function removeFromQueue(index: number) {
+  function removeFromQueueLocal(index: number) {
     const track = queue.value[index]
     if (track) forgetHeartbeatTrack(track)
     removeQueueItem(index)
   }
 
-  function clearQueue() {
+  function clearQueueLocal() {
     clearHeartbeatInsertedSongs()
     clearQueueItems()
+  }
+
+  // 局域网一起听接管期间，队列与切歌操作都转成房间请求（见 player/lanRouting）
+  const {
+    next, previous, addToQueueNext, addToQueueEnd, playAll, shufflePlay, playQueueItem, moveQueueItem,
+    removeFromQueue, clearQueue, toggleRepeatMode, toggleShuffle, cyclePlayMode,
+  } = createLanRouting({
+    next: nextLocal, previous: previousLocal, addToQueueNext: addToQueueNextLocal, addToQueueEnd: addToQueueEndLocal,
+    playAll: playAllLocal, shufflePlay: shufflePlayLocal, playQueueItem: playQueueItemLocal,
+    moveQueueItem: moveQueueItemLocal, removeFromQueue: removeFromQueueLocal, clearQueue: clearQueueLocal,
+    toggleRepeatMode: toggleRepeatModeLocal, toggleShuffle: toggleShuffleLocal, cyclePlayMode: cyclePlayModeLocal,
+  }, { repeatMode, shuffleEnabled })
+
+  /** 随机键三档（默认 / 随机 / 心动）按计划顺序改两个开关，按钮看到的就是实际生效的 */
+  async function applyShuffleButtonMode(target: ShuffleButtonMode) {
+    await runShuffleModeSteps(planShuffleModeSteps(target, shuffleEnabled.value, heartbeatEnabled.value), {
+      setHeartbeat: setHeartbeatEnabled,
+      // 走路由后的入口：局域网房间里随机由房间决定；计划已先关心动，本地的关心动这里是空操作
+      setShuffle: enabled => shuffleEnabled.value === enabled ? Promise.resolve() : toggleShuffle(),
+    })
   }
   const {
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
@@ -585,6 +602,8 @@ export const usePlayerStore = defineStore('player', () => {
     requestedQueueIndex?: number,
     shuffleNavigation = false,
   ) {
+    const lan = lanTakeover()
+    if (lan) { lan.playTrack(track); return }
     if (blockedByListenTogether(commandSource) || blocksLocalSongInRoom(track, commandSource)) return
     const fileMutation = !isRemotePlaybackTrack(track) && audioFileMutations.get(audioFilePathKey(track.audioUrl))
     if (fileMutation) {
@@ -863,6 +882,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function togglePlayPause(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { lan.toggle(); return }
     const mutation = currentAudioFileMutation()
     if (mutation) {
       markCommandSource(commandSource)
@@ -931,6 +952,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function pause(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { if (commandSource === 'local_safety') lan.suspend(); else lan.pause(); return }
     if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {
@@ -992,6 +1015,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function resume(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { lan.resume(); return }
     if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {
@@ -1050,6 +1075,8 @@ export const usePlayerStore = defineStore('player', () => {
     commandSource: PlaybackCommandSource = 'local',
     options: SeekOptions = {},
   ) {
+    const lan = lanTakeover()
+    if (lan) { lan.seek(ms); return }
     const refreshStream = options.refreshStream !== false
     if (blockedByListenTogether(commandSource)) return
     markCommandSource(commandSource)
@@ -1150,7 +1177,15 @@ export const usePlayerStore = defineStore('player', () => {
    * - repeat_all: next(force=true) 强制推进
    * - off: 还有下一首则推进，否则停止播放但保留队列
    */
+  async function stopLanAtTrackEnd() {
+    if (sleepTimerMode.value !== 'end_of_track') return
+    await pause('local_safety')
+    cancelSleepTimer()
+  }
+
   async function handleTrackEnded() {
+    // 局域网房间由主控上报播完并决定下一首，本机不推进；播完即停的睡眠定时只停这台设备
+    if (lanTakeover()) return stopLanAtTrackEnd()
     const finishedRequestToken = playbackRequestToken
     // Track End 去重：200ms ticker 可能重复触发
     const trackId = currentTrack.value?.id ?? null
@@ -1222,6 +1257,27 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  // 房间状态接管播放器显示（见 player/lanRouting）
+  const { adoptLanPlayback } = createLanAdoption(core, {
+    publishMetadata: publishMediaMetadata,
+    setRenderedPosition: (position) => { setRenderedPosition(position) },
+    commitBackendPosition: (position) => commitBackendPosition(position, undefined, true),
+    adoptGeneration: (generation, trackKey) => {
+      // 后端代际只增不减，较小的值来自已经过期的快照
+      if (generation <= playbackRequestToken) return
+      playbackRequestToken = generation
+      loadedPlaybackRequestToken = generation
+      loadedPlaybackTrackKey.value = trackKey
+      // 上一代（本机播放）还没确认的 seek 不能拿来过滤房间推来的位置
+      deferredPlaybackSeek = null
+      pendingSeek = null
+      seekGuardUntil = 0
+    },
+    markNeedsReload: (value) => { _needsReload = value },
+    startClock: startInterpolationFromRenderedPosition,
+    stopClock: () => { _interpIsPlaying = false; freezeRenderedPosition() },
+  })
+
   // 播放速度
   const playbackSpeed = ref(normalizePlaybackSpeed(settings.playbackSpeed))
   const playbackPitch = ref(normalizePlaybackPitch(settings.playbackPitch))
@@ -1229,8 +1285,7 @@ export const usePlayerStore = defineStore('player', () => {
   let listenTogetherSyncRateMultiplier: number | null = null
 
   function effectivePlaybackSpeed(): number {
-    const multiplier = listenTogetherSyncRateMultiplier ?? 1
-    return Math.max(0.1, Math.min(4, playbackSpeed.value * multiplier))
+    return effectivePlaybackRate(playbackSpeed.value, listenTogetherSyncRateMultiplier)
   }
 
   function setListenTogetherSyncPlaybackRate(multiplier: number | null) {
@@ -1448,7 +1503,9 @@ export const usePlayerStore = defineStore('player', () => {
     const key = audioFilePathKey(filePath)
     if (audioFileMutations.has(key)) throw new Error('An operation on this audio file is already in progress')
     const track = currentTrack.value
-    const usesFile = !!track && (
+    // 局域网房间接管时引擎播的是房间下发的音频：只释放文件，不重置也不恢复本地播放，
+    // 否则恢复会变成在房间里重新点这首，所有人从头播放
+    const usesFile = !!track && !lanTakeover() && (
       (!isLoadingAudio.value && loadedPlaybackRequestToken === playbackRequestToken && audioFilePathKey(_currentLoadedFromDownloadPath) === key)
       || audioFilePathKey(track.audioUrl) === key
       || (isLoadingAudio.value && audioFilePathKey(downloadedTrackForPlayback(track)?.filePath) === key)
@@ -1556,7 +1613,9 @@ export const usePlayerStore = defineStore('player', () => {
     deleteAudioEffectsPreset, exportAudioEffectsPreset, importAudioEffectsPreset, importAutoEq, refreshAudioEffectsStats,
     progress, interpolatedPositionMs, interpolatedProgress, livePositionMs, isPlaybackClockAdvancing, effectivePlaybackSpeed,
     currentTimeFormatted, durationFormatted,
-    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous,
+    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
+    // 入房前交给后端对齐代际基线（见 lan_cmd）
+    playbackGenerationFloor: () => playbackRequestToken,
     flushPlayerState,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,

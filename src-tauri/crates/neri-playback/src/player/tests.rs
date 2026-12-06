@@ -2337,3 +2337,153 @@ fn lost_output_session_waits_for_the_startup_commit_of_its_session() {
     player.loaded_generation = Some(9);
     assert_eq!(player.take_lost_output_session(), Some(9));
 }
+
+fn gated_shared(frames: usize) -> Arc<super::PlaybackShared> {
+    let shared = render_test_shared(1, frames.max(1) * 2);
+    for index in 0..frames {
+        assert!(shared
+            .ring
+            .try_push_frame(&[(index + 1) as f32 / 100_000.0]));
+    }
+    shared
+}
+
+fn first_music_frame(output: &[f32]) -> Option<usize> {
+    output.iter().position(|sample| *sample != 0.0)
+}
+
+#[test]
+fn start_gate_hold_keeps_the_output_silent_and_the_clock_still() {
+    super::start_gate::reset_for_test();
+    let shared = gated_shared(64);
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [1.0f32; 32];
+    super::start_gate::hold();
+
+    callback.render(&shared, &mut output, &counters);
+
+    assert!(output.iter().all(|sample| *sample == 0.0));
+    assert_eq!(shared.ring.readable_samples(), 64, "闸门关着时不消费 ring");
+    assert_eq!(shared.clock.position_us.load(Ordering::Acquire), 0);
+    assert_eq!(counters.snapshot().underruns, 0);
+    super::start_gate::reset_for_test();
+}
+
+#[test]
+fn start_gate_releases_on_the_planned_frame_inside_a_callback() {
+    super::start_gate::reset_for_test();
+    let shared = gated_shared(4_800);
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = vec![0.5f32; 2_400];
+    super::start_gate::hold();
+    // 设备延迟 1ms：计划在 3ms 后出声，本次回调里应留出约 2ms（96 帧）静音
+    super::start_gate::set_latency_for_test(1_000_000);
+    super::start_gate::release_at(crate::metrics::monotonic_ns() + 3_000_000);
+
+    callback.render(&shared, &mut output, &counters);
+
+    let first = first_music_frame(&output).expect("闸门应在本次回调内放行");
+    assert!((80..=96).contains(&first), "静音前缀 {first} 帧");
+    assert!(
+        (output[first] - 1.0 / 100_000.0).abs() < 1e-9,
+        "从第一个样本开始，不丢帧"
+    );
+    assert!(!super::start_gate::is_engaged());
+    assert_ne!(super::start_gate::started_ns(), 0);
+    super::start_gate::reset_for_test();
+}
+
+#[test]
+fn start_gate_stays_silent_until_a_distant_deadline() {
+    super::start_gate::reset_for_test();
+    let shared = gated_shared(64);
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [1.0f32; 32];
+    super::start_gate::release_at(crate::metrics::monotonic_ns() + 5_000_000_000);
+
+    callback.render(&shared, &mut output, &counters);
+
+    assert!(output.iter().all(|sample| *sample == 0.0));
+    assert!(super::start_gate::is_engaged());
+    assert_eq!(super::start_gate::started_ns(), 0);
+    super::start_gate::reset_for_test();
+}
+
+#[test]
+fn start_gate_advance_skips_samples_and_moves_the_clock() {
+    super::start_gate::reset_for_test();
+    let shared = gated_shared(480);
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [0.0f32; 16];
+    // 提前 1ms：48kHz 下跳过 48 帧
+    super::start_gate::shift_ms(1);
+
+    callback.render(&shared, &mut output, &counters);
+
+    assert!((output[0] - 49.0 / 100_000.0).abs() < 1e-9);
+    assert_eq!(
+        shared.clock.position_us.load(Ordering::Acquire),
+        1_000 + 333
+    );
+    super::start_gate::reset_for_test();
+}
+
+#[test]
+fn start_gate_delay_inserts_silence_before_the_next_sample() {
+    super::start_gate::reset_for_test();
+    let shared = gated_shared(480);
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [1.0f32; 64];
+    super::start_gate::shift_ms(-1);
+
+    callback.render(&shared, &mut output, &counters);
+
+    assert!(output[..48].iter().all(|sample| *sample == 0.0));
+    assert!((output[48] - 1.0 / 100_000.0).abs() < 1e-9);
+    super::start_gate::reset_for_test();
+}
+
+/// LAN re-prepares the same resource: releasing the replaced source must not abort the buffer the new one reads
+#[test]
+fn replacing_a_growing_source_keeps_the_shared_buffer_alive() {
+    use crate::growing::GrowingAudioBuffer;
+
+    let buffer = GrowingAudioBuffer::new();
+    buffer.append(&[1, 2, 3]);
+    let old = super::AudioSource::growing(buffer.reader(), 0);
+    let new = super::AudioSource::growing(buffer.reader(), 0);
+    drop(old);
+    assert!(!buffer.is_aborted());
+    drop(new);
+    assert!(buffer.is_aborted());
+}
+
+#[test]
+fn start_gate_counts_underruns_only_after_a_scheduled_start() {
+    super::start_gate::reset_for_test();
+    let shared = gated_shared(96);
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = vec![0.5f32; 2_400];
+    // 普通本地播放的欠载不归房间管
+    callback.render(&shared, &mut output, &counters);
+    assert_eq!(super::start_gate::take_underruns(), 0);
+
+    let shared = gated_shared(96);
+    let mut callback = CallbackState::new(&shared);
+    super::start_gate::hold();
+    super::start_gate::release_at(crate::metrics::monotonic_ns());
+    callback.render(&shared, &mut output, &counters);
+    assert_ne!(super::start_gate::started_ns(), 0);
+    assert!(
+        super::start_gate::take_underruns() > 0,
+        "按计划起播后的欠载要报告给房间"
+    );
+    assert_eq!(super::start_gate::take_underruns(), 0);
+    super::start_gate::reset_for_test();
+}

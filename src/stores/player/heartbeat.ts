@@ -4,6 +4,7 @@ import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useDislikedSongsStore } from '@/stores/dislikedSongs'
 import { useListenTogetherStore } from '@/stores/listenTogether'
+import { lanTakeover } from './lanTakeover'
 import { useToastStore } from '@/stores/toast'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
 import {
@@ -92,7 +93,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   }
 
   function inRoom(): boolean {
-    return !!useListenTogetherStore().roomId
+    return !!useListenTogetherStore().roomId || lanTakeover() !== null
   }
 
   /** 用户「下一首播放」的歌：补歌插入点要越过它们，播到或换队列后失效 */

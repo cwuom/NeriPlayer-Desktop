@@ -258,6 +258,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   play counts and listening time, and GitHub/WebDAV metadata sync.
 - **Listen Together**: create/join rooms, invitations, playback and queue sync, member controls,
   reconnection, repeat/shuffle modes, custom servers, and configurable session playback URL sharing.
+  LAN Listen Together works without a server: it interoperates with Android (protocol v9),
+  discovers nearby rooms, relays audio from the host, starts everyone at the same clock-aligned
+  moment once all members are ready, and shares the queue, cover art, and volume.
 - **Appearance and languages**: Simplified Chinese, Traditional Chinese, English, and Japanese;
   light/dark themes, cover colors, custom/fluid backgrounds, interface/lyric fonts,
   interface scaling, and settings search.
@@ -472,6 +475,7 @@ They have no fixed schedule.
 - [x] SQLite user data and legacy storage migration
 - [x] GitHub/WebDAV V4 archives, three-way merging, and Android protocol vectors
 - [x] Listen Together rooms, queues, and playback mode sync
+- [x] LAN Listen Together (interoperable with Android)
 - [x] NetEase/Bilibili comment browsing and signed-in interactions
 - [x] Bilibili parts, download management, and skip ranges
 - [x] Tray, media sessions, global shortcuts, and a multilingual interface
@@ -578,6 +582,9 @@ When the same installer works on another computer, this is the most likely cause
 - Listen Together exchanges session information with the configured server and room members.
   The default server is `https://neriplayer.hancat.work`, and temporary playback URL sharing is enabled by default.
   You can change the server and disable URL sharing in Settings.
+- LAN Listen Together connects directly within the local network: the host listens on one WebSocket
+  port and one media port and announces the room over mDNS. Audio is served only to members that
+  completed the handshake, using a per-session token that stops working when they leave.
 - Release builds use application-encrypted files for platform authorization and sync credentials.
   Debug builds use plaintext credential files; the two have different security boundaries.
 - Full configuration exports support password encryption. Including login state may add cookies, tokens, and sync passwords.

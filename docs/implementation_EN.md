@@ -32,6 +32,7 @@ graph TD
     app --> playback[neri-playback]
     app --> platform[neri-platform]
     app --> lt[neri-listentogether]
+    app --> lan[neri-lanltw]
     app --> model[neri-model]
     app --> common[neri-common]
     library --> playback
@@ -43,6 +44,7 @@ graph TD
     playback --> common
     platform --> common
     lt --> common
+    lan --> dnssd[neri-dnssd]
 ```
 
 | Crate | Responsibility | May depend on |
@@ -53,6 +55,8 @@ graph TD
 | [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | Playback engine, decoding, remote stream cache, HLS, native DSP, queue, media session | common, model, platform |
 | [`neri-library`](../src-tauri/crates/neri-library/README.md) | SQLite user database, local library, lyrics, statistics, download metadata, cloud sync | common, model, platform, playback |
 | [`neri-listentogether`](../src-tauri/crates/neri-listentogether/README.md) | Listen Together protocol, session, and WebSocket client | common |
+| [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | LAN Listen Together protocol, room state machine, transport, and room discovery | dnssd |
+| [`neri-dnssd`](../src-tauri/crates/neri-dnssd/README.md) | macOS system DNS-SD (mDNSResponder) registration and browsing | — |
 
 ### Dependency rules
 

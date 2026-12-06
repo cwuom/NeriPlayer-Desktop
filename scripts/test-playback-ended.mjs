@@ -9,7 +9,7 @@ const playerFiles = [new URL('../src/stores/player.ts', import.meta.url),
   ...(await readdir(playerDir)).filter(name => name.endsWith('.ts')).sort().map(name => new URL(name, playerDir))]
 const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')))).join('\n')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
-const names = ['pause', 'handleTrackEnded']
+const names = ['pause', 'handleTrackEnded', 'stopLanAtTrackEnd']
 const functions = new Map()
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) {
@@ -25,7 +25,7 @@ const compiled = ts.transpileModule(names.map(name => functions.get(name)).join(
 
 function fixture({
   inRoom = true, controller = false, last = false, pendingReplay = -1,
-  shuffle = false, shuffleBag = [], shuffleFuture = [], sleepTimerMode = null,
+  shuffle = false, shuffleBag = [], shuffleFuture = [], sleepTimerMode = null, lan = null,
 } = {}) {
   let releasePause
   const pauseAck = new Promise(resolve => { releasePause = resolve })
@@ -36,6 +36,7 @@ function fixture({
     reportTrackFinished: id => reports.push(id),
   }
   const context = {
+    lanTakeover: () => lan,
     currentTrack, durationMs: ref(180000), isPlaying: ref(true), isLoadingAudio: ref(false),
     hasPlaybackSession: ref(true), queue: ref(last ? [currentTrack.value] : [currentTrack.value, { id: 'netease:2' }]),
     queueIndex: ref(0), shuffleEnabled: ref(shuffle), repeatMode: ref('off'), sleepTimerMode: ref(sleepTimerMode),
@@ -115,6 +116,18 @@ for (const config of [{ inRoom: false }, { controller: true }]) {
     await state.handleTrackEnded()
     assert.deepEqual(state.calls, ['next'])
     assert.deepEqual(state.reports, [])
+  })
+}
+
+for (const sleepTimerMode of [null, 'end_of_track']) {
+  await test(`a LAN room advances itself; an end-of-track sleep timer only suspends this device (${sleepTimerMode})`, async () => {
+    const lanCalls = []
+    const lan = { suspend: () => lanCalls.push('suspend'), pause: () => lanCalls.push('pause') }
+    const state = fixture({ sleepTimerMode, lan })
+    await state.handleTrackEnded()
+    assert.deepEqual(state.reports, [])
+    assert.deepEqual(state.calls, sleepTimerMode ? ['cancelSleepTimer'] : [])
+    assert.deepEqual(lanCalls, sleepTimerMode ? ['suspend'] : [])
   })
 }
 

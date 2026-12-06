@@ -5,6 +5,7 @@ import { resolvePlaybackQueueStartIndex } from '@/modules/playback/playbackQueue
 import { buildQueueDisplayOrder } from '@/modules/playback/queueDisplayOrder'
 import { createLogger } from '@/utils/logger'
 import type { RepeatMode, TrackInfo } from '@/types/track'
+import { publishMediaMetadata } from './mediaMetadata'
 import { tracePlaybackUi } from './trace'
 import type { PlaybackCommandSource, PlaybackControl, PlayerCoreState, PlayFunction } from './types'
 
@@ -114,15 +115,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       queueSelectionNeedsPlayback.value = false
       currentTrack.value = track
       queueIndex.value = nextQueueIndex
-      // 推送元数据到后端镜像, 供系统媒体会话(SMTC/MPRIS)展示标题/歌手/封面/时长（PB-01）
-      void invoke('update_media_metadata', {
-        id: track.id,
-        title: track.title,
-        artist: track.artist,
-        album: track.album || '',
-        coverUrl: track.coverUrl || null,
-        durationMs: track.durationMs || 0,
-      }).catch(() => {})
+      publishMediaMetadata(track)
       trackCommitted = true
     }
 
