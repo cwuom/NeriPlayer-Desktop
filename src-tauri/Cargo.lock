@@ -3130,12 +3130,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "neri-dnssd"
+version = "1.0.0"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "neri-lanltw"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "if-addrs",
+ "log",
  "mdns-sd",
+ "neri-dnssd",
  "parking_lot",
  "rand",
  "reqwest 0.12.28",

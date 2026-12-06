@@ -17,6 +17,14 @@ tokio-tungstenite.workspace = true
 futures-util.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
-mdns-sd.workspace = true
 sha2.workspace = true
+log.workspace = true
+if-addrs.workspace = true
+
+# macOS 由系统 mDNSResponder 收发（见 neri-dnssd），其他平台自己收发 mDNS
+[target.'cfg(target_os = "macos")'.dependencies]
+neri-dnssd.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+mdns-sd.workspace = true
 

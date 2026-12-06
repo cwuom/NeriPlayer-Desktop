@@ -13,7 +13,7 @@ NeriPlayer 局域网一起听 v9 的协议和房间逻辑。宿主注入 `LanClo
 | `engine` | 成员管理、房间事件、权限和播放准备 |
 | `policy`、`schedule`、`timing`、`ntp` | 播放策略、时钟校准、就绪屏障和传输期限 |
 | `client`、`artwork` | 客户端准入与初始队列交接、共享封面引用 |
-| `net` | WebSocket 服务端/客户端、会话媒体服务（Bearer 令牌 + Range）、上游中继和 mDNS 发现 |
+| `net` | WebSocket 服务端/客户端、会话媒体服务（Bearer 令牌 + Range）、上游中继和房间发现（macOS 走系统 DNS-SD，见 `neri-dnssd`；其他平台用 mdns-sd） |
 
 按 Android 规则省略 JSON 默认值。HELLO 或 WELCOME 缺少 `protocolVersion` 时按 v2 读取。
 
@@ -32,7 +32,7 @@ The protocol and room logic for NeriPlayer LAN Listen Together v9. The host supp
 | `engine` | Membership, room events, permissions, and playback preparation |
 | `policy`, `schedule`, `timing`, `ntp` | Playback policy, clock alignment, readiness, and transfer deadlines |
 | `client`, `artwork` | Client admission, initial queue handoff, and shared cover references |
-| `net` | WebSocket server/client, session media server (Bearer token + Range), upstream relay, and mDNS discovery |
+| `net` | WebSocket server/client, session media server (Bearer token + Range), upstream relay, and room discovery (system DNS-SD on macOS via `neri-dnssd`, mdns-sd elsewhere) |
 
 JSON defaults are omitted according to Android rules. A HELLO or WELCOME without `protocolVersion` is decoded as v2.
 

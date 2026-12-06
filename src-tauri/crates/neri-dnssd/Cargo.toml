@@ -1,0 +1,10 @@
+[package]
+name = "neri-dnssd"
+description = "macOS 系统 DNS-SD（mDNSResponder）的服务注册与浏览封装"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
