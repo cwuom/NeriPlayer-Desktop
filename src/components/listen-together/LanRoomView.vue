@@ -133,7 +133,7 @@ async function copyAddress() {
         <button
           class="lan-play-btn"
           :class="{ waiting }"
-          :disabled="!lan.canControlPlayback || !track"
+          :disabled="!lan.canTogglePlayback || !track"
           :aria-label="playing ? t('lan.pause') : t('lan.play')"
           @click="player.togglePlayPause()"
         >

@@ -89,6 +89,8 @@ export const useLanStore = defineStore('lan', () => {
   const canControlPlayback = computed(() => isHost.value || permissions.value.playPause)
   const canEditQueue = computed(() => isHost.value || permissions.value.seek)
   const canSetGroupVolume = computed(() => isHost.value || permissions.value.volume)
+  // 本机挂起（睡眠定时、拔耳机）的成员可以用播放键恢复自己这台设备，与 allowed() 一致
+  const canTogglePlayback = computed(() => canControlPlayback.value || state.value.audioSuspended)
   const playback = computed(() => room.value?.playback ?? {})
   const queue = computed(() => room.value?.queue ?? null)
   const nickname = computed({
@@ -275,7 +277,7 @@ export const useLanStore = defineStore('lan', () => {
 
   return {
     state, nearby, discovering, presentation, starting, nickname,
-    active, room, members, self, permissions, isHost, canControlPlayback, canEditQueue, canSetGroupVolume,
+    active, room, members, self, permissions, isHost, canControlPlayback, canTogglePlayback, canEditQueue, canSetGroupVolume,
     playback, queue,
     init, host, join, leave, setDiscovery, request, editQueue, setPermissions, setVolume, nudge, resync,
     errorText,

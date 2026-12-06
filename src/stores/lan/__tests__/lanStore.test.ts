@@ -176,6 +176,7 @@ describe('lan store', () => {
     const lan = useLanStore()
     await lan.init()
     emit(roomState({ room: { ...roomState().room!, permissions: { playPause: false, seek: false, volume: false } } }))
+    expect(lan.canTogglePlayback).toBe(false)
     lan.request('PAUSE', null, 0)
     lan.request('SEEK', null, 1)
     // 睡眠定时等安全暂停不看房间权限
@@ -185,6 +186,8 @@ describe('lan store', () => {
     // 挂起后按播放只恢复本机，同样不看房间权限
     const denied = roomState({ room: { ...roomState().room!, permissions: { playPause: false, seek: false, volume: false } } })
     emit({ ...denied, audioSuspended: true, error: 'AUDIO_SUSPENDED' })
+    // 房间播放键也要能按，不然只能去找高级里的重新同步
+    expect(lan.canTogglePlayback).toBe(true)
     mocks.takeover!.toggle()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(mocks.calls.find(([command]) => command === 'lan_request_playback')?.[1]).toMatchObject({ intent: 'TOGGLE' })
