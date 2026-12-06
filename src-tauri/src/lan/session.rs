@@ -285,14 +285,14 @@ impl Session {
         }
         match start {
             Start::Host(request) => {
-                let (room, events) =
-                    match HostRoom::start(&request.name, LanPermissions::default()).await {
-                        Ok(started) => started,
-                        Err(_) => {
-                            self.shutdown(Some("NETWORK")).await;
-                            return;
-                        }
-                    };
+                let (room, events) = match HostRoom::start(&request.name, host_permissions()).await
+                {
+                    Ok(started) => started,
+                    Err(_) => {
+                        self.shutdown(Some("NETWORK")).await;
+                        return;
+                    }
+                };
                 let tx = self.tx.clone();
                 let mut events = events;
                 tokio::spawn(async move {
@@ -1419,11 +1419,30 @@ impl Session {
     }
 }
 
+/// 桌面主控新建房间时默认允许成员调统一音量；协议默认值（缺省即不允许）不变，
+/// 所以不能改 LanPermissions::default，否则会把 Android 省略的字段读成允许
+fn host_permissions() -> LanPermissions {
+    LanPermissions {
+        volume: true,
+        ..LanPermissions::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{initial_window, parse_address};
+    use super::{host_permissions, initial_window, parse_address};
     use neri_lanltw::model::LanTrack;
     use neri_lanltw::queue_transfer::MAX_ENTRIES;
+
+    #[test]
+    fn new_rooms_let_members_change_the_shared_volume() {
+        let permissions = host_permissions();
+        assert!(permissions.play_pause && permissions.seek && permissions.volume);
+        // 协议里缺省表示不允许，开着时必须显式发给 Android 成员
+        let wire = serde_json::to_value(permissions).unwrap();
+        assert_eq!(wire["volume"], serde_json::json!(true));
+        assert!(!neri_lanltw::model::LanPermissions::default().volume);
+    }
 
     #[test]
     fn manual_addresses_accept_android_forms() {
