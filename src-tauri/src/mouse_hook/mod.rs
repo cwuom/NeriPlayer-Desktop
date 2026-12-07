@@ -13,10 +13,13 @@
 //! - 修饰键参与匹配：绑了 "Ctrl+MouseBack" 就只在按住 Ctrl 时触发，
 //!   和应用内的鼠标快捷键语义一致。
 
+#[cfg(windows)]
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
+#[cfg(windows)]
+use tauri::Emitter;
 
 /// 鼠标键事件名；payload 是命中的组合键字符串（如 "MouseBack" / "Ctrl+MouseBack"）
 pub const MOUSE_EVENT: &str = "shortcut:mouse-button";
@@ -105,6 +108,7 @@ impl MouseBinding {
     }
 
     /// 修饰键是否完全匹配
+    #[cfg(any(windows, test))]
     fn matches_modifiers(&self, held: u8) -> bool {
         self.modifiers == held
     }
@@ -123,6 +127,7 @@ fn bound_bindings() -> &'static Mutex<Vec<MouseBinding>> {
 }
 
 /// 钩子回调把事件投递给派发线程
+#[cfg(windows)]
 fn event_sender() -> &'static Mutex<Option<mpsc::Sender<String>>> {
     static SENDER: OnceLock<Mutex<Option<mpsc::Sender<String>>>> = OnceLock::new();
     SENDER.get_or_init(|| Mutex::new(None))
@@ -159,51 +164,21 @@ pub fn set_bound_bindings(combos: &[String]) -> bool {
             true
         }
     };
-    if changed && !desired.is_empty() {
+    // 不只在绑定变化时才装：钩子上次没装上（被安全软件拒绝等）时，
+    // 重新应用同样的绑定也要能再试一次；两个线程各自幂等，不会重复启动
+    if !desired.is_empty() {
         start_hook();
     }
     changed
 }
 
-/// 启动钩子线程与派发线程；只生效一次
+/// 确保派发线程与钩子线程在运行
 fn start_hook() {
     #[cfg(windows)]
     {
-        let (sender, receiver) = mpsc::channel::<String>();
-        {
-            let mut guard = event_sender()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if guard.is_some() {
-                // 派发线程已经在跑
-                return;
-            }
-            *guard = Some(sender);
+        if start_dispatcher() {
+            platform::start_hook_thread();
         }
-        // 派发线程：把鼠标键事件转成前端事件
-        let spawned = std::thread::Builder::new()
-            .name("mouse-hook-dispatch".into())
-            .spawn(move || {
-                while let Ok(combo) = receiver.recv() {
-                    if let Some(app) = app_handle().get() {
-                        if let Err(error) = app.emit(MOUSE_EVENT, combo) {
-                            log::warn!(
-                                target: "mouse-hook",
-                                "emitting the mouse event failed: {error}"
-                            );
-                        }
-                    }
-                }
-            })
-            .is_ok();
-        if !spawned {
-            let mut guard = event_sender()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            *guard = None;
-            return;
-        }
-        platform::start_hook_thread();
     }
     #[cfg(not(windows))]
     {
@@ -212,6 +187,39 @@ fn start_hook() {
             "global mouse shortcuts are only available on Windows"
         );
     }
+}
+
+/// 启动派发线程，已在运行时直接返回 true；线程起不来时返回 false
+#[cfg(windows)]
+fn start_dispatcher() -> bool {
+    let mut guard = event_sender()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if guard.is_some() {
+        return true;
+    }
+    let (sender, receiver) = mpsc::channel::<String>();
+    // 派发线程：把鼠标键事件转成前端事件
+    let spawned = std::thread::Builder::new()
+        .name("mouse-hook-dispatch".into())
+        .spawn(move || {
+            while let Ok(combo) = receiver.recv() {
+                if let Some(app) = app_handle().get() {
+                    if let Err(error) = app.emit(MOUSE_EVENT, combo) {
+                        log::warn!(
+                            target: "mouse-hook",
+                            "emitting the mouse event failed: {error}"
+                        );
+                    }
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!(target: "mouse-hook", "starting the dispatch thread failed: {error}");
+        return false;
+    }
+    *guard = Some(sender);
+    true
 }
 
 #[cfg(windows)]
