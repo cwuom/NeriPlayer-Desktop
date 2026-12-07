@@ -22,6 +22,7 @@ import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionLinks'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { biliCreatorStats } from '@/modules/search/creatorMeta'
+import { neteaseFailureText } from '@/modules/search/neteaseFailure'
 
 const router = useRouter()
 const route = useRoute()
@@ -223,6 +224,12 @@ watch(() => route.query.q, (q) => {
 function retrySearch() {
   if (searchQuery.value.trim()) runSearch()
 }
+
+// 网易云风控、限流不能显示成通用的“检查网络”，要告诉用户该换网络还是稍后再试
+const searchFailureText = computed(() => {
+  const failure = neteaseFailureText(searchStore.error)
+  return failure ? t(failure.key, failure.params) : t('explore.search_failed')
+})
 
 async function pasteLink() {
   try {
@@ -586,7 +593,7 @@ onMounted(() => {
     <!-- 搜索失败：与无结果区分开，并允许重试 -->
     <div v-else-if="isSearching && searchStore.error" class="empty-state" style="padding: 40px 0">
       <span class="material-symbols-rounded" style="font-size: 32px; opacity: 0.4">wifi_off</span>
-      <p class="empty-desc" style="margin-top: 8px">{{ t('explore.search_failed') }}</p>
+      <p class="empty-desc failure-desc" style="margin-top: 8px">{{ searchFailureText }}</p>
       <button class="retry-btn" @click="retrySearch">{{ t('player.retry') }}</button>
     </div>
 
@@ -1257,6 +1264,13 @@ onMounted(() => {
   font-size: var(--fs-13);
   color: var(--md-on-surface-variant);
   opacity: 0.6;
+}
+
+/* 网易云风控提示是一整段说明，限制行宽并居中 */
+.failure-desc {
+  max-width: 520px;
+  text-align: center;
+  line-height: 1.5;
 }
 
 .retry-btn {

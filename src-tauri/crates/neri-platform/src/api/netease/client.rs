@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use super::crypto;
+use super::errors::{decode_abroad_search_body, netease_api_failure, NeteaseApiFailure};
 use crate::api::transport::{parse_json_response, FallbackHttp};
 use neri_common::error::{AppError, AppResult};
 
@@ -114,12 +115,15 @@ fn home_section_request(source: &str) -> AppResult<HomeSectionRequest> {
 }
 
 fn validate_home_response(body: Value) -> AppResult<Value> {
-    match json_i64(&body["code"]) {
-        Some(200) => Ok(body),
-        Some(code) => Err(AppError::Api(format!("NetEase home API code {code}"))),
-        None => Err(AppError::Api(
+    if json_i64(&body["code"]).is_none() {
+        return Err(AppError::Api(
             "NetEase home response is missing a valid code".into(),
-        )),
+        ));
+    }
+    // 前端按业务码分类决定是否重试、未登录被风控时是否隐藏分区
+    match netease_api_failure(&body) {
+        Some(failure) => Err(failure.into()),
+        None => Ok(body),
     }
 }
 
@@ -519,42 +523,22 @@ impl NeteaseClient {
         parse_json_response(resp, "netease api").await
     }
 
-    /// 登录态下 weapi cloudsearch 的 result 会变成十六进制密文（#61），未登录可能直接返回
-    /// 50000005；依次回退到 eapi cloudsearch 与旧版 search/get，取第一个明文可读的响应
     async fn search_with_fallback(&self, params: &Value) -> AppResult<Value> {
-        let primary = self
-            .weapi_post(&format!("{BASE_URL}{CLOUDSEARCH_WEAPI_PATH}"), params)
-            .await;
-        if let Ok(body) = &primary {
-            if search_body_state(body) == SearchBodyState::Readable {
-                return primary;
+        search_with_fallbacks(|endpoint| self.search_endpoint(endpoint, params)).await
+    }
+
+    async fn search_endpoint(&self, endpoint: SearchEndpoint, params: &Value) -> AppResult<Value> {
+        match endpoint {
+            SearchEndpoint::WebCloudsearch => {
+                self.weapi_post(&format!("{BASE_URL}{CLOUDSEARCH_WEAPI_PATH}"), params)
+                    .await
             }
-        }
-        for fallback in ["eapi cloudsearch", "weapi search/get"] {
-            let result = if fallback == "eapi cloudsearch" {
-                self.search_eapi_post(params).await
-            } else {
+            SearchEndpoint::PcCloudsearch => self.search_eapi_post(params).await,
+            SearchEndpoint::LegacyWeb => {
                 self.weapi_post(&format!("{BASE_URL}{LEGACY_SEARCH_WEAPI_PATH}"), params)
                     .await
-            };
-            match result.as_ref().map(search_body_state) {
-                Ok(SearchBodyState::Readable) => {
-                    log::debug!(target: "netease", "search served by {fallback} fallback");
-                    return result;
-                }
-                Ok(state) => {
-                    log::debug!(target: "netease", "search {fallback} fallback unusable: {state:?}")
-                }
-                Err(error) => {
-                    log::debug!(target: "netease", "search {fallback} fallback failed: {error}")
-                }
             }
         }
-        let body = primary?;
-        Err(match search_body_state(&body) {
-            SearchBodyState::Rejected(code) => AppError::Api(format!("netease search code {code}")),
-            _ => AppError::Api("netease search returned an unreadable result".into()),
-        })
     }
 
     fn build_search_eapi_request(client: &Client, encrypted: &str) -> reqwest::RequestBuilder {
@@ -1207,24 +1191,69 @@ fn unavailable_song_url(reason: NeteasePlaybackUnavailableReason) -> NeteaseSong
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SearchBodyState {
-    Readable,
-    /// 业务码非 200，例如未登录时的 50000005
-    Rejected(i64),
-    /// result 不是对象，典型是登录态返回的十六进制密文字符串
-    Unreadable,
+enum SearchEndpoint {
+    WebCloudsearch,
+    /// PC 端 eapi cloudsearch 未登录也可用，结果结构相同
+    PcCloudsearch,
+    LegacyWeb,
 }
 
-fn search_body_state(body: &Value) -> SearchBodyState {
-    match json_i64(&body["code"]) {
-        Some(200) | None => {}
-        Some(code) => return SearchBodyState::Rejected(code),
+#[derive(Debug)]
+enum SearchAttempt {
+    Ready(Value),
+    /// 风控或限流：换接口也会被拦，再发请求只会延长限制
+    Blocked(NeteaseApiFailure),
+    /// 请求失败、业务码被拒（典型是未登录的 50000005）或密文解不开，可以换下一个接口
+    Unusable(AppError),
+}
+
+fn classify_search_response(response: AppResult<Value>) -> SearchAttempt {
+    let body = match response.and_then(decode_abroad_search_body) {
+        Ok(body) => body,
+        Err(error) => return SearchAttempt::Unusable(error),
+    };
+    if let Some(failure) = netease_api_failure(&body) {
+        return if failure.kind.blocks_retry() {
+            SearchAttempt::Blocked(failure)
+        } else {
+            SearchAttempt::Unusable(failure.into())
+        };
     }
     // 无匹配时 result 可能整体缺失，按空结果处理而不是当作失败
     match &body["result"] {
-        Value::Object(_) | Value::Null => SearchBodyState::Readable,
-        _ => SearchBodyState::Unreadable,
+        Value::Object(_) | Value::Null => SearchAttempt::Ready(body),
+        _ => SearchAttempt::Unusable(AppError::Api(
+            "netease search returned an unreadable result".into(),
+        )),
     }
+}
+
+/// 每个响应先解开海外出口的密文（#796）；网页搜索不可用时依次回退 PC eapi 与旧版 search/get，
+/// 风控、限流直接报错不再回退（对齐 Android searchSongsCancellable）。全部失败时报主请求的原因
+async fn search_with_fallbacks<F, Fut>(mut fetch: F) -> AppResult<Value>
+where
+    F: FnMut(SearchEndpoint) -> Fut,
+    Fut: Future<Output = AppResult<Value>>,
+{
+    let primary_error = match classify_search_response(fetch(SearchEndpoint::WebCloudsearch).await)
+    {
+        SearchAttempt::Ready(body) => return Ok(body),
+        SearchAttempt::Blocked(failure) => return Err(failure.into()),
+        SearchAttempt::Unusable(error) => error,
+    };
+    for endpoint in [SearchEndpoint::PcCloudsearch, SearchEndpoint::LegacyWeb] {
+        match classify_search_response(fetch(endpoint).await) {
+            SearchAttempt::Ready(body) => {
+                log::debug!(target: "netease", "search served by {endpoint:?} fallback");
+                return Ok(body);
+            }
+            SearchAttempt::Blocked(failure) => return Err(failure.into()),
+            SearchAttempt::Unusable(error) => {
+                log::debug!(target: "netease", "search {endpoint:?} fallback unusable: {error}")
+            }
+        }
+    }
+    Err(primary_error)
 }
 
 /// 同时兼容 cloudsearch（ar/al/dt）与旧版 search/get（artists/album/duration）的歌曲结构
@@ -1653,6 +1682,21 @@ mod home_section_tests {
         assert!(validate_home_response(json!({"data":[]})).is_err());
     }
 
+    #[test]
+    fn home_errors_carry_the_business_code_classification() {
+        for (body, expected) in [
+            (
+                json!({"code":-462,"data":{"blockText":"blocked"}}),
+                "NETEASE_RISK_CONTROL code=-462: blocked",
+            ),
+            (json!({"code":"406"}), "NETEASE_THROTTLED code=406"),
+            (json!({"code":301}), "NETEASE_API code=301"),
+        ] {
+            let error = validate_home_response(body).unwrap_err().to_string();
+            assert!(error.ends_with(expected), "{error}");
+        }
+    }
+
     fn fm_batch(ids: &[i64]) -> Value {
         json!({"code":200,"data":ids.iter().map(|id| json!({"id":id,"name":format!("Song {id}")})).collect::<Vec<_>>()})
     }
@@ -1906,20 +1950,145 @@ mod home_section_tests {
 mod search_tests {
     use super::*;
 
+    use crate::api::netease::crypto::abroad_tests::ABROAD_CIPHER;
+    use crate::api::netease::errors::NeteaseFailureKind;
+    use std::collections::VecDeque;
+
     #[test]
-    fn search_body_state_detects_encrypted_and_rejected_results() {
-        // #61：登录态 cloudsearch 的 result 是十六进制密文字符串
+    fn search_response_classification_detects_encrypted_and_rejected_results() {
+        // #61：result 是解不开的十六进制字符串时换接口
         let encrypted = json!({"code": 200, "result": "35b174dd82395f39a1c0"});
-        assert_eq!(search_body_state(&encrypted), SearchBodyState::Unreadable);
+        assert!(matches!(
+            classify_search_response(Ok(encrypted)),
+            SearchAttempt::Unusable(_)
+        ));
         let rejected = json!({"code": 50000005});
-        assert_eq!(
-            search_body_state(&rejected),
-            SearchBodyState::Rejected(50000005)
-        );
+        assert!(matches!(
+            classify_search_response(Ok(rejected)),
+            SearchAttempt::Unusable(error) if error.to_string().contains("NETEASE_API code=50000005")
+        ));
         let plain = json!({"code": 200, "result": {"songs": [], "songCount": 0}});
-        assert_eq!(search_body_state(&plain), SearchBodyState::Readable);
+        assert!(matches!(
+            classify_search_response(Ok(plain)),
+            SearchAttempt::Ready(_)
+        ));
         let empty = json!({"code": 200});
-        assert_eq!(search_body_state(&empty), SearchBodyState::Readable);
+        assert!(matches!(
+            classify_search_response(Ok(empty)),
+            SearchAttempt::Ready(_)
+        ));
+        let blocked = json!({"code": -462, "abroad": true, "result": "abcd"});
+        assert!(matches!(
+            classify_search_response(Ok(blocked)),
+            SearchAttempt::Blocked(failure) if failure.kind == NeteaseFailureKind::RiskControl
+        ));
+        let broken = json!({"code": 200, "abroad": true, "result": "abcd"});
+        assert!(matches!(
+            classify_search_response(Ok(broken)),
+            SearchAttempt::Unusable(AppError::Crypto(_))
+        ));
+    }
+
+    fn abroad_body() -> Value {
+        json!({"result": ABROAD_CIPHER, "code": 200, "abroad": true})
+    }
+
+    /// 按接口顺序回放预设响应，并记录实际请求了哪些接口
+    async fn run_search(
+        responses: Vec<AppResult<Value>>,
+    ) -> (AppResult<Value>, Vec<SearchEndpoint>) {
+        let mut responses = VecDeque::from(responses);
+        let mut requested = Vec::new();
+        let result = search_with_fallbacks(|endpoint| {
+            requested.push(endpoint);
+            std::future::ready(responses.pop_front().expect("unexpected search request"))
+        })
+        .await;
+        (result, requested)
+    }
+
+    #[tokio::test]
+    async fn abroad_search_is_decrypted_without_any_fallback_request() {
+        let (result, requested) = run_search(vec![Ok(abroad_body())]).await;
+        let body = result.unwrap();
+        assert_eq!(body["result"]["songs"][0]["id"], 186001);
+        assert_eq!(requested, [SearchEndpoint::WebCloudsearch]);
+        assert_eq!(parse_search_songs(&body)[0].artists, ["周杰伦"]);
+    }
+
+    #[tokio::test]
+    async fn login_required_web_search_falls_back_to_the_pc_search_and_decrypts_it() {
+        let (result, requested) =
+            run_search(vec![Ok(json!({"code": 50000005})), Ok(abroad_body())]).await;
+        assert_eq!(result.unwrap()["result"]["songCount"], 1);
+        assert_eq!(
+            requested,
+            [
+                SearchEndpoint::WebCloudsearch,
+                SearchEndpoint::PcCloudsearch
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn risk_control_and_throttling_fail_without_fallback_requests() {
+        for (body, kind) in [
+            (
+                json!({"code": -462, "data": {"blockText": "blocked", "url": "https://st.music.163.com/encrypt-pages?verifyId=2"}}),
+                "NETEASE_RISK_CONTROL code=-462: blocked",
+            ),
+            (json!({"code": 405}), "NETEASE_THROTTLED code=405"),
+        ] {
+            let (result, requested) = run_search(vec![Ok(body)]).await;
+            assert!(result.unwrap_err().to_string().ends_with(kind));
+            assert_eq!(requested, [SearchEndpoint::WebCloudsearch]);
+        }
+        // 回退接口也被风控时不再继续请求下一个
+        let (result, requested) = run_search(vec![
+            Ok(json!({"code": 50000005})),
+            Ok(json!({"code": -460})),
+        ])
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("NETEASE_RISK_CONTROL code=-460"));
+        assert_eq!(requested.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn search_that_fails_everywhere_reports_the_primary_code_instead_of_an_empty_result() {
+        let (result, requested) = run_search(vec![
+            Ok(json!({"code": 50000005})),
+            Ok(json!({"code": 50000005})),
+            Err(AppError::Api("fixture legacy failure".into())),
+        ])
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("NETEASE_API code=50000005"));
+        assert_eq!(
+            requested,
+            [
+                SearchEndpoint::WebCloudsearch,
+                SearchEndpoint::PcCloudsearch,
+                SearchEndpoint::LegacyWeb
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn broken_abroad_payload_falls_back_to_the_legacy_search() {
+        let legacy = json!({"code": 200, "result": {"songs": [], "songCount": 0}});
+        let (result, requested) = run_search(vec![
+            Ok(json!({"code": 200, "abroad": true, "result": "abcd"})),
+            Ok(json!({"code": 200, "abroad": true, "result": "ef01"})),
+            Ok(legacy.clone()),
+        ])
+        .await;
+        assert_eq!(result.unwrap(), legacy);
+        assert_eq!(requested.len(), 3);
     }
 
     #[test]
