@@ -24,13 +24,11 @@ pub struct SearchResult {
 pub async fn search(
     query: String,
     platform: String,
-    include_lyrics: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<SearchResult>> {
-    let include_lyrics = include_lyrics.unwrap_or(false);
     match platform.as_str() {
         "netease" => search_netease(&query, &state).await,
-        "qq" => search_qq(&query, &state, include_lyrics).await,
+        "qq" => search_qq(&query, &state).await,
         "bilibili" => search_bilibili(&query, &state).await,
         "youtube" => search_youtube(&query, &state).await,
         "lrclib" => search_lrclib(&query, &state).await,
@@ -41,7 +39,7 @@ pub async fn search(
             if let Ok(mut r) = search_netease(&query, &state).await {
                 all.append(&mut r);
             }
-            if let Ok(mut r) = search_qq(&query, &state, include_lyrics).await {
+            if let Ok(mut r) = search_qq(&query, &state).await {
                 all.append(&mut r);
             }
             if let Ok(mut r) = search_bilibili(&query, &state).await {
@@ -73,11 +71,8 @@ async fn search_netease(query: &str, state: &State<'_, AppState>) -> AppResult<V
         .collect())
 }
 
-async fn search_qq(
-    query: &str,
-    state: &State<'_, AppState>,
-    include_lyrics: bool,
-) -> AppResult<Vec<SearchResult>> {
+// 只给元数据，歌词等用户选中结果后再取（对齐 Android），见 lyrics_cmd::fetch_qq_song_lyrics
+async fn search_qq(query: &str, state: &State<'_, AppState>) -> AppResult<Vec<SearchResult>> {
     let client = state.qq();
     let mut songs = client.search(query, 1, 20).await?;
     songs.truncate(12);
@@ -104,16 +99,6 @@ async fn search_qq(
                 })
             });
 
-        // QQ 歌词接口较慢：探索/首页搜索默认不预取，仅播放页补全按需开启
-        let (synced_lyrics, translated_lyrics) = if include_lyrics {
-            client
-                .get_lyrics(&song.song_mid)
-                .await
-                .unwrap_or((None, None))
-        } else {
-            (None, None)
-        };
-
         results.push(SearchResult {
             id: format!("qq:{}", song.song_mid),
             title: song.song_name,
@@ -122,9 +107,9 @@ async fn search_qq(
             duration_ms: song.duration_ms,
             source: "qq".into(),
             cover_url,
-            synced_lyrics,
+            synced_lyrics: None,
             plain_lyrics: None,
-            translated_lyrics,
+            translated_lyrics: None,
         });
     }
 

@@ -38,6 +38,37 @@ impl FetchedLyrics {
     }
 }
 
+/// 按 QQ songmid 取到的歌词：有 AMLL 逐字歌词时只给它，否则是 QQ 原文和翻译
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QqSongLyrics {
+    pub lyric: Option<String>,
+    pub translated_lyric: Option<String>,
+    pub word_timed: FetchedLyrics,
+}
+
+impl QqSongLyrics {
+    /// 对齐 Android chooseQQMusicLyrics：AMLL 逐字歌词整份替换 QQ 歌词，
+    /// QQ 翻译属于另一条时间轴，不跟过去；AMLL 命中时 QQ 取词失败也不影响结果
+    pub fn choose(
+        native: neri_common::error::AppResult<(Option<String>, Option<String>)>,
+        amll: Vec<LyricLine>,
+    ) -> neri_common::error::AppResult<Self> {
+        if !amll.is_empty() {
+            return Ok(Self {
+                word_timed: FetchedLyrics::from(LyricSource::AmllTtml, amll),
+                ..Self::default()
+            });
+        }
+        let (lyric, translated_lyric) = native?;
+        Ok(Self {
+            lyric,
+            translated_lyric,
+            word_timed: FetchedLyrics::default(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,6 +82,50 @@ mod tests {
         let empty =
             serde_json::to_value(FetchedLyrics::from(LyricSource::Kugou, Vec::new())).unwrap();
         assert!(empty["source"].is_null(), "没找到歌词时不报来源");
+    }
+
+    fn qq_native() -> neri_common::error::AppResult<(Option<String>, Option<String>)> {
+        Ok((
+            Some("[00:00.00]QQ".to_owned()),
+            Some("[00:00.00]翻译".to_owned()),
+        ))
+    }
+
+    #[test]
+    fn amll_replacement_drops_the_translation_from_another_timeline() {
+        let chosen =
+            QqSongLyrics::choose(qq_native(), parser::parse_lrc("[00:00.00]AMLL")).unwrap();
+
+        assert_eq!(chosen.lyric, None);
+        assert_eq!(chosen.translated_lyric, None);
+        assert_eq!(chosen.word_timed.source, Some(LyricSource::AmllTtml));
+        assert_eq!(chosen.word_timed.lines[0].text, "AMLL");
+        let json = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(json["wordTimed"]["source"], "amll_ttml");
+        assert!(json["translatedLyric"].is_null());
+    }
+
+    #[test]
+    fn without_amll_the_qq_lyric_and_translation_are_kept() {
+        let chosen = QqSongLyrics::choose(qq_native(), Vec::new()).unwrap();
+
+        assert_eq!(chosen.lyric.as_deref(), Some("[00:00.00]QQ"));
+        assert_eq!(chosen.translated_lyric.as_deref(), Some("[00:00.00]翻译"));
+        assert_eq!(chosen.word_timed.source, None);
+        assert!(chosen.word_timed.lines.is_empty());
+    }
+
+    #[test]
+    fn a_failed_qq_lookup_only_matters_without_amll() {
+        let failed = || {
+            Err(neri_common::error::AppError::Api(
+                "QQ Music HTTP 404".into(),
+            ))
+        };
+
+        assert!(QqSongLyrics::choose(failed(), Vec::new()).is_err());
+        let rescued = QqSongLyrics::choose(failed(), parser::parse_lrc("[00:00.00]AMLL")).unwrap();
+        assert_eq!(rescued.word_timed.source, Some(LyricSource::AmllTtml));
     }
 
     #[tokio::test]

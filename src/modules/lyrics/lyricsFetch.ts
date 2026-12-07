@@ -208,6 +208,41 @@ export async function fetchNeteaseRomanization(
   return pending
 }
 
+export interface QqSongLyrics {
+  /** QQ 原文 LRC；换成 AMLL 逐字歌词时为空 */
+  lyric: string | null
+  translatedLyric: string | null
+  /** AMLL TTML 逐字歌词，没有时 lines 为空 */
+  wordTimed: FetchedLyrics
+}
+
+export interface QqSongLyricsArgs {
+  songMid: string
+  title: string
+  artist: string
+  durationMs: number
+  preferWordTimed: boolean
+}
+
+interface BackendQqSongLyrics {
+  lyric?: string | null
+  translatedLyric?: string | null
+  wordTimed?: BackendFetchedLyrics | null
+}
+
+/**
+ * 选中 QQ 搜索结果后再按 songmid 取歌词（QQ 搜索只给元数据，对齐 Android）；
+ * preferWordTimed 时并发查 AMLL TTML，有逐字歌词就整份换掉 QQ 原文和翻译
+ */
+export async function fetchQqSongLyrics(args: QqSongLyricsArgs): Promise<QqSongLyrics> {
+  const raw = await invoke<BackendQqSongLyrics | null>('fetch_qq_song_lyrics', { ...args })
+  return {
+    lyric: raw?.lyric ?? null,
+    translatedLyric: raw?.translatedLyric ?? null,
+    wordTimed: fromBackend(raw?.wordTimed),
+  }
+}
+
 /** 只要逐字时间轴的歌词（AMLL TTML，其次酷狗 KRC） */
 export async function fetchWordTimedLyrics(args: {
   title: string

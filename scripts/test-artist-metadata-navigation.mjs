@@ -407,8 +407,8 @@ const userDataSource = await readFile(new URL('../src/modules/persistence/userDa
 const lyricSource = loadModule(await readFile(new URL('../src/modules/lyrics/lyricSource.ts', import.meta.url), 'utf8'), { vue })
 const offset = loadModule(offsetSource)
 // mapBackendLyrics 不再有页面内的包装，直接用 lyricsFormat 的同名导出（已随 ...format 注入）
-const lyricFunctions = ['onLyricMatchPicked', 'commitLyricsToTrack', 'confirmApplySearchResult', 'parseLyricsFromSearchResult',
-  'lyricSourceForPlatform'].map(name => {
+const lyricFunctions = ['onLyricMatchPicked', 'commitLyricsToTrack', 'confirmApplySearchResult', 'applySelectedSearchResult',
+  'parseLyricsFromSearchResult', 'loadQqSearchResultLyrics', 'lyricSourceForPlatform'].map(name => {
   const declaration = findFunction(name)
   assert.ok(declaration)
   return declaration
@@ -416,8 +416,11 @@ const lyricFunctions = ['onLyricMatchPicked', 'commitLyricsToTrack', 'confirmApp
 const compiledLyrics = ts.transpileModule(lyricFunctions, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
-async function lyricActions(fields, { beforeTrackWrite = async () => {} } = {}) {
+async function lyricActions(fields, {
+  beforeTrackWrite = async () => {}, searchResult = null, qqLyrics = null, preferWordTimed = false,
+} = {}) {
   const stored = []
+  const qqRequests = []
   const player = {
     currentTrack: {
       id: 'bilibili:123', source: 'bilibili', title: '原歌曲', artist: '原UP主', album: 'Bilibili',
@@ -468,7 +471,7 @@ async function lyricActions(fields, { beforeTrackWrite = async () => {} } = {}) 
   }).useLyricOffsetStore(pinia.createPinia())
   lyricSource.rememberLyricSource(player.currentTrack, null)
   let displayedLyrics = []
-  const result = {
+  const result = searchResult ?? {
     id: 'netease:77', source: 'netease', title: '匹配歌曲', artist: '匹配歌手', cover_url: 'https://p1.music.126.net/match.jpg',
     synced_lyrics: '[00:01.00]新歌词',
     lines: [{ startMs: 1000, durationMs: 1000, text: '新歌词', words: [] }],
@@ -480,11 +483,16 @@ async function lyricActions(fields, { beforeTrackWrite = async () => {} } = {}) 
     cacheLyricsForTrack() {},
     toast: { success() {}, error(message) { throw new Error(message) } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    infoApplyCandidate: { value: result }, applyInfoFields: { value: fields },
+    infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
+    settings: { preferWordTimedLyrics: preferWordTimed },
+    async fetchQqSongLyrics(args) {
+      qqRequests.push(args)
+      return qqLyrics
+    },
     goBackToMain() {}, goBackTo() {},
   }
   const actions = new Function(...Object.keys(dependencies), `${compiledLyrics}\nreturn { onLyricMatchPicked, confirmApplySearchResult }`)(...Object.values(dependencies))
-  return { ...actions, result, player, stored, offsetStore, get displayedLyrics() { return displayedLyrics } }
+  return { ...actions, result, player, stored, qqRequests, offsetStore, get displayedLyrics() { return displayedLyrics } }
 }
 
 for (const path of ['lyric matcher', 'song information with only lyrics selected']) {
@@ -588,6 +596,42 @@ await test('a pending offset write cannot overwrite the newly selected lyrics', 
     entry.track.sync_payload.matchedLyricSource,
     entry.track.sync_payload.userLyricOffsetMs,
   ]), [['CLOUD_MUSIC', -1200], ['KUGOU', 0]])
+})
+
+await test('a QQ result fetches its lyrics only when applied and keeps the QQ translation', async () => {
+  const actions = await lyricActions({ title: false, artist: false, cover: false, lyrics: true }, {
+    searchResult: { id: 'qq:003WFMXk4O5ywc', source: 'qq', title: '夜に駆ける', artist: 'YOASOBI', duration_ms: 261000 },
+    qqLyrics: {
+      lyric: '[00:01.00]沈むように', translatedLyric: '[00:01.00]像是沉溺', wordTimed: { source: null, lines: [] },
+    },
+  })
+  await actions.confirmApplySearchResult()
+  assert.deepEqual(actions.qqRequests, [{
+    songMid: '003WFMXk4O5ywc', title: '夜に駆ける', artist: 'YOASOBI', durationMs: 261000, preferWordTimed: false,
+  }])
+  const payload = actions.player.currentTrack.syncPayload
+  assert.equal(payload.matchedLyric, '[00:01.00]沈むように')
+  assert.equal(payload.matchedTranslatedLyric, '[00:01.00]像是沉溺')
+  assert.equal(payload.matchedLyricSource, 'QQ_MUSIC')
+})
+
+await test('a QQ result prefers AMLL word timing and drops the QQ translation', async () => {
+  const words = [{ startMs: 1000, durationMs: 400, text: '沈む' }, { startMs: 1400, durationMs: 600, text: 'ように' }]
+  const actions = await lyricActions({ title: false, artist: false, cover: false, lyrics: true }, {
+    searchResult: { id: 'qq:003WFMXk4O5ywc', source: 'qq', title: '夜に駆ける', artist: 'YOASOBI', duration_ms: 261000 },
+    qqLyrics: {
+      lyric: null, translatedLyric: null,
+      wordTimed: { source: 'amll_ttml', lines: [{ startMs: 1000, durationMs: 1000, text: '沈むように', words }] },
+    },
+    preferWordTimed: true,
+  })
+  await actions.confirmApplySearchResult()
+  assert.equal(actions.qqRequests[0].preferWordTimed, true)
+  const payload = actions.player.currentTrack.syncPayload
+  assert.equal(payload.matchedLyric, '[1000,1000](1000,400,0)沈む(1400,600,0)ように')
+  assert.equal(payload.matchedTranslatedLyric, '')
+  assert.equal(payload.matchedLyricSource, 'AMLL_TTML')
+  assert.deepEqual(actions.displayedLyrics.map(line => line.text), ['沈むように'])
 })
 
 await test('explicit artist and cover selection still persists custom display metadata', async () => {

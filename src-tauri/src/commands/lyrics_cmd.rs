@@ -4,7 +4,7 @@ use neri_library::lyrics::manager::LyricsManager;
 use neri_library::lyrics::matcher::{LyricMatcher, MatchRequest, RankedMatch};
 use neri_library::lyrics::parser::{self, LyricLine};
 use neri_library::lyrics::sanitize;
-use neri_library::lyrics::{FetchedLyrics, LyricSource};
+use neri_library::lyrics::{FetchedLyrics, LyricSource, QqSongLyrics};
 use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -102,6 +102,25 @@ pub async fn fetch_word_timed_lyrics(
         .fetch_word_timed_lyrics(&title, &artist, duration_ms)
         .await?;
     Ok(sanitize_fetched(fetched, &title, &artist))
+}
+
+/// 「获取歌曲信息」选中 QQ 结果后再取它的歌词：QQ 搜索只给元数据（对齐 Android），
+/// 开着逐词偏好时同时查 AMLL TTML，有逐字歌词就用它
+#[tauri::command]
+pub async fn fetch_qq_song_lyrics(
+    song_mid: String,
+    title: String,
+    artist: String,
+    duration_ms: u64,
+    prefer_word_timed: bool,
+    state: State<'_, AppState>,
+) -> AppResult<QqSongLyrics> {
+    let manager = LyricsManager::with_transport(state.transport("lyrics"), String::new());
+    let mut lyrics = manager
+        .fetch_qq_song_lyrics(&song_mid, &title, &artist, duration_ms, prefer_word_timed)
+        .await?;
+    lyrics.word_timed = sanitize_fetched(lyrics.word_timed, &title, &artist);
+    Ok(lyrics)
 }
 
 /// 在线取到的歌词去掉制作信息、歌名歌手标题行；用户自己的本地歌词文件原样保留

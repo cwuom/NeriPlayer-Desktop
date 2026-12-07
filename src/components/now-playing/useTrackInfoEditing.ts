@@ -1,14 +1,15 @@
 import { nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
+import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { toEditableLyricsText, toEditableTranslationText } from '@/modules/lyrics/lyricsFormat'
-import { fetchLyrics } from '@/modules/lyrics/lyricsFetch'
+import { fetchLyrics, fetchQqSongLyrics } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
 import { persistTrackSyncPayload, withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
-import { lyricSourceForPlatform, parseLyricsFromSearchResult } from './searchResultLyrics'
+import { loadQqSearchResultLyrics, lyricSourceForPlatform, parseLyricsFromSearchResult } from './searchResultLyrics'
 import type { InfoSearchPlatform, InfoSearchResult, NowPlayingSheetContext } from './types'
 
 const log = createLogger('now-playing')
@@ -17,6 +18,7 @@ const log = createLogger('now-playing')
 export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const { ipc, goToSubView, goBackToMain, cacheLyricsForTrack, commitLyricsToTrack } = context
   const player = usePlayerStore()
+  const settings = useSettingsStore()
   const toast = useToastStore()
   const currentLyrics = useCurrentLyricsStore()
   const { t } = useI18n()
@@ -27,6 +29,8 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const isSearching = ref(false)
   const infoSearchPlatform = ref<InfoSearchPlatform>('netease')
   const infoApplyCandidate = ref<InfoSearchResult | null>(null)
+  /** QQ 结果要在应用时取歌词，期间禁用「应用」避免重复提交 */
+  const isApplyingInfo = ref(false)
   const applyInfoFields = ref({
     title: true,
     artist: true,
@@ -68,7 +72,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     isSearching.value = true
     const platform = infoSearchPlatform.value
     try {
-      const results = await ipc.search(q, platform, platform === 'qq')
+      const results = await ipc.search(q, platform)
       if (request === infoSearchRequest) searchResults.value = results
     } catch (e) {
       log.error('Search failed:', e)
@@ -97,6 +101,16 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   }
 
   async function confirmApplySearchResult() {
+    if (isApplyingInfo.value) return
+    isApplyingInfo.value = true
+    try {
+      await applySelectedSearchResult()
+    } finally {
+      isApplyingInfo.value = false
+    }
+  }
+
+  async function applySelectedSearchResult() {
     const result = infoApplyCandidate.value
     const track = player.currentTrack
     if (!result || !track) return
@@ -129,16 +143,25 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (applyInfoFields.value.lyrics) {
       try {
         const source = lyricSourceForPlatform(result.source || result.platform)
-        const direct = await parseLyricsFromSearchResult(result, ipc.parseLrc)
+        const idText = String(result.id || '')
+        const qqSongMid = idText.startsWith('qq:') ? idText.replace('qq:', '') : null
+        // QQ 结果选中后才取歌词；取不到时与其他平台一样走下面的多源兜底
+        const direct = qqSongMid
+          ? await loadQqSearchResultLyrics(
+            result, qqSongMid, settings.preferWordTimedLyrics, fetchQqSongLyrics, ipc.parseLrc,
+          ).catch((e) => {
+            log.warn('QQ lyrics for the selected result unavailable:', e)
+            return null
+          })
+          : await parseLyricsFromSearchResult(result, ipc.parseLrc)
         if (direct && direct.lines.length > 0) {
-          rememberLyricSource(player.currentTrack, source)
+          const directSource = direct.source ?? source
+          rememberLyricSource(player.currentTrack, directSource)
           currentLyrics.replace(direct.lines)
           cacheLyricsForTrack(player.currentTrack, direct.lines)
-          await commitLyricsToTrack(direct.rawLyric, direct.rawTranslated, source)
+          await commitLyricsToTrack(direct.rawLyric, direct.rawTranslated, directSource)
         } else {
-          const idText = String(result.id || '')
           const neteaseId = idText.startsWith('netease:') ? parseInt(idText.replace('netease:', '')) : null
-          const qqSongMid = idText.startsWith('qq:') ? idText.replace('qq:', '') : null
           const fetched = await fetchLyrics({
             title: result.title || player.currentTrack?.title || '',
             artist: result.artist || player.currentTrack?.artist || '',
@@ -224,6 +247,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     isSearching,
     infoSearchPlatform,
     infoApplyCandidate,
+    isApplyingInfo,
     applyInfoFields,
     infoSearched,
     fieldPickerRef,

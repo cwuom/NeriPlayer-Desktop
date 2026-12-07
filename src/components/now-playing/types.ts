@@ -54,7 +54,7 @@ export interface ArtistLink {
 /** 正在播放页用到的后端命令：只在 NowPlaying.vue 实现一次，子模块经注入调用 */
 export interface NowPlayingIpc {
   parseLrc: (content: string) => Promise<unknown[]>
-  search: (query: string, platform: InfoSearchPlatform, includeLyrics: boolean) => Promise<InfoSearchResult[]>
+  search: (query: string, platform: InfoSearchPlatform) => Promise<InfoSearchResult[]>
   getNeteaseSongDetail: (songId: number) => Promise<NeteaseSongDetail | null>
   resolveYoutubeCreators: (artist: string) => Promise<YoutubeCreator[]>
 }

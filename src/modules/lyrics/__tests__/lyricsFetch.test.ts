@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
-const { fetchAutomaticLyrics } = await import('@/modules/lyrics/lyricsFetch')
+const { fetchAutomaticLyrics, fetchQqSongLyrics } = await import('@/modules/lyrics/lyricsFetch')
 const { autoSearchTitleOf } = await import('@/modules/lyrics/autoLyricConfirm')
 
 const lineLevel = { source: 'lrclib', lines: [{ start_ms: 0, duration_ms: 3000, text: '歌词' }] }
@@ -15,7 +15,7 @@ const empty = { source: null, lines: [] }
 
 const biliTrack = { id: 'bilibili:BV1', title: '【洛天依】《歌名》原创PV', artist: 'UP', durationMs: 200_000 }
 
-const LYRIC_COMMANDS = new Set(['fetch_lyrics', 'fetch_word_timed_lyrics'])
+const LYRIC_COMMANDS = new Set(['fetch_lyrics', 'fetch_word_timed_lyrics', 'fetch_qq_song_lyrics'])
 
 // 其它模块（如日志转发）也会调用 invoke，这里只模拟并断言两条取词命令
 function respond(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
@@ -101,5 +101,32 @@ describe('fetchAutomaticLyrics', () => {
 
     expect(titles).toEqual(['《歌名》'])
     expect(result).toEqual({ source: null, lines: [] })
+  })
+})
+
+describe('fetchQqSongLyrics', () => {
+  beforeEach(() => invoke.mockReset())
+
+  const args = { songMid: 'mid', title: '歌名', artist: 'A', durationMs: 200_000, preferWordTimed: true }
+
+  it('passes the selected song and maps word-timed lines from the backend', async () => {
+    respond({ fetch_qq_song_lyrics: () => ({ lyric: null, translatedLyric: null, wordTimed }) })
+
+    const result = await fetchQqSongLyrics(args)
+
+    expect(lyricCalls()).toEqual([['fetch_qq_song_lyrics', args]])
+    expect(result.lyric).toBeNull()
+    expect(result.wordTimed.source).toBe('amll_ttml')
+    expect(result.wordTimed.lines[0]).toMatchObject({ startMs: 0, durationMs: 3000, text: '歌词' })
+  })
+
+  it('keeps the QQ lyric and translation when there is no word timing', async () => {
+    respond({
+      fetch_qq_song_lyrics: () => ({ lyric: '[00:01.00]原文', translatedLyric: '[00:01.00]翻译', wordTimed: empty }),
+    })
+
+    expect(await fetchQqSongLyrics({ ...args, preferWordTimed: false })).toEqual({
+      lyric: '[00:01.00]原文', translatedLyric: '[00:01.00]翻译', wordTimed: { source: null, lines: [] },
+    })
   })
 })

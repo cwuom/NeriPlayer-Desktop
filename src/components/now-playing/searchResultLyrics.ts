@@ -1,6 +1,15 @@
 import type { LyricLine } from '@/types/track'
-import { mapBackendLyrics, mergeParsedLyricsWithTranslations } from '@/modules/lyrics/lyricsFormat'
+import type { QqSongLyrics, QqSongLyricsArgs } from '@/modules/lyrics/lyricsFetch'
+import { mapBackendLyrics, mergeParsedLyricsWithTranslations, toEditableLyricsText } from '@/modules/lyrics/lyricsFormat'
 import type { InfoSearchResult } from './types'
+
+export interface SearchResultLyrics {
+  lines: LyricLine[]
+  rawLyric: string
+  rawTranslated: string | null
+  /** 歌词不是来自结果所在平台时给出（QQ 结果换成了 AMLL 逐字歌词） */
+  source?: string
+}
 
 /** 歌词来源标记: 对齐 Android MusicPlatform 枚举名, 其余平台名 Android 侧解析为 null 亦无害 */
 export function lyricSourceForPlatform(source?: string | null): string {
@@ -14,11 +23,7 @@ export function lyricSourceForPlatform(source?: string | null): string {
 export async function parseLyricsFromSearchResult(
   result: InfoSearchResult,
   parseLrc: (content: string) => Promise<unknown[]>,
-): Promise<{
-  lines: LyricLine[]
-  rawLyric: string
-  rawTranslated: string | null
-} | null> {
+): Promise<SearchResultLyrics | null> {
   if (result.synced_lyrics) {
     const rawLyric = String(result.synced_lyrics)
     const rawTranslated = result.translated_lyrics ? String(result.translated_lyrics) : null
@@ -58,4 +63,37 @@ export async function parseLyricsFromSearchResult(
   }
 
   return null
+}
+
+/**
+ * QQ 搜索只给元数据（对齐 Android），选中结果后才按 songmid 取歌词；
+ * 后端给了 AMLL 逐字歌词就整份采用，QQ 翻译属于另一条时间轴，不跟过去
+ */
+export async function loadQqSearchResultLyrics(
+  result: InfoSearchResult,
+  songMid: string,
+  preferWordTimed: boolean,
+  fetchQqSongLyrics: (args: QqSongLyricsArgs) => Promise<QqSongLyrics>,
+  parseLrc: (content: string) => Promise<unknown[]>,
+): Promise<SearchResultLyrics | null> {
+  const fetched = await fetchQqSongLyrics({
+    songMid,
+    title: String(result.title || ''),
+    artist: String(result.artist || ''),
+    durationMs: Number(result.duration_ms) || 0,
+    preferWordTimed,
+  })
+  const wordTimed = fetched.wordTimed.lines
+  if (wordTimed.length) {
+    return {
+      lines: wordTimed,
+      rawLyric: toEditableLyricsText(wordTimed),
+      rawTranslated: null,
+      source: lyricSourceForPlatform(fetched.wordTimed.source),
+    }
+  }
+  return parseLyricsFromSearchResult(
+    { synced_lyrics: fetched.lyric, translated_lyrics: fetched.translatedLyric },
+    parseLrc,
+  )
 }

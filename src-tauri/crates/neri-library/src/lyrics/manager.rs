@@ -2,7 +2,7 @@
 // 跨平台(YouTube/B站/本地)优先 LRCLIB(带时长精确匹配), 再 QQ/网易,
 // 候选必须过时长硬门槛, 避免同名不同版本歌词(如王心凌「爱你」Rap 版)。
 use crate::lyrics::parser::{self, LyricLine};
-use crate::lyrics::{FetchedLyrics, LyricSource};
+use crate::lyrics::{FetchedLyrics, LyricSource, QqSongLyrics};
 use neri_common::error::AppResult;
 use neri_platform::api::lrclib::LrcLibClient;
 use neri_platform::api::netease::client::NeteaseClient;
@@ -28,6 +28,31 @@ impl LyricsManager {
                 .fetch(track_title, track_artist, duration_ms, true)
                 .await,
         )
+    }
+
+    /// 「获取歌曲信息」选中 QQ 结果后按 songmid 取歌词，对齐 Android QQMusicLyricsRepository.getSongInfo：
+    /// with_amll 时并发查 AMLL TTML，有逐字歌词就整份换掉
+    pub async fn fetch_qq_song_lyrics(
+        &self,
+        song_mid: &str,
+        title: &str,
+        artist: &str,
+        duration_ms: u64,
+        with_amll: bool,
+    ) -> AppResult<QqSongLyrics> {
+        let qq = QqMusicClient::with_transport(self.transport.clone());
+        let external = super::external::ExternalLyricsClient::new(self.transport.clone());
+        let amll = async {
+            if !with_amll {
+                return Vec::new();
+            }
+            external
+                .fetch_amll_word_timed(title, artist, duration_ms)
+                .await
+                .unwrap_or_default()
+        };
+        let (native, amll) = tokio::join!(qq.get_lyrics(song_mid), amll);
+        QqSongLyrics::choose(native, amll)
     }
 
     pub fn new(http: &reqwest::Client) -> Self {

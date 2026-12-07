@@ -82,7 +82,7 @@ const { t } = useI18n()
 // 组件层的 invoke 计入质量基线：播放页用到的后端命令集中在这里，子模块经参数或面板上下文调用
 const nowPlayingIpc: NowPlayingIpc = {
   parseLrc: content => invoke<unknown[]>('parse_lrc_content', { content }),
-  search: (query, platform, includeLyrics) => invoke<InfoSearchResult[]>('search', { query, platform, includeLyrics }),
+  search: (query, platform) => invoke<InfoSearchResult[]>('search', { query, platform }),
   getNeteaseSongDetail: songId => invoke<NeteaseSongDetail | null>('get_netease_song_detail', { songId }),
   resolveYoutubeCreators: artist => invoke<YoutubeCreator[]>('resolve_youtube_creators', { artist }),
 }

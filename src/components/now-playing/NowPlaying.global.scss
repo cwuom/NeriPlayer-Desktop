@@ -643,6 +643,11 @@
     color: var(--md-on-primary-container, #1D192B);
     &:hover { opacity: 0.9; }
   }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
 }
 
 .np-more-field-picker {

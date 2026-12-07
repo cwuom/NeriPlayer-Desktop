@@ -63,7 +63,7 @@ const {
   lyricMatchTarget, lyricMatchSession, openLyricMatch, leaveLyricMatch, onLyricMatchPicked,
 } = useLyricsEditing(context)
 const {
-  searchQuery, searchResults, isSearching, infoSearchPlatform, infoApplyCandidate, applyInfoFields, infoSearched,
+  searchQuery, searchResults, isSearching, infoSearchPlatform, infoApplyCandidate, isApplyingInfo, applyInfoFields, infoSearched,
   fieldPickerRef, openInfoSearch, selectInfoSearchPlatform, doSearch, applySearchResult, confirmApplySearchResult,
   editTitle, editArtist, editCoverUrl, openEditInfo, saveEditInfo, restoreInfo,
 } = useTrackInfoEditing(context)
@@ -536,7 +536,7 @@ async function switchQuality(key: string) {
               </label>
             </div>
             <div class="np-more-form-actions compact">
-              <button class="np-more-form-btn primary" @click="confirmApplySearchResult">
+              <button class="np-more-form-btn primary" :disabled="isApplyingInfo" @click="confirmApplySearchResult">
                 <span class="material-symbols-rounded">check</span>
                 {{ t('player.apply_selection') }}
               </button>
