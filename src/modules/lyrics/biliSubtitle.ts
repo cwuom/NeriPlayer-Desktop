@@ -49,6 +49,17 @@ export function biliSubtitleTarget(track: TrackInfo) {
     ?? (Number.isSafeInteger(idCid) && idCid > 0 ? idCid : null) }
 }
 
+/** 缺 cid 时后端核对分 P 用，与取流传的一致：Android 原始歌名，以及没有 audioId 的旧版打包 id 标记 */
+export function biliSubtitleHints(track: TrackInfo): { title: string, legacyId: boolean } {
+  const text = (value: unknown) => typeof value === 'string' ? value.trim()
+    : typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
+  const payload = track.syncPayload
+  return {
+    title: text(payload?.name) || track.title,
+    legacyId: !text(payload?.audioId) && !text(payload?.audio_id),
+  }
+}
+
 /** Treat absent or non-object API fields as empty records during tolerant parsing. */
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}

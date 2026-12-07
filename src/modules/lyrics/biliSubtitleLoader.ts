@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { ref } from 'vue'
 import type { LyricLine, TrackInfo } from '@/types/track'
 import {
-  alignBiliSubtitleLyrics, biliSubtitleCandidates, biliSubtitleTarget, matchesBiliSubtitleLanguage,
+  alignBiliSubtitleLyrics, biliSubtitleCandidates, biliSubtitleHints, biliSubtitleTarget, matchesBiliSubtitleLanguage,
   parseBiliSubtitleCues, parseBiliSubtitleTracks, translatedBiliSubtitleTrack,
   type BiliSubtitlePreferences, type BiliSubtitleTrack,
 } from './biliSubtitle'
@@ -66,7 +66,9 @@ export async function loadBiliSubtitleTracks(track: TrackInfo): Promise<BiliSubt
   if (cached && cached.expires > Date.now()) return cached.value
   const generation = biliSubtitleRevision.value
   return singleFlight(pendingTracks, key, async () => {
-    const payload = await invoke<{ bvid: string; cid: number; subtitle: unknown; loginRequired: boolean }>('get_bili_subtitle_tracks', target)
+    const payload = await invoke<{ bvid: string; cid: number; subtitle: unknown; loginRequired: boolean }>('get_bili_subtitle_tracks', {
+      ...target, hints: biliSubtitleHints(track),
+    })
     const result = { ...payload, tracks: parseBiliSubtitleTracks(payload.subtitle) }
     if (generation === biliSubtitleRevision.value && result.tracks.length) put(tracksCache, key, result)
     return result

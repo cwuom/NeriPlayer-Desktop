@@ -122,6 +122,17 @@ await test('simultaneous consumers share requests and complete bilingual caption
   await r.loadBiliSubtitleLyrics({ ...track, id: 'bilibili:170001:33', album: 'Bilibili|33|BV1xx411c7mD' }, preferences)
   assert.equal(r.calls.filter(([command]) => command === 'get_bili_subtitle_tracks').length, 2, 'parts have separate cache entries')
 })
+await test('track requests carry the song name and legacy id hints used when the part is unknown', async () => {
+  const r = runtime(defaultHandler)
+  await r.loadBiliSubtitleTracks(track)
+  await r.loadBiliSubtitleTracks({ ...track, id: 'bilibili:1230002', album: '', title: 'Custom name', syncPayload: { name: 'song' } })
+  await r.loadBiliSubtitleTracks({ ...track, id: 'local:file', source: 'local', album: '', syncPayload: { channelId: 'bilibili', audioId: 170001 } })
+  assert.deepEqual(r.calls.map(([, args]) => args), [
+    { bvid: 'BV1xx411c7mD', avid: null, cid: 22, hints: { title: 'Video', legacyId: true } },
+    { bvid: '', avid: 1230002, cid: null, hints: { title: 'song', legacyId: true } },
+    { bvid: '', avid: 170001, cid: null, hints: { title: 'Video', legacyId: false } },
+  ])
+})
 await test('disabled subtitles issue no requests and login-required results are retryable', async () => {
   const r = runtime(() => ({ ...metadata([]), loginRequired: true }))
   assert.deepEqual((await r.loadBiliSubtitleLyrics(track, { ...preferences, enabled: false })).lines, [])

@@ -620,6 +620,18 @@ function bilibiliCid(track: TrackInfo): string | undefined {
   return track.album?.match(/^Bilibili\|(\d+)/i)?.[1]
 }
 
+function bilibiliAlbumBvid(track: TrackInfo): string {
+  return track.album?.match(/^Bilibili\|[^|]*\|\s*(BV[0-9A-Za-z]{10})\s*$/i)?.[1] ?? ''
+}
+
+/** 缺 cid 时后端核对分 P 用：Android 原始歌名，以及没有 audioId 的旧版打包 id 标记（对齐 Android resolveBiliSong） */
+function bilibiliSongHints(track: TrackInfo): { title: string, legacyId: boolean } {
+  return {
+    title: syncPayloadString(track, 'name') ?? track.title,
+    legacyId: !syncPayloadString(track, 'audioId', 'audio_id'),
+  }
+}
+
 function createSuccess(
   track: TrackInfo,
   source: PlaybackSourceKind,
@@ -962,11 +974,13 @@ function resolveBilibili(
   const quality = settings.biliQuality
 
   return invoke<BiliAudioResult>('get_bili_audio_url', {
-    bvid: isAvid ? '' : biliId,
+    // avid 路径下传 album 里存的 BV，后端只拿它和 view 并行预取 playurl
+    bvid: isAvid ? bilibiliAlbumBvid(track) : biliId,
     avid: isAvid ? Number.parseInt(biliId, 10) : null,
     cid: cid ? Number.parseInt(cid, 10) : null,
     quality,
     requestGeneration: options.requestGeneration,
+    hints: bilibiliSongHints(track),
   }).then(preferDecodableBiliStream).then(result => {
     if (!result.url) return null
     const candidates = (result.candidates ?? [])

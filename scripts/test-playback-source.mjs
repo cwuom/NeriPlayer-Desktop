@@ -201,6 +201,28 @@ await run('retains the resolved Bilibili part identity for interval playback', a
   assert.deepEqual(resolved?.biliVideoSkipTarget, { bvid: 'BVresolved', cid: 789 })
 })
 
+await run('Bilibili requests carry the stored BV for speculative playurl and the part hints', async () => {
+  const calls = []
+  globalThis.__playbackInvoke = async (command, args) => {
+    assert.equal(command, 'get_bili_audio_url')
+    calls.push(args)
+    return { url: `https://audio.example/bili-${calls.length}`, bandwidth: 192_000, codecs: 'mp4a.40.2', candidates: [] }
+  }
+  const base = { title: 'Custom name', artist: 'artist', durationMs: 180_000, audioUrl: '', source: 'bilibili' }
+  await resolvePlaybackSource({
+    ...base, id: 'bilibili:123456:789', album: 'Bilibili|789|BV1xx411c7mD',
+    syncPayload: { audioId: '123456', subAudioId: '789', name: 'song' },
+  }, settings)
+  await resolvePlaybackSource({ ...base, id: 'bilibili:1230002', album: 'Bilibili' }, settings)
+  await resolvePlaybackSource({ ...base, id: 'bilibili:BV1uVRiBXETe', album: 'Bilibili|22|BV1uVRiBXETe' }, settings)
+
+  assert.deepEqual(calls.map(({ bvid, avid, cid, hints }) => ({ bvid, avid, cid, hints })), [
+    { bvid: 'BV1xx411c7mD', avid: 123456, cid: 789, hints: { title: 'song', legacyId: false } },
+    { bvid: '', avid: 1230002, cid: null, hints: { title: 'Custom name', legacyId: true } },
+    { bvid: 'BV1uVRiBXETe', avid: null, cid: 22, hints: { title: 'Custom name', legacyId: true } },
+  ])
+})
+
 await run('uses Android sync subAudioId as the Bilibili CID', async () => {
   const syncedTrack = {
     id: 'bilibili:BV1sync',
