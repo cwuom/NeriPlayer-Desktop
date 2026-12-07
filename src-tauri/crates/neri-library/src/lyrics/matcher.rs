@@ -36,6 +36,16 @@ const WORD_TIMED_BONUS: i32 = 36;
 const MIN_RELIABLE_TITLE_SCORE: i32 = 52;
 const MIN_RELIABLE_ARTIST_SCORE: i32 = 24;
 
+// 补充信号，对齐 Android LyricMatchSupplementalSignals
+const TIMELINE_MIN_TOLERANCE_MS: u64 = 10_000;
+const TIMELINE_TOLERANCE_PERCENT: u64 = 8;
+const TIMELINE_MIN_COVERAGE_PERCENT: u64 = 50;
+const TIMELINE_FIT_BONUS: i32 = 8;
+const TIMELINE_OVERFLOW_PENALTY: i32 = 60;
+const LIVE_VERSION_MATCH_BONUS: i32 = 18;
+const LIVE_VERSION_MISSING_PENALTY: i32 = 10;
+const STUDIO_VERSION_LIVE_PENALTY: i32 = 24;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchSource {
@@ -129,6 +139,15 @@ pub enum MatchConfidence {
     High,
 }
 
+/// 带时间轴歌词的最后一行与歌曲时长的关系；纯文本、TTML 或缺少时长时为 Unknown
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineFit {
+    Unknown,
+    Fits,
+    Overflows,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -179,6 +198,7 @@ pub struct RankedMatch {
     pub word_timed: bool,
     pub has_translation: bool,
     pub has_romanization: bool,
+    pub timeline_fit: TimelineFit,
     pub lines: Vec<LyricLine>,
 }
 
@@ -725,16 +745,19 @@ pub fn rank(request: &MatchRequest, candidates: Vec<MatchCandidate>) -> Vec<Rank
         if keys.contains(&identity_key(candidate)) || !has_match_signal(request, candidate) {
             continue;
         }
+        let (timeline_fit, supplemental_score) = supplemental_signals(request, candidate);
         let score = score_title(&request.title, &candidate.title)
             + score_artist(&request.artist, &candidate.artist)
             + score_duration(request.duration_ms, candidate.duration_ms)
             + score_keyword(&request.keyword, candidate)
+            + supplemental_score
             + candidate.source_score.clamp(0, 20);
         ranked.push(ranked_match(
             request,
             candidate,
             score,
             MatchConfidence::Low,
+            timeline_fit,
         ));
     }
     let mut seen = HashSet::new();
@@ -805,6 +828,7 @@ fn score_candidate(request: &MatchRequest, candidate: &MatchCandidate) -> Option
     if !plausible {
         return None;
     }
+    let (timeline_fit, supplemental_score) = supplemental_signals(request, candidate);
     let score = title_score
         + artist_score
         + album_score
@@ -812,11 +836,14 @@ fn score_candidate(request: &MatchRequest, candidate: &MatchCandidate) -> Option
         + quality_score
         + word_timing_score
         + keyword_score
+        + supplemental_score
         + candidate.source_score.clamp(0, 20);
     if score < MIN_MATCH_SCORE {
         return None;
     }
-    let confidence = if reliable && duration_signal {
+    let confidence = if timeline_fit == TimelineFit::Overflows {
+        MatchConfidence::Low
+    } else if reliable && duration_signal {
         MatchConfidence::High
     } else if (primary_artist && duration_signal && title_score >= 20)
         || (title_score >= MIN_RELIABLE_TITLE_SCORE && duration_signal)
@@ -825,7 +852,95 @@ fn score_candidate(request: &MatchRequest, candidate: &MatchCandidate) -> Option
     } else {
         MatchConfidence::Low
     };
-    Some(ranked_match(request, candidate, score, confidence))
+    Some(ranked_match(
+        request,
+        candidate,
+        score,
+        confidence,
+        timeline_fit,
+    ))
+}
+
+/// 时间轴和现场版两项补充信号。Android 还按 LRC 头部 [ti:]/[ar:]/[al:] 加减分，但它在打分前
+/// 已经 sanitize 掉这些标签行，实际恒为 0，这里不接
+fn supplemental_signals(request: &MatchRequest, candidate: &MatchCandidate) -> (TimelineFit, i32) {
+    let fit = timeline_fit(request.duration_ms, candidate);
+    let timeline_score = match fit {
+        TimelineFit::Fits => TIMELINE_FIT_BONUS,
+        TimelineFit::Overflows => -TIMELINE_OVERFLOW_PENALTY,
+        TimelineFit::Unknown => 0,
+    };
+    (
+        fit,
+        timeline_score
+            + score_version_preference(&request.title, &candidate.title, &candidate.album),
+    )
+}
+
+/// 只看自带时间轴的 LRC/YRC，纯文本的时间轴是按时长均分出来的，不能当证据。
+/// 最后一行越过歌曲时长加容差，基本可以确定是加长版、现场版这类其他版本
+fn timeline_fit(expected_ms: u64, candidate: &MatchCandidate) -> TimelineFit {
+    if expected_ms == 0 {
+        return TimelineFit::Unknown;
+    }
+    let Some(end_ms) = timeline_end_ms(candidate) else {
+        return TimelineFit::Unknown;
+    };
+    let tolerance = TIMELINE_MIN_TOLERANCE_MS.max(expected_ms * TIMELINE_TOLERANCE_PERCENT / 100);
+    if end_ms > expected_ms.saturating_add(tolerance) {
+        TimelineFit::Overflows
+    } else if end_ms.saturating_mul(100) >= expected_ms * TIMELINE_MIN_COVERAGE_PERCENT {
+        TimelineFit::Fits
+    } else {
+        TimelineFit::Unknown
+    }
+}
+
+/// 有正文的最晚一行：LRC 取起点，YRC 的行时长来自行头，取起点加时长
+fn timeline_end_ms(candidate: &MatchCandidate) -> Option<u64> {
+    let with_duration = match candidate.format {
+        LyricFormat::Lrc => false,
+        LyricFormat::Yrc => true,
+        LyricFormat::Ttml | LyricFormat::Plain => return None,
+    };
+    candidate
+        .lines
+        .iter()
+        .filter(|line| !line.text.trim().is_empty())
+        .map(|line| {
+            if with_duration {
+                line.start_ms.saturating_add(line.duration_ms)
+            } else {
+                line.start_ms
+            }
+        })
+        .max()
+}
+
+fn is_live_version(title: &str, album: &str) -> bool {
+    static LIVE: OnceLock<Regex> = OnceLock::new();
+    let live = LIVE.get_or_init(|| {
+        Regex::new(r"(?i)\blive\b|\bconcert\b|\bunplugged\b|现场|現場|演唱会|演唱會|音乐会|音樂會|巡演|ライブ")
+            .unwrap()
+    });
+    live.is_match(title) || live.is_match(album)
+}
+
+/// 标题明确是现场版时优先现场版歌词；否则优先录音室版，免得把演唱会口白和报幕嵌进录音室音轨
+fn score_version_preference(
+    expected_title: &str,
+    candidate_title: &str,
+    candidate_album: &str,
+) -> i32 {
+    match (
+        is_live_version(expected_title, ""),
+        is_live_version(candidate_title, candidate_album),
+    ) {
+        (true, true) => LIVE_VERSION_MATCH_BONUS,
+        (true, false) => -LIVE_VERSION_MISSING_PENALTY,
+        (false, true) => -STUDIO_VERSION_LIVE_PENALTY,
+        (false, false) => 0,
+    }
 }
 
 fn ranked_match(
@@ -833,6 +948,7 @@ fn ranked_match(
     candidate: &MatchCandidate,
     score: i32,
     confidence: MatchConfidence,
+    timeline_fit: TimelineFit,
 ) -> RankedMatch {
     RankedMatch {
         id: candidate.id.clone(),
@@ -857,6 +973,7 @@ fn ranked_match(
                 .as_deref()
                 .is_some_and(|value| !value.trim().is_empty())
         }),
+        timeline_fit,
         lines: candidate.lines.clone(),
     }
 }
@@ -1134,7 +1251,7 @@ fn artist_segments(value: &str) -> Vec<String> {
 }
 
 fn version_signature(value: &str) -> HashSet<String> {
-    version_modifier()
+    let mut signature: HashSet<String> = version_modifier()
         .find_iter(&normalize_text(value))
         .map(|found| {
             if found.as_str() == "remastered" {
@@ -1143,7 +1260,12 @@ fn version_signature(value: &str) -> HashSet<String> {
                 found.as_str().to_owned()
             }
         })
-        .collect()
+        .collect();
+    // concert、unplugged、巡演这类现场标记不在版本词里，单独归到 live
+    if is_live_version(value, "") {
+        signature.insert("live".to_owned());
+    }
+    signature
 }
 
 fn version_modifier() -> &'static Regex {
@@ -1183,8 +1305,11 @@ fn token_overlap(left: &str, right: &str) -> f64 {
     left.intersection(&right).count() as f64 / left.len().max(right.len()) as f64
 }
 
-/// 与 Android normalizeLyricMatchText 一致：繁转简、NFKC、小写、去 feat 和括号、非字母数字变空格
+/// 与 Android normalizeLyricMatchText 一致：繁转简、NFKC、小写、现场标记归成 live、去 feat 和括号、
+/// 非字母数字变空格
 pub fn normalize_text(value: &str) -> String {
+    static LIVE_VERSION: OnceLock<Regex> = OnceLock::new();
+    static CJK_LIVE: OnceLock<Regex> = OnceLock::new();
     static FEAT: OnceLock<Regex> = OnceLock::new();
     static BRACKETS: OnceLock<Regex> = OnceLock::new();
     static NON_WORD: OnceLock<Regex> = OnceLock::new();
@@ -1192,7 +1317,14 @@ pub fn normalize_text(value: &str) -> String {
     let text = fast2s::convert(value)
         .nfkc()
         .collect::<String>()
-        .to_lowercase()
+        .to_lowercase();
+    // 现场版在各平台有中英日多种写法，统一成 live 才能参与标题与版本比较
+    let text = LIVE_VERSION
+        .get_or_init(|| Regex::new(r"(?:现场|現場|演唱会|演唱會|ライブ|live)版").unwrap())
+        .replace_all(&text, " live ");
+    let text = CJK_LIVE
+        .get_or_init(|| Regex::new(r"现场|現場|演唱会|演唱會|ライブ").unwrap())
+        .replace_all(&text, " live ")
         .replace('&', " and ");
     let text = FEAT
         .get_or_init(|| Regex::new(r"\b(?:feat|ft|featuring)\.?\b").unwrap())
@@ -1515,6 +1647,176 @@ mod tests {
             "Song",
             "Artist One Tribute"
         ));
+    }
+
+    #[test]
+    fn cjk_live_markers_normalize_to_live() {
+        assert_eq!(normalize_text("晴天 (现场版)"), "晴天 live");
+        assert_eq!(normalize_text("晴天 現場"), "晴天 live");
+        assert_eq!(normalize_text("Song ライブ"), "song live");
+        assert!(
+            is_reliable_identity("晴天 (Live)", "周杰伦", "晴天 现场版", "周杰伦"),
+            "中英文现场标记是同一个版本"
+        );
+        assert!(!is_reliable_identity(
+            "晴天",
+            "周杰伦",
+            "晴天 (现场版)",
+            "周杰伦"
+        ));
+        assert_eq!(
+            version_signature("Song (Unplugged)"),
+            version_signature("Song (Live)"),
+            "unplugged、concert 也归到 live"
+        );
+    }
+
+    fn timed(format: LyricFormat, lines: Vec<LyricLine>) -> MatchCandidate {
+        let mut found = candidate(MatchSource::Netease, "Signal", "Artist", 0);
+        found.format = format;
+        found.lines = lines;
+        found
+    }
+
+    #[test]
+    fn timeline_end_uses_the_latest_timed_line_like_android() {
+        let lrc = |text: &str| timed(LyricFormat::Lrc, parser::parse_lrc(text));
+        assert_eq!(
+            timeline_end_ms(&lrc(
+                "[ti:Signal]\n[ar:Artist]\n[00:01.00]First\n[03:10.50][00:20.00]Chorus\n[03:59.00]"
+            )),
+            Some(190_500),
+            "头部标签和没有正文的时间戳不算"
+        );
+        assert_eq!(
+            timeline_end_ms(&lrc(
+                "[03:20.00]Outro first\n[00:05.00]Intro later\n[01:00.00]Middle"
+            )),
+            Some(200_000)
+        );
+        let late_seconds = lrc("[00:10.00]Start\n[01:99.90]Late line");
+        assert_eq!(
+            timeline_end_ms(&late_seconds),
+            Some(159_900),
+            "秒数超过 59 时和播放解析器一样计入"
+        );
+        assert_eq!(timeline_fit(100_000, &late_seconds), TimelineFit::Overflows);
+        let yrc = timed(
+            LyricFormat::Yrc,
+            parser::parse_yrc("[1000,2000](1000,500,0)Hello\n[200000,4500](200000,4500,0)Bye"),
+        );
+        assert_eq!(timeline_end_ms(&yrc), Some(204_500), "YRC 取行头起点加时长");
+    }
+
+    #[test]
+    fn timeline_fit_flags_lyrics_running_past_the_song() {
+        let long = timed(
+            LyricFormat::Lrc,
+            parser::parse_lrc("[00:01.00]Intro\n[04:30.00]Outro"),
+        );
+        assert_eq!(timeline_fit(200_000, &long), TimelineFit::Overflows);
+        assert_eq!(timeline_fit(275_000, &long), TimelineFit::Fits);
+        assert_eq!(
+            timeline_fit(250_000, &long),
+            TimelineFit::Fits,
+            "250 s 的歌按 8% 容差允许最后一行落在 270 s 以内"
+        );
+        let lines = parser::parse_lrc("[00:01.00]Intro\n[09:00.00]Outro");
+        assert_eq!(
+            timeline_fit(0, &timed(LyricFormat::Lrc, lines.clone())),
+            TimelineFit::Unknown
+        );
+        assert_eq!(
+            timeline_fit(100_000, &timed(LyricFormat::Plain, lines.clone())),
+            TimelineFit::Unknown,
+            "纯文本的时间轴是均分出来的"
+        );
+        assert_eq!(
+            timeline_fit(100_000, &timed(LyricFormat::Ttml, lines)),
+            TimelineFit::Unknown
+        );
+        assert_eq!(
+            timeline_fit(
+                600_000,
+                &timed(
+                    LyricFormat::Lrc,
+                    parser::parse_lrc("[00:01.00]a\n[00:30.00]b")
+                )
+            ),
+            TimelineFit::Unknown,
+            "覆盖不到一半时长的不算相符"
+        );
+    }
+
+    #[test]
+    fn live_markers_are_detected_in_latin_and_cjk_titles_and_albums() {
+        assert!(is_live_version("Signal (Live)", ""));
+        assert!(is_live_version("晴天 现场版", ""));
+        assert!(is_live_version("晴天", "地表最强世界巡回演唱会"));
+        assert!(is_live_version("Song - ライブ", ""));
+        assert!(!is_live_version("Alive", ""));
+        assert!(!is_live_version("Deliver", ""));
+        assert!(!is_live_version("晴天", ""));
+    }
+
+    #[test]
+    fn version_preference_favours_matching_live_state_and_studio_by_default() {
+        assert!(score_version_preference("晴天 (Live)", "晴天 现场", "") > 0);
+        assert!(score_version_preference("晴天 (Live)", "晴天", "") < 0);
+        assert!(score_version_preference("晴天", "晴天 (Live)", "") < 0);
+        assert!(
+            score_version_preference("晴天", "晴天 (Live)", "")
+                < score_version_preference("晴天 (Live)", "晴天", "")
+        );
+        assert_eq!(score_version_preference("晴天", "晴天", "叶惠美"), 0);
+    }
+
+    #[test]
+    fn overflowing_timeline_is_demoted_below_a_fitting_match() {
+        let request = request("Signal", "Artist", 200_000);
+        let mut overflow = timed(
+            LyricFormat::Lrc,
+            parser::parse_lrc("[00:01.00]a\n[05:30.00]b"),
+        );
+        overflow.id = "extended".into();
+        let mut fitting = timed(
+            LyricFormat::Lrc,
+            parser::parse_lrc("[00:01.00]a\n[03:10.00]b"),
+        );
+        fitting.id = "fit".into();
+        let ranked = rank(&request, vec![overflow, fitting]);
+        assert_eq!(ranked[0].id, "fit");
+        assert_eq!(ranked[0].confidence, MatchConfidence::High);
+        assert_eq!(ranked[0].timeline_fit, TimelineFit::Fits);
+        let extended = ranked
+            .iter()
+            .find(|result| result.id == "extended")
+            .unwrap();
+        assert_eq!(
+            extended.confidence,
+            MatchConfidence::Low,
+            "身份对得上也只能列为低置信度"
+        );
+        assert_eq!(extended.timeline_fit, TimelineFit::Overflows);
+    }
+
+    #[test]
+    fn studio_lyrics_win_for_a_studio_title_and_live_lyrics_for_a_live_title() {
+        let mut studio = candidate(MatchSource::Netease, "Signal", "Artist", 0);
+        studio.id = "studio".into();
+        let mut live = candidate(MatchSource::Netease, "Signal (现场)", "Artist", 0);
+        live.id = "live".into();
+        let ranked = rank(
+            &request("Signal", "Artist", 200_000),
+            vec![live.clone(), studio.clone()],
+        );
+        assert_eq!(ranked[0].id, "studio");
+        let ranked = rank(
+            &request("Signal (Live)", "Artist", 200_000),
+            vec![studio, live],
+        );
+        assert_eq!(ranked[0].id, "live");
+        assert_eq!(ranked[0].confidence, MatchConfidence::High);
     }
 
     #[test]
@@ -1934,6 +2236,7 @@ mod tests {
         assert_eq!(ranked[0]["source"], "netease");
         assert_eq!(ranked[0]["confidence"], "high");
         assert_eq!(ranked[0]["durationDeltaMs"], 0);
+        assert_eq!(ranked[0]["timelineFit"], "unknown");
         assert_eq!(
             ranked[0]["lines"][0]["start_ms"], 0,
             "歌词行沿用后端的 snake_case，前端已有映射"
