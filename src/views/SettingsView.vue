@@ -71,7 +71,7 @@ const {
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
   crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-  keepProgress, rememberLongFormProgress, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+  keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
   advancedLyrics, dynamicBackground, audioReactive,
   lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
   neteaseQuality, youtubeQuality, biliQuality,
@@ -767,6 +767,15 @@ useEscapeClose(
           <div class="setting-desc">{{ t('settings.remember_long_form_progress_desc') }}</div>
         </div>
         <label class="m3-switch"><input type="checkbox" v-model="rememberLongFormProgress" /><span class="track"><span class="thumb"><span v-if="rememberLongFormProgress" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-icon-wrap"><span class="material-symbols-rounded">fast_forward</span></div>
+        <div class="setting-info">
+          <div class="setting-title">{{ t('settings.bili_sponsor_block') }}</div>
+          <div class="setting-desc">{{ t('settings.bili_sponsor_block_desc') }}</div>
+        </div>
+        <label class="m3-switch"><input type="checkbox" v-model="biliSponsorBlockEnabled" :aria-label="t('settings.bili_sponsor_block')" /><span class="track"><span class="thumb"><span v-if="biliSponsorBlockEnabled" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
       </div>
 
       <div class="setting-card">

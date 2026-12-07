@@ -784,6 +784,7 @@ fn main() {
             user_data_cmd::replace_lyric_offsets,
             user_data_cmd::get_bili_video_skip_rules,
             user_data_cmd::get_bili_video_skip_targets,
+            user_data_cmd::get_bili_sponsor_segments,
             user_data_cmd::set_bili_video_skip_rule,
             cache_cmd::cache_get,
             cache_cmd::cache_put,

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/types/track'
-import type { BiliVideoSkipTarget } from './biliVideoSkip'
+import type { ResolvedBiliVideoTarget } from './biliVideoSkip'
 import { trustedInboundStreamUrls } from './streamTrust'
 import {
   BILI_VIDEO_INFO_UNAVAILABLE,
@@ -48,7 +48,7 @@ export interface ResolvedPlaybackSource {
   candidateDetails?: PlaybackCandidateDetails[]
   streamType?: 'direct' | 'hls'
   durationMs?: number
-  biliVideoSkipTarget?: BiliVideoSkipTarget
+  biliVideoSkipTarget?: ResolvedBiliVideoTarget
   mimeType?: string
   expectedContentLength?: number
   expectedContentMd5?: string
@@ -180,7 +180,7 @@ export interface PlaybackCandidateDetails {
   expectedContentLength?: number
   streamType?: 'direct' | 'hls'
   durationMs?: number
-  biliVideoSkipTarget?: BiliVideoSkipTarget
+  biliVideoSkipTarget?: ResolvedBiliVideoTarget
 }
 
 export function getPlaybackSourceKind(track: TrackInfo): PlaybackSourceKind | null {
@@ -642,7 +642,7 @@ function createSuccess(
     candidateDetails?: PlaybackCandidateDetails[]
     streamType?: 'direct' | 'hls'
     durationMs?: number
-    biliVideoSkipTarget?: BiliVideoSkipTarget
+    biliVideoSkipTarget?: ResolvedBiliVideoTarget
     mimeType?: string
     expectedContentLength?: number
     expectedContentMd5?: string
@@ -945,6 +945,8 @@ interface BiliAudioResult extends BiliAudioCandidate {
   candidates?: BiliAudioCandidate[]
   bvid?: string
   cid?: number
+  /** 实际分 P 的时长，社区跳过片段按它核对视频版本 */
+  duration_ms?: number | null
 }
 
 /** 首选流解不了（FFmpeg 没加载上时的杜比 E-AC-3）就换成第一条能解的候选，不必等播放失败再回退 */
@@ -987,10 +989,13 @@ function resolveBilibili(
       .filter(candidate => isDirectStreamUrl(candidate.url))
       .map(candidate => candidate.url)
     const actualQuality = result.quality_key || quality
-    const biliVideoSkipTarget = result.bvid?.trim()
+    const biliVideoSkipTarget: ResolvedBiliVideoTarget | undefined = result.bvid?.trim()
       && typeof result.cid === 'number' && Number.isSafeInteger(result.cid) && result.cid > 0
       ? { bvid: result.bvid.trim(), cid: result.cid }
       : undefined
+    if (biliVideoSkipTarget && typeof result.duration_ms === 'number' && result.duration_ms > 0) {
+      biliVideoSkipTarget.durationMs = result.duration_ms
+    }
     const preferredKey = stablePlaybackCacheKey(track, 'bilibili', preferredCacheQuality('bilibili', quality))
     const mimeType = normalizeMimeType(result.mime_type) || mimeTypeForCodec(result.codecs)
     const codec = normalizeCodecName(result.codecs)

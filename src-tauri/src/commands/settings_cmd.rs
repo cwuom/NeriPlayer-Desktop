@@ -287,6 +287,8 @@ pub struct BiliAudioResult {
     pub candidates: Vec<BiliAudioCandidate>,
     pub quality_key: String,
     pub mime_type: String,
+    /// 实际分 P 的时长（view 给出），社区跳过片段用它核对视频版本
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -342,6 +344,49 @@ impl BiliVideoLookup for BiliClient {
     }
 }
 
+/// 记下解析途中取到的 view：解析完按实际分 P 取时长，不必再请求一次
+struct RecordedViews<'a, L> {
+    lookup: &'a L,
+    seen: parking_lot::Mutex<Vec<BiliVideoInfo>>,
+}
+
+impl<'a, L: BiliVideoLookup> RecordedViews<'a, L> {
+    fn new(lookup: &'a L) -> Self {
+        Self {
+            lookup,
+            seen: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn record(&self, info: AppResult<BiliVideoInfo>) -> AppResult<BiliVideoInfo> {
+        if let Ok(info) = &info {
+            self.seen.lock().push(info.clone());
+        }
+        info
+    }
+
+    fn page_duration_ms(&self, bvid: &str, cid: u64) -> Option<u64> {
+        self.seen
+            .lock()
+            .iter()
+            .filter(|info| info.bvid == bvid)
+            .flat_map(|info| &info.pages)
+            .find(|page| page.cid == cid)
+            .map(|page| page.duration.saturating_mul(1000))
+            .filter(|duration| *duration > 0)
+    }
+}
+
+impl<L: BiliVideoLookup> BiliVideoLookup for RecordedViews<'_, L> {
+    async fn video_by_bvid(&self, bvid: &str) -> AppResult<BiliVideoInfo> {
+        self.record(self.lookup.video_by_bvid(bvid).await)
+    }
+
+    async fn video_by_avid(&self, avid: u64) -> AppResult<BiliVideoInfo> {
+        self.record(self.lookup.video_by_avid(avid).await)
+    }
+}
+
 /// `bvid` 在 avid 路径下是歌曲里存的 BV，只用于和 view 并行预取 playurl，解析仍以 avid 为准
 #[tauri::command]
 pub async fn get_bili_audio_url(
@@ -366,11 +411,12 @@ pub async fn get_bili_audio_url(
     let hints = hints.unwrap_or_default();
     let stored = stored_bili_playback_ids(&bvid, cid);
     let client_ref = &client;
+    let views = RecordedViews::new(&client);
     let resolution = resolve_with_speculative_playurl(
         stored,
         async {
             // 视频信息取不到时带固定前缀，前端据此提示「暂时无法获取视频音频信息」（对齐 Android）
-            resolve_bili_playback_target(&client, bvid, avid, cid, &hints)
+            resolve_bili_playback_target(&views, bvid, avid, cid, &hints)
                 .await
                 .map_err(|error| AppError::Api(format!("{BILI_VIDEO_INFO_UNAVAILABLE}: {error}")))
         },
@@ -390,6 +436,7 @@ pub async fn get_bili_audio_url(
     fallback_streams.extend(streams.into_iter().filter(|stream| stream.url != best.url));
     let candidates = build_bili_audio_candidates(&fallback_streams);
     let quality_key = bili_quality_key(&best).to_string();
+    let duration_ms = views.page_duration_ms(&real_bvid, real_cid);
     Ok(BiliAudioResult {
         bvid: real_bvid,
         cid: real_cid,
@@ -399,6 +446,7 @@ pub async fn get_bili_audio_url(
         candidates,
         quality_key,
         mime_type: best.mime_type,
+        duration_ms,
     })
 }
 
@@ -1074,6 +1122,7 @@ mod tests {
     use super::{
         resolve_bili_playback_target, resolve_bili_subtitle_target,
         resolve_with_speculative_playurl, stored_bili_playback_ids, BiliSongHints, BiliVideoLookup,
+        RecordedViews,
     };
     use neri_common::error::AppError;
     use neri_platform::api::bilibili::client::{BiliVideoInfo, BiliVideoPage};
@@ -1374,6 +1423,44 @@ mod tests {
             resolve_bili_subtitle_target(&views, String::new(), Some(170_001), Some(11), &hints);
         assert_eq!(by_avid.await.unwrap(), target("BV170001", 11));
         assert_eq!(views.take_calls(), [BVID, "av170001"]);
+    }
+
+    #[tokio::test]
+    async fn bili_resolution_reports_the_duration_of_the_page_it_actually_resolved() {
+        let timed = |cid, page_number, part: &str, duration| BiliVideoPage {
+            duration,
+            ..page(cid, page_number, part)
+        };
+        // 先按 avid 取到的视频对不上歌名，再按旧版打包 id 解析到另一个视频的第 2 P
+        let fake = FakeViews::default()
+            .with_avid(video(
+                1_230_002,
+                "Other",
+                vec![timed(11, 1, "Intro", 30), timed(22, 2, "Outro", 999)],
+            ))
+            .with_avid(video(
+                123,
+                "Video title",
+                vec![timed(11, 1, "Intro", 30), timed(22, 2, "song", 245)],
+            ));
+        let views = RecordedViews::new(&fake);
+        let hints = song(false);
+
+        let resolved =
+            resolve_bili_playback_target(&views, String::new(), Some(1_230_002), None, &hints);
+
+        assert_eq!(resolved.await.unwrap(), target("BV123", 22));
+        assert_eq!(fake.take_calls(), ["av1230002", "av123"]);
+        // 被放弃的视频里有同一个 cid，也不能借用它的时长
+        assert_eq!(views.page_duration_ms("BV123", 22), Some(245_000));
+        assert_eq!(views.page_duration_ms("BV123", 99), None);
+
+        let untimed = FakeViews::default().with_avid(video(456, "song", vec![intro()]));
+        let views = RecordedViews::new(&untimed);
+        resolve_bili_playback_target(&views, String::new(), Some(456), None, &song(false))
+            .await
+            .unwrap();
+        assert_eq!(views.page_duration_ms("BV456", 11), None, "时长未知时不猜");
     }
 
     const SPEC_BVID: &str = "BV1uVRiBXETe";

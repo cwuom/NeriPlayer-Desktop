@@ -201,6 +201,17 @@ await run('retains the resolved Bilibili part identity for interval playback', a
   assert.deepEqual(resolved?.biliVideoSkipTarget, { bvid: 'BVresolved', cid: 789 })
 })
 
+await run('the resolved Bilibili part carries its page duration for community segments', async () => {
+  globalThis.__playbackInvoke = async () => ({
+    url: 'https://audio.example/bili-duration', bandwidth: 192_000,
+    codecs: 'mp4a.40.2', candidates: [], bvid: 'BVresolved', cid: 789, duration_ms: 245_000,
+  })
+  const resolved = await resolvePlaybackSource({
+    ...track(99903), id: 'bilibili:BVresolved', source: 'bilibili', album: '',
+  }, settings)
+  assert.deepEqual(resolved?.biliVideoSkipTarget, { bvid: 'BVresolved', cid: 789, durationMs: 245_000 })
+})
+
 await run('Bilibili requests carry the stored BV for speculative playurl and the part hints', async () => {
   const calls = []
   globalThis.__playbackInvoke = async (command, args) => {
@@ -312,6 +323,7 @@ await run('resolving a local Bilibili page keeps its aid identity after normaliz
   const compiledApply = ts.transpileModule(apply.getText(parsed), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const context = { ...policy, currentTrack: { value: page }, currentBiliVideoSkipTarget: { value: null },
     biliVideoSkipTracker: { reset() {} }, useListenTogetherStore: () => ({ roomId: null }), savePlayerState() {},
+    biliSponsorBlock: { resolve() {} },
   }
   const applyResolved = new Function(...Object.keys(context), `const playbackRequestToken=7, biliVideoSkipRequestToken=7;\n${compiledApply}\nreturn applyResolvedBiliVideoSkipTarget`)(...Object.values(context))
   applyResolved(page, { bvid: 'BV1actual', cid: 222 }, 7)

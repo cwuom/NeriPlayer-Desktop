@@ -1291,6 +1291,8 @@
     "keep_progress_desc": "再起動時に前回の位置を復元",
     "remember_long_form_progress": "長い動画の再生位置を記憶",
     "remember_long_form_progress_desc": "15 分以上のコンテンツの再生位置を同期し、他のデバイスで続きから再生",
+    "bili_sponsor_block": "BilibiliSponsorBlock 自動スキップ",
+    "bili_sponsor_block_desc": "現在の動画の公開セグメントを取得し、イントロ、アウトロ、スポンサー、つなぎ、音楽以外の部分を自動でスキップします。サードパーティーサービス bsbsb.top には BV 番号のハッシュ接頭辞だけを送信し、アカウント情報や再生履歴は送信しません。一緒に聴く中はスキップしません",
     "keep_mode": "再生モードを記憶",
     "keep_mode_desc": "リピート/シャッフルモードを保持",
     "prev_restarts_track": "「前の曲」で曲の先頭に戻る",

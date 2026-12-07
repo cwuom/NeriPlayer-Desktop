@@ -116,6 +116,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'playback', title: 'settings.keep_progress', desc: 'settings.keep_progress_desc' },
   { section: 'playback', title: 'settings.double_click_play', desc: 'settings.double_click_play_desc', keywords: ['单击', '双击', 'click', 'double click'] },
   { section: 'playback', title: 'settings.remember_long_form_progress', desc: 'settings.remember_long_form_progress_desc' },
+  { section: 'playback', title: 'settings.bili_sponsor_block', desc: 'settings.bili_sponsor_block_desc', keywords: ['SponsorBlock', '空降助手', '跳过', '片头', '片尾', 'skip', 'Bilibili', 'B站'] },
   { section: 'playback', title: 'settings.keep_mode', desc: 'settings.keep_mode_desc' },
   { section: 'playback', title: 'settings.prev_restarts_track', desc: 'settings.prev_restarts_track_desc', keywords: ['上一首', '上一曲', '重播', 'previous', 'restart', 'rewind'] },
   { section: 'network', title: 'settings.bypass_proxy', desc: 'settings.bypass_proxy_desc' },

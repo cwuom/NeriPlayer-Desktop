@@ -1291,6 +1291,8 @@
     "keep_progress_desc": "下次開啟時恢復上次播放位置",
     "remember_long_form_progress": "記憶長影片播放進度",
     "remember_long_form_progress_desc": "同步 15 分鐘以上內容的播放位置，並在其他裝置續播",
+    "bili_sponsor_block": "BilibiliSponsorBlock 自動跳過",
+    "bili_sponsor_block_desc": "查詢目前影片的公開片段，自動跳過片頭、片尾、贊助、填充和非音樂內容。只向第三方服務 bsbsb.top 傳送 BV 號的雜湊前綴，不上傳帳號或播放紀錄；一起聽期間不跳過",
     "keep_mode": "記住播放模式",
     "keep_mode_desc": "保持循環/隨機等播放模式",
     "prev_restarts_track": "上一首先回到開頭",
