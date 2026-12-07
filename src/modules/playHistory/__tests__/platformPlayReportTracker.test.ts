@@ -150,6 +150,46 @@ describe('PlatformPlayReportTracker', () => {
     expect(tracker.onSongChanged(null)).toEqual([])
   })
 
+  it('time asleep while still marked as playing is not counted as listening', () => {
+    tracker.onSongChanged(song(1))
+    tracker.onPlayingChanged(true)
+    tracker.onProgress(0)
+    advance(5_000)
+    tracker.onProgress(5_000)
+    // 系统睡眠一小时，唤醒后进度只往前走了 1 秒
+    advance(3_600_000)
+    expect(tracker.onProgress(6_000)).toEqual([])
+
+    const done = finished(tracker.onSongChanged(song(2)))
+    expect(done.listenedMs).toBe(6_000)
+    expect(done.listenedMs).toBeLessThan(30_000)
+  })
+
+  it('waking up and switching songs before any progress drops the slept time', () => {
+    tracker.onSongChanged(song(1))
+    tracker.onPlayingChanged(true)
+    tracker.onProgress(0)
+    advance(10_000)
+    tracker.onProgress(10_000)
+    advance(3_600_000)
+
+    expect(finished(tracker.onSongChanged(song(2))).listenedMs).toBe(10_000)
+  })
+
+  it('progress events that pause briefly or run faster than the clock still count wall time', () => {
+    tracker.onSongChanged(song(1))
+    tracker.onPlayingChanged(true)
+    tracker.onProgress(0)
+    // 短暂缓冲时进度不动，墙钟照常计入
+    advance(20_000)
+    tracker.onProgress(0)
+    // 倍速播放进度比墙钟快，只按墙钟计
+    advance(10_000)
+    tracker.onProgress(20_000)
+
+    expect(finished(tracker.onSongChanged(song(2))).listenedMs).toBe(30_000)
+  })
+
   it('metadata refresh of the same song keeps the session', () => {
     tracker.onSongChanged(song(1))
     tracker.onPlayingChanged(true)

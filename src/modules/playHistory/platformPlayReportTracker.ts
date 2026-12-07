@@ -6,6 +6,8 @@
 export const PLATFORM_PLAY_REPORT_HEARTBEAT_MS = 15_000
 const END_TOLERANCE_MS = 3_000
 const POSITION_WRAP_TOLERANCE_MS = 3_000
+// 一段内墙钟比进度多走这么多就视为系统睡眠：WebView 的 performance.now 睡眠期间照走，播放状态却没变
+const CLOCK_JUMP_TOLERANCE_MS = 30_000
 
 export interface PlatformPlayHeartbeat<T> {
   kind: 'heartbeat'
@@ -42,6 +44,7 @@ export class PlatformPlayReportTracker<T> {
   private trackedKey: string | null = null
   private playing = false
   private segmentStartMs: number | null = null
+  private segmentStartPositionMs: number | null = null
   private listenedMs = 0
   private listenedAtLastHeartbeatMs = 0
   private lastPositionMs: number | null = null
@@ -140,13 +143,18 @@ export class PlatformPlayReportTracker<T> {
   private startSegment(): void {
     if (this.song === null || !this.playing || this.segmentStartMs !== null) return
     this.segmentStartMs = this.now()
+    this.segmentStartPositionMs = this.lastPositionMs
   }
 
   private collectSegment(): void {
     const start = this.segmentStartMs
     if (start === null) return
-    const now = this.now()
-    if (now > start) this.listenedMs += now - start
+    const elapsed = this.now() - start
+    const startPosition = this.segmentStartPositionMs
+    const advanced = startPosition === null || this.lastPositionMs === null ? null : Math.max(0, this.lastPositionMs - startPosition)
+    // 唤醒后这一段只按进度实际推进的时长计，睡着的那段不算收听
+    const listened = advanced !== null && elapsed - advanced > CLOCK_JUMP_TOLERANCE_MS ? advanced : elapsed
+    if (listened > 0) this.listenedMs += listened
     this.segmentStartMs = null
   }
 
