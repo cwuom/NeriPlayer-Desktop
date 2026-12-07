@@ -54,6 +54,7 @@ import { useAccountSettings } from '@/components/settings/useAccountSettings'
 import { useLyricsSettings } from '@/components/settings/useLyricsSettings'
 import { FFMPEG_LEGAL_URL, PROJECT_REPOSITORY_URL, useAboutSettings } from '@/components/settings/useAboutSettings'
 import { useUpdateSettings } from '@/composables/useUpdateSettings'
+import { useAutostartSettings } from '@/composables/useAutostartSettings'
 import { useSyncSettings } from '@/components/settings/useSyncSettings'
 import { uiScaleSupported, uiScaleError, uiScaleMax } from '@/modules/settings/uiScale'
 import { useEscapeClose } from '@/composables/useEscapeClose'
@@ -67,7 +68,7 @@ const player = usePlayerStore()
 const lt = useListenTogetherStore()
 const {
   coverStyle, appFontFamily, lyricFontFamily, uiScale,
-  defaultScreen, closeToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock, showQualitySwitch,
+  defaultScreen, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock, showQualitySwitch,
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
   crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
@@ -144,6 +145,8 @@ const {
   logLevelOptions, openLogDir, onLogToFileChange, showStorageManagement, storageLoading, storageClearing,
   storageSummary, openStorageManagement, clearStorageCache,
 } = useStorageSettings(settingsIpc)
+
+const { autostartSupported, autostartEnabled, autostartBusy, changeAutostart } = useAutostartSettings()
 
 const networkSettings = useNetworkSettings(settingsIpc)
 const {
@@ -323,6 +326,24 @@ useEscapeClose(
         </div>
         <label class="m3-switch"><input type="checkbox" v-model="closeToTray" /><span class="track"><span class="thumb"><span v-if="closeToTray" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
       </div>
+      <template v-if="autostartSupported">
+        <div class="setting-card">
+          <div class="setting-icon-wrap"><span class="material-symbols-rounded">rocket_launch</span></div>
+          <div class="setting-info">
+            <div class="setting-title">{{ t('settings.autostart') }}</div>
+            <div class="setting-desc">{{ t('settings.autostart_desc') }}</div>
+          </div>
+          <label class="m3-switch"><input type="checkbox" :checked="autostartEnabled" :disabled="autostartBusy" :aria-label="t('settings.autostart')" @change="changeAutostart(($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"><span v-if="autostartEnabled" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+        </div>
+        <div class="setting-card sub-card">
+          <div class="setting-icon-wrap"><span class="material-symbols-rounded">visibility_off</span></div>
+          <div class="setting-info">
+            <div class="setting-title">{{ t('settings.autostart_to_tray') }}</div>
+            <div class="setting-desc">{{ t('settings.autostart_to_tray_desc') }}</div>
+          </div>
+          <label class="m3-switch"><input type="checkbox" v-model="autostartToTray" :disabled="!autostartEnabled" :aria-label="t('settings.autostart_to_tray')" /><span class="track"><span class="thumb"><span v-if="autostartToTray" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+        </div>
+      </template>
 
     <!-- YouTube 国际化 -->
     <div class="section-label">{{ t('settings.group_content') }}</div>

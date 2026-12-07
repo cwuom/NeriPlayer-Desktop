@@ -61,6 +61,7 @@ async function mountWindow() {
       if (root) renderBootFailure(root, error)
     },
     ready: () => (isTauri() ? invoke('startup_ready') : Promise.resolve()),
+    stayInTray: () => (isTauri() ? invoke<boolean>('startup_stays_in_tray') : Promise.resolve(false)),
   })
 }
 

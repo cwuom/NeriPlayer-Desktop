@@ -147,6 +147,9 @@ let previewGraphics = {
   lastFailure: null,
 }
 
+// 开机自启的登记在系统里，浏览器预览只在内存里记着开关，设置页才看得到这一项
+let previewAutostart = { supported: true, enabled: false }
+
 function takePreviewGraphicsNotice(): string | null {
   const notice = localStorage.getItem('preview:graphics-notice')
   localStorage.removeItem('preview:graphics-notice')
@@ -181,6 +184,11 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return previewGraphics
     case 'take_graphics_notice':
       return takePreviewGraphicsNotice()
+    case 'get_autostart_status':
+      return previewAutostart
+    case 'set_autostart_enabled':
+      previewAutostart = { ...previewAutostart, enabled: args?.enabled === true }
+      return previewAutostart
     case 'explore_search':
       return exploreSearch(args)
     case 'get_netease_home_section':

@@ -43,6 +43,8 @@ export interface AppSettings {
   defaultScreen: string
   /** 关闭主窗口时收进托盘继续播放；关掉后关闭即退出 */
   closeToTray: boolean
+  /** 开机自启拉起时不弹出主窗口，留在托盘；手动打开照常显示 */
+  autostartToTray: boolean
   showMenuBarLyrics: boolean
   showCoverBadge: boolean
   showNowPlayingTitle: boolean
@@ -220,6 +222,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   locale: detectLocale(),
   defaultScreen: 'home',
   closeToTray: true,
+  autostartToTray: true,
   showCoverBadge: true,
   showNowPlayingTitle: true,
   showToolbarDock: true,
@@ -687,6 +690,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const locale = ref(initial.locale)
   const defaultScreen = ref(initial.defaultScreen)
   const closeToTray = ref(initial.closeToTray)
+  const autostartToTray = ref(initial.autostartToTray)
   const showCoverBadge = ref(initial.showCoverBadge)
   const showNowPlayingTitle = ref(initial.showNowPlayingTitle)
   const showToolbarDock = ref(initial.showToolbarDock)
@@ -795,7 +799,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const globalShortcutsEnabled = ref(initial.globalShortcutsEnabled)
 
   const settingRefs: SettingRefs = {
-    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, defaultScreen, closeToTray, showCoverBadge,
+    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, defaultScreen, closeToTray, autostartToTray, showCoverBadge,
     showNowPlayingTitle, showToolbarDock, showQualitySwitch, showAudioCodec,
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
@@ -918,7 +922,7 @@ export const useSettingsStore = defineStore('settings', () => {
   return {
     isHydrated, hydrate, snapshot, applySnapshot,
     darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
-    defaultScreen, closeToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
+    defaultScreen, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn, fadeInDuration, fadeOutDuration,
