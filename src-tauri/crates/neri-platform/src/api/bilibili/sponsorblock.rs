@@ -48,6 +48,7 @@ pub struct BiliSponsorBlockSegment {
 pub struct BiliSponsorBlockClient {
     http: FallbackHttp,
     api_url: String,
+    call_timeout: Duration,
 }
 
 impl BiliSponsorBlockClient {
@@ -59,6 +60,7 @@ impl BiliSponsorBlockClient {
         Self {
             http,
             api_url: api_url.into(),
+            call_timeout: CALL_TIMEOUT,
         }
     }
 
@@ -75,11 +77,17 @@ impl BiliSponsorBlockClient {
             bvid: bvid.to_string(),
             ..target.clone()
         };
-        match self.load_segments(bvid).await {
-            Ok(Some(body)) => parse_segments(&body, &target),
-            Ok(None) => Vec::new(),
-            Err(error) => {
+        // 整次查询最多 3 秒（对齐 Android callTimeout）：超时不交给代理兜底重发，
+        // 否则要等两轮超时，第三方也会收到两次请求；连不上这类快速失败仍可在剩余时间里换代理
+        match tokio::time::timeout(self.call_timeout, self.load_segments(bvid)).await {
+            Ok(Ok(Some(body))) => parse_segments(&body, &target),
+            Ok(Ok(None)) => Vec::new(),
+            Ok(Err(error)) => {
                 log::warn!(target: "bilibili", "sponsor block query failed: {error}");
+                Vec::new()
+            }
+            Err(_) => {
+                log::warn!(target: "bilibili", "sponsor block query timed out");
                 Vec::new()
             }
         }
@@ -95,7 +103,6 @@ impl BiliSponsorBlockClient {
                     .header("Origin", CLIENT_ORIGIN)
                     .header("X-Ext-Version", CLIENT_VERSION)
                     .header(reqwest::header::USER_AGENT, USER_AGENT)
-                    .timeout(CALL_TIMEOUT)
             })
             .await?;
         let status = response.status();
@@ -444,6 +451,43 @@ mod tests {
         assert!(head.contains("x-ext-version: neriplayer-desktop\r\n"));
         assert!(head.contains("user-agent: neriplayer desktop\r\n"));
         assert!(!head.contains("cookie:"));
+    }
+
+    #[tokio::test]
+    async fn a_hanging_query_gives_up_within_the_call_timeout_without_a_proxy_retry() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/skipSegments/",
+            listener.local_addr().unwrap()
+        );
+        let accepted = Arc::new(Mutex::new(0));
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            // 收下请求但一直不回复，连接也不关
+            let mut open = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                *counter.lock().unwrap() += 1;
+                open.push(socket);
+            }
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut client = BiliSponsorBlockClient::with_api_url(
+            FallbackHttp::with_fallback(&http, &http, "test"),
+            url,
+        );
+        client.call_timeout = Duration::from_millis(200);
+
+        let started = std::time::Instant::now();
+        assert!(client.load_auto_skip_segments(&target()).await.is_empty());
+        let elapsed = started.elapsed();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+        assert_eq!(
+            *accepted.lock().unwrap(),
+            1,
+            "a timed-out query is not sent again"
+        );
     }
 
     #[tokio::test]
