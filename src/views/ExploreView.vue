@@ -169,7 +169,8 @@ async function loadDiscoveryShelves(platform: 'bilibili' | 'youtube') {
 
 const youtubeFeedShelves = computed(() => recommend.homeFeedShelves.filter(shelf => shelf.items.length > 0).slice(0, 4))
 
-/// 游客和登录用户都先看 YouTube Music 首页信息流，取不到货架时才退回关键词货架（对齐 Android getExplorePlaylists）
+/// 游客和登录用户都先看 YouTube Music 首页信息流的前几个货架，取不到才退回关键词货架。
+/// Android getExplorePlaylists 登录时先给资料库歌单、游客只取首页歌单卡，这里仍沿用桌面端的货架展示
 async function loadYoutubeDiscovery() {
   if (!auth.statusChecked) return
   await recommend.ensureHomeFeed(auth.youtube.loggedIn)
