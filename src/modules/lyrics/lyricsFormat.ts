@@ -184,10 +184,60 @@ export function isLyricCreditMetadataLine(text: string, hasContext = false): boo
   return isContributorList(name)
 }
 
-/** 含糊标签必须与明确的制作署名组成连续信息块 */
+const LYRIC_NOTICE_PHRASES = [
+  '未经著作权人', '未經著作權人', '不得翻唱', '不得翻录', '不得翻錄', '请勿翻唱', '請勿翻唱', '禁止翻唱',
+  '严禁翻唱', '不得转载', '禁止转载', '不得商用', '禁止商用', '版权所有', '版權所有', '享有本翻译作品',
+  '翻译作品的著作权', '歌词翻译由', '大模型提供', '歌词贡献者', '翻译贡献者', 'all rights reserved',
+  'unauthorized reproduction',
+]
+const LYRIC_NOTICE_PREFIX_RE = /^(?:©|℗|copyright\s*(?:©|\(c\)))/u
+/** 与后端 LYRIC_PROMOTION_PATTERNS 同一组规则，输入已转小写 */
+const LYRIC_PROMOTION_RE = new RegExp([
+  '未经.{0,12}(?:许可|授权|同意|允许).*?(?:不得|禁止|请勿|翻唱|盗版)',
+  '本作品声明.*?著作权权利保留.*?不得',
+  '本作品[^\\s\\p{P}]{0,20}授权',
+  '^[\\p{P}\\s]*(?:本(?:歌曲|单曲|专辑|录音))?已获得[^\\s\\p{P}]{0,20}授权',
+  '版权所有\\s*未经\\s*许可\\s*请勿\\s*使用',
+  '本字幕由\\s*tme\\s*ai\\s*技术生成',
+  '部分素材源自网络',
+  '酷我音乐.*?特别出品',
+  '酷狗.*?星曜计划',
+  '星曜计划.*?企划',
+  '酷狗.*?国潮',
+  '听国潮.*?酷狗',
+  '酷狗音乐.*?就是歌多',
+  '万物皆可\\s*dj.{0,2}企划',
+  '听\\s*dj\\s*[,，]\\s*到中国酷狗',
+  '本歌曲来自.{0,2}飓风计划',
+  '10亿现金激励.{0,2}千亿流量扶持',
+  '此歌曲由\\s*vemus\\s*未音\\s*app',
+  '^[\\p{P}\\s]*(?:酷狗(?:音乐)?\\s*)?黑胶复刻(?:版|计划)?[\\p{P}\\s]*$',
+  '此歌曲为没有填词的纯音乐',
+  '纯音乐\\s*[,，]?\\s*请(?:您)?欣赏',
+  '想听的歌在评\\s*论区',
+].join('|'), 'u')
+
+/** 翻唱、版权、翻译来源这类声明不可能是歌词，任何位置都删 */
+function isLyricNoticeText(text: string): boolean {
+  const lower = text.trim().toLowerCase()
+  return LYRIC_NOTICE_PHRASES.some(phrase => lower.includes(phrase)) || LYRIC_NOTICE_PREFIX_RE.test(lower)
+}
+
+/** 平台宣传语任何位置都删，但可能插在任意两句之间，不能作为制作信息块的锚点 */
+function isLyricPromotionText(text: string): boolean {
+  return LYRIC_PROMOTION_RE.test(text.trim().toLowerCase())
+}
+
+/** 整首只剩这类声明（如「纯音乐，请欣赏」）时留着它，免得歌词页被清空；角色署名不在此列 */
+function isRetainedNoticeWhenAlone(text: string): boolean {
+  return (isLyricNoticeText(text) || isLyricPromotionText(text)) && !isLyricCreditMetadataLine(text)
+}
+
+/** 含糊标签必须与明确的制作署名组成连续信息块；声明和平台宣传语在任何位置都过滤 */
 function lyricCreditMetadataMask(texts: string[]): boolean[] {
-  const credits = texts.map(text => isLyricCreditMetadataLine(text))
-  const possible = texts.map((text, index) => credits[index] || isLyricCreditMetadataLine(text, true))
+  const promotions = texts.map(isLyricPromotionText)
+  const credits = texts.map(text => isLyricCreditMetadataLine(text) || isLyricNoticeText(text))
+  const possible = texts.map((text, index) => credits[index] || promotions[index] || isLyricCreditMetadataLine(text, true))
   let start = 0
   while (start < texts.length) {
     if (!possible[start]) { start++; continue }
@@ -196,7 +246,7 @@ function lyricCreditMetadataMask(texts: string[]): boolean[] {
     if (credits.slice(start, end).some(Boolean)) credits.fill(true, start, end)
     start = end
   }
-  return credits
+  return credits.map((credit, index) => credit || promotions[index])
 }
 
 const LEADING_METADATA_SCAN_LINES = 8
@@ -243,7 +293,13 @@ export function filterLyricCreditMetadataLines(
   lines: LyricLine[],
   track?: (Pick<TrackInfo, 'title' | 'artist'> & Partial<Pick<TrackInfo, 'album'>>) | null,
 ): LyricLine[] {
-  const credits = lyricCreditMetadataMask(lines.map(line => line.text.trim() || line.words.map(word => word.text).join('')))
+  const texts = lines.map(line => line.text.trim() || line.words.map(word => word.text).join(''))
+  const credits = lyricCreditMetadataMask(texts)
+  if (!texts.some((text, index) => !credits[index] && text.trim())) {
+    texts.forEach((text, index) => {
+      if (isRetainedNoticeWhenAlone(text)) credits[index] = false
+    })
+  }
   const translationCredits = lyricCreditMetadataMask(lines.map(line => line.translation || ''))
   const romanCredits = lyricCreditMetadataMask(lines.map(line => line.roman || ''))
   const displayed = lines.flatMap((line, index) => {

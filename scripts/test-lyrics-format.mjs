@@ -56,6 +56,30 @@ for (const text of creditFixtures.contextualCredits) {
     [{ startMs: 1000, durationMs: 2000, text: '你好', words: [] }]).map(line => line.translation),
   [undefined, undefined, '你好'], `制作信息块不能抢走翻译：${text}`)
 }
+const textLines = texts => texts.map((text, index) => ({ startMs: index * 2000, durationMs: 2000, text, words: [] }))
+const shownTexts = (texts, track) => filterLyricCreditMetadataLines(textLines(texts), track).map(line => line.text)
+for (const text of [...creditFixtures.notices, ...creditFixtures.promotions]) {
+  assert.deepEqual(shownTexts(['第一句', text, '第三句']), ['第一句', '第三句'], `声明和平台宣传语在任何位置都过滤：${text}`)
+}
+for (const text of creditFixtures.noticeLookalikes) {
+  assert.deepEqual(shownTexts(['第一句', text, '第三句']), ['第一句', text, '第三句'], `形似声明的歌词应保留：${text}`)
+}
+assert.deepEqual(shownTexts([
+  '晴天 - 周杰伦', '作词：周杰伦', '作曲：周杰伦', '酷狗音乐 就是歌多', '本作品已获得独家授权', '故事的小黄花',
+  '酷狗音乐『万物皆可DJ』企划', '从出生那年就飘着', '未经许可 请勿翻唱', '想听的歌在评 论区',
+], { title: '晴天', artist: '周杰伦' }), ['故事的小黄花', '从出生那年就飘着'])
+assert.deepEqual(shownTexts(['作词：周杰伦', '酷狗音乐 就是歌多', '曲：周杰伦', '故事的小黄花']), ['故事的小黄花'],
+  '宣传语夹在制作信息块里时整块一起删')
+assert.deepEqual(shownTexts(['酷狗音乐 就是歌多', 'Lyrics by Alice', 'Hello']), ['Lyrics by Alice', 'Hello'],
+  '宣传语不能作为制作信息块的锚点')
+assert.deepEqual(shownTexts(['纯音乐，请欣赏']), ['纯音乐，请欣赏'], '整首只剩声明时保留')
+assert.deepEqual(shownTexts(['作曲：张三', '纯音乐，请欣赏']), ['纯音乐，请欣赏'])
+assert.deepEqual(shownTexts(['作词：某某', '正文一', '正文二', '版权所有']), ['正文一', '正文二'])
+assert.deepEqual(mergeParsedLyricsWithTranslations(textLines(['Hello', 'World']).map(line => ({ ...line, startMs: line.startMs + 1000 })), [
+  { startMs: 500, durationMs: 500, text: 'TME享有本翻译作品的著作权', words: [] },
+  { startMs: 1000, durationMs: 2000, text: '你好', words: [] },
+  { startMs: 3000, durationMs: 2000, text: '世界', words: [] },
+]).map(line => line.translation), ['你好', '世界'], '翻译轨里的版权声明不能占掉第一句的翻译')
 
 const adjacentCredit = mergeParsedLyricsWithTranslations(
   [{ startMs: 0, durationMs: 1000, text: 'MIDI Programming: John Smith', words: [] },

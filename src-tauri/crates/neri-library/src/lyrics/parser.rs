@@ -435,6 +435,18 @@ mod tests {
     }
 
     #[test]
+    fn translation_notice_does_not_shift_verse_translations() {
+        // QQ 翻译轨开头常带版权声明，不跳过的话它会占掉第一句的翻译，后面整体错位
+        let mut lines = parse_lrc("[00:01.00]Hello\n[00:03.00]World");
+        merge_translation(
+            &mut lines,
+            "[00:00.50]TME享有本翻译作品的著作权\n[00:01.00]你好\n[00:03.00]世界",
+        );
+        assert_eq!(lines[0].translation.as_deref(), Some("你好"));
+        assert_eq!(lines[1].translation.as_deref(), Some("世界"));
+    }
+
+    #[test]
     fn ambiguous_role_verse_keeps_its_translation() {
         let mut lines = parse_lrc("[00:01.00]词：说不出口的爱\n[00:03.00]Another verse");
         merge_translation(&mut lines, "[00:01.00]Words I cannot say\n[00:03.00]另一句");
