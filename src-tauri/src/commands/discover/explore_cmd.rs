@@ -650,21 +650,36 @@ fn bili_share_collection(info: &BiliVideoInfo, season_id: Option<u64>) -> Option
     Some((mid, season_id))
 }
 
-/// 合集归档第 1 页的 meta 给出名称、封面和总数
+/// 链接里的 season_id 可能不是这个视频所在的合集，view 的合集标题只在同一合集时借用
+fn bili_share_collection_title(info: &BiliVideoInfo, season_id: u64) -> Option<String> {
+    info.ugc_season
+        .as_ref()
+        .filter(|season| season.id == season_id)
+        .map(|season| season.title.clone())
+}
+
+/// 合集归档第 1 页的 meta 给出名称、封面和总数；meta 缺名称时用 season_title，
+/// 仍为空时由前端按 season_id 起兜底名（对齐 Android explore_link_bili_playlist_fallback）
 fn bili_collection_explore_item(
     archives: &Value,
     mid: u64,
     season_id: u64,
     uploader: String,
+    season_title: Option<String>,
 ) -> ExploreItem {
     let meta = &archives["data"]["meta"];
     let positive = |value: &Value| value.as_u64().filter(|id| *id > 0);
+    let name = [str_of(&meta["name"]), season_title.unwrap_or_default()]
+        .into_iter()
+        .map(|name| name.trim().to_string())
+        .find(|name| !name.is_empty())
+        .unwrap_or_default();
     ExploreItem::Playlist {
         platform: "bilibili".into(),
         id: positive(&meta["season_id"])
             .unwrap_or(season_id)
             .to_string(),
-        name: str_of(&meta["name"]).trim().to_string(),
+        name,
         cover_url: meta["cover"].as_str().and_then(https),
         track_count: archives["data"]["page"]["total"]
             .as_u64()
@@ -680,6 +695,7 @@ async fn resolve_bili_collection(
     mid: u64,
     season_id: u64,
     uploader: Option<String>,
+    season_title: Option<String>,
 ) -> AppResult<ExploreItem> {
     let client = state.bilibili();
     // 归档条目不带作者，空间链接还要查一次 UP 主名给曲目当歌手
@@ -698,7 +714,11 @@ async fn resolve_bili_collection(
         }
     );
     Ok(bili_collection_explore_item(
-        &archives?, mid, season_id, uploader,
+        &archives?,
+        mid,
+        season_id,
+        uploader,
+        season_title,
     ))
 }
 
@@ -753,13 +773,14 @@ async fn resolve_target(state: &AppState, target: LinkTarget) -> AppResult<Explo
             if collection_share {
                 if let Some((mid, season_id)) = bili_share_collection(&info, season_id) {
                     let uploader = (mid == info.owner_mid).then(|| info.owner.clone());
-                    return resolve_bili_collection(state, mid, season_id, uploader).await;
+                    let title = bili_share_collection_title(&info, season_id);
+                    return resolve_bili_collection(state, mid, season_id, uploader, title).await;
                 }
             }
             Ok(bili_video_explore_item(&info, page, cid))
         }
         LinkTarget::BiliCollection { mid, season_id } => {
-            resolve_bili_collection(state, mid, season_id, None).await
+            resolve_bili_collection(state, mid, season_id, None, None).await
         }
         LinkTarget::BiliFavorite(media_id) => {
             let info = state.bilibili().get_fav_folder_info(media_id).await?;
@@ -1130,6 +1151,11 @@ mod tests {
         });
         assert_eq!(bili_share_collection(&info, None), Some((43, 3002)));
         assert_eq!(bili_share_collection(&info, Some(3001)), Some((43, 3001)));
+        assert_eq!(
+            bili_share_collection_title(&info, 3002).as_deref(),
+            Some("合集")
+        );
+        assert_eq!(bili_share_collection_title(&info, 3001), None);
         info.ugc_season.as_mut().unwrap().mid = 0;
         info.owner_mid = 0;
         assert_eq!(bili_share_collection(&info, None), None);
@@ -1141,7 +1167,7 @@ mod tests {
             "meta": { "season_id": 3001, "mid": 43, "name": " 合集 ", "cover": "http://i0.hdslb.com/s.jpg", "total": 8 },
             "page": { "total": 9 }, "archives": []
         } });
-        let item = bili_collection_explore_item(&archives, 42, 3001, "UP".into());
+        let item = bili_collection_explore_item(&archives, 42, 3001, "UP".into(), None);
         assert_eq!(
             item,
             ExploreItem::Playlist {
@@ -1156,10 +1182,21 @@ mod tests {
         );
         let json = serde_json::to_value(&item).unwrap();
         assert_eq!(json["collection_mid"], 43);
-        let empty = bili_collection_explore_item(&serde_json::json!({}), 42, 3001, String::new());
+        let empty =
+            bili_collection_explore_item(&serde_json::json!({}), 42, 3001, String::new(), None);
         assert!(
-            matches!(empty, ExploreItem::Playlist { id, collection_mid: Some(42), track_count: 0, .. } if id == "3001")
+            matches!(empty, ExploreItem::Playlist { id, name, collection_mid: Some(42), track_count: 0, .. } if id == "3001" && name.is_empty())
         );
+        // meta 缺名称时借用 view 里同一合集的标题
+        let unnamed = serde_json::json!({ "data": { "meta": { "season_id": 3001, "name": " " } } });
+        assert!(matches!(
+            bili_collection_explore_item(&unnamed, 42, 3001, String::new(), Some(" 合集标题 ".into())),
+            ExploreItem::Playlist { name, .. } if name == "合集标题"
+        ));
+        assert!(matches!(
+            bili_collection_explore_item(&archives, 42, 3001, String::new(), Some("别的标题".into())),
+            ExploreItem::Playlist { name, .. } if name == "合集"
+        ));
         let favorite = netease_playlist(&serde_json::json!({ "id": 1, "name": "N" })).unwrap();
         assert!(serde_json::to_value(&favorite)
             .unwrap()

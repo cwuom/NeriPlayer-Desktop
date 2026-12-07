@@ -277,13 +277,19 @@ function openResult(item: ExploreItem) {
   openCollection(item)
 }
 
+/** 合集元数据缺名称时按 id 起名（对齐 Android explore_link_bili_playlist_fallback）：详情页没有名称就不能收藏 */
+function collectionName(item: ExploreCollection): string {
+  if (item.name || item.platform !== 'bilibili' || !item.collection_mid) return item.name
+  return t('explore.link_bili_playlist_fallback', { id: item.id })
+}
+
 function collectionRoute(item: ExploreCollection): RouteLocationRaw {
   if (item.kind === 'playlist') {
     if (item.platform === 'netease') return { name: 'netease-playlist', params: { id: item.id } }
     // 合集分享链接解析出的是 UP 主合集，要带 mid 按空间归档分页，不能当收藏夹打开
     if (item.platform === 'bilibili' && item.collection_mid) {
       return biliPlaylistRoute({
-        id: item.id, kind: 'COLLECTION', mid: String(item.collection_mid), name: item.name,
+        id: item.id, kind: 'COLLECTION', mid: String(item.collection_mid), name: collectionName(item),
         coverUrl: item.cover_url ?? '', trackCount: item.track_count, uploader: item.subtitle,
       }) ?? { name: 'explore' }
     }
@@ -578,7 +584,7 @@ onMounted(() => {
               <div class="result-meta">{{ item.artist }}<span v-if="item.album && !item.album.startsWith('Bilibili|')"> · {{ item.album }}</span></div>
             </template>
             <template v-else>
-              <div class="result-title">{{ item.name || t(item.kind === 'artist' ? 'explore.kind_artists' : 'explore.kind_playlists') }}</div>
+              <div class="result-title">{{ collectionName(item) || t(item.kind === 'artist' ? 'explore.kind_artists' : 'explore.kind_playlists') }}</div>
               <div class="result-meta">{{ collectionMeta(item) }}</div>
             </template>
           </div>

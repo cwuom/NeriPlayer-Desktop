@@ -85,6 +85,7 @@
     "link_unsupported_desc": "目前支援網易雲音樂、嗶哩嗶哩與 YouTube 的歌曲、歌單、影片與創作者連結",
     "link_not_found_title": "沒有找到對應內容",
     "link_not_found_desc": "內容可能已被刪除或設為私人",
+    "link_bili_playlist_fallback": "B 站歌單 {id}",
     "recommended": "推薦歌單",
     "charts": "排行榜",
     "new_songs": "新歌速遞",

@@ -85,6 +85,7 @@
     "link_unsupported_desc": "Song, playlist, video and creator links from NetEase Cloud Music, Bilibili and YouTube are supported",
     "link_not_found_title": "Nothing found",
     "link_not_found_desc": "The content may have been removed or made private",
+    "link_bili_playlist_fallback": "Bilibili playlist {id}",
     "recommended": "Recommended",
     "charts": "Charts",
     "new_songs": "New Releases",

@@ -85,6 +85,7 @@
     "link_unsupported_desc": "NetEase Cloud Music・bilibili・YouTube の曲、プレイリスト、動画、クリエイターのリンクに対応しています",
     "link_not_found_title": "コンテンツが見つかりません",
     "link_not_found_desc": "削除されたか非公開になっている可能性があります",
+    "link_bili_playlist_fallback": "Bilibili プレイリスト {id}",
     "recommended": "おすすめ",
     "charts": "ランキング",
     "new_songs": "新曲",

@@ -96,8 +96,9 @@ shelf.openYoutubeShelfMenu(event, shelfArtist)
 assert.equal(routed.at(-1).name, 'youtube-artist', 'artist shelf cards open the artist page')
 assert.deepEqual(menus.at(-1).route, routed.at(-1), 'artist shelf clicks and menus share their destination')
 assert.equal(menus.at(-1).webUrl, 'https://music.youtube.com/channel/UCdemo')
-const exploreResults = await functions('views/ExploreView.vue', ['collectionRoute', 'openCollection', 'openResultMenu'], {
+const exploreResults = await functions('views/ExploreView.vue', ['collectionName', 'collectionRoute', 'openCollection', 'openResultMenu'], {
   router, collectionMenuRef, collectionWebUrl, ...bili, biliPlaylistWebUrl: favoriteLinks.biliPlaylistWebUrl,
+  t: (key, values) => `${key}:${values?.id}`,
   songToTrack: item => item, trackMenuRef: { value: { open: () => assert.fail('collections use the collection menu') } },
 })
 // 合集分享链接解析出的合集按 UP 主空间归档打开，普通收藏夹仍走收藏夹详情
@@ -110,6 +111,11 @@ assert.deepEqual(routed.at(-1), {
 })
 assert.deepEqual(menus.at(-1).route, routed.at(-1))
 assert.equal(menus.at(-1).webUrl, 'https://space.bilibili.com/43/lists/3001?type=season')
+// 合集元数据缺名称时详情页要有兜底名，否则收藏按钮一直不可用；普通收藏夹不起兜底名
+exploreResults.openCollection({ ...season, name: '' })
+assert.equal(routed.at(-1).query.name, 'explore.link_bili_playlist_fallback:3001')
+assert.equal(exploreResults.collectionName({ ...season, name: '' }), 'explore.link_bili_playlist_fallback:3001')
+assert.equal(exploreResults.collectionName({ ...season, collection_mid: undefined, name: '' }), '')
 const folder = { kind: 'playlist', platform: 'bilibili', id: '99', name: '收藏夹', cover_url: null, track_count: 1, subtitle: '' }
 exploreResults.openCollection(folder)
 exploreResults.openResultMenu(event, folder)
