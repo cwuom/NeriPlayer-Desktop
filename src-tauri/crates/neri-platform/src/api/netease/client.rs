@@ -16,6 +16,7 @@ use neri_common::error::{AppError, AppResult};
 
 const BASE_URL: &str = "https://music.163.com";
 const SONG_URL_PATH: &str = "/eapi/song/enhance/player/url/v1";
+const SONG_LIKE_PATH: &str = "/weapi/radio/like";
 const EAPI_BASE_URL: &str = "https://interface.music.163.com";
 const CLOUDSEARCH_WEAPI_PATH: &str = "/weapi/cloudsearch/get/web";
 const CLOUDSEARCH_EAPI_PATH: &str = "/eapi/cloudsearch/pc";
@@ -936,13 +937,8 @@ impl NeteaseClient {
     /// 喜欢/取消喜欢歌曲
     pub async fn like_song(&self, song_id: u64, like: bool) -> AppResult<Value> {
         self.weapi_post_write(
-            &format!("{}/weapi/song/like", BASE_URL),
-            &json!({
-                "trackId": song_id.to_string(),
-                "like": like.to_string(),
-                "alg": "itembased",
-                "time": "3"
-            }),
+            &format!("{BASE_URL}{SONG_LIKE_PATH}"),
+            &song_like_params(song_id, like),
         )
         .await
     }
@@ -1106,6 +1102,16 @@ impl NeteaseClient {
             .await?;
         parse_json_response(response, "netease eapi playmode").await
     }
+}
+
+/// 与 api-enhanced 的 like 模块和 Android buildSongLikeParams 一致：like 是 JSON 布尔值
+fn song_like_params(song_id: u64, like: bool) -> Value {
+    json!({
+        "alg": "itembased",
+        "trackId": song_id.to_string(),
+        "like": like,
+        "time": "3"
+    })
 }
 
 fn parse_song_url_response(body: &Value) -> NeteaseSongUrl {
@@ -1332,7 +1338,10 @@ fn cookie_header_has_value(header: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_song_url_response, NeteaseClient, NeteasePlaybackUnavailableReason};
+    use super::{
+        parse_song_url_response, song_like_params, NeteaseClient, NeteasePlaybackUnavailableReason,
+        SONG_LIKE_PATH,
+    };
     use crate::api::transport::FallbackHttp;
     use reqwest::cookie::Jar;
     use serde_json::json;
@@ -1354,6 +1363,16 @@ mod tests {
         assert_eq!(client.csrf_token(), "before");
         jar.add_cookie_str("__csrf=after; Domain=music.163.com; Path=/", &url);
         assert_eq!(client.csrf_token(), "after");
+    }
+
+    #[test]
+    fn song_like_uses_the_radio_like_endpoint_with_a_boolean_flag() {
+        assert_eq!(SONG_LIKE_PATH, "/weapi/radio/like");
+        assert_eq!(
+            song_like_params(42, true),
+            json!({"alg":"itembased","trackId":"42","like":true,"time":"3"})
+        );
+        assert_eq!(song_like_params(42, false)["like"], json!(false));
     }
 
     #[test]
