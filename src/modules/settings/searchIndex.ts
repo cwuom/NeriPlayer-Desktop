@@ -16,6 +16,8 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'general', title: 'settings.default_screen' },
   { section: 'general', title: 'settings.library_tab_order', desc: 'settings.library_tab_order_desc', keywords: ['媒体库', '标签', '排序', '顺序', '默认打开', 'library', 'tab', 'order', 'reorder', 'sort'] },
   { section: 'general', title: 'settings.close_to_tray', desc: 'settings.close_to_tray_desc' },
+  { section: 'general', title: 'settings.autostart', desc: 'settings.autostart_desc', keywords: ['开机启动', '开机自启', '自启动', '登录', 'startup', 'autostart', 'login', 'boot', 'ログイン'] },
+  { section: 'general', title: 'settings.autostart_to_tray', desc: 'settings.autostart_to_tray_desc', keywords: ['静默', '托盘', '最小化', '后台', 'silent', 'tray', 'hidden', 'minimized', 'background'] },
   { section: 'general', title: 'settings.internationalization' },
   { section: 'general', title: 'settings.explore_search_history', desc: 'settings.explore_search_history_desc' },
   { section: 'appearance', title: 'settings.dark_mode' },
