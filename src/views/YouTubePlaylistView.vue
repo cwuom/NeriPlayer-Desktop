@@ -167,7 +167,7 @@ async function loadDetail() {
     const incomplete = isYouTubePlaylistIncomplete(data)
     // 元数据和曲目先暂存：等待缓存期间晚到的缓存会改写标题封面，决定采用网络结果后再一起写入
     const freshMeta = parseYouTubePlaylistMeta(data)
-    const freshTracks = parseYouTubePlaylistTracks(data)
+    const freshTracks = parseYouTubePlaylistTracks(data, { browseId })
     if (await shouldKeepCachedDetail(cached, incomplete, () => tracks.value.length, freshTracks.length)) {
       recordOpen(browseId)
       return

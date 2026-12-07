@@ -94,6 +94,41 @@ fn thumbnail(renderer: &Value) -> Option<String> {
     None
 }
 
+/// 播放量、订阅者等统计片段的关键词（对齐 Android SEARCH_STAT_TOKENS）；
+/// 前端 youtubeHomeLayout.ts 的 YOUTUBE_STAT_TOKENS 有一份相同的词表，单测校验两边一致
+const SEARCH_STAT_TOKENS: &[&str] = &[
+    "播放",
+    "观看",
+    "views",
+    "view",
+    "listeners",
+    "listener",
+    "monthly",
+    "观众",
+    "订阅者",
+    "subscriber",
+    "wiedergaben",
+    "aufrufe",
+    "reproducciones",
+    "visualizaciones",
+    "visualizações",
+    "vues",
+    "écoutes",
+    "視聴",
+    "再生",
+    "조회",
+    "회 재생",
+];
+
+/// 必须带数字才算统计：名字里含 view、monthly 等子串的歌手（如 Preview）不能被丢掉
+fn looks_like_search_stat_text(text: &str) -> bool {
+    let normalized = text.trim().to_lowercase();
+    normalized.chars().any(char::is_numeric)
+        && SEARCH_STAT_TOKENS
+            .iter()
+            .any(|token| normalized.contains(token))
+}
+
 fn parse_row(renderer: &Value) -> Option<YtSearchResult> {
     let title = text(column(renderer, 0));
     if title.trim().is_empty() {
@@ -122,29 +157,18 @@ fn parse_row(renderer: &Value) -> Option<YtSearchResult> {
                     "song" | "songs" | "video" | "videos" | "歌曲" | "曲" | "视频" | "mv"
                 ))
             || (label.contains(':') && label.split(':').all(|part| part.parse::<u64>().is_ok()))
-            || [
-                "播放",
-                "观看",
-                "views",
-                "view",
-                "listeners",
-                "listener",
-                "monthly",
-                "观众",
-                "订阅者",
-                "subscriber",
-            ]
-            .iter()
-            .any(|token| normalized.contains(token))
         {
             continue;
         }
+        // 带专辑链接的片段先认专辑，专辑名里有数字和 views 之类的词也不算统计（对齐 Android searchMetadataKind）
         if page_type == "MUSIC_PAGE_TYPE_ALBUM"
             || browse_id.starts_with("MPRE")
             || browse_id.contains("release_detail")
         {
             album = label.into();
-        } else if !artists.iter().any(|artist| artist == label) {
+        } else if !looks_like_search_stat_text(label)
+            && !artists.iter().any(|artist| artist == label)
+        {
             artists.push(label.to_owned());
         }
     }
@@ -464,6 +488,61 @@ mod tests {
         assert_eq!(rows[0].artist, "Plain artist");
         assert_eq!(rows[0].album, "Plain album");
         assert_eq!(rows[0].duration_ms, 225_000);
+    }
+
+    fn metadata_row(runs: &[&str]) -> Value {
+        let mut fixture = row("localized");
+        let separated: Vec<Value> = runs
+            .iter()
+            .enumerate()
+            .flat_map(|(index, text)| {
+                let separator = (index > 0).then(|| json!({"text": " • "}));
+                separator.into_iter().chain([json!({"text": text})])
+            })
+            .collect();
+        fixture["musicResponsiveListItemRenderer"]["flexColumns"][1]
+            ["musicResponsiveListItemFlexColumnRenderer"]["text"] = json!({"runs": separated});
+        fixture
+    }
+
+    #[test]
+    fn localized_view_counts_are_not_taken_as_artist_or_album() {
+        for (runs, artist) in [
+            (vec!["Artist", "1.2億回視聴", "3:45"], "Artist"),
+            (vec!["Künstler", "1,7 Mrd. Wiedergaben", "3:45"], "Künstler"),
+            (vec!["가수", "조회수 1.2억회", "3:45"], "가수"),
+            (vec!["Artiste", "12 M de vues", "3:45"], "Artiste"),
+            (
+                vec!["Artista", "1,2 mil millones de reproducciones", "3:45"],
+                "Artista",
+            ),
+        ] {
+            let rows = parse_page(&metadata_row(&runs), 30);
+            assert_eq!(rows[0].artist, artist, "{runs:?}");
+            assert_eq!(rows[0].album, "", "{runs:?}");
+        }
+    }
+
+    #[test]
+    fn linked_album_titles_that_look_like_stats_stay_albums() {
+        let mut fixture = metadata_row(&["Artist", "100 Views of Tokyo", "3:45"]);
+        fixture["musicResponsiveListItemRenderer"]["flexColumns"][1]
+            ["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][2]
+            ["navigationEndpoint"] = json!({"browseEndpoint": {"browseId": "MPREb_album"}});
+        let rows = parse_page(&fixture, 30);
+        assert_eq!(rows[0].artist, "Artist");
+        assert_eq!(rows[0].album, "100 Views of Tokyo");
+    }
+
+    #[test]
+    fn artist_names_containing_stat_words_are_kept() {
+        let rows = parse_page(&metadata_row(&["Preview", "Monthly Club", "3:45"]), 30);
+        // 两个歌手且没有专辑链接时，最后一位按 Android 规则当专辑
+        assert_eq!(rows[0].artist, "Preview");
+        assert_eq!(rows[0].album, "Monthly Club");
+        assert!(looks_like_search_stat_text(" 42 Views "));
+        assert!(!looks_like_search_stat_text("Preview"));
+        assert!(!looks_like_search_stat_text("订阅者"));
     }
 
     #[test]

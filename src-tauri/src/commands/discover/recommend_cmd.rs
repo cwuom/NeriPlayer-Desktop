@@ -438,26 +438,30 @@ pub async fn get_netease_artist_songs(
 /// 单次歌单详情最多展开的 continuation 页数
 const YOUTUBE_PLAYLIST_MAX_PAGES: usize = 80;
 
-/// 获取 YouTube Music 歌单详情(自动展开 continuation 分页 + 会话刷新)
+/// 调用方只要首屏（如资料库补曲目数）时可以少翻页，但不能突破单次上限
+fn youtube_playlist_page_limit(requested: Option<usize>) -> usize {
+    requested.map_or(YOUTUBE_PLAYLIST_MAX_PAGES, |pages| {
+        pages.clamp(1, YOUTUBE_PLAYLIST_MAX_PAGES)
+    })
+}
+
+/// 获取 YouTube Music 歌单详情(自动展开 continuation 分页 + 会话刷新)；
+/// 未登录或只有 www 会话时按游客浏览公开歌单和专辑
 #[tauri::command]
 pub async fn get_youtube_playlist_detail(
     app: tauri::AppHandle,
     browse_id: String,
+    max_pages: Option<usize>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过)
+    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过，未登录时直接返回)
     crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
     let (operation, yt_auth) = {
         let operations = state.auth_operations.lock();
         let auth = state.auth.lock();
-        let yt_auth = auth
-            .youtube
-            .as_ref()
-            .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-            .clone();
         (
             operations.current(neri_platform::auth::coordination::AuthPlatform::Youtube),
-            yt_auth,
+            auth.youtube.clone(),
         )
     };
     let browse_id = neri_platform::api::youtube::playlist::ensure_browse_id(&browse_id)?;
@@ -466,18 +470,18 @@ pub async fn get_youtube_playlist_detail(
         neri_platform::api::youtube::playlist::fetch_playlist_detail_pages(
             &client,
             &browse_id,
-            &yt_auth,
-            YOUTUBE_PLAYLIST_MAX_PAGES,
+            yt_auth.as_ref(),
+            youtube_playlist_page_limit(max_pages),
         )
         .await?;
 
-    // 分页结果复用会话提交入口，拒绝加载期间已换号或轮换的旧快照
-    if let Some(updated) = refreshed_auth {
+    // 分页结果复用会话提交入口，拒绝加载期间已换号或轮换的旧快照；游客路径没有会话可写回
+    if let (Some(updated), Some(previous)) = (refreshed_auth, yt_auth.as_ref()) {
         crate::commands::auth_cmd::apply_youtube_session_update(
             &app,
             state.inner(),
             operation,
-            &yt_auth,
+            previous,
             updated,
             crate::commands::auth_cmd::YouTubeSessionUpdateSource::PageRefresh,
         );
@@ -556,8 +560,25 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_collected_page, append_song_batch, merge_extra_tracks};
+    use super::{
+        append_collected_page, append_song_batch, merge_extra_tracks, youtube_playlist_page_limit,
+        YOUTUBE_PLAYLIST_MAX_PAGES,
+    };
     use serde_json::json;
+
+    #[test]
+    fn youtube_playlist_page_limit_stays_within_one_to_the_detail_cap() {
+        assert_eq!(
+            youtube_playlist_page_limit(None),
+            YOUTUBE_PLAYLIST_MAX_PAGES
+        );
+        assert_eq!(youtube_playlist_page_limit(Some(0)), 1);
+        assert_eq!(youtube_playlist_page_limit(Some(1)), 1);
+        assert_eq!(
+            youtube_playlist_page_limit(Some(usize::MAX)),
+            YOUTUBE_PLAYLIST_MAX_PAGES
+        );
+    }
 
     #[test]
     fn song_batch_with_an_api_error_counts_as_missing() {

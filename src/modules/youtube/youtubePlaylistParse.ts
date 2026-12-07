@@ -201,12 +201,11 @@ function isMusicPlaylistBrowseId(browseId: string, browseEndpoint?: unknown): bo
   return pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' || pageType === 'MUSIC_PAGE_TYPE_AUDIOBOOK'
 }
 
+/// 只认“数字 + 曲目单位”；副标题里的年份、“N 天前”之类不是曲目数，认不出时返回 0（对齐 Android parseTrackCount）
 function parseTrackCount(subtitle: string): number {
-  if (!subtitle) return 0
-  const match = subtitle.match(/([\d,]+)\s*(songs?|tracks?|首|曲)/i)
-    || subtitle.match(/([\d,]+)/)
+  const match = subtitle.trim().match(/([0-9][0-9,]*)\s*(?:首歌|首歌曲?|首|曲|集|songs?|tracks?|videos?|episodes?)/i)
   if (!match) return 0
-  return Number(String(match[1]).replace(/,/g, '')) || 0
+  return Number(match[1].replace(/,/g, '')) || 0
 }
 
 function walkSections(root: unknown): unknown[] {
@@ -430,11 +429,24 @@ function findPlaylistShelfContents(root: unknown): unknown[] {
   return []
 }
 
-/** 专辑页页头里的专辑信息，用来补齐曲目行 */
-interface AlbumContext {
+/** 歌单页头里用来补齐曲目行的信息 */
+interface PlaylistContext {
+  isAlbum: boolean
   title: string
+  /** 专辑页是专辑歌手，普通歌单是创建者 */
   artist: string
   coverUrl: string
+}
+
+export interface YouTubePlaylistParseOptions {
+  /** 路由里的 browseId：MPRE 专辑页的响应不一定带 OLAK5uy_ 标记 */
+  browseId?: string
+}
+
+/// 路由 browseId 是 MPRE 专辑页或 OLAK5uy_ 专辑歌单（对齐 Android isYouTubeMusicAlbum）
+function isAlbumBrowseId(browseId: string): boolean {
+  const id = browseId.trim()
+  return id.startsWith('MPRE') || id.replace(/^VL/, '').startsWith('OLAK5uy_')
 }
 
 /// 专辑页（MPREb_）的规范链接和页头播放按钮都指向 OLAK5uy_ 专辑歌单，普通歌单不会
@@ -444,33 +456,37 @@ function isAlbumDetail(data: unknown, header: unknown): boolean {
   return collectStrings(dig(header, 'buttons'), 'playlistId').some(id => id.startsWith('OLAK5uy_'))
 }
 
-/// 专辑页的曲目行通常不带封面，个别行只带视频截图；歌手列常为空，
-/// 第三列是播放量而不是专辑名，所以拿页头的专辑信息补上
-function findAlbumContext(data: unknown): AlbumContext | null {
+function findPlaylistContext(data: unknown, browseId: string): PlaylistContext | null {
   const header = findPlaylistHeaderRenderer(data)
-  if (!header || !isAlbumDetail(data, header)) return null
+  if (!header) return null
   return {
+    isAlbum: isAlbumBrowseId(browseId) || isAlbumDetail(data, header),
     title: extractText(dig(header, 'title')).trim(),
     artist: extractText(dig(header, 'straplineTextOne')).trim(),
     coverUrl: extractHeaderCoverUrl(header),
   }
 }
 
-function parseListItemTrack(renderer: unknown, albumContext: AlbumContext | null = null): TrackInfo | null {
+/// 专辑页的曲目行通常不带封面，个别行只带视频截图；歌手列常为空，第三列是播放量而不是专辑名，
+/// 所以封面、歌手、专辑都拿页头的专辑信息。普通歌单只在行内缺字段时兜底：
+/// 歌手用创建者、专辑用歌单名、封面用视频缩略图（对齐 Android buildYouTubeMusicPlaylistSong）
+function parseListItemTrack(renderer: unknown, context: PlaylistContext | null = null): TrackInfo | null {
   const flexColumns = dig(renderer, 'flexColumns')
   const videoId = extractTrackVideoId(renderer)
   const title = extractColumnText(flexColumns, 0, 'musicResponsiveListItemFlexColumnRenderer')
   if (!videoId || !title.trim()) return null
 
   const durationMs = parseDurationTextToMs(extractTrackDurationText(renderer))
-  const coverUrl = albumContext?.coverUrl || extractMusicThumbnailUrl(dig(renderer, 'thumbnail'))
+  const coverUrl = (context?.isAlbum ? context.coverUrl : '')
+    || extractMusicThumbnailUrl(dig(renderer, 'thumbnail'))
+    || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
 
   const artist = extractColumnText(flexColumns, 1, 'musicResponsiveListItemFlexColumnRenderer')
-    || albumContext?.artist
+    || context?.artist
     || ''
-  const album = albumContext
-    ? albumContext.title
-    : extractColumnText(flexColumns, 2, 'musicResponsiveListItemFlexColumnRenderer')
+  const album = (context?.isAlbum ? '' : extractColumnText(flexColumns, 2, 'musicResponsiveListItemFlexColumnRenderer'))
+    || context?.title
+    || ''
 
   return {
     id: `youtube:${videoId}`,
@@ -496,15 +512,15 @@ function parseListItemTrack(renderer: unknown, albumContext: AlbumContext | null
 }
 
 /** 解析歌单详情曲目列表（含 secondaryContents / continuation） */
-export function parseYouTubePlaylistTracks(data: unknown): TrackInfo[] {
+export function parseYouTubePlaylistTracks(data: unknown, options: YouTubePlaylistParseOptions = {}): TrackInfo[] {
   const result: TrackInfo[] = []
   const seen = new Set<string>()
-  const albumContext = findAlbumContext(data)
+  const context = findPlaylistContext(data, options.browseId ?? '')
   const contents = findPlaylistShelfContents(data)
   for (const item of contents) {
     const renderer = dig(item, 'musicResponsiveListItemRenderer')
     if (!renderer) continue
-    const track = parseListItemTrack(renderer, albumContext)
+    const track = parseListItemTrack(renderer, context)
     if (!track || seen.has(track.id)) continue
     seen.add(track.id)
     result.push(track)
@@ -520,7 +536,7 @@ export function parseYouTubePlaylistTracks(data: unknown): TrackInfo[] {
       visited.add(node)
       const listItem = dig(node, 'musicResponsiveListItemRenderer')
       if (listItem) {
-        const track = parseListItemTrack(listItem, albumContext)
+        const track = parseListItemTrack(listItem, context)
         if (track && !seen.has(track.id)) {
           seen.add(track.id)
           result.push(track)
@@ -590,6 +606,15 @@ function extractHeaderCoverUrl(header: unknown): string {
 /** 后端分页没展开完整（中途失败或达到页数上限），对齐 Android fullyLoaded 的反义 */
 export function isYouTubePlaylistIncomplete(data: unknown): boolean {
   return dig(data, '_neriContinuationIncomplete') === true
+}
+
+/// 歌单首屏能确定的曲目数：页头声明的数量优先；没有声明时只有整张歌单都已加载才数行数，
+/// 否则返回 0 表示未知（对齐 Android parsePlaylistTrackCount）
+export function parseYouTubePlaylistTrackCount(data: unknown): number {
+  const header = findPlaylistHeaderRenderer(data)
+  const declared = parseTrackCount(extractText(dig(header, 'secondSubtitle')) || extractText(dig(header, 'subtitle')))
+  if (declared > 0) return declared
+  return isYouTubePlaylistIncomplete(data) ? 0 : parseYouTubePlaylistTracks(data).length
 }
 
 export function parseYouTubePlaylistMeta(data: unknown): YoutubePlaylistMeta {

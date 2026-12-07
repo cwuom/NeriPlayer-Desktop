@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 use neri_common::error::{AppError, AppResult};
 
-use super::client::YouTubeClient;
+use super::client::{RequestLocale, YouTubeClient};
 use crate::auth::state::YouTubeAuth;
 
 /// 提取 continuation token（多种布局）
@@ -126,8 +126,67 @@ pub fn extract_playlist_continuation_token(root: &Value) -> Option<String> {
         })
 }
 
-/// 拉取歌单详情，并尽量展开 continuation 分页
+/// 有 music 域登录会话时走认证请求；未登录或只有 www 会话时按游客浏览公开歌单
+/// （对齐 Android fetchPlaylistDetail 没有登录 Cookie 时用游客 bootstrap，判定与歌手页一致）
+pub fn playlist_session(auth: Option<&YouTubeAuth>) -> Option<&YouTubeAuth> {
+    auth.filter(|auth| YouTubeClient::has_music_login(auth))
+}
+
+/// 拉取歌单详情，并尽量展开 continuation 分页；第二项是续期或回收 Cookie 后的新会话，游客路径恒为 None
 pub async fn fetch_playlist_detail_pages(
+    client: &YouTubeClient,
+    browse_id: &str,
+    auth: Option<&YouTubeAuth>,
+    max_pages: usize,
+) -> AppResult<(Value, Option<YouTubeAuth>)> {
+    match playlist_session(auth) {
+        Some(auth) => fetch_authenticated_pages(client, browse_id, auth, max_pages).await,
+        None => {
+            let first = client
+                .innertube_post_in("browse", &json!({ "browseId": browse_id }), None, false)
+                .await?;
+            let root = expand_guest_continuations(first, max_pages, |token, locale| async move {
+                client
+                    .innertube_post_in(
+                        "browse",
+                        &json!({ "continuation": token }),
+                        Some(&locale),
+                        false,
+                    )
+                    .await
+            })
+            .await;
+            Ok((root, None))
+        }
+    }
+}
+
+/// 游客续页沿用上一页实际用的 locale，不带任何账号 Cookie
+async fn expand_guest_continuations<F, Fut>(
+    first: (Value, RequestLocale),
+    max_pages: usize,
+    mut fetch_continuation: F,
+) -> Value
+where
+    F: FnMut(String, RequestLocale) -> Fut,
+    Fut: std::future::Future<Output = AppResult<(Value, RequestLocale)>>,
+{
+    let (root, locale) = first;
+    let locale = parking_lot::Mutex::new(locale);
+    expand_playlist_continuations(root, max_pages, |token| {
+        let current = locale.lock().clone();
+        let next = fetch_continuation(token, current);
+        let locale = &locale;
+        async move {
+            let (data, used) = next.await?;
+            *locale.lock() = used;
+            Ok(data)
+        }
+    })
+    .await
+}
+
+async fn fetch_authenticated_pages(
     client: &YouTubeClient,
     browse_id: &str,
     auth: &YouTubeAuth,
@@ -301,10 +360,12 @@ pub fn normalize_playlist_browse_id(browse_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        expand_playlist_continuations, extract_continuation_token,
+        expand_guest_continuations, expand_playlist_continuations, extract_continuation_token,
         extract_playlist_continuation_token, merge_continuation_items,
-        normalize_playlist_browse_id, PLAYLIST_INCOMPLETE_KEY,
+        normalize_playlist_browse_id, playlist_session, PLAYLIST_INCOMPLETE_KEY,
     };
+    use crate::api::youtube::client::RequestLocale;
+    use crate::auth::state::YouTubeAuth;
     use serde_json::{json, Value};
 
     fn fixture(text: &str) -> Value {
@@ -429,6 +490,66 @@ mod tests {
         assert_eq!(shelf_video_ids(&merged), ["v1", "v2", "v3", "v4"]);
         // 页数上限截断时仍有下一页，同样算未加载完整
         assert_eq!(merged[PLAYLIST_INCOMPLETE_KEY], true);
+    }
+
+    fn youtube_auth(domain: &str) -> YouTubeAuth {
+        serde_json::from_value(json!({
+            "cookies": [{"name": "SAPISID", "value": "fixture", "domain": domain}],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn playlist_detail_falls_back_to_guest_without_a_music_session() {
+        assert!(playlist_session(None).is_none());
+        // 只有 www 会话时 music 域没有 SAPISID，认证请求只会报错，按游客浏览公开歌单
+        let www_only = youtube_auth("www.youtube.com");
+        assert!(www_only.has_login());
+        assert!(playlist_session(Some(&www_only)).is_none());
+        let music = youtube_auth(".youtube.com");
+        assert!(playlist_session(Some(&music)).is_some());
+    }
+
+    #[tokio::test]
+    async fn guest_playlist_pages_follow_the_locale_of_the_previous_page() {
+        let locale = |hl: &str, gl: &str| RequestLocale {
+            hl: hl.into(),
+            gl: gl.into(),
+        };
+        let first = (
+            fixture(include_str!("fixtures/playlist_first_page.json")),
+            locale("zh-CN", "JP"),
+        );
+        let mut requested = Vec::new();
+        let merged = expand_guest_continuations(first, 80, |token, used| {
+            requested.push((token.clone(), used.hl.clone()));
+            let page = match token.as_str() {
+                "SHELF_PAGE_2" => Some(include_str!("fixtures/playlist_continuation_page.json")),
+                "SHELF_PAGE_3" => Some(include_str!("fixtures/playlist_last_page.json")),
+                _ => None,
+            };
+            // 第二页换到了兜底 locale，第三页必须跟着用它
+            let replied = if token == "SHELF_PAGE_2" {
+                locale("en", "US")
+            } else {
+                used
+            };
+            async move {
+                page.map(|page| (fixture(page), replied)).ok_or_else(|| {
+                    neri_common::error::AppError::Api(format!("unexpected token {token}"))
+                })
+            }
+        })
+        .await;
+        assert_eq!(
+            requested,
+            [
+                ("SHELF_PAGE_2".to_string(), "zh-CN".to_string()),
+                ("SHELF_PAGE_3".to_string(), "en".to_string()),
+            ]
+        );
+        assert_eq!(shelf_video_ids(&merged), ["v1", "v2", "v3", "v4", "v5"]);
+        assert!(merged.get(PLAYLIST_INCOMPLETE_KEY).is_none());
     }
 
     #[test]

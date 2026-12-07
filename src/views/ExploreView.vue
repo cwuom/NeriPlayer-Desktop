@@ -22,6 +22,7 @@ import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionLinks'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { biliCreatorStats } from '@/modules/search/creatorMeta'
+import { homeFeedItemToTrack } from '@/modules/youtube/youtubeHomeLayout'
 
 const router = useRouter()
 const route = useRoute()
@@ -412,18 +413,6 @@ function platformLabel(source?: string) {
   }
 }
 
-function youtubeShelfTrack(item: HomeFeedItem): TrackInfo {
-  return {
-    id: `youtube:${item.videoId}`,
-    title: item.title,
-    artist: item.subtitle || 'YouTube Music',
-    album: '',
-    durationMs: item.durationMs || 0,
-    coverUrl: item.coverUrl || '',
-    audioUrl: '',
-  }
-}
-
 function youtubeShelfTarget(item: HomeFeedItem): CollectionMenuTarget | null {
   if (!item.browseId) return null
   const isArtist = /ARTIST|USER_CHANNEL/.test(item.pageType?.toUpperCase() || '') || item.browseId.startsWith('UC')
@@ -435,21 +424,25 @@ function youtubeShelfTarget(item: HomeFeedItem): CollectionMenuTarget | null {
   }
 }
 
-function openYoutubeShelfMenu(event: MouseEvent, item: HomeFeedItem) {
+// 歌曲卡片与首页同一套转换：副标题拆出歌手和专辑，不把“歌曲 • 歌手 • 播放量”整段当歌手
+function openYoutubeShelfMenu(event: MouseEvent, item: HomeFeedItem, shelfTitle: string) {
   const target = youtubeShelfTarget(item)
-  if (target) collectionMenuRef.value?.open(event, target)
-  else if (item.videoId) trackMenuRef.value?.open(event, youtubeShelfTrack(item))
+  if (target) {
+    collectionMenuRef.value?.open(event, target)
+    return
+  }
+  const track = homeFeedItemToTrack(item, shelfTitle)
+  if (track) trackMenuRef.value?.open(event, track)
 }
 
-function goToYoutubeShelfItem(item: HomeFeedItem) {
+function goToYoutubeShelfItem(item: HomeFeedItem, shelfTitle: string) {
   const target = youtubeShelfTarget(item)
   if (target) {
     void router.push(target.route)
     return
   }
-  if (item.videoId) {
-    player.play(youtubeShelfTrack(item))
-  }
+  const track = homeFeedItemToTrack(item, shelfTitle)
+  if (track) player.play(track)
 }
 
 // 初始化
@@ -699,7 +692,7 @@ onMounted(() => {
               <h2 class="section-title">{{ shelf.title }}</h2>
             </div>
             <div class="discovery-row">
-              <div v-for="item in shelf.items.slice(0, 10)" :key="item.browseId || item.videoId || item.title" class="discovery-card" @click="goToYoutubeShelfItem(item)" @contextmenu="openYoutubeShelfMenu($event, item)">
+              <div v-for="item in shelf.items.slice(0, 10)" :key="item.browseId || item.videoId || item.title" class="discovery-card" @click="goToYoutubeShelfItem(item, shelf.title)" @contextmenu="openYoutubeShelfMenu($event, item, shelf.title)">
                 <div class="discovery-cover">
                   <BilibiliCoverImage v-if="item.coverUrl" :src="item.coverUrl" loading="lazy">
                     <span class="material-symbols-rounded filled">music_note</span>

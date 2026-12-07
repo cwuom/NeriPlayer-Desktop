@@ -33,7 +33,18 @@ const SONG_KEYWORDS = [
   'listen again', 'oldies', 'covers and remixes', 'daily discover',
 ]
 const SONG_TYPE_LABELS = new Set(['song', 'songs', '歌曲', '曲', 'video', 'videos', '视频', 'mv'])
-const STAT_KEYWORDS = ['播放', '观看', 'views', 'view', 'listeners', 'listener', 'monthly', '观众', '订阅者', 'subscriber']
+/** 播放量、订阅者等统计片段的关键词（对齐 Android SEARCH_STAT_TOKENS），与 Rust search.rs 的 SEARCH_STAT_TOKENS 保持一致 */
+export const YOUTUBE_STAT_TOKENS = [
+  '播放', '观看', 'views', 'view', 'listeners', 'listener', 'monthly', '观众', '订阅者', 'subscriber',
+  'wiedergaben', 'aufrufe', 'reproducciones', 'visualizaciones', 'visualizações', 'vues', 'écoutes',
+  '視聴', '再生', '조회', '회 재생',
+] as const
+
+/** 必须带数字才算统计：名字里含 view、monthly 等子串的歌手（如 Preview）不能被丢掉 */
+export function looksLikeYoutubeStatText(text: string): boolean {
+  const normalized = text.trim().toLowerCase()
+  return /\p{Nd}/u.test(normalized) && YOUTUBE_STAT_TOKENS.some(token => normalized.includes(token))
+}
 
 function matchesKeywords(title: string, keywords: string[]): boolean {
   const normalize = (value: string) => value.toLowerCase().replace(/[\s·•・/\\|:_-]+/g, '')
@@ -55,14 +66,15 @@ function toPlaylist(item: HomeFeedItem): HomePlaylist | null {
   return { id, name: item.title, coverUrl: item.coverUrl, trackCount: 0, playCount: 0 }
 }
 
-function toSong(item: HomeFeedItem, sectionTitle: string): TrackInfo | null {
+/** 首页和探索页信息流里的歌曲卡片转成可播放曲目；副标题去掉类型、时长和播放量后取歌手和专辑，专辑缺失时用货架标题（对齐 Android toPlayableSongItem） */
+export function homeFeedItemToTrack(item: HomeFeedItem, sectionTitle: string): TrackInfo | null {
   const videoId = item.videoId?.trim()
   if (!videoId) return null
   const metadata = item.subtitle.split(/[•·|]/).map(part => part.trim()).filter(part => {
     const normalized = part.toLowerCase()
     return part && !SONG_TYPE_LABELS.has(normalized.replace(/ /g, ''))
       && !/^\d+(?::\d+)+$/.test(part)
-      && !STAT_KEYWORDS.some(keyword => normalized.includes(keyword))
+      && !looksLikeYoutubeStatText(part)
   })
   const artist = metadata[0] || 'YouTube Music'
   const album = metadata[1] || sectionTitle
@@ -81,7 +93,7 @@ function songSection(shelf: HomeFeedShelf, key: string, titleKey = '', title = s
   return {
     key, title, titleKey, icon, kind: 'songs',
     songs: shelf.items.flatMap((item, index) => {
-      const song = toSong(item, shelf.title)
+      const song = homeFeedItemToTrack(item, shelf.title)
       return song ? [{ ...song, playlistKey: `youtube-home:${key}:${index}:${song.id}` }] : []
     }),
     playlists: [],

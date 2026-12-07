@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useRecommendStore, type PlaylistInfo } from '@/stores/recommend'
+import { YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT, useRecommendStore, type PlaylistInfo } from '@/stores/recommend'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
@@ -24,6 +24,32 @@ vi.mock('@/stores/toast', () => ({
 }))
 
 const CACHE_KEY = 'neri:recommend:cache'
+
+/** 资料库 grid：subtitle 为空表示副标题里没有曲目数 */
+function youtubeLibraryResponse(items: Array<{ id: string; subtitle: string }>) {
+  return {
+    contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{
+      gridRenderer: {
+        items: items.map(item => ({
+          musicTwoRowItemRenderer: {
+            title: { runs: [{ text: `Name ${item.id}` }] },
+            subtitle: { runs: [{ text: item.subtitle }] },
+            navigationEndpoint: { browseEndpoint: { browseId: item.id } },
+          },
+        })),
+      },
+    }] } } } }] } },
+  }
+}
+
+/** 歌单详情首屏：页头 secondSubtitle 声明曲目数 */
+function youtubeDetailWithCount(text: string) {
+  return {
+    contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{
+      musicResponsiveHeaderRenderer: { title: { runs: [{ text: 'Detail' }] }, secondSubtitle: { runs: [{ text: text }] } },
+    }] } } } }] } },
+  }
+}
 
 function neteasePlaylistResponse(...names: string[]) {
   return {
@@ -174,6 +200,43 @@ describe('recommend store', () => {
 
       expect(recommend.userPlaylists.netease).toBeUndefined()
       expect(recommend.userPlaylistsStatus.netease).toBeUndefined()
+    })
+
+    it('looks up missing YouTube track counts one page at a time for the first playlists only', async () => {
+      const ids = Array.from({ length: YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT + 2 }, (_, index) => `VL${index}`)
+      router.on('get_user_playlists', () => youtubeLibraryResponse(ids.map((id, index) => ({
+        id, subtitle: index === 1 ? 'Playlist • 7 songs' : 'Playlist • 2024',
+      }))))
+      router.on('get_youtube_playlist_detail', args => {
+        if (args?.browseId === 'VL2') throw 'network down'
+        return youtubeDetailWithCount(`${String(args?.browseId).slice(2)}0 songs`)
+      })
+      const recommend = useRecommendStore()
+
+      await recommend.fetchUserPlaylists('youtube')
+
+      const lookups = router.callsOf('get_youtube_playlist_detail').map(call => call.args)
+      // 第 2 个副标题已有数量，前 8 个之外的不补查
+      expect(lookups).toEqual(ids.slice(0, YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT).filter(id => id !== 'VL1')
+        .map(browseId => ({ browseId, maxPages: 1 })))
+      expect(recommend.userPlaylists.youtube?.map(playlist => playlist.trackCount))
+        .toEqual([0, 7, 0, 30, 40, 50, 60, 70, 0, 0])
+    })
+
+    it('stops looking up YouTube track counts once the account changed', async () => {
+      router.on('get_user_playlists', () => youtubeLibraryResponse([{ id: 'VLa', subtitle: '' }, { id: 'VLb', subtitle: '' }]))
+      const lookup = deferred<unknown>()
+      router.on('get_youtube_playlist_detail', () => lookup.promise)
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchUserPlaylists('youtube')
+      await flushPromises()
+      recommend.invalidatePlatform('youtube')
+      lookup.resolve(youtubeDetailWithCount('3 songs'))
+      await pending
+
+      expect(router.callsOf('get_youtube_playlist_detail')).toHaveLength(1)
+      expect(recommend.userPlaylists.youtube).toBeUndefined()
     })
 
     it('keeps cached playlists on failure and only toasts when the page has nothing to show', async () => {

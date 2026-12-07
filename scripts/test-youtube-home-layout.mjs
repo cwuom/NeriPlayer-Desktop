@@ -17,7 +17,7 @@ async function loadModule(path, dependencies = {}) {
 
 const layoutPath = '../src/modules/youtube/youtubeHomeLayout.ts'
 assert.ok(existsSync(new URL(layoutPath, import.meta.url)), 'YouTube 首页分类尚未实现')
-const { module: { buildYoutubeHomeSections } } = await loadModule(layoutPath)
+const { module: { buildYoutubeHomeSections, homeFeedItemToTrack, looksLikeYoutubeStatText, YOUTUBE_STAT_TOKENS } } = await loadModule(layoutPath)
 const { module: { resolvePlaybackQueueStartIndex } } = await loadModule('../src/modules/playback/playbackQueue.ts')
 const { url: coverUrl } = await loadModule('../src/utils/trackCover.ts')
 const { url: jsonUrl } = await loadModule('../src/utils/json.ts')
@@ -105,10 +105,47 @@ const occurrences = buildYoutubeHomeSections(duplicateFeed)[0].songs
 assert.equal(new Set(occurrences.map(track => track.playlistKey)).size, 3, '同一 video 的各出现位置必须不同')
 assert.deepEqual(occurrences.map(track => track.playlistKey), buildYoutubeHomeSections(duplicateFeed)[0].songs.map(track => track.playlistKey), '相同 feed 的位置标识应稳定')
 assert.equal(resolvePlaybackQueueStartIndex(occurrences, occurrences[2].id, occurrences[2].playlistKey), 2, '选择第二次出现必须从该位置开始播放')
-const fallback = buildYoutubeHomeSections([shelf('回退专辑', [song('fallback', { subtitle: '视频 | 3:01 | 订阅者', durationMs: undefined })])])[0].songs[0]
+const fallback = buildYoutubeHomeSections([shelf('回退专辑', [song('fallback', { subtitle: '视频 | 3:01 | 1.2万 订阅者', durationMs: undefined })])])[0].songs[0]
 assert.equal(fallback.artist, 'YouTube Music')
 assert.equal(fallback.album, '回退专辑')
 assert.equal(fallback.durationMs, 0)
+
+// 统计词表两端各一份：搜索行在 Rust 解析，首页和探索卡片在前端解析，必须同步维护
+const searchSource = await readFile(new URL('../src-tauri/crates/neri-platform/src/api/youtube/search.rs', import.meta.url), 'utf8')
+const rustTokens = [.../const SEARCH_STAT_TOKENS: &\[&str\] = &\[([\s\S]*?)\];/.exec(searchSource)[1].matchAll(/"([^"]+)"/g)].map(match => match[1])
+assert.deepEqual([...YOUTUBE_STAT_TOKENS], rustTokens)
+for (const text of ['1.2億回視聴', '1,7 Mrd. Wiedergaben', '조회수 1.2억회', '12 M de vues', '42 views', '３回再生']) {
+  assert.ok(looksLikeYoutubeStatText(text), text)
+}
+for (const text of ['Preview', 'Monthly Club', '订阅者', 'Viewer 2']) {
+  assert.equal(looksLikeYoutubeStatText(text), text === 'Viewer 2', text)
+}
+for (const [subtitle, artist, album] of [
+  ['Artist • 1.2億回視聴 • 3:45', 'Artist', '日本货架'],
+  ['Song • Künstler • 1,7 Mrd. Wiedergaben', 'Künstler', '日本货架'],
+  ['가수 • 조회수 1.2억회 • 3:45', '가수', '日本货架'],
+  ['Preview • Monthly Club • 3:45', 'Preview', 'Monthly Club'],
+]) {
+  const track = homeFeedItemToTrack(song('meta', { subtitle }), '日本货架')
+  assert.equal(track.artist, artist, subtitle)
+  assert.equal(track.album, album, subtitle)
+}
+
+// 探索页卡片与首页共用转换：不能把整段副标题写进歌手，收藏和同步读的 syncPayload 也要一致
+const exploreTrack = homeFeedItemToTrack(song('explore', { subtitle: '歌曲 • 某歌手 • 1.2亿次播放', durationMs: 200000 }), '探索货架')
+assert.deepEqual(
+  { artist: exploreTrack.artist, album: exploreTrack.album, source: exploreTrack.source },
+  { artist: '某歌手', album: '探索货架', source: 'youtube' },
+)
+assert.deepEqual(exploreTrack.syncPayload, {
+  id: 'explore', name: '歌曲 explore', artist: '某歌手', album: '探索货架', durationMs: 200000,
+  coverUrl: 'https://cover.test/song.jpg', mediaUri: 'ytmusic://video/explore',
+  channelId: 'youtube_music', audioId: 'explore',
+})
+assert.equal(homeFeedItemToTrack(playlist('VL-not-song'), '探索货架'), null)
+const exploreSource = await readFile(new URL('../src/views/ExploreView.vue', import.meta.url), 'utf8')
+assert.match(exploreSource, /homeFeedItemToTrack\(item, shelfTitle\)/)
+assert.doesNotMatch(exploreSource, /artist: item\.subtitle/)
 
 const browseEndpoint = (browseId, pageType) => ({ browseId, browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType } } })
 const parsed = parseYouTubeHomeFeed({ contents: { sectionListRenderer: { contents: [{ musicCarouselShelfRenderer: {

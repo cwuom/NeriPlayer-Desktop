@@ -5,6 +5,7 @@ import {
   isYouTubePlaylistIncomplete,
   parseYouTubeLibraryPlaylists,
   parseYouTubePlaylistMeta,
+  parseYouTubePlaylistTrackCount,
   parseYouTubePlaylistTracks,
 } from '@/modules/youtube/youtubePlaylistParse'
 
@@ -257,6 +258,13 @@ describe('extractTrackVideoId', () => {
   })
 })
 
+function libraryWithSubtitle(subtitle: string) {
+  const root = structuredClone(libraryRoot)
+  root.contents.singleColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer.contents[0]
+    .gridRenderer.items[0].musicTwoRowItemRenderer.subtitle = { runs: [{ text: subtitle }] }
+  return root
+}
+
 describe('parseYouTubeLibraryPlaylists', () => {
   it('parses grid twoRow playlist items', () => {
     const playlists = parseYouTubeLibraryPlaylists(libraryRoot)
@@ -265,6 +273,25 @@ describe('parseYouTubeLibraryPlaylists', () => {
     expect(playlists[0].name).toBe('My Playlist')
     expect(playlists[0].trackCount).toBe(12)
     expect(playlists[0].coverUrl).toBe('https://img/cover.jpg')
+  })
+
+  it('reads a track count only from a number followed by a track unit', () => {
+    const cases: Array<[string, number]> = [
+      ['Playlist • 1,234 songs', 1234],
+      ['播放列表 • 12 首歌曲', 12],
+      ['12首歌', 12],
+      ['アルバム • 9曲', 9],
+      ['Podcast • 3 episodes', 3],
+      ['80 videos', 80],
+      ['1 track', 1],
+      // 年份和发布时间不是曲目数，认不出就留空，不能显示成 2024 首
+      ['Playlist • 2024', 0],
+      ['Updated 3 days ago', 0],
+      ['Auto playlist', 0],
+    ]
+    for (const [subtitle, count] of cases) {
+      expect(parseYouTubeLibraryPlaylists(libraryWithSubtitle(subtitle))[0].trackCount, subtitle).toBe(count)
+    }
   })
 })
 
@@ -320,6 +347,33 @@ describe('album detail parsing', () => {
     expect(parseYouTubePlaylistTracks(root)[0]).toMatchObject({ coverUrl: ALBUM_COVER, album: 'ROSE' })
   })
 
+  it('treats an MPRE route as an album even without any OLAK5uy_ marker', () => {
+    // Android YouTubeMusicPlaylistDetailPaginationTest 的 MPREb 夹具：页头没有按钮，第三列是本地化播放量
+    const root = albumDetailRoot({ playlistId: '', rows: [albumTrackRow('track', 'Dancing Queen', { thirdColumn: '1,7 Mrd. Wiedergaben' })] })
+    expect(parseYouTubePlaylistTracks(root)[0].album).toBe('1,7 Mrd. Wiedergaben')
+
+    for (const browseId of ['MPREbExample', 'OLAK5uy_album', 'VLOLAK5uy_album']) {
+      expect(parseYouTubePlaylistTracks(root, { browseId })[0], browseId).toMatchObject({
+        artist: 'The Rose', album: 'ROSE', coverUrl: ALBUM_COVER,
+      })
+    }
+  })
+
+  it('fills a regular playlist row from the playlist when the row lacks cover, artist or album', () => {
+    const tracks = parseYouTubePlaylistTracks(albumDetailRoot({
+      playlistId: 'PLregular',
+      rows: [albumTrackRow('upload1', 'Home video', { thirdColumn: '' })],
+    }), { browseId: 'VLPLregular' })
+    expect(tracks[0]).toMatchObject({
+      coverUrl: 'https://i.ytimg.com/vi/upload1/hqdefault.jpg',
+      artist: 'The Rose',
+      album: 'ROSE',
+    })
+    expect(tracks[0].syncPayload).toMatchObject({
+      coverUrl: 'https://i.ytimg.com/vi/upload1/hqdefault.jpg', artist: 'The Rose', album: 'ROSE',
+    })
+  })
+
   it('keeps per-row covers and the album column on regular playlists', () => {
     const tracks = parseYouTubePlaylistTracks(albumDetailRoot({
       playlistId: 'PLregular',
@@ -330,6 +384,25 @@ describe('album detail parsing', () => {
       })],
     }))
     expect(tracks[0]).toMatchObject({ coverUrl: 'https://img/track.jpg', artist: 'Artist A', album: 'Album A' })
+  })
+})
+
+describe('parseYouTubePlaylistTrackCount', () => {
+  const rows = [albumTrackRow('v1', 'One'), albumTrackRow('v2', 'Two')]
+
+  it('prefers the count declared in the header', () => {
+    const root = albumDetailRoot({ playlistId: 'PLregular', rows })
+    const header = root.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer
+      .contents[0].musicResponsiveHeaderRenderer as Record<string, unknown>
+    header.secondSubtitle = { runs: [{ text: '1,033 songs' }, { text: ' • ' }, { text: '70+ hours' }] }
+    expect(parseYouTubePlaylistTrackCount(root)).toBe(1033)
+  })
+
+  it('counts loaded rows only when the whole playlist is on the page', () => {
+    const complete = albumDetailRoot({ playlistId: 'PLregular', rows })
+    expect(parseYouTubePlaylistTrackCount(complete)).toBe(2)
+    expect(parseYouTubePlaylistTrackCount({ ...complete, _neriContinuationIncomplete: true })).toBe(0)
+    expect(parseYouTubePlaylistTrackCount({})).toBe(0)
   })
 })
 

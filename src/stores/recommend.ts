@@ -5,12 +5,17 @@ import { useToastStore } from './toast'
 import { asArray, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
-import { parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubeHomeFeed } from '@/modules/youtube/youtubePlaylistParse'
+import {
+  parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubeHomeFeed, parseYouTubePlaylistTrackCount,
+} from '@/modules/youtube/youtubePlaylistParse'
 import type { HomeFeedItem, HomeFeedShelf } from '@/modules/youtube/youtubeHomeLayout'
 import { biliPlaylistKindOf, parseBiliLibraryPlaylists } from '@/modules/library/biliLibraryPlaylists'
 import type { BiliPlaylistKind } from '@/modules/library/biliPlaylistReference'
 
 const log = createLogger('recommend')
+
+/** 资料库只给排在前面的几个歌单补查曲目数，打开资料库不至于连发几十个请求（对齐 Android YOUTUBE_MUSIC_LIBRARY_TRACK_COUNT_RESOLVE_LIMIT） */
+export const YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT = 8
 
 export type { HomeFeedItem, HomeFeedShelf }
 
@@ -337,7 +342,8 @@ export const useRecommendStore = defineStore('recommend', () => {
       (status) => { userPlaylistsStatus.value = { ...userPlaylistsStatus.value, [platform]: status } },
       () => (userPlaylists.value[platform]?.length ?? 0) > 0,
       async () => {
-        const playlists = await requestUserPlaylists(platform)
+        const generation = cloudGeneration(platform)
+        const playlists = await requestUserPlaylists(platform, () => generation === cloudGeneration(platform))
         return () => { userPlaylists.value = { ...userPlaylists.value, [platform]: playlists } }
       },
       options,
@@ -350,7 +356,22 @@ export const useRecommendStore = defineStore('recommend', () => {
     return fetchUserPlaylists(platform, options)
   }
 
-  async function requestUserPlaylists(platform: string): Promise<PlaylistInfo[]> {
+  /** 副标题没写曲目数的歌单只拉一页详情补数量；逐个请求，失败的保持未知，换号后不再继续 */
+  async function resolveMissingYouTubeTrackCounts(playlists: PlaylistInfo[], isCurrent: () => boolean) {
+    for (const playlist of playlists.slice(0, YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT)) {
+      if (playlist.trackCount > 0) continue
+      if (!isCurrent()) return
+      try {
+        const detail = await invoke<unknown>('get_youtube_playlist_detail', { browseId: String(playlist.id), maxPages: 1 })
+        const count = parseYouTubePlaylistTrackCount(detail)
+        if (count > 0) playlist.trackCount = count
+      } catch (e) {
+        log.warn('resolve YouTube track count failed for', playlist.id, e)
+      }
+    }
+  }
+
+  async function requestUserPlaylists(platform: string, isCurrent: () => boolean): Promise<PlaylistInfo[]> {
     isLoading.value = true
     try {
       const data = await invoke<unknown>('get_user_playlists', { platform })
@@ -389,6 +410,7 @@ export const useRecommendStore = defineStore('recommend', () => {
       } else if (platform === 'youtube') {
         // YouTube browse 响应需要解析 sectionListRenderer
         playlists = parseYouTubeLibraryPlaylistsShared(data)
+        await resolveMissingYouTubeTrackCounts(playlists, isCurrent)
       }
       return playlists
     } finally {
