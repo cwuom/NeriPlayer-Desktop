@@ -59,6 +59,7 @@ const settingsModule = load(await read('../src/stores/settings.ts'), {
   '@/modules/settings/uiScaleRange': load(await read('../src/modules/settings/uiScaleRange.ts')),
   '@/modules/settings/textScale': load(await read('../src/modules/settings/textScale.ts')),
   '@/utils/theme/cleanScheme': load(await read('../src/utils/theme/cleanScheme.ts')),
+  '@/modules/library/libraryTabOrder': load(await read('../src/modules/library/libraryTabOrder.ts')),
 })
 const { roundToStepPrecision } = load(await read('../src/utils/editableRange.ts'))
 
@@ -154,6 +155,28 @@ await regression('library interaction preferences survive hydration, IPC save an
   } finally {
     pinia.disposePinia(reloadedInstance)
   }
+})
+
+await regression('library tab order keeps known tabs and survives hydration and IPC save', async store => {
+  store.applySnapshot({})
+  assert.deepEqual(store.libraryTabOrder, [])
+  store.applySnapshot({ libraryTabOrder: [' favorite ', 'my_music', 'bilibili', 'favorite', 3] })
+  assert.deepEqual(store.libraryTabOrder, ['favorite', 'bilibili'])
+  for (const malformed of ['favorite,local', { 0: 'favorite' }, null, 7]) {
+    store.applySnapshot({ libraryTabOrder: malformed, defaultScreen: 'library' })
+    assert.deepEqual(store.libraryTabOrder, [], JSON.stringify(malformed))
+    assert.equal(store.defaultScreen, 'library')
+  }
+  loadResult = { settings: { libraryTabOrder: ['downloads', 'favorite'] }, persisted: true }
+  await store.hydrate()
+  assert.deepEqual(store.libraryTabOrder, ['downloads', 'favorite'])
+  store.libraryTabOrder = ['netease', 'downloads']
+  await flushPersist()
+  assert.deepEqual(saved.at(-1).libraryTabOrder, ['netease', 'downloads'])
+  // 排回默认顺序后存空数组，表示跟随默认
+  store.libraryTabOrder = ['local', 'favorite', 'downloads', 'netease', 'bilibili', 'youtube_music']
+  await flushPersist()
+  assert.deepEqual(saved.at(-1).libraryTabOrder, [])
 })
 
 await regression('translation scale defaults preserve the existing size and independent lyric settings', store => {
