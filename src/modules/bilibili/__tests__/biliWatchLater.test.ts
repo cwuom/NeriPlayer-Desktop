@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInvokeRouter } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
 import { removeCachedValue } from '@/modules/persistence/persistentCache'
-import { getCachedPlaylistDetail, playlistDetailCacheKey, saveCachedPlaylistDetail } from '../playlistDetailCache'
+import { getCachedPlaylistDetail, playlistDetailCacheKey, saveCachedPlaylistDetail } from '@/modules/library/playlistDetailCache'
 import {
   BILI_WATCH_LATER_ACCOUNT_CHANGED,
   biliWatchLaterRoute,

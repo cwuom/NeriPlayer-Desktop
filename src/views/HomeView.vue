@@ -32,7 +32,7 @@ import { biliPlaylistKindOf } from '@/modules/library/biliLibraryPlaylists'
 import { platformPlaylistFavoriteTarget, type PlatformPlaylistSummary } from '@/modules/library/playlistFavorite'
 import {
   BILI_MUSIC_HOT_SECTION, BILI_MUSIC_RANK_SECTION, BILI_MUSIC_RANK_TYPES, createBiliMusicHome,
-} from '@/modules/library/biliMusicHome'
+} from '@/modules/bilibili/biliMusicHome'
 
 const router = useRouter()
 const player = usePlayerStore()

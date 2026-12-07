@@ -2,7 +2,7 @@ import { reactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizeTrack } from '@/modules/playback/trackModel'
 import type { TrackInfo } from '@/types/track'
-import type { HomeSectionState } from './neteaseHome'
+import type { HomeSectionState } from '@/modules/library/neteaseHome'
 
 /** 版权音乐榜：热门榜与原创榜，对应接口 list_type 1 和 2 */
 export type BiliMusicRankType = 'hot' | 'original'

@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { AUTH_CHANGED_EVENT, useAuthStore } from '@/stores/auth'
-import { biliWatchLaterRoute, getBiliAccountMid } from '@/modules/library/biliWatchLater'
+import { biliWatchLaterRoute, getBiliAccountMid } from '@/modules/bilibili/biliWatchLater'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('library')

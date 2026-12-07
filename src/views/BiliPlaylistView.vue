@@ -34,8 +34,8 @@ import {
   loadBiliFavoriteFolder,
   nextBiliDetailLoadId,
   resolveBiliFavoriteFolderRefresh,
-} from '@/modules/library/biliFavoriteFolder'
-import { isBiliWatchLaterAccountChanged, loadBiliWatchLater } from '@/modules/library/biliWatchLater'
+} from '@/modules/bilibili/biliFavoriteFolder'
+import { isBiliWatchLaterAccountChanged, loadBiliWatchLater } from '@/modules/bilibili/biliWatchLater'
 import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import { dig } from '@/utils/json'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'

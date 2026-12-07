@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/types/track'
 import { parseBiliDetailPages, resolveBiliFavoriteFolderRefresh } from './biliFavoriteFolder'
-import { playlistDetailCacheKey, readPlaylistDetailCache, replacePlaylistDetailCache } from './playlistDetailCache'
+import { playlistDetailCacheKey, readPlaylistDetailCache, replacePlaylistDetailCache } from '@/modules/library/playlistDetailCache'
 
 /** 后端核对账号失败时错误里带的标记（与 recommend_cmd 的 BILI_WATCH_LATER_ACCOUNT_CHANGED 一致） */
 export const BILI_WATCH_LATER_ACCOUNT_CHANGED = 'Bilibili watch later account changed'
