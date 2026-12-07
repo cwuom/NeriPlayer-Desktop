@@ -440,16 +440,23 @@ impl BiliClient {
         parse_json_response(resp, "bilibili nav").await
     }
 
-    /// 获取用户创建的收藏夹列表（分页版，包含封面）
+    /// 获取用户创建的全部收藏夹（分页版，包含封面）；超过一页时按 count 继续翻页合并
     pub async fn get_user_favorites(&self, mid: u64) -> AppResult<Value> {
-        let mut params = BTreeMap::new();
-        params.insert("up_mid".into(), mid.to_string());
-        params.insert("pn".into(), "1".into());
-        params.insert("ps".into(), "50".into());
-        self.api_get(
-            "https://api.bilibili.com/x/v3/fav/folder/created/list",
-            &params,
-        )
+        fetch_all_created_fav_folders(|page| {
+            let params = BTreeMap::from([
+                ("up_mid".into(), mid.to_string()),
+                ("pn".into(), page.to_string()),
+                ("ps".into(), FAV_FOLDER_PAGE_SIZE.to_string()),
+                ("web_location".into(), "333.1387".into()),
+            ]);
+            async move {
+                self.api_get(
+                    "https://api.bilibili.com/x/v3/fav/folder/created/list",
+                    &params,
+                )
+                .await
+            }
+        })
         .await
     }
 
@@ -684,6 +691,57 @@ impl BiliClient {
         let response = self.get_video_pages(bvid).await?;
         Ok(find_video_page_cid(&response, page))
     }
+}
+
+const FAV_FOLDER_PAGE_SIZE: usize = 50;
+// count 异常偏大时也不会无限翻页
+const MAX_FAV_FOLDER_PAGES: usize = 40;
+
+/// 首页之后按 count 补齐自建收藏夹（对齐 Android getUserCreatedFavFolders 的分页回退）：
+/// 补页失败时保留已拿到的部分；合并时丢弃 id 为 0 或标题为空的条目，并按 id 去重。
+/// 不用 list-all：它不带封面，换过去书库会为每个收藏夹再查一次 folder/info
+async fn fetch_all_created_fav_folders<F, Fut>(mut fetch: F) -> AppResult<Value>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = AppResult<Value>>,
+{
+    let mut response = fetch(1).await?;
+    let mut folders = response["data"]["list"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let count = json_u64(&response["data"]["count"]).unwrap_or(0) as usize;
+    if count <= folders.len() {
+        return Ok(response);
+    }
+    let pages = count
+        .div_ceil(FAV_FOLDER_PAGE_SIZE)
+        .min(MAX_FAV_FOLDER_PAGES);
+    for page in 2..=pages {
+        match fetch(page).await {
+            Ok(body) => {
+                let items = body["data"]["list"].as_array().cloned().unwrap_or_default();
+                if items.is_empty() {
+                    break;
+                }
+                folders.extend(items);
+            }
+            Err(error) => {
+                log::warn!(target: "bilibili", "created fav folder page {page} failed: {error}");
+                break;
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    folders.retain(|folder| {
+        let id = json_u64(&folder["id"]).unwrap_or(0);
+        let titled = clean_string(&folder["title"])
+            .or_else(|| clean_string(&folder["name"]))
+            .is_some();
+        id != 0 && titled && seen.insert(id)
+    });
+    response["data"]["list"] = Value::Array(folders);
+    Ok(response)
 }
 
 fn video_info_from_view(data: &Value) -> BiliVideoInfo {
@@ -1099,6 +1157,82 @@ mod tests {
                 "sent cookies to {host}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn created_fav_folders_on_one_page_skip_paged_requests() {
+        let mut pages = Vec::new();
+        let response = fetch_all_created_fav_folders(|page| {
+            pages.push(page);
+            std::future::ready(Ok(json!({ "code": 0, "data": { "count": 2, "list": [
+                { "id": 1001, "title": "默认收藏夹", "cover": "//i0.hdslb.com/c.jpg" },
+                { "id": 1002, "title": "音乐" }
+            ] } })))
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(pages, [1]);
+        assert_eq!(response["data"]["list"].as_array().unwrap().len(), 2);
+        assert_eq!(response["data"]["list"][0]["cover"], "//i0.hdslb.com/c.jpg");
+    }
+
+    #[tokio::test]
+    async fn truncated_created_fav_folders_merge_pages_dropping_invalid_and_duplicate_entries() {
+        // 移植自 Android BiliClientFavoriteFolderTest：补页结果与首页合并，去掉 id 为 0、空标题和重复条目
+        let mut pages = Vec::new();
+        let response = fetch_all_created_fav_folders(|page| {
+            pages.push(page);
+            std::future::ready(Ok(match page {
+                1 => json!({ "code": 0, "data": { "count": 53, "list": [
+                    { "id": 1001, "title": "默认收藏夹" }, { "id": 1002, "title": "音乐" }
+                ] } }),
+                _ => json!({ "code": 0, "data": { "count": 53, "list": [
+                    { "id": 1001, "title": "默认收藏夹" }, { "id": 0, "title": "zero" },
+                    { "id": 1004, "title": "  " }, { "id": "1003", "name": "按名称" }
+                ] } }),
+            }))
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(pages, [1, 2]);
+        let ids: Vec<_> = response["data"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|folder| json_u64(&folder["id"]).unwrap())
+            .collect();
+        assert_eq!(ids, [1001, 1002, 1003]);
+    }
+
+    #[tokio::test]
+    async fn failed_or_empty_extra_fav_folder_pages_keep_the_folders_already_loaded() {
+        for failing in [true, false] {
+            let mut pages = Vec::new();
+            let response = fetch_all_created_fav_folders(|page| {
+                pages.push(page);
+                std::future::ready(match page {
+                    1 => Ok(json!({ "data": { "count": 500, "list": [{ "id": 1, "title": "first" }] } })),
+                    _ if failing => Err(AppError::Api("HTTP 412".into())),
+                    _ => Ok(json!({ "data": { "count": 500, "list": [] } })),
+                })
+            })
+            .await
+            .unwrap();
+
+            assert_eq!(pages, [1, 2]);
+            assert_eq!(
+                response["data"]["list"],
+                json!([{ "id": 1, "title": "first" }])
+            );
+        }
+        let error = fetch_all_created_fav_folders(|_| {
+            std::future::ready(Err::<Value, _>(AppError::Api("first page".into())))
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("first page"));
     }
 
     #[test]
