@@ -65,6 +65,8 @@ struct Snapshot {
 struct Cached {
     key: String,
     value: PlaybackBootstrap,
+    /// 拉首页时存档里的 Cookie，命中时据此认出之后被续期换掉的键
+    auth_cookies: Vec<CookieEntry>,
     fetched_at: Instant,
 }
 
@@ -239,12 +241,48 @@ fn cache_key(auth: Option<&YouTubeAuth>, music_context: bool) -> String {
     )
 }
 
-fn fresh_in_memory(key: &str) -> Option<PlaybackBootstrap> {
+fn fresh_in_memory(key: &str, auth: Option<&YouTubeAuth>) -> Option<PlaybackBootstrap> {
     let cache = CACHE.lock().ok()?;
-    cache
+    lookup(&cache, key, auth)
+}
+
+fn lookup(
+    cache: &VecDeque<Cached>,
+    key: &str,
+    auth: Option<&YouTubeAuth>,
+) -> Option<PlaybackBootstrap> {
+    let entry = cache
         .iter()
-        .find(|entry| entry.key == key && entry.fetched_at.elapsed() < TTL)
-        .map(|entry| entry.value.clone())
+        .find(|entry| entry.key == key && entry.fetched_at.elapsed() < TTL)?;
+    let mut value = entry.value.clone();
+    value.cookies = current_cookies(
+        &value.cookies,
+        &entry.auth_cookies,
+        auth.map_or(&[][..], |auth| &auth.cookies),
+    );
+    Some(value)
+}
+
+/// 指纹只认稳定 Cookie，存档续期（RotateCookies 换掉 *PSIDTS、SIDCC）后内存里的配置照样命中，
+/// 这时 player 请求和令牌页面还带着被顶掉的旧值。拉首页之后存档改过、删掉的键以存档为准，
+/// 首页下发而存档没动过的照旧
+fn current_cookies(
+    bootstrap: &[CookieEntry],
+    fetched_with: &[CookieEntry],
+    now: &[CookieEntry],
+) -> Vec<CookieEntry> {
+    let same_key = |a: &CookieEntry, b: &CookieEntry| a.name == b.name && a.domain == b.domain;
+    let mut cookies = bootstrap.to_vec();
+    for old in fetched_with {
+        if !now.iter().any(|cookie| same_key(cookie, old)) {
+            cookies.retain(|cookie| cookie != old);
+        }
+    }
+    for cookie in now.iter().filter(|cookie| !fetched_with.contains(cookie)) {
+        cookies.retain(|existing| !same_key(existing, cookie));
+        cookies.push(cookie.clone());
+    }
+    cookies
 }
 
 /// 不发请求，只取内存或磁盘快照。快照过了新鲜期但仍在保留期内时照样先拿来起播，
@@ -255,7 +293,7 @@ pub(super) fn cached(
     music_context: bool,
 ) -> Option<PlaybackBootstrap> {
     let key = cache_key(auth, music_context);
-    if let Some(value) = fresh_in_memory(&key) {
+    if let Some(value) = fresh_in_memory(&key, auth) {
         return Some(value);
     }
     let (value, age) =
@@ -298,7 +336,7 @@ pub(super) async fn fetch(
 ) -> AppResult<PlaybackBootstrap> {
     let key = cache_key(auth, music_context);
     if !force_refresh {
-        if let Some(value) = fresh_in_memory(&key) {
+        if let Some(value) = fresh_in_memory(&key, auth) {
             return Ok(value);
         }
     }
@@ -333,6 +371,7 @@ pub(super) async fn fetch(
         cache.push_back(Cached {
             key,
             value: bootstrap.clone(),
+            auth_cookies: auth.map(|auth| auth.cookies.clone()).unwrap_or_default(),
             fetched_at: Instant::now(),
         });
         while cache.len() > 2 {
@@ -646,6 +685,59 @@ mod tests {
         assert_ne!(
             first,
             auth_fingerprint(Some(&auth_with(session, Some("0"))))
+        );
+    }
+
+    #[test]
+    fn a_cached_bootstrap_sends_the_cookies_the_session_was_renewed_with() {
+        let fetched_with = vec![
+            cookie("SAPISID", "sap"),
+            cookie("__Secure-1PSIDTS", "ts-a"),
+            cookie("SIDCC", "cc-a"),
+            cookie("LOGIN_INFO", "login"),
+        ];
+        let auth = auth_with(fetched_with.clone(), Some("1"));
+        // 首页响应顺带续了 SIDCC，又发了访客 Cookie
+        let mut value = parse(r#"{"INNERTUBE_API_KEY":"key","LOGGED_IN":true}"#).unwrap();
+        value.cookies = fetched_with.clone();
+        value.cookies[2].value = "cc-page".into();
+        value.cookies.push(cookie("YSC", "ysc"));
+        let key = cache_key(Some(&auth), true);
+        let cache = VecDeque::from([Cached {
+            key: key.clone(),
+            value,
+            auth_cookies: fetched_with.clone(),
+            fetched_at: Instant::now(),
+        }]);
+        let value_of = |cookies: &[CookieEntry], name: &str| {
+            cookies
+                .iter()
+                .find(|cookie| cookie.name == name)
+                .map(|cookie| cookie.value.clone())
+        };
+        let unchanged = lookup(&cache, &key, Some(&auth)).unwrap().cookies;
+        assert_eq!(value_of(&unchanged, "SIDCC").as_deref(), Some("cc-page"));
+        assert_eq!(value_of(&unchanged, "YSC").as_deref(), Some("ysc"));
+        // RotateCookies 换掉了 *PSIDTS 并删掉了 LOGIN_INFO：指纹不变照样命中，但要带上新值
+        let mut renewed = fetched_with.clone();
+        renewed[1].value = "ts-b".into();
+        renewed.remove(3);
+        let renewed = auth_with(renewed, Some("1"));
+        assert_eq!(key, cache_key(Some(&renewed), true));
+        let cookies = lookup(&cache, &key, Some(&renewed)).unwrap().cookies;
+        assert_eq!(
+            value_of(&cookies, "__Secure-1PSIDTS").as_deref(),
+            Some("ts-b")
+        );
+        assert_eq!(value_of(&cookies, "SIDCC").as_deref(), Some("cc-page"));
+        assert_eq!(value_of(&cookies, "YSC").as_deref(), Some("ysc"));
+        assert!(value_of(&cookies, "LOGIN_INFO").is_none());
+        assert_eq!(
+            cookies
+                .iter()
+                .filter(|cookie| cookie.name == "__Secure-1PSIDTS")
+                .count(),
+            1
         );
     }
 
