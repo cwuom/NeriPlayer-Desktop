@@ -221,6 +221,21 @@ export interface ResolvedBiliVideoTarget extends BiliVideoSkipTarget {
   durationMs?: number
 }
 
+/**
+ * 从分 P 列表里挑出正在播放的分 P：存了 cid 按 cid 找；没存时与取流解析同一规则，按歌名对分 P 名、
+ * 找不到才用首 P（对齐 Android selectBiliPlaybackPage）。缓存和下载绕过取流时也要选到缓存下来的那一 P，
+ * 否则别的分 P 的区间和社区片段会套到这段音频上
+ */
+export function selectBiliVideoSkipOption<T extends ResolvedBiliVideoTarget & { label?: string }>(
+  options: readonly T[],
+  track: SkipTrack & { title?: string },
+): T | undefined {
+  const cid = resolveBiliVideoSkipCid(track)
+  if (cid) return options.find(option => option.cid === cid)
+  const songName = payloadText(track, 'name') ?? track?.title?.trim()
+  return (songName ? options.find(option => option.label?.trim() === songName) : undefined) ?? options[0]
+}
+
 /** BilibiliSponsorBlock 社区片段，后端已按分 P、类别和时长筛好（对齐 Android BiliSponsorBlockSegment） */
 export interface BiliSponsorBlockSegment {
   uuid: string

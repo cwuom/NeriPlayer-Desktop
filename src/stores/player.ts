@@ -27,7 +27,7 @@ import { planShuffleModeSteps, runShuffleModeSteps, type ShuffleButtonMode } fro
 import {
   BiliSponsorBlockSession, BiliVideoSkipTracker, biliSponsorBlockTarget, intervalsForBiliVideoSkipPlayback, isBiliVideoSkipTrack,
   normalizeBiliVideoSkipTarget, resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget,
-  type BiliSponsorBlockSegment, type BiliVideoSkipTarget, type ResolvedBiliVideoTarget,
+  selectBiliVideoSkipOption, type BiliSponsorBlockSegment, type BiliVideoSkipTarget, type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
 import { createAudioEffects } from './player/audioEffects'
 import { createAudioInfoReaders } from './player/audioInfo'
@@ -527,12 +527,11 @@ export const usePlayerStore = defineStore('player', () => {
     if (currentBiliVideoSkipTarget.value) return
     const bvid = resolveBiliVideoSkipBvid(track)
     if (!bvid) return
-    const cid = resolveBiliVideoSkipCid(track)
     // 缓存和下载会绕过取流解析，也要补全实际分 P 身份
-    void invoke<ResolvedBiliVideoTarget[]>('get_bili_video_skip_targets', { bvid }).then(options => {
+    void invoke<(ResolvedBiliVideoTarget & { label?: string })[]>('get_bili_video_skip_targets', { bvid }).then(options => {
       if (requestGeneration !== playbackRequestToken || requestGeneration !== biliVideoSkipRequestToken
         || currentTrack.value?.id !== track.id || currentBiliVideoSkipTarget.value) return
-      const option = cid ? options.find(option => option.cid === cid) : options[0]
+      const option = selectBiliVideoSkipOption(options, track)
       const target = normalizeBiliVideoSkipTarget(option)
       if (!target || target.bvid !== bvid) return
       applyResolvedBiliVideoSkipTarget(track, { ...target, durationMs: option?.durationMs }, requestGeneration)
