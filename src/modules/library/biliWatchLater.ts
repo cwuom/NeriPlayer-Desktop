@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
-import { normalizeTrack } from '@/modules/playback/trackModel'
 import type { TrackInfo } from '@/types/track'
-import { resolveBiliFavoriteFolderRefresh } from './biliFavoriteFolder'
+import { parseBiliDetailPages, resolveBiliFavoriteFolderRefresh } from './biliFavoriteFolder'
 import { playlistDetailCacheKey, readPlaylistDetailCache, replacePlaylistDetailCache } from './playlistDetailCache'
 
 /** 后端核对账号失败时错误里带的标记（与 recommend_cmd 的 BILI_WATCH_LATER_ACCOUNT_CHANGED 一致） */
@@ -56,12 +55,7 @@ export async function loadBiliWatchLater(
 
   const loaded = await invoke<RawWatchLaterLoad>('get_bili_watch_later', { expectedMid: accountMid, loadId })
   if (!isCurrent()) return null
-  const refresh = resolveBiliFavoriteFolderRefresh({
-    unchanged: false,
-    tracks: Array.isArray(loaded.tracks) ? loaded.tracks.map(normalizeTrack) : [],
-    missingPages: Number(loaded.missingPages) || 0,
-    capped: loaded.capped === true,
-  }, cached?.tracks ?? null)
+  const refresh = resolveBiliFavoriteFolderRefresh({ unchanged: false, ...parseBiliDetailPages(loaded) }, cached?.tracks ?? null)
   // 缺页或被上限截断时不写缓存，原来的完整列表留着
   if (refresh.writeCache) void replacePlaylistDetailCache(cacheKey, { tracks: refresh.tracks })
   return { tracks: refresh.tracks, incomplete: refresh.incomplete }

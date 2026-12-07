@@ -105,6 +105,16 @@ function emptySection(): HomeSectionState {
   return { songs: [], playlists: [], loading: false, error: null }
 }
 
+/** 命中缓存时直接显示，不闪加载态 */
+function beginSectionLoad(section: HomeSectionState, cached: unknown) {
+  if (!cached) Object.assign(section, { loading: true, error: null })
+}
+
+/** 已有内容时刷新失败不打断显示，只有空分区才显示错误 */
+function showSectionError(section: HomeSectionState, error: unknown) {
+  if (!section.songs.length) section.error = String(error)
+}
+
 /**
  * 首页「Bilibili 音乐榜」「Bilibili 音乐热门」两个分区（对齐 Android HomeViewModel）：两者互不阻塞，
  * 过时的请求按代际丢弃；切换榜单先清掉上一个榜，避免期数和曲目串榜；已有内容时刷新失败不打断显示
@@ -121,14 +131,14 @@ export function createBiliMusicHome() {
   async function loadRank(force = false) {
     const type = state.rankType, generation = ++rankGeneration
     const cached = force ? null : cachedBiliMusicRank(type)
-    if (!cached) Object.assign(state.rank, { loading: true, error: null })
+    beginSectionLoad(state.rank, cached)
     try {
       const snapshot = cached ?? await loadBiliMusicRank(type, force)
       if (generation !== rankGeneration) return
       state.rankPeriod = snapshot.period
       Object.assign(state.rank, { songs: snapshot.tracks, error: null })
     } catch (error) {
-      if (generation === rankGeneration && !state.rank.songs.length) state.rank.error = String(error)
+      if (generation === rankGeneration) showSectionError(state.rank, error)
     } finally {
       if (generation === rankGeneration) state.rank.loading = false
     }
@@ -137,12 +147,12 @@ export function createBiliMusicHome() {
   async function loadHot(force = false) {
     const generation = ++hotGeneration
     const cached = force ? null : cachedBiliMusicHot()
-    if (!cached) Object.assign(state.hot, { loading: true, error: null })
+    beginSectionLoad(state.hot, cached)
     try {
       const tracks = cached ?? await loadBiliMusicHot(force)
       if (generation === hotGeneration) Object.assign(state.hot, { songs: tracks, error: null })
     } catch (error) {
-      if (generation === hotGeneration && !state.hot.songs.length) state.hot.error = String(error)
+      if (generation === hotGeneration) showSectionError(state.hot, error)
     } finally {
       if (generation === hotGeneration) state.hot.loading = false
     }

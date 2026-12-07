@@ -5,6 +5,7 @@ import {
   cancelBiliDetailLoad,
   loadBiliFavoriteFolder,
   nextBiliDetailLoadId,
+  parseBiliDetailPages,
   resolveBiliFavoriteFolderRefresh,
   type BiliFavoriteFolderContents,
 } from '../biliFavoriteFolder'
@@ -73,6 +74,47 @@ describe('loadBiliFavoriteFolder', () => {
 
     expect(await loadBiliFavoriteFolder(1001, 7, () => current)).toBeNull()
     expect(router.callsOf('get_bili_fav_folder_info')).toEqual([])
+  })
+
+  it('drops the result when superseded while the folder info fallback is in flight', async () => {
+    const router = mocks.router!
+    let current = true
+    router.on('get_bili_favorite_folder', () => folder({ info: {} }))
+    router.on('get_bili_fav_folder_info', () => { current = false; return { data: header } })
+
+    expect(await loadBiliFavoriteFolder(1001, 7, () => current)).toBeNull()
+    expect(router.callsOf('get_bili_fav_folder_info')).toHaveLength(1)
+  })
+
+  it('tolerates a fallback without data and a malformed payload', async () => {
+    const router = mocks.router!
+    router.on('get_bili_favorite_folder', () => ({
+      info: null, signature: 3, unchanged: 'yes', tracks: 'broken', missingPages: 'many', capped: 1,
+    }))
+    router.on('get_bili_fav_folder_info', () => ({ code: -404 }))
+
+    expect(await loadBiliFavoriteFolder(1001, 7, () => true, 'cached-sig')).toEqual({
+      info: {}, signature: '', unchanged: false, tracks: [], missingPages: 0, capped: false,
+    })
+  })
+})
+
+describe('parseBiliDetailPages', () => {
+  it('normalizes backend tracks and keeps the completeness flags', () => {
+    const parsed = parseBiliDetailPages({
+      tracks: [{ id: 'bilibili:BV1', title: 'BV1', artist: 'UP', album: '', duration_ms: 61_000, source: 'bilibili', url: '', cover_url: '' }],
+      missingPages: 2,
+      capped: true,
+    })
+
+    expect(parsed.tracks.map(track => [track.id, track.durationMs])).toEqual([['bilibili:BV1', 61_000]])
+    expect(parsed).toMatchObject({ missingPages: 2, capped: true })
+  })
+
+  it('reads missing or malformed fields as an empty, complete list', () => {
+    expect(parseBiliDetailPages({})).toEqual({ tracks: [], missingPages: 0, capped: false })
+    expect(parseBiliDetailPages({ tracks: {}, missingPages: Number.NaN, capped: 'true' }))
+      .toEqual({ tracks: [], missingPages: 0, capped: false })
   })
 })
 

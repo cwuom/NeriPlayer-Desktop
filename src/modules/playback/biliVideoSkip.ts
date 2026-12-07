@@ -251,6 +251,35 @@ export interface BiliSponsorBlockTarget extends BiliVideoSkipTarget {
 
 const BILI_SPONSOR_BLOCK_REWIND_TOLERANCE_MS = 1000
 
+/** 已在当前位置之前结束的片段不用跳；超出已知时长说明片段对应的是另一个视频版本 */
+function sponsorSegmentOutOfRange(segment: BiliSponsorBlockSegment, positionMs: number, durationMs: number): boolean {
+  return segment.endMs <= positionMs || (durationMs > 0 && segment.endMs > durationMs)
+}
+
+/**
+ * 从当前位置起把相接或重叠的片段连成一次跳转；跳转终点延伸后，同一轮里先前因起点太晚略过的片段
+ * 可能接得上，所以反复扫描到不再延伸为止
+ */
+function chainedSponsorSkip(
+  segments: readonly BiliSponsorBlockSegment[],
+  positionMs: number,
+  durationMs: number,
+  skippedSegmentIds: ReadonlySet<string>,
+): { endMs: number, segmentIds: Set<string> } {
+  let skipEndMs = positionMs, extendedRange: boolean
+  const skippedInJump = new Set<string>()
+  do {
+    extendedRange = false
+    for (const segment of segments) {
+      if (skippedSegmentIds.has(segment.uuid) || skippedInJump.has(segment.uuid) || segment.startMs > skipEndMs
+        || sponsorSegmentOutOfRange(segment, positionMs, durationMs)) continue
+      skippedInJump.add(segment.uuid)
+      if (segment.endMs > skipEndMs) { skipEndMs = segment.endMs; extendedRange = true }
+    }
+  } while (extendedRange)
+  return { endMs: skipEndMs, segmentIds: skippedInJump }
+}
+
 /** 与自定义区间不同，片段按 UUID 记跳过状态，超出时长的片段不参与（对齐 Android BiliSponsorBlockSkipTracker） */
 export class BiliSponsorBlockSkipTracker {
   private skippedSegmentIds = new Set<string>()
@@ -267,20 +296,10 @@ export class BiliSponsorBlockSkipTracker {
       this.skippedSegmentIds.clear()
     }
     this.lastPositionMs = positionMs
-    let skipEndMs = positionMs, extendedRange: boolean
-    const skippedInJump = new Set<string>()
-    do {
-      extendedRange = false
-      for (const segment of segments) {
-        if (this.skippedSegmentIds.has(segment.uuid) || skippedInJump.has(segment.uuid) || segment.startMs > skipEndMs
-          || segment.endMs <= positionMs || (durationMs > 0 && segment.endMs > durationMs)) continue
-        skippedInJump.add(segment.uuid)
-        if (segment.endMs > skipEndMs) { skipEndMs = segment.endMs; extendedRange = true }
-      }
-    } while (extendedRange)
-    if (skipEndMs <= positionMs) return null
-    for (const uuid of skippedInJump) this.skippedSegmentIds.add(uuid)
-    return skipEndMs
+    const skip = chainedSponsorSkip(segments, positionMs, durationMs, this.skippedSegmentIds)
+    if (skip.endMs <= positionMs) return null
+    for (const uuid of skip.segmentIds) this.skippedSegmentIds.add(uuid)
+    return skip.endMs
   }
 }
 

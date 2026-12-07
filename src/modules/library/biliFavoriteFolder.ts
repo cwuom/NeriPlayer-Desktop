@@ -32,6 +32,17 @@ export interface BiliFavoriteFolderContents {
   capped: boolean
 }
 
+/** 收藏夹与稍后再看的整夹加载共用；字段缺失或类型不对时按空列表、无缺页、未截断处理 */
+export function parseBiliDetailPages(
+  loaded: Pick<RawFavoriteFolderLoad, 'tracks' | 'missingPages' | 'capped'>,
+): Pick<BiliFavoriteFolderContents, 'tracks' | 'missingPages' | 'capped'> {
+  return {
+    tracks: Array.isArray(loaded.tracks) ? loaded.tracks.map(normalizeTrack) : [],
+    missingPages: Number(loaded.missingPages) || 0,
+    capped: loaded.capped === true,
+  }
+}
+
 let lastDetailLoadId = 0
 
 /**
@@ -83,9 +94,7 @@ export async function loadBiliFavoriteFolder(
     info,
     signature: typeof loaded.signature === 'string' ? loaded.signature : '',
     unchanged: loaded.unchanged === true && !!cachedSignature,
-    tracks: Array.isArray(loaded.tracks) ? loaded.tracks.map(normalizeTrack) : [],
-    missingPages: Number(loaded.missingPages) || 0,
-    capped: loaded.capped === true,
+    ...parseBiliDetailPages(loaded),
   }
 }
 

@@ -142,6 +142,60 @@ describe('createBiliMusicHome', () => {
     expect(router.callsOf('get_bili_music_rank')).toHaveLength(2)
   })
 
+  it('a refresh within ten minutes shows both cached sections at once without requests', async () => {
+    router.on('get_bili_music_rank', () => rank(['BV1']))
+    router.on('get_bili_music_hot', () => [backendTrack('BV2')])
+    const home = createBiliMusicHome()
+    await home.refresh()
+
+    const refreshing = home.refresh()
+    expect(home.state.rank.loading).toBe(false)
+    expect(home.state.hot.loading).toBe(false)
+    await refreshing
+
+    expect(ids(home.state.rank.songs)).toEqual(['bilibili:BV1'])
+    expect(ids(home.state.hot.songs)).toEqual(['bilibili:BV2'])
+    expect(router.callsOf('get_bili_music_rank')).toHaveLength(1)
+    expect(router.callsOf('get_bili_music_hot')).toHaveLength(1)
+  })
+
+  it('a forced refresh bypasses both caches and shows the new content', async () => {
+    router.on('get_bili_music_rank', () => rank(['BV1']), () => rank(['BV3'], 49))
+    router.on('get_bili_music_hot', () => [backendTrack('BV2')], () => [backendTrack('BV4')])
+    const home = createBiliMusicHome()
+    await home.refresh()
+
+    const refreshing = home.refresh(true)
+    expect(home.state.rank.loading).toBe(true)
+    expect(home.state.hot.loading).toBe(true)
+    await refreshing
+
+    expect(ids(home.state.rank.songs)).toEqual(['bilibili:BV3'])
+    expect(home.state.rankPeriod?.periodNumber).toBe(49)
+    expect(ids(home.state.hot.songs)).toEqual(['bilibili:BV4'])
+    expect(home.state.hot.loading).toBe(false)
+  })
+
+  it('failures that arrive after reset leave the sections clean', async () => {
+    const rankReply = deferred<unknown>()
+    const hotReply = deferred<unknown>()
+    router.on('get_bili_music_rank', () => rankReply.promise)
+    router.on('get_bili_music_hot', () => hotReply.promise)
+    const home = createBiliMusicHome()
+
+    const loading = home.refresh()
+    await flushPromises()
+    expect(home.state.rank.loading).toBe(true)
+    expect(home.state.hot.loading).toBe(true)
+    home.reset()
+    rankReply.reject(new Error('412'))
+    hotReply.reject(new Error('offline'))
+    await loading
+
+    expect(home.state.rank).toMatchObject({ songs: [], loading: false, error: null })
+    expect(home.state.hot).toMatchObject({ songs: [], loading: false, error: null })
+  })
+
   it('reset hides everything and late replies stay hidden', async () => {
     const reply = deferred<unknown>()
     router.on('get_bili_music_rank', () => rank(['BV1']))

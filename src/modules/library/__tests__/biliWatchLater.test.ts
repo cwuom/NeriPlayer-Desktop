@@ -142,6 +142,28 @@ describe('loadBiliWatchLater', () => {
     await expect(loadBiliWatchLater(ACCOUNT, 9, () => current, () => {})).resolves.toBeNull()
     expect(router.callsOf('get_bili_watch_later')).toEqual([])
   })
+
+  it('gives up before showing the cache when the page moves on while reading it', async () => {
+    await saveCachedPlaylistDetail(cacheKey, { tracks: [cachedTrack(90)] })
+    let checks = 0
+    router.on('get_bili_account_mid', () => ACCOUNT)
+
+    // 第 1 次核对在拿到账号后，第 2 次在读完缓存后
+    await expect(load(() => ++checks < 2)).resolves.toBeNull()
+    expect(shown).toEqual([])
+    expect(router.callsOf('get_bili_watch_later')).toEqual([])
+  })
+
+  it('drops a reply that arrives after the page moved on and leaves the cache alone', async () => {
+    await saveCachedPlaylistDetail(cacheKey, { tracks: [cachedTrack(90)] })
+    let current = true
+    router.on('get_bili_account_mid', () => ACCOUNT)
+    router.on('get_bili_watch_later', () => { current = false; return watchLater([1, 2]) })
+
+    await expect(load(() => current)).resolves.toBeNull()
+    expect(shown).toEqual([['bilibili:BV90']])
+    expect(await cachedIds()).toEqual(['bilibili:BV90'])
+  })
 })
 
 describe('bili watch later helpers', () => {

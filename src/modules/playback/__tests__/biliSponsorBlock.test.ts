@@ -42,6 +42,24 @@ describe('BiliSponsorBlockSkipTracker', () => {
     expect(tracker.nextSkipPosition(segments, 16_000, 35_000)).toBeNull()
   })
 
+  it('a segment listed before the one it continues still joins the same jump', () => {
+    const tracker = new BiliSponsorBlockSkipTracker()
+    const segments = [
+      segment('later', 15_000, 25_000),
+      segment('current', 10_000, 16_000),
+    ]
+
+    expect(tracker.nextSkipPosition(segments, 12_000, 30_000)).toBe(25_000)
+    // 两个片段都记为已跳过：拖回 'later' 中间不会再跳
+    expect(tracker.nextSkipPosition(segments, 24_500, 30_000)).toBeNull()
+  })
+
+  it('a negative position counts as the start of the video', () => {
+    const tracker = new BiliSponsorBlockSkipTracker()
+
+    expect(tracker.nextSkipPosition([segment('intro', 0, 8_000, 'intro')], -500, 30_000)).toBe(8_000)
+  })
+
   it('rewinding rearms a previously skipped segment', () => {
     const tracker = new BiliSponsorBlockSkipTracker()
     const segments = [segment('segment', 10_000, 20_000)]
