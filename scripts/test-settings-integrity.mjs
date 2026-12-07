@@ -173,6 +173,19 @@ await regression('library tab order keeps known tabs and survives hydration and 
   store.libraryTabOrder = ['netease', 'downloads']
   await flushPersist()
   assert.deepEqual(saved.at(-1).libraryTabOrder, ['netease', 'downloads'])
+  // 没有 Rust bridge 的浏览器开发模式只靠 localStorage 影子，刷新后顺序不能丢
+  assert.deepEqual(JSON.parse(storage.get('neri:library_tab_order')), ['netease', 'downloads'])
+  loadResult = { settings: {}, persisted: false }
+  const reloadedInstance = pinia.createPinia()
+  pinia.setActivePinia(reloadedInstance)
+  try {
+    const reloaded = settingsModule.useSettingsStore()
+    assert.deepEqual(reloaded.libraryTabOrder, ['netease', 'downloads'], 'the order is known before hydration')
+    await reloaded.hydrate()
+    assert.deepEqual(reloaded.libraryTabOrder, ['netease', 'downloads'])
+  } finally {
+    pinia.disposePinia(reloadedInstance)
+  }
   // 排回默认顺序后存空数组，表示跟随默认
   store.libraryTabOrder = ['local', 'favorite', 'downloads', 'netease', 'bilibili', 'youtube_music']
   await flushPersist()

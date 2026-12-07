@@ -1237,7 +1237,7 @@
     "motion_desc": "歌詞動畫、播放頁背景與效能",
     "default_screen": "預設啟動頁",
     "library_tab_order": "媒體庫標籤順序",
-    "library_tab_order_desc": "拖曳或用箭頭調整媒體庫頂部標籤的順序，進入媒體庫時開啟排在第一的標籤",
+    "library_tab_order_desc": "拖曳或用箭頭調整媒體庫頂部標籤的順序。啟動後進入媒體庫先開啟排在第一的標籤；切換過標籤後，本次執行期間會停在你選的標籤",
     "library_tab_order_first": "預設開啟",
     "library_tab_order_reset": "恢復預設",
     "library_tab_order_move_up": "上移{name}",

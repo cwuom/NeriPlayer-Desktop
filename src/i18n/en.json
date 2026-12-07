@@ -1237,7 +1237,7 @@
     "motion_desc": "Lyric animation, player background and performance",
     "default_screen": "Default Screen",
     "library_tab_order": "Library Tab Order",
-    "library_tab_order_desc": "Drag or use the arrows to reorder the tabs at the top of the library; it opens on the first tab",
+    "library_tab_order_desc": "Drag or use the arrows to reorder the tabs at the top of the library. After launch the library opens on the first tab; once you switch tabs, it stays on your choice until you restart",
     "library_tab_order_first": "Opens first",
     "library_tab_order_reset": "Reset",
     "library_tab_order_move_up": "Move {name} up",

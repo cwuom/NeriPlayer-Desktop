@@ -37,12 +37,23 @@ const {
 } = usePointerListReorder({
   listRef,
   itemSelector: '.tab-order-row',
+  getScrollContainer: findScrollContainer,
   canDrag: () => canReorder.value,
   onReorder: (fromKey, toKey, position) => {
     if (!isLibraryTabKey(fromKey) || !isLibraryTabKey(toKey)) return
     applyOrder(fromKey, dropLibraryTab(settings.libraryTabOrder, fromKey, toKey, position))
   },
 })
+
+// 设置页宽屏时右栏 .settings-content-scroll 自己滚动，窄屏时退化成整页 .content 滚动，
+// 按实际样式往上找，拖到边缘才能自动滚到屏幕外的行
+function findScrollContainer(): HTMLElement | null {
+  for (let element = listRef.value?.parentElement ?? null; element; element = element.parentElement) {
+    const { overflowY } = getComputedStyle(element)
+    if (overflowY === 'auto' || overflowY === 'scroll') return element
+  }
+  return null
+}
 
 function applyOrder(key: LibraryTabKey, order: LibraryTabKey[] | null) {
   if (!order) return

@@ -339,6 +339,7 @@ const LEGACY_KEYS: Partial<Record<SettingKey, string>> = {
   appFontFamily: 'app_font_family',
   lyricFontFamily: 'lyric_font_family',
   defaultScreen: 'default_screen',
+  libraryTabOrder: 'library_tab_order',
   showCoverBadge: 'cover_badge',
   showNowPlayingTitle: 'np_title',
   showToolbarDock: 'np_toolbar',

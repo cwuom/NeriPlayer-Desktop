@@ -1237,7 +1237,7 @@
     "motion_desc": "歌词动画、播放页背景与性能",
     "default_screen": "默认启动页",
     "library_tab_order": "媒体库标签顺序",
-    "library_tab_order_desc": "拖动或用箭头调整媒体库顶部标签的顺序，进入媒体库时打开排在第一的标签",
+    "library_tab_order_desc": "拖动或用箭头调整媒体库顶部标签的顺序。启动后进入媒体库先打开排在第一的标签；切换过标签后，本次运行内会停在你选的标签",
     "library_tab_order_first": "默认打开",
     "library_tab_order_reset": "恢复默认",
     "library_tab_order_move_up": "上移{name}",
