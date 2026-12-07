@@ -493,6 +493,16 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_on_the_same_signed_link_resumes_but_a_re_resolved_link_starts_over() {
+        let resolved = "https://rr3---sn-a.googlevideo.com/videoplayback?expire=1&ei=first&id=o-A&itag=140&source=youtube&mime=audio%2Fmp4&ns=a&mt=1700000000&clen=4500&lmt=17&c=WEB_REMIX&sig=s1&lsig=l1&pot=p1";
+        let recorded = checkpoint(resolved, None, Some(4_500));
+        assert_eq!(resumable_bytes(&recorded, resolved), Some(2_048));
+        // 重新解析出的直链换了节点和 ei、mt、ns，和 Android 一样不拿它接旧前缀，所以中断后先原样重试
+        let re_resolved = "https://rr5---sn-b.googlevideo.com/videoplayback?expire=2&ei=second&id=o-A&itag=140&source=youtube&mime=audio%2Fmp4&ns=b&mt=1700000100&clen=4500&lmt=17&c=WEB_REMIX&sig=s2&lsig=l2&pot=p1";
+        assert_eq!(resumable_bytes(&recorded, re_resolved), None);
+    }
+
+    #[test]
     fn only_transient_failures_and_rejections_keep_the_written_prefix() {
         assert!(keeps_prefix_after(&AppError::Api(
             "HTTP 403 Forbidden".into()

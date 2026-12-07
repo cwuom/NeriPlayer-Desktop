@@ -65,6 +65,22 @@ pub(super) fn retry(error: &AppError) -> Retry {
     }
 }
 
+/// 传输中途断开、没拿到 HTTP 状态：直链本身没被拒。对齐 Android 只在拿到可刷新的状态码时才强刷 YouTube 来源，
+/// 重新解析出的直链换了节点、ei、mt 等参数，已下载的前缀就接不上了
+fn interrupted(error: &AppError) -> bool {
+    match error {
+        AppError::Network(_) => true,
+        AppError::Audio(message) => {
+            message.starts_with("HLS: request failed:")
+                || message.starts_with("HLS: response interrupted:")
+        }
+        AppError::Other(message) => {
+            message.starts_with("Download stalled:") || message.starts_with(RANGE_INTERRUPTED)
+        }
+        _ => false,
+    }
+}
+
 fn http_status(message: &str) -> Option<u16> {
     let code = message.split_ascii_whitespace().next()?;
     if code.len() != 3 {
@@ -138,8 +154,10 @@ where
     let mut source = initial;
     let mut avoid_direct = false;
     let mut rejected_before = false;
+    // 原样重试过的直链，再断一次就刷新
+    let mut retried_as_is: Option<String> = None;
     for attempt in 0..4 {
-        let url = source.url.clone();
+        let current = source.clone();
         let error = match cancellable(&cancel, download(source)).await {
             Ok(result) => return Ok(result),
             Err(error) => error,
@@ -149,7 +167,8 @@ where
             return Err(error);
         }
         if policy == Retry::Playable {
-            avoid_direct |= avoid_direct_after_forbidden(report_rejected(&url), rejected_before);
+            avoid_direct |=
+                avoid_direct_after_forbidden(report_rejected(&current.url), rejected_before);
             rejected_before = true;
         }
         // 同一后台任务保留取消标志，刷新前释放旧 transfer 的临时文件
@@ -158,7 +177,12 @@ where
             Ok(())
         })
         .await?;
-        source = cancellable(&cancel, resolve(avoid_direct)).await?;
+        source = if interrupted(&error) && retried_as_is.as_deref() != Some(current.url.as_str()) {
+            retried_as_is = Some(current.url.clone());
+            current
+        } else {
+            cancellable(&cancel, resolve(avoid_direct)).await?
+        };
     }
     unreachable!("the fourth attempt returns its result")
 }
@@ -433,6 +457,60 @@ mod tests {
             *events.lock().unwrap(),
             ["fixture:stale", "fresh", "fixture:fresh"]
         );
+    }
+
+    #[tokio::test]
+    async fn youtube_download_interruption_retries_the_same_link_once_before_refreshing() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let resolve_events = events.clone();
+        let download_events = events.clone();
+        let result = run(
+            initial(),
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+            move |avoid_direct| {
+                let events = resolve_events.clone();
+                async move {
+                    assert!(!avoid_direct);
+                    events.lock().unwrap().push("resolve".to_string());
+                    Ok(Source {
+                        url: "fixture:fresh".into(),
+                        ..initial()
+                    })
+                }
+            },
+            move |source| {
+                let events = download_events.clone();
+                async move {
+                    let mut events = events.lock().unwrap();
+                    events.push(source.url.clone());
+                    match events.len() {
+                        // 断在半路：原样重试才接得上已下载的前缀
+                        1 => Err(AppError::Other(format!("{RANGE_INTERRUPTED} slice"))),
+                        // 同一条又断：换一条直链
+                        2 => Err(AppError::Other(
+                            "Download stalled: no data received for 30s".into(),
+                        )),
+                        _ => Ok(source.url),
+                    }
+                }
+            },
+            |_| panic!("an interruption is not a rejection"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "fixture:fresh");
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["fixture:stale", "fixture:stale", "resolve", "fixture:fresh"]
+        );
+        assert!(!interrupted(&AppError::Api("HTTP 503".into())));
+        assert!(!interrupted(&AppError::Other(format!(
+            "{RANGE_INTEGRITY} total mismatch"
+        ))));
+        assert!(interrupted(&AppError::Audio(
+            "HLS: response interrupted: connection reset".into()
+        )));
     }
 
     #[tokio::test]
