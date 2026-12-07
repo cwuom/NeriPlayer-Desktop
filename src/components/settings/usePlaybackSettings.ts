@@ -1,10 +1,12 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { YOUTUBE_PLAYBACK_SOURCES, useSettingsStore } from '@/stores/settings'
 import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { isWindowsPlatform } from '@/modules/shortcuts/platform'
+import type { AudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
+import { buildPlaybackSpecLabel } from '@/modules/playback/playbackSource'
 import { settingsLog as log, type AudioOutputDeviceOption, type SettingsIpc, type Translate } from './settingsShared'
 
 /** KDE-style `<card> <role>` for ALSA devices; the server's own text for sinks */
@@ -41,6 +43,18 @@ export function audioOutputOptionsFor(devices: AudioOutputDeviceOption[], select
     options.unshift({ value: selected, label: t('settings.audio_output_unavailable', { name: selected }) })
   }
   return [{ value: '', label: t('settings.audio_output_default') }, ...options]
+}
+
+/**
+ * 独占开关下方的状态行：独占生效时给出实际采样率和位深，用户能看到采样率跟着歌曲变；
+ * 开了独占却回退到共享模式时直接说明，免得误以为是比特完美输出。没开独占或还没播放时为空
+ */
+export function audioOutputFormatStatus(format: AudioOutputFormat | null, t: Translate): string {
+  if (!format?.exclusiveRequested) return ''
+  const rate = buildPlaybackSpecLabel({ sampleRateHz: format.sampleRateHz }) ?? ''
+  if (!format.exclusive) return t('settings.audio_exclusive_status_fallback', { rate })
+  const bits = t(format.float ? 'settings.audio_exclusive_bits_float' : 'settings.audio_exclusive_bits', { bits: format.bitDepth })
+  return t('settings.audio_exclusive_status_active', { rate, bits })
 }
 
 type OnlineQualitySource = 'netease' | 'youtube' | 'bilibili'
@@ -90,11 +104,25 @@ export function usePlaybackSettings(ipc: SettingsIpc) {
     } finally {
       audioOutputSwitching.value = false
       void loadAudioOutputDevices()
+      void refreshAudioOutputFormat()
     }
   }
 
   // 独占输出只有 Windows WASAPI 实现，其它平台不显示这个开关
   const exclusiveOutputAvailable = isWindowsPlatform
+
+  const audioOutputFormat = ref<AudioOutputFormat | null>(null)
+  const audioOutputFormatText = computed(() => audioExclusiveMode.value ? audioOutputFormatStatus(audioOutputFormat.value, t) : '')
+  const audioOutputFormatFallback = computed(() => !!audioOutputFormat.value && !audioOutputFormat.value.exclusive)
+
+  async function refreshAudioOutputFormat() {
+    if (!exclusiveOutputAvailable) return
+    try {
+      audioOutputFormat.value = await ipc.getAudioOutputFormat()
+    } catch (error) {
+      log.warn('failed to read audio output format:', error)
+    }
+  }
 
   async function changeAudioExclusiveMode(enabled: boolean) {
     if (audioOutputSwitching.value || enabled === audioExclusiveMode.value) return
@@ -108,8 +136,13 @@ export function usePlaybackSettings(ipc: SettingsIpc) {
       toast.error(t(String(error).includes('LAN_ACTIVE') ? 'lan.errors.OUTPUT' : 'settings.audio_exclusive_failed'))
     } finally {
       audioOutputSwitching.value = false
+      void refreshAudioOutputFormat()
     }
   }
+
+  // 换歌后输出流按新歌的采样率重建；音频信息更新时会话已经换好
+  watch([() => player.loadedPlaybackTrackKey, () => player.audioInfo], () => { void refreshAudioOutputFormat() })
+  void refreshAudioOutputFormat()
 
   const volumeBalanceLabel = computed(() => {
     const percent = Math.round(Math.abs(volumeBalance.value) * 100)
@@ -189,6 +222,8 @@ export function usePlaybackSettings(ipc: SettingsIpc) {
     changeAudioOutputDevice,
     exclusiveOutputAvailable,
     changeAudioExclusiveMode,
+    audioOutputFormatText,
+    audioOutputFormatFallback,
     volumeBalanceLabel,
     neteaseQualityOptions,
     downloadNeteaseQualityOptions: neteaseQualityOptions,

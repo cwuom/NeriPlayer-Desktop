@@ -196,23 +196,30 @@ async function settingsIpc(invoke) {
   const compiled = ts.transpileModule(statement.getText(script), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText
-  return new Function('invoke', `${compiled}\nreturn settingsIpc`)(invoke)
+  // 输出格式经模块封装读取，这里同样落到真实命令名上
+  const loadAudioOutputFormat = () => invoke('get_audio_output_format')
+  return new Function('invoke', 'loadAudioOutputFormat', `${compiled}\nreturn settingsIpc`)(invoke, loadAudioOutputFormat)
 }
 
 async function audioSettings() {
   const source = await readFile(new URL('../src/components/settings/usePlaybackSettings.ts', import.meta.url), 'utf8')
   const script = ts.createSourceFile('settings.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const composable = script.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'usePlaybackSettings')
-  const functions = composable.body.statements.filter(node => ts.isFunctionDeclaration(node) && ['changeAudioOutputDevice', 'loadAudioOutputDevices'].includes(node.name?.text))
+  const functions = composable.body.statements.filter(node => ts.isFunctionDeclaration(node) && ['changeAudioOutputDevice', 'loadAudioOutputDevices', 'refreshAudioOutputFormat'].includes(node.name?.text))
   const compiled = ts.transpileModule(functions.map(node => ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, script)).join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText
   const calls = [], errors = []
   let resolve, reject
   const pending = new Promise((accept, fail) => { resolve = accept; reject = fail })
-  const invoke = (command, input) => { calls.push({ command, input }); return command === 'set_audio_output_device' ? pending : Promise.resolve([]) }
+  const invoke = (command, input) => {
+    calls.push({ command, input })
+    if (command === 'set_audio_output_device') return pending
+    return Promise.resolve(command === 'get_audio_output_format' ? null : [])
+  }
   const dependencies = {
     audioOutputDevice: ref('headphones'), audioOutputDevices: ref([]), audioOutputSwitching: ref(false),
+    exclusiveOutputAvailable: true, audioOutputFormat: ref(null),
     ipc: await settingsIpc(invoke),
     t: key => key, log: { warn() {} }, toast: { error: message => errors.push(message) },
   }
@@ -232,6 +239,8 @@ await test('device selection saves only after backend confirmation and ignores d
   assert.equal(settings.audioOutputDevice.value, 'speakers')
   assert.equal(settings.audioOutputSwitching.value, false)
   assert.equal(settings.calls[1].command, 'list_audio_output_devices')
+  // 换设备会重建输出流，独占状态行要跟着重新读取
+  assert.equal(settings.calls[2].command, 'get_audio_output_format')
 })
 await test('failed system-default selection sends null and retains the last confirmed device', async () => {
   const settings = await audioSettings()

@@ -589,6 +589,7 @@ fn main() {
             local_files_cmd::get_local_audio_info,
             player_cmd::release_audio_file,
             player_cmd::get_playback_audio_info,
+            player_cmd::get_audio_output_format,
             player_cmd::get_decoder_capabilities,
             player_cmd::set_multichannel_drc,
             library_cmd::list_playlists,

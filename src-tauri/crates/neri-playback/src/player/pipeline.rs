@@ -509,6 +509,7 @@ pub(super) fn prepare_session(
     // 采样率一致时重采样器原样直通，不再把每首歌都转成系统混音格式的采样率
     let output_plan = plan_output(output, decoder.sample_rate());
     let sample_rate = output_plan.sample_rate.max(1);
+    let output_format = output_plan.format.clone();
     let capacity_samples = duration_to_frames(PCM_CAPACITY, sample_rate)
         .saturating_mul(channels)
         .max(channels * 2);
@@ -635,6 +636,7 @@ pub(super) fn prepare_session(
     Ok(PlaybackSession {
         source,
         stream,
+        output_format,
         shared,
         worker: Some(worker),
         duration_ms,

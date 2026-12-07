@@ -47,6 +47,7 @@ import { useSettingsSections } from '@/components/settings/useSettingsSections'
 import { useSettingsSearch } from '@/components/settings/useSettingsSearch'
 import { audioDisplayOptions, useAppearanceSettings } from '@/components/settings/useAppearanceSettings'
 import { usePlaybackSettings } from '@/components/settings/usePlaybackSettings'
+import { loadAudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
 import { useDownloadSettings } from '@/components/settings/useDownloadSettings'
 import { useStorageSettings } from '@/components/settings/useStorageSettings'
 import { useNetworkSettings } from '@/components/settings/useNetworkSettings'
@@ -92,6 +93,7 @@ const settingsIpc: SettingsIpc = {
   listAudioOutputDevices: () => invoke('list_audio_output_devices'),
   setAudioOutputDevice: name => invoke('set_audio_output_device', { name }),
   setAudioExclusiveMode: (enabled, name) => player.setAudioExclusiveMode(enabled, name),
+  getAudioOutputFormat: loadAudioOutputFormat,
   getLogDir: () => invoke<string>('get_log_dir'),
   revealInFileManager: path => invoke('reveal_in_file_manager', { path }),
   setBypassProxy: bypass => invoke('set_bypass_proxy', { bypass }),
@@ -128,7 +130,7 @@ const {
 const {
   youtubePlaybackSourceOptions, youtubePlaybackSourceDescription, changeYouTubePlaybackSource,
   audioOutputOptions, audioOutputSwitching, loadAudioOutputDevices, changeAudioOutputDevice, volumeBalanceLabel,
-  exclusiveOutputAvailable, changeAudioExclusiveMode,
+  exclusiveOutputAvailable, changeAudioExclusiveMode, audioOutputFormatText, audioOutputFormatFallback,
   neteaseQualityOptions, downloadNeteaseQualityOptions, youtubeQualityOptions, biliQualityOptions,
   qualitySwitching, handleQualityChange,
 } = usePlaybackSettings(settingsIpc)
@@ -597,6 +599,11 @@ useEscapeClose(
       <div class="setting-info">
         <div class="setting-title">{{ t('settings.audio_exclusive') }}</div>
         <div class="setting-desc">{{ t('settings.audio_exclusive_desc') }}</div>
+        <div role="status">
+          <Transition name="fade" mode="out-in">
+            <div v-if="audioOutputFormatText" :key="audioOutputFormatText" class="setting-desc audio-output-format" :class="{ fallback: audioOutputFormatFallback }">{{ audioOutputFormatText }}</div>
+          </Transition>
+        </div>
       </div>
       <label class="m3-switch"><input type="checkbox" :checked="audioExclusiveMode" :disabled="audioOutputSwitching" @change="changeAudioExclusiveMode(($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"><span v-if="audioExclusiveMode" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
     </div>

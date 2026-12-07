@@ -1,4 +1,5 @@
 import { createLogger } from '@/utils/logger'
+import type { AudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
 import type { StorageCacheClearOptions, StorageUsageSummary } from '@/utils/storage'
 
 // 设置页拆出的各 composable 沿用页面原有日志作用域，日志过滤方式保持不变
@@ -44,6 +45,7 @@ export interface SettingsIpc {
   listAudioOutputDevices(): Promise<AudioOutputDeviceOption[]>
   setAudioOutputDevice(name: string | null): Promise<unknown>
   setAudioExclusiveMode(enabled: boolean, name: string | null): Promise<unknown>
+  getAudioOutputFormat(): Promise<AudioOutputFormat | null>
   getLogDir(): Promise<string>
   revealInFileManager(path: string): Promise<unknown>
   setBypassProxy(bypass: boolean): Promise<unknown>

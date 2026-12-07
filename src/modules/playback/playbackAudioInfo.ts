@@ -19,6 +19,26 @@ export interface AudioInfo {
 
 export type PlaybackAudioProperties = Pick<AudioInfo, 'bitrate' | 'codec' | 'sampleRateHz' | 'bitDepth' | 'channelCount'>
 
+/** 后端输出流实际用的格式；独占时采样率应当跟着歌曲变 */
+export interface AudioOutputFormat {
+  /** 建流时请求了独占 */
+  exclusiveRequested: boolean
+  /** 实际独占着设备；请求了却是 false，说明回退到了共享模式 */
+  exclusive: boolean
+  sampleRateHz: number
+  channels: number
+  /** 每个样本的有效位数 */
+  bitDepth: number
+  float: boolean
+}
+
+/** 当前输出格式；还没有播放会话时为 null */
+export async function loadAudioOutputFormat(): Promise<AudioOutputFormat | null> {
+  const raw = await invoke<AudioOutputFormat | null>('get_audio_output_format')
+  if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.sampleRateHz) || raw.sampleRateHz <= 0) return null
+  return raw
+}
+
 export async function loadPlaybackAudioInfo(
   requestGeneration: number,
   isCurrent: () => boolean,

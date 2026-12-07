@@ -49,6 +49,7 @@ pub use exclusive_format::{
 };
 use loudness::*;
 use output::*;
+pub use output::{active_output_format, OutputFormatInfo};
 use output_device::*;
 pub use output_device::{list_audio_output_devices, AudioOutputDevice, OutputDeviceChangeRequest};
 use pipeline::*;
@@ -441,6 +442,7 @@ impl PlaybackShared {
 struct PlaybackSession {
     source: AudioSource,
     stream: OutputStream,
+    output_format: OutputFormatInfo,
     shared: Arc<PlaybackShared>,
     worker: Option<JoinHandle<()>>,
     duration_ms: u64,

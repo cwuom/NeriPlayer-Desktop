@@ -35,7 +35,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'background', title: 'settings.enhanced_advanced_blur', desc: 'settings.enhanced_advanced_blur_desc' },
   { section: 'background', title: 'settings.enhanced_advanced_blur_radius' },
   { section: 'audio', title: 'settings.audio_output', desc: 'settings.audio_output_desc' },
-  { section: 'audio', title: 'settings.audio_exclusive', desc: 'settings.audio_exclusive_desc', keywords: ['WASAPI', '独占', 'exclusive', 'bit-perfect', 'Hi-Fi'], windowsOnly: true },
+  { section: 'audio', title: 'settings.audio_exclusive', desc: 'settings.audio_exclusive_desc', keywords: ['WASAPI', '独占', 'exclusive', 'bit-perfect', 'Hi-Fi', '采样率', 'sample rate'], windowsOnly: true },
   { section: 'audio', title: 'settings.normalize', desc: 'settings.normalize_desc' },
   { section: 'audio', title: 'settings.volume_balance' },
   { section: 'audio', title: 'settings.multichannel_drc', desc: 'settings.multichannel_drc_desc' },

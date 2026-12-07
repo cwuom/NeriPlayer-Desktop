@@ -151,6 +151,7 @@ fn audio_control_loop(
     };
     let mut reporter = MetricsReporter::new();
     loop {
+        publish_output_format(current.as_ref().map(|session| &session.output_format));
         let output_in_use = current
             .as_ref()
             .is_some_and(|session| !session.shared.paused.load(Ordering::Acquire));
@@ -377,6 +378,8 @@ fn audio_control_loop(
                 ));
                 let mut previous = current.take();
                 current = Some(next);
+                // 交叉淡化会占住控制线程好几秒，等不到下一轮循环再更新
+                publish_output_format(current.as_ref().map(|session| &session.output_format));
                 if let Some(watch) = &output_watch {
                     let _ = watch.send(true);
                 }
@@ -524,6 +527,8 @@ fn audio_control_loop(
                         effects.dsp.select_output(dsp_name);
                     }
                 }
+                // 设置页收到答复就会读输出格式，要在答复前换成重建后的会话
+                publish_output_format(current.as_ref().map(|session| &session.output_format));
                 let _ = reply.send(result);
             }
             AudioCmd::SetSpeed(next_speed) => {
@@ -881,4 +886,5 @@ fn audio_control_loop(
     if let Some(mut session) = current {
         session.stop();
     }
+    publish_output_format(None);
 }
