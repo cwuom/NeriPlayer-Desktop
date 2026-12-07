@@ -114,7 +114,23 @@ impl LrcLibClient {
 
     /// 模糊搜索歌词
     pub async fn search(&self, query: &str) -> AppResult<Vec<LrcLibResult>> {
-        let resp = self
+        let resp = self.send_search(query).await?;
+        search_records(parse_json_response(resp, "LRCLIB search").await?)
+    }
+
+    /// 自动取词用（对齐 Android LrcLibClient.executeString）：HTTP 非 2xx 只当这个查询词没有结果，
+    /// 调用方接着试下一个；网络失败、响应不是 JSON 数组仍返回错误
+    pub async fn search_skipping_http_errors(&self, query: &str) -> AppResult<Vec<LrcLibResult>> {
+        let resp = self.send_search(query).await?;
+        if !resp.status().is_success() {
+            log::info!(target: "lrclib", "LRCLIB search returned HTTP {}", resp.status());
+            return Ok(Vec::new());
+        }
+        search_records(parse_json_response(resp, "LRCLIB search").await?)
+    }
+
+    async fn send_search(&self, query: &str) -> AppResult<reqwest::Response> {
+        Ok(self
             .http
             .send(|client| {
                 client
@@ -122,14 +138,15 @@ impl LrcLibClient {
                     .query(&[("q", query)])
                     .header("User-Agent", USER_AGENT)
             })
-            .await?;
-
-        let value: Value = parse_json_response(resp, "LRCLIB search").await?;
-        let records = value
-            .as_array()
-            .ok_or_else(|| AppError::Api("LRCLIB search: expected a JSON array".into()))?;
-        Ok(records.iter().filter_map(LrcLibResult::from_json).collect())
+            .await?)
     }
+}
+
+fn search_records(value: Value) -> AppResult<Vec<LrcLibResult>> {
+    let records = value
+        .as_array()
+        .ok_or_else(|| AppError::Api("LRCLIB search: expected a JSON array".into()))?;
+    Ok(records.iter().filter_map(LrcLibResult::from_json).collect())
 }
 
 #[cfg(test)]
@@ -247,5 +264,25 @@ mod tests {
 
         let (base, _) = fixture_server(200, r#"{"message":"nope"}"#).await;
         assert!(fixture_client(&base).search("Signal").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lookup_search_treats_http_errors_as_no_results_but_keeps_other_failures() {
+        let (base, _) = fixture_server(503, "<html>busy</html>").await;
+        assert!(fixture_client(&base).search("Signal").await.is_err());
+        let (base, _) = fixture_server(503, "<html>busy</html>").await;
+        assert_eq!(
+            fixture_client(&base)
+                .search_skipping_http_errors("Signal")
+                .await
+                .unwrap(),
+            Vec::new()
+        );
+
+        let (base, _) = fixture_server(200, r#"{"message":"nope"}"#).await;
+        assert!(fixture_client(&base)
+            .search_skipping_http_errors("Signal")
+            .await
+            .is_err());
     }
 }

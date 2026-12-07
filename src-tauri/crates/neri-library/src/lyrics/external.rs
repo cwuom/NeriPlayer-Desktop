@@ -817,6 +817,13 @@ pub(super) mod tests {
     pub(in crate::lyrics) fn fixture_server(
         bodies: Vec<String>,
     ) -> (String, Requests, std::thread::JoinHandle<()>) {
+        fixture_server_with_status(bodies.into_iter().map(|body| (200, body)).collect())
+    }
+
+    /// 同 fixture_server，但每个响应可以指定状态码
+    pub(in crate::lyrics) fn fixture_server_with_status(
+        replies: Vec<(u16, String)>,
+    ) -> (String, Requests, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
@@ -824,7 +831,7 @@ pub(super) mod tests {
         let captured = requests.clone();
         let worker = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            for body in bodies {
+            for (status, body) in replies {
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
@@ -869,7 +876,7 @@ pub(super) mod tests {
                     .push(String::from_utf8(request).unwrap());
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )

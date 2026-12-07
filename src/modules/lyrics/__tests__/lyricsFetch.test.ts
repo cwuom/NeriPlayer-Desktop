@@ -61,6 +61,20 @@ describe('fetchAutomaticLyrics', () => {
     expect(lyricCalls().map(([command]) => command)).toEqual(['fetch_lyrics', 'fetch_lyrics'])
   })
 
+  it('forwards the album and word-timed preference for YouTube auto matching', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    respond({ fetch_lyrics: (args) => { calls.push(args); return lineLevel } })
+
+    const track = { id: 'youtube:v1', title: 'Lemon', artist: '米津玄師', album: 'STRAY SHEEP', durationMs: 255_000 }
+    await fetchAutomaticLyrics(track, 'youtube', false)
+    await fetchAutomaticLyrics(track, 'youtube', true)
+
+    expect(calls.map(({ youtubeVideoId, album, preferWordTimed }) => ({ youtubeVideoId, album, preferWordTimed }))).toEqual([
+      { youtubeVideoId: 'v1', album: 'STRAY SHEEP', preferWordTimed: false },
+      { youtubeVideoId: 'v1', album: 'STRAY SHEEP', preferWordTimed: true },
+    ])
+  })
+
   it('tries the quoted song title before the full video title', async () => {
     const titles: unknown[] = []
     respond({ fetch_lyrics: (args) => { titles.push(args.title); return args.title === biliTrack.title ? lineLevel : empty } })

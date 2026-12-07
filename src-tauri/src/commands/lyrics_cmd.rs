@@ -190,6 +190,8 @@ pub async fn fetch_lyrics(
     netease_id: Option<u64>,
     qq_song_mid: Option<String>,
     youtube_video_id: Option<String>,
+    album: Option<String>,
+    prefer_word_timed: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<FetchedLyrics> {
     let started = Instant::now();
@@ -206,7 +208,11 @@ pub async fn fetch_lyrics(
         state.transport("lyrics"),
         neri_platform::auth::cookie_jar::read_netease_csrf(&state.cookie_jar),
     )
-    .with_netease(state.netease());
+    .with_netease(state.netease())
+    .with_match_preferences(
+        album.as_deref().unwrap_or_default(),
+        prefer_word_timed.unwrap_or(true),
+    );
     let result = manager
         .fetch_lyrics(
             &title,

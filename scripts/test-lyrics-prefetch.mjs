@@ -44,8 +44,9 @@ const fetchModule = await loadModule('../src/modules/lyrics/lyricsFetch.ts', {
 const { fetchAutomaticLyrics, fetchLyricsArgsFor } = fetchModule
 
 assert.deepEqual(fetchLyricsArgsFor({ id: 'netease:42', title: 'T', artist: 'A', durationMs: 183_900 }), {
-  title: 'T', artist: 'A', durationSecs: 183, audioPath: null, neteaseId: 42, qqSongMid: null, youtubeVideoId: null,
+  title: 'T', artist: 'A', durationSecs: 183, audioPath: null, neteaseId: 42, qqSongMid: null, youtubeVideoId: null, album: null,
 })
+assert.equal(fetchLyricsArgsFor({ id: 'youtube:v1', title: 'T', artist: 'A', album: 'Album' }).album, 'Album')
 assert.equal(fetchLyricsArgsFor({ id: 'qq:003abc', title: 'T', artist: 'A' }).qqSongMid, '003abc')
 assert.equal(fetchLyricsArgsFor({ id: 'youtube:dQw4w9', title: 'T', artist: 'A' }).youtubeVideoId, 'dQw4w9')
 assert.equal(fetchLyricsArgsFor({ id: 'netease:abc', title: 'T', artist: 'A' }).neteaseId, null, 'non-numeric NetEase ids must not become NaN')

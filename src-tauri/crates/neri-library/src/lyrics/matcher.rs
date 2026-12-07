@@ -794,9 +794,8 @@ fn for_youtube_detail(
     items
 }
 
-/// 带 LRC 时间戳的歌词原样解析；纯文本按时长均分（对齐 Android searchYouTubeMusic）。
-/// 均分出来的时间轴仍记为纯文本，和 LRCLIB 纯文本一样不参与格式加分和时间轴吻合判断；
-/// Android 先转成 LRC 再判格式，会把它当 LRC 计分
+/// 带 LRC 时间戳的歌词原样解析；纯文本按时长均分成 LRC 并按 LRC 计分（对齐 Android searchYouTubeMusic
+/// 的 plainLyricsToEditableLrc）。两边都不知道时长时没法均分，留作纯文本
 fn youtube_candidate(
     request: &MatchRequest,
     result: YtSearchResult,
@@ -822,10 +821,14 @@ fn youtube_candidate(
         } else {
             request.duration_ms
         };
-        (
-            super::manager::plain_text_to_lines(lyrics, span),
-            LyricFormat::Plain,
-        )
+        if span > 0 {
+            (spread_plain_lyrics(lyrics, span), LyricFormat::Lrc)
+        } else {
+            (
+                super::manager::plain_text_to_lines(lyrics, span),
+                LyricFormat::Plain,
+            )
+        }
     };
     if lines.is_empty() {
         return None;
@@ -842,6 +845,37 @@ fn youtube_candidate(
         format,
         cover_url: result.thumbnail_url.filter(|url| !url.trim().is_empty()),
     })
+}
+
+/// 非空行在整首时长内等分，最后一行收到时长末尾（对齐 Android convertPlainLyricsToEntries）
+fn spread_plain_lyrics(text: &str, span_ms: u64) -> Vec<LyricLine> {
+    let rows: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|row| !row.is_empty())
+        .collect();
+    let Some(interval) = span_ms.checked_div(rows.len() as u64) else {
+        return Vec::new();
+    };
+    let last = rows.len() - 1;
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let start_ms = index as u64 * interval;
+            LyricLine {
+                start_ms,
+                duration_ms: if index == last {
+                    span_ms - start_ms
+                } else {
+                    interval
+                },
+                text: row.to_owned(),
+                translation: None,
+                roman: None,
+                words: Vec::new(),
+            }
+        })
+        .collect()
 }
 
 // ---- 打分与排序（对齐 EditableLyricMatchPolicy） ----
@@ -2195,14 +2229,18 @@ mod tests {
             "First\n\n  Second  \nThird",
         )
         .unwrap();
-        assert_eq!(spread.format, LyricFormat::Plain);
+        assert_eq!(spread.format, LyricFormat::Lrc, "均分成 LRC 后按 LRC 计分");
         assert_eq!(
             spread
                 .lines
                 .iter()
-                .map(|line| (line.start_ms, line.text.as_str()))
+                .map(|line| (line.start_ms, line.duration_ms, line.text.as_str()))
                 .collect::<Vec<_>>(),
-            [(0, "First"), (30_000, "Second"), (60_000, "Third")],
+            [
+                (0, 30_000, "First"),
+                (30_000, 30_000, "Second"),
+                (60_000, 30_000, "Third")
+            ],
             "按搜索结果的时长均分"
         );
 
@@ -2216,12 +2254,69 @@ mod tests {
         assert_eq!(fallback.source_score, 0, "没有时长不给平台分");
         assert_eq!(fallback.cover_url, None);
 
+        let no_duration = youtube_candidate(
+            &MatchRequest {
+                duration_ms: 0,
+                ..request.clone()
+            },
+            youtube_hit("none", "Lemon", "米津玄師", 0),
+            "First\nSecond",
+        )
+        .unwrap();
+        assert_eq!(
+            no_duration.format,
+            LyricFormat::Plain,
+            "两边都没有时长时没法均分"
+        );
+
         assert!(youtube_candidate(
             &request,
             youtube_hit("blank", "Lemon", "米津玄師", 255_000),
             " \n "
         )
         .is_none());
+    }
+
+    #[test]
+    fn youtube_plain_lyrics_score_like_the_equivalent_lrc() {
+        let request = request("Lemon", "米津玄師", 255_000);
+        let rows: Vec<String> = (0..90).map(|index| format!("row {index}")).collect();
+        let plain = youtube_candidate(
+            &request,
+            youtube_hit("plain", "Lemon", "米津玄師", 255_000),
+            &rows.join("\n"),
+        )
+        .unwrap();
+        assert!(
+            plain.lines.iter().all(|line| line.start_ms < 255_000),
+            "行数再多也在歌曲时长内均分，不会越过时长"
+        );
+        let mut lrc = plain.clone();
+        lrc.id = "lrc".into();
+        lrc.format = LyricFormat::Lrc;
+        lrc.lines = parser::parse_lrc(
+            &plain
+                .lines
+                .iter()
+                .map(|line| {
+                    format!(
+                        "[{:02}:{:02}.{:02}]{}",
+                        line.start_ms / 60_000,
+                        line.start_ms / 1_000 % 60,
+                        line.start_ms % 1_000 / 10,
+                        line.text
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let plain = rank(&request, vec![plain]).remove(0);
+        let lrc = rank(&request, vec![lrc]).remove(0);
+        assert_eq!(plain.timeline_fit, TimelineFit::Fits);
+        assert_eq!(
+            plain.score, lrc.score,
+            "均分出来的纯文本和同样时间轴的 LRC 得分一致（对齐 Android）"
+        );
     }
 
     #[test]

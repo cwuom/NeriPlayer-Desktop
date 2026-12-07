@@ -11,7 +11,7 @@ use crate::lyrics::{FetchedLyrics, LyricSource, QqSongLyrics};
 use neri_common::error::AppResult;
 use neri_platform::api::lrclib::LrcLibClient;
 use neri_platform::api::netease::client::NeteaseClient;
-use neri_platform::api::qq::client::QqMusicClient;
+use neri_platform::api::qq::client::{QqMusicClient, QqSearchResult};
 use neri_platform::api::transport::FallbackHttp;
 use neri_platform::api::youtube::client::YouTubeClient;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,9 @@ pub struct LyricsManager {
     netease_csrf: String,
     /// 带登录态的网易云匹配器；网易云拒绝匿名搜索，调用方没给时退回只带 csrf 的客户端
     matcher: Option<LyricMatcher>,
+    /// YouTube 曲目自动匹配用的专辑名和逐词偏好（对齐 Android loadDurationMatchedExternalLyrics）
+    match_album: String,
+    prefer_word_timed: bool,
 }
 
 impl LyricsManager {
@@ -74,11 +77,7 @@ impl LyricsManager {
     }
 
     pub fn new(http: &reqwest::Client) -> Self {
-        Self {
-            transport: FallbackHttp::new(http, "lyrics"),
-            netease_csrf: String::new(),
-            matcher: None,
-        }
+        Self::with_transport(FallbackHttp::new(http, "lyrics"), String::new())
     }
 
     pub fn with_transport(transport: FallbackHttp, netease_csrf: String) -> Self {
@@ -86,12 +85,22 @@ impl LyricsManager {
             transport,
             netease_csrf,
             matcher: None,
+            match_album: String::new(),
+            // 与设置项「优先使用逐词歌词」的默认值一致，调用方没给偏好时沿用
+            prefer_word_timed: true,
         }
     }
 
     /// YouTube 曲目自动匹配网易云时用这个带登录态的客户端
     pub fn with_netease(mut self, netease: NeteaseClient) -> Self {
         self.matcher = Some(LyricMatcher::new(self.transport.clone(), netease));
+        self
+    }
+
+    /// YouTube 曲目自动匹配时带上曲目专辑和用户的逐词偏好
+    pub fn with_match_preferences(mut self, album: &str, prefer_word_timed: bool) -> Self {
+        self.match_album = album.trim().to_owned();
+        self.prefer_word_timed = prefer_word_timed;
         self
     }
 
@@ -358,15 +367,7 @@ impl LyricsManager {
                 &anonymous
             }
         };
-        let request = MatchRequest {
-            keyword: format!("{} {}", title.trim(), artist.trim()),
-            title: title.to_owned(),
-            artist: artist.to_owned(),
-            album: String::new(),
-            duration_ms,
-            prefer_word_timed: true,
-            sources: AUTOMATIC_MATCH_SOURCES.to_vec(),
-        };
+        let request = self.automatic_match_request(title, artist, duration_ms);
         let deadline = tokio::time::Instant::now() + AUTOMATIC_MATCH_BUDGET;
         for source in AUTOMATIC_MATCH_SOURCES {
             if tokio::time::Instant::now() >= deadline {
@@ -387,6 +388,18 @@ impl LyricsManager {
             }
         }
         None
+    }
+
+    fn automatic_match_request(&self, title: &str, artist: &str, duration_ms: u64) -> MatchRequest {
+        MatchRequest {
+            keyword: format!("{} {}", title.trim(), artist.trim()),
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            album: self.match_album.clone(),
+            duration_ms,
+            prefer_word_timed: self.prefer_word_timed,
+            sources: AUTOMATIC_MATCH_SOURCES.to_vec(),
+        }
     }
 
     async fn fetch_netease_lyrics(
@@ -659,17 +672,10 @@ impl LyricsManager {
         artist: &str,
         target_duration_ms: u64,
     ) -> Option<String> {
-        // 带上歌手一起搜, 避免「爱你」命中王心凌
-        let query = if artist.trim().is_empty() {
-            title.to_string()
-        } else {
-            format!("{} {}", title, artist)
-        };
-        let mut results = client.search(&query, 1, 15).await.ok().unwrap_or_default();
-        if results.is_empty() && !artist.trim().is_empty() {
-            // 回退仅标题, 但仍走时长硬门槛
-            results = client.search(title, 1, 15).await.ok()?;
-        }
+        let results = search_qq_candidates(title, artist, |query| async move {
+            client.search(&query, 1, 15).await
+        })
+        .await;
         if results.is_empty() {
             return None;
         }
@@ -805,6 +811,29 @@ impl LyricsManager {
             target_duration_ms
         );
         Some(best.0.id)
+    }
+}
+
+/// 带上歌手一起搜, 避免「爱你」命中王心凌；接口确实回了空列表再只按标题搜（仍走时长硬门槛）。
+/// 第一次就失败（网络、限流、被拦截）时不再补搜：每次搜索已含退避和换代理重试，再搜一遍只会拖慢后面的歌词源
+async fn search_qq_candidates<F, Fut>(title: &str, artist: &str, search: F) -> Vec<QqSearchResult>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = AppResult<Vec<QqSearchResult>>>,
+{
+    let with_artist = !artist.trim().is_empty();
+    let query = if with_artist {
+        format!("{} {}", title, artist)
+    } else {
+        title.to_string()
+    };
+    match search(query).await {
+        Ok(results) if !results.is_empty() || !with_artist => results,
+        Ok(_) => search(title.to_string()).await.unwrap_or_default(),
+        Err(error) => {
+            log::info!(target: "lyrics", "QQ search failed, skipping the title-only retry: {error}");
+            Vec::new()
+        }
     }
 }
 
@@ -1510,6 +1539,8 @@ mod tests {
     }
 
     use crate::lyrics::matcher::{LyricFormat, MatchCandidate, MatchRequest, MatchSource};
+    use neri_common::error::{AppError, AppResult};
+    use neri_platform::api::qq::client::QqSearchResult;
 
     fn youtube_candidate(
         source: MatchSource,
@@ -1591,6 +1622,130 @@ mod tests {
             ])
             .as_deref(),
             Some("Kugou:Lemon:米津玄师:256000")
+        );
+    }
+
+    #[test]
+    fn youtube_auto_match_follows_the_word_timed_preference_and_album() {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let defaults = super::LyricsManager::new(&http);
+        let request = defaults.automatic_match_request("Lemon", "米津玄師", 255_000);
+        assert!(request.prefer_word_timed, "调用方没给偏好时沿用设置默认值");
+        assert_eq!(request.album, "");
+
+        let manager = defaults.with_match_preferences(" STRAY SHEEP ", false);
+        let mut request = manager.automatic_match_request("Lemon", "米津玄師", 255_000);
+        assert_eq!(request.album, "STRAY SHEEP");
+        assert!(!request.prefer_word_timed);
+
+        let fitting = "[00:01.00]a\n[01:30.00]b\n[04:00.00]c";
+        let line_timed =
+            youtube_candidate(MatchSource::Netease, "Lemon", "米津玄师", 255_000, fitting);
+        // 歌词内容不同，免得两份候选被当成同一份去重
+        let mut word_timed = youtube_candidate(
+            MatchSource::Netease,
+            "Lemon",
+            "米津玄师",
+            259_000,
+            "[00:01.00]x\n[01:30.00]y\n[04:00.00]z",
+        );
+        for line in &mut word_timed.lines {
+            line.duration_ms = 1_000;
+            line.words = vec![crate::lyrics::parser::LyricWord {
+                start_ms: line.start_ms,
+                duration_ms: 1_000,
+                text: line.text.clone(),
+            }];
+        }
+        word_timed.format = LyricFormat::Yrc;
+        let pick = |request: &MatchRequest| {
+            super::select_automatic_match(
+                request,
+                crate::lyrics::matcher::rank(request, vec![line_timed.clone(), word_timed.clone()]),
+            )
+            .map(|found| found.id)
+        };
+        assert_eq!(
+            pick(&request),
+            Some(line_timed.id.clone()),
+            "关掉逐词偏好时逐字结果不加分，按时长更接近的选"
+        );
+        request.prefer_word_timed = true;
+        assert_eq!(pick(&request), Some(word_timed.id.clone()));
+    }
+
+    #[tokio::test]
+    async fn youtube_auto_match_needs_a_known_track_duration_like_android() {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let manager = super::LyricsManager::new(&http);
+        assert!(manager
+            .fetch_matched_external("Lemon", "米津玄師", 0)
+            .await
+            .is_none());
+    }
+
+    fn qq_hit(song_mid: &str) -> QqSearchResult {
+        QqSearchResult {
+            song_mid: song_mid.into(),
+            song_name: "Lemon".into(),
+            artists: vec!["米津玄師".into()],
+            album_name: String::new(),
+            album_mid: None,
+            singer_mid: None,
+            duration_ms: 255_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn qq_search_retries_title_only_after_an_empty_answer_but_not_after_a_failure() {
+        let run = |first: fn() -> AppResult<Vec<QqSearchResult>>, artist: &'static str| async move {
+            let queries = std::sync::Mutex::new(Vec::new());
+            let found = super::search_qq_candidates("Lemon", artist, |query| {
+                let first_call = {
+                    let mut queries = queries.lock().unwrap();
+                    queries.push(query);
+                    queries.len() == 1
+                };
+                async move {
+                    if first_call {
+                        first()
+                    } else {
+                        Ok(vec![qq_hit("title-only")])
+                    }
+                }
+            })
+            .await;
+            let ids: Vec<String> = found.into_iter().map(|hit| hit.song_mid).collect();
+            (ids, queries.into_inner().unwrap())
+        };
+
+        assert_eq!(
+            run(|| Ok(Vec::new()), "米津玄師").await,
+            (
+                vec!["title-only".to_owned()],
+                vec!["Lemon 米津玄師".to_owned(), "Lemon".to_owned()]
+            )
+        );
+        assert_eq!(
+            run(
+                || Err(AppError::Api("QQ Music HTTP 429".into())),
+                "米津玄師"
+            )
+            .await,
+            (Vec::new(), vec!["Lemon 米津玄師".to_owned()]),
+            "第一次搜索失败时不再补搜"
+        );
+        assert_eq!(
+            run(|| Ok(vec![qq_hit("with-artist")]), "米津玄師").await,
+            (
+                vec!["with-artist".to_owned()],
+                vec!["Lemon 米津玄師".to_owned()]
+            )
+        );
+        assert_eq!(
+            run(|| Ok(Vec::new()), " ").await,
+            (Vec::new(), vec!["Lemon".to_owned()]),
+            "没有歌手时只搜一次标题"
         );
     }
 

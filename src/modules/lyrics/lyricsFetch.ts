@@ -22,6 +22,9 @@ export interface FetchLyricsArgs {
   neteaseId: number | null
   qqSongMid: string | null
   youtubeVideoId: string | null
+  /** YouTube 曲目自动匹配用（对齐 Android loadDurationMatchedExternalLyrics），不传时后端按默认偏好 */
+  album?: string | null
+  preferWordTimed?: boolean
 }
 
 interface BackendFetchedLyrics {
@@ -43,6 +46,7 @@ interface AutomaticLyricsTrack {
   id: string
   title: string
   artist: string
+  album?: string | null
   durationMs?: number | null
   audioUrl?: string | null
 }
@@ -59,6 +63,7 @@ export function fetchLyricsArgsFor(track: AutomaticLyricsTrack): FetchLyricsArgs
     neteaseId: Number.isFinite(neteaseId) && neteaseId > 0 ? neteaseId : null,
     qqSongMid: track.id.startsWith('qq:') ? track.id.slice('qq:'.length) || null : null,
     youtubeVideoId: track.id.startsWith('youtube:') ? track.id.slice('youtube:'.length) || null : null,
+    album: track.album || null,
   }
 }
 
@@ -99,7 +104,7 @@ async function fetchAutomaticLyricsByTitle(
     }).catch(() => null)
     if (wordTimed && hasWordTimedLyrics(wordTimed.lines)) return wordTimed
   }
-  return fetchLyrics(fetchLyricsArgsFor(track))
+  return fetchLyrics({ ...fetchLyricsArgsFor(track), preferWordTimed })
 }
 
 const PREFERRED_MATCH_SOURCES: Record<Exclude<DefaultLyricSource, 'automatic'>, LyricMatchSource> = {

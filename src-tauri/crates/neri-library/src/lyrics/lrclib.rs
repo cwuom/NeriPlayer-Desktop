@@ -110,7 +110,7 @@ pub async fn search_lyrics(
         .into_iter()
         .take(MAX_SEARCH_LOOKUP_QUERIES)
     {
-        let results = match client.search(&query).await {
+        let results = match client.search_skipping_http_errors(&query).await {
             Ok(results) => results,
             Err(error) => {
                 log::info!(target: "lyrics", "LRCLIB search failed: {error}");
@@ -232,12 +232,20 @@ fn normalize_lookup_text(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lyrics::external::tests::{fixture_server, Requests};
+    use crate::lyrics::external::tests::{fixture_server_with_status, Requests};
     use neri_platform::api::transport::FallbackHttp;
 
     fn fixture(bodies: &[&str]) -> (LrcLibClient, Requests) {
-        let (base, requests, _) =
-            fixture_server(bodies.iter().map(|body| body.to_string()).collect());
+        fixture_with_status(&bodies.iter().map(|body| (200, *body)).collect::<Vec<_>>())
+    }
+
+    fn fixture_with_status(replies: &[(u16, &str)]) -> (LrcLibClient, Requests) {
+        let (base, requests, _) = fixture_server_with_status(
+            replies
+                .iter()
+                .map(|(status, body)| (*status, body.to_string()))
+                .collect(),
+        );
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let client = LrcLibClient::with_transport(FallbackHttp::new(&http, "lrclib-test"))
             .with_base_url(base);
@@ -277,6 +285,39 @@ mod tests {
         let (client, _) = fixture(&[&body]);
         let found = search_lyrics(&client, "Signal", "Artist One", 180).await;
         assert_eq!(found.unwrap().synced.as_deref(), Some("[00:00.00]matched"));
+    }
+
+    #[tokio::test]
+    async fn search_moves_on_to_the_next_query_after_an_http_error() {
+        let body = format!(
+            "[{}]",
+            record("Signal", "Artist One", 180, "[00:00.00]matched")
+        );
+        let (client, requests) = fixture_with_status(&[(503, "busy"), (200, body.as_str())]);
+        let found = search_lyrics(
+            &client,
+            "Signal (Official Video)",
+            "Artist One feat. Guest",
+            180,
+        )
+        .await;
+        assert_eq!(found.unwrap().synced.as_deref(), Some("[00:00.00]matched"));
+        assert_eq!(
+            requested(&requests, "q"),
+            [
+                "Signal Artist One",
+                "Signal (Official Video) Artist One feat. Guest"
+            ]
+        );
+
+        let (client, requests) =
+            fixture_with_status(&[(200, "<html>portal</html>"), (200, body.as_str())]);
+        assert_eq!(
+            search_lyrics(&client, "Signal", "Artist One", 180).await,
+            None,
+            "响应不是 JSON 时与 Android 一样整体放弃"
+        );
+        assert_eq!(requested(&requests, "q"), ["Signal Artist One"]);
     }
 
     #[tokio::test]
