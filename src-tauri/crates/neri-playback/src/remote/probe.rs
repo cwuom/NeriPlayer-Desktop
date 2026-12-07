@@ -175,13 +175,15 @@ pub(super) async fn probe_range_head(
     allow_early: bool,
 ) -> AppResult<ProbeHead> {
     let range_end = initial_block_bytes.max(1).saturating_sub(1);
-    let mut response = client
-        .get(url)
-        .header(REFERER, referer)
-        .header(USER_AGENT, playback_user_agent(url))
-        .header(RANGE, format!("bytes=0-{}", range_end))
-        .timeout(REMOTE_PROBE_TIMEOUT)
-        .send()
+    let mut response = redirect::shared()
+        .send(url, RedirectRoute::Reuse, |target| {
+            client
+                .get(target)
+                .header(REFERER, referer)
+                .header(USER_AGENT, playback_user_agent(url))
+                .header(RANGE, format!("bytes=0-{}", range_end))
+                .timeout(REMOTE_PROBE_TIMEOUT)
+        })
         .await
         .map_err(AppError::Network)?;
 
@@ -268,8 +270,13 @@ pub(super) fn continue_probe_in_background(
                 }
             }
         };
+        // 中途断开时已收到的前缀照样入缓存，读的人只补拉剩下的部分
+        let kept = complete
+            || (!inner.playback_cancelled() && !data.is_empty() && data.len() < expected_len);
         if complete {
             inner.record_fetch_success(end.saturating_add(1), started.elapsed().as_millis() as u64);
+        }
+        if kept {
             if let Ok(mut cache) = inner.cache.lock() {
                 if !cache_contains_position(&cache, start) {
                     cache.push(CachedSegment {
@@ -283,7 +290,7 @@ pub(super) fn continue_probe_in_background(
             write_disk_range(&inner, start, &data);
         }
         release_prefetch_start(&inner, start, &entry);
-        if complete {
+        if kept {
             replenish_prefetch_window(&inner, start);
         }
     });

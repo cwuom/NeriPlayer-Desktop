@@ -20,6 +20,7 @@ use symphonia::default::{get_codecs, get_probe};
 
 use crate::pcm::{PcmSeekError, PcmSource};
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::youtube::playback::redirect::{self, RedirectRoute};
 
 // 按职责拆分的子模块，通过 `use super::*` 共享本模块的类型与常量
 mod cache;
@@ -81,6 +82,8 @@ const REMOTE_REQUEST_TIMEOUT_CEILING: Duration = Duration::from_secs(60);
 /// 上限 1MB 防止快网把单请求撑到超时边缘
 const REMOTE_MIN_BLOCK_BYTES: u64 = 64 * 1024;
 const REMOTE_ADAPTIVE_MAX_BLOCK_BYTES: u64 = 1024 * 1024;
+/// 416 缩块重试的下限（对齐 Android ResumableHttpRangeSupport 的 128KiB）
+const REMOTE_RANGE_SHRINK_MIN_BYTES: u64 = 128 * 1024;
 /// 自适应选块目标：按近期吞吐估计，块应能在 ~8s 内完成（远小于超时预算）
 const REMOTE_BLOCK_FILL_TARGET_SECS: u64 = 8;
 /// 吞吐 EWMA 新样本权重（百分数）：0.3 兼顾收敛速度与抗单样本抖动
@@ -316,6 +319,8 @@ struct RemoteAudioInner {
     /// 媒体码率估算（bytes/s，total_len/duration_hint）；0 表示未知。
     /// 预取并发降级用：EWMA 低于码率说明链路喂不饱解码，带宽应让给需求读
     bitrate_bps: u64,
+    /// 远端（代理）只接受的最大区间；0 表示没有限制。416 缩块成功后记下，本次播放后续的块不再先撞一次 416
+    range_block_cap: AtomicU64,
     playback_generation: Arc<AtomicU64>,
     expected_generation: u64,
 }
@@ -355,6 +360,21 @@ impl RemoteAudioInner {
             ewma_bps_after_failure(old, requested_bytes, elapsed_ms),
             Ordering::Release,
         );
+    }
+
+    fn limit_range_block(&self, accepted_len: u64) {
+        let _ = self
+            .range_block_cap
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cap| {
+                (cap == 0 || accepted_len < cap).then_some(accepted_len)
+            });
+    }
+
+    fn capped_block_bytes(&self, len: u64) -> u64 {
+        match self.range_block_cap.load(Ordering::Acquire) {
+            0 => len,
+            cap => len.min(cap),
+        }
     }
 
     fn playback_cancelled(&self) -> bool {

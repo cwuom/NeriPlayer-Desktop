@@ -218,6 +218,7 @@ impl RemoteAudioSource {
             virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(initial_throughput_bps),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: total_len
                 .saturating_mul(1000)
                 .checked_div(duration_hint_ms)
@@ -716,7 +717,9 @@ impl RemoteAudioSource {
         // 慢网自适应：按近期吞吐缩块（8s 可完成），mode 块只作上限；
         // 无样本时保持 mode 默认块，冷启动行为不变
         let block = adaptive_block_bytes(self.inner.throughput_bps(), mode_block, mode_block);
-        let wanted = wanted_len.max(block as usize) as u64;
+        let wanted = self
+            .inner
+            .capped_block_bytes(wanted_len.max(block as usize) as u64);
         let end = physical
             .saturating_add(wanted)
             .saturating_sub(1)

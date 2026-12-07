@@ -364,6 +364,105 @@ fn a_broken_probe_tail_is_refetched_by_the_reader() {
     server.join().unwrap();
 }
 
+/// 首包剩下的部分传到一半断了：已经收到的那段留在缓存里，读的人只从断开处补拉
+#[test]
+fn a_broken_probe_tail_keeps_its_received_prefix() {
+    let mut body = b"fLaC".to_vec();
+    body.extend(
+        (0..(super::REMOTE_INITIAL_BLOCK_BYTES as usize - 4)).map(|index| (index % 239) as u8),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/broken-tail.flac", listener.local_addr().unwrap());
+    let served = body.clone();
+    let follow_up_starts = Arc::new(Mutex::new(Vec::new()));
+    let starts = Arc::clone(&follow_up_starts);
+    let server = thread::spawn(move || {
+        let read_range = |stream: &mut std::net::TcpStream| {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = stream.read(&mut chunk).unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..count]);
+            }
+            let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let range = text
+                .split("range: bytes=")
+                .nth(1)
+                .and_then(|rest| rest.lines().next())
+                .unwrap_or("0-")
+                .to_owned();
+            let (start, end) = range.split_once('-').unwrap();
+            (
+                start.trim().parse::<usize>().unwrap(),
+                end.trim().parse::<usize>().unwrap_or(usize::MAX),
+            )
+        };
+        let (mut first, _) = listener.accept().unwrap();
+        read_range(&mut first);
+        let header = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            served.len() - 1, served.len(), served.len(),
+        );
+        first.write_all(header.as_bytes()).unwrap();
+        // 先给够提前返回的量，再补一段进后台续收，然后断开
+        first.write_all(&served[..33 * 1024]).unwrap();
+        first.flush().unwrap();
+        thread::sleep(Duration::from_millis(150));
+        first.write_all(&served[33 * 1024..40 * 1024]).unwrap();
+        first.flush().unwrap();
+        thread::sleep(Duration::from_millis(150));
+        drop(first);
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let (start, end) = read_range(&mut stream);
+            starts.lock().unwrap().push(start);
+            let end = end.min(served.len() - 1);
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len(), end - start + 1,
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(&served[start..=end]).unwrap();
+            if end == served.len() - 1 {
+                break;
+            }
+        }
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut source = runtime
+        .block_on(RemoteAudioSource::open(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            url,
+            String::new(),
+            None,
+            0,
+            Arc::new(AtomicU64::new(1)),
+            1,
+        ))
+        .unwrap();
+    // 等后台续收撞上断开
+    thread::sleep(Duration::from_millis(500));
+
+    let mut read_back = Vec::new();
+    source.read_to_end(&mut read_back).unwrap();
+    assert!(read_back == body);
+    drop(source);
+    server.join().unwrap();
+    assert_eq!(follow_up_starts.lock().unwrap().first(), Some(&(40 * 1024)));
+}
+
 /// 点下去时预开还在路上：正式打开等它出结果，不对同一主机再发一次首包请求
 #[test]
 fn open_joins_a_prewarm_that_is_still_in_flight() {
@@ -627,6 +726,7 @@ fn duplicate_prefetch_sequence_is_rejected_before_task_submission() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
@@ -681,6 +781,7 @@ fn demand_read_waits_for_matching_prefetch_instead_of_downloading_twice() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation,
         expected_generation: 1,
@@ -744,6 +845,7 @@ fn demand_read_shares_inflight_range_covering_its_offset() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
@@ -809,6 +911,7 @@ fn epoch_invalidation_releases_inflight_waiters_immediately() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
@@ -880,6 +983,7 @@ fn claim_rejects_offset_covered_by_inflight_range() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
@@ -1038,6 +1142,7 @@ fn superseded_remote_source_cancels_before_network_or_cache_io() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::clone(&playback_generation),
         expected_generation: 1,
@@ -1086,6 +1191,7 @@ fn stopped_session_cancels_remote_read_without_changing_track_generation() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation,
         expected_generation: 1,
@@ -1142,6 +1248,7 @@ fn fragmented_mp4_starts_progressively_and_promotes_for_seek() {
             virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1196,6 +1303,7 @@ fn long_form_progressive_promotes_to_standard_seekable() {
             virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1280,6 +1388,7 @@ fn long_form_prefers_virtual_body_before_and_after_promote() {
             virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(Some(index)),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1324,6 +1433,7 @@ fn virtual_body_media_source_seekable_after_open_only() {
             virtual_body_origin: AtomicU64::new(5_000),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1405,6 +1515,7 @@ fn sniffed_fragments_must_not_enable_virtual_body_seek() {
             // 嗅探路径不建索引，交给 symphonia 原生 sidx 定位
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1486,6 +1597,7 @@ fn fragmented_streams_seek_through_the_virtual_body() {
                     exact_times: true,
                 })),
                 throughput_ewma_bps: AtomicU64::new(0),
+                range_block_cap: AtomicU64::new(0),
                 bitrate_bps: 0,
                 playback_generation: Arc::new(AtomicU64::new(1)),
                 expected_generation: 1,
@@ -1630,6 +1742,7 @@ fn yt_virtual_body_end_to_end_decodes_real_bytes() {
             virtual_body_origin: AtomicU64::new(25_212_301),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1694,6 +1807,7 @@ fn reads_never_cross_the_virtual_body_boundary() {
             virtual_body_origin: AtomicU64::new(ORIGIN),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1750,6 +1864,7 @@ fn virtual_body_reports_the_full_remaining_length() {
             virtual_body_origin: AtomicU64::new(57_047_830),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1855,6 +1970,7 @@ fn virtual_body_maps_logical_header_and_body() {
             virtual_body_origin: AtomicU64::new(5_000),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1905,6 +2021,7 @@ fn virtual_body_normalizes_absolute_sample_seeks() {
             virtual_body_origin: AtomicU64::new(54_947_352),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -1983,6 +2100,7 @@ fn virtual_body_seek_uses_logical_sample_offsets() {
             virtual_body_origin: AtomicU64::new(5_000),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
+            range_block_cap: AtomicU64::new(0),
             bitrate_bps: 0,
             playback_generation: Arc::new(AtomicU64::new(1)),
             expected_generation: 1,
@@ -2274,6 +2392,7 @@ fn invalidate_prefetch_epoch_clears_in_flight_and_allows_reclaim() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
@@ -2329,6 +2448,7 @@ fn trim_cache_keeps_protected_tail_segments() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
@@ -2856,10 +2976,14 @@ fn halved_fetch_len_bottoms_out_at_min_block() {
 /// 记录到的 range 请求列表 (start, end)
 type SeenRanges = Arc<Mutex<Vec<(u64, u64)>>>;
 
-/// 本地 range 服务器：前 fail_first 个请求发送响应头后只回半个 body
+/// 本地 range 服务器：前 fail_first 个请求发送响应头后只回 failed_payload(块长) 字节
 /// 即断开（模拟慢网下 per-request 超时打断 body 读取的传输中断），
 /// 之后的请求正常完整响应；记录每个请求的 range 供断言
-fn spawn_flaky_range_server(body: Arc<Vec<u8>>, fail_first: usize) -> (String, SeenRanges) {
+fn spawn_flaky_range_server(
+    body: Arc<Vec<u8>>,
+    fail_first: usize,
+    failed_payload: fn(usize) -> usize,
+) -> (String, SeenRanges) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind range server");
     let addr = listener.local_addr().expect("range server addr");
     let requests: Arc<Mutex<Vec<(u64, u64)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2908,7 +3032,7 @@ fn spawn_flaky_range_server(body: Arc<Vec<u8>>, fail_first: usize) -> (String, S
             }
             served += 1;
             let payload = if served <= fail_first {
-                &slice[..slice.len() / 2]
+                &slice[..failed_payload(slice.len())]
             } else {
                 slice
             };
@@ -2926,8 +3050,9 @@ fn spawn_flaky_range_server(body: Arc<Vec<u8>>, fail_first: usize) -> (String, S
 fn demand_fetch_retries_transient_failures_with_halved_blocks() {
     let total_len: u64 = 1024 * 1024;
     let body: Arc<Vec<u8>> = Arc::new((0..total_len).map(|index| (index % 251) as u8).collect());
-    // 前两个请求（256KB、128KB）中途断开，第三个（64KB）放行
-    let (url, requests) = spawn_flaky_range_server(Arc::clone(&body), 2);
+    // 前两个请求（256KB、128KB）发完响应头就断开、一个字节都没给，第三个（64KB）放行。
+    // 收到过数据的中断不折半重拉，见 interrupted_range_keeps_the_received_prefix_and_resumes_at_its_end
+    let (url, requests) = spawn_flaky_range_server(Arc::clone(&body), 2, |_| 0);
     let inner = Arc::new(RemoteAudioInner {
         // 必须绕过系统代理：本地回环服务器走代理会拿到 502
         client: reqwest::Client::builder()
@@ -2957,6 +3082,7 @@ fn demand_fetch_retries_transient_failures_with_halved_blocks() {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
@@ -2983,6 +3109,151 @@ fn demand_fetch_retries_transient_failures_with_halved_blocks() {
     assert!(inner.in_flight.lock().expect("in-flight lock").is_empty());
     // 成功样本已混入吞吐估计，供后续自适应选块
     assert!(inner.throughput_bps() > 0);
+}
+
+/// 只开需求读、不起预取，请求序列完全由读的人决定
+fn demand_only_inner(
+    client: reqwest::Client,
+    url: String,
+    total_len: u64,
+) -> Arc<RemoteAudioInner> {
+    let mut inner = Arc::try_unwrap(forbidden_test_inner(url, total_len))
+        .ok()
+        .unwrap();
+    inner.client = client;
+    inner.prefetch_window = PrefetchWindow {
+        low_water_bytes: 0,
+        target_bytes: 0,
+    };
+    Arc::new(inner)
+}
+
+fn demand_source(inner: &Arc<RemoteAudioInner>) -> RemoteAudioSource {
+    RemoteAudioSource {
+        inner: Arc::clone(inner),
+        pos: 0,
+        access_mode: RemoteAccessMode::StandardSeekable,
+        read_cancellation: None,
+    }
+}
+
+/// 对齐 Android 断流续读：块传到一半断开时已收到的前缀留在缓存里，下一次从断开处接着要，不从块头重拉
+#[test]
+fn interrupted_range_keeps_the_received_prefix_and_resumes_at_its_end() {
+    let total_len: u64 = 1024 * 1024;
+    let body: Arc<Vec<u8>> = Arc::new((0..total_len).map(|index| (index % 251) as u8).collect());
+    let (url, requests) = spawn_flaky_range_server(Arc::clone(&body), 1, |len| len / 2);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let inner = demand_only_inner(client, url, total_len);
+    let mut source = demand_source(&inner);
+    let mut read_back = vec![0u8; 131_072 + 4];
+
+    source.read_exact(&mut read_back).unwrap();
+
+    assert!(read_back[..] == body[..read_back.len()]);
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0], (0, 262_143));
+    assert_eq!(requests[1].0, 131_072, "第二次要从已收到的末尾接着要");
+}
+
+/// 超过 max_len 的 range 回 416（模拟只放行小区间的代理），其余按 206 正常切片
+fn spawn_range_limit_server(
+    body: Arc<Vec<u8>>,
+    max_len: u64,
+) -> (std::net::SocketAddr, SeenRanges) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind range server");
+    let addr = listener.local_addr().expect("range server addr");
+    let requests: SeenRanges = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 2048];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => request.extend_from_slice(&chunk[..count]),
+                }
+            }
+            let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let Some((start, end)) = text
+                .lines()
+                .find_map(|line| line.strip_prefix("range: bytes="))
+                .and_then(|range| range.trim().split_once('-'))
+                .map(|(start, end)| (start.parse::<u64>().unwrap(), end.parse::<u64>().unwrap()))
+            else {
+                continue;
+            };
+            seen.lock().unwrap().push((start, end));
+            let total = body.len() as u64;
+            if end - start + 1 > max_len {
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                );
+                continue;
+            }
+            let end = end.min(total - 1);
+            let slice = &body[start as usize..=end as usize];
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                slice.len(),
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(slice);
+        }
+    });
+    (addr, requests)
+}
+
+/// 对齐 Android #707：网易云 FLAC 经代理时大区间回 416，逐级减半到代理接受的大小，之后的块直接按它要
+#[test]
+fn netease_flac_416_shrinks_the_range_and_remembers_the_accepted_block() {
+    let total_len: u64 = 1024 * 1024;
+    let body: Arc<Vec<u8>> = Arc::new((0..total_len).map(|index| (index % 241) as u8).collect());
+    let (addr, requests) = spawn_range_limit_server(Arc::clone(&body), 131_072);
+    // 只把网易云的主机名解析到回环上的假服务，不碰真实网络
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve(
+            "m801.music.126.net",
+            std::net::SocketAddr::new(addr.ip(), 0),
+        )
+        .build()
+        .unwrap();
+    let url = format!("http://m801.music.126.net:{}/music/song.flac", addr.port());
+    let inner = demand_only_inner(client, url, total_len);
+    let mut source = demand_source(&inner);
+    let mut read_back = vec![0u8; 131_072 + 4];
+
+    source.read_exact(&mut read_back).unwrap();
+
+    assert!(read_back[..] == body[..read_back.len()]);
+    assert_eq!(
+        requests.lock().unwrap().clone(),
+        vec![(0, 262_143), (0, 131_071), (131_072, 262_143)],
+    );
+    assert_eq!(inner.range_block_cap.load(Ordering::Acquire), 131_072);
+}
+
+/// 不在已知场景里的来源，416 仍是内容长度变化，直接交给上层刷新直链
+#[test]
+fn range_416_from_other_sources_fails_without_shrinking() {
+    let total_len: u64 = 1024 * 1024;
+    let body: Arc<Vec<u8>> = Arc::new(vec![7u8; total_len as usize]);
+    let (addr, requests) = spawn_range_limit_server(body, 131_072);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let inner = demand_only_inner(client, format!("http://{addr}/music/song.flac"), total_len);
+    let mut source = demand_source(&inner);
+    let mut bytes = [0u8; 4];
+
+    let error = source.read_exact(&mut bytes).unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("416"));
+    assert_eq!(requests.lock().unwrap().clone(), vec![(0, 262_143)]);
+    assert_eq!(inner.range_block_cap.load(Ordering::Acquire), 0);
 }
 
 /// 起始偏移 >= forbid_from 的 range 一律回 403（模拟 googlevideo
@@ -3077,6 +3348,7 @@ fn forbidden_test_inner(url: String, total_len: u64) -> Arc<RemoteAudioInner> {
         virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
+        range_block_cap: AtomicU64::new(0),
         bitrate_bps: 0,
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,

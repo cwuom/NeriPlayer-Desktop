@@ -20,6 +20,7 @@ use super::host::{PoTokenRequest, SharedYouTubeHost};
 use std::sync::LazyLock;
 
 mod health;
+pub mod redirect;
 mod rejections;
 mod tail_probe;
 use health::{usable_profiles, ClientHealth};
