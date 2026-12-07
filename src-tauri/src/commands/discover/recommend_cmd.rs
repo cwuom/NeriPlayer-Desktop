@@ -2,7 +2,8 @@
 use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
 use neri_platform::api::bilibili::client::{
-    BiliFavoriteFolderContents, BiliFavoriteVideo, BiliWatchLaterList,
+    BiliFavoriteFolderContents, BiliFavoriteVideo, BiliMusicRank, BiliMusicRankPeriod,
+    BiliWatchLaterList,
 };
 use neri_platform::auth::state::AuthState;
 use serde::Serialize;
@@ -399,6 +400,42 @@ pub async fn get_bili_watch_later(
     Ok(list.into())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliMusicRankLoad {
+    period: BiliMusicRankPeriod,
+    tracks: Vec<TrackInfo>,
+}
+
+impl From<BiliMusicRank> for BiliMusicRankLoad {
+    fn from(rank: BiliMusicRank) -> Self {
+        Self {
+            period: rank.period,
+            tracks: rank.videos.into_iter().map(bili_favorite_track).collect(),
+        }
+    }
+}
+
+/// 首页 B 站版权音乐榜的最新一期：list_type 1 为热门榜、2 为原创榜（对齐 Android）
+#[tauri::command]
+pub async fn get_bili_music_rank(
+    list_type: u32,
+    state: State<'_, AppState>,
+) -> AppResult<BiliMusicRankLoad> {
+    Ok(state
+        .bilibili()
+        .get_latest_music_rank(list_type)
+        .await?
+        .into())
+}
+
+/// 首页 B 站音乐分区热门视频榜
+#[tauri::command]
+pub async fn get_bili_music_hot(state: State<'_, AppState>) -> AppResult<Vec<TrackInfo>> {
+    let videos = state.bilibili().get_music_hot_rank_videos().await?;
+    Ok(videos.into_iter().map(bili_favorite_track).collect())
+}
+
 /// 获取网易云歌单完整详情（含大歌单分页补全）
 #[tauri::command]
 pub async fn get_netease_playlist_detail(
@@ -681,7 +718,8 @@ mod tests {
     use super::{
         append_collected_page, append_song_batch, bili_login_account_mid,
         load_for_watch_later_account, merge_extra_tracks, AuthState, BiliFavoriteFolderContents,
-        BiliFavoriteFolderLoad, BiliFavoriteVideo, BiliWatchLaterList, BiliWatchLaterLoad,
+        BiliFavoriteFolderLoad, BiliFavoriteVideo, BiliMusicRank, BiliMusicRankLoad,
+        BiliMusicRankPeriod, BiliWatchLaterList, BiliWatchLaterLoad,
         BILI_WATCH_LATER_ACCOUNT_CHANGED,
     };
     use neri_platform::auth::state::{BiliAuth, CookieEntry};
@@ -720,6 +758,36 @@ mod tests {
             "https://i0.hdslb.com/5.jpg"
         );
         assert!(value["tracks"][1]["cover_url"].is_null());
+    }
+
+    #[test]
+    fn bili_music_rank_load_keeps_the_period_and_the_rank_order() {
+        let video = |aid: u64| BiliFavoriteVideo {
+            aid,
+            bvid: format!("BV{aid}"),
+            title: format!("Song {aid}"),
+            uploader: "官方账号".into(),
+            uploader_mid: 6,
+            cover: String::new(),
+            duration_sec: 180,
+        };
+        let load = BiliMusicRankLoad::from(BiliMusicRank {
+            period: BiliMusicRankPeriod {
+                id: 262,
+                period_number: 48,
+                publish_time_sec: 1_795_000_000,
+            },
+            videos: vec![video(2), video(1)],
+        });
+        let value = serde_json::to_value(load).unwrap();
+
+        assert_eq!(
+            value["period"],
+            json!({ "id": 262, "periodNumber": 48, "publishTimeSec": 1_795_000_000_u64 })
+        );
+        assert_eq!(value["tracks"][0]["id"], "bilibili:BV2");
+        assert_eq!(value["tracks"][1]["id"], "bilibili:BV1");
+        assert_eq!(value["tracks"][0]["artist"], "官方账号");
     }
 
     fn bili_auth(cookies: &[(&str, &str)], mid: Option<u64>) -> AuthState {

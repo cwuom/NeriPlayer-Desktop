@@ -30,6 +30,9 @@ import { buildYoutubeHomeSections } from '@/modules/youtube/youtubeHomeLayout'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { biliPlaylistKindOf } from '@/modules/library/biliLibraryPlaylists'
 import { platformPlaylistFavoriteTarget, type PlatformPlaylistSummary } from '@/modules/library/playlistFavorite'
+import {
+  BILI_MUSIC_HOT_SECTION, BILI_MUSIC_RANK_SECTION, BILI_MUSIC_RANK_TYPES, createBiliMusicHome,
+} from '@/modules/library/biliMusicHome'
 
 const router = useRouter()
 const player = usePlayerStore()
@@ -92,6 +95,7 @@ onActivated(() => {
   homeActive.value = true
   void loadContinuePlaylists()
   refreshNeteaseHome()
+  if (showBiliMusic.value) void biliMusic.refresh()
 })
 onDeactivated(() => {
   homeActive.value = false
@@ -161,6 +165,24 @@ watch([() => settings.internationalizationEnabled, () => auth.netease], (_, prev
   if (accountChanged) neteaseSessionRevision++
   refreshNeteaseHome(accountChanged)
 }, { immediate: true })
+
+// B 站音乐榜和音乐热门与网易云首页一样只在非国际化模式下显示（对齐 Android）
+const biliMusic = createBiliMusicHome()
+const showBiliMusic = computed(() => !settings.internationalizationEnabled)
+watch(showBiliMusic, show => {
+  if (show) void biliMusic.refresh()
+  else biliMusic.reset()
+}, { immediate: true })
+const biliRankPeriod = computed(() => {
+  const period = biliMusic.state.rankPeriod
+  if (!period?.periodNumber) return null
+  const updated = period.publishTimeSec > 0
+    ? new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium' }).format(new Date(period.publishTimeSec * 1000)) : ''
+  return {
+    label: t('home.bili_music_rank_period', { period: period.periodNumber }),
+    updated: updated ? t('home.bili_music_rank_updated', { time: updated }) : undefined,
+  }
+})
 
 // 搜索框里提示当前实际绑定的快捷键（默认 Ctrl/⌘+F，可在设置里改）
 const searchShortcutLabel = computed(() => {
@@ -244,11 +266,13 @@ const bilibiliPlaylists = computed(() =>
 const showYoutubeFeed = computed(() => settings.internationalizationEnabled && auth.youtube.loggedIn)
 const youtubeHomeSections = computed(() => buildYoutubeHomeSections(recommend.homeFeedShelves))
 const homeRefreshing = computed(() => continueLoading.value || (settings.internationalizationEnabled
-  ? recommend.homeFeedLoading : Object.values(homeFeed.sections).some(section => section.loading)))
+  ? recommend.homeFeedLoading : Object.values(homeFeed.sections).some(section => section.loading)
+    || biliMusic.state.rank.loading || biliMusic.state.hot.loading))
 
 function refreshHome() {
   void loadContinuePlaylists()
   refreshNeteaseHome(true)
+  if (showBiliMusic.value) void biliMusic.refresh(true)
   if (showYoutubeFeed.value) void recommend.fetchHomeFeed()
   if (!settings.internationalizationEnabled && auth.bilibili.loggedIn) void recommend.fetchUserPlaylists('bilibili')
 }
@@ -498,6 +522,40 @@ function formatNotifTime(ts: number): string {
           <span class="shelf-meta">{{ t('player.track_count', { count: playlist.trackCount }) }}</span>
         </button>
       </HomeShelf>
+    </template>
+
+    <template v-if="showBiliMusic">
+      <!-- 榜单分区一直显示，切到空榜时还能切回来 -->
+      <HomeFeedSection
+        :definition="BILI_MUSIC_RANK_SECTION"
+        :section="biliMusic.state.rank"
+        @retry="biliMusic.loadRank(true)"
+        @play="playHomeSongs"
+        @song-menu="openSongMenu"
+      >
+        <template #actions>
+          <div class="bili-rank-types" role="group" :aria-label="t('home.bili_music_rank')">
+            <button
+              v-for="option in BILI_MUSIC_RANK_TYPES"
+              :key="option.type"
+              type="button"
+              class="bili-rank-type"
+              :class="{ active: biliMusic.state.rankType === option.type }"
+              :aria-pressed="biliMusic.state.rankType === option.type"
+              @click="biliMusic.selectRankType(option.type)"
+            >{{ t(option.labelKey) }}</button>
+            <span v-if="biliRankPeriod" class="bili-rank-period" :title="biliRankPeriod.updated">{{ biliRankPeriod.label }}</span>
+          </div>
+        </template>
+      </HomeFeedSection>
+      <HomeFeedSection
+        v-if="biliMusic.state.hot.songs.length || biliMusic.state.hot.loading || biliMusic.state.hot.error"
+        :definition="BILI_MUSIC_HOT_SECTION"
+        :section="biliMusic.state.hot"
+        @retry="biliMusic.loadHot(true)"
+        @play="playHomeSongs"
+        @song-menu="openSongMenu"
+      />
     </template>
 
     <HomeShelf v-if="myPlaylists.length > 0" :title="t('home.my_playlists')" :more-label="t('home.more')" @more="router.push('/library')">
@@ -823,6 +881,42 @@ function formatNotifTime(ts: number): string {
 
 @container (max-width: 760px) {
   .chart-pair { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---------- B 站音乐榜类型 ---------- */
+.bili-rank-types {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
+
+.bili-rank-type {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-low);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  transition: background var(--duration-short), color var(--duration-short);
+
+  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+  &.active {
+    background: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+    box-shadow: none;
+  }
+}
+
+.bili-rank-period {
+  margin-left: 4px;
+  font-size: var(--fs-12);
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
 }
 
 /* ---------- 货架卡片 ---------- */

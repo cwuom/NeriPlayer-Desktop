@@ -20,6 +20,9 @@ use super::wbi;
 use crate::api::transport::{parse_json_response, FallbackHttp};
 use neri_common::error::{AppError, AppResult};
 
+mod music;
+pub use music::{BiliMusicRank, BiliMusicRankPeriod};
+
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const MIXIN_KEY_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -82,7 +85,7 @@ pub struct BiliVideoPage {
     pub duration: u64,
 }
 
-/// 收藏夹、稍后再看里可播放的一条视频；收藏的合集已展开成其中的视频
+/// 收藏夹、稍后再看、音乐榜里可播放的一条视频；收藏的合集已展开成其中的视频
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BiliFavoriteVideo {
     pub aid: u64,
