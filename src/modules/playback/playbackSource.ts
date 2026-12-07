@@ -5,6 +5,7 @@ import { trustedInboundStreamUrls } from './streamTrust'
 import {
   BILI_VIDEO_INFO_UNAVAILABLE,
   PlaybackFailure,
+  poTokenUnavailableCode,
   retrySongUrlResolution,
   type PlaybackFailureReason,
 } from './playbackFailure'
@@ -1340,6 +1341,8 @@ function classifyPlaybackError(error: unknown): PlaybackResolution {
     const definitive = BILI_DEFINITIVE_UNAVAILABLE_CODE.test(message)
     return { type: 'failure', reason: 'video_info_unavailable', message, retryable: !definitive }
   }
+  // YouTube 只差 GVS PO token：单独提示，免得用户以为是网络或歌曲的问题；令牌可能稍后铸好，照常重试
+  if (poTokenUnavailableCode(message)) return { type: 'failure', reason: 'po_token_unavailable', message, retryable: true }
   return { type: 'failure', reason: 'url_error', message, retryable: true }
 }
 

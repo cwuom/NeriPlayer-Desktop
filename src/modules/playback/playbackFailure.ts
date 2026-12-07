@@ -7,6 +7,7 @@ export type PlaybackFailureReason =
   | 'video_info_unavailable'
   | 'url_error'
   | 'requires_login'
+  | 'po_token_unavailable'
 
 /** 解析层抛出的带原因错误，播放层据此选择本地化提示 */
 export class PlaybackFailure extends Error {
@@ -16,15 +17,34 @@ export class PlaybackFailure extends Error {
   }
 }
 
+/** 后端只回固定短码（对齐 Android YouTubePoTokenUnavailableReason），不含令牌、URL 或 Cookie */
+const PO_TOKEN_UNAVAILABLE_KEYS = {
+  empty: 'player.playback_youtube_po_token_unavailable_empty',
+  timeout: 'player.playback_youtube_po_token_unavailable_timeout',
+} as const
+
+export type PoTokenUnavailableCode = keyof typeof PO_TOKEN_UNAVAILABLE_KEYS
+
 const FAILURE_MESSAGE_KEYS: Record<PlaybackFailureReason, string> = {
   no_permission: 'player.playback_no_permission',
   no_play_url: 'player.playback_no_play_url',
   video_info_unavailable: 'player.playback_video_info_unavailable',
   url_error: 'player.playback_url_error',
   requires_login: 'player.playback_login_required',
+  // 实际按错误信息里的短码挑文案，见 playbackFailureMessageKey
+  po_token_unavailable: PO_TOKEN_UNAVAILABLE_KEYS.timeout,
 }
 
-export function playbackFailureMessageKey(reason: PlaybackFailureReason): string {
+/** YouTube 取流只差 GVS PO token 时的短码：empty 是铸不出来，timeout 是没等到 */
+export function poTokenUnavailableCode(message: string): PoTokenUnavailableCode | null {
+  const code = /\bYouTube GVS PO token unavailable: (empty|timeout)\b/.exec(message)?.[1]
+  return code === 'empty' || code === 'timeout' ? code : null
+}
+
+export function playbackFailureMessageKey(reason: PlaybackFailureReason, message = ''): string {
+  if (reason === 'po_token_unavailable') {
+    return PO_TOKEN_UNAVAILABLE_KEYS[poTokenUnavailableCode(message) ?? 'timeout']
+  }
   return FAILURE_MESSAGE_KEYS[reason]
 }
 

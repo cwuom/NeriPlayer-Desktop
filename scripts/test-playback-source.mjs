@@ -617,6 +617,19 @@ await run('a YouTube LOGIN_REQUIRED stream error is a retryable failure, not a l
   assert.equal(calls, 6)
 })
 
+await run('a YouTube resolve that only misses the GVS PO token maps to the dedicated reason', async () => {
+  let calls = 0
+  globalThis.__playbackInvoke = async () => {
+    calls++
+    throw new Error('API error: YouTube GVS PO token unavailable: timeout')
+  }
+  const resolution = await resolvePlaybackResult({ ...track(113), id: 'youtube:po-token-video', source: 'youtube' }, settings)
+  assert.equal(resolution.type, 'failure')
+  assert.equal(resolution.reason, 'po_token_unavailable')
+  assert.equal(resolution.retryable, true, '令牌可能稍后铸好，照常重试')
+  assert.equal(calls, 6)
+})
+
 await run('Bilibili video info failures map to the video-info reason', async () => {
   globalThis.__playbackInvoke = async () => {
     throw new Error('API error: Bilibili video info unavailable: Network error: timed out')

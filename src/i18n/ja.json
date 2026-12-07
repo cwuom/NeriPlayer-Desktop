@@ -834,6 +834,8 @@
     "playback_preview_only": "この曲は現在のプラットフォームでは試聴クリップのみ再生できます。",
     "playback_no_play_url": "再生 URL を取得できません",
     "playback_url_error": "再生 URL の取得に失敗しました：{msg}",
+    "playback_youtube_po_token_unavailable_empty": "PO Token を利用できません（{code}）：YouTube の再生トークンを生成できませんでした。別のネットワークノードに切り替えて再試行してください。",
+    "playback_youtube_po_token_unavailable_timeout": "PO Token を利用できません（{code}）：YouTube の再生トークンの生成がタイムアウトしました。しばらくしてから再試行してください。",
     "playback_video_info_unavailable": "動画の音声情報を現在取得できません。",
     "playback_login_required": "この曲を再生するにはログインが必要です。",
     "playback_network_error": "ネットワーク接続に失敗しました。接続を確認してもう一度お試しください。",

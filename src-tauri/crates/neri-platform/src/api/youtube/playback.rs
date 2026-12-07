@@ -3,6 +3,7 @@
 // 匿名优先 VISIONOS/ANDROID_VR，登录优先 WEB_REMIX；CDN 拉流不携带登录 Cookie
 // EJS 在受限 QuickJS 中处理 sig/n，WebPo 在独立匿名窗口中获取 GVS token
 // 音频容器优先 AAC/mp4，保持与桌面解码器能力一致
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -18,13 +19,19 @@ use super::client::YtAudioStream;
 use super::host::{PoTokenRequest, SharedYouTubeHost};
 use std::sync::LazyLock;
 
+mod health;
 mod rejections;
+mod tail_probe;
+use health::{usable_profiles, ClientHealth};
 use rejections::StreamRejections;
+use tail_probe::{verified_tokenless_streams, verify_stream_tail, TailProbe};
 
 static AUDIO_STREAM_CACHE: LazyLock<Mutex<super::cache::AudioStreamCache>> =
     LazyLock::new(|| Mutex::new(super::cache::AudioStreamCache::default()));
 static STREAM_REJECTIONS: LazyLock<Mutex<StreamRejections>> =
     LazyLock::new(|| Mutex::new(StreamRejections::default()));
+static CLIENT_HEALTH: LazyLock<Mutex<ClientHealth>> =
+    LazyLock::new(|| Mutex::new(ClientHealth::default()));
 
 const PO_TOKEN_FAST_PATH_WAIT: Duration = Duration::from_millis(150);
 // 其余客户端都失败后才会等到这里，铸造已在后台跑了一段；等不到就让它在后台铸完留给下一次解析，
@@ -159,10 +166,27 @@ const STREAM_WEB_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
 const STREAM_VISIONOS_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
-// 尾字节探测与 neri-playback 拉流用同一个 Referer 和 UA，否则探测结论与真实拉流对不上
-const STREAM_REFERER: &str = "https://music.youtube.com";
-// 探测只为判断 token 是否被认，超时按无结论放行，不能把起播拖得比真实拉流更久
-const STREAM_TAIL_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+// 对齐 Android YOUTUBE_MUSIC_SAFE_FALLBACK_HL/GL，也是桌面端关掉国际化时的默认区域
+const PLAYER_FALLBACK_LOCALE: (&str, &str) = ("zh-CN", "JP");
+
+/// 解析失败的直接原因是拿不到 GVS PO token（对齐 Android YouTubePoTokenUnavailableReason）。
+/// 短码会进错误信息和用户提示，只能是固定值，不能带令牌、visitorData、URL 或 Cookie
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoTokenUnavailable {
+    /// 铸造已经结束却没有令牌
+    Empty,
+    /// 等待上限内还没铸好
+    Timeout,
+}
+
+impl PoTokenUnavailable {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Timeout => "timeout",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 enum PlayerHost {
@@ -271,18 +295,23 @@ pub fn normalize_playback_source(source: &str) -> &'static str {
     }
 }
 
-fn ordered_profiles_with_source(
-    authenticated: bool,
-    source: &str,
-) -> Vec<&'static PlayerClientProfile> {
-    let preferred = match normalize_playback_source(source) {
+/// 用户在设置里指定的播放源对应的客户端
+fn preferred_client(source: &str) -> Option<&'static str> {
+    match normalize_playback_source(source) {
         "visionos" => Some("VISIONOS"),
         "android_vr" => Some("ANDROID_VR"),
         "web_remix" => Some("WEB_REMIX"),
         "tv_html5" => Some("TVHTML5"),
         "web_creator" => Some("WEB_CREATOR"),
         _ => None,
-    };
+    }
+}
+
+fn ordered_profiles_with_source(
+    authenticated: bool,
+    source: &str,
+) -> Vec<&'static PlayerClientProfile> {
+    let preferred = preferred_client(source);
     let mut profiles = ordered_profiles(authenticated);
     if let Some(index) = preferred.and_then(|client| {
         profiles
@@ -302,9 +331,39 @@ fn player_endpoint(profile: &PlayerClientProfile) -> (&'static str, &'static str
     }
 }
 
-fn build_player_context(profile: &PlayerClientProfile, visitor_data: Option<&str>) -> Value {
-    // 播放侧同样跟随国际化开关，否则库列表和可播曲目的区域会不一致
-    let locale = super::innertube_locale();
+/// player 请求用的 (hl, gl)
+type PlayerLocale = (String, String);
+
+/// 对齐 Android YouTubeMusicLocaleResolver.requestCandidates：先用首选 locale，个别按区域不给放的歌再用回退 locale 问一次。
+/// 首选随国际化开关和界面语言；国际化模式是用户显式选的区域，相当于 Android 显式设了内容语言和国家，不再回退
+fn player_locale_candidates(preferred: PlayerLocale, international: bool) -> Vec<PlayerLocale> {
+    let fallback = (
+        PLAYER_FALLBACK_LOCALE.0.to_owned(),
+        PLAYER_FALLBACK_LOCALE.1.to_owned(),
+    );
+    if international || preferred == fallback {
+        vec![preferred]
+    } else {
+        vec![preferred, fallback]
+    }
+}
+
+/// 对齐 Android shouldRetryPlayerLocaleFallback：登录、内容确认、年龄确认换区域也改变不了
+fn should_retry_player_locale_fallback(status: &str) -> bool {
+    ![
+        "LOGIN_REQUIRED",
+        "CONTENT_CHECK_REQUIRED",
+        "AGE_CHECK_REQUIRED",
+    ]
+    .iter()
+    .any(|terminal| status.eq_ignore_ascii_case(terminal))
+}
+
+fn build_player_context(
+    profile: &PlayerClientProfile,
+    visitor_data: Option<&str>,
+    locale: &PlayerLocale,
+) -> Value {
     let mut client = json!({
         "clientName": profile.client_name,
         "clientVersion": profile.client_version,
@@ -349,9 +408,10 @@ fn build_player_body(
     profile: &PlayerClientProfile,
     video_id: &str,
     visitor_data: Option<&str>,
+    locale: &PlayerLocale,
 ) -> Value {
     let mut body = json!({
-        "context": build_player_context(profile, visitor_data),
+        "context": build_player_context(profile, visitor_data, locale),
         "videoId": video_id,
         "contentCheckOk": true,
         "racyCheckOk": true,
@@ -380,8 +440,9 @@ fn authenticated_player_body(
     profile: &PlayerClientProfile,
     video_id: &str,
     bootstrap: &PlaybackBootstrap,
+    locale: &PlayerLocale,
 ) -> Value {
-    let mut body = build_player_body(profile, video_id, Some(&bootstrap.visitor_data));
+    let mut body = build_player_body(profile, video_id, Some(&bootstrap.visitor_data), locale);
     if profile.supports_authenticated_context {
         if let Some(timestamp) = bootstrap.signature_timestamp {
             body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"] =
@@ -766,8 +827,9 @@ fn build_player_request(
     profile: &PlayerClientProfile,
     video_id: &str,
     bootstrap: &PlaybackBootstrap,
+    locale: &PlayerLocale,
 ) -> reqwest::RequestBuilder {
-    let body = authenticated_player_body(profile, video_id, bootstrap);
+    let body = authenticated_player_body(profile, video_id, bootstrap, locale);
     let (endpoint, origin) = player_endpoint(profile);
     let mut url = url::Url::parse(endpoint).expect("static player URL");
     url.query_pairs_mut()
@@ -813,10 +875,7 @@ fn build_player_request(
         .post(url.clone())
         .header("User-Agent", profile.user_agent)
         .header("Content-Type", "application/json")
-        .header(
-            "Accept-Language",
-            format!("{},en;q=0.8", super::innertube_locale().0),
-        )
+        .header("Accept-Language", format!("{},en;q=0.8", locale.0))
         .header("Origin", origin)
         .header("Referer", &referer)
         .header("X-YouTube-Client-Name", profile.client_id)
@@ -853,29 +912,44 @@ fn build_player_request(
     request.json(&body)
 }
 
-/// player 请求失败；拿到了响应时带上 HTTP 状态，用来判断换 bootstrap 值不值得
+/// player 请求失败；拿到了响应时带上 HTTP 状态，用来判断换 bootstrap 值不值得、要不要退避
 struct PlayerRequestError {
     status: Option<reqwest::StatusCode>,
+    retry_after: Option<Duration>,
 }
 
+/// 结论顺带记进客户端健康表：正常回包就算这个客户端还能用，408、429 以外的 4xx 才算它被拒
 async fn player_request(
     http: &FallbackHttp,
     profile: &PlayerClientProfile,
     video_id: &str,
     bootstrap: &PlaybackBootstrap,
+    locale: &PlayerLocale,
 ) -> Result<Value, PlayerRequestError> {
     let response = http
-        .send(|client| build_player_request(client, profile, video_id, bootstrap))
+        .send(|client| build_player_request(client, profile, video_id, bootstrap, locale))
         .await
-        .map_err(|_| PlayerRequestError { status: None })?;
+        .map_err(|_| PlayerRequestError {
+            status: None,
+            retry_after: None,
+        })?;
     let status = response.status();
-    crate::api::transport::parse_json_response(
+    let retry_after = health::retry_after(response.headers());
+    let result = crate::api::transport::parse_json_response(
         response,
         &format!("youtube player {}", profile.client_name),
     )
-    .await
-    .map_err(|_| PlayerRequestError {
+    .await;
+    if let Ok(mut health) = CLIENT_HEALTH.lock() {
+        if result.is_ok() {
+            health.record_success(profile.client_name);
+        } else if health::is_non_retryable_client_error(status) {
+            health.record_rejection(profile.client_name, now_ms());
+        }
+    }
+    result.map_err(|_| PlayerRequestError {
         status: Some(status),
+        retry_after,
     })
 }
 
@@ -1162,89 +1236,6 @@ pub fn report_po_token_unavailable(fingerprint: &str) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TailProbe {
-    Accepted,
-    Rejected,
-    Inconclusive,
-}
-
-/// googlevideo 对不认的 pot 仍放行开头约 1MB，0-0 乃至 1MB 处的探测照样 206，只有探最后一个字节才看得出来。
-/// 长度未知或只有一个字节时没法探
-async fn probe_stream_tail(client: &Client, stream: &YtAudioStream) -> Option<reqwest::StatusCode> {
-    let offset = stream
-        .content_length
-        .checked_sub(1)
-        .filter(|offset| *offset > 0)?;
-    let response = client
-        .get(&stream.url)
-        .header(
-            reqwest::header::USER_AGENT,
-            stream_user_agent_for_url(&stream.url),
-        )
-        .header(reqwest::header::REFERER, STREAM_REFERER)
-        .header(reqwest::header::RANGE, format!("bytes={offset}-{offset}"))
-        .timeout(STREAM_TAIL_PROBE_TIMEOUT)
-        .send()
-        .await
-        .ok()?;
-    Some(response.status())
-}
-
-/// 带 pot 的直链交出前校验一次：被拒就作废令牌并记下拒绝，免得播放到一分钟左右开始卡、下载第一个分片就 403。
-/// 只认明确的 403；超时或断网说明不了链接不好
-async fn verify_stream_tail(
-    client: &Client,
-    rejections: &Mutex<StreamRejections>,
-    host: Option<&SharedYouTubeHost>,
-    video_id: &str,
-    client_name: &str,
-    stream: &YtAudioStream,
-) -> TailProbe {
-    // 探测期间可能换了账号，旧会话的结论不能写进新会话的记录
-    let generation = rejections
-        .lock()
-        .ok()
-        .map(|rejections| rejections.generation());
-    let started = std::time::Instant::now();
-    match probe_stream_tail(client, stream).await {
-        Some(reqwest::StatusCode::PARTIAL_CONTENT) => {
-            if let Ok(mut rejections) = rejections.lock() {
-                rejections.record_gvs_accepted(now_ms(), generation);
-            }
-            TailProbe::Accepted
-        }
-        Some(reqwest::StatusCode::FORBIDDEN) => {
-            let token = super::hls::manifest_token(&stream.url);
-            if let (Some(host), Some(token)) = (host, token.as_deref()) {
-                host.invalidate_po_token(token);
-            }
-            let now = now_ms();
-            let cooling_down = rejections
-                .lock()
-                .map(|mut rejections| {
-                    rejections.record(
-                        video_id,
-                        client_name,
-                        token.is_some(),
-                        &stream.url,
-                        now,
-                        generation,
-                    );
-                    rejections.is_gvs_cooling_down(now)
-                })
-                .unwrap_or(false);
-            log::warn!(
-                target: "youtube-playback",
-                "gvs po token rejected by tail probe client={client_name} elapsed_ms={} gvs_cooling_down={cooling_down}",
-                started.elapsed().as_millis(),
-            );
-            TailProbe::Rejected
-        }
-        _ => TailProbe::Inconclusive,
-    }
-}
-
 fn valid_video_id(video_id: &str) -> bool {
     !video_id.is_empty()
         && video_id.len() <= 128
@@ -1253,10 +1244,14 @@ fn valid_video_id(video_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-fn sync_rejection_session(auth: Option<&YouTubeAuth>) {
+/// 拒绝记录和客户端健康表都只代表当前会话
+fn sync_playback_session(auth: Option<&YouTubeAuth>) {
     let session = super::bootstrap::auth_fingerprint(auth);
     if let Ok(mut rejections) = STREAM_REJECTIONS.lock() {
         rejections.sync_session(&session);
+    }
+    if let Ok(mut health) = CLIENT_HEALTH.lock() {
+        health.sync_session(&session);
     }
 }
 
@@ -1273,7 +1268,7 @@ pub fn report_rejected_stream(
     if !valid_video_id(video_id) || !super::hls::is_trusted_hls_url(stream_url) {
         return false;
     }
-    sync_rejection_session(auth);
+    sync_playback_session(auth);
     record_rejected_stream(
         &STREAM_REJECTIONS,
         &AUDIO_STREAM_CACHE,
@@ -1368,7 +1363,7 @@ pub async fn resolve_audio_streams_with_source(
     if !valid_video_id(video_id) {
         return Err(AppError::Api("Invalid YouTube video id".into()));
     }
-    sync_rejection_session(auth);
+    sync_playback_session(auth);
     let playback_source = normalize_playback_source(playback_source);
     let cache_key = format!(
         "{}|hls={avoid_direct}|source={playback_source}",
@@ -1394,25 +1389,61 @@ pub async fn resolve_audio_streams_with_source(
         avoid_direct,
         playback_source,
         cache_key: &cache_key,
+        rate_limit_hits: AtomicU32::new(0),
     };
     retry_with_fresh_bootstrap(|refresh_bootstrap| resolve_round(&request, refresh_bootstrap))
         .await
-        .map_err(|errors| AppError::Api(format!("YouTube playback failed: {}", errors.join(" | "))))
+        .map_err(ResolveFailure::into_error)
 }
 
-/// 跑一轮解析，不行再视结论换一份首页配置跑第二轮；失败时返回两轮的全部错误
-async fn retry_with_fresh_bootstrap<F, Fut>(mut round: F) -> Result<Vec<YtAudioStream>, Vec<String>>
+/// 整次解析失败：两轮的全部错误，以及是不是只差 GVS PO token
+#[derive(Debug, Default)]
+struct ResolveFailure {
+    errors: Vec<String>,
+    po_token_unavailable: Option<PoTokenUnavailable>,
+}
+
+impl ResolveFailure {
+    /// 只差令牌时单独报出来（对齐 Android YouTubePoTokenUnavailableException），
+    /// 前端据此给出专门的提示，否则用户只看到泛泛的取流失败，会误以为是网络或歌曲的问题
+    fn into_error(self) -> AppError {
+        let details = self.errors.join(" | ");
+        match self.po_token_unavailable {
+            Some(reason) => {
+                log::warn!(
+                    target: "youtube-playback",
+                    "resolve failed for missing gvs po token reason={}: {details}",
+                    reason.code(),
+                );
+                AppError::Api(format!(
+                    "YouTube GVS PO token unavailable: {}",
+                    reason.code()
+                ))
+            }
+            None => AppError::Api(format!("YouTube playback failed: {details}")),
+        }
+    }
+}
+
+/// 跑一轮解析，不行再视结论换一份首页配置跑第二轮；失败时带回两轮的全部错误
+async fn retry_with_fresh_bootstrap<F, Fut>(
+    mut round: F,
+) -> Result<Vec<YtAudioStream>, ResolveFailure>
 where
     F: FnMut(bool) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<YtAudioStream>, RoundOutcome>>,
 {
-    let mut errors = Vec::new();
+    let mut failure = ResolveFailure::default();
     for attempt in 0..PLAYER_REQUEST_MAX_ATTEMPTS {
         let outcome = match round(attempt > 0).await {
             Ok(streams) => return Ok(streams),
             Err(outcome) => outcome,
         };
-        errors.extend(outcome.errors.iter().cloned());
+        failure.errors.extend(outcome.errors.iter().cloned());
+        // 后一轮没再问到要令牌的客户端时，不能抹掉前一轮缺令牌的结论
+        failure.po_token_unavailable = outcome
+            .po_token_unavailable
+            .or(failure.po_token_unavailable);
         if attempt + 1 == PLAYER_REQUEST_MAX_ATTEMPTS || !outcome.should_refresh_bootstrap() {
             break;
         }
@@ -1422,7 +1453,7 @@ where
             outcome.errors.join(" | "),
         );
     }
-    Err(errors)
+    Err(failure)
 }
 
 struct ResolveRequest<'a> {
@@ -1434,6 +1465,8 @@ struct ResolveRequest<'a> {
     avoid_direct: bool,
     playback_source: &'a str,
     cache_key: &'a str,
+    /// 整次解析（两轮合计）撞上 429/503 的次数，退避按它指数增长
+    rate_limit_hits: AtomicU32,
 }
 
 /// 一轮解析没拿到可播的流时，判断要不要换一份首页配置再问一轮
@@ -1446,6 +1479,8 @@ struct RoundOutcome {
     saw_player_failure: bool,
     /// 最后一次失败是 408、429 以外的 4xx：请求本身不被接受
     last_failure_non_retryable: bool,
+    /// 要令牌的客户端回了 OK、其余来源都没拿到流，最后等令牌也没等到
+    po_token_unavailable: Option<PoTokenUnavailable>,
 }
 
 impl RoundOutcome {
@@ -1467,11 +1502,7 @@ impl RoundOutcome {
 
     fn record_request_failure(&mut self, status: Option<reqwest::StatusCode>) {
         self.saw_player_failure = true;
-        self.last_failure_non_retryable = status.is_some_and(|status| {
-            status.is_client_error()
-                && status != reqwest::StatusCode::REQUEST_TIMEOUT
-                && status != reqwest::StatusCode::TOO_MANY_REQUESTS
-        });
+        self.last_failure_non_retryable = status.is_some_and(health::is_non_retryable_client_error);
     }
 }
 
@@ -1489,6 +1520,7 @@ async fn resolve_round(
         avoid_direct,
         playback_source,
         cache_key,
+        ..
     } = *request;
     let force_refresh = force_refresh || refresh_bootstrap;
     let logged_in = auth.is_some_and(YouTubeAuth::has_login);
@@ -1513,10 +1545,19 @@ async fn resolve_round(
             deprioritized.join(","),
         );
     }
+    // 播放侧同样跟随国际化开关，否则库列表和可播曲目的区域会不一致
+    let locales =
+        player_locale_candidates(super::innertube_locale(), super::is_international_mode());
+    let profiles = usable_profiles(
+        ordered_profiles_with_source(logged_in, playback_source),
+        preferred_client(playback_source),
+        &CLIENT_HEALTH,
+        now_ms(),
+    );
     // 第一轮只跑能立即出结果的客户端；还要等 player 预热或令牌铸造的挪到队尾，
     // 其它客户端都失败后再按原顺序阻塞重试，需要登录的内容不受影响
     let mut queue: Vec<(&'static PlayerClientProfile, bool)> = rejections::reorder_after_rejection(
-        ordered_profiles_with_source(logged_in, playback_source),
+        profiles,
         |profile| profile.client_name,
         &deprioritized,
     )
@@ -1612,10 +1653,47 @@ async fn resolve_round(
             continue;
         }
         let bootstrap_ms = profile_started.elapsed().as_millis();
-        let response = match player_request(http, profile, video_id, &bootstrap).await {
+        let mut response = player_request(http, profile, video_id, &bootstrap, &locales[0]).await;
+        let locale_retry = match (&response, locales.get(1)) {
+            (Ok(value), Some(fallback)) => {
+                let (status, _, _) = playability_summary(value);
+                (status != "OK" && should_retry_player_locale_fallback(&status))
+                    .then_some((status, fallback))
+            }
+            _ => None,
+        };
+        if let Some((status, fallback)) = locale_retry {
+            outcome.record_status(&status);
+            log::info!(
+                target: "youtube-playback",
+                "client={} status={status} retry with fallback locale {}/{}",
+                profile.client_name,
+                fallback.1,
+                fallback.0,
+            );
+            response = player_request(http, profile, video_id, &bootstrap, fallback).await;
+        }
+        let response = match response {
             Ok(value) => value,
             Err(error) => {
                 outcome.record_request_failure(error.status);
+                let backoff = error.status.and_then(|status| {
+                    health::rate_limit_backoff(
+                        status,
+                        error.retry_after,
+                        request.rate_limit_hits.load(Ordering::Relaxed),
+                    )
+                });
+                if let Some(backoff) = backoff {
+                    request.rate_limit_hits.fetch_add(1, Ordering::Relaxed);
+                    log::warn!(
+                        target: "youtube-playback",
+                        "client={} rate limited, back off {}ms before the next client",
+                        profile.client_name,
+                        backoff.as_millis(),
+                    );
+                    tokio::time::sleep(backoff).await;
+                }
                 errors.push(format!("{}:request_failed", profile.client_name));
                 continue;
             }
@@ -1796,6 +1874,29 @@ async fn resolve_round(
                     rejections.record_gvs_token_unavailable(now_ms(), generation);
                 }
                 log::warn!(target: "youtube-playback", "gvs po token unavailable, prefer tokenless clients for a while");
+            }
+            if token.is_none() {
+                outcome.po_token_unavailable = Some(if acquisition.unavailable {
+                    PoTokenUnavailable::Empty
+                } else {
+                    PoTokenUnavailable::Timeout
+                });
+                if !avoid_direct {
+                    if let Some(streams) = verified_tokenless_streams(
+                        http.primary(),
+                        &STREAM_REJECTIONS,
+                        host,
+                        video_id,
+                        &token_pending_streams,
+                    )
+                    .await
+                    {
+                        if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
+                            cache.put(cache_key.to_owned(), streams.clone(), now_ms());
+                        }
+                        return Ok(streams);
+                    }
+                }
             }
             if let Some(token) = token.filter(|token| rejected_token.as_ref() != Some(token)) {
                 for pending in token_pending_streams {
@@ -2131,7 +2232,8 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(calls, [false, true]);
-        assert_eq!(errors, ["CLIENT:ERROR", "CLIENT:ERROR"]);
+        assert_eq!(errors.errors, ["CLIENT:ERROR", "CLIENT:ERROR"]);
+        assert!(errors.po_token_unavailable.is_none());
         // 见过 OK 只是签名失败：首页配置没问题，不重拉
         let mut calls = Vec::new();
         assert!(super::retry_with_fresh_bootstrap(|refresh| {
@@ -2142,6 +2244,151 @@ mod tests {
         .await
         .is_err());
         assert_eq!(calls, [false]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_po_token_is_reported_as_its_own_failure() {
+        let token_round = || super::RoundOutcome {
+            errors: vec![
+                "VISIONOS:LOGIN_REQUIRED".into(),
+                "WEB_REMIX:no_playable_audio".into(),
+            ],
+            saw_ok: true,
+            po_token_unavailable: Some(super::PoTokenUnavailable::Timeout),
+            ..Default::default()
+        };
+        let failure = super::retry_with_fresh_bootstrap(|_| {
+            let result = Err(token_round());
+            async move { result }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            failure.into_error().to_string(),
+            "API error: YouTube GVS PO token unavailable: timeout"
+        );
+        let empty = super::ResolveFailure {
+            errors: vec!["WEB_REMIX:no_playable_audio".into()],
+            po_token_unavailable: Some(super::PoTokenUnavailable::Empty),
+        };
+        assert_eq!(
+            empty.into_error().to_string(),
+            "API error: YouTube GVS PO token unavailable: empty"
+        );
+        // 其它失败照旧带上每个客户端的结论
+        let generic = super::ResolveFailure {
+            errors: vec![
+                "VISIONOS:UNPLAYABLE".into(),
+                "ANDROID_VR:request_failed".into(),
+            ],
+            po_token_unavailable: None,
+        };
+        assert_eq!(
+            generic.into_error().to_string(),
+            "API error: YouTube playback failed: VISIONOS:UNPLAYABLE | ANDROID_VR:request_failed"
+        );
+        // 重拉首页那一轮没再问到要令牌的客户端，前一轮缺令牌的结论保留
+        let mut rounds = vec![
+            super::RoundOutcome {
+                errors: vec!["CLIENT:UNPLAYABLE".into()],
+                saw_player_failure: true,
+                ..Default::default()
+            },
+            super::RoundOutcome {
+                errors: vec!["WEB_REMIX:no_playable_audio".into()],
+                saw_player_failure: true,
+                po_token_unavailable: Some(super::PoTokenUnavailable::Empty),
+                ..Default::default()
+            },
+        ];
+        let failure = super::retry_with_fresh_bootstrap(|_| {
+            let result = Err(rounds.pop().unwrap());
+            async move { result }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            failure.po_token_unavailable,
+            Some(super::PoTokenUnavailable::Empty)
+        );
+        assert_eq!(failure.errors.len(), 2);
+    }
+
+    #[test]
+    fn player_locale_falls_back_once_unless_the_region_was_chosen_explicitly() {
+        let locale = |hl: &str, gl: &str| (hl.to_string(), gl.to_string());
+        assert_eq!(
+            super::player_locale_candidates(locale("ja", "JP"), false),
+            [locale("ja", "JP"), locale("zh-CN", "JP")]
+        );
+        assert_eq!(
+            super::player_locale_candidates(locale("zh-CN", "JP"), false),
+            [locale("zh-CN", "JP")]
+        );
+        assert_eq!(
+            super::player_locale_candidates(locale("en", "US"), true),
+            [locale("en", "US")]
+        );
+        for status in ["UNPLAYABLE", "ERROR", "unplayable", ""] {
+            assert!(
+                super::should_retry_player_locale_fallback(status),
+                "{status}"
+            );
+        }
+        for status in [
+            "LOGIN_REQUIRED",
+            "CONTENT_CHECK_REQUIRED",
+            "AGE_CHECK_REQUIRED",
+            "login_required",
+        ] {
+            assert!(
+                !super::should_retry_player_locale_fallback(status),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn clients_that_keep_rejecting_requests_are_skipped_unless_chosen_by_the_user() {
+        let health = std::sync::Mutex::new(super::ClientHealth::default());
+        let now = super::now_ms();
+        for _ in 0..3 {
+            health.lock().unwrap().record_rejection("WEB_CREATOR", now);
+        }
+        let names = |profiles: Vec<&super::PlayerClientProfile>| {
+            profiles
+                .iter()
+                .map(|profile| profile.client_name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(super::usable_profiles(
+                ordered_profiles(true),
+                None,
+                &health,
+                now
+            )),
+            ["WEB_REMIX", "TVHTML5", "TVHTML5", "VISIONOS", "ANDROID_VR"]
+        );
+        assert_eq!(
+            names(super::usable_profiles(
+                super::ordered_profiles_with_source(true, "web_creator"),
+                super::preferred_client("web_creator"),
+                &health,
+                now
+            ))[0],
+            "WEB_CREATOR"
+        );
+        // 全部被压制时一个不少
+        for client in ["WEB_REMIX", "TVHTML5", "VISIONOS", "ANDROID_VR"] {
+            for _ in 0..3 {
+                health.lock().unwrap().record_rejection(client, now);
+            }
+        }
+        assert_eq!(
+            super::usable_profiles(ordered_profiles(false), None, &health, now).len(),
+            playback_client_profiles().len()
+        );
     }
 
     fn fixture_bootstrap(
@@ -2491,6 +2738,103 @@ mod tests {
             .is_empty());
     }
 
+    fn tokenless_pending(
+        base: &str,
+        client_name: &'static str,
+        content_length: u64,
+    ) -> super::TokenPendingStreams {
+        let stream = |itag: u32| super::YtAudioStream {
+            url: format!("{base}/videoplayback?c={client_name}&itag={itag}"),
+            stream_type: crate::api::youtube::client::YtStreamType::Direct,
+            bitrate: 128_000,
+            mime_type: "audio/mp4".into(),
+            content_length,
+        };
+        super::TokenPendingStreams {
+            client_name,
+            streams: vec![stream(140), stream(251)],
+            manifest: None,
+            duration_ms: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn tokenless_tv_and_creator_streams_are_handed_out_only_after_the_tail_is_served() {
+        let (served, requests) = spawn_stream_server("206 Partial Content").await;
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        let now = super::now_ms();
+        // 之前有一次带 pot 的拒绝：不带 pot 的流放行说明不了令牌好不好，计数不能清零
+        rejections.lock().unwrap().record(
+            "video-a",
+            "WEB_REMIX",
+            true,
+            "https://rr1.googlevideo.com/videoplayback?id=earlier",
+            now,
+            None,
+        );
+        let pending = [
+            tokenless_pending(&served, "WEB_REMIX", 1000),
+            tokenless_pending(&served, "TVHTML5", 1000),
+        ];
+        let streams = super::verified_tokenless_streams(
+            &probe_client(),
+            &rejections,
+            Some(&shared),
+            "video-b",
+            &pending,
+        )
+        .await
+        .unwrap();
+        assert_eq!(streams.len(), 2);
+        assert!(streams
+            .iter()
+            .all(|stream| stream.url.contains("c=TVHTML5")));
+        // WEB_REMIX 不带 pot 已知只放行开头，连探都不探
+        let heads = requests.lock().unwrap().clone();
+        assert_eq!(heads.len(), 1);
+        assert!(heads[0].contains("c=tvhtml5"), "{}", heads[0]);
+        assert!(heads[0].contains("range: bytes=999-999"), "{}", heads[0]);
+        assert!(host.0.lock().unwrap().is_empty());
+        rejections.lock().unwrap().record(
+            "video-c",
+            "WEB_REMIX",
+            true,
+            "https://rr1.googlevideo.com/videoplayback?id=later",
+            now,
+            None,
+        );
+        assert!(rejections.lock().unwrap().is_gvs_cooling_down(now));
+    }
+
+    #[tokio::test]
+    async fn tokenless_streams_rejected_or_unverified_at_the_tail_are_not_handed_out() {
+        let (rejected, _) = spawn_stream_server("403 Forbidden").await;
+        let (failing, _) = spawn_stream_server("500 Internal Server Error").await;
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        let pending = [
+            tokenless_pending(&rejected, "WEB_CREATOR", 1000),
+            tokenless_pending(&failing, "TVHTML5", 1000),
+            tokenless_pending(&failing, "TVHTML5", 0),
+        ];
+        assert!(super::verified_tokenless_streams(
+            &probe_client(),
+            &rejections,
+            Some(&shared),
+            "video-a",
+            &pending,
+        )
+        .await
+        .is_none());
+        let now = super::now_ms();
+        let mut state = rejections.lock().unwrap();
+        // 被拒的客户端这首歌往后放；没带 pot 不算令牌被拒，不作废令牌也不冷却
+        assert_eq!(state.deprioritized_clients("video-a", now), ["WEB_CREATOR"]);
+        assert!(!state.is_gvs_cooling_down(now));
+        assert!(host.0.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn reported_rejection_drops_the_token_and_every_cached_variant_of_the_video() {
         let (host, shared) = recording_host();
@@ -2574,14 +2918,23 @@ mod tests {
         ];
         let client = build_playback_client(true).unwrap();
         for profile in playback_client_profiles() {
-            let request = build_player_request(&client, profile, "fixture-video", &bootstrap)
-                .build()
-                .unwrap();
+            let request = build_player_request(
+                &client,
+                profile,
+                "fixture-video",
+                &bootstrap,
+                &("ja".into(), "JP".into()),
+            )
+            .build()
+            .unwrap();
             let headers = request.headers();
             let body: serde_json::Value =
                 serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
             assert_eq!(headers["x-youtube-client-name"], profile.client_id);
             assert_eq!(headers["x-goog-visitor-id"], "fixture-visitor");
+            assert_eq!(headers["accept-language"], "ja,en;q=0.8");
+            assert_eq!(body["context"]["client"]["hl"], "ja");
+            assert_eq!(body["context"]["client"]["gl"], "JP");
             assert_eq!(body["videoId"], "fixture-video");
             assert_eq!(
                 request
@@ -2785,7 +3138,12 @@ mod tests {
             .iter()
             .find(|p| p.client_name == "ANDROID_VR")
             .expect("android vr profile");
-        let body = build_player_body(profile, "dQw4w9WgXcQ", Some("CgtVisitorTest"));
+        let body = build_player_body(
+            profile,
+            "dQw4w9WgXcQ",
+            Some("CgtVisitorTest"),
+            &("en".into(), "US".into()),
+        );
         assert_eq!(body["context"]["client"]["visitorData"], "CgtVisitorTest");
         assert_eq!(body["context"]["client"]["clientName"], "ANDROID_VR");
     }
