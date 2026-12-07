@@ -14,6 +14,9 @@ use neri_common::error::{AppError, AppResult};
 
 pub use super::account::YouTubeAccountProfile;
 pub use super::artist::YtFollowedArtist;
+pub use super::search::{
+    SearchCollectionKind, SearchCursor, SearchPage, YtCollectionResult, YtCreatorResult,
+};
 
 const INNERTUBE_URL: &str = "https://music.youtube.com/youtubei/v1";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
@@ -40,7 +43,7 @@ pub struct YouTubeClient {
 }
 
 /// InnerTube 请求实际使用的语言和地区；续页沿用首屏那组，换了 locale 的 continuation 不保证可用
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestLocale {
     pub hl: String,
     pub gl: String,
@@ -50,6 +53,18 @@ impl RequestLocale {
     pub fn preferred() -> Self {
         let (hl, gl) = super::innertube_locale();
         Self { hl, gl }
+    }
+
+    /// 续页时前端交回的 locale 只接受语言代码形状的值
+    pub fn is_valid(&self) -> bool {
+        let valid = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 16
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        };
+        valid(&self.hl) && valid(&self.gl)
     }
 }
 
@@ -223,20 +238,36 @@ impl YouTubeClient {
         super::search::search_tracks(self, query).await
     }
 
-    /// 探索页分类搜索：songs / videos 各走 Android 同一组筛选参数
-    pub async fn search_tracks_of(
+    /// 探索页歌曲/视频搜索的一页：songs / videos 各走 Android 同一组筛选参数，续页传回上一页的游标
+    pub async fn search_tracks_page(
         &self,
         query: &str,
         videos: bool,
-    ) -> AppResult<Vec<YtSearchResult>> {
-        super::search::search_filtered(self, query, videos).await
+        cursor: Option<&SearchCursor>,
+    ) -> AppResult<SearchPage<YtSearchResult>> {
+        super::search::search_tracks_page(self, query, videos, cursor).await
     }
 
-    pub async fn search_creators(
+    pub async fn search_creators(&self, query: &str) -> AppResult<Vec<YtCreatorResult>> {
+        super::search::search_creators(self, query).await
+    }
+
+    pub async fn search_creators_page(
         &self,
         query: &str,
-    ) -> AppResult<Vec<super::search::YtCreatorResult>> {
-        super::search::search_creators(self, query).await
+        cursor: Option<&SearchCursor>,
+    ) -> AppResult<SearchPage<YtCreatorResult>> {
+        super::search::search_creators_page(self, query, cursor).await
+    }
+
+    /// 专辑、精选歌单、社区歌单搜索的一页（对齐 Android searchCollectionsPage）
+    pub async fn search_collections_page(
+        &self,
+        query: &str,
+        kind: SearchCollectionKind,
+        cursor: Option<&SearchCursor>,
+    ) -> AppResult<SearchPage<YtCollectionResult>> {
+        super::search::search_collections_page(self, query, kind, cursor).await
     }
 
     /// 获取音频流 (兼容入口: 委托 playback; 无 auth 时仅 guest 路径)
@@ -347,6 +378,27 @@ impl YouTubeClient {
             "browseId": "FEmusic_home"
         });
         self.innertube_post_auth("browse", &body, auth).await
+    }
+
+    /// 首页信息流的一页：有 Music 会话走认证请求，没有就用游客 bootstrap（对齐 Android getHomeFeedPage）。
+    /// 续页同样带会话，个性化首页的 continuation 离开原会话不保证可用；续页沿用首屏实际用的 locale
+    pub async fn get_home_feed_page(
+        &self,
+        auth: Option<&crate::auth::state::YouTubeAuth>,
+        continuation: Option<&str>,
+        locale: Option<&RequestLocale>,
+    ) -> AppResult<(Value, RequestLocale)> {
+        let body = home_feed_body(continuation)?;
+        if locale.is_some_and(|locale| !locale.is_valid()) {
+            return Err(AppError::Api("Invalid YouTube home feed locale".into()));
+        }
+        match auth.filter(|auth| Self::has_music_login(auth)) {
+            Some(auth) => self
+                .innertube_post_auth_in("browse", &body, auth, locale)
+                .await
+                .map(|reply| (reply.data, reply.locale)),
+            None => self.innertube_post_in("browse", &body, locale, false).await,
+        }
     }
 
     /// YouTube Music 用户音乐库歌单（需登录）
@@ -603,6 +655,31 @@ fn http_status_in(message: &str) -> Option<u16> {
     digits.parse().ok()
 }
 
+/// 首屏请求 FEmusic_home，续页只带 continuation（对齐 Android homeFeedPayload）
+fn home_feed_body(continuation: Option<&str>) -> AppResult<Value> {
+    let Some(token) = continuation.filter(|token| !token.trim().is_empty()) else {
+        return Ok(json!({"browseId": "FEmusic_home"}));
+    };
+    if token.len() > 16384 || token.chars().any(char::is_control) {
+        return Err(AppError::Api("Invalid YouTube home continuation".into()));
+    }
+    Ok(json!({"continuation": token}))
+}
+
+/// 搜索续页的 token 同时放进 URL 的 ctoken/continuation（对齐 Android musicSearchUrl）
+fn innertube_url(endpoint: &str, api_key: &str, body: &Value) -> String {
+    let mut url = format!("{INNERTUBE_URL}/{endpoint}?prettyPrint=false&key={api_key}");
+    let continuation = body
+        .get("continuation")
+        .and_then(Value::as_str)
+        .filter(|token| !token.trim().is_empty());
+    if let Some(token) = continuation.filter(|_| endpoint == "search") {
+        let token = urlencoding::encode(token);
+        url.push_str(&format!("&ctoken={token}&continuation={token}"));
+    }
+    url
+}
+
 /// 首选 locale 之后补一组兜底，两者相同时只请求一次（对齐 Android requestCandidates）
 fn locale_candidates(preferred: &RequestLocale) -> Vec<RequestLocale> {
     let fallback = RequestLocale {
@@ -749,10 +826,7 @@ impl InnertubeExchange for AnonymousExchange<'_> {
             .bootstrap
             .as_ref()
             .ok_or_else(|| AppError::Api("YouTube Music bootstrap is not ready".into()))?;
-        let url = format!(
-            "{}/{}?prettyPrint=false&key={}",
-            INNERTUBE_URL, self.endpoint, bootstrap.api_key
-        );
+        let url = innertube_url(self.endpoint, &bootstrap.api_key, body);
         let mut body = body.clone();
         body["context"] = self.client.build_context_for(locale);
         body["context"]["client"]["visitorData"] = json!(bootstrap.visitor_data);
@@ -815,10 +889,7 @@ impl InnertubeExchange for AuthenticatedExchange<'_> {
             .ok_or_else(|| AppError::Api("YouTube Music bootstrap is not ready".into()))?;
         let cookie_values = YouTubeClient::music_cookies(&self.auth);
         let cookie_header = super::account::build_cookie_header(&cookie_values);
-        let url = format!(
-            "{}/{}?prettyPrint=false&key={}",
-            INNERTUBE_URL, endpoint, bootstrap.api_key
-        );
+        let url = innertube_url(endpoint, &bootstrap.api_key, body);
         let auth_header =
             YouTubeClient::authorization_header(&self.auth, &bootstrap.user_session_id)?;
 
@@ -1356,6 +1427,44 @@ mod tests {
             exchange.calls,
             ["bootstrap force=false", "send ja/JP", "send zh-CN/JP"]
         );
+    }
+
+    #[test]
+    fn search_continuations_repeat_the_token_in_the_url_like_android() {
+        let continuation = json!({"query": "q", "continuation": "page 2"});
+        assert_eq!(
+            innertube_url("search", "key", &continuation),
+            "https://music.youtube.com/youtubei/v1/search?prettyPrint=false&key=key&ctoken=page%202&continuation=page%202"
+        );
+        assert_eq!(
+            innertube_url("search", "key", &json!({"query": "q"})),
+            "https://music.youtube.com/youtubei/v1/search?prettyPrint=false&key=key"
+        );
+        assert_eq!(
+            innertube_url("browse", "key", &json!({"continuation": "page 2"})),
+            "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false&key=key"
+        );
+    }
+
+    #[test]
+    fn home_feed_pages_request_the_home_browse_id_or_only_the_continuation() {
+        assert_eq!(
+            home_feed_body(None).unwrap(),
+            json!({"browseId": "FEmusic_home"})
+        );
+        assert_eq!(
+            home_feed_body(Some("  ")).unwrap(),
+            json!({"browseId": "FEmusic_home"})
+        );
+        assert_eq!(
+            home_feed_body(Some("next")).unwrap(),
+            json!({"continuation": "next"})
+        );
+        assert!(home_feed_body(Some("a\nb")).is_err());
+        assert!(home_feed_body(Some(&"x".repeat(16385))).is_err());
+        assert!(locale("zh-CN", "JP").is_valid());
+        assert!(!locale("en&gl=CN", "US").is_valid());
+        assert!(!locale("", "US").is_valid());
     }
 
     #[test]

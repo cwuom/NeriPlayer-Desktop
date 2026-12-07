@@ -80,9 +80,9 @@ artist.openItem({}, video)
 artist.openCollectionMenu(event, {}, video)
 assert.deepEqual(played, [video, video], 'videos use track operations instead of collection routes')
 
-const { homeFeedItemToTrack } = await plainModule('modules/youtube/youtubeHomeLayout.ts')
+const { homeFeedItemToTrack, youtubeHomeItemKind } = await plainModule('modules/youtube/youtubeHomeLayout.ts')
 const shelf = await functions('views/ExploreView.vue', ['youtubeShelfTarget', 'openYoutubeShelfMenu', 'goToYoutubeShelfItem'], {
-  router, collectionMenuRef, collectionWebUrl, homeFeedItemToTrack,
+  router, collectionMenuRef, collectionWebUrl, homeFeedItemToTrack, youtubeHomeItemKind,
   trackMenuRef: { value: { open: (event, track) => played.push(track) } },
   player: { play: track => played.push(track) },
 })

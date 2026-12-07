@@ -238,6 +238,43 @@ describe('exploreSearch store', () => {
       expect(store.hasMore).toBe(true)
     })
 
+    it('pages YouTube by handing back the opaque cursor of the previous page', async () => {
+      const ytSong = (id: string): ExploreSong => ({ ...song(id), source: 'youtube' })
+      router.on('explore_search',
+        () => ({ ...page([ytSong('1')], true), cursor: 'cursor-2' }),
+        () => ({ ...page([ytSong('2')], true), cursor: 'cursor-3' }),
+        () => page([ytSong('3')], false))
+      const store = useExploreSearchStore()
+      await store.search('youtube', 'albums', 'q')
+
+      await store.loadMore('youtube', 'albums', 'q')
+      await store.loadMore('youtube', 'albums', 'q')
+
+      expect(router.callsOf('explore_search').map(call => call.args)).toEqual([
+        { platform: 'youtube', kind: 'albums', query: 'q', page: 1 },
+        { platform: 'youtube', kind: 'albums', query: 'q', page: 2, cursor: 'cursor-2' },
+        { platform: 'youtube', kind: 'albums', query: 'q', page: 3, cursor: 'cursor-3' },
+      ])
+      expect(ids(store.items)).toEqual(['1', '2', '3'])
+      expect(store.hasMore).toBe(false)
+    })
+
+    it('does not carry a YouTube cursor over to a new search', async () => {
+      router.on('explore_search',
+        () => ({ ...page([song('old')], true), cursor: 'old-cursor' }),
+        () => page([song('new')], true),
+        () => page([song('more')], false))
+      const store = useExploreSearchStore()
+      await store.search('youtube', 'songs', 'old')
+      await store.search('netease', 'songs', 'new')
+
+      await store.loadMore('netease', 'songs', 'new')
+
+      const last = router.callsOf('explore_search').at(-1)?.args
+      expect(last).toEqual({ platform: 'netease', kind: 'songs', query: 'new', page: 2 })
+      expect(last && 'cursor' in last).toBe(false)
+    })
+
     it('stops paging after a failed next page but keeps what is already shown', async () => {
       router.on('explore_search', () => page([song('1')], true), () => { throw new Error('timeout') })
       const store = useExploreSearchStore()

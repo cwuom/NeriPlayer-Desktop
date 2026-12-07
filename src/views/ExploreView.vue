@@ -22,7 +22,7 @@ import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionLinks'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { biliCreatorStats } from '@/modules/search/creatorMeta'
-import { homeFeedItemToTrack } from '@/modules/youtube/youtubeHomeLayout'
+import { homeFeedItemToTrack, youtubeHomeItemKind } from '@/modules/youtube/youtubeHomeLayout'
 
 const router = useRouter()
 const route = useRoute()
@@ -70,6 +70,7 @@ const activeKind = computed<ExploreKind>(() => activeTab.value === 'link' ? 'son
 const kindOptions = computed(() => activeTab.value === 'link' ? [] : EXPLORE_KINDS[activeTab.value])
 const KIND_ICONS: Record<ExploreKind, string> = {
   songs: 'music_note', playlists: 'queue_music', artists: 'person', videos: 'smart_display', creators: 'account_circle',
+  albums: 'album', featured_playlists: 'queue_music', community_playlists: 'queue_music',
 }
 function selectKind(kind: ExploreKind) {
   if (activeTab.value === 'link' || searchKinds.value[activeTab.value] === kind) return
@@ -166,19 +167,21 @@ async function loadDiscoveryShelves(platform: 'bilibili' | 'youtube') {
   }
 }
 
-async function loadYoutubeHomeFeedIfAvailable() {
-  if (!auth.youtube.loggedIn || recommend.homeFeedShelves.length > 0) return
-  await recommend.fetchHomeFeed()
+const youtubeFeedShelves = computed(() => recommend.homeFeedShelves.filter(shelf => shelf.items.length > 0).slice(0, 4))
+
+/// 游客和登录用户都先看 YouTube Music 首页信息流，取不到货架时才退回关键词货架（对齐 Android getExplorePlaylists）
+async function loadYoutubeDiscovery() {
+  if (!auth.statusChecked) return
+  await recommend.ensureHomeFeed(auth.youtube.loggedIn)
+  if (activeTab.value === 'youtube' && youtubeFeedShelves.value.length === 0) void loadDiscoveryShelves('youtube')
 }
 
-// 登录态是启动后异步拉回来的：只在挂载/切 tab 时判一次，
-// 若挂载时正停在 YouTube tab 且登录态尚未到位就会永远空着
+// 登录态是启动后异步拉回来的：查完或登录状态变了再按当前身份拉，
+// 否则挂载时正停在 YouTube tab 就会一直空着或停在旧身份的内容上
 watch(
-  () => auth.youtube.loggedIn,
-  (loggedIn) => {
-    if (!loggedIn || activeTab.value !== 'youtube') return
-    void loadDiscoveryShelves('youtube')
-    void loadYoutubeHomeFeedIfAvailable()
+  [() => auth.statusChecked, () => auth.youtube.loggedIn],
+  () => {
+    if (activeTab.value === 'youtube') void loadYoutubeDiscovery()
   },
 )
 
@@ -234,7 +237,7 @@ async function pasteLink() {
   }
 }
 
-// 列表滚到底自动加载下一页（网易云、B 站；YouTube 后端一次取满）
+// 列表滚到底自动加载下一页（网易云、B 站按页码，YouTube 按游标）
 const loadMoreSentinel = ref<HTMLElement | null>(null)
 let loadMoreObserver: IntersectionObserver | null = null
 watch(loadMoreSentinel, (element) => {
@@ -348,10 +351,7 @@ watch(activeTab, (tab) => {
     return
   }
   if (tab === 'bilibili') void loadDiscoveryShelves('bilibili')
-  if (tab === 'youtube') {
-    void loadDiscoveryShelves('youtube')
-    void loadYoutubeHomeFeedIfAvailable()
-  }
+  if (tab === 'youtube') void loadYoutubeDiscovery()
 })
 
 // 工具函数
@@ -413,14 +413,17 @@ function platformLabel(source?: string) {
   }
 }
 
+// 与首页同一套卡片分类：歌单和专辑进歌单详情页，歌手进创作者页，其余能播放的当歌曲
 function youtubeShelfTarget(item: HomeFeedItem): CollectionMenuTarget | null {
-  if (!item.browseId) return null
-  const isArtist = /ARTIST|USER_CHANNEL/.test(item.pageType?.toUpperCase() || '') || item.browseId.startsWith('UC')
+  const kind = youtubeHomeItemKind(item)
+  const browseId = item.browseId?.trim()
+  if (!kind || kind === 'track' || !browseId) return null
+  const isArtist = kind === 'artist'
   return {
     route: isArtist
-      ? { name: 'youtube-artist', params: { browseId: item.browseId }, query: { name: item.title, cover: item.coverUrl, subtitle: item.subtitle } }
-      : { name: 'youtube-playlist', params: { browseId: item.browseId } },
-    webUrl: collectionWebUrl('youtube', isArtist ? 'artist' : item.browseId.startsWith('MPRE') ? 'album' : 'playlist', item.browseId),
+      ? { name: 'youtube-artist', params: { browseId }, query: { name: item.title, cover: item.coverUrl, subtitle: item.subtitle } }
+      : { name: 'youtube-playlist', params: { browseId } },
+    webUrl: collectionWebUrl('youtube', isArtist ? 'artist' : kind === 'album' ? 'album' : 'playlist', browseId),
   }
 }
 
@@ -452,10 +455,7 @@ onMounted(() => {
     loadQualityByTag('tag_all')
   }
   if (activeTab.value === 'bilibili') void loadDiscoveryShelves('bilibili')
-  if (activeTab.value === 'youtube') {
-    void loadDiscoveryShelves('youtube')
-    void loadYoutubeHomeFeedIfAvailable()
-  }
+  if (activeTab.value === 'youtube') void loadYoutubeDiscovery()
 })
 </script>
 
@@ -495,7 +495,7 @@ onMounted(() => {
       </button>
     </div>
 
-    <!-- 分类：网易云 歌曲/歌单/歌手，YouTube Music 与 B 站 歌曲/视频/创作者 -->
+    <!-- 分类：网易云 歌曲/歌单/歌手，YouTube Music 歌曲/视频/专辑/精选歌单/社区歌单/创作者，B 站 歌曲/视频/创作者 -->
     <div v-if="kindOptions.length > 1" class="kind-chips" role="tablist">
       <button
         v-for="kind in kindOptions"
@@ -686,8 +686,8 @@ onMounted(() => {
 
       <!-- YouTube Tab：默认发现内容 -->
       <template v-else-if="activeTab === 'youtube'">
-        <div v-if="auth.youtube.loggedIn && recommend.homeFeedShelves.length > 0" class="discovery-stack">
-          <section v-for="shelf in recommend.homeFeedShelves.slice(0, 4)" :key="shelf.title" class="discovery-shelf">
+        <div v-if="youtubeFeedShelves.length > 0" class="discovery-stack">
+          <section v-for="(shelf, shelfIndex) in youtubeFeedShelves" :key="shelf.continuationKey || `${shelfIndex}:${shelf.title}`" class="discovery-shelf">
             <div class="discovery-header">
               <h2 class="section-title">{{ shelf.title }}</h2>
             </div>
@@ -706,7 +706,7 @@ onMounted(() => {
           </section>
         </div>
 
-        <div v-if="isLoadingYoutubeDiscovery" class="loading-state">
+        <div v-else-if="recommend.homeFeedLoading || recommend.homeFeedLoadingMore || isLoadingYoutubeDiscovery" class="loading-state">
           <span class="material-symbols-rounded spinning">progress_activity</span>
         </div>
         <div v-else-if="youtubeDiscoveryShelves.length > 0" class="discovery-stack">

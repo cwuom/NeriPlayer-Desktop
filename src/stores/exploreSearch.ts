@@ -6,12 +6,14 @@ import { createLogger } from '@/utils/logger'
 const log = createLogger('explore-search')
 
 export type ExplorePlatform = 'netease' | 'bilibili' | 'youtube' | 'link'
-export type ExploreKind = 'songs' | 'playlists' | 'artists' | 'videos' | 'creators'
+export type ExploreKind =
+  | 'songs' | 'playlists' | 'artists' | 'videos' | 'creators'
+  | 'albums' | 'featured_playlists' | 'community_playlists'
 
-/// 对齐 Android：网易云可搜歌曲/歌单/歌手，YouTube Music 与 B 站可搜歌曲/视频/创作者
+/// 对齐 Android：网易云可搜歌曲/歌单/歌手，YouTube Music 可搜歌曲/视频/专辑/精选歌单/社区歌单/创作者，B 站可搜歌曲/视频/创作者
 export const EXPLORE_KINDS: Record<Exclude<ExplorePlatform, 'link'>, ExploreKind[]> = {
   netease: ['songs', 'playlists', 'artists'],
-  youtube: ['songs', 'videos', 'creators'],
+  youtube: ['songs', 'videos', 'albums', 'featured_playlists', 'community_playlists', 'creators'],
   bilibili: ['songs', 'videos', 'creators'],
 }
 
@@ -49,6 +51,8 @@ export type ExploreItem = ExploreSong | ExploreCollection | ExploreNotice
 interface ExplorePage {
   items: ExploreItem[]
   has_more: boolean
+  /** 仅 YouTube：下一页游标，续页时原样交回 */
+  cursor?: string
 }
 
 export const useExploreSearchStore = defineStore('exploreSearch', () => {
@@ -58,6 +62,7 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
   const hasMore = ref(false)
   const error = ref<string | null>(null)
   let page = 1
+  let cursor: string | undefined
   let context = ''
   // 只有最近一次请求能写回：慢的旧关键词、旧平台或旧分类响应直接丢弃
   let requestSeq = 0
@@ -71,6 +76,7 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     const trimmed = query.trim()
     context = keyOf(platform, kind, trimmed)
     page = 1
+    cursor = undefined
     hasMore.value = false
     isLoadingMore.value = false
     if (!trimmed) {
@@ -92,6 +98,7 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
       if (requestId !== requestSeq) return
       items.value = result.items
       hasMore.value = result.has_more
+      cursor = result.cursor
     } catch (e) {
       if (requestId !== requestSeq) return
       log.error('Explore search failed:', e)
@@ -108,9 +115,12 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     const requestId = requestSeq
     isLoadingMore.value = true
     try {
-      const result = await invoke<ExplorePage>('explore_search', { platform, kind, query: query.trim(), page: page + 1 })
+      const result = await invoke<ExplorePage>('explore_search', {
+        platform, kind, query: query.trim(), page: page + 1, ...(cursor ? { cursor } : {}),
+      })
       if (requestId !== requestSeq) return
       page += 1
+      cursor = result.cursor
       const seen = new Set(items.value.map(identity))
       items.value = [...items.value, ...result.items.filter(item => !seen.has(identity(item)))]
       hasMore.value = result.has_more && result.items.length > 0
@@ -130,6 +140,7 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     hasMore.value = false
     isSearching.value = false
     isLoadingMore.value = false
+    cursor = undefined
     context = ''
   }
 

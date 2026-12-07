@@ -9,6 +9,10 @@ use neri_common::error::{AppError, AppResult};
 use neri_library::lyrics::matcher::fuzzy_score;
 use neri_platform::api::bilibili::client::BiliVideoInfo;
 use neri_platform::api::bilibili::search::{BiliSearchPage, BiliSearchUploader, BiliSearchVideo};
+use neri_platform::api::youtube::client::{
+    SearchCollectionKind, SearchCursor, SearchPage, YouTubeClient, YtCollectionResult,
+    YtCreatorResult, YtSearchResult,
+};
 
 const NETEASE_PAGE_SIZE: u32 = 30;
 
@@ -52,6 +56,9 @@ pub enum ExploreItem {
 pub struct ExplorePage {
     pub items: Vec<ExploreItem>,
     pub has_more: bool,
+    /// 仅 YouTube：续页游标，前端原样交回
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 fn https(url: &str) -> Option<String> {
@@ -160,30 +167,41 @@ fn netease_page(body: &Value, kind: &str, offset: u32) -> ExplorePage {
         Some(total) => loaded < total && !raw.is_empty(),
         None => raw.len() as u32 >= NETEASE_PAGE_SIZE,
     };
-    ExplorePage { items, has_more }
+    ExplorePage {
+        items,
+        has_more,
+        cursor: None,
+    }
 }
 
-// ---------- B 站 ----------
-
 // 歌手名命中排在标题命中之后（Android SongSearchValues 的 ARTIST_BIAS）
-const BILI_ARTIST_MATCH_BIAS: i32 = 24;
+const ARTIST_MATCH_BIAS: i32 = 24;
 
-fn bili_match_score(query: &str, video: &BiliSearchVideo) -> Option<i32> {
-    fuzzy_score(query, std::slice::from_ref(&video.title)).or_else(|| {
-        fuzzy_score(query, &[video.title.clone(), video.author.clone()])
-            .map(|score| score + BILI_ARTIST_MATCH_BIAS)
+fn song_match_score(query: &str, title: &str, artist: &str) -> Option<i32> {
+    fuzzy_score(query, &[title.to_owned()]).or_else(|| {
+        fuzzy_score(query, &[title.to_owned(), artist.to_owned()])
+            .map(|score| score + ARTIST_MATCH_BIAS)
     })
 }
 
 /// 对齐 Android rankExploreSongSearchResults：每页内命中的按相关度靠前，未命中的保持原序垫后
-fn rank_bili_songs(query: &str, videos: Vec<BiliSearchVideo>) -> Vec<BiliSearchVideo> {
-    let mut scored: Vec<(Option<i32>, usize, BiliSearchVideo)> = videos
+fn rank_song_matches<T>(query: &str, items: Vec<T>, fields: impl Fn(&T) -> (&str, &str)) -> Vec<T> {
+    let mut scored: Vec<(Option<i32>, usize, T)> = items
         .into_iter()
         .enumerate()
-        .map(|(index, video)| (bili_match_score(query, &video), index, video))
+        .map(|(index, item)| {
+            let (title, artist) = fields(&item);
+            (song_match_score(query, title, artist), index, item)
+        })
         .collect();
     scored.sort_by_key(|(score, index, _)| (score.is_none(), score.unwrap_or(0), *index));
-    scored.into_iter().map(|(_, _, video)| video).collect()
+    scored.into_iter().map(|(_, _, item)| item).collect()
+}
+
+// ---------- B 站 ----------
+
+fn rank_bili_songs(query: &str, videos: Vec<BiliSearchVideo>) -> Vec<BiliSearchVideo> {
+    rank_song_matches(query, videos, |video| (&video.title, &video.author))
 }
 
 /// 「歌曲」与「视频」都是整段视频：多 P 由前端在播放时展开
@@ -205,7 +223,11 @@ fn bili_video_page(page: BiliSearchPage<BiliSearchVideo>, rank_by: Option<&str>)
             cover_url: video.cover_url,
         })
         .collect();
-    ExplorePage { items, has_more }
+    ExplorePage {
+        items,
+        has_more,
+        cursor: None,
+    }
 }
 
 fn bili_creator_page(page: BiliSearchPage<BiliSearchUploader>) -> ExplorePage {
@@ -223,18 +245,123 @@ fn bili_creator_page(page: BiliSearchPage<BiliSearchUploader>) -> ExplorePage {
             video_count: uploader.videos,
         })
         .collect();
-    ExplorePage { items, has_more }
+    ExplorePage {
+        items,
+        has_more,
+        cursor: None,
+    }
+}
+
+// ---------- YouTube ----------
+
+fn youtube_collection_kind(kind: &str) -> Option<SearchCollectionKind> {
+    match kind {
+        "albums" => Some(SearchCollectionKind::Album),
+        "featured_playlists" => Some(SearchCollectionKind::FeaturedPlaylist),
+        "community_playlists" => Some(SearchCollectionKind::CommunityPlaylist),
+        _ => None,
+    }
+}
+
+fn youtube_cover(url: Option<String>) -> Option<String> {
+    url.as_deref().map(upgrade_youtube_thumbnail_url)
+}
+
+/// 有下一页才带游标（对齐 Android：hasMore 只看 next）
+fn youtube_page(items: Vec<ExploreItem>, next: Option<SearchCursor>) -> AppResult<ExplorePage> {
+    let cursor = next.map(|cursor| cursor.encode()).transpose()?;
+    Ok(ExplorePage {
+        items,
+        has_more: cursor.is_some(),
+        cursor,
+    })
+}
+
+/// 歌曲和视频在页内按关键词相关度重排（对齐 Android fetchYouTubeSearchPage）
+fn youtube_song_page(query: &str, page: SearchPage<YtSearchResult>) -> AppResult<ExplorePage> {
+    let items = rank_song_matches(query, page.items, |row| (&row.title, &row.artist))
+        .into_iter()
+        .map(|row| ExploreItem::Song {
+            id: format!("youtube:{}", row.video_id),
+            title: row.title,
+            artist: row.artist,
+            album: row.album,
+            duration_ms: row.duration_ms,
+            source: "youtube".into(),
+            cover_url: youtube_cover(row.thumbnail_url),
+        })
+        .collect();
+    youtube_page(items, page.next)
+}
+
+/// 专辑和歌单都进歌单详情页，曲目数要打开后才知道
+fn youtube_collection_page(page: SearchPage<YtCollectionResult>) -> AppResult<ExplorePage> {
+    let items = page
+        .items
+        .into_iter()
+        .map(|item| ExploreItem::Playlist {
+            platform: "youtube".into(),
+            id: item.browse_id,
+            name: item.title,
+            cover_url: youtube_cover(item.cover_url),
+            track_count: 0,
+            subtitle: item.subtitle,
+        })
+        .collect();
+    youtube_page(items, page.next)
+}
+
+fn youtube_creator_page(page: SearchPage<YtCreatorResult>) -> AppResult<ExplorePage> {
+    let items = page
+        .items
+        .into_iter()
+        .map(|creator| ExploreItem::Artist {
+            platform: "youtube".into(),
+            id: creator.browse_id,
+            name: creator.title,
+            cover_url: youtube_cover(creator.cover_url),
+            subtitle: creator.subtitle,
+            follower_count: None,
+            video_count: None,
+        })
+        .collect();
+    youtube_page(items, page.next)
+}
+
+/// 每次只取一页，续页带回上一页的游标
+async fn youtube_search(
+    client: &YouTubeClient,
+    kind: &str,
+    query: &str,
+    cursor: Option<&SearchCursor>,
+) -> AppResult<ExplorePage> {
+    if kind == "creators" {
+        return youtube_creator_page(client.search_creators_page(query, cursor).await?);
+    }
+    if let Some(collection) = youtube_collection_kind(kind) {
+        return youtube_collection_page(
+            client
+                .search_collections_page(query, collection, cursor)
+                .await?,
+        );
+    }
+    let page = client
+        .search_tracks_page(query, kind == "videos", cursor)
+        .await?;
+    youtube_song_page(query, page)
 }
 
 // ---------- 分类搜索 ----------
 
-/// platform: netease | youtube | bilibili；kind: songs | playlists | artists | videos | creators
+/// platform: netease | youtube | bilibili；kind: songs | playlists | artists | videos | creators，
+/// YouTube 另有 albums | featured_playlists | community_playlists，并靠 cursor 续页
 #[tauri::command]
 pub async fn explore_search(
     platform: String,
     kind: String,
     query: String,
     page: Option<u32>,
+    cursor: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ExplorePage> {
     let query = query.trim().to_string();
@@ -242,6 +369,7 @@ pub async fn explore_search(
         return Ok(ExplorePage {
             items: Vec::new(),
             has_more: false,
+            cursor: None,
         });
     }
     let page = page.unwrap_or(1).max(1);
@@ -260,55 +388,16 @@ pub async fn explore_search(
             Ok(netease_page(&body, &kind, offset))
         }
         "youtube" => {
-            let client = state.youtube();
-            // YouTube 搜索结果由后端一次取满，前端不分页（对齐 Android searchHasMore=false）
-            if page > 1 {
+            let cursor = cursor.as_deref().map(SearchCursor::decode).transpose()?;
+            // 第二页起只认游标，没有游标说明上一页已经到底
+            if page > 1 && cursor.is_none() {
                 return Ok(ExplorePage {
                     items: Vec::new(),
                     has_more: false,
+                    cursor: None,
                 });
             }
-            let items = if kind == "creators" {
-                client
-                    .search_creators(&query)
-                    .await?
-                    .into_iter()
-                    .map(|creator| ExploreItem::Artist {
-                        platform: "youtube".into(),
-                        id: creator.browse_id,
-                        name: creator.title,
-                        cover_url: creator
-                            .cover_url
-                            .as_deref()
-                            .map(upgrade_youtube_thumbnail_url),
-                        subtitle: creator.subtitle,
-                        follower_count: None,
-                        video_count: None,
-                    })
-                    .collect()
-            } else {
-                client
-                    .search_tracks_of(&query, kind == "videos")
-                    .await?
-                    .into_iter()
-                    .map(|row| ExploreItem::Song {
-                        id: format!("youtube:{}", row.video_id),
-                        title: row.title,
-                        artist: row.artist,
-                        album: row.album,
-                        duration_ms: row.duration_ms,
-                        source: "youtube".into(),
-                        cover_url: row
-                            .thumbnail_url
-                            .as_deref()
-                            .map(upgrade_youtube_thumbnail_url),
-                    })
-                    .collect()
-            };
-            Ok(ExplorePage {
-                items,
-                has_more: false,
-            })
+            youtube_search(&state.youtube(), &kind, &query, cursor.as_ref()).await
         }
         "bilibili" => {
             let client = state.bilibili();
@@ -1128,6 +1217,140 @@ mod tests {
         let songs = bili_video_page(page, Some("zzz"));
         assert_eq!(song_ids(&songs), ["bilibili:BV1", "bilibili:BV2"]);
         assert!(!songs.has_more);
+    }
+
+    fn youtube_row(id: &str, title: &str, artist: &str) -> YtSearchResult {
+        YtSearchResult {
+            video_id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: "Album".into(),
+            duration_ms: 1000,
+            thumbnail_url: Some("https://lh3.googleusercontent.com/a=w60-h60".into()),
+        }
+    }
+
+    fn youtube_cursor(token: &str) -> SearchCursor {
+        SearchCursor {
+            token: token.into(),
+            locale: neri_platform::api::youtube::client::RequestLocale {
+                hl: "en".into(),
+                gl: "US".into(),
+            },
+            visited_tokens: vec![token.into()],
+        }
+    }
+
+    #[test]
+    fn youtube_songs_rank_matches_within_the_page_and_carry_the_cursor() {
+        let page = SearchPage {
+            items: vec![
+                youtube_row("cover", "Other cover", "Fan"),
+                youtube_row("exact", "Needle", "Singer"),
+                youtube_row("artist", "Live set", "Needle Band"),
+                youtube_row("prefix", "Needles live", "Singer"),
+            ],
+            next: Some(youtube_cursor("next")),
+        };
+        let songs = youtube_song_page("needle", page).unwrap();
+        assert_eq!(
+            song_ids(&songs),
+            [
+                "youtube:exact",
+                "youtube:prefix",
+                "youtube:artist",
+                "youtube:cover"
+            ]
+        );
+        assert!(songs.has_more);
+        assert_eq!(
+            SearchCursor::decode(songs.cursor.as_deref().unwrap()).unwrap(),
+            youtube_cursor("next")
+        );
+        let ExploreItem::Song { cover_url, .. } = &songs.items[0] else {
+            panic!("expected song");
+        };
+        assert_eq!(
+            cover_url.as_deref(),
+            Some("https://lh3.googleusercontent.com/a=w1200-h1200")
+        );
+    }
+
+    #[test]
+    fn youtube_last_page_has_no_cursor_and_unmatched_rows_keep_site_order() {
+        let page = SearchPage {
+            items: vec![
+                youtube_row("a", "Alpha", "A"),
+                youtube_row("b", "Beta", "B"),
+            ],
+            next: None,
+        };
+        let songs = youtube_song_page("zzz", page).unwrap();
+        assert_eq!(song_ids(&songs), ["youtube:a", "youtube:b"]);
+        assert!(!songs.has_more);
+        assert_eq!(songs.cursor, None);
+        let serialized = serde_json::to_value(&songs).unwrap();
+        assert!(
+            serialized.get("cursor").is_none(),
+            "非 YouTube 与末页不带游标字段"
+        );
+    }
+
+    #[test]
+    fn youtube_album_and_playlist_results_open_as_playlists() {
+        for (kind, expected) in [
+            ("albums", Some(SearchCollectionKind::Album)),
+            (
+                "featured_playlists",
+                Some(SearchCollectionKind::FeaturedPlaylist),
+            ),
+            (
+                "community_playlists",
+                Some(SearchCollectionKind::CommunityPlaylist),
+            ),
+            ("songs", None),
+            ("creators", None),
+        ] {
+            assert_eq!(youtube_collection_kind(kind), expected, "{kind}");
+        }
+        let page = youtube_collection_page(SearchPage {
+            items: vec![YtCollectionResult {
+                browse_id: "MPREb_album".into(),
+                title: "Album".into(),
+                subtitle: "Album • Artist".into(),
+                cover_url: None,
+            }],
+            next: None,
+        })
+        .unwrap();
+        assert_eq!(
+            page.items,
+            [ExploreItem::Playlist {
+                platform: "youtube".into(),
+                id: "MPREb_album".into(),
+                name: "Album".into(),
+                cover_url: None,
+                track_count: 0,
+                subtitle: "Album • Artist".into(),
+            }]
+        );
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn youtube_creator_pages_keep_their_cursor() {
+        let page = youtube_creator_page(SearchPage {
+            items: vec![YtCreatorResult {
+                browse_id: "UCartist".into(),
+                title: "Artist".into(),
+                subtitle: "1M subscribers".into(),
+                cover_url: None,
+            }],
+            next: Some(youtube_cursor("more")),
+        })
+        .unwrap();
+        assert!(matches!(&page.items[0], ExploreItem::Artist { id, .. } if id == "UCartist"));
+        assert!(page.has_more);
     }
 
     #[test]

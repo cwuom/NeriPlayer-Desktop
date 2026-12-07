@@ -333,5 +333,126 @@ describe('recommend store', () => {
       expect(recommend.homeFeedShelves).toEqual([])
       expect(recommend.isLoading).toBe(false)
     })
+
+    const continuationItem = (token: string) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } })
+    const song = (videoId: string) => ({ musicTwoRowItemRenderer: { title: { runs: [{ text: videoId }] }, navigationEndpoint: { watchEndpoint: { videoId } } } })
+    const carousel = (title: string, ...contents: unknown[]) => ({ musicCarouselShelfRenderer: {
+      header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: title }] } } }, contents,
+    } })
+    const firstPage = (...sections: unknown[]) => ({ data: { contents: { sectionListRenderer: { contents: sections } } }, locale: { hl: 'ja', gl: 'JP' } })
+    const appended = (...items: unknown[]) => ({ data: { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: items } }] }, locale: { hl: 'ja', gl: 'JP' } })
+    const shelfTitles = (recommend: ReturnType<typeof useRecommendStore>) =>
+      recommend.homeFeedShelves.map(shelf => `${shelf.title}:${shelf.items.map(item => item.videoId).join(',')}`)
+
+    it('shows the first page at once and keeps paging with the first page locale', async () => {
+      const second = deferred<unknown>()
+      router.on('get_home_feed',
+        () => firstPage(carousel('Quick picks', song('a'), continuationItem('shelf-more')), continuationItem('page2')),
+        () => second.promise,
+        () => appended(song('a2')))
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchHomeFeed(false)
+      await flushPromises()
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a'])
+      expect(recommend.homeFeedLoading).toBe(false)
+      expect(recommend.homeFeedLoadingMore).toBe(true)
+
+      second.resolve(appended(carousel('Albums', song('b')), continuationItem('page2')))
+      await pending
+
+      expect(router.callsOf('get_home_feed').map(call => call.args)).toEqual([
+        {}, { continuation: 'page2', locale: { hl: 'ja', gl: 'JP' } }, { continuation: 'shelf-more', locale: { hl: 'ja', gl: 'JP' } },
+      ])
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a,a2', 'Albums:b'])
+      expect(recommend.homeFeedLoadingMore).toBe(false)
+      expect(recommend.isLoading).toBe(false)
+    })
+
+    it('keeps the loaded shelves when a later page fails and resumes from that page', async () => {
+      router.on('get_home_feed',
+        () => firstPage(carousel('Quick picks', song('a')), continuationItem('page2')),
+        () => { throw 'HTTP 503' },
+        () => appended(carousel('Later', song('b'))))
+      const recommend = useRecommendStore()
+
+      await recommend.fetchHomeFeed(true)
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a'])
+      expect(recommend.homeFeedLoadMoreError).toBe('HTTP 503')
+      expect(recommend.homeFeedError).toBeNull()
+
+      await recommend.retryHomeFeedContinuation()
+      expect(router.callsOf('get_home_feed').at(-1)?.args).toEqual({ continuation: 'page2', locale: { hl: 'ja', gl: 'JP' } })
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a', 'Later:b'])
+      expect(recommend.homeFeedLoadMoreError).toBeNull()
+    })
+
+    it('reports a failed first page separately from a failed continuation', async () => {
+      router.on('get_home_feed', () => { throw 'offline' })
+      const recommend = useRecommendStore()
+
+      await recommend.fetchHomeFeed(false)
+
+      expect(recommend.homeFeedError).toBe('offline')
+      expect(recommend.homeFeedLoadMoreError).toBeNull()
+      await recommend.retryHomeFeedContinuation()
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+    })
+
+    it('reuses the feed for the same sign-in state and reloads it when the state changes', async () => {
+      router.on('get_home_feed', () => firstPage(carousel('Guest', song('g'))), () => firstPage(carousel('Signed in', song('s'))))
+      const recommend = useRecommendStore()
+
+      await recommend.ensureHomeFeed(false)
+      await recommend.ensureHomeFeed(false)
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+
+      await recommend.ensureHomeFeed(true)
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(shelfTitles(recommend)).toEqual(['Signed in:s'])
+    })
+
+    it('joins the request that is already loading instead of starting another one', async () => {
+      const first = deferred<unknown>()
+      router.on('get_home_feed', () => first.promise)
+      const recommend = useRecommendStore()
+
+      const loading = recommend.ensureHomeFeed(false)
+      const joined = recommend.ensureHomeFeed(false)
+      first.resolve(firstPage(carousel('Guest', song('g'))))
+      await Promise.all([loading, joined])
+
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+    })
+
+    it('stops when a continuation is offered again for the same request', async () => {
+      router.on('get_home_feed',
+        () => firstPage(carousel('Quick picks', song('a')), continuationItem('loop')),
+        () => appended(carousel('More', song('b')), continuationItem('loop')))
+      const recommend = useRecommendStore()
+
+      await recommend.fetchHomeFeed(false)
+
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(recommend.homeFeedLoadingMore).toBe(false)
+    })
+
+    it('stops paging once the account changes mid-way', async () => {
+      const second = deferred<unknown>()
+      router.on('get_home_feed', () => firstPage(carousel('Old', song('a')), continuationItem('page2')), () => second.promise)
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchHomeFeed(true)
+      await flushPromises()
+      expect(recommend.homeFeedLoadingMore).toBe(true)
+      recommend.invalidatePlatform('youtube')
+      expect(recommend.homeFeedLoadingMore).toBe(false)
+      expect(recommend.isLoading).toBe(false)
+      second.resolve(appended(carousel('Stale', song('x')), continuationItem('page3')))
+      await pending
+
+      expect(recommend.homeFeedShelves).toEqual([])
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+    })
   })
 })

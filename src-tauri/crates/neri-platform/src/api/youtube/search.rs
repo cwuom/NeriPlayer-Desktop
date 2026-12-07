@@ -1,14 +1,20 @@
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::client::{RequestLocale, YouTubeClient, YtSearchResult};
-use neri_common::error::AppResult;
+use neri_common::error::{AppError, AppResult};
 
 const SONG_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
 const VIDEO_PARAMS: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D";
 const CREATOR_PARAMS: &str = "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D";
+const ALBUM_PARAMS: &str = "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D";
+const FEATURED_PLAYLIST_PARAMS: &str = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D";
+const COMMUNITY_PLAYLIST_PARAMS: &str = "EgeKAQQoAEABagoQAxAEEAoQCRAF";
 const CREATOR_LIMIT: usize = 20;
+/// 游标来自前端，超长的 token 一律当作无效输入
+const MAX_TOKEN_LEN: usize = 16384;
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +24,81 @@ pub struct YtCreatorResult {
     pub subtitle: String,
     pub cover_url: Option<String>,
 }
+
+/// 专辑、歌单搜索结果，打开时都走歌单详情
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YtCollectionResult {
+    pub browse_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchCollectionKind {
+    Album,
+    FeaturedPlaylist,
+    CommunityPlaylist,
+}
+
+impl SearchCollectionKind {
+    fn params(self) -> &'static str {
+        match self {
+            Self::Album => ALBUM_PARAMS,
+            Self::FeaturedPlaylist => FEATURED_PLAYLIST_PARAMS,
+            Self::CommunityPlaylist => COMMUNITY_PLAYLIST_PARAMS,
+        }
+    }
+
+    fn item_type(self) -> BrowseItemType {
+        match self {
+            Self::Album => BrowseItemType::Album,
+            Self::FeaturedPlaylist | Self::CommunityPlaylist => BrowseItemType::Playlist,
+        }
+    }
+}
+
+/// 搜索续页游标：续页沿用首屏实际用的 locale，visited_tokens 防止 token 绕圈（对齐 Android YouTubeMusicSearchCursor）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchCursor {
+    pub token: String,
+    pub locale: RequestLocale,
+    pub visited_tokens: Vec<String>,
+}
+
+impl SearchCursor {
+    /// 前端原样交回的不透明游标
+    pub fn encode(&self) -> AppResult<String> {
+        serde_json::to_string(self).map_err(Into::into)
+    }
+
+    pub fn decode(raw: &str) -> AppResult<Self> {
+        let invalid = || AppError::Api("Invalid YouTube search cursor".into());
+        let cursor: Self = serde_json::from_str(raw).map_err(|_| invalid())?;
+        let valid_token = |token: &str| {
+            !token.trim().is_empty()
+                && token.len() <= MAX_TOKEN_LEN
+                && !token.chars().any(char::is_control)
+        };
+        if !valid_token(&cursor.token)
+            || cursor.visited_tokens.len() >= PAGE_LIMIT
+            || !cursor.visited_tokens.iter().all(|token| valid_token(token))
+            || !cursor.locale.is_valid()
+        {
+            return Err(invalid());
+        }
+        Ok(cursor)
+    }
+}
+
+/// 一页搜索结果；next 为空表示没有下一页
+#[derive(Debug, Clone)]
+pub struct SearchPage<T> {
+    pub items: Vec<T>,
+    pub next: Option<SearchCursor>,
+}
+
 const RESULT_LIMIT: usize = 30;
 const PAGE_LIMIT: usize = 80;
 
@@ -260,7 +341,7 @@ where
                 return Ok(rows);
             }
         }
-        continuation = super::playlist::extract_continuation_token(&response);
+        continuation = extract_search_continuation(&response);
         if !continuation
             .as_ref()
             .is_some_and(|token| seen_tokens.insert(token.clone()))
@@ -292,21 +373,280 @@ async fn collect(
     .await
 }
 
-pub(super) async fn search_filtered(
+/// 首个筛选 shelf 的 continuations → musicShelfContinuation → 各结果数组里的 continuationItemRenderer
+/// （对齐 Android extractSearchContinuation）
+fn extract_search_continuation(root: &Value) -> Option<String> {
+    search_shelves(root)
+        .first()
+        .and_then(|shelf| renderer_continuation(shelf))
+        .or_else(|| {
+            root.pointer("/continuationContents/musicShelfContinuation")
+                .and_then(renderer_continuation)
+        })
+        .or_else(|| {
+            search_content_arrays(root)
+                .into_iter()
+                .find_map(items_continuation)
+        })
+}
+
+fn renderer_continuation(renderer: &Value) -> Option<String> {
+    renderer["continuations"]
+        .as_array()?
+        .iter()
+        .filter_map(|item| item.pointer("/nextContinuationData/continuation")?.as_str())
+        .find(|token| !token.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn items_continuation(items: &[Value]) -> Option<String> {
+    items
+        .iter()
+        .filter_map(|item| {
+            item.pointer(
+                "/continuationItemRenderer/continuationEndpoint/continuationCommand/token",
+            )?
+            .as_str()
+        })
+        .find(|token| !token.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn search_sections(root: &Value) -> &[Value] {
+    root.pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+fn search_shelves(root: &Value) -> Vec<&Value> {
+    search_sections(root)
+        .iter()
+        .flat_map(|section| {
+            let nested = section
+                .pointer("/itemSectionRenderer/contents")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|item| item.get("musicShelfRenderer"));
+            section.get("musicShelfRenderer").into_iter().chain(nested)
+        })
+        .collect()
+}
+
+fn array(value: Option<&Value>) -> Option<&[Value]> {
+    value.and_then(Value::as_array).map(Vec::as_slice)
+}
+
+/// 结果条目所在的数组：shelf、itemSection、continuation 与 append 动作（对齐 Android findSearchResultContentArrays）
+fn search_content_arrays(root: &Value) -> Vec<&[Value]> {
+    let shelves = search_shelves(root)
+        .into_iter()
+        .filter_map(|shelf| array(shelf.get("contents")));
+    let item_sections = search_sections(root)
+        .iter()
+        .filter_map(|section| array(section.pointer("/itemSectionRenderer/contents")));
+    let continuation = array(root.pointer("/continuationContents/musicShelfContinuation/contents"));
+    let appended = ["onResponseReceivedActions", "onResponseReceivedCommands"]
+        .into_iter()
+        .filter_map(|key| root.get(key).and_then(Value::as_array))
+        .flatten()
+        .filter_map(|action| {
+            array(action.pointer("/appendContinuationItemsAction/continuationItems"))
+        });
+    shelves
+        .chain(item_sections)
+        .chain(continuation)
+        .chain(appended)
+        .collect()
+}
+
+/// token 为空、已访问过或累计 80 页时不再给游标（对齐 Android fetchSearchPage）
+fn next_cursor(
+    root: &Value,
+    locale: RequestLocale,
+    cursor: Option<&SearchCursor>,
+) -> Option<SearchCursor> {
+    let visited = cursor
+        .map(|cursor| cursor.visited_tokens.as_slice())
+        .unwrap_or_default();
+    let token = extract_search_continuation(root)?;
+    if visited.contains(&token) || visited.len() >= PAGE_LIMIT - 1 {
+        return None;
+    }
+    let mut visited_tokens = visited.to_vec();
+    visited_tokens.push(token.clone());
+    Some(SearchCursor {
+        token,
+        locale,
+        visited_tokens,
+    })
+}
+
+/// 探索页按页搜索：一次只发一个请求，续页带回首屏的 locale；首屏才要求筛选 shelf
+async fn fetch_page<T>(
+    client: &YouTubeClient,
+    query: &str,
+    params: &str,
+    cursor: Option<&SearchCursor>,
+    parse: impl FnOnce(&Value) -> Vec<T>,
+) -> AppResult<SearchPage<T>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(SearchPage {
+            items: Vec::new(),
+            next: None,
+        });
+    }
+    let body = request_body(query, params, cursor.map(|cursor| cursor.token.as_str()));
+    let (root, locale) = client
+        .innertube_post_in(
+            "search",
+            &body,
+            cursor.map(|cursor| &cursor.locale),
+            cursor.is_none(),
+        )
+        .await?;
+    Ok(SearchPage {
+        items: parse(&root),
+        next: next_cursor(&root, locale, cursor),
+    })
+}
+
+pub(super) async fn search_tracks_page(
     client: &YouTubeClient,
     query: &str,
     videos: bool,
-) -> AppResult<Vec<YtSearchResult>> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-    collect(
-        client,
-        query,
-        if videos { VIDEO_PARAMS } else { SONG_PARAMS },
-    )
+    cursor: Option<&SearchCursor>,
+) -> AppResult<SearchPage<YtSearchResult>> {
+    let params = if videos { VIDEO_PARAMS } else { SONG_PARAMS };
+    fetch_page(client, query, params, cursor, |root| {
+        parse_page(root, usize::MAX)
+    })
     .await
+}
+
+pub(super) async fn search_creators_page(
+    client: &YouTubeClient,
+    query: &str,
+    cursor: Option<&SearchCursor>,
+) -> AppResult<SearchPage<YtCreatorResult>> {
+    fetch_page(client, query, CREATOR_PARAMS, cursor, |root| {
+        parse_creators(root, usize::MAX)
+    })
+    .await
+}
+
+pub(super) async fn search_collections_page(
+    client: &YouTubeClient,
+    query: &str,
+    kind: SearchCollectionKind,
+    cursor: Option<&SearchCursor>,
+) -> AppResult<SearchPage<YtCollectionResult>> {
+    fetch_page(client, query, kind.params(), cursor, |root| {
+        parse_collections(root, kind)
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowseItemType {
+    Creator,
+    Album,
+    Playlist,
+}
+
+/// pageType 或 browseId 前缀命中哪条规则就是哪类，都不中按歌单（对齐 Android CREATOR_BROWSE_TYPE_RULES）
+fn browse_item_type(endpoint: &Value, browse_id: &str) -> BrowseItemType {
+    let page_type = endpoint
+        .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_uppercase();
+    [
+        ("ARTIST", "UC", BrowseItemType::Creator),
+        ("ALBUM", "MPRE", BrowseItemType::Album),
+        ("PLAYLIST", "VL", BrowseItemType::Playlist),
+    ]
+    .into_iter()
+    .find(|(token, prefix, _)| page_type.contains(token) || browse_id.starts_with(prefix))
+    .map_or(BrowseItemType::Playlist, |(_, _, kind)| kind)
+}
+
+fn browse_endpoint_in_runs(runs: &Value) -> Option<&Value> {
+    runs.as_array()?
+        .iter()
+        .find_map(|run| run.pointer("/navigationEndpoint/browseEndpoint"))
+}
+
+/// 导航、标题链接、各列链接里第一个 browseEndpoint（对齐 Android extractBrowseEndpoint）
+fn browse_endpoint(renderer: &Value) -> Option<&Value> {
+    renderer
+        .pointer("/navigationEndpoint/browseEndpoint")
+        .or_else(|| browse_endpoint_in_runs(&renderer["title"]["runs"]))
+        .or_else(|| {
+            renderer["flexColumns"]
+                .as_array()?
+                .iter()
+                .find_map(|column| {
+                    browse_endpoint_in_runs(
+                        &column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"],
+                    )
+                })
+        })
+}
+
+fn parse_collection(
+    renderer: &Value,
+    responsive: bool,
+) -> Option<(BrowseItemType, YtCollectionResult)> {
+    let (title, subtitle) = if responsive {
+        (text(column(renderer, 0)), text(column(renderer, 1)))
+    } else {
+        (text(&renderer["title"]), text(&renderer["subtitle"]))
+    };
+    // 能直接播放的是歌曲或视频
+    if title.trim().is_empty() || video_id(renderer).is_some() {
+        return None;
+    }
+    let endpoint = browse_endpoint(renderer)?;
+    let browse_id = endpoint["browseId"].as_str()?.trim();
+    if browse_id.is_empty() {
+        return None;
+    }
+    Some((
+        browse_item_type(endpoint, browse_id),
+        YtCollectionResult {
+            browse_id: browse_id.to_owned(),
+            title,
+            subtitle,
+            cover_url: thumbnail(renderer),
+        },
+    ))
+}
+
+/// 专辑、歌单搜索：按类型过滤并按 browseId 去重（对齐 Android parseCollectionSearchResults）
+pub(super) fn parse_collections(
+    root: &Value,
+    kind: SearchCollectionKind,
+) -> Vec<YtCollectionResult> {
+    let wanted = kind.item_type();
+    let mut seen = HashSet::new();
+    search_content_arrays(root)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            item.get("musicResponsiveListItemRenderer")
+                .and_then(|renderer| parse_collection(renderer, true))
+                .or_else(|| {
+                    item.get("musicTwoRowItemRenderer")
+                        .and_then(|renderer| parse_collection(renderer, false))
+                })
+        })
+        .filter(|(item_type, item)| *item_type == wanted && seen.insert(item.browse_id.clone()))
+        .map(|(_, item)| item)
+        .collect()
 }
 
 fn parse_creator(renderer: &Value) -> Option<YtCreatorResult> {
@@ -601,5 +941,168 @@ mod tests {
         assert!(requests[0].get("continuation").is_none());
         assert_eq!(requests[1]["continuation"], "same-token");
         assert_eq!(requests[1]["params"], VIDEO_PARAMS);
+    }
+
+    fn locale(hl: &str, gl: &str) -> RequestLocale {
+        RequestLocale {
+            hl: hl.into(),
+            gl: gl.into(),
+        }
+    }
+
+    fn continuation_item(token: &str) -> Value {
+        json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": token}}}})
+    }
+
+    fn search_root(items: Vec<Value>) -> Value {
+        json!({"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [
+            {"musicShelfRenderer": {"contents": items}}
+        ]}}}}]}}})
+    }
+
+    #[test]
+    fn collection_searches_send_android_category_params() {
+        assert_eq!(
+            [
+                SearchCollectionKind::Album,
+                SearchCollectionKind::FeaturedPlaylist,
+                SearchCollectionKind::CommunityPlaylist,
+            ]
+            .map(|kind| request_body("q", kind.params(), None)["params"].clone()),
+            [
+                "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D",
+                "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D",
+                "EgeKAQQoAEABagoQAxAEEAoQCRAF",
+            ]
+        );
+    }
+
+    #[test]
+    fn collection_results_filter_by_type_and_deduplicate_browse_ids() {
+        let card = |id: &str, title: &str| {
+            json!({"musicTwoRowItemRenderer": {
+                "navigationEndpoint": {"browseEndpoint": {"browseId": id}},
+                "title": {"simpleText": title}
+            }})
+        };
+        let root = search_root(vec![
+            card("VLmix", "Mix"),
+            card("MPRE-a", "First album"),
+            card("MPRE-a", "Duplicate"),
+            card("UC-creator", "Artist"),
+            card("MPRE-b", "Second album"),
+            row("song"),
+        ]);
+        let titles = |kind| {
+            parse_collections(&root, kind)
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            titles(SearchCollectionKind::Album),
+            ["First album", "Second album"]
+        );
+        assert_eq!(titles(SearchCollectionKind::FeaturedPlaylist), ["Mix"]);
+    }
+
+    #[test]
+    fn collection_rows_route_through_title_links_and_skip_rows_without_browse_ids() {
+        let album_row = json!({"musicResponsiveListItemRenderer": {
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Album", "navigationEndpoint": {"browseEndpoint": {
+                    "browseId": "OLAK-album",
+                    "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}
+                }}}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Album • Artist • 2024"}]}}}
+            ],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "//i.ytimg.com/album.jpg"}]}}}
+        }});
+        let orphan = json!({"musicResponsiveListItemRenderer": {"flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "No route"}]}}}
+        ]}});
+        let root = json!({"continuationContents": {"musicShelfContinuation": {"contents": [album_row, orphan]}}});
+        assert_eq!(
+            parse_collections(&root, SearchCollectionKind::Album),
+            [YtCollectionResult {
+                browse_id: "OLAK-album".into(),
+                title: "Album".into(),
+                subtitle: "Album • Artist • 2024".into(),
+                cover_url: Some("https://i.ytimg.com/album.jpg".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn search_cursor_keeps_the_first_page_locale_and_stops_on_repeated_tokens() {
+        let mut first_page = search_root(vec![row("song-1")]);
+        first_page["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]
+            ["content"]["sectionListRenderer"]["contents"][0]["musicShelfRenderer"]
+            ["continuations"] = json!([{"nextContinuationData": {"continuation": "page 2"}}]);
+        let first = next_cursor(&first_page, locale("ja", "JP"), None).unwrap();
+        assert_eq!(first.token, "page 2");
+        assert_eq!(first.locale, locale("ja", "JP"));
+        assert_eq!(first.visited_tokens, ["page 2"]);
+
+        // 续页的 locale 取实际请求用的那组，token 回到已访问过的值就停
+        let repeated = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [row("song-2"), continuation_item("page 2")]}}]});
+        assert_eq!(
+            next_cursor(&repeated, locale("ja", "JP"), Some(&first)),
+            None
+        );
+        let fresh = json!({"continuationContents": {"musicShelfContinuation": {
+            "contents": [row("song-3")],
+            "continuations": [{"nextContinuationData": {"continuation": "page 3"}}]
+        }}});
+        let second = next_cursor(&fresh, locale("ja", "JP"), Some(&first)).unwrap();
+        assert_eq!(second.visited_tokens, ["page 2", "page 3"]);
+        assert_eq!(parse_page(&repeated, usize::MAX).len(), 1);
+    }
+
+    #[test]
+    fn an_empty_first_shelf_still_yields_its_continuation() {
+        let root = search_root(vec![continuation_item("next")]);
+        assert!(parse_page(&root, usize::MAX).is_empty());
+        assert_eq!(
+            next_cursor(&root, locale("en", "US"), None).map(|cursor| cursor.token),
+            Some("next".into())
+        );
+    }
+
+    #[test]
+    fn search_cursor_stops_after_eighty_pages() {
+        let root = search_root(vec![continuation_item("last")]);
+        let cursor = |visited: usize| SearchCursor {
+            token: "t".into(),
+            locale: locale("en", "US"),
+            visited_tokens: (0..visited).map(|index| format!("t{index}")).collect(),
+        };
+        assert!(next_cursor(&root, locale("en", "US"), Some(&cursor(78))).is_some());
+        assert_eq!(
+            next_cursor(&root, locale("en", "US"), Some(&cursor(79))),
+            None
+        );
+    }
+
+    #[test]
+    fn search_cursor_round_trips_and_rejects_tampered_input() {
+        let cursor = SearchCursor {
+            token: "next".into(),
+            locale: locale("zh-CN", "JP"),
+            visited_tokens: vec!["next".into()],
+        };
+        assert_eq!(
+            SearchCursor::decode(&cursor.encode().unwrap()).unwrap(),
+            cursor
+        );
+        for invalid in [
+            "not json".to_owned(),
+            json!({"token": " ", "locale": {"hl": "en", "gl": "US"}, "visitedTokens": []}).to_string(),
+            json!({"token": "a\nb", "locale": {"hl": "en", "gl": "US"}, "visitedTokens": []}).to_string(),
+            json!({"token": "ok", "locale": {"hl": "en&x=1", "gl": "US"}, "visitedTokens": []}).to_string(),
+            json!({"token": "ok", "locale": {"hl": "en", "gl": "US"}, "visitedTokens": vec!["t"; PAGE_LIMIT]}).to_string(),
+        ] {
+            assert!(SearchCursor::decode(&invalid).is_err(), "{invalid}");
+        }
     }
 }

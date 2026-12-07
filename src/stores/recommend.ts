@@ -6,9 +6,13 @@ import { asArray, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
 import {
-  parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubeHomeFeed, parseYouTubePlaylistTrackCount,
+  parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubePlaylistTrackCount,
 } from '@/modules/youtube/youtubePlaylistParse'
 import type { HomeFeedItem, HomeFeedShelf } from '@/modules/youtube/youtubeHomeLayout'
+import {
+  appendYoutubeHomeShelves, toYoutubeHomePage, youtubeHomeRequestIdentity,
+  type YoutubeHomeCursor, type YoutubeRequestLocale,
+} from '@/modules/youtube/youtubeHomePaging'
 import { biliPlaylistKindOf, parseBiliLibraryPlaylists } from '@/modules/library/biliLibraryPlaylists'
 import type { BiliPlaylistKind } from '@/modules/library/biliPlaylistReference'
 
@@ -17,7 +21,15 @@ const log = createLogger('recommend')
 /** 资料库只给排在前面的几个歌单补查曲目数，打开资料库不至于连发几十个请求（对齐 Android YOUTUBE_MUSIC_LIBRARY_TRACK_COUNT_RESOLVE_LIMIT） */
 export const YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT = 8
 
+/** 首页信息流最多连续请求的页数：整页续页和货架续页一起算，防止 token 一直变化时停不下来 */
+export const YOUTUBE_HOME_PAGE_LIMIT = 80
+
 export type { HomeFeedItem, HomeFeedShelf }
+
+interface YoutubeHomeFeedReply {
+  data: unknown
+  locale: YoutubeRequestLocale
+}
 
 export interface PlaylistInfo {
   id: string | number
@@ -109,10 +121,18 @@ export const useRecommendStore = defineStore('recommend', () => {
   const homeHotSongs = ref<HomeSongSection>(emptyHomeSongSection())
   const homeRadarSongs = ref<HomeSongSection>(emptyHomeSongSection())
 
-  // YouTube 首页 shelf
+  // YouTube 首页 shelf：首屏出来后在后台继续翻页，逐页并入
   const homeFeedShelves = ref<HomeFeedShelf[]>([])
   let homeFeedRequestGeneration = 0
   const homeFeedLoading = ref(false)
+  const homeFeedLoadingMore = ref(false)
+  /** 首屏失败的原因；续页失败记在 homeFeedLoadMoreError，已显示的货架保留 */
+  const homeFeedError = ref<string | null>(null)
+  const homeFeedLoadMoreError = ref<string | null>(null)
+  let failedHomeFeedCursor: YoutubeHomeCursor | null = null
+  let homeFeedRequest: Promise<void> | null = null
+  // 已有货架是登录后还是游客身份取的，身份变了要重取
+  let homeFeedSignedIn: boolean | null = null
 
   // 用户歌单
   const userPlaylists = ref<Record<string, PlaylistInfo[]>>({})
@@ -188,8 +208,14 @@ export const useRecommendStore = defineStore('recommend', () => {
     } else if (platform === 'youtube') {
       homeFeedRequestGeneration++
       homeFeedShelves.value = []
-      if (homeFeedLoading.value) {
+      homeFeedSignedIn = null
+      homeFeedRequest = null
+      failedHomeFeedCursor = null
+      homeFeedError.value = null
+      homeFeedLoadMoreError.value = null
+      if (homeFeedLoading.value || homeFeedLoadingMore.value) {
         homeFeedLoading.value = false
+        homeFeedLoadingMore.value = false
         isLoading.value = false
       }
     }
@@ -418,24 +444,81 @@ export const useRecommendStore = defineStore('recommend', () => {
     }
   }
 
-  /** 获取 YouTube 首页信息流 */
-  async function fetchHomeFeed() {
+  /// 从游标开始连续翻页，每页到手就并入显示（对齐 Android loadYouTubeHomePages）；
+  /// 换号或重新拉取后旧的翻页立即停下，失败时记下游标供重试
+  async function loadHomeFeedPages(initial: YoutubeHomeCursor | null) {
     const requestGeneration = ++homeFeedRequestGeneration
-    homeFeedLoading.value = true
+    const isCurrent = () => requestGeneration === homeFeedRequestGeneration
+    failedHomeFeedCursor = null
+    homeFeedError.value = null
+    homeFeedLoadMoreError.value = null
+    homeFeedLoading.value = initial === null
+    homeFeedLoadingMore.value = initial !== null
     isLoading.value = true
+    let cursor = initial
+    const requested = new Set(cursor ? [youtubeHomeRequestIdentity(cursor)] : [])
     try {
-      const data = await invoke<unknown>('get_home_feed')
-      if (requestGeneration !== homeFeedRequestGeneration) return
-      homeFeedShelves.value = parseYouTubeHomeFeed(data)
-      saveCache()
-    } catch (e) {
-      if (requestGeneration === homeFeedRequestGeneration) log.error('fetchHomeFeed:', e)
-    } finally {
-      if (requestGeneration === homeFeedRequestGeneration) {
+      for (let pages = 0; pages < YOUTUBE_HOME_PAGE_LIMIT; pages++) {
+        const args = cursor ? { continuation: cursor.token, locale: cursor.locale } : {}
+        const reply = await invoke<YoutubeHomeFeedReply>('get_home_feed', args)
+        if (!isCurrent()) return
+        const page = toYoutubeHomePage(reply.data, reply.locale, cursor)
+        if (cursor) {
+          homeFeedShelves.value = appendYoutubeHomeShelves(homeFeedShelves.value, page.shelves)
+        } else {
+          homeFeedShelves.value = page.shelves
+          saveCache()
+        }
+        const next = page.next?.token && !requested.has(youtubeHomeRequestIdentity(page.next)) ? page.next : null
+        if (next) requested.add(youtubeHomeRequestIdentity(next))
+        cursor = next
         homeFeedLoading.value = false
+        homeFeedLoadingMore.value = cursor !== null
+        if (!cursor) break
+      }
+    } catch (e) {
+      if (!isCurrent()) return
+      log.error('fetchHomeFeed:', e)
+      failedHomeFeedCursor = cursor
+      if (cursor) homeFeedLoadMoreError.value = String(e)
+      else homeFeedError.value = String(e)
+    } finally {
+      if (isCurrent()) {
+        homeFeedLoading.value = false
+        homeFeedLoadingMore.value = false
         isLoading.value = false
       }
     }
+  }
+
+  function startHomeFeed(initial: YoutubeHomeCursor | null): Promise<void> {
+    const request: Promise<void> = loadHomeFeedPages(initial).finally(() => {
+      if (homeFeedRequest === request) homeFeedRequest = null
+    })
+    homeFeedRequest = request
+    return request
+  }
+
+  /** 获取 YouTube 首页信息流；signedIn 是发起时的登录状态，未登录取游客首页 */
+  function fetchHomeFeed(signedIn: boolean | null = homeFeedSignedIn): Promise<void> {
+    homeFeedSignedIn = signedIn
+    return startHomeFeed(null)
+  }
+
+  /** 已有同一身份的货架或正在拉取时沿用，登录状态变了才重取 */
+  function ensureHomeFeed(signedIn: boolean): Promise<void> {
+    if (homeFeedSignedIn === signedIn) {
+      if (homeFeedRequest) return homeFeedRequest
+      if (homeFeedShelves.value.length > 0) return Promise.resolve()
+    }
+    return fetchHomeFeed(signedIn)
+  }
+
+  /** 续页失败后从失败的那一页接着翻 */
+  function retryHomeFeedContinuation(): Promise<void> {
+    const cursor = failedHomeFeedCursor
+    if (!cursor || homeFeedRequest) return homeFeedRequest ?? Promise.resolve()
+    return startHomeFeed(cursor)
   }
 
   /** 获取精品歌单 */
@@ -555,11 +638,12 @@ export const useRecommendStore = defineStore('recommend', () => {
 
   return {
     recommendedPlaylists, recommendedSongs, homeHotSongs, homeRadarSongs,
-    homeFeedShelves, homeFeedLoading, userPlaylists, userPlaylistsStatus,
+    homeFeedShelves, homeFeedLoading, homeFeedLoadingMore, homeFeedError, homeFeedLoadMoreError,
+    userPlaylists, userPlaylistsStatus,
     userAlbums, userAlbumsStatus, likedSongIds, isLoading, error, isCacheFresh,
     fetchRecommendedPlaylists, fetchRecommendedSongs, fetchUserPlaylists, ensureUserPlaylists,
     fetchHomeSearchRecommendations, clearHomeSearchRecommendations,
-    fetchHomeFeed, fetchHighQualityPlaylists, fetchHighQualityTags,
+    fetchHomeFeed, ensureHomeFeed, retryHomeFeedContinuation, fetchHighQualityPlaylists, fetchHighQualityTags,
     fetchLikedSongIds, toggleLikeSong, fetchAlbumDetail, fetchUserAlbums, ensureUserAlbums,
     invalidatePlatform,
     fetchBiliFavoriteItems, validateAuth,

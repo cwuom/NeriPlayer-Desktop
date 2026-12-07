@@ -4,6 +4,8 @@ import type { HomePlaylist } from '@/modules/library/neteaseHome'
 export interface HomeFeedShelf {
   title: string
   items: HomeFeedItem[]
+  /** 有货架续页的货架带上它，后续页补回的条目按它合并回原货架 */
+  continuationKey?: string
 }
 
 export interface HomeFeedItem {
@@ -14,6 +16,16 @@ export interface HomeFeedItem {
   videoId?: string
   pageType?: string
   durationMs?: number
+  /** 副标题里带歌手页链接的歌手，多位用 " / " 连接 */
+  artist?: string
+  /** 副标题里带专辑页链接的专辑 */
+  album?: string
+}
+
+/** 首页卡片：缺省是歌单；专辑同样进歌单详情页，歌手进创作者页 */
+export interface YoutubeHomeCard extends HomePlaylist {
+  cardType?: 'album' | 'artist'
+  subtitle?: string
 }
 
 export interface YoutubeHomeSection {
@@ -23,8 +35,10 @@ export interface YoutubeHomeSection {
   icon: string
   kind: 'songs' | 'playlists'
   songs: TrackInfo[]
-  playlists: HomePlaylist[]
+  playlists: YoutubeHomeCard[]
 }
+
+export type YoutubeHomeItemKind = 'track' | 'playlist' | 'album' | 'artist'
 
 const GUESS_KEYWORDS = ['猜你喜欢', 'guess you like', 'recommended for you']
 const DAILY_KEYWORDS = ['每日发现', 'daily discover', 'discover daily']
@@ -58,6 +72,28 @@ function isSongShelf(shelf: HomeFeedShelf): boolean {
   return playableCount > 0 && (playableCount === shelf.items.length || matchesKeywords(shelf.title, SONG_KEYWORDS))
 }
 
+/// 先看页面类型，没有页面类型再看 browseId 前缀，都不是时有 videoId 才算歌曲（对齐 Android internationalHomeKind）
+export function youtubeHomeItemKind(item: HomeFeedItem): YoutubeHomeItemKind | null {
+  const browseId = item.browseId?.trim() ?? ''
+  const pageType = item.pageType?.trim().toUpperCase() ?? ''
+  if (browseId && pageType.endsWith('_ALBUM')) return 'album'
+  if (browseId && pageType.endsWith('_PLAYLIST')) return 'playlist'
+  if (browseId && (pageType.endsWith('_ARTIST') || pageType.endsWith('_USER_CHANNEL'))) return 'artist'
+  if (!pageType && browseId.startsWith('MPRE')) return 'album'
+  if (!pageType && browseId.startsWith('UC')) return 'artist'
+  if (item.videoId?.trim()) return 'track'
+  if (!pageType && browseId.startsWith('VL')) return 'playlist'
+  return null
+}
+
+function toCard(item: HomeFeedItem): YoutubeHomeCard | null {
+  const kind = youtubeHomeItemKind(item)
+  const id = item.browseId?.trim()
+  if (!kind || kind === 'track' || !id) return null
+  const card: YoutubeHomeCard = { id, name: item.title, coverUrl: item.coverUrl, trackCount: 0, playCount: 0 }
+  return kind === 'playlist' ? card : { ...card, cardType: kind, subtitle: item.subtitle }
+}
+
 function toPlaylist(item: HomeFeedItem): HomePlaylist | null {
   const id = item.browseId?.trim() ?? ''
   if (!id) return null
@@ -66,7 +102,8 @@ function toPlaylist(item: HomeFeedItem): HomePlaylist | null {
   return { id, name: item.title, coverUrl: item.coverUrl, trackCount: 0, playCount: 0 }
 }
 
-/** 首页和探索页信息流里的歌曲卡片转成可播放曲目；副标题去掉类型、时长和播放量后取歌手和专辑，专辑缺失时用货架标题（对齐 Android toPlayableSongItem） */
+/** 首页和探索页信息流里的歌曲卡片转成可播放曲目；优先用副标题里链接到的歌手和专辑，没有链接时
+ * 副标题去掉类型、时长和播放量后取歌手和专辑，专辑缺失时用货架标题（对齐 Android toPlayableSongItem） */
 export function homeFeedItemToTrack(item: HomeFeedItem, sectionTitle: string): TrackInfo | null {
   const videoId = item.videoId?.trim()
   if (!videoId) return null
@@ -76,8 +113,9 @@ export function homeFeedItemToTrack(item: HomeFeedItem, sectionTitle: string): T
       && !/^\d+(?::\d+)+$/.test(part)
       && !looksLikeYoutubeStatText(part)
   })
-  const artist = metadata[0] || 'YouTube Music'
-  const album = metadata[1] || sectionTitle
+  const linkedArtist = item.artist?.trim() ?? ''
+  const artist = linkedArtist || metadata[0] || 'YouTube Music'
+  const album = item.album?.trim() || (linkedArtist ? sectionTitle : metadata[1] || sectionTitle)
   const durationMs = typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) && item.durationMs >= 0 ? item.durationMs : 0
   return {
     id: `youtube:${videoId}`, title: item.title, artist, album, durationMs,
@@ -131,10 +169,7 @@ export function buildYoutubeHomeSections(shelves: HomeFeedShelf[]): YoutubeHomeS
       sections.push(songSection(shelf, key))
       return
     }
-    const playlists = shelf.items.flatMap(item => {
-      const playlist = toPlaylist(item)
-      return playlist ? [playlist] : []
-    })
+    const playlists = shelf.items.flatMap(item => toCard(item) ?? [])
     if (playlists.length) sections.push({ key, title: shelf.title, titleKey: '', icon: 'explore', kind: 'playlists', songs: [], playlists })
   })
   return sections

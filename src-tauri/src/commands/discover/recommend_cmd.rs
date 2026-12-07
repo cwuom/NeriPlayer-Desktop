@@ -2,6 +2,7 @@
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
 use neri_platform::api::youtube::account::YouTubeAccountProfileResult;
+use neri_platform::api::youtube::client::RequestLocale;
 use serde_json::Value;
 use tauri::State;
 
@@ -172,20 +173,31 @@ pub async fn get_user_account(platform: String, state: State<'_, AppState>) -> A
     }
 }
 
-/// 获取 YouTube Music 首页信息流（需登录）
+/// YouTube Music 首页信息流的一页，连同实际使用的 locale：前端续页时原样交回
+#[derive(Debug, serde::Serialize)]
+pub struct HomeFeedPage {
+    data: Value,
+    locale: RequestLocale,
+}
+
+/// 获取 YouTube Music 首页信息流的一页：有 Music 会话取个性化首页，没有就取游客首页（对齐 Android getHomeFeedPage）
 #[tauri::command]
-pub async fn get_home_feed(app: tauri::AppHandle, state: State<'_, AppState>) -> AppResult<Value> {
-    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过)
-    crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
-    let yt_auth = {
-        let auth = state.auth.lock();
-        auth.youtube
-            .as_ref()
-            .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-            .clone()
-    };
+pub async fn get_home_feed(
+    app: tauri::AppHandle,
+    continuation: Option<String>,
+    locale: Option<RequestLocale>,
+    state: State<'_, AppState>,
+) -> AppResult<HomeFeedPage> {
+    // 首屏前机会式保鲜 YouTube 会话(未登录、冷却/熔断内会自动跳过)，续页不再重复
+    if continuation.is_none() {
+        crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
+    }
+    let yt_auth = state.auth.lock().youtube.clone();
     let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
-    client.get_home_feed(&yt_auth).await
+    let (data, locale) = client
+        .get_home_feed_page(yt_auth.as_ref(), continuation.as_deref(), locale.as_ref())
+        .await?;
+    Ok(HomeFeedPage { data, locale })
 }
 
 /// 获取网易云精品歌单（按分类，无需登录）

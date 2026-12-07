@@ -26,7 +26,7 @@ import { comboLabelParts, effectiveShortcuts } from '@/modules/shortcuts/binding
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionLinks'
-import { buildYoutubeHomeSections } from '@/modules/youtube/youtubeHomeLayout'
+import { buildYoutubeHomeSections, type YoutubeHomeCard } from '@/modules/youtube/youtubeHomeLayout'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { biliPlaylistKindOf } from '@/modules/library/biliLibraryPlaylists'
 import { platformPlaylistFavoriteTarget, type PlatformPlaylistSummary } from '@/modules/library/playlistFavorite'
@@ -240,8 +240,8 @@ const quickTiles = computed<QuickTile[]>(() => {
 const bilibiliPlaylists = computed(() =>
   (recommend.userPlaylists.bilibili || []).filter(playlist => biliPlaylistKindOf(playlist) === 'CREATED_FAVORITE').slice(0, 12))
 
-// 首页 YouTube 推荐随国际化开关显示，仅在当前登录会话复用
-const showYoutubeFeed = computed(() => settings.internationalizationEnabled && auth.youtube.loggedIn)
+// 首页 YouTube 推荐随国际化开关显示，未登录时取游客首页（对齐 Android：只看国际化开关）
+const showYoutubeFeed = computed(() => settings.internationalizationEnabled)
 const youtubeHomeSections = computed(() => buildYoutubeHomeSections(recommend.homeFeedShelves))
 const homeRefreshing = computed(() => continueLoading.value || (settings.internationalizationEnabled
   ? recommend.homeFeedLoading : Object.values(homeFeed.sections).some(section => section.loading)))
@@ -249,7 +249,7 @@ const homeRefreshing = computed(() => continueLoading.value || (settings.interna
 function refreshHome() {
   void loadContinuePlaylists()
   refreshNeteaseHome(true)
-  if (showYoutubeFeed.value) void recommend.fetchHomeFeed()
+  if (showYoutubeFeed.value && auth.statusChecked) void recommend.fetchHomeFeed(auth.youtube.loggedIn)
   if (!settings.internationalizationEnabled && auth.bilibili.loggedIn) void recommend.fetchUserPlaylists('bilibili')
 }
 
@@ -295,6 +295,26 @@ function openPlatformPlaylist(pl: { platform?: string; id: string | number }) {
   void router.push(platformPlaylistTarget(pl.platform, pl.id).route)
 }
 
+// YouTube 首页卡片：歌单和专辑进歌单详情页，歌手进创作者页
+function youtubeCardTarget(card: YoutubeHomeCard): CollectionMenuTarget {
+  if (card.cardType !== 'artist') return platformPlaylistTarget('youtube', card.id)
+  return {
+    route: { name: 'youtube-artist', params: { browseId: card.id }, query: { name: card.name, cover: card.coverUrl, subtitle: card.subtitle ?? '' } },
+    webUrl: collectionWebUrl('youtube', 'artist', card.id),
+  }
+}
+
+function openYoutubeCard(card: YoutubeHomeCard) {
+  void router.push(youtubeCardTarget(card).route)
+}
+
+/// 只有歌单能收藏，专辑和歌手卡片的菜单不带收藏
+function openYoutubeCardMenu(event: MouseEvent, card: YoutubeHomeCard) {
+  collectionMenuRef.value?.open(event, youtubeCardTarget(card), card.cardType ? null : platformPlaylistFavoriteTarget('youtube', card))
+}
+
+const isYoutubeArtistCard = (card: YoutubeHomeCard) => card.cardType === 'artist'
+
 // 启动时恢复上次扫描 + 拉取推荐
 onMounted(() => {
   void library.ensureStarted()
@@ -312,11 +332,12 @@ watch(() => auth.bilibili.loggedIn, (loggedIn) => {
 })
 
 // 换号由 auth 的 notifyAuthChanged 作废缓存。这里不能拿账号对象换没换来判断：
-// 启动时的登录态检查和资料刷新都会换掉它，那样每次启动都会清空缓存的 YouTube 歌单
-watch([showYoutubeFeed, () => auth.youtube], ([enabled]) => {
-  if (!enabled) return
-  void recommend.ensureUserPlaylists('youtube')
-  if (recommend.homeFeedShelves.length === 0) recommend.fetchHomeFeed()
+// 启动时的登录态检查和资料刷新都会换掉它，那样每次启动都会清空缓存的 YouTube 歌单。
+// 首页要等登录态查完再拉，否则登录用户启动时会先拿到一份游客首页
+watch([showYoutubeFeed, () => auth.statusChecked, () => auth.youtube], ([enabled, checked]) => {
+  if (!enabled || !checked) return
+  if (auth.youtube.loggedIn) void recommend.ensureUserPlaylists('youtube')
+  void recommend.ensureHomeFeed(auth.youtube.loggedIn)
 }, { immediate: true })
 
 // 通知历史
@@ -441,19 +462,24 @@ function formatNotifTime(ts: number): string {
         :section="{ songs: section.songs, playlists: section.playlists, loading: false, error: null }"
         @play="playHomeSongs"
         @song-menu="openSongMenu"
-        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'youtube', playlist)"
-        @playlist="playlist => router.push({ name: 'youtube-playlist', params: { browseId: playlist.id } })"
+        :round-cover="isYoutubeArtistCard"
+        @playlist-menu="openYoutubeCardMenu"
+        @playlist="openYoutubeCard"
       />
     </template>
 
-    <div v-if="settings.internationalizationEnabled && !showYoutubeFeed" class="section-state">
-      <span>{{ t('home.youtube_login_hint') }}</span>
-      <button class="section-state-action" @click="router.push('/settings')">{{ t('settings.title') }}</button>
+    <div v-if="showYoutubeFeed && youtubeHomeSections.length === 0" class="section-state">
+      <span v-if="recommend.homeFeedLoading || recommend.homeFeedLoadingMore" class="material-symbols-rounded spinning">progress_activity</span>
+      <span>{{ recommend.homeFeedLoading || recommend.homeFeedLoadingMore ? t('player.loading') : t('home.no_recommendations') }}</span>
+      <button v-if="!recommend.homeFeedLoading && !recommend.homeFeedLoadingMore" class="section-state-action" @click="recommend.fetchHomeFeed(auth.youtube.loggedIn)">{{ t('player.retry') }}</button>
     </div>
-    <div v-else-if="showYoutubeFeed && youtubeHomeSections.length === 0" class="section-state">
-      <span v-if="recommend.homeFeedLoading" class="material-symbols-rounded spinning">progress_activity</span>
-      <span>{{ recommend.homeFeedLoading ? t('player.loading') : t('home.no_recommendations') }}</span>
-      <button v-if="!recommend.homeFeedLoading" class="section-state-action" @click="recommend.fetchHomeFeed()">{{ t('player.retry') }}</button>
+    <div v-else-if="showYoutubeFeed && recommend.homeFeedLoadingMore" class="section-state" role="status">
+      <span class="material-symbols-rounded spinning">progress_activity</span>
+      <span>{{ t('player.loading') }}</span>
+    </div>
+    <div v-else-if="showYoutubeFeed && recommend.homeFeedLoadMoreError" class="section-state" role="status">
+      <span>{{ t('home.recommend_load_failed') }}</span>
+      <button class="section-state-action" @click="recommend.retryHomeFeedContinuation()">{{ t('player.retry') }}</button>
     </div>
 
     <template v-for="block in neteaseHomeBlocks" :key="block.key">

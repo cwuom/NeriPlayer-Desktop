@@ -17,11 +17,11 @@ async function loadModule(path, dependencies = {}) {
 
 const layoutPath = '../src/modules/youtube/youtubeHomeLayout.ts'
 assert.ok(existsSync(new URL(layoutPath, import.meta.url)), 'YouTube 首页分类尚未实现')
-const { module: { buildYoutubeHomeSections, homeFeedItemToTrack, looksLikeYoutubeStatText, YOUTUBE_STAT_TOKENS } } = await loadModule(layoutPath)
+const { module: { buildYoutubeHomeSections, homeFeedItemToTrack, looksLikeYoutubeStatText, youtubeHomeItemKind, YOUTUBE_STAT_TOKENS } } = await loadModule(layoutPath)
 const { module: { resolvePlaybackQueueStartIndex } } = await loadModule('../src/modules/playback/playbackQueue.ts')
 const { url: coverUrl } = await loadModule('../src/utils/trackCover.ts')
 const { url: jsonUrl } = await loadModule('../src/utils/json.ts')
-const { module: { parseYouTubeHomeFeed } } = await loadModule('../src/modules/youtube/youtubePlaylistParse.ts', {
+const { module: { parseYouTubeHomeFeed, extractYouTubeHomeContinuation, parseYouTubeHomeShelfContinuation } } = await loadModule('../src/modules/youtube/youtubePlaylistParse.ts', {
   '@/utils/trackCover': coverUrl,
   '@/utils/json': jsonUrl,
 })
@@ -44,8 +44,13 @@ const original = structuredClone(feed)
 const sections = buildYoutubeHomeSections(feed)
 assert.deepEqual(sections.map(section => section.titleKey || section.title), [
   'home.youtube_guess', 'home.youtube_daily', 'home.youtube_more',
-  '猜你喜欢但不是歌曲', 'Oldies', 'API 原序歌单', 'Guess you like later', '普通全歌曲',
+  '猜你喜欢但不是歌曲', 'Oldies', 'API 原序歌单', 'Guess you like later', '普通全歌曲', '专辑',
 ])
+// 专辑卡片留在自己的货架里（对齐 Android ALBUM 分类），不混进「更多推荐」歌单
+assert.deepEqual(sections.at(-1).playlists, [{
+  id: 'VL-album', name: '歌单 VL-album', coverUrl: 'https://cover.test/playlist.jpg', trackCount: 0, playCount: 0,
+  cardType: 'album', subtitle: '12 songs',
+}])
 assert.deepEqual(sections.slice(0, 3).map(section => section.icon), ['radar', 'explore', 'star'])
 assert.equal(new Set(sections.map(section => section.key)).size, sections.length)
 assert.deepEqual(sections[0].songs.map(track => track.id), ['youtube:guess'])
@@ -170,6 +175,135 @@ assert.equal(parsed[0].items[0].pageType, 'MUSIC_PAGE_TYPE_ALBUM')
 assert.equal(parsed[0].items[1].durationMs, 245000)
 assert.equal(parsed[0].items[2].durationMs, 150000)
 assert.equal(parsed[0].items[2].pageType, 'MUSIC_PAGE_TYPE_PLAYLIST')
-assert.ok(buildYoutubeHomeSections(parsed).every(section => section.playlists.every(item => item.id !== 'VL-not-playlist')))
+const parsedSections = buildYoutubeHomeSections(parsed)
+assert.ok(parsedSections.find(section => section.titleKey === 'home.youtube_more').playlists.every(item => item.id !== 'VL-not-playlist'), '专辑不进更多推荐歌单')
+assert.equal(parsedSections.find(section => section.title === '解析字段').playlists.find(item => item.id === 'VL-not-playlist').cardType, 'album')
+
+// 卡片分类对齐 Android internationalHomeKind：页面类型优先，没有页面类型再看 browseId 前缀，最后才看 videoId
+for (const [item, kind] of [
+  [{ browseId: 'MPREb', pageType: 'MUSIC_PAGE_TYPE_ALBUM', videoId: 'v' }, 'album'],
+  [{ browseId: 'VLPL', pageType: 'MUSIC_PAGE_TYPE_PLAYLIST', videoId: 'v' }, 'playlist'],
+  [{ browseId: 'UCx', pageType: 'MUSIC_PAGE_TYPE_ARTIST' }, 'artist'],
+  [{ browseId: 'UCx', pageType: 'MUSIC_PAGE_TYPE_USER_CHANNEL' }, 'artist'],
+  [{ browseId: 'MPREb' }, 'album'],
+  [{ browseId: 'UCx' }, 'artist'],
+  [{ browseId: 'VLPL', videoId: 'v' }, 'track'],
+  [{ browseId: 'VLPL' }, 'playlist'],
+  [{ browseId: 'PLx' }, null],
+  [{ browseId: 'VLPL', pageType: 'MUSIC_PAGE_TYPE_AUDIOBOOK' }, null],
+  [{ pageType: 'MUSIC_PAGE_TYPE_ALBUM' }, null],
+  [{ videoId: ' ' }, null],
+]) {
+  assert.equal(youtubeHomeItemKind({ title: 't', subtitle: '', coverUrl: '', ...item }), kind, JSON.stringify(item))
+}
+const collections = buildYoutubeHomeSections([shelf('新发行与艺人', [
+  playlist('MPREb_new', { pageType: 'MUSIC_PAGE_TYPE_ALBUM', subtitle: 'Album • Singer' }),
+  playlist('UCsinger', { pageType: 'MUSIC_PAGE_TYPE_ARTIST', subtitle: '1M subscribers' }),
+  playlist('VLPLmix'),
+])])
+assert.deepEqual(collections.map(section => section.titleKey || section.title), ['home.youtube_more', '新发行与艺人'])
+assert.deepEqual(collections[0].playlists.map(item => item.id), ['VLPLmix'])
+assert.deepEqual(collections[1].playlists.map(item => [item.id, item.cardType ?? 'playlist', item.subtitle ?? '']), [
+  ['MPREb_new', 'album', 'Album • Singer'], ['UCsinger', 'artist', '1M subscribers'], ['VLPLmix', 'playlist', ''],
+])
+
+// 链接里的歌手和专辑优先于副标题拆分；只有歌手链接时专辑用货架标题（对齐 Android toPlayableSongItem）
+const linkedTrack = homeFeedItemToTrack(song('linked', { subtitle: 'Song • A & B • Old album • 3:15', artist: 'A / B', album: 'Linked album' }), '货架')
+assert.deepEqual([linkedTrack.artist, linkedTrack.album, linkedTrack.syncPayload.artist], ['A / B', 'Linked album', 'A / B'])
+const artistOnly = homeFeedItemToTrack(song('artist-only', { subtitle: 'Song • A • Plain album', artist: 'A' }), '货架')
+assert.deepEqual([artistOnly.artist, artistOnly.album], ['A', '货架'])
+const albumOnly = homeFeedItemToTrack(song('album-only', { subtitle: 'Song • Plain artist • Plain album', album: 'Linked album' }), '货架')
+assert.deepEqual([albumOnly.artist, albumOnly.album], ['Plain artist', 'Linked album'])
+
+// 歌曲行的歌手和专辑读带链接的 runs，并保留 watch 路由和时长（移植 Android homeSongRowsUseLinkedCreditsAndKeepPlayableRoutesAndDurations）
+const linked = (text, browseId, pageType = '') => ({ text, navigationEndpoint: { browseEndpoint: browseEndpoint(browseId, pageType) } })
+const credits = (...runs) => ({ musicResponsiveListItemFlexColumnRenderer: { text: { runs } } })
+const flexText = text => ({ musicResponsiveListItemFlexColumnRenderer: { text: { simpleText: text } } })
+const songRow = (title, album, watch) => ({ musicResponsiveListItemRenderer: {
+  ...(watch ? { navigationEndpoint: { watchEndpoint: { videoId: 'watch-track' } } } : {}),
+  playlistItemData: { videoId: 'playlist-track' },
+  flexColumns: [
+    flexText(title),
+    credits(linked(' A ', 'UC-a'), { text: ' / ' }, linked('A', 'UC-a'), linked('B', 'artist-b', 'MUSIC_PAGE_TYPE_ARTIST'),
+      linked(' ', 'UC-blank'), linked('Other playlist', 'VLmix', 'MUSIC_PAGE_TYPE_PLAYLIST')),
+    credits(album), flexText('3:01'),
+  ],
+  ...(watch ? { fixedColumns: [{ musicResponsiveListItemFixedColumnRenderer: { text: { simpleText: '4:02' } } }] } : {}),
+} })
+const browseRoot = (...sections) => ({ contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: sections } } } }] } } })
+const songItems = parseYouTubeHomeFeed(browseRoot({ musicShelfRenderer: {
+  title: { simpleText: 'Songs' },
+  contents: [
+    songRow(' ', linked('Ignored', 'MPRE-blank'), false),
+    songRow('One', linked('First album', 'MPRE-album'), true),
+    songRow('Two', linked('Second album', 'album-b', 'MUSIC_PAGE_TYPE_ALBUM'), false),
+    songRow('Three', linked('Third album', 'release_detail?id=c'), false),
+  ],
+} }))[0].items
+assert.deepEqual(songItems.map(item => item.title), ['One', 'Two', 'Three'])
+assert.deepEqual(songItems.map(item => item.album), ['First album', 'Second album', 'Third album'])
+assert.ok(songItems.every(item => item.artist === 'A / B'))
+assert.deepEqual(songItems.map(item => item.videoId), ['watch-track', 'playlist-track', 'playlist-track'])
+assert.deepEqual(songItems.map(item => item.durationMs), [242000, 181000, 181000])
+
+// 双行卡片读副标题链接；列表卡片没有导航时退回标题链接（移植 Android homeReadsTypedSubtitleLinksAndResponsiveCollectionRoutes）
+const typedLinks = parseYouTubeHomeShelfContinuation({ continuationContents: { musicShelfContinuation: { contents: [
+  { musicTwoRowItemRenderer: {
+    title: { simpleText: '曲' }, navigationEndpoint: { watchEndpoint: { videoId: 'track' } },
+    subtitle: { runs: [{ text: '楽曲' }, { text: ' • ' }, linked('歌手', 'UCartist'), { text: ' • ' }, linked('盤', 'MPREalbum')] },
+  } },
+  { musicResponsiveListItemRenderer: { flexColumns: [credits(linked('作品集', 'MPREcollection'))] } },
+] } } })
+assert.deepEqual([typedLinks.items[0].artist, typedLinks.items[0].album, typedLinks.items[1].browseId], ['歌手', '盤', 'MPREcollection'])
+assert.equal(youtubeHomeItemKind(typedLinks.items[1]), 'album')
+assert.equal(typedLinks.continuation, undefined)
+
+// 无标题头的轮播跳过；标题缺失但有条目的货架保留；网格与列表货架都算（移植 Android 首页货架边界用例）
+const carousel = (header, contents) => ({ musicCarouselShelfRenderer: { ...(header ? { header: { musicCarouselShelfBasicHeaderRenderer: header } } : {}), contents } })
+const browsable = { musicTwoRowItemRenderer: {
+  title: { simpleText: 'Browsable' },
+  navigationEndpoint: { browseEndpoint: browseEndpoint('VLbrowse', 'MUSIC_PAGE_TYPE_PLAYLIST') },
+  thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://example.com/cover' }] } } },
+} }
+const boundary = parseYouTubeHomeFeed({ continuationContents: { sectionListContinuation: { contents: [
+  carousel(null, [browsable]),
+  carousel({}, []),
+  carousel({ title: { simpleText: 'For you' } }, [browsable, { musicTwoRowItemRenderer: { title: { simpleText: 'Without route' } } }]),
+  carousel({}, [{ musicTwoRowItemRenderer: { title: { simpleText: 'Song' }, navigationEndpoint: { watchEndpoint: { videoId: 'video-1' } } } }]),
+] } } })
+assert.deepEqual(boundary.map(item => item.title), ['For you', ''])
+assert.deepEqual(boundary[0].items.map(item => [item.title, item.browseId ?? '', item.pageType ?? '']), [
+  ['Browsable', 'VLbrowse', 'MUSIC_PAGE_TYPE_PLAYLIST'], ['Without route', '', ''],
+])
+assert.equal(boundary[1].items[0].videoId, 'video-1')
+
+// 只剩续页 token 的空货架也要保留，整页续页 token 来自页尾的 continuationItemRenderer（移植 Android 首页分页用例）
+const continuationItem = token => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } })
+const grid = { gridRenderer: { header: { gridHeaderRenderer: { title: { simpleText: 'Discover' } } }, items: [
+  { musicTwoRowItemRenderer: { title: { simpleText: 'visible' }, navigationEndpoint: { watchEndpoint: { videoId: 'visible' } } } },
+] } }
+const paged = { contents: { sectionListRenderer: { contents: [
+  grid,
+  { musicShelfRenderer: { title: { simpleText: 'Mixes' }, contents: [continuationItem('shelf-next')] } },
+  { musicCarouselShelfRenderer: { header: { musicCarouselShelfBasicHeaderRenderer: { title: { simpleText: 'Empty' } } }, contents: [] } },
+  continuationItem('page-next'),
+] } } }
+assert.deepEqual(parseYouTubeHomeFeed(paged).map(item => [item.title, item.items.length, item.continuation ?? '']), [
+  ['Discover', 1, ''], ['Mixes', 0, 'shelf-next'],
+])
+assert.equal(extractYouTubeHomeContinuation(paged), 'page-next')
+const sectionToken = { contents: { sectionListRenderer: { contents: [grid], continuations: [{ nextContinuationData: { continuation: 'listed' } }] } } }
+assert.equal(extractYouTubeHomeContinuation(sectionToken), 'listed')
+const appendedPage = { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+  { musicShelfRenderer: { title: { simpleText: 'Songs' }, contents: [songRow('Appended', linked('Album', 'MPRE-x'), true)] } },
+  continuationItem('page3'),
+] } }] }
+assert.deepEqual(parseYouTubeHomeFeed(appendedPage).map(item => item.items.map(entry => entry.title)), [['Appended']])
+assert.equal(extractYouTubeHomeContinuation(appendedPage), 'page3')
+const gridContinuation = parseYouTubeHomeShelfContinuation({ continuationContents: { gridContinuation: { items: [
+  { musicTwoRowItemRenderer: { title: { simpleText: 'a' }, navigationEndpoint: { watchEndpoint: { videoId: 'a' } } } }, continuationItem('grid-next'),
+] } } })
+assert.deepEqual([gridContinuation.items.map(item => item.videoId), gridContinuation.continuation], [['a'], 'grid-next'])
+assert.deepEqual(parseYouTubeHomeShelfContinuation({}), { items: [] })
 
 console.log('youtube home layout tests passed')
