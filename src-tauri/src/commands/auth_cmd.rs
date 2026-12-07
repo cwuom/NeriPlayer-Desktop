@@ -2142,6 +2142,36 @@ pub(crate) enum YouTubeSessionUpdateSource {
     CookieRotation,
 }
 
+/// 目录请求前同时取操作代次和存档会话，写回轮换结果时据此拒绝已换号的旧快照
+pub(crate) fn youtube_catalog_session(state: &AppState) -> (AuthOperation, Option<YouTubeAuth>) {
+    let operations = state.auth_operations.lock();
+    let auth = state.auth.lock();
+    (
+        operations.current(AuthPlatform::Youtube),
+        auth.youtube.clone(),
+    )
+}
+
+/// 目录响应里 YouTube 轮换出的新 Cookie 写回存档；游客请求或会话没变时什么都不做
+pub(crate) fn commit_youtube_catalog_session(
+    app: &AppHandle,
+    state: &AppState,
+    operation: AuthOperation,
+    previous: Option<&YouTubeAuth>,
+    updated: Option<YouTubeAuth>,
+) {
+    if let (Some(updated), Some(previous)) = (updated, previous) {
+        apply_youtube_session_update(
+            app,
+            state,
+            operation,
+            previous,
+            updated,
+            YouTubeSessionUpdateSource::PageRefresh,
+        );
+    }
+}
+
 /// 机会式/强制保鲜 YouTube 登录会话(受冷却 + 熔断闸门约束)
 /// 成功回收轮换 cookie 后持久化并注入共享 Jar; 失败仅计数熔断, 绝不清除本地登录
 pub(crate) fn apply_youtube_session_update(

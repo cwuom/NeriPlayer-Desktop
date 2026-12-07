@@ -74,6 +74,32 @@ pub struct InnertubeReply {
     bootstrap_confirms_login: bool,
 }
 
+/// 跨请求跟踪会话：后续请求用 YouTube 刚下发的 Cookie，结束时把轮换结果交给调用方写回存档
+struct PagedSession {
+    auth: YouTubeAuth,
+    changed: bool,
+}
+
+impl PagedSession {
+    fn new(auth: &YouTubeAuth) -> Self {
+        Self {
+            auth: auth.clone(),
+            changed: false,
+        }
+    }
+
+    fn adopt(&mut self, updated: Option<YouTubeAuth>) {
+        if let Some(updated) = updated {
+            self.auth = updated;
+            self.changed = true;
+        }
+    }
+
+    fn into_update(self) -> Option<YouTubeAuth> {
+        self.changed.then_some(self.auth)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YtSearchResult {
     pub video_id: String,
@@ -380,46 +406,51 @@ impl YouTubeClient {
     }
 
     /// 首页信息流的一页：有 Music 会话走认证请求，没有就用游客 bootstrap（对齐 Android getHomeFeedPage）。
-    /// 续页同样带会话，个性化首页的 continuation 离开原会话不保证可用；续页沿用首屏实际用的 locale
+    /// 续页同样带会话，个性化首页的 continuation 离开原会话不保证可用；续页沿用首屏实际用的 locale。
+    /// 第三项是 YouTube 在响应里轮换出的新会话，调用方要写回存档，否则续页还会带旧 Cookie
     pub async fn get_home_feed_page(
         &self,
         auth: Option<&crate::auth::state::YouTubeAuth>,
         continuation: Option<&str>,
         locale: Option<&RequestLocale>,
-    ) -> AppResult<(Value, RequestLocale)> {
+    ) -> AppResult<(Value, RequestLocale, Option<YouTubeAuth>)> {
         let body = home_feed_body(continuation)?;
         if locale.is_some_and(|locale| !locale.is_valid()) {
             return Err(AppError::Api("Invalid YouTube home feed locale".into()));
         }
-        let (mut data, locale) = match auth.filter(|auth| Self::has_music_login(auth)) {
-            Some(auth) if continuation.is_none() => self
-                .renew_after_empty_reply(auth, |auth| {
+        let reply = match auth.filter(|auth| Self::has_music_login(auth)) {
+            Some(auth) if continuation.is_none() => {
+                self.renew_after_empty_reply(auth, |auth| {
                     let body = &body;
                     async move {
                         self.innertube_post_auth_in("browse", body, &auth, locale)
                             .await
                     }
                 })
-                .await
-                .map(|reply| (reply.data, reply.locale))?,
-            Some(auth) => self
-                .innertube_post_auth_in("browse", &body, auth, locale)
-                .await
-                .map(|reply| (reply.data, reply.locale))?,
-            None => {
-                self.innertube_post_in("browse", &body, locale, false)
+                .await?
+            }
+            Some(auth) => {
+                self.innertube_post_auth_in("browse", &body, auth, locale)
                     .await?
             }
+            None => {
+                let (mut data, locale) = self
+                    .innertube_post_in("browse", &body, locale, false)
+                    .await?;
+                super::content::apply_catalog_filter(&mut data);
+                return Ok((data, locale, None));
+            }
         };
+        let mut data = reply.data;
         super::content::apply_catalog_filter(&mut data);
-        Ok((data, locale))
+        Ok((data, reply.locale, reply.updated_auth))
     }
 
-    /// YouTube Music 用户音乐库歌单（需登录）
+    /// YouTube Music 用户音乐库歌单（需登录）；第二项是翻页过程中轮换出的新会话，调用方要写回存档
     pub async fn get_library_playlists(
         &self,
         auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<Value> {
+    ) -> AppResult<(Value, Option<YouTubeAuth>)> {
         let body = json!({
             "context": self.build_context(),
             "browseId": "FEmusic_liked_playlists"
@@ -436,7 +467,8 @@ impl YouTubeClient {
         let mut data = first.data;
         super::content::apply_catalog_filter(&mut data);
         let mut locale = first.locale;
-        let mut current_auth = first.updated_auth.unwrap_or_else(|| auth.clone());
+        let mut session = PagedSession::new(auth);
+        session.adopt(first.updated_auth);
         let mut continuation = super::playlist::extract_continuation_token(&data);
         let mut seen_tokens = std::collections::HashSet::new();
         let mut pages = Vec::new();
@@ -449,7 +481,7 @@ impl YouTubeClient {
             }
             let body = json!({"context": self.build_context(), "continuation": token});
             let page = match self
-                .innertube_post_auth_in("browse", &body, &current_auth, Some(&locale))
+                .innertube_post_auth_in("browse", &body, &session.auth, Some(&locale))
                 .await
             {
                 Ok(value) => value,
@@ -457,9 +489,7 @@ impl YouTubeClient {
                     break;
                 }
             };
-            if let Some(updated_auth) = page.updated_auth {
-                current_auth = updated_auth;
-            }
+            session.adopt(page.updated_auth);
             locale = page.locale;
             let mut page_data = page.data;
             super::content::apply_catalog_filter(&mut page_data);
@@ -482,7 +512,7 @@ impl YouTubeClient {
         if let Some(message) = extract_message_renderer_text(&data) {
             log::warn!(target: "youtube", "library returned a message page: {}", message);
         }
-        Ok(data)
+        Ok((data, session.into_update()))
     }
 
     /// 歌手页沿用当前账号上下文，未登录时允许匿名浏览
@@ -537,16 +567,17 @@ impl YouTubeClient {
         Ok(data)
     }
 
+    /// 关注的歌手；第二项是翻页过程中轮换出的新会话，调用方要写回存档
     pub async fn get_followed_artists(
         &self,
         auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<Vec<YtFollowedArtist>> {
+    ) -> AppResult<(Vec<YtFollowedArtist>, Option<YouTubeAuth>)> {
         if !auth.has_login() {
             return Err(AppError::Api(
                 "YouTube login is required to fetch followed artists".into(),
             ));
         }
-        let mut current_auth = auth.clone();
+        let mut session = PagedSession::new(auth);
         let mut locale = None;
         let mut continuation = None;
         let mut seen_tokens = std::collections::HashSet::new();
@@ -559,11 +590,9 @@ impl YouTubeClient {
                 json!({"context": self.build_context(), "browseId": "FEmusic_library_corpus_artists"})
             };
             let reply = self
-                .innertube_post_auth_in("browse", &body, &current_auth, locale.as_ref())
+                .innertube_post_auth_in("browse", &body, &session.auth, locale.as_ref())
                 .await?;
-            if let Some(auth) = reply.updated_auth {
-                current_auth = auth;
-            }
+            session.adopt(reply.updated_auth);
             locale = Some(reply.locale);
             let response = reply.data;
             let page = super::artist::parse_followed_artists_page(&response).ok_or_else(|| {
@@ -575,7 +604,7 @@ impl YouTubeClient {
                     .filter(|artist| seen_artists.insert(artist.browse_id.clone())),
             );
             let Some(token) = page.continuation else {
-                return Ok(artists);
+                return Ok((artists, session.into_update()));
             };
             if !seen_tokens.insert(token.clone()) {
                 return Err(AppError::Api(
@@ -1599,6 +1628,27 @@ mod tests {
         let declined = test_client().with_auth_renewal(|_| async { None });
         assert!(!declined.renew_auth(&mut auth).await);
         assert_eq!(auth.cookies[1].value, "rotated");
+    }
+
+    #[test]
+    fn paged_session_hands_back_only_rotations_youtube_issued() {
+        let untouched = PagedSession::new(&session("identity", "old"));
+        assert!(untouched.into_update().is_none());
+
+        let mut paged = PagedSession::new(&session("identity", "old"));
+        paged.adopt(None);
+        assert_eq!(paged.auth.cookies[1].value, "old");
+        paged.adopt(Some(session("identity", "page-1")));
+        // 后续页要带刚下发的 Cookie，没再轮换的页不能把它退回旧值
+        assert_eq!(paged.auth.cookies[1].value, "page-1");
+        paged.adopt(None);
+        paged.adopt(Some(session("identity", "page-3")));
+        assert_eq!(
+            paged
+                .into_update()
+                .map(|auth| auth.cookies[1].value.clone()),
+            Some("page-3".into())
+        );
     }
 
     fn catalog_reply(data: Value, confirms_login: bool) -> InnertubeReply {

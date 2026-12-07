@@ -120,15 +120,19 @@ pub async fn get_user_playlists(
         "youtube" => {
             crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false)
                 .await;
-            let yt_auth = {
-                let auth = state.auth.lock();
-                auth.youtube
-                    .as_ref()
-                    .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-                    .clone()
-            };
+            let (operation, yt_auth) =
+                crate::commands::auth_cmd::youtube_catalog_session(state.inner());
+            let yt_auth = yt_auth.ok_or_else(|| AppError::Api("YouTube not logged in".into()))?;
             let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
-            client.get_library_playlists(&yt_auth).await
+            let (data, refreshed_auth) = client.get_library_playlists(&yt_auth).await?;
+            crate::commands::auth_cmd::commit_youtube_catalog_session(
+                &app,
+                state.inner(),
+                operation,
+                Some(&yt_auth),
+                refreshed_auth,
+            );
+            Ok(data)
         }
         _ => Err(AppError::Api(format!("Unknown platform: {}", platform))),
     }
@@ -192,11 +196,19 @@ pub async fn get_home_feed(
     if continuation.is_none() {
         crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
     }
-    let yt_auth = state.auth.lock().youtube.clone();
+    let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
     let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
-    let (data, locale) = client
+    let (data, locale, refreshed_auth) = client
         .get_home_feed_page(yt_auth.as_ref(), continuation.as_deref(), locale.as_ref())
         .await?;
+    // 续页命令会重新读存档，轮换出的 *PSIDTS 不写回的话下一页还会带旧 Cookie
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        state.inner(),
+        operation,
+        yt_auth.as_ref(),
+        refreshed_auth,
+    );
     Ok(HomeFeedPage { data, locale })
 }
 
@@ -468,14 +480,7 @@ pub async fn get_youtube_playlist_detail(
 ) -> AppResult<Value> {
     // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过，未登录时直接返回)
     crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
-    let (operation, yt_auth) = {
-        let operations = state.auth_operations.lock();
-        let auth = state.auth.lock();
-        (
-            operations.current(neri_platform::auth::coordination::AuthPlatform::Youtube),
-            auth.youtube.clone(),
-        )
-    };
+    let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
     let browse_id = neri_platform::api::youtube::playlist::ensure_browse_id(&browse_id)?;
     let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
     let (detail, refreshed_auth) =
@@ -488,16 +493,13 @@ pub async fn get_youtube_playlist_detail(
         .await?;
 
     // 分页结果复用会话提交入口，拒绝加载期间已换号或轮换的旧快照；游客路径没有会话可写回
-    if let (Some(updated), Some(previous)) = (refreshed_auth, yt_auth.as_ref()) {
-        crate::commands::auth_cmd::apply_youtube_session_update(
-            &app,
-            state.inner(),
-            operation,
-            previous,
-            updated,
-            crate::commands::auth_cmd::YouTubeSessionUpdateSource::PageRefresh,
-        );
-    }
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        state.inner(),
+        operation,
+        yt_auth.as_ref(),
+        refreshed_auth,
+    );
 
     Ok(detail)
 }

@@ -1299,15 +1299,20 @@ pub async fn import_followed_artists(
     let artists = match source.as_str() {
         "neteaseArtist" => load_netease_followed_artists(&state).await?,
         "youtubeMusicArtist" => {
-            let auth = state
-                .auth
-                .lock()
-                .youtube
-                .clone()
-                .ok_or_else(|| AppError::Other("请先登录 YouTube".into()))?;
-            crate::commands::auth_cmd::youtube_catalog_client(&app, &state)
-                .get_followed_artists(&auth)
-                .await?
+            let (operation, auth) = crate::commands::auth_cmd::youtube_catalog_session(&state);
+            let auth = auth.ok_or_else(|| AppError::Other("请先登录 YouTube".into()))?;
+            let (artists, refreshed_auth) =
+                crate::commands::auth_cmd::youtube_catalog_client(&app, &state)
+                    .get_followed_artists(&auth)
+                    .await?;
+            crate::commands::auth_cmd::commit_youtube_catalog_session(
+                &app,
+                &state,
+                operation,
+                Some(&auth),
+                refreshed_auth,
+            );
+            artists
                 .into_iter()
                 .map(|artist| ArtistFavoriteInput {
                     source: source.clone(),
