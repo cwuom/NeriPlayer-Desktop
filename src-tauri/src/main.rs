@@ -300,6 +300,7 @@ fn main() {
                 let mut last_media_track_id = String::new();
                 // 每 300 tick（约 60s）回收一次服务端轮换的 Cookie
                 let mut cookie_sync_counter: u32 = 0;
+                let mut last_output_format = None;
 
                 loop {
                     std::thread::sleep(Duration::from_millis(200));
@@ -371,6 +372,12 @@ fn main() {
                             "player:output-session-lost",
                             serde_json::json!({ "requestGeneration": request_generation }),
                         );
+                    }
+                    // 换歌、拔出设备、系统默认设备变化都会重建输出流，设置页据此刷新独占状态
+                    let output_format = neri_playback::player::active_output_format();
+                    if output_format != last_output_format {
+                        let _ = handle_ticker.emit("player:output-format", &output_format);
+                        last_output_format = output_format;
                     }
 
                     // 托盘更新会等主线程执行，必须在 player 锁外调用
@@ -599,6 +606,7 @@ fn main() {
             local_files_cmd::get_local_audio_info,
             player_cmd::release_audio_file,
             player_cmd::get_playback_audio_info,
+            player_cmd::get_audio_output_format,
             player_cmd::get_decoder_capabilities,
             player_cmd::set_multichannel_drc,
             library_cmd::list_playlists,
