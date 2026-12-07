@@ -28,8 +28,9 @@ import {
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen } from '@/modules/library/playlistUsage'
+import { biliOwnerId, loadBiliFavoriteFolder } from '@/modules/library/biliFavoriteFolder'
 import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
-import { asArray, asRecord, dig } from '@/utils/json'
+import { dig } from '@/utils/json'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 
 const route = useRoute()
@@ -142,11 +143,6 @@ const {
   () => tracks.value,
 )
 
-/** 收藏夹归属 id：接口给数字或字符串，其它形态视为缺失 */
-function biliOwnerId(value: unknown): string | number | undefined {
-  return typeof value === 'number' || typeof value === 'string' ? value : undefined
-}
-
 async function loadDetail() {
   const request = ++loadGeneration
   const mediaId = Number(route.params.mediaId)
@@ -175,31 +171,17 @@ async function loadDetail() {
   })
 
   try {
-    // 获取收藏夹信息
-    const infoData = await invoke<unknown>('get_bili_fav_folder_info', { mediaId })
-    if (request !== loadGeneration) return
-    cached.markFresh()
-    const info = asRecord(dig(infoData, 'data')) ?? {}
-    folderName.value = String(info.title || '')
-    coverUrl.value = String(info.cover || '')
-    mediaCount.value = Number(info.media_count) || 0
+    const loaded = await loadBiliFavoriteFolder(mediaId, () => request === loadGeneration, (header) => {
+      cached.markFresh()
+      folderName.value = String(header.title || '')
+      coverUrl.value = String(header.cover || '')
+      mediaCount.value = Number(header.media_count) || 0
+    })
+    if (!loaded) return
+    const { info } = loaded
+    detailCapped.value = loaded.capped
 
-    // 获取收藏夹内容（分页加载所有）
-    let page = 1
-    const allItems: unknown[] = []
-    let hasMore = true
-
-    while (hasMore) {
-      const data = await invoke<unknown>('get_bili_favorite_items', { mediaId, page })
-      if (request !== loadGeneration) return
-      allItems.push(...asArray(dig(data, 'data', 'medias')))
-      hasMore = Boolean(dig(data, 'data', 'has_more'))
-      page++
-      if (page > 50) break // 安全上限
-    }
-    detailCapped.value = hasMore
-
-    tracks.value = allItems
+    tracks.value = loaded.medias
       .filter(item => dig(item, 'type') === 2) // 仅视频
       .map(item => ({
         id: `bilibili:${String(dig(item, 'bvid') || dig(item, 'bv_id'))}`,
