@@ -164,7 +164,7 @@ describe('in-app mouse shortcuts', () => {
     expect(left.defaultPrevented).toBe(false)
   })
 
-  it('ignores unbound buttons, inputs, recording and events handled elsewhere', () => {
+  it('ignores unbound buttons, middle clicks in inputs, recording and events handled elsewhere', () => {
     const triggered = install({ local: { toggle_play: 'MouseMiddle' }, global: {} })
 
     const unbound = mouse({ button: 4 })
@@ -186,6 +186,26 @@ describe('in-app mouse shortcuts', () => {
     handled.dispatchEvent(mouse({ button: 1 }))
 
     expect(triggered).toEqual([])
+  })
+
+  it('handles side buttons over inputs, which have no text behavior to protect', () => {
+    const triggered = install(
+      { local: { toggle_play: 'MouseBack' }, global: { like: 'MouseForward' } },
+      { globalEnabled: true },
+    )
+    const field = document.createElement('input')
+    document.body.append(field)
+
+    const local = mouse({ button: 3 })
+    field.dispatchEvent(local)
+    expect(triggered).toEqual(['togglePlay'])
+    expect(local.defaultPrevented).toBe(true)
+
+    // 原生钩子负责的全局侧键也要认领，历史导航不能跟着跳页
+    const native = mouse({ button: 4 })
+    field.dispatchEvent(native)
+    expect(triggered).toEqual(['togglePlay'])
+    expect(native.defaultPrevented).toBe(true)
   })
 
   it('defers to the native hook when the same combo is bound globally on Windows', () => {

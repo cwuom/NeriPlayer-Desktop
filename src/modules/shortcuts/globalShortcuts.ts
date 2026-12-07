@@ -101,10 +101,12 @@ export function installGlobalShortcuts(
     event.preventDefault()
   }
 
-  /// 鼠标事件对应的组合键；录制中、已被别处处理或落在输入控件里时返回 null
+  /// 鼠标事件对应的组合键；录制中、已被别处处理或输入控件里的中键返回 null
   function mouseComboOf(event: MouseEvent): string | null {
-    // 输入控件里的中键在 X11 下会粘贴剪贴板内容，别抢
-    if (event.defaultPrevented || shortcutRecording.value || isEditableTarget(event.target)) return null
+    if (event.defaultPrevented || shortcutRecording.value) return null
+    // 输入控件里的中键在 X11 下会粘贴剪贴板内容，别抢；侧键在输入控件里没有默认行为，
+    // 照常认领，否则侧键的历史导航会和快捷键一起触发
+    if (event.button === 1 && isEditableTarget(event.target)) return null
     return comboFromMouseEvent(event)
   }
 
