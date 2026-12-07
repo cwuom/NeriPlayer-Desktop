@@ -10,9 +10,11 @@ import {
   applyNetworkEndpoints,
   DNS_PROVIDERS,
   dohEndpointLabel,
+  formatProxyUri,
   parseDohEndpoint,
   parseProxyEndpoint,
   proxyEndpointFromFields,
+  splitAuthority,
 } from '@/modules/settings/networkRoute'
 
 // 用例移植自 Android DynamicProxySelectorTest / NetworkDnsTest
@@ -50,6 +52,27 @@ describe('custom proxy endpoints', () => {
     ]) {
       expect(parseProxyEndpoint(value), value).toBeNull()
     }
+  })
+
+  it('rejects IPv6 literals without closing brackets, explicit ports or brackets', () => {
+    for (const value of ['socks5://[::1', 'socks5://[::1]1080', 'socks5://[::1]', 'http://::1:8080']) {
+      expect(parseProxyEndpoint(value), value).toBeNull()
+    }
+  })
+
+  it('splits the authority at the port separator outside IPv6 brackets', () => {
+    expect(splitAuthority('proxy.example:8080')).toEqual({ hostPart: 'proxy.example', portPart: '8080' })
+    expect(splitAuthority('[2001:db8::1]:1080')).toEqual({ hostPart: '[2001:db8::1]', portPart: '1080' })
+    expect(splitAuthority('proxy.example:')).toEqual({ hostPart: 'proxy.example', portPart: '' })
+    for (const authority of ['proxy.example', '2001:db8::1:1080', '[2001:db8::1', '[2001:db8::1]', '[::1]x1080']) {
+      expect(splitAuthority(authority), authority).toBeNull()
+    }
+  })
+
+  it('formats canonical proxy URIs and brackets IPv6 hosts again', () => {
+    expect(formatProxyUri('http', 'proxy.example', 8080)).toBe('http://proxy.example:8080')
+    expect(formatProxyUri('socks5', '127.0.0.1', 1080)).toBe('socks5://127.0.0.1:1080')
+    expect(formatProxyUri('socks5', '2001:db8::1', 1080)).toBe('socks5://[2001:db8::1]:1080')
   })
 })
 

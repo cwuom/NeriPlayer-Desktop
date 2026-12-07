@@ -33,26 +33,43 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/
 export function parseProxyEndpoint(raw: string): ProxyEndpoint | null {
   const match = /^(http|socks5):\/\/(.*)$/i.exec(raw.trim())
   if (!match || /[@/?#]/.test(match[2])) return null
-  const kind = match[1].toLowerCase() as ProxyKind
-  const authority = match[2]
-  let hostPart: string
-  let portPart: string
-  if (authority.startsWith('[')) {
-    const end = authority.indexOf(']')
-    if (end < 0 || authority[end + 1] !== ':') return null
-    hostPart = authority.slice(0, end + 1)
-    portPart = authority.slice(end + 2)
-  } else {
-    const colon = authority.lastIndexOf(':')
-    if (colon < 0) return null
-    hostPart = authority.slice(0, colon)
-    portPart = authority.slice(colon + 1)
-    if (hostPart.includes(':')) return null
-  }
-  const host = normalizeHost(hostPart)
-  const port = parsePort(portPart)
+  const parts = splitAuthority(match[2])
+  if (!parts) return null
+  const host = normalizeHost(parts.hostPart)
+  const port = parsePort(parts.portPart)
   if (host === null || port === null) return null
-  return { kind, host, port, uri: `${kind}://${host.includes(':') ? `[${host}]` : host}:${port}` }
+  const kind = match[1].toLowerCase() as ProxyKind
+  return { kind, host, port, uri: formatProxyUri(kind, host, port) }
+}
+
+interface AuthorityParts {
+  hostPart: string
+  portPart: string
+}
+
+/** 拆出主机和端口原文，端口必须显式给出 */
+export function splitAuthority(authority: string): AuthorityParts | null {
+  return authority.startsWith('[') ? splitBracketedAuthority(authority) : splitPlainAuthority(authority)
+}
+
+// IPv6 字面量自带冒号，只能以右方括号后紧跟的冒号作为端口分隔
+function splitBracketedAuthority(authority: string): AuthorityParts | null {
+  const end = authority.indexOf(']')
+  if (end < 0 || authority[end + 1] !== ':') return null
+  return { hostPart: authority.slice(0, end + 1), portPart: authority.slice(end + 2) }
+}
+
+function splitPlainAuthority(authority: string): AuthorityParts | null {
+  const colon = authority.lastIndexOf(':')
+  if (colon < 0) return null
+  const hostPart = authority.slice(0, colon)
+  // 不带方括号的 IPv6 分不清哪段是端口，与 Android 一样直接拒绝
+  return hostPart.includes(':') ? null : { hostPart, portPart: authority.slice(colon + 1) }
+}
+
+/** IPv6 主机在 URI 里要重新加回方括号 */
+export function formatProxyUri(kind: ProxyKind, host: string, port: number): string {
+  return `${kind}://${host.includes(':') ? `[${host}]` : host}:${port}`
 }
 
 /** 对话框字段拼成端点：国际化域名转 ASCII，IPv6 可带可不带方括号 */
