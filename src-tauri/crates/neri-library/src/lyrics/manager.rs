@@ -1528,6 +1528,7 @@ mod tests {
             lines: crate::lyrics::parser::parse_lrc(lrc),
             format: LyricFormat::Lrc,
             source_score: 4,
+            cover_url: None,
         }
     }
 

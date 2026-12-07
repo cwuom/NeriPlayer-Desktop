@@ -37,6 +37,7 @@ const SOURCE_ICONS: Record<LyricMatchSource, string> = {
   qq: '/icons/ic_qq_music.svg',
   lrclib: '/icons/ic_lrclib.svg',
   amll_ttml: '/icons/ic_amll.svg',
+  youtube_music: '/icons/ic_youtube.svg',
 }
 
 const keyword = ref(defaultLyricMatchKeyword(props.title, props.artist))
@@ -55,6 +56,7 @@ function sourceLabel(source: LyricMatchSource): string {
     case 'kugou': return t('player.lyric_source_kugou')
     case 'lrclib': return 'LRCLIB'
     case 'amll_ttml': return 'AMLL TTML'
+    case 'youtube_music': return 'YouTube Music'
   }
 }
 

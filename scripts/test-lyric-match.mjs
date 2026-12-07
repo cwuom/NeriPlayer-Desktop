@@ -52,6 +52,11 @@ assert.equal(match.lyricMatchSourceTag('netease'), 'CLOUD_MUSIC', '与偏移来�
 assert.equal(match.lyricMatchSourceTag('qq'), 'QQ_MUSIC')
 assert.equal(match.lyricMatchSourceTag('amll_ttml'), 'AMLL_TTML')
 assert.equal(match.lyricMatchSourceTag('kugou'), 'KUGOU')
+assert.equal(match.lyricMatchSourceTag('youtube_music'), 'YOUTUBE', '与 YouTube 原生歌词同一来源名，偏移按无默认处理')
+assert.equal(match.lyricMatchOffsetSource('youtube_music'), 'none', 'Android YouTube Music 没有单独的默认偏移')
+assert.equal(match.lyricMatchOffsetSource('kugou'), 'kugou')
+assert.equal(match.LYRIC_MATCH_SOURCES.at(-1), 'youtube_music', 'YouTube Music 排在 Android 匹配面板最后')
+assert.ok(!match.defaultLyricMatchSources('youtube').includes('youtube_music'), 'YouTube Music 默认不勾选')
 
 assert.equal(match.formatMatchDuration(255_400), '4:15')
 assert.equal(match.formatMatchDuration(0), '')
@@ -87,6 +92,16 @@ assert.equal(results[0].lines[0].translation, '如果这是梦')
 assert.equal(results[1].format, 'lrc', '未知格式按 LRC')
 assert.equal(results[1].confidence, 'low', '未知置信度按低')
 assert.equal(results[1].durationDeltaMs, null)
+assert.equal(results[0].coverUrl, null, '没有封面字段时为 null')
+
+const covered = match.normalizeLyricMatchResults([
+  { ...backendResult, id: 'yt', source: 'youtube_music', format: 'plain', coverUrl: 'https://i.ytimg.com/vi/yt/hq.jpg' },
+  { ...backendResult, id: 'blank', coverUrl: '  ' },
+])
+assert.deepEqual(covered.map(result => [result.id, result.source, result.coverUrl]), [
+  ['yt', 'youtube_music', 'https://i.ytimg.com/vi/yt/hq.jpg'],
+  ['blank', 'kugou', null],
+], 'YouTube Music 候选保留，空白封面按没有')
 
 // 填回编辑器 / 写回载荷用的文本：逐字结果导出 YRC，翻译导出 LRC
 const editable = format.toEditableLyricsText(results[0].lines)
@@ -182,6 +197,25 @@ await test('opening the panel and selecting sources never searches until an expl
     await flush()
     assert.equal(invocations.length, 1)
     assert.deepEqual(invocations[0].args.request.sources, ['kugou', 'netease', 'qq', 'amll_ttml'])
+  } finally { panel.stop() }
+})
+
+await test('YouTube Music is offered as the last opt-in source', async () => {
+  invocations.length = 0
+  invokeMatch = async () => []
+  const panel = mountPanel()
+  try {
+    await flush()
+    const chips = panel.find('lyric-match-chip')
+    assert.equal(chips.length, 6)
+    const youtube = chips[5]
+    assert.equal(youtube.props['aria-pressed'], false, 'not selected by default')
+    assert.ok(youtube.children.some(child => child.type === 'text' && child.text.includes('YouTube Music')))
+    youtube.props.onClick()
+    await flush()
+    panel.find('lyric-match-search')[0].props.onClick()
+    await flush()
+    assert.deepEqual(invocations[0].args.request.sources, ['kugou', 'netease', 'amll_ttml', 'youtube_music'])
   } finally { panel.stop() }
 })
 

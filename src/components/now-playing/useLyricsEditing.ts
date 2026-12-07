@@ -14,7 +14,7 @@ import {
   toEditableRomanizationText,
   toEditableTranslationText,
 } from '@/modules/lyrics/lyricsFormat'
-import { lyricMatchSourceTag, type LyricMatchResult } from '@/modules/lyrics/lyricMatch'
+import { lyricMatchOffsetSource, lyricMatchSourceTag, type LyricMatchResult } from '@/modules/lyrics/lyricMatch'
 import { fetchNeteaseRomanization } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
 import { createLogger } from '@/utils/logger'
@@ -165,7 +165,7 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
     const track = player.currentTrack
     if (!track) return
     try {
-      const resetOffset = lyricOffsetStore.shouldResetOffsetForMatch(track, result.source)
+      const resetOffset = lyricOffsetStore.shouldResetOffsetForMatch(track, lyricMatchOffsetSource(result.source))
       rememberLyricSource(track, source)
       currentLyrics.replace(result.lines)
       cacheLyricsForTrack(track, result.lines)

@@ -220,7 +220,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     return key && synced === songMeta.value[key]?.zeroedPayload ? 0 : synced
   }
 
-  function shouldResetOffsetForMatch(track: OffsetTrack, nextSource: LyricOffsetSource): boolean {
+  function shouldResetOffsetForMatch(track: OffsetTrack, nextSource: SongSource): boolean {
     if (getUserOffsetMs(track) === 0) return false
     const previousSource = normalizeLyricSource(lyricSourceOf(track) ?? readSyncedLyricSource(track?.syncPayload))
       ?? lyricOffsetSourceFor(track)

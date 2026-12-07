@@ -48,6 +48,17 @@ pub struct QqSearchResult {
     pub duration_ms: u64,
 }
 
+impl QqSearchResult {
+    /// 专辑封面，地址规格与 Android QQMusicSearchParsing 一致
+    pub fn cover_url(&self) -> Option<String> {
+        self.album_mid
+            .as_deref()
+            .map(str::trim)
+            .filter(|mid| !mid.is_empty())
+            .map(|mid| format!("https://y.qq.com/music/photo_new/T002R800x800M000{mid}.jpg"))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct QqVkeyEnvelope {
     req_0: Option<QqVkeyResponse>,
@@ -505,6 +516,11 @@ mod tests {
             ]
         );
         assert_eq!(songs[0].album_mid.as_deref(), Some("alb"));
+        assert_eq!(
+            songs[0].cover_url().as_deref(),
+            Some("https://y.qq.com/music/photo_new/T002R800x800M000alb.jpg")
+        );
+        assert_eq!(songs[1].cover_url(), None, "没有专辑 mid 时不拼封面");
         assert_eq!(songs[0].duration_ms, 185_000);
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);

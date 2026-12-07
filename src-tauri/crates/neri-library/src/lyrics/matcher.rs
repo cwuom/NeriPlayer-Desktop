@@ -1,7 +1,7 @@
 //! 编辑器「匹配歌词」：按所选平台搜索候选歌词，统一打分排序后交给用户挑选
 //!
 //! 打分、置信度和排序逐条对齐 Android EditableLyricsMatcher / EditableLyricMatchPolicy /
-//! SearchTextMatcher（关键字模糊匹配不含拼音候选），唯一差异见 has_match_signal。
+//! SearchTextMatcher（关键字模糊匹配不含拼音候选），差异见 has_match_signal 和 youtube_candidate。
 //! 与自动取歌词不同，这里把所有像样的候选都列出来；每个候选带完整歌词行，
 //! 前端可以先预览再应用。各平台并发搜索。
 
@@ -14,6 +14,7 @@ use neri_platform::api::lrclib::LrcLibClient;
 use neri_platform::api::netease::client::{NeteaseClient, NeteaseLyrics, NeteaseSearchResult};
 use neri_platform::api::qq::client::{QqMusicClient, QqSearchResult};
 use neri_platform::api::transport::FallbackHttp;
+use neri_platform::api::youtube::client::{YouTubeClient, YtSearchResult};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::cmp::{Ordering, Reverse};
@@ -27,6 +28,8 @@ use unicode_normalization::UnicodeNormalization;
 
 const MAX_SOURCE_RESULTS: usize = 5;
 const MAX_DETAIL_RESULTS: usize = 4;
+/// YouTube Music 只给排在最前的两首取歌词（Android rankYouTubeForDetailLookup）
+const MAX_YOUTUBE_DETAIL_RESULTS: usize = 2;
 const MAX_RESULTS: usize = 20;
 /// 单个平台的总预算，到期保留已完成的候选
 const SOURCE_BUDGET: Duration = Duration::from_secs(15);
@@ -55,16 +58,18 @@ pub enum MatchSource {
     Qq,
     AmllTtml,
     Lrclib,
+    YoutubeMusic,
 }
 
 impl MatchSource {
     /// Android 逐个平台取的顺序
-    const SEARCH_ORDER: [MatchSource; 5] = [
+    const SEARCH_ORDER: [MatchSource; 6] = [
         Self::Kugou,
         Self::Netease,
         Self::Qq,
         Self::Lrclib,
         Self::AmllTtml,
+        Self::YoutubeMusic,
     ];
 
     fn priority(self) -> i32 {
@@ -74,6 +79,7 @@ impl MatchSource {
             Self::Qq => 3,
             Self::Lrclib => 2,
             Self::AmllTtml => 1,
+            Self::YoutubeMusic => 0,
         }
     }
 
@@ -85,6 +91,7 @@ impl MatchSource {
             Self::Qq => 2,
             Self::AmllTtml => 3,
             Self::Lrclib => 4,
+            Self::YoutubeMusic => 5,
         }
     }
 
@@ -98,6 +105,7 @@ impl MatchSource {
             Self::Kugou | Self::Netease | Self::Qq => 4,
             Self::Lrclib => 2,
             Self::AmllTtml => 1,
+            Self::YoutubeMusic => 0,
         }
     }
 
@@ -108,6 +116,7 @@ impl MatchSource {
             Self::Qq => LyricSource::Qq,
             Self::AmllTtml => LyricSource::AmllTtml,
             Self::Lrclib => LyricSource::Lrclib,
+            Self::YoutubeMusic => LyricSource::Youtube,
         }
     }
 }
@@ -193,6 +202,8 @@ pub struct MatchCandidate {
     pub format: LyricFormat,
     /// 平台自身给的可信度，0–20
     pub source_score: i32,
+    /// 同一曲目在来源平台上的封面，供批量补全让封面和歌词来自同一身份（Android coverUrl）
+    pub cover_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,6 +223,7 @@ pub struct RankedMatch {
     pub has_translation: bool,
     pub has_romanization: bool,
     pub timeline_fit: TimelineFit,
+    pub cover_url: Option<String>,
     pub lines: Vec<LyricLine>,
 }
 
@@ -288,6 +300,7 @@ impl LyricMatcher {
             MatchSource::Kugou => self.search_kugou(request, &queries, deadline).await,
             MatchSource::AmllTtml => self.search_amll(request, &queries, deadline).await,
             MatchSource::Lrclib => self.search_lrclib(request, &queries, deadline).await,
+            MatchSource::YoutubeMusic => self.search_youtube(request, &queries, deadline).await,
         }
     }
 
@@ -326,6 +339,7 @@ impl LyricMatcher {
                 lines,
                 format,
                 source_score: 4,
+                cover_url: song.cover_url.filter(|url| !url.trim().is_empty()),
             })
         })
         .await
@@ -376,6 +390,7 @@ impl LyricMatcher {
                     parser::merge_translation(&mut lines, translation);
                 }
                 Some(MatchCandidate {
+                    cover_url: song.cover_url(),
                     id: song.song_mid,
                     source: MatchSource::Qq,
                     artist: song.artists.join("/"),
@@ -430,6 +445,7 @@ impl LyricMatcher {
                     lines,
                     format,
                     source_score: 4,
+                    cover_url: None,
                 })
             }
         })
@@ -479,6 +495,7 @@ impl LyricMatcher {
                     source: MatchSource::AmllTtml,
                     lines,
                     format: LyricFormat::Ttml,
+                    cover_url: None,
                 })
             }
         })
@@ -541,9 +558,44 @@ impl LyricMatcher {
                     lines,
                     format,
                     source_score,
+                    cover_url: None,
                 })
             })
             .collect()
+    }
+
+    async fn search_youtube(
+        &self,
+        request: &MatchRequest,
+        queries: &[String],
+        deadline: tokio::time::Instant,
+    ) -> Vec<MatchCandidate> {
+        let client = YouTubeClient::with_transport(self.transport.clone());
+        let hits = collect(
+            queries,
+            deadline,
+            |result: &YtSearchResult| result.video_id.clone(),
+            |query| {
+                let client = &client;
+                // Android 只搜歌曲分类
+                async move {
+                    log_failure(
+                        "youtube search",
+                        client.search_tracks_of(&query, false).await,
+                    )
+                }
+            },
+        )
+        .await;
+        collect_details(for_youtube_detail(request, hits), deadline, |result| {
+            let client = &client;
+            async move {
+                let lyrics =
+                    log_failure("youtube lyric", client.get_lyrics(&result.video_id).await)??;
+                youtube_candidate(request, result, &lyrics)
+            }
+        })
+        .await
     }
 }
 
@@ -724,6 +776,72 @@ fn for_detail<T>(
     });
     items.truncate(MAX_DETAIL_RESULTS);
     items
+}
+
+/// YouTube 不按时长预筛，只按标题、歌手、时长排序取前两首（对齐 Android rankYouTubeForDetailLookup）
+fn for_youtube_detail(
+    request: &MatchRequest,
+    mut items: Vec<YtSearchResult>,
+) -> Vec<YtSearchResult> {
+    items.sort_by_cached_key(|item| {
+        Reverse((
+            score_title(&request.title, &item.title),
+            score_artist(&request.artist, &item.artist),
+            score_duration(request.duration_ms, item.duration_ms),
+        ))
+    });
+    items.truncate(MAX_YOUTUBE_DETAIL_RESULTS);
+    items
+}
+
+/// 带 LRC 时间戳的歌词原样解析；纯文本按时长均分（对齐 Android searchYouTubeMusic）。
+/// 均分出来的时间轴仍记为纯文本，和 LRCLIB 纯文本一样不参与格式加分和时间轴吻合判断；
+/// Android 先转成 LRC 再判格式，会把它当 LRC 计分
+fn youtube_candidate(
+    request: &MatchRequest,
+    result: YtSearchResult,
+    lyrics: &str,
+) -> Option<MatchCandidate> {
+    static TIMED: OnceLock<Regex> = OnceLock::new();
+    let timed = TIMED.get_or_init(|| Regex::new(r"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]").unwrap());
+    let lyrics = lyrics.trim();
+    if lyrics.is_empty() {
+        return None;
+    }
+    let (lines, format) = if timed.is_match(lyrics) {
+        let lines = parser::parse_auto(lyrics);
+        let format = if external::has_word_timing(&lines) {
+            LyricFormat::Yrc
+        } else {
+            LyricFormat::Lrc
+        };
+        (lines, format)
+    } else {
+        let span = if result.duration_ms > 0 {
+            result.duration_ms
+        } else {
+            request.duration_ms
+        };
+        (
+            super::manager::plain_text_to_lines(lyrics, span),
+            LyricFormat::Plain,
+        )
+    };
+    if lines.is_empty() {
+        return None;
+    }
+    Some(MatchCandidate {
+        id: result.video_id,
+        source: MatchSource::YoutubeMusic,
+        title: result.title,
+        artist: result.artist,
+        album: result.album,
+        source_score: if result.duration_ms > 0 { 3 } else { 0 },
+        duration_ms: result.duration_ms,
+        lines,
+        format,
+        cover_url: result.thumbnail_url.filter(|url| !url.trim().is_empty()),
+    })
 }
 
 // ---- 打分与排序（对齐 EditableLyricMatchPolicy） ----
@@ -991,6 +1109,7 @@ fn ranked_match(
                 .is_some_and(|value| !value.trim().is_empty())
         }),
         timeline_fit,
+        cover_url: candidate.cover_url.clone(),
         lines: candidate.lines.clone(),
     }
 }
@@ -1578,6 +1697,7 @@ mod tests {
             lines: lrc_lines(6),
             format: LyricFormat::Lrc,
             source_score: 4,
+            cover_url: None,
         }
     }
 
@@ -1981,6 +2101,158 @@ mod tests {
             ],
         );
         assert_eq!(ranked.len(), 1);
+    }
+
+    fn youtube_hit(video_id: &str, title: &str, artist: &str, duration_ms: u64) -> YtSearchResult {
+        YtSearchResult {
+            video_id: video_id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: "Album".into(),
+            duration_ms,
+            thumbnail_url: Some(format!("https://i.ytimg.com/vi/{video_id}/hq.jpg")),
+        }
+    }
+
+    #[test]
+    fn youtube_music_is_the_last_source_like_android() {
+        let source = MatchSource::YoutubeMusic;
+        assert_eq!(MatchSource::SEARCH_ORDER.last(), Some(&source));
+        assert_eq!(
+            (source.priority(), source.ordinal(), source.quality()),
+            (0, 5, 0)
+        );
+        assert!(!source.domestic(), "搜索词不繁转简");
+        assert_eq!(source.lyric_source(), LyricSource::Youtube);
+        assert_eq!(serde_json::to_value(source).unwrap(), "youtube_music");
+
+        let request = request("Lemon", "米津玄師", 255_000);
+        let mut youtube = candidate(source, "Lemon", "米津玄師", 255_000);
+        youtube.source_score = 3;
+        let mut lrclib = candidate(MatchSource::Lrclib, "Lemon", "米津玄師", 255_000);
+        lrclib.source_score = 3;
+        let ranked = rank(&request, vec![youtube, lrclib]);
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|result| result.source)
+                .collect::<Vec<_>>(),
+            [MatchSource::Lrclib, MatchSource::YoutubeMusic],
+            "同一份歌词时 YouTube Music 排在最后"
+        );
+    }
+
+    #[test]
+    fn youtube_detail_lookup_takes_the_two_best_identities_without_a_duration_filter() {
+        let request = request("Lemon", "米津玄師", 255_000);
+        let picked = for_youtube_detail(
+            &request,
+            vec![
+                youtube_hit("other", "Peach", "米津玄師", 255_000),
+                youtube_hit("long", "Lemon", "米津玄師", 330_000),
+                youtube_hit("cover", "Lemon", "Somebody", 255_000),
+                youtube_hit("exact", "Lemon", "米津玄師", 255_000),
+            ],
+        );
+        assert_eq!(
+            picked
+                .iter()
+                .map(|hit| hit.video_id.as_str())
+                .collect::<Vec<_>>(),
+            ["exact", "long"],
+            "时长对不上的同名同歌手结果也取歌词，交给打分处理"
+        );
+    }
+
+    #[test]
+    fn youtube_lyrics_keep_timestamps_and_spread_plain_text_over_the_duration() {
+        let request = request("Lemon", "米津玄師", 180_000);
+        let timed = youtube_candidate(
+            &request,
+            youtube_hit("timed", "Lemon", "米津玄師", 255_000),
+            "[00:01.00]First\n[00:05.50]Second",
+        )
+        .unwrap();
+        assert_eq!(timed.format, LyricFormat::Lrc);
+        assert_eq!(
+            timed
+                .lines
+                .iter()
+                .map(|line| (line.start_ms, line.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(1_000, "First"), (5_500, "Second")]
+        );
+        assert_eq!(timed.id, "timed");
+        assert_eq!(timed.source_score, 3);
+        assert_eq!(
+            timed.cover_url.as_deref(),
+            Some("https://i.ytimg.com/vi/timed/hq.jpg")
+        );
+
+        let spread = youtube_candidate(
+            &request,
+            youtube_hit("plain", "Lemon", "米津玄師", 90_000),
+            "First\n\n  Second  \nThird",
+        )
+        .unwrap();
+        assert_eq!(spread.format, LyricFormat::Plain);
+        assert_eq!(
+            spread
+                .lines
+                .iter()
+                .map(|line| (line.start_ms, line.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "First"), (30_000, "Second"), (60_000, "Third")],
+            "按搜索结果的时长均分"
+        );
+
+        let mut unknown = youtube_hit("unknown", "Lemon", "米津玄師", 0);
+        unknown.thumbnail_url = Some("  ".into());
+        let fallback = youtube_candidate(&request, unknown, "First\nSecond\nThird").unwrap();
+        assert_eq!(
+            fallback.lines[1].start_ms, 60_000,
+            "搜索结果没有时长时按曲目时长均分"
+        );
+        assert_eq!(fallback.source_score, 0, "没有时长不给平台分");
+        assert_eq!(fallback.cover_url, None);
+
+        assert!(youtube_candidate(
+            &request,
+            youtube_hit("blank", "Lemon", "米津玄師", 255_000),
+            " \n "
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn ranked_results_carry_the_candidate_cover() {
+        let request: MatchRequest = serde_json::from_value(serde_json::json!({
+            "keyword": "Lemon", "title": "Lemon", "artist": "米津玄師", "durationMs": 255000,
+            "sources": ["youtube_music", "qq"]
+        }))
+        .unwrap();
+        assert_eq!(
+            request.sources,
+            [MatchSource::YoutubeMusic, MatchSource::Qq]
+        );
+        let mut covered = candidate(MatchSource::Qq, "Lemon", "米津玄師", 255_000);
+        covered.cover_url = Some("https://y.qq.com/music/photo_new/T002R800x800M000alb.jpg".into());
+        let bare = candidate(MatchSource::Kugou, "Lemon", "米津玄師", 255_000);
+        let ranked = serde_json::to_value(rank(&request, vec![covered, bare])).unwrap();
+        let cover_of = |source: &str| {
+            ranked
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|result| result["source"] == source)
+                .unwrap()["coverUrl"]
+                .clone()
+        };
+        assert_eq!(
+            cover_of("qq"),
+            "https://y.qq.com/music/photo_new/T002R800x800M000alb.jpg"
+        );
+        assert_eq!(cover_of("kugou"), serde_json::Value::Null);
     }
 
     #[test]

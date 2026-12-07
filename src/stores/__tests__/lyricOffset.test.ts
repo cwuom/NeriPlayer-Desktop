@@ -338,5 +338,17 @@ describe('lyricOffset store', () => {
       expect(offsets.shouldResetOffsetForMatch(adjusted, 'netease')).toBe(true)
       expect(offsets.shouldResetOffsetForMatch(adjusted, 'kugou')).toBe(false)
     })
+
+    it('treats lyrics without a default offset as their own source', () => {
+      const offsets = useLyricOffsetStore()
+      const youtube = track('youtube:abc', { syncPayload: { matchedLyricSource: 'YOUTUBE' } })
+      offsets.setUserOffsetMs(youtube, 200, null)
+      const netease = track('netease:1')
+      offsets.setUserOffsetMs(netease, 200, 'netease')
+
+      expect(offsets.shouldResetOffsetForMatch(youtube, 'none')).toBe(false)
+      expect(offsets.shouldResetOffsetForMatch(youtube, 'kugou')).toBe(true)
+      expect(offsets.shouldResetOffsetForMatch(netease, 'none')).toBe(true)
+    })
   })
 })
