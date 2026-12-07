@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInvokeRouter } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
 import {
+  cancelBiliDetailLoad,
   loadBiliFavoriteFolder,
+  nextBiliDetailLoadId,
   resolveBiliFavoriteFolderRefresh,
   type BiliFavoriteFolderContents,
 } from '../biliFavoriteFolder'
@@ -29,10 +31,10 @@ describe('loadBiliFavoriteFolder', () => {
     const router = mocks.router!
     router.on('get_bili_favorite_folder', () => folder())
 
-    const loaded = await loadBiliFavoriteFolder(1001, () => true, 'cached-sig')
+    const loaded = await loadBiliFavoriteFolder(1001, 7, () => true, 'cached-sig')
 
     expect(router.callsOf('get_bili_favorite_folder').map(call => call.args)).toEqual([
-      { mediaId: 1001, cachedSignature: 'cached-sig' },
+      { mediaId: 1001, cachedSignature: 'cached-sig', loadId: 7 },
     ])
     expect(router.callsOf('get_bili_fav_folder_info')).toEqual([])
     expect(loaded).toMatchObject({ info: header, signature: '3#sig', unchanged: false, missingPages: 0, capped: false })
@@ -47,9 +49,9 @@ describe('loadBiliFavoriteFolder', () => {
     const router = mocks.router!
     router.on('get_bili_favorite_folder', () => folder({ unchanged: true, tracks: [] }))
 
-    const loaded = await loadBiliFavoriteFolder(1001, () => true)
+    const loaded = await loadBiliFavoriteFolder(1001, 7, () => true)
 
-    expect(router.callsOf('get_bili_favorite_folder')[0].args).toEqual({ mediaId: 1001, cachedSignature: null })
+    expect(router.callsOf('get_bili_favorite_folder')[0].args).toEqual({ mediaId: 1001, cachedSignature: null, loadId: 7 })
     expect(loaded?.unchanged).toBe(false)
   })
 
@@ -58,7 +60,7 @@ describe('loadBiliFavoriteFolder', () => {
     router.on('get_bili_favorite_folder', () => folder({ info: { id: 1001, title: '默认收藏夹' } }))
     router.on('get_bili_fav_folder_info', () => ({ data: header }))
 
-    const loaded = await loadBiliFavoriteFolder(1001, () => true)
+    const loaded = await loadBiliFavoriteFolder(1001, 7, () => true)
 
     expect(router.callsOf('get_bili_fav_folder_info').map(call => call.args)).toEqual([{ mediaId: 1001 }])
     expect(loaded?.info).toEqual(header)
@@ -69,8 +71,31 @@ describe('loadBiliFavoriteFolder', () => {
     let current = true
     router.on('get_bili_favorite_folder', () => { current = false; return folder({ info: {} }) })
 
-    expect(await loadBiliFavoriteFolder(1001, () => current)).toBeNull()
+    expect(await loadBiliFavoriteFolder(1001, 7, () => current)).toBeNull()
     expect(router.callsOf('get_bili_fav_folder_info')).toEqual([])
+  })
+})
+
+describe('bili detail load tokens', () => {
+  beforeEach(() => { mocks.router = createInvokeRouter() })
+
+  it('never repeats a token, even across a page reload', () => {
+    const now = Date.now()
+    const first = nextBiliDetailLoadId()
+    const second = nextBiliDetailLoadId()
+
+    expect(first).toBeGreaterThanOrEqual(now)
+    expect(second).toBeGreaterThan(first)
+  })
+
+  it('asks the backend to stop that load and ignores a failed request', async () => {
+    const router = mocks.router!
+    router.on('cancel_bili_detail_load', () => { throw new Error('ipc closed') })
+
+    cancelBiliDetailLoad(42)
+    await Promise.resolve()
+
+    expect(router.callsOf('cancel_bili_detail_load').map(call => call.args)).toEqual([{ loadId: 42 }])
   })
 })
 
@@ -84,9 +109,9 @@ describe('resolveBiliFavoriteFolderRefresh', () => {
     info: {}, signature: 'sig', unchanged: false, tracks: partial, missingPages: 0, capped: false, ...overrides,
   })
 
-  it('reuses the cached list when the first page signature matches', () => {
+  it('reuses the cached list when the first page signature matches and rewrites it to keep the cache fresh', () => {
     expect(resolveBiliFavoriteFolderRefresh(loaded({ unchanged: true, tracks: [] }), cached)).toEqual({
-      tracks: cached, incomplete: false, complete: true, writeCache: false,
+      tracks: cached, incomplete: false, complete: true, writeCache: true,
     })
   })
 

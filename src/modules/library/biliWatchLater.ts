@@ -2,12 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { normalizeTrack } from '@/modules/playback/trackModel'
 import type { TrackInfo } from '@/types/track'
 import { resolveBiliFavoriteFolderRefresh } from './biliFavoriteFolder'
-import {
-  playlistDetailCacheKey,
-  readPlaylistDetailCache,
-  removePlaylistDetailCache,
-  writePlaylistDetailCache,
-} from './playlistDetailCache'
+import { playlistDetailCacheKey, readPlaylistDetailCache, replacePlaylistDetailCache } from './playlistDetailCache'
 
 /** 后端核对账号失败时错误里带的标记（与 recommend_cmd 的 BILI_WATCH_LATER_ACCOUNT_CHANGED 一致） */
 export const BILI_WATCH_LATER_ACCOUNT_CHANGED = 'Bilibili watch later account changed'
@@ -42,10 +37,12 @@ export interface BiliWatchLaterDetail {
 /**
  * 加载稍后再看（对齐 Android loadWatchLaterVideos）：缓存按账号存，读缓存之前先核对登录账号，
  * 免得切换账号后旧入口先显示上一个账号的列表；后端在请求前后再各核对一次。
- * 账号对不上时抛出带 BILI_WATCH_LATER_ACCOUNT_CHANGED 的错误；isCurrent 变为 false 时放弃并返回 null
+ * 账号对不上时抛出带 BILI_WATCH_LATER_ACCOUNT_CHANGED 的错误；loadId 来自 nextBiliDetailLoadId，
+ * isCurrent 变为 false 时放弃并返回 null
  */
 export async function loadBiliWatchLater(
   accountMid: number,
+  loadId: number,
   isCurrent: () => boolean,
   showCached: (tracks: TrackInfo[]) => void,
 ): Promise<BiliWatchLaterDetail | null> {
@@ -57,7 +54,7 @@ export async function loadBiliWatchLater(
   if (!isCurrent()) return null
   if (cached) showCached(cached.tracks)
 
-  const loaded = await invoke<RawWatchLaterLoad>('get_bili_watch_later', { expectedMid: accountMid })
+  const loaded = await invoke<RawWatchLaterLoad>('get_bili_watch_later', { expectedMid: accountMid, loadId })
   if (!isCurrent()) return null
   const refresh = resolveBiliFavoriteFolderRefresh({
     unchanged: false,
@@ -66,9 +63,6 @@ export async function loadBiliWatchLater(
     capped: loaded.capped === true,
   }, cached?.tracks ?? null)
   // 缺页或被上限截断时不写缓存，原来的完整列表留着
-  if (refresh.writeCache) {
-    if (refresh.tracks.length > 0) writePlaylistDetailCache(cacheKey, { tracks: refresh.tracks })
-    else removePlaylistDetailCache(cacheKey)
-  }
+  if (refresh.writeCache) void replacePlaylistDetailCache(cacheKey, { tracks: refresh.tracks })
   return { tracks: refresh.tracks, incomplete: refresh.incomplete }
 }

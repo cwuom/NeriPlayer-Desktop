@@ -25,12 +25,14 @@ import {
 import {
   playlistDetailCacheKey,
   previewCachedDetail,
-  writePlaylistDetailCache,
+  replacePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen } from '@/modules/library/playlistUsage'
 import {
   biliOwnerId,
+  cancelBiliDetailLoad,
   loadBiliFavoriteFolder,
+  nextBiliDetailLoadId,
   resolveBiliFavoriteFolderRefresh,
 } from '@/modules/library/biliFavoriteFolder'
 import { isBiliWatchLaterAccountChanged, loadBiliWatchLater } from '@/modules/library/biliWatchLater'
@@ -73,7 +75,7 @@ function applyDetailCache(cache: BiliDetailCache) {
 }
 
 function saveDetailCache(cacheKey: string, latestPageSignature?: string) {
-  writePlaylistDetailCache<BiliDetailCache>(cacheKey, {
+  void replacePlaylistDetailCache<BiliDetailCache>(cacheKey, {
     folderName: folderName.value,
     coverUrl: coverUrl.value,
     mediaCount: mediaCount.value,
@@ -117,6 +119,13 @@ const { fabVisible: locateFabVisible, locate: locateCurrentTrack } = useLocateCu
 
 // 路由切到另一个歌单（同一组件复用）或离开页面后，旧请求的结果一律丢弃
 let loadGeneration = 0
+// 收藏夹 / 稍后再看由后端整夹翻页：换页或离开时让后端停下还在翻页的那一轮
+let detailLoadId = 0
+
+function stopDetailLoad() {
+  if (detailLoadId) cancelBiliDetailLoad(detailLoadId)
+  detailLoadId = 0
+}
 const loadingMorePages = ref(false)
 const partialLoadError = ref<string | null>(null)
 // 翻页到安全上限仍有下一页时只拿到了前面一部分，不能当收藏快照
@@ -158,6 +167,7 @@ const {
 /** force：重试时不比对首页签名，强制重新翻页（对齐 Android retry 的 forceRefresh） */
 async function loadDetail(force = false) {
   const request = ++loadGeneration
+  stopDetailLoad()
   const mediaId = Number(route.params.mediaId)
   const archive = route.query.kind === 'collection' || route.query.kind === 'series' ? route.query.kind : null
   error.value = null
@@ -194,8 +204,10 @@ async function loadDetail(force = false) {
     // 先拿到缓存里的首页签名再请求：第 1 页没变时后端不再翻页（对齐 Android loadFavoriteFolderVideos）
     await cached.shown()
     if (request !== loadGeneration) return
+    detailLoadId = nextBiliDetailLoadId()
     const loaded = await loadBiliFavoriteFolder(
       mediaId,
+      detailLoadId,
       () => request === loadGeneration,
       force ? undefined : cachedDetail?.latestPageSignature,
     )
@@ -251,7 +263,8 @@ async function loadWatchLater(request: number, accountMid: number) {
   isLoading.value = true
   let showingCache = false
   try {
-    const loaded = await loadBiliWatchLater(accountMid, () => request === loadGeneration, (cached) => {
+    detailLoadId = nextBiliDetailLoadId()
+    const loaded = await loadBiliWatchLater(accountMid, detailLoadId, () => request === loadGeneration, (cached) => {
       showWatchLaterTracks(cached)
       showingCache = true
       isLoading.value = false
@@ -362,7 +375,10 @@ watch(() => [route.params.mediaId, route.query.kind, route.query.mid], () => {
   if (route.name === 'bili-playlist') void loadDetail()
 })
 
-onUnmounted(() => { loadGeneration++ })
+onUnmounted(() => {
+  loadGeneration++
+  stopDetailLoad()
+})
 
 function playAll() {
   if (tracks.value.length === 0) return

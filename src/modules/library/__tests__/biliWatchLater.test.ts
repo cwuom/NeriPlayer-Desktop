@@ -40,7 +40,7 @@ async function cachedIds() {
 describe('loadBiliWatchLater', () => {
   let router: ReturnType<typeof createInvokeRouter>
   let shown: string[][]
-  const load = (isCurrent = () => true) => loadBiliWatchLater(ACCOUNT, isCurrent, tracks => shown.push(ids(tracks)))
+  const load = (isCurrent = () => true) => loadBiliWatchLater(ACCOUNT, 9, isCurrent, tracks => shown.push(ids(tracks)))
 
   beforeEach(async () => {
     router = createInvokeRouter()
@@ -57,7 +57,7 @@ describe('loadBiliWatchLater', () => {
     const loaded = await load()
 
     expect(shown).toEqual([['bilibili:BV90']])
-    expect(router.callsOf('get_bili_watch_later').map(call => call.args)).toEqual([{ expectedMid: ACCOUNT }])
+    expect(router.callsOf('get_bili_watch_later').map(call => call.args)).toEqual([{ expectedMid: ACCOUNT, loadId: 9 }])
     expect(ids(loaded!.tracks)).toEqual(['bilibili:BV1', 'bilibili:BV2'])
     // 后端 TrackInfo 是 snake_case，要规整成前端字段
     expect(loaded!.tracks[0]).toMatchObject({ durationMs: 60_000, coverUrl: 'https://i0.hdslb.com/1.jpg' })
@@ -139,7 +139,7 @@ describe('loadBiliWatchLater', () => {
     let current = true
     router.on('get_bili_account_mid', () => { current = false; return ACCOUNT })
 
-    await expect(loadBiliWatchLater(ACCOUNT, () => current, () => {})).resolves.toBeNull()
+    await expect(loadBiliWatchLater(ACCOUNT, 9, () => current, () => {})).resolves.toBeNull()
     expect(router.callsOf('get_bili_watch_later')).toEqual([])
   })
 })

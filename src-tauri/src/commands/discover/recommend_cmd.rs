@@ -312,19 +312,66 @@ fn bili_favorite_track(video: BiliFavoriteVideo) -> TrackInfo {
     }
 }
 
+const BILI_DETAIL_LOAD_SUPERSEDED: &str = "Bilibili detail load superseded";
+
+/// 收藏夹 / 稍后再看详情页的整夹加载同一时间只留一轮（对齐 Android cancelLoads）：
+/// 新一轮开始即取代旧的，离开详情页时前端按 load_id 取消。几轮叠加会突破 3 页一组的并发上限、
+/// 更容易触发 412，所以被取代的一轮连同在途分页一起丢弃，而不是跑完再由前端丢掉结果
+pub struct BiliDetailLoads(tokio::sync::watch::Sender<Option<u64>>);
+
+impl Default for BiliDetailLoads {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(None))
+    }
+}
+
+impl BiliDetailLoads {
+    async fn run<T>(&self, load_id: u64, load: impl Future<Output = AppResult<T>>) -> AppResult<T> {
+        self.0.send_replace(Some(load_id));
+        let mut active = self.0.subscribe();
+        tokio::select! {
+            result = load => result,
+            _ = async {
+                let _ = active.wait_for(|active| *active != Some(load_id)).await;
+            } => Err(AppError::Api(BILI_DETAIL_LOAD_SUPERSEDED.into())),
+        }
+    }
+
+    fn cancel(&self, load_id: u64) {
+        self.0.send_if_modified(|active| {
+            let current = *active == Some(load_id);
+            if current {
+                *active = None;
+            }
+            current
+        });
+    }
+}
+
 /// 获取 B站收藏夹完整内容：分页并发受限、碰到风控止损，收藏的合集展开成视频；
 /// 第 1 页签名与 cached_signature 一致时不再翻页（对齐 Android）
 #[tauri::command]
 pub async fn get_bili_favorite_folder(
     media_id: u64,
     cached_signature: Option<String>,
+    load_id: u64,
     state: State<'_, AppState>,
+    loads: State<'_, BiliDetailLoads>,
 ) -> AppResult<BiliFavoriteFolderLoad> {
-    let contents = state
-        .bilibili()
-        .get_favorite_folder_contents(media_id, cached_signature.as_deref())
+    let client = state.bilibili();
+    let contents = loads
+        .run(
+            load_id,
+            client.get_favorite_folder_contents(media_id, cached_signature.as_deref()),
+        )
         .await?;
     Ok(contents.into())
+}
+
+/// 离开详情页：停下 load_id 这一轮还在翻页的加载；已被新一轮取代时什么也不做
+#[tauri::command]
+pub fn cancel_bili_detail_load(load_id: u64, loads: State<'_, BiliDetailLoads>) {
+    loads.cancel(load_id);
 }
 
 /// 前端按它识别账号已切换（与 src/modules/library/biliWatchLater.ts 一致）
@@ -388,15 +435,21 @@ impl From<BiliWatchLaterList> for BiliWatchLaterLoad {
 #[tauri::command]
 pub async fn get_bili_watch_later(
     expected_mid: u64,
+    load_id: u64,
     state: State<'_, AppState>,
+    loads: State<'_, BiliDetailLoads>,
 ) -> AppResult<BiliWatchLaterLoad> {
     let client = state.bilibili();
-    let list = load_for_watch_later_account(
-        expected_mid,
-        || bili_login_account_mid(&state.auth.lock()),
-        client.get_watch_later(),
-    )
-    .await?;
+    let list = loads
+        .run(
+            load_id,
+            load_for_watch_later_account(
+                expected_mid,
+                || bili_login_account_mid(&state.auth.lock()),
+                client.get_watch_later(),
+            ),
+        )
+        .await?;
     Ok(list.into())
 }
 
@@ -717,14 +770,71 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 mod tests {
     use super::{
         append_collected_page, append_song_batch, bili_login_account_mid,
-        load_for_watch_later_account, merge_extra_tracks, AuthState, BiliFavoriteFolderContents,
-        BiliFavoriteFolderLoad, BiliFavoriteVideo, BiliMusicRank, BiliMusicRankLoad,
-        BiliMusicRankPeriod, BiliWatchLaterList, BiliWatchLaterLoad,
-        BILI_WATCH_LATER_ACCOUNT_CHANGED,
+        load_for_watch_later_account, merge_extra_tracks, AppError, AppResult, AuthState,
+        BiliDetailLoads, BiliFavoriteFolderContents, BiliFavoriteFolderLoad, BiliFavoriteVideo,
+        BiliMusicRank, BiliMusicRankLoad, BiliMusicRankPeriod, BiliWatchLaterList,
+        BiliWatchLaterLoad, BILI_DETAIL_LOAD_SUPERSEDED, BILI_WATCH_LATER_ACCOUNT_CHANGED,
     };
     use neri_platform::auth::state::{BiliAuth, CookieEntry};
     use serde_json::json;
     use std::cell::Cell;
+
+    fn is_superseded<T>(result: AppResult<T>) -> bool {
+        matches!(result, Err(AppError::Api(message)) if message == BILI_DETAIL_LOAD_SUPERSEDED)
+    }
+
+    /// 被丢弃时置位：加载的 future 一旦 drop，在途请求和后面的分页都不会再发
+    struct DroppedFlag<'a>(&'a Cell<bool>);
+
+    impl Drop for DroppedFlag<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_detail_load_drops_the_running_one_with_its_in_flight_pages() {
+        let loads = BiliDetailLoads::default();
+        let (requested, dropped) = (Cell::new(0), Cell::new(false));
+        let previous = loads.run(1, async {
+            let _in_flight = DroppedFlag(&dropped);
+            requested.set(requested.get() + 1);
+            std::future::pending::<AppResult<u32>>().await
+        });
+        let next = async {
+            tokio::task::yield_now().await;
+            loads.run(2, async { Ok(2) }).await
+        };
+
+        let (previous, next) = tokio::join!(previous, next);
+
+        assert!(is_superseded(previous));
+        assert!(dropped.get());
+        assert_eq!(requested.get(), 1);
+        assert_eq!(next.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn leaving_the_page_cancels_only_the_load_it_started() {
+        let loads = BiliDetailLoads::default();
+        // 旧页面的取消晚于新一轮开始到达：新一轮照常完成
+        let kept = loads
+            .run(2, async {
+                loads.cancel(1);
+                tokio::task::yield_now().await;
+                Ok(5)
+            })
+            .await;
+        assert_eq!(kept.unwrap(), 5);
+
+        let cancelled = loads
+            .run(3, async {
+                loads.cancel(3);
+                std::future::pending::<AppResult<u32>>().await
+            })
+            .await;
+        assert!(is_superseded(cancelled));
+    }
 
     #[test]
     fn bili_favorite_folder_load_serializes_playable_tracks() {

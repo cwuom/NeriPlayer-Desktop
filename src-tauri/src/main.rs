@@ -112,6 +112,7 @@ fn main() {
         .manage(AppState::new())
         .manage(neri_player_desktop::lan::LanService::default())
         .manage(update_cmd::UpdaterState::default())
+        .manage(recommend_cmd::BiliDetailLoads::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             // 日志插件初始化时把 max_level 放到了 Trace，这里收回到设置的级别
@@ -707,6 +708,7 @@ fn main() {
             recommend_cmd::get_bili_fav_folder_info,
             recommend_cmd::get_bili_favorite_items,
             recommend_cmd::get_bili_favorite_folder,
+            recommend_cmd::cancel_bili_detail_load,
             recommend_cmd::get_bili_account_mid,
             recommend_cmd::get_bili_watch_later,
             recommend_cmd::get_bili_music_rank,

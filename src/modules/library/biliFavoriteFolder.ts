@@ -32,6 +32,22 @@ export interface BiliFavoriteFolderContents {
   capped: boolean
 }
 
+let lastDetailLoadId = 0
+
+/**
+ * 详情页整夹加载的令牌：后端同一时间只跑最新一轮，旧的连同在途分页一起停下（对齐 Android cancelLoads）。
+ * 取时间戳，页面刷新后也不会和后端还在跑的旧加载撞号
+ */
+export function nextBiliDetailLoadId(): number {
+  lastDetailLoadId = Math.max(Date.now(), lastDetailLoadId + 1)
+  return lastDetailLoadId
+}
+
+/** 离开详情页时停下这一轮；已被新一轮取代时后端什么也不做 */
+export function cancelBiliDetailLoad(loadId: number) {
+  void invoke('cancel_bili_detail_load', { loadId }).catch(() => {})
+}
+
 /** info 带齐标题和归属时才能直接当头部用 */
 function favoriteFolderHeader(value: unknown): JsonRecord | null {
   const info = asRecord(value)
@@ -43,16 +59,18 @@ function favoriteFolderHeader(value: unknown): JsonRecord | null {
 /**
  * 收藏夹完整内容由后端一次取齐（3 页一组并发、碰到风控止损、展开收藏的合集），头部取第 1 页的 data.info；
  * info 缺归属时才回退 folder/info，免得自建 / 订阅判定退化。传入缓存的签名时，第 1 页没变就不再翻页。
- * isCurrent 变为 false 时放弃并返回 null
+ * loadId 来自 nextBiliDetailLoadId；isCurrent 变为 false 时放弃并返回 null
  */
 export async function loadBiliFavoriteFolder(
   mediaId: number,
+  loadId: number,
   isCurrent: () => boolean,
   cachedSignature?: string,
 ): Promise<BiliFavoriteFolderContents | null> {
   const loaded = await invoke<RawFavoriteFolderLoad>('get_bili_favorite_folder', {
     mediaId,
     cachedSignature: cachedSignature || null,
+    loadId,
   })
   if (!isCurrent()) return null
   let info = favoriteFolderHeader(loaded.info)
@@ -77,7 +95,7 @@ export interface BiliFavoriteFolderRefresh {
   incomplete: boolean
   /** 列表完整，可以同步收藏 */
   complete: boolean
-  /** 这次拿到的是新的完整列表，需要连同签名写缓存 */
+  /** 列表完整，连同签名写缓存；签名一致时也重写一遍，刷新写入时间，免得缓存到期后又整夹重拉 */
   writeCache: boolean
 }
 
@@ -90,7 +108,7 @@ export function resolveBiliFavoriteFolderRefresh(
   cachedTracks: TrackInfo[] | null,
 ): BiliFavoriteFolderRefresh {
   if (loaded.unchanged && cachedTracks) {
-    return { tracks: cachedTracks, incomplete: false, complete: true, writeCache: false }
+    return { tracks: cachedTracks, incomplete: false, complete: true, writeCache: true }
   }
   const incomplete = loaded.missingPages > 0
   const complete = !incomplete && !loaded.capped

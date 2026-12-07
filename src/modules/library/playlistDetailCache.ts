@@ -91,9 +91,13 @@ export function writePlaylistDetailCache<T extends PlaylistDetailCacheValue>(key
   void saveCachedPlaylistDetail(key, value)
 }
 
-/** 空列表不会写进缓存，列表确实清空时要删掉旧缓存，否则下次打开先闪出已不存在的曲目 */
-export function removePlaylistDetailCache(key: string) {
-  void removeCachedValue('platform_detail', key)
+/**
+ * 用完整列表替换缓存：空列表不会写进缓存，列表确实清空时要删掉旧缓存，
+ * 否则下次打开或请求失败时仍显示已不存在的曲目
+ */
+export async function replacePlaylistDetailCache<T extends PlaylistDetailCacheValue>(key: string, value: T) {
+  if (value.tracks.length > 0) await saveCachedPlaylistDetail(key, value)
+  else await removeCachedValue('platform_detail', key)
 }
 
 /**
