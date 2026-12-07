@@ -20,6 +20,10 @@ static LAST_MINT_VIDEO_BOUND: AtomicBool = AtomicBool::new(false);
 static WARMING: AtomicBool = AtomicBool::new(false);
 static WARM_BACKOFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30 * 60);
+// Android 的 WebPo 页面常驻，缺 WebPoClient 时下一次请求马上就知道；这里每次都要新开整页，
+// 同一会话刚铸失败又立刻重开只会让每首歌都白等一次页面加载。强制重铸不受限
+static MINT_UNAVAILABLE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+const MINT_FAILURE_BACKOFF: Duration = Duration::from_secs(5 * 60);
 
 struct Token {
     /// 见 [`token_key`]
@@ -58,6 +62,17 @@ fn discard_tokens(tokens: &mut VecDeque<Token>, key: &str, video_id: &str) {
     });
 }
 
+/// 页面能不能铸与 visitor 无关，按会话和出口 IP 记
+fn page_session_key(fingerprint: &str, remote_host: &str) -> String {
+    format!("{remote_host}|{fingerprint}")
+}
+
+fn recently_unavailable(failure: &Option<(String, Instant)>, key: &str, now: Instant) -> bool {
+    failure
+        .as_ref()
+        .is_some_and(|(failed, until)| failed == key && now < *until)
+}
+
 fn remove_token(tokens: &mut VecDeque<Token>, value: &str) -> bool {
     let before = tokens.len();
     if !value.is_empty() {
@@ -66,10 +81,26 @@ fn remove_token(tokens: &mut VecDeque<Token>, value: &str) -> bool {
     tokens.len() != before
 }
 
+/// 页面脚本的结论，对齐 Android WebPoMintResult.status；SDF:notready 由脚本自己退避重试
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum MintStatus {
+    Ok,
+    /// 页面已解析完仍找不到 WebPoClient
+    Missing,
+    /// 页面不按 videoId 绑定，又没有 /player 请求的身份可绑
+    Unbound,
+    Error,
+    Timeout,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MintResult {
+    status: MintStatus,
+    #[serde(default)]
     token: String,
+    #[serde(default)]
     video_bound: bool,
 }
 
@@ -118,9 +149,10 @@ fn parse_bridge_result(url: &url::Url, nonce: &str) -> Option<MintResult> {
         return None;
     }
     let result: MintResult = serde_json::from_str(&payload).ok()?;
-    if result.token.is_empty()
-        || result.token.len() > 8192
-        || result.token.chars().any(char::is_control)
+    if result.status == MintStatus::Ok
+        && (result.token.is_empty()
+            || result.token.len() > 8192
+            || result.token.chars().any(char::is_control))
     {
         return None;
     }
@@ -133,28 +165,41 @@ fn mint_script(video_id: &str, identity: &str, nonce: &str) -> String {
         "callback": format!("https://{BRIDGE_HOST}/{nonce}")
     });
     // 与 Android WebPoTokenProvider 使用相同 factory、内容绑定与 SDF:notready 退避。
-    // 不按 videoId 绑定时用 /player 请求的身份，不读页面 ytcfg：页面 Cookie 不一定和 bootstrap 同步
+    // 不按 videoId 绑定时用 /player 请求的身份，不读页面 ytcfg：页面 Cookie 不一定和 bootstrap 同步。
+    // 每条出路都回报结论，铸不出时 Rust 侧立即换页或放弃，不必等满超时；
+    // 页面已解析完却连续两次（间隔 500ms）找不到 WebPoClient 就不会再有，对齐 Android PAGE_READY_UNAVAILABLE_THRESHOLD
     format!(
-        r#"(async()=>{{
+        r#"(()=>{{
       if(window.__neriMintStarted)return;window.__neriMintStarted=true;
       const cfg={config}, deadline=Date.now()+20000;
+      const report=(status,extra)=>{{location.href=cfg.callback+'?payload='+encodeURIComponent(JSON.stringify(Object.assign({{status}},extra)));}};
       const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
       const get=k=>{{try{{return window.ytcfg?.get?.(k)??window.ytcfg?.data_?.[k]}}catch(_){{return null}}}};
       const find=()=>{{try{{const w=window.top;for(const key of Object.getOwnPropertyNames(w)){{const f=w[key]?.bevasrs?.wpc;if(typeof f==='function')return f;}}}}catch(_){{}}return null;}};
-      while(Date.now()<deadline){{
-        const factory=find();
-        if(!factory){{await wait(500);continue;}}
-        const contexts=get('WEB_PLAYER_CONTEXT_CONFIGS')||{{}};
-        const videoBound=Object.values(contexts).some(c=>String(c?.serializedExperimentFlags||'').includes('html5_generate_content_po_token=true'));
-        const binding=videoBound?cfg.videoId:cfg.identity;
-        if(!binding)return;
-        try{{
-          const client=await factory();const token=String(await client.mws({{c:binding,mc:false,me:false}})||'');
-          if(token&&Date.now()<deadline){{location.href=cfg.callback+'?payload='+encodeURIComponent(JSON.stringify({{token,videoBound}}));return;}}
-        }}catch(error){{if(!String(error).includes('SDF:notready'))return;}}
-        await wait(1000);
-      }}
-    }})().catch(()=>{{}});"#
+      const parsed=()=>{{try{{return /^(interactive|complete)$/.test(document.readyState)}}catch(_){{return false}}}};
+      (async()=>{{
+        let missing=0;
+        while(Date.now()<deadline){{
+          const factory=find();
+          if(!factory){{
+            missing=parsed()?missing+1:0;
+            if(missing>=2)return report('missing');
+            await wait(500);continue;
+          }}
+          missing=0;
+          const contexts=get('WEB_PLAYER_CONTEXT_CONFIGS')||{{}};
+          const videoBound=Object.values(contexts).some(c=>String(c?.serializedExperimentFlags||'').includes('html5_generate_content_po_token=true'));
+          const binding=videoBound?cfg.videoId:cfg.identity;
+          if(!binding)return report('unbound');
+          try{{
+            const client=await factory();const token=String(await client.mws({{c:binding,mc:false,me:false}})||'');
+            if(token&&Date.now()<deadline)return report('ok',{{token,videoBound}});
+          }}catch(error){{if(!String(error).includes('SDF:notready'))return report('error');}}
+          await wait(1000);
+        }}
+        report('timeout');
+      }})().catch(()=>{{try{{report('error')}}catch(_){{}}}});
+    }})();"#
     )
 }
 
@@ -222,24 +267,35 @@ pub(crate) fn warm(
     }
     tokio::spawn(async move {
         tokio::time::sleep(neri_platform::api::youtube::BACKGROUND_WARMUP_DELAY).await;
-        let fingerprint = neri_platform::api::youtube::bootstrap::auth_fingerprint(Some(&auth));
-        let minted = mint(
-            &app,
-            Some(&auth),
-            &fingerprint,
-            &video_id,
-            &identity,
-            &remote_host,
-            false,
-        )
-        .await;
-        if minted.is_err() {
-            if let Ok(mut until) = WARM_BACKOFF_UNTIL.lock() {
-                *until = Some(Instant::now() + WARM_FAILURE_BACKOFF);
+        // 让位给前台登录不算铸不出
+        if !foreground_login_active(&app) {
+            let fingerprint = neri_platform::api::youtube::bootstrap::auth_fingerprint(Some(&auth));
+            let minted = mint(
+                &app,
+                Some(&auth),
+                &fingerprint,
+                &video_id,
+                &identity,
+                &remote_host,
+                false,
+            )
+            .await;
+            if minted.is_err() {
+                if let Ok(mut until) = WARM_BACKOFF_UNTIL.lock() {
+                    *until = Some(Instant::now() + WARM_FAILURE_BACKOFF);
+                }
+                // 对齐 Android warmSession 返回 not ready：先问不需要令牌的客户端，别让每首歌都白等
+                neri_platform::api::youtube::playback::report_po_token_unavailable(&fingerprint);
             }
         }
         WARMING.store(false, Ordering::Release);
     });
+}
+
+fn foreground_login_active(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .keys()
+        .any(|label| label == "youtube-login" || label.starts_with("youtube-login-"))
 }
 
 pub(crate) async fn mint(
@@ -251,17 +307,24 @@ pub(crate) async fn mint(
     remote_host: &str,
     force_refresh: bool,
 ) -> AppResult<String> {
+    let key = token_key(fingerprint, remote_host, identity);
+    let page_key = page_session_key(fingerprint, remote_host);
+    // 查缓存用不着窗口，排在后台预热或别的会话铸造后面会错过快路径（对齐 Android：锁外先查一次）
+    if !force_refresh && !foreground_login_active(app) {
+        if let Some(token) = TOKENS
+            .lock()
+            .ok()
+            .and_then(|tokens| find_token(&tokens, &key, video_id).map(|token| token.value.clone()))
+        {
+            return Ok(token);
+        }
+    }
     let _access = ACCESS.lock().await;
-    if app
-        .webview_windows()
-        .keys()
-        .any(|label| label == "youtube-login" || label.starts_with("youtube-login-"))
-    {
+    if foreground_login_active(app) {
         return Err(AppError::Api(
             "YouTube playback token waits for foreground login".into(),
         ));
     }
-    let key = token_key(fingerprint, remote_host, identity);
     if let Ok(mut tokens) = TOKENS.lock() {
         tokens.retain(|token| token.minted_at.elapsed() < TOKEN_TTL && token.key == key);
         if !force_refresh {
@@ -269,6 +332,15 @@ pub(crate) async fn mint(
                 return Ok(token.value.clone());
             }
         }
+    }
+    if !force_refresh
+        && MINT_UNAVAILABLE
+            .lock()
+            .is_ok_and(|failure| recently_unavailable(&failure, &page_key, Instant::now()))
+    {
+        return Err(AppError::Api(
+            "YouTube playback token pages were unavailable moments ago".into(),
+        ));
     }
     let mut result = None;
     let started = Instant::now();
@@ -295,6 +367,12 @@ pub(crate) async fn mint(
                 started.elapsed().as_millis(),
             ),
         }
+    }
+    if let Ok(mut failure) = MINT_UNAVAILABLE.lock() {
+        *failure = match result {
+            Some(_) => None,
+            None => Some((page_key, Instant::now() + MINT_FAILURE_BACKOFF)),
+        };
     }
     let result =
         result.ok_or_else(|| AppError::Api("YouTube playback token pages unavailable".into()))?;
@@ -368,6 +446,9 @@ async fn mint_on_page(
         .map_err(|_| AppError::Api("YouTube token window creation timed out".into()))?
         .map_err(|_| AppError::Api("YouTube token window creation cancelled".into()))?
         .map_err(|_| AppError::Api("YouTube token window unavailable".into()))?;
+    // 先拦住会话轮换再注入存档 Cookie；拦不住就不借会话给这个页面
+    #[cfg(windows)]
+    rotation_guard::install(&guard.0).await?;
     if let Some(auth) = auth {
         for cookie in &auth.cookies {
             let domain = cookie.domain.trim_start_matches('.');
@@ -401,7 +482,111 @@ async fn mint_on_page(
         .await
         .map_err(|_| AppError::Api("YouTube playback token timed out".into()))?
         .map_err(|_| AppError::Api("YouTube playback token cancelled".into()))?;
+    if result.status != MintStatus::Ok {
+        return Err(AppError::Api(format!(
+            "YouTube playback token page reported {:?}",
+            result.status
+        )));
+    }
     Ok(result)
+}
+
+/// 页面会经 accounts.youtube.com 的 RotateCookiesPage iframe 自己续期会话。macOS/Linux 的子框架导航会走
+/// on_navigation 被白名单挡下，Windows 上 wry 只拦主框架导航，iframe 和其中的 RotateCookies 请求都会放行；
+/// 这里像 Android interceptYouTubeSessionRotation 一样直接回 204
+#[cfg(windows)]
+mod rotation_guard {
+    use std::time::Duration;
+
+    use neri_common::error::{AppError, AppResult};
+    use neri_platform::api::youtube::host::is_session_rotation_request;
+    use tauri::WebviewWindow;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2Environment, ICoreWebView2_22,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    };
+    use webview2_com::{CoTaskMemPWSTR, WebResourceRequestedEventHandler};
+    use windows_core::{w, Interface, PWSTR};
+
+    pub(super) async fn install(window: &WebviewWindow) -> AppResult<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        window
+            .with_webview(move |webview| {
+                // SAFETY: with_webview 的回调在 UI 线程上执行，控制器和环境在窗口存活期间有效
+                let registered = unsafe { webview.controller().CoreWebView2() }
+                    .and_then(|core| register(&core, webview.environment()));
+                let _ = sender.send(registered.map_err(|error| error.to_string()));
+            })
+            .map_err(|_| AppError::Api("YouTube token window unavailable".into()))?;
+        match tokio::time::timeout(Duration::from_secs(5), receiver).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(error))) => {
+                log::warn!(target: "youtube-po-token", "could not block session rotation: {error}");
+                Err(AppError::Api(
+                    "YouTube token window could not block session rotation".into(),
+                ))
+            }
+            _ => Err(AppError::Api(
+                "YouTube token window could not block session rotation".into(),
+            )),
+        }
+    }
+
+    /// 只在 UI 线程上调用
+    fn register(
+        core: &ICoreWebView2,
+        environment: ICoreWebView2Environment,
+    ) -> windows_core::Result<()> {
+        for filter in [
+            w!("https://accounts.youtube.com/*"),
+            w!("https://accounts.google.com/*"),
+        ] {
+            // SAFETY: 在 UI 线程上，core 有效。新接口才覆盖 iframe 与 worker 发出的请求，旧运行时退回旧接口
+            unsafe {
+                match core.cast::<ICoreWebView2_22>() {
+                    Ok(core) => core.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                        filter,
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                    )?,
+                    Err(_) => core.AddWebResourceRequestedFilter(
+                        filter,
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    )?,
+                }
+            }
+        }
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            // SAFETY: 事件参数在回调期间有效；系统分配的字符串交给 CoTaskMemPWSTR 释放
+            let uri = unsafe {
+                args.Request()?.Uri(&mut uri)?;
+                CoTaskMemPWSTR::from(uri).to_string()
+            };
+            let rotation = url::Url::parse(&uri).is_ok_and(|url| {
+                is_session_rotation_request(url.host_str().unwrap_or_default(), url.path())
+            });
+            if rotation {
+                // SAFETY: 同上
+                unsafe {
+                    let response = environment.CreateWebResourceResponse(
+                        None,
+                        204,
+                        w!("No Content"),
+                        w!(""),
+                    )?;
+                    args.SetResponse(&response)?;
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: 在 UI 线程上；处理器由 WebView2 持有引用，窗口存活期间一直有效
+        unsafe { core.add_WebResourceRequested(&handler, &mut token) }
+    }
 }
 
 #[cfg(test)]
@@ -419,6 +604,7 @@ mod tests {
         }
         for url in [
             "https://accounts.google.com/",
+            "https://accounts.youtube.com/RotateCookiesPage?origin=https://music.youtube.com",
             "https://youtube.com.evil.test/",
             "http://music.youtube.com/",
             "https://www.youtube.com@evil.test/",
@@ -427,17 +613,121 @@ mod tests {
             assert!(!allowed_navigation(&url.parse().unwrap()));
         }
         let mut url = url::Url::parse("https://neriplayer-youtube-bridge.invalid/nonce").unwrap();
-        url.query_pairs_mut()
-            .append_pair("payload", r#"{"token":"test","videoBound":true}"#);
+        url.query_pairs_mut().append_pair(
+            "payload",
+            r#"{"status":"ok","token":"test","videoBound":true}"#,
+        );
         assert!(parse_bridge_result(&url, "nonce").unwrap().video_bound);
         assert!(parse_bridge_result(&url, "wrong").is_none());
         for invalid in [
-            "https://user@neriplayer-youtube-bridge.invalid/nonce?payload=%7B%22token%22:%22test%22,%22videoBound%22:true%7D",
-            "https://neriplayer-youtube-bridge.invalid:8443/nonce?payload=%7B%22token%22:%22test%22,%22videoBound%22:true%7D",
-            "https://neriplayer-youtube-bridge.invalid/nonce?payload=%7B%22token%22:%22test%22,%22videoBound%22:true%7D&payload=%7B%7D",
+            "https://user@neriplayer-youtube-bridge.invalid/nonce?payload=%7B%22status%22:%22ok%22,%22token%22:%22test%22,%22videoBound%22:true%7D",
+            "https://neriplayer-youtube-bridge.invalid:8443/nonce?payload=%7B%22status%22:%22ok%22,%22token%22:%22test%22,%22videoBound%22:true%7D",
+            "https://neriplayer-youtube-bridge.invalid/nonce?payload=%7B%22status%22:%22ok%22,%22token%22:%22test%22,%22videoBound%22:true%7D&payload=%7B%7D",
         ] {
             assert!(parse_bridge_result(&invalid.parse().unwrap(), "nonce").is_none());
         }
+    }
+
+    fn bridge(payload: &str) -> url::Url {
+        let mut url = url::Url::parse("https://neriplayer-youtube-bridge.invalid/nonce").unwrap();
+        url.query_pairs_mut().append_pair("payload", payload);
+        url
+    }
+
+    #[test]
+    fn bridge_carries_why_the_page_could_not_mint() {
+        for (payload, status) in [
+            (r#"{"status":"missing"}"#, MintStatus::Missing),
+            (r#"{"status":"unbound"}"#, MintStatus::Unbound),
+            (r#"{"status":"error"}"#, MintStatus::Error),
+            (r#"{"status":"timeout"}"#, MintStatus::Timeout),
+        ] {
+            assert_eq!(
+                parse_bridge_result(&bridge(payload), "nonce")
+                    .unwrap()
+                    .status,
+                status
+            );
+        }
+        // 说铸好了就必须带上合法的令牌；没有结论的旧格式和未知状态都不认
+        for invalid in [
+            r#"{"status":"ok"}"#,
+            r#"{"status":"ok","token":"bad\u0000token"}"#,
+            r#"{"token":"test","videoBound":true}"#,
+            r#"{"status":"later"}"#,
+        ] {
+            assert!(
+                parse_bridge_result(&bridge(invalid), "nonce").is_none(),
+                "{invalid}"
+            );
+        }
+    }
+
+    /// 在 QuickJS 里跑铸造脚本：setTimeout 立即排进微任务，document.readyState 前 loading_reads 次读到 loading
+    fn run_mint_script(factory: &str, loading_reads: u32) -> (Option<MintResult>, u32) {
+        use rquickjs::{Context, Runtime};
+        let runtime = Runtime::new().unwrap();
+        let context = Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            ctx.eval::<(), _>(format!(
+                "globalThis.location={{}};globalThis.window={{}};window.top=window;\
+                 globalThis.setTimeout=fn=>Promise.resolve().then(fn);\
+                 globalThis.reads=0;globalThis.document={{get readyState(){{return ++globalThis.reads>{loading_reads}?'complete':'loading'}}}};\
+                 window.ytcfg={{get:()=>undefined}};{factory}"
+            ))
+            .unwrap();
+            ctx.eval::<(), _>(mint_script("video", "visitor", "nonce")).unwrap();
+        });
+        while runtime.execute_pending_job().unwrap() {}
+        context.with(|ctx| {
+            let callback = ctx.eval::<Option<String>, _>("location.href").unwrap();
+            let reads = ctx.eval::<u32, _>("globalThis.reads").unwrap();
+            (
+                callback
+                    .and_then(|callback| parse_bridge_result(&callback.parse().unwrap(), "nonce")),
+                reads,
+            )
+        })
+    }
+
+    #[test]
+    fn token_script_reports_every_way_the_page_can_fail() {
+        // 页面解析完仍连续两次找不到 WebPoClient：不再等到 20 秒超时
+        let (result, reads) = run_mint_script("", 3);
+        assert_eq!(result.unwrap().status, MintStatus::Missing);
+        assert_eq!(reads, 5, "还在 loading 时不算找不到");
+        let (result, _) = run_mint_script(
+            "window.factory={bevasrs:{wpc:async()=>({mws:async()=>{throw new Error('blocked')}})}};",
+            0,
+        );
+        assert_eq!(result.unwrap().status, MintStatus::Error);
+        // SDF:notready 由脚本自己退避重试，最后照常铸出
+        let (result, _) = run_mint_script(
+            "let calls=0;window.factory={bevasrs:{wpc:async()=>({mws:async()=>{if(++calls<3)throw new Error('SDF:notready');return 'late-token'}})}};",
+            0,
+        );
+        let result = result.unwrap();
+        assert_eq!(result.status, MintStatus::Ok);
+        assert_eq!(result.token, "late-token");
+    }
+
+    #[test]
+    fn a_page_that_could_not_mint_is_not_reopened_for_the_same_session_right_away() {
+        let now = Instant::now();
+        let key = page_session_key("fingerprint", "remote");
+        let failure = Some((key.clone(), now + MINT_FAILURE_BACKOFF));
+        assert!(recently_unavailable(&failure, &key, now));
+        assert!(!recently_unavailable(
+            &failure,
+            &page_session_key("other-account", "remote"),
+            now
+        ));
+        assert!(!recently_unavailable(
+            &failure,
+            &key,
+            now + MINT_FAILURE_BACKOFF
+        ));
+        assert!(!recently_unavailable(&None, &key, now));
     }
 
     #[tokio::test]
@@ -471,7 +761,7 @@ mod tests {
             ("bootstrap-visitor", false, Some("bootstrap-visitor")),
             ("account||session", false, Some("account||session")),
             ("", true, Some("video');globalThis.injected=true;//")),
-            // 没有身份时不拿页面的值兜底，铸不出就交给其它客户端
+            // 没有身份时不拿页面的值兜底，回报铸不出，交给其它客户端
             ("", false, None),
         ] {
             let runtime = Runtime::new().unwrap();
@@ -498,16 +788,15 @@ mod tests {
                     ctx.eval::<String, _>("typeof globalThis.injected").unwrap(),
                     "undefined"
                 );
-                let callback = ctx.eval::<Option<String>, _>("location.href").unwrap();
-                assert_eq!(
-                    callback.map(|callback| parse_bridge_result(
-                        &callback.parse().unwrap(),
-                        "nonce"
-                    )
-                    .unwrap()
-                    .token),
-                    expected.map(|_| "local-fixture-token".to_string())
-                );
+                let callback = ctx.eval::<String, _>("location.href").unwrap();
+                let result = parse_bridge_result(&callback.parse().unwrap(), "nonce").unwrap();
+                match expected {
+                    Some(_) => {
+                        assert_eq!(result.status, MintStatus::Ok);
+                        assert_eq!(result.token, "local-fixture-token");
+                    }
+                    None => assert_eq!(result.status, MintStatus::Unbound),
+                }
             });
         }
     }

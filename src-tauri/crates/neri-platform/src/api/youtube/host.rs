@@ -41,3 +41,53 @@ pub trait YouTubeHost: Send + Sync {
 }
 
 pub type SharedYouTubeHost = Arc<dyn YouTubeHost>;
+
+/// 页面脚本经 RotateCookiesPage 再调 RotateCookies 给会话续期。借用存档会话的后台 WebView 放行的话，
+/// 新 *PSIDTS 只留在 WebView，存档还拿着被顶掉的旧值发请求，同一会话就分成了两条线；
+/// 续期统一走 HTTP 轮换后写回存档（对齐 Android isYouTubeSessionRotationRequest）
+pub fn is_session_rotation_request(host: &str, path: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host != "accounts.youtube.com" && host != "accounts.google.com" {
+        return false;
+    }
+    let path = path.trim_end_matches('/');
+    path.eq_ignore_ascii_case("/RotateCookies") || path.eq_ignore_ascii_case("/RotateCookiesPage")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_session_rotation_request;
+
+    #[test]
+    fn recognizes_only_the_session_rotation_endpoints() {
+        assert!(is_session_rotation_request(
+            "accounts.youtube.com",
+            "/RotateCookies"
+        ));
+        assert!(is_session_rotation_request(
+            "accounts.youtube.com",
+            "/RotateCookiesPage"
+        ));
+        assert!(is_session_rotation_request(
+            "accounts.google.com",
+            "/RotateCookies/"
+        ));
+        assert!(is_session_rotation_request(
+            " Accounts.YouTube.com. ",
+            "/rotatecookiespage"
+        ));
+        assert!(!is_session_rotation_request(
+            "accounts.youtube.com",
+            "/accounts/SetSID"
+        ));
+        assert!(!is_session_rotation_request(
+            "music.youtube.com",
+            "/RotateCookies"
+        ));
+        assert!(!is_session_rotation_request(
+            "accounts.youtube.com.evil.test",
+            "/RotateCookies"
+        ));
+        assert!(!is_session_rotation_request("", ""));
+    }
+}

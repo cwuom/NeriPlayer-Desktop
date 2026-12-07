@@ -4,12 +4,14 @@
 //! 某首歌某个客户端的流被拒后，这首歌半小时内先问别的客户端；带 pot 的流连续被拒，
 //! 说明这个会话铸出的 token 普遍不被认，半小时内所有歌都先问不需要 token 的客户端，
 //! 省得每首歌都白付一次 player 请求、签名求解和尾字节探测。
-//! WEB_REMIX、WEB_CREATOR、TV 挂的是同一个会话 token，哪个被拒都算数
+//! WEB_REMIX、WEB_CREATOR、TV 挂的是同一个会话 token，哪个被拒都算数。
+//! 会话等了也铸不出 token 时同样半小时内先问不需要 token 的客户端：每首歌都要白等铸造，VISIONOS 却一次就成
 
 use std::collections::{HashMap, VecDeque};
 
 const GVS_REJECTION_THRESHOLD: u32 = 2;
 const GVS_COOLDOWN_MS: u64 = 30 * 60 * 1000;
+const TOKENLESS_FIRST_MS: u64 = 30 * 60 * 1000;
 const VIDEO_REJECTION_TTL_MS: u64 = 30 * 60 * 1000;
 const MAX_TRACKED_VIDEOS: usize = 128;
 const MAX_TRACKED_STREAMS: usize = 128;
@@ -24,6 +26,7 @@ pub(super) struct StreamRejections {
     generation: u64,
     gvs_rejections: u32,
     gvs_cooling_down_until_ms: u64,
+    tokenless_first_until_ms: u64,
     /// 最近记录的排在后面，超出上限丢最前面的
     rejected_clients_by_video: VecDeque<(String, HashMap<String, u64>)>,
     /// 同一条链接会从播放和下载、多次恢复里重复报上来，只能算一次拒绝
@@ -50,6 +53,7 @@ impl StreamRejections {
         self.generation = self.generation.wrapping_add(1);
         self.gvs_rejections = 0;
         self.gvs_cooling_down_until_ms = 0;
+        self.tokenless_first_until_ms = 0;
         self.rejected_clients_by_video.clear();
         self.recorded_streams.clear();
     }
@@ -102,6 +106,30 @@ impl StreamRejections {
         true
     }
 
+    /// 会话肯等也没铸出 GVS token：要 token 的客户端仍留在后面兜底只有登录才能放的内容
+    pub(super) fn record_gvs_token_unavailable(
+        &mut self,
+        now_ms: u64,
+        expected_generation: Option<u64>,
+    ) {
+        if !self.is_stale(expected_generation) {
+            self.tokenless_first_until_ms = now_ms.saturating_add(TOKENLESS_FIRST_MS);
+        }
+    }
+
+    /// 宿主后台预热的结论只记给发起预热的会话；还没解析过任何歌时它就是当前会话
+    pub(super) fn record_gvs_token_unavailable_for(&mut self, session: &str, now_ms: u64) {
+        if self
+            .session
+            .as_deref()
+            .is_some_and(|current| current != session)
+        {
+            return;
+        }
+        self.sync_session(session);
+        self.record_gvs_token_unavailable(now_ms, None);
+    }
+
     /// token 通过了尾字节校验，连续被拒的计数从头算
     pub(super) fn record_gvs_accepted(&mut self, now_ms: u64, expected_generation: Option<u64>) {
         if !self.is_stale(expected_generation) && !self.refresh_gvs_cooldown(now_ms) {
@@ -124,7 +152,7 @@ impl StreamRejections {
                 self.rejected_clients_by_video.remove(index);
             }
         }
-        if self.refresh_gvs_cooldown(now_ms) {
+        if self.refresh_gvs_cooldown(now_ms) || now_ms < self.tokenless_first_until_ms {
             for client in CLIENTS_REQUIRING_PO_TOKEN {
                 if !rejected.iter().any(|name| name == client) {
                     rejected.push(client.to_owned());
@@ -324,8 +352,48 @@ mod tests {
         reject(&mut rejections, "video-c", "VISIONOS", true, 10, NOW);
         reject(&mut rejections, "video-d", "ANDROID_VR", true, 11, NOW);
         assert!(!rejections.is_gvs_cooling_down(NOW));
-        // 桌面端不交出不带 pot 的 token 客户端直链，Android 的 tokenless 优先窗口不移植
+        // 桌面端不交出不带 pot 的 token 客户端直链，不带 token 的拒绝不开 tokenless 优先窗口
         assert!(rejections.deprioritized_clients("video-z", NOW).is_empty());
+    }
+
+    #[test]
+    fn a_token_the_session_could_not_mint_sends_later_songs_to_tokenless_clients_first() {
+        let mut rejections = StreamRejections::default();
+        rejections.sync_session("account-a");
+        let old_session = rejections.generation();
+        rejections.sync_session("account-b");
+        rejections.record_gvs_token_unavailable(NOW, Some(old_session));
+        assert!(
+            rejections.deprioritized_clients("video-a", NOW).is_empty(),
+            "换会话前的结论不能带进新会话"
+        );
+        let current = rejections.generation();
+        rejections.record_gvs_token_unavailable(NOW, Some(current));
+        assert_eq!(
+            sorted(rejections.deprioritized_clients("video-a", NOW)),
+            ["TVHTML5", "WEB_CREATOR", "WEB_REMIX"]
+        );
+        // 和带 token 被拒的冷却分开计，半小时后恢复原顺序
+        assert!(!rejections.is_gvs_cooling_down(NOW));
+        assert!(rejections
+            .deprioritized_clients("video-a", NOW + 31 * MINUTE)
+            .is_empty());
+        rejections.record_gvs_token_unavailable(NOW, None);
+        rejections.sync_session("account-c");
+        assert!(rejections.deprioritized_clients("video-a", NOW).is_empty());
+    }
+
+    #[test]
+    fn a_background_warm_result_only_counts_for_its_own_session() {
+        let mut rejections = StreamRejections::default();
+        // 启动预热时还没解析过任何歌
+        rejections.record_gvs_token_unavailable_for("account-a", NOW);
+        assert_eq!(rejections.deprioritized_clients("video-a", NOW).len(), 3);
+        rejections.sync_session("account-b");
+        rejections.record_gvs_token_unavailable_for("account-a", NOW);
+        assert!(rejections.deprioritized_clients("video-a", NOW).is_empty());
+        rejections.record_gvs_token_unavailable_for("account-b", NOW);
+        assert_eq!(rejections.deprioritized_clients("video-a", NOW).len(), 3);
     }
 
     #[test]

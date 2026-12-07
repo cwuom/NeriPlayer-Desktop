@@ -27,6 +27,11 @@ static STREAM_REJECTIONS: LazyLock<Mutex<StreamRejections>> =
     LazyLock::new(|| Mutex::new(StreamRejections::default()));
 
 const PO_TOKEN_FAST_PATH_WAIT: Duration = Duration::from_millis(150);
+// 其余客户端都失败后才会等到这里，铸造已在后台跑了一段；等不到就让它在后台铸完留给下一次解析，
+// 铸不出时页面会直接回报，这个上限只兜住页面迟迟加载不完的情况
+const PO_TOKEN_FINISH_WAIT: Duration = Duration::from_secs(15);
+// 对齐 Android PLAYER_REQUEST_MAX_ATTEMPTS
+const PLAYER_REQUEST_MAX_ATTEMPTS: usize = 2;
 // 第一轮里已预热的签名求解只限时等待，超时同样挪到第二轮阻塞重试
 const CHALLENGE_WARMUP_WAIT: Duration = Duration::from_millis(2500);
 const CHALLENGE_WARMING: &str = "YouTube JS challenge is still warming up";
@@ -66,6 +71,8 @@ struct PoTokenAcquisition {
     handle: Option<tokio::task::JoinHandle<Option<String>>>,
     token: Option<String>,
     checked_fast_path: bool,
+    /// 铸造已经结束却没有令牌：会话铸不出来，而不是还没铸好
+    unavailable: bool,
 }
 
 impl PoTokenAcquisition {
@@ -74,7 +81,14 @@ impl PoTokenAcquisition {
             handle: Some(tokio::spawn(future)),
             token: None,
             checked_fast_path: false,
+            unavailable: false,
         }
+    }
+
+    fn settle(&mut self, result: Result<Option<String>, tokio::task::JoinError>) {
+        self.token = result.ok().flatten();
+        self.unavailable = self.token.is_none();
+        self.handle = None;
     }
 
     async fn fast_token(&mut self) -> Option<String> {
@@ -86,22 +100,22 @@ impl PoTokenAcquisition {
         }
         self.checked_fast_path = true;
         if let Ok(result) = tokio::time::timeout(PO_TOKEN_FAST_PATH_WAIT, handle).await {
-            self.token = result.ok().flatten();
-            self.handle = None;
+            self.settle(result);
         }
         self.token.clone()
     }
 
     async fn finish(&mut self) -> Option<String> {
+        self.finish_within(PO_TOKEN_FINISH_WAIT).await
+    }
+
+    async fn finish_within(&mut self, wait: Duration) -> Option<String> {
         if let Some(handle) = self.handle.as_mut() {
-            self.token = match tokio::time::timeout(Duration::from_secs(65), &mut *handle).await {
-                Ok(result) => result.ok().flatten(),
-                Err(_) => {
-                    handle.abort();
-                    None
-                }
-            };
-            self.handle = None;
+            match tokio::time::timeout(wait, &mut *handle).await {
+                Ok(result) => self.settle(result),
+                // 不取消：铸好的令牌进缓存，下一次解析直接命中
+                Err(_) => self.handle = None,
+            }
         }
         self.token.clone()
     }
@@ -839,20 +853,54 @@ fn build_player_request(
     request.json(&body)
 }
 
+/// player 请求失败；拿到了响应时带上 HTTP 状态，用来判断换 bootstrap 值不值得
+struct PlayerRequestError {
+    status: Option<reqwest::StatusCode>,
+}
+
 async fn player_request(
     http: &FallbackHttp,
     profile: &PlayerClientProfile,
     video_id: &str,
     bootstrap: &PlaybackBootstrap,
-) -> AppResult<Value> {
+) -> Result<Value, PlayerRequestError> {
     let response = http
         .send(|client| build_player_request(client, profile, video_id, bootstrap))
-        .await?;
+        .await
+        .map_err(|_| PlayerRequestError { status: None })?;
+    let status = response.status();
     crate::api::transport::parse_json_response(
         response,
         &format!("youtube player {}", profile.client_name),
     )
     .await
+    .map_err(|_| PlayerRequestError {
+        status: Some(status),
+    })
+}
+
+/// 令牌按发 /player 请求的那份 bootstrap 铸：会话 Cookie 取自 bootstrap（含首页响应新下发的），
+/// 身份见 `PlaybackBootstrap::po_token_identity`。解析和预热必须用同一套，否则预热白铸
+fn po_token_request(
+    bootstrap: &PlaybackBootstrap,
+    auth: Option<&YouTubeAuth>,
+    video_id: &str,
+) -> PoTokenRequest {
+    let session_auth = YouTubeAuth {
+        cookies: bootstrap.cookies.clone(),
+        nickname: None,
+        avatar_url: None,
+        auth_user: auth
+            .and_then(YouTubeAuth::selected_auth_user)
+            .map(String::from),
+    };
+    PoTokenRequest {
+        fingerprint: super::bootstrap::auth_fingerprint(Some(&session_auth)),
+        auth: session_auth,
+        video_id: video_id.to_owned(),
+        identity: bootstrap.po_token_identity().to_owned(),
+        remote_host: bootstrap.remote_host.clone(),
+    }
 }
 
 fn stream_cache_key(video_id: &str, auth: Option<&YouTubeAuth>) -> String {
@@ -1060,6 +1108,58 @@ pub async fn warm_playback(auth: Option<YouTubeAuth>, bypass_proxy: bool) {
         anonymous.is_ok(),
         started.elapsed().as_millis(),
     );
+}
+
+// 预热的令牌不针对哪首歌；页面要求按视频绑定时这份用不上，宿主会记下并不再预热
+const WARM_VIDEO_ID: &str = "dQw4w9WgXcQ";
+
+/// 启动时预热 WebPo 令牌，对齐 Android warmWebPoTokenSessionAsync：登录用户首选的 WEB_REMIX 要令牌，
+/// 等第一次点播才铸，第一首只能退到 VISIONOS，只有登录才能放的歌还要现场等一次整页铸造。
+/// 令牌要绑首页配置里的身份，只在 warm_playback 已缓存好登录态配置时预热，参数与解析路径一致
+pub fn warm_po_token_session(auth: Option<&YouTubeAuth>, host: &SharedYouTubeHost) -> bool {
+    let Some(auth) = auth.filter(|auth| auth.has_login()) else {
+        return false;
+    };
+    let Ok(http) = playback_http_client(host.bypasses_system_proxy()) else {
+        return false;
+    };
+    warm_po_token_with(
+        super::bootstrap::cached(&http, Some(auth), true),
+        auth,
+        host,
+    )
+}
+
+fn warm_po_token_with(
+    bootstrap: Option<PlaybackBootstrap>,
+    auth: &YouTubeAuth,
+    host: &SharedYouTubeHost,
+) -> bool {
+    let Some(bootstrap) = bootstrap else {
+        return false;
+    };
+    let request = po_token_request(&bootstrap, Some(auth), WARM_VIDEO_ID);
+    if host
+        .cached_po_token(
+            &request.fingerprint,
+            &request.remote_host,
+            &request.identity,
+            WARM_VIDEO_ID,
+        )
+        .is_some()
+    {
+        return false;
+    }
+    host.warm_po_token(request);
+    true
+}
+
+/// 宿主后台铸造确认这个会话铸不出令牌（页面没有 WebPoClient 等）：半小时内先问不需要令牌的客户端。
+/// fingerprint 取自预热请求，期间换了会话就丢弃
+pub fn report_po_token_unavailable(fingerprint: &str) {
+    if let Ok(mut rejections) = STREAM_REJECTIONS.lock() {
+        rejections.record_gvs_token_unavailable_for(fingerprint, now_ms());
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1285,7 +1385,114 @@ pub async fn resolve_audio_streams_with_source(
         .map(|host| host.bypasses_system_proxy())
         .unwrap_or(true);
     let http = playback_http_client(bypass_proxy)?;
+    let request = ResolveRequest {
+        video_id,
+        auth,
+        host,
+        http: &http,
+        force_refresh,
+        avoid_direct,
+        playback_source,
+        cache_key: &cache_key,
+    };
+    retry_with_fresh_bootstrap(|refresh_bootstrap| resolve_round(&request, refresh_bootstrap))
+        .await
+        .map_err(|errors| AppError::Api(format!("YouTube playback failed: {}", errors.join(" | "))))
+}
+
+/// 跑一轮解析，不行再视结论换一份首页配置跑第二轮；失败时返回两轮的全部错误
+async fn retry_with_fresh_bootstrap<F, Fut>(mut round: F) -> Result<Vec<YtAudioStream>, Vec<String>>
+where
+    F: FnMut(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<YtAudioStream>, RoundOutcome>>,
+{
+    let mut errors = Vec::new();
+    for attempt in 0..PLAYER_REQUEST_MAX_ATTEMPTS {
+        let outcome = match round(attempt > 0).await {
+            Ok(streams) => return Ok(streams),
+            Err(outcome) => outcome,
+        };
+        errors.extend(outcome.errors.iter().cloned());
+        if attempt + 1 == PLAYER_REQUEST_MAX_ATTEMPTS || !outcome.should_refresh_bootstrap() {
+            break;
+        }
+        log::info!(
+            target: "youtube-playback",
+            "no client answered OK, refresh bootstrap before player retry: {}",
+            outcome.errors.join(" | "),
+        );
+    }
+    Err(errors)
+}
+
+struct ResolveRequest<'a> {
+    video_id: &'a str,
+    auth: Option<&'a YouTubeAuth>,
+    host: Option<&'a SharedYouTubeHost>,
+    http: &'a FallbackHttp,
+    force_refresh: bool,
+    avoid_direct: bool,
+    playback_source: &'a str,
+    cache_key: &'a str,
+}
+
+/// 一轮解析没拿到可播的流时，判断要不要换一份首页配置再问一轮
+#[derive(Default)]
+struct RoundOutcome {
+    errors: Vec<String>,
+    /// 有客户端回了 OK：bootstrap 与账号上下文能用，问题出在签名、令牌或选流
+    saw_ok: bool,
+    /// 发出过 player 请求却没拿到 OK（非 OK 状态或请求失败）
+    saw_player_failure: bool,
+    /// 最后一次失败是 408、429 以外的 4xx：请求本身不被接受
+    last_failure_non_retryable: bool,
+}
+
+impl RoundOutcome {
+    /// 对齐 Android shouldRefreshBootstrapBeforePlayerRetry：见过 OK 时重拉首页换不来不同结果，
+    /// 4xx 换新 bootstrap 也改变不了；只在 player 都没给出 OK 时怀疑 visitor 或配置被风控。
+    /// 一次 player 请求都没发出（首页本身拿不到）时立刻重拉也没用
+    fn should_refresh_bootstrap(&self) -> bool {
+        !self.saw_ok && self.saw_player_failure && !self.last_failure_non_retryable
+    }
+
+    fn record_status(&mut self, status: &str) {
+        if status == "OK" {
+            self.saw_ok = true;
+        } else {
+            self.saw_player_failure = true;
+            self.last_failure_non_retryable = false;
+        }
+    }
+
+    fn record_request_failure(&mut self, status: Option<reqwest::StatusCode>) {
+        self.saw_player_failure = true;
+        self.last_failure_non_retryable = status.is_some_and(|status| {
+            status.is_client_error()
+                && status != reqwest::StatusCode::REQUEST_TIMEOUT
+                && status != reqwest::StatusCode::TOO_MANY_REQUESTS
+        });
+    }
+}
+
+/// 一轮解析；refresh_bootstrap 时两份首页配置都强制重拉，令牌也强制重铸
+async fn resolve_round(
+    request: &ResolveRequest<'_>,
+    refresh_bootstrap: bool,
+) -> Result<Vec<YtAudioStream>, RoundOutcome> {
+    let ResolveRequest {
+        video_id,
+        auth,
+        host,
+        http,
+        force_refresh,
+        avoid_direct,
+        playback_source,
+        cache_key,
+    } = *request;
+    let force_refresh = force_refresh || refresh_bootstrap;
     let logged_in = auth.is_some_and(YouTubeAuth::has_login);
+    let mut outcome = RoundOutcome::default();
     let mut errors = Vec::new();
     let mut authenticated_bootstrap = BootstrapAttempt::default();
     let mut anonymous_bootstrap = BootstrapAttempt::default();
@@ -1331,15 +1538,15 @@ pub async fn resolve_audio_streams_with_source(
             None
         };
         // 第一轮不为首页配置等网络：有缓存或快照就直接用；登录态还没有时先让匿名客户端起播
-        if !deferred && !bootstrap_slot.is_resolved() {
+        if !refresh_bootstrap && !deferred && !bootstrap_slot.is_resolved() {
             if let Some(value) = super::bootstrap::cached(
-                &http,
+                http,
                 bootstrap_auth,
                 profile.supports_authenticated_context,
             ) {
                 bootstrap_slot.set(value);
             } else if profile.supports_authenticated_context {
-                super::bootstrap::refresh_in_background(&http, bootstrap_auth, true);
+                super::bootstrap::refresh_in_background(http, bootstrap_auth, true);
                 log::info!(target: "youtube-playback", "client={} deferred: bootstrap not cached", profile.client_name);
                 queue.push((profile, true));
                 continue;
@@ -1348,11 +1555,11 @@ pub async fn resolve_audio_streams_with_source(
         let bootstrap = bootstrap_slot
             .get_or_fetch(|| {
                 super::bootstrap::fetch(
-                    &http,
+                    http,
                     bootstrap_auth,
                     profile.supports_authenticated_context,
-                    // 流级重试复用有效配置，首页过期由自身 TTL 和登录指纹判定
-                    false,
+                    // 流级重试复用有效配置；只有上一轮 player 全部没给 OK 才换一份
+                    refresh_bootstrap,
                 )
             })
             .await;
@@ -1377,37 +1584,23 @@ pub async fn resolve_audio_streams_with_source(
                 }
                 if bootstrap.signature_timestamp.is_none() {
                     bootstrap.signature_timestamp =
-                        super::challenge::signature_timestamp(&http, &player_js_url).await;
+                        super::challenge::signature_timestamp(http, &player_js_url).await;
                 }
             }
         }
         if profile.requires_po_token && !deferred {
             if let Some(host) = host {
-                let session_auth = YouTubeAuth {
-                    cookies: bootstrap.cookies.clone(),
-                    nickname: None,
-                    avatar_url: None,
-                    auth_user: auth
-                        .and_then(YouTubeAuth::selected_auth_user)
-                        .map(String::from),
-                };
-                let fingerprint = super::bootstrap::auth_fingerprint(Some(&session_auth));
+                let request = po_token_request(&bootstrap, auth, video_id);
                 if host
                     .cached_po_token(
-                        &fingerprint,
-                        &bootstrap.remote_host,
-                        bootstrap.po_token_identity(),
+                        &request.fingerprint,
+                        &request.remote_host,
+                        &request.identity,
                         video_id,
                     )
                     .is_none()
                 {
-                    host.warm_po_token(PoTokenRequest {
-                        auth: session_auth,
-                        fingerprint,
-                        video_id: video_id.to_owned(),
-                        identity: bootstrap.po_token_identity().to_owned(),
-                        remote_host: bootstrap.remote_host.clone(),
-                    });
+                    host.warm_po_token(request);
                     log::info!(target: "youtube-playback", "client={} deferred: po token not ready", profile.client_name);
                     queue.push((profile, true));
                     continue;
@@ -1419,14 +1612,16 @@ pub async fn resolve_audio_streams_with_source(
             continue;
         }
         let bootstrap_ms = profile_started.elapsed().as_millis();
-        let response = match player_request(&http, profile, video_id, &bootstrap).await {
+        let response = match player_request(http, profile, video_id, &bootstrap).await {
             Ok(value) => value,
-            Err(_) => {
+            Err(error) => {
+                outcome.record_request_failure(error.status);
                 errors.push(format!("{}:request_failed", profile.client_name));
                 continue;
             }
         };
         let (status, _, _) = playability_summary(&response);
+        outcome.record_status(&status);
         let player_ms = profile_started.elapsed().as_millis();
         if status != "OK" {
             log::info!(
@@ -1445,21 +1640,7 @@ pub async fn resolve_audio_streams_with_source(
             profile.requires_po_token && response_needs_po_token(&response, avoid_direct);
         let start_token_acquisition = || {
             let host = host?;
-            let session_auth = YouTubeAuth {
-                cookies: bootstrap.cookies.clone(),
-                nickname: None,
-                avatar_url: None,
-                auth_user: auth
-                    .and_then(YouTubeAuth::selected_auth_user)
-                    .map(String::from),
-            };
-            let request = PoTokenRequest {
-                fingerprint: super::bootstrap::auth_fingerprint(Some(&session_auth)),
-                auth: session_auth,
-                video_id: video_id.to_owned(),
-                identity: bootstrap.po_token_identity().to_owned(),
-                remote_host: bootstrap.remote_host.clone(),
-            };
+            let request = po_token_request(&bootstrap, auth, video_id);
             // 在这里同步发起：强制重铸要在铸造任务可能被取消之前就作废旧令牌
             let minting = host.mint_po_token(request, force_refresh);
             Some(PoTokenAcquisition::new(async move { minting.await.ok() }))
@@ -1472,7 +1653,7 @@ pub async fn resolve_audio_streams_with_source(
             Vec::new()
         } else {
             let challenge_wait = (!deferred).then_some(CHALLENGE_WARMUP_WAIT);
-            match resolve_response_streams(&http, &response, &bootstrap, challenge_wait).await {
+            match resolve_response_streams(http, &response, &bootstrap, challenge_wait).await {
                 Ok(value) => value,
                 Err(error) if is_challenge_warming(&error) => {
                     log::info!(target: "youtube-playback", "client={} deferred: challenge still solving", profile.client_name);
@@ -1571,7 +1752,7 @@ pub async fn resolve_audio_streams_with_source(
         );
         if !avoid_direct && !streams.is_empty() {
             if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
-                cache.put(cache_key, streams.clone(), now_ms());
+                cache.put(cache_key.to_owned(), streams.clone(), now_ms());
             }
             return Ok(streams);
         }
@@ -1586,7 +1767,7 @@ pub async fn resolve_audio_streams_with_source(
             };
             if let Some(manifest) = manifest {
                 if let Ok(candidates) =
-                    super::hls::fetch_audio_playlists(&http, &manifest, duration_ms).await
+                    super::hls::fetch_audio_playlists(http, &manifest, duration_ms).await
                 {
                     for candidate in candidates {
                         if !hls_fallback
@@ -1604,11 +1785,19 @@ pub async fn resolve_audio_streams_with_source(
     // 所有其它来源都失败时复用预取结果，不重新请求 player 或重新铸造
     if hls_fallback.is_empty() && !token_pending_streams.is_empty() {
         if let Some(acquisition) = token_acquisition.as_mut() {
-            if let Some(token) = acquisition
-                .finish()
-                .await
-                .filter(|token| rejected_token.as_ref() != Some(token))
-            {
+            let generation = STREAM_REJECTIONS
+                .lock()
+                .ok()
+                .map(|rejections| rejections.generation());
+            let token = acquisition.finish().await;
+            // 肯等还是落空才说明会话铸不出来；快路径没等到说明不了什么
+            if acquisition.unavailable {
+                if let Ok(mut rejections) = STREAM_REJECTIONS.lock() {
+                    rejections.record_gvs_token_unavailable(now_ms(), generation);
+                }
+                log::warn!(target: "youtube-playback", "gvs po token unavailable, prefer tokenless clients for a while");
+            }
+            if let Some(token) = token.filter(|token| rejected_token.as_ref() != Some(token)) {
                 for pending in token_pending_streams {
                     if !avoid_direct {
                         let streams = pending
@@ -1636,7 +1825,7 @@ pub async fn resolve_audio_streams_with_source(
                                 break;
                             }
                             if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
-                                cache.put(cache_key, streams.clone(), now_ms());
+                                cache.put(cache_key.to_owned(), streams.clone(), now_ms());
                             }
                             return Ok(streams);
                         }
@@ -1646,7 +1835,7 @@ pub async fn resolve_audio_streams_with_source(
                         .and_then(|manifest| super::hls::append_manifest_token(&manifest, &token))
                     {
                         if let Ok(candidates) =
-                            super::hls::fetch_audio_playlists(&http, &manifest, pending.duration_ms)
+                            super::hls::fetch_audio_playlists(http, &manifest, pending.duration_ms)
                                 .await
                         {
                             hls_fallback.extend(candidates);
@@ -1659,14 +1848,12 @@ pub async fn resolve_audio_streams_with_source(
     if !hls_fallback.is_empty() {
         hls_fallback.sort_by_key(|stream| std::cmp::Reverse(stream.bitrate));
         if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
-            cache.put(cache_key, hls_fallback.clone(), now_ms());
+            cache.put(cache_key.to_owned(), hls_fallback.clone(), now_ms());
         }
         return Ok(hls_fallback);
     }
-    Err(AppError::Api(format!(
-        "YouTube playback failed: {}",
-        errors.join(" | ")
-    )))
+    outcome.errors = errors;
+    Err(outcome)
 }
 
 #[cfg(test)]
@@ -1827,6 +2014,270 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_slow_po_token_keeps_minting_in_the_background_after_the_final_wait() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<String>();
+        let (done_sender, done_receiver) = tokio::sync::oneshot::channel();
+        let mut acquisition = super::PoTokenAcquisition::new(async move {
+            let token = receiver.await.ok();
+            let _ = done_sender.send(token.clone());
+            token
+        });
+        assert!(acquisition
+            .finish_within(std::time::Duration::from_millis(20))
+            .await
+            .is_none());
+        // 等不到不等于铸不出，也不能取消：铸好的令牌留给下一次解析
+        assert!(!acquisition.unavailable);
+        drop(acquisition);
+        sender.send("late-token".into()).unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), done_receiver)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_deref(),
+            Some("late-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mint_that_ended_without_a_token_is_reported_as_unavailable() {
+        let mut acquisition = super::PoTokenAcquisition::new(async { None });
+        assert!(acquisition.finish().await.is_none());
+        assert!(acquisition.unavailable);
+        let mut minted = super::PoTokenAcquisition::new(async { Some("token".to_string()) });
+        assert_eq!(minted.finish().await.as_deref(), Some("token"));
+        assert!(!minted.unavailable);
+    }
+
+    #[test]
+    fn bootstrap_is_refreshed_only_when_no_player_answered_ok() {
+        use reqwest::StatusCode;
+        let round = |events: &[Result<&str, Option<StatusCode>>]| {
+            let mut outcome = super::RoundOutcome::default();
+            for event in events {
+                match event {
+                    Ok(status) => outcome.record_status(status),
+                    Err(status) => outcome.record_request_failure(*status),
+                }
+            }
+            outcome.should_refresh_bootstrap()
+        };
+        // visitor 或配置被风控时每个客户端都不给 OK
+        assert!(round(&[
+            Ok("LOGIN_REQUIRED"),
+            Ok("UNPLAYABLE"),
+            Ok("ERROR")
+        ]));
+        assert!(round(&[Ok("LOGIN_REQUIRED"), Err(None)]));
+        assert!(round(&[Err(Some(StatusCode::TOO_MANY_REQUESTS))]));
+        assert!(round(&[Err(Some(StatusCode::REQUEST_TIMEOUT))]));
+        assert!(round(&[Err(Some(StatusCode::SERVICE_UNAVAILABLE))]));
+        // 见过 OK 说明 bootstrap 能用，签名或选流失败重拉首页换不来不同结果
+        assert!(!round(&[Ok("OK"), Ok("LOGIN_REQUIRED")]));
+        assert!(!round(&[Ok("UNPLAYABLE"), Ok("OK")]));
+        // 4xx 是请求本身不被接受
+        assert!(!round(&[
+            Ok("LOGIN_REQUIRED"),
+            Err(Some(StatusCode::BAD_REQUEST))
+        ]));
+        assert!(round(&[
+            Err(Some(StatusCode::FORBIDDEN)),
+            Ok("LOGIN_REQUIRED")
+        ]));
+        // 一次 player 请求都没发出去（首页本身拿不到）时立刻重拉也没用
+        assert!(!round(&[]));
+    }
+
+    #[tokio::test]
+    async fn a_round_without_any_ok_is_retried_once_with_a_fresh_bootstrap() {
+        let failed_round = |statuses: &[&str]| {
+            let mut outcome = super::RoundOutcome::default();
+            for status in statuses {
+                outcome.record_status(status);
+                outcome.errors.push(format!("CLIENT:{status}"));
+            }
+            outcome
+        };
+        // 第一轮全部 LOGIN_REQUIRED，换一份首页配置后放得出来
+        let mut calls = Vec::new();
+        let streams = super::retry_with_fresh_bootstrap(|refresh| {
+            calls.push(refresh);
+            let result = if refresh {
+                Ok(vec![tokenized_stream(
+                    "https://rr1.googlevideo.com",
+                    "t",
+                    1,
+                )])
+            } else {
+                Err(failed_round(&["LOGIN_REQUIRED", "LOGIN_REQUIRED"]))
+            };
+            async move { result }
+        })
+        .await
+        .unwrap();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(calls, [false, true]);
+        // 换了也不行就停在第二轮，两轮的错误都留着
+        let mut calls = Vec::new();
+        let errors = super::retry_with_fresh_bootstrap(|refresh| {
+            calls.push(refresh);
+            let result = Err(failed_round(&["ERROR"]));
+            async move { result }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls, [false, true]);
+        assert_eq!(errors, ["CLIENT:ERROR", "CLIENT:ERROR"]);
+        // 见过 OK 只是签名失败：首页配置没问题，不重拉
+        let mut calls = Vec::new();
+        assert!(super::retry_with_fresh_bootstrap(|refresh| {
+            calls.push(refresh);
+            let result = Err(failed_round(&["OK", "UNPLAYABLE"]));
+            async move { result }
+        })
+        .await
+        .is_err());
+        assert_eq!(calls, [false]);
+    }
+
+    fn fixture_bootstrap(
+        cookies: Vec<crate::auth::state::CookieEntry>,
+    ) -> super::PlaybackBootstrap {
+        let mut bootstrap: super::PlaybackBootstrap = serde_json::from_value(json!({
+            "api_key": "fixture-key", "client_version": "1", "visitor_data": "fixture-visitor",
+            "player_js_url": "", "signature_timestamp": null, "session_index": "1",
+            "user_session_id": "", "delegated_session_id": "", "logged_in": true,
+            "remote_host": "fixture-remote", "data_sync_id": "fixture-account||fixture-session"
+        }))
+        .unwrap();
+        bootstrap.cookies = cookies;
+        bootstrap
+    }
+
+    fn fixture_cookie(name: &str, value: &str) -> crate::auth::state::CookieEntry {
+        crate::auth::state::CookieEntry {
+            name: name.into(),
+            value: value.into(),
+            domain: ".youtube.com".into(),
+        }
+    }
+
+    #[test]
+    fn po_token_session_ignores_cookies_the_bootstrap_page_renewed() {
+        use crate::api::youtube::bootstrap::auth_fingerprint;
+        let auth = crate::auth::state::YouTubeAuth {
+            cookies: vec![
+                fixture_cookie("SAPISID", "sap"),
+                fixture_cookie("SID", "sid"),
+                fixture_cookie("__Secure-1PSIDTS", "ts-a"),
+                fixture_cookie("SIDCC", "cc-a"),
+            ],
+            nickname: None,
+            avatar_url: None,
+            auth_user: Some("1".into()),
+        };
+        // 在线拉首页时响应顺带续了 *PSIDTS、SIDCC，又发了访客 Cookie
+        let mut live_cookies = auth.cookies.clone();
+        live_cookies[2].value = "ts-b".into();
+        live_cookies[3].value = "cc-b".into();
+        live_cookies.push(fixture_cookie("YSC", "ysc"));
+        live_cookies.push(fixture_cookie("VISITOR_INFO1_LIVE", "visitor"));
+        let live = super::po_token_request(&fixture_bootstrap(live_cookies), Some(&auth), "video");
+        let archived = super::po_token_request(
+            &fixture_bootstrap(auth.cookies.clone()),
+            Some(&auth),
+            "video",
+        );
+        assert_eq!(live.fingerprint, auth_fingerprint(Some(&auth)));
+        assert_eq!(live.fingerprint, archived.fingerprint);
+        assert_eq!(live.identity, "fixture-account||fixture-session");
+        assert_eq!(live.remote_host, "fixture-remote");
+        assert_eq!(live.auth.auth_user.as_deref(), Some("1"));
+        // 游客每次拿到的访客 Cookie 都不同，指纹恒定，令牌靠 visitorData 区分
+        let mut guest = fixture_bootstrap(vec![fixture_cookie("VISITOR_INFO1_LIVE", "visitor-b")]);
+        guest.logged_in = false;
+        let guest = super::po_token_request(&guest, None, "video");
+        assert_eq!(guest.fingerprint, auth_fingerprint(None));
+        assert_eq!(guest.identity, "fixture-visitor");
+    }
+
+    #[derive(Default)]
+    struct WarmRecordingHost {
+        cached: Option<String>,
+        warmed: std::sync::Mutex<Vec<super::PoTokenRequest>>,
+    }
+
+    impl crate::api::youtube::host::YouTubeHost for WarmRecordingHost {
+        fn bypasses_system_proxy(&self) -> bool {
+            true
+        }
+
+        fn cached_po_token(&self, _: &str, _: &str, _: &str, _: &str) -> Option<String> {
+            self.cached.clone()
+        }
+
+        fn warm_po_token(&self, request: super::PoTokenRequest) {
+            self.warmed.lock().unwrap().push(request);
+        }
+
+        fn mint_po_token(
+            &self,
+            _: super::PoTokenRequest,
+            _: bool,
+        ) -> crate::api::youtube::host::PoTokenFuture {
+            Box::pin(async { Err(neri_common::error::AppError::Api("unused".into())) })
+        }
+
+        fn invalidate_po_token(&self, _: &str) {}
+    }
+
+    #[test]
+    fn startup_warm_mints_for_the_same_session_the_first_resolve_will_ask_for() {
+        let auth = crate::auth::state::YouTubeAuth {
+            cookies: vec![
+                fixture_cookie("SAPISID", "sap"),
+                fixture_cookie("SID", "sid"),
+            ],
+            nickname: None,
+            avatar_url: None,
+            auth_user: Some("1".into()),
+        };
+        let bootstrap = fixture_bootstrap(auth.cookies.clone());
+        let host = std::sync::Arc::new(WarmRecordingHost::default());
+        let shared: super::SharedYouTubeHost = host.clone();
+        assert!(super::warm_po_token_with(
+            Some(bootstrap.clone()),
+            &auth,
+            &shared
+        ));
+        let expected = super::po_token_request(&bootstrap, Some(&auth), super::WARM_VIDEO_ID);
+        {
+            let warmed = host.warmed.lock().unwrap();
+            assert_eq!(warmed.len(), 1);
+            assert_eq!(warmed[0].fingerprint, expected.fingerprint);
+            assert_eq!(warmed[0].remote_host, expected.remote_host);
+            assert_eq!(warmed[0].identity, expected.identity);
+        }
+        // 没有首页配置、已有令牌、未登录时都不预热
+        assert!(!super::warm_po_token_with(None, &auth, &shared));
+        let cached: super::SharedYouTubeHost = std::sync::Arc::new(WarmRecordingHost {
+            cached: Some("token".into()),
+            ..Default::default()
+        });
+        assert!(!super::warm_po_token_with(Some(bootstrap), &auth, &cached));
+        let guest = crate::auth::state::YouTubeAuth {
+            cookies: vec![fixture_cookie("VISITOR_INFO1_LIVE", "visitor")],
+            nickname: None,
+            avatar_url: None,
+            auth_user: None,
+        };
+        assert!(!super::warm_po_token_session(Some(&guest), &shared));
+        assert!(!super::warm_po_token_session(None, &shared));
+        assert_eq!(host.warmed.lock().unwrap().len(), 1);
     }
 
     struct RecordingHost(std::sync::Mutex<Vec<String>>);

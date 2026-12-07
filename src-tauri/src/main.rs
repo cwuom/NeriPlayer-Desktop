@@ -228,9 +228,14 @@ fn main() {
                 tauri::async_runtime::spawn(async move {
                     let state = handle_yt.state::<AppState>();
                     auth_cmd::maybe_refresh_youtube_session(&handle_yt, state.inner(), true).await;
-                    // 会话保鲜之后再预热：首页配置按登录指纹缓存，Cookie 轮换前拿的会作废
+                    // 会话保鲜之后再预热：首页请求和令牌页面都要用轮换后的 Cookie
                     let auth = state.auth.lock().youtube.clone();
-                    neri_platform::api::youtube::playback::warm_playback(auth, state.bypasses_system_proxy()).await;
+                    neri_platform::api::youtube::playback::warm_playback(auth.clone(), state.bypasses_system_proxy()).await;
+                    // 令牌绑首页配置里的身份，等首页配置拿到后再起隐藏页面铸造
+                    neri_platform::api::youtube::playback::warm_po_token_session(
+                        auth.as_ref(),
+                        &neri_player_desktop::platform_webview::youtube_host(&handle_yt),
+                    );
                 });
             }
 
