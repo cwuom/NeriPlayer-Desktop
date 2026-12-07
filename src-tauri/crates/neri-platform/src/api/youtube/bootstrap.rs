@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,33 @@ struct Cached {
     fetched_at: Instant,
 }
 
+// 与 Android YOUTUBE_AUTH_CACHE_STABLE_COOKIE_KEYS 一致。LOGIN_INFO、SIDCC 经常抖，
+// *PSIDTS 每次续期都变，算进指纹会让每次续期都作废 bootstrap、PoToken 和流缓存
+const STABLE_SESSION_COOKIES: [&str; 10] = [
+    "SAPISID",
+    "APISID",
+    "__Secure-1PAPISID",
+    "__Secure-3PAPISID",
+    "SID",
+    "HSID",
+    "SSID",
+    "LSID",
+    "__Secure-1PSID",
+    "__Secure-3PSID",
+];
+
+/// 某个页面域名下标识账号会话的 Cookie。游客没有这些键，结果为空：
+/// 访客 Cookie 连 VISITOR_INFO1_LIVE 都会被响应反复换掉，游客令牌另按 visitorData 区分
+pub(super) fn stable_session_cookies(
+    cookies: &[CookieEntry],
+    host: &str,
+) -> BTreeMap<String, String> {
+    let mut values = super::account::select_cookie_values(cookies, host);
+    values
+        .retain(|name, value| !value.is_empty() && STABLE_SESSION_COOKIES.contains(&name.as_str()));
+    values
+}
+
 pub fn auth_fingerprint(auth: Option<&YouTubeAuth>) -> String {
     let mut hash = Sha256::new();
     hash.update(b"authuser\0");
@@ -77,10 +104,10 @@ pub fn auth_fingerprint(auth: Option<&YouTubeAuth>) -> String {
             .as_bytes(),
     );
     hash.update([0]);
-    // Music 和 Web/TV 的可见 Cookie 都影响会话，域外登录 Cookie 不参与取流身份
+    // Music 和 Web/TV 各自的会话 Cookie 都影响取流身份，域外登录 Cookie 不参与
     for host in ["music.youtube.com", "www.youtube.com"] {
         let values = auth
-            .map(|auth| super::account::select_cookie_values(&auth.cookies, host))
+            .map(|auth| stable_session_cookies(&auth.cookies, host))
             .unwrap_or_default();
         hash.update(host.as_bytes());
         hash.update([0]);
@@ -559,22 +586,83 @@ mod tests {
         assert_eq!(missing.po_token_identity(), "visitor");
     }
 
-    #[test]
-    fn auth_fingerprint_is_stable_and_changes_on_cookie_rotation() {
-        let mut auth = YouTubeAuth {
-            cookies: vec![CookieEntry {
-                name: "SID".into(),
-                value: "test-session".into(),
-                domain: ".youtube.com".into(),
-            }],
+    fn cookie(name: &str, value: &str) -> CookieEntry {
+        CookieEntry {
+            name: name.into(),
+            value: value.into(),
+            domain: ".youtube.com".into(),
+        }
+    }
+
+    fn auth_with(cookies: Vec<CookieEntry>, auth_user: Option<&str>) -> YouTubeAuth {
+        YouTubeAuth {
+            cookies,
             nickname: None,
             avatar_url: None,
-            auth_user: None,
-        };
-        let first = auth_fingerprint(Some(&auth));
+            auth_user: auth_user.map(String::from),
+        }
+    }
+
+    #[test]
+    fn auth_fingerprint_survives_renewal_but_not_an_account_or_session_switch() {
+        let session = vec![
+            cookie("SAPISID", "sap"),
+            cookie("SID", "test-session"),
+            cookie("__Secure-1PSID", "psid"),
+            cookie("__Secure-1PSIDTS", "ts-a"),
+            cookie("SIDCC", "cc-a"),
+            cookie("LOGIN_INFO", "login-a"),
+        ];
+        let first = auth_fingerprint(Some(&auth_with(session.clone(), Some("1"))));
         assert!(!first.contains("test-session"));
-        auth.cookies[0].value = "rotated".into();
-        assert_ne!(first, auth_fingerprint(Some(&auth)));
+        // 续期和页面保鲜换掉的 Cookie 不算换会话
+        let mut renewed = session.clone();
+        for (name, value) in [
+            ("__Secure-1PSIDTS", "ts-b"),
+            ("SIDCC", "cc-b"),
+            ("LOGIN_INFO", "login-b"),
+        ] {
+            renewed.iter_mut().find(|c| c.name == name).unwrap().value = value.into();
+        }
+        renewed.extend([
+            cookie("YSC", "ysc"),
+            cookie("VISITOR_INFO1_LIVE", "visitor"),
+            cookie("__Secure-3PSIDCC", "cc"),
+        ]);
+        assert_eq!(
+            first,
+            auth_fingerprint(Some(&auth_with(renewed, Some("1"))))
+        );
+        let mut switched = session.clone();
+        switched
+            .iter_mut()
+            .find(|c| c.name == "__Secure-1PSID")
+            .unwrap()
+            .value = "other-session".into();
+        assert_ne!(
+            first,
+            auth_fingerprint(Some(&auth_with(switched, Some("1"))))
+        );
+        assert_ne!(
+            first,
+            auth_fingerprint(Some(&auth_with(session, Some("0"))))
+        );
+    }
+
+    #[test]
+    fn guest_fingerprint_ignores_visitor_cookies() {
+        let guest = auth_with(
+            vec![
+                cookie("VISITOR_INFO1_LIVE", "visitor-a"),
+                cookie("YSC", "ysc-a"),
+                cookie("SID", ""),
+            ],
+            None,
+        );
+        let constant = auth_fingerprint(None);
+        assert_eq!(constant, auth_fingerprint(Some(&guest)));
+        let rotated = auth_with(vec![cookie("VISITOR_INFO1_LIVE", "visitor-b")], None);
+        assert_eq!(constant, auth_fingerprint(Some(&rotated)));
     }
 
     #[test]
