@@ -17,9 +17,10 @@ const port: PlatformPlayHistoryPort = {
     ids => invoke<BiliPlayHistoryTarget | null>('resolve_bili_play_history_target', { ...ids }),
   ),
   reportBiliProgress: (target, playedSec) => invoke<boolean>('report_bili_play_heartbeat', { target, playedSec }),
+  cancelInFlight: () => invoke('cancel_play_history_reports'),
 }
 
-/** 返回值停止同步并放弃还没发出的上报 */
+/** 返回值停止同步，放弃排队和在途的上报 */
 export function installPlatformPlayHistorySync(): () => void {
   const settings = useSettingsStore()
   const player = usePlayerStore()

@@ -777,6 +777,7 @@ fn main() {
             play_history_cmd::scrobble_netease_play,
             play_history_cmd::resolve_bili_play_history_target,
             play_history_cmd::report_bili_play_heartbeat,
+            play_history_cmd::cancel_play_history_reports,
             user_data_cmd::load_user_data_snapshot,
             user_data_cmd::import_legacy_user_data,
             user_data_cmd::save_playback_state,

@@ -25,9 +25,12 @@ class FakePort implements PlatformPlayHistoryPort {
   biliReports: Array<[BiliPlayHistoryTarget, number]> = []
   biliResolutions = 0
   resolveGate: Promise<void> | null = null
+  scrobbleGate: Promise<void> | null = null
+  cancels = 0
 
   async scrobbleNetease(request: NeteaseScrobbleRequest) {
     this.scrobbles.push(request)
+    await this.scrobbleGate
   }
 
   async resolveBiliTarget() {
@@ -38,6 +41,10 @@ class FakePort implements PlatformPlayHistoryPort {
 
   async reportBiliProgress(target: BiliPlayHistoryTarget, playedSec: number) {
     this.biliReports.push([target, playedSec])
+  }
+
+  async cancelInFlight() {
+    this.cancels++
   }
 }
 
@@ -210,6 +217,31 @@ describe('PlatformPlayHistoryReporter', () => {
     await target.idle()
 
     expect(port.biliReports).toEqual([])
+  })
+
+  it('closing while a scrobble is in flight asks the backend to abandon its remaining uploads', async () => {
+    const gate = deferred()
+    port.scrobbleGate = gate.promise
+    const target = reporter({ netease: true })
+    play(target, netease(1), 40_000)
+    target.onPlayerState(netease(2), true, 0)
+    await Promise.resolve()
+    expect(port.scrobbles).toHaveLength(1)
+
+    target.close()
+    expect(port.cancels).toBe(1)
+    gate.resolve()
+    await target.idle()
+  })
+
+  it('closing with nothing in flight does not reach the backend', async () => {
+    const target = reporter({ netease: true })
+    play(target, netease(1), 40_000)
+    target.onPlayerState(netease(2), true, 0)
+    await target.idle()
+
+    target.close()
+    expect(port.cancels).toBe(0)
   })
 
   it('listening before a platform is enabled is not reported after enabling it', async () => {

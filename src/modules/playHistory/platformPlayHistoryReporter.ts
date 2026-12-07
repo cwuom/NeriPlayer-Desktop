@@ -42,6 +42,8 @@ export interface PlatformPlayHistoryPort {
   scrobbleNetease(request: NeteaseScrobbleRequest): Promise<unknown>
   resolveBiliTarget(track: TrackInfo): Promise<BiliPlayHistoryTarget | null>
   reportBiliProgress(target: BiliPlayHistoryTarget, playedSec: number): Promise<unknown>
+  /** 让后端放弃已经发出、还没完成的上报，剩下的上传不再发出 */
+  cancelInFlight(): Promise<unknown>
 }
 
 type Platform = 'netease' | 'bili'
@@ -180,11 +182,16 @@ export class PlatformPlayHistoryReporter {
     bili.forEach(event => this.dispatchBili(event))
   }
 
-  /** 开关全部关闭时调用：正在等待的请求和排队中的请求都直接放弃 */
+  /** 开关全部关闭时调用：正在等待的请求和排队中的请求都直接放弃（对齐 Android 取消消费者协程） */
   close(): void {
+    const inFlight = this.draining
     this.updateFlags({ netease: false, bili: false })
     this.closed = true
     this.queue.length = 0
+    // 已经发出的 IPC 前端撤不回，交给后端中止
+    if (inFlight) {
+      void this.port.cancelInFlight().catch(error => log.warn(`play history cancellation failed: ${summarizeLogError(error)}`))
+    }
   }
 
   /** 队列发完后完成，供测试等待 */
