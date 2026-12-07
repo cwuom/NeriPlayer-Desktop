@@ -62,6 +62,10 @@ const cleanScheme = {}
 new Function('exports', ts.transpileModule(await readFile(new URL('../src/utils/theme/cleanScheme.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText)(cleanScheme)
+const libraryTabOrder = {}
+new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/library/libraryTabOrder.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText)(libraryTabOrder)
 const shortcutBindings = {}
 new Function('require', 'exports', ts.transpileModule(await readFile(new URL('../src/modules/shortcuts/bindings.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -79,6 +83,7 @@ new Function('require', 'exports', compiled)(name => {
   if (name === '@/modules/settings/uiScaleRange') return uiScaleRange
   if (name === '@/modules/settings/textScale') return textScale
   if (name === '@/utils/theme/cleanScheme') return cleanScheme
+  if (name === '@/modules/library/libraryTabOrder') return libraryTabOrder
   throw new Error(`Unexpected settings dependency: ${name}`)
 }, exports)
 

@@ -2,6 +2,7 @@ import { computed, onDeactivated, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePointerListReorder } from '@/composables/usePointerListReorder'
 import { searchMatches } from '@/modules/search/textMatcher'
+import type { LibraryTabKey } from '@/modules/library/libraryTabOrder'
 import {
   LEGACY_PLAYLIST_ORDER_KEY,
   localPlaylistDisplayName,
@@ -29,7 +30,7 @@ export interface LocalPlaylistsIpc {
 
 export interface LocalPlaylistsOptions {
   ipc: LocalPlaylistsIpc
-  activeTab: Ref<number>
+  activeTab: Ref<LibraryTabKey>
   /** 当前 tab 的搜索关键词 */
   query: Ref<string>
   /** 拖拽列表容器（模板 ref） */
