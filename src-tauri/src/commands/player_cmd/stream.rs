@@ -29,7 +29,7 @@ pub(crate) fn playback_referer(url: &str) -> &'static str {
 }
 
 /// 直链所属平台的路由标签，与解析它的平台客户端所用 FallbackHttp 的 target 一致
-pub(super) fn media_route(url: &str) -> Option<&'static str> {
+pub(crate) fn media_route(url: &str) -> Option<&'static str> {
     if is_bili_stream_url(url) {
         return Some("bilibili");
     }

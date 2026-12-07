@@ -32,6 +32,9 @@ pub use play::*;
 pub use queue::*;
 use stream::*;
 pub(crate) use stream::{media_client, playback_referer};
+// AppState 的测试要核对直链标签与各平台通道的 target 一致
+#[cfg(test)]
+pub(crate) use stream::media_route;
 
 const STREAM_START_BUFFER_BYTES: usize = 64 * 1024;
 const STREAM_START_TIMEOUT: Duration = Duration::from_secs(12);
