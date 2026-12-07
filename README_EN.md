@@ -242,6 +242,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
 - **Library interactions**: single-click playback by default, with double-click playback available
   in Settings → Playback Settings → Double-click to play tracks.
   The current track keeps its full-row highlight and outline while paused.
+  Drag or use the arrows in Settings → General → Library Tab Order to reorder the tabs at the top
+  of the library. After launch the library opens on the first tab; a tab you switch to stays
+  selected until you restart.
 - **Download management**: individual and batch downloads, 1–8 concurrent tasks (default 6),
   separate quality settings, directories and filename templates, cancellation, retry, redownload,
   file location, and startup recovery.

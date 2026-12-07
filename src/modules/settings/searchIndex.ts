@@ -14,6 +14,7 @@ export interface SettingsSearchEntry {
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'accounts', title: 'settings.accounts', desc: 'settings.accounts_desc', keywords: ['NetEase', '网易云', 'Bilibili', 'B站', '哔哩哔哩', 'YouTube', 'login', '登录', 'Cookie'] },
   { section: 'general', title: 'settings.default_screen' },
+  { section: 'general', title: 'settings.library_tab_order', desc: 'settings.library_tab_order_desc', keywords: ['媒体库', '标签', '排序', '顺序', '默认打开', 'library', 'tab', 'order', 'reorder', 'sort'] },
   { section: 'general', title: 'settings.close_to_tray', desc: 'settings.close_to_tray_desc' },
   { section: 'general', title: 'settings.autostart', desc: 'settings.autostart_desc', keywords: ['开机启动', '开机自启', '自启动', '登录', 'startup', 'autostart', 'login', 'boot', 'ログイン'] },
   { section: 'general', title: 'settings.autostart_to_tray', desc: 'settings.autostart_to_tray_desc', keywords: ['静默', '托盘', '最小化', '后台', 'silent', 'tray', 'hidden', 'minimized', 'background'] },
