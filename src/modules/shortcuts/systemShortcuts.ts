@@ -3,12 +3,12 @@
 // 键盘走 tauri-plugin-global-shortcut；鼠标键插件的加速器语法表达不了，
 // 由 Windows 原生钩子上报，前端再按全局绑定表分发动作。
 import { ref } from 'vue'
-import { isTauri } from '@tauri-apps/api/core'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { register, unregisterAll } from '@tauri-apps/plugin-global-shortcut'
 import { createLogger } from '@/utils/logger'
 import {
+  actionForCombo,
   effectiveShortcuts,
   isMouseCombo,
   toAccelerator,
@@ -16,6 +16,7 @@ import {
   type ShortcutBindings,
 } from './bindings'
 import { runShortcutAction, type ShortcutActions } from './globalShortcuts'
+import { shortcutRecording } from './recording'
 
 const log = createLogger('shortcuts')
 
@@ -27,24 +28,11 @@ let generation = 0
 /// 全局鼠标键事件名，与 Rust 侧 mouse_hook 保持一致
 const MOUSE_EVENT = 'shortcut:mouse-button'
 
-/// 把全局绑定表里的鼠标组合键下发给原生钩子；没有鼠标绑定时传空列表
+/// 把全局绑定表里的鼠标组合键下发给原生钩子；全局快捷键关闭时下发空列表，钩子只上报被绑定的组合
 async function applyGlobalMouseShortcuts(bindings: ShortcutBindings, enabled: boolean): Promise<void> {
-  if (!isTauri()) return
-  const map = effectiveShortcuts(bindings, 'global')
-  const combos: string[] = []
-  for (const combo of Object.values(map)) {
-    if (!combo || !isMouseCombo(combo)) continue
-    // 同一个组合只下发一次
-    if (!combos.includes(combo)) combos.push(combo)
-  }
+  const combos = enabled ? Object.values(effectiveShortcuts(bindings, 'global')).filter(isMouseCombo) : []
   try {
-    // 全局鼠标开关关闭时清空绑定，钩子只上报被绑定的组合
-    const applied = await invoke<string[]>('set_global_mouse_shortcuts', {
-      buttons: enabled ? combos : [],
-    })
-    if (!enabled && applied.length) {
-      log.warn('global mouse shortcuts should be cleared but the native side kept some')
-    }
+    await invoke<string[]>('set_global_mouse_shortcuts', { buttons: [...new Set(combos)] })
   } catch (error) {
     log.warn('applying global mouse shortcuts failed:', error)
   }
@@ -99,19 +87,16 @@ export async function applySystemShortcuts(
 export function listenGlobalMouseShortcuts(
   actions: ShortcutActions,
   bindings: () => ShortcutBindings,
+  isEnabled: () => boolean,
 ): () => void {
   if (!isTauri()) return () => {}
   let disposed = false
   const unlisten = listen<string>(MOUSE_EVENT, event => {
-    if (disposed) return
-    const map = effectiveShortcuts(bindings(), 'global')
+    // 关掉全局快捷键或开始录制后，原生侧的绑定是异步清空的，期间到达的事件不能再触发动作
+    if (disposed || !isEnabled() || shortcutRecording.value) return
     // 原生侧上报的就是命中的组合键字符串，直接比对
-    const id = (Object.keys(map) as ShortcutActionId[]).find(action => {
-      const combo = map[action]
-      return !!combo && isMouseCombo(combo) && combo === event.payload
-    })
-    if (!id) return
-    runShortcutAction(id, actions)
+    const id = actionForCombo(effectiveShortcuts(bindings(), 'global'), event.payload)
+    if (id) runShortcutAction(id, actions)
   })
   return () => {
     disposed = true

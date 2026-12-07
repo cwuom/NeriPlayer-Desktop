@@ -64,7 +64,7 @@ function mount() {
     '@/modules/shortcuts/bindings': bindings,
     '@/modules/shortcuts/recording': { shortcutRecording },
     '@/modules/shortcuts/systemShortcuts': { systemShortcutFailures: vue.ref([]) },
-    '@/utils/platform': { detectPlatform: () => 'windows' },
+    '@/modules/shortcuts/platform': { hasNativeMouseHook: true },
   }
   const component = new Function('require', 'exports', 'document', `${compiled}\nreturn component`)(name => {
     assert.ok(name in dependencies, `unexpected dependency: ${name}`)

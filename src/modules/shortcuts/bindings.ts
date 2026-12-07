@@ -222,14 +222,17 @@ export function comboFromEvent(event: KeyboardEvent): string | null {
   else if (event.code === 'Space') key = 'Space'
   const name = normalizeKeyName(key)
   if (!name || RESERVED_KEYS.has(name)) return null
-  const primary = isMacPlatform ? event.metaKey : event.ctrlKey
-  const parts: string[] = []
-  if (primary) parts.push('Mod')
-  if (isMacPlatform && event.ctrlKey) parts.push('Ctrl')
-  if (event.altKey) parts.push('Alt')
-  if (event.shiftKey) parts.push('Shift')
-  if (!isMacPlatform && event.metaKey) parts.push('Meta')
-  return [...parts, name].join('+')
+  return [...heldModifiers(event), name].join('+')
+}
+
+type ModifierState = Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
+
+/// 事件上按住的修饰键，按 MODIFIER_ORDER 排列；主修饰键（macOS ⌘，其余 Ctrl）记作 Mod
+function heldModifiers(event: ModifierState): string[] {
+  const held: Record<(typeof MODIFIER_ORDER)[number], boolean> = isMacPlatform
+    ? { Mod: event.metaKey, Ctrl: event.ctrlKey, Alt: event.altKey, Shift: event.shiftKey, Meta: false }
+    : { Mod: event.ctrlKey, Ctrl: false, Alt: event.altKey, Shift: event.shiftKey, Meta: event.metaKey }
+  return MODIFIER_ORDER.filter(name => held[name])
 }
 
 const KEY_LABELS: Record<string, string> = {
@@ -294,24 +297,13 @@ export function isMouseCombo(combo: string): boolean {
   return MOUSE_KEY_SET.has(parts.pop() ?? '')
 }
 
-/// 组合键的主键部分：去掉修饰键后的鼠标键名，键盘键返回 null
-export function mouseKeyOfCombo(combo: string): MouseKey | null {
-  if (!combo) return null
-  const parts = combo.split('+')
-  const key = parts.pop() ?? ''
-  return MOUSE_KEY_SET.has(key) ? (key as MouseKey) : null
-}
-
 /// 鼠标事件 -> 组合键；只认中键与侧键，左右键返回 null
 export function comboFromMouseEvent(event: MouseEvent): string | null {
   const key = MOUSE_BUTTON_KEYS[event.button]
-  if (!key) return null
-  const primary = isMacPlatform ? event.metaKey : event.ctrlKey
-  const parts: string[] = []
-  if (primary) parts.push('Mod')
-  if (isMacPlatform && event.ctrlKey) parts.push('Ctrl')
-  if (event.altKey) parts.push('Alt')
-  if (event.shiftKey) parts.push('Shift')
-  if (!isMacPlatform && event.metaKey) parts.push('Meta')
-  return [...parts, key].join('+')
+  return key ? [...heldModifiers(event), key].join('+') : null
+}
+
+/// 绑定表里占用该组合键的动作
+export function actionForCombo(map: ShortcutMap, combo: string): ShortcutActionId | undefined {
+  return (Object.keys(map) as ShortcutActionId[]).find(action => map[action] === combo)
 }

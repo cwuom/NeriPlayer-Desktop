@@ -17,7 +17,7 @@ import {
   type ShortcutActionId,
   type ShortcutScope,
 } from '@/modules/shortcuts/bindings'
-import { detectPlatform } from '@/utils/platform'
+import { hasNativeMouseHook } from '@/modules/shortcuts/platform'
 import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { systemShortcutFailures } from '@/modules/shortcuts/systemShortcuts'
 
@@ -53,7 +53,7 @@ function globalTitle(id: ShortcutActionId): string | undefined {
     return t('shortcuts.global_unavailable')
   }
   const combo = globalMap.value[id]
-  if (combo && isMouseCombo(combo) && detectPlatform() !== 'windows') {
+  if (combo && isMouseCombo(combo) && !hasNativeMouseHook) {
     return t('shortcuts.mouse_global_windows_only')
   }
   return undefined

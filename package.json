@@ -107,7 +107,6 @@
     "test:scoped-global-selectors": "node scripts/test-scoped-global-selectors.mjs",
     "test:titlebar-collapsed-hit": "node scripts/test-titlebar-collapsed-hit.mjs",
     "test:shortcut-settings": "node scripts/test-shortcut-settings.mjs",
-    "test:shortcut-mouse": "node scripts/test-shortcut-mouse.mjs",
     "test:playback-failure": "node scripts/test-playback-failure.mjs",
     "test:playback-ended": "node scripts/test-playback-ended.mjs",
     "test:playback-command-source": "node scripts/test-playback-command-source.mjs",

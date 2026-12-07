@@ -542,10 +542,15 @@ onMounted(async () => {
     () => settingsStore.shortcutBindings,
     () => settingsStore.globalShortcutsEnabled,
   )
-  uninstallGlobalMouseShortcuts = listenGlobalMouseShortcuts(shortcutActions, () => settingsStore.shortcutBindings)
+  uninstallGlobalMouseShortcuts = listenGlobalMouseShortcuts(
+    shortcutActions,
+    () => settingsStore.shortcutBindings,
+    () => settingsStore.globalShortcutsEnabled,
+  )
   // 背景图模式下吸顶栏只在正文滚到它下面时才显示玻璃
   if (contentRef.value) uninstallScrolledState = installScrolledState(contentRef.value)
-  // 鼠标侧键 / Alt+←→：后退时先收起播放页，再走路由历史
+  // 鼠标侧键 / Alt+←→：后退时先收起播放页，再走路由历史。
+  // 必须在快捷键之后注册：按键或侧键绑了快捷键时由快捷键先 preventDefault 认领，历史导航据此让位
   uninstallHistoryNavigation = installHistoryNavigation({
     back: () => {
       if (isNowPlayingOpen.value) void closeNowPlaying()
