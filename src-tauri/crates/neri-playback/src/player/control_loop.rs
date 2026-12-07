@@ -8,6 +8,8 @@ pub(super) fn spawn_audio_thread(
     playback_generation: Arc<AtomicU64>,
     seek_generation: Arc<AtomicU64>,
     transition_generation: Arc<AtomicU64>,
+    output_removed: OutputRemovedSignal,
+    output_session_lost: OutputSessionLostSignal,
 ) -> (mpsc::Sender<AudioCmd>, Arc<AtomicBool>) {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let alive = Arc::new(AtomicBool::new(true));
@@ -21,11 +23,15 @@ pub(super) fn spawn_audio_thread(
                 audio_control_loop(
                     cmd_rx,
                     loopback_tx,
-                    shared_level,
-                    effects,
-                    playback_generation,
-                    seek_generation,
-                    transition_generation,
+                    ControlLoopShared {
+                        shared_level,
+                        effects,
+                        playback_generation,
+                        seek_generation,
+                        transition_generation,
+                        output_removed,
+                        output_session_lost,
+                    },
                 );
             }));
             if let Err(error) = result {
@@ -37,17 +43,81 @@ pub(super) fn spawn_audio_thread(
     (cmd_tx, alive)
 }
 
-fn audio_control_loop(
-    receiver: mpsc::Receiver<AudioCmd>,
-    loopback_tx: mpsc::Sender<AudioCmd>,
+/// 正在用的输出设备被拔出：会话立刻暂停，而不是在剩下的设备（多半是外放）上接着出声
+///
+/// 只处理正在播放的会话；之后的重建/切换会沿用暂停态。记下当时的代际，
+/// 引擎只在用户没有再操作过时才把自己的状态改成暂停。
+fn pause_for_removed_output(
+    current: Option<&PlaybackSession>,
+    transition_generation: &AtomicU64,
+    output_removed: &OutputRemovedSignal,
+) {
+    let Some(session) = current else { return };
+    if session.shared.paused.load(Ordering::Acquire) {
+        return;
+    }
+    record_output_removed_pause(
+        output_removed,
+        transition_generation,
+        session.playback_generation,
+        || session.pause(),
+    );
+    log::info!(
+        target: "cpal-output",
+        "output device removed, playback paused generation={}",
+        session.playback_generation,
+    );
+}
+
+/// 持信号锁、先读切换代际再暂停，最后发布信号
+///
+/// 暂停过程中（含原生 `stream.pause()`）到达的继续会推进代际，信号随之作废，
+/// 不会被记到这次拔出头上；seek 持同一把锁推进代际，要么先于这里，要么把信号带到新代际
+pub(super) fn record_output_removed_pause(
+    output_removed: &OutputRemovedSignal,
+    transition_generation: &AtomicU64,
+    playback_generation: u64,
+    pause: impl FnOnce(),
+) {
+    let mut signal = output_removed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let transition = transition_generation.load(Ordering::Acquire);
+    pause();
+    *signal = Some(OutputRemovedPause {
+        playback_generation,
+        transition_generation: transition,
+    });
+}
+
+/// 控制线程与引擎共享的状态
+struct ControlLoopShared {
     shared_level: Arc<Mutex<SharedAudioLevel>>,
     effects: Arc<EffectsControl>,
     playback_generation: Arc<AtomicU64>,
     seek_generation: Arc<AtomicU64>,
     transition_generation: Arc<AtomicU64>,
+    output_removed: OutputRemovedSignal,
+    output_session_lost: OutputSessionLostSignal,
+}
+
+fn audio_control_loop(
+    receiver: mpsc::Receiver<AudioCmd>,
+    loopback_tx: mpsc::Sender<AudioCmd>,
+    shared: ControlLoopShared,
 ) {
+    let ControlLoopShared {
+        shared_level,
+        effects,
+        playback_generation,
+        seek_generation,
+        transition_generation,
+        output_removed,
+        output_session_lost,
+    } = shared;
     let mut current: Option<PlaybackSession> = None;
-    let output_watch = spawn_output_device_watch(loopback_tx.clone());
+    let output_watch =
+        spawn_output_device_watch(loopback_tx.clone(), Arc::clone(&playback_generation));
     let mut output_was_in_use = false;
     let mut volume = 1.0f32;
     let mut speed = 1.0f32;
@@ -109,7 +179,29 @@ fn audio_control_loop(
         );
         let Some(command) = command else { continue };
         match command {
-            AudioCmd::OutputDevicesListed { available, default } => {
+            AudioCmd::OutputDevicesListed {
+                available,
+                default,
+                sound_server_sink_removed,
+                observed_playback_generation,
+            } => {
+                // 声音服务器移除了在用的 sink（如蓝牙断开）：ALSA 这边设备都还在、不需要切换，
+                // 所以要在下面判断切换之前处理
+                if sound_server_sink_removal_applies(
+                    sound_server_sink_removed,
+                    observed_playback_generation,
+                    current.as_ref().map(|session| session.playback_generation),
+                    output_profile
+                        .profile
+                        .as_ref()
+                        .map(|profile| profile.name.as_str()),
+                ) {
+                    pause_for_removed_output(
+                        current.as_ref(),
+                        &transition_generation,
+                        &output_removed,
+                    );
+                }
                 let Some(name) = output_device_to_switch(
                     output_profile.preferred_name.as_deref(),
                     &available,
@@ -121,6 +213,25 @@ fn audio_control_loop(
                 ) else {
                     continue;
                 };
+                // 兜底：流错误回调没报（或还没报）设备丢失时，从枚举结果判断正在用的设备已经没了。
+                // 独占流不走这里：被自己独占的设备可能枚举不到，真拔出时独占流会报端点失效
+                if !current
+                    .as_ref()
+                    .is_some_and(PlaybackSession::holds_output_exclusively)
+                    && output_device_removed(
+                        output_profile
+                            .profile
+                            .as_ref()
+                            .map(|profile| profile.name.as_str()),
+                        &available,
+                    )
+                {
+                    pause_for_removed_output(
+                        current.as_ref(),
+                        &transition_generation,
+                        &output_removed,
+                    );
+                }
                 let result = OutputDeviceProfile::open_named(&name).and_then(|candidate| {
                     switch_output_device_in_place(
                         &mut current,
@@ -168,6 +279,16 @@ fn audio_control_loop(
                     start_position_ms,
                     transition_label,
                 );
+                // 独占输出时旧会话独占着设备，新会话（连同共享回退）都打不开同一设备：
+                // 先结束旧会话再准备新会话；两路同时出声的交叉淡化做不到，退化为直接替换
+                if current
+                    .as_ref()
+                    .is_some_and(PlaybackSession::holds_output_exclusively)
+                {
+                    if let Some(mut previous) = current.take() {
+                        previous.stop();
+                    }
+                }
                 let prepared = (|| {
                     if prepare_cancel.load(Ordering::Acquire) {
                         return Err("Timed out waiting for decoded audio".into());
@@ -241,6 +362,7 @@ fn audio_control_loop(
                     duration_ms: next.duration_ms,
                     clock: Arc::clone(&next.shared.clock),
                     audio_info: next.audio_info.clone(),
+                    cache_entry: next.source.cache_entry_id(),
                 };
                 reporter.track(FirstFrameProbe::new(
                     StartKind::Play,
@@ -697,6 +819,7 @@ fn audio_control_loop(
             AudioCmd::DeviceLost {
                 playback_generation: lost_generation,
                 session_cancelled,
+                device_removed,
             } => {
                 // 只处理当前会话的失效上报：会话切换后旧流的错误回调
                 // 可能还会补发一条陈旧的 DeviceLost
@@ -717,8 +840,15 @@ fn audio_control_loop(
                 }
                 log::warn!(
                     target: "cpal-output",
-                    "output device lost generation={lost_generation}, rebuilding on default device",
+                    "output device lost generation={lost_generation} removed={device_removed}, rebuilding on default device",
                 );
+                if device_removed {
+                    pause_for_removed_output(
+                        current.as_ref(),
+                        &transition_generation,
+                        &output_removed,
+                    );
+                }
                 // 丢弃缓存的设备档案，强制按当前系统默认设备重开
                 output_profile.profile = None;
                 rebuild_session_in_place(
@@ -738,6 +868,11 @@ fn audio_control_loop(
                         target: "cpal-output",
                         "device-lost rebuild failed generation={lost_generation}, session dropped",
                     );
+                    // 引擎若处于暂停（拔出暂停或用户暂停），ticker 的卡死恢复不会检查，
+                    // 记下来让前端把曲目标记为待重新装载，下次继续时重建而不自动开播
+                    *output_session_lost
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(lost_generation);
                 }
             }
         }

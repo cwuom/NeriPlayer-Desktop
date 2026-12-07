@@ -24,10 +24,16 @@ import {
 import {
   playlistDetailCacheKey,
   previewCachedDetail,
+  shouldKeepCachedDetail,
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen, youtubePlaylistIdFromBrowseId } from '@/modules/library/playlistUsage'
-import { parseYouTubePlaylistTracks, parseYouTubePlaylistMeta } from '@/modules/youtube/youtubePlaylistParse'
+import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
+import {
+  isYouTubePlaylistIncomplete,
+  parseYouTubePlaylistTracks,
+  parseYouTubePlaylistMeta,
+} from '@/modules/youtube/youtubePlaylistParse'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 
 const route = useRoute()
@@ -71,6 +77,32 @@ function saveDetailCache(cacheKey: string) {
   })
 }
 
+// 收藏歌单（对齐 Android：完整加载后才能收藏，曲目快照一起存下）
+// 后端分页中断时只拿到前几页，这种结果不能当收藏快照；缓存只在完整加载时写入，可视为完整
+const detailIncomplete = ref(false)
+const favoriteReady = computed(() => !error.value && !detailIncomplete.value && !!playlistName.value)
+const {
+  isFavorite: isFavoritePlaylist,
+  busy: favoriteBusy,
+  toggle: toggleFavorite,
+  syncLoaded: syncFavorite,
+} = usePlaylistFavorite(
+  () => {
+    const browseId = String(route.params.browseId || '')
+    if (!favoriteReady.value || !browseId) return null
+    return {
+      source: 'youtubeMusic',
+      browseId,
+      playlistId: youtubePlaylistIdFromBrowseId(browseId),
+      name: playlistName.value,
+      coverUrl: coverUrl.value,
+      trackCount: tracks.value.length,
+      subtitle: subtitle.value || undefined,
+    }
+  },
+  () => tracks.value,
+)
+
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, trackSearchTokens))
 
 // 大列表分块渲染（WebKitGTK 上千行一次性渲染会卡顿）
@@ -110,13 +142,10 @@ const { fabVisible: locateFabVisible, locate: locateCurrentTrack } = useLocateCu
   ensureRendered: key => ensureTrackIndex(filteredTracks.value.findIndex(item => item.id === key)),
 })
 
-// 解析 InnerTube browse 响应, 复用共享解析器统一多端布局
-function parsePlaylistTracks(data: unknown): TrackInfo[] {
-  const meta = parseYouTubePlaylistMeta(data)
+function applyPlaylistMeta(meta: ReturnType<typeof parseYouTubePlaylistMeta>) {
   if (meta.playlistName) playlistName.value = meta.playlistName
   if (meta.subtitle) subtitle.value = meta.subtitle
   if (meta.coverUrl) coverUrl.value = meta.coverUrl
-  return parseYouTubePlaylistTracks(data)
 }
 
 async function loadDetail() {
@@ -127,6 +156,7 @@ async function loadDetail() {
   const cacheKey = playlistDetailCacheKey('youtube-playlist-v3', browseId)
   isLoading.value = true
   error.value = null
+  detailIncomplete.value = false
   const cached = previewCachedDetail<YouTubeDetailCache>(cacheKey, (detail) => {
     applyDetailCache(detail)
     isLoading.value = false
@@ -134,15 +164,27 @@ async function loadDetail() {
 
   try {
     const data = await invoke<unknown>('get_youtube_playlist_detail', { browseId })
+    const incomplete = isYouTubePlaylistIncomplete(data)
+    // 元数据和曲目先暂存：等待缓存期间晚到的缓存会改写标题封面，决定采用网络结果后再一起写入
+    const freshMeta = parseYouTubePlaylistMeta(data)
+    const freshTracks = parseYouTubePlaylistTracks(data)
+    if (await shouldKeepCachedDetail(cached, incomplete, () => tracks.value.length, freshTracks.length)) {
+      recordOpen(browseId)
+      return
+    }
     cached.markFresh()
-    tracks.value = parsePlaylistTracks(data)
+    detailIncomplete.value = incomplete
+    applyPlaylistMeta(freshMeta)
+    tracks.value = freshTracks
     // header 封面偶发缺失时用首曲封面兜底, 避免大图占位空白
     if (!coverUrl.value) {
       const firstCover = tracks.value.find(t => !!t.coverUrl)?.coverUrl || ''
       if (firstCover) coverUrl.value = firstCover
     }
-    saveDetailCache(cacheKey)
+    if (!incomplete) saveDetailCache(cacheKey)
     recordOpen(browseId)
+    // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
+    if (!incomplete && route.params.browseId === browseId) syncFavorite()
   } catch (e) {
     if (await cached.shown()) recordOpen(browseId)
     else error.value = String(e ?? '') || t('player.load_failed')
@@ -178,7 +220,8 @@ function playTrack(track: TrackInfo) {
     toggleSelected(track.id)
     return
   }
-  player.playAll(filteredTracks.value, track.id)
+  // 搜索只用来定位歌曲：点击后仍按完整列表排队，从这首开始播放，不把队列缩成搜索结果
+  player.playAll(tracks.value, track.id)
 }
 
 function playSelected() {
@@ -339,7 +382,7 @@ onMounted(() => {
 
 <template>
   <div ref="viewRef" class="detail-view" @scroll="onTrackListScroll">
-    <header class="detail-header">
+    <header class="detail-header" data-tauri-drag-region>
       <button class="back-btn" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
@@ -378,6 +421,17 @@ onMounted(() => {
             <button class="play-all-btn" @click="playAll">
               <span class="material-symbols-rounded filled">play_arrow</span>
               {{ t('player.play_all') }}
+            </button>
+            <button
+              class="hero-icon-btn favorite-btn"
+              :class="{ active: isFavoritePlaylist }"
+              :disabled="favoriteBusy || !favoriteReady"
+              :title="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-label="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-pressed="isFavoritePlaylist"
+              @click="toggleFavorite"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: isFavoritePlaylist }">favorite</span>
             </button>
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>

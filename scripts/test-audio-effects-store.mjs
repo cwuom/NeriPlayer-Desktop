@@ -16,15 +16,16 @@ const settingsSource = await read('../src/stores/settings.ts')
 const parse = (name, source) => ts.createSourceFile(name, source, ts.ScriptTarget.ES2022, true)
 const playerTree = parse('player.ts', playerSource)
 const settingsTree = parse('settings.ts', settingsSource)
-const names = new Set(['setSpeed', 'setPitch', 'effectivePlaybackSpeed', 'setListenTogetherSyncPlaybackRate',
-  'setVinylEffect', 'effectivePlaybackPitch', 'resetAudioEffects', 'setLoudnessGain', 'setEqualizer', 'setEqualizerPreset', 'applyPersistedSettings',
+const names = new Set(['setSpeed', 'setPitch', 'effectivePlaybackSpeed', 'effectivePlaybackRate', 'setListenTogetherSyncPlaybackRate',
+  'setVinylEffect', 'effectivePlaybackPitch', 'resetAudioEffects', 'setLoudnessGain', 'setEqualizer', 'setEqualizerPreset', 'applyPersistedSettings', 'setAudioExclusiveMode',
   'applyNativeAudioEffects', 'scheduleNativeAudioEffects', 'applyPlaybackParameter', 'updateAudioEffects', 'updateAudioEffectsProfile', 'updateAudioEffectsSound',
   'setAudioEffectsPreset', 'setListeningTuning', 'resetListeningTuning', 'resetAudioEffectsSection', 'saveAudioEffectsPreset', 'deleteAudioEffectsPreset',
   'exportAudioEffectsPreset', 'importAudioEffectsPreset', 'mergeImportedPresets', 'importedPresetId', 'androidRouteLabel',
   'importAutoEq', 'refreshAudioEffectsStats'])
 const fragments = []
 function collect(node) {
-  if (ts.isFunctionDeclaration(node) && names.has(node.name?.text)) fragments.push(node.getText(playerTree))
+  // 切片里导出的辅助函数在拼接后的作用域里按普通函数使用
+  if (ts.isFunctionDeclaration(node) && names.has(node.name?.text)) fragments.push(node.getText(playerTree).replace(/^export /, ''))
   if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
     && node.expression.expression.getText(playerTree) === 'watch'
     && /settings\.(playbackSpeed|playbackPitch|vinylEffectEnabled|loudnessGainMb|equalizerEnabled|audioEffects|audioOutputDevice)/.test(node.expression.arguments[0]?.getText(playerTree))) {
@@ -68,7 +69,7 @@ function runtime(options = {}) {
     clearTimeout: id => timers.delete(id),
     currentRenderedPosition: () => 12_000,
     performance: { now: () => 100 }, interpolatedPositionMs: ref(12_000), lastSeekCommand: ref({ seq: 0 }),
-    playbackRequestToken: 1, log: { warn() {} },
+    playbackRequestToken: 1, log: { warn() {} }, lanTakeover: () => null,
   }
   const scope = effectScope()
   const api = scope.run(() => new Function(...Object.keys(context), `
@@ -162,6 +163,17 @@ await regression('startup reapplies saved pitch and speed through separate IPC c
   await r.flush()
   assert.ok(r.calls.some(([command, args]) => command === 'set_pitch' && args.pitch === 0.8))
   assert.ok(r.calls.some(([command, args]) => command === 'set_speed' && args.speed === 1.25))
+})
+
+await regression('startup registers WASAPI exclusive mode before restoring the output device', async r => {
+  r.settings.audioExclusiveMode = true
+  r.settings.audioOutputDevice = 'Speakers (USB DAC)'
+  await r.applyPersistedSettings()
+  await r.flush()
+  const exclusive = r.calls.findIndex(([command]) => command === 'set_audio_exclusive_mode')
+  const device = r.calls.findIndex(([command]) => command === 'set_audio_output_device')
+  assert.ok(exclusive >= 0 && device > exclusive, 'exclusive flag must be sent before the device restore')
+  assert.deepEqual(r.calls[exclusive][1], { enabled: true, name: 'Speakers (USB DAC)' })
 })
 
 await regression('Android EQ presets use the referenced frequency gains', async r => {

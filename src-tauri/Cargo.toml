@@ -27,6 +27,9 @@ neri-platform = { path = "crates/neri-platform" }
 neri-playback = { path = "crates/neri-playback" }
 neri-library = { path = "crates/neri-library" }
 neri-listentogether = { path = "crates/neri-listentogether" }
+neri-lanltw = { path = "crates/neri-lanltw" }
+neri-dnssd = { path = "crates/neri-dnssd" }
+neri-update = { path = "crates/neri-update", default-features = false }
 
 # 第三方依赖：版本集中声明，成员 crate 只引用需要的部分
 tauri = "2"
@@ -73,12 +76,17 @@ dirs-next = "2"
 prost = "0.13"
 flate2 = "1"
 zstd = "0.13"
+# 更新清单的 Ed25519 签名；锁文件里已有同版本
+ring = "0.17"
 rquickjs = { version = "0.14", default-features = false }
 quick-xml = "0.39"
 souvlaki = "0.7"
 raw-window-handle = "0.6"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
+mdns-sd = "0.22"
+if-addrs = "0.15"
+socket2 = "0.6"
 tauri-plugin-clipboard-manager = "2.3.2"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
@@ -87,12 +95,19 @@ tauri-plugin-log = "2.9.0"
 tauri-plugin-single-instance = "2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 tauri-plugin-global-shortcut = "2"
-webview2-com = "0.38"
+webview2-com = "0.39"
+# 与 webview2-com 0.39 同版本，用来转换 WebView2 COM 接口
+windows-core = "0.62"
 winreg = "0.55"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 alsa = "0.9"
+# WASAPI 独占输出；与 cpal 0.15 同版本，不会引入第二份 windows crate
+windows = { version = "0.54", features = ["Win32_Media_Audio", "Win32_Foundation", "Win32_Devices_Properties", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSToolbar", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSToolbar", "NSWindow", "NSView", "NSControl", "NSButton"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2"] }
+# 监听标题栏视图的 frame 变化（红绿灯被 AppKit 复位时立即摆回）
+block2 = "0.6"
 cc = "1"
 
 [build-dependencies]
@@ -105,6 +120,8 @@ neri-platform.workspace = true
 neri-playback.workspace = true
 neri-library.workspace = true
 neri-listentogether.workspace = true
+neri-lanltw.workspace = true
+neri-update = { workspace = true, features = ["client"] }
 # image-png: 歌词海报复制图片到剪贴板走 Image.fromBytes(PNG)，核心解码需要它
 tauri = { workspace = true, features = ["protocol-asset", "tray-icon", "image-png"] }
 tauri-plugin-opener.workspace = true
@@ -140,16 +157,24 @@ rusqlite.workspace = true
 tauri-plugin-global-shortcut.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# 最小化时把 WebView2 控制器设为不可见；版本跟随 tauri 使用的 webview2-com
+# 最小化时把 WebView2 控制器设为不可见、监听 WebView2 子进程失败；版本必须与 tauri（wry）用的 webview2-com 一致，
+# 否则拿到的 COM 接口类型对不上
 webview2-com.workspace = true
 # 读取系统强调色（跟随系统取色）
 winreg.workspace = true
-# 桌面歌词锁定时直接读鼠标左键状态，解锁不依赖穿透窗口能否收到点击
+# WebView2 子进程失败事件的参数要转成新版接口才能读到原因与退出码
+windows-core.workspace = true
+# 桌面歌词锁定时直接读鼠标左键状态，解锁不依赖穿透窗口能否收到点击；原生崩溃报告、启动时等待旧进程退出；
+# 核对自动下载的 WebView2 安装器是不是微软签名的
 windows-sys.workspace = true
+# 任务栏缩略图工具栏（ITaskbarList3 是 COM 接口，windows-sys 没有）；沿用工作区已有的 0.54
+windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+block2.workspace = true
 
 [profile.dev.package.symphonia]
 opt-level = 2

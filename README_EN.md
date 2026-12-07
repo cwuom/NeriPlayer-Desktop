@@ -110,6 +110,7 @@ The current scope:
 - **An audio pipeline independent of the WebView**:
   built-in Symphonia handles common formats, while bundled FFmpeg libraries extend decoding and demuxing.
   Choose an output device, adjust speed and pitch independently, normalize loudness, and use fades or crossfades.
+  On Windows, WASAPI exclusive output is available and falls back to shared mode when the device refuses it.
 - **Simple controls backed by native DSP**:
   29 built-in presets, a 10-band graphic equalizer, parametric EQ, AutoEQ import, tone and spatial processing,
   compression, limiting, and speaker optimization, with effects remembered per output device.
@@ -142,7 +143,7 @@ The current scope:
 
    | Platform | Architecture | Release package | Requirements |
    | --- | --- | --- | --- |
-   | Windows | x64 | `.msi` / NSIS `.exe` | WebView2 runtime required |
+   | Windows | x64 | Installer `*-setup.exe` | 64-bit Windows 10 or later; the installer adds the WebView2 runtime if it is missing |
    | macOS | Apple Silicon / arm64 | `*-adhoc.dmg` | Release build minimum configured as macOS 11.0 |
    | macOS | Intel / x64 | `*-adhoc.dmg` | Release build minimum configured as macOS 10.15 |
    | Linux | x64 | `.deb` / `.rpm` / `.AppImage.tar.gz` | Compatible graphical environment and system libraries required |
@@ -151,6 +152,8 @@ The current scope:
 4. Sign in to NetEase, Bilibili, or YouTube in Settings as needed, or start by importing local music
 5. Adjust the output device, playback quality, download directory, lyrics, and shortcuts; configure sync separately if needed
 
+If NeriPlayer shows no window on Windows, or the window stays blank or black, see [Windows startup and graphics compatibility](#windows-startup-and-graphics-compatibility).
+
 Windows installers are currently unsigned. macOS packages use ad-hoc signing and are not notarized by Apple.
 Read the included `macOS-install.txt` first; for system security prompts, see
 [Apple's instructions](https://support.apple.com/en-us/102445).
@@ -158,6 +161,8 @@ Read the included `macOS-install.txt` first; for system security prompts, see
 Extract the Linux AppImage archive, then make the `.AppImage` executable.
 Install deb/rpm packages with your distribution's package manager; the packaging configuration includes
 dependencies such as WebKitGTK 4.1, GTK 3, and ALSA.
+Linux packages are built in an Ubuntu 22.04 container and need glibc ≥ 2.35 (Debian 12, Ubuntu 22.04, Fedora 36, or newer).
+An optional Flatpak bundle (pinned GNOME runtime and WebKitGTK) is provided as a Release workflow artifact and is still experimental.
 The OS minimums above come from build configuration and do not mean every version and desktop environment has been verified.
 
 ### b. Download a CI build
@@ -206,6 +211,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   category search, load-more lists, multi-selection, drag-and-drop, and context menus.
 - **Queue and resume**: shuffle, repeat, reordering, saved playback progress, and long-form resume.
   Shuffle shows the actual playback order; switch to the original order to drag tracks into place.
+- **Heartbeat mode**: with a NetEase login the shuffle button gains a heartbeat step that queues NetEase's
+  official recommendations after the current song, refills before they run out, and restores the original
+  queue when turned off. Songs can be marked as disliked; unavailable in Listen Together rooms.
 - **Native audio and effects**: output devices, channel balance, 0.1x–4x speed, 0.25x–2x independent pitch,
   vinyl mode, loudness normalization, graphic/parametric EQ, AutoEQ, tone and spatial processing,
   user presets, and per-device memory.
@@ -250,6 +258,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   play counts and listening time, and GitHub/WebDAV metadata sync.
 - **Listen Together**: create/join rooms, invitations, playback and queue sync, member controls,
   reconnection, repeat/shuffle modes, custom servers, and configurable session playback URL sharing.
+  LAN Listen Together works without a server: it interoperates with Android (protocol v9),
+  discovers nearby rooms, relays audio from the host, starts everyone at the same clock-aligned
+  moment once all members are ready, and shares the queue, cover art, and volume.
 - **Appearance and languages**: Simplified Chinese, Traditional Chinese, English, and Japanese;
   light/dark themes, cover colors, custom/fluid backgrounds, interface/lyric fonts,
   interface scaling, and settings search.
@@ -464,6 +475,7 @@ They have no fixed schedule.
 - [x] SQLite user data and legacy storage migration
 - [x] GitHub/WebDAV V4 archives, three-way merging, and Android protocol vectors
 - [x] Listen Together rooms, queues, and playback mode sync
+- [x] LAN Listen Together (interoperable with Android)
 - [x] NetEase/Bilibili comment browsing and signed-in interactions
 - [x] Bilibili parts, download management, and skip ranges
 - [x] Tray, media sessions, global shortcuts, and a multilingual interface
@@ -476,6 +488,8 @@ They have no fixed schedule.
 2. Click the **version number seven times** in Settings to enable developer mode, then open Debug for recent logs, crash reports, or diagnostic report export
 3. For persistent logs, enable file logging in Settings and restart the app before reproducing the issue. The file logging switch takes effect after restart; log-level changes apply immediately
 4. Open [Issues](https://github.com/cwuom/NeriPlayer-Desktop/issues) and use the appropriate template
+5. If the app will not open on Windows, Settings is out of reach: attach the crash reports in `%APPDATA%\NeriPlayer\logs\crashes`
+   and `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json` (see [Windows startup and graphics compatibility](#windows-startup-and-graphics-compatibility))
 
 For playback or lyric issues, include the platform, recording version, and actions taken.
 For interoperability issues, include desktop, Android, and server versions.
@@ -508,10 +522,51 @@ do not attach full configuration exports or databases.
 - **System integration**: tray behavior, click-through, global shortcuts, and media sessions depend on the OS and desktop environment.
   Shortcuts may conflict with other applications.
 - **Linux rendering**: the Linux build is a test environment and rendering depends on WebKitGTK; proprietary NVIDIA drivers additionally enable compatibility handling and reduced full-page transitions.
-  Since WebKitGTK 2.54 replaced its compositor, the dynamic background and page switches flicker intermittently (upstream WebKit bug 327524, still unfixed in 2.54.2), so the first run disables the background and says why.
+  Since WebKitGTK 2.54 replaced its compositor, the dynamic background and page switches flicker intermittently (upstream WebKit bug 327524, unfixed in 2.54.x).
+  On 2.54.x the app falls back to the previous compositor by default (`WEBKIT_USE_SKIA_FOR_COMPOSITION=0`), but the first run still disables the background and says why.
   If flickering remains, follow the [contribution guide](./CONTRIBUTING_EN.md).
 - **Sync boundary**: remote sync transfers metadata only. Prepare local audio, downloads, device paths, and account authorization separately.
   Back up and confirm client compatibility before V4 upgrades or concurrent multi-device use.
+
+### Windows startup and graphics compatibility
+
+The interface runs in Microsoft Edge WebView2, which renders through the graphics driver. Some drivers (old ones, the
+fallback "Microsoft Basic Display Adapter", or incomplete drivers on LTSC and stripped-down systems) keep WebView2's GPU
+process from starting. NeriPlayer then shows no window after a double-click, or the window stays blank or black.
+When the same installer works on another computer, this is the most likely cause.
+
+- **Automatic handling**: by default WebView2 decides whether to use hardware acceleration for the GPU and driver, and falls back
+  to software rendering on its own for blocklisted drivers. If WebView2 reports during startup that its browser process exited or
+  its GPU process keeps crashing, the app turns hardware acceleration off, switches to compatibility rendering, and restarts.
+  If the process crashes or is ended before it can react, two starts in a row without an interface also switch it on the next start.
+  A notice explains the switch.
+- **WebView2 cannot be created** (the startup error mentions `failed to create webview`, often `0x8000FFFF` "Catastrophic failure"):
+  this usually means the WebView2 data folder has broken permissions or contents. The app first recreates the view once. If that
+  fails, it renames `%LOCALAPPDATA%\moe.ouom.neriplayer.desktop\EBWebView` to `EBWebView.broken-<time>` in the same place so
+  WebView2 builds a fresh one, then restarts once with compatibility rendering, and only explains the problem when all of that fails.
+  Settings, playlists, play history, and sign-ins are stored elsewhere and are not affected; the little data the interface keeps
+  there, such as the unfinished download queue, stays in the renamed folder and has to be added again. The folder is moved at most
+  once per run of failures, and old folders are never deleted automatically; remove them by hand once everything works.
+- **Turning it on by hand**:
+  - Hold Shift while NeriPlayer starts, until the window appears: compatibility rendering is saved and used on later starts;
+  - Add `--safe-mode` (same as `--disable-gpu`) to the shortcut target: applies to that start only;
+  - Set the environment variable `NERI_GRAPHICS_MODE=compatibility` (`auto` restores automatic): applies to starts that carry it;
+  - If the interface opens, use Settings → Motion Settings → Compatibility rendering. It takes effect after a restart.
+- **Costs and conflicts**: compatibility rendering draws the interface on the CPU, so animations are slower than with hardware
+  acceleration; Low performance mode helps. Only the interface is affected, not audio decoding or playback.
+  Launch options and the environment variable take priority over the setting, and a launch option wins over the variable.
+  After updating the driver from the vendor's website (AMD, Intel, NVIDIA), you can turn compatibility rendering off and try again;
+  the generic drivers delivered by Windows Update are sometimes too old.
+- **Other common causes**:
+  - WebView2 removed by "remove Edge" or system-slimming tools: at startup NeriPlayer offers to download and install it from Microsoft
+    (for the current user only, no administrator rights needed, and only after checking Microsoft's signature), and running the
+    installer again also reinstalls it; on offline computers, download the WebView2 Evergreen Standalone Installer from Microsoft.
+  - Software that injects DLLs into other processes (some security suites, recording or game overlays, network accelerators) can crash
+    WebView2 or leave it blank. Add `NeriPlayer.exe` and `msedgewebview2.exe` as exceptions, or use compatibility rendering.
+  - Remote Desktop and virtual machines without GPU passthrough always render WebView2 in software; a slower interface is expected there.
+- **Reporting**: logs and crash reports are in `%APPDATA%\NeriPlayer\logs`. The `crashes\` folder holds panic, native crash
+  (access violations and similar), and startup failure reports with the OS version (including an LTSC marker), CPU, GPU and
+  driver version, WebView2 version, and the faulting module. The start record is `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`.
 
 ---
 
@@ -527,6 +582,9 @@ do not attach full configuration exports or databases.
 - Listen Together exchanges session information with the configured server and room members.
   The default server is `https://neriplayer.hancat.work`, and temporary playback URL sharing is enabled by default.
   You can change the server and disable URL sharing in Settings.
+- LAN Listen Together connects directly within the local network: the host listens on one WebSocket
+  port and one media port and announces the room over mDNS. Audio is served only to members that
+  completed the handshake, using a per-session token that stops working when they leave.
 - Release builds use application-encrypted files for platform authorization and sync credentials.
   Debug builds use plaintext credential files; the two have different security boundaries.
 - Full configuration exports support password encryption. Including login state may add cookies, tokens, and sync passwords.

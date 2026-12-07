@@ -40,6 +40,17 @@
         "allowed": [
           "neri-common"
         ]
+      },
+      "neri-lanltw": {
+        "allowed": [
+          "neri-dnssd"
+        ]
+      },
+      "neri-dnssd": {
+        "allowed": []
+      },
+      "neri-update": {
+        "allowed": []
       }
     }
   },
@@ -113,6 +124,11 @@
         "modules",
         "stores",
         "i18n"
+      ],
+      "dev": [
+        "types",
+        "utils",
+        "modules"
       ]
     },
     "ipc_layers": [

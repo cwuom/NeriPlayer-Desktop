@@ -262,6 +262,8 @@ jobs:
             target: aarch64-apple-darwin
           - platform: macos-15
             target: x86_64-apple-darwin
+          # 只做检查与测试、不分发产物，直接用 runner；可分发的 Linux 包在 release / artifacts
+          # 工作流的 ubuntu:22.04 容器里构建并校验 glibc 下限
           - platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
 
@@ -300,6 +302,13 @@ jobs:
         working-directory: src-tauri
         run: |
           cargo test --locked --workspace --target ${{ matrix.target }} --lib -- config_backup::tests auth:: commands::auth_cmd::tests commands::sync_cmd::tests api::youtube::account::tests api::youtube::client::tests api::youtube::session::tests api::bilibili:: settings::store:: --test-threads=1
+
+      # 测试程序与发布的 exe 用同一套 C 运行库链接方式：这里依赖了 VC++ 运行库，
+      # 发布包在没装运行库的电脑上就会报缺 MSVCP140.dll、打不开
+      - name: Check Windows runtime dependencies
+        if: ${{ runner.os == 'Windows' && runner.arch == 'X64' && startsWith(matrix.target, 'x86_64-') }}
+        shell: bash
+        run: node scripts/windows/check-runtime-deps.mjs src-tauri/target/${{ matrix.target }}/debug/deps
 
   ffmpeg:
     name: FFmpeg

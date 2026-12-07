@@ -31,6 +31,8 @@ const createNickname = new Function('computed', 'settings', 'userUuid', `${trans
 const originalDocument = globalThis.Document
 const originalShadowRoot = globalThis.ShadowRoot
 globalThis.Document = class Document {}
+Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null, setItem() {} }, configurable: true })
+globalThis.ResizeObserver ??= class ResizeObserver { observe() {} disconnect() {} }
 globalThis.ShadowRoot = class ShadowRoot {}
 
 function mount({ open = true, savedNickname = '' } = {}) {
@@ -59,6 +61,10 @@ function mount({ open = true, savedNickname = '' } = {}) {
     vue: { ...vue, Transition: wrapper },
     '@/stores/listenTogether': { useListenTogetherStore: () => store },
     '@/stores/listenTogether/protocol': protocol,
+    // 局域网页签由各自测试覆盖，这里只要求它不打扰云端页签
+    '@/stores/lan': { useLanStore: () => vue.reactive({ active: false, phase: 'IDLE', hosting: false, init: async () => {} }) },
+    './listen-together/LanLobby.vue': { default: { render: () => null } },
+    './listen-together/LanRoomView.vue': { default: { render: () => null } },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
   }
   const component = new Function('require', 'exports', 'window', 'document', 'setInterval', 'clearInterval', `${compiledPanel}\nreturn component`)(

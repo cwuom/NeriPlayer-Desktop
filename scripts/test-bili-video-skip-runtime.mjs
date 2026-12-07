@@ -29,6 +29,7 @@ function runtime({ roomId = null, playing = true, loading = false, generation = 
   const currentTrack = ref({ ...fixtureTrack, syncPayload: { ...fixtureTrack.syncPayload } })
   const currentBiliVideoSkipTarget = ref(null), rules = ref([{ bvid: 'BVtest', cid: 101, intervals: [{ startMs: 1000, endMs: 5000 }], modifiedAt: 100, isDeleted: false }])
   const context = {
+    lanTakeover: () => null,
     ...policy, currentTrack, currentBiliVideoSkipTarget, biliVideoSkipTracker: new policy.BiliVideoSkipTracker(),
     isPlaying: ref(playing), isLoadingAudio: ref(loading),
     pendingReplayIndex: () => -1,
@@ -137,6 +138,7 @@ function tailLoopRuntime({ repeat = 'one' } = {}) {
   const calls = [], durationMs = ref(1800000)
   const currentTrack = ref({ ...track, durationMs: durationMs.value })
   const context = {
+    lanTakeover: () => null,
     ...policy, calls, currentTrack, durationMs, currentBiliVideoSkipTarget: ref(null),
     biliVideoSkipTracker: new policy.BiliVideoSkipTracker(), isPlaying: ref(true), isLoadingAudio: ref(false),
     pendingReplayIndex: () => -1,

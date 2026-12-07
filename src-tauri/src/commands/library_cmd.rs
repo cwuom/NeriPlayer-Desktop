@@ -1,6 +1,7 @@
 use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
 use neri_library::library::{
+    favorite_playlist,
     playlist::{self, PlaylistStore},
     scanner,
 };
@@ -1137,6 +1138,89 @@ pub async fn set_artist_favorite(
     })?;
     let _ = app.emit("playlists-changed", ());
     Ok(following)
+}
+
+fn resolve_playlist_favorite(
+    state: &AppState,
+    playlist: &favorite_playlist::PlaylistFavoriteInput,
+) -> AppResult<favorite_playlist::ResolvedPlaylistFavorite> {
+    let own_bili_mid = state
+        .auth
+        .lock()
+        .bilibili
+        .as_ref()
+        .and_then(|auth| auth.mid);
+    playlist.resolve(own_bili_mid)
+}
+
+/// 收藏 / 取消收藏平台歌单；曲目快照一起存下，同步到其它设备后离线也能打开
+#[tauri::command]
+pub async fn set_playlist_favorite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    playlist: favorite_playlist::PlaylistFavoriteInput,
+    tracks: Vec<TrackInfo>,
+    favorite: bool,
+) -> AppResult<bool> {
+    let resolved = resolve_playlist_favorite(&state, &playlist)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let songs = manager::tracks_to_sync_songs_pub(&tracks);
+    let changed = manager::update_favorite_playlists(|favorites| {
+        if favorite {
+            favorite_playlist::add(favorites, resolved, songs, now);
+            Ok(true)
+        } else {
+            Ok(favorite_playlist::remove(
+                favorites,
+                &resolved.source,
+                &resolved.id,
+                now,
+            ))
+        }
+    })?;
+    if changed {
+        let _ = app.emit("playlists-changed", ());
+    }
+    Ok(favorite)
+}
+
+/// 已收藏的歌单打开后同步最新的名称、封面与曲目；未收藏时什么也不做
+#[tauri::command]
+pub async fn refresh_playlist_favorite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    playlist: favorite_playlist::PlaylistFavoriteInput,
+    tracks: Vec<TrackInfo>,
+) -> AppResult<bool> {
+    let resolved = resolve_playlist_favorite(&state, &playlist)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let songs = manager::tracks_to_sync_songs_pub(&tracks);
+    // 每次打开歌单都会调用：先在副本上试算，没变化就不写库，也不让进行中的同步快照失效
+    let mut preview = manager::load_favorite_playlists()?;
+    if !favorite_playlist::refresh(&mut preview, resolved.clone(), songs.clone(), now) {
+        return Ok(false);
+    }
+    let changed = manager::update_favorite_playlists(|favorites| {
+        Ok(favorite_playlist::refresh(favorites, resolved, songs, now))
+    })?;
+    if changed {
+        let _ = app.emit("playlists-changed", ());
+    }
+    Ok(changed)
+}
+
+#[tauri::command]
+pub async fn is_playlist_favorite(
+    state: State<'_, AppState>,
+    playlist: favorite_playlist::PlaylistFavoriteInput,
+) -> AppResult<bool> {
+    let resolved = resolve_playlist_favorite(&state, &playlist)?;
+    let favorites = manager::load_favorite_playlists()?;
+    Ok(favorite_playlist::is_favorite(
+        &favorites,
+        &resolved.source,
+        &resolved.id,
+    ))
 }
 
 fn merge_followed_artists(

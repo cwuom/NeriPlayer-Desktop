@@ -1,0 +1,66 @@
+// 局域网页签各组件共用：滑块与过渡。挂在 .lt-dialog 下，不影响其它页面
+.lt-dialog {
+  .lan-slider {
+    --fill: 50%;
+    appearance: none;
+    -webkit-appearance: none;
+    height: 22px;
+    background: transparent;
+    cursor: pointer;
+
+    &::-webkit-slider-runnable-track {
+      height: 6px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--md-primary) var(--fill), var(--md-surface-container-highest) var(--fill));
+    }
+
+    &::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 18px;
+      height: 18px;
+      margin-top: -6px;
+      border-radius: 50%;
+      background: var(--md-primary);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-primary) 30%, transparent);
+      transition: box-shadow var(--duration-short) var(--ease-standard), transform var(--duration-short) var(--ease-standard);
+    }
+
+    &:hover::-webkit-slider-thumb { box-shadow: 0 0 0 6px color-mix(in srgb, var(--md-primary) 18%, transparent); }
+    &:active::-webkit-slider-thumb { transform: scale(1.12); }
+    &:focus-visible { outline: none; }
+    &:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--md-surface), 0 0 0 5px var(--md-primary); }
+
+    &:disabled {
+      cursor: default;
+      opacity: 0.45;
+      &::-webkit-slider-thumb { background: var(--md-outline); }
+      &::-webkit-slider-runnable-track {
+        background: linear-gradient(90deg, var(--md-outline) var(--fill), var(--md-surface-container-highest) var(--fill));
+      }
+    }
+  }
+
+  .lan-fade-enter-active,
+  .lan-fade-leave-active { transition: opacity 140ms var(--ease-standard); }
+  .lan-fade-enter-from,
+  .lan-fade-leave-to { opacity: 0; }
+
+  .lan-icon-enter-active,
+  .lan-icon-leave-active {
+    transition: opacity 120ms var(--ease-standard), transform 180ms var(--ease-emphasized);
+  }
+  .lan-icon-enter-from { opacity: 0; transform: scale(0.6) rotate(-30deg); }
+  .lan-icon-leave-to { opacity: 0; transform: scale(0.6) rotate(30deg); }
+
+  .lan-tick-enter-active,
+  .lan-tick-leave-active { transition: opacity 110ms var(--ease-standard), transform 160ms var(--ease-emphasized); }
+  .lan-tick-enter-from { opacity: 0; transform: translateY(6px); }
+  .lan-tick-leave-to { opacity: 0; transform: translateY(-6px); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lan-icon-enter-active,
+    .lan-icon-leave-active,
+    .lan-tick-enter-active,
+    .lan-tick-leave-active { transition: opacity 80ms linear; transform: none; }
+  }
+}

@@ -23,6 +23,7 @@ import { summarizeLogError } from '@/utils/logSanitizer'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
 import { normalizeTrack } from '@/modules/playback/trackModel'
 import type { LyricLine, LyricWord, RepeatMode, TrackInfo } from '@/types/track'
+import { planShuffleModeSteps, runShuffleModeSteps, type ShuffleButtonMode } from '@/modules/playback/heartbeat'
 import {
   BiliVideoSkipTracker, intervalsForBiliVideoSkipPlayback, isBiliVideoSkipTrack, normalizeBiliVideoSkipTarget,
   resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget, type BiliVideoSkipTarget,
@@ -31,11 +32,13 @@ import { createAudioEffects } from './player/audioEffects'
 import { createAudioInfoReaders } from './player/audioInfo'
 import { createCommandSource } from './player/commandSource'
 import { createPlayerEvents } from './player/events'
+import { createHeartbeat } from './player/heartbeat'
 import { createAudioLevel, createProgressDisplay, createSlowLoadingFlag } from './player/playbackIndicators'
 import { createPauseGuard } from './player/pauseGuard'
 import { createPlayerPersistence } from './player/persistence'
 import { createPlaybackPrefetch } from './player/prefetch'
 import { createQueueEditing, createShuffleOrder } from './player/queueEditing'
+import { publishMediaMetadata } from './player/mediaMetadata'
 import { createQueueNavigation } from './player/queueNavigation'
 import { createSleepTimer } from './player/sleepTimer'
 import {
@@ -43,8 +46,10 @@ import {
 } from './player/sourceLoader'
 import { createStreamShare } from './player/streamShare'
 import { tracePlaybackUi } from './player/trace'
+import { lanTakeover } from './player/lanTakeover'
+import { createLanAdoption, createLanRouting, effectivePlaybackRate } from './player/lanRouting'
 import { createTrackEditing } from './player/trackEditing'
-import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot } from './player/types'
+import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot, SeekOptions } from './player/types'
 
 const log = createLogger('player')
 
@@ -196,6 +201,11 @@ export const usePlayerStore = defineStore('player', () => {
     prefetchIntent, prefetchPlaybackTracks, takePrefetchedPlaybackUrl, hasCompleteCachedAudio,
   } = createPlaybackPrefetch(core)
   const {
+    heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle,
+    releaseHeartbeatOwnership, forgetHeartbeatTrack, clearHeartbeatInsertedSongs, restoreHeartbeatState,
+    isHeartbeatInserted,
+  } = createHeartbeat({ ...core, savePlayerState, maybePrefetchNext })
+  const {
     currentStreamUrl, setResolvedStreamUrls, rememberStreamQualities,
     getCurrentStreamUrl, getCurrentStreamUrls, resolveShareableStreamUrls,
   } = createStreamShare(currentTrack, playbackSourceSettings)
@@ -205,7 +215,8 @@ export const usePlayerStore = defineStore('player', () => {
     needsReload: () => _needsReload,
   })
   const {
-    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, discardSupersededReplay,
+    next: nextLocal, previous: previousLocal, toggleShuffle: toggleShuffleOrder, pendingReplayIndex,
+    addToQueueNext: insertQueueNext, discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, handlePlaybackFailure, recoverStalledPlayback,
   } = createQueueNavigation({
     ...core, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
@@ -214,12 +225,73 @@ export const usePlayerStore = defineStore('player', () => {
   })
   const {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
-    toggleRepeatMode, playMode, cyclePlayMode, applyListenTogetherPlaybackMode, localPlaylistIdFor,
-    playAll, shufflePlay, playQueueItem, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
+    toggleRepeatMode: toggleRepeatModeLocal, playMode, cyclePlayMode: cyclePlayModeLocal,
+    applyListenTogetherPlaybackMode, localPlaylistIdFor,
+    playAll: replaceQueueAndPlay, shufflePlay: shuffleQueueAndPlay, playQueueItem: playQueueItemLocal,
+    addToQueueEnd: appendToQueue, moveQueueItem: moveQueueItemLocal,
+    removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
   } = createQueueEditing({
     ...core, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
-    rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
+    rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle: toggleShuffleLocal,
   })
+
+  /** 随机与心动互斥：任何入口开随机前都先关心动（对齐 Android turnOffHeartbeatBeforeShuffle） */
+  async function toggleShuffleLocal() {
+    if (!shuffleEnabled.value) turnOffHeartbeatBeforeShuffle()
+    await toggleShuffleOrder()
+  }
+
+  function playAllLocal(...args: Parameters<typeof replaceQueueAndPlay>) {
+    clearHeartbeatInsertedSongs()
+    replaceQueueAndPlay(...args)
+  }
+
+  /** 歌单「随机播放」也是开随机的入口，心动要先关；队列整体替换，不必还原 */
+  function shufflePlayLocal(...args: Parameters<typeof shuffleQueueAndPlay>) {
+    if (heartbeatEnabled.value) setHeartbeatEnabled(false, { restoreQueue: false })
+    shuffleQueueAndPlay(...args)
+  }
+
+  function addToQueueNextLocal(track: TrackInfo) {
+    releaseHeartbeatOwnership(track, { playNext: true })
+    insertQueueNext(track)
+  }
+
+  function addToQueueEndLocal(track: TrackInfo) {
+    releaseHeartbeatOwnership(track)
+    appendToQueue(track)
+  }
+
+  function removeFromQueueLocal(index: number) {
+    const track = queue.value[index]
+    if (track) forgetHeartbeatTrack(track)
+    removeQueueItem(index)
+  }
+
+  function clearQueueLocal() {
+    clearHeartbeatInsertedSongs()
+    clearQueueItems()
+  }
+
+  // 局域网一起听接管期间，队列与切歌操作都转成房间请求（见 player/lanRouting）
+  const {
+    next, previous, addToQueueNext, addToQueueEnd, playAll, shufflePlay, playQueueItem, moveQueueItem,
+    removeFromQueue, clearQueue, toggleRepeatMode, toggleShuffle, cyclePlayMode,
+  } = createLanRouting({
+    next: nextLocal, previous: previousLocal, addToQueueNext: addToQueueNextLocal, addToQueueEnd: addToQueueEndLocal,
+    playAll: playAllLocal, shufflePlay: shufflePlayLocal, playQueueItem: playQueueItemLocal,
+    moveQueueItem: moveQueueItemLocal, removeFromQueue: removeFromQueueLocal, clearQueue: clearQueueLocal,
+    toggleRepeatMode: toggleRepeatModeLocal, toggleShuffle: toggleShuffleLocal, cyclePlayMode: cyclePlayModeLocal,
+  }, { repeatMode, shuffleEnabled })
+
+  /** 随机键三档（默认 / 随机 / 心动）按计划顺序改两个开关，按钮看到的就是实际生效的 */
+  async function applyShuffleButtonMode(target: ShuffleButtonMode) {
+    await runShuffleModeSteps(planShuffleModeSteps(target, shuffleEnabled.value, heartbeatEnabled.value), {
+      setHeartbeat: setHeartbeatEnabled,
+      // 走路由后的入口：局域网房间里随机由房间决定；计划已先关心动，本地的关心动这里是空操作
+      setShuffle: enabled => shuffleEnabled.value === enabled ? Promise.resolve() : toggleShuffle(),
+    })
+  }
   const {
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
   } = createTrackEditing(currentTrack, queue)
@@ -235,6 +307,8 @@ export const usePlayerStore = defineStore('player', () => {
   const { initEvents, nativeTrackEndCount } = createPlayerEvents({
     currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
     isLoadedRequest: token => token === loadedPlaybackRequestToken,
+    lastCommandSequence: () => lastCommandSequence.value,
+    markNeedsReload: () => { _needsReload = !!currentTrack.value },
     hasPendingSeek: () => pendingSeek !== null,
     isWithinSeekGuard: () => Date.now() < seekGuardUntil,
     isInterpolating: () => _interpIsPlaying,
@@ -528,6 +602,8 @@ export const usePlayerStore = defineStore('player', () => {
     requestedQueueIndex?: number,
     shuffleNavigation = false,
   ) {
+    const lan = lanTakeover()
+    if (lan) { lan.playTrack(track); return }
     if (blockedByListenTogether(commandSource) || blocksLocalSongInRoom(track, commandSource)) return
     const fileMutation = !isRemotePlaybackTrack(track) && audioFileMutations.get(audioFilePathKey(track.audioUrl))
     if (fileMutation) {
@@ -806,6 +882,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function togglePlayPause(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { lan.toggle(); return }
     const mutation = currentAudioFileMutation()
     if (mutation) {
       markCommandSource(commandSource)
@@ -874,6 +952,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function pause(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { if (commandSource === 'local_safety') lan.suspend(); else lan.pause(); return }
     if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {
@@ -935,6 +1015,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function resume(commandSource: PlaybackCommandSource = 'local') {
+    const lan = lanTakeover()
+    if (lan) { lan.resume(); return }
     if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {
@@ -988,7 +1070,14 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  async function seekTo(ms: number, commandSource: PlaybackCommandSource = 'local') {
+  async function seekTo(
+    ms: number,
+    commandSource: PlaybackCommandSource = 'local',
+    options: SeekOptions = {},
+  ) {
+    const lan = lanTakeover()
+    if (lan) { lan.seek(ms); return }
+    const refreshStream = options.refreshStream !== false
     if (blockedByListenTogether(commandSource)) return
     markCommandSource(commandSource)
     const roundedMs = Math.max(0, Math.round(ms))
@@ -1016,7 +1105,8 @@ export const usePlayerStore = defineStore('player', () => {
     // YouTube 直链缺 PoToken、快过期或无法按范围读取时，先换新地址再从目标位置起播（对齐 Android）；
     // 下方 403 的被动重解析保留为兜底
     const seekTrack = currentTrack.value
-    if (seekTrack && shouldRefreshUrlBeforeSeek(getPlaybackSourceKind(seekTrack) === 'youtube', currentStreamUrl.value)) {
+    if (refreshStream && seekTrack
+      && shouldRefreshUrlBeforeSeek(getPlaybackSourceKind(seekTrack) === 'youtube', currentStreamUrl.value)) {
       log.info('Refreshing YouTube stream URL before seek')
       void play(seekTrack, commandSource, safePosMs, true)
       return
@@ -1046,7 +1136,7 @@ export const usePlayerStore = defineStore('player', () => {
       // 直链本身已不可用于该偏移，唯一出路是重新解析 URL 并从目标位置起播
       // （对齐 Android YouTubeSeekRefreshPolicy 的 seek 前刷新语义）
       const message = String((e as Error)?.message ?? e ?? '')
-      if (message.includes('remote range request forbidden')
+      if (refreshStream && message.includes('remote range request forbidden')
         && currentTrack.value && isRemotePlaybackTrack(currentTrack.value)) {
         log.warn('Seek hit forbidden range, re-resolving stream URL:', message)
         void play(currentTrack.value, commandSource, safePosMs, true)
@@ -1087,7 +1177,15 @@ export const usePlayerStore = defineStore('player', () => {
    * - repeat_all: next(force=true) 强制推进
    * - off: 还有下一首则推进，否则停止播放但保留队列
    */
+  async function stopLanAtTrackEnd() {
+    if (sleepTimerMode.value !== 'end_of_track') return
+    await pause('local_safety')
+    cancelSleepTimer()
+  }
+
   async function handleTrackEnded() {
+    // 局域网房间由主控上报播完并决定下一首，本机不推进；播完即停的睡眠定时只停这台设备
+    if (lanTakeover()) return stopLanAtTrackEnd()
     const finishedRequestToken = playbackRequestToken
     // Track End 去重：200ms ticker 可能重复触发
     const trackId = currentTrack.value?.id ?? null
@@ -1116,17 +1214,20 @@ export const usePlayerStore = defineStore('player', () => {
     }
 
     // 睡眠定时器；以下都是播放器自己的推进，不是用户操作
-    const isLast = !shuffleEnabled.value && queueIndex.value >= queue.value.length - 1
     // A queued replay of the current track is a valid reason to advance even at the
     // physical end of the queue with repeat off.
     const hasPendingReplay = !shuffleEnabled.value && pendingReplayIndex() >= 0
+    // 与 next(false) 的判断一致：随机播放的未播池耗尽时它会直接返回，不能当作还有下一首
+    const canAdvance = shuffleEnabled.value
+      ? shuffleFuture.value.length > 0 || shuffleBag.value.length > 0
+      : queueIndex.value < queue.value.length - 1 || hasPendingReplay
     if (sleepTimerMode.value === 'end_of_track') {
       await pause('local_safety')
       cancelSleepTimer()
       return
     }
     if (sleepTimerMode.value === 'end_of_queue') {
-      if (isLast && !hasPendingReplay && repeatMode.value !== 'all') {
+      if (!canAdvance && repeatMode.value !== 'all') {
         await pause('local_safety')
         cancelSleepTimer()
         return
@@ -1143,15 +1244,39 @@ export const usePlayerStore = defineStore('player', () => {
       await next(true, 'local_safety')
     } else {
       // 顺序播放：还有下一首则推进，否则停止
-      if (shuffleEnabled.value || queueIndex.value < queue.value.length - 1 || hasPendingReplay) {
+      if (canAdvance) {
         await next(false, 'local_safety')
       } else {
         // 停止播放但保留队列（对齐 Android stopPlaybackPreservingQueue）
         await pause('local_safety')
-        positionMs.value = 0
+        if (finishedRequestToken !== playbackRequestToken) return
+        // 后端还停在曲尾：只把界面归零的话，再按播放会立刻又播完。
+        // 暂停态下倒回开头，换新地址会直接起播，这里不允许
+        await seekTo(0, 'local_safety', { refreshStream: false })
       }
     }
   }
+
+  // 房间状态接管播放器显示（见 player/lanRouting）
+  const { adoptLanPlayback } = createLanAdoption(core, {
+    publishMetadata: publishMediaMetadata,
+    setRenderedPosition: (position) => { setRenderedPosition(position) },
+    commitBackendPosition: (position) => commitBackendPosition(position, undefined, true),
+    adoptGeneration: (generation, trackKey) => {
+      // 后端代际只增不减，较小的值来自已经过期的快照
+      if (generation <= playbackRequestToken) return
+      playbackRequestToken = generation
+      loadedPlaybackRequestToken = generation
+      loadedPlaybackTrackKey.value = trackKey
+      // 上一代（本机播放）还没确认的 seek 不能拿来过滤房间推来的位置
+      deferredPlaybackSeek = null
+      pendingSeek = null
+      seekGuardUntil = 0
+    },
+    markNeedsReload: (value) => { _needsReload = value },
+    startClock: startInterpolationFromRenderedPosition,
+    stopClock: () => { _interpIsPlaying = false; freezeRenderedPosition() },
+  })
 
   // 播放速度
   const playbackSpeed = ref(normalizePlaybackSpeed(settings.playbackSpeed))
@@ -1160,8 +1285,7 @@ export const usePlayerStore = defineStore('player', () => {
   let listenTogetherSyncRateMultiplier: number | null = null
 
   function effectivePlaybackSpeed(): number {
-    const multiplier = listenTogetherSyncRateMultiplier ?? 1
-    return Math.max(0.1, Math.min(4, playbackSpeed.value * multiplier))
+    return effectivePlaybackRate(playbackSpeed.value, listenTogetherSyncRateMultiplier)
   }
 
   function setListenTogetherSyncPlaybackRate(multiplier: number | null) {
@@ -1231,6 +1355,10 @@ export const usePlayerStore = defineStore('player', () => {
       else await invoke('set_loudness_gain', { gainMb: loudnessGainMb.value })
     }).catch(error => log.warn(`playback ${parameter} not applied:`, error))
     return vinylEffectApplyChain
+  }
+  /** WASAPI 独占开关；name 为当前选中的输出设备，后端据此强制重建输出流 */
+  function setAudioExclusiveMode(enabled: boolean, name: string | null) {
+    return invoke('set_audio_exclusive_mode', { enabled, name })
   }
   async function setVinylEffect(enabled: boolean) {
     vinylEffectEnabled.value = enabled
@@ -1347,6 +1475,8 @@ export const usePlayerStore = defineStore('player', () => {
 
     const restored: Array<[string, Promise<unknown>]> = [
       ['volume', invoke('set_volume', { level: volume.value })],
+      // 先登记独占开关，随后的设备恢复（或这里的强制重建）才会按独占建流
+      ['exclusive output', setAudioExclusiveMode(settings.audioExclusiveMode, settings.audioOutputDevice || null)],
       ['output device', invoke('set_audio_output_device', { name: settings.audioOutputDevice || null })
         .catch((error) => {
           log.warn('preferred output device unavailable, using the system default:', error)
@@ -1373,7 +1503,9 @@ export const usePlayerStore = defineStore('player', () => {
     const key = audioFilePathKey(filePath)
     if (audioFileMutations.has(key)) throw new Error('An operation on this audio file is already in progress')
     const track = currentTrack.value
-    const usesFile = !!track && (
+    // 局域网房间接管时引擎播的是房间下发的音频：只释放文件，不重置也不恢复本地播放，
+    // 否则恢复会变成在房间里重新点这首，所有人从头播放
+    const usesFile = !!track && !lanTakeover() && (
       (!isLoadingAudio.value && loadedPlaybackRequestToken === playbackRequestToken && audioFilePathKey(_currentLoadedFromDownloadPath) === key)
       || audioFilePathKey(track.audioUrl) === key
       || (isLoadingAudio.value && audioFilePathKey(downloadedTrackForPlayback(track)?.filePath) === key)
@@ -1459,6 +1591,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   // 初始化：恢复持久化状态
   loadPlayerState()
+  restoreHeartbeatState()
   void applyPersistedSettings()
   void loadDecoderCapabilities()
 
@@ -1467,9 +1600,11 @@ export const usePlayerStore = defineStore('player', () => {
     queueDisplayIndices, queueDisplayCurrentIndex,
     repeatMode, shuffleEnabled, volume, lyrics, playError, isLoadingAudio, isLoadingAudioSlow,
     hasPlaybackSession, loadedPlaybackTrackKey,
+    heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, applyShuffleButtonMode,
+    isHeartbeatInserted,
     audioLevel, beatImpulse, audioInfo, isPlayingFromDownload, isPlayingFromCache,
     lastCommandSource, lastCommandSequence, lastSeekCommand, isRemoteSyncGuardActive, nativeTrackEndCount,
-    playbackSpeed, playbackPitch, vinylEffectEnabled, effectivePlaybackPitch, setVinylEffect,
+    playbackSpeed, playbackPitch, vinylEffectEnabled, effectivePlaybackPitch, setVinylEffect, setAudioExclusiveMode,
     currentStreamUrl, sleepTimerMode, sleepRemainingSeconds,
     loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands, hasActiveEffects,
     audioEffects, audioEffectsProfile, audioEffectsOutputDevice, updateAudioEffects, updateAudioEffectsProfile,
@@ -1478,7 +1613,9 @@ export const usePlayerStore = defineStore('player', () => {
     deleteAudioEffectsPreset, exportAudioEffectsPreset, importAudioEffectsPreset, importAutoEq, refreshAudioEffectsStats,
     progress, interpolatedPositionMs, interpolatedProgress, livePositionMs, isPlaybackClockAdvancing, effectivePlaybackSpeed,
     currentTimeFormatted, durationFormatted,
-    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous,
+    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
+    // 入房前交给后端对齐代际基线（见 lan_cmd）
+    playbackGenerationFloor: () => playbackRequestToken,
     flushPlayerState,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,

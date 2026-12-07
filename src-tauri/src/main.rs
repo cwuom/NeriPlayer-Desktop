@@ -7,9 +7,10 @@ use neri_player_desktop::commands::discover::{
     comment_cmd, explore_cmd, recommend_cmd, search_cmd,
 };
 use neri_player_desktop::commands::{
-    auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, library_cmd,
-    listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd, playback_fallback_cmd, player_cmd,
-    settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd, user_data_cmd,
+    auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, lan_cmd,
+    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd,
+    playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd,
+    update_cmd, user_data_cmd,
 };
 use neri_player_desktop::state::AppState;
 use std::sync::mpsc;
@@ -55,13 +56,21 @@ fn classify_playback_finish(
 fn main() {
     // 崩溃收集必须最早安装：之后任何线程 panic 都会把现场落盘
     neri_player_desktop::logging::install_panic_hook(env!("CARGO_PKG_VERSION"));
+    // 主线程 panic（setup 失败等）会让进程直接退出，落盘后再弹出可见的说明
+    neri_player_desktop::startup::install_fatal_error_dialog();
+    // 访问违例这类原生崩溃不经过 panic 钩子，单独落盘
+    neri_player_desktop::startup::native_crash::install(env!("CARGO_PKG_VERSION"));
+    // 崩溃报告只读已收集好的系统信息，尽早在后台收一份
+    neri_player_desktop::startup::system_info::prefetch();
     // 播放引擎的远程拉流与 Tauri 命令共用同一 tokio 运行时，reqwest 连接池不跨运行时
     neri_playback::runtime::install(tauri::async_runtime::handle().inner().clone());
-    // 强制 WebView2 (Chromium) 启用 GPU 硬件加速
-    // 仅 Windows 生效：WEBVIEW2_* 对 macOS 的 WKWebView、Linux 的 WebKitGTK 均为 no-op
-    #[cfg(target_os = "windows")]
-    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        "--enable-gpu --enable-gpu-rasterization --enable-zero-copy --enable-features=CanvasOopRasterization");
+    // WebView2 的渲染方式：默认交给 Chromium 按显卡与驱动决定。以前对所有机器强开 GPU 光栅化与
+    // zero-copy，绕过了 Chromium 的驱动黑名单，部分显卡（反馈多为 AMD）上 GPU 进程起不来、界面
+    // 出不来。上次启动失败、按住 Shift 或带 --safe-mode 时改用兼容渲染（关闭硬件加速）
+    let launch = neri_player_desktop::startup::guard::begin(env!("CARGO_PKG_VERSION"));
+    // 没有可用的 WebView2 运行时就问用户要不要现在装上；必须在建 Tauri 应用之前，
+    // Tauri 建应用时就记下了运行时在不在
+    let runtime_install_note = neri_player_desktop::startup::webview_runtime::ensure_installed();
 
     // Linux NVIDIA 私有驱动：在 GTK/WebKit 初始化前应用兼容设置，消除页面切换闪烁。
     // 默认关闭 DMA-BUF atlas 并改用定时 vblank（仍走 DMA-BUF 硬件合成，不强制 SHM）；
@@ -74,10 +83,15 @@ fn main() {
     // NERI_DISABLE_NVIDIA_QUIRK=1 to skip this layer. Explicit env vars always win.
     #[cfg(target_os = "linux")]
     neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds();
+    // WebKitGTK 2.54.x 的 Skia 合成器会让过渡与动态背景闪烁，与显卡无关，所有 Linux 都要在 WebView 启动前处理
+    #[cfg(target_os = "linux")]
+    neri_player_desktop::linux_webkit_compositor::apply_skia_compositor_workaround();
 
     // 在其余插件之前初始化统一日志：启动期直接读取持久化设置决定
     // 是否写文件与日志级别（此时尚无 app handle）
     let log_cfg = neri_player_desktop::logging::load_bootstrap_config();
+    let mut context = tauri::generate_context!();
+    neri_player_desktop::startup::apply_graphics_mode(context.config_mut(), launch.mode);
 
     tauri::Builder::default()
         // 单实例保护必须最先注册：双实例会共享 deviceId 与 causal counter，
@@ -96,10 +110,23 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new())
+        .manage(neri_player_desktop::lan::LanService::default())
+        .manage(update_cmd::UpdaterState::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             // 日志插件初始化时把 max_level 放到了 Trace，这里收回到设置的级别
             neri_player_desktop::logging::set_runtime_level(log_cfg.level);
+            neri_player_desktop::startup::log_launch(&launch);
+            if let Some(note) = &runtime_install_note {
+                log::info!(target: "webview", "{note}");
+            }
+            // 主窗口在这里建（配置里 create: false）：WebView2 建不起来时先自救，不让 Tauri 直接 panic。
+            // 下面用到主窗口的都要排在它后面
+            neri_player_desktop::startup::main_window::create(app);
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window("main") {
+                neri_player_desktop::startup::webview_watch::install(&handle, &win);
+            }
 
             #[cfg(target_os = "linux")]
             if let Some(quirk) = neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds() {
@@ -110,6 +137,12 @@ fn main() {
                     quirk.dmabuf_atlas_disabled, quirk.vblank_timer_forced, quirk.dmabuf_shm_forced,
                     quirk.dmabuf_disabled, quirk.software_compositing,
                 );
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let (version, decision) =
+                    neri_player_desktop::linux_webkit_compositor::apply_skia_compositor_workaround();
+                log::info!(target: "linux-graphics", "WebKitGTK {version:?}: skia compositor {decision:?}");
             }
 
             // 安装包把 FFmpeg 放在资源目录的 ffmpeg/ 下，各平台、各包格式的位置由 Tauri 给出
@@ -131,6 +164,13 @@ fn main() {
             if let Err(error) = preload {
                 log::warn!(target: "audio-decoder", "could not start FFmpeg preloading: {error}");
             }
+            // 上次应用内更新让位出来的旧文件，旧进程退出后才删得掉
+            if let Err(error) = std::thread::Builder::new()
+                .name("update-cleanup".into())
+                .spawn(update_cmd::cleanup_after_update)
+            {
+                log::warn!(target: "update", "could not start update cleanup: {error}");
+            }
 
             // macOS 使用原生红绿灯（Overlay 标题栏）；Windows/Linux 移除原生装饰，
             // 由前端 TitleBar.vue 自绘窗口控制。配置里 decorations 默认为 true 以
@@ -145,8 +185,15 @@ fn main() {
                 pause_rendering_while_minimized(win);
             }
 
-            // 系统托盘：关闭主窗口后收进托盘继续播放
-            tray_cmd::setup(app)?;
+            // 系统托盘：关闭主窗口后收进托盘继续播放。托盘建不出来（资源管理器没起来、精简版系统）
+            // 不该让整个应用打不开，没有托盘时关闭主窗口改为直接退出
+            if let Err(error) = tray_cmd::setup(app) {
+                log::error!(target: "tray", "system tray unavailable, continuing without it: {error}");
+            }
+            neri_player_desktop::startup::reveal_main_window_when_stuck(&handle);
+            if let Some(win) = app.get_webview_window("main") {
+                neri_player_desktop::taskbar_thumbbar::install(&handle, &win);
+            }
 
             // 本地音乐库：读索引、开始监视文件夹，后台做一次增量校对
             neri_library::library::local_index::start(neri_player_desktop::events::event_sink(&handle));
@@ -282,9 +329,14 @@ fn main() {
                     }
 
                     // 快速快照（锁持有 <1μs）
-                    let snapshot = {
-                        let player = state.player.lock();
-                        player.current_path.is_some().then(|| {
+                    let (snapshot, output_removed_generation, lost_session_generation) = {
+                        let mut player = state.player.lock();
+                        // 先对齐拔出耳机导致的暂停，下面的快照才是暂停态
+                        let output_removed_generation = player
+                            .take_output_removed_pause()
+                            .then(|| player.loaded_generation().unwrap_or(0));
+                        let lost_session_generation = player.take_lost_output_session();
+                        let snapshot = player.current_path.is_some().then(|| {
                             (
                                 player.is_playing,
                                 player.position_ms(),
@@ -293,8 +345,23 @@ fn main() {
                                 player.ended_transition(),
                                 player.shared_audio_level.clone(),
                             )
-                        })
+                        });
+                        (snapshot, output_removed_generation, lost_session_generation)
                     }; // <- 锁在此释放
+
+                    if let Some(request_generation) = output_removed_generation {
+                        let _ = handle_ticker.emit(
+                            "player:output-device-removed",
+                            serde_json::json!({ "requestGeneration": request_generation }),
+                        );
+                    }
+                    // 暂停态下输出会话重建失败被丢弃：让前端下次继续时重新装载
+                    if let Some(request_generation) = lost_session_generation {
+                        let _ = handle_ticker.emit(
+                            "player:output-session-lost",
+                            serde_json::json!({ "requestGeneration": request_generation }),
+                        );
+                    }
 
                     // 托盘更新会等主线程执行，必须在 player 锁外调用
                     tray_cmd::sync_playing(
@@ -414,6 +481,11 @@ fn main() {
                         let stalled = (finish_state == PlaybackFinishState::Stalled)
                             .then_some((queried_generation, queried_transition));
                         if stalled.is_some() && stalled != last_stalled {
+                            if let Some(generation) = queried_generation {
+                                handle_ticker
+                                    .state::<neri_player_desktop::lan::LanService>()
+                                    .playback_stalled(generation);
+                            }
                             let _ = handle_ticker.emit(
                                 "player:playback-stalled",
                                 serde_json::json!({
@@ -424,6 +496,11 @@ fn main() {
                         }
                         last_stalled = stalled;
                         if finished {
+                            if let Some(generation) = queried_generation {
+                                handle_ticker
+                                    .state::<neri_player_desktop::lan::LanService>()
+                                    .track_ended(generation);
+                            }
                             let _ = handle_ticker.emit(
                                 "player:track-ended",
                                 serde_json::json!({
@@ -469,9 +546,11 @@ fn main() {
             player_cmd::pause,
             player_cmd::resume,
             player_cmd::toggle_play_pause,
+            player_cmd::confirm_output_removed_pause,
             player_cmd::set_volume,
             player_cmd::list_audio_output_devices,
             player_cmd::set_audio_output_device,
+            player_cmd::set_audio_exclusive_mode,
             player_cmd::seek,
             player_cmd::stop,
             player_cmd::set_speed,
@@ -531,6 +610,9 @@ fn main() {
             library_cmd::record_lyric_override,
             library_cmd::list_favorite_playlists,
             library_cmd::set_artist_favorite,
+            library_cmd::set_playlist_favorite,
+            library_cmd::refresh_playlist_favorite,
+            library_cmd::is_playlist_favorite,
             library_cmd::import_followed_artists,
             library_cmd::get_bili_artist_detail,
             library_cmd::get_bili_artist_contents,
@@ -561,6 +643,7 @@ fn main() {
             lyrics_cmd::match_lyrics,
             settings_cmd::get_settings,
             settings_cmd::ui_scale_supported,
+            settings_cmd::align_traffic_lights,
             settings_cmd::save_settings,
             settings_cmd::get_app_data_dir,
             settings_cmd::import_background_image,
@@ -575,6 +658,10 @@ fn main() {
             settings_cmd::get_build_info,
             settings_cmd::get_linux_graphics_compat,
             settings_cmd::claim_linux_first_run_notice,
+            settings_cmd::startup_ready,
+            settings_cmd::get_graphics_status,
+            settings_cmd::set_graphics_mode,
+            settings_cmd::take_graphics_notice,
             settings_cmd::get_system_accent_color,
             settings_cmd::probe_platform_connectivity,
             debug_cmd::get_recent_logs,
@@ -587,6 +674,10 @@ fn main() {
             debug_cmd::debug_trigger_crash,
             storage_cmd::get_storage_usage,
             storage_cmd::clear_storage_cache,
+            storage_cmd::get_media_cache_dir,
+            storage_cmd::set_media_cache_dir,
+            storage_cmd::reset_media_cache_dir,
+            storage_cmd::open_media_cache_dir,
             auth_cmd::login_netease,
             auth_cmd::login_bilibili,
             auth_cmd::login_youtube,
@@ -599,6 +690,7 @@ fn main() {
             recommend_cmd::get_recommended_playlists,
             recommend_cmd::get_recommended_songs,
             recommend_cmd::get_netease_home_section,
+            recommend_cmd::get_netease_heartbeat_songs,
             recommend_cmd::get_user_playlists,
             recommend_cmd::get_user_account,
             recommend_cmd::get_home_feed,
@@ -646,6 +738,20 @@ fn main() {
             download_cmd::set_download_dir,
             download_cmd::get_default_download_dir,
             download_cmd::reveal_file,
+            lan_cmd::lan_state,
+            lan_cmd::lan_host,
+            lan_cmd::lan_join,
+            lan_cmd::lan_leave,
+            lan_cmd::lan_discovery,
+            lan_cmd::lan_request_playback,
+            lan_cmd::lan_queue_edit,
+            lan_cmd::lan_set_permissions,
+            lan_cmd::lan_set_volume,
+            lan_cmd::lan_nudge,
+            lan_cmd::lan_sync,
+            lan_cmd::lan_suspend,
+            lan_cmd::lan_publish_source,
+            lan_cmd::lan_source_failed,
             listen_together_cmd::lt_create_room,
             listen_together_cmd::lt_join_room,
             listen_together_cmd::lt_get_room_state,
@@ -684,6 +790,11 @@ fn main() {
             tray_cmd::tray_popup_ready,
             tray_cmd::tray_popup_action,
             tray_cmd::quit_app,
+            tray_cmd::tray_available,
+            update_cmd::update_check,
+            update_cmd::update_download,
+            update_cmd::update_cancel,
+            update_cmd::update_install,
             mouse_cmd::set_global_mouse_shortcuts,
             ]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
@@ -702,9 +813,13 @@ fn main() {
                 app_handler(invoke)
             }
         })
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
+        .build(context)
+        // 单实例检查在 build() 里，二次启动已经在那里退出：走到这里的是唯一的实例，从现在起记作一次启动
+        .inspect(|_| neri_player_desktop::startup::guard::mark_primary_instance())
+        .unwrap_or_else(|error| neri_player_desktop::startup::exit_on_startup_failure(error))
         .run(|app_handle, event| match event {
+            // 窗口与 setup 都已成功，之后的致命错误不再算启动失败
+            tauri::RunEvent::Ready => neri_player_desktop::startup::mark_started(),
             tauri::RunEvent::ExitRequested { .. } => {
                 // 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
                 // Set-Cookie 轮换令牌若不落盘，下次启动会重放旧令牌导致偶发掉登录（AU-05）
@@ -715,8 +830,9 @@ fn main() {
                 label,
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
-            } if label == "main" => {
+            } if label == "main" && tray_cmd::is_available() => {
                 // 关闭主窗口 = 收进托盘，播放继续；是否改为退出由前端按设置决定（quit_app）。
+                // 没有托盘时不拦截：前端挂上后由它走退出流程（tray_available），没挂上就直接关窗退出。
                 // prevent_close 在 GTK 层真正取消 delete-event，不会重发；前端若在 JS 侧
                 // hide()/close() 回退会与平台关闭状态互扰，在 WebKitGTK 下造成
                 // CloseRequested 死循环并拖垮 GPU 上下文。桌面歌词、托盘面板照常关闭销毁
@@ -727,7 +843,21 @@ fn main() {
                 label,
                 event: WindowEvent::Focused(true),
                 ..
-            } if label == "main" => tray_cmd::main_window_focused(app_handle),
+            } if label == "main" => {
+                reapply_traffic_lights(app_handle);
+                tray_cmd::main_window_focused(app_handle)
+            }
+            // AppKit 在改尺寸、换屏、切换外观后会把红绿灯放回默认位置
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::WindowEvent {
+                label,
+                event:
+                    WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+                    | WindowEvent::ThemeChanged(_)
+                    | WindowEvent::Focused(false),
+                ..
+            } if label == "main" => reapply_traffic_lights(app_handle),
             tauri::RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::Destroyed,
@@ -805,9 +935,34 @@ fn window_command_allowed(label: &str, command: &str) -> bool {
             ))
 }
 
+/// 把主窗口红绿灯重新摆回 tauri.conf.json 里配置的位置（非 macOS 为空操作）
+fn reapply_traffic_lights(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if let Some((x, _)) = neri_player_desktop::macos_traffic_lights::configured_position(app) {
+        neri_player_desktop::macos_traffic_lights::apply(&window, x);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{classify_playback_finish, PlaybackFinishState};
+
+    /// macOS 14+ 的 WKWebView 默认在窗口隐藏后挂起整个页面进程：收进托盘时前端计时器全停，
+    /// 挂起久了再显示窗口会停在一片背景色上。主窗口必须关掉这项挂起，帧循环已按
+    /// document.hidden 自行暂停，不会因此空转
+    #[test]
+    fn main_window_is_not_suspended_while_hidden() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let windows = config["app"]["windows"].as_array().expect("windows");
+        let main = windows
+            .iter()
+            .find(|window| window["label"].as_str().unwrap_or("main") == "main")
+            .expect("main window");
+        assert_eq!(main["backgroundThrottling"], "disabled");
+    }
 
     #[test]
     fn desktop_lyrics_window_only_reads_its_snapshot() {

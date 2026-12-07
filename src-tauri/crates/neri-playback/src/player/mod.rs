@@ -33,13 +33,20 @@ use neri_common::error::{AppError, AppResult};
 // 按职责拆分的子模块，通过 `use super::*` 共享本模块的类型与常量
 mod control_loop;
 mod engine;
+mod exclusive_format;
 mod loudness;
 mod output;
 mod output_device;
 mod pipeline;
 mod resample;
+pub mod start_gate;
 mod transition;
+#[cfg(target_os = "windows")]
+mod wasapi_exclusive;
 use control_loop::*;
+pub use exclusive_format::{
+    exclusive_output_requested, set_exclusive_output, EXCLUSIVE_OUTPUT_SUPPORTED,
+};
 use loudness::*;
 use output::*;
 use output_device::*;
@@ -94,9 +101,19 @@ impl GenerationToken {
 
 struct GrowingSourceLifetime(GrowingAudioReader);
 
+impl GrowingSourceLifetime {
+    fn new(reader: GrowingAudioReader) -> Self {
+        reader.attach_source();
+        Self(reader)
+    }
+}
+
 impl Drop for GrowingSourceLifetime {
     fn drop(&mut self) {
-        self.0.abort();
+        // 换源时新源可能沿用同一块缓冲：只有最后一个源释放才中止
+        if self.0.detach_source() {
+            self.0.abort();
+        }
     }
 }
 
@@ -111,8 +128,16 @@ enum AudioSource {
 impl AudioSource {
     fn growing(reader: GrowingAudioReader, hint: u64) -> Self {
         // seek 重建会共享下载缓冲，只有最后一个源释放时才停止生产者
-        let lifetime = Arc::new(GrowingSourceLifetime(reader.clone()));
+        let lifetime = Arc::new(GrowingSourceLifetime::new(reader.clone()));
         Self::Growing(reader, hint, lifetime)
+    }
+
+    /// 远程流边播边读写的磁盘缓存条目：换缓存目录时不能搬走或删掉它的文件
+    fn cache_entry_id(&self) -> Option<String> {
+        match self {
+            Self::Remote(reader, _) => reader.cache_entry_id(),
+            Self::Bytes(..) | Self::File(..) | Self::Growing(..) => None,
+        }
     }
 
     fn duration_hint_ms(&self) -> u64 {
@@ -267,20 +292,39 @@ enum AudioCmd {
     OutputDevicesListed {
         available: Vec<String>,
         default: Option<String>,
+        /// Linux 声音服务器下播放中在用的默认 sink 已消失（ALSA 枚举看不出来）
+        sound_server_sink_removed: bool,
+        /// 这轮观察开始时的共享播放代际，用来排除已被新播放请求取代的观察
+        observed_playback_generation: u64,
     },
     /// 输出设备失效（拔掉耳机/蓝牙断连等，由 cpal 流错误回调上报）。
     /// 控制线程收到后丢弃缓存的设备档案并以当前默认设备原地重建会话
     DeviceLost {
         playback_generation: u64,
         session_cancelled: Arc<AtomicBool>,
+        /// 设备本身没了（而不是流出了别的错）：正在播放就先暂停，不能改从外放出声
+        device_removed: bool,
     },
 }
+
+/// 控制线程因输出设备被拔出而自行暂停的那一刻；引擎据此把 `is_playing` 对齐为暂停
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OutputRemovedPause {
+    playback_generation: u64,
+    transition_generation: u64,
+}
+
+type OutputRemovedSignal = Arc<Mutex<Option<OutputRemovedPause>>>;
+
+/// 输出会话重建失败、会话已被丢弃的那次播放代际
+type OutputSessionLostSignal = Arc<Mutex<Option<u64>>>;
 
 #[derive(Clone)]
 pub struct PlaybackStarted {
     pub duration_ms: u64,
     pub clock: Arc<PlaybackClock>,
     pub audio_info: SourceAudioInfo,
+    pub cache_entry: Option<String>,
 }
 
 pub struct PlaybackClock {
@@ -396,7 +440,7 @@ impl PlaybackShared {
 
 struct PlaybackSession {
     source: AudioSource,
-    stream: Stream,
+    stream: OutputStream,
     shared: Arc<PlaybackShared>,
     worker: Option<JoinHandle<()>>,
     duration_ms: u64,
@@ -409,6 +453,8 @@ struct OutputDeviceProfile {
     config: StreamConfig,
     sample_format: SampleFormat,
     name: String,
+    /// 打开时是否请求了独占输出，切换开关后通过强制重建生效
+    exclusive: bool,
 }
 
 impl OutputDeviceProfile {
@@ -444,6 +490,7 @@ impl OutputDeviceProfile {
             config,
             sample_format,
             name,
+            exclusive: EXCLUSIVE_OUTPUT_SUPPORTED && exclusive_output_requested(),
         })
     }
 }
@@ -465,9 +512,7 @@ impl PlaybackSession {
         self.shared.paused.store(false, Ordering::Release);
         // 唤醒可能在暂停态长睡的解码线程（见 spawn_decode_worker 的暂停等待）
         self.shared.wake.notify_all();
-        self.stream
-            .play()
-            .map_err(|error| format!("Could not start audio output: {error}"))
+        self.stream.play()
     }
 
     fn pause(&self) {
@@ -481,9 +526,21 @@ impl PlaybackSession {
         self.shared.cancelled.store(true, Ordering::Release);
         self.shared.wake.notify_all();
         let _ = self.stream.pause();
+        // stop 是会话终态，此后只会读它的 source 重建新会话（seek 回滚也是）。
+        // 独占流不能等会话 drop 才归还设备，否则同一设备上的新会话打不开
+        self.stream.release_exclusive();
         if let Some(worker) = self.worker.take() {
             finish_decode_worker(&self.source, &self.shared, worker);
         }
+    }
+
+    fn holds_output_exclusively(&self) -> bool {
+        self.stream.holds_device_exclusively()
+    }
+
+    /// 为新流让出设备、保留会话本身（源、时钟、响度），失败时仍能据此重建
+    fn release_output_before_reopen(&mut self, next_exclusive: bool) -> bool {
+        self.stream.release_before_reopen(next_exclusive)
     }
 
     fn is_empty(&self) -> bool {
@@ -517,6 +574,8 @@ pub struct PlayerEngine {
     pub volume: f32,
     pub speed: f32,
     pub current_path: Option<String>,
+    /// 当前远程流使用的磁盘缓存条目，见 [`AudioSource::cache_entry_id`]
+    pub current_cache_entry: Option<String>,
     pub duration_ms: u64,
     pub shared_audio_level: Arc<Mutex<SharedAudioLevel>>,
     effects: Arc<EffectsControl>,
@@ -527,6 +586,12 @@ pub struct PlayerEngine {
     ended_transition: Option<u64>,
     clock: Option<Arc<PlaybackClock>>,
     audio_info: Option<SourceAudioInfo>,
+    output_removed: OutputRemovedSignal,
+    /// 因拔出而暂停后的切换代际；seek 会带着它前进，其余控制推进代际即失效
+    output_removed_transition: Option<u64>,
+    /// 两段式淡入继续已发出、尚未 commit_fade_resume 时的切换代际
+    fade_resume_transition: Option<u64>,
+    output_session_lost: OutputSessionLostSignal,
 }
 
 impl Default for PlayerEngine {

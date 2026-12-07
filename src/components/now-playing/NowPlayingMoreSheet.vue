@@ -28,6 +28,7 @@ import { useLyricOffsetControls } from './useLyricOffsetControls'
 import { useLyricsEditing } from './useLyricsEditing'
 import { useTrackInfoEditing } from './useTrackInfoEditing'
 import { useTrackNavigation } from './useTrackNavigation'
+import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 
 const log = createLogger('now-playing')
 
@@ -35,6 +36,7 @@ const player = usePlayerStore()
 const settings = useSettingsStore()
 const toast = useToastStore()
 const currentLyrics = useCurrentLyricsStore()
+const { canDislike, dislikeLabel, toggleDislike, isDisliked } = useHeartbeatDislike()
 const { t } = useI18n()
 
 const context = useNowPlayingSheetContext()
@@ -43,6 +45,16 @@ const {
   albumName, commentTarget, quality, shareSong, openQualitySwitcher, openBiliVideoSkip,
   openListenTogetherFromMore, openComments, openAudioEffectsSettings,
 } = context
+// 搜索、编辑这类需要输入的子视图常驻（#53）：点面板外不关闭，只轻晃一下提示，用 × 或 Esc 关闭
+const PERSISTENT_SHEET_VIEWS = new Set(['lyrics-fill', 'search', 'editinfo', 'lyrics-editor'])
+const sheetPersistent = computed(() => PERSISTENT_SHEET_VIEWS.has(moreSheetView.value))
+const sheetNudge = ref(false)
+
+function onMoreOverlayClick() {
+  if (sheetPersistent.value) sheetNudge.value = true
+  else showMoreSheet.value = false
+}
+
 const { currentSource, switchableQualities, canSwitchCurrentAudioQuality, currentQualityKey, setQualityKey, currentAudioQualityLabel } = quality
 
 const {
@@ -109,6 +121,9 @@ function openLyricsFill() {
   openLyricMatch('track')
 }
 
+// 正在播放页的「自动匹配核对」提示直接打开歌词匹配
+defineExpose({ openLyricsFill })
+
 const isQualitySwitching = ref(false)
 
 async function switchQuality(key: string) {
@@ -138,8 +153,18 @@ async function switchQuality(key: string) {
   <!-- 更多选项面板（对齐 Android MoreOptionsSheet） -->
   <Teleport to="body">
     <Transition name="more-sheet">
-    <div v-if="player.hasPlaybackSession && showMoreSheet" class="np-more-overlay" @click="showMoreSheet = false">
-      <div class="np-more-sheet" @click.stop>
+    <div v-if="player.hasPlaybackSession && showMoreSheet" class="np-more-overlay" @click="onMoreOverlayClick">
+      <div class="np-more-sheet" :class="{ 'np-more-sheet--nudge': sheetNudge, 'np-more-sheet--wide': sheetPersistent }" @click.stop @animationend="sheetNudge = false">
+        <button
+          v-if="sheetPersistent"
+          type="button"
+          class="np-more-close"
+          :title="t('common.close')"
+          :aria-label="t('common.close')"
+          @click="showMoreSheet = false"
+        >
+          <span class="material-symbols-rounded">close</span>
+        </button>
 
         <Transition :name="moreSheetTransition" mode="out-in">
         <div :key="moreSheetView" class="np-more-sheet-content">
@@ -170,6 +195,17 @@ async function switchQuality(key: string) {
                 <span class="np-more-list-headline">{{ t('player.comments') }}</span>
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
+            </button>
+            <button
+              v-if="canDislike(player.currentTrack)"
+              class="np-more-list-item"
+              :aria-pressed="isDisliked(player.currentTrack)"
+              @click="toggleDislike(player.currentTrack)"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: isDisliked(player.currentTrack) }">thumb_down</span>
+              <div class="np-more-list-info">
+                <span class="np-more-list-headline">{{ dislikeLabel(player.currentTrack) }}</span>
+              </div>
             </button>
           </div>
 

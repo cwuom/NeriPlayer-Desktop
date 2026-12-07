@@ -21,6 +21,11 @@ extern "C" {
 #include <libavutil/samplefmt.h>
 }
 
+// 旧版 MSVCP140.dll 上 constexpr 构造的 std::mutex 一加锁就崩，宏由 build.rs 注入
+#if defined(_MSC_VER) && !defined(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+#error "_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR must be defined for MSVC builds"
+#endif
+
 #include <atomic>
 #include <cmath>
 #include <cstdarg>

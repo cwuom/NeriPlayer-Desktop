@@ -26,6 +26,11 @@ export type SettingsSectionId =
   | 'about'
 
 const SETTINGS_UI_STATE_KEY = 'neri:settings-ui-state'
+/** 路由 `focus` 参数对应的设置项标题文案键：兼容渲染提示里的「打开设置」直接定位到那一项 */
+const ROUTE_FOCUS_TITLES: Record<string, string> = {
+  'graphics-mode': 'settings.graphics_compat_mode',
+}
+const PAGE_LEVEL_SECTIONS = new Set(['playback', 'listen_together', 'effects', 'quality', 'storage', 'backup', 'lyrics', 'desktop_lyrics'])
 export const SETTINGS_SECTION_IDS: SettingsSectionId[] = [
   'accounts', 'general', 'shortcuts', 'language', 'playback', 'audio', 'audio_effects', 'quality', 'playback_sources',
   'appearance', 'now_playing', 'background', 'motion', 'lyrics', 'desktop_lyrics',
@@ -219,15 +224,23 @@ export function useSettingsSections() {
     expandedSections.value = next
     persistSettingsUiState()
   }
-  function isExpanded(key: string) { return expandedSections.value.has(key) }
+  // 双栏布局里这些分区就是整页内容，折叠只会把页面变空：始终展开（标题由页头承担）
+  function isExpanded(key: string) { return PAGE_LEVEL_SECTIONS.has(key) || expandedSections.value.has(key) }
 
   // 其它地方（桌面歌词工具栏的「设置」）用 ?section=lyrics&focus=desktop-lyrics 直接打开某个分区
   const route = useRoute()
+  // 要定位到具体设置项时交给设置搜索的定位逻辑：它会等分区切换的过渡结束再滚动，不会被恢复滚动位置覆盖
+  const requestedSettingsItem = ref<{ section: SettingsSectionId; titleKey: string } | null>(null)
   function applyRouteSection() {
     const section = String(route.query.section || '')
     if (!SETTINGS_SECTION_IDS.includes(section as SettingsSectionId)) return
-    selectSettingsSection(section as SettingsSectionId)
     const focus = String(route.query.focus || '')
+    const titleKey = ROUTE_FOCUS_TITLES[focus]
+    if (titleKey) {
+      requestedSettingsItem.value = { section: section as SettingsSectionId, titleKey }
+      return
+    }
+    selectSettingsSection(section as SettingsSectionId)
     if (focus === 'desktop-lyrics') {
       expandedSections.value = new Set([...expandedSections.value, 'desktop_lyrics'])
       void nextTick(() => {
@@ -251,6 +264,7 @@ export function useSettingsSections() {
     toggleSection,
     isExpanded,
     applyRouteSection,
+    requestedSettingsItem,
   }
 }
 

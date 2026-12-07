@@ -81,7 +81,7 @@ pub fn list() -> Option<Vec<SystemSink>> {
     if sinks.is_empty() {
         return None;
     }
-    let default = pactl(&["get-default-sink"]).map(|text| text.trim().to_string());
+    let default = default_sink();
     Some(
         sinks
             .into_iter()
@@ -92,6 +92,28 @@ pub fn list() -> Option<Vec<SystemSink>> {
             })
             .collect(),
     )
+}
+
+/// The sink the server currently routes new streams to, or `None` without a usable server.
+pub fn default_sink() -> Option<String> {
+    pactl(&["get-default-sink"])
+        .map(|text| text.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Sink names only, from the much lighter `pactl list short sinks`.
+pub fn sink_names() -> Option<Vec<String>> {
+    Some(parse_short_sink_names(&pactl(&["list", "short", "sinks"])?))
+}
+
+/// `pactl list short sinks` prints one tab-separated row per sink: `<id>\t<name>\t<driver>\t...`
+fn parse_short_sink_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split('\t').nth(1))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Routes new streams to `sink` by making it the server default.
@@ -111,7 +133,20 @@ pub fn set_default(sink: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_sinks;
+    use super::{parse_short_sink_names, parse_sinks};
+
+    #[test]
+    fn parses_short_sink_rows() {
+        let text = "53\talsa_output.usb-Example.analog-stereo\tPipeWire\ts32le 2ch 48000Hz\tRUNNING\n\
+                    61\tbluez_output.00_11_22_33_44_55.1\tPipeWire\ts16le 2ch 48000Hz\tSUSPENDED\n\n";
+        assert_eq!(
+            parse_short_sink_names(text),
+            vec![
+                "alsa_output.usb-Example.analog-stereo".to_string(),
+                "bluez_output.00_11_22_33_44_55.1".to_string(),
+            ],
+        );
+    }
 
     #[test]
     fn parses_name_and_description_per_sink() {

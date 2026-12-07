@@ -279,6 +279,63 @@ describe('currentLyrics store', () => {
     expect(store.loading).toBe(false)
   })
 
+  it('marks only automatically searched lyrics for the user to confirm', async () => {
+    playing(track('bilibili:BV1', { source: 'bilibili', title: '【洛天依】《夜航星》翻唱' }))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    expect(texts(store)).toEqual(['auto bilibili:BV1'])
+    expect(store.autoMatched).toBe(true)
+
+    // 用户匹配或编辑换上的歌词不再询问
+    store.replace(lines('picked'))
+    expect(store.autoMatched).toBe(false)
+
+    // 字幕、同步载荷里的歌词都不是猜出来的
+    mocks.subtitles = async () => ({ lines: lines('subtitle'), source: 'bilibili_cc' })
+    playing(track('bilibili:BV2', { source: 'bilibili' }))
+    await flushPromises()
+    expect(texts(store)).toEqual(['subtitle'])
+    expect(store.autoMatched).toBe(false)
+
+    router.on('parse_lrc_content', () => [{ start_ms: 0, duration_ms: 500, text: 'synced', words: [] }])
+    playing(track('bilibili:BV3', { source: 'bilibili', syncPayload: { matchedLyric: '[00:00.00]synced' } }))
+    await flushPromises()
+    expect(texts(store)).toEqual(['synced'])
+    expect(store.autoMatched).toBe(false)
+
+    // 之前自动搜到并缓存的歌词同样需要核对
+    mocks.subtitles = async () => null
+    mocks.cached = [() => lines('cached auto')]
+    playing(track('bilibili:BV4', { source: 'bilibili' }))
+    await flushPromises()
+    expect(texts(store)).toEqual(['cached auto'])
+    expect(store.autoMatched).toBe(true)
+  })
+
+  it('does not ask about sidecar files or YouTube lyrics found by fetch_lyrics', async () => {
+    mocks.automatic = async () => ({ lines: lines('sidecar'), source: 'local' })
+    playing(track('local:1', { title: '《夜航星》 live' }))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    expect(texts(store)).toEqual(['sidecar'])
+    expect(store.autoMatched).toBe(false)
+
+    mocks.automatic = async () => ({ lines: lines('from video'), source: 'youtube' })
+    playing(track('youtube:abc', { title: '《夜航星》 MV' }))
+    await flushPromises()
+    expect(texts(store)).toEqual(['from video'])
+    expect(store.autoMatched).toBe(false)
+
+    // 缓存下来的 YouTube 歌词同样不问；真实缓存读出时会记下来源
+    mocks.cached = [(target) => { rememberLyricSource(target, 'youtube'); return lines('cached video') }]
+    playing(track('youtube:def', { title: '《夜航星》 MV' }))
+    await flushPromises()
+    expect(texts(store)).toEqual(['cached video'])
+    expect(store.autoMatched).toBe(false)
+  })
+
   it('lets an edit replace lyrics that are still loading', async () => {
     const slow = deferred<Fetched>()
     mocks.automatic = () => slow.promise

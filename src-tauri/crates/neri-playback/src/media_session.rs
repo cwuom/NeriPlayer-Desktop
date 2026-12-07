@@ -4,6 +4,7 @@
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -12,18 +13,72 @@ pub struct MediaSessionController {
     cmd_tx: mpsc::Sender<MediaSessionCmd>,
 }
 
-/// 将封面标识规整为系统媒体会话可用的 URI：
-/// http(s)/file/data 原样保留，裸本地路径转 file://，无法转换则丢弃
-/// （传裸路径给 souvlaki 在 MPRIS/SMTC 上都不会显示）
-fn normalize_cover_uri(raw: String) -> Option<String> {
-    let is_uri = raw.starts_with("http://")
-        || raw.starts_with("https://")
-        || raw.starts_with("file://")
-        || raw.starts_with("data:");
-    if is_uri {
-        return Some(raw);
+/// 将封面标识规整为系统媒体会话可读的 URI：远程 http(s)/data 原样保留；
+/// 指向本地文件的（裸路径、file://、Tauri asset 协议）统一还原成路径后按平台重新拼装，
+/// 无法识别则丢弃
+fn normalize_cover_uri(raw: &str) -> Option<String> {
+    match classify_cover(raw)? {
+        CoverSource::Remote(uri) => Some(uri),
+        CoverSource::Local(path) => local_cover_uri(&path, cfg!(target_os = "windows")),
     }
-    url::Url::from_file_path(&raw)
+}
+
+#[derive(Debug, PartialEq)]
+enum CoverSource {
+    Remote(String),
+    Local(PathBuf),
+}
+
+fn classify_cover(raw: &str) -> Option<CoverSource> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(url) = url::Url::parse(raw) {
+        match url.scheme() {
+            "data" => return Some(CoverSource::Remote(raw.to_string())),
+            "file" => return url.to_file_path().ok().map(CoverSource::Local),
+            "asset" => return absolute_path(asset_url_path(&url)?),
+            "http" | "https" => {
+                // 本地封面在前端经 convertFileSrc 变成 http://asset.localhost/…，
+                // 这个地址只有 WebView 内部能访问，SMTC 拿去下载必然失败
+                if url
+                    .host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("asset.localhost"))
+                {
+                    return absolute_path(asset_url_path(&url)?);
+                }
+                return Some(CoverSource::Remote(raw.to_string()));
+            }
+            // Windows 盘符路径 C:\… 会被解析成单字母 scheme，按裸路径处理
+            _ => {}
+        }
+    }
+    absolute_path(raw.to_string())
+}
+
+/// convertFileSrc 产物的路径部分是 encodeURIComponent(原始路径)
+fn asset_url_path(url: &url::Url) -> Option<String> {
+    let encoded = url.path().trim_start_matches('/');
+    urlencoding::decode(encoded)
+        .ok()
+        .map(|path| path.into_owned())
+}
+
+fn absolute_path(path: String) -> Option<CoverSource> {
+    let path = PathBuf::from(path);
+    path.is_absolute().then_some(CoverSource::Local(path))
+}
+
+fn local_cover_uri(path: &Path, windows: bool) -> Option<String> {
+    if windows {
+        // souvlaki 0.7 的 Windows 实现只是剥掉 "file://" 前缀，把剩余部分交给
+        // StorageFile::GetFileFromPathAsync；标准 URI file:///C:/a%20b.jpg 会剩下
+        // "/C:/a%20b.jpg" 而打不开，必须拼原生路径
+        return Some(format!("file://{}", path.display()));
+    }
+    // MPRIS mpris:artUrl 与 macOS NSURL 都要求标准 file:// URI
+    url::Url::from_file_path(path)
         .ok()
         .map(|uri| uri.to_string())
 }
@@ -123,16 +178,22 @@ impl MediaSessionController {
                             } else {
                                 None
                             };
-                            // 本地封面是裸文件路径，而 MPRIS mpris:artUrl /
-                            // SMTC 缩略图都要求 URI，必须转成 file:// 才能显示
-                            let cover_url = cover_url.and_then(normalize_cover_uri);
-                            let _ = controls.set_metadata(MediaMetadata {
+                            let cover_url = cover_url.as_deref().and_then(normalize_cover_uri);
+                            let metadata = |cover_url| MediaMetadata {
                                 title: Some(&title),
                                 artist: Some(&artist),
                                 album: Some(&album),
-                                cover_url: cover_url.as_deref(),
+                                cover_url,
                                 duration: dur,
-                            });
+                            };
+                            // Windows 上封面读取失败会让 set_metadata 提前返回、整条元数据都不提交，
+                            // 去掉封面再试一次，至少保证标题和歌手更新
+                            if let Err(err) = controls.set_metadata(metadata(cover_url.as_deref())) {
+                                if cover_url.is_some() {
+                                    log::warn!(target: "media-session", "set metadata with cover failed, retrying without cover: {:?}", err);
+                                    let _ = controls.set_metadata(metadata(None));
+                                }
+                            }
                         }
                         Ok(MediaSessionCmd::UpdatePlayback {
                             is_playing,
@@ -196,36 +257,98 @@ impl MediaSessionController {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_cover_uri;
+    use super::{classify_cover, local_cover_uri, normalize_cover_uri, CoverSource};
+    use std::path::PathBuf;
+
+    fn encode_component(value: &str) -> String {
+        urlencoding::encode(value).into_owned()
+    }
 
     #[test]
-    fn remote_and_uri_covers_pass_through() {
+    fn remote_and_data_covers_pass_through() {
         assert_eq!(
-            normalize_cover_uri("https://example.com/a.jpg".into()),
+            normalize_cover_uri("https://example.com/a.jpg"),
             Some("https://example.com/a.jpg".into())
         );
         assert_eq!(
-            normalize_cover_uri("file:///tmp/a.jpg".into()),
-            Some("file:///tmp/a.jpg".into())
+            normalize_cover_uri("http://p1.music.126.net/a.jpg"),
+            Some("http://p1.music.126.net/a.jpg".into())
         );
         assert_eq!(
-            normalize_cover_uri("data:image/png;base64,AAAA".into()),
+            normalize_cover_uri("data:image/png;base64,AAAA"),
             Some("data:image/png;base64,AAAA".into())
         );
     }
 
     #[test]
-    fn bare_local_path_becomes_file_uri() {
-        let dir = std::env::temp_dir().join("neri cover.jpg");
-        let raw = dir.to_string_lossy().to_string();
-        let uri = normalize_cover_uri(raw).expect("absolute path converts");
-        assert!(uri.starts_with("file://"), "got {uri}");
-        // 空格等必须百分号转义
-        assert!(!uri.contains(' '));
+    fn bare_local_path_is_local() {
+        let path = std::env::temp_dir().join("neri cover.jpg");
+        assert_eq!(
+            classify_cover(&path.to_string_lossy()),
+            Some(CoverSource::Local(path))
+        );
     }
 
     #[test]
-    fn relative_path_is_dropped() {
-        assert_eq!(normalize_cover_uri("covers/a.jpg".into()), None);
+    fn file_uri_is_local() {
+        let path = std::env::temp_dir().join("neri cover.jpg");
+        let uri = url::Url::from_file_path(&path).unwrap().to_string();
+        assert_eq!(classify_cover(&uri), Some(CoverSource::Local(path)));
+    }
+
+    // 回归 #113：本地封面经 convertFileSrc 成为 asset 地址后，SMTC 无法访问
+    #[test]
+    fn tauri_asset_urls_resolve_to_local_path() {
+        let path = std::env::temp_dir().join("本地 封面.jpg");
+        let encoded = encode_component(&path.to_string_lossy());
+        for uri in [
+            format!("asset://localhost/{encoded}"),
+            format!("http://asset.localhost/{encoded}"),
+            format!("https://asset.localhost/{encoded}"),
+        ] {
+            assert_eq!(
+                classify_cover(&uri),
+                Some(CoverSource::Local(path.clone())),
+                "{uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_asset_url_decodes_native_path() {
+        let url = url::Url::parse("http://asset.localhost/C%3A%5CMusic%5Ca%20b.jpg").unwrap();
+        assert_eq!(
+            super::asset_url_path(&url).as_deref(),
+            Some(r"C:\Music\a b.jpg")
+        );
+    }
+
+    #[test]
+    fn windows_session_uri_keeps_native_path() {
+        let path = PathBuf::from(r"C:\Music\本地 封面.jpg");
+        assert_eq!(
+            local_cover_uri(&path, true),
+            Some(r"file://C:\Music\本地 封面.jpg".into())
+        );
+    }
+
+    #[test]
+    fn non_windows_session_uri_is_standard_file_uri() {
+        let path = std::env::temp_dir().join("neri cover.jpg");
+        let uri = local_cover_uri(&path, false).expect("absolute path converts");
+        assert!(uri.starts_with("file://"), "got {uri}");
+        assert!(!uri.contains(' '));
+        assert_eq!(url::Url::parse(&uri).unwrap().to_file_path().unwrap(), path);
+    }
+
+    #[test]
+    fn relative_or_unknown_covers_are_dropped() {
+        assert_eq!(normalize_cover_uri("covers/a.jpg"), None);
+        assert_eq!(normalize_cover_uri("blob:https://x/abc"), None);
+        assert_eq!(
+            normalize_cover_uri("asset://localhost/covers%2Fa.jpg"),
+            None
+        );
+        assert_eq!(normalize_cover_uri("  "), None);
     }
 }

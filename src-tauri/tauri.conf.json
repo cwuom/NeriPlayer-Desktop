@@ -15,16 +15,18 @@
         "title": "NeriPlayer",
         "width": 1280,
         "height": 800,
-        "minWidth": 960,
-        "minHeight": 720,
+        "minWidth": 720,
+        "minHeight": 540,
         "decorations": true,
         "titleBarStyle": "Overlay",
         "trafficLightPosition": { "x": 20, "y": 20 },
         "hiddenTitle": true,
         "transparent": false,
-        "backgroundColor": "#141218",
+        "backgroundColor": "#101014",
         "visible": false,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling --disable-background-timer-throttling"
+        "create": false,
+        "backgroundThrottling": "disabled",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling --disable-background-timer-throttling --disable-pinch"
       }
     ],
     "security": {
@@ -51,7 +53,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "app", "dmg", "deb", "rpm", "appimage"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -64,7 +66,23 @@
       "minimumSystemVersion": "10.15",
       "hardenedRuntime": true,
       "signingIdentity": "-",
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "dmg": {
+        "background": "../packaging/macos/dmg-background.tiff",
+        "windowSize": { "width": 660, "height": 400 },
+        "appPosition": { "x": 180, "y": 190 },
+        "applicationFolderPosition": { "x": 480, "y": 190 }
+      }
+    },
+    "windows": {
+      "nsis": {
+        "template": "../packaging/windows/nsis/installer.nsi",
+        "installerHooks": "../packaging/windows/nsis/installer-ui.nsh",
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser",
+        "languages": ["English", "SimpChinese", "TradChinese", "Japanese"],
+        "displayLanguageSelector": false
+      }
     },
     "category": "Music",
     "linux": {

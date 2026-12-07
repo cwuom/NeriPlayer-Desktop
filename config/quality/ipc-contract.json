@@ -24,6 +24,11 @@
       "name": "persistOffsets",
       "file": "src/stores/lyricOffset.ts",
       "scope": "file"
+    },
+    {
+      "name": "run",
+      "file": "src/stores/lan/index.ts",
+      "scope": "file"
     }
   ],
   "unreferenced_baseline": [

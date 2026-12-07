@@ -31,7 +31,7 @@ const routed = [], menus = [], played = []
 const event = { type: 'contextmenu' }
 const router = { push: route => routed.push(route) }
 const collectionMenuRef = { value: { open: (event, target) => menus.push(target) } }
-const favoriteLinks = await functions('components/library/favoriteLinks.ts', ['favoriteRoute', 'favoriteWebUrl'], {
+const favoriteLinks = await functions('components/library/favoriteLinks.ts', ['favoriteRoute', 'favoriteWebUrl', 'biliPlaylistWebUrl'], {
   collectionWebUrl, ...bili,
   isArtistFavoriteSource: source => ['neteaseArtist', 'biliArtist', 'youtubeMusicArtist'].includes(source),
   favoriteArtistRoute: favorite => ({ name: 'fixture-artist', params: { id: favorite.browseId || favorite.id } }),

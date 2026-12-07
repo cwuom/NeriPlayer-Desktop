@@ -87,13 +87,29 @@ impl FallbackHttp {
             target: "transport",
             "{} primary transport failed, retrying with the opposite proxy setting: {}",
             self.target,
-            error,
+            describe_error(&error),
         );
         build(fallback)
             .send()
             .await
             .map_err(reqwest::Error::without_url)
     }
+}
+
+/// reqwest 的 Display 只有「error sending request」，DNS、拒绝连接、TLS、超时这些真正原因在 source 链里，
+/// 不展开的话日志里两种代理设置失败看起来一模一样，无从判断是哪条路不通
+pub fn describe_error(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let message = cause.to_string();
+        if !text.contains(&message) {
+            text.push_str(": ");
+            text.push_str(&message);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 /// 解析 JSON 响应，先判状态码再解析
@@ -315,6 +331,18 @@ mod tests {
             assert!(error.url().is_none());
             assert!(!error.to_string().contains("private-fixture-token"));
         }
+    }
+
+    #[tokio::test]
+    async fn described_errors_carry_the_underlying_cause() {
+        let (dead, _reservation) = dead_address();
+        let error = client().get(&dead).send().await.unwrap_err().without_url();
+
+        let described = describe_error(&error);
+
+        // 只有顶层文案时，日志里分不清拒绝连接、DNS 失败还是超时
+        assert!(described.starts_with(&error.to_string()), "{described}");
+        assert!(described.len() > error.to_string().len(), "{described}");
     }
 
     #[tokio::test]

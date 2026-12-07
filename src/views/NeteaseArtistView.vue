@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
+import ExpandableText from '@/components/ui/ExpandableText.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl } from '@/utils/collectionLinks'
@@ -207,7 +208,8 @@ function playAll() {
 }
 
 function playTrack(track: TrackInfo) {
-  player.playAll(filteredTracks.value, track.id)
+  // 搜索只用来定位歌曲：点击后仍按完整列表排队，从这首开始播放，不把队列缩成搜索结果
+  player.playAll(tracks.value, track.id)
 }
 
 function openAlbum(album: ArtistAlbum) {
@@ -239,7 +241,7 @@ onUnmounted(() => { generation++ })
 
 <template>
   <div class="detail-view" @scroll.passive="onViewScroll">
-    <header class="detail-header">
+    <header class="detail-header" data-tauri-drag-region>
       <button class="back-btn" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
@@ -292,7 +294,7 @@ onUnmounted(() => { generation++ })
             <span class="artist-stat-chip">{{ songCountLabel }}</span>
             <span class="artist-stat-chip">{{ albumCountLabel }}</span>
           </div>
-          <p v-if="header?.briefDesc" class="artist-brief">{{ header.briefDesc }}</p>
+          <ExpandableText v-if="header?.briefDesc" class="artist-brief" :text="header.briefDesc" :lines="3" />
           <div class="artist-hero-actions">
             <button class="play-all-btn" :disabled="!tracks.length" @click="playAll">
               <span class="material-symbols-rounded filled">play_arrow</span>
@@ -512,7 +514,7 @@ onUnmounted(() => { generation++ })
 
   p {
     margin: 2px 0 0;
-    font-size: 13px;
+    font-size: var(--fs-13);
     color: rgba(255, 255, 255, 0.82);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -536,21 +538,17 @@ onUnmounted(() => { generation++ })
   height: 30px;
   padding: 0 14px;
   border-radius: var(--radius-full);
-  border: 1px solid var(--md-outline-variant);
+  border: 1px solid var(--hairline);
   color: var(--md-on-surface-variant);
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
 }
 
 .artist-brief {
   margin: 12px 0 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1.6;
   color: var(--md-on-surface-variant);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .artist-hero-actions {
@@ -567,9 +565,9 @@ onUnmounted(() => { generation++ })
   align-items: center;
   gap: 6px;
   padding: 10px 18px;
-  border: 1px solid var(--md-outline-variant);
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-full);
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--md-primary);
 
   &.active { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
@@ -622,7 +620,7 @@ onUnmounted(() => { generation++ })
 }
 
 .artist-album-name {
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -631,7 +629,7 @@ onUnmounted(() => { generation++ })
 
 .artist-album-meta {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--md-on-surface-variant);
 }
 </style>

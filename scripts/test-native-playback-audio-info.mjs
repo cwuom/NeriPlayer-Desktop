@@ -68,6 +68,7 @@ const trackModelText = await readFile(new URL('modules/playback/trackModel.ts', 
 const localInfoText = await readFile(new URL('modules/playback/localAudioInfo.ts', root), 'utf8')
 const failure = await load(await readFile(new URL('modules/playback/playbackFailure.ts', root), 'utf8'))
 const longForm = await load(await readFile(new URL('modules/playback/longFormProgress.ts', root), 'utf8'))
+const heartbeat = await load(await readFile(new URL('modules/playback/heartbeat.ts', root), 'utf8'))
 const biliVideoSkip = await load(await readFile(new URL('modules/playback/biliVideoSkip.ts', root), 'utf8'))
 const ltProtocol = await load(await readFile(new URL('stores/listenTogether/protocol.ts', root), 'utf8'))
 const streamQuality = await load(await readFile(new URL('stores/listenTogether/streamQuality.ts', root), 'utf8'), { './protocol': ltProtocol })
@@ -131,6 +132,8 @@ async function runtime(options = {}) {
     '@/modules/audioEffects/listening': listeningTuning,
     vue, pinia, '@tauri-apps/api/core': core,
     '@tauri-apps/api/event': { listen: async (name, callback) => { events.set(name, callback); return () => events.delete(name) } },
+    './lanTakeover': { lanTakeover: () => null, setLanTakeover() {} },
+    './player/lanTakeover': { lanTakeover: () => null, setLanTakeover() {} },
     './history': { useHistoryStore: () => options.history ?? { record: () => {}, rememberedPosition: () => 0, updateResumePosition() {} } },
     './toast': { useToastStore: () => ({ error: message => options.toasts?.push(message) }) },
     './settings': { ...soundNormalization, useSettingsStore: () => settings, MIN_MEDIA_CACHE_SIZE_MB: 128, MAX_MEDIA_CACHE_SIZE_MB: 16384 },
@@ -172,6 +175,10 @@ async function runtime(options = {}) {
       finishLegacyPlayerStateCleanup: () => {},
     },
     '@/modules/playback/playbackTransition': transition,
+    '@/modules/playback/heartbeat': heartbeat,
+    '@/modules/library/neteaseHome': { parseNeteaseSong: () => null },
+    '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: false } }) },
+    '@/stores/dislikedSongs': { useDislikedSongsStore: () => ({ keys: [], snapshot: () => new Set() }) },
     '@/modules/audioEffects/eqPresets': eqPresets,
   }
   // 切片按别名引用其它 store，指向同一组替身
@@ -260,9 +267,34 @@ await run('a repeated native EOF is counted once even when the playback request 
   r.events.get('player:track-ended')({ payload })
   r.events.get('player:position')({ payload })
   await flush()
-  assert.equal(r.store.isPlaying, true, 'the exhausted shuffle queue leaves the current request in place')
+  // Issue #99：随机池耗尽时曾停在「播放中」，界面一直显示 ⏸
+  assert.equal(r.store.isPlaying, false, 'the exhausted shuffle queue stops instead of staying marked as playing')
   assert.equal(r.calls.filter(call => call.command === 'play_url_streaming').length, 1)
   assert.equal(r.store.nativeTrackEndCount, 1)
+})
+
+await run('the queue end pauses and rewinds the native session so the controls match the audio', async () => {
+  const r = await runtime()
+  r.store.playAll([track('101')])
+  await flush()
+  r.store.initEvents()
+  const generation = r.calls.find(call => call.command === 'play_url_streaming').args.requestGeneration
+  const playbackCommands = () => r.calls
+    .filter(call => ['pause', 'resume', 'seek'].includes(call.command))
+    .map(call => call.command === 'seek' ? `seek:${call.args.positionMs}` : call.command)
+  r.events.get('player:track-ended')({
+    payload: { requestGeneration: generation, positionMs: 180000, durationMs: 180000, endedTransition: 1 },
+  })
+  await flush()
+  assert.equal(r.store.isPlaying, false)
+  assert.equal(r.store.positionMs, 0)
+  // 后端曲终后仍停在曲尾且未暂停；不倒回的话，下次「播放」会立刻又播完，拖动进度条则会在 ▶ 下出声
+  assert.deepEqual(playbackCommands(), ['pause', 'seek:0'])
+
+  await r.store.togglePlayPause()
+  await flush()
+  assert.equal(r.store.isPlaying, true)
+  assert.deepEqual(playbackCommands(), ['pause', 'seek:0', 'resume'], 'playing again resumes the rewound session')
 })
 
 await run('a tray or system media action can start a restored queue before any playback', async () => {

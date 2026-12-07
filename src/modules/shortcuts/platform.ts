@@ -6,6 +6,7 @@
 import { detectPlatform } from '@/utils/platform'
 
 export const isMacPlatform = detectPlatform() === 'mac'
+export const isWindowsPlatform = detectPlatform() === 'windows'
 
 /// 全局鼠标钩子只在 Windows 上存在：其它平台没有原生鼠标钩子，
 /// 全局鼠标键只是应用内生效，此时不能因为存在全局绑定就跳过应用内动作。

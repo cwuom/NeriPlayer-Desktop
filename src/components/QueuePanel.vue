@@ -7,6 +7,8 @@ import { useIncrementalList } from '@/composables/useIncrementalList'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
+import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
+import { resolveQueueEntryIndex } from '@/modules/playback/playbackQueue'
 import {
   createContextMenuItem,
   createContextMenuSeparator,
@@ -220,15 +222,20 @@ async function moveQueueByKeyboard(event: KeyboardEvent, index: number) {
 
 const queueContextMenuOpen = ref(false)
 const queueContextMenuPosition = ref<ContextMenuPosition>({ x: 0, y: 0 })
-const queueContextMenuIndex = ref(-1)
+// 记下菜单对应的那首歌而不是下标：菜单开着时心动推荐可能插进队列，下标会指到别的歌
+const queueContextMenuTrack = ref<TrackInfo | null>(null)
+let queueContextMenuSlot = -1
 
 const { downloadMenuItem, downloadFromMenu } = useTrackDownloadMenu(
-  () => player.queue[queueContextMenuIndex.value],
+  () => queueContextMenuTrack.value,
   closeQueueContextMenu,
 )
 
+const { canDislike, dislikeLabel, toggleDislike } = useHeartbeatDislike()
+
 const queueContextMenuItems = computed<readonly ContextMenuItem[]>(() => {
-  if (queueContextMenuIndex.value < 0 || !player.queue[queueContextMenuIndex.value]) return []
+  const track = queueContextMenuTrack.value
+  if (!track) return []
 
   return [
     createContextMenuItem(t('player.play_all'), {
@@ -244,6 +251,7 @@ const queueContextMenuItems = computed<readonly ContextMenuItem[]>(() => {
       icon: 'add_to_queue',
     }),
     downloadMenuItem.value,
+    ...(canDislike(track) ? [createContextMenuItem(dislikeLabel(track), { id: 'dislike', icon: 'thumb_down' })] : []),
     createContextMenuSeparator('queue-actions'),
     createContextMenuItem(t('common.delete'), {
       id: 'remove',
@@ -274,19 +282,20 @@ function openQueueContextMenu(event: MouseEvent, index: number) {
   queueContextMenuPosition.value = isMoreButton
     ? { x: rect.right, y: rect.bottom }
     : { x: event.clientX, y: event.clientY }
-  queueContextMenuIndex.value = index
+  queueContextMenuTrack.value = player.queue[index] ?? null
+  queueContextMenuSlot = index
   queueContextMenuOpen.value = true
 }
 
 function closeQueueContextMenu() {
   queueContextMenuOpen.value = false
-  queueContextMenuIndex.value = -1
+  queueContextMenuTrack.value = null
 }
 
 function handleQueueContextMenuClick(item: ContextMenuActionItem) {
-  const index = queueContextMenuIndex.value
-  const track = player.queue[index]
-  if (!track) return
+  const track = queueContextMenuTrack.value
+  const index = track ? resolveQueueEntryIndex(player.queue, track, queueContextMenuSlot) : -1
+  if (!track || index < 0) return
 
   switch (item.id) {
     case 'play':
@@ -300,6 +309,9 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
       break
     case 'download':
       void downloadFromMenu()
+      break
+    case 'dislike':
+      toggleDislike(track)
       break
     case 'remove':
       removeFromQueue(index)
@@ -375,7 +387,20 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
           <div class="qi-info">
-            <div class="qi-title">{{ entry.track.title }}</div>
+            <div class="qi-title">
+              <span
+                v-if="player.isHeartbeatInserted(entry.track)"
+                class="qi-heartbeat"
+                :title="t('player.heartbeat_recommended')"
+                :aria-label="t('player.heartbeat_recommended')"
+                role="img"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+                  <path d="M7.6 11.2h2.2l1-2.6 1.7 5.6 1.1-3.4.9 1.6h2.3" />
+                </svg>
+              </span>{{ entry.track.title }}
+            </div>
             <div class="qi-meta">{{ entry.track.artist }}</div>
           </div>
           <div class="qi-duration">{{ formatDuration(entry.track.durationMs) }}</div>
@@ -415,20 +440,23 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 .queue-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgb(0 0 0 / 0.24);
   z-index: 250;
   display: flex;
   justify-content: flex-end;
+  padding: calc(var(--titlebar-height, 36px) + 6px) 10px 10px;
 }
 
 .queue-panel {
-  width: 380px;
-  max-width: 90vw;
+  width: 400px;
+  max-width: calc(100vw - 20px);
   height: 100%;
-  background: var(--md-surface-container);
+  background: var(--clean-dialog-surface);
   display: flex;
   flex-direction: column;
-  box-shadow: -4px 0 24px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-3), 0 0 0 1px var(--hairline);
 }
 
 /* 由父级 <Transition name="queue-sheet"> 驱动：开合都是 transition，半路反向会从当前位置收回 */
@@ -452,7 +480,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
   align-items: center;
   gap: 8px;
   padding: 16px 20px;
-  border-bottom: 1px solid var(--md-outline-variant);
+  border-bottom: 1px solid var(--hairline);
   flex-shrink: 0;
 
   h3 {
@@ -462,7 +490,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 }
 
 .queue-count {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 600;
   color: var(--md-on-primary);
   background: var(--md-primary);
@@ -473,7 +501,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 }
 
 .queue-clear {
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
   color: var(--md-error, #FFB4AB);
   padding: 6px 12px;
@@ -505,9 +533,9 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 20px;
-  border-bottom: 1px solid var(--md-outline-variant);
+  border-bottom: 1px solid var(--hairline);
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--md-on-surface-variant);
 }
 
@@ -532,7 +560,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
   flex: 1;
   gap: 10px;
   color: var(--md-on-surface-variant);
-  font-size: 14px;
+  font-size: var(--fs-14);
 }
 
 .queue-list {
@@ -582,7 +610,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 }
 
 .qi-num {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--md-on-surface-variant);
   font-weight: 500;
 }
@@ -639,7 +667,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 }
 
 .qi-title {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -647,8 +675,40 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
   transition: color var(--duration-short);
 }
 
+// 心动推荐插进来的歌：标题前一枚线稿心电图标，跟随行的主色
+.qi-heartbeat {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  color: var(--md-primary);
+  animation: qi-heartbeat-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+
+  svg {
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  path + path { stroke-width: 1.8; }
+}
+
+@keyframes qi-heartbeat-in {
+  from { opacity: 0; transform: scale(0.4); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qi-heartbeat { animation: none; }
+}
+
 .qi-meta {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--md-on-surface-variant);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -656,7 +716,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 }
 
 .qi-duration {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--md-on-surface-variant);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;

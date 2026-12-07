@@ -30,6 +30,7 @@ graph TD
     app --> playback[neri-playback]
     app --> platform[neri-platform]
     app --> lt[neri-listentogether]
+    app --> lan[neri-lanltw]
     app --> model[neri-model]
     app --> common[neri-common]
     library --> playback
@@ -41,6 +42,7 @@ graph TD
     playback --> common
     platform --> common
     lt --> common
+    lan --> dnssd[neri-dnssd]
 ```
 
 | crate | 职责 | 可依赖的项目 crate |
@@ -51,6 +53,8 @@ graph TD
 | [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | 播放引擎、解码、远程拉流缓存、HLS、原生 DSP、队列、媒体会话 | common、model、platform |
 | [`neri-library`](../src-tauri/crates/neri-library/README.md) | SQLite 用户库、本地曲库、歌词、统计、下载元数据、云同步 | common、model、platform、playback |
 | [`neri-listentogether`](../src-tauri/crates/neri-listentogether/README.md) | 一起听协议、会话与 WebSocket 客户端 | common |
+| [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | 局域网一起听协议、房间状态机、传输与房间发现 | dnssd |
+| [`neri-dnssd`](../src-tauri/crates/neri-dnssd/README.md) | macOS 系统 DNS-SD（mDNSResponder）注册与浏览封装 | — |
 
 ### 依赖规则
 

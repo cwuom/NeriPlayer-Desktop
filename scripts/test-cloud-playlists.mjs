@@ -10,8 +10,8 @@ const jsonUtil = await import(`data:text/javascript;base64,${Buffer.from(ts.tran
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
 }).outputText).toString('base64')}`)
 let sequence = 0
-async function loadStore(dependencies) {
-  const source = await readFile(new URL('../src/stores/recommend.ts', import.meta.url), 'utf8')
+async function loadModule(path, dependencies) {
+  const source = await readFile(new URL(path, import.meta.url), 'utf8')
   let compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
   }).outputText
@@ -29,6 +29,9 @@ async function loadStore(dependencies) {
     return await import(`data:text/javascript;base64,${Buffer.from(`const deps = globalThis[${JSON.stringify(key)}];\n${compiled}`).toString('base64')}`)
   } finally { delete globalThis[key] }
 }
+const loadStore = dependencies => loadModule('../src/stores/recommend.ts', dependencies)
+// recommend store 解析 B 站收藏夹 / 合集用的真实模块，只依赖 json 工具
+const biliLibraryPlaylists = await loadModule('../src/modules/library/biliLibraryPlaylists.ts', { '@/utils/json': jsonUtil })
 
 const CACHE_KEY = 'neri:recommend:cache'
 const deferred = () => {
@@ -53,6 +56,7 @@ async function runtime(cache = null) {
     './toast': { useToastStore: () => ({ success() {}, error: message => toasts.push(message) }) },
     '@/utils/logger': { createLogger: () => ({ error: (...args) => errors.push(args), warn() {} }) },
     '@/utils/json': jsonUtil,
+    '@/modules/library/biliLibraryPlaylists': biliLibraryPlaylists,
     '@/utils/neteaseCover': { resolveNeteaseCover: (...values) => values.find(value => typeof value === 'string' && value) || '' },
     '@/modules/youtube/youtubePlaylistParse': {
       parseYouTubeLibraryPlaylists: data => data.playlists, parseYouTubeHomeFeed: () => [],

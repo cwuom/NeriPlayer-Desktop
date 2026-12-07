@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tokio::io::AsyncWriteExt;
 
 // 按职责拆分的命令与辅助逻辑，通过 `use super::*` 共享本模块的导入、常量与请求代际工具
@@ -124,7 +124,7 @@ async fn lookup_ready_playback_cache(
 }
 
 /// 两阶段播放：短锁发命令 -> 锁外等待 -> 短锁更新状态。不阻塞其他命令。
-async fn run_player_play(
+pub(crate) async fn run_player_play(
     player: Arc<Mutex<PlayerEngine>>,
     action: impl FnOnce(&mut PlayerEngine) -> AppResult<PlayRequest> + Send + 'static,
 ) -> AppResult<u64> {
@@ -236,6 +236,14 @@ pub fn trace_playback_ui(request: PlaybackUiTraceRequest) {
             playback_trace_field(request.detail.as_deref()),
         );
     }
+}
+
+/// 局域网一起听的主控中继上游音源时沿用本机播放的请求头
+pub(crate) fn upstream_headers(url: &str) -> [(&'static str, &'static str); 2] {
+    [
+        ("Referer", stream::playback_referer(url)),
+        ("User-Agent", stream::playback_user_agent(url)),
+    ]
 }
 
 fn claim_generation(generation: &AtomicU64, request_generation: u64) -> bool {

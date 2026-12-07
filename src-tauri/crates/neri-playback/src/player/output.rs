@@ -47,6 +47,209 @@ pub(super) fn wait_until_ready(
     Ok(())
 }
 
+/// 会话持有的输出流：cpal 共享流，或 Windows 上的 WASAPI 独占流
+pub(super) enum OutputStream {
+    Shared(Stream),
+    #[cfg(target_os = "windows")]
+    Exclusive(super::wasapi_exclusive::ExclusiveStream),
+    /// 旧流已提前释放：同一设备上的新流要等它让出设备才打得开
+    /// （独占流占着设备时谁都打不开；共享流还在时，端点关闭“独占优先”就初始化不了独占）
+    #[cfg(target_os = "windows")]
+    Released,
+}
+
+impl OutputStream {
+    pub(super) fn play(&self) -> Result<(), String> {
+        match self {
+            Self::Shared(stream) => stream
+                .play()
+                .map_err(|error| format!("Could not start audio output: {error}")),
+            #[cfg(target_os = "windows")]
+            Self::Exclusive(stream) => stream.play(),
+            #[cfg(target_os = "windows")]
+            Self::Released => Err("Exclusive audio output was released".into()),
+        }
+    }
+
+    pub(super) fn pause(&self) -> Result<(), String> {
+        match self {
+            Self::Shared(stream) => stream.pause().map_err(|error| error.to_string()),
+            #[cfg(target_os = "windows")]
+            Self::Exclusive(stream) => stream.pause(),
+            #[cfg(target_os = "windows")]
+            Self::Released => Ok(()),
+        }
+    }
+
+    /// 是否独占着输出设备（只有 Windows 独占流会）
+    #[cfg(target_os = "windows")]
+    pub(super) fn holds_device_exclusively(&self) -> bool {
+        matches!(self, Self::Exclusive(_))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub(super) fn holds_device_exclusively(&self) -> bool {
+        false
+    }
+
+    /// 释放独占流占着的设备（drop 会停掉渲染线程并归还端点）；共享流不受影响。
+    /// 返回是否真的释放了
+    pub(super) fn release_exclusive(&mut self) -> bool {
+        self.release_before_reopen(false)
+    }
+
+    /// 为即将打开的新流让出设备。新流要独占时共享流也得先关：
+    /// WASAPI 在端点关闭“独占优先”时，只要还有共享流就初始化不了独占，会静默回退共享。
+    /// 返回是否真的释放了
+    pub(super) fn release_before_reopen(&mut self, next_exclusive: bool) -> bool {
+        #[cfg(target_os = "windows")]
+        if !matches!(self, Self::Released)
+            && release_needed(self.holds_device_exclusively(), next_exclusive)
+        {
+            *self = Self::Released;
+            return true;
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = next_exclusive;
+        false
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn release_needed(holds_exclusive: bool, next_exclusive: bool) -> bool {
+    holds_exclusive || next_exclusive
+}
+
+/// 建流前先定下的会话采样率；ring、时钟、重采样和音效都按它建
+pub(super) struct OutputPlan {
+    pub(super) sample_rate: u32,
+    /// 已协商好、占着设备的独占流，等会话状态建好后再交回调
+    #[cfg(target_os = "windows")]
+    exclusive: Option<super::wasapi_exclusive::PendingExclusiveStream>,
+}
+
+/// 请求了独占就先按音源采样率协商独占流，设备不支持该采样率时用混音格式；
+/// 独占打不开（设备被占用、格式都不支持）回退共享流，采样率跟着回到混音格式
+pub(super) fn plan_output(profile: &OutputDeviceProfile, source_rate: u32) -> OutputPlan {
+    let mix_rate = profile.config.sample_rate.0;
+    #[cfg(target_os = "windows")]
+    if profile.exclusive {
+        use super::exclusive_format::exclusive_sample_rates;
+        use super::wasapi_exclusive::PendingExclusiveStream;
+        // 默认设备也按名字找：名字就是 cpal 取的端点友好名称，与当前默认端点一致
+        match PendingExclusiveStream::open(
+            Some(profile.name.clone()),
+            exclusive_sample_rates(source_rate, mix_rate),
+            profile.config.channels,
+        ) {
+            Ok(pending) => {
+                return OutputPlan {
+                    sample_rate: pending.sample_rate,
+                    exclusive: Some(pending),
+                }
+            }
+            Err(error) => log::warn!(
+                target: "cpal-output",
+                "exclusive output unavailable on {}, falling back to shared mode: {error}",
+                profile.name
+            ),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = source_rate;
+    OutputPlan {
+        sample_rate: mix_rate,
+        #[cfg(target_os = "windows")]
+        exclusive: None,
+    }
+}
+
+/// 按 plan 建流：已协商好的独占流交上回调，否则建共享流（采样率即混音格式）
+pub(super) fn open_output_stream(
+    plan: OutputPlan,
+    profile: &OutputDeviceProfile,
+    shared: Arc<PlaybackShared>,
+    loopback_tx: mpsc::Sender<AudioCmd>,
+    playback_generation: u64,
+) -> Result<OutputStream, String> {
+    #[cfg(target_os = "windows")]
+    if let Some(pending) = plan.exclusive {
+        return attach_exclusive_stream(pending, shared, loopback_tx, playback_generation)
+            .map(OutputStream::Exclusive);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = plan;
+    build_output_stream(
+        &profile.device,
+        &profile.config,
+        profile.sample_format,
+        shared,
+        loopback_tx,
+        playback_generation,
+    )
+    .map(OutputStream::Shared)
+}
+
+/// 设备失效时与 cpal 错误回调一致：进入重缓冲，并向控制线程报告一次 DeviceLost
+fn report_device_lost(
+    shared: &Arc<PlaybackShared>,
+    loopback_tx: &mpsc::Sender<AudioCmd>,
+    playback_generation: u64,
+    device_removed: bool,
+) {
+    shared.begin_rebuffering();
+    if !shared.device_lost.swap(true, Ordering::AcqRel) {
+        let _ = loopback_tx.send(AudioCmd::DeviceLost {
+            playback_generation,
+            session_cancelled: Arc::clone(&shared.cancelled),
+            device_removed,
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn attach_exclusive_stream(
+    pending: super::wasapi_exclusive::PendingExclusiveStream,
+    shared: Arc<PlaybackShared>,
+    loopback_tx: mpsc::Sender<AudioCmd>,
+    playback_generation: u64,
+) -> Result<super::wasapi_exclusive::ExclusiveStream, String> {
+    use super::wasapi_exclusive::ExclusiveBuffer;
+    let callback_shared = Arc::clone(&shared);
+    let mut chain = OutputChain::new(&shared);
+    pending.attach(
+        move |buffer| match buffer {
+            ExclusiveBuffer::F32(output) => render_output(
+                &callback_shared,
+                output,
+                &mut chain,
+                &metrics::OUTPUT_METRICS,
+            ),
+            ExclusiveBuffer::I32(output) => render_output(
+                &callback_shared,
+                output,
+                &mut chain,
+                &metrics::OUTPUT_METRICS,
+            ),
+            ExclusiveBuffer::I16(output) => render_output(
+                &callback_shared,
+                output,
+                &mut chain,
+                &metrics::OUTPUT_METRICS,
+            ),
+        },
+        move |error: super::wasapi_exclusive::ExclusiveStreamError| {
+            log::error!(target: "cpal-output", "exclusive stream error: {}", error.message);
+            report_device_lost(
+                &shared,
+                &loopback_tx,
+                playback_generation,
+                error.device_removed,
+            );
+        },
+    )
+}
+
 pub(super) fn build_output_stream(
     device: &cpal::Device,
     config: &StreamConfig,
@@ -105,7 +308,14 @@ where
     device
         .build_output_stream(
             config,
-            move |output: &mut [T], _| {
+            move |output: &mut [T], info: &cpal::OutputCallbackInfo| {
+                let stamp = info.timestamp();
+                start_gate::record_callback(
+                    stamp
+                        .playback
+                        .duration_since(&stamp.callback)
+                        .and_then(|latency| u64::try_from(latency.as_nanos()).ok()),
+                );
                 render_output(
                     &callback_shared,
                     output,
@@ -115,16 +325,11 @@ where
             },
             move |error| {
                 log::error!(target: "cpal-output", "stream error: {error}");
-                shared.begin_rebuffering();
                 // 输出设备失效（拔耳机/蓝牙断连）恢复：向控制线程上报一次
                 // DeviceLost，由它以默认设备原地重建会话。此回调运行在音频
                 // 线程，仅做无阻塞 send（std mpsc 无界通道，不会等待）
-                if !shared.device_lost.swap(true, Ordering::AcqRel) {
-                    let _ = loopback_tx.send(AudioCmd::DeviceLost {
-                        playback_generation,
-                        session_cancelled: Arc::clone(&shared.cancelled),
-                    });
-                }
+                let device_removed = matches!(error, cpal::StreamError::DeviceNotAvailable);
+                report_device_lost(&shared, &loopback_tx, playback_generation, device_removed);
             },
             None,
         )
@@ -177,6 +382,74 @@ impl OutputChain {
 /// 倍速、独立音调和音效参数都在这里实时生效，改它们不需要重建解码会话
 /// 播放中途取空 ring 记一次欠载；解码已结束后自然排空不算。
 pub(super) fn render_output<T>(
+    shared: &PlaybackShared,
+    output: &mut [T],
+    chain: &mut OutputChain,
+    counters: &OutputMetrics,
+) where
+    T: SizedSample + FromSample<f32>,
+{
+    let channels = shared.channels.max(1);
+    start_gate::record_buffer(
+        shared.buffered_frames(),
+        shared.sample_rate,
+        shared.finished.load(Ordering::Acquire),
+    );
+    if shared.paused.load(Ordering::Acquire) {
+        render_music(shared, output, chain, counters);
+        return;
+    }
+    let silence = T::from_sample(0.0);
+    let frames = output.len() / channels;
+    // 定时起播：闸门放行前只写静音，时钟不走，首个音乐样本落在计划的那一帧
+    let prefix =
+        start_gate::silent_prefix_frames(metrics::monotonic_ns(), frames, shared.sample_rate);
+    if prefix >= frames {
+        output.fill(silence);
+        counters.record_callback(0, 0, false, 0);
+        return;
+    }
+    output[..prefix * channels].fill(silence);
+    let mut rest = &mut output[prefix * channels..];
+    let shift = start_gate::take_shift(rest.len() / channels);
+    if shift > 0 {
+        let inserted = usize::try_from(shift).unwrap_or(0) * channels;
+        rest[..inserted].fill(silence);
+        rest = &mut rest[inserted..];
+    } else if shift < 0 {
+        let wanted = usize::try_from(-shift).unwrap_or(0);
+        let skipped = skip_frames(shared, chain, wanted);
+        start_gate::defer_skip(wanted - skipped);
+    }
+    render_music(shared, rest, chain, counters);
+}
+
+/// 提前播放时直接丢掉 ring 里的样本，时钟随之前进，保持与房间时间轴一致
+fn skip_frames(shared: &PlaybackShared, chain: &mut OutputChain, frames: usize) -> usize {
+    let channels = shared.channels.max(1);
+    let chunk_frames = (chain.scratch.len() / channels).max(1);
+    let mut left = frames;
+    let mut skipped = 0usize;
+    while left > 0 {
+        let take = left.min(chunk_frames);
+        let popped = shared
+            .ring
+            .pop_frames(&mut chain.scratch[..take * channels], channels);
+        if popped == 0 {
+            break;
+        }
+        skipped += popped;
+        left -= popped.min(left);
+    }
+    let skipped_us = skipped as u64 * 1_000_000 / u64::from(shared.sample_rate.max(1));
+    shared
+        .clock
+        .position_us
+        .fetch_add(skipped_us, Ordering::AcqRel);
+    skipped
+}
+
+fn render_music<T>(
     shared: &PlaybackShared,
     output: &mut [T],
     chain: &mut OutputChain,
@@ -251,6 +524,9 @@ pub(super) fn render_output<T>(
             // 变速器里已经取出的帧和叠加状态照常保留，恢复后接着放
             silent_frames = frames - rendered.frames;
             shared.begin_rebuffering();
+            if !draining {
+                start_gate::record_underrun();
+            }
         }
     }
     shared
@@ -288,4 +564,18 @@ pub(super) fn render_output<T>(
         underrun,
         metrics::monotonic_ns().saturating_sub(started_ns),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_needed;
+
+    #[test]
+    fn shared_output_is_released_before_opening_an_exclusive_stream() {
+        // 回归：只释放独占流时，共享播放中打开独占会被还开着的共享流挡住，静默回退共享
+        assert!(release_needed(false, true));
+        assert!(release_needed(true, false), "独占流总要先让出设备");
+        assert!(release_needed(true, true));
+        assert!(!release_needed(false, false), "共享到共享不必中断旧流");
+    }
 }

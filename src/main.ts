@@ -3,7 +3,7 @@ import { createLogger } from '@/utils/logger'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { isTauri } from '@tauri-apps/api/core'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import i18n, { setViewTransitionSupported } from './i18n'
 import { initTheme } from './utils/theme'
 import { detectPlatform } from './utils/platform'
@@ -11,7 +11,12 @@ import { installHostBackgroundSync } from './integrations/hostBackground'
 import { preloadUserData } from './modules/persistence/userData'
 import { removeLegacyCacheBuckets } from './modules/persistence/persistentCache'
 import { installNativeContextMenuPolicy } from './integrations/nativeContextMenu'
+import { installZoomGuard } from './integrations/zoomGuard'
+import { installDragClickGuard } from './integrations/dragClickGuard'
+import { installMacTrafficLightAlignment } from './integrations/macTrafficLights'
+import { installRangeFill } from './integrations/rangeFill'
 import { installClipboardPasteGuard } from './integrations/clipboardPaste'
+import { bootMainWindow, describeBootError, renderBootFailure } from './integrations/mainWindowBoot'
 import { useSettingsStore } from './stores/settings'
 import { installUiScale } from './modules/settings/uiScale'
 import '@fontsource-variable/fraunces'
@@ -24,10 +29,16 @@ import './styles/global.scss'
 initTheme()
 setViewTransitionSupported(detectPlatform() !== 'linux')
 installNativeContextMenuPolicy()
+installZoomGuard()
+installDragClickGuard()
 
 const windowKind = new URLSearchParams(window.location.search).get('window')
 
 async function mountWindow() {
+  if (import.meta.env.DEV && !isTauri()) {
+    const { installBrowserPreview } = await import('./dev/browserPreview')
+    installBrowserPreview()
+  }
   if (windowKind === 'desktop-lyrics') {
     const { default: DesktopLyricsView } = await import('./views/DesktopLyricsView.vue')
     createApp(DesktopLyricsView).use(i18n).mount('#app')
@@ -39,6 +50,21 @@ async function mountWindow() {
     return
   }
 
+  const bootLog = createLogger('startup')
+  await bootMainWindow({
+    mount: mountMainWindow,
+    // Vue 挂载完成后显示窗口，避免闪烁；挂载失败也要显示，否则窗口一直藏着像是打不开
+    show: () => (isTauri() ? getCurrentWindow().show() : Promise.resolve()),
+    onFailure: (error) => {
+      bootLog.error('main window failed to mount:', describeBootError(error))
+      const root = document.getElementById('app')
+      if (root) renderBootFailure(root, error)
+    },
+    ready: () => (isTauri() ? invoke('startup_ready') : Promise.resolve()),
+  })
+}
+
+async function mountMainWindow() {
   const { default: App } = await import('./App.vue')
   const router = createRouter({
     history: createWebHistory(),
@@ -59,6 +85,7 @@ async function mountWindow() {
       { path: '/playlist/youtube/:browseId', name: 'youtube-playlist', meta: { section: 'library' }, component: () => import('./views/YouTubePlaylistView.vue') },
       { path: '/playlist/local/:id', name: 'local-playlist', meta: { section: 'library' }, component: () => import('./views/LocalPlaylistView.vue') },
       { path: '/library/local-artist/:name', name: 'local-artist', meta: { section: 'library' }, component: () => import('./views/LocalArtistView.vue') },
+      { path: '/library/hot/:period(week|month)', name: 'hot-playlist', meta: { section: 'library' }, component: () => import('./views/HotPlaylistView.vue') },
       { path: '/library/favorite/:id', name: 'favorite-playlist', meta: { section: 'library' }, component: () => import('./views/FavoritePlaylistView.vue') },
       { path: '/debug', name: 'debug', meta: { section: 'debug' }, component: () => import('./views/DebugView.vue') },
     ],
@@ -93,9 +120,8 @@ async function mountWindow() {
   app.mount('#app')
   installClipboardPasteGuard()
   installHostBackgroundSync()
-
-  // Vue 挂载完成后显示窗口，避免闪烁
-  if (isTauri()) void getCurrentWindow().show().catch(() => {})
+  installMacTrafficLightAlignment()
+  installRangeFill()
 }
 
 void mountWindow()

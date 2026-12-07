@@ -28,6 +28,7 @@ import {
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen } from '@/modules/library/playlistUsage'
+import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import { asArray, asRecord, dig } from '@/utils/json'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 
@@ -109,6 +110,37 @@ const { fabVisible: locateFabVisible, locate: locateCurrentTrack } = useLocateCu
 let loadGeneration = 0
 const loadingMorePages = ref(false)
 const partialLoadError = ref<string | null>(null)
+// 翻页到安全上限仍有下一页时只拿到了前面一部分，不能当收藏快照
+const detailCapped = ref(false)
+
+// 收藏歌单：收藏夹要等新鲜的文件夹信息给出归属 mid，才能区分自建 / 订阅（对齐 Android BiliPlaylistKind）
+const folderOwner = ref<{ mid: string, fid: string, name: string } | null>(null)
+const archiveKind = computed(() => (route.query.kind === 'collection' ? 'COLLECTION' : route.query.kind === 'series' ? 'SERIES' : null))
+const favoriteReady = computed(() =>
+  !error.value && !!folderName.value && !loadingMorePages.value && !partialLoadError.value && !detailCapped.value
+  && (archiveKind.value !== null || folderOwner.value !== null))
+const {
+  isFavorite: isFavoritePlaylist,
+  busy: favoriteBusy,
+  toggle: toggleFavorite,
+  syncLoaded: syncFavorite,
+} = usePlaylistFavorite(
+  () => {
+    if (!favoriteReady.value) return null
+    const kind = archiveKind.value
+    return {
+      source: 'bili',
+      id: String(route.params.mediaId),
+      name: folderName.value,
+      coverUrl: coverUrl.value,
+      trackCount: mediaCount.value || tracks.value.length,
+      ...(kind
+        ? { biliKind: kind, mid: String(route.query.mid || ''), subtitle: String(route.query.uploader || '') || undefined }
+        : { mid: folderOwner.value?.mid, fid: folderOwner.value?.fid, subtitle: folderOwner.value?.name || undefined }),
+    }
+  },
+  () => tracks.value,
+)
 
 /** 收藏夹归属 id：接口给数字或字符串，其它形态视为缺失 */
 function biliOwnerId(value: unknown): string | number | undefined {
@@ -122,6 +154,8 @@ async function loadDetail() {
   error.value = null
   partialLoadError.value = null
   loadingMorePages.value = false
+  detailCapped.value = false
+  folderOwner.value = null
   if (!mediaId) {
     error.value = t('player.load_failed')
     isLoading.value = false
@@ -163,6 +197,7 @@ async function loadDetail() {
       page++
       if (page > 50) break // 安全上限
     }
+    detailCapped.value = hasMore
 
     tracks.value = allItems
       .filter(item => dig(item, 'type') === 2) // 仅视频
@@ -175,7 +210,14 @@ async function loadDetail() {
         coverUrl: String(dig(item, 'cover') || ''),
         audioUrl: '',
       }))
-    saveDetailCache(cacheKey)
+    // 缓存不记完整性：被上限截断的列表写进去，下次预览会被当成完整列表拿去收藏
+    if (!detailCapped.value) saveDetailCache(cacheKey)
+    folderOwner.value = {
+      mid: String(biliOwnerId(info.mid ?? dig(info, 'upper', 'mid')) ?? ''),
+      fid: String(biliOwnerId(info.fid) ?? ''),
+      name: String(dig(info, 'upper', 'name') || ''),
+    }
+    if (!detailCapped.value) syncFavorite()
     // 收藏夹归属（决定 CREATED/COLLECTED）只有新鲜的文件夹信息里有，缓存预览不记
     recordPlaylistOpen({
       source: 'bili',
@@ -234,6 +276,7 @@ async function loadArchive(request: number, contentId: number, kind: 'collection
   }
   const seen = new Set<string>()
   const collected: TrackInfo[] = []
+  let hasMore = false
   try {
     for (let page = 1; page <= ARCHIVE_MAX_PAGES; page++) {
       const loaded = await invoke<ArchivePage>('get_bili_artist_collection', { mid, contentId, kind, page })
@@ -250,11 +293,14 @@ async function loadArchive(request: number, contentId: number, kind: 'collection
       }
       if (!showingCache || !loaded.hasMore) tracks.value = [...collected]
       loadingMorePages.value = loaded.hasMore
+      hasMore = loaded.hasMore
       if (!loaded.hasMore) break
     }
     loadingMorePages.value = false
+    detailCapped.value = hasMore
     tracks.value = [...collected]
-    saveDetailCache(cacheKey)
+    if (!detailCapped.value) saveDetailCache(cacheKey)
+    if (!detailCapped.value) syncFavorite()
     recordPlaylistOpen({
       source: 'bili',
       id: contentId,
@@ -299,7 +345,8 @@ function playTrack(track: TrackInfo) {
     toggleSelected(track.id)
     return
   }
-  void biliParts.request(track, () => player.playAll(filteredTracks.value, track.id))
+  // 搜索只用来定位歌曲：点击后仍按完整列表排队，从这首开始播放，不把队列缩成搜索结果
+  void biliParts.request(track, () => player.playAll(tracks.value, track.id))
 }
 
 function playSelected() {
@@ -460,7 +507,7 @@ onMounted(() => {
 
 <template>
   <div ref="viewRef" class="detail-view" @scroll="onTrackListScroll">
-    <header class="detail-header">
+    <header class="detail-header" data-tauri-drag-region>
       <button class="back-btn" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
@@ -498,6 +545,17 @@ onMounted(() => {
             <button class="play-all-btn" @click="playAll">
               <span class="material-symbols-rounded filled">play_arrow</span>
               {{ t('player.play_all') }}
+            </button>
+            <button
+              class="hero-icon-btn favorite-btn"
+              :class="{ active: isFavoritePlaylist }"
+              :disabled="favoriteBusy || !favoriteReady"
+              :title="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-label="t(isFavoritePlaylist ? 'library.unfavorite_playlist' : 'library.favorite_playlist')"
+              :aria-pressed="isFavoritePlaylist"
+              @click="toggleFavorite"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: isFavoritePlaylist }">favorite</span>
             </button>
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
@@ -602,6 +660,6 @@ onMounted(() => {
   gap: 8px;
   padding: 16px;
   color: var(--md-on-surface-variant);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 </style>

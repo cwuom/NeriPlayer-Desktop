@@ -96,6 +96,19 @@ pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) ->
                 }
             }
 
+            // 对齐 Android：订阅的收藏夹和合集拉取失败不影响自建收藏夹；
+            // 失败时不写 collected，前端据此保留缓存里的订阅，而不是当成空列表覆盖掉
+            match fetch_collected_favorites(&state, mid).await {
+                Ok(collected) => {
+                    if let Some(data) = resp.get_mut("data").and_then(Value::as_object_mut) {
+                        data.insert("collected".into(), Value::Array(collected));
+                    }
+                }
+                Err(e) => {
+                    log::warn!(target: "recommend", "bilibili collected favorites failed: {}", e);
+                }
+            }
+
             Ok(resp)
         }
         "youtube" => {
@@ -272,27 +285,53 @@ pub async fn get_netease_playlist_detail(
         // 取缺失部分的 ID，每批 300 个
         let missing_ids: Vec<u64> = track_ids[existing_count..].to_vec();
         let mut all_extra_songs: Vec<Value> = Vec::new();
+        let mut complete = true;
 
         for chunk in missing_ids.chunks(300) {
             match client.get_song_detail(chunk).await {
                 Ok(batch) => {
-                    if let Some(songs) = batch["songs"].as_array() {
-                        all_extra_songs.extend(songs.iter().cloned());
+                    if !append_song_batch(&mut all_extra_songs, &batch) {
+                        log::warn!(target: "recommend", "get_song_detail batch rejected: code={}", batch["code"]);
+                        complete = false;
                     }
                 }
                 Err(e) => {
                     log::warn!(target: "recommend", "get_song_detail batch failed: {}", e);
+                    complete = false;
                 }
             }
         }
 
-        // 合并到 tracks 数组
-        if let Some(tracks) = detail["playlist"]["tracks"].as_array_mut() {
-            tracks.extend(all_extra_songs);
-        }
+        merge_extra_tracks(&mut detail, all_extra_songs, complete);
     }
 
     Ok(detail)
+}
+
+/// 补全的曲目有批次失败时打上的标记：前端仍展示已拿到的曲目，但不能把这份残缺列表存成收藏快照
+const NETEASE_TRACKS_INCOMPLETE_FLAG: &str = "_neriTracksIncomplete";
+
+/// 追加一批歌曲详情；接口在 HTTP 200 里返回错误码或缺 songs 时视为这批没拿到
+fn append_song_batch(out: &mut Vec<Value>, batch: &Value) -> bool {
+    let ok = batch["code"].as_i64().is_none_or(|code| code == 200);
+    match batch["songs"].as_array() {
+        Some(songs) if ok => {
+            out.extend(songs.iter().cloned());
+            true
+        }
+        _ => false,
+    }
+}
+
+fn merge_extra_tracks(detail: &mut Value, extra: Vec<Value>, complete: bool) {
+    if let Some(tracks) = detail["playlist"]["tracks"].as_array_mut() {
+        tracks.extend(extra);
+    }
+    if !complete {
+        if let Some(object) = detail.as_object_mut() {
+            object.insert(NETEASE_TRACKS_INCOMPLETE_FLAG.into(), Value::Bool(true));
+        }
+    }
 }
 
 /// 歌手头部信息 (名称/封面/头像/别名/简介/统计)
@@ -465,4 +504,174 @@ pub async fn validate_auth(platform: String, state: State<'_, AppState>) -> AppR
         }
         _ => Err(AppError::Api(format!("Unknown platform: {}", platform))),
     }
+}
+
+const BILI_COLLECTED_PAGE_SIZE: u32 = 20;
+/// 防止接口 count 异常时无限翻页
+const BILI_COLLECTED_MAX_PAGES: u32 = 50;
+
+async fn fetch_collected_favorites(state: &State<'_, AppState>, mid: u64) -> AppResult<Vec<Value>> {
+    let client = state.bilibili();
+    let mut out = Vec::new();
+    for page in 1..=BILI_COLLECTED_MAX_PAGES {
+        let resp = client
+            .get_user_collected_favorites(mid, page, BILI_COLLECTED_PAGE_SIZE)
+            .await?;
+        if !append_collected_page(&mut out, &resp) {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// 追加一页订阅列表，返回是否还需要翻下一页
+fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
+    let data = &resp["data"];
+    let items = data["list"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        return false;
+    }
+    out.extend(items);
+    match data["has_more"].as_bool() {
+        Some(more) => more,
+        None => out.len() < data["count"].as_u64().unwrap_or(0) as usize,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_collected_page, append_song_batch, merge_extra_tracks};
+    use serde_json::json;
+
+    #[test]
+    fn song_batch_with_an_api_error_counts_as_missing() {
+        let mut out = Vec::new();
+        assert!(append_song_batch(
+            &mut out,
+            &json!({ "code": 200, "songs": [{ "id": 1 }] })
+        ));
+        assert!(!append_song_batch(
+            &mut out,
+            &json!({ "code": 301, "msg": "need login" })
+        ));
+        assert!(!append_song_batch(&mut out, &json!({ "code": 200 })));
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn netease_detail_is_flagged_when_a_track_batch_failed() {
+        let mut detail = json!({ "playlist": { "tracks": [{ "id": 1 }] } });
+        merge_extra_tracks(&mut detail, vec![json!({ "id": 2 })], true);
+        assert_eq!(
+            detail["playlist"]["tracks"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert!(detail.get("_neriTracksIncomplete").is_none());
+
+        merge_extra_tracks(&mut detail, Vec::new(), false);
+        assert_eq!(detail["_neriTracksIncomplete"], json!(true));
+    }
+
+    #[test]
+    fn collected_paging_stops_when_count_reached() {
+        let mut out = Vec::new();
+        let page = json!({"data": {"count": 3, "list": [{"id": 1}, {"id": 2}]}});
+        assert!(append_collected_page(&mut out, &page));
+        let last = json!({"data": {"count": 3, "list": [{"id": 3, "type": 21}]}});
+        assert!(!append_collected_page(&mut out, &last));
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn collected_paging_stops_on_empty_or_missing_data() {
+        let mut out = Vec::new();
+        assert!(!append_collected_page(
+            &mut out,
+            &json!({"code": -101, "data": null})
+        ));
+        assert!(!append_collected_page(
+            &mut out,
+            &json!({"data": {"count": 9, "list": []}})
+        ));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn collected_paging_respects_has_more_flag() {
+        let mut out = Vec::new();
+        let page = json!({"data": {"count": 0, "has_more": true, "list": [{"id": 1}]}});
+        assert!(append_collected_page(&mut out, &page));
+        let last = json!({"data": {"count": 0, "has_more": false, "list": [{"id": 2}]}});
+        assert!(!append_collected_page(&mut out, &last));
+    }
+}
+
+/// 红心歌单 id 在同一账号登录期间不变；心动模式每次补歌都要用，按 uid 记住，换号自然失效
+static LIKED_PLAYLIST_CACHE: parking_lot::Mutex<Option<(u64, u64)>> = parking_lot::Mutex::new(None);
+
+/// 心动模式批量取歌（对齐 Android NeteasePlaymodeIntelligenceRepository.fetchSongBatch）。
+/// 从不因接口失败报错：未登录、没有红心歌单、接口异常都折算成状态，由前端按原队列继续播放
+#[tauri::command]
+pub async fn get_netease_heartbeat_songs(
+    seed_song_id: u64,
+    limit: u32,
+    exclude_ids: Vec<u64>,
+    state: State<'_, AppState>,
+) -> AppResult<neri_platform::api::netease::playmode::PlaymodeBatch> {
+    use neri_platform::api::netease::playmode::{
+        collect_playmode_batch, LikedPlaylist, PlaymodeBatch, PlaymodeBatchStatus,
+        PLAYMODE_PAGE_SIZE,
+    };
+    let uid = {
+        let auth = state.auth.lock();
+        auth.netease.as_ref().and_then(|auth| auth.user_id)
+    };
+    let Some(uid) = uid else {
+        return Ok(PlaymodeBatch::with_status(
+            PlaymodeBatchStatus::LoginRequired,
+        ));
+    };
+    if seed_song_id == 0 || limit == 0 {
+        return Ok(PlaymodeBatch::with_status(PlaymodeBatchStatus::Empty));
+    }
+    let client = state.netease();
+    let cached = *LIKED_PLAYLIST_CACHE.lock();
+    let playlist_id = match cached {
+        Some((owner, id)) if owner == uid => id,
+        _ => match client.get_liked_playlist(uid).await {
+            Ok(LikedPlaylist::Found(id)) => {
+                *LIKED_PLAYLIST_CACHE.lock() = Some((uid, id));
+                id
+            }
+            Ok(LikedPlaylist::Missing) => {
+                log::warn!(target: "netease", "heartbeat skipped: liked playlist not found");
+                return Ok(PlaymodeBatch::with_status(PlaymodeBatchStatus::Empty));
+            }
+            Ok(LikedPlaylist::Unavailable(status)) => {
+                log::warn!(target: "netease", "heartbeat liked playlist unavailable: {status:?}");
+                return Ok(PlaymodeBatch::with_status(status));
+            }
+            Err(error) => {
+                log::warn!(target: "netease", "heartbeat liked playlist lookup failed: {error}");
+                return Ok(PlaymodeBatch::with_status(PlaymodeBatchStatus::Failed));
+            }
+        },
+    };
+    let excluded = exclude_ids.into_iter().collect();
+    let batch = collect_playmode_batch(seed_song_id, limit.min(50) as usize, &excluded, |seed| {
+        let client = &client;
+        async move {
+            client
+                .get_playmode_intelligence(seed, playlist_id, seed, PLAYMODE_PAGE_SIZE)
+                .await
+        }
+    })
+    .await;
+    log::debug!(
+        target: "netease",
+        "heartbeat batch: status={:?}, songs={}",
+        batch.status,
+        batch.songs.len()
+    );
+    Ok(batch)
 }

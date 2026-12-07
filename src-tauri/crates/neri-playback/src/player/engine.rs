@@ -14,12 +14,16 @@ impl PlayerEngine {
         let effects = EffectsControl::new_shared();
         let seek_generation = Arc::new(AtomicU64::new(0));
         let transition_generation = Arc::new(AtomicU64::new(0));
+        let output_removed = OutputRemovedSignal::default();
+        let output_session_lost = OutputSessionLostSignal::default();
         let (cmd_tx, thread_alive) = spawn_audio_thread(
             Arc::clone(&shared_audio_level),
             Arc::clone(&effects),
             Arc::clone(&playback_generation),
             Arc::clone(&seek_generation),
             Arc::clone(&transition_generation),
+            Arc::clone(&output_removed),
+            Arc::clone(&output_session_lost),
         );
         Self {
             cmd_tx,
@@ -28,6 +32,7 @@ impl PlayerEngine {
             volume: 1.0,
             speed: 1.0,
             current_path: None,
+            current_cache_entry: None,
             duration_ms: 0,
             shared_audio_level,
             effects,
@@ -38,6 +43,10 @@ impl PlayerEngine {
             ended_transition: None,
             clock: None,
             audio_info: None,
+            output_removed,
+            output_removed_transition: None,
+            fade_resume_transition: None,
+            output_session_lost,
         }
     }
 
@@ -52,6 +61,8 @@ impl PlayerEngine {
             Arc::clone(&self.playback_generation),
             Arc::clone(&self.seek_generation),
             Arc::clone(&self.transition_generation),
+            Arc::clone(&self.output_removed),
+            Arc::clone(&self.output_session_lost),
         );
         self.cmd_tx = cmd_tx;
         self.thread_alive = thread_alive;
@@ -125,6 +136,7 @@ impl PlayerEngine {
         self.ensure_request_current(expected_generation)?;
         self.is_playing = true;
         self.current_path = Some(current_path);
+        self.current_cache_entry = result.cache_entry;
         self.duration_ms = result.duration_ms;
         self.loaded_generation = Some(expected_generation);
         self.ended_transition = None;
@@ -290,7 +302,108 @@ impl PlayerEngine {
         }
     }
 
+    /// 输出设备被拔出后音频线程已经自行暂停，这里把引擎状态对齐成暂停
+    ///
+    /// 返回 true 表示刚因拔出而暂停，调用方应通知前端。期间换过歌或用户
+    /// 操作过暂停/继续（代际变了）时信号作废，不覆盖用户之后的意图。
+    pub fn take_output_removed_pause(&mut self) -> bool {
+        let mut pending = self
+            .output_removed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(signal) = *pending else {
+            return false;
+        };
+        let shared_generation = self.playback_generation.load(Ordering::Acquire);
+        // 音频线程已开始新会话、complete_start 还没提交：信号属于当前请求，留到提交后再对齐
+        if signal.playback_generation == shared_generation
+            && self.loaded_generation != Some(signal.playback_generation)
+        {
+            return false;
+        }
+        // 淡入继续已在音频线程完成、commit_fade_resume 还没提交（引擎仍是暂停态）：留到提交后再对齐
+        if !self.is_playing
+            && self.fade_resume_transition == Some(signal.transition_generation)
+            && self.transition_generation() == signal.transition_generation
+        {
+            return false;
+        }
+        *pending = None;
+        drop(pending);
+        // 新的播放请求已入队但尚未装载时，共享播放代际已经前进；旧会话迟到的信号
+        // 若在此推进切换代际，会让那次请求在音频线程被当成过期而丢弃
+        if !self.is_playing
+            || self.loaded_generation != Some(signal.playback_generation)
+            || shared_generation != signal.playback_generation
+            || self.transition_generation() != signal.transition_generation
+        {
+            return false;
+        }
+        let paused_at = self.transition_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.output_removed_transition = Some(paused_at);
+        self.is_playing = false;
+        true
+    }
+
+    /// 输出会话重建失败被丢弃、而引擎处于暂停时取出该次播放代际
+    ///
+    /// ticker 的卡死恢复只在播放中检查，暂停态下丢了会话没人发现；调用方据此通知前端
+    /// 下次继续时重新装载，不自动开始播放。播放中交给卡死恢复，换过歌则丢弃
+    pub fn take_lost_output_session(&mut self) -> Option<u64> {
+        let mut lost = self
+            .output_session_lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let generation = (*lost)?;
+        if self.loaded_generation != Some(generation) {
+            // 新会话已在音频线程开始、complete_start 还没提交：信号属于当前请求，留到提交后
+            if self.playback_generation.load(Ordering::Acquire) != generation {
+                *lost = None;
+            }
+            return None;
+        }
+        if self.is_playing {
+            return None;
+        }
+        *lost = None;
+        Some(generation)
+    }
+
+    /// 前端收到拔出通知时确认：这次播放仍停在拔出造成的暂停上才需要同步暂停。
+    /// 之后的继续（含淡入，淡入完成前 is_playing 仍为 false）、暂停、换歌都会推进代际，
+    /// 只有 seek 会把记录带到新代际
+    pub fn output_removed_pause_applies(&self, request_generation: u64) -> bool {
+        self.loaded_generation == Some(request_generation)
+            && !self.is_playing
+            && self.output_removed_transition == Some(self.transition_generation())
+    }
+
+    /// seek 不改变暂停与否：推进代际时让拔出信号、拔出暂停记录和未提交的淡入继续标记一起跟上，
+    /// 否则会被误判为用户操作过而作废。持信号锁推进，音频线程写信号时在同一把锁里读代际，两者不会交错
+    fn advance_transition_for_seek(&mut self) {
+        let mut signal = self
+            .output_removed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let previous = self.transition_generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(pending) = signal
+            .as_mut()
+            .filter(|pending| pending.transition_generation == previous)
+        {
+            pending.transition_generation = previous + 1;
+        }
+        let carry = |marker: &mut Option<u64>| {
+            if *marker == Some(previous) {
+                *marker = Some(previous + 1);
+            }
+        };
+        carry(&mut self.output_removed_transition);
+        carry(&mut self.fade_resume_transition);
+    }
+
     pub fn resume(&mut self) {
+        // 设备刚被拔出、状态还没对齐时 is_playing 仍为 true，先对齐，否则这次继续会被吞掉
+        self.take_output_removed_pause();
         if !self.is_playing && self.current_path.is_some() {
             self.transition_generation.fetch_add(1, Ordering::AcqRel);
             let _ = self.cmd_tx.send(AudioCmd::Resume);
@@ -314,6 +427,7 @@ impl PlayerEngine {
     fn clear_playback_state(&mut self) {
         self.is_playing = false;
         self.current_path = None;
+        self.current_cache_entry = None;
         self.duration_ms = 0;
         self.loaded_generation = None;
         self.ended_transition = None;
@@ -462,7 +576,7 @@ impl PlayerEngine {
         }
         let seeking_after_end = self.ended_transition().is_some();
         let position_ms = clamp_position(position_ms, self.duration_ms);
-        self.transition_generation.fetch_add(1, Ordering::AcqRel);
+        self.advance_transition_for_seek();
         let seek_generation = self.seek_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let (reply_tx, reply_rx) = mpsc::channel();
         self.cmd_tx
@@ -576,6 +690,7 @@ impl PlayerEngine {
                 reply: reply_tx,
             })
             .map_err(|_| AppError::Audio("Audio thread disconnected".into()))?;
+        self.fade_resume_transition = Some(transition_generation);
         Ok(reply_rx)
     }
 
@@ -586,6 +701,7 @@ impl PlayerEngine {
 
     /// 淡化完成后的状态提交（两段式第二段收尾，短锁内调用）
     pub fn commit_fade_resume(&mut self) {
+        self.fade_resume_transition = None;
         self.is_playing = true;
     }
 
@@ -602,7 +718,7 @@ impl PlayerEngine {
         let reply_rx = self.request_resume_with_fade(duration_ms)?;
         let result = receive_fade_result(reply_rx, duration_ms);
         if result.is_ok() {
-            self.is_playing = true;
+            self.commit_fade_resume();
         }
         result
     }

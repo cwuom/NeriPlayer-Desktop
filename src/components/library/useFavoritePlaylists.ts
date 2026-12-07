@@ -14,6 +14,9 @@ import { createLogger } from '@/utils/logger'
 
 const log = createLogger('library-view')
 
+export const FAVORITE_CATEGORIES = ['playlists', 'artists', 'hot'] as const
+export type FavoriteCategory = typeof FAVORITE_CATEGORIES[number]
+
 export interface FavoritePlaylistsIpc {
   listFavoritePlaylists: () => Promise<unknown>
   importFollowedArtists: (source: ArtistFavoriteSource) => Promise<number>
@@ -35,8 +38,8 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
   const favoritePlaylists = ref<FavoritePlaylist[]>([])
   let favoritesLoadVersion = 0
 
-  // 收藏分类: 歌单 / 歌手 (对齐 Android FavoritePlaylistList 的二级分类)
-  const favoriteCategory = ref<'playlists' | 'artists'>('playlists')
+  // 收藏分类: 歌单 / 歌手 / 热点 (对齐 Android FavoritePlaylistList 的二级分类)
+  const favoriteCategory = ref<FavoriteCategory>('playlists')
   const favoriteArtistSource = ref<ArtistFavoriteSource>('neteaseArtist')
   const importingArtists = ref(false)
   const favoriteRenderCount = ref(100)
@@ -47,6 +50,7 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
     filterFavoriteArtists(favoritePlaylists.value, favoriteArtistSource.value),
   )
   const filteredFavoritePlaylists = computed(() => {
+    if (favoriteCategory.value === 'hot') return []
     if (favoriteCategory.value === 'artists') {
       return filterFavoriteArtists(favoritePlaylists.value, favoriteArtistSource.value, query.value)
     }
@@ -121,6 +125,7 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
   }
 
   return {
+    playlistFavorites,
     favoriteCategory,
     favoriteArtistSource,
     importingArtists,
