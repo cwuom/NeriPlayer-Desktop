@@ -2,7 +2,7 @@
 //!
 //! 宿主安装当前路由后，各处构造 reqwest 客户端都经 [`configure`] 套用：首选路由在设了自定义代理时
 //! 走该代理，否则按「绕过系统代理」直连或跟随系统；相反路由供 FallbackHttp 兜底，自定义代理时取直连。
-//! DoH 只决定本机解析，走代理时目标域名由代理解析
+//! DoH 只决定本机解析，走代理时目标域名由代理解析；DoH 查询与用它的客户端走同一条路由
 
 mod dns;
 mod proxy;
@@ -47,18 +47,16 @@ impl NetworkRoute {
 #[derive(Default)]
 struct Installed {
     proxy: Option<ProxyEndpoint>,
-    resolver: Option<Arc<NetworkResolver>>,
+    /// 按 `direct` 下标分开：首选代理不通时，直连兜底的 DoH 查询不能也卡在那个代理上
+    resolvers: [Option<Arc<NetworkResolver>>; 2],
 }
 
 impl Installed {
     fn new(route: &NetworkRoute) -> Self {
-        let lookup = route.doh.as_ref().and_then(|endpoint| {
-            // DoH 查询跟随首选路由，对齐 Android 的 DoH transport 也经 DynamicProxySelector
-            let builder = apply_proxy(
-                reqwest::Client::builder(),
-                route.proxy.as_ref(),
-                route.prefers_direct(),
-            );
+        Self::with_lookup(route, |direct| {
+            let endpoint = route.doh.as_ref()?;
+            // 与用这个解析器的客户端同一路由，对齐 Android 的 DoH transport 与平台请求同经 DynamicProxySelector
+            let builder = apply_proxy(reqwest::Client::builder(), route.proxy.as_ref(), direct);
             match dns::doh_transport(endpoint, builder) {
                 Ok(http) => Some(Arc::new(DohLookup {
                     endpoint: endpoint.clone(),
@@ -69,28 +67,33 @@ impl Installed {
                     None
                 }
             }
-        });
-        Self::with_lookup(route, lookup)
+        })
     }
 
     /// 每次安装都换一份空缓存，旧解析器或旧代理下得到的地址不会带到新配置
-    fn with_lookup(route: &NetworkRoute, lookup: Option<Arc<dyn DnsLookup>>) -> Self {
+    fn with_lookup(
+        route: &NetworkRoute,
+        lookup: impl Fn(bool) -> Option<Arc<dyn DnsLookup>>,
+    ) -> Self {
         let proxy_host = route.proxy.as_ref().map(ProxyEndpoint::host);
-        Self {
-            proxy: route.proxy.clone(),
-            resolver: lookup.map(|lookup| {
+        let resolver = |direct| {
+            lookup(direct).map(|lookup| {
                 Arc::new(NetworkResolver::new(
                     CachingDns::new(lookup),
                     proxy_host,
                     is_system_proxy_host,
                 ))
-            }),
+            })
+        };
+        Self {
+            proxy: route.proxy.clone(),
+            resolvers: [resolver(false), resolver(true)],
         }
     }
 
     fn configure(&self, builder: ClientBuilder, direct: bool) -> ClientBuilder {
         let builder = apply_proxy(builder, self.proxy.as_ref(), direct);
-        match &self.resolver {
+        match &self.resolvers[usize::from(direct)] {
             Some(resolver) => builder.dns_resolver(resolver.clone()),
             None => builder,
         }

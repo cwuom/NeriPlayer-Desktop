@@ -6,15 +6,19 @@
 // 各平台客户端共用，避免每个平台各写一份。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use neri_common::error::{AppError, AppResult};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 
-/// 成功响应体上限，对齐 Android YOUTUBE_TEXT_RESPONSE_MAX_BYTES；
+/// YouTube 成功响应体上限，对齐 Android YOUTUBE_TEXT_RESPONSE_MAX_BYTES；
 /// 远大于正常的大响应（超长歌单的 browse 结果），只拦异常或被劫持的超大页面
 const MAX_TEXT_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// 只有 YouTube 的文本响应设上限，与 Android 只在 YouTube 传输层限制一致：
+/// 网易云超大歌单的完整详情可能超过 8MiB，Android 读这些接口不设限
+const CAPPED_TEXT_RESPONSE_DOMAINS: [&str; 3] = ["youtube.com", "googleapis.com", "google.com"];
 /// 错误响应只用来做摘要，对齐 Android YOUTUBE_ERROR_RESPONSE_MAX_BYTES
 const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
 /// 兜底路由走通后优先用它的时长；过期后回头再试一次主路由，网络恢复时能回到用户选的设置
@@ -58,10 +62,16 @@ pub fn is_transient_h2_stream_reset(error: &(dyn std::error::Error + 'static)) -
 /// 取流和下载要按平台沿用 API 实际走通的那条路
 #[derive(Default)]
 struct RouteMemory {
+    /// 每次清空加一；通道构造时记下，代理设置改了之后，旧通道在途请求得出的结论不再写回
+    epoch: AtomicU64,
     fallback_since: parking_lot::Mutex<HashMap<&'static str, Instant>>,
 }
 
 impl RouteMemory {
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
     fn prefers_fallback(&self, target: &str, now: Instant) -> bool {
         self.fallback_since
             .lock()
@@ -69,8 +79,11 @@ impl RouteMemory {
             .is_some_and(|since| now.saturating_duration_since(*since) < ROUTE_MEMORY_TTL)
     }
 
-    fn remember(&self, target: &'static str, fallback_works: bool, now: Instant) {
+    fn remember(&self, target: &'static str, fallback_works: bool, epoch: u64, now: Instant) {
         let mut routes = self.fallback_since.lock();
+        if epoch != self.epoch() {
+            return;
+        }
         if fallback_works {
             routes.insert(target, now);
         } else {
@@ -79,7 +92,10 @@ impl RouteMemory {
     }
 
     fn clear(&self) {
-        self.fallback_since.lock().clear();
+        // 与 remember 同一把锁：清空之后不会再混进旧代次的结论
+        let mut routes = self.fallback_since.lock();
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        routes.clear();
     }
 }
 
@@ -112,6 +128,8 @@ pub struct FallbackHttp {
     /// 日志标签，同时是路由记忆的键
     target: &'static str,
     routes: &'static RouteMemory,
+    /// 构造时路由记忆的代次；客户端是按当时的代理设置建的
+    route_epoch: u64,
 }
 
 impl FallbackHttp {
@@ -122,6 +140,7 @@ impl FallbackHttp {
             http1: None,
             target,
             routes: &ROUTE_MEMORY,
+            route_epoch: ROUTE_MEMORY.epoch(),
         }
     }
 
@@ -180,23 +199,21 @@ impl FallbackHttp {
         context: &str,
     ) -> AppResult<T> {
         let (response, route) = self.send_routed(&build, is_transport_failure, true).await?;
-        let body = match (read_text_limited(response).await, self.http1_client(route)) {
-            (Err(failure), Some(http1)) if failure.is_h2_stream_reset() => {
-                log::warn!(
-                    target: "transport",
-                    "{} HTTP/2 stream reset while reading the body, retrying with HTTP/1.1: {}",
-                    self.target,
-                    failure.describe(),
-                );
-                let response = build(http1)
-                    .send()
-                    .await
-                    .map_err(reqwest::Error::without_url)?;
-                read_text_limited(response).await
-            }
-            (body, _) => body,
+        let body = read_text_limited(response).await;
+        let reset = h2_body_reset(&body);
+        let (Some(reason), Some(http1)) = (reset, self.http1_client(route)) else {
+            return json_from_body(body, context);
         };
-        json_from_body(body, context)
+        log::warn!(
+            target: "transport",
+            "{} HTTP/2 stream reset while reading the body, retrying with HTTP/1.1: {reason}",
+            self.target,
+        );
+        let response = build(http1)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        json_from_body(read_text_limited(response).await, context)
     }
 
     fn http1_client(&self, route: Route) -> Option<&Client> {
@@ -244,8 +261,12 @@ impl FallbackHttp {
             .attempt(second, second_client, build, http1_on_reset)
             .await?;
         if is_route_failure(&error) {
-            self.routes
-                .remember(self.target, second == Route::Fallback, Instant::now());
+            self.routes.remember(
+                self.target,
+                second == Route::Fallback,
+                self.route_epoch,
+                Instant::now(),
+            );
         }
         Ok((response, second))
     }
@@ -282,6 +303,7 @@ impl FallbackHttp {
     #[cfg(test)]
     fn with_routes(mut self, routes: &'static RouteMemory) -> Self {
         self.routes = routes;
+        self.route_epoch = routes.epoch();
         self
     }
 }
@@ -318,9 +340,17 @@ pub async fn parse_json_response<T: serde::de::DeserializeOwned>(
     json_from_body(read_text_limited(response).await, context)
 }
 
+/// 读出的响应体
+struct TextBody {
+    status: StatusCode,
+    text: String,
+    /// HTTP/2 响应没声明长度：读 body 时流被 CANCEL 重置也会当成正常结束，只能看内容是否完整
+    h2_unsized: bool,
+}
+
 enum BodyFailure {
     Read(reqwest::Error),
-    /// 成功响应超过上限；Some 为 Content-Length 声明的长度
+    /// YouTube 成功响应超过上限；Some 为 Content-Length 声明的长度
     TooLarge(Option<u64>),
     /// body 没报错就结束了，但短于 Content-Length 声明的长度
     Truncated {
@@ -333,7 +363,7 @@ impl BodyFailure {
     /// 读 body 时 HTTP/2 流被重置
     ///
     /// hyper 把读 body 时收到的 CANCEL / NO_ERROR 重置当成正常结束，不会报错，
-    /// 只能从 body 短于声明长度看出来；HTTP/1.1 提前断开 hyper 会直接报错，到不了 Truncated
+    /// 声明了长度时从 body 偏短看出来；HTTP/1.1 提前断开 hyper 会直接报错，到不了 Truncated
     fn is_h2_stream_reset(&self) -> bool {
         match self {
             Self::Read(error) => is_transient_h2_stream_reset(error),
@@ -358,16 +388,30 @@ impl BodyFailure {
     }
 }
 
+/// 成功响应的上限：只有 YouTube 的主机有，见 [`CAPPED_TEXT_RESPONSE_DOMAINS`]
+fn success_body_limit(url: &reqwest::Url) -> Option<usize> {
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    CAPPED_TEXT_RESPONSE_DOMAINS
+        .iter()
+        .any(|domain| {
+            host.strip_suffix(domain)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        })
+        .then_some(MAX_TEXT_RESPONSE_BYTES)
+}
+
 /// 成功响应超过上限直接报错（先看 Content-Length，再边读边计数）；错误响应只读开头一段做摘要
-async fn read_text_limited(mut response: Response) -> Result<(StatusCode, String), BodyFailure> {
+async fn read_text_limited(mut response: Response) -> Result<TextBody, BodyFailure> {
     let status = response.status();
     let limit = if status.is_success() {
-        MAX_TEXT_RESPONSE_BYTES
+        success_body_limit(response.url())
     } else {
-        MAX_ERROR_RESPONSE_BYTES
+        Some(MAX_ERROR_RESPONSE_BYTES)
     };
     let declared = response.content_length();
-    if let Some(declared) = declared.filter(|length| status.is_success() && *length > limit as u64)
+    let h2_unsized = response.version() == reqwest::Version::HTTP_2 && declared.is_none();
+    if let Some(declared) = declared
+        .filter(|length| status.is_success() && limit.is_some_and(|limit| *length > limit as u64))
     {
         return Err(BodyFailure::TooLarge(Some(declared)));
     }
@@ -377,13 +421,14 @@ async fn read_text_limited(mut response: Response) -> Result<(StatusCode, String
         .await
         .map_err(|error| BodyFailure::Read(error.without_url()))?
     {
-        let room = limit - body.len();
-        if chunk.len() > room {
-            if status.is_success() {
-                return Err(BodyFailure::TooLarge(None));
+        if let Some(room) = limit.map(|limit| limit - body.len()) {
+            if chunk.len() > room {
+                if status.is_success() {
+                    return Err(BodyFailure::TooLarge(None));
+                }
+                body.extend_from_slice(&chunk[..room]);
+                break;
             }
-            body.extend_from_slice(&chunk[..room]);
-            break;
         }
         body.extend_from_slice(&chunk);
     }
@@ -397,14 +442,40 @@ async fn read_text_limited(mut response: Response) -> Result<(StatusCode, String
     }
     // JSON 只能是 UTF-8；与 reqwest text() 一样去掉 BOM、非法字节替换成 U+FFFD
     let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&body);
-    Ok((status, String::from_utf8_lossy(body).into_owned()))
+    Ok(TextBody {
+        status,
+        text: String::from_utf8_lossy(body).into_owned(),
+        h2_unsized,
+    })
+}
+
+/// 读 body 时 HTTP/2 流是否疑似被重置，是的话给出日志里的原因
+///
+/// 没声明长度的 h2 响应被 CANCEL 打断时 hyper 照常结束，只能从 JSON 提前结束看出来，
+/// 对齐 OkHttp 不论有没有长度都抛 StreamResetException
+fn h2_body_reset(body: &Result<TextBody, BodyFailure>) -> Option<String> {
+    match body {
+        Err(failure) => failure.is_h2_stream_reset().then(|| failure.describe()),
+        Ok(body) => (body.h2_unsized
+            && body.status.is_success()
+            && serde_json::from_str::<serde::de::IgnoredAny>(&body.text)
+                .is_err_and(|error| error.is_eof()))
+        .then(|| {
+            format!(
+                "HTTP/2 body without Content-Length ended inside the JSON after {} bytes",
+                body.text.len()
+            )
+        }),
+    }
 }
 
 fn json_from_body<T: serde::de::DeserializeOwned>(
-    body: Result<(StatusCode, String), BodyFailure>,
+    body: Result<TextBody, BodyFailure>,
     context: &str,
 ) -> AppResult<T> {
-    let (status, body) = body.map_err(|failure| match failure {
+    let TextBody {
+        status, text: body, ..
+    } = body.map_err(|failure| match failure {
         BodyFailure::Read(error) => {
             AppError::Api(format!("{context}: failed to read body: {error}"))
         }
@@ -725,7 +796,7 @@ mod tests {
         let (dead_proxy, dead_hits) = black_hole().await;
         let (url, live_hits) = mock_server("200 OK").await;
         let routes = isolated_routes();
-        routes.remember("route-test", true, Instant::now());
+        routes.remember("route-test", true, routes.epoch(), Instant::now());
         let transport =
             FallbackHttp::with_fallback(&client(), &routed_through(&dead_proxy), "route-test")
                 .with_routes(routes);
@@ -765,11 +836,36 @@ mod tests {
         assert!(!routes.prefers_fallback("route-test", Instant::now()));
     }
 
+    #[tokio::test]
+    async fn conclusions_from_channels_built_before_the_route_changed_are_dropped() {
+        // 代理连不上：拒绝连接，不用等超时
+        let (dead_proxy, _reservation) = dead_address();
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        let (primary, fallback) = (routed_through(&dead_proxy), client());
+        let stale =
+            FallbackHttp::with_fallback(&primary, &fallback, "route-test").with_routes(routes);
+
+        // 请求还在路上时用户改了代理设置
+        routes.clear();
+        stale.send(|client| client.get(&url)).await.unwrap();
+        assert!(!routes.prefers_fallback("route-test", Instant::now()));
+
+        FallbackHttp::with_fallback(&primary, &fallback, "route-test")
+            .with_routes(routes)
+            .send(|client| client.get(&url))
+            .await
+            .unwrap();
+        assert!(routes.prefers_fallback("route-test", Instant::now()));
+        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn remembered_routes_expire_and_can_be_forgotten() {
         let routes = RouteMemory::default();
         let since = Instant::now();
-        routes.remember("route-test", true, since);
+        let stale = routes.epoch();
+        routes.remember("route-test", true, stale, since);
 
         assert!(routes.prefers_fallback(
             "route-test",
@@ -779,6 +875,12 @@ mod tests {
 
         routes.clear();
         assert!(!routes.prefers_fallback("route-test", since));
+        // 清空前的代次写不回来，也删不掉新代次的结论
+        routes.remember("route-test", true, stale, since);
+        assert!(!routes.prefers_fallback("route-test", since));
+        routes.remember("route-test", true, routes.epoch(), since);
+        routes.remember("route-test", false, stale, since);
+        assert!(routes.prefers_fallback("route-test", since));
     }
 
     /// 模拟 hyper 把 h2::Error 包在自己的错误里
@@ -825,6 +927,10 @@ mod tests {
         BeforeHeaders(h2::Reason),
         /// 回了响应头和一段 body 之后重置
         MidBody(h2::Reason),
+        /// 同上，但响应头不带 Content-Length（动态内容的常见形态）
+        MidUnsizedBody(h2::Reason),
+        /// 不带 Content-Length、正常发完的响应
+        UnsizedComplete,
     }
 
     /// 同一端口：HTTP/2（prior knowledge）请求按 `reset` 重置，HTTP/1.1 请求回一个 JSON
@@ -866,12 +972,13 @@ mod tests {
             hits.fetch_add(1, Ordering::SeqCst);
             match reset {
                 H2Reset::BeforeHeaders(reason) => respond.send_reset(reason),
-                H2Reset::MidBody(reason) => {
-                    let response = http::Response::builder()
-                        .header("content-length", r#"{"ok":true}"#.len())
-                        .body(())
-                        .unwrap();
-                    let Ok(mut body) = respond.send_response(response, false) else {
+                H2Reset::MidBody(reason) | H2Reset::MidUnsizedBody(reason) => {
+                    let mut response = http::Response::builder();
+                    if matches!(reset, H2Reset::MidBody(_)) {
+                        response = response.header("content-length", r#"{"ok":true}"#.len());
+                    }
+                    let Ok(mut body) = respond.send_response(response.body(()).unwrap(), false)
+                    else {
                         continue;
                     };
                     let _ = body.send_data(br#"{"ok":"#.to_vec().into(), false);
@@ -880,6 +987,12 @@ mod tests {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                         body.send_reset(reason);
                     });
+                }
+                H2Reset::UnsizedComplete => {
+                    let response = http::Response::builder().body(()).unwrap();
+                    if let Ok(mut body) = respond.send_response(response, false) {
+                        let _ = body.send_data(br#"{"ok":true}"#.to_vec().into(), true);
+                    }
                 }
             }
         }
@@ -944,6 +1057,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unsized_h2_body_cut_short_by_a_reset_is_resent_over_http1() {
+        // hyper 把读 body 时的 CANCEL 当成正常结束；没有长度可比，只能从 JSON 没写完看出来
+        let (url, h2_hits, h1_hits) =
+            h2_reset_server(H2Reset::MidUnsizedBody(h2::Reason::CANCEL)).await;
+
+        let body: serde_json::Value = h2_transport()
+            .fetch_json(|client| client.get(&url), "test")
+            .await
+            .unwrap();
+
+        assert_eq!(body["ok"], true);
+        assert_eq!(h2_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(h1_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn complete_unsized_h2_json_is_not_resent() {
+        let (url, h2_hits, h1_hits) = h2_reset_server(H2Reset::UnsizedComplete).await;
+
+        let body: serde_json::Value = h2_transport()
+            .fetch_json(|client| client.get(&url), "test")
+            .await
+            .unwrap();
+
+        assert_eq!(body["ok"], true);
+        assert_eq!(h2_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(h1_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn other_resets_and_plain_sends_are_not_resent_over_http1() {
         // 对齐 Android：其它错误码不重发；没开启的接口走普通 send，也不切 HTTP/1.1
         let (url, _, h1_hits) =
@@ -971,7 +1114,7 @@ mod tests {
     }
 
     /// 回一段原始 HTTP 响应；`body` 为 None 时发完响应头就挂着不动
-    async fn raw_server(head: String, body: Option<Vec<u8>>) -> String {
+    async fn raw_server(head: String, body: Option<Vec<u8>>) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -989,12 +1132,77 @@ mod tests {
                 None => tokio::time::sleep(Duration::from_secs(30)).await,
             }
         });
-        format!("http://{address}")
+        address
     }
 
-    async fn parse_from(url: &str) -> AppResult<serde_json::Value> {
-        let response = client().get(url).send().await.unwrap();
+    async fn parse_from(address: std::net::SocketAddr) -> AppResult<serde_json::Value> {
+        let response = client()
+            .get(format!("http://{address}"))
+            .send()
+            .await
+            .unwrap();
         parse_json_response(response, "test").await
+    }
+
+    /// 经 YouTube 的主机名请求本地服务：上限只作用于 YouTube 的响应
+    async fn parse_youtube_from(address: std::net::SocketAddr) -> AppResult<serde_json::Value> {
+        let response = Client::builder()
+            .no_proxy()
+            .resolve("music.youtube.com", address)
+            .build()
+            .unwrap()
+            .get(format!(
+                "http://music.youtube.com:{}/youtubei/v1/browse",
+                address.port()
+            ))
+            .send()
+            .await
+            .unwrap();
+        parse_json_response(response, "test").await
+    }
+
+    #[test]
+    fn only_youtube_text_responses_are_capped() {
+        for url in [
+            "https://music.youtube.com/youtubei/v1/browse",
+            "https://www.youtube.com/youtubei/v1/player",
+            "https://youtubei.googleapis.com/youtubei/v1/player",
+            "https://accounts.google.com/RotateCookies",
+            "https://YOUTUBE.COM./x",
+        ] {
+            let url = reqwest::Url::parse(url).unwrap();
+            assert_eq!(
+                success_body_limit(&url),
+                Some(MAX_TEXT_RESPONSE_BYTES),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://music.163.com/weapi/v3/playlist/detail",
+            "https://api.bilibili.com/x/web-interface/nav",
+            "https://neriplayer.hancat.work/api/rooms",
+            "https://notyoutube.com/x",
+            "https://youtube.com.example/x",
+            "http://127.0.0.1:8080/x",
+        ] {
+            let url = reqwest::Url::parse(url).unwrap();
+            assert_eq!(success_body_limit(&url), None, "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn large_responses_from_other_platforms_are_read_in_full() {
+        // 网易云超大歌单的完整详情可能超过 8MiB，Android 读这些接口不设限
+        let payload = format!("\"{}\"", "a".repeat(MAX_TEXT_RESPONSE_BYTES));
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        let address = raw_server(head, Some(payload.into_bytes())).await;
+
+        let body = parse_from(address).await.unwrap();
+
+        assert_eq!(body.as_str().map(str::len), Some(MAX_TEXT_RESPONSE_BYTES));
     }
 
     #[tokio::test]
@@ -1004,9 +1212,9 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             payload.len()
         );
-        let url = raw_server(head, Some(payload.into_bytes())).await;
+        let address = raw_server(head, Some(payload.into_bytes())).await;
 
-        let body = parse_from(&url).await.unwrap();
+        let body = parse_youtube_from(address).await.unwrap();
 
         assert_eq!(
             body.as_str().map(str::len),
@@ -1020,9 +1228,9 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
             MAX_TEXT_RESPONSE_BYTES + 1
         );
-        let url = raw_server(head, None).await;
+        let address = raw_server(head, None).await;
 
-        let error = tokio::time::timeout(Duration::from_secs(5), parse_from(&url))
+        let error = tokio::time::timeout(Duration::from_secs(5), parse_youtube_from(address))
             .await
             .expect("must not wait for the body")
             .unwrap_err();
@@ -1037,9 +1245,9 @@ mod tests {
     #[tokio::test]
     async fn undeclared_oversized_json_stops_at_the_limit() {
         let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_string();
-        let url = raw_server(head, Some(vec![b' '; MAX_TEXT_RESPONSE_BYTES + 1])).await;
+        let address = raw_server(head, Some(vec![b' '; MAX_TEXT_RESPONSE_BYTES + 1])).await;
 
-        let message = parse_from(&url).await.unwrap_err().to_string();
+        let message = parse_youtube_from(address).await.unwrap_err().to_string();
 
         assert!(
             message.contains("exceeds") && !message.contains("declared"),
@@ -1052,9 +1260,9 @@ mod tests {
         let mut page = b"<html>proxy blocked this request".to_vec();
         page.resize(4 * 1024 * 1024, b' ');
         let head = "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".to_string();
-        let url = raw_server(head, Some(page)).await;
+        let address = raw_server(head, Some(page)).await;
 
-        let message = parse_from(&url).await.unwrap_err().to_string();
+        let message = parse_from(address).await.unwrap_err().to_string();
 
         assert!(message.contains("502"), "{message}");
         assert!(message.contains("proxy blocked this request"), "{message}");
@@ -1067,8 +1275,8 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             payload.len()
         );
-        let url = raw_server(head, Some(payload.as_bytes().to_vec())).await;
+        let address = raw_server(head, Some(payload.as_bytes().to_vec())).await;
 
-        assert_eq!(parse_from(&url).await.unwrap()["ok"], true);
+        assert_eq!(parse_from(address).await.unwrap()["ok"], true);
     }
 }

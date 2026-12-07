@@ -8,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 use super::dns::tests::{read_request, spawn_doh_server, CountingDns};
+use super::dns::DnsLookup;
 use super::{
     generation, install, is_system_proxy_host, remember_proxy_host, Installed, NetworkRoute,
     ProxyEndpoint, RouteScoped,
@@ -168,9 +169,67 @@ async fn direct_connections_resolve_names_through_the_configured_resolver() {
     assert_eq!(*queries.lock(), ["/dns-query", "/dns-query"]);
 }
 
-async fn resolve(installed: &Installed, host: &str) -> Vec<SocketAddr> {
-    installed
-        .resolver
+/// 本机没有在听的端口：代理进程关了或端口写错时连不上代理
+fn refused_address() -> (SocketAddr, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    (socket.local_addr().unwrap(), socket)
+}
+
+#[tokio::test]
+async fn the_direct_fallback_still_resolves_names_when_the_preferred_proxy_is_down() {
+    let (doh, queries) = spawn_doh_server([127, 0, 0, 1]).await;
+    let (target, lines) = spawn_recording_server().await;
+    let (proxy, _reservation) = refused_address();
+    let installed = Installed::new(&route(
+        false,
+        Some(&format!("http://{proxy}")),
+        Some(&format!("http://{doh}/dns-query")),
+    ));
+    let client = installed
+        .configure(reqwest::Client::builder(), true)
+        .build()
+        .unwrap();
+
+    let response = client
+        .get(format!(
+            "http://music.test.example:{}/fallback",
+            target.port()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(*lines.lock(), ["GET /fallback HTTP/1.1"]);
+    // 请求行是相对路径：DoH 查询直接发到解析服务，没有经过连不上的代理
+    assert_eq!(*queries.lock(), ["/dns-query", "/dns-query"]);
+}
+
+#[tokio::test]
+async fn proxied_clients_send_their_doh_queries_through_the_same_proxy() {
+    // 这个 DoH 服务同时充当 HTTP 代理：经代理的查询请求行是绝对 URI
+    let (proxy, queries) = spawn_doh_server([10, 20, 30, 40]).await;
+    let installed = Installed::new(&route(
+        true,
+        Some(&format!("http://{proxy}")),
+        Some("http://doh.test.invalid/dns-query"),
+    ));
+
+    assert_eq!(
+        resolve_on(&installed, false, "music.test.example").await,
+        [SocketAddr::from(([10, 20, 30, 40], 0))]
+    );
+    assert_eq!(
+        *queries.lock(),
+        [
+            "http://doh.test.invalid/dns-query",
+            "http://doh.test.invalid/dns-query"
+        ]
+    );
+}
+
+async fn resolve_on(installed: &Installed, direct: bool, host: &str) -> Vec<SocketAddr> {
+    installed.resolvers[usize::from(direct)]
         .as_ref()
         .unwrap()
         .resolve(Name::from_str(host).unwrap())
@@ -179,17 +238,25 @@ async fn resolve(installed: &Installed, host: &str) -> Vec<SocketAddr> {
         .collect()
 }
 
+async fn resolve(installed: &Installed, host: &str) -> Vec<SocketAddr> {
+    resolve_on(installed, true, host).await
+}
+
+fn counting(upstream: &Arc<CountingDns>) -> impl Fn(bool) -> Option<Arc<dyn DnsLookup>> + '_ {
+    move |_| Some(upstream.clone() as Arc<dyn DnsLookup>)
+}
+
 #[tokio::test]
 async fn installing_a_route_starts_from_an_empty_cache() {
     let upstream = Arc::new(CountingDns::default());
     let route = route(true, None, None);
 
-    let first = Installed::with_lookup(&route, Some(upstream.clone()));
+    let first = Installed::with_lookup(&route, counting(&upstream));
     let addresses = resolve(&first, "music.example.com").await;
     assert_eq!(resolve(&first, "music.example.com").await, addresses);
     assert_eq!(upstream.queries.lock().len(), 1);
 
-    let second = Installed::with_lookup(&route, Some(upstream.clone()));
+    let second = Installed::with_lookup(&route, counting(&upstream));
     assert_eq!(resolve(&second, "music.example.com").await, addresses);
     assert_eq!(upstream.queries.lock().len(), 2);
 }
@@ -199,9 +266,9 @@ fn proxy_hosts_never_go_to_the_encrypted_resolver() {
     let upstream = Arc::new(CountingDns::default());
     let installed = Installed::with_lookup(
         &route(true, Some("http://Proxy.Example:8080"), None),
-        Some(upstream),
+        counting(&upstream),
     );
-    let resolver = installed.resolver.as_ref().unwrap();
+    let resolver = installed.resolvers[1].as_ref().unwrap();
     assert!(resolver.uses_system_dns("proxy.example"));
     assert!(!resolver.uses_system_dns("music.youtube.com"));
 
