@@ -50,6 +50,8 @@
     "youtube_daily": "Daily Discover",
     "youtube_more": "More Recommendations",
     "recommend_load_failed": "Failed to load recommendations",
+    "recommend_login_required": "Sign in to enable",
+    "recommend_network_error": "Network or server error. Check your connection and try again.",
     "notifications": "Notifications",
     "clear_all": "Clear All",
     "no_notifications": "No notifications"

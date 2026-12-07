@@ -50,6 +50,8 @@
     "youtube_daily": "毎日の発見",
     "youtube_more": "さらにおすすめ",
     "recommend_load_failed": "おすすめの読み込みに失敗しました",
+    "recommend_login_required": "ログインすると利用できます",
+    "recommend_network_error": "ネットワークまたはサーバーのエラーです。接続を確認してもう一度お試しください。",
     "notifications": "通知",
     "clear_all": "すべてクリア",
     "no_notifications": "通知なし"

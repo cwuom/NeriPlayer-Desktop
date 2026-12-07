@@ -50,6 +50,8 @@
     "youtube_daily": "每日發現",
     "youtube_more": "更多推薦",
     "recommend_load_failed": "推薦載入失敗",
+    "recommend_login_required": "請登入後啟用",
+    "recommend_network_error": "網路或伺服器異常，請檢查網路後重試",
     "notifications": "通知",
     "clear_all": "清空",
     "no_notifications": "暫無通知"

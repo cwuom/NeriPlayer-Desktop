@@ -33,8 +33,13 @@ export interface HomeSectionState {
   playlists: HomePlaylist[]
   loading: boolean
   error: string | null
-  /** 整块连同标题都不渲染；error 照常保留，记作已加载，避免回到首页反复重拉被拦的接口 */
+  /** 失败不展示（对齐 Android hidden）：没有旧内容时整块连同标题都不渲染，有旧内容时只留内容；error 照常保留，记作已加载 */
   hidden?: boolean
+}
+
+/** 失败不展示、又没有旧内容可显示的分区连同标题一起不渲染 */
+export function isHomeSectionHidden(section: HomeSectionState): boolean {
+  return section.hidden === true && section.songs.length === 0 && section.playlists.length === 0
 }
 
 type JsonRecord = Record<string, unknown>

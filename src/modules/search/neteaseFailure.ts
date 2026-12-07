@@ -31,3 +31,17 @@ export function neteaseFailureText(error: unknown): { key: string; params: { cod
   const failure = parseNeteaseFailure(error)
   return failure ? { key: FAILURE_TEXT_KEYS[failure.kind], params: { code: failure.code } } : null
 }
+
+// 网易云要求登录才给结果的业务码（对齐 Android buildHomeErrorText）
+const LOGIN_REQUIRED_CODE = 50_000_005
+// Rust AppError::Network 的显示前缀（neri-common error.rs）
+const NETWORK_ERROR_PREFIX = 'Network error:'
+
+/** 首页分区失败文案（对齐 Android buildHomeErrorText）：要登录、网络问题和业务码各给具体原因，其余用通用文案 */
+export function homeSectionFailureText(error: unknown): { key: string; params?: { code: number } } {
+  if (parseNeteaseFailure(error)?.code === LOGIN_REQUIRED_CODE) return { key: 'home.recommend_login_required' }
+  const failure = neteaseFailureText(error)
+  if (failure) return failure
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return { key: message.startsWith(NETWORK_ERROR_PREFIX) ? 'home.recommend_network_error' : 'home.recommend_load_failed' }
+}

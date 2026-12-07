@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TrackInfo } from '@/stores/player'
 import type { HomeSectionKind, HomeSectionState, HomePlaylist } from '@/modules/library/neteaseHome'
-import { neteaseFailureText } from '@/modules/search/neteaseFailure'
+import { homeSectionFailureText } from '@/modules/search/neteaseFailure'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 
 const props = defineProps<{
@@ -29,10 +29,9 @@ const perPage = computed(() => props.compact ? 5 : columns.value * 3)
 const pageCount = computed(() => Math.max(1, Math.ceil(props.section.songs.length / perPage.value)))
 const pageSongs = computed(() => props.section.songs.slice(page.value * perPage.value, (page.value + 1) * perPage.value))
 const hasItems = computed(() => props.section.songs.length > 0 || props.section.playlists.length > 0)
-// 业务码失败给出具体原因（换网络 / 稍后再试 / 错误码），其余仍用通用文案
 const errorText = computed(() => {
-  const failure = neteaseFailureText(props.section.error)
-  return failure ? t(failure.key, failure.params) : t('home.recommend_load_failed')
+  const failure = homeSectionFailureText(props.section.error)
+  return t(failure.key, failure.params ?? {})
 })
 
 const sectionRef = ref<HTMLElement | null>(null)
@@ -85,7 +84,7 @@ onUnmounted(() => resizeObserver?.disconnect())
         <button :disabled="!canScrollNext" :aria-label="t('home.next_page')" @click="scrollPlaylists(1)"><span class="material-symbols-rounded">chevron_right</span></button>
       </div>
     </div>
-    <div v-if="section.error" class="feed-state feed-error" role="status">
+    <div v-if="section.error && !section.hidden" class="feed-state feed-error" role="status">
       <span>{{ errorText }}</span>
       <button @click="emit('retry')">{{ t('player.retry') }}</button>
     </div>

@@ -33,6 +33,8 @@ function record(value: unknown): Record<string, unknown> | null {
 export const useHomeFeedStore = defineStore('homeFeed', () => {
   const sections = ref(initialSections())
   const fetchedAt = new Map<NeteaseHomeSource, number>()
+  // 失败时间单独记：失败结果要算作已加载，但不能当成成功内容写进缓存
+  const failedAt = new Map<NeteaseHomeSource, number>()
   const activeRequests = new Set<SectionRequest>()
   let pendingRequests: SectionRequest[] = []
   let generation = 0
@@ -43,11 +45,17 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
   let loggedIn = false
   let refreshing: Promise<void> | null = null
 
+  /// 失败的分区在有效期内也算已加载（对齐 Android loadHomeRecommendations）：限流、风控时反复重拉只会延长限制，
+  /// 只在过期、手动刷新、点重试或换号时再请求
   function isFresh(source: NeteaseHomeSource): boolean {
-    const timestamp = fetchedAt.get(source)
+    const timestamp = (sections.value[source].error ? failedAt : fetchedAt).get(source)
     const age = timestamp === undefined ? Infinity : Date.now() - timestamp
-    const section = sections.value[source]
-    return age >= 0 && age < CACHE_TTL_MS && (!section.error || section.hidden === true)
+    return age >= 0 && age < CACHE_TTL_MS
+  }
+
+  function clearTimestamps() {
+    fetchedAt.clear()
+    failedAt.clear()
   }
 
   function clearPrivateSections() {
@@ -55,6 +63,7 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
       if (!section.requiresLogin) continue
       sections.value[section.key] = emptySection()
       fetchedAt.delete(section.key)
+      failedAt.delete(section.key)
     }
   }
 
@@ -89,7 +98,7 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
     for (const definition of NETEASE_HOME_SECTIONS) {
       const timestamp = fetchedAt.get(definition.key)
       const section = sections.value[definition.key]
-      if (definition.requiresLogin || timestamp === undefined || section.hidden) continue
+      if (definition.requiresLogin || timestamp === undefined) continue
       publicSections[definition.key] = { songs: section.songs, playlists: section.playlists, fetchedAt: timestamp }
     }
     try {
@@ -129,15 +138,11 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
 
   function markFailed(source: NeteaseHomeSource, error: unknown) {
     const section = sections.value[source]
-    const wasHidden = section.hidden
     section.error = error instanceof Error ? error.message : String(error)
-    // 未登录时被网易按出口 IP 风控拦下、又没有旧内容的分区整块隐藏：应用内解除不了，报错只会占位。
+    // 未登录时被网易按出口 IP 风控拦下：应用内解除不了，报错和重试只会占位，不再展示。
     // 登录后照常报错，账号相关的问题需要用户看到（对齐 Android homeNeteaseFailureSection）
     section.hidden = !loggedIn && parseNeteaseFailure(error)?.kind === 'risk_control'
-      && section.songs.length === 0 && section.playlists.length === 0
-    // 隐藏期间借用加载时间做有效期，恢复显示时去掉，否则空分区会被当成成功结果写进缓存
-    if (section.hidden) fetchedAt.set(source, Date.now())
-    else if (wasHidden) fetchedAt.delete(source)
+    failedAt.set(source, Date.now())
   }
 
   async function loadSection(request: SectionRequest) {
@@ -204,7 +209,7 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
     hasRefreshed = true
     if (firstRefresh || contextChanged) {
       sections.value = initialSections()
-      fetchedAt.clear()
+      clearTimestamps()
       if (firstRefresh) loadCache()
     }
     if (!loggedIn) clearPrivateSections()
@@ -236,7 +241,7 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
     if (!hasContext || context !== nextContext) {
       cancelPending()
       sections.value = initialSections()
-      fetchedAt.clear()
+      clearTimestamps()
     }
     context = nextContext
     loggedIn = nextLoggedIn

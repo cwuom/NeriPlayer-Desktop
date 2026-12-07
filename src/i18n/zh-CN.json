@@ -50,6 +50,8 @@
     "youtube_daily": "每日发现",
     "youtube_more": "更多推荐",
     "recommend_load_failed": "推荐加载失败",
+    "recommend_login_required": "请登录后启用",
+    "recommend_network_error": "网络或服务器异常，请检查网络后重试",
     "notifications": "通知",
     "clear_all": "清空",
     "no_notifications": "暂无通知"

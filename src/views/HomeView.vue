@@ -19,7 +19,7 @@ import { normalizeContinuePlaylists, continuePlaylistRoute, type ContinuePlaylis
 import { createLogger } from '@/utils/logger'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 import { useHomeFeedStore } from '@/stores/homeFeed'
-import { NETEASE_HOME_SECTIONS } from '@/modules/library/neteaseHome'
+import { NETEASE_HOME_SECTIONS, isHomeSectionHidden } from '@/modules/library/neteaseHome'
 import HomeFeedSection from '@/components/HomeFeedSection.vue'
 import HomeShelf from '@/components/home/HomeShelf.vue'
 import { comboLabelParts, effectiveShortcuts } from '@/modules/shortcuts/bindings'
@@ -128,7 +128,7 @@ function submitHomeSearch() {
 
 // 被风控隐藏的分区连同标题一起不渲染，并排榜单只剩一个时退回单列
 const neteaseHomeSections = computed(() => settings.internationalizationEnabled ? [] :
-  NETEASE_HOME_SECTIONS.filter(section => (!section.requiresLogin || auth.netease.loggedIn) && !homeFeed.sections[section.key].hidden))
+  NETEASE_HOME_SECTIONS.filter(section => (!section.requiresLogin || auth.netease.loggedIn) && !isHomeSectionHidden(homeFeed.sections[section.key])))
 type NeteaseHomeDefinition = (typeof NETEASE_HOME_SECTIONS)[number]
 type NeteaseHomeBlock =
   | { key: string; definition: NeteaseHomeDefinition; pair?: undefined }

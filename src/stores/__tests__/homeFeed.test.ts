@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NETEASE_HOME_SECTIONS, type NeteaseHomeSource } from '@/modules/library/neteaseHome'
+import { NETEASE_HOME_SECTIONS, isHomeSectionHidden, type NeteaseHomeSource } from '@/modules/library/neteaseHome'
 import { useHomeFeedStore } from '@/stores/homeFeed'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { createInvokeRouter, deferred, flushPromises, type Deferred } from './storeTestUtils'
@@ -162,7 +162,7 @@ describe('homeFeed store', () => {
     await loading
   })
 
-  it('refetches only failed or expired sections when the same account returns', async () => {
+  it('refetches only expired sections when the same account returns and keeps failures until they expire', async () => {
     respond = (source) => {
       if (source === 'top_hot') throw new Error('api_code=-460')
       return sectionResponse(source)
@@ -171,22 +171,50 @@ describe('homeFeed store', () => {
     await store.refresh(false, '')
     expect(store.sections.top_hot).toMatchObject({ error: 'api_code=-460', loading: false })
 
+    // 失败的分区和 Android 一样记作已加载，回到首页不再补拉
     respond = source => sectionResponse(source, `${source} again`)
     router.calls.length = 0
     vi.setSystemTime(NOW + 1000)
     await store.refresh(false, '')
-    expect(requested()).toEqual(['top_hot'])
-    expect(store.sections.top_hot.error).toBeNull()
+    expect(requested()).toEqual([])
+    expect(store.sections.top_hot.error).toBe('api_code=-460')
     expect(firstTitle(store, 'personal_radar')).toBe('personal_radar song')
 
     router.calls.length = 0
     vi.setSystemTime(NOW + TTL_MS)
     await store.refresh(false, '')
-    expect([...requested()].sort()).toEqual([...PUBLIC].filter(source => source !== 'top_hot').sort())
+    expect([...requested()].sort()).toEqual([...PUBLIC].sort())
+    expect(store.sections.top_hot.error).toBeNull()
+    expect(firstTitle(store, 'top_hot')).toBe('top_hot again song')
 
     router.calls.length = 0
     await store.refresh(false, '', true)
     expect([...requested()].sort()).toEqual([...PUBLIC].sort())
+  })
+
+  it('does not request a throttled section again when leaving and returning to home', async () => {
+    respond = (source) => {
+      if (source === 'daily_recommend') throw 'API error: NETEASE_THROTTLED code=405'
+      if (source === 'top_new') throw new Error('timeout')
+      return sectionResponse(source)
+    }
+    const store = useHomeFeedStore()
+    await store.refresh(true, 'u1')
+    const throttled = requested().filter(source => source === 'daily_recommend').length
+    const timedOut = requested().filter(source => source === 'top_new').length
+    expect([throttled, timedOut]).toEqual([1, 3])
+
+    router.calls.length = 0
+    for (let visit = 0; visit < 5; visit++) {
+      store.deactivate(true, 'u1')
+      vi.setSystemTime(NOW + (visit + 1) * 1000)
+      await store.refresh(true, 'u1')
+    }
+    expect(requested()).toEqual([])
+    expect(store.sections.daily_recommend.error).toContain('code=405')
+
+    await store.retry('daily_recommend')
+    expect(requested()).toEqual(['daily_recommend'])
   })
 
   it('drops responses that belong to the previous account after a login change', async () => {
@@ -323,7 +351,7 @@ describe('homeFeed store', () => {
       expect(guest.sections.top_hot.error).toContain('code=-460')
     })
 
-    it('keeps already loaded content visible instead of hiding it', async () => {
+    it('keeps already loaded content visible but hides the error it cannot resolve', async () => {
       const store = useHomeFeedStore()
       await store.refresh(false, '')
       respond = (source) => {
@@ -333,17 +361,27 @@ describe('homeFeed store', () => {
 
       await store.refresh(false, '', true)
 
-      expect(store.sections.personal_radar.hidden).toBe(false)
+      const section = store.sections.personal_radar
+      expect(section).toMatchObject({ hidden: true, error: RISK })
       expect(firstTitle(store, 'personal_radar')).toBe('personal_radar song')
+      expect(isHomeSectionHidden(section)).toBe(false)
+      const cache = JSON.parse(storage.getItem(CACHE_KEY) ?? '{}') as { sections: Record<string, { fetchedAt: number }> }
+      expect(cache.sections.personal_radar.fetchedAt).toBe(NOW)
+
+      router.calls.length = 0
+      vi.setSystemTime(NOW + 1000)
+      await store.refresh(false, '')
+      expect(requested()).toEqual([])
     })
 
-    it('stops counting a hidden section as loaded once it fails for another reason', async () => {
+    it('shows the error again once a hidden section fails for another reason', async () => {
       respond = (source) => {
         if (source === 'personal_radar') throw RISK
         return sectionResponse(source)
       }
       const store = useHomeFeedStore()
       await store.refresh(false, '')
+      expect(isHomeSectionHidden(store.sections.personal_radar)).toBe(true)
       respond = (source) => {
         if (source === 'personal_radar') throw new Error('timeout')
         return sectionResponse(source)
@@ -351,12 +389,13 @@ describe('homeFeed store', () => {
 
       await store.refresh(false, '', true)
       expect(store.sections.personal_radar).toMatchObject({ hidden: false, error: 'timeout' })
+      expect(isHomeSectionHidden(store.sections.personal_radar)).toBe(false)
       const cache = JSON.parse(storage.getItem(CACHE_KEY) ?? '{}') as { sections: Record<string, unknown> }
       expect(cache.sections.personal_radar).toBeUndefined()
 
       router.calls.length = 0
       await store.refresh(false, '')
-      expect(requested()).toContain('personal_radar')
+      expect(requested()).toEqual([])
     })
   })
 
