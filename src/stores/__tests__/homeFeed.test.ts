@@ -216,6 +216,150 @@ describe('homeFeed store', () => {
     expect(store.sections.daily_recommend.loading).toBe(true)
   })
 
+  describe('automatic retries', () => {
+    const RISK = 'API error: NETEASE_RISK_CONTROL code=-462: blocked'
+    const failures = (source: NeteaseHomeSource) => requested().filter(item => item === source).length
+
+    it('recovers a section that fails twice before succeeding', async () => {
+      let attempts = 0
+      respond = (source) => {
+        if (source === 'top_hot' && ++attempts < 3) throw new Error('timeout')
+        return sectionResponse(source)
+      }
+      const store = useHomeFeedStore()
+
+      await store.refresh(false, '')
+
+      expect(failures('top_hot')).toBe(3)
+      expect(store.sections.top_hot.error).toBeNull()
+      expect(firstTitle(store, 'top_hot')).toBe('top_hot song')
+    })
+
+    it('reports the error after three attempts but tries the private FM only once', async () => {
+      respond = (source) => {
+        if (source === 'top_new' || source === 'private_fm') throw new Error('timeout')
+        return sectionResponse(source)
+      }
+      const store = useHomeFeedStore()
+
+      await store.refresh(true, 'u1')
+
+      expect(failures('top_new')).toBe(3)
+      expect(failures('private_fm')).toBe(1)
+      expect(store.sections.top_new.error).toBe('timeout')
+      expect(store.sections.private_fm.error).toBe('timeout')
+    })
+
+    it('does not retry risk control or throttling', async () => {
+      respond = (source) => {
+        if (source === 'top_hot') throw RISK
+        if (source === 'top_new') throw 'API error: NETEASE_THROTTLED code=405'
+        return sectionResponse(source)
+      }
+      const store = useHomeFeedStore()
+
+      await store.refresh(true, 'u1')
+
+      expect(failures('top_hot')).toBe(1)
+      expect(failures('top_new')).toBe(1)
+    })
+
+    it('stops retrying once the account context changes', async () => {
+      manual()
+      const store = useHomeFeedStore()
+      void store.refresh(false, '')
+      await flushPromises()
+      expect(requested()).toHaveLength(3)
+
+      // 停页时换号只作废旧请求、不派发新请求，多出来的请求只可能是重试
+      store.deactivate(true, 'u2')
+      pending.find(item => item.source === 'personal_radar')!.response.reject(new Error('timeout'))
+      await flushPromises()
+
+      expect(requested()).toHaveLength(3)
+    })
+  })
+
+  describe('risk control while signed out', () => {
+    const RISK = 'API error: NETEASE_RISK_CONTROL code=-462: blocked'
+
+    it('hides the section but keeps its error so returning to home does not refetch it', async () => {
+      respond = (source) => {
+        if (source === 'personal_radar') throw RISK
+        return sectionResponse(source)
+      }
+      const store = useHomeFeedStore()
+      await store.refresh(false, '')
+
+      expect(store.sections.personal_radar).toMatchObject({ hidden: true, error: RISK, loading: false })
+      const cache = JSON.parse(storage.getItem(CACHE_KEY) ?? '{}') as { sections: Record<string, unknown> }
+      expect(cache.sections.personal_radar).toBeUndefined()
+
+      router.calls.length = 0
+      vi.setSystemTime(NOW + 1000)
+      await store.refresh(false, '')
+      expect(requested()).toEqual([])
+
+      respond = source => sectionResponse(source, 'recovered')
+      await store.refresh(false, '', true)
+      expect(store.sections.personal_radar).toMatchObject({ hidden: false, error: null })
+      expect(firstTitle(store, 'personal_radar')).toBe('recovered song')
+    })
+
+    it('keeps showing the error to signed-in users and for other failures', async () => {
+      respond = (source) => {
+        if (source === 'personal_radar') throw RISK
+        if (source === 'top_hot') throw 'API error: NETEASE_API code=-460'
+        return sectionResponse(source)
+      }
+      const store = useHomeFeedStore()
+      await store.refresh(true, 'u1')
+      expect(store.sections.personal_radar).toMatchObject({ hidden: false, error: RISK })
+
+      setActivePinia(createPinia())
+      const guest = useHomeFeedStore()
+      await guest.refresh(false, '')
+      expect(guest.sections.top_hot.hidden).toBe(false)
+      expect(guest.sections.top_hot.error).toContain('code=-460')
+    })
+
+    it('keeps already loaded content visible instead of hiding it', async () => {
+      const store = useHomeFeedStore()
+      await store.refresh(false, '')
+      respond = (source) => {
+        if (source === 'personal_radar') throw RISK
+        return sectionResponse(source)
+      }
+
+      await store.refresh(false, '', true)
+
+      expect(store.sections.personal_radar.hidden).toBe(false)
+      expect(firstTitle(store, 'personal_radar')).toBe('personal_radar song')
+    })
+
+    it('stops counting a hidden section as loaded once it fails for another reason', async () => {
+      respond = (source) => {
+        if (source === 'personal_radar') throw RISK
+        return sectionResponse(source)
+      }
+      const store = useHomeFeedStore()
+      await store.refresh(false, '')
+      respond = (source) => {
+        if (source === 'personal_radar') throw new Error('timeout')
+        return sectionResponse(source)
+      }
+
+      await store.refresh(false, '', true)
+      expect(store.sections.personal_radar).toMatchObject({ hidden: false, error: 'timeout' })
+      const cache = JSON.parse(storage.getItem(CACHE_KEY) ?? '{}') as { sections: Record<string, unknown> }
+      expect(cache.sections.personal_radar).toBeUndefined()
+
+      router.calls.length = 0
+      await store.refresh(false, '')
+      expect(requested()).toContain('personal_radar')
+    })
+  })
+
   describe('retry', () => {
     it('re-requests one section and shares an in-flight retry', async () => {
       respond = (source) => {

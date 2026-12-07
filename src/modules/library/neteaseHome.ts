@@ -33,6 +33,8 @@ export interface HomeSectionState {
   playlists: HomePlaylist[]
   loading: boolean
   error: string | null
+  /** 整块连同标题都不渲染；error 照常保留，记作已加载，避免回到首页反复重拉被拦的接口 */
+  hidden?: boolean
 }
 
 type JsonRecord = Record<string, unknown>

@@ -7,13 +7,16 @@ import {
   type HomeSectionState,
   type NeteaseHomeSource,
 } from '@/modules/library/neteaseHome'
+import { isNeteaseRetryBlocked, parseNeteaseFailure } from '@/modules/search/neteaseFailure'
 
 const CACHE_KEY = 'neri:home-feed:v1'
 const CACHE_VERSION = 1
 const CACHE_TTL_MS = 30 * 60 * 1000
 const MAX_CONCURRENT_REQUESTS = 3
+// 连续失败这么多次才报错（对齐 Android HOME_MAX_FAILURE_BEFORE_WARNING）
+const MAX_SECTION_ATTEMPTS = 3
 
-const emptySection = (): HomeSectionState => ({ songs: [], playlists: [], loading: false, error: null })
+const emptySection = (): HomeSectionState => ({ songs: [], playlists: [], loading: false, error: null, hidden: false })
 const initialSections = () => Object.fromEntries(NETEASE_HOME_SECTIONS.map(section => [section.key, emptySection()])) as Record<NeteaseHomeSource, HomeSectionState>
 
 interface SectionRequest {
@@ -43,7 +46,8 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
   function isFresh(source: NeteaseHomeSource): boolean {
     const timestamp = fetchedAt.get(source)
     const age = timestamp === undefined ? Infinity : Date.now() - timestamp
-    return age >= 0 && age < CACHE_TTL_MS && !sections.value[source].error
+    const section = sections.value[source]
+    return age >= 0 && age < CACHE_TTL_MS && (!section.error || section.hidden === true)
   }
 
   function clearPrivateSections() {
@@ -72,7 +76,7 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
         }) : []
         const playlists = Array.isArray(cached?.playlists) ? cached.playlists : []
         const content = normalizeHomeSection({ code: 200, result: definition.kind === 'songs' ? songs : playlists }, definition.kind)
-        sections.value[definition.key] = { ...content, loading: false, error: null }
+        sections.value[definition.key] = { ...content, loading: false, error: null, hidden: false }
         fetchedAt.set(definition.key, timestamp)
       }
     } catch {
@@ -84,8 +88,8 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
     const publicSections: Partial<Record<NeteaseHomeSource, Pick<HomeSectionState, 'songs' | 'playlists'> & { fetchedAt: number }>> = {}
     for (const definition of NETEASE_HOME_SECTIONS) {
       const timestamp = fetchedAt.get(definition.key)
-      if (definition.requiresLogin || timestamp === undefined) continue
       const section = sections.value[definition.key]
+      if (definition.requiresLogin || timestamp === undefined || section.hidden) continue
       publicSections[definition.key] = { songs: section.songs, playlists: section.playlists, fetchedAt: timestamp }
     }
     try {
@@ -109,17 +113,42 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
     return request.generation === generation
   }
 
+  /// 偶发失败自动重试（对齐 Android fetchWithRetry）：私人 FM 每次结果都不同只试一次；
+  /// 风控、限流再请求只会延长限制，代次变了说明结果已经没人要，这几种都不再重试
+  async function fetchSection(request: SectionRequest) {
+    const definition = NETEASE_HOME_SECTIONS.find(section => section.key === request.source)!
+    const attempts = request.source === 'private_fm' ? 1 : MAX_SECTION_ATTEMPTS
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return normalizeHomeSection(await invoke<unknown>('get_netease_home_section', { source: request.source }), definition.kind)
+      } catch (error) {
+        if (attempt >= attempts || !isCurrent(request) || isNeteaseRetryBlocked(error)) throw error
+      }
+    }
+  }
+
+  function markFailed(source: NeteaseHomeSource, error: unknown) {
+    const section = sections.value[source]
+    const wasHidden = section.hidden
+    section.error = error instanceof Error ? error.message : String(error)
+    // 未登录时被网易按出口 IP 风控拦下、又没有旧内容的分区整块隐藏：应用内解除不了，报错只会占位。
+    // 登录后照常报错，账号相关的问题需要用户看到（对齐 Android homeNeteaseFailureSection）
+    section.hidden = !loggedIn && parseNeteaseFailure(error)?.kind === 'risk_control'
+      && section.songs.length === 0 && section.playlists.length === 0
+    // 隐藏期间借用加载时间做有效期，恢复显示时去掉，否则空分区会被当成成功结果写进缓存
+    if (section.hidden) fetchedAt.set(source, Date.now())
+    else if (wasHidden) fetchedAt.delete(source)
+  }
+
   async function loadSection(request: SectionRequest) {
     try {
-      const raw = await invoke<unknown>('get_netease_home_section', { source: request.source })
+      const content = await fetchSection(request)
       if (!isCurrent(request)) return
-      const definition = NETEASE_HOME_SECTIONS.find(section => section.key === request.source)!
-      const content = normalizeHomeSection(raw, definition.kind)
-      sections.value[request.source] = { ...content, loading: false, error: null }
+      sections.value[request.source] = { ...content, loading: false, error: null, hidden: false }
       fetchedAt.set(request.source, Date.now())
       saveCache()
     } catch (error) {
-      if (isCurrent(request)) sections.value[request.source].error = error instanceof Error ? error.message : String(error)
+      if (isCurrent(request)) markFailed(request.source, error)
     } finally {
       if (isCurrent(request)) sections.value[request.source].loading = false
       activeRequests.delete(request)

@@ -126,8 +126,9 @@ function submitHomeSearch() {
   })
 }
 
+// 被风控隐藏的分区连同标题一起不渲染，并排榜单只剩一个时退回单列
 const neteaseHomeSections = computed(() => settings.internationalizationEnabled ? [] :
-  NETEASE_HOME_SECTIONS.filter(section => !section.requiresLogin || auth.netease.loggedIn))
+  NETEASE_HOME_SECTIONS.filter(section => (!section.requiresLogin || auth.netease.loggedIn) && !homeFeed.sections[section.key].hidden))
 type NeteaseHomeDefinition = (typeof NETEASE_HOME_SECTIONS)[number]
 type NeteaseHomeBlock =
   | { key: string; definition: NeteaseHomeDefinition; pair?: undefined }
