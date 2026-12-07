@@ -1003,6 +1003,55 @@ mod tests {
     }
 
     #[test]
+    fn webview_cookie_cleanup_enumerates_without_holding_the_auth_lock() {
+        use neri_platform::auth::coordination::{AuthOperations, AuthPlatform};
+        let operations = parking_lot::Mutex::new(AuthOperations::default());
+        let logout = operations.lock().begin(AuthPlatform::Youtube);
+        let mut deleted = Vec::new();
+
+        super::delete_cookies_while_current(
+            &operations,
+            &[logout],
+            || {
+                // 真实的 cookies() 要等主线程应答，主线程上的命令此刻必须还能拿到这把锁
+                assert!(operations.try_lock().is_some());
+                Ok::<_, ()>(vec!["SID", "SAPISID"])
+            },
+            |cookie| deleted.push(cookie),
+        )
+        .unwrap();
+        assert_eq!(deleted, ["SID", "SAPISID"]);
+
+        // 枚举期间有新的登录接手时，不能删掉新会话的 Cookie
+        deleted.clear();
+        super::delete_cookies_while_current(
+            &operations,
+            &[logout],
+            || {
+                operations.lock().begin_login(AuthPlatform::Youtube);
+                Ok::<_, ()>(vec!["SID"])
+            },
+            |cookie| deleted.push(cookie),
+        )
+        .unwrap();
+        assert!(deleted.is_empty());
+
+        // 已经被取代的清理连枚举都不做
+        let mut listed = false;
+        super::delete_cookies_while_current(
+            &operations,
+            &[logout],
+            || {
+                listed = true;
+                Ok::<Vec<&str>, ()>(Vec::new())
+            },
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert!(!listed);
+    }
+
+    #[test]
     fn web_login_is_rejected_only_when_the_server_reports_a_guest_page() {
         use neri_platform::api::youtube::refresh::WebLoginVerification;
         let candidate = || -> super::YouTubeAuth {
@@ -2069,8 +2118,9 @@ fn youtube_session_status(
     }
 }
 
-/// 读取 YouTube 登录失效标记与后台续期状态，不发网络请求；未登录时返回 None
-#[tauri::command]
+/// 读取 YouTube 登录失效标记与后台续期状态，不发网络请求；未登录时返回 None。
+/// 同步命令默认跑在主线程上，在那里阻塞等 auth_operations 时，持锁方若正等主线程处理 WebView 消息就会卡死整个应用
+#[tauri::command(async)]
 pub fn get_youtube_session_status(state: State<'_, AppState>) -> Option<YouTubeSessionStatus> {
     let operations = state.auth_operations.lock();
     let auth = state.auth.lock();
@@ -2655,40 +2705,35 @@ async fn clear_webview_cookies(
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let state = app.state::<AppState>();
-    let operations = state.auth_operations.lock();
-    if !expected
-        .iter()
-        .all(|operation| operations.is_current(*operation))
-    {
-        let _ = window.close();
-        return Ok(());
-    }
-
     match platform {
         None => {
-            let _ = window.clear_all_browsing_data();
+            let operations = state.auth_operations.lock();
+            if operations_still_current(&operations, expected) {
+                let _ = window.clear_all_browsing_data();
+            }
         }
         Some(platform) => {
             let domains = platform_cookie_domains(platform);
-            match window.cookies() {
-                Ok(all_cookies) => {
-                    for cookie in all_cookies {
-                        let domain = cookie.domain().unwrap_or_default().to_string();
-                        if !cookie_domain_belongs_to(&domain, domains) {
-                            continue;
-                        }
-                        if let Err(e) = window.delete_cookie(cookie) {
-                            log::warn!(target: "auth", "删除 WebView cookie 失败: {}", e);
-                        }
+            let cleared = delete_cookies_while_current(
+                &state.auth_operations,
+                expected,
+                || window.cookies(),
+                |cookie| {
+                    let domain = cookie.domain().unwrap_or_default().to_string();
+                    if !cookie_domain_belongs_to(&domain, domains) {
+                        return;
                     }
-                }
-                Err(e) => {
-                    log::warn!(
-                        target: "auth",
-                        "无法枚举 WebView cookie，跳过按域清理: {}",
-                        e,
-                    );
-                }
+                    if let Err(e) = window.delete_cookie(cookie) {
+                        log::warn!(target: "auth", "删除 WebView cookie 失败: {}", e);
+                    }
+                },
+            );
+            if let Err(e) = cleared {
+                log::warn!(
+                    target: "auth",
+                    "无法枚举 WebView cookie，跳过按域清理: {}",
+                    e,
+                );
             }
         }
     }
@@ -2696,5 +2741,31 @@ async fn clear_webview_cookies(
     // 关闭临时窗口
     let _ = window.close();
 
+    Ok(())
+}
+
+fn operations_still_current(operations: &AuthOperations, expected: &[AuthOperation]) -> bool {
+    expected
+        .iter()
+        .all(|operation| operations.is_current(*operation))
+}
+
+/// 枚举时不持 auth_operations：WebView 的 cookies() 会阻塞到主线程事件循环应答，
+/// 主线程上的调用若正等这把锁，两边就互相卡死。枚举前后各核一次代际，期间换号或登出就不删；
+/// 删除只投递消息、不等主线程，可以在锁内做
+fn delete_cookies_while_current<T, E>(
+    operations: &parking_lot::Mutex<AuthOperations>,
+    expected: &[AuthOperation],
+    list: impl FnOnce() -> Result<Vec<T>, E>,
+    delete: impl FnMut(T),
+) -> Result<(), E> {
+    if !operations_still_current(&operations.lock(), expected) {
+        return Ok(());
+    }
+    let cookies = list()?;
+    let operations = operations.lock();
+    if operations_still_current(&operations, expected) {
+        cookies.into_iter().for_each(delete);
+    }
     Ok(())
 }
