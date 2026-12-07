@@ -182,6 +182,8 @@ fn rotation_backoff_ms(consecutive_rejections: u32) -> u64 {
 #[derive(Debug, Default)]
 pub struct YouTubeRefreshGate {
     last_attempt_ms: Option<u64>,
+    /// 预记尝试之前的记录，轮换成功、页面保鲜没真正发起时退回它
+    previous_attempt_ms: Option<u64>,
     last_success_ms: Option<u64>,
     consecutive_failures: u32,
     circuit_open_until_ms: Option<u64>,
@@ -213,7 +215,15 @@ impl YouTubeRefreshGate {
 
     /// 决定发起后立即记录, 使冷却窗口对并发调用生效
     pub fn record_attempt(&mut self, now_ms: u64) {
+        self.previous_attempt_ms = self.last_attempt_ms;
         self.last_attempt_ms = Some(now_ms);
+    }
+
+    /// 撤回 attempted_at_ms 那次预记的尝试；之后又有新尝试记进来就不动
+    fn release_attempt(&mut self, attempted_at_ms: u64) {
+        if self.last_attempt_ms == Some(attempted_at_ms) {
+            self.last_attempt_ms = self.previous_attempt_ms.take();
+        }
     }
 
     /// 成功后清零失败计数并解除熔断
@@ -264,6 +274,18 @@ pub fn plan_session_refresh(
     SessionRefreshPlan {
         page_refresh,
         rotation,
+    }
+}
+
+/// 轮换已经换出新会话、跳过页面保鲜时退回计划里预记的页面尝试：Android 只在真正起 WebView 刷页面时
+/// 才写 lastAttemptAtMs，没刷成的页面保鲜不该让紧接着的 401 恢复撞上冷却
+pub fn skip_planned_page_refresh(
+    page_gate: &mut YouTubeRefreshGate,
+    plan: SessionRefreshPlan,
+    planned_at_ms: u64,
+) {
+    if plan.page_refresh {
+        page_gate.release_attempt(planned_at_ms);
     }
 }
 
@@ -750,6 +772,44 @@ mod tests {
             plan_session_refresh(&mut pages, &mut rotation, REFRESH_COOLDOWN_MS, false, false)
                 .page_refresh
         );
+    }
+
+    #[test]
+    fn a_page_refresh_skipped_after_a_successful_rotation_does_not_hold_the_cooldown() {
+        let mut pages = YouTubeRefreshGate::default();
+        let mut rotation = YouTubeCookieRotationGate::default();
+        let plan = plan_session_refresh(&mut pages, &mut rotation, 0, true, true);
+        assert!(plan.page_refresh && plan.rotation);
+        assert!(!pages.should_attempt(MIN, true, true));
+
+        skip_planned_page_refresh(&mut pages, plan, 0);
+        // 轮换刚成功、页面没刷过：紧接着的 401 恢复仍可立即抓页面
+        assert!(pages.should_attempt(MIN, true, true));
+        assert!(plan_session_refresh(&mut pages, &mut rotation, MIN, true, true).page_refresh);
+
+        // 真正刷过的页面保留冷却，撤回只认自己那次预记
+        let mut pages = YouTubeRefreshGate::default();
+        pages.record_attempt(0);
+        let mut rotation = YouTubeCookieRotationGate::default();
+        let plan = plan_session_refresh(
+            &mut pages,
+            &mut rotation,
+            FORCE_REFRESH_BACKOFF_MS,
+            true,
+            true,
+        );
+        assert!(plan.page_refresh);
+        skip_planned_page_refresh(&mut pages, plan, FORCE_REFRESH_BACKOFF_MS);
+        assert!(!pages.should_attempt(FORCE_REFRESH_BACKOFF_MS - 1, true, true));
+        assert!(pages.should_attempt(FORCE_REFRESH_BACKOFF_MS, true, true));
+
+        let mut pages = YouTubeRefreshGate::default();
+        pages.record_attempt(5);
+        pages.release_attempt(4);
+        assert!(!pages.should_attempt(6, true, true));
+        // 没计划页面保鲜时什么都不撤
+        skip_planned_page_refresh(&mut pages, SessionRefreshPlan::default(), 5);
+        assert!(!pages.should_attempt(6, true, true));
     }
 
     #[test]

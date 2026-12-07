@@ -2305,6 +2305,11 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
                         updated,
                         YouTubeSessionUpdateSource::CookieRotation,
                     ) {
+                        refresh::skip_planned_page_refresh(
+                            &mut state.youtube_refresh.lock(),
+                            plan,
+                            now,
+                        );
                         return;
                     }
                 }
