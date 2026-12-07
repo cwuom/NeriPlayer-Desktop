@@ -5,12 +5,13 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
 use super::crypto;
 use super::errors::{decode_abroad_search_body, netease_api_failure, NeteaseApiFailure};
+use super::scrobble::{self, NeteaseScrobble, NeteaseScrobbleIdentity, NeteaseScrobbleUploader};
 use crate::api::transport::{parse_json_response, FallbackHttp};
 use neri_common::error::{AppError, AppResult};
 
@@ -298,8 +299,8 @@ impl NeteaseClient {
         Self::with_transport(FallbackHttp::with_fallback(http, fallback, "netease"))
     }
 
-    fn anonymous_home_client(bypass_proxy: bool) -> AppResult<Self> {
-        // 克隆已有 Client 会共享 CookieProvider，因此匿名重试必须新建无 Jar 的传输通道
+    fn cookieless_client(bypass_proxy: bool) -> AppResult<Self> {
+        // 克隆已有 Client 会共享 CookieProvider，因此匿名重试和听歌打卡都必须新建无 Jar 的传输通道
         let build = |no_proxy| {
             let mut builder = Client::builder()
                 .user_agent(USER_AGENT)
@@ -376,7 +377,7 @@ impl NeteaseClient {
             HomeSectionKind::Raw => {
                 let mut body = self.fetch_home_request(&request).await?;
                 if should_retry_home_anonymously(source, logged_in, &body) {
-                    body = Self::anonymous_home_client(bypass_proxy)?
+                    body = Self::cookieless_client(bypass_proxy)?
                         .fetch_home_request(&request)
                         .await?;
                 }
@@ -637,6 +638,52 @@ impl NeteaseClient {
             &params,
         )
         .await
+    }
+
+    /// music.163.com 请求实际会带的全部 Cookie
+    fn session_cookies(&self) -> HashMap<String, String> {
+        let Some(jar) = self.cookie_jar.as_ref() else {
+            return HashMap::new();
+        };
+        jar.cookies(&BASE_URL.parse().expect("valid netease URL"))
+            .and_then(|header| header.to_str().ok().map(cookie_header_map))
+            .unwrap_or_default()
+    }
+
+    /// 听歌打卡，计入网易云的最近播放与听歌排行（对齐 Android scrobbleSongCancellable）。
+    /// 未登录时直接跳过并返回 false；未被接收时返回错误交给调用方记录，不能当作登录失效处理。
+    /// 上传走新建的无 Jar 通道：Cookie 头必须与加密元数据里的设备配置一致，不能混进网页端的 os / appver
+    pub async fn scrobble(
+        &self,
+        listen: &NeteaseScrobble,
+        device_name: &str,
+        bypass_proxy: bool,
+    ) -> AppResult<bool> {
+        if !self.has_login() {
+            return Ok(false);
+        }
+        if self.csrf_token().is_empty() {
+            self.ensure_weapi_session().await;
+            if self.csrf_token().is_empty() {
+                return Err(AppError::Api(
+                    "NetEase session preheat did not provide __csrf".into(),
+                ));
+            }
+        }
+        let cookies = self.session_cookies();
+        let Some(music_u) = cookies
+            .get("MUSIC_U")
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let identity = NeteaseScrobbleIdentity::new(music_u, cookies, device_name);
+        let http = Self::cookieless_client(bypass_proxy)?.http;
+        NeteaseScrobbleUploader::shared()
+            .upload(&identity, listen, |request| scrobble::send(&http, request))
+            .await?;
+        Ok(true)
     }
 
     /// 评论写操作要求网页登录态（MUSIC_U）。返回登录凭据的摘要，供取易盾令牌前后核对仍是同一账号，
@@ -1334,6 +1381,14 @@ fn random_session_cookie() -> String {
     hex::encode(bytes)
 }
 
+fn cookie_header_map(header: &str) -> HashMap<String, String> {
+    header
+        .split(';')
+        .filter_map(|item| item.trim().split_once('='))
+        .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
+        .collect()
+}
+
 fn cookie_header_has_value(header: &str, name: &str) -> bool {
     cookie_header_value(header, name).is_some()
 }
@@ -1409,6 +1464,64 @@ mod tests {
             NeteaseClient::with_transport(FallbackHttp::new(&http, "test")).comment_account(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn signed_out_scrobble_is_skipped_before_any_request() {
+        // 指向不可路由的代理：只要发出任何请求就会报错，而不是返回 Ok(false)
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let listen = super::NeteaseScrobble::new(186016, 60, 240, true).unwrap();
+        let jar = Arc::new(Jar::default());
+        let client = NeteaseClient::with_transport(FallbackHttp::new(&http, "test"))
+            .with_cookie_jar(jar.clone());
+
+        assert!(!client.scrobble(&listen, "Mac mini", true).await.unwrap());
+        let without_jar = NeteaseClient::with_transport(FallbackHttp::new(&http, "test"));
+        assert!(!without_jar
+            .scrobble(&listen, "Mac mini", true)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn scrobble_stops_when_the_session_preheat_cannot_provide_csrf() {
+        // 预热请求只会打到本机拒绝连接的代理上，拿不到 __csrf 就不再上传日志
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let listen = super::NeteaseScrobble::new(186016, 60, 240, true).unwrap();
+        let jar = Arc::new(Jar::default());
+        let url = "https://music.163.com/".parse().unwrap();
+        jar.add_cookie_str("MUSIC_U=fixture; Domain=music.163.com; Path=/", &url);
+        let client =
+            NeteaseClient::with_transport(FallbackHttp::new(&http, "test")).with_cookie_jar(jar);
+
+        let error = client
+            .scrobble(&listen, "Mac mini", true)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("__csrf"));
+    }
+
+    #[test]
+    fn scrobble_session_cookies_come_from_the_shared_jar() {
+        let jar = Arc::new(Jar::default());
+        let http = reqwest::Client::new();
+        let url = "https://music.163.com/".parse().unwrap();
+        jar.add_cookie_str("MUSIC_U=fixture; Domain=music.163.com; Path=/", &url);
+        jar.add_cookie_str("__csrf=csrf; Domain=music.163.com; Path=/", &url);
+        let client =
+            NeteaseClient::with_transport(FallbackHttp::new(&http, "test")).with_cookie_jar(jar);
+
+        let cookies = client.session_cookies();
+        assert_eq!(cookies.get("MUSIC_U").map(String::as_str), Some("fixture"));
+        assert_eq!(cookies.get("__csrf").map(String::as_str), Some("csrf"));
+        // 网页端上下文 Cookie 也在里面，由打卡配置自行挑选需要的字段
+        assert_eq!(cookies.get("os").map(String::as_str), Some("pc"));
     }
 
     #[test]
@@ -1928,7 +2041,7 @@ mod home_section_tests {
         for body in [json!({"code":200}), json!({"code":500}), json!({})] {
             assert!(!should_retry_home_anonymously("personalized", true, &body));
         }
-        let anonymous = NeteaseClient::anonymous_home_client(true).unwrap();
+        let anonymous = NeteaseClient::cookieless_client(true).unwrap();
         assert!(!anonymous.has_login());
         assert!(anonymous.csrf_token().is_empty());
         assert!(anonymous.cookie_jar.is_none());
@@ -1936,7 +2049,7 @@ mod home_section_tests {
 
     #[tokio::test]
     async fn login_required_sources_and_unknown_sources_fail_before_network() {
-        let client = NeteaseClient::anonymous_home_client(true).unwrap();
+        let client = NeteaseClient::cookieless_client(true).unwrap();
         for source in ["daily_recommend", "private_fm", "daily_resource", "unknown"] {
             assert!(client.get_home_section(source, true).await.is_err());
         }
@@ -1981,7 +2094,7 @@ mod home_section_tests {
             String::from_utf8(request).unwrap()
         });
 
-        let anonymous = NeteaseClient::anonymous_home_client(true).unwrap();
+        let anonymous = NeteaseClient::cookieless_client(true).unwrap();
         anonymous
             .http
             .primary()
