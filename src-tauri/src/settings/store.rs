@@ -88,6 +88,8 @@ pub struct AppSettings {
     pub default_screen: String,
     /// 关闭主窗口时收进托盘继续播放；关掉后关闭即退出
     pub close_to_tray: bool,
+    /// 开机自启拉起时不弹出主窗口，留在托盘；手动打开照常显示
+    pub autostart_to_tray: bool,
     pub show_cover_badge: bool,
     pub show_now_playing_title: bool,
     pub show_toolbar_dock: bool,
@@ -371,6 +373,7 @@ impl Default for AppSettings {
             locale: "zh-CN".into(),
             default_screen: "home".into(),
             close_to_tray: true,
+            autostart_to_tray: true,
             show_cover_badge: true,
             show_now_playing_title: true,
             show_toolbar_dock: true,
