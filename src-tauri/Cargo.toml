@@ -143,6 +143,8 @@ urlencoding.workspace = true
 regex.workspace = true
 sha2.workspace = true
 uuid.workspace = true
+# 听歌记录同步到网易云时，播放设备显示为本机名称
+whoami.workspace = true
 log.workspace = true
 dirs-next.workspace = true
 rquickjs.workspace = true

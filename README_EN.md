@@ -577,7 +577,9 @@ When the same installer works on another computer, this is the most likely cause
   This local-storage boundary does not prevent network requests or session sharing when you use online features.
 - When you enable GitHub/WebDAV sync, metadata is written to your configured remote target.
   Audio, downloaded files, platform cookies, and playback tokens are not uploaded to the maintainers.
-- Local playback history and stats are not written back to third-party music platforms.
+- Playback history and stats are not written back to third-party platforms by default. Only after you turn on
+  listening history sync in Settings → Accounts are song / video IDs, listening time and playback progress sent to
+  NetEase Cloud Music or Bilibili under your account.
   Login, search, playback, comments, and other requests are still processed by the respective platforms.
 - Listen Together exchanges session information with the configured server and room members.
   The default server is `https://neriplayer.hancat.work`, and temporary playback URL sharing is enabled by default.

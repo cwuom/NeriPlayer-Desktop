@@ -13,6 +13,7 @@ import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge, quitApp } from '@/integrations/tray'
+import { installPlatformPlayHistorySync } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { syncFrequencyDelayMs, useSyncStore } from '@/stores/sync'
 import { useAuthStore } from '@/stores/auth'
@@ -249,6 +250,7 @@ let unlistenPlaylistChanged: UnlistenFn | null = null
 let unlistenPlaylistUsage: UnlistenFn | null = null
 let unlistenCloseRequested: UnlistenFn | null = null
 let uninstallTray: (() => void) | null = null
+let uninstallPlayHistorySync: (() => void) | null = null
 
 function handleBeforeUnload() {
   void player.flushPlayerState()
@@ -468,6 +470,7 @@ onMounted(async () => {
   window.addEventListener('pagehide', handleBeforeUnload)
   // 播放统计和媒体键在首曲之前接入，托盘也可以启动刚恢复的队列
   usePlaybackStatsStore().attach()
+  uninstallPlayHistorySync = installPlatformPlayHistorySync()
   if (isTauri()) player.initEvents()
   // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络
   if (isTauri()) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)
@@ -654,6 +657,8 @@ onUnmounted(() => {
   if (unlistenCloseRequested) unlistenCloseRequested()
   uninstallTray?.()
   uninstallTray = null
+  uninstallPlayHistorySync?.()
+  uninstallPlayHistorySync = null
 })
 </script>
 

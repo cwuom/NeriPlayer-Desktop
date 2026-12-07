@@ -177,6 +177,10 @@ pub struct AppSettings {
     pub youtube_playback_source: String,
     pub netease_auto_source_switch: bool,
     pub netease_local_source_fallback: bool,
+    /// 收听计入网易云听歌记录（对齐 Android netease_play_history_sync_enabled）；会把收听发给平台，默认关
+    pub netease_play_history_sync_enabled: bool,
+    /// 播放进度计入 B 站观看历史（对齐 Android bili_play_history_sync_enabled），默认关
+    pub bili_play_history_sync_enabled: bool,
     pub bypass_proxy: bool,
     pub internationalization_enabled: bool,
     /// 探索页显示并记录搜索关键词（对齐 Android explore_search_history_enabled）
@@ -434,6 +438,8 @@ impl Default for AppSettings {
             youtube_playback_source: "automatic".into(),
             netease_auto_source_switch: false,
             netease_local_source_fallback: false,
+            netease_play_history_sync_enabled: false,
+            bili_play_history_sync_enabled: false,
             bypass_proxy: true,
             internationalization_enabled: false,
             explore_search_history_enabled: true,
@@ -1540,6 +1546,22 @@ mod tests {
         assert_eq!(json["youtubePlaybackSource"], "web_remix");
         assert_eq!(json["neteaseAutoSourceSwitch"], true);
         assert_eq!(json["neteaseLocalSourceFallback"], true);
+    }
+
+    #[test]
+    fn play_history_sync_is_off_until_the_user_turns_it_on() {
+        let old: AppSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(!old.netease_play_history_sync_enabled);
+        assert!(!old.bili_play_history_sync_enabled);
+
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "neteasePlayHistorySyncEnabled": true,
+            "biliPlayHistorySyncEnabled": true,
+        }))
+        .expect("play history settings");
+        let json = serde_json::to_value(settings.normalized()).expect("settings");
+        assert_eq!(json["neteasePlayHistorySyncEnabled"], true);
+        assert_eq!(json["biliPlayHistorySyncEnabled"], true);
     }
 
     #[test]

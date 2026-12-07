@@ -35,6 +35,7 @@ import ShortcutSettings from '@/components/settings/ShortcutSettings.vue'
 import CacheLocationSetting from '@/components/settings/CacheLocationSetting.vue'
 import GraphicsModeSetting from '@/components/graphics/GraphicsModeSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
+import PlayHistorySyncSettings from '@/components/settings/accounts/PlayHistorySyncSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
 import SettingsSidebar from '@/components/settings/SettingsSidebar.vue'
@@ -301,6 +302,7 @@ useEscapeClose(
         @click="cookieLoginPlatform = account.key; showCookieLogin = true"
       >{{ t('settings.cookie_login') }}</button>
     </div>
+    <PlayHistorySyncSettings />
         </div>
 
         <div v-show="activeSettingsSection === 'general'" class="settings-section-panel" data-section="general">

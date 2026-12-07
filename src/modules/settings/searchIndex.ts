@@ -13,6 +13,9 @@ export interface SettingsSearchEntry {
 
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'accounts', title: 'settings.accounts', desc: 'settings.accounts_desc', keywords: ['NetEase', '网易云', 'Bilibili', 'B站', '哔哩哔哩', 'YouTube', 'login', '登录', 'Cookie'] },
+  { section: 'accounts', title: 'settings.play_history_sync_title', desc: 'settings.play_history_sync_desc', keywords: ['scrobble', '听歌排行', '最近播放', '历史记录', 'history'] },
+  { section: 'accounts', title: 'settings.play_history_sync_netease', desc: 'settings.play_history_sync_netease_desc', keywords: ['NetEase', '网易云', 'scrobble', '听歌排行'] },
+  { section: 'accounts', title: 'settings.play_history_sync_bili', desc: 'settings.play_history_sync_bili_desc', keywords: ['Bilibili', 'B站', '哔哩哔哩', '观看历史', 'history'] },
   { section: 'general', title: 'settings.default_screen' },
   { section: 'general', title: 'settings.close_to_tray', desc: 'settings.close_to_tray_desc' },
   { section: 'general', title: 'settings.internationalization' },

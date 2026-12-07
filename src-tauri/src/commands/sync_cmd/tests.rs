@@ -720,6 +720,8 @@ fn android_settings_apply_maps_known_keys_only() {
         booleans: [
             ("bypass_proxy".into(), true),
             ("usb_exclusive_playback".into(), true),
+            ("netease_play_history_sync_enabled".into(), true),
+            ("bili_play_history_sync_enabled".into(), false),
         ]
         .into_iter()
         .collect(),
@@ -742,6 +744,8 @@ fn android_settings_apply_maps_known_keys_only() {
     android.apply_to(&mut settings);
 
     assert!(settings.bypass_proxy);
+    assert!(settings.netease_play_history_sync_enabled);
+    assert!(!settings.bili_play_history_sync_enabled);
     assert!((settings.lyric_font_scale - 1.25).abs() < f32::EPSILON);
     assert_eq!(settings.cloud_music_offset, 250);
     assert_eq!(settings.max_cache_size, 10_240);

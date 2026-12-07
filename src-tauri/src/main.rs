@@ -8,9 +8,9 @@ use neri_player_desktop::commands::discover::{
 };
 use neri_player_desktop::commands::{
     auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, lan_cmd,
-    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, playback_fallback_cmd,
-    player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd, update_cmd,
-    user_data_cmd,
+    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, play_history_cmd,
+    playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd,
+    update_cmd, user_data_cmd,
 };
 use neri_player_desktop::state::AppState;
 use std::sync::mpsc;
@@ -769,6 +769,9 @@ fn main() {
             stats_cmd::remove_playback_stats,
             stats_cmd::playback_stats_identity_key,
             stats_cmd::get_playback_stat_tracks,
+            play_history_cmd::scrobble_netease_play,
+            play_history_cmd::resolve_bili_play_history_target,
+            play_history_cmd::report_bili_play_heartbeat,
             user_data_cmd::load_user_data_snapshot,
             user_data_cmd::import_legacy_user_data,
             user_data_cmd::save_playback_state,
