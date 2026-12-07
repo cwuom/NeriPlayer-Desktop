@@ -5,7 +5,8 @@
 //! 说明这个会话铸出的 token 普遍不被认，半小时内所有歌都先问不需要 token 的客户端，
 //! 省得每首歌都白付一次 player 请求、签名求解和尾字节探测。
 //! WEB_REMIX、WEB_CREATOR、TV 挂的是同一个会话 token，哪个被拒都算数。
-//! 会话等了也铸不出 token 时同样半小时内先问不需要 token 的客户端：每首歌都要白等铸造，VISIONOS 却一次就成
+//! 会话等了也铸不出 token、或要 token 的客户端不带 pot 的流被拦下时，同样半小时内先问不需要 token 的客户端：
+//! 每首歌都要白等铸造和探测，VISIONOS 却一次就成
 
 use std::collections::{HashMap, VecDeque};
 
@@ -102,6 +103,10 @@ impl StreamRejections {
             if self.gvs_rejections >= GVS_REJECTION_THRESHOLD {
                 self.gvs_cooling_down_until_ms = now_ms.saturating_add(GVS_COOLDOWN_MS);
             }
+        }
+        // 令牌铸不出时会交出 TV、WEB_CREATOR 不带 pot 的直链，被拦下说明眼下离不开令牌
+        if !had_po_token && CLIENTS_REQUIRING_PO_TOKEN.contains(&client_name) {
+            self.tokenless_first_until_ms = now_ms.saturating_add(TOKENLESS_FIRST_MS);
         }
         true
     }
@@ -352,8 +357,45 @@ mod tests {
         reject(&mut rejections, "video-c", "VISIONOS", true, 10, NOW);
         reject(&mut rejections, "video-d", "ANDROID_VR", true, 11, NOW);
         assert!(!rejections.is_gvs_cooling_down(NOW));
-        // 桌面端不交出不带 pot 的 token 客户端直链，不带 token 的拒绝不开 tokenless 优先窗口
-        assert!(rejections.deprioritized_clients("video-z", NOW).is_empty());
+    }
+
+    #[test]
+    fn a_stream_rejected_for_lacking_a_token_sends_every_video_to_tokenless_clients_first() {
+        let mut rejections = StreamRejections::default();
+        reject(&mut rejections, "video-a", "WEB_CREATOR", false, 30, NOW);
+        let logged_in_order = vec![
+            "WEB_REMIX",
+            "TVHTML5",
+            "WEB_CREATOR",
+            "VISIONOS",
+            "ANDROID_VR",
+        ];
+        assert_eq!(
+            reorder_after_rejection(
+                logged_in_order,
+                |name| name,
+                &rejections.deprioritized_clients("video-b", NOW)
+            ),
+            [
+                "VISIONOS",
+                "ANDROID_VR",
+                "WEB_REMIX",
+                "TVHTML5",
+                "WEB_CREATOR"
+            ]
+        );
+        // 和带 token 被拒的冷却分开计：不影响冷却计数，半小时后恢复登录态顺序
+        assert!(!rejections.is_gvs_cooling_down(NOW));
+        assert!(rejections
+            .deprioritized_clients("video-b", NOW + 31 * MINUTE)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_tokenless_client_rejection_does_not_reorder_other_videos() {
+        let mut rejections = StreamRejections::default();
+        reject(&mut rejections, "video-a", "VISIONOS", false, 31, NOW);
+        assert!(rejections.deprioritized_clients("video-b", NOW).is_empty());
     }
 
     #[test]

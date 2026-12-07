@@ -7,7 +7,7 @@ pub mod youtube_web_po;
 use std::sync::Arc;
 
 use neri_platform::api::youtube::host::{
-    PoTokenFuture, PoTokenRequest, SharedYouTubeHost, YouTubeHost,
+    PoTokenFuture, PoTokenMint, PoTokenRequest, SharedYouTubeHost, YouTubeHost,
 };
 use tauri::{AppHandle, Manager};
 
@@ -44,17 +44,9 @@ impl YouTubeHost for TauriYouTubeHost {
     }
 
     fn mint_po_token(&self, request: PoTokenRequest, force_refresh: bool) -> PoTokenFuture {
-        if force_refresh {
-            youtube_web_po::discard_for_refresh(
-                &request.fingerprint,
-                &request.remote_host,
-                &request.identity,
-                &request.video_id,
-            );
-        }
         let app = self.0.clone();
         Box::pin(async move {
-            youtube_web_po::mint(
+            match youtube_web_po::mint(
                 &app,
                 Some(&request.auth),
                 &request.fingerprint,
@@ -64,6 +56,11 @@ impl YouTubeHost for TauriYouTubeHost {
                 force_refresh,
             )
             .await
+            {
+                Ok(token) => PoTokenMint::Token(token),
+                Err(youtube_web_po::MintFailure::Yielded) => PoTokenMint::Yielded,
+                Err(_) => PoTokenMint::Failed,
+            }
         })
     }
 

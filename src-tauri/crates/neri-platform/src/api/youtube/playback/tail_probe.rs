@@ -4,7 +4,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use reqwest::Client;
+use url::Url;
 
+use super::redirect::is_googlevideo_direct_media;
 use super::rejections::StreamRejections;
 use super::{
     now_ms, stream_user_agent_for_url, SharedYouTubeHost, TokenPendingStreams, YtAudioStream,
@@ -14,6 +16,8 @@ use super::{
 const STREAM_REFERER: &str = "https://music.youtube.com";
 // 探测只为判断 token 是否被认，超时按无结论放行，不能把起播拖得比真实拉流更久
 const STREAM_TAIL_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+// googlevideo 出口 IP 与签发时对不上会先 302 到别的节点，真实拉流跟着走，探测也得看最终节点的结论
+const STREAM_TAIL_PROBE_MAX_REDIRECTS: usize = 3;
 // 对齐 Android allowUnverifiedDirectFallback：令牌铸不出来时这两个客户端不带 pot 的直链还可能放得完整，
 // WEB_REMIX 不带 pot 实测只放行开头约 1MB，不在其列
 const TOKENLESS_DIRECT_FALLBACK_CLIENTS: [&str; 2] = ["TVHTML5", "WEB_CREATOR"];
@@ -25,26 +29,55 @@ pub(super) enum TailProbe {
     Inconclusive,
 }
 
+/// 跳转目标仍是 googlevideo 媒体直链时才跟：探测带着 pot，不能交给别的主机或降级到明文
+fn followable_redirect(url: &Url) -> bool {
+    url.scheme() == "https" && is_googlevideo_direct_media(url)
+}
+
 /// googlevideo 对不认的 pot 仍放行开头约 1MB，0-0 乃至 1MB 处的探测照样 206，只有探最后一个字节才看得出来。
-/// 长度未知或只有一个字节时没法探
-async fn probe_stream_tail(client: &Client, stream: &YtAudioStream) -> Option<reqwest::StatusCode> {
+/// 长度未知或只有一个字节时没法探。取流客户端不自动跟随跳转，这里按 Android（OkHttp 默认跟随）只认最终状态码
+async fn probe_stream_tail(
+    client: &Client,
+    stream: &YtAudioStream,
+    may_follow: fn(&Url) -> bool,
+) -> Option<reqwest::StatusCode> {
     let offset = stream
         .content_length
         .checked_sub(1)
         .filter(|offset| *offset > 0)?;
-    let response = client
-        .get(&stream.url)
-        .header(
-            reqwest::header::USER_AGENT,
-            stream_user_agent_for_url(&stream.url),
-        )
-        .header(reqwest::header::REFERER, STREAM_REFERER)
-        .header(reqwest::header::RANGE, format!("bytes={offset}-{offset}"))
-        .timeout(STREAM_TAIL_PROBE_TIMEOUT)
-        .send()
+    let mut url = Url::parse(&stream.url).ok()?;
+    let probe = async {
+        for _ in 0..=STREAM_TAIL_PROBE_MAX_REDIRECTS {
+            let response = client
+                .get(url.clone())
+                .header(
+                    reqwest::header::USER_AGENT,
+                    stream_user_agent_for_url(&stream.url),
+                )
+                .header(reqwest::header::REFERER, STREAM_REFERER)
+                .header(reqwest::header::RANGE, format!("bytes={offset}-{offset}"))
+                .send()
+                .await
+                .ok()?;
+            let status = response.status();
+            let next = status
+                .is_redirection()
+                .then(|| response.headers().get(reqwest::header::LOCATION))
+                .flatten()
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| url.join(location).ok())
+                .filter(may_follow);
+            match next {
+                Some(next) => url = next,
+                None => return Some(status),
+            }
+        }
+        None
+    };
+    tokio::time::timeout(STREAM_TAIL_PROBE_TIMEOUT, probe)
         .await
-        .ok()?;
-    Some(response.status())
+        .ok()
+        .flatten()
 }
 
 /// 直链交出前校验一次：被拒就作废它带的令牌并记下拒绝，免得播放到一分钟左右开始卡、下载第一个分片就 403。
@@ -57,6 +90,27 @@ pub(super) async fn verify_stream_tail(
     client_name: &str,
     stream: &YtAudioStream,
 ) -> TailProbe {
+    verify_tail(
+        client,
+        rejections,
+        host,
+        video_id,
+        client_name,
+        stream,
+        followable_redirect,
+    )
+    .await
+}
+
+pub(super) async fn verify_tail(
+    client: &Client,
+    rejections: &Mutex<StreamRejections>,
+    host: Option<&SharedYouTubeHost>,
+    video_id: &str,
+    client_name: &str,
+    stream: &YtAudioStream,
+    may_follow: fn(&Url) -> bool,
+) -> TailProbe {
     // 探测期间可能换了账号，旧会话的结论不能写进新会话的记录
     let generation = rejections
         .lock()
@@ -64,7 +118,7 @@ pub(super) async fn verify_stream_tail(
         .map(|rejections| rejections.generation());
     let started = std::time::Instant::now();
     let token = crate::api::youtube::hls::manifest_token(&stream.url);
-    match probe_stream_tail(client, stream).await {
+    match probe_stream_tail(client, stream, may_follow).await {
         Some(reqwest::StatusCode::PARTIAL_CONTENT) => {
             // 不带 pot 的流被放行说明不了令牌好不好，不能清掉连续被拒的计数
             if token.is_some() {
@@ -142,4 +196,24 @@ pub(super) async fn verified_tokenless_streams(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::followable_redirect;
+
+    #[test]
+    fn only_https_googlevideo_media_redirects_are_followed() {
+        let follows = |raw: &str| followable_redirect(&raw.parse().unwrap());
+        assert!(follows(
+            "https://rr5---sn-x.googlevideo.com/videoplayback?itag=140&pot=token"
+        ));
+        assert!(!follows(
+            "http://rr5---sn-x.googlevideo.com/videoplayback?itag=140&pot=token"
+        ));
+        assert!(!follows("https://evil.example/videoplayback?pot=token"));
+        assert!(!follows(
+            "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x"
+        ));
+    }
 }

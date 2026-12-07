@@ -16,7 +16,7 @@ use neri_common::error::{AppError, AppResult};
 
 use super::bootstrap::PlaybackBootstrap;
 use super::client::YtAudioStream;
-use super::host::{PoTokenRequest, SharedYouTubeHost};
+use super::host::{PoTokenMint, PoTokenRequest, SharedYouTubeHost};
 use std::sync::LazyLock;
 
 mod health;
@@ -76,26 +76,37 @@ impl<T> BootstrapAttempt<T> {
 }
 
 struct PoTokenAcquisition {
-    handle: Option<tokio::task::JoinHandle<Option<String>>>,
+    handle: Option<tokio::task::JoinHandle<PoTokenMint>>,
     token: Option<String>,
     checked_fast_path: bool,
-    /// 铸造已经结束却没有令牌：会话铸不出来，而不是还没铸好
+    /// 铸造已经结束却没有令牌：会话铸不出来，而不是还没铸好或让位给了前台登录
     unavailable: bool,
+    /// 强制重铸不随这次解析取消（对齐 Android 在 owner scope 里铸造）：铸好后替换旧令牌，
+    /// 被更快的客户端抢先时取消就只剩旧令牌，强制重铸等于没做
+    detached: bool,
 }
 
 impl PoTokenAcquisition {
-    fn new(future: impl std::future::Future<Output = Option<String>> + Send + 'static) -> Self {
+    fn new(
+        future: impl std::future::Future<Output = PoTokenMint> + Send + 'static,
+        detached: bool,
+    ) -> Self {
         Self {
             handle: Some(tokio::spawn(future)),
             token: None,
             checked_fast_path: false,
             unavailable: false,
+            detached,
         }
     }
 
-    fn settle(&mut self, result: Result<Option<String>, tokio::task::JoinError>) {
-        self.token = result.ok().flatten();
-        self.unavailable = self.token.is_none();
+    fn settle(&mut self, result: Result<PoTokenMint, tokio::task::JoinError>) {
+        let minted = result.unwrap_or(PoTokenMint::Failed);
+        self.unavailable = minted == PoTokenMint::Failed;
+        self.token = match minted {
+            PoTokenMint::Token(token) => Some(token),
+            PoTokenMint::Yielded | PoTokenMint::Failed => None,
+        };
         self.handle = None;
     }
 
@@ -131,7 +142,7 @@ impl PoTokenAcquisition {
 
 impl Drop for PoTokenAcquisition {
     fn drop(&mut self) {
-        if let Some(handle) = &self.handle {
+        if let Some(handle) = self.handle.as_ref().filter(|_| !self.detached) {
             handle.abort();
         }
     }
@@ -1720,9 +1731,10 @@ async fn resolve_round(
         let start_token_acquisition = || {
             let host = host?;
             let request = po_token_request(&bootstrap, auth, video_id);
-            // 在这里同步发起：强制重铸要在铸造任务可能被取消之前就作废旧令牌
-            let minting = host.mint_po_token(request, force_refresh);
-            Some(PoTokenAcquisition::new(async move { minting.await.ok() }))
+            Some(PoTokenAcquisition::new(
+                host.mint_po_token(request, force_refresh),
+                force_refresh,
+            ))
         };
         if requires_token && token_acquisition.is_none() {
             token_acquisition = start_token_acquisition();
@@ -2072,10 +2084,15 @@ mod tests {
         assert_eq!(hits, 1);
     }
 
+    fn minted(token: Option<String>) -> super::PoTokenMint {
+        token.map_or(super::PoTokenMint::Failed, super::PoTokenMint::Token)
+    }
+
     #[tokio::test]
     async fn slow_po_token_yields_to_fallback_and_is_reused_without_a_second_mint() {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let mut acquisition = super::PoTokenAcquisition::new(async { receiver.await.ok() });
+        let mut acquisition =
+            super::PoTokenAcquisition::new(async { minted(receiver.await.ok()) }, false);
         let started = std::time::Instant::now();
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(1), acquisition.fast_token())
@@ -2093,23 +2110,27 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn pending_po_token_is_cancelled_when_a_faster_client_wins() {
-        struct CancelGuard(Option<tokio::sync::oneshot::Sender<()>>);
-        impl Drop for CancelGuard {
-            fn drop(&mut self) {
-                if let Some(sender) = self.0.take() {
-                    let _ = sender.send(());
-                }
+    struct CancelGuard(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for CancelGuard {
+        fn drop(&mut self) {
+            if let Some(sender) = self.0.take() {
+                let _ = sender.send(());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn pending_po_token_is_cancelled_when_a_faster_client_wins() {
         let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
         let (cancelled_sender, cancelled_receiver) = tokio::sync::oneshot::channel();
-        let acquisition = super::PoTokenAcquisition::new(async move {
-            let _guard = CancelGuard(Some(cancelled_sender));
-            let _ = started_sender.send(());
-            std::future::pending::<Option<String>>().await
-        });
+        let acquisition = super::PoTokenAcquisition::new(
+            async move {
+                let _guard = CancelGuard(Some(cancelled_sender));
+                let _ = started_sender.send(());
+                std::future::pending::<super::PoTokenMint>().await
+            },
+            false,
+        );
         started_receiver.await.unwrap();
         drop(acquisition);
         tokio::time::timeout(std::time::Duration::from_secs(1), cancelled_receiver)
@@ -2119,14 +2140,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_forced_remint_outlives_a_resolve_won_by_a_tokenless_client() {
+        let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
+        let (token_sender, token_receiver) = tokio::sync::oneshot::channel::<String>();
+        let (done_sender, done_receiver) = tokio::sync::oneshot::channel();
+        let acquisition = super::PoTokenAcquisition::new(
+            async move {
+                let _ = started_sender.send(());
+                let token = token_receiver.await.ok();
+                let _ = done_sender.send(token.clone());
+                minted(token)
+            },
+            true,
+        );
+        started_receiver.await.unwrap();
+        // VISIONOS 先给出流，这次解析随即结束；强制重铸照样铸完，新令牌留给下一次解析
+        drop(acquisition);
+        token_sender.send("fresh-token".into()).unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), done_receiver)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_deref(),
+            Some("fresh-token")
+        );
+    }
+
+    #[tokio::test]
     async fn a_slow_po_token_keeps_minting_in_the_background_after_the_final_wait() {
         let (sender, receiver) = tokio::sync::oneshot::channel::<String>();
         let (done_sender, done_receiver) = tokio::sync::oneshot::channel();
-        let mut acquisition = super::PoTokenAcquisition::new(async move {
-            let token = receiver.await.ok();
-            let _ = done_sender.send(token.clone());
-            token
-        });
+        let mut acquisition = super::PoTokenAcquisition::new(
+            async move {
+                let token = receiver.await.ok();
+                let _ = done_sender.send(token.clone());
+                minted(token)
+            },
+            false,
+        );
         assert!(acquisition
             .finish_within(std::time::Duration::from_millis(20))
             .await
@@ -2147,12 +2199,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_mint_that_ended_without_a_token_is_reported_as_unavailable() {
-        let mut acquisition = super::PoTokenAcquisition::new(async { None });
+        let mut acquisition =
+            super::PoTokenAcquisition::new(async { super::PoTokenMint::Failed }, false);
         assert!(acquisition.finish().await.is_none());
         assert!(acquisition.unavailable);
-        let mut minted = super::PoTokenAcquisition::new(async { Some("token".to_string()) });
+        let mut minted = super::PoTokenAcquisition::new(
+            async { super::PoTokenMint::Token("token".to_string()) },
+            false,
+        );
         assert_eq!(minted.finish().await.as_deref(), Some("token"));
         assert!(!minted.unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_mint_that_yielded_to_foreground_login_is_not_reported_as_unavailable() {
+        let mut acquisition =
+            super::PoTokenAcquisition::new(async { super::PoTokenMint::Yielded }, false);
+        assert!(acquisition.fast_token().await.is_none());
+        assert!(acquisition.finish().await.is_none());
+        // 登录窗口关掉后就能铸，不能因此开启半小时 tokenless 优先，也不报成 empty
+        assert!(!acquisition.unavailable);
     }
 
     #[test]
@@ -2477,7 +2543,7 @@ mod tests {
             _: super::PoTokenRequest,
             _: bool,
         ) -> crate::api::youtube::host::PoTokenFuture {
-            Box::pin(async { Err(neri_common::error::AppError::Api("unused".into())) })
+            Box::pin(async { super::PoTokenMint::Failed })
         }
 
         fn invalidate_po_token(&self, _: &str) {}
@@ -2546,7 +2612,7 @@ mod tests {
             _: super::PoTokenRequest,
             _: bool,
         ) -> crate::api::youtube::host::PoTokenFuture {
-            Box::pin(async { Err(neri_common::error::AppError::Api("unused".into())) })
+            Box::pin(async { super::PoTokenMint::Failed })
         }
 
         fn invalidate_po_token(&self, token: &str) {
@@ -2660,6 +2726,81 @@ mod tests {
             .lock()
             .unwrap()
             .is_gvs_cooling_down(super::now_ms()));
+    }
+
+    /// 本地模拟出口 IP 对不上时的 googlevideo：一律 302 到 location
+    async fn spawn_redirect_server(location: String) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0u8; 4096];
+                let _ = socket.read(&mut buffer).await;
+                let response = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn tail_probe_judges_the_node_a_googlevideo_redirect_lands_on() {
+        fn media_path(url: &url::Url) -> bool {
+            url.path() == "/videoplayback"
+        }
+        // 与解析时探测用的是同一种客户端：自己不跟随跳转
+        let client = build_playback_client(true).unwrap();
+        for (tail_status, expected) in [
+            ("403 Forbidden", super::TailProbe::Rejected),
+            ("206 Partial Content", super::TailProbe::Accepted),
+        ] {
+            let (node, requests) = spawn_stream_server(tail_status).await;
+            let origin = spawn_redirect_server(format!(
+                "{node}/videoplayback?c=WEB_REMIX&itag=140&pot=node-token"
+            ))
+            .await;
+            let (host, shared) = recording_host();
+            let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+            let verdict = super::tail_probe::verify_tail(
+                &client,
+                &rejections,
+                Some(&shared),
+                "video-a",
+                "WEB_REMIX",
+                &tokenized_stream(&origin, "node-token", 1000),
+                media_path,
+            )
+            .await;
+            assert_eq!(verdict, expected, "{tail_status}");
+            let heads = requests.lock().unwrap().clone();
+            assert_eq!(heads.len(), 1);
+            assert!(heads[0].contains("range: bytes=999-999"), "{}", heads[0]);
+            let rejected = expected == super::TailProbe::Rejected;
+            assert_eq!(host.0.lock().unwrap().len(), usize::from(rejected));
+        }
+        // 跳到 googlevideo 媒体直链以外的地方不跟，按无结论处理
+        let (elsewhere, requests) = spawn_stream_server("403 Forbidden").await;
+        let origin = spawn_redirect_server(format!("{elsewhere}/elsewhere?pot=node-token")).await;
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        assert_eq!(
+            super::tail_probe::verify_tail(
+                &client,
+                &rejections,
+                Some(&shared),
+                "video-a",
+                "WEB_REMIX",
+                &tokenized_stream(&origin, "node-token", 1000),
+                media_path,
+            )
+            .await,
+            super::TailProbe::Inconclusive
+        );
+        assert!(requests.lock().unwrap().is_empty());
+        assert!(host.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2830,8 +2971,15 @@ mod tests {
         .is_none());
         let now = super::now_ms();
         let mut state = rejections.lock().unwrap();
-        // 被拒的客户端这首歌往后放；没带 pot 不算令牌被拒，不作废令牌也不冷却
-        assert_eq!(state.deprioritized_clients("video-a", now), ["WEB_CREATOR"]);
+        // 没带 pot 不算令牌被拒，不作废令牌也不冷却；但说明眼下离不开令牌，所有歌先问不需要令牌的客户端
+        assert_eq!(
+            state.deprioritized_clients("video-a", now),
+            ["WEB_CREATOR", "WEB_REMIX", "TVHTML5"]
+        );
+        assert_eq!(
+            state.deprioritized_clients("video-b", now),
+            ["WEB_REMIX", "WEB_CREATOR", "TVHTML5"]
+        );
         assert!(!state.is_gvs_cooling_down(now));
         assert!(host.0.lock().unwrap().is_empty());
     }

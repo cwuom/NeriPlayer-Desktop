@@ -5,11 +5,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use neri_common::error::AppResult;
-
 use crate::auth::state::YouTubeAuth;
 
-pub type PoTokenFuture = Pin<Box<dyn Future<Output = AppResult<String>> + Send + 'static>>;
+/// 一次铸造的结论
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PoTokenMint {
+    Token(String),
+    /// 让位给前台登录，这次没去铸：说明不了这个会话铸不铸得出
+    Yielded,
+    Failed,
+}
+
+pub type PoTokenFuture = Pin<Box<dyn Future<Output = PoTokenMint> + Send + 'static>>;
 
 /// PoToken 铸造请求；fingerprint 已按 `bootstrap::auth_fingerprint` 计算
 pub struct PoTokenRequest {
@@ -34,7 +41,8 @@ pub trait YouTubeHost: Send + Sync {
     ) -> Option<String>;
     /// 后台预热令牌，不等待结果
     fn warm_po_token(&self, request: PoTokenRequest);
-    /// 铸造（或复用缓存的）令牌；强制重铸时同一会话的旧令牌立即作废
+    /// 铸造（或复用缓存的）令牌。强制重铸跳过缓存，铸好后才替换同一会话的旧令牌，
+    /// 旧令牌在此之前照常可用；被 googlevideo 拒过的走 `invalidate_po_token`
     fn mint_po_token(&self, request: PoTokenRequest, force_refresh: bool) -> PoTokenFuture;
     /// googlevideo 已经拒绝过的令牌，留在缓存里下次解析还会把它拼进直链
     fn invalidate_po_token(&self, token: &str);
