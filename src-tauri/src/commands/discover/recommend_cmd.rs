@@ -1,6 +1,7 @@
 // 推荐 & 用户数据命令
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::youtube::account::YouTubeAccountProfileResult;
 use serde_json::Value;
 use tauri::State;
 
@@ -155,8 +156,17 @@ pub async fn get_user_account(platform: String, state: State<'_, AppState>) -> A
                     .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
             };
             let client = state.youtube();
-            let profile = client.get_account_profile(&auth).await?;
-            serde_json::to_value(profile).map_err(Into::into)
+            match client.get_account_profile(&auth).await? {
+                YouTubeAccountProfileResult::Loaded(profile) => {
+                    serde_json::to_value(profile).map_err(Into::into)
+                }
+                YouTubeAccountProfileResult::SignedOut => Err(AppError::Api(
+                    "YouTube returned a signed-out page for the saved session".into(),
+                )),
+                YouTubeAccountProfileResult::Unavailable => Err(AppError::Api(
+                    "YouTube account menu did not contain the current account".into(),
+                )),
+            }
         }
         _ => Err(AppError::Api(format!("Unsupported platform: {}", platform))),
     }

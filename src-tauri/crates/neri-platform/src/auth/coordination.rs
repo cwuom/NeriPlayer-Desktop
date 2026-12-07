@@ -55,6 +55,8 @@ pub struct AuthOperations {
     generations: [u64; 3],
     profile_attempts: [Option<ProfileAttempt>; 3],
     pending_logins: [Option<u64>; 3],
+    /// 平台确认登录已失效时那次登录的代际；登录、导入或登出换了代际就自然作废
+    expired_sessions: [Option<u64>; 3],
 }
 
 struct ProfileAttempt {
@@ -126,6 +128,27 @@ impl AuthOperations {
             retry_at: None,
         });
         Some(operation)
+    }
+
+    /// 记下平台已判定当前会话失效；期间换了号则不记
+    pub fn mark_session_expired(&mut self, operation: AuthOperation) -> bool {
+        if !self.is_current(operation) {
+            return false;
+        }
+        self.expired_sessions[operation.platform.index()] = Some(operation.generation);
+        true
+    }
+
+    /// 重新读到登录态时撤销失效标记
+    pub fn clear_session_expired(&mut self, operation: AuthOperation) {
+        let expired = &mut self.expired_sessions[operation.platform.index()];
+        if *expired == Some(operation.generation) {
+            *expired = None;
+        }
+    }
+
+    pub fn is_session_expired(&self, platform: AuthPlatform) -> bool {
+        self.expired_sessions[platform.index()] == Some(self.current(platform).generation)
     }
 
     pub fn finish_profile_refresh(
@@ -221,6 +244,28 @@ mod tests {
         assert!(operations
             .claim_profile_refresh(AuthPlatform::Bilibili, now + super::PROFILE_RETRY_COOLDOWN)
             .is_none());
+    }
+
+    #[test]
+    fn expired_session_marks_only_the_current_login_and_clear_on_account_change() {
+        let mut operations = AuthOperations::default();
+        let stale = operations.begin(AuthPlatform::Youtube);
+        let current = operations.begin(AuthPlatform::Youtube);
+        assert!(!operations.mark_session_expired(stale));
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+
+        assert!(operations.mark_session_expired(current));
+        assert!(operations.is_session_expired(AuthPlatform::Youtube));
+        assert!(!operations.is_session_expired(AuthPlatform::Netease));
+        operations.clear_session_expired(stale);
+        assert!(operations.is_session_expired(AuthPlatform::Youtube));
+        operations.clear_session_expired(current);
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+
+        operations.mark_session_expired(current);
+        // 重新登录、导入或登出都会开启新代际，旧标记随之失效
+        operations.begin_login(AuthPlatform::Youtube);
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
     }
 
     #[test]

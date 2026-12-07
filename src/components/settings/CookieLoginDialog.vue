@@ -82,6 +82,8 @@ async function submit() {
           <code v-for="name in requiredCookies" :key="name">{{ name }}</code>
         </div>
         <p class="cookie-login-hint">{{ hint }}</p>
+        <!-- 导入的会话与来源浏览器共用，两边各自续期会互相挤掉登录（对齐 Android settings_youtube_cookie_session_hint） -->
+        <p v-if="platform === 'youtube'" class="cookie-login-hint">{{ t('settings.cookie_login_youtube_session_hint') }}</p>
       </div>
       <label class="cookie-field">
         <span class="cookie-field-label">{{ t('settings.cookie_login_content') }}</span>

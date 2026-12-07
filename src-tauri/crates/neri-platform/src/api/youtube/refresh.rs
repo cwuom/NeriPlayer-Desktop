@@ -79,6 +79,8 @@ pub struct YouTubeCookieRotationResult {
 #[derive(Debug)]
 pub struct YouTubeCookieRotationGate {
     last_attempt_ms: Option<u64>,
+    /// 最近一次轮换请求结束（成功或失败）的时间
+    last_checked_ms: Option<u64>,
     next_interval_ms: u64,
     consecutive_rejections: u32,
 }
@@ -87,10 +89,26 @@ impl Default for YouTubeCookieRotationGate {
     fn default() -> Self {
         Self {
             last_attempt_ms: None,
+            last_checked_ms: None,
             next_interval_ms: ROTATION_DEFAULT_INTERVAL_MS,
             consecutive_rejections: 0,
         }
     }
+}
+
+/// 设置页展示的后台续期状态（对齐 Android youTubeSessionRenewalSummary）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YouTubeRenewalStatus {
+    /// 存档缺少轮换前置条件，后台没法续期
+    Incomplete,
+    /// 本次启动还没完成过轮换
+    Waiting,
+    Checked {
+        at_ms: u64,
+    },
+    Failed {
+        at_ms: u64,
+    },
 }
 
 impl YouTubeCookieRotationGate {
@@ -108,13 +126,28 @@ impl YouTubeCookieRotationGate {
         self.last_attempt_ms = Some(now_ms);
     }
 
-    pub fn record_success(&mut self, interval_ms: u64) {
+    pub fn record_success(&mut self, now_ms: u64, interval_ms: u64) {
+        self.last_checked_ms = Some(now_ms);
         self.next_interval_ms = interval_ms.max(ROTATION_MIN_INTERVAL_MS);
         self.consecutive_rejections = 0;
     }
 
-    pub fn record_failure(&mut self) {
+    pub fn record_failure(&mut self, now_ms: u64) {
+        self.last_checked_ms = Some(now_ms);
         self.consecutive_rejections = self.consecutive_rejections.saturating_add(1);
+    }
+
+    pub fn renewal_status(&self, has_prerequisites: bool) -> YouTubeRenewalStatus {
+        if !has_prerequisites {
+            return YouTubeRenewalStatus::Incomplete;
+        }
+        match self.last_checked_ms {
+            None => YouTubeRenewalStatus::Waiting,
+            Some(at_ms) if self.consecutive_rejections > 0 => {
+                YouTubeRenewalStatus::Failed { at_ms }
+            }
+            Some(at_ms) => YouTubeRenewalStatus::Checked { at_ms },
+        }
     }
 
     fn retry_interval_ms(&self, force: bool) -> u64 {
@@ -594,9 +627,8 @@ async fn verify_web_login_pages(
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_http::{http_response, serve, test_transport};
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     const MIN: u64 = 60 * 1000;
 
@@ -726,7 +758,7 @@ mod tests {
         pages.record_failure(0);
         rotation.record_attempt(0);
         for _ in 0..10 {
-            rotation.record_failure();
+            rotation.record_failure(0);
         }
         assert!(!pages.should_attempt(1, true, true));
         assert!(!rotation.should_attempt(1, true, true));
@@ -813,10 +845,10 @@ mod tests {
     fn rotation_gate_retries_at_the_minimum_interval_while_failures_look_like_noise() {
         for rejections in 1..ROTATION_REJECTIONS_BEFORE_BACKOFF {
             let mut gate = YouTubeCookieRotationGate::default();
-            gate.record_success(900_000);
+            gate.record_success(0, 900_000);
             gate.record_attempt(1_000);
             for _ in 0..rejections {
-                gate.record_failure();
+                gate.record_failure(1_000);
             }
             assert!(!gate.should_attempt(1_000 + ROTATION_MIN_INTERVAL_MS - 1, false, true));
             assert!(gate.should_attempt(1_000 + ROTATION_MIN_INTERVAL_MS, false, true));
@@ -849,14 +881,39 @@ mod tests {
         let mut gate = YouTubeCookieRotationGate::default();
         gate.record_attempt(1_000);
         for _ in 0..ROTATION_REJECTIONS_BEFORE_BACKOFF {
-            gate.record_failure();
+            gate.record_failure(1_000);
         }
         let backoff = rotation_backoff_ms(ROTATION_REJECTIONS_BEFORE_BACKOFF);
         assert!(!gate.should_attempt(1_000 + backoff - 1, true, true));
         assert!(gate.should_attempt(1_000 + backoff, true, true));
 
-        gate.record_success(ROTATION_DEFAULT_INTERVAL_MS);
+        gate.record_success(1_000, ROTATION_DEFAULT_INTERVAL_MS);
         assert!(gate.should_attempt(1_000 + ROTATION_FORCE_MIN_INTERVAL_MS, true, true));
+    }
+
+    #[test]
+    fn renewal_status_reports_the_last_finished_rotation() {
+        let mut gate = YouTubeCookieRotationGate::default();
+        assert_eq!(gate.renewal_status(false), YouTubeRenewalStatus::Incomplete);
+        assert_eq!(gate.renewal_status(true), YouTubeRenewalStatus::Waiting);
+        // 请求还没结束时不能提前报成功
+        gate.record_attempt(1_000);
+        assert_eq!(gate.renewal_status(true), YouTubeRenewalStatus::Waiting);
+
+        gate.record_failure(2_000);
+        assert_eq!(
+            gate.renewal_status(true),
+            YouTubeRenewalStatus::Failed { at_ms: 2_000 }
+        );
+        gate.record_success(3_000, ROTATION_DEFAULT_INTERVAL_MS);
+        assert_eq!(
+            gate.renewal_status(true),
+            YouTubeRenewalStatus::Checked { at_ms: 3_000 }
+        );
+        assert_eq!(gate.renewal_status(false), YouTubeRenewalStatus::Incomplete);
+
+        reset_for_account_change(&mut YouTubeRefreshGate::default(), &mut gate);
+        assert_eq!(gate.renewal_status(true), YouTubeRenewalStatus::Waiting);
     }
 
     #[test]
@@ -1011,67 +1068,6 @@ mod tests {
             );
         }
         assert_eq!(request.headers().get("Cookie").unwrap(), "SID=v");
-    }
-
-    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
-        let mut request = Vec::new();
-        let mut buffer = [0_u8; 4096];
-        loop {
-            let size = socket.read(&mut buffer).await.unwrap();
-            request.extend_from_slice(&buffer[..size]);
-            let text = String::from_utf8_lossy(&request);
-            if let Some(header_end) = text.find("\r\n\r\n") {
-                let content_length = text[..header_end]
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().ok())?
-                    })
-                    .unwrap_or(0);
-                if request.len() >= header_end + 4 + content_length {
-                    return text.into_owned();
-                }
-            }
-            if size == 0 {
-                return String::from_utf8_lossy(&request).into_owned();
-            }
-        }
-    }
-
-    /// 依次应答每个连接，返回收到的原始请求
-    async fn serve(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for response in responses {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                requests.push(read_request(&mut socket).await);
-                socket.write_all(response.as_bytes()).await.unwrap();
-                socket.shutdown().await.unwrap();
-            }
-            requests
-        });
-        (origin, server)
-    }
-
-    fn http_response(status: &str, headers: &[&str], body: &str) -> String {
-        let mut response = format!("HTTP/1.1 {status}\r\n");
-        for header in headers {
-            response.push_str(header);
-            response.push_str("\r\n");
-        }
-        response.push_str(&format!(
-            "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ));
-        response
-    }
-
-    fn test_transport() -> FallbackHttp {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        FallbackHttp::new(&client, "youtube-test")
     }
 
     #[tokio::test]
@@ -1278,7 +1274,7 @@ mod tests {
 
     #[tokio::test]
     async fn web_login_verification_without_any_page_is_inconclusive() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed = format!("http://{}/", listener.local_addr().unwrap());
         drop(listener);
 

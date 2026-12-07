@@ -152,6 +152,17 @@ await test('platform dialogs use a short title, platform identity and compact co
   }
 })
 
+await test('only the YouTube dialog warns that an imported cookie shares the browser session', async () => {
+  for (const platform of ['netease', 'bilibili', 'youtube']) {
+    const r = await mount({ platform })
+    try {
+      const format = allNodes(r.root).find(target => target.props.class === 'cookie-format-card')
+      const hints = allNodes(format).filter(target => target.text === 'settings.cookie_login_youtube_session_hint')
+      assert.equal(hints.length, platform === 'youtube' ? 1 : 0, platform)
+    } finally { r.stop() }
+  }
+})
+
 await test('empty input cannot submit even when confirm is invoked directly', async () => {
   const r = await mount()
   try {

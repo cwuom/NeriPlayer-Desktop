@@ -4,7 +4,7 @@
 // 远端 player.js 在不暴露主机能力的 QuickJS 中解 sig/n，token 窗口不开放应用 IPC
 // CDN 请求继续按直链客户端选择 UA，不携带账号 Cookie
 
-mod account;
+pub mod account;
 mod artist;
 pub mod bootstrap;
 mod cache;
@@ -18,6 +18,8 @@ pub mod playlist;
 pub mod refresh;
 mod search;
 pub mod session;
+#[cfg(test)]
+mod test_http;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;

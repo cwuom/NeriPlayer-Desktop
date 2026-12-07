@@ -307,7 +307,7 @@ impl YouTubeClient {
         super::account::select_cookie_values(&auth.cookies, super::account::MUSIC_HOST)
     }
 
-    fn has_music_login(auth: &crate::auth::state::YouTubeAuth) -> bool {
+    pub(super) fn has_music_login(auth: &crate::auth::state::YouTubeAuth) -> bool {
         // 登录状态允许仅有 WWW 会话，Music 浏览只使用该域实际发送的 SAPISID 家族
         let cookies = Self::music_cookies(auth);
         ["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"]
@@ -336,7 +336,7 @@ impl YouTubeClient {
     pub async fn get_account_profile(
         &self,
         auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<YouTubeAccountProfile> {
+    ) -> AppResult<super::account::YouTubeAccountProfileResult> {
         super::account::get_account_profile(&self.http, auth).await
     }
 

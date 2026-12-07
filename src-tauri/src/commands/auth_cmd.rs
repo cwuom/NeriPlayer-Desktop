@@ -11,7 +11,9 @@ use crate::auth::cookies;
 use crate::state::AppState;
 use crate::webview_args::MainBrowserArgs;
 use neri_common::error::{AppError, AppResult};
-use neri_platform::api::youtube::client::YouTubeAccountProfile;
+use neri_platform::api::youtube::account::{
+    YouTubeAccountProfile, YouTubeAccountProfileResult, YouTubeProfileLoad,
+};
 use neri_platform::auth::cookie_jar;
 use neri_platform::auth::coordination::{AuthOperation, AuthOperations, AuthPlatform};
 use neri_platform::auth::state::{
@@ -219,7 +221,7 @@ fn has_new_completed_login(
 async fn fetch_youtube_profile(
     state: &AppState,
     auth: &YouTubeAuth,
-) -> AppResult<YouTubeAccountProfile> {
+) -> AppResult<YouTubeAccountProfileResult> {
     let jar = isolated_cookie_jar(&auth.cookies);
     let (http, alternate) = state.auth_http_clients(jar)?;
     let client = neri_platform::api::youtube::client::YouTubeClient::with_transport(
@@ -345,7 +347,8 @@ fn apply_youtube_profile(auth: &mut YouTubeAuth, profile: YouTubeAccountProfile)
 
 async fn apply_youtube_profile_best_effort(state: &AppState, auth: &mut YouTubeAuth) {
     match fetch_youtube_profile(state, auth).await {
-        Ok(profile) => apply_youtube_profile(auth, profile),
+        Ok(YouTubeAccountProfileResult::Loaded(profile)) => apply_youtube_profile(auth, profile),
+        Ok(other) => log::warn!(target: "auth", "YouTube 账号资料不可用: {other:?}"),
         Err(e) => log::warn!(target: "auth", "YouTube 账号资料获取失败: {}", e),
     }
 }
@@ -851,10 +854,10 @@ mod tests {
                 &snapshot,
                 || {
                     if success {
-                        gate.record_success(60_000);
+                        gate.record_success(0, 60_000);
                     } else {
                         for _ in 0..3 {
-                            gate.record_failure();
+                            gate.record_failure(0);
                         }
                     }
                 },
@@ -896,7 +899,7 @@ mod tests {
                 &auth,
                 operation,
                 &previous,
-                || gate.record_success(60_000),
+                || gate.record_success(0, 60_000),
             );
             assert!(
                 applied.is_none(),
@@ -929,7 +932,7 @@ mod tests {
             &auth,
             operation,
             &current,
-            || gate.record_success(60_000)
+            || gate.record_success(0, 60_000)
         )
         .is_some());
         assert!(gate.should_attempt(60_000, false, true));
@@ -967,6 +970,35 @@ mod tests {
             None,
         ] {
             assert!(super::latest_youtube_session_for(latest, &previous).is_none());
+        }
+    }
+
+    #[test]
+    fn youtube_session_status_serializes_the_shape_the_settings_page_reads() {
+        use neri_platform::api::youtube::refresh::YouTubeRenewalStatus;
+        let cases = [
+            (YouTubeRenewalStatus::Incomplete, "incomplete", None),
+            (YouTubeRenewalStatus::Waiting, "waiting", None),
+            (
+                YouTubeRenewalStatus::Checked { at_ms: 3_000 },
+                "checked",
+                Some(3_000),
+            ),
+            (
+                YouTubeRenewalStatus::Failed { at_ms: 4_000 },
+                "failed",
+                Some(4_000),
+            ),
+        ];
+        for (renewal, label, checked_at) in cases {
+            assert_eq!(
+                serde_json::to_value(super::youtube_session_status(true, renewal)).unwrap(),
+                serde_json::json!({
+                    "sessionExpired": true,
+                    "renewal": label,
+                    "checkedAtMs": checked_at,
+                })
+            );
         }
     }
 
@@ -1916,13 +1948,14 @@ pub async fn login_with_cookies(
     result
 }
 
-/// 刷新已保存的 YouTube Music 账号资料
+/// 刷新已保存的 YouTube Music 账号资料。读取失败按 2s、5s 重试，
+/// 紧挨着读到两次游客页才把当前登录标成已失效（对齐 Android loadYouTubeAccountProfileIfCurrent）
 #[tauri::command]
 pub async fn refresh_youtube_profile(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<AuthInfo> {
-    let (operation, current_auth) = {
+    let (operation, initial_auth) = {
         let operations = state.auth_operations.lock();
         let auth_state = state.auth.lock();
         let auth = auth_state
@@ -1933,34 +1966,124 @@ pub async fn refresh_youtube_profile(
         (operations.current(AuthPlatform::Youtube), auth)
     };
 
-    let profile = fetch_youtube_profile(&state, &current_auth).await?;
-    let mut updated_auth = current_auth;
-    apply_youtube_profile(&mut updated_auth, profile);
+    let app_state = state.inner();
+    let load = neri_platform::api::youtube::account::load_account_profile_with_retry(
+        &neri_platform::api::youtube::account::ACCOUNT_PROFILE_RETRY_DELAYS,
+        || {
+            // 每次都用最新存档：快照里的 *PSIDTS 可能已经轮换作废
+            let current = current_youtube_profile_session(app_state, operation, &initial_auth);
+            async move {
+                let current = current?;
+                Some(fetch_youtube_profile(app_state, &current).await)
+            }
+        },
+    )
+    .await;
 
-    {
-        let operations = state.auth_operations.lock();
-        if !operations.is_current(operation) {
-            return Err(AppError::Other(
-                "Authentication superseded by a newer operation".into(),
-            ));
+    let profile = match load {
+        YouTubeProfileLoad::Loaded(profile) => profile,
+        YouTubeProfileLoad::SignedOut => {
+            let mut operations = state.auth_operations.lock();
+            let auth_state = state.auth.lock();
+            let saved = auth_state
+                .youtube
+                .as_ref()
+                .filter(|saved| saved.has_login() && youtube_auth_matches(saved, &initial_auth))
+                .ok_or_else(|| AppError::Other("YouTube not logged in".into()))?;
+            if operations.mark_session_expired(operation) {
+                log::warn!(target: "auth", "YouTube 连续两次读到游客页，登录已失效");
+            }
+            return Ok(youtube_auth_info(saved));
         }
-        let mut auth_state = state.auth.lock();
-        let Some(saved_auth) = auth_state.youtube.as_mut() else {
-            return Err(AppError::Other("YouTube not logged in".into()));
-        };
-        if !saved_auth.has_login() {
-            return Err(AppError::Other("YouTube not logged in".into()));
+        YouTubeProfileLoad::Unavailable => {
+            return Err(AppError::Api(
+                "YouTube account profile is unavailable for the current account".into(),
+            ))
         }
-        if !youtube_auth_matches(saved_auth, &updated_auth) {
-            return Ok(youtube_auth_info(saved_auth));
-        }
+        YouTubeProfileLoad::Failed(message) => return Err(AppError::Api(message)),
+    };
 
-        updated_auth.cookies = saved_auth.cookies.clone();
-        *saved_auth = updated_auth.clone();
-        cookies::save_auth(&app, &auth_state);
+    let mut operations = state.auth_operations.lock();
+    if !operations.is_current(operation) {
+        return Err(AppError::Other(
+            "Authentication superseded by a newer operation".into(),
+        ));
     }
+    let mut auth_state = state.auth.lock();
+    let Some(saved_auth) = auth_state.youtube.as_mut() else {
+        return Err(AppError::Other("YouTube not logged in".into()));
+    };
+    if !saved_auth.has_login() {
+        return Err(AppError::Other("YouTube not logged in".into()));
+    }
+    if !youtube_auth_matches(saved_auth, &initial_auth) {
+        return Ok(youtube_auth_info(saved_auth));
+    }
+    operations.clear_session_expired(operation);
+    // 重试期间存档可能已续期或改过其它字段，只把资料写到最新存档上
+    apply_youtube_profile(saved_auth, profile);
+    let info = youtube_auth_info(saved_auth);
+    cookies::save_auth(&app, &auth_state);
+    Ok(info)
+}
 
-    Ok(youtube_auth_info(&updated_auth))
+/// 资料重读时取同一账号的最新存档；期间登录、导入或登出过就返回 None
+fn current_youtube_profile_session(
+    state: &AppState,
+    operation: AuthOperation,
+    initial: &YouTubeAuth,
+) -> Option<YouTubeAuth> {
+    let operations = state.auth_operations.lock();
+    if !operations.is_current(operation) {
+        return None;
+    }
+    let latest = state.auth.lock().youtube.clone();
+    latest_youtube_session_for(latest, initial)
+}
+
+/// 设置页账号卡展示的 YouTube 会话状态
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct YouTubeSessionStatus {
+    session_expired: bool,
+    /// incomplete / waiting / checked / failed
+    renewal: &'static str,
+    checked_at_ms: Option<u64>,
+}
+
+fn youtube_session_status(
+    session_expired: bool,
+    renewal: neri_platform::api::youtube::refresh::YouTubeRenewalStatus,
+) -> YouTubeSessionStatus {
+    use neri_platform::api::youtube::refresh::YouTubeRenewalStatus;
+    let (renewal, checked_at_ms) = match renewal {
+        YouTubeRenewalStatus::Incomplete => ("incomplete", None),
+        YouTubeRenewalStatus::Waiting => ("waiting", None),
+        YouTubeRenewalStatus::Checked { at_ms } => ("checked", Some(at_ms)),
+        YouTubeRenewalStatus::Failed { at_ms } => ("failed", Some(at_ms)),
+    };
+    YouTubeSessionStatus {
+        session_expired,
+        renewal,
+        checked_at_ms,
+    }
+}
+
+/// 读取 YouTube 登录失效标记与后台续期状态，不发网络请求；未登录时返回 None
+#[tauri::command]
+pub fn get_youtube_session_status(state: State<'_, AppState>) -> Option<YouTubeSessionStatus> {
+    let operations = state.auth_operations.lock();
+    let auth = state.auth.lock();
+    let current = auth.youtube.as_ref().filter(|auth| auth.has_login())?;
+    let can_rotate = neri_platform::api::youtube::refresh::has_rotation_prerequisites(current);
+    let renewal = state
+        .youtube_cookie_rotation
+        .lock()
+        .renewal_status(can_rotate);
+    Some(youtube_session_status(
+        operations.is_session_expired(AuthPlatform::Youtube),
+        renewal,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2116,7 +2239,7 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
                         state
                             .youtube_cookie_rotation
                             .lock()
-                            .record_success(result.next_interval_ms);
+                            .record_success(refresh::now_ms(), result.next_interval_ms);
                     },
                 )
                 .is_none()
@@ -2143,7 +2266,10 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
                     operation,
                     &current,
                     || {
-                        state.youtube_cookie_rotation.lock().record_failure();
+                        state
+                            .youtube_cookie_rotation
+                            .lock()
+                            .record_failure(refresh::now_ms());
                     },
                 )
                 .is_none()
