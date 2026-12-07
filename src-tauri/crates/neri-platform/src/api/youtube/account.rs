@@ -9,11 +9,14 @@ use crate::api::transport::FallbackHttp;
 use crate::auth::state::{CookieEntry, YouTubeAuth};
 use neri_common::error::{AppError, AppResult};
 
-use super::client::USER_AGENT;
+use super::client::{RequestLocale, USER_AGENT};
 
 const MUSIC_ORIGIN: &str = "https://music.youtube.com";
 pub(super) const MUSIC_HOST: &str = "music.youtube.com";
 const WEB_REMIX_CLIENT_NAME: &str = "67";
+/// 续期判定按这段文字识别页面已登出，改动时同步 client::needs_auth_renewal 的测试
+pub(super) const SIGNED_OUT_BOOTSTRAP_ERROR: &str =
+    "YouTube Music bootstrap returned a signed-out session";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct YouTubeAccountProfile {
@@ -39,12 +42,16 @@ pub(super) struct YouTubeBootstrap {
 
 impl YouTubeBootstrap {
     pub(super) fn context(&self) -> Value {
+        self.context_for(&RequestLocale::preferred())
+    }
+
+    pub(super) fn context_for(&self, locale: &RequestLocale) -> Value {
         json!({
             "client": {
                 "clientName": "WEB_REMIX",
                 "clientVersion": self.client_version,
-                "hl": super::innertube_locale().0,
-                "gl": super::innertube_locale().1,
+                "hl": locale.hl,
+                "gl": locale.gl,
                 "visitorData": self.visitor_data,
                 "platform": "DESKTOP",
                 "userAgent": USER_AGENT,
@@ -165,14 +172,24 @@ pub(super) async fn fetch_bootstrap(
 ) -> AppResult<YouTubeBootstrap> {
     let response = http
         .send(|client| build_bootstrap_request(client, cookie_header, auth_user))
-        .await?
-        .error_for_status()?;
+        .await?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(bootstrap_status_error(status));
+    }
     let html = response.text().await?;
     let mut bootstrap = parse_bootstrap(&html)?;
     if let Some(auth_user) = auth_user.and_then(crate::auth::state::youtube_auth_user) {
         bootstrap.session_index = auth_user.to_string();
     }
     Ok(bootstrap)
+}
+
+/// 状态码写进文字而不是交给 reqwest：续期判定按 "HTTP 401" 识别，错误里也不带请求地址
+pub(super) fn bootstrap_status_error(status: reqwest::StatusCode) -> AppError {
+    AppError::Api(format!(
+        "YouTube Music bootstrap request failed: HTTP {status}"
+    ))
 }
 
 fn build_bootstrap_request(
@@ -266,9 +283,7 @@ fn parse_bootstrap(html: &str) -> AppResult<YouTubeBootstrap> {
         first_bootstrap_number(html, &["SESSION_INDEX"]).unwrap_or_else(|| "0".into());
     let logged_in = first_bootstrap_bool(html, &["LOGGED_IN"]).unwrap_or(false);
     if !logged_in {
-        return Err(AppError::Api(
-            "YouTube Music bootstrap returned a signed-out session".into(),
-        ));
+        return Err(AppError::Api(SIGNED_OUT_BOOTSTRAP_ERROR.into()));
     }
 
     let data_sync_id =
@@ -304,7 +319,7 @@ fn first_bootstrap_string(html: &str, keys: &[&str]) -> Option<String> {
     })
 }
 
-fn first_bootstrap_number(html: &str, keys: &[&str]) -> Option<String> {
+pub(super) fn first_bootstrap_number(html: &str, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         let pattern = format!(r#""{}"\s*:\s*"?([0-9]+)"?"#, regex::escape(key));
         Regex::new(&pattern)
@@ -469,6 +484,15 @@ fn normalize_thumbnail_url(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bootstrap_status_errors_keep_the_status_but_not_the_request_url() {
+        let error = bootstrap_status_error(reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            error.to_string(),
+            "API error: YouTube Music bootstrap request failed: HTTP 401 Unauthorized"
+        );
+    }
 
     #[test]
     fn bootstrap_request_preserves_explicit_account_selection() {

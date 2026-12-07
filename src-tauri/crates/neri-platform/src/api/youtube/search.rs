@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
-use super::client::{YouTubeClient, YtSearchResult};
+use super::client::{RequestLocale, YouTubeClient, YtSearchResult};
 use neri_common::error::AppResult;
 
 const SONG_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
@@ -252,8 +252,18 @@ async fn collect(
     query: &str,
     params: &str,
 ) -> AppResult<Vec<YtSearchResult>> {
-    collect_with(query, params, |body| async move {
-        client.innertube_post("search", &body).await
+    // 续页沿用首屏实际用的 locale，首屏缺筛选 shelf 时由客户端换兜底 locale
+    let locale = parking_lot::Mutex::new(None::<RequestLocale>);
+    collect_with(query, params, |body| {
+        let locale = &locale;
+        async move {
+            let preferred = locale.lock().clone();
+            let (response, used) = client
+                .innertube_post_in("search", &body, preferred.as_ref(), true)
+                .await?;
+            *locale.lock() = Some(used);
+            Ok(response)
+        }
     })
     .await
 }
@@ -348,8 +358,13 @@ pub(super) async fn search_creators(
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let response = client
-        .innertube_post("search", &request_body(query, CREATOR_PARAMS, None))
+    let (response, _) = client
+        .innertube_post_in(
+            "search",
+            &request_body(query, CREATOR_PARAMS, None),
+            None,
+            true,
+        )
         .await?;
     Ok(parse_creators(&response, CREATOR_LIMIT))
 }

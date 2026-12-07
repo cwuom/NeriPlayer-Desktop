@@ -27,6 +27,13 @@ const REFRESH_PAGES: [(&str, &str); 2] = [
     (MUSIC_HOME_URL, "music.youtube.com"),
     (WWW_REFRESH_URL, "www.youtube.com"),
 ];
+/// 网页登录交接前校验会话用的页面（对齐 Android YouTubeWebLoginVerifier 的 music → www 顺序）
+const WEB_LOGIN_VERIFY_PAGES: [(&str, &str); 2] = [
+    (MUSIC_HOME_URL, "music.youtube.com"),
+    ("https://www.youtube.com/", "www.youtube.com"),
+];
+/// 首页和歌单加载前会等这次保鲜，单页请求必须有总时限
+const PAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// 存档随 YouTube 请求发送的是 youtube.com 那套会话值，和 google.com 那套不同；
 /// 拿它去 accounts.google.com 轮换只会得到 401（对齐 Android #859）
 const ROTATE_COOKIES_URL: &str = "https://accounts.youtube.com/RotateCookies";
@@ -194,6 +201,46 @@ impl YouTubeRefreshGate {
     pub fn last_success_ms(&self) -> Option<u64> {
         self.last_success_ms
     }
+}
+
+/// 一次保鲜要做的事
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionRefreshPlan {
+    pub page_refresh: bool,
+    pub rotation: bool,
+}
+
+/// 决定这次保鲜做什么，并立即记下尝试时间，使冷却对并发调用生效。
+/// 会话能走 RotateCookies 时，非强制保鲜只按服务端周期轮换、不抓整页
+/// （对齐 Android shouldAttemptRefresh 的 auth_valid）；缺少轮换前置条件的存档没有别的保鲜途径，仍按冷却抓页面
+pub fn plan_session_refresh(
+    page_gate: &mut YouTubeRefreshGate,
+    rotation_gate: &mut YouTubeCookieRotationGate,
+    now_ms: u64,
+    force: bool,
+    can_rotate: bool,
+) -> SessionRefreshPlan {
+    let page_refresh = (force || !can_rotate) && page_gate.should_attempt(now_ms, force, true);
+    if page_refresh {
+        page_gate.record_attempt(now_ms);
+    }
+    let rotation = rotation_gate.should_attempt(now_ms, force, can_rotate);
+    if rotation {
+        rotation_gate.record_attempt(now_ms);
+    }
+    SessionRefreshPlan {
+        page_refresh,
+        rotation,
+    }
+}
+
+/// 换号后新会话不能继承旧账号累积的退避与熔断（对齐 Android resetForAccountChange）
+pub fn reset_for_account_change(
+    page_gate: &mut YouTubeRefreshGate,
+    rotation_gate: &mut YouTubeCookieRotationGate,
+) {
+    *page_gate = YouTubeRefreshGate::default();
+    *rotation_gate = YouTubeCookieRotationGate::default();
 }
 
 /// 当前 Unix 毫秒时间
@@ -399,6 +446,21 @@ pub fn html_session_logged_in(html: &str) -> Option<bool> {
     logged_in
 }
 
+fn page_request(
+    client: &reqwest::Client,
+    url: &str,
+    cookie_header: &str,
+    auth_user: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let request = client
+        .get(url)
+        .timeout(PAGE_REQUEST_TIMEOUT)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header("Cookie", cookie_header);
+    super::account::apply_auth_user(request, auth_user)
+}
+
 async fn fetch_with_cookies(
     http: &FallbackHttp,
     url: &str,
@@ -406,14 +468,7 @@ async fn fetch_with_cookies(
     auth_user: Option<&str>,
 ) -> AppResult<(Vec<String>, String)> {
     let resp = http
-        .send(|client| {
-            let request = client
-                .get(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-                .header("Cookie", cookie_header);
-            super::account::apply_auth_user(request, auth_user)
-        })
+        .send(|client| page_request(client, url, cookie_header, auth_user))
         .await
         .map_err(|e| AppError::Api(format!("youtube refresh network: {e}")))?;
 
@@ -492,6 +547,51 @@ async fn refresh_youtube_session_pages(
     }
 }
 
+/// 网页登录交接前服务端看到的会话状态
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebLoginVerification {
+    /// Some(true)=页面确认已登录，Some(false)=页面明确是游客，None=没拿到可判断的页面
+    pub logged_in: Option<bool>,
+    pub session_index: Option<String>,
+}
+
+/// 用候选 Cookie 依次加载 music/www 首页，任一页面出现实时会话信号即确认（对齐 Android YouTubeWebLoginVerifier）
+pub async fn verify_web_login(http: &FallbackHttp, auth: &YouTubeAuth) -> WebLoginVerification {
+    verify_web_login_pages(http, auth, &WEB_LOGIN_VERIFY_PAGES).await
+}
+
+async fn verify_web_login_pages(
+    http: &FallbackHttp,
+    auth: &YouTubeAuth,
+    pages: &[(&str, &str)],
+) -> WebLoginVerification {
+    let mut observed = WebLoginVerification::default();
+    for (url, host) in pages {
+        let cookie_header = page_cookie_header(auth, host);
+        let body = match fetch_with_cookies(http, url, &cookie_header, auth.selected_auth_user())
+            .await
+        {
+            Ok((_, body)) => body,
+            Err(error) => {
+                log::warn!(target: "youtube-refresh", "verify login page {url} failed: {error}");
+                continue;
+            }
+        };
+        let state = WebLoginVerification {
+            logged_in: html_session_logged_in(&body),
+            session_index: super::account::first_bootstrap_number(&body, &["SESSION_INDEX"]),
+        };
+        if state.logged_in == Some(true) {
+            return state;
+        }
+        // 没有信号的页面不能盖掉前一页明确的游客结论
+        if state.logged_in.is_some() || observed.logged_in.is_none() {
+            observed = state;
+        }
+    }
+    observed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,6 +656,96 @@ mod tests {
         gate.record_success(CIRCUIT_BREAK_MS + 1);
         // 成功清零后, 只受冷却约束
         assert!(gate.should_attempt(CIRCUIT_BREAK_MS + 1 + REFRESH_COOLDOWN_MS, false, true));
+    }
+
+    #[test]
+    fn healthy_session_rotates_on_schedule_without_loading_pages() {
+        let mut pages = YouTubeRefreshGate::default();
+        let mut rotation = YouTubeCookieRotationGate::default();
+        assert_eq!(
+            plan_session_refresh(&mut pages, &mut rotation, 0, false, true),
+            SessionRefreshPlan {
+                page_refresh: false,
+                rotation: true,
+            }
+        );
+        // 两次轮换之间什么都不做，页面冷却也不被占用
+        assert_eq!(
+            plan_session_refresh(&mut pages, &mut rotation, MIN, false, true),
+            SessionRefreshPlan::default()
+        );
+        assert!(pages.should_attempt(MIN, false, true));
+        assert!(
+            plan_session_refresh(
+                &mut pages,
+                &mut rotation,
+                ROTATION_DEFAULT_INTERVAL_MS,
+                false,
+                true
+            )
+            .rotation
+        );
+    }
+
+    #[test]
+    fn forced_or_unrotatable_sessions_still_load_pages() {
+        let mut pages = YouTubeRefreshGate::default();
+        let mut rotation = YouTubeCookieRotationGate::default();
+        assert_eq!(
+            plan_session_refresh(&mut pages, &mut rotation, 0, true, true),
+            SessionRefreshPlan {
+                page_refresh: true,
+                rotation: true,
+            }
+        );
+        // 强制保鲜仍受页面退避约束
+        assert!(!plan_session_refresh(&mut pages, &mut rotation, MIN, true, true).page_refresh);
+
+        let mut pages = YouTubeRefreshGate::default();
+        let mut rotation = YouTubeCookieRotationGate::default();
+        assert_eq!(
+            plan_session_refresh(&mut pages, &mut rotation, 0, false, false),
+            SessionRefreshPlan {
+                page_refresh: true,
+                rotation: false,
+            }
+        );
+        assert!(!plan_session_refresh(&mut pages, &mut rotation, MIN, false, false).page_refresh);
+        assert!(
+            plan_session_refresh(&mut pages, &mut rotation, REFRESH_COOLDOWN_MS, false, false)
+                .page_refresh
+        );
+    }
+
+    #[test]
+    fn account_change_drops_the_previous_account_backoff_and_circuit() {
+        let mut pages = YouTubeRefreshGate::default();
+        let mut rotation = YouTubeCookieRotationGate::default();
+        pages.record_attempt(0);
+        pages.record_failure(0);
+        pages.record_failure(0);
+        rotation.record_attempt(0);
+        for _ in 0..10 {
+            rotation.record_failure();
+        }
+        assert!(!pages.should_attempt(1, true, true));
+        assert!(!rotation.should_attempt(1, true, true));
+
+        reset_for_account_change(&mut pages, &mut rotation);
+
+        assert!(pages.should_attempt(1, false, true));
+        assert!(rotation.should_attempt(1, false, true));
+    }
+
+    #[test]
+    fn page_requests_are_bounded_and_carry_the_account_index() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let request = page_request(&client, MUSIC_HOME_URL, "SID=v", Some("2"))
+            .build()
+            .unwrap();
+        assert_eq!(request.timeout(), Some(&PAGE_REQUEST_TIMEOUT));
+        assert_eq!(request.headers().get("X-Goog-AuthUser").unwrap(), "2");
+        assert_eq!(request.headers().get("Cookie").unwrap(), "SID=v");
     }
 
     #[test]
@@ -1025,5 +1215,80 @@ mod tests {
                 "{name} at {domain}"
             );
         }
+    }
+
+    fn html_page(config: &str) -> String {
+        http_response(
+            "200 OK",
+            &[],
+            &format!("<script>ytcfg.set({{{config}}});</script>"),
+        )
+    }
+
+    #[tokio::test]
+    async fn web_login_is_confirmed_by_the_first_page_with_a_live_session() {
+        let (origin, server) = serve(vec![
+            html_page(r#""LOGGED_IN":false,"SESSION_INDEX":"0""#),
+            html_page(r#""LOGGED_IN":true,"SESSION_INDEX":"1","USER_SESSION_ID":"42""#),
+        ])
+        .await;
+        let music = format!("{origin}/music");
+        let www = format!("{origin}/www");
+        let auth = dual_domain_auth();
+
+        let verification = verify_web_login_pages(
+            &test_transport(),
+            &auth,
+            &[(&music, "music.youtube.com"), (&www, "www.youtube.com")],
+        )
+        .await;
+
+        assert_eq!(
+            verification,
+            WebLoginVerification {
+                logged_in: Some(true),
+                session_index: Some("1".into()),
+            }
+        );
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("GET /music?authuser=2 "));
+        assert!(requests.iter().all(|request| !request.contains("google")));
+    }
+
+    #[tokio::test]
+    async fn web_login_verification_keeps_an_explicit_guest_page_over_a_blank_one() {
+        let (origin, server) = serve(vec![
+            html_page(r#""LOGGED_IN":false,"USER_SESSION_ID":"""#),
+            http_response("200 OK", &[], "<html>consent</html>"),
+        ])
+        .await;
+        let music = format!("{origin}/music");
+        let www = format!("{origin}/www");
+
+        let verification = verify_web_login_pages(
+            &test_transport(),
+            &dual_domain_auth(),
+            &[(&music, "music.youtube.com"), (&www, "www.youtube.com")],
+        )
+        .await;
+
+        assert_eq!(verification.logged_in, Some(false));
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn web_login_verification_without_any_page_is_inconclusive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+
+        let verification = verify_web_login_pages(
+            &test_transport(),
+            &dual_domain_auth(),
+            &[(&closed, "music.youtube.com")],
+        )
+        .await;
+
+        assert_eq!(verification, WebLoginVerification::default());
     }
 }

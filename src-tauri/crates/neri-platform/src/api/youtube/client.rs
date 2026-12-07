@@ -1,10 +1,15 @@
 // YouTube Music InnerTube API 客户端
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::api::transport::FallbackHttp;
+use crate::auth::state::YouTubeAuth;
 use neri_common::error::{AppError, AppResult};
 
 pub use super::account::YouTubeAccountProfile;
@@ -17,10 +22,42 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 const DEFAULT_API_KEY: &str = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
 const DEFAULT_CLIENT_VERSION: &str = "1.20260403.09.00";
 
+/// 每组 locale 最多请求两次（对齐 Android YOUTUBE_MUSIC_MAX_REQUEST_ATTEMPTS）
+const MAX_REQUEST_ATTEMPTS: usize = 2;
+/// 首选 locale 只回空壳时改用的兜底，与 innertube_locale 的缺省一致（对齐 Android YOUTUBE_MUSIC_SAFE_FALLBACK_*）
+const SAFE_FALLBACK_HL: &str = "zh-CN";
+const SAFE_FALLBACK_GL: &str = "JP";
+
+type AuthRenewal = Arc<
+    dyn Fn(YouTubeAuth) -> Pin<Box<dyn Future<Output = Option<YouTubeAuth>> + Send>> + Send + Sync,
+>;
+
 pub struct YouTubeClient {
     http: FallbackHttp,
     api_key: Mutex<String>,
     client_version: Mutex<String>,
+    auth_renewal: Option<AuthRenewal>,
+}
+
+/// InnerTube 请求实际使用的语言和地区；续页沿用首屏那组，换了 locale 的 continuation 不保证可用
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestLocale {
+    pub hl: String,
+    pub gl: String,
+}
+
+impl RequestLocale {
+    pub fn preferred() -> Self {
+        let (hl, gl) = super::innertube_locale();
+        Self { hl, gl }
+    }
+}
+
+/// 认证请求的结果：响应、实际使用的 locale，以及续期或回收 Set-Cookie 后的新登录态
+pub struct InnertubeReply {
+    pub data: Value,
+    pub locale: RequestLocale,
+    pub updated_auth: Option<YouTubeAuth>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +126,34 @@ impl YouTubeClient {
             http,
             api_key: Mutex::new(DEFAULT_API_KEY.to_string()),
             client_version: Mutex::new(DEFAULT_CLIENT_VERSION.to_string()),
+            auth_renewal: None,
         }
+    }
+
+    /// 认证请求遇到 401 或已登出时调用：由命令层强制续期，交回同一账号的最新登录态
+    /// （对齐 Android YouTubeMusicClient 持有的 refreshIfNeeded(force = true)）
+    pub fn with_auth_renewal<F, Fut>(mut self, renew: F) -> Self
+    where
+        F: Fn(YouTubeAuth) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<YouTubeAuth>> + Send + 'static,
+    {
+        self.auth_renewal = Some(Arc::new(move |auth| Box::pin(renew(auth))));
+        self
+    }
+
+    /// 续期后换上最新登录态；没有续期回调或会话没变时返回 false
+    async fn renew_auth(&self, auth: &mut YouTubeAuth) -> bool {
+        let Some(renewal) = self.auth_renewal.as_ref() else {
+            return false;
+        };
+        let Some(latest) = renewal(auth.clone()).await else {
+            return false;
+        };
+        if !super::session::youtube_auth_changed(auth, &latest) {
+            return false;
+        }
+        *auth = latest;
+        true
     }
 
     /// 底层传输通道，供本模块内的自由函数复用同一套代理兜底
@@ -99,14 +163,17 @@ impl YouTubeClient {
 
     /// 构建 InnerTube context
     fn build_context(&self) -> Value {
+        self.build_context_for(&RequestLocale::preferred())
+    }
+
+    fn build_context_for(&self, locale: &RequestLocale) -> Value {
         let version = self.client_version.lock().clone();
-        let (hl, gl) = super::innertube_locale();
         json!({
             "client": {
                 "clientName": "WEB_REMIX",
                 "clientVersion": version,
-                "hl": hl,
-                "gl": gl,
+                "hl": locale.hl,
+                "gl": locale.gl,
                 "platform": "DESKTOP",
                 "userAgent": USER_AGENT,
                 "utcOffsetMinutes": 480
@@ -117,35 +184,26 @@ impl YouTubeClient {
 
     /// InnerTube POST 请求
     pub(super) async fn innertube_post(&self, endpoint: &str, body: &Value) -> AppResult<Value> {
-        let bootstrap = super::bootstrap::fetch(&self.http, None, true, false).await?;
-        *self.api_key.lock() = bootstrap.api_key.clone();
-        *self.client_version.lock() = bootstrap.client_version.clone();
-        let api_key = bootstrap.api_key;
-        let url = format!(
-            "{}/{}?prettyPrint=false&key={}",
-            INNERTUBE_URL, endpoint, api_key
-        );
-        let mut body = body.clone();
-        body["context"] = self.build_context();
-        body["context"]["client"]["visitorData"] = json!(bootstrap.visitor_data);
+        self.innertube_post_in(endpoint, body, None, false)
+            .await
+            .map(|(data, _)| data)
+    }
 
-        let resp = self
-            .http
-            .send(|client| {
-                client
-                    .post(&url)
-                    .header("User-Agent", USER_AGENT)
-                    .header("Content-Type", "application/json")
-                    .header("Origin", "https://music.youtube.com")
-                    .header("Referer", "https://music.youtube.com/")
-                    .header("X-YouTube-Client-Name", "67")
-                    .header("X-YouTube-Client-Version", &bootstrap.client_version)
-                    .header("X-Goog-Visitor-Id", &bootstrap.visitor_data)
-                    .json(&body)
-            })
-            .await?;
-
-        crate::api::transport::parse_json_response(resp, &format!("youtube {endpoint}")).await
+    /// 匿名 InnerTube POST：失败换新 bootstrap 重试，空壳换兜底 locale；续页传入首屏用的 locale
+    pub(super) async fn innertube_post_in(
+        &self,
+        endpoint: &str,
+        body: &Value,
+        locale: Option<&RequestLocale>,
+        expect_search_shelf: bool,
+    ) -> AppResult<(Value, RequestLocale)> {
+        let preferred = locale.cloned().unwrap_or_else(RequestLocale::preferred);
+        let mut exchange = AnonymousExchange {
+            client: self,
+            endpoint,
+            bootstrap: None,
+        };
+        exchange_with_retry(&mut exchange, body, &preferred, expect_search_shelf).await
     }
 
     /// 搜索音乐
@@ -156,7 +214,9 @@ impl YouTubeClient {
             "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
         });
 
-        self.innertube_post("search", &body).await
+        self.innertube_post_in("search", &body, None, true)
+            .await
+            .map(|(data, _)| data)
     }
 
     pub async fn search_tracks(&self, query: &str) -> AppResult<Vec<YtSearchResult>> {
@@ -229,10 +289,9 @@ impl YouTubeClient {
         body: &Value,
         auth: &crate::auth::state::YouTubeAuth,
     ) -> AppResult<Value> {
-        let (data, _) = self
-            .innertube_post_auth_with_session(endpoint, body, auth)
-            .await?;
-        Ok(data)
+        self.innertube_post_auth_in(endpoint, body, auth, None)
+            .await
+            .map(|reply| reply.data)
     }
 
     /// 构建 Cookie 头字符串
@@ -299,10 +358,12 @@ impl YouTubeClient {
             "context": self.build_context(),
             "browseId": "FEmusic_liked_playlists"
         });
-        let (mut data, updated_auth) = self
-            .innertube_post_auth_with_session("browse", &body, auth)
+        let first = self
+            .innertube_post_auth_in("browse", &body, auth, None)
             .await?;
-        let mut current_auth = updated_auth.unwrap_or_else(|| auth.clone());
+        let mut data = first.data;
+        let mut locale = first.locale;
+        let mut current_auth = first.updated_auth.unwrap_or_else(|| auth.clone());
         let mut continuation = super::playlist::extract_continuation_token(&data);
         let mut seen_tokens = std::collections::HashSet::new();
         let mut pages = Vec::new();
@@ -314,8 +375,8 @@ impl YouTubeClient {
                 break;
             }
             let body = json!({"context": self.build_context(), "continuation": token});
-            let (page, updated_auth) = match self
-                .innertube_post_auth_with_session("browse", &body, &current_auth)
+            let page = match self
+                .innertube_post_auth_in("browse", &body, &current_auth, Some(&locale))
                 .await
             {
                 Ok(value) => value,
@@ -323,11 +384,12 @@ impl YouTubeClient {
                     break;
                 }
             };
-            if let Some(updated_auth) = updated_auth {
+            if let Some(updated_auth) = page.updated_auth {
                 current_auth = updated_auth;
             }
-            continuation = super::playlist::extract_continuation_token(&page);
-            pages.push(page);
+            locale = page.locale;
+            continuation = super::playlist::extract_continuation_token(&page.data);
+            pages.push(page.data);
         }
         if !pages.is_empty() {
             data["_neriLibraryContinuationPages"] = json!(pages);
@@ -408,6 +470,7 @@ impl YouTubeClient {
             ));
         }
         let mut current_auth = auth.clone();
+        let mut locale = None;
         let mut continuation = None;
         let mut seen_tokens = std::collections::HashSet::new();
         let mut seen_artists = std::collections::HashSet::new();
@@ -418,12 +481,14 @@ impl YouTubeClient {
             } else {
                 json!({"context": self.build_context(), "browseId": "FEmusic_library_corpus_artists"})
             };
-            let (response, updated_auth) = self
-                .innertube_post_auth_with_session("browse", &body, &current_auth)
+            let reply = self
+                .innertube_post_auth_in("browse", &body, &current_auth, locale.as_ref())
                 .await?;
-            if let Some(auth) = updated_auth {
+            if let Some(auth) = reply.updated_auth {
                 current_auth = auth;
             }
+            locale = Some(reply.locale);
+            let response = reply.data;
             let page = super::artist::parse_followed_artists_page(&response).ok_or_else(|| {
                 AppError::Api("YouTube followed artists response missing library contents".into())
             })?;
@@ -462,34 +527,308 @@ impl YouTubeClient {
 
     /// 认证版 InnerTube POST, 并回收 Set-Cookie 用于会话保鲜
     /// 采用轻量 InnerTube + Cookie 方案, 不模拟完整浏览器环境, 避免与移动端会话互相挤掉登录
-    async fn innertube_post_auth_with_session(
+    async fn innertube_post_auth_in(
         &self,
         endpoint: &str,
         body: &Value,
         auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<(Value, Option<crate::auth::state::YouTubeAuth>)> {
+        locale: Option<&RequestLocale>,
+    ) -> AppResult<InnertubeReply> {
         if !auth.has_login() {
             return Err(AppError::Api("YouTube not logged in".into()));
         }
-        let cookie_values = Self::music_cookies(auth);
-        let cookie_header = super::account::build_cookie_header(&cookie_values);
+        let preferred = locale.cloned().unwrap_or_else(RequestLocale::preferred);
+        let mut exchange = AuthenticatedExchange {
+            client: self,
+            endpoint,
+            auth: auth.clone(),
+            bootstrap: None,
+            auth_changed: false,
+        };
+        let (data, locale) = exchange_with_retry(&mut exchange, body, &preferred, false).await?;
+        Ok(InnertubeReply {
+            data,
+            locale,
+            updated_auth: exchange.auth_changed.then_some(exchange.auth),
+        })
+    }
 
+    /// 歌单详情(携带会话刷新)
+    pub async fn get_playlist_detail_with_session(
+        &self,
+        browse_id: &str,
+        auth: &crate::auth::state::YouTubeAuth,
+    ) -> AppResult<InnertubeReply> {
+        let body = json!({
+            "context": self.build_context(),
+            "browseId": browse_id
+        });
+        self.innertube_post_auth_in("browse", &body, auth, None)
+            .await
+    }
+
+    /// 歌单分页 continuation(携带会话刷新)，沿用首屏实际使用的 locale
+    pub async fn continue_playlist_with_session(
+        &self,
+        continuation: &str,
+        auth: &crate::auth::state::YouTubeAuth,
+        locale: &RequestLocale,
+    ) -> AppResult<InnertubeReply> {
+        let body = json!({
+            "context": self.build_context(),
+            "continuation": continuation
+        });
+        self.innertube_post_auth_in("browse", &body, auth, Some(locale))
+            .await
+    }
+}
+
+/// 需要先续期会话再重试的失败：HTTP 401 或服务端认定已登出。
+/// 403/429 只换 bootstrap 重试，不起续期（对齐 Android shouldStartYouTubeWebAuthRecovery）
+pub fn needs_auth_renewal(error: &AppError) -> bool {
+    let AppError::Api(message) = error else {
+        return false;
+    };
+    http_status_in(message) == Some(401)
+        || message.contains(super::account::SIGNED_OUT_BOOTSTRAP_ERROR)
+        || message.contains(SIGNED_OUT_SESSION_REASON)
+}
+
+fn http_status_in(message: &str) -> Option<u16> {
+    let (_, rest) = message.split_once("HTTP ")?;
+    let digits = rest.get(..3)?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// 首选 locale 之后补一组兜底，两者相同时只请求一次（对齐 Android requestCandidates）
+fn locale_candidates(preferred: &RequestLocale) -> Vec<RequestLocale> {
+    let fallback = RequestLocale {
+        hl: SAFE_FALLBACK_HL.into(),
+        gl: SAFE_FALLBACK_GL.into(),
+    };
+    if *preferred == fallback {
+        vec![fallback]
+    } else {
+        vec![preferred.clone(), fallback]
+    }
+}
+
+/// 既没有 contents 也没有 continuationContents：这组 hl/gl 只回了空壳（对齐 Android shouldRetryWithSafeFallback）
+fn is_empty_shell(root: &Value) -> bool {
+    !root.get("contents").is_some_and(Value::is_object)
+        && !root
+            .get("continuationContents")
+            .is_some_and(Value::is_object)
+}
+
+/// 筛选搜索的首屏应当带 musicShelfRenderer，缺了说明这组 locale 没按筛选返回（对齐 Android hasSearchShelf）
+fn has_search_shelf(root: &Value) -> bool {
+    let is_shelf = |value: &Value| {
+        value
+            .get("musicShelfRenderer")
+            .is_some_and(Value::is_object)
+    };
+    root.pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(Value::as_array)
+        .is_some_and(|sections| {
+            sections.iter().any(|section| {
+                is_shelf(section)
+                    || section
+                        .pointer("/itemSectionRenderer/contents")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| items.iter().any(is_shelf))
+            })
+        })
+}
+
+/// 一次 InnerTube 请求的收发，由 exchange_with_retry 决定何时换 bootstrap、续期和换 locale
+trait InnertubeExchange {
+    /// 取一份 bootstrap；force 时丢掉缓存重新抓
+    fn load_bootstrap(&mut self, force: bool) -> impl Future<Output = AppResult<()>> + Send;
+    /// 401 或已登出时强制续期会话，匿名请求没有可续的会话
+    fn renew_auth(&mut self) -> impl Future<Output = ()> + Send;
+    fn send(
+        &mut self,
+        body: &Value,
+        locale: &RequestLocale,
+    ) -> impl Future<Output = AppResult<Value>> + Send;
+}
+
+/// 每组 locale 最多两次，失败之间强刷 bootstrap（401/已登出先续期）；非续页的空壳换下一组 locale。
+/// bootstrap 本身取不到时直接报错（对齐 Android postMusicBrowseWithRetry / postMusicSearchWithRetry）
+async fn exchange_with_retry<E: InnertubeExchange>(
+    exchange: &mut E,
+    body: &Value,
+    preferred: &RequestLocale,
+    expect_search_shelf: bool,
+) -> AppResult<(Value, RequestLocale)> {
+    if let Err(error) = exchange.load_bootstrap(false).await {
+        // 页面没给出登录态时先续期再重取（对齐 Android authenticatedBootstrap）
+        if !needs_auth_renewal(&error) {
+            return Err(error);
+        }
+        exchange.renew_auth().await;
+        exchange.load_bootstrap(true).await?;
+    }
+    let is_continuation = body.get("continuation").is_some();
+    let mut last_error = None;
+    // 没有结果的搜索同样没有 shelf，所有 locale 都缺时交回首选 locale 那页，不把「无结果」变成报错
+    let mut shelfless = None;
+    for locale in locale_candidates(preferred) {
+        for attempt in 1..=MAX_REQUEST_ATTEMPTS {
+            let error = match exchange.send(body, &locale).await {
+                Ok(root) if !is_continuation && is_empty_shell(&root) => {
+                    log::warn!(
+                        target: "youtube",
+                        "innertube response is an empty shell for {}/{}, trying the fallback locale",
+                        locale.hl,
+                        locale.gl,
+                    );
+                    last_error = Some(AppError::Api(format!(
+                        "YouTube Music response missing contents for {}/{}",
+                        locale.hl, locale.gl
+                    )));
+                    break;
+                }
+                Ok(root) if expect_search_shelf && !is_continuation && !has_search_shelf(&root) => {
+                    log::warn!(
+                        target: "youtube",
+                        "innertube search shelf is missing for {}/{}, trying the fallback locale",
+                        locale.hl,
+                        locale.gl,
+                    );
+                    shelfless.get_or_insert((root, locale.clone()));
+                    break;
+                }
+                Ok(root) => return Ok((root, locale)),
+                Err(error) => error,
+            };
+            log::warn!(
+                target: "youtube",
+                "innertube attempt {attempt}/{MAX_REQUEST_ATTEMPTS} failed for {}/{}: {error}",
+                locale.hl,
+                locale.gl,
+            );
+            if attempt < MAX_REQUEST_ATTEMPTS {
+                if needs_auth_renewal(&error) {
+                    exchange.renew_auth().await;
+                }
+                exchange.load_bootstrap(true).await?;
+            }
+            last_error = Some(error);
+        }
+    }
+    if let Some(found) = shelfless {
+        return Ok(found);
+    }
+    Err(last_error.unwrap_or_else(|| AppError::Api("YouTube Music request failed".into())))
+}
+
+struct AnonymousExchange<'a> {
+    client: &'a YouTubeClient,
+    endpoint: &'a str,
+    bootstrap: Option<super::bootstrap::PlaybackBootstrap>,
+}
+
+impl InnertubeExchange for AnonymousExchange<'_> {
+    async fn load_bootstrap(&mut self, force: bool) -> AppResult<()> {
+        let bootstrap = super::bootstrap::fetch(&self.client.http, None, true, force).await?;
+        *self.client.api_key.lock() = bootstrap.api_key.clone();
+        *self.client.client_version.lock() = bootstrap.client_version.clone();
+        self.bootstrap = Some(bootstrap);
+        Ok(())
+    }
+
+    async fn renew_auth(&mut self) {}
+
+    async fn send(&mut self, body: &Value, locale: &RequestLocale) -> AppResult<Value> {
+        let bootstrap = self
+            .bootstrap
+            .as_ref()
+            .ok_or_else(|| AppError::Api("YouTube Music bootstrap is not ready".into()))?;
+        let url = format!(
+            "{}/{}?prettyPrint=false&key={}",
+            INNERTUBE_URL, self.endpoint, bootstrap.api_key
+        );
+        let mut body = body.clone();
+        body["context"] = self.client.build_context_for(locale);
+        body["context"]["client"]["visitorData"] = json!(bootstrap.visitor_data);
+
+        let resp = self
+            .client
+            .http
+            .send(|client| {
+                client
+                    .post(&url)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Content-Type", "application/json")
+                    .header("Origin", "https://music.youtube.com")
+                    .header("Referer", "https://music.youtube.com/")
+                    .header("X-YouTube-Client-Name", "67")
+                    .header("X-YouTube-Client-Version", &bootstrap.client_version)
+                    .header("X-Goog-Visitor-Id", &bootstrap.visitor_data)
+                    .json(&body)
+            })
+            .await?;
+
+        crate::api::transport::parse_json_response(resp, &format!("youtube {}", self.endpoint))
+            .await
+    }
+}
+
+struct AuthenticatedExchange<'a> {
+    client: &'a YouTubeClient,
+    endpoint: &'a str,
+    /// 续期或回收 Set-Cookie 后随之更新，后续尝试用的总是最新会话
+    auth: YouTubeAuth,
+    bootstrap: Option<super::account::YouTubeBootstrap>,
+    auth_changed: bool,
+}
+
+impl InnertubeExchange for AuthenticatedExchange<'_> {
+    async fn load_bootstrap(&mut self, force: bool) -> AppResult<()> {
+        if force {
+            super::account::invalidate_bootstrap_cache();
+        }
         // 必须用 bootstrap 而不是硬编码常量：InnerTube 对过期的 clientVersion
         // 往往返回 HTTP 200 + 空目录而不是报错，表现就是「登录了但没有云端歌单」。
         // 同时它提供 visitorData / sessionIndex / userSessionId，Android 也是这么做的。
-        let bootstrap = super::account::cached_bootstrap(&self.http, auth).await?;
+        self.bootstrap =
+            Some(super::account::cached_bootstrap(&self.client.http, &self.auth).await?);
+        Ok(())
+    }
+
+    async fn renew_auth(&mut self) {
+        if self.client.renew_auth(&mut self.auth).await {
+            self.auth_changed = true;
+        }
+    }
+
+    async fn send(&mut self, body: &Value, locale: &RequestLocale) -> AppResult<Value> {
+        let endpoint = self.endpoint;
+        let bootstrap = self
+            .bootstrap
+            .as_ref()
+            .ok_or_else(|| AppError::Api("YouTube Music bootstrap is not ready".into()))?;
+        let cookie_values = YouTubeClient::music_cookies(&self.auth);
+        let cookie_header = super::account::build_cookie_header(&cookie_values);
         let url = format!(
             "{}/{}?prettyPrint=false&key={}",
             INNERTUBE_URL, endpoint, bootstrap.api_key
         );
-        let auth_header = Self::authorization_header(auth, &bootstrap.user_session_id)?;
+        let auth_header =
+            YouTubeClient::authorization_header(&self.auth, &bootstrap.user_session_id)?;
 
         // 用 bootstrap 的 context 覆盖调用方拼的那份
         let mut body = body.clone();
-        body["context"] = bootstrap.context();
+        body["context"] = bootstrap.context_for(locale);
         let body = &body;
 
         let resp = self
+            .client
             .http
             .send(|client| {
                 client
@@ -530,14 +869,7 @@ impl YouTubeClient {
                 status,
                 detail,
             );
-            return Err(AppError::Api(format!(
-                "YouTube request failed: HTTP {status}{}",
-                if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!(" - {detail}")
-                }
-            )));
+            return Err(innertube_status_error(status, &detail));
         }
         let data: Value = serde_json::from_str(&body).map_err(|error| {
             AppError::Api(format!("YouTube response is not valid JSON: {error}"))
@@ -550,52 +882,28 @@ impl YouTubeClient {
         }
 
         // 若响应携带新的身份 cookie, 合并回会话(保留旧身份, 避免被短暂响应冲掉)
-        let updated = if set_cookie.is_empty() {
-            None
-        } else {
-            let observed = super::session::parse_set_cookie_headers(&set_cookie);
-            if observed.is_empty() {
-                None
-            } else {
-                let merged = super::session::merge_youtube_auth_cookies(auth, &observed);
-                if super::session::youtube_auth_changed(auth, &merged) {
-                    Some(merged)
-                } else {
-                    None
-                }
+        let observed = super::session::parse_set_cookie_headers(&set_cookie);
+        if !observed.is_empty() {
+            let merged = super::session::merge_youtube_auth_cookies(&self.auth, &observed);
+            if super::session::youtube_auth_changed(&self.auth, &merged) {
+                self.auth = merged;
+                self.auth_changed = true;
             }
-        };
+        }
 
-        Ok((data, updated))
+        Ok(data)
     }
+}
 
-    /// 歌单详情(携带会话刷新)
-    pub async fn get_playlist_detail_with_session(
-        &self,
-        browse_id: &str,
-        auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<(Value, Option<crate::auth::state::YouTubeAuth>)> {
-        let body = json!({
-            "context": self.build_context(),
-            "browseId": browse_id
-        });
-        self.innertube_post_auth_with_session("browse", &body, auth)
-            .await
-    }
-
-    /// 歌单分页 continuation(携带会话刷新)
-    pub async fn continue_playlist_with_session(
-        &self,
-        continuation: &str,
-        auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<(Value, Option<crate::auth::state::YouTubeAuth>)> {
-        let body = json!({
-            "context": self.build_context(),
-            "continuation": continuation
-        });
-        self.innertube_post_auth_with_session("browse", &body, auth)
-            .await
-    }
+fn innertube_status_error(status: reqwest::StatusCode, detail: &str) -> AppError {
+    AppError::Api(format!(
+        "YouTube request failed: HTTP {status}{}",
+        if detail.is_empty() {
+            String::new()
+        } else {
+            format!(" - {detail}")
+        }
+    ))
 }
 
 /// 从 InnerTube 错误体里提取可读原因，截断避免把整页 HTML 灌进日志
@@ -618,6 +926,8 @@ fn innertube_error_detail(body: &str) -> String {
     message.chars().take(MAX).collect::<String>() + "…"
 }
 
+const SIGNED_OUT_SESSION_REASON: &str = "YouTube session is signed out";
+
 /// 状态码 200 但内容被拒（登录失效、地区不可用等）时的原因
 ///
 /// InnerTube 这类拒绝同样返回 200，不识别就会静默变成空列表。
@@ -633,7 +943,7 @@ fn innertube_rejection_reason(data: &Value) -> Option<String> {
         .pointer("/responseContext/mainAppWebResponseContext/loggedOut")
         .and_then(Value::as_bool);
     if status == Some(true) {
-        return Some("YouTube session is signed out".into());
+        return Some(SIGNED_OUT_SESSION_REASON.into());
     }
     None
 }
@@ -764,6 +1074,363 @@ mod tests {
             value: value.into(),
             domain: domain.into(),
         }
+    }
+
+    fn locale(hl: &str, gl: &str) -> RequestLocale {
+        RequestLocale {
+            hl: hl.into(),
+            gl: gl.into(),
+        }
+    }
+
+    /// 按顺序回放预设结果，并记下驱动发起的每一步
+    #[derive(Default)]
+    struct ScriptedExchange {
+        bootstraps: std::collections::VecDeque<AppResult<()>>,
+        replies: std::collections::VecDeque<AppResult<Value>>,
+        calls: Vec<String>,
+    }
+
+    impl ScriptedExchange {
+        fn replying(replies: Vec<AppResult<Value>>) -> Self {
+            Self {
+                replies: replies.into(),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl InnertubeExchange for ScriptedExchange {
+        async fn load_bootstrap(&mut self, force: bool) -> AppResult<()> {
+            self.calls.push(format!("bootstrap force={force}"));
+            self.bootstraps.pop_front().unwrap_or(Ok(()))
+        }
+
+        async fn renew_auth(&mut self) {
+            self.calls.push("renew".into());
+        }
+
+        async fn send(&mut self, _body: &Value, locale: &RequestLocale) -> AppResult<Value> {
+            self.calls.push(format!("send {}/{}", locale.hl, locale.gl));
+            self.replies
+                .pop_front()
+                .expect("unexpected InnerTube request")
+        }
+    }
+
+    fn browse_page() -> Value {
+        json!({"contents": {"singleColumnBrowseResultsRenderer": {}}})
+    }
+
+    fn api_error(message: &str) -> AppError {
+        AppError::Api(message.into())
+    }
+
+    #[tokio::test]
+    async fn browse_falls_back_to_the_safe_locale_when_the_preferred_one_returns_an_empty_shell() {
+        let mut exchange = ScriptedExchange::replying(vec![
+            Ok(json!({"responseContext": {}, "microformat": {}})),
+            Ok(browse_page()),
+        ]);
+
+        let (root, used) = exchange_with_retry(
+            &mut exchange,
+            &json!({"browseId": "UC-creator"}),
+            &locale("en", "US"),
+            false,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(root, browse_page());
+        assert_eq!(used, locale("zh-CN", "JP"));
+        assert_eq!(
+            exchange.calls,
+            ["bootstrap force=false", "send en/US", "send zh-CN/JP"]
+        );
+    }
+
+    #[tokio::test]
+    async fn browse_retries_an_unauthorized_response_after_renewing_on_a_fresh_bootstrap() {
+        let mut exchange = ScriptedExchange::replying(vec![
+            Err(innertube_status_error(
+                reqwest::StatusCode::UNAUTHORIZED,
+                "Request had invalid authentication credentials.",
+            )),
+            Ok(browse_page()),
+        ]);
+
+        let (_, used) = exchange_with_retry(
+            &mut exchange,
+            &json!({"browseId": "FEmusic_home"}),
+            &locale("en", "US"),
+            false,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(used, locale("en", "US"));
+        assert_eq!(
+            exchange.calls,
+            [
+                "bootstrap force=false",
+                "send en/US",
+                "renew",
+                "bootstrap force=true",
+                "send en/US",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn browse_gives_up_after_two_failed_attempts_for_every_locale() {
+        let mut exchange = ScriptedExchange::replying(
+            (0..4)
+                .map(|attempt| {
+                    Err(innertube_status_error(
+                        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                        &format!("busy {attempt}"),
+                    ))
+                })
+                .collect(),
+        );
+
+        let error = exchange_with_retry(
+            &mut exchange,
+            &json!({"browseId": "UC-creator"}),
+            &locale("en", "US"),
+            false,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "API error: YouTube request failed: HTTP 500 Internal Server Error - busy 3"
+        );
+        assert_eq!(
+            exchange.calls,
+            [
+                "bootstrap force=false",
+                "send en/US",
+                "bootstrap force=true",
+                "send en/US",
+                "send zh-CN/JP",
+                "bootstrap force=true",
+                "send zh-CN/JP",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn continuation_pages_keep_their_locale_even_when_empty() {
+        let mut exchange = ScriptedExchange::replying(vec![Ok(json!({}))]);
+
+        let (root, used) = exchange_with_retry(
+            &mut exchange,
+            &json!({"continuation": "token-123"}),
+            &locale("en", "US"),
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(root, json!({}));
+        assert_eq!(used, locale("en", "US"));
+        assert_eq!(exchange.calls, ["bootstrap force=false", "send en/US"]);
+    }
+
+    #[tokio::test]
+    async fn signed_out_bootstrap_renews_the_session_before_the_first_request() {
+        let mut exchange = ScriptedExchange {
+            bootstraps: vec![
+                Err(api_error(super::super::account::SIGNED_OUT_BOOTSTRAP_ERROR)),
+                Ok(()),
+            ]
+            .into(),
+            ..ScriptedExchange::replying(vec![Ok(browse_page())])
+        };
+
+        exchange_with_retry(
+            &mut exchange,
+            &json!({"browseId": "FEmusic_liked_playlists"}),
+            &locale("zh-CN", "JP"),
+            false,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            exchange.calls,
+            [
+                "bootstrap force=false",
+                "renew",
+                "bootstrap force=true",
+                "send zh-CN/JP",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_failures_without_an_auth_signal_are_reported_directly() {
+        let mut exchange = ScriptedExchange {
+            bootstraps: vec![Err(api_error(
+                "YouTube Music bootstrap missing INNERTUBE_API_KEY",
+            ))]
+            .into(),
+            ..ScriptedExchange::default()
+        };
+
+        let error = exchange_with_retry(
+            &mut exchange,
+            &json!({"browseId": "FEmusic_home"}),
+            &locale("zh-CN", "JP"),
+            false,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("INNERTUBE_API_KEY"));
+        assert_eq!(exchange.calls, ["bootstrap force=false"]);
+    }
+
+    #[tokio::test]
+    async fn the_safe_locale_is_tried_once_when_it_is_already_preferred() {
+        let mut exchange = ScriptedExchange::replying(vec![Ok(json!({"responseContext": {}}))]);
+
+        let error = exchange_with_retry(
+            &mut exchange,
+            &json!({"browseId": "VLPL"}),
+            &locale("zh-CN", "JP"),
+            false,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("missing contents for zh-CN/JP"));
+        assert_eq!(exchange.calls, ["bootstrap force=false", "send zh-CN/JP"]);
+    }
+
+    fn search_page(with_shelf: bool) -> Value {
+        let section = if with_shelf {
+            json!({"itemSectionRenderer": {"contents": [{"musicShelfRenderer": {"contents": []}}]}})
+        } else {
+            json!({"itemSectionRenderer": {"contents": [{"messageRenderer": {}}]}})
+        };
+        json!({"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content": {
+            "sectionListRenderer": {"contents": [section]}
+        }}}]}}})
+    }
+
+    #[tokio::test]
+    async fn filtered_search_switches_locale_when_the_shelf_is_missing() {
+        let mut exchange =
+            ScriptedExchange::replying(vec![Ok(search_page(false)), Ok(search_page(true))]);
+
+        let (root, used) = exchange_with_retry(
+            &mut exchange,
+            &json!({"query": "lofi"}),
+            &locale("ja", "JP"),
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert!(has_search_shelf(&root));
+        assert_eq!(used, locale("zh-CN", "JP"));
+
+        // 两组 locale 都没有 shelf（比如确实无结果）时交回首选 locale 的那页
+        let mut exchange =
+            ScriptedExchange::replying(vec![Ok(search_page(false)), Ok(search_page(false))]);
+        let (root, used) = exchange_with_retry(
+            &mut exchange,
+            &json!({"query": "no such song"}),
+            &locale("ja", "JP"),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(root, search_page(false));
+        assert_eq!(used, locale("ja", "JP"));
+        assert_eq!(
+            exchange.calls,
+            ["bootstrap force=false", "send ja/JP", "send zh-CN/JP"]
+        );
+    }
+
+    #[test]
+    fn web_auth_renewal_accepts_unauthorized_and_signed_out_only() {
+        assert!(needs_auth_renewal(&innertube_status_error(
+            reqwest::StatusCode::UNAUTHORIZED,
+            ""
+        )));
+        assert!(needs_auth_renewal(
+            &super::super::account::bootstrap_status_error(reqwest::StatusCode::UNAUTHORIZED)
+        ));
+        assert!(needs_auth_renewal(&api_error(
+            super::super::account::SIGNED_OUT_BOOTSTRAP_ERROR
+        )));
+        assert!(needs_auth_renewal(&api_error(&format!(
+            "YouTube request rejected: {SIGNED_OUT_SESSION_REASON}"
+        ))));
+        assert_eq!(
+            innertube_rejection_reason(
+                &json!({"responseContext": {"mainAppWebResponseContext": {"loggedOut": true}}})
+            )
+            .as_deref(),
+            Some(SIGNED_OUT_SESSION_REASON)
+        );
+        for status in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            assert!(!needs_auth_renewal(&innertube_status_error(status, "")));
+        }
+        assert!(!needs_auth_renewal(&api_error("blocked response")));
+        assert!(!needs_auth_renewal(&api_error("HTTP 40")));
+        assert!(!needs_auth_renewal(&AppError::Other(
+            "YouTube request failed: HTTP 401".into()
+        )));
+    }
+
+    fn session(sapisid: &str, sidts: &str) -> YouTubeAuth {
+        YouTubeAuth {
+            cookies: vec![
+                cookie("SAPISID", sapisid, ".youtube.com"),
+                cookie("__Secure-1PSIDTS", sidts, ".youtube.com"),
+            ],
+            nickname: None,
+            avatar_url: None,
+            auth_user: None,
+        }
+    }
+
+    fn test_client() -> YouTubeClient {
+        YouTubeClient::new(&reqwest::Client::builder().no_proxy().build().unwrap())
+    }
+
+    #[tokio::test]
+    async fn renewal_swaps_in_the_latest_session_only_when_it_changed() {
+        let mut auth = session("identity", "old");
+        assert!(!test_client().renew_auth(&mut auth).await);
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let client = test_client().with_auth_renewal(move |previous: YouTubeAuth| {
+            recorded.lock().push(previous.cookies[1].value.clone());
+            let latest = session("identity", "rotated");
+            async move { Some(latest) }
+        });
+        assert!(client.renew_auth(&mut auth).await);
+        assert_eq!(auth.cookies[1].value, "rotated");
+        // 已是最新会话时不算续期成功
+        assert!(!client.renew_auth(&mut auth).await);
+        assert_eq!(*seen.lock(), ["old", "rotated"]);
+
+        let declined = test_client().with_auth_renewal(|_| async { None });
+        assert!(!declined.renew_auth(&mut auth).await);
+        assert_eq!(auth.cookies[1].value, "rotated");
     }
 
     #[test]

@@ -133,25 +133,34 @@ pub async fn fetch_playlist_detail_pages(
     auth: &YouTubeAuth,
     max_pages: usize,
 ) -> AppResult<(Value, Option<YouTubeAuth>)> {
-    let (root, first_auth) = client
+    let first = client
         .get_playlist_detail_with_session(browse_id, auth)
         .await?;
-    let latest_auth = parking_lot::Mutex::new(first_auth);
-    let root = expand_playlist_continuations(root, max_pages, |token| {
-        let latest_auth = &latest_auth;
+    // 续页沿用首屏实际用的 locale 和最新会话
+    let latest = parking_lot::Mutex::new((first.updated_auth, first.locale));
+    let root = expand_playlist_continuations(first.data, max_pages, |token| {
+        let latest = &latest;
         async move {
-            let current = latest_auth.lock().clone().unwrap_or_else(|| auth.clone());
-            let (next, updated) = client
-                .continue_playlist_with_session(&token, &current)
+            let (current, locale) = {
+                let latest = latest.lock();
+                (
+                    latest.0.clone().unwrap_or_else(|| auth.clone()),
+                    latest.1.clone(),
+                )
+            };
+            let reply = client
+                .continue_playlist_with_session(&token, &current, &locale)
                 .await?;
-            if let Some(updated) = updated {
-                *latest_auth.lock() = Some(updated);
+            let mut latest = latest.lock();
+            if let Some(updated) = reply.updated_auth {
+                latest.0 = Some(updated);
             }
-            Ok(next)
+            latest.1 = reply.locale;
+            Ok(reply.data)
         }
     })
     .await;
-    Ok((root, latest_auth.into_inner()))
+    Ok((root, latest.into_inner().0))
 }
 
 async fn expand_playlist_continuations<F, Fut>(

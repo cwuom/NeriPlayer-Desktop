@@ -1305,8 +1305,7 @@ pub async fn import_followed_artists(
                 .youtube
                 .clone()
                 .ok_or_else(|| AppError::Other("请先登录 YouTube".into()))?;
-            state
-                .youtube()
+            crate::commands::auth_cmd::youtube_catalog_client(&app, &state)
                 .get_followed_artists(&auth)
                 .await?
                 .into_iter()
@@ -1530,26 +1529,26 @@ fn parse_bili_artist_detail(profile: &Value, videos: &Value, page: u32) -> BiliA
 
 #[tauri::command]
 pub async fn get_youtube_artist_detail(
+    app: AppHandle,
     browse_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    let auth = state.auth.lock().youtube.clone();
-    state
-        .youtube()
+    let auth = youtube_artist_session(&app, &state).await;
+    crate::commands::auth_cmd::youtube_catalog_client(&app, &state)
         .get_creator_detail(&browse_id, auth.as_ref())
         .await
 }
 
 #[tauri::command]
 pub async fn get_youtube_artist_items(
+    app: AppHandle,
     browse_id: String,
     params: Option<String>,
     continuation: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    let auth = state.auth.lock().youtube.clone();
-    state
-        .youtube()
+    let auth = youtube_artist_session(&app, &state).await;
+    crate::commands::auth_cmd::youtube_catalog_client(&app, &state)
         .get_creator_items(
             &browse_id,
             params.as_deref(),
@@ -1557,6 +1556,23 @@ pub async fn get_youtube_artist_items(
             auth.as_ref(),
         )
         .await
+}
+
+/// 登录态歌手页先按节奏保鲜再取会话（对齐 Android getCreatorDetail 的 refreshIfNeeded(force = false)）
+async fn youtube_artist_session(
+    app: &AppHandle,
+    state: &AppState,
+) -> Option<neri_platform::auth::state::YouTubeAuth> {
+    let logged_in = state
+        .auth
+        .lock()
+        .youtube
+        .as_ref()
+        .is_some_and(neri_platform::auth::state::YouTubeAuth::has_login);
+    if logged_in {
+        crate::commands::auth_cmd::maybe_refresh_youtube_session(app, state, false).await;
+    }
+    state.auth.lock().youtube.clone()
 }
 
 #[derive(Debug, Clone, Serialize)]

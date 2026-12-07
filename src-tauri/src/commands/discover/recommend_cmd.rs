@@ -34,7 +34,11 @@ pub async fn get_recommended_songs(state: State<'_, AppState>) -> AppResult<Valu
 
 /// 获取用户歌单列表（多平台）
 #[tauri::command]
-pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) -> AppResult<Value> {
+pub async fn get_user_playlists(
+    app: tauri::AppHandle,
+    platform: String,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
     match platform.as_str() {
         "netease" => {
             // 在独立作用域内取值，确保 MutexGuard 在 await 前释放
@@ -112,6 +116,8 @@ pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) ->
             Ok(resp)
         }
         "youtube" => {
+            crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false)
+                .await;
             let yt_auth = {
                 let auth = state.auth.lock();
                 auth.youtube
@@ -119,7 +125,7 @@ pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) ->
                     .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
                     .clone()
             };
-            let client = state.youtube();
+            let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
             client.get_library_playlists(&yt_auth).await
         }
         _ => Err(AppError::Api(format!("Unknown platform: {}", platform))),
@@ -168,7 +174,7 @@ pub async fn get_home_feed(app: tauri::AppHandle, state: State<'_, AppState>) ->
             .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
             .clone()
     };
-    let client = state.youtube();
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
     client.get_home_feed(&yt_auth).await
 }
 
@@ -445,7 +451,7 @@ pub async fn get_youtube_playlist_detail(
         )
     };
     let browse_id = neri_platform::api::youtube::playlist::ensure_browse_id(&browse_id)?;
-    let client = state.youtube();
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
     let (detail, refreshed_auth) =
         neri_platform::api::youtube::playlist::fetch_playlist_detail_pages(
             &client,
