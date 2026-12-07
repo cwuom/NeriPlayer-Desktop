@@ -300,7 +300,7 @@ fn commit_login(
 
 /// 换号（登录、导入、登出）后新会话不能继承旧账号的续期退避与熔断（对齐 Android resetForAccountChange）。
 /// 调用方已持有 auth_operations 与 auth 锁，闸门锁排在它们之后
-fn reset_youtube_session_gates(state: &AppState) {
+pub(crate) fn reset_youtube_session_gates(state: &AppState) {
     let mut page_gate = state.youtube_refresh.lock();
     let mut rotation_gate = state.youtube_cookie_rotation.lock();
     neri_platform::api::youtube::refresh::reset_for_account_change(
@@ -1825,7 +1825,7 @@ fn apply_web_login_verification(
 
 /// 会话交给存档后，登录 WebView 里那份就成了同一会话的第二个持有者，还以明文留在 cookie 库里
 /// （对齐 Android releaseHandedOverSession）；换号期间有新操作时 clear_webview_cookies 会放弃清理
-fn release_youtube_webview_session(app: &AppHandle, operation: AuthOperation) {
+pub(crate) fn release_youtube_webview_session(app: &AppHandle, operation: AuthOperation) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = clear_webview_cookies(&app, Some("youtube"), &[operation]).await {

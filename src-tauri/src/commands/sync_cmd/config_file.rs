@@ -573,6 +573,32 @@ pub(super) struct ImportedAuth {
     pub(super) replace: [bool; 3],
 }
 
+/// 被替换的平台各开一代新会话；替换了 YouTube 时交回它的操作，供换号收尾使用
+pub(super) fn begin_imported_auth_operations(
+    operations: &mut neri_platform::auth::coordination::AuthOperations,
+    replace: [bool; 3],
+) -> Option<neri_platform::auth::coordination::AuthOperation> {
+    use neri_platform::auth::coordination::AuthPlatform;
+    let mut youtube = None;
+    for (platform, replace) in [
+        AuthPlatform::Netease,
+        AuthPlatform::Bilibili,
+        AuthPlatform::Youtube,
+    ]
+    .into_iter()
+    .zip(replace)
+    {
+        if !replace {
+            continue;
+        }
+        let operation = operations.begin(platform);
+        if platform == AuthPlatform::Youtube {
+            youtube = Some(operation);
+        }
+    }
+    youtube
+}
+
 pub(super) fn merge_imported_auth(previous: &AuthState, imported: ImportedAuth) -> AuthState {
     AuthState {
         netease: if imported.replace[0] {
@@ -843,21 +869,11 @@ pub async fn import_config(
     state.rebuild_http(settings.bypass_proxy);
 
     let mut changed_auth_platforms = Vec::new();
+    let mut replaced_youtube = None;
     if let Some(imported_auth) = imported.auth {
-        use neri_platform::auth::coordination::AuthPlatform;
         let mut auth_operations = state.auth_operations.lock();
-        for (platform, replace) in [
-            AuthPlatform::Netease,
-            AuthPlatform::Bilibili,
-            AuthPlatform::Youtube,
-        ]
-        .into_iter()
-        .zip(imported_auth.replace)
-        {
-            if replace {
-                auth_operations.begin(platform);
-            }
-        }
+        replaced_youtube =
+            begin_imported_auth_operations(&mut auth_operations, imported_auth.replace);
         let mut auth = state.auth.lock();
         let previous_auth = auth.clone();
         for (platform, replace) in ["netease", "bilibili", "youtube"]
@@ -895,7 +911,14 @@ pub async fn import_config(
             }
         }
         *auth = merge_imported_auth(&previous_auth, imported_auth);
+        if replaced_youtube.is_some() {
+            crate::commands::auth_cmd::reset_youtube_session_gates(&state);
+        }
         crate::auth::cookies::save_auth(&app, &auth);
+    }
+    // 导入换掉 YouTube 账号与登录、登出走同一套收尾，WebView 里旧账号的会话也要清掉（对齐 Android changeYouTubeAuth）
+    if let Some(operation) = replaced_youtube {
+        crate::commands::auth_cmd::release_youtube_webview_session(&app, operation);
     }
     let legacy_history_mode = imported
         .github_sync

@@ -954,6 +954,26 @@ fn android_auth_merges_per_platform() {
 }
 
 #[test]
+fn importing_a_youtube_session_hands_back_the_account_change_operation() {
+    use neri_platform::auth::coordination::{AuthOperations, AuthPlatform};
+    let mut operations = AuthOperations::default();
+    let refresh = operations.current(AuthPlatform::Youtube);
+    let netease = operations.current(AuthPlatform::Netease);
+
+    // 只换网易云时没有 YouTube 换号收尾，YouTube 的在途保鲜也不作废
+    assert!(super::begin_imported_auth_operations(&mut operations, [true, false, false]).is_none());
+    assert!(operations.is_current(refresh));
+    assert!(!operations.is_current(netease));
+
+    // 换了 YouTube（含导入后变成未登录）就要和登录、登出一样重置闸门、清 WebView 会话
+    let operation =
+        super::begin_imported_auth_operations(&mut operations, [false, false, true]).unwrap();
+    assert_eq!(operation.platform, AuthPlatform::Youtube);
+    assert!(operations.is_current(operation));
+    assert!(!operations.is_current(refresh));
+}
+
+#[test]
 fn android_empty_auth_clears_only_the_present_platform() {
     let previous: AuthState = serde_json::from_value(serde_json::json!({
         "netease": {"cookies": [], "user_id": 123},
