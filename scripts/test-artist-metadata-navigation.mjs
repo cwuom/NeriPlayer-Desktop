@@ -408,6 +408,7 @@ const lyricSource = loadModule(await readFile(new URL('../src/modules/lyrics/lyr
 const offset = loadModule(offsetSource)
 // mapBackendLyrics 不再有页面内的包装，直接用 lyricsFormat 的同名导出（已随 ...format 注入）
 const lyricFunctions = ['onLyricMatchPicked', 'commitLyricsToTrack', 'confirmApplySearchResult', 'applySelectedSearchResult',
+  'applySearchResultLyrics', 'isStillCurrentTrack', 'writeLyricsToCurrentTrack',
   'parseLyricsFromSearchResult', 'loadQqSearchResultLyrics', 'lyricSourceForPlatform'].map(name => {
   const declaration = findFunction(name)
   assert.ok(declaration)
@@ -418,9 +419,12 @@ const compiledLyrics = ts.transpileModule(lyricFunctions, {
 }).outputText
 async function lyricActions(fields, {
   beforeTrackWrite = async () => {}, searchResult = null, qqLyrics = null, preferWordTimed = false,
+  whileFetching = () => {}, fetchedLyrics = { source: null, lines: [] }, allowToastErrors = false,
 } = {}) {
   const stored = []
   const qqRequests = []
+  const waterfallRequests = []
+  const toastErrors = []
   const player = {
     currentTrack: {
       id: 'bilibili:123', source: 'bilibili', title: '原歌曲', artist: '原UP主', album: 'Bilibili',
@@ -481,18 +485,31 @@ async function lyricActions(fields, {
     mapBackendLyricsShared: format.mapBackendLyrics,
     currentLyrics: { replace(lines) { displayedLyrics = lines } },
     cacheLyricsForTrack() {},
-    toast: { success() {}, error(message) { throw new Error(message) } }, t: key => key,
+    toast: { success() {}, error(message) {
+      if (!allowToastErrors) throw new Error(message)
+      toastErrors.push(message)
+    } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
     settings: { preferWordTimedLyrics: preferWordTimed },
     async fetchQqSongLyrics(args) {
       qqRequests.push(args)
+      whileFetching(player)
+      if (qqLyrics instanceof Error) throw qqLyrics
       return qqLyrics
+    },
+    async fetchLyrics(args) {
+      waterfallRequests.push(args)
+      whileFetching(player)
+      return fetchedLyrics
     },
     goBackToMain() {}, goBackTo() {},
   }
   const actions = new Function(...Object.keys(dependencies), `${compiledLyrics}\nreturn { onLyricMatchPicked, confirmApplySearchResult }`)(...Object.values(dependencies))
-  return { ...actions, result, player, stored, qqRequests, offsetStore, get displayedLyrics() { return displayedLyrics } }
+  return {
+    ...actions, result, player, stored, qqRequests, waterfallRequests, toastErrors, offsetStore,
+    get displayedLyrics() { return displayedLyrics },
+  }
 }
 
 for (const path of ['lyric matcher', 'song information with only lyrics selected']) {
@@ -632,6 +649,81 @@ await test('a QQ result prefers AMLL word timing and drops the QQ translation', 
   assert.equal(payload.matchedTranslatedLyric, '')
   assert.equal(payload.matchedLyricSource, 'AMLL_TTML')
   assert.deepEqual(actions.displayedLyrics.map(line => line.text), ['沈むように'])
+})
+
+const qqSearchResult = { id: 'qq:003WFMXk4O5ywc', source: 'qq', title: '夜に駆ける', artist: 'YOASOBI', duration_ms: 261000 }
+const nextTrack = {
+  id: 'netease:999', source: 'netease', title: '下一首', artist: '别的歌手', album: '', playlistKey: 'queue:1',
+  coverUrl: '', durationMs: 200000, audioUrl: '', syncPayload: { channelId: 'netease', audioId: '999' },
+}
+const switchToNextTrack = player => { player.currentTrack = { ...nextTrack, syncPayload: { ...nextTrack.syncPayload } } }
+
+await test('QQ lyrics that arrive after the track changed are not written to the next track', async () => {
+  const actions = await lyricActions({ title: false, artist: false, cover: false, lyrics: true }, {
+    searchResult: qqSearchResult,
+    qqLyrics: { lyric: '[00:01.00]沈むように', translatedLyric: '[00:01.00]像是沉溺', wordTimed: { source: null, lines: [] } },
+    whileFetching: switchToNextTrack,
+  })
+  await actions.confirmApplySearchResult()
+  assert.equal(actions.player.currentTrack.id, 'netease:999')
+  assert.equal(actions.player.currentTrack.syncPayload.matchedLyric, undefined)
+  assert.equal(actions.player.currentTrack.syncPayload.matchedTranslatedLyric, undefined)
+  assert.deepEqual(actions.stored, [], 'nothing may be persisted for the next track')
+  assert.deepEqual(actions.displayedLyrics, [])
+})
+
+await test('the fallback waterfall also drops lyrics fetched for a track that is no longer playing', async () => {
+  const actions = await lyricActions({ title: false, artist: false, cover: false, lyrics: true }, {
+    searchResult: { id: 'netease:77', source: 'netease', title: '匹配歌曲', artist: '匹配歌手' },
+    fetchedLyrics: { source: 'netease', lines: [{ startMs: 1000, durationMs: 1000, text: '新歌词', words: [] }] },
+    whileFetching: switchToNextTrack,
+  })
+  await actions.confirmApplySearchResult()
+  assert.equal(actions.waterfallRequests.length, 1)
+  assert.equal(actions.player.currentTrack.syncPayload.matchedLyric, undefined)
+  assert.deepEqual(actions.stored, [])
+})
+
+for (const [name, qqLyrics, message] of [
+  ['empty', { lyric: null, translatedLyric: null, wordTimed: { source: null, lines: [] } }, 'player.lyrics_match_empty'],
+  ['failed', new Error('QQ Music HTTP 429'), 'player.lyrics_match_failed'],
+]) {
+  await test(`a QQ result whose lyrics are ${name} reports it instead of using other platforms`, async () => {
+    const actions = await lyricActions({ title: false, artist: false, cover: false, lyrics: true }, {
+      searchResult: qqSearchResult, qqLyrics, allowToastErrors: true,
+    })
+    await actions.confirmApplySearchResult()
+    assert.equal(actions.qqRequests.length, 1)
+    assert.deepEqual(actions.waterfallRequests, [], 'no second QQ request and no lyrics from another platform')
+    assert.deepEqual(actions.toastErrors, [message])
+    assert.equal(actions.player.currentTrack.syncPayload.matchedLyric, '[00:01.00]旧歌词')
+    assert.equal(actions.player.currentTrack.syncPayload.matchedLyricSource, undefined)
+  })
+}
+
+const searchFunction = findFunction('doSearch')
+assert.ok(searchFunction)
+const compiledSearch = ts.transpileModule(searchFunction, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
+await test('a failed song information search is not shown as having no results', async () => {
+  let response = () => Promise.reject(new Error('QQ Music returned non-JSON content'))
+  const state = {
+    searchQuery: { value: '夜に駆ける' }, searchResults: { value: [] }, infoApplyCandidate: { value: null },
+    isSearching: { value: false }, infoSearched: { value: false }, infoSearchFailed: { value: false },
+    infoSearchPlatform: { value: 'qq' }, infoSearchRequest: 0,
+    ipc: { search: () => response() }, log: { error() {} },
+  }
+  const doSearch = new Function(...Object.keys(state), `${compiledSearch}\nreturn doSearch`)(...Object.values(state))
+  await doSearch()
+  assert.equal(state.infoSearchFailed.value, true)
+  assert.equal(state.infoSearched.value, true)
+  assert.deepEqual(state.searchResults.value, [])
+
+  response = async () => [{ id: 'qq:1', title: '夜に駆ける' }]
+  await doSearch()
+  assert.equal(state.infoSearchFailed.value, false, 'a later successful search clears the failure')
+  assert.equal(state.searchResults.value.length, 1)
 })
 
 await test('explicit artist and cover selection still persists custom display metadata', async () => {
