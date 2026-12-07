@@ -639,9 +639,14 @@ impl NeteaseClient {
         .await
     }
 
-    /// 评论写操作要求网页登录态（MUSIC_U）
-    pub fn has_comment_login(&self) -> bool {
-        self.has_login()
+    /// 评论写操作要求网页登录态（MUSIC_U）。返回登录凭据的摘要，供取易盾令牌前后核对仍是同一账号，
+    /// 凭据本身不离开 Cookie Jar
+    pub fn comment_account(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let jar = self.cookie_jar.as_ref()?;
+        let header = jar.cookies(&BASE_URL.parse().expect("valid netease URL"))?;
+        let login = cookie_header_value(header.to_str().ok()?, "MUSIC_U")?;
+        Some(hex::encode(Sha256::digest(login.as_bytes())))
     }
 
     /// 发表评论 / 回复（对齐 Android sendSongComment）：没有幂等键，只发一次，结果不确定时交给用户核对
@@ -1330,10 +1335,15 @@ fn random_session_cookie() -> String {
 }
 
 fn cookie_header_has_value(header: &str, name: &str) -> bool {
+    cookie_header_value(header, name).is_some()
+}
+
+fn cookie_header_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     header
         .split(';')
         .filter_map(|item| item.trim().split_once('='))
-        .any(|(key, value)| key == name && !value.trim().is_empty())
+        .find(|(key, value)| *key == name && !value.trim().is_empty())
+        .map(|(_, value)| value.trim())
 }
 
 #[cfg(test)]
@@ -1373,6 +1383,32 @@ mod tests {
             json!({"alg":"itembased","trackId":"42","like":true,"time":"3"})
         );
         assert_eq!(song_like_params(42, false)["like"], json!(false));
+    }
+
+    #[test]
+    fn comment_account_follows_the_login_cookie_without_exposing_it() {
+        let jar = Arc::new(Jar::default());
+        let http = reqwest::Client::builder()
+            .cookie_provider(jar.clone())
+            .build()
+            .unwrap();
+        let url = "https://music.163.com/".parse().unwrap();
+        let account = || {
+            NeteaseClient::with_transport(FallbackHttp::new(&http, "test"))
+                .with_cookie_jar(jar.clone())
+                .comment_account()
+        };
+        assert_eq!(account(), None);
+        jar.add_cookie_str("MUSIC_U=fixture-a; Domain=music.163.com; Path=/", &url);
+        let first = account().unwrap();
+        assert!(!first.contains("fixture-a"));
+        assert_eq!(account().as_deref(), Some(first.as_str()));
+        jar.add_cookie_str("MUSIC_U=fixture-b; Domain=music.163.com; Path=/", &url);
+        assert_ne!(account().unwrap(), first);
+        assert_eq!(
+            NeteaseClient::with_transport(FallbackHttp::new(&http, "test")).comment_account(),
+            None
+        );
     }
 
     #[test]

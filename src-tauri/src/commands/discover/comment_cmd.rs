@@ -1,6 +1,7 @@
 // 评论（对齐 Android CommentRepository / NeteaseCommentMapper / BiliCommentMapper）：
 // 网易云歌曲评论与 B 站视频评论的读取、发表、回复与点赞
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::LazyLock;
 
 use serde::Serialize;
@@ -571,6 +572,37 @@ pub async fn get_comment_replies(
     }
 }
 
+async fn netease_comment_token(
+    state: &AppState,
+    app: &AppHandle,
+) -> Result<String, CommentActionResult> {
+    mint_for_same_account(
+        || state.netease().comment_account(),
+        || mint_comment_token(app),
+    )
+    .await
+}
+
+/// 取易盾令牌最长要等几十秒，期间退出或换号就放弃，避免以另一个账号身份发出写操作
+/// （对齐 Android 评论写操作取令牌后核对会话）
+async fn mint_for_same_account<A, M, F>(account: A, mint: M) -> Result<String, CommentActionResult>
+where
+    A: Fn() -> Option<String>,
+    M: FnOnce() -> F,
+    F: Future<Output = AppResult<String>>,
+{
+    let Some(before) = account() else {
+        return Err(CommentActionResult::failure("permission", Some(301)));
+    };
+    let Ok(token) = mint().await else {
+        return Err(CommentActionResult::failure("verification", None));
+    };
+    if account().as_deref() != Some(before.as_str()) {
+        return Err(CommentActionResult::failure("permission", Some(301)));
+    }
+    Ok(token)
+}
+
 /// 发表评论：root_id / reply_to_id 都为空时是一级评论；回复楼中楼时 root_id 为所在一级评论
 #[tauri::command]
 pub async fn send_comment(
@@ -591,11 +623,9 @@ pub async fn send_comment(
                 .as_deref()
                 .map(|id| parse_id(id, "comment id"))
                 .transpose()?;
-            if !state.netease().has_comment_login() {
-                return Ok(CommentActionResult::failure("permission", Some(301)));
-            }
-            let Ok(token) = mint_comment_token(&app).await else {
-                return Ok(CommentActionResult::failure("verification", None));
+            let token = match netease_comment_token(&state, &app).await {
+                Ok(token) => token,
+                Err(result) => return Ok(result),
             };
             let body = state
                 .netease()
@@ -646,11 +676,9 @@ pub async fn set_comment_liked(
     match platform.as_str() {
         "netease" => {
             let song_id = parse_id(&target, "netease song id")?;
-            if !state.netease().has_comment_login() {
-                return Ok(CommentActionResult::failure("permission", Some(301)));
-            }
-            let Ok(token) = mint_comment_token(&app).await else {
-                return Ok(CommentActionResult::failure("verification", None));
+            let token = match netease_comment_token(&state, &app).await {
+                Ok(token) => token,
+                Err(result) => return Ok(result),
             };
             let body = state
                 .netease()
@@ -795,6 +823,57 @@ mod tests {
             Some("permission")
         );
         assert_eq!(bili_result(&json!({})).reason, Some("api"));
+    }
+
+    /// 回放取令牌前后读到的账号摘要，并记录是否真的去取了令牌
+    async fn mint_with_accounts(
+        accounts: [Option<&str>; 2],
+        token: AppResult<String>,
+    ) -> (Result<String, CommentActionResult>, bool) {
+        let reads = std::cell::Cell::new(0);
+        let minted = std::cell::Cell::new(false);
+        let result = mint_for_same_account(
+            || {
+                let index = reads.get();
+                reads.set(index + 1);
+                accounts[index].map(str::to_string)
+            },
+            || {
+                minted.set(true);
+                std::future::ready(token)
+            },
+        )
+        .await;
+        (result, minted.get())
+    }
+
+    #[tokio::test]
+    async fn netease_comment_token_is_used_only_by_the_account_that_requested_it() {
+        let (result, minted) =
+            mint_with_accounts([Some("account-a"), Some("account-a")], Ok("token".into())).await;
+        assert_eq!(result, Ok("token".into()));
+        assert!(minted);
+
+        let permission = Err(CommentActionResult::failure("permission", Some(301)));
+        for after in [Some("account-b"), None] {
+            let (result, _) =
+                mint_with_accounts([Some("account-a"), after], Ok("token".into())).await;
+            assert_eq!(result, permission);
+        }
+
+        let (result, minted) = mint_with_accounts([None, None], Ok("token".into())).await;
+        assert_eq!(result, permission);
+        assert!(!minted, "未登录时不应弹出易盾令牌窗口");
+
+        let (result, _) = mint_with_accounts(
+            [Some("account-a"), Some("account-a")],
+            Err(AppError::Other("fixture timeout".into())),
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err(CommentActionResult::failure("verification", None))
+        );
     }
 
     #[test]
