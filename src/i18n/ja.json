@@ -897,6 +897,7 @@
     "artist_description": "概要",
     "artist_load_more": "さらに読み込む",
     "playlist_partial_load_failed": "残りを読み込めませんでした：{error}",
+    "bili_favorites_incomplete": "一部のお気に入りを読み込めませんでした（ビリビリのアクセス制限の可能性があります）。しばらくしてから再試行してください",
     "artist_subscribe": "フォロー",
     "artist_unsubscribe": "フォロー解除",
     "artist_collections": "コレクション",

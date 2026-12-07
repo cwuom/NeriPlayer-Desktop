@@ -1,55 +1,103 @@
 import { invoke } from '@tauri-apps/api/core'
-import { asArray, asRecord, dig, type JsonRecord } from '@/utils/json'
+import { normalizeTrack } from '@/modules/playback/trackModel'
+import type { TrackInfo } from '@/types/track'
+import { asRecord, dig, type JsonRecord } from '@/utils/json'
 
 /** 收藏夹归属 id：接口给数字或字符串，其它形态视为缺失 */
 export function biliOwnerId(value: unknown): string | number | undefined {
   return typeof value === 'number' || typeof value === 'string' ? value : undefined
 }
 
-// 收藏夹详情翻页的安全上限
-const MAX_FAVORITE_FOLDER_PAGES = 50
+interface RawFavoriteFolderLoad {
+  info?: unknown
+  signature?: unknown
+  unchanged?: unknown
+  tracks?: unknown
+  missingPages?: unknown
+  capped?: unknown
+}
 
 export interface BiliFavoriteFolderContents {
   /** 收藏夹头部：标题、封面、计数和归属 mid / fid */
   info: JsonRecord
-  medias: unknown[]
+  /** 第 1 页签名，随列表写进缓存，下次打开带回去比对 */
+  signature: string
+  /** 签名与缓存一致：后端没有再翻页，沿用缓存里的列表 */
+  unchanged: boolean
+  /** 收藏的合集已展开成其中的视频 */
+  tracks: TrackInfo[]
+  /** 请求失败或因风控没有请求的页数，大于 0 时列表不完整 */
+  missingPages: number
   /** 翻到安全上限仍有下一页，只拿到了前面一部分 */
   capped: boolean
 }
 
-/** 第 1 页的 data.info 带齐标题和归属时才能直接当头部用 */
-function favoriteFolderHeader(page: unknown): JsonRecord | null {
-  const info = asRecord(dig(page, 'data', 'info'))
+/** info 带齐标题和归属时才能直接当头部用 */
+function favoriteFolderHeader(value: unknown): JsonRecord | null {
+  const info = asRecord(value)
   if (!info || !String(info.title ?? '').trim()) return null
   const owner = biliOwnerId(info.mid ?? dig(info, 'upper', 'mid'))
   return owner !== undefined && biliOwnerId(info.fid) !== undefined ? info : null
 }
 
 /**
- * 打开收藏夹直接请求第 1 页，头部取它的 data.info，不再先串行请求 folder/info（对齐 Android）；
- * info 缺归属时才回退 folder/info，免得自建 / 订阅判定退化。isCurrent 变为 false 时放弃并返回 null
+ * 收藏夹完整内容由后端一次取齐（3 页一组并发、碰到风控止损、展开收藏的合集），头部取第 1 页的 data.info；
+ * info 缺归属时才回退 folder/info，免得自建 / 订阅判定退化。传入缓存的签名时，第 1 页没变就不再翻页。
+ * isCurrent 变为 false 时放弃并返回 null
  */
 export async function loadBiliFavoriteFolder(
   mediaId: number,
   isCurrent: () => boolean,
-  onHeader: (info: JsonRecord) => void,
+  cachedSignature?: string,
 ): Promise<BiliFavoriteFolderContents | null> {
-  const first = await invoke<unknown>('get_bili_favorite_items', { mediaId, page: 1 })
+  const loaded = await invoke<RawFavoriteFolderLoad>('get_bili_favorite_folder', {
+    mediaId,
+    cachedSignature: cachedSignature || null,
+  })
   if (!isCurrent()) return null
-  let info = favoriteFolderHeader(first)
+  let info = favoriteFolderHeader(loaded.info)
   if (!info) {
     const fallback = await invoke<unknown>('get_bili_fav_folder_info', { mediaId })
     if (!isCurrent()) return null
     info = asRecord(dig(fallback, 'data')) ?? {}
   }
-  onHeader(info)
-  const medias = [...asArray(dig(first, 'data', 'medias'))]
-  let hasMore = Boolean(dig(first, 'data', 'has_more'))
-  for (let page = 2; hasMore && page <= MAX_FAVORITE_FOLDER_PAGES; page++) {
-    const data = await invoke<unknown>('get_bili_favorite_items', { mediaId, page })
-    if (!isCurrent()) return null
-    medias.push(...asArray(dig(data, 'data', 'medias')))
-    hasMore = Boolean(dig(data, 'data', 'has_more'))
+  return {
+    info,
+    signature: typeof loaded.signature === 'string' ? loaded.signature : '',
+    unchanged: loaded.unchanged === true && !!cachedSignature,
+    tracks: Array.isArray(loaded.tracks) ? loaded.tracks.map(normalizeTrack) : [],
+    missingPages: Number(loaded.missingPages) || 0,
+    capped: loaded.capped === true,
   }
-  return { info, medias, capped: hasMore }
+}
+
+export interface BiliFavoriteFolderRefresh {
+  tracks: TrackInfo[]
+  /** 有缺页：提示稍后重试 */
+  incomplete: boolean
+  /** 列表完整，可以同步收藏 */
+  complete: boolean
+  /** 这次拿到的是新的完整列表，需要连同签名写缓存 */
+  writeCache: boolean
+}
+
+/**
+ * 决定这次显示哪份列表（对齐 Android resolveBiliFavoriteFolderRefresh）：签名一致沿用缓存；
+ * 有缺页时不能当完整列表，有缓存就继续显示缓存，没有才显示这次拿到的部分
+ */
+export function resolveBiliFavoriteFolderRefresh(
+  loaded: BiliFavoriteFolderContents,
+  cachedTracks: TrackInfo[] | null,
+): BiliFavoriteFolderRefresh {
+  if (loaded.unchanged && cachedTracks) {
+    return { tracks: cachedTracks, incomplete: false, complete: true, writeCache: false }
+  }
+  const incomplete = loaded.missingPages > 0
+  const complete = !incomplete && !loaded.capped
+  return {
+    tracks: incomplete && cachedTracks ? cachedTracks : loaded.tracks,
+    incomplete,
+    complete,
+    writeCache: complete,
+  }
 }

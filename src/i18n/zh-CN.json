@@ -897,6 +897,7 @@
     "artist_description": "简介",
     "artist_load_more": "加载更多",
     "playlist_partial_load_failed": "剩下的内容没加载出来：{error}",
+    "bili_favorites_incomplete": "部分收藏内容未能加载（可能触发了哔哩哔哩风控），请稍后重试",
     "artist_subscribe": "关注",
     "artist_unsubscribe": "取消关注",
     "artist_collections": "合集",

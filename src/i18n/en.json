@@ -897,6 +897,7 @@
     "artist_description": "About",
     "artist_load_more": "Load more",
     "playlist_partial_load_failed": "The rest couldn't be loaded: {error}",
+    "bili_favorites_incomplete": "Some favorites couldn't be loaded (Bilibili may be rate limiting). Try again later",
     "artist_subscribe": "Follow",
     "artist_unsubscribe": "Unfollow",
     "artist_collections": "Collections",

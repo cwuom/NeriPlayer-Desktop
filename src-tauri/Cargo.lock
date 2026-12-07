@@ -3236,6 +3236,7 @@ dependencies = [
  "cbc",
  "chrono",
  "dirs-next",
+ "futures-util",
  "hex",
  "hmac",
  "iana-time-zone",

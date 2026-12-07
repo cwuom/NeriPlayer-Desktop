@@ -897,6 +897,7 @@
     "artist_description": "簡介",
     "artist_load_more": "載入更多",
     "playlist_partial_load_failed": "其餘內容未能載入：{error}",
+    "bili_favorites_incomplete": "部分收藏內容未能載入（可能觸發了嗶哩嗶哩風控），請稍後重試",
     "artist_subscribe": "關注",
     "artist_unsubscribe": "取消關注",
     "artist_collections": "合集",

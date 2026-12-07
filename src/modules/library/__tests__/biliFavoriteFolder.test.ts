@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInvokeRouter } from '@/stores/__tests__/storeTestUtils'
-import { loadBiliFavoriteFolder } from '../biliFavoriteFolder'
+import type { TrackInfo } from '@/types/track'
+import {
+  loadBiliFavoriteFolder,
+  resolveBiliFavoriteFolderRefresh,
+  type BiliFavoriteFolderContents,
+} from '../biliFavoriteFolder'
 
 const mocks = vi.hoisted(() => ({ router: null as ReturnType<typeof createInvokeRouter> | null }))
 vi.mock('@tauri-apps/api/core', () => ({
@@ -9,48 +14,103 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 describe('loadBiliFavoriteFolder', () => {
   const header = { id: 1001, fid: 10, mid: 42, title: '默认收藏夹', cover: 'https://i0.hdslb.com/c.jpg', media_count: 3, upper: { mid: 42, name: 'UP' } }
-  const page = (medias: number[], hasMore: boolean, info: unknown = header) =>
-    ({ code: 0, data: { info, medias: medias.map(id => ({ type: 2, id, bvid: `BV${id}` })), has_more: hasMore } })
+  const backendTrack = (bvid: string) => ({
+    id: `bilibili:${bvid}`, title: bvid, artist: 'UP', album: '', duration_ms: 61_000,
+    source: 'bilibili', url: '', cover_url: `https://i0.hdslb.com/${bvid}.jpg`, added_at: 0,
+  })
+  const folder = (overrides: Record<string, unknown> = {}) => ({
+    info: header, signature: '3#sig', unchanged: false, tracks: [backendTrack('BV1'), backendTrack('BV5')],
+    missingPages: 0, capped: false, ...overrides,
+  })
 
   beforeEach(() => { mocks.router = createInvokeRouter() })
 
-  it('reads the header from the first page without requesting folder info first', async () => {
+  it('loads the whole folder in one request and reads the header from its info', async () => {
     const router = mocks.router!
-    router.on('get_bili_favorite_items', () => page([1, 2], true), () => page([3], false))
-    const headers: unknown[] = []
+    router.on('get_bili_favorite_folder', () => folder())
 
-    const loaded = await loadBiliFavoriteFolder(1001, () => true, info => headers.push(info))
+    const loaded = await loadBiliFavoriteFolder(1001, () => true, 'cached-sig')
 
-    expect(router.callsOf('get_bili_fav_folder_info')).toEqual([])
-    expect(router.callsOf('get_bili_favorite_items').map(call => call.args)).toEqual([
-      { mediaId: 1001, page: 1 }, { mediaId: 1001, page: 2 },
+    expect(router.callsOf('get_bili_favorite_folder').map(call => call.args)).toEqual([
+      { mediaId: 1001, cachedSignature: 'cached-sig' },
     ])
-    expect(headers).toEqual([header])
-    expect(loaded).toMatchObject({ info: { mid: 42, fid: 10 }, capped: false })
-    expect(loaded!.medias.map(item => (item as { id: number }).id)).toEqual([1, 2, 3])
+    expect(router.callsOf('get_bili_fav_folder_info')).toEqual([])
+    expect(loaded).toMatchObject({ info: header, signature: '3#sig', unchanged: false, missingPages: 0, capped: false })
+    // 后端 TrackInfo 是 snake_case，要规整成前端字段
+    expect(loaded!.tracks.map(track => [track.id, track.durationMs, track.coverUrl])).toEqual([
+      ['bilibili:BV1', 61_000, 'https://i0.hdslb.com/BV1.jpg'],
+      ['bilibili:BV5', 61_000, 'https://i0.hdslb.com/BV5.jpg'],
+    ])
+  })
+
+  it('sends no signature without a cache and never reports unchanged then', async () => {
+    const router = mocks.router!
+    router.on('get_bili_favorite_folder', () => folder({ unchanged: true, tracks: [] }))
+
+    const loaded = await loadBiliFavoriteFolder(1001, () => true)
+
+    expect(router.callsOf('get_bili_favorite_folder')[0].args).toEqual({ mediaId: 1001, cachedSignature: null })
+    expect(loaded?.unchanged).toBe(false)
   })
 
   it('falls back to folder info when the first page lacks the owner', async () => {
     const router = mocks.router!
-    router.on('get_bili_favorite_items', () => page([1], false, { id: 1001, title: '默认收藏夹' }))
+    router.on('get_bili_favorite_folder', () => folder({ info: { id: 1001, title: '默认收藏夹' } }))
     router.on('get_bili_fav_folder_info', () => ({ data: header }))
 
-    const loaded = await loadBiliFavoriteFolder(1001, () => true, () => {})
+    const loaded = await loadBiliFavoriteFolder(1001, () => true)
 
     expect(router.callsOf('get_bili_fav_folder_info').map(call => call.args)).toEqual([{ mediaId: 1001 }])
     expect(loaded?.info).toEqual(header)
   })
 
-  it('stops at the page cap and drops results once superseded', async () => {
+  it('drops the result once superseded', async () => {
     const router = mocks.router!
-    router.on('get_bili_favorite_items', () => page([1], true))
-    expect((await loadBiliFavoriteFolder(1001, () => true, () => {}))?.capped).toBe(true)
-    expect(router.callsOf('get_bili_favorite_items')).toHaveLength(50)
-
     let current = true
-    const onHeader = vi.fn()
-    router.set('get_bili_favorite_items', () => { current = false; return page([1], true) })
-    expect(await loadBiliFavoriteFolder(1001, () => current, onHeader)).toBeNull()
-    expect(onHeader).not.toHaveBeenCalled()
+    router.on('get_bili_favorite_folder', () => { current = false; return folder({ info: {} }) })
+
+    expect(await loadBiliFavoriteFolder(1001, () => current)).toBeNull()
+    expect(router.callsOf('get_bili_fav_folder_info')).toEqual([])
+  })
+})
+
+describe('resolveBiliFavoriteFolderRefresh', () => {
+  const track = (id: number): TrackInfo => ({
+    id: `bilibili:BV${id}`, title: `video ${id}`, artist: 'uploader', album: '', durationMs: 0, coverUrl: '', audioUrl: '',
+  })
+  const cached = [track(1), track(2), track(3)]
+  const partial = [track(1)]
+  const loaded = (overrides: Partial<BiliFavoriteFolderContents> = {}): BiliFavoriteFolderContents => ({
+    info: {}, signature: 'sig', unchanged: false, tracks: partial, missingPages: 0, capped: false, ...overrides,
+  })
+
+  it('reuses the cached list when the first page signature matches', () => {
+    expect(resolveBiliFavoriteFolderRefresh(loaded({ unchanged: true, tracks: [] }), cached)).toEqual({
+      tracks: cached, incomplete: false, complete: true, writeCache: false,
+    })
+  })
+
+  it('a complete fetch replaces the cached favorites', () => {
+    expect(resolveBiliFavoriteFolderRefresh(loaded(), cached)).toEqual({
+      tracks: partial, incomplete: false, complete: true, writeCache: true,
+    })
+  })
+
+  it('a fetch with missing pages keeps showing the previous cache', () => {
+    expect(resolveBiliFavoriteFolderRefresh(loaded({ missingPages: 2 }), cached)).toEqual({
+      tracks: cached, incomplete: true, complete: false, writeCache: false,
+    })
+  })
+
+  it('a fetch with missing pages and no cache shows the partial result as incomplete', () => {
+    expect(resolveBiliFavoriteFolderRefresh(loaded({ missingPages: 1 }), null)).toEqual({
+      tracks: partial, incomplete: true, complete: false, writeCache: false,
+    })
+  })
+
+  it('a list cut at the page cap is shown but neither cached nor synced', () => {
+    expect(resolveBiliFavoriteFolderRefresh(loaded({ capped: true }), cached)).toEqual({
+      tracks: partial, incomplete: false, complete: false, writeCache: false,
+    })
   })
 })

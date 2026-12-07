@@ -1,6 +1,8 @@
 // 推荐 & 用户数据命令
-use crate::state::AppState;
+use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::bilibili::client::{BiliFavoriteFolderContents, BiliFavoriteVideo};
+use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
 
@@ -259,6 +261,65 @@ pub async fn get_bili_favorite_items(
 ) -> AppResult<Value> {
     let client = state.bilibili();
     client.get_favorite_items(media_id, page.unwrap_or(1)).await
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliFavoriteFolderLoad {
+    info: Value,
+    signature: String,
+    unchanged: bool,
+    tracks: Vec<TrackInfo>,
+    missing_pages: u32,
+    capped: bool,
+}
+
+impl From<BiliFavoriteFolderContents> for BiliFavoriteFolderLoad {
+    fn from(contents: BiliFavoriteFolderContents) -> Self {
+        Self {
+            info: contents.info,
+            signature: contents.signature,
+            unchanged: contents.unchanged,
+            tracks: contents
+                .videos
+                .into_iter()
+                .map(bili_favorite_track)
+                .collect(),
+            missing_pages: contents.missing_pages,
+            capped: contents.capped,
+        }
+    }
+}
+
+fn bili_favorite_track(video: BiliFavoriteVideo) -> TrackInfo {
+    TrackInfo {
+        id: format!("bilibili:{}", video.bvid),
+        title: video.title,
+        artist: video.uploader,
+        album: String::new(),
+        duration_ms: video.duration_sec.saturating_mul(1000),
+        source: TrackSource::Bilibili,
+        url: String::new(),
+        cover_url: Some(video.cover).filter(|cover| !cover.is_empty()),
+        added_at: 0,
+        sync_payload: None,
+        playlist_key: None,
+    }
+}
+
+/// 获取 B站收藏夹完整内容：分页并发受限、碰到风控止损，收藏的合集展开成视频；
+/// 第 1 页签名与 cached_signature 一致时不再翻页（对齐 Android）
+#[tauri::command]
+pub async fn get_bili_favorite_folder(
+    media_id: u64,
+    cached_signature: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<BiliFavoriteFolderLoad> {
+    let contents = state
+        .bilibili()
+        .get_favorite_folder_contents(media_id, cached_signature.as_deref())
+        .await?;
+    Ok(contents.into())
 }
 
 /// 获取网易云歌单完整详情（含大歌单分页补全）
@@ -540,8 +601,45 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_collected_page, append_song_batch, merge_extra_tracks};
+    use super::{
+        append_collected_page, append_song_batch, merge_extra_tracks, BiliFavoriteFolderContents,
+        BiliFavoriteFolderLoad, BiliFavoriteVideo,
+    };
     use serde_json::json;
+
+    #[test]
+    fn bili_favorite_folder_load_serializes_playable_tracks() {
+        let video = |bvid: &str, cover: &str| BiliFavoriteVideo {
+            aid: 5,
+            bvid: bvid.into(),
+            title: "Archive".into(),
+            uploader: "UP".into(),
+            uploader_mid: 7,
+            cover: cover.into(),
+            duration_sec: 61,
+        };
+        let load = BiliFavoriteFolderLoad::from(BiliFavoriteFolderContents {
+            info: json!({ "title": "默认收藏夹" }),
+            signature: "2#".into(),
+            unchanged: false,
+            videos: vec![video("BV5", "https://i0.hdslb.com/5.jpg"), video("BV6", "")],
+            missing_pages: 1,
+            capped: false,
+        });
+        let value = serde_json::to_value(load).unwrap();
+
+        assert_eq!(value["missingPages"], 1);
+        assert_eq!(value["signature"], "2#");
+        assert_eq!(value["info"]["title"], "默认收藏夹");
+        assert_eq!(value["tracks"][0]["id"], "bilibili:BV5");
+        assert_eq!(value["tracks"][0]["artist"], "UP");
+        assert_eq!(value["tracks"][0]["duration_ms"], 61_000);
+        assert_eq!(
+            value["tracks"][0]["cover_url"],
+            "https://i0.hdslb.com/5.jpg"
+        );
+        assert!(value["tracks"][1]["cover_url"].is_null());
+    }
 
     #[test]
     fn song_batch_with_an_api_error_counts_as_missing() {
