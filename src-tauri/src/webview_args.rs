@@ -37,7 +37,9 @@ pub fn bootstrap_proxy_endpoint() -> Option<ProxyEndpoint> {
 /// 让登录、PoToken 等内嵌 WebView 也走自定义代理，对齐 Android 经 ProxyController 同步路由。
 /// WebView2 设了附加参数时不看 proxy_url，只能写成浏览器启动参数；同一数据目录的窗口参数必须一致，
 /// 所以写进每个配置窗口，其余窗口经 MainBrowserArgs 读到同一份。WebKitGTK 用 proxy_url；
-/// macOS 的 WKWebView 代理要 macOS 14 的系统接口，最低支持 10.15 时不启用
+/// macOS 的 WKWebView 代理要 macOS 14 的系统接口，最低支持 10.15 时不启用。
+/// 没设自定义代理时不像 Android 那样按「绕过系统代理」强制直连：WebView 没有换路兜底，
+/// 默认开着绕过时，只能经系统代理打开的登录页会直接打不开
 pub fn apply_network_proxy(config: &mut tauri::Config, proxy: Option<&ProxyEndpoint>) {
     let Some(proxy) = proxy else {
         return;

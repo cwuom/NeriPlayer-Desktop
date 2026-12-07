@@ -1,11 +1,14 @@
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tokio::sync::Mutex as TokioMutex;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
 use uuid::Uuid;
 
 use neri_common::events::SharedEventSink;
@@ -13,7 +16,6 @@ use neri_common::events::SharedEventSink;
 use super::protocol::LtSocketEnvelope;
 
 const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
-const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 /// 单条消息和单帧的上限（对齐 Android ListenTogetherSocketCodec）；超过的连接按读错误断开重连
 const WS_MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -40,6 +42,41 @@ struct LtSocketMessage<'a> {
     envelope: &'a LtSocketEnvelope,
 }
 
+/// RFC 6455 客户端握手：宿主把这些头加在自己的 HTTP/1.1 请求上发出 Upgrade，
+/// 一起听的长连接就和房间接口走同一套代理、DoH 与兜底路由（对齐 Android 用 sharedOkHttpClient 建 WebSocket）
+pub struct LtWsHandshake {
+    key: String,
+}
+
+impl Default for LtWsHandshake {
+    fn default() -> Self {
+        Self {
+            key: generate_key(),
+        }
+    }
+}
+
+impl LtWsHandshake {
+    pub fn headers(&self) -> [(&'static str, &str); 4] {
+        [
+            ("Connection", "Upgrade"),
+            ("Upgrade", "websocket"),
+            ("Sec-WebSocket-Version", "13"),
+            ("Sec-WebSocket-Key", &self.key),
+        ]
+    }
+
+    /// 服务端的 Sec-WebSocket-Accept 是否由本次的 key 算出
+    pub fn accepts(&self, accept: &[u8]) -> bool {
+        accept == accept_key(self.key.as_bytes()).as_bytes()
+    }
+}
+
+/// 服务端按请求的 Sec-WebSocket-Key 应答的 Sec-WebSocket-Accept
+pub fn accept_key(key: &[u8]) -> String {
+    derive_accept_key(key)
+}
+
 /// WebSocket 客户端：管理与一起听服务器的连接
 pub struct LtWsClient {
     tx: mpsc::UnboundedSender<String>,
@@ -51,15 +88,13 @@ pub struct LtWsClient {
 }
 
 impl LtWsClient {
-    /// 建立 WebSocket 连接并启动读写循环
-    pub async fn connect(ws_url: &str, events: SharedEventSink) -> Result<Self, String> {
-        let (ws_stream, _) = tokio::time::timeout(
-            WS_CONNECT_TIMEOUT,
-            tokio_tungstenite::connect_async_with_config(ws_url, Some(socket_config()), false),
-        )
-        .await
-        .map_err(|_| "WebSocket connect timed out".to_string())?
-        .map_err(|e| format!("WebSocket connect failed: {e}"))?;
+    /// 在已经完成 Upgrade 握手（见 [`LtWsHandshake`]）的连接上启动读写循环
+    pub async fn from_upgraded<S>(stream: S, events: SharedEventSink) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let ws_stream =
+            WebSocketStream::from_raw_socket(stream, Role::Client, Some(socket_config())).await;
 
         let (mut ws_write, mut ws_read) = ws_stream.split();
 
@@ -206,12 +241,12 @@ impl LtWsClient {
             let _ = reader_shutdown.send(true);
         });
 
-        Ok(Self {
+        Self {
             tx,
             shutdown: shutdown_tx,
             read_handle,
             write_handle,
-        })
+        }
     }
 
     /// 发送事件到 WebSocket
@@ -274,6 +309,78 @@ mod tests {
         let config = socket_config();
         assert_eq!(config.max_message_size, Some(2 * 1024 * 1024));
         assert_eq!(config.max_frame_size, Some(2 * 1024 * 1024));
+    }
+
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+
+    impl neri_common::events::EventSink for Recorder {
+        fn emit_json(&self, event: &str, payload: serde_json::Value) {
+            self.0.lock().unwrap().push((event.to_owned(), payload));
+        }
+    }
+
+    #[test]
+    fn handshake_headers_carry_a_key_that_only_its_own_accept_value_matches() {
+        let handshake = LtWsHandshake::default();
+        let headers = handshake.headers();
+        let key = headers
+            .iter()
+            .find(|(name, _)| *name == "Sec-WebSocket-Key")
+            .map(|(_, value)| *value)
+            .unwrap();
+        assert!(handshake.accepts(accept_key(key.as_bytes()).as_bytes()));
+        assert!(!handshake.accepts(accept_key(b"another key").as_bytes()));
+        assert_ne!(key, LtWsHandshake::default().key);
+        // RFC 6455 第 1.3 节的示例
+        assert_eq!(
+            accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upgraded_stream_carries_room_messages_both_ways() {
+        let (client_side, server_side) = tokio::io::duplex(64 * 1024);
+        let recorder = Arc::new(Recorder::default());
+        let client = LtWsClient::from_upgraded(client_side, recorder.clone()).await;
+        let mut server = WebSocketStream::from_raw_socket(server_side, Role::Server, None).await;
+
+        server
+            .send(Message::Text(
+                r#"{"type":"np_pong","t":1,"nowMs":2}"#.into(),
+            ))
+            .await
+            .unwrap();
+        client.send_ping(Some(42), false).unwrap();
+        let sent = tokio::time::timeout(Duration::from_secs(5), server.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent, Message::Text(r#"{"type":"np_ping","t":42}"#.into()));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(event, _)| event == "lt:message")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let events = recorder.0.lock().unwrap();
+        assert_eq!(events[0].0, "lt:connected");
+        let (_, message) = events
+            .iter()
+            .find(|(event, _)| event == "lt:message")
+            .unwrap();
+        assert_eq!(message["type"], "np_pong");
+        assert_eq!(message["connectionId"], events[0].1["connectionId"]);
     }
 
     #[test]
