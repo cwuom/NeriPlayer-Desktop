@@ -432,6 +432,10 @@ mod tests {
                 let (status, body) = replies
                     .pop_front()
                     .unwrap_or_else(|| (418, "unexpected".to_owned()));
+                // 状态码 0 表示不回应直接断开，模拟网络抖动
+                if status == 0 {
+                    continue;
+                }
                 let response = format!(
                     "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -443,10 +447,30 @@ mod tests {
         (base, requests)
     }
 
+    /// 收下连接后一直不回应，只数连了几次
+    async fn hanging_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&accepted);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                held.push(socket);
+            }
+        });
+        (base, accepted)
+    }
+
     fn fixture_client(base: &str) -> QqMusicClient {
         let http = Client::builder().no_proxy().build().unwrap();
+        client_with_transport(base, FallbackHttp::new(&http, "qq-test"))
+    }
+
+    fn client_with_transport(base: &str, http: FallbackHttp) -> QqMusicClient {
         QqMusicClient {
-            http: FallbackHttp::new(&http, "qq-test"),
+            http,
             musicu_url: format!("{base}/cgi-bin/musicu.fcg"),
             legacy_search_url: format!("{base}/soso/fcgi-bin/client_search_cp"),
             retry_backoff: Duration::ZERO,
@@ -661,6 +685,38 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| request_url(request).path() == "/cgi-bin/musicu.fcg"));
+    }
+
+    #[tokio::test]
+    async fn dropped_connections_are_retried() {
+        let (base, requests) = fixture_server(vec![
+            (0, String::new()),
+            (200, musicu(r#"{"mid":"mid-1","name":"Signal"}"#)),
+        ])
+        .await;
+
+        let songs = fixture_client(&base).search("Signal", 1, 20).await.unwrap();
+
+        assert_eq!(songs[0].song_mid, "mid-1");
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn timeouts_are_not_retried_on_top_of_the_proxy_fallback() {
+        let (base, accepted) = hanging_server().await;
+        let http = Client::builder()
+            .no_proxy()
+            .read_timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let client =
+            client_with_transport(&base, FallbackHttp::with_fallback(&http, &http, "qq-test"));
+
+        assert!(client.search("Signal", 1, 20).await.is_err());
+        assert!(client.get_lyrics("mid-1").await.is_err());
+
+        // 搜索两个后端、取词一个，各自只有主通道加换代理的一次，不再叠加退避重试
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 
     #[tokio::test]

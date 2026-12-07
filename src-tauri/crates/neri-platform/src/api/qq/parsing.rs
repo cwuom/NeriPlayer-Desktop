@@ -25,10 +25,11 @@ pub(super) enum QqFailure {
 }
 
 impl QqFailure {
-    /// 只有网络抖动和 5xx 值得退避重试；429 说明已被限流，马上重试只会延长限制
+    /// 只有网络抖动和 5xx 值得退避重试；429 说明已被限流，马上重试只会延长限制。
+    /// 超时已经等满连接/读取时限，FallbackHttp 也换过代理重发，再叠加重试会把一次搜索拖到几分钟
     pub(super) fn is_retryable(&self) -> bool {
         match self {
-            Self::Transport(_) => true,
+            Self::Transport(error) => !error.is_timeout(),
             Self::Http(status) => (500..600).contains(status),
             Self::Response(_) => false,
         }
