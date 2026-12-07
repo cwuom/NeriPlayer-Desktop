@@ -15,6 +15,8 @@ pub mod linux_webkit_compositor;
 pub mod logging;
 /// macOS 红绿灯在 AppKit 重新布局后复位到配置位置
 pub mod macos_traffic_lights;
+/// 全局鼠标快捷键：Windows 低级鼠标钩子
+pub mod mouse_hook;
 pub mod platform_webview;
 pub mod settings;
 /// 启动失败时的可见提示与主窗口兜底显示

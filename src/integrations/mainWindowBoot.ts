@@ -10,11 +10,18 @@ export interface MainWindowBoot {
    * WebView 里，接连卡住会改用兼容渲染。挂载出错不算渲染故障，同样要报
    */
   ready?: () => Promise<void>
+  /**
+   * 界面正常挂上后询问这次要不要留在托盘（开机自启的静默启动）。挂载出错时不问，照常显示错误说明；
+   * 问不到按要显示处理
+   */
+  stayInTray?: () => Promise<boolean>
 }
 
-export async function bootMainWindow({ mount, show, onFailure, ready }: MainWindowBoot): Promise<void> {
+export async function bootMainWindow({ mount, show, onFailure, ready, stayInTray }: MainWindowBoot): Promise<void> {
+  let mounted = false
   try {
     await mount()
+    mounted = true
   } catch (error) {
     try {
       await onFailure(error)
@@ -22,7 +29,8 @@ export async function bootMainWindow({ mount, show, onFailure, ready }: MainWind
       // 兜底界面自己出错也不能挡住下面显示窗口
     }
   }
-  await show().catch(() => {})
+  const hidden = mounted && stayInTray ? await stayInTray().catch(() => false) : false
+  if (!hidden) await show().catch(() => {})
   await ready?.().catch(() => {})
 }
 

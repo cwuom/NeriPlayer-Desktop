@@ -9,6 +9,7 @@ import { DEFAULT_LYRIC_SOURCES, type DefaultLyricSource } from '@/modules/lyrics
 import { normalizeUiScale, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from '@/modules/settings/uiScaleRange'
 import { normalizeTextScale, TEXT_SCALE_DEFAULT } from '@/modules/settings/textScale'
 import { BACKGROUND_TINT_DEFAULT, BACKGROUND_TINT_STRENGTH_DEFAULT, clampTintStrength, normalizeBackgroundTint } from '@/utils/theme/cleanScheme'
+import { normalizeLibraryTabOrder, type LibraryTabKey } from '@/modules/library/libraryTabOrder'
 
 const log = createLogger('settings')
 
@@ -41,8 +42,12 @@ export interface AppSettings {
   lyricFontFamily: string
   locale: string
   defaultScreen: string
+  /** 媒体库顶部标签的自定义顺序，空数组表示跟随默认顺序（对齐 Android library_tab_order） */
+  libraryTabOrder: LibraryTabKey[]
   /** 关闭主窗口时收进托盘继续播放；关掉后关闭即退出 */
   closeToTray: boolean
+  /** 开机自启拉起时不弹出主窗口，留在托盘；手动打开照常显示 */
+  autostartToTray: boolean
   showMenuBarLyrics: boolean
   showCoverBadge: boolean
   showNowPlayingTitle: boolean
@@ -223,7 +228,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   lyricFontFamily: '',
   locale: detectLocale(),
   defaultScreen: 'home',
+  libraryTabOrder: [],
   closeToTray: true,
+  autostartToTray: true,
   showCoverBadge: true,
   showNowPlayingTitle: true,
   showToolbarDock: true,
@@ -341,6 +348,7 @@ const LEGACY_KEYS: Partial<Record<SettingKey, string>> = {
   appFontFamily: 'app_font_family',
   lyricFontFamily: 'lyric_font_family',
   defaultScreen: 'default_screen',
+  libraryTabOrder: 'library_tab_order',
   showCoverBadge: 'cover_badge',
   showNowPlayingTitle: 'np_title',
   showToolbarDock: 'np_toolbar',
@@ -521,6 +529,8 @@ function normalizeSnapshot(input: unknown): AppSettings {
   if (!('colorMode' in source) && legacyDynamicColor === true) result.colorMode = 'cover'
   if (!['system', 'default', 'cover'].includes(result.colorMode)) result.colorMode = DEFAULT_SETTINGS.colorMode
   if (!['home', 'explore', 'library'].includes(result.defaultScreen)) result.defaultScreen = DEFAULT_SETTINGS.defaultScreen
+  // 上面的通用数组分支只收数字数组，这里单独规整；同时换掉与默认值共用的数组引用
+  result.libraryTabOrder = normalizeLibraryTabOrder(source.libraryTabOrder)
   if (!['default', 'modified', 'title', 'artist', 'album', 'duration'].includes(result.localLibrarySortBy)) result.localLibrarySortBy = DEFAULT_SETTINGS.localLibrarySortBy
   if (!['zh-CN', 'zh-TW', 'en', 'ja'].includes(result.locale)) result.locale = DEFAULT_SETTINGS.locale
   if (!['off', 'error', 'warn', 'info', 'debug', 'trace'].includes(result.logLevel)) result.logLevel = DEFAULT_SETTINGS.logLevel
@@ -694,7 +704,9 @@ export const useSettingsStore = defineStore('settings', () => {
   const lyricFontFamily = ref(initial.lyricFontFamily)
   const locale = ref(initial.locale)
   const defaultScreen = ref(initial.defaultScreen)
+  const libraryTabOrder = ref<LibraryTabKey[]>(initial.libraryTabOrder)
   const closeToTray = ref(initial.closeToTray)
+  const autostartToTray = ref(initial.autostartToTray)
   const showCoverBadge = ref(initial.showCoverBadge)
   const showNowPlayingTitle = ref(initial.showNowPlayingTitle)
   const showToolbarDock = ref(initial.showToolbarDock)
@@ -805,7 +817,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const globalShortcutsEnabled = ref(initial.globalShortcutsEnabled)
 
   const settingRefs: SettingRefs = {
-    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, defaultScreen, closeToTray, showCoverBadge,
+    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, defaultScreen, libraryTabOrder, closeToTray, autostartToTray, showCoverBadge,
     showNowPlayingTitle, showToolbarDock, showQualitySwitch, showAudioCodec,
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
@@ -929,7 +941,7 @@ export const useSettingsStore = defineStore('settings', () => {
   return {
     isHydrated, hydrate, snapshot, applySnapshot,
     darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
-    defaultScreen, closeToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
+    defaultScreen, libraryTabOrder, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn, fadeInDuration, fadeOutDuration,

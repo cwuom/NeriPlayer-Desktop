@@ -1,4 +1,5 @@
 import { createLogger } from '@/utils/logger'
+import type { AudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
 import type { StorageCacheClearOptions, StorageUsageSummary } from '@/utils/storage'
 import type { NetworkEndpoints } from '@/modules/settings/networkRoute'
 
@@ -45,6 +46,9 @@ export interface SettingsIpc {
   listAudioOutputDevices(): Promise<AudioOutputDeviceOption[]>
   setAudioOutputDevice(name: string | null): Promise<unknown>
   setAudioExclusiveMode(enabled: boolean, name: string | null): Promise<unknown>
+  getAudioOutputFormat(): Promise<AudioOutputFormat | null>
+  /** 订阅输出格式变化，返回取消订阅 */
+  onAudioOutputFormatChanged(handler: (format: AudioOutputFormat | null) => void): Promise<() => void>
   getLogDir(): Promise<string>
   revealInFileManager(path: string): Promise<unknown>
   setBypassProxy(bypass: boolean): Promise<unknown>

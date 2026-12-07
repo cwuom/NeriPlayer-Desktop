@@ -195,6 +195,12 @@ pub async fn get_playback_audio_info(
     .await
 }
 
+/// 当前输出流实际用的格式：设置页据此显示独占是否生效、采样率有没有跟着歌曲变
+#[tauri::command]
+pub fn get_audio_output_format() -> Option<neri_playback::player::OutputFormatInfo> {
+    neri_playback::player::active_output_format()
+}
+
 /// 当前能解码的编码：前端据此决定能否选择 Opus、杜比等音轨
 #[tauri::command]
 pub async fn get_decoder_capabilities() -> AppResult<neri_playback::decoder::DecoderCapabilities> {

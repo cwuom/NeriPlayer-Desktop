@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, watch, type Ref } from 'vue'
 import { searchMatches } from '@/modules/search/textMatcher'
+import type { LibraryTabKey } from '@/modules/library/libraryTabOrder'
 import { AUTH_CHANGED_EVENT, useAuthStore } from '@/stores/auth'
 import { useRecommendStore, type CloudListStatus } from '@/stores/recommend'
 import type { NeteaseCategory } from './useLibraryTabs'
@@ -16,7 +17,7 @@ export interface NeteaseAlbumSummary {
 }
 
 export interface PlatformPlaylistSyncOptions {
-  activeTab: Ref<number>
+  activeTab: Ref<LibraryTabKey>
   neteaseCategory: Ref<NeteaseCategory>
   /** 当前 tab 的搜索关键词 */
   query: Ref<string>
@@ -72,13 +73,13 @@ export function usePlatformPlaylistSync(options: PlatformPlaylistSyncOptions) {
 
   function syncActiveTabData(force = false) {
     switch (activeTab.value) {
-      case 3:
+      case 'netease':
         ensurePlatformData('netease', force)
         break
-      case 4:
+      case 'bilibili':
         ensurePlatformData('bilibili', force)
         break
-      case 5:
+      case 'youtube_music':
         ensurePlatformData('youtube', force)
         break
       default:
