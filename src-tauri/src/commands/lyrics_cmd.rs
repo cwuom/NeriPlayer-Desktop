@@ -205,7 +205,8 @@ pub async fn fetch_lyrics(
     let manager = LyricsManager::with_transport(
         state.transport("lyrics"),
         neri_platform::auth::cookie_jar::read_netease_csrf(&state.cookie_jar),
-    );
+    )
+    .with_netease(state.netease());
     let result = manager
         .fetch_lyrics(
             &title,

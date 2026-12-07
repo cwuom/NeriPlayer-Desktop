@@ -754,7 +754,7 @@ fn lookup_allowed(title: &str, artist: &str, duration_ms: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::io::{Read, Write};
@@ -812,8 +812,11 @@ mod tests {
         );
     }
 
-    type Requests = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
-    fn fixture_server(bodies: Vec<String>) -> (String, Requests, std::thread::JoinHandle<()>) {
+    pub(in crate::lyrics) type Requests = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    /// 按顺序每个连接回一份 200 响应体，并记下完整请求；歌词模块的 HTTP 测试共用
+    pub(in crate::lyrics) fn fixture_server(
+        bodies: Vec<String>,
+    ) -> (String, Requests, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();

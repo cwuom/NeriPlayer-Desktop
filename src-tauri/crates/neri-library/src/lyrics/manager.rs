@@ -1,6 +1,11 @@
 // 歌词管理器：多源瀑布获取
-// 跨平台(YouTube/B站/本地)优先 LRCLIB(带时长精确匹配), 再 QQ/网易,
+// YouTube 曲目对齐 Android：逐个平台取身份可靠的高置信度匹配，再 LRCLIB、视频自带歌词。
+// B 站/本地优先 LRCLIB(带时长精确匹配), 再 QQ/网易,
 // 候选必须过时长硬门槛, 避免同名不同版本歌词(如王心凌「爱你」Rap 版)。
+use crate::lyrics::lrclib::{self, LrcLibLyrics};
+use crate::lyrics::matcher::{
+    self, LyricMatcher, MatchConfidence, MatchRequest, MatchSource, RankedMatch,
+};
 use crate::lyrics::parser::{self, LyricLine};
 use crate::lyrics::{FetchedLyrics, LyricSource, QqSongLyrics};
 use neri_common::error::AppResult;
@@ -10,10 +15,23 @@ use neri_platform::api::qq::client::QqMusicClient;
 use neri_platform::api::transport::FallbackHttp;
 use neri_platform::api::youtube::client::YouTubeClient;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// YouTube 曲目自动匹配的平台顺序，对齐 Android automaticYouTubeExternalLyricSourceOrder
+const AUTOMATIC_MATCH_SOURCES: [MatchSource; 4] = [
+    MatchSource::Kugou,
+    MatchSource::Netease,
+    MatchSource::Qq,
+    MatchSource::Lrclib,
+];
+/// 逐个平台串行匹配，总时长封顶，免得每个平台都卡到单平台预算时迟迟出不了歌词
+const AUTOMATIC_MATCH_BUDGET: Duration = Duration::from_secs(30);
 
 pub struct LyricsManager {
     transport: FallbackHttp,
     netease_csrf: String,
+    /// 带登录态的网易云匹配器；网易云拒绝匿名搜索，调用方没给时退回只带 csrf 的客户端
+    matcher: Option<LyricMatcher>,
 }
 
 impl LyricsManager {
@@ -59,6 +77,7 @@ impl LyricsManager {
         Self {
             transport: FallbackHttp::new(http, "lyrics"),
             netease_csrf: String::new(),
+            matcher: None,
         }
     }
 
@@ -66,17 +85,25 @@ impl LyricsManager {
         Self {
             transport,
             netease_csrf,
+            matcher: None,
         }
+    }
+
+    /// YouTube 曲目自动匹配网易云时用这个带登录态的客户端
+    pub fn with_netease(mut self, netease: NeteaseClient) -> Self {
+        self.matcher = Some(LyricMatcher::new(self.transport.clone(), netease));
+        self
     }
 
     /// 多源获取歌词
     /// 顺序:
     /// 1. 本地 sidecar
-    /// 2. 明确 QQ songmid / 网易 id
-    /// 3. 无平台 id 时: LRCLIB 精确(含时长) → LRCLIB 搜索(时长过滤)
-    /// 4. QQ / 网易 搜索(标题+歌手+时长硬门槛)
-    /// 5. YouTube 原生歌词(若有 video_id)
-    /// 6. LRCLIB 再兜底一次(搜索)
+    /// 2. YouTube 曲目: 见 fetch_youtube_track_lyrics, 没有再走 AMLL/酷狗兜底
+    /// 3. 明确 QQ songmid / 网易 id
+    /// 4. 无平台 id 时: LRCLIB 精确(含时长) → LRCLIB 搜索(时长过滤)
+    /// 5. QQ / 网易 搜索(标题+歌手+时长硬门槛)
+    /// 6. YouTube 原生歌词(若有 video_id)
+    /// 7. LRCLIB 再兜底一次(搜索)
     // 播放/下载编排函数的参数都是相互独立的运行时上下文，聚成结构体只是换个地方堆字段
     #[allow(clippy::too_many_arguments)]
     pub async fn fetch_lyrics(
@@ -110,6 +137,20 @@ impl LyricsManager {
         let target_duration_ms = duration_secs.saturating_mul(1000);
         let has_platform_id =
             netease_id.is_some() || qq_song_mid.map(|s| !s.trim().is_empty()).unwrap_or(false);
+
+        if let Some(video_id) =
+            youtube_video_id.filter(|id| !has_platform_id && !id.trim().is_empty())
+        {
+            if let Some(fetched) = self
+                .fetch_youtube_track_lyrics(track_title, track_artist, duration_secs, video_id)
+                .await
+            {
+                return Ok(fetched);
+            }
+            return Ok(self
+                .fetch_external_fallback(track_title, track_artist, target_duration_ms)
+                .await);
+        }
 
         // 明确平台 id: 直接取对应源
         if let Some(song_mid) = qq_song_mid.filter(|id| !id.trim().is_empty()) {
@@ -234,20 +275,118 @@ impl LyricsManager {
             }
         }
 
+        Ok(self
+            .fetch_external_fallback(track_title, track_artist, target_duration_ms)
+            .await)
+    }
+
+    async fn fetch_external_fallback(
+        &self,
+        track_title: &str,
+        track_artist: &str,
+        target_duration_ms: u64,
+    ) -> FetchedLyrics {
         let external = super::external::ExternalLyricsClient::new(self.transport.clone())
             .fetch(track_title, track_artist, target_duration_ms, false)
             .await;
-        if !external.lines.is_empty() {
-            return Ok(external);
+        if external.lines.is_empty() {
+            log::info!(
+                target: "lyrics",
+                "no lyrics found for: {} - {}",
+                track_title,
+                track_artist
+            );
         }
+        external
+    }
 
-        log::info!(
-            target: "lyrics",
-            "no lyrics found for: {} - {}",
-            track_title,
-            track_artist
-        );
-        Ok(FetchedLyrics::default())
+    /// YouTube 曲目对齐 Android getYouTubeMusicLyrics：先按酷狗、网易云、QQ、LRCLIB 的顺序取身份
+    /// 和时长都可靠的高置信度匹配，再 LRCLIB 同步歌词、LRCLIB 纯文本、视频自带歌词，
+    /// 从塌缩时间轴恢复的 LRCLIB 纯文本排在最后
+    async fn fetch_youtube_track_lyrics(
+        &self,
+        title: &str,
+        artist: &str,
+        duration_secs: u64,
+        video_id: &str,
+    ) -> Option<FetchedLyrics> {
+        let target_duration_ms = duration_secs.saturating_mul(1000);
+        if let Some(matched) = self
+            .fetch_matched_external(title, artist, target_duration_ms)
+            .await
+        {
+            return Some(matched);
+        }
+        let client = LrcLibClient::with_transport(self.transport.clone());
+        let found = match lrclib::get_lyrics(&client, title, artist, duration_secs).await {
+            Some(found) => Some(found),
+            None => lrclib::search_lyrics(&client, title, artist, duration_secs).await,
+        };
+        let (preferred, recovered) = youtube_lrclib_lines(found.as_ref(), target_duration_ms);
+        if let Some(lines) = preferred {
+            log::info!(target: "lyrics", "using LRCLIB for YouTube track: {} lines", lines.len());
+            return Some(FetchedLyrics::from(LyricSource::Lrclib, lines));
+        }
+        if let Some(lines) = self
+            .fetch_youtube_lyrics(video_id, target_duration_ms)
+            .await
+        {
+            return Some(FetchedLyrics::from(LyricSource::Youtube, lines));
+        }
+        recovered.map(|lines| FetchedLyrics::from(LyricSource::Lrclib, lines))
+    }
+
+    /// 对齐 Android loadDurationMatchedExternalLyrics：按平台顺序串行匹配，取第一个可用结果
+    async fn fetch_matched_external(
+        &self,
+        title: &str,
+        artist: &str,
+        duration_ms: u64,
+    ) -> Option<FetchedLyrics> {
+        if duration_ms == 0 || title.trim().is_empty() || artist.trim().is_empty() {
+            return None;
+        }
+        let anonymous;
+        let matcher = match &self.matcher {
+            Some(matcher) => matcher,
+            None => {
+                anonymous = LyricMatcher::new(
+                    self.transport.clone(),
+                    NeteaseClient::with_transport(self.transport.clone())
+                        .with_csrf(self.netease_csrf.clone()),
+                );
+                &anonymous
+            }
+        };
+        let request = MatchRequest {
+            keyword: format!("{} {}", title.trim(), artist.trim()),
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            album: String::new(),
+            duration_ms,
+            prefer_word_timed: true,
+            sources: AUTOMATIC_MATCH_SOURCES.to_vec(),
+        };
+        let deadline = tokio::time::Instant::now() + AUTOMATIC_MATCH_BUDGET;
+        for source in AUTOMATIC_MATCH_SOURCES {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let matches = matcher
+                .find_high_confidence(&request, source, deadline)
+                .await;
+            if let Some(found) = select_automatic_match(&request, matches) {
+                log::info!(
+                    target: "lyrics",
+                    "using matched {:?} lyrics for YouTube track: delta={:?}ms, lines={}",
+                    source,
+                    found.duration_delta_ms,
+                    found.lines.len()
+                );
+                return Some(FetchedLyrics::from(source.lyric_source(), found.lines));
+            }
+        }
+        None
     }
 
     async fn fetch_netease_lyrics(
@@ -666,6 +805,55 @@ impl LyricsManager {
             target_duration_ms
         );
         Some(best.0.id)
+    }
+}
+
+/// 对齐 Android selectFirstUsableAutomaticExternalLyrics：高置信度、候选时长已知且相符、
+/// 身份可靠（版本、标题、首位歌手）、有歌词行，按匹配器的排序取第一个
+fn select_automatic_match(
+    request: &MatchRequest,
+    matches: Vec<RankedMatch>,
+) -> Option<RankedMatch> {
+    matches.into_iter().find(|found| {
+        found.confidence == MatchConfidence::High
+            && found.duration_ms > 0
+            && matcher::duration_compatible(request.duration_ms, found.duration_ms)
+            && matcher::is_reliable_identity(
+                &request.title,
+                &request.artist,
+                &found.title,
+                &found.artist,
+            )
+            && found.lines.iter().any(|line| !line.text.trim().is_empty())
+    })
+}
+
+/// YouTube 曲目里 LRCLIB 结果的先后：同步歌词、记录自带的纯文本排在视频自带歌词之前（第一项），
+/// 从塌缩时间轴恢复的纯文本排在它之后（第二项）
+fn youtube_lrclib_lines(
+    found: Option<&LrcLibLyrics>,
+    target_duration_ms: u64,
+) -> (Option<Vec<LyricLine>>, Option<Vec<LyricLine>>) {
+    let Some(found) = found else {
+        return (None, None);
+    };
+    if let Some(lines) = found
+        .synced
+        .as_deref()
+        .map(parser::parse_lrc)
+        .filter(|lines| !lines.is_empty())
+    {
+        return (Some(lines), None);
+    }
+    let plain = found
+        .plain
+        .as_deref()
+        .map(|plain| plain_text_to_lines(plain, target_duration_ms))
+        .filter(|lines| !lines.is_empty());
+    if found.plain_recovered {
+        (None, plain)
+    } else {
+        (plain, None)
     }
 }
 
@@ -1319,5 +1507,126 @@ mod tests {
         std::fs::write(dir.path().join("Song.m4a.lrc"), "[00:01.00]valid baseline").unwrap();
         let lines = super::load_local_sidecar_lyrics(audio.to_str().unwrap()).unwrap();
         assert_eq!(lines[0].text, "valid baseline");
+    }
+
+    use crate::lyrics::matcher::{LyricFormat, MatchCandidate, MatchRequest, MatchSource};
+
+    fn youtube_candidate(
+        source: MatchSource,
+        title: &str,
+        artist: &str,
+        duration_ms: u64,
+        lrc: &str,
+    ) -> MatchCandidate {
+        MatchCandidate {
+            id: format!("{source:?}:{title}:{artist}:{duration_ms}"),
+            source,
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+            duration_ms,
+            lines: crate::lyrics::parser::parse_lrc(lrc),
+            format: LyricFormat::Lrc,
+            source_score: 4,
+        }
+    }
+
+    #[test]
+    fn youtube_auto_match_requires_a_reliable_studio_identity_with_known_duration() {
+        let request = MatchRequest {
+            keyword: "Lemon 米津玄師".into(),
+            title: "Lemon".into(),
+            artist: "米津玄師".into(),
+            album: String::new(),
+            duration_ms: 255_000,
+            prefer_word_timed: true,
+            sources: super::AUTOMATIC_MATCH_SOURCES.to_vec(),
+        };
+        let fitting = "[00:01.00]a\n[01:30.00]b\n[04:00.00]c";
+        let pick = |candidates: Vec<MatchCandidate>| {
+            super::select_automatic_match(
+                &request,
+                crate::lyrics::matcher::rank(&request, candidates),
+            )
+            .map(|found| found.id)
+        };
+        for (title, artist, duration_ms, lrc, reason) in [
+            ("Lemon (Live)", "米津玄師", 256_000, fitting, "现场版"),
+            ("Lemon (现场版)", "米津玄師", 256_000, fitting, "中文现场版"),
+            ("Lemon (Remix)", "米津玄師", 256_000, fitting, "混音版"),
+            ("Lemon", "Someone Else", 255_000, fitting, "同名不同歌手"),
+            ("Lemon", "米津玄师", 0, fitting, "候选时长未知"),
+            ("Lemon", "米津玄师", 300_000, fitting, "时长对不上"),
+            (
+                "Lemon",
+                "米津玄师",
+                256_000,
+                "[00:01.00]a\n[05:30.00]b",
+                "歌词时间轴越过歌曲时长",
+            ),
+        ] {
+            assert_eq!(
+                pick(vec![youtube_candidate(
+                    MatchSource::Kugou,
+                    title,
+                    artist,
+                    duration_ms,
+                    lrc
+                )]),
+                None,
+                "{reason}不能自动采用"
+            );
+        }
+        assert_eq!(
+            pick(vec![
+                youtube_candidate(
+                    MatchSource::Kugou,
+                    "Lemon (Live)",
+                    "米津玄師",
+                    255_000,
+                    fitting
+                ),
+                youtube_candidate(MatchSource::Kugou, "Lemon", "米津玄师", 256_000, fitting),
+            ])
+            .as_deref(),
+            Some("Kugou:Lemon:米津玄师:256000")
+        );
+    }
+
+    fn texts(lines: Option<Vec<LyricLine>>) -> Option<Vec<String>> {
+        lines.map(|lines| lines.into_iter().map(|line| line.text).collect())
+    }
+
+    #[test]
+    fn youtube_lrclib_lyrics_keep_recovered_plain_text_after_video_lyrics() {
+        use crate::lyrics::lrclib::LrcLibLyrics;
+        let found =
+            |synced: Option<&str>, plain: Option<&str>, plain_recovered: bool| LrcLibLyrics {
+                track_name: "Signal".into(),
+                artist_name: "Artist".into(),
+                duration_ms: 180_000,
+                synced: synced.map(str::to_owned),
+                plain: plain.map(str::to_owned),
+                plain_recovered,
+            };
+        let order = |found: Option<&LrcLibLyrics>| {
+            let (preferred, recovered) = super::youtube_lrclib_lines(found, 180_000);
+            (texts(preferred), texts(recovered))
+        };
+        assert_eq!(order(None), (None, None));
+        assert_eq!(
+            order(Some(&found(Some("[00:01.00]synced"), Some("plain"), false))),
+            (Some(vec!["synced".to_owned()]), None)
+        );
+        assert_eq!(
+            order(Some(&found(None, Some("one\ntwo"), false))),
+            (Some(vec!["one".to_owned(), "two".to_owned()]), None),
+            "记录自带的纯文本排在视频自带歌词之前"
+        );
+        assert_eq!(
+            order(Some(&found(None, Some("one\ntwo"), true))),
+            (None, Some(vec!["one".to_owned(), "two".to_owned()])),
+            "恢复出来的纯文本排在视频自带歌词之后"
+        );
     }
 }

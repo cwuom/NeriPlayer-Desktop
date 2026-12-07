@@ -6,10 +6,11 @@
 //! 前端可以先预览再应用。各平台并发搜索。
 
 use super::external::{self, AmllEntry, ExternalLyricsClient, KugouSong};
+use super::lrclib::{self, LrcLibLyrics};
 use super::parser::{self, LyricLine};
 use super::LyricSource;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use neri_platform::api::lrclib::{LrcLibClient, LrcLibResult};
+use neri_platform::api::lrclib::LrcLibClient;
 use neri_platform::api::netease::client::{NeteaseClient, NeteaseLyrics, NeteaseSearchResult};
 use neri_platform::api::qq::client::{QqMusicClient, QqSearchResult};
 use neri_platform::api::transport::FallbackHttp;
@@ -168,6 +169,18 @@ pub struct MatchRequest {
     pub sources: Vec<MatchSource>,
 }
 
+impl MatchRequest {
+    fn trimmed(self) -> Self {
+        Self {
+            keyword: self.keyword.trim().to_owned(),
+            title: self.title.trim().to_owned(),
+            artist: self.artist.trim().to_owned(),
+            album: self.album.trim().to_owned(),
+            ..self
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MatchCandidate {
     pub id: String,
@@ -213,18 +226,30 @@ impl LyricMatcher {
         Self { transport, netease }
     }
 
+    /// 自动取词只查一个平台，留下高置信度结果（对齐 Android matchHighConfidenceLyricsForSource）；
+    /// deadline 早于单平台预算时以它为准
+    pub async fn find_high_confidence(
+        &self,
+        request: &MatchRequest,
+        source: MatchSource,
+        deadline: tokio::time::Instant,
+    ) -> Vec<RankedMatch> {
+        let request = request.clone().trimmed();
+        if request.keyword.is_empty() || !request.sources.contains(&source) {
+            return Vec::new();
+        }
+        let deadline = deadline.min(tokio::time::Instant::now() + SOURCE_BUDGET);
+        let mut ranked = rank(&request, self.search(source, &request, deadline).await);
+        ranked.retain(|result| result.confidence == MatchConfidence::High);
+        ranked
+    }
+
     pub async fn find(
         &self,
         request: MatchRequest,
         on_results: impl FnMut(&[RankedMatch]),
     ) -> Vec<RankedMatch> {
-        let request = MatchRequest {
-            keyword: request.keyword.trim().to_owned(),
-            title: request.title.trim().to_owned(),
-            artist: request.artist.trim().to_owned(),
-            album: request.album.trim().to_owned(),
-            ..request
-        };
+        let request = request.trimmed();
         if request.keyword.is_empty() || request.sources.is_empty() {
             return Vec::new();
         }
@@ -467,60 +492,52 @@ impl LyricMatcher {
         deadline: tokio::time::Instant,
     ) -> Vec<MatchCandidate> {
         let client = LrcLibClient::with_transport(self.transport.clone());
-        let hits = collect(
-            queries,
-            deadline,
-            |result: &LrcLibResult| {
-                format!(
-                    "{}:{}:{}",
-                    result.track_name,
-                    result.artist_name,
-                    result.duration.round()
+        let key = |result: &LrcLibLyrics| {
+            format!(
+                "{}:{}:{}",
+                result.track_name,
+                result.artist_name,
+                (result.duration_ms + 500) / 1000
+            )
+        };
+        let hits = collect(queries, deadline, key, |query| {
+            let client = &client;
+            async move {
+                log_failure(
+                    "lrclib search",
+                    lrclib::search_candidates(client, &query).await,
                 )
-            },
-            |query| {
-                let client = &client;
-                async move { log_failure("lrclib search", client.search(&query).await) }
-            },
-        )
+            }
+        })
         .await;
         hits.into_iter()
             .take(MAX_SOURCE_RESULTS)
             .filter_map(|result| {
-                let duration_ms = (result.duration * 1000.0).round().max(0.0) as u64;
-                let (lines, format, source_score) = match (
-                    result.synced_lyrics.as_deref(),
-                    result.plain_lyrics.as_deref(),
-                ) {
-                    (Some(synced), _) if !synced.trim().is_empty() => {
-                        (parser::parse_lrc(synced), LyricFormat::Lrc, 4)
-                    }
-                    (_, Some(plain)) if !plain.trim().is_empty() => {
-                        let span = if duration_ms > 0 {
-                            duration_ms
-                        } else {
-                            request.duration_ms
-                        };
-                        (
-                            super::manager::plain_text_to_lines(plain, span),
-                            LyricFormat::Plain,
-                            1,
-                        )
-                    }
-                    _ => return None,
-                };
+                // 时间轴塌缩的记录已经降级成纯文本，这里照样能列出来
+                let (lines, format, source_score) =
+                    match (result.synced.as_deref(), result.plain.as_deref()) {
+                        (Some(synced), _) => (parser::parse_lrc(synced), LyricFormat::Lrc, 4),
+                        (None, Some(plain)) => {
+                            let span = if result.duration_ms > 0 {
+                                result.duration_ms
+                            } else {
+                                request.duration_ms
+                            };
+                            (
+                                super::manager::plain_text_to_lines(plain, span),
+                                LyricFormat::Plain,
+                                1,
+                            )
+                        }
+                        (None, None) => return None,
+                    };
                 (!lines.is_empty()).then(|| MatchCandidate {
-                    id: format!(
-                        "{}:{}:{}",
-                        result.track_name,
-                        result.artist_name,
-                        result.duration.round()
-                    ),
+                    id: key(&result),
                     source: MatchSource::Lrclib,
                     title: result.track_name,
                     artist: result.artist_name,
                     album: String::new(),
-                    duration_ms,
+                    duration_ms: result.duration_ms,
                     lines,
                     format,
                     source_score,
@@ -1023,7 +1040,7 @@ fn keyword_names_artist(request: &MatchRequest) -> bool {
 }
 
 /// 至少 3 行、所有行时间戳都一样：时间轴塌缩，不能用来同步
-fn has_collapsed_timeline(lines: &[LyricLine]) -> bool {
+pub(super) fn has_collapsed_timeline(lines: &[LyricLine]) -> bool {
     let timed = lines
         .iter()
         .filter(|line| !line.text.trim().is_empty())

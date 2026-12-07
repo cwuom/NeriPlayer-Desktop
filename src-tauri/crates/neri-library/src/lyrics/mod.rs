@@ -1,5 +1,6 @@
 mod external;
 pub mod lrc_text;
+mod lrclib;
 pub mod manager;
 pub mod matcher;
 pub mod parser;

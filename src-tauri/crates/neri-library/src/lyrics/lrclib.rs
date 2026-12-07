@@ -1,0 +1,501 @@
+//! LRCLIB 自动取词：记录归一、查询变体和身份校验，对齐 Android LrcLibLyricsRepository
+
+use super::matcher::{duration_compatible, has_collapsed_timeline, is_reliable_identity};
+use super::parser;
+use neri_common::error::AppResult;
+use neri_platform::api::lrclib::{LrcLibClient, LrcLibResult};
+use regex::Regex;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization;
+
+const MAX_GET_LOOKUP_VARIANTS: usize = 1;
+const MAX_SEARCH_LOOKUP_QUERIES: usize = 2;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LrcLibLyrics {
+    pub track_name: String,
+    pub artist_name: String,
+    pub duration_ms: u64,
+    pub synced: Option<String>,
+    pub plain: Option<String>,
+    /// 纯文本是从塌缩时间轴里恢复的，其它歌词都没有时才用
+    pub plain_recovered: bool,
+}
+
+/// 同步歌词没有时间戳或时间轴塌缩时丢掉，记录本身没有纯文本就从塌缩的时间轴里恢复一份；
+/// 两样都没有的记录不要
+pub fn normalize(record: LrcLibResult) -> Option<LrcLibLyrics> {
+    let synced_lines = record
+        .synced_lyrics
+        .as_deref()
+        .map(parser::parse_lrc)
+        .unwrap_or_default();
+    let collapsed = has_collapsed_timeline(&synced_lines);
+    let recovered = (record.plain_lyrics.is_none() && collapsed)
+        .then(|| {
+            synced_lines
+                .iter()
+                .map(|line| line.text.trim())
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .filter(|text| !text.is_empty());
+    let synced = record
+        .synced_lyrics
+        .filter(|_| !synced_lines.is_empty() && !collapsed);
+    let plain_recovered = recovered.is_some();
+    let plain = record.plain_lyrics.or(recovered);
+    if synced.is_none() && plain.is_none() {
+        return None;
+    }
+    Some(LrcLibLyrics {
+        track_name: record.track_name,
+        artist_name: record.artist_name,
+        duration_ms: (record.duration * 1000.0).round() as u64,
+        synced,
+        plain,
+        plain_recovered,
+    })
+}
+
+/// 精确查询：只试清理后的第一组标题和歌手，结果还要过身份和时长校验
+pub async fn get_lyrics(
+    client: &LrcLibClient,
+    title: &str,
+    artist: &str,
+    duration_secs: u64,
+) -> Option<LrcLibLyrics> {
+    if duration_secs == 0 {
+        return None;
+    }
+    for (track, track_artist) in lookup_variants(title, artist)
+        .into_iter()
+        .take(MAX_GET_LOOKUP_VARIANTS)
+    {
+        match client
+            .get_lyrics(&track, &track_artist, duration_secs)
+            .await
+        {
+            Ok(found) => {
+                if let Some(found) = found
+                    .and_then(normalize)
+                    .filter(|found| is_compatible(found, title, artist, duration_secs))
+                {
+                    return Some(found);
+                }
+            }
+            Err(error) => {
+                log::info!(target: "lyrics", "LRCLIB get failed: {error}");
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// 搜索最多两个查询词；每次只收身份和时长都对得上的，有同步歌词的优先，再挑时长最接近的
+pub async fn search_lyrics(
+    client: &LrcLibClient,
+    title: &str,
+    artist: &str,
+    duration_secs: u64,
+) -> Option<LrcLibLyrics> {
+    if duration_secs == 0 {
+        return None;
+    }
+    let expected_ms = duration_secs.saturating_mul(1000);
+    for query in lookup_queries(title, artist)
+        .into_iter()
+        .take(MAX_SEARCH_LOOKUP_QUERIES)
+    {
+        let results = match client.search(&query).await {
+            Ok(results) => results,
+            Err(error) => {
+                log::info!(target: "lyrics", "LRCLIB search failed: {error}");
+                return None;
+            }
+        };
+        let mut matches = results
+            .into_iter()
+            .filter_map(normalize)
+            .filter(|found| is_compatible(found, title, artist, duration_secs))
+            .collect::<Vec<_>>();
+        // 稳定排序，条件相同时保留 LRCLIB 的返回顺序
+        matches.sort_by_key(|found| {
+            (
+                found.synced.is_none(),
+                found.duration_ms.abs_diff(expected_ms),
+            )
+        });
+        if let Some(best) = matches.into_iter().next() {
+            return Some(best);
+        }
+    }
+    None
+}
+
+/// 编辑器匹配用的候选：只做记录归一，身份由匹配器打分
+pub async fn search_candidates(
+    client: &LrcLibClient,
+    keyword: &str,
+) -> AppResult<Vec<LrcLibLyrics>> {
+    if keyword.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(client
+        .search(keyword)
+        .await?
+        .into_iter()
+        .filter_map(normalize)
+        .collect())
+}
+
+fn is_compatible(found: &LrcLibLyrics, title: &str, artist: &str, duration_secs: u64) -> bool {
+    is_reliable_identity(title, artist, &found.track_name, &found.artist_name)
+        && duration_compatible(duration_secs.saturating_mul(1000), found.duration_ms)
+}
+
+/// 先清理后的标题和首位歌手，再原样的标题歌手；缺标题或歌手的不查
+fn lookup_variants(title: &str, artist: &str) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    [
+        (clean_track_name(title), clean_artist_name(artist)),
+        (title.trim().to_owned(), artist.trim().to_owned()),
+    ]
+    .into_iter()
+    .filter(|(track, artist)| !track.trim().is_empty() && !artist.trim().is_empty())
+    .filter(|(track, artist)| {
+        seen.insert(format!(
+            "{}|{}",
+            normalize_lookup_text(track),
+            normalize_lookup_text(artist)
+        ))
+    })
+    .collect()
+}
+
+/// 各变体的「标题 歌手」，再各变体标题，最后原标题，按规整后去重
+fn lookup_queries(title: &str, artist: &str) -> Vec<String> {
+    let variants = lookup_variants(title, artist);
+    let mut seen = HashSet::new();
+    variants
+        .iter()
+        .map(|(track, artist)| format!("{track} {artist}"))
+        .chain(variants.iter().map(|(track, _)| track.clone()))
+        .chain(std::iter::once(title.trim().to_owned()))
+        .filter(|query| !query.trim().is_empty() && seen.insert(normalize_lookup_text(query)))
+        .collect()
+}
+
+/// 去掉 (Official Video)、[Lyrics]、【…】和「- Official」这类视频标题后缀
+fn clean_track_name(value: &str) -> String {
+    static DESCRIPTOR: OnceLock<Regex> = OnceLock::new();
+    static SUFFIX: OnceLock<Regex> = OnceLock::new();
+    let descriptor = DESCRIPTOR.get_or_init(|| {
+        Regex::new(r"(?i)\s*(?:\(.*?(?:official|video|audio|lyrics?|visualizer|hd|hq|4k).*?\)|\[.*?(?:official|video|audio|lyrics?|visualizer|hd|hq|4k).*?\]|【.*?】)")
+            .unwrap()
+    });
+    let suffix =
+        SUFFIX.get_or_init(|| Regex::new(r"(?i)\s*-\s*(?:official|video|audio|lyrics?)$").unwrap());
+    let cleaned = descriptor.replace_all(value.trim(), "");
+    suffix.replace(&cleaned, "").trim().to_owned()
+}
+
+/// 只留 feat/with/x/&/and 之前的首位歌手
+fn clean_artist_name(value: &str) -> String {
+    static SEPARATOR: OnceLock<Regex> = OnceLock::new();
+    SEPARATOR
+        .get_or_init(|| {
+            Regex::new(r"(?i)\s+(?:feat\.?|ft\.?|featuring|with)\s+|\s+[xX]\s+|\s*&\s*|\s+and\s+")
+                .unwrap()
+        })
+        .splitn(value.trim(), 2)
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn normalize_lookup_text(value: &str) -> String {
+    static NON_WORD: OnceLock<Regex> = OnceLock::new();
+    let lowered = value.nfkc().collect::<String>().to_lowercase();
+    NON_WORD
+        .get_or_init(|| Regex::new(r"[^\p{L}\p{N}]+").unwrap())
+        .replace_all(&lowered, " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lyrics::external::tests::{fixture_server, Requests};
+    use neri_platform::api::transport::FallbackHttp;
+
+    fn fixture(bodies: &[&str]) -> (LrcLibClient, Requests) {
+        let (base, requests, _) =
+            fixture_server(bodies.iter().map(|body| body.to_string()).collect());
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = LrcLibClient::with_transport(FallbackHttp::new(&http, "lrclib-test"))
+            .with_base_url(base);
+        (client, requests)
+    }
+
+    fn requested(requests: &Requests, name: &str) -> Vec<String> {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|request| {
+                let target = request.split_whitespace().nth(1)?;
+                url::Url::parse(&format!("http://fixture{target}"))
+                    .ok()?
+                    .query_pairs()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.into_owned())
+            })
+            .collect()
+    }
+
+    fn record(track: &str, artist: &str, duration: u32, synced: &str) -> String {
+        serde_json::json!({
+            "trackName": track, "artistName": artist, "duration": duration, "syncedLyrics": synced
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn search_skips_an_unrelated_first_result_and_keeps_a_nearby_match() {
+        let body = format!(
+            "[{},{}]",
+            record("Signal", "Artist One", 240, "[00:00.00]wrong"),
+            record("Signal", "Artist One", 188, "[00:00.00]matched"),
+        );
+        let (client, _) = fixture(&[&body]);
+        let found = search_lyrics(&client, "Signal", "Artist One", 180).await;
+        assert_eq!(found.unwrap().synced.as_deref(), Some("[00:00.00]matched"));
+    }
+
+    #[tokio::test]
+    async fn get_rejects_metadata_from_another_artist() {
+        let body = record("Signal", "Another Artist", 180, "[00:00.00]wrong");
+        let (client, _) = fixture(&[&body]);
+        assert_eq!(get_lyrics(&client, "Signal", "Artist One", 180).await, None);
+    }
+
+    #[tokio::test]
+    async fn get_queries_the_cleaned_title_and_primary_artist() {
+        let body = record("Signal", "Artist One", 180, "[00:00.00]matched");
+        let (client, requests) = fixture(&[&body]);
+        let found = get_lyrics(
+            &client,
+            "Signal (Official Video)",
+            "Artist One feat. Guest",
+            180,
+        )
+        .await;
+        assert_eq!(found.unwrap().synced.as_deref(), Some("[00:00.00]matched"));
+        assert_eq!(requested(&requests, "track_name"), ["Signal"]);
+        assert_eq!(requested(&requests, "artist_name"), ["Artist One"]);
+        assert_eq!(requested(&requests, "duration"), ["180"]);
+    }
+
+    #[tokio::test]
+    async fn collapsed_synced_lyrics_fall_back_to_plain_text() {
+        let collapsed = "[00:00.00]First line\n[00:00.00]Second line\n[00:00.00]Third line";
+        let with_plain = serde_json::json!({
+            "trackName": "Hello", "artistName": "Artist One", "duration": 180,
+            "syncedLyrics": collapsed, "plainLyrics": "First line\nSecond line\nThird line"
+        })
+        .to_string();
+        let (client, _) = fixture(&[&with_plain]);
+        let found = get_lyrics(&client, "Hello", "Artist One", 180)
+            .await
+            .unwrap();
+        assert_eq!(found.synced, None);
+        assert_eq!(
+            found.plain.as_deref(),
+            Some("First line\nSecond line\nThird line")
+        );
+        assert!(!found.plain_recovered);
+
+        let (client, _) = fixture(&[&record("Hello", "Artist One", 180, collapsed)]);
+        let found = get_lyrics(&client, "Hello", "Artist One", 180)
+            .await
+            .unwrap();
+        assert_eq!(found.synced, None);
+        assert_eq!(
+            found.plain.as_deref(),
+            Some("First line\nSecond line\nThird line")
+        );
+        assert!(found.plain_recovered, "从塌缩时间轴恢复的纯文本要标出来");
+
+        let progressing = "[00:00.00]First line\n[00:12.50]Second line\n[00:25.00]Third line";
+        let (client, _) = fixture(&[&record("Hello", "Artist One", 180, progressing)]);
+        let found = get_lyrics(&client, "Hello", "Artist One", 180)
+            .await
+            .unwrap();
+        assert_eq!(found.synced.as_deref(), Some(progressing));
+    }
+
+    #[tokio::test]
+    async fn search_caps_and_deduplicates_lookup_queries() {
+        let (client, requests) = fixture(&["[]", "[]", "[]"]);
+        assert_eq!(
+            search_lyrics(
+                &client,
+                "Signal (Official Video)",
+                "Artist One feat. Guest",
+                180
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            requested(&requests, "q"),
+            [
+                "Signal Artist One",
+                "Signal (Official Video) Artist One feat. Guest"
+            ]
+        );
+
+        let (client, requests) = fixture(&["[]", "[]", "[]"]);
+        assert_eq!(
+            search_lyrics(&client, " Signal ", " Artist One ", 180).await,
+            None
+        );
+        assert_eq!(requested(&requests, "q"), ["Signal Artist One", "Signal"]);
+
+        let (client, requests) = fixture(&["[]", "[]"]);
+        assert_eq!(search_lyrics(&client, " Signal ", "  ", 180).await, None);
+        assert_eq!(requested(&requests, "q"), ["Signal"]);
+    }
+
+    #[tokio::test]
+    async fn lookups_without_duration_or_identity_send_no_request() {
+        let (client, requests) = fixture(&["[]"]);
+        assert_eq!(get_lyrics(&client, "Signal", "Artist One", 0).await, None);
+        assert_eq!(
+            search_lyrics(&client, "Signal", "Artist One", 0).await,
+            None
+        );
+        assert_eq!(get_lyrics(&client, "  ", "Artist One", 180).await, None);
+        assert_eq!(get_lyrics(&client, "Signal", "  ", 180).await, None);
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_only_requests_the_first_variant_when_nothing_usable_returns() {
+        for body in [
+            "{}".to_owned(),
+            r#"{"trackName":"Signal","artistName":"Artist One","duration":180}"#.to_owned(),
+            record("Signal", "Artist One", 180, "Lyrics without timestamps"),
+        ] {
+            let (client, requests) = fixture(&[&body, &body]);
+            assert_eq!(
+                get_lyrics(
+                    &client,
+                    "Signal (Official Video)",
+                    "Artist One feat. Guest",
+                    180
+                )
+                .await,
+                None
+            );
+            assert_eq!(requested(&requests, "track_name"), ["Signal"], "{body}");
+        }
+
+        let (client, requests) = fixture(&["{}"]);
+        assert_eq!(
+            get_lyrics(&client, " (Official Video) ", " Artist One ", 180).await,
+            None
+        );
+        assert_eq!(
+            requested(&requests, "track_name"),
+            ["(Official Video)"],
+            "清理后标题为空时用原标题"
+        );
+    }
+
+    #[tokio::test]
+    async fn failures_stop_without_trying_later_queries() {
+        let (client, requests) = fixture(&["not json", "[]"]);
+        assert_eq!(
+            search_lyrics(
+                &client,
+                "Signal (Official Video)",
+                "Artist One feat. Guest",
+                180
+            )
+            .await,
+            None
+        );
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn search_prefers_synced_lyrics_then_the_closest_duration() {
+        let body = format!(
+            "[{},{},{},{}]",
+            serde_json::json!({"trackName":"Signal","artistName":"Artist One","duration":180,"plainLyrics":"Exact duration plain lyrics"}),
+            record(
+                "Signal",
+                "Artist One",
+                184,
+                "[00:01.00]Farther synced lyrics"
+            ),
+            record(
+                "Signal",
+                "Artist One",
+                182,
+                "[00:01.00]First nearest synced lyrics"
+            ),
+            record(
+                "Signal",
+                "Artist One",
+                178,
+                "[00:01.00]Second nearest synced lyrics"
+            ),
+        );
+        let (client, requests) = fixture(&[&body]);
+        let found = search_lyrics(
+            &client,
+            "Signal (Official Video)",
+            "Artist One feat. Guest",
+            180,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            found.synced.as_deref(),
+            Some("[00:01.00]First nearest synced lyrics")
+        );
+        assert_eq!(found.duration_ms, 182_000);
+        assert_eq!(requested(&requests, "q"), ["Signal Artist One"]);
+    }
+
+    #[tokio::test]
+    async fn editor_candidates_keep_plain_lyrics_and_drop_unusable_records() {
+        let body = serde_json::json!([
+            {"trackName":"Missing","artistName":"Artist One","duration":180},
+            {"trackName":"Invalid timeline","artistName":"Artist One","duration":180,"syncedLyrics":"Lyrics without timestamps"},
+            {"trackName":"Plain only","artistName":"Artist Two","duration":210,"plainLyrics":"Original plain lyrics"}
+        ])
+        .to_string();
+        let (client, _) = fixture(&[&body]);
+        assert_eq!(
+            search_candidates(&client, "Signal").await.unwrap(),
+            [LrcLibLyrics {
+                track_name: "Plain only".into(),
+                artist_name: "Artist Two".into(),
+                duration_ms: 210_000,
+                synced: None,
+                plain: Some("Original plain lyrics".into()),
+                plain_recovered: false,
+            }]
+        );
+    }
+}
