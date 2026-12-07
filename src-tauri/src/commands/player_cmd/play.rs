@@ -306,8 +306,7 @@ pub async fn play_url(
     let referer = playback_referer(&url);
 
     let start = std::time::Instant::now();
-    let resp = state
-        .http()
+    let resp = media_client(&state, &url)
         .get(&url)
         .header("Referer", referer)
         .header("User-Agent", playback_user_agent(&url))

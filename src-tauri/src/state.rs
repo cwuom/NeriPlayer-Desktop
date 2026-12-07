@@ -22,7 +22,8 @@ const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// （半开 TCP、服务器停止发数据）才会在 30s 后报错，让上层可重试。
 /// 刻意不设总超时（`.timeout()`），否则会杀掉正常的长流式请求
 const HTTP_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// 经代理时一次 TLS 握手就要 2 秒左右：连接留在池里供下一首、下一次 Range 复用，并用心跳保活
+/// 经代理时一次 TLS 握手就要 2 秒左右，连接留在池里供下一首、下一次 Range 复用。
+/// API 连接协商到 HTTP/2 时用 PING 保活；取流连接只走 HTTP/1.1，只有 TCP keepalive
 const HTTP_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const HTTP_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -36,6 +37,21 @@ fn api_client_builder(jar: Arc<reqwest::cookie::Jar>) -> reqwest::ClientBuilder 
         .tcp_keepalive(HTTP_KEEPALIVE_INTERVAL)
         .http2_keep_alive_interval(HTTP_KEEPALIVE_INTERVAL)
         .http2_keep_alive_while_idle(true)
+}
+
+/// 只走 HTTP/1.1 的客户端：取流/下载用它，HTTP/2 流被重置时也用它重发
+///
+/// 远程读取靠多条并发 Range 请求掩盖单连接吞吐不足，协商成 HTTP/2 会被并到一条 TCP 连接上，
+/// 这条路径的 HTTP/2 表现没有实测，先保持原来的 HTTP/1.1
+fn build_http1_client(
+    jar: Arc<reqwest::cookie::Jar>,
+    no_proxy: bool,
+) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = api_client_builder(jar).http1_only();
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder.build()
 }
 
 pub struct DownloadTaskControl {
@@ -62,6 +78,9 @@ pub struct AppState {
     pub http: parking_lot::RwLock<reqwest::Client>,
     sync_http: parking_lot::RwLock<reqwest::Client>,
     sync_alt_http: parking_lot::RwLock<reqwest::Client>,
+    /// 与 http / alt_http 代理设置分别相同、只走 HTTP/1.1 的客户端
+    http1: parking_lot::RwLock<reqwest::Client>,
+    alt_http1: parking_lot::RwLock<reqwest::Client>,
     bypass_system_proxy: AtomicBool,
     /// 共享 Cookie Jar：允许外部注入持久化登录 Cookie
     pub cookie_jar: Arc<reqwest::cookie::Jar>,
@@ -121,6 +140,13 @@ impl AppState {
             sync_alt_http: parking_lot::RwLock::new(
                 Self::build_sync_http(false).expect("Failed to create fallback sync HTTP client"),
             ),
+            http1: parking_lot::RwLock::new(
+                build_http1_client(jar.clone(), true).expect("Failed to create HTTP/1.1 client"),
+            ),
+            alt_http1: parking_lot::RwLock::new(
+                build_http1_client(jar.clone(), false)
+                    .expect("Failed to create fallback HTTP/1.1 client"),
+            ),
             bypass_system_proxy: AtomicBool::new(true),
             cookie_jar: jar,
             auth: Mutex::new(AuthState::default()),
@@ -165,6 +191,14 @@ impl AppState {
         if let Ok(client) = Self::build_sync_http(!bypass_proxy) {
             *self.sync_alt_http.write() = client;
         }
+        if let Ok(client) = build_http1_client(self.cookie_jar.clone(), bypass_proxy) {
+            *self.http1.write() = client;
+        }
+        if let Ok(client) = build_http1_client(self.cookie_jar.clone(), !bypass_proxy) {
+            *self.alt_http1.write() = client;
+        }
+        // 「哪条路通」是按旧的代理设置得出的，换了设置要重新试
+        neri_platform::api::transport::forget_routes();
     }
 
     fn build_sync_http(bypass_proxy: bool) -> Result<reqwest::Client, reqwest::Error> {
@@ -190,10 +224,11 @@ impl AppState {
     }
 
     pub fn hls_transport(&self) -> neri_platform::api::transport::FallbackHttp {
+        // HLS 地址和直链一样由 YouTube 播放解析签出，要沿用它实际走通的路由
         neri_platform::api::transport::FallbackHttp::with_fallback(
             &self.sync_http(),
             &self.sync_alt_http.read().clone(),
-            "youtube_hls",
+            "youtube-playback",
         )
     }
 
@@ -210,6 +245,17 @@ impl AppState {
         self.alt_http.read().clone()
     }
 
+    /// 取流、下载用的客户端：按该平台 API 实际走通的路由选代理设置
+    ///
+    /// 直链常绑定解析时的出口，API 靠兜底才通时取流也要走兜底，否则能解析却播不了
+    pub fn media_http(&self, route: Option<&str>) -> reqwest::Client {
+        if route.is_some_and(neri_platform::api::transport::prefers_fallback_route) {
+            self.alt_http1.read().clone()
+        } else {
+            self.http1.read().clone()
+        }
+    }
+
     /// 带代理兜底的传输通道
     ///
     /// 平台客户端一律经由它构造，代理配错或必须走代理两种情况都能自愈。
@@ -219,6 +265,7 @@ impl AppState {
             &self.alt_http(),
             target,
         )
+        .with_http1_retry(&self.http1.read().clone(), &self.alt_http1.read().clone())
     }
 
     pub fn auth_http_clients(
@@ -238,9 +285,8 @@ impl AppState {
 
     pub fn netease(&self) -> neri_platform::api::netease::client::NeteaseClient {
         let csrf = neri_platform::auth::cookie_jar::read_netease_csrf(&self.cookie_jar);
-        neri_platform::api::netease::client::NeteaseClient::with_fallback(
-            &self.http(),
-            &self.alt_http(),
+        neri_platform::api::netease::client::NeteaseClient::with_transport(
+            self.transport("netease"),
         )
         .with_csrf(csrf)
         .with_cookie_jar(self.cookie_jar.clone())

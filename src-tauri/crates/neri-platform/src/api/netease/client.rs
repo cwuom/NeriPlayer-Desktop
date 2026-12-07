@@ -790,10 +790,14 @@ impl NeteaseClient {
     async fn song_url_eapi_post(&self, params: &Value) -> AppResult<Value> {
         let body = serde_json::to_string(params)?;
         let encrypted = crypto::eapi_encrypt(SONG_URL_PATH, &body);
-        let response = self
-            .send_with_fallback(|client| Self::build_song_url_eapi_request(client, &encrypted))
-            .await?;
-        parse_json_response(response, "netease eapi playback").await
+        // 取流、歌词、专辑详情、心动模式走 fetch_json：HTTP/2 流被重置时改用 HTTP/1.1 重发，
+        // 与 Android 开启 retryHttp1OnStreamReset 的接口一致
+        self.http
+            .fetch_json(
+                |client| Self::build_song_url_eapi_request(client, &encrypted),
+                "netease eapi playback",
+            )
+            .await
     }
 
     /// 获取歌词（plain API，无需加密，最可靠）
@@ -808,16 +812,16 @@ impl NeteaseClient {
 
         log::debug!(target: "netease", "get_lyrics: id={}", song_id);
 
-        let resp = self
-            .send_with_fallback(|client| {
-                client
-                    .get(&url)
-                    .header("User-Agent", USER_AGENT)
-                    .header("Referer", "https://music.163.com")
-            })
-            .await?;
+        let build = |client: &Client| {
+            client
+                .get(&url)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "https://music.163.com")
+        };
 
-        let mut body: Value = parse_json_response(resp, "netease lyrics")
+        let mut body: Value = self
+            .http
+            .fetch_json(build, "netease lyrics")
             .await
             .inspect_err(|error| {
                 log::error!(target: "netease", "lyrics response invalid: {}", error);
@@ -827,15 +831,7 @@ impl NeteaseClient {
         // 避免把临时鉴权过期误报成无歌词
         if body["code"].as_i64() == Some(301) {
             self.ensure_weapi_session().await;
-            let retry_resp = self
-                .send_with_fallback(|client| {
-                    client
-                        .get(&url)
-                        .header("User-Agent", USER_AGENT)
-                        .header("Referer", "https://music.163.com")
-                })
-                .await?;
-            body = parse_json_response(retry_resp, "netease lyrics retry").await?;
+            body = self.http.fetch_json(build, "netease lyrics retry").await?;
         }
 
         let code = body["code"].as_i64().unwrap_or(-1);
@@ -1047,15 +1043,17 @@ impl NeteaseClient {
 
     /// 获取专辑详情
     pub async fn get_album_detail(&self, album_id: u64) -> AppResult<Value> {
-        let resp = self
-            .send_with_fallback(|client| {
-                client
-                    .get(format!("{}/api/v1/album/{}", BASE_URL, album_id))
-                    .header("User-Agent", USER_AGENT)
-                    .header("Referer", "https://music.163.com")
-            })
-            .await?;
-        parse_json_response(resp, "netease album detail").await
+        self.http
+            .fetch_json(
+                |client| {
+                    client
+                        .get(format!("{}/api/v1/album/{}", BASE_URL, album_id))
+                        .header("User-Agent", USER_AGENT)
+                        .header("Referer", "https://music.163.com")
+                },
+                "netease album detail",
+            )
+            .await
     }
 
     /// 获取精品歌单分类标签
@@ -1111,16 +1109,18 @@ impl NeteaseClient {
 
     async fn playmode_eapi_post(&self, params: &Value) -> AppResult<Value> {
         let encrypted = crypto::eapi_encrypt(PLAYMODE_EAPI_PATH, &serde_json::to_string(params)?);
-        let response = self
-            .send_with_fallback(|client| {
-                client
-                    .post(format!("{EAPI_BASE_URL}{PLAYMODE_EAPI_PATH}"))
-                    .header("User-Agent", EAPI_USER_AGENT)
-                    .header("Referer", BASE_URL)
-                    .form(&[("params", encrypted.as_str())])
-            })
-            .await?;
-        parse_json_response(response, "netease eapi playmode").await
+        self.http
+            .fetch_json(
+                |client| {
+                    client
+                        .post(format!("{EAPI_BASE_URL}{PLAYMODE_EAPI_PATH}"))
+                        .header("User-Agent", EAPI_USER_AGENT)
+                        .header("Referer", BASE_URL)
+                        .form(&[("params", encrypted.as_str())])
+                },
+                "netease eapi playmode",
+            )
+            .await
     }
 }
 

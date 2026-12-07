@@ -9,8 +9,9 @@ fn playback_ratios_reject_non_finite_values() {
 }
 
 use super::{
-    balance_centi, claim_generation, is_generation_current, playback_referer, playback_trace_field,
-    stream_length_matches, CachedAudioPlaybackRequest, PlaybackUiTraceRequest,
+    balance_centi, claim_generation, is_generation_current, media_route, playback_referer,
+    playback_trace_field, stream_length_matches, CachedAudioPlaybackRequest,
+    PlaybackUiTraceRequest,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -43,6 +44,33 @@ fn bilibili_edge_hosts_get_the_bilibili_referer() {
         playback_referer("https://rr1.googlevideo.com/videoplayback"),
         "https://music.youtube.com"
     );
+}
+
+#[test]
+fn media_urls_follow_the_route_of_the_platform_that_resolved_them() {
+    // 标签必须与各平台客户端 FallbackHttp 的 target 一致，否则取流读不到 API 记下的路由
+    for (url, route) in [
+        ("https://m701.music.126.net/a/b.flac", Some("netease")),
+        ("https://m10.music.126.net/a.mp3", Some("netease")),
+        (
+            "https://rr1---sn-x.googlevideo.com/videoplayback",
+            Some("youtube-playback"),
+        ),
+        (
+            "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s",
+            Some("bilibili"),
+        ),
+        (
+            "https://b-demo.edge.mountaintoys.cn/upgcxcode/a.m4s",
+            Some("bilibili"),
+        ),
+        ("https://ws.stream.qqmusic.qq.com/C400a.m4a", Some("qq")),
+        ("https://example.com/music.126.net.mp3", None),
+        ("http://192.168.1.2:8080/audio", None),
+        ("not a url", None),
+    ] {
+        assert_eq!(media_route(url), route, "{url}");
+    }
 }
 
 #[test]

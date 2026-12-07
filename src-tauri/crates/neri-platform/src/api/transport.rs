@@ -5,7 +5,20 @@
 // 这里统一提供「主客户端失败后用相反代理设置重试一次」的能力，
 // 各平台客户端共用，避免每个平台各写一份。
 
-use reqwest::{Client, RequestBuilder, Response};
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use neri_common::error::{AppError, AppResult};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
+
+/// 成功响应体上限，对齐 Android YOUTUBE_TEXT_RESPONSE_MAX_BYTES；
+/// 远大于正常的大响应（超长歌单的 browse 结果），只拦异常或被劫持的超大页面
+const MAX_TEXT_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// 错误响应只用来做摘要，对齐 Android YOUTUBE_ERROR_RESPONSE_MAX_BYTES
+const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
+/// 兜底路由走通后优先用它的时长；过期后回头再试一次主路由，网络恢复时能回到用户选的设置
+const ROUTE_MEMORY_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// 是否属于「换个代理设置可能就通」的失败
 ///
@@ -15,14 +28,90 @@ pub fn is_transport_failure(error: &reqwest::Error) -> bool {
     error.is_connect() || error.is_timeout() || (error.is_request() && !error.is_decode())
 }
 
+/// 是否说明这条路由本身不通，只有这类失败才值得记住换路
+///
+/// HTTP/2 流重置、连接中途被断这类请求级错误与出口无关，记下来会把后续请求都引到另一条路上
+fn is_route_failure(error: &reqwest::Error) -> bool {
+    error.is_connect() || error.is_timeout()
+}
+
+/// HTTP/2 流是否被以 CANCEL 或 REFUSED_STREAM 重置（对齐 Android isTransientHttp2StreamReset）
+///
+/// 沿 source 链找 hyper 包在里面的 h2::Error；其它错误码不当作可重试
+pub fn is_transient_h2_stream_reset(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(cause) = current {
+        let reason = cause
+            .downcast_ref::<h2::Error>()
+            .and_then(h2::Error::reason);
+        if reason == Some(h2::Reason::CANCEL) || reason == Some(h2::Reason::REFUSED_STREAM) {
+            return true;
+        }
+        current = cause.source();
+    }
+    false
+}
+
+/// 每个平台最近一次确认「主路由不通、兜底路由能通」的时间
+///
+/// 按 FallbackHttp 的 target 而不是主机名记：API 与 CDN 主机不同，而直链常绑定解析时的出口，
+/// 取流和下载要按平台沿用 API 实际走通的那条路
+#[derive(Default)]
+struct RouteMemory {
+    fallback_since: parking_lot::Mutex<HashMap<&'static str, Instant>>,
+}
+
+impl RouteMemory {
+    fn prefers_fallback(&self, target: &str, now: Instant) -> bool {
+        self.fallback_since
+            .lock()
+            .get(target)
+            .is_some_and(|since| now.saturating_duration_since(*since) < ROUTE_MEMORY_TTL)
+    }
+
+    fn remember(&self, target: &'static str, fallback_works: bool, now: Instant) {
+        let mut routes = self.fallback_since.lock();
+        if fallback_works {
+            routes.insert(target, now);
+        } else {
+            routes.remove(target);
+        }
+    }
+
+    fn clear(&self) {
+        self.fallback_since.lock().clear();
+    }
+}
+
+static ROUTE_MEMORY: LazyLock<RouteMemory> = LazyLock::new(RouteMemory::default);
+
+/// 该平台最近是否确认要走兜底路由；取流、下载据此挑客户端，与解析直链时的出口保持一致
+pub fn prefers_fallback_route(target: &str) -> bool {
+    ROUTE_MEMORY.prefers_fallback(target, Instant::now())
+}
+
+/// 代理设置变了，按旧设置得出的路由结论都不再成立
+pub fn forget_routes() {
+    ROUTE_MEMORY.clear();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Primary,
+    Fallback,
+}
+
 /// 带代理兜底的 HTTP 通道
 #[derive(Clone)]
 pub struct FallbackHttp {
     primary: Client,
     /// 代理设置与 primary 相反；None 表示不做兜底
     fallback: Option<Client>,
-    /// 日志标签，用于区分是哪个平台在兜底
+    /// 分别与 primary / fallback 代理设置相同、只走 HTTP/1.1 的客户端，HTTP/2 流被重置时重发用
+    http1: Option<(Client, Client)>,
+    /// 日志标签，同时是路由记忆的键
     target: &'static str,
+    routes: &'static RouteMemory,
 }
 
 impl FallbackHttp {
@@ -30,16 +119,23 @@ impl FallbackHttp {
         Self {
             primary: primary.clone(),
             fallback: None,
+            http1: None,
             target,
+            routes: &ROUTE_MEMORY,
         }
     }
 
     pub fn with_fallback(primary: &Client, fallback: &Client, target: &'static str) -> Self {
         Self {
-            primary: primary.clone(),
             fallback: Some(fallback.clone()),
-            target,
+            ..Self::new(primary, target)
         }
+    }
+
+    /// 附上与主、兜底客户端代理设置分别相同的 HTTP/1.1 客户端，供 `fetch_json` 重发
+    pub fn with_http1_retry(mut self, primary: &Client, fallback: &Client) -> Self {
+        self.http1 = Some((primary.clone(), fallback.clone()));
+        self
     }
 
     /// 主客户端，供不需要兜底或需要自行构造请求的调用方使用
@@ -55,7 +151,9 @@ impl FallbackHttp {
         &self,
         build: impl Fn(&Client) -> RequestBuilder,
     ) -> Result<Response, reqwest::Error> {
-        self.send_with_predicate(build, is_transport_failure).await
+        self.send_routed(&build, is_transport_failure, false)
+            .await
+            .map(|(response, _)| response)
     }
 
     /// 发送非幂等写请求；只在连接建立阶段失败时换代理重试一次
@@ -67,32 +165,124 @@ impl FallbackHttp {
         &self,
         build: impl Fn(&Client) -> RequestBuilder,
     ) -> Result<Response, reqwest::Error> {
-        self.send_with_predicate(build, |error| error.is_connect())
+        self.send_routed(&build, |error| error.is_connect(), false)
             .await
+            .map(|(response, _)| response)
     }
 
-    async fn send_with_predicate(
+    /// 发送幂等读请求并按上限读出 JSON
+    ///
+    /// 对齐 Android retryHttp1OnStreamReset：发送或读 body 时 HTTP/2 流被重置，
+    /// 就在同一条路由上用 HTTP/1.1 客户端重发一次。只给 Android 同样开启的接口用。
+    pub async fn fetch_json<T: serde::de::DeserializeOwned>(
         &self,
         build: impl Fn(&Client) -> RequestBuilder,
+        context: &str,
+    ) -> AppResult<T> {
+        let (response, route) = self.send_routed(&build, is_transport_failure, true).await?;
+        let body = match (read_text_limited(response).await, self.http1_client(route)) {
+            (Err(failure), Some(http1)) if failure.is_h2_stream_reset() => {
+                log::warn!(
+                    target: "transport",
+                    "{} HTTP/2 stream reset while reading the body, retrying with HTTP/1.1: {}",
+                    self.target,
+                    failure.describe(),
+                );
+                let response = build(http1)
+                    .send()
+                    .await
+                    .map_err(reqwest::Error::without_url)?;
+                read_text_limited(response).await
+            }
+            (body, _) => body,
+        };
+        json_from_body(body, context)
+    }
+
+    fn http1_client(&self, route: Route) -> Option<&Client> {
+        self.http1.as_ref().map(|(primary, fallback)| match route {
+            Route::Primary => primary,
+            Route::Fallback => fallback,
+        })
+    }
+
+    async fn send_routed<B: Fn(&Client) -> RequestBuilder>(
+        &self,
+        build: &B,
         retryable: impl Fn(&reqwest::Error) -> bool,
+        http1_on_reset: bool,
+    ) -> Result<(Response, Route), reqwest::Error> {
+        let Some(fallback) = self.fallback.as_ref() else {
+            let response = self
+                .attempt(Route::Primary, &self.primary, build, http1_on_reset)
+                .await?;
+            return Ok((response, Route::Primary));
+        };
+        let mut order = [(Route::Primary, &self.primary), (Route::Fallback, fallback)];
+        if self.routes.prefers_fallback(self.target, Instant::now()) {
+            order.reverse();
+        }
+        let [(first, first_client), (second, second_client)] = order;
+        let error = match self
+            .attempt(first, first_client, build, http1_on_reset)
+            .await
+        {
+            Ok(response) => return Ok((response, first)),
+            Err(error) => error,
+        };
+        if !retryable(&error) {
+            return Err(error);
+        }
+        log::warn!(
+            target: "transport",
+            "{} {} transport failed, retrying with the opposite proxy setting: {}",
+            self.target,
+            if first == Route::Primary { "primary" } else { "remembered fallback" },
+            describe_error(&error),
+        );
+        let response = self
+            .attempt(second, second_client, build, http1_on_reset)
+            .await?;
+        if is_route_failure(&error) {
+            self.routes
+                .remember(self.target, second == Route::Fallback, Instant::now());
+        }
+        Ok((response, second))
+    }
+
+    async fn attempt<B: Fn(&Client) -> RequestBuilder>(
+        &self,
+        route: Route,
+        client: &Client,
+        build: &B,
+        http1_on_reset: bool,
     ) -> Result<Response, reqwest::Error> {
-        let error = match build(&self.primary).send().await {
+        let error = match build(client).send().await {
             Ok(response) => return Ok(response),
             Err(error) => error.without_url(),
         };
-        let Some(fallback) = self.fallback.as_ref().filter(|_| retryable(&error)) else {
+        let http1 = self
+            .http1_client(route)
+            .filter(|_| http1_on_reset && is_transient_h2_stream_reset(&error));
+        let Some(http1) = http1 else {
             return Err(error);
         };
         log::warn!(
             target: "transport",
-            "{} primary transport failed, retrying with the opposite proxy setting: {}",
+            "{} HTTP/2 stream reset, retrying with HTTP/1.1: {}",
             self.target,
             describe_error(&error),
         );
-        build(fallback)
+        build(http1)
             .send()
             .await
             .map_err(reqwest::Error::without_url)
+    }
+
+    #[cfg(test)]
+    fn with_routes(mut self, routes: &'static RouteMemory) -> Self {
+        self.routes = routes;
+        self
     }
 }
 
@@ -119,18 +309,110 @@ pub fn describe_error(error: &reqwest::Error) -> String {
 ///   界面只会渲染成空列表，整条链路不报错（YouTube 云端歌单就栽在这里）
 /// - 返回 HTML 错误页时，用户看到的是「Parse error: expected value」，
 ///   完全指不到真正的问题
+///
+/// 响应体按上限读取，代理返回的超大页面不会被整个读进内存
 pub async fn parse_json_response<T: serde::de::DeserializeOwned>(
     response: Response,
     context: &str,
-) -> Result<T, neri_common::error::AppError> {
-    use neri_common::error::AppError;
+) -> AppResult<T> {
+    json_from_body(read_text_limited(response).await, context)
+}
 
+enum BodyFailure {
+    Read(reqwest::Error),
+    /// 成功响应超过上限；Some 为 Content-Length 声明的长度
+    TooLarge(Option<u64>),
+    /// body 没报错就结束了，但短于 Content-Length 声明的长度
+    Truncated {
+        expected: u64,
+        received: usize,
+    },
+}
+
+impl BodyFailure {
+    /// 读 body 时 HTTP/2 流被重置
+    ///
+    /// hyper 把读 body 时收到的 CANCEL / NO_ERROR 重置当成正常结束，不会报错，
+    /// 只能从 body 短于声明长度看出来；HTTP/1.1 提前断开 hyper 会直接报错，到不了 Truncated
+    fn is_h2_stream_reset(&self) -> bool {
+        match self {
+            Self::Read(error) => is_transient_h2_stream_reset(error),
+            Self::Truncated { .. } => true,
+            Self::TooLarge(_) => false,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::Read(error) => describe_error(error),
+            Self::TooLarge(declared) => format!(
+                "response exceeds {MAX_TEXT_RESPONSE_BYTES} bytes{}",
+                declared
+                    .map(|length| format!(" (declared {length})"))
+                    .unwrap_or_default()
+            ),
+            Self::Truncated { expected, received } => {
+                format!("body ended after {received} of {expected} bytes")
+            }
+        }
+    }
+}
+
+/// 成功响应超过上限直接报错（先看 Content-Length，再边读边计数）；错误响应只读开头一段做摘要
+async fn read_text_limited(mut response: Response) -> Result<(StatusCode, String), BodyFailure> {
     let status = response.status();
-    let body = response.text().await.map_err(|error| {
-        AppError::Api(format!(
+    let limit = if status.is_success() {
+        MAX_TEXT_RESPONSE_BYTES
+    } else {
+        MAX_ERROR_RESPONSE_BYTES
+    };
+    let declared = response.content_length();
+    if let Some(declared) = declared.filter(|length| status.is_success() && *length > limit as u64)
+    {
+        return Err(BodyFailure::TooLarge(Some(declared)));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| BodyFailure::Read(error.without_url()))?
+    {
+        let room = limit - body.len();
+        if chunk.len() > room {
+            if status.is_success() {
+                return Err(BodyFailure::TooLarge(None));
+            }
+            body.extend_from_slice(&chunk[..room]);
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if let Some(expected) =
+        declared.filter(|expected| status.is_success() && (body.len() as u64) < *expected)
+    {
+        return Err(BodyFailure::Truncated {
+            expected,
+            received: body.len(),
+        });
+    }
+    // JSON 只能是 UTF-8；与 reqwest text() 一样去掉 BOM、非法字节替换成 U+FFFD
+    let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&body);
+    Ok((status, String::from_utf8_lossy(body).into_owned()))
+}
+
+fn json_from_body<T: serde::de::DeserializeOwned>(
+    body: Result<(StatusCode, String), BodyFailure>,
+    context: &str,
+) -> AppResult<T> {
+    let (status, body) = body.map_err(|failure| match failure {
+        BodyFailure::Read(error) => {
+            AppError::Api(format!("{context}: failed to read body: {error}"))
+        }
+        BodyFailure::TooLarge(_) => AppError::Api(format!("{context}: {}", failure.describe())),
+        BodyFailure::Truncated { .. } => AppError::Api(format!(
             "{context}: failed to read body: {}",
-            error.without_url()
-        ))
+            failure.describe()
+        )),
     })?;
 
     if !status.is_success() {
@@ -168,7 +450,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
     /// 测试必须绕开系统代理：mock server 监听回环地址
     fn client() -> Client {
@@ -359,5 +641,434 @@ mod tests {
             .unwrap_err();
 
         assert!(is_transport_failure(&error));
+    }
+
+    /// 每个用例独立的路由记忆，避免并行用例改写进程级记忆
+    fn isolated_routes() -> &'static RouteMemory {
+        Box::leak(Box::default())
+    }
+
+    /// 只接连接、从不回包，模拟出口不通的代理；返回地址与连接计数
+    async fn black_hole() -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                held.push(socket);
+            }
+        });
+        (format!("http://{address}"), hits)
+    }
+
+    /// 经由 `proxy` 出网的客户端；代理不回包时很快超时，等同于这条路由不通
+    fn routed_through(proxy: &str) -> Client {
+        Client::builder()
+            .proxy(reqwest::Proxy::http(proxy).unwrap())
+            .timeout(Duration::from_millis(300))
+            .build()
+            .unwrap()
+    }
+
+    /// 读完请求头就断开，不回任何响应
+    async fn hang_up_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0_u8; 1024];
+                let _ = socket.read(&mut buffer).await;
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn working_fallback_route_is_remembered_per_target() {
+        let (dead_proxy, dead_hits) = black_hole().await;
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        let (primary, fallback) = (routed_through(&dead_proxy), client());
+        // 每次新建通道，与 AppState::transport() 的用法一致：记忆跨实例共享
+        let transport =
+            |target| FallbackHttp::with_fallback(&primary, &fallback, target).with_routes(routes);
+
+        for _ in 0..2 {
+            let response = transport("route-test")
+                .send(|client| client.get(&url))
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+        }
+
+        assert_eq!(
+            dead_hits.load(Ordering::SeqCst),
+            1,
+            "second request must go straight to the route that worked"
+        );
+        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+        assert!(routes.prefers_fallback("route-test", Instant::now()));
+
+        // 结论只属于这个平台，别的平台照常先走主路由
+        transport("other-target")
+            .send(|client| client.get(&url))
+            .await
+            .unwrap();
+        assert_eq!(dead_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn remembered_route_is_dropped_once_it_stops_working() {
+        let (dead_proxy, dead_hits) = black_hole().await;
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        routes.remember("route-test", true, Instant::now());
+        let transport =
+            FallbackHttp::with_fallback(&client(), &routed_through(&dead_proxy), "route-test")
+                .with_routes(routes);
+
+        for _ in 0..2 {
+            transport.send(|client| client.get(&url)).await.unwrap();
+        }
+
+        assert_eq!(dead_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+        assert!(!routes.prefers_fallback("route-test", Instant::now()));
+    }
+
+    #[tokio::test]
+    async fn request_level_failures_do_not_switch_the_remembered_route() {
+        // 连上之后被断开与出口无关：照旧换路重试一次，但不能记成「主路由不通」
+        let hang_up = hang_up_server().await;
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        let transport =
+            FallbackHttp::with_fallback(&client(), &client(), "route-test").with_routes(routes);
+        let attempt = AtomicUsize::new(0);
+
+        transport
+            .send(|client| {
+                if attempt.fetch_add(1, Ordering::SeqCst) == 0 {
+                    client.get(&hang_up)
+                } else {
+                    client.get(&url)
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(attempt.load(Ordering::SeqCst), 2);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 1);
+        assert!(!routes.prefers_fallback("route-test", Instant::now()));
+    }
+
+    #[test]
+    fn remembered_routes_expire_and_can_be_forgotten() {
+        let routes = RouteMemory::default();
+        let since = Instant::now();
+        routes.remember("route-test", true, since);
+
+        assert!(routes.prefers_fallback(
+            "route-test",
+            since + ROUTE_MEMORY_TTL - Duration::from_secs(1)
+        ));
+        assert!(!routes.prefers_fallback("route-test", since + ROUTE_MEMORY_TTL));
+
+        routes.clear();
+        assert!(!routes.prefers_fallback("route-test", since));
+    }
+
+    /// 模拟 hyper 把 h2::Error 包在自己的错误里
+    #[derive(Debug)]
+    struct Wrapped(Box<dyn std::error::Error + Send + Sync>);
+
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("wrapped")
+        }
+    }
+
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(self.0.as_ref())
+        }
+    }
+
+    #[test]
+    fn only_cancelled_or_refused_h2_streams_are_transient_resets() {
+        for reason in [h2::Reason::REFUSED_STREAM, h2::Reason::CANCEL] {
+            assert!(is_transient_h2_stream_reset(&h2::Error::from(reason)));
+        }
+        for reason in [h2::Reason::PROTOCOL_ERROR, h2::Reason::INTERNAL_ERROR] {
+            assert!(!is_transient_h2_stream_reset(&h2::Error::from(reason)));
+        }
+        let plain = std::io::Error::other("stream was reset: CANCEL");
+        assert!(!is_transient_h2_stream_reset(&plain));
+    }
+
+    #[test]
+    fn stream_resets_are_found_behind_wrapping_errors() {
+        let refused = h2::Error::from(h2::Reason::REFUSED_STREAM);
+        let nested = Wrapped(Box::new(Wrapped(Box::new(refused))));
+        let unrelated = Wrapped(Box::new(std::io::Error::other("unrelated")));
+
+        assert!(is_transient_h2_stream_reset(&nested));
+        assert!(!is_transient_h2_stream_reset(&unrelated));
+    }
+
+    #[derive(Clone, Copy)]
+    enum H2Reset {
+        /// 还没回响应头就重置
+        BeforeHeaders(h2::Reason),
+        /// 回了响应头和一段 body 之后重置
+        MidBody(h2::Reason),
+    }
+
+    /// 同一端口：HTTP/2（prior knowledge）请求按 `reset` 重置，HTTP/1.1 请求回一个 JSON
+    async fn h2_reset_server(reset: H2Reset) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let h2_hits = Arc::new(AtomicUsize::new(0));
+        let h1_hits = Arc::new(AtomicUsize::new(0));
+        let counters = (Arc::clone(&h2_hits), Arc::clone(&h1_hits));
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let (h2_counter, h1_counter) = (Arc::clone(&counters.0), Arc::clone(&counters.1));
+                tokio::spawn(async move {
+                    let mut prefix = [0_u8; 3];
+                    loop {
+                        match socket.peek(&mut prefix).await {
+                            Ok(read) if read >= prefix.len() => break,
+                            Ok(0) | Err(_) => return,
+                            Ok(_) => tokio::task::yield_now().await,
+                        }
+                    }
+                    if &prefix == b"PRI" {
+                        serve_h2_reset(socket, reset, h2_counter).await;
+                    } else {
+                        h1_counter.fetch_add(1, Ordering::SeqCst);
+                        serve_h1_json(socket).await;
+                    }
+                });
+            }
+        });
+        (format!("http://{address}/song"), h2_hits, h1_hits)
+    }
+
+    async fn serve_h2_reset(socket: TcpStream, reset: H2Reset, hits: Arc<AtomicUsize>) {
+        let Ok(mut connection) = h2::server::handshake(socket).await else {
+            return;
+        };
+        while let Some(Ok((_request, mut respond))) = connection.accept().await {
+            hits.fetch_add(1, Ordering::SeqCst);
+            match reset {
+                H2Reset::BeforeHeaders(reason) => respond.send_reset(reason),
+                H2Reset::MidBody(reason) => {
+                    let response = http::Response::builder()
+                        .header("content-length", r#"{"ok":true}"#.len())
+                        .body(())
+                        .unwrap();
+                    let Ok(mut body) = respond.send_response(response, false) else {
+                        continue;
+                    };
+                    let _ = body.send_data(br#"{"ok":"#.to_vec().into(), false);
+                    // 先让响应头和第一段 body 发出去，客户端是在读 body 时撞上重置
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        body.send_reset(reason);
+                    });
+                }
+            }
+        }
+    }
+
+    async fn serve_h1_json(mut socket: TcpStream) {
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            match socket.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(read) => request.extend_from_slice(&buffer[..read]),
+            }
+        }
+        let payload = r#"{"ok":true}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = socket.shutdown().await;
+    }
+
+    fn h2_transport() -> FallbackHttp {
+        let h2 = Client::builder()
+            .no_proxy()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        let h1 = Client::builder().no_proxy().http1_only().build().unwrap();
+        FallbackHttp::new(&h2, "test").with_http1_retry(&h1, &h1)
+    }
+
+    #[tokio::test]
+    async fn refused_h2_stream_is_resent_over_http1() {
+        let (url, h2_hits, h1_hits) =
+            h2_reset_server(H2Reset::BeforeHeaders(h2::Reason::REFUSED_STREAM)).await;
+
+        let body: serde_json::Value = h2_transport()
+            .fetch_json(|client| client.get(&url), "test")
+            .await
+            .unwrap();
+
+        assert_eq!(body["ok"], true);
+        // hyper 会先在同一连接上自行重发被拒的流，放弃后才轮到这里改走 HTTP/1.1
+        assert!(h2_hits.load(Ordering::SeqCst) >= 1);
+        assert_eq!(h1_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn h2_stream_reset_while_reading_the_body_is_resent_over_http1() {
+        let (url, h2_hits, h1_hits) = h2_reset_server(H2Reset::MidBody(h2::Reason::CANCEL)).await;
+
+        let body: serde_json::Value = h2_transport()
+            .fetch_json(|client| client.get(&url), "test")
+            .await
+            .unwrap();
+
+        assert_eq!(body["ok"], true);
+        assert_eq!(h2_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(h1_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn other_resets_and_plain_sends_are_not_resent_over_http1() {
+        // 对齐 Android：其它错误码不重发；没开启的接口走普通 send，也不切 HTTP/1.1
+        let (url, _, h1_hits) =
+            h2_reset_server(H2Reset::BeforeHeaders(h2::Reason::INTERNAL_ERROR)).await;
+        let error = h2_transport()
+            .fetch_json::<serde_json::Value>(|client| client.get(&url), "test")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Network(_)), "{error}");
+        assert_eq!(h1_hits.load(Ordering::SeqCst), 0);
+
+        let (url, _, h1_hits) =
+            h2_reset_server(H2Reset::BeforeHeaders(h2::Reason::REFUSED_STREAM)).await;
+        let error = h2_transport()
+            .send(|client| client.get(&url))
+            .await
+            .unwrap_err();
+        // 真实 reqwest/hyper 错误链里也要能认出重置，否则重发永远不会触发
+        assert!(
+            is_transient_h2_stream_reset(&error),
+            "{}",
+            describe_error(&error)
+        );
+        assert_eq!(h1_hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// 回一段原始 HTTP 响应；`body` 为 None 时发完响应头就挂着不动
+    async fn raw_server(head: String, body: Option<Vec<u8>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = [0_u8; 1024];
+            let _ = socket.read(&mut buffer).await;
+            let _ = socket.write_all(head.as_bytes()).await;
+            match body {
+                Some(body) => {
+                    let _ = socket.write_all(&body).await;
+                    let _ = socket.shutdown().await;
+                }
+                None => tokio::time::sleep(Duration::from_secs(30)).await,
+            }
+        });
+        format!("http://{address}")
+    }
+
+    async fn parse_from(url: &str) -> AppResult<serde_json::Value> {
+        let response = client().get(url).send().await.unwrap();
+        parse_json_response(response, "test").await
+    }
+
+    #[tokio::test]
+    async fn json_body_at_the_limit_is_accepted() {
+        let payload = format!("\"{}\"", "a".repeat(MAX_TEXT_RESPONSE_BYTES - 2));
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        let url = raw_server(head, Some(payload.into_bytes())).await;
+
+        let body = parse_from(&url).await.unwrap();
+
+        assert_eq!(
+            body.as_str().map(str::len),
+            Some(MAX_TEXT_RESPONSE_BYTES - 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn declared_oversized_json_is_rejected_before_reading() {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            MAX_TEXT_RESPONSE_BYTES + 1
+        );
+        let url = raw_server(head, None).await;
+
+        let error = tokio::time::timeout(Duration::from_secs(5), parse_from(&url))
+            .await
+            .expect("must not wait for the body")
+            .unwrap_err();
+
+        let message = error.to_string();
+        assert!(
+            message.contains("exceeds") && message.contains("declared"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn undeclared_oversized_json_stops_at_the_limit() {
+        let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_string();
+        let url = raw_server(head, Some(vec![b' '; MAX_TEXT_RESPONSE_BYTES + 1])).await;
+
+        let message = parse_from(&url).await.unwrap_err().to_string();
+
+        assert!(
+            message.contains("exceeds") && !message.contains("declared"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_error_bodies_are_still_summarized() {
+        let mut page = b"<html>proxy blocked this request".to_vec();
+        page.resize(4 * 1024 * 1024, b' ');
+        let head = "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n".to_string();
+        let url = raw_server(head, Some(page)).await;
+
+        let message = parse_from(&url).await.unwrap_err().to_string();
+
+        assert!(message.contains("502"), "{message}");
+        assert!(message.contains("proxy blocked this request"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn utf8_bom_is_skipped_like_reqwest_text() {
+        let payload = "\u{feff}{\"ok\":true}";
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        );
+        let url = raw_server(head, Some(payload.as_bytes().to_vec())).await;
+
+        assert_eq!(parse_from(&url).await.unwrap()["ok"], true);
     }
 }

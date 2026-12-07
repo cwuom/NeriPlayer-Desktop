@@ -1672,7 +1672,7 @@ pub async fn download_track(
 ) -> AppResult<()> {
     let app_handle = app.clone();
     let task_track_id = track_id.clone();
-    let client = state.http();
+    let client = super::player_cmd::media_client(&state, &url);
     let hls_http = state.hls_transport();
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let task_cancel_flag = cancel_flag.clone();

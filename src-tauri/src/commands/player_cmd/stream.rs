@@ -28,6 +28,32 @@ pub(crate) fn playback_referer(url: &str) -> &'static str {
     }
 }
 
+/// 直链所属平台的路由标签，与解析它的平台客户端所用 FallbackHttp 的 target 一致
+pub(super) fn media_route(url: &str) -> Option<&'static str> {
+    if is_bili_stream_url(url) {
+        return Some("bilibili");
+    }
+    if url.contains("youtube.com") || url.contains("googlevideo.com") {
+        return Some("youtube-playback");
+    }
+    if url.contains("qqmusic.qq.com") || url.contains("y.qq.com") {
+        return Some("qq");
+    }
+    let host = reqwest::Url::parse(url)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
+    ["126.net", "163.com", "netease.com"]
+        .iter()
+        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+        .then_some("netease")
+}
+
+/// 取流、下载用的客户端：沿用解析这条直链的平台 API 实际走通的路由
+pub(crate) fn media_client(state: &AppState, url: &str) -> reqwest::Client {
+    state.media_http(media_route(url))
+}
+
 // 通用桌面 Chrome UA (非 YouTube 直链使用)
 const DEFAULT_PLAYBACK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
@@ -52,8 +78,7 @@ pub(super) async fn download_url_bytes(
     let start = std::time::Instant::now();
     ensure_playback_request(state, request_generation)?;
     let download = async {
-        let resp = state
-            .http()
+        let resp = media_client(state, url)
             .get(url)
             .header("Referer", playback_referer(url))
             .header("User-Agent", playback_user_agent(url))
@@ -180,8 +205,7 @@ pub(super) async fn start_streaming_download(
         host,
         cache.is_some(),
     );
-    let request = state
-        .http()
+    let request = media_client(state, url)
         .get(url)
         .header("Referer", playback_referer(url))
         .header("User-Agent", playback_user_agent(url))

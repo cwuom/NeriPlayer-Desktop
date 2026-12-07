@@ -30,8 +30,8 @@ pub use control::*;
 pub use crossfade::*;
 pub use play::*;
 pub use queue::*;
-pub(crate) use stream::playback_referer;
 use stream::*;
+pub(crate) use stream::{media_client, playback_referer};
 
 const STREAM_START_BUFFER_BYTES: usize = 64 * 1024;
 const STREAM_START_TIMEOUT: Duration = Duration::from_secs(12);

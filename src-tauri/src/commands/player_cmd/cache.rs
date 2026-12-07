@@ -16,7 +16,7 @@ pub async fn prewarm_remote_audio(
     }
     let started = std::time::Instant::now();
     let warmed = neri_playback::remote::prewarm(
-        &state.http(),
+        &media_client(&state, &url),
         &url,
         playback_referer(&url),
         duration_hint_ms.unwrap_or(0),
@@ -44,7 +44,7 @@ pub(super) async fn open_remote_audio_source(
     cache: Option<RemoteAudioCache>,
 ) -> AppResult<RemoteAudioSource> {
     RemoteAudioSource::open(
-        state.http(),
+        media_client(state, url),
         url.to_string(),
         playback_referer(url).to_string(),
         cache,
