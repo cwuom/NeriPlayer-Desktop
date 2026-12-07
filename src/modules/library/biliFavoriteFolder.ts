@@ -86,7 +86,7 @@ export interface BiliFavoriteFolderRefresh {
  * 有缺页时不能当完整列表，有缓存就继续显示缓存，没有才显示这次拿到的部分
  */
 export function resolveBiliFavoriteFolderRefresh(
-  loaded: BiliFavoriteFolderContents,
+  loaded: Pick<BiliFavoriteFolderContents, 'unchanged' | 'tracks' | 'missingPages' | 'capped'>,
   cachedTracks: TrackInfo[] | null,
 ): BiliFavoriteFolderRefresh {
   if (loaded.unchanged && cachedTracks) {

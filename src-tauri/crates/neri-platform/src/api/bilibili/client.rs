@@ -82,7 +82,7 @@ pub struct BiliVideoPage {
     pub duration: u64,
 }
 
-/// 收藏夹里可播放的一条视频；收藏的合集已展开成其中的视频
+/// 收藏夹、稍后再看里可播放的一条视频；收藏的合集已展开成其中的视频
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BiliFavoriteVideo {
     pub aid: u64,
@@ -92,6 +92,16 @@ pub struct BiliFavoriteVideo {
     pub uploader_mid: u64,
     pub cover: String,
     pub duration_sec: u64,
+}
+
+/// 登录账号稍后再看里可播放的稿件（对齐 Android getAllWatchLaterItemsResult）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BiliWatchLaterList {
+    pub videos: Vec<BiliFavoriteVideo>,
+    /// 请求失败或因风控没有请求的页数，大于 0 时 videos 只是部分内容
+    pub missing_pages: u32,
+    /// 页数超过安全上限，只取了前面一部分
+    pub capped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -578,6 +588,18 @@ impl BiliClient {
     ) -> AppResult<BiliPagedItems<Value>> {
         collect_collection_archives(|page| {
             self.get_uploader_collection(mid, season_id, "collection", page)
+        })
+        .await
+    }
+
+    /// 登录账号的稍后再看（对齐 Android getAllWatchLaterItemsResult）：接口只认当前 Cookie，
+    /// 归属由调用方在请求前后核对；第 1 页失败直接报错，其余分页 3 页一组并发、碰到风控止损
+    pub async fn get_watch_later(&self) -> AppResult<BiliWatchLaterList> {
+        collect_watch_later(|page| {
+            self.wbi_get(
+                "https://api.bilibili.com/x/v2/history/toview/web",
+                watch_later_params(page),
+            )
         })
         .await
     }
@@ -1162,6 +1184,86 @@ where
         missing_pages: items.missing_pages + videos.missing_pages,
         capped: items.capped || videos.capped,
     }
+}
+
+const WATCH_LATER_PAGE_SIZE: u32 = 20;
+// Android 不设上限；这里只防 count 异常时无限翻页
+const MAX_WATCH_LATER_PAGES: u32 = 100;
+
+fn watch_later_params(page: u32) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("pn".into(), page.to_string()),
+        ("ps".into(), WATCH_LATER_PAGE_SIZE.to_string()),
+        ("viewed".into(), "0".into()),
+        ("key".into(), String::new()),
+        ("asc".into(), "false".into()),
+        ("need_split".into(), "true".into()),
+        ("web_location".into(), "333.881".into()),
+    ])
+}
+
+/// 稍后再看的一页（对齐 Android parseWatchLaterPage）：番剧和课堂不能按普通稿件播放，
+/// 缺 aid、bvid 或标题的跳过；返回的总条数不小于本页条数，按它算分页
+fn parse_watch_later_page(page: &Value) -> (u64, Vec<BiliFavoriteVideo>) {
+    let list = page["data"]["list"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let count = json_u64(&page["data"]["count"])
+        .unwrap_or(0)
+        .max(list.len() as u64);
+    (count, list.iter().filter_map(watch_later_video).collect())
+}
+
+fn watch_later_video(item: &Value) -> Option<BiliFavoriteVideo> {
+    if item["is_pgc"].as_bool() == Some(true) || item["is_pugv"].as_bool() == Some(true) {
+        return None;
+    }
+    Some(BiliFavoriteVideo {
+        aid: json_u64(&item["aid"]).filter(|aid| *aid > 0)?,
+        bvid: clean_string(&item["bvid"])?,
+        title: item["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())?
+            .to_string(),
+        uploader: item["owner"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        uploader_mid: json_u64(&item["owner"]["mid"]).unwrap_or(0),
+        cover: normalize_cover_url(item["pic"].as_str().unwrap_or_default()).unwrap_or_default(),
+        duration_sec: json_u64(&item["duration"]).unwrap_or(0),
+    })
+}
+
+/// 按第 1 页的总条数补齐其余分页，合并后按 bvid 去重
+async fn collect_watch_later<F, Fut>(fetch: F) -> AppResult<BiliWatchLaterList>
+where
+    F: Fn(u32) -> Fut,
+    Fut: Future<Output = AppResult<Value>>,
+{
+    let (count, first_videos) = parse_watch_later_page(&fetch(1).await?);
+    let rest = fetch_remaining_pages(
+        count,
+        WATCH_LATER_PAGE_SIZE,
+        MAX_WATCH_LATER_PAGES,
+        |page| {
+            let request = fetch(page);
+            async move { Ok(parse_watch_later_page(&request.await?).1) }
+        },
+    )
+    .await;
+    let mut seen = HashSet::new();
+    let videos = first_videos
+        .into_iter()
+        .chain(rest.items)
+        .filter(|video| seen.insert(video.bvid.clone()))
+        .collect();
+    Ok(BiliWatchLaterList {
+        videos,
+        missing_pages: rest.missing_pages,
+        capped: rest.capped,
+    })
 }
 
 fn video_info_from_view(data: &Value) -> BiliVideoInfo {
@@ -2301,5 +2403,135 @@ mod tests {
         );
         assert_eq!(refreshed.videos[1].uploader, "UP");
         assert_eq!((refreshed.missing_pages, refreshed.capped), (0, false));
+    }
+
+    fn watch_later_entry(aid: u64) -> Value {
+        watch_later_entry_with_cover(aid, &format!("http://i0.hdslb.com/{aid}.jpg"))
+    }
+
+    fn watch_later_entry_with_cover(aid: u64, pic: &str) -> Value {
+        json!({
+            "aid": aid, "bvid": format!("BV{aid}"), "title": format!("Video {aid}"), "pic": pic,
+            "duration": 60 + aid, "owner": { "mid": 6 + aid, "name": format!("Up {aid}") }
+        })
+    }
+
+    fn watch_later_page(count: u64, list: Vec<Value>) -> Value {
+        json!({ "code": 0, "data": { "count": count, "list": list } })
+    }
+
+    #[test]
+    fn watch_later_requests_match_the_android_query() {
+        let params = watch_later_params(3);
+        let query: Vec<_> = params
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            query,
+            [
+                ("asc", "false"),
+                ("key", ""),
+                ("need_split", "true"),
+                ("pn", "3"),
+                ("ps", "20"),
+                ("viewed", "0"),
+                ("web_location", "333.881"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn watch_later_pages_follow_the_account_count_and_keep_only_playable_videos() {
+        // 移植自 Android BiliClientWatchLaterTest：番剧、课堂和失效稿件不进列表，跨页重复的按 bvid 去重
+        let pgc = json!({ "aid": 900, "bvid": "BV900", "title": "番剧", "is_pgc": true, "pic": "", "duration": 1400 });
+        let pugv = json!({ "aid": 901, "bvid": "BV901", "title": "课堂", "is_pugv": true, "pic": "", "duration": 1400 });
+        let invalid = json!({ "aid": 0, "bvid": "", "title": "已失效视频" });
+        let requested = std::sync::Mutex::new(Vec::new());
+        let result = collect_watch_later(|page| {
+            requested.lock().unwrap().push(page);
+            std::future::ready(match page {
+                1 => Ok(watch_later_page(
+                    23,
+                    (1..=18)
+                        .map(watch_later_entry)
+                        .chain([pgc.clone(), pugv.clone()])
+                        .collect(),
+                )),
+                2 => Ok(watch_later_page(
+                    23,
+                    vec![
+                        watch_later_entry(19),
+                        watch_later_entry(1),
+                        invalid.clone(),
+                        watch_later_entry_with_cover(20, "//i0.hdslb.com/c.jpg"),
+                    ],
+                )),
+                _ => Err(AppError::Api("unexpected watch later page".into())),
+            })
+        })
+        .await
+        .unwrap();
+
+        assert_eq!((result.missing_pages, result.capped), (0, false));
+        let aids: Vec<_> = result.videos.iter().map(|video| video.aid).collect();
+        assert_eq!(aids, (1..=20).collect::<Vec<_>>());
+        assert_eq!(
+            result.videos[0],
+            BiliFavoriteVideo {
+                aid: 1,
+                bvid: "BV1".into(),
+                title: "Video 1".into(),
+                uploader: "Up 1".into(),
+                uploader_mid: 7,
+                cover: "https://i0.hdslb.com/1.jpg".into(),
+                duration_sec: 61,
+            }
+        );
+        assert_eq!(result.videos[19].cover, "https://i0.hdslb.com/c.jpg");
+        assert_eq!(sorted(&requested), [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_watch_later_page_is_reported_as_missing_instead_of_a_shorter_list() {
+        let result = collect_watch_later(|page| async move {
+            match page {
+                1 => Ok(watch_later_page(
+                    41,
+                    (1..=20).map(watch_later_entry).collect(),
+                )),
+                2 => Err(risk_control_error().await),
+                _ => Ok(watch_later_page(41, vec![watch_later_entry(41)])),
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(result.missing_pages, 1);
+        let aids: Vec<_> = result.videos.iter().map(|video| video.aid).collect();
+        assert_eq!(aids, (1..=20).chain([41]).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_watch_later_rejection_such_as_a_signed_out_account_surfaces_as_an_error() {
+        let error = collect_watch_later(|_| {
+            std::future::ready(validate_bili_response(
+                json!({ "code": -101, "message": "账号未登录" }),
+            ))
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("code=-101"));
+    }
+
+    #[test]
+    fn watch_later_count_is_never_below_the_items_on_the_page() {
+        let (count, videos) = parse_watch_later_page(&watch_later_page(
+            1,
+            (1..=3).map(watch_later_entry).collect(),
+        ));
+        assert_eq!((count, videos.len()), (3, 3));
+        let (count, videos) = parse_watch_later_page(&json!({ "code": 0, "data": {} }));
+        assert_eq!((count, videos.len()), (0, 0));
     }
 }

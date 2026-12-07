@@ -1,9 +1,13 @@
 // 推荐 & 用户数据命令
 use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
-use neri_platform::api::bilibili::client::{BiliFavoriteFolderContents, BiliFavoriteVideo};
+use neri_platform::api::bilibili::client::{
+    BiliFavoriteFolderContents, BiliFavoriteVideo, BiliWatchLaterList,
+};
+use neri_platform::auth::state::AuthState;
 use serde::Serialize;
 use serde_json::Value;
+use std::future::Future;
 use tauri::State;
 
 #[tauri::command]
@@ -322,6 +326,79 @@ pub async fn get_bili_favorite_folder(
     Ok(contents.into())
 }
 
+/// 前端按它识别账号已切换（与 src/modules/library/biliWatchLater.ts 一致）
+const BILI_WATCH_LATER_ACCOUNT_CHANGED: &str = "Bilibili watch later account changed";
+
+/// 已登录 B 站账号的 mid（对齐 Android biliLoginAccountMid）：要有 SESSDATA，
+/// mid 来自登录时的 DedeUserID 或 nav 补齐；还没拿到时为空
+fn bili_login_account_mid(auth: &AuthState) -> Option<u64> {
+    auth.bilibili
+        .as_ref()
+        .filter(|auth| auth.has_login())
+        .and_then(|auth| auth.mid)
+        .filter(|mid| *mid > 0)
+}
+
+/// 媒体库的稍后再看入口按这个账号展示，详情页读缓存前也拿它核对
+#[tauri::command]
+pub async fn get_bili_account_mid(state: State<'_, AppState>) -> AppResult<Option<u64>> {
+    Ok(bili_login_account_mid(&state.auth.lock()))
+}
+
+/// 接口按当前 Cookie 取数据、不带列表 id：请求前后都要核对登录账号仍是入口所属账号，
+/// 否则切换账号后旧入口拿到的是新账号的列表（对齐 Android ensureWatchLaterAccount）
+async fn load_for_watch_later_account<T>(
+    expected_mid: u64,
+    active_mid: impl Fn() -> Option<u64>,
+    load: impl Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    let ensure_account = || {
+        if active_mid() == Some(expected_mid) {
+            Ok(())
+        } else {
+            Err(AppError::Api(BILI_WATCH_LATER_ACCOUNT_CHANGED.into()))
+        }
+    };
+    ensure_account()?;
+    let loaded = load.await?;
+    ensure_account()?;
+    Ok(loaded)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliWatchLaterLoad {
+    tracks: Vec<TrackInfo>,
+    missing_pages: u32,
+    capped: bool,
+}
+
+impl From<BiliWatchLaterList> for BiliWatchLaterLoad {
+    fn from(list: BiliWatchLaterList) -> Self {
+        Self {
+            tracks: list.videos.into_iter().map(bili_favorite_track).collect(),
+            missing_pages: list.missing_pages,
+            capped: list.capped,
+        }
+    }
+}
+
+/// 获取 expected_mid 账号的稍后再看：分页并发受限、碰到风控止损，番剧和课堂不进列表
+#[tauri::command]
+pub async fn get_bili_watch_later(
+    expected_mid: u64,
+    state: State<'_, AppState>,
+) -> AppResult<BiliWatchLaterLoad> {
+    let client = state.bilibili();
+    let list = load_for_watch_later_account(
+        expected_mid,
+        || bili_login_account_mid(&state.auth.lock()),
+        client.get_watch_later(),
+    )
+    .await?;
+    Ok(list.into())
+}
+
 /// 获取网易云歌单完整详情（含大歌单分页补全）
 #[tauri::command]
 pub async fn get_netease_playlist_detail(
@@ -602,10 +679,14 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_collected_page, append_song_batch, merge_extra_tracks, BiliFavoriteFolderContents,
-        BiliFavoriteFolderLoad, BiliFavoriteVideo,
+        append_collected_page, append_song_batch, bili_login_account_mid,
+        load_for_watch_later_account, merge_extra_tracks, AuthState, BiliFavoriteFolderContents,
+        BiliFavoriteFolderLoad, BiliFavoriteVideo, BiliWatchLaterList, BiliWatchLaterLoad,
+        BILI_WATCH_LATER_ACCOUNT_CHANGED,
     };
+    use neri_platform::auth::state::{BiliAuth, CookieEntry};
     use serde_json::json;
+    use std::cell::Cell;
 
     #[test]
     fn bili_favorite_folder_load_serializes_playable_tracks() {
@@ -639,6 +720,110 @@ mod tests {
             "https://i0.hdslb.com/5.jpg"
         );
         assert!(value["tracks"][1]["cover_url"].is_null());
+    }
+
+    fn bili_auth(cookies: &[(&str, &str)], mid: Option<u64>) -> AuthState {
+        AuthState {
+            bilibili: Some(BiliAuth {
+                cookies: cookies
+                    .iter()
+                    .map(|(name, value)| CookieEntry {
+                        name: (*name).into(),
+                        value: (*value).into(),
+                        domain: ".bilibili.com".into(),
+                    })
+                    .collect(),
+                mid,
+                nickname: None,
+                avatar_url: None,
+            }),
+            ..AuthState::default()
+        }
+    }
+
+    #[test]
+    fn bili_login_mid_needs_both_a_session_and_a_known_account_id() {
+        // 移植自 Android BiliLoginAccountMidTest
+        let session = [("SESSDATA", "fixture")];
+        assert_eq!(
+            bili_login_account_mid(&bili_auth(&session, Some(7))),
+            Some(7)
+        );
+        assert_eq!(bili_login_account_mid(&bili_auth(&session, None)), None);
+        assert_eq!(bili_login_account_mid(&bili_auth(&session, Some(0))), None);
+        assert_eq!(
+            bili_login_account_mid(&bili_auth(&[("SESSDATA", "")], Some(7))),
+            None
+        );
+        assert_eq!(
+            bili_login_account_mid(&bili_auth(&[("DedeUserID", "7")], Some(7))),
+            None
+        );
+        assert_eq!(bili_login_account_mid(&AuthState::default()), None);
+    }
+
+    #[tokio::test]
+    async fn watch_later_of_a_previous_account_is_rejected_before_requesting() {
+        let requested = Cell::new(false);
+        let error = load_for_watch_later_account(7, || Some(8), async {
+            requested.set(true);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains(BILI_WATCH_LATER_ACCOUNT_CHANGED));
+        assert!(!requested.get());
+    }
+
+    #[tokio::test]
+    async fn an_account_switch_during_the_watch_later_request_discards_the_result() {
+        let active = Cell::new(Some(7));
+        let error = load_for_watch_later_account(7, || active.get(), async {
+            active.set(Some(8));
+            Ok(vec!["BV1"])
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(BILI_WATCH_LATER_ACCOUNT_CHANGED));
+
+        // 登出后 mid 为空，同样不能把结果交给旧入口
+        let active = Cell::new(Some(7));
+        let error = load_for_watch_later_account(7, || active.get(), async {
+            active.set(None);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(BILI_WATCH_LATER_ACCOUNT_CHANGED));
+    }
+
+    #[tokio::test]
+    async fn watch_later_of_the_signed_in_account_is_returned_with_its_tracks() {
+        let loaded = load_for_watch_later_account(7, || Some(7), async {
+            Ok(BiliWatchLaterList {
+                videos: vec![BiliFavoriteVideo {
+                    aid: 1,
+                    bvid: "BV1".into(),
+                    title: "Video 1".into(),
+                    uploader: "Up".into(),
+                    uploader_mid: 3,
+                    cover: "https://i0.hdslb.com/1.jpg".into(),
+                    duration_sec: 60,
+                }],
+                missing_pages: 2,
+                capped: false,
+            })
+        })
+        .await
+        .unwrap();
+        let value = serde_json::to_value(BiliWatchLaterLoad::from(loaded)).unwrap();
+
+        assert_eq!(value["missingPages"], 2);
+        assert_eq!(value["capped"], false);
+        assert_eq!(value["tracks"][0]["id"], "bilibili:BV1");
+        assert_eq!(value["tracks"][0]["artist"], "Up");
+        assert_eq!(value["tracks"][0]["duration_ms"], 60_000);
     }
 
     #[test]

@@ -707,6 +707,8 @@ fn main() {
             recommend_cmd::get_bili_fav_folder_info,
             recommend_cmd::get_bili_favorite_items,
             recommend_cmd::get_bili_favorite_folder,
+            recommend_cmd::get_bili_account_mid,
+            recommend_cmd::get_bili_watch_later,
             recommend_cmd::validate_auth,
             recommend_cmd::get_netease_playlist_detail,
             recommend_cmd::get_youtube_playlist_detail,

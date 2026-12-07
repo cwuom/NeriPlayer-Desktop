@@ -33,6 +33,7 @@ import {
   loadBiliFavoriteFolder,
   resolveBiliFavoriteFolderRefresh,
 } from '@/modules/library/biliFavoriteFolder'
+import { isBiliWatchLaterAccountChanged, loadBiliWatchLater } from '@/modules/library/biliWatchLater'
 import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import { dig } from '@/utils/json'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
@@ -126,6 +127,8 @@ const favoriteIncomplete = ref(false)
 // 收藏歌单：收藏夹要等新鲜的文件夹信息给出归属 mid，才能区分自建 / 订阅（对齐 Android BiliPlaylistKind）
 const folderOwner = ref<{ mid: string, fid: string, name: string } | null>(null)
 const archiveKind = computed(() => (route.query.kind === 'collection' ? 'COLLECTION' : route.query.kind === 'series' ? 'SERIES' : null))
+// 稍后再看绑定登录账号，和 Android 一样不能收藏成歌单
+const isWatchLater = computed(() => route.query.kind === 'watch_later')
 const favoriteReady = computed(() =>
   !error.value && !!folderName.value && !loadingMorePages.value && !partialLoadError.value && !detailCapped.value
   && !favoriteIncomplete.value && (archiveKind.value !== null || folderOwner.value !== null))
@@ -170,6 +173,10 @@ async function loadDetail(force = false) {
   }
   if (archive) {
     await loadArchive(request, mediaId, archive)
+    return
+  }
+  if (route.query.kind === 'watch_later') {
+    await loadWatchLater(request, mediaId)
     return
   }
 
@@ -223,6 +230,42 @@ async function loadDetail(force = false) {
     })
   } catch (e) {
     if (request === loadGeneration && !(await cached.shown())) {
+      error.value = String(e ?? '') || t('player.load_failed')
+    }
+  } finally {
+    if (request === loadGeneration) isLoading.value = false
+  }
+}
+
+/** 稍后再看没有自己的封面，借列表第一个视频的封面（对齐 Android withLoadedContent） */
+function showWatchLaterTracks(list: TrackInfo[]) {
+  tracks.value = list
+  mediaCount.value = list.length
+  coverUrl.value = list[0]?.coverUrl ?? ''
+}
+
+// 稍后再看：mediaId 是入口所属账号的 mid，缓存按账号存；不记首页使用记录、不同步收藏
+async function loadWatchLater(request: number, accountMid: number) {
+  folderName.value = t('library.bili_watch_later')
+  showWatchLaterTracks([])
+  isLoading.value = true
+  let showingCache = false
+  try {
+    const loaded = await loadBiliWatchLater(accountMid, () => request === loadGeneration, (cached) => {
+      showWatchLaterTracks(cached)
+      showingCache = true
+      isLoading.value = false
+    })
+    if (!loaded) return
+    showWatchLaterTracks(loaded.tracks)
+    favoriteIncomplete.value = loaded.incomplete
+  } catch (e) {
+    if (request !== loadGeneration) return
+    if (isBiliWatchLaterAccountChanged(e)) {
+      // 连同已展示的缓存和借来的封面一起清掉，磁盘缓存留给原账号
+      showWatchLaterTracks([])
+      error.value = t('player.bili_watch_later_account_changed')
+    } else if (!showingCache) {
       error.value = String(e ?? '') || t('player.load_failed')
     }
   } finally {
@@ -540,6 +583,7 @@ onMounted(() => {
               {{ t('player.play_all') }}
             </button>
             <button
+              v-if="!isWatchLater"
               class="hero-icon-btn favorite-btn"
               :class="{ active: isFavoritePlaylist }"
               :disabled="favoriteBusy || !favoriteReady"

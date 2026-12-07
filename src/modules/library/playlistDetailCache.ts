@@ -1,5 +1,5 @@
 import type { TrackInfo } from '@/types/track'
-import { getCachedValue, setCachedValue } from '@/modules/persistence/persistentCache'
+import { getCachedValue, removeCachedValue, setCachedValue } from '@/modules/persistence/persistentCache'
 
 const PLAYLIST_DETAIL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const PLAYLIST_DETAIL_CACHE_MAX_ENTRIES = 200
@@ -89,6 +89,11 @@ export async function readPlaylistDetailCache<T extends PlaylistDetailCacheValue
 
 export function writePlaylistDetailCache<T extends PlaylistDetailCacheValue>(key: string, value: T) {
   void saveCachedPlaylistDetail(key, value)
+}
+
+/** 空列表不会写进缓存，列表确实清空时要删掉旧缓存，否则下次打开先闪出已不存在的曲目 */
+export function removePlaylistDetailCache(key: string) {
+  void removeCachedValue('platform_detail', key)
 }
 
 /**
