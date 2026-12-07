@@ -61,6 +61,8 @@ interface ExplorePage {
   cursor?: string
 }
 
+const YOUTUBE_MAX_EMPTY_PAGES = 3
+
 export const useExploreSearchStore = defineStore('exploreSearch', () => {
   const items = ref<ExploreItem[]>([])
   const isSearching = ref(false)
@@ -105,6 +107,9 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
       items.value = result.items
       hasMore.value = result.has_more
       cursor = result.cursor
+      if (platform === 'youtube' && result.has_more && result.items.length === 0) {
+        await appendNextPages(platform, kind, trimmed, requestId, 1)
+      }
     } catch (e) {
       if (requestId !== requestSeq) return
       log.error('Explore search failed:', e)
@@ -121,21 +126,38 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     const requestId = requestSeq
     isLoadingMore.value = true
     try {
-      const result = await invoke<ExplorePage>('explore_search', {
-        platform, kind, query: query.trim(), page: page + 1, ...(cursor ? { cursor } : {}),
-      })
-      if (requestId !== requestSeq) return
-      page += 1
-      cursor = result.cursor
-      const seen = new Set(items.value.map(identity))
-      items.value = [...items.value, ...result.items.filter(item => !seen.has(identity(item)))]
-      hasMore.value = result.has_more && result.items.length > 0
+      await appendNextPages(platform, kind, query.trim(), requestId, 0)
     } catch (e) {
       if (requestId !== requestSeq) return
       log.warn('Explore load more failed:', e)
       hasMore.value = false
     } finally {
       if (requestId === requestSeq) isLoadingMore.value = false
+    }
+  }
+
+  /// 网易云、B 站按页码，空页就算到头；YouTube 只看游标（对齐 Android：hasMore 只看 next），
+  /// 隐藏露骨内容或 MV 后整页可能被滤空，空页推不走滚动哨兵，得接着翻，连续空页到上限才停
+  async function appendNextPages(
+    platform: ExplorePlatform, kind: ExploreKind, query: string, requestId: number, emptyPages: number,
+  ) {
+    for (;;) {
+      const result = await invoke<ExplorePage>('explore_search', {
+        platform, kind, query, page: page + 1, ...(cursor ? { cursor } : {}),
+      })
+      if (requestId !== requestSeq) return
+      page += 1
+      cursor = result.cursor
+      const seen = new Set(items.value.map(identity))
+      const fresh = result.items.filter(item => !seen.has(identity(item)))
+      items.value = [...items.value, ...fresh]
+      if (platform !== 'youtube') {
+        hasMore.value = result.has_more && result.items.length > 0
+        return
+      }
+      if (fresh.length === 0) emptyPages += 1
+      hasMore.value = result.has_more && emptyPages < YOUTUBE_MAX_EMPTY_PAGES
+      if (fresh.length > 0 || !hasMore.value) return
     }
   }
 
