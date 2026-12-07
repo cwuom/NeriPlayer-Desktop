@@ -18,10 +18,18 @@ const trackCoverModuleUrl = `data:text/javascript;base64,${Buffer.from(trackCove
 const jsonCompiled = await compileTs('../src/utils/json.ts')
 const jsonModuleUrl = `data:text/javascript;base64,${Buffer.from(jsonCompiled).toString('base64')}`
 
+const contentSource = (await readFile(new URL('../src/modules/youtube/youtubeContent.ts', import.meta.url), 'utf8'))
+  .replace("from '@/utils/json'", `from ${JSON.stringify(jsonModuleUrl)}`)
+const contentCompiled = ts.transpileModule(contentSource, {
+  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+}).outputText
+const contentModuleUrl = `data:text/javascript;base64,${Buffer.from(contentCompiled).toString('base64')}`
+
 const playlistSourceUrl = new URL('../src/modules/youtube/youtubePlaylistParse.ts', import.meta.url)
 const playlistSource = (await readFile(playlistSourceUrl, 'utf8'))
   .replace("from '@/utils/trackCover'", `from ${JSON.stringify(trackCoverModuleUrl)}`)
   .replace("from '@/utils/json'", `from ${JSON.stringify(jsonModuleUrl)}`)
+  .replace("from './youtubeContent'", `from ${JSON.stringify(contentModuleUrl)}`)
   .replace(/import type \{ TrackInfo \} from '@\/stores\/player'\n?/, '')
 const playlistCompiled = ts.transpileModule(playlistSource, {
   compilerOptions: {
@@ -283,7 +291,7 @@ const viewSource = await readFile(
   new URL('../src/views/YouTubePlaylistView.vue', import.meta.url),
   'utf8',
 )
-assert.match(viewSource, /parseYouTubePlaylistTracks/)
+assert.match(viewSource, /parseYouTubePlaylistDetailTracks/)
 assert.match(viewSource, /parseYouTubePlaylistMeta/)
 
 const recommendSource = await readFile(

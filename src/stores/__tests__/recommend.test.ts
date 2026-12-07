@@ -455,4 +455,44 @@ describe('recommend store', () => {
       expect(router.callsOf('get_home_feed')).toHaveLength(2)
     })
   })
+
+  describe('YouTube content preferences', () => {
+    const feedPage = (title: string) => ({ data: { contents: { sectionListRenderer: { contents: [{ musicCarouselShelfRenderer: {
+      header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: title }] } } },
+      contents: [{ musicTwoRowItemRenderer: { title: { runs: [{ text: 'Song' }] }, navigationEndpoint: { watchEndpoint: { videoId: 's' } } } }],
+    } }] } } }, locale: { hl: 'fr', gl: 'CA' } })
+
+    // 对齐 Android catalogKeyFlow：换了语言、地区或过滤开关，已经用到的首页和资料库按新目录重拉
+    it('reloads the feed and library that are in use and drops responses for the old catalog', async () => {
+      const staleLibrary = deferred<unknown>()
+      router.on('get_home_feed', () => feedPage('Old catalog'), () => feedPage('New catalog'))
+      router.on('get_user_playlists', () => staleLibrary.promise, () => youtubeLibraryResponse([{ id: 'VLnew', subtitle: '3 songs' }]))
+      const recommend = useRecommendStore()
+      await recommend.fetchHomeFeed(true)
+      const pendingLibrary = recommend.fetchUserPlaylists('youtube')
+      const revision = recommend.youtubeCatalogRevision
+
+      recommend.reloadYouTubeCatalog()
+      expect(recommend.youtubeCatalogRevision).toBe(revision + 1)
+      expect(recommend.homeFeedShelves).toEqual([])
+      staleLibrary.resolve(youtubeLibraryResponse([{ id: 'VLold', subtitle: '2 songs' }]))
+      await pendingLibrary
+      await flushPromises()
+
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(router.callsOf('get_user_playlists')).toHaveLength(2)
+      expect(recommend.homeFeedShelves.map(shelf => shelf.title)).toEqual(['New catalog'])
+      expect(recommend.userPlaylists.youtube?.map(playlist => playlist.id)).toEqual(['VLnew'])
+      expect(mocks.toasts).toEqual([])
+    })
+
+    it('does not start requests for YouTube data that was never loaded', () => {
+      const recommend = useRecommendStore()
+
+      recommend.reloadYouTubeCatalog()
+
+      expect(router.calls).toEqual([])
+      expect(recommend.youtubeCatalogRevision).toBe(1)
+    })
+  })
 })

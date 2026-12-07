@@ -46,6 +46,7 @@ async function mountPage(name, params, cached = null) {
     useToastStore: () => ({ error: message => errors.push(message) }), normalizeTrack: track => track,
     useArtistFavorite: () => ({ following: ref(false), changing: ref(false), toggle: async () => {} }),
     playlistDetailCacheKey: () => 'cache-key',
+    useSettingsStore: () => ({}), youtubeCatalogKey: () => 'zh-CN/JP/false/false',
     // 与 previewCachedDetail 相同的语义：缓存异步读到后只在新数据到达前展示
     previewCachedDetail: (_key, show) => {
       let fresh = false

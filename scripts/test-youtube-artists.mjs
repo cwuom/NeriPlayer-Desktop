@@ -5,8 +5,12 @@ import ts from 'typescript'
 const compileOptions = { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }
 const jsonSource = await readFile(new URL('../src/utils/json.ts', import.meta.url), 'utf8')
 const jsonUrl = `data:text/javascript;base64,${Buffer.from(ts.transpileModule(jsonSource, compileOptions).outputText).toString('base64')}`
+const contentSource = (await readFile(new URL('../src/modules/youtube/youtubeContent.ts', import.meta.url), 'utf8'))
+  .replace("from '@/utils/json'", `from ${JSON.stringify(jsonUrl)}`)
+const contentUrl = `data:text/javascript;base64,${Buffer.from(ts.transpileModule(contentSource, compileOptions).outputText).toString('base64')}`
 const source = (await readFile(new URL('../src/modules/library/youtubeArtistDetail.ts', import.meta.url), 'utf8'))
   .replace("from '@/utils/json'", `from ${JSON.stringify(jsonUrl)}`)
+  .replace("from '@/modules/youtube/youtubeContent'", `from ${JSON.stringify(contentUrl)}`)
 const compiled = ts.transpileModule(source, compileOptions).outputText
 const { parseYouTubeArtistDetail, parseYouTubeArtistItems, youtubeArtistItemTrack } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
 const responsive = { musicResponsiveListItemRenderer: {
@@ -59,6 +63,18 @@ assert.equal(allSongsContinuation.items.length, 1)
 assert.equal(allSongsContinuation.continuation, 'all-songs-last')
 const twoRowVideo = { musicTwoRowItemRenderer: { title: { simpleText: 'Video' }, navigationEndpoint: { watchEndpoint: { videoId: 'video1' } }, subtitle: { runs: [{ text: 'Creator' }, { text: ' • ' }, { text: '4:01' }] } } }
 assert.equal(parseYouTubeArtistItems({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [twoRowVideo] } }] }).items[0].kind, 'video')
+// musicVideoType 与副标题优先于卡片形态：ATV 卡片是歌曲，OMV 列表行是 MV（对齐 Android twoRowPlaybackCardsUseTheSameTypeForCreatorHomeAndFiltering）
+const musicType = type => ({ watchEndpointMusicSupportedConfigs: { watchEndpointMusicConfig: { musicVideoType: type } } })
+const twoRowAudio = { musicTwoRowItemRenderer: { ...twoRowVideo.musicTwoRowItemRenderer, title: { simpleText: 'Audio' },
+  navigationEndpoint: { watchEndpoint: { videoId: 'audio1', ...musicType('MUSIC_VIDEO_TYPE_ATV') } } } }
+const twoRowSong = { musicTwoRowItemRenderer: { ...twoRowVideo.musicTwoRowItemRenderer, title: { simpleText: 'Song' },
+  navigationEndpoint: { watchEndpoint: { videoId: 'song2' } }, subtitle: { simpleText: 'Song · Creator' } } }
+const responsiveVideo = { musicResponsiveListItemRenderer: { ...responsive.musicResponsiveListItemRenderer,
+  playlistItemData: { videoId: 'mv1' }, navigationEndpoint: { watchEndpoint: { videoId: 'mv1', ...musicType('MUSIC_VIDEO_TYPE_OMV') } } } }
+assert.deepEqual(
+  parseYouTubeArtistItems({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [twoRowAudio, twoRowSong, responsiveVideo, responsive] } }] }).items.map(item => item.kind),
+  ['song', 'song', 'video', 'song'],
+)
 assert.equal(parseYouTubeArtistDetail({}, { name: 'Fallback' }).header.name, 'Fallback')
 assert.deepEqual(parseYouTubeArtistItems(null), { items: [], continuation: '' })
 const pages = await Promise.all(['BiliArtistView.vue', 'YouTubeArtistView.vue'].map(name =>

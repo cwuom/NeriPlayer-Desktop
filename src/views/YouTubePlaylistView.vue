@@ -4,6 +4,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useDownloadStore } from '@/stores/download'
+import { useSettingsStore } from '@/stores/settings'
 import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
@@ -23,17 +24,23 @@ import {
 } from '@/utils/contextMenu'
 import {
   playlistDetailCacheKey,
-  previewCachedDetail,
-  shouldKeepCachedDetail,
+  readPlaylistDetailCache,
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen, youtubePlaylistIdFromBrowseId } from '@/modules/library/playlistUsage'
 import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import {
   isYouTubePlaylistIncomplete,
-  parseYouTubePlaylistTracks,
+  parseYouTubePlaylistDetailTracks,
   parseYouTubePlaylistMeta,
 } from '@/modules/youtube/youtubePlaylistParse'
+import { visibleYouTubeTracks, youtubeCatalogKey, type YouTubeContentLabel } from '@/modules/youtube/youtubeContent'
+import {
+  loadYouTubePlaylist,
+  youtubePlaylistCacheValue,
+  type YouTubePlaylistCacheValue,
+  type YouTubePlaylistRemoteDetail,
+} from '@/modules/youtube/youtubePlaylistLoad'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 
 const route = useRoute()
@@ -41,9 +48,12 @@ const router = useRouter()
 const player = usePlayerStore()
 const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
 const downloadStore = useDownloadStore()
+const settings = useSettingsStore()
 const { t } = useI18n()
 
 const isLoading = ref(true)
+// 首次加载与手动刷新共用一次流程，进行中不再重入
+const loadingDetail = ref(false)
 // 慢加载才显示 spinner，避免快速加载时一闪而过（UI-016）
 const isLoadingSlow = useDelayedFlag(isLoading)
 const error = ref<string | null>(null)
@@ -52,34 +62,26 @@ const subtitle = ref('')
 const coverUrl = ref('')
 const searchQuery = ref('')
 
-const tracks = ref<TrackInfo[]>([])
+// 全量曲目用于缓存和收藏，列表只显示内容偏好允许的那部分（对齐 Android forDisplay）
+const loadedTracks = ref<TrackInfo[]>([])
+const contentLabels = ref<Record<string, YouTubeContentLabel>>({})
+const tracks = computed(() => visibleYouTubeTracks(loadedTracks.value, contentLabels.value, settings))
 
-interface YouTubeDetailCache {
-  playlistName: string
-  subtitle: string
-  coverUrl: string
-  tracks: TrackInfo[]
-}
-
-function applyDetailCache(cache: YouTubeDetailCache) {
+function applyDetailCache(cache: YouTubePlaylistCacheValue) {
   playlistName.value = cache.playlistName
   subtitle.value = cache.subtitle
   coverUrl.value = cache.coverUrl
-  tracks.value = cache.tracks
-}
-
-function saveDetailCache(cacheKey: string) {
-  writePlaylistDetailCache<YouTubeDetailCache>(cacheKey, {
-    playlistName: playlistName.value,
-    subtitle: subtitle.value,
-    coverUrl: coverUrl.value,
-    tracks: tracks.value,
-  })
+  loadedTracks.value = cache.tracks
+  contentLabels.value = cache.contentLabels ?? {}
+  // 缓存只在完整加载后写入
+  detailIncomplete.value = false
+  isLoading.value = false
 }
 
 // 收藏歌单（对齐 Android：完整加载后才能收藏，曲目快照一起存下）
 // 后端分页中断时只拿到前几页，这种结果不能当收藏快照；缓存只在完整加载时写入，可视为完整
 const detailIncomplete = ref(false)
+const filteredEmpty = computed(() => !detailIncomplete.value && loadedTracks.value.length > 0 && tracks.value.length === 0)
 const favoriteReady = computed(() => !error.value && !detailIncomplete.value && !!playlistName.value)
 const {
   isFavorite: isFavoritePlaylist,
@@ -96,11 +98,11 @@ const {
       playlistId: youtubePlaylistIdFromBrowseId(browseId),
       name: playlistName.value,
       coverUrl: coverUrl.value,
-      trackCount: tracks.value.length,
+      trackCount: loadedTracks.value.length,
       subtitle: subtitle.value || undefined,
     }
   },
-  () => tracks.value,
+  () => loadedTracks.value,
 )
 
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, trackSearchTokens))
@@ -148,48 +150,58 @@ function applyPlaylistMeta(meta: ReturnType<typeof parseYouTubePlaylistMeta>) {
   if (meta.coverUrl) coverUrl.value = meta.coverUrl
 }
 
-async function loadDetail() {
+async function fetchRemoteDetail(browseId: string, maxPages?: number): Promise<YouTubePlaylistRemoteDetail> {
+  const data = await invoke<unknown>('get_youtube_playlist_detail', { browseId, maxPages })
+  const meta = parseYouTubePlaylistMeta(data)
+  return { ...meta, ...parseYouTubePlaylistDetailTracks(data, { browseId }), incomplete: isYouTubePlaylistIncomplete(data) }
+}
+
+function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string, cacheKey: string, playlistId: string) {
+  detailIncomplete.value = detail.incomplete
+  applyPlaylistMeta(detail)
+  loadedTracks.value = detail.tracks
+  contentLabels.value = detail.contentLabels
+  // header 封面偶发缺失时用首曲封面兜底, 避免大图占位空白
+  if (!coverUrl.value) {
+    const firstCover = detail.tracks.find(t => !!t.coverUrl)?.coverUrl || ''
+    if (firstCover) coverUrl.value = firstCover
+  }
+  isLoading.value = false
+  if (detail.incomplete || detail.tracks.length === 0) return
+  writePlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey, youtubePlaylistCacheValue({
+    playlistName: playlistName.value,
+    subtitle: subtitle.value,
+    coverUrl: coverUrl.value,
+    tracks: detail.tracks,
+    contentLabels: detail.contentLabels,
+  }, playlistId, Date.now()))
+  // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
+  if (route.params.browseId === browseId) syncFavorite()
+}
+
+async function loadDetail(forceRefresh = false) {
   const browseId = route.params.browseId as string
-  if (!browseId) return
+  if (!browseId || loadingDetail.value) return
 
-  // v3：时长解析修复后必须废弃旧缓存，否则 durationMs=0 的旧详情会一直钉死列表
-  const cacheKey = playlistDetailCacheKey('youtube-playlist-v3', browseId)
-  isLoading.value = true
+  // 换了内容语言或地区就是另一份目录（对齐 Android catalogKey）；过滤只在展示时做，不进缓存键
+  const cacheKey = playlistDetailCacheKey('youtube-playlist-v4', `${browseId}@${youtubeCatalogKey(settings)}`)
+  const playlistId = youtubePlaylistIdFromBrowseId(browseId) ?? browseId
+  const hasContent = loadedTracks.value.length > 0
+  loadingDetail.value = true
+  isLoading.value = !hasContent
   error.value = null
-  detailIncomplete.value = false
-  const cached = previewCachedDetail<YouTubeDetailCache>(cacheKey, (detail) => {
-    applyDetailCache(detail)
-    isLoading.value = false
-  })
-
   try {
-    const data = await invoke<unknown>('get_youtube_playlist_detail', { browseId })
-    const incomplete = isYouTubePlaylistIncomplete(data)
-    // 元数据和曲目先暂存：等待缓存期间晚到的缓存会改写标题封面，决定采用网络结果后再一起写入
-    const freshMeta = parseYouTubePlaylistMeta(data)
-    const freshTracks = parseYouTubePlaylistTracks(data, { browseId })
-    if (await shouldKeepCachedDetail(cached, incomplete, () => tracks.value.length, freshTracks.length)) {
-      recordOpen(browseId)
-      return
-    }
-    cached.markFresh()
-    detailIncomplete.value = incomplete
-    applyPlaylistMeta(freshMeta)
-    tracks.value = freshTracks
-    // header 封面偶发缺失时用首曲封面兜底, 避免大图占位空白
-    if (!coverUrl.value) {
-      const firstCover = tracks.value.find(t => !!t.coverUrl)?.coverUrl || ''
-      if (firstCover) coverUrl.value = firstCover
-    }
-    if (!incomplete) saveDetailCache(cacheKey)
-    recordOpen(browseId)
-    // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
-    if (!incomplete && route.params.browseId === browseId) syncFavorite()
-  } catch (e) {
-    if (await cached.shown()) recordOpen(browseId)
-    else error.value = String(e ?? '') || t('player.load_failed')
+    const { outcome, error: failure } = await loadYouTubePlaylist({
+      readCache: () => readPlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey),
+      fetchDetail: maxPages => fetchRemoteDetail(browseId, maxPages),
+      showCache: applyDetailCache,
+      showRemote: detail => applyRemoteDetail(detail, browseId, cacheKey, playlistId),
+    }, { playlistId, forceRefresh })
+    if (outcome === 'failed' && !hasContent) error.value = String(failure ?? '') || t('player.load_failed')
+    else if (outcome !== 'failed') recordOpen(browseId)
   } finally {
     isLoading.value = false
+    loadingDetail.value = false
   }
 }
 
@@ -201,7 +213,7 @@ function recordOpen(browseId: string) {
     name: playlistName.value,
     subtitle: subtitle.value,
     coverUrl: coverUrl.value,
-    trackCount: tracks.value.length,
+    trackCount: loadedTracks.value.length,
   })
 }
 
@@ -402,7 +414,7 @@ onMounted(() => {
     <div v-else-if="error" class="state-center">
       <span class="material-symbols-rounded" style="font-size: 48px; opacity: 0.3">error</span>
       <p>{{ error }}</p>
-      <button class="retry-btn" @click="loadDetail">{{ t('player.retry') }}</button>
+      <button class="retry-btn" @click="loadDetail(true)">{{ t('player.retry') }}</button>
     </div>
 
     <template v-else>
@@ -439,12 +451,22 @@ onMounted(() => {
             <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>
+            <button
+              class="hero-icon-btn"
+              :title="t('player.refresh_playlist')"
+              :aria-label="t('player.refresh_playlist')"
+              :disabled="loadingDetail"
+              @click="loadDetail(true)"
+            >
+              <span class="material-symbols-rounded" :class="{ spinning: loadingDetail }">refresh</span>
+            </button>
           </div>
         </div>
       </div>
 
       <div v-if="filteredTracks.length === 0" class="state-center">
-        <p>{{ searchQuery.trim() && tracks.length > 0 ? t('player.no_results') : t('player.empty_playlist') }}</p>
+        <p v-if="filteredEmpty">{{ t('player.youtube_tracks_filtered') }}</p>
+        <p v-else>{{ searchQuery.trim() && tracks.length > 0 ? t('player.no_results') : t('player.empty_playlist') }}</p>
       </div>
       <div v-else>
         <TrackSelectionToolbar

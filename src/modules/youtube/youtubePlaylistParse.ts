@@ -5,6 +5,7 @@
 import type { TrackInfo } from '@/types/track'
 import { asArray, asRecord, asString, dig, objectChildren } from '@/utils/json'
 import { upgradeYouTubeThumbnailUrl } from '@/utils/trackCover'
+import { youtubeContentLabel, type YouTubeContentLabel } from './youtubeContent'
 
 export interface YoutubePlaylistMeta {
   playlistName: string
@@ -657,19 +658,34 @@ function parseListItemTrack(renderer: unknown, context: PlaylistContext | null =
   }
 }
 
+export interface YouTubePlaylistTracks {
+  tracks: TrackInfo[]
+  /** 曲目 id → 内容标签，没有标签的曲目不出现；详情不在后端过滤，展示时按偏好隐藏 */
+  contentLabels: Record<string, YouTubeContentLabel>
+}
+
 /** 解析歌单详情曲目列表（含 secondaryContents / continuation） */
 export function parseYouTubePlaylistTracks(data: unknown, options: YouTubePlaylistParseOptions = {}): TrackInfo[] {
+  return parseYouTubePlaylistDetailTracks(data, options).tracks
+}
+
+/** 曲目连同露骨 / MV 标签一起解析（对齐 Android parsePlaylistTrack 的 contentLabel） */
+export function parseYouTubePlaylistDetailTracks(data: unknown, options: YouTubePlaylistParseOptions = {}): YouTubePlaylistTracks {
   const result: TrackInfo[] = []
+  const contentLabels: Record<string, YouTubeContentLabel> = {}
   const seen = new Set<string>()
   const context = findPlaylistContext(data, options.browseId ?? '')
-  const contents = findPlaylistShelfContents(data)
-  for (const item of contents) {
-    const renderer = dig(item, 'musicResponsiveListItemRenderer')
-    if (!renderer) continue
+  const accept = (renderer: unknown) => {
     const track = parseListItemTrack(renderer, context)
-    if (!track || seen.has(track.id)) continue
+    if (!track || seen.has(track.id)) return
     seen.add(track.id)
     result.push(track)
+    const label = youtubeContentLabel(renderer)
+    if (label) contentLabels[track.id] = label
+  }
+  for (const item of findPlaylistShelfContents(data)) {
+    const renderer = dig(item, 'musicResponsiveListItemRenderer')
+    if (renderer) accept(renderer)
   }
 
   // 兜底：深搜 list item
@@ -681,19 +697,13 @@ export function parseYouTubePlaylistTracks(data: unknown, options: YouTubePlayli
       if (!node || typeof node !== 'object' || visited.has(node)) continue
       visited.add(node)
       const listItem = dig(node, 'musicResponsiveListItemRenderer')
-      if (listItem) {
-        const track = parseListItemTrack(listItem, context)
-        if (track && !seen.has(track.id)) {
-          seen.add(track.id)
-          result.push(track)
-        }
-      }
+      if (listItem) accept(listItem)
       stack.push(...objectChildren(node))
       if (visited.size > 8000) break
     }
   }
 
-  return result
+  return { tracks: result, contentLabels }
 }
 
 /**

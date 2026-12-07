@@ -27,9 +27,6 @@ const DEFAULT_CLIENT_VERSION: &str = "1.20260403.09.00";
 
 /// 每组 locale 最多请求两次（对齐 Android YOUTUBE_MUSIC_MAX_REQUEST_ATTEMPTS）
 const MAX_REQUEST_ATTEMPTS: usize = 2;
-/// 首选 locale 只回空壳时改用的兜底，与 innertube_locale 的缺省一致（对齐 Android YOUTUBE_MUSIC_SAFE_FALLBACK_*）
-const SAFE_FALLBACK_HL: &str = "zh-CN";
-const SAFE_FALLBACK_GL: &str = "JP";
 
 type AuthRenewal = Arc<
     dyn Fn(YouTubeAuth) -> Pin<Box<dyn Future<Output = Option<YouTubeAuth>> + Send>> + Send + Sync,
@@ -191,7 +188,7 @@ impl YouTubeClient {
                 "gl": locale.gl,
                 "platform": "DESKTOP",
                 "userAgent": USER_AGENT,
-                "utcOffsetMinutes": 480
+                "utcOffsetMinutes": super::content::utc_offset_minutes()
             },
             "user": { "lockedSafetyMode": false }
         })
@@ -392,13 +389,18 @@ impl YouTubeClient {
         if locale.is_some_and(|locale| !locale.is_valid()) {
             return Err(AppError::Api("Invalid YouTube home feed locale".into()));
         }
-        match auth.filter(|auth| Self::has_music_login(auth)) {
+        let (mut data, locale) = match auth.filter(|auth| Self::has_music_login(auth)) {
             Some(auth) => self
                 .innertube_post_auth_in("browse", &body, auth, locale)
                 .await
-                .map(|reply| (reply.data, reply.locale)),
-            None => self.innertube_post_in("browse", &body, locale, false).await,
-        }
+                .map(|reply| (reply.data, reply.locale))?,
+            None => {
+                self.innertube_post_in("browse", &body, locale, false)
+                    .await?
+            }
+        };
+        super::content::apply_catalog_filter(&mut data);
+        Ok((data, locale))
     }
 
     /// YouTube Music 用户音乐库歌单（需登录）
@@ -414,6 +416,7 @@ impl YouTubeClient {
             .innertube_post_auth_in("browse", &body, auth, None)
             .await?;
         let mut data = first.data;
+        super::content::apply_catalog_filter(&mut data);
         let mut locale = first.locale;
         let mut current_auth = first.updated_auth.unwrap_or_else(|| auth.clone());
         let mut continuation = super::playlist::extract_continuation_token(&data);
@@ -440,8 +443,10 @@ impl YouTubeClient {
                 current_auth = updated_auth;
             }
             locale = page.locale;
-            continuation = super::playlist::extract_continuation_token(&page.data);
-            pages.push(page.data);
+            let mut page_data = page.data;
+            super::content::apply_catalog_filter(&mut page_data);
+            continuation = super::playlist::extract_continuation_token(&page_data);
+            pages.push(page_data);
         }
         if !pages.is_empty() {
             data["_neriLibraryContinuationPages"] = json!(pages);
@@ -505,11 +510,13 @@ impl YouTubeClient {
                 body["params"] = json!(params);
             }
         }
-        if let Some(auth) = auth.filter(|auth| Self::has_music_login(auth)) {
-            self.innertube_post_auth("browse", &body, auth).await
+        let mut data = if let Some(auth) = auth.filter(|auth| Self::has_music_login(auth)) {
+            self.innertube_post_auth("browse", &body, auth).await?
         } else {
-            self.innertube_post("browse", &body).await
-        }
+            self.innertube_post("browse", &body).await?
+        };
+        super::content::apply_catalog_filter(&mut data);
+        Ok(data)
     }
 
     pub async fn get_followed_artists(
@@ -682,10 +689,8 @@ fn innertube_url(endpoint: &str, api_key: &str, body: &Value) -> String {
 
 /// 首选 locale 之后补一组兜底，两者相同时只请求一次（对齐 Android requestCandidates）
 fn locale_candidates(preferred: &RequestLocale) -> Vec<RequestLocale> {
-    let fallback = RequestLocale {
-        hl: SAFE_FALLBACK_HL.into(),
-        gl: SAFE_FALLBACK_GL.into(),
-    };
+    let (hl, gl) = super::innertube_fallback_locale();
+    let fallback = RequestLocale { hl, gl };
     if *preferred == fallback {
         vec![fallback]
     } else {
@@ -838,6 +843,10 @@ impl InnertubeExchange for AnonymousExchange<'_> {
                 client
                     .post(&url)
                     .header("User-Agent", USER_AGENT)
+                    .header(
+                        "Accept-Language",
+                        super::content::accept_language(&locale.hl),
+                    )
                     .header("Content-Type", "application/json")
                     .header("Origin", "https://music.youtube.com")
                     .header("Referer", "https://music.youtube.com/")
@@ -905,6 +914,10 @@ impl InnertubeExchange for AuthenticatedExchange<'_> {
                 client
                     .post(&url)
                     .header("User-Agent", USER_AGENT)
+                    .header(
+                        "Accept-Language",
+                        super::content::accept_language(&locale.hl),
+                    )
                     .header("Content-Type", "application/json")
                     .header("Origin", "https://music.youtube.com")
                     .header("X-Origin", "https://music.youtube.com")

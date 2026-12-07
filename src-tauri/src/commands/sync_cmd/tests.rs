@@ -753,6 +753,62 @@ fn android_settings_apply_maps_known_keys_only() {
 }
 
 #[test]
+fn android_youtube_content_preferences_use_the_same_keys() {
+    use super::AndroidTypedSettings;
+    let android = AndroidTypedSettings {
+        booleans: [
+            ("youtube_hide_explicit".into(), true),
+            ("youtube_hide_music_videos".into(), true),
+        ]
+        .into_iter()
+        .collect(),
+        floats: Default::default(),
+        longs: Default::default(),
+        strings: [
+            ("youtube_content_language".into(), "ja".into()),
+            ("youtube_content_country".into(), "CN".into()),
+            ("youtube_playlist_suggestion_source".into(), "Tracks".into()),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let mut settings = AppSettings::default();
+    android.apply_to(&mut settings);
+    let settings = settings.normalized();
+
+    assert!(settings.youtube_hide_explicit);
+    assert!(settings.youtube_hide_music_videos);
+    assert_eq!(settings.youtube_content_language, "ja");
+    // 桌面不提供 CN：gl=CN 只会拿到空目录，回到自动推导
+    assert_eq!(settings.youtube_content_country, "");
+
+    // Android 选「自动」、关掉过滤时会删键：有设置的快照里缺这几个键就回到默认，不保留本机旧值
+    let automatic = AndroidTypedSettings {
+        booleans: [("bypass_proxy".into(), false)].into_iter().collect(),
+        floats: Default::default(),
+        longs: Default::default(),
+        strings: Default::default(),
+    };
+    let mut settings = settings;
+    settings.youtube_content_country = "CA".into();
+    automatic.apply_to(&mut settings);
+    assert_eq!(settings.youtube_content_language, "");
+    assert_eq!(settings.youtube_content_country, "");
+    assert!(!settings.youtube_hide_explicit);
+    assert!(!settings.youtube_hide_music_videos);
+
+    // 没带设置分组的备份不动本机偏好
+    let mut kept = AppSettings {
+        youtube_content_language: "fr".into(),
+        youtube_hide_explicit: true,
+        ..AppSettings::default()
+    };
+    AndroidTypedSettings::default().apply_to(&mut kept);
+    assert_eq!(kept.youtube_content_language, "fr");
+    assert!(kept.youtube_hide_explicit);
+}
+
+#[test]
 fn android_dynamic_color_maps_to_system_mode() {
     use super::AndroidTypedSettings;
     let android = AndroidTypedSettings {

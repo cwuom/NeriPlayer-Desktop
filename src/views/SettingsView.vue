@@ -35,6 +35,7 @@ import ShortcutSettings from '@/components/settings/ShortcutSettings.vue'
 import CacheLocationSetting from '@/components/settings/CacheLocationSetting.vue'
 import GraphicsModeSetting from '@/components/graphics/GraphicsModeSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
+import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
 import SettingsSidebar from '@/components/settings/SettingsSidebar.vue'
@@ -371,6 +372,8 @@ useEscapeClose(
       </div>
       <label class="m3-switch"><input type="checkbox" v-model="exploreSearchHistoryEnabled" /><span class="track"><span class="thumb"><span v-if="exploreSearchHistoryEnabled" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
     </div>
+
+    <YouTubeContentSettings />
 
         </div>
 

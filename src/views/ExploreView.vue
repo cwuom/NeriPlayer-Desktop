@@ -6,7 +6,7 @@ defineOptions({ name: 'ExploreView' })
 import { useI18n } from 'vue-i18n'
 import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import {
-  EXPLORE_KINDS, useExploreSearchStore,
+  exploreKindsFor, useExploreSearchStore,
   type ExploreCollection, type ExploreItem, type ExploreKind, type ExploreSong,
 } from '@/stores/exploreSearch'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
@@ -67,7 +67,7 @@ const platformTabs = computed(() => {
 // 每个平台记住自己上次选的分类，切回来不用重选
 const searchKinds = ref<Record<Exclude<PlatformTab, 'link'>, ExploreKind>>({ netease: 'songs', bilibili: 'songs', youtube: 'songs' })
 const activeKind = computed<ExploreKind>(() => activeTab.value === 'link' ? 'songs' : searchKinds.value[activeTab.value])
-const kindOptions = computed(() => activeTab.value === 'link' ? [] : EXPLORE_KINDS[activeTab.value])
+const kindOptions = computed(() => activeTab.value === 'link' ? [] : exploreKindsFor(activeTab.value, settings.youtubeHideMusicVideos))
 const KIND_ICONS: Record<ExploreKind, string> = {
   songs: 'music_note', playlists: 'queue_music', artists: 'person', videos: 'smart_display', creators: 'account_circle',
   albums: 'album', featured_playlists: 'queue_music', community_playlists: 'queue_music',
@@ -217,6 +217,16 @@ watch(activeKind, () => {
   if (searchQuery.value.trim()) runSearch()
 })
 
+// 内容偏好已交给后端：隐藏 MV 时从视频分类退回歌曲，正在看的 YouTube 搜索或发现页按新目录重取（对齐 Android updateYouTubeBrowseContext）
+watch(() => recommend.youtubeCatalogRevision, () => {
+  const kindHidden = !exploreKindsFor('youtube', settings.youtubeHideMusicVideos).includes(searchKinds.value.youtube)
+  if (kindHidden) searchKinds.value = { ...searchKinds.value, youtube: 'songs' }
+  if (activeTab.value !== 'youtube') return
+  if (!searchQuery.value.trim()) void loadYoutubeDiscovery()
+  // 分类变了时由 activeKind 的监听重搜
+  else if (!kindHidden) runSearch()
+})
+
 // 页面被 KeepAlive 缓存：离开探索页时 route.query 属于别的页面，不能据此清空搜索
 watch(() => route.query.q, (q) => {
   if (route.name !== 'explore') return
@@ -341,7 +351,7 @@ watch(() => route.query.platform, (platform) => {
 // 播放页「找不到这位创作者」时带 kind=creators/artists 跳来，直接落在对应分类
 watch(() => route.query.kind, (kind) => {
   if (route.name !== 'explore' || typeof kind !== 'string' || activeTab.value === 'link') return
-  if (EXPLORE_KINDS[activeTab.value].includes(kind as ExploreKind)) selectKind(kind as ExploreKind)
+  if (kindOptions.value.includes(kind as ExploreKind)) selectKind(kind as ExploreKind)
 }, { immediate: true })
 
 // 切换平台 Tab 时，如果有搜索关键词则重新搜索

@@ -120,7 +120,7 @@ impl YouTubeBootstrap {
                 "platform": "DESKTOP",
                 "userAgent": USER_AGENT,
                 "originalUrl": format!("{MUSIC_ORIGIN}/"),
-                "utcOffsetMinutes": 480
+                "utcOffsetMinutes": super::content::utc_offset_minutes()
             },
             "request": {
                 "useSsl": true,
@@ -297,9 +297,14 @@ fn build_bootstrap_request(
     let request = client
         .get(format!("{base}/"))
         .header("User-Agent", USER_AGENT)
-        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header("Accept-Language", preferred_accept_language())
         .header("Cookie", cookie_header);
     apply_auth_user(request, auth_user)
+}
+
+/// 页面和账号菜单跟随目录请求的语言（对齐 Android authenticatedBootstrap 的 Accept-Language）
+pub(super) fn preferred_accept_language() -> String {
+    super::content::accept_language(&RequestLocale::preferred().hl)
 }
 
 pub(super) fn apply_auth_user(
@@ -341,7 +346,7 @@ async fn fetch_account_menu(
             client
                 .post(&url)
                 .header("User-Agent", USER_AGENT)
-                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                .header("Accept-Language", preferred_accept_language())
                 .header("Content-Type", "application/json")
                 .header("Origin", MUSIC_ORIGIN)
                 .header("X-Origin", MUSIC_ORIGIN)
@@ -794,6 +799,28 @@ mod tests {
         assert!(menu_request.starts_with("post /youtubei/v1/account/account_menu?"));
         assert!(menu_request.contains("x-goog-authuser: 2\r\n"));
         assert!(requests[1].contains(r#""sessionIndex":"2""#));
+        // 页面与账号菜单跟随目录 locale，不再写死 zh-CN；界面语言是全局状态，可能被并行的 locale 测试切换
+        let expected: Vec<String> = ["zh-CN", "zh-TW", "ja", "en-US"]
+            .into_iter()
+            .map(|hl| {
+                format!(
+                    "accept-language: {}\r\n",
+                    crate::api::youtube::content::accept_language(hl)
+                )
+                .to_ascii_lowercase()
+            })
+            .collect();
+        for request in &requests {
+            let request = request.to_ascii_lowercase();
+            assert!(
+                expected.iter().any(|header| request.contains(header)),
+                "{request}"
+            );
+        }
+        assert!(requests[1].contains(&format!(
+            r#""utcOffsetMinutes":{}"#,
+            crate::api::youtube::content::utc_offset_minutes()
+        )));
     }
 
     #[tokio::test]

@@ -412,7 +412,7 @@ describe('shared parser wiring', () => {
       new URL('../../../views/YouTubePlaylistView.vue', import.meta.url),
       'utf8',
     )
-    expect(viewSource).toMatch(/parseYouTubePlaylistTracks/)
+    expect(viewSource).toMatch(/parseYouTubePlaylistDetailTracks/)
     expect(viewSource).toMatch(/parseYouTubePlaylistMeta/)
 
     const recommendSource = readFileSync(

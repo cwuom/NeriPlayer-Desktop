@@ -363,10 +363,11 @@ async fn collect(
         let locale = &locale;
         async move {
             let preferred = locale.lock().clone();
-            let (response, used) = client
+            let (mut response, used) = client
                 .innertube_post_in("search", &body, preferred.as_ref(), true)
                 .await?;
             *locale.lock() = Some(used);
+            super::content::apply_catalog_filter(&mut response);
             Ok(response)
         }
     })
@@ -500,7 +501,7 @@ async fn fetch_page<T>(
         });
     }
     let body = request_body(query, params, cursor.map(|cursor| cursor.token.as_str()));
-    let (root, locale) = client
+    let (mut root, locale) = client
         .innertube_post_in(
             "search",
             &body,
@@ -508,10 +509,23 @@ async fn fetch_page<T>(
             cursor.is_none(),
         )
         .await?;
+    super::content::apply_catalog_filter(&mut root);
     Ok(SearchPage {
         items: parse(&root),
         next: next_cursor(&root, locale, cursor),
     })
+}
+
+/// 歌曲、视频分类用的搜索参数；隐藏 MV 时视频分类整页都是要隐藏的内容，返回 None 表示不必请求（对齐 Android searchPage）
+fn track_search_params(
+    videos: bool,
+    preferences: &super::content::ContentPreferences,
+) -> Option<&'static str> {
+    match (videos, preferences.hide_music_videos) {
+        (false, _) => Some(SONG_PARAMS),
+        (true, false) => Some(VIDEO_PARAMS),
+        (true, true) => None,
+    }
 }
 
 pub(super) async fn search_tracks_page(
@@ -520,7 +534,12 @@ pub(super) async fn search_tracks_page(
     videos: bool,
     cursor: Option<&SearchCursor>,
 ) -> AppResult<SearchPage<YtSearchResult>> {
-    let params = if videos { VIDEO_PARAMS } else { SONG_PARAMS };
+    let Some(params) = track_search_params(videos, &super::content_preferences()) else {
+        return Ok(SearchPage {
+            items: Vec::new(),
+            next: None,
+        });
+    };
     fetch_page(client, query, params, cursor, |root| {
         parse_page(root, usize::MAX)
     })
@@ -722,7 +741,7 @@ pub(super) async fn search_creators(
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let (response, _) = client
+    let (mut response, _) = client
         .innertube_post_in(
             "search",
             &request_body(query, CREATOR_PARAMS, None),
@@ -730,6 +749,7 @@ pub(super) async fn search_creators(
             true,
         )
         .await?;
+    super::content::apply_catalog_filter(&mut response);
     Ok(parse_creators(&response, CREATOR_LIMIT))
 }
 
@@ -741,10 +761,13 @@ pub(super) async fn search_tracks(
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    // 桌面搜索没有单独的歌曲/视频切换，合并 Android 的两种筛选结果
+    // 桌面搜索没有单独的歌曲/视频切换，合并 Android 的两种筛选结果；隐藏 MV 时只搜歌曲
+    let Some(video_params) = track_search_params(true, &super::content_preferences()) else {
+        return collect(client, query, SONG_PARAMS).await;
+    };
     let (songs, videos) = tokio::join!(
         collect(client, query, SONG_PARAMS),
-        collect(client, query, VIDEO_PARAMS)
+        collect(client, query, video_params)
     );
     let mut result = match (songs, videos) {
         (Err(error), Err(_)) => return Err(error),
@@ -1104,5 +1127,20 @@ mod tests {
         ] {
             assert!(SearchCursor::decode(&invalid).is_err(), "{invalid}");
         }
+    }
+
+    /// 对齐 Android searchPage：隐藏 MV 时视频分类不再请求，歌曲分类不受影响
+    #[test]
+    fn hiding_music_videos_skips_only_the_video_search() {
+        use crate::api::youtube::content::ContentPreferences;
+        let shown = ContentPreferences::new();
+        let hidden = ContentPreferences {
+            hide_music_videos: true,
+            ..ContentPreferences::new()
+        };
+        assert_eq!(track_search_params(false, &shown), Some(SONG_PARAMS));
+        assert_eq!(track_search_params(true, &shown), Some(VIDEO_PARAMS));
+        assert_eq!(track_search_params(false, &hidden), Some(SONG_PARAMS));
+        assert_eq!(track_search_params(true, &hidden), None);
     }
 }

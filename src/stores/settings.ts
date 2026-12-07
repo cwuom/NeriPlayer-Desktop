@@ -110,6 +110,14 @@ export interface AppSettings {
   youtubeQuality: string
   biliQuality: string
   youtubePlaybackSource: YouTubePlaybackSource
+  /** YouTube 内容语言，空串为按界面语言推导（Android youtube_content_language），取值由后端按白名单规整 */
+  youtubeContentLanguage: string
+  /** YouTube 内容地区，空串为按界面语言推导（Android youtube_content_country） */
+  youtubeContentCountry: string
+  /** 目录里隐藏露骨内容（Android youtube_hide_explicit） */
+  youtubeHideExplicit: boolean
+  /** 目录里隐藏 MV（Android youtube_hide_music_videos） */
+  youtubeHideMusicVideos: boolean
   neteaseAutoSourceSwitch: boolean
   neteaseLocalSourceFallback: boolean
   bypassProxy: boolean
@@ -280,6 +288,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   youtubeQuality: 'very_high',
   biliQuality: 'high',
   youtubePlaybackSource: 'automatic',
+  youtubeContentLanguage: '',
+  youtubeContentCountry: '',
+  youtubeHideExplicit: false,
+  youtubeHideMusicVideos: false,
   neteaseAutoSourceSwitch: false,
   neteaseLocalSourceFallback: false,
   bypassProxy: true,
@@ -520,6 +532,8 @@ function normalizeSnapshot(input: unknown): AppSettings {
   if (!['off', 'error', 'warn', 'info', 'debug', 'trace'].includes(result.logLevel)) result.logLevel = DEFAULT_SETTINGS.logLevel
   if (result.themeColor.startsWith('#')) result.themeColor = result.themeColor === '#6750A4' ? 'purple' : DEFAULT_SETTINGS.themeColor
   result.youtubePlaybackSource = normalizeYouTubePlaybackSource(result.youtubePlaybackSource)
+  result.youtubeContentLanguage = result.youtubeContentLanguage.trim()
+  result.youtubeContentCountry = result.youtubeContentCountry.trim()
   result.downloadParallelism = Number.isFinite(result.downloadParallelism)
     ? clamp(Math.round(result.downloadParallelism), MIN_DOWNLOAD_PARALLELISM, MAX_DOWNLOAD_PARALLELISM)
     : DEFAULT_DOWNLOAD_PARALLELISM
@@ -747,6 +761,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const youtubeQuality = ref(initial.youtubeQuality)
   const biliQuality = ref(initial.biliQuality)
   const youtubePlaybackSource = ref(initial.youtubePlaybackSource)
+  const youtubeContentLanguage = ref(initial.youtubeContentLanguage)
+  const youtubeContentCountry = ref(initial.youtubeContentCountry)
+  const youtubeHideExplicit = ref(initial.youtubeHideExplicit)
+  const youtubeHideMusicVideos = ref(initial.youtubeHideMusicVideos)
   const neteaseAutoSourceSwitch = ref(initial.neteaseAutoSourceSwitch)
   const neteaseLocalSourceFallback = ref(initial.neteaseLocalSourceFallback)
   const bypassProxy = ref(initial.bypassProxy)
@@ -808,7 +826,8 @@ export const useSettingsStore = defineStore('settings', () => {
     lowPerformanceMode, coverBlurBg,
     coverBlurAmount, coverBlurDarken, neteaseQuality, qqMusicQuality,
     youtubeQuality, biliQuality, bypassProxy, internationalizationEnabled, exploreSearchHistoryEnabled,
-    youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
+    neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     backgroundImageUri, backgroundImageBlur, backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur,
     enhancedAdvancedBlurRadius, devModeEnabled,
     logToFile, logLevel,
@@ -916,7 +935,7 @@ export const useSettingsStore = defineStore('settings', () => {
   watch(Object.values(settingRefs), schedulePersist, { deep: true })
 
   return {
-    isHydrated, hydrate, snapshot, applySnapshot,
+    isHydrated, hydrate, snapshot, applySnapshot, persistNow,
     darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
     defaultScreen, closeToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
@@ -931,7 +950,8 @@ export const useSettingsStore = defineStore('settings', () => {
     advancedLyrics, preferWordTimedLyrics, defaultLyricSource, dynamicBackground,
     colorMode, audioReactive, lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
     neteaseQuality, qqMusicQuality, youtubeQuality, biliQuality, bypassProxy,
-    youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
+    neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     internationalizationEnabled, exploreSearchHistoryEnabled, backgroundImageUri, backgroundImageBlur,
     backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur, enhancedAdvancedBlurRadius,
     devModeEnabled, logToFile, logLevel, maxCacheSize, downloadNameTemplate,

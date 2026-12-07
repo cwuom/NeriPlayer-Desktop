@@ -230,6 +230,25 @@ impl AndroidTypedSettings {
                 _ => {}
             }
         }
+        self.apply_youtube_content_preferences(settings);
+    }
+
+    /// Android 选「自动」、关掉过滤时直接删键，导入自身备份也是整份替换、缺键回到默认；
+    /// 两端默认值一致，所以快照里有设置时这几个键缺失也按默认处理，不保留本机旧值
+    fn apply_youtube_content_preferences(&self, settings: &mut AppSettings) {
+        if self.booleans.is_empty()
+            && self.floats.is_empty()
+            && self.longs.is_empty()
+            && self.strings.is_empty()
+        {
+            return;
+        }
+        let text = |key: &str| self.strings.get(key).cloned().unwrap_or_default();
+        let flag = |key: &str| self.booleans.get(key).copied().unwrap_or(false);
+        settings.youtube_content_language = text("youtube_content_language");
+        settings.youtube_content_country = text("youtube_content_country");
+        settings.youtube_hide_explicit = flag("youtube_hide_explicit");
+        settings.youtube_hide_music_videos = flag("youtube_hide_music_videos");
     }
 }
 

@@ -17,6 +17,12 @@ export const EXPLORE_KINDS: Record<Exclude<ExplorePlatform, 'link'>, ExploreKind
   bilibili: ['songs', 'videos', 'creators'],
 }
 
+/// 隐藏 MV 时 YouTube 不再提供视频分类，选着它时退回歌曲（对齐 Android ExploreScreen / updateYouTubeBrowseContext）
+export function exploreKindsFor(platform: Exclude<ExplorePlatform, 'link'>, hideYouTubeMusicVideos: boolean): ExploreKind[] {
+  const kinds = EXPLORE_KINDS[platform]
+  return platform === 'youtube' && hideYouTubeMusicVideos ? kinds.filter(kind => kind !== 'videos') : kinds
+}
+
 export interface ExploreSong {
   kind: 'song'
   id: string

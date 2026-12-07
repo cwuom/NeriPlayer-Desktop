@@ -133,6 +133,8 @@ export const useRecommendStore = defineStore('recommend', () => {
   let homeFeedRequest: Promise<void> | null = null
   // 已有货架是登录后还是游客身份取的，身份变了要重取
   let homeFeedSignedIn: boolean | null = null
+  /** 内容语言、地区或过滤开关每换一次加一，页面据此重取自己的 YouTube 搜索结果 */
+  const youtubeCatalogRevision = ref(0)
 
   // 用户歌单
   const userPlaylists = ref<Record<string, PlaylistInfo[]>>({})
@@ -221,6 +223,17 @@ export const useRecommendStore = defineStore('recommend', () => {
     }
     // 内存清了也要落盘，否则重启后 loadCache 又把旧数据恢复回来
     saveCache()
+  }
+
+  /// 内容语言、地区或过滤开关换了就是另一份目录：作废首页信息流和资料库，已经用到的按新目录重拉
+  /// （对齐 Android catalogKeyFlow）。调用方要先把新偏好交给后端
+  function reloadYouTubeCatalog() {
+    const feedSignedIn = homeFeedSignedIn
+    const libraryLoaded = 'youtube' in userPlaylists.value || cloudRequests.has('youtube')
+    invalidatePlatform('youtube')
+    youtubeCatalogRevision.value++
+    if (feedSignedIn !== null) void fetchHomeFeed(feedSignedIn)
+    if (libraryLoaded) void fetchUserPlaylists('youtube', { quiet: true })
   }
 
   function forgetCloudList(key: string) {
@@ -645,7 +658,7 @@ export const useRecommendStore = defineStore('recommend', () => {
     fetchHomeSearchRecommendations, clearHomeSearchRecommendations,
     fetchHomeFeed, ensureHomeFeed, retryHomeFeedContinuation, fetchHighQualityPlaylists, fetchHighQualityTags,
     fetchLikedSongIds, toggleLikeSong, fetchAlbumDetail, fetchUserAlbums, ensureUserAlbums,
-    invalidatePlatform,
+    invalidatePlatform, youtubeCatalogRevision, reloadYouTubeCatalog,
     fetchBiliFavoriteItems, validateAuth,
   }
 })

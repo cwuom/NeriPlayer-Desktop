@@ -4,6 +4,7 @@ use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::youtube::content;
 use neri_playback::dsp_settings::{AudioEffectsSettings, ParametricEqBand};
 
 pub const SETTINGS_FORMAT_VERSION: u32 = 1;
@@ -175,6 +176,14 @@ pub struct AppSettings {
     pub youtube_quality: String,
     pub bili_quality: String,
     pub youtube_playback_source: String,
+    /// YouTube 内容语言，空串为按界面语言推导（对齐 Android youtube_content_language）
+    pub youtube_content_language: String,
+    /// YouTube 内容地区，空串为按界面语言推导（对齐 Android youtube_content_country）
+    pub youtube_content_country: String,
+    /// 目录里隐藏带露骨标记的内容（对齐 Android youtube_hide_explicit）
+    pub youtube_hide_explicit: bool,
+    /// 目录里隐藏 MV，视频搜索不再返回结果（对齐 Android youtube_hide_music_videos）
+    pub youtube_hide_music_videos: bool,
     pub netease_auto_source_switch: bool,
     pub netease_local_source_fallback: bool,
     pub bypass_proxy: bool,
@@ -432,6 +441,10 @@ impl Default for AppSettings {
             youtube_quality: "very_high".into(),
             bili_quality: "high".into(),
             youtube_playback_source: "automatic".into(),
+            youtube_content_language: String::new(),
+            youtube_content_country: String::new(),
+            youtube_hide_explicit: false,
+            youtube_hide_music_videos: false,
             netease_auto_source_switch: false,
             netease_local_source_fallback: false,
             bypass_proxy: true,
@@ -617,6 +630,8 @@ impl AppSettings {
         );
         self.youtube_playback_source =
             normalize_youtube_playback_source(&self.youtube_playback_source);
+        self.youtube_content_language = content::normalize_language(&self.youtube_content_language);
+        self.youtube_content_country = content::normalize_country(&self.youtube_content_country);
         if self.download_netease_quality.trim() == "high" {
             self.download_netease_quality = "higher".into();
         }
@@ -1540,6 +1555,38 @@ mod tests {
         assert_eq!(json["youtubePlaybackSource"], "web_remix");
         assert_eq!(json["neteaseAutoSourceSwitch"], true);
         assert_eq!(json["neteaseLocalSourceFallback"], true);
+    }
+
+    #[test]
+    fn youtube_content_preferences_keep_android_choices_and_drop_unknown_ones() {
+        let old: AppSettings = serde_json::from_str("{}").expect("old settings");
+        assert_eq!(old.youtube_content_language, "");
+        assert_eq!(old.youtube_content_country, "");
+        assert!(!old.youtube_hide_explicit);
+        assert!(!old.youtube_hide_music_videos);
+
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "youtubeContentLanguage": " pt-BR ",
+            "youtubeContentCountry": "CA",
+            "youtubeHideExplicit": true,
+            "youtubeHideMusicVideos": true,
+        }))
+        .expect("content settings");
+        let json = serde_json::to_value(settings.normalized()).expect("settings");
+        assert_eq!(json["youtubeContentLanguage"], "pt-BR");
+        assert_eq!(json["youtubeContentCountry"], "CA");
+        assert_eq!(json["youtubeHideExplicit"], true);
+        assert_eq!(json["youtubeHideMusicVideos"], true);
+
+        // gl=CN 只会拿到空目录，导入的 CN 回到自动推导
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "youtubeContentLanguage": "tlh",
+            "youtubeContentCountry": "CN",
+        }))
+        .expect("content settings");
+        let settings = settings.normalized();
+        assert_eq!(settings.youtube_content_language, "");
+        assert_eq!(settings.youtube_content_country, "");
     }
 
     #[test]

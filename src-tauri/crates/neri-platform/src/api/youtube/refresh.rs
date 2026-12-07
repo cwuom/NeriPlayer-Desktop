@@ -489,7 +489,10 @@ fn page_request(
         .get(url)
         .timeout(PAGE_REQUEST_TIMEOUT)
         .header("User-Agent", USER_AGENT)
-        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header(
+            "Accept-Language",
+            super::account::preferred_accept_language(),
+        )
         .header("Cookie", cookie_header);
     super::account::apply_auth_user(request, auth_user)
 }

@@ -1,5 +1,6 @@
 import type { TrackInfo } from '@/types/track'
 import { asArray, asRecord, asString, dig, objectChildren, type JsonRecord } from '@/utils/json'
+import { isYouTubeMusicVideo } from '@/modules/youtube/youtubeContent'
 
 export interface YouTubeArtistHeader { name: string; coverUrl: string; subtitle: string; description: string; subscribers: string; listeners: string }
 export interface YouTubeArtistItem {
@@ -62,7 +63,8 @@ function parseItem(node: unknown): YouTubeArtistItem | null {
     dig(nodes(titleNode).find(value => dig(value, 'watchEndpoint', 'videoId')), 'watchEndpoint', 'videoId') || '')
   if (!videoId && !browseId) return null
   const pageType = String(dig(browse, 'browseEndpointContextSupportedConfigs', 'browseEndpointContextMusicConfig', 'pageType') || '')
-  const kind = videoId ? (responsive ? 'song' : 'video')
+  // ATV 是官方音频，OMV/UGC 是 MV；类型不明时列表行算歌曲、卡片算视频（与内容过滤同一规则，对齐 Android creatorItemType）
+  const kind = videoId ? (isYouTubeMusicVideo(renderer, !responsive) ? 'video' : 'song')
     : /ARTIST|USER_CHANNEL/.test(pageType) || browseId.startsWith('UC') ? 'artist'
     : /ALBUM/.test(pageType) || browseId.startsWith('MPRE') ? 'album' : 'playlist'
   const metadata = asArray(dig(subtitleNode, 'runs'))

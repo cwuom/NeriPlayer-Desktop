@@ -21,9 +21,11 @@ const { module: { buildYoutubeHomeSections, homeFeedItemToTrack, looksLikeYoutub
 const { module: { resolvePlaybackQueueStartIndex } } = await loadModule('../src/modules/playback/playbackQueue.ts')
 const { url: coverUrl } = await loadModule('../src/utils/trackCover.ts')
 const { url: jsonUrl } = await loadModule('../src/utils/json.ts')
+const { url: contentUrl } = await loadModule('../src/modules/youtube/youtubeContent.ts', { '@/utils/json': jsonUrl })
 const { module: { parseYouTubeHomeFeed, extractYouTubeHomeContinuation, parseYouTubeHomeShelfContinuation } } = await loadModule('../src/modules/youtube/youtubePlaylistParse.ts', {
   '@/utils/trackCover': coverUrl,
   '@/utils/json': jsonUrl,
+  './youtubeContent': contentUrl,
 })
 
 const song = (videoId, overrides = {}) => ({ title: `歌曲 ${videoId}`, subtitle: '歌曲 • 歌手 • 专辑 • 3:15 • 42 views', coverUrl: 'https://cover.test/song.jpg', videoId, durationMs: 195000, ...overrides })

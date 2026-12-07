@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useExploreSearchStore, type ExploreItem, type ExploreSong } from '@/stores/exploreSearch'
+import { EXPLORE_KINDS, exploreKindsFor, useExploreSearchStore, type ExploreItem, type ExploreSong } from '@/stores/exploreSearch'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
 const mocks = vi.hoisted(() => ({
@@ -23,6 +23,16 @@ function page(items: ExploreItem[], hasMore: boolean) {
 }
 
 const ids = (items: ExploreItem[]) => items.map(item => (item.kind === 'notice' ? `notice:${item.reason}` : item.id))
+
+describe('exploreKindsFor', () => {
+  // 对齐 Android ExploreScreen：隐藏 MV 时 YouTube 不提供视频分类，B 站的视频分类不受影响
+  it('drops only the YouTube video kind when music videos are hidden', () => {
+    expect(exploreKindsFor('youtube', false)).toEqual(EXPLORE_KINDS.youtube)
+    expect(exploreKindsFor('youtube', true)).toEqual(['songs', 'albums', 'featured_playlists', 'community_playlists', 'creators'])
+    expect(exploreKindsFor('bilibili', true)).toEqual(EXPLORE_KINDS.bilibili)
+    expect(exploreKindsFor('netease', true)).toEqual(EXPLORE_KINDS.netease)
+  })
+})
 
 describe('exploreSearch store', () => {
   let router: ReturnType<typeof createInvokeRouter>
