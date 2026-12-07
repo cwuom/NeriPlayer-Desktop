@@ -587,7 +587,7 @@ onMounted(() => {
               <span v-else class="index-num">{{ index + 1 }}</span>
             </div>
             <div class="track-cover-wide">
-              <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy">
+              <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" :thumbnail="[160, 100]" loading="lazy">
                 <span class="material-symbols-rounded filled">movie</span>
               </BilibiliCoverImage>
               <span v-else class="material-symbols-rounded filled">movie</span>

@@ -567,7 +567,7 @@ onMounted(() => {
           @contextmenu="openResultMenu($event, item)"
         >
           <div class="result-cover" :class="{ round: item.kind === 'artist' }">
-            <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" loading="lazy">
+            <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" :thumbnail="[88, 88]" loading="lazy">
               <span class="material-symbols-rounded filled">{{ item.kind === 'song' ? 'music_note' : item.kind === 'artist' ? 'person' : 'queue_music' }}</span>
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">{{ item.kind === 'song' ? 'music_note' : item.kind === 'artist' ? 'person' : 'queue_music' }}</span>
@@ -689,7 +689,7 @@ onMounted(() => {
             <div class="discovery-row">
               <div v-for="item in shelf.items" :key="item.id" class="discovery-card video" @click="playDiscoveryItem(item)" @contextmenu="trackMenuRef?.open($event, discoveryTrack(item))">
                 <div class="discovery-cover wide">
-                  <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" loading="lazy">
+                  <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" :thumbnail="[336, 189]" loading="lazy">
                     <span class="material-symbols-rounded filled">movie</span>
                   </BilibiliCoverImage>
                   <span v-else class="material-symbols-rounded filled">movie</span>
