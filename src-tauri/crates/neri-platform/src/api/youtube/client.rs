@@ -70,6 +70,8 @@ pub struct InnertubeReply {
     pub data: Value,
     pub locale: RequestLocale,
     pub updated_auth: Option<YouTubeAuth>,
+    /// 最后一次请求所用 bootstrap 页面是否确认了登录
+    bootstrap_confirms_login: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,6 +392,16 @@ impl YouTubeClient {
             return Err(AppError::Api("Invalid YouTube home feed locale".into()));
         }
         let (mut data, locale) = match auth.filter(|auth| Self::has_music_login(auth)) {
+            Some(auth) if continuation.is_none() => self
+                .renew_after_empty_reply(auth, |auth| {
+                    let body = &body;
+                    async move {
+                        self.innertube_post_auth_in("browse", body, &auth, locale)
+                            .await
+                    }
+                })
+                .await
+                .map(|reply| (reply.data, reply.locale))?,
             Some(auth) => self
                 .innertube_post_auth_in("browse", &body, auth, locale)
                 .await
@@ -413,7 +425,13 @@ impl YouTubeClient {
             "browseId": "FEmusic_liked_playlists"
         });
         let first = self
-            .innertube_post_auth_in("browse", &body, auth, None)
+            .renew_after_empty_reply(auth, |auth| {
+                let body = &body;
+                async move {
+                    self.innertube_post_auth_in("browse", body, &auth, None)
+                        .await
+                }
+            })
             .await?;
         let mut data = first.data;
         super::content::apply_catalog_filter(&mut data);
@@ -608,8 +626,39 @@ impl YouTubeClient {
         Ok(InnertubeReply {
             data,
             locale,
+            bootstrap_confirms_login: exchange
+                .bootstrap
+                .as_ref()
+                .is_some_and(super::account::YouTubeBootstrap::confirms_login),
             updated_auth: exchange.auth_changed.then_some(exchange.auth),
         })
+    }
+
+    /// 资料库、首页首屏一条都没有且 bootstrap 没确认登录时，强制续期一次再整页重取
+    /// （对齐 Android shouldRefreshYouTubeAuthAfterEmptyResponse，上限一次）；
+    /// 续期没换出新会话就交回原结果，真正为空的资料库不会反复续期
+    async fn renew_after_empty_reply<F, Fut>(
+        &self,
+        auth: &YouTubeAuth,
+        mut fetch: F,
+    ) -> AppResult<InnertubeReply>
+    where
+        F: FnMut(YouTubeAuth) -> Fut,
+        Fut: Future<Output = AppResult<InnertubeReply>>,
+    {
+        let first = fetch(auth.clone()).await?;
+        if first.bootstrap_confirms_login || count_browse_items(&first.data) > 0 {
+            return Ok(first);
+        }
+        let mut latest = first.updated_auth.clone().unwrap_or_else(|| auth.clone());
+        if !self.renew_auth(&mut latest).await || !latest.has_login() {
+            return Ok(first);
+        }
+        log::warn!(target: "youtube", "catalog page is empty on an unconfirmed session, retrying after renewal");
+        super::account::invalidate_bootstrap_cache();
+        let mut retried = fetch(latest.clone()).await?;
+        retried.updated_auth.get_or_insert(latest);
+        Ok(retried)
     }
 
     /// 歌单详情(携带会话刷新)
@@ -648,9 +697,7 @@ pub fn needs_auth_renewal(error: &AppError) -> bool {
     let AppError::Api(message) = error else {
         return false;
     };
-    http_status_in(message) == Some(401)
-        || message.contains(super::account::SIGNED_OUT_BOOTSTRAP_ERROR)
-        || message.contains(SIGNED_OUT_SESSION_REASON)
+    http_status_in(message) == Some(401) || message.contains(SIGNED_OUT_SESSION_REASON)
 }
 
 fn http_status_in(message: &str) -> Option<u16> {
@@ -748,7 +795,7 @@ async fn exchange_with_retry<E: InnertubeExchange>(
     expect_search_shelf: bool,
 ) -> AppResult<(Value, RequestLocale)> {
     if let Err(error) = exchange.load_bootstrap(false).await {
-        // 页面没给出登录态时先续期再重取（对齐 Android authenticatedBootstrap）
+        // bootstrap 页面 401 时先续期再重取（对齐 Android shouldRefreshYouTubeAuthAfterBootstrapFailure）
         if !needs_auth_renewal(&error) {
             return Err(error);
         }
@@ -1325,10 +1372,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signed_out_bootstrap_renews_the_session_before_the_first_request() {
+    async fn unauthorized_bootstrap_renews_the_session_before_the_first_request() {
         let mut exchange = ScriptedExchange {
             bootstraps: vec![
-                Err(api_error(super::super::account::SIGNED_OUT_BOOTSTRAP_ERROR)),
+                Err(super::super::account::bootstrap_status_error(
+                    reqwest::StatusCode::UNAUTHORIZED,
+                )),
                 Ok(()),
             ]
             .into(),
@@ -1489,9 +1538,6 @@ mod tests {
         assert!(needs_auth_renewal(
             &super::super::account::bootstrap_status_error(reqwest::StatusCode::UNAUTHORIZED)
         ));
-        assert!(needs_auth_renewal(&api_error(
-            super::super::account::SIGNED_OUT_BOOTSTRAP_ERROR
-        )));
         assert!(needs_auth_renewal(&api_error(&format!(
             "YouTube request rejected: {SIGNED_OUT_SESSION_REASON}"
         ))));
@@ -1553,6 +1599,106 @@ mod tests {
         let declined = test_client().with_auth_renewal(|_| async { None });
         assert!(!declined.renew_auth(&mut auth).await);
         assert_eq!(auth.cookies[1].value, "rotated");
+    }
+
+    fn catalog_reply(data: Value, confirms_login: bool) -> InnertubeReply {
+        InnertubeReply {
+            data,
+            locale: locale("zh-CN", "JP"),
+            updated_auth: None,
+            bootstrap_confirms_login: confirms_login,
+        }
+    }
+
+    fn library_shelf() -> Value {
+        json!({"contents": {"gridRenderer": {"items": [{"musicTwoRowItemRenderer": {}}]}}})
+    }
+
+    /// 依次回放 replies，记下每次请求用的 *PSIDTS
+    async fn fetch_catalog(
+        client: &YouTubeClient,
+        replies: Vec<InnertubeReply>,
+    ) -> (InnertubeReply, Vec<String>) {
+        let mut replies = std::collections::VecDeque::from(replies);
+        let mut sessions = Vec::new();
+        let reply = client
+            .renew_after_empty_reply(&session("identity", "old"), |auth| {
+                sessions.push(auth.cookies[1].value.clone());
+                let next = replies.pop_front().expect("unexpected catalog request");
+                async move { Ok(next) }
+            })
+            .await
+            .unwrap();
+        (reply, sessions)
+    }
+
+    fn renewing_client(renewals: Arc<Mutex<usize>>) -> YouTubeClient {
+        test_client().with_auth_renewal(move |_| {
+            *renewals.lock() += 1;
+            async { Some(session("identity", "rotated")) }
+        })
+    }
+
+    /// 移植 Android YouTubeMusicClientSessionTest：bootstrap 没确认登录时资料库照样按存档会话请求，
+    /// 一条都没取到才续期一次再重取
+    #[tokio::test]
+    async fn empty_catalog_on_an_unconfirmed_session_is_retried_once_after_renewal() {
+        let renewals = Arc::new(Mutex::new(0));
+        let client = renewing_client(renewals.clone());
+
+        let (reply, sessions) = fetch_catalog(
+            &client,
+            vec![
+                catalog_reply(json!({"contents": {}}), false),
+                catalog_reply(json!({"contents": {}}), false),
+            ],
+        )
+        .await;
+        assert_eq!(sessions, ["old", "rotated"]);
+        assert_eq!(*renewals.lock(), 1);
+        assert_eq!(
+            reply.updated_auth.map(|auth| auth.cookies[1].value.clone()),
+            Some("rotated".into())
+        );
+
+        let (reply, sessions) = fetch_catalog(
+            &client,
+            vec![
+                catalog_reply(json!({"contents": {}}), false),
+                catalog_reply(library_shelf(), true),
+            ],
+        )
+        .await;
+        assert_eq!(sessions, ["old", "rotated"]);
+        assert_eq!(reply.data, library_shelf());
+    }
+
+    #[tokio::test]
+    async fn catalog_pages_with_content_or_a_confirmed_login_are_not_renewed() {
+        let renewals = Arc::new(Mutex::new(0));
+        let client = renewing_client(renewals.clone());
+
+        // 游客页渲染但存档会话照样取到了内容（对齐 Android hasEffectiveLogin）
+        let (reply, sessions) =
+            fetch_catalog(&client, vec![catalog_reply(library_shelf(), false)]).await;
+        assert_eq!(reply.data, library_shelf());
+        assert_eq!(sessions, ["old"]);
+
+        // 登录确认过的空资料库就是真的空
+        let (_, sessions) =
+            fetch_catalog(&client, vec![catalog_reply(json!({"contents": {}}), true)]).await;
+        assert_eq!(sessions, ["old"]);
+        assert_eq!(*renewals.lock(), 0);
+
+        // 续期没换出新会话时不重取
+        let unchanged =
+            test_client().with_auth_renewal(|_| async { Some(session("identity", "old")) });
+        let (_, sessions) = fetch_catalog(
+            &unchanged,
+            vec![catalog_reply(json!({"contents": {}}), false)],
+        )
+        .await;
+        assert_eq!(sessions, ["old"]);
     }
 
     #[test]

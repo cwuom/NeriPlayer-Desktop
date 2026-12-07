@@ -16,9 +16,6 @@ use super::client::{RequestLocale, USER_AGENT};
 const MUSIC_ORIGIN: &str = "https://music.youtube.com";
 pub(super) const MUSIC_HOST: &str = "music.youtube.com";
 const WEB_REMIX_CLIENT_NAME: &str = "67";
-/// 续期判定按这段文字识别页面已登出，改动时同步 client::needs_auth_renewal 的测试
-pub(super) const SIGNED_OUT_BOOTSTRAP_ERROR: &str =
-    "YouTube Music bootstrap returned a signed-out session";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct YouTubeAccountProfile {
@@ -105,6 +102,11 @@ pub(super) struct YouTubeBootstrap {
 }
 
 impl YouTubeBootstrap {
+    /// 缺 LOGGED_IN 按未确认处理（对齐 Android loggedIn 只认 "true"）
+    pub(super) fn confirms_login(&self) -> bool {
+        self.logged_in == Some(true)
+    }
+
     pub(super) fn context(&self) -> Value {
         self.context_for(&RequestLocale::preferred())
     }
@@ -384,12 +386,9 @@ fn parse_bootstrap(html: &str) -> AppResult<YouTubeBootstrap> {
     let visitor_data = require_bootstrap_string(html, &["VISITOR_DATA", "visitorData"])?;
     let session_index =
         first_bootstrap_number(html, &["SESSION_INDEX"]).unwrap_or_else(|| "0".into());
-    // 只有页面明确给出 LOGGED_IN=false 才按已登出续期；缺这个字段的不完整页面
-    // 照旧带存档会话请求，真失效时 InnerTube 的 loggedOut 会再触发续期（对齐 Android authenticatedBootstrap）
+    // 页面没确认登录只是个标记，不是错误：存档里有登录 Cookie 就照旧带着请求（对齐 Android hasEffectiveLogin），
+    // 真失效时 InnerTube 的 401/loggedOut 会触发续期，资料库和首页空结果另有一次续期重试
     let logged_in = first_bootstrap_bool(html, &["LOGGED_IN"]);
-    if logged_in == Some(false) {
-        return Err(AppError::Api(SIGNED_OUT_BOOTSTRAP_ERROR.into()));
-    }
 
     let data_sync_id =
         first_bootstrap_string(html, &["DATASYNC_ID", "datasyncId"]).unwrap_or_default();
@@ -749,16 +748,24 @@ mod tests {
         );
     }
 
+    /// 移植 Android hasEffectiveLogin_acceptsSavedLoginCookiesWhenBootstrapIsFalse：
+    /// 页面渲染成游客不妨碍带着存档会话请求目录，只记成未确认登录
     #[test]
-    fn catalog_bootstrap_only_reports_signed_out_for_an_explicit_guest_page() {
+    fn catalog_bootstrap_keeps_a_guest_page_usable_and_only_flags_it() {
         let page = r#"{"INNERTUBE_API_KEY":"key","INNERTUBE_CLIENT_VERSION":"1.2","VISITOR_DATA":"v","LOGGED_IN":false}"#;
-        assert_eq!(
-            parse_bootstrap(page).unwrap_err().to_string(),
-            format!("API error: {SIGNED_OUT_BOOTSTRAP_ERROR}")
-        );
-        // 缺 LOGGED_IN 的不完整页面不能当成已登出：照旧带存档会话请求
+        let guest = parse_bootstrap_for(page, Some("1")).unwrap();
+        assert_eq!(guest.logged_in, Some(false));
+        assert!(!guest.confirms_login());
+        assert_eq!(guest.api_key, "key");
+        assert_eq!(guest.session_index, "1");
+
         let incomplete = page.replace(r#","LOGGED_IN":false"#, "");
-        assert_eq!(parse_bootstrap(&incomplete).unwrap().logged_in, None);
+        let incomplete = parse_bootstrap(&incomplete).unwrap();
+        assert_eq!(incomplete.logged_in, None);
+        assert!(!incomplete.confirms_login());
+
+        let signed_in = page.replace("false", "true");
+        assert!(parse_bootstrap(&signed_in).unwrap().confirms_login());
     }
 
     #[test]
