@@ -146,6 +146,14 @@
   }
 }
 
+/* 与 card-text 的 .setting-desc 同级会被后面的规则盖掉，这里叠上类名提高优先级 */
+.setting-desc.audio-output-format {
+  color: var(--md-primary);
+  font-variant-numeric: tabular-nums;
+
+  &.fallback { color: var(--md-error); }
+}
+
 .mono-build-value {
   font-family: var(--font-mono);
   font-size: var(--fs-12);

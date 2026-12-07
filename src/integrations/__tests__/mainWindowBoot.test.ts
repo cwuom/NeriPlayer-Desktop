@@ -60,6 +60,39 @@ describe('bootMainWindow', () => {
     expect(ready).toHaveBeenCalledOnce()
   })
 
+  it('keeps the window hidden when a launch at login asks to stay in the tray, and still reports ready', async () => {
+    const calls: string[] = []
+    await bootMainWindow({
+      mount: async () => { calls.push('mount') },
+      show: async () => { calls.push('show') },
+      onFailure: () => { calls.push('failure') },
+      ready: async () => { calls.push('ready') },
+      stayInTray: async () => { calls.push('stay'); return true },
+    })
+    expect(calls).toEqual(['mount', 'stay', 'ready'])
+  })
+
+  it('shows the window when the launch does not stay in the tray or the question fails', async () => {
+    for (const stayInTray of [async () => false, async () => { throw new Error('startup_stays_in_tray not registered') }]) {
+      const show = vi.fn(async () => {})
+      await bootMainWindow({ mount: async () => {}, show, onFailure: () => {}, stayInTray })
+      expect(show).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('shows the failure screen instead of staying in the tray when mounting fails', async () => {
+    const stayInTray = vi.fn(async () => true)
+    const show = vi.fn(async () => {})
+    await bootMainWindow({
+      mount: async () => { throw new Error('mount failed') },
+      show,
+      onFailure: () => {},
+      stayInTray,
+    })
+    expect(stayInTray).not.toHaveBeenCalled()
+    expect(show).toHaveBeenCalledOnce()
+  })
+
   it('does not reject when showing the window is refused', async () => {
     await expect(bootMainWindow({
       mount: async () => {},

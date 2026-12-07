@@ -65,6 +65,7 @@ pub struct PendingExclusiveStream {
     commands: mpsc::Sender<Command>,
     worker: Option<JoinHandle<()>>,
     pub sample_rate: u32,
+    pub format: ExclusiveFormat,
 }
 
 pub struct ExclusiveStream {
@@ -93,10 +94,11 @@ impl PendingExclusiveStream {
             .spawn(move || run(endpoint, sample_rates, channels, command_rx, ready_tx))
             .map_err(|error| format!("Could not start exclusive output thread: {error}"))?;
         match ready_rx.recv_timeout(INIT_TIMEOUT) {
-            Ok(Ok(sample_rate)) => Ok(Self {
+            Ok(Ok((sample_rate, format))) => Ok(Self {
                 commands,
                 worker: Some(worker),
                 sample_rate,
+                format,
             }),
             Ok(Err(error)) => {
                 let _ = worker.join();
@@ -248,7 +250,7 @@ fn run(
     sample_rates: Vec<u32>,
     channels: u16,
     commands: mpsc::Receiver<Command>,
-    ready: mpsc::SyncSender<Result<u32, String>>,
+    ready: mpsc::SyncSender<Result<(u32, ExclusiveFormat), String>>,
 ) {
     if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
         let _ = ready.send(Err(format!("CoInitializeEx failed: {error}")));
@@ -268,7 +270,7 @@ fn run(
         return;
     }
     let priority = RenderPriority::raise();
-    if ready.send(Ok(opened.sample_rate)).is_err() {
+    if ready.send(Ok((opened.sample_rate, opened.format))).is_err() {
         return;
     }
     log::info!(

@@ -34,6 +34,7 @@ import M3Dialog from '@/components/ui/M3Dialog.vue'
 import ShortcutSettings from '@/components/settings/ShortcutSettings.vue'
 import CacheLocationSetting from '@/components/settings/CacheLocationSetting.vue'
 import GraphicsModeSetting from '@/components/graphics/GraphicsModeSetting.vue'
+import LibraryTabOrderSetting from '@/components/library/LibraryTabOrderSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
 import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
@@ -48,6 +49,7 @@ import { useSettingsSections } from '@/components/settings/useSettingsSections'
 import { useSettingsSearch } from '@/components/settings/useSettingsSearch'
 import { audioDisplayOptions, useAppearanceSettings } from '@/components/settings/useAppearanceSettings'
 import { usePlaybackSettings } from '@/components/settings/usePlaybackSettings'
+import { listenAudioOutputFormat, loadAudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
 import { useDownloadSettings } from '@/components/settings/useDownloadSettings'
 import { useStorageSettings } from '@/components/settings/useStorageSettings'
 import { useNetworkSettings } from '@/components/settings/useNetworkSettings'
@@ -55,6 +57,7 @@ import { useAccountSettings } from '@/components/settings/useAccountSettings'
 import { useLyricsSettings } from '@/components/settings/useLyricsSettings'
 import { FFMPEG_LEGAL_URL, PROJECT_REPOSITORY_URL, useAboutSettings } from '@/components/settings/useAboutSettings'
 import { useUpdateSettings } from '@/composables/useUpdateSettings'
+import { useAutostartSettings } from '@/composables/useAutostartSettings'
 import { useSyncSettings } from '@/components/settings/useSyncSettings'
 import { uiScaleSupported, uiScaleError, uiScaleMax } from '@/modules/settings/uiScale'
 import { useEscapeClose } from '@/composables/useEscapeClose'
@@ -68,7 +71,7 @@ const player = usePlayerStore()
 const lt = useListenTogetherStore()
 const {
   coverStyle, appFontFamily, lyricFontFamily, uiScale,
-  defaultScreen, closeToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock, showQualitySwitch,
+  defaultScreen, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock, showQualitySwitch,
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
   crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
@@ -93,6 +96,8 @@ const settingsIpc: SettingsIpc = {
   listAudioOutputDevices: () => invoke('list_audio_output_devices'),
   setAudioOutputDevice: name => invoke('set_audio_output_device', { name }),
   setAudioExclusiveMode: (enabled, name) => player.setAudioExclusiveMode(enabled, name),
+  getAudioOutputFormat: loadAudioOutputFormat,
+  onAudioOutputFormatChanged: listenAudioOutputFormat,
   getLogDir: () => invoke<string>('get_log_dir'),
   revealInFileManager: path => invoke('reveal_in_file_manager', { path }),
   setBypassProxy: bypass => invoke('set_bypass_proxy', { bypass }),
@@ -129,7 +134,7 @@ const {
 const {
   youtubePlaybackSourceOptions, youtubePlaybackSourceDescription, changeYouTubePlaybackSource,
   audioOutputOptions, audioOutputSwitching, loadAudioOutputDevices, changeAudioOutputDevice, volumeBalanceLabel,
-  exclusiveOutputAvailable, changeAudioExclusiveMode,
+  exclusiveOutputAvailable, changeAudioExclusiveMode, audioOutputFormatText, audioOutputFormatFallback,
   neteaseQualityOptions, downloadNeteaseQualityOptions, youtubeQualityOptions, biliQualityOptions,
   qualitySwitching, handleQualityChange,
 } = usePlaybackSettings(settingsIpc)
@@ -145,6 +150,8 @@ const {
   logLevelOptions, openLogDir, onLogToFileChange, showStorageManagement, storageLoading, storageClearing,
   storageSummary, openStorageManagement, clearStorageCache,
 } = useStorageSettings(settingsIpc)
+
+const { autostartSupported, autostartEnabled, autostartBusy, changeAutostart } = useAutostartSettings()
 
 const networkSettings = useNetworkSettings(settingsIpc)
 const {
@@ -335,6 +342,7 @@ useEscapeClose(
           <button v-for="o in defaultScreenOptions" :key="o.value" class="m3-chip" :class="{ active: defaultScreen === o.value }" @click="defaultScreen = o.value">{{ o.label }}</button>
         </div>
       </div>
+      <LibraryTabOrderSetting />
       <div class="setting-card">
         <div class="setting-icon-wrap"><span class="material-symbols-rounded">tab_inactive</span></div>
         <div class="setting-info">
@@ -343,6 +351,24 @@ useEscapeClose(
         </div>
         <label class="m3-switch"><input type="checkbox" v-model="closeToTray" /><span class="track"><span class="thumb"><span v-if="closeToTray" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
       </div>
+      <template v-if="autostartSupported">
+        <div class="setting-card">
+          <div class="setting-icon-wrap"><span class="material-symbols-rounded">rocket_launch</span></div>
+          <div class="setting-info">
+            <div class="setting-title">{{ t('settings.autostart') }}</div>
+            <div class="setting-desc">{{ t('settings.autostart_desc') }}</div>
+          </div>
+          <label class="m3-switch"><input type="checkbox" :checked="autostartEnabled" :disabled="autostartBusy" :aria-label="t('settings.autostart')" @change="changeAutostart(($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"><span v-if="autostartEnabled" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+        </div>
+        <div class="setting-card sub-card">
+          <div class="setting-icon-wrap"><span class="material-symbols-rounded">visibility_off</span></div>
+          <div class="setting-info">
+            <div class="setting-title">{{ t('settings.autostart_to_tray') }}</div>
+            <div class="setting-desc">{{ t('settings.autostart_to_tray_desc') }}</div>
+          </div>
+          <label class="m3-switch"><input type="checkbox" v-model="autostartToTray" :disabled="!autostartEnabled" :aria-label="t('settings.autostart_to_tray')" /><span class="track"><span class="thumb"><span v-if="autostartToTray" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+        </div>
+      </template>
 
     <!-- YouTube 国际化 -->
     <div class="section-label">{{ t('settings.group_content') }}</div>
@@ -619,6 +645,11 @@ useEscapeClose(
       <div class="setting-info">
         <div class="setting-title">{{ t('settings.audio_exclusive') }}</div>
         <div class="setting-desc">{{ t('settings.audio_exclusive_desc') }}</div>
+        <div role="status">
+          <Transition name="fade" mode="out-in">
+            <div v-if="audioOutputFormatText" :key="audioOutputFormatText" class="setting-desc audio-output-format" :class="{ fallback: audioOutputFormatFallback }">{{ audioOutputFormatText }}</div>
+          </Transition>
+        </div>
       </div>
       <label class="m3-switch"><input type="checkbox" :checked="audioExclusiveMode" :disabled="audioOutputSwitching" @change="changeAudioExclusiveMode(($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"><span v-if="audioExclusiveMode" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
     </div>

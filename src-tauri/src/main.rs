@@ -8,9 +8,9 @@ use neri_player_desktop::commands::discover::{
 };
 use neri_player_desktop::commands::{
     auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, lan_cmd,
-    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, playback_fallback_cmd,
-    player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd, update_cmd,
-    user_data_cmd,
+    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd,
+    playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd,
+    update_cmd, user_data_cmd,
 };
 use neri_player_desktop::state::AppState;
 use std::sync::mpsc;
@@ -90,6 +90,7 @@ fn main() {
     // 在其余插件之前初始化统一日志：启动期直接读取持久化设置决定
     // 是否写文件与日志级别（此时尚无 app handle）
     let log_cfg = neri_player_desktop::logging::load_bootstrap_config();
+    let launched_at_login = neri_player_desktop::startup::autostart::launched_at_login_now();
     let mut context = tauri::generate_context!();
     neri_player_desktop::startup::apply_graphics_mode(context.config_mut(), launch.mode);
 
@@ -97,7 +98,13 @@ fn main() {
         // 单实例保护必须最先注册：双实例会共享 deviceId 与 causal counter，
         // 重复发号 token 造成跨设备同步静默数据损坏，playlists/stats 等
         // 落盘文件也会互相覆盖。二次启动改为聚焦已有窗口
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // 已经在运行时系统登录又拉起一次（macOS 登录时恢复上次打开的应用），不去打扰
+            if neri_player_desktop::startup::autostart::launched_at_login(&args) {
+                return;
+            }
+            // 主窗口可能还没建好、这里显示不了：先记下，开机自启就不再留在托盘
+            neri_player_desktop::startup::autostart::request_window();
             tray_cmd::show_main_window(app);
         }))
         .plugin(neri_player_desktop::logging::build_plugin(
@@ -190,7 +197,10 @@ fn main() {
             if let Err(error) = tray_cmd::setup(app) {
                 log::error!(target: "tray", "system tray unavailable, continuing without it: {error}");
             }
-            neri_player_desktop::startup::reveal_main_window_when_stuck(&handle);
+            // 开机自启拉起并选了留在托盘时不弹出主窗口，也不用兜底显示：页面卡住时从托盘打开一样看得到
+            if !neri_player_desktop::startup::autostart::decide_start_in_tray(&handle, launched_at_login) {
+                neri_player_desktop::startup::reveal_main_window_when_stuck(&handle);
+            }
             if let Some(win) = app.get_webview_window("main") {
                 neri_player_desktop::taskbar_thumbbar::install(&handle, &win);
             }
@@ -290,6 +300,7 @@ fn main() {
                 let mut last_media_track_id = String::new();
                 // 每 300 tick（约 60s）回收一次服务端轮换的 Cookie
                 let mut cookie_sync_counter: u32 = 0;
+                let mut last_output_format = None;
 
                 loop {
                     std::thread::sleep(Duration::from_millis(200));
@@ -361,6 +372,12 @@ fn main() {
                             "player:output-session-lost",
                             serde_json::json!({ "requestGeneration": request_generation }),
                         );
+                    }
+                    // 换歌、拔出设备、系统默认设备变化都会重建输出流，设置页据此刷新独占状态
+                    let output_format = neri_playback::player::active_output_format();
+                    if output_format != last_output_format {
+                        let _ = handle_ticker.emit("player:output-format", &output_format);
+                        last_output_format = output_format;
                     }
 
                     // 托盘更新会等主线程执行，必须在 player 锁外调用
@@ -589,6 +606,7 @@ fn main() {
             local_files_cmd::get_local_audio_info,
             player_cmd::release_audio_file,
             player_cmd::get_playback_audio_info,
+            player_cmd::get_audio_output_format,
             player_cmd::get_decoder_capabilities,
             player_cmd::set_multichannel_drc,
             library_cmd::list_playlists,
@@ -659,6 +677,9 @@ fn main() {
             settings_cmd::get_linux_graphics_compat,
             settings_cmd::claim_linux_first_run_notice,
             settings_cmd::startup_ready,
+            settings_cmd::startup_stays_in_tray,
+            settings_cmd::get_autostart_status,
+            settings_cmd::set_autostart_enabled,
             settings_cmd::get_graphics_status,
             settings_cmd::set_graphics_mode,
             settings_cmd::take_graphics_notice,
@@ -796,6 +817,7 @@ fn main() {
             update_cmd::update_download,
             update_cmd::update_cancel,
             update_cmd::update_install,
+            mouse_cmd::set_global_mouse_shortcuts,
             ]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 let label = invoke.message.webview().label().to_string();
@@ -820,7 +842,10 @@ fn main() {
         .run(|app_handle, event| match event {
             // 窗口与 setup 都已成功，之后的致命错误不再算启动失败
             tauri::RunEvent::Ready => neri_player_desktop::startup::mark_started(),
-            tauri::RunEvent::ExitRequested { .. } => {
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                if code == Some(tauri::RESTART_EXIT_CODE) {
+                    neri_player_desktop::startup::autostart::before_restart(app_handle);
+                }
                 // 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
                 // Set-Cookie 轮换令牌若不落盘，下次启动会重放旧令牌导致偶发掉登录（AU-05）
                 let state = app_handle.state::<AppState>();
