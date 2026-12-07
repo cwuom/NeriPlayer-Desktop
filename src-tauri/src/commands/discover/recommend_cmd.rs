@@ -227,6 +227,29 @@ pub async fn get_netease_song_detail(song_id: u64, state: State<'_, AppState>) -
     client.get_song_detail(&[song_id]).await
 }
 
+static ENCYCLOPEDIA_CACHE: parking_lot::Mutex<
+    neri_platform::api::netease::encyclopedia::EncyclopediaCache,
+> = parking_lot::Mutex::new(neri_platform::api::netease::encyclopedia::EncyclopediaCache::new());
+
+/// 网易云歌曲百科；返回 null 表示这首歌没有百科资料，报错时前端可以重试
+#[tauri::command]
+pub async fn get_netease_song_encyclopedia(
+    song_id: u64,
+    state: State<'_, AppState>,
+) -> AppResult<Option<neri_platform::api::netease::encyclopedia::SongEncyclopedia>> {
+    let now = std::time::Instant::now();
+    if let Some(cached) = ENCYCLOPEDIA_CACHE.lock().get(song_id, now) {
+        return Ok(Some(cached));
+    }
+    let data = state.netease().get_song_encyclopedia(song_id).await?;
+    if let Some(data) = &data {
+        ENCYCLOPEDIA_CACHE
+            .lock()
+            .put(data.clone(), std::time::Instant::now());
+    }
+    Ok(data)
+}
+
 /// 获取用户收藏的专辑列表（网易云）
 #[tauri::command]
 pub async fn get_user_stared_albums(
@@ -238,6 +261,15 @@ pub async fn get_user_stared_albums(
     client
         .get_user_stared_albums(offset.unwrap_or(0), limit.unwrap_or(50))
         .await
+}
+
+/// 网易云云盘单页，由前端顺序翻页并识别重复页（对齐 Android NeteaseCloudViewModel）
+#[tauri::command]
+pub async fn get_netease_cloud_page(
+    offset: u32,
+    state: State<'_, AppState>,
+) -> AppResult<neri_platform::api::netease::cloud::NeteaseCloudPage> {
+    state.netease().get_cloud_page(offset).await
 }
 
 /// 获取 B站收藏夹详情

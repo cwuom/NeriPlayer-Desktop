@@ -798,6 +798,24 @@ onUnmounted(() => {
       </div>
 
       <div v-else key="ne-playlists" class="local-subview">
+      <!-- 云盘入口：登录后且没在搜索时置顶（对齐 Android LibraryScreenNeteaseContent） -->
+      <div
+        v-if="cloudSignedIn('netease') && !tabQuery.trim()"
+        class="playlist-item"
+        role="button"
+        tabindex="0"
+        @click="router.push({ name: 'netease-cloud' })"
+        @keydown.enter="router.push({ name: 'netease-cloud' })"
+      >
+        <div class="pl-icon netease">
+          <span class="material-symbols-rounded filled" style="font-size: 22px">cloud</span>
+        </div>
+        <div class="pl-info">
+          <div class="pl-name">{{ t('library.netease_cloud_entry') }}</div>
+          <div class="pl-count">{{ t('library.netease_cloud_entry_hint') }}</div>
+        </div>
+        <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
+      </div>
       <TransitionGroup v-if="filteredNeteasePlaylists.length > 0 && cloudSignedIn('netease')" tag="div" name="lib-list" class="lib-list">
         <div
           v-for="npl in filteredNeteasePlaylists"

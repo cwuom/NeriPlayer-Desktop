@@ -19,6 +19,7 @@ import BiliSubtitleSettings from '../bilibili/BiliSubtitleSettings.vue'
 import BilibiliCoverImage from '../BilibiliCoverImage.vue'
 import LyricsMatchPanel from '../LyricsMatchPanel.vue'
 import EditableRangeValue from '../ui/EditableRangeValue.vue'
+import NowPlayingEncyclopedia from './NowPlayingEncyclopedia.vue'
 import NowPlayingFontScaleView from './NowPlayingFontScaleView.vue'
 import NowPlayingTrackDetail from './NowPlayingTrackDetail.vue'
 import { platformLabel } from './nowPlayingHelpers'
@@ -193,6 +194,15 @@ async function switchQuality(key: string) {
               <span class="material-symbols-rounded">chat_bubble</span>
               <div class="np-more-list-info">
                 <span class="np-more-list-headline">{{ t('player.comments') }}</span>
+              </div>
+              <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
+            </button>
+            <!-- 歌曲百科只有网易云提供（对齐 Android neteaseExclusiveFeatureAvailable） -->
+            <button v-if="commentTarget?.platform === 'netease'" class="np-more-list-item" @click="goToSubView('encyclopedia')">
+              <span class="material-symbols-rounded">menu_book</span>
+              <div class="np-more-list-info">
+                <span class="np-more-list-headline">{{ t('player.encyclopedia') }}</span>
+                <span class="np-more-list-desc">{{ t('player.encyclopedia_desc') }}</span>
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
             </button>
@@ -589,6 +599,11 @@ async function switchQuality(key: string) {
         <!-- 子视图：歌曲详情 -->
         <template v-else-if="moreSheetView === 'track-detail'">
           <NowPlayingTrackDetail />
+        </template>
+
+        <!-- 子视图：歌曲百科 -->
+        <template v-else-if="moreSheetView === 'encyclopedia'">
+          <NowPlayingEncyclopedia />
         </template>
 
         <!-- 子视图：音质切换 -->

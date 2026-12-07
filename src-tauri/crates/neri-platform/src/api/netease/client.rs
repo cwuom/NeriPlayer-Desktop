@@ -1111,6 +1111,51 @@ impl NeteaseClient {
             .await
     }
 
+    /// 云盘单页（对齐 Android getCloudSongsCancellable）；没登录直接报需要登录，不发请求
+    pub async fn get_cloud_page(&self, offset: u32) -> AppResult<super::cloud::NeteaseCloudPage> {
+        use super::cloud;
+        if !self.has_login() {
+            return Err(cloud::cloud_login_required());
+        }
+        let params = cloud::cloud_page_params(offset, cloud::CLOUD_PAGE_SIZE)?;
+        let body = self
+            .weapi_post(&format!("{BASE_URL}{}", cloud::CLOUD_PAGE_PATH), &params)
+            .await?;
+        cloud::parse_cloud_page(&body, offset)
+    }
+
+    /// 歌曲百科；`None` 表示接口可达但这首歌没有百科资料
+    pub async fn get_song_encyclopedia(
+        &self,
+        song_id: u64,
+    ) -> AppResult<Option<super::encyclopedia::SongEncyclopedia>> {
+        if song_id == 0 {
+            return Err(AppError::Api("NetEase song id must be positive".into()));
+        }
+        super::encyclopedia::load_song_encyclopedia(song_id, |request| {
+            self.encyclopedia_get(request)
+        })
+        .await
+    }
+
+    async fn encyclopedia_get(
+        &self,
+        request: super::encyclopedia::EncyclopediaRequest,
+    ) -> AppResult<Value> {
+        let (path, query) = request.path_and_query();
+        let url = format!("{BASE_URL}{path}");
+        let response = self
+            .send_with_fallback(|client| {
+                client
+                    .get(&url)
+                    .query(&query)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Referer", BASE_URL)
+            })
+            .await?;
+        parse_json_response(response, "netease encyclopedia").await
+    }
+
     /// 「我喜欢的音乐」歌单 id，心动模式请求必须带真实 id，不能用 0 占位
     pub async fn get_liked_playlist(&self, uid: u64) -> AppResult<super::playmode::LikedPlaylist> {
         let body = self.get_user_playlists(uid, 1000, 0).await?;
@@ -1363,7 +1408,7 @@ fn json_u64(value: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-fn json_i64(value: &Value) -> Option<i64> {
+pub(super) fn json_i64(value: &Value) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_str().and_then(|value| value.trim().parse().ok()))
@@ -1484,6 +1529,38 @@ mod tests {
             .scrobble(&listen, "Mac mini", true)
             .await
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn signed_out_cloud_page_reports_login_required_before_any_request() {
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let client = NeteaseClient::with_transport(FallbackHttp::new(&http, "test"))
+            .with_cookie_jar(Arc::new(Jar::default()));
+
+        let error = client.get_cloud_page(0).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("API error: {}", super::super::cloud::CLOUD_LOGIN_REQUIRED)
+        );
+    }
+
+    #[tokio::test]
+    async fn encyclopedia_rejects_an_empty_song_id_before_any_request() {
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let client = NeteaseClient::with_transport(FallbackHttp::new(&http, "test"));
+
+        assert!(client
+            .get_song_encyclopedia(0)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("song id"));
     }
 
     #[tokio::test]

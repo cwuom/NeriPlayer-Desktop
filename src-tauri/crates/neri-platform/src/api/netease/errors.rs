@@ -63,13 +63,17 @@ pub fn is_netease_risk_control_code(code: i64) -> bool {
     RISK_CONTROL_CODES.contains(&code)
 }
 
-/// 缺少 code 字段时按成功处理，由调用方按结果结构判断
-pub fn netease_api_failure(body: &Value) -> Option<NeteaseApiFailure> {
-    let code = body.get("code").and_then(|value| {
+fn business_code(body: &Value) -> Option<i64> {
+    body.get("code").and_then(|value| {
         value
             .as_i64()
             .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
-    })?;
+    })
+}
+
+/// 缺少 code 字段时按成功处理，由调用方按结果结构判断
+pub fn netease_api_failure(body: &Value) -> Option<NeteaseApiFailure> {
+    let code = business_code(body)?;
     if code == SUCCESS_CODE {
         return None;
     }
@@ -90,7 +94,18 @@ pub fn netease_api_failure(body: &Value) -> Option<NeteaseApiFailure> {
     })
 }
 
-fn non_blank(value: &Value) -> Option<String> {
+/// 必须明确返回 code=200 的接口：缺 code 也算失败，业务码按风控、限流分类
+pub(super) fn require_success(body: &Value, context: &str) -> AppResult<()> {
+    if let Some(failure) = netease_api_failure(body) {
+        return Err(failure.into());
+    }
+    match business_code(body) {
+        Some(SUCCESS_CODE) => Ok(()),
+        _ => Err(AppError::Api(format!("{context} response has no code"))),
+    }
+}
+
+pub(super) fn non_blank(value: &Value) -> Option<String> {
     let text = value.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
@@ -193,6 +208,19 @@ mod tests {
         assert_eq!(netease_api_failure(&json!({"code":200,"result":{}})), None);
         assert_eq!(netease_api_failure(&json!({"code":"200"})), None);
         assert_eq!(netease_api_failure(&json!({"result":{"songs":[]}})), None);
+    }
+
+    #[test]
+    fn required_success_also_rejects_a_missing_or_unreadable_code() {
+        assert!(require_success(&json!({"code":"200"}), "test").is_ok());
+        let throttled = require_success(&json!({"code":405}), "test").unwrap_err();
+        assert!(throttled.to_string().contains("NETEASE_THROTTLED code=405"));
+        for body in [json!({}), json!({"code":"busy"}), json!({"code":null})] {
+            assert_eq!(
+                require_success(&body, "test").unwrap_err().to_string(),
+                "API error: test response has no code"
+            );
+        }
     }
 
     #[test]
