@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { LyricLine } from '@/types/track'
 import {
+  filterLyricCreditMetadataLines,
   hasWordTimedEntries,
   lyricLineToLrc,
   lyricLineToYrc,
@@ -96,6 +97,26 @@ describe('resolveStoredLyricStateFromPayload', () => {
     expect(resolveStoredLyricStateFromPayload({ originalLyric: '[00:01.00]a' }).kind).toBe(
       'present',
     )
+  })
+})
+
+describe('filterLyricCreditMetadataLines', () => {
+  const shownTexts = (texts: string[]) => filterLyricCreditMetadataLines(
+    texts.map((text, index) => ({ startMs: index * 1000, durationMs: 1000, text, words: [] })),
+  ).map(line => line.text)
+
+  it('drops notices and promotions that sit between lyric lines', () => {
+    expect(shownTexts(['第一句', '纯音乐，请欣赏', '酷狗音乐 就是歌多', '第三句'])).toEqual(['第一句', '第三句'])
+  })
+
+  it('keeps a lone notice or promotion so the lyric page is not emptied', () => {
+    expect(shownTexts(['纯音乐，请欣赏'])).toEqual(['纯音乐，请欣赏'])
+    expect(shownTexts(['酷狗音乐 就是歌多'])).toEqual(['酷狗音乐 就是歌多'])
+    expect(shownTexts(['作曲：张三', '纯音乐，请欣赏'])).toEqual(['纯音乐，请欣赏'])
+  })
+
+  it('still drops role credits even when they are also notices and nothing else is left', () => {
+    expect(shownTexts(['作曲：张三', '版权所有：某唱片公司'])).toEqual([])
   })
 })
 
