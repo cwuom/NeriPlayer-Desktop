@@ -47,8 +47,8 @@ const YOUTUBE_COOKIE_DOMAINS: &[&str] = &[
 ];
 
 // 轮换会话令牌（与 api::youtube::session::ROTATING_SESSION_COOKIE_KEYS 一致）:
-// 一旦本地已有值就不从共享 Jar 收编轮换值, 把轮换主导权让给主力设备,
-// 避免与 session 侧 merge 策略打架（AU-06）
+// 只跟随 Jar 更新存档里 youtube.com 那份, google.com 那份不随 YouTube 请求续期;
+// Jar 里新冒出来的令牌也不补进存档, 与 session 侧 merge 策略保持一致
 const ROTATING_SESSION_COOKIE_KEYS: &[&str] = &["__Secure-1PSIDTS", "__Secure-3PSIDTS"];
 
 fn is_rotating_session_cookie(name: &str) -> bool {
@@ -153,8 +153,10 @@ fn refresh_platform_auth_entries(
 ) -> bool {
     let mut changed = false;
     for entry in entries.iter_mut() {
-        // SIDTS 家族与 session 侧策略统一: 已持有值就保留登录当天的那份, 不从 Jar 收编轮换值
-        if is_rotating_session_cookie(&entry.name) {
+        // 服务端签发新 *PSIDTS 后旧值作废, 继续发旧值等于重放（对齐 Android 共享拦截器）
+        if is_rotating_session_cookie(&entry.name)
+            && !crate::api::youtube::session::is_youtube_cookie_domain(&entry.domain)
+        {
             continue;
         }
         let values = cache
@@ -724,6 +726,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rotated_youtube_session_token_in_the_jar_replaces_the_saved_youtube_copy() {
+        let jar = Arc::new(Jar::default());
+        let saved = vec![
+            CookieEntry {
+                name: "SAPISID".into(),
+                value: "binding".into(),
+                domain: ".youtube.com".into(),
+            },
+            CookieEntry {
+                name: "__Secure-1PSIDTS".into(),
+                value: "google-copy".into(),
+                domain: ".google.com".into(),
+            },
+            CookieEntry {
+                name: "__Secure-1PSIDTS".into(),
+                value: "persisted".into(),
+                domain: ".youtube.com".into(),
+            },
+        ];
+        inject_cookies(&jar, &saved);
+        jar.add_cookie_str(
+            "__Secure-1PSIDTS=server-rotated; Domain=.youtube.com; Path=/",
+            &"https://music.youtube.com".parse::<Url>().unwrap(),
+        );
+        jar.add_cookie_str(
+            "__Secure-1PSIDTS=jar-google; Domain=.google.com; Path=/",
+            &"https://accounts.google.com".parse::<Url>().unwrap(),
+        );
+        let mut auth = AuthState {
+            youtube: Some(YouTubeAuth {
+                cookies: saved,
+                nickname: None,
+                avatar_url: None,
+                auth_user: None,
+            }),
+            ..Default::default()
+        };
+
+        assert!(sync_auth_from_jar(&jar, &mut auth));
+        let token = |domain: &str| {
+            auth.youtube
+                .as_ref()
+                .unwrap()
+                .cookies
+                .iter()
+                .find(|cookie| cookie.name == "__Secure-1PSIDTS" && cookie.domain == domain)
+                .map(|cookie| cookie.value.clone())
+        };
+        assert_eq!(token(".youtube.com").as_deref(), Some("server-rotated"));
+        assert_eq!(token(".google.com").as_deref(), Some("google-copy"));
     }
 
     #[test]

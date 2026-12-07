@@ -620,6 +620,8 @@ mod tests {
                 {"name": "SID", "value": "sid", "domain": ".youtube.com"},
                 {"name": "__Secure-1PSIDTS", "value": "first-old", "domain": ".google.com"},
                 {"name": "__Secure-3PSIDTS", "value": "third-old", "domain": ".google.com"},
+                {"name": "__Secure-1PSIDTS", "value": "first-youtube", "domain": ".youtube.com"},
+                {"name": "__Secure-3PSIDTS", "value": "third-youtube", "domain": ".youtube.com"},
             ],
             "nickname": "saved account", "avatar_url": "saved.png", "auth_user": "2",
         }))
@@ -650,7 +652,7 @@ mod tests {
                     &[CookieEntry {
                         name: name.into(),
                         value: "rotation-update".into(),
-                        domain: ".google.com".into(),
+                        domain: ".youtube.com".into(),
                     }],
                 );
                 let before = serde_json::to_value(&saved).unwrap();
@@ -669,7 +671,7 @@ mod tests {
         let mut saved = snapshot.clone();
         saved.cookies.reverse();
         for cookie in &mut saved.cookies {
-            if cookie.name.ends_with("PSIDTS") {
+            if cookie.name.ends_with("PSIDTS") && cookie.domain == ".google.com" {
                 cookie.domain = "GOOGLE.COM".into();
             }
         }
@@ -726,27 +728,46 @@ mod tests {
                 CookieEntry {
                     name: "__Secure-1PSIDTS".into(),
                     value: "first-new".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 },
                 CookieEntry {
                     name: "__Secure-3PSIDTS".into(),
                     value: "third-new".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 },
             ],
         );
         assert!(super::merge_youtube_session_update_state(
             &mut saved, &snapshot, updated,
         ));
-        for (name, value) in [
-            ("__Secure-1PSIDTS", "first-new"),
-            ("__Secure-3PSIDTS", "third-new"),
+        for (name, domain, value) in [
+            ("__Secure-1PSIDTS", ".youtube.com", "first-new"),
+            ("__Secure-3PSIDTS", ".youtube.com", "third-new"),
+            ("__Secure-1PSIDTS", ".google.com", "first-old"),
+            ("__Secure-3PSIDTS", ".google.com", "third-old"),
         ] {
-            assert!(saved
-                .cookies
-                .iter()
-                .any(|cookie| cookie.name == name && cookie.value == value));
+            assert!(saved.cookies.iter().any(|cookie| cookie.name == name
+                && cookie.domain == domain
+                && cookie.value == value));
         }
+    }
+
+    #[test]
+    fn youtube_session_update_that_loses_the_login_is_not_saved() {
+        let snapshot = youtube_refresh_fixture();
+        let mut saved = snapshot.clone();
+        let mut updated = snapshot.clone();
+        for cookie in &mut updated.cookies {
+            if cookie.name == "SAPISID" {
+                cookie.domain = ".google.com".into();
+            }
+        }
+        assert!(!updated.has_login());
+        let before = serde_json::to_value(&saved).unwrap();
+        assert!(!super::merge_youtube_session_update_state(
+            &mut saved, &snapshot, updated,
+        ));
+        assert_eq!(serde_json::to_value(&saved).unwrap(), before);
     }
 
     #[test]
@@ -759,7 +780,7 @@ mod tests {
                 &[CookieEntry {
                     name: name.into(),
                     value: "committed-rotation".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 }],
             );
             let delayed_result = merge_rotated_youtube_cookies(
@@ -767,7 +788,7 @@ mod tests {
                 &[CookieEntry {
                     name: name.into(),
                     value: "late-rotation".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 }],
             );
             let mut saved = snapshot.clone();
@@ -800,7 +821,7 @@ mod tests {
                 &[CookieEntry {
                     name: "__Secure-1PSIDTS".into(),
                     value: "committed-rotation".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 }],
             );
             let auth = parking_lot::Mutex::new(super::AuthState {
@@ -1488,8 +1509,9 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
     )
     .await?;
 
-    // 入库前按白名单过滤: google 账号域会带 LSID 等超出播放所需的整套会话 cookie,
-    // 只保留 session 持久化白名单键, 对齐 Android sanitizePersistedCookies（AU-13）
+    // 入库前按 session 持久化白名单过滤（键集合同 Android sanitizePersistedCookies,
+    // 只少了 accounts.google.com 专用的 LSID）; google.com 与 youtube.com 两套同名会话都保留,
+    // 发请求时按目标主机各取一份（AU-13）
     let mut entries = entries;
     filter_youtube_login_cookies(&mut entries);
 
@@ -1795,8 +1817,9 @@ fn merge_youtube_session_update_state(
     current: &YouTubeAuth,
     updated: YouTubeAuth,
 ) -> bool {
-    // 仅当仍是同一账号且未登出时才落盘, 避免刷新期间账号切换被旧 cookie 覆盖
-    if !saved.has_login() || !youtube_auth_matches(saved, current) {
+    // 仅当仍是同一账号且未登出时才落盘, 避免刷新期间账号切换被旧 cookie 覆盖;
+    // 合并结果本身跌回未登录也整体放弃（对齐 Android mergeYouTubeAuthCookieUpdates）
+    if !saved.has_login() || !updated.has_login() || !youtube_auth_matches(saved, current) {
         return false;
     }
     // 会话已更新时丢弃旧请求结果，避免并发响应回退轮换令牌

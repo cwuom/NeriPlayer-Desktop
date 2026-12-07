@@ -1,7 +1,8 @@
 // YouTube 登录会话主动保鲜: 轻量 InnerTube + Cookie 方案
 // 通过加载 music/www 首页回收轮换 Cookie(SIDCC / __Secure-*SIDTS 等), 避免长期空闲掉登录;
 // 不模拟完整浏览器, 因此不会与移动端同账号互相挤掉登录(对齐 Android YouTubeAuthAutoRefreshManager)
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::api::transport::FallbackHttp;
 use crate::auth::state::{CookieEntry, YouTubeAuth};
@@ -21,9 +22,19 @@ pub const CIRCUIT_BREAK_MS: u64 = 30 * 60 * 1000;
 
 const MUSIC_HOME_URL: &str = "https://music.youtube.com/";
 const WWW_REFRESH_URL: &str = "https://www.youtube.com/?themeRefresh=1";
-const ROTATE_COOKIES_URL: &str = "https://accounts.google.com/RotateCookies";
-const ROTATE_COOKIES_ORIGIN: &str = "https://accounts.google.com";
+/// 页面地址与取 Cookie 时对应的主机
+const REFRESH_PAGES: [(&str, &str); 2] = [
+    (MUSIC_HOME_URL, "music.youtube.com"),
+    (WWW_REFRESH_URL, "www.youtube.com"),
+];
+/// 存档随 YouTube 请求发送的是 youtube.com 那套会话值，和 google.com 那套不同；
+/// 拿它去 accounts.google.com 轮换只会得到 401（对齐 Android #859）
+const ROTATE_COOKIES_URL: &str = "https://accounts.youtube.com/RotateCookies";
+const ROTATE_COOKIES_ORIGIN: &str = "https://accounts.youtube.com";
+const ROTATE_COOKIES_HOST: &str = "accounts.youtube.com";
 const ROTATE_COOKIES_PAYLOAD: &str = "[000,\"-0000000000000000000\"]";
+const ROTATION_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const ROTATION_RESPONSE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const ROTATED_COOKIE_KEYS: &[&str] = &["__Secure-1PSIDTS", "__Secure-3PSIDTS"];
 const ROTATION_REQUEST_COOKIE_KEYS: &[&str] = &[
     "SID",
@@ -46,6 +57,8 @@ const ROTATION_REQUEST_COOKIE_KEYS: &[&str] = &[
 
 pub const ROTATION_MIN_INTERVAL_MS: u64 = 60_000;
 pub const ROTATION_DEFAULT_INTERVAL_MS: u64 = 600_000;
+/// 强制轮换也要留出间隔，避免失败重试把端点打成请求风暴
+pub const ROTATION_FORCE_MIN_INTERVAL_MS: u64 = 10_000;
 const ROTATION_REJECTIONS_BEFORE_BACKOFF: u32 = 3;
 const ROTATION_MAX_BACKOFF_MS: u64 = 6 * 60 * 60 * 1000;
 const ROTATION_MAX_BACKOFF_EXPONENT: u32 = 16;
@@ -79,9 +92,9 @@ impl YouTubeCookieRotationGate {
             return false;
         }
         let retry_interval = self.retry_interval_ms(force);
+        // 墙钟回拨时放行，不能一直等到时间追上旧记录
         self.last_attempt_ms
-            .map(|last| now_ms.saturating_sub(last) >= retry_interval)
-            .unwrap_or(true)
+            .is_none_or(|last| now_ms < last || now_ms - last >= retry_interval)
     }
 
     pub fn record_attempt(&mut self, now_ms: u64) {
@@ -98,19 +111,31 @@ impl YouTubeCookieRotationGate {
     }
 
     fn retry_interval_ms(&self, force: bool) -> u64 {
-        let base = if force {
-            ROTATION_MIN_INTERVAL_MS
-        } else {
+        // 偶发失败按最小间隔重试，不必再等完整的服务端周期
+        let interval = if !force && self.consecutive_rejections == 0 {
             self.next_interval_ms.max(ROTATION_MIN_INTERVAL_MS)
+        } else {
+            rotation_backoff_ms(self.consecutive_rejections)
         };
-        if self.consecutive_rejections < ROTATION_REJECTIONS_BEFORE_BACKOFF {
-            return base;
+        // force 只放宽正常节流，不能绕过已经生效的指数退避
+        if force && interval <= ROTATION_MIN_INTERVAL_MS {
+            interval.min(ROTATION_FORCE_MIN_INTERVAL_MS)
+        } else {
+            interval
         }
-        let exponent = (self.consecutive_rejections - ROTATION_REJECTIONS_BEFORE_BACKOFF + 1)
-            .min(ROTATION_MAX_BACKOFF_EXPONENT);
-        base.saturating_mul(1_u64 << exponent)
-            .min(ROTATION_MAX_BACKOFF_MS)
     }
+}
+
+/// 连续被拒时的重试间隔：前几次按抖动处理，之后指数退避并封顶
+fn rotation_backoff_ms(consecutive_rejections: u32) -> u64 {
+    if consecutive_rejections < ROTATION_REJECTIONS_BEFORE_BACKOFF {
+        return ROTATION_MIN_INTERVAL_MS;
+    }
+    let exponent = (consecutive_rejections - ROTATION_REJECTIONS_BEFORE_BACKOFF + 1)
+        .min(ROTATION_MAX_BACKOFF_EXPONENT);
+    ROTATION_MIN_INTERVAL_MS
+        .saturating_mul(1_u64 << exponent)
+        .min(ROTATION_MAX_BACKOFF_MS)
 }
 
 /// 会话保鲜闸门: 冷却窗口 + 熔断状态机(纯逻辑, 便于单测与并发去重)
@@ -179,37 +204,41 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn build_cookie_header(auth: &YouTubeAuth) -> String {
-    auth.cookies
-        .iter()
-        .filter(|cookie| !cookie.name.is_empty() && !cookie.value.is_empty())
-        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
-        .collect::<Vec<_>>()
-        .join("; ")
+/// 按目标主机取那一份会话值并补 SOCS=CAI：不分域拼接会让同名 cookie 出现两次（SID=g; SID=y）
+fn page_cookie_header(auth: &YouTubeAuth, host: &str) -> String {
+    super::account::build_cookie_header(&super::account::select_cookie_values(&auth.cookies, host))
 }
 
-fn build_rotation_cookie_header(auth: &YouTubeAuth) -> String {
+/// 轮换端点在 youtube.com 下，只能用浏览器会发给它的那套 cookie
+fn rotation_cookie_values(auth: &YouTubeAuth) -> BTreeMap<String, String> {
+    super::account::select_cookie_values(&auth.cookies, ROTATE_COOKIES_HOST)
+}
+
+fn build_rotation_cookie_header(cookies: &BTreeMap<String, String>) -> String {
     ROTATION_REQUEST_COOKIE_KEYS
         .iter()
         .filter_map(|key| {
-            auth.cookies
-                .iter()
-                .find(|cookie| cookie.name == *key && !cookie.value.is_empty())
-                .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+            cookies
+                .get(*key)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| format!("{key}={value}"))
         })
         .collect::<Vec<_>>()
         .join("; ")
 }
 
+fn rotation_prerequisites_met(cookies: &BTreeMap<String, String>) -> bool {
+    let present = |key: &str| {
+        cookies
+            .get(key)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    (present("__Secure-1PSID") || present("__Secure-3PSID"))
+        && (present("SAPISID") || present("APISID"))
+}
+
 pub fn has_rotation_prerequisites(auth: &YouTubeAuth) -> bool {
-    let has_session = auth.cookies.iter().any(|cookie| {
-        (cookie.name == "__Secure-1PSID" || cookie.name == "__Secure-3PSID")
-            && !cookie.value.is_empty()
-    });
-    let has_binding = auth.cookies.iter().any(|cookie| {
-        (cookie.name == "SAPISID" || cookie.name == "APISID") && !cookie.value.is_empty()
-    });
-    has_session && has_binding
+    rotation_prerequisites_met(&rotation_cookie_values(auth))
 }
 
 fn parse_rotation_interval_ms(body: &str) -> u64 {
@@ -227,7 +256,9 @@ fn parse_rotation_interval_ms(body: &str) -> u64 {
 fn collect_rotated_cookies(headers: &[String]) -> Vec<CookieEntry> {
     let mut rotated = Vec::new();
     for cookie in session::parse_set_cookie_headers(headers) {
-        if !ROTATED_COOKIE_KEYS.iter().any(|key| *key == cookie.name) {
+        if !ROTATED_COOKIE_KEYS.iter().any(|key| *key == cookie.name)
+            || !session::is_youtube_cookie_domain(&cookie.domain)
+        {
             continue;
         }
         if let Some(existing) = rotated
@@ -242,11 +273,20 @@ fn collect_rotated_cookies(headers: &[String]) -> Vec<CookieEntry> {
     rotated
 }
 
-async fn request_rotated_cookies(
-    http: &FallbackHttp,
-    auth: &YouTubeAuth,
-) -> AppResult<(Vec<CookieEntry>, u64)> {
-    request_rotated_cookies_at(http, auth, ROTATE_COOKIES_URL).await
+fn rotation_request(
+    client: &reqwest::Client,
+    endpoint: &str,
+    cookie_header: &str,
+) -> reqwest::RequestBuilder {
+    client
+        .post(endpoint)
+        .timeout(ROTATION_REQUEST_TIMEOUT)
+        .header("Origin", ROTATE_COOKIES_ORIGIN)
+        .header("Referer", ROTATE_COOKIES_ORIGIN)
+        .header("User-Agent", USER_AGENT)
+        .header("Content-Type", "application/json")
+        .header("Cookie", cookie_header)
+        .body(ROTATE_COOKIES_PAYLOAD)
 }
 
 async fn request_rotated_cookies_at(
@@ -254,47 +294,60 @@ async fn request_rotated_cookies_at(
     auth: &YouTubeAuth,
     endpoint: &str,
 ) -> AppResult<(Vec<CookieEntry>, u64)> {
-    let cookie_header = build_rotation_cookie_header(auth);
-    let response = http
-        .send_once(|client| {
-            client
-                .post(endpoint)
-                .header("Origin", ROTATE_COOKIES_ORIGIN)
-                .header("Referer", ROTATE_COOKIES_ORIGIN)
-                .header("User-Agent", USER_AGENT)
-                .header("Content-Type", "application/json")
-                .header("Cookie", &cookie_header)
-                .body(ROTATE_COOKIES_PAYLOAD)
-        })
+    let cookie_header = build_rotation_cookie_header(&rotation_cookie_values(auth));
+    let mut response = http
+        .send_once(|client| rotation_request(client, endpoint, &cookie_header))
         .await
         .map_err(|error| AppError::Api(format!("YouTube RotateCookies network: {error}")))?;
 
+    // 共享客户端会跟随重定向：会话失效时被带到登录页，最终仍可能是 200 HTML
+    if reqwest::Url::parse(endpoint).ok().as_ref() != Some(response.url()) {
+        return Err(AppError::Api("YouTube RotateCookies was redirected".into()));
+    }
     let status = response.status();
+    if status != reqwest::StatusCode::OK {
+        return Err(AppError::Api(format!(
+            "YouTube RotateCookies failed: HTTP {status}"
+        )));
+    }
     let headers: Vec<String> = response
         .headers()
         .get_all(reqwest::header::SET_COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok().map(str::to_string))
         .collect();
-    let body = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(AppError::Api(format!(
-            "YouTube RotateCookies failed: HTTP {status}"
-        )));
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| AppError::Api(format!("YouTube RotateCookies network: {error}")))?
+    {
+        if body.len().saturating_add(chunk.len()) > ROTATION_RESPONSE_MAX_BYTES {
+            return Err(AppError::Api(
+                "YouTube RotateCookies response exceeds size limit".into(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
     }
 
     Ok((
         collect_rotated_cookies(&headers),
-        parse_rotation_interval_ms(&body),
+        parse_rotation_interval_ms(&String::from_utf8_lossy(&body)),
     ))
 }
 
-/// 主动向 Google 申请 SIDTS 轮换，返回只由该端点签发的新会话
-///
-/// 页面刷新路径仍然拒收已有 SIDTS，只有这条明确的 RotateCookies 响应允许替换它们
+/// 主动向 accounts.youtube.com 申请 *PSIDTS 轮换，并把新值写回存档里 youtube.com 那套会话
 pub async fn rotate_youtube_session(
     http: &FallbackHttp,
     auth: &YouTubeAuth,
+) -> AppResult<YouTubeCookieRotationResult> {
+    rotate_youtube_session_at(http, auth, ROTATE_COOKIES_URL).await
+}
+
+async fn rotate_youtube_session_at(
+    http: &FallbackHttp,
+    auth: &YouTubeAuth,
+    endpoint: &str,
 ) -> AppResult<YouTubeCookieRotationResult> {
     if !has_rotation_prerequisites(auth) {
         return Ok(YouTubeCookieRotationResult {
@@ -303,7 +356,7 @@ pub async fn rotate_youtube_session(
         });
     }
 
-    let (rotated, next_interval_ms) = request_rotated_cookies(http, auth).await?;
+    let (rotated, next_interval_ms) = request_rotated_cookies_at(http, auth, endpoint).await?;
     if rotated.is_empty() {
         return Ok(YouTubeCookieRotationResult {
             updated_auth: None,
@@ -320,31 +373,46 @@ pub async fn rotate_youtube_session(
 
 /// 解析页面登录信号: Some(true)=已登录, Some(false)=游客, None=无法判断
 pub fn html_session_logged_in(html: &str) -> Option<bool> {
-    if html.contains("\"LOGGED_IN\":true") || html.contains("\"LOGGED_IN\": true") {
+    let mut logged_in = None;
+    if let Ok(pattern) = regex::Regex::new(r#""LOGGED_IN"\s*:\s*(true|false)"#) {
+        for captures in pattern.captures_iter(html) {
+            let value = captures
+                .get(1)
+                .is_some_and(|value| value.as_str() == "true");
+            logged_in = Some(logged_in.unwrap_or(false) || value);
+        }
+    }
+    // 游客页也可能带空的会话 id 字段，只有非空值才算登录信号（对齐 Android hasLiveSessionSignal）
+    let has_session_id =
+        regex::Regex::new(r#""(?:DELEGATED_SESSION_ID|USER_SESSION_ID)"\s*:\s*"([^"]*)""#)
+            .ok()
+            .is_some_and(|pattern| {
+                pattern.captures_iter(html).any(|captures| {
+                    captures
+                        .get(1)
+                        .is_some_and(|value| !value.as_str().trim().is_empty())
+                })
+            });
+    if has_session_id {
         return Some(true);
     }
-    // 存在有效会话 id 同样视为已登录
-    if html.contains("\"DELEGATED_SESSION_ID\"") || html.contains("\"USER_SESSION_ID\":\"") {
-        return Some(true);
-    }
-    if html.contains("\"LOGGED_IN\":false") || html.contains("\"LOGGED_IN\": false") {
-        return Some(false);
-    }
-    None
+    logged_in
 }
 
 async fn fetch_with_cookies(
     http: &FallbackHttp,
     url: &str,
     cookie_header: &str,
+    auth_user: Option<&str>,
 ) -> AppResult<(Vec<String>, String)> {
     let resp = http
         .send(|client| {
-            client
+            let request = client
                 .get(url)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-                .header("Cookie", cookie_header)
+                .header("Cookie", cookie_header);
+            super::account::apply_auth_user(request, auth_user)
         })
         .await
         .map_err(|e| AppError::Api(format!("youtube refresh network: {e}")))?;
@@ -366,18 +434,26 @@ pub async fn refresh_youtube_session(
     http: &FallbackHttp,
     auth: &YouTubeAuth,
 ) -> AppResult<Option<YouTubeAuth>> {
+    refresh_youtube_session_pages(http, auth, &REFRESH_PAGES).await
+}
+
+async fn refresh_youtube_session_pages(
+    http: &FallbackHttp,
+    auth: &YouTubeAuth,
+    pages: &[(&str, &str)],
+) -> AppResult<Option<YouTubeAuth>> {
     if !auth.has_login() {
         return Ok(None);
     }
-    let cookie_header = build_cookie_header(auth);
 
     let mut observed = Vec::new();
     let mut saw_logged_in = false;
     let mut saw_guest = false;
     let mut network_ok = false;
 
-    for url in [MUSIC_HOME_URL, WWW_REFRESH_URL] {
-        match fetch_with_cookies(http, url, &cookie_header).await {
+    for (url, host) in pages {
+        let cookie_header = page_cookie_header(auth, host);
+        match fetch_with_cookies(http, url, &cookie_header, auth.selected_auth_user()).await {
             Ok((set_cookie, body)) => {
                 network_ok = true;
                 observed.extend(session::parse_set_cookie_headers(&set_cookie));
@@ -498,6 +574,28 @@ mod tests {
             Some(true)
         );
         assert_eq!(html_session_logged_in("no signal here"), None);
+        assert_eq!(
+            html_session_logged_in(r#"{"LOGGED_IN" : true}"#),
+            Some(true)
+        );
+        assert_eq!(
+            html_session_logged_in(r#"{"LOGGED_IN":false,"USER_SESSION_ID":"123"}"#),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn empty_session_ids_are_not_a_login_signal() {
+        assert_eq!(
+            html_session_logged_in(
+                r#"{"USER_SESSION_ID":"","DELEGATED_SESSION_ID":" ","LOGGED_IN":false}"#
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            html_session_logged_in(r#"{"DELEGATED_SESSION_ID":"","USER_SESSION_ID":""}"#),
+            None
+        );
     }
 
     #[test]
@@ -510,23 +608,83 @@ mod tests {
 
         gate.record_attempt(ROTATION_DEFAULT_INTERVAL_MS);
         assert!(!gate.should_attempt(
-            ROTATION_DEFAULT_INTERVAL_MS + ROTATION_MIN_INTERVAL_MS - 1,
+            ROTATION_DEFAULT_INTERVAL_MS + ROTATION_FORCE_MIN_INTERVAL_MS - 1,
             true,
             true,
         ));
         assert!(gate.should_attempt(
-            ROTATION_DEFAULT_INTERVAL_MS + ROTATION_MIN_INTERVAL_MS,
+            ROTATION_DEFAULT_INTERVAL_MS + ROTATION_FORCE_MIN_INTERVAL_MS,
             true,
             true,
         ));
     }
 
     #[test]
+    fn rotation_gate_retries_at_the_minimum_interval_while_failures_look_like_noise() {
+        for rejections in 1..ROTATION_REJECTIONS_BEFORE_BACKOFF {
+            let mut gate = YouTubeCookieRotationGate::default();
+            gate.record_success(900_000);
+            gate.record_attempt(1_000);
+            for _ in 0..rejections {
+                gate.record_failure();
+            }
+            assert!(!gate.should_attempt(1_000 + ROTATION_MIN_INTERVAL_MS - 1, false, true));
+            assert!(gate.should_attempt(1_000 + ROTATION_MIN_INTERVAL_MS, false, true));
+        }
+        for rejections in 0..ROTATION_REJECTIONS_BEFORE_BACKOFF {
+            assert_eq!(rotation_backoff_ms(rejections), ROTATION_MIN_INTERVAL_MS);
+        }
+    }
+
+    #[test]
+    fn rotation_backoff_grows_exponentially_and_stays_capped() {
+        assert_eq!(
+            rotation_backoff_ms(ROTATION_REJECTIONS_BEFORE_BACKOFF),
+            ROTATION_MIN_INTERVAL_MS * 2
+        );
+        assert_eq!(
+            rotation_backoff_ms(ROTATION_REJECTIONS_BEFORE_BACKOFF + 1),
+            ROTATION_MIN_INTERVAL_MS * 4
+        );
+        assert_eq!(
+            rotation_backoff_ms(ROTATION_REJECTIONS_BEFORE_BACKOFF + 2),
+            ROTATION_MIN_INTERVAL_MS * 8
+        );
+        assert_eq!(rotation_backoff_ms(100), ROTATION_MAX_BACKOFF_MS);
+        assert_eq!(rotation_backoff_ms(u32::MAX), ROTATION_MAX_BACKOFF_MS);
+    }
+
+    #[test]
+    fn forced_rotation_does_not_bypass_exponential_backoff() {
+        let mut gate = YouTubeCookieRotationGate::default();
+        gate.record_attempt(1_000);
+        for _ in 0..ROTATION_REJECTIONS_BEFORE_BACKOFF {
+            gate.record_failure();
+        }
+        let backoff = rotation_backoff_ms(ROTATION_REJECTIONS_BEFORE_BACKOFF);
+        assert!(!gate.should_attempt(1_000 + backoff - 1, true, true));
+        assert!(gate.should_attempt(1_000 + backoff, true, true));
+
+        gate.record_success(ROTATION_DEFAULT_INTERVAL_MS);
+        assert!(gate.should_attempt(1_000 + ROTATION_FORCE_MIN_INTERVAL_MS, true, true));
+    }
+
+    #[test]
+    fn rotation_gate_allows_the_first_attempt_and_a_clock_rollback() {
+        let mut gate = YouTubeCookieRotationGate::default();
+        assert!(gate.should_attempt(1_000, false, true));
+        gate.record_attempt(90_000);
+        assert!(gate.should_attempt(1_000, false, true));
+        assert!(!gate.should_attempt(90_000 + 30_000, false, true));
+        assert!(!gate.should_attempt(1_000, false, false));
+    }
+
+    #[test]
     fn rotation_parser_keeps_only_fresh_sidts_values() {
         let headers = vec![
-            "__Secure-1PSIDTS=fresh-1; Domain=.google.com; Path=/".into(),
-            "__Secure-3PSIDTS=; Max-Age=0; Domain=.google.com; Path=/".into(),
-            "SIDCC=ignored; Domain=.google.com; Path=/".into(),
+            "__Secure-1PSIDTS=fresh-1; Domain=.youtube.com; Path=/".into(),
+            "__Secure-3PSIDTS=; Max-Age=0; Domain=.youtube.com; Path=/".into(),
+            "SIDCC=ignored; Domain=.youtube.com; Path=/".into(),
         ];
         let rotated = collect_rotated_cookies(&headers);
 
@@ -558,55 +716,314 @@ mod tests {
         assert!(!has_rotation_prerequisites(&auth));
     }
 
-    #[tokio::test]
-    async fn rotation_request_parses_response_without_using_real_google() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/RotateCookies", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 4096];
-            let size = socket.read(&mut request).await.unwrap();
-            let request = String::from_utf8_lossy(&request[..size]);
-            let request_lower = request.to_ascii_lowercase();
-            assert!(request_lower.contains("cookie: sapisid=binding"));
-            assert!(request.contains(ROTATE_COOKIES_PAYLOAD));
-            let body = ")]'[[\"identity.hfcr\",900]]";
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nSet-Cookie: __Secure-1PSIDTS=fresh; Domain=.google.com; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body,
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            socket.shutdown().await.unwrap();
-        });
+    fn entry(name: &str, value: &str, domain: &str) -> CookieEntry {
+        CookieEntry {
+            name: name.into(),
+            value: value.into(),
+            domain: domain.into(),
+        }
+    }
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let transport = FallbackHttp::new(&client, "youtube-test");
-        let auth = YouTubeAuth {
+    fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    /// 网页登录存档同时有两套同名会话，google.com 那套不该出现在 YouTube 请求里
+    fn dual_domain_auth() -> YouTubeAuth {
+        YouTubeAuth {
             cookies: vec![
-                CookieEntry {
-                    name: "SAPISID".into(),
-                    value: "binding".into(),
-                    domain: ".google.com".into(),
-                },
-                CookieEntry {
-                    name: "__Secure-1PSID".into(),
-                    value: "primary".into(),
-                    domain: ".google.com".into(),
-                },
+                entry("SAPISID", "binding-google", ".google.com"),
+                entry("SAPISID", "binding-youtube", ".youtube.com"),
+                entry("SID", "sid-google", ".google.com"),
+                entry("SID", "sid-youtube", ".youtube.com"),
+                entry("LSID", "accounts-only", "accounts.google.com"),
+                entry("__Secure-1PSID", "primary-google", ".google.com"),
+                entry("__Secure-1PSID", "primary-youtube", ".youtube.com"),
+                entry("__Secure-1PSIDTS", "sidts-google", ".google.com"),
+                entry("__Secure-1PSIDTS", "sidts-youtube", ".youtube.com"),
+                entry("VISITOR_INFO1_LIVE", "visitor", ".youtube.com"),
             ],
-            nickname: None,
+            nickname: Some("saved".into()),
             avatar_url: None,
-            auth_user: None,
-        };
+            auth_user: Some("2".into()),
+        }
+    }
 
-        let (rotated, interval_ms) = request_rotated_cookies_at(&transport, &auth, &endpoint)
+    #[test]
+    fn rotation_prerequisites_only_count_the_youtube_session() {
+        let full = values(&[
+            ("__Secure-1PSID", "1psid-value"),
+            ("__Secure-3PSID", "3psid-value"),
+            ("SAPISID", "sapisid-value"),
+            ("APISID", "apisid-value"),
+        ]);
+        assert!(rotation_prerequisites_met(&full));
+        assert!(!rotation_prerequisites_met(&values(&[(
+            "__Secure-1PSID",
+            "1psid-value"
+        )])));
+        assert!(!rotation_prerequisites_met(&values(&[(
+            "SAPISID",
+            "sapisid-value"
+        )])));
+        assert!(!rotation_prerequisites_met(&BTreeMap::new()));
+        assert!(!rotation_prerequisites_met(&values(&[
+            ("__Secure-1PSID", ""),
+            ("SAPISID", "sapisid-value"),
+        ])));
+
+        // 只剩 google.com 那套时轮换必然被拒，不该发起
+        let mut google_only = dual_domain_auth();
+        google_only
+            .cookies
+            .retain(|cookie| cookie.domain == ".google.com");
+        assert!(!has_rotation_prerequisites(&google_only));
+        assert!(has_rotation_prerequisites(&dual_domain_auth()));
+    }
+
+    #[test]
+    fn rotation_cookie_header_uses_a_stable_order_and_skips_blanks() {
+        let header = build_rotation_cookie_header(&values(&[
+            ("SAPISID", "sapisid-value"),
+            ("__Secure-1PSID", "1psid-value"),
+            ("VISITOR_INFO1_LIVE", "visitor-value"),
+            ("HSID", ""),
+        ]));
+        assert_eq!(header, "SAPISID=sapisid-value; __Secure-1PSID=1psid-value");
+
+        assert_eq!(
+            build_rotation_cookie_header(&rotation_cookie_values(&dual_domain_auth())),
+            "SID=sid-youtube; SAPISID=binding-youtube; __Secure-1PSID=primary-youtube; __Secure-1PSIDTS=sidts-youtube"
+        );
+    }
+
+    #[test]
+    fn rotation_targets_the_youtube_accounts_host_with_a_bounded_request() {
+        assert_eq!(
+            ROTATE_COOKIES_URL,
+            "https://accounts.youtube.com/RotateCookies"
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let request = rotation_request(&client, ROTATE_COOKIES_URL, "SID=v")
+            .build()
+            .unwrap();
+
+        assert_eq!(request.url().as_str(), ROTATE_COOKIES_URL);
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.timeout(), Some(&ROTATION_REQUEST_TIMEOUT));
+        for header in ["Origin", "Referer"] {
+            assert_eq!(
+                request.headers().get(header).unwrap(),
+                "https://accounts.youtube.com"
+            );
+        }
+        assert_eq!(request.headers().get("Cookie").unwrap(), "SID=v");
+    }
+
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let size = socket.read(&mut buffer).await.unwrap();
+            request.extend_from_slice(&buffer[..size]);
+            let text = String::from_utf8_lossy(&request);
+            if let Some(header_end) = text.find("\r\n\r\n") {
+                let content_length = text[..header_end]
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if request.len() >= header_end + 4 + content_length {
+                    return text.into_owned();
+                }
+            }
+            if size == 0 {
+                return String::from_utf8_lossy(&request).into_owned();
+            }
+        }
+    }
+
+    /// 依次应答每个连接，返回收到的原始请求
+    async fn serve(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                requests.push(read_request(&mut socket).await);
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
+            requests
+        });
+        (origin, server)
+    }
+
+    fn http_response(status: &str, headers: &[&str], body: &str) -> String {
+        let mut response = format!("HTTP/1.1 {status}\r\n");
+        for header in headers {
+            response.push_str(header);
+            response.push_str("\r\n");
+        }
+        response.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        response
+    }
+
+    fn test_transport() -> FallbackHttp {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        FallbackHttp::new(&client, "youtube-test")
+    }
+
+    #[tokio::test]
+    async fn rotation_sends_youtube_values_and_writes_back_only_the_youtube_copy() {
+        let (origin, server) = serve(vec![http_response(
+            "200 OK",
+            &[
+                "Set-Cookie: __Secure-1PSIDTS=rotated; Domain=.youtube.com; Path=/; Secure; HttpOnly",
+                "Set-Cookie: __Secure-3PSIDTS=; Max-Age=0; Domain=.youtube.com; Path=/",
+            ],
+            ")]}'[[\"identity.hfcr\",900],[\"di\",9]]",
+        )])
+        .await;
+        let endpoint = format!("{origin}/RotateCookies");
+        let auth = dual_domain_auth();
+
+        let result = rotate_youtube_session_at(&test_transport(), &auth, &endpoint)
             .await
             .unwrap();
 
-        assert_eq!(interval_ms, 900_000);
-        assert_eq!(rotated.len(), 1);
-        assert_eq!(rotated[0].value, "fresh");
-        server.await.unwrap();
+        let request = server.await.unwrap().remove(0);
+        let request_lower = request.to_ascii_lowercase();
+        assert!(request.contains(ROTATE_COOKIES_PAYLOAD));
+        assert!(request_lower.contains("origin: https://accounts.youtube.com\r\n"));
+        assert!(request_lower.contains("referer: https://accounts.youtube.com\r\n"));
+        assert!(request.contains("SAPISID=binding-youtube"));
+        assert!(request.contains("__Secure-1PSID=primary-youtube"));
+        assert!(!request.contains("google"));
+        assert!(!request.contains("accounts-only"));
+
+        assert_eq!(result.next_interval_ms, 900_000);
+        let updated = result
+            .updated_auth
+            .expect("rotation should update the session");
+        assert!(updated.has_login());
+        let token = |domain: &str| {
+            updated
+                .cookies
+                .iter()
+                .find(|cookie| cookie.name == "__Secure-1PSIDTS" && cookie.domain == domain)
+                .map(|cookie| cookie.value.as_str())
+        };
+        assert_eq!(token(".youtube.com"), Some("rotated"));
+        assert_eq!(token(".google.com"), Some("sidts-google"));
+        assert_eq!(
+            super::super::account::select_cookie_values(&updated.cookies, "music.youtube.com")
+                .get("__Secure-1PSIDTS")
+                .map(String::as_str),
+            Some("rotated")
+        );
+    }
+
+    #[tokio::test]
+    async fn rotation_redirects_and_non_200_answers_are_failures() {
+        let (origin, server) = serve(vec![
+            http_response("302 Found", &["Location: /ServiceLogin"], ""),
+            http_response(
+                "200 OK",
+                &["Set-Cookie: __Secure-1PSIDTS=login-page; Domain=.youtube.com"],
+                "<html>sign in</html>",
+            ),
+            http_response(
+                "204 No Content",
+                &["Set-Cookie: __Secure-1PSIDTS=no-content; Domain=.youtube.com"],
+                "",
+            ),
+            http_response("401 Unauthorized", &[], ""),
+        ])
+        .await;
+        let endpoint = format!("{origin}/RotateCookies");
+        let auth = dual_domain_auth();
+        let transport = test_transport();
+
+        for _ in 0..3 {
+            assert!(rotate_youtube_session_at(&transport, &auth, &endpoint)
+                .await
+                .is_err());
+        }
+        assert_eq!(server.await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn page_refresh_sends_one_value_per_cookie_and_keeps_both_domain_copies() {
+        let page = |set_cookie: &str| {
+            http_response(
+                "200 OK",
+                &[set_cookie],
+                r#"<script>ytcfg.set({"LOGGED_IN":true,"USER_SESSION_ID":"123"});</script>"#,
+            )
+        };
+        let (origin, server) = serve(vec![
+            page("Set-Cookie: SIDCC=music-page; Domain=.youtube.com; Path=/"),
+            page("Set-Cookie: SID=EXPIRED; Domain=.youtube.com; Expires=Mon, 01-Jan-1990 00:00:00 GMT"),
+        ])
+        .await;
+        let music = format!("{origin}/");
+        let www = format!("{origin}/?themeRefresh=1");
+        let auth = dual_domain_auth();
+
+        let updated = refresh_youtube_session_pages(
+            &test_transport(),
+            &auth,
+            &[(&music, "music.youtube.com"), (&www, "www.youtube.com")],
+        )
+        .await
+        .unwrap()
+        .expect("SIDCC should be adopted");
+
+        for request in server.await.unwrap() {
+            let cookie_line = request
+                .lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+                .unwrap()
+                .to_string();
+            let pairs: Vec<(&str, &str)> = cookie_line["cookie:".len()..]
+                .split(';')
+                .filter_map(|pair| pair.trim().split_once('='))
+                .collect();
+            let names: std::collections::HashSet<_> = pairs.iter().map(|(name, _)| *name).collect();
+            assert_eq!(names.len(), pairs.len(), "{cookie_line}");
+            assert!(pairs.contains(&("SID", "sid-youtube")));
+            assert!(pairs.contains(&("SOCS", "CAI")));
+            assert!(!cookie_line.contains("google"));
+            assert!(request
+                .to_ascii_lowercase()
+                .contains("x-goog-authuser: 2\r\n"));
+            assert!(request.lines().next().unwrap().contains("authuser=2"));
+        }
+        assert!(updated.has_login());
+        for (name, domain, value) in [
+            ("SIDCC", ".youtube.com", "music-page"),
+            ("SID", ".youtube.com", "sid-youtube"),
+            ("SID", ".google.com", "sid-google"),
+            ("SAPISID", ".google.com", "binding-google"),
+            ("SAPISID", ".youtube.com", "binding-youtube"),
+        ] {
+            assert!(
+                updated.cookies.iter().any(|cookie| cookie.name == name
+                    && cookie.domain == domain
+                    && cookie.value == value),
+                "{name} at {domain}"
+            );
+        }
     }
 }
