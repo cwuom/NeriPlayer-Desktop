@@ -64,6 +64,8 @@ const queueDisplayOrder = await load(await readFile(new URL('modules/playback/qu
 const state = await load(await readFile(new URL('modules/playback/playerState.ts', root), 'utf8'))
 const display = await load(await readFile(new URL('modules/playback/audioQualityDisplay.ts', root), 'utf8'))
 const metadataText = await readFile(new URL('modules/playback/playbackAudioInfo.ts', root), 'utf8')
+// 播放音频信息模块还导出输出格式订阅；这些用例不涉及，给个不触发的桩
+const noEvents = { listen: async () => () => {} }
 const trackModelText = await readFile(new URL('modules/playback/trackModel.ts', root), 'utf8')
 const localInfoText = await readFile(new URL('modules/playback/localAudioInfo.ts', root), 'utf8')
 const failure = await load(await readFile(new URL('modules/playback/playbackFailure.ts', root), 'utf8'))
@@ -115,7 +117,7 @@ async function runtime(options = {}) {
     './playbackFailure': failure,
   })
   const localInfo = await load(localInfoText, { '@tauri-apps/api/core': core })
-  const playbackInfo = await load(metadataText, { '@tauri-apps/api/core': core })
+  const playbackInfo = await load(metadataText, { '@tauri-apps/api/core': core, '@tauri-apps/api/event': noEvents })
   const coverUrls = { getTrackCoverUrl: value => value.coverUrl || '' }
   const trackModel = await load(trackModelText, { './playbackSource': playback, '@/utils/trackCover': coverUrls })
   const settings = vue.reactive({
@@ -493,7 +495,7 @@ for (const [name, metadata] of [['missing metadata', () => null], ['metadata fai
 
 await run('native property loader accepts fractional kbps and trimmed codec without inventing absent fields', async () => {
   const calls = [], updates = []
-  const module = await load(metadataText, { '@tauri-apps/api/core': { invoke: async (command, args) => {
+  const module = await load(metadataText, { '@tauri-apps/api/event': noEvents, '@tauri-apps/api/core': { invoke: async (command, args) => {
     calls.push({ command, args }); return { bitrate: 193.5, codec: ' Opus ', bitDepth: null }
   } } })
   await module.loadPlaybackAudioInfo(42, () => false, info => updates.push(info))
