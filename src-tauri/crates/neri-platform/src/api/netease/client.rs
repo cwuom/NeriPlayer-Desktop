@@ -296,14 +296,11 @@ impl NeteaseClient {
     fn anonymous_home_client(bypass_proxy: bool) -> AppResult<Self> {
         // 克隆已有 Client 会共享 CookieProvider，因此匿名重试必须新建无 Jar 的传输通道
         let build = |no_proxy| {
-            let mut builder = Client::builder()
+            let builder = Client::builder()
                 .user_agent(USER_AGENT)
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .read_timeout(std::time::Duration::from_secs(30));
-            if no_proxy {
-                builder = builder.no_proxy();
-            }
-            builder.build()
+            crate::api::network::configure(builder, no_proxy).build()
         };
         Ok(Self::with_fallback(
             &build(bypass_proxy)?,

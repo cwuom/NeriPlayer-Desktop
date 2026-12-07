@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use neri_listentogether::session::LtSession;
+use neri_platform::api::network::{self, NetworkRoute};
 use neri_platform::auth::state::AuthState;
 use neri_playback::player::PlayerEngine;
 use neri_playback::queue::PlayQueue;
@@ -39,19 +40,23 @@ fn api_client_builder(jar: Arc<reqwest::cookie::Jar>) -> reqwest::ClientBuilder 
         .http2_keep_alive_while_idle(true)
 }
 
+/// `direct` 为 true 时直连，否则走当前路由的代理（自定义代理或系统代理）
+fn build_api_client(
+    jar: Arc<reqwest::cookie::Jar>,
+    direct: bool,
+) -> Result<reqwest::Client, reqwest::Error> {
+    network::configure(api_client_builder(jar), direct).build()
+}
+
 /// 只走 HTTP/1.1 的客户端：取流/下载用它，HTTP/2 流被重置时也用它重发
 ///
 /// 远程读取靠多条并发 Range 请求掩盖单连接吞吐不足，协商成 HTTP/2 会被并到一条 TCP 连接上，
 /// 这条路径的 HTTP/2 表现没有实测，先保持原来的 HTTP/1.1
 fn build_http1_client(
     jar: Arc<reqwest::cookie::Jar>,
-    no_proxy: bool,
+    direct: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = api_client_builder(jar).http1_only();
-    if no_proxy {
-        builder = builder.no_proxy();
-    }
-    builder.build()
+    network::configure(api_client_builder(jar).http1_only(), direct).build()
 }
 
 pub struct DownloadTaskControl {
@@ -81,7 +86,8 @@ pub struct AppState {
     /// 与 http / alt_http 代理设置分别相同、只走 HTTP/1.1 的客户端
     http1: parking_lot::RwLock<reqwest::Client>,
     alt_http1: parking_lot::RwLock<reqwest::Client>,
-    bypass_system_proxy: AtomicBool,
+    /// 当前生效的代理与 DoH 设置；客户端按它重建
+    network_route: Mutex<NetworkRoute>,
     /// 共享 Cookie Jar：允许外部注入持久化登录 Cookie
     pub cookie_jar: Arc<reqwest::cookie::Jar>,
     /// 三平台登录状态
@@ -116,15 +122,11 @@ impl Default for AppState {
 impl AppState {
     pub fn new() -> Self {
         let jar = Arc::new(reqwest::cookie::Jar::default());
-        let http = api_client_builder(jar.clone())
-            .no_proxy()
-            .build()
-            .expect("Failed to create HTTP client");
+        let http = build_api_client(jar.clone(), true).expect("Failed to create HTTP client");
 
         // 初始客户端直连，备用客户端走系统代理
-        let alt = api_client_builder(jar.clone())
-            .build()
-            .expect("Failed to create fallback HTTP client");
+        let alt =
+            build_api_client(jar.clone(), false).expect("Failed to create fallback HTTP client");
 
         let playback_generation = Arc::new(AtomicU64::new(0));
         Self {
@@ -147,7 +149,7 @@ impl AppState {
                 build_http1_client(jar.clone(), false)
                     .expect("Failed to create fallback HTTP/1.1 client"),
             ),
-            bypass_system_proxy: AtomicBool::new(true),
+            network_route: Mutex::new(NetworkRoute::default()),
             cookie_jar: jar,
             auth: Mutex::new(AuthState::default()),
             auth_operations: Mutex::new(
@@ -169,53 +171,72 @@ impl AppState {
 
     /// 重建 HTTP Client，切换代理模式
     pub fn rebuild_http(&self, bypass_proxy: bool) {
-        let build = |no_proxy: bool| {
-            let mut builder = api_client_builder(self.cookie_jar.clone());
-            if no_proxy {
-                builder = builder.no_proxy();
-            }
-            builder.build()
-        };
-        if let Ok(client) = build(bypass_proxy) {
+        self.update_network_route(|route| route.bypass_proxy = bypass_proxy);
+    }
+
+    /// 换自定义代理与 DoH，「绕过系统代理」保持不变
+    pub fn set_network_endpoints(
+        &self,
+        proxy: Option<network::ProxyEndpoint>,
+        doh: Option<url::Url>,
+    ) {
+        self.update_network_route(|route| {
+            route.proxy = proxy;
+            route.doh = doh;
+        });
+    }
+
+    pub fn apply_network_route(&self, route: NetworkRoute) {
+        self.update_network_route(|current| *current = route);
+    }
+
+    pub fn network_route(&self) -> NetworkRoute {
+        self.network_route.lock().clone()
+    }
+
+    /// 安装路由并按它重建全部客户端；首选客户端走首选路由，备用客户端始终取相反路由
+    fn update_network_route(&self, update: impl FnOnce(&mut NetworkRoute)) {
+        // 持锁到重建完成：并发的两次修改不会互相覆盖，也不会交错写入客户端
+        let mut current = self.network_route.lock();
+        let mut route = current.clone();
+        update(&mut route);
+        network::install(&route);
+        let direct = route.prefers_direct();
+        if let Ok(client) = build_api_client(self.cookie_jar.clone(), direct) {
             *self.http.write() = client;
-            self.bypass_system_proxy
-                .store(bypass_proxy, std::sync::atomic::Ordering::Release);
         }
-        // 备用客户端始终取相反设置
-        if let Ok(client) = build(!bypass_proxy) {
+        if let Ok(client) = build_api_client(self.cookie_jar.clone(), !direct) {
             *self.alt_http.write() = client;
         }
-        if let Ok(client) = Self::build_sync_http(bypass_proxy) {
+        if let Ok(client) = Self::build_sync_http(direct) {
             *self.sync_http.write() = client;
         }
-        if let Ok(client) = Self::build_sync_http(!bypass_proxy) {
+        if let Ok(client) = Self::build_sync_http(!direct) {
             *self.sync_alt_http.write() = client;
         }
-        if let Ok(client) = build_http1_client(self.cookie_jar.clone(), bypass_proxy) {
+        if let Ok(client) = build_http1_client(self.cookie_jar.clone(), direct) {
             *self.http1.write() = client;
         }
-        if let Ok(client) = build_http1_client(self.cookie_jar.clone(), !bypass_proxy) {
+        if let Ok(client) = build_http1_client(self.cookie_jar.clone(), !direct) {
             *self.alt_http1.write() = client;
         }
+        *current = route;
         // 「哪条路通」是按旧的代理设置得出的，换了设置要重新试
         neri_platform::api::transport::forget_routes();
     }
 
-    fn build_sync_http(bypass_proxy: bool) -> Result<reqwest::Client, reqwest::Error> {
-        let mut builder = reqwest::Client::builder()
+    fn build_sync_http(direct: bool) -> Result<reqwest::Client, reqwest::Error> {
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(HTTP_CONNECT_TIMEOUT)
             .read_timeout(HTTP_READ_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none());
-        if bypass_proxy {
-            builder = builder.no_proxy();
-        }
-        builder.build()
+        network::configure(builder, direct).build()
     }
 
+    /// 首选路由是否直连：设了自定义代理时首选代理，否则看「绕过系统代理」
     pub fn bypasses_system_proxy(&self) -> bool {
-        self.bypass_system_proxy
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.network_route.lock().prefers_direct()
     }
 
     // 同步锁和条件写入绑定资源地址，重定向不能绕过目标校验
@@ -272,15 +293,11 @@ impl AppState {
         &self,
         jar: Arc<reqwest::cookie::Jar>,
     ) -> neri_common::error::AppResult<(reqwest::Client, reqwest::Client)> {
-        let bypass_proxy = self.bypasses_system_proxy();
-        let build = |bypass_proxy: bool| {
-            let mut builder = api_client_builder(jar.clone());
-            if bypass_proxy {
-                builder = builder.no_proxy();
-            }
-            builder.build()
-        };
-        Ok((build(bypass_proxy)?, build(!bypass_proxy)?))
+        let direct = self.bypasses_system_proxy();
+        Ok((
+            build_api_client(jar.clone(), direct)?,
+            build_api_client(jar, !direct)?,
+        ))
     }
 
     pub fn netease(&self) -> neri_platform::api::netease::client::NeteaseClient {

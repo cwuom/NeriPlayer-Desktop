@@ -4,6 +4,7 @@ use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::network::{parse_doh_endpoint, ProxyEndpoint};
 use neri_playback::dsp_settings::{AudioEffectsSettings, ParametricEqBand};
 
 pub const SETTINGS_FORMAT_VERSION: u32 = 1;
@@ -178,6 +179,10 @@ pub struct AppSettings {
     pub netease_auto_source_switch: bool,
     pub netease_local_source_fallback: bool,
     pub bypass_proxy: bool,
+    /// 自定义代理（`http://` 或 `socks5://` 加主机和端口），空串为关闭（Android network_proxy_endpoint）
+    pub network_proxy_endpoint: String,
+    /// DNS over HTTPS 地址，空串为系统 DNS（Android network_doh_endpoint）
+    pub network_doh_endpoint: String,
     pub internationalization_enabled: bool,
     /// 探索页显示并记录搜索关键词（对齐 Android explore_search_history_enabled）
     pub explore_search_history_enabled: bool,
@@ -435,6 +440,8 @@ impl Default for AppSettings {
             netease_auto_source_switch: false,
             netease_local_source_fallback: false,
             bypass_proxy: true,
+            network_proxy_endpoint: String::new(),
+            network_doh_endpoint: String::new(),
             internationalization_enabled: false,
             explore_search_history_enabled: true,
             background_image_uri: String::new(),
@@ -665,6 +672,12 @@ impl AppSettings {
         self.media_cache_dir = self.media_cache_dir.trim().into();
         self.audio_output_device = self.audio_output_device.trim().into();
         self.lt_server_url = self.lt_server_url.trim().trim_end_matches('/').into();
+        self.network_proxy_endpoint = ProxyEndpoint::parse(&self.network_proxy_endpoint)
+            .map(|endpoint| endpoint.uri())
+            .unwrap_or_default();
+        self.network_doh_endpoint = parse_doh_endpoint(&self.network_doh_endpoint)
+            .map(String::from)
+            .unwrap_or_default();
         self.lt_nickname = self.lt_nickname.trim().into();
 
         self.equalizer_bands = self
@@ -918,6 +931,37 @@ mod tests {
             assert_eq!(super::normalize_theme_color(key), key);
         }
         assert_eq!(super::normalize_theme_color("unknown"), "purple");
+    }
+
+    #[test]
+    fn network_endpoints_are_canonicalized_and_invalid_values_turn_them_off() {
+        let defaults: super::AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.network_proxy_endpoint, "");
+        assert_eq!(defaults.network_doh_endpoint, "");
+
+        let settings: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "networkProxyEndpoint": " SOCKS5://[2001:0db8::1]:1080 ",
+            "networkDohEndpoint": " https://dns.google/dns-query ",
+        }))
+        .unwrap();
+        let normalized = settings.normalized();
+        assert_eq!(
+            normalized.network_proxy_endpoint,
+            "socks5://[2001:db8::1]:1080"
+        );
+        assert_eq!(
+            normalized.network_doh_endpoint,
+            "https://dns.google/dns-query"
+        );
+
+        let settings: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "networkProxyEndpoint": "http://user@proxy.example:8080",
+            "networkDohEndpoint": "http://resolver.example/dns-query",
+        }))
+        .unwrap();
+        let normalized = settings.normalized();
+        assert_eq!(normalized.network_proxy_endpoint, "");
+        assert_eq!(normalized.network_doh_endpoint, "");
     }
 
     #[test]

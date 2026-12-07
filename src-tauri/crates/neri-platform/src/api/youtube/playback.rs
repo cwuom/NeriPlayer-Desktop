@@ -682,7 +682,7 @@ fn playability_summary(resp: &Value) -> (String, String, String) {
 }
 
 fn build_playback_client(no_proxy: bool) -> AppResult<Client> {
-    let mut builder = Client::builder()
+    let builder = Client::builder()
         // 默认 UA 仅作兜底; 实际请求按 profile 覆盖
         .user_agent("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
         // 不启用 cookie_store: 登录 Cookie 仅在 player 请求上显式附带,
@@ -696,10 +696,7 @@ fn build_playback_client(no_proxy: bool) -> AppResult<Client> {
         .tcp_keepalive(Duration::from_secs(30))
         .http2_keep_alive_interval(Duration::from_secs(30))
         .http2_keep_alive_while_idle(true);
-    if no_proxy {
-        builder = builder.no_proxy();
-    }
-    builder
+    crate::api::network::configure(builder, no_proxy)
         .build()
         .map_err(|e| AppError::Other(format!("build youtube playback client: {e}")))
 }
@@ -708,17 +705,14 @@ fn proxy_order(bypass_proxy: bool) -> [bool; 2] {
     [bypass_proxy, !bypass_proxy]
 }
 
-// 直连与走代理各一个进程级客户端；每次解析都新建会丢掉连接池，次次重新握手
-static PLAYBACK_CLIENTS: std::sync::OnceLock<[Client; 2]> = std::sync::OnceLock::new();
+// 直连与走代理各一个进程级客户端；每次解析都新建会丢掉连接池，次次重新握手。代理或 DoH 改了才重建
+static PLAYBACK_CLIENTS: crate::api::network::RouteScoped<[Client; 2]> =
+    crate::api::network::RouteScoped::new();
 
 fn shared_playback_client(no_proxy: bool) -> AppResult<Client> {
-    if PLAYBACK_CLIENTS.get().is_none() {
-        let built = [build_playback_client(false)?, build_playback_client(true)?];
-        let _ = PLAYBACK_CLIENTS.set(built);
-    }
-    let clients = PLAYBACK_CLIENTS
-        .get()
-        .ok_or_else(|| AppError::Other("youtube playback client unavailable".into()))?;
+    let clients = PLAYBACK_CLIENTS.get_or_try_init(|| {
+        Ok::<_, AppError>([build_playback_client(false)?, build_playback_client(true)?])
+    })?;
     Ok(clients[usize::from(no_proxy)].clone())
 }
 

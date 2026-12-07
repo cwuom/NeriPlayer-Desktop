@@ -1,9 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import M3Dialog from '@/components/ui/M3Dialog.vue'
+import M3Input from '@/components/ui/M3Input.vue'
+import { DNS_PROVIDERS } from '@/modules/settings/networkRoute'
+import { isMacPlatform } from '@/modules/shortcuts/platform'
 import { DEFAULT_DOWNLOAD_NAME_TEMPLATE } from '@/stores/settings'
 import { useSyncStore } from '@/stores/sync'
 import CookieLoginDialog from './CookieLoginDialog.vue'
 import ConfigTransferDialogs from './ConfigTransferDialogs.vue'
+import { CUSTOM_DOH, type ProxyChoice } from './useNetworkSettings'
 import type { AccountSettings } from './useAccountSettings'
 import type { DownloadSettings } from './useDownloadSettings'
 import type { NetworkSettings } from './useNetworkSettings'
@@ -28,7 +34,23 @@ const {
   configTransferMode, applyImportedConfig,
 } = props.sync
 const { showLogoutConfirm, logoutTargetLabel, confirmLogout, showCookieLogin, cookieLoginPlatform } = props.accounts
-const { showResetLtIdentityConfirm, confirmResetLtIdentity } = props.network
+const {
+  showResetLtIdentityConfirm, confirmResetLtIdentity, networkApplying,
+  showProxyDialog, proxyChoice, proxyHost, proxyPort, pendingProxyEndpoint, saveProxyEndpoint,
+  showDohDialog, dohChoice, dohCustomUrl, pendingDohEndpoint, saveDohEndpoint,
+} = props.network
+const proxyOptions = computed<{ value: ProxyChoice; label: string }[]>(() => [
+  { value: 'off', label: t('settings.network_proxy_off') },
+  { value: 'http', label: 'HTTP' },
+  { value: 'socks5', label: 'SOCKS5' },
+])
+const dohOptions = computed(() => [
+  { value: '', label: t('settings.network_system_dns') },
+  ...DNS_PROVIDERS.map(provider => ({ value: provider.url as string, label: provider.title as string })),
+  { value: CUSTOM_DOH, label: t('settings.network_custom_dns') },
+])
+// 内嵌网页的代理在建窗口时定下；macOS 的 WKWebView 不支持按应用设代理
+const proxyWebviewHint = isMacPlatform ? 'settings.custom_proxy_webview_macos' : 'settings.custom_proxy_webview_restart'
 const {
   showDownloadTemplateDialog, pendingTemplate, templatePreview, resetDownloadTemplate, applyDownloadTemplate,
 } = props.downloads
@@ -221,6 +243,69 @@ const {
     </Transition>
   </Teleport>
 
+  <!-- 自定义代理与 DoH（对齐 Android 网络设置） -->
+  <M3Dialog
+    v-model:open="showProxyDialog"
+    :title="t('settings.custom_proxy')"
+    icon="router"
+    :confirm-text="t('common.confirm')"
+    :confirm-disabled="pendingProxyEndpoint === null || networkApplying"
+    @confirm="saveProxyEndpoint"
+  >
+    <div class="network-dialog">
+      <div class="network-choices" role="radiogroup" :aria-label="t('settings.custom_proxy')">
+        <button
+          v-for="option in proxyOptions"
+          :key="option.value"
+          type="button"
+          role="radio"
+          class="m3-chip"
+          :class="{ active: proxyChoice === option.value }"
+          :aria-checked="proxyChoice === option.value"
+          @click="proxyChoice = option.value"
+        >{{ option.label }}</button>
+      </div>
+      <template v-if="proxyChoice !== 'off'">
+        <M3Input v-model="proxyHost" :label="t('settings.network_proxy_host')" autocomplete="off" />
+        <M3Input v-model="proxyPort" :label="t('settings.network_proxy_port')" autocomplete="off" />
+      </template>
+      <p class="field-hint">{{ t('settings.custom_proxy_desc') }}</p>
+      <p class="field-hint">{{ t(proxyWebviewHint) }}</p>
+    </div>
+  </M3Dialog>
+
+  <M3Dialog
+    v-model:open="showDohDialog"
+    :title="t('settings.dns_over_https')"
+    icon="dns"
+    :confirm-text="t('common.confirm')"
+    :confirm-disabled="pendingDohEndpoint === null || networkApplying"
+    @confirm="saveDohEndpoint"
+  >
+    <div class="network-dialog">
+      <div class="network-choices" role="radiogroup" :aria-label="t('settings.dns_over_https')">
+        <button
+          v-for="option in dohOptions"
+          :key="option.value"
+          type="button"
+          role="radio"
+          class="m3-chip"
+          :class="{ active: dohChoice === option.value }"
+          :aria-checked="dohChoice === option.value"
+          @click="dohChoice = option.value"
+        >{{ option.label }}</button>
+      </div>
+      <M3Input
+        v-if="dohChoice === CUSTOM_DOH"
+        v-model="dohCustomUrl"
+        :label="t('settings.network_resolver_url')"
+        placeholder="https://"
+        autocomplete="off"
+      />
+      <p class="field-hint">{{ t('settings.dns_over_https_desc') }}</p>
+    </div>
+  </M3Dialog>
+
   <CookieLoginDialog v-model:open="showCookieLogin" :platform="cookieLoginPlatform" />
   <ConfigTransferDialogs v-model:mode="configTransferMode" @imported="applyImportedConfig" />
 
@@ -255,6 +340,7 @@ const {
 @use '@/components/settings/settingsPrimitives.scss' as primitives;
 
 @include primitives.spinning;
+@include primitives.chip;
 
 /* 对话框 */
 .dialog-overlay {
@@ -509,6 +595,20 @@ const {
   color: var(--md-on-surface-variant);
   opacity: 0.7;
   margin: 4px 0 8px;
+}
+
+.network-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+
+  .field-hint { margin: 0; }
+}
+
+.network-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .text-link-btn {

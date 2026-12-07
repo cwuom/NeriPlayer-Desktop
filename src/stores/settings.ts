@@ -113,6 +113,10 @@ export interface AppSettings {
   neteaseAutoSourceSwitch: boolean
   neteaseLocalSourceFallback: boolean
   bypassProxy: boolean
+  /** 自定义代理 `http://host:port` / `socks5://host:port`，空串为关闭（Android network_proxy_endpoint） */
+  networkProxyEndpoint: string
+  /** DNS over HTTPS 地址，空串为系统 DNS（Android network_doh_endpoint） */
+  networkDohEndpoint: string
   internationalizationEnabled: boolean
   exploreSearchHistoryEnabled: boolean
   backgroundImageUri: string
@@ -283,6 +287,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   neteaseAutoSourceSwitch: false,
   neteaseLocalSourceFallback: false,
   bypassProxy: true,
+  networkProxyEndpoint: '',
+  networkDohEndpoint: '',
   internationalizationEnabled: false,
   exploreSearchHistoryEnabled: true,
   backgroundImageUri: '',
@@ -526,6 +532,8 @@ function normalizeSnapshot(input: unknown): AppSettings {
   result.downloadNameTemplate = result.downloadNameTemplate.trim() || DEFAULT_DOWNLOAD_NAME_TEMPLATE
   result.downloadDir = result.downloadDir.trim()
   result.mediaCacheDir = result.mediaCacheDir.trim()
+  result.networkProxyEndpoint = result.networkProxyEndpoint.trim()
+  result.networkDohEndpoint = result.networkDohEndpoint.trim()
   // 网易云「较高」的取值是 higher（与播放页、Android 一致）；旧版设置页写的是 high
   result.neteaseQuality = normalizeChoice(canonicalNeteaseQuality(result.neteaseQuality), NETEASE_QUALITIES, 'exhigh')
   result.qqMusicQuality = normalizeChoice(result.qqMusicQuality, QQ_QUALITIES, 'high')
@@ -750,6 +758,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const neteaseAutoSourceSwitch = ref(initial.neteaseAutoSourceSwitch)
   const neteaseLocalSourceFallback = ref(initial.neteaseLocalSourceFallback)
   const bypassProxy = ref(initial.bypassProxy)
+  const networkProxyEndpoint = ref(initial.networkProxyEndpoint)
+  const networkDohEndpoint = ref(initial.networkDohEndpoint)
   const internationalizationEnabled = ref(initial.internationalizationEnabled)
   const exploreSearchHistoryEnabled = ref(initial.exploreSearchHistoryEnabled)
   const backgroundImageUri = ref(initial.backgroundImageUri)
@@ -807,7 +817,8 @@ export const useSettingsStore = defineStore('settings', () => {
     advancedLyrics, preferWordTimedLyrics, defaultLyricSource, dynamicBackground, colorMode, audioReactive,
     lowPerformanceMode, coverBlurBg,
     coverBlurAmount, coverBlurDarken, neteaseQuality, qqMusicQuality,
-    youtubeQuality, biliQuality, bypassProxy, internationalizationEnabled, exploreSearchHistoryEnabled,
+    youtubeQuality, biliQuality, bypassProxy, networkProxyEndpoint, networkDohEndpoint,
+    internationalizationEnabled, exploreSearchHistoryEnabled,
     youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     backgroundImageUri, backgroundImageBlur, backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur,
     enhancedAdvancedBlurRadius, devModeEnabled,
@@ -930,7 +941,7 @@ export const useSettingsStore = defineStore('settings', () => {
     biliCcSubtitleOffset, biliCcSubtitleEnabled, biliCcSubtitleLanguage, biliCcSubtitleAiFallback,
     advancedLyrics, preferWordTimedLyrics, defaultLyricSource, dynamicBackground,
     colorMode, audioReactive, lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
-    neteaseQuality, qqMusicQuality, youtubeQuality, biliQuality, bypassProxy,
+    neteaseQuality, qqMusicQuality, youtubeQuality, biliQuality, bypassProxy, networkProxyEndpoint, networkDohEndpoint,
     youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     internationalizationEnabled, exploreSearchHistoryEnabled, backgroundImageUri, backgroundImageBlur,
     backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur, enhancedAdvancedBlurRadius,

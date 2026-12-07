@@ -227,6 +227,8 @@ impl AndroidTypedSettings {
                 "audio_quality" => settings.netease_quality = value.clone(),
                 "youtube_audio_quality" => settings.youtube_quality = value.clone(),
                 "bili_audio_quality" => settings.bili_quality = value.clone(),
+                "network_proxy_endpoint" => settings.network_proxy_endpoint = value.clone(),
+                "network_doh_endpoint" => settings.network_doh_endpoint = value.clone(),
                 _ => {}
             }
         }
@@ -821,7 +823,7 @@ pub async fn import_config(
         settings.media_cache_dir = store::load_settings(&app)?.settings.media_cache_dir;
         store::save_settings(&app, settings)?
     };
-    state.rebuild_http(settings.bypass_proxy);
+    state.apply_network_route(crate::commands::settings_cmd::network_route(&settings));
 
     let mut changed_auth_platforms = Vec::new();
     if let Some(imported_auth) = imported.auth {

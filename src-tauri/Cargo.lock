@@ -3240,6 +3240,7 @@ dependencies = [
  "hex",
  "hmac",
  "http",
+ "hyper-util",
  "iana-time-zone",
  "log",
  "md-5",
