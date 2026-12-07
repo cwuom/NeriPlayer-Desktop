@@ -16,7 +16,8 @@ pub struct PoTokenRequest {
     pub auth: YouTubeAuth,
     pub fingerprint: String,
     pub video_id: String,
-    pub visitor_data: String,
+    /// 页面不按 videoId 绑定时令牌绑的身份，与 /player 请求一致（见 `PlaybackBootstrap::po_token_identity`）
+    pub identity: String,
     pub remote_host: String,
 }
 
@@ -28,12 +29,15 @@ pub trait YouTubeHost: Send + Sync {
         &self,
         fingerprint: &str,
         remote_host: &str,
+        identity: &str,
         video_id: &str,
     ) -> Option<String>;
     /// 后台预热令牌，不等待结果
     fn warm_po_token(&self, request: PoTokenRequest);
-    /// 铸造（或复用缓存的）令牌
+    /// 铸造（或复用缓存的）令牌；强制重铸时同一会话的旧令牌立即作废
     fn mint_po_token(&self, request: PoTokenRequest, force_refresh: bool) -> PoTokenFuture;
+    /// googlevideo 已经拒绝过的令牌，留在缓存里下次解析还会把它拼进直链
+    fn invalidate_po_token(&self, token: &str);
 }
 
 pub type SharedYouTubeHost = Arc<dyn YouTubeHost>;

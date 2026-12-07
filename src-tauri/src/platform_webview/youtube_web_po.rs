@@ -22,10 +22,48 @@ static WARM_BACKOFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30 * 60);
 
 struct Token {
-    fingerprint: String,
+    /// 见 [`token_key`]
+    key: String,
     video_id: Option<String>,
     value: String,
     minted_at: Instant,
+}
+
+/// 令牌绑的是 /player 请求的身份，键里少了它，换了 visitor 还会命中别人的令牌
+fn token_key(fingerprint: &str, remote_host: &str, identity: &str) -> String {
+    format!("{remote_host}|{fingerprint}|{identity}")
+}
+
+/// 同一会话先后铸过多份时取最新的，强制重铸的结果不能被更早的令牌盖住
+fn find_token<'a>(tokens: &'a VecDeque<Token>, key: &str, video_id: &str) -> Option<&'a Token> {
+    tokens.iter().rev().find(|token| {
+        token.minted_at.elapsed() < TOKEN_TTL
+            && token.key == key
+            && token.video_id.as_deref().is_none_or(|id| id == video_id)
+    })
+}
+
+fn store_token(tokens: &mut VecDeque<Token>, token: Token) {
+    tokens.retain(|existing| existing.key != token.key || existing.video_id != token.video_id);
+    tokens.push_back(token);
+    while tokens.len() > 16 {
+        tokens.pop_front();
+    }
+}
+
+/// 强制重铸的令牌会随解析结束被取消，等它铸好再替换就晚了，开始铸造时就丢掉旧的
+fn discard_tokens(tokens: &mut VecDeque<Token>, key: &str, video_id: &str) {
+    tokens.retain(|token| {
+        token.key != key || token.video_id.as_deref().is_some_and(|id| id != video_id)
+    });
+}
+
+fn remove_token(tokens: &mut VecDeque<Token>, value: &str) -> bool {
+    let before = tokens.len();
+    if !value.is_empty() {
+        tokens.retain(|token| token.value != value);
+    }
+    tokens.len() != before
 }
 
 #[derive(Deserialize)]
@@ -89,12 +127,13 @@ fn parse_bridge_result(url: &url::Url, nonce: &str) -> Option<MintResult> {
     Some(result)
 }
 
-fn mint_script(video_id: &str, visitor_data: &str, authenticated: bool, nonce: &str) -> String {
+fn mint_script(video_id: &str, identity: &str, nonce: &str) -> String {
     let config = serde_json::json!({
-        "videoId": video_id, "visitorData": visitor_data, "authenticated": authenticated,
+        "videoId": video_id, "identity": identity,
         "callback": format!("https://{BRIDGE_HOST}/{nonce}")
     });
-    // 与 Android WebPoTokenProvider 使用相同 factory、内容绑定与 SDF:notready 退避
+    // 与 Android WebPoTokenProvider 使用相同 factory、内容绑定与 SDF:notready 退避。
+    // 不按 videoId 绑定时用 /player 请求的身份，不读页面 ytcfg：页面 Cookie 不一定和 bootstrap 同步
     format!(
         r#"(async()=>{{
       if(window.__neriMintStarted)return;window.__neriMintStarted=true;
@@ -107,7 +146,7 @@ fn mint_script(video_id: &str, visitor_data: &str, authenticated: bool, nonce: &
         if(!factory){{await wait(500);continue;}}
         const contexts=get('WEB_PLAYER_CONTEXT_CONFIGS')||{{}};
         const videoBound=Object.values(contexts).some(c=>String(c?.serializedExperimentFlags||'').includes('html5_generate_content_po_token=true'));
-        const binding=videoBound?cfg.videoId:cfg.authenticated?String(get('DATASYNC_ID')||get('datasyncId')||''):String(get('VISITOR_DATA')||get('INNERTUBE_CONTEXT')?.client?.visitorData||cfg.visitorData);
+        const binding=videoBound?cfg.videoId:cfg.identity;
         if(!binding)return;
         try{{
           const client=await factory();const token=String(await client.mws({{c:binding,mc:false,me:false}})||'');
@@ -120,17 +159,44 @@ fn mint_script(video_id: &str, visitor_data: &str, authenticated: bool, nonce: &
 }
 
 /// 不等待铸造，只查已缓存且仍可用于该视频的令牌
-pub(crate) fn cached_token(fingerprint: &str, remote_host: &str, video_id: &str) -> Option<String> {
-    let fingerprint = format!("{remote_host}|{fingerprint}");
+pub(crate) fn cached_token(
+    fingerprint: &str,
+    remote_host: &str,
+    identity: &str,
+    video_id: &str,
+) -> Option<String> {
     let tokens = TOKENS.lock().ok()?;
-    tokens
-        .iter()
-        .find(|token| {
-            token.minted_at.elapsed() < TOKEN_TTL
-                && token.fingerprint == fingerprint
-                && token.video_id.as_deref().is_none_or(|id| id == video_id)
-        })
-        .map(|token| token.value.clone())
+    find_token(
+        &tokens,
+        &token_key(fingerprint, remote_host, identity),
+        video_id,
+    )
+    .map(|token| token.value.clone())
+}
+
+pub(crate) fn discard_for_refresh(
+    fingerprint: &str,
+    remote_host: &str,
+    identity: &str,
+    video_id: &str,
+) {
+    if let Ok(mut tokens) = TOKENS.lock() {
+        discard_tokens(
+            &mut tokens,
+            &token_key(fingerprint, remote_host, identity),
+            video_id,
+        );
+    }
+}
+
+pub(crate) fn invalidate(token: &str) {
+    let removed = TOKENS
+        .lock()
+        .map(|mut tokens| remove_token(&mut tokens, token))
+        .unwrap_or(false);
+    if removed {
+        log::warn!(target: "youtube-po-token", "GVS PO token rejected by googlevideo, dropped from cache");
+    }
 }
 
 /// 后台铸造令牌供后续播放直接使用。令牌按视频绑定时换一首就要重铸，
@@ -140,7 +206,7 @@ pub(crate) fn warm(
     app: AppHandle,
     auth: YouTubeAuth,
     video_id: String,
-    visitor_data: String,
+    identity: String,
     remote_host: String,
 ) {
     let backing_off = WARM_BACKOFF_UNTIL
@@ -162,7 +228,7 @@ pub(crate) fn warm(
             Some(&auth),
             &fingerprint,
             &video_id,
-            &visitor_data,
+            &identity,
             &remote_host,
             false,
         )
@@ -181,7 +247,7 @@ pub(crate) async fn mint(
     auth: Option<&YouTubeAuth>,
     fingerprint: &str,
     video_id: &str,
-    visitor_data: &str,
+    identity: &str,
     remote_host: &str,
     force_refresh: bool,
 ) -> AppResult<String> {
@@ -195,16 +261,11 @@ pub(crate) async fn mint(
             "YouTube playback token waits for foreground login".into(),
         ));
     }
-    let fingerprint = format!("{remote_host}|{fingerprint}");
+    let key = token_key(fingerprint, remote_host, identity);
     if let Ok(mut tokens) = TOKENS.lock() {
-        tokens.retain(|token| {
-            token.minted_at.elapsed() < TOKEN_TTL && token.fingerprint == fingerprint
-        });
+        tokens.retain(|token| token.minted_at.elapsed() < TOKEN_TTL && token.key == key);
         if !force_refresh {
-            if let Some(token) = tokens
-                .iter()
-                .find(|token| token.video_id.as_deref().is_none_or(|id| id == video_id))
-            {
+            if let Some(token) = find_token(&tokens, &key, video_id) {
                 return Ok(token.value.clone());
             }
         }
@@ -216,7 +277,7 @@ pub(crate) async fn mint(
         "https://www.youtube.com/?themeRefresh=1",
         "https://music.youtube.com/",
     ] {
-        match mint_on_page(app, auth, video_id, visitor_data, page_url).await {
+        match mint_on_page(app, auth, video_id, identity, page_url).await {
             Ok(value) => {
                 log::info!(
                     target: "youtube-po-token",
@@ -238,15 +299,15 @@ pub(crate) async fn mint(
     let result =
         result.ok_or_else(|| AppError::Api("YouTube playback token pages unavailable".into()))?;
     if let Ok(mut tokens) = TOKENS.lock() {
-        tokens.push_back(Token {
-            fingerprint,
-            video_id: result.video_bound.then(|| video_id.into()),
-            value: result.token.clone(),
-            minted_at: Instant::now(),
-        });
-        while tokens.len() > 16 {
-            tokens.pop_front();
-        }
+        store_token(
+            &mut tokens,
+            Token {
+                key,
+                video_id: result.video_bound.then(|| video_id.into()),
+                value: result.token.clone(),
+                minted_at: Instant::now(),
+            },
+        );
     }
     Ok(result.token)
 }
@@ -255,17 +316,12 @@ async fn mint_on_page(
     app: &AppHandle,
     auth: Option<&YouTubeAuth>,
     video_id: &str,
-    visitor_data: &str,
+    identity: &str,
     page_url: &str,
 ) -> AppResult<MintResult> {
     let nonce = uuid::Uuid::new_v4().to_string();
     let label = format!("youtube-token-{nonce}");
-    let script = mint_script(
-        video_id,
-        visitor_data,
-        auth.is_some_and(YouTubeAuth::has_login),
-        &nonce,
-    );
+    let script = mint_script(video_id, identity, &nonce);
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let sender = Arc::new(Mutex::new(Some(result_tx)));
     let builder_app = app.clone();
@@ -409,42 +465,124 @@ mod tests {
     }
 
     #[test]
-    fn token_script_uses_android_content_binding_and_escapes_external_input() {
+    fn token_script_binds_the_request_identity_and_escapes_external_input() {
         use rquickjs::{Context, Runtime};
-        for (authenticated, video_bound, expected) in [
-            (false, false, "page-visitor"),
-            (true, false, "page||account"),
-            (true, true, "video');globalThis.injected=true;//"),
+        for (identity, video_bound, expected) in [
+            ("bootstrap-visitor", false, Some("bootstrap-visitor")),
+            ("account||session", false, Some("account||session")),
+            ("", true, Some("video');globalThis.injected=true;//")),
+            // 没有身份时不拿页面的值兜底，铸不出就交给其它客户端
+            ("", false, None),
         ] {
             let runtime = Runtime::new().unwrap();
             let context = Context::full(&runtime).unwrap();
             context.with(|ctx| {
+                // 页面自己的 visitor 与游客态 DATASYNC_ID 都不能被拿去绑定
                 let config = serde_json::json!({
                     "VISITOR_DATA": "page-visitor",
-                    "DATASYNC_ID": "page||account",
+                    "DATASYNC_ID": "Vpage-visitor||",
                     "WEB_PLAYER_CONTEXT_CONFIGS": {"main": {"serializedExperimentFlags": if video_bound {"html5_generate_content_po_token=true"} else {""}}}
                 });
                 ctx.eval::<(), _>(format!("globalThis.location={{}};globalThis.window={{}};window.top=window;window.ytcfg={{get:key=>({config})[key]}};window.factory={{bevasrs:{{wpc:async()=>({{mws:async options=>{{globalThis.binding=options.c;return 'local-fixture-token'}}}})}}}};")).unwrap();
-                ctx.eval::<(), _>(mint_script("video');globalThis.injected=true;//", "fallback-visitor", authenticated, "nonce")).unwrap();
+                ctx.eval::<(), _>(mint_script("video');globalThis.injected=true;//", identity, "nonce")).unwrap();
             });
             while runtime.execute_pending_job().unwrap() {}
             context.with(|ctx| {
                 assert_eq!(
-                    ctx.eval::<String, _>("globalThis.binding").unwrap(),
+                    ctx.eval::<Option<String>, _>("globalThis.binding")
+                        .unwrap()
+                        .as_deref(),
                     expected
                 );
                 assert_eq!(
                     ctx.eval::<String, _>("typeof globalThis.injected").unwrap(),
                     "undefined"
                 );
-                let callback = ctx.eval::<String, _>("location.href").unwrap();
+                let callback = ctx.eval::<Option<String>, _>("location.href").unwrap();
                 assert_eq!(
-                    parse_bridge_result(&callback.parse().unwrap(), "nonce")
-                        .unwrap()
-                        .token,
-                    "local-fixture-token"
+                    callback.map(|callback| parse_bridge_result(
+                        &callback.parse().unwrap(),
+                        "nonce"
+                    )
+                    .unwrap()
+                    .token),
+                    expected.map(|_| "local-fixture-token".to_string())
                 );
             });
         }
+    }
+
+    fn token(key: &str, video_id: Option<&str>, value: &str) -> Token {
+        Token {
+            key: key.into(),
+            video_id: video_id.map(String::from),
+            value: value.into(),
+            minted_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn forced_remint_replaces_the_session_token_instead_of_hiding_behind_it() {
+        let key = token_key("fingerprint", "remote", "visitor");
+        let mut tokens = VecDeque::new();
+        store_token(&mut tokens, token(&key, None, "old"));
+        store_token(&mut tokens, token(&key, Some("video-a"), "bound-a"));
+        store_token(&mut tokens, token(&key, Some("video-b"), "bound-b"));
+        // 强制重铸开始时就丢掉这份会话的旧令牌，别的歌绑定的令牌不受影响
+        discard_tokens(&mut tokens, &key, "video-a");
+        assert!(find_token(&tokens, &key, "video-c").is_none());
+        assert_eq!(
+            find_token(&tokens, &key, "video-b").unwrap().value,
+            "bound-b"
+        );
+        store_token(&mut tokens, token(&key, None, "new"));
+        store_token(&mut tokens, token(&key, None, "newer"));
+        assert_eq!(find_token(&tokens, &key, "video-c").unwrap().value, "newer");
+        assert_eq!(
+            tokens
+                .iter()
+                .filter(|token| token.video_id.is_none())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn token_lookup_requires_the_same_request_identity() {
+        let mut tokens = VecDeque::new();
+        store_token(
+            &mut tokens,
+            token(&token_key("fingerprint", "remote", "visitor-a"), None, "a"),
+        );
+        assert!(find_token(
+            &tokens,
+            &token_key("fingerprint", "remote", "visitor-b"),
+            "video"
+        )
+        .is_none());
+        assert_eq!(
+            find_token(
+                &tokens,
+                &token_key("fingerprint", "remote", "visitor-a"),
+                "video"
+            )
+            .unwrap()
+            .value,
+            "a"
+        );
+    }
+
+    #[test]
+    fn rejected_token_is_dropped_from_every_slot() {
+        let key = token_key("fingerprint", "remote", "visitor");
+        let mut tokens = VecDeque::new();
+        store_token(&mut tokens, token(&key, None, "rejected"));
+        store_token(&mut tokens, token(&key, Some("video"), "rejected"));
+        store_token(&mut tokens, token(&key, Some("other"), "kept"));
+        assert!(!remove_token(&mut tokens, ""));
+        assert!(remove_token(&mut tokens, "rejected"));
+        assert!(!remove_token(&mut tokens, "rejected"));
+        assert!(find_token(&tokens, &key, "video").is_none());
+        assert_eq!(find_token(&tokens, &key, "other").unwrap().value, "kept");
     }
 }

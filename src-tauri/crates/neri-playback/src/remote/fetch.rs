@@ -162,6 +162,7 @@ pub(super) async fn fetch_range_block_async(
         // 必须按永久错误上抛让上层回滚或换直链；同时停掉本源后续预取孵化，
         // 否则每次读都会重新发起注定 403 的后台请求
         inner.remote_forbidden.store(true, Ordering::Release);
+        note_remote_forbidden(inner.expected_generation);
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("remote range request forbidden: {}", status),

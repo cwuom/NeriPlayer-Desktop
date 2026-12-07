@@ -12,7 +12,7 @@ use neri_common::error::{AppError, AppResult};
 
 const TTL: Duration = Duration::from_secs(10 * 60);
 const SNAPSHOT_TTL_MS: u64 = 12 * 60 * 60 * 1000;
-const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_VERSION: u32 = 2;
 const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
 static CACHE: LazyLock<Mutex<VecDeque<Cached>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 static REFRESHING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -36,8 +36,22 @@ pub(super) struct PlaybackBootstrap {
     pub(super) rollout_token: String,
     #[serde(default)]
     pub(super) device_experiment_id: String,
+    #[serde(default)]
+    pub(super) data_sync_id: String,
     #[serde(skip)]
     pub(super) cookies: Vec<CookieEntry>,
+}
+
+impl PlaybackBootstrap {
+    /// GVS PoToken 要绑这份 bootstrap 发 /player 请求时的身份：确认登录用 DATASYNC_ID，否则用 visitorData。
+    /// 游客页面同样带着 "V…||" 形式的 DATASYNC_ID，那不是 googlevideo 认的身份
+    pub(super) fn po_token_identity(&self) -> &str {
+        if self.logged_in && !self.data_sync_id.is_empty() {
+            &self.data_sync_id
+        } else {
+            &self.visitor_data
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -183,6 +197,7 @@ fn parse(html: &str) -> AppResult<PlaybackBootstrap> {
         config_info,
         rollout_token: config_string(html, &["rolloutToken"]).unwrap_or_default(),
         device_experiment_id: config_string(html, &["deviceExperimentId"]).unwrap_or_default(),
+        data_sync_id,
         cookies: Vec::new(),
     })
 }
@@ -526,6 +541,22 @@ mod tests {
         assert_eq!(value.user_session_id, "session");
         assert_eq!(value.delegated_session_id, "page");
         assert!(value.logged_in);
+    }
+
+    #[test]
+    fn gvs_token_identity_binds_to_the_bootstrap_session_and_ignores_a_logged_out_datasync_id() {
+        let logged_in = parse(r#"{"INNERTUBE_API_KEY":"key","VISITOR_DATA":"visitor","LOGGED_IN":true,"DATASYNC_ID":"account||session"}"#).unwrap();
+        assert_eq!(logged_in.po_token_identity(), "account||session");
+        // 游客页面同样带 "V…||" 形式的 DATASYNC_ID，拿它当身份 googlevideo 不认
+        let logged_out = parse(
+            r#"{"INNERTUBE_API_KEY":"key","VISITOR_DATA":"visitor","DATASYNC_ID":"Vvisitor||"}"#,
+        )
+        .unwrap();
+        assert_eq!(logged_out.po_token_identity(), "visitor");
+        let missing =
+            parse(r#"{"INNERTUBE_API_KEY":"key","VISITOR_DATA":"visitor","LOGGED_IN":true}"#)
+                .unwrap();
+        assert_eq!(missing.po_token_identity(), "visitor");
     }
 
     #[test]

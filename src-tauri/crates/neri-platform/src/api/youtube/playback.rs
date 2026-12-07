@@ -3,7 +3,7 @@
 // 匿名优先 VISIONOS/ANDROID_VR，登录优先 WEB_REMIX；CDN 拉流不携带登录 Cookie
 // EJS 在受限 QuickJS 中处理 sig/n，WebPo 在独立匿名窗口中获取 GVS token
 // 音频容器优先 AAC/mp4，保持与桌面解码器能力一致
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use reqwest::Client;
@@ -17,8 +17,14 @@ use super::bootstrap::PlaybackBootstrap;
 use super::client::YtAudioStream;
 use super::host::{PoTokenRequest, SharedYouTubeHost};
 use std::sync::LazyLock;
+
+mod rejections;
+use rejections::StreamRejections;
+
 static AUDIO_STREAM_CACHE: LazyLock<Mutex<super::cache::AudioStreamCache>> =
     LazyLock::new(|| Mutex::new(super::cache::AudioStreamCache::default()));
+static STREAM_REJECTIONS: LazyLock<Mutex<StreamRejections>> =
+    LazyLock::new(|| Mutex::new(StreamRejections::default()));
 
 const PO_TOKEN_FAST_PATH_WAIT: Duration = Duration::from_millis(150);
 // 第一轮里已预热的签名求解只限时等待，超时同样挪到第二轮阻塞重试
@@ -110,6 +116,7 @@ impl Drop for PoTokenAcquisition {
 }
 
 struct TokenPendingStreams {
+    client_name: &'static str,
     streams: Vec<YtAudioStream>,
     manifest: Option<String>,
     duration_ms: u64,
@@ -138,6 +145,10 @@ const STREAM_WEB_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
 const STREAM_VISIONOS_USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+// 尾字节探测与 neri-playback 拉流用同一个 Referer 和 UA，否则探测结论与真实拉流对不上
+const STREAM_REFERER: &str = "https://music.youtube.com";
+// 探测只为判断 token 是否被认，超时按无结论放行，不能把起播拖得比真实拉流更久
+const STREAM_TAIL_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Copy)]
 enum PlayerHost {
@@ -458,12 +469,7 @@ fn parse_query_map(query: &str) -> std::collections::HashMap<String, String> {
 /// googlevideo CDN 校验拉流 UA 与铸造该直链的客户端一致, 否则 HTTP 403.
 /// 对齐 Android resolveYouTubeStreamUserAgent: IOS/ANDROID/... 各用对应 app UA, 其余回退 Web.
 pub fn stream_user_agent_for_url(url: &str) -> &'static str {
-    let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
-    let client = parse_query_map(query)
-        .get("c")
-        .map(|s| s.trim().to_ascii_uppercase())
-        .unwrap_or_default();
-    match client.as_str() {
+    match stream_client_name(url).as_str() {
         "VISIONOS" => STREAM_VISIONOS_USER_AGENT,
         "IOS" => STREAM_IOS_USER_AGENT,
         "ANDROID" | "ANDROID_TESTSUITE" => STREAM_ANDROID_USER_AGENT,
@@ -471,6 +477,15 @@ pub fn stream_user_agent_for_url(url: &str) -> &'static str {
         "ANDROID_VR" => STREAM_ANDROID_VR_USER_AGENT,
         _ => STREAM_WEB_USER_AGENT,
     }
+}
+
+/// 铸造这条直链的客户端（`c=`）
+fn stream_client_name(url: &str) -> String {
+    let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+    parse_query_map(query)
+        .get("c")
+        .map(|s| s.trim().to_ascii_uppercase())
+        .unwrap_or_default()
 }
 
 fn append_query_param(url: &str, key: &str, value: &str) -> String {
@@ -1047,6 +1062,166 @@ pub async fn warm_playback(auth: Option<YouTubeAuth>, bypass_proxy: bool) {
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TailProbe {
+    Accepted,
+    Rejected,
+    Inconclusive,
+}
+
+/// googlevideo 对不认的 pot 仍放行开头约 1MB，0-0 乃至 1MB 处的探测照样 206，只有探最后一个字节才看得出来。
+/// 长度未知或只有一个字节时没法探
+async fn probe_stream_tail(client: &Client, stream: &YtAudioStream) -> Option<reqwest::StatusCode> {
+    let offset = stream
+        .content_length
+        .checked_sub(1)
+        .filter(|offset| *offset > 0)?;
+    let response = client
+        .get(&stream.url)
+        .header(
+            reqwest::header::USER_AGENT,
+            stream_user_agent_for_url(&stream.url),
+        )
+        .header(reqwest::header::REFERER, STREAM_REFERER)
+        .header(reqwest::header::RANGE, format!("bytes={offset}-{offset}"))
+        .timeout(STREAM_TAIL_PROBE_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    Some(response.status())
+}
+
+/// 带 pot 的直链交出前校验一次：被拒就作废令牌并记下拒绝，免得播放到一分钟左右开始卡、下载第一个分片就 403。
+/// 只认明确的 403；超时或断网说明不了链接不好
+async fn verify_stream_tail(
+    client: &Client,
+    rejections: &Mutex<StreamRejections>,
+    host: Option<&SharedYouTubeHost>,
+    video_id: &str,
+    client_name: &str,
+    stream: &YtAudioStream,
+) -> TailProbe {
+    // 探测期间可能换了账号，旧会话的结论不能写进新会话的记录
+    let generation = rejections
+        .lock()
+        .ok()
+        .map(|rejections| rejections.generation());
+    let started = std::time::Instant::now();
+    match probe_stream_tail(client, stream).await {
+        Some(reqwest::StatusCode::PARTIAL_CONTENT) => {
+            if let Ok(mut rejections) = rejections.lock() {
+                rejections.record_gvs_accepted(now_ms(), generation);
+            }
+            TailProbe::Accepted
+        }
+        Some(reqwest::StatusCode::FORBIDDEN) => {
+            let token = super::hls::manifest_token(&stream.url);
+            if let (Some(host), Some(token)) = (host, token.as_deref()) {
+                host.invalidate_po_token(token);
+            }
+            let now = now_ms();
+            let cooling_down = rejections
+                .lock()
+                .map(|mut rejections| {
+                    rejections.record(
+                        video_id,
+                        client_name,
+                        token.is_some(),
+                        &stream.url,
+                        now,
+                        generation,
+                    );
+                    rejections.is_gvs_cooling_down(now)
+                })
+                .unwrap_or(false);
+            log::warn!(
+                target: "youtube-playback",
+                "gvs po token rejected by tail probe client={client_name} elapsed_ms={} gvs_cooling_down={cooling_down}",
+                started.elapsed().as_millis(),
+            );
+            TailProbe::Rejected
+        }
+        _ => TailProbe::Inconclusive,
+    }
+}
+
+fn valid_video_id(video_id: &str) -> bool {
+    !video_id.is_empty()
+        && video_id.len() <= 128
+        && video_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn sync_rejection_session(auth: Option<&YouTubeAuth>) {
+    let session = super::bootstrap::auth_fingerprint(auth);
+    if let Ok(mut rejections) = STREAM_REJECTIONS.lock() {
+        rejections.sync_session(&session);
+    }
+}
+
+/// googlevideo 拒绝了之前交出的直链（403）：作废它带的 pot、丢掉这首歌的流缓存，
+/// 并记下是哪个客户端的流，下次解析这首歌先问别的客户端。
+/// 只接受 googlevideo 链接，避免任意值污染拒绝记录；返回是否已记录
+pub fn report_rejected_stream(
+    video_id: &str,
+    stream_url: &str,
+    auth: Option<&YouTubeAuth>,
+    host: Option<&SharedYouTubeHost>,
+) -> bool {
+    let video_id = video_id.trim();
+    if !valid_video_id(video_id) || !super::hls::is_trusted_hls_url(stream_url) {
+        return false;
+    }
+    sync_rejection_session(auth);
+    record_rejected_stream(
+        &STREAM_REJECTIONS,
+        &AUDIO_STREAM_CACHE,
+        video_id,
+        stream_url,
+        host,
+        now_ms(),
+    );
+    true
+}
+
+fn record_rejected_stream(
+    rejections: &Mutex<StreamRejections>,
+    cache: &Mutex<super::cache::AudioStreamCache>,
+    video_id: &str,
+    stream_url: &str,
+    host: Option<&SharedYouTubeHost>,
+    now: u64,
+) {
+    let token = super::hls::manifest_token(stream_url);
+    if let (Some(host), Some(token)) = (host, token.as_deref()) {
+        host.invalidate_po_token(token);
+    }
+    if let Ok(mut cache) = cache.lock() {
+        cache.remove_video(video_id);
+    }
+    let client_name = stream_client_name(stream_url);
+    let (first_report, cooling_down) = rejections
+        .lock()
+        .map(|mut rejections| {
+            let first = rejections.record(
+                video_id,
+                &client_name,
+                token.is_some(),
+                stream_url,
+                now,
+                None,
+            );
+            (first, rejections.is_gvs_cooling_down(now))
+        })
+        .unwrap_or((false, false));
+    log::warn!(
+        target: "youtube-playback",
+        "stream rejected by googlevideo client={client_name} had_po_token={} first_report={first_report} gvs_cooling_down={cooling_down}",
+        token.is_some(),
+    );
+}
+
 pub async fn resolve_audio_streams(
     video_id: &str,
     auth: Option<&YouTubeAuth>,
@@ -1090,14 +1265,10 @@ pub async fn resolve_audio_streams_with_source(
     playback_source: &str,
 ) -> AppResult<Vec<YtAudioStream>> {
     let video_id = video_id.trim();
-    if video_id.is_empty()
-        || video_id.len() > 128
-        || !video_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-    {
+    if !valid_video_id(video_id) {
         return Err(AppError::Api("Invalid YouTube video id".into()));
     }
+    sync_rejection_session(auth);
     let playback_source = normalize_playback_source(playback_source);
     let cache_key = format!(
         "{}|hls={avoid_direct}|source={playback_source}",
@@ -1121,14 +1292,30 @@ pub async fn resolve_audio_streams_with_source(
     let mut hls_fallback = Vec::new();
     let mut token_acquisition: Option<PoTokenAcquisition> = None;
     let mut token_pending_streams = Vec::new();
+    // 本次解析里已被 googlevideo 拒绝的令牌：同一会话令牌挂在多个客户端上，不再拼给后面的客户端
+    let mut rejected_token: Option<String> = None;
     let resolve_started = std::time::Instant::now();
+    let deprioritized = STREAM_REJECTIONS
+        .lock()
+        .map(|mut rejections| rejections.deprioritized_clients(video_id, now_ms()))
+        .unwrap_or_default();
+    if !deprioritized.is_empty() {
+        log::info!(
+            target: "youtube-playback",
+            "deprioritize clients after stream rejection: {}",
+            deprioritized.join(","),
+        );
+    }
     // 第一轮只跑能立即出结果的客户端；还要等 player 预热或令牌铸造的挪到队尾，
     // 其它客户端都失败后再按原顺序阻塞重试，需要登录的内容不受影响
-    let mut queue: Vec<(&'static PlayerClientProfile, bool)> =
-        ordered_profiles_with_source(logged_in, playback_source)
-            .into_iter()
-            .map(|profile| (profile, false))
-            .collect();
+    let mut queue: Vec<(&'static PlayerClientProfile, bool)> = rejections::reorder_after_rejection(
+        ordered_profiles_with_source(logged_in, playback_source),
+        |profile| profile.client_name,
+        &deprioritized,
+    )
+    .into_iter()
+    .map(|profile| (profile, false))
+    .collect();
     let mut position = 0;
     while let Some(&(profile, deferred)) = queue.get(position) {
         position += 1;
@@ -1206,14 +1393,19 @@ pub async fn resolve_audio_streams_with_source(
                 };
                 let fingerprint = super::bootstrap::auth_fingerprint(Some(&session_auth));
                 if host
-                    .cached_po_token(&fingerprint, &bootstrap.remote_host, video_id)
+                    .cached_po_token(
+                        &fingerprint,
+                        &bootstrap.remote_host,
+                        bootstrap.po_token_identity(),
+                        video_id,
+                    )
                     .is_none()
                 {
                     host.warm_po_token(PoTokenRequest {
                         auth: session_auth,
                         fingerprint,
                         video_id: video_id.to_owned(),
-                        visitor_data: bootstrap.visitor_data.clone(),
+                        identity: bootstrap.po_token_identity().to_owned(),
                         remote_host: bootstrap.remote_host.clone(),
                     });
                     log::info!(target: "youtube-playback", "client={} deferred: po token not ready", profile.client_name);
@@ -1252,7 +1444,7 @@ pub async fn resolve_audio_streams_with_source(
         let mut requires_token =
             profile.requires_po_token && response_needs_po_token(&response, avoid_direct);
         let start_token_acquisition = || {
-            let host = Arc::clone(host?);
+            let host = host?;
             let session_auth = YouTubeAuth {
                 cookies: bootstrap.cookies.clone(),
                 nickname: None,
@@ -1265,12 +1457,12 @@ pub async fn resolve_audio_streams_with_source(
                 fingerprint: super::bootstrap::auth_fingerprint(Some(&session_auth)),
                 auth: session_auth,
                 video_id: video_id.to_owned(),
-                visitor_data: bootstrap.visitor_data.clone(),
+                identity: bootstrap.po_token_identity().to_owned(),
                 remote_host: bootstrap.remote_host.clone(),
             };
-            Some(PoTokenAcquisition::new(async move {
-                host.mint_po_token(request, force_refresh).await.ok()
-            }))
+            // 在这里同步发起：强制重铸要在铸造任务可能被取消之前就作废旧令牌
+            let minting = host.mint_po_token(request, force_refresh);
+            Some(PoTokenAcquisition::new(async move { minting.await.ok() }))
         };
         if requires_token && token_acquisition.is_none() {
             token_acquisition = start_token_acquisition();
@@ -1301,7 +1493,7 @@ pub async fn resolve_audio_streams_with_source(
         if requires_token && token_acquisition.is_none() {
             token_acquisition = start_token_acquisition();
         }
-        let acquired_token = if requires_token {
+        let mut acquired_token = if requires_token {
             if let Some(acquisition) = token_acquisition.as_mut() {
                 acquisition.fast_token().await
             } else {
@@ -1309,7 +1501,8 @@ pub async fn resolve_audio_streams_with_source(
             }
         } else {
             None
-        };
+        }
+        .filter(|token| rejected_token.as_ref() != Some(token));
         let duration_ms = response
             .pointer("/videoDetails/lengthSeconds")
             .and_then(|value| {
@@ -1322,6 +1515,7 @@ pub async fn resolve_audio_streams_with_source(
             .saturating_mul(1000);
         if requires_token && acquired_token.is_none() && token_acquisition.is_some() {
             token_pending_streams.push(TokenPendingStreams {
+                client_name: profile.client_name,
                 streams: streams
                     .iter()
                     .filter(|stream| !super::hls::has_manifest_token(&stream.url))
@@ -1344,6 +1538,27 @@ pub async fn resolve_audio_streams_with_source(
                 }
             }
             streams.retain(|stream| super::hls::has_manifest_token(&stream.url));
+            // 同一客户端的候选挂的是同一个令牌，探排在最前的一条就够
+            if let Some(stream) = streams.first() {
+                if verify_stream_tail(
+                    http.primary(),
+                    &STREAM_REJECTIONS,
+                    host,
+                    video_id,
+                    profile.client_name,
+                    stream,
+                )
+                .await
+                    == TailProbe::Rejected
+                {
+                    rejected_token = super::hls::manifest_token(&stream.url);
+                    if acquired_token == rejected_token {
+                        acquired_token = None;
+                    }
+                    errors.push(format!("{}:pot_rejected", profile.client_name));
+                    streams.clear();
+                }
+            }
         }
         log::info!(
             target: "youtube-playback",
@@ -1389,7 +1604,11 @@ pub async fn resolve_audio_streams_with_source(
     // 所有其它来源都失败时复用预取结果，不重新请求 player 或重新铸造
     if hls_fallback.is_empty() && !token_pending_streams.is_empty() {
         if let Some(acquisition) = token_acquisition.as_mut() {
-            if let Some(token) = acquisition.finish().await {
+            if let Some(token) = acquisition
+                .finish()
+                .await
+                .filter(|token| rejected_token.as_ref() != Some(token))
+            {
                 for pending in token_pending_streams {
                     if !avoid_direct {
                         let streams = pending
@@ -1400,7 +1619,22 @@ pub async fn resolve_audio_streams_with_source(
                                 Some(stream)
                             })
                             .collect::<Vec<_>>();
-                        if !streams.is_empty() {
+                        if let Some(stream) = streams.first() {
+                            // 这些候选都挂着同一个令牌，被拒后其余候选和清单也不必再试
+                            if verify_stream_tail(
+                                http.primary(),
+                                &STREAM_REJECTIONS,
+                                host,
+                                video_id,
+                                pending.client_name,
+                                stream,
+                            )
+                            .await
+                                == TailProbe::Rejected
+                            {
+                                errors.push(format!("{}:pot_rejected", pending.client_name));
+                                break;
+                            }
                             if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
                                 cache.put(cache_key, streams.clone(), now_ms());
                             }
@@ -1593,6 +1827,269 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    struct RecordingHost(std::sync::Mutex<Vec<String>>);
+
+    impl crate::api::youtube::host::YouTubeHost for RecordingHost {
+        fn bypasses_system_proxy(&self) -> bool {
+            true
+        }
+
+        fn cached_po_token(&self, _: &str, _: &str, _: &str, _: &str) -> Option<String> {
+            None
+        }
+
+        fn warm_po_token(&self, _: super::PoTokenRequest) {}
+
+        fn mint_po_token(
+            &self,
+            _: super::PoTokenRequest,
+            _: bool,
+        ) -> crate::api::youtube::host::PoTokenFuture {
+            Box::pin(async { Err(neri_common::error::AppError::Api("unused".into())) })
+        }
+
+        fn invalidate_po_token(&self, token: &str) {
+            self.0.lock().unwrap().push(token.into());
+        }
+    }
+
+    fn recording_host() -> (std::sync::Arc<RecordingHost>, super::SharedYouTubeHost) {
+        let host = std::sync::Arc::new(RecordingHost(Default::default()));
+        let shared: super::SharedYouTubeHost = host.clone();
+        (host, shared)
+    }
+
+    /// 本地模拟 googlevideo：0-0 照样放行，尾字节按 tail_status 应答，记录每个请求的头
+    async fn spawn_stream_server(
+        tail_status: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let Ok(read) = socket.read(&mut buffer).await else {
+                        break;
+                    };
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let head = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                let status = if head.contains("range: bytes=0-0") {
+                    "206 Partial Content"
+                } else {
+                    tail_status
+                };
+                seen.lock().unwrap().push(head);
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{address}"), requests)
+    }
+
+    fn probe_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    fn tokenized_stream(base: &str, token: &str, content_length: u64) -> super::YtAudioStream {
+        super::YtAudioStream {
+            url: format!("{base}/videoplayback?c=WEB_REMIX&itag=140&pot={token}"),
+            stream_type: crate::api::youtube::client::YtStreamType::Direct,
+            bitrate: 128_000,
+            mime_type: "audio/mp4".into(),
+            content_length,
+        }
+    }
+
+    #[tokio::test]
+    async fn tail_probe_rejection_drops_the_token_and_pushes_the_client_back() {
+        let (base, requests) = spawn_stream_server("403 Forbidden").await;
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        let stream = tokenized_stream(&base, "rejected-token", 3_586_688);
+        let verdict = super::verify_stream_tail(
+            &probe_client(),
+            &rejections,
+            Some(&shared),
+            "video-a",
+            "WEB_REMIX",
+            &stream,
+        )
+        .await;
+        assert_eq!(verdict, super::TailProbe::Rejected);
+        assert_eq!(*host.0.lock().unwrap(), ["rejected-token"]);
+        {
+            let now = super::now_ms();
+            let mut state = rejections.lock().unwrap();
+            assert_eq!(state.deprioritized_clients("video-a", now), ["WEB_REMIX"]);
+            assert!(state.deprioritized_clients("video-b", now).is_empty());
+        }
+        // 探的是最后一个字节，并与 neri-playback 拉流用同样的 UA 和 Referer
+        let head = requests.lock().unwrap()[0].clone();
+        assert!(head.contains("range: bytes=3586687-3586687"), "{head}");
+        assert!(head.contains(&format!(
+            "user-agent: {}",
+            STREAM_WEB_USER_AGENT.to_ascii_lowercase()
+        )));
+        assert!(head.contains("referer: https://music.youtube.com"));
+        // 第二首也被拒：所有要 token 的客户端都先往后放
+        let stream = tokenized_stream(&base, "another-token", 1000);
+        assert_eq!(
+            super::verify_stream_tail(
+                &probe_client(),
+                &rejections,
+                Some(&shared),
+                "video-b",
+                "WEB_REMIX",
+                &stream,
+            )
+            .await,
+            super::TailProbe::Rejected
+        );
+        assert!(rejections
+            .lock()
+            .unwrap()
+            .is_gvs_cooling_down(super::now_ms()));
+    }
+
+    #[tokio::test]
+    async fn accepted_tail_resets_the_consecutive_rejection_count() {
+        let (base, _) = spawn_stream_server("206 Partial Content").await;
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        let now = super::now_ms();
+        rejections.lock().unwrap().record(
+            "video-a",
+            "WEB_REMIX",
+            true,
+            "https://rr1.googlevideo.com/videoplayback?id=earlier",
+            now,
+            None,
+        );
+        let stream = tokenized_stream(&base, "accepted-token", 1000);
+        assert_eq!(
+            super::verify_stream_tail(
+                &probe_client(),
+                &rejections,
+                Some(&shared),
+                "video-b",
+                "WEB_REMIX",
+                &stream,
+            )
+            .await,
+            super::TailProbe::Accepted
+        );
+        assert!(host.0.lock().unwrap().is_empty());
+        rejections.lock().unwrap().record(
+            "video-c",
+            "WEB_REMIX",
+            true,
+            "https://rr1.googlevideo.com/videoplayback?id=later",
+            now,
+            None,
+        );
+        assert!(!rejections.lock().unwrap().is_gvs_cooling_down(now));
+    }
+
+    #[tokio::test]
+    async fn timeouts_errors_and_unknown_lengths_are_not_rejections() {
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        let unreachable = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let (server_error, requests) = spawn_stream_server("500 Internal Server Error").await;
+        for stream in [
+            tokenized_stream(&unreachable, "token", 1000),
+            tokenized_stream(&server_error, "token", 1000),
+            tokenized_stream(&server_error, "token", 0),
+            tokenized_stream(&server_error, "token", 1),
+        ] {
+            assert_eq!(
+                super::verify_stream_tail(
+                    &probe_client(),
+                    &rejections,
+                    Some(&shared),
+                    "video-a",
+                    "WEB_REMIX",
+                    &stream,
+                )
+                .await,
+                super::TailProbe::Inconclusive
+            );
+        }
+        // 长度未知或只有一个字节时不发请求
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert!(host.0.lock().unwrap().is_empty());
+        assert!(rejections
+            .lock()
+            .unwrap()
+            .deprioritized_clients("video-a", super::now_ms())
+            .is_empty());
+    }
+
+    #[test]
+    fn reported_rejection_drops_the_token_and_every_cached_variant_of_the_video() {
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        let cache = std::sync::Mutex::new(crate::api::youtube::cache::AudioStreamCache::default());
+        let now = super::now_ms();
+        let cached = tokenized_stream("https://rr1.googlevideo.com", "bad-token", 1000);
+        for key in [
+            "video-a|fp|en|US|hls=false|source=automatic",
+            "video-b|fp|en|US|hls=false|source=automatic",
+        ] {
+            cache
+                .lock()
+                .unwrap()
+                .put(key.into(), vec![cached.clone()], now);
+        }
+        let url =
+            "https://rr1---sn.googlevideo.com/videoplayback?id=demo&c=WEB_REMIX&pot=bad-token";
+        super::record_rejected_stream(&rejections, &cache, "video-a", url, Some(&shared), now);
+        assert_eq!(*host.0.lock().unwrap(), ["bad-token"]);
+        assert!(cache
+            .lock()
+            .unwrap()
+            .get("video-a|fp|en|US|hls=false|source=automatic", now)
+            .is_none());
+        assert!(cache
+            .lock()
+            .unwrap()
+            .get("video-b|fp|en|US|hls=false|source=automatic", now)
+            .is_some());
+        assert_eq!(
+            rejections
+                .lock()
+                .unwrap()
+                .deprioritized_clients("video-a", now),
+            ["WEB_REMIX"]
+        );
+        // 只接受 googlevideo 链接和合法的视频 ID，其它值不能污染拒绝记录
+        assert!(!super::report_rejected_stream(
+            "video-a",
+            "https://evil.test/videoplayback?c=WEB_REMIX&pot=x",
+            None,
+            None
+        ));
+        assert!(!super::report_rejected_stream(
+            "../video",
+            "https://rr1.googlevideo.com/videoplayback?c=WEB_REMIX",
+            None,
+            None
+        ));
     }
 
     #[test]

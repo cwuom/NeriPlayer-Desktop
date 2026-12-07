@@ -139,6 +139,17 @@ async fn refresh_youtube_download_source(
         .unwrap_or_else(|| AppError::NotFound("No supported YouTube download source".into())))
 }
 
+/// 下载撞上 403 的链接交回解析端，播放和下载共用同一份拒绝记录与流缓存
+fn report_rejected_youtube_download_source(app: &AppHandle, video_id: &str, url: &str) -> bool {
+    let auth = app.state::<AppState>().auth.lock().youtube.clone();
+    neri_platform::api::youtube::playback::report_rejected_stream(
+        video_id,
+        url,
+        auth.as_ref().filter(|auth| auth.has_login()),
+        Some(&crate::platform_webview::youtube_host(app)),
+    )
+}
+
 /// 文件名 stem 的最大字节数（UTF-8）：为扩展名与 " (n)" 后缀留余量，
 /// 避免超出各文件系统 255 字节单文件名 / Windows MAX_PATH 限制
 const MAX_FILENAME_STEM_BYTES: usize = 180;
@@ -1741,6 +1752,7 @@ pub async fn download_track(
                             )
                         },
                         transfer,
+                        |url| report_rejected_youtube_download_source(&app_handle, &video_id, url),
                     )
                     .await
                 } else {
@@ -2204,6 +2216,7 @@ mod tests {
                     Ok(())
                 }
             },
+            |_| panic!("cancelled transfer must not report"),
         )
         .await;
         stop.await.unwrap();

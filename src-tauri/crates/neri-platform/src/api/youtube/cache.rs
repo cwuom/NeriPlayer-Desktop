@@ -81,6 +81,12 @@ impl AudioStreamCache {
     pub(super) fn remove(&mut self, key: &str) {
         self.entries.retain(|entry| entry.key != key);
     }
+
+    /// 这首歌在各种音质、来源与 HLS 策略下的缓存都带着同一批被拒的直链或令牌
+    pub(super) fn remove_video(&mut self, video_id: &str) {
+        let prefix = format!("{video_id}|");
+        self.entries.retain(|entry| !entry.key.starts_with(&prefix));
+    }
 }
 
 #[cfg(test)]
@@ -186,5 +192,31 @@ mod tests {
         cache.remove("0");
         assert!(cache.get("0", 1000).is_none());
         assert_eq!(cache.entries.len(), CACHE_MAX_ENTRIES - 1);
+    }
+
+    #[test]
+    fn removing_a_video_drops_every_variant_but_keeps_prefix_lookalikes() {
+        let mut cache = AudioStreamCache::default();
+        for key in [
+            "video|fp|en|US|hls=false|source=automatic",
+            "video|fp|en|US|hls=true|source=web_remix",
+            "video2|fp|en|US|hls=false|source=automatic",
+        ] {
+            cache.put(
+                key.into(),
+                vec![stream("https://rr.googlevideo.com/v")],
+                1000,
+            );
+        }
+        cache.remove_video("video");
+        assert!(cache
+            .get("video|fp|en|US|hls=false|source=automatic", 1000)
+            .is_none());
+        assert!(cache
+            .get("video|fp|en|US|hls=true|source=web_remix", 1000)
+            .is_none());
+        assert!(cache
+            .get("video2|fp|en|US|hls=false|source=automatic", 1000)
+            .is_some());
     }
 }

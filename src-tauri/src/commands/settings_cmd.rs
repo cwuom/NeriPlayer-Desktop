@@ -519,9 +519,10 @@ pub async fn get_youtube_audio_url(
     force_refresh: Option<bool>,
     avoid_direct: Option<bool>,
     request_generation: Option<u64>,
+    rejected_stream_url: Option<String>,
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
 ) -> AppResult<Vec<YtAudioResult>> {
+    let state = app.state::<AppState>();
     // 快速切歌时丢弃过期解析, 与网易云/QQ/B站一致
     if let Some(gen) = request_generation {
         if state
@@ -542,6 +543,15 @@ pub async fn get_youtube_audio_url(
         None => store::load_settings(&app)?.settings.youtube_playback_source,
     };
     let youtube_host = crate::platform_webview::youtube_host(&app);
+    // 播放撞上 403 的直链先交回解析端：作废它的令牌和这首歌的缓存，并让被拒的客户端往后排
+    if let Some(url) = rejected_stream_url.as_deref() {
+        neri_platform::api::youtube::playback::report_rejected_stream(
+            &video_id,
+            url,
+            yt_auth.as_ref().filter(|a| a.has_login()),
+            Some(&youtube_host),
+        );
+    }
     let resolution = neri_platform::api::youtube::playback::resolve_audio_streams_with_source(
         &video_id,
         yt_auth.as_ref().filter(|a| a.has_login()),

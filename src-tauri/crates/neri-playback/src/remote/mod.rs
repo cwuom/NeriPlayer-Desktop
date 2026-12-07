@@ -110,6 +110,19 @@ fn playback_user_agent(url: &str) -> &'static str {
     }
 }
 
+/// 最近一次被远端 403/401 拒绝的播放代际。断流时据此告诉前端是直链被拒，
+/// 前端才会把这条直链交回解析端作废它的令牌，而不只是原样重新解析
+static FORBIDDEN_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn note_remote_forbidden(generation: u64) {
+    FORBIDDEN_GENERATION.fetch_max(generation, Ordering::AcqRel);
+}
+
+/// 这次播放请求的远程直链是否被远端明确拒绝过
+pub fn forbidden_in_generation(generation: u64) -> bool {
+    generation != 0 && FORBIDDEN_GENERATION.load(Ordering::Acquire) == generation
+}
+
 fn summarize_remote_error(error: &dyn std::fmt::Display) -> String {
     let mut message = error.to_string();
     for scheme in ["https://", "http://"] {

@@ -491,6 +491,10 @@ fn main() {
                                 serde_json::json!({
                                     "positionMs": position_ms,
                                     "requestGeneration": queried_generation.unwrap_or(0),
+                                    // 直链被远端拒绝时前端要把它交回解析端，而不只是原样重新解析
+                                    "forbidden": queried_generation.is_some_and(
+                                        neri_playback::remote::forbidden_in_generation,
+                                    ),
                                 }),
                             );
                         }

@@ -3083,6 +3083,35 @@ fn forbidden_test_inner(url: String, total_len: u64) -> Arc<RemoteAudioInner> {
     })
 }
 
+/// 断流恢复要知道是不是直链被拒：403 记在发起请求的那次播放代际上，旧代际的 403 不会冒充新代际
+#[test]
+fn range_403_marks_only_its_own_playback_generation_as_forbidden() {
+    use super::forbidden_in_generation;
+    let total_len: u64 = 1024 * 1024;
+    let body: Arc<Vec<u8>> = Arc::new(vec![0u8; total_len as usize]);
+    let (url, _requests) = spawn_forbidden_range_server(Arc::clone(&body), 0);
+    // 其它用例的代际都很小，取一个不会撞上的值
+    let generation = 1 << 40;
+    let mut inner = Arc::try_unwrap(forbidden_test_inner(url, total_len))
+        .ok()
+        .unwrap();
+    inner.playback_generation = Arc::new(AtomicU64::new(generation));
+    inner.expected_generation = generation;
+    let inner = Arc::new(inner);
+    assert!(!forbidden_in_generation(generation));
+    let mut source = RemoteAudioSource {
+        inner,
+        pos: 0,
+        access_mode: RemoteAccessMode::StandardSeekable,
+        read_cancellation: None,
+    };
+    let mut bytes = [0u8; 4];
+    assert!(source.read_exact(&mut bytes).is_err());
+    assert!(forbidden_in_generation(generation));
+    assert!(!forbidden_in_generation(generation - 1));
+    assert!(!forbidden_in_generation(0));
+}
+
 /// 回归（YouTube seek 后 403 无限重试）：403 是永久错误，需求读必须
 /// 一次失败立即上抛 PermissionDenied——绝不折半重试、绝不重复打请求，
 /// 并且置位 remote_forbidden 停掉后续预取孵化

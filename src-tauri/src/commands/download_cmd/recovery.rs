@@ -103,22 +103,34 @@ pub(super) async fn cancellable<T>(
     }
 }
 
-pub(super) async fn run<T, R, RF, D, DF>(
+/// 403 之后要不要放弃所有直链改走 HLS（对齐 Android shouldAvoidYouTubeDirectAfterForbidden）。
+/// 被拒的流已交回解析端时只是那个客户端往后排，其余直链还能用；
+/// 交不回去或同一次下载已经被拒过一次，才整体退到 HLS
+fn avoid_direct_after_forbidden(rejection_reported: bool, rejected_before: bool) -> bool {
+    !rejection_reported || rejected_before
+}
+
+/// `report_rejected` 把撞上 403 的链接交回解析端，返回是否已记录
+pub(super) async fn run<T, R, RF, D, DF, P>(
     initial: Source,
     cancel: Arc<AtomicBool>,
     delay_unit: Duration,
     mut resolve: R,
     mut download: D,
+    mut report_rejected: P,
 ) -> AppResult<T>
 where
     R: FnMut(bool) -> RF,
     RF: Future<Output = AppResult<Source>>,
     D: FnMut(Source) -> DF,
     DF: Future<Output = AppResult<T>>,
+    P: FnMut(&str) -> bool,
 {
     let mut source = initial;
     let mut avoid_direct = false;
+    let mut rejected_before = false;
     for attempt in 0..4 {
+        let url = source.url.clone();
         let error = match cancellable(&cancel, download(source)).await {
             Ok(result) => return Ok(result),
             Err(error) => error,
@@ -127,7 +139,10 @@ where
         if policy == Retry::Stop || attempt == 3 {
             return Err(error);
         }
-        avoid_direct |= policy == Retry::Playable;
+        if policy == Retry::Playable {
+            avoid_direct |= avoid_direct_after_forbidden(report_rejected(&url), rejected_before);
+            rejected_before = true;
+        }
         // 同一后台任务保留取消标志，刷新前释放旧 transfer 的临时文件
         cancellable(&cancel, async {
             tokio::time::sleep(delay_unit.saturating_mul(1 << attempt)).await;
@@ -349,6 +364,7 @@ mod tests {
                     Ok(body)
                 }
             },
+            |_| panic!("an expired link is not a rejection"),
         )
         .await
         .unwrap();
@@ -393,6 +409,7 @@ mod tests {
                     }
                 }
             },
+            |_| panic!("an expired link is not a rejection"),
         )
         .await
         .unwrap();
@@ -404,7 +421,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn youtube_download_forbidden_switches_to_hls_and_keeps_retry_budget_bounded() {
+    async fn youtube_download_unreported_forbidden_switches_to_hls_and_keeps_retry_budget_bounded()
+    {
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let downloads = count.clone();
         let result: AppResult<()> = run(
@@ -432,10 +450,51 @@ mod tests {
                     }
                 }
             },
+            |_| false,
         )
         .await;
         assert!(result.is_err());
         assert_eq!(count.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn youtube_download_reported_forbidden_keeps_direct_until_rejected_twice() {
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let resolves = Arc::new(Mutex::new(Vec::new()));
+        let reports = reported.clone();
+        let resolved = resolves.clone();
+        let result: AppResult<()> = run(
+            initial(),
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+            move |avoid_direct| {
+                let resolved = resolved.clone();
+                async move {
+                    let mut resolved = resolved.lock().unwrap();
+                    resolved.push(avoid_direct);
+                    Ok(Source {
+                        url: format!("fixture:direct-{}", resolved.len()),
+                        ..initial()
+                    })
+                }
+            },
+            |_| async { Err(AppError::Api("HTTP 403".into())) },
+            move |url| {
+                reports.lock().unwrap().push(url.to_string());
+                true
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        // 第一次被拒只让那个客户端往后排，仍可换别的直链；再被拒才整体退到 HLS
+        assert_eq!(*resolves.lock().unwrap(), [false, true, true]);
+        assert_eq!(
+            *reported.lock().unwrap(),
+            ["fixture:stale", "fixture:direct-1", "fixture:direct-2"]
+        );
+        assert!(!avoid_direct_after_forbidden(true, false));
+        assert!(avoid_direct_after_forbidden(true, true));
+        assert!(avoid_direct_after_forbidden(false, false));
     }
 
     #[tokio::test]
@@ -446,6 +505,7 @@ mod tests {
             Duration::ZERO,
             |_| async { panic!("integrity failure must not resolve a new stream") },
             |_| async { Err(AppError::Audio("Download duration is too short".into())) },
+            |_| panic!("integrity failure is not a rejection"),
         )
         .await;
         assert!(result.is_err());
@@ -456,6 +516,7 @@ mod tests {
             Duration::ZERO,
             |_| async { panic!("cancelled operation must not resolve") },
             |_| async { panic!("cancelled operation must not start transfer") },
+            |_| panic!("cancelled operation must not report"),
         )
         .await;
         assert!(result.is_err());

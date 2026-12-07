@@ -598,11 +598,15 @@ function stablePlaybackCacheKey(
   return cid ? `${base}-${cid}-${normalizedQuality}` : `${base}-${normalizedQuality}`
 }
 
+function isGoogleVideoHost(hostname: string): boolean {
+  return hostname === 'googlevideo.com' || hostname.endsWith('.googlevideo.com')
+}
+
 function sharedStreamType(kind: PlaybackSourceKind, value: string): 'direct' | 'hls' {
   if (kind !== 'youtube') return 'direct'
   try {
     const url = new URL(value)
-    const trustedHost = url.hostname === 'googlevideo.com' || url.hostname.endsWith('.googlevideo.com')
+    const trustedHost = isGoogleVideoHost(url.hostname)
     return url.protocol === 'https:' && trustedHost && (!url.port || url.port === '443')
       && (/\/manifest\/hls(?:_|\/)/i.test(url.pathname) || /\.m3u8$/i.test(url.pathname))
       ? 'hls' : 'direct'
@@ -1027,6 +1031,32 @@ interface YoutubeAudioStream {
   stream_type?: 'direct' | 'hls'
 }
 
+// 播放撞上 googlevideo 403 的直链，下一次解析这首歌时交回后端：作废它带的 pot，被拒的客户端往后排（对齐 Android rejectedStreamUrl）
+const rejectedYoutubeStreams = new Map<string, string>()
+const MAX_REJECTED_YOUTUBE_STREAMS = 16
+
+export function reportRejectedPlaybackStream(track: TrackInfo, streamUrl: string | null | undefined): void {
+  if (getPlaybackSourceKind(track) !== 'youtube' || !streamUrl) return
+  try {
+    const url = new URL(streamUrl)
+    if (url.protocol !== 'https:' || !isGoogleVideoHost(url.hostname)) return
+  } catch { return }
+  const videoId = trackValue(track, 'youtube')
+  if (!videoId) return
+  rejectedYoutubeStreams.delete(videoId)
+  rejectedYoutubeStreams.set(videoId, streamUrl)
+  for (const oldest of rejectedYoutubeStreams.keys()) {
+    if (rejectedYoutubeStreams.size <= MAX_REJECTED_YOUTUBE_STREAMS) break
+    rejectedYoutubeStreams.delete(oldest)
+  }
+}
+
+function takeRejectedYoutubeStream(videoId: string): string | undefined {
+  const streamUrl = rejectedYoutubeStreams.get(videoId)
+  rejectedYoutubeStreams.delete(videoId)
+  return streamUrl
+}
+
 function resolveYoutube(
   track: TrackInfo,
   settings: PlaybackSourceSettings,
@@ -1040,6 +1070,7 @@ function resolveYoutube(
     forceRefresh: options.forceRefresh ?? false,
     avoidDirect: options.avoidDirect ?? false,
     requestGeneration: options.requestGeneration,
+    rejectedStreamUrl: takeRejectedYoutubeStream(videoId),
   })
     .then(streams => {
       const ordered = orderYoutubeStreams(streams ?? [], quality, options.preferM4a ?? false)

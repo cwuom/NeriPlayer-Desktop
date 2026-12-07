@@ -40,12 +40,14 @@ const {
   PlaybackUrlResolver,
   playbackCacheReadCandidates,
   playbackCacheWriteOptions,
+  reportRejectedPlaybackStream,
   resolvePlaybackResult,
   resolvePlaybackSource,
   resolveDownloadSource,
   selectPlaybackCandidate,
   setDecodableCodecs,
 } = await import(moduleUrl)
+const { isForbiddenStreamError } = await import(failureUrl)
 
 const settings = {
   neteaseQuality: 'exhigh',
@@ -668,6 +670,31 @@ await run('retains only trusted room stream candidates associated with the prima
       'https://b.mountaintoys.cn/audio', 'https://c.bilivideo.cn/audio'] },
   }, settings)
   assert.deepEqual(bili.candidateUrls, ['https://b.mountaintoys.cn/audio'])
+})
+
+await run('a forbidden YouTube stream is handed back to the next resolve exactly once', async () => {
+  const rejected = []
+  globalThis.__playbackInvoke = async (command, args) => {
+    assert.equal(command, 'get_youtube_audio_url')
+    rejected.push(args.rejectedStreamUrl)
+    return [{ url: 'https://rr1.googlevideo.com/videoplayback?c=VISIONOS', bitrate: 128_000, mime_type: 'audio/mp4' }]
+  }
+  const youtube = { ...track(910), id: 'youtube:rejected-stream', source: 'youtube' }
+  const forbidden = 'https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&pot=rejected'
+  reportRejectedPlaybackStream(youtube, forbidden)
+  // 只接受 googlevideo 直链，其它平台或伪造地址不交给后端
+  reportRejectedPlaybackStream({ ...youtube, id: 'youtube:other-video' }, 'https://evil.test/videoplayback?pot=x')
+  reportRejectedPlaybackStream(track(911), forbidden)
+  await new PlaybackUrlResolver().resolve(youtube, settings, { forceRefresh: true })
+  await new PlaybackUrlResolver().resolve(youtube, settings, { forceRefresh: true })
+  await new PlaybackUrlResolver().resolve({ ...youtube, id: 'youtube:other-video' }, settings, { forceRefresh: true })
+  assert.deepEqual(rejected, [forbidden, undefined, undefined])
+
+  assert.equal(isForbiddenStreamError('remote range request forbidden: 403 Forbidden'), true)
+  assert.equal(isForbiddenStreamError(new Error('HTTP 403 Forbidden: stream fetch failed')), true)
+  assert.equal(isForbiddenStreamError('Remote source does not support HTTP Range: 403 Forbidden'), true)
+  assert.equal(isForbiddenStreamError('HTTP 410 Gone: stream fetch failed'), false)
+  assert.equal(isForbiddenStreamError('request timed out after 4030ms'), false)
 })
 
 await run('changing YouTube source invalidates stream resolution and inflight reuse', async () => {

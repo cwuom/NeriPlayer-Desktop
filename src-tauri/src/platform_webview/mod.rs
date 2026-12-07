@@ -27,9 +27,10 @@ impl YouTubeHost for TauriYouTubeHost {
         &self,
         fingerprint: &str,
         remote_host: &str,
+        identity: &str,
         video_id: &str,
     ) -> Option<String> {
-        youtube_web_po::cached_token(fingerprint, remote_host, video_id)
+        youtube_web_po::cached_token(fingerprint, remote_host, identity, video_id)
     }
 
     fn warm_po_token(&self, request: PoTokenRequest) {
@@ -37,12 +38,20 @@ impl YouTubeHost for TauriYouTubeHost {
             self.0.clone(),
             request.auth,
             request.video_id,
-            request.visitor_data,
+            request.identity,
             request.remote_host,
         );
     }
 
     fn mint_po_token(&self, request: PoTokenRequest, force_refresh: bool) -> PoTokenFuture {
+        if force_refresh {
+            youtube_web_po::discard_for_refresh(
+                &request.fingerprint,
+                &request.remote_host,
+                &request.identity,
+                &request.video_id,
+            );
+        }
         let app = self.0.clone();
         Box::pin(async move {
             youtube_web_po::mint(
@@ -50,12 +59,16 @@ impl YouTubeHost for TauriYouTubeHost {
                 Some(&request.auth),
                 &request.fingerprint,
                 &request.video_id,
-                &request.visitor_data,
+                &request.identity,
                 &request.remote_host,
                 force_refresh,
             )
             .await
         })
+    }
+
+    fn invalidate_po_token(&self, token: &str) {
+        youtube_web_po::invalidate(token);
     }
 }
 
