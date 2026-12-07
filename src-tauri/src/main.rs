@@ -8,9 +8,9 @@ use neri_player_desktop::commands::discover::{
 };
 use neri_player_desktop::commands::{
     auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, lan_cmd,
-    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, playback_fallback_cmd,
-    player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd, update_cmd,
-    user_data_cmd,
+    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd,
+    playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd, storage_cmd, sync_cmd, tray_cmd,
+    update_cmd, user_data_cmd,
 };
 use neri_player_desktop::state::AppState;
 use std::sync::mpsc;
@@ -795,6 +795,7 @@ fn main() {
             update_cmd::update_download,
             update_cmd::update_cancel,
             update_cmd::update_install,
+            mouse_cmd::set_global_mouse_shortcuts,
             ]);
             move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 let label = invoke.message.webview().label().to_string();
