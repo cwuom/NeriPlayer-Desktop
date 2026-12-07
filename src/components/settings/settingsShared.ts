@@ -46,6 +46,8 @@ export interface SettingsIpc {
   setAudioOutputDevice(name: string | null): Promise<unknown>
   setAudioExclusiveMode(enabled: boolean, name: string | null): Promise<unknown>
   getAudioOutputFormat(): Promise<AudioOutputFormat | null>
+  /** 订阅输出格式变化，返回取消订阅 */
+  onAudioOutputFormatChanged(handler: (format: AudioOutputFormat | null) => void): Promise<() => void>
   getLogDir(): Promise<string>
   revealInFileManager(path: string): Promise<unknown>
   setBypassProxy(bypass: boolean): Promise<unknown>

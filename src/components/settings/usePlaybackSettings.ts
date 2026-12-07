@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { YOUTUBE_PLAYBACK_SOURCES, useSettingsStore } from '@/stores/settings'
@@ -140,9 +140,26 @@ export function usePlaybackSettings(ipc: SettingsIpc) {
     }
   }
 
-  // 换歌后输出流按新歌的采样率重建；音频信息更新时会话已经换好
-  watch([() => player.loadedPlaybackTrackKey, () => player.audioInfo], () => { void refreshAudioOutputFormat() })
-  void refreshAudioOutputFormat()
+  // 换歌、拔出设备、系统默认设备变化都会重建输出流，后端格式一变就推过来
+  function followAudioOutputFormat() {
+    if (!exclusiveOutputAvailable) return
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    if (getCurrentScope()) {
+      onScopeDispose(() => {
+        disposed = true
+        unlisten?.()
+      })
+    }
+    ipc.onAudioOutputFormatChanged((format) => { audioOutputFormat.value = format })
+      .then((stop) => {
+        if (disposed) stop()
+        else unlisten = stop
+      })
+      .catch(error => log.warn('failed to follow audio output format:', error))
+    void refreshAudioOutputFormat()
+  }
+  followAudioOutputFormat()
 
   const volumeBalanceLabel = computed(() => {
     const percent = Math.round(Math.abs(volumeBalance.value) * 100)

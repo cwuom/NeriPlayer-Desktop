@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { PlaybackAudioSource } from './playbackSource'
 
 // 当前音频质量信息
@@ -32,11 +33,20 @@ export interface AudioOutputFormat {
   float: boolean
 }
 
+function parseAudioOutputFormat(raw: unknown): AudioOutputFormat | null {
+  if (!raw || typeof raw !== 'object') return null
+  const format = raw as AudioOutputFormat
+  return Number.isInteger(format.sampleRateHz) && format.sampleRateHz > 0 ? format : null
+}
+
 /** 当前输出格式；还没有播放会话时为 null */
 export async function loadAudioOutputFormat(): Promise<AudioOutputFormat | null> {
-  const raw = await invoke<AudioOutputFormat | null>('get_audio_output_format')
-  if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.sampleRateHz) || raw.sampleRateHz <= 0) return null
-  return raw
+  return parseAudioOutputFormat(await invoke<unknown>('get_audio_output_format'))
+}
+
+/** 输出流重建后格式变了就通知；换歌、拔出设备、系统默认设备变化都会触发 */
+export function listenAudioOutputFormat(handler: (format: AudioOutputFormat | null) => void): Promise<UnlistenFn> {
+  return listen<unknown>('player:output-format', event => handler(parseAudioOutputFormat(event.payload)))
 }
 
 export async function loadPlaybackAudioInfo(

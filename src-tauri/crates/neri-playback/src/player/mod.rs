@@ -442,6 +442,8 @@ impl PlaybackShared {
 struct PlaybackSession {
     source: AudioSource,
     stream: OutputStream,
+    /// 本会话发布输出格式用的编号，见 [`OutputFormatSlot`]
+    output_id: u64,
     output_format: OutputFormatInfo,
     shared: Arc<PlaybackShared>,
     worker: Option<JoinHandle<()>>,
@@ -531,6 +533,8 @@ impl PlaybackSession {
         // stop 是会话终态，此后只会读它的 source 重建新会话（seek 回滚也是）。
         // 独占流不能等会话 drop 才归还设备，否则同一设备上的新会话打不开
         self.stream.release_exclusive();
+        // 新会话可能要等远程数据好几秒才提交，这期间不能还报着已经停掉的格式
+        withdraw_output_format(self.output_id);
         if let Some(worker) = self.worker.take() {
             finish_decode_worker(&self.source, &self.shared, worker);
         }
@@ -542,7 +546,17 @@ impl PlaybackSession {
 
     /// 为新流让出设备、保留会话本身（源、时钟、响度），失败时仍能据此重建
     fn release_output_before_reopen(&mut self, next_exclusive: bool) -> bool {
-        self.stream.release_before_reopen(next_exclusive)
+        let released = self.stream.release_before_reopen(next_exclusive);
+        if released {
+            withdraw_output_format(self.output_id);
+        }
+        released
+    }
+
+    /// 正在用的输出格式；会话已停止或输出流已让出设备时没有
+    fn live_output_format(&self) -> Option<(u64, &OutputFormatInfo)> {
+        let live = !self.stream.is_released() && !self.shared.cancelled.load(Ordering::Acquire);
+        live.then_some((self.output_id, &self.output_format))
     }
 
     fn is_empty(&self) -> bool {

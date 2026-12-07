@@ -47,7 +47,7 @@ import { useSettingsSections } from '@/components/settings/useSettingsSections'
 import { useSettingsSearch } from '@/components/settings/useSettingsSearch'
 import { audioDisplayOptions, useAppearanceSettings } from '@/components/settings/useAppearanceSettings'
 import { usePlaybackSettings } from '@/components/settings/usePlaybackSettings'
-import { loadAudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
+import { listenAudioOutputFormat, loadAudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
 import { useDownloadSettings } from '@/components/settings/useDownloadSettings'
 import { useStorageSettings } from '@/components/settings/useStorageSettings'
 import { useNetworkSettings } from '@/components/settings/useNetworkSettings'
@@ -94,6 +94,7 @@ const settingsIpc: SettingsIpc = {
   setAudioOutputDevice: name => invoke('set_audio_output_device', { name }),
   setAudioExclusiveMode: (enabled, name) => player.setAudioExclusiveMode(enabled, name),
   getAudioOutputFormat: loadAudioOutputFormat,
+  onAudioOutputFormatChanged: listenAudioOutputFormat,
   getLogDir: () => invoke<string>('get_log_dir'),
   revealInFileManager: path => invoke('reveal_in_file_manager', { path }),
   setBypassProxy: bypass => invoke('set_bypass_proxy', { bypass }),

@@ -198,7 +198,9 @@ async function settingsIpc(invoke) {
   }).outputText
   // 输出格式经模块封装读取，这里同样落到真实命令名上
   const loadAudioOutputFormat = () => invoke('get_audio_output_format')
-  return new Function('invoke', 'loadAudioOutputFormat', `${compiled}\nreturn settingsIpc`)(invoke, loadAudioOutputFormat)
+  const listenAudioOutputFormat = async () => () => {}
+  return new Function('invoke', 'loadAudioOutputFormat', 'listenAudioOutputFormat', `${compiled}\nreturn settingsIpc`)(
+    invoke, loadAudioOutputFormat, listenAudioOutputFormat)
 }
 
 async function audioSettings() {

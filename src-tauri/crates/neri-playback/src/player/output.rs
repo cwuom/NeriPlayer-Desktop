@@ -81,6 +81,17 @@ impl OutputStream {
         }
     }
 
+    /// 流已经让出设备（之后的重建失败了也会停在这个状态）
+    #[cfg(target_os = "windows")]
+    pub(super) fn is_released(&self) -> bool {
+        matches!(self, Self::Released)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub(super) fn is_released(&self) -> bool {
+        false
+    }
+
     /// 是否独占着输出设备（只有 Windows 独占流会）
     #[cfg(target_os = "windows")]
     pub(super) fn holds_device_exclusively(&self) -> bool {
@@ -170,24 +181,64 @@ impl OutputFormatInfo {
     }
 }
 
-/// 当前会话的输出格式，由控制线程在会话换了之后更新
-static ACTIVE_OUTPUT_FORMAT: Mutex<Option<OutputFormatInfo>> = Mutex::new(None);
+/// 正在出声的会话发布的输出格式，带会话的输出编号
+///
+/// 控制线程在会话提交、换设备后发布；会话停止或让出设备时立即撤下自己那份。
+/// 编号用来区分会话：交叉淡化时旧会话在新会话提交之后才停，不能撤掉新会话的格式
+pub(super) struct OutputFormatSlot(Mutex<Option<(u64, OutputFormatInfo)>>);
+
+impl OutputFormatSlot {
+    pub(super) const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn current(&self) -> Option<OutputFormatInfo> {
+        self.lock().as_ref().map(|(_, format)| format.clone())
+    }
+
+    /// 与当前会话对齐；没有会话或输出流已经让出设备时传 None
+    fn publish(&self, active: Option<(u64, &OutputFormatInfo)>) {
+        let mut slot = self.lock();
+        let unchanged = match (slot.as_ref(), active) {
+            (Some((id, format)), Some((next_id, next))) => *id == next_id && format == next,
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            *slot = active.map(|(id, format)| (id, format.clone()));
+        }
+    }
+
+    fn withdraw(&self, id: u64) {
+        let mut slot = self.lock();
+        if slot.as_ref().is_some_and(|(published, _)| *published == id) {
+            *slot = None;
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(u64, OutputFormatInfo)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+static ACTIVE_OUTPUT_FORMAT: OutputFormatSlot = OutputFormatSlot::new();
+static NEXT_OUTPUT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 正在用的输出格式；没有会话（还没播放、已停止、重建失败）时为 None
 pub fn active_output_format() -> Option<OutputFormatInfo> {
-    ACTIVE_OUTPUT_FORMAT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    ACTIVE_OUTPUT_FORMAT.current()
 }
 
-pub(super) fn publish_output_format(format: Option<&OutputFormatInfo>) {
-    let mut active = ACTIVE_OUTPUT_FORMAT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if active.as_ref() != format {
-        *active = format.cloned();
-    }
+pub(super) fn next_output_id() -> u64 {
+    NEXT_OUTPUT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) fn publish_output_format(active: Option<(u64, &OutputFormatInfo)>) {
+    ACTIVE_OUTPUT_FORMAT.publish(active);
+}
+
+pub(super) fn withdraw_output_format(id: u64) {
+    ACTIVE_OUTPUT_FORMAT.withdraw(id);
 }
 
 /// 建流前先定下的会话采样率；ring、时钟、重采样和音效都按它建
@@ -651,8 +702,42 @@ fn render_music<T>(
 #[cfg(test)]
 mod tests {
     use super::super::exclusive_format::EXCLUSIVE_FORMAT_CANDIDATES;
-    use super::{release_needed, OutputFormatInfo};
+    use super::{release_needed, OutputFormatInfo, OutputFormatSlot};
     use cpal::SampleFormat;
+
+    #[test]
+    fn stopping_a_session_withdraws_only_its_own_format() {
+        let slot = OutputFormatSlot::new();
+        let exclusive = OutputFormatInfo::exclusive(EXCLUSIVE_FORMAT_CANDIDATES[0], 44_100, 2);
+        let shared = OutputFormatInfo::shared(48_000, 2, SampleFormat::F32, true);
+
+        // 换歌时旧会话先停：设备已经让出，不能还报着 44.1k 独占
+        slot.publish(Some((1, &exclusive)));
+        slot.withdraw(1);
+        assert_eq!(slot.current(), None);
+
+        // 交叉淡化时新会话先提交，旧会话随后才停，不能把新会话的格式撤掉
+        slot.publish(Some((3, &shared)));
+        slot.withdraw(2);
+        assert_eq!(slot.current(), Some(shared.clone()));
+
+        // 换设备失败、流停在已释放状态：控制线程按 None 发布
+        slot.publish(None);
+        assert_eq!(slot.current(), None);
+    }
+
+    #[test]
+    fn republishing_the_same_session_keeps_its_format() {
+        let slot = OutputFormatSlot::new();
+        let format = OutputFormatInfo::shared(48_000, 2, SampleFormat::F32, false);
+        slot.publish(Some((5, &format)));
+        slot.publish(Some((5, &format)));
+        assert_eq!(slot.current(), Some(format.clone()));
+        // 同样的格式换了会话也要记下新编号，旧会话停止时才不会误撤
+        slot.publish(Some((6, &format)));
+        slot.withdraw(5);
+        assert_eq!(slot.current(), Some(format));
+    }
 
     #[test]
     fn shared_output_reports_mix_format_and_whether_exclusive_was_wanted() {

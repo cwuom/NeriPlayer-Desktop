@@ -636,6 +636,7 @@ pub(super) fn prepare_session(
     Ok(PlaybackSession {
         source,
         stream,
+        output_id: next_output_id(),
         output_format,
         shared,
         worker: Some(worker),

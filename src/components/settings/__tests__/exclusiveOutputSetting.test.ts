@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { reactive, toRefs } from 'vue'
+import { effectScope, reactive, toRefs } from 'vue'
 import type { SettingsIpc } from '@/components/settings/settingsShared'
 import type { AudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
 
@@ -26,8 +26,9 @@ const { audioOutputFormatStatus, usePlaybackSettings } = await import('@/compone
 function ipcWith(
   setAudioExclusiveMode: SettingsIpc['setAudioExclusiveMode'],
   getAudioOutputFormat: SettingsIpc['getAudioOutputFormat'] = async () => null,
+  onAudioOutputFormatChanged: SettingsIpc['onAudioOutputFormatChanged'] = async () => () => {},
 ) {
-  return { setAudioExclusiveMode, getAudioOutputFormat, listAudioOutputDevices: async () => [] } as unknown as SettingsIpc
+  return { setAudioExclusiveMode, getAudioOutputFormat, onAudioOutputFormatChanged, listAudioOutputDevices: async () => [] } as unknown as SettingsIpc
 }
 
 function outputFormat(overrides: Partial<AudioOutputFormat> = {}): AudioOutputFormat {
@@ -126,6 +127,43 @@ describe('exclusive output format status (#96)', () => {
     await vi.waitFor(() => expect(getFormat).toHaveBeenCalledTimes(2))
     await vi.waitFor(() => expect(settings.audioOutputFormatText.value).toBe('settings.audio_exclusive_status_active'))
     expect(settings.audioOutputFormatFallback.value).toBe(false)
+  })
+
+  it('follows output rebuilds the backend reports, such as a removed DAC falling back to shared mode', async () => {
+    let push: (format: AudioOutputFormat | null) => void = () => {}
+    const unlisten = vi.fn()
+    const subscribe = vi.fn(async (handler: (format: AudioOutputFormat | null) => void) => {
+      push = handler
+      return unlisten
+    })
+    state.audioExclusiveMode = true
+    const scope = effectScope()
+    const settings = scope.run(() => usePlaybackSettings(ipcWith(vi.fn(async () => undefined), async () => null, subscribe)))!
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1))
+
+    push(outputFormat({ sampleRateHz: 96_000 }))
+    expect(settings.audioOutputFormatText.value).toBe('settings.audio_exclusive_status_active')
+    push(outputFormat({ exclusive: false, sampleRateHz: 48_000 }))
+    expect(settings.audioOutputFormatText.value).toBe('settings.audio_exclusive_status_fallback')
+    expect(settings.audioOutputFormatFallback.value).toBe(true)
+    push(null)
+    expect(settings.audioOutputFormatText.value).toBe('')
+
+    scope.stop()
+    expect(unlisten).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a subscription that resolves after the settings page is gone', async () => {
+    let resolve: (stop: () => void) => void = () => {}
+    const unlisten = vi.fn()
+    const scope = effectScope()
+    scope.run(() => usePlaybackSettings(ipcWith(vi.fn(async () => undefined), async () => null,
+      () => new Promise<() => void>((accept) => { resolve = accept }))))
+    scope.stop()
+
+    resolve(unlisten)
+
+    await vi.waitFor(() => expect(unlisten).toHaveBeenCalledTimes(1))
   })
 
   it('keeps the last known format when the backend cannot be reached', async () => {
