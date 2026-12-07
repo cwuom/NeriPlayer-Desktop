@@ -487,8 +487,9 @@ async fn sync_songs<A: SyncApi>(
     let account = api.account();
     let target_id = match target {
         SyncTarget::Playlist(id) => id,
-        SyncTarget::Liked if songs.is_empty() => {
-            return empty_result(0, NeteaseSyncMessage::EmptySongs)
+        // 未登录时红心歌单必然查不到，按比对阶段同样的本地检查给出结论，不发请求
+        SyncTarget::Liked if songs.is_empty() || !api.has_login() => {
+            return plan_result(&prepare_plan(api, target, songs).await.plan, 0);
         }
         SyncTarget::Liked => match resolve_liked_playlist(api).await {
             Some(Some(id)) => id,
@@ -2546,6 +2547,27 @@ mod tests {
         assert_eq!(added.target_playlist_id, Some(91));
         assert_eq!(api.count(|call| *call == Call::Liked), 1);
         assert_eq!(api.adds(), vec![(vec![1], None)]);
+    }
+
+    #[tokio::test]
+    async fn liked_sync_after_logging_out_reports_login_required_without_requests() {
+        // 退出登录后 uid 为空，红心歌单查询只会得到「没查清」
+        let api = MockApi::new(false, |call| {
+            matches!(call, Call::Liked).then(|| fail("signed out"))
+        });
+        let logged_out = sync_songs(&api, SyncTarget::Liked, &songs([1, 2])).await;
+        assert_eq!(logged_out.message, Some(NeteaseSyncMessage::LoginRequired));
+        assert_eq!((logged_out.total_songs, logged_out.supported_songs), (2, 2));
+        assert_eq!((logged_out.added, logged_out.failed), (0, 0));
+        assert_eq!(logged_out.target_playlist_id, None);
+
+        let unsupported = sync_songs(&api, SyncTarget::Liked, &[unsupported()]).await;
+        assert_eq!(
+            unsupported.message,
+            Some(NeteaseSyncMessage::NoSupportedSongs)
+        );
+        assert_eq!(unsupported.skipped_unsupported, 1);
+        assert!(api.calls().is_empty());
     }
 
     #[tokio::test]
