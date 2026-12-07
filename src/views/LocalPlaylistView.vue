@@ -23,6 +23,7 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
+import LocalPlaylistNeteaseSync from '@/components/library/LocalPlaylistNeteaseSync.vue'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import {
@@ -30,7 +31,7 @@ import {
   type ContextMenuActionItem,
   type ContextMenuItem,
 } from '@/utils/contextMenu'
-import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
+import { isFavoritesPlaylist, localPlaylistDisplayName } from '@/modules/library/localPlaylists'
 import { recordPlaylistOpen } from '@/modules/library/playlistUsage'
 import { createLogger } from '@/utils/logger'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
@@ -60,6 +61,9 @@ const dragLandingTrackKey = ref<string | null>(null)
 const dragUnderGlassKeys = ref<Set<string>>(new Set())
 const dragGlassActive = ref(false)
 const isPersistingTrackOrder = ref(false)
+const isFavorites = ref(false)
+const neteaseSync = ref<InstanceType<typeof LocalPlaylistNeteaseSync> | null>(null)
+const neteaseSyncBusy = ref(false)
 const dragPointerId = ref<number | null>(null)
 const trackListRef = ref<HTMLElement | null>(null)
 const dragStartPointerY = ref(0)
@@ -249,6 +253,7 @@ async function loadDetail(options: { silent?: boolean } = {}) {
       loadingAudio: player.isLoadingAudio,
     })
     const pl = playlists.find(p => p.id === id)
+    isFavorites.value = !!pl && isFavoritesPlaylist(pl)
     playlistName.value = pl
       ? localPlaylistDisplayName(pl, { favorites: t('library.liked_songs'), localFiles: t('library.local_files') })
       : ''
@@ -919,6 +924,17 @@ onUnmounted(() => {
             <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>
+            <!-- 只有收藏页能同步到网易云「我喜欢的音乐」（对齐 Android isFavorites） -->
+            <button
+              v-if="isFavorites"
+              class="hero-icon-btn"
+              :title="t('library.netease_sync_liked')"
+              :aria-label="t('library.netease_sync_liked')"
+              :disabled="neteaseSyncBusy"
+              @click="neteaseSync?.startLikedSync(tracks)"
+            >
+              <span class="material-symbols-rounded" :class="{ spinning: neteaseSyncBusy }">{{ neteaseSyncBusy ? 'progress_activity' : 'sync' }}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -934,6 +950,8 @@ onUnmounted(() => {
           :visible-selected-count="visibleSelectedCount"
           :all-visible-selected="allVisibleSelected"
           show-delete
+          show-netease-sync
+          :netease-sync-disabled="neteaseSyncBusy"
           :delete-label="t('common.remove_selected')"
           @select-all="toggleSelectAllVisible"
           @invert-selection="invertSelectionVisible"
@@ -941,6 +959,7 @@ onUnmounted(() => {
           @queue="addSelectedToQueueEnd"
           @playlist="openBatchAddToPlaylist"
           @download="downloadSelected"
+          @netease-sync="neteaseSync?.startPlaylistSync(selectedTracks)"
           @delete="requestBatchRemove"
           @exit="leaveSelectionMode"
         />
@@ -1049,6 +1068,11 @@ onUnmounted(() => {
     </M3Dialog>
 
     <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" />
+    <LocalPlaylistNeteaseSync
+      ref="neteaseSync"
+      @update:busy="neteaseSyncBusy = $event"
+      @started="leaveSelectionMode"
+    />
   </div>
 </template>
 

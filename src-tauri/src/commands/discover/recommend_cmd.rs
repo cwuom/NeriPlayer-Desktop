@@ -1,6 +1,10 @@
 // 推荐 & 用户数据命令
+use crate::platform_webview::netease_comment_token::mint_comment_token;
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::netease::playlist_sync::{
+    NeteaseRemotePlaylist, NeteaseSyncPlan, NeteaseSyncResult, NeteaseSyncSong, SYNC_LOGIN_REQUIRED,
+};
 use serde_json::Value;
 use tauri::State;
 
@@ -197,6 +201,49 @@ pub async fn get_high_quality_tags(state: State<'_, AppState>) -> AppResult<Valu
 pub async fn like_song(song_id: u64, like: bool, state: State<'_, AppState>) -> AppResult<Value> {
     let client = state.netease();
     client.like_song(song_id, like).await
+}
+
+fn netease_uid(state: &AppState) -> Option<u64> {
+    state.auth.lock().netease.as_ref().and_then(|a| a.user_id)
+}
+
+/// 当前网易云账号自建、可以添加歌曲的歌单，供同步与收藏选择目标
+#[tauri::command]
+pub async fn get_netease_sync_playlists(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<NeteaseRemotePlaylist>> {
+    let uid = netease_uid(&state).ok_or_else(|| AppError::Api(SYNC_LOGIN_REQUIRED.into()))?;
+    state.netease().sync_target_playlists(uid).await
+}
+
+/// 与云端歌单比对，返回还需要同步的歌；`target_playlist_id` 为空表示「我喜欢的音乐」
+#[tauri::command]
+pub async fn prepare_netease_sync_plan(
+    target_playlist_id: Option<u64>,
+    songs: Vec<NeteaseSyncSong>,
+    state: State<'_, AppState>,
+) -> AppResult<NeteaseSyncPlan> {
+    let uid = netease_uid(&state);
+    Ok(state
+        .netease()
+        .prepare_playlist_sync(uid, target_playlist_id, &songs)
+        .await)
+}
+
+/// 把歌曲写入网易云歌单（对齐 Android syncSongsToNeteasePlaylist）；遇到 524 时取评论同款的易盾令牌，
+/// 同步途中换号则后续写请求一律放弃
+#[tauri::command]
+pub async fn sync_to_netease_playlist(
+    target_playlist_id: Option<u64>,
+    songs: Vec<NeteaseSyncSong>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<NeteaseSyncResult> {
+    let uid = netease_uid(&state);
+    Ok(state
+        .netease()
+        .sync_songs_to_playlist(uid, target_playlist_id, &songs, || mint_comment_token(&app))
+        .await)
 }
 
 /// 获取用户喜欢的歌曲 ID 列表（网易云）

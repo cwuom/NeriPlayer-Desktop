@@ -18,6 +18,7 @@ use neri_common::error::{AppError, AppResult};
 const BASE_URL: &str = "https://music.163.com";
 const SONG_URL_PATH: &str = "/eapi/song/enhance/player/url/v1";
 const SONG_LIKE_PATH: &str = "/weapi/radio/like";
+const PLAYLIST_TRACKS_PATH: &str = "/weapi/playlist/manipulate/tracks";
 const EAPI_BASE_URL: &str = "https://interface.music.163.com";
 const CLOUDSEARCH_WEAPI_PATH: &str = "/weapi/cloudsearch/get/web";
 const CLOUDSEARCH_EAPI_PATH: &str = "/eapi/cloudsearch/pc";
@@ -419,7 +420,7 @@ impl NeteaseClient {
         self
     }
 
-    fn has_login(&self) -> bool {
+    pub(super) fn has_login(&self) -> bool {
         let Some(jar) = self.cookie_jar.as_ref() else {
             return false;
         };
@@ -458,7 +459,7 @@ impl NeteaseClient {
 
     /// 访问一次站点首页，通常会下发 __csrf 等 Cookie，用于取流 code==301 后预热重试
     /// 对齐 Android NeteaseClient.ensureWeapiSession
-    async fn ensure_weapi_session(&self) {
+    pub(super) async fn ensure_weapi_session(&self) {
         let _ = self
             .send_with_fallback(|client| {
                 client
@@ -993,6 +994,20 @@ impl NeteaseClient {
             &song_like_params(song_id, like),
         )
         .await
+    }
+
+    /// 往自己的歌单添加歌曲（对齐 Android addSongsToPlaylist）。没有幂等键，只在连接失败时换通道；
+    /// `check_token` 是遇到 524 后取的易盾令牌
+    pub async fn add_playlist_tracks(
+        &self,
+        playlist_id: u64,
+        song_ids: &[u64],
+        check_token: Option<&str>,
+    ) -> AppResult<Value> {
+        let params =
+            super::playlist_sync::playlist_add_tracks_params(playlist_id, song_ids, check_token)?;
+        self.weapi_post_write(&format!("{BASE_URL}{PLAYLIST_TRACKS_PATH}"), &params)
+            .await
     }
 
     /// 下载和在线播放使用同一个 EAPI 入口

@@ -6,10 +6,12 @@ import { usePlayerStore } from '@/stores/player'
 import { LYRIC_FONT_SCALE_MAX, LYRIC_FONT_SCALE_MIN, LYRIC_FONT_SCALE_STEP, useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
+import { useAuthStore } from '@/stores/auth'
 import { AUDIO_EFFECT_PRESETS } from '@/modules/audioEffects/model'
 import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
 import { formatLyricOffsetMs, LYRIC_OFFSET_STEP_MS } from '@/modules/lyrics/lyricOffset'
 import { resolveBiliVideoSkipBvid } from '@/modules/playback/biliVideoSkip'
+import { neteaseCollectionSong } from '@/modules/netease/playlistSync'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { normalizeDesktopLyricsStyle } from '@/modules/desktopLyrics/style'
 import { createLogger } from '@/utils/logger'
@@ -21,6 +23,7 @@ import LyricsMatchPanel from '../LyricsMatchPanel.vue'
 import EditableRangeValue from '../ui/EditableRangeValue.vue'
 import NowPlayingEncyclopedia from './NowPlayingEncyclopedia.vue'
 import NowPlayingFontScaleView from './NowPlayingFontScaleView.vue'
+import NowPlayingNeteasePlaylist from './NowPlayingNeteasePlaylist.vue'
 import NowPlayingTrackDetail from './NowPlayingTrackDetail.vue'
 import { platformLabel } from './nowPlayingHelpers'
 import { useNowPlayingSheetContext } from './sheetContext'
@@ -30,6 +33,7 @@ import { useLyricsEditing } from './useLyricsEditing'
 import { useTrackInfoEditing } from './useTrackInfoEditing'
 import { useTrackNavigation } from './useTrackNavigation'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
+import { useNeteasePlaylistCollection } from '@/composables/useNeteaseSyncPlaylists'
 
 const log = createLogger('now-playing')
 
@@ -37,6 +41,8 @@ const player = usePlayerStore()
 const settings = useSettingsStore()
 const toast = useToastStore()
 const currentLyrics = useCurrentLyricsStore()
+const auth = useAuthStore()
+const { collecting: neteaseCollecting } = useNeteasePlaylistCollection()
 const { canDislike, dislikeLabel, toggleDislike, isDisliked } = useHeartbeatDislike()
 const { t } = useI18n()
 
@@ -79,6 +85,15 @@ const {
 } = useLyricOffsetControls()
 
 const canManageBiliVideoSkip = computed(() => !!player.currentTrack && !!resolveBiliVideoSkipBvid(player.currentTrack))
+const canCollectToNetease = computed(() => !!neteaseCollectionSong(player.currentTrack, player.audioInfo))
+
+function openNeteasePlaylistPicker() {
+  if (!auth.netease.loggedIn) {
+    toast.error(t('player.netease_playlist_login_required'))
+    return
+  }
+  goToSubView('netease-playlist')
+}
 
 async function toggleDesktopLyrics() {
   try {
@@ -203,6 +218,20 @@ async function switchQuality(key: string) {
               <div class="np-more-list-info">
                 <span class="np-more-list-headline">{{ t('player.encyclopedia') }}</span>
                 <span class="np-more-list-desc">{{ t('player.encyclopedia_desc') }}</span>
+              </div>
+              <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
+            </button>
+            <!-- 只有正在播放网易云音频的歌能收藏（对齐 Android canCollectToNeteasePlaylist） -->
+            <button
+              v-if="canCollectToNetease"
+              class="np-more-list-item"
+              :disabled="neteaseCollecting"
+              @click="openNeteasePlaylistPicker"
+            >
+              <span class="material-symbols-rounded">playlist_add</span>
+              <div class="np-more-list-info">
+                <span class="np-more-list-headline">{{ t('player.netease_playlist_collect') }}</span>
+                <span class="np-more-list-desc">{{ t('player.netease_playlist_collect_desc') }}</span>
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
             </button>
@@ -604,6 +633,10 @@ async function switchQuality(key: string) {
         <!-- 子视图：歌曲百科 -->
         <template v-else-if="moreSheetView === 'encyclopedia'">
           <NowPlayingEncyclopedia />
+        </template>
+
+        <template v-else-if="moreSheetView === 'netease-playlist'">
+          <NowPlayingNeteasePlaylist />
         </template>
 
         <!-- 子视图：音质切换 -->
