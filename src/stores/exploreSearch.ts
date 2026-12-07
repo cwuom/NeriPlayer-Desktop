@@ -37,6 +37,8 @@ export interface ExploreCollection {
   /** 仅 B 站创作者搜索结果携带 */
   follower_count?: number
   video_count?: number
+  /** B 站合集所属 UP 主 mid：分享链接解析出合集时才有，按合集归档打开 */
+  collection_mid?: number
 }
 
 export interface ExploreNotice {

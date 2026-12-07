@@ -22,6 +22,8 @@ import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionLinks'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { biliCreatorStats } from '@/modules/search/creatorMeta'
+import { biliPlaylistRoute } from '@/modules/library/biliPlaylistReference'
+import { biliPlaylistWebUrl } from '@/components/library/favoriteLinks'
 
 const router = useRouter()
 const route = useRoute()
@@ -278,6 +280,13 @@ function openResult(item: ExploreItem) {
 function collectionRoute(item: ExploreCollection): RouteLocationRaw {
   if (item.kind === 'playlist') {
     if (item.platform === 'netease') return { name: 'netease-playlist', params: { id: item.id } }
+    // 合集分享链接解析出的是 UP 主合集，要带 mid 按空间归档分页，不能当收藏夹打开
+    if (item.platform === 'bilibili' && item.collection_mid) {
+      return biliPlaylistRoute({
+        id: item.id, kind: 'COLLECTION', mid: String(item.collection_mid), name: item.name,
+        coverUrl: item.cover_url ?? '', trackCount: item.track_count, uploader: item.subtitle,
+      }) ?? { name: 'explore' }
+    }
     if (item.platform === 'bilibili') return { name: 'bili-playlist', params: { mediaId: item.id } }
     return { name: 'youtube-playlist', params: { browseId: item.id } }
   }
@@ -381,7 +390,9 @@ function openResultMenu(event: MouseEvent, item: ExploreItem) {
   else if (item.kind !== 'notice') {
     collectionMenuRef.value?.open(event, {
       route: collectionRoute(item),
-      webUrl: collectionWebUrl(item.platform, item.kind, item.id),
+      webUrl: item.platform === 'bilibili' && item.collection_mid
+        ? biliPlaylistWebUrl('COLLECTION', item.id, String(item.collection_mid))
+        : collectionWebUrl(item.platform, item.kind, item.id),
     })
   }
 }

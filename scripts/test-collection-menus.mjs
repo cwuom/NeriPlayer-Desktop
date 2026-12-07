@@ -96,4 +96,23 @@ shelf.openYoutubeShelfMenu(event, shelfArtist)
 assert.equal(routed.at(-1).name, 'youtube-artist', 'artist shelf cards open the artist page')
 assert.deepEqual(menus.at(-1).route, routed.at(-1), 'artist shelf clicks and menus share their destination')
 assert.equal(menus.at(-1).webUrl, 'https://music.youtube.com/channel/UCdemo')
+const exploreResults = await functions('views/ExploreView.vue', ['collectionRoute', 'openCollection', 'openResultMenu'], {
+  router, collectionMenuRef, collectionWebUrl, ...bili, biliPlaylistWebUrl: favoriteLinks.biliPlaylistWebUrl,
+  songToTrack: item => item, trackMenuRef: { value: { open: () => assert.fail('collections use the collection menu') } },
+})
+// 合集分享链接解析出的合集按 UP 主空间归档打开，普通收藏夹仍走收藏夹详情
+const season = { kind: 'playlist', platform: 'bilibili', id: '3001', name: '合集', cover_url: 'https://i0.hdslb.com/s.jpg', track_count: 9, subtitle: 'UP', collection_mid: 43 }
+exploreResults.openCollection(season)
+exploreResults.openResultMenu(event, season)
+assert.deepEqual(routed.at(-1), {
+  name: 'bili-playlist', params: { mediaId: '3001' },
+  query: { kind: 'collection', mid: '43', name: '合集', cover: 'https://i0.hdslb.com/s.jpg', count: '9', uploader: 'UP' },
+})
+assert.deepEqual(menus.at(-1).route, routed.at(-1))
+assert.equal(menus.at(-1).webUrl, 'https://space.bilibili.com/43/lists/3001?type=season')
+const folder = { kind: 'playlist', platform: 'bilibili', id: '99', name: '收藏夹', cover_url: null, track_count: 1, subtitle: '' }
+exploreResults.openCollection(folder)
+exploreResults.openResultMenu(event, folder)
+assert.deepEqual(routed.at(-1), { name: 'bili-playlist', params: { mediaId: '99' } })
+assert.equal(menus.at(-1).webUrl, 'https://www.bilibili.com/medialist/detail/ml99')
 console.log('favorite, creator and discovery collection menu routing tests passed')

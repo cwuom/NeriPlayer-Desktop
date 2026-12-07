@@ -57,6 +57,16 @@ pub struct BiliVideoInfo {
     pub cid: u64,
     pub duration: u64,
     pub pages: Vec<BiliVideoPage>,
+    /// 视频所属的 UP 主合集，合集分享链接靠它打开整个合集
+    #[serde(default)]
+    pub ugc_season: Option<BiliUgcSeason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BiliUgcSeason {
+    pub id: u64,
+    pub mid: u64,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -756,7 +766,19 @@ fn video_info_from_view(data: &Value) -> BiliVideoInfo {
         cid: data["cid"].as_u64().unwrap_or(0),
         duration: data["duration"].as_u64().unwrap_or(0),
         pages: parse_video_pages(data),
+        ugc_season: parse_ugc_season(&data["ugc_season"]),
     }
+}
+
+fn parse_ugc_season(season: &Value) -> Option<BiliUgcSeason> {
+    let id = json_u64(&season["id"])
+        .or_else(|| json_u64(&season["season_id"]))
+        .filter(|id| *id > 0)?;
+    Some(BiliUgcSeason {
+        id,
+        mid: json_u64(&season["mid"]).unwrap_or(0),
+        title: clean_string(&season["title"]).unwrap_or_default(),
+    })
 }
 
 fn validate_bili_response(body: Value) -> AppResult<Value> {
@@ -1391,6 +1413,33 @@ mod tests {
             "sub_url"
         )
         .is_err());
+    }
+
+    #[test]
+    fn view_keeps_the_ugc_season_for_collection_share_links() {
+        let info = video_info_from_view(&json!({
+            "bvid": "BV1xx411c7mD", "aid": 170001, "owner": { "mid": 42, "name": "UP" },
+            "ugc_season": { "id": 3001, "mid": 43, "title": "合集" }
+        }));
+        assert_eq!(
+            info.ugc_season,
+            Some(BiliUgcSeason {
+                id: 3001,
+                mid: 43,
+                title: "合集".into()
+            })
+        );
+        let by_season_id = video_info_from_view(&json!({ "ugc_season": { "season_id": "3002" } }));
+        assert_eq!(
+            by_season_id
+                .ugc_season
+                .map(|season| (season.id, season.mid)),
+            Some((3002, 0))
+        );
+        assert!(video_info_from_view(&json!({ "ugc_season": { "id": 0 } }))
+            .ugc_season
+            .is_none());
+        assert!(video_info_from_view(&json!({})).ugc_season.is_none());
     }
 
     #[test]
