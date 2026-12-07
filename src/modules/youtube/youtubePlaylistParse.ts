@@ -3,7 +3,7 @@
  * 覆盖 library / playlist detail 多种布局
  */
 import type { TrackInfo } from '@/types/track'
-import { asArray, asRecord, asString, dig, objectChildren } from '@/utils/json'
+import { asArray, asRecord, asString, dig, objectChildren, type JsonRecord } from '@/utils/json'
 import { upgradeYouTubeThumbnailUrl } from '@/utils/trackCover'
 import { youtubeContentLabel, type YouTubeContentLabel } from './youtubeContent'
 
@@ -118,6 +118,11 @@ function homeItemRoute(renderer: unknown): HomeBrowseRoute {
     || browseEndpointInRuns(dig(renderer, 'flexColumns', 0, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs')))
 }
 
+function linkedRouteRole({ browseId, pageType }: HomeBrowseRoute): 'artist' | 'album' | null {
+  if (browseId.startsWith('UC') || pageType.endsWith('_ARTIST')) return 'artist'
+  return browseId.startsWith('MPRE') || browseId.includes('release_detail') || pageType.endsWith('_ALBUM') ? 'album' : null
+}
+
 /// 只认带歌手页 / 专辑页链接的片段，纯文本的类型、播放量和时长都不算（对齐 Android homeLinkedMetadata）
 function homeLinkedMetadata(runs: unknown[]): { artist: string; album: string } {
   const artists = new Set<string>()
@@ -126,38 +131,55 @@ function homeLinkedMetadata(runs: unknown[]): { artist: string; album: string } 
     const endpoint = dig(run, 'navigationEndpoint', 'browseEndpoint')
     const text = asString(dig(run, 'text'))?.trim() ?? ''
     if (!endpoint || !text) continue
-    const { browseId, pageType } = homeBrowseRoute(endpoint)
-    if (browseId.startsWith('UC') || pageType.endsWith('_ARTIST')) artists.add(text)
-    else if (browseId.startsWith('MPRE') || browseId.includes('release_detail') || pageType.endsWith('_ALBUM')) album = text
+    const role = linkedRouteRole(homeBrowseRoute(endpoint))
+    if (role === 'artist') artists.add(text)
+    else if (role === 'album') album = text
   }
   return { artist: [...artists].join(' / '), album }
+}
+
+interface HomeItemText {
+  title: string
+  subtitle: string
+  /** 标题以外的 runs，从中找歌手页 / 专辑页链接 */
+  metadataRuns: unknown[]
+}
+
+/// 列表行的标题、副标题分散在各个 flexColumn，两行卡片直接放在 title / subtitle
+function homeItemText(renderer: JsonRecord, responsive: boolean): HomeItemText {
+  if (!responsive) {
+    return { title: extractText(renderer.title), subtitle: extractText(renderer.subtitle), metadataRuns: asArray(dig(renderer.subtitle, 'runs')) }
+  }
+  const columns = renderer.flexColumns
+  return {
+    title: extractColumnText(columns, 0, 'musicResponsiveListItemFlexColumnRenderer'),
+    subtitle: extractColumnText(columns, 1, 'musicResponsiveListItemFlexColumnRenderer'),
+    metadataRuns: asArray(columns).slice(1).flatMap(column => asArray(dig(column, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs'))),
+  }
+}
+
+function optionalText(value: string): string | undefined {
+  return value || undefined
 }
 
 function parseHomeItem(item: unknown): YoutubeHomeFeedItem | null {
   const responsive = asRecord(dig(item, 'musicResponsiveListItemRenderer'))
   const renderer = responsive || asRecord(dig(item, 'musicTwoRowItemRenderer'))
   if (!renderer) return null
-  const title = responsive
-    ? extractColumnText(renderer.flexColumns, 0, 'musicResponsiveListItemFlexColumnRenderer')
-    : extractText(renderer.title)
+  const { title, subtitle, metadataRuns } = homeItemText(renderer, !!responsive)
   if (!title.trim()) return null
-  const metadataRuns = responsive
-    ? asArray(renderer.flexColumns).slice(1).flatMap(column => asArray(dig(column, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs')))
-    : asArray(dig(renderer.subtitle, 'runs'))
   const { artist, album } = homeLinkedMetadata(metadataRuns)
   const route = homeItemRoute(renderer)
   return {
     title,
-    subtitle: responsive
-      ? extractColumnText(renderer.flexColumns, 1, 'musicResponsiveListItemFlexColumnRenderer')
-      : extractText(renderer.subtitle),
+    subtitle,
     coverUrl: extractMusicThumbnailUrl(renderer.thumbnailRenderer || renderer.thumbnail),
-    browseId: route.browseId || undefined,
-    videoId: firstNonBlank(dig(renderer, 'navigationEndpoint', 'watchEndpoint', 'videoId'), extractTrackVideoId(renderer)) || undefined,
-    pageType: route.pageType || undefined,
+    browseId: optionalText(route.browseId),
+    videoId: optionalText(firstNonBlank(dig(renderer, 'navigationEndpoint', 'watchEndpoint', 'videoId'), extractTrackVideoId(renderer))),
+    pageType: optionalText(route.pageType),
     durationMs: parseDurationTextToMs(extractTrackDurationText(renderer) || extractDurationFromRuns(renderer.subtitle)),
-    artist: artist || undefined,
-    album: album || undefined,
+    artist: optionalText(artist),
+    album: optionalText(album),
   }
 }
 
@@ -689,21 +711,24 @@ export function parseYouTubePlaylistDetailTracks(data: unknown, options: YouTube
   }
 
   // 兜底：深搜 list item
-  if (result.length === 0) {
-    const stack: unknown[] = [data]
-    const visited = new Set<object>()
-    while (stack.length) {
-      const node = stack.pop()
-      if (!node || typeof node !== 'object' || visited.has(node)) continue
-      visited.add(node)
-      const listItem = dig(node, 'musicResponsiveListItemRenderer')
-      if (listItem) accept(listItem)
-      stack.push(...objectChildren(node))
-      if (visited.size > 8000) break
-    }
-  }
+  if (result.length === 0) visitNestedListItems(data, accept)
 
   return { tracks: result, contentLabels }
+}
+
+/// 遍历的节点数设上限，异常庞大的响应不至于卡住解析
+function visitNestedListItems(data: unknown, visit: (renderer: unknown) => void): void {
+  const stack: unknown[] = [data]
+  const visited = new Set<object>()
+  while (stack.length) {
+    const node = stack.pop()
+    if (!node || typeof node !== 'object' || visited.has(node)) continue
+    visited.add(node)
+    const listItem = dig(node, 'musicResponsiveListItemRenderer')
+    if (listItem) visit(listItem)
+    stack.push(...objectChildren(node))
+    if (visited.size > 8000) break
+  }
 }
 
 /**

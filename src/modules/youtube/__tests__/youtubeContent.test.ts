@@ -121,6 +121,23 @@ describe('YouTube content labels', () => {
     expect(isYouTubeMusicVideo(row('Video', 'MUSIC_VIDEO_TYPE_ATV'), true)).toBe(false)
   })
 
+  it('reads the type label case- and space-insensitively and ignores unknown words', () => {
+    const listRow = (label: string) => ({
+      flexColumns: [
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Title' }] } } },
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: label }, { text: ' • ' }, { text: 'Artist' }] } } },
+      ],
+      navigationEndpoint: { watchEndpoint: { videoId: 'v' } },
+    })
+    for (const label of ['Song', 'SONGS', '歌曲', '曲']) expect(isYouTubeMusicVideo(listRow(label), true), label).toBe(false)
+    for (const label of ['Video', 'videos', '视频', 'M V']) expect(isYouTubeMusicVideo(listRow(label), false), label).toBe(true)
+    // 认不出的标签按类型不明处理：卡片能直接播放就算 MV，原型属性名也不能被当成类型
+    for (const label of ['Single', 'constructor', 'toString']) {
+      expect(isYouTubeMusicVideo(listRow(label), true), label).toBe(true)
+      expect(isYouTubeMusicVideo(listRow(label), false), label).toBe(false)
+    }
+  })
+
   it('labels playlist rows while keeping every track', () => {
     const row = (videoId: string, extra: object) => ({
       musicResponsiveListItemRenderer: {

@@ -101,12 +101,14 @@ function musicVideoType(renderer: unknown): string {
   return (candidates.map(asString).find(value => !!value?.trim()) ?? '').toUpperCase()
 }
 
+// 用 Map 而不是对象字面量：标签是外部文本，不能命中 constructor 之类的原型属性
+const PLAYABLE_TYPE_LABELS = new Map<string, PlayableType>([
+  ['song', 'song'], ['songs', 'song'], ['歌曲', 'song'], ['曲', 'song'],
+  ['video', 'video'], ['videos', 'video'], ['视频', 'video'], ['mv', 'video'],
+])
+
 function typeFromLabel(label: string | undefined): PlayableType | null {
-  switch ((label ?? '').trim().toLowerCase().replace(/ /g, '')) {
-    case 'song': case 'songs': case '歌曲': case '曲': return 'song'
-    case 'video': case 'videos': case '视频': case 'mv': return 'video'
-    default: return null
-  }
+  return PLAYABLE_TYPE_LABELS.get((label ?? '').trim().toLowerCase().replace(/ /g, '')) ?? null
 }
 
 function textParts(node: unknown): string[] {

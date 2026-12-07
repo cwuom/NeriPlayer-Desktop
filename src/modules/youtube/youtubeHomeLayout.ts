@@ -72,18 +72,31 @@ function isSongShelf(shelf: HomeFeedShelf): boolean {
   return playableCount > 0 && (playableCount === shelf.items.length || matchesKeywords(shelf.title, SONG_KEYWORDS))
 }
 
+function homeItemRoute(item: HomeFeedItem): { browseId: string; pageType: string } {
+  return { browseId: item.browseId?.trim() ?? '', pageType: item.pageType?.trim().toUpperCase() ?? '' }
+}
+
+function pageTypeHomeItemKind(pageType: string): YoutubeHomeItemKind | null {
+  if (pageType.endsWith('_ALBUM')) return 'album'
+  if (pageType.endsWith('_PLAYLIST')) return 'playlist'
+  return pageType.endsWith('_ARTIST') || pageType.endsWith('_USER_CHANNEL') ? 'artist' : null
+}
+
+/** 排在 videoId 之前判断的导航目标；没有页面类型时只有专辑、歌手前缀能抢在歌曲前面 */
+function browseHomeItemKind(browseId: string, pageType: string): YoutubeHomeItemKind | null {
+  if (!browseId) return null
+  if (pageType) return pageTypeHomeItemKind(pageType)
+  if (browseId.startsWith('MPRE')) return 'album'
+  return browseId.startsWith('UC') ? 'artist' : null
+}
+
 /// 先看页面类型，没有页面类型再看 browseId 前缀，都不是时有 videoId 才算歌曲（对齐 Android internationalHomeKind）
 export function youtubeHomeItemKind(item: HomeFeedItem): YoutubeHomeItemKind | null {
-  const browseId = item.browseId?.trim() ?? ''
-  const pageType = item.pageType?.trim().toUpperCase() ?? ''
-  if (browseId && pageType.endsWith('_ALBUM')) return 'album'
-  if (browseId && pageType.endsWith('_PLAYLIST')) return 'playlist'
-  if (browseId && (pageType.endsWith('_ARTIST') || pageType.endsWith('_USER_CHANNEL'))) return 'artist'
-  if (!pageType && browseId.startsWith('MPRE')) return 'album'
-  if (!pageType && browseId.startsWith('UC')) return 'artist'
+  const { browseId, pageType } = homeItemRoute(item)
+  const routed = browseHomeItemKind(browseId, pageType)
+  if (routed) return routed
   if (item.videoId?.trim()) return 'track'
-  if (!pageType && browseId.startsWith('VL')) return 'playlist'
-  return null
+  return !pageType && browseId.startsWith('VL') ? 'playlist' : null
 }
 
 function toCard(item: HomeFeedItem): YoutubeHomeCard | null {
@@ -102,21 +115,37 @@ function toPlaylist(item: HomeFeedItem): HomePlaylist | null {
   return { id, name: item.title, coverUrl: item.coverUrl, trackCount: 0, playCount: 0 }
 }
 
+function isSubtitleCredit(part: string): boolean {
+  return !!part && !SONG_TYPE_LABELS.has(part.toLowerCase().replace(/ /g, ''))
+    && !/^\d+(?::\d+)+$/.test(part)
+    && !looksLikeYoutubeStatText(part)
+}
+
+function subtitleCredits(subtitle: string, sectionTitle: string): { artist: string; album: string } {
+  const [artist, album] = subtitle.split(/[•·|]/).map(part => part.trim()).filter(isSubtitleCredit)
+  return { artist: artist || 'YouTube Music', album: album || sectionTitle }
+}
+
+function homeTrackCredits(item: HomeFeedItem, sectionTitle: string): { artist: string; album: string } {
+  const fallback = subtitleCredits(item.subtitle, sectionTitle)
+  const linkedArtist = item.artist?.trim() ?? ''
+  return {
+    artist: linkedArtist || fallback.artist,
+    album: item.album?.trim() || (linkedArtist ? sectionTitle : fallback.album),
+  }
+}
+
+function validDurationMs(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+}
+
 /** 首页和探索页信息流里的歌曲卡片转成可播放曲目；优先用副标题里链接到的歌手和专辑，没有链接时
  * 副标题去掉类型、时长和播放量后取歌手和专辑，专辑缺失时用货架标题（对齐 Android toPlayableSongItem） */
 export function homeFeedItemToTrack(item: HomeFeedItem, sectionTitle: string): TrackInfo | null {
   const videoId = item.videoId?.trim()
   if (!videoId) return null
-  const metadata = item.subtitle.split(/[•·|]/).map(part => part.trim()).filter(part => {
-    const normalized = part.toLowerCase()
-    return part && !SONG_TYPE_LABELS.has(normalized.replace(/ /g, ''))
-      && !/^\d+(?::\d+)+$/.test(part)
-      && !looksLikeYoutubeStatText(part)
-  })
-  const linkedArtist = item.artist?.trim() ?? ''
-  const artist = linkedArtist || metadata[0] || 'YouTube Music'
-  const album = item.album?.trim() || (linkedArtist ? sectionTitle : metadata[1] || sectionTitle)
-  const durationMs = typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) && item.durationMs >= 0 ? item.durationMs : 0
+  const { artist, album } = homeTrackCredits(item, sectionTitle)
+  const durationMs = validDurationMs(item.durationMs)
   return {
     id: `youtube:${videoId}`, title: item.title, artist, album, durationMs,
     coverUrl: item.coverUrl, audioUrl: '', source: 'youtube',

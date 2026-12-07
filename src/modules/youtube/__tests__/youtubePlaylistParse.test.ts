@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   extractTrackVideoId,
   isYouTubePlaylistIncomplete,
+  parseYouTubeHomeFeed,
   parseYouTubeLibraryPlaylists,
   parseYouTubePlaylistMeta,
   parseYouTubePlaylistTrackCount,
@@ -429,5 +430,138 @@ describe('isYouTubePlaylistIncomplete', () => {
     expect(isYouTubePlaylistIncomplete({ _neriContinuationIncomplete: 'true' })).toBe(false)
     expect(isYouTubePlaylistIncomplete({ contents: {} })).toBe(false)
     expect(isYouTubePlaylistIncomplete(null)).toBe(false)
+  })
+})
+
+describe('playlist detail deep-search fallback', () => {
+  const row = albumTrackRow('deep01', 'Deep Song', { artist: 'Deep Artist', thirdColumn: 'Deep Album' })
+
+  it('finds rows nested anywhere when no known shelf holds them, counting a shared row once', () => {
+    const root = { unknownLayout: { first: [row], second: { again: row, other: [albumTrackRow('deep02', 'Second')] } } }
+    expect(parseYouTubePlaylistTracks(root).map(track => track.id)).toEqual(['youtube:deep02', 'youtube:deep01'])
+  })
+
+  it('returns nothing for responses that are not objects', () => {
+    expect(parseYouTubePlaylistTracks(null)).toEqual([])
+    expect(parseYouTubePlaylistTracks('not json')).toEqual([])
+  })
+
+  it('stops searching once a response grows past the node limit', () => {
+    const padded = (count: number) => ({ rows: [row], padding: Array.from({ length: count }, () => ({})) })
+    expect(parseYouTubePlaylistTracks(padded(10)).map(track => track.id)).toEqual(['youtube:deep01'])
+    // 深搜后进先出，填充节点先被展开，节点数超过上限后剩下的行不再查找
+    expect(parseYouTubePlaylistTracks(padded(9000))).toEqual([])
+  })
+})
+
+describe('parseYouTubeHomeFeed', () => {
+  const browse = (browseId: string, pageType?: string) => ({
+    browseEndpoint: {
+      browseId,
+      ...(pageType ? { browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType } } } : {}),
+    },
+  })
+  const run = (text: string, navigationEndpoint?: unknown) => (navigationEndpoint ? { text, navigationEndpoint } : { text })
+  const twoRow = (title: string, subtitleRuns: unknown[], extra: Record<string, unknown> = {}) => ({
+    musicTwoRowItemRenderer: { title: { runs: [run(title)] }, subtitle: { runs: subtitleRuns }, ...extra },
+  })
+  const flexColumn = (...runs: unknown[]) => ({ musicResponsiveListItemFlexColumnRenderer: { text: { runs } } })
+  const carousel = (title: string, contents: unknown[]) => ({ musicCarouselShelfRenderer: {
+    header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [run(title)] } } }, contents,
+  } })
+  const homePage = (...sections: unknown[]) => ({ contents: { sectionListRenderer: { contents: sections } } })
+  const onlyShelf = (...items: unknown[]) => parseYouTubeHomeFeed(homePage(carousel('Shelf', items)))[0].items
+
+  it('reads linked artists and albums from the subtitle and ignores plain or unrelated runs', () => {
+    const [item] = onlyShelf(twoRow('Song A', [
+      run('Song'), run(' • '),
+      run('Singer A', browse('UCsinger')),
+      run(' & '),
+      run('Singer B', browse('FEmusic_artist', 'MUSIC_PAGE_TYPE_ARTIST')),
+      run('Singer A', browse('UCsinger')),
+      run('   ', browse('UCblank')),
+      { navigationEndpoint: browse('UCnotext') },
+      run('Mix', browse('VLmix', 'MUSIC_PAGE_TYPE_PLAYLIST')),
+      run(' • '),
+      run('3:45'),
+    ], {
+      navigationEndpoint: { watchEndpoint: { videoId: ' vid-a ' } },
+      thumbnailRenderer: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://img/a.jpg' }] } } },
+    }))
+    expect(item).toEqual({
+      title: 'Song A',
+      subtitle: 'Song • Singer A & Singer BSinger A   Mix • 3:45',
+      coverUrl: 'https://img/a.jpg',
+      browseId: undefined,
+      videoId: 'vid-a',
+      pageType: undefined,
+      durationMs: 225_000,
+      artist: 'Singer A / Singer B',
+      album: undefined,
+    })
+  })
+
+  it('recognises album links by MPRE id, release detail id or album page type', () => {
+    const albums = onlyShelf(
+      twoRow('One', [run('By prefix', browse('MPREb_one'))]),
+      twoRow('Two', [run('By release', browse('FEmusic_release_detail_two'))]),
+      twoRow('Three', [run('By type', browse('OLAK5uy_three', 'MUSIC_PAGE_TYPE_ALBUM'))]),
+      twoRow('Four', [run('First', browse('MPREb_a')), run('Last', browse('MPREb_b'))]),
+    ).map(item => item.album)
+    expect(albums).toEqual(['By prefix', 'By release', 'By type', 'Last'])
+  })
+
+  it('reads list rows from their flex columns and falls back to the title link for the route', () => {
+    const [item] = onlyShelf({
+      musicResponsiveListItemRenderer: {
+        flexColumns: [
+          flexColumn(run('Row Title', browse('MPREb_row', 'MUSIC_PAGE_TYPE_ALBUM'))),
+          flexColumn(run('Album'), run(' • '), run('Row Singer', browse('UCrow'))),
+          flexColumn(run('Row Album', browse('MPREb_row'))),
+        ],
+        fixedColumns: [{ musicResponsiveListItemFixedColumnRenderer: { text: { runs: [run('4:05')] } } }],
+        thumbnail: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://img/row.jpg' }] } } },
+      },
+    })
+    expect(item).toEqual({
+      title: 'Row Title',
+      subtitle: 'Album • Row Singer',
+      coverUrl: 'https://img/row.jpg',
+      browseId: 'MPREb_row',
+      videoId: undefined,
+      pageType: 'MUSIC_PAGE_TYPE_ALBUM',
+      durationMs: 245_000,
+      artist: 'Row Singer',
+      album: 'Row Album',
+    })
+  })
+
+  it('drops entries without a known renderer or a title', () => {
+    const items = onlyShelf(
+      { musicMultiRowListItemRenderer: { title: { runs: [run('Podcast')] } } },
+      twoRow('   ', []),
+      twoRow('Kept', [], { navigationEndpoint: browse('VLkept') }),
+    )
+    expect(items.map(item => [item.title, item.browseId])).toEqual([['Kept', 'VLkept']])
+  })
+
+  it('keeps titled carousels, list and grid shelves, including empty shelves that can still continue', () => {
+    const kept = twoRow('Item', [], { navigationEndpoint: browse('VLitem') })
+    const shelves = parseYouTubeHomeFeed(homePage(
+      carousel('Carousel', [kept]),
+      { musicCarouselShelfRenderer: { contents: [kept] } },
+      { musicShelfRenderer: { title: { runs: [run('List')] }, contents: [kept] } },
+      { gridRenderer: {
+        header: { gridHeaderRenderer: { title: { runs: [run('Grid')] } } },
+        items: [],
+        continuations: [{ nextContinuationData: { continuation: 'grid-more' } }],
+      } },
+      { musicShelfRenderer: { title: { runs: [run('Empty')] }, contents: [] } },
+    ))
+    expect(shelves.map(shelf => [shelf.title, shelf.items.length, shelf.continuation])).toEqual([
+      ['Carousel', 1, undefined],
+      ['List', 1, undefined],
+      ['Grid', 0, 'grid-more'],
+    ])
   })
 })

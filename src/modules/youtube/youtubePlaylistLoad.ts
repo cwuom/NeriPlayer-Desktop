@@ -80,58 +80,81 @@ export function youtubePlaylistCacheValue(detail: YouTubePlaylistSnapshot, playl
   }
 }
 
-export async function loadYouTubePlaylist(
-  loader: YouTubePlaylistLoader,
-  options: { playlistId: string; forceRefresh?: boolean; now?: number },
-): Promise<YouTubePlaylistLoadResult> {
-  const now = options.now ?? Date.now()
-  const cached = options.forceRefresh ? null : await loader.readCache().catch(() => null)
-  let previewShown = false
+/** 首屏阶段要么已经有了结论，要么记下首屏是否已经展示，接着翻全量 */
+type YouTubePlaylistPreviewStep = { result: YouTubePlaylistLoadResult } | { previewShown: boolean }
+
+async function previewAgainstCache(
+  loader: YouTubePlaylistLoader, cached: YouTubePlaylistCacheValue, playlistId: string, now: number,
+): Promise<YouTubePlaylistPreviewStep> {
+  loader.showCache(cached)
+  if (isYouTubePlaylistCacheFresh(cached, now)) return { result: { outcome: 'fresh-cache' } }
+  let preview: YouTubePlaylistRemoteDetail
+  try {
+    preview = await loader.fetchDetail(1)
+  } catch (error) {
+    return { result: { outcome: 'cache-fallback', error } }
+  }
+  if (!preview.incomplete && preview.tracks.length > 0) {
+    loader.showRemote(preview, false)
+    return { result: { outcome: 'preview-complete' } }
+  }
+  if (preview.tracks.length === 0 || youtubePlaylistSignature(playlistId, preview.tracks) === cached.firstPageSignature) {
+    return { result: { outcome: 'cache-confirmed' } }
+  }
+  loader.showRemote(preview, true)
+  return { previewShown: true }
+}
+
+async function previewWithoutCache(loader: YouTubePlaylistLoader): Promise<YouTubePlaylistPreviewStep> {
+  // 首屏拿不到不算失败，接着按全量再试一次
+  const preview = await loader.fetchDetail(1).catch(() => null)
+  if (!preview || preview.tracks.length === 0) return { previewShown: false }
+  loader.showRemote(preview, preview.incomplete)
+  return preview.incomplete ? { previewShown: true } : { result: { outcome: 'preview-complete' } }
+}
+
+/** 续页中断时，已有的缓存曲目更多就继续沿用，不让一次分页失败把列表截短 */
+function cacheOutlastsFull(cached: YouTubePlaylistCacheValue, full: YouTubePlaylistRemoteDetail): boolean {
+  return full.tracks.length === 0 || (full.incomplete && cached.tracks.length > full.tracks.length)
+}
+
+function fullLoadFailed(
+  loader: YouTubePlaylistLoader, cached: YouTubePlaylistCacheValue | null, previewShown: boolean, error: unknown,
+): YouTubePlaylistLoadResult {
   if (cached) {
     loader.showCache(cached)
-    if (isYouTubePlaylistCacheFresh(cached, now)) return { outcome: 'fresh-cache' }
-    let preview: YouTubePlaylistRemoteDetail
-    try {
-      preview = await loader.fetchDetail(1)
-    } catch (error) {
-      return { outcome: 'cache-fallback', error }
-    }
-    if (!preview.incomplete && preview.tracks.length > 0) {
-      loader.showRemote(preview, false)
-      return { outcome: 'preview-complete' }
-    }
-    if (preview.tracks.length === 0
-      || youtubePlaylistSignature(options.playlistId, preview.tracks) === cached.firstPageSignature) {
-      return { outcome: 'cache-confirmed' }
-    }
-    loader.showRemote(preview, true)
-    previewShown = true
-  } else {
-    // 首屏拿不到不算失败，接着按全量再试一次
-    const preview = await loader.fetchDetail(1).catch(() => null)
-    if (preview && preview.tracks.length > 0) {
-      loader.showRemote(preview, preview.incomplete)
-      if (!preview.incomplete) return { outcome: 'preview-complete' }
-      previewShown = true
-    }
+    return { outcome: 'cache-fallback', error }
   }
+  return { outcome: previewShown ? 'preview-only' : 'failed', error }
+}
 
+async function loadFullPlaylist(
+  loader: YouTubePlaylistLoader, cached: YouTubePlaylistCacheValue | null, previewShown: boolean,
+): Promise<YouTubePlaylistLoadResult> {
   let full: YouTubePlaylistRemoteDetail
   try {
     full = await loader.fetchDetail()
   } catch (error) {
-    if (cached) {
-      loader.showCache(cached)
-      return { outcome: 'cache-fallback', error }
-    }
-    return { outcome: previewShown ? 'preview-only' : 'failed', error }
+    return fullLoadFailed(loader, cached, previewShown, error)
   }
-  // 续页中断时，已有的缓存曲目更多就继续沿用，不让一次分页失败把列表截短
-  if (cached && (full.tracks.length === 0 || (full.incomplete && cached.tracks.length > full.tracks.length))) {
+  if (cached && cacheOutlastsFull(cached, full)) {
     loader.showCache(cached)
     return { outcome: 'cache-fallback' }
   }
   if (previewShown && full.tracks.length === 0) return { outcome: 'preview-only' }
   loader.showRemote(full, false)
   return { outcome: 'full' }
+}
+
+export async function loadYouTubePlaylist(
+  loader: YouTubePlaylistLoader,
+  options: { playlistId: string; forceRefresh?: boolean; now?: number },
+): Promise<YouTubePlaylistLoadResult> {
+  const now = options.now ?? Date.now()
+  const cached = options.forceRefresh ? null : await loader.readCache().catch(() => null)
+  const step = cached
+    ? await previewAgainstCache(loader, cached, options.playlistId, now)
+    : await previewWithoutCache(loader)
+  if ('result' in step) return step.result
+  return loadFullPlaylist(loader, cached, step.previewShown)
 }

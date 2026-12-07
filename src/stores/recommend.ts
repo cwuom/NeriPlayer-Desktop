@@ -31,6 +31,19 @@ interface YoutubeHomeFeedReply {
   locale: YoutubeRequestLocale
 }
 
+function homeFeedRequestArgs(cursor: YoutubeHomeCursor | null): Record<string, unknown> {
+  return cursor ? { continuation: cursor.token, locale: cursor.locale } : {}
+}
+
+/** 下一页的 token 在这次加载里已经请求过就停下，防止续页绕回原处无限翻 */
+export function claimHomeFeedCursor(next: YoutubeHomeCursor | null, requested: Set<string>): YoutubeHomeCursor | null {
+  if (!next?.token) return null
+  const identity = youtubeHomeRequestIdentity(next)
+  if (requested.has(identity)) return null
+  requested.add(identity)
+  return next
+}
+
 export interface PlaylistInfo {
   id: string | number
   name: string
@@ -457,6 +470,22 @@ export const useRecommendStore = defineStore('recommend', () => {
     }
   }
 
+  function applyHomeFeedPage(shelves: HomeFeedShelf[], continuation: boolean) {
+    if (continuation) {
+      homeFeedShelves.value = appendYoutubeHomeShelves(homeFeedShelves.value, shelves)
+      return
+    }
+    homeFeedShelves.value = shelves
+    saveCache()
+  }
+
+  function recordHomeFeedFailure(cursor: YoutubeHomeCursor | null, error: unknown) {
+    log.error('fetchHomeFeed:', error)
+    failedHomeFeedCursor = cursor
+    if (cursor) homeFeedLoadMoreError.value = String(error)
+    else homeFeedError.value = String(error)
+  }
+
   /// 从游标开始连续翻页，每页到手就并入显示（对齐 Android loadYouTubeHomePages）；
   /// 换号或重新拉取后旧的翻页立即停下，失败时记下游标供重试
   async function loadHomeFeedPages(initial: YoutubeHomeCursor | null) {
@@ -472,29 +501,18 @@ export const useRecommendStore = defineStore('recommend', () => {
     const requested = new Set(cursor ? [youtubeHomeRequestIdentity(cursor)] : [])
     try {
       for (let pages = 0; pages < YOUTUBE_HOME_PAGE_LIMIT; pages++) {
-        const args = cursor ? { continuation: cursor.token, locale: cursor.locale } : {}
-        const reply = await invoke<YoutubeHomeFeedReply>('get_home_feed', args)
+        const reply = await invoke<YoutubeHomeFeedReply>('get_home_feed', homeFeedRequestArgs(cursor))
         if (!isCurrent()) return
         const page = toYoutubeHomePage(reply.data, reply.locale, cursor)
-        if (cursor) {
-          homeFeedShelves.value = appendYoutubeHomeShelves(homeFeedShelves.value, page.shelves)
-        } else {
-          homeFeedShelves.value = page.shelves
-          saveCache()
-        }
-        const next = page.next?.token && !requested.has(youtubeHomeRequestIdentity(page.next)) ? page.next : null
-        if (next) requested.add(youtubeHomeRequestIdentity(next))
-        cursor = next
+        applyHomeFeedPage(page.shelves, cursor !== null)
+        cursor = claimHomeFeedCursor(page.next, requested)
         homeFeedLoading.value = false
         homeFeedLoadingMore.value = cursor !== null
         if (!cursor) break
       }
     } catch (e) {
       if (!isCurrent()) return
-      log.error('fetchHomeFeed:', e)
-      failedHomeFeedCursor = cursor
-      if (cursor) homeFeedLoadMoreError.value = String(e)
-      else homeFeedError.value = String(e)
+      recordHomeFeedFailure(cursor, e)
     } finally {
       if (isCurrent()) {
         homeFeedLoading.value = false

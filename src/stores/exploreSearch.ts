@@ -96,20 +96,8 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     isSearching.value = true
     error.value = null
     try {
-      if (platform === 'link') {
-        const item = await invoke<ExploreItem>('resolve_share_link', { text: trimmed })
-        if (requestId !== requestSeq) return
-        items.value = [item]
-        return
-      }
-      const result = await invoke<ExplorePage>('explore_search', { platform, kind, query: trimmed, page: 1 })
-      if (requestId !== requestSeq) return
-      items.value = result.items
-      hasMore.value = result.has_more
-      cursor = result.cursor
-      if (platform === 'youtube' && result.has_more && result.items.length === 0) {
-        await appendNextPages(platform, kind, trimmed, requestId, 1)
-      }
+      if (platform === 'link') await resolveLink(trimmed, requestId)
+      else await searchFirstPage(platform, kind, trimmed, requestId)
     } catch (e) {
       if (requestId !== requestSeq) return
       log.error('Explore search failed:', e)
@@ -117,6 +105,23 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
       error.value = String(e)
     } finally {
       if (requestId === requestSeq) isSearching.value = false
+    }
+  }
+
+  async function resolveLink(text: string, requestId: number) {
+    const item = await invoke<ExploreItem>('resolve_share_link', { text })
+    if (requestId === requestSeq) items.value = [item]
+  }
+
+  async function searchFirstPage(platform: ExplorePlatform, kind: ExploreKind, query: string, requestId: number) {
+    const result = await invoke<ExplorePage>('explore_search', { platform, kind, query, page: 1 })
+    if (requestId !== requestSeq) return
+    items.value = result.items
+    hasMore.value = result.has_more
+    cursor = result.cursor
+    // YouTube 第一页被内容偏好滤空但还有下一页时接着翻，否则结果区一片空白，滚动哨兵也触发不了续页
+    if (platform === 'youtube' && result.has_more && result.items.length === 0) {
+      await appendNextPages(platform, kind, query, requestId, 1)
     }
   }
 
@@ -155,9 +160,10 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
         hasMore.value = result.has_more && result.items.length > 0
         return
       }
-      if (fresh.length === 0) emptyPages += 1
-      hasMore.value = result.has_more && emptyPages < YOUTUBE_MAX_EMPTY_PAGES
-      if (fresh.length > 0 || !hasMore.value) return
+      const step = youtubePageStep(result.has_more, fresh.length, emptyPages)
+      emptyPages = step.emptyPages
+      hasMore.value = step.hasMore
+      if (!step.keepPaging) return
     }
   }
 
@@ -174,6 +180,13 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
 
   return { items, isSearching, isLoadingMore, hasMore, error, search, loadMore, clear }
 })
+
+/** YouTube 续页的下一步：没有新条目的页记一次空页，空页且服务端还有下一页、空页没到上限时才接着翻 */
+export function youtubePageStep(serverHasMore: boolean, freshCount: number, emptyPages: number) {
+  const empty = freshCount === 0 ? emptyPages + 1 : emptyPages
+  const hasMore = serverHasMore && empty < YOUTUBE_MAX_EMPTY_PAGES
+  return { emptyPages: empty, hasMore, keepPaging: freshCount === 0 && hasMore }
+}
 
 function identity(item: ExploreItem): string {
   if (item.kind === 'song') return `song:${item.id}`

@@ -1,6 +1,8 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { EXPLORE_KINDS, exploreKindsFor, useExploreSearchStore, type ExploreItem, type ExploreSong } from '@/stores/exploreSearch'
+import {
+  EXPLORE_KINDS, exploreKindsFor, useExploreSearchStore, youtubePageStep, type ExploreItem, type ExploreSong,
+} from '@/stores/exploreSearch'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
 const mocks = vi.hoisted(() => ({
@@ -31,6 +33,18 @@ describe('exploreKindsFor', () => {
     expect(exploreKindsFor('youtube', true)).toEqual(['songs', 'albums', 'featured_playlists', 'community_playlists', 'creators'])
     expect(exploreKindsFor('bilibili', true)).toEqual(EXPLORE_KINDS.bilibili)
     expect(exploreKindsFor('netease', true)).toEqual(EXPLORE_KINDS.netease)
+  })
+})
+
+describe('youtubePageStep', () => {
+  // 有新条目就停下等滚动，滤空的页才自动接着翻，连续 3 个空页或没有下一页时到头
+  it('keeps paging only past empty pages while the server has more and the empty-page limit is not reached', () => {
+    expect(youtubePageStep(true, 2, 1)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: false })
+    expect(youtubePageStep(true, 0, 0)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: true })
+    expect(youtubePageStep(true, 0, 1)).toEqual({ emptyPages: 2, hasMore: true, keepPaging: true })
+    expect(youtubePageStep(true, 0, 2)).toEqual({ emptyPages: 3, hasMore: false, keepPaging: false })
+    expect(youtubePageStep(false, 0, 0)).toEqual({ emptyPages: 1, hasMore: false, keepPaging: false })
+    expect(youtubePageStep(false, 3, 0)).toEqual({ emptyPages: 0, hasMore: false, keepPaging: false })
   })
 })
 
@@ -86,6 +100,21 @@ describe('exploreSearch store', () => {
 
       await store.loadMore('link', 'songs', ' https://b23.tv/abc ')
       expect(router.calls.map(call => call.command)).toEqual(['resolve_share_link'])
+    })
+
+    it('drops a share link that resolves after a newer search started', async () => {
+      const slow = deferred<unknown>()
+      router.on('resolve_share_link', () => slow.promise)
+      router.on('explore_search', () => page([song('new')], false))
+      const store = useExploreSearchStore()
+
+      const older = store.search('link', 'songs', 'https://b23.tv/old')
+      await store.search('netease', 'songs', 'new')
+      slow.resolve({ kind: 'notice', reason: 'stale' })
+      await older
+
+      expect(ids(store.items)).toEqual(['new'])
+      expect(store.isSearching).toBe(false)
     })
 
     it('replaces stale results with an error message when the request fails', async () => {

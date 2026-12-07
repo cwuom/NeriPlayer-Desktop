@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT, useRecommendStore, type PlaylistInfo } from '@/stores/recommend'
+import { YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT, claimHomeFeedCursor, useRecommendStore, type PlaylistInfo } from '@/stores/recommend'
+import type { YoutubeHomeCursor } from '@/modules/youtube/youtubeHomePaging'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
@@ -59,6 +60,26 @@ function neteasePlaylistResponse(...names: string[]) {
     })),
   }
 }
+
+describe('claimHomeFeedCursor', () => {
+  const cursor = (token: string, shelfKey?: string): YoutubeHomeCursor => ({
+    token, locale: { hl: 'ja', gl: 'JP' }, visitedTokens: [], pendingShelves: [], nextShelfIndex: 0,
+    ...(shelfKey ? { activeShelf: { key: shelfKey, title: 'Shelf', token, visitedTokens: [token] } } : {}),
+  })
+
+  it('claims each page or shelf request once and stops on missing tokens', () => {
+    const requested = new Set<string>()
+    const page2 = cursor('page2')
+    expect(claimHomeFeedCursor(null, requested)).toBeNull()
+    expect(claimHomeFeedCursor(cursor(''), requested)).toBeNull()
+    expect(claimHomeFeedCursor(page2, requested)).toBe(page2)
+    expect(claimHomeFeedCursor(cursor('page2'), requested)).toBeNull()
+    // 同一个 token 作货架续页时是另一个请求
+    const shelfPage = cursor('page2', 'shelf-0')
+    expect(claimHomeFeedCursor(shelfPage, requested)).toBe(shelfPage)
+    expect(requested.size).toBe(2)
+  })
+})
 
 describe('recommend store', () => {
   let router: ReturnType<typeof createInvokeRouter>
@@ -435,6 +456,23 @@ describe('recommend store', () => {
 
       expect(router.callsOf('get_home_feed')).toHaveLength(2)
       expect(recommend.homeFeedLoadingMore).toBe(false)
+    })
+
+    it('does not report a failure that arrives after the account changed', async () => {
+      const second = deferred<unknown>()
+      router.on('get_home_feed', () => firstPage(carousel('Old', song('a')), continuationItem('page2')), () => second.promise)
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchHomeFeed(true)
+      await flushPromises()
+      recommend.invalidatePlatform('youtube')
+      second.reject('HTTP 503')
+      await pending
+
+      expect(recommend.homeFeedError).toBeNull()
+      expect(recommend.homeFeedLoadMoreError).toBeNull()
+      await recommend.retryHomeFeedContinuation()
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
     })
 
     it('stops paging once the account changes mid-way', async () => {
