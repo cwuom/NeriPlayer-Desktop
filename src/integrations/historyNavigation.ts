@@ -18,15 +18,23 @@ export function historyDirectionFromKey(event: KeyboardEvent, mac = isMacPlatfor
 }
 
 export function installHistoryNavigation(actions: HistoryNavigationActions, target: Window = window): () => void {
+  // 侧键按下时没被别处认领才导航：绑成快捷键时快捷键先 preventDefault，
+  // 设置页录制键位时按下事件直接被截停，两种情况松开时都不该再跳页
+  let armedButton: number | null = null
   const onMouseUp = (event: MouseEvent) => {
     if (event.button !== 3 && event.button !== 4) return
     event.preventDefault()
+    const armed = armedButton === event.button
+    armedButton = null
+    if (!armed) return
     if (event.button === 3) actions.back()
     else actions.forward()
   }
   // 侧键在部分 WebView 上还会触发自带的历史导航，按下时就拦掉
   const onMouseDown = (event: MouseEvent) => {
-    if (event.button === 3 || event.button === 4) event.preventDefault()
+    if (event.button !== 3 && event.button !== 4) return
+    armedButton = event.defaultPrevented ? null : event.button
+    event.preventDefault()
   }
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || isEditableTarget(event.target)) return

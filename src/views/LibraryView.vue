@@ -131,7 +131,7 @@ const {
 } = useLocalArtists({ isMultiSelectMode, exitMultiSelect })
 
 // 所有 tab（含下载页与本地的两个分类）共用同一搜索栏，位置固定不动
-const isLocalArtistSearch = computed(() => activeTab.value === 0 && localCategory.value === 'artists')
+const isLocalArtistSearch = computed(() => activeTab.value === 'local' && localCategory.value === 'artists')
 const tabSearchModel = computed({
   get: () => (isLocalArtistSearch.value ? localArtistQuery.value : tabQuery.value),
   set: (value: string) => {
@@ -141,8 +141,8 @@ const tabSearchModel = computed({
 })
 const tabSearchHint = computed(() =>
   isLocalArtistSearch.value ? t('library.local_artist_search_hint')
-  : activeTab.value === 0 && localCategory.value === 'files' ? t('library.local_scan_search')
-  : activeTab.value === 2 ? t('library.download_search_hint')
+  : activeTab.value === 'local' && localCategory.value === 'files' ? t('library.local_scan_search')
+  : activeTab.value === 'downloads' ? t('library.download_search_hint')
   : t('library.tab_search_hint'),
 )
 
@@ -180,7 +180,7 @@ const hotPlaylists = computed(() =>
   HOT_PLAYLIST_PERIODS.map(period => buildHotPlaylist(playbackStats.summaries[period], period)),
 )
 watch(
-  () => activeTab.value === 1 && favoriteCategory.value === 'hot',
+  () => activeTab.value === 'favorite' && favoriteCategory.value === 'hot',
   (showingHot) => { if (showingHot) void playbackStats.flushAndRefresh() },
   { immediate: true },
 )
@@ -307,7 +307,7 @@ onUnmounted(() => {
         >
           <span class="material-symbols-rounded">history</span>
         </button>
-        <button v-if="activeTab === 0 && localCategory === 'playlists' && !isMultiSelectMode" class="header-action" @click="enterMultiSelect()" :title="t('common.multi_select')">
+        <button v-if="activeTab === 'local' && localCategory === 'playlists' && !isMultiSelectMode" class="header-action" @click="enterMultiSelect()" :title="t('common.multi_select')">
           <span class="material-symbols-rounded">checklist</span>
         </button>
         <button v-if="isMultiSelectMode" class="header-action" @click="selectAll" :title="t('common.select_all')">
@@ -324,14 +324,14 @@ onUnmounted(() => {
 
     <div class="tab-bar">
       <button
-        v-for="(tab, i) in tabs"
-        :key="tab.label"
+        v-for="tab in tabs"
+        :key="tab.key"
         class="tab-chip"
-        :class="{ active: activeTab === i }"
-        @click="activeTab = i"
+        :class="{ active: activeTab === tab.key }"
+        @click="activeTab = tab.key"
       >
         <span v-if="tab.brandIcon" class="tab-brand-icon" :style="{ maskImage: `url('${tab.brandIcon}')` }" aria-hidden="true" />
-        <span v-else class="material-symbols-rounded" :class="{ filled: activeTab === i }" style="font-size: 18px">{{ tab.icon }}</span>
+        <span v-else class="material-symbols-rounded" :class="{ filled: activeTab === tab.key }" style="font-size: 18px">{{ tab.icon }}</span>
         <span>{{ tab.label }}</span>
       </button>
     </div>
@@ -365,7 +365,7 @@ onUnmounted(() => {
     <Transition name="fade" mode="out-in">
 
     <!-- Tab: 本地 -->
-    <div v-if="activeTab === 0" key="tab-local" class="playlist-list">
+    <div v-if="activeTab === 'local'" key="tab-local" class="playlist-list">
       <!-- 歌单 / 歌手分类（对齐 Android 本地页分类切换）；
            排序按钮常驻在同一行右侧，只在歌手视图内以缩放过渡出现 -->
       <div class="local-category-bar">
@@ -579,7 +579,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Tab: 收藏（同步的收藏歌单） -->
-    <div v-else-if="activeTab === 1" key="tab-favorites" class="playlist-list">
+    <div v-else-if="activeTab === 'favorite'" key="tab-favorites" class="playlist-list">
       <!-- 歌单 / 歌手 / 热点分类 (对齐 Android 收藏页分类切换) -->
       <div class="local-category-bar">
         <button
@@ -722,10 +722,10 @@ onUnmounted(() => {
     </div>
 
     <!-- Tab: 下载 -->
-    <DownloadsView v-else-if="activeTab === 2" key="tab-downloads" embedded :search-query="tabQuery" />
+    <DownloadsView v-else-if="activeTab === 'downloads'" key="tab-downloads" embedded :search-query="tabQuery" />
 
     <!-- Tab: 网易云-歌单 -->
-    <div v-else-if="activeTab === 3" key="tab-netease" class="playlist-list">
+    <div v-else-if="activeTab === 'netease'" key="tab-netease" class="playlist-list">
       <!-- 歌单 / 专辑 分类（对齐 Android 网易云板块内部分类） -->
       <div class="local-category-bar">
         <button
@@ -867,7 +867,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Tab: Bili 收藏夹 / 合集（对齐 Android：自建、订阅的收藏夹与收藏的合集） -->
-    <div v-else-if="activeTab === 4" key="tab-bilibili" class="playlist-list">
+    <div v-else-if="activeTab === 'bilibili'" key="tab-bilibili" class="playlist-list">
       <div class="local-category-bar">
         <button
           v-for="category in BILI_CATEGORIES"
@@ -948,7 +948,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Tab: YouTube Music 歌单 -->
-    <div v-else-if="activeTab === 5" key="tab-youtube" class="playlist-list">
+    <div v-else-if="activeTab === 'youtube_music'" key="tab-youtube" class="playlist-list">
       <template v-if="youtubePlaylists.length > 0 && cloudSignedIn('youtube')">
         <CloudListState
           class="platform-sync standalone"

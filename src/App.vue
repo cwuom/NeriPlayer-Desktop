@@ -7,7 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, displayAlbum } from '@/stores/player'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
 import { installGlobalShortcuts, type ShortcutActions } from '@/modules/shortcuts/globalShortcuts'
-import { applySystemShortcuts, clearSystemShortcuts } from '@/modules/shortcuts/systemShortcuts'
+import { applySystemShortcuts, clearSystemShortcuts, listenGlobalMouseShortcuts } from '@/modules/shortcuts/systemShortcuts'
 import { detectPlatform } from '@/utils/platform'
 import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
@@ -88,6 +88,7 @@ const isNowPlayingOpen = ref(false)
 // 静音前的音量，取消静音时还原
 let volumeBeforeMute = 0.5
 let uninstallShortcuts: (() => void) | null = null
+let uninstallGlobalMouseShortcuts: (() => void) | null = null
 let uninstallHistoryNavigation: (() => void) | null = null
 let uninstallScrolledState: (() => void) | null = null
 let stopSystemShortcuts: (() => void) | null = null
@@ -539,10 +540,20 @@ onMounted(async () => {
       '.m3-dialog-overlay, .dialog-overlay, .context-menu-overlay, .atp-overlay, .lt-overlay, .queue-overlay, .comments-overlay, .notif-overlay, .debug-dialog-overlay',
     ) !== null,
   }
-  uninstallShortcuts = installGlobalShortcuts(shortcutActions, () => settingsStore.shortcutBindings)
+  uninstallShortcuts = installGlobalShortcuts(
+    shortcutActions,
+    () => settingsStore.shortcutBindings,
+    () => settingsStore.globalShortcutsEnabled,
+  )
+  uninstallGlobalMouseShortcuts = listenGlobalMouseShortcuts(
+    shortcutActions,
+    () => settingsStore.shortcutBindings,
+    () => settingsStore.globalShortcutsEnabled,
+  )
   // 背景图模式下吸顶栏只在正文滚到它下面时才显示玻璃
   if (contentRef.value) uninstallScrolledState = installScrolledState(contentRef.value)
-  // 鼠标侧键 / Alt+←→：后退时先收起播放页，再走路由历史
+  // 鼠标侧键 / Alt+←→：后退时先收起播放页，再走路由历史。
+  // 必须在快捷键之后注册：按键或侧键绑了快捷键时由快捷键先 preventDefault 认领，历史导航据此让位
   uninstallHistoryNavigation = installHistoryNavigation({
     back: () => {
       if (isNowPlayingOpen.value) void closeNowPlaying()
@@ -634,6 +645,8 @@ onUnmounted(() => {
   void player.flushPlayerState()
   uninstallShortcuts?.()
   uninstallShortcuts = null
+  uninstallGlobalMouseShortcuts?.()
+  uninstallGlobalMouseShortcuts = null
   uninstallHistoryNavigation?.()
   uninstallHistoryNavigation = null
   uninstallScrolledState?.()

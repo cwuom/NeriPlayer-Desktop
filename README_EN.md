@@ -110,7 +110,7 @@ The current scope:
 - **An audio pipeline independent of the WebView**:
   built-in Symphonia handles common formats, while bundled FFmpeg libraries extend decoding and demuxing.
   Choose an output device, adjust speed and pitch independently, normalize loudness, and use fades or crossfades.
-  On Windows, WASAPI exclusive output is available and falls back to shared mode when the device refuses it.
+  On Windows, WASAPI exclusive output plays each track at its own sample rate and falls back to shared mode when the device refuses it.
 - **Simple controls backed by native DSP**:
   29 built-in presets, a 10-band graphic equalizer, parametric EQ, AutoEQ import, tone and spatial processing,
   compression, limiting, and speaker optimization, with effects remembered per output device.
@@ -242,6 +242,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
 - **Library interactions**: single-click playback by default, with double-click playback available
   in Settings → Playback Settings → Double-click to play tracks.
   The current track keeps its full-row highlight and outline while paused.
+  Drag or use the arrows in Settings → General → Library Tab Order to reorder the tabs at the top
+  of the library. After launch the library opens on the first tab; a tab you switch to stays
+  selected until you restart.
 - **Download management**: individual and batch downloads, 1–8 concurrent tasks (default 6),
   separate quality settings, directories and filename templates, cancellation, retry, redownload,
   file location, and startup recovery.

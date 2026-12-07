@@ -93,6 +93,10 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service"] }
 tauri-plugin-log = "2.9.0"
 tauri-plugin-single-instance = "2"
+# 开机自启：Windows Run 注册表、macOS LaunchAgent、Linux XDG autostart（tauri-plugin-autostart 也是用它）
+auto-launch = "0.6"
+# macOS 取当前用户 uid，向 launchd 查登录项是否被系统禁用
+libc = "0.2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 tauri-plugin-global-shortcut = "2"
 webview2-com = "0.39"
@@ -155,6 +159,7 @@ tempfile.workspace = true
 image.workspace = true
 tauri-plugin-log.workspace = true
 tauri-plugin-single-instance.workspace = true
+auto-launch.workspace = true
 rusqlite.workspace = true
 tauri-plugin-global-shortcut.workspace = true
 
@@ -174,6 +179,7 @@ windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Co
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
+libc.workspace = true
 objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
 block2.workspace = true

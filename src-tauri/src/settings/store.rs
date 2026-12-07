@@ -28,6 +28,15 @@ const TEXT_SCALE_MAX: i32 = 150;
 const TEXT_SCALE_STEP: i32 = 5;
 const BACKGROUND_TINT_DEFAULT: &str = "accent";
 const BACKGROUND_TINT_STRENGTH_DEFAULT: i32 = 12;
+/// 媒体库标签的持久化标识，与前端 src/modules/library/libraryTabOrder.ts 的 LIBRARY_TAB_KEYS 一致
+const LIBRARY_TAB_KEYS: [&str; 6] = [
+    "local",
+    "favorite",
+    "downloads",
+    "netease",
+    "bilibili",
+    "youtube_music",
+];
 
 #[cfg(test)]
 mod bili_subtitle_settings_tests {
@@ -86,8 +95,13 @@ pub struct AppSettings {
     pub lyric_font_family: String,
     pub locale: String,
     pub default_screen: String,
+    /// 媒体库顶部标签的自定义顺序，空数组表示跟随默认顺序（对齐 Android library_tab_order）
+    #[serde(deserialize_with = "lenient_string_vec")]
+    pub library_tab_order: Vec<String>,
     /// 关闭主窗口时收进托盘继续播放；关掉后关闭即退出
     pub close_to_tray: bool,
+    /// 开机自启拉起时不弹出主窗口，留在托盘；手动打开照常显示
+    pub autostart_to_tray: bool,
     pub show_cover_badge: bool,
     pub show_now_playing_title: bool,
     pub show_toolbar_dock: bool,
@@ -354,6 +368,24 @@ where
         .collect()
 }
 
+/// 类型不对时当作没设置，不能因为这一项让整份设置回退默认值
+fn lenient_string_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let serde_json::Value::Array(items) = value else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| match item {
+            serde_json::Value::String(text) => Some(text),
+            _ => None,
+        })
+        .collect())
+}
+
 fn round_to_i32(value: f64) -> Option<i32> {
     value
         .is_finite()
@@ -374,7 +406,9 @@ impl Default for AppSettings {
             lyric_font_family: String::new(),
             locale: "zh-CN".into(),
             default_screen: "home".into(),
+            library_tab_order: Vec::new(),
             close_to_tray: true,
+            autostart_to_tray: true,
             show_cover_badge: true,
             show_now_playing_title: true,
             show_toolbar_dock: true,
@@ -506,6 +540,7 @@ impl AppSettings {
             &["home", "explore", "library"],
             "home",
         );
+        self.library_tab_order = normalize_library_tab_order(&self.library_tab_order);
         self.cover_style = normalize_choice(&self.cover_style, &["disc", "card"], "card");
         self.local_library_sort_by = normalize_choice(
             &self.local_library_sort_by,
@@ -829,6 +864,17 @@ fn normalize_font_family(value: &str) -> String {
         .collect()
 }
 
+/// 只留认得的标签并去重；不认得的（如 Android 的 my_music）丢掉，前端按默认顺序补齐其余标签
+fn normalize_library_tab_order(order: &[String]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in order.iter().map(|key| key.trim()) {
+        if LIBRARY_TAB_KEYS.contains(&key) && !keys.iter().any(|known| known == key) {
+            keys.push(key.into());
+        }
+    }
+    keys
+}
+
 fn normalize_choice(value: &str, allowed: &[&str], fallback: &str) -> String {
     let normalized = value.trim();
     if allowed.contains(&normalized) {
@@ -915,6 +961,49 @@ fn non_empty_or_default(value: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_tab_order_round_trips_and_drops_unknown_tabs() {
+        let defaults: super::AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(defaults.library_tab_order.is_empty());
+
+        let mut settings: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "libraryTabOrder": [" favorite ", "my_music", "bilibili", "favorite", 7, null],
+            "defaultScreen": "library"
+        }))
+        .unwrap();
+        settings.normalize();
+        assert_eq!(settings.library_tab_order, vec!["favorite", "bilibili"]);
+
+        let serialized = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            serialized["libraryTabOrder"],
+            serde_json::json!(["favorite", "bilibili"])
+        );
+        let reloaded: super::AppSettings = serde_json::from_value(serialized).unwrap();
+        assert_eq!(reloaded, settings);
+    }
+
+    #[test]
+    fn malformed_library_tab_order_keeps_other_settings() {
+        // 这一项类型不对时只当没设置，不能让整份设置读失败、回退默认值
+        for malformed in [
+            serde_json::json!("favorite,local"),
+            serde_json::json!({ "0": "favorite" }),
+            serde_json::json!(42),
+        ] {
+            let mut settings: super::AppSettings = serde_json::from_value(serde_json::json!({
+                "libraryTabOrder": malformed,
+                "defaultScreen": "library",
+                "closeToTray": false
+            }))
+            .unwrap();
+            settings.normalize();
+            assert!(settings.library_tab_order.is_empty());
+            assert_eq!(settings.default_screen, "library");
+            assert!(!settings.close_to_tray);
+        }
+    }
+
     #[test]
     fn every_frontend_theme_preset_survives_normalization() {
         // 回归：前端新增的 graphite 预设曾被后端规范化成 purple，保存后重启又变回紫色
