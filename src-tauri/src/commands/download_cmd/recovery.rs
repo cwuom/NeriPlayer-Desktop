@@ -16,6 +16,11 @@ pub(super) struct Source {
     pub content_md5: Option<String>,
 }
 
+/// 分块传输中断：已落盘的前缀留给下一次接着下
+pub(super) const RANGE_INTERRUPTED: &str = "Download range interrupted:";
+/// 分块响应和直链对不上：前缀作废，刷新直链后从头下
+pub(super) const RANGE_INTEGRITY: &str = "Download range integrity:";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Retry {
     Stop,
@@ -44,7 +49,11 @@ pub(super) fn retry(error: &AppError) -> Retry {
         {
             return Retry::Refresh
         }
-        AppError::Other(message) if message.starts_with("Download stalled:") => {
+        AppError::Other(message)
+            if message.starts_with("Download stalled:")
+                || message.starts_with(RANGE_INTERRUPTED)
+                || message.starts_with(RANGE_INTEGRITY) =>
+        {
             return Retry::Refresh
         }
         _ => None,
@@ -255,6 +264,12 @@ mod tests {
             )),
             Retry::Refresh
         );
+        for prefix in [RANGE_INTERRUPTED, RANGE_INTEGRITY] {
+            assert_eq!(
+                retry(&AppError::Other(format!("{prefix} slice"))),
+                Retry::Refresh
+            );
+        }
         for error in [
             AppError::Api("HTTP 404".into()),
             AppError::Audio("Download MD5 mismatch".into()),
