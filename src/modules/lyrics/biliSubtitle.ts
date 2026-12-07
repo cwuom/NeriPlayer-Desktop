@@ -129,13 +129,14 @@ export function translatedBiliSubtitleTrack(primary: BiliSubtitleTrack, tracks: 
     .sort((a, b) => Number(a.isAi) - Number(b.isAi) || a.language.localeCompare(b.language))[0]
 }
 
-const MUSIC_NOTE_PATTERN = /\s*[♪♫♬♩]+\s*/g
+// 变体选择符只随前面的音符一起删，❤️ 这类其它表情原样保留（对齐 Android）
+const EDGE_NOTE_TOKEN = '(?:[♩♪♫♬🎵🎶][\\uFE0E\\uFE0F]?|\\s)'
+const EDGE_MUSIC_NOTE_PATTERN = new RegExp(`^${EDGE_NOTE_TOKEN}+|${EDGE_NOTE_TOKEN}+$`, 'gu')
 
-/** AI 字幕每句首尾都包着 ♪ 装饰（#71），当歌词显示时只保留正文；纯 ♪ 行返回空串以便丢弃 */
+/** AI 字幕每句首尾都包着音符装饰（#71），当歌词显示时只去掉首尾的，句中音符属于正文；纯音符行返回空串以便丢弃 */
 function stripBiliSubtitleMusicNotes(text: string): string {
-  if (!/[♪♫♬♩]/.test(text)) return text.trim()
   return text.split(/\r?\n/)
-    .map(line => line.replace(MUSIC_NOTE_PATTERN, ' ').trim())
+    .map(line => line.replace(EDGE_MUSIC_NOTE_PATTERN, ''))
     .filter(Boolean)
     .join('\n')
 }
