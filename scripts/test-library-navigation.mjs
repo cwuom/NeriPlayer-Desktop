@@ -49,7 +49,7 @@ const renderer = Vue.createRenderer({
 })
 function descendants(node) { return [node, ...node.children.flatMap(descendants)] }
 function text(node) { return (node.type === '#comment' ? '' : node.text || '') + node.children.map(text).join('') }
-async function mountHeader(locale = 'zh-CN', activeTab = 0) {
+async function mountHeader(locale = 'zh-CN', activeTab = 'local') {
   const router = createRouter({
     history: createMemoryHistory(),
     // 此回归验证导航契约，路由页面自身由各页面测试覆盖
@@ -82,7 +82,8 @@ async function test(name, run) {
 }
 
 await test('every library tab exposes Recent plays after statistics and navigates within the library section', async () => {
-  for (let tab = 0; tab < 6; tab++) {
+  // 资料库标签按 key 识别（顺序可在设置里调整），与 src/modules/library/libraryTabOrder.ts 一致
+  for (const tab of ['local', 'favorite', 'downloads', 'netease', 'bilibili', 'youtube_music']) {
     const page = await mountHeader('zh-CN', tab)
     try {
       const buttons = page.buttons()

@@ -426,8 +426,19 @@ pub fn hide_main_window(app: &AppHandle) {
         return;
     }
     let _ = window.hide();
+    mark_main_window_hidden(&window);
+}
+
+/// 开机自启留在托盘：主窗口从没显示过，直接按收进托盘处理，看不见的页面不再按满帧率渲染
+pub fn keep_main_window_in_tray(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        mark_main_window_hidden(&window);
+    }
+}
+
+fn mark_main_window_hidden(window: &WebviewWindow) {
     if !MAIN_HIDDEN.swap(true, Ordering::AcqRel) {
-        set_page_visible(&window, false);
+        set_page_visible(window, false);
     }
 }
 

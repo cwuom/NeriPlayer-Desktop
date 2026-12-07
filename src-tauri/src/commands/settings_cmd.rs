@@ -1,3 +1,4 @@
+use crate::commands::tray_cmd;
 use crate::settings::media_cache;
 use crate::settings::store::{self, AppSettings, SettingsLoadResult};
 use crate::startup;
@@ -672,6 +673,38 @@ pub fn get_linux_graphics_compat() -> LinuxGraphicsCompat {
 #[tauri::command]
 pub fn startup_ready() {
     startup::guard::mark_ready();
+}
+
+/// 前端每次挂载完都问：开机自启拉起、要留在托盘且主窗口没在显示时，按收进托盘处理并返回 true
+#[tauri::command]
+pub fn startup_stays_in_tray(app: AppHandle) -> bool {
+    // 页面挂载完之前用户已经从托盘打开了主窗口，就照常显示
+    let visible = app
+        .get_webview_window("main")
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+    if !startup::autostart::stays_in_tray(visible) {
+        return false;
+    }
+    tray_cmd::keep_main_window_in_tray(&app);
+    log::info!(target: "startup", "launched at login, staying in the tray");
+    true
+}
+
+/// 开机自启是否开启，以系统里的登记为准。读注册表、问 launchd 不放在主线程上
+#[tauri::command]
+pub async fn get_autostart_status(
+    app: AppHandle,
+) -> AppResult<startup::autostart::AutostartStatus> {
+    startup::autostart::status(&app)
+}
+
+#[tauri::command]
+pub async fn set_autostart_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> AppResult<startup::autostart::AutostartStatus> {
+    startup::autostart::set_enabled(&app, enabled)
 }
 
 /// 渲染方式：保存的设置、这次实际用的，以及最近一次启动失败的原因

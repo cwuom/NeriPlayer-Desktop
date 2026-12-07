@@ -81,6 +81,17 @@ impl OutputStream {
         }
     }
 
+    /// 流已经让出设备（之后的重建失败了也会停在这个状态）
+    #[cfg(target_os = "windows")]
+    pub(super) fn is_released(&self) -> bool {
+        matches!(self, Self::Released)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub(super) fn is_released(&self) -> bool {
+        false
+    }
+
     /// 是否独占着输出设备（只有 Windows 独占流会）
     #[cfg(target_os = "windows")]
     pub(super) fn holds_device_exclusively(&self) -> bool {
@@ -120,9 +131,120 @@ fn release_needed(holds_exclusive: bool, next_exclusive: bool) -> bool {
     holds_exclusive || next_exclusive
 }
 
+/// 输出流实际用的格式；设置页据此显示独占是否生效、采样率有没有跟着歌曲变
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputFormatInfo {
+    /// 建流时请求了独占
+    pub exclusive_requested: bool,
+    /// 实际独占着设备；请求了却是 false，说明回退到了共享模式
+    pub exclusive: bool,
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    /// 每个样本的有效位数
+    pub bit_depth: u16,
+    pub float: bool,
+}
+
+impl OutputFormatInfo {
+    /// 共享模式按系统混音格式输出
+    pub(super) fn shared(
+        sample_rate_hz: u32,
+        channels: u16,
+        sample_format: SampleFormat,
+        exclusive_requested: bool,
+    ) -> Self {
+        Self {
+            exclusive_requested,
+            exclusive: false,
+            sample_rate_hz,
+            channels,
+            bit_depth: u16::try_from(sample_format.sample_size() * 8).unwrap_or(0),
+            float: sample_format.is_float(),
+        }
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    pub(super) fn exclusive(
+        format: super::exclusive_format::ExclusiveFormat,
+        sample_rate_hz: u32,
+        channels: u16,
+    ) -> Self {
+        Self {
+            exclusive_requested: true,
+            exclusive: true,
+            sample_rate_hz,
+            channels,
+            bit_depth: format.valid_bits,
+            float: format.kind == super::exclusive_format::ExclusiveSampleKind::F32,
+        }
+    }
+}
+
+/// 正在出声的会话发布的输出格式，带会话的输出编号
+///
+/// 控制线程在会话提交、换设备后发布；会话停止或让出设备时立即撤下自己那份。
+/// 编号用来区分会话：交叉淡化时旧会话在新会话提交之后才停，不能撤掉新会话的格式
+pub(super) struct OutputFormatSlot(Mutex<Option<(u64, OutputFormatInfo)>>);
+
+impl OutputFormatSlot {
+    pub(super) const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn current(&self) -> Option<OutputFormatInfo> {
+        self.lock().as_ref().map(|(_, format)| format.clone())
+    }
+
+    /// 与当前会话对齐；没有会话或输出流已经让出设备时传 None
+    fn publish(&self, active: Option<(u64, &OutputFormatInfo)>) {
+        let mut slot = self.lock();
+        let unchanged = match (slot.as_ref(), active) {
+            (Some((id, format)), Some((next_id, next))) => *id == next_id && format == next,
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            *slot = active.map(|(id, format)| (id, format.clone()));
+        }
+    }
+
+    fn withdraw(&self, id: u64) {
+        let mut slot = self.lock();
+        if slot.as_ref().is_some_and(|(published, _)| *published == id) {
+            *slot = None;
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(u64, OutputFormatInfo)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+static ACTIVE_OUTPUT_FORMAT: OutputFormatSlot = OutputFormatSlot::new();
+static NEXT_OUTPUT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 正在用的输出格式；没有会话（还没播放、已停止、重建失败）时为 None
+pub fn active_output_format() -> Option<OutputFormatInfo> {
+    ACTIVE_OUTPUT_FORMAT.current()
+}
+
+pub(super) fn next_output_id() -> u64 {
+    NEXT_OUTPUT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) fn publish_output_format(active: Option<(u64, &OutputFormatInfo)>) {
+    ACTIVE_OUTPUT_FORMAT.publish(active);
+}
+
+pub(super) fn withdraw_output_format(id: u64) {
+    ACTIVE_OUTPUT_FORMAT.withdraw(id);
+}
+
 /// 建流前先定下的会话采样率；ring、时钟、重采样和音效都按它建
 pub(super) struct OutputPlan {
     pub(super) sample_rate: u32,
+    pub(super) format: OutputFormatInfo,
     /// 已协商好、占着设备的独占流，等会话状态建好后再交回调
     #[cfg(target_os = "windows")]
     exclusive: Option<super::wasapi_exclusive::PendingExclusiveStream>,
@@ -145,6 +267,11 @@ pub(super) fn plan_output(profile: &OutputDeviceProfile, source_rate: u32) -> Ou
             Ok(pending) => {
                 return OutputPlan {
                     sample_rate: pending.sample_rate,
+                    format: OutputFormatInfo::exclusive(
+                        pending.format,
+                        pending.sample_rate,
+                        profile.config.channels,
+                    ),
                     exclusive: Some(pending),
                 }
             }
@@ -159,6 +286,12 @@ pub(super) fn plan_output(profile: &OutputDeviceProfile, source_rate: u32) -> Ou
     let _ = source_rate;
     OutputPlan {
         sample_rate: mix_rate,
+        format: OutputFormatInfo::shared(
+            mix_rate,
+            profile.config.channels,
+            profile.sample_format,
+            profile.exclusive,
+        ),
         #[cfg(target_os = "windows")]
         exclusive: None,
     }
@@ -568,7 +701,101 @@ fn render_music<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::release_needed;
+    use super::super::exclusive_format::EXCLUSIVE_FORMAT_CANDIDATES;
+    use super::{release_needed, OutputFormatInfo, OutputFormatSlot};
+    use cpal::SampleFormat;
+
+    #[test]
+    fn stopping_a_session_withdraws_only_its_own_format() {
+        let slot = OutputFormatSlot::new();
+        let exclusive = OutputFormatInfo::exclusive(EXCLUSIVE_FORMAT_CANDIDATES[0], 44_100, 2);
+        let shared = OutputFormatInfo::shared(48_000, 2, SampleFormat::F32, true);
+
+        // 换歌时旧会话先停：设备已经让出，不能还报着 44.1k 独占
+        slot.publish(Some((1, &exclusive)));
+        slot.withdraw(1);
+        assert_eq!(slot.current(), None);
+
+        // 交叉淡化时新会话先提交，旧会话随后才停，不能把新会话的格式撤掉
+        slot.publish(Some((3, &shared)));
+        slot.withdraw(2);
+        assert_eq!(slot.current(), Some(shared.clone()));
+
+        // 换设备失败、流停在已释放状态：控制线程按 None 发布
+        slot.publish(None);
+        assert_eq!(slot.current(), None);
+    }
+
+    #[test]
+    fn republishing_the_same_session_keeps_its_format() {
+        let slot = OutputFormatSlot::new();
+        let format = OutputFormatInfo::shared(48_000, 2, SampleFormat::F32, false);
+        slot.publish(Some((5, &format)));
+        slot.publish(Some((5, &format)));
+        assert_eq!(slot.current(), Some(format.clone()));
+        // 同样的格式换了会话也要记下新编号，旧会话停止时才不会误撤
+        slot.publish(Some((6, &format)));
+        slot.withdraw(5);
+        assert_eq!(slot.current(), Some(format));
+    }
+
+    #[test]
+    fn shared_output_reports_mix_format_and_whether_exclusive_was_wanted() {
+        // #96：开了独占却打不开时，设置页要能看出已回退共享模式
+        let fallback = OutputFormatInfo::shared(48_000, 2, SampleFormat::F32, true);
+        assert!(fallback.exclusive_requested);
+        assert!(!fallback.exclusive);
+        assert_eq!((fallback.sample_rate_hz, fallback.channels), (48_000, 2));
+        assert_eq!((fallback.bit_depth, fallback.float), (32, true));
+
+        let shared = OutputFormatInfo::shared(44_100, 2, SampleFormat::I16, false);
+        assert!(!shared.exclusive_requested);
+        assert_eq!((shared.bit_depth, shared.float), (16, false));
+    }
+
+    #[test]
+    fn exclusive_output_reports_negotiated_rate_and_valid_bits() {
+        let [int32, int24, float32, int16] = EXCLUSIVE_FORMAT_CANDIDATES;
+        let info = OutputFormatInfo::exclusive(int24, 44_100, 2);
+        assert!(info.exclusive_requested && info.exclusive);
+        assert_eq!(info.sample_rate_hz, 44_100);
+        assert_eq!((info.bit_depth, info.float), (24, false));
+        assert_eq!(OutputFormatInfo::exclusive(int32, 96_000, 2).bit_depth, 32);
+        assert!(OutputFormatInfo::exclusive(float32, 96_000, 2).float);
+        assert_eq!(OutputFormatInfo::exclusive(int16, 48_000, 2).bit_depth, 16);
+    }
+
+    #[test]
+    fn integer_samples_reach_an_integer_device_buffer_unchanged() {
+        // #96：整数格式排在浮点前面的前提——16/24 位样本经 f32 流水线写进整数缓冲是逐位的
+        use cpal::Sample;
+        for sample in [i16::MIN, -12_345, -1, 0, 1, 12_345, i16::MAX] {
+            let value = f32::from(sample) / 32_768.0;
+            assert_eq!(i32::from_sample(value), i32::from(sample) << 16);
+            assert_eq!(i16::from_sample(value), sample);
+        }
+        for sample in [-(1 << 23), -1_234_567, -1, 0, 1, 1_234_567, (1 << 23) - 1] {
+            let value = sample as f32 / 8_388_608.0;
+            assert_eq!(i32::from_sample(value), sample << 8);
+        }
+    }
+
+    #[test]
+    fn output_format_serializes_for_the_settings_page() {
+        let info = OutputFormatInfo::shared(48_000, 2, SampleFormat::F32, true);
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "exclusiveRequested": true,
+                "exclusive": false,
+                "sampleRateHz": 48_000,
+                "channels": 2,
+                "bitDepth": 32,
+                "float": true,
+            })
+        );
+    }
 
     #[test]
     fn shared_output_is_released_before_opening_an_exclusive_stream() {
