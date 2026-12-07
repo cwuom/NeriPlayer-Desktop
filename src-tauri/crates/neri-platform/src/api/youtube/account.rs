@@ -459,14 +459,29 @@ fn parse_user_session_id(data_sync_id: &str) -> String {
     }
 }
 
+/// 同名 Cookie 在多个匹配域上都有时取作用域最具体的那份，不看存档顺序：
+/// 会话合并写入宽域新值时已清掉其下的窄域旧副本，留下的窄域副本不会比宽域的旧
 pub(super) fn select_cookie_values(
     cookies: &[CookieEntry],
     host: &str,
 ) -> BTreeMap<String, String> {
-    cookies
+    let mut selected: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for cookie in cookies
         .iter()
         .filter(|cookie| cookie_domain_matches_host(&cookie.domain, host))
-        .map(|cookie| (cookie.name.clone(), cookie.value.clone()))
+    {
+        let specificity = cookie.domain.trim_start_matches('.').len();
+        if selected
+            .get(&cookie.name)
+            .is_some_and(|(chosen, _)| *chosen > specificity)
+        {
+            continue;
+        }
+        selected.insert(cookie.name.clone(), (specificity, cookie.value.clone()));
+    }
+    selected
+        .into_iter()
+        .map(|(name, (_, value))| (name, value))
         .collect()
 }
 
@@ -990,6 +1005,29 @@ mod tests {
         assert_eq!(selected.get("SAPISID").map(String::as_str), Some("youtube"));
         assert!(!selected.contains_key("__Host-GAPS"));
         assert_eq!(build_cookie_header(&selected), "SAPISID=youtube; SOCS=CAI");
+    }
+
+    #[test]
+    fn the_most_specific_matching_cookie_wins_regardless_of_store_order() {
+        let mut cookies = vec![
+            CookieEntry {
+                name: "SIDCC".into(),
+                value: "music".into(),
+                domain: ".music.youtube.com".into(),
+            },
+            CookieEntry {
+                name: "SIDCC".into(),
+                value: "youtube".into(),
+                domain: ".youtube.com".into(),
+            },
+        ];
+        for _ in 0..2 {
+            let music = select_cookie_values(&cookies, MUSIC_HOST);
+            assert_eq!(music.get("SIDCC").map(String::as_str), Some("music"));
+            let www = select_cookie_values(&cookies, "www.youtube.com");
+            assert_eq!(www.get("SIDCC").map(String::as_str), Some("youtube"));
+            cookies.reverse();
+        }
     }
 
     #[test]

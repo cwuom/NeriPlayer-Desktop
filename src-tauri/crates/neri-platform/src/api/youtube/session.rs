@@ -74,6 +74,14 @@ fn normalized_cookie_domain(domain: &str) -> String {
     domain.trim_start_matches('.').to_ascii_lowercase()
 }
 
+/// 两个参数都是规范化后的域：domain 等于 parent 或是它的子域
+fn domain_within(domain: &str, parent: &str) -> bool {
+    domain == parent
+        || domain
+            .strip_suffix(parent)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
 /// 解析响应 Set-Cookie 头为 CookieEntry
 ///
 /// 过期、删除指令一律丢弃：合并从不删除存档里的值，把它们当新凭据收下只会让
@@ -200,7 +208,13 @@ pub fn merge_youtube_auth_cookies(base: &YouTubeAuth, observed: &[CookieEntry]) 
         {
             continue;
         }
-        merged.insert(cookie_map_key(entry), entry.clone());
+        let key = cookie_map_key(entry);
+        // 新值覆盖的主机上，旧的窄域副本（WebView 留下的 host-only）会被优先选中，得一并清掉；
+        // 更宽域的同名值仍服务其它主机，保留
+        if is_youtube_cookie_domain(&key.1) {
+            merged.retain(|(name, domain), _| name != &key.0 || !domain_within(domain, &key.1));
+        }
+        merged.insert(key, entry.clone());
     }
 
     let mut cookies: Vec<CookieEntry> = merged.into_values().collect();
@@ -619,6 +633,69 @@ mod tests {
         assert_eq!(
             value_at(&merged, "__Secure-1PSIDTS", ".google.com"),
             Some("sidts-google")
+        );
+    }
+
+    #[test]
+    fn response_cookies_replace_stale_host_only_copies_on_the_hosts_they_cover() {
+        let mut cookies = dual_domain_session();
+        // WebView 登录留下的 host-only 旧副本，排序后会排在 .youtube.com 之后
+        cookies.push(entry(
+            "__Secure-1PSIDTS",
+            "sidts-host-only",
+            "music.youtube.com",
+        ));
+        cookies.push(entry(
+            "__Secure-3PSIDCC",
+            "sidcc-host-only",
+            "music.youtube.com",
+        ));
+        cookies.push(entry("__Secure-3PSIDCC", "sidcc-youtube", ".youtube.com"));
+        cookies.push(entry("__Secure-3PSIDCC", "sidcc-google", ".google.com"));
+        let base = auth_with(cookies);
+
+        let merged = merge_headers(
+            &base,
+            &[
+                "__Secure-1PSIDTS=sidts-new; Domain=.youtube.com; Path=/; Secure",
+                "__Secure-3PSIDCC=sidcc-new; Domain=.youtube.com; Path=/; Secure",
+            ],
+        );
+
+        let music =
+            super::super::account::select_cookie_values(&merged.cookies, "music.youtube.com");
+        assert_eq!(
+            music.get("__Secure-1PSIDTS").map(String::as_str),
+            Some("sidts-new")
+        );
+        assert_eq!(
+            music.get("__Secure-3PSIDCC").map(String::as_str),
+            Some("sidcc-new")
+        );
+        assert_eq!(
+            value_at(&merged, "__Secure-1PSIDTS", "music.youtube.com"),
+            None
+        );
+        assert_eq!(
+            value_at(&merged, "__Secure-3PSIDCC", ".google.com"),
+            Some("sidcc-google")
+        );
+
+        // 只发给 music 主机的新值不能抹掉服务 www 的宽域值
+        let narrowed = merge_headers(
+            &merged,
+            &["__Secure-3PSIDCC=sidcc-music; Domain=music.youtube.com; Path=/; Secure"],
+        );
+        let music =
+            super::super::account::select_cookie_values(&narrowed.cookies, "music.youtube.com");
+        let www = super::super::account::select_cookie_values(&narrowed.cookies, "www.youtube.com");
+        assert_eq!(
+            music.get("__Secure-3PSIDCC").map(String::as_str),
+            Some("sidcc-music")
+        );
+        assert_eq!(
+            www.get("__Secure-3PSIDCC").map(String::as_str),
+            Some("sidcc-new")
         );
     }
 
