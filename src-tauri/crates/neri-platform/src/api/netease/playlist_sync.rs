@@ -645,8 +645,8 @@ async fn resolvable_song_ids<A: SyncApi>(api: &A, ids: &[u64]) -> Option<HashSet
         .map(|summary| summary.ids)
 }
 
-/// 歌单里的曲目 id；查询失败或曲目列表不完整时返回 None
-async fn playlist_track_ids<A: SyncApi>(api: &A, playlist_id: u64) -> Option<Vec<u64>> {
+/// 歌单里的曲目 id（已去重）与声明的曲目数；查询失败时返回 None
+async fn playlist_track_ids<A: SyncApi>(api: &A, playlist_id: u64) -> Option<(Vec<u64>, i64)> {
     let first = match api.playlist_detail(playlist_id).await {
         Ok(body) => body,
         Err(error) => {
@@ -657,22 +657,33 @@ async fn playlist_track_ids<A: SyncApi>(api: &A, playlist_id: u64) -> Option<Vec
     let body = retry_expired_session(api, first, || api.playlist_detail(playlist_id))
         .await
         .ok()?;
-    let (track_ids, track_count) = parse_playlist_track_ids(&body)?;
-    if track_ids.is_empty() && track_count > 0 {
-        // 有歌却没给 trackIds，不能当成空歌单比对
-        log::warn!(target: "netease", "sync playlist detail omitted {track_count} track ids");
-        return None;
-    }
-    Some(track_ids)
+    parse_playlist_track_ids(&body)
+}
+
+/// 本批详情没覆盖到全部请求的 id 时返回 None：漏掉的那首可能正是换了 id 的同一首歌
+async fn complete_song_details<A: SyncApi>(api: &A, ids: &[u64]) -> Option<SongDetailSummary> {
+    let summary = song_detail_summary(api, ids).await?;
+    ids.iter()
+        .all(|id| summary.ids.contains(id))
+        .then_some(summary)
 }
 
 async fn playlist_snapshot<A: SyncApi>(api: &A, playlist_id: u64) -> Option<TrackSnapshot> {
-    let track_ids = playlist_track_ids(api, playlist_id).await?;
+    let (track_ids, track_count) = playlist_track_ids(api, playlist_id).await?;
+    if (track_ids.len() as i64) < track_count {
+        // 少给的 id 可能正是换了 id 的同一首歌，只比对一部分会把它当新歌写进去
+        log::warn!(
+            target: "netease",
+            "sync playlist detail listed {} of {track_count} track ids",
+            track_ids.len()
+        );
+        return None;
+    }
     let mut fingerprints = HashSet::new();
     for chunk in track_ids.chunks(SONG_DETAIL_BATCH_SIZE) {
-        // 缺一页指纹就认不出换了 id 的同一首歌，会把它当新歌写进去，所以整次比对作废
-        let Some(summary) = song_detail_summary(api, chunk).await else {
-            log::warn!(target: "netease", "sync song detail page failed, comparison abandoned");
+        // 缺一页（或页里缺歌）的指纹就认不出换了 id 的同一首歌，所以整次比对作废
+        let Some(summary) = complete_song_details(api, chunk).await else {
+            log::warn!(target: "netease", "sync song detail page incomplete, comparison abandoned");
             return None;
         };
         fingerprints.extend(summary.fingerprints);
@@ -706,8 +717,8 @@ async fn reconcile<A: SyncApi>(
     if result.failed.is_empty() {
         return result;
     }
-    // 只需确认失败的 id 是否已在歌单里，不必拉指纹
-    if let Some(track_ids) = playlist_track_ids(api, playlist_id).await {
+    // 只需确认失败的 id 是否已在歌单里，不必拉指纹；列表不全也不妨碍，列出来的都确实在歌单里
+    if let Some((track_ids, _)) = playlist_track_ids(api, playlist_id).await {
         let track_ids: HashSet<u64> = track_ids.into_iter().collect();
         let (recovered, failed): (Vec<u64>, Vec<u64>) =
             result.failed.iter().partition(|id| track_ids.contains(id));
@@ -906,7 +917,8 @@ impl<'a, A: SyncApi> AddSession<'a, A> {
         let Some(verified) = self.add_verified(ids).await else {
             return outcome;
         };
-        if verified == AddOutcome::Ok {
+        // 校验写成功或结果未知（如读响应超时）都留在校验通道，退避重发这批时不换回普通通道
+        if !matches!(verified, AddOutcome::Rejected(_)) {
             self.use_verified = true;
         }
         verified
@@ -1794,12 +1806,53 @@ mod tests {
             fail("invalid"),
             code(500),
             json!({"code": 200, "playlist": {"trackIds": [], "trackCount": 2}}),
+            json!({"code": 200, "playlist": {"trackIds": [{"id": 7}], "trackCount": 2}}),
+            json!({"code": 200, "playlist": {"trackIds": [{"id": 7}, {"id": 7}], "trackCount": 2}}),
+            json!({"code": 200, "playlist": {"trackIds": [{"id": 7}, {"id": 0}], "trackCount": 2}}),
         ] {
+            let label = reply.to_string();
             let api = MockApi::new(true, move |call| {
                 matches!(call, Call::PlaylistDetail(_)).then(|| reply.clone())
             });
-            assert!(playlist_snapshot(&api, 91).await.is_none());
+            assert!(playlist_snapshot(&api, 91).await.is_none(), "{label}");
         }
+        // 声明的曲目数偏小不影响：列出的 id 已经够数
+        let api = MockApi::new(true, |call| {
+            matches!(call, Call::PlaylistDetail(_)).then(
+                || json!({"code": 200, "playlist": {"trackIds": [{"id": 7}, {"id": 8}], "trackCount": 1}}),
+            )
+        });
+        assert_eq!(
+            playlist_snapshot(&api, 91).await.unwrap().track_ids.len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partial_track_id_list_never_lets_a_same_song_duplicate_through() {
+        // 歌单声明 2 首却只列出 7，漏掉的可能正是与待同步的 1 同一录音的 99
+        let api = MockApi::new(true, |call| {
+            matches!(call, Call::PlaylistDetail(_)).then(
+                || json!({"code": 200, "playlist": {"trackIds": [{"id": 7}], "trackCount": 2}}),
+            )
+        });
+        let result = sync_songs(&api, Some(91).into(), &[named(1, "song-99")]).await;
+        assert_eq!(result.message, Some(NeteaseSyncMessage::CompareFailed));
+        assert!(api.adds().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fingerprint_page_missing_requested_songs_abandons_the_comparison() {
+        // 详情 200 却只回了 7，认不出 99 与待同步的 1 是同一录音，不能写入 1
+        let api = MockApi::new(true, |call| match call {
+            Call::PlaylistDetail(_) => Some(playlist(&[7, 99])),
+            Call::SongDetail(ids) if *ids == [7, 99] => Some(details(&[7])),
+            _ => None,
+        });
+        assert!(playlist_snapshot(&api, 91).await.is_none());
+        let result = sync_songs(&api, Some(91).into(), &[named(1, "song-99")]).await;
+        assert_eq!(result.message, Some(NeteaseSyncMessage::CompareFailed));
+        assert!(api.adds().is_empty());
     }
 
     #[tokio::test]
@@ -2400,6 +2453,29 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_batch_retried_after_an_unknown_first_verified_result_stays_on_the_verified_channel()
+    {
+        // 首次带令牌的写已发出但读响应超时，退避后重发同一批仍要带令牌
+        let replies = seq([fail("read timed out"), ok()]);
+        let api = verification_api(json!("test-check-token"), move |_| replies.next());
+        let mut session = AddSession::new(&api, 91, api.account());
+        let result = add_in_batches(&mut session, &FIRST, ADD_BATCH_SIZE).await;
+        assert_eq!(result.added, FIRST.to_vec());
+        assert!(result.failed.is_empty());
+        let token = Some("test-check-token".to_string());
+        assert_eq!(
+            api.adds(),
+            vec![
+                (FIRST.to_vec(), None),
+                (FIRST.to_vec(), token.clone()),
+                (FIRST.to_vec(), token)
+            ]
+        );
+        assert_eq!(api.pauses(), vec![1000]);
+        assert_eq!(api.count(|call| *call == Call::Token), 1);
     }
 
     #[tokio::test]
