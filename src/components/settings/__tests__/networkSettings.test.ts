@@ -115,6 +115,76 @@ describe('custom proxy and DNS over HTTPS settings', () => {
     expect(settings.showDohDialog.value).toBe(true)
   })
 
+  it('refreshes an untouched draft reopened while the save was applying', async () => {
+    const finishes: Array<(value: NetworkEndpoints) => void> = []
+    const apply = vi.fn(() => new Promise<NetworkEndpoints>(resolve => finishes.push(resolve)))
+    const settings = useNetworkSettings(ipcWith(apply))
+    settings.openDohDialog()
+    settings.dohChoice.value = 'https://dns.google/dns-query'
+    const savingDoh = settings.saveDohEndpoint()
+
+    // 等待期间取消再打开：草稿按旧设置填成系统 DNS，用户没动它
+    settings.showDohDialog.value = false
+    settings.openDohDialog()
+    expect(settings.dohChoice.value).toBe('')
+    finishes[0]({ proxyEndpoint: '', dohEndpoint: 'https://dns.google/dns-query' })
+    await savingDoh
+
+    expect(settings.showDohDialog.value).toBe(true)
+    expect(settings.dohChoice.value).toBe('https://dns.google/dns-query')
+    expect(settings.pendingDohEndpoint.value).toBe('https://dns.google/dns-query')
+
+    // 代理对话框同理
+    settings.showDohDialog.value = false
+    settings.openProxyDialog()
+    settings.proxyChoice.value = 'socks5'
+    settings.proxyHost.value = '127.0.0.1'
+    settings.proxyPort.value = '1080'
+    const savingProxy = settings.saveProxyEndpoint()
+    settings.showProxyDialog.value = false
+    settings.openProxyDialog()
+    expect(settings.pendingProxyEndpoint.value).toBe('')
+    finishes[1]({ proxyEndpoint: 'socks5://127.0.0.1:1080', dohEndpoint: 'https://dns.google/dns-query' })
+    await savingProxy
+
+    expect(settings.showProxyDialog.value).toBe(true)
+    expect(settings.pendingProxyEndpoint.value).toBe('socks5://127.0.0.1:1080')
+  })
+
+  it('keeps a draft the user edited after reopening', async () => {
+    const finishes: Array<(value: NetworkEndpoints) => void> = []
+    const apply = vi.fn(() => new Promise<NetworkEndpoints>(resolve => finishes.push(resolve)))
+    const settings = useNetworkSettings(ipcWith(apply))
+    settings.openDohDialog()
+    settings.dohChoice.value = 'https://dns.google/dns-query'
+    const savingDoh = settings.saveDohEndpoint()
+
+    settings.showDohDialog.value = false
+    settings.openDohDialog()
+    settings.dohChoice.value = 'https://dns.quad9.net/dns-query'
+    finishes[0]({ proxyEndpoint: '', dohEndpoint: 'https://dns.google/dns-query' })
+    await savingDoh
+
+    expect(state.networkDohEndpoint).toBe('https://dns.google/dns-query')
+    expect(settings.dohChoice.value).toBe('https://dns.quad9.net/dns-query')
+
+    settings.showDohDialog.value = false
+    settings.openProxyDialog()
+    settings.proxyChoice.value = 'http'
+    settings.proxyHost.value = 'proxy.example'
+    const savingProxy = settings.saveProxyEndpoint()
+    settings.showProxyDialog.value = false
+    settings.openProxyDialog()
+    settings.proxyChoice.value = 'socks5'
+    settings.proxyHost.value = 'other.example'
+    settings.proxyPort.value = '1080'
+    finishes[1]({ proxyEndpoint: 'http://proxy.example:8080', dohEndpoint: 'https://dns.google/dns-query' })
+    await savingProxy
+
+    expect(state.networkProxyEndpoint).toBe('http://proxy.example:8080')
+    expect(settings.pendingProxyEndpoint.value).toBe('socks5://other.example:1080')
+  })
+
   it('distinguishes presets, custom resolvers and system DNS', async () => {
     const apply = vi.fn(async (proxyEndpoint: string, dohEndpoint: string) => ({ proxyEndpoint, dohEndpoint }))
     const settings = useNetworkSettings(ipcWith(apply))
