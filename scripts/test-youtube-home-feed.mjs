@@ -54,6 +54,9 @@ async function runtime(cache = null) {
       return request.promise.then(data => ({ data, locale: { hl: 'en', gl: 'US' } }))
     } },
     './toast': { useToastStore: () => ({ success() {}, error() {} }) },
+    // 目录监听只看已保存设置；这些场景不改内容偏好
+    './settings': { useSettingsStore: () => ({ savedSnapshot: null }) },
+    '@/modules/youtube/youtubeContent': { youtubeCatalogKey: () => '' },
     '@/utils/logger': { createLogger: () => ({ error: (...args) => errors.push(args) }) },
     '@/utils/json': jsonUtil,
     '@/modules/library/biliLibraryPlaylists': biliLibraryPlaylists,

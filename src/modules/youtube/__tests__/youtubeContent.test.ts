@@ -169,14 +169,12 @@ describe('YouTube content labels', () => {
 })
 
 describe('YouTube content settings section', () => {
-  it('reloads the catalog only after the new preferences were saved', () => {
-    const source = readFileSync(
-      new URL('../../../components/settings/content/YouTubeContentSettings.vue', import.meta.url),
-      'utf8',
-    )
-    // 保存失败时后端仍是旧偏好，重拉只会按旧目录取回来；防抖重试保存成功同样要重拉
-    expect(source).toMatch(/youtubeCatalogKey\(settings\.savedSnapshot, true\)/)
-    expect(source).toMatch(/if \(key && previous && key !== previous\) recommend\.reloadYouTubeCatalog\(\)/)
-    expect(source).not.toMatch(/youtubeCatalogKey\(settings, true\)/)
+  it('leaves catalog reloads to the single app-lifetime watcher in the recommend store', () => {
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
+    const section = read('../../../components/settings/content/YouTubeContentSettings.vue')
+    const recommend = read('../../../stores/recommend.ts')
+    // 组件卸载后监听就没了：离开设置页后才保存成功时首页会一直留着旧目录
+    expect(section).not.toMatch(/reloadYouTubeCatalog|savedSnapshot/)
+    expect(recommend.match(/youtubeCatalogKey\(settings\.savedSnapshot, true\)/g)).toHaveLength(1)
   })
 })

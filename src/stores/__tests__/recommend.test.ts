@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT, claimHomeFeedCursor, useRecommendStore, type PlaylistInfo } from '@/stores/recommend'
+import { useSettingsStore } from '@/stores/settings'
 import type { YoutubeHomeCursor } from '@/modules/youtube/youtubeHomePaging'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
@@ -522,6 +523,37 @@ describe('recommend store', () => {
       expect(recommend.homeFeedShelves.map(shelf => shelf.title)).toEqual(['New catalog'])
       expect(recommend.userPlaylists.youtube?.map(playlist => playlist.id)).toEqual(['VLnew'])
       expect(mocks.toasts).toEqual([])
+    })
+
+    // 监听跟 store 同寿命：设置页早已卸载、保存失败后才由防抖重试保存成功，也要按新目录重拉
+    it('reloads the catalog when new preferences are saved, without any settings page mounted', async () => {
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+      router.on('get_home_feed', () => feedPage('Old catalog'), () => feedPage('New catalog'))
+      router.on('save_settings', args => args?.settings)
+      const recommend = useRecommendStore()
+      const settings = useSettingsStore()
+      expect(await settings.persistNow()).toBe(true)
+      await recommend.fetchHomeFeed(true)
+
+      router.set('save_settings', () => { throw new Error('disk full') })
+      settings.youtubeContentLanguage = 'ja'
+      expect(await settings.persistNow()).toBe(false)
+      await flushPromises()
+      // 后端仍是旧偏好，重拉只会拿回旧目录
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+
+      router.set('save_settings', args => args?.settings)
+      settings.volume = 0.3
+      expect(await settings.persistNow()).toBe(true)
+      await flushPromises()
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(recommend.homeFeedShelves.map(shelf => shelf.title)).toEqual(['New catalog'])
+
+      // 与目录无关的保存不再重拉
+      settings.volume = 0.4
+      expect(await settings.persistNow()).toBe(true)
+      await flushPromises()
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
     })
 
     it('does not start requests for YouTube data that was never loaded', () => {
