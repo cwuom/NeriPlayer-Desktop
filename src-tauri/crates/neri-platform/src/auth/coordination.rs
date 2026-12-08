@@ -76,8 +76,13 @@ impl AuthOperations {
     }
 
     pub fn begin_login(&mut self, platform: AuthPlatform) -> AuthOperation {
+        let was_expired = self.is_session_expired(platform);
         let operation = self.begin(platform);
         self.pending_logins[platform.index()] = Some(operation.generation);
+        // 登录窗口打开期间存档仍是原会话：取消登录后失效标记要还在，提交新会话时再撤销
+        if was_expired {
+            self.expired_sessions[platform.index()] = Some(operation.generation);
+        }
         operation
     }
 
@@ -263,9 +268,27 @@ mod tests {
         assert!(!operations.is_session_expired(AuthPlatform::Youtube));
 
         operations.mark_session_expired(current);
-        // 重新登录、导入或登出都会开启新代际，旧标记随之失效
-        operations.begin_login(AuthPlatform::Youtube);
+        // 导入或登出换掉了存档会话，旧标记随之失效
+        operations.begin(AuthPlatform::Youtube);
         assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+    }
+
+    #[test]
+    fn cancelled_relogin_keeps_the_saved_session_marked_expired() {
+        let mut operations = AuthOperations::default();
+        let saved = operations.begin(AuthPlatform::Youtube);
+        assert!(operations.mark_session_expired(saved));
+
+        // 从失效提示发起重新登录又取消：存档仍是原会话
+        let login = operations.begin_login(AuthPlatform::Youtube);
+        operations.finish_login(login);
+        assert!(operations.is_session_expired(AuthPlatform::Youtube));
+
+        // 新会话提交时由提交方撤销
+        let login = operations.begin_login(AuthPlatform::Youtube);
+        operations.clear_session_expired(login);
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+        assert!(!operations.is_session_expired(AuthPlatform::Netease));
     }
 
     #[test]

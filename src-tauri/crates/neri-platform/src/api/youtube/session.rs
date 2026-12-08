@@ -85,18 +85,19 @@ fn domain_within(domain: &str, parent: &str) -> bool {
 /// 解析响应 Set-Cookie 头为 CookieEntry
 ///
 /// 过期、删除指令一律丢弃：合并从不删除存档里的值，把它们当新凭据收下只会让
-/// `SID=EXPIRED` 这类值覆盖登录态并落盘
-pub fn parse_set_cookie_headers(headers: &[String]) -> Vec<CookieEntry> {
+/// `SID=EXPIRED` 这类值覆盖登录态并落盘。host 是响应最终所在的主机：没有 Domain 的
+/// Cookie 只属于该主机，按不带前导点的主机名保存，不能放大成整个 youtube.com
+pub fn parse_set_cookie_headers(headers: &[String], host: &str) -> Vec<CookieEntry> {
     let mut out = Vec::new();
     for header in headers {
-        if let Some(entry) = parse_single_set_cookie(header) {
+        if let Some(entry) = parse_single_set_cookie(header, host) {
             out.push(entry);
         }
     }
     out
 }
 
-fn parse_single_set_cookie(header: &str) -> Option<CookieEntry> {
+fn parse_single_set_cookie(header: &str, host: &str) -> Option<CookieEntry> {
     let mut segments = header.split(';');
     let (name, value) = segments.next()?.trim().split_once('=')?;
     let name = name.trim();
@@ -105,28 +106,29 @@ fn parse_single_set_cookie(header: &str) -> Option<CookieEntry> {
         return None;
     }
 
-    // 调用方只解析 youtube.com 各主机的响应，缺省 Domain 归回请求所在的 YouTube 域
-    let mut domain = ".youtube.com".to_string();
-    let mut removal = is_removal_value(value);
+    let mut domain = host.trim_start_matches('.').to_ascii_lowercase();
+    let mut max_age = None;
+    let mut expired = false;
     for part in segments {
         let (key, attribute) = part.split_once('=').unwrap_or((part, ""));
         let key = key.trim();
         let attribute = attribute.trim();
         if key.eq_ignore_ascii_case("Domain") {
             if !attribute.is_empty() {
-                domain = if attribute.starts_with('.') {
-                    attribute.to_string()
-                } else {
-                    format!(".{attribute}")
-                };
+                domain = format!(".{}", attribute.trim_start_matches('.'));
             }
         } else if key.eq_ignore_ascii_case("Max-Age") {
-            removal |= attribute.parse::<i64>().is_ok_and(|max_age| max_age <= 0);
+            max_age = attribute.parse::<i64>().ok().or(max_age);
         } else if key.eq_ignore_ascii_case("Expires") {
-            removal |= expires_in_past(attribute);
+            expired |= expires_in_past(attribute);
         }
     }
-    if removal {
+    // RFC 6265：有效的 Max-Age 优先于 Expires
+    let removal = match max_age {
+        Some(max_age) => max_age <= 0,
+        None => expired,
+    };
+    if domain.is_empty() || removal || is_removal_value(value) {
         return None;
     }
 
@@ -199,6 +201,7 @@ pub fn merge_youtube_auth_cookies(base: &YouTubeAuth, observed: &[CookieEntry]) 
     // 同一批响应换了身份时不收轮换令牌，免得把另一个会话的 *PSIDTS 配到当前身份上
     let identity_changed = has_conflicting_identity(&previous, observed);
     let mut merged = previous;
+    let mut adopted = HashSet::new();
     for entry in observed {
         if entry.name.is_empty() || entry.value.is_empty() || !cookie_key_allowed(&entry.name) {
             continue;
@@ -210,10 +213,13 @@ pub fn merge_youtube_auth_cookies(base: &YouTubeAuth, observed: &[CookieEntry]) 
         }
         let key = cookie_map_key(entry);
         // 新值覆盖的主机上，旧的窄域副本（WebView 留下的 host-only）会被优先选中，得一并清掉；
-        // 更宽域的同名值仍服务其它主机，保留
+        // 更宽域的同名值仍服务其它主机，保留。同一批响应刚收下的窄域值是有效的，不清
         if is_youtube_cookie_domain(&key.1) {
-            merged.retain(|(name, domain), _| name != &key.0 || !domain_within(domain, &key.1));
+            merged.retain(|stored, _| {
+                stored.0 != key.0 || adopted.contains(stored) || !domain_within(&stored.1, &key.1)
+            });
         }
+        adopted.insert(key.clone());
         merged.insert(key, entry.clone());
     }
 
@@ -229,7 +235,7 @@ pub fn merge_youtube_auth_cookies(base: &YouTubeAuth, observed: &[CookieEntry]) 
 
 /// 应用 accounts.youtube.com RotateCookies 签发的新 *PSIDTS
 ///
-/// 只替换 youtube.com 那套会话里的同名值；google.com 那套不由该端点签发，原样保留
+/// 只替换 youtube.com 那套会话里被新值作用域覆盖的同名值；google.com 那套不由该端点签发，原样保留
 pub fn merge_rotated_youtube_cookies(base: &YouTubeAuth, rotated: &[CookieEntry]) -> YouTubeAuth {
     let mut cookies = base.cookies.clone();
     for observed in rotated {
@@ -239,8 +245,11 @@ pub fn merge_rotated_youtube_cookies(base: &YouTubeAuth, rotated: &[CookieEntry]
         {
             continue;
         }
+        // 只替换新值作用域覆盖的旧副本：accounts 子域的新值不发给 Music，不能删掉 .youtube.com 那份
+        let scope = normalized_cookie_domain(&observed.domain);
         cookies.retain(|cookie| {
-            cookie.name != observed.name || !is_youtube_cookie_domain(&cookie.domain)
+            cookie.name != observed.name
+                || !domain_within(&normalized_cookie_domain(&cookie.domain), &scope)
         });
         cookies.push(observed.clone());
     }
@@ -271,13 +280,15 @@ pub fn youtube_auth_changed(previous: &YouTubeAuth, current: &YouTubeAuth) -> bo
 mod tests {
     use super::*;
 
+    const MUSIC: &str = "music.youtube.com";
+
     #[test]
     fn parse_set_cookie_keeps_sapisid() {
         let headers = vec![
             "SAPISID=abc123; Path=/; Domain=.youtube.com; Secure".into(),
             "random=1; Path=/".into(),
         ];
-        let parsed = parse_set_cookie_headers(&headers);
+        let parsed = parse_set_cookie_headers(&headers, MUSIC);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].name, "SAPISID");
         assert_eq!(parsed[0].value, "abc123");
@@ -476,7 +487,7 @@ mod tests {
 
     fn merge_headers(base: &YouTubeAuth, headers: &[&str]) -> YouTubeAuth {
         let headers: Vec<String> = headers.iter().map(|header| header.to_string()).collect();
-        merge_youtube_auth_cookies(base, &parse_set_cookie_headers(&headers))
+        merge_youtube_auth_cookies(base, &parse_set_cookie_headers(&headers, MUSIC))
     }
 
     #[test]
@@ -498,7 +509,7 @@ mod tests {
         .map(String::from)
         .collect();
 
-        assert!(parse_set_cookie_headers(&headers).is_empty());
+        assert!(parse_set_cookie_headers(&headers, MUSIC).is_empty());
     }
 
     #[test]
@@ -506,23 +517,85 @@ mod tests {
         let headers: Vec<String> = [
             "SIDCC=fresh; expires=Fri, 01-Jan-2100 00:00:00 GMT; path=/; domain=.youtube.com; priority=high",
             "__Secure-3PSIDCC=fresh-3; Max-Age=63072000; DOMAIN=music.youtube.com; Secure",
-            // 缺省 Domain 时归回请求所在的 YouTube 域，而不是 google.com
+            // 缺省 Domain 时只属于响应所在的主机，不能放大成整个 youtube.com
             "__Secure-1PSIDTS=no-domain; Path=/; Secure; HttpOnly",
+            // 有效的 Max-Age 优先于已过去的 Expires
+            "YSC=max-age-wins; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
         ]
         .into_iter()
         .map(String::from)
         .collect();
 
-        let parsed = parse_set_cookie_headers(&headers);
+        let parsed = parse_set_cookie_headers(&headers, "Music.YouTube.com");
 
         assert_eq!(
             parsed,
             vec![
                 entry("SIDCC", "fresh", ".youtube.com"),
                 entry("__Secure-3PSIDCC", "fresh-3", ".music.youtube.com"),
-                entry("__Secure-1PSIDTS", "no-domain", ".youtube.com"),
+                entry("__Secure-1PSIDTS", "no-domain", "music.youtube.com"),
+                entry("YSC", "max-age-wins", "music.youtube.com"),
             ]
         );
+        // Max-Age=0 仍是删除指令，哪怕 Expires 在将来
+        let removal = ["SIDCC=gone; Max-Age=0; Expires=Fri, 01-Jan-2100 00:00:00 GMT".to_string()];
+        assert!(parse_set_cookie_headers(&removal, MUSIC).is_empty());
+    }
+
+    #[test]
+    fn host_only_response_cookies_stay_on_the_host_that_set_them() {
+        let base = auth_with(vec![
+            entry("SAPISID", "sapisid", ".youtube.com"),
+            entry("__Secure-1PSIDTS", "sidts-parent", ".youtube.com"),
+        ]);
+
+        let merged = merge_headers(&base, &["__Secure-1PSIDTS=music-only; Path=/; Secure"]);
+
+        let select = |host| super::super::account::select_cookie_values(&merged.cookies, host);
+        assert_eq!(
+            select("music.youtube.com")
+                .get("__Secure-1PSIDTS")
+                .map(String::as_str),
+            Some("music-only")
+        );
+        for host in ["www.youtube.com", "accounts.youtube.com"] {
+            assert_eq!(
+                select(host).get("__Secure-1PSIDTS").map(String::as_str),
+                Some("sidts-parent"),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_cookies_from_the_same_response_survive_a_later_parent_domain_value() {
+        let base = auth_with(vec![entry("SIDCC", "stale-music", "music.youtube.com")]);
+        for headers in [
+            [
+                "SIDCC=music-new; Domain=music.youtube.com; Path=/",
+                "SIDCC=parent-new; Domain=.youtube.com; Path=/",
+            ],
+            [
+                "SIDCC=parent-new; Domain=.youtube.com; Path=/",
+                "SIDCC=music-new; Domain=music.youtube.com; Path=/",
+            ],
+        ] {
+            let merged = merge_headers(&base, &headers);
+            let select = |host| super::super::account::select_cookie_values(&merged.cookies, host);
+            assert_eq!(
+                select("music.youtube.com").get("SIDCC").map(String::as_str),
+                Some("music-new"),
+                "{headers:?}"
+            );
+            assert_eq!(
+                select("www.youtube.com").get("SIDCC").map(String::as_str),
+                Some("parent-new")
+            );
+            assert!(!merged
+                .cookies
+                .iter()
+                .any(|cookie| cookie.value == "stale-music"));
+        }
     }
 
     #[test]
@@ -579,7 +652,7 @@ mod tests {
             value_at(&merged, "VISITOR_INFO1_LIVE", ".youtube.com"),
             Some("new-visitor")
         );
-        assert_eq!(value_at(&merged, "YSC", ".youtube.com"), Some("new-ysc"));
+        assert_eq!(value_at(&merged, "YSC", MUSIC), Some("new-ysc"));
         assert_eq!(
             value_at(&merged, "SID", ".youtube.com"),
             Some("rotated-sid")
@@ -763,6 +836,53 @@ mod tests {
             Some("sidts-rotated")
         );
         assert_eq!(music.get("SID").map(String::as_str), Some("sid-youtube"));
+    }
+
+    #[test]
+    fn rotation_replaces_only_the_copies_its_scope_covers() {
+        let base = auth_with(vec![
+            entry("SAPISID", "sapisid", ".youtube.com"),
+            entry("__Secure-1PSIDTS", "sidts-parent", ".youtube.com"),
+            entry("__Secure-1PSIDTS", "sidts-music", "music.youtube.com"),
+        ]);
+
+        // accounts 子域的新值不随 Music 请求发送，Music 仍要用原来那份
+        let accounts_only = merge_rotated_youtube_cookies(
+            &base,
+            &[entry(
+                "__Secure-1PSIDTS",
+                "sidts-accounts",
+                "accounts.youtube.com",
+            )],
+        );
+        let music = super::super::account::select_cookie_values(&accounts_only.cookies, MUSIC);
+        assert_eq!(
+            music.get("__Secure-1PSIDTS").map(String::as_str),
+            Some("sidts-music")
+        );
+        assert_eq!(
+            value_at(&accounts_only, "__Secure-1PSIDTS", ".youtube.com"),
+            Some("sidts-parent")
+        );
+        assert_eq!(
+            value_at(&accounts_only, "__Secure-1PSIDTS", "accounts.youtube.com"),
+            Some("sidts-accounts")
+        );
+
+        // 父域轮换仍清掉遮住它的窄域旧值
+        let parent = merge_rotated_youtube_cookies(
+            &accounts_only,
+            &[entry("__Secure-1PSIDTS", "sidts-rotated", ".youtube.com")],
+        );
+        assert_eq!(
+            parent
+                .cookies
+                .iter()
+                .filter(|cookie| cookie.name == "__Secure-1PSIDTS")
+                .map(|cookie| cookie.value.as_str())
+                .collect::<Vec<_>>(),
+            ["sidts-rotated"]
+        );
     }
 
     #[test]
