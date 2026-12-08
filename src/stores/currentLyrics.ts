@@ -256,8 +256,10 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         return
       }
 
+      // 自动取词随逐词偏好变化（YouTube 曲目的跨平台匹配、B 站先取 AMLL），偏好写进在途请求的键
+      const preferWordTimed = settings.preferWordTimedLyrics
       const fetched = await loadLyricsSingleFlight(track, () =>
-        fetchAutomaticLyrics(track, getPlaybackSourceKind(track), settings.preferWordTimedLyrics))
+        fetchAutomaticLyrics(track, getPlaybackSourceKind(track), preferWordTimed), 'baseline', { preferWordTimed })
       if (id !== request) return
       rememberLyricSource(track, fetched.source)
       lines.value = fetched.lines

@@ -82,6 +82,7 @@ fetchLyricsResult = () => ({ source: 'netease', lines: plain })
 // 预取判定顺序与正在播放页一致
 function prefetchRuntime(state = {}) {
   const calls = []
+  const flights = []
   const sources = new Map(Object.entries(state.sources ?? {}))
   const deps = {
     './biliSubtitleLoader': { biliSubtitleRevision: { value: 0 }, loadBiliSubtitleLyrics: async () => ({ lines: [] }) },
@@ -96,13 +97,13 @@ function prefetchRuntime(state = {}) {
     },
     './lyricsFormat': { resolveStoredLyricStateFromPayload: payload => ({ kind: payload?.kind ?? 'absent' }) },
     './lyricOffset': { normalizeLyricSource: value => value ?? null },
-    './lyricsRequest': { loadLyricsSingleFlight: (_, loader) => loader() },
+    './lyricsRequest': { loadLyricsSingleFlight: (_, loader, mode, settings) => { flights.push([mode, settings]); return loader() } },
     './lyricSource': {
       lyricSourceOf: track => sources.get(track.id) ?? null,
       rememberLyricSource: (track, source) => { calls.push(['remember', source]); sources.set(track.id, source) },
     },
   }
-  return { calls, deps }
+  return { calls, flights, deps }
 }
 const options = (defaultLyricSource = 'automatic') => ({ playbackSource: 'netease', defaultLyricSource, preferWordTimed: true })
 const track = { id: 'netease:1', source: 'netease', title: 'T', artist: 'A', durationMs: 60_000 }
@@ -126,6 +127,14 @@ const track = { id: 'netease:1', source: 'netease', title: 'T', artist: 'A', dur
   const { prefetchTrackLyrics } = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', r.deps)
   assert.equal(await prefetchTrackLyrics(track, options()), 'fetched')
   assert.deepEqual(r.calls, ['cache-read', 'automatic', ['cache-write', 'netease', 1]])
+}
+{
+  // 预取和正在播放页按同一个逐词偏好合并在途的自动取词
+  const r = prefetchRuntime()
+  const { prefetchTrackLyrics } = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', r.deps)
+  await prefetchTrackLyrics(track, options())
+  await prefetchTrackLyrics(track, { ...options(), preferWordTimed: false })
+  assert.deepEqual(r.flights, [['baseline', { preferWordTimed: true }], ['baseline', { preferWordTimed: false }]])
 }
 {
   const r = prefetchRuntime({ automatic: { source: null, lines: [] } })

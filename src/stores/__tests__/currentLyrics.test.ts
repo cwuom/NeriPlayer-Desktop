@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   automatic: null as null | ((track: TrackInfo) => Promise<{ lines: LyricLine[]; source: string }>),
   preferred: null as null | ((track: TrackInfo, source: string) => Promise<{ lines: LyricLine[]; source: string } | null>),
   subtitles: null as null | ((track: TrackInfo) => Promise<{ lines: LyricLine[]; source: string } | null>),
+  flights: [] as unknown[][],
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -56,7 +57,10 @@ vi.mock('@/modules/lyrics/lyricsCache', () => ({
 }))
 vi.mock('@/modules/lyrics/lyricsRequest', () => ({
   hasWordTimedLyrics: (lines: LyricLine[]) => lines.some(line => line.words.length > 0),
-  loadLyricsSingleFlight: (_track: TrackInfo, load: () => Promise<unknown>) => load(),
+  loadLyricsSingleFlight: (_track: TrackInfo, load: () => Promise<unknown>, mode?: string, settings?: unknown) => {
+    mocks.flights.push([mode, settings])
+    return load()
+  },
 }))
 vi.mock('@/modules/lyrics/lyricsFetch', () => ({
   fetchAutomaticLyrics: (track: TrackInfo) => mocks.automatic!(track),
@@ -119,6 +123,7 @@ describe('currentLyrics store', () => {
     mocks.automatic = async target => ({ lines: lines(`auto ${target.id}`), source: 'netease' })
     mocks.preferred = async () => null
     mocks.subtitles = async () => null
+    mocks.flights = []
     setActivePinia(createPinia())
   })
 
@@ -141,6 +146,21 @@ describe('currentLyrics store', () => {
     expect(store.loading).toBe(false)
     expect(mocks.saved).toEqual([['netease:1', ['auto netease:1']]])
     expect(lyricSourceOf(track('netease:1'))).toBe('netease')
+  })
+
+  it('keys the automatic request by the word-timed preference so a toggle does not reuse the old one', async () => {
+    playing(track('youtube:1'))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+
+    settings.preferWordTimedLyrics = true
+    await flushPromises()
+
+    expect(mocks.flights.filter(([mode]) => mode === 'baseline')).toEqual([
+      ['baseline', { preferWordTimed: false }],
+      ['baseline', { preferWordTimed: true }],
+    ])
   })
 
   it('stays empty without a playback session', async () => {

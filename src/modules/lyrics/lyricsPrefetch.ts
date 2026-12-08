@@ -60,7 +60,10 @@ export async function prefetchTrackLyrics(
   }
   if (cached?.length) return 'cached'
 
-  const fetched = await loadLyricsSingleFlight(track, () => fetchAutomaticLyrics(track, options.playbackSource, options.preferWordTimed))
+  // 与正在播放页同一个请求键：逐词偏好相同才合并
+  const { preferWordTimed } = options
+  const fetched = await loadLyricsSingleFlight(track, () => fetchAutomaticLyrics(track, options.playbackSource, preferWordTimed),
+    'baseline', { preferWordTimed })
   if (!isCurrent()) return 'skipped'
   if (fetched.lines.length) void saveCachedLyrics(track, fetched.lines, fetched.source).catch(() => {})
   return fetched.lines.length > 0 ? 'fetched' : 'empty'
