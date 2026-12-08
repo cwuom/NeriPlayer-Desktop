@@ -26,7 +26,7 @@ pub struct LrcLibLyrics {
     pub plain_recovered: bool,
 }
 
-/// 同步歌词没有时间戳或时间轴塌缩时丢掉，记录本身没有纯文本就从塌缩的时间轴里恢复一份；
+/// 同步歌词没有时间戳、去掉署名后没有正文或时间轴塌缩时丢掉，记录本身没有纯文本就从塌缩的时间轴里恢复一份；
 /// 两样都没有的记录不要
 pub fn normalize(record: LrcLibResult) -> Option<LrcLibLyrics> {
     let synced_lines = record
@@ -35,12 +35,8 @@ pub fn normalize(record: LrcLibResult) -> Option<LrcLibLyrics> {
         .map(parser::parse_lrc)
         .unwrap_or_default();
     // 单独占一个时刻的署名会让塌缩的正文看起来有两个时间戳；按匹配时同样去掉署名后再判
-    let body_lines = sanitize::sanitize_matched_lines(
-        synced_lines.clone(),
-        &record.track_name,
-        &record.artist_name,
-        "",
-    );
+    let body_lines =
+        sanitize::sanitize_matched_lines(synced_lines, &record.track_name, &record.artist_name, "");
     let collapsed = has_collapsed_timeline(&body_lines);
     let recovered = (record.plain_lyrics.is_none() && collapsed)
         .then(|| {
@@ -54,7 +50,7 @@ pub fn normalize(record: LrcLibResult) -> Option<LrcLibLyrics> {
         .filter(|text| !text.is_empty());
     let synced = record
         .synced_lyrics
-        .filter(|_| !synced_lines.is_empty() && !collapsed);
+        .filter(|_| !body_lines.is_empty() && !collapsed);
     let plain_recovered = recovered.is_some();
     let plain = record.plain_lyrics.or(recovered);
     if synced.is_none() && plain.is_none() {
@@ -426,6 +422,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(found.synced.as_deref(), Some(progressing));
+    }
+
+    #[tokio::test]
+    async fn synced_lyrics_with_only_credits_are_not_kept() {
+        let credits_only = "[00:00.00]作词：某人\n[00:01.00]作曲：某人";
+        let (client, _) = fixture(&[&record("Hello", "Artist One", 180, credits_only)]);
+        assert_eq!(
+            get_lyrics(&client, "Hello", "Artist One", 180).await,
+            None,
+            "只有署名的同步歌词不能当成找到了歌词，否则会挡住后面的兜底"
+        );
+
+        let with_plain = serde_json::json!({
+            "trackName": "Hello", "artistName": "Artist One", "duration": 180,
+            "syncedLyrics": credits_only, "plainLyrics": "First line\nSecond line"
+        })
+        .to_string();
+        let (client, _) = fixture(&[&with_plain]);
+        let found = get_lyrics(&client, "Hello", "Artist One", 180)
+            .await
+            .unwrap();
+        assert_eq!(found.synced, None);
+        assert_eq!(found.plain.as_deref(), Some("First line\nSecond line"));
     }
 
     #[tokio::test]
