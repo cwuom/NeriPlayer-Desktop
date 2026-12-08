@@ -177,10 +177,10 @@ impl HttpClients {
         neri_platform::api::transport::FallbackHttp::with_fallback(primary, fallback, target)
     }
 
-    /// HLS 地址和直链一样由 YouTube 播放解析签出，播放途中也要沿用解析实际走通的路由
+    /// HLS 地址和直链一样由 YouTube 播放解析签出：每条流或每次传输建一个通道，钉住解析实际走通的路由
     fn hls(&self) -> neri_platform::api::transport::FallbackHttp {
         self.pair(|clients| &clients.hls, "youtube-playback")
-            .following_last_worked_route()
+            .pinned_to_last_worked_route()
     }
 
     fn transport(&self, target: &'static str) -> neri_platform::api::transport::FallbackHttp {

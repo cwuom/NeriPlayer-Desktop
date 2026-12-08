@@ -93,8 +93,8 @@ export interface YouTubePlaylistCacheAccount {
  * 登录后的歌单详情因账号而异（喜欢的音乐 VLLM、私人歌单、个性化合辑），缓存按账号区分，
  * 否则 6 小时内换号再打开会直接用上一个账号的曲目。资料还没补全时认不出是谁，返回 null 不用缓存
  */
-export function youtubePlaylistCacheKey(browseId: string, catalogKey: string, account: YouTubePlaylistCacheAccount): string | null {
-  if (account.loggedIn && (!account.nickname || !account.avatarUrl)) return null
+export function youtubePlaylistCacheKey(browseId: string, catalogKey: string | null, account: YouTubePlaylistCacheAccount): string | null {
+  if (!catalogKey || (account.loggedIn && (!account.nickname || !account.avatarUrl))) return null
   const identity = account.loggedIn ? `${account.nickname}\n${account.avatarUrl}` : null
   return playlistDetailCacheKey('youtube-playlist-v5', `${browseId}@${catalogKey}@${accountCacheScope(identity)}`)
 }
