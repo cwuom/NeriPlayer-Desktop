@@ -120,6 +120,9 @@ pub struct BiliFavoriteFolderContents {
     pub missing_pages: u32,
     /// 页数超过安全上限，只取了前面一部分
     pub capped: bool,
+    /// 这次整夹加载里有收藏的合集。合集里的视频增删不会改第 1 页签名，
+    /// 调用方要给这样的快照设有效期，过期后不再带签名
+    pub has_collections: bool,
 }
 
 /// 多页接口的聚合结果（对齐 Android BiliPagedItems）
@@ -1175,9 +1178,14 @@ where
             videos: Vec::new(),
             missing_pages: 0,
             capped: false,
+            has_collections: false,
         };
     }
     let items = collect_favorite_items(&first_page, fetch_page).await;
+    let has_collections = items
+        .items
+        .iter()
+        .any(|item| json_u64(&item["type"]) == Some(RESOURCE_TYPE_COLLECTION));
     let videos = expand_favorite_items(&items.items, items.risk_controlled, load_collection).await;
     BiliFavoriteFolderContents {
         info,
@@ -1186,6 +1194,7 @@ where
         videos: videos.items,
         missing_pages: items.missing_pages + videos.missing_pages,
         capped: items.capped || videos.capped,
+        has_collections,
     }
 }
 
@@ -2375,6 +2384,7 @@ mod tests {
         .await;
         assert!(unchanged.unchanged);
         assert!(unchanged.videos.is_empty());
+        assert!(!unchanged.has_collections, "没有翻页时不知道有没有合集");
         assert_eq!(unchanged.signature, signature);
         assert_eq!(unchanged.info["title"], "默认收藏夹");
 
@@ -2406,6 +2416,18 @@ mod tests {
         );
         assert_eq!(refreshed.videos[1].uploader, "UP");
         assert_eq!((refreshed.missing_pages, refreshed.capped), (0, false));
+        assert!(refreshed.has_collections);
+
+        let videos_only = load_favorite_folder_contents(
+            resource_page(1, false, &[7]),
+            None,
+            |_| -> std::future::Ready<AppResult<Value>> { unreachable!("single page") },
+            |_, _| -> std::future::Ready<AppResult<BiliPagedItems<Value>>> {
+                unreachable!("no collection")
+            },
+        )
+        .await;
+        assert!(!videos_only.has_collections);
     }
 
     fn watch_later_entry(aid: u64) -> Value {

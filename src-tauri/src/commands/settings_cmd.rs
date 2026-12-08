@@ -608,7 +608,8 @@ async fn resolve_bili_numeric_without_cid(
     }))
 }
 
-/// 旧版打包 id：按分 P 号或分 P 名匹配，缺少对应分 P 时放弃，不退回首 P
+/// 旧版打包 id：先按编码里的分 P 号找，没有这个分 P 才按分 P 名匹配，都缺时放弃，不退回首 P。
+/// 首 P 名常和歌名（视频标题）相同，两个条件一起找会把其它分 P 的旧歌放成首 P
 async fn resolve_bili_legacy(
     client: &impl BiliVideoLookup,
     aid: u64,
@@ -626,7 +627,8 @@ async fn resolve_bili_legacy(
     let page = info
         .pages
         .iter()
-        .find(|page| page.page == legacy.page || hints.names(&page.part))?;
+        .find(|page| page.page == legacy.page)
+        .or_else(|| info.pages.iter().find(|page| hints.names(&page.part)))?;
     Some((info.bvid.clone(), page.cid))
 }
 
@@ -1317,7 +1319,12 @@ mod tests {
                 "Video title",
                 vec![intro(), page(44, 2, "Bridge")],
             ))
-            .with_avid(video(7_890_002, "song", vec![page(55, 1, "song")]));
+            .with_avid(video(7_890_002, "song", vec![page(55, 1, "song")]))
+            .with_avid(video(
+                321,
+                "song",
+                vec![page(66, 1, "song"), page(88, 2, "Part two")],
+            ));
         let hints = song(true);
         let resolve =
             |aid| resolve_bili_playback_target(&views, String::new(), Some(aid), None, &hints);
@@ -1326,7 +1333,9 @@ mod tests {
         assert_eq!(resolve(4_560_009).await.unwrap(), target("BV456", 22));
         // 打包 id 恰好也是真实 avid 时，旧版歌曲以旧版解析为准
         assert_eq!(resolve(7_890_002).await.unwrap(), target("BV789", 44));
-        assert_eq!(views.take_calls(), ["av123", "av456", "av789"]);
+        // 首 P 名和歌名相同，也要放编码里的第 2 P
+        assert_eq!(resolve(3_210_002).await.unwrap(), target("BV321", 88));
+        assert_eq!(views.take_calls(), ["av123", "av456", "av789", "av321"]);
     }
 
     #[tokio::test]

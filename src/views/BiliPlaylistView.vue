@@ -33,7 +33,10 @@ import {
   cancelBiliDetailLoad,
   loadBiliFavoriteFolder,
   nextBiliDetailLoadId,
+  nextFolderSnapshot,
   resolveBiliFavoriteFolderRefresh,
+  reusableFolderSignature,
+  type BiliFolderSnapshot,
 } from '@/modules/bilibili/biliFavoriteFolder'
 import { isBiliWatchLaterAccountChanged, loadBiliWatchLater } from '@/modules/bilibili/biliWatchLater'
 import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
@@ -58,13 +61,11 @@ const searchQuery = ref('')
 
 const tracks = ref<TrackInfo[]>([])
 
-interface BiliDetailCache {
+interface BiliDetailCache extends BiliFolderSnapshot {
   folderName: string
   coverUrl: string
   mediaCount: number
   tracks: TrackInfo[]
-  /** 收藏夹第 1 页签名：下次打开时一致就不再翻页 */
-  latestPageSignature?: string
 }
 
 function applyDetailCache(cache: BiliDetailCache) {
@@ -74,13 +75,13 @@ function applyDetailCache(cache: BiliDetailCache) {
   tracks.value = cache.tracks
 }
 
-function saveDetailCache(cacheKey: string, latestPageSignature?: string) {
+function saveDetailCache(cacheKey: string, snapshot: BiliFolderSnapshot = {}) {
   void replacePlaylistDetailCache<BiliDetailCache>(cacheKey, {
     folderName: folderName.value,
     coverUrl: coverUrl.value,
     mediaCount: mediaCount.value,
     tracks: tracks.value,
-    latestPageSignature,
+    ...snapshot,
   })
 }
 
@@ -209,7 +210,7 @@ async function loadDetail(force = false) {
       mediaId,
       detailLoadId,
       () => request === loadGeneration,
-      force ? undefined : cachedDetail?.latestPageSignature,
+      force ? undefined : reusableFolderSignature(cachedDetail),
     )
     if (!loaded) return
     cached.markFresh()
@@ -223,7 +224,7 @@ async function loadDetail(force = false) {
     detailCapped.value = loaded.capped
     favoriteIncomplete.value = refresh.incomplete
     // 缓存不记完整性：缺页或被上限截断的列表写进去，下次预览会被当成完整列表拿去收藏
-    if (refresh.writeCache) saveDetailCache(cacheKey, loaded.signature)
+    if (refresh.writeCache) saveDetailCache(cacheKey, nextFolderSnapshot(loaded, cachedDetail))
     folderOwner.value = {
       mid: String(biliOwnerId(info.mid ?? dig(info, 'upper', 'mid')) ?? ''),
       fid: String(biliOwnerId(info.fid) ?? ''),

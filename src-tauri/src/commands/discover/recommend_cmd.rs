@@ -277,6 +277,7 @@ pub struct BiliFavoriteFolderLoad {
     tracks: Vec<TrackInfo>,
     missing_pages: u32,
     capped: bool,
+    has_collections: bool,
 }
 
 impl From<BiliFavoriteFolderContents> for BiliFavoriteFolderLoad {
@@ -292,6 +293,7 @@ impl From<BiliFavoriteFolderContents> for BiliFavoriteFolderLoad {
                 .collect(),
             missing_pages: contents.missing_pages,
             capped: contents.capped,
+            has_collections: contents.has_collections,
         }
     }
 }
@@ -854,8 +856,10 @@ mod tests {
             videos: vec![video("BV5", "https://i0.hdslb.com/5.jpg"), video("BV6", "")],
             missing_pages: 1,
             capped: false,
+            has_collections: true,
         });
         let value = serde_json::to_value(load).unwrap();
+        assert_eq!(value["hasCollections"], true);
 
         assert_eq!(value["missingPages"], 1);
         assert_eq!(value["signature"], "2#");

@@ -3,10 +3,13 @@ import { createInvokeRouter } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
 import {
   cancelBiliDetailLoad,
+  BILI_COLLECTION_SNAPSHOT_MAX_AGE_MS,
   loadBiliFavoriteFolder,
   nextBiliDetailLoadId,
+  nextFolderSnapshot,
   parseBiliDetailPages,
   resolveBiliFavoriteFolderRefresh,
+  reusableFolderSignature,
   type BiliFavoriteFolderContents,
 } from '../biliFavoriteFolder'
 
@@ -38,7 +41,7 @@ describe('loadBiliFavoriteFolder', () => {
       { mediaId: 1001, cachedSignature: 'cached-sig', loadId: 7 },
     ])
     expect(router.callsOf('get_bili_fav_folder_info')).toEqual([])
-    expect(loaded).toMatchObject({ info: header, signature: '3#sig', unchanged: false, missingPages: 0, capped: false })
+    expect(loaded).toMatchObject({ info: header, signature: '3#sig', unchanged: false, missingPages: 0, capped: false, hasCollections: false })
     // 后端 TrackInfo 是 snake_case，要规整成前端字段
     expect(loaded!.tracks.map(track => [track.id, track.durationMs, track.coverUrl])).toEqual([
       ['bilibili:BV1', 61_000, 'https://i0.hdslb.com/BV1.jpg'],
@@ -89,13 +92,47 @@ describe('loadBiliFavoriteFolder', () => {
   it('tolerates a fallback without data and a malformed payload', async () => {
     const router = mocks.router!
     router.on('get_bili_favorite_folder', () => ({
-      info: null, signature: 3, unchanged: 'yes', tracks: 'broken', missingPages: 'many', capped: 1,
+      info: null, signature: 3, unchanged: 'yes', tracks: 'broken', missingPages: 'many', capped: 1, hasCollections: 'yes',
     }))
     router.on('get_bili_fav_folder_info', () => ({ code: -404 }))
 
     expect(await loadBiliFavoriteFolder(1001, 7, () => true, 'cached-sig')).toEqual({
-      info: {}, signature: '', unchanged: false, tracks: [], missingPages: 0, capped: false,
+      info: {}, signature: '', unchanged: false, tracks: [], missingPages: 0, capped: false, hasCollections: false,
     })
+  })
+
+  it('reports whether the full load expanded favorited collections', async () => {
+    mocks.router!.on('get_bili_favorite_folder', () => folder({ hasCollections: true }))
+
+    expect((await loadBiliFavoriteFolder(1001, 7, () => true))?.hasCollections).toBe(true)
+  })
+})
+
+describe('favorite folder snapshot', () => {
+  const now = 10 * BILI_COLLECTION_SNAPSHOT_MAX_AGE_MS
+
+  it('reuses the signature of a folder without collections regardless of age', () => {
+    expect(reusableFolderSignature({ latestPageSignature: 'sig' }, now)).toBe('sig')
+    expect(reusableFolderSignature({ collectionsExpandedAt: now }, now)).toBeUndefined()
+    expect(reusableFolderSignature(null, now)).toBeUndefined()
+  })
+
+  it('stops reusing an expanded collection snapshot once it expires', () => {
+    const snapshot = (age: number) => ({ latestPageSignature: 'sig', collectionsExpandedAt: now - age })
+    expect(reusableFolderSignature(snapshot(BILI_COLLECTION_SNAPSHOT_MAX_AGE_MS - 1), now)).toBe('sig')
+    expect(reusableFolderSignature(snapshot(BILI_COLLECTION_SNAPSHOT_MAX_AGE_MS), now)).toBeUndefined()
+    // 系统时间被往回调时快照时间不可信，也整夹重拉
+    expect(reusableFolderSignature(snapshot(-1), now)).toBeUndefined()
+  })
+
+  it('keeps the original expansion time when the cache is reused so rewriting does not renew it', () => {
+    const cached = { latestPageSignature: 'sig', collectionsExpandedAt: now - 1000 }
+    expect(nextFolderSnapshot({ signature: 'sig', unchanged: true, hasCollections: false }, cached, now))
+      .toEqual({ latestPageSignature: 'sig', collectionsExpandedAt: now - 1000 })
+    expect(nextFolderSnapshot({ signature: 'new', unchanged: false, hasCollections: true }, cached, now))
+      .toEqual({ latestPageSignature: 'new', collectionsExpandedAt: now })
+    expect(nextFolderSnapshot({ signature: 'new', unchanged: false, hasCollections: false }, cached, now))
+      .toEqual({ latestPageSignature: 'new', collectionsExpandedAt: undefined })
   })
 })
 
@@ -148,7 +185,7 @@ describe('resolveBiliFavoriteFolderRefresh', () => {
   const cached = [track(1), track(2), track(3)]
   const partial = [track(1)]
   const loaded = (overrides: Partial<BiliFavoriteFolderContents> = {}): BiliFavoriteFolderContents => ({
-    info: {}, signature: 'sig', unchanged: false, tracks: partial, missingPages: 0, capped: false, ...overrides,
+    info: {}, signature: 'sig', unchanged: false, tracks: partial, missingPages: 0, capped: false, hasCollections: false, ...overrides,
   })
 
   it('reuses the cached list when the first page signature matches and rewrites it to keep the cache fresh', () => {

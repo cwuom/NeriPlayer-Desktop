@@ -57,11 +57,18 @@ function singleFlight<T>(pending: Map<string, Promise<T>>, key: string, loader: 
   return request
 }
 
+type BiliSubtitleTarget = NonNullable<ReturnType<typeof biliSubtitleTarget>>
+
+/** 缺 cid 时同一个 BV 会按歌名解析到不同分 P，解析提示也要算进缓存键和单飞键 */
+function targetKey(track: TrackInfo, target: BiliSubtitleTarget): string {
+  return JSON.stringify(target.cid ? target : { ...target, hints: biliSubtitleHints(track) })
+}
+
 /** Fetch tracks for one video part, caching only nonempty results from the current session. */
 export async function loadBiliSubtitleTracks(track: TrackInfo): Promise<BiliSubtitleTracks> {
   const target = biliSubtitleTarget(track)
   if (!target) return { bvid: '', cid: 0, tracks: [], loginRequired: false }
-  const key = JSON.stringify(target)
+  const key = targetKey(track, target)
   const cached = tracksCache.get(key)
   if (cached && cached.expires > Date.now()) return cached.value
   const generation = biliSubtitleRevision.value
@@ -80,7 +87,8 @@ export async function loadBiliSubtitleLyrics(track: TrackInfo, preferences: Bili
   const empty: BiliSubtitleLyrics = { source: 'bilibili_cc', lines: [] }
   const target = biliSubtitleTarget(track)
   if (!preferences.enabled || !target) return empty
-  const key = JSON.stringify([target, preferences.language, preferences.aiFallback])
+  const tracksKey = targetKey(track, target)
+  const key = JSON.stringify([tracksKey, preferences.language, preferences.aiFallback])
   const cached = lyricsCache.get(key)
   if (cached && cached.expires > Date.now()) return cached.value
   const generation = biliSubtitleRevision.value
@@ -104,10 +112,10 @@ export async function loadBiliSubtitleLyrics(track: TrackInfo, preferences: Bili
       }
       const matched = preferences.language ? matchesBiliSubtitleLanguage(candidate.language, preferences.language) : candidate === candidates[0]
       if (matched && (!translatedTrack || translated.length)) put(lyricsCache, key, result)
-      else tracksCache.delete(JSON.stringify(target)) // Failed/expired tracks remain retryable.
+      else tracksCache.delete(tracksKey) // Failed/expired tracks remain retryable.
       return result
     }
-    if (generation === biliSubtitleRevision.value) tracksCache.delete(JSON.stringify(target))
+    if (generation === biliSubtitleRevision.value) tracksCache.delete(tracksKey)
     return empty
   })
 }
