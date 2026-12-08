@@ -789,6 +789,14 @@ export function isYouTubePlaylistIncomplete(data: unknown): boolean {
   return dig(data, '_neriContinuationIncomplete') === true
 }
 
+/**
+ * 歌单确实被清空：分页已翻完、页头在且没声明曲目数、也一首都没解析出来。
+ * 页头缺失或声明了曲目却解析不出时更像响应残缺，不能据此覆盖缓存（对齐 Android declaredTrackCount 判定）
+ */
+export function isYouTubePlaylistConfirmedEmpty(data: unknown): boolean {
+  return !isYouTubePlaylistIncomplete(data) && !!findPlaylistHeaderRenderer(data) && parseYouTubePlaylistTrackCount(data) === 0
+}
+
 /// 歌单首屏能确定的曲目数：页头声明的数量优先；没有声明时只有整张歌单都已加载才数行数，
 /// 否则返回 0 表示未知（对齐 Android parsePlaylistTrackCount）
 export function parseYouTubePlaylistTrackCount(data: unknown): number {

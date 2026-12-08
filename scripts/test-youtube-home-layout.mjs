@@ -153,6 +153,10 @@ assert.equal(homeFeedItemToTrack(playlist('VL-not-song'), '探索货架'), null)
 const exploreSource = await readFile(new URL('../src/views/ExploreView.vue', import.meta.url), 'utf8')
 assert.match(exploreSource, /homeFeedItemToTrack\(item, shelfTitle\)/)
 assert.doesNotMatch(exploreSource, /artist: item\.subtitle/)
+// 内容偏好变了要作废关键词兜底货架，旧偏好下在途的请求也不能再填回来
+assert.match(exploreSource, /watch\(\(\) => recommend\.youtubeCatalogRevision, \(\) => \{[\s\S]*?resetYoutubeDiscoveryShelves\(\)\n\s*if \(activeTab\.value !== 'youtube'\) return/)
+assert.match(exploreSource, /function resetYoutubeDiscoveryShelves\(\) \{\n\s*discoveryRequestIds\.youtube\+\+\n\s*youtubeDiscoveryShelves\.value = \[\]/)
+assert.match(exploreSource, /if \(requestId === discoveryRequestIds\[platform\]\) target\.value = /)
 
 const browseEndpoint = (browseId, pageType) => ({ browseId, browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType } } })
 const parsed = parseYouTubeHomeFeed({ contents: { sectionListRenderer: { contents: [{ musicCarouselShelfRenderer: {

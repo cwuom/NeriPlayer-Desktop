@@ -908,16 +908,17 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  function persistNow(): Promise<void> {
+  /** 立即保存；结果为 false 表示后端没写进去，依赖新设置的后续动作应当放弃 */
+  function persistNow(): Promise<boolean> {
     const next = snapshot()
     pendingSnapshot = next
     writeLegacyShadow(next)
     const run = persistChain.then(() => save(next))
-    persistChain = run.catch(() => undefined)
+    persistChain = run.then(() => undefined)
     return run
   }
 
-  async function save(next: AppSettings) {
+  async function save(next: AppSettings): Promise<boolean> {
     try {
       const saved = await invoke<AppSettings | undefined>('save_settings', { settings: next })
       syncedSnapshot = saved ? normalizeSnapshot(saved) : next
@@ -925,9 +926,12 @@ export const useSettingsStore = defineStore('settings', () => {
       if (saved && sameSnapshot(snapshot(), next) && !sameSnapshot(syncedSnapshot, next)) {
         applySnapshot(saved)
       }
+      return true
     } catch (error) {
       // 浏览器开发模式没有 Rust bridge 时仍保留 localStorage 兼容缓存
-      if (hasTauriBridge()) log.error('save_settings failed:', error)
+      if (!hasTauriBridge()) return true
+      log.error('save_settings failed:', error)
+      return false
     } finally {
       if (pendingSnapshot === next) pendingSnapshot = null
     }

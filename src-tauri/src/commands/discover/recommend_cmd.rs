@@ -134,7 +134,8 @@ pub async fn get_user_playlists(
             let (operation, yt_auth) =
                 crate::commands::auth_cmd::youtube_catalog_session(state.inner());
             let yt_auth = yt_auth.ok_or_else(|| AppError::Api("YouTube not logged in".into()))?;
-            let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
+            let client =
+                crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner(), operation);
             let (data, refreshed_auth) = client.get_library_playlists(&yt_auth).await?;
             crate::commands::auth_cmd::commit_youtube_catalog_session(
                 &app,
@@ -208,7 +209,7 @@ pub async fn get_home_feed(
         crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
     }
     let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
-    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner(), operation);
     let (data, locale, refreshed_auth) = client
         .get_home_feed_page(yt_auth.as_ref(), continuation.as_deref(), locale.as_ref())
         .await?;
@@ -791,7 +792,7 @@ pub async fn get_youtube_playlist_detail(
     crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
     let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
     let browse_id = neri_platform::api::youtube::playlist::ensure_browse_id(&browse_id)?;
-    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner(), operation);
     let (detail, refreshed_auth) =
         neri_platform::api::youtube::playlist::fetch_playlist_detail_pages(
             &client,

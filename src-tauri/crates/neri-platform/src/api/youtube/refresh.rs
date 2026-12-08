@@ -355,9 +355,9 @@ fn parse_rotation_interval_ms(body: &str) -> u64 {
         .unwrap_or(ROTATION_DEFAULT_INTERVAL_MS)
 }
 
-fn collect_rotated_cookies(headers: &[String]) -> Vec<CookieEntry> {
+fn collect_rotated_cookies(headers: &[String], host: &str) -> Vec<CookieEntry> {
     let mut rotated = Vec::new();
-    for cookie in session::parse_set_cookie_headers(headers) {
+    for cookie in session::parse_set_cookie_headers(headers, host) {
         if !ROTATED_COOKIE_KEYS.iter().any(|key| *key == cookie.name)
             || !session::is_youtube_cookie_domain(&cookie.domain)
         {
@@ -418,6 +418,7 @@ async fn request_rotated_cookies_at(
         .iter()
         .filter_map(|value| value.to_str().ok().map(str::to_string))
         .collect();
+    let host = response.url().host_str().unwrap_or_default().to_string();
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -433,7 +434,7 @@ async fn request_rotated_cookies_at(
     }
 
     Ok((
-        collect_rotated_cookies(&headers),
+        collect_rotated_cookies(&headers, &host),
         parse_rotation_interval_ms(&String::from_utf8_lossy(&body)),
     ))
 }
@@ -524,7 +525,7 @@ async fn fetch_with_cookies(
     url: &str,
     cookie_header: &str,
     auth_user: Option<&str>,
-) -> AppResult<(Vec<String>, String)> {
+) -> AppResult<(Vec<CookieEntry>, String)> {
     let resp = http
         .send(|client| page_request(client, url, cookie_header, auth_user))
         .await
@@ -536,8 +537,10 @@ async fn fetch_with_cookies(
         .iter()
         .filter_map(|value| value.to_str().ok().map(str::to_string))
         .collect();
+    let observed =
+        session::parse_set_cookie_headers(&set_cookie, resp.url().host_str().unwrap_or_default());
     let body = resp.text().await.unwrap_or_default();
-    Ok((set_cookie, body))
+    Ok((observed, body))
 }
 
 /// 主动保鲜一次: 加载 music/www 首页, 回收 Set-Cookie 并按身份安全合并
@@ -567,9 +570,9 @@ async fn refresh_youtube_session_pages(
     for (url, host) in pages {
         let cookie_header = page_cookie_header(auth, host);
         match fetch_with_cookies(http, url, &cookie_header, auth.selected_auth_user()).await {
-            Ok((set_cookie, body)) => {
+            Ok((cookies, body)) => {
                 network_ok = true;
-                observed.extend(session::parse_set_cookie_headers(&set_cookie));
+                observed.extend(cookies);
                 match html_session_logged_in(&body) {
                     Some(true) => saw_logged_in = true,
                     Some(false) => saw_guest = true,
@@ -996,7 +999,7 @@ mod tests {
             "__Secure-3PSIDTS=; Max-Age=0; Domain=.youtube.com; Path=/".into(),
             "SIDCC=ignored; Domain=.youtube.com; Path=/".into(),
         ];
-        let rotated = collect_rotated_cookies(&headers);
+        let rotated = collect_rotated_cookies(&headers, "accounts.youtube.com");
 
         assert_eq!(rotated.len(), 1);
         assert_eq!(rotated[0].name, "__Secure-1PSIDTS");
