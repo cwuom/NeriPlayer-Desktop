@@ -319,16 +319,108 @@ fn is_possible_contextual_credit(text: &str) -> bool {
     })
 }
 
-/// 短标签和无分隔符的署名只在连续的制作信息块内过滤
+const LYRIC_NOTICE_PHRASES: &[&str] = &[
+    "未经著作权人",
+    "未經著作權人",
+    "不得翻唱",
+    "不得翻录",
+    "不得翻錄",
+    "请勿翻唱",
+    "請勿翻唱",
+    "禁止翻唱",
+    "严禁翻唱",
+    "不得转载",
+    "禁止转载",
+    "不得商用",
+    "禁止商用",
+    "版权所有",
+    "版權所有",
+    "享有本翻译作品",
+    "翻译作品的著作权",
+    "歌词翻译由",
+    "大模型提供",
+    "歌词贡献者",
+    "翻译贡献者",
+    "all rights reserved",
+    "unauthorized reproduction",
+];
+
+/// 酷狗、酷我等平台插在歌词里的授权声明和宣传语，输入已转小写（对齐 Android LyricPromotionNoticeRegex）
+const LYRIC_PROMOTION_PATTERNS: &[&str] = &[
+    // 「未经…许可/授权/同意」后面紧跟「不得/禁止…翻唱、转载」这类动宾才算声明，动宾之间不跨空白、不接「不」；
+    // 「未经你的同意 我不得不离开」「未经风雨 不得不」这类正文不算（Android 原规则会误删）
+    r"未经[^\s\p{P}]{0,12}?(?:许可|授权|同意|允许)[\s\p{P}]*(?:(?:不得|禁止|请勿|严禁|切勿)[^\s不]{0,12}?(?:翻唱|翻录|使用|转载|转发|商用|商业|复制|传播|改编|盗用|盗版|下载|发布|录制|用于)|(?:翻唱|翻录|盗版|侵权)必究)",
+    r"本作品声明.*?著作权权利保留.*?不得",
+    // 授权主体不跨空白和标点；「已获得」必须在行首，「我们已获得自由却不需要谁的授权」不算
+    r"本作品[^\s\p{P}]{0,20}授权",
+    r"^[\p{P}\s]*(?:本(?:歌曲|单曲|专辑|录音))?已获得[^\s\p{P}]{0,20}授权",
+    r"版权所有\s*未经\s*许可\s*请勿\s*使用",
+    r"本字幕由\s*tme\s*ai\s*技术生成",
+    r"部分素材源自网络",
+    r"酷我音乐.*?特别出品",
+    r"酷狗.*?星曜计划",
+    r"星曜计划.*?企划",
+    r"酷狗.*?国潮",
+    r"听国潮.*?酷狗",
+    r"酷狗音乐.*?就是歌多",
+    r"万物皆可\s*dj.{0,2}企划",
+    r"听\s*dj\s*[,，]\s*到中国酷狗",
+    r"本歌曲来自.{0,2}飓风计划",
+    r"10亿现金激励.{0,2}千亿流量扶持",
+    r"此歌曲由\s*vemus\s*未音\s*app",
+    r"^[\p{P}\s]*(?:酷狗(?:音乐)?\s*)?黑胶复刻(?:版|计划)?[\p{P}\s]*$",
+    r"此歌曲为没有填词的纯音乐",
+    r"纯音乐\s*[,，]?\s*请(?:您)?欣赏",
+    r"想听的歌在评\s*论区",
+];
+
+/// 翻唱、版权、翻译来源这类声明不可能是歌词，任何位置都删（对齐 Android NOTICE）
+fn is_lyric_notice_text(text: &str) -> bool {
+    static PREFIX: OnceLock<Regex> = OnceLock::new();
+    let lower = text.trim().to_lowercase();
+    LYRIC_NOTICE_PHRASES
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+        || PREFIX
+            .get_or_init(|| Regex::new(r"^(?:©|℗|copyright\s*(?:©|\(c\)))").unwrap())
+            .is_match(&lower)
+}
+
+/// 平台宣传语任何位置都删，但它可能插在任意两句之间，不能作为制作信息块的锚点（对齐 Android PROMOTION）
+fn is_lyric_promotion_text(text: &str) -> bool {
+    static PROMOTION: OnceLock<Regex> = OnceLock::new();
+    PROMOTION
+        .get_or_init(|| Regex::new(&LYRIC_PROMOTION_PATTERNS.join("|")).unwrap())
+        .is_match(&text.trim().to_lowercase())
+}
+
+/// 声明和平台宣传语，不含角色署名
+pub(super) fn is_lyric_notice_or_promotion(text: &str) -> bool {
+    is_lyric_notice_text(text) || is_lyric_promotion_text(text)
+}
+
+/// 整首只剩这类声明（如「纯音乐，请欣赏」）时留着它，免得歌词页被清空；角色署名不在此列
+fn is_retained_notice_when_alone(text: &str) -> bool {
+    is_lyric_notice_or_promotion(text) && !is_lyric_credit_metadata_line(text)
+}
+
+/// 短标签和无分隔符的署名只在连续的制作信息块内过滤；声明和平台宣传语在任何位置都过滤
 pub(super) fn lyric_credit_metadata_mask(texts: &[&str]) -> Vec<bool> {
+    let promotions: Vec<bool> = texts
+        .iter()
+        .map(|text| is_lyric_promotion_text(text))
+        .collect();
     let mut credits: Vec<bool> = texts
         .iter()
-        .map(|text| is_lyric_credit_metadata_line(text))
+        .map(|text| is_lyric_credit_metadata_line(text) || is_lyric_notice_text(text))
         .collect();
     let possible: Vec<bool> = texts
         .iter()
         .zip(&credits)
-        .map(|(text, credit)| *credit || is_possible_contextual_credit(text))
+        .zip(&promotions)
+        .map(|((text, credit), promotion)| {
+            *credit || *promotion || is_possible_contextual_credit(text)
+        })
         .collect();
     let mut start = 0;
     while start < texts.len() {
@@ -346,6 +438,10 @@ pub(super) fn lyric_credit_metadata_mask(texts: &[&str]) -> Vec<bool> {
         start = end;
     }
     credits
+        .into_iter()
+        .zip(promotions)
+        .map(|(credit, promotion)| credit || promotion)
+        .collect()
 }
 
 fn artist_separator_re() -> &'static Regex {
@@ -449,12 +545,28 @@ pub fn sanitize_matched_lines(
     artist: &str,
     album: &str,
 ) -> Vec<LyricLine> {
-    let credits = lyric_credit_metadata_mask(
+    let mut credits = lyric_credit_metadata_mask(
         &lines
             .iter()
             .map(|line| line.text.as_str())
             .collect::<Vec<_>>(),
     );
+    let context = SanitizeContext {
+        title: normalize_text(title),
+        artist_terms: artist_terms(artist),
+        album: normalize_text(album),
+    };
+    // 歌名歌手标题行随后会删掉，不算正文：只剩它和「纯音乐，请欣赏」时要留下的是声明
+    let has_lyric = lines.iter().zip(&credits).any(|(line, credit)| {
+        !credit && !line.text.trim().is_empty() && !is_song_identity_line(line, &context)
+    });
+    if !has_lyric {
+        for (credit, line) in credits.iter_mut().zip(&lines) {
+            if is_retained_notice_when_alone(&line.text) {
+                *credit = false;
+            }
+        }
+    }
     let translation_credits = lyric_credit_metadata_mask(
         &lines
             .iter()
@@ -483,11 +595,6 @@ pub fn sanitize_matched_lines(
             Some(line)
         })
         .collect();
-    let context = SanitizeContext {
-        title: normalize_text(title),
-        artist_terms: artist_terms(artist),
-        album: normalize_text(album),
-    };
     let count = lines.len();
     let keep: Vec<bool> = lines
         .iter()
@@ -839,5 +946,145 @@ mod tests {
         }
         assert_eq!(result[3].translation.as_deref(), Some("词：徐若瑄"));
         assert_eq!(result[3].roman.as_deref(), Some("Lyrics by Alice"));
+    }
+
+    fn lrc(rows: &[&str]) -> String {
+        rows.iter()
+            .enumerate()
+            .map(|(index, text)| format!("[00:{:02}.00]{text}", index * 2))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn sanitized(rows: &[&str], title: &str, artist: &str) -> Vec<String> {
+        texts(&sanitize_matched_lines(
+            parse_auto(&lrc(rows)),
+            title,
+            artist,
+            "",
+        ))
+    }
+
+    #[test]
+    fn notices_and_platform_promotions_are_removed_anywhere() {
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/credit-lines.json")).unwrap();
+        for key in ["notices", "promotions"] {
+            for value in fixtures[key].as_array().unwrap() {
+                let text = value.as_str().unwrap();
+                assert_eq!(
+                    sanitized(&["第一句", text, "第三句"], "Song", "Artist"),
+                    vec!["第一句", "第三句"],
+                    "未过滤声明或宣传语：{text}"
+                );
+            }
+        }
+        for value in fixtures["noticeLookalikes"].as_array().unwrap() {
+            let text = value.as_str().unwrap();
+            assert_eq!(
+                sanitized(&["第一句", text, "第三句"], "Song", "Artist"),
+                vec!["第一句", text, "第三句"],
+                "误伤歌词：{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn kugou_promotions_around_the_song_are_removed_with_the_credit_block() {
+        let lines = sanitized(
+            &[
+                "晴天 - 周杰伦",
+                "作词：周杰伦",
+                "作曲：周杰伦",
+                "酷狗音乐 就是歌多",
+                "本作品已获得独家授权",
+                "故事的小黄花",
+                "酷狗音乐『万物皆可DJ』企划",
+                "从出生那年就飘着",
+                "未经许可 请勿翻唱",
+                "想听的歌在评 论区",
+            ],
+            "晴天",
+            "周杰伦",
+        );
+        assert_eq!(lines, vec!["故事的小黄花", "从出生那年就飘着"]);
+    }
+
+    #[test]
+    fn promotions_bridge_a_credit_block_but_never_anchor_one() {
+        assert_eq!(
+            sanitized(
+                &[
+                    "作词：周杰伦",
+                    "酷狗音乐 就是歌多",
+                    "曲：周杰伦",
+                    "故事的小黄花"
+                ],
+                "晴天",
+                "周杰伦"
+            ),
+            vec!["故事的小黄花"],
+            "宣传语夹在制作信息块里时整块一起删"
+        );
+        assert_eq!(
+            sanitized(
+                &["酷狗音乐 就是歌多", "Lyrics by Alice", "Hello"],
+                "Song",
+                "Artist"
+            ),
+            vec!["Lyrics by Alice", "Hello"],
+            "只有宣传语时含糊署名没有制作信息上下文"
+        );
+        assert_eq!(
+            sanitized(
+                &[
+                    "Hello - it's me",
+                    "酷狗音乐 就是歌多",
+                    "酷狗星曜计划",
+                    "I was wondering"
+                ],
+                "Hello",
+                "Adele"
+            ),
+            vec!["Hello - it's me", "I was wondering"]
+        );
+    }
+
+    #[test]
+    fn a_song_title_line_does_not_count_as_lyrics_next_to_a_lone_notice() {
+        assert_eq!(
+            sanitized(&["Song - Artist", "纯音乐，请欣赏"], "Song", "Artist"),
+            vec!["纯音乐，请欣赏"],
+            "标题行随后会删掉，留下的应是纯音乐提示"
+        );
+        assert_eq!(
+            sanitized(
+                &["Song - Artist", "纯音乐，请欣赏", "正文一", "正文二"],
+                "Song",
+                "Artist"
+            ),
+            vec!["正文一", "正文二"],
+            "有正文时提示和标题行照样删"
+        );
+    }
+
+    #[test]
+    fn a_lone_pure_music_notice_is_kept_but_role_credits_are_not() {
+        assert_eq!(
+            sanitized(&["纯音乐，请欣赏"], "Song", "Artist"),
+            vec!["纯音乐，请欣赏"]
+        );
+        assert_eq!(
+            sanitized(&["作曲：张三", "纯音乐，请欣赏"], "Song", "Artist"),
+            vec!["纯音乐，请欣赏"]
+        );
+        assert_eq!(
+            sanitized(
+                &["作词：某某", "正文一", "正文二", "版权所有"],
+                "Song",
+                "Artist"
+            ),
+            vec!["正文一", "正文二"]
+        );
     }
 }

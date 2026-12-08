@@ -1,11 +1,12 @@
 // 歌词「匹配」：按所选平台搜候选歌词（后端 match_lyrics 打分排序，对齐 Android EditableLyricsMatcher）
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { LyricLine } from '@/types/track'
+import type { LyricOffsetSource } from './lyricOffset'
 import { mapBackendLyrics } from './lyricsFormat'
 import { extractQuotedSongTitle } from './lyricSearchTitle'
 
-/** 平台按 Android 匹配面板的顺序排列（YouTube Music 暂不提供） */
-export const LYRIC_MATCH_SOURCES = ['kugou', 'netease', 'qq', 'lrclib', 'amll_ttml'] as const
+/** 平台按 Android 匹配面板的顺序排列 */
+export const LYRIC_MATCH_SOURCES = ['kugou', 'netease', 'qq', 'lrclib', 'amll_ttml', 'youtube_music'] as const
 export type LyricMatchSource = typeof LYRIC_MATCH_SOURCES[number]
 export type LyricMatchConfidence = 'high' | 'medium' | 'low'
 export type LyricMatchFormat = 'lrc' | 'yrc' | 'ttml' | 'plain'
@@ -24,6 +25,8 @@ export interface LyricMatchResult {
   wordTimed: boolean
   hasTranslation: boolean
   hasRomanization: boolean
+  /** 候选在来源平台上的封面（QQ 音乐、网易云、YouTube Music），其余平台为 null */
+  coverUrl: string | null
   lines: LyricLine[]
 }
 
@@ -37,7 +40,7 @@ export interface LyricMatchRequest {
   sources: LyricMatchSource[]
 }
 
-/** 对齐 Android defaultEditableLyricMatchSources：YouTube 曲目默认不查 AMLL，改查 QQ 和 LRCLIB */
+/** 对齐 Android defaultEditableLyricMatchSources：YouTube 曲目默认不查 AMLL，改查 QQ 和 LRCLIB；YouTube Music 都不默认勾选 */
 export function defaultLyricMatchSources(playbackSource?: string | null): LyricMatchSource[] {
   return playbackSource === 'youtube'
     ? ['kugou', 'netease', 'qq', 'lrclib']
@@ -88,6 +91,7 @@ export function normalizeLyricMatchResults(raw: unknown): LyricMatchResult[] {
       wordTimed: Boolean(value.wordTimed),
       hasTranslation: Boolean(value.hasTranslation),
       hasRomanization: Boolean(value.hasRomanization),
+      coverUrl: typeof value.coverUrl === 'string' && value.coverUrl.trim() ? value.coverUrl : null,
       lines,
     })
   }
@@ -112,8 +116,15 @@ export function lyricMatchSourceTag(source: LyricMatchSource): string {
   switch (source) {
     case 'netease': return 'CLOUD_MUSIC'
     case 'qq': return 'QQ_MUSIC'
+    // 与自动取到的 YouTube 原生歌词同一来源名
+    case 'youtube_music': return 'YOUTUBE'
     default: return source.toUpperCase()
   }
+}
+
+/** 换歌词时判断偏移是否作废用的来源：YouTube Music 和 Android 一样没有单独的默认偏移 */
+export function lyricMatchOffsetSource(source: LyricMatchSource): LyricOffsetSource | 'none' {
+  return source === 'youtube_music' ? 'none' : source
 }
 
 export function formatMatchDuration(ms: number): string {

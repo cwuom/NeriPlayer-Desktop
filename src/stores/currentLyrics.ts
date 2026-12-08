@@ -85,11 +85,10 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   /** 同步载荷中的歌词：null 允许在线获取；空数组表示有意清空或解析失败。 */
   async function materializeSynced(track: TrackInfo, id: number): Promise<LyricLine[] | null> {
     try {
+      // 原文不在解析时清洗：宣传语要留到副轨对齐时认出自己的译文和音译，署名由 displayLines 在对齐后统一过滤
       const synced = await materializeStoredLyrics(
         track.syncPayload,
-        async (content, part) => mapBackendLyrics(await invoke<unknown>('parse_lrc_content', part === 'original'
-          ? { content, title: track.title, artist: track.artist }
-          : { content })),
+        async content => mapBackendLyrics(await invoke<unknown>('parse_lrc_content', { content })),
         error => log.warn('stored translation or romanization not parsed:', summarizeLogError(error)),
       )
       if (synced?.length && id === request) rememberLyricSource(track, readSyncedLyricSource(track.syncPayload))
@@ -256,10 +255,13 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         return
       }
 
+      // 自动取词随逐词偏好变化（YouTube 曲目的跨平台匹配、B 站先取 AMLL），偏好写进在途请求的键
+      const preferWordTimed = settings.preferWordTimedLyrics
       const fetched = await loadLyricsSingleFlight(track, () =>
-        fetchAutomaticLyrics(track, getPlaybackSourceKind(track), settings.preferWordTimedLyrics))
+        fetchAutomaticLyrics(track, getPlaybackSourceKind(track), preferWordTimed), 'baseline', { preferWordTimed })
       if (id !== request) return
       rememberLyricSource(track, fetched.source)
+      rememberAutoSearchTitle(track.id, fetched.searchTitle ?? null)
       lines.value = fetched.lines
       // fetch_lyrics 会先读音频旁的歌词文件，YouTube 曲目还有视频自带歌词，这些都不用核对
       autoMatched.value = fetched.lines.length > 0 && isGuessedLyricSource(fetched.source)

@@ -34,11 +34,7 @@ impl ExternalLyricsClient {
         duration_ms: u64,
         word_only: bool,
     ) -> FetchedLyrics {
-        if title.trim().is_empty()
-            || artist.trim().is_empty()
-            || duration_ms == 0
-            || duration_ms > MAX_TIME_MS
-        {
+        if !lookup_allowed(title, artist, duration_ms) {
             return FetchedLyrics::default();
         }
         if let Ok(Some(lines)) =
@@ -55,6 +51,22 @@ impl ExternalLyricsClient {
         .flatten()
         .unwrap_or_default();
         FetchedLyrics::from(LyricSource::Kugou, kugou)
+    }
+
+    /// 只查 AMLL TTML 的逐字歌词，不回退酷狗：Android 按 QQ 结果补歌词时只并发查 AMLL
+    pub(super) async fn fetch_amll_word_timed(
+        &self,
+        title: &str,
+        artist: &str,
+        duration_ms: u64,
+    ) -> Option<Vec<LyricLine>> {
+        if !lookup_allowed(title, artist, duration_ms) {
+            return None;
+        }
+        tokio::time::timeout(PROVIDER_BUDGET, self.fetch_amll(title, artist, duration_ms))
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn read(
@@ -733,8 +745,16 @@ fn krc_translations(content: &str) -> Option<Vec<String>> {
     )
 }
 
+/// 外部库按歌名、歌手和时长核对身份，三者缺一就不查
+fn lookup_allowed(title: &str, artist: &str, duration_ms: u64) -> bool {
+    !title.trim().is_empty()
+        && !artist.trim().is_empty()
+        && duration_ms > 0
+        && duration_ms <= MAX_TIME_MS
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::io::{Read, Write};
@@ -792,8 +812,18 @@ mod tests {
         );
     }
 
-    type Requests = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
-    fn fixture_server(bodies: Vec<String>) -> (String, Requests, std::thread::JoinHandle<()>) {
+    pub(in crate::lyrics) type Requests = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    /// 按顺序每个连接回一份 200 响应体，并记下完整请求；歌词模块的 HTTP 测试共用
+    pub(in crate::lyrics) fn fixture_server(
+        bodies: Vec<String>,
+    ) -> (String, Requests, std::thread::JoinHandle<()>) {
+        fixture_server_with_status(bodies.into_iter().map(|body| (200, body)).collect())
+    }
+
+    /// 同 fixture_server，但每个响应可以指定状态码
+    pub(in crate::lyrics) fn fixture_server_with_status(
+        replies: Vec<(u16, String)>,
+    ) -> (String, Requests, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
@@ -801,7 +831,7 @@ mod tests {
         let captured = requests.clone();
         let worker = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            for body in bodies {
+            for (status, body) in replies {
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
@@ -846,7 +876,7 @@ mod tests {
                     .push(String::from_utf8(request).unwrap());
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
@@ -958,6 +988,49 @@ mod tests {
         let query: Value =
             serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(query, serde_json::json!({"query":"Hello","type":"title"}));
+    }
+
+    #[tokio::test]
+    async fn external_amll_only_lookup_never_falls_back_to_kugou() {
+        let (base, requests, worker) = fixture_server(vec!["[]".into()]);
+        let client = fixture_client(&base);
+
+        // 身份信息不全时不发请求，下面只应看到一次 AMLL 搜索
+        for (title, artist, duration) in [
+            ("", "Alice", 200_000),
+            ("Hello", " ", 200_000),
+            ("Hello", "Alice", 0),
+        ] {
+            assert!(client
+                .fetch_amll_word_timed(title, artist, duration)
+                .await
+                .is_none());
+        }
+        assert!(client
+            .fetch_amll_word_timed("Hello", "Alice", 200_000)
+            .await
+            .is_none());
+        worker.join().unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /api/search-lyrics "));
+    }
+
+    #[tokio::test]
+    async fn external_amll_only_lookup_returns_word_timed_lines() {
+        let (base, _requests, worker) = fixture_server(vec![
+            r#"[{"file":"timed.ttml","title":"Hello","artist":"Alice"}]"#.into(),
+            r#"<tt><body><p begin="1s" end="200s"><span begin="1s" end="200s">timed</span></p></body></tt>"#.into(),
+        ]);
+
+        let lines = fixture_client(&base)
+            .fetch_amll_word_timed("Hello", "Alice", 200_000)
+            .await
+            .unwrap();
+        worker.join().unwrap();
+
+        assert_eq!(lines[0].text, "timed");
+        assert!(has_word_timing(&lines));
     }
 
     #[test]

@@ -184,10 +184,65 @@ export function isLyricCreditMetadataLine(text: string, hasContext = false): boo
   return isContributorList(name)
 }
 
-/** 含糊标签必须与明确的制作署名组成连续信息块 */
+const LYRIC_NOTICE_PHRASES = [
+  '未经著作权人', '未經著作權人', '不得翻唱', '不得翻录', '不得翻錄', '请勿翻唱', '請勿翻唱', '禁止翻唱',
+  '严禁翻唱', '不得转载', '禁止转载', '不得商用', '禁止商用', '版权所有', '版權所有', '享有本翻译作品',
+  '翻译作品的著作权', '歌词翻译由', '大模型提供', '歌词贡献者', '翻译贡献者', 'all rights reserved',
+  'unauthorized reproduction',
+]
+const LYRIC_NOTICE_PREFIX_RE = /^(?:©|℗|copyright\s*(?:©|\(c\)))/u
+/** 与后端 LYRIC_PROMOTION_PATTERNS 同一组规则，输入已转小写 */
+const LYRIC_PROMOTION_RE = new RegExp([
+  '未经[^\\s\\p{P}]{0,12}?(?:许可|授权|同意|允许)[\\s\\p{P}]*(?:(?:不得|禁止|请勿|严禁|切勿)[^\\s不]{0,12}?(?:翻唱|翻录|使用|转载|转发|商用|商业|复制|传播|改编|盗用|盗版|下载|发布|录制|用于)|(?:翻唱|翻录|盗版|侵权)必究)',
+  '本作品声明.*?著作权权利保留.*?不得',
+  '本作品[^\\s\\p{P}]{0,20}授权',
+  '^[\\p{P}\\s]*(?:本(?:歌曲|单曲|专辑|录音))?已获得[^\\s\\p{P}]{0,20}授权',
+  '版权所有\\s*未经\\s*许可\\s*请勿\\s*使用',
+  '本字幕由\\s*tme\\s*ai\\s*技术生成',
+  '部分素材源自网络',
+  '酷我音乐.*?特别出品',
+  '酷狗.*?星曜计划',
+  '星曜计划.*?企划',
+  '酷狗.*?国潮',
+  '听国潮.*?酷狗',
+  '酷狗音乐.*?就是歌多',
+  '万物皆可\\s*dj.{0,2}企划',
+  '听\\s*dj\\s*[,，]\\s*到中国酷狗',
+  '本歌曲来自.{0,2}飓风计划',
+  '10亿现金激励.{0,2}千亿流量扶持',
+  '此歌曲由\\s*vemus\\s*未音\\s*app',
+  '^[\\p{P}\\s]*(?:酷狗(?:音乐)?\\s*)?黑胶复刻(?:版|计划)?[\\p{P}\\s]*$',
+  '此歌曲为没有填词的纯音乐',
+  '纯音乐\\s*[,，]?\\s*请(?:您)?欣赏',
+  '想听的歌在评\\s*论区',
+].join('|'), 'u')
+
+/** 翻唱、版权、翻译来源这类声明不可能是歌词，任何位置都删 */
+function isLyricNoticeText(text: string): boolean {
+  const lower = text.trim().toLowerCase()
+  return LYRIC_NOTICE_PHRASES.some(phrase => lower.includes(phrase)) || LYRIC_NOTICE_PREFIX_RE.test(lower)
+}
+
+/** 平台宣传语任何位置都删，但可能插在任意两句之间，不能作为制作信息块的锚点 */
+function isLyricPromotionText(text: string): boolean {
+  return LYRIC_PROMOTION_RE.test(text.trim().toLowerCase())
+}
+
+/** 声明和平台宣传语，不含角色署名 */
+function isLyricNoticeOrPromotion(text: string): boolean {
+  return isLyricNoticeText(text) || isLyricPromotionText(text)
+}
+
+/** 整首只剩这类声明（如「纯音乐，请欣赏」）时留着它，免得歌词页被清空；角色署名不在此列 */
+function isRetainedNoticeWhenAlone(text: string): boolean {
+  return isLyricNoticeOrPromotion(text) && !isLyricCreditMetadataLine(text)
+}
+
+/** 含糊标签必须与明确的制作署名组成连续信息块；声明和平台宣传语在任何位置都过滤 */
 function lyricCreditMetadataMask(texts: string[]): boolean[] {
-  const credits = texts.map(text => isLyricCreditMetadataLine(text))
-  const possible = texts.map((text, index) => credits[index] || isLyricCreditMetadataLine(text, true))
+  const promotions = texts.map(isLyricPromotionText)
+  const credits = texts.map(text => isLyricCreditMetadataLine(text) || isLyricNoticeText(text))
+  const possible = texts.map((text, index) => credits[index] || promotions[index] || isLyricCreditMetadataLine(text, true))
   let start = 0
   while (start < texts.length) {
     if (!possible[start]) { start++; continue }
@@ -196,7 +251,7 @@ function lyricCreditMetadataMask(texts: string[]): boolean[] {
     if (credits.slice(start, end).some(Boolean)) credits.fill(true, start, end)
     start = end
   }
-  return credits
+  return credits.map((credit, index) => credit || promotions[index])
 }
 
 const LEADING_METADATA_SCAN_LINES = 8
@@ -238,12 +293,34 @@ function songIdentityContext(track: Pick<TrackInfo, 'title' | 'artist'> & Partia
   return { exact, shortened }
 }
 
+type SongIdentities = ReturnType<typeof songIdentityContext>
+
+/** 「歌名 - 歌手」这类标题行：某个分隔符两侧正好是歌名和歌手（或专辑） */
+function isSongIdentityText(text: string, identities: SongIdentities | null): boolean {
+  if (!identities) return false
+  for (const separator of text.matchAll(/[-－–—/／|]/gu)) {
+    const left = normalizeLyricIdentity(text.slice(0, separator.index))
+    const right = normalizeLyricIdentity(text.slice(separator.index + 1))
+    const identity = `${left}\u0000${right}`
+    if (identities.exact.has(identity) || identities.shortened.has(identity)) return true
+  }
+  return false
+}
+
 /** 只生成显示结果，保留原始歌词及正文的逐字时间轴 */
 export function filterLyricCreditMetadataLines(
   lines: LyricLine[],
   track?: (Pick<TrackInfo, 'title' | 'artist'> & Partial<Pick<TrackInfo, 'album'>>) | null,
 ): LyricLine[] {
-  const credits = lyricCreditMetadataMask(lines.map(line => line.text.trim() || line.words.map(word => word.text).join('')))
+  const texts = lines.map(line => line.text.trim() || line.words.map(word => word.text).join(''))
+  const credits = lyricCreditMetadataMask(texts)
+  const identities = track ? songIdentityContext(track) : null
+  // 歌名歌手标题行随后会删掉，不算正文：只剩它和「纯音乐，请欣赏」时要留下的是声明
+  if (!texts.some((text, index) => !credits[index] && text.trim() && !isSongIdentityText(text, identities))) {
+    texts.forEach((text, index) => {
+      if (isRetainedNoticeWhenAlone(text)) credits[index] = false
+    })
+  }
   const translationCredits = lyricCreditMetadataMask(lines.map(line => line.translation || ''))
   const romanCredits = lyricCreditMetadataMask(lines.map(line => line.roman || ''))
   const displayed = lines.flatMap((line, index) => {
@@ -257,19 +334,10 @@ export function filterLyricCreditMetadataLines(
       roman: hasCreditRoman ? undefined : line.roman,
     }]
   })
-  if (!track) return displayed
-  const identities = songIdentityContext(track)
+  if (!identities) return displayed
   const body = displayed.filter((line, index) => {
     if (index >= LEADING_METADATA_SCAN_LINES && index + TRAILING_METADATA_SCAN_LINES < displayed.length) return true
-    const text = line.text.trim() || line.words.map(word => word.text).join('')
-    if (!/[-－–—/／|]/u.test(text)) return true
-    for (const separator of text.matchAll(/[-－–—/／|]/gu)) {
-      const left = normalizeLyricIdentity(text.slice(0, separator.index))
-      const right = normalizeLyricIdentity(text.slice(separator.index + 1))
-      const identity = `${left}\u0000${right}`
-      if (identities.exact.has(identity) || identities.shortened.has(identity)) return false
-    }
-    return true
+    return !isSongIdentityText(line.text.trim() || line.words.map(word => word.text).join(''), identities)
   })
   return body.some(line => line.text.trim() || line.words.some(word => word.text.trim())) ? body : displayed
 }
@@ -318,6 +386,94 @@ function decideTranslationForLine(line: TimedSpan, next: TimedSpan | undefined, 
   return matches ? 'match' : 'stop'
 }
 
+function lyricStartMs(line: LyricLine): number {
+  return Number(line.startMs) || 0
+}
+
+/** 副轨行和它是否参与配对。制作信息、空行先被排除，但位置要留着：声明的对应行按同刻位置配对 */
+interface SecondarySlot {
+  line: LyricLine
+  kept: boolean
+}
+
+/**
+ * 原文里排除掉的声明、宣传语在副轨里常有同一时间戳的对应行（如宣传语的拼音），要一起丢掉，
+ * 否则它会顺延配给下一句正文，后面的副轨整体错位。整首都被排除时原文行照常接收副轨；
+ * 角色署名不在此列，翻译轨时间戳不准时署名时刻的翻译仍要能落到下一句正文
+ */
+function dropSecondaryLinesOfNotices(slots: SecondarySlot[], lines: LyricLine[], credits: boolean[]): LyricLine[] {
+  const kept = () => slots.filter(slot => slot.kept).map(slot => slot.line)
+  if (credits.every(Boolean)) return kept()
+  // 时间戳 → 同刻各行（原文顺序）
+  const moments = new Map<number, MomentSlot[]>()
+  lines.forEach((line, index) => {
+    const start = lyricStartMs(line)
+    moments.set(start, [...moments.get(start) ?? [], momentSlotOf(line, credits[index])])
+  })
+  const bodyMoments = [...moments]
+    .map(([start, moment]): [number, number] => [start, moment.filter(slot => slot === 'body').length])
+    .filter(([, body]) => body > 0)
+    .sort((a, b) => a[0] - b[0])
+  const dropped: number[] = []
+  for (const [start, moment] of moments) {
+    if (!moment.includes('notice')) continue
+    const secondary = slots.flatMap((slot, index) => lyricStartMs(slot.line) === start ? [index] : [])
+    dropped.push(...(moment.includes('body')
+      ? sharedNoticeCounterparts(moment, secondary, slots)
+      : loneNoticeCounterparts(start, bodyMoments, secondary, slots)))
+  }
+  dropped.forEach(index => { slots[index].kept = false })
+  return kept()
+}
+
+type MomentSlot = 'body' | 'notice' | 'credit'
+
+function momentSlotOf(line: LyricLine, credit: boolean): MomentSlot {
+  if (!credit) return 'body'
+  return isLyricNoticeOrPromotion(line.text || '') ? 'notice' : 'credit'
+}
+
+/**
+ * 只有声明的时刻：副轨同刻的行不一定属于声明，翻译轨整体提前时它其实是下一句正文的翻译。
+ * 数一数从这一刻到下一句正文（以它与再下一句的中点为界）之间的副轨行，比那句正文多出几行才丢几行
+ */
+function loneNoticeCounterparts(
+  start: number,
+  bodyMoments: Array<[number, number]>,
+  secondary: number[],
+  slots: SecondarySlot[],
+): number[] {
+  const upcoming = bodyMoments.filter(([moment]) => moment > start)
+  const body = upcoming[0]?.[1] ?? 0
+  const end = upcoming.length > 1 ? upcoming[0][0] + (upcoming[1][0] - upcoming[0][0]) / 2 : Infinity
+  const nearby = slots.filter(slot => slot.kept && lyricStartMs(slot.line) >= start && lyricStartMs(slot.line) < end).length
+  return secondary.filter(index => slots[index].kept).slice(0, Math.max(0, nearby - body))
+}
+
+/**
+ * 声明与正文同刻：照主循环的组尾对齐，把落在声明位置上的副轨行挑出来（位置按预过滤前算），
+ * 但副轨行数只多出正文多少就最多挑多少，免得正文分不到
+ */
+function sharedNoticeCounterparts(moment: MomentSlot[], secondary: number[], slots: SecondarySlot[]): number[] {
+  const aligned = alignedMomentSlots(moment, secondary, slots)
+  const body = aligned.filter(slot => slot === 'body').length
+  const surplus = secondary.filter(index => slots[index].kept).length - body
+  const paired = Math.min(secondary.length, aligned.length)
+  // 两组都取组尾：副轨同刻行多于原文时，多出的在组头
+  const pairedSlots = aligned.slice(aligned.length - paired)
+  const pairedSecondary = secondary.slice(secondary.length - paired)
+  const picked: number[] = []
+  for (let offset = paired - 1; offset >= 0 && picked.length < surplus; offset--) {
+    if (pairedSlots[offset] === 'notice' && slots[pairedSecondary[offset]].kept) picked.push(pairedSecondary[offset])
+  }
+  return picked
+}
+
+/** 副轨同刻留着署名之类的不参与行时，原文署名也照样占位，两边位置才对得上；副轨没有这类行时原文署名不占位 */
+function alignedMomentSlots(moment: MomentSlot[], secondary: number[], slots: SecondarySlot[]): MomentSlot[] {
+  return secondary.some(index => !slots[index].kept) ? moment : moment.filter(slot => slot !== 'credit')
+}
+
 /**
  * 翻译行 → 原文行下标，移植 Android matchTranslationsToLineIndices
  *
@@ -331,13 +487,17 @@ export function matchTranslationsToLineIndices(
 ): Map<number, string> {
   const matches = new Map<number, string>()
   if (!lines.length || !translations.length) return matches
-  const translationCredits = lyricCreditMetadataMask(translations.map(line => line.text || ''))
-  const effective = translations
-    .filter((tl, index) => (tl.text || '').trim() && !translationCredits[index])
-    .sort((a, b) => (Number(a.startMs) || 0) - (Number(b.startMs) || 0))
-  if (!effective.length) return matches
   // 原文里的制作信息行不接收翻译：它常紧挨着第一句正文，会把第一句的翻译抢走
   const credits = lyricCreditMetadataMask(lines.map(line => line.text || ''))
+  const translationCredits = lyricCreditMetadataMask(translations.map(line => line.text || ''))
+  const effective = dropSecondaryLinesOfNotices(
+    translations
+      .map((line, index) => ({ line, kept: Boolean((line.text || '').trim()) && !translationCredits[index] }))
+      .sort((a, b) => lyricStartMs(a.line) - lyricStartMs(b.line)),
+    lines,
+    credits,
+  )
+  if (!effective.length) return matches
   const bodyIndices = lines.map((_, index) => index).filter(index => !credits[index])
   const candidates = bodyIndices.length ? bodyIndices : lines.map((_, index) => index)
   const spans = candidates.map(index => lineSpan(lines[index]))

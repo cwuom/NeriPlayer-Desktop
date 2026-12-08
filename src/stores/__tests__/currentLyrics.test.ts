@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import type { LyricLine, TrackInfo } from '@/types/track'
 import { lyricSourceOf, rememberLyricSource } from '@/modules/lyrics/lyricSource'
+import { autoSearchTitleOf } from '@/modules/lyrics/autoLyricConfirm'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
-interface Fetched { lines: LyricLine[]; source: string }
+interface Fetched { lines: LyricLine[]; source: string; searchTitle?: string | null }
 
 interface PlayerStub {
   hasPlaybackSession: boolean
@@ -31,9 +32,10 @@ const mocks = vi.hoisted(() => ({
   settings: null as SettingsStub | null,
   cached: [] as Array<(track: TrackInfo) => LyricLine[] | null>,
   saved: [] as Array<[string, string[]]>,
-  automatic: null as null | ((track: TrackInfo) => Promise<{ lines: LyricLine[]; source: string }>),
+  automatic: null as null | ((track: TrackInfo, preferWordTimed: boolean) => Promise<{ lines: LyricLine[]; source: string; searchTitle?: string | null }>),
   preferred: null as null | ((track: TrackInfo, source: string) => Promise<{ lines: LyricLine[]; source: string } | null>),
   subtitles: null as null | ((track: TrackInfo) => Promise<{ lines: LyricLine[]; source: string } | null>),
+  flights: [] as unknown[][],
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -56,10 +58,13 @@ vi.mock('@/modules/lyrics/lyricsCache', () => ({
 }))
 vi.mock('@/modules/lyrics/lyricsRequest', () => ({
   hasWordTimedLyrics: (lines: LyricLine[]) => lines.some(line => line.words.length > 0),
-  loadLyricsSingleFlight: (_track: TrackInfo, load: () => Promise<unknown>) => load(),
+  loadLyricsSingleFlight: (_track: TrackInfo, load: () => Promise<unknown>, mode?: string, settings?: unknown) => {
+    mocks.flights.push([mode, settings])
+    return load()
+  },
 }))
 vi.mock('@/modules/lyrics/lyricsFetch', () => ({
-  fetchAutomaticLyrics: (track: TrackInfo) => mocks.automatic!(track),
+  fetchAutomaticLyrics: (track: TrackInfo, _source: string | null, preferWordTimed: boolean) => mocks.automatic!(track, preferWordTimed),
   fetchPreferredSourceLyrics: (track: TrackInfo, source: string) => mocks.preferred!(track, source),
   fetchNeteaseRomanization: async () => null,
   fetchWordTimedLyrics: async () => ({ lines: [], source: 'amll_ttml' }),
@@ -119,6 +124,7 @@ describe('currentLyrics store', () => {
     mocks.automatic = async target => ({ lines: lines(`auto ${target.id}`), source: 'netease' })
     mocks.preferred = async () => null
     mocks.subtitles = async () => null
+    mocks.flights = []
     setActivePinia(createPinia())
   })
 
@@ -141,6 +147,21 @@ describe('currentLyrics store', () => {
     expect(store.loading).toBe(false)
     expect(mocks.saved).toEqual([['netease:1', ['auto netease:1']]])
     expect(lyricSourceOf(track('netease:1'))).toBe('netease')
+  })
+
+  it('keys the automatic request by the word-timed preference so a toggle does not reuse the old one', async () => {
+    playing(track('youtube:1'))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+
+    settings.preferWordTimedLyrics = true
+    await flushPromises()
+
+    expect(mocks.flights.filter(([mode]) => mode === 'baseline')).toEqual([
+      ['baseline', { preferWordTimed: false }],
+      ['baseline', { preferWordTimed: true }],
+    ])
   })
 
   it('stays empty without a playback session', async () => {
@@ -189,11 +210,42 @@ describe('currentLyrics store', () => {
     parsed.resolve([{ start_ms: 1000, duration_ms: 500, text: 'synced', words: [] }])
     await flushPromises()
 
-    expect(router.callsOf('parse_lrc_content')[0].args).toEqual({ content: '[00:01.00]synced', title: 'title netease:1', artist: 'artist' })
+    expect(router.callsOf('parse_lrc_content')[0].args).toEqual({ content: '[00:01.00]synced' })
     expect(texts(store)).toEqual(['synced'])
     expect(store.lines[0].startMs).toBe(1000)
     expect(store.loading).toBe(false)
     expect(lyricSourceOf(player.currentTrack)).toBe('qq')
+  })
+
+  it('aligns stored secondary tracks before credit lines are removed from the original', async () => {
+    const promotion = '酷狗音乐 就是歌多'
+    // 照后端 parse_lrc_content 的行为：带歌名歌手时会把宣传语之类的署名行清洗掉
+    router.on('parse_lrc_content', (args?: Record<string, unknown>) => String(args?.content ?? '')
+      .split('\n')
+      .map(row => /^\[(\d+):(\d+)\.(\d+)\](.*)$/.exec(row)!)
+      .map(([, minutes, seconds, hundredths, text]) => ({
+        start_ms: Number(minutes) * 60_000 + Number(seconds) * 1000 + Number(hundredths) * 10,
+        duration_ms: 2000,
+        text,
+        words: [],
+      }))
+      .filter(row => !(args?.title && row.text === promotion)))
+    playing(track('qq:1', {
+      syncPayload: {
+        matchedLyric: `[00:00.00]${promotion}\n[00:00.00]你好\n[00:02.00]再见`,
+        matchedTranslatedLyric: '[00:00.00]Kugou Music has every song\n[00:00.00]Hello\n[00:02.00]Goodbye',
+        matchedRomanizedLyric: '[00:00.00]ku gou yin yue jiu shi ge duo\n[00:00.00]ni hao\n[00:02.00]zai jian',
+        matchedLyricSource: 'QQ_MUSIC',
+      },
+    }))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+
+    expect(store.lines.map(item => [item.text, item.translation, item.roman])).toEqual([
+      ['你好', 'Hello', 'ni hao'],
+      ['再见', 'Goodbye', 'zai jian'],
+    ])
   })
 
   it('keeps lyrics that the user deliberately cleared', async () => {
@@ -311,6 +363,28 @@ describe('currentLyrics store', () => {
     await flushPromises()
     expect(texts(store)).toEqual(['cached auto'])
     expect(store.autoMatched).toBe(true)
+  })
+
+  it('publishes the search title together with the lyrics and not from a superseded request', async () => {
+    const lineTimed = deferred<Fetched>()
+    mocks.automatic = async (_target, preferWordTimed) => (preferWordTimed
+      ? { lines: lines('amll'), source: 'amll_ttml', searchTitle: '夜航星' }
+      : lineTimed.promise)
+    playing(track('bilibili:BV-title', { source: 'bilibili', title: '【洛天依】《夜航星》PV' }))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+
+    // 关着逐词偏好的请求还在路上时打开偏好，新请求先拿到按书名号歌名搜到的歌词
+    settings.preferWordTimedLyrics = true
+    await flushPromises()
+    expect(texts(store)).toEqual(['amll'])
+    expect(autoSearchTitleOf('bilibili:BV-title')).toBe('夜航星')
+
+    lineTimed.resolve({ lines: lines('line timed'), source: 'netease', searchTitle: null })
+    await flushPromises()
+    expect(texts(store)).toEqual(['amll'])
+    expect(autoSearchTitleOf('bilibili:BV-title')).toBe('夜航星')
   })
 
   it('does not ask about sidecar files or YouTube lyrics found by fetch_lyrics', async () => {

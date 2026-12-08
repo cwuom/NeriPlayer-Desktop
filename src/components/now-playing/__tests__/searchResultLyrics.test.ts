@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { lyricSourceForPlatform, parseLyricsFromSearchResult } from '../searchResultLyrics'
+import type { QqSongLyrics } from '@/modules/lyrics/lyricsFetch'
+import { loadQqSearchResultLyrics, lyricSourceForPlatform, parseLyricsFromSearchResult } from '../searchResultLyrics'
 
 describe('lyricSourceForPlatform', () => {
   it('uses the Android platform names for NetEase and QQ', () => {
@@ -57,5 +58,66 @@ describe('parseLyricsFromSearchResult', () => {
 
   it('returns null when the result carries no lyrics', async () => {
     expect(await parseLyricsFromSearchResult({ title: 'song' }, vi.fn(async () => []))).toBeNull()
+  })
+})
+
+describe('loadQqSearchResultLyrics', () => {
+  const result = { id: 'qq:mid', source: 'qq', title: '歌名', artist: 'A / B', duration_ms: 200_000 }
+  const parseLrc = vi.fn(async (content: string) => [{ start_ms: 1000, duration_ms: 500, text: content, words: [] }])
+
+  it('fetches the selected song and keeps the QQ lyric with its translation', async () => {
+    const fetchQq = vi.fn(async (): Promise<QqSongLyrics> => ({
+      lyric: '原文', translatedLyric: '翻译', wordTimed: { source: null, lines: [] },
+    }))
+
+    const loaded = await loadQqSearchResultLyrics(result, 'mid', false, fetchQq, parseLrc)
+
+    expect(fetchQq).toHaveBeenCalledWith({
+      songMid: 'mid', title: '歌名', artist: 'A / B', durationMs: 200_000, preferWordTimed: false,
+    })
+    expect(loaded?.rawLyric).toBe('原文')
+    expect(loaded?.rawTranslated).toBe('翻译')
+    expect(loaded?.source).toBeUndefined()
+    expect(loaded?.lines[0]).toMatchObject({ text: '原文', translation: '翻译' })
+  })
+
+  it('uses AMLL word timing as a whole without the QQ translation', async () => {
+    const lines = [{
+      startMs: 1000, durationMs: 1000, text: '歌词', translation: undefined,
+      words: [{ startMs: 1000, durationMs: 1000, text: '歌词' }],
+    }]
+    const fetchQq = vi.fn(async (): Promise<QqSongLyrics> => ({
+      lyric: null, translatedLyric: null, wordTimed: { source: 'amll_ttml', lines },
+    }))
+
+    const loaded = await loadQqSearchResultLyrics(result, 'mid', true, fetchQq, parseLrc)
+
+    expect(loaded).toEqual({
+      lines, rawLyric: '[1000,1000](1000,1000,0)歌词', rawTranslated: null, rawRomanized: null, source: 'AMLL_TTML',
+    })
+  })
+
+  it('keeps the translation and romanization that come with the AMLL lyrics so they survive a reload', async () => {
+    const lines = [{
+      startMs: 1000, durationMs: 1000, text: '歌词', translation: 'lyric', roman: 'ge ci',
+      words: [{ startMs: 1000, durationMs: 1000, text: '歌词' }],
+    }]
+    const fetchQq = vi.fn(async (): Promise<QqSongLyrics> => ({
+      lyric: '原文', translatedLyric: 'QQ 翻译', wordTimed: { source: 'amll_ttml', lines },
+    }))
+
+    const loaded = await loadQqSearchResultLyrics(result, 'mid', true, fetchQq, parseLrc)
+
+    expect(loaded?.rawTranslated).toBe('[00:01.00]lyric')
+    expect(loaded?.rawRomanized).toBe('[00:01.00]ge ci')
+    expect(loaded?.lines).toBe(lines)
+  })
+
+  it('reports no lyrics when QQ has neither lyric nor word timing', async () => {
+    const fetchQq = vi.fn(async (): Promise<QqSongLyrics> => ({
+      lyric: null, translatedLyric: null, wordTimed: { source: null, lines: [] },
+    }))
+
+    expect(await loadQqSearchResultLyrics(result, 'mid', true, fetchQq, parseLrc)).toBeNull()
   })
 })

@@ -69,8 +69,8 @@ const {
   lyricMatchTarget, lyricMatchSession, openLyricMatch, leaveLyricMatch, onLyricMatchPicked,
 } = useLyricsEditing(context)
 const {
-  searchQuery, searchResults, isSearching, infoSearchPlatform, infoApplyCandidate, applyInfoFields, infoSearched,
-  fieldPickerRef, openInfoSearch, selectInfoSearchPlatform, doSearch, applySearchResult, confirmApplySearchResult,
+  searchQuery, searchResults, isSearching, infoSearchPlatform, infoApplyCandidate, isApplyingInfo, applyInfoFields, infoSearched,
+  infoSearchFailed, fieldPickerRef, openInfoSearch, selectInfoSearchPlatform, doSearch, applySearchResult, confirmApplySearchResult,
   editTitle, editArtist, editCoverUrl, openEditInfo, saveEditInfo, restoreInfo,
 } = useTrackInfoEditing(context)
 const {
@@ -528,6 +528,7 @@ async function switchQuality(key: string) {
             </button>
           </div>
           <div v-if="isSearching" class="np-more-status">{{ t('player.searching') }}</div>
+          <div v-else-if="infoSearchFailed" class="np-more-status">{{ t('explore.search_failed') }}</div>
           <div v-else-if="infoSearched && searchResults.length === 0" class="np-more-status">{{ t('player.no_results') }}</div>
           <div class="np-more-search-results" :class="{ compact: !!infoApplyCandidate }">
             <button
@@ -577,7 +578,7 @@ async function switchQuality(key: string) {
               </label>
             </div>
             <div class="np-more-form-actions compact">
-              <button class="np-more-form-btn primary" @click="confirmApplySearchResult">
+              <button class="np-more-form-btn primary" :disabled="isApplyingInfo" @click="confirmApplySearchResult">
                 <span class="material-symbols-rounded">check</span>
                 {{ t('player.apply_selection') }}
               </button>

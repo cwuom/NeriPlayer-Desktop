@@ -44,8 +44,9 @@ const fetchModule = await loadModule('../src/modules/lyrics/lyricsFetch.ts', {
 const { fetchAutomaticLyrics, fetchLyricsArgsFor } = fetchModule
 
 assert.deepEqual(fetchLyricsArgsFor({ id: 'netease:42', title: 'T', artist: 'A', durationMs: 183_900 }), {
-  title: 'T', artist: 'A', durationSecs: 183, audioPath: null, neteaseId: 42, qqSongMid: null, youtubeVideoId: null,
+  title: 'T', artist: 'A', durationSecs: 183, audioPath: null, neteaseId: 42, qqSongMid: null, youtubeVideoId: null, album: null,
 })
+assert.equal(fetchLyricsArgsFor({ id: 'youtube:v1', title: 'T', artist: 'A', album: 'Album' }).album, 'Album')
 assert.equal(fetchLyricsArgsFor({ id: 'qq:003abc', title: 'T', artist: 'A' }).qqSongMid, '003abc')
 assert.equal(fetchLyricsArgsFor({ id: 'youtube:dQw4w9', title: 'T', artist: 'A' }).youtubeVideoId, 'dQw4w9')
 assert.equal(fetchLyricsArgsFor({ id: 'netease:abc', title: 'T', artist: 'A' }).neteaseId, null, 'non-numeric NetEase ids must not become NaN')
@@ -72,7 +73,7 @@ assert.equal((await fetchAutomaticLyrics(quotedVideo, 'bilibili', false)).source
 assert.deepEqual(invocations.map(([, args]) => args.title), ['歌行四方', quotedVideo.title], 'original title remains the fallback query')
 invocations.length = 0
 fetchLyricsResult = () => ({ lines: [] })
-assert.deepEqual(await fetchAutomaticLyrics(quotedVideo, 'bilibili', false), { source: null, lines: [] })
+assert.deepEqual(await fetchAutomaticLyrics(quotedVideo, 'bilibili', false), { source: null, lines: [], searchTitle: null })
 invocations.length = 0
 await fetchAutomaticLyrics({ id: 'netease:8', title: '凉凉《三生三世》', artist: 'A' }, 'netease', false)
 assert.deepEqual(invocations.map(([, args]) => args.title), ['凉凉《三生三世》'], 'platform ids keep the official title')
@@ -81,8 +82,11 @@ fetchLyricsResult = () => ({ source: 'netease', lines: plain })
 // 预取判定顺序与正在播放页一致
 function prefetchRuntime(state = {}) {
   const calls = []
+  const flights = []
   const sources = new Map(Object.entries(state.sources ?? {}))
+  const searchTitles = new Map()
   const deps = {
+    './autoLyricConfirm': { rememberAutoSearchTitle: (id, title) => { searchTitles.set(id, title) } },
     './biliSubtitleLoader': { biliSubtitleRevision: { value: 0 }, loadBiliSubtitleLyrics: async () => ({ lines: [] }) },
     './lyricsCache': {
       readCachedLyrics: async track => { calls.push('cache-read'); return state.cached ? { lines: state.cached, source: sources.get(track.id) ?? null } : null },
@@ -95,13 +99,13 @@ function prefetchRuntime(state = {}) {
     },
     './lyricsFormat': { resolveStoredLyricStateFromPayload: payload => ({ kind: payload?.kind ?? 'absent' }) },
     './lyricOffset': { normalizeLyricSource: value => value ?? null },
-    './lyricsRequest': { loadLyricsSingleFlight: (_, loader) => loader() },
+    './lyricsRequest': { loadLyricsSingleFlight: (_, loader, mode, settings) => { flights.push([mode, settings]); return loader() } },
     './lyricSource': {
       lyricSourceOf: track => sources.get(track.id) ?? null,
       rememberLyricSource: (track, source) => { calls.push(['remember', source]); sources.set(track.id, source) },
     },
   }
-  return { calls, deps }
+  return { calls, flights, deps, searchTitles }
 }
 const options = (defaultLyricSource = 'automatic') => ({ playbackSource: 'netease', defaultLyricSource, preferWordTimed: true })
 const track = { id: 'netease:1', source: 'netease', title: 'T', artist: 'A', durationMs: 60_000 }
@@ -125,6 +129,29 @@ const track = { id: 'netease:1', source: 'netease', title: 'T', artist: 'A', dur
   const { prefetchTrackLyrics } = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', r.deps)
   assert.equal(await prefetchTrackLyrics(track, options()), 'fetched')
   assert.deepEqual(r.calls, ['cache-read', 'automatic', ['cache-write', 'netease', 1]])
+}
+{
+  // 预取和正在播放页按同一个逐词偏好合并在途的自动取词
+  const r = prefetchRuntime()
+  const { prefetchTrackLyrics } = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', r.deps)
+  await prefetchTrackLyrics(track, options())
+  await prefetchTrackLyrics(track, { ...options(), preferWordTimed: false })
+  assert.deepEqual(r.flights, [['baseline', { preferWordTimed: true }], ['baseline', { preferWordTimed: false }]])
+}
+{
+  // 搜索歌名与歌词一起在有效性检查之后才记下，过期的预取不能改掉它
+  const automatic = { source: 'netease', lines: plain, searchTitle: '歌行四方' }
+  const r = prefetchRuntime({ automatic })
+  const { prefetchTrackLyrics } = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', r.deps)
+  assert.equal(await prefetchTrackLyrics(track, options()), 'fetched')
+  assert.equal(r.searchTitles.get(track.id), '歌行四方')
+
+  let current = true
+  const stale = prefetchRuntime()
+  stale.deps['./lyricsFetch'].fetchAutomaticLyrics = async () => { current = false; return automatic }
+  const superseded = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', stale.deps)
+  assert.equal(await superseded.prefetchTrackLyrics(track, { ...options(), isCurrent: () => current }), 'skipped')
+  assert.ok(!stale.searchTitles.has(track.id), 'a superseded prefetch must not publish its search title')
 }
 {
   const r = prefetchRuntime({ automatic: { source: null, lines: [] } })
