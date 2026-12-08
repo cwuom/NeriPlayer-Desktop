@@ -56,7 +56,7 @@ pub fn is_transient_h2_stream_reset(error: &(dyn std::error::Error + 'static)) -
     false
 }
 
-/// 每个平台最近一次确认「主路由不通、兜底路由能通」的时间
+/// 每个平台的路由结论
 ///
 /// 按 FallbackHttp 的 target 而不是主机名记：API 与 CDN 主机不同，而直链常绑定解析时的出口，
 /// 取流和下载要按平台沿用 API 实际走通的那条路
@@ -64,7 +64,16 @@ pub fn is_transient_h2_stream_reset(error: &(dyn std::error::Error + 'static)) -
 struct RouteMemory {
     /// 每次清空加一；通道构造时记下，代理设置改了之后，旧通道在途请求得出的结论不再写回
     epoch: AtomicU64,
-    fallback_since: parking_lot::Mutex<HashMap<&'static str, Instant>>,
+    routes: parking_lot::Mutex<Routes>,
+}
+
+#[derive(Default)]
+struct Routes {
+    /// 最近一次确认「主路由不通、兜底路由能通」的时间，只决定 API 请求先试哪条路
+    fallback_since: HashMap<&'static str, Instant>,
+    /// 最近一次请求实际走通的路由，不随上面的记忆过期：预取的直链常在记忆过期后才取流，
+    /// 这时还没有 API 请求重新探测主路由，取流要沿用解析它时走通的那条路
+    last_worked: HashMap<&'static str, Route>,
 }
 
 impl RouteMemory {
@@ -73,37 +82,49 @@ impl RouteMemory {
     }
 
     fn prefers_fallback(&self, target: &str, now: Instant) -> bool {
-        self.fallback_since
+        self.routes
             .lock()
+            .fallback_since
             .get(target)
             .is_some_and(|since| now.saturating_duration_since(*since) < ROUTE_MEMORY_TTL)
     }
 
+    fn last_worked_on_fallback(&self, target: &str) -> bool {
+        self.routes.lock().last_worked.get(target) == Some(&Route::Fallback)
+    }
+
     fn remember(&self, target: &'static str, fallback_works: bool, epoch: u64, now: Instant) {
-        let mut routes = self.fallback_since.lock();
+        let mut routes = self.routes.lock();
         if epoch != self.epoch() {
             return;
         }
         if fallback_works {
-            routes.insert(target, now);
+            routes.fallback_since.insert(target, now);
         } else {
-            routes.remove(target);
+            routes.fallback_since.remove(target);
+        }
+    }
+
+    fn worked(&self, target: &'static str, route: Route, epoch: u64) {
+        let mut routes = self.routes.lock();
+        if epoch == self.epoch() {
+            routes.last_worked.insert(target, route);
         }
     }
 
     fn clear(&self) {
-        // 与 remember 同一把锁：清空之后不会再混进旧代次的结论
-        let mut routes = self.fallback_since.lock();
+        // 与 remember、worked 同一把锁：清空之后不会再混进旧代次的结论
+        let mut routes = self.routes.lock();
         self.epoch.fetch_add(1, Ordering::AcqRel);
-        routes.clear();
+        *routes = Routes::default();
     }
 }
 
 static ROUTE_MEMORY: LazyLock<RouteMemory> = LazyLock::new(RouteMemory::default);
 
-/// 该平台最近是否确认要走兜底路由；取流、下载据此挑客户端，与解析直链时的出口保持一致
+/// 该平台最近一次走通的请求是否用的兜底路由；取流、下载据此挑客户端，与解析直链时的出口保持一致
 pub fn prefers_fallback_route(target: &str) -> bool {
-    ROUTE_MEMORY.prefers_fallback(target, Instant::now())
+    ROUTE_MEMORY.last_worked_on_fallback(target)
 }
 
 /// 代理设置变了，按旧设置得出的路由结论都不再成立
@@ -235,6 +256,7 @@ impl FallbackHttp {
         retryable: impl Fn(&reqwest::Error) -> bool,
         http1_retry: &mut bool,
     ) -> Result<(Response, Route), reqwest::Error> {
+        // 没有兜底的通道不记走通的路由：它借用的客户端不一定是这套主、兜底客户端之一
         let Some(fallback) = self.fallback.as_ref() else {
             let response = self
                 .attempt(Route::Primary, &self.primary, build, http1_retry)
@@ -247,7 +269,10 @@ impl FallbackHttp {
         }
         let [(first, first_client), (second, second_client)] = order;
         let error = match self.attempt(first, first_client, build, http1_retry).await {
-            Ok(response) => return Ok((response, first)),
+            Ok(response) => {
+                self.routes.worked(self.target, first, self.route_epoch);
+                return Ok((response, first));
+            }
             Err(error) => error,
         };
         if !retryable(&error) {
@@ -271,6 +296,7 @@ impl FallbackHttp {
                 Instant::now(),
             );
         }
+        self.routes.worked(self.target, second, self.route_epoch);
         Ok((response, second))
     }
 
@@ -854,6 +880,7 @@ mod tests {
         routes.clear();
         stale.send(|client| client.get(&url)).await.unwrap();
         assert!(!routes.prefers_fallback("route-test", Instant::now()));
+        assert!(!routes.last_worked_on_fallback("route-test"));
 
         FallbackHttp::with_fallback(&primary, &fallback, "route-test")
             .with_routes(routes)
@@ -861,7 +888,63 @@ mod tests {
             .await
             .unwrap();
         assert!(routes.prefers_fallback("route-test", Instant::now()));
+        assert!(routes.last_worked_on_fallback("route-test"));
         assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn every_request_that_gets_through_sets_the_route_media_follows() {
+        let (dead_proxy, dead_hits) = black_hole().await;
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        let dead = routed_through(&dead_proxy);
+        let url = url.as_str();
+        let send = |transport: FallbackHttp| async move {
+            transport
+                .with_routes(routes)
+                .send(|client| client.get(url))
+                .await
+                .unwrap();
+        };
+
+        // 记忆有效期内直接走兜底：没有失败也就不续期记忆，但这次解析出的直链仍要按兜底取流
+        routes.remember("route-test", true, routes.epoch(), Instant::now());
+        send(FallbackHttp::with_fallback(&dead, &client(), "route-test")).await;
+        assert_eq!(dead_hits.load(Ordering::SeqCst), 0);
+        assert!(routes.last_worked_on_fallback("route-test"));
+
+        // 没有兜底的通道借用的客户端不属于这套路由，不改结论
+        send(FallbackHttp::new(&client(), "route-test")).await;
+        assert!(routes.last_worked_on_fallback("route-test"));
+
+        // 记忆过期后主路由重新走通，取流随之回到主路由
+        routes.remember("route-test", false, routes.epoch(), Instant::now());
+        send(FallbackHttp::with_fallback(&client(), &dead, "route-test")).await;
+        assert!(!routes.last_worked_on_fallback("route-test"));
+        assert_eq!(dead_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn the_route_media_follows_outlives_the_preference_for_the_fallback() {
+        let routes = RouteMemory::default();
+        let since = Instant::now();
+        let stale = routes.epoch();
+        routes.remember("route-test", true, stale, since);
+        routes.worked("route-test", Route::Fallback, stale);
+
+        // 过期后 API 回头先试主路由；在那之前预取的直链取流时仍走兜底
+        assert!(!routes.prefers_fallback("route-test", since + ROUTE_MEMORY_TTL));
+        assert!(routes.last_worked_on_fallback("route-test"));
+        routes.worked("route-test", Route::Primary, stale);
+        assert!(!routes.last_worked_on_fallback("route-test"));
+
+        routes.worked("route-test", Route::Fallback, stale);
+        routes.clear();
+        assert!(!routes.last_worked_on_fallback("route-test"));
+        // 清空前的代次写不回来
+        routes.worked("route-test", Route::Fallback, stale);
+        assert!(!routes.last_worked_on_fallback("route-test"));
     }
 
     #[test]
