@@ -75,6 +75,8 @@ export interface AppSettings {
   crossfadeOutDuration: number
   keepProgress: boolean
   rememberLongFormProgress: boolean
+  /** 查询 BilibiliSponsorBlock 社区片段并自动跳过（Android bili_sponsor_block_enabled），会把 BV 号哈希前缀发给第三方，默认关 */
+  biliSponsorBlockEnabled: boolean
   keepPlaybackMode: boolean
   /** 播放超过 3 秒时「上一首」先回到本曲开头；关掉后总是直接切到上一首 */
   prevRestartsTrack: boolean
@@ -115,6 +117,14 @@ export interface AppSettings {
   youtubeQuality: string
   biliQuality: string
   youtubePlaybackSource: YouTubePlaybackSource
+  /** YouTube 内容语言，空串为按界面语言推导（Android youtube_content_language），取值由后端按白名单规整 */
+  youtubeContentLanguage: string
+  /** YouTube 内容地区，空串为按界面语言推导（Android youtube_content_country） */
+  youtubeContentCountry: string
+  /** 目录里隐藏露骨内容（Android youtube_hide_explicit） */
+  youtubeHideExplicit: boolean
+  /** 目录里隐藏 MV（Android youtube_hide_music_videos） */
+  youtubeHideMusicVideos: boolean
   neteaseAutoSourceSwitch: boolean
   neteaseLocalSourceFallback: boolean
   /** 收听计入网易云听歌记录（Android netease_play_history_sync_enabled），会把收听发给平台，默认关 */
@@ -122,6 +132,10 @@ export interface AppSettings {
   /** 播放进度计入 B 站观看历史（Android bili_play_history_sync_enabled），默认关 */
   biliPlayHistorySyncEnabled: boolean
   bypassProxy: boolean
+  /** 自定义代理 `http://host:port` / `socks5://host:port`，空串为关闭（Android network_proxy_endpoint） */
+  networkProxyEndpoint: string
+  /** DNS over HTTPS 地址，空串为系统 DNS（Android network_doh_endpoint） */
+  networkDohEndpoint: string
   internationalizationEnabled: boolean
   exploreSearchHistoryEnabled: boolean
   backgroundImageUri: string
@@ -256,6 +270,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   crossfadeOutDuration: 500,
   keepProgress: true,
   rememberLongFormProgress: true,
+  biliSponsorBlockEnabled: false,
   keepPlaybackMode: true,
   prevRestartsTrack: true,
   doubleClickPlay: false,
@@ -291,11 +306,17 @@ const DEFAULT_SETTINGS: AppSettings = {
   youtubeQuality: 'very_high',
   biliQuality: 'high',
   youtubePlaybackSource: 'automatic',
+  youtubeContentLanguage: '',
+  youtubeContentCountry: '',
+  youtubeHideExplicit: false,
+  youtubeHideMusicVideos: false,
   neteaseAutoSourceSwitch: false,
   neteaseLocalSourceFallback: false,
   neteasePlayHistorySyncEnabled: false,
   biliPlayHistorySyncEnabled: false,
   bypassProxy: true,
+  networkProxyEndpoint: '',
+  networkDohEndpoint: '',
   internationalizationEnabled: false,
   exploreSearchHistoryEnabled: true,
   backgroundImageUri: '',
@@ -536,12 +557,16 @@ function normalizeSnapshot(input: unknown): AppSettings {
   if (!['off', 'error', 'warn', 'info', 'debug', 'trace'].includes(result.logLevel)) result.logLevel = DEFAULT_SETTINGS.logLevel
   if (result.themeColor.startsWith('#')) result.themeColor = result.themeColor === '#6750A4' ? 'purple' : DEFAULT_SETTINGS.themeColor
   result.youtubePlaybackSource = normalizeYouTubePlaybackSource(result.youtubePlaybackSource)
+  result.youtubeContentLanguage = result.youtubeContentLanguage.trim()
+  result.youtubeContentCountry = result.youtubeContentCountry.trim()
   result.downloadParallelism = Number.isFinite(result.downloadParallelism)
     ? clamp(Math.round(result.downloadParallelism), MIN_DOWNLOAD_PARALLELISM, MAX_DOWNLOAD_PARALLELISM)
     : DEFAULT_DOWNLOAD_PARALLELISM
   result.downloadNameTemplate = result.downloadNameTemplate.trim() || DEFAULT_DOWNLOAD_NAME_TEMPLATE
   result.downloadDir = result.downloadDir.trim()
   result.mediaCacheDir = result.mediaCacheDir.trim()
+  result.networkProxyEndpoint = result.networkProxyEndpoint.trim()
+  result.networkDohEndpoint = result.networkDohEndpoint.trim()
   // 网易云「较高」的取值是 higher（与播放页、Android 一致）；旧版设置页写的是 high
   result.neteaseQuality = normalizeChoice(canonicalNeteaseQuality(result.neteaseQuality), NETEASE_QUALITIES, 'exhigh')
   result.qqMusicQuality = normalizeChoice(result.qqMusicQuality, QQ_QUALITIES, 'high')
@@ -730,6 +755,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const crossfadeOutDuration = ref(initial.crossfadeOutDuration)
   const keepProgress = ref(initial.keepProgress)
   const rememberLongFormProgress = ref(initial.rememberLongFormProgress)
+  const biliSponsorBlockEnabled = ref(initial.biliSponsorBlockEnabled)
   const keepPlaybackMode = ref(initial.keepPlaybackMode)
   const prevRestartsTrack = ref(initial.prevRestartsTrack)
   const doubleClickPlay = ref(initial.doubleClickPlay)
@@ -765,11 +791,17 @@ export const useSettingsStore = defineStore('settings', () => {
   const youtubeQuality = ref(initial.youtubeQuality)
   const biliQuality = ref(initial.biliQuality)
   const youtubePlaybackSource = ref(initial.youtubePlaybackSource)
+  const youtubeContentLanguage = ref(initial.youtubeContentLanguage)
+  const youtubeContentCountry = ref(initial.youtubeContentCountry)
+  const youtubeHideExplicit = ref(initial.youtubeHideExplicit)
+  const youtubeHideMusicVideos = ref(initial.youtubeHideMusicVideos)
   const neteaseAutoSourceSwitch = ref(initial.neteaseAutoSourceSwitch)
   const neteaseLocalSourceFallback = ref(initial.neteaseLocalSourceFallback)
   const neteasePlayHistorySyncEnabled = ref(initial.neteasePlayHistorySyncEnabled)
   const biliPlayHistorySyncEnabled = ref(initial.biliPlayHistorySyncEnabled)
   const bypassProxy = ref(initial.bypassProxy)
+  const networkProxyEndpoint = ref(initial.networkProxyEndpoint)
+  const networkDohEndpoint = ref(initial.networkDohEndpoint)
   const internationalizationEnabled = ref(initial.internationalizationEnabled)
   const exploreSearchHistoryEnabled = ref(initial.exploreSearchHistoryEnabled)
   const backgroundImageUri = ref(initial.backgroundImageUri)
@@ -820,15 +852,18 @@ export const useSettingsStore = defineStore('settings', () => {
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     fadeInDuration, fadeOutDuration, crossfadeNext, crossfadeInDuration,
-    crossfadeOutDuration, keepProgress, rememberLongFormProgress, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+    crossfadeOutDuration, keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack,
+    doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation,
     showRomanization, lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs, cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset,
     amllTtmlOffset, biliCcSubtitleOffset, biliCcSubtitleEnabled, biliCcSubtitleLanguage, biliCcSubtitleAiFallback, coverStyle,
     advancedLyrics, preferWordTimedLyrics, defaultLyricSource, dynamicBackground, colorMode, audioReactive,
     lowPerformanceMode, coverBlurBg,
     coverBlurAmount, coverBlurDarken, neteaseQuality, qqMusicQuality,
-    youtubeQuality, biliQuality, bypassProxy, internationalizationEnabled, exploreSearchHistoryEnabled,
-    youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    youtubeQuality, biliQuality, bypassProxy, networkProxyEndpoint, networkDohEndpoint,
+    internationalizationEnabled, exploreSearchHistoryEnabled,
+    youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
+    neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     neteasePlayHistorySyncEnabled, biliPlayHistorySyncEnabled,
     backgroundImageUri, backgroundImageBlur, backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur,
     enhancedAdvancedBlurRadius, devModeEnabled,
@@ -937,22 +972,23 @@ export const useSettingsStore = defineStore('settings', () => {
   watch(Object.values(settingRefs), schedulePersist, { deep: true })
 
   return {
-    isHydrated, hydrate, snapshot, applySnapshot,
+    isHydrated, hydrate, snapshot, applySnapshot, persistNow,
     darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
     defaultScreen, libraryTabOrder, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn, fadeInDuration, fadeOutDuration,
     crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-    keepProgress, rememberLongFormProgress, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+    keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation, showRomanization,
     lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs,
     cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset, amllTtmlOffset,
     biliCcSubtitleOffset, biliCcSubtitleEnabled, biliCcSubtitleLanguage, biliCcSubtitleAiFallback,
     advancedLyrics, preferWordTimedLyrics, defaultLyricSource, dynamicBackground,
     colorMode, audioReactive, lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
-    neteaseQuality, qqMusicQuality, youtubeQuality, biliQuality, bypassProxy,
-    youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    neteaseQuality, qqMusicQuality, youtubeQuality, biliQuality, bypassProxy, networkProxyEndpoint, networkDohEndpoint,
+    youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
+    neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     neteasePlayHistorySyncEnabled, biliPlayHistorySyncEnabled,
     internationalizationEnabled, exploreSearchHistoryEnabled, backgroundImageUri, backgroundImageBlur,
     backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur, enhancedAdvancedBlurRadius,

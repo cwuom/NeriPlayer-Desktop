@@ -215,3 +215,198 @@ export class BiliVideoSkipTracker {
     return skipEndMs
   }
 }
+
+/** 取流或分 P 列表解析出的实际分 P；durationMs 是这一分 P 的时长，社区片段用它核对视频版本 */
+export interface ResolvedBiliVideoTarget extends BiliVideoSkipTarget {
+  durationMs?: number
+}
+
+/**
+ * 从分 P 列表里挑出正在播放的分 P：存了 cid 按 cid 找；没存时与取流解析同一规则，按歌名对分 P 名、
+ * 找不到才用首 P（对齐 Android selectBiliPlaybackPage）。缓存和下载绕过取流时也要选到缓存下来的那一 P，
+ * 否则别的分 P 的区间和社区片段会套到这段音频上
+ */
+export function selectBiliVideoSkipOption<T extends ResolvedBiliVideoTarget & { label?: string }>(
+  options: readonly T[],
+  track: SkipTrack & { title?: string },
+): T | undefined {
+  const cid = resolveBiliVideoSkipCid(track)
+  if (cid) return options.find(option => option.cid === cid)
+  const songName = payloadText(track, 'name') ?? track?.title?.trim()
+  return (songName ? options.find(option => option.label?.trim() === songName) : undefined) ?? options[0]
+}
+
+/** BilibiliSponsorBlock 社区片段，后端已按分 P、类别和时长筛好（对齐 Android BiliSponsorBlockSegment） */
+export interface BiliSponsorBlockSegment {
+  uuid: string
+  category: string
+  startMs: number
+  endMs: number
+}
+
+/** durationMs 为 0 时不核对提交时长 */
+export interface BiliSponsorBlockTarget extends BiliVideoSkipTarget {
+  durationMs: number
+}
+
+const BILI_SPONSOR_BLOCK_REWIND_TOLERANCE_MS = 1000
+
+/** 已在当前位置之前结束的片段不用跳；超出已知时长说明片段对应的是另一个视频版本 */
+function sponsorSegmentOutOfRange(segment: BiliSponsorBlockSegment, positionMs: number, durationMs: number): boolean {
+  return segment.endMs <= positionMs || (durationMs > 0 && segment.endMs > durationMs)
+}
+
+/**
+ * 从当前位置起把相接或重叠的片段连成一次跳转；跳转终点延伸后，同一轮里先前因起点太晚略过的片段
+ * 可能接得上，所以反复扫描到不再延伸为止
+ */
+function chainedSponsorSkip(
+  segments: readonly BiliSponsorBlockSegment[],
+  positionMs: number,
+  durationMs: number,
+  skippedSegmentIds: ReadonlySet<string>,
+): { endMs: number, segmentIds: Set<string> } {
+  let skipEndMs = positionMs, extendedRange: boolean
+  const skippedInJump = new Set<string>()
+  do {
+    extendedRange = false
+    for (const segment of segments) {
+      if (skippedSegmentIds.has(segment.uuid) || skippedInJump.has(segment.uuid) || segment.startMs > skipEndMs
+        || sponsorSegmentOutOfRange(segment, positionMs, durationMs)) continue
+      skippedInJump.add(segment.uuid)
+      if (segment.endMs > skipEndMs) { skipEndMs = segment.endMs; extendedRange = true }
+    }
+  } while (extendedRange)
+  return { endMs: skipEndMs, segmentIds: skippedInJump }
+}
+
+/** 与自定义区间不同，片段按 UUID 记跳过状态，超出时长的片段不参与（对齐 Android BiliSponsorBlockSkipTracker） */
+export class BiliSponsorBlockSkipTracker {
+  private skippedSegmentIds = new Set<string>()
+  private lastPositionMs: number | null = null
+
+  reset() {
+    this.skippedSegmentIds.clear()
+    this.lastPositionMs = null
+  }
+
+  nextSkipPosition(segments: readonly BiliSponsorBlockSegment[], currentPositionMs: number, durationMs: number): number | null {
+    const positionMs = Math.max(0, currentPositionMs)
+    if (this.lastPositionMs !== null && positionMs + BILI_SPONSOR_BLOCK_REWIND_TOLERANCE_MS < this.lastPositionMs) {
+      this.skippedSegmentIds.clear()
+    }
+    this.lastPositionMs = positionMs
+    const skip = chainedSponsorSkip(segments, positionMs, durationMs, this.skippedSegmentIds)
+    if (skip.endMs <= positionMs) return null
+    for (const uuid of skip.segmentIds) this.skippedSegmentIds.add(uuid)
+    return skip.endMs
+  }
+}
+
+/** 时长优先用解析出的分 P 时长，取不到时退回曲目时长（对齐 Android） */
+export function biliSponsorBlockTarget(target: ResolvedBiliVideoTarget, fallbackDurationMs = 0): BiliSponsorBlockTarget {
+  const duration = (value: number | undefined) => Number.isFinite(value) && value! > 0 ? Math.round(value!) : 0
+  return { bvid: target.bvid, cid: target.cid, durationMs: duration(target.durationMs) || duration(fallbackDurationMs) }
+}
+
+export function sameBiliSponsorBlockTarget(a: BiliSponsorBlockTarget | null, b: BiliSponsorBlockTarget | null): boolean {
+  return a === b || (!!a && !!b && a.bvid === b.bvid && a.cid === b.cid && a.durationMs === b.durationMs)
+}
+
+interface SponsorBlockTrackState {
+  trackId: string
+  requestToken: number
+  target: BiliSponsorBlockTarget | null
+  segments: BiliSponsorBlockSegment[]
+  loaded: boolean
+  loading: boolean
+  tracker: BiliSponsorBlockSkipTracker
+}
+
+/**
+ * 当前播放请求的社区片段（对齐 Android BiliSponsorBlockPlaybackController）：曲目里存的分 P 先查，
+ * 取流解析出的分 P 或时长不同就换成它重查；开关关闭时丢掉进行中的查询，重新打开再补查
+ */
+export class BiliSponsorBlockSession {
+  private enabled = false
+  private active: SponsorBlockTrackState | null = null
+  private loadGeneration = 0
+
+  constructor(
+    private readonly isEnabled: () => boolean,
+    private readonly loadSegments: (target: BiliSponsorBlockTarget) => Promise<BiliSponsorBlockSegment[]>,
+    private readonly onLoadError: (error: unknown) => void = () => {},
+  ) {}
+
+  /** 新的播放请求；同一请求重复调用时只在存的分 P 变了才重查 */
+  prepare(trackId: string, requestToken: number, target: BiliSponsorBlockTarget | null) {
+    const current = this.active
+    if (current?.trackId === trackId && current.requestToken === requestToken) {
+      if (target && !sameBiliSponsorBlockTarget(current.target, target)) this.retarget(current, target)
+    } else {
+      this.replace(trackId, requestToken, target)
+    }
+    this.syncEnabled()
+    this.maybeLoad()
+  }
+
+  /** 片段只认 view 解析出的分 P，不认曲目里可能已失效的 id */
+  resolve(trackId: string, requestToken: number, target: BiliSponsorBlockTarget) {
+    const current = this.active
+    if (!(current?.trackId === trackId && current.requestToken === requestToken && sameBiliSponsorBlockTarget(current.target, target))) {
+      this.replace(trackId, requestToken, target)
+    }
+    this.syncEnabled()
+    this.maybeLoad()
+  }
+
+  nextSkipPosition(trackId: string, positionMs: number, durationMs: number): number | null {
+    this.syncEnabled()
+    const active = this.active
+    if (!this.enabled || active?.trackId !== trackId) return null
+    return active.tracker.nextSkipPosition(active.segments, positionMs, durationMs > 0 ? durationMs : active.target?.durationMs ?? 0)
+  }
+
+  private replace(trackId: string, requestToken: number, target: BiliSponsorBlockTarget | null) {
+    this.loadGeneration++
+    this.active = {
+      trackId, requestToken, target, segments: [], loaded: false, loading: false, tracker: new BiliSponsorBlockSkipTracker(),
+    }
+  }
+
+  private retarget(state: SponsorBlockTrackState, target: BiliSponsorBlockTarget) {
+    this.loadGeneration++
+    Object.assign(state, { target, segments: [], loaded: false, loading: false })
+    state.tracker.reset()
+  }
+
+  private syncEnabled() {
+    const enabled = this.isEnabled()
+    if (enabled === this.enabled) return
+    this.enabled = enabled
+    if (enabled) {
+      this.maybeLoad()
+      return
+    }
+    this.loadGeneration++
+    if (this.active) {
+      this.active.loading = false
+      this.active.tracker.reset()
+    }
+  }
+
+  private maybeLoad() {
+    const state = this.active, target = state?.target
+    if (!this.enabled || !state || !target || state.loaded || state.loading) return
+    const generation = this.loadGeneration
+    state.loading = true
+    const settle = (segments: BiliSponsorBlockSegment[]) => {
+      if (generation !== this.loadGeneration || this.active !== state) return
+      Object.assign(state, { segments, loaded: true, loading: false })
+    }
+    this.loadSegments(target).then(settle, error => {
+      if (generation === this.loadGeneration) this.onLoadError(error)
+      settle([])
+    })
+  }
+}

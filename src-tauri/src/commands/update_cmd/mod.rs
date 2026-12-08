@@ -96,8 +96,10 @@ type CommandResult<T> = Result<T, UpdateCommandError>;
 
 fn fetcher(cancel: Arc<AtomicBool>) -> CommandResult<HttpFetcher> {
     let user_agent = format!("NeriPlayer-Desktop/{}", env!("CARGO_PKG_VERSION"));
+    // 更新一向跟随系统代理；设了自定义代理时改走它并套用 DoH，对齐 Android 更新也用共享客户端
+    let builder = neri_platform::api::network::configure(reqwest::Client::builder(), false);
     Ok(HttpFetcher::new(
-        HttpFetcher::default_client(&user_agent)?,
+        HttpFetcher::default_client(builder, &user_agent)?,
         cancel,
     ))
 }

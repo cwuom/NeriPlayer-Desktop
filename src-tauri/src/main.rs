@@ -93,6 +93,11 @@ fn main() {
     let launched_at_login = neri_player_desktop::startup::autostart::launched_at_login_now();
     let mut context = tauri::generate_context!();
     neri_player_desktop::startup::apply_graphics_mode(context.config_mut(), launch.mode);
+    // 内嵌 WebView 的代理只能在建窗口时定下，按启动时保存的自定义代理写进窗口配置
+    neri_player_desktop::webview_args::apply_network_proxy(
+        context.config_mut(),
+        neri_player_desktop::webview_args::bootstrap_proxy_endpoint().as_ref(),
+    );
 
     tauri::Builder::default()
         // 单实例保护必须最先注册：双实例会共享 deviceId 与 causal counter，
@@ -119,6 +124,7 @@ fn main() {
         .manage(AppState::new())
         .manage(neri_player_desktop::lan::LanService::default())
         .manage(update_cmd::UpdaterState::default())
+        .manage(recommend_cmd::BiliDetailLoads::default())
         .setup(move |app| {
             let handle = app.handle().clone();
             // 日志插件初始化时把 max_level 放到了 Trace，这里收回到设置的级别
@@ -219,8 +225,10 @@ fn main() {
             // 代理模式与 YouTube 地区偏好在首批请求前就按已保存的设置生效，不等前端水合
             match neri_player_desktop::settings::store::load_settings(&handle) {
                 Ok(loaded) => {
-                    if !loaded.settings.bypass_proxy {
-                        handle.state::<AppState>().rebuild_http(false);
+                    let route = settings_cmd::network_route(&loaded.settings);
+                    let state = handle.state::<AppState>();
+                    if route != state.network_route() {
+                        state.apply_network_route(route);
                     }
                     settings_cmd::apply_runtime_settings(&loaded.settings);
                     let handle_prune = handle.clone();
@@ -238,9 +246,14 @@ fn main() {
                 tauri::async_runtime::spawn(async move {
                     let state = handle_yt.state::<AppState>();
                     auth_cmd::maybe_refresh_youtube_session(&handle_yt, state.inner(), true).await;
-                    // 会话保鲜之后再预热：首页配置按登录指纹缓存，Cookie 轮换前拿的会作废
+                    // 会话保鲜之后再预热：首页请求和令牌页面都要用轮换后的 Cookie
                     let auth = state.auth.lock().youtube.clone();
-                    neri_platform::api::youtube::playback::warm_playback(auth, state.bypasses_system_proxy()).await;
+                    neri_platform::api::youtube::playback::warm_playback(auth.clone(), state.bypasses_system_proxy()).await;
+                    // 令牌绑首页配置里的身份，等首页配置拿到后再起隐藏页面铸造
+                    neri_platform::api::youtube::playback::warm_po_token_session(
+                        auth.as_ref(),
+                        &neri_player_desktop::platform_webview::youtube_host(&handle_yt),
+                    );
                 });
             }
 
@@ -508,6 +521,10 @@ fn main() {
                                 serde_json::json!({
                                     "positionMs": position_ms,
                                     "requestGeneration": queried_generation.unwrap_or(0),
+                                    // 直链被远端拒绝时前端要把它交回解析端，而不只是原样重新解析
+                                    "forbidden": queried_generation.is_some_and(
+                                        neri_playback::remote::forbidden_in_generation,
+                                    ),
                                 }),
                             );
                         }
@@ -673,6 +690,7 @@ fn main() {
             settings_cmd::get_youtube_audio_url,
             settings_cmd::save_file_bytes,
             settings_cmd::set_bypass_proxy,
+            settings_cmd::set_network_endpoints,
             settings_cmd::get_build_info,
             settings_cmd::get_linux_graphics_compat,
             settings_cmd::claim_linux_first_run_notice,
@@ -704,6 +722,7 @@ fn main() {
             auth_cmd::login_youtube,
             auth_cmd::login_with_cookies,
             auth_cmd::refresh_youtube_profile,
+            auth_cmd::get_youtube_session_status,
             auth_cmd::check_auth_status,
             auth_cmd::get_debug_cookie_storage_status,
             auth_cmd::clear_debug_cookie_storage,
@@ -732,6 +751,12 @@ fn main() {
             recommend_cmd::get_netease_cloud_page,
             recommend_cmd::get_bili_fav_folder_info,
             recommend_cmd::get_bili_favorite_items,
+            recommend_cmd::get_bili_favorite_folder,
+            recommend_cmd::cancel_bili_detail_load,
+            recommend_cmd::get_bili_account_mid,
+            recommend_cmd::get_bili_watch_later,
+            recommend_cmd::get_bili_music_rank,
+            recommend_cmd::get_bili_music_hot,
             recommend_cmd::validate_auth,
             recommend_cmd::get_netease_playlist_detail,
             recommend_cmd::get_youtube_playlist_detail,
@@ -812,6 +837,7 @@ fn main() {
             user_data_cmd::replace_lyric_offsets,
             user_data_cmd::get_bili_video_skip_rules,
             user_data_cmd::get_bili_video_skip_targets,
+            user_data_cmd::get_bili_sponsor_segments,
             user_data_cmd::set_bili_video_skip_rule,
             cache_cmd::cache_get,
             cache_cmd::cache_put,

@@ -148,7 +148,7 @@
       "src/components/TrackContextMenu.vue": 1,
       "src/components/debug/DebugLogViewer.vue": 5,
       "src/views/BiliArtistView.vue": 3,
-      "src/views/BiliPlaylistView.vue": 3,
+      "src/views/BiliPlaylistView.vue": 1,
       "src/views/DebugView.vue": 22,
       "src/views/DesktopLyricsView.vue": 3,
       "src/views/DownloadsView.vue": 1,

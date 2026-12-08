@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
+mod parallel_range;
 mod recovery;
+mod resume;
 
 pub(crate) use neri_library::download_metadata as metadata;
 use neri_library::downloads::{
@@ -137,6 +139,17 @@ async fn refresh_youtube_download_source(
     }
     Err(last_error
         .unwrap_or_else(|| AppError::NotFound("No supported YouTube download source".into())))
+}
+
+/// 下载撞上 403 的链接交回解析端，播放和下载共用同一份拒绝记录与流缓存
+fn report_rejected_youtube_download_source(app: &AppHandle, video_id: &str, url: &str) -> bool {
+    let auth = app.state::<AppState>().auth.lock().youtube.clone();
+    neri_platform::api::youtube::playback::report_rejected_stream(
+        video_id,
+        url,
+        auth.as_ref().filter(|auth| auth.has_login()),
+        Some(&crate::platform_webview::youtube_host(app)),
+    )
 }
 
 /// 文件名 stem 的最大字节数（UTF-8）：为扩展名与 " (n)" 后缀留余量，
@@ -617,7 +630,11 @@ fn should_retry_plain_download(error: &AppError) -> bool {
             .and_then(|status| status.parse::<u16>().ok())
             .is_some_and(|status| matches!(status, 408 | 425 | 429 | 500..=599)),
         AppError::Network(error) => error.is_connect() || error.is_timeout() || error.is_body(),
-        AppError::Other(message) => message.starts_with("Download stalled:"),
+        AppError::Other(message) => {
+            message.starts_with("Download stalled:")
+                || message.starts_with(recovery::RANGE_INTERRUPTED)
+                || message.starts_with(recovery::RANGE_INTEGRITY)
+        }
         _ => false,
     }
 }
@@ -1239,6 +1256,7 @@ async fn perform_download(
     hls_http: FallbackHttp,
     expected_content_length: Option<u64>,
     expected_content_md5: Option<String>,
+    resume: Arc<resume::ResumeSlot>,
 ) -> AppResult<DownloadedTrack> {
     if cancel_flag.load(Ordering::Relaxed) {
         return Err(AppError::Other("Download cancelled".into()));
@@ -1263,24 +1281,45 @@ async fn perform_download(
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     };
 
-    let resp = if stream_type == YtStreamType::Hls {
+    // 带 lmt/clen 的 googlevideo 签名直链分块并发下载，其余直链仍是一次整文件 GET；两者都能接上次的前缀
+    let parallel_total = (stream_type == YtStreamType::Direct)
+        .then(|| parallel_range::signed_googlevideo_total(&url))
+        .flatten();
+    let resume_from = resume.peek();
+    let resp = if stream_type == YtStreamType::Hls || parallel_total.is_some() {
         None
     } else {
-        Some(recovery::request(&client, &url, referer, user_agent).await?)
+        Some(resume::start_direct(&client, &url, referer, user_agent, resume_from.as_ref()).await?)
+    };
+    let offset = match (&resp, &resume_from) {
+        (Some(start), _) => start.offset(),
+        (None, Some(previous)) if parallel_total.is_some() => {
+            resume::resumable_bytes(previous, &url).unwrap_or(0)
+        }
+        _ => 0,
     };
 
     if cancel_flag.load(Ordering::Relaxed) {
         return Err(AppError::Other("Download cancelled".into()));
     }
 
-    // 从 Content-Type 推断扩展名
+    // 从 Content-Type 推断扩展名；分块下载没有整文件响应，看直链的 mime 参数
     let content_type = resp
         .as_ref()
+        .and_then(resume::DirectStart::response)
         .and_then(|response| response.headers().get("content-type"))
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("audio/mpeg")
-        .to_string();
-    let total_bytes = resp.as_ref().and_then(reqwest::Response::content_length);
+        .map(str::to_owned)
+        .or_else(|| resume::query_value(&url, "mime"))
+        .unwrap_or_else(|| "audio/mpeg".into());
+    let (etag, last_modified) = match resp.as_ref().and_then(resume::DirectStart::response) {
+        Some(response) => resume::validators(response),
+        None => (None, None),
+    };
+    let served_from = resp.as_ref().and_then(resume::DirectStart::served_from);
+    let total_bytes = resp
+        .as_ref()
+        .map_or(parallel_total, resume::DirectStart::total);
     let ext = if stream_type == YtStreamType::Hls {
         "m4a"
     } else {
@@ -1328,37 +1367,69 @@ async fn perform_download(
     let mut file = if stream_type == YtStreamType::Hls {
         None
     } else {
-        Some(
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&part_path)
-            {
-                Ok(file) => {
-                    artifacts.part = Some(part_path.clone());
-                    tokio::fs::File::from_std(file)
-                }
-                Err(error) => {
-                    let _ = tokio::fs::remove_file(&reserve_path).await;
-                    return Err(AppError::Io(error));
-                }
-            },
-        )
+        match resume::open_part(&resume, &part_path, offset).await {
+            Ok(file) => {
+                artifacts.part = Some(part_path.clone());
+                Some(file)
+            }
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&reserve_path).await;
+                return Err(error);
+            }
+        }
     };
 
-    let mut stream = resp.map(reqwest::Response::bytes_stream);
+    let mut stream = resp
+        .and_then(resume::DirectStart::into_response)
+        .map(reqwest::Response::bytes_stream);
     emit_download_progress(
         &app,
         &track_id,
         "downloading",
         None,
         None,
-        Some(0),
+        Some(offset),
         total_bytes,
     );
+    let parallel = parallel_total.map(|total| parallel_range::ParallelJob {
+        client: &client,
+        url: &url,
+        referer,
+        user_agent,
+        total,
+        tuning: parallel_range::TUNING,
+        durable: std::sync::atomic::AtomicU64::new(offset),
+        last_modified: parking_lot::Mutex::new(
+            resume_from
+                .as_ref()
+                .filter(|_| offset > 0)
+                .and_then(|previous| previous.last_modified.clone()),
+        ),
+    });
+    let mut file_size = offset;
+    let mut last_emit_at = Instant::now() - Duration::from_millis(500);
+    let mut last_emitted_bytes = offset;
+    let mut emit_progress = |received: u64| {
+        if total_bytes.is_some_and(|total| received >= total)
+            || received.saturating_sub(last_emitted_bytes) >= 256 * 1024
+            || last_emit_at.elapsed() >= Duration::from_millis(200)
+        {
+            emit_download_progress(
+                &app,
+                &track_id,
+                "downloading",
+                None,
+                None,
+                Some(received),
+                total_bytes,
+            );
+            last_emit_at = Instant::now();
+            last_emitted_bytes = received;
+        }
+    };
     // 集中收敛写入阶段的所有失败出口，统一在块外清理 .part
     let stream_outcome: AppResult<u64> = if stream_type == YtStreamType::Hls {
-        drop(file);
+        drop(file.take());
         neri_playback::hls::download_hls_to_file(
             hls_http,
             url.clone(),
@@ -1366,19 +1437,23 @@ async fn perform_download(
             cancel_flag.clone(),
         )
         .await
+    } else if let Some(job) = &parallel {
+        let written = job
+            .transfer(
+                offset,
+                file.as_mut().expect("parallel download file"),
+                &mut emit_progress,
+            )
+            .await;
+        written
+            .map(|()| job.total)
+            .map_err(parallel_range::SliceError::into_app_error)
     } else {
         async {
-            let mut file_size = 0_u64;
-            let mut last_emit_at = Instant::now() - Duration::from_millis(500);
-            let mut last_emitted_bytes = 0_u64;
-            loop {
+            // 续传时前缀已经是完整文件就没有响应体可读
+            while let Some(stream) = stream.as_mut() {
                 // 空闲超时兜底：半开 TCP 下 next() 会永久挂起（见 STREAM_STALL_TIMEOUT）
-                let next = match tokio::time::timeout(
-                    STREAM_STALL_TIMEOUT,
-                    stream.as_mut().expect("direct download stream").next(),
-                )
-                .await
-                {
+                let next = match tokio::time::timeout(STREAM_STALL_TIMEOUT, stream.next()).await {
                     Ok(item) => item,
                     Err(_) => {
                         return Err(AppError::Other(
@@ -1399,24 +1474,7 @@ async fn perform_download(
                     .write_all(&chunk)
                     .await?;
                 file_size += chunk.len() as u64;
-
-                let should_emit = total_bytes.map(|total| file_size >= total).unwrap_or(false)
-                    || file_size.saturating_sub(last_emitted_bytes) >= 256 * 1024
-                    || last_emit_at.elapsed() >= Duration::from_millis(200);
-
-                if should_emit {
-                    emit_download_progress(
-                        &app,
-                        &track_id,
-                        "downloading",
-                        None,
-                        None,
-                        Some(file_size),
-                        total_bytes,
-                    );
-                    last_emit_at = Instant::now();
-                    last_emitted_bytes = file_size;
-                }
+                emit_progress(file_size);
             }
             file.as_mut().expect("direct download file").flush().await?;
 
@@ -1439,16 +1497,43 @@ async fn perform_download(
             Ok(file_size)
         }
         .await
-        .inspect(|_| {
-            drop(file);
-        })
     };
     let file_size = match stream_outcome {
         Ok(size) => {
+            drop(file);
             artifacts.part = Some(part_path.clone());
             size
         }
         Err(error) => {
+            // 同一任务的下一次尝试（重试或刷新直链后）从这里接着下
+            let (bytes, etag, last_modified, served_from) = match &parallel {
+                Some(job) => (
+                    job.durable.load(Ordering::Acquire),
+                    None,
+                    job.last_modified.lock().clone(),
+                    None,
+                ),
+                None => (
+                    file_size,
+                    etag.or(resume_from
+                        .filter(|_| offset > 0)
+                        .and_then(|previous| previous.etag)),
+                    last_modified,
+                    served_from,
+                ),
+            };
+            let checkpoint = resume::Checkpoint {
+                part: part_path.clone(),
+                bytes,
+                url: url.clone(),
+                etag,
+                last_modified,
+                total: total_bytes,
+                served_from,
+            };
+            if resume::keep_after_failure(&resume, &error, file, checkpoint).await {
+                artifacts.part = None;
+            }
             return Err(error);
         }
     };
@@ -1672,8 +1757,6 @@ pub async fn download_track(
 ) -> AppResult<()> {
     let app_handle = app.clone();
     let task_track_id = track_id.clone();
-    let client = state.http();
-    let hls_http = state.hls_transport();
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let task_cancel_flag = cancel_flag.clone();
     register_download_task(&state.download_tasks, track_id, || {
@@ -1705,10 +1788,16 @@ pub async fn download_track(
                     None,
                     None,
                 );
+                // 各次尝试之间交接已下载的前缀，任务结束时没被接走的随它删掉
+                let resume = Arc::new(resume::ResumeSlot::default());
                 let transfer = |candidate: recovery::Source| {
+                    // 排队或刷新直链期间路由记忆和代理设置都可能变了，每次传输按当下的直链现选客户端
+                    let app_state = app_handle.state::<AppState>();
+                    let client = super::player_cmd::media_client(&app_state, &candidate.url);
+                    let hls_http = app_state.hls_transport();
                     perform_download(
                         app_handle.clone(),
-                        client.clone(),
+                        client,
                         task_cancel_flag.clone(),
                         candidate.url,
                         task_track_id.clone(),
@@ -1721,9 +1810,10 @@ pub async fn download_track(
                         download_dir.clone(),
                         name_template.clone(),
                         candidate.stream_type,
-                        hls_http.clone(),
+                        hls_http,
                         candidate.content_length,
                         candidate.content_md5,
+                        Arc::clone(&resume),
                     )
                 };
                 if let Some(video_id) = youtube_video_id.filter(|_| source == "youtube") {
@@ -1741,6 +1831,7 @@ pub async fn download_track(
                             )
                         },
                         transfer,
+                        |url| report_rejected_youtube_download_source(&app_handle, &video_id, url),
                     )
                     .await
                 } else {
@@ -2204,6 +2295,7 @@ mod tests {
                     Ok(())
                 }
             },
+            |_| panic!("cancelled transfer must not report"),
         )
         .await;
         stop.await.unwrap();

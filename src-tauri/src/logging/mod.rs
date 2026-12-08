@@ -278,21 +278,9 @@ impl Default for BootstrapConfig {
 /// （`config_dir/{identifier}/settings.json`）解析。任何缺失或解析失败
 /// 都回退到默认配置，绝不 panic。
 pub fn load_bootstrap_config() -> BootstrapConfig {
-    let mut path = match app_config_dir() {
-        Some(p) => p,
-        None => return BootstrapConfig::default(),
+    let Some(settings) = read_bootstrap_settings() else {
+        return BootstrapConfig::default();
     };
-    path.push(SETTINGS_STORE_FILE);
-
-    let content = match std::fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(_) => return BootstrapConfig::default(),
-    };
-    let root: serde_json::Value = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(_) => return BootstrapConfig::default(),
-    };
-    let settings = &root[SETTINGS_STORE_KEY];
 
     let defaults = BootstrapConfig::default();
     let log_to_file = settings["logToFile"]
@@ -304,6 +292,15 @@ pub fn load_bootstrap_config() -> BootstrapConfig {
         .unwrap_or(defaults.level);
 
     BootstrapConfig { log_to_file, level }
+}
+
+/// 建 Tauri 应用之前读取已保存的设置（`appSettings` 这一层）；文件缺失或损坏时返回 None
+pub fn read_bootstrap_settings() -> Option<serde_json::Value> {
+    let path = app_config_dir()?.join(SETTINGS_STORE_FILE);
+    let content = std::fs::read_to_string(path).ok()?;
+    let mut root: serde_json::Value = serde_json::from_str(&content).ok()?;
+    root.get_mut(SETTINGS_STORE_KEY)
+        .map(serde_json::Value::take)
 }
 
 /// 统一日志格式：`2026-07-19 12:00:00.123 [scope] [LEVEL] message`

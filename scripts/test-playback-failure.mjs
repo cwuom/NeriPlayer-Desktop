@@ -10,6 +10,7 @@ const {
   PLAYBACK_FAILURE_REASONS,
   PLAYBACK_REFRESH_COOLDOWN_MS,
   playbackFailureMessageKey,
+  poTokenUnavailableCode,
   retrySongUrlResolution,
   shouldThrottlePlaybackRefresh,
 } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
@@ -79,15 +80,36 @@ assert.equal(shouldThrottlePlaybackRefresh(last, 'netease:1', 1_000 + 10_000), f
 assert.equal(shouldThrottlePlaybackRefresh(last, 'netease:2', 1_000 + 1_000), false)
 assert.equal(shouldThrottlePlaybackRefresh(null, 'netease:1', 0), false)
 
+// 缺 GVS PO token 按后端的固定短码挑文案，其它信息里出现的同名词不算
+const poTokenError = code => `API error: YouTube GVS PO token unavailable: ${code}`
+assert.equal(poTokenUnavailableCode(poTokenError('empty')), 'empty')
+assert.equal(poTokenUnavailableCode(poTokenError('timeout')), 'timeout')
+assert.equal(poTokenUnavailableCode('API error: YouTube playback failed: WEB_REMIX:no_playable_audio'), null)
+assert.equal(poTokenUnavailableCode(poTokenError('other')), null)
+assert.equal(
+  playbackFailureMessageKey('po_token_unavailable', poTokenError('empty')),
+  'player.playback_youtube_po_token_unavailable_empty',
+)
+assert.equal(
+  playbackFailureMessageKey('po_token_unavailable', poTokenError('timeout')),
+  'player.playback_youtube_po_token_unavailable_timeout',
+)
+
 // 每种失败原因在四种语言里都有提示文案
 for (const locale of ['zh-CN', 'en', 'zh-TW', 'ja']) {
   const messages = JSON.parse(await readFile(new URL(`../src/i18n/${locale}.json`, import.meta.url), 'utf8'))
-  for (const reason of [...PLAYBACK_FAILURE_REASONS, 'preview_only', 'network_error']) {
-    const key = reason === 'preview_only' || reason === 'network_error'
-      ? `player.playback_${reason}`
-      : playbackFailureMessageKey(reason)
+  const keys = [
+    ...PLAYBACK_FAILURE_REASONS.map(reason => playbackFailureMessageKey(reason)),
+    ...['empty', 'timeout'].map(code => playbackFailureMessageKey('po_token_unavailable', poTokenError(code))),
+    'player.playback_preview_only',
+    'player.playback_network_error',
+  ]
+  for (const key of keys) {
     const value = key.split('.').reduce((node, part) => node?.[part], messages)
     assert.equal(typeof value, 'string', `${locale} is missing ${key}`)
+  }
+  for (const code of ['empty', 'timeout']) {
+    assert.match(messages.player[`playback_youtube_po_token_unavailable_${code}`], /\{code\}/, `${locale} ${code} shows the short code`)
   }
 }
 

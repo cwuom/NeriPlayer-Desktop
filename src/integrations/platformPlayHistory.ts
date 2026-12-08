@@ -4,6 +4,7 @@ import { AUTH_CHANGED_EVENT, type AuthChangedDetail } from '@/stores/auth'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import type { TrackInfo } from '@/types/track'
+import { biliSubtitleHints } from '@/modules/lyrics/biliSubtitle'
 import {
   PlatformPlayHistoryReporter,
   resolveBiliPlayHistoryTarget,
@@ -14,13 +15,13 @@ import {
   type PlayHistoryPlayerState,
 } from '@/modules/playHistory/platformPlayHistoryReporter'
 
-const port: PlatformPlayHistoryPort = {
+export const playHistoryPort: PlatformPlayHistoryPort = {
   beginSession: platform => invoke<number | null>('begin_play_history_session', { platform }),
   endSession: (platform, session) => invoke('end_play_history_session', { platform, session }),
   scrobbleNetease: (request, session) => invoke<boolean>('scrobble_netease_play', { ...request, session }),
   resolveBiliTarget: track => resolveBiliPlayHistoryTarget(
     track,
-    ids => invoke<BiliPlayHistoryTarget | null>('resolve_bili_play_history_target', { ...ids }),
+    ids => invoke<BiliPlayHistoryTarget | null>('resolve_bili_play_history_target', { ...ids, hints: biliSubtitleHints(track) }),
   ),
   reportBiliProgress: (target, playedSec, session) =>
     invoke<boolean>('report_bili_play_heartbeat', { target, playedSec, session }),
@@ -64,6 +65,6 @@ export function installPlatformPlayHistorySync(): () => void {
       player: () => playHistoryPlayerState(player),
       accountChanges: listener => subscribePlayHistoryAccountChanges(listener),
     },
-    () => new PlatformPlayHistoryReporter({ port, songKey: track => `${track.source ?? ''}:${track.id}` }),
+    () => new PlatformPlayHistoryReporter({ port: playHistoryPort, songKey: track => `${track.source ?? ''}:${track.id}` }),
   )
 }

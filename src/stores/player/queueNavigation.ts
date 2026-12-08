@@ -3,6 +3,7 @@ import { useToastStore } from '@/stores/toast'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
 import {
   playbackFailureMessageKey,
+  poTokenUnavailableCode,
   shouldThrottlePlaybackRefresh,
   type PlaybackFailure,
 } from '@/modules/playback/playbackFailure'
@@ -21,6 +22,9 @@ function playbackFailureText(reason: PlaybackFailure['reason'] | null, message: 
   const t = i18n.global.t
   if (!reason) return t('player.play_failed', { msg: message })
   if (reason === 'url_error') return t('player.playback_url_error', { msg: summarizeLogError(message) })
+  if (reason === 'po_token_unavailable') {
+    return t(playbackFailureMessageKey(reason, message), { code: poTokenUnavailableCode(message) ?? 'timeout' })
+  }
   return t(playbackFailureMessageKey(reason))
 }
 

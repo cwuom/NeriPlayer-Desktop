@@ -8,12 +8,15 @@ import {
 } from '@/modules/playHistory/platformPlayHistoryReporter'
 import { PlatformPlayReportTracker } from '@/modules/playHistory/platformPlayReportTracker'
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 vi.mock('@/stores/auth', () => ({ AUTH_CHANGED_EVENT: 'neri:auth-changed' }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: vi.fn() }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: vi.fn() }))
 
-import { playHistoryPlayerState, subscribePlayHistoryAccountChanges, type PlayHistoryPlayerSource } from '../platformPlayHistory'
+import {
+  playHistoryPlayerState, playHistoryPort, subscribePlayHistoryAccountChanges, type PlayHistoryPlayerSource,
+} from '../platformPlayHistory'
 
 const changed = (target: EventTarget, platform: unknown, accountChanged?: boolean) =>
   target.dispatchEvent(new CustomEvent('neri:auth-changed', { detail: { platform, accountChanged } }))
@@ -100,5 +103,22 @@ describe('playHistoryPlayerState', () => {
 
     expect(scrobbles.map(request => [request.songId, request.listenedSec])).toEqual([[1, 40]])
     stop()
+  })
+})
+
+describe('playHistoryPort', () => {
+  it('resolves a Bilibili part with the same song-name hints as playback', async () => {
+    invokeMock.mockResolvedValueOnce({ aid: null, bvid: 'BV1xx411c7mD', cid: 22 })
+    const track = {
+      id: 'bilibili:BV1xx411c7mD', title: 'Shown name', artist: 'artist', album: 'Bilibili',
+      durationMs: 180_000, coverUrl: '', audioUrl: '', source: 'bilibili',
+      syncPayload: { name: 'Part two' },
+    } as TrackInfo
+
+    await playHistoryPort.resolveBiliTarget(track)
+
+    expect(invokeMock).toHaveBeenCalledWith('resolve_bili_play_history_target', expect.objectContaining({
+      bvid: 'BV1xx411c7mD', hints: { title: 'Part two', legacyId: true },
+    }))
   })
 })

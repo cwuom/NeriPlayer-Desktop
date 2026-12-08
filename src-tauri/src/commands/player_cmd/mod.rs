@@ -30,8 +30,11 @@ pub use control::*;
 pub use crossfade::*;
 pub use play::*;
 pub use queue::*;
-pub(crate) use stream::playback_referer;
 use stream::*;
+pub(crate) use stream::{media_client, playback_referer};
+// AppState 的测试要核对直链标签与各平台通道的 target 一致
+#[cfg(test)]
+pub(crate) use stream::media_route;
 
 const STREAM_START_BUFFER_BYTES: usize = 64 * 1024;
 const STREAM_START_TIMEOUT: Duration = Duration::from_secs(12);
@@ -256,6 +259,28 @@ fn is_generation_current(generation: &AtomicU64, request_generation: u64) -> boo
 
 fn claim_playback_request(state: &State<'_, AppState>, request_generation: u64) -> AppResult<()> {
     if claim_generation(&state.playback_generation, request_generation) {
+        Ok(())
+    } else {
+        Err(AppError::Audio(PLAYBACK_SUPERSEDED_ERROR.into()))
+    }
+}
+
+/// 同一代际会依次试多个候选，起播哪条都要登记：HLS、播放缓存和本地文件不登记的话，
+/// 前一个直链候选的 403 会被断流恢复当成正在放的这条被拒
+fn claim_candidate(generation: &AtomicU64, request_generation: u64, locator: &str) -> bool {
+    let claimed = claim_generation(generation, request_generation);
+    if claimed {
+        neri_playback::remote::note_playback_candidate(request_generation, locator);
+    }
+    claimed
+}
+
+fn claim_playback_candidate(
+    state: &State<'_, AppState>,
+    request_generation: u64,
+    locator: &str,
+) -> AppResult<()> {
+    if claim_candidate(&state.playback_generation, request_generation, locator) {
         Ok(())
     } else {
         Err(AppError::Audio(PLAYBACK_SUPERSEDED_ERROR.into()))

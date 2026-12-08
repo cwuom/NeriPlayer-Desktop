@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use neri_common::error::{AppError, AppResult};
 
 const TTL: Duration = Duration::from_secs(10 * 60);
 const SNAPSHOT_TTL_MS: u64 = 12 * 60 * 60 * 1000;
-const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_VERSION: u32 = 2;
 const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
 static CACHE: LazyLock<Mutex<VecDeque<Cached>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 static REFRESHING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -36,8 +36,22 @@ pub(super) struct PlaybackBootstrap {
     pub(super) rollout_token: String,
     #[serde(default)]
     pub(super) device_experiment_id: String,
+    #[serde(default)]
+    pub(super) data_sync_id: String,
     #[serde(skip)]
     pub(super) cookies: Vec<CookieEntry>,
+}
+
+impl PlaybackBootstrap {
+    /// GVS PoToken 要绑这份 bootstrap 发 /player 请求时的身份：确认登录用 DATASYNC_ID，否则用 visitorData。
+    /// 游客页面同样带着 "V…||" 形式的 DATASYNC_ID，那不是 googlevideo 认的身份
+    pub(super) fn po_token_identity(&self) -> &str {
+        if self.logged_in && !self.data_sync_id.is_empty() {
+            &self.data_sync_id
+        } else {
+            &self.visitor_data
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,7 +65,36 @@ struct Snapshot {
 struct Cached {
     key: String,
     value: PlaybackBootstrap,
+    /// 拉首页时存档里的 Cookie，命中时据此认出之后被续期换掉的键
+    auth_cookies: Vec<CookieEntry>,
     fetched_at: Instant,
+}
+
+// 与 Android YOUTUBE_AUTH_CACHE_STABLE_COOKIE_KEYS 一致。LOGIN_INFO、SIDCC 经常抖，
+// *PSIDTS 每次续期都变，算进指纹会让每次续期都作废 bootstrap、PoToken 和流缓存
+const STABLE_SESSION_COOKIES: [&str; 10] = [
+    "SAPISID",
+    "APISID",
+    "__Secure-1PAPISID",
+    "__Secure-3PAPISID",
+    "SID",
+    "HSID",
+    "SSID",
+    "LSID",
+    "__Secure-1PSID",
+    "__Secure-3PSID",
+];
+
+/// 某个页面域名下标识账号会话的 Cookie。游客没有这些键，结果为空：
+/// 访客 Cookie 连 VISITOR_INFO1_LIVE 都会被响应反复换掉，游客令牌另按 visitorData 区分
+pub(super) fn stable_session_cookies(
+    cookies: &[CookieEntry],
+    host: &str,
+) -> BTreeMap<String, String> {
+    let mut values = super::account::select_cookie_values(cookies, host);
+    values
+        .retain(|name, value| !value.is_empty() && STABLE_SESSION_COOKIES.contains(&name.as_str()));
+    values
 }
 
 pub fn auth_fingerprint(auth: Option<&YouTubeAuth>) -> String {
@@ -63,10 +106,10 @@ pub fn auth_fingerprint(auth: Option<&YouTubeAuth>) -> String {
             .as_bytes(),
     );
     hash.update([0]);
-    // Music 和 Web/TV 的可见 Cookie 都影响会话，域外登录 Cookie 不参与取流身份
+    // Music 和 Web/TV 各自的会话 Cookie 都影响取流身份，域外登录 Cookie 不参与
     for host in ["music.youtube.com", "www.youtube.com"] {
         let values = auth
-            .map(|auth| super::account::select_cookie_values(&auth.cookies, host))
+            .map(|auth| stable_session_cookies(&auth.cookies, host))
             .unwrap_or_default();
         hash.update(host.as_bytes());
         hash.update([0]);
@@ -183,6 +226,7 @@ fn parse(html: &str) -> AppResult<PlaybackBootstrap> {
         config_info,
         rollout_token: config_string(html, &["rolloutToken"]).unwrap_or_default(),
         device_experiment_id: config_string(html, &["deviceExperimentId"]).unwrap_or_default(),
+        data_sync_id,
         cookies: Vec::new(),
     })
 }
@@ -197,12 +241,49 @@ fn cache_key(auth: Option<&YouTubeAuth>, music_context: bool) -> String {
     )
 }
 
-fn fresh_in_memory(key: &str) -> Option<PlaybackBootstrap> {
+fn fresh_in_memory(key: &str, auth: Option<&YouTubeAuth>) -> Option<PlaybackBootstrap> {
     let cache = CACHE.lock().ok()?;
-    cache
+    lookup(&cache, key, auth)
+}
+
+fn lookup(
+    cache: &VecDeque<Cached>,
+    key: &str,
+    auth: Option<&YouTubeAuth>,
+) -> Option<PlaybackBootstrap> {
+    let entry = cache
         .iter()
-        .find(|entry| entry.key == key && entry.fetched_at.elapsed() < TTL)
-        .map(|entry| entry.value.clone())
+        .find(|entry| entry.key == key && entry.fetched_at.elapsed() < TTL)?;
+    let mut value = entry.value.clone();
+    value.cookies = current_cookies(
+        &value.cookies,
+        &entry.auth_cookies,
+        auth.map_or(&[][..], |auth| &auth.cookies),
+    );
+    Some(value)
+}
+
+/// 指纹只认稳定 Cookie，存档续期（RotateCookies 换掉 *PSIDTS、SIDCC）后内存里的配置照样命中，
+/// 这时 player 请求和令牌页面还带着被顶掉的旧值。拉首页之后存档改过、删掉的键以存档为准，
+/// 首页下发而存档没动过的照旧
+fn current_cookies(
+    bootstrap: &[CookieEntry],
+    fetched_with: &[CookieEntry],
+    now: &[CookieEntry],
+) -> Vec<CookieEntry> {
+    let same_key = |a: &CookieEntry, b: &CookieEntry| a.name == b.name && a.domain == b.domain;
+    let mut cookies = bootstrap.to_vec();
+    for old in fetched_with {
+        // 按键删：首页可能已经续过这个键，按旧值比对删不掉续过的那份
+        if !now.iter().any(|cookie| same_key(cookie, old)) {
+            cookies.retain(|cookie| !same_key(cookie, old));
+        }
+    }
+    for cookie in now.iter().filter(|cookie| !fetched_with.contains(cookie)) {
+        cookies.retain(|existing| !same_key(existing, cookie));
+        cookies.push(cookie.clone());
+    }
+    cookies
 }
 
 /// 不发请求，只取内存或磁盘快照。快照过了新鲜期但仍在保留期内时照样先拿来起播，
@@ -213,7 +294,7 @@ pub(super) fn cached(
     music_context: bool,
 ) -> Option<PlaybackBootstrap> {
     let key = cache_key(auth, music_context);
-    if let Some(value) = fresh_in_memory(&key) {
+    if let Some(value) = fresh_in_memory(&key, auth) {
         return Some(value);
     }
     let (value, age) =
@@ -256,7 +337,7 @@ pub(super) async fn fetch(
 ) -> AppResult<PlaybackBootstrap> {
     let key = cache_key(auth, music_context);
     if !force_refresh {
-        if let Some(value) = fresh_in_memory(&key) {
+        if let Some(value) = fresh_in_memory(&key, auth) {
             return Ok(value);
         }
     }
@@ -291,6 +372,7 @@ pub(super) async fn fetch(
         cache.push_back(Cached {
             key,
             value: bootstrap.clone(),
+            auth_cookies: auth.map(|auth| auth.cookies.clone()).unwrap_or_default(),
             fetched_at: Instant::now(),
         });
         while cache.len() > 2 {
@@ -529,21 +611,159 @@ mod tests {
     }
 
     #[test]
-    fn auth_fingerprint_is_stable_and_changes_on_cookie_rotation() {
-        let mut auth = YouTubeAuth {
-            cookies: vec![CookieEntry {
-                name: "SID".into(),
-                value: "test-session".into(),
-                domain: ".youtube.com".into(),
-            }],
+    fn gvs_token_identity_binds_to_the_bootstrap_session_and_ignores_a_logged_out_datasync_id() {
+        let logged_in = parse(r#"{"INNERTUBE_API_KEY":"key","VISITOR_DATA":"visitor","LOGGED_IN":true,"DATASYNC_ID":"account||session"}"#).unwrap();
+        assert_eq!(logged_in.po_token_identity(), "account||session");
+        // 游客页面同样带 "V…||" 形式的 DATASYNC_ID，拿它当身份 googlevideo 不认
+        let logged_out = parse(
+            r#"{"INNERTUBE_API_KEY":"key","VISITOR_DATA":"visitor","DATASYNC_ID":"Vvisitor||"}"#,
+        )
+        .unwrap();
+        assert_eq!(logged_out.po_token_identity(), "visitor");
+        let missing =
+            parse(r#"{"INNERTUBE_API_KEY":"key","VISITOR_DATA":"visitor","LOGGED_IN":true}"#)
+                .unwrap();
+        assert_eq!(missing.po_token_identity(), "visitor");
+    }
+
+    fn cookie(name: &str, value: &str) -> CookieEntry {
+        CookieEntry {
+            name: name.into(),
+            value: value.into(),
+            domain: ".youtube.com".into(),
+        }
+    }
+
+    fn auth_with(cookies: Vec<CookieEntry>, auth_user: Option<&str>) -> YouTubeAuth {
+        YouTubeAuth {
+            cookies,
             nickname: None,
             avatar_url: None,
-            auth_user: None,
-        };
-        let first = auth_fingerprint(Some(&auth));
+            auth_user: auth_user.map(String::from),
+        }
+    }
+
+    #[test]
+    fn auth_fingerprint_survives_renewal_but_not_an_account_or_session_switch() {
+        let session = vec![
+            cookie("SAPISID", "sap"),
+            cookie("SID", "test-session"),
+            cookie("__Secure-1PSID", "psid"),
+            cookie("__Secure-1PSIDTS", "ts-a"),
+            cookie("SIDCC", "cc-a"),
+            cookie("LOGIN_INFO", "login-a"),
+        ];
+        let first = auth_fingerprint(Some(&auth_with(session.clone(), Some("1"))));
         assert!(!first.contains("test-session"));
-        auth.cookies[0].value = "rotated".into();
-        assert_ne!(first, auth_fingerprint(Some(&auth)));
+        // 续期和页面保鲜换掉的 Cookie 不算换会话
+        let mut renewed = session.clone();
+        for (name, value) in [
+            ("__Secure-1PSIDTS", "ts-b"),
+            ("SIDCC", "cc-b"),
+            ("LOGIN_INFO", "login-b"),
+        ] {
+            renewed.iter_mut().find(|c| c.name == name).unwrap().value = value.into();
+        }
+        renewed.extend([
+            cookie("YSC", "ysc"),
+            cookie("VISITOR_INFO1_LIVE", "visitor"),
+            cookie("__Secure-3PSIDCC", "cc"),
+        ]);
+        assert_eq!(
+            first,
+            auth_fingerprint(Some(&auth_with(renewed, Some("1"))))
+        );
+        let mut switched = session.clone();
+        switched
+            .iter_mut()
+            .find(|c| c.name == "__Secure-1PSID")
+            .unwrap()
+            .value = "other-session".into();
+        assert_ne!(
+            first,
+            auth_fingerprint(Some(&auth_with(switched, Some("1"))))
+        );
+        assert_ne!(
+            first,
+            auth_fingerprint(Some(&auth_with(session, Some("0"))))
+        );
+    }
+
+    #[test]
+    fn a_cached_bootstrap_sends_the_cookies_the_session_was_renewed_with() {
+        let fetched_with = vec![
+            cookie("SAPISID", "sap"),
+            cookie("__Secure-1PSIDTS", "ts-a"),
+            cookie("SIDCC", "cc-a"),
+            cookie("LOGIN_INFO", "login"),
+        ];
+        let auth = auth_with(fetched_with.clone(), Some("1"));
+        // 首页响应顺带续了 SIDCC，又发了访客 Cookie
+        let mut value = parse(r#"{"INNERTUBE_API_KEY":"key","LOGGED_IN":true}"#).unwrap();
+        value.cookies = fetched_with.clone();
+        value.cookies[2].value = "cc-page".into();
+        value.cookies.push(cookie("YSC", "ysc"));
+        let key = cache_key(Some(&auth), true);
+        let cache = VecDeque::from([Cached {
+            key: key.clone(),
+            value,
+            auth_cookies: fetched_with.clone(),
+            fetched_at: Instant::now(),
+        }]);
+        let value_of = |cookies: &[CookieEntry], name: &str| {
+            cookies
+                .iter()
+                .find(|cookie| cookie.name == name)
+                .map(|cookie| cookie.value.clone())
+        };
+        let unchanged = lookup(&cache, &key, Some(&auth)).unwrap().cookies;
+        assert_eq!(value_of(&unchanged, "SIDCC").as_deref(), Some("cc-page"));
+        assert_eq!(value_of(&unchanged, "YSC").as_deref(), Some("ysc"));
+        // RotateCookies 换掉了 *PSIDTS 并删掉了 LOGIN_INFO：指纹不变照样命中，但要带上新值
+        let mut renewed = fetched_with.clone();
+        renewed[1].value = "ts-b".into();
+        renewed.remove(3);
+        let renewed = auth_with(renewed, Some("1"));
+        assert_eq!(key, cache_key(Some(&renewed), true));
+        let cookies = lookup(&cache, &key, Some(&renewed)).unwrap().cookies;
+        assert_eq!(
+            value_of(&cookies, "__Secure-1PSIDTS").as_deref(),
+            Some("ts-b")
+        );
+        assert_eq!(value_of(&cookies, "SIDCC").as_deref(), Some("cc-page"));
+        assert_eq!(value_of(&cookies, "YSC").as_deref(), Some("ysc"));
+        assert!(value_of(&cookies, "LOGIN_INFO").is_none());
+        assert_eq!(
+            cookies
+                .iter()
+                .filter(|cookie| cookie.name == "__Secure-1PSIDTS")
+                .count(),
+            1
+        );
+        // 存档删掉了首页续过的 SIDCC：续出来的那份也不能再带
+        let mut dropped = fetched_with.clone();
+        dropped.remove(2);
+        let dropped = auth_with(dropped, Some("1"));
+        assert_eq!(key, cache_key(Some(&dropped), true));
+        let cookies = lookup(&cache, &key, Some(&dropped)).unwrap().cookies;
+        assert!(value_of(&cookies, "SIDCC").is_none());
+        assert_eq!(value_of(&cookies, "YSC").as_deref(), Some("ysc"));
+    }
+
+    #[test]
+    fn guest_fingerprint_ignores_visitor_cookies() {
+        let guest = auth_with(
+            vec![
+                cookie("VISITOR_INFO1_LIVE", "visitor-a"),
+                cookie("YSC", "ysc-a"),
+                cookie("SID", ""),
+            ],
+            None,
+        );
+        let constant = auth_fingerprint(None);
+        assert_eq!(constant, auth_fingerprint(Some(&guest)));
+        let rotated = auth_with(vec![cookie("VISITOR_INFO1_LIVE", "visitor-b")], None);
+        assert_eq!(constant, auth_fingerprint(Some(&rotated)));
     }
 
     #[test]

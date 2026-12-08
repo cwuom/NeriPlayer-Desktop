@@ -1294,7 +1294,13 @@ impl Session {
         }
         self.source_attempt += 1;
         let attempt = self.source_attempt;
-        let upstream = self.app.state::<crate::state::AppState>().http();
+        let state = self.app.state::<crate::state::AppState>();
+        let upstream = match &source {
+            super::PublishedSource::Url { url, .. } => {
+                crate::commands::player_cmd::media_client(&state, url)
+            }
+            super::PublishedSource::File { .. } => state.http(),
+        };
         let spool_dir = self.cache_dir.join("relay");
         let tx = self.tx.clone();
         let track = self.source_track.clone();

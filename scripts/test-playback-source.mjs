@@ -40,12 +40,14 @@ const {
   PlaybackUrlResolver,
   playbackCacheReadCandidates,
   playbackCacheWriteOptions,
+  reportRejectedPlaybackStream,
   resolvePlaybackResult,
   resolvePlaybackSource,
   resolveDownloadSource,
   selectPlaybackCandidate,
   setDecodableCodecs,
 } = await import(moduleUrl)
+const { isForbiddenStreamError } = await import(failureUrl)
 
 const settings = {
   neteaseQuality: 'exhigh',
@@ -201,6 +203,39 @@ await run('retains the resolved Bilibili part identity for interval playback', a
   assert.deepEqual(resolved?.biliVideoSkipTarget, { bvid: 'BVresolved', cid: 789 })
 })
 
+await run('the resolved Bilibili part carries its page duration for community segments', async () => {
+  globalThis.__playbackInvoke = async () => ({
+    url: 'https://audio.example/bili-duration', bandwidth: 192_000,
+    codecs: 'mp4a.40.2', candidates: [], bvid: 'BVresolved', cid: 789, duration_ms: 245_000,
+  })
+  const resolved = await resolvePlaybackSource({
+    ...track(99903), id: 'bilibili:BVresolved', source: 'bilibili', album: '',
+  }, settings)
+  assert.deepEqual(resolved?.biliVideoSkipTarget, { bvid: 'BVresolved', cid: 789, durationMs: 245_000 })
+})
+
+await run('Bilibili requests carry the stored BV for speculative playurl and the part hints', async () => {
+  const calls = []
+  globalThis.__playbackInvoke = async (command, args) => {
+    assert.equal(command, 'get_bili_audio_url')
+    calls.push(args)
+    return { url: `https://audio.example/bili-${calls.length}`, bandwidth: 192_000, codecs: 'mp4a.40.2', candidates: [] }
+  }
+  const base = { title: 'Custom name', artist: 'artist', durationMs: 180_000, audioUrl: '', source: 'bilibili' }
+  await resolvePlaybackSource({
+    ...base, id: 'bilibili:123456:789', album: 'Bilibili|789|BV1xx411c7mD',
+    syncPayload: { audioId: '123456', subAudioId: '789', name: 'song' },
+  }, settings)
+  await resolvePlaybackSource({ ...base, id: 'bilibili:1230002', album: 'Bilibili' }, settings)
+  await resolvePlaybackSource({ ...base, id: 'bilibili:BV1uVRiBXETe', album: 'Bilibili|22|BV1uVRiBXETe' }, settings)
+
+  assert.deepEqual(calls.map(({ bvid, avid, cid, hints }) => ({ bvid, avid, cid, hints })), [
+    { bvid: 'BV1xx411c7mD', avid: 123456, cid: 789, hints: { title: 'song', legacyId: false } },
+    { bvid: '', avid: 1230002, cid: null, hints: { title: 'Custom name', legacyId: true } },
+    { bvid: 'BV1uVRiBXETe', avid: null, cid: 22, hints: { title: 'Custom name', legacyId: true } },
+  ])
+})
+
 await run('uses Android sync subAudioId as the Bilibili CID', async () => {
   const syncedTrack = {
     id: 'bilibili:BV1sync',
@@ -290,6 +325,7 @@ await run('resolving a local Bilibili page keeps its aid identity after normaliz
   const compiledApply = ts.transpileModule(apply.getText(parsed), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const context = { ...policy, currentTrack: { value: page }, currentBiliVideoSkipTarget: { value: null },
     biliVideoSkipTracker: { reset() {} }, useListenTogetherStore: () => ({ roomId: null }), savePlayerState() {},
+    biliSponsorBlock: { resolve() {} },
   }
   const applyResolved = new Function(...Object.keys(context), `const playbackRequestToken=7, biliVideoSkipRequestToken=7;\n${compiledApply}\nreturn applyResolvedBiliVideoSkipTarget`)(...Object.values(context))
   applyResolved(page, { bvid: 'BV1actual', cid: 222 }, 7)
@@ -615,6 +651,19 @@ await run('a YouTube LOGIN_REQUIRED stream error is a retryable failure, not a l
   assert.equal(calls, 6)
 })
 
+await run('a YouTube resolve that only misses the GVS PO token maps to the dedicated reason', async () => {
+  let calls = 0
+  globalThis.__playbackInvoke = async () => {
+    calls++
+    throw new Error('API error: YouTube GVS PO token unavailable: timeout')
+  }
+  const resolution = await resolvePlaybackResult({ ...track(113), id: 'youtube:po-token-video', source: 'youtube' }, settings)
+  assert.equal(resolution.type, 'failure')
+  assert.equal(resolution.reason, 'po_token_unavailable')
+  assert.equal(resolution.retryable, true, '令牌可能稍后铸好，照常重试')
+  assert.equal(calls, 6)
+})
+
 await run('Bilibili video info failures map to the video-info reason', async () => {
   globalThis.__playbackInvoke = async () => {
     throw new Error('API error: Bilibili video info unavailable: Network error: timed out')
@@ -668,6 +717,32 @@ await run('retains only trusted room stream candidates associated with the prima
       'https://b.mountaintoys.cn/audio', 'https://c.bilivideo.cn/audio'] },
   }, settings)
   assert.deepEqual(bili.candidateUrls, ['https://b.mountaintoys.cn/audio'])
+})
+
+await run('a forbidden YouTube stream is handed back to the next resolve exactly once', async () => {
+  const rejected = []
+  globalThis.__playbackInvoke = async (command, args) => {
+    assert.equal(command, 'get_youtube_audio_url')
+    rejected.push(args.rejectedStreamUrl)
+    return [{ url: 'https://rr1.googlevideo.com/videoplayback?c=VISIONOS', bitrate: 128_000, mime_type: 'audio/mp4' }]
+  }
+  const youtube = { ...track(910), id: 'youtube:rejected-stream', source: 'youtube' }
+  const forbidden = 'https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&pot=rejected'
+  reportRejectedPlaybackStream(youtube, forbidden)
+  // 只接受 googlevideo 直链，其它平台或伪造地址不交给后端
+  reportRejectedPlaybackStream({ ...youtube, id: 'youtube:other-video' }, 'https://evil.test/videoplayback?pot=x')
+  reportRejectedPlaybackStream(track(911), forbidden)
+  await new PlaybackUrlResolver().resolve(youtube, settings, { forceRefresh: true })
+  await new PlaybackUrlResolver().resolve(youtube, settings, { forceRefresh: true })
+  await new PlaybackUrlResolver().resolve({ ...youtube, id: 'youtube:other-video' }, settings, { forceRefresh: true })
+  assert.deepEqual(rejected, [forbidden, undefined, undefined])
+
+  assert.equal(isForbiddenStreamError('remote range request forbidden: 403 Forbidden'), true)
+  assert.equal(isForbiddenStreamError(new Error('HTTP 403 Forbidden: stream fetch failed')), true)
+  assert.equal(isForbiddenStreamError('Remote source does not support HTTP Range: 403 Forbidden'), true)
+  assert.equal(isForbiddenStreamError('HTTP 410 Gone: stream fetch failed'), false)
+  assert.equal(isForbiddenStreamError('request timed out after 4030ms'), false)
+  assert.equal(isForbiddenStreamError('stream truncated: downloaded 403 bytes, expected 4096'), false)
 })
 
 await run('changing YouTube source invalidates stream resolution and inflight reuse', async () => {

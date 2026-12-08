@@ -4,6 +4,8 @@ use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::network::{parse_doh_endpoint, ProxyEndpoint};
+use neri_platform::api::youtube::content;
 use neri_playback::dsp_settings::{AudioEffectsSettings, ParametricEqBand};
 
 pub const SETTINGS_FORMAT_VERSION: u32 = 1;
@@ -136,6 +138,9 @@ pub struct AppSettings {
     pub keep_progress: bool,
     /// 15 分钟以上内容记住播放位置并随同步续播（对齐 Android remember_long_form_playback_progress）
     pub remember_long_form_progress: bool,
+    /// 查询 BilibiliSponsorBlock 社区片段并自动跳过（对齐 Android bili_sponsor_block_enabled）；
+    /// 会把 BV 号哈希前缀发给第三方，默认关
+    pub bili_sponsor_block_enabled: bool,
     pub keep_playback_mode: bool,
     /// 播放超过 3 秒时「上一首」先回到本曲开头；旧配置没有该字段时保持这一行为
     pub prev_restarts_track: bool,
@@ -189,6 +194,14 @@ pub struct AppSettings {
     pub youtube_quality: String,
     pub bili_quality: String,
     pub youtube_playback_source: String,
+    /// YouTube 内容语言，空串为按界面语言推导（对齐 Android youtube_content_language）
+    pub youtube_content_language: String,
+    /// YouTube 内容地区，空串为按界面语言推导（对齐 Android youtube_content_country）
+    pub youtube_content_country: String,
+    /// 目录里隐藏带露骨标记的内容（对齐 Android youtube_hide_explicit）
+    pub youtube_hide_explicit: bool,
+    /// 目录里隐藏 MV，视频搜索不再返回结果（对齐 Android youtube_hide_music_videos）
+    pub youtube_hide_music_videos: bool,
     pub netease_auto_source_switch: bool,
     pub netease_local_source_fallback: bool,
     /// 收听计入网易云听歌记录（对齐 Android netease_play_history_sync_enabled）；会把收听发给平台，默认关
@@ -196,6 +209,10 @@ pub struct AppSettings {
     /// 播放进度计入 B 站观看历史（对齐 Android bili_play_history_sync_enabled），默认关
     pub bili_play_history_sync_enabled: bool,
     pub bypass_proxy: bool,
+    /// 自定义代理（`http://` 或 `socks5://` 加主机和端口），空串为关闭（Android network_proxy_endpoint）
+    pub network_proxy_endpoint: String,
+    /// DNS over HTTPS 地址，空串为系统 DNS（Android network_doh_endpoint）
+    pub network_doh_endpoint: String,
     pub internationalization_enabled: bool,
     /// 探索页显示并记录搜索关键词（对齐 Android explore_search_history_enabled）
     pub explore_search_history_enabled: bool,
@@ -434,6 +451,7 @@ impl Default for AppSettings {
             crossfade_out_duration: 500,
             keep_progress: true,
             remember_long_form_progress: true,
+            bili_sponsor_block_enabled: false,
             keep_playback_mode: true,
             prev_restarts_track: true,
             double_click_play: false,
@@ -470,11 +488,17 @@ impl Default for AppSettings {
             youtube_quality: "very_high".into(),
             bili_quality: "high".into(),
             youtube_playback_source: "automatic".into(),
+            youtube_content_language: String::new(),
+            youtube_content_country: String::new(),
+            youtube_hide_explicit: false,
+            youtube_hide_music_videos: false,
             netease_auto_source_switch: false,
             netease_local_source_fallback: false,
             netease_play_history_sync_enabled: false,
             bili_play_history_sync_enabled: false,
             bypass_proxy: true,
+            network_proxy_endpoint: String::new(),
+            network_doh_endpoint: String::new(),
             internationalization_enabled: false,
             explore_search_history_enabled: true,
             background_image_uri: String::new(),
@@ -658,6 +682,8 @@ impl AppSettings {
         );
         self.youtube_playback_source =
             normalize_youtube_playback_source(&self.youtube_playback_source);
+        self.youtube_content_language = content::normalize_language(&self.youtube_content_language);
+        self.youtube_content_country = content::normalize_country(&self.youtube_content_country);
         if self.download_netease_quality.trim() == "high" {
             self.download_netease_quality = "higher".into();
         }
@@ -706,6 +732,12 @@ impl AppSettings {
         self.media_cache_dir = self.media_cache_dir.trim().into();
         self.audio_output_device = self.audio_output_device.trim().into();
         self.lt_server_url = self.lt_server_url.trim().trim_end_matches('/').into();
+        self.network_proxy_endpoint = ProxyEndpoint::parse(&self.network_proxy_endpoint)
+            .map(|endpoint| endpoint.uri())
+            .unwrap_or_default();
+        self.network_doh_endpoint = parse_doh_endpoint(&self.network_doh_endpoint)
+            .map(String::from)
+            .unwrap_or_default();
         self.lt_nickname = self.lt_nickname.trim().into();
 
         self.equalizer_bands = self
@@ -1013,6 +1045,37 @@ mod tests {
             assert_eq!(super::normalize_theme_color(key), key);
         }
         assert_eq!(super::normalize_theme_color("unknown"), "purple");
+    }
+
+    #[test]
+    fn network_endpoints_are_canonicalized_and_invalid_values_turn_them_off() {
+        let defaults: super::AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.network_proxy_endpoint, "");
+        assert_eq!(defaults.network_doh_endpoint, "");
+
+        let settings: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "networkProxyEndpoint": " SOCKS5://[2001:0db8::1]:1080 ",
+            "networkDohEndpoint": " https://dns.google/dns-query ",
+        }))
+        .unwrap();
+        let normalized = settings.normalized();
+        assert_eq!(
+            normalized.network_proxy_endpoint,
+            "socks5://[2001:db8::1]:1080"
+        );
+        assert_eq!(
+            normalized.network_doh_endpoint,
+            "https://dns.google/dns-query"
+        );
+
+        let settings: super::AppSettings = serde_json::from_value(serde_json::json!({
+            "networkProxyEndpoint": "http://user@proxy.example:8080",
+            "networkDohEndpoint": "http://resolver.example/dns-query",
+        }))
+        .unwrap();
+        let normalized = settings.normalized();
+        assert_eq!(normalized.network_proxy_endpoint, "");
+        assert_eq!(normalized.network_doh_endpoint, "");
     }
 
     #[test]
@@ -1619,6 +1682,18 @@ mod tests {
     }
 
     #[test]
+    fn bili_sponsor_block_is_opt_in_and_survives_a_round_trip() {
+        let old: AppSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(!old.bili_sponsor_block_enabled);
+
+        let settings: AppSettings =
+            serde_json::from_value(serde_json::json!({ "biliSponsorBlockEnabled": true }))
+                .expect("sponsor block settings");
+        let json = serde_json::to_value(settings.normalized()).expect("settings");
+        assert_eq!(json["biliSponsorBlockEnabled"], true);
+    }
+
+    #[test]
     fn playback_source_settings_are_backward_compatible() {
         let old: AppSettings = serde_json::from_str("{}").expect("old settings");
         assert_eq!(old.youtube_playback_source, "automatic");
@@ -1651,6 +1726,38 @@ mod tests {
         let json = serde_json::to_value(settings.normalized()).expect("settings");
         assert_eq!(json["neteasePlayHistorySyncEnabled"], true);
         assert_eq!(json["biliPlayHistorySyncEnabled"], true);
+    }
+
+    #[test]
+    fn youtube_content_preferences_keep_android_choices_and_drop_unknown_ones() {
+        let old: AppSettings = serde_json::from_str("{}").expect("old settings");
+        assert_eq!(old.youtube_content_language, "");
+        assert_eq!(old.youtube_content_country, "");
+        assert!(!old.youtube_hide_explicit);
+        assert!(!old.youtube_hide_music_videos);
+
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "youtubeContentLanguage": " pt-BR ",
+            "youtubeContentCountry": "CA",
+            "youtubeHideExplicit": true,
+            "youtubeHideMusicVideos": true,
+        }))
+        .expect("content settings");
+        let json = serde_json::to_value(settings.normalized()).expect("settings");
+        assert_eq!(json["youtubeContentLanguage"], "pt-BR");
+        assert_eq!(json["youtubeContentCountry"], "CA");
+        assert_eq!(json["youtubeHideExplicit"], true);
+        assert_eq!(json["youtubeHideMusicVideos"], true);
+
+        // gl=CN 只会拿到空目录，导入的 CN 回到自动推导
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "youtubeContentLanguage": "tlh",
+            "youtubeContentCountry": "CN",
+        }))
+        .expect("content settings");
+        let settings = settings.normalized();
+        assert_eq!(settings.youtube_content_language, "");
+        assert_eq!(settings.youtube_content_country, "");
     }
 
     #[test]

@@ -906,13 +906,13 @@ async function metadataEnrichingBiliRoom(h, queue) {
   const helpers = await loadHelper(new URL('../../modules/playback/biliVideoSkip.ts', sourceRoot))
   const runtimeTarget = vue.ref(null)
   const applyResolvedTarget = new Function('currentTrack', 'currentBiliVideoSkipTarget',
-    'normalizeBiliVideoSkipTarget', 'isBiliVideoSkipTrack', 'useListenTogetherStore', 'savePlayerState', `
+    'normalizeBiliVideoSkipTarget', 'isBiliVideoSkipTrack', 'biliSponsorBlockTarget', 'useListenTogetherStore', 'savePlayerState', `
       const playbackRequestToken = 1, biliVideoSkipRequestToken = 1
-      const biliVideoSkipTracker = { reset() {} }
+      const biliVideoSkipTracker = { reset() {} }, biliSponsorBlock = { resolve() {} }
       ${resolvedBiliTargetCode}
       return applyResolvedBiliVideoSkipTarget
     `)(vue.toRef(h.player, 'currentTrack'), runtimeTarget,
-      helpers.normalizeBiliVideoSkipTarget, helpers.isBiliVideoSkipTrack,
+      helpers.normalizeBiliVideoSkipTarget, helpers.isBiliVideoSkipTrack, helpers.biliSponsorBlockTarget,
       () => vue.proxyRefs(h.store), () => {})
   const play = h.player.play
   h.player.play = async (track, ...args) => {

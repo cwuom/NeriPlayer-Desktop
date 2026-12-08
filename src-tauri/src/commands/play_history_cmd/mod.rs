@@ -169,14 +169,21 @@ pub async fn resolve_bili_play_history_target(
     bvid: String,
     avid: Option<u64>,
     cid: Option<u64>,
+    hints: Option<super::settings_cmd::BiliSongHints>,
     state: State<'_, AppState>,
 ) -> AppResult<Option<BiliPlayHistoryTarget>> {
     if !bili_history(&state).has_login() {
         return Ok(None);
     }
-    let (bvid, cid) =
-        super::settings_cmd::resolve_bili_playback_target(&state.bilibili(), bvid, avid, cid)
-            .await?;
+    // 与取流用同一组歌名提示，没存分 P 的歌才会记到正在播的那个分 P 上
+    let (bvid, cid) = super::settings_cmd::resolve_bili_playback_target(
+        &state.bilibili(),
+        bvid,
+        avid,
+        cid,
+        &hints.unwrap_or_default(),
+    )
+    .await?;
     Ok(Some(BiliPlayHistoryTarget {
         aid: None,
         bvid: Some(bvid),

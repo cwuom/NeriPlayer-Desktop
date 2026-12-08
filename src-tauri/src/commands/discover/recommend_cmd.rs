@@ -1,11 +1,20 @@
 // 推荐 & 用户数据命令
 use crate::platform_webview::netease_comment_token::mint_comment_token;
-use crate::state::AppState;
+use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::bilibili::client::{
+    BiliFavoriteFolderContents, BiliFavoriteVideo, BiliMusicRank, BiliMusicRankPeriod,
+    BiliWatchLaterList,
+};
 use neri_platform::api::netease::playlist_sync::{
     NeteaseRemotePlaylist, NeteaseSyncPlan, NeteaseSyncResult, NeteaseSyncSong, SYNC_LOGIN_REQUIRED,
 };
+use neri_platform::api::youtube::account::YouTubeAccountProfileResult;
+use neri_platform::api::youtube::client::RequestLocale;
+use neri_platform::auth::state::AuthState;
+use serde::Serialize;
 use serde_json::Value;
+use std::future::Future;
 use tauri::State;
 
 #[tauri::command]
@@ -38,7 +47,11 @@ pub async fn get_recommended_songs(state: State<'_, AppState>) -> AppResult<Valu
 
 /// 获取用户歌单列表（多平台）
 #[tauri::command]
-pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) -> AppResult<Value> {
+pub async fn get_user_playlists(
+    app: tauri::AppHandle,
+    platform: String,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
     match platform.as_str() {
         "netease" => {
             // 在独立作用域内取值，确保 MutexGuard 在 await 前释放
@@ -116,15 +129,21 @@ pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) ->
             Ok(resp)
         }
         "youtube" => {
-            let yt_auth = {
-                let auth = state.auth.lock();
-                auth.youtube
-                    .as_ref()
-                    .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-                    .clone()
-            };
-            let client = state.youtube();
-            client.get_library_playlists(&yt_auth).await
+            crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false)
+                .await;
+            let (operation, yt_auth) =
+                crate::commands::auth_cmd::youtube_catalog_session(state.inner());
+            let yt_auth = yt_auth.ok_or_else(|| AppError::Api("YouTube not logged in".into()))?;
+            let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
+            let (data, refreshed_auth) = client.get_library_playlists(&yt_auth).await?;
+            crate::commands::auth_cmd::commit_youtube_catalog_session(
+                &app,
+                state.inner(),
+                operation,
+                Some(&yt_auth),
+                refreshed_auth,
+            );
+            Ok(data)
         }
         _ => Err(AppError::Api(format!("Unknown platform: {}", platform))),
     }
@@ -153,27 +172,55 @@ pub async fn get_user_account(platform: String, state: State<'_, AppState>) -> A
                     .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
             };
             let client = state.youtube();
-            let profile = client.get_account_profile(&auth).await?;
-            serde_json::to_value(profile).map_err(Into::into)
+            match client.get_account_profile(&auth).await? {
+                YouTubeAccountProfileResult::Loaded(profile) => {
+                    serde_json::to_value(profile).map_err(Into::into)
+                }
+                YouTubeAccountProfileResult::SignedOut => Err(AppError::Api(
+                    "YouTube returned a signed-out page for the saved session".into(),
+                )),
+                YouTubeAccountProfileResult::Unavailable => Err(AppError::Api(
+                    "YouTube account menu did not contain the current account".into(),
+                )),
+            }
         }
         _ => Err(AppError::Api(format!("Unsupported platform: {}", platform))),
     }
 }
 
-/// 获取 YouTube Music 首页信息流（需登录）
+/// YouTube Music 首页信息流的一页，连同实际使用的 locale：前端续页时原样交回
+#[derive(Debug, serde::Serialize)]
+pub struct HomeFeedPage {
+    data: Value,
+    locale: RequestLocale,
+}
+
+/// 获取 YouTube Music 首页信息流的一页：有 Music 会话取个性化首页，没有就取游客首页（对齐 Android getHomeFeedPage）
 #[tauri::command]
-pub async fn get_home_feed(app: tauri::AppHandle, state: State<'_, AppState>) -> AppResult<Value> {
-    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过)
-    crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
-    let yt_auth = {
-        let auth = state.auth.lock();
-        auth.youtube
-            .as_ref()
-            .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-            .clone()
-    };
-    let client = state.youtube();
-    client.get_home_feed(&yt_auth).await
+pub async fn get_home_feed(
+    app: tauri::AppHandle,
+    continuation: Option<String>,
+    locale: Option<RequestLocale>,
+    state: State<'_, AppState>,
+) -> AppResult<HomeFeedPage> {
+    // 首屏前机会式保鲜 YouTube 会话(未登录、冷却/熔断内会自动跳过)，续页不再重复
+    if continuation.is_none() {
+        crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
+    }
+    let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
+    let (data, locale, refreshed_auth) = client
+        .get_home_feed_page(yt_auth.as_ref(), continuation.as_deref(), locale.as_ref())
+        .await?;
+    // 续页命令会重新读存档，轮换出的 *PSIDTS 不写回的话下一页还会带旧 Cookie
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        state.inner(),
+        operation,
+        yt_auth.as_ref(),
+        refreshed_auth,
+    );
+    Ok(HomeFeedPage { data, locale })
 }
 
 /// 获取网易云精品歌单（按分类，无需登录）
@@ -340,6 +387,229 @@ pub async fn get_bili_favorite_items(
     client.get_favorite_items(media_id, page.unwrap_or(1)).await
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliFavoriteFolderLoad {
+    info: Value,
+    signature: String,
+    unchanged: bool,
+    tracks: Vec<TrackInfo>,
+    missing_pages: u32,
+    capped: bool,
+    has_collections: bool,
+}
+
+impl From<BiliFavoriteFolderContents> for BiliFavoriteFolderLoad {
+    fn from(contents: BiliFavoriteFolderContents) -> Self {
+        Self {
+            info: contents.info,
+            signature: contents.signature,
+            unchanged: contents.unchanged,
+            tracks: contents
+                .videos
+                .into_iter()
+                .map(bili_favorite_track)
+                .collect(),
+            missing_pages: contents.missing_pages,
+            capped: contents.capped,
+            has_collections: contents.has_collections,
+        }
+    }
+}
+
+fn bili_favorite_track(video: BiliFavoriteVideo) -> TrackInfo {
+    TrackInfo {
+        id: format!("bilibili:{}", video.bvid),
+        title: video.title,
+        artist: video.uploader,
+        album: String::new(),
+        duration_ms: video.duration_sec.saturating_mul(1000),
+        source: TrackSource::Bilibili,
+        url: String::new(),
+        cover_url: Some(video.cover).filter(|cover| !cover.is_empty()),
+        added_at: 0,
+        sync_payload: None,
+        playlist_key: None,
+    }
+}
+
+const BILI_DETAIL_LOAD_SUPERSEDED: &str = "Bilibili detail load superseded";
+
+/// 收藏夹 / 稍后再看详情页的整夹加载同一时间只留一轮（对齐 Android cancelLoads）：
+/// 新一轮开始即取代旧的，离开详情页时前端按 load_id 取消。几轮叠加会突破 3 页一组的并发上限、
+/// 更容易触发 412，所以被取代的一轮连同在途分页一起丢弃，而不是跑完再由前端丢掉结果
+pub struct BiliDetailLoads(tokio::sync::watch::Sender<Option<u64>>);
+
+impl Default for BiliDetailLoads {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(None))
+    }
+}
+
+impl BiliDetailLoads {
+    async fn run<T>(&self, load_id: u64, load: impl Future<Output = AppResult<T>>) -> AppResult<T> {
+        self.0.send_replace(Some(load_id));
+        let mut active = self.0.subscribe();
+        tokio::select! {
+            result = load => result,
+            _ = async {
+                let _ = active.wait_for(|active| *active != Some(load_id)).await;
+            } => Err(AppError::Api(BILI_DETAIL_LOAD_SUPERSEDED.into())),
+        }
+    }
+
+    fn cancel(&self, load_id: u64) {
+        self.0.send_if_modified(|active| {
+            let current = *active == Some(load_id);
+            if current {
+                *active = None;
+            }
+            current
+        });
+    }
+}
+
+/// 获取 B站收藏夹完整内容：分页并发受限、碰到风控止损，收藏的合集展开成视频；
+/// 第 1 页签名与 cached_signature 一致时不再翻页（对齐 Android）
+#[tauri::command]
+pub async fn get_bili_favorite_folder(
+    media_id: u64,
+    cached_signature: Option<String>,
+    load_id: u64,
+    state: State<'_, AppState>,
+    loads: State<'_, BiliDetailLoads>,
+) -> AppResult<BiliFavoriteFolderLoad> {
+    let client = state.bilibili();
+    let contents = loads
+        .run(
+            load_id,
+            client.get_favorite_folder_contents(media_id, cached_signature.as_deref()),
+        )
+        .await?;
+    Ok(contents.into())
+}
+
+/// 离开详情页：停下 load_id 这一轮还在翻页的加载；已被新一轮取代时什么也不做
+#[tauri::command]
+pub fn cancel_bili_detail_load(load_id: u64, loads: State<'_, BiliDetailLoads>) {
+    loads.cancel(load_id);
+}
+
+/// 前端按它识别账号已切换（与 src/modules/library/biliWatchLater.ts 一致）
+const BILI_WATCH_LATER_ACCOUNT_CHANGED: &str = "Bilibili watch later account changed";
+
+/// 已登录 B 站账号的 mid（对齐 Android biliLoginAccountMid）：要有 SESSDATA，
+/// mid 来自登录时的 DedeUserID 或 nav 补齐；还没拿到时为空
+fn bili_login_account_mid(auth: &AuthState) -> Option<u64> {
+    auth.bilibili
+        .as_ref()
+        .filter(|auth| auth.has_login())
+        .and_then(|auth| auth.mid)
+        .filter(|mid| *mid > 0)
+}
+
+/// 媒体库的稍后再看入口按这个账号展示，详情页读缓存前也拿它核对
+#[tauri::command]
+pub async fn get_bili_account_mid(state: State<'_, AppState>) -> AppResult<Option<u64>> {
+    Ok(bili_login_account_mid(&state.auth.lock()))
+}
+
+/// 接口按当前 Cookie 取数据、不带列表 id：请求前后都要核对登录账号仍是入口所属账号，
+/// 否则切换账号后旧入口拿到的是新账号的列表（对齐 Android ensureWatchLaterAccount）
+async fn load_for_watch_later_account<T>(
+    expected_mid: u64,
+    active_mid: impl Fn() -> Option<u64>,
+    load: impl Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    let ensure_account = || {
+        if active_mid() == Some(expected_mid) {
+            Ok(())
+        } else {
+            Err(AppError::Api(BILI_WATCH_LATER_ACCOUNT_CHANGED.into()))
+        }
+    };
+    ensure_account()?;
+    let loaded = load.await?;
+    ensure_account()?;
+    Ok(loaded)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliWatchLaterLoad {
+    tracks: Vec<TrackInfo>,
+    missing_pages: u32,
+    capped: bool,
+}
+
+impl From<BiliWatchLaterList> for BiliWatchLaterLoad {
+    fn from(list: BiliWatchLaterList) -> Self {
+        Self {
+            tracks: list.videos.into_iter().map(bili_favorite_track).collect(),
+            missing_pages: list.missing_pages,
+            capped: list.capped,
+        }
+    }
+}
+
+/// 获取 expected_mid 账号的稍后再看：分页并发受限、碰到风控止损，番剧和课堂不进列表
+#[tauri::command]
+pub async fn get_bili_watch_later(
+    expected_mid: u64,
+    load_id: u64,
+    state: State<'_, AppState>,
+    loads: State<'_, BiliDetailLoads>,
+) -> AppResult<BiliWatchLaterLoad> {
+    let client = state.bilibili();
+    let list = loads
+        .run(
+            load_id,
+            load_for_watch_later_account(
+                expected_mid,
+                || bili_login_account_mid(&state.auth.lock()),
+                client.get_watch_later(),
+            ),
+        )
+        .await?;
+    Ok(list.into())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliMusicRankLoad {
+    period: BiliMusicRankPeriod,
+    tracks: Vec<TrackInfo>,
+}
+
+impl From<BiliMusicRank> for BiliMusicRankLoad {
+    fn from(rank: BiliMusicRank) -> Self {
+        Self {
+            period: rank.period,
+            tracks: rank.videos.into_iter().map(bili_favorite_track).collect(),
+        }
+    }
+}
+
+/// 首页 B 站版权音乐榜的最新一期：list_type 1 为热门榜、2 为原创榜（对齐 Android）
+#[tauri::command]
+pub async fn get_bili_music_rank(
+    list_type: u32,
+    state: State<'_, AppState>,
+) -> AppResult<BiliMusicRankLoad> {
+    Ok(state
+        .bilibili()
+        .get_latest_music_rank(list_type)
+        .await?
+        .into())
+}
+
+/// 首页 B 站音乐分区热门视频榜
+#[tauri::command]
+pub async fn get_bili_music_hot(state: State<'_, AppState>) -> AppResult<Vec<TrackInfo>> {
+    let videos = state.bilibili().get_music_hot_rank_videos().await?;
+    Ok(videos.into_iter().map(bili_favorite_track).collect())
+}
+
 /// 获取网易云歌单完整详情（含大歌单分页补全）
 #[tauri::command]
 pub async fn get_netease_playlist_detail(
@@ -501,50 +771,44 @@ pub async fn get_netease_artist_songs(
 /// 单次歌单详情最多展开的 continuation 页数
 const YOUTUBE_PLAYLIST_MAX_PAGES: usize = 80;
 
-/// 获取 YouTube Music 歌单详情(自动展开 continuation 分页 + 会话刷新)
+/// 调用方只要首屏（如资料库补曲目数）时可以少翻页，但不能突破单次上限
+fn youtube_playlist_page_limit(requested: Option<usize>) -> usize {
+    requested.map_or(YOUTUBE_PLAYLIST_MAX_PAGES, |pages| {
+        pages.clamp(1, YOUTUBE_PLAYLIST_MAX_PAGES)
+    })
+}
+
+/// 获取 YouTube Music 歌单详情(自动展开 continuation 分页 + 会话刷新)；
+/// 未登录或只有 www 会话时按游客浏览公开歌单和专辑
 #[tauri::command]
 pub async fn get_youtube_playlist_detail(
     app: tauri::AppHandle,
     browse_id: String,
+    max_pages: Option<usize>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过)
+    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过，未登录时直接返回)
     crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
-    let (operation, yt_auth) = {
-        let operations = state.auth_operations.lock();
-        let auth = state.auth.lock();
-        let yt_auth = auth
-            .youtube
-            .as_ref()
-            .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-            .clone();
-        (
-            operations.current(neri_platform::auth::coordination::AuthPlatform::Youtube),
-            yt_auth,
-        )
-    };
+    let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
     let browse_id = neri_platform::api::youtube::playlist::ensure_browse_id(&browse_id)?;
-    let client = state.youtube();
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner());
     let (detail, refreshed_auth) =
         neri_platform::api::youtube::playlist::fetch_playlist_detail_pages(
             &client,
             &browse_id,
-            &yt_auth,
-            YOUTUBE_PLAYLIST_MAX_PAGES,
+            yt_auth.as_ref(),
+            youtube_playlist_page_limit(max_pages),
         )
         .await?;
 
-    // 分页结果复用会话提交入口，拒绝加载期间已换号或轮换的旧快照
-    if let Some(updated) = refreshed_auth {
-        crate::commands::auth_cmd::apply_youtube_session_update(
-            &app,
-            state.inner(),
-            operation,
-            &yt_auth,
-            updated,
-            crate::commands::auth_cmd::YouTubeSessionUpdateSource::PageRefresh,
-        );
-    }
+    // 分页结果复用会话提交入口，拒绝加载期间已换号或轮换的旧快照；游客路径没有会话可写回
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        state.inner(),
+        operation,
+        yt_auth.as_ref(),
+        refreshed_auth,
+    );
 
     Ok(detail)
 }
@@ -619,8 +883,258 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_collected_page, append_song_batch, merge_extra_tracks};
+    use super::{
+        append_collected_page, append_song_batch, bili_login_account_mid,
+        load_for_watch_later_account, merge_extra_tracks, youtube_playlist_page_limit, AppError,
+        AppResult, AuthState, BiliDetailLoads, BiliFavoriteFolderContents, BiliFavoriteFolderLoad,
+        BiliFavoriteVideo, BiliMusicRank, BiliMusicRankLoad, BiliMusicRankPeriod,
+        BiliWatchLaterList, BiliWatchLaterLoad, BILI_DETAIL_LOAD_SUPERSEDED,
+        BILI_WATCH_LATER_ACCOUNT_CHANGED, YOUTUBE_PLAYLIST_MAX_PAGES,
+    };
+    use neri_platform::auth::state::{BiliAuth, CookieEntry};
     use serde_json::json;
+    use std::cell::Cell;
+
+    fn is_superseded<T>(result: AppResult<T>) -> bool {
+        matches!(result, Err(AppError::Api(message)) if message == BILI_DETAIL_LOAD_SUPERSEDED)
+    }
+
+    /// 被丢弃时置位：加载的 future 一旦 drop，在途请求和后面的分页都不会再发
+    struct DroppedFlag<'a>(&'a Cell<bool>);
+
+    impl Drop for DroppedFlag<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_detail_load_drops_the_running_one_with_its_in_flight_pages() {
+        let loads = BiliDetailLoads::default();
+        let (requested, dropped) = (Cell::new(0), Cell::new(false));
+        let previous = loads.run(1, async {
+            let _in_flight = DroppedFlag(&dropped);
+            requested.set(requested.get() + 1);
+            std::future::pending::<AppResult<u32>>().await
+        });
+        let next = async {
+            tokio::task::yield_now().await;
+            loads.run(2, async { Ok(2) }).await
+        };
+
+        let (previous, next) = tokio::join!(previous, next);
+
+        assert!(is_superseded(previous));
+        assert!(dropped.get());
+        assert_eq!(requested.get(), 1);
+        assert_eq!(next.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn leaving_the_page_cancels_only_the_load_it_started() {
+        let loads = BiliDetailLoads::default();
+        // 旧页面的取消晚于新一轮开始到达：新一轮照常完成
+        let kept = loads
+            .run(2, async {
+                loads.cancel(1);
+                tokio::task::yield_now().await;
+                Ok(5)
+            })
+            .await;
+        assert_eq!(kept.unwrap(), 5);
+
+        let cancelled = loads
+            .run(3, async {
+                loads.cancel(3);
+                std::future::pending::<AppResult<u32>>().await
+            })
+            .await;
+        assert!(is_superseded(cancelled));
+    }
+
+    #[test]
+    fn bili_favorite_folder_load_serializes_playable_tracks() {
+        let video = |bvid: &str, cover: &str| BiliFavoriteVideo {
+            aid: 5,
+            bvid: bvid.into(),
+            title: "Archive".into(),
+            uploader: "UP".into(),
+            uploader_mid: 7,
+            cover: cover.into(),
+            duration_sec: 61,
+        };
+        let load = BiliFavoriteFolderLoad::from(BiliFavoriteFolderContents {
+            info: json!({ "title": "默认收藏夹" }),
+            signature: "2#".into(),
+            unchanged: false,
+            videos: vec![video("BV5", "https://i0.hdslb.com/5.jpg"), video("BV6", "")],
+            missing_pages: 1,
+            capped: false,
+            has_collections: true,
+        });
+        let value = serde_json::to_value(load).unwrap();
+        assert_eq!(value["hasCollections"], true);
+
+        assert_eq!(value["missingPages"], 1);
+        assert_eq!(value["signature"], "2#");
+        assert_eq!(value["info"]["title"], "默认收藏夹");
+        assert_eq!(value["tracks"][0]["id"], "bilibili:BV5");
+        assert_eq!(value["tracks"][0]["artist"], "UP");
+        assert_eq!(value["tracks"][0]["duration_ms"], 61_000);
+        assert_eq!(
+            value["tracks"][0]["cover_url"],
+            "https://i0.hdslb.com/5.jpg"
+        );
+        assert!(value["tracks"][1]["cover_url"].is_null());
+    }
+
+    #[test]
+    fn bili_music_rank_load_keeps_the_period_and_the_rank_order() {
+        let video = |aid: u64| BiliFavoriteVideo {
+            aid,
+            bvid: format!("BV{aid}"),
+            title: format!("Song {aid}"),
+            uploader: "官方账号".into(),
+            uploader_mid: 6,
+            cover: String::new(),
+            duration_sec: 180,
+        };
+        let load = BiliMusicRankLoad::from(BiliMusicRank {
+            period: BiliMusicRankPeriod {
+                id: 262,
+                period_number: 48,
+                publish_time_sec: 1_795_000_000,
+            },
+            videos: vec![video(2), video(1)],
+        });
+        let value = serde_json::to_value(load).unwrap();
+
+        assert_eq!(
+            value["period"],
+            json!({ "id": 262, "periodNumber": 48, "publishTimeSec": 1_795_000_000_u64 })
+        );
+        assert_eq!(value["tracks"][0]["id"], "bilibili:BV2");
+        assert_eq!(value["tracks"][1]["id"], "bilibili:BV1");
+        assert_eq!(value["tracks"][0]["artist"], "官方账号");
+    }
+
+    fn bili_auth(cookies: &[(&str, &str)], mid: Option<u64>) -> AuthState {
+        AuthState {
+            bilibili: Some(BiliAuth {
+                cookies: cookies
+                    .iter()
+                    .map(|(name, value)| CookieEntry {
+                        name: (*name).into(),
+                        value: (*value).into(),
+                        domain: ".bilibili.com".into(),
+                    })
+                    .collect(),
+                mid,
+                nickname: None,
+                avatar_url: None,
+            }),
+            ..AuthState::default()
+        }
+    }
+
+    #[test]
+    fn bili_login_mid_needs_both_a_session_and_a_known_account_id() {
+        // 移植自 Android BiliLoginAccountMidTest
+        let session = [("SESSDATA", "fixture")];
+        assert_eq!(
+            bili_login_account_mid(&bili_auth(&session, Some(7))),
+            Some(7)
+        );
+        assert_eq!(bili_login_account_mid(&bili_auth(&session, None)), None);
+        assert_eq!(bili_login_account_mid(&bili_auth(&session, Some(0))), None);
+        assert_eq!(
+            bili_login_account_mid(&bili_auth(&[("SESSDATA", "")], Some(7))),
+            None
+        );
+        assert_eq!(
+            bili_login_account_mid(&bili_auth(&[("DedeUserID", "7")], Some(7))),
+            None
+        );
+        assert_eq!(bili_login_account_mid(&AuthState::default()), None);
+    }
+
+    #[tokio::test]
+    async fn watch_later_of_a_previous_account_is_rejected_before_requesting() {
+        let requested = Cell::new(false);
+        let error = load_for_watch_later_account(7, || Some(8), async {
+            requested.set(true);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains(BILI_WATCH_LATER_ACCOUNT_CHANGED));
+        assert!(!requested.get());
+    }
+
+    #[tokio::test]
+    async fn an_account_switch_during_the_watch_later_request_discards_the_result() {
+        let active = Cell::new(Some(7));
+        let error = load_for_watch_later_account(7, || active.get(), async {
+            active.set(Some(8));
+            Ok(vec!["BV1"])
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(BILI_WATCH_LATER_ACCOUNT_CHANGED));
+
+        // 登出后 mid 为空，同样不能把结果交给旧入口
+        let active = Cell::new(Some(7));
+        let error = load_for_watch_later_account(7, || active.get(), async {
+            active.set(None);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(BILI_WATCH_LATER_ACCOUNT_CHANGED));
+    }
+
+    #[tokio::test]
+    async fn watch_later_of_the_signed_in_account_is_returned_with_its_tracks() {
+        let loaded = load_for_watch_later_account(7, || Some(7), async {
+            Ok(BiliWatchLaterList {
+                videos: vec![BiliFavoriteVideo {
+                    aid: 1,
+                    bvid: "BV1".into(),
+                    title: "Video 1".into(),
+                    uploader: "Up".into(),
+                    uploader_mid: 3,
+                    cover: "https://i0.hdslb.com/1.jpg".into(),
+                    duration_sec: 60,
+                }],
+                missing_pages: 2,
+                capped: false,
+            })
+        })
+        .await
+        .unwrap();
+        let value = serde_json::to_value(BiliWatchLaterLoad::from(loaded)).unwrap();
+
+        assert_eq!(value["missingPages"], 2);
+        assert_eq!(value["capped"], false);
+        assert_eq!(value["tracks"][0]["id"], "bilibili:BV1");
+        assert_eq!(value["tracks"][0]["artist"], "Up");
+        assert_eq!(value["tracks"][0]["duration_ms"], 60_000);
+    }
+
+    #[test]
+    fn youtube_playlist_page_limit_stays_within_one_to_the_detail_cap() {
+        assert_eq!(
+            youtube_playlist_page_limit(None),
+            YOUTUBE_PLAYLIST_MAX_PAGES
+        );
+        assert_eq!(youtube_playlist_page_limit(Some(0)), 1);
+        assert_eq!(youtube_playlist_page_limit(Some(1)), 1);
+        assert_eq!(
+            youtube_playlist_page_limit(Some(usize::MAX)),
+            YOUTUBE_PLAYLIST_MAX_PAGES
+        );
+    }
 
     #[test]
     fn song_batch_with_an_api_error_counts_as_missing() {

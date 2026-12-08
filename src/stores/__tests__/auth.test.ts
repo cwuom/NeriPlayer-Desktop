@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AUTH_CHANGED_EVENT, useAuthStore, type AuthStatusResponse, type BackendAuthInfo } from '@/stores/auth'
+import {
+  AUTH_CHANGED_EVENT, useAuthStore, type AuthStatusResponse, type BackendAuthInfo, type YoutubeSessionStatus,
+} from '@/stores/auth'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
 const mocks = vi.hoisted(() => ({
@@ -217,6 +219,85 @@ describe('auth store', () => {
 
       expect(auth.youtube).toEqual({ loggedIn: true, nickname: 'Filled', avatarUrl: 'https://img/filled.png' })
       expect(router.callsOf('refresh_youtube_profile')).toHaveLength(2)
+    })
+  })
+
+  describe('YouTube account verification', () => {
+    const expired: YoutubeSessionStatus = { sessionExpired: true, renewal: 'failed', checkedAtMs: 1_700_000_000_000 }
+
+    async function loggedInStore() {
+      router.on('check_auth_status', () => status({ youtube: info('youtube', 'Old name') }))
+      const auth = useAuthStore()
+      await auth.checkStatus()
+      return auth
+    }
+
+    it('rereads the profile and then the session status', async () => {
+      const auth = await loggedInStore()
+      router.on('refresh_youtube_profile', () => info('youtube', 'New name'))
+      router.on('get_youtube_session_status', () => expired)
+
+      await expect(auth.verifyYoutubeAccount()).resolves.toBe(true)
+
+      expect(router.calls.map(call => call.command).slice(-2)).toEqual(['refresh_youtube_profile', 'get_youtube_session_status'])
+      expect(auth.youtube.nickname).toBe('New name')
+      expect(auth.youtubeSession).toEqual(expired)
+    })
+
+    it('still reads the session status when the profile could not be read', async () => {
+      const auth = await loggedInStore()
+      router.on('refresh_youtube_profile', () => { throw 'proxy reset' })
+      router.on('get_youtube_session_status', () => ({ sessionExpired: false, renewal: 'waiting', checkedAtMs: null }))
+
+      await expect(auth.verifyYoutubeAccount()).resolves.toBe(false)
+
+      expect(auth.youtube.nickname).toBe('Old name')
+      expect(auth.youtubeSession?.renewal).toBe('waiting')
+    })
+
+    it('does nothing while signed out', async () => {
+      const auth = useAuthStore()
+
+      await expect(auth.verifyYoutubeAccount()).resolves.toBe(false)
+
+      expect(router.calls).toEqual([])
+      expect(auth.youtubeSession).toBeNull()
+    })
+
+    it('shares one profile request with the missing-profile completion', async () => {
+      const profile = deferred<BackendAuthInfo>()
+      router.on('check_auth_status', () => status({ youtube: info('youtube', null, null) }))
+      router.on('refresh_youtube_profile', () => profile.promise)
+      router.on('get_youtube_session_status', () => expired)
+      const auth = useAuthStore()
+
+      await auth.checkStatus()
+      const verifying = auth.verifyYoutubeAccount()
+      profile.resolve(info('youtube', 'Filled'))
+      await verifying
+      await flushPromises()
+
+      expect(router.callsOf('refresh_youtube_profile')).toHaveLength(1)
+      expect(auth.youtube.nickname).toBe('Filled')
+    })
+
+    it('drops the old session status when the account changes', async () => {
+      const auth = await loggedInStore()
+      const late = deferred<YoutubeSessionStatus>()
+      router.on('refresh_youtube_profile', () => info('youtube', 'Old name'))
+      router.on('get_youtube_session_status', () => expired, () => late.promise)
+      router.on('logout', () => undefined)
+      await auth.verifyYoutubeAccount()
+      expect(auth.youtubeSession).toEqual(expired)
+
+      const verifying = auth.verifyYoutubeAccount()
+      await flushPromises()
+      await auth.logout('youtube')
+      expect(auth.youtubeSession).toBeNull()
+      late.resolve(expired)
+      await verifying
+
+      expect(auth.youtubeSession).toBeNull()
     })
   })
 

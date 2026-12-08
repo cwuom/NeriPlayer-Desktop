@@ -26,10 +26,13 @@ import { comboLabelParts, effectiveShortcuts } from '@/modules/shortcuts/binding
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionLinks'
-import { buildYoutubeHomeSections } from '@/modules/youtube/youtubeHomeLayout'
+import { buildYoutubeHomeSections, type YoutubeHomeCard } from '@/modules/youtube/youtubeHomeLayout'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { biliPlaylistKindOf } from '@/modules/library/biliLibraryPlaylists'
 import { platformPlaylistFavoriteTarget, type PlatformPlaylistSummary } from '@/modules/library/playlistFavorite'
+import {
+  BILI_MUSIC_HOT_SECTION, BILI_MUSIC_RANK_SECTION, BILI_MUSIC_RANK_TYPES, createBiliMusicHome,
+} from '@/modules/bilibili/biliMusicHome'
 
 const router = useRouter()
 const player = usePlayerStore()
@@ -92,6 +95,7 @@ onActivated(() => {
   homeActive.value = true
   void loadContinuePlaylists()
   refreshNeteaseHome()
+  if (showBiliMusic.value) void biliMusic.refresh()
 })
 onDeactivated(() => {
   homeActive.value = false
@@ -163,6 +167,24 @@ watch([() => settings.internationalizationEnabled, () => auth.netease], (_, prev
   if (accountChanged) neteaseSessionRevision++
   refreshNeteaseHome(accountChanged)
 }, { immediate: true })
+
+// B 站音乐榜和音乐热门与网易云首页一样只在非国际化模式下显示（对齐 Android）
+const biliMusic = createBiliMusicHome()
+const showBiliMusic = computed(() => !settings.internationalizationEnabled)
+watch(showBiliMusic, show => {
+  if (show) void biliMusic.refresh()
+  else biliMusic.reset()
+}, { immediate: true })
+const biliRankPeriod = computed(() => {
+  const period = biliMusic.state.rankPeriod
+  if (!period?.periodNumber) return null
+  const updated = period.publishTimeSec > 0
+    ? new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium' }).format(new Date(period.publishTimeSec * 1000)) : ''
+  return {
+    label: t('home.bili_music_rank_period', { period: period.periodNumber }),
+    updated: updated ? t('home.bili_music_rank_updated', { time: updated }) : undefined,
+  }
+})
 
 // 搜索框里提示当前实际绑定的快捷键（默认 Ctrl/⌘+F，可在设置里改）
 const searchShortcutLabel = computed(() => {
@@ -242,16 +264,18 @@ const quickTiles = computed<QuickTile[]>(() => {
 const bilibiliPlaylists = computed(() =>
   (recommend.userPlaylists.bilibili || []).filter(playlist => biliPlaylistKindOf(playlist) === 'CREATED_FAVORITE').slice(0, 12))
 
-// 首页 YouTube 推荐随国际化开关显示，仅在当前登录会话复用
-const showYoutubeFeed = computed(() => settings.internationalizationEnabled && auth.youtube.loggedIn)
+// 首页 YouTube 推荐随国际化开关显示，未登录时取游客首页（对齐 Android：只看国际化开关）
+const showYoutubeFeed = computed(() => settings.internationalizationEnabled)
 const youtubeHomeSections = computed(() => buildYoutubeHomeSections(recommend.homeFeedShelves))
 const homeRefreshing = computed(() => continueLoading.value || (settings.internationalizationEnabled
-  ? recommend.homeFeedLoading : Object.values(homeFeed.sections).some(section => section.loading)))
+  ? recommend.homeFeedLoading : Object.values(homeFeed.sections).some(section => section.loading)
+    || biliMusic.state.rank.loading || biliMusic.state.hot.loading))
 
 function refreshHome() {
   void loadContinuePlaylists()
   refreshNeteaseHome(true)
-  if (showYoutubeFeed.value) void recommend.fetchHomeFeed()
+  if (showBiliMusic.value) void biliMusic.refresh(true)
+  if (showYoutubeFeed.value && auth.statusChecked) void recommend.fetchHomeFeed(auth.youtube.loggedIn)
   if (!settings.internationalizationEnabled && auth.bilibili.loggedIn) void recommend.fetchUserPlaylists('bilibili')
 }
 
@@ -297,6 +321,26 @@ function openPlatformPlaylist(pl: { platform?: string; id: string | number }) {
   void router.push(platformPlaylistTarget(pl.platform, pl.id).route)
 }
 
+// YouTube 首页卡片：歌单和专辑进歌单详情页，歌手进创作者页
+function youtubeCardTarget(card: YoutubeHomeCard): CollectionMenuTarget {
+  if (card.cardType !== 'artist') return platformPlaylistTarget('youtube', card.id)
+  return {
+    route: { name: 'youtube-artist', params: { browseId: card.id }, query: { name: card.name, cover: card.coverUrl, subtitle: card.subtitle ?? '' } },
+    webUrl: collectionWebUrl('youtube', 'artist', card.id),
+  }
+}
+
+function openYoutubeCard(card: YoutubeHomeCard) {
+  void router.push(youtubeCardTarget(card).route)
+}
+
+/// 只有歌单能收藏，专辑和歌手卡片的菜单不带收藏
+function openYoutubeCardMenu(event: MouseEvent, card: YoutubeHomeCard) {
+  collectionMenuRef.value?.open(event, youtubeCardTarget(card), card.cardType ? null : platformPlaylistFavoriteTarget('youtube', card))
+}
+
+const isYoutubeArtistCard = (card: YoutubeHomeCard) => card.cardType === 'artist'
+
 // 启动时恢复上次扫描 + 拉取推荐
 onMounted(() => {
   void library.ensureStarted()
@@ -314,11 +358,12 @@ watch(() => auth.bilibili.loggedIn, (loggedIn) => {
 })
 
 // 换号由 auth 的 notifyAuthChanged 作废缓存。这里不能拿账号对象换没换来判断：
-// 启动时的登录态检查和资料刷新都会换掉它，那样每次启动都会清空缓存的 YouTube 歌单
-watch([showYoutubeFeed, () => auth.youtube], ([enabled]) => {
-  if (!enabled) return
-  void recommend.ensureUserPlaylists('youtube')
-  if (recommend.homeFeedShelves.length === 0) recommend.fetchHomeFeed()
+// 启动时的登录态检查和资料刷新都会换掉它，那样每次启动都会清空缓存的 YouTube 歌单。
+// 首页要等登录态查完再拉，否则登录用户启动时会先拿到一份游客首页
+watch([showYoutubeFeed, () => auth.statusChecked, () => auth.youtube], ([enabled, checked]) => {
+  if (!enabled || !checked) return
+  if (auth.youtube.loggedIn) void recommend.ensureUserPlaylists('youtube')
+  void recommend.ensureHomeFeed(auth.youtube.loggedIn)
 }, { immediate: true })
 
 // 通知历史
@@ -443,19 +488,24 @@ function formatNotifTime(ts: number): string {
         :section="{ songs: section.songs, playlists: section.playlists, loading: false, error: null }"
         @play="playHomeSongs"
         @song-menu="openSongMenu"
-        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'youtube', playlist)"
-        @playlist="playlist => router.push({ name: 'youtube-playlist', params: { browseId: playlist.id } })"
+        :round-cover="isYoutubeArtistCard"
+        @playlist-menu="openYoutubeCardMenu"
+        @playlist="openYoutubeCard"
       />
     </template>
 
-    <div v-if="settings.internationalizationEnabled && !showYoutubeFeed" class="section-state">
-      <span>{{ t('home.youtube_login_hint') }}</span>
-      <button class="section-state-action" @click="router.push('/settings')">{{ t('settings.title') }}</button>
+    <div v-if="showYoutubeFeed && youtubeHomeSections.length === 0" class="section-state">
+      <span v-if="recommend.homeFeedLoading || recommend.homeFeedLoadingMore" class="material-symbols-rounded spinning">progress_activity</span>
+      <span>{{ recommend.homeFeedLoading || recommend.homeFeedLoadingMore ? t('player.loading') : t('home.no_recommendations') }}</span>
+      <button v-if="!recommend.homeFeedLoading && !recommend.homeFeedLoadingMore" class="section-state-action" @click="recommend.fetchHomeFeed(auth.youtube.loggedIn)">{{ t('player.retry') }}</button>
     </div>
-    <div v-else-if="showYoutubeFeed && youtubeHomeSections.length === 0" class="section-state">
-      <span v-if="recommend.homeFeedLoading" class="material-symbols-rounded spinning">progress_activity</span>
-      <span>{{ recommend.homeFeedLoading ? t('player.loading') : t('home.no_recommendations') }}</span>
-      <button v-if="!recommend.homeFeedLoading" class="section-state-action" @click="recommend.fetchHomeFeed()">{{ t('player.retry') }}</button>
+    <div v-else-if="showYoutubeFeed && recommend.homeFeedLoadingMore" class="section-state" role="status">
+      <span class="material-symbols-rounded spinning">progress_activity</span>
+      <span>{{ t('player.loading') }}</span>
+    </div>
+    <div v-else-if="showYoutubeFeed && recommend.homeFeedLoadMoreError" class="section-state" role="status">
+      <span>{{ t('home.recommend_load_failed') }}</span>
+      <button class="section-state-action" @click="recommend.retryHomeFeedContinuation()">{{ t('player.retry') }}</button>
     </div>
 
     <template v-for="block in neteaseHomeBlocks" :key="block.key">
@@ -499,6 +549,40 @@ function formatNotifTime(ts: number): string {
         @song-menu="openSongMenu"
         @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'netease', playlist)"
         @playlist="playlist => router.push({ name: 'netease-playlist', params: { id: playlist.id } })"
+      />
+    </template>
+
+    <template v-if="showBiliMusic">
+      <!-- 榜单分区一直显示，切到空榜时还能切回来 -->
+      <HomeFeedSection
+        :definition="BILI_MUSIC_RANK_SECTION"
+        :section="biliMusic.state.rank"
+        @retry="biliMusic.loadRank(true)"
+        @play="playHomeSongs"
+        @song-menu="openSongMenu"
+      >
+        <template #actions>
+          <div class="bili-rank-types" role="group" :aria-label="t('home.bili_music_rank')">
+            <button
+              v-for="option in BILI_MUSIC_RANK_TYPES"
+              :key="option.type"
+              type="button"
+              class="bili-rank-type"
+              :class="{ active: biliMusic.state.rankType === option.type }"
+              :aria-pressed="biliMusic.state.rankType === option.type"
+              @click="biliMusic.selectRankType(option.type)"
+            >{{ t(option.labelKey) }}</button>
+            <span v-if="biliRankPeriod" class="bili-rank-period" :title="biliRankPeriod.updated">{{ biliRankPeriod.label }}</span>
+          </div>
+        </template>
+      </HomeFeedSection>
+      <HomeFeedSection
+        v-if="biliMusic.state.hot.songs.length || biliMusic.state.hot.loading || biliMusic.state.hot.error"
+        :definition="BILI_MUSIC_HOT_SECTION"
+        :section="biliMusic.state.hot"
+        @retry="biliMusic.loadHot(true)"
+        @play="playHomeSongs"
+        @song-menu="openSongMenu"
       />
     </template>
 
@@ -825,6 +909,42 @@ function formatNotifTime(ts: number): string {
 
 @container (max-width: 760px) {
   .chart-pair { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---------- B 站音乐榜类型 ---------- */
+.bili-rank-types {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
+
+.bili-rank-type {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  background: var(--md-surface-container-low);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  transition: background var(--duration-short), color var(--duration-short);
+
+  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+  &.active {
+    background: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+    box-shadow: none;
+  }
+}
+
+.bili-rank-period {
+  margin-left: 4px;
+  font-size: var(--fs-12);
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
 }
 
 /* ---------- 货架卡片 ---------- */
