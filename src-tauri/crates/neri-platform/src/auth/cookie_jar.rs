@@ -47,8 +47,8 @@ const YOUTUBE_COOKIE_DOMAINS: &[&str] = &[
 ];
 
 // 轮换会话令牌（与 api::youtube::session::ROTATING_SESSION_COOKIE_KEYS 一致）:
-// 只跟随 Jar 更新存档里 youtube.com 那份, google.com 那份不随 YouTube 请求续期;
-// Jar 里新冒出来的令牌也不补进存档, 与 session 侧 merge 策略保持一致
+// 共享 Jar 不区分账号和操作代际: 换号前发出的请求晚到时会把旧账号的令牌写进 Jar,
+// 因此从不经 Jar 回收; 轮换结果只走校验账号与代际的会话提交入口写回存档
 const ROTATING_SESSION_COOKIE_KEYS: &[&str] = &["__Secure-1PSIDTS", "__Secure-3PSIDTS"];
 
 fn is_rotating_session_cookie(name: &str) -> bool {
@@ -153,10 +153,8 @@ fn refresh_platform_auth_entries(
 ) -> bool {
     let mut changed = false;
     for entry in entries.iter_mut() {
-        // 服务端签发新 *PSIDTS 后旧值作废, 继续发旧值等于重放（对齐 Android 共享拦截器）
-        if is_rotating_session_cookie(&entry.name)
-            && !crate::api::youtube::session::is_youtube_cookie_domain(&entry.domain)
-        {
+        // SIDTS 家族与 session 侧策略统一: 已持有值就保留登录当天的那份, 不从 Jar 收编轮换值
+        if is_rotating_session_cookie(&entry.name) {
             continue;
         }
         let values = cache
@@ -729,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn rotated_youtube_session_token_in_the_jar_replaces_the_saved_youtube_copy() {
+    fn rotated_youtube_session_token_in_the_jar_never_overwrites_the_saved_copy() {
         let jar = Arc::new(Jar::default());
         let saved = vec![
             CookieEntry {
@@ -767,7 +765,8 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(sync_auth_from_jar(&jar, &mut auth));
+        // Jar 里的值可能来自换号前的旧请求，不能绕过账号与代际校验写回存档
+        assert!(!sync_auth_from_jar(&jar, &mut auth));
         let token = |domain: &str| {
             auth.youtube
                 .as_ref()
@@ -777,7 +776,7 @@ mod tests {
                 .find(|cookie| cookie.name == "__Secure-1PSIDTS" && cookie.domain == domain)
                 .map(|cookie| cookie.value.clone())
         };
-        assert_eq!(token(".youtube.com").as_deref(), Some("server-rotated"));
+        assert_eq!(token(".youtube.com").as_deref(), Some("persisted"));
         assert_eq!(token(".google.com").as_deref(), Some("google-copy"));
     }
 

@@ -294,6 +294,24 @@ describe('auth store', () => {
 
       expect(auth.youtubeSession).toBeNull()
     })
+
+    it('forgets the old verdict when a config import replaces the YouTube account', async () => {
+      const auth = await loggedInStore()
+      router.on('refresh_youtube_profile', () => info('youtube', 'Old name'))
+      router.on('get_youtube_session_status', () => expired)
+      await auth.verifyYoutubeAccount()
+      expect(auth.youtubeSession).toEqual(expired)
+
+      // 只换了别的平台时保留
+      router.set('check_auth_status', () => status({ youtube: info('youtube', 'Old name') }))
+      await auth.checkStatus({ invalidatePending: ['bilibili'] })
+      expect(auth.youtubeSession).toEqual(expired)
+
+      router.set('check_auth_status', () => status({ youtube: info('youtube', 'Imported') }))
+      await auth.checkStatus({ invalidatePending: ['youtube'] })
+      expect(auth.youtubeSession).toBeNull()
+      expect(auth.youtube.nickname).toBe('Imported')
+    })
   })
 
   describe('login and logout', () => {

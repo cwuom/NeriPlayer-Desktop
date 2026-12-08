@@ -147,12 +147,22 @@ const youtubeDiscoveryQueries = [
   { key: 'yt-focus', labelKey: 'explore.yt_shelf_focus', query: 'focus chill music' },
 ]
 
+// 每次作废都换一个请求号：按旧内容偏好发出的关键词货架晚到时不能再填回来
+const discoveryRequestIds = { bilibili: 0, youtube: 0 }
+
+function resetYoutubeDiscoveryShelves() {
+  discoveryRequestIds.youtube++
+  youtubeDiscoveryShelves.value = []
+  isLoadingYoutubeDiscovery.value = false
+}
+
 async function loadDiscoveryShelves(platform: 'bilibili' | 'youtube') {
   const queries = platform === 'bilibili' ? biliDiscoveryQueries : youtubeDiscoveryQueries
   const loading = platform === 'bilibili' ? isLoadingBiliDiscovery : isLoadingYoutubeDiscovery
   const target = platform === 'bilibili' ? biliDiscoveryShelves : youtubeDiscoveryShelves
   if (target.value.length > 0 || loading.value) return
 
+  const requestId = ++discoveryRequestIds[platform]
   loading.value = true
   try {
     const results = await Promise.all(queries.map(async q => {
@@ -163,9 +173,9 @@ async function loadDiscoveryShelves(platform: 'bilibili' | 'youtube') {
         return { key: q.key, labelKey: q.labelKey, platform, items: [] }
       }
     }))
-    target.value = results.filter(shelf => shelf.items.length > 0)
+    if (requestId === discoveryRequestIds[platform]) target.value = results.filter(shelf => shelf.items.length > 0)
   } finally {
-    loading.value = false
+    if (requestId === discoveryRequestIds[platform]) loading.value = false
   }
 }
 
@@ -224,6 +234,8 @@ watch(activeKind, () => {
 watch(() => recommend.youtubeCatalogRevision, () => {
   const kindHidden = !exploreKindsFor('youtube', settings.youtubeHideMusicVideos).includes(searchKinds.value.youtube)
   if (kindHidden) searchKinds.value = { ...searchKinds.value, youtube: 'songs' }
+  // 关键词货架没有内容标签，前端没法按新偏好过滤：换目录就整组作废，下次按新偏好重取
+  resetYoutubeDiscoveryShelves()
   if (activeTab.value !== 'youtube') return
   if (!searchQuery.value.trim()) void loadYoutubeDiscovery()
   // 分类变了时由 activeKind 的监听重搜

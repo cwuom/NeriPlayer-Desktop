@@ -33,12 +33,12 @@ pub enum YouTubeAccountProfileResult {
     Unavailable,
 }
 
-/// 带重试读取资料后的结论（对齐 Android SettingsAccountProfileLoad）
+/// 带重试读取资料后的结论（对齐 Android SettingsAccountProfileLoad）；K 是读取时实际发送的凭据版本
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum YouTubeProfileLoad {
+pub enum YouTubeProfileLoad<K> {
     Loaded(YouTubeAccountProfile),
-    /// 紧挨着读到两次游客页，登录已失效
-    SignedOut,
+    /// 同一凭据版本紧挨着读到两次游客页，登录已失效；调用方写标记前要确认存档仍是这个版本
+    SignedOut(K),
     /// 账号菜单里找不到当前账号，或读取期间换了号
     Unavailable,
     /// 重试用完仍没有结论：读取失败，或只读到一次游客页
@@ -51,22 +51,25 @@ pub const ACCOUNT_PROFILE_RETRY_DELAYS: [Duration; 2] =
 
 /// 按 delays 重试读取资料。单次游客页可能撞上续期或风控抖动，必须紧挨着读到两次才算登录失效，
 /// 中间夹着一次读取失败就重新计数（对齐 Android loadYouTubeAccountProfileIfCurrent）。
+/// load 同时交回本次发送的凭据版本：*PSIDTS 轮换前后的游客页不算连续。
 /// load 返回 None 表示账号已切换，结果作废
-pub async fn load_account_profile_with_retry<F, Fut>(
+pub async fn load_account_profile_with_retry<K, F, Fut>(
     delays: &[Duration],
     mut load: F,
-) -> YouTubeProfileLoad
+) -> YouTubeProfileLoad<K>
 where
+    K: PartialEq,
     F: FnMut() -> Fut,
-    Fut: Future<Output = Option<AppResult<YouTubeAccountProfileResult>>>,
+    Fut: Future<Output = Option<(K, AppResult<YouTubeAccountProfileResult>)>>,
 {
     let mut consecutive_guest_pages = 0;
+    let mut guest_version: Option<K> = None;
     let mut last_error = None;
     for attempt in 0..=delays.len() {
         if let Some(delay) = attempt.checked_sub(1).and_then(|index| delays.get(index)) {
             tokio::time::sleep(*delay).await;
         }
-        let Some(result) = load().await else {
+        let Some((version, result)) = load().await else {
             return YouTubeProfileLoad::Unavailable;
         };
         match result {
@@ -75,10 +78,14 @@ where
             }
             Ok(YouTubeAccountProfileResult::Unavailable) => return YouTubeProfileLoad::Unavailable,
             Ok(YouTubeAccountProfileResult::SignedOut) => {
+                if guest_version.as_ref() != Some(&version) {
+                    consecutive_guest_pages = 0;
+                }
                 consecutive_guest_pages += 1;
                 if consecutive_guest_pages >= 2 {
-                    return YouTubeProfileLoad::SignedOut;
+                    return YouTubeProfileLoad::SignedOut(version);
                 }
+                guest_version = Some(version);
             }
             Err(error) => {
                 consecutive_guest_pages = 0;
@@ -522,9 +529,10 @@ fn parse_account_profile(value: &Value) -> Option<YouTubeAccountProfile> {
     if !selected.is_empty() {
         return selected.into_iter().find_map(profile_from_renderer);
     }
-    // 多账号菜单没标明当前账号时，宁可不显示，也不能把别的账号资料当成当前身份
+    // 多账号菜单没标明当前账号时，宁可不显示，也不能把别的账号资料当成当前身份；
+    // 唯一条目明确标了未选中时同理
     match accounts.as_slice() {
-        [only] => profile_from_renderer(only),
+        [only] if !is_unselected_account(only) => profile_from_renderer(only),
         _ => None,
     }
 }
@@ -549,12 +557,21 @@ fn collect_account_renderers<'a>(value: &'a Value, keys: &[&str], out: &mut Vec<
 }
 
 fn is_selected_account(renderer: &Value) -> bool {
+    account_selection_is(renderer, true)
+}
+
+fn is_unselected_account(renderer: &Value) -> bool {
+    account_selection_is(renderer, false)
+}
+
+fn account_selection_is(renderer: &Value, selected: bool) -> bool {
+    let expected = if selected { "true" } else { "false" };
     ["isSelected", "selected"].into_iter().any(|key| {
         renderer.get(key).is_some_and(|value| {
-            value.as_bool() == Some(true)
+            value.as_bool() == Some(selected)
                 || value
                     .as_str()
-                    .is_some_and(|text| text.eq_ignore_ascii_case("true"))
+                    .is_some_and(|text| text.eq_ignore_ascii_case(expected))
         })
     })
 }
@@ -905,7 +922,19 @@ mod tests {
     async fn run_retry(
         delays: &[Duration],
         script: Vec<Option<AppResult<YouTubeAccountProfileResult>>>,
-    ) -> (YouTubeProfileLoad, usize) {
+    ) -> (YouTubeProfileLoad<u32>, usize) {
+        let script = script
+            .into_iter()
+            .map(|step| step.map(|result| (1, result)))
+            .collect();
+        run_versioned_retry(delays, script).await
+    }
+
+    /// 同 run_retry，但每一步带上发送时的凭据版本
+    async fn run_versioned_retry(
+        delays: &[Duration],
+        script: Vec<Option<(u32, AppResult<YouTubeAccountProfileResult>)>>,
+    ) -> (YouTubeProfileLoad<u32>, usize) {
         let script = std::cell::RefCell::new(std::collections::VecDeque::from(script));
         let calls = std::cell::Cell::new(0);
         let load = load_account_profile_with_retry(delays, || {
@@ -955,7 +984,7 @@ mod tests {
         let guest = || Some(Ok(YouTubeAccountProfileResult::SignedOut));
 
         let (load, calls) = run_retry(&delays, vec![guest(), guest()]).await;
-        assert_eq!(load, YouTubeProfileLoad::SignedOut);
+        assert_eq!(load, YouTubeProfileLoad::SignedOut(1));
         assert_eq!(calls, 2);
 
         // 一次游客页之后读到资料，说明只是续期或风控抖动
@@ -974,6 +1003,22 @@ mod tests {
 
         let (load, _) = run_retry(&[], vec![guest()]).await;
         assert!(matches!(load, YouTubeProfileLoad::Failed(_)));
+    }
+
+    #[tokio::test]
+    async fn guest_pages_only_count_against_the_credentials_that_were_sent() {
+        let delays = [Duration::ZERO, Duration::ZERO];
+        let guest = |version| Some((version, Ok(YouTubeAccountProfileResult::SignedOut)));
+
+        // 第二次请求前 *PSIDTS 已轮换：两张游客页分属两个凭据版本，不算连续
+        let failure = Some((2, Err(AppError::Api("fixture proxy reset".into()))));
+        let (load, calls) = run_versioned_retry(&delays, vec![guest(1), guest(2), failure]).await;
+        assert!(matches!(load, YouTubeProfileLoad::Failed(_)));
+        assert_eq!(calls, 3);
+
+        // 新版本上又紧挨着读到两次游客页才算失效，并交回该版本供调用方复核
+        let (load, _) = run_versioned_retry(&delays, vec![guest(1), guest(2), guest(2)]).await;
+        assert_eq!(load, YouTubeProfileLoad::SignedOut(2));
     }
 
     #[tokio::test]
@@ -1139,6 +1184,13 @@ mod tests {
                 avatar_url: Some("https://yt3.ggpht.com/avatar=s64".into()),
             })
         );
+        // 唯一条目明确标了未选中，不能当成当前账号
+        for flag in [json!(false), json!("false")] {
+            let value = json!({"contents": [
+                {"accountItemRenderer": {"channelName": "Other Account", "isSelected": flag}}
+            ]});
+            assert_eq!(parse_account_profile(&value), None, "{flag}");
+        }
     }
 
     #[test]

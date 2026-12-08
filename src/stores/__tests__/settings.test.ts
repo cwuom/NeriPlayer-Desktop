@@ -335,6 +335,21 @@ describe('settings store', () => {
       expect(saved.at(-1)?.equalizerBands).toEqual([0, 0, 600, 0, 0])
     })
 
+    it('reports whether an immediate save reached the backend', async () => {
+      const settings = await hydrated()
+      expect(await settings.persistNow()).toBe(true)
+
+      router.set('save_settings', () => { throw new Error('disk full') })
+      // 浏览器开发模式没有后端，只维护 localStorage 影子，不算失败
+      expect(await settings.persistNow()).toBe(true)
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+      expect(await settings.persistNow()).toBe(false)
+
+      // 失败不卡住后续保存
+      router.set('save_settings', args => args?.settings)
+      expect(await settings.persistNow()).toBe(true)
+    })
+
     it('adopts the value the backend canonicalized when nothing changed meanwhile', async () => {
       const settings = await hydrated()
       router.set('save_settings', args => ({ ...(args?.settings as AppSettings), downloadDir: '/canonical' }))
