@@ -6,12 +6,17 @@ import { mapBackendLyrics, toEditableRomanizationText } from './lyricsFormat'
 import { defaultLyricMatchKeyword, matchLyrics, type LyricMatchSource } from './lyricMatch'
 import { hasWordTimedLyrics } from './lyricsRequest'
 import { lyricSearchTitles } from './lyricSearchTitle'
-import { isGuessedLyricSource, rememberAutoSearchTitle } from './autoLyricConfirm'
+import { isGuessedLyricSource } from './autoLyricConfirm'
 
 export interface FetchedLyrics {
   /** 没找到歌词时为空 */
   source: string | null
   lines: LyricLine[]
+  /**
+   * 只有 fetchAutomaticLyrics 给出：实际搜到歌词、要请用户核对的歌名，不必核对时为 null。
+   * 由调用方确认结果没过期后再和歌词一起记下，免得过期请求改掉当前歌词的核对提示
+   */
+  searchTitle?: string | null
 }
 
 export interface FetchLyricsArgs {
@@ -83,14 +88,12 @@ export async function fetchAutomaticLyrics(
   for (const title of titles) {
     result = await fetchAutomaticLyricsByTitle({ ...track, title }, playbackSource, preferWordTimed)
     if (result.lines.length) {
-      // 记下实际搜到歌词的歌名，界面据此请用户核对；按原标题搜到的、旁挂文件或视频自带的不必问
+      // 按原标题搜到的、旁挂文件或视频自带的不必问
       const guessed = title !== track.title && isGuessedLyricSource(result.source)
-      rememberAutoSearchTitle(track.id, guessed ? title : null)
-      return result
+      return { ...result, searchTitle: guessed ? title : null }
     }
   }
-  rememberAutoSearchTitle(track.id, null)
-  return result
+  return { ...result, searchTitle: null }
 }
 
 async function fetchAutomaticLyricsByTitle(

@@ -84,27 +84,27 @@ describe('fetchAutomaticLyrics', () => {
     expect(titles).toEqual(['歌名', biliTrack.title])
     expect(result.source).toBe('lrclib')
     // 按原标题搜到的不是猜的，不请用户核对
-    expect(autoSearchTitleOf(biliTrack.id)).toBeNull()
+    expect(result.searchTitle).toBeNull()
   })
 
-  it('remembers the quoted song title only when it actually found the lyrics', async () => {
+  it('reports the quoted song title only when it actually found the lyrics', async () => {
     respond({ fetch_lyrics: () => lineLevel })
-    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
-    expect(autoSearchTitleOf(biliTrack.id)).toBe('歌名')
+    expect((await fetchAutomaticLyrics(biliTrack, 'bilibili', false)).searchTitle).toBe('歌名')
 
     // 旁挂文件或视频自带的歌词与搜索词无关
     invoke.mockReset()
     respond({ fetch_lyrics: () => ({ ...lineLevel, source: 'local' }) })
-    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
-    expect(autoSearchTitleOf(biliTrack.id)).toBeNull()
+    expect((await fetchAutomaticLyrics(biliTrack, 'bilibili', false)).searchTitle).toBeNull()
 
     invoke.mockReset()
-    respond({ fetch_lyrics: () => lineLevel })
-    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
-    invoke.mockReset()
     respond({ fetch_lyrics: () => empty })
-    await fetchAutomaticLyrics(biliTrack, 'bilibili', false)
-    expect(autoSearchTitleOf(biliTrack.id)).toBeNull()
+    expect((await fetchAutomaticLyrics(biliTrack, 'bilibili', false)).searchTitle).toBeNull()
+  })
+
+  it('leaves publishing the search title to the caller that checked the result is still current', async () => {
+    respond({ fetch_lyrics: () => lineLevel })
+    await fetchAutomaticLyrics({ ...biliTrack, id: 'bilibili:BV-unpublished' }, 'bilibili', false)
+    expect(autoSearchTitleOf('bilibili:BV-unpublished')).toBeNull()
   })
 
   it('keeps the platform title for tracks fetched by NetEase id', async () => {
@@ -114,7 +114,7 @@ describe('fetchAutomaticLyrics', () => {
     const result = await fetchAutomaticLyrics({ id: 'netease:1', title: '《歌名》', artist: 'A' }, 'netease', false)
 
     expect(titles).toEqual(['《歌名》'])
-    expect(result).toEqual({ source: null, lines: [] })
+    expect(result).toEqual({ source: null, lines: [], searchTitle: null })
   })
 })
 

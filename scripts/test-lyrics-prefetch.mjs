@@ -73,7 +73,7 @@ assert.equal((await fetchAutomaticLyrics(quotedVideo, 'bilibili', false)).source
 assert.deepEqual(invocations.map(([, args]) => args.title), ['歌行四方', quotedVideo.title], 'original title remains the fallback query')
 invocations.length = 0
 fetchLyricsResult = () => ({ lines: [] })
-assert.deepEqual(await fetchAutomaticLyrics(quotedVideo, 'bilibili', false), { source: null, lines: [] })
+assert.deepEqual(await fetchAutomaticLyrics(quotedVideo, 'bilibili', false), { source: null, lines: [], searchTitle: null })
 invocations.length = 0
 await fetchAutomaticLyrics({ id: 'netease:8', title: '凉凉《三生三世》', artist: 'A' }, 'netease', false)
 assert.deepEqual(invocations.map(([, args]) => args.title), ['凉凉《三生三世》'], 'platform ids keep the official title')
@@ -84,7 +84,9 @@ function prefetchRuntime(state = {}) {
   const calls = []
   const flights = []
   const sources = new Map(Object.entries(state.sources ?? {}))
+  const searchTitles = new Map()
   const deps = {
+    './autoLyricConfirm': { rememberAutoSearchTitle: (id, title) => { searchTitles.set(id, title) } },
     './biliSubtitleLoader': { biliSubtitleRevision: { value: 0 }, loadBiliSubtitleLyrics: async () => ({ lines: [] }) },
     './lyricsCache': {
       readCachedLyrics: async track => { calls.push('cache-read'); return state.cached ? { lines: state.cached, source: sources.get(track.id) ?? null } : null },
@@ -103,7 +105,7 @@ function prefetchRuntime(state = {}) {
       rememberLyricSource: (track, source) => { calls.push(['remember', source]); sources.set(track.id, source) },
     },
   }
-  return { calls, flights, deps }
+  return { calls, flights, deps, searchTitles }
 }
 const options = (defaultLyricSource = 'automatic') => ({ playbackSource: 'netease', defaultLyricSource, preferWordTimed: true })
 const track = { id: 'netease:1', source: 'netease', title: 'T', artist: 'A', durationMs: 60_000 }
@@ -135,6 +137,21 @@ const track = { id: 'netease:1', source: 'netease', title: 'T', artist: 'A', dur
   await prefetchTrackLyrics(track, options())
   await prefetchTrackLyrics(track, { ...options(), preferWordTimed: false })
   assert.deepEqual(r.flights, [['baseline', { preferWordTimed: true }], ['baseline', { preferWordTimed: false }]])
+}
+{
+  // 搜索歌名与歌词一起在有效性检查之后才记下，过期的预取不能改掉它
+  const automatic = { source: 'netease', lines: plain, searchTitle: '歌行四方' }
+  const r = prefetchRuntime({ automatic })
+  const { prefetchTrackLyrics } = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', r.deps)
+  assert.equal(await prefetchTrackLyrics(track, options()), 'fetched')
+  assert.equal(r.searchTitles.get(track.id), '歌行四方')
+
+  let current = true
+  const stale = prefetchRuntime()
+  stale.deps['./lyricsFetch'].fetchAutomaticLyrics = async () => { current = false; return automatic }
+  const superseded = await loadModule('../src/modules/lyrics/lyricsPrefetch.ts', stale.deps)
+  assert.equal(await superseded.prefetchTrackLyrics(track, { ...options(), isCurrent: () => current }), 'skipped')
+  assert.ok(!stale.searchTitles.has(track.id), 'a superseded prefetch must not publish its search title')
 }
 {
   const r = prefetchRuntime({ automatic: { source: null, lines: [] } })

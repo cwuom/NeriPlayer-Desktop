@@ -8,6 +8,7 @@ import { resolveStoredLyricStateFromPayload } from './lyricsFormat'
 import { normalizeLyricSource } from './lyricOffset'
 import { loadLyricsSingleFlight } from './lyricsRequest'
 import { loadBiliSubtitleLyrics, biliSubtitleRevision } from './biliSubtitleLoader'
+import { rememberAutoSearchTitle } from './autoLyricConfirm'
 import type { BiliSubtitlePreferences } from './biliSubtitle'
 
 export interface LyricsPrefetchOptions {
@@ -65,6 +66,7 @@ export async function prefetchTrackLyrics(
   const fetched = await loadLyricsSingleFlight(track, () => fetchAutomaticLyrics(track, options.playbackSource, preferWordTimed),
     'baseline', { preferWordTimed })
   if (!isCurrent()) return 'skipped'
+  rememberAutoSearchTitle(track.id, fetched.searchTitle ?? null)
   if (fetched.lines.length) void saveCachedLyrics(track, fetched.lines, fetched.source).catch(() => {})
   return fetched.lines.length > 0 ? 'fetched' : 'empty'
 }

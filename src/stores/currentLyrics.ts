@@ -262,6 +262,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         fetchAutomaticLyrics(track, getPlaybackSourceKind(track), preferWordTimed), 'baseline', { preferWordTimed })
       if (id !== request) return
       rememberLyricSource(track, fetched.source)
+      rememberAutoSearchTitle(track.id, fetched.searchTitle ?? null)
       lines.value = fetched.lines
       // fetch_lyrics 会先读音频旁的歌词文件，YouTube 曲目还有视频自带歌词，这些都不用核对
       autoMatched.value = fetched.lines.length > 0 && isGuessedLyricSource(fetched.source)
