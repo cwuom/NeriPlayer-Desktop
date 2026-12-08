@@ -136,6 +136,9 @@ pub struct AppSettings {
     pub keep_progress: bool,
     /// 15 分钟以上内容记住播放位置并随同步续播（对齐 Android remember_long_form_playback_progress）
     pub remember_long_form_progress: bool,
+    /// 查询 BilibiliSponsorBlock 社区片段并自动跳过（对齐 Android bili_sponsor_block_enabled）；
+    /// 会把 BV 号哈希前缀发给第三方，默认关
+    pub bili_sponsor_block_enabled: bool,
     pub keep_playback_mode: bool,
     /// 播放超过 3 秒时「上一首」先回到本曲开头；旧配置没有该字段时保持这一行为
     pub prev_restarts_track: bool,
@@ -430,6 +433,7 @@ impl Default for AppSettings {
             crossfade_out_duration: 500,
             keep_progress: true,
             remember_long_form_progress: true,
+            bili_sponsor_block_enabled: false,
             keep_playback_mode: true,
             prev_restarts_track: true,
             double_click_play: false,
@@ -1610,6 +1614,18 @@ mod tests {
             let restored = serde_json::to_value(restored.normalized()).expect("restored settings");
             assert_eq!(restored["lyricEmphasisThresholdMs"], expected);
         }
+    }
+
+    #[test]
+    fn bili_sponsor_block_is_opt_in_and_survives_a_round_trip() {
+        let old: AppSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(!old.bili_sponsor_block_enabled);
+
+        let settings: AppSettings =
+            serde_json::from_value(serde_json::json!({ "biliSponsorBlockEnabled": true }))
+                .expect("sponsor block settings");
+        let json = serde_json::to_value(settings.normalized()).expect("settings");
+        assert_eq!(json["biliSponsorBlockEnabled"], true);
     }
 
     #[test]

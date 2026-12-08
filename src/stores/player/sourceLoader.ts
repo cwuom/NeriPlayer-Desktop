@@ -30,7 +30,7 @@ import {
   resolveBiliVideoSkipBvid,
   resolveBiliVideoSkipCid,
   resolveBiliVideoSkipTarget,
-  type BiliVideoSkipTarget,
+  type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
 import { createLogger } from '@/utils/logger'
@@ -156,7 +156,7 @@ export interface PlaybackSourceLoaderContext {
   rememberStreamQualities: (resolved: ResolvedPlaybackSource | null) => void
   resetDecodedAudioInfo: () => void
   readLocalAudioInfo: (path: string, requestGeneration: number) => void
-  applyResolvedBiliVideoSkipTarget: (track: TrackInfo, target: BiliVideoSkipTarget, requestGeneration: number) => void
+  applyResolvedBiliVideoSkipTarget: (track: TrackInfo, target: ResolvedBiliVideoTarget, requestGeneration: number) => void
   takePrefetchedPlaybackUrl: (track: TrackInfo) => ResolvedPlaybackSource | null
   playbackSourceSettings: () => PlaybackSourceSettings
   hasCompleteCachedAudio: (candidates: readonly PlaybackCacheReadCandidate[]) => Promise<boolean>

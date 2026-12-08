@@ -12,6 +12,9 @@ use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
 use neri_library::db::{self, meta, UserDatabase};
 use neri_library::library::{bili_video_skip, lyric_offsets, play_history, playback_queue};
+use neri_platform::api::bilibili::sponsorblock::{
+    BiliSponsorBlockClient, BiliSponsorBlockSegment, BiliSponsorBlockTarget,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +198,24 @@ pub async fn get_bili_video_skip_targets(
     }
     let info = state.bilibili().get_video_info(bvid).await?;
     Ok(bili_video_skip::target_options(&info))
+}
+
+/// 查询当前分 P 的 BilibiliSponsorBlock 片段（对齐 Android）：第三方只收到 BV 号哈希前缀，
+/// 不走 B 站客户端、不带账号 Cookie；查询失败时返回空列表
+#[tauri::command]
+pub async fn get_bili_sponsor_segments(
+    bvid: String,
+    cid: u64,
+    duration_ms: Option<u64>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<BiliSponsorBlockSegment>> {
+    let client = BiliSponsorBlockClient::new(state.transport("bilibili_sponsorblock"));
+    let target = BiliSponsorBlockTarget {
+        bvid,
+        cid,
+        duration_ms: duration_ms.unwrap_or(0),
+    };
+    Ok(client.load_auto_skip_segments(&target).await)
 }
 
 #[tauri::command]

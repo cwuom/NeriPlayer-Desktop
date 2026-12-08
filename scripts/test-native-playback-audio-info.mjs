@@ -604,6 +604,27 @@ for (const playbackPath of ['cached', 'downloaded']) {
   })
 }
 
+for (const named of ['title', 'syncPayload']) {
+  await run(`cached Bilibili playback without a CID picks the page named by the song ${named}, like stream resolution`, async () => {
+    // 取流按歌名挑了第 2 P 并缓存下来；缓存播放绕过取流，补全的分 P 也必须是第 2 P
+    const item = named === 'title'
+      ? { ...track('第二首'), id: 'bilibili:BVcached', source: 'bilibili', album: '' }
+      : { ...track('显示名'), id: 'bilibili:BVcached', source: 'bilibili', album: '', syncPayload: { channelId: 'bilibili', name: '第二首' } }
+    const rules = [101, 102].map(cid => ({ bvid: 'BVcached', cid, intervals: [{ startMs: 1000, endMs: cid === 101 ? 5000 : 8000 }], modifiedAt: 10, isDeleted: false }))
+    const r = await runtime({ cached: true, biliRules: rules, biliTargets: () => [
+      { bvid: 'BVcached', cid: 101, label: 'Intro', durationMs: 60000 },
+      { bvid: 'BVcached', cid: 102, label: '第二首', durationMs: 180000 },
+    ] })
+    await r.store.play(item); await flush()
+    assert.deepEqual(r.store.currentBiliVideoSkipTarget, { bvid: 'BVcached', cid: 102 })
+    const start = r.calls.find(call => call.command === 'play_cached_audio_candidates')
+    const generation = start.args.request?.requestGeneration ?? start.args.requestGeneration
+    r.events.get('player:position')({ payload: { requestGeneration: generation, positionMs: 1000, durationMs: 180000 } }); await flush()
+    assert.equal(r.calls.findLast(call => call.command === 'seek').args.positionMs, 8000)
+    assert.equal(r.store.currentTrack.album, 'Bilibili|102|BVcached')
+  })
+}
+
 await run('late Bilibili page resolution cannot overwrite a newer playback session', async () => {
   const targets = deferred()
   const r = await runtime({ downloaded: true, biliTargets: () => targets.promise })
