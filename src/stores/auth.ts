@@ -169,21 +169,28 @@ export const useAuthStore = defineStore('auth', () => {
     ) return
 
     youtubeProfileRefreshAttempted.value = true
-    const revision = authRevisions.youtube
     await requestYoutubeProfile()
-    if (revision !== authRevisions.youtube && needsYoutubeProfileRefresh(youtube.value)) {
-      youtubeProfileRefreshAttempted.value = false
-      void refreshYoutubeProfile()
-    }
   }
 
   /** 后端重读资料（失败按 2s、5s 重试，连续两次游客页才判失效）；同时只发一次，返回是否得到了结论 */
   function requestYoutubeProfile(): Promise<boolean> {
-    youtubeProfileRequest ??= loadYoutubeProfile().finally(() => {
+    youtubeProfileRequest ??= sharedYoutubeProfileRequest()
+    return youtubeProfileRequest
+  }
+
+  async function sharedYoutubeProfileRequest(): Promise<boolean> {
+    const revision = authRevisions.youtube
+    try {
+      return await loadYoutubeProfile()
+    } finally {
       youtubeProfileRefreshing.value = false
       youtubeProfileRequest = null
-    })
-    return youtubeProfileRequest
+      // 请求期间换了号：旧账号的结果已丢弃，期间被这次请求挡住的新账号补全要在这里补发
+      if (revision !== authRevisions.youtube && needsYoutubeProfileRefresh(youtube.value)) {
+        youtubeProfileRefreshAttempted.value = false
+        void refreshYoutubeProfile()
+      }
+    }
   }
 
   async function loadYoutubeProfile(): Promise<boolean> {

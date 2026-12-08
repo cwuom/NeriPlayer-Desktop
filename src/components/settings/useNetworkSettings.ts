@@ -44,11 +44,18 @@ export function useNetworkSettings(ipc: SettingsIpc) {
     ? ''
     : proxyEndpointFromFields(proxyChoice.value, proxyHost.value, proxyPort.value))
 
-  function openProxyDialog() {
+  // 打开时按设置填的草稿；提交结果回来时草稿没动过，就换成新设置
+  let proxyDraftBase: string | null = ''
+  function fillProxyDraft() {
     const current = customProxy.value
     proxyChoice.value = current?.kind ?? 'off'
     proxyHost.value = current?.host ?? ''
     proxyPort.value = String(current?.port ?? 8080)
+    proxyDraftBase = pendingProxyEndpoint.value
+  }
+
+  function openProxyDialog() {
+    fillProxyDraft()
     dialogSession += 1
     showProxyDialog.value = true
   }
@@ -60,19 +67,40 @@ export function useNetworkSettings(ipc: SettingsIpc) {
     ? parseDohEndpoint(dohCustomUrl.value)
     : dohChoice.value)
 
-  function openDohDialog() {
+  let dohDraftBase: string | null = ''
+  function fillDohDraft() {
     const current = networkDohEndpoint.value
     const preset = DNS_PROVIDERS.some(provider => provider.url === current)
     dohChoice.value = preset ? current : current ? CUSTOM_DOH : ''
     dohCustomUrl.value = preset ? '' : current
+    dohDraftBase = pendingDohEndpoint.value
+  }
+
+  function openDohDialog() {
+    fillDohDraft()
     dialogSession += 1
     showDohDialog.value = true
+  }
+
+  function syncProxyDraft() {
+    if (pendingProxyEndpoint.value === proxyDraftBase) fillProxyDraft()
+  }
+
+  function syncDohDraft() {
+    if (pendingDohEndpoint.value === dohDraftBase) fillDohDraft()
+  }
+
+  // 提交期间关掉又重开的对话框留着；它按旧设置填的草稿若还没改，换成刚生效的设置，免得再确认时撤销
+  function settleDialog(session: number, dialog: Ref<boolean>, syncDraft: () => void) {
+    if (session === dialogSession) dialog.value = false
+    else if (dialog.value) syncDraft()
   }
 
   async function submitNetworkEndpoints(
     proxyEndpoint: string | null,
     dohEndpoint: string | null,
     dialog: Ref<boolean>,
+    syncDraft: () => void,
   ) {
     if (proxyEndpoint === null || dohEndpoint === null || networkApplying.value) return
     networkApplying.value = true
@@ -81,7 +109,7 @@ export function useNetworkSettings(ipc: SettingsIpc) {
       const applied = await ipc.setNetworkEndpoints(proxyEndpoint, dohEndpoint)
       networkProxyEndpoint.value = applied.proxyEndpoint
       networkDohEndpoint.value = applied.dohEndpoint
-      if (session === dialogSession) dialog.value = false
+      settleDialog(session, dialog, syncDraft)
     } catch (e) {
       log.error('Failed to apply network endpoints:', e)
       toast.error(t('settings.network_apply_failed'))
@@ -90,10 +118,12 @@ export function useNetworkSettings(ipc: SettingsIpc) {
     }
   }
 
-  const saveProxyEndpoint = () =>
-    submitNetworkEndpoints(pendingProxyEndpoint.value, networkDohEndpoint.value, showProxyDialog)
-  const saveDohEndpoint = () =>
-    submitNetworkEndpoints(networkProxyEndpoint.value, pendingDohEndpoint.value, showDohDialog)
+  const saveProxyEndpoint = () => submitNetworkEndpoints(
+    pendingProxyEndpoint.value, networkDohEndpoint.value, showProxyDialog, syncProxyDraft,
+  )
+  const saveDohEndpoint = () => submitNetworkEndpoints(
+    networkProxyEndpoint.value, pendingDohEndpoint.value, showDohDialog, syncDohDraft,
+  )
 
   // 网络：绕过代理
   async function handleBypassProxyChange(val: boolean) {

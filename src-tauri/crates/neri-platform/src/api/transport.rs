@@ -132,6 +132,11 @@ pub fn forget_routes() {
     ROUTE_MEMORY.clear();
 }
 
+/// 当前路由记忆的代次；按代理偏好挑客户端顺序的调用方要在读偏好之前取，见 [`FallbackHttp::with_route_epoch`]
+pub fn route_epoch() -> u64 {
+    ROUTE_MEMORY.epoch()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {
     Primary,
@@ -175,6 +180,15 @@ impl FallbackHttp {
     /// 附上与主、兜底客户端代理设置分别相同的 HTTP/1.1 客户端，供 `fetch_json` 重发
     pub fn with_http1_retry(mut self, primary: &Client, fallback: &Client) -> Self {
         self.http1 = Some((primary.clone(), fallback.clone()));
+        self
+    }
+
+    /// 改用调用方读代理偏好之前取的代次
+    ///
+    /// 宿主换设置时先清空记忆再放出新偏好，所以先取的代次不会比偏好新：偏好读旧了，代次一定也旧，
+    /// 按旧顺序得出的结论不会写进新代次
+    pub fn with_route_epoch(mut self, epoch: u64) -> Self {
+        self.route_epoch = epoch;
         self
     }
 
@@ -347,6 +361,11 @@ impl FallbackHttp {
     }
 
     #[cfg(test)]
+    pub(crate) fn route_epoch_for_test(&self) -> u64 {
+        self.route_epoch
+    }
+
+    #[cfg(test)]
     fn with_routes(mut self, routes: &'static RouteMemory) -> Self {
         self.routes = routes;
         self.route_epoch = routes.epoch();
@@ -461,23 +480,7 @@ async fn read_text_limited(mut response: Response) -> Result<TextBody, BodyFailu
     {
         return Err(BodyFailure::TooLarge(Some(declared)));
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| BodyFailure::Read(error.without_url()))?
-    {
-        if let Some(room) = limit.map(|limit| limit - body.len()) {
-            if chunk.len() > room {
-                if status.is_success() {
-                    return Err(BodyFailure::TooLarge(None));
-                }
-                body.extend_from_slice(&chunk[..room]);
-                break;
-            }
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = read_capped(&mut response, limit, status.is_success()).await?;
     if let Some(expected) =
         declared.filter(|expected| status.is_success() && (body.len() as u64) < *expected)
     {
@@ -495,10 +498,37 @@ async fn read_text_limited(mut response: Response) -> Result<TextBody, BodyFailu
     })
 }
 
+/// 边读边计数：成功响应超过上限报错，恰好到上限仍有效；错误响应读满上限就停
+async fn read_capped(
+    response: &mut Response,
+    limit: Option<usize>,
+    success: bool,
+) -> Result<Vec<u8>, BodyFailure> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| BodyFailure::Read(error.without_url()))?
+    {
+        let room = limit.map_or(usize::MAX, |limit| limit - body.len());
+        if success && chunk.len() > room {
+            return Err(BodyFailure::TooLarge(None));
+        }
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        // 摘要只要开头一段：连接还开着时再等下一块只会等到超时，丢掉已收到的状态码和摘要
+        if !success && limit.is_some_and(|limit| body.len() >= limit) {
+            break;
+        }
+    }
+    Ok(body)
+}
+
 /// 读 body 时 HTTP/2 流是否疑似被重置，是的话给出日志里的原因
 ///
 /// 没声明长度的 h2 响应被 CANCEL 打断时 hyper 照常结束，只能从 JSON 提前结束看出来，
-/// 对齐 OkHttp 不论有没有长度都抛 StreamResetException
+/// 对齐 OkHttp 不论有没有长度都抛 StreamResetException。hyper 不保留重置原因，服务端正常结束
+/// 却只发了半截 JSON 也会被当成重置、用 HTTP/1.1 多发一次；那次本来就是失败响应，重发仍失败时
+/// 报的还是 JSON 错误
 fn h2_body_reset(body: &Result<TextBody, BodyFailure>) -> Option<String> {
     match body {
         Err(failure) => failure.is_h2_stream_reset().then(|| failure.describe()),
@@ -929,6 +959,18 @@ mod tests {
         assert!(!routes.prefers_fallback("route-test", Instant::now()));
         assert!(!routes.last_worked_on_fallback("route-test"));
 
+        // 偏好在改设置前读出、通道在改设置后才建：按读偏好前的代次算，同样不写回
+        let before_preference = routes.epoch();
+        routes.clear();
+        FallbackHttp::with_fallback(&primary, &fallback, "route-test")
+            .with_routes(routes)
+            .with_route_epoch(before_preference)
+            .send(|client| client.get(&url))
+            .await
+            .unwrap();
+        assert!(!routes.prefers_fallback("route-test", Instant::now()));
+        assert!(!routes.last_worked_on_fallback("route-test"));
+
         FallbackHttp::with_fallback(&primary, &fallback, "route-test")
             .with_routes(routes)
             .send(|client| client.get(&url))
@@ -936,7 +978,7 @@ mod tests {
             .unwrap();
         assert!(routes.prefers_fallback("route-test", Instant::now()));
         assert!(routes.last_worked_on_fallback("route-test"));
-        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]
@@ -1457,6 +1499,27 @@ mod tests {
 
         let message = parse_from(address).await.unwrap_err().to_string();
 
+        assert!(message.contains("502"), "{message}");
+        assert!(message.contains("proxy blocked this request"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn error_body_filling_the_summary_buffer_is_summarized_without_waiting() {
+        // 错误页正好 64KiB，之后连接挂着不动
+        let mut page = "<html>proxy blocked this request".to_string();
+        page.push_str(&" ".repeat(MAX_ERROR_RESPONSE_BYTES - page.len()));
+        let head = format!(
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\r\n{page}",
+            MAX_ERROR_RESPONSE_BYTES + 1
+        );
+        let address = raw_server(head, None).await;
+
+        let error = tokio::time::timeout(Duration::from_secs(5), parse_from(address))
+            .await
+            .expect("must not wait for bytes past the summary buffer")
+            .unwrap_err();
+
+        let message = error.to_string();
         assert!(message.contains("502"), "{message}");
         assert!(message.contains("proxy blocked this request"), "{message}");
     }

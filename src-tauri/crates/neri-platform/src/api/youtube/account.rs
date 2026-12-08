@@ -220,6 +220,34 @@ pub(super) fn invalidate_bootstrap_cache() {
     }
 }
 
+/// 资料请求实际发给 Music 的登录凭据：SID 等身份 Cookie、SAPISID 家族和 *PSIDTS，加上账号索引；
+/// SIDCC、访客 Cookie 每次响应都可能变，不算凭据版本
+pub fn sent_login_credentials(auth: &YouTubeAuth) -> Vec<(String, String)> {
+    const LOGIN_COOKIES: [&str; 12] = [
+        "SID",
+        "HSID",
+        "SSID",
+        "APISID",
+        "SAPISID",
+        "LOGIN_INFO",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "__Secure-1PSIDTS",
+        "__Secure-3PSIDTS",
+    ];
+    let mut sent: Vec<_> = select_cookie_values(&auth.cookies, MUSIC_HOST)
+        .into_iter()
+        .filter(|(name, _)| LOGIN_COOKIES.contains(&name.as_str()))
+        .collect();
+    sent.push((
+        "authuser".into(),
+        auth.selected_auth_user().unwrap_or("0").into(),
+    ));
+    sent
+}
+
 pub async fn get_account_profile(
     http: &FallbackHttp,
     auth: &YouTubeAuth,
@@ -1035,6 +1063,34 @@ mod tests {
         .await;
         assert_eq!(load, YouTubeProfileLoad::Unavailable);
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn sent_login_credentials_track_identity_cookies_but_not_visitor_ones() {
+        let cookie = |name: &str, value: &str, domain: &str| CookieEntry {
+            name: name.into(),
+            value: value.into(),
+            domain: domain.into(),
+        };
+        let auth = |sid: &str, sidcc: &str| YouTubeAuth {
+            cookies: vec![
+                cookie("SAPISID", "binding", ".youtube.com"),
+                cookie("SID", sid, ".youtube.com"),
+                cookie("SID", "google", ".google.com"),
+                cookie("SIDCC", sidcc, ".youtube.com"),
+                cookie("VISITOR_INFO1_LIVE", sidcc, ".youtube.com"),
+                cookie("__Secure-1PSIDTS", "sidts", ".youtube.com"),
+            ],
+            nickname: None,
+            avatar_url: None,
+            auth_user: None,
+        };
+        let before = sent_login_credentials(&auth("sid-old", "cc-1"));
+        assert!(before.contains(&("SID".into(), "sid-old".into())));
+        assert!(before.contains(&("authuser".into(), "0".into())));
+        // 只换了 SIDCC / 访客 Cookie 仍是同一版本；换了 SID 就是新凭据
+        assert_eq!(sent_login_credentials(&auth("sid-old", "cc-2")), before);
+        assert_ne!(sent_login_credentials(&auth("sid-new", "cc-1")), before);
     }
 
     #[test]

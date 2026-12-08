@@ -9,10 +9,8 @@ use url::Url;
 
 use super::dns::tests::{read_request, spawn_doh_server, CountingDns};
 use super::dns::DnsLookup;
-use super::{
-    generation, install, is_system_proxy_host, remember_intercepted_proxy_hosts,
-    remember_proxy_host, Installed, NetworkRoute, ProxyEndpoint, RouteScoped,
-};
+use super::proxy::SystemProxyHosts;
+use super::{generation, install, Installed, NetworkRoute, ProxyEndpoint, RouteScoped};
 
 const NO_CONTENT: &[u8] =
     b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -262,39 +260,70 @@ async fn installing_a_route_starts_from_an_empty_cache() {
 }
 
 #[test]
-fn proxy_hosts_never_go_to_the_encrypted_resolver() {
+fn proxy_hosts_skip_the_encrypted_resolver_only_on_the_route_through_that_proxy() {
     let upstream = Arc::new(CountingDns::default());
-    let installed = Installed::with_lookup(
+    let custom = Installed::with_lookup(
         &route(true, Some("http://Proxy.Example:8080"), None),
         counting(&upstream),
     );
-    let resolver = installed.resolvers[1].as_ref().unwrap();
-    assert!(resolver.uses_system_dns("proxy.example"));
-    assert!(!resolver.uses_system_dns("music.youtube.com"));
+    let [through_proxy, direct] = custom.resolvers.each_ref().map(|r| r.as_ref().unwrap());
+    assert!(through_proxy.uses_system_dns("proxy.example"));
+    assert!(!through_proxy.uses_system_dns("music.youtube.com"));
+    assert!(!direct.uses_system_dns("proxy.example"));
+    // 自定义代理生效时不跟随系统代理，没有系统代理主机可记
+    assert!(through_proxy.system_proxy_hosts.is_none());
 
-    remember_proxy_host(&"http://Gateway.Corp.Example.:3128".parse().unwrap());
-    assert!(is_system_proxy_host("gateway.corp.example"));
-    assert!(resolver.uses_system_dns("GATEWAY.CORP.EXAMPLE."));
+    let system = Installed::with_lookup(&route(false, None, None), counting(&upstream));
+    let [through_proxy, direct] = system.resolvers.each_ref().map(|r| r.as_ref().unwrap());
+    let hosts = through_proxy.system_proxy_hosts.as_ref().unwrap();
+    hosts.remember(&"http://Gateway.Corp.Example.:3128".parse().unwrap());
+    assert!(through_proxy.uses_system_dns("GATEWAY.CORP.EXAMPLE."));
+    assert!(!direct.uses_system_dns("gateway.corp.example"));
+
+    // 换了设置，历史上的系统代理主机不再绕开 DoH
+    for next in [
+        route(false, None, None),
+        route(true, Some("http://proxy.example:8080"), None),
+    ] {
+        let next = Installed::with_lookup(&next, counting(&upstream));
+        for resolver in next.resolvers.iter().flatten() {
+            assert!(!resolver.uses_system_dns("gateway.corp.example"));
+        }
+    }
 }
 
 #[test]
-fn system_proxy_hosts_are_found_even_when_the_probe_domain_is_excluded() {
+fn system_proxy_hosts_are_found_whatever_targets_the_exclusion_list_names() {
     use hyper_util::client::proxy::matcher::Matcher;
     // Windows 的 ProxyOverride 会去掉 `*.`，`*.invalid` 到这里就是 `invalid`
-    for (index, excluded) in [".invalid", "invalid", "neriplayer.invalid, 192.0.2.0/24"]
-        .into_iter()
-        .enumerate()
-    {
-        let gateway = format!("excluded-probe-{index}.corp.example");
+    for excluded in [
+        ".invalid",
+        "invalid",
+        "invalid,192.0.2.1,2001:db8::1",
+        "0.0.0.0/0, ::/0, localhost, local, .example, <local>",
+    ] {
+        let hosts = SystemProxyHosts::default();
         let matcher = Matcher::builder()
-            .all(format!("http://{gateway}:3128"))
+            .http("http://http-gateway.corp.example:3128")
+            .https("http://https-gateway.corp.example:3129")
             .no(excluded)
             .build();
 
-        remember_intercepted_proxy_hosts(&matcher);
+        hosts.remember_intercepted(&matcher);
 
-        assert!(is_system_proxy_host(&gateway), "{excluded}");
+        assert!(hosts.contains("http-gateway.corp.example"), "{excluded}");
+        assert!(hosts.contains("https-gateway.corp.example"), "{excluded}");
     }
+
+    // 只有排除全部目标时问不出来，这时 reqwest 对任何目标都不走系统代理
+    let hosts = SystemProxyHosts::default();
+    hosts.remember_intercepted(
+        &Matcher::builder()
+            .all("http://gateway.corp.example:3128")
+            .no("*")
+            .build(),
+    );
+    assert!(!hosts.contains("gateway.corp.example"));
 }
 
 #[test]

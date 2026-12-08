@@ -223,7 +223,12 @@ function runSearch() {
 }
 watch(searchQuery, (q) => {
   if (searchTimer) clearTimeout(searchTimer)
-  if (!q.trim()) { searchStore.clear(); return }
+  if (!q.trim()) {
+    searchStore.clear()
+    // 回到发现状态：搜索期间内容偏好变过的话关键词货架已作废，这里按新偏好补载
+    if (activeTab.value === 'youtube') void loadYoutubeDiscovery()
+    return
+  }
   // 粘贴链接不需要等用户停手
   searchTimer = setTimeout(runSearch, activeTab.value === 'link' ? 0 : 300)
 })

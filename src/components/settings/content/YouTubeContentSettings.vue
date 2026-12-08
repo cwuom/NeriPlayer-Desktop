@@ -46,9 +46,9 @@ const countryOptions = computed(() => [
 ])
 
 // 换了语言、地区或过滤开关就按新目录重拉首页和资料库（对齐 Android catalogKeyFlow）；
-// 设置是防抖保存的，先等后端拿到新偏好，否则重拉的还是旧目录；没保存成功时后端仍是旧偏好，不重拉
-watch(() => youtubeCatalogKey(settings, true), async () => {
-  if (await settings.persistNow()) recommend.reloadYouTubeCatalog()
+// 以后端实际保存成功的值为准：保存失败不重拉旧目录，之后防抖重试成功仍会触发
+watch(() => settings.savedSnapshot && youtubeCatalogKey(settings.savedSnapshot, true), (key, previous) => {
+  if (key && previous && key !== previous) recommend.reloadYouTubeCatalog()
 })
 </script>
 

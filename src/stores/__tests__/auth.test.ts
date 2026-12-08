@@ -300,6 +300,27 @@ describe('auth store', () => {
       expect(auth.youtubeSession).toBeNull()
     })
 
+    it('fills the new account profile after the shared request for the old one is dropped', async () => {
+      const auth = await loggedInStore()
+      const stale = deferred<BackendAuthInfo>()
+      router.on('refresh_youtube_profile', () => stale.promise, () => info('youtube', 'B name', 'https://img/b.png'))
+      router.on('get_youtube_session_status', () => expired)
+      router.on('login_with_cookies', () => info('youtube', null, null))
+
+      const verifying = auth.verifyYoutubeAccount()
+      await flushPromises()
+      // 资料不全的 B 登录时，A 的核验还在路上，B 的补全被同一个请求挡住
+      await auth.loginWithCookies('youtube', 'SID=b')
+      expect(router.callsOf('refresh_youtube_profile')).toHaveLength(1)
+
+      stale.resolve(info('youtube', 'A name'))
+      await verifying
+      await flushPromises()
+
+      expect(router.callsOf('refresh_youtube_profile')).toHaveLength(2)
+      expect(auth.youtube.nickname).toBe('B name')
+    })
+
     it('forgets the old verdict when a config import replaces the YouTube account', async () => {
       const auth = await loggedInStore()
       router.on('refresh_youtube_profile', () => info('youtube', 'Old name'))

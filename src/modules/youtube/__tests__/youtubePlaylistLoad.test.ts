@@ -188,6 +188,14 @@ describe('loadYouTubePlaylist', () => {
     expect(shown.at(-1)).toBe('Full:0')
   })
 
+  it('settles on a confirmed empty first page when nothing is cached', async () => {
+    const emptied = { ...remote([], false, 'Emptied'), confirmedEmpty: true }
+    const { loader, shown, requests } = harness(null, { preview: emptied, full: new Error('offline') })
+    expect(await loadYouTubePlaylist(loader, { playlistId: PLAYLIST_ID, now: NOW })).toEqual({ outcome: 'preview-complete' })
+    expect(shown).toEqual(['Emptied:0'])
+    expect(requests).toEqual(['preview'])
+  })
+
   it('keeps a stale cache when a complete first page is empty without confirmation', async () => {
     const { loader, shown, requests } = harness(cache(['a'], STALE), { preview: remote([], false) })
     expect(await loadYouTubePlaylist(loader, { playlistId: PLAYLIST_ID, now: NOW })).toEqual({ outcome: 'cache-confirmed' })
