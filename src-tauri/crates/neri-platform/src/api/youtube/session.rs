@@ -145,11 +145,90 @@ fn is_removal_value(value: &str) -> bool {
 }
 
 fn expires_in_past(raw: &str) -> bool {
-    // Cookie 常用 `01-Jan-1990` 写法，换成空格后按 RFC 2822 解析
-    match chrono::DateTime::parse_from_rfc2822(&raw.replace('-', " ")) {
-        Ok(expires) => expires < chrono::Utc::now(),
-        Err(_) => raw.contains("1970") || raw.contains("1969"),
+    // 解析不了的 Expires 按 RFC 6265 忽略
+    parse_cookie_date(raw).is_some_and(|expires| expires < chrono::Utc::now())
+}
+
+/// RFC 6265 5.1.1 的 Cookie 日期算法：按分隔符切出时间、日、月、年，不看星期，
+/// 所以 `Tue, 01-Jan-1990` 这类星期与日期对不上的写法也能识别
+fn parse_cookie_date(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut date = CookieDateParts::default();
+    for token in raw
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == ':'))
+        .filter(|token| !token.is_empty())
+    {
+        date.accept(token);
     }
+    date.resolve()
+}
+
+#[derive(Default)]
+struct CookieDateParts {
+    time: Option<(u32, u32, u32)>,
+    day: Option<u32>,
+    month: Option<u32>,
+    year: Option<i32>,
+}
+
+impl CookieDateParts {
+    fn accept(&mut self, token: &str) {
+        if self.time.is_none() {
+            if let Some(time) = cookie_time(token) {
+                self.time = Some(time);
+                return;
+            }
+        }
+        let digits = leading_digits(token);
+        if self.day.is_none() && (1..=2).contains(&digits.len()) {
+            self.day = digits.parse().ok();
+        } else if self.month.is_none() && cookie_month(token).is_some() {
+            self.month = cookie_month(token);
+        } else if self.year.is_none() && (2..=4).contains(&digits.len()) {
+            self.year = digits.parse().ok();
+        }
+    }
+
+    fn resolve(self) -> Option<chrono::DateTime<chrono::Utc>> {
+        let year = match self.year? {
+            year @ 70..=99 => year + 1900,
+            year @ 0..=69 => year + 2000,
+            year => year,
+        };
+        let (hour, minute, second) = self.time?;
+        chrono::NaiveDate::from_ymd_opt(year, self.month?, self.day?)?
+            .and_hms_opt(hour, minute, second)
+            .map(|time| time.and_utc())
+    }
+}
+
+fn leading_digits(token: &str) -> &str {
+    let end = token
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(token.len());
+    &token[..end]
+}
+
+fn cookie_time(token: &str) -> Option<(u32, u32, u32)> {
+    let mut fields = token.splitn(3, ':');
+    let mut next = || {
+        let digits = leading_digits(fields.next()?);
+        (1..=2)
+            .contains(&digits.len())
+            .then(|| digits.parse().ok())
+            .flatten()
+    };
+    Some((next()?, next()?, next()?))
+}
+
+fn cookie_month(token: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let prefix = token.get(..3)?.to_ascii_lowercase();
+    MONTHS
+        .iter()
+        .position(|month| *month == prefix)
+        .map(|index| index as u32 + 1)
 }
 
 type CookieKey = (String, String);
@@ -238,27 +317,39 @@ pub fn merge_youtube_auth_cookies(base: &YouTubeAuth, observed: &[CookieEntry]) 
 /// 只替换 youtube.com 那套会话里被新值作用域覆盖的同名值；google.com 那套不由该端点签发，原样保留
 pub fn merge_rotated_youtube_cookies(base: &YouTubeAuth, rotated: &[CookieEntry]) -> YouTubeAuth {
     let mut cookies = base.cookies.clone();
-    for observed in rotated {
-        if !is_rotating_session_cookie(&observed.name)
-            || observed.value.is_empty()
-            || !is_youtube_cookie_domain(&observed.domain)
-        {
-            continue;
-        }
-        // 只替换新值作用域覆盖的旧副本：accounts 子域的新值不发给 Music，不能删掉 .youtube.com 那份
-        let scope = normalized_cookie_domain(&observed.domain);
-        cookies.retain(|cookie| {
-            cookie.name != observed.name
-                || !domain_within(&normalized_cookie_domain(&cookie.domain), &scope)
-        });
-        cookies.push(observed.clone());
-    }
+    // accounts 子域的新值不发给 Music，不能删掉 .youtube.com 那份
+    replace_covered_cookies(
+        &mut cookies,
+        rotated.iter().filter(|observed| {
+            is_rotating_session_cookie(&observed.name)
+                && !observed.value.is_empty()
+                && is_youtube_cookie_domain(&observed.domain)
+        }),
+    );
     cookies.sort_by(|left, right| left.name.cmp(&right.name));
     YouTubeAuth {
         cookies,
         nickname: base.nickname.clone(),
         avatar_url: base.avatar_url.clone(),
         auth_user: base.auth_user.clone(),
+    }
+}
+
+/// 按顺序收下同一响应里的新 Cookie：只替换新值作用域覆盖的旧副本（含被它遮住的窄域旧值），
+/// 同一响应里先收下的值作用域不同，都保留
+pub(super) fn replace_covered_cookies<'a>(
+    cookies: &mut Vec<CookieEntry>,
+    observed: impl IntoIterator<Item = &'a CookieEntry>,
+) {
+    let mut adopted: HashSet<CookieKey> = HashSet::new();
+    for entry in observed {
+        let key = cookie_map_key(entry);
+        cookies.retain(|cookie| {
+            let stored = cookie_map_key(cookie);
+            stored.0 != key.0 || adopted.contains(&stored) || !domain_within(&stored.1, &key.1)
+        });
+        adopted.insert(key);
+        cookies.push(entry.clone());
     }
 }
 
@@ -882,6 +973,85 @@ mod tests {
                 .map(|cookie| cookie.value.as_str())
                 .collect::<Vec<_>>(),
             ["sidts-rotated"]
+        );
+    }
+
+    #[test]
+    fn cookie_dates_follow_rfc6265_instead_of_rfc2822() {
+        for (raw, expected) in [
+            // 星期与日期对不上（1990-01-01 是周一），RFC 2822 解析会失败
+            ("Tue, 01-Jan-1990 00:00:00 GMT", (1990, 1, 1, 0, 0, 0)),
+            ("Thu, 01 Jan 1970 00:00:00 GMT", (1970, 1, 1, 0, 0, 0)),
+            ("Sunday, 06-Nov-94 08:49:37 GMT", (1994, 11, 6, 8, 49, 37)),
+            ("Fri, 01-Jan-2100 23:59:59 GMT", (2100, 1, 1, 23, 59, 59)),
+            ("01 Jan 30 1:2:3", (2030, 1, 1, 1, 2, 3)),
+        ] {
+            let (year, month, day, hour, minute, second) = expected;
+            assert_eq!(
+                parse_cookie_date(raw),
+                chrono::NaiveDate::from_ymd_opt(year, month, day)
+                    .and_then(|date| date.and_hms_opt(hour, minute, second))
+                    .map(|time| time.and_utc()),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "",
+            "never",
+            "Jan 1990",
+            "31 Feb 2000 00:00:00",
+            "01 Jan 1990 25:00:00",
+        ] {
+            assert_eq!(parse_cookie_date(raw), None, "{raw}");
+        }
+        let stale =
+            ["SID=stale; Domain=.youtube.com; Expires=Tue, 01-Jan-1990 00:00:00 GMT".to_string()];
+        assert!(parse_set_cookie_headers(&stale, MUSIC).is_empty());
+    }
+
+    #[test]
+    fn one_rotation_response_keeps_values_for_both_scopes_in_either_order() {
+        let base = auth_with(vec![
+            entry("SAPISID", "sapisid", ".youtube.com"),
+            entry("__Secure-1PSIDTS", "sidts-old", ".youtube.com"),
+        ]);
+        let parent = entry("__Secure-1PSIDTS", "sidts-parent", ".youtube.com");
+        let accounts = entry("__Secure-1PSIDTS", "sidts-accounts", "accounts.youtube.com");
+        for rotated in [
+            vec![parent.clone(), accounts.clone()],
+            vec![accounts.clone(), parent.clone()],
+        ] {
+            let merged = merge_rotated_youtube_cookies(&base, &rotated);
+            let select = |host| super::super::account::select_cookie_values(&merged.cookies, host);
+            assert_eq!(
+                select(MUSIC).get("__Secure-1PSIDTS").map(String::as_str),
+                Some("sidts-parent")
+            );
+            assert_eq!(
+                select("accounts.youtube.com")
+                    .get("__Secure-1PSIDTS")
+                    .map(String::as_str),
+                Some("sidts-accounts")
+            );
+            assert!(!merged
+                .cookies
+                .iter()
+                .any(|cookie| cookie.value == "sidts-old"));
+        }
+    }
+
+    #[test]
+    fn covered_narrow_copies_give_way_to_a_new_parent_value() {
+        let mut cookies = vec![
+            entry("SIDCC", "stale-music", MUSIC),
+            entry("SIDCC", "google", ".google.com"),
+        ];
+        replace_covered_cookies(&mut cookies, &[entry("SIDCC", "fresh", ".youtube.com")]);
+        let music = super::super::account::select_cookie_values(&cookies, MUSIC);
+        assert_eq!(music.get("SIDCC").map(String::as_str), Some("fresh"));
+        assert_eq!(
+            value_at(&auth_with(cookies), "SIDCC", ".google.com"),
+            Some("google")
         );
     }
 

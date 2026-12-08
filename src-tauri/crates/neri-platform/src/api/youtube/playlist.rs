@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 use neri_common::error::{AppError, AppResult};
 
-use super::client::{RequestLocale, YouTubeClient};
+use super::client::{PagedSession, RequestLocale, YouTubeClient, YouTubeSessionUpdate};
 use crate::auth::state::YouTubeAuth;
 
 /// 提取 continuation token（多种布局）
@@ -138,7 +138,7 @@ pub async fn fetch_playlist_detail_pages(
     browse_id: &str,
     auth: Option<&YouTubeAuth>,
     max_pages: usize,
-) -> AppResult<(Value, Option<YouTubeAuth>)> {
+) -> AppResult<(Value, Option<YouTubeSessionUpdate>)> {
     match playlist_session(auth) {
         Some(auth) => fetch_authenticated_pages(client, browse_id, auth, max_pages).await,
         None => {
@@ -191,35 +191,32 @@ async fn fetch_authenticated_pages(
     browse_id: &str,
     auth: &YouTubeAuth,
     max_pages: usize,
-) -> AppResult<(Value, Option<YouTubeAuth>)> {
+) -> AppResult<(Value, Option<YouTubeSessionUpdate>)> {
     let first = client
         .get_playlist_detail_with_session(browse_id, auth)
         .await?;
     // 续页沿用首屏实际用的 locale 和最新会话
-    let latest = parking_lot::Mutex::new((first.updated_auth, first.locale));
+    let mut session = PagedSession::new(auth);
+    session.adopt(&first);
+    let latest = parking_lot::Mutex::new((session, first.locale));
     let root = expand_playlist_continuations(first.data, max_pages, |token| {
         let latest = &latest;
         async move {
             let (current, locale) = {
                 let latest = latest.lock();
-                (
-                    latest.0.clone().unwrap_or_else(|| auth.clone()),
-                    latest.1.clone(),
-                )
+                (latest.0.auth.clone(), latest.1.clone())
             };
             let reply = client
                 .continue_playlist_with_session(&token, &current, &locale)
                 .await?;
             let mut latest = latest.lock();
-            if let Some(updated) = reply.updated_auth {
-                latest.0 = Some(updated);
-            }
+            latest.0.adopt(&reply);
             latest.1 = reply.locale;
             Ok(reply.data)
         }
     })
     .await;
-    Ok((root, latest.into_inner().0))
+    Ok((root, latest.into_inner().0.into_update()))
 }
 
 async fn expand_playlist_continuations<F, Fut>(

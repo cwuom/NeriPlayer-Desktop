@@ -1326,7 +1326,6 @@ pub async fn import_followed_artists(
                 &app,
                 &state,
                 operation,
-                Some(&auth),
                 refreshed_auth,
             );
             artists
@@ -1564,7 +1563,6 @@ pub async fn get_youtube_artist_detail(
         &app,
         &state,
         operation,
-        auth.as_ref(),
         refreshed_auth,
     );
     Ok(data)
@@ -1592,7 +1590,6 @@ pub async fn get_youtube_artist_items(
         &app,
         &state,
         operation,
-        auth.as_ref(),
         refreshed_auth,
     );
     Ok(data)

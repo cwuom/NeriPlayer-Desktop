@@ -137,7 +137,6 @@ pub async fn get_user_playlists(
                 &app,
                 state.inner(),
                 operation,
-                Some(&yt_auth),
                 refreshed_auth,
             );
             Ok(data)
@@ -214,7 +213,6 @@ pub async fn get_home_feed(
         &app,
         state.inner(),
         operation,
-        yt_auth.as_ref(),
         refreshed_auth,
     );
     Ok(HomeFeedPage { data, locale })
@@ -728,7 +726,6 @@ pub async fn get_youtube_playlist_detail(
         &app,
         state.inner(),
         operation,
-        yt_auth.as_ref(),
         refreshed_auth,
     );
 

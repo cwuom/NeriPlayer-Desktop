@@ -560,12 +560,9 @@ async fn fetch_live(
         ));
     }
     bootstrap.cookies = auth.map(|auth| auth.cookies.clone()).unwrap_or_default();
-    for cookie in super::session::parse_set_cookie_headers(&observed, &host) {
-        bootstrap
-            .cookies
-            .retain(|saved| saved.name != cookie.name || saved.domain != cookie.domain);
-        bootstrap.cookies.push(cookie);
-    }
+    // 新的父域值要顶掉它覆盖的旧窄域副本，否则选择器按最具体的域仍会把旧值发给 /player
+    let observed = super::session::parse_set_cookie_headers(&observed, &host);
+    super::session::replace_covered_cookies(&mut bootstrap.cookies, &observed);
     Ok(bootstrap)
 }
 
