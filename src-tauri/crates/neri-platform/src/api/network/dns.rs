@@ -13,6 +13,8 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, ClientBuilder};
 use url::Url;
 
+use super::proxy::SystemProxyHosts;
+
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub(super) type LookupFuture = Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, BoxError>> + Send>>;
 
@@ -343,23 +345,31 @@ impl CachingDns {
     }
 }
 
-/// 交给 reqwest 的解析器：普通域名走 DoH 缓存，本地名称和代理主机走系统 DNS
+/// 交给 reqwest 的解析器：普通域名走 DoH 缓存，本地名称和这条路由要连的代理主机走系统 DNS
 pub(super) struct NetworkResolver {
     cache: Arc<CachingDns>,
     proxy_host: Option<String>,
-    is_system_proxy_host: fn(&str) -> bool,
+    /// 只有跟随系统代理的路由才有
+    pub(super) system_proxy_hosts: Option<Arc<SystemProxyHosts>>,
 }
 
 impl NetworkResolver {
     pub(super) fn new(
         cache: CachingDns,
         proxy_host: Option<&str>,
-        is_system_proxy_host: fn(&str) -> bool,
+        system_proxy_hosts: Option<Arc<SystemProxyHosts>>,
     ) -> Self {
         Self {
             cache: Arc::new(cache),
             proxy_host: proxy_host.map(str::to_ascii_lowercase),
-            is_system_proxy_host,
+            system_proxy_hosts,
+        }
+    }
+
+    /// 给跟随系统代理的客户端套上解析器时调用：reqwest 在 build 时才读系统代理
+    pub(super) fn record_system_proxy_hosts(&self) {
+        if let Some(hosts) = &self.system_proxy_hosts {
+            hosts.record();
         }
     }
 
@@ -368,7 +378,10 @@ impl NetworkResolver {
         !host.contains('.')
             || LOCAL_SUFFIXES.iter().any(|suffix| host.ends_with(suffix))
             || self.proxy_host.as_deref() == Some(host.as_str())
-            || (self.is_system_proxy_host)(&host)
+            || self
+                .system_proxy_hosts
+                .as_ref()
+                .is_some_and(|hosts| hosts.contains(&host))
     }
 }
 
@@ -405,7 +418,7 @@ pub(super) mod tests {
 
     use super::{
         decode_answers, encode_query, parse_doh_endpoint, CachingDns, DnsLookup, DohLookup,
-        LookupFuture, NetworkResolver, DNS_PROVIDERS, TYPE_A, TYPE_AAAA,
+        LookupFuture, NetworkResolver, SystemProxyHosts, DNS_PROVIDERS, TYPE_A, TYPE_AAAA,
     };
 
     const ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 20, 30, 40));
@@ -648,14 +661,13 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn local_names_and_proxy_hosts_use_system_dns() {
-        fn system_proxy(host: &str) -> bool {
-            host == "proxy.corp.example"
-        }
+        let system_proxy = Arc::new(SystemProxyHosts::default());
+        system_proxy.remember(&"http://proxy.corp.example:3128".parse().unwrap());
         let upstream = Arc::new(CountingDns::default());
         let resolver = NetworkResolver::new(
             CachingDns::new(upstream.clone()),
             Some("Proxy.Example"),
-            system_proxy,
+            Some(system_proxy),
         );
         for host in [
             "localhost",
