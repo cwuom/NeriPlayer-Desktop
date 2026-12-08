@@ -303,25 +303,28 @@ fn drop_secondary_lines_of_notices(
     lines: &[LyricLine],
     excluded: &[bool],
 ) {
-    // 时间戳 → 同刻的正文和声明（原文顺序，true 为声明）
-    let mut moments: BTreeMap<u64, Vec<bool>> = BTreeMap::new();
+    // 时间戳 → 同刻各行（原文顺序）
+    let mut moments: BTreeMap<u64, Vec<MomentSlot>> = BTreeMap::new();
     for (line, &excluded) in lines.iter().zip(excluded) {
-        let notice = excluded && is_lyric_notice_or_promotion(&line.text);
-        if !excluded || notice {
-            moments.entry(line.start_ms).or_default().push(notice);
-        }
+        moments
+            .entry(line.start_ms)
+            .or_default()
+            .push(MomentSlot::of(line, excluded));
     }
     let body_moments: Vec<(u64, usize)> = moments
         .iter()
-        .map(|(&start, moment)| (start, moment.iter().filter(|notice| !**notice).count()))
+        .map(|(&start, moment)| (start, count_slots(moment, MomentSlot::Body)))
         .filter(|&(_, body)| body > 0)
         .collect();
     let mut dropped = Vec::new();
-    for (&start, moment) in moments.iter().filter(|(_, moment)| moment.contains(&true)) {
+    for (&start, moment) in moments
+        .iter()
+        .filter(|(_, moment)| moment.contains(&MomentSlot::Notice))
+    {
         let secondary: Vec<usize> = (0..slots.len())
             .filter(|&index| slots[index].0.start_ms == start)
             .collect();
-        if moment.contains(&false) {
+        if moment.contains(&MomentSlot::Body) {
             dropped.extend(shared_notice_counterparts(moment, &secondary, slots));
         } else {
             dropped.extend(lone_notice_counterparts(
@@ -335,6 +338,29 @@ fn drop_secondary_lines_of_notices(
     for index in dropped {
         slots[index].1 = false;
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MomentSlot {
+    Body,
+    Notice,
+    Credit,
+}
+
+impl MomentSlot {
+    fn of(line: &LyricLine, excluded: bool) -> Self {
+        if !excluded {
+            Self::Body
+        } else if is_lyric_notice_or_promotion(&line.text) {
+            Self::Notice
+        } else {
+            Self::Credit
+        }
+    }
+}
+
+fn count_slots(moment: &[MomentSlot], kind: MomentSlot) -> usize {
+    moment.iter().filter(|&&slot| slot == kind).count()
 }
 
 /// 只有声明的时刻：副轨同刻的行不一定属于声明，翻译轨整体提前时它其实是下一句正文的翻译。
@@ -370,21 +396,38 @@ fn lone_notice_counterparts(
 /// 声明与正文同刻：照主循环的组尾对齐，把落在声明位置上的副轨行挑出来（位置按预过滤前算），
 /// 但副轨行数只多出正文多少就最多挑多少，免得正文分不到
 fn shared_notice_counterparts(
-    moment: &[bool],
+    moment: &[MomentSlot],
     secondary: &[usize],
     slots: &[SecondarySlot],
 ) -> Vec<usize> {
-    let body = moment.iter().filter(|notice| !**notice).count();
+    let aligned = aligned_moment_slots(moment, secondary, slots);
+    let body = count_slots(&aligned, MomentSlot::Body);
     let present = secondary.iter().filter(|&&index| slots[index].1).count();
-    let paired = secondary.len().min(moment.len());
+    let paired = secondary.len().min(aligned.len());
     // 两组都取组尾：副轨同刻行多于原文时，多出的在组头
-    let notice_slots = &moment[moment.len() - paired..];
+    let paired_slots = &aligned[aligned.len() - paired..];
     let paired_secondary = &secondary[secondary.len() - paired..];
     (0..paired)
         .rev()
-        .filter(|&offset| notice_slots[offset] && slots[paired_secondary[offset]].1)
+        .filter(|&offset| {
+            paired_slots[offset] == MomentSlot::Notice && slots[paired_secondary[offset]].1
+        })
         .take(present.saturating_sub(body))
         .map(|offset| paired_secondary[offset])
+        .collect()
+}
+
+/// 副轨同刻留着署名之类的不参与行时，原文署名也照样占位，两边位置才对得上；副轨没有这类行时原文署名不占位
+fn aligned_moment_slots(
+    moment: &[MomentSlot],
+    secondary: &[usize],
+    slots: &[SecondarySlot],
+) -> Vec<MomentSlot> {
+    let keep_credits = secondary.iter().any(|&index| !slots[index].1);
+    moment
+        .iter()
+        .copied()
+        .filter(|&slot| keep_credits || slot != MomentSlot::Credit)
         .collect()
 }
 
@@ -715,6 +758,40 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some("Hello"), None, Some("Goodbye")],
             "副轨同刻行比原文多时，多出的署名在组头，声明对应的是组尾的宣传语译文"
+        );
+    }
+
+    #[test]
+    fn notice_pairing_keeps_original_credit_positions_when_the_secondary_has_them() {
+        fn translations(original: &str, translation: &str) -> Vec<Option<String>> {
+            let mut lines = parse_lrc(original);
+            merge_translation(&mut lines, translation);
+            lines.into_iter().map(|line| line.translation).collect()
+        }
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            translations(
+                "[00:00.00]酷狗音乐 就是歌多\n[00:00.00]作词：某人\n[00:00.00]你好\n[00:02.00]再见",
+                "[00:00.00]Kugou Music has every song\n[00:00.00]作词：某人\n[00:00.00]Hello\n[00:02.00]Goodbye",
+            ),
+            [None, None, some("Hello"), some("Goodbye")],
+            "宣传语和正文之间夹着署名时，署名占位才能让宣传语对上自己的译文"
+        );
+        assert_eq!(
+            translations(
+                "[00:00.00]你好\n[00:00.00]酷狗音乐 就是歌多\n[00:00.00]作词：某人\n[00:02.00]再见",
+                "[00:00.00]Hello\n[00:00.00]Kugou Music has every song\n[00:00.00]作词：某人\n[00:02.00]Goodbye",
+            ),
+            [some("Hello"), None, None, some("Goodbye")],
+            "署名排在组尾时同样占位"
+        );
+        assert_eq!(
+            translations(
+                "[00:00.00]酷狗音乐 就是歌多\n[00:00.00]作词：某人\n[00:00.00]你好\n[00:02.00]再见",
+                "[00:00.00]Kugou Music has every song\n[00:00.00]Hello\n[00:02.00]Goodbye",
+            ),
+            [None, None, some("Hello"), some("Goodbye")],
+            "副轨没有署名行时原文署名不占位"
         );
     }
 

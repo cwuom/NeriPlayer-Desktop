@@ -404,28 +404,33 @@ interface SecondarySlot {
 function dropSecondaryLinesOfNotices(slots: SecondarySlot[], lines: LyricLine[], credits: boolean[]): LyricLine[] {
   const kept = () => slots.filter(slot => slot.kept).map(slot => slot.line)
   if (credits.every(Boolean)) return kept()
-  // 时间戳 → 同刻的正文和声明（原文顺序，true 为声明）
-  const moments = new Map<number, boolean[]>()
+  // 时间戳 → 同刻各行（原文顺序）
+  const moments = new Map<number, MomentSlot[]>()
   lines.forEach((line, index) => {
-    const notice = credits[index] && isLyricNoticeOrPromotion(line.text || '')
-    if (credits[index] && !notice) return
     const start = lyricStartMs(line)
-    moments.set(start, [...moments.get(start) ?? [], notice])
+    moments.set(start, [...moments.get(start) ?? [], momentSlotOf(line, credits[index])])
   })
   const bodyMoments = [...moments]
-    .map(([start, moment]): [number, number] => [start, moment.filter(notice => !notice).length])
+    .map(([start, moment]): [number, number] => [start, moment.filter(slot => slot === 'body').length])
     .filter(([, body]) => body > 0)
     .sort((a, b) => a[0] - b[0])
   const dropped: number[] = []
   for (const [start, moment] of moments) {
-    if (!moment.includes(true)) continue
+    if (!moment.includes('notice')) continue
     const secondary = slots.flatMap((slot, index) => lyricStartMs(slot.line) === start ? [index] : [])
-    dropped.push(...(moment.includes(false)
+    dropped.push(...(moment.includes('body')
       ? sharedNoticeCounterparts(moment, secondary, slots)
       : loneNoticeCounterparts(start, bodyMoments, secondary, slots)))
   }
   dropped.forEach(index => { slots[index].kept = false })
   return kept()
+}
+
+type MomentSlot = 'body' | 'notice' | 'credit'
+
+function momentSlotOf(line: LyricLine, credit: boolean): MomentSlot {
+  if (!credit) return 'body'
+  return isLyricNoticeOrPromotion(line.text || '') ? 'notice' : 'credit'
 }
 
 /**
@@ -449,18 +454,24 @@ function loneNoticeCounterparts(
  * 声明与正文同刻：照主循环的组尾对齐，把落在声明位置上的副轨行挑出来（位置按预过滤前算），
  * 但副轨行数只多出正文多少就最多挑多少，免得正文分不到
  */
-function sharedNoticeCounterparts(moment: boolean[], secondary: number[], slots: SecondarySlot[]): number[] {
-  const body = moment.filter(notice => !notice).length
+function sharedNoticeCounterparts(moment: MomentSlot[], secondary: number[], slots: SecondarySlot[]): number[] {
+  const aligned = alignedMomentSlots(moment, secondary, slots)
+  const body = aligned.filter(slot => slot === 'body').length
   const surplus = secondary.filter(index => slots[index].kept).length - body
-  const paired = Math.min(secondary.length, moment.length)
+  const paired = Math.min(secondary.length, aligned.length)
   // 两组都取组尾：副轨同刻行多于原文时，多出的在组头
-  const noticeSlots = moment.slice(moment.length - paired)
+  const pairedSlots = aligned.slice(aligned.length - paired)
   const pairedSecondary = secondary.slice(secondary.length - paired)
   const picked: number[] = []
   for (let offset = paired - 1; offset >= 0 && picked.length < surplus; offset--) {
-    if (noticeSlots[offset] && slots[pairedSecondary[offset]].kept) picked.push(pairedSecondary[offset])
+    if (pairedSlots[offset] === 'notice' && slots[pairedSecondary[offset]].kept) picked.push(pairedSecondary[offset])
   }
   return picked
+}
+
+/** 副轨同刻留着署名之类的不参与行时，原文署名也照样占位，两边位置才对得上；副轨没有这类行时原文署名不占位 */
+function alignedMomentSlots(moment: MomentSlot[], secondary: number[], slots: SecondarySlot[]): MomentSlot[] {
+  return secondary.some(index => !slots[index].kept) ? moment : moment.filter(slot => slot !== 'credit')
 }
 
 /**
