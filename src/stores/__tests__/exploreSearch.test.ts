@@ -190,6 +190,42 @@ describe('exploreSearch store', () => {
       expect(ids(store.items)).toEqual(['1'])
     })
 
+    it('keeps paging past pages whose results were all filtered out', async () => {
+      router.on('explore_search', () => page([song('1')], true), () => page([], true), () => page([song('3')], true))
+      const store = useExploreSearchStore()
+      await store.search('netease', 'songs', 'q')
+
+      await store.loadMore('netease', 'songs', 'q')
+      expect(ids(store.items)).toEqual(['1', '3'])
+      expect(store.hasMore).toBe(true)
+
+      router.set('explore_search', () => page([song('4')], false))
+      await store.loadMore('netease', 'songs', 'q')
+      expect(router.callsOf('explore_search').map(call => call.args?.page)).toEqual([1, 2, 3, 4])
+      expect(ids(store.items)).toEqual(['1', '3', '4'])
+    })
+
+    it('a first page filtered down to nothing still reaches the results behind it', async () => {
+      router.on('explore_search', () => page([], true), () => page([song('2')], true))
+      const store = useExploreSearchStore()
+      await store.search('netease', 'songs', 'q')
+
+      expect(ids(store.items)).toEqual(['2'])
+      expect(store.hasMore).toBe(true)
+      await store.loadMore('netease', 'songs', 'q')
+      expect(router.callsOf('explore_search').map(call => call.args?.page)).toEqual([1, 2, 3])
+    })
+
+    it('gives up after a bounded run of empty pages', async () => {
+      router.on('explore_search', () => page([], true))
+      const store = useExploreSearchStore()
+      await store.search('netease', 'songs', 'q')
+
+      expect(store.items).toEqual([])
+      expect(store.hasMore).toBe(false)
+      expect(router.callsOf('explore_search')).toHaveLength(3)
+    })
+
     it('does nothing for a different query, platform or kind than the current results', async () => {
       router.on('explore_search', () => page([song('1')], true))
       const store = useExploreSearchStore()

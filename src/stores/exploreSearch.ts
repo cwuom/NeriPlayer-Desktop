@@ -51,6 +51,9 @@ interface ExplorePage {
   has_more: boolean
 }
 
+// 后端会丢掉无效条目，整页都被丢掉时后面仍可能有结果；连续空页设上限，防止服务端一直声称还有
+const MAX_EMPTY_PAGES = 3
+
 export const useExploreSearchStore = defineStore('exploreSearch', () => {
   const items = ref<ExploreItem[]>([])
   const isSearching = ref(false)
@@ -64,6 +67,18 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
 
   function keyOf(platform: ExplorePlatform, kind: ExploreKind, query: string) {
     return `${platform}|${kind}|${query.trim()}`
+  }
+
+  /** 从 first 页起取到第一页有条目的结果；期间被新请求取代时返回 null */
+  async function fetchFilledPage(platform: ExplorePlatform, kind: ExploreKind, query: string, first: number, requestId: number) {
+    for (let current = first; ; current++) {
+      const result = await invoke<ExplorePage>('explore_search', { platform, kind, query, page: current })
+      if (requestId !== requestSeq) return null
+      const exhausted = result.items.length === 0 && current - first + 1 >= MAX_EMPTY_PAGES
+      if (result.items.length > 0 || !result.has_more || exhausted) {
+        return { page: current, items: result.items, hasMore: result.has_more && result.items.length > 0 }
+      }
+    }
   }
 
   async function search(platform: ExplorePlatform, kind: ExploreKind, query: string) {
@@ -88,10 +103,11 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
         items.value = [item]
         return
       }
-      const result = await invoke<ExplorePage>('explore_search', { platform, kind, query: trimmed, page: 1 })
-      if (requestId !== requestSeq) return
+      const result = await fetchFilledPage(platform, kind, trimmed, 1, requestId)
+      if (!result) return
+      page = result.page
       items.value = result.items
-      hasMore.value = result.has_more
+      hasMore.value = result.hasMore
     } catch (e) {
       if (requestId !== requestSeq) return
       log.error('Explore search failed:', e)
@@ -108,12 +124,12 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     const requestId = requestSeq
     isLoadingMore.value = true
     try {
-      const result = await invoke<ExplorePage>('explore_search', { platform, kind, query: query.trim(), page: page + 1 })
-      if (requestId !== requestSeq) return
-      page += 1
+      const result = await fetchFilledPage(platform, kind, query.trim(), page + 1, requestId)
+      if (!result) return
+      page = result.page
       const seen = new Set(items.value.map(identity))
       items.value = [...items.value, ...result.items.filter(item => !seen.has(identity(item)))]
-      hasMore.value = result.has_more && result.items.length > 0
+      hasMore.value = result.hasMore
     } catch (e) {
       if (requestId !== requestSeq) return
       log.warn('Explore load more failed:', e)
