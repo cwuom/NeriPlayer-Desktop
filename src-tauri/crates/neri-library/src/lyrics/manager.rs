@@ -74,7 +74,7 @@ impl LyricsManager {
                 .unwrap_or_default()
         };
         let (native, amll) = tokio::join!(qq.get_lyrics(song_mid), amll);
-        QqSongLyrics::choose(native, amll)
+        QqSongLyrics::choose(native, amll, title, artist)
     }
 
     pub fn new(http: &reqwest::Client) -> Self {
@@ -328,11 +328,8 @@ impl LyricsManager {
             return Some(matched);
         }
         let client = LrcLibClient::with_transport(self.transport.clone());
-        let found = match lrclib::get_lyrics(&client, title, artist, duration_secs).await {
-            Some(found) => Some(found),
-            None => lrclib::search_lyrics(&client, title, artist, duration_secs).await,
-        };
-        let (preferred, recovered) = youtube_lrclib_lines(found.as_ref(), target_duration_ms);
+        let (preferred, recovered) =
+            youtube_lrclib_lookup(&client, title, artist, duration_secs).await;
         if let Some(lines) = preferred {
             log::info!(target: "lyrics", "using LRCLIB for YouTube track: {} lines", lines.len());
             return Some(FetchedLyrics::from(LyricSource::Lrclib, lines));
@@ -860,6 +857,28 @@ fn select_automatic_match(
     })
 }
 
+/// YouTube 曲目的 LRCLIB 查询：先精确查询，再搜索（对齐 Android getLyrics ?: searchLyrics）。
+/// 与 Android 的差异：精确查询只给出兜底文本（塌缩时间轴恢复的纯文本、时间轴越界记录的纯文本）时也接着搜索，
+/// 同一首歌在 LRCLIB 常有好几条记录，搜索可能找到正常同步的那条；搜索也没有首选歌词时，
+/// 兜底文本先用精确查询的
+async fn youtube_lrclib_lookup(
+    client: &LrcLibClient,
+    title: &str,
+    artist: &str,
+    duration_secs: u64,
+) -> (Option<Vec<LyricLine>>, Option<Vec<LyricLine>>) {
+    let target_duration_ms = duration_secs.saturating_mul(1000);
+    let exact = lrclib::get_lyrics(client, title, artist, duration_secs).await;
+    let (preferred, fallback) = youtube_lrclib_lines(exact.as_ref(), target_duration_ms);
+    if preferred.is_some() {
+        return (preferred, fallback);
+    }
+    let searched = lrclib::search_lyrics(client, title, artist, duration_secs).await;
+    let (preferred, searched_fallback) =
+        youtube_lrclib_lines(searched.as_ref(), target_duration_ms);
+    (preferred, fallback.or(searched_fallback))
+}
+
 /// YouTube 曲目里 LRCLIB 结果的先后：同步歌词、记录自带的纯文本排在视频自带歌词之前（第一项），
 /// 从塌缩时间轴恢复的纯文本排在它之后（第二项）。
 /// 同步歌词的时间轴越过歌曲时长时，这条记录多半是加长版、现场版：自动匹配已经因此淘汰过它，
@@ -892,7 +911,7 @@ fn youtube_lrclib_lines(
     let plain = found
         .plain
         .as_deref()
-        .map(|plain| plain_text_to_lines(plain, target_duration_ms))
+        .map(|plain| matcher::plain_lyrics_to_lines(plain, target_duration_ms))
         .filter(|lines| !lines.is_empty());
     if found.plain_recovered || overflowing {
         (None, plain)
@@ -1555,6 +1574,7 @@ mod tests {
 
     use crate::lyrics::matcher::{LyricFormat, MatchCandidate, MatchRequest, MatchSource};
     use neri_common::error::{AppError, AppResult};
+    use neri_platform::api::lrclib::LrcLibClient;
     use neri_platform::api::qq::client::QqSearchResult;
 
     fn youtube_candidate(
@@ -1789,6 +1809,117 @@ mod tests {
 
     fn texts(lines: Option<Vec<LyricLine>>) -> Option<Vec<String>> {
         lines.map(|lines| lines.into_iter().map(|line| line.text).collect())
+    }
+
+    #[test]
+    fn youtube_lrclib_plain_text_is_spread_within_the_track() {
+        use crate::lyrics::lrclib::LrcLibLyrics;
+        let rows: Vec<String> = (0..90).map(|index| format!("row {index}")).collect();
+        for plain_recovered in [false, true] {
+            let found = LrcLibLyrics {
+                track_name: "Signal".into(),
+                artist_name: "Artist".into(),
+                duration_ms: 180_000,
+                synced: None,
+                plain: Some(rows.join("\n")),
+                plain_recovered,
+            };
+            let (preferred, recovered) = super::youtube_lrclib_lines(Some(&found), 180_000);
+            let lines = preferred.or(recovered).unwrap();
+            assert_eq!(lines.len(), 90);
+            assert!(
+                lines.iter().all(|line| line.start_ms < 180_000),
+                "90 行纯文本也要在 180 s 内排完，不能按 3 s 行距排到歌曲结束之后"
+            );
+            assert_eq!(lines[1].start_ms, 2_000);
+        }
+    }
+
+    fn lrclib_fixture(
+        replies: &[&str],
+    ) -> (LrcLibClient, crate::lyrics::external::tests::Requests) {
+        let (base, requests, _) = crate::lyrics::external::tests::fixture_server_with_status(
+            replies.iter().map(|body| (200, body.to_string())).collect(),
+        );
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = LrcLibClient::with_transport(
+            neri_platform::api::transport::FallbackHttp::new(&http, "lrclib-test"),
+        )
+        .with_base_url(base);
+        (client, requests)
+    }
+
+    fn requested_paths(requests: &crate::lyrics::external::tests::Requests) -> Vec<String> {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|request| {
+                let target = request.split_whitespace().nth(1)?;
+                Some(target.split('?').next()?.to_owned())
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_exact_lrclib_hit_with_only_fallback_text_still_searches_for_synced_lyrics() {
+        let collapsed = serde_json::json!({
+            "trackName": "Signal", "artistName": "Artist One", "duration": 180,
+            "syncedLyrics": "[00:00.00]a\n[00:00.00]b\n[00:00.00]c"
+        })
+        .to_string();
+        let synced = serde_json::json!([{
+            "trackName": "Signal", "artistName": "Artist One", "duration": 181,
+            "syncedLyrics": "[00:01.00]First\n[01:30.00]Second\n[02:50.00]Third"
+        }])
+        .to_string();
+
+        let (client, requests) = lrclib_fixture(&[&collapsed, &synced]);
+        let (preferred, fallback) =
+            super::youtube_lrclib_lookup(&client, "Signal", "Artist One", 180).await;
+        assert_eq!(
+            texts(preferred),
+            Some(vec![
+                "First".to_owned(),
+                "Second".to_owned(),
+                "Third".to_owned()
+            ]),
+            "精确查询只有恢复文本时，搜索到的同步歌词排在视频自带歌词之前"
+        );
+        assert_eq!(
+            texts(fallback),
+            Some(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()])
+        );
+        assert_eq!(requested_paths(&requests), ["/get", "/search"]);
+
+        let (client, requests) = lrclib_fixture(&[&collapsed, "[]", "[]"]);
+        let (preferred, fallback) =
+            super::youtube_lrclib_lookup(&client, "Signal", "Artist One", 180).await;
+        assert_eq!(texts(preferred), None);
+        assert_eq!(
+            texts(fallback),
+            Some(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]),
+            "搜索没有结果时仍保留精确查询恢复出的文本，排在视频自带歌词之后"
+        );
+        assert_eq!(requested_paths(&requests), ["/get", "/search", "/search"]);
+
+        let exact = serde_json::json!({
+            "trackName": "Signal", "artistName": "Artist One", "duration": 180,
+            "syncedLyrics": "[00:01.00]Exact\n[01:30.00]Hit"
+        })
+        .to_string();
+        let (client, requests) = lrclib_fixture(&[&exact, &synced]);
+        let (preferred, _) =
+            super::youtube_lrclib_lookup(&client, "Signal", "Artist One", 180).await;
+        assert_eq!(
+            texts(preferred),
+            Some(vec!["Exact".to_owned(), "Hit".to_owned()])
+        );
+        assert_eq!(
+            requested_paths(&requests),
+            ["/get"],
+            "精确查询有同步歌词时不再搜索"
+        );
     }
 
     #[test]

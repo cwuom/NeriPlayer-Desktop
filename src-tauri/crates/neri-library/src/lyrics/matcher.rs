@@ -1,7 +1,8 @@
 //! 编辑器「匹配歌词」：按所选平台搜索候选歌词，统一打分排序后交给用户挑选
 //!
 //! 打分、置信度和排序逐条对齐 Android EditableLyricsMatcher / EditableLyricMatchPolicy /
-//! SearchTextMatcher（关键字模糊匹配不含拼音候选），差异见 has_match_signal 和 youtube_candidate。
+//! SearchTextMatcher（关键字模糊匹配不含拼音候选），差异见 has_match_signal、youtube_candidate 和
+//! may_be_high_confidence。
 //! 与自动取歌词不同，这里把所有像样的候选都列出来；每个候选带完整歌词行，
 //! 前端可以先预览再应用。各平台并发搜索。
 
@@ -519,15 +520,7 @@ impl LyricMatcher {
         deadline: tokio::time::Instant,
     ) -> Vec<MatchCandidate> {
         let client = LrcLibClient::with_transport(self.transport.clone());
-        let key = |result: &LrcLibLyrics| {
-            format!(
-                "{}:{}:{}",
-                result.track_name,
-                result.artist_name,
-                (result.duration_ms + 500) / 1000
-            )
-        };
-        let hits = collect(queries, deadline, key, |query| {
+        let hits = collect(queries, deadline, lrclib_key, |query| {
             let client = &client;
             async move {
                 log_failure(
@@ -539,7 +532,7 @@ impl LyricMatcher {
         .await;
         hits.into_iter()
             .take(MAX_SOURCE_RESULTS)
-            .filter_map(|result| lrclib_candidate(result, request.duration_ms, key))
+            .filter_map(|result| lrclib_candidate(result, request.duration_ms, lrclib_key))
             .collect()
     }
 
@@ -774,19 +767,18 @@ fn for_youtube_detail(
 }
 
 /// 带 LRC 时间戳的歌词原样解析；纯文本按时长均分成 LRC 并按 LRC 计分（对齐 Android searchYouTubeMusic
-/// 的 plainLyricsToEditableLrc）。两边都不知道时长时没法均分，留作纯文本
+/// 的 plainLyricsToEditableLrc）。两边都不知道时长时没法均分，留作纯文本。
+/// 是否带时间戳与解析器同一口径：只认行首的时间标签，正文里提到的 [12:34] 仍按纯文本处理
 fn youtube_candidate(
     request: &MatchRequest,
     result: YtSearchResult,
     lyrics: &str,
 ) -> Option<MatchCandidate> {
-    static TIMED: OnceLock<Regex> = OnceLock::new();
-    let timed = TIMED.get_or_init(|| Regex::new(r"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]").unwrap());
     let lyrics = lyrics.trim();
     if lyrics.is_empty() {
         return None;
     }
-    let (lines, format) = if timed.is_match(lyrics) {
+    let (lines, format) = if parser::has_lrc_line_timestamp(lyrics) {
         let lines = parser::parse_auto(lyrics);
         let format = if external::has_word_timing(&lines) {
             LyricFormat::Yrc
@@ -800,14 +792,12 @@ fn youtube_candidate(
         } else {
             request.duration_ms
         };
-        if span > 0 {
-            (spread_plain_lyrics(lyrics, span), LyricFormat::Lrc)
+        let format = if span > 0 {
+            LyricFormat::Lrc
         } else {
-            (
-                super::manager::plain_text_to_lines(lyrics, span),
-                LyricFormat::Plain,
-            )
-        }
+            LyricFormat::Plain
+        };
+        (plain_lyrics_to_lines(lyrics, span), format)
     };
     if lines.is_empty() {
         return None;
@@ -825,6 +815,16 @@ fn youtube_candidate(
         cover_url: result.thumbnail_url.filter(|url| !url.trim().is_empty()),
         recovered_text: false,
     })
+}
+
+/// 纯文本歌词转成歌词行：知道时长时在时长内均分（对齐 Android convertPlainLyricsToEntries），
+/// 不知道时长才退回固定行距；固定行距下行数一多，后面的行会排到歌曲结束之后
+pub(super) fn plain_lyrics_to_lines(text: &str, span_ms: u64) -> Vec<LyricLine> {
+    if span_ms > 0 {
+        spread_plain_lyrics(text, span_ms)
+    } else {
+        super::manager::plain_text_to_lines(text, span_ms)
+    }
 }
 
 /// 非空行在整首时长内等分，最后一行收到时长末尾（对齐 Android convertPlainLyricsToEntries）
@@ -858,6 +858,13 @@ fn spread_plain_lyrics(text: &str, span_ms: u64) -> Vec<LyricLine> {
         .collect()
 }
 
+/// 编辑器里 LRCLIB 候选的去重键，时长按秒四舍五入。先取整秒再看余数进位：
+/// 时长异常大的记录换算成毫秒时已经饱和到 u64::MAX，再加 500 会溢出
+fn lrclib_key(result: &LrcLibLyrics) -> String {
+    let seconds = result.duration_ms / 1000 + u64::from(result.duration_ms % 1000 >= 500);
+    format!("{}:{}:{seconds}", result.track_name, result.artist_name)
+}
+
 /// 时间轴塌缩的记录已经降级成纯文本，这里照样能列出来，但标记为恢复文本
 fn lrclib_candidate(
     result: LrcLibLyrics,
@@ -872,11 +879,7 @@ fn lrclib_candidate(
             } else {
                 request_duration_ms
             };
-            (
-                super::manager::plain_text_to_lines(plain, span),
-                LyricFormat::Plain,
-                1,
-            )
+            (plain_lyrics_to_lines(plain, span), LyricFormat::Plain, 1)
         }
         (None, None) => return None,
     };
@@ -1029,7 +1032,7 @@ fn score_candidate(request: &MatchRequest, candidate: &MatchCandidate) -> Option
     }
     let confidence = if timeline_fit == TimelineFit::Overflows {
         MatchConfidence::Low
-    } else if reliable && duration_signal {
+    } else if reliable && duration_signal && may_be_high_confidence(request, candidate) {
         MatchConfidence::High
     } else if (primary_artist && duration_signal && title_score >= 20)
         || (title_score >= MIN_RELIABLE_TITLE_SCORE && duration_signal)
@@ -1045,6 +1048,16 @@ fn score_candidate(request: &MatchRequest, candidate: &MatchCandidate) -> Option
         confidence,
         timeline_fit,
     ))
+}
+
+/// 自动取词和默认歌词源只认 High，下面两种身份对得上也最多给到 Medium，留在编辑器里由用户核对
+/// （与 Android 的差异，Android 两种都会给 High）：从塌缩时间轴恢复的纯文本，时间轴是均分出来的；
+/// 曲目不是现场版，候选却在标题或专辑名上标了现场版（标题上的现场标记已经让 is_reliable_identity
+/// 不成立，这里补上只写在专辑名里的情况）
+fn may_be_high_confidence(request: &MatchRequest, candidate: &MatchCandidate) -> bool {
+    !candidate.recovered_text
+        && (is_live_version(&request.title, &request.album)
+            || !is_live_version(&candidate.title, &candidate.album))
 }
 
 /// 时间轴和现场版两项补充信号。Android 还按 LRC 头部 [ti:]/[ar:]/[al:] 加减分，但它在打分前
@@ -1944,6 +1957,104 @@ mod tests {
     }
 
     #[test]
+    fn lrclib_key_rounds_to_seconds_without_overflowing() {
+        let record = |duration| neri_platform::api::lrclib::LrcLibResult {
+            id: 1,
+            track_name: "Signal".into(),
+            artist_name: "Artist".into(),
+            duration,
+            synced_lyrics: Some("[00:01.00]one".into()),
+            plain_lyrics: None,
+        };
+        let key = |duration| lrclib_key(&lrclib::normalize(record(duration)).unwrap());
+        assert_eq!(key(180.499), "Signal:Artist:180");
+        assert_eq!(key(180.5), "Signal:Artist:181");
+        assert_eq!(
+            key(1e20),
+            format!("Signal:Artist:{}", u64::MAX / 1000 + 1),
+            "超大时长换算后饱和到 u64::MAX，去重键不能溢出"
+        );
+    }
+
+    #[test]
+    fn lrclib_plain_text_is_spread_within_the_known_duration() {
+        let rows: Vec<String> = (0..90).map(|index| format!("row {index}")).collect();
+        let record = |duration_ms| LrcLibLyrics {
+            track_name: "Signal".into(),
+            artist_name: "Artist".into(),
+            duration_ms,
+            synced: None,
+            plain: Some(rows.join("\n")),
+            plain_recovered: false,
+        };
+        let lines = |found, request_duration_ms| {
+            lrclib_candidate(found, request_duration_ms, lrclib_key)
+                .unwrap()
+                .lines
+        };
+        let spread = lines(record(180_000), 0);
+        assert_eq!(spread.len(), 90);
+        assert!(
+            spread.iter().all(|line| line.start_ms < 180_000),
+            "行数再多也排在 180 s 以内"
+        );
+        assert_eq!(spread[1].start_ms, 2_000);
+        assert_eq!(
+            lines(record(0), 270_000)[1].start_ms,
+            3_000,
+            "记录没有时长时按曲目时长均分"
+        );
+        assert_eq!(
+            lines(record(0), 0)[1].start_ms,
+            3_000,
+            "两边都没有时长时退回固定行距"
+        );
+    }
+
+    #[test]
+    fn recovered_text_is_listed_but_never_high_confidence() {
+        let request = request("Signal", "Artist", 180_000);
+        let mut recovered = candidate(MatchSource::Lrclib, "Signal", "Artist", 180_000);
+        recovered.format = LyricFormat::Plain;
+        recovered.lines = plain_lyrics_to_lines("one\ntwo\nthree", 180_000);
+        recovered.recovered_text = true;
+        let ranked = rank(&request, vec![recovered.clone()]);
+        assert_eq!(ranked.len(), 1, "编辑器里照样能选");
+        assert_eq!(ranked[0].confidence, MatchConfidence::Medium);
+
+        recovered.recovered_text = false;
+        assert_eq!(
+            rank(&request, vec![recovered])[0].confidence,
+            MatchConfidence::High,
+            "记录自带的纯文本不受影响"
+        );
+    }
+
+    #[test]
+    fn a_live_album_is_not_high_confidence_for_a_studio_track() {
+        let mut live_album = candidate(MatchSource::Kugou, "Signal", "Artist", 200_000);
+        live_album.album = "Signal (Live)".into();
+        let studio = request("Signal", "Artist", 200_000);
+        let ranked = rank(&studio, vec![live_album.clone()]);
+        assert_eq!(ranked.len(), 1, "编辑器里照样能预览");
+        assert_eq!(ranked[0].confidence, MatchConfidence::Medium);
+
+        let mut on_live_album = studio.clone();
+        on_live_album.album = "Live at the Arena".into();
+        assert_eq!(
+            rank(&on_live_album, vec![live_album.clone()])[0].confidence,
+            MatchConfidence::High,
+            "曲目本身在现场专辑里时现场版对得上"
+        );
+        let mut studio_album = live_album;
+        studio_album.album = "Signal".into();
+        assert_eq!(
+            rank(&studio, vec![studio_album])[0].confidence,
+            MatchConfidence::High
+        );
+    }
+
+    #[test]
     fn timeline_fit_flags_lyrics_running_past_the_song() {
         let long = timed(
             LyricFormat::Lrc,
@@ -2346,6 +2457,35 @@ mod tests {
             " \n "
         )
         .is_none());
+    }
+
+    #[test]
+    fn youtube_plain_lyrics_mentioning_a_time_stay_plain_text() {
+        let request = request("Lemon", "米津玄師", 180_000);
+        let plain = youtube_candidate(
+            &request,
+            youtube_hit("plain", "Lemon", "米津玄師", 90_000),
+            "Meet me at [12:34] tonight\nSecond line\nThird line",
+        )
+        .unwrap();
+        assert_eq!(
+            plain
+                .lines
+                .iter()
+                .map(|line| (line.start_ms, line.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (0, "Meet me at [12:34] tonight"),
+                (30_000, "Second line"),
+                (60_000, "Third line")
+            ],
+            "行中间的 [12:34] 不是 LRC 时间标签，整份按纯文本均分"
+        );
+        assert_eq!(plain.format, LyricFormat::Lrc);
+        assert!(parser::has_lrc_line_timestamp("intro\n[00:01.00]First"));
+        assert!(!parser::has_lrc_line_timestamp(
+            "Meet me at [12:34] tonight"
+        ));
     }
 
     #[test]

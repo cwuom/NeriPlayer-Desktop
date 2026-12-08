@@ -134,13 +134,22 @@ pub fn parse_yrc(content: &str) -> Vec<LyricLine> {
     lines
 }
 
+/// 只匹配【行首】的单个时间标签：毫秒段可选，分隔符兼容 '.' 与 ':'（网易 legacy [mm:ss:ff]），
+/// 分钟 1~2 位（对齐 Android LyricTimestampNormalizer，LY-1）
+fn lrc_tag_regex() -> &'static Regex {
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    TAG_RE.get_or_init(|| Regex::new(r"^\[(\d{1,2}):(\d{2})(?:[.:](\d{2,3}))?\]").unwrap())
+}
+
+/// 有没有哪一行以 parse_lrc 认得的时间标签开头；只在正文中间出现的 [12:34] 解析不出任何行
+pub fn has_lrc_line_timestamp(content: &str) -> bool {
+    content.lines().any(|line| lrc_tag_regex().is_match(line))
+}
+
 /// 解析标准 LRC 格式
 pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
-    static TAG_RE: OnceLock<Regex> = OnceLock::new();
-    // 只匹配【行首】的单个时间标签：毫秒段可选，分隔符兼容 '.' 与 ':'（网易 legacy [mm:ss:ff]），
-    // 分钟 1~2 位（对齐 Android LyricTimestampNormalizer，LY-1）。循环消费可支持压缩多标签行（LY-8）
-    let tag_re =
-        TAG_RE.get_or_init(|| Regex::new(r"^\[(\d{1,2}):(\d{2})(?:[.:](\d{2,3}))?\]").unwrap());
+    // 循环消费行首标签可支持压缩多标签行（LY-8）
+    let tag_re = lrc_tag_regex();
     // Enhanced LRC 行内音节标签 <mm:ss.xx>，在循环外只编译一次（LY-9）
     static WORD_TAG_RE: OnceLock<Regex> = OnceLock::new();
     let word_tag =

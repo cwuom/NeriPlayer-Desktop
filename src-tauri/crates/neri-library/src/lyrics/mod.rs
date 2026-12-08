@@ -50,12 +50,16 @@ pub struct QqSongLyrics {
 
 impl QqSongLyrics {
     /// 对齐 Android chooseQQMusicLyrics：AMLL 逐字歌词整份替换 QQ 歌词，
-    /// QQ 翻译属于另一条时间轴，不跟过去；AMLL 命中时 QQ 取词失败也不影响结果
+    /// QQ 翻译属于另一条时间轴，不跟过去；AMLL 命中时 QQ 取词失败也不影响结果。
+    /// AMLL 先去掉制作信息和歌名行再决定：只有署名的 AMLL 结果不能顶掉有正文的 QQ 歌词
     pub fn choose(
         native: neri_common::error::AppResult<(Option<String>, Option<String>)>,
         amll: Vec<LyricLine>,
+        title: &str,
+        artist: &str,
     ) -> neri_common::error::AppResult<Self> {
-        if !amll.is_empty() {
+        let amll = sanitize::sanitize_matched_lines(amll, title, artist, "");
+        if amll.iter().any(|line| !line.text.trim().is_empty()) {
             return Ok(Self {
                 word_timed: FetchedLyrics::from(LyricSource::AmllTtml, amll),
                 ..Self::default()
@@ -94,8 +98,13 @@ mod tests {
 
     #[test]
     fn amll_replacement_drops_the_translation_from_another_timeline() {
-        let chosen =
-            QqSongLyrics::choose(qq_native(), parser::parse_lrc("[00:00.00]AMLL")).unwrap();
+        let chosen = QqSongLyrics::choose(
+            qq_native(),
+            parser::parse_lrc("[00:00.00]AMLL"),
+            "Song",
+            "Artist",
+        )
+        .unwrap();
 
         assert_eq!(chosen.lyric, None);
         assert_eq!(chosen.translated_lyric, None);
@@ -108,7 +117,7 @@ mod tests {
 
     #[test]
     fn without_amll_the_qq_lyric_and_translation_are_kept() {
-        let chosen = QqSongLyrics::choose(qq_native(), Vec::new()).unwrap();
+        let chosen = QqSongLyrics::choose(qq_native(), Vec::new(), "Song", "Artist").unwrap();
 
         assert_eq!(chosen.lyric.as_deref(), Some("[00:00.00]QQ"));
         assert_eq!(chosen.translated_lyric.as_deref(), Some("[00:00.00]翻译"));
@@ -124,9 +133,39 @@ mod tests {
             ))
         };
 
-        assert!(QqSongLyrics::choose(failed(), Vec::new()).is_err());
-        let rescued = QqSongLyrics::choose(failed(), parser::parse_lrc("[00:00.00]AMLL")).unwrap();
+        assert!(QqSongLyrics::choose(failed(), Vec::new(), "Song", "Artist").is_err());
+        let rescued = QqSongLyrics::choose(
+            failed(),
+            parser::parse_lrc("[00:00.00]AMLL"),
+            "Song",
+            "Artist",
+        )
+        .unwrap();
         assert_eq!(rescued.word_timed.source, Some(LyricSource::AmllTtml));
+    }
+
+    #[test]
+    fn amll_with_only_credits_does_not_replace_the_qq_lyrics() {
+        let credits_only = parser::parse_lrc("[00:00.00]作词：某人\n[00:01.00]作曲：某人");
+        let chosen = QqSongLyrics::choose(qq_native(), credits_only, "Song", "Artist").unwrap();
+        assert_eq!(chosen.lyric.as_deref(), Some("[00:00.00]QQ"));
+        assert_eq!(chosen.translated_lyric.as_deref(), Some("[00:00.00]翻译"));
+        assert_eq!(chosen.word_timed.source, None);
+
+        let with_body = parser::parse_lrc("[00:00.00]作词：某人\n[00:01.00]Hello\n[00:03.00]World");
+        let chosen = QqSongLyrics::choose(qq_native(), with_body, "Song", "Artist").unwrap();
+        assert_eq!(chosen.lyric, None, "有正文的 AMLL 仍整份替换 QQ 歌词");
+        assert_eq!(chosen.word_timed.source, Some(LyricSource::AmllTtml));
+        assert_eq!(
+            chosen
+                .word_timed
+                .lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Hello", "World"],
+            "交给前端的 AMLL 歌词已去掉署名"
+        );
     }
 
     #[tokio::test]

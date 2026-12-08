@@ -115,12 +115,10 @@ pub async fn fetch_qq_song_lyrics(
     prefer_word_timed: bool,
     state: State<'_, AppState>,
 ) -> AppResult<QqSongLyrics> {
-    let manager = LyricsManager::with_transport(state.transport("lyrics"), String::new());
-    let mut lyrics = manager
+    // AMLL 歌词在后端选择前已经去掉制作信息和歌名行
+    LyricsManager::with_transport(state.transport("lyrics"), String::new())
         .fetch_qq_song_lyrics(&song_mid, &title, &artist, duration_ms, prefer_word_timed)
-        .await?;
-    lyrics.word_timed = sanitize_fetched(lyrics.word_timed, &title, &artist);
-    Ok(lyrics)
+        .await
 }
 
 /// 在线取到的歌词去掉制作信息、歌名歌手标题行；用户自己的本地歌词文件原样保留
