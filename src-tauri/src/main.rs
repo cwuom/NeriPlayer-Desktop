@@ -193,7 +193,7 @@ fn main() {
                 pause_rendering_while_minimized(win);
             }
 
-            // 系统托盘：关闭主窗口后收进托盘继续播放。托盘建不出来（资源管理器没起来、精简版系统）
+            // 系统托盘：关闭主窗口后收进托盘继续播放。托盘建不出来（资源管理器没起来、精简版系统、Linux 上打不开 AppIndicator 库）
             // 不该让整个应用打不开，没有托盘时关闭主窗口改为直接退出
             if let Err(error) = tray_cmd::setup(app) {
                 log::error!(target: "tray", "system tray unavailable, continuing without it: {error}");

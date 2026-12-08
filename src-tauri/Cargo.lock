@@ -3331,6 +3331,7 @@ dependencies = [
  "hex",
  "image",
  "libc",
+ "libloading 0.7.4",
  "lofty",
  "log",
  "md-5",
