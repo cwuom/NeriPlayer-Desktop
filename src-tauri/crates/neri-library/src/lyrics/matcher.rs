@@ -1056,7 +1056,8 @@ fn score_candidate(request: &MatchRequest, candidate: &MatchCandidate) -> Option
 /// 不成立，这里补上只写在专辑名里的情况）
 fn may_be_high_confidence(request: &MatchRequest, candidate: &MatchCandidate) -> bool {
     !candidate.recovered_text
-        && (is_live_version(&request.title, &request.album)
+        && (is_live_version(&request.title, "")
+            || is_live_album(&request.album)
             || !(is_live_version(&candidate.title, "") || is_live_album(&candidate.album)))
 }
 
@@ -2104,6 +2105,19 @@ mod tests {
         }
         assert!(!is_live_album("Alive"));
         assert!(!is_live_album("Deliver"));
+    }
+
+    #[test]
+    fn a_studio_album_mentioning_live_does_not_unlock_a_live_candidate() {
+        let mut studio = request("Snow halation", "μ's", 260_000);
+        studio.album = "Love Live! School idol project".into();
+        let mut live_album = candidate(MatchSource::Kugou, "Snow halation", "μ's", 260_000);
+        live_album.album = "Snow halation (Live)".into();
+        assert_eq!(
+            rank(&studio, vec![live_album])[0].confidence,
+            MatchConfidence::Medium,
+            "请求专辑只是碰巧含 Live，不能让现场专辑候选拿到 High"
+        );
     }
 
     #[test]
