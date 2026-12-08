@@ -176,17 +176,18 @@ function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string
   isLoading.value = false
   if (detail.incomplete) return
   if (detail.tracks.length === 0) {
-    // 歌单确实清空了就删掉旧缓存，免得重开时又恢复已删除的曲目
-    if (detail.confirmedEmpty) void replacePlaylistDetailCache(cacheKey, { tracks: [] })
-    return
+    if (!detail.confirmedEmpty) return
+    // 歌单确实清空了：删掉旧缓存免得重开时恢复已删除的曲目，收藏快照也一并同步成空
+    void replacePlaylistDetailCache(cacheKey, { tracks: [] })
+  } else {
+    writePlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey, youtubePlaylistCacheValue({
+      playlistName: playlistName.value,
+      subtitle: subtitle.value,
+      coverUrl: coverUrl.value,
+      tracks: detail.tracks,
+      contentLabels: detail.contentLabels,
+    }, playlistId, Date.now()))
   }
-  writePlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey, youtubePlaylistCacheValue({
-    playlistName: playlistName.value,
-    subtitle: subtitle.value,
-    coverUrl: coverUrl.value,
-    tracks: detail.tracks,
-    contentLabels: detail.contentLabels,
-  }, playlistId, Date.now()))
   // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
   if (route.params.browseId === browseId) syncFavorite()
 }

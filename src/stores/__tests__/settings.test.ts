@@ -350,6 +350,28 @@ describe('settings store', () => {
       expect(await settings.persistNow()).toBe(true)
     })
 
+    it('publishes the saved snapshot only after the backend accepted it, debounced saves included', async () => {
+      const settings = await hydrated()
+      const loaded = settings.savedSnapshot
+      expect(loaded?.youtubeContentLanguage).toBe('')
+
+      router.set('save_settings', () => { throw new Error('disk full') })
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+      settings.youtubeContentLanguage = 'ja'
+      await flushPromises()
+      vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS)
+      await flushPromises()
+      // 后端没写进去，依赖它的目录刷新不能按新值触发
+      expect(settings.savedSnapshot).toBe(loaded)
+
+      router.set('save_settings', args => args?.settings)
+      settings.volume = 0.4
+      await flushPromises()
+      vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS)
+      await flushPromises()
+      expect(settings.savedSnapshot).toMatchObject({ youtubeContentLanguage: 'ja', volume: 0.4 })
+    })
+
     it('adopts the value the backend canonicalized when nothing changed meanwhile', async () => {
       const settings = await hydrated()
       router.set('save_settings', args => ({ ...(args?.settings as AppSettings), downloadDir: '/canonical' }))
