@@ -97,9 +97,11 @@ impl ReportSessions {
             if self.account(platform, id).is_none() {
                 return Ok(false);
             }
+            // 先看作废通知：与响应同时就绪时不能再推进上报，否则会接着发出下一个写请求
             tokio::select! {
-                result = &mut report => return result,
+                biased;
                 () = changed => {}
+                result = &mut report => return result,
             }
         }
     }
@@ -292,6 +294,35 @@ mod tests {
 
         assert!(!sent.unwrap());
         assert!(!second_upload_sent.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn an_ended_session_wins_over_a_response_that_became_ready_at_the_same_time() {
+        // 默认 select! 随机挑分支，多跑几轮才能稳定暴露「先推进上报」的情况
+        for _ in 0..64 {
+            let sessions = ReportSessions::default();
+            let id = sessions.begin(NETEASE, Some("account-a".into())).unwrap();
+            let first_response = Notify::new();
+            let second_upload_sent = AtomicBool::new(false);
+            let (first_sent, first_sent_rx) = oneshot::channel();
+            let report = sessions.run(NETEASE, id, async {
+                first_sent.send(()).ok();
+                first_response.notified().await;
+                second_upload_sent.store(true, Ordering::SeqCst);
+                Ok(true)
+            });
+            let end = async {
+                first_sent_rx.await.ok();
+                // 响应和作废在上报任务再次被轮询前都已就绪
+                first_response.notify_one();
+                sessions.end(NETEASE, id);
+            };
+
+            let (sent, ()) = tokio::join!(report, end);
+
+            assert!(!sent.unwrap());
+            assert!(!second_upload_sent.load(Ordering::SeqCst));
+        }
     }
 
     #[tokio::test]

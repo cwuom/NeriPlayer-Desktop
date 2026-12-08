@@ -188,6 +188,19 @@ describe('PlatformPlayReportTracker', () => {
     expect(finished(tracker.onSongChanged(song(2))).listenedMs).toBe(21_000)
   })
 
+  it('waiting without any progress is never counted as listening', () => {
+    tracker.onSongChanged(song(1))
+    tracker.onPlayingChanged(true)
+    // 首个进度到达前卡住 60 秒就切歌
+    advance(60_000)
+    expect(tracker.onSongChanged(song(2))).toEqual([])
+
+    tracker.onPlayingChanged(true)
+    advance(60_000)
+    expect(tracker.onPlayingChanged(false)).toEqual([])
+    expect(tracker.onSongChanged(song(3))).toEqual([])
+  })
+
   it('a session resumed mid-song keeps the time listened before its first progress', () => {
     tracker.onSongChanged(song(1))
     tracker.onPlayingChanged(true)
@@ -217,6 +230,8 @@ describe('PlatformPlayReportTracker', () => {
     tracker.onSongChanged(song(1))
     tracker.onPlayingChanged(true)
     advance(40_000)
+    // 与 Android 不同，一个进度都没收到的等待不计入收听，这里先给出歌确实在播的进度
+    tracker.onProgress(40_000)
 
     expect(tracker.onSongChanged({ ...song(1), name: 'renamed' })).toEqual([])
     const done = finished(tracker.onSongChanged(null))
