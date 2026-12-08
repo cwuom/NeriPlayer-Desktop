@@ -135,6 +135,16 @@ impl MintFailure {
     fn reported_by_warm(self) -> bool {
         self == Self::Unavailable
     }
+
+    /// 交给平台层的结论：只有 Unavailable 会让解析开启 tokenless 优先并报成 empty
+    pub(crate) fn into_mint(self) -> neri_platform::api::youtube::host::PoTokenMint {
+        use neri_platform::api::youtube::host::PoTokenMint;
+        match self {
+            Self::Yielded => PoTokenMint::Yielded,
+            Self::Inconclusive => PoTokenMint::Inconclusive,
+            Self::Unavailable => PoTokenMint::Failed,
+        }
+    }
 }
 
 /// 单个页面没铸出来；conclusive 表示页面自己给了结论
@@ -966,6 +976,14 @@ mod tests {
         // 让位给前台登录、窗口建不起来都说明不了会话铸不出，不能开启半小时 tokenless 优先
         assert!(!MintFailure::Yielded.reported_by_warm());
         assert!(!MintFailure::Inconclusive.reported_by_warm());
+        // 解析侧同样只把 Unavailable 当成铸不出，窗口故障原样交回去
+        use neri_platform::api::youtube::host::PoTokenMint;
+        assert_eq!(MintFailure::Unavailable.into_mint(), PoTokenMint::Failed);
+        assert_eq!(MintFailure::Yielded.into_mint(), PoTokenMint::Yielded);
+        assert_eq!(
+            MintFailure::Inconclusive.into_mint(),
+            PoTokenMint::Inconclusive
+        );
         let window_failure: PageFailure =
             AppError::Api("YouTube token window unavailable".into()).into();
         assert!(!window_failure.conclusive);

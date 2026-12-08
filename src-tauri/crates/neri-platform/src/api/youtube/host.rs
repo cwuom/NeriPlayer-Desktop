@@ -13,6 +13,8 @@ pub enum PoTokenMint {
     Token(String),
     /// 让位给前台登录，这次没去铸：说明不了这个会话铸不铸得出
     Yielded,
+    /// 窗口、Cookie 或请求身份没准备好，没有页面给出结论，同样说明不了会话铸不铸得出
+    Inconclusive,
     Failed,
 }
 

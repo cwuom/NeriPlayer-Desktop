@@ -58,8 +58,7 @@ impl YouTubeHost for TauriYouTubeHost {
             .await
             {
                 Ok(token) => PoTokenMint::Token(token),
-                Err(youtube_web_po::MintFailure::Yielded) => PoTokenMint::Yielded,
-                Err(_) => PoTokenMint::Failed,
+                Err(failure) => failure.into_mint(),
             }
         })
     }

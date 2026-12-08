@@ -9,6 +9,7 @@
 //! 每首歌都要白等铸造和探测，VISIONOS 却一次就成
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
 
 const GVS_REJECTION_THRESHOLD: u32 = 2;
 const GVS_COOLDOWN_MS: u64 = 30 * 60 * 1000;
@@ -186,6 +187,24 @@ impl StreamRejections {
         self.gvs_cooling_down_until_ms = 0;
         self.gvs_rejections = 0;
         false
+    }
+}
+
+/// 解析开始时绑定的拒绝记录：探测、铸造的结论回来时会话已经换了就丢弃，不能写进新会话
+#[derive(Clone, Copy)]
+pub(super) struct SessionRecords<'a> {
+    pub(super) rejections: &'a Mutex<StreamRejections>,
+    pub(super) generation: Option<u64>,
+}
+
+#[cfg(test)]
+impl<'a> SessionRecords<'a> {
+    /// 取当前会话的代次；正式解析在同步会话的同一次加锁里取，见 `sync_playback_session`
+    pub(super) fn current(rejections: &'a Mutex<StreamRejections>) -> Self {
+        Self {
+            rejections,
+            generation: rejections.lock().ok().map(|records| records.generation()),
+        }
     }
 }
 

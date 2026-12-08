@@ -20,11 +20,17 @@ use super::host::{PoTokenMint, PoTokenRequest, SharedYouTubeHost};
 use std::sync::LazyLock;
 
 mod health;
+mod hls_fallback;
 pub mod redirect;
 mod rejections;
+mod session;
 mod tail_probe;
 use health::{usable_profiles, ClientHealth};
+use hls_fallback::{carries_rejected_token, collect_hls_candidates};
 use rejections::StreamRejections;
+use session::{
+    finish_pending_token, forget_rejected_token, sync_playback_session, PlaybackSession,
+};
 use tail_probe::{verified_tokenless_streams, verify_stream_tail, TailProbe};
 
 static AUDIO_STREAM_CACHE: LazyLock<Mutex<super::cache::AudioStreamCache>> =
@@ -105,7 +111,7 @@ impl PoTokenAcquisition {
         self.unavailable = minted == PoTokenMint::Failed;
         self.token = match minted {
             PoTokenMint::Token(token) => Some(token),
-            PoTokenMint::Yielded | PoTokenMint::Failed => None,
+            PoTokenMint::Yielded | PoTokenMint::Inconclusive | PoTokenMint::Failed => None,
         };
         self.handle = None;
     }
@@ -930,13 +936,14 @@ struct PlayerRequestError {
     retry_after: Option<Duration>,
 }
 
-/// 结论顺带记进客户端健康表：正常回包就算这个客户端还能用，408、429 以外的 4xx 才算它被拒
+/// 结论顺带记进发起请求的会话的客户端健康表
 async fn player_request(
     http: &FallbackHttp,
     profile: &PlayerClientProfile,
     video_id: &str,
     bootstrap: &PlaybackBootstrap,
     locale: &PlayerLocale,
+    session: &str,
 ) -> Result<Value, PlayerRequestError> {
     let response = http
         .send(|client| build_player_request(client, profile, video_id, bootstrap, locale))
@@ -953,11 +960,13 @@ async fn player_request(
     )
     .await;
     if let Ok(mut health) = CLIENT_HEALTH.lock() {
-        if result.is_ok() {
-            health.record_success(profile.client_name);
-        } else if health::is_non_retryable_client_error(status) {
-            health.record_rejection(profile.client_name, now_ms());
-        }
+        health.record_player_outcome(
+            session,
+            profile.client_name,
+            result.is_ok(),
+            status,
+            now_ms(),
+        );
     }
     result.map_err(|_| PlayerRequestError {
         status: Some(status),
@@ -1256,18 +1265,7 @@ fn valid_video_id(video_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-/// 拒绝记录和客户端健康表都只代表当前会话
-fn sync_playback_session(auth: Option<&YouTubeAuth>) {
-    let session = super::bootstrap::auth_fingerprint(auth);
-    if let Ok(mut rejections) = STREAM_REJECTIONS.lock() {
-        rejections.sync_session(&session);
-    }
-    if let Ok(mut health) = CLIENT_HEALTH.lock() {
-        health.sync_session(&session);
-    }
-}
-
-/// googlevideo 拒绝了之前交出的直链（403）：作废它带的 pot、丢掉这首歌的流缓存，
+/// googlevideo 拒绝了之前交出的直链（403）：作废它带的 pot、丢掉这首歌和其它挂着这个 pot 的流缓存，
 /// 并记下是哪个客户端的流，下次解析这首歌先问别的客户端。
 /// 只接受 googlevideo 链接，避免任意值污染拒绝记录；返回是否已记录
 pub fn report_rejected_stream(
@@ -1301,8 +1299,8 @@ fn record_rejected_stream(
     now: u64,
 ) {
     let token = super::hls::manifest_token(stream_url);
-    if let (Some(host), Some(token)) = (host, token.as_deref()) {
-        host.invalidate_po_token(token);
+    if let Some(token) = token.as_deref() {
+        forget_rejected_token(cache, host, token);
     }
     if let Ok(mut cache) = cache.lock() {
         cache.remove_video(video_id);
@@ -1375,7 +1373,7 @@ pub async fn resolve_audio_streams_with_source(
     if !valid_video_id(video_id) {
         return Err(AppError::Api("Invalid YouTube video id".into()));
     }
-    sync_playback_session(auth);
+    let session = sync_playback_session(auth);
     let playback_source = normalize_playback_source(playback_source);
     let cache_key = format!(
         "{}|hls={avoid_direct}|source={playback_source}",
@@ -1401,6 +1399,7 @@ pub async fn resolve_audio_streams_with_source(
         avoid_direct,
         playback_source,
         cache_key: &cache_key,
+        session: &session,
         rate_limit_hits: AtomicU32::new(0),
     };
     retry_with_fresh_bootstrap(|refresh_bootstrap| resolve_round(&request, refresh_bootstrap))
@@ -1477,6 +1476,7 @@ struct ResolveRequest<'a> {
     avoid_direct: bool,
     playback_source: &'a str,
     cache_key: &'a str,
+    session: &'a PlaybackSession,
     /// 整次解析（两轮合计）撞上 429/503 的次数，退避按它指数增长
     rate_limit_hits: AtomicU32,
 }
@@ -1543,8 +1543,9 @@ async fn resolve_round(
     let mut hls_fallback = Vec::new();
     let mut token_acquisition: Option<PoTokenAcquisition> = None;
     let mut token_pending_streams = Vec::new();
-    // 本次解析里已被 googlevideo 拒绝的令牌：同一会话令牌挂在多个客户端上，不再拼给后面的客户端
-    let mut rejected_token: Option<String> = None;
+    // 本次解析里已被 googlevideo 拒绝的令牌：同一会话令牌挂在多个客户端的直链和清单上，不再拼给或交出后面的候选
+    let mut rejected_tokens: Vec<String> = Vec::new();
+    let records = request.session.records();
     let resolve_started = std::time::Instant::now();
     let deprioritized = STREAM_REJECTIONS
         .lock()
@@ -1665,7 +1666,9 @@ async fn resolve_round(
             continue;
         }
         let bootstrap_ms = profile_started.elapsed().as_millis();
-        let mut response = player_request(http, profile, video_id, &bootstrap, &locales[0]).await;
+        let session = request.session.fingerprint.as_str();
+        let mut response =
+            player_request(http, profile, video_id, &bootstrap, &locales[0], session).await;
         let locale_retry = match (&response, locales.get(1)) {
             (Ok(value), Some(fallback)) => {
                 let (status, _, _) = playability_summary(value);
@@ -1683,7 +1686,7 @@ async fn resolve_round(
                 fallback.1,
                 fallback.0,
             );
-            response = player_request(http, profile, video_id, &bootstrap, fallback).await;
+            response = player_request(http, profile, video_id, &bootstrap, fallback, session).await;
         }
         let response = match response {
             Ok(value) => value,
@@ -1774,7 +1777,7 @@ async fn resolve_round(
         } else {
             None
         }
-        .filter(|token| rejected_token.as_ref() != Some(token));
+        .filter(|token| !rejected_tokens.contains(token));
         let duration_ms = response
             .pointer("/videoDetails/lengthSeconds")
             .and_then(|value| {
@@ -1814,7 +1817,7 @@ async fn resolve_round(
             if let Some(stream) = streams.first() {
                 if verify_stream_tail(
                     http.primary(),
-                    &STREAM_REJECTIONS,
+                    records,
                     host,
                     video_id,
                     profile.client_name,
@@ -1823,10 +1826,11 @@ async fn resolve_round(
                 .await
                     == TailProbe::Rejected
                 {
-                    rejected_token = super::hls::manifest_token(&stream.url);
-                    if acquired_token == rejected_token {
+                    let rejected = super::hls::manifest_token(&stream.url);
+                    if acquired_token == rejected {
                         acquired_token = None;
                     }
+                    rejected_tokens.extend(rejected);
                     errors.push(format!("{}:pot_rejected", profile.client_name));
                     streams.clear();
                 }
@@ -1857,61 +1861,47 @@ async fn resolve_round(
                 Some(manifest.into())
             };
             if let Some(manifest) = manifest {
-                if let Ok(candidates) =
-                    super::hls::fetch_audio_playlists(http, &manifest, duration_ms).await
-                {
-                    for candidate in candidates {
-                        if !hls_fallback
-                            .iter()
-                            .any(|stream: &YtAudioStream| stream.url == candidate.url)
-                        {
-                            hls_fallback.push(candidate);
-                        }
-                    }
-                }
+                collect_hls_candidates(
+                    http,
+                    &manifest,
+                    duration_ms,
+                    &rejected_tokens,
+                    &mut hls_fallback,
+                )
+                .await;
             }
         }
         errors.push(format!("{}:no_playable_audio", profile.client_name));
     }
+    // 先收下的清单候选可能挂着后面才被拒的令牌
+    hls_fallback.retain(|stream| !carries_rejected_token(&stream.url, &rejected_tokens));
     // 所有其它来源都失败时复用预取结果，不重新请求 player 或重新铸造
     if hls_fallback.is_empty() && !token_pending_streams.is_empty() {
         if let Some(acquisition) = token_acquisition.as_mut() {
-            let generation = STREAM_REJECTIONS
-                .lock()
-                .ok()
-                .map(|rejections| rejections.generation());
-            let token = acquisition.finish().await;
-            // 肯等还是落空才说明会话铸不出来；快路径没等到说明不了什么
-            if acquisition.unavailable {
-                if let Ok(mut rejections) = STREAM_REJECTIONS.lock() {
-                    rejections.record_gvs_token_unavailable(now_ms(), generation);
-                }
-                log::warn!(target: "youtube-playback", "gvs po token unavailable, prefer tokenless clients for a while");
-            }
-            if token.is_none() {
-                outcome.po_token_unavailable = Some(if acquisition.unavailable {
-                    PoTokenUnavailable::Empty
-                } else {
-                    PoTokenUnavailable::Timeout
-                });
-                if !avoid_direct {
-                    if let Some(streams) = verified_tokenless_streams(
-                        http.primary(),
-                        &STREAM_REJECTIONS,
-                        host,
-                        video_id,
-                        &token_pending_streams,
-                    )
-                    .await
-                    {
-                        if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
-                            cache.put(cache_key.to_owned(), streams.clone(), now_ms());
+            let token = match finish_pending_token(acquisition, records).await {
+                Ok(token) => Some(token),
+                Err(reason) => {
+                    outcome.po_token_unavailable = Some(reason);
+                    if !avoid_direct {
+                        if let Some(streams) = verified_tokenless_streams(
+                            http.primary(),
+                            records,
+                            host,
+                            video_id,
+                            &token_pending_streams,
+                        )
+                        .await
+                        {
+                            if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
+                                cache.put(cache_key.to_owned(), streams.clone(), now_ms());
+                            }
+                            return Ok(streams);
                         }
-                        return Ok(streams);
                     }
+                    None
                 }
-            }
-            if let Some(token) = token.filter(|token| rejected_token.as_ref() != Some(token)) {
+            };
+            if let Some(token) = token.filter(|token| !rejected_tokens.contains(token)) {
                 for pending in token_pending_streams {
                     if !avoid_direct {
                         let streams = pending
@@ -1926,7 +1916,7 @@ async fn resolve_round(
                             // 这些候选都挂着同一个令牌，被拒后其余候选和清单也不必再试
                             if verify_stream_tail(
                                 http.primary(),
-                                &STREAM_REJECTIONS,
+                                records,
                                 host,
                                 video_id,
                                 pending.client_name,
@@ -1936,6 +1926,7 @@ async fn resolve_round(
                                 == TailProbe::Rejected
                             {
                                 errors.push(format!("{}:pot_rejected", pending.client_name));
+                                rejected_tokens.push(token.clone());
                                 break;
                             }
                             if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
@@ -1948,17 +1939,20 @@ async fn resolve_round(
                         .manifest
                         .and_then(|manifest| super::hls::append_manifest_token(&manifest, &token))
                     {
-                        if let Ok(candidates) =
-                            super::hls::fetch_audio_playlists(http, &manifest, pending.duration_ms)
-                                .await
-                        {
-                            hls_fallback.extend(candidates);
-                        }
+                        collect_hls_candidates(
+                            http,
+                            &manifest,
+                            pending.duration_ms,
+                            &rejected_tokens,
+                            &mut hls_fallback,
+                        )
+                        .await;
                     }
                 }
             }
         }
     }
+    hls_fallback.retain(|stream| !carries_rejected_token(&stream.url, &rejected_tokens));
     if !hls_fallback.is_empty() {
         hls_fallback.sort_by_key(|stream| std::cmp::Reverse(stream.bitrate));
         if let Ok(mut cache) = AUDIO_STREAM_CACHE.lock() {
@@ -2218,6 +2212,15 @@ mod tests {
         assert!(acquisition.fast_token().await.is_none());
         assert!(acquisition.finish().await.is_none());
         // 登录窗口关掉后就能铸，不能因此开启半小时 tokenless 优先，也不报成 empty
+        assert!(!acquisition.unavailable);
+    }
+
+    #[tokio::test]
+    async fn an_inconclusive_mint_is_not_reported_as_unavailable() {
+        let mut acquisition =
+            super::PoTokenAcquisition::new(async { super::PoTokenMint::Inconclusive }, false);
+        assert!(acquisition.finish().await.is_none());
+        // 窗口一时建不起来不能当成会话铸不出：不开启 tokenless 优先，缺令牌时报 timeout 而不是 empty
         assert!(!acquisition.unavailable);
     }
 
@@ -2685,7 +2688,7 @@ mod tests {
         let stream = tokenized_stream(&base, "rejected-token", 3_586_688);
         let verdict = super::verify_stream_tail(
             &probe_client(),
-            &rejections,
+            super::rejections::SessionRecords::current(&rejections),
             Some(&shared),
             "video-a",
             "WEB_REMIX",
@@ -2713,7 +2716,7 @@ mod tests {
         assert_eq!(
             super::verify_stream_tail(
                 &probe_client(),
-                &rejections,
+                super::rejections::SessionRecords::current(&rejections),
                 Some(&shared),
                 "video-b",
                 "WEB_REMIX",
@@ -2766,7 +2769,7 @@ mod tests {
             let rejections = std::sync::Mutex::new(super::StreamRejections::default());
             let verdict = super::tail_probe::verify_tail(
                 &client,
-                &rejections,
+                super::rejections::SessionRecords::current(&rejections),
                 Some(&shared),
                 "video-a",
                 "WEB_REMIX",
@@ -2789,7 +2792,7 @@ mod tests {
         assert_eq!(
             super::tail_probe::verify_tail(
                 &client,
-                &rejections,
+                super::rejections::SessionRecords::current(&rejections),
                 Some(&shared),
                 "video-a",
                 "WEB_REMIX",
@@ -2821,7 +2824,7 @@ mod tests {
         assert_eq!(
             super::verify_stream_tail(
                 &probe_client(),
-                &rejections,
+                super::rejections::SessionRecords::current(&rejections),
                 Some(&shared),
                 "video-b",
                 "WEB_REMIX",
@@ -2860,7 +2863,7 @@ mod tests {
             assert_eq!(
                 super::verify_stream_tail(
                     &probe_client(),
-                    &rejections,
+                    super::rejections::SessionRecords::current(&rejections),
                     Some(&shared),
                     "video-a",
                     "WEB_REMIX",
@@ -2878,6 +2881,143 @@ mod tests {
             .unwrap()
             .deprioritized_clients("video-a", super::now_ms())
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tail_rejection_seen_after_switching_accounts_is_not_recorded_for_the_new_one() {
+        let (base, _) = spawn_stream_server("403 Forbidden").await;
+        let (host, shared) = recording_host();
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        rejections.lock().unwrap().sync_session("account-a");
+        // 账号 A 开始解析时绑定的代次
+        let records = super::rejections::SessionRecords::current(&rejections);
+        // A 的 /player 还在等时 B 开始解析，换掉了拒绝记录的会话
+        rejections.lock().unwrap().sync_session("account-b");
+        let stream = tokenized_stream(&base, "account-a-token", 1000);
+        assert_eq!(
+            super::verify_stream_tail(
+                &probe_client(),
+                records,
+                Some(&shared),
+                "video-a",
+                "WEB_REMIX",
+                &stream,
+            )
+            .await,
+            super::TailProbe::Rejected
+        );
+        // 被拒的令牌照样作废，但 A 的结论不写进 B 的记录
+        assert_eq!(*host.0.lock().unwrap(), ["account-a-token"]);
+        assert!(rejections
+            .lock()
+            .unwrap()
+            .deprioritized_clients("video-a", super::now_ms())
+            .is_empty());
+        // 会话没换时照常记下
+        let stream = tokenized_stream(&base, "account-b-token", 1000);
+        super::verify_stream_tail(
+            &probe_client(),
+            super::rejections::SessionRecords::current(&rejections),
+            Some(&shared),
+            "video-a",
+            "WEB_REMIX",
+            &stream,
+        )
+        .await;
+        assert_eq!(
+            rejections
+                .lock()
+                .unwrap()
+                .deprioritized_clients("video-a", super::now_ms()),
+            ["WEB_REMIX"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mint_failure_is_recorded_only_for_the_session_that_started_the_resolve() {
+        let rejections = std::sync::Mutex::new(super::StreamRejections::default());
+        rejections.lock().unwrap().sync_session("account-a");
+        let records = super::rejections::SessionRecords::current(&rejections);
+        let mut acquisition =
+            super::PoTokenAcquisition::new(async { super::PoTokenMint::Failed }, false);
+        // 等待期间 B 开始解析：A 铸不出不能让 B 半小时内先问不需要令牌的客户端
+        rejections.lock().unwrap().sync_session("account-b");
+        assert_eq!(
+            super::finish_pending_token(&mut acquisition, records).await,
+            Err(super::PoTokenUnavailable::Empty)
+        );
+        assert!(rejections
+            .lock()
+            .unwrap()
+            .deprioritized_clients("video", super::now_ms())
+            .is_empty());
+        let mut acquisition =
+            super::PoTokenAcquisition::new(async { super::PoTokenMint::Failed }, false);
+        assert_eq!(
+            super::finish_pending_token(
+                &mut acquisition,
+                super::rejections::SessionRecords::current(&rejections)
+            )
+            .await,
+            Err(super::PoTokenUnavailable::Empty)
+        );
+        assert_eq!(
+            rejections
+                .lock()
+                .unwrap()
+                .deprioritized_clients("video", super::now_ms()),
+            ["WEB_REMIX", "WEB_CREATOR", "TVHTML5"]
+        );
+        let mut minted = super::PoTokenAcquisition::new(
+            async { super::PoTokenMint::Token("token".into()) },
+            false,
+        );
+        assert_eq!(
+            super::finish_pending_token(
+                &mut minted,
+                super::rejections::SessionRecords::current(&rejections)
+            )
+            .await
+            .as_deref(),
+            Ok("token")
+        );
+    }
+
+    #[test]
+    fn hls_candidates_carrying_a_rejected_token_are_not_handed_out() {
+        let hls = |url: &str| super::YtAudioStream {
+            url: url.into(),
+            stream_type: crate::api::youtube::client::YtStreamType::Hls,
+            bitrate: 128_000,
+            mime_type: "audio/mp4".into(),
+            content_length: 0,
+        };
+        let manifest =
+            "https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/pot/rejected/file/index.m3u8";
+        let rejected = vec!["rejected".to_string()];
+        assert!(super::carries_rejected_token(manifest, &rejected));
+        assert!(!super::carries_rejected_token(manifest, &[]));
+        assert!(!super::carries_rejected_token(
+            "https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/pot/fresh/file/index.m3u8",
+            &rejected
+        ));
+        let kept = "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/itag/233/pot/fresh/playlist/index.m3u8";
+        let tokenless = "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/itag/234/playlist/index.m3u8";
+        let mut fallback = vec![hls(kept)];
+        super::hls_fallback::merge_hls_candidates(
+            &mut fallback,
+            vec![
+                hls("https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/itag/233/pot/rejected/playlist/index.m3u8"),
+                hls(kept),
+                hls(tokenless),
+            ],
+            &rejected,
+        );
+        let urls = fallback
+            .iter()
+            .map(|stream| stream.url.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(urls, [kept, tokenless]);
     }
 
     fn tokenless_pending(
@@ -2921,7 +3061,7 @@ mod tests {
         ];
         let streams = super::verified_tokenless_streams(
             &probe_client(),
-            &rejections,
+            super::rejections::SessionRecords::current(&rejections),
             Some(&shared),
             "video-b",
             &pending,
@@ -2962,7 +3102,7 @@ mod tests {
         ];
         assert!(super::verified_tokenless_streams(
             &probe_client(),
-            &rejections,
+            super::rejections::SessionRecords::current(&rejections),
             Some(&shared),
             "video-a",
             &pending,
@@ -2991,14 +3131,16 @@ mod tests {
         let cache = std::sync::Mutex::new(crate::api::youtube::cache::AudioStreamCache::default());
         let now = super::now_ms();
         let cached = tokenized_stream("https://rr1.googlevideo.com", "bad-token", 1000);
-        for key in [
-            "video-a|fp|en|US|hls=false|source=automatic",
-            "video-b|fp|en|US|hls=false|source=automatic",
+        let other = tokenized_stream("https://rr1.googlevideo.com", "other-token", 1000);
+        for (key, stream) in [
+            ("video-a|fp|en|US|hls=false|source=automatic", &other),
+            ("video-b|fp|en|US|hls=false|source=automatic", &cached),
+            ("video-c|fp|en|US|hls=false|source=automatic", &other),
         ] {
             cache
                 .lock()
                 .unwrap()
-                .put(key.into(), vec![cached.clone()], now);
+                .put(key.into(), vec![stream.clone()], now);
         }
         let url =
             "https://rr1---sn.googlevideo.com/videoplayback?id=demo&c=WEB_REMIX&pot=bad-token";
@@ -3009,10 +3151,16 @@ mod tests {
             .unwrap()
             .get("video-a|fp|en|US|hls=false|source=automatic", now)
             .is_none());
+        // 别的歌缓存里挂着同一个令牌的流命中缓存也会再撞 403；不带它的照旧保留
         assert!(cache
             .lock()
             .unwrap()
             .get("video-b|fp|en|US|hls=false|source=automatic", now)
+            .is_none());
+        assert!(cache
+            .lock()
+            .unwrap()
+            .get("video-c|fp|en|US|hls=false|source=automatic", now)
             .is_some());
         assert_eq!(
             rejections

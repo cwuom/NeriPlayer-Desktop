@@ -64,6 +64,26 @@ impl ClientHealth {
         self.failures.remove(client);
         self.suppressed_until_ms.remove(client);
     }
+
+    /// 一次 player 请求的结论：正常回包算这个客户端还能用，408、429 以外的 4xx 才算它被拒。
+    /// 请求发出后换了账号，迟到的结论属于旧会话，不能压制或放行新会话的客户端
+    pub(super) fn record_player_outcome(
+        &mut self,
+        session: &str,
+        client: &str,
+        accepted: bool,
+        status: StatusCode,
+        now_ms: u64,
+    ) {
+        if self.session.as_deref() != Some(session) {
+            return;
+        }
+        if accepted {
+            self.record_success(client);
+        } else if is_non_retryable_client_error(status) {
+            self.record_rejection(client, now_ms);
+        }
+    }
 }
 
 /// 去掉被压制的客户端；全部被压制时原样保留，否则解析直接无路可走
@@ -199,6 +219,49 @@ mod tests {
         assert!(health.is_suppressed("WEB_REMIX", NOW));
         health.sync_session("account-b");
         assert!(!health.is_suppressed("WEB_REMIX", NOW));
+    }
+
+    #[test]
+    fn late_player_outcomes_of_a_previous_account_are_dropped() {
+        let mut health = ClientHealth::default();
+        health.sync_session("account-b");
+        // 账号 A 的请求在换号之后才回 400：不能累计成 B 的压制
+        for _ in 0..3 {
+            health.record_player_outcome(
+                "account-a",
+                "WEB_REMIX",
+                false,
+                StatusCode::BAD_REQUEST,
+                NOW,
+            );
+        }
+        assert!(!health.is_suppressed("WEB_REMIX", NOW));
+        for _ in 0..3 {
+            health.record_player_outcome(
+                "account-b",
+                "TVHTML5",
+                false,
+                StatusCode::BAD_REQUEST,
+                NOW,
+            );
+        }
+        assert!(health.is_suppressed("TVHTML5", NOW));
+        // A 迟到的成功同样不能放行 B 已压制的客户端
+        health.record_player_outcome("account-a", "TVHTML5", true, StatusCode::OK, NOW);
+        assert!(health.is_suppressed("TVHTML5", NOW));
+        health.record_player_outcome("account-b", "TVHTML5", true, StatusCode::OK, NOW);
+        assert!(!health.is_suppressed("TVHTML5", NOW));
+        // 408、429 不算被拒
+        for _ in 0..3 {
+            health.record_player_outcome(
+                "account-b",
+                "VISIONOS",
+                false,
+                StatusCode::TOO_MANY_REQUESTS,
+                NOW,
+            );
+        }
+        assert!(!health.is_suppressed("VISIONOS", NOW));
     }
 
     #[test]

@@ -87,6 +87,16 @@ impl AudioStreamCache {
         let prefix = format!("{video_id}|");
         self.entries.retain(|entry| !entry.key.starts_with(&prefix));
     }
+
+    /// 会话令牌挂在多首歌的直链和清单上：被拒后别的歌命中缓存还会再撞一次 403，不带它的候选照常保留
+    pub(super) fn remove_token(&mut self, token: &str) {
+        for entry in &mut self.entries {
+            entry
+                .streams
+                .retain(|stream| super::hls::manifest_token(&stream.url).as_deref() != Some(token));
+        }
+        self.entries.retain(|entry| !entry.streams.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -218,5 +228,47 @@ mod tests {
         assert!(cache
             .get("video2|fp|en|US|hls=false|source=automatic", 1000)
             .is_some());
+    }
+
+    #[test]
+    fn removing_a_token_drops_its_streams_from_every_video_but_keeps_other_candidates() {
+        let mut cache = AudioStreamCache::default();
+        let hls_with_bad = "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/pot/bad/file/index.m3u8";
+        cache.put(
+            "video-a|fp".into(),
+            vec![stream("https://rr.googlevideo.com/v?id=a&pot=bad")],
+            1000,
+        );
+        cache.put(
+            "video-b|fp".into(),
+            vec![
+                stream("https://rr.googlevideo.com/v?id=b&pot=bad"),
+                stream("https://rr.googlevideo.com/v?id=b&pot=good"),
+                stream("https://rr.googlevideo.com/v?id=b"),
+                stream(hls_with_bad),
+            ],
+            1000,
+        );
+        cache.put(
+            "video-c|fp".into(),
+            vec![stream("https://rr.googlevideo.com/v?id=c&pot=good")],
+            1000,
+        );
+        cache.remove_token("bad");
+        assert!(cache.get("video-a|fp", 1000).is_none());
+        let kept = cache
+            .get("video-b|fp", 1000)
+            .unwrap()
+            .into_iter()
+            .map(|stream| stream.url)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kept,
+            [
+                "https://rr.googlevideo.com/v?id=b&pot=good",
+                "https://rr.googlevideo.com/v?id=b"
+            ]
+        );
+        assert!(cache.get("video-c|fp", 1000).is_some());
     }
 }

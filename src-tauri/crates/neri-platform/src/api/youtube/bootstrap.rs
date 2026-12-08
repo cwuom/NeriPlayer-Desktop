@@ -274,8 +274,9 @@ fn current_cookies(
     let same_key = |a: &CookieEntry, b: &CookieEntry| a.name == b.name && a.domain == b.domain;
     let mut cookies = bootstrap.to_vec();
     for old in fetched_with {
+        // 按键删：首页可能已经续过这个键，按旧值比对删不掉续过的那份
         if !now.iter().any(|cookie| same_key(cookie, old)) {
-            cookies.retain(|cookie| cookie != old);
+            cookies.retain(|cookie| !same_key(cookie, old));
         }
     }
     for cookie in now.iter().filter(|cookie| !fetched_with.contains(cookie)) {
@@ -739,6 +740,14 @@ mod tests {
                 .count(),
             1
         );
+        // 存档删掉了首页续过的 SIDCC：续出来的那份也不能再带
+        let mut dropped = fetched_with.clone();
+        dropped.remove(2);
+        let dropped = auth_with(dropped, Some("1"));
+        assert_eq!(key, cache_key(Some(&dropped), true));
+        let cookies = lookup(&cache, &key, Some(&dropped)).unwrap().cookies;
+        assert!(value_of(&cookies, "SIDCC").is_none());
+        assert_eq!(value_of(&cookies, "YSC").as_deref(), Some("ysc"));
     }
 
     #[test]

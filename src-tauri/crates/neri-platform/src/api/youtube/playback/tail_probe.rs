@@ -1,15 +1,15 @@
 //! 交出 googlevideo 直链之前的尾字节探测
 
-use std::sync::Mutex;
 use std::time::Duration;
 
 use reqwest::Client;
 use url::Url;
 
 use super::redirect::is_googlevideo_direct_media;
-use super::rejections::StreamRejections;
+use super::rejections::SessionRecords;
 use super::{
-    now_ms, stream_user_agent_for_url, SharedYouTubeHost, TokenPendingStreams, YtAudioStream,
+    forget_rejected_token, now_ms, stream_user_agent_for_url, SharedYouTubeHost,
+    TokenPendingStreams, YtAudioStream, AUDIO_STREAM_CACHE,
 };
 
 // 尾字节探测与 neri-playback 拉流用同一个 Referer 和 UA，否则探测结论与真实拉流对不上
@@ -84,7 +84,7 @@ async fn probe_stream_tail(
 /// 只认明确的 403；超时或断网说明不了链接不好
 pub(super) async fn verify_stream_tail(
     client: &Client,
-    rejections: &Mutex<StreamRejections>,
+    records: SessionRecords<'_>,
     host: Option<&SharedYouTubeHost>,
     video_id: &str,
     client_name: &str,
@@ -92,7 +92,7 @@ pub(super) async fn verify_stream_tail(
 ) -> TailProbe {
     verify_tail(
         client,
-        rejections,
+        records,
         host,
         video_id,
         client_name,
@@ -102,20 +102,20 @@ pub(super) async fn verify_stream_tail(
     .await
 }
 
+/// 候选流出自解析开始时的会话，`records` 带着那时的代次：期间换了账号，旧会话的结论不能写进新会话
 pub(super) async fn verify_tail(
     client: &Client,
-    rejections: &Mutex<StreamRejections>,
+    records: SessionRecords<'_>,
     host: Option<&SharedYouTubeHost>,
     video_id: &str,
     client_name: &str,
     stream: &YtAudioStream,
     may_follow: fn(&Url) -> bool,
 ) -> TailProbe {
-    // 探测期间可能换了账号，旧会话的结论不能写进新会话的记录
-    let generation = rejections
-        .lock()
-        .ok()
-        .map(|rejections| rejections.generation());
+    let SessionRecords {
+        rejections,
+        generation,
+    } = records;
     let started = std::time::Instant::now();
     let token = crate::api::youtube::hls::manifest_token(&stream.url);
     match probe_stream_tail(client, stream, may_follow).await {
@@ -129,8 +129,8 @@ pub(super) async fn verify_tail(
             TailProbe::Accepted
         }
         Some(reqwest::StatusCode::FORBIDDEN) => {
-            if let (Some(host), Some(token)) = (host, token.as_deref()) {
-                host.invalidate_po_token(token);
+            if let Some(token) = token.as_deref() {
+                forget_rejected_token(&AUDIO_STREAM_CACHE, host, token);
             }
             let now = now_ms();
             let cooling_down = rejections
@@ -164,7 +164,7 @@ pub(super) async fn verify_tail(
 /// 超时或断网说明不了它放得完整，这里不交
 pub(super) async fn verified_tokenless_streams(
     client: &Client,
-    rejections: &Mutex<StreamRejections>,
+    records: SessionRecords<'_>,
     host: Option<&SharedYouTubeHost>,
     video_id: &str,
     pending: &[TokenPendingStreams],
@@ -177,15 +177,8 @@ pub(super) async fn verified_tokenless_streams(
         let Some(stream) = pending.streams.first() else {
             continue;
         };
-        let verdict = verify_stream_tail(
-            client,
-            rejections,
-            host,
-            video_id,
-            pending.client_name,
-            stream,
-        )
-        .await;
+        let verdict =
+            verify_stream_tail(client, records, host, video_id, pending.client_name, stream).await;
         log::info!(
             target: "youtube-playback",
             "tokenless direct fallback client={} verdict={verdict:?}",
