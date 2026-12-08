@@ -662,7 +662,8 @@ impl NeteaseClient {
         device_name: &str,
         bypass_proxy: bool,
     ) -> AppResult<bool> {
-        if !self.has_login() {
+        // 已换号的旧收听直接跳过，不能因为新账号预热失败而记成上报失败
+        if self.scrobble_credentials(account).is_none() {
             return Ok(false);
         }
         if self.csrf_token().is_empty() {
@@ -673,24 +674,26 @@ impl NeteaseClient {
                 ));
             }
         }
-        let cookies = self.session_cookies();
-        let Some(music_u) = cookies
-            .get("MUSIC_U")
-            .filter(|value| !value.trim().is_empty())
-            .cloned()
-        else {
+        // 预热期间也可能换号，上传用的凭据要重新读取并核对
+        let Some((music_u, cookies)) = self.scrobble_credentials(account) else {
             return Ok(false);
         };
-        // 收听是在 account 登录期间计的时；凭据已经换成别的账号就不能用它上传
-        if login_digest(&music_u) != account {
-            return Ok(false);
-        }
         let identity = NeteaseScrobbleIdentity::new(music_u, cookies, device_name);
         let http = Self::cookieless_client(bypass_proxy)?.http;
         NeteaseScrobbleUploader::shared()
             .upload(&identity, listen, |request| scrobble::send(&http, request))
             .await?;
         Ok(true)
+    }
+
+    /// 收听是在 account 登录期间计的时；当前凭据仍属于它才返回 MUSIC_U 与整份 Cookie
+    fn scrobble_credentials(&self, account: &str) -> Option<(String, HashMap<String, String>)> {
+        let cookies = self.session_cookies();
+        let music_u = cookies
+            .get("MUSIC_U")
+            .filter(|value| !value.trim().is_empty() && login_digest(value) == account)?
+            .clone();
+        Some((music_u, cookies))
     }
 
     /// 网页登录态（MUSIC_U）的摘要，写操作据此核对仍是同一账号；凭据本身不离开 Cookie Jar
@@ -757,7 +760,8 @@ impl NeteaseClient {
         let same_account = || self.comment_account().as_deref() == Some(account);
         match self.http.send_once_if(build, same_account).await {
             Ok(response) => parse_json_response(response, "netease weapi").await,
-            Err(_) if !same_account() => Ok(account_switched_response()),
+            // 只有连接都没建立（确认没发出去）才按换号处理；已发出却等不到响应时结果未知，原样报错让用户核对
+            Err(error) if error.is_connect() && !same_account() => Ok(account_switched_response()),
             Err(error) => Err(error.into()),
         }
     }
@@ -1724,10 +1728,30 @@ mod tests {
             NeteaseClient::with_transport(FallbackHttp::new(&http, "test")).with_cookie_jar(jar);
 
         let error = client
-            .scrobble(&listen, "account", "Mac mini", true)
+            .scrobble(&listen, &super::login_digest("fixture"), "Mac mini", true)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("__csrf"));
+    }
+
+    #[tokio::test]
+    async fn a_scrobble_from_another_account_is_skipped_before_preheating_the_new_session() {
+        // 当前账号缺 __csrf 且预热必然失败；旧账号的收听应直接跳过，而不是报预热失败
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let listen = super::NeteaseScrobble::new(186016, 60, 240, true).unwrap();
+        let jar = Arc::new(Jar::default());
+        let url = "https://music.163.com/".parse().unwrap();
+        jar.add_cookie_str("MUSIC_U=fixture-b; Domain=music.163.com; Path=/", &url);
+        let client =
+            NeteaseClient::with_transport(FallbackHttp::new(&http, "test")).with_cookie_jar(jar);
+
+        assert!(!client
+            .scrobble(&listen, &super::login_digest("fixture-a"), "Mac mini", true)
+            .await
+            .unwrap());
     }
 
     #[test]
@@ -2403,6 +2427,47 @@ mod write_credential_tests {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[tokio::test]
+    async fn a_sent_write_that_times_out_after_switching_accounts_keeps_its_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/write", listener.local_addr().unwrap());
+        let jar = netease_jar("fixture-a");
+        let switch = jar.clone();
+        // 收到请求后才换号，且不回响应：请求已经发出，结果未知
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+            }
+            switch.add_cookie_str(
+                "MUSIC_U=fixture-b; Domain=music.163.com; Path=/",
+                &BASE_URL.parse().unwrap(),
+            );
+            let _ = stream.read(&mut buffer);
+        });
+        let http = Client::builder()
+            .cookie_provider(jar.clone())
+            .no_proxy()
+            .timeout(Duration::from_millis(500))
+            .build()
+            .unwrap();
+        let client = NeteaseClient::new(&http).with_cookie_jar(jar.clone());
+        let account_a = client.comment_account().unwrap();
+
+        let result = client.weapi_write_as(&account_a, &url, |_| json!({})).await;
+
+        assert!(result.is_err(), "{result:?}");
+        assert_ne!(client.comment_account(), Some(account_a));
+        server.join().unwrap();
     }
 
     #[tokio::test]
