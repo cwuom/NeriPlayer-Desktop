@@ -176,6 +176,27 @@ describe('secondary lyric alignment around notices', () => {
     expect(translated.map(line => line.translation)).toEqual([undefined, 'Hello', 'Goodbye'])
   })
 
+  it('keeps an early translation track on the next verse after a lone promotion', () => {
+    const translations = (original: Array<[number, string]>, translation: Array<[number, string]>) =>
+      mergeParsedLyricsWithTranslations(timed(original), timed(translation)).map(line => line.translation)
+    expect(translations(
+      [[0, '酷狗音乐 就是歌多'], [1000, 'Hello'], [3000, 'World']],
+      [[0, '你好'], [2000, '世界']],
+    )).toEqual([undefined, '你好', '世界'])
+    expect(translations(
+      [[0, '酷狗音乐 就是歌多'], [2000, '你好'], [4000, '再见']],
+      [[0, 'Kugou Music has every song'], [2500, 'Hello'], [4500, 'Goodbye']],
+    )).toEqual([undefined, 'Hello', 'Goodbye'])
+  })
+
+  it('pairs notices by secondary positions from before credit lines were removed', () => {
+    const translated = mergeParsedLyricsWithTranslations(
+      timed([[0, '酷狗音乐 就是歌多'], [0, '你好'], [0, '未经许可，不得翻唱或使用'], [0, '再见']]),
+      timed([[0, 'Kugou Music has every song'], [0, 'Hello'], [0, '未经许可，不得翻唱或使用'], [0, 'Goodbye']]),
+    )
+    expect(translated.map(line => line.translation)).toEqual([undefined, 'Hello', undefined, 'Goodbye'])
+  })
+
   it('lets lines receive their secondary text when every original line is a notice', () => {
     const original = timed([[0, '纯音乐，请欣赏']])
     expect(mergeParsedLyricsWithTranslations(original, timed([[0, 'Instrumental, enjoy']])).map(line => line.translation))

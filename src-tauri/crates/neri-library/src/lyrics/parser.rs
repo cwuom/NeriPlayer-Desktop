@@ -2,7 +2,7 @@
 use super::sanitize::{is_lyric_notice_or_promotion, lyric_credit_metadata_mask};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize)]
@@ -292,11 +292,14 @@ fn decide_translation_for_line(
     }
 }
 
+/// 副轨行和它是否参与配对。制作信息、空行先被排除，但位置要留着：声明的对应行按同刻位置配对
+type SecondarySlot<'a> = (&'a LyricLine, bool);
+
 /// 原文里排除掉的声明、宣传语在副轨里常有同一时间戳的对应行（如宣传语的拼音），要一起丢掉，
 /// 否则它会顺延配给下一句正文，后面的副轨整体错位。
 /// 角色署名不在此列，翻译轨时间戳不准时署名时刻的翻译仍要能落到下一句正文
 fn drop_secondary_lines_of_notices(
-    effective: &mut Vec<&LyricLine>,
+    slots: &mut [SecondarySlot],
     lines: &[LyricLine],
     excluded: &[bool],
 ) {
@@ -308,33 +311,77 @@ fn drop_secondary_lines_of_notices(
             moments.entry(line.start_ms).or_default().push(notice);
         }
     }
-    let mut dropped = HashSet::new();
+    let body_moments: Vec<(u64, usize)> = moments
+        .iter()
+        .map(|(&start, moment)| (start, moment.iter().filter(|notice| !**notice).count()))
+        .filter(|&(_, body)| body > 0)
+        .collect();
+    let mut dropped = Vec::new();
     for (&start, moment) in moments.iter().filter(|(_, moment)| moment.contains(&true)) {
-        let secondary: Vec<usize> = (0..effective.len())
-            .filter(|&index| effective[index].start_ms == start)
+        let secondary: Vec<usize> = (0..slots.len())
+            .filter(|&index| slots[index].0.start_ms == start)
             .collect();
-        dropped.extend(notice_counterparts(moment, &secondary));
+        if moment.contains(&false) {
+            dropped.extend(shared_notice_counterparts(moment, &secondary, slots));
+        } else {
+            dropped.extend(lone_notice_counterparts(
+                start,
+                &body_moments,
+                &secondary,
+                slots,
+            ));
+        }
     }
-    let mut index = 0;
-    effective.retain(|_| {
-        index += 1;
-        !dropped.contains(&(index - 1))
-    });
+    for index in dropped {
+        slots[index].1 = false;
+    }
 }
 
-/// 同一时刻副轨里哪几行是声明的对应行。没有正文时整刻都是；有正文时照主循环的组尾对齐，
-/// 把落在声明位置上的副轨行挑出来，但副轨行数只多出正文多少就最多挑多少，免得正文分不到
-fn notice_counterparts(moment: &[bool], secondary: &[usize]) -> Vec<usize> {
+/// 只有声明的时刻：副轨同刻的行不一定属于声明，翻译轨整体提前时它其实是下一句正文的翻译。
+/// 数一数从这一刻到下一句正文（以它与再下一句的中点为界）之间的副轨行，比那句正文多出几行才丢几行
+fn lone_notice_counterparts(
+    start: u64,
+    body_moments: &[(u64, usize)],
+    secondary: &[usize],
+    slots: &[SecondarySlot],
+) -> Vec<usize> {
+    let mut upcoming = body_moments.iter().filter(|(moment, _)| *moment > start);
+    let (body, end) = match upcoming.next() {
+        None => (0, u64::MAX),
+        Some(&(next, body)) => (
+            body,
+            upcoming
+                .next()
+                .map_or(u64::MAX, |&(after, _)| next + (after - next) / 2),
+        ),
+    };
+    let nearby = slots
+        .iter()
+        .filter(|(line, kept)| *kept && (start..end).contains(&line.start_ms))
+        .count();
+    secondary
+        .iter()
+        .copied()
+        .filter(|&index| slots[index].1)
+        .take(nearby.saturating_sub(body))
+        .collect()
+}
+
+/// 声明与正文同刻：照主循环的组尾对齐，把落在声明位置上的副轨行挑出来（位置按预过滤前算），
+/// 但副轨行数只多出正文多少就最多挑多少，免得正文分不到
+fn shared_notice_counterparts(
+    moment: &[bool],
+    secondary: &[usize],
+    slots: &[SecondarySlot],
+) -> Vec<usize> {
     let body = moment.iter().filter(|notice| !**notice).count();
-    if body == 0 {
-        return secondary.to_vec();
-    }
+    let present = secondary.iter().filter(|&&index| slots[index].1).count();
     let paired = secondary.len().min(moment.len());
     let notice_slots = &moment[moment.len() - paired..];
     (0..paired)
         .rev()
-        .filter(|&offset| notice_slots[offset])
-        .take(secondary.len().saturating_sub(body))
+        .filter(|&offset| notice_slots[offset] && slots[secondary[offset]].1)
+        .take(present.saturating_sub(body))
         .map(|offset| secondary[offset])
         .collect()
 }
@@ -354,12 +401,12 @@ fn match_translations_to_line_indices(
             .map(|line| line.text.as_str())
             .collect::<Vec<_>>(),
     );
-    let mut effective: Vec<&LyricLine> = translations
+    let mut slots: Vec<SecondarySlot> = translations
         .iter()
         .zip(translation_credits)
-        .filter_map(|(line, credit)| (!credit && !line.text.trim().is_empty()).then_some(line))
+        .map(|(line, credit)| (line, !credit && !line.text.trim().is_empty()))
         .collect();
-    effective.sort_by_key(|t| t.start_ms);
+    slots.sort_by_key(|(line, _)| line.start_ms);
     // 原文里的制作信息行不接收翻译：它常紧挨着第一句正文，会把第一句的翻译抢走
     let credits = lyric_credit_metadata_mask(
         &lines
@@ -371,9 +418,13 @@ fn match_translations_to_line_indices(
     let candidates: Vec<usize> = if body.is_empty() {
         (0..lines.len()).collect()
     } else {
-        drop_secondary_lines_of_notices(&mut effective, lines, &credits);
+        drop_secondary_lines_of_notices(&mut slots, lines, &credits);
         body
     };
+    let effective: Vec<&LyricLine> = slots
+        .into_iter()
+        .filter_map(|(line, kept)| kept.then_some(line))
+        .collect();
     let spans: Vec<TimedSpan> = candidates
         .iter()
         .map(|&index| line_span(&lines[index]))
@@ -598,6 +649,53 @@ mod tests {
                 .collect::<Vec<_>>(),
             [None, Some("Hello"), Some("Goodbye")],
             "声明的未翻译占位同样跟着声明丢掉"
+        );
+    }
+
+    #[test]
+    fn a_lone_notice_keeps_an_early_translation_track_on_the_next_verse() {
+        let mut lines = parse_lrc("[00:00.00]酷狗音乐 就是歌多\n[00:01.00]Hello\n[00:03.00]World");
+        merge_translation(&mut lines, "[00:00.00]你好\n[00:02.00]世界");
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.translation.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some("你好"), Some("世界")],
+            "翻译轨整体提前时，宣传语时刻的那行是下一句正文的翻译，不能当成宣传语的副轨丢掉"
+        );
+
+        let mut lines = parse_lrc("[00:00.00]酷狗音乐 就是歌多\n[00:02.00]你好\n[00:04.00]再见");
+        merge_translation(
+            &mut lines,
+            "[00:00.00]Kugou Music has every song\n[00:02.50]Hello\n[00:04.50]Goodbye",
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.translation.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some("Hello"), Some("Goodbye")],
+            "宣传语确有自己的翻译时，正文翻译稍晚也照样丢掉宣传语那行"
+        );
+    }
+
+    #[test]
+    fn notice_pairing_counts_secondary_lines_removed_as_credits() {
+        let mut lines = parse_lrc(
+            "[00:00.00]酷狗音乐 就是歌多\n[00:00.00]你好\n[00:00.00]未经许可，不得翻唱或使用\n[00:00.00]再见",
+        );
+        merge_translation(
+            &mut lines,
+            "[00:00.00]Kugou Music has every song\n[00:00.00]Hello\n[00:00.00]未经许可，不得翻唱或使用\n[00:00.00]Goodbye",
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.translation.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some("Hello"), None, Some("Goodbye")],
+            "副轨里的声明已被当成署名去掉，配对仍按它原来的位置算，丢的是宣传语那行"
         );
     }
 

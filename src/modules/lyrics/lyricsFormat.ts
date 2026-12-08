@@ -390,13 +390,20 @@ function lyricStartMs(line: LyricLine): number {
   return Number(line.startMs) || 0
 }
 
+/** 副轨行和它是否参与配对。制作信息、空行先被排除，但位置要留着：声明的对应行按同刻位置配对 */
+interface SecondarySlot {
+  line: LyricLine
+  kept: boolean
+}
+
 /**
  * 原文里排除掉的声明、宣传语在副轨里常有同一时间戳的对应行（如宣传语的拼音），要一起丢掉，
  * 否则它会顺延配给下一句正文，后面的副轨整体错位。整首都被排除时原文行照常接收副轨；
  * 角色署名不在此列，翻译轨时间戳不准时署名时刻的翻译仍要能落到下一句正文
  */
-function dropSecondaryLinesOfNotices(effective: LyricLine[], lines: LyricLine[], credits: boolean[]): LyricLine[] {
-  if (credits.every(Boolean)) return effective
+function dropSecondaryLinesOfNotices(slots: SecondarySlot[], lines: LyricLine[], credits: boolean[]): LyricLine[] {
+  const kept = () => slots.filter(slot => slot.kept).map(slot => slot.line)
+  if (credits.every(Boolean)) return kept()
   // 时间戳 → 同刻的正文和声明（原文顺序，true 为声明）
   const moments = new Map<number, boolean[]>()
   lines.forEach((line, index) => {
@@ -405,27 +412,51 @@ function dropSecondaryLinesOfNotices(effective: LyricLine[], lines: LyricLine[],
     const start = lyricStartMs(line)
     moments.set(start, [...moments.get(start) ?? [], notice])
   })
-  const dropped = new Set<number>()
+  const bodyMoments = [...moments]
+    .map(([start, moment]): [number, number] => [start, moment.filter(notice => !notice).length])
+    .filter(([, body]) => body > 0)
+    .sort((a, b) => a[0] - b[0])
+  const dropped: number[] = []
   for (const [start, moment] of moments) {
     if (!moment.includes(true)) continue
-    const secondary = effective.flatMap((line, index) => lyricStartMs(line) === start ? [index] : [])
-    noticeCounterparts(moment, secondary).forEach(index => dropped.add(index))
+    const secondary = slots.flatMap((slot, index) => lyricStartMs(slot.line) === start ? [index] : [])
+    dropped.push(...(moment.includes(false)
+      ? sharedNoticeCounterparts(moment, secondary, slots)
+      : loneNoticeCounterparts(start, bodyMoments, secondary, slots)))
   }
-  return effective.filter((_, index) => !dropped.has(index))
+  dropped.forEach(index => { slots[index].kept = false })
+  return kept()
 }
 
 /**
- * 同一时刻副轨里哪几行是声明的对应行。没有正文时整刻都是；有正文时照主循环的组尾对齐，
- * 把落在声明位置上的副轨行挑出来，但副轨行数只多出正文多少就最多挑多少，免得正文分不到
+ * 只有声明的时刻：副轨同刻的行不一定属于声明，翻译轨整体提前时它其实是下一句正文的翻译。
+ * 数一数从这一刻到下一句正文（以它与再下一句的中点为界）之间的副轨行，比那句正文多出几行才丢几行
  */
-function noticeCounterparts(moment: boolean[], secondary: number[]): number[] {
+function loneNoticeCounterparts(
+  start: number,
+  bodyMoments: Array<[number, number]>,
+  secondary: number[],
+  slots: SecondarySlot[],
+): number[] {
+  const upcoming = bodyMoments.filter(([moment]) => moment > start)
+  const body = upcoming[0]?.[1] ?? 0
+  const end = upcoming.length > 1 ? upcoming[0][0] + (upcoming[1][0] - upcoming[0][0]) / 2 : Infinity
+  const nearby = slots.filter(slot => slot.kept && lyricStartMs(slot.line) >= start && lyricStartMs(slot.line) < end).length
+  return secondary.filter(index => slots[index].kept).slice(0, Math.max(0, nearby - body))
+}
+
+/**
+ * 声明与正文同刻：照主循环的组尾对齐，把落在声明位置上的副轨行挑出来（位置按预过滤前算），
+ * 但副轨行数只多出正文多少就最多挑多少，免得正文分不到
+ */
+function sharedNoticeCounterparts(moment: boolean[], secondary: number[], slots: SecondarySlot[]): number[] {
   const body = moment.filter(notice => !notice).length
-  if (!body) return secondary
+  const surplus = secondary.filter(index => slots[index].kept).length - body
   const paired = Math.min(secondary.length, moment.length)
   const noticeSlots = moment.slice(moment.length - paired)
   const picked: number[] = []
-  for (let offset = paired - 1; offset >= 0 && picked.length < secondary.length - body; offset--) {
-    if (noticeSlots[offset]) picked.push(secondary[offset])
+  for (let offset = paired - 1; offset >= 0 && picked.length < surplus; offset--) {
+    if (noticeSlots[offset] && slots[secondary[offset]].kept) picked.push(secondary[offset])
   }
   return picked
 }
@@ -448,8 +479,8 @@ export function matchTranslationsToLineIndices(
   const translationCredits = lyricCreditMetadataMask(translations.map(line => line.text || ''))
   const effective = dropSecondaryLinesOfNotices(
     translations
-      .filter((tl, index) => (tl.text || '').trim() && !translationCredits[index])
-      .sort((a, b) => lyricStartMs(a) - lyricStartMs(b)),
+      .map((line, index) => ({ line, kept: Boolean((line.text || '').trim()) && !translationCredits[index] }))
+      .sort((a, b) => lyricStartMs(a.line) - lyricStartMs(b.line)),
     lines,
     credits,
   )
