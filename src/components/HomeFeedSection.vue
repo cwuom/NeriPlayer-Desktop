@@ -70,6 +70,7 @@ onUnmounted(() => resizeObserver?.disconnect())
   <section ref="sectionRef" class="home-feed-section" :data-home-source="definition.key">
     <div class="feed-header">
       <h2 class="feed-title"><span class="material-symbols-rounded">{{ definition.icon }}</span>{{ definition.titleKey ? t(definition.titleKey) : title }}</h2>
+      <slot name="actions" />
       <div v-if="definition.kind === 'songs' && pageCount > 1" class="feed-pages">
         <button :disabled="page === 0" :aria-label="t('home.previous_page')" @click="page--"><span class="material-symbols-rounded">chevron_left</span></button>
         <button :disabled="page >= pageCount - 1" :aria-label="t('home.next_page')" @click="page++"><span class="material-symbols-rounded">chevron_right</span></button>

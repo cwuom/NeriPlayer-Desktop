@@ -201,6 +201,7 @@ impl AndroidTypedSettings {
                 "nowplaying_dynamic_background_enabled" => settings.dynamic_background = *value,
                 "nowplaying_cover_blur_background_enabled" => settings.cover_blur_bg = *value,
                 "nowplaying_toolbar_dock_enabled" => settings.show_toolbar_dock = *value,
+                "bili_sponsor_block_enabled" => settings.bili_sponsor_block_enabled = *value,
                 _ => {}
             }
         }
