@@ -28,7 +28,7 @@ const renderer = createRenderer({
   remove: node => { node.parent.children = node.parent.children.filter(value => value !== node) },
 })
 
-async function mountPage(name, params, cached = null) {
+async function mountPage(name, params, cached = null, settings = { savedSnapshot: { catalog: 'zh-CN/JP/false/false' } }) {
   const source = await readFile(new URL(`../src/views/${name}`, import.meta.url), 'utf8')
   const descriptor = parse(source).descriptor
   const script = ts.createSourceFile('artist.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
@@ -36,7 +36,7 @@ async function mountPage(name, params, cached = null) {
   const compiled = ts.transpileModule(ts.createPrinter().printFile(withoutImports), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText
-  const calls = [], pending = [], played = [], errors = []
+  const calls = [], pending = [], played = [], errors = [], writes = []
   const route = reactive({ params, query: { name: 'Artist' } })
   const dependencies = {
     computed, onUnmounted, ref, watch, useRoute: () => route, useRouter: () => ({ push() {}, back() {} }),
@@ -45,15 +45,17 @@ async function mountPage(name, params, cached = null) {
     useBiliVideoPartsStore: () => ({ request: (_track, play) => play() }),
     useToastStore: () => ({ error: message => errors.push(message) }), normalizeTrack: track => track,
     useArtistFavorite: () => ({ following: ref(false), changing: ref(false), toggle: async () => {} }),
-    playlistDetailCacheKey: () => 'cache-key',
-    useSettingsStore: () => ({}), youtubeCatalogKey: () => 'zh-CN/JP/false/false',
+    playlistDetailCacheKey: (kind, id) => `${kind}:${id}`,
+    // 未保存的前端偏好故意与存档不同：缓存键只能取存档
+    useSettingsStore: () => settings, youtubeCatalogKey: () => 'unsaved/frontend',
+    savedYouTubeCatalogKey: saved => saved?.catalog ?? null,
     // 与 previewCachedDetail 相同的语义：缓存异步读到后只在新数据到达前展示
     previewCachedDetail: (_key, show) => {
       let fresh = false
       const read = Promise.resolve(structuredClone(cached)).then(value => !!value && !fresh && show(value) !== false)
       return { markFresh() { fresh = true }, shown: () => read }
     },
-    writePlaylistDetailCache() {}, formatTrackDuration: () => '', recordPlaylistOpen() {},
+    writePlaylistDetailCache: key => writes.push(key), formatTrackDuration: () => '', recordPlaylistOpen() {},
     parseYouTubeArtistDetail: raw => raw, parseYouTubeArtistItems: raw => raw,
     youtubeArtistItemTrack: item => item.videoId ? { id: `youtube:${item.videoId}` } : null,
     invoke: (command, input) => { const request = deferred(); calls.push({ command, input }); pending.push(request); return request.promise },
@@ -68,7 +70,7 @@ async function mountPage(name, params, cached = null) {
   app.mount({ children: [] })
   const retryExpression = descriptor.template.content.match(/@click="(selectedContent \? [^"]+)"/)?.[1]
   return {
-    calls, pending, played, errors, route, bindings, stop: () => app.unmount(),
+    calls, pending, played, errors, writes, route, bindings, stop: () => app.unmount(),
     retry: () => new Function('scope', `with (scope) { return (${retryExpression}) }`)(proxyRefs(bindings)),
   }
 }
@@ -246,6 +248,36 @@ await test('YouTube section playback reaches tracks after a filtered-empty page'
     page.pending[2].resolve({ items: [item], continuation: '' }); await play
     assert.deepEqual(page.errors, [])
     assert.equal(page.played.length, 1)
+  } finally { page.stop() }
+})
+
+// 防抖保存完成前打开歌手页：后端仍按已保存的旧偏好过滤，缓存键要跟它一致
+await test('YouTube artist cache is keyed by the saved preferences the backend used', async () => {
+  const page = await mountPage('YouTubeArtistView.vue', { browseId: 'UC_artist' })
+  try {
+    page.pending[0].resolve(youtubeDetail()); await settle()
+    assert.deepEqual(page.writes, ['youtube-artist-v1:UC_artist@zh-CN/JP/false/false'])
+  } finally { page.stop() }
+})
+
+await test('YouTube artist result is not cached when new preferences were saved mid-request', async () => {
+  const settings = { savedSnapshot: { catalog: 'zh-CN/JP/false/false' } }
+  const page = await mountPage('YouTubeArtistView.vue', { browseId: 'UC_artist' }, null, settings)
+  try {
+    settings.savedSnapshot = { catalog: 'en/US/false/false' }
+    page.pending[0].resolve(youtubeDetail()); await settle()
+    assert.deepEqual(page.writes, [])
+    assert.ok(page.bindings.detail.value, 'the result is still shown')
+  } finally { page.stop() }
+})
+
+await test('YouTube artist page skips the cache until saved preferences are known', async () => {
+  const page = await mountPage('YouTubeArtistView.vue', { browseId: 'UC_artist' }, youtubeDetail(), { savedSnapshot: null })
+  try {
+    await settle()
+    assert.equal(page.bindings.detail.value, null, 'no cache key means no cached preview')
+    page.pending[0].resolve(youtubeDetail()); await settle()
+    assert.deepEqual(page.writes, [])
   } finally { page.stop() }
 })
 

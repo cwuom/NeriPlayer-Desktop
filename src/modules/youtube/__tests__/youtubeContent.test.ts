@@ -6,6 +6,7 @@ import {
   hidesYouTubeContent,
   isYouTubeMusicVideo,
   resolveYouTubeContentLocale,
+  savedYouTubeCatalogKey,
   visibleYouTubeTracks,
   YOUTUBE_CONTENT_COUNTRIES,
   YOUTUBE_CONTENT_LANGUAGES,
@@ -81,6 +82,14 @@ describe('YouTube content preferences', () => {
       expect(youtubeCatalogKey(changed, true)).not.toBe(base)
     }
     expect(youtubeCatalogKey({ ...prefs, youtubeHideExplicit: true })).toBe(youtubeCatalogKey(prefs))
+  })
+
+  // 详情缓存键跟后端已采用的偏好走：还没读到存档时不给键，免得按未保存的前端值记下旧目录的结果
+  it('derives detail cache catalogs only from the saved preferences', () => {
+    expect(savedYouTubeCatalogKey(null)).toBeNull()
+    expect(savedYouTubeCatalogKey(undefined, true)).toBeNull()
+    expect(savedYouTubeCatalogKey(prefs)).toBe(youtubeCatalogKey(prefs))
+    expect(savedYouTubeCatalogKey(prefs, true)).toBe(youtubeCatalogKey(prefs, true))
   })
 
   // 移植 Android savedPlaylistFiltersPreserveOrderOriginalSongsAndLegacyEntries

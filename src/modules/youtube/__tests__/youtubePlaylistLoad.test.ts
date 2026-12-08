@@ -260,14 +260,24 @@ describe('youtubePlaylistCacheKey', () => {
     expect(aliceKey).not.toContain('Alice')
   })
 
+  it('skips the cache until the saved content preferences are known', () => {
+    expect(youtubePlaylistCacheKey('VLLM', null, alice)).toBeNull()
+    expect(youtubePlaylistCacheKey('VLLM', null, guest)).toBeNull()
+  })
+
   it('skips the cache while the signed-in account cannot be identified yet', () => {
     expect(youtubePlaylistCacheKey('VLLM', 'ja/JP', { ...alice, avatarUrl: null })).toBeNull()
     expect(youtubePlaylistCacheKey('VLLM', 'ja/JP', { ...alice, nickname: null })).toBeNull()
   })
 
-  it('is what the playlist page reads and writes with the current YouTube account', () => {
+  // 防抖保存完成前打开歌单：后端仍按旧偏好返回，键不能取前端还没存下的新语言地区
+  it('is what the playlist page reads and writes with the saved preferences and current account', () => {
     const view = readFileSync(new URL('../../../views/YouTubePlaylistView.vue', import.meta.url), 'utf8')
-    expect(view).toMatch(/youtubePlaylistCacheKey\(browseId, youtubeCatalogKey\(settings\), auth\.youtube\)/)
+    expect(view).toMatch(/youtubePlaylistCacheKey\(browseId, savedYouTubeCatalogKey\(settings\.savedSnapshot\), auth\.youtube\)/)
+    expect(view).toMatch(/const cacheKey = playlistCacheKey\(browseId\)/)
+    // 请求期间存下了新偏好，结果不再写进原来的键
+    expect(view).toMatch(/const writable = !!cacheKey && cacheKey === playlistCacheKey\(browseId\)/)
+    expect(view).not.toMatch(/youtubeCatalogKey\(settings[,)]/)
     expect(view).not.toMatch(/playlistDetailCacheKey\(/)
   })
 })
