@@ -7,12 +7,17 @@ export interface SettingsSearchEntry {
   desc?: string
   /** 额外检索词（同义词、平台名），不显示 */
   keywords?: string[]
+  /** 标题本身是分组标题、不在设置卡片里时，打开结果定位到这张卡片（文案键） */
+  focus?: string
   macOnly?: boolean
   windowsOnly?: boolean
 }
 
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'accounts', title: 'settings.accounts', desc: 'settings.accounts_desc', keywords: ['NetEase', '网易云', 'Bilibili', 'B站', '哔哩哔哩', 'YouTube', 'login', '登录', 'Cookie'] },
+  { section: 'accounts', title: 'settings.play_history_sync_title', desc: 'settings.play_history_sync_desc', keywords: ['scrobble', '听歌排行', '最近播放', '历史记录', 'history'], focus: 'settings.play_history_sync_netease' },
+  { section: 'accounts', title: 'settings.play_history_sync_netease', desc: 'settings.play_history_sync_netease_desc', keywords: ['NetEase', '网易云', 'scrobble', '听歌排行'] },
+  { section: 'accounts', title: 'settings.play_history_sync_bili', desc: 'settings.play_history_sync_bili_desc', keywords: ['Bilibili', 'B站', '哔哩哔哩', '观看历史', 'history'] },
   { section: 'general', title: 'settings.default_screen' },
   { section: 'general', title: 'settings.library_tab_order', desc: 'settings.library_tab_order_desc', keywords: ['媒体库', '标签', '排序', '顺序', '默认打开', 'library', 'tab', 'order', 'reorder', 'sort'] },
   { section: 'general', title: 'settings.close_to_tray', desc: 'settings.close_to_tray_desc' },

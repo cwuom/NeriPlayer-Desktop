@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  EXPLORE_KINDS, exploreKindsFor, useExploreSearchStore, youtubePageStep, type ExploreItem, type ExploreSong,
+  EXPLORE_KINDS, exploreKindsFor, useExploreSearchStore, nextPageStep, type ExploreItem, type ExploreSong,
 } from '@/stores/exploreSearch'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
@@ -36,15 +36,15 @@ describe('exploreKindsFor', () => {
   })
 })
 
-describe('youtubePageStep', () => {
+describe('nextPageStep', () => {
   // 有新条目就停下等滚动，滤空的页才自动接着翻，连续 3 个空页或没有下一页时到头
   it('keeps paging only past empty pages while the server has more and the empty-page limit is not reached', () => {
-    expect(youtubePageStep(true, 2, 1)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: false })
-    expect(youtubePageStep(true, 0, 0)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: true })
-    expect(youtubePageStep(true, 0, 1)).toEqual({ emptyPages: 2, hasMore: true, keepPaging: true })
-    expect(youtubePageStep(true, 0, 2)).toEqual({ emptyPages: 3, hasMore: false, keepPaging: false })
-    expect(youtubePageStep(false, 0, 0)).toEqual({ emptyPages: 1, hasMore: false, keepPaging: false })
-    expect(youtubePageStep(false, 3, 0)).toEqual({ emptyPages: 0, hasMore: false, keepPaging: false })
+    expect(nextPageStep(true, 2, 1)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: false })
+    expect(nextPageStep(true, 0, 0)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: true })
+    expect(nextPageStep(true, 0, 1)).toEqual({ emptyPages: 2, hasMore: true, keepPaging: true })
+    expect(nextPageStep(true, 0, 2)).toEqual({ emptyPages: 3, hasMore: false, keepPaging: false })
+    expect(nextPageStep(false, 0, 0)).toEqual({ emptyPages: 1, hasMore: false, keepPaging: false })
+    expect(nextPageStep(false, 3, 0)).toEqual({ emptyPages: 0, hasMore: false, keepPaging: false })
   })
 })
 
@@ -227,6 +227,42 @@ describe('exploreSearch store', () => {
 
       expect(store.hasMore).toBe(false)
       expect(ids(store.items)).toEqual(['1'])
+    })
+
+    it('keeps paging past pages whose results were all filtered out', async () => {
+      router.on('explore_search', () => page([song('1')], true), () => page([], true), () => page([song('3')], true))
+      const store = useExploreSearchStore()
+      await store.search('netease', 'songs', 'q')
+
+      await store.loadMore('netease', 'songs', 'q')
+      expect(ids(store.items)).toEqual(['1', '3'])
+      expect(store.hasMore).toBe(true)
+
+      router.set('explore_search', () => page([song('4')], false))
+      await store.loadMore('netease', 'songs', 'q')
+      expect(router.callsOf('explore_search').map(call => call.args?.page)).toEqual([1, 2, 3, 4])
+      expect(ids(store.items)).toEqual(['1', '3', '4'])
+    })
+
+    it('a first page filtered down to nothing still reaches the results behind it', async () => {
+      router.on('explore_search', () => page([], true), () => page([song('2')], true))
+      const store = useExploreSearchStore()
+      await store.search('netease', 'songs', 'q')
+
+      expect(ids(store.items)).toEqual(['2'])
+      expect(store.hasMore).toBe(true)
+      await store.loadMore('netease', 'songs', 'q')
+      expect(router.callsOf('explore_search').map(call => call.args?.page)).toEqual([1, 2, 3])
+    })
+
+    it('gives up after a bounded run of empty pages', async () => {
+      router.on('explore_search', () => page([], true))
+      const store = useExploreSearchStore()
+      await store.search('netease', 'songs', 'q')
+
+      expect(store.items).toEqual([])
+      expect(store.hasMore).toBe(false)
+      expect(router.callsOf('explore_search')).toHaveLength(3)
     })
 
     it('does nothing for a different query, platform or kind than the current results', async () => {

@@ -86,22 +86,29 @@ export function createPlaybackPrefetch(ctx: PlayerCoreState) {
     return track ? getPlaybackSourceKind(track) : null
   }
 
+  let nextPrefetchSeq = 0
   /**
    * 预热后续曲目的解析结果，当前播放需求始终拥有优先级。
    * 预取不带播放代际：切歌不会作废它，按下一首时前台解析直接等它完成（对齐 Android join）。
    */
   function maybePrefetchNext() {
+    const seq = ++nextPrefetchSeq
     const tracks = nextPrefetchTracks()
-    if (tracks.length === 0) return
     const settings = playbackSourceSettings()
+    if (tracks.length === 0) {
+      // 单曲循环或已到队尾：之前的下一首预取不再需要
+      playbackPrefetchManager.prefetchNext([], settings, playbackUrlResolver)
+      return
+    }
     const ttlMs = genericUrlPrefetchTtlMs(Math.max(durationMs.value, currentTrack.value?.durationMs ?? 0))
     // 已完整缓存的曲目播放时直接离线起播，不必预取地址
     void Promise.all(tracks.map(async track => (
       await hasCompleteCachedAudio(playbackCacheReadCandidates(track, settings)) ? null : track
     ))).then((pending) => {
+      // 查缓存期间目标又变了，交给更新的那次调用，免得撤掉它的新目标
+      if (seq !== nextPrefetchSeq) return
       const uncached = pending.filter((track): track is TrackInfo => track !== null)
-      if (uncached.length === 0) return
-      playbackPrefetchManager.prefetchWindow(uncached, settings, playbackUrlResolver, undefined, ttlMs)
+      playbackPrefetchManager.prefetchNext(uncached, settings, playbackUrlResolver, undefined, ttlMs)
     })
   }
 

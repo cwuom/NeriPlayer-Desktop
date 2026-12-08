@@ -192,6 +192,12 @@ impl AndroidTypedSettings {
                 "dev_mode_enabled" => settings.dev_mode_enabled = *value,
                 "internationalization_enabled" => settings.internationalization_enabled = *value,
                 "bypass_proxy" => settings.bypass_proxy = *value,
+                "netease_play_history_sync_enabled" => {
+                    settings.netease_play_history_sync_enabled = *value
+                }
+                "bili_play_history_sync_enabled" => {
+                    settings.bili_play_history_sync_enabled = *value
+                }
                 // Android 的 dynamic_color = Material You 跟随系统取色，
                 // 语义与桌面旧 dynamic_color（跟随封面）不同，直接映射 color_mode
                 "dynamic_color" => {

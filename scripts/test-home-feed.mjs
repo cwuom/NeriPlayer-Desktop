@@ -31,6 +31,7 @@ const parser = await load(parserPath, {
   '@/utils/trackCover': { COVER_SIZE_LIST: 300, withCoverSize: (url) => url },
 })
 const { NETEASE_HOME_SECTIONS, normalizeHomeSection } = parser
+const neteaseFailure = await load(new URL('../src/modules/search/neteaseFailure.ts', import.meta.url))
 const sources = ['personal_radar', 'radar_playlists', 'daily_recommend', 'private_fm', 'top_soaring', 'personalized_new_songs', 'top_hot', 'top_new', 'personalized', 'daily_resource', 'high_quality', 'hot_playlists', 'acg_playlists']
 const privateSources = ['daily_recommend', 'private_fm', 'daily_resource']
 const song = (id = 1, overrides = {}) => ({ id, name: `歌曲 ${id}`, ar: [{ id: 3, name: '甲' }, { id: 4, name: '乙' }], al: { id: 5, name: '专辑', picUrl: 'http://cover.test/song.jpg' }, dt: 123000, ...overrides })
@@ -48,7 +49,7 @@ async function runtime(options = {}) {
   globalThis.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
   let active = 0, maxActive = 0
   const module = await load(storePath, {
-    pinia, vue, '@/modules/library/neteaseHome': parser,
+    pinia, vue, '@/modules/library/neteaseHome': parser, '@/modules/search/neteaseFailure': neteaseFailure,
     '@tauri-apps/api/core': { invoke: async (command, args) => {
       calls.push({ command, args }); active++; maxActive = Math.max(maxActive, active)
       try { return options.invoke ? await options.invoke(command, args) : rawFor(args.source) }

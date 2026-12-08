@@ -88,8 +88,29 @@ fn str_of(value: &Value) -> String {
 
 // ---------- 网易云 ----------
 
+/// 对齐 Android 搜索结果映射：id 必须为正数（兼容数字字符串），否则整条丢弃
+fn netease_id(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .filter(|id| *id > 0)
+}
+
+/// 名字为空白的条目点开也没法展示，和无效 id 一样丢弃
+fn netease_name(value: &Value) -> Option<String> {
+    Some(str_of(value)).filter(|name| !name.trim().is_empty())
+}
+
+/// 网易云常把缺图字段写成空串，取第一个非空白的地址，不能让空串挡住备用字段
+fn first_cover(candidates: &[&Value]) -> Option<String> {
+    candidates
+        .iter()
+        .find_map(|value| value.as_str().and_then(https))
+}
+
 fn netease_song(song: &Value) -> Option<ExploreItem> {
-    let id = song["id"].as_u64()?;
+    let id = netease_id(&song["id"])?;
+    let title = netease_name(&song["name"])?;
     let artists = song["ar"].as_array().or_else(|| song["artists"].as_array());
     let album = if song["al"].is_object() {
         &song["al"]
@@ -98,7 +119,7 @@ fn netease_song(song: &Value) -> Option<ExploreItem> {
     };
     Some(ExploreItem::Song {
         id: format!("netease:{id}"),
-        title: str_of(&song["name"]),
+        title,
         artist: artists
             .map(|list| {
                 list.iter()
@@ -118,15 +139,12 @@ fn netease_song(song: &Value) -> Option<ExploreItem> {
 }
 
 fn netease_playlist(playlist: &Value) -> Option<ExploreItem> {
-    let id = playlist["id"].as_u64()?;
+    let id = netease_id(&playlist["id"])?;
     Some(ExploreItem::Playlist {
         platform: "netease".into(),
         id: id.to_string(),
-        name: str_of(&playlist["name"]),
-        cover_url: playlist["coverImgUrl"]
-            .as_str()
-            .or_else(|| playlist["picUrl"].as_str())
-            .and_then(https),
+        name: netease_name(&playlist["name"])?,
+        cover_url: first_cover(&[&playlist["coverImgUrl"], &playlist["picUrl"]]),
         track_count: playlist["trackCount"].as_u64().unwrap_or(0),
         subtitle: str_of(&playlist["creator"]["nickname"]),
         collection_mid: None,
@@ -134,17 +152,15 @@ fn netease_playlist(playlist: &Value) -> Option<ExploreItem> {
 }
 
 fn netease_artist(artist: &Value) -> Option<ExploreItem> {
-    let id = artist["id"].as_u64()?;
+    let id = netease_id(&artist["id"])?;
+    let name = netease_name(&artist["name"])?;
     let songs = artist["musicSize"].as_u64().unwrap_or(0);
     let albums = artist["albumSize"].as_u64().unwrap_or(0);
     Some(ExploreItem::Artist {
         platform: "netease".into(),
         id: id.to_string(),
-        name: str_of(&artist["name"]),
-        cover_url: artist["picUrl"]
-            .as_str()
-            .or_else(|| artist["img1v1Url"].as_str())
-            .and_then(https),
+        name,
+        cover_url: first_cover(&[&artist["picUrl"], &artist["img1v1Url"]]),
         subtitle: if songs + albums > 0 {
             format!("{songs}|{albums}")
         } else {
@@ -1384,6 +1400,76 @@ mod tests {
         assert!(
             matches!(&artists.items[0], ExploreItem::Artist { subtitle, cover_url: Some(_), .. } if subtitle == "0|3")
         );
+    }
+
+    fn netease_ids(page: &ExplorePage) -> Vec<String> {
+        page.items
+            .iter()
+            .map(|item| match item {
+                ExploreItem::Song { id, .. }
+                | ExploreItem::Playlist { id, .. }
+                | ExploreItem::Artist { id, .. } => id.clone(),
+                ExploreItem::Notice { reason } => reason.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn netease_artist_results_without_an_artists_array_are_empty() {
+        let page = netease_page(
+            &serde_json::json!({"code": 200, "result": {"artistCount": 3}}),
+            "artists",
+            0,
+        );
+        assert!(page.items.is_empty());
+        assert!(!page.has_more);
+    }
+
+    #[test]
+    fn netease_results_without_a_positive_id_or_a_visible_name_are_dropped() {
+        let invalid = serde_json::json!([
+            {"id": 0, "name": "Zero"},
+            {"id": -4, "name": "Negative"},
+            {"id": 7, "name": "   "},
+            {"id": 9},
+            {"id": "8", "name": "Kept"},
+        ]);
+        let body = serde_json::json!({"result": {
+            "artists": invalid, "playlists": invalid, "songs": invalid,
+        }});
+        assert_eq!(netease_ids(&netease_page(&body, "artists", 0)), ["8"]);
+        assert_eq!(netease_ids(&netease_page(&body, "playlists", 0)), ["8"]);
+        assert_eq!(netease_ids(&netease_page(&body, "songs", 0)), ["netease:8"]);
+        // 丢弃的条目仍算已加载，分页偏移要按接口返回的条数推进
+        let paged = serde_json::json!({"result": {"songs": invalid, "songCount": 6}});
+        assert!(netease_page(&paged, "songs", 0).has_more);
+    }
+
+    #[test]
+    fn netease_blank_pictures_fall_back_to_the_next_field_and_then_to_none() {
+        let body = serde_json::json!({"result": {
+            "artists": [
+                {"id": 1, "name": "Fallback", "picUrl": "  ", "img1v1Url": "http://example.invalid/square.jpg", "musicSize": 3, "albumSize": 1},
+                {"id": 2, "name": "No picture"},
+            ],
+            "playlists": [
+                {"id": 3, "name": "Fallback", "coverImgUrl": "", "picUrl": "http://example.invalid/list.jpg"},
+            ],
+        }});
+        let artists = netease_page(&body, "artists", 0);
+        assert!(matches!(
+            &artists.items[0],
+            ExploreItem::Artist { cover_url: Some(url), subtitle, .. }
+                if url == "https://example.invalid/square.jpg" && subtitle == "3|1"
+        ));
+        assert!(matches!(
+            &artists.items[1],
+            ExploreItem::Artist { cover_url: None, subtitle, .. } if subtitle.is_empty()
+        ));
+        assert!(matches!(
+            &netease_page(&body, "playlists", 0).items[0],
+            ExploreItem::Playlist { cover_url: Some(url), .. } if url == "https://example.invalid/list.jpg"
+        ));
     }
 
     #[test]

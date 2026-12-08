@@ -839,6 +839,71 @@ await run('disabled fallback and unknown failures never search alternate sources
   }
 })
 
+await run('NetEase failures keep the retry budget of their kind', async () => {
+  // 服务端答了却没给地址：可能是风控，只再试一次（两轮音质级联）
+  retryDelays.length = 0
+  let qualities = []
+  globalThis.__playbackInvoke = async (command, args) => {
+    assert.equal(command, 'get_netease_song_url')
+    qualities.push(args.quality)
+    return unavailableResponse('no_play_url')
+  }
+  const noUrl = await new PlaybackUrlResolver().resolve(track(921), settings)
+  assert.equal(noUrl.reason, 'no_play_url')
+  assert.equal(noUrl.failureKind, 'unconfirmed')
+  assert.deepEqual(qualities, ['exhigh', 'higher', 'standard', 'exhigh', 'higher', 'standard'])
+  assert.deepEqual(retryDelays, [250])
+
+  // 非 200、解析不了的应答仍按瞬时失败重试 5 次，不能跟着无地址一起退化成 1 次
+  qualities = []
+  globalThis.__playbackInvoke = async (_command, args) => { qualities.push(args.quality); return unavailableResponse('unknown') }
+  const unknown = await new PlaybackUrlResolver().resolve(track(922), settings)
+  assert.equal(unknown.reason, 'no_play_url')
+  assert.equal(unknown.failureKind, 'transient')
+  assert.equal(qualities.length, 6)
+
+  // 明确无版权、没开 B 站换源（只开本地回退也一样）：确定拒绝，走完一轮音质级联就结束
+  for (const configured of [settings, { ...settings, neteaseLocalSourceFallback: true }]) {
+    const commands = []
+    globalThis.__playbackInvoke = async command => {
+      commands.push(command)
+      return command === 'find_netease_local_sources' ? [] : unavailableResponse('no_permission')
+    }
+    const refused = await new PlaybackUrlResolver().resolve(track(923), configured)
+    assert.equal(refused.reason, 'no_permission')
+    assert.equal(refused.failureKind, 'definitive')
+    assert.equal(refused.retryable, false)
+    assert.equal(commands.filter(command => command === 'get_netease_song_url').length, 3)
+  }
+})
+
+await run('a refusal after an empty or failed Bilibili search is retried once', async () => {
+  for (const search of [async () => [], async () => { throw new Error('Network error: timed out') }]) {
+    retryDelays.length = 0
+    const commands = []
+    globalThis.__playbackInvoke = async command => {
+      commands.push(command)
+      if (command === 'get_netease_song_url') return unavailableResponse('no_permission')
+      if (command === 'find_netease_local_sources') return []
+      assert.equal(command, 'find_netease_bili_sources')
+      return search()
+    }
+    const result = await new PlaybackUrlResolver().resolve(track(924), fallbackSettings)
+    assert.equal(result.reason, 'no_permission')
+    assert.equal(result.failureKind, 'unconfirmed')
+    assert.equal(commands.filter(command => command === 'find_netease_bili_sources').length, 2)
+    assert.equal(commands.filter(command => command === 'get_netease_song_url').length, 6)
+    assert.deepEqual(retryDelays, [250])
+  }
+
+  // 不换源的解析（下载、原始音源）没有搜过 B 站，拒绝仍是确定的
+  const commands = []
+  globalThis.__playbackInvoke = async command => { commands.push(command); return unavailableResponse('no_permission') }
+  const original = await new PlaybackUrlResolver().resolve(track(925), fallbackSettings, { allowFallback: false })
+  assert.equal(original.failureKind, 'definitive')
+  assert.deepEqual(commands, Array(3).fill('get_netease_song_url'))
+})
+
 await run('login gated high quality still tries an accessible lower quality', async () => {
   const qualities = []
   globalThis.__playbackInvoke = async (command, args) => {

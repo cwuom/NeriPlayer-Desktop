@@ -63,7 +63,8 @@ interface ExplorePage {
   cursor?: string
 }
 
-const YOUTUBE_MAX_EMPTY_PAGES = 3
+// 后端会丢掉无效条目、YouTube 还会按内容偏好过滤，整页都被丢掉时后面仍可能有结果；连续空页设上限，防止服务端一直声称还有
+const MAX_EMPTY_PAGES = 3
 
 export const useExploreSearchStore = defineStore('exploreSearch', () => {
   const items = ref<ExploreItem[]>([])
@@ -121,8 +122,8 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     items.value = result.items
     hasMore.value = result.has_more
     cursor = result.cursor
-    // YouTube 第一页被内容偏好滤空但还有下一页时接着翻，否则结果区一片空白，滚动哨兵也触发不了续页
-    if (platform === 'youtube' && result.has_more && result.items.length === 0) {
+    // 第一页被滤空但还有下一页时接着翻，否则结果区一片空白，滚动哨兵也触发不了续页
+    if (result.has_more && result.items.length === 0) {
       await appendNextPages(platform, kind, query, requestId, 1)
     }
   }
@@ -143,8 +144,8 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     }
   }
 
-  /// 网易云、B 站按页码，空页就算到头；YouTube 只看游标（对齐 Android：hasMore 只看 next），
-  /// 隐藏露骨内容或 MV 后整页可能被滤空，空页推不走滚动哨兵，得接着翻，连续空页到上限才停
+  /// 网易云、B 站按页码，YouTube 只看游标（对齐 Android：hasMore 只看 next）；
+  /// 整页可能被滤空，空页推不走滚动哨兵，得接着翻，连续空页到上限才停
   async function appendNextPages(
     platform: ExplorePlatform, kind: ExploreKind, query: string, requestId: number, emptyPages: number,
   ) {
@@ -158,11 +159,9 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
       const seen = new Set(items.value.map(identity))
       const fresh = result.items.filter(item => !seen.has(identity(item)))
       items.value = [...items.value, ...fresh]
-      if (platform !== 'youtube') {
-        hasMore.value = result.has_more && result.items.length > 0
-        return
-      }
-      const step = youtubePageStep(result.has_more, fresh.length, emptyPages)
+      // YouTube 按游标续页，只回已有条目的页也推不动滚动哨兵；页码平台只看这一页是否被后端滤空
+      const counted = platform === 'youtube' ? fresh.length : result.items.length
+      const step = nextPageStep(result.has_more, counted, emptyPages)
       emptyPages = step.emptyPages
       hasMore.value = step.hasMore
       if (!step.keepPaging) return
@@ -183,10 +182,10 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
   return { items, isSearching, isLoadingMore, hasMore, error, search, loadMore, clear }
 })
 
-/** YouTube 续页的下一步：没有新条目的页记一次空页，空页且服务端还有下一页、空页没到上限时才接着翻 */
-export function youtubePageStep(serverHasMore: boolean, freshCount: number, emptyPages: number) {
+/** 续页的下一步：没有新条目的页记一次空页，空页且服务端还有下一页、空页没到上限时才接着翻 */
+export function nextPageStep(serverHasMore: boolean, freshCount: number, emptyPages: number) {
   const empty = freshCount === 0 ? emptyPages + 1 : emptyPages
-  const hasMore = serverHasMore && empty < YOUTUBE_MAX_EMPTY_PAGES
+  const hasMore = serverHasMore && empty < MAX_EMPTY_PAGES
   return { emptyPages: empty, hasMore, keepPaging: freshCount === 0 && hasMore }
 }
 

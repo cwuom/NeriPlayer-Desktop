@@ -8,7 +8,7 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `api::netease` | 网易云客户端与 weapi/eapi/linuxapi 加密 |
+| `api::netease` | 网易云客户端、weapi/eapi/linuxapi 加密与听歌打卡的 NCBL 加密日志 |
 | `api::qq` | QQ 音乐搜索、歌词与取流 |
 | `api::bilibili` | B 站客户端（WBI 签名、合集/分 P、字幕） |
 | `api::youtube` | YouTube Music：InnerTube 目录、取流客户端选择、`player.js` 的 sig/n 求解（受限 QuickJS） |
@@ -36,7 +36,7 @@ Protocol layer for online platforms: requests, signing/encryption, response pars
 
 | Module | Responsibility |
 | --- | --- |
-| `api::netease` | NetEase client and weapi/eapi/linuxapi encryption |
+| `api::netease` | NetEase client, weapi/eapi/linuxapi encryption, and NCBL-encrypted listening logs for scrobbling |
 | `api::qq` | QQ Music search, lyrics, and stream URLs |
 | `api::bilibili` | Bilibili client (WBI signing, collections/parts, subtitles) |
 | `api::youtube` | YouTube Music: InnerTube catalog, playback client selection, sig/n solving for `player.js` in a restricted QuickJS |

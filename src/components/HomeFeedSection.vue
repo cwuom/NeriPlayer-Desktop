@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TrackInfo } from '@/stores/player'
 import type { HomeSectionKind, HomeSectionState, HomePlaylist } from '@/modules/library/neteaseHome'
+import { homeSectionFailureText } from '@/modules/search/neteaseFailure'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 
 const props = defineProps<{
@@ -30,6 +31,10 @@ const perPage = computed(() => props.compact ? 5 : columns.value * 3)
 const pageCount = computed(() => Math.max(1, Math.ceil(props.section.songs.length / perPage.value)))
 const pageSongs = computed(() => props.section.songs.slice(page.value * perPage.value, (page.value + 1) * perPage.value))
 const hasItems = computed(() => props.section.songs.length > 0 || props.section.playlists.length > 0)
+const errorText = computed(() => {
+  const failure = homeSectionFailureText(props.section.error)
+  return t(failure.key, failure.params ?? {})
+})
 
 const sectionRef = ref<HTMLElement | null>(null)
 const playlistRowRef = ref<HTMLElement | null>(null)
@@ -82,8 +87,8 @@ onUnmounted(() => resizeObserver?.disconnect())
         <button :disabled="!canScrollNext" :aria-label="t('home.next_page')" @click="scrollPlaylists(1)"><span class="material-symbols-rounded">chevron_right</span></button>
       </div>
     </div>
-    <div v-if="section.error" class="feed-state feed-error" role="status">
-      <span>{{ t('home.recommend_load_failed') }}</span>
+    <div v-if="section.error && !section.hidden" class="feed-state feed-error" role="status">
+      <span>{{ errorText }}</span>
       <button @click="emit('retry')">{{ t('player.retry') }}</button>
     </div>
     <div v-if="hasItems && definition.kind === 'songs'" class="feed-songs" :class="{ compact }" :style="{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }">
@@ -155,7 +160,8 @@ onUnmounted(() => resizeObserver?.disconnect())
 .playlist-title { font-size: var(--fs-14); font-weight: 600; margin-top: 10px; }
 .playlist-meta { margin-top: 3px; }
 .feed-state { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 72px; font-size: var(--fs-13); color: var(--md-on-surface-variant); }
-.feed-error { color: var(--md-error); }
+/* 风控等具体原因较长，按钮放不下时换到下一行 */
+.feed-error { color: var(--md-error); flex-wrap: wrap; text-align: center; }
 .feed-error button { color: var(--md-on-surface); padding: 5px 12px; border-radius: var(--radius-full); background: var(--md-surface-container-high); font-weight: 600; }
 .spinning { animation: spin 1s linear infinite; }
 button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }

@@ -11,7 +11,8 @@ import {
 import { PlaybackDemandArbiter } from './playbackPolicy'
 
 interface PrefetchEntry {
-  result: ResolvedPlaybackSource
+  // null 表示服务端已明确拒绝这首：只用来挡住重复预取，不当成地址交出
+  result: ResolvedPlaybackSource | null
   expiresAt: number
 }
 
@@ -25,6 +26,9 @@ const DEFAULT_MAX_ENTRIES = 16
 const GENERIC_PREFETCH_TTL_FALLBACK_MS = 90_000
 const GENERIC_PREFETCH_TTL_PADDING_MS = 30_000
 const GENERIC_PREFETCH_TTL_MAX_MS = 10 * 60_000
+
+/** 预取只是投机：瞬时失败再试一次就够了，没拿到的交给起播的完整重试，不跑长退避（对齐 Android） */
+export const PLAYBACK_PREFETCH_RETRY_COUNT = 1
 
 /**
  * 下一首预取结果的有效期：当前曲目时长 + 30s，最长 10 分钟（对齐 Android resolveGenericUrlPrefetchTtlMs）。
@@ -45,6 +49,8 @@ export class PlaybackPrefetchManager {
   private readonly maxEntries: number
   private currentDemandKey: string | null = null
   private intentJob: { cacheKey: string; token: symbol } | null = null
+  // 自动续播目标发起的预取任务，目标换掉时据此撤掉；悬停、列表首屏发起的任务不在这里
+  private readonly nextJobs = new Map<string, symbol>()
   /** 预取解析成功、结果已入缓存后调用；播放层据此预开下一首的直链 */
   onPrefetched: ((track: TrackInfo, result: ResolvedPlaybackSource) => void) | null = null
   // YouTube 预取串行执行（对齐 Android 单许可的预取闸门），避免抢在用户要听的曲目前面排队取 PoToken；
@@ -92,10 +98,16 @@ export class PlaybackPrefetchManager {
     this.jobs.set(cacheKey, { token, requestGeneration })
     const run = () => resolver.resolve(track, settings, {
       requestGeneration,
+      retryCount: PLAYBACK_PREFETCH_RETRY_COUNT,
       shouldContinue: foreground => foreground
         ? !autoSource || this.currentDemandKey === cacheKey
         : this.jobs.get(cacheKey)?.token === token,
     }).then((resolution) => {
+      if (resolution.type === 'failure' && resolution.failureKind === 'definitive') {
+        // 服务端已明确拒绝：有效期内不再重复预取，悬停或续播扫到这首也不再跑一遍音质级联
+        if (this.jobs.get(cacheKey)?.token === token) this.put(cacheKey, null, ttlMs)
+        return
+      }
       if (resolution.type !== 'success') return
       if (this.demandArbiter.shouldYieldPrefetch(cacheKey)) return
       // clearForTrack/clear 可能在解析完成前删除了令牌，此时丢弃旧结果
@@ -153,7 +165,7 @@ export class PlaybackPrefetchManager {
     }
     const fresh = this.hasFresh(cacheKey) ? this.entries.get(cacheKey) : undefined
     if (fresh) {
-      this.onPrefetched?.(track, fresh.result)
+      if (fresh.result) this.onPrefetched?.(track, fresh.result)
       return
     }
     const existing = this.jobs.get(cacheKey)?.token
@@ -172,10 +184,39 @@ export class PlaybackPrefetchManager {
     for (const track of tracks) this.prefetch(track, settings, resolver, requestGeneration, ttlMs)
   }
 
+  /**
+   * 预取自动续播的下一首（YouTube 为后两首）。改队列、切随机让目标换掉时，旧目标还没完成的预取直接撤掉，
+   * 不再在后台解析、占着串行名额（对齐 Android replace_target）。旧目标已成为当前播放时不动，前台可能正要接管它
+   */
+  prefetchNext(
+    tracks: TrackInfo[],
+    settings: PlaybackSourceSettings,
+    resolver: PlaybackUrlResolver,
+    requestGeneration?: number,
+    ttlMs?: number,
+  ): void {
+    const targets = new Set(tracks.filter(isRemotePlaybackTrack).map(track => playbackPrefetchCacheId(track, settings)))
+    for (const [cacheKey, token] of this.nextJobs) {
+      if (targets.has(cacheKey)) continue
+      this.nextJobs.delete(cacheKey)
+      if (cacheKey !== this.currentDemandKey && this.jobs.get(cacheKey)?.token === token) this.jobs.delete(cacheKey)
+    }
+    for (const track of tracks) {
+      const cacheKey = playbackPrefetchCacheId(track, settings)
+      const existing = this.jobs.get(cacheKey)?.token
+      this.prefetch(track, settings, resolver, requestGeneration, ttlMs)
+      const created = this.jobs.get(cacheKey)?.token
+      if (created && created !== existing) this.nextJobs.set(cacheKey, created)
+    }
+    this.pumpYoutubeQueue()
+    this.pumpAutoSourceQueue()
+  }
+
   take(track: TrackInfo, settings: PlaybackSourceSettings): ResolvedPlaybackSource | null {
     const cacheKey = playbackPrefetchCacheId(track, settings)
     const entry = this.entries.get(cacheKey)
-    if (!entry) return null
+    // 拒绝记录留着继续挡住重复预取，只有地址会被取走
+    if (!entry?.result) return null
     this.entries.delete(cacheKey)
     return entry.expiresAt > Date.now() ? entry.result : null
   }
@@ -191,6 +232,7 @@ export class PlaybackPrefetchManager {
   clear(): void {
     this.entries.clear()
     this.jobs.clear()
+    this.nextJobs.clear()
     this.youtubeQueue.length = 0
     this.youtubeSlot = null
     // 保留运行中的 autoSourceSlot，已发出的 IPC 结束前不能制造额外的物理并发
@@ -245,7 +287,7 @@ export class PlaybackPrefetchManager {
     return false
   }
 
-  private put(cacheKey: string, result: ResolvedPlaybackSource, ttlMs?: number): void {
+  private put(cacheKey: string, result: ResolvedPlaybackSource | null, ttlMs?: number): void {
     this.removeExpired()
     if (!this.entries.has(cacheKey) && this.entries.size >= this.maxEntries) {
       // 满了淘汰最快过期的一条
@@ -259,9 +301,13 @@ export class PlaybackPrefetchManager {
       }
       if (soonestKey) this.entries.delete(soonestKey)
     }
+    const now = Date.now()
     this.entries.set(cacheKey, {
       result,
-      expiresAt: playbackResolutionExpiresAt(result, Date.now(), ttlMs ?? this.ttlMs),
+      // 拒绝记录和地址用同一个有效期
+      expiresAt: result
+        ? playbackResolutionExpiresAt(result, now, ttlMs ?? this.ttlMs)
+        : now + Math.max(1, ttlMs ?? this.ttlMs ?? GENERIC_PREFETCH_TTL_FALLBACK_MS),
     })
   }
 

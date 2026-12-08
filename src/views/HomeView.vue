@@ -19,7 +19,7 @@ import { normalizeContinuePlaylists, continuePlaylistRoute, type ContinuePlaylis
 import { createLogger } from '@/utils/logger'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 import { useHomeFeedStore } from '@/stores/homeFeed'
-import { NETEASE_HOME_SECTIONS } from '@/modules/library/neteaseHome'
+import { NETEASE_HOME_SECTIONS, insertBiliShelf, isHomeSectionHidden } from '@/modules/library/neteaseHome'
 import HomeFeedSection from '@/components/HomeFeedSection.vue'
 import HomeShelf from '@/components/home/HomeShelf.vue'
 import { comboLabelParts, effectiveShortcuts } from '@/modules/shortcuts/bindings'
@@ -130,24 +130,26 @@ function submitHomeSearch() {
   })
 }
 
+// 被风控隐藏的分区连同标题一起不渲染，并排榜单只剩一个时退回单列
 const neteaseHomeSections = computed(() => settings.internationalizationEnabled ? [] :
-  NETEASE_HOME_SECTIONS.filter(section => !section.requiresLogin || auth.netease.loggedIn))
+  NETEASE_HOME_SECTIONS.filter(section => (!section.requiresLogin || auth.netease.loggedIn) && !isHomeSectionHidden(homeFeed.sections[section.key])))
 type NeteaseHomeDefinition = (typeof NETEASE_HOME_SECTIONS)[number]
 type NeteaseHomeBlock =
   | { key: string; definition: NeteaseHomeDefinition; pair?: undefined }
   | { key: string; pair: NeteaseHomeDefinition[]; definition?: undefined }
+type NeteaseHomeItem = NeteaseHomeBlock | { key: string; biliShelf: true; definition?: undefined; pair?: undefined }
 
 const CHART_PAIR = new Set(['top_hot', 'top_new'])
 
 // 热歌榜与新歌榜合成一个并排块，放在原先热歌榜的位置
-const neteaseHomeBlocks = computed<NeteaseHomeBlock[]>(() => {
+const neteaseHomeBlocks = computed<NeteaseHomeItem[]>(() => {
   const charts = neteaseHomeSections.value.filter(section => CHART_PAIR.has(section.key))
   const blocks: NeteaseHomeBlock[] = []
   for (const definition of neteaseHomeSections.value) {
     if (!CHART_PAIR.has(definition.key) || charts.length < 2) blocks.push({ key: definition.key, definition })
     else if (definition.key === charts[0].key) blocks.push({ key: charts.map(chart => chart.key).join('+'), pair: charts })
   }
-  return blocks
+  return settings.internationalizationEnabled ? blocks : insertBiliShelf(blocks)
 })
 let neteaseSessionRevision = 0
 
@@ -507,31 +509,8 @@ function formatNotifTime(ts: number): string {
     </div>
 
     <template v-for="block in neteaseHomeBlocks" :key="block.key">
-      <!-- 两个榜单并排成一组，宽屏下减少同质的长列表堆叠 -->
-      <div v-if="block.pair" class="chart-pair">
-        <HomeFeedSection
-          v-for="definition in block.pair"
-          :key="definition.key"
-          compact
-          :definition="definition"
-          :section="homeFeed.sections[definition.key]"
-          @retry="homeFeed.retry(definition.key)"
-          @play="playHomeSongs"
-          @song-menu="openSongMenu"
-        />
-      </div>
-      <HomeFeedSection
-        v-else
-        :definition="block.definition"
-        :section="homeFeed.sections[block.definition.key]"
-        @retry="homeFeed.retry(block.definition.key)"
-        @play="playHomeSongs"
-        @song-menu="openSongMenu"
-        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'netease', playlist)"
-        @playlist="playlist => router.push({ name: 'netease-playlist', params: { id: playlist.id } })"
-      />
       <HomeShelf
-        v-if="block.key.includes('top_new') && bilibiliPlaylists.length"
+        v-if="'biliShelf' in block && bilibiliPlaylists.length"
         :title="t('library.bilibili_favorites')"
         :more-label="t('home.more')"
         @more="router.push({ name: 'library', query: { tab: 'bilibili_favorites' } })"
@@ -548,6 +527,29 @@ function formatNotifTime(ts: number): string {
           <span class="shelf-meta">{{ t('player.track_count', { count: playlist.trackCount }) }}</span>
         </button>
       </HomeShelf>
+      <!-- 两个榜单并排成一组，宽屏下减少同质的长列表堆叠 -->
+      <div v-else-if="block.pair" class="chart-pair">
+        <HomeFeedSection
+          v-for="definition in block.pair"
+          :key="definition.key"
+          compact
+          :definition="definition"
+          :section="homeFeed.sections[definition.key]"
+          @retry="homeFeed.retry(definition.key)"
+          @play="playHomeSongs"
+          @song-menu="openSongMenu"
+        />
+      </div>
+      <HomeFeedSection
+        v-else-if="block.definition"
+        :definition="block.definition"
+        :section="homeFeed.sections[block.definition.key]"
+        @retry="homeFeed.retry(block.definition.key)"
+        @play="playHomeSongs"
+        @song-menu="openSongMenu"
+        @playlist-menu="(event, playlist) => openPlaylistMenu(event, 'netease', playlist)"
+        @playlist="playlist => router.push({ name: 'netease-playlist', params: { id: playlist.id } })"
+      />
     </template>
 
     <template v-if="showBiliMusic">

@@ -1,9 +1,13 @@
 // 推荐 & 用户数据命令
+use crate::platform_webview::netease_comment_token::mint_comment_token;
 use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
 use neri_platform::api::bilibili::client::{
     BiliFavoriteFolderContents, BiliFavoriteVideo, BiliMusicRank, BiliMusicRankPeriod,
     BiliWatchLaterList,
+};
+use neri_platform::api::netease::playlist_sync::{
+    NeteaseRemotePlaylist, NeteaseSyncPlan, NeteaseSyncResult, NeteaseSyncSong, SYNC_LOGIN_REQUIRED,
 };
 use neri_platform::api::youtube::account::YouTubeAccountProfileResult;
 use neri_platform::api::youtube::client::RequestLocale;
@@ -245,6 +249,49 @@ pub async fn like_song(song_id: u64, like: bool, state: State<'_, AppState>) -> 
     client.like_song(song_id, like).await
 }
 
+fn netease_uid(state: &AppState) -> Option<u64> {
+    state.auth.lock().netease.as_ref().and_then(|a| a.user_id)
+}
+
+/// 当前网易云账号自建、可以添加歌曲的歌单，供同步与收藏选择目标
+#[tauri::command]
+pub async fn get_netease_sync_playlists(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<NeteaseRemotePlaylist>> {
+    let uid = netease_uid(&state).ok_or_else(|| AppError::Api(SYNC_LOGIN_REQUIRED.into()))?;
+    state.netease().sync_target_playlists(uid).await
+}
+
+/// 与云端歌单比对，返回还需要同步的歌；`target_playlist_id` 为空表示「我喜欢的音乐」
+#[tauri::command]
+pub async fn prepare_netease_sync_plan(
+    target_playlist_id: Option<u64>,
+    songs: Vec<NeteaseSyncSong>,
+    state: State<'_, AppState>,
+) -> AppResult<NeteaseSyncPlan> {
+    let uid = netease_uid(&state);
+    Ok(state
+        .netease()
+        .prepare_playlist_sync(uid, target_playlist_id, &songs)
+        .await)
+}
+
+/// 把歌曲写入网易云歌单（对齐 Android syncSongsToNeteasePlaylist）；遇到 524 时取评论同款的易盾令牌，
+/// 同步途中换号则后续写请求一律放弃
+#[tauri::command]
+pub async fn sync_to_netease_playlist(
+    target_playlist_id: Option<u64>,
+    songs: Vec<NeteaseSyncSong>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<NeteaseSyncResult> {
+    let uid = netease_uid(&state);
+    Ok(state
+        .netease()
+        .sync_songs_to_playlist(uid, target_playlist_id, &songs, || mint_comment_token(&app))
+        .await)
+}
+
 /// 获取用户喜欢的歌曲 ID 列表（网易云）
 #[tauri::command]
 pub async fn get_liked_song_ids(state: State<'_, AppState>) -> AppResult<Value> {
@@ -273,6 +320,29 @@ pub async fn get_netease_song_detail(song_id: u64, state: State<'_, AppState>) -
     client.get_song_detail(&[song_id]).await
 }
 
+static ENCYCLOPEDIA_CACHE: parking_lot::Mutex<
+    neri_platform::api::netease::encyclopedia::EncyclopediaCache,
+> = parking_lot::Mutex::new(neri_platform::api::netease::encyclopedia::EncyclopediaCache::new());
+
+/// 网易云歌曲百科；返回 null 表示这首歌没有百科资料，报错时前端可以重试
+#[tauri::command]
+pub async fn get_netease_song_encyclopedia(
+    song_id: u64,
+    state: State<'_, AppState>,
+) -> AppResult<Option<neri_platform::api::netease::encyclopedia::SongEncyclopedia>> {
+    let now = std::time::Instant::now();
+    if let Some(cached) = ENCYCLOPEDIA_CACHE.lock().get(song_id, now) {
+        return Ok(Some(cached));
+    }
+    let data = state.netease().get_song_encyclopedia(song_id).await?;
+    if let Some(data) = &data {
+        ENCYCLOPEDIA_CACHE
+            .lock()
+            .put(data.clone(), std::time::Instant::now());
+    }
+    Ok(data)
+}
+
 /// 获取用户收藏的专辑列表（网易云）
 #[tauri::command]
 pub async fn get_user_stared_albums(
@@ -284,6 +354,15 @@ pub async fn get_user_stared_albums(
     client
         .get_user_stared_albums(offset.unwrap_or(0), limit.unwrap_or(50))
         .await
+}
+
+/// 网易云云盘单页，由前端顺序翻页并识别重复页（对齐 Android NeteaseCloudViewModel）
+#[tauri::command]
+pub async fn get_netease_cloud_page(
+    offset: u32,
+    state: State<'_, AppState>,
+) -> AppResult<neri_platform::api::netease::cloud::NeteaseCloudPage> {
+    state.netease().get_cloud_page(offset).await
 }
 
 /// 获取 B站收藏夹详情

@@ -153,7 +153,7 @@ async function runtime(options = {}) {
     '@/modules/playback/playedQualityMemory': { rememberPlayedQuality() {}, recallPlayedQuality: async () => null },
     '@/modules/playback/youtubeSeekRefreshPolicy': { shouldRefreshUrlBeforeSeek: () => false, shouldRefreshUrlBeforeResume: () => false },
     '@/modules/playback/playbackPrefetch': {
-      playbackPrefetchManager: { replacePlaybackDemand() {}, take: () => null, prefetchWindow() {} },
+      playbackPrefetchManager: { replacePlaybackDemand() {}, take: () => null, prefetchWindow() {}, prefetchNext() {} },
       genericUrlPrefetchTtlMs: () => 90_000,
     },
     '@/modules/playback/playbackPolicy': { ...policy, PlaybackStartupWatchdog: class { cancel() {} schedule() {} } },

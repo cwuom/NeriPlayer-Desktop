@@ -944,7 +944,10 @@ export const useSyncStore = defineStore('sync', () => {
       const locale = asString(dig(result.settings, 'locale'))
       if (locale) setLocale(locale, false)
       await auth.checkStatus({ invalidatePending: result.changedAuthPlatforms ?? [] })
-      for (const platform of ['netease', 'bilibili', 'youtube']) auth.notifyAuthChanged(platform)
+      const replacedAccounts = new Set(result.changedAuthPlatforms ?? [])
+      for (const platform of ['netease', 'bilibili', 'youtube']) {
+        auth.notifyAuthChanged(platform, { accountChanged: replacedAccounts.has(platform) })
+      }
       await loadConfigs(generations)
       toast.success(t('settings.import_config_success'))
       return result

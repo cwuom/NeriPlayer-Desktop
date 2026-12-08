@@ -127,6 +127,10 @@ export interface AppSettings {
   youtubeHideMusicVideos: boolean
   neteaseAutoSourceSwitch: boolean
   neteaseLocalSourceFallback: boolean
+  /** 收听计入网易云听歌记录（Android netease_play_history_sync_enabled），会把收听发给平台，默认关 */
+  neteasePlayHistorySyncEnabled: boolean
+  /** 播放进度计入 B 站观看历史（Android bili_play_history_sync_enabled），默认关 */
+  biliPlayHistorySyncEnabled: boolean
   bypassProxy: boolean
   /** 自定义代理 `http://host:port` / `socks5://host:port`，空串为关闭（Android network_proxy_endpoint） */
   networkProxyEndpoint: string
@@ -308,6 +312,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   youtubeHideMusicVideos: false,
   neteaseAutoSourceSwitch: false,
   neteaseLocalSourceFallback: false,
+  neteasePlayHistorySyncEnabled: false,
+  biliPlayHistorySyncEnabled: false,
   bypassProxy: true,
   networkProxyEndpoint: '',
   networkDohEndpoint: '',
@@ -791,6 +797,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const youtubeHideMusicVideos = ref(initial.youtubeHideMusicVideos)
   const neteaseAutoSourceSwitch = ref(initial.neteaseAutoSourceSwitch)
   const neteaseLocalSourceFallback = ref(initial.neteaseLocalSourceFallback)
+  const neteasePlayHistorySyncEnabled = ref(initial.neteasePlayHistorySyncEnabled)
+  const biliPlayHistorySyncEnabled = ref(initial.biliPlayHistorySyncEnabled)
   const bypassProxy = ref(initial.bypassProxy)
   const networkProxyEndpoint = ref(initial.networkProxyEndpoint)
   const networkDohEndpoint = ref(initial.networkDohEndpoint)
@@ -856,6 +864,7 @@ export const useSettingsStore = defineStore('settings', () => {
     internationalizationEnabled, exploreSearchHistoryEnabled,
     youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
     neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    neteasePlayHistorySyncEnabled, biliPlayHistorySyncEnabled,
     backgroundImageUri, backgroundImageBlur, backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur,
     enhancedAdvancedBlurRadius, devModeEnabled,
     logToFile, logLevel,
@@ -994,6 +1003,7 @@ export const useSettingsStore = defineStore('settings', () => {
     neteaseQuality, qqMusicQuality, youtubeQuality, biliQuality, bypassProxy, networkProxyEndpoint, networkDohEndpoint,
     youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
     neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    neteasePlayHistorySyncEnabled, biliPlayHistorySyncEnabled,
     internationalizationEnabled, exploreSearchHistoryEnabled, backgroundImageUri, backgroundImageBlur,
     backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur, enhancedAdvancedBlurRadius,
     devModeEnabled, logToFile, logLevel, maxCacheSize, downloadNameTemplate,
