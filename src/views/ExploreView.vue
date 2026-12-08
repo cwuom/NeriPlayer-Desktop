@@ -23,6 +23,8 @@ import { collectionWebUrl, type CollectionMenuTarget } from '@/utils/collectionL
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { biliCreatorStats } from '@/modules/search/creatorMeta'
 import { homeFeedItemToTrack, youtubeHomeItemKind } from '@/modules/youtube/youtubeHomeLayout'
+import { biliPlaylistRoute } from '@/modules/library/biliPlaylistReference'
+import { biliPlaylistWebUrl } from '@/components/library/favoriteLinks'
 
 const router = useRouter()
 const route = useRoute()
@@ -290,9 +292,22 @@ function openResult(item: ExploreItem) {
   openCollection(item)
 }
 
+/** 合集元数据缺名称时按 id 起名（对齐 Android explore_link_bili_playlist_fallback）：详情页没有名称就不能收藏 */
+function collectionName(item: ExploreCollection): string {
+  if (item.name || item.platform !== 'bilibili' || !item.collection_mid) return item.name
+  return t('explore.link_bili_playlist_fallback', { id: item.id })
+}
+
 function collectionRoute(item: ExploreCollection): RouteLocationRaw {
   if (item.kind === 'playlist') {
     if (item.platform === 'netease') return { name: 'netease-playlist', params: { id: item.id } }
+    // 合集分享链接解析出的是 UP 主合集，要带 mid 按空间归档分页，不能当收藏夹打开
+    if (item.platform === 'bilibili' && item.collection_mid) {
+      return biliPlaylistRoute({
+        id: item.id, kind: 'COLLECTION', mid: String(item.collection_mid), name: collectionName(item),
+        coverUrl: item.cover_url ?? '', trackCount: item.track_count, uploader: item.subtitle,
+      }) ?? { name: 'explore' }
+    }
     if (item.platform === 'bilibili') return { name: 'bili-playlist', params: { mediaId: item.id } }
     return { name: 'youtube-playlist', params: { browseId: item.id } }
   }
@@ -393,7 +408,9 @@ function openResultMenu(event: MouseEvent, item: ExploreItem) {
   else if (item.kind !== 'notice') {
     collectionMenuRef.value?.open(event, {
       route: collectionRoute(item),
-      webUrl: collectionWebUrl(item.platform, item.kind, item.id),
+      webUrl: item.platform === 'bilibili' && item.collection_mid
+        ? biliPlaylistWebUrl('COLLECTION', item.id, String(item.collection_mid))
+        : collectionWebUrl(item.platform, item.kind, item.id),
     })
   }
 }
@@ -560,7 +577,7 @@ onMounted(() => {
           @contextmenu="openResultMenu($event, item)"
         >
           <div class="result-cover" :class="{ round: item.kind === 'artist' }">
-            <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" loading="lazy">
+            <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" :thumbnail="[88, 88]" loading="lazy">
               <span class="material-symbols-rounded filled">{{ item.kind === 'song' ? 'music_note' : item.kind === 'artist' ? 'person' : 'queue_music' }}</span>
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">{{ item.kind === 'song' ? 'music_note' : item.kind === 'artist' ? 'person' : 'queue_music' }}</span>
@@ -571,7 +588,7 @@ onMounted(() => {
               <div class="result-meta">{{ item.artist }}<span v-if="item.album && !item.album.startsWith('Bilibili|')"> · {{ item.album }}</span></div>
             </template>
             <template v-else>
-              <div class="result-title">{{ item.name || t(item.kind === 'artist' ? 'explore.kind_artists' : 'explore.kind_playlists') }}</div>
+              <div class="result-title">{{ collectionName(item) || t(item.kind === 'artist' ? 'explore.kind_artists' : 'explore.kind_playlists') }}</div>
               <div class="result-meta">{{ collectionMeta(item) }}</div>
             </template>
           </div>
@@ -682,7 +699,7 @@ onMounted(() => {
             <div class="discovery-row">
               <div v-for="item in shelf.items" :key="item.id" class="discovery-card video" @click="playDiscoveryItem(item)" @contextmenu="trackMenuRef?.open($event, discoveryTrack(item))">
                 <div class="discovery-cover wide">
-                  <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" loading="lazy">
+                  <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" :thumbnail="[336, 189]" loading="lazy">
                     <span class="material-symbols-rounded filled">movie</span>
                   </BilibiliCoverImage>
                   <span v-else class="material-symbols-rounded filled">movie</span>

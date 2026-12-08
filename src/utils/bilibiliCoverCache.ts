@@ -44,6 +44,30 @@ export function normalizeCoverUrlForDisplay(rawUrl: string): string {
   return trimmed
 }
 
+/**
+ * B 站图床按显示尺寸取缩略图：拼上 @{w}w_{h}h_1c.webp，替换已有的 @ 处理参数并保留 query 与 hash；
+ * 其它来源原样返回（对齐 Android buildBiliThumbnailUrl）
+ */
+export function buildBiliThumbnailUrl(rawUrl: string, width: number, height: number): string {
+  const w = Math.round(width)
+  const h = Math.round(height)
+  if (!rawUrl.trim() || !(w > 0) || !(h > 0)) return rawUrl
+  const normalized = normalizeCoverUrlForDisplay(rawUrl)
+  let host: string
+  try {
+    host = new URL(normalized).hostname
+  } catch {
+    return rawUrl
+  }
+  if (!isAllowedImageHost(host, BILIBILI_IMAGE_DOMAINS)) return rawUrl
+  const suffixStart = normalized.search(/[?#]/)
+  const pathEnd = suffixStart >= 0 ? suffixStart : normalized.length
+  const path = normalized.slice(0, pathEnd)
+  const operationStart = path.lastIndexOf('@')
+  const source = operationStart > path.lastIndexOf('/') ? path.slice(0, operationStart) : path
+  return `${source}@${w}w_${h}h_1c.webp${normalized.slice(pathEnd)}`
+}
+
 export function normalizeBilibiliCoverUrl(rawUrl: string): string {
   const normalized = normalizeProxiedCoverUrl(rawUrl)
   if (!normalized) return ''

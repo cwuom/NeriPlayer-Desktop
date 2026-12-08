@@ -11,7 +11,7 @@ pub async fn crossfade_url(
     request_generation: u64,
     state: State<'_, AppState>,
 ) -> AppResult<u64> {
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &url)?;
     let data = download_url_bytes(&url, &state, "crossfade_url", request_generation).await?;
     ensure_playback_request(&state, request_generation)?;
     run_player_play(Arc::clone(&state.player), move |player| {
@@ -43,7 +43,7 @@ pub async fn crossfade_url_fast(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<u64> {
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &url)?;
     if stream_type == Some(YtStreamType::Hls) {
         let cache = playback_cache(
             &app,
@@ -111,7 +111,7 @@ pub async fn crossfade_url_streaming(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<u64> {
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &url)?;
     if stream_type == Some(YtStreamType::Hls) {
         let cache = playback_cache(
             &app,
@@ -318,7 +318,7 @@ pub async fn crossfade_file(
     request_generation: u64,
     state: State<'_, AppState>,
 ) -> AppResult<u64> {
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &path)?;
     run_player_play(Arc::clone(&state.player), move |player| {
         player.request_crossfade_file_with_hint(
             &path,

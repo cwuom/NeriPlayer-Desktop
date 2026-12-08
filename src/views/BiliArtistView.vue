@@ -233,7 +233,7 @@ onUnmounted(() => { generation++; contentsGeneration++; collectionGeneration++ }
         <div v-if="loadingContents && !contents" class="state-center"><span class="material-symbols-rounded spinning">progress_activity</span></div>
         <div v-else class="creator-content-list">
           <button v-for="content in visibleContents" :key="content.kind + content.id" class="creator-content-item" @click="loadCollection(content)">
-            <div class="creator-content-cover"><BilibiliCoverImage v-if="content.coverUrl" :src="content.coverUrl" loading="lazy" /><span v-else class="material-symbols-rounded">video_library</span></div>
+            <div class="creator-content-cover"><BilibiliCoverImage v-if="content.coverUrl" :src="content.coverUrl" :thumbnail="[112, 112]" loading="lazy" /><span v-else class="material-symbols-rounded">video_library</span></div>
             <div class="creator-content-info"><div class="creator-content-title">{{ content.name }}</div><div class="creator-content-meta">{{ t('player.track_count', { count: content.total }) }}</div></div>
             <span class="material-symbols-rounded creator-content-arrow">chevron_right</span>
           </button>
@@ -246,7 +246,7 @@ onUnmounted(() => { generation++; contentsGeneration++; collectionGeneration++ }
       <div v-if="loadingCollection && !collection" class="state-center"><span class="material-symbols-rounded spinning">progress_activity</span></div>
       <div class="track-list">
         <button v-for="(track, index) in activeTracks" :key="track.id" class="track-item" :class="{ active: player.currentTrack?.id === track.id }" @click="onTrackClick($event, () => playTrack(track))" @dblclick="onTrackDoubleClick($event, () => playTrack(track))" @contextmenu="trackMenuRef?.open($event, track)">
-          <span class="track-index">{{ index + 1 }}</span><div class="track-cover"><BilibiliCoverImage :src="track.coverUrl" loading="lazy"><span class="material-symbols-rounded filled">music_note</span></BilibiliCoverImage></div><div class="track-info"><div class="track-title">{{ track.title }}</div><div class="track-meta">{{ track.artist }}</div></div><span class="track-duration">{{ formatTrackDuration(track.durationMs) }}</span>
+          <span class="track-index">{{ index + 1 }}</span><div class="track-cover"><BilibiliCoverImage :src="track.coverUrl" :thumbnail="[88, 88]" loading="lazy"><span class="material-symbols-rounded filled">music_note</span></BilibiliCoverImage></div><div class="track-info"><div class="track-title">{{ track.title }}</div><div class="track-meta">{{ track.artist }}</div></div><span class="track-duration">{{ formatTrackDuration(track.durationMs) }}</span>
         </button>
       </div>
       <p v-if="!loadingCollection && !activeTracks.length" class="creator-empty">{{ t('player.artist_songs_empty') }}</p>

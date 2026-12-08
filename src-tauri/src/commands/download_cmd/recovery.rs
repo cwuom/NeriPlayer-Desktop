@@ -16,6 +16,11 @@ pub(super) struct Source {
     pub content_md5: Option<String>,
 }
 
+/// 分块传输中断：已落盘的前缀留给下一次接着下
+pub(super) const RANGE_INTERRUPTED: &str = "Download range interrupted:";
+/// 分块响应和直链对不上：前缀作废，刷新直链后从头下
+pub(super) const RANGE_INTEGRITY: &str = "Download range integrity:";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Retry {
     Stop,
@@ -44,7 +49,11 @@ pub(super) fn retry(error: &AppError) -> Retry {
         {
             return Retry::Refresh
         }
-        AppError::Other(message) if message.starts_with("Download stalled:") => {
+        AppError::Other(message)
+            if message.starts_with("Download stalled:")
+                || message.starts_with(RANGE_INTERRUPTED)
+                || message.starts_with(RANGE_INTEGRITY) =>
+        {
             return Retry::Refresh
         }
         _ => None,
@@ -53,6 +62,22 @@ pub(super) fn retry(error: &AppError) -> Retry {
         Some(403) => Retry::Playable,
         Some(401 | 408 | 409 | 410 | 416 | 425 | 429 | 500..=599) => Retry::Refresh,
         _ => Retry::Stop,
+    }
+}
+
+/// 传输中途断开、没拿到 HTTP 状态：直链本身没被拒。对齐 Android 只在拿到可刷新的状态码时才强刷 YouTube 来源，
+/// 重新解析出的直链换了节点、ei、mt 等参数，已下载的前缀就接不上了
+fn interrupted(error: &AppError) -> bool {
+    match error {
+        AppError::Network(_) => true,
+        AppError::Audio(message) => {
+            message.starts_with("HLS: request failed:")
+                || message.starts_with("HLS: response interrupted:")
+        }
+        AppError::Other(message) => {
+            message.starts_with("Download stalled:") || message.starts_with(RANGE_INTERRUPTED)
+        }
+        _ => false,
     }
 }
 
@@ -103,22 +128,36 @@ pub(super) async fn cancellable<T>(
     }
 }
 
-pub(super) async fn run<T, R, RF, D, DF>(
+/// 403 之后要不要放弃所有直链改走 HLS（对齐 Android shouldAvoidYouTubeDirectAfterForbidden）。
+/// 被拒的流已交回解析端时只是那个客户端往后排，其余直链还能用；
+/// 交不回去或同一次下载已经被拒过一次，才整体退到 HLS
+fn avoid_direct_after_forbidden(rejection_reported: bool, rejected_before: bool) -> bool {
+    !rejection_reported || rejected_before
+}
+
+/// `report_rejected` 把撞上 403 的链接交回解析端，返回是否已记录
+pub(super) async fn run<T, R, RF, D, DF, P>(
     initial: Source,
     cancel: Arc<AtomicBool>,
     delay_unit: Duration,
     mut resolve: R,
     mut download: D,
+    mut report_rejected: P,
 ) -> AppResult<T>
 where
     R: FnMut(bool) -> RF,
     RF: Future<Output = AppResult<Source>>,
     D: FnMut(Source) -> DF,
     DF: Future<Output = AppResult<T>>,
+    P: FnMut(&str) -> bool,
 {
     let mut source = initial;
     let mut avoid_direct = false;
+    let mut rejected_before = false;
+    // 原样重试过的直链，再断一次就刷新
+    let mut retried_as_is: Option<String> = None;
     for attempt in 0..4 {
+        let current = source.clone();
         let error = match cancellable(&cancel, download(source)).await {
             Ok(result) => return Ok(result),
             Err(error) => error,
@@ -127,14 +166,23 @@ where
         if policy == Retry::Stop || attempt == 3 {
             return Err(error);
         }
-        avoid_direct |= policy == Retry::Playable;
+        if policy == Retry::Playable {
+            avoid_direct |=
+                avoid_direct_after_forbidden(report_rejected(&current.url), rejected_before);
+            rejected_before = true;
+        }
         // 同一后台任务保留取消标志，刷新前释放旧 transfer 的临时文件
         cancellable(&cancel, async {
             tokio::time::sleep(delay_unit.saturating_mul(1 << attempt)).await;
             Ok(())
         })
         .await?;
-        source = cancellable(&cancel, resolve(avoid_direct)).await?;
+        source = if interrupted(&error) && retried_as_is.as_deref() != Some(current.url.as_str()) {
+            retried_as_is = Some(current.url.clone());
+            current
+        } else {
+            cancellable(&cancel, resolve(avoid_direct)).await?
+        };
     }
     unreachable!("the fourth attempt returns its result")
 }
@@ -240,6 +288,12 @@ mod tests {
             )),
             Retry::Refresh
         );
+        for prefix in [RANGE_INTERRUPTED, RANGE_INTEGRITY] {
+            assert_eq!(
+                retry(&AppError::Other(format!("{prefix} slice"))),
+                Retry::Refresh
+            );
+        }
         for error in [
             AppError::Api("HTTP 404".into()),
             AppError::Audio("Download MD5 mismatch".into()),
@@ -349,6 +403,7 @@ mod tests {
                     Ok(body)
                 }
             },
+            |_| panic!("an expired link is not a rejection"),
         )
         .await
         .unwrap();
@@ -393,6 +448,7 @@ mod tests {
                     }
                 }
             },
+            |_| panic!("an expired link is not a rejection"),
         )
         .await
         .unwrap();
@@ -404,7 +460,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn youtube_download_forbidden_switches_to_hls_and_keeps_retry_budget_bounded() {
+    async fn youtube_download_interruption_retries_the_same_link_once_before_refreshing() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let resolve_events = events.clone();
+        let download_events = events.clone();
+        let result = run(
+            initial(),
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+            move |avoid_direct| {
+                let events = resolve_events.clone();
+                async move {
+                    assert!(!avoid_direct);
+                    events.lock().unwrap().push("resolve".to_string());
+                    Ok(Source {
+                        url: "fixture:fresh".into(),
+                        ..initial()
+                    })
+                }
+            },
+            move |source| {
+                let events = download_events.clone();
+                async move {
+                    let mut events = events.lock().unwrap();
+                    events.push(source.url.clone());
+                    match events.len() {
+                        // 断在半路：原样重试才接得上已下载的前缀
+                        1 => Err(AppError::Other(format!("{RANGE_INTERRUPTED} slice"))),
+                        // 同一条又断：换一条直链
+                        2 => Err(AppError::Other(
+                            "Download stalled: no data received for 30s".into(),
+                        )),
+                        _ => Ok(source.url),
+                    }
+                }
+            },
+            |_| panic!("an interruption is not a rejection"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "fixture:fresh");
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["fixture:stale", "fixture:stale", "resolve", "fixture:fresh"]
+        );
+        assert!(!interrupted(&AppError::Api("HTTP 503".into())));
+        assert!(!interrupted(&AppError::Other(format!(
+            "{RANGE_INTEGRITY} total mismatch"
+        ))));
+        assert!(interrupted(&AppError::Audio(
+            "HLS: response interrupted: connection reset".into()
+        )));
+    }
+
+    #[tokio::test]
+    async fn youtube_download_unreported_forbidden_switches_to_hls_and_keeps_retry_budget_bounded()
+    {
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let downloads = count.clone();
         let result: AppResult<()> = run(
@@ -432,10 +543,51 @@ mod tests {
                     }
                 }
             },
+            |_| false,
         )
         .await;
         assert!(result.is_err());
         assert_eq!(count.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn youtube_download_reported_forbidden_keeps_direct_until_rejected_twice() {
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let resolves = Arc::new(Mutex::new(Vec::new()));
+        let reports = reported.clone();
+        let resolved = resolves.clone();
+        let result: AppResult<()> = run(
+            initial(),
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+            move |avoid_direct| {
+                let resolved = resolved.clone();
+                async move {
+                    let mut resolved = resolved.lock().unwrap();
+                    resolved.push(avoid_direct);
+                    Ok(Source {
+                        url: format!("fixture:direct-{}", resolved.len()),
+                        ..initial()
+                    })
+                }
+            },
+            |_| async { Err(AppError::Api("HTTP 403".into())) },
+            move |url| {
+                reports.lock().unwrap().push(url.to_string());
+                true
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        // 第一次被拒只让那个客户端往后排，仍可换别的直链；再被拒才整体退到 HLS
+        assert_eq!(*resolves.lock().unwrap(), [false, true, true]);
+        assert_eq!(
+            *reported.lock().unwrap(),
+            ["fixture:stale", "fixture:direct-1", "fixture:direct-2"]
+        );
+        assert!(!avoid_direct_after_forbidden(true, false));
+        assert!(avoid_direct_after_forbidden(true, true));
+        assert!(avoid_direct_after_forbidden(false, false));
     }
 
     #[tokio::test]
@@ -446,6 +598,7 @@ mod tests {
             Duration::ZERO,
             |_| async { panic!("integrity failure must not resolve a new stream") },
             |_| async { Err(AppError::Audio("Download duration is too short".into())) },
+            |_| panic!("integrity failure is not a rejection"),
         )
         .await;
         assert!(result.is_err());
@@ -456,6 +609,7 @@ mod tests {
             Duration::ZERO,
             |_| async { panic!("cancelled operation must not resolve") },
             |_| async { panic!("cancelled operation must not start transfer") },
+            |_| panic!("cancelled operation must not report"),
         )
         .await;
         assert!(result.is_err());

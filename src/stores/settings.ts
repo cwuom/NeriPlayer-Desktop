@@ -75,6 +75,8 @@ export interface AppSettings {
   crossfadeOutDuration: number
   keepProgress: boolean
   rememberLongFormProgress: boolean
+  /** 查询 BilibiliSponsorBlock 社区片段并自动跳过（Android bili_sponsor_block_enabled），会把 BV 号哈希前缀发给第三方，默认关 */
+  biliSponsorBlockEnabled: boolean
   keepPlaybackMode: boolean
   /** 播放超过 3 秒时「上一首」先回到本曲开头；关掉后总是直接切到上一首 */
   prevRestartsTrack: boolean
@@ -260,6 +262,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   crossfadeOutDuration: 500,
   keepProgress: true,
   rememberLongFormProgress: true,
+  biliSponsorBlockEnabled: false,
   keepPlaybackMode: true,
   prevRestartsTrack: true,
   doubleClickPlay: false,
@@ -738,6 +741,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const crossfadeOutDuration = ref(initial.crossfadeOutDuration)
   const keepProgress = ref(initial.keepProgress)
   const rememberLongFormProgress = ref(initial.rememberLongFormProgress)
+  const biliSponsorBlockEnabled = ref(initial.biliSponsorBlockEnabled)
   const keepPlaybackMode = ref(initial.keepPlaybackMode)
   const prevRestartsTrack = ref(initial.prevRestartsTrack)
   const doubleClickPlay = ref(initial.doubleClickPlay)
@@ -830,7 +834,8 @@ export const useSettingsStore = defineStore('settings', () => {
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     fadeInDuration, fadeOutDuration, crossfadeNext, crossfadeInDuration,
-    crossfadeOutDuration, keepProgress, rememberLongFormProgress, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+    crossfadeOutDuration, keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack,
+    doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation,
     showRomanization, lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs, cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset,
     amllTtmlOffset, biliCcSubtitleOffset, biliCcSubtitleEnabled, biliCcSubtitleLanguage, biliCcSubtitleAiFallback, coverStyle,
@@ -954,7 +959,7 @@ export const useSettingsStore = defineStore('settings', () => {
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn, fadeInDuration, fadeOutDuration,
     crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-    keepProgress, rememberLongFormProgress, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+    keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation, showRomanization,
     lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs,
     cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset, amllTtmlOffset,

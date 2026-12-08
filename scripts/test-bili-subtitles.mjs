@@ -53,11 +53,20 @@ await test('AI subtitle music-note decorations are stripped and note-only rows a
     row(0, 2, '♪ 苍山的月亮又圆了 ♪'), row(2, 3, '♪'), row(3, 4, ' ♫♬ '), row(4, 6, '♩洱海的风♩ 吹过来 ♪'), row(6, 8, '♪ 上句 ♪\n♪'),
   ])), [
     { startMs: 0, endMs: 2000, text: '苍山的月亮又圆了' },
-    { startMs: 4000, endMs: 6000, text: '洱海的风 吹过来' },
+    // 只去首尾音符，句中的属于正文（对齐 Android）
+    { startMs: 4000, endMs: 6000, text: '洱海的风♩ 吹过来' },
     { startMs: 6000, endMs: 8000, text: '上句' },
   ])
   const lines = s.alignBiliSubtitleLyrics(s.parseBiliSubtitleCues(payload([row(0, 2, '♪ 原文 ♪')])), s.parseBiliSubtitleCues(payload([row(0, 2, '♪ source ♪')])))
   assert.deepEqual(lines.map(line => [line.text, line.translation]), [['原文', 'source']])
+})
+
+await test('AI subtitle edge notes include emoji notes and their variation selectors but keep other emoji', () => {
+  // 移植自 Android BiliSubtitleParserTest「ai subtitle music notes around a line are dropped」
+  assert.deepEqual(s.parseBiliSubtitleCues(payload([
+    row(1, 2, '♪ 苍山的月亮又圆了 ♪'), row(2, 3, '♪'), row(3, 4, '♫♪ 啦啦♪啦 🎵'), row(4, 5, '♪ 第一行 ♪\n♪ 第二行 ♪'),
+    row(5, 6, '🎵️'), row(6, 7, '🎵️ 副歌 🎵️'), row(7, 8, '♪ 我爱你❤️ ♪'), row(8, 9, '🎶 🎵︎'),
+  ])).map(cue => cue.text), ['苍山的月亮又圆了', '啦啦♪啦', '第一行\n第二行', '副歌', '我爱你❤️'])
 })
 
 const align = (a, b) => s.alignBiliSubtitleLyrics(s.parseBiliSubtitleCues(payload(a)), s.parseBiliSubtitleCues(payload(b)))
@@ -112,6 +121,17 @@ await test('simultaneous consumers share requests and complete bilingual caption
   assert.equal(english.lines[0].translation, 'original')
   await r.loadBiliSubtitleLyrics({ ...track, id: 'bilibili:170001:33', album: 'Bilibili|33|BV1xx411c7mD' }, preferences)
   assert.equal(r.calls.filter(([command]) => command === 'get_bili_subtitle_tracks').length, 2, 'parts have separate cache entries')
+})
+await test('track requests carry the song name and legacy id hints used when the part is unknown', async () => {
+  const r = runtime(defaultHandler)
+  await r.loadBiliSubtitleTracks(track)
+  await r.loadBiliSubtitleTracks({ ...track, id: 'bilibili:1230002', album: '', title: 'Custom name', syncPayload: { name: 'song' } })
+  await r.loadBiliSubtitleTracks({ ...track, id: 'local:file', source: 'local', album: '', syncPayload: { channelId: 'bilibili', audioId: 170001 } })
+  assert.deepEqual(r.calls.map(([, args]) => args), [
+    { bvid: 'BV1xx411c7mD', avid: null, cid: 22, hints: { title: 'Video', legacyId: true } },
+    { bvid: '', avid: 1230002, cid: null, hints: { title: 'song', legacyId: true } },
+    { bvid: '', avid: 170001, cid: null, hints: { title: 'Video', legacyId: false } },
+  ])
 })
 await test('disabled subtitles issue no requests and login-required results are retryable', async () => {
   const r = runtime(() => ({ ...metadata([]), loginRequired: true }))

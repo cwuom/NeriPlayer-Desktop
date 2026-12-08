@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
+  buildBiliThumbnailUrl,
   normalizeCoverUrlForDisplay,
   normalizeProxiedCoverUrl,
   peekCoverImage,
@@ -14,6 +15,8 @@ defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<{
   src?: string | null
   alt?: string
+  /** 列表行按显示尺寸（设备像素）取 B 站缩略图，不拉原图；其它来源不受影响 */
+  thumbnail?: readonly [number, number]
 }>(), {
   src: '',
   alt: '',
@@ -25,7 +28,11 @@ const resolvedSrc = ref('')
 let resolveRequestToken = 0
 let renderRetryCount = 0
 
-watch(() => props.src, (src) => {
+const source = computed(() => props.src && props.thumbnail
+  ? buildBiliThumbnailUrl(props.src, ...props.thumbnail)
+  : props.src || '')
+
+watch(source, (src) => {
   resolveRequestToken++
   const proxiedUrl = normalizeProxiedCoverUrl(src || '')
   const cachedSrc = peekCoverImage(src || '')
@@ -79,7 +86,7 @@ async function loadCover(src: string, forceRefresh: boolean) {
 function handleError(event: Event) {
   const image = event.currentTarget as HTMLImageElement
   const failedSrc = image.getAttribute('src') || image.src
-  const proxiedUrl = normalizeProxiedCoverUrl(props.src || '')
+  const proxiedUrl = normalizeProxiedCoverUrl(source.value)
   if (failedSrc !== resolvedSrc.value) return
 
   log.warn('image failed:', {

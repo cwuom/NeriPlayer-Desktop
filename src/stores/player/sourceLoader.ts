@@ -9,6 +9,7 @@ import {
   playbackCacheReadCandidates,
   playbackCacheWriteOptions,
   playbackUrlResolver,
+  reportRejectedPlaybackStream,
   resolvePlaybackResult,
   selectPlaybackCandidate,
   type PlaybackCacheReadCandidate,
@@ -16,7 +17,7 @@ import {
   type PlaybackSourceSettings,
   type ResolvedPlaybackSource,
 } from '@/modules/playback/playbackSource'
-import { PlaybackFailure } from '@/modules/playback/playbackFailure'
+import { isForbiddenStreamError, keepForbiddenStreamError, PlaybackFailure } from '@/modules/playback/playbackFailure'
 import { playbackPrefetchManager } from '@/modules/playback/playbackPrefetch'
 import { recallPlayedQuality, rememberPlayedQuality } from '@/modules/playback/playedQualityMemory'
 import { shouldResolvePlaybackSourceInParallel, type PlaybackLoadStart } from '@/modules/playback/playbackRequest'
@@ -30,7 +31,7 @@ import {
   resolveBiliVideoSkipBvid,
   resolveBiliVideoSkipCid,
   resolveBiliVideoSkipTarget,
-  type BiliVideoSkipTarget,
+  type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
 import { createLogger } from '@/utils/logger'
@@ -156,7 +157,7 @@ export interface PlaybackSourceLoaderContext {
   rememberStreamQualities: (resolved: ResolvedPlaybackSource | null) => void
   resetDecodedAudioInfo: () => void
   readLocalAudioInfo: (path: string, requestGeneration: number) => void
-  applyResolvedBiliVideoSkipTarget: (track: TrackInfo, target: BiliVideoSkipTarget, requestGeneration: number) => void
+  applyResolvedBiliVideoSkipTarget: (track: TrackInfo, target: ResolvedBiliVideoTarget, requestGeneration: number) => void
   takePrefetchedPlaybackUrl: (track: TrackInfo) => ResolvedPlaybackSource | null
   playbackSourceSettings: () => PlaybackSourceSettings
   hasCompleteCachedAudio: (candidates: readonly PlaybackCacheReadCandidate[]) => Promise<boolean>
@@ -422,6 +423,8 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
               return duration
             } catch (error) {
               lastError = error
+              // 被远端拒绝的直链在随后的强制解析里交回后端，作废它的令牌
+              if (isForbiddenStreamError(error)) reportRejectedPlaybackStream(track, candidateUrl)
               tracePlaybackUi(
                 'backend_stream_failed',
                 track,
@@ -602,7 +605,7 @@ export async function playRemoteUrl(
         expectedContentMd5,
         streamType,
         requestGeneration,
-      })
+      }).catch((fastError: unknown) => { throw keepForbiddenStreamError(streamError, fastError) })
     }
   }
 
@@ -634,7 +637,7 @@ export async function playRemoteUrl(
       expectedContentMd5,
       streamType,
       requestGeneration,
-    })
+    }).catch((fastError: unknown) => { throw keepForbiddenStreamError(streamError, fastError) })
   }
 }
 

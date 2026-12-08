@@ -809,6 +809,23 @@ fn android_youtube_content_preferences_use_the_same_keys() {
 }
 
 #[test]
+fn android_bili_sponsor_block_switch_is_imported_with_its_android_key() {
+    use super::AndroidTypedSettings;
+    let android = AndroidTypedSettings {
+        booleans: [("bili_sponsor_block_enabled".into(), true)]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let mut settings = AppSettings::default();
+    assert!(!settings.bili_sponsor_block_enabled);
+
+    android.apply_to(&mut settings);
+
+    assert!(settings.bili_sponsor_block_enabled);
+}
+
+#[test]
 fn android_dynamic_color_maps_to_system_mode() {
     use super::AndroidTypedSettings;
     let android = AndroidTypedSettings {

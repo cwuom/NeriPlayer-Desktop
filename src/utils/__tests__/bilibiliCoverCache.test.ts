@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   BilibiliCoverCache,
+  buildBiliThumbnailUrl,
   normalizeBilibiliCoverUrl,
   normalizeCoverUrlForDisplay,
   normalizeProxiedCoverUrl,
@@ -196,6 +197,42 @@ describe('BilibiliCoverCache', () => {
   })
 })
 
+describe('buildBiliThumbnailUrl', () => {
+  // 移植自 Android BiliImageUrlTest
+  it('appends the thumbnail operation for Bilibili image hosts', () => {
+    expect(buildBiliThumbnailUrl(coverUrl('cover'), 192, 108)).toBe(
+      'https://i0.hdslb.com/bfs/archive/cover.jpg@192w_108h_1c.webp',
+    )
+    expect(buildBiliThumbnailUrl('https://p1.biliimg.com/cover.png', 128, 128)).toBe(
+      'https://p1.biliimg.com/cover.png@128w_128h_1c.webp',
+    )
+  })
+
+  it('replaces an existing operation and keeps the query and fragment', () => {
+    expect(buildBiliThumbnailUrl(
+      'https://i0.hdslb.com/bfs/archive/cover.jpg@640w_400h_1c.webp?foo=bar#preview', 320, 180,
+    )).toBe('https://i0.hdslb.com/bfs/archive/cover.jpg@320w_180h_1c.webp?foo=bar#preview')
+    // 路径里目录名带 @ 时不当成处理参数
+    expect(buildBiliThumbnailUrl('https://i0.hdslb.com/bfs/a@b/cover.jpg', 88, 88)).toBe(
+      'https://i0.hdslb.com/bfs/a@b/cover.jpg@88w_88h_1c.webp',
+    )
+  })
+
+  it('normalizes protocol-relative Bilibili images', () => {
+    expect(buildBiliThumbnailUrl('//i0.hdslb.com/bfs/archive/cover.jpg', 128, 128)).toBe(
+      'https://i0.hdslb.com/bfs/archive/cover.jpg@128w_128h_1c.webp',
+    )
+  })
+
+  it('leaves other hosts, invalid URLs and invalid sizes untouched', () => {
+    for (const url of ['https://example.com/cover.jpg?size=large', 'https://hdslb.com.evil.test/a.jpg', 'not a url', '']) {
+      expect(buildBiliThumbnailUrl(url, 192, 108)).toBe(url)
+    }
+    expect(buildBiliThumbnailUrl(coverUrl('cover'), 0, 108)).toBe(coverUrl('cover'))
+    expect(buildBiliThumbnailUrl(coverUrl('cover'), Number.NaN, 108)).toBe(coverUrl('cover'))
+  })
+})
+
 describe('BilibiliCoverImage component contract', () => {
   it('defers backend proxy work until a rendered image fails', () => {
     const componentSource = readFileSync(
@@ -206,5 +243,15 @@ describe('BilibiliCoverImage component contract', () => {
     expect(componentSource).not.toMatch(/void loadCover\(proxiedUrl, false\)/)
     expect(componentSource).toMatch(/const forceRefresh = renderRetryCount > 0/)
     expect(componentSource).toMatch(/void loadCover\(proxiedUrl, forceRefresh\)/)
+  })
+
+  it('applies the requested thumbnail before both direct rendering and the proxy fallback', () => {
+    const componentSource = readFileSync(
+      new URL('../../components/BilibiliCoverImage.vue', import.meta.url),
+      'utf8',
+    )
+    expect(componentSource).toMatch(/buildBiliThumbnailUrl\(props\.src, \.\.\.props\.thumbnail\)/)
+    expect(componentSource).toMatch(/watch\(source, /)
+    expect(componentSource).toMatch(/normalizeProxiedCoverUrl\(source\.value\)/)
   })
 })
