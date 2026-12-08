@@ -1,7 +1,8 @@
 //! 同一下载任务内的断点续传（对齐 Android AudioDownloadTransferPolicy 的续传校验）
 //!
 //! 重试或刷新直链后，上一次已写入的前缀先比资源（主机、路径、非易变参数），再要强 ETag 或同一媒体版本的
-//! googlevideo 签名直链才接着写；对不上就删掉从头下，绝不把不同版本的数据拼在一起
+//! googlevideo 签名直链才接着写；对不上就删掉从头下，绝不把不同版本的数据拼在一起。
+//! 强 ETag 只在同一资源内有效，跳转到别的目标时同样从头下
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +10,6 @@ use neri_common::error::{AppError, AppResult};
 use parking_lot::Mutex;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
 use reqwest::StatusCode;
-use tokio::io::AsyncSeekExt;
 
 use super::{parallel_range, recovery};
 
@@ -22,6 +22,8 @@ pub(super) struct Checkpoint {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub total: Option<u64>,
+    /// 整文件响应实际来自的地址（跟随跳转后）；分块下载靠签名直链校验，不记
+    pub served_from: Option<String>,
 }
 
 /// 一次下载任务各次尝试之间交接工作文件；任务结束时没被接走的一律删掉
@@ -223,6 +225,11 @@ impl DirectStart {
             Self::Complete { .. } => None,
         }
     }
+
+    /// 跟随跳转后实际给出内容的地址，留给下一次续传核对
+    pub fn served_from(&self) -> Option<String> {
+        self.response().map(|response| response.url().to_string())
+    }
 }
 
 pub(super) async fn start_direct(
@@ -262,13 +269,19 @@ pub(super) async fn start_direct(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let expected_total = |total: u64| checkpoint.total.is_none_or(|known| known == total);
+    // 同一入口可能跳到另一个目标，两边的 ETag 和总长碰巧一样也不是同一份文件
+    let same_target = checkpoint
+        .served_from
+        .as_deref()
+        .is_some_and(|recorded| same_resource(recorded, response.url().as_str()));
     match response.status() {
         StatusCode::PARTIAL_CONTENT => {
-            if let Some((start, _, total)) = content_range
+            if let Some((start, end, total)) = content_range
                 .as_deref()
                 .and_then(parallel_range::parse_content_range)
             {
-                if start == offset && expected_total(total) {
+                // 单响应续传只读这一个响应：节点只给了中间一段时剩下的拿不到，按整文件重下
+                if same_target && start == offset && end + 1 == total && expected_total(total) {
                     return Ok(DirectStart::Append {
                         response,
                         offset,
@@ -282,7 +295,7 @@ pub(super) async fn start_direct(
                 .as_deref()
                 .and_then(|value| value.trim().strip_prefix("bytes */"))
                 .and_then(|total| total.parse::<u64>().ok());
-            if total == Some(offset) && expected_total(offset) {
+            if same_target && total == Some(offset) && expected_total(offset) {
                 return Ok(DirectStart::Complete { offset });
             }
         }
@@ -333,7 +346,8 @@ pub(super) async fn keep_after_failure(
     true
 }
 
-/// 打开本次尝试的工作文件：要续传就接过上一次的前缀，否则删掉它从头写
+/// 打开本次尝试的工作文件：要续传就接过上一次的前缀，否则删掉它从头写。
+/// 从 slot 取走前缀到交给调用方之间不能有等待点：任务在那里被取消的话，接管的文件既不在 slot 里也没登记给调用方
 pub(super) async fn open_part(
     slot: &ResumeSlot,
     part: &Path,
@@ -352,13 +366,14 @@ pub(super) async fn open_part(
     }
     let parked = previous.map(|previous| previous.part);
     let adopted = (|| -> std::io::Result<std::fs::File> {
+        use std::io::Seek;
         let parked = parked
             .as_deref()
             .ok_or_else(|| std::io::Error::other("no recorded prefix"))?;
         if parked != part {
             std::fs::rename(parked, part)?;
         }
-        let file = std::fs::OpenOptions::new().write(true).open(part)?;
+        let mut file = std::fs::OpenOptions::new().write(true).open(part)?;
         if file.metadata()?.len() < offset {
             return Err(std::io::Error::other(
                 "recorded prefix is shorter than expected",
@@ -366,6 +381,7 @@ pub(super) async fn open_part(
         }
         // 只认记录里已刷盘的长度，后面没落盘的尾巴丢掉
         file.set_len(offset)?;
+        file.seek(std::io::SeekFrom::Start(offset))?;
         Ok(file)
     })();
     let file = adopted.map_err(|error| {
@@ -374,9 +390,7 @@ pub(super) async fn open_part(
         }
         AppError::Other(format!("{} {error}", recovery::RANGE_INTERRUPTED))
     })?;
-    let mut file = tokio::fs::File::from_std(file);
-    file.seek(std::io::SeekFrom::End(0)).await?;
-    Ok(file)
+    Ok(tokio::fs::File::from_std(file))
 }
 
 #[cfg(test)]
@@ -392,6 +406,7 @@ mod tests {
             etag: etag.map(str::to_owned),
             last_modified: None,
             total,
+            served_from: Some(url.into()),
         }
     }
 
@@ -533,15 +548,32 @@ mod tests {
     /// 每个请求带的 (Range, If-Range)
     type SeenHeaders = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
 
-    /// 整文件下载的假 CDN：带强 ETag，认 `Range: bytes=N-` 和 If-Range；第一次整文件响应传到一半断开
+    #[derive(Clone, Default)]
+    struct ServerOptions {
+        /// 每个 206 最多给这么多字节，模拟给区间封顶的 CDN
+        range_cap: Option<usize>,
+        /// 入口 `/audio.flac` 先 302 到这个路径
+        redirect_to: Option<Arc<Mutex<String>>>,
+    }
+
     fn spawn_etag_server(body: Vec<u8>, etag: Arc<Mutex<String>>) -> (String, SeenHeaders) {
+        spawn_etag_server_with(body, etag, ServerOptions::default())
+    }
+
+    /// 整文件下载的假 CDN：带强 ETag，认 `Range: bytes=N-` 和 If-Range；第一次整文件响应传到一半断开
+    fn spawn_etag_server_with(
+        body: Vec<u8>,
+        etag: Arc<Mutex<String>>,
+        options: ServerOptions,
+    ) -> (String, SeenHeaders) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/audio.flac", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
         std::thread::spawn(move || {
-            for (index, stream) in listener.incoming().enumerate() {
+            let mut truncated_once = false;
+            for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
                 let mut request = Vec::new();
                 let mut chunk = [0u8; 1024];
@@ -552,6 +584,19 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&request).to_string();
+                let path = text.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                if let Some(target) = options
+                    .redirect_to
+                    .as_ref()
+                    .filter(|_| path == "/audio.flac")
+                {
+                    let response = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        target.lock()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
                 let header = |name: &str| {
                     text.lines().find_map(|line| {
                         let (key, value) = line.split_once(':')?;
@@ -575,13 +620,14 @@ mod tests {
                     )
                     .into_bytes(),
                     Some(offset) => {
+                        let end = total.min(offset.saturating_add(options.range_cap.unwrap_or(total)));
                         let mut response = format!(
                             "HTTP/1.1 206 Partial Content\r\nETag: {current}\r\nContent-Range: bytes {offset}-{}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            total - 1,
-                            total - offset
+                            end - 1,
+                            end - offset
                         )
                         .into_bytes();
-                        response.extend_from_slice(&body[offset..]);
+                        response.extend_from_slice(&body[offset..end]);
                         response
                     }
                     None => {
@@ -589,7 +635,8 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nETag: {current}\r\nContent-Type: audio/flac\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
                         )
                         .into_bytes();
-                        let sent = if index == 0 { total / 2 } else { total };
+                        let sent = if truncated_once { total } else { total / 2 };
+                        truncated_once = true;
                         response.extend_from_slice(&body[..sent]);
                         response
                     }
@@ -617,6 +664,7 @@ mod tests {
             DirectStart::Complete { .. } => "complete",
         };
         let (etag, last_modified) = start.response().map(validators).unwrap_or_default();
+        let served_from = start.served_from();
         let (offset, total) = (start.offset(), start.total());
         let mut file = open_part(slot, part, offset).await?;
         let mut written = offset;
@@ -639,6 +687,7 @@ mod tests {
                         etag,
                         last_modified,
                         total,
+                        served_from,
                     };
                     assert!(keep_after_failure(slot, &error, Some(file), checkpoint).await);
                     return Err(error);
@@ -684,6 +733,7 @@ mod tests {
             etag: Some("\"v1\"".into()),
             last_modified: None,
             total: Some(body.len() as u64),
+            served_from: Some(url.clone()),
         });
         let (written, kind) = transfer_once(&slot, &client, &url, &second).await.unwrap();
         assert_eq!((written, kind), (body.len() as u64, "complete"));
@@ -713,6 +763,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_resume_answered_with_only_part_of_the_rest_restarts_the_whole_file() {
+        let body = (0..64 * 1024)
+            .map(|index| (index % 229) as u8)
+            .collect::<Vec<_>>();
+        let etag = Arc::new(Mutex::new("\"v1\"".to_string()));
+        let (url, requests) = spawn_etag_server_with(
+            body.clone(),
+            etag,
+            ServerOptions {
+                range_cap: Some(1024),
+                ..ServerOptions::default()
+            },
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let slot = ResumeSlot::default();
+        let part = root.path().join("audio.flac.part");
+        assert!(transfer_once(&slot, &client, &url, &part).await.is_err());
+        let parked = slot.peek().unwrap().part;
+        // 节点只给了 32768-33791：只追加这一段会在整文件长度上判成不完整并删掉前缀
+        let (written, kind) = transfer_once(&slot, &client, &url, &part).await.unwrap();
+        assert_eq!((written, kind), (body.len() as u64, "fresh"));
+        assert!(std::fs::read(&part).unwrap() == body);
+        assert!(!parked.exists());
+        assert_eq!(requests.lock()[1].0.as_deref(), Some("bytes=32768-"));
+        assert_eq!(requests.lock()[2].0, None);
+    }
+
+    #[tokio::test]
+    async fn a_resume_redirected_to_another_target_starts_over_even_with_the_same_etag() {
+        let body = (0..64 * 1024)
+            .map(|index| (index % 227) as u8)
+            .collect::<Vec<_>>();
+        let target = Arc::new(Mutex::new("/a.flac".to_string()));
+        let (url, _) = spawn_etag_server_with(
+            body.clone(),
+            Arc::new(Mutex::new("\"same\"".to_string())),
+            ServerOptions {
+                redirect_to: Some(Arc::clone(&target)),
+                ..ServerOptions::default()
+            },
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let root = tempfile::tempdir().unwrap();
+
+        // 入口还跳到同一个目标：照常续传
+        let slot = ResumeSlot::default();
+        let part = root.path().join("same.flac.part");
+        assert!(transfer_once(&slot, &client, &url, &part).await.is_err());
+        assert!(slot
+            .peek()
+            .unwrap()
+            .served_from
+            .unwrap()
+            .ends_with("/a.flac"));
+        let (written, kind) = transfer_once(&slot, &client, &url, &part).await.unwrap();
+        assert_eq!((written, kind), (body.len() as u64, "append"));
+        assert!(std::fs::read(&part).unwrap() == body);
+
+        // 入口改跳 /b：ETag 和总长碰巧一样也不能把 /b 的后半截拼到 /a 的前缀上
+        let slot = ResumeSlot::default();
+        let part = root.path().join("moved.flac.part");
+        slot.keep(Checkpoint {
+            part: {
+                std::fs::write(&part, &body[..1024]).unwrap();
+                part.clone()
+            },
+            bytes: 1024,
+            url: url.clone(),
+            etag: Some("\"same\"".into()),
+            last_modified: None,
+            total: Some(body.len() as u64),
+            served_from: Some(url.replace("/audio.flac", "/a.flac")),
+        });
+        let parked = slot.peek().unwrap().part;
+        *target.lock() = "/b.flac".into();
+        let (written, kind) = transfer_once(&slot, &client, &url, &part).await.unwrap();
+        assert_eq!((written, kind), (body.len() as u64, "fresh"));
+        assert!(std::fs::read(&part).unwrap() == body);
+        assert!(!parked.exists());
+    }
+
+    #[test]
+    fn adopting_a_prefix_never_yields_before_the_caller_owns_the_file() {
+        use futures_util::FutureExt;
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("song.m4a.part");
+        std::fs::write(&part, b"0123456789").unwrap();
+        let slot = ResumeSlot::default();
+        slot.keep(Checkpoint {
+            part: part.clone(),
+            bytes: 6,
+            url: "https://cdn.example/a.flac".into(),
+            etag: Some("\"v1\"".into()),
+            last_modified: None,
+            total: Some(10),
+            served_from: None,
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // 取消只会发生在等待点上：接管前缀一次轮询就完成，就不会留下 slot 和调用方都不认领的文件
+        let file = runtime.block_on(async {
+            open_part(&slot, &part, 6)
+                .now_or_never()
+                .expect("adopting a prefix must not wait")
+                .unwrap()
+        });
+        let mut file = file.try_into_std().unwrap();
+        std::io::Write::write_all(&mut file, b"X").unwrap();
+        drop(file);
+        assert_eq!(std::fs::read(&part).unwrap(), b"012345X");
+    }
+
+    #[tokio::test]
     async fn a_prefix_shorter_than_its_record_is_dropped_instead_of_resumed() {
         let root = tempfile::tempdir().unwrap();
         let part = root.path().join("song.m4a.part");
@@ -725,6 +891,7 @@ mod tests {
             etag: Some("\"v1\"".into()),
             last_modified: None,
             total: Some(20),
+            served_from: None,
         });
         let parked = slot.peek().unwrap().part;
         let error = open_part(&slot, &part, 10).await.unwrap_err();
@@ -747,6 +914,7 @@ mod tests {
             etag: Some("\"v1\"".into()),
             last_modified: None,
             total: Some(10),
+            served_from: None,
         });
         assert!(!part.exists(), "两次尝试之间前缀改用独立文件名");
         let parked = slot.peek().unwrap().part;
@@ -776,6 +944,7 @@ mod tests {
             etag: Some("\"v1\"".into()),
             last_modified: None,
             total: None,
+            served_from: None,
         });
         let parked = slot.peek().unwrap().part;
         drop(slot);

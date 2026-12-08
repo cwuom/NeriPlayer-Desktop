@@ -1316,6 +1316,7 @@ async fn perform_download(
         Some(response) => resume::validators(response),
         None => (None, None),
     };
+    let served_from = resp.as_ref().and_then(resume::DirectStart::served_from);
     let total_bytes = resp
         .as_ref()
         .map_or(parallel_total, resume::DirectStart::total);
@@ -1505,11 +1506,12 @@ async fn perform_download(
         }
         Err(error) => {
             // 同一任务的下一次尝试（重试或刷新直链后）从这里接着下
-            let (bytes, etag, last_modified) = match &parallel {
+            let (bytes, etag, last_modified, served_from) = match &parallel {
                 Some(job) => (
                     job.durable.load(Ordering::Acquire),
                     None,
                     job.last_modified.lock().clone(),
+                    None,
                 ),
                 None => (
                     file_size,
@@ -1517,6 +1519,7 @@ async fn perform_download(
                         .filter(|_| offset > 0)
                         .and_then(|previous| previous.etag)),
                     last_modified,
+                    served_from,
                 ),
             };
             let checkpoint = resume::Checkpoint {
@@ -1526,6 +1529,7 @@ async fn perform_download(
                 etag,
                 last_modified,
                 total: total_bytes,
+                served_from,
             };
             if resume::keep_after_failure(&resume, &error, file, checkpoint).await {
                 artifacts.part = None;
