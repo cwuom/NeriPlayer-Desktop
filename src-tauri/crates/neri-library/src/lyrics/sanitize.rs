@@ -394,10 +394,14 @@ fn is_lyric_promotion_text(text: &str) -> bool {
         .is_match(&text.trim().to_lowercase())
 }
 
+/// 声明和平台宣传语，不含角色署名
+pub(super) fn is_lyric_notice_or_promotion(text: &str) -> bool {
+    is_lyric_notice_text(text) || is_lyric_promotion_text(text)
+}
+
 /// 整首只剩这类声明（如「纯音乐，请欣赏」）时留着它，免得歌词页被清空；角色署名不在此列
 fn is_retained_notice_when_alone(text: &str) -> bool {
-    (is_lyric_notice_text(text) || is_lyric_promotion_text(text))
-        && !is_lyric_credit_metadata_line(text)
+    is_lyric_notice_or_promotion(text) && !is_lyric_credit_metadata_line(text)
 }
 
 /// 短标签和无分隔符的署名只在连续的制作信息块内过滤；声明和平台宣传语在任何位置都过滤
@@ -547,10 +551,15 @@ pub fn sanitize_matched_lines(
             .map(|line| line.text.as_str())
             .collect::<Vec<_>>(),
     );
-    let has_lyric = lines
-        .iter()
-        .zip(&credits)
-        .any(|(line, credit)| !credit && !line.text.trim().is_empty());
+    let context = SanitizeContext {
+        title: normalize_text(title),
+        artist_terms: artist_terms(artist),
+        album: normalize_text(album),
+    };
+    // 歌名歌手标题行随后会删掉，不算正文：只剩它和「纯音乐，请欣赏」时要留下的是声明
+    let has_lyric = lines.iter().zip(&credits).any(|(line, credit)| {
+        !credit && !line.text.trim().is_empty() && !is_song_identity_line(line, &context)
+    });
     if !has_lyric {
         for (credit, line) in credits.iter_mut().zip(&lines) {
             if is_retained_notice_when_alone(&line.text) {
@@ -586,11 +595,6 @@ pub fn sanitize_matched_lines(
             Some(line)
         })
         .collect();
-    let context = SanitizeContext {
-        title: normalize_text(title),
-        artist_terms: artist_terms(artist),
-        album: normalize_text(album),
-    };
     let count = lines.len();
     let keep: Vec<bool> = lines
         .iter()
@@ -1043,6 +1047,24 @@ mod tests {
                 "Adele"
             ),
             vec!["Hello - it's me", "I was wondering"]
+        );
+    }
+
+    #[test]
+    fn a_song_title_line_does_not_count_as_lyrics_next_to_a_lone_notice() {
+        assert_eq!(
+            sanitized(&["Song - Artist", "纯音乐，请欣赏"], "Song", "Artist"),
+            vec!["纯音乐，请欣赏"],
+            "标题行随后会删掉，留下的应是纯音乐提示"
+        );
+        assert_eq!(
+            sanitized(
+                &["Song - Artist", "纯音乐，请欣赏", "正文一", "正文二"],
+                "Song",
+                "Artist"
+            ),
+            vec!["正文一", "正文二"],
+            "有正文时提示和标题行照样删"
         );
     }
 

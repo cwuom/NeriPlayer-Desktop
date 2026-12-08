@@ -6,6 +6,8 @@ import {
   hasWordTimedEntries,
   lyricLineToLrc,
   lyricLineToYrc,
+  mergeParsedLyricsWithRomanization,
+  mergeParsedLyricsWithTranslations,
   resolveStoredLyricStateFromPayload,
   resolveStoredLyricText,
   toEditableLyricsText,
@@ -117,6 +119,44 @@ describe('filterLyricCreditMetadataLines', () => {
 
   it('still drops role credits even when they are also notices and nothing else is left', () => {
     expect(shownTexts(['作曲：张三', '版权所有：某唱片公司'])).toEqual([])
+  })
+
+  it('keeps a lone notice instead of the song title line that is removed afterwards', () => {
+    const track = { title: 'Song', artist: 'Artist' }
+    const shown = (texts: string[]) => filterLyricCreditMetadataLines(
+      texts.map((text, index) => ({ startMs: index * 1000, durationMs: 1000, text, words: [] })), track,
+    ).map(line => line.text)
+    expect(shown(['Song - Artist', '纯音乐，请欣赏'])).toEqual(['纯音乐，请欣赏'])
+    expect(shown(['Song - Artist', '纯音乐，请欣赏', '正文一', '正文二'])).toEqual(['正文一', '正文二'])
+  })
+})
+
+describe('secondary lyric alignment around notices', () => {
+  const timed = (rows: Array<[number, string]>): LyricLine[] =>
+    rows.map(([startMs, text]) => ({ startMs, durationMs: 2000, text, words: [] }))
+
+  it('drops the romanization and translation that belong to a removed promotion', () => {
+    const original = timed([[0, '酷狗音乐 就是歌多'], [2000, '你好'], [4000, '再见']])
+    const romanized = mergeParsedLyricsWithRomanization(
+      original, timed([[0, 'ku gou yin yue jiu shi ge duo'], [2000, 'ni hao'], [4000, 'zai jian']]),
+    )
+    expect(romanized.map(line => line.roman)).toEqual([undefined, 'ni hao', 'zai jian'])
+    const translated = mergeParsedLyricsWithTranslations(
+      original, timed([[0, 'Kugou Music has every song'], [2000, 'Hello'], [4000, 'Goodbye']]),
+    )
+    expect(translated.map(line => line.translation)).toEqual([undefined, 'Hello', 'Goodbye'])
+  })
+
+  it('still gives the secondary line to lyrics sharing the promotion timestamp', () => {
+    const original = timed([[0, '酷狗音乐 就是歌多'], [0, '你好']])
+    expect(mergeParsedLyricsWithRomanization(original, timed([[0, 'ni hao']])).map(line => line.roman))
+      .toEqual([undefined, 'ni hao'])
+  })
+
+  it('lets lines receive their secondary text when every original line is a notice', () => {
+    const original = timed([[0, '纯音乐，请欣赏']])
+    expect(mergeParsedLyricsWithTranslations(original, timed([[0, 'Instrumental, enjoy']])).map(line => line.translation))
+      .toEqual(['Instrumental, enjoy'])
   })
 })
 

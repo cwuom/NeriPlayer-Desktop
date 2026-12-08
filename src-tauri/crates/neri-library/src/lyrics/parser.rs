@@ -1,7 +1,8 @@
 // LRC / YRC 歌词解析器
-use super::sanitize::lyric_credit_metadata_mask;
+use super::sanitize::{is_lyric_notice_or_promotion, lyric_credit_metadata_mask};
 use regex::Regex;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,6 +283,30 @@ fn decide_translation_for_line(
     }
 }
 
+/// 原文里排除掉的声明、宣传语在副轨里常有同一时间戳的对应行（如宣传语的拼音），要一起丢掉，
+/// 否则它会顺延配给下一句正文，后面的副轨整体错位。同一时刻有正文时不丢；
+/// 角色署名不在此列，翻译轨时间戳不准时署名时刻的翻译仍要能落到下一句正文
+fn drop_secondary_lines_of_notices(
+    effective: &mut Vec<&LyricLine>,
+    lines: &[LyricLine],
+    excluded: &[bool],
+) {
+    let body_starts: HashSet<u64> = lines
+        .iter()
+        .zip(excluded)
+        .filter(|(_, excluded)| !**excluded)
+        .map(|(line, _)| line.start_ms)
+        .collect();
+    let notice_starts: HashSet<u64> = lines
+        .iter()
+        .zip(excluded)
+        .filter(|(line, excluded)| **excluded && is_lyric_notice_or_promotion(&line.text))
+        .map(|(line, _)| line.start_ms)
+        .filter(|start| !body_starts.contains(start))
+        .collect();
+    effective.retain(|line| !notice_starts.contains(&line.start_ms));
+}
+
 /// 翻译行 → 原文行下标，移植 Android matchTranslationsToLineIndices
 ///
 /// 按时间顺序双指针推进：先看区间重叠，再按 450ms / 2000ms 容差取比下一行更近的那行；
@@ -314,6 +339,7 @@ fn match_translations_to_line_indices(
     let candidates: Vec<usize> = if body.is_empty() {
         (0..lines.len()).collect()
     } else {
+        drop_secondary_lines_of_notices(&mut effective, lines, &credits);
         body
     };
     let spans: Vec<TimedSpan> = candidates
@@ -444,6 +470,54 @@ mod tests {
         );
         assert_eq!(lines[0].translation.as_deref(), Some("你好"));
         assert_eq!(lines[1].translation.as_deref(), Some("世界"));
+    }
+
+    #[test]
+    fn a_promotion_takes_its_own_romanization_out_of_the_alignment() {
+        let mut lines = parse_lrc("[00:00.00]酷狗音乐 就是歌多\n[00:02.00]你好\n[00:04.00]再见");
+        merge_roman(
+            &mut lines,
+            "[00:00.00]ku gou yin yue jiu shi ge duo\n[00:02.00]ni hao\n[00:04.00]zai jian",
+        );
+        merge_translation(
+            &mut lines,
+            "[00:00.00]Kugou Music has every song\n[00:02.00]Hello\n[00:04.00]Goodbye",
+        );
+        let aligned: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line.text.as_str(),
+                    line.roman.as_deref(),
+                    line.translation.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            aligned,
+            [
+                ("酷狗音乐 就是歌多", None, None),
+                ("你好", Some("ni hao"), Some("Hello")),
+                ("再见", Some("zai jian"), Some("Goodbye")),
+            ],
+            "宣传语的拼音和翻译不能顺延给下一句"
+        );
+
+        let mut lines = parse_lrc("[00:00.00]酷狗音乐 就是歌多\n[00:00.00]你好");
+        merge_roman(&mut lines, "[00:00.00]ni hao");
+        assert_eq!(
+            lines[1].roman.as_deref(),
+            Some("ni hao"),
+            "宣传语和正文同一时刻时副轨照常给正文"
+        );
+
+        let mut lines = parse_lrc("[00:00.00]纯音乐，请欣赏");
+        merge_translation(&mut lines, "[00:00.00]Instrumental, enjoy");
+        assert_eq!(
+            lines[0].translation.as_deref(),
+            Some("Instrumental, enjoy"),
+            "整首都是声明时原文行照常接收副轨"
+        );
     }
 
     #[test]
