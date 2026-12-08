@@ -540,6 +540,7 @@ async fn fetch_live(
         .iter()
         .filter_map(|value| value.to_str().ok().map(String::from))
         .collect::<Vec<_>>();
+    let host = response.url().host_str().unwrap_or_default().to_string();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if bytes.len().saturating_add(chunk.len()) > MAX_HTML_BYTES {
@@ -559,7 +560,7 @@ async fn fetch_live(
         ));
     }
     bootstrap.cookies = auth.map(|auth| auth.cookies.clone()).unwrap_or_default();
-    for cookie in super::session::parse_set_cookie_headers(&observed) {
+    for cookie in super::session::parse_set_cookie_headers(&observed, &host) {
         bootstrap
             .cookies
             .retain(|saved| saved.name != cookie.name || saved.domain != cookie.domain);

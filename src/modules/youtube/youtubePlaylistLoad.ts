@@ -26,12 +26,14 @@ export interface YouTubePlaylistCacheValue extends YouTubePlaylistSnapshot {
 export interface YouTubePlaylistRemoteDetail extends YouTubePlaylistSnapshot {
   /** 没翻到最后一页（首屏预览或续页中断） */
   incomplete: boolean
+  /** 完整响应确认歌单已被清空；残缺的空结果不算，不能用它顶掉缓存 */
+  confirmedEmpty?: boolean
 }
 
 export type YouTubePlaylistLoadOutcome =
   /** 6 小时内的缓存，没有发请求 */
   | 'fresh-cache'
-  /** 首屏已是全部曲目 */
+  /** 首屏已是全部曲目（含确认清空的歌单） */
   | 'preview-complete'
   /** 首屏签名与缓存一致，沿用缓存 */
   | 'cache-confirmed'
@@ -94,7 +96,7 @@ async function previewAgainstCache(
   } catch (error) {
     return { result: { outcome: 'cache-fallback', error } }
   }
-  if (!preview.incomplete && preview.tracks.length > 0) {
+  if (!preview.incomplete && (preview.tracks.length > 0 || preview.confirmedEmpty)) {
     loader.showRemote(preview, false)
     return { result: { outcome: 'preview-complete' } }
   }
@@ -115,7 +117,8 @@ async function previewWithoutCache(loader: YouTubePlaylistLoader): Promise<YouTu
 
 /** 续页中断时，已有的缓存曲目更多就继续沿用，不让一次分页失败把列表截短 */
 function cacheOutlastsFull(cached: YouTubePlaylistCacheValue, full: YouTubePlaylistRemoteDetail): boolean {
-  return full.tracks.length === 0 || (full.incomplete && cached.tracks.length > full.tracks.length)
+  if (full.tracks.length === 0) return !full.confirmedEmpty
+  return full.incomplete && cached.tracks.length > full.tracks.length
 }
 
 function fullLoadFailed(
@@ -141,7 +144,7 @@ async function loadFullPlaylist(
     loader.showCache(cached)
     return { outcome: 'cache-fallback' }
   }
-  if (previewShown && full.tracks.length === 0) return { outcome: 'preview-only' }
+  if (previewShown && full.tracks.length === 0 && !full.confirmedEmpty) return { outcome: 'preview-only' }
   loader.showRemote(full, false)
   return { outcome: 'full' }
 }

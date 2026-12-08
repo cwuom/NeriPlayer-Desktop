@@ -25,11 +25,13 @@ import {
 import {
   playlistDetailCacheKey,
   readPlaylistDetailCache,
+  replacePlaylistDetailCache,
   writePlaylistDetailCache,
 } from '@/modules/library/playlistDetailCache'
 import { recordPlaylistOpen, youtubePlaylistIdFromBrowseId } from '@/modules/library/playlistUsage'
 import { usePlaylistFavorite } from '@/composables/usePlaylistFavorite'
 import {
+  isYouTubePlaylistConfirmedEmpty,
   isYouTubePlaylistIncomplete,
   parseYouTubePlaylistDetailTracks,
   parseYouTubePlaylistMeta,
@@ -153,7 +155,12 @@ function applyPlaylistMeta(meta: ReturnType<typeof parseYouTubePlaylistMeta>) {
 async function fetchRemoteDetail(browseId: string, maxPages?: number): Promise<YouTubePlaylistRemoteDetail> {
   const data = await invoke<unknown>('get_youtube_playlist_detail', { browseId, maxPages })
   const meta = parseYouTubePlaylistMeta(data)
-  return { ...meta, ...parseYouTubePlaylistDetailTracks(data, { browseId }), incomplete: isYouTubePlaylistIncomplete(data) }
+  return {
+    ...meta,
+    ...parseYouTubePlaylistDetailTracks(data, { browseId }),
+    incomplete: isYouTubePlaylistIncomplete(data),
+    confirmedEmpty: isYouTubePlaylistConfirmedEmpty(data),
+  }
 }
 
 function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string, cacheKey: string, playlistId: string) {
@@ -167,7 +174,12 @@ function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string
     if (firstCover) coverUrl.value = firstCover
   }
   isLoading.value = false
-  if (detail.incomplete || detail.tracks.length === 0) return
+  if (detail.incomplete) return
+  if (detail.tracks.length === 0) {
+    // 歌单确实清空了就删掉旧缓存，免得重开时又恢复已删除的曲目
+    if (detail.confirmedEmpty) void replacePlaylistDetailCache(cacheKey, { tracks: [] })
+    return
+  }
   writePlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey, youtubePlaylistCacheValue({
     playlistName: playlistName.value,
     subtitle: subtitle.value,

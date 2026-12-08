@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   extractTrackVideoId,
+  isYouTubePlaylistConfirmedEmpty,
   isYouTubePlaylistIncomplete,
   parseYouTubeHomeFeed,
   parseYouTubeLibraryPlaylists,
@@ -407,6 +408,22 @@ describe('parseYouTubePlaylistTrackCount', () => {
   })
 })
 
+describe('isYouTubePlaylistConfirmedEmpty', () => {
+  it('only trusts a complete page whose header declares no tracks', () => {
+    const emptied = albumDetailRoot({ playlistId: 'PLemptied', rows: [] })
+    expect(isYouTubePlaylistConfirmedEmpty(emptied)).toBe(true)
+    // 续页中断、缺页头或页头声明了曲目却一首没解析出来，都更像响应残缺
+    expect(isYouTubePlaylistConfirmedEmpty({ ...emptied, _neriContinuationIncomplete: true })).toBe(false)
+    expect(isYouTubePlaylistConfirmedEmpty({})).toBe(false)
+    const declared = albumDetailRoot({ playlistId: 'PLbroken', rows: [] })
+    const header = declared.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.sectionListRenderer
+      .contents[0].musicResponsiveHeaderRenderer as Record<string, unknown>
+    header.secondSubtitle = { runs: [{ text: '12 songs' }] }
+    expect(isYouTubePlaylistConfirmedEmpty(declared)).toBe(false)
+    expect(isYouTubePlaylistConfirmedEmpty(albumDetailRoot({ playlistId: 'PLfull', rows: [albumTrackRow('v1', 'One')] }))).toBe(false)
+  })
+})
+
 describe('shared parser wiring', () => {
   it('is used by YouTubePlaylistView and the recommend store', () => {
     const viewSource = readFileSync(
@@ -415,6 +432,9 @@ describe('shared parser wiring', () => {
     )
     expect(viewSource).toMatch(/parseYouTubePlaylistDetailTracks/)
     expect(viewSource).toMatch(/parseYouTubePlaylistMeta/)
+    // 确认清空时删掉旧缓存，重开不能恢复已删除的曲目
+    expect(viewSource).toMatch(/confirmedEmpty: isYouTubePlaylistConfirmedEmpty\(data\)/)
+    expect(viewSource).toMatch(/if \(detail\.confirmedEmpty\) void replacePlaylistDetailCache\(cacheKey, \{ tracks: \[\] \}\)/)
 
     const recommendSource = readFileSync(
       new URL('../../../stores/recommend.ts', import.meta.url),
