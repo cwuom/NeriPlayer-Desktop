@@ -156,6 +156,8 @@ pub struct FallbackHttp {
     routes: &'static RouteMemory,
     /// 构造时路由记忆的代次；客户端是按当时的代理设置建的
     route_epoch: u64,
+    /// 先试最近一次实际走通的路由，见 [`FallbackHttp::following_last_worked_route`]
+    follow_last_worked: bool,
 }
 
 impl FallbackHttp {
@@ -167,6 +169,7 @@ impl FallbackHttp {
             target,
             routes: &ROUTE_MEMORY,
             route_epoch: ROUTE_MEMORY.epoch(),
+            follow_last_worked: false,
         }
     }
 
@@ -190,6 +193,23 @@ impl FallbackHttp {
     pub fn with_route_epoch(mut self, epoch: u64) -> Self {
         self.route_epoch = epoch;
         self
+    }
+
+    /// 取流用：先试该平台最近一次实际走通的路由，与 [`prefers_fallback_route`] 选直链客户端同一规则
+    ///
+    /// HLS 清单和分片与直链一样绑定解析时的出口。按 API 记忆的有效期回头先试主路由的话，播放途中
+    /// 就会换出口，CDN 回 403 不算传输失败，不会再换回来
+    pub fn following_last_worked_route(mut self) -> Self {
+        self.follow_last_worked = true;
+        self
+    }
+
+    fn starts_on_fallback(&self) -> bool {
+        if self.follow_last_worked {
+            self.routes.last_worked_on_fallback(self.target)
+        } else {
+            self.routes.prefers_fallback(self.target, Instant::now())
+        }
     }
 
     /// 主客户端，供不需要兜底或需要自行构造请求的调用方使用
@@ -294,7 +314,7 @@ impl FallbackHttp {
             return Ok((response, Route::Primary));
         };
         let mut order = [(Route::Primary, &self.primary), (Route::Fallback, fallback)];
-        if self.routes.prefers_fallback(self.target, Instant::now()) {
+        if self.starts_on_fallback() {
             order.reverse();
         }
         let [(first, first_client), (second, second_client)] = order;
@@ -979,6 +999,38 @@ mod tests {
         assert!(routes.prefers_fallback("route-test", Instant::now()));
         assert!(routes.last_worked_on_fallback("route-test"));
         assert_eq!(live_hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn stream_channels_stay_on_the_route_that_last_worked_after_the_api_memory_expires() {
+        // 主路由能到 CDN，但出口不同，签名绑定解析时出口的地址回 403
+        let (other_exit, other_exit_hits) = mock_server("403 Forbidden").await;
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        let resolved_at = Instant::now()
+            .checked_sub(ROUTE_MEMORY_TTL + Duration::from_secs(1))
+            .unwrap();
+        routes.remember("route-test", true, routes.epoch(), resolved_at);
+        routes.worked("route-test", Route::Fallback, routes.epoch());
+        let channel = || {
+            FallbackHttp::with_fallback(&routed_through(&other_exit), &client(), "route-test")
+                .with_routes(routes)
+        };
+
+        // API 请求的记忆过期了，照常回头先试主路由
+        let api = channel().send(|client| client.get(&url)).await.unwrap();
+        assert_eq!(api.status(), StatusCode::FORBIDDEN);
+        assert_eq!(other_exit_hits.load(Ordering::SeqCst), 1);
+
+        routes.worked("route-test", Route::Fallback, routes.epoch());
+        let stream = channel().following_last_worked_route();
+        for _ in 0..2 {
+            let segment = stream.send(|client| client.get(&url)).await.unwrap();
+            assert!(segment.status().is_success());
+        }
+        assert_eq!(other_exit_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+        assert!(routes.last_worked_on_fallback("route-test"));
     }
 
     #[tokio::test]

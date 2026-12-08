@@ -434,7 +434,7 @@ describe('shared parser wiring', () => {
     expect(viewSource).toMatch(/parseYouTubePlaylistMeta/)
     // 确认清空时删掉旧缓存，重开不能恢复已删除的曲目
     expect(viewSource).toMatch(/confirmedEmpty: isYouTubePlaylistConfirmedEmpty\(data\)/)
-    expect(viewSource).toMatch(/if \(!detail\.confirmedEmpty\) return\n[^\n]*\n\s*void replacePlaylistDetailCache\(cacheKey, \{ tracks: \[\] \}\)/)
+    expect(viewSource).toMatch(/if \(!detail\.confirmedEmpty\) return\n[^\n]*\n\s*if \(cacheKey\) void replacePlaylistDetailCache\(cacheKey, \{ tracks: \[\] \}\)/)
     // 确认清空后收藏快照也要同步，不能留着旧曲目
     expect(viewSource).toMatch(/\}\n\s*\/\/ 离场动画期间[^\n]*\n\s*if \(route\.params\.browseId === browseId\) syncFavorite\(\)/)
 

@@ -191,5 +191,63 @@ await test('a failed section request from an old YouTube route does not toast on
   } finally { page.stop() }
 })
 
+// 内容过滤可能把整页滤空却保留下一页 token：加载更多要翻过空页，不能原地重复请求同一页
+await test('YouTube load-more advances through pages emptied by content filters', async () => {
+  const page = await mountPage('YouTubeArtistView.vue', { browseId: 'UC_artist' })
+  try {
+    page.pending[0].resolve(youtubeDetail()); await settle()
+    const load = page.bindings.loadSection(section)
+    page.pending[1].resolve({ items: [], continuation: 'filtered-next' }); await settle()
+    assert.equal(page.calls.length, 3, 'an empty filtered page must lead to the next page')
+    assert.equal(page.calls[2].input.continuation, 'filtered-next')
+    const later = { videoId: 'later', kind: 'song', title: 'Later' }
+    page.pending[2].resolve({ items: [later], continuation: 'after-later' }); await load
+    assert.deepEqual(page.errors, [])
+    const saved = Object.values(page.bindings.sectionPages.value)[0]
+    assert.equal(saved.continuation, 'after-later')
+    assert.deepEqual(saved.items.map(entry => entry.videoId), ['later'])
+  } finally { page.stop() }
+})
+
+await test('YouTube load-more stops when filtered-empty pages cycle back to a visited token', async () => {
+  const page = await mountPage('YouTubeArtistView.vue', { browseId: 'UC_artist' })
+  try {
+    page.pending[0].resolve(youtubeDetail()); await settle()
+    const load = page.bindings.loadSection(section)
+    page.pending[1].resolve({ items: [], continuation: 'a' }); await settle()
+    page.pending[2].resolve({ items: [], continuation: 'b' }); await settle()
+    page.pending[3].resolve({ items: [], continuation: 'a' }); await load
+    assert.equal(page.calls.length, 4, 'a token cycle must not keep requesting')
+    assert.equal(page.errors.length, 1)
+    assert.equal(page.bindings.sectionLoading.value, '')
+  } finally { page.stop() }
+})
+
+await test('YouTube load-more gives up after a bounded run of filtered-empty pages', async () => {
+  const page = await mountPage('YouTubeArtistView.vue', { browseId: 'UC_artist' })
+  try {
+    page.pending[0].resolve(youtubeDetail()); await settle()
+    const load = page.bindings.loadSection(section)
+    for (let index = 1; index <= 11; index++) {
+      page.pending[index].resolve({ items: [], continuation: `empty-${index}` }); await settle()
+    }
+    await load
+    assert.equal(page.calls.length, 12, 'one load-more skips at most ten empty pages after the first')
+    assert.equal(page.errors.length, 1)
+  } finally { page.stop() }
+})
+
+await test('YouTube section playback reaches tracks after a filtered-empty page', async () => {
+  const page = await mountPage('YouTubeArtistView.vue', { browseId: 'UC_artist' })
+  try {
+    page.pending[0].resolve(youtubeDetail()); await settle()
+    const play = page.bindings.playSection(section)
+    page.pending[1].resolve({ items: [], continuation: 'filtered-next' }); await settle()
+    page.pending[2].resolve({ items: [item], continuation: '' }); await play
+    assert.deepEqual(page.errors, [])
+    assert.equal(page.played.length, 1)
+  } finally { page.stop() }
+})
+
 if (failed) process.exitCode = 1
 console.log(`Artist request-state regressions: ${total - failed} passed, ${failed} failed`)

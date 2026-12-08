@@ -177,6 +177,12 @@ impl HttpClients {
         neri_platform::api::transport::FallbackHttp::with_fallback(primary, fallback, target)
     }
 
+    /// HLS 地址和直链一样由 YouTube 播放解析签出，播放途中也要沿用解析实际走通的路由
+    fn hls(&self) -> neri_platform::api::transport::FallbackHttp {
+        self.pair(|clients| &clients.hls, "youtube-playback")
+            .following_last_worked_route()
+    }
+
     fn transport(&self, target: &'static str) -> neri_platform::api::transport::FallbackHttp {
         let clients = self.clients.read();
         neri_platform::api::transport::FallbackHttp::with_fallback(
@@ -320,8 +326,7 @@ impl AppState {
     }
 
     pub fn hls_transport(&self) -> neri_platform::api::transport::FallbackHttp {
-        // HLS 地址和直链一样由 YouTube 播放解析签出，要沿用它实际走通的路由
-        self.net.pair(|clients| &clients.hls, "youtube-playback")
+        self.net.hls()
     }
 
     pub fn subtitle_transport(&self) -> neri_platform::api::transport::FallbackHttp {
@@ -554,6 +559,55 @@ mod tests {
             ]
         );
         assert_eq!(fallback_lines.lock().len(), 2);
+    }
+
+    /// 读完请求头就断开的代理：请求级失败，与出口无关
+    async fn hang_up_proxy() -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0_u8; 1024];
+                let _ = socket.read(&mut buffer).await;
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn hls_requests_stay_on_the_route_the_playback_resolution_worked_on() {
+        let _routes = ROUTE_MEMORY.lock().await;
+        forget_routes();
+        let hang_up = hang_up_proxy().await;
+        let (primary, primary_lines) = recording_proxy().await;
+        let (fallback, fallback_lines) = recording_proxy().await;
+        let clients = clients();
+        {
+            let mut set = clients.clients.write();
+            set.api = [through(hang_up), through(fallback)];
+            set.hls = [through(primary), through(fallback)];
+        }
+        // 解析请求在主路由上被断开、兜底走通：不算主路由不通，API 下次仍先试主路由，
+        // 但签出的 HLS 地址绑的是兜底出口
+        clients
+            .transport("youtube-playback")
+            .send(|client| client.get("http://www.youtube.com/youtubei/v1/player"))
+            .await
+            .unwrap();
+
+        let segment = "http://rr1.googlevideo.com/videoplayback/seg.ts";
+        clients
+            .hls()
+            .send(|client| client.get(segment))
+            .await
+            .unwrap();
+
+        assert!(primary_lines.lock().is_empty());
+        assert_eq!(
+            fallback_lines.lock().last().map(String::as_str),
+            Some("GET http://rr1.googlevideo.com/videoplayback/seg.ts HTTP/1.1")
+        );
+        forget_routes();
     }
 
     /// 客户端发出的 TLS ClientHello；本地服务读完就断开，握手不会完成
