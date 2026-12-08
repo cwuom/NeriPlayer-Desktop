@@ -59,7 +59,10 @@ async function runtime(cache = null) {
     '@/modules/library/biliLibraryPlaylists': biliLibraryPlaylists,
     '@/utils/neteaseCover': { resolveNeteaseCover: (...values) => values.find(value => typeof value === 'string' && value) || '' },
     '@/modules/youtube/youtubePlaylistParse': {
-      parseYouTubeLibraryPlaylists: data => data.playlists, parseYouTubeHomeFeed: () => [],
+      parseYouTubeLibraryPlaylists: data => data.playlists,
+    },
+    '@/modules/youtube/youtubeHomePaging': {
+      toYoutubeHomePage: () => ({ shelves: [], next: null }), appendYoutubeHomeShelves: shelves => shelves, youtubeHomeRequestIdentity: () => '',
     },
   })
   pinia.setActivePinia(pinia.createPinia())

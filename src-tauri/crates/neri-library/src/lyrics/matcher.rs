@@ -553,7 +553,10 @@ impl LyricMatcher {
                 async move {
                     log_failure(
                         "youtube search",
-                        client.search_tracks_of(&query, false).await,
+                        client
+                            .search_tracks_page(&query, false, None)
+                            .await
+                            .map(|page| page.items),
                     )
                 }
             },

@@ -1,11 +1,15 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/types/track'
-import type { BiliVideoSkipTarget } from './biliVideoSkip'
+import type { ResolvedBiliVideoTarget } from './biliVideoSkip'
 import { trustedInboundStreamUrls } from './streamTrust'
 import {
   BILI_VIDEO_INFO_UNAVAILABLE,
+  isRetryablePlaybackFailure,
   PlaybackFailure,
+  poTokenUnavailableCode,
   retrySongUrlResolution,
+  SONG_URL_RETRY_COUNT,
+  type PlaybackFailureKind,
   type PlaybackFailureReason,
 } from './playbackFailure'
 
@@ -48,7 +52,7 @@ export interface ResolvedPlaybackSource {
   candidateDetails?: PlaybackCandidateDetails[]
   streamType?: 'direct' | 'hls'
   durationMs?: number
-  biliVideoSkipTarget?: BiliVideoSkipTarget
+  biliVideoSkipTarget?: ResolvedBiliVideoTarget
   mimeType?: string
   expectedContentLength?: number
   expectedContentMd5?: string
@@ -69,7 +73,7 @@ export type PlaybackResolution =
   | ResolvedPlaybackSource
   | { type: 'waiting_for_authoritative_stream' }
   | { type: 'requires_login'; message?: string }
-  | { type: 'failure'; message: string; retryable: boolean; reason?: PlaybackFailureReason }
+  | { type: 'failure'; message: string; retryable: boolean; reason?: PlaybackFailureReason; failureKind?: PlaybackFailureKind }
 
 export interface PlaybackResolveOptions {
   forceRefresh?: boolean
@@ -81,6 +85,8 @@ export interface PlaybackResolveOptions {
   preferM4a?: boolean
   /** 前台接管时传 true，按当前播放需求判断，避免清预取误取消正在播放的请求 */
   shouldContinue?: (foreground?: boolean) => boolean
+  /** 失败后最多再试几次，默认 SONG_URL_RETRY_COUNT；预取只给 1 次 */
+  retryCount?: number
 }
 
 export interface PlaybackCacheWriteOptions {
@@ -180,7 +186,7 @@ export interface PlaybackCandidateDetails {
   expectedContentLength?: number
   streamType?: 'direct' | 'hls'
   durationMs?: number
-  biliVideoSkipTarget?: BiliVideoSkipTarget
+  biliVideoSkipTarget?: ResolvedBiliVideoTarget
 }
 
 export function getPlaybackSourceKind(track: TrackInfo): PlaybackSourceKind | null {
@@ -319,6 +325,7 @@ export class PlaybackUrlResolver {
   private readonly inFlight = new Map<string, {
     promise: Promise<PlaybackResolution>
     requestGeneration?: number
+    retryCount: number
     isActive: () => boolean
     retain: () => void
   }>()
@@ -349,6 +356,7 @@ export class PlaybackUrlResolver {
       + (options.avoidDirect ? '|hls' : '') + (options.allowFallback === false ? '|original' : '')
       + (options.preferM4a ? '|m4a' : '')
     if (options.forceRefresh) this.cache.delete(cacheKey)
+    const retryCount = options.retryCount ?? SONG_URL_RETRY_COUNT
 
     if (!options.forceRefresh && !options.avoidDirect && isDirectStreamUrl(track.audioUrl)) {
       const directUrl = track.audioUrl.trim()
@@ -371,7 +379,8 @@ export class PlaybackUrlResolver {
       })
     }
 
-    if (!options.forceRefresh) {
+    // 接管的预取失败后要按本次请求的预算重新解析，期间别的请求可能已缓存结果或接着解析，所以回头再查一遍
+    while (!options.forceRefresh) {
       const cached = this.cache.get(cacheKey)
       if (cached) {
         if (cached.expiresAt > Date.now()) return cached.result
@@ -380,10 +389,20 @@ export class PlaybackUrlResolver {
       // 未作废的无代际预取可以被前台接管，避免切歌时重复完整的换源搜索；
       // 带代际的请求只能共享同一代际，旧代际的请求随时会被后端作废
       const existing = this.inFlight.get(cacheKey)
-      if (existing?.isActive() && (existing.requestGeneration === undefined || existing.requestGeneration === options.requestGeneration)) {
-        if (!options.shouldContinue) existing.retain()
-        return existing.promise
+      if (!existing?.isActive() || (existing.requestGeneration !== undefined && existing.requestGeneration !== options.requestGeneration)) break
+      if (!options.shouldContinue) existing.retain()
+      const joined = await existing.promise
+      if (existing.retryCount >= retryCount || joined.type !== 'failure') return joined
+      // 预取只给了 1 次重试：只沿用它确认的服务端拒绝，其余失败重新解析（对齐 Android consume）。
+      // 换账号会 clear、换源开关会换键，前提变了的预取已作废成 superseded，到这里的拒绝仍然成立
+      if (joined.failureKind === 'definitive') {
+        // 预取查过本地之后扫描可能刚补上文件，交出拒绝前再查一次本地匹配
+        const local = adapter.kind === 'netease' && options.allowFallback !== false
+          ? await resolveNeteaseLocalFallback(track, resolvedSettings, options).catch(() => null)
+          : null
+        return local ?? joined
       }
+      if (!isRetryablePlaybackFailure(joined)) return joined
     }
 
     let retained = !options.shouldContinue
@@ -401,6 +420,7 @@ export class PlaybackUrlResolver {
       .catch(error => classifyPlaybackError(error))
     // 重试整体留在同一个 in-flight 条目里：并发请求共享结果，缓存被清空或强制刷新取代后停止
     const pending: Promise<PlaybackResolution> = Promise.resolve().then(() => retrySongUrlResolution(attempt, {
+      retryCount,
       delay: this.retryDelay,
       shouldContinue: isActive,
     }))
@@ -423,7 +443,7 @@ export class PlaybackUrlResolver {
       })
 
     this.inFlight.set(cacheKey, {
-      promise: pending, requestGeneration: options.requestGeneration,
+      promise: pending, requestGeneration: options.requestGeneration, retryCount,
       isActive, retain: () => { retained = true },
     })
     return pending
@@ -598,11 +618,15 @@ function stablePlaybackCacheKey(
   return cid ? `${base}-${cid}-${normalizedQuality}` : `${base}-${normalizedQuality}`
 }
 
+function isGoogleVideoHost(hostname: string): boolean {
+  return hostname === 'googlevideo.com' || hostname.endsWith('.googlevideo.com')
+}
+
 function sharedStreamType(kind: PlaybackSourceKind, value: string): 'direct' | 'hls' {
   if (kind !== 'youtube') return 'direct'
   try {
     const url = new URL(value)
-    const trustedHost = url.hostname === 'googlevideo.com' || url.hostname.endsWith('.googlevideo.com')
+    const trustedHost = isGoogleVideoHost(url.hostname)
     return url.protocol === 'https:' && trustedHost && (!url.port || url.port === '443')
       && (/\/manifest\/hls(?:_|\/)/i.test(url.pathname) || /\.m3u8$/i.test(url.pathname))
       ? 'hls' : 'direct'
@@ -620,6 +644,18 @@ function bilibiliCid(track: TrackInfo): string | undefined {
   return track.album?.match(/^Bilibili\|(\d+)/i)?.[1]
 }
 
+function bilibiliAlbumBvid(track: TrackInfo): string {
+  return track.album?.match(/^Bilibili\|[^|]*\|\s*(BV[0-9A-Za-z]{10})\s*$/i)?.[1] ?? ''
+}
+
+/** 缺 cid 时后端核对分 P 用：Android 原始歌名，以及没有 audioId 的旧版打包 id 标记（对齐 Android resolveBiliSong） */
+function bilibiliSongHints(track: TrackInfo): { title: string, legacyId: boolean } {
+  return {
+    title: syncPayloadString(track, 'name') ?? track.title,
+    legacyId: !syncPayloadString(track, 'audioId', 'audio_id'),
+  }
+}
+
 function createSuccess(
   track: TrackInfo,
   source: PlaybackSourceKind,
@@ -630,7 +666,7 @@ function createSuccess(
     candidateDetails?: PlaybackCandidateDetails[]
     streamType?: 'direct' | 'hls'
     durationMs?: number
-    biliVideoSkipTarget?: BiliVideoSkipTarget
+    biliVideoSkipTarget?: ResolvedBiliVideoTarget
     mimeType?: string
     expectedContentLength?: number
     expectedContentMd5?: string
@@ -722,6 +758,7 @@ function resolveNetease(
   const qualities = neteaseQualityFallbacks(preferred)
   let previewFallback: ResolvedPlaybackSource | null = null
   let unavailable = false
+  let unrecognized = false
   let requiresLogin = false
   const requestGeneration = options.requestGeneration
 
@@ -752,6 +789,7 @@ function resolveNetease(
       }
       if (result.unavailable_reason === 'unknown') {
         unavailable = false
+        unrecognized = true
         break
       }
       if (!result.url) {
@@ -796,8 +834,16 @@ function resolveNetease(
     }
     if (previewFallback) return previewFallback
     if (requiresLogin) throw new PlaybackFailure('requires_login', 'Playback requires login')
-    if (unavailable) throw new PlaybackFailure('no_permission', 'NetEase track is restricted on this account')
-    throw new PlaybackFailure('no_play_url', 'NetEase returned no playable URL')
+    // 网易云的拒绝是确定的，但 B 站换源靠搜索和网络，没找到可能只是一时失败，给换源留一次重试（对齐 Android）
+    if (unavailable) {
+      throw new PlaybackFailure(
+        'no_permission',
+        'NetEase track is restricted on this account',
+        options.allowFallback !== false && settings.neteaseAutoSourceSwitch ? 'unconfirmed' : 'definitive',
+      )
+    }
+    // 非 200、解析不了的应答按瞬时失败重试；答复了却没给地址可能是风控，只再试一次
+    throw new PlaybackFailure('no_play_url', 'NetEase returned no playable URL', unrecognized ? 'transient' : 'unconfirmed')
   })()
 }
 
@@ -810,40 +856,52 @@ interface FallbackTrack {
   duration_ms: number
 }
 
+function neteaseFallbackIdentity(track: TrackInfo) {
+  return {
+    title: syncPayloadString(track, 'originalName', 'original_name') ?? track.title,
+    artist: syncPayloadString(track, 'originalArtist', 'original_artist') ?? track.artist,
+    durationMs: track.durationMs || 0,
+  }
+}
+
+async function resolveNeteaseLocalFallback(
+  track: TrackInfo,
+  settings: PlaybackSourceSettings,
+  options: PlaybackResolveOptions,
+): Promise<ResolvedPlaybackSource | null> {
+  if (!settings.neteaseLocalSourceFallback) return null
+  ensurePlaybackResolutionActive(options)
+  const local = await invoke<FallbackTrack[]>('find_netease_local_sources', {
+    ...neteaseFallbackIdentity(track), songId: trackValue(track, 'netease'),
+  }).catch(() => [])
+  ensurePlaybackResolutionActive(options)
+  if (local.length === 0) return null
+  const details = local.map(candidate => {
+    const format = candidate.url.split(/[\\/]/).pop()?.split('.').pop()?.toLowerCase()
+    const mimeType = normalizeMimeType(format ?? '')
+    return {
+      url: candidate.url, durationMs: candidate.duration_ms,
+      qualityKey: '', cacheKey: '', format,
+      audioInfo: { source: 'local' as const, mimeType, codecLabel: deriveCodecLabel(mimeType) },
+    }
+  })
+  const selected = details[0]!
+  return {
+    ...selected, type: 'success', source: 'local',
+    candidateUrls: local.slice(1).map(candidate => candidate.url),
+    candidateDetails: details.slice(1),
+  }
+}
+
 async function resolveNeteaseFallback(
   track: TrackInfo,
   settings: PlaybackSourceSettings,
   options: PlaybackResolveOptions,
 ): Promise<ResolvedPlaybackSource | null> {
   ensurePlaybackResolutionActive(options)
-  const identity = {
-    title: syncPayloadString(track, 'originalName', 'original_name') ?? track.title,
-    artist: syncPayloadString(track, 'originalArtist', 'original_artist') ?? track.artist,
-    durationMs: track.durationMs || 0,
-  }
-  if (settings.neteaseLocalSourceFallback) {
-    const local = await invoke<FallbackTrack[]>('find_netease_local_sources', {
-      ...identity, songId: trackValue(track, 'netease'),
-    }).catch(() => [])
-    ensurePlaybackResolutionActive(options)
-    if (local.length > 0) {
-      const details = local.map(candidate => {
-        const format = candidate.url.split(/[\\/]/).pop()?.split('.').pop()?.toLowerCase()
-        const mimeType = normalizeMimeType(format ?? '')
-        return {
-          url: candidate.url, durationMs: candidate.duration_ms,
-          qualityKey: '', cacheKey: '', format,
-          audioInfo: { source: 'local' as const, mimeType, codecLabel: deriveCodecLabel(mimeType) },
-        }
-      })
-      const selected = details[0]!
-      return {
-        ...selected, type: 'success', source: 'local',
-        candidateUrls: local.slice(1).map(candidate => candidate.url),
-        candidateDetails: details.slice(1),
-      }
-    }
-  }
+  const identity = neteaseFallbackIdentity(track)
+  const local = await resolveNeteaseLocalFallback(track, settings, options)
+  if (local) return local
   if (settings.neteaseAutoSourceSwitch) {
     ensurePlaybackResolutionActive(options)
     const candidates = await invoke<FallbackTrack[]>('find_netease_bili_sources', {
@@ -933,6 +991,8 @@ interface BiliAudioResult extends BiliAudioCandidate {
   candidates?: BiliAudioCandidate[]
   bvid?: string
   cid?: number
+  /** 实际分 P 的时长，社区跳过片段按它核对视频版本 */
+  duration_ms?: number | null
 }
 
 /** 首选流解不了（FFmpeg 没加载上时的杜比 E-AC-3）就换成第一条能解的候选，不必等播放失败再回退 */
@@ -962,21 +1022,26 @@ function resolveBilibili(
   const quality = settings.biliQuality
 
   return invoke<BiliAudioResult>('get_bili_audio_url', {
-    bvid: isAvid ? '' : biliId,
+    // avid 路径下传 album 里存的 BV，后端只拿它和 view 并行预取 playurl
+    bvid: isAvid ? bilibiliAlbumBvid(track) : biliId,
     avid: isAvid ? Number.parseInt(biliId, 10) : null,
     cid: cid ? Number.parseInt(cid, 10) : null,
     quality,
     requestGeneration: options.requestGeneration,
+    hints: bilibiliSongHints(track),
   }).then(preferDecodableBiliStream).then(result => {
     if (!result.url) return null
     const candidates = (result.candidates ?? [])
       .filter(candidate => isDirectStreamUrl(candidate.url))
       .map(candidate => candidate.url)
     const actualQuality = result.quality_key || quality
-    const biliVideoSkipTarget = result.bvid?.trim()
+    const biliVideoSkipTarget: ResolvedBiliVideoTarget | undefined = result.bvid?.trim()
       && typeof result.cid === 'number' && Number.isSafeInteger(result.cid) && result.cid > 0
       ? { bvid: result.bvid.trim(), cid: result.cid }
       : undefined
+    if (biliVideoSkipTarget && typeof result.duration_ms === 'number' && result.duration_ms > 0) {
+      biliVideoSkipTarget.durationMs = result.duration_ms
+    }
     const preferredKey = stablePlaybackCacheKey(track, 'bilibili', preferredCacheQuality('bilibili', quality))
     const mimeType = normalizeMimeType(result.mime_type) || mimeTypeForCodec(result.codecs)
     const codec = normalizeCodecName(result.codecs)
@@ -1027,6 +1092,32 @@ interface YoutubeAudioStream {
   stream_type?: 'direct' | 'hls'
 }
 
+// 播放撞上 googlevideo 403 的直链，下一次解析这首歌时交回后端：作废它带的 pot，被拒的客户端往后排（对齐 Android rejectedStreamUrl）
+const rejectedYoutubeStreams = new Map<string, string>()
+const MAX_REJECTED_YOUTUBE_STREAMS = 16
+
+export function reportRejectedPlaybackStream(track: TrackInfo, streamUrl: string | null | undefined): void {
+  if (getPlaybackSourceKind(track) !== 'youtube' || !streamUrl) return
+  try {
+    const url = new URL(streamUrl)
+    if (url.protocol !== 'https:' || !isGoogleVideoHost(url.hostname)) return
+  } catch { return }
+  const videoId = trackValue(track, 'youtube')
+  if (!videoId) return
+  rejectedYoutubeStreams.delete(videoId)
+  rejectedYoutubeStreams.set(videoId, streamUrl)
+  for (const oldest of rejectedYoutubeStreams.keys()) {
+    if (rejectedYoutubeStreams.size <= MAX_REJECTED_YOUTUBE_STREAMS) break
+    rejectedYoutubeStreams.delete(oldest)
+  }
+}
+
+function takeRejectedYoutubeStream(videoId: string): string | undefined {
+  const streamUrl = rejectedYoutubeStreams.get(videoId)
+  rejectedYoutubeStreams.delete(videoId)
+  return streamUrl
+}
+
 function resolveYoutube(
   track: TrackInfo,
   settings: PlaybackSourceSettings,
@@ -1040,6 +1131,7 @@ function resolveYoutube(
     forceRefresh: options.forceRefresh ?? false,
     avoidDirect: options.avoidDirect ?? false,
     requestGeneration: options.requestGeneration,
+    rejectedStreamUrl: takeRejectedYoutubeStream(videoId),
   })
     .then(streams => {
       const ordered = orderYoutubeStreams(streams ?? [], quality, options.preferM4a ?? false)
@@ -1299,8 +1391,9 @@ function classifyPlaybackError(error: unknown): PlaybackResolution {
   const message = error instanceof Error ? error.message : String(error)
   if (error instanceof PlaybackFailure) {
     if (error.reason === 'requires_login') return { type: 'requires_login', message }
-    // 受限资源是平台的明确答复，重试不会成功
-    return { type: 'failure', reason: error.reason, message, retryable: error.reason !== 'no_permission' }
+    // 受限资源是平台的明确答复，重试不会成功；解析层标了类别时以类别为准
+    const retryable = error.kind ? error.kind !== 'definitive' : error.reason !== 'no_permission'
+    return { type: 'failure', reason: error.reason, message, retryable, failureKind: error.kind }
   }
   // 只有网易云明确的「需要登录」才提示登录；YouTube 的 LOGIN_REQUIRED 是可重试的取流失败（对齐 Android）
   if (/\bPlayback requires login\b/i.test(message)) return { type: 'requires_login', message }
@@ -1309,6 +1402,8 @@ function classifyPlaybackError(error: unknown): PlaybackResolution {
     const definitive = BILI_DEFINITIVE_UNAVAILABLE_CODE.test(message)
     return { type: 'failure', reason: 'video_info_unavailable', message, retryable: !definitive }
   }
+  // YouTube 只差 GVS PO token：单独提示，免得用户以为是网络或歌曲的问题；令牌可能稍后铸好，照常重试
+  if (poTokenUnavailableCode(message)) return { type: 'failure', reason: 'po_token_unavailable', message, retryable: true }
   return { type: 'failure', reason: 'url_error', message, retryable: true }
 }
 

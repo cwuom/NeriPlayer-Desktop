@@ -10,6 +10,9 @@ withDefaults(defineProps<{
   showPlaylist?: boolean
   showDownload?: boolean
   showDelete?: boolean
+  /** 本地歌单把所选歌曲同步到网易云自建歌单 */
+  showNeteaseSync?: boolean
+  neteaseSyncDisabled?: boolean
   /** 删除按钮的提示文字；歌单内是「移除」而不是删除文件 */
   deleteLabel?: string
 }>(), {
@@ -18,6 +21,8 @@ withDefaults(defineProps<{
   showPlaylist: true,
   showDownload: true,
   showDelete: false,
+  showNeteaseSync: false,
+  neteaseSyncDisabled: false,
   deleteLabel: '',
 })
 
@@ -28,6 +33,7 @@ const emit = defineEmits<{
   queue: []
   playlist: []
   download: []
+  neteaseSync: []
   delete: []
   exit: []
 }>()
@@ -56,6 +62,16 @@ const { t } = useI18n()
       </button>
       <button v-if="showDownload" class="selection-btn" type="button" :disabled="selectedCount === 0" :title="t('common.download_selected')" @click="emit('download')">
         <span class="material-symbols-rounded">download</span>
+      </button>
+      <button
+        v-if="showNeteaseSync"
+        class="selection-btn"
+        type="button"
+        :disabled="selectedCount === 0 || neteaseSyncDisabled"
+        :title="t('library.netease_sync_playlist')"
+        @click="emit('neteaseSync')"
+      >
+        <span class="material-symbols-rounded">sync</span>
       </button>
       <button v-if="showDelete" class="selection-btn danger" type="button" :disabled="selectedCount === 0" :title="deleteLabel || t('common.delete_selected')" @click="emit('delete')">
         <span class="material-symbols-rounded">delete</span>

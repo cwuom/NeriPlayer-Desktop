@@ -24,6 +24,7 @@ pub async fn get_bili_subtitle_tracks(
     bvid: String,
     avid: Option<u64>,
     cid: Option<u64>,
+    hints: Option<super::settings_cmd::BiliSongHints>,
     state: State<'_, AppState>,
 ) -> AppResult<BiliSubtitleTracks> {
     let client = state.bilibili();
@@ -35,8 +36,9 @@ pub async fn get_bili_subtitle_tracks(
             login_required: true,
         });
     }
+    let hints = hints.unwrap_or_default();
     let (bvid, cid) =
-        super::settings_cmd::resolve_bili_playback_target(&client, bvid, avid, cid).await?;
+        super::settings_cmd::resolve_bili_subtitle_target(&client, bvid, avid, cid, &hints).await?;
     let subtitle = client.get_player_subtitles(&bvid, cid).await?;
     Ok(BiliSubtitleTracks {
         bvid,

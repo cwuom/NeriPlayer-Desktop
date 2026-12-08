@@ -720,6 +720,8 @@ fn android_settings_apply_maps_known_keys_only() {
         booleans: [
             ("bypass_proxy".into(), true),
             ("usb_exclusive_playback".into(), true),
+            ("netease_play_history_sync_enabled".into(), true),
+            ("bili_play_history_sync_enabled".into(), false),
         ]
         .into_iter()
         .collect(),
@@ -742,6 +744,8 @@ fn android_settings_apply_maps_known_keys_only() {
     android.apply_to(&mut settings);
 
     assert!(settings.bypass_proxy);
+    assert!(settings.netease_play_history_sync_enabled);
+    assert!(!settings.bili_play_history_sync_enabled);
     assert!((settings.lyric_font_scale - 1.25).abs() < f32::EPSILON);
     assert_eq!(settings.cloud_music_offset, 250);
     assert_eq!(settings.max_cache_size, 10_240);
@@ -750,6 +754,114 @@ fn android_settings_apply_maps_known_keys_only() {
     // 未知键与桌面无关键不产生副作用
     assert!(settings.dynamic_background);
     assert_eq!(settings.theme_color, "purple");
+}
+
+#[test]
+fn android_network_endpoints_are_imported_with_their_android_keys() {
+    use super::AndroidTypedSettings;
+    let android = AndroidTypedSettings {
+        booleans: [("bypass_proxy".into(), false)].into_iter().collect(),
+        floats: Default::default(),
+        longs: Default::default(),
+        strings: [
+            (
+                "network_proxy_endpoint".into(),
+                "socks5://[::1]:1080".into(),
+            ),
+            (
+                "network_doh_endpoint".into(),
+                "https://dns.adguard-dns.com/dns-query".into(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let mut settings = AppSettings::default();
+    android.apply_to(&mut settings);
+    let settings = settings.normalized();
+
+    assert_eq!(settings.network_proxy_endpoint, "socks5://[::1]:1080");
+    assert_eq!(
+        settings.network_doh_endpoint,
+        "https://dns.adguard-dns.com/dns-query"
+    );
+    let route = crate::commands::settings_cmd::network_route(&settings);
+    assert!(!route.bypass_proxy);
+    assert!(!route.prefers_direct());
+    assert!(route.doh.is_some());
+}
+
+#[test]
+fn android_youtube_content_preferences_use_the_same_keys() {
+    use super::AndroidTypedSettings;
+    let android = AndroidTypedSettings {
+        booleans: [
+            ("youtube_hide_explicit".into(), true),
+            ("youtube_hide_music_videos".into(), true),
+        ]
+        .into_iter()
+        .collect(),
+        floats: Default::default(),
+        longs: Default::default(),
+        strings: [
+            ("youtube_content_language".into(), "ja".into()),
+            ("youtube_content_country".into(), "CN".into()),
+            ("youtube_playlist_suggestion_source".into(), "Tracks".into()),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let mut settings = AppSettings::default();
+    android.apply_to(&mut settings);
+    let settings = settings.normalized();
+
+    assert!(settings.youtube_hide_explicit);
+    assert!(settings.youtube_hide_music_videos);
+    assert_eq!(settings.youtube_content_language, "ja");
+    // 桌面不提供 CN：gl=CN 只会拿到空目录，回到自动推导
+    assert_eq!(settings.youtube_content_country, "");
+
+    // Android 选「自动」、关掉过滤时会删键：有设置的快照里缺这几个键就回到默认，不保留本机旧值
+    let automatic = AndroidTypedSettings {
+        booleans: [("bypass_proxy".into(), false)].into_iter().collect(),
+        floats: Default::default(),
+        longs: Default::default(),
+        strings: Default::default(),
+    };
+    let mut settings = settings;
+    settings.youtube_content_country = "CA".into();
+    automatic.apply_to(&mut settings);
+    assert_eq!(settings.youtube_content_language, "");
+    assert_eq!(settings.youtube_content_country, "");
+    assert!(!settings.youtube_hide_explicit);
+    assert!(!settings.youtube_hide_music_videos);
+
+    // 没带设置分组的备份不动本机偏好
+    let mut kept = AppSettings {
+        youtube_content_language: "fr".into(),
+        youtube_hide_explicit: true,
+        ..AppSettings::default()
+    };
+    AndroidTypedSettings::default().apply_to(&mut kept);
+    assert_eq!(kept.youtube_content_language, "fr");
+    assert!(kept.youtube_hide_explicit);
+}
+
+#[test]
+fn android_bili_sponsor_block_switch_is_imported_with_its_android_key() {
+    use super::AndroidTypedSettings;
+    let android = AndroidTypedSettings {
+        booleans: [("bili_sponsor_block_enabled".into(), true)]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let mut settings = AppSettings::default();
+    assert!(!settings.bili_sponsor_block_enabled);
+
+    android.apply_to(&mut settings);
+
+    assert!(settings.bili_sponsor_block_enabled);
 }
 
 #[test]
@@ -895,6 +1007,26 @@ fn android_auth_merges_per_platform() {
     assert_eq!(merged.netease.unwrap().user_id, Some(1));
     assert_eq!(merged.bilibili.unwrap().cookies[0].value, "new");
     assert!(merged.youtube.is_none());
+}
+
+#[test]
+fn importing_a_youtube_session_hands_back_the_account_change_operation() {
+    use neri_platform::auth::coordination::{AuthOperations, AuthPlatform};
+    let mut operations = AuthOperations::default();
+    let refresh = operations.current(AuthPlatform::Youtube);
+    let netease = operations.current(AuthPlatform::Netease);
+
+    // 只换网易云时没有 YouTube 换号收尾，YouTube 的在途保鲜也不作废
+    assert!(super::begin_imported_auth_operations(&mut operations, [true, false, false]).is_none());
+    assert!(operations.is_current(refresh));
+    assert!(!operations.is_current(netease));
+
+    // 换了 YouTube（含导入后变成未登录）就要和登录、登出一样重置闸门、清 WebView 会话
+    let operation =
+        super::begin_imported_auth_operations(&mut operations, [false, false, true]).unwrap();
+    assert_eq!(operation.platform, AuthPlatform::Youtube);
+    assert!(operations.is_current(operation));
+    assert!(!operations.is_current(refresh));
 }
 
 #[test]

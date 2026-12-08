@@ -7,7 +7,7 @@ pub mod youtube_web_po;
 use std::sync::Arc;
 
 use neri_platform::api::youtube::host::{
-    PoTokenFuture, PoTokenRequest, SharedYouTubeHost, YouTubeHost,
+    PoTokenFuture, PoTokenMint, PoTokenRequest, SharedYouTubeHost, YouTubeHost,
 };
 use tauri::{AppHandle, Manager};
 
@@ -27,35 +27,38 @@ impl YouTubeHost for TauriYouTubeHost {
         &self,
         fingerprint: &str,
         remote_host: &str,
+        identity: &str,
         video_id: &str,
     ) -> Option<String> {
-        youtube_web_po::cached_token(fingerprint, remote_host, video_id)
+        youtube_web_po::cached_token(fingerprint, remote_host, identity, video_id)
     }
 
     fn warm_po_token(&self, request: PoTokenRequest) {
-        youtube_web_po::warm(
-            self.0.clone(),
-            request.auth,
-            request.video_id,
-            request.visitor_data,
-            request.remote_host,
-        );
+        youtube_web_po::warm(self.0.clone(), request);
     }
 
     fn mint_po_token(&self, request: PoTokenRequest, force_refresh: bool) -> PoTokenFuture {
         let app = self.0.clone();
         Box::pin(async move {
-            youtube_web_po::mint(
+            match youtube_web_po::mint(
                 &app,
                 Some(&request.auth),
                 &request.fingerprint,
                 &request.video_id,
-                &request.visitor_data,
+                &request.identity,
                 &request.remote_host,
                 force_refresh,
             )
             .await
+            {
+                Ok(token) => PoTokenMint::Token(token),
+                Err(failure) => failure.into_mint(),
+            }
         })
+    }
+
+    fn invalidate_po_token(&self, token: &str) {
+        youtube_web_po::invalidate(token);
     }
 }
 

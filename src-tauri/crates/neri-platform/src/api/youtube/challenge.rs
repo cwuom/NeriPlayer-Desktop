@@ -438,6 +438,28 @@ fn challenge_requests(signatures: &[String], throttling: &[String]) -> Vec<Value
     requests
 }
 
+/// JS 求值失败时的假成功返回值：非空且与原串不同，只判空拦不住
+const CIPHER_TOKEN_JS_JUNK: [&str; 6] = [
+    "undefined",
+    "null",
+    "nan",
+    "true",
+    "false",
+    "[object object]",
+];
+
+/// 对齐 Android validResolvedCipherToken：sig 和 n 是放进查询参数的短 token（可能带 Base64 填充），
+/// player.js 改版后抽错函数会原样返回、返回 JS 垃圾值或代码片段，拼进直链只会得到慢速或中途 403 的流，
+/// 丢掉这个候选让其它客户端接手
+fn plausible_cipher_token(challenge: &str, solution: &str) -> bool {
+    solution != challenge
+        && !solution.is_empty()
+        && !CIPHER_TOKEN_JS_JUNK.contains(&solution.to_ascii_lowercase().as_str())
+        && solution
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._~+-/=".contains(&byte))
+}
+
 fn parse_solutions(requests: &[Value], output: &Value) -> AppResult<ChallengeSolutions> {
     let responses = output["responses"]
         .as_array()
@@ -455,12 +477,26 @@ fn parse_solutions(requests: &[Value], output: &Value) -> AppResult<ChallengeSol
         } else {
             &mut solutions.throttling
         };
+        let mut implausible = 0;
         for (challenge, solution) in data {
-            if let Some(solution) = solution.as_str().filter(|value| {
-                !value.is_empty() && value.len() <= 8192 && !value.starts_with("enhanced_except_")
-            }) {
+            let Some(solution) = solution
+                .as_str()
+                .filter(|value| value.len() <= 8192 && !value.starts_with("enhanced_except_"))
+            else {
+                continue;
+            };
+            if plausible_cipher_token(challenge, solution) {
                 destination.insert(challenge.clone(), solution.into());
+            } else {
+                implausible += 1;
             }
+        }
+        if implausible > 0 {
+            log::warn!(
+                target: "youtube-playback",
+                "challenge dropped implausible {} solutions count={implausible}",
+                request["type"].as_str().unwrap_or_default(),
+            );
         }
     }
     Ok(solutions)
@@ -684,6 +720,64 @@ mod tests {
                 Some("zyx")
             );
         }
+    }
+
+    /// 用例移植自 Android YouTubeCipherTokenValidationTest
+    #[test]
+    fn implausible_cipher_solutions_are_rejected() {
+        for junk in [
+            "[object Object]",
+            "[object object]",
+            "undefined",
+            "null",
+            "NaN",
+            "true",
+            "false",
+            "",
+            "   ",
+            "abc def",
+            "abc&n=def",
+            "https://example.invalid/x",
+            "function(a){return a}",
+            "abc\n123",
+            "abc?next=value",
+            "abc#fragment",
+            "abc%20def",
+        ] {
+            assert!(!plausible_cipher_token("encrypted", junk), "{junk:?}");
+        }
+        // 原样返回说明根本没解
+        assert!(!plausible_cipher_token("encrypted", "encrypted"));
+        for token in [
+            "e23x5TxISViAnH4mKA4f1-oX",
+            "wPqvKAV1z0OJVXwl",
+            "AE0s2JYwRAIgNkJW-OcuZ_XxUjK2LUayn_r011cFI-UrUZtbxBDZO8wCIF13PlQnmj4CjJ_XDWU4",
+            "ab+c/12=",
+            "resolved",
+        ] {
+            assert!(plausible_cipher_token("encrypted", token), "{token:?}");
+        }
+    }
+
+    #[test]
+    fn parsed_solutions_keep_only_plausible_tokens() {
+        let requests = challenge_requests(
+            &["sig-a".into(), "sig-b".into(), "sig-c".into()],
+            &["n-a".into(), "n-b".into(), "n-c".into()],
+        );
+        let output = json!({"type": "result", "responses": [
+            {"type": "result", "data": {"sig-a": "solved-sig", "sig-b": "sig-b", "sig-c": "undefined"}},
+            {"type": "result", "data": {"n-a": "wPqvKAV1z0OJVXwl", "n-b": "[object Object]", "n-c": "enhanced_except_x"}},
+        ]});
+        let solutions = parse_solutions(&requests, &output).unwrap();
+        assert_eq!(
+            solutions.signatures,
+            HashMap::from([("sig-a".to_string(), "solved-sig".to_string())])
+        );
+        assert_eq!(
+            solutions.throttling,
+            HashMap::from([("n-a".to_string(), "wPqvKAV1z0OJVXwl".to_string())])
+        );
     }
 
     #[test]

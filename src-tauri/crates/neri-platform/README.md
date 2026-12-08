@@ -8,12 +8,13 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `api::netease` | 网易云客户端与 weapi/eapi/linuxapi 加密 |
+| `api::netease` | 网易云客户端、weapi/eapi/linuxapi 加密与听歌打卡的 NCBL 加密日志 |
 | `api::qq` | QQ 音乐搜索、歌词与取流 |
 | `api::bilibili` | B 站客户端（WBI 签名、合集/分 P、字幕） |
 | `api::youtube` | YouTube Music：InnerTube 目录、取流客户端选择、`player.js` 的 sig/n 求解（受限 QuickJS） |
 | `api::lrclib` | LRCLIB 歌词 |
-| `api::transport` | 代理兜底通道与统一的 JSON 响应解析 |
+| `api::network` | 网络路由：自定义 HTTP/SOCKS5 代理与 DNS over HTTPS（按主机缓存 60 秒），宿主安装后各客户端经 `configure` 套用 |
+| `api::transport` | 代理兜底通道（按平台记住走通的路由，HTTP/2 流被重置时改用 HTTP/1.1 重发）与带大小上限的 JSON 响应解析 |
 | `auth::state` | 各平台登录态与 Cookie 条目 |
 | `auth::cookie_jar` | reqwest Cookie Jar 的注入、回读、过期与白名单解析（持久化在宿主） |
 | `auth::coordination` | 登录/登出操作的并发协调 |
@@ -35,12 +36,13 @@ Protocol layer for online platforms: requests, signing/encryption, response pars
 
 | Module | Responsibility |
 | --- | --- |
-| `api::netease` | NetEase client and weapi/eapi/linuxapi encryption |
+| `api::netease` | NetEase client, weapi/eapi/linuxapi encryption, and NCBL-encrypted listening logs for scrobbling |
 | `api::qq` | QQ Music search, lyrics, and stream URLs |
 | `api::bilibili` | Bilibili client (WBI signing, collections/parts, subtitles) |
 | `api::youtube` | YouTube Music: InnerTube catalog, playback client selection, sig/n solving for `player.js` in a restricted QuickJS |
 | `api::lrclib` | LRCLIB lyrics |
-| `api::transport` | Proxy fallback transport and shared JSON response parsing |
+| `api::network` | Network route: custom HTTP/SOCKS5 proxy and DNS over HTTPS (answers cached per host for 60 seconds); the host installs it and every client applies it through `configure` |
+| `api::transport` | Proxy fallback transport (remembers the working route per platform, resends over HTTP/1.1 when an HTTP/2 stream is reset) and size-capped JSON response parsing |
 | `auth::state` | Per-platform login state and cookie entries |
 | `auth::cookie_jar` | Injecting, reading back, expiring, and allow-list parsing of cookies in the reqwest jar (persistence lives in the host) |
 | `auth::coordination` | Concurrency coordination of login/logout operations |

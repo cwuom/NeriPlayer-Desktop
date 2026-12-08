@@ -2,6 +2,7 @@ import { ref, watch, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { createLogger } from '@/utils/logger'
+import { reportRejectedPlaybackStream } from '@/modules/playback/playbackSource'
 import type { TrackInfo } from '@/types/track'
 import { lanTakeover } from './lanTakeover'
 import type { PlaybackCommandSource, PlaybackControl, SeekControl } from './types'
@@ -12,6 +13,8 @@ const OUTPUT_REMOVED_CONFIRM_ATTEMPTS = 3
 
 export interface PlayerEventsContext {
   currentTrack: Ref<TrackInfo | null>
+  /** 正在播放的在线直链；断流时远端拒绝了它，要交回解析端 */
+  currentStreamUrl: Ref<string | null>
   isPlaying: Ref<boolean>
   audioLevel: Ref<number>
   beatImpulse: Ref<number>
@@ -48,7 +51,7 @@ export interface PlayerEventsContext {
 /** 后端播放事件与系统媒体键的监听（首次播放时才注册），以及原生曲终通知的去重 */
 export function createPlayerEvents(ctx: PlayerEventsContext) {
   const {
-    currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, markNeedsReload, hasPendingSeek,
+    currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, markNeedsReload, hasPendingSeek,
     isWithinSeekGuard, isInterpolating, _startInterpolationLoop, shouldAcceptPositionAfterSeek,
     normalizePositionAfterPause, commitBackendPosition, maybeAutoSkipBiliVideoInterval, maybePersistProgress,
     recoverStalledPlayback, handleTrackEnded, resume, pause, togglePlayPause, next, previous, seekTo,
@@ -149,9 +152,13 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
 
     // 系统媒体键事件（SMTC / MPRIS，来自 Rust 后端）
     // 曲中断流: 后端发 stalled 而非 track-ended, 从当前位置重试当前曲, 超限再跳（PB-02）
-    listen<{ positionMs: number; requestGeneration: number }>('player:playback-stalled', (e) => {
+    listen<{ positionMs: number; requestGeneration: number; forbidden?: boolean }>('player:playback-stalled', (e) => {
       // 局域网房间的音源由房间重新准备，本机不自行重试或跳歌
       if (!isCurrentRequest(e.payload.requestGeneration) || lanTakeover()) return
+      // 直链被远端拒绝（403）：重新解析前交回后端作废它的令牌，否则下一次解析还会拿到同一个被拒的令牌
+      if (e.payload.forbidden && currentTrack.value) {
+        reportRejectedPlaybackStream(currentTrack.value, currentStreamUrl.value)
+      }
       recoverStalledPlayback(e.payload.positionMs)
     })
 

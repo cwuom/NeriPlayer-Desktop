@@ -214,6 +214,8 @@
 }
 
 .account-status.connected { color: var(--md-primary); }
+.account-status.expired,
+.account-expired { color: var(--md-error); }
 
 .account-status-dot {
   width: 6px;
@@ -299,6 +301,33 @@
   gap: 14px;
 }
 @include primitives.card-text;
+
+/* 整行可点的设置项（自定义代理、DoH）：用按钮保留键盘焦点与读屏语义，外观同普通设置行 */
+.setting-card-button {
+  width: 100%;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  .setting-title,
+  .setting-desc { display: block; }
+
+  .setting-desc { word-break: break-all; }
+
+  &:focus-visible {
+    outline: 2px solid var(--md-primary);
+    outline-offset: 2px;
+  }
+}
+
+.setting-card-trailing {
+  font-size: 20px;
+  color: var(--md-on-surface-variant);
+}
+
+.setting-card-disabled .setting-title { opacity: 0.6; }
 
 .download-summary-card {
   border-color: color-mix(in srgb, var(--md-primary) 24%, var(--md-outline-variant));

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import type { RepeatMode, TrackInfo } from '@/types/track'
+import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { createLanAdoption, createLanRouting, effectivePlaybackRate, type LocalQueueActions } from '../lanRouting'
 import { setLanTakeover, type LanTakeoverHandlers } from '../lanTakeover'
 
@@ -161,7 +162,7 @@ describe('lan adoption', () => {
     expect(state.hasPlaybackSession.value).toBe(true)
     expect(state.isLoadingAudio.value).toBe(false)
     expect(hook.setRenderedPosition).toHaveBeenCalledWith(1500)
-    expect(hook.adoptGeneration).toHaveBeenCalledWith(5, 'c')
+    expect(hook.adoptGeneration).toHaveBeenCalledWith(5, loadedPlaybackTrackKey(tracks[2]!))
     expect(hook.commitBackendPosition).toHaveBeenCalledWith(1500)
     expect(hook.startClock).toHaveBeenCalledOnce()
     expect(hook.markNeedsReload).not.toHaveBeenCalled()

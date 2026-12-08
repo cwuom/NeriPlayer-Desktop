@@ -50,6 +50,11 @@ export function hasVisiblePlaybackSession(
   return hasPlaybackSession && !!trackId
 }
 
+/** 播放器 loadedPlaybackTrackKey 的写法：同一首歌出现在不同歌单里算不同条目 */
+export function loadedPlaybackTrackKey(track: { id: string; playlistKey?: string | null }): string {
+  return JSON.stringify([track.playlistKey ?? null, track.id])
+}
+
 export function playbackSessionTrackKey(
   hasPlaybackSession: boolean,
   playlistKey: string | null | undefined,

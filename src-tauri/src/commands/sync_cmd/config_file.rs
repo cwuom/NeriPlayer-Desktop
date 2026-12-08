@@ -192,6 +192,12 @@ impl AndroidTypedSettings {
                 "dev_mode_enabled" => settings.dev_mode_enabled = *value,
                 "internationalization_enabled" => settings.internationalization_enabled = *value,
                 "bypass_proxy" => settings.bypass_proxy = *value,
+                "netease_play_history_sync_enabled" => {
+                    settings.netease_play_history_sync_enabled = *value
+                }
+                "bili_play_history_sync_enabled" => {
+                    settings.bili_play_history_sync_enabled = *value
+                }
                 // Android 的 dynamic_color = Material You 跟随系统取色，
                 // 语义与桌面旧 dynamic_color（跟随封面）不同，直接映射 color_mode
                 "dynamic_color" => {
@@ -201,6 +207,7 @@ impl AndroidTypedSettings {
                 "nowplaying_dynamic_background_enabled" => settings.dynamic_background = *value,
                 "nowplaying_cover_blur_background_enabled" => settings.cover_blur_bg = *value,
                 "nowplaying_toolbar_dock_enabled" => settings.show_toolbar_dock = *value,
+                "bili_sponsor_block_enabled" => settings.bili_sponsor_block_enabled = *value,
                 _ => {}
             }
         }
@@ -227,9 +234,30 @@ impl AndroidTypedSettings {
                 "audio_quality" => settings.netease_quality = value.clone(),
                 "youtube_audio_quality" => settings.youtube_quality = value.clone(),
                 "bili_audio_quality" => settings.bili_quality = value.clone(),
+                "network_proxy_endpoint" => settings.network_proxy_endpoint = value.clone(),
+                "network_doh_endpoint" => settings.network_doh_endpoint = value.clone(),
                 _ => {}
             }
         }
+        self.apply_youtube_content_preferences(settings);
+    }
+
+    /// Android 选「自动」、关掉过滤时直接删键，导入自身备份也是整份替换、缺键回到默认；
+    /// 两端默认值一致，所以快照里有设置时这几个键缺失也按默认处理，不保留本机旧值
+    fn apply_youtube_content_preferences(&self, settings: &mut AppSettings) {
+        if self.booleans.is_empty()
+            && self.floats.is_empty()
+            && self.longs.is_empty()
+            && self.strings.is_empty()
+        {
+            return;
+        }
+        let text = |key: &str| self.strings.get(key).cloned().unwrap_or_default();
+        let flag = |key: &str| self.booleans.get(key).copied().unwrap_or(false);
+        settings.youtube_content_language = text("youtube_content_language");
+        settings.youtube_content_country = text("youtube_content_country");
+        settings.youtube_hide_explicit = flag("youtube_hide_explicit");
+        settings.youtube_hide_music_videos = flag("youtube_hide_music_videos");
     }
 }
 
@@ -554,6 +582,32 @@ pub(super) struct ImportedAuth {
     pub(super) replace: [bool; 3],
 }
 
+/// 被替换的平台各开一代新会话；替换了 YouTube 时交回它的操作，供换号收尾使用
+pub(super) fn begin_imported_auth_operations(
+    operations: &mut neri_platform::auth::coordination::AuthOperations,
+    replace: [bool; 3],
+) -> Option<neri_platform::auth::coordination::AuthOperation> {
+    use neri_platform::auth::coordination::AuthPlatform;
+    let mut youtube = None;
+    for (platform, replace) in [
+        AuthPlatform::Netease,
+        AuthPlatform::Bilibili,
+        AuthPlatform::Youtube,
+    ]
+    .into_iter()
+    .zip(replace)
+    {
+        if !replace {
+            continue;
+        }
+        let operation = operations.begin(platform);
+        if platform == AuthPlatform::Youtube {
+            youtube = Some(operation);
+        }
+    }
+    youtube
+}
+
 pub(super) fn merge_imported_auth(previous: &AuthState, imported: ImportedAuth) -> AuthState {
     AuthState {
         netease: if imported.replace[0] {
@@ -821,24 +875,14 @@ pub async fn import_config(
         settings.media_cache_dir = store::load_settings(&app)?.settings.media_cache_dir;
         store::save_settings(&app, settings)?
     };
-    state.rebuild_http(settings.bypass_proxy);
+    state.apply_network_route(crate::commands::settings_cmd::network_route(&settings));
 
     let mut changed_auth_platforms = Vec::new();
+    let mut replaced_youtube = None;
     if let Some(imported_auth) = imported.auth {
-        use neri_platform::auth::coordination::AuthPlatform;
         let mut auth_operations = state.auth_operations.lock();
-        for (platform, replace) in [
-            AuthPlatform::Netease,
-            AuthPlatform::Bilibili,
-            AuthPlatform::Youtube,
-        ]
-        .into_iter()
-        .zip(imported_auth.replace)
-        {
-            if replace {
-                auth_operations.begin(platform);
-            }
-        }
+        replaced_youtube =
+            begin_imported_auth_operations(&mut auth_operations, imported_auth.replace);
         let mut auth = state.auth.lock();
         let previous_auth = auth.clone();
         for (platform, replace) in ["netease", "bilibili", "youtube"]
@@ -876,7 +920,14 @@ pub async fn import_config(
             }
         }
         *auth = merge_imported_auth(&previous_auth, imported_auth);
+        if replaced_youtube.is_some() {
+            crate::commands::auth_cmd::reset_youtube_session_gates(&state);
+        }
         crate::auth::cookies::save_auth(&app, &auth);
+    }
+    // 导入换掉 YouTube 账号与登录、登出走同一套收尾，WebView 里旧账号的会话也要清掉（对齐 Android changeYouTubeAuth）
+    if let Some(operation) = replaced_youtube {
+        crate::commands::auth_cmd::release_youtube_webview_session(&app, operation);
     }
     let legacy_history_mode = imported
         .github_sync

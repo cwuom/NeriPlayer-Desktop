@@ -14,6 +14,8 @@ export interface SettingsSearchResult {
   desc: string
   keywords: string[]
   isSection: boolean
+  /** 打开结果时要定位的设置卡片标题；缺省时就是 title */
+  focusTitle?: string
 }
 
 /** 每个分区里需要展开的折叠分组，跳转到具体设置项前先全部展开 */
@@ -57,6 +59,7 @@ export function useSettingsSearch(sections: SettingsSections) {
           desc: entry.desc ? t(entry.desc) : '',
           keywords: entry.keywords ?? [],
           isSection: false,
+          focusTitle: entry.focus ? t(entry.focus) : undefined,
         })),
     ]
     return filterAndRank(query, entries, entry => [
@@ -75,7 +78,7 @@ export function useSettingsSearch(sections: SettingsSections) {
       selectSettingsSection(result.section)
       return
     }
-    revealSettingsItem(result.section, result.title)
+    revealSettingsItem(result.section, result.focusTitle ?? result.title)
   }
 
   function expandCollapsedGroups(section: SettingsSectionId) {

@@ -9,8 +9,9 @@ fn playback_ratios_reject_non_finite_values() {
 }
 
 use super::{
-    balance_centi, claim_generation, is_generation_current, playback_referer, playback_trace_field,
-    stream_length_matches, CachedAudioPlaybackRequest, PlaybackUiTraceRequest,
+    balance_centi, claim_candidate, claim_generation, is_generation_current, media_route,
+    playback_referer, playback_trace_field, stream_length_matches, CachedAudioPlaybackRequest,
+    PlaybackUiTraceRequest,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -46,6 +47,54 @@ fn bilibili_edge_hosts_get_the_bilibili_referer() {
 }
 
 #[test]
+fn media_urls_follow_the_route_of_the_platform_that_resolved_them() {
+    // 标签必须与各平台客户端 FallbackHttp 的 target 一致，否则取流读不到 API 记下的路由
+    for (url, route) in [
+        ("https://m701.music.126.net/a/b.flac", Some("netease")),
+        ("https://m10.music.126.net/a.mp3", Some("netease")),
+        (
+            "https://rr1---sn-x.googlevideo.com/videoplayback",
+            Some("youtube-playback"),
+        ),
+        (
+            "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s",
+            Some("bilibili"),
+        ),
+        (
+            "https://b-demo.edge.mountaintoys.cn/upgcxcode/a.m4s",
+            Some("bilibili"),
+        ),
+        ("https://ws.stream.qqmusic.qq.com/C400a.m4a", Some("qq")),
+        (
+            "https://xy1x2x3x4xy.mcdn.bilivideo.cn:4483/upgcxcode/a.m4s",
+            Some("bilibili"),
+        ),
+        ("https://Music.YouTube.com./watch", Some("youtube-playback")),
+        ("https://example.com/music.126.net.mp3", None),
+        ("http://192.168.1.2:8080/audio", None),
+        ("not a url", None),
+    ] {
+        assert_eq!(media_route(url), route, "{url}");
+    }
+}
+
+#[test]
+fn platform_names_outside_the_host_do_not_pick_a_media_route() {
+    // 局域网音频若被认成平台直链，会跟着该平台记下的兜底路由走代理，代理到不了局域网就播不了
+    for url in [
+        "http://192.168.1.10/track.mp3?source=y.qq.com",
+        "http://192.168.1.10/track.mp3?from=bilibili.com",
+        "http://nas.local/www.youtube.com/a.m4a",
+        "http://nas.local/rr1.googlevideo.com.flac",
+        "http://nas.local/a.mp3#qqmusic.qq.com",
+        "https://notbilivideo.com/a.m4s",
+        "https://fakeyoutube.com/watch",
+    ] {
+        assert_eq!(media_route(url), None, "{url}");
+    }
+}
+
+#[test]
 fn playback_generation_never_moves_backwards() {
     let generation = AtomicU64::new(10);
 
@@ -55,6 +104,81 @@ fn playback_generation_never_moves_backwards() {
     assert!(claim_generation(&generation, 11));
     assert!(is_generation_current(&generation, 11));
     assert!(!is_generation_current(&generation, 10));
+}
+
+/// 首块 206，之后一律 403：直链起播成功，读到首块之后被拒
+fn spawn_rejected_after_first_block_server(first_block: usize) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/videoplayback", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => request.extend_from_slice(&chunk[..count]),
+                }
+            }
+            let first = String::from_utf8_lossy(&request)
+                .to_ascii_lowercase()
+                .contains(&format!("range: bytes=0-{}", first_block - 1));
+            let response = if first {
+                let mut response = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {first_block}\r\nConnection: close\r\n\r\n",
+                    first_block - 1,
+                    first_block * 4,
+                )
+                .into_bytes();
+                response.resize(response.len() + first_block, 0);
+                response
+            } else {
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            };
+            let _ = stream.write_all(&response);
+        }
+    });
+    url
+}
+
+/// 同一次播放请求里直链候选被 403 后换上 HLS 或播放缓存：起播登记要清掉前一条的拒绝，
+/// 否则断流恢复会把 HLS 清单当成被拒直链交回解析端；已被取代的请求不能改登记
+#[test]
+fn a_candidate_started_after_a_rejected_one_is_not_reported_as_rejected() {
+    use neri_playback::remote::{forbidden_in_generation, RemoteAudioSource};
+    use std::io::Read;
+    use std::sync::Arc;
+    const FIRST_BLOCK: usize = 128 * 1024;
+    let url = spawn_rejected_after_first_block_server(FIRST_BLOCK);
+    let generation = (1u64 << 41) + 1;
+    let playback_generation = Arc::new(AtomicU64::new(0));
+    assert!(claim_candidate(&playback_generation, generation, &url));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut source = runtime
+        .block_on(RemoteAudioSource::open(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            url.clone(),
+            String::new(),
+            None,
+            0,
+            Arc::clone(&playback_generation),
+            generation,
+        ))
+        .expect("first block is served");
+    assert!(source.read_exact(&mut vec![0u8; FIRST_BLOCK + 1]).is_err());
+    assert!(forbidden_in_generation(generation));
+
+    let manifest = "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/a";
+    assert!(!claim_candidate(
+        &playback_generation,
+        generation - 1,
+        manifest
+    ));
+    assert!(forbidden_in_generation(generation));
+    assert!(claim_candidate(&playback_generation, generation, manifest));
+    assert!(!forbidden_in_generation(generation));
 }
 
 #[test]

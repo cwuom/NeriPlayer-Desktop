@@ -5,14 +5,44 @@ import { useToastStore } from './toast'
 import { asArray, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
-import { parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubeHomeFeed } from '@/modules/youtube/youtubePlaylistParse'
+import {
+  parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubePlaylistTrackCount,
+} from '@/modules/youtube/youtubePlaylistParse'
 import type { HomeFeedItem, HomeFeedShelf } from '@/modules/youtube/youtubeHomeLayout'
+import {
+  appendYoutubeHomeShelves, toYoutubeHomePage, youtubeHomeRequestIdentity,
+  type YoutubeHomeCursor, type YoutubeRequestLocale,
+} from '@/modules/youtube/youtubeHomePaging'
 import { biliPlaylistKindOf, parseBiliLibraryPlaylists } from '@/modules/library/biliLibraryPlaylists'
 import type { BiliPlaylistKind } from '@/modules/library/biliPlaylistReference'
 
 const log = createLogger('recommend')
 
+/** 资料库只给排在前面的几个歌单补查曲目数，打开资料库不至于连发几十个请求（对齐 Android YOUTUBE_MUSIC_LIBRARY_TRACK_COUNT_RESOLVE_LIMIT） */
+export const YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT = 8
+
+/** 首页信息流最多连续请求的页数：整页续页和货架续页一起算，防止 token 一直变化时停不下来 */
+export const YOUTUBE_HOME_PAGE_LIMIT = 80
+
 export type { HomeFeedItem, HomeFeedShelf }
+
+interface YoutubeHomeFeedReply {
+  data: unknown
+  locale: YoutubeRequestLocale
+}
+
+function homeFeedRequestArgs(cursor: YoutubeHomeCursor | null): Record<string, unknown> {
+  return cursor ? { continuation: cursor.token, locale: cursor.locale } : {}
+}
+
+/** 下一页的 token 在这次加载里已经请求过就停下，防止续页绕回原处无限翻 */
+export function claimHomeFeedCursor(next: YoutubeHomeCursor | null, requested: Set<string>): YoutubeHomeCursor | null {
+  if (!next?.token) return null
+  const identity = youtubeHomeRequestIdentity(next)
+  if (requested.has(identity)) return null
+  requested.add(identity)
+  return next
+}
 
 export interface PlaylistInfo {
   id: string | number
@@ -104,10 +134,20 @@ export const useRecommendStore = defineStore('recommend', () => {
   const homeHotSongs = ref<HomeSongSection>(emptyHomeSongSection())
   const homeRadarSongs = ref<HomeSongSection>(emptyHomeSongSection())
 
-  // YouTube 首页 shelf
+  // YouTube 首页 shelf：首屏出来后在后台继续翻页，逐页并入
   const homeFeedShelves = ref<HomeFeedShelf[]>([])
   let homeFeedRequestGeneration = 0
   const homeFeedLoading = ref(false)
+  const homeFeedLoadingMore = ref(false)
+  /** 首屏失败的原因；续页失败记在 homeFeedLoadMoreError，已显示的货架保留 */
+  const homeFeedError = ref<string | null>(null)
+  const homeFeedLoadMoreError = ref<string | null>(null)
+  let failedHomeFeedCursor: YoutubeHomeCursor | null = null
+  let homeFeedRequest: Promise<void> | null = null
+  // 已有货架是登录后还是游客身份取的，身份变了要重取
+  let homeFeedSignedIn: boolean | null = null
+  /** 内容语言、地区或过滤开关每换一次加一，页面据此重取自己的 YouTube 搜索结果 */
+  const youtubeCatalogRevision = ref(0)
 
   // 用户歌单
   const userPlaylists = ref<Record<string, PlaylistInfo[]>>({})
@@ -183,13 +223,30 @@ export const useRecommendStore = defineStore('recommend', () => {
     } else if (platform === 'youtube') {
       homeFeedRequestGeneration++
       homeFeedShelves.value = []
-      if (homeFeedLoading.value) {
+      homeFeedSignedIn = null
+      homeFeedRequest = null
+      failedHomeFeedCursor = null
+      homeFeedError.value = null
+      homeFeedLoadMoreError.value = null
+      if (homeFeedLoading.value || homeFeedLoadingMore.value) {
         homeFeedLoading.value = false
+        homeFeedLoadingMore.value = false
         isLoading.value = false
       }
     }
     // 内存清了也要落盘，否则重启后 loadCache 又把旧数据恢复回来
     saveCache()
+  }
+
+  /// 内容语言、地区或过滤开关换了就是另一份目录：作废首页信息流和资料库，已经用到的按新目录重拉
+  /// （对齐 Android catalogKeyFlow）。调用方要先把新偏好交给后端
+  function reloadYouTubeCatalog() {
+    const feedSignedIn = homeFeedSignedIn
+    const libraryLoaded = 'youtube' in userPlaylists.value || cloudRequests.has('youtube')
+    invalidatePlatform('youtube')
+    youtubeCatalogRevision.value++
+    if (feedSignedIn !== null) void fetchHomeFeed(feedSignedIn)
+    if (libraryLoaded) void fetchUserPlaylists('youtube', { quiet: true })
   }
 
   function forgetCloudList(key: string) {
@@ -337,7 +394,8 @@ export const useRecommendStore = defineStore('recommend', () => {
       (status) => { userPlaylistsStatus.value = { ...userPlaylistsStatus.value, [platform]: status } },
       () => (userPlaylists.value[platform]?.length ?? 0) > 0,
       async () => {
-        const playlists = await requestUserPlaylists(platform)
+        const generation = cloudGeneration(platform)
+        const playlists = await requestUserPlaylists(platform, () => generation === cloudGeneration(platform))
         return () => { userPlaylists.value = { ...userPlaylists.value, [platform]: playlists } }
       },
       options,
@@ -350,7 +408,22 @@ export const useRecommendStore = defineStore('recommend', () => {
     return fetchUserPlaylists(platform, options)
   }
 
-  async function requestUserPlaylists(platform: string): Promise<PlaylistInfo[]> {
+  /** 副标题没写曲目数的歌单只拉一页详情补数量；逐个请求，失败的保持未知，换号后不再继续 */
+  async function resolveMissingYouTubeTrackCounts(playlists: PlaylistInfo[], isCurrent: () => boolean) {
+    for (const playlist of playlists.slice(0, YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT)) {
+      if (playlist.trackCount > 0) continue
+      if (!isCurrent()) return
+      try {
+        const detail = await invoke<unknown>('get_youtube_playlist_detail', { browseId: String(playlist.id), maxPages: 1 })
+        const count = parseYouTubePlaylistTrackCount(detail)
+        if (count > 0) playlist.trackCount = count
+      } catch (e) {
+        log.warn('resolve YouTube track count failed for', playlist.id, e)
+      }
+    }
+  }
+
+  async function requestUserPlaylists(platform: string, isCurrent: () => boolean): Promise<PlaylistInfo[]> {
     isLoading.value = true
     try {
       const data = await invoke<unknown>('get_user_playlists', { platform })
@@ -389,6 +462,7 @@ export const useRecommendStore = defineStore('recommend', () => {
       } else if (platform === 'youtube') {
         // YouTube browse 响应需要解析 sectionListRenderer
         playlists = parseYouTubeLibraryPlaylistsShared(data)
+        await resolveMissingYouTubeTrackCounts(playlists, isCurrent)
       }
       return playlists
     } finally {
@@ -396,24 +470,86 @@ export const useRecommendStore = defineStore('recommend', () => {
     }
   }
 
-  /** 获取 YouTube 首页信息流 */
-  async function fetchHomeFeed() {
+  function applyHomeFeedPage(shelves: HomeFeedShelf[], continuation: boolean) {
+    if (continuation) {
+      homeFeedShelves.value = appendYoutubeHomeShelves(homeFeedShelves.value, shelves)
+      return
+    }
+    homeFeedShelves.value = shelves
+    saveCache()
+  }
+
+  function recordHomeFeedFailure(cursor: YoutubeHomeCursor | null, error: unknown) {
+    log.error('fetchHomeFeed:', error)
+    failedHomeFeedCursor = cursor
+    if (cursor) homeFeedLoadMoreError.value = String(error)
+    else homeFeedError.value = String(error)
+  }
+
+  /// 从游标开始连续翻页，每页到手就并入显示（对齐 Android loadYouTubeHomePages）；
+  /// 换号或重新拉取后旧的翻页立即停下，失败时记下游标供重试
+  async function loadHomeFeedPages(initial: YoutubeHomeCursor | null) {
     const requestGeneration = ++homeFeedRequestGeneration
-    homeFeedLoading.value = true
+    const isCurrent = () => requestGeneration === homeFeedRequestGeneration
+    failedHomeFeedCursor = null
+    homeFeedError.value = null
+    homeFeedLoadMoreError.value = null
+    homeFeedLoading.value = initial === null
+    homeFeedLoadingMore.value = initial !== null
     isLoading.value = true
+    let cursor = initial
+    const requested = new Set(cursor ? [youtubeHomeRequestIdentity(cursor)] : [])
     try {
-      const data = await invoke<unknown>('get_home_feed')
-      if (requestGeneration !== homeFeedRequestGeneration) return
-      homeFeedShelves.value = parseYouTubeHomeFeed(data)
-      saveCache()
-    } catch (e) {
-      if (requestGeneration === homeFeedRequestGeneration) log.error('fetchHomeFeed:', e)
-    } finally {
-      if (requestGeneration === homeFeedRequestGeneration) {
+      for (let pages = 0; pages < YOUTUBE_HOME_PAGE_LIMIT; pages++) {
+        const reply = await invoke<YoutubeHomeFeedReply>('get_home_feed', homeFeedRequestArgs(cursor))
+        if (!isCurrent()) return
+        const page = toYoutubeHomePage(reply.data, reply.locale, cursor)
+        applyHomeFeedPage(page.shelves, cursor !== null)
+        cursor = claimHomeFeedCursor(page.next, requested)
         homeFeedLoading.value = false
+        homeFeedLoadingMore.value = cursor !== null
+        if (!cursor) break
+      }
+    } catch (e) {
+      if (!isCurrent()) return
+      recordHomeFeedFailure(cursor, e)
+    } finally {
+      if (isCurrent()) {
+        homeFeedLoading.value = false
+        homeFeedLoadingMore.value = false
         isLoading.value = false
       }
     }
+  }
+
+  function startHomeFeed(initial: YoutubeHomeCursor | null): Promise<void> {
+    const request: Promise<void> = loadHomeFeedPages(initial).finally(() => {
+      if (homeFeedRequest === request) homeFeedRequest = null
+    })
+    homeFeedRequest = request
+    return request
+  }
+
+  /** 获取 YouTube 首页信息流；signedIn 是发起时的登录状态，未登录取游客首页 */
+  function fetchHomeFeed(signedIn: boolean | null = homeFeedSignedIn): Promise<void> {
+    homeFeedSignedIn = signedIn
+    return startHomeFeed(null)
+  }
+
+  /** 已有同一身份的货架或正在拉取时沿用，登录状态变了才重取 */
+  function ensureHomeFeed(signedIn: boolean): Promise<void> {
+    if (homeFeedSignedIn === signedIn) {
+      if (homeFeedRequest) return homeFeedRequest
+      if (homeFeedShelves.value.length > 0) return Promise.resolve()
+    }
+    return fetchHomeFeed(signedIn)
+  }
+
+  /** 续页失败后从失败的那一页接着翻 */
+  function retryHomeFeedContinuation(): Promise<void> {
+    const cursor = failedHomeFeedCursor
+    if (!cursor || homeFeedRequest) return homeFeedRequest ?? Promise.resolve()
+    return startHomeFeed(cursor)
   }
 
   /** 获取精品歌单 */
@@ -533,13 +669,14 @@ export const useRecommendStore = defineStore('recommend', () => {
 
   return {
     recommendedPlaylists, recommendedSongs, homeHotSongs, homeRadarSongs,
-    homeFeedShelves, homeFeedLoading, userPlaylists, userPlaylistsStatus,
+    homeFeedShelves, homeFeedLoading, homeFeedLoadingMore, homeFeedError, homeFeedLoadMoreError,
+    userPlaylists, userPlaylistsStatus,
     userAlbums, userAlbumsStatus, likedSongIds, isLoading, error, isCacheFresh,
     fetchRecommendedPlaylists, fetchRecommendedSongs, fetchUserPlaylists, ensureUserPlaylists,
     fetchHomeSearchRecommendations, clearHomeSearchRecommendations,
-    fetchHomeFeed, fetchHighQualityPlaylists, fetchHighQualityTags,
+    fetchHomeFeed, ensureHomeFeed, retryHomeFeedContinuation, fetchHighQualityPlaylists, fetchHighQualityTags,
     fetchLikedSongIds, toggleLikeSong, fetchAlbumDetail, fetchUserAlbums, ensureUserAlbums,
-    invalidatePlatform,
+    invalidatePlatform, youtubeCatalogRevision, reloadYouTubeCatalog,
     fetchBiliFavoriteItems, validateAuth,
   }
 })

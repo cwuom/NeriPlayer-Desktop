@@ -94,7 +94,7 @@ try {
     assert.deepEqual(current.invalidated, ['netease'])
     assert.equal(current.cleared(), 2)
     assert.equal(current.events[0].type, 'neri:auth-changed')
-    assert.deepEqual(current.events[0].detail, { platform: 'netease' })
+    assert.deepEqual(current.events[0].detail, { platform: 'netease', accountChanged: true })
     assert.equal(current.store.loggingIn, null)
   })
 
@@ -120,7 +120,7 @@ try {
     assert.equal(typeof current.store.notifyAuthChanged, 'function')
     current.store.notifyAuthChanged('bilibili')
     assert.deepEqual(current.invalidated, ['bilibili'])
-    assert.deepEqual(current.events.map(event => event.detail), [{ platform: 'bilibili' }])
+    assert.deepEqual(current.events.map(event => event.detail), [{ platform: 'bilibili', accountChanged: true }])
   })
 
   await regression('unknown Cookie login platform is rejected without IPC or account changes', async current => {
@@ -269,7 +269,8 @@ try {
     assert.equal(current.store.statusChecked, true)
     await current.emitProfile('netease')
     assert.deepEqual(current.invalidated, ['netease'], 'ID-only profile updates must reload libraries even when summaries match')
-    assert.deepEqual(current.events.map(event => event.detail), [{ platform: 'netease' }])
+    // 只补齐了账号 ID，账号本身没换
+    assert.deepEqual(current.events.map(event => event.detail), [{ platform: 'netease', accountChanged: false }])
     current.dispose()
     assert.equal(current.profileListeners.size, 0)
   })

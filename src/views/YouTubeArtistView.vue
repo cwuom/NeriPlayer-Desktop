@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useToastStore } from '@/stores/toast'
+import { useSettingsStore } from '@/stores/settings'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
@@ -14,6 +15,7 @@ import { collectionWebUrl } from '@/utils/collectionLinks'
 import { useArtistFavorite } from '@/modules/library/favoriteArtistState'
 import { parseYouTubeArtistDetail, parseYouTubeArtistItems, youtubeArtistItemTrack, type YouTubeArtistDetail, type YouTubeArtistItem, type YouTubeArtistSection } from '@/modules/library/youtubeArtistDetail'
 import { playlistDetailCacheKey, previewCachedDetail, writePlaylistDetailCache } from '@/modules/library/playlistDetailCache'
+import { youtubeCatalogKey } from '@/modules/youtube/youtubeContent'
 import { formatTrackDuration } from '@/utils/timeFormat'
 
 const route = useRoute()
@@ -22,6 +24,7 @@ const { t } = useI18n()
 const player = usePlayerStore()
 const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
 const toast = useToastStore()
+const settings = useSettingsStore()
 const browseId = computed(() => String(route.params.browseId || ''))
 const detail = ref<YouTubeArtistDetail | null>(null)
 const loading = ref(false)
@@ -73,7 +76,8 @@ async function load() {
   const id = browseId.value
   if (!id) return
   const request = ++generation
-  const cacheKey = playlistDetailCacheKey('youtube-artist-v1', id)
+  // 歌手页在后端按内容偏好过滤，语言、地区和过滤开关都进缓存键（对齐 Android catalogKey）
+  const cacheKey = playlistDetailCacheKey('youtube-artist-v1', `${id}@${youtubeCatalogKey(settings, true)}`)
   // 换了创作者就先撤下上一位的内容，同一位重试时保留已显示的列表
   if (detailId !== id) { detail.value = null; detailId = '' }
   const cached = previewCachedDetail<YouTubeArtistDetail>(cacheKey, (value) => {

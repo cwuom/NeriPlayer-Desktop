@@ -12,6 +12,11 @@ import { playbackPrefetchManager } from '@/modules/playback/playbackPrefetch'
 /// 登录态变化事件：库页等已挂载页面据此重新拉取平台数据
 export const AUTH_CHANGED_EVENT = 'neri:auth-changed'
 
+export interface AuthChangedDetail {
+  platform: string
+  accountChanged: boolean
+}
+
 const log = createLogger('auth')
 
 export interface PlatformAuth {
@@ -26,6 +31,13 @@ export interface BackendAuthInfo {
   logged_in: boolean
   nickname: string | null
   avatar_url: string | null
+}
+
+/** get_youtube_session_status 的返回：平台确认的登录失效标记与后台续期状态 */
+export interface YoutubeSessionStatus {
+  sessionExpired: boolean
+  renewal: 'incomplete' | 'waiting' | 'checked' | 'failed'
+  checkedAtMs: number | null
 }
 
 /** check_auth_status 的返回：三平台登录摘要 */
@@ -66,6 +78,8 @@ export const useAuthStore = defineStore('auth', () => {
   const statusChecked = ref(false)
   const youtubeProfileRefreshAttempted = ref(false)
   const youtubeProfileRefreshing = ref(false)
+  const youtubeSession = ref<YoutubeSessionStatus | null>(null)
+  let youtubeProfileRequest: Promise<boolean> | null = null
   const authRevisions: Record<AuthPlatform, number> = { netease: 0, bilibili: 0, youtube: 0 }
   let loginSequence = 0
   let statusSequence = 0
@@ -78,8 +92,8 @@ export const useAuthStore = defineStore('auth', () => {
       profileListener = listen<string>('auth-profile-updated', async event => {
         if (disposed || !isAuthPlatform(event.payload)) return
         await checkStatus()
-        // 账号 ID 不在界面摘要中，补齐后仍需让曲库重拉一次
-        if (!disposed) notifyAuthChanged(event.payload)
+        // 账号 ID 不在界面摘要中，补齐后仍需让曲库重拉一次；账号本身没换
+        if (!disposed) notifyAuthChanged(event.payload, { accountChanged: false })
       }).then(unlisten => {
         if (disposed) unlisten()
         else unlistenProfile = unlisten
@@ -143,25 +157,64 @@ export const useAuthStore = defineStore('auth', () => {
       !needsYoutubeProfileRefresh(youtube.value)
     ) return
 
-    youtubeProfileRefreshing.value = true
     youtubeProfileRefreshAttempted.value = true
+    const revision = authRevisions.youtube
+    await requestYoutubeProfile()
+    if (revision !== authRevisions.youtube && needsYoutubeProfileRefresh(youtube.value)) {
+      youtubeProfileRefreshAttempted.value = false
+      void refreshYoutubeProfile()
+    }
+  }
+
+  /** 后端重读资料（失败按 2s、5s 重试，连续两次游客页才判失效）；同时只发一次，返回是否得到了结论 */
+  function requestYoutubeProfile(): Promise<boolean> {
+    youtubeProfileRequest ??= loadYoutubeProfile().finally(() => {
+      youtubeProfileRefreshing.value = false
+      youtubeProfileRequest = null
+    })
+    return youtubeProfileRequest
+  }
+
+  async function loadYoutubeProfile(): Promise<boolean> {
+    youtubeProfileRefreshing.value = true
     const revision = authRevisions.youtube
     try {
       const info = await invoke<BackendAuthInfo>('refresh_youtube_profile')
-      if (revision !== authRevisions.youtube) return
+      if (revision !== authRevisions.youtube) return false
       const mapped = mapAuth(info)
       if (mapped.loggedIn && !sameAuth(youtube.value, mapped)) {
         youtube.value = mapped
       }
+      return true
     } catch (e) {
       log.warn('Failed to refresh YouTube profile:', e)
-    } finally {
-      youtubeProfileRefreshing.value = false
-      if (revision !== authRevisions.youtube && needsYoutubeProfileRefresh(youtube.value)) {
-        youtubeProfileRefreshAttempted.value = false
-        void refreshYoutubeProfile()
-      }
+      return false
     }
+  }
+
+  /** 读取登录失效标记与后台续期状态，后端不发网络请求 */
+  async function loadYoutubeSessionStatus() {
+    const revision = authRevisions.youtube
+    try {
+      const status = await invoke<YoutubeSessionStatus | null>('get_youtube_session_status')
+      if (revision === authRevisions.youtube) youtubeSession.value = status
+    } catch (e) {
+      log.warn('Failed to read YouTube session status:', e)
+    }
+  }
+
+  /**
+   * 设置页展示账号时核对 YouTube 登录：重读资料让平台判定会话是否仍有效，再取失效标记和续期状态
+   * （对齐 Android 账号卡按账号会话读取资料）。返回是否得到了结论，读取失败时调用方可下次再试
+   */
+  async function verifyYoutubeAccount(): Promise<boolean> {
+    if (!youtube.value.loggedIn) {
+      youtubeSession.value = null
+      return false
+    }
+    const settled = await requestYoutubeProfile()
+    await loadYoutubeSessionStatus()
+    return settled
   }
 
   const { t } = i18n.global
@@ -180,11 +233,14 @@ export const useAuthStore = defineStore('auth', () => {
   ///
   /// 不广播的话，库页在 onMounted 时才判断是否需要拉数据，
   /// 用户在设置页登录完切回去看到的仍然是空列表。
-  function notifyAuthChanged(platform: string) {
+  /// accountChanged 为 false 表示账号没换（补齐资料、导入不含账号的配置），
+  /// 跟着账号走的进行中状态（如听歌计时）不必作废
+  function notifyAuthChanged(platform: string, options: { accountChanged?: boolean } = {}) {
     playbackUrlResolver.clear()
     playbackPrefetchManager.clear()
     useRecommendStore().invalidatePlatform(platform)
-    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: { platform } }))
+    const detail: AuthChangedDetail = { platform, accountChanged: options.accountChanged ?? true }
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail }))
     if (platform === 'youtube' && needsYoutubeProfileRefresh(youtube.value)) {
       youtubeProfileRefreshAttempted.value = false
       void refreshYoutubeProfile()
@@ -208,6 +264,7 @@ export const useAuthStore = defineStore('auth', () => {
       authRevisions[key]++
       target.value = mapped
       if (key === 'youtube') {
+        youtubeSession.value = null
         youtubeProfileRefreshAttempted.value = false
         if (needsYoutubeProfileRefresh(mapped)) void refreshYoutubeProfile()
       }
@@ -260,7 +317,10 @@ export const useAuthStore = defineStore('auth', () => {
       switch (platform) {
         case 'netease': netease.value = emptyAuth(); break
         case 'bilibili': bilibili.value = emptyAuth(); break
-        case 'youtube': youtube.value = emptyAuth(); break
+        case 'youtube':
+          youtube.value = emptyAuth()
+          youtubeSession.value = null
+          break
       }
       notifyAuthChanged(platform)
       toast.success(t('settings.logout_success', { platform: platformLabel(platform) }))
@@ -285,6 +345,7 @@ export const useAuthStore = defineStore('auth', () => {
       authRevisions[platform]++
       target.value = mapped
       if (platform === 'youtube') {
+        youtubeSession.value = null
         youtubeProfileRefreshAttempted.value = false
         if (needsYoutubeProfileRefresh(mapped)) void refreshYoutubeProfile()
       }
@@ -304,7 +365,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   return {
-    netease, bilibili, youtube, loggingIn, statusChecked, isAnyLoggedIn,
-    checkStatus, refreshYoutubeProfile, loginNetease, loginBilibili, loginYoutube, loginWithCookies, notifyAuthChanged, logout,
+    netease, bilibili, youtube, youtubeSession, loggingIn, statusChecked, isAnyLoggedIn,
+    checkStatus, refreshYoutubeProfile, verifyYoutubeAccount, loginNetease, loginBilibili, loginYoutube, loginWithCookies,
+    notifyAuthChanged, logout,
   }
 })

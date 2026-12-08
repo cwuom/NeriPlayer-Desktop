@@ -158,4 +158,43 @@ try {
   }
 } finally { app.unmount() }
 
+// 播放记录同步的分组标题不在设置卡片里，结果必须落到能定位的卡片上
+const historySource = await read('../src/components/settings/accounts/PlayHistorySyncSettings.vue')
+const historyScript = compileScript(parse(historySource).descriptor, {
+  id: 'play-history-search', genDefaultAs: 'component', inlineTemplate: true,
+})
+const historyCompiled = ts.transpileModule(historyScript.content, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
+const historyDependencies = {
+  vue, pinia: { storeToRefs: vue.toRefs }, 'vue-i18n': { useI18n: () => ({ t: key => key }) },
+  '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: true }, bilibili: { loggedIn: true } }) },
+  '@/stores/settings': { useSettingsStore: () => vue.reactive({ neteasePlayHistorySyncEnabled: false, biliPlayHistorySyncEnabled: false }) },
+}
+const historyComponent = new Function('require', 'exports', `${historyCompiled}\nreturn component`)(name => {
+  assert.ok(name in historyDependencies, name); return historyDependencies[name]
+}, {})
+const accountsRoot = node('panel'), accountsTimers = []
+const focusAccounts = new Function('settingsContentRef', 'audioEffectsSettingsRef', 't', 'setTimeout', `${focusCompiled}\nreturn focusSettingsItem`)(
+  { value: { querySelector(selector) { assert.equal(selector, '.settings-section-panel[data-section="accounts"]'); return accountsRoot } } },
+  { value: null }, key => key, (callback, delay) => accountsTimers.push({ callback, delay }),
+)
+const historyEntries = index.filter(entry => entry.section === 'accounts' && entry.title.startsWith('settings.play_history_sync'))
+assert.equal(historyEntries.length, 3, 'the group heading and both platform switches are searchable')
+const historyApp = renderer.createApp(historyComponent)
+historyApp.mount(accountsRoot)
+try {
+  for (const entry of historyEntries) {
+    const result = searchSettings(entry.title).find(item => item.key === `accounts:${entry.title}`)
+    assert.ok(result, `${entry.title} is listed in the search results`)
+    const target = result.focusTitle ?? result.title
+    await focusAccounts('accounts', target)
+    const highlighted = accountsRoot.querySelectorAll('.search-highlight')
+    assert.equal(highlighted.length, 1, `${entry.title} must scroll to a rendered setting card`)
+    assert.ok(highlighted[0].querySelectorAll('.setting-title').some(element => element.textContent === target))
+    assert.deepEqual(accountsTimers.map(timer => timer.delay), [1800], `${entry.title} needs no retries`)
+    accountsTimers.shift().callback()
+  }
+} finally { historyApp.unmount() }
+
 console.log(`Settings search index covers ${index.length} entries across ${panels.length} panels, including rendered subtitle cards`)

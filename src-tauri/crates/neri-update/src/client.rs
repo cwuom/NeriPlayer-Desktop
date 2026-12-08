@@ -25,9 +25,13 @@ impl HttpFetcher {
         Self { client, cancel }
     }
 
-    /// 应用内其它请求可能配置了 Cookie 或平台专用的请求头，这里单独建一个干净的客户端
-    pub fn default_client(user_agent: &str) -> UpdateResult<reqwest::Client> {
-        reqwest::Client::builder()
+    /// 应用内其它请求可能配置了 Cookie 或平台专用的请求头，这里单独建一个干净的客户端；
+    /// `builder` 由宿主套好代理与 DNS，更新和其它请求走同一套网络设置
+    pub fn default_client(
+        builder: reqwest::ClientBuilder,
+        user_agent: &str,
+    ) -> UpdateResult<reqwest::Client> {
+        builder
             .user_agent(user_agent)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
@@ -170,6 +174,47 @@ mod tests {
         })
         .await;
         assert_eq!(result, Ok("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn the_default_client_keeps_the_route_configured_by_the_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = proxy.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = proxy.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "request ended early");
+                head.extend_from_slice(&buffer[..read]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+            String::from_utf8(head).unwrap()
+        });
+        let builder = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{address}")).unwrap());
+        let fetcher = HttpFetcher::new(
+            HttpFetcher::default_client(builder, "NeriPlayer-Test/1").unwrap(),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let body = fetcher
+            .fetch_small("http://updates.test.invalid/neri-update.json")
+            .await
+            .unwrap();
+
+        assert_eq!(body, b"{}");
+        let head = server.await.unwrap().to_ascii_lowercase();
+        assert!(
+            head.starts_with("get http://updates.test.invalid/neri-update.json http/1.1"),
+            "{head}"
+        );
+        assert!(head.contains("user-agent: neriplayer-test/1"), "{head}");
     }
 
     #[test]

@@ -14,7 +14,8 @@ import { PlaybackFailure } from '@/modules/playback/playbackFailure'
 import { shouldRefreshUrlBeforeResume, shouldRefreshUrlBeforeSeek } from '@/modules/playback/youtubeSeekRefreshPolicy'
 import { PlaybackStartupWatchdog } from '@/modules/playback/playbackPolicy'
 import {
-  isPlaybackSeekCompletionCurrent, resolvePlaybackLoadStart, shouldDeferPlaybackSeek, type DeferredPlaybackSeek,
+  isPlaybackSeekCompletionCurrent, loadedPlaybackTrackKey as playbackTrackKey, resolvePlaybackLoadStart, shouldDeferPlaybackSeek,
+  type DeferredPlaybackSeek,
 } from '@/modules/playback/playbackRequest'
 import { resolvePlaybackTransition } from '@/modules/playback/playbackTransition'
 import { createLogger } from '@/utils/logger'
@@ -25,8 +26,9 @@ import { normalizeTrack } from '@/modules/playback/trackModel'
 import type { LyricLine, LyricWord, RepeatMode, TrackInfo } from '@/types/track'
 import { planShuffleModeSteps, runShuffleModeSteps, type ShuffleButtonMode } from '@/modules/playback/heartbeat'
 import {
-  BiliVideoSkipTracker, intervalsForBiliVideoSkipPlayback, isBiliVideoSkipTrack, normalizeBiliVideoSkipTarget,
-  resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget, type BiliVideoSkipTarget,
+  BiliSponsorBlockSession, BiliVideoSkipTracker, biliSponsorBlockTarget, intervalsForBiliVideoSkipPlayback, isBiliVideoSkipTrack,
+  normalizeBiliVideoSkipTarget, resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget,
+  selectBiliVideoSkipOption, type BiliSponsorBlockSegment, type BiliVideoSkipTarget, type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
 import { createAudioEffects } from './player/audioEffects'
 import { createAudioInfoReaders } from './player/audioInfo'
@@ -116,6 +118,12 @@ export const usePlayerStore = defineStore('player', () => {
   const currentBiliVideoSkipTarget = ref<BiliVideoSkipTarget | null>(null)
   const biliVideoSkipTracker = new BiliVideoSkipTracker()
   let biliVideoSkipRequestToken = 0
+  // 一起听期间不查也不跳社区片段（对齐 Android），离开房间后补查当前曲目
+  const biliSponsorBlock = new BiliSponsorBlockSession(
+    () => settings.biliSponsorBlockEnabled && !useListenTogetherStore().roomId,
+    ({ bvid, cid, durationMs }) => invoke<BiliSponsorBlockSegment[]>('get_bili_sponsor_segments', { bvid, cid, durationMs }),
+    error => log.warn('BilibiliSponsorBlock segment loading failed:', error),
+  )
   const positionMs = ref(0)
   const durationMs = ref(0)
   const queue = ref<TrackInfo[]>([])
@@ -305,7 +313,7 @@ export const usePlayerStore = defineStore('player', () => {
     currentRequestGeneration: () => playbackRequestToken,
   })
   const { initEvents, nativeTrackEndCount } = createPlayerEvents({
-    currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
+    currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
     isLoadedRequest: token => token === loadedPlaybackRequestToken,
     lastCommandSequence: () => lastCommandSequence.value,
     markNeedsReload: () => { _needsReload = !!currentTrack.value },
@@ -515,18 +523,19 @@ export const usePlayerStore = defineStore('player', () => {
     biliVideoSkipRequestToken = requestGeneration
     currentBiliVideoSkipTarget.value = resolveBiliVideoSkipTarget(track)
     biliVideoSkipTracker.reset()
+    const storedTarget = isBiliVideoSkipTrack(track) ? currentBiliVideoSkipTarget.value : null
+    biliSponsorBlock.prepare(track.id, requestGeneration, storedTarget && biliSponsorBlockTarget(storedTarget, track.durationMs))
     if (currentBiliVideoSkipTarget.value) return
     const bvid = resolveBiliVideoSkipBvid(track)
     if (!bvid) return
-    const cid = resolveBiliVideoSkipCid(track)
     // 缓存和下载会绕过取流解析，也要补全实际分 P 身份
-    void invoke<BiliVideoSkipTarget[]>('get_bili_video_skip_targets', { bvid }).then(options => {
+    void invoke<(ResolvedBiliVideoTarget & { label?: string })[]>('get_bili_video_skip_targets', { bvid }).then(options => {
       if (requestGeneration !== playbackRequestToken || requestGeneration !== biliVideoSkipRequestToken
         || currentTrack.value?.id !== track.id || currentBiliVideoSkipTarget.value) return
-      const option = cid ? options.find(option => option.cid === cid) : options[0]
+      const option = selectBiliVideoSkipOption(options, track)
       const target = normalizeBiliVideoSkipTarget(option)
       if (!target || target.bvid !== bvid) return
-      applyResolvedBiliVideoSkipTarget(track, target, requestGeneration)
+      applyResolvedBiliVideoSkipTarget(track, { ...target, durationMs: option?.durationMs }, requestGeneration)
       maybeAutoSkipBiliVideoInterval(positionMs.value, durationMs.value)
     }).catch(error => {
       if (requestGeneration === playbackRequestToken) log.warn('Bilibili skip target resolution failed:', error)
@@ -535,7 +544,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   function applyResolvedBiliVideoSkipTarget(
     track: TrackInfo,
-    target: BiliVideoSkipTarget,
+    target: ResolvedBiliVideoTarget,
     requestGeneration: number,
   ) {
     if (requestGeneration !== playbackRequestToken || requestGeneration !== biliVideoSkipRequestToken || track.id !== currentTrack.value?.id) return
@@ -545,6 +554,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (previous?.bvid !== normalized.bvid || previous.cid !== normalized.cid) biliVideoSkipTracker.reset()
     currentBiliVideoSkipTarget.value = normalized
     if (!isBiliVideoSkipTrack(track)) return
+    biliSponsorBlock.resolve(track.id, requestGeneration, biliSponsorBlockTarget({ ...normalized, durationMs: target.durationMs }, track.durationMs))
     // 房间曲目身份来自权威状态，本机解析的 BV/CID 只用于当前播放
     if (useListenTogetherStore().roomId) return
     // 保存真正播放的分 P，缓存或下载播放时仍能恢复同一条区间规则
@@ -578,7 +588,9 @@ export const usePlayerStore = defineStore('player', () => {
       resolveBiliVideoSkipCid(track),
       resolveBiliVideoSkipBvid(track),
     )
+    // 自定义区间优先，没有命中才看社区片段（对齐 Android PlaybackAutoSkipPolicy）
     const skipEndMs = biliVideoSkipTracker.nextSkipPosition(intervals, currentPositionMs, currentDurationMs)
+      ?? biliSponsorBlock.nextSkipPosition(track.id, currentPositionMs, currentDurationMs)
     if (skipEndMs === null) return false
     if (currentDurationMs > 0 && skipEndMs >= currentDurationMs) {
       // 解码器不一定接受精确 EOF 跳转，曲尾区间复用正常结束时的循环和睡眠逻辑
@@ -734,7 +746,7 @@ export const usePlayerStore = defineStore('player', () => {
       commitTrack()
       durationMs.value = dur || track.durationMs
       loadedPlaybackRequestToken = token
-      loadedPlaybackTrackKey.value = JSON.stringify([track.playlistKey ?? null, track.id])
+      loadedPlaybackTrackKey.value = playbackTrackKey(track)
       const deferredSeek = deferredPlaybackSeek?.requestGeneration === token
         ? deferredPlaybackSeek
         : null

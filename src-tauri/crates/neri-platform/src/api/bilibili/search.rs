@@ -162,7 +162,7 @@ pub fn plain_search_text(raw: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn normalize_cover_url(url: &str) -> Option<String> {
+pub(super) fn normalize_cover_url(url: &str) -> Option<String> {
     let url = url.trim();
     if url.is_empty() {
         return None;

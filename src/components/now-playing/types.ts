@@ -9,7 +9,8 @@ export type PlaybackSource = 'netease' | 'qq' | 'bilibili' | 'youtube' | 'local'
 /** 更多选项面板的子视图 */
 export type MoreSheetView =
   | 'main' | 'offset' | 'fontsize' | 'effects' | 'search' | 'editinfo'
-  | 'quality' | 'lyrics-editor' | 'lyrics-fill' | 'track-detail' | 'bili-subtitles'
+  | 'quality' | 'lyrics-editor' | 'lyrics-fill' | 'track-detail' | 'bili-subtitles' | 'encyclopedia'
+  | 'netease-playlist'
 
 export type InfoSearchPlatform = 'netease' | 'bilibili' | 'youtube' | 'qq'
 

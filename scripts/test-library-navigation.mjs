@@ -127,5 +127,22 @@ await test('playlist selection keeps its controls and restores the Recent plays 
   } finally { page.stop() }
 })
 
+await test('every custom button in the library answers both Enter and Space like a native button', async () => {
+  const buttons = []
+  const visit = node => {
+    if (node.props?.some(prop => prop.type === 6 && prop.name === 'role' && prop.value?.content === 'button')) buttons.push(node)
+    node.children?.forEach(visit)
+  }
+  visit(parse(source).descriptor.template.ast)
+  assert.ok(buttons.length >= 5, 'the library keeps its custom button rows')
+  for (const button of buttons) {
+    const keys = button.props.filter(prop => prop.type === 7 && prop.name === 'on' && prop.arg?.content === 'keydown')
+      .map(prop => prop.modifiers.map(modifier => modifier.content ?? modifier).join('.'))
+    const line = button.loc.start.line
+    assert.ok(keys.some(modifiers => modifiers.startsWith('enter')), `role=button at line ${line} must open on Enter`)
+    assert.ok(keys.includes('space.prevent'), `role=button at line ${line} must open on Space without scrolling the page`)
+  }
+})
+
 console.log(`Library navigation regressions: ${total - failed} passed, ${failed} failed`)
 if (failed) process.exitCode = 1
