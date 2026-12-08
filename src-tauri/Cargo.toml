@@ -97,6 +97,8 @@ tauri-plugin-single-instance = "2"
 auto-launch = "0.6"
 # macOS 取当前用户 uid，向 launchd 查登录项是否被系统禁用
 libc = "0.2"
+# Linux 建托盘前探测 AppIndicator 库能否打开；与 libappindicator-sys 用同一版本，加载方式完全一致
+libloading = "0.7"
 rusqlite = { version = "0.40", features = ["bundled"] }
 tauri-plugin-global-shortcut = "2"
 webview2-com = "0.39"
@@ -174,6 +176,9 @@ windows-core.workspace = true
 windows-sys.workspace = true
 # 任务栏缩略图工具栏（ITaskbarList3 是 COM 接口，windows-sys 没有）；沿用工作区已有的 0.54
 windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

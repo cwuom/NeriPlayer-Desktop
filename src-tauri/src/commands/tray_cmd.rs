@@ -502,7 +502,57 @@ pub fn is_available() -> bool {
     TRAY.lock().is_some()
 }
 
-pub fn setup(app: &tauri::App) -> tauri::Result<()> {
+/// libappindicator-sys 依次尝试打开的库，顺序与它一致；后两个无版本号的名字来自它的 backcompat 特性（tray-icon 开启）
+#[cfg(any(target_os = "linux", test))]
+const APPINDICATOR_LIBRARIES: [&str; 4] = [
+    "libayatana-appindicator3.so.1",
+    "libappindicator3.so.1",
+    "libayatana-appindicator3.so",
+    "libappindicator3.so",
+];
+
+/// 按 libappindicator-sys 的顺序逐个尝试，返回第一个打开成功的库名；全部失败时列出每个库的原因
+#[cfg(any(target_os = "linux", test))]
+fn find_appindicator(
+    mut open: impl FnMut(&str) -> Result<(), String>,
+) -> Result<&'static str, String> {
+    let mut failures = Vec::with_capacity(APPINDICATOR_LIBRARIES.len());
+    for name in APPINDICATOR_LIBRARIES {
+        match open(name) {
+            Ok(()) => return Ok(name),
+            Err(reason) => failures.push(format!("{name}: {reason}")),
+        }
+    }
+    Err(format!(
+        "no AppIndicator library could be loaded ({})",
+        failures.join("; ")
+    ))
+}
+
+/// Linux 托盘图标靠 libappindicator-sys 在运行时 dlopen AppIndicator 库，它打不开时直接 panic，
+/// 上层拿不到错误，应用启动即退出（#129：系统里没装这个库，或 AppImage 内置的旧 GLib
+/// 满足不了系统库的符号）。建托盘前先按同样的方式打开一遍，打不开就当作没有托盘
+#[cfg(target_os = "linux")]
+fn ensure_appindicator_loadable() -> Result<(), String> {
+    let name = find_appindicator(|name| {
+        // 与 libappindicator-sys 用同一版 libloading（RTLD_LAZY | RTLD_LOCAL），探测结果才与它随后的加载一致
+        let library =
+            unsafe { libloading::Library::new(name) }.map_err(|error| error.to_string())?;
+        // 不卸载：libappindicator-sys 随后打开同名库时直接复用这次加载的结果
+        std::mem::forget(library);
+        Ok(())
+    })?;
+    log::info!(target: "tray", "AppIndicator library loaded: {name}");
+    Ok(())
+}
+
+pub fn setup(app: &tauri::App) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    ensure_appindicator_loadable()?;
+    build(app).map_err(|error| error.to_string())
+}
+
+fn build(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
     let native = if USE_POPUP {
         None
@@ -1013,6 +1063,43 @@ mod tests {
             is_playing,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn appindicator_probe_stops_at_first_loadable_library() {
+        let mut attempts = Vec::new();
+        let found = find_appindicator(|name| {
+            attempts.push(name.to_string());
+            if name == "libappindicator3.so.1" {
+                Ok(())
+            } else {
+                Err("cannot open shared object file".into())
+            }
+        });
+        assert_eq!(found, Ok("libappindicator3.so.1"));
+        assert_eq!(
+            attempts,
+            ["libayatana-appindicator3.so.1", "libappindicator3.so.1"]
+        );
+    }
+
+    #[test]
+    fn appindicator_probe_reports_every_failure_instead_of_panicking() {
+        let mut attempts = 0;
+        let error = find_appindicator(|name| {
+            attempts += 1;
+            Err(if name.starts_with("libayatana") {
+                "/usr/lib/libdbusmenu-glib.so.4: undefined symbol: g_once_init_leave_pointer".into()
+            } else {
+                format!("{name}: cannot open shared object file")
+            })
+        })
+        .unwrap_err();
+        assert_eq!(attempts, APPINDICATOR_LIBRARIES.len());
+        for name in APPINDICATOR_LIBRARIES {
+            assert!(error.contains(&format!("{name}: ")), "{error}");
+        }
+        assert!(error.contains("g_once_init_leave_pointer"), "{error}");
     }
 
     #[test]

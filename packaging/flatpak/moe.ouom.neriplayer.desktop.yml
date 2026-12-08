@@ -36,7 +36,7 @@ finish-args:
   - --filesystem=xdg-download
 
 modules:
-  # tray-icon 在运行时 dlopen libayatana-appindicator3，GNOME 运行时不带，缺了会在创建托盘时崩溃
+  # tray-icon 在运行时 dlopen libayatana-appindicator3，GNOME 运行时不带，缺了就没有托盘图标（关闭主窗口会直接退出）
   - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
 
   - name: neri-player
