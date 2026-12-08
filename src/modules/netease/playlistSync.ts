@@ -3,6 +3,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/types/track'
 import { resolveCommentTarget } from '@/modules/playback/commentTarget'
+import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 
 /** 与 neri-platform playlist_sync.rs 的 SYNC_LOGIN_REQUIRED 一致 */
@@ -54,9 +55,21 @@ export interface NeteaseRemotePlaylist {
 
 export type NeteaseCollectionOutcome = 'added' | 'existing' | 'failed'
 
+/** 同步结果提示的样式：没有可同步的歌不是成功，也不是出错 */
+export type NeteaseSyncTone = 'success' | 'info' | 'error'
+
+/** 播放器当前装载的音频；audioInfo 只描述 trackKey 这一首 */
+export interface LoadedNeteasePlayback {
+  audioInfo: { source?: string } | null | undefined
+  trackKey: string | null
+  loading: boolean
+}
+
 type Translate = (key: string, params?: Record<string, unknown>) => string
 
 const NETEASE_LYRIC_SOURCES = new Set(['CLOUD_MUSIC', 'NETEASE'])
+const PROBLEM_MESSAGES = new Set<NeteaseSyncMessage>(['compare_failed', 'login_required'])
+const NOTHING_SYNCED_MESSAGES = new Set<NeteaseSyncMessage>(['empty_songs', 'no_supported_songs'])
 const NETEASE_COVER_HOST = 'music.126.net'
 const NETEASE_ALBUM_PREFIX = 'Netease'
 
@@ -107,7 +120,8 @@ function channelAudioId(track: TrackInfo): number | null {
 function matchedLyricSongId(track: TrackInfo): number | null {
   const source = payloadText(track, 'matchedLyricSource', 'matched_lyric_source')?.toUpperCase()
   if (!source || !NETEASE_LYRIC_SOURCES.has(source)) return null
-  return positiveId(payloadText(track, 'matchedSongId', 'matched_song_id'))
+  // 桌面端「获取歌曲信息」存的是带平台前缀的 netease:42，Android 存纯数字；其他平台的前缀不认
+  return positiveId(payloadText(track, 'matchedSongId', 'matched_song_id')?.replace(/^netease:/i, ''))
 }
 
 function ownSourceSongId(track: TrackInfo): number | null {
@@ -147,13 +161,15 @@ function playsNeteaseAudio(audioInfo: { source?: string } | null | undefined): b
 
 /**
  * 正在播放的歌能否收藏到网易云歌单（对齐 Android canCollectToNeteasePlaylist）：
- * 必须是网易云歌曲，且当前不是本地回退或换源后的音频
+ * 必须是网易云歌曲，且当前不是本地回退或换源后的音频。
+ * 删掉正在播放的歌或新歌还在加载时，选中的曲目还没装载自己的音频，不能借上一首的音频来源判断
  */
 export function neteaseCollectionSong(
   track: TrackInfo | null | undefined,
-  audioInfo: { source?: string } | null | undefined,
+  playback: LoadedNeteasePlayback,
 ): NeteaseSyncSong | null {
-  if (!track || !playsNeteaseAudio(audioInfo)) return null
+  if (!track || playback.loading || playback.trackKey !== loadedPlaybackTrackKey(track)) return null
+  if (!playsNeteaseAudio(playback.audioInfo)) return null
   const target = resolveCommentTarget(track)
   const id = target?.platform === 'netease' ? positiveId(target.target) : null
   // 提交的是正在播放的网易云 id，不回退到歌词匹配的 id
@@ -219,6 +235,15 @@ export function neteaseSyncResultText(
   }
   if (options.unsupportedCount) parts.push(t('library.netease_sync_unsupported', { count: options.unsupportedCount }))
   return parts.join(' ')
+}
+
+export function neteaseSyncResultTone(result: NeteaseSyncResult): NeteaseSyncTone {
+  if (result.failed > 0 || (result.message !== null && PROBLEM_MESSAGES.has(result.message))) return 'error'
+  return result.message !== null && NOTHING_SYNCED_MESSAGES.has(result.message) ? 'info' : 'success'
+}
+
+export function isNeteaseSyncProblem(message: NeteaseSyncMessage): boolean {
+  return PROBLEM_MESSAGES.has(message)
 }
 
 /** 单曲收藏的结果（对齐 neteasePlaylistCollectionResultText） */

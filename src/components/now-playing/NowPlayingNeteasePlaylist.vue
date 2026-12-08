@@ -1,33 +1,30 @@
 <script setup lang="ts">
 // 更多面板的「添加到网易云歌单」子视图（对齐 Android NowPlayingNeteasePlaylistOwner）：
-// 打开时锁定当前歌曲，提交前切歌或换源就退回主菜单；提交后面板收起，写入在后台继续
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+// 锁定主菜单点击时的那首歌，挂载前或提交前切歌、换源就退回主菜单；提交后面板收起，写入在后台继续
+import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
-import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { useNeteasePlaylistCollection, useNeteaseSyncPlaylists } from '@/composables/useNeteaseSyncPlaylists'
-import { neteaseCollectionSong, type NeteaseRemotePlaylist } from '@/modules/netease/playlistSync'
+import type { NeteaseRemotePlaylist } from '@/modules/netease/playlistSync'
 import NeteasePlaylistPickerList from '../library/NeteasePlaylistPickerList.vue'
 import { useNowPlayingSheetContext } from './sheetContext'
 
-const player = usePlayerStore()
+const props = defineProps<{ lockedId: number | null }>()
 const auth = useAuthStore()
 const toast = useToastStore()
 const { t } = useI18n()
 const { goBackToMain, hideMoreSheet } = useNowPlayingSheetContext()
 const picker = useNeteaseSyncPlaylists()
-const { collecting, collect } = useNeteasePlaylistCollection()
-
-const currentSong = computed(() => neteaseCollectionSong(player.currentTrack, player.audioInfo))
-const lockedId = currentSong.value?.neteaseId ?? null
+const { collecting, collect, currentSong } = useNeteasePlaylistCollection()
+const lockedId = props.lockedId
 
 watch(currentSong, song => {
   if (song?.neteaseId !== lockedId) goBackToMain()
 })
 
 onMounted(() => {
-  if (lockedId === null) goBackToMain()
+  if (lockedId === null || currentSong.value?.neteaseId !== lockedId) goBackToMain()
   else void picker.load()
 })
 onBeforeUnmount(() => picker.cancel())

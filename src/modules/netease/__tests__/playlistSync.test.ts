@@ -8,6 +8,7 @@ import {
   neteaseSyncCandidates,
   neteaseSyncMessageText,
   neteaseSyncResultText,
+  neteaseSyncResultTone,
   pendingSyncTracks,
   prepareNeteaseSyncPlan,
   resolveNeteaseSyncId,
@@ -72,6 +73,12 @@ describe('netease playlist sync', () => {
     expect(resolveNeteaseSyncId({ ...local, syncPayload: { matched_lyric_source: 'netease', matched_song_id: '73' } })).toBe(73)
     expect(resolveNeteaseSyncId({ ...local, syncPayload: { matchedLyricSource: 'QQ_MUSIC', matchedSongId: '72' } })).toBeNull()
     expect(resolveNeteaseSyncId(synced({ matchedLyricSource: 'CLOUD_MUSIC', matchedSongId: 'invalid' }))).toBeNull()
+    // 桌面端「获取歌曲信息」保存带平台前缀的 id
+    expect(resolveNeteaseSyncId({ ...local, syncPayload: { matchedLyricSource: 'CLOUD_MUSIC', matchedSongId: 'netease:42' } })).toBe(42)
+    expect(resolveNeteaseSyncId({ ...local, syncPayload: { matchedLyricSource: 'CLOUD_MUSIC', matchedSongId: 'NetEase:43' } })).toBe(43)
+    for (const matchedSongId of ['qq:42', 'netease:', 'netease:abc', 'bilibili:netease:42']) {
+      expect(resolveNeteaseSyncId({ ...local, syncPayload: { matchedLyricSource: 'CLOUD_MUSIC', matchedSongId } })).toBeNull()
+    }
     expect(resolveNeteaseSyncId(synced({ coverUrl: 'https://p1.music.126.net/cover.jpg' }))).toBe(11)
     expect(resolveNeteaseSyncId(synced({ originalCoverUrl: 'https://P1.MUSIC.126.NET/cover.jpg' }))).toBe(11)
     // 本地文件路径不是数字，只有封面也认不出网易云 id
@@ -96,15 +103,44 @@ describe('netease playlist sync', () => {
   })
 
   it('collects only netease songs that are not playing a fallback source', () => {
+    const loaded = (song: TrackInfo, audioInfo: { source?: string } | null) =>
+      ({ audioInfo, trackKey: JSON.stringify([song.playlistKey ?? null, song.id]), loading: false })
     const playing = track('netease:5', { title: 'Now', syncPayload: { matchedLyricSource: 'CLOUD_MUSIC', matchedSongId: '9' } })
-    expect(neteaseCollectionSong(playing, { source: 'netease' })).toEqual({ neteaseId: 5, name: 'Now', artist: 'artist', durationMs: 1000 })
-    expect(neteaseCollectionSong(playing, {})?.neteaseId).toBe(5)
-    expect(neteaseCollectionSong(playing, { source: 'local' })).toBeNull()
-    expect(neteaseCollectionSong(playing, { source: 'bilibili' })).toBeNull()
-    expect(neteaseCollectionSong(playing, null)).toBeNull()
-    expect(neteaseCollectionSong(null, { source: 'netease' })).toBeNull()
-    expect(neteaseCollectionSong(track('bilibili:BV1xx411c7mD'), {})).toBeNull()
-    expect(neteaseCollectionSong(track('netease:abc'), {})).toBeNull()
+    expect(neteaseCollectionSong(playing, loaded(playing, { source: 'netease' }))).toEqual({ neteaseId: 5, name: 'Now', artist: 'artist', durationMs: 1000 })
+    expect(neteaseCollectionSong(playing, loaded(playing, {}))?.neteaseId).toBe(5)
+    expect(neteaseCollectionSong(playing, loaded(playing, { source: 'local' }))).toBeNull()
+    expect(neteaseCollectionSong(playing, loaded(playing, { source: 'bilibili' }))).toBeNull()
+    expect(neteaseCollectionSong(playing, loaded(playing, null))).toBeNull()
+    expect(neteaseCollectionSong(null, loaded(playing, { source: 'netease' }))).toBeNull()
+    const video = track('bilibili:BV1xx411c7mD')
+    expect(neteaseCollectionSong(video, loaded(video, {}))).toBeNull()
+    const invalid = track('netease:abc')
+    expect(neteaseCollectionSong(invalid, loaded(invalid, {}))).toBeNull()
+  })
+
+  it('never borrows the audio of the previously loaded song for the selected one', () => {
+    const removed = track('netease:5', { playlistKey: 'queue' })
+    const next = track('netease:6', { playlistKey: 'queue' })
+    // 删掉正在播放的 5 后选中项先换成 6，但装载的仍是 5 的网易云音频
+    const stillLoaded = { audioInfo: { source: 'netease' }, trackKey: JSON.stringify(['queue', 'netease:5']), loading: false }
+    expect(neteaseCollectionSong(removed, stillLoaded)?.neteaseId).toBe(5)
+    expect(neteaseCollectionSong(next, stillLoaded)).toBeNull()
+    // 同一首歌在别的歌单里是另一个条目
+    expect(neteaseCollectionSong(track('netease:5', { playlistKey: 'other' }), stillLoaded)).toBeNull()
+    expect(neteaseCollectionSong(next, { ...stillLoaded, trackKey: JSON.stringify(['queue', 'netease:6']), loading: true })).toBeNull()
+    expect(neteaseCollectionSong(next, { ...stillLoaded, trackKey: null })).toBeNull()
+  })
+
+  it('shows a sync with nothing to sync as information rather than success', () => {
+    expect(neteaseSyncResultTone(result())).toBe('success')
+    expect(neteaseSyncResultTone(result({ added: 0, skippedExisting: 2, message: 'all_synced' }))).toBe('success')
+    for (const message of ['no_supported_songs', 'empty_songs'] as const) {
+      expect(neteaseSyncResultTone(result({ added: 0, supportedSongs: 0, message }))).toBe('info')
+    }
+    for (const message of ['compare_failed', 'login_required'] as const) {
+      expect(neteaseSyncResultTone(result({ added: 0, message }))).toBe('error')
+    }
+    expect(neteaseSyncResultTone(result({ failed: 1 }))).toBe('error')
   })
 
   it('sends resolved songs to the backend and maps pending indexes back to tracks', async () => {

@@ -11,7 +11,6 @@ import { AUDIO_EFFECT_PRESETS } from '@/modules/audioEffects/model'
 import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
 import { formatLyricOffsetMs, LYRIC_OFFSET_STEP_MS } from '@/modules/lyrics/lyricOffset'
 import { resolveBiliVideoSkipBvid } from '@/modules/playback/biliVideoSkip'
-import { neteaseCollectionSong } from '@/modules/netease/playlistSync'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { normalizeDesktopLyricsStyle } from '@/modules/desktopLyrics/style'
 import { createLogger } from '@/utils/logger'
@@ -42,7 +41,7 @@ const settings = useSettingsStore()
 const toast = useToastStore()
 const currentLyrics = useCurrentLyricsStore()
 const auth = useAuthStore()
-const { collecting: neteaseCollecting } = useNeteasePlaylistCollection()
+const { collecting: neteaseCollecting, currentSong: neteaseCollectSong } = useNeteasePlaylistCollection()
 const { canDislike, dislikeLabel, toggleDislike, isDisliked } = useHeartbeatDislike()
 const { t } = useI18n()
 
@@ -85,13 +84,16 @@ const {
 } = useLyricOffsetControls()
 
 const canManageBiliVideoSkip = computed(() => !!player.currentTrack && !!resolveBiliVideoSkipBvid(player.currentTrack))
-const canCollectToNetease = computed(() => !!neteaseCollectionSong(player.currentTrack, player.audioInfo))
+const canCollectToNetease = computed(() => !!neteaseCollectSong.value)
+// 子视图要等主菜单离场后才挂载，这期间可能已经切歌，所以在点击这一刻记下要收藏的歌
+const neteaseCollectTargetId = ref<number | null>(null)
 
 function openNeteasePlaylistPicker() {
   if (!auth.netease.loggedIn) {
     toast.error(t('player.netease_playlist_login_required'))
     return
   }
+  neteaseCollectTargetId.value = neteaseCollectSong.value?.neteaseId ?? null
   goToSubView('netease-playlist')
 }
 
@@ -636,7 +638,7 @@ async function switchQuality(key: string) {
         </template>
 
         <template v-else-if="moreSheetView === 'netease-playlist'">
-          <NowPlayingNeteasePlaylist />
+          <NowPlayingNeteasePlaylist :locked-id="neteaseCollectTargetId" />
         </template>
 
         <!-- 子视图：音质切换 -->

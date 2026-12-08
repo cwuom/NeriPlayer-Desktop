@@ -806,6 +806,7 @@ onUnmounted(() => {
         tabindex="0"
         @click="router.push({ name: 'netease-cloud' })"
         @keydown.enter="router.push({ name: 'netease-cloud' })"
+        @keydown.space.prevent="router.push({ name: 'netease-cloud' })"
       >
         <div class="pl-icon netease">
           <span class="material-symbols-rounded filled" style="font-size: 22px">cloud</span>

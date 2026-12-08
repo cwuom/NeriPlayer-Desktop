@@ -1,5 +1,6 @@
 import { onScopeDispose, ref, shallowRef } from 'vue'
 import type { TrackInfo } from '@/types/track'
+import { AUTH_CHANGED_EVENT, type AuthChangedDetail } from '@/stores/auth'
 import {
   fetchNeteaseCloudPage,
   isNeteaseCloudLoginRequired,
@@ -82,10 +83,29 @@ export function useNeteaseCloudSongs(fetchPage: (offset: number) => Promise<Nete
     reset()
   }
 
+  /** 网易云换了账号：旧账号的列表立即清空、在途请求作废，再按当前登录态重新加载 */
+  function switchAccount() {
+    stop()
+    return reload()
+  }
+
   onScopeDispose(stop)
 
   return {
     tracks, loading, refreshing, loadingMore, incomplete, loginRequired, error, failed,
-    totalCount, usedBytes, maxBytes, reload, stop,
+    totalCount, usedBytes, maxBytes, reload, stop, switchAccount,
   }
+}
+
+/** 在当前作用域内订阅网易云账号变化；只补齐资料、账号没换的广播不算 */
+export function onNeteaseAccountChanged(
+  listener: () => void,
+  target: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> = window,
+): void {
+  const handle = (event: Event) => {
+    const detail = (event as CustomEvent<Partial<AuthChangedDetail> | undefined>).detail
+    if (detail?.platform === 'netease' && detail.accountChanged !== false) listener()
+  }
+  target.addEventListener(AUTH_CHANGED_EVENT, handle)
+  onScopeDispose(() => target.removeEventListener(AUTH_CHANGED_EVENT, handle))
 }

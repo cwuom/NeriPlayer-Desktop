@@ -1,10 +1,12 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import {
   fetchNeteaseSyncPlaylists,
   isNeteaseSyncLoginRequired,
   neteaseCollectionOutcome,
+  neteaseCollectionSong,
   syncSongsToNetease,
   type NeteaseCollectionOutcome,
   type NeteaseRemotePlaylist,
@@ -63,7 +65,14 @@ const collecting = ref(false)
 /** 把正在播放的歌收藏到网易云歌单（对齐 Android NowPlayingNeteasePlaylistOwner.select） */
 export function useNeteasePlaylistCollection() {
   const toast = useToastStore()
+  const player = usePlayerStore()
   const { t } = useI18n()
+  /** 可以收藏的正在播放的网易云歌曲；选中的曲目还没装载自己的音频时为 null */
+  const currentSong = computed(() => neteaseCollectionSong(player.currentTrack, {
+    audioInfo: player.audioInfo,
+    trackKey: player.loadedPlaybackTrackKey,
+    loading: player.isLoadingAudio,
+  }))
 
   async function submit(playlist: NeteaseRemotePlaylist, song: NeteaseSyncSong) {
     const params = { name: playlist.name }
@@ -87,5 +96,5 @@ export function useNeteasePlaylistCollection() {
     return true
   }
 
-  return { collecting, collect }
+  return { collecting, collect, currentSong }
 }

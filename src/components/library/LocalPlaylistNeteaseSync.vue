@@ -10,9 +10,11 @@ import { useIncrementalList } from '@/composables/useIncrementalList'
 import { useNeteaseSyncPlaylists } from '@/composables/useNeteaseSyncPlaylists'
 import { useToastStore } from '@/stores/toast'
 import {
+  isNeteaseSyncProblem,
   neteaseSyncCandidates,
   neteaseSyncMessageText,
   neteaseSyncResultText,
+  neteaseSyncResultTone,
   pendingSyncTracks,
   prepareNeteaseSyncPlan,
   syncTracksToNetease,
@@ -37,7 +39,6 @@ const toast = useToastStore()
 const picker = useNeteaseSyncPlaylists()
 
 const RESULT_TOAST_MS = 6000
-const PROBLEM_MESSAGES = new Set<NeteaseSyncMessage>(['compare_failed', 'login_required'])
 
 const busy = ref(false)
 const likedConfirmOpen = ref(false)
@@ -85,14 +86,15 @@ function toggleAllFiltered() {
 
 function showMessage(message: NeteaseSyncMessage) {
   const text = neteaseSyncMessageText(message, t)
-  if (PROBLEM_MESSAGES.has(message)) toast.error(text)
+  if (isNeteaseSyncProblem(message)) toast.error(text)
   else toast.show(text)
 }
 
 function showResult(result: NeteaseSyncResult, options: { unsupportedCount?: number; targetName?: string } = {}) {
   const text = neteaseSyncResultText(result, t, options)
-  const problem = result.failed > 0 || (result.message !== null && PROBLEM_MESSAGES.has(result.message))
-  if (problem) toast.error(text, RESULT_TOAST_MS)
+  const tone = neteaseSyncResultTone(result)
+  if (tone === 'error') toast.error(text, RESULT_TOAST_MS)
+  else if (tone === 'info') toast.show(text, 'info', RESULT_TOAST_MS)
   else toast.success(text, RESULT_TOAST_MS)
 }
 

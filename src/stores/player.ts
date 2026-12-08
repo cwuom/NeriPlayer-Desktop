@@ -14,7 +14,8 @@ import { PlaybackFailure } from '@/modules/playback/playbackFailure'
 import { shouldRefreshUrlBeforeResume, shouldRefreshUrlBeforeSeek } from '@/modules/playback/youtubeSeekRefreshPolicy'
 import { PlaybackStartupWatchdog } from '@/modules/playback/playbackPolicy'
 import {
-  isPlaybackSeekCompletionCurrent, resolvePlaybackLoadStart, shouldDeferPlaybackSeek, type DeferredPlaybackSeek,
+  isPlaybackSeekCompletionCurrent, loadedPlaybackTrackKey as playbackTrackKey, resolvePlaybackLoadStart, shouldDeferPlaybackSeek,
+  type DeferredPlaybackSeek,
 } from '@/modules/playback/playbackRequest'
 import { resolvePlaybackTransition } from '@/modules/playback/playbackTransition'
 import { createLogger } from '@/utils/logger'
@@ -734,7 +735,7 @@ export const usePlayerStore = defineStore('player', () => {
       commitTrack()
       durationMs.value = dur || track.durationMs
       loadedPlaybackRequestToken = token
-      loadedPlaybackTrackKey.value = JSON.stringify([track.playlistKey ?? null, track.id])
+      loadedPlaybackTrackKey.value = playbackTrackKey(track)
       const deferredSeek = deferredPlaybackSeek?.requestGeneration === token
         ? deferredPlaybackSeek
         : null

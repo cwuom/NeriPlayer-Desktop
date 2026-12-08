@@ -2,9 +2,10 @@ import { effectScope } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { NeteaseCloudPage } from '@/modules/netease/cloudSongs'
-import { useNeteaseCloudSongs } from '../useNeteaseCloudSongs'
+import { onNeteaseAccountChanged, useNeteaseCloudSongs } from '../useNeteaseCloudSongs'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+vi.mock('@/stores/auth', () => ({ AUTH_CHANGED_EVENT: 'neri:auth-changed' }))
 
 function page(ids: number[], patch: Partial<NeteaseCloudPage> = {}): NeteaseCloudPage {
   return {
@@ -105,5 +106,47 @@ describe('useNeteaseCloudSongs', () => {
 
     expect(cloud.tracks.value).toEqual([])
     expect(cloud.loading.value).toBe(false)
+  })
+
+  it('drops the previous account list at once and ignores its late pages after an account switch', async () => {
+    const lateA = deferred<NeteaseCloudPage>()
+    const pageB = deferred<NeteaseCloudPage>()
+    const responses = [async () => page([1]), () => lateA.promise, () => pageB.promise]
+    const { cloud } = setup(() => responses.shift()!())
+    await cloud.reload()
+    const refreshingA = cloud.reload()
+
+    const switching = cloud.switchAccount()
+    expect(cloud.tracks.value).toEqual([])
+    expect(cloud.loading.value).toBe(true)
+    lateA.resolve(page([2]))
+    await refreshingA
+    expect(cloud.tracks.value).toEqual([])
+
+    pageB.resolve(page([3]))
+    await switching
+    expect(cloud.tracks.value.map(track => track.id)).toEqual(['netease:3'])
+  })
+})
+
+describe('onNeteaseAccountChanged', () => {
+  const changed = (target: EventTarget, platform: unknown, accountChanged?: boolean) =>
+    target.dispatchEvent(new CustomEvent('neri:auth-changed', { detail: { platform, accountChanged } }))
+
+  it('only reacts to NetEase account switches while its scope is alive', () => {
+    const target = new EventTarget()
+    const scope = effectScope()
+    let switches = 0
+    scope.run(() => onNeteaseAccountChanged(() => { switches++ }, target))
+
+    changed(target, 'bilibili')
+    changed(target, 'netease', false)
+    changed(target, 'netease')
+    changed(target, 'netease', true)
+    expect(switches).toBe(2)
+
+    scope.stop()
+    changed(target, 'netease')
+    expect(switches).toBe(2)
   })
 })

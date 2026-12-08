@@ -36,7 +36,7 @@ import { asArray, asRecord, dig } from '@/utils/json'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
 import { formatStorageSize } from '@/utils/storage'
 import { canQueueNeteaseCloudTracks, neteaseCloudCoverUrl } from '@/modules/netease/cloudSongs'
-import { useNeteaseCloudSongs } from '@/composables/useNeteaseCloudSongs'
+import { onNeteaseAccountChanged, useNeteaseCloudSongs } from '@/composables/useNeteaseCloudSongs'
 
 // 云盘不是歌单，但展示与操作对齐歌单详情（对齐 Android NeteaseCloudScreen），复用这个页面
 const props = defineProps<{ isAlbum?: boolean; isCloud?: boolean }>()
@@ -49,6 +49,8 @@ const downloadStore = useDownloadStore()
 const { t, locale } = useI18n()
 
 const cloud = useNeteaseCloudSongs()
+// 页面开着时换了网易云账号，不能继续显示、操作上一个账号的云盘
+if (props.isCloud) onNeteaseAccountChanged(() => void cloud.switchAccount())
 const isLoading: Ref<boolean> = props.isCloud ? cloud.loading : ref(true)
 // 慢加载才显示 spinner，避免快速加载时一闪而过（UI-016）
 const isLoadingSlow = useDelayedFlag(isLoading)
