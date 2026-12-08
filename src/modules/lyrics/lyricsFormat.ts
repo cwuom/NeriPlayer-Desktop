@@ -392,16 +392,42 @@ function lyricStartMs(line: LyricLine): number {
 
 /**
  * 原文里排除掉的声明、宣传语在副轨里常有同一时间戳的对应行（如宣传语的拼音），要一起丢掉，
- * 否则它会顺延配给下一句正文，后面的副轨整体错位。同一时刻有正文时不丢；整首都被排除时原文行照常接收副轨；
+ * 否则它会顺延配给下一句正文，后面的副轨整体错位。整首都被排除时原文行照常接收副轨；
  * 角色署名不在此列，翻译轨时间戳不准时署名时刻的翻译仍要能落到下一句正文
  */
-function excludedNoticeStarts(lines: LyricLine[], credits: boolean[]): Set<number> {
-  const bodyStarts = new Set(lines.filter((_, index) => !credits[index]).map(lyricStartMs))
-  if (!bodyStarts.size) return bodyStarts
-  return new Set(lines
-    .filter((line, index) => credits[index] && isLyricNoticeOrPromotion(line.text || ''))
-    .map(lyricStartMs)
-    .filter(start => !bodyStarts.has(start)))
+function dropSecondaryLinesOfNotices(effective: LyricLine[], lines: LyricLine[], credits: boolean[]): LyricLine[] {
+  if (credits.every(Boolean)) return effective
+  // 时间戳 → 同刻的正文和声明（原文顺序，true 为声明）
+  const moments = new Map<number, boolean[]>()
+  lines.forEach((line, index) => {
+    const notice = credits[index] && isLyricNoticeOrPromotion(line.text || '')
+    if (credits[index] && !notice) return
+    const start = lyricStartMs(line)
+    moments.set(start, [...moments.get(start) ?? [], notice])
+  })
+  const dropped = new Set<number>()
+  for (const [start, moment] of moments) {
+    if (!moment.includes(true)) continue
+    const secondary = effective.flatMap((line, index) => lyricStartMs(line) === start ? [index] : [])
+    noticeCounterparts(moment, secondary).forEach(index => dropped.add(index))
+  }
+  return effective.filter((_, index) => !dropped.has(index))
+}
+
+/**
+ * 同一时刻副轨里哪几行是声明的对应行。没有正文时整刻都是；有正文时照主循环的组尾对齐，
+ * 把落在声明位置上的副轨行挑出来，但副轨行数只多出正文多少就最多挑多少，免得正文分不到
+ */
+function noticeCounterparts(moment: boolean[], secondary: number[]): number[] {
+  const body = moment.filter(notice => !notice).length
+  if (!body) return secondary
+  const paired = Math.min(secondary.length, moment.length)
+  const noticeSlots = moment.slice(moment.length - paired)
+  const picked: number[] = []
+  for (let offset = paired - 1; offset >= 0 && picked.length < secondary.length - body; offset--) {
+    if (noticeSlots[offset]) picked.push(secondary[offset])
+  }
+  return picked
 }
 
 /**
@@ -419,11 +445,14 @@ export function matchTranslationsToLineIndices(
   if (!lines.length || !translations.length) return matches
   // 原文里的制作信息行不接收翻译：它常紧挨着第一句正文，会把第一句的翻译抢走
   const credits = lyricCreditMetadataMask(lines.map(line => line.text || ''))
-  const noticeStarts = excludedNoticeStarts(lines, credits)
   const translationCredits = lyricCreditMetadataMask(translations.map(line => line.text || ''))
-  const effective = translations
-    .filter((tl, index) => (tl.text || '').trim() && !translationCredits[index] && !noticeStarts.has(lyricStartMs(tl)))
-    .sort((a, b) => lyricStartMs(a) - lyricStartMs(b))
+  const effective = dropSecondaryLinesOfNotices(
+    translations
+      .filter((tl, index) => (tl.text || '').trim() && !translationCredits[index])
+      .sort((a, b) => lyricStartMs(a) - lyricStartMs(b)),
+    lines,
+    credits,
+  )
   if (!effective.length) return matches
   const bodyIndices = lines.map((_, index) => index).filter(index => !credits[index])
   const candidates = bodyIndices.length ? bodyIndices : lines.map((_, index) => index)

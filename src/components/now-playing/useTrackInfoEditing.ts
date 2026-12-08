@@ -1,6 +1,7 @@
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
+import { trackSwitchCounter } from '@/stores/player/trackSwitches'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
@@ -45,15 +46,10 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   })
 
   /**
-   * 每换一次歌加一。从 A 切到 B 再切回 A 时 id、playlistKey 都对得上，只比它们拦不住换歌前发起的取词，
+   * 换歌计数。从 A 切到 B 再切回 A 时 id、playlistKey 都对得上，只比它们拦不住换歌前发起的取词，
    * 旧结果会盖掉用户这期间在歌词编辑器里存下的歌词
    */
-  const trackSwitches = ref(0)
-  watch(
-    [() => player.currentTrack?.id, () => player.currentTrack?.playlistKey],
-    () => { trackSwitches.value++ },
-    { flush: 'sync' },
-  )
+  const trackSwitches = trackSwitchCounter(player)
 
   /** 搜过之后才显示「无搜索结果」 */
   const infoSearched = ref(false)

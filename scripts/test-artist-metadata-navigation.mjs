@@ -475,7 +475,7 @@ async function lyricActions(fields, {
   }).useLyricOffsetStore(pinia.createPinia())
   lyricSource.rememberLyricSource(player.currentTrack, null)
   let displayedLyrics = []
-  // 组合式函数里由同步 watch 在 id、playlistKey 变化时加一；这里由用例自己模拟换歌
+  // 组合式函数里取自 trackSwitchCounter，id、playlistKey 变化时加一；这里由用例自己模拟换歌
   const trackSwitches = { value: 0 }
   const result = searchResult ?? {
     id: 'netease:77', source: 'netease', title: '匹配歌曲', artist: '匹配歌手', cover_url: 'https://p1.music.126.net/match.jpg',
@@ -726,8 +726,8 @@ for (const [name, qqLyrics, message] of [
 const trackInfoEditingSource = await readFile(new URL('../src/components/now-playing/useTrackInfoEditing.ts', import.meta.url), 'utf8')
 assert.match(
   trackInfoEditingSource,
-  /watch\(\s*\[\(\) => player\.currentTrack\?\.id, \(\) => player\.currentTrack\?\.playlistKey\],\s*\(\) => \{ trackSwitches\.value\+\+ \},\s*\{ flush: 'sync' \},?\s*\)/,
-  'every track switch, including A → B → A, must invalidate pending lyric applies',
+  /const trackSwitches = trackSwitchCounter\(player\)/,
+  'every track switch, including A → B → A after the sheet unmounts, must invalidate pending lyric applies',
 )
 
 const searchFunction = findFunction('doSearch')

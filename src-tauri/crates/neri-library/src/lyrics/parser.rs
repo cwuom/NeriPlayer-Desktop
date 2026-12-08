@@ -2,7 +2,7 @@
 use super::sanitize::{is_lyric_notice_or_promotion, lyric_credit_metadata_mask};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize)]
@@ -293,27 +293,50 @@ fn decide_translation_for_line(
 }
 
 /// 原文里排除掉的声明、宣传语在副轨里常有同一时间戳的对应行（如宣传语的拼音），要一起丢掉，
-/// 否则它会顺延配给下一句正文，后面的副轨整体错位。同一时刻有正文时不丢；
+/// 否则它会顺延配给下一句正文，后面的副轨整体错位。
 /// 角色署名不在此列，翻译轨时间戳不准时署名时刻的翻译仍要能落到下一句正文
 fn drop_secondary_lines_of_notices(
     effective: &mut Vec<&LyricLine>,
     lines: &[LyricLine],
     excluded: &[bool],
 ) {
-    let body_starts: HashSet<u64> = lines
-        .iter()
-        .zip(excluded)
-        .filter(|(_, excluded)| !**excluded)
-        .map(|(line, _)| line.start_ms)
-        .collect();
-    let notice_starts: HashSet<u64> = lines
-        .iter()
-        .zip(excluded)
-        .filter(|(line, excluded)| **excluded && is_lyric_notice_or_promotion(&line.text))
-        .map(|(line, _)| line.start_ms)
-        .filter(|start| !body_starts.contains(start))
-        .collect();
-    effective.retain(|line| !notice_starts.contains(&line.start_ms));
+    // 时间戳 → 同刻的正文和声明（原文顺序，true 为声明）
+    let mut moments: BTreeMap<u64, Vec<bool>> = BTreeMap::new();
+    for (line, &excluded) in lines.iter().zip(excluded) {
+        let notice = excluded && is_lyric_notice_or_promotion(&line.text);
+        if !excluded || notice {
+            moments.entry(line.start_ms).or_default().push(notice);
+        }
+    }
+    let mut dropped = HashSet::new();
+    for (&start, moment) in moments.iter().filter(|(_, moment)| moment.contains(&true)) {
+        let secondary: Vec<usize> = (0..effective.len())
+            .filter(|&index| effective[index].start_ms == start)
+            .collect();
+        dropped.extend(notice_counterparts(moment, &secondary));
+    }
+    let mut index = 0;
+    effective.retain(|_| {
+        index += 1;
+        !dropped.contains(&(index - 1))
+    });
+}
+
+/// 同一时刻副轨里哪几行是声明的对应行。没有正文时整刻都是；有正文时照主循环的组尾对齐，
+/// 把落在声明位置上的副轨行挑出来，但副轨行数只多出正文多少就最多挑多少，免得正文分不到
+fn notice_counterparts(moment: &[bool], secondary: &[usize]) -> Vec<usize> {
+    let body = moment.iter().filter(|notice| !**notice).count();
+    if body == 0 {
+        return secondary.to_vec();
+    }
+    let paired = secondary.len().min(moment.len());
+    let notice_slots = &moment[moment.len() - paired..];
+    (0..paired)
+        .rev()
+        .filter(|&offset| notice_slots[offset])
+        .take(secondary.len().saturating_sub(body))
+        .map(|offset| secondary[offset])
+        .collect()
 }
 
 /// 翻译行 → 原文行下标，移植 Android matchTranslationsToLineIndices
@@ -526,6 +549,55 @@ mod tests {
             lines[0].translation.as_deref(),
             Some("Instrumental, enjoy"),
             "整首都是声明时原文行照常接收副轨"
+        );
+    }
+
+    #[test]
+    fn a_notice_sharing_a_timestamp_with_lyrics_drops_only_its_own_secondary_line() {
+        fn romans(original: &str, roman: &str) -> Vec<Option<String>> {
+            let mut lines = parse_lrc(original);
+            merge_roman(&mut lines, roman);
+            lines.into_iter().map(|line| line.roman).collect()
+        }
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            romans(
+                "[00:00.00]酷狗音乐 就是歌多\n[00:00.00]你好\n[00:02.00]再见",
+                "[00:00.00]ku gou yin yue jiu shi ge duo\n[00:00.00]ni hao\n[00:02.00]zai jian",
+            ),
+            [None, some("ni hao"), some("zai jian")],
+            "同刻的宣传语带着自己的拼音时，拼音不能占掉正文的位置"
+        );
+        assert_eq!(
+            romans(
+                "[00:00.00]你好\n[00:00.00]酷狗音乐 就是歌多\n[00:02.00]再见",
+                "[00:00.00]ni hao\n[00:00.00]ku gou yin yue jiu shi ge duo\n[00:02.00]zai jian",
+            ),
+            [some("ni hao"), None, some("zai jian")],
+            "宣传语排在同刻正文之后时丢的是后面那行"
+        );
+        assert_eq!(
+            romans(
+                "[00:00.00]你好\n[00:00.00]酷狗音乐 就是歌多\n[00:00.00]未经许可，不得翻唱\n[00:02.00]再见",
+                "[00:00.00]ni hao\n[00:00.00]ku gou yin yue jiu shi ge duo\n[00:02.00]zai jian",
+            ),
+            [some("ni hao"), None, None, some("zai jian")],
+            "副轨只比正文多一行时只丢一行"
+        );
+
+        let mut lines =
+            parse_lrc("[00:00.00]未经许可，不得翻唱或使用\n[00:00.00]你好\n[00:02.00]再见");
+        merge_translation(
+            &mut lines,
+            "[00:00.00]//\n[00:00.00]Hello\n[00:02.00]Goodbye",
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.translation.as_deref())
+                .collect::<Vec<_>>(),
+            [None, Some("Hello"), Some("Goodbye")],
+            "声明的未翻译占位同样跟着声明丢掉"
         );
     }
 

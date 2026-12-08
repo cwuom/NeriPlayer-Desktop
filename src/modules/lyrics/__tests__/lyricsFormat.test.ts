@@ -153,6 +153,29 @@ describe('secondary lyric alignment around notices', () => {
       .toEqual([undefined, 'ni hao'])
   })
 
+  it('drops only the promotion own secondary line when it shares a timestamp with lyrics', () => {
+    const romans = (original: Array<[number, string]>, roman: Array<[number, string]>) =>
+      mergeParsedLyricsWithRomanization(timed(original), timed(roman)).map(line => line.roman)
+    expect(romans(
+      [[0, '酷狗音乐 就是歌多'], [0, '你好'], [2000, '再见']],
+      [[0, 'ku gou yin yue jiu shi ge duo'], [0, 'ni hao'], [2000, 'zai jian']],
+    )).toEqual([undefined, 'ni hao', 'zai jian'])
+    expect(romans(
+      [[0, '你好'], [0, '酷狗音乐 就是歌多'], [2000, '再见']],
+      [[0, 'ni hao'], [0, 'ku gou yin yue jiu shi ge duo'], [2000, 'zai jian']],
+    )).toEqual(['ni hao', undefined, 'zai jian'])
+    expect(romans(
+      [[0, '你好'], [0, '酷狗音乐 就是歌多'], [0, '未经许可，不得翻唱'], [2000, '再见']],
+      [[0, 'ni hao'], [0, 'ku gou yin yue jiu shi ge duo'], [2000, 'zai jian']],
+    )).toEqual(['ni hao', undefined, undefined, 'zai jian'])
+
+    const translated = mergeParsedLyricsWithTranslations(
+      timed([[0, '未经许可，不得翻唱或使用'], [0, '你好'], [2000, '再见']]),
+      timed([[0, '//'], [0, 'Hello'], [2000, 'Goodbye']]),
+    )
+    expect(translated.map(line => line.translation)).toEqual([undefined, 'Hello', 'Goodbye'])
+  })
+
   it('lets lines receive their secondary text when every original line is a notice', () => {
     const original = timed([[0, '纯音乐，请欣赏']])
     expect(mergeParsedLyricsWithTranslations(original, timed([[0, 'Instrumental, enjoy']])).map(line => line.translation))

@@ -1057,7 +1057,24 @@ fn score_candidate(request: &MatchRequest, candidate: &MatchCandidate) -> Option
 fn may_be_high_confidence(request: &MatchRequest, candidate: &MatchCandidate) -> bool {
     !candidate.recovered_text
         && (is_live_version(&request.title, &request.album)
-            || !is_live_version(&candidate.title, &candidate.album))
+            || !(is_live_version(&candidate.title, "") || is_live_album(&candidate.album)))
+}
+
+/// 专辑名封顶用的现场标记比 is_live_version 严：ラブライブ!、Love Live!、Live Through This、
+/// ドライブ・マイ・カー 这类录音室专辑名只是碰巧含 live / ライブ，误判会让录音室歌词进不了自动匹配。
+/// 英文 live 只认括号或破折号后的标注、Live at/in/from 和单独成名；ライブ 前面不能紧跟片假名
+fn is_live_album(album: &str) -> bool {
+    static LIVE_ALBUM: OnceLock<Regex> = OnceLock::new();
+    LIVE_ALBUM
+        .get_or_init(|| {
+            Regex::new(concat!(
+                r"(?i)[(\[（【]\s*live\b|\blive\s*[)\]）】]|[-–—]\s*live\b|\blive\s+(?:at|in|from|on)\b",
+                r"|^\s*live\s*(?:$|\d)|\b(?:concert|unplugged)\b",
+                r"|现场|現場|演唱会|演唱會|音乐会|音樂會|巡演|(?:^|[^\p{Katakana}ー])ライブ",
+            ))
+            .unwrap()
+        })
+        .is_match(album)
 }
 
 /// 时间轴和现场版两项补充信号。Android 还按 LRC 头部 [ti:]/[ar:]/[al:] 加减分，但它在打分前
@@ -2052,6 +2069,41 @@ mod tests {
             rank(&studio, vec![studio_album])[0].confidence,
             MatchConfidence::High
         );
+    }
+
+    #[test]
+    fn a_studio_album_that_merely_mentions_live_keeps_high_confidence() {
+        let studio = request("青空Jumping Heart", "Aqours", 260_000);
+        for album in [
+            "TVアニメ『ラブライブ!サンシャイン!!』OP主題歌「青空Jumping Heart」",
+            "Love Live! School idol project",
+            "Live Through This",
+            "ドライブ・マイ・カー オリジナル・サウンドトラック",
+        ] {
+            let mut on_album =
+                candidate(MatchSource::Netease, "青空Jumping Heart", "Aqours", 260_000);
+            on_album.album = album.into();
+            assert_eq!(
+                rank(&studio, vec![on_album])[0].confidence,
+                MatchConfidence::High,
+                "{album}"
+            );
+        }
+        for album in [
+            "Signal (Live)",
+            "Signal - Live",
+            "Live at the Arena",
+            "Live",
+            "Live 1975-85",
+            "MTV Unplugged",
+            "地表最强世界巡回演唱会",
+            "ライブ・アット・武道館",
+            "Aqours 2nd LoveLive! ライブ音源",
+        ] {
+            assert!(is_live_album(album), "{album}");
+        }
+        assert!(!is_live_album("Alive"));
+        assert!(!is_live_album("Deliver"));
     }
 
     #[test]
