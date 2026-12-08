@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use neri_common::error::{AppError, AppResult};
@@ -156,8 +156,8 @@ pub struct FallbackHttp {
     routes: &'static RouteMemory,
     /// 构造时路由记忆的代次；客户端是按当时的代理设置建的
     route_epoch: u64,
-    /// 先试最近一次实际走通的路由，见 [`FallbackHttp::following_last_worked_route`]
-    follow_last_worked: bool,
+    /// 取流通道钉住的路由，克隆间共享，见 [`FallbackHttp::pinned_to_last_worked_route`]
+    pinned: Option<Arc<parking_lot::Mutex<Route>>>,
 }
 
 impl FallbackHttp {
@@ -169,7 +169,7 @@ impl FallbackHttp {
             target,
             routes: &ROUTE_MEMORY,
             route_epoch: ROUTE_MEMORY.epoch(),
-            follow_last_worked: false,
+            pinned: None,
         }
     }
 
@@ -195,20 +195,32 @@ impl FallbackHttp {
         self
     }
 
-    /// 取流用：先试该平台最近一次实际走通的路由，与 [`prefers_fallback_route`] 选直链客户端同一规则
+    /// 取流用：构造时钉住该平台最近一次实际走通的路由，与 [`prefers_fallback_route`] 给直链选客户端
+    /// 同一时机、同一规则；之后只按这条流自己的结果换路，不读也不写共享的路由记忆
     ///
-    /// HLS 清单和分片与直链一样绑定解析时的出口。按 API 记忆的有效期回头先试主路由的话，播放途中
-    /// 就会换出口，CDN 回 403 不算传输失败，不会再换回来
-    pub fn following_last_worked_route(mut self) -> Self {
-        self.follow_last_worked = true;
+    /// HLS 清单和分片与直链一样绑定解析时的出口。播放途中换出口（记忆过期，或别的解析、下载改写了
+    /// 共享记忆），CDN 回 403 不算传输失败，不会再换回来
+    pub fn pinned_to_last_worked_route(mut self) -> Self {
+        let route = if self.routes.last_worked_on_fallback(self.target) {
+            Route::Fallback
+        } else {
+            Route::Primary
+        };
+        self.pinned = Some(Arc::new(parking_lot::Mutex::new(route)));
         self
     }
 
     fn starts_on_fallback(&self) -> bool {
-        if self.follow_last_worked {
-            self.routes.last_worked_on_fallback(self.target)
-        } else {
-            self.routes.prefers_fallback(self.target, Instant::now())
+        match &self.pinned {
+            Some(pinned) => *pinned.lock() == Route::Fallback,
+            None => self.routes.prefers_fallback(self.target, Instant::now()),
+        }
+    }
+
+    fn record_worked(&self, route: Route) {
+        match &self.pinned {
+            Some(pinned) => *pinned.lock() = route,
+            None => self.routes.worked(self.target, route, self.route_epoch),
         }
     }
 
@@ -320,7 +332,7 @@ impl FallbackHttp {
         let [(first, first_client), (second, second_client)] = order;
         let error = match self.attempt(first, first_client, build, http1_retry).await {
             Ok(response) => {
-                self.routes.worked(self.target, first, self.route_epoch);
+                self.record_worked(first);
                 return Ok((response, first));
             }
             Err(error) => error,
@@ -338,7 +350,7 @@ impl FallbackHttp {
         let response = self
             .attempt(second, second_client, build, http1_retry)
             .await?;
-        if is_route_failure(&error) {
+        if self.pinned.is_none() && is_route_failure(&error) {
             self.routes.remember(
                 self.target,
                 second == Route::Fallback,
@@ -346,7 +358,7 @@ impl FallbackHttp {
                 Instant::now(),
             );
         }
-        self.routes.worked(self.target, second, self.route_epoch);
+        self.record_worked(second);
         Ok((response, second))
     }
 
@@ -1023,7 +1035,7 @@ mod tests {
         assert_eq!(other_exit_hits.load(Ordering::SeqCst), 1);
 
         routes.worked("route-test", Route::Fallback, routes.epoch());
-        let stream = channel().following_last_worked_route();
+        let stream = channel().pinned_to_last_worked_route();
         for _ in 0..2 {
             let segment = stream.send(|client| client.get(&url)).await.unwrap();
             assert!(segment.status().is_success());
@@ -1031,6 +1043,58 @@ mod tests {
         assert_eq!(other_exit_hits.load(Ordering::SeqCst), 1);
         assert_eq!(live_hits.load(Ordering::SeqCst), 2);
         assert!(routes.last_worked_on_fallback("route-test"));
+    }
+
+    #[tokio::test]
+    async fn stream_channels_keep_their_own_route_when_other_requests_rewrite_the_memory() {
+        let (other_exit, other_exit_hits) = mock_server("403 Forbidden").await;
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        routes.worked("route-test", Route::Primary, routes.epoch());
+        let stream =
+            FallbackHttp::with_fallback(&client(), &routed_through(&other_exit), "route-test")
+                .with_routes(routes)
+                .pinned_to_last_worked_route();
+
+        // 播放途中，另一次解析或下载经兜底走通，改写了共享记忆
+        routes.worked("route-test", Route::Fallback, routes.epoch());
+        for _ in 0..2 {
+            let segment = stream.send(|client| client.get(&url)).await.unwrap();
+            assert!(segment.status().is_success());
+        }
+
+        assert_eq!(other_exit_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+        // 取流结果也不写回共享记忆，不会反过来带偏别的直链
+        assert!(routes.last_worked_on_fallback("route-test"));
+    }
+
+    #[tokio::test]
+    async fn a_stream_channel_moves_to_the_route_that_worked_for_it() {
+        let (dead_proxy, _reservation) = dead_address();
+        let (url, live_hits) = mock_server("200 OK").await;
+        let routes = isolated_routes();
+        let stream =
+            FallbackHttp::with_fallback(&routed_through(&dead_proxy), &client(), "route-test")
+                .with_routes(routes)
+                .pinned_to_last_worked_route();
+        let attempts = AtomicUsize::new(0);
+
+        for _ in 0..2 {
+            stream
+                .send(|client| {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    client.get(&url)
+                })
+                .await
+                .unwrap();
+        }
+
+        // 钉住的主路由连不上，换到兜底后这条流之后直接走兜底
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+        assert!(!routes.prefers_fallback("route-test", Instant::now()));
+        assert!(!routes.last_worked_on_fallback("route-test"));
     }
 
     #[tokio::test]

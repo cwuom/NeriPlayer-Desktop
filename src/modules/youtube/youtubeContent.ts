@@ -66,6 +66,14 @@ export function youtubeCatalogKey(prefs: YouTubeContentPreferences, filters = fa
   return filters ? `${key}/${prefs.youtubeHideExplicit}/${prefs.youtubeHideMusicVideos}` : key
 }
 
+/**
+ * 详情缓存键要用后端实际采用的偏好：设置是防抖保存的，前端刚改、还没存下时后端仍按旧目录返回，
+ * 拿前端的新值记键会把旧目录的结果当成新目录缓存。还没读到存档时返回 null，不用缓存
+ */
+export function savedYouTubeCatalogKey(saved: YouTubeContentPreferences | null | undefined, filters = false): string | null {
+  return saved ? youtubeCatalogKey(saved, filters) : null
+}
+
 export function hidesYouTubeContent(label: YouTubeContentLabel | null | undefined, prefs: Pick<YouTubeContentPreferences, 'youtubeHideExplicit' | 'youtubeHideMusicVideos'>): boolean {
   if (!label) return false
   const explicit = label === 'EXPLICIT' || label === 'EXPLICIT_MUSIC_VIDEO'

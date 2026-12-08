@@ -36,7 +36,7 @@ import {
   parseYouTubePlaylistDetailTracks,
   parseYouTubePlaylistMeta,
 } from '@/modules/youtube/youtubePlaylistParse'
-import { visibleYouTubeTracks, youtubeCatalogKey, type YouTubeContentLabel } from '@/modules/youtube/youtubeContent'
+import { savedYouTubeCatalogKey, visibleYouTubeTracks, type YouTubeContentLabel } from '@/modules/youtube/youtubeContent'
 import {
   loadYouTubePlaylist,
   youtubePlaylistCacheKey,
@@ -165,6 +165,12 @@ async function fetchRemoteDetail(browseId: string, maxPages?: number): Promise<Y
   }
 }
 
+// 换了内容语言或地区就是另一份目录（对齐 Android catalogKey）；过滤只在展示时做，不进缓存键。
+// 目录以后端已保存的偏好为准，与这次请求实际用的一致
+function playlistCacheKey(browseId: string) {
+  return youtubePlaylistCacheKey(browseId, savedYouTubeCatalogKey(settings.savedSnapshot), auth.youtube)
+}
+
 function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string, cacheKey: string | null, playlistId: string) {
   detailIncomplete.value = detail.incomplete
   applyPlaylistMeta(detail)
@@ -177,11 +183,13 @@ function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string
   }
   isLoading.value = false
   if (detail.incomplete) return
+  // 请求期间偏好存下了新值或换了号：这份结果不一定属于原来的键，不写缓存
+  const writable = !!cacheKey && cacheKey === playlistCacheKey(browseId)
   if (detail.tracks.length === 0) {
     if (!detail.confirmedEmpty) return
     // 歌单确实清空了：删掉旧缓存免得重开时恢复已删除的曲目，收藏快照也一并同步成空
-    if (cacheKey) void replacePlaylistDetailCache(cacheKey, { tracks: [] })
-  } else if (cacheKey) {
+    if (writable) void replacePlaylistDetailCache(cacheKey, { tracks: [] })
+  } else if (writable) {
     writePlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey, youtubePlaylistCacheValue({
       playlistName: playlistName.value,
       subtitle: subtitle.value,
@@ -198,8 +206,7 @@ async function loadDetail(forceRefresh = false) {
   const browseId = route.params.browseId as string
   if (!browseId || loadingDetail.value) return
 
-  // 换了内容语言或地区就是另一份目录（对齐 Android catalogKey）；过滤只在展示时做，不进缓存键
-  const cacheKey = youtubePlaylistCacheKey(browseId, youtubeCatalogKey(settings), auth.youtube)
+  const cacheKey = playlistCacheKey(browseId)
   const playlistId = youtubePlaylistIdFromBrowseId(browseId) ?? browseId
   const hasContent = loadedTracks.value.length > 0
   loadingDetail.value = true

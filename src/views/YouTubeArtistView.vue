@@ -15,7 +15,7 @@ import { collectionWebUrl } from '@/utils/collectionLinks'
 import { useArtistFavorite } from '@/modules/library/favoriteArtistState'
 import { parseYouTubeArtistDetail, parseYouTubeArtistItems, youtubeArtistItemTrack, type YouTubeArtistDetail, type YouTubeArtistItem, type YouTubeArtistSection } from '@/modules/library/youtubeArtistDetail'
 import { playlistDetailCacheKey, previewCachedDetail, writePlaylistDetailCache } from '@/modules/library/playlistDetailCache'
-import { youtubeCatalogKey } from '@/modules/youtube/youtubeContent'
+import { savedYouTubeCatalogKey } from '@/modules/youtube/youtubeContent'
 import { formatTrackDuration } from '@/utils/timeFormat'
 
 const route = useRoute()
@@ -74,15 +74,21 @@ function canLoadSection(section: YouTubeArtistSection) {
   return !!section.moreEndpoint && (!page || !!page.continuation)
 }
 
+// 歌手页在后端按内容偏好过滤，语言、地区和过滤开关都进缓存键（对齐 Android catalogKey）；
+// 以后端已保存的偏好为准，与这次请求实际用的一致
+function artistCacheKey(id: string) {
+  const catalog = savedYouTubeCatalogKey(settings.savedSnapshot, true)
+  return catalog ? playlistDetailCacheKey('youtube-artist-v1', `${id}@${catalog}`) : null
+}
+
 async function load() {
   const id = browseId.value
   if (!id) return
   const request = ++generation
-  // 歌手页在后端按内容偏好过滤，语言、地区和过滤开关都进缓存键（对齐 Android catalogKey）
-  const cacheKey = playlistDetailCacheKey('youtube-artist-v1', `${id}@${youtubeCatalogKey(settings, true)}`)
+  const cacheKey = artistCacheKey(id)
   // 换了创作者就先撤下上一位的内容，同一位重试时保留已显示的列表
   if (detailId !== id) { detail.value = null; detailId = '' }
-  const cached = previewCachedDetail<YouTubeArtistDetail>(cacheKey, (value) => {
+  const cached = cacheKey && previewCachedDetail<YouTubeArtistDetail>(cacheKey, (value) => {
     if (request !== generation) return false
     detail.value = value
     detailId = id
@@ -96,11 +102,12 @@ async function load() {
   error.value = ''
   try {
     const raw = await invoke('get_youtube_artist_detail', { browseId: id })
-    cached.markFresh()
+    if (cached) cached.markFresh()
     if (request !== generation) return
     detail.value = parseYouTubeArtistDetail(raw, header.value)
     detailId = id
-    writePlaylistDetailCache(cacheKey, detail.value)
+    // 请求期间偏好存下了新值：这份结果不一定属于原来的目录，不写缓存
+    if (cacheKey && cacheKey === artistCacheKey(id)) writePlaylistDetailCache(cacheKey, detail.value)
   } catch (cause) {
     if (request === generation) error.value = String(cause)
   } finally {
