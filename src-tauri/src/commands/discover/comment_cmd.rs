@@ -572,10 +572,11 @@ pub async fn get_comment_replies(
     }
 }
 
+/// 返回核对过的账号和令牌；写请求只以这个账号的凭据快照发出
 async fn netease_comment_token(
     state: &AppState,
     app: &AppHandle,
-) -> Result<String, CommentActionResult> {
+) -> Result<(String, String), CommentActionResult> {
     mint_for_same_account(
         || state.netease().comment_account(),
         || mint_comment_token(app),
@@ -585,7 +586,10 @@ async fn netease_comment_token(
 
 /// 取易盾令牌最长要等几十秒，期间退出或换号就放弃，避免以另一个账号身份发出写操作
 /// （对齐 Android 评论写操作取令牌后核对会话）
-async fn mint_for_same_account<A, M, F>(account: A, mint: M) -> Result<String, CommentActionResult>
+async fn mint_for_same_account<A, M, F>(
+    account: A,
+    mint: M,
+) -> Result<(String, String), CommentActionResult>
 where
     A: Fn() -> Option<String>,
     M: FnOnce() -> F,
@@ -600,7 +604,7 @@ where
     if account().as_deref() != Some(before.as_str()) {
         return Err(CommentActionResult::failure("permission", Some(301)));
     }
-    Ok(token)
+    Ok((before, token))
 }
 
 /// 发表评论：root_id / reply_to_id 都为空时是一级评论；回复楼中楼时 root_id 为所在一级评论
@@ -623,13 +627,13 @@ pub async fn send_comment(
                 .as_deref()
                 .map(|id| parse_id(id, "comment id"))
                 .transpose()?;
-            let token = match netease_comment_token(&state, &app).await {
-                Ok(token) => token,
+            let (account, token) = match netease_comment_token(&state, &app).await {
+                Ok(minted) => minted,
                 Err(result) => return Ok(result),
             };
             let body = state
                 .netease()
-                .send_song_comment(song_id, &content, reply_to, &token)
+                .send_song_comment(&account, song_id, &content, reply_to, &token)
                 .await?;
             Ok(netease_result(&body))
         }
@@ -676,13 +680,13 @@ pub async fn set_comment_liked(
     match platform.as_str() {
         "netease" => {
             let song_id = parse_id(&target, "netease song id")?;
-            let token = match netease_comment_token(&state, &app).await {
-                Ok(token) => token,
+            let (account, token) = match netease_comment_token(&state, &app).await {
+                Ok(minted) => minted,
                 Err(result) => return Ok(result),
             };
             let body = state
                 .netease()
-                .set_song_comment_liked(song_id, comment_id, liked, &token)
+                .set_song_comment_liked(&account, song_id, comment_id, liked, &token)
                 .await?;
             Ok(netease_result(&body))
         }
@@ -829,7 +833,7 @@ mod tests {
     async fn mint_with_accounts(
         accounts: [Option<&str>; 2],
         token: AppResult<String>,
-    ) -> (Result<String, CommentActionResult>, bool) {
+    ) -> (Result<(String, String), CommentActionResult>, bool) {
         let reads = std::cell::Cell::new(0);
         let minted = std::cell::Cell::new(false);
         let result = mint_for_same_account(
@@ -851,7 +855,7 @@ mod tests {
     async fn netease_comment_token_is_used_only_by_the_account_that_requested_it() {
         let (result, minted) =
             mint_with_accounts([Some("account-a"), Some("account-a")], Ok("token".into())).await;
-        assert_eq!(result, Ok("token".into()));
+        assert_eq!(result, Ok(("account-a".into(), "token".into())));
         assert!(minted);
 
         let permission = Err(CommentActionResult::failure("permission", Some(301)));

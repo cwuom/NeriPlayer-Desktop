@@ -207,13 +207,19 @@ trait SyncApi: Sync {
     fn song_detail(&self, ids: &[u64]) -> impl Future<Output = AppResult<Value>> + Send;
     fn playlist_detail(&self, playlist_id: u64) -> impl Future<Output = AppResult<Value>> + Send;
     fn liked_playlist(&self) -> impl Future<Output = LikedPlaylistLookup> + Send;
+    /// 写请求只以 `account` 的身份发出；发出前已经换号时实现方返回 301，不改用新账号的凭据
     fn add_tracks(
         &self,
+        account: &str,
         playlist_id: u64,
         ids: &[u64],
         check_token: Option<&str>,
     ) -> impl Future<Output = AppResult<Value>> + Send;
-    fn like_song(&self, song_id: u64) -> impl Future<Output = AppResult<Value>> + Send;
+    fn like_song(
+        &self,
+        account: &str,
+        song_id: u64,
+    ) -> impl Future<Output = AppResult<Value>> + Send;
     fn check_token(&self) -> impl Future<Output = AppResult<String>> + Send;
     fn pause(&self, delay: Duration) -> impl Future<Output = ()> + Send;
 }
@@ -274,17 +280,18 @@ where
 
     async fn add_tracks(
         &self,
+        account: &str,
         playlist_id: u64,
         ids: &[u64],
         check_token: Option<&str>,
     ) -> AppResult<Value> {
         self.client
-            .add_playlist_tracks(playlist_id, ids, check_token)
+            .add_playlist_tracks(account, playlist_id, ids, check_token)
             .await
     }
 
-    async fn like_song(&self, song_id: u64) -> AppResult<Value> {
-        self.client.like_song(song_id, true).await
+    async fn like_song(&self, account: &str, song_id: u64) -> AppResult<Value> {
+        self.client.like_song_as(account, song_id).await
     }
 
     async fn check_token(&self) -> AppResult<String> {
@@ -620,19 +627,26 @@ where
     request().await
 }
 
-/// 返回 None 表示没查到（请求失败），和「确认这些 id 都不存在」分开
-async fn resolvable_song_ids<A: SyncApi>(api: &A, ids: &[u64]) -> Option<HashSet<u64>> {
-    if ids.is_empty() {
-        return Some(HashSet::new());
-    }
+/// 返回 None 表示没查到（请求失败或响应不完整），和「确认这些 id 都不存在」分开
+async fn song_detail_summary<A: SyncApi>(api: &A, ids: &[u64]) -> Option<SongDetailSummary> {
     let first = api.song_detail(ids).await.ok()?;
     let body = retry_expired_session(api, first, || api.song_detail(ids))
         .await
         .ok()?;
-    parse_song_detail_summary(&body).map(|summary| summary.ids)
+    parse_song_detail_summary(&body)
 }
 
-async fn playlist_snapshot<A: SyncApi>(api: &A, playlist_id: u64) -> Option<TrackSnapshot> {
+async fn resolvable_song_ids<A: SyncApi>(api: &A, ids: &[u64]) -> Option<HashSet<u64>> {
+    if ids.is_empty() {
+        return Some(HashSet::new());
+    }
+    song_detail_summary(api, ids)
+        .await
+        .map(|summary| summary.ids)
+}
+
+/// 歌单里的曲目 id；查询失败或曲目列表不完整时返回 None
+async fn playlist_track_ids<A: SyncApi>(api: &A, playlist_id: u64) -> Option<Vec<u64>> {
     let first = match api.playlist_detail(playlist_id).await {
         Ok(body) => body,
         Err(error) => {
@@ -649,15 +663,19 @@ async fn playlist_snapshot<A: SyncApi>(api: &A, playlist_id: u64) -> Option<Trac
         log::warn!(target: "netease", "sync playlist detail omitted {track_count} track ids");
         return None;
     }
+    Some(track_ids)
+}
+
+async fn playlist_snapshot<A: SyncApi>(api: &A, playlist_id: u64) -> Option<TrackSnapshot> {
+    let track_ids = playlist_track_ids(api, playlist_id).await?;
     let mut fingerprints = HashSet::new();
     for chunk in track_ids.chunks(SONG_DETAIL_BATCH_SIZE) {
-        match api.song_detail(chunk).await {
-            Ok(body) => match parse_song_detail_summary(&body) {
-                Some(summary) => fingerprints.extend(summary.fingerprints),
-                None => log::warn!(target: "netease", "sync song detail page was rejected"),
-            },
-            Err(error) => log::warn!(target: "netease", "sync song detail page failed: {error}"),
-        }
+        // 缺一页指纹就认不出换了 id 的同一首歌，会把它当新歌写进去，所以整次比对作废
+        let Some(summary) = song_detail_summary(api, chunk).await else {
+            log::warn!(target: "netease", "sync song detail page failed, comparison abandoned");
+            return None;
+        };
+        fingerprints.extend(summary.fingerprints);
     }
     Some(TrackSnapshot {
         track_ids: track_ids.into_iter().collect(),
@@ -688,11 +706,11 @@ async fn reconcile<A: SyncApi>(
     if result.failed.is_empty() {
         return result;
     }
-    if let Some(snapshot) = playlist_snapshot(api, playlist_id).await {
-        let (recovered, failed): (Vec<u64>, Vec<u64>) = result
-            .failed
-            .iter()
-            .partition(|id| snapshot.track_ids.contains(id));
+    // 只需确认失败的 id 是否已在歌单里，不必拉指纹
+    if let Some(track_ids) = playlist_track_ids(api, playlist_id).await {
+        let track_ids: HashSet<u64> = track_ids.into_iter().collect();
+        let (recovered, failed): (Vec<u64>, Vec<u64>) =
+            result.failed.iter().partition(|id| track_ids.contains(id));
         result.added.extend(recovered);
         result.failed = failed;
     }
@@ -829,6 +847,11 @@ impl<'a, A: SyncApi> AddSession<'a, A> {
         self.account.is_some() && self.api.account() == self.account
     }
 
+    /// 写请求带上的账号；same_account() 为 false 时不会发出，所以空串不会真的用上
+    fn bound_account(&self) -> String {
+        self.account.clone().unwrap_or_default()
+    }
+
     /// 写请求：发出前核对账号；已登录却回 301 时预热会话，账号没变才重试一次
     async fn bound_write<F, Fut>(&self, request: F) -> AddOutcome
     where
@@ -860,13 +883,21 @@ impl<'a, A: SyncApi> AddSession<'a, A> {
 
     async fn add_batch(&mut self, ids: &[u64]) -> AddOutcome {
         if self.use_verified {
-            if let Some(outcome) = self.add_verified(ids).await {
-                return outcome;
+            match self.add_verified(ids).await {
+                // 校验通道明确拒绝了这批（令牌可能已失效），服务端没有写入：退出校验模式，让普通通道试一次；
+                // 结果未知或账号失效时照原样返回，不换通道重发
+                Some(AddOutcome::Rejected(rejection))
+                    if !WHOLE_BATCH_REJECTION_CODES.contains(&rejection.code) =>
+                {
+                    self.use_verified = false;
+                }
+                Some(outcome) => return outcome,
+                None => {}
             }
         }
-        let (api, playlist_id) = (self.api, self.playlist_id);
+        let (api, playlist_id, account) = (self.api, self.playlist_id, self.bound_account());
         let outcome = self
-            .bound_write(|| api.add_tracks(playlist_id, ids, None))
+            .bound_write(|| api.add_tracks(&account, playlist_id, ids, None))
             .await;
         if !outcome.is_rejected_with(CODE_VERIFICATION_REQUIRED) {
             return outcome;
@@ -902,20 +933,20 @@ impl<'a, A: SyncApi> AddSession<'a, A> {
             .check_token
             .clone()
             .filter(|token| !token.trim().is_empty())?;
-        let (api, playlist_id) = (self.api, self.playlist_id);
+        let (api, playlist_id, account) = (self.api, self.playlist_id, self.bound_account());
         Some(
-            self.bound_write(|| api.add_tracks(playlist_id, ids, Some(&token)))
+            self.bound_write(|| api.add_tracks(&account, playlist_id, ids, Some(&token)))
                 .await,
         )
     }
 
     async fn add_liked_song(&mut self, song_id: u64, rejected: AddOutcome) -> AddOutcome {
-        let api = self.api;
-        let mut outcome = self.bound_write(|| api.like_song(song_id)).await;
+        let (api, account) = (self.api, self.bound_account());
+        let mut outcome = self.bound_write(|| api.like_song(&account, song_id)).await;
         while outcome.is_transient() && self.like_retries < MAX_TRANSIENT_RETRIES {
             api.pause(backoff(self.like_retries)).await;
             self.like_retries += 1;
-            outcome = self.bound_write(|| api.like_song(song_id)).await;
+            outcome = self.bound_write(|| api.like_song(&account, song_id)).await;
         }
         // 红心接口暂时不可用时保留原来的拒绝，不中断其它还能正常添加的歌
         if outcome.is_transient() {
@@ -1063,7 +1094,10 @@ fn parse_playlist_track_ids(body: &Value) -> Option<(Vec<u64>, i64)> {
     if response_code(body) != CODE_OK {
         return None;
     }
-    let playlist = &body["playlist"];
+    // 没有 playlist 对象说明响应不完整，不能当成空歌单放行写入
+    let playlist = body
+        .get("playlist")
+        .filter(|playlist| playlist.is_object())?;
     let ids = playlist["trackIds"]
         .as_array()
         .map(|items| {
@@ -1074,12 +1108,7 @@ fn parse_playlist_track_ids(body: &Value) -> Option<(Vec<u64>, i64)> {
             distinct_positive(&ids)
         })
         .unwrap_or_default();
-    let declared = if playlist.is_object() {
-        json_i64(&playlist["trackCount"])
-    } else {
-        None
-    };
-    let count = declared.unwrap_or(ids.len() as i64);
+    let count = json_i64(&playlist["trackCount"]).unwrap_or(ids.len() as i64);
     Some((ids, count))
 }
 
@@ -1087,11 +1116,13 @@ fn parse_song_detail_summary(body: &Value) -> Option<SongDetailSummary> {
     if response_code(body) != CODE_OK {
         return None;
     }
+    // 缺 songs 是响应不完整，只有明确返回的空数组才表示这些 id 都查无此歌
+    let songs = body["songs"].as_array()?;
     let mut summary = SongDetailSummary {
         ids: HashSet::new(),
         fingerprints: HashSet::new(),
     };
-    for song in body["songs"].as_array().into_iter().flatten() {
+    for song in songs {
         if let Some(id) = positive_id(&song["id"]) {
             summary.ids.insert(id);
         }
@@ -1207,6 +1238,8 @@ mod tests {
         login: bool,
         account: Arc<Mutex<Option<String>>>,
         calls: Mutex<Vec<Call>>,
+        /// 每个写请求声明的账号，按发出顺序
+        write_accounts: Mutex<Vec<String>>,
         handler: Handler,
     }
 
@@ -1228,6 +1261,7 @@ mod tests {
                 login,
                 account,
                 calls: Mutex::new(Vec::new()),
+                write_accounts: Mutex::new(Vec::new()),
                 handler: Box::new(handler),
             }
         }
@@ -1306,10 +1340,12 @@ mod tests {
 
         async fn add_tracks(
             &self,
+            account: &str,
             playlist_id: u64,
             ids: &[u64],
             check_token: Option<&str>,
         ) -> AppResult<Value> {
+            self.write_accounts.lock().push(account.to_owned());
             self.call(Call::Add {
                 playlist: playlist_id,
                 ids: ids.to_vec(),
@@ -1317,7 +1353,8 @@ mod tests {
             })
         }
 
-        async fn like_song(&self, song_id: u64) -> AppResult<Value> {
+        async fn like_song(&self, account: &str, song_id: u64) -> AppResult<Value> {
+            self.write_accounts.lock().push(account.to_owned());
             self.call(Call::Like(song_id))
         }
 
@@ -1766,19 +1803,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_fingerprints_keep_the_pages_that_did_load() {
+    async fn a_missing_fingerprint_page_abandons_the_comparison() {
         let first_page: Vec<u64> = (1..=300).collect();
-        let api = MockApi::new(true, move |call| match call {
-            Call::PlaylistDetail(_) => Some(playlist(&(1..=301).collect::<Vec<_>>())),
-            Call::SongDetail(ids) if *ids == first_page => Some(fail("first page failed")),
-            _ => None,
+        for reply in [fail("first page timed out"), code(500), ok()] {
+            let page = first_page.clone();
+            let api = MockApi::new(true, move |call| match call {
+                Call::PlaylistDetail(_) => Some(playlist(&(1..=301).collect::<Vec<_>>())),
+                Call::SongDetail(ids) if *ids == page => Some(reply.clone()),
+                _ => None,
+            });
+            assert!(playlist_snapshot(&api, 91).await.is_none());
+        }
+        let api = MockApi::new(true, |call| {
+            matches!(call, Call::PlaylistDetail(_))
+                .then(|| playlist(&(1..=301).collect::<Vec<_>>()))
         });
         let snapshot = playlist_snapshot(&api, 91).await.unwrap();
         assert_eq!(snapshot.track_ids.len(), 301);
+        assert_eq!(snapshot.fingerprints.len(), 301);
+    }
+
+    #[tokio::test]
+    async fn a_fingerprint_page_301_is_retried_once_before_comparing() {
+        let replies = seq([code(301), details(&[99])]);
+        let api = MockApi::new(true, move |call| match call {
+            Call::PlaylistDetail(_) => Some(playlist(&[99])),
+            Call::SongDetail(_) => Some(replies.next()),
+            _ => None,
+        });
+        let snapshot = playlist_snapshot(&api, 91).await.unwrap();
         assert_eq!(
             snapshot.fingerprints,
-            HashSet::from(["song301|artist|0".to_string()])
+            HashSet::from(["song99|artist|0".to_string()])
         );
+        assert_eq!(api.count(|call| *call == Call::Ensure), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_fingerprint_never_lets_a_same_song_duplicate_through() {
+        // 目标歌单已有 99，待同步的 1 与它歌名、歌手和时长相同；99 的详情超时时不能写入 1
+        let api = MockApi::new(true, |call| match call {
+            Call::PlaylistDetail(_) => Some(playlist(&[99])),
+            Call::SongDetail(ids) if *ids == [99] => Some(fail("detail timed out")),
+            _ => None,
+        });
+        let result = sync_songs(&api, Some(91).into(), &[named(1, "song-99")]).await;
+        assert_eq!(result.message, Some(NeteaseSyncMessage::CompareFailed));
+        assert_eq!((result.added, result.failed), (0, 0));
+        assert!(api.adds().is_empty());
     }
 
     #[tokio::test]
@@ -1916,6 +1988,18 @@ mod tests {
         assert_eq!(reconciled.added, vec![1]);
         assert_eq!(reconciled.failed, vec![2]);
         assert_eq!(reconciled.rejections, vec![(2, rejected)]);
+        assert_eq!(api.count(|call| matches!(call, Call::SongDetail(_))), 0);
+    }
+
+    #[tokio::test]
+    async fn a_playlist_detail_without_a_playlist_is_a_failed_comparison() {
+        let api = MockApi::new(true, |call| {
+            matches!(call, Call::PlaylistDetail(_)).then(ok)
+        });
+        assert!(playlist_snapshot(&api, 91).await.is_none());
+        let result = sync_songs(&api, Some(91).into(), &songs([1])).await;
+        assert_eq!(result.message, Some(NeteaseSyncMessage::CompareFailed));
+        assert!(api.adds().is_empty());
     }
 
     #[tokio::test]
@@ -2263,6 +2347,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_explicit_rejection_on_the_verified_channel_gives_the_plain_channel_a_chance() {
+        let api = MockApi::new(true, |call| match call {
+            Call::Token => Some(json!("test-check-token")),
+            Call::Add {
+                ids,
+                token: Some(_),
+                ..
+            } if *ids == SECOND => Some(json!({"code": 403, "message": "token expired"})),
+            Call::Add { token: Some(_), .. } => Some(ok()),
+            Call::Add { ids, .. } if *ids == FIRST => Some(rejected_524()),
+            _ => None,
+        });
+        let mut session = AddSession::new(&api, 91, api.account());
+        assert_eq!(session.add(&FIRST).await, AddOutcome::Ok);
+        assert_eq!(session.add(&SECOND).await, AddOutcome::Ok);
+        let token = Some("test-check-token".to_string());
+        assert_eq!(
+            api.adds(),
+            vec![
+                (FIRST.to_vec(), None),
+                (FIRST.to_vec(), token.clone()),
+                (SECOND.to_vec(), token),
+                (SECOND.to_vec(), None),
+            ]
+        );
+        assert_eq!(api.count(|call| *call == Call::Token), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_logged_out_verified_result_is_never_resent_on_the_plain_channel() {
+        for reply in [fail("read timed out"), code(429), code(401)] {
+            let api = MockApi::new(true, move |call| match call {
+                Call::Token => Some(json!("test-check-token")),
+                Call::Add {
+                    ids,
+                    token: Some(_),
+                    ..
+                } if *ids == SECOND => Some(reply.clone()),
+                Call::Add { token: Some(_), .. } => Some(ok()),
+                Call::Add { ids, .. } if *ids == FIRST => Some(rejected_524()),
+                _ => None,
+            });
+            let mut session = AddSession::new(&api, 91, api.account());
+            assert_eq!(session.add(&FIRST).await, AddOutcome::Ok);
+            assert_ne!(session.add(&SECOND).await, AddOutcome::Ok);
+            assert_eq!(
+                api.adds()
+                    .iter()
+                    .filter(|(ids, token)| *ids == SECOND && token.is_none())
+                    .count(),
+                0
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_rejected_verification_leaves_later_batches_on_the_plain_channel() {
         for verified_code in [524, 403] {
             let api = MockApi::new(true, move |call| match call {
@@ -2588,6 +2728,45 @@ mod tests {
         assert_eq!(api.adds().len(), 1);
     }
 
+    #[tokio::test]
+    async fn every_write_is_bound_to_the_account_locked_at_sync_start() {
+        let api = mixed_batch(|call| match call {
+            Call::Token => Some(json!("test-check-token")),
+            Call::Add { token: Some(_), .. } => Some(rejected_524()),
+            _ => None,
+        });
+        let result = sync_songs(&api, None.into(), &songs([1, 2])).await;
+        assert_eq!((result.added, result.failed), (2, 0));
+        let accounts = api.write_accounts.lock().clone();
+        assert!(api.count(|call| matches!(call, Call::Like(_))) > 0);
+        assert_eq!(
+            accounts.len(),
+            api.adds().len() + api.count(|call| matches!(call, Call::Like(_)))
+        );
+        assert!(
+            accounts.iter().all(|account| account == "account-a"),
+            "{accounts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_refused_because_the_account_changed_is_never_retried_as_the_new_account() {
+        // 客户端发现凭据已换成别的账号时不发送、按 301 返回；会话随后核对出换号，不再预热重试
+        let account = Arc::new(Mutex::new(Some("account-a".to_string())));
+        let switch = account.clone();
+        let api = MockApi::with_account(true, account, move |call| match call {
+            Call::Add { .. } => {
+                *switch.lock() = Some("account-b".into());
+                Some(code(301))
+            }
+            _ => None,
+        });
+        let mut session = AddSession::new(&api, 91, Some("account-a".into()));
+        assert_eq!(session.add(&[1, 2]).await, AddOutcome::account_switched());
+        assert_eq!(api.adds().len(), 1);
+        assert_eq!(api.count(|call| *call == Call::Ensure), 0);
+    }
+
     #[test]
     fn local_candidates_keep_the_first_row_of_each_song_in_input_order() {
         let input = vec![song(8), unsupported(), named(8, "duplicate"), song(3)];
@@ -2642,13 +2821,39 @@ mod tests {
     }
 
     #[test]
-    fn song_details_must_succeed_but_may_omit_songs() {
-        for body in [json!({"code": 200}), json!({"code": 200, "songs": []})] {
-            let summary = parse_song_detail_summary(&body).unwrap();
-            assert!(summary.ids.is_empty() && summary.fingerprints.is_empty());
+    fn song_details_must_succeed_and_list_songs_even_when_none_match() {
+        let summary = parse_song_detail_summary(&json!({"code": 200, "songs": []})).unwrap();
+        assert!(summary.ids.is_empty() && summary.fingerprints.is_empty());
+        for body in [
+            json!({"code": 200}),
+            json!({"code": 200, "songs": null}),
+            json!({"code": 200, "songs": {"id": 1}}),
+            code(301),
+            json!("invalid"),
+        ] {
+            assert!(parse_song_detail_summary(&body).is_none(), "{body}");
         }
-        assert!(parse_song_detail_summary(&code(301)).is_none());
-        assert!(parse_song_detail_summary(&json!("invalid")).is_none());
+    }
+
+    #[tokio::test]
+    async fn song_details_without_a_song_list_never_mark_songs_unsupported() {
+        let api = MockApi::new(true, |call| matches!(call, Call::SongDetail(_)).then(ok));
+        assert_eq!(resolvable_song_ids(&api, &[1]).await, None);
+        let validated = validate_candidates(&api, local_candidates(&songs([1, 2]))).await;
+        assert_eq!((validated.supported, validated.skipped_unsupported), (2, 0));
+
+        // 写入失败后的复查拿不到歌曲列表时，失败的歌仍记为失败而不是不支持
+        let api = MockApi::new(true, |call| match call {
+            Call::SongDetail(_) => Some(ok()),
+            Call::Add { .. } => Some(code(500)),
+            _ => None,
+        });
+        let result = sync_songs(&api, Some(91).into(), &songs([1])).await;
+        assert_eq!(
+            (result.added, result.failed, result.skipped_unsupported),
+            (0, 1, 0)
+        );
+        assert_eq!(result.message, None);
     }
 
     #[test]
@@ -2686,7 +2891,19 @@ mod tests {
         let body = json!({"code": 200, "playlist": {"trackIds": [{"id": 3}, {"id": 0}, {"id": 2}, {"id": 3}, {"id": -1}, null]}});
         assert_eq!(parse_playlist_track_ids(&body), Some((vec![3, 2], 2)));
         assert_eq!(parse_playlist_track_ids(&code(301)), None);
-        assert_eq!(parse_playlist_track_ids(&code(200)), Some((vec![], 0)));
+        for incomplete in [
+            code(200),
+            json!({"code": 200, "playlist": null}),
+            json!({"code": 200, "playlist": []}),
+        ] {
+            assert_eq!(parse_playlist_track_ids(&incomplete), None, "{incomplete}");
+        }
+        assert_eq!(
+            parse_playlist_track_ids(
+                &json!({"code": 200, "playlist": {"trackIds": [], "trackCount": 0}})
+            ),
+            Some((vec![], 0))
+        );
         assert_eq!(
             parse_playlist_track_ids(&json!({"code": 200, "playlist": {"trackCount": 4}})),
             Some((vec![], 4))

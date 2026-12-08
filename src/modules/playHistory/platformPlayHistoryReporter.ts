@@ -3,7 +3,9 @@
 // 上报全部是尽力而为：失败只记日志不重试，不能反过来影响播放；
 // 请求经单个队列串行发出，暂停心跳不会晚于“已看完”到达而把进度写回去；
 // 每个平台各用一条计时线和一个代次：关闭平台或换号时代次加一，
-// 之前的收听和排队的上报一律作废，重新开启或登录新账号后也不会补报
+// 之前的收听和排队的上报一律作废，重新开启或登录新账号后也不会补报。
+// 每条计时线开始时向后端开一个会话，后端记下当时的账号：上报带着会话号，
+// 会话作废或凭据已换成别的账号时后端不发送，前端撤不回的 IPC 也不会记到别的账号上
 import { watch } from 'vue'
 import type { TrackInfo } from '@/types/track'
 import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
@@ -39,13 +41,15 @@ export interface NeteaseScrobbleRequest {
   completed: boolean
 }
 
-/** 未登录由后端判定：网易云返回 false、B 站目标解析返回 null，都不会发请求 */
+/** 未登录由后端判定：开会话返回 null、B 站目标解析返回 null，都不会发请求 */
 export interface PlatformPlayHistoryPort {
-  scrobbleNetease(request: NeteaseScrobbleRequest): Promise<unknown>
+  /** 开始一段计时：后端记下此刻登录的账号并顶替该平台之前的会话；未登录时返回 null */
+  beginSession(platform: PlayHistoryPlatform): Promise<number | null>
+  /** 关闭同步：会话作废，后端放弃它派发后还没执行或没执行完的上报 */
+  endSession(platform: PlayHistoryPlatform, session: number): Promise<unknown>
+  scrobbleNetease(request: NeteaseScrobbleRequest, session: number): Promise<unknown>
   resolveBiliTarget(track: TrackInfo): Promise<BiliPlayHistoryTarget | null>
-  reportBiliProgress(target: BiliPlayHistoryTarget, playedSec: number): Promise<unknown>
-  /** 让后端放弃已经发出、还没完成的上报，剩下的上传不再发出 */
-  cancelInFlight(): Promise<unknown>
+  reportBiliProgress(target: BiliPlayHistoryTarget, playedSec: number, session: number): Promise<unknown>
 }
 
 export type PlayHistoryPlatform = 'netease' | 'bili'
@@ -146,19 +150,25 @@ export interface PlatformPlayHistoryReporterOptions {
   newTracker?: () => PlatformPlayReportTracker<TrackInfo>
 }
 
+type SessionId = Promise<number | null>
+
 interface ReportJob {
   platform: Platform
   generation: number
+  /** 派发时所在计时线的会话；为 null 表示未登录，不发送 */
+  session: SessionId
   /** isCurrent 在等待网络之后复核：期间平台被关闭或换号就不再发送 */
-  run: (isCurrent: () => boolean) => Promise<void>
+  run: (isCurrent: () => boolean, session: SessionId) => Promise<void>
 }
+
+const NO_SESSION: SessionId = Promise.resolve(null)
 
 export class PlatformPlayHistoryReporter {
   private flags: PlayHistorySyncFlags = { netease: false, bili: false }
   private readonly lanes: Record<Platform, Lane>
   private readonly generations: Record<Platform, number> = { netease: 0, bili: 0 }
+  private readonly sessions: Record<Platform, SessionId | null> = { netease: null, bili: null }
   private queue: ReportJob[] = []
-  private running: Platform | null = null
   private draining = false
   private drained: Promise<void> = Promise.resolve()
   private closed = false
@@ -183,14 +193,14 @@ export class PlatformPlayHistoryReporter {
   updateFlags(next: PlayHistorySyncFlags): void {
     for (const platform of PLATFORMS) {
       if (next[platform] === this.flags[platform]) continue
-      this.restart(platform, !next[platform])
+      this.restart(platform, next[platform])
     }
     this.flags = { ...next }
   }
 
   /** 平台账号变化（登录、登出、换号）：之前的收听和排队的上报都不能记到当前账号上 */
   resetAccount(platform: Platform): void {
-    if (!this.closed) this.restart(platform, true)
+    if (!this.closed) this.restart(platform, this.flags[platform])
   }
 
   onPlayerState(song: TrackInfo | null, playing: boolean, positionMs: number): void {
@@ -218,14 +228,31 @@ export class PlatformPlayHistoryReporter {
     return new Lane(this.songKey, this.newTracker)
   }
 
-  private restart(platform: Platform, abandonRunning: boolean): void {
+  private restart(platform: Platform, enabled: boolean): void {
     this.generations[platform]++
     this.lanes[platform] = this.newLane()
     this.queue = this.queue.filter(job => job.platform !== platform)
-    // 队列串行，在途的只可能是正在执行的这一条；已经发出的 IPC 前端撤不回，交给后端中止
-    if (abandonRunning && this.running === platform) {
-      void this.port.cancelInFlight().catch(error => log.warn(`play history cancellation failed: ${summarizeLogError(error)}`))
+    // 已经发出的 IPC 前端撤不回：旧会话作废后后端不再执行它，新会话在后端顶替旧会话
+    this.endSession(platform)
+    if (enabled) {
+      this.sessions[platform] = this.port.beginSession(platform).catch(error => {
+        log.warn(`${platform} play history session failed: ${summarizeLogError(error)}`)
+        return null
+      })
     }
+  }
+
+  private endSession(platform: Platform): void {
+    const previous = this.sessions[platform]
+    this.sessions[platform] = null
+    void previous?.then(session => (session === null ? undefined : this.port.endSession(platform, session)))
+      .catch(error => log.warn(`${platform} play history session end failed: ${summarizeLogError(error)}`))
+  }
+
+  /** 会话开好、且等待期间没有关闭或换号时返回会话号 */
+  private async openSession(session: SessionId, isCurrent: () => boolean): Promise<number | null> {
+    const id = await session
+    return id !== null && isCurrent() ? id : null
   }
 
   private isCurrent(job: ReportJob): boolean {
@@ -241,15 +268,18 @@ export class PlatformPlayHistoryReporter {
       durationSec: Math.floor(Math.max(0, event.song.durationMs || 0) / 1000),
       completed: event.kind === 'finished' && event.completed,
     }
-    this.report('netease', async () => { await this.port.scrobbleNetease(request) })
+    this.report('netease', async (isCurrent, session) => {
+      const id = await this.openSession(session, isCurrent)
+      if (id !== null) await this.port.scrobbleNetease(request, id)
+    })
   }
 
   private dispatchBili(event: ReportEvent): void {
     if (platformPlayHistoryTarget(event.song)?.platform !== 'bili') return
-    this.report('bili', isCurrent => this.reportBili(event, isCurrent))
+    this.report('bili', (isCurrent, session) => this.reportBili(event, isCurrent, session))
   }
 
-  private async reportBili(event: ReportEvent, isCurrent: () => boolean): Promise<void> {
+  private async reportBili(event: ReportEvent, isCurrent: () => boolean, session: SessionId): Promise<void> {
     const key = this.songKey(event.song)
     let target = this.biliTargets.get(key) ?? null
     if (target) {
@@ -261,13 +291,13 @@ export class PlatformPlayHistoryReporter {
     this.biliTargets.set(key, target)
     while (this.biliTargets.size > BILI_TARGET_CACHE_SIZE) this.biliTargets.delete(this.biliTargets.keys().next().value!)
     // 目标解析可能要等网络，期间用户关闭了 B 站同步或换了账号就不再发送
-    if (!isCurrent()) return
-    await this.port.reportBiliProgress(target, biliPlayedSeconds(event))
+    const id = await this.openSession(session, isCurrent)
+    if (id !== null) await this.port.reportBiliProgress(target, biliPlayedSeconds(event), id)
   }
 
   private report(platform: Platform, run: ReportJob['run']): void {
     if (this.closed) return
-    this.queue.push({ platform, generation: this.generations[platform], run })
+    this.queue.push({ platform, generation: this.generations[platform], session: this.sessions[platform] ?? NO_SESSION, run })
     // 积压时丢掉最旧的一条，与 Android 的 DROP_OLDEST 队列一致
     if (this.queue.length > REPORT_QUEUE_CAPACITY) this.queue.shift()
     if (!this.draining) this.drained = this.drain()
@@ -281,13 +311,10 @@ export class PlatformPlayHistoryReporter {
         // 关闭或换号会把排队的任务移出队列，这里再按代次确认一次
         const current = job
         if (!this.isCurrent(current)) continue
-        this.running = current.platform
         try {
-          await current.run(() => this.isCurrent(current))
+          await current.run(() => this.isCurrent(current), current.session)
         } catch (error) {
           log.warn(`${current.platform} play history report failed: ${summarizeLogError(error)}`)
-        } finally {
-          this.running = null
         }
       }
     } finally {

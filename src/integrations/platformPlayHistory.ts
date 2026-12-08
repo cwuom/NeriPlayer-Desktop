@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { AUTH_CHANGED_EVENT, type AuthChangedDetail } from '@/stores/auth'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
+import type { TrackInfo } from '@/types/track'
 import {
   PlatformPlayHistoryReporter,
   resolveBiliPlayHistoryTarget,
@@ -10,16 +11,31 @@ import {
   type BiliPlayHistoryTarget,
   type PlatformPlayHistoryPort,
   type PlayHistoryPlatform,
+  type PlayHistoryPlayerState,
 } from '@/modules/playHistory/platformPlayHistoryReporter'
 
 const port: PlatformPlayHistoryPort = {
-  scrobbleNetease: request => invoke<boolean>('scrobble_netease_play', { ...request }),
+  beginSession: platform => invoke<number | null>('begin_play_history_session', { platform }),
+  endSession: (platform, session) => invoke('end_play_history_session', { platform, session }),
+  scrobbleNetease: (request, session) => invoke<boolean>('scrobble_netease_play', { ...request, session }),
   resolveBiliTarget: track => resolveBiliPlayHistoryTarget(
     track,
     ids => invoke<BiliPlayHistoryTarget | null>('resolve_bili_play_history_target', { ...ids }),
   ),
-  reportBiliProgress: (target, playedSec) => invoke<boolean>('report_bili_play_heartbeat', { target, playedSec }),
-  cancelInFlight: () => invoke('cancel_play_history_reports'),
+  reportBiliProgress: (target, playedSec, session) =>
+    invoke<boolean>('report_bili_play_heartbeat', { target, playedSec, session }),
+}
+
+export interface PlayHistoryPlayerSource {
+  currentTrack: TrackInfo | null
+  isPlaying: boolean
+  isLoadingAudio: boolean
+  positionMs: number
+}
+
+/** 交叉淡入切歌时新歌还在加载，播放器却仍报告在播；这段时间新歌还没出声，不算收听 */
+export function playHistoryPlayerState(player: PlayHistoryPlayerSource): PlayHistoryPlayerState {
+  return { track: player.currentTrack, playing: player.isPlaying && !player.isLoadingAudio, positionMs: player.positionMs }
 }
 
 const AUTH_PLATFORMS: ReadonlyMap<unknown, PlayHistoryPlatform> = new Map([['netease', 'netease'], ['bilibili', 'bili']])
@@ -45,7 +61,7 @@ export function installPlatformPlayHistorySync(): () => void {
   return watchPlatformPlayHistory(
     {
       flags: () => ({ netease: settings.neteasePlayHistorySyncEnabled, bili: settings.biliPlayHistorySyncEnabled }),
-      player: () => ({ track: player.currentTrack, playing: player.isPlaying, positionMs: player.positionMs }),
+      player: () => playHistoryPlayerState(player),
       accountChanges: listener => subscribePlayHistoryAccountChanges(listener),
     },
     () => new PlatformPlayHistoryReporter({ port, songKey: track => `${track.source ?? ''}:${track.id}` }),

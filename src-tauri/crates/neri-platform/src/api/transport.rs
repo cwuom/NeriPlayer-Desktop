@@ -71,6 +71,17 @@ impl FallbackHttp {
             .await
     }
 
+    /// 与 [`Self::send_once`] 相同，但换通道前先问 `still_valid`：等主通道失败的这段时间里
+    /// 请求所代表的身份已经失效（例如换了账号）时不再补发，直接返回主通道的错误
+    pub async fn send_once_if(
+        &self,
+        build: impl Fn(&Client) -> RequestBuilder,
+        still_valid: impl Fn() -> bool,
+    ) -> Result<Response, reqwest::Error> {
+        self.send_with_predicate(build, |error| error.is_connect() && still_valid())
+            .await
+    }
+
     async fn send_with_predicate(
         &self,
         build: impl Fn(&Client) -> RequestBuilder,
@@ -359,5 +370,36 @@ mod tests {
             .unwrap_err();
 
         assert!(is_transport_failure(&error));
+    }
+
+    #[tokio::test]
+    async fn a_guarded_write_falls_back_only_while_its_identity_is_still_valid() {
+        let (dead, _reservation) = dead_address();
+        let (live_url, live_hits) = mock_server("200 OK").await;
+        let transport = FallbackHttp::with_fallback(&client(), &client(), "test");
+        for still_valid in [false, true] {
+            let attempt = AtomicUsize::new(0);
+            let checks = AtomicUsize::new(0);
+            let result = transport
+                .send_once_if(
+                    |client| {
+                        let url = if attempt.fetch_add(1, Ordering::SeqCst) == 0 {
+                            dead.clone()
+                        } else {
+                            live_url.clone()
+                        };
+                        client.post(url)
+                    },
+                    || {
+                        checks.fetch_add(1, Ordering::SeqCst);
+                        still_valid
+                    },
+                )
+                .await;
+            assert_eq!(result.is_ok(), still_valid);
+            assert_eq!(checks.load(Ordering::SeqCst), 1);
+            assert_eq!(attempt.load(Ordering::SeqCst), 1 + usize::from(still_valid));
+        }
+        assert_eq!(live_hits.load(Ordering::SeqCst), 1);
     }
 }

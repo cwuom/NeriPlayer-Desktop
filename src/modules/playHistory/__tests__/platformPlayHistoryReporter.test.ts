@@ -24,13 +24,28 @@ class FakePort implements PlatformPlayHistoryPort {
   biliTarget: BiliPlayHistoryTarget | null = TARGET
   scrobbles: NeteaseScrobbleRequest[] = []
   biliReports: Array<[BiliPlayHistoryTarget, number]> = []
+  /** 每条上报带的会话号，按发出顺序 */
+  reportSessions: number[] = []
   biliResolutions = 0
   resolveGate: Promise<void> | null = null
   scrobbleGate: Promise<void> | null = null
-  cancels = 0
+  signedIn = true
+  begun: PlayHistoryPlatform[] = []
+  ended: Array<[PlayHistoryPlatform, number]> = []
+  private lastSession = 0
 
-  async scrobbleNetease(request: NeteaseScrobbleRequest) {
+  async beginSession(platform: PlayHistoryPlatform) {
+    this.begun.push(platform)
+    return this.signedIn ? ++this.lastSession : null
+  }
+
+  async endSession(platform: PlayHistoryPlatform, session: number) {
+    this.ended.push([platform, session])
+  }
+
+  async scrobbleNetease(request: NeteaseScrobbleRequest, session: number) {
     this.scrobbles.push(request)
+    this.reportSessions.push(session)
     await this.scrobbleGate
   }
 
@@ -40,12 +55,9 @@ class FakePort implements PlatformPlayHistoryPort {
     return this.biliTarget
   }
 
-  async reportBiliProgress(target: BiliPlayHistoryTarget, playedSec: number) {
+  async reportBiliProgress(target: BiliPlayHistoryTarget, playedSec: number, session: number) {
     this.biliReports.push([target, playedSec])
-  }
-
-  async cancelInFlight() {
-    this.cancels++
+    this.reportSessions.push(session)
   }
 }
 
@@ -92,6 +104,7 @@ const deferred = () => {
 }
 
 const scrobbled = () => port.scrobbles.map(item => [item.songId, item.listenedSec])
+const settle = async () => { for (let round = 0; round < 10; round++) await Promise.resolve() }
 const biliSeconds = () => port.biliReports.map(([, seconds]) => seconds)
 
 describe('PlatformPlayHistoryReporter', () => {
@@ -237,6 +250,7 @@ describe('PlatformPlayHistoryReporter', () => {
     play(target, netease(1), 40_000)
     // 第一条打卡已经发出、卡在网络上，第二条还在排队
     target.onPlayerState(netease(2), true, 0)
+    await settle()
     elapsed += 50_000
     target.onPlayerState(netease(2), true, 50_000)
     target.onPlayerState(netease(3), true, 0)
@@ -244,7 +258,6 @@ describe('PlatformPlayHistoryReporter', () => {
     target.onPlayerState(netease(3), true, 25_000)
 
     target.resetAccount('netease')
-    expect(port.cancels).toBe(1)
     // 换号前听的 25 秒不算，新账号从这一刻开始计时
     target.onPlayerState(netease(3), true, 25_000)
     elapsed += 35_000
@@ -254,6 +267,9 @@ describe('PlatformPlayHistoryReporter', () => {
     await target.idle()
 
     expect(scrobbled()).toEqual([[1, 40], [3, 35]])
+    // 旧账号的会话作废，换号后的打卡只带新会话，后端不会拿新账号的凭据补发旧收听
+    expect(port.reportSessions).toEqual([1, 2])
+    expect(port.ended).toEqual([['netease', 1]])
   })
 
   it('an account change while a bili target is resolving skips the heartbeat', async () => {
@@ -268,7 +284,8 @@ describe('PlatformPlayHistoryReporter', () => {
 
     expect(port.biliResolutions).toBe(1)
     expect(port.biliReports).toEqual([])
-    expect(port.cancels).toBe(1)
+    expect(port.ended).toEqual([['bili', 1]])
+    expect(port.begun).toEqual(['bili', 'bili'])
   })
 
   it('closing the reporter abandons a report that is waiting on the network', async () => {
@@ -285,29 +302,67 @@ describe('PlatformPlayHistoryReporter', () => {
     expect(port.biliReports).toEqual([])
   })
 
-  it('closing while a scrobble is in flight asks the backend to abandon its remaining uploads', async () => {
+  it('closing while a scrobble is in flight ends its session so the backend abandons the remaining uploads', async () => {
     const gate = deferred()
     port.scrobbleGate = gate.promise
     const target = reporter({ netease: true })
     play(target, netease(1), 40_000)
     target.onPlayerState(netease(2), true, 0)
-    await Promise.resolve()
+    await settle()
     expect(port.scrobbles).toHaveLength(1)
+    expect(port.reportSessions).toEqual([1])
 
     target.close()
-    expect(port.cancels).toBe(1)
+    await settle()
+    expect(port.ended).toEqual([['netease', 1]])
     gate.resolve()
     await target.idle()
   })
 
-  it('closing with nothing in flight does not reach the backend', async () => {
+  it('closing ends each open session once and sends nothing else', async () => {
     const target = reporter({ netease: true })
     play(target, netease(1), 40_000)
     target.onPlayerState(netease(2), true, 0)
     await target.idle()
 
     target.close()
-    expect(port.cancels).toBe(0)
+    target.close()
+    await settle()
+    expect(port.ended).toEqual([['netease', 1]])
+    expect(port.scrobbles).toHaveLength(1)
+  })
+
+  it('a platform without a signed-in account never sends reports', async () => {
+    port.signedIn = false
+    const target = reporter({ netease: true, bili: true })
+    play(target, netease(1), 40_000)
+    target.onPlayerState(bili(), true, 0)
+    play(target, bili(), 20_000)
+    target.onPlayerState(null, false, 0)
+    await target.idle()
+
+    expect(port.scrobbles).toEqual([])
+    expect(port.biliReports).toEqual([])
+    target.close()
+    await settle()
+    expect(port.ended).toEqual([])
+  })
+
+  it('turning a platform back on opens a new session for the reports timed after it', async () => {
+    const target = reporter({ netease: true })
+    play(target, netease(1), 40_000)
+    target.onPlayerState(netease(2), true, 0)
+    await target.idle()
+
+    target.updateFlags({ netease: false, bili: false })
+    target.updateFlags({ netease: true, bili: false })
+    play(target, netease(3), 40_000)
+    target.onPlayerState(null, false, 0)
+    await target.idle()
+
+    expect(scrobbled()).toEqual([[1, 40], [3, 40]])
+    expect(port.reportSessions).toEqual([1, 2])
+    expect(port.ended).toEqual([['netease', 1]])
   })
 
   it('listening before a platform is enabled is not reported after enabling it', async () => {

@@ -2,7 +2,8 @@
 //
 // 参数与 PiliPlus 的 heartBeat 一致（只带 bvid/aid、cid、type、played_time、csrf）。
 // 账号在 B 站暂停了历史记录时 PiliPlus 整体停掉心跳，这里同样尊重该设置；
-// 暂停状态每次发送前现查，不缓存，用户刚在 B 站暂停历史也不会再多发一条
+// 暂停状态每次发送前现查，不缓存，用户刚在 B 站暂停历史也不会再多发一条；查不清时不发。
+// 每次上报只用调用方指定账号的一份凭据快照，Jar 里已经换成别的账号时不发送
 
 use std::future::Future;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use reqwest::cookie::{CookieStore, Jar};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::api::transport::{parse_json_response, FallbackHttp};
 use neri_common::error::{AppError, AppResult};
@@ -64,8 +66,15 @@ pub(crate) enum HistoryRequest {
     Heartbeat(Vec<(&'static str, String)>),
 }
 
-/// 需要 SESSDATA 和 bili_jct 同时存在才算能上报的登录态，返回 csrf
-fn history_csrf(jar: &Jar) -> Option<String> {
+/// 一次上报用的登录凭据：账号摘要、csrf 和 Cookie 头出自同一次读取
+struct HistoryCredentials {
+    account: String,
+    csrf: String,
+    cookie_header: String,
+}
+
+/// 需要 SESSDATA 和 bili_jct 同时存在才算能上报的登录态；账号按 SESSDATA 的摘要区分，凭据本身不外传
+fn history_credentials(jar: &Jar) -> Option<HistoryCredentials> {
     let header = jar.cookies(
         &"https://api.bilibili.com/"
             .parse()
@@ -79,8 +88,12 @@ fn history_csrf(jar: &Jar) -> Option<String> {
             .find(|(key, value)| *key == name && !value.trim().is_empty())
             .map(|(_, value)| value.trim().to_string())
     };
-    value("SESSDATA")?;
-    value("bili_jct")
+    let session = value("SESSDATA")?;
+    Some(HistoryCredentials {
+        account: hex::encode(Sha256::digest(session.as_bytes())),
+        csrf: value("bili_jct")?,
+        cookie_header: cookies.to_owned(),
+    })
 }
 
 fn business_code(body: &Value) -> i64 {
@@ -109,8 +122,15 @@ where
             "Bili history shadow failed: code={code}"
         )));
     }
-    if shadow.get("data").and_then(Value::as_bool).unwrap_or(false) {
-        return Ok(false);
+    // 只有明确没暂停才上报；data 缺失或不是布尔值时不能当成允许记录
+    match shadow.get("data").and_then(Value::as_bool) {
+        Some(false) => {}
+        Some(true) => return Ok(false),
+        None => {
+            return Err(AppError::Api(
+                "Bili history shadow did not say whether history is paused".into(),
+            ))
+        }
     }
     let code = business_code(&execute(HistoryRequest::Heartbeat(form)).await?);
     if code != 0 {
@@ -121,7 +141,7 @@ where
     Ok(true)
 }
 
-/// 观看历史接口；请求走带共享 Cookie Jar 的平台通道，登录 Cookie 由 Jar 自动带上
+/// 观看历史接口；请求走平台通道，但 Cookie 头取自上报开始时的凭据快照，不随 Jar 中途换号
 pub struct BiliHistoryApi {
     http: FallbackHttp,
     cookie_jar: Arc<Jar>,
@@ -133,45 +153,68 @@ impl BiliHistoryApi {
     }
 
     pub fn has_login(&self) -> bool {
-        history_csrf(&self.cookie_jar).is_some()
+        history_credentials(&self.cookie_jar).is_some()
     }
 
+    /// 当前登录账号的摘要；上报时据此确认凭据仍是开始计时的那个账号
+    pub fn account(&self) -> Option<String> {
+        history_credentials(&self.cookie_jar).map(|credentials| credentials.account)
+    }
+
+    /// 以 `account` 的身份上报；Jar 里已经退出或换成别的账号时不发请求、返回 false
     pub async fn report_heartbeat(
         &self,
         target: &BiliPlayHistoryTarget,
         played_sec: i64,
+        account: &str,
     ) -> AppResult<bool> {
+        let credentials =
+            history_credentials(&self.cookie_jar).filter(|found| found.account == account);
+        let cookie_header = credentials
+            .as_ref()
+            .map(|found| found.cookie_header.clone())
+            .unwrap_or_default();
         report_heartbeat_with(
-            history_csrf(&self.cookie_jar),
+            credentials.map(|found| found.csrf),
             target,
             played_sec,
-            |request| self.execute(request),
+            |request| self.execute(request, &cookie_header, account),
         )
         .await
     }
 
-    async fn execute(&self, request: HistoryRequest) -> AppResult<Value> {
+    async fn execute(
+        &self,
+        request: HistoryRequest,
+        cookie_header: &str,
+        account: &str,
+    ) -> AppResult<Value> {
         let response = match request {
             HistoryRequest::Shadow => {
                 self.http
                     .send(|client| {
                         client
                             .get(HISTORY_SHADOW_URL)
+                            .header(reqwest::header::COOKIE, cookie_header)
                             .header("User-Agent", USER_AGENT)
                             .header("Referer", REFERER)
                     })
                     .await?
             }
-            // 心跳是写请求，只在连接建立失败时换代理重试
+            // 心跳是写请求，只在连接建立失败时换代理重试；换通道前已经换号就不再补发
             HistoryRequest::Heartbeat(form) => {
                 self.http
-                    .send_once(|client| {
-                        client
-                            .post(HEARTBEAT_URL)
-                            .header("User-Agent", USER_AGENT)
-                            .header("Referer", REFERER)
-                            .form(&form)
-                    })
+                    .send_once_if(
+                        |client| {
+                            client
+                                .post(HEARTBEAT_URL)
+                                .header(reqwest::header::COOKIE, cookie_header)
+                                .header("User-Agent", USER_AGENT)
+                                .header("Referer", REFERER)
+                                .form(&form)
+                        },
+                        || self.account().as_deref() == Some(account),
+                    )
                     .await?
             }
         };
@@ -328,6 +371,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unknown_pause_state_never_sends_the_heartbeat() {
+        for body in [
+            json!({"code":0,"data":null}),
+            json!({"code":0}),
+            json!({"code":0,"data":"false"}),
+        ] {
+            let history = FakeHistory::new(vec![Ok(body.clone())]);
+            assert!(history.report(Some("csrf"), 1).await.is_err(), "{body}");
+            assert_eq!(history.kinds(), ["shadow"], "{body}");
+        }
+    }
+
+    #[tokio::test]
     async fn missing_csrf_means_no_login_and_no_request() {
         let history = FakeHistory::new(Vec::new());
 
@@ -349,7 +405,12 @@ mod tests {
         assert!(!api.has_login());
         jar.add_cookie_str("bili_jct=csrf-token; Domain=bilibili.com; Path=/", &url);
         assert!(api.has_login());
-        assert_eq!(history_csrf(&jar).as_deref(), Some("csrf-token"));
+        let credentials = history_credentials(&jar).unwrap();
+        assert_eq!(credentials.csrf, "csrf-token");
+        assert!(!credentials.account.contains("session"));
+        assert_eq!(api.account(), Some(credentials.account.clone()));
+        jar.add_cookie_str("SESSDATA=other; Domain=bilibili.com; Path=/", &url);
+        assert_ne!(api.account(), Some(credentials.account));
     }
 
     #[tokio::test]
@@ -361,6 +422,35 @@ mod tests {
             .unwrap();
         let api = BiliHistoryApi::new(FallbackHttp::new(&http, "test"), Arc::new(Jar::default()));
 
-        assert!(!api.report_heartbeat(&target(), 10).await.unwrap());
+        assert!(!api
+            .report_heartbeat(&target(), 10, "account")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_report_for_an_account_that_was_switched_away_never_touches_the_network() {
+        let url = "https://api.bilibili.com/".parse().unwrap();
+        let jar = Arc::new(Jar::default());
+        jar.add_cookie_str("SESSDATA=session-a; Domain=bilibili.com; Path=/", &url);
+        jar.add_cookie_str("bili_jct=csrf-a; Domain=bilibili.com; Path=/", &url);
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let api = BiliHistoryApi::new(FallbackHttp::new(&http, "test"), jar.clone());
+        let account_a = api.account().unwrap();
+        jar.add_cookie_str("SESSDATA=session-b; Domain=bilibili.com; Path=/", &url);
+
+        assert!(!api
+            .report_heartbeat(&target(), 10, &account_a)
+            .await
+            .unwrap());
+        // 账号还是 a 时才真的去发请求（这里指向不可达的代理，所以报错）
+        let account_b = api.account().unwrap();
+        assert!(api
+            .report_heartbeat(&target(), 10, &account_b)
+            .await
+            .is_err());
     }
 }
