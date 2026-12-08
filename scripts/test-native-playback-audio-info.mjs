@@ -92,6 +92,7 @@ async function runtime(options = {}) {
   const calls = [], events = new Map(), metadata = []
   const invoke = async (command, args) => {
     calls.push({ command, args })
+    if (options.commands?.[command]) return options.commands[command](args)
     if (command === 'get_playback_audio_info') {
       metadata.push(args)
       return options.metadata ? options.metadata(args) : properties
@@ -216,6 +217,32 @@ await run('real online resolver without decoder parameters gains native IPC prop
   assert.equal(r.store.audioInfo.source, 'netease')
   assert.ok(r.store.audioInfo.qualityOptions.length > 0)
   assert.deepEqual(display.actualAudioParameterLabels(r.store.audioInfo, visibility), ['2964 kbps', 'FLAC', '2 ch', '96 kHz', '24 bit'])
+})
+
+await run('a stream rejected with 403 is handed back even when the temp-file fallback then times out', async () => {
+  const rejected = 'https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&pot=rejected'
+  const fresh = 'https://rr1---sn.googlevideo.com/videoplayback?c=VISIONOS'
+  const resolves = []
+  const r = await runtime({
+    commands: {
+      get_youtube_audio_url: args => {
+        resolves.push(args)
+        return [{ url: resolves.length === 1 ? rejected : fresh, bitrate: 128_000, mime_type: 'audio/mp4', stream_type: 'direct' }]
+      },
+      play_url_streaming: args => {
+        if (args.url === rejected) throw new Error('remote range request forbidden: 403 Forbidden')
+        return 180000
+      },
+      play_url_fast: () => { throw new Error('Timed out waiting for decoded audio') },
+    },
+  })
+  await r.store.play({ ...track('yt'), id: 'youtube:rejected-fallback', source: 'youtube' })
+  await flush()
+  assert.equal(resolves.length, 2)
+  // 退回整文件播放超时不能盖掉 403：强制重新解析时要把被拒的直链交回后端
+  assert.equal(resolves[1].rejectedStreamUrl, rejected)
+  assert.equal(resolves[1].forceRefresh, true)
+  assert.equal(r.store.isPlaying, true)
 })
 
 await run('the position event advances the loaded track when the standalone EOF event is missed', async () => {

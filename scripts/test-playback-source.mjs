@@ -40,12 +40,14 @@ const {
   PlaybackUrlResolver,
   playbackCacheReadCandidates,
   playbackCacheWriteOptions,
+  reportRejectedPlaybackStream,
   resolvePlaybackResult,
   resolvePlaybackSource,
   resolveDownloadSource,
   selectPlaybackCandidate,
   setDecodableCodecs,
 } = await import(moduleUrl)
+const { isForbiddenStreamError } = await import(failureUrl)
 
 const settings = {
   neteaseQuality: 'exhigh',
@@ -649,6 +651,19 @@ await run('a YouTube LOGIN_REQUIRED stream error is a retryable failure, not a l
   assert.equal(calls, 6)
 })
 
+await run('a YouTube resolve that only misses the GVS PO token maps to the dedicated reason', async () => {
+  let calls = 0
+  globalThis.__playbackInvoke = async () => {
+    calls++
+    throw new Error('API error: YouTube GVS PO token unavailable: timeout')
+  }
+  const resolution = await resolvePlaybackResult({ ...track(113), id: 'youtube:po-token-video', source: 'youtube' }, settings)
+  assert.equal(resolution.type, 'failure')
+  assert.equal(resolution.reason, 'po_token_unavailable')
+  assert.equal(resolution.retryable, true, '令牌可能稍后铸好，照常重试')
+  assert.equal(calls, 6)
+})
+
 await run('Bilibili video info failures map to the video-info reason', async () => {
   globalThis.__playbackInvoke = async () => {
     throw new Error('API error: Bilibili video info unavailable: Network error: timed out')
@@ -702,6 +717,32 @@ await run('retains only trusted room stream candidates associated with the prima
       'https://b.mountaintoys.cn/audio', 'https://c.bilivideo.cn/audio'] },
   }, settings)
   assert.deepEqual(bili.candidateUrls, ['https://b.mountaintoys.cn/audio'])
+})
+
+await run('a forbidden YouTube stream is handed back to the next resolve exactly once', async () => {
+  const rejected = []
+  globalThis.__playbackInvoke = async (command, args) => {
+    assert.equal(command, 'get_youtube_audio_url')
+    rejected.push(args.rejectedStreamUrl)
+    return [{ url: 'https://rr1.googlevideo.com/videoplayback?c=VISIONOS', bitrate: 128_000, mime_type: 'audio/mp4' }]
+  }
+  const youtube = { ...track(910), id: 'youtube:rejected-stream', source: 'youtube' }
+  const forbidden = 'https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&pot=rejected'
+  reportRejectedPlaybackStream(youtube, forbidden)
+  // 只接受 googlevideo 直链，其它平台或伪造地址不交给后端
+  reportRejectedPlaybackStream({ ...youtube, id: 'youtube:other-video' }, 'https://evil.test/videoplayback?pot=x')
+  reportRejectedPlaybackStream(track(911), forbidden)
+  await new PlaybackUrlResolver().resolve(youtube, settings, { forceRefresh: true })
+  await new PlaybackUrlResolver().resolve(youtube, settings, { forceRefresh: true })
+  await new PlaybackUrlResolver().resolve({ ...youtube, id: 'youtube:other-video' }, settings, { forceRefresh: true })
+  assert.deepEqual(rejected, [forbidden, undefined, undefined])
+
+  assert.equal(isForbiddenStreamError('remote range request forbidden: 403 Forbidden'), true)
+  assert.equal(isForbiddenStreamError(new Error('HTTP 403 Forbidden: stream fetch failed')), true)
+  assert.equal(isForbiddenStreamError('Remote source does not support HTTP Range: 403 Forbidden'), true)
+  assert.equal(isForbiddenStreamError('HTTP 410 Gone: stream fetch failed'), false)
+  assert.equal(isForbiddenStreamError('request timed out after 4030ms'), false)
+  assert.equal(isForbiddenStreamError('stream truncated: downloaded 403 bytes, expected 4096'), false)
 })
 
 await run('changing YouTube source invalidates stream resolution and inflight reuse', async () => {

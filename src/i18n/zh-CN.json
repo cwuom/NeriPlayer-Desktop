@@ -843,6 +843,8 @@
     "playback_preview_only": "你访问的是该平台的试听资源，当前仅可播放部分试听片段",
     "playback_no_play_url": "无法获取播放地址",
     "playback_url_error": "获取播放地址失败：{msg}",
+    "playback_youtube_po_token_unavailable_empty": "PO Token 不可用（{code}）：未能生成 YouTube 播放凭证，可尝试更换网络节点后重试",
+    "playback_youtube_po_token_unavailable_timeout": "PO Token 不可用（{code}）：生成 YouTube 播放凭证超时，请稍后重试",
     "playback_video_info_unavailable": "暂时无法获取视频音频信息",
     "playback_login_required": "需要登录后才能播放该歌曲",
     "playback_network_error": "网络连接失败，请检查网络后重试",

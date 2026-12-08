@@ -736,29 +736,35 @@ pub async fn get_youtube_audio_url(
     force_refresh: Option<bool>,
     avoid_direct: Option<bool>,
     request_generation: Option<u64>,
+    rejected_stream_url: Option<String>,
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
 ) -> AppResult<Vec<YtAudioResult>> {
-    // 快速切歌时丢弃过期解析, 与网易云/QQ/B站一致
-    if let Some(gen) = request_generation {
-        if state
-            .playback_generation
-            .load(std::sync::atomic::Ordering::Acquire)
-            > gen
-        {
-            return Err(AppError::Audio("Playback request superseded".into()));
-        }
-    }
+    let state = app.state::<AppState>();
     // 平台取流层按客户端隔离匿名与登录请求，CDN 拉流不附带登录 Cookie
     let yt_auth = {
         let auth = state.auth.lock();
         auth.youtube.clone()
     };
+    let youtube_host = crate::platform_webview::youtube_host(&app);
+    // 播放撞上 403 的直链先交回解析端：作废它的令牌和这首歌的缓存，并让被拒的客户端往后排。
+    // 快速切歌时丢弃过期解析, 与网易云/QQ/B站一致
+    report_rejected_then_check_current(
+        rejected_stream_url.as_deref(),
+        |url| {
+            neri_platform::api::youtube::playback::report_rejected_stream(
+                &video_id,
+                url,
+                yt_auth.as_ref().filter(|a| a.has_login()),
+                Some(&youtube_host),
+            );
+        },
+        &state.playback_generation,
+        request_generation,
+    )?;
     let playback_source = match playback_source {
         Some(source) => source,
         None => store::load_settings(&app)?.settings.youtube_playback_source,
     };
-    let youtube_host = crate::platform_webview::youtube_host(&app);
     let resolution = neri_platform::api::youtube::playback::resolve_audio_streams_with_source(
         &video_id,
         yt_auth.as_ref().filter(|a| a.has_login()),
@@ -766,6 +772,7 @@ pub async fn get_youtube_audio_url(
         force_refresh.unwrap_or(false),
         avoid_direct.unwrap_or(false),
         &playback_source,
+        None,
     );
     let streams = await_current_playback_resolution(
         resolution,
@@ -792,6 +799,24 @@ pub async fn get_youtube_audio_url(
             stream_type: s.stream_type,
         })
         .collect())
+}
+
+/// 被拒直链的回报不随解析一起作废：前端交出后就删了记录，先判断是否被取代再处理就再也报不上来
+fn report_rejected_then_check_current(
+    rejected_stream_url: Option<&str>,
+    report: impl FnOnce(&str),
+    active_generation: &std::sync::atomic::AtomicU64,
+    request_generation: Option<u64>,
+) -> AppResult<()> {
+    if let Some(url) = rejected_stream_url {
+        report(url);
+    }
+    if request_generation.is_some_and(|generation| {
+        active_generation.load(std::sync::atomic::Ordering::Acquire) > generation
+    }) {
+        return Err(AppError::Audio("Playback request superseded".into()));
+    }
+    Ok(())
 }
 
 async fn await_current_playback_resolution<T>(
@@ -1020,8 +1045,32 @@ pub fn get_system_accent_color() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::await_current_playback_resolution;
+    use super::{await_current_playback_resolution, report_rejected_then_check_current};
     use neri_common::error::AppResult;
+
+    #[test]
+    fn a_rejected_stream_is_reported_even_when_its_resolve_was_superseded() {
+        use std::sync::atomic::AtomicU64;
+        let active = AtomicU64::new(2);
+        let mut reported = Vec::new();
+        let result = report_rejected_then_check_current(
+            Some("https://rr1.googlevideo.com/videoplayback?pot=rejected"),
+            |url| reported.push(url.to_owned()),
+            &active,
+            Some(1),
+        );
+        assert!(result.unwrap_err().to_string().contains("superseded"));
+        assert_eq!(
+            reported,
+            ["https://rr1.googlevideo.com/videoplayback?pot=rejected"]
+        );
+        assert!(
+            report_rejected_then_check_current(None, |_| unreachable!(), &active, Some(2)).is_ok()
+        );
+        assert!(
+            report_rejected_then_check_current(None, |_| unreachable!(), &active, None).is_ok()
+        );
+    }
 
     #[test]
     fn background_import_copies_into_managed_dir_and_keeps_one_copy() {

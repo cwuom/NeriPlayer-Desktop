@@ -79,8 +79,8 @@ fn bootstrap_account_key(auth: &YouTubeAuth) -> String {
     let mut hash = Sha256::new();
     hash.update(auth.selected_auth_user().unwrap_or("0").as_bytes());
     hash.update([0]);
-    // SID 和 LOGIN_INFO 等 Cookie 也会改变页面会话，缓存键与实际 Music 请求保持一致
-    for (name, value) in select_cookie_values(&auth.cookies, MUSIC_HOST) {
+    // 只认会话的稳定 Cookie：续期轮换的 *PSIDTS、SIDCC 不代表换了账号
+    for (name, value) in super::bootstrap::stable_session_cookies(&auth.cookies, MUSIC_HOST) {
         hash.update(name.as_bytes());
         hash.update([0]);
         hash.update(value.as_bytes());
@@ -500,18 +500,20 @@ mod tests {
     }
 
     #[test]
-    fn account_bootstrap_cache_tracks_music_identity_cookie_changes() {
+    fn account_bootstrap_cache_tracks_music_session_but_not_renewals() {
         let auth: YouTubeAuth = serde_json::from_value(json!({
             "cookies": [
                 {"name":"SAPISID", "value":"fixture-sapisid", "domain":".youtube.com"},
                 {"name":"SID", "value":"fixture-sid", "domain":".youtube.com"},
                 {"name":"LOGIN_INFO", "value":"fixture-login", "domain":"music.youtube.com"},
+                {"name":"SIDCC", "value":"fixture-sidcc", "domain":".youtube.com"},
+                {"name":"__Secure-1PSIDTS", "value":"fixture-ts", "domain":".youtube.com"},
             ],
             "auth_user": "2",
         }))
         .unwrap();
         let original = bootstrap_account_key(&auth);
-        for name in ["SID", "LOGIN_INFO"] {
+        let changed = |name: &str| {
             let mut updated = auth.clone();
             updated
                 .cookies
@@ -519,11 +521,13 @@ mod tests {
                 .find(|cookie| cookie.name == name)
                 .unwrap()
                 .value = "changed".into();
-            assert_ne!(
-                original,
-                bootstrap_account_key(&updated),
-                "Music cookie {name} changed"
-            );
+            bootstrap_account_key(&updated)
+        };
+        for name in ["SID", "SAPISID"] {
+            assert_ne!(original, changed(name), "Music cookie {name} changed");
+        }
+        for name in ["LOGIN_INFO", "SIDCC", "__Secure-1PSIDTS"] {
+            assert_eq!(original, changed(name), "renewed cookie {name}");
         }
     }
 

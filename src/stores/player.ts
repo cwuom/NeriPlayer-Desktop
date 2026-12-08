@@ -312,7 +312,7 @@ export const usePlayerStore = defineStore('player', () => {
     currentRequestGeneration: () => playbackRequestToken,
   })
   const { initEvents, nativeTrackEndCount } = createPlayerEvents({
-    currentTrack, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
+    currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
     isLoadedRequest: token => token === loadedPlaybackRequestToken,
     lastCommandSequence: () => lastCommandSequence.value,
     markNeedsReload: () => { _needsReload = !!currentTrack.value },

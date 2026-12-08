@@ -262,6 +262,28 @@ fn claim_playback_request(state: &State<'_, AppState>, request_generation: u64) 
     }
 }
 
+/// 同一代际会依次试多个候选，起播哪条都要登记：HLS、播放缓存和本地文件不登记的话，
+/// 前一个直链候选的 403 会被断流恢复当成正在放的这条被拒
+fn claim_candidate(generation: &AtomicU64, request_generation: u64, locator: &str) -> bool {
+    let claimed = claim_generation(generation, request_generation);
+    if claimed {
+        neri_playback::remote::note_playback_candidate(request_generation, locator);
+    }
+    claimed
+}
+
+fn claim_playback_candidate(
+    state: &State<'_, AppState>,
+    request_generation: u64,
+    locator: &str,
+) -> AppResult<()> {
+    if claim_candidate(&state.playback_generation, request_generation, locator) {
+        Ok(())
+    } else {
+        Err(AppError::Audio(PLAYBACK_SUPERSEDED_ERROR.into()))
+    }
+}
+
 fn ensure_playback_request(state: &State<'_, AppState>, request_generation: u64) -> AppResult<()> {
     if is_generation_current(&state.playback_generation, request_generation) {
         Ok(())

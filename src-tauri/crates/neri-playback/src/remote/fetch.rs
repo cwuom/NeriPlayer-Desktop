@@ -22,6 +22,86 @@ pub(super) async fn fetch_range_block_async(
     end: u64,
     read_cancellation: Option<&RemoteReadCancellation>,
 ) -> io::Result<Vec<u8>> {
+    let mut end = end;
+    let mut shrunk = false;
+    loop {
+        match fetch_range_once(inner, start, end, read_cancellation).await {
+            Err(error)
+                if error
+                    .get_ref()
+                    .is_some_and(|inner| inner.is::<RangeNotSatisfiable>()) =>
+            {
+                let Some(shorter_end) = range_end_after_416(&inner.url, start, end) else {
+                    return Err(error);
+                };
+                log::warn!(
+                    target: "remote-range",
+                    "range not satisfiable generation={}, range={}..{}, retry_end={}",
+                    inner.expected_generation,
+                    start,
+                    end,
+                    shorter_end,
+                );
+                end = shorter_end;
+                shrunk = true;
+            }
+            Ok(data) => {
+                if shrunk && remembers_range_limit(&inner.url) {
+                    inner.limit_range_block(end.saturating_sub(start).saturating_add(1));
+                }
+                return Ok(data);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// 远端回 416：内容长度变了时空 Vec 会被 Read 当作 EOF，导致无声截断并错误推进到下一首，
+/// 必须作为错误交给上层的 URL 刷新/恢复路径（SR-03）
+#[derive(Debug)]
+struct RangeNotSatisfiable;
+
+impl std::fmt::Display for RangeNotSatisfiable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("remote range no longer satisfiable: 416")
+    }
+}
+
+impl std::error::Error for RangeNotSatisfiable {}
+
+/// 已知会因区间过大回 416 的来源（对齐 Android 的分块读取：googlevideo 直链与网易云 FLAC），
+/// 逐级减半到 128KiB 再试；其它来源的 416 仍按永久错误上抛
+fn range_end_after_416(url: &str, start: u64, end: u64) -> Option<u64> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !redirect::is_googlevideo_direct_media(&parsed) && !is_netease_flac(&parsed) {
+        return None;
+    }
+    let len = end.saturating_sub(start).saturating_add(1);
+    if len <= REMOTE_RANGE_SHRINK_MIN_BYTES {
+        return None;
+    }
+    let next = (len / 2).max(REMOTE_RANGE_SHRINK_MIN_BYTES);
+    Some(start.saturating_add(next).saturating_sub(1))
+}
+
+/// 网易云 FLAC 经代理时会记住代理接受的较小块（Android #707），本次播放后续的块直接按它请求
+fn remembers_range_limit(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|parsed| is_netease_flac(&parsed))
+}
+
+fn is_netease_flac(url: &url::Url) -> bool {
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    matches!(url.scheme(), "http" | "https")
+        && (host == "music.126.net" || host.ends_with(".music.126.net"))
+        && url.path().to_ascii_lowercase().ends_with(".flac")
+}
+
+async fn fetch_range_once(
+    inner: &RemoteAudioInner,
+    start: u64,
+    end: u64,
+    read_cancellation: Option<&RemoteReadCancellation>,
+) -> io::Result<Vec<u8>> {
     let request_started = Instant::now();
     inner.ensure_playback_current()?;
     if read_cancellation.is_some_and(RemoteReadCancellation::is_cancelled) {
@@ -32,14 +112,16 @@ pub(super) async fn fetch_range_block_async(
     // 防止固定 15s 在慢链路上"块越大越必超时"
     let request_timeout = request_timeout_for(requested_len, inner.throughput_bps());
     let request = async {
-        let response = inner
-            .client
-            .get(&inner.url)
-            .header(REFERER, inner.referer.as_str())
-            .header(USER_AGENT, playback_user_agent(&inner.url))
-            .header(RANGE, format!("bytes={}-{}", start, end))
-            .timeout(request_timeout)
-            .send()
+        let mut response = redirect::shared()
+            .send(&inner.url, RedirectRoute::Reuse, |url| {
+                inner
+                    .client
+                    .get(url)
+                    .header(REFERER, inner.referer.as_str())
+                    .header(USER_AGENT, playback_user_agent(&inner.url))
+                    .header(RANGE, format!("bytes={}-{}", start, end))
+                    .timeout(request_timeout)
+            })
             .await?;
         let status = response.status();
         let content_range = response
@@ -47,45 +129,53 @@ pub(super) async fn fetch_range_block_async(
             .get(CONTENT_RANGE)
             .and_then(parse_content_range);
         // 只有 206 的响应体才会进入缓存。对 200/4xx 直接丢弃 response，
-        // 避免 Range 被网关忽略时把整首音频读进内存后再报错（SR-04）
-        let bytes = if status == StatusCode::PARTIAL_CONTENT {
-            response.bytes().await?.to_vec()
-        } else {
-            Vec::new()
-        };
-        Ok::<_, reqwest::Error>((status, content_range, bytes))
-    };
-    tokio::pin!(request);
-    let result = tokio::select! {
-        result = &mut request => {
-            match result {
-                Ok(result) => result,
-                Err(error) => {
-                    let elapsed_ms = request_started.elapsed().as_millis() as u64;
-                    let kind = classify_reqwest_error(&error);
-                    // 超时/中断说明链路吞吐撑不起当前块：向下修正估计，
-                    // 让下一个块（含折半重试）自动缩小
-                    if matches!(
-                        kind,
-                        io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted
-                    ) {
-                        inner.record_fetch_failure(requested_len, elapsed_ms);
+        // 避免 Range 被网关忽略时把整首音频读进内存后再报错（SR-04）。
+        // 中途断开时已收到的部分照样留下，下一次从断开处接着要
+        let mut data = Vec::new();
+        let mut interrupted = None;
+        if status == StatusCode::PARTIAL_CONTENT {
+            // 最多多读一个字节，分得清正常结束和超长
+            let limit = requested_len.saturating_add(1);
+            while (data.len() as u64) < limit {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => data.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(error) => {
+                        interrupted = Some(error);
+                        break;
                     }
-                    log::warn!(
-                        target: "remote-range",
-                        "request failed generation={}, range={}..{}, elapsed_ms={}, timeout_ms={}, kind={:?}, error={}",
-                        inner.expected_generation,
-                        start,
-                        end,
-                        elapsed_ms,
-                        request_timeout.as_millis(),
-                        kind,
-                        summarize_remote_error(&error),
-                    );
-                    return Err(io::Error::new(kind, error.to_string()));
                 }
             }
         }
+        Ok::<_, reqwest::Error>((status, content_range, data, interrupted))
+    };
+    tokio::pin!(request);
+    let failed = |error: reqwest::Error| {
+        let elapsed_ms = request_started.elapsed().as_millis() as u64;
+        let kind = classify_reqwest_error(&error);
+        // 超时/中断说明链路吞吐撑不起当前块：向下修正估计，
+        // 让下一个块（含折半重试）自动缩小
+        if matches!(
+            kind,
+            io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted
+        ) {
+            inner.record_fetch_failure(requested_len, elapsed_ms);
+        }
+        log::warn!(
+            target: "remote-range",
+            "request failed generation={}, range={}..{}, elapsed_ms={}, timeout_ms={}, kind={:?}, error={}",
+            inner.expected_generation,
+            start,
+            end,
+            elapsed_ms,
+            request_timeout.as_millis(),
+            kind,
+            summarize_remote_error(&error),
+        );
+        io::Error::new(kind, error.to_string())
+    };
+    let result = tokio::select! {
+        result = &mut request => result.map_err(failed)?,
         () = wait_for_remote_read_cancellation(inner, read_cancellation) => {
             log::info!(
                 target: "remote-range",
@@ -99,7 +189,24 @@ pub(super) async fn fetch_range_block_async(
         }
     };
 
-    let (status, content_range, data) = result;
+    let (status, content_range, data, interrupted) = result;
+    let interrupted = match interrupted {
+        Some(error) if data.is_empty() => return Err(failed(error)),
+        Some(error) => {
+            // 记一次失败样本并照常打日志，已收到的前缀仍按 206 校验后入缓存
+            let error = failed(error);
+            log::warn!(
+                target: "remote-range",
+                "keeping interrupted prefix generation={}, start={}, bytes={}, kind={:?}",
+                inner.expected_generation,
+                start,
+                data.len(),
+                error.kind(),
+            );
+            true
+        }
+        None => false,
+    };
     let elapsed_ms = request_started.elapsed().as_millis();
     if start == 0 || elapsed_ms >= 200 {
         log::info!(
@@ -140,19 +247,18 @@ pub(super) async fn fetch_range_block_async(
                 ),
             ));
         }
-        validate_http_range_data(content_range, start, end, &data)?;
-        inner.record_fetch_success(data.len() as u64, elapsed_ms.max(1) as u64);
+        validate_http_range_data(served_prefix(content_range, &data), start, end, &data)?;
+        if !interrupted {
+            inner.record_fetch_success(data.len() as u64, elapsed_ms.max(1) as u64);
+        }
         write_disk_range(inner, start, &data);
         return Ok(data);
     }
 
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
-        // 远端内容长度发生变化时，空 Vec 会被 Read 当作 EOF，导致无声截断
-        // 并错误推进到下一首。把永久范围错误交给上层的 URL 刷新/恢复路径
-        // 处理，不能把它伪装成正常结束（SR-03）
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "remote range no longer satisfiable: 416",
+            RangeNotSatisfiable,
         ));
     }
 
@@ -162,9 +268,16 @@ pub(super) async fn fetch_range_block_async(
         // 必须按永久错误上抛让上层回滚或换直链；同时停掉本源后续预取孵化，
         // 否则每次读都会重新发起注定 403 的后台请求
         inner.remote_forbidden.store(true, Ordering::Release);
+        // 只有 403 才交回解析端作废令牌（对齐 Android forbiddenStreamUrl 只认 403），401 照常断流恢复
+        let verdict = if status == StatusCode::FORBIDDEN {
+            note_remote_forbidden(inner.expected_generation, &inner.url);
+            "forbidden"
+        } else {
+            "unauthorized"
+        };
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("remote range request forbidden: {}", status),
+            format!("remote range request {verdict}: {status}"),
         ));
     }
 
@@ -172,6 +285,21 @@ pub(super) async fn fetch_range_block_async(
         "unexpected remote range status: {}",
         status
     )))
+}
+
+/// 响应体比 Content-Range 短（中途断开或提前结束）时，实际拿到的那段前缀
+pub(super) fn served_prefix(content_range: HttpByteRange, data: &[u8]) -> HttpByteRange {
+    let declared = content_range
+        .end
+        .saturating_sub(content_range.start)
+        .saturating_add(1);
+    if data.is_empty() || data.len() as u64 >= declared {
+        return content_range;
+    }
+    HttpByteRange {
+        end: content_range.start + data.len() as u64 - 1,
+        ..content_range
+    }
 }
 
 async fn wait_for_remote_read_cancellation(

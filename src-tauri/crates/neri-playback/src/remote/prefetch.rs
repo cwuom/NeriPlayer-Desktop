@@ -119,11 +119,11 @@ fn spawn_prefetch_sequence(inner: Arc<RemoteAudioInner>, plan: PrefetchPlan) {
 
 /// 当前预取块大小：按近期吞吐自适应（8s 可完成），无样本时用 512KB 默认
 fn current_prefetch_block_bytes(inner: &RemoteAudioInner) -> u64 {
-    adaptive_block_bytes(
+    inner.capped_block_bytes(adaptive_block_bytes(
         inner.throughput_bps(),
         REMOTE_PREFETCH_BLOCK_BYTES,
         REMOTE_ADAPTIVE_MAX_BLOCK_BYTES,
-    )
+    ))
 }
 
 /// 预取块长度：夹到窗口/文件边界

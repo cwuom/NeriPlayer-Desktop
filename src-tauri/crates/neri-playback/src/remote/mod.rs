@@ -1,7 +1,7 @@
 use reqwest::header::{CONTENT_RANGE, RANGE, REFERER, USER_AGENT};
 use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ use symphonia::default::{get_codecs, get_probe};
 
 use crate::pcm::{PcmSeekError, PcmSource};
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::youtube::playback::redirect::{self, RedirectRoute};
 
 // 按职责拆分的子模块，通过 `use super::*` 共享本模块的类型与常量
 mod cache;
@@ -81,6 +82,8 @@ const REMOTE_REQUEST_TIMEOUT_CEILING: Duration = Duration::from_secs(60);
 /// 上限 1MB 防止快网把单请求撑到超时边缘
 const REMOTE_MIN_BLOCK_BYTES: u64 = 64 * 1024;
 const REMOTE_ADAPTIVE_MAX_BLOCK_BYTES: u64 = 1024 * 1024;
+/// 416 缩块重试的下限（对齐 Android ResumableHttpRangeSupport 的 128KiB）
+const REMOTE_RANGE_SHRINK_MIN_BYTES: u64 = 128 * 1024;
 /// 自适应选块目标：按近期吞吐估计，块应能在 ~8s 内完成（远小于超时预算）
 const REMOTE_BLOCK_FILL_TARGET_SECS: u64 = 8;
 /// 吞吐 EWMA 新样本权重（百分数）：0.3 兼顾收敛速度与抗单样本抖动
@@ -108,6 +111,74 @@ fn playback_user_agent(url: &str) -> &'static str {
     } else {
         PLAYBACK_USER_AGENT
     }
+}
+
+/// 每个播放代际最近起播的候选和被远端 403 拒绝的直链。断流时据此告诉前端正在放的直链被拒，
+/// 前端才会把它交回解析端作废令牌，而不只是原样重新解析。
+/// 同一代际会依次试多个候选（直链、HLS、播放缓存、本地文件）：前一条被拒，不代表后来正在放的那条也被拒
+struct GenerationMark {
+    generation: u64,
+    opened: Option<String>,
+    forbidden: Option<String>,
+}
+
+const MAX_MARKED_GENERATIONS: usize = 16;
+static REMOTE_MARKS: Mutex<VecDeque<GenerationMark>> = Mutex::new(VecDeque::new());
+
+fn update_mark(generation: u64, update: impl FnOnce(&mut GenerationMark)) {
+    if generation == 0 {
+        return;
+    }
+    let Ok(mut marks) = REMOTE_MARKS.lock() else {
+        return;
+    };
+    let index = match marks.iter().position(|mark| mark.generation == generation) {
+        Some(index) => index,
+        None => {
+            marks.push_back(GenerationMark {
+                generation,
+                opened: None,
+                forbidden: None,
+            });
+            while marks.len() > MAX_MARKED_GENERATIONS {
+                marks.pop_front();
+            }
+            marks.len() - 1
+        }
+    };
+    update(&mut marks[index]);
+}
+
+/// 每个候选起播前登记，locator 是它的直链、文件路径或缓存键。HLS、播放缓存和本地文件不经
+/// RemoteAudioSource，不登记的话前一个直链候选的 403 会被算到它们头上
+pub fn note_playback_candidate(generation: u64, locator: &str) {
+    update_mark(generation, |mark| {
+        mark.opened = Some(locator.to_owned());
+        mark.forbidden = None;
+    });
+}
+
+/// 已经换成别的候选时，旧候选迟到的拒绝不再记
+fn note_remote_forbidden(generation: u64, url: &str) {
+    update_mark(generation, |mark| {
+        if mark.opened.as_deref().is_none_or(|opened| opened == url) {
+            mark.forbidden = Some(url.to_owned());
+        }
+    });
+}
+
+/// 这次播放请求正在拉的远程直链是否被远端明确 403 过
+pub fn forbidden_in_generation(generation: u64) -> bool {
+    REMOTE_MARKS.lock().is_ok_and(|marks| {
+        marks.iter().any(|mark| {
+            mark.generation == generation
+                && mark.forbidden.as_deref().is_some_and(|forbidden| {
+                    mark.opened
+                        .as_deref()
+                        .is_none_or(|opened| opened == forbidden)
+                })
+        })
+    })
 }
 
 fn summarize_remote_error(error: &dyn std::fmt::Display) -> String {
@@ -303,6 +374,8 @@ struct RemoteAudioInner {
     /// 媒体码率估算（bytes/s，total_len/duration_hint）；0 表示未知。
     /// 预取并发降级用：EWMA 低于码率说明链路喂不饱解码，带宽应让给需求读
     bitrate_bps: u64,
+    /// 远端（代理）只接受的最大区间；0 表示没有限制。416 缩块成功后记下，本次播放后续的块不再先撞一次 416
+    range_block_cap: AtomicU64,
     playback_generation: Arc<AtomicU64>,
     expected_generation: u64,
 }
@@ -342,6 +415,21 @@ impl RemoteAudioInner {
             ewma_bps_after_failure(old, requested_bytes, elapsed_ms),
             Ordering::Release,
         );
+    }
+
+    fn limit_range_block(&self, accepted_len: u64) {
+        let _ = self
+            .range_block_cap
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cap| {
+                (cap == 0 || accepted_len < cap).then_some(accepted_len)
+            });
+    }
+
+    fn capped_block_bytes(&self, len: u64) -> u64 {
+        match self.range_block_cap.load(Ordering::Acquire) {
+            0 => len,
+            cap => len.min(cap),
+        }
     }
 
     fn playback_cancelled(&self) -> bool {

@@ -843,6 +843,8 @@
     "playback_preview_only": "This track is limited to a preview clip on the current platform.",
     "playback_no_play_url": "Cannot get play URL",
     "playback_url_error": "Failed to resolve playback URL: {msg}",
+    "playback_youtube_po_token_unavailable_empty": "PO Token unavailable ({code}): could not generate a YouTube playback token. Try a different network node.",
+    "playback_youtube_po_token_unavailable_timeout": "PO Token unavailable ({code}): generating a YouTube playback token timed out. Try again later.",
     "playback_video_info_unavailable": "Video audio information is currently unavailable.",
     "playback_login_required": "Sign-in is required before this track can be played.",
     "playback_network_error": "Network connection failed. Check your connection and try again.",
