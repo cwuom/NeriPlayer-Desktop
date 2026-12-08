@@ -1049,12 +1049,21 @@ fn supplemental_signals(request: &MatchRequest, candidate: &MatchCandidate) -> (
 /// 只看自带时间轴的 LRC/YRC，纯文本的时间轴是按时长均分出来的，不能当证据。
 /// 最后一行越过歌曲时长加容差，基本可以确定是加长版、现场版这类其他版本
 fn timeline_fit(expected_ms: u64, candidate: &MatchCandidate) -> TimelineFit {
+    timeline_end_ms(candidate).map_or(TimelineFit::Unknown, |end_ms| {
+        fit_of_timeline_end(expected_ms, end_ms)
+    })
+}
+
+/// LRCLIB 兜底歌词和自动匹配用同一套容差：LRC 时间轴越过歌曲时长时，自动匹配会把它降级淘汰
+pub(super) fn lrc_timeline_overflows(expected_ms: u64, lines: &[LyricLine]) -> bool {
+    latest_text_line_end(lines, false)
+        .is_some_and(|end_ms| fit_of_timeline_end(expected_ms, end_ms) == TimelineFit::Overflows)
+}
+
+fn fit_of_timeline_end(expected_ms: u64, end_ms: u64) -> TimelineFit {
     if expected_ms == 0 {
         return TimelineFit::Unknown;
     }
-    let Some(end_ms) = timeline_end_ms(candidate) else {
-        return TimelineFit::Unknown;
-    };
     let tolerance = TIMELINE_MIN_TOLERANCE_MS.max(expected_ms * TIMELINE_TOLERANCE_PERCENT / 100);
     if end_ms > expected_ms.saturating_add(tolerance) {
         TimelineFit::Overflows
@@ -1072,8 +1081,11 @@ fn timeline_end_ms(candidate: &MatchCandidate) -> Option<u64> {
         LyricFormat::Yrc => true,
         LyricFormat::Ttml | LyricFormat::Plain => return None,
     };
-    candidate
-        .lines
+    latest_text_line_end(&candidate.lines, with_duration)
+}
+
+fn latest_text_line_end(lines: &[LyricLine], with_duration: bool) -> Option<u64> {
+    lines
         .iter()
         .filter(|line| !line.text.trim().is_empty())
         .map(|line| {
@@ -1887,6 +1899,13 @@ mod tests {
         );
         assert_eq!(timeline_fit(200_000, &long), TimelineFit::Overflows);
         assert_eq!(timeline_fit(275_000, &long), TimelineFit::Fits);
+        assert!(lrc_timeline_overflows(200_000, &long.lines));
+        assert!(!lrc_timeline_overflows(250_000, &long.lines));
+        assert!(
+            !lrc_timeline_overflows(0, &long.lines),
+            "没有歌曲时长时无从判断"
+        );
+        assert!(!lrc_timeline_overflows(200_000, &[]));
         assert_eq!(
             timeline_fit(250_000, &long),
             TimelineFit::Fits,

@@ -93,8 +93,24 @@ describe('loadQqSearchResultLyrics', () => {
     const loaded = await loadQqSearchResultLyrics(result, 'mid', true, fetchQq, parseLrc)
 
     expect(loaded).toEqual({
-      lines, rawLyric: '[1000,1000](1000,1000,0)歌词', rawTranslated: null, source: 'AMLL_TTML',
+      lines, rawLyric: '[1000,1000](1000,1000,0)歌词', rawTranslated: null, rawRomanized: null, source: 'AMLL_TTML',
     })
+  })
+
+  it('keeps the translation and romanization that come with the AMLL lyrics so they survive a reload', async () => {
+    const lines = [{
+      startMs: 1000, durationMs: 1000, text: '歌词', translation: 'lyric', roman: 'ge ci',
+      words: [{ startMs: 1000, durationMs: 1000, text: '歌词' }],
+    }]
+    const fetchQq = vi.fn(async (): Promise<QqSongLyrics> => ({
+      lyric: '原文', translatedLyric: 'QQ 翻译', wordTimed: { source: 'amll_ttml', lines },
+    }))
+
+    const loaded = await loadQqSearchResultLyrics(result, 'mid', true, fetchQq, parseLrc)
+
+    expect(loaded?.rawTranslated).toBe('[00:01.00]lyric')
+    expect(loaded?.rawRomanized).toBe('[00:01.00]ge ci')
+    expect(loaded?.lines).toBe(lines)
   })
 
   it('reports no lyrics when QQ has neither lyric nor word timing', async () => {

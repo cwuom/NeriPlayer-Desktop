@@ -168,11 +168,12 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     rawLyric: string,
     rawTranslated: string | null,
     source: string,
+    rawRomanized?: string | null,
   ) {
     rememberLyricSource(player.currentTrack, source)
     currentLyrics.replace(lines)
     cacheLyricsForTrack(player.currentTrack, lines)
-    await commitLyricsToTrack(rawLyric, rawTranslated, source)
+    await commitLyricsToTrack(rawLyric, rawTranslated, source, rawRomanized)
   }
 
   /** 返回要提示的错误；写入成功或已换歌放弃写入时返回 null */
@@ -197,7 +198,9 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
           return null
         }
         if (!direct || direct.lines.length === 0) return t('player.lyrics_match_empty')
-        await writeLyricsToCurrentTrack(direct.lines, direct.rawLyric, direct.rawTranslated, direct.source ?? source)
+        await writeLyricsToCurrentTrack(
+          direct.lines, direct.rawLyric, direct.rawTranslated, direct.source ?? source, direct.rawRomanized,
+        )
         return null
       }
       const direct = await parseLyricsFromSearchResult(result, ipc.parseLrc)

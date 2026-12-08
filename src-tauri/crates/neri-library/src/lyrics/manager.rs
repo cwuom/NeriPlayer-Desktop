@@ -7,6 +7,7 @@ use crate::lyrics::matcher::{
     self, LyricMatcher, MatchConfidence, MatchRequest, MatchSource, RankedMatch,
 };
 use crate::lyrics::parser::{self, LyricLine};
+use crate::lyrics::sanitize;
 use crate::lyrics::{FetchedLyrics, LyricSource, QqSongLyrics};
 use neri_common::error::AppResult;
 use neri_platform::api::lrclib::LrcLibClient;
@@ -858,7 +859,9 @@ fn select_automatic_match(
 }
 
 /// YouTube 曲目里 LRCLIB 结果的先后：同步歌词、记录自带的纯文本排在视频自带歌词之前（第一项），
-/// 从塌缩时间轴恢复的纯文本排在它之后（第二项）
+/// 从塌缩时间轴恢复的纯文本排在它之后（第二项）。
+/// 同步歌词的时间轴越过歌曲时长时，这条记录多半是加长版、现场版：自动匹配已经因此淘汰过它，
+/// 这里也不能让它抢在视频自带歌词前面，只把纯文本留作最后兜底
 fn youtube_lrclib_lines(
     found: Option<&LrcLibLyrics>,
     target_duration_ms: u64,
@@ -866,12 +869,22 @@ fn youtube_lrclib_lines(
     let Some(found) = found else {
         return (None, None);
     };
-    if let Some(lines) = found
+    let synced = found
         .synced
         .as_deref()
         .map(parser::parse_lrc)
-        .filter(|lines| !lines.is_empty())
-    {
+        .filter(|lines| !lines.is_empty());
+    let overflowing = synced.as_ref().is_some_and(|lines| {
+        // 与自动匹配量同一份歌词：制作人员、宣传语行常打在歌曲结束之后，先去掉再看时间轴
+        let measured = sanitize::sanitize_matched_lines(
+            lines.clone(),
+            &found.track_name,
+            &found.artist_name,
+            "",
+        );
+        matcher::lrc_timeline_overflows(target_duration_ms, &measured)
+    });
+    if let Some(lines) = synced.filter(|_| !overflowing) {
         return (Some(lines), None);
     }
     let plain = found
@@ -879,7 +892,7 @@ fn youtube_lrclib_lines(
         .as_deref()
         .map(|plain| plain_text_to_lines(plain, target_duration_ms))
         .filter(|lines| !lines.is_empty());
-    if found.plain_recovered {
+    if found.plain_recovered || overflowing {
         (None, plain)
     } else {
         (plain, None)
@@ -1783,6 +1796,49 @@ mod tests {
             order(Some(&found(None, Some("one\ntwo"), true))),
             (None, Some(vec!["one".to_owned(), "two".to_owned()])),
             "恢复出来的纯文本排在视频自带歌词之后"
+        );
+        assert_eq!(
+            order(Some(&found(
+                Some("[00:01.00]intro\n[03:14.00]outro"),
+                Some("plain"),
+                false
+            ))),
+            (Some(vec!["intro".to_owned(), "outro".to_owned()]), None),
+            "180 s 的歌按 8% 容差允许最后一行落在 194.4 s 以内"
+        );
+        assert_eq!(
+            order(Some(&found(
+                Some("[00:01.00]intro\n[05:30.00]outro"),
+                Some("one\ntwo"),
+                false
+            ))),
+            (None, Some(vec!["one".to_owned(), "two".to_owned()])),
+            "时间轴越过歌曲时长的记录不抢视频自带歌词，纯文本只做最后兜底"
+        );
+        assert_eq!(
+            order(Some(&found(
+                Some("[00:01.00]intro\n[05:30.00]outro"),
+                None,
+                false
+            ))),
+            (None, None),
+            "越界又没有纯文本的记录整条不用"
+        );
+        assert_eq!(
+            order(Some(&found(
+                Some("[00:01.00]intro\n[02:50.00]outro\n[03:30.00]作曲：某某"),
+                None,
+                false
+            ))),
+            (
+                Some(vec![
+                    "intro".to_owned(),
+                    "outro".to_owned(),
+                    "作曲：某某".to_owned()
+                ]),
+                None
+            ),
+            "歌曲结束后的制作人员行不算越界，和自动匹配的判断一致"
         );
     }
 }

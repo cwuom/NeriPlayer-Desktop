@@ -1,12 +1,20 @@
 import type { LyricLine } from '@/types/track'
 import type { QqSongLyrics, QqSongLyricsArgs } from '@/modules/lyrics/lyricsFetch'
-import { mapBackendLyrics, mergeParsedLyricsWithTranslations, toEditableLyricsText } from '@/modules/lyrics/lyricsFormat'
+import {
+  mapBackendLyrics,
+  mergeParsedLyricsWithTranslations,
+  toEditableLyricsText,
+  toEditableRomanizationText,
+  toEditableTranslationText,
+} from '@/modules/lyrics/lyricsFormat'
 import type { InfoSearchResult } from './types'
 
 export interface SearchResultLyrics {
   lines: LyricLine[]
   rawLyric: string
   rawTranslated: string | null
+  /** 换成了另一条时间轴的歌词时给出（null 清掉旧音译）；不给时保留已存的音译 */
+  rawRomanized?: string | null
   /** 歌词不是来自结果所在平台时给出（QQ 结果换成了 AMLL 逐字歌词） */
   source?: string
 }
@@ -67,7 +75,7 @@ export async function parseLyricsFromSearchResult(
 
 /**
  * QQ 搜索只给元数据（对齐 Android），选中结果后才按 songmid 取歌词；
- * 后端给了 AMLL 逐字歌词就整份采用，QQ 翻译属于另一条时间轴，不跟过去
+ * 后端给了 AMLL 逐字歌词就整份采用：QQ 翻译属于另一条时间轴不跟过去，AMLL 自带的翻译和音译要一起存下
  */
 export async function loadQqSearchResultLyrics(
   result: InfoSearchResult,
@@ -88,7 +96,8 @@ export async function loadQqSearchResultLyrics(
     return {
       lines: wordTimed,
       rawLyric: toEditableLyricsText(wordTimed),
-      rawTranslated: null,
+      rawTranslated: toEditableTranslationText(wordTimed) || null,
+      rawRomanized: toEditableRomanizationText(wordTimed) || null,
       source: lyricSourceForPlatform(fetched.wordTimed.source),
     }
   }
