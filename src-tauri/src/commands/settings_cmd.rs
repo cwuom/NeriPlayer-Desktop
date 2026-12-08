@@ -772,6 +772,7 @@ pub async fn get_youtube_audio_url(
         force_refresh.unwrap_or(false),
         avoid_direct.unwrap_or(false),
         &playback_source,
+        None,
     );
     let streams = await_current_playback_resolution(
         resolution,
