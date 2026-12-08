@@ -134,14 +134,24 @@ impl HttpClients {
             return false;
         }
         network::install(&route);
-        match ClientSet::build(&self.jar, route.prefers_direct()) {
-            Ok(clients) => *self.clients.write() = clients,
+        // 建客户端放在锁外，不挡住读取方
+        let rebuilt = ClientSet::build(&self.jar, route.prefers_direct());
+        // 「哪条路通」是按旧的代理设置得出的，换了设置要重新试
+        self.publish(rebuilt, neri_platform::api::transport::forget_routes);
+        *current = route;
+        true
+    }
+
+    /// 换上新客户端组并清空路由记忆，两步同在写锁内
+    ///
+    /// 读取方拿到新客户端组时旧记忆一定已清空，不会按旧设置下的结论把首次尝试引到相反的路由上
+    fn publish(&self, rebuilt: Result<ClientSet, reqwest::Error>, forget_routes: impl FnOnce()) {
+        let mut installed = self.clients.write();
+        match rebuilt {
+            Ok(clients) => *installed = clients,
             Err(error) => log::warn!(target: "network", "HTTP clients not rebuilt: {error}"),
         }
-        *current = route;
-        // 「哪条路通」是按旧的代理设置得出的，换了设置要重新试
-        neri_platform::api::transport::forget_routes();
-        true
+        forget_routes();
     }
 
     fn pair(
@@ -165,8 +175,10 @@ impl HttpClients {
     }
 
     fn media_http(&self, route: Option<&str>) -> reqwest::Client {
+        // 持读锁再查记忆：与 publish 互斥，选出的客户端与记忆属于同一套代理设置
+        let clients = self.clients.read();
         let fallback = route.is_some_and(neri_platform::api::transport::prefers_fallback_route);
-        self.clients.read().http1[usize::from(fallback)].clone()
+        clients.http1[usize::from(fallback)].clone()
     }
 }
 
@@ -449,6 +461,22 @@ mod tests {
 
         assert_eq!(network::generation(), before);
         assert!(prefers_fallback_route("state-unchanged-route"));
+    }
+
+    #[test]
+    fn routes_are_forgotten_before_readers_can_reach_the_new_clients() {
+        let clients = clients();
+        let rebuilt = ClientSet::build(&clients.jar, false);
+        let forgotten = std::cell::Cell::new(false);
+
+        clients.publish(rebuilt, || {
+            // 清记忆时写锁还在：这一刻没有读取方能拿到新客户端组再配上旧记忆
+            assert!(clients.clients.try_read().is_none());
+            forgotten.set(true);
+        });
+
+        assert!(forgotten.get());
+        assert!(clients.clients.try_read().is_some());
     }
 
     #[tokio::test]
