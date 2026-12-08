@@ -85,11 +85,10 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   /** 同步载荷中的歌词：null 允许在线获取；空数组表示有意清空或解析失败。 */
   async function materializeSynced(track: TrackInfo, id: number): Promise<LyricLine[] | null> {
     try {
+      // 原文不在解析时清洗：宣传语要留到副轨对齐时认出自己的译文和音译，署名由 displayLines 在对齐后统一过滤
       const synced = await materializeStoredLyrics(
         track.syncPayload,
-        async (content, part) => mapBackendLyrics(await invoke<unknown>('parse_lrc_content', part === 'original'
-          ? { content, title: track.title, artist: track.artist }
-          : { content })),
+        async content => mapBackendLyrics(await invoke<unknown>('parse_lrc_content', { content })),
         error => log.warn('stored translation or romanization not parsed:', summarizeLogError(error)),
       )
       if (synced?.length && id === request) rememberLyricSource(track, readSyncedLyricSource(track.syncPayload))

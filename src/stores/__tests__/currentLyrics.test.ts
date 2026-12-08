@@ -210,11 +210,42 @@ describe('currentLyrics store', () => {
     parsed.resolve([{ start_ms: 1000, duration_ms: 500, text: 'synced', words: [] }])
     await flushPromises()
 
-    expect(router.callsOf('parse_lrc_content')[0].args).toEqual({ content: '[00:01.00]synced', title: 'title netease:1', artist: 'artist' })
+    expect(router.callsOf('parse_lrc_content')[0].args).toEqual({ content: '[00:01.00]synced' })
     expect(texts(store)).toEqual(['synced'])
     expect(store.lines[0].startMs).toBe(1000)
     expect(store.loading).toBe(false)
     expect(lyricSourceOf(player.currentTrack)).toBe('qq')
+  })
+
+  it('aligns stored secondary tracks before credit lines are removed from the original', async () => {
+    const promotion = '酷狗音乐 就是歌多'
+    // 照后端 parse_lrc_content 的行为：带歌名歌手时会把宣传语之类的署名行清洗掉
+    router.on('parse_lrc_content', (args?: Record<string, unknown>) => String(args?.content ?? '')
+      .split('\n')
+      .map(row => /^\[(\d+):(\d+)\.(\d+)\](.*)$/.exec(row)!)
+      .map(([, minutes, seconds, hundredths, text]) => ({
+        start_ms: Number(minutes) * 60_000 + Number(seconds) * 1000 + Number(hundredths) * 10,
+        duration_ms: 2000,
+        text,
+        words: [],
+      }))
+      .filter(row => !(args?.title && row.text === promotion)))
+    playing(track('qq:1', {
+      syncPayload: {
+        matchedLyric: `[00:00.00]${promotion}\n[00:00.00]你好\n[00:02.00]再见`,
+        matchedTranslatedLyric: '[00:00.00]Kugou Music has every song\n[00:00.00]Hello\n[00:02.00]Goodbye',
+        matchedRomanizedLyric: '[00:00.00]ku gou yin yue jiu shi ge duo\n[00:00.00]ni hao\n[00:02.00]zai jian',
+        matchedLyricSource: 'QQ_MUSIC',
+      },
+    }))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+
+    expect(store.lines.map(item => [item.text, item.translation, item.roman])).toEqual([
+      ['你好', 'Hello', 'ni hao'],
+      ['再见', 'Goodbye', 'zai jian'],
+    ])
   })
 
   it('keeps lyrics that the user deliberately cleared', async () => {
