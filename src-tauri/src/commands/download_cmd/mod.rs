@@ -99,6 +99,8 @@ fn finish_download_task(
     }
 }
 
+const YOUTUBE_RESOLVE_TIMEOUT: Duration = Duration::from_secs(18);
+
 async fn refresh_youtube_download_source(
     app: AppHandle,
     video_id: String,
@@ -111,8 +113,10 @@ async fn refresh_youtube_download_source(
         .youtube_playback_source;
     let mut last_error = None;
     for (force_refresh, require_direct) in recovery::resolve_plan(true, avoid_direct) {
-        let result = tokio::time::timeout(
-            Duration::from_secs(18),
+        // 截止时间一并交给解析：交出直链前的尾字节探测要在它之前收尾，不能把已拿到的直链拖到超时
+        let deadline = tokio::time::Instant::now() + YOUTUBE_RESOLVE_TIMEOUT;
+        let result = tokio::time::timeout_at(
+            deadline,
             neri_platform::api::youtube::playback::resolve_audio_streams_with_source(
                 &video_id,
                 auth.as_ref().filter(|auth| auth.has_login()),
@@ -120,6 +124,7 @@ async fn refresh_youtube_download_source(
                 force_refresh,
                 avoid_direct,
                 &playback_source,
+                Some(deadline),
             ),
         )
         .await;

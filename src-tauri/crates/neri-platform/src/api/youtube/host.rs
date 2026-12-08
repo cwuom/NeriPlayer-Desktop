@@ -24,6 +24,9 @@ pub type PoTokenFuture = Pin<Box<dyn Future<Output = PoTokenMint> + Send + 'stat
 pub struct PoTokenRequest {
     pub auth: YouTubeAuth,
     pub fingerprint: String,
+    /// 存档会话的指纹（`sync_playback_session` 用的那份）。首页响应可能换掉 bootstrap 里的稳定 Cookie，
+    /// 令牌缓存按实际铸造用的 `fingerprint`，铸不出的结论要按它记给拒绝表的会话
+    pub session: String,
     pub video_id: String,
     /// 页面不按 videoId 绑定时令牌绑的身份，与 /player 请求一致（见 `PlaybackBootstrap::po_token_identity`）
     pub identity: String,
