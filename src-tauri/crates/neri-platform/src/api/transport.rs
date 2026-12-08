@@ -132,6 +132,11 @@ pub fn forget_routes() {
     ROUTE_MEMORY.clear();
 }
 
+/// 当前路由记忆的代次；按代理偏好挑客户端顺序的调用方要在读偏好之前取，见 [`FallbackHttp::with_route_epoch`]
+pub fn route_epoch() -> u64 {
+    ROUTE_MEMORY.epoch()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {
     Primary,
@@ -175,6 +180,15 @@ impl FallbackHttp {
     /// 附上与主、兜底客户端代理设置分别相同的 HTTP/1.1 客户端，供 `fetch_json` 重发
     pub fn with_http1_retry(mut self, primary: &Client, fallback: &Client) -> Self {
         self.http1 = Some((primary.clone(), fallback.clone()));
+        self
+    }
+
+    /// 改用调用方读代理偏好之前取的代次
+    ///
+    /// 宿主换设置时先清空记忆再放出新偏好，所以先取的代次不会比偏好新：偏好读旧了，代次一定也旧，
+    /// 按旧顺序得出的结论不会写进新代次
+    pub fn with_route_epoch(mut self, epoch: u64) -> Self {
+        self.route_epoch = epoch;
         self
     }
 
@@ -328,6 +342,11 @@ impl FallbackHttp {
             .send()
             .await
             .map_err(reqwest::Error::without_url)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn route_epoch_for_test(&self) -> u64 {
+        self.route_epoch
     }
 
     #[cfg(test)]
@@ -893,6 +912,18 @@ mod tests {
         assert!(!routes.prefers_fallback("route-test", Instant::now()));
         assert!(!routes.last_worked_on_fallback("route-test"));
 
+        // 偏好在改设置前读出、通道在改设置后才建：按读偏好前的代次算，同样不写回
+        let before_preference = routes.epoch();
+        routes.clear();
+        FallbackHttp::with_fallback(&primary, &fallback, "route-test")
+            .with_routes(routes)
+            .with_route_epoch(before_preference)
+            .send(|client| client.get(&url))
+            .await
+            .unwrap();
+        assert!(!routes.prefers_fallback("route-test", Instant::now()));
+        assert!(!routes.last_worked_on_fallback("route-test"));
+
         FallbackHttp::with_fallback(&primary, &fallback, "route-test")
             .with_routes(routes)
             .send(|client| client.get(&url))
@@ -900,7 +931,7 @@ mod tests {
             .unwrap();
         assert!(routes.prefers_fallback("route-test", Instant::now()));
         assert!(routes.last_worked_on_fallback("route-test"));
-        assert_eq!(live_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]
