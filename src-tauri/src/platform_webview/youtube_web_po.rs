@@ -10,6 +10,7 @@ use tauri::{
 
 use crate::webview_args::MainBrowserArgs;
 use neri_common::error::AppError;
+use neri_platform::api::youtube::host::PoTokenRequest;
 use neri_platform::auth::state::YouTubeAuth;
 
 const TOKEN_TTL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -119,6 +120,31 @@ fn backed_off_verdict(
         .map(|failure| failure.verdict)
 }
 
+/// 只清过期的：别的身份的令牌按键隔离，这次铸不铸得出都不该连累它们
+fn drop_expired(tokens: &mut VecDeque<Token>) {
+    tokens.retain(|token| token.minted_at.elapsed() < TOKEN_TTL);
+}
+
+/// 铸好了清掉短退避。只差请求身份（Unbound）时页面本身能铸，补齐 visitor 的下一次请求就可能成，不写成会话级退避
+fn settle_backoff(
+    backoff: &mut Option<MintBackoff>,
+    minted: bool,
+    unbound: bool,
+    key: String,
+    verdict: MintFailure,
+    now: Instant,
+) {
+    if minted {
+        *backoff = None;
+    } else if !unbound {
+        *backoff = Some(MintBackoff {
+            key,
+            until: now + MINT_FAILURE_BACKOFF,
+            verdict,
+        });
+    }
+}
+
 fn remove_token(tokens: &mut VecDeque<Token>, value: &str) -> bool {
     let before = tokens.len();
     if !value.is_empty() {
@@ -176,9 +202,10 @@ impl MintFailure {
     }
 }
 
-/// 单个页面没铸出来；conclusive 表示页面自己给了结论
+/// 单个页面没铸出来；conclusive 表示页面自己给了结论，unbound 表示页面能铸、只是这次请求没有可绑的身份
 struct PageFailure {
     conclusive: bool,
+    unbound: bool,
     error: AppError,
 }
 
@@ -186,9 +213,29 @@ impl From<AppError> for PageFailure {
     fn from(error: AppError) -> Self {
         Self {
             conclusive: false,
+            unbound: false,
             error,
         }
     }
+}
+
+/// 页面回报换成单页结论。等满超时也没收到回报（导航卡住、脚本没跑起来）说明不了会话铸不出，
+/// 对应 Android 拿不到页面快照；页面明确回报 missing 等才算
+fn page_verdict(report: Option<MintResult>) -> Result<MintResult, PageFailure> {
+    let Some(result) = report else {
+        return Err(AppError::Api("YouTube playback token page did not report".into()).into());
+    };
+    if result.status == MintStatus::Ok {
+        return Ok(result);
+    }
+    Err(PageFailure {
+        conclusive: result.status.is_conclusive_failure(),
+        unbound: result.status == MintStatus::Unbound,
+        error: AppError::Api(format!(
+            "YouTube playback token page reported {:?}",
+            result.status
+        )),
+    })
 }
 
 #[derive(Deserialize)]
@@ -329,13 +376,7 @@ pub(crate) fn invalidate(token: &str) {
 /// 后台铸造令牌供后续播放直接使用。令牌按视频绑定时换一首就要重铸，
 /// 为每首歌都在后台打开一次 YouTube 页面不划算，只在会话级令牌时预热；
 /// 页面确认铸不出后退避一段时间，避免隐藏页面反复加载拖慢播放；其余失败由 mint 的短退避兜住
-pub(crate) fn warm(
-    app: AppHandle,
-    auth: YouTubeAuth,
-    video_id: String,
-    identity: String,
-    remote_host: String,
-) {
+pub(crate) fn warm(app: AppHandle, request: PoTokenRequest) {
     let backing_off = WARM_BACKOFF_UNTIL
         .lock()
         .ok()
@@ -351,14 +392,13 @@ pub(crate) fn warm(
         tokio::time::sleep(neri_platform::api::youtube::BACKGROUND_WARMUP_DELAY).await;
         // 让位给前台登录不算铸不出
         if !foreground_login_active(&app) {
-            let fingerprint = neri_platform::api::youtube::bootstrap::auth_fingerprint(Some(&auth));
             let minted = mint(
                 &app,
-                Some(&auth),
-                &fingerprint,
-                &video_id,
-                &identity,
-                &remote_host,
+                Some(&request.auth),
+                &request.fingerprint,
+                &request.video_id,
+                &request.identity,
+                &request.remote_host,
                 false,
             )
             .await;
@@ -367,7 +407,9 @@ pub(crate) fn warm(
                     *until = Some(Instant::now() + WARM_FAILURE_BACKOFF);
                 }
                 // 对齐 Android warmSession 返回 not ready：先问不需要令牌的客户端，别让每首歌都白等
-                neri_platform::api::youtube::playback::report_po_token_unavailable(&fingerprint);
+                neri_platform::api::youtube::playback::report_po_token_unavailable(
+                    &request.session,
+                );
             }
         }
         WARMING.store(false, Ordering::Release);
@@ -408,7 +450,7 @@ pub(crate) async fn mint(
         return Err(MintFailure::Yielded);
     }
     if let Ok(mut tokens) = TOKENS.lock() {
-        tokens.retain(|token| token.minted_at.elapsed() < TOKEN_TTL && token.key == key);
+        drop_expired(&mut tokens);
         if let Some(token) = reusable_token(
             &tokens,
             &key,
@@ -431,6 +473,7 @@ pub(crate) async fn mint(
     }
     let mut result = None;
     let mut conclusive = true;
+    let mut unbound = false;
     let started = Instant::now();
     // 前台按 Android 顺序回退到 Music 首页，每次尝试均独立持有窗口 guard
     for page_url in [
@@ -451,6 +494,7 @@ pub(crate) async fn mint(
             }
             Err(failure) => {
                 conclusive &= failure.conclusive;
+                unbound |= failure.unbound;
                 log::warn!(
                     target: "youtube-po-token",
                     "mint failed page={page_url}, conclusive={}, elapsed_ms={}: {}",
@@ -467,14 +511,14 @@ pub(crate) async fn mint(
         MintFailure::Inconclusive
     };
     if let Ok(mut failure) = MINT_UNAVAILABLE.lock() {
-        *failure = match result {
-            Some(_) => None,
-            None => Some(MintBackoff {
-                key: page_key,
-                until: Instant::now() + MINT_FAILURE_BACKOFF,
-                verdict,
-            }),
-        };
+        settle_backoff(
+            &mut failure,
+            result.is_some(),
+            unbound,
+            page_key,
+            verdict,
+            Instant::now(),
+        );
     }
     let Some(result) = result else {
         return Err(verdict);
@@ -581,29 +625,18 @@ async fn mint_on_page(
         .0
         .navigate(page_url)
         .map_err(|_| AppError::Api("YouTube token page unavailable".into()))?;
-    // 页面一直没加载到能回报的地步，对应 Android 页面准备超时后拿到缺 WebPoClient 的快照
-    let result = tokio::time::timeout(Duration::from_secs(25), result_rx)
-        .await
-        .map_err(|_| PageFailure {
-            conclusive: true,
-            error: AppError::Api("YouTube playback token timed out".into()),
-        })?
-        .map_err(|_| AppError::Api("YouTube playback token cancelled".into()))?;
-    if result.status != MintStatus::Ok {
-        return Err(PageFailure {
-            conclusive: result.status.is_conclusive_failure(),
-            error: AppError::Api(format!(
-                "YouTube playback token page reported {:?}",
-                result.status
-            )),
-        });
-    }
-    Ok(result)
+    let report = match tokio::time::timeout(Duration::from_secs(25), result_rx).await {
+        Ok(Ok(result)) => Some(result),
+        Ok(Err(_)) => return Err(AppError::Api("YouTube playback token cancelled".into()).into()),
+        Err(_) => None,
+    };
+    page_verdict(report)
 }
 
 /// 页面会经 accounts.youtube.com 的 RotateCookiesPage iframe 自己续期会话。macOS/Linux 的子框架导航会走
 /// on_navigation 被白名单挡下，Windows 上 wry 只拦主框架导航，iframe 和其中的 RotateCookies 请求都会放行；
-/// 这里像 Android interceptYouTubeSessionRotation 一样直接回 204
+/// 这里像 Android interceptYouTubeSessionRotation 一样直接回 204。
+/// 跨源 iframe 里的请求只有 ICoreWebView2_22 的过滤器拦得到，旧运行时注册成功也拦不住，按装不上处理，不借会话
 #[cfg(windows)]
 mod rotation_guard {
     use std::time::Duration;
@@ -651,19 +684,14 @@ mod rotation_guard {
             w!("https://accounts.youtube.com/*"),
             w!("https://accounts.google.com/*"),
         ] {
-            // SAFETY: 在 UI 线程上，core 有效。新接口才覆盖 iframe 与 worker 发出的请求，旧运行时退回旧接口
+            // SAFETY: 在 UI 线程上，core 有效。只有新接口覆盖跨源 iframe 与 worker 发出的请求
             unsafe {
-                match core.cast::<ICoreWebView2_22>() {
-                    Ok(core) => core.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                core.cast::<ICoreWebView2_22>()?
+                    .AddWebResourceRequestedFilterWithRequestSourceKinds(
                         filter,
                         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                         COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-                    )?,
-                    Err(_) => core.AddWebResourceRequestedFilter(
-                        filter,
-                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    )?,
-                }
+                    )?;
             }
         }
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -1114,5 +1142,106 @@ mod tests {
         assert!(!remove_token(&mut tokens, "rejected"));
         assert!(find_token(&tokens, &key, "video").is_none());
         assert_eq!(find_token(&tokens, &key, "other").unwrap().value, "kept");
+    }
+
+    #[test]
+    fn minting_for_one_identity_keeps_the_valid_tokens_of_others() {
+        let mut tokens = VecDeque::new();
+        let key_a = token_key("fingerprint", "remote", "visitor-a");
+        let key_b = token_key("fingerprint", "remote", "visitor-b");
+        store_token(&mut tokens, token(&key_a, None, "a"));
+        if let Some(expired_at) = Instant::now().checked_sub(TOKEN_TTL + Duration::from_secs(1)) {
+            let mut expired = token(&key_b, Some("video"), "expired");
+            expired.minted_at = expired_at;
+            store_token(&mut tokens, expired);
+        }
+        // 身份 B 开始铸造：只清过期的，A 的令牌留着，B 铸失败了 A 下次也不必重开页面
+        drop_expired(&mut tokens);
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(find_token(&tokens, &key_a, "video").unwrap().value, "a");
+    }
+
+    #[test]
+    fn a_page_that_never_reported_is_not_a_conclusive_failure() {
+        let Err(failure) = page_verdict(None) else {
+            panic!("a page without a report minted a token");
+        };
+        assert!(!failure.conclusive);
+        assert!(!failure.unbound);
+        let report = |status| MintResult {
+            status,
+            token: String::new(),
+            video_bound: false,
+        };
+        // 页面明确回报缺 WebPoClient 的仍按铸不出处理
+        let Err(missing) = page_verdict(Some(report(MintStatus::Missing))) else {
+            panic!("missing was accepted");
+        };
+        assert!(missing.conclusive);
+        let Err(unbound) = page_verdict(Some(report(MintStatus::Unbound))) else {
+            panic!("unbound was accepted");
+        };
+        assert!(!unbound.conclusive);
+        assert!(unbound.unbound);
+        let minted = MintResult {
+            status: MintStatus::Ok,
+            token: "token".into(),
+            video_bound: true,
+        };
+        let Ok(minted) = page_verdict(Some(minted)) else {
+            panic!("a minted token was rejected");
+        };
+        assert_eq!(minted.token, "token");
+    }
+
+    #[test]
+    fn a_request_without_a_binding_identity_does_not_back_off_the_session() {
+        let now = Instant::now();
+        let mut failure = None;
+        // 游客 bootstrap 缺 visitor_data：补齐后的下一次请求要照常开页面
+        settle_backoff(
+            &mut failure,
+            false,
+            true,
+            "remote|fp".into(),
+            MintFailure::Inconclusive,
+            now,
+        );
+        assert!(failure.is_none());
+        assert!(backed_off_verdict(&failure, "remote|fp", false, now, now).is_none());
+        settle_backoff(
+            &mut failure,
+            false,
+            false,
+            "remote|fp".into(),
+            MintFailure::Unavailable,
+            now,
+        );
+        assert_eq!(
+            backed_off_verdict(&failure, "remote|fp", false, now, now),
+            Some(MintFailure::Unavailable)
+        );
+        // 只差身份的请求不会抹掉页面确认铸不出的结论
+        settle_backoff(
+            &mut failure,
+            false,
+            true,
+            "remote|fp".into(),
+            MintFailure::Inconclusive,
+            now,
+        );
+        assert_eq!(
+            backed_off_verdict(&failure, "remote|fp", false, now, now),
+            Some(MintFailure::Unavailable)
+        );
+        settle_backoff(
+            &mut failure,
+            true,
+            false,
+            "remote|fp".into(),
+            MintFailure::Inconclusive,
+            now,
+        );
+        assert!(failure.is_none());
     }
 }

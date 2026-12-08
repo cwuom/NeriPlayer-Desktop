@@ -5,6 +5,9 @@ use std::time::Duration;
 use reqwest::Client;
 use url::Url;
 
+use tokio::time::Instant;
+
+use super::hls_fallback::carries_rejected_token;
 use super::redirect::is_googlevideo_direct_media;
 use super::rejections::SessionRecords;
 use super::{
@@ -16,11 +19,25 @@ use super::{
 const STREAM_REFERER: &str = "https://music.youtube.com";
 // 探测只为判断 token 是否被认，超时按无结论放行，不能把起播拖得比真实拉流更久
 const STREAM_TAIL_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+// 调用方给整次解析限了时（下载每次解析 18 秒）：探测要给交回结果留出余量，剩得太少就不探，按无结论放行
+const DEADLINE_RESERVE: Duration = Duration::from_millis(500);
+const MIN_PROBE_BUDGET: Duration = Duration::from_secs(1);
 // googlevideo 出口 IP 与签发时对不上会先 302 到别的节点，真实拉流跟着走，探测也得看最终节点的结论
 const STREAM_TAIL_PROBE_MAX_REDIRECTS: usize = 3;
 // 对齐 Android allowUnverifiedDirectFallback：令牌铸不出来时这两个客户端不带 pot 的直链还可能放得完整，
 // WEB_REMIX 不带 pot 实测只放行开头约 1MB，不在其列
 const TOKENLESS_DIRECT_FALLBACK_CLIENTS: [&str; 2] = ["TVHTML5", "WEB_CREATOR"];
+
+/// 一次解析里各次探测共用的环境
+#[derive(Clone, Copy)]
+pub(super) struct ProbeScope<'a> {
+    pub(super) client: &'a Client,
+    pub(super) records: SessionRecords<'a>,
+    pub(super) host: Option<&'a SharedYouTubeHost>,
+    pub(super) video_id: &'a str,
+    /// 调用方给整次解析定的截止时间
+    pub(super) deadline: Option<Instant>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TailProbe {
@@ -40,6 +57,7 @@ async fn probe_stream_tail(
     client: &Client,
     stream: &YtAudioStream,
     may_follow: fn(&Url) -> bool,
+    budget: Duration,
 ) -> Option<reqwest::StatusCode> {
     let offset = stream
         .content_length
@@ -74,51 +92,53 @@ async fn probe_stream_tail(
         }
         None
     };
-    tokio::time::timeout(STREAM_TAIL_PROBE_TIMEOUT, probe)
-        .await
-        .ok()
-        .flatten()
+    tokio::time::timeout(budget, probe).await.ok().flatten()
+}
+
+/// 这次探测能用多久；None 表示剩下的时间不够探
+fn probe_budget(deadline: Option<Instant>, now: Instant) -> Option<Duration> {
+    let Some(deadline) = deadline else {
+        return Some(STREAM_TAIL_PROBE_TIMEOUT);
+    };
+    let remaining = deadline
+        .saturating_duration_since(now)
+        .checked_sub(DEADLINE_RESERVE)?;
+    (remaining >= MIN_PROBE_BUDGET).then(|| remaining.min(STREAM_TAIL_PROBE_TIMEOUT))
 }
 
 /// 直链交出前校验一次：被拒就作废它带的令牌并记下拒绝，免得播放到一分钟左右开始卡、下载第一个分片就 403。
 /// 只认明确的 403；超时或断网说明不了链接不好
 pub(super) async fn verify_stream_tail(
-    client: &Client,
-    records: SessionRecords<'_>,
-    host: Option<&SharedYouTubeHost>,
-    video_id: &str,
+    scope: ProbeScope<'_>,
     client_name: &str,
     stream: &YtAudioStream,
 ) -> TailProbe {
-    verify_tail(
-        client,
-        records,
-        host,
-        video_id,
-        client_name,
-        stream,
-        followable_redirect,
-    )
-    .await
+    verify_tail(scope, client_name, stream, followable_redirect).await
 }
 
 /// 候选流出自解析开始时的会话，`records` 带着那时的代次：期间换了账号，旧会话的结论不能写进新会话
 pub(super) async fn verify_tail(
-    client: &Client,
-    records: SessionRecords<'_>,
-    host: Option<&SharedYouTubeHost>,
-    video_id: &str,
+    scope: ProbeScope<'_>,
     client_name: &str,
     stream: &YtAudioStream,
     may_follow: fn(&Url) -> bool,
 ) -> TailProbe {
-    let SessionRecords {
-        rejections,
-        generation,
-    } = records;
+    let ProbeScope {
+        client,
+        records: SessionRecords {
+            rejections,
+            generation,
+        },
+        host,
+        video_id,
+        deadline,
+    } = scope;
+    let Some(budget) = probe_budget(deadline, Instant::now()) else {
+        return TailProbe::Inconclusive;
+    };
     let started = std::time::Instant::now();
     let token = crate::api::youtube::hls::manifest_token(&stream.url);
-    match probe_stream_tail(client, stream, may_follow).await {
+    match probe_stream_tail(client, stream, may_follow, budget).await {
         Some(reqwest::StatusCode::PARTIAL_CONTENT) => {
             // 不带 pot 的流被放行说明不了令牌好不好，不能清掉连续被拒的计数
             if token.is_some() {
@@ -163,10 +183,7 @@ pub(super) async fn verify_tail(
 /// 只在尾字节探测明确放行时交出。Android 把 TV 的直接交出去，但不带 pot 的流同样可能只放行开头约 1MB，
 /// 超时或断网说明不了它放得完整，这里不交
 pub(super) async fn verified_tokenless_streams(
-    client: &Client,
-    records: SessionRecords<'_>,
-    host: Option<&SharedYouTubeHost>,
-    video_id: &str,
+    scope: ProbeScope<'_>,
     pending: &[TokenPendingStreams],
 ) -> Option<Vec<YtAudioStream>> {
     for pending in pending
@@ -177,8 +194,7 @@ pub(super) async fn verified_tokenless_streams(
         let Some(stream) = pending.streams.first() else {
             continue;
         };
-        let verdict =
-            verify_stream_tail(client, records, host, video_id, pending.client_name, stream).await;
+        let verdict = verify_stream_tail(scope, pending.client_name, stream).await;
         log::info!(
             target: "youtube-playback",
             "tokenless direct fallback client={} verdict={verdict:?}",
@@ -191,9 +207,55 @@ pub(super) async fn verified_tokenless_streams(
     None
 }
 
+/// 同一令牌的候选结论相同，每组令牌只探排在最前的一条。被拒只去掉挂着这个令牌的候选，再探下一组；
+/// URL 自带的令牌之前已被拒的不探也不交出。被拒的令牌追加进 `rejected_tokens`
+pub(super) async fn drop_rejected_token_groups(
+    scope: ProbeScope<'_>,
+    client_name: &str,
+    streams: &mut Vec<YtAudioStream>,
+    rejected_tokens: &mut Vec<String>,
+) {
+    streams.retain(|stream| !carries_rejected_token(&stream.url, rejected_tokens));
+    while let Some(stream) = streams.first() {
+        if verify_stream_tail(scope, client_name, stream).await != TailProbe::Rejected {
+            return;
+        }
+        match crate::api::youtube::hls::manifest_token(&stream.url) {
+            Some(token) => {
+                rejected_tokens.push(token);
+                streams.retain(|stream| !carries_rejected_token(&stream.url, rejected_tokens));
+            }
+            None => {
+                streams.remove(0);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::followable_redirect;
+    use super::{followable_redirect, probe_budget, Duration, Instant, STREAM_TAIL_PROBE_TIMEOUT};
+
+    #[test]
+    fn probe_budget_leaves_room_for_the_caller_deadline() {
+        let now = Instant::now();
+        assert_eq!(probe_budget(None, now), Some(STREAM_TAIL_PROBE_TIMEOUT));
+        assert_eq!(
+            probe_budget(Some(now + Duration::from_secs(60)), now),
+            Some(STREAM_TAIL_PROBE_TIMEOUT)
+        );
+        // 下载解析第 12 秒才拿到直链：只剩 6 秒，探测要在截止前收尾
+        assert_eq!(
+            probe_budget(Some(now + Duration::from_secs(6)), now),
+            Some(Duration::from_millis(5500))
+        );
+        assert_eq!(
+            probe_budget(Some(now + Duration::from_millis(1400)), now),
+            None
+        );
+        assert_eq!(probe_budget(Some(now), now), None);
+        assert_eq!(probe_budget(Some(now), now + Duration::from_secs(1)), None);
+    }
 
     #[test]
     fn only_https_googlevideo_media_redirects_are_followed() {
