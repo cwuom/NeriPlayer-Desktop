@@ -2,7 +2,8 @@
 //
 // 上报全部是尽力而为：失败只记日志不重试，不能反过来影响播放；
 // 请求经单个队列串行发出，暂停心跳不会晚于“已看完”到达而把进度写回去；
-// 每个平台各用一条计时线，某个平台关闭期间的收听不会在它开启后补报
+// 每个平台各用一条计时线和一个代次：关闭平台或换号时代次加一，
+// 之前的收听和排队的上报一律作废，重新开启或登录新账号后也不会补报
 import { watch } from 'vue'
 import type { TrackInfo } from '@/types/track'
 import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
@@ -17,6 +18,7 @@ const log = createLogger('playHistorySync')
 const NETEASE_SCROBBLE_MIN_LISTEN_MS = 30_000
 const BILI_TARGET_CACHE_SIZE = 32
 const REPORT_QUEUE_CAPACITY = 64
+const PLATFORMS = ['netease', 'bili'] as const
 
 export interface PlayHistorySyncFlags {
   netease: boolean
@@ -46,7 +48,8 @@ export interface PlatformPlayHistoryPort {
   cancelInFlight(): Promise<unknown>
 }
 
-type Platform = 'netease' | 'bili'
+export type PlayHistoryPlatform = 'netease' | 'bili'
+type Platform = PlayHistoryPlatform
 type ReportEvent = PlatformPlayReportEvent<TrackInfo>
 
 export type PlatformPlayHistoryTarget = { platform: 'netease'; songId: number } | { platform: 'bili' }
@@ -143,11 +146,19 @@ export interface PlatformPlayHistoryReporterOptions {
   newTracker?: () => PlatformPlayReportTracker<TrackInfo>
 }
 
+interface ReportJob {
+  platform: Platform
+  generation: number
+  /** isCurrent 在等待网络之后复核：期间平台被关闭或换号就不再发送 */
+  run: (isCurrent: () => boolean) => Promise<void>
+}
+
 export class PlatformPlayHistoryReporter {
   private flags: PlayHistorySyncFlags = { netease: false, bili: false }
-  private neteaseLane: Lane
-  private biliLane: Lane
-  private readonly queue: Array<{ platform: Platform; run: () => Promise<void> }> = []
+  private readonly lanes: Record<Platform, Lane>
+  private readonly generations: Record<Platform, number> = { netease: 0, bili: 0 }
+  private queue: ReportJob[] = []
+  private running: Platform | null = null
   private draining = false
   private drained: Promise<void> = Promise.resolve()
   private closed = false
@@ -162,21 +173,30 @@ export class PlatformPlayHistoryReporter {
     this.songKey = options.songKey
     this.newTracker = options.newTracker
       ?? (() => new PlatformPlayReportTracker<TrackInfo>({ songKey: this.songKey, durationMs: track => track.durationMs || 0 }))
-    this.neteaseLane = this.newLane()
-    this.biliLane = this.newLane()
+    this.lanes = { netease: this.newLane(), bili: this.newLane() }
   }
 
-  /** 平台从关闭切到开启时重建它的计时线，开启前已经听过的时长不计入 */
+  /**
+   * 平台开启时重建计时线，开启前已经听过的时长不计入；
+   * 关闭时作废它排队和在途的上报，重新开启也不会把关闭前的收听补发出去
+   */
   updateFlags(next: PlayHistorySyncFlags): void {
-    if (next.netease && !this.flags.netease) this.neteaseLane = this.newLane()
-    if (next.bili && !this.flags.bili) this.biliLane = this.newLane()
+    for (const platform of PLATFORMS) {
+      if (next[platform] === this.flags[platform]) continue
+      this.restart(platform, !next[platform])
+    }
     this.flags = { ...next }
+  }
+
+  /** 平台账号变化（登录、登出、换号）：之前的收听和排队的上报都不能记到当前账号上 */
+  resetAccount(platform: Platform): void {
+    if (!this.closed) this.restart(platform, true)
   }
 
   onPlayerState(song: TrackInfo | null, playing: boolean, positionMs: number): void {
     if (this.closed) return
-    const netease = this.flags.netease ? this.neteaseLane.feed(song, playing, positionMs) : []
-    const bili = this.flags.bili ? this.biliLane.feed(song, playing, positionMs) : []
+    const netease = this.flags.netease ? this.lanes.netease.feed(song, playing, positionMs) : []
+    const bili = this.flags.bili ? this.lanes.bili.feed(song, playing, positionMs) : []
     // 每条计时线只处理自己平台的歌曲，两个平台都开启时同一首歌不会重复上报
     netease.forEach(event => this.dispatchNetease(event))
     bili.forEach(event => this.dispatchBili(event))
@@ -184,14 +204,9 @@ export class PlatformPlayHistoryReporter {
 
   /** 开关全部关闭时调用：正在等待的请求和排队中的请求都直接放弃（对齐 Android 取消消费者协程） */
   close(): void {
-    const inFlight = this.draining
     this.updateFlags({ netease: false, bili: false })
     this.closed = true
-    this.queue.length = 0
-    // 已经发出的 IPC 前端撤不回，交给后端中止
-    if (inFlight) {
-      void this.port.cancelInFlight().catch(error => log.warn(`play history cancellation failed: ${summarizeLogError(error)}`))
-    }
+    this.queue = []
   }
 
   /** 队列发完后完成，供测试等待 */
@@ -201,6 +216,20 @@ export class PlatformPlayHistoryReporter {
 
   private newLane(): Lane {
     return new Lane(this.songKey, this.newTracker)
+  }
+
+  private restart(platform: Platform, abandonRunning: boolean): void {
+    this.generations[platform]++
+    this.lanes[platform] = this.newLane()
+    this.queue = this.queue.filter(job => job.platform !== platform)
+    // 队列串行，在途的只可能是正在执行的这一条；已经发出的 IPC 前端撤不回，交给后端中止
+    if (abandonRunning && this.running === platform) {
+      void this.port.cancelInFlight().catch(error => log.warn(`play history cancellation failed: ${summarizeLogError(error)}`))
+    }
+  }
+
+  private isCurrent(job: ReportJob): boolean {
+    return !this.closed && this.flags[job.platform] && this.generations[job.platform] === job.generation
   }
 
   private dispatchNetease(event: ReportEvent): void {
@@ -217,10 +246,10 @@ export class PlatformPlayHistoryReporter {
 
   private dispatchBili(event: ReportEvent): void {
     if (platformPlayHistoryTarget(event.song)?.platform !== 'bili') return
-    this.report('bili', () => this.reportBili(event))
+    this.report('bili', isCurrent => this.reportBili(event, isCurrent))
   }
 
-  private async reportBili(event: ReportEvent): Promise<void> {
+  private async reportBili(event: ReportEvent, isCurrent: () => boolean): Promise<void> {
     const key = this.songKey(event.song)
     let target = this.biliTargets.get(key) ?? null
     if (target) {
@@ -231,14 +260,14 @@ export class PlatformPlayHistoryReporter {
     }
     this.biliTargets.set(key, target)
     while (this.biliTargets.size > BILI_TARGET_CACHE_SIZE) this.biliTargets.delete(this.biliTargets.keys().next().value!)
-    // 目标解析可能要等网络，期间用户关闭了 B 站同步就不再发送
-    if (this.closed || !this.flags.bili) return
+    // 目标解析可能要等网络，期间用户关闭了 B 站同步或换了账号就不再发送
+    if (!isCurrent()) return
     await this.port.reportBiliProgress(target, biliPlayedSeconds(event))
   }
 
-  private report(platform: Platform, run: () => Promise<void>): void {
+  private report(platform: Platform, run: ReportJob['run']): void {
     if (this.closed) return
-    this.queue.push({ platform, run })
+    this.queue.push({ platform, generation: this.generations[platform], run })
     // 积压时丢掉最旧的一条，与 Android 的 DROP_OLDEST 队列一致
     if (this.queue.length > REPORT_QUEUE_CAPACITY) this.queue.shift()
     if (!this.draining) this.drained = this.drain()
@@ -249,12 +278,16 @@ export class PlatformPlayHistoryReporter {
     this.draining = true
     try {
       for (let job = this.queue.shift(); job && !this.closed; job = this.queue.shift()) {
-        // 排队期间用户可能已经关闭该平台，发送前按当前开关再确认一次
-        if (!this.flags[job.platform]) continue
+        // 关闭或换号会把排队的任务移出队列，这里再按代次确认一次
+        const current = job
+        if (!this.isCurrent(current)) continue
+        this.running = current.platform
         try {
-          await job.run()
+          await current.run(() => this.isCurrent(current))
         } catch (error) {
-          log.warn(`${job.platform} play history report failed: ${summarizeLogError(error)}`)
+          log.warn(`${current.platform} play history report failed: ${summarizeLogError(error)}`)
+        } finally {
+          this.running = null
         }
       }
     } finally {
@@ -272,6 +305,8 @@ export interface PlayHistoryPlayerState {
 export interface PlayHistorySyncSources {
   flags: () => PlayHistorySyncFlags
   player: () => PlayHistoryPlayerState
+  /** 订阅平台账号变化，返回取消订阅 */
+  accountChanges?: (listener: (platform: PlayHistoryPlatform) => void) => () => void
 }
 
 /**
@@ -294,6 +329,12 @@ export function watchPlatformPlayHistory(
     reporter?.close()
     reporter = null
   }
+  const stopAccounts = sources.accountChanges?.(platform => {
+    if (!reporter) return
+    reporter.resetAccount(platform)
+    // 新账号从当前这一刻开始计时
+    feed()
+  })
   const stopFlags = watch(
     () => [sources.flags().netease, sources.flags().bili] as const,
     ([netease, bili]) => {
@@ -313,6 +354,7 @@ export function watchPlatformPlayHistory(
     { immediate: true },
   )
   return () => {
+    stopAccounts?.()
     stopFlags()
     stopActive()
   }

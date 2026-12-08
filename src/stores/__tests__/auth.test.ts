@@ -71,8 +71,11 @@ const loggedOut = { loggedIn: false, nickname: null, avatarUrl: null }
 describe('auth store', () => {
   let router: ReturnType<typeof createInvokeRouter>
   let authEvents: string[]
+  let accountChanges: boolean[]
   const recordAuthEvent = (event: Event) => {
-    authEvents.push(String((event as CustomEvent<{ platform: string }>).detail.platform))
+    const detail = (event as CustomEvent<{ platform: string; accountChanged: boolean }>).detail
+    authEvents.push(String(detail.platform))
+    accountChanges.push(detail.accountChanged)
   }
 
   beforeEach(() => {
@@ -84,6 +87,7 @@ describe('auth store', () => {
     mocks.resolverCleared = 0
     mocks.prefetchCleared = 0
     authEvents = []
+    accountChanges = []
     window.addEventListener(AUTH_CHANGED_EVENT, recordAuthEvent)
     setActivePinia(createPinia())
   })
@@ -177,6 +181,7 @@ describe('auth store', () => {
       await mocks.profileHandler!({ payload: 'netease' })
       expect(router.callsOf('check_auth_status')).toHaveLength(2)
       expect(authEvents).toEqual(['netease'])
+      expect(accountChanges).toEqual([false])
       expect(mocks.invalidated).toEqual(['netease'])
     })
   })
@@ -225,6 +230,7 @@ describe('auth store', () => {
       expect(auth.netease).toEqual({ loggedIn: true, nickname: 'neo', avatarUrl: 'https://img/netease.png' })
       expect(auth.loggingIn).toBeNull()
       expect(authEvents).toEqual(['netease'])
+      expect(accountChanges).toEqual([true])
       expect(mocks.invalidated).toEqual(['netease'])
       expect(mocks.resolverCleared).toBe(1)
       expect(mocks.prefetchCleared).toBe(1)

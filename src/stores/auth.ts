@@ -12,6 +12,11 @@ import { playbackPrefetchManager } from '@/modules/playback/playbackPrefetch'
 /// 登录态变化事件：库页等已挂载页面据此重新拉取平台数据
 export const AUTH_CHANGED_EVENT = 'neri:auth-changed'
 
+export interface AuthChangedDetail {
+  platform: string
+  accountChanged: boolean
+}
+
 const log = createLogger('auth')
 
 export interface PlatformAuth {
@@ -78,8 +83,8 @@ export const useAuthStore = defineStore('auth', () => {
       profileListener = listen<string>('auth-profile-updated', async event => {
         if (disposed || !isAuthPlatform(event.payload)) return
         await checkStatus()
-        // 账号 ID 不在界面摘要中，补齐后仍需让曲库重拉一次
-        if (!disposed) notifyAuthChanged(event.payload)
+        // 账号 ID 不在界面摘要中，补齐后仍需让曲库重拉一次；账号本身没换
+        if (!disposed) notifyAuthChanged(event.payload, { accountChanged: false })
       }).then(unlisten => {
         if (disposed) unlisten()
         else unlistenProfile = unlisten
@@ -180,11 +185,14 @@ export const useAuthStore = defineStore('auth', () => {
   ///
   /// 不广播的话，库页在 onMounted 时才判断是否需要拉数据，
   /// 用户在设置页登录完切回去看到的仍然是空列表。
-  function notifyAuthChanged(platform: string) {
+  /// accountChanged 为 false 表示账号没换（补齐资料、导入不含账号的配置），
+  /// 跟着账号走的进行中状态（如听歌计时）不必作废
+  function notifyAuthChanged(platform: string, options: { accountChanged?: boolean } = {}) {
     playbackUrlResolver.clear()
     playbackPrefetchManager.clear()
     useRecommendStore().invalidatePlatform(platform)
-    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: { platform } }))
+    const detail: AuthChangedDetail = { platform, accountChanged: options.accountChanged ?? true }
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail }))
     if (platform === 'youtube' && needsYoutubeProfileRefresh(youtube.value)) {
       youtubeProfileRefreshAttempted.value = false
       void refreshYoutubeProfile()

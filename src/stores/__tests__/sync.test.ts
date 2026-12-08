@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   locales: [] as string[],
   authChecks: [] as unknown[],
   authNotified: [] as string[],
+  accountChanged: [] as boolean[],
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -71,7 +72,10 @@ vi.mock('@/stores/settings', () => ({
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     checkStatus: async (options: unknown) => { mocks.authChecks.push(options) },
-    notifyAuthChanged: (platform: string) => { mocks.authNotified.push(platform) },
+    notifyAuthChanged: (platform: string, options?: { accountChanged?: boolean }) => {
+      mocks.authNotified.push(platform)
+      mocks.accountChanged.push(options?.accountChanged ?? true)
+    },
   }),
 }))
 
@@ -125,6 +129,7 @@ describe('sync store', () => {
     mocks.locales = []
     mocks.authChecks = []
     mocks.authNotified = []
+    mocks.accountChanged = []
     storage = new MemoryStorage()
     vi.stubGlobal('localStorage', storage)
     router.on('get_github_sync_config', () => githubConfig)
@@ -345,6 +350,8 @@ describe('sync store', () => {
       expect(storage.getItem('neri:lt-uuid')).toBe('lt-1')
       expect(mocks.authChecks).toEqual([{ invalidatePending: ['netease'] }])
       expect(mocks.authNotified).toEqual(['netease', 'bilibili', 'youtube'])
+      // 只有导入时换掉了账号的平台才算换号
+      expect(mocks.accountChanged).toEqual([true, false, false])
       expect(mocks.toasts).toEqual(['success:settings.import_config_success'])
     })
 
