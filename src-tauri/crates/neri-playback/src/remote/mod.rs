@@ -1,7 +1,7 @@
 use reqwest::header::{CONTENT_RANGE, RANGE, REFERER, USER_AGENT};
 use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -113,17 +113,67 @@ fn playback_user_agent(url: &str) -> &'static str {
     }
 }
 
-/// 最近一次被远端 403/401 拒绝的播放代际。断流时据此告诉前端是直链被拒，
-/// 前端才会把这条直链交回解析端作废它的令牌，而不只是原样重新解析
-static FORBIDDEN_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-fn note_remote_forbidden(generation: u64) {
-    FORBIDDEN_GENERATION.fetch_max(generation, Ordering::AcqRel);
+/// 每个播放代际最近打开的直链和被远端 403 拒绝的直链。断流时据此告诉前端正在放的直链被拒，
+/// 前端才会把它交回解析端作废令牌，而不只是原样重新解析。
+/// 同一代际会依次试多个候选：前一条起播时被拒，不代表后来正在放的那条也被拒
+struct GenerationMark {
+    generation: u64,
+    opened: Option<String>,
+    forbidden: Option<String>,
 }
 
-/// 这次播放请求的远程直链是否被远端明确拒绝过
+const MAX_MARKED_GENERATIONS: usize = 16;
+static REMOTE_MARKS: Mutex<VecDeque<GenerationMark>> = Mutex::new(VecDeque::new());
+
+fn update_mark(generation: u64, update: impl FnOnce(&mut GenerationMark)) {
+    if generation == 0 {
+        return;
+    }
+    let Ok(mut marks) = REMOTE_MARKS.lock() else {
+        return;
+    };
+    let index = match marks.iter().position(|mark| mark.generation == generation) {
+        Some(index) => index,
+        None => {
+            marks.push_back(GenerationMark {
+                generation,
+                opened: None,
+                forbidden: None,
+            });
+            while marks.len() > MAX_MARKED_GENERATIONS {
+                marks.pop_front();
+            }
+            marks.len() - 1
+        }
+    };
+    update(&mut marks[index]);
+}
+
+fn note_remote_opened(generation: u64, url: &str) {
+    update_mark(generation, |mark| mark.opened = Some(url.to_owned()));
+}
+
+/// 已经换成别的候选时，旧候选迟到的拒绝不再记
+fn note_remote_forbidden(generation: u64, url: &str) {
+    update_mark(generation, |mark| {
+        if mark.opened.as_deref().is_none_or(|opened| opened == url) {
+            mark.forbidden = Some(url.to_owned());
+        }
+    });
+}
+
+/// 这次播放请求正在拉的远程直链是否被远端明确 403 过
 pub fn forbidden_in_generation(generation: u64) -> bool {
-    generation != 0 && FORBIDDEN_GENERATION.load(Ordering::Acquire) == generation
+    REMOTE_MARKS.lock().is_ok_and(|marks| {
+        marks.iter().any(|mark| {
+            mark.generation == generation
+                && mark.forbidden.as_deref().is_some_and(|forbidden| {
+                    mark.opened
+                        .as_deref()
+                        .is_none_or(|opened| opened == forbidden)
+                })
+        })
+    })
 }
 
 fn summarize_remote_error(error: &dyn std::fmt::Display) -> String {

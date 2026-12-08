@@ -17,7 +17,7 @@ import {
   type PlaybackSourceSettings,
   type ResolvedPlaybackSource,
 } from '@/modules/playback/playbackSource'
-import { isForbiddenStreamError, PlaybackFailure } from '@/modules/playback/playbackFailure'
+import { isForbiddenStreamError, keepForbiddenStreamError, PlaybackFailure } from '@/modules/playback/playbackFailure'
 import { playbackPrefetchManager } from '@/modules/playback/playbackPrefetch'
 import { recallPlayedQuality, rememberPlayedQuality } from '@/modules/playback/playedQualityMemory'
 import { shouldResolvePlaybackSourceInParallel, type PlaybackLoadStart } from '@/modules/playback/playbackRequest'
@@ -605,7 +605,7 @@ export async function playRemoteUrl(
         expectedContentMd5,
         streamType,
         requestGeneration,
-      })
+      }).catch((fastError: unknown) => { throw keepForbiddenStreamError(streamError, fastError) })
     }
   }
 
@@ -637,7 +637,7 @@ export async function playRemoteUrl(
       expectedContentMd5,
       streamType,
       requestGeneration,
-    })
+    }).catch((fastError: unknown) => { throw keepForbiddenStreamError(streamError, fastError) })
   }
 }
 

@@ -376,6 +376,7 @@ fn a_broken_probe_tail_keeps_its_received_prefix() {
     let served = body.clone();
     let follow_up_starts = Arc::new(Mutex::new(Vec::new()));
     let starts = Arc::clone(&follow_up_starts);
+    let (opened, wait_opened) = std::sync::mpsc::channel::<()>();
     let server = thread::spawn(move || {
         let read_range = |stream: &mut std::net::TcpStream| {
             stream
@@ -410,10 +411,12 @@ fn a_broken_probe_tail_keeps_its_received_prefix() {
             served.len() - 1, served.len(), served.len(),
         );
         first.write_all(header.as_bytes()).unwrap();
-        // 先给够提前返回的量，再补一段进后台续收，然后断开
+        // 先给够提前返回的量，等 open 带着它返回后再补一段：这一段只能由后台续收，然后断开
         first.write_all(&served[..33 * 1024]).unwrap();
         first.flush().unwrap();
-        thread::sleep(Duration::from_millis(150));
+        wait_opened
+            .recv_timeout(Duration::from_secs(5))
+            .expect("open returns with the early head");
         first.write_all(&served[33 * 1024..40 * 1024]).unwrap();
         first.flush().unwrap();
         thread::sleep(Duration::from_millis(150));
@@ -452,8 +455,20 @@ fn a_broken_probe_tail_keeps_its_received_prefix() {
             1,
         ))
         .unwrap();
-    // 等后台续收撞上断开
-    thread::sleep(Duration::from_millis(500));
+    opened.send(()).unwrap();
+    // 等后台续收撞上断开、把收到的那段放进缓存
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !source
+        .inner
+        .cache
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|segment| segment.start > 0 && segment.start + segment.data.len() as u64 >= 40 * 1024)
+    {
+        assert!(Instant::now() < deadline, "后台续收的前缀没有进缓存");
+        thread::sleep(Duration::from_millis(5));
+    }
 
     let mut read_back = Vec::new();
     source.read_to_end(&mut read_back).unwrap();
@@ -3259,6 +3274,14 @@ fn range_416_from_other_sources_fails_without_shrinking() {
 /// 起始偏移 >= forbid_from 的 range 一律回 403（模拟 googlevideo
 /// 直链过期/远端 range 风控），其余按 206 正常切片
 fn spawn_forbidden_range_server(body: Arc<Vec<u8>>, forbid_from: u64) -> (String, SeenRanges) {
+    spawn_rejecting_range_server(body, forbid_from, "403 Forbidden")
+}
+
+fn spawn_rejecting_range_server(
+    body: Arc<Vec<u8>>,
+    forbid_from: u64,
+    rejection: &'static str,
+) -> (String, SeenRanges) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind range server");
     let addr = listener.local_addr().expect("range server addr");
     let requests: Arc<Mutex<Vec<(u64, u64)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -3294,7 +3317,10 @@ fn spawn_forbidden_range_server(body: Arc<Vec<u8>>, forbid_from: u64) -> (String
             if start >= forbid_from {
                 let _ = std::io::Write::write_all(
                     &mut stream,
-                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    format!(
+                        "HTTP/1.1 {rejection}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
                 );
                 let _ = std::io::Write::flush(&mut stream);
                 continue;
@@ -3382,6 +3408,53 @@ fn range_403_marks_only_its_own_playback_generation_as_forbidden() {
     assert!(forbidden_in_generation(generation));
     assert!(!forbidden_in_generation(generation - 1));
     assert!(!forbidden_in_generation(0));
+}
+
+/// 401 照样停掉本源，但不算直链被拒：不报给断流恢复，错误信息也不能被前端当成 403
+#[test]
+fn range_401_stops_the_source_without_marking_the_link_forbidden() {
+    use super::forbidden_in_generation;
+    let total_len: u64 = 1024 * 1024;
+    let body: Arc<Vec<u8>> = Arc::new(vec![0u8; total_len as usize]);
+    let (url, _requests) = spawn_rejecting_range_server(Arc::clone(&body), 0, "401 Unauthorized");
+    let generation = (1 << 40) + 401;
+    let mut inner = Arc::try_unwrap(forbidden_test_inner(url, total_len))
+        .ok()
+        .unwrap();
+    inner.playback_generation = Arc::new(AtomicU64::new(generation));
+    inner.expected_generation = generation;
+    let inner = Arc::new(inner);
+    let mut source = RemoteAudioSource {
+        inner: Arc::clone(&inner),
+        pos: 0,
+        access_mode: RemoteAccessMode::StandardSeekable,
+        read_cancellation: None,
+    };
+    let error = source
+        .read_exact(&mut [0u8; 4])
+        .expect_err("401 must fail the read");
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(!error.to_string().to_ascii_lowercase().contains("forbidden"));
+    assert!(!error.to_string().contains("403"));
+    assert!(inner.remote_forbidden.load(Ordering::Acquire));
+    assert!(!forbidden_in_generation(generation));
+}
+
+/// 同一次播放请求里前一个候选起播时被拒、换上的候选之后断流：报的只能是正在放的那条
+#[test]
+fn a_rejection_of_an_earlier_candidate_does_not_mark_the_one_now_playing() {
+    use super::{forbidden_in_generation, note_remote_forbidden, note_remote_opened};
+    let generation = (1 << 40) + 2;
+    note_remote_opened(generation, "https://rr1.googlevideo.com/a");
+    note_remote_forbidden(generation, "https://rr1.googlevideo.com/a");
+    assert!(forbidden_in_generation(generation));
+    note_remote_opened(generation, "https://rr1.googlevideo.com/b");
+    assert!(!forbidden_in_generation(generation));
+    // 被拒候选迟到的后台请求也不能把标记挂回来
+    note_remote_forbidden(generation, "https://rr1.googlevideo.com/a");
+    assert!(!forbidden_in_generation(generation));
+    note_remote_forbidden(generation, "https://rr1.googlevideo.com/b");
+    assert!(forbidden_in_generation(generation));
 }
 
 /// 回归（YouTube seek 后 403 无限重试）：403 是永久错误，需求读必须

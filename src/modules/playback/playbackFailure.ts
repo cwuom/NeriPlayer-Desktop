@@ -52,10 +52,15 @@ export const PLAYBACK_FAILURE_REASONS = Object.keys(FAILURE_MESSAGE_KEYS) as Pla
 
 export const BILI_VIDEO_INFO_UNAVAILABLE = 'Bilibili video info unavailable'
 
-/** 远端明确拒绝了这条直链（403）：起播首包或曲中拉流都会带上状态码 */
+/** 远端明确拒绝了这条直链（403）：起播首包或曲中拉流都会带上状态码。只认 HTTP 状态的写法，字节数之类的数字不算 */
 export function isForbiddenStreamError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
-  return /\b403\b|\bforbidden\b/i.test(message)
+  return /\bHTTP\s+403\b|\bforbidden\b/i.test(message)
+}
+
+/** 流式起播撞上 403、退回整文件播放又因别的原因失败时，仍交出 403，候选循环才会把被拒的直链交回解析端 */
+export function keepForbiddenStreamError(streamError: unknown, fallbackError: unknown): unknown {
+  return isForbiddenStreamError(streamError) && !isForbiddenStreamError(fallbackError) ? streamError : fallbackError
 }
 
 // 对齐 Android SongUrlResolutionRetry：失败后最多再试 5 次，间隔 250ms × 次数

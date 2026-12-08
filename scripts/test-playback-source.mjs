@@ -708,6 +708,7 @@ await run('a forbidden YouTube stream is handed back to the next resolve exactly
   assert.equal(isForbiddenStreamError('Remote source does not support HTTP Range: 403 Forbidden'), true)
   assert.equal(isForbiddenStreamError('HTTP 410 Gone: stream fetch failed'), false)
   assert.equal(isForbiddenStreamError('request timed out after 4030ms'), false)
+  assert.equal(isForbiddenStreamError('stream truncated: downloaded 403 bytes, expected 4096'), false)
 })
 
 await run('changing YouTube source invalidates stream resolution and inflight reuse', async () => {
