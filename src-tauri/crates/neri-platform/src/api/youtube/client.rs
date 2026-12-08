@@ -34,6 +34,8 @@ type AuthRenewal = Arc<
 
 pub struct YouTubeClient {
     http: FallbackHttp,
+    /// 游客请求专用通道：不挂共享登录 Jar，换号或登出前发出的响应晚到时写回 Jar 的登录 Cookie 不会被游客请求带出去
+    guest_http: Option<FallbackHttp>,
     api_key: Mutex<String>,
     client_version: Mutex<String>,
     auth_renewal: Option<AuthRenewal>,
@@ -65,11 +67,23 @@ impl RequestLocale {
     }
 }
 
+/// 响应里轮换出的新会话及其对照基准。续期把存档里的新会话交给了重试时，基准是那份会话，
+/// 不是请求前的快照；命令层按基准核对存档，只落基准之后真正变化的 Cookie
+#[derive(Debug, Clone)]
+pub struct YouTubeSessionUpdate {
+    pub base: YouTubeAuth,
+    pub updated: YouTubeAuth,
+}
+
 /// 认证请求的结果：响应、实际使用的 locale，以及续期或回收 Set-Cookie 后的新登录态
 pub struct InnertubeReply {
     pub data: Value,
     pub locale: RequestLocale,
     pub updated_auth: Option<YouTubeAuth>,
+    /// 续期交回的存档会话（最后一次），后续变化以它为基准
+    renewed_auth: Option<YouTubeAuth>,
+    /// 这次交换已经强制续期过（或不允许续期），空目录恢复不能再续一次
+    renewal_spent: bool,
     /// 最后一次请求所用 bootstrap 页面是否确认了登录
     bootstrap_confirms_login: bool,
     /// 每组 locale 都只回了空壳（HTTP 成功但没有 contents）时的原错误，data 此时为空对象
@@ -77,6 +91,16 @@ pub struct InnertubeReply {
 }
 
 impl InnertubeReply {
+    /// sent 是调用方交进来的会话快照
+    fn session_update(&self, sent: &YouTubeAuth) -> Option<YouTubeSessionUpdate> {
+        self.updated_auth
+            .clone()
+            .map(|updated| YouTubeSessionUpdate {
+                base: self.renewed_auth.clone().unwrap_or_else(|| sent.clone()),
+                updated,
+            })
+    }
+
     /// 空壳只留给目录首屏判断要不要续期，其余调用方照旧当作失败
     fn reject_empty_shell(mut self) -> AppResult<Self> {
         match self.empty_shell.take() {
@@ -87,28 +111,37 @@ impl InnertubeReply {
 }
 
 /// 跨请求跟踪会话：后续请求用 YouTube 刚下发的 Cookie，结束时把轮换结果交给调用方写回存档
-struct PagedSession {
-    auth: YouTubeAuth,
+pub(super) struct PagedSession {
+    pub(super) auth: YouTubeAuth,
+    /// 最近一次存档里的会话：请求前的快照，或中途续期交回的那份
+    base: YouTubeAuth,
     changed: bool,
 }
 
 impl PagedSession {
-    fn new(auth: &YouTubeAuth) -> Self {
+    pub(super) fn new(auth: &YouTubeAuth) -> Self {
         Self {
             auth: auth.clone(),
+            base: auth.clone(),
             changed: false,
         }
     }
 
-    fn adopt(&mut self, updated: Option<YouTubeAuth>) {
-        if let Some(updated) = updated {
-            self.auth = updated;
+    pub(super) fn adopt(&mut self, reply: &InnertubeReply) {
+        if let Some(renewed) = &reply.renewed_auth {
+            self.base = renewed.clone();
+        }
+        if let Some(updated) = &reply.updated_auth {
+            self.auth = updated.clone();
             self.changed = true;
         }
     }
 
-    fn into_update(self) -> Option<YouTubeAuth> {
-        self.changed.then_some(self.auth)
+    pub(super) fn into_update(self) -> Option<YouTubeSessionUpdate> {
+        self.changed.then_some(YouTubeSessionUpdate {
+            base: self.base,
+            updated: self.auth,
+        })
     }
 }
 
@@ -176,10 +209,21 @@ impl YouTubeClient {
     pub fn with_transport(http: FallbackHttp) -> Self {
         Self {
             http,
+            guest_http: None,
             api_key: Mutex::new(DEFAULT_API_KEY.to_string()),
             client_version: Mutex::new(DEFAULT_CLIENT_VERSION.to_string()),
             auth_renewal: None,
         }
+    }
+
+    /// 游客 bootstrap 和游客请求改走这条不挂登录 Jar 的通道
+    pub fn with_guest_transport(mut self, http: FallbackHttp) -> Self {
+        self.guest_http = Some(http);
+        self
+    }
+
+    fn guest_transport(&self) -> &FallbackHttp {
+        self.guest_http.as_ref().unwrap_or(&self.http)
     }
 
     /// 认证请求遇到 401 或已登出时调用：由命令层强制续期，交回同一账号的最新登录态
@@ -425,22 +469,29 @@ impl YouTubeClient {
         auth: Option<&crate::auth::state::YouTubeAuth>,
         continuation: Option<&str>,
         locale: Option<&RequestLocale>,
-    ) -> AppResult<(Value, RequestLocale, Option<YouTubeAuth>)> {
+    ) -> AppResult<(Value, RequestLocale, Option<YouTubeSessionUpdate>)> {
         let body = home_feed_body(continuation)?;
         if locale.is_some_and(|locale| !locale.is_valid()) {
             return Err(AppError::Api("Invalid YouTube home feed locale".into()));
         }
-        let reply = match auth.filter(|auth| Self::has_music_login(auth)) {
+        let (reply, sent) = match auth.filter(|auth| Self::has_music_login(auth)) {
             Some(auth) if continuation.is_none() => {
-                self.renew_after_empty_reply(auth, |auth| {
-                    let body = &body;
-                    async move { self.post_auth_exchange("browse", body, &auth, locale).await }
-                })
-                .await?
+                let reply = self
+                    .renew_after_empty_reply(auth, |auth, allow_renewal| {
+                        let body = &body;
+                        async move {
+                            self.post_auth_exchange("browse", body, &auth, locale, allow_renewal)
+                                .await
+                        }
+                    })
+                    .await?;
+                (reply, auth)
             }
             Some(auth) => {
-                self.innertube_post_auth_in("browse", &body, auth, locale)
-                    .await?
+                let reply = self
+                    .innertube_post_auth_in("browse", &body, auth, locale)
+                    .await?;
+                (reply, auth)
             }
             None => {
                 let (mut data, locale) = self
@@ -450,31 +501,35 @@ impl YouTubeClient {
                 return Ok((data, locale, None));
             }
         };
+        let update = reply.session_update(sent);
         let mut data = reply.data;
         super::content::apply_catalog_filter(&mut data);
-        Ok((data, reply.locale, reply.updated_auth))
+        Ok((data, reply.locale, update))
     }
 
     /// YouTube Music 用户音乐库歌单（需登录）；第二项是翻页过程中轮换出的新会话，调用方要写回存档
     pub async fn get_library_playlists(
         &self,
         auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<(Value, Option<YouTubeAuth>)> {
+    ) -> AppResult<(Value, Option<YouTubeSessionUpdate>)> {
         let body = json!({
             "context": self.build_context(),
             "browseId": "FEmusic_liked_playlists"
         });
         let first = self
-            .renew_after_empty_reply(auth, |auth| {
+            .renew_after_empty_reply(auth, |auth, allow_renewal| {
                 let body = &body;
-                async move { self.post_auth_exchange("browse", body, &auth, None).await }
+                async move {
+                    self.post_auth_exchange("browse", body, &auth, None, allow_renewal)
+                        .await
+                }
             })
             .await?;
+        let mut session = PagedSession::new(auth);
+        session.adopt(&first);
         let mut data = first.data;
         super::content::apply_catalog_filter(&mut data);
         let mut locale = first.locale;
-        let mut session = PagedSession::new(auth);
-        session.adopt(first.updated_auth);
         let mut continuation = super::playlist::extract_continuation_token(&data);
         let mut seen_tokens = std::collections::HashSet::new();
         let mut pages = Vec::new();
@@ -495,7 +550,7 @@ impl YouTubeClient {
                     break;
                 }
             };
-            session.adopt(page.updated_auth);
+            session.adopt(&page);
             locale = page.locale;
             let mut page_data = page.data;
             super::content::apply_catalog_filter(&mut page_data);
@@ -526,7 +581,7 @@ impl YouTubeClient {
         &self,
         browse_id: &str,
         auth: Option<&crate::auth::state::YouTubeAuth>,
-    ) -> AppResult<(Value, Option<YouTubeAuth>)> {
+    ) -> AppResult<(Value, Option<YouTubeSessionUpdate>)> {
         self.get_creator_items(browse_id, None, None, auth).await
     }
 
@@ -536,7 +591,7 @@ impl YouTubeClient {
         params: Option<&str>,
         continuation: Option<&str>,
         auth: Option<&crate::auth::state::YouTubeAuth>,
-    ) -> AppResult<(Value, Option<YouTubeAuth>)> {
+    ) -> AppResult<(Value, Option<YouTubeSessionUpdate>)> {
         let mut body = json!({"context": self.build_context()});
         if let Some(continuation) = continuation
             .map(str::trim)
@@ -569,7 +624,8 @@ impl YouTubeClient {
                 let reply = self
                     .innertube_post_auth_in("browse", &body, auth, None)
                     .await?;
-                (reply.data, reply.updated_auth)
+                let update = reply.session_update(auth);
+                (reply.data, update)
             } else {
                 (self.innertube_post("browse", &body).await?, None)
             };
@@ -581,7 +637,7 @@ impl YouTubeClient {
     pub async fn get_followed_artists(
         &self,
         auth: &crate::auth::state::YouTubeAuth,
-    ) -> AppResult<(Vec<YtFollowedArtist>, Option<YouTubeAuth>)> {
+    ) -> AppResult<(Vec<YtFollowedArtist>, Option<YouTubeSessionUpdate>)> {
         if !auth.has_login() {
             return Err(AppError::Api(
                 "YouTube login is required to fetch followed artists".into(),
@@ -602,7 +658,7 @@ impl YouTubeClient {
             let reply = self
                 .innertube_post_auth_in("browse", &body, &session.auth, locale.as_ref())
                 .await?;
-            session.adopt(reply.updated_auth);
+            session.adopt(&reply);
             locale = Some(reply.locale);
             let response = reply.data;
             let page = super::artist::parse_followed_artists_page(&response).ok_or_else(|| {
@@ -650,19 +706,20 @@ impl YouTubeClient {
         auth: &crate::auth::state::YouTubeAuth,
         locale: Option<&RequestLocale>,
     ) -> AppResult<InnertubeReply> {
-        self.post_auth_exchange(endpoint, body, auth, locale)
+        self.post_auth_exchange(endpoint, body, auth, locale, true)
             .await?
             .reject_empty_shell()
     }
 
     /// 同 innertube_post_auth_in，但每组 locale 都只回空壳时交回空结果和 bootstrap 登录确认，
-    /// 由目录首屏决定是否续期；传输失败仍是错误
+    /// 由目录首屏决定是否续期；传输失败仍是错误。allow_renewal 为 false 时这次交换不再强制续期
     async fn post_auth_exchange(
         &self,
         endpoint: &str,
         body: &Value,
         auth: &crate::auth::state::YouTubeAuth,
         locale: Option<&RequestLocale>,
+        allow_renewal: bool,
     ) -> AppResult<InnertubeReply> {
         if !auth.has_login() {
             return Err(AppError::Api("YouTube not logged in".into()));
@@ -674,7 +731,8 @@ impl YouTubeClient {
             auth: auth.clone(),
             bootstrap: None,
             auth_changed: false,
-            renewal_spent: false,
+            renewal_spent: !allow_renewal,
+            renewed: None,
         };
         let (data, locale, empty_shell) =
             match exchange_with_retry(&mut exchange, body, &preferred, false).await {
@@ -690,24 +748,30 @@ impl YouTubeClient {
                 .bootstrap
                 .as_ref()
                 .is_some_and(super::account::YouTubeBootstrap::confirms_login),
+            renewed_auth: exchange.renewed,
+            renewal_spent: exchange.renewal_spent,
             updated_auth: exchange.auth_changed.then_some(exchange.auth),
         })
     }
 
     /// 资料库、首页首屏一条都没有且 bootstrap 没确认登录时，强制续期一次再整页重取
     /// （对齐 Android shouldRefreshYouTubeAuthAfterEmptyResponse，上限一次）；
-    /// 续期没换出新会话就交回原结果，真正为空的资料库不会反复续期
+    /// 续期没换出新会话就交回原结果，真正为空的资料库不会反复续期。
+    /// 401 恢复和空目录恢复共用一次续期额度：fetch 的第二个参数表示这次交换还能不能续期
     async fn renew_after_empty_reply<F, Fut>(
         &self,
         auth: &YouTubeAuth,
         mut fetch: F,
     ) -> AppResult<InnertubeReply>
     where
-        F: FnMut(YouTubeAuth) -> Fut,
+        F: FnMut(YouTubeAuth, bool) -> Fut,
         Fut: Future<Output = AppResult<InnertubeReply>>,
     {
-        let first = fetch(auth.clone()).await?;
-        if first.bootstrap_confirms_login || count_browse_items(&first.data) > 0 {
+        let first = fetch(auth.clone(), true).await?;
+        if first.bootstrap_confirms_login
+            || first.renewal_spent
+            || count_browse_items(&first.data) > 0
+        {
             return first.reject_empty_shell();
         }
         let mut latest = first.updated_auth.clone().unwrap_or_else(|| auth.clone());
@@ -716,7 +780,8 @@ impl YouTubeClient {
         }
         log::warn!(target: "youtube", "catalog page is empty on an unconfirmed session, retrying after renewal");
         super::account::invalidate_bootstrap_cache();
-        let mut retried = fetch(latest.clone()).await?;
+        let mut retried = fetch(latest.clone(), false).await?;
+        retried.renewed_auth.get_or_insert_with(|| latest.clone());
         retried.updated_auth.get_or_insert(latest);
         retried.reject_empty_shell()
     }
@@ -870,10 +935,17 @@ async fn exchange_with_retry<E: InnertubeExchange>(
         exchange.load_bootstrap(true).await?;
     }
     let is_continuation = body.get("continuation").is_some();
-    let mut last_error = None;
+    // 续页游标绑定生成它的 locale，换 locale 重发同一个游标不保证可用，只在原 locale 内重试
+    let candidates = if is_continuation {
+        vec![preferred.clone()]
+    } else {
+        locale_candidates(preferred)
+    };
+    let mut request_error = None;
+    let mut empty_shell = None;
     // 没有结果的搜索同样没有 shelf，所有 locale 都缺时交回首选 locale 那页，不把「无结果」变成报错
     let mut shelfless = None;
-    for locale in locale_candidates(preferred) {
+    for locale in candidates {
         for attempt in 1..=MAX_REQUEST_ATTEMPTS {
             let error = match exchange.send(body, &locale).await {
                 Ok(root) if !is_continuation && is_empty_shell(&root) => {
@@ -883,7 +955,7 @@ async fn exchange_with_retry<E: InnertubeExchange>(
                         locale.hl,
                         locale.gl,
                     );
-                    last_error = Some(AppError::Api(format!(
+                    empty_shell = Some(AppError::Api(format!(
                         "{EMPTY_SHELL_ERROR} for {}/{}",
                         locale.hl, locale.gl
                     )));
@@ -914,13 +986,16 @@ async fn exchange_with_retry<E: InnertubeExchange>(
                 }
                 exchange.load_bootstrap(true).await?;
             }
-            last_error = Some(error);
+            request_error = Some(error);
         }
     }
     if let Some(found) = shelfless {
         return Ok(found);
     }
-    Err(last_error.unwrap_or_else(|| AppError::Api("YouTube Music request failed".into())))
+    // 只有每组 locale 都回了成功的空壳才算空壳；任何一组的请求错误优先，免得被当成空目录去续期
+    Err(request_error
+        .or(empty_shell)
+        .unwrap_or_else(|| AppError::Api("YouTube Music request failed".into())))
 }
 
 struct AnonymousExchange<'a> {
@@ -931,7 +1006,8 @@ struct AnonymousExchange<'a> {
 
 impl InnertubeExchange for AnonymousExchange<'_> {
     async fn load_bootstrap(&mut self, force: bool) -> AppResult<()> {
-        let bootstrap = super::bootstrap::fetch(&self.client.http, None, true, force).await?;
+        let bootstrap =
+            super::bootstrap::fetch(self.client.guest_transport(), None, true, force).await?;
         *self.client.api_key.lock() = bootstrap.api_key.clone();
         *self.client.client_version.lock() = bootstrap.client_version.clone();
         self.bootstrap = Some(bootstrap);
@@ -952,7 +1028,7 @@ impl InnertubeExchange for AnonymousExchange<'_> {
 
         let resp = self
             .client
-            .http
+            .guest_transport()
             .send(|client| {
                 client
                     .post(&url)
@@ -985,6 +1061,8 @@ struct AuthenticatedExchange<'a> {
     auth_changed: bool,
     /// 同一次交换只强制续期一次：bootstrap 和各 locale 的 401 共用这次额度
     renewal_spent: bool,
+    /// 续期交回的存档会话，之后的响应变化以它为基准
+    renewed: Option<YouTubeAuth>,
 }
 
 impl InnertubeExchange for AuthenticatedExchange<'_> {
@@ -1006,6 +1084,7 @@ impl InnertubeExchange for AuthenticatedExchange<'_> {
         }
         if self.client.renew_auth(&mut self.auth).await {
             self.auth_changed = true;
+            self.renewed = Some(self.auth.clone());
         }
     }
 
@@ -1681,25 +1760,50 @@ mod tests {
         assert_eq!(auth.cookies[1].value, "rotated");
     }
 
+    fn page_reply(updated: Option<&str>, renewed: Option<&str>) -> InnertubeReply {
+        InnertubeReply {
+            updated_auth: updated.map(|sidts| session("identity", sidts)),
+            renewed_auth: renewed.map(|sidts| session("identity", sidts)),
+            ..catalog_reply(json!({}), true)
+        }
+    }
+
     #[test]
     fn paged_session_hands_back_only_rotations_youtube_issued() {
         let untouched = PagedSession::new(&session("identity", "old"));
         assert!(untouched.into_update().is_none());
 
         let mut paged = PagedSession::new(&session("identity", "old"));
-        paged.adopt(None);
+        paged.adopt(&page_reply(None, None));
         assert_eq!(paged.auth.cookies[1].value, "old");
-        paged.adopt(Some(session("identity", "page-1")));
+        paged.adopt(&page_reply(Some("page-1"), None));
         // 后续页要带刚下发的 Cookie，没再轮换的页不能把它退回旧值
         assert_eq!(paged.auth.cookies[1].value, "page-1");
-        paged.adopt(None);
-        paged.adopt(Some(session("identity", "page-3")));
-        assert_eq!(
-            paged
-                .into_update()
-                .map(|auth| auth.cookies[1].value.clone()),
-            Some("page-3".into())
-        );
+        paged.adopt(&page_reply(None, None));
+        paged.adopt(&page_reply(Some("page-3"), None));
+        let update = paged.into_update().unwrap();
+        assert_eq!(update.updated.cookies[1].value, "page-3");
+        assert_eq!(update.base.cookies[1].value, "old");
+    }
+
+    #[test]
+    fn session_updates_are_based_on_the_session_renewal_handed_back() {
+        let sent = session("identity", "T0");
+        // 401 后续期交回存档里的 T1，重试又收到 T2：基准是 T1 而不是请求前的 T0
+        let reply = page_reply(Some("T2"), Some("T1"));
+        let update = reply.session_update(&sent).unwrap();
+        assert_eq!(update.base.cookies[1].value, "T1");
+        assert_eq!(update.updated.cookies[1].value, "T2");
+        let update = page_reply(Some("T2"), None).session_update(&sent).unwrap();
+        assert_eq!(update.base.cookies[1].value, "T0");
+        assert!(page_reply(None, None).session_update(&sent).is_none());
+
+        let mut paged = PagedSession::new(&sent);
+        paged.adopt(&page_reply(Some("A"), None));
+        paged.adopt(&page_reply(Some("T2"), Some("T1")));
+        let update = paged.into_update().unwrap();
+        assert_eq!(update.base.cookies[1].value, "T1");
+        assert_eq!(update.updated.cookies[1].value, "T2");
     }
 
     fn catalog_reply(data: Value, confirms_login: bool) -> InnertubeReply {
@@ -1707,6 +1811,8 @@ mod tests {
             data,
             locale: locale("zh-CN", "JP"),
             updated_auth: None,
+            renewed_auth: None,
+            renewal_spent: false,
             bootstrap_confirms_login: confirms_login,
             empty_shell: None,
         }
@@ -1724,7 +1830,9 @@ mod tests {
         let mut replies = std::collections::VecDeque::from(replies);
         let mut sessions = Vec::new();
         let reply = client
-            .renew_after_empty_reply(&session("identity", "old"), |auth| {
+            .renew_after_empty_reply(&session("identity", "old"), |auth, allow_renewal| {
+                // 空目录恢复已经用掉了续期额度，重取那次交换不能再续期
+                assert_eq!(allow_renewal, sessions.is_empty());
                 sessions.push(auth.cookies[1].value.clone());
                 let next = replies.pop_front().expect("unexpected catalog request");
                 async move { Ok(next) }
@@ -1820,7 +1928,8 @@ mod tests {
         let mut replies = std::collections::VecDeque::from(replies);
         let mut sessions = Vec::new();
         let result = client
-            .renew_after_empty_reply(&session("identity", "old"), |auth| {
+            .renew_after_empty_reply(&session("identity", "old"), |auth, allow_renewal| {
+                assert_eq!(allow_renewal, sessions.is_empty());
                 sessions.push(auth.cookies[1].value.clone());
                 let next = replies.pop_front().expect("unexpected catalog request");
                 async move { next }
@@ -1900,6 +2009,96 @@ mod tests {
         .await
         .unwrap_err();
         assert!(!is_empty_shell_error(&error));
+
+        // 反过来：首选 locale 两次 503、备用 locale 回空壳，也不算空壳
+        let mut exchange = ScriptedExchange::replying(vec![
+            Err(api_error("YouTube request failed: HTTP 503")),
+            Err(api_error("YouTube request failed: HTTP 503")),
+            shell(),
+        ]);
+        let error = exchange_with_retry(
+            &mut exchange,
+            &json!({"browseId": "FEmusic_home"}),
+            &locale("en", "US"),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(!is_empty_shell_error(&error));
+        assert!(error.to_string().contains("HTTP 503"));
+    }
+
+    #[tokio::test]
+    async fn continuation_retries_stay_on_the_cursor_locale() {
+        let mut exchange = ScriptedExchange::replying(vec![
+            Err(api_error("YouTube request failed: HTTP 503 - first")),
+            Err(api_error("YouTube request failed: HTTP 503 - second")),
+        ]);
+        let error = exchange_with_retry(
+            &mut exchange,
+            &json!({"continuation": "token-123"}),
+            &locale("en", "US"),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("second"));
+        assert_eq!(
+            exchange.calls,
+            [
+                "bootstrap force=false",
+                "send en/US",
+                "bootstrap force=true",
+                "send en/US"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_catalog_recovery_shares_the_renewal_spent_on_a_401() {
+        let renewals = Arc::new(Mutex::new(0));
+        let client = renewing_client(renewals.clone());
+        let spent = InnertubeReply {
+            renewal_spent: true,
+            ..catalog_reply(json!({"contents": {}}), false)
+        };
+        let (_, sessions) = fetch_catalog(&client, vec![spent]).await;
+        assert_eq!(sessions, ["old"]);
+        assert_eq!(*renewals.lock(), 0);
+    }
+
+    #[tokio::test]
+    async fn guest_requests_use_the_transport_without_the_login_jar() {
+        use super::super::test_http::{http_response, serve};
+        let (origin, server) = serve(vec![
+            http_response("200 OK", &[], "{}"),
+            http_response("200 OK", &[], "{}"),
+        ])
+        .await;
+        let jar = Arc::new(reqwest::cookie::Jar::default());
+        jar.add_cookie_str("SID=login", &origin.parse::<reqwest::Url>().unwrap());
+        let shared = reqwest::Client::builder()
+            .no_proxy()
+            .cookie_provider(jar)
+            .build()
+            .unwrap();
+        let guest = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = YouTubeClient::new(&shared)
+            .with_guest_transport(FallbackHttp::new(&guest, "youtube-guest"));
+
+        client
+            .guest_transport()
+            .send(|http| http.get(&origin))
+            .await
+            .unwrap();
+        client
+            .transport()
+            .send(|http| http.get(&origin))
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert!(!requests[0].to_ascii_lowercase().contains("cookie:"));
+        assert!(requests[1].contains("SID=login"));
     }
 
     #[tokio::test]
@@ -1913,6 +2112,7 @@ mod tests {
             bootstrap: None,
             auth_changed: false,
             renewal_spent: false,
+            renewed: None,
         };
         for _ in 0..3 {
             InnertubeExchange::renew_auth(&mut exchange).await;
@@ -1920,6 +2120,10 @@ mod tests {
         assert_eq!(*renewals.lock(), 1);
         assert!(exchange.auth_changed);
         assert_eq!(exchange.auth.cookies[1].value, "rotated");
+        assert_eq!(
+            exchange.renewed.map(|auth| auth.cookies[1].value.clone()),
+            Some("rotated".into())
+        );
     }
 
     #[tokio::test]

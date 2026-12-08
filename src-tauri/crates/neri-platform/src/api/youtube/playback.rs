@@ -831,13 +831,18 @@ fn shared_playback_client(no_proxy: bool) -> AppResult<Client> {
 }
 
 // 与主应用保持相同代理优先级，独立客户端避免自动携带账号 Cookie
-fn playback_http_client(bypass_proxy: bool) -> AppResult<FallbackHttp> {
-    let [primary, fallback] = proxy_order(bypass_proxy);
+//
+// 先取路由记忆代次再读偏好：读到旧偏好时代次也是旧的，按旧顺序走通的结论不会写进新代次，
+// 被 state.rs 的 media_http 按新顺序误读
+fn playback_http_client(bypass_proxy: impl FnOnce() -> bool) -> AppResult<FallbackHttp> {
+    let route_epoch = crate::api::transport::route_epoch();
+    let [primary, fallback] = proxy_order(bypass_proxy());
     Ok(FallbackHttp::with_fallback(
         &shared_playback_client(primary)?,
         &shared_playback_client(fallback)?,
         "youtube-playback",
-    ))
+    )
+    .with_route_epoch(route_epoch))
 }
 
 fn build_player_request(
@@ -1174,7 +1179,7 @@ async fn resolve_format_streams(
 /// 启动预热，对齐 Android warmYouTubePlaybackIfEnabled：首页配置和 player.js 是首选客户端取流的前置，
 /// 等第一次点播才去拿，首选客户端全部顺延、退到备用客户端，再叠上 API 域名的冷握手（经代理一次 2 秒左右）。
 /// 提前拿好并把连接留在池里，第一首就能直接走首选客户端
-pub async fn warm_playback(auth: Option<YouTubeAuth>, bypass_proxy: bool) {
+pub async fn warm_playback(auth: Option<YouTubeAuth>, bypass_proxy: impl FnOnce() -> bool) {
     let Ok(http) = playback_http_client(bypass_proxy) else {
         return;
     };
@@ -1216,7 +1221,7 @@ pub fn warm_po_token_session(auth: Option<&YouTubeAuth>, host: &SharedYouTubeHos
     let Some(auth) = auth.filter(|auth| auth.has_login()) else {
         return false;
     };
-    let Ok(http) = playback_http_client(host.bypasses_system_proxy()) else {
+    let Ok(http) = playback_http_client(|| host.bypasses_system_proxy()) else {
         return false;
     };
     warm_po_token_with(
@@ -1407,10 +1412,10 @@ pub async fn resolve_audio_streams_with_source(
         session.remember_issued(&streams);
         return Ok(streams);
     }
-    let bypass_proxy = host
-        .map(|host| host.bypasses_system_proxy())
-        .unwrap_or(true);
-    let http = playback_http_client(bypass_proxy)?;
+    let http = playback_http_client(|| {
+        host.map(|host| host.bypasses_system_proxy())
+            .unwrap_or(true)
+    })?;
     let request = ResolveRequest {
         video_id,
         auth,
@@ -3380,6 +3385,21 @@ mod tests {
     fn http_proxy_priority_respects_the_user_preference() {
         assert_eq!(super::proxy_order(true), [true, false]);
         assert_eq!(super::proxy_order(false), [false, true]);
+    }
+
+    #[test]
+    fn playback_channel_keeps_the_route_epoch_taken_before_the_preference() {
+        use crate::api::transport::{forget_routes, route_epoch};
+        let before = route_epoch();
+        // 读偏好期间另一线程改了代理设置、清空了路由记忆
+        let http = super::playback_http_client(|| {
+            forget_routes();
+            true
+        })
+        .unwrap();
+
+        assert_ne!(route_epoch(), before);
+        assert_eq!(http.route_epoch_for_test(), before);
     }
 
     #[test]

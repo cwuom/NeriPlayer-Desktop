@@ -363,10 +363,10 @@ fn collect_rotated_cookies(headers: &[String], host: &str) -> Vec<CookieEntry> {
         {
             continue;
         }
-        if let Some(existing) = rotated
-            .iter_mut()
-            .find(|entry: &&mut CookieEntry| entry.name == cookie.name)
-        {
+        // 同名不同域的两份作用域不同，都要交给合并器
+        if let Some(existing) = rotated.iter_mut().find(|entry: &&mut CookieEntry| {
+            entry.name == cookie.name && entry.domain.eq_ignore_ascii_case(&cookie.domain)
+        }) {
             *existing = cookie;
         } else {
             rotated.push(cookie);
@@ -539,7 +539,12 @@ async fn fetch_with_cookies(
         .collect();
     let observed =
         session::parse_set_cookie_headers(&set_cookie, resp.url().host_str().unwrap_or_default());
-    let body = resp.text().await.unwrap_or_default();
+    // 登录信号只认成功响应：503 之类的错误页即便带 LOGGED_IN:false 也不算明确的游客页
+    let body = if resp.status().is_success() {
+        resp.text().await.unwrap_or_default()
+    } else {
+        String::new()
+    };
     Ok((observed, body))
 }
 
@@ -1336,6 +1341,59 @@ mod tests {
 
         assert_eq!(verification.logged_in, Some(false));
         assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn login_signals_come_only_from_successful_pages() {
+        let guest = r#"<script>ytcfg.set({"LOGGED_IN":false,"USER_SESSION_ID":""});</script>"#;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+        let (origin, server) = serve(vec![
+            http_response("503 Service Unavailable", &[], guest),
+            http_response("200 OK", &[], guest),
+        ])
+        .await;
+        let music = format!("{origin}/music");
+
+        // 503 错误页带 LOGGED_IN:false，另一页又连不上：无法验证，不是明确的游客
+        let verification = verify_web_login_pages(
+            &test_transport(),
+            &dual_domain_auth(),
+            &[(&music, "music.youtube.com"), (&closed, "www.youtube.com")],
+        )
+        .await;
+        assert_eq!(verification, WebLoginVerification::default());
+
+        // HTTP 200 的游客页仍然拒绝提交
+        let verification = verify_web_login_pages(
+            &test_transport(),
+            &dual_domain_auth(),
+            &[(&music, "music.youtube.com")],
+        )
+        .await;
+        assert_eq!(verification.logged_in, Some(false));
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rotation_keeps_same_name_values_issued_for_different_scopes() {
+        let headers = vec![
+            "__Secure-1PSIDTS=parent; Domain=.youtube.com; Path=/".into(),
+            "__Secure-1PSIDTS=accounts-only; Domain=accounts.youtube.com; Path=/".into(),
+            "__Secure-1PSIDTS=parent-latest; Domain=.youtube.com; Path=/".into(),
+        ];
+        let rotated = collect_rotated_cookies(&headers, "accounts.youtube.com");
+        assert_eq!(
+            rotated
+                .iter()
+                .map(|cookie| (cookie.domain.as_str(), cookie.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (".youtube.com", "parent-latest"),
+                (".accounts.youtube.com", "accounts-only")
+            ]
+        );
     }
 
     #[tokio::test]

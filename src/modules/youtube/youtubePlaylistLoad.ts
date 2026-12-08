@@ -110,7 +110,7 @@ async function previewAgainstCache(
 async function previewWithoutCache(loader: YouTubePlaylistLoader): Promise<YouTubePlaylistPreviewStep> {
   // 首屏拿不到不算失败，接着按全量再试一次
   const preview = await loader.fetchDetail(1).catch(() => null)
-  if (!preview || preview.tracks.length === 0) return { previewShown: false }
+  if (!preview || (preview.tracks.length === 0 && !preview.confirmedEmpty)) return { previewShown: false }
   loader.showRemote(preview, preview.incomplete)
   return preview.incomplete ? { previewShown: true } : { result: { outcome: 'preview-complete' } }
 }

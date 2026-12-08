@@ -157,6 +157,8 @@ assert.doesNotMatch(exploreSource, /artist: item\.subtitle/)
 assert.match(exploreSource, /watch\(\(\) => recommend\.youtubeCatalogRevision, \(\) => \{[\s\S]*?resetYoutubeDiscoveryShelves\(\)\n\s*if \(activeTab\.value !== 'youtube'\) return/)
 assert.match(exploreSource, /function resetYoutubeDiscoveryShelves\(\) \{\n\s*discoveryRequestIds\.youtube\+\+\n\s*youtubeDiscoveryShelves\.value = \[\]/)
 assert.match(exploreSource, /if \(requestId === discoveryRequestIds\[platform\]\) target\.value = /)
+// 清空搜索词回到发现状态时补载已作废的货架
+assert.match(exploreSource, /searchStore\.clear\(\)\n[^\n]*\n\s*if \(activeTab\.value === 'youtube'\) void loadYoutubeDiscovery\(\)/)
 
 const browseEndpoint = (browseId, pageType) => ({ browseId, browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType } } })
 const parsed = parseYouTubeHomeFeed({ contents: { sectionListRenderer: { contents: [{ musicCarouselShelfRenderer: {

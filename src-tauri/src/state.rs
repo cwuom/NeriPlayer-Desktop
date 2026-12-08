@@ -87,10 +87,18 @@ struct ClientSet {
     /// 与 api 代理设置分别相同、只走 HTTP/1.1
     http1: [reqwest::Client; 2],
     hls: [reqwest::Client; 2],
+    /// YouTube 游客请求专用：独立 Jar，不带共享 Jar 里的登录 Cookie。
+    /// 登出或换号前发出的响应晚到时会把登录 Cookie 写回共享 Jar，游客请求不能把它们带出去
+    guest_api: [reqwest::Client; 2],
+    guest_http1: [reqwest::Client; 2],
 }
 
 impl ClientSet {
-    fn build(jar: &Arc<reqwest::cookie::Jar>, direct: bool) -> Result<Self, reqwest::Error> {
+    fn build(
+        jar: &Arc<reqwest::cookie::Jar>,
+        guest_jar: &Arc<reqwest::cookie::Jar>,
+        direct: bool,
+    ) -> Result<Self, reqwest::Error> {
         let pair = |build: &dyn Fn(bool) -> Result<reqwest::Client, reqwest::Error>| {
             Ok::<_, reqwest::Error>([build(direct)?, build(!direct)?])
         };
@@ -99,6 +107,8 @@ impl ClientSet {
             sync: pair(&build_sync_http)?,
             http1: pair(&|direct| build_http1_client(jar.clone(), direct))?,
             hls: pair(&build_hls_http)?,
+            guest_api: pair(&|direct| build_api_client(guest_jar.clone(), direct))?,
+            guest_http1: pair(&|direct| build_http1_client(guest_jar.clone(), direct))?,
         })
     }
 }
@@ -106,6 +116,7 @@ impl ClientSet {
 /// 按当前网络路由建好的客户端；路由变了整套一起换
 struct HttpClients {
     jar: Arc<reqwest::cookie::Jar>,
+    guest_jar: Arc<reqwest::cookie::Jar>,
     /// 当前生效的代理与 DoH 设置
     route: Mutex<NetworkRoute>,
     clients: parking_lot::RwLock<ClientSet>,
@@ -114,10 +125,12 @@ struct HttpClients {
 impl HttpClients {
     fn new(jar: Arc<reqwest::cookie::Jar>) -> Self {
         let route = NetworkRoute::default();
-        let clients =
-            ClientSet::build(&jar, route.prefers_direct()).expect("Failed to create HTTP clients");
+        let guest_jar = Arc::new(reqwest::cookie::Jar::default());
+        let clients = ClientSet::build(&jar, &guest_jar, route.prefers_direct())
+            .expect("Failed to create HTTP clients");
         Self {
             jar,
+            guest_jar,
             route: Mutex::new(route),
             clients: parking_lot::RwLock::new(clients),
         }
@@ -135,7 +148,7 @@ impl HttpClients {
         }
         network::install(&route);
         // 建客户端放在锁外，不挡住读取方
-        let rebuilt = ClientSet::build(&self.jar, route.prefers_direct());
+        let rebuilt = ClientSet::build(&self.jar, &self.guest_jar, route.prefers_direct());
         // 「哪条路通」是按旧的代理设置得出的，换了设置要重新试
         self.publish(rebuilt, neri_platform::api::transport::forget_routes);
         *current = route;
@@ -172,6 +185,16 @@ impl HttpClients {
             target,
         )
         .with_http1_retry(&clients.http1[0], &clients.http1[1])
+    }
+
+    fn guest_transport(&self, target: &'static str) -> neri_platform::api::transport::FallbackHttp {
+        let clients = self.clients.read();
+        neri_platform::api::transport::FallbackHttp::with_fallback(
+            &clients.guest_api[0],
+            &clients.guest_api[1],
+            target,
+        )
+        .with_http1_retry(&clients.guest_http1[0], &clients.guest_http1[1])
     }
 
     fn media_http(&self, route: Option<&str>) -> reqwest::Client {
@@ -356,6 +379,7 @@ impl AppState {
         neri_platform::api::youtube::client::YouTubeClient::with_transport(
             self.transport("youtube"),
         )
+        .with_guest_transport(self.net.guest_transport("youtube-guest"))
     }
 
     pub fn bilibili(&self) -> neri_platform::api::bilibili::client::BiliClient {
@@ -466,7 +490,7 @@ mod tests {
     #[test]
     fn routes_are_forgotten_before_readers_can_reach_the_new_clients() {
         let clients = clients();
-        let rebuilt = ClientSet::build(&clients.jar, false);
+        let rebuilt = ClientSet::build(&clients.jar, &clients.guest_jar, false);
         let forgotten = std::cell::Cell::new(false);
 
         clients.publish(rebuilt, || {
@@ -567,7 +591,12 @@ mod tests {
         const HTTP1_ONLY: &[u8] = b"\x00\x10\x00\x0b\x00\x09\x08http/1.1";
         const H2_OR_HTTP1: &[u8] = b"\x00\x10\x00\x0e\x00\x0c\x02h2\x08http/1.1";
         // 只看直连一侧：另一侧跟随系统代理，本机设了代理时连不到本地服务
-        let set = ClientSet::build(&Arc::new(reqwest::cookie::Jar::default()), true).unwrap();
+        let set = ClientSet::build(
+            &Arc::new(reqwest::cookie::Jar::default()),
+            &Arc::new(reqwest::cookie::Jar::default()),
+            true,
+        )
+        .unwrap();
         for client in [&set.hls[0], &set.http1[0]] {
             let hello = client_hello(client).await;
             assert!(contains(&hello, HTTP1_ONLY), "{hello:?}");
@@ -582,6 +611,42 @@ mod tests {
             assert!(text.contains("redirect_policy"), "{text}");
             assert!(!text.contains("cookie_store"), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn youtube_guest_clients_never_carry_shared_login_cookies() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let size = socket.read(&mut request).await.unwrap();
+                requests.push(String::from_utf8_lossy(&request[..size]).to_ascii_lowercase());
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            requests
+        });
+        // 晚到的响应把登录 Cookie 写进了共享 Jar
+        let shared = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        shared.add_cookie_str("SID=login", &origin.parse::<reqwest::Url>().unwrap());
+        let net = super::HttpClients::new(shared);
+
+        net.guest_transport("youtube-guest")
+            .send(|client| client.get(&origin))
+            .await
+            .unwrap();
+        net.transport("youtube")
+            .send(|client| client.get(&origin))
+            .await
+            .unwrap();
+        let requests = server.await.unwrap();
+        assert!(!requests[0].contains("cookie:"));
+        assert!(requests[1].contains("sid=login"));
     }
 
     #[tokio::test]

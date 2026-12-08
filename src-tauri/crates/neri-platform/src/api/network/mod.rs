@@ -7,7 +7,6 @@
 mod dns;
 mod proxy;
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -70,18 +69,30 @@ impl Installed {
         })
     }
 
-    /// 每次安装都换一份空缓存，旧解析器或旧代理下得到的地址不会带到新配置
+    /// 每次安装都换一份空缓存和空的系统代理主机记录，旧解析器或旧代理下得到的结论不会带到新配置；
+    /// 代理主机只在走那个代理的路由上绕开 DoH，直连路由一律走 DoH
     fn with_lookup(
         route: &NetworkRoute,
         lookup: impl Fn(bool) -> Option<Arc<dyn DnsLookup>>,
     ) -> Self {
         let proxy_host = route.proxy.as_ref().map(ProxyEndpoint::host);
-        let resolver = |direct| {
+        // 自定义代理被 reqwest 拒收时 apply_proxy 留用系统代理
+        let system_proxy_hosts = route
+            .proxy
+            .as_ref()
+            .is_none_or(|proxy| proxy.reqwest_proxy().is_err())
+            .then(Arc::default);
+        let resolver = |direct: bool| {
+            let (proxy_host, system_proxy_hosts) = if direct {
+                (None, None)
+            } else {
+                (proxy_host, system_proxy_hosts.clone())
+            };
             lookup(direct).map(|lookup| {
                 Arc::new(NetworkResolver::new(
                     CachingDns::new(lookup),
                     proxy_host,
-                    is_system_proxy_host,
+                    system_proxy_hosts,
                 ))
             })
         };
@@ -93,16 +104,16 @@ impl Installed {
 
     fn configure(&self, builder: ClientBuilder, direct: bool) -> ClientBuilder {
         let builder = apply_proxy(builder, self.proxy.as_ref(), direct);
-        match &self.resolvers[usize::from(direct)] {
-            Some(resolver) => builder.dns_resolver(resolver.clone()),
-            None => builder,
-        }
+        let Some(resolver) = &self.resolvers[usize::from(direct)] else {
+            return builder;
+        };
+        resolver.record_system_proxy_hosts();
+        builder.dns_resolver(resolver.clone())
     }
 }
 
 static INSTALLED: LazyLock<RwLock<Arc<Installed>>> = LazyLock::new(RwLock::default);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static SYSTEM_PROXY_HOSTS: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(RwLock::default);
 
 /// 安装新的路由；之后构造的客户端生效，[`RouteScoped`] 缓存的客户端在下次取用时重建
 pub fn install(route: &NetworkRoute) {
@@ -130,7 +141,6 @@ fn apply_proxy(
         return builder.no_proxy();
     }
     let Some(proxy) = proxy else {
-        record_system_proxy_hosts();
         return builder;
     };
     match proxy.reqwest_proxy() {
@@ -140,46 +150,6 @@ fn apply_proxy(
             builder
         }
     }
-}
-
-/// 向系统代理设置问代理主机用的目标：保留域名之外再加文档保留地址（RFC 5737 / RFC 3849），
-/// 排除列表按域名排除了 `.invalid` 时仍能问出来；全部排除只能是 `*`，那时本来就不走代理
-const SYSTEM_PROXY_PROBES: [&str; 6] = [
-    "http://neriplayer.invalid/",
-    "https://neriplayer.invalid/",
-    "http://192.0.2.1/",
-    "https://192.0.2.1/",
-    "http://[2001:db8::1]/",
-    "https://[2001:db8::1]/",
-];
-
-/// 记下 reqwest 跟随系统时会用的代理主机：解析它们要走系统 DNS，对齐 Android 的 systemProxyHosts
-fn record_system_proxy_hosts() {
-    remember_intercepted_proxy_hosts(&hyper_util::client::proxy::matcher::Matcher::from_system());
-}
-
-fn remember_intercepted_proxy_hosts(matcher: &hyper_util::client::proxy::matcher::Matcher) {
-    for probe in SYSTEM_PROXY_PROBES {
-        let Ok(uri) = probe.parse::<http::Uri>() else {
-            continue;
-        };
-        if let Some(intercept) = matcher.intercept(&uri) {
-            remember_proxy_host(intercept.uri());
-        }
-    }
-}
-
-fn remember_proxy_host(uri: &http::Uri) {
-    if let Some(host) = uri.host() {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        if !SYSTEM_PROXY_HOSTS.read().contains(&host) {
-            SYSTEM_PROXY_HOSTS.write().insert(host);
-        }
-    }
-}
-
-fn is_system_proxy_host(host: &str) -> bool {
-    SYSTEM_PROXY_HOSTS.read().contains(host)
 }
 
 /// 跟随路由代次缓存的值：代理或 DoH 变化后，下一次取用时重建
