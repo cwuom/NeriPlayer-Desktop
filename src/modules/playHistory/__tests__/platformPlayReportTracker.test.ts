@@ -176,6 +176,29 @@ describe('PlatformPlayReportTracker', () => {
     expect(finished(tracker.onSongChanged(song(2))).listenedMs).toBe(10_000)
   })
 
+  it('time before the first progress of a session only counts as far as the song advanced', () => {
+    tracker.onSongChanged(song(1))
+    tracker.onPlayingChanged(true)
+    // 第一次进度到达前墙钟走了 60 秒，歌只播到第 1 秒
+    advance(60_000)
+    tracker.onProgress(1_000)
+    advance(20_000)
+    tracker.onProgress(21_000)
+
+    expect(finished(tracker.onSongChanged(song(2))).listenedMs).toBe(21_000)
+  })
+
+  it('a session resumed mid-song keeps the time listened before its first progress', () => {
+    tracker.onSongChanged(song(1))
+    tracker.onPlayingChanged(true)
+    advance(2_000)
+    tracker.onProgress(120_000)
+    advance(10_000)
+    tracker.onProgress(130_000)
+
+    expect(finished(tracker.onSongChanged(song(2))).listenedMs).toBe(12_000)
+  })
+
   it('progress events that pause briefly or run faster than the clock still count wall time', () => {
     tracker.onSongChanged(song(1))
     tracker.onPlayingChanged(true)

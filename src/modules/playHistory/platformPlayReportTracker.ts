@@ -150,8 +150,9 @@ export class PlatformPlayReportTracker<T> {
     const start = this.segmentStartMs
     if (start === null) return
     const elapsed = this.now() - start
-    const startPosition = this.segmentStartPositionMs
-    const advanced = startPosition === null || this.lastPositionMs === null ? null : Math.max(0, this.lastPositionMs - startPosition)
+    // 会话第一段没有起点进度，按从 0 开始估算推进量的上限，首个进度到达前空等的时间同样不算
+    const startPosition = this.segmentStartPositionMs ?? 0
+    const advanced = this.lastPositionMs === null ? null : Math.max(0, this.lastPositionMs - startPosition)
     // 唤醒后这一段只按进度实际推进的时长计，睡着的那段不算收听
     const listened = advanced !== null && elapsed - advanced > CLOCK_JUMP_TOLERANCE_MS ? advanced : elapsed
     if (listened > 0) this.listenedMs += listened

@@ -6,7 +6,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
 
 // 播放记录同步开关跟账号放在一起（对齐 Android SettingsPlayHistorySyncCard）；
-// 未登录的平台只展示不可操作的开关，避免以为已经开始同步
+// 未登录的平台不能开启，避免以为已经开始同步；登出前开着的仍可以关掉，免得重新登录后自动恢复上报
 const { t } = useI18n()
 const auth = useAuthStore()
 const { neteasePlayHistorySyncEnabled, biliPlayHistorySyncEnabled } = storeToRefs(useSettingsStore())
@@ -43,7 +43,7 @@ const switches = computed(() => [
       <div class="setting-desc">{{ item.signedIn ? item.desc : t('settings.play_history_sync_sign_in_required') }}</div>
     </div>
     <label class="m3-switch">
-      <input v-model="item.model.value" type="checkbox" :disabled="!item.signedIn" :aria-label="item.title" />
+      <input v-model="item.model.value" type="checkbox" :disabled="!item.signedIn && !item.model.value" :aria-label="item.title" />
       <span class="track"><span class="thumb"></span></span>
     </label>
   </div>
