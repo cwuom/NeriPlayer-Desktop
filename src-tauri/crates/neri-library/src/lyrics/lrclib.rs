@@ -34,10 +34,17 @@ pub fn normalize(record: LrcLibResult) -> Option<LrcLibLyrics> {
         .as_deref()
         .map(parser::parse_lrc)
         .unwrap_or_default();
-    let collapsed = has_collapsed_timeline(&synced_lines);
+    // 单独占一个时刻的署名会让塌缩的正文看起来有两个时间戳；按匹配时同样去掉署名后再判
+    let body_lines = sanitize::sanitize_matched_lines(
+        synced_lines.clone(),
+        &record.track_name,
+        &record.artist_name,
+        "",
+    );
+    let collapsed = has_collapsed_timeline(&body_lines);
     let recovered = (record.plain_lyrics.is_none() && collapsed)
         .then(|| {
-            synced_lines
+            body_lines
                 .iter()
                 .map(|line| line.text.trim())
                 .filter(|text| !text.is_empty())
@@ -399,6 +406,19 @@ mod tests {
             Some("First line\nSecond line\nThird line")
         );
         assert!(found.plain_recovered, "从塌缩时间轴恢复的纯文本要标出来");
+
+        // 署名单独一个时刻、正文全挤在同一时刻：去掉署名后仍算塌缩
+        let credited = "[00:00.00]作词：某人\n[00:01.00]First line\n[00:01.00]Second line\n[00:01.00]Third line";
+        let (client, _) = fixture(&[&record("Hello", "Artist One", 180, credited)]);
+        let found = get_lyrics(&client, "Hello", "Artist One", 180)
+            .await
+            .unwrap();
+        assert_eq!(found.synced, None);
+        assert_eq!(
+            found.plain.as_deref(),
+            Some("First line\nSecond line\nThird line")
+        );
+        assert!(found.plain_recovered);
 
         let progressing = "[00:00.00]First line\n[00:12.50]Second line\n[00:25.00]Third line";
         let (client, _) = fixture(&[&record("Hello", "Artist One", 180, progressing)]);
