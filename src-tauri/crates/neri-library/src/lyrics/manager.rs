@@ -7,7 +7,6 @@ use crate::lyrics::matcher::{
     self, LyricMatcher, MatchConfidence, MatchRequest, MatchSource, RankedMatch,
 };
 use crate::lyrics::parser::{self, LyricLine};
-use crate::lyrics::sanitize;
 use crate::lyrics::{FetchedLyrics, LyricSource, QqSongLyrics};
 use neri_common::error::AppResult;
 use neri_platform::api::lrclib::LrcLibClient;
@@ -895,16 +894,9 @@ fn youtube_lrclib_lines(
         .as_deref()
         .map(parser::parse_lrc)
         .filter(|lines| !lines.is_empty());
-    let overflowing = synced.as_ref().is_some_and(|lines| {
-        // 与自动匹配量同一份歌词：制作人员、宣传语行常打在歌曲结束之后，先去掉再看时间轴
-        let measured = sanitize::sanitize_matched_lines(
-            lines.clone(),
-            &found.track_name,
-            &found.artist_name,
-            "",
-        );
-        matcher::lrc_timeline_overflows(target_duration_ms, &measured)
-    });
+    let overflowing = synced
+        .as_ref()
+        .is_some_and(|lines| lrclib::synced_timeline_overflows(found, lines, target_duration_ms));
     if let Some(lines) = synced.filter(|_| !overflowing) {
         return (Some(lines), None);
     }

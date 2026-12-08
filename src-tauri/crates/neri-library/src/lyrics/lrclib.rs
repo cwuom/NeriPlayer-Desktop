@@ -1,7 +1,10 @@
 //! LRCLIB 自动取词：记录归一、查询变体和身份校验，对齐 Android LrcLibLyricsRepository
 
-use super::matcher::{duration_compatible, has_collapsed_timeline, is_reliable_identity};
-use super::parser;
+use super::matcher::{
+    duration_compatible, has_collapsed_timeline, is_reliable_identity, lrc_timeline_overflows,
+};
+use super::parser::{self, LyricLine};
+use super::sanitize;
 use neri_common::error::AppResult;
 use neri_platform::api::lrclib::{LrcLibClient, LrcLibResult};
 use regex::Regex;
@@ -95,7 +98,7 @@ pub async fn get_lyrics(
     None
 }
 
-/// 搜索最多两个查询词；每次只收身份和时长都对得上的，有同步歌词的优先，再挑时长最接近的
+/// 搜索最多两个查询词；每次只收身份和时长都对得上的，按 lookup_rank 分档，同档挑时长最接近的
 pub async fn search_lyrics(
     client: &LrcLibClient,
     title: &str,
@@ -123,9 +126,9 @@ pub async fn search_lyrics(
             .filter(|found| is_compatible(found, title, artist, duration_secs))
             .collect::<Vec<_>>();
         // 稳定排序，条件相同时保留 LRCLIB 的返回顺序
-        matches.sort_by_key(|found| {
+        matches.sort_by_cached_key(|found| {
             (
-                found.synced.is_none(),
+                lookup_rank(found, expected_ms),
                 found.duration_ms.abs_diff(expected_ms),
             )
         });
@@ -150,6 +153,29 @@ pub async fn search_candidates(
         .into_iter()
         .filter_map(normalize)
         .collect())
+}
+
+/// 同步歌词的时间轴越过歌曲时长时，这条记录多半是加长版、现场版，自动匹配会因此淘汰它
+pub(super) fn synced_timeline_overflows(
+    found: &LrcLibLyrics,
+    lines: &[LyricLine],
+    expected_ms: u64,
+) -> bool {
+    // 与自动匹配量同一份歌词：制作人员、宣传语行常打在歌曲结束之后，先去掉再看时间轴
+    let measured =
+        sanitize::sanitize_matched_lines(lines.to_vec(), &found.track_name, &found.artist_name, "");
+    lrc_timeline_overflows(expected_ms, &measured)
+}
+
+/// 搜索只留一条记录，得在挑之前就排除越界的同步歌词，否则时长更近的越界记录会挤掉可用的那条。
+/// 分档与 YouTube 取词的先后一致：可用的同步歌词，记录自带的纯文本，只能兜底的（越界、塌缩恢复）
+fn lookup_rank(found: &LrcLibLyrics, expected_ms: u64) -> u8 {
+    match found.synced.as_deref().map(parser::parse_lrc) {
+        Some(lines) if !synced_timeline_overflows(found, &lines, expected_ms) => 0,
+        Some(_) => 2,
+        None if found.plain_recovered => 2,
+        None => 1,
+    }
 }
 
 fn is_compatible(found: &LrcLibLyrics, title: &str, artist: &str, duration_secs: u64) -> bool {
@@ -516,6 +542,55 @@ mod tests {
         );
         assert_eq!(found.duration_ms, 182_000);
         assert_eq!(requested(&requests, "q"), ["Signal Artist One"]);
+    }
+
+    #[tokio::test]
+    async fn search_skips_a_closer_record_whose_timeline_overruns_the_track() {
+        let body = format!(
+            "[{},{},{}]",
+            record(
+                "Signal",
+                "Artist One",
+                180,
+                "[00:01.00]Extended intro\n[05:30.00]Extended outro"
+            ),
+            serde_json::json!({"trackName":"Signal","artistName":"Artist One","duration":180,"plainLyrics":"Plain lyrics"}),
+            record(
+                "Signal",
+                "Artist One",
+                181,
+                "[00:01.00]Usable intro\n[02:50.00]Usable outro"
+            ),
+        );
+        let (client, _) = fixture(&[&body]);
+        let found = search_lyrics(&client, "Signal", "Artist One", 180)
+            .await
+            .unwrap();
+        assert_eq!(
+            found.synced.as_deref(),
+            Some("[00:01.00]Usable intro\n[02:50.00]Usable outro"),
+            "时长更近的记录时间轴越界时，选时间轴可用的同步歌词"
+        );
+
+        let only_overflowing_and_plain = format!(
+            "[{},{}]",
+            record(
+                "Signal",
+                "Artist One",
+                180,
+                "[00:01.00]Extended intro\n[05:30.00]Extended outro"
+            ),
+            serde_json::json!({"trackName":"Signal","artistName":"Artist One","duration":182,"plainLyrics":"Plain lyrics"}),
+        );
+        let (client, _) = fixture(&[&only_overflowing_and_plain]);
+        let found = search_lyrics(&client, "Signal", "Artist One", 180)
+            .await
+            .unwrap();
+        assert_eq!(
+            found.plain.as_deref(),
+            Some("Plain lyrics"),
+            "越界的同步歌词只能兜底，排在记录自带的纯文本之后"
+        );
     }
 
     #[tokio::test]
