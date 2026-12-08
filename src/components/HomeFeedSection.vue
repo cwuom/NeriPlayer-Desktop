@@ -11,6 +11,8 @@ const props = defineProps<{
   title?: string
   /** 并排榜单使用的单列紧凑样式 */
   compact?: boolean
+  /** 返回 true 的卡片用圆形头像（歌手） */
+  roundCover?: (playlist: HomePlaylist) => boolean
 }>()
 const emit = defineEmits<{
   retry: []
@@ -70,6 +72,7 @@ onUnmounted(() => resizeObserver?.disconnect())
   <section ref="sectionRef" class="home-feed-section" :data-home-source="definition.key">
     <div class="feed-header">
       <h2 class="feed-title"><span class="material-symbols-rounded">{{ definition.icon }}</span>{{ definition.titleKey ? t(definition.titleKey) : title }}</h2>
+      <slot name="actions" />
       <div v-if="definition.kind === 'songs' && pageCount > 1" class="feed-pages">
         <button :disabled="page === 0" :aria-label="t('home.previous_page')" @click="page--"><span class="material-symbols-rounded">chevron_left</span></button>
         <button :disabled="page >= pageCount - 1" :aria-label="t('home.next_page')" @click="page++"><span class="material-symbols-rounded">chevron_right</span></button>
@@ -98,8 +101,8 @@ onUnmounted(() => resizeObserver?.disconnect())
     </div>
     <div v-else-if="hasItems" ref="playlistRowRef" class="feed-playlists" @scroll.passive="updatePlaylistEdges">
       <button v-for="(playlist, index) in section.playlists" :key="playlist.id + ':' + index" type="button" class="feed-playlist" @click="emit('playlist', playlist)" @contextmenu.prevent="emit('playlistMenu', $event, playlist)">
-        <div class="playlist-image">
-          <span class="material-symbols-rounded">queue_music</span>
+        <div class="playlist-image" :class="{ round: roundCover?.(playlist) }">
+          <span class="material-symbols-rounded">{{ roundCover?.(playlist) ? 'person' : 'queue_music' }}</span>
           <BilibiliCoverImage v-if="playlist.coverUrl" :src="playlist.coverUrl" :alt="playlist.name" loading="lazy" />
           <span v-if="playlist.playCount > 0" class="playlist-plays">{{ playCountFormat.format(playlist.playCount) }}</span>
         </div>
@@ -145,6 +148,7 @@ onUnmounted(() => resizeObserver?.disconnect())
 .feed-playlist { min-width: 0; align-self: start; text-align: left; border-radius: var(--radius-md); }
 .playlist-image { position: relative; display: grid; place-items: center; aspect-ratio: 1; overflow: hidden; border-radius: var(--radius-md); background: var(--md-surface-variant); box-shadow: var(--shadow-1), inset 0 0 0 1px var(--hairline); transition: transform 220ms var(--ease-emphasized), box-shadow 220ms var(--ease-emphasized); }
 .feed-playlist:hover .playlist-image { transform: translateY(-3px); box-shadow: var(--shadow-2); }
+.playlist-image.round { border-radius: 50%; }
 .playlist-image > .material-symbols-rounded { font-size: 32px; opacity: 0.4; }
 .playlist-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .playlist-plays { position: absolute; top: 8px; right: 8px; padding: 2px 8px; border-radius: var(--radius-full); background: rgba(0, 0, 0, 0.38); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); color: white; font-size: var(--fs-11); font-weight: 600; font-variant-numeric: tabular-nums; }

@@ -38,6 +38,7 @@ import { biliLibraryCategoryOf, biliPlaylistKindOf, type BiliLibraryCategory } f
 import type { PlaylistInfo } from '@/stores/recommend'
 import { platformPlaylistFavoriteTarget } from '@/modules/library/playlistFavorite'
 import { usePlatformPlaylistSync } from '@/components/library/usePlatformPlaylistSync'
+import { useBiliWatchLaterEntry } from '@/components/library/useBiliWatchLaterEntry'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -253,6 +254,13 @@ function openBiliPlaylist(bpl: PlaylistInfo) {
   const target = biliRouteOf(bpl)
   if (target) void router.push(target)
   else toast.show(t('player.load_failed'), 'error')
+}
+
+// 稍后再看是账号级入口：钉在标签顶部，和 Android 一样不进首页使用记录、不能收藏成歌单
+const biliWatchLaterRoute = useBiliWatchLaterEntry()
+
+function openBiliWatchLater() {
+  if (biliWatchLaterRoute.value) void router.push(biliWatchLaterRoute.value)
 }
 
 function openBiliPlaylistMenu(event: MouseEvent, bpl: PlaylistInfo) {
@@ -868,6 +876,25 @@ onUnmounted(() => {
           :status="recommend.userPlaylistsStatus.bilibili"
           @retry="recommend.fetchUserPlaylists('bilibili')"
         />
+      </div>
+
+      <div
+        v-if="biliWatchLaterRoute && !tabQuery.trim()"
+        class="playlist-item"
+        role="button"
+        tabindex="0"
+        @click="openBiliWatchLater"
+        @keydown.enter="openBiliWatchLater"
+        @keydown.space.prevent="openBiliWatchLater"
+      >
+        <div class="pl-icon bilibili">
+          <span class="material-symbols-rounded filled" style="font-size: 22px">watch_later</span>
+        </div>
+        <div class="pl-info">
+          <div class="pl-name">{{ t('library.bili_watch_later') }}</div>
+          <div class="pl-count">{{ t('library.bili_watch_later_hint') }}</div>
+        </div>
+        <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
       </div>
 
       <Transition name="fade" mode="out-in">

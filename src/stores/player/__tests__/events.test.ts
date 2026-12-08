@@ -5,6 +5,7 @@ type EventHandler = (event: { payload: unknown }) => unknown
 
 const listeners = new Map<string, EventHandler>()
 const invoke = vi.fn()
+const reportRejectedPlaybackStream = vi.fn()
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (event: string, handler: EventHandler) => {
@@ -17,16 +18,23 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: unknown) => invoke(command, args),
 }))
 
+vi.mock('@/modules/playback/playbackSource', () => ({
+  reportRejectedPlaybackStream: (...args: unknown[]) => reportRejectedPlaybackStream(...args),
+}))
+
+import type { TrackInfo } from '@/types/track'
 import { createPlayerEvents, type PlayerEventsContext } from '../events'
 
-function setup(options: { playing: boolean, currentRequest: number }) {
+function setup(options: { playing: boolean, currentRequest: number, track?: TrackInfo, streamUrl?: string }) {
   const isPlaying = ref(options.playing)
   const commandSequence = ref(0)
   const pause = vi.fn(async () => {})
   const markNeedsReload = vi.fn()
+  const recoverStalledPlayback = vi.fn()
   const noop = () => {}
   const ctx: PlayerEventsContext = {
-    currentTrack: ref(null),
+    currentTrack: ref(options.track ?? null),
+    currentStreamUrl: ref(options.streamUrl ?? null),
     isPlaying,
     audioLevel: ref(0),
     beatImpulse: ref(0),
@@ -43,7 +51,7 @@ function setup(options: { playing: boolean, currentRequest: number }) {
     commitBackendPosition: noop,
     maybeAutoSkipBiliVideoInterval: () => false,
     maybePersistProgress: noop,
-    recoverStalledPlayback: noop,
+    recoverStalledPlayback,
     handleTrackEnded: async () => {},
     resume: vi.fn(async () => {}),
     pause,
@@ -53,7 +61,7 @@ function setup(options: { playing: boolean, currentRequest: number }) {
     seekTo: vi.fn(async () => {}),
   }
   createPlayerEvents(ctx).initEvents()
-  return { pause, isPlaying, commandSequence, markNeedsReload }
+  return { pause, isPlaying, commandSequence, markNeedsReload, recoverStalledPlayback }
 }
 
 function flushPromises() {
@@ -172,5 +180,48 @@ describe('player events: output device removed', () => {
     expect(markNeedsReload).not.toHaveBeenCalled()
     await listeners.get('player:output-session-lost')?.({ payload: { requestGeneration: 7 } })
     expect(markNeedsReload).toHaveBeenCalledOnce()
+  })
+})
+
+describe('player events: playback stalled', () => {
+  const track: TrackInfo = {
+    id: 'youtube:fixture-video',
+    title: 'fixture',
+    artist: 'fixture',
+    album: '',
+    durationMs: 180_000,
+    coverUrl: '',
+    audioUrl: '',
+    source: 'youtube',
+  }
+  const streamUrl = 'https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&pot=fixture'
+
+  beforeEach(() => {
+    listeners.clear()
+    reportRejectedPlaybackStream.mockReset()
+  })
+
+  it('hands a stream the remote forbade back to the resolver before retrying', async () => {
+    const { recoverStalledPlayback } = setup({ playing: true, currentRequest: 7, track, streamUrl })
+    await listeners.get('player:playback-stalled')?.({
+      payload: { positionMs: 52_000, requestGeneration: 7, forbidden: true },
+    })
+    expect(reportRejectedPlaybackStream).toHaveBeenCalledWith(track, streamUrl)
+    expect(recoverStalledPlayback).toHaveBeenCalledWith(52_000)
+    expect(reportRejectedPlaybackStream.mock.invocationCallOrder[0])
+      .toBeLessThan(recoverStalledPlayback.mock.invocationCallOrder[0])
+  })
+
+  it('retries an ordinary stall without reporting the stream', async () => {
+    const { recoverStalledPlayback } = setup({ playing: true, currentRequest: 7, track, streamUrl })
+    await listeners.get('player:playback-stalled')?.({
+      payload: { positionMs: 1_000, requestGeneration: 7, forbidden: false },
+    })
+    await listeners.get('player:playback-stalled')?.({
+      payload: { positionMs: 2_000, requestGeneration: 6, forbidden: true },
+    })
+    expect(reportRejectedPlaybackStream).not.toHaveBeenCalled()
+    expect(recoverStalledPlayback).toHaveBeenCalledOnce()
+    expect(recoverStalledPlayback).toHaveBeenCalledWith(1_000)
   })
 })

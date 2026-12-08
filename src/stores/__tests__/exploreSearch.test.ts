@@ -1,6 +1,8 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useExploreSearchStore, type ExploreItem, type ExploreSong } from '@/stores/exploreSearch'
+import {
+  EXPLORE_KINDS, exploreKindsFor, useExploreSearchStore, youtubePageStep, type ExploreItem, type ExploreSong,
+} from '@/stores/exploreSearch'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
 const mocks = vi.hoisted(() => ({
@@ -23,6 +25,28 @@ function page(items: ExploreItem[], hasMore: boolean) {
 }
 
 const ids = (items: ExploreItem[]) => items.map(item => (item.kind === 'notice' ? `notice:${item.reason}` : item.id))
+
+describe('exploreKindsFor', () => {
+  // 对齐 Android ExploreScreen：隐藏 MV 时 YouTube 不提供视频分类，B 站的视频分类不受影响
+  it('drops only the YouTube video kind when music videos are hidden', () => {
+    expect(exploreKindsFor('youtube', false)).toEqual(EXPLORE_KINDS.youtube)
+    expect(exploreKindsFor('youtube', true)).toEqual(['songs', 'albums', 'featured_playlists', 'community_playlists', 'creators'])
+    expect(exploreKindsFor('bilibili', true)).toEqual(EXPLORE_KINDS.bilibili)
+    expect(exploreKindsFor('netease', true)).toEqual(EXPLORE_KINDS.netease)
+  })
+})
+
+describe('youtubePageStep', () => {
+  // 有新条目就停下等滚动，滤空的页才自动接着翻，连续 3 个空页或没有下一页时到头
+  it('keeps paging only past empty pages while the server has more and the empty-page limit is not reached', () => {
+    expect(youtubePageStep(true, 2, 1)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: false })
+    expect(youtubePageStep(true, 0, 0)).toEqual({ emptyPages: 1, hasMore: true, keepPaging: true })
+    expect(youtubePageStep(true, 0, 1)).toEqual({ emptyPages: 2, hasMore: true, keepPaging: true })
+    expect(youtubePageStep(true, 0, 2)).toEqual({ emptyPages: 3, hasMore: false, keepPaging: false })
+    expect(youtubePageStep(false, 0, 0)).toEqual({ emptyPages: 1, hasMore: false, keepPaging: false })
+    expect(youtubePageStep(false, 3, 0)).toEqual({ emptyPages: 0, hasMore: false, keepPaging: false })
+  })
+})
 
 describe('exploreSearch store', () => {
   let router: ReturnType<typeof createInvokeRouter>
@@ -76,6 +100,21 @@ describe('exploreSearch store', () => {
 
       await store.loadMore('link', 'songs', ' https://b23.tv/abc ')
       expect(router.calls.map(call => call.command)).toEqual(['resolve_share_link'])
+    })
+
+    it('drops a share link that resolves after a newer search started', async () => {
+      const slow = deferred<unknown>()
+      router.on('resolve_share_link', () => slow.promise)
+      router.on('explore_search', () => page([song('new')], false))
+      const store = useExploreSearchStore()
+
+      const older = store.search('link', 'songs', 'https://b23.tv/old')
+      await store.search('netease', 'songs', 'new')
+      slow.resolve({ kind: 'notice', reason: 'stale' })
+      await older
+
+      expect(ids(store.items)).toEqual(['new'])
+      expect(store.isSearching).toBe(false)
     })
 
     it('replaces stale results with an error message when the request fails', async () => {
@@ -236,6 +275,102 @@ describe('exploreSearch store', () => {
       await searching
       expect(ids(store.items)).toEqual(['a'])
       expect(store.hasMore).toBe(true)
+    })
+
+    it('pages YouTube by handing back the opaque cursor of the previous page', async () => {
+      const ytSong = (id: string): ExploreSong => ({ ...song(id), source: 'youtube' })
+      router.on('explore_search',
+        () => ({ ...page([ytSong('1')], true), cursor: 'cursor-2' }),
+        () => ({ ...page([ytSong('2')], true), cursor: 'cursor-3' }),
+        () => page([ytSong('3')], false))
+      const store = useExploreSearchStore()
+      await store.search('youtube', 'albums', 'q')
+
+      await store.loadMore('youtube', 'albums', 'q')
+      await store.loadMore('youtube', 'albums', 'q')
+
+      expect(router.callsOf('explore_search').map(call => call.args)).toEqual([
+        { platform: 'youtube', kind: 'albums', query: 'q', page: 1 },
+        { platform: 'youtube', kind: 'albums', query: 'q', page: 2, cursor: 'cursor-2' },
+        { platform: 'youtube', kind: 'albums', query: 'q', page: 3, cursor: 'cursor-3' },
+      ])
+      expect(ids(store.items)).toEqual(['1', '2', '3'])
+      expect(store.hasMore).toBe(false)
+    })
+
+    // 对齐 Android ExploreViewModel：YouTube 只按游标判断还有没有下一页，过滤滤空的页不能把翻页停掉
+    it('keeps paging YouTube past pages emptied by the content filter', async () => {
+      const ytSong = (id: string): ExploreSong => ({ ...song(id), source: 'youtube' })
+      router.on('explore_search',
+        () => ({ ...page([ytSong('1')], true), cursor: 'cursor-2' }),
+        () => ({ ...page([], true), cursor: 'cursor-3' }),
+        () => ({ ...page([ytSong('1')], true), cursor: 'cursor-4' }),
+        () => ({ ...page([ytSong('2')], true), cursor: 'cursor-5' }))
+      const store = useExploreSearchStore()
+      await store.search('youtube', 'songs', 'q')
+
+      await store.loadMore('youtube', 'songs', 'q')
+
+      expect(router.callsOf('explore_search').map(call => call.args?.cursor)).toEqual([
+        undefined, 'cursor-2', 'cursor-3', 'cursor-4',
+      ])
+      expect(ids(store.items)).toEqual(['1', '2'])
+      expect(store.hasMore).toBe(true)
+      expect(store.isLoadingMore).toBe(false)
+    })
+
+    it('stops YouTube paging after a run of empty pages or at the last cursor', async () => {
+      const ytSong = (id: string): ExploreSong => ({ ...song(id), source: 'youtube' })
+      router.on('explore_search',
+        () => ({ ...page([ytSong('1')], true), cursor: 'c' }),
+        () => ({ ...page([], true), cursor: 'c' }))
+      const store = useExploreSearchStore()
+      await store.search('youtube', 'songs', 'q')
+
+      await store.loadMore('youtube', 'songs', 'q')
+
+      expect(router.callsOf('explore_search')).toHaveLength(4)
+      expect(store.hasMore).toBe(false)
+      expect(ids(store.items)).toEqual(['1'])
+
+      router.set('explore_search', () => ({ ...page([], false) }))
+      await store.search('youtube', 'albums', 'q')
+      expect(store.hasMore).toBe(false)
+      expect(router.callsOf('explore_search')).toHaveLength(5)
+    })
+
+    it('fills an empty first YouTube page from the next cursor instead of showing no results', async () => {
+      const ytSong = (id: string): ExploreSong => ({ ...song(id), source: 'youtube' })
+      router.on('explore_search',
+        () => ({ ...page([], true), cursor: 'cursor-2' }),
+        () => ({ ...page([ytSong('2')], false) }))
+      const store = useExploreSearchStore()
+
+      await store.search('youtube', 'songs', 'q')
+
+      expect(router.callsOf('explore_search').map(call => call.args)).toEqual([
+        { platform: 'youtube', kind: 'songs', query: 'q', page: 1 },
+        { platform: 'youtube', kind: 'songs', query: 'q', page: 2, cursor: 'cursor-2' },
+      ])
+      expect(ids(store.items)).toEqual(['2'])
+      expect(store.hasMore).toBe(false)
+      expect(store.isSearching).toBe(false)
+    })
+
+    it('does not carry a YouTube cursor over to a new search', async () => {
+      router.on('explore_search',
+        () => ({ ...page([song('old')], true), cursor: 'old-cursor' }),
+        () => page([song('new')], true),
+        () => page([song('more')], false))
+      const store = useExploreSearchStore()
+      await store.search('youtube', 'songs', 'old')
+      await store.search('netease', 'songs', 'new')
+
+      await store.loadMore('netease', 'songs', 'new')
+
+      const last = router.callsOf('explore_search').at(-1)?.args
+      expect(last).toEqual({ platform: 'netease', kind: 'songs', query: 'new', page: 2 })
+      expect(last && 'cursor' in last).toBe(false)
     })
 
     it('stops paging after a failed next page but keeps what is already shown', async () => {

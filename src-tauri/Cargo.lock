@@ -3264,6 +3264,7 @@ dependencies = [
  "cbc",
  "chrono",
  "dirs-next",
+ "futures-util",
  "h2",
  "hex",
  "hmac",

@@ -6,13 +6,21 @@ import { createLogger } from '@/utils/logger'
 const log = createLogger('explore-search')
 
 export type ExplorePlatform = 'netease' | 'bilibili' | 'youtube' | 'link'
-export type ExploreKind = 'songs' | 'playlists' | 'artists' | 'videos' | 'creators'
+export type ExploreKind =
+  | 'songs' | 'playlists' | 'artists' | 'videos' | 'creators'
+  | 'albums' | 'featured_playlists' | 'community_playlists'
 
-/// 对齐 Android：网易云可搜歌曲/歌单/歌手，YouTube Music 与 B 站可搜歌曲/视频/创作者
+/// 对齐 Android：网易云可搜歌曲/歌单/歌手，YouTube Music 可搜歌曲/视频/专辑/精选歌单/社区歌单/创作者，B 站可搜歌曲/视频/创作者
 export const EXPLORE_KINDS: Record<Exclude<ExplorePlatform, 'link'>, ExploreKind[]> = {
   netease: ['songs', 'playlists', 'artists'],
-  youtube: ['songs', 'videos', 'creators'],
+  youtube: ['songs', 'videos', 'albums', 'featured_playlists', 'community_playlists', 'creators'],
   bilibili: ['songs', 'videos', 'creators'],
+}
+
+/// 隐藏 MV 时 YouTube 不再提供视频分类，选着它时退回歌曲（对齐 Android ExploreScreen / updateYouTubeBrowseContext）
+export function exploreKindsFor(platform: Exclude<ExplorePlatform, 'link'>, hideYouTubeMusicVideos: boolean): ExploreKind[] {
+  const kinds = EXPLORE_KINDS[platform]
+  return platform === 'youtube' && hideYouTubeMusicVideos ? kinds.filter(kind => kind !== 'videos') : kinds
 }
 
 export interface ExploreSong {
@@ -37,6 +45,8 @@ export interface ExploreCollection {
   /** 仅 B 站创作者搜索结果携带 */
   follower_count?: number
   video_count?: number
+  /** B 站合集所属 UP 主 mid：分享链接解析出合集时才有，按合集归档打开 */
+  collection_mid?: number
 }
 
 export interface ExploreNotice {
@@ -49,7 +59,11 @@ export type ExploreItem = ExploreSong | ExploreCollection | ExploreNotice
 interface ExplorePage {
   items: ExploreItem[]
   has_more: boolean
+  /** 仅 YouTube：下一页游标，续页时原样交回 */
+  cursor?: string
 }
+
+const YOUTUBE_MAX_EMPTY_PAGES = 3
 
 export const useExploreSearchStore = defineStore('exploreSearch', () => {
   const items = ref<ExploreItem[]>([])
@@ -58,6 +72,7 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
   const hasMore = ref(false)
   const error = ref<string | null>(null)
   let page = 1
+  let cursor: string | undefined
   let context = ''
   // 只有最近一次请求能写回：慢的旧关键词、旧平台或旧分类响应直接丢弃
   let requestSeq = 0
@@ -71,6 +86,7 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     const trimmed = query.trim()
     context = keyOf(platform, kind, trimmed)
     page = 1
+    cursor = undefined
     hasMore.value = false
     isLoadingMore.value = false
     if (!trimmed) {
@@ -82,16 +98,8 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     isSearching.value = true
     error.value = null
     try {
-      if (platform === 'link') {
-        const item = await invoke<ExploreItem>('resolve_share_link', { text: trimmed })
-        if (requestId !== requestSeq) return
-        items.value = [item]
-        return
-      }
-      const result = await invoke<ExplorePage>('explore_search', { platform, kind, query: trimmed, page: 1 })
-      if (requestId !== requestSeq) return
-      items.value = result.items
-      hasMore.value = result.has_more
+      if (platform === 'link') await resolveLink(trimmed, requestId)
+      else await searchFirstPage(platform, kind, trimmed, requestId)
     } catch (e) {
       if (requestId !== requestSeq) return
       log.error('Explore search failed:', e)
@@ -102,24 +110,62 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     }
   }
 
+  async function resolveLink(text: string, requestId: number) {
+    const item = await invoke<ExploreItem>('resolve_share_link', { text })
+    if (requestId === requestSeq) items.value = [item]
+  }
+
+  async function searchFirstPage(platform: ExplorePlatform, kind: ExploreKind, query: string, requestId: number) {
+    const result = await invoke<ExplorePage>('explore_search', { platform, kind, query, page: 1 })
+    if (requestId !== requestSeq) return
+    items.value = result.items
+    hasMore.value = result.has_more
+    cursor = result.cursor
+    // YouTube 第一页被内容偏好滤空但还有下一页时接着翻，否则结果区一片空白，滚动哨兵也触发不了续页
+    if (platform === 'youtube' && result.has_more && result.items.length === 0) {
+      await appendNextPages(platform, kind, query, requestId, 1)
+    }
+  }
+
   async function loadMore(platform: ExplorePlatform, kind: ExploreKind, query: string) {
     if (!hasMore.value || isLoadingMore.value || isSearching.value || platform === 'link') return
     if (context !== keyOf(platform, kind, query)) return
     const requestId = requestSeq
     isLoadingMore.value = true
     try {
-      const result = await invoke<ExplorePage>('explore_search', { platform, kind, query: query.trim(), page: page + 1 })
-      if (requestId !== requestSeq) return
-      page += 1
-      const seen = new Set(items.value.map(identity))
-      items.value = [...items.value, ...result.items.filter(item => !seen.has(identity(item)))]
-      hasMore.value = result.has_more && result.items.length > 0
+      await appendNextPages(platform, kind, query.trim(), requestId, 0)
     } catch (e) {
       if (requestId !== requestSeq) return
       log.warn('Explore load more failed:', e)
       hasMore.value = false
     } finally {
       if (requestId === requestSeq) isLoadingMore.value = false
+    }
+  }
+
+  /// 网易云、B 站按页码，空页就算到头；YouTube 只看游标（对齐 Android：hasMore 只看 next），
+  /// 隐藏露骨内容或 MV 后整页可能被滤空，空页推不走滚动哨兵，得接着翻，连续空页到上限才停
+  async function appendNextPages(
+    platform: ExplorePlatform, kind: ExploreKind, query: string, requestId: number, emptyPages: number,
+  ) {
+    for (;;) {
+      const result = await invoke<ExplorePage>('explore_search', {
+        platform, kind, query, page: page + 1, ...(cursor ? { cursor } : {}),
+      })
+      if (requestId !== requestSeq) return
+      page += 1
+      cursor = result.cursor
+      const seen = new Set(items.value.map(identity))
+      const fresh = result.items.filter(item => !seen.has(identity(item)))
+      items.value = [...items.value, ...fresh]
+      if (platform !== 'youtube') {
+        hasMore.value = result.has_more && result.items.length > 0
+        return
+      }
+      const step = youtubePageStep(result.has_more, fresh.length, emptyPages)
+      emptyPages = step.emptyPages
+      hasMore.value = step.hasMore
+      if (!step.keepPaging) return
     }
   }
 
@@ -130,11 +176,19 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     hasMore.value = false
     isSearching.value = false
     isLoadingMore.value = false
+    cursor = undefined
     context = ''
   }
 
   return { items, isSearching, isLoadingMore, hasMore, error, search, loadMore, clear }
 })
+
+/** YouTube 续页的下一步：没有新条目的页记一次空页，空页且服务端还有下一页、空页没到上限时才接着翻 */
+export function youtubePageStep(serverHasMore: boolean, freshCount: number, emptyPages: number) {
+  const empty = freshCount === 0 ? emptyPages + 1 : emptyPages
+  const hasMore = serverHasMore && empty < YOUTUBE_MAX_EMPTY_PAGES
+  return { emptyPages: empty, hasMore, keepPaging: freshCount === 0 && hasMore }
+}
 
 function identity(item: ExploreItem): string {
   if (item.kind === 'song') return `song:${item.id}`

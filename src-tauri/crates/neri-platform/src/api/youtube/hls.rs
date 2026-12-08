@@ -22,15 +22,23 @@ pub fn is_trusted_hls_url(raw: &str) -> bool {
 }
 
 pub fn has_manifest_token(raw: &str) -> bool {
-    url::Url::parse(raw).ok().is_some_and(|url| {
-        url.query_pairs()
-            .any(|(key, value)| key == "pot" && !value.is_empty())
-            || url.path_segments().is_some_and(|segments| {
-                let segments = segments.collect::<Vec<_>>();
-                segments
-                    .windows(2)
-                    .any(|pair| pair[0] == "pot" && !pair[1].is_empty())
-            })
+    manifest_token(raw).is_some()
+}
+
+/// 直链 query 或清单路径里挂的 pot
+pub fn manifest_token(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    let from_query = url
+        .query_pairs()
+        .find(|(key, value)| key == "pot" && !value.is_empty())
+        .map(|(_, value)| value.into_owned());
+    from_query.or_else(|| {
+        let segments = url.path_segments()?.collect::<Vec<_>>();
+        segments
+            .windows(2)
+            .find(|pair| pair[0] == "pot" && !pair[1].is_empty())
+            .and_then(|pair| urlencoding::decode(pair[1]).ok())
+            .map(|token| token.into_owned())
     })
 }
 
@@ -256,6 +264,18 @@ mod tests {
         .unwrap();
         assert!(master.ends_with("/pot/a%2Fb+=="));
         assert!(has_manifest_token(&master));
+        // 作废缓存时要拿到与铸造结果一致的原值
+        assert_eq!(manifest_token(&master).as_deref(), Some("a/b+=="));
+        assert_eq!(
+            manifest_token(
+                "https://rr1.googlevideo.com/videoplayback?pot=a%2Fb%2B%3D%3D&c=WEB_REMIX"
+            )
+            .as_deref(),
+            Some("a/b+==")
+        );
+        assert!(
+            manifest_token("https://rr1.googlevideo.com/videoplayback?pot=&c=WEB_REMIX").is_none()
+        );
         let child = carry_manifest_token(
             &master,
             "https://manifest.googlevideo.com/api/manifest/hls/itag/234",

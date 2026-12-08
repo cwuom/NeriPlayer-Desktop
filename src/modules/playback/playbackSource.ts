@@ -1,10 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/types/track'
-import type { BiliVideoSkipTarget } from './biliVideoSkip'
+import type { ResolvedBiliVideoTarget } from './biliVideoSkip'
 import { trustedInboundStreamUrls } from './streamTrust'
 import {
   BILI_VIDEO_INFO_UNAVAILABLE,
   PlaybackFailure,
+  poTokenUnavailableCode,
   retrySongUrlResolution,
   type PlaybackFailureReason,
 } from './playbackFailure'
@@ -48,7 +49,7 @@ export interface ResolvedPlaybackSource {
   candidateDetails?: PlaybackCandidateDetails[]
   streamType?: 'direct' | 'hls'
   durationMs?: number
-  biliVideoSkipTarget?: BiliVideoSkipTarget
+  biliVideoSkipTarget?: ResolvedBiliVideoTarget
   mimeType?: string
   expectedContentLength?: number
   expectedContentMd5?: string
@@ -180,7 +181,7 @@ export interface PlaybackCandidateDetails {
   expectedContentLength?: number
   streamType?: 'direct' | 'hls'
   durationMs?: number
-  biliVideoSkipTarget?: BiliVideoSkipTarget
+  biliVideoSkipTarget?: ResolvedBiliVideoTarget
 }
 
 export function getPlaybackSourceKind(track: TrackInfo): PlaybackSourceKind | null {
@@ -598,11 +599,15 @@ function stablePlaybackCacheKey(
   return cid ? `${base}-${cid}-${normalizedQuality}` : `${base}-${normalizedQuality}`
 }
 
+function isGoogleVideoHost(hostname: string): boolean {
+  return hostname === 'googlevideo.com' || hostname.endsWith('.googlevideo.com')
+}
+
 function sharedStreamType(kind: PlaybackSourceKind, value: string): 'direct' | 'hls' {
   if (kind !== 'youtube') return 'direct'
   try {
     const url = new URL(value)
-    const trustedHost = url.hostname === 'googlevideo.com' || url.hostname.endsWith('.googlevideo.com')
+    const trustedHost = isGoogleVideoHost(url.hostname)
     return url.protocol === 'https:' && trustedHost && (!url.port || url.port === '443')
       && (/\/manifest\/hls(?:_|\/)/i.test(url.pathname) || /\.m3u8$/i.test(url.pathname))
       ? 'hls' : 'direct'
@@ -620,6 +625,18 @@ function bilibiliCid(track: TrackInfo): string | undefined {
   return track.album?.match(/^Bilibili\|(\d+)/i)?.[1]
 }
 
+function bilibiliAlbumBvid(track: TrackInfo): string {
+  return track.album?.match(/^Bilibili\|[^|]*\|\s*(BV[0-9A-Za-z]{10})\s*$/i)?.[1] ?? ''
+}
+
+/** 缺 cid 时后端核对分 P 用：Android 原始歌名，以及没有 audioId 的旧版打包 id 标记（对齐 Android resolveBiliSong） */
+function bilibiliSongHints(track: TrackInfo): { title: string, legacyId: boolean } {
+  return {
+    title: syncPayloadString(track, 'name') ?? track.title,
+    legacyId: !syncPayloadString(track, 'audioId', 'audio_id'),
+  }
+}
+
 function createSuccess(
   track: TrackInfo,
   source: PlaybackSourceKind,
@@ -630,7 +647,7 @@ function createSuccess(
     candidateDetails?: PlaybackCandidateDetails[]
     streamType?: 'direct' | 'hls'
     durationMs?: number
-    biliVideoSkipTarget?: BiliVideoSkipTarget
+    biliVideoSkipTarget?: ResolvedBiliVideoTarget
     mimeType?: string
     expectedContentLength?: number
     expectedContentMd5?: string
@@ -933,6 +950,8 @@ interface BiliAudioResult extends BiliAudioCandidate {
   candidates?: BiliAudioCandidate[]
   bvid?: string
   cid?: number
+  /** 实际分 P 的时长，社区跳过片段按它核对视频版本 */
+  duration_ms?: number | null
 }
 
 /** 首选流解不了（FFmpeg 没加载上时的杜比 E-AC-3）就换成第一条能解的候选，不必等播放失败再回退 */
@@ -962,21 +981,26 @@ function resolveBilibili(
   const quality = settings.biliQuality
 
   return invoke<BiliAudioResult>('get_bili_audio_url', {
-    bvid: isAvid ? '' : biliId,
+    // avid 路径下传 album 里存的 BV，后端只拿它和 view 并行预取 playurl
+    bvid: isAvid ? bilibiliAlbumBvid(track) : biliId,
     avid: isAvid ? Number.parseInt(biliId, 10) : null,
     cid: cid ? Number.parseInt(cid, 10) : null,
     quality,
     requestGeneration: options.requestGeneration,
+    hints: bilibiliSongHints(track),
   }).then(preferDecodableBiliStream).then(result => {
     if (!result.url) return null
     const candidates = (result.candidates ?? [])
       .filter(candidate => isDirectStreamUrl(candidate.url))
       .map(candidate => candidate.url)
     const actualQuality = result.quality_key || quality
-    const biliVideoSkipTarget = result.bvid?.trim()
+    const biliVideoSkipTarget: ResolvedBiliVideoTarget | undefined = result.bvid?.trim()
       && typeof result.cid === 'number' && Number.isSafeInteger(result.cid) && result.cid > 0
       ? { bvid: result.bvid.trim(), cid: result.cid }
       : undefined
+    if (biliVideoSkipTarget && typeof result.duration_ms === 'number' && result.duration_ms > 0) {
+      biliVideoSkipTarget.durationMs = result.duration_ms
+    }
     const preferredKey = stablePlaybackCacheKey(track, 'bilibili', preferredCacheQuality('bilibili', quality))
     const mimeType = normalizeMimeType(result.mime_type) || mimeTypeForCodec(result.codecs)
     const codec = normalizeCodecName(result.codecs)
@@ -1027,6 +1051,32 @@ interface YoutubeAudioStream {
   stream_type?: 'direct' | 'hls'
 }
 
+// 播放撞上 googlevideo 403 的直链，下一次解析这首歌时交回后端：作废它带的 pot，被拒的客户端往后排（对齐 Android rejectedStreamUrl）
+const rejectedYoutubeStreams = new Map<string, string>()
+const MAX_REJECTED_YOUTUBE_STREAMS = 16
+
+export function reportRejectedPlaybackStream(track: TrackInfo, streamUrl: string | null | undefined): void {
+  if (getPlaybackSourceKind(track) !== 'youtube' || !streamUrl) return
+  try {
+    const url = new URL(streamUrl)
+    if (url.protocol !== 'https:' || !isGoogleVideoHost(url.hostname)) return
+  } catch { return }
+  const videoId = trackValue(track, 'youtube')
+  if (!videoId) return
+  rejectedYoutubeStreams.delete(videoId)
+  rejectedYoutubeStreams.set(videoId, streamUrl)
+  for (const oldest of rejectedYoutubeStreams.keys()) {
+    if (rejectedYoutubeStreams.size <= MAX_REJECTED_YOUTUBE_STREAMS) break
+    rejectedYoutubeStreams.delete(oldest)
+  }
+}
+
+function takeRejectedYoutubeStream(videoId: string): string | undefined {
+  const streamUrl = rejectedYoutubeStreams.get(videoId)
+  rejectedYoutubeStreams.delete(videoId)
+  return streamUrl
+}
+
 function resolveYoutube(
   track: TrackInfo,
   settings: PlaybackSourceSettings,
@@ -1040,6 +1090,7 @@ function resolveYoutube(
     forceRefresh: options.forceRefresh ?? false,
     avoidDirect: options.avoidDirect ?? false,
     requestGeneration: options.requestGeneration,
+    rejectedStreamUrl: takeRejectedYoutubeStream(videoId),
   })
     .then(streams => {
       const ordered = orderYoutubeStreams(streams ?? [], quality, options.preferM4a ?? false)
@@ -1309,6 +1360,8 @@ function classifyPlaybackError(error: unknown): PlaybackResolution {
     const definitive = BILI_DEFINITIVE_UNAVAILABLE_CODE.test(message)
     return { type: 'failure', reason: 'video_info_unavailable', message, retryable: !definitive }
   }
+  // YouTube 只差 GVS PO token：单独提示，免得用户以为是网络或歌曲的问题；令牌可能稍后铸好，照常重试
+  if (poTokenUnavailableCode(message)) return { type: 'failure', reason: 'po_token_unavailable', message, retryable: true }
   return { type: 'failure', reason: 'url_error', message, retryable: true }
 }
 

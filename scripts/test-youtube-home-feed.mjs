@@ -50,7 +50,8 @@ async function runtime(cache = null) {
       assert.equal(command, 'get_home_feed')
       const request = deferred()
       requests.push(request)
-      return request.promise
+      // 后端回的是一页原始响应和实际用的 locale
+      return request.promise.then(data => ({ data, locale: { hl: 'en', gl: 'US' } }))
     } },
     './toast': { useToastStore: () => ({ success() {}, error() {} }) },
     '@/utils/logger': { createLogger: () => ({ error: (...args) => errors.push(args) }) },
@@ -58,7 +59,12 @@ async function runtime(cache = null) {
     '@/modules/library/biliLibraryPlaylists': biliLibraryPlaylists,
     '@/utils/neteaseCover': { resolveNeteaseCover: (...values) => values.find(value => typeof value === 'string' && value) || '' },
     '@/modules/youtube/youtubePlaylistParse': {
-      parseYouTubeLibraryPlaylists: () => [], parseYouTubeHomeFeed: data => data.shelves,
+      parseYouTubeLibraryPlaylists: () => [],
+    },
+    '@/modules/youtube/youtubeHomePaging': {
+      toYoutubeHomePage: data => ({ shelves: data.shelves, next: null }),
+      appendYoutubeHomeShelves: (current, page) => [...current, ...page],
+      youtubeHomeRequestIdentity: cursor => cursor.token,
     },
   })
   pinia.setActivePinia(pinia.createPinia())

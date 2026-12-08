@@ -10,7 +10,7 @@ pub async fn play_file(
     request_generation: u64,
     state: State<'_, AppState>,
 ) -> AppResult<u64> {
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &path)?;
     run_player_play(Arc::clone(&state.player), move |player| {
         player.request_play_file_at_with_hint(
             &path,
@@ -52,7 +52,7 @@ pub async fn play_cached_audio(
         cache_limit_bytes,
         request_generation,
     } = request;
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &cache_key)?;
     let Some(cache) = playback_cache(
         &app,
         Some(&cache_key),
@@ -239,6 +239,8 @@ pub async fn play_cached_audio_candidates(
         return Ok(None);
     };
     ensure_playback_request(&state, request_generation)?;
+    // 命中哪个缓存键之后才知道起播的是哪条
+    neri_playback::remote::note_playback_candidate(request_generation, &candidate.cache_key);
     log::info!(
         target: "play_cached_audio_candidates",
         "hit {}/{} in {}ms: {}",
@@ -295,7 +297,7 @@ pub async fn play_url(
     request_generation: u64,
     state: State<'_, AppState>,
 ) -> AppResult<u64> {
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &url)?;
     log::info!(
         target: "play_url",
         "start: url_len={}, hint={}ms",
@@ -382,7 +384,7 @@ pub async fn play_url_fast(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<u64> {
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &url)?;
     if stream_type == Some(YtStreamType::Hls) {
         let cache = playback_cache(
             &app,
@@ -458,7 +460,7 @@ pub async fn play_url_streaming(
 ) -> AppResult<u64> {
     let command_started = std::time::Instant::now();
     let host = playback_url_host(&url);
-    claim_playback_request(&state, request_generation)?;
+    claim_playback_candidate(&state, request_generation, &url)?;
     if stream_type == Some(YtStreamType::Hls) {
         let cache = playback_cache(
             &app,

@@ -5,6 +5,7 @@ import {
 } from './bilibiliCoverCache'
 
 export {
+  buildBiliThumbnailUrl,
   normalizeBilibiliCoverUrl,
   normalizeCoverUrlForDisplay,
   normalizeProxiedCoverUrl,

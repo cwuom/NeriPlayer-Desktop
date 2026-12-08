@@ -13,6 +13,7 @@ base64.workspace = true
 cbc.workspace = true
 chrono.workspace = true
 dirs-next.workspace = true
+futures-util.workspace = true
 h2.workspace = true
 hex.workspace = true
 hmac.workspace = true

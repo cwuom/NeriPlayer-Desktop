@@ -9,8 +9,8 @@ fn playback_ratios_reject_non_finite_values() {
 }
 
 use super::{
-    balance_centi, claim_generation, is_generation_current, media_route, playback_referer,
-    playback_trace_field, stream_length_matches, CachedAudioPlaybackRequest,
+    balance_centi, claim_candidate, claim_generation, is_generation_current, media_route,
+    playback_referer, playback_trace_field, stream_length_matches, CachedAudioPlaybackRequest,
     PlaybackUiTraceRequest,
 };
 use std::sync::atomic::AtomicU64;
@@ -104,6 +104,81 @@ fn playback_generation_never_moves_backwards() {
     assert!(claim_generation(&generation, 11));
     assert!(is_generation_current(&generation, 11));
     assert!(!is_generation_current(&generation, 10));
+}
+
+/// 首块 206，之后一律 403：直链起播成功，读到首块之后被拒
+fn spawn_rejected_after_first_block_server(first_block: usize) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/videoplayback", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => request.extend_from_slice(&chunk[..count]),
+                }
+            }
+            let first = String::from_utf8_lossy(&request)
+                .to_ascii_lowercase()
+                .contains(&format!("range: bytes=0-{}", first_block - 1));
+            let response = if first {
+                let mut response = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {first_block}\r\nConnection: close\r\n\r\n",
+                    first_block - 1,
+                    first_block * 4,
+                )
+                .into_bytes();
+                response.resize(response.len() + first_block, 0);
+                response
+            } else {
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            };
+            let _ = stream.write_all(&response);
+        }
+    });
+    url
+}
+
+/// 同一次播放请求里直链候选被 403 后换上 HLS 或播放缓存：起播登记要清掉前一条的拒绝，
+/// 否则断流恢复会把 HLS 清单当成被拒直链交回解析端；已被取代的请求不能改登记
+#[test]
+fn a_candidate_started_after_a_rejected_one_is_not_reported_as_rejected() {
+    use neri_playback::remote::{forbidden_in_generation, RemoteAudioSource};
+    use std::io::Read;
+    use std::sync::Arc;
+    const FIRST_BLOCK: usize = 128 * 1024;
+    let url = spawn_rejected_after_first_block_server(FIRST_BLOCK);
+    let generation = (1u64 << 41) + 1;
+    let playback_generation = Arc::new(AtomicU64::new(0));
+    assert!(claim_candidate(&playback_generation, generation, &url));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut source = runtime
+        .block_on(RemoteAudioSource::open(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            url.clone(),
+            String::new(),
+            None,
+            0,
+            Arc::clone(&playback_generation),
+            generation,
+        ))
+        .expect("first block is served");
+    assert!(source.read_exact(&mut vec![0u8; FIRST_BLOCK + 1]).is_err());
+    assert!(forbidden_in_generation(generation));
+
+    let manifest = "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/a";
+    assert!(!claim_candidate(
+        &playback_generation,
+        generation - 1,
+        manifest
+    ));
+    assert!(forbidden_in_generation(generation));
+    assert!(claim_candidate(&playback_generation, generation, manifest));
+    assert!(!forbidden_in_generation(generation));
 }
 
 #[test]
