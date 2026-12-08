@@ -855,6 +855,8 @@ fn select_automatic_match(
                 &found.artist,
             )
             && found.lines.iter().any(|line| !line.text.trim().is_empty())
+            // 塌缩时间轴恢复的纯文本均分出来的时间轴不可信，排在视频自带歌词之后（youtube_lrclib_lines）
+            && !found.recovered_text
     })
 }
 
@@ -1573,6 +1575,7 @@ mod tests {
             format: LyricFormat::Lrc,
             source_score: 4,
             cover_url: None,
+            recovered_text: false,
         }
     }
 
@@ -1635,6 +1638,28 @@ mod tests {
             ])
             .as_deref(),
             Some("Kugou:Lemon:米津玄师:256000")
+        );
+
+        let recovered = MatchCandidate {
+            recovered_text: true,
+            ..youtube_candidate(MatchSource::Lrclib, "Lemon", "米津玄师", 256_000, fitting)
+        };
+        assert_eq!(
+            pick(vec![recovered.clone()]),
+            None,
+            "塌缩时间轴恢复的纯文本不能抢在视频自带歌词之前"
+        );
+        let synced = youtube_candidate(
+            MatchSource::Lrclib,
+            "Lemon",
+            "米津玄师",
+            255_000,
+            "[00:01.00]x\n[01:30.00]y\n[04:00.00]z",
+        );
+        assert_eq!(
+            pick(vec![recovered, synced.clone()]),
+            Some(synced.id),
+            "同一来源里真正同步的结果照常采用"
         );
     }
 

@@ -204,6 +204,9 @@ pub struct MatchCandidate {
     pub source_score: i32,
     /// 同一曲目在来源平台上的封面，供批量补全让封面和歌词来自同一身份（Android coverUrl）
     pub cover_url: Option<String>,
+    /// LRCLIB 塌缩时间轴里恢复的纯文本：编辑器里照样列出，播放时的自动匹配不采用，
+    /// 留到视频自带歌词之后兜底
+    pub recovered_text: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -225,6 +228,9 @@ pub struct RankedMatch {
     pub timeline_fit: TimelineFit,
     pub cover_url: Option<String>,
     pub lines: Vec<LyricLine>,
+    /// 同 MatchCandidate::recovered_text；只给后端自动匹配用，不进编辑器的结果
+    #[serde(skip)]
+    pub recovered_text: bool,
 }
 
 pub struct LyricMatcher {
@@ -340,6 +346,7 @@ impl LyricMatcher {
                 format,
                 source_score: 4,
                 cover_url: song.cover_url.filter(|url| !url.trim().is_empty()),
+                recovered_text: false,
             })
         })
         .await
@@ -391,6 +398,7 @@ impl LyricMatcher {
                 }
                 Some(MatchCandidate {
                     cover_url: song.cover_url(),
+                    recovered_text: false,
                     id: song.song_mid,
                     source: MatchSource::Qq,
                     artist: song.artists.join("/"),
@@ -446,6 +454,7 @@ impl LyricMatcher {
                     format,
                     source_score: 4,
                     cover_url: None,
+                    recovered_text: false,
                 })
             }
         })
@@ -496,6 +505,7 @@ impl LyricMatcher {
                     lines,
                     format: LyricFormat::Ttml,
                     cover_url: None,
+                    recovered_text: false,
                 })
             }
         })
@@ -529,38 +539,7 @@ impl LyricMatcher {
         .await;
         hits.into_iter()
             .take(MAX_SOURCE_RESULTS)
-            .filter_map(|result| {
-                // 时间轴塌缩的记录已经降级成纯文本，这里照样能列出来
-                let (lines, format, source_score) =
-                    match (result.synced.as_deref(), result.plain.as_deref()) {
-                        (Some(synced), _) => (parser::parse_lrc(synced), LyricFormat::Lrc, 4),
-                        (None, Some(plain)) => {
-                            let span = if result.duration_ms > 0 {
-                                result.duration_ms
-                            } else {
-                                request.duration_ms
-                            };
-                            (
-                                super::manager::plain_text_to_lines(plain, span),
-                                LyricFormat::Plain,
-                                1,
-                            )
-                        }
-                        (None, None) => return None,
-                    };
-                (!lines.is_empty()).then(|| MatchCandidate {
-                    id: key(&result),
-                    source: MatchSource::Lrclib,
-                    title: result.track_name,
-                    artist: result.artist_name,
-                    album: String::new(),
-                    duration_ms: result.duration_ms,
-                    lines,
-                    format,
-                    source_score,
-                    cover_url: None,
-                })
-            })
+            .filter_map(|result| lrclib_candidate(result, request.duration_ms, key))
             .collect()
     }
 
@@ -844,6 +823,7 @@ fn youtube_candidate(
         lines,
         format,
         cover_url: result.thumbnail_url.filter(|url| !url.trim().is_empty()),
+        recovered_text: false,
     })
 }
 
@@ -876,6 +856,43 @@ fn spread_plain_lyrics(text: &str, span_ms: u64) -> Vec<LyricLine> {
             }
         })
         .collect()
+}
+
+/// 时间轴塌缩的记录已经降级成纯文本，这里照样能列出来，但标记为恢复文本
+fn lrclib_candidate(
+    result: LrcLibLyrics,
+    request_duration_ms: u64,
+    key: impl Fn(&LrcLibLyrics) -> String,
+) -> Option<MatchCandidate> {
+    let (lines, format, source_score) = match (result.synced.as_deref(), result.plain.as_deref()) {
+        (Some(synced), _) => (parser::parse_lrc(synced), LyricFormat::Lrc, 4),
+        (None, Some(plain)) => {
+            let span = if result.duration_ms > 0 {
+                result.duration_ms
+            } else {
+                request_duration_ms
+            };
+            (
+                super::manager::plain_text_to_lines(plain, span),
+                LyricFormat::Plain,
+                1,
+            )
+        }
+        (None, None) => return None,
+    };
+    (!lines.is_empty()).then(|| MatchCandidate {
+        id: key(&result),
+        recovered_text: result.synced.is_none() && result.plain_recovered,
+        source: MatchSource::Lrclib,
+        title: result.track_name,
+        artist: result.artist_name,
+        album: String::new(),
+        duration_ms: result.duration_ms,
+        lines,
+        format,
+        source_score,
+        cover_url: None,
+    })
 }
 
 // ---- 打分与排序（对齐 EditableLyricMatchPolicy） ----
@@ -1157,6 +1174,7 @@ fn ranked_match(
         timeline_fit,
         cover_url: candidate.cover_url.clone(),
         lines: candidate.lines.clone(),
+        recovered_text: candidate.recovered_text,
     }
 }
 
@@ -1744,6 +1762,7 @@ mod tests {
             format: LyricFormat::Lrc,
             source_score: 4,
             cover_url: None,
+            recovered_text: false,
         }
     }
 
@@ -1889,6 +1908,39 @@ mod tests {
             parser::parse_yrc("[1000,2000](1000,500,0)Hello\n[200000,4500](200000,4500,0)Bye"),
         );
         assert_eq!(timeline_end_ms(&yrc), Some(204_500), "YRC 取行头起点加时长");
+    }
+
+    #[test]
+    fn lrclib_candidates_mark_text_recovered_from_a_collapsed_timeline() {
+        let record =
+            |synced: Option<&str>, plain: Option<&str>, plain_recovered: bool| LrcLibLyrics {
+                track_name: "Signal".into(),
+                artist_name: "Artist".into(),
+                duration_ms: 180_000,
+                synced: synced.map(str::to_owned),
+                plain: plain.map(str::to_owned),
+                plain_recovered,
+            };
+        let key = |found: &LrcLibLyrics| found.track_name.clone();
+        let convert =
+            |found| lrclib_candidate(found, 200_000, key).map(|c| (c.format, c.recovered_text));
+
+        assert_eq!(
+            convert(record(None, Some("one\ntwo"), true)),
+            Some((LyricFormat::Plain, true))
+        );
+        assert_eq!(
+            convert(record(None, Some("one\ntwo"), false)),
+            Some((LyricFormat::Plain, false)),
+            "记录自带的纯文本不算恢复文本"
+        );
+        assert_eq!(
+            convert(record(Some("[00:01.00]one"), Some("one"), false)),
+            Some((LyricFormat::Lrc, false))
+        );
+        assert_eq!(convert(record(None, None, false)), None);
+        let plain = lrclib_candidate(record(None, Some("one\ntwo"), true), 200_000, key).unwrap();
+        assert_eq!(plain.lines.len(), 2);
     }
 
     #[test]
