@@ -1,4 +1,5 @@
 import type { TrackInfo } from '@/types/track'
+import { accountCacheScope, playlistDetailCacheKey } from '@/modules/library/playlistDetailCache'
 import type { YouTubeContentLabel } from './youtubeContent'
 
 /**
@@ -80,6 +81,22 @@ export function youtubePlaylistCacheValue(detail: YouTubePlaylistSnapshot, playl
     savedAt: now,
     firstPageSignature: youtubePlaylistSignature(playlistId, detail.tracks),
   }
+}
+
+export interface YouTubePlaylistCacheAccount {
+  loggedIn: boolean
+  nickname: string | null
+  avatarUrl: string | null
+}
+
+/**
+ * 登录后的歌单详情因账号而异（喜欢的音乐 VLLM、私人歌单、个性化合辑），缓存按账号区分，
+ * 否则 6 小时内换号再打开会直接用上一个账号的曲目。资料还没补全时认不出是谁，返回 null 不用缓存
+ */
+export function youtubePlaylistCacheKey(browseId: string, catalogKey: string, account: YouTubePlaylistCacheAccount): string | null {
+  if (account.loggedIn && (!account.nickname || !account.avatarUrl)) return null
+  const identity = account.loggedIn ? `${account.nickname}\n${account.avatarUrl}` : null
+  return playlistDetailCacheKey('youtube-playlist-v5', `${browseId}@${catalogKey}@${accountCacheScope(identity)}`)
 }
 
 /** 首屏阶段要么已经有了结论，要么记下首屏是否已经展示，接着翻全量 */

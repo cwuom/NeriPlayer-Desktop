@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { TrackInfo } from '@/types/track'
 import {
   isYouTubePlaylistCacheFresh,
   loadYouTubePlaylist,
   YOUTUBE_PLAYLIST_CACHE_FRESHNESS_MS,
+  youtubePlaylistCacheKey,
   youtubePlaylistCacheValue,
   youtubePlaylistSignature,
   type YouTubePlaylistCacheValue,
@@ -239,5 +241,33 @@ describe('loadYouTubePlaylist', () => {
     expect(await loadYouTubePlaylist(loader, { playlistId: PLAYLIST_ID, forceRefresh: true, now: NOW })).toEqual({ outcome: 'preview-complete' })
     expect(shown).toEqual(['Remote:1'])
     expect(requests).toEqual(['preview'])
+  })
+})
+
+describe('youtubePlaylistCacheKey', () => {
+  const alice = { loggedIn: true, nickname: 'Alice', avatarUrl: 'https://yt3.example/alice' }
+  const bob = { loggedIn: true, nickname: 'Bob', avatarUrl: 'https://yt3.example/bob' }
+  const guest = { loggedIn: false, nickname: null, avatarUrl: null }
+
+  // 喜欢的音乐等歌单因账号而异：换号后 6 小时新鲜度捷径不能拿到上一个账号的曲目
+  it('keeps account-relative playlists such as Liked Music apart per YouTube account', () => {
+    const aliceKey = youtubePlaylistCacheKey('VLLM', 'ja/JP', alice)
+    expect(aliceKey).not.toBeNull()
+    expect(youtubePlaylistCacheKey('VLLM', 'ja/JP', bob)).not.toBe(aliceKey)
+    expect(youtubePlaylistCacheKey('VLLM', 'ja/JP', guest)).not.toBe(aliceKey)
+    expect(youtubePlaylistCacheKey('VLLM', 'ja/JP', { ...alice })).toBe(aliceKey)
+    expect(youtubePlaylistCacheKey('VLLM', 'en/US', alice)).not.toBe(aliceKey)
+    expect(aliceKey).not.toContain('Alice')
+  })
+
+  it('skips the cache while the signed-in account cannot be identified yet', () => {
+    expect(youtubePlaylistCacheKey('VLLM', 'ja/JP', { ...alice, avatarUrl: null })).toBeNull()
+    expect(youtubePlaylistCacheKey('VLLM', 'ja/JP', { ...alice, nickname: null })).toBeNull()
+  })
+
+  it('is what the playlist page reads and writes with the current YouTube account', () => {
+    const view = readFileSync(new URL('../../../views/YouTubePlaylistView.vue', import.meta.url), 'utf8')
+    expect(view).toMatch(/youtubePlaylistCacheKey\(browseId, youtubeCatalogKey\(settings\), auth\.youtube\)/)
+    expect(view).not.toMatch(/playlistDetailCacheKey\(/)
   })
 })

@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useDownloadStore } from '@/stores/download'
 import { useSettingsStore } from '@/stores/settings'
+import { useAuthStore } from '@/stores/auth'
 import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
@@ -23,7 +24,6 @@ import {
   type ContextMenuItem,
 } from '@/utils/contextMenu'
 import {
-  playlistDetailCacheKey,
   readPlaylistDetailCache,
   replacePlaylistDetailCache,
   writePlaylistDetailCache,
@@ -39,6 +39,7 @@ import {
 import { visibleYouTubeTracks, youtubeCatalogKey, type YouTubeContentLabel } from '@/modules/youtube/youtubeContent'
 import {
   loadYouTubePlaylist,
+  youtubePlaylistCacheKey,
   youtubePlaylistCacheValue,
   type YouTubePlaylistCacheValue,
   type YouTubePlaylistRemoteDetail,
@@ -51,6 +52,7 @@ const player = usePlayerStore()
 const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
 const downloadStore = useDownloadStore()
 const settings = useSettingsStore()
+const auth = useAuthStore()
 const { t } = useI18n()
 
 const isLoading = ref(true)
@@ -163,7 +165,7 @@ async function fetchRemoteDetail(browseId: string, maxPages?: number): Promise<Y
   }
 }
 
-function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string, cacheKey: string, playlistId: string) {
+function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string, cacheKey: string | null, playlistId: string) {
   detailIncomplete.value = detail.incomplete
   applyPlaylistMeta(detail)
   loadedTracks.value = detail.tracks
@@ -178,8 +180,8 @@ function applyRemoteDetail(detail: YouTubePlaylistRemoteDetail, browseId: string
   if (detail.tracks.length === 0) {
     if (!detail.confirmedEmpty) return
     // 歌单确实清空了：删掉旧缓存免得重开时恢复已删除的曲目，收藏快照也一并同步成空
-    void replacePlaylistDetailCache(cacheKey, { tracks: [] })
-  } else {
+    if (cacheKey) void replacePlaylistDetailCache(cacheKey, { tracks: [] })
+  } else if (cacheKey) {
     writePlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey, youtubePlaylistCacheValue({
       playlistName: playlistName.value,
       subtitle: subtitle.value,
@@ -197,7 +199,7 @@ async function loadDetail(forceRefresh = false) {
   if (!browseId || loadingDetail.value) return
 
   // 换了内容语言或地区就是另一份目录（对齐 Android catalogKey）；过滤只在展示时做，不进缓存键
-  const cacheKey = playlistDetailCacheKey('youtube-playlist-v4', `${browseId}@${youtubeCatalogKey(settings)}`)
+  const cacheKey = youtubePlaylistCacheKey(browseId, youtubeCatalogKey(settings), auth.youtube)
   const playlistId = youtubePlaylistIdFromBrowseId(browseId) ?? browseId
   const hasContent = loadedTracks.value.length > 0
   loadingDetail.value = true
@@ -205,7 +207,7 @@ async function loadDetail(forceRefresh = false) {
   error.value = null
   try {
     const { outcome, error: failure } = await loadYouTubePlaylist({
-      readCache: () => readPlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey),
+      readCache: async () => cacheKey ? readPlaylistDetailCache<YouTubePlaylistCacheValue>(cacheKey) : null,
       fetchDetail: maxPages => fetchRemoteDetail(browseId, maxPages),
       showCache: applyDetailCache,
       showRemote: detail => applyRemoteDetail(detail, browseId, cacheKey, playlistId),

@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useToastStore } from './toast'
+import { useSettingsStore } from './settings'
 import { asArray, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
@@ -15,6 +16,7 @@ import {
 } from '@/modules/youtube/youtubeHomePaging'
 import { biliPlaylistKindOf, parseBiliLibraryPlaylists } from '@/modules/library/biliLibraryPlaylists'
 import type { BiliPlaylistKind } from '@/modules/library/biliPlaylistReference'
+import { youtubeCatalogKey } from '@/modules/youtube/youtubeContent'
 
 const log = createLogger('recommend')
 
@@ -239,7 +241,7 @@ export const useRecommendStore = defineStore('recommend', () => {
   }
 
   /// 内容语言、地区或过滤开关换了就是另一份目录：作废首页信息流和资料库，已经用到的按新目录重拉
-  /// （对齐 Android catalogKeyFlow）。调用方要先把新偏好交给后端
+  /// （对齐 Android catalogKeyFlow）。由下方对已保存设置的监听触发，后端此时已采用新偏好
   function reloadYouTubeCatalog() {
     const feedSignedIn = homeFeedSignedIn
     const libraryLoaded = 'youtube' in userPlaylists.value || cloudRequests.has('youtube')
@@ -248,6 +250,12 @@ export const useRecommendStore = defineStore('recommend', () => {
     if (feedSignedIn !== null) void fetchHomeFeed(feedSignedIn)
     if (libraryLoaded) void fetchUserPlaylists('youtube', { quiet: true })
   }
+
+  // 以后端实际保存成功的偏好为准；放在 store 里与应用同寿命，离开设置页后保存才成功也会重拉
+  const settings = useSettingsStore()
+  watch(() => settings.savedSnapshot && youtubeCatalogKey(settings.savedSnapshot, true), (key, previous) => {
+    if (key && previous && key !== previous) reloadYouTubeCatalog()
+  })
 
   function forgetCloudList(key: string) {
     cloudGenerations.set(key, cloudGeneration(key) + 1)
