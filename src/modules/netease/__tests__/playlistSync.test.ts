@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrackInfo } from '@/types/track'
 import {
   fetchNeteaseSyncPlaylists,
+  isNeteasePlaybackPending,
   isNeteaseSyncLoginRequired,
   neteaseCollectionOutcome,
   neteaseCollectionSong,
+  neteaseCollectionTargetId,
   neteaseSyncCandidates,
   neteaseSyncMessageText,
   neteaseSyncResultText,
@@ -129,6 +131,19 @@ describe('netease playlist sync', () => {
     expect(neteaseCollectionSong(track('netease:5', { playlistKey: 'other' }), stillLoaded)).toBeNull()
     expect(neteaseCollectionSong(next, { ...stillLoaded, trackKey: JSON.stringify(['queue', 'netease:6']), loading: true })).toBeNull()
     expect(neteaseCollectionSong(next, { ...stillLoaded, trackKey: null })).toBeNull()
+  })
+
+  it('tells a reload of the selected song apart from switching songs', () => {
+    const playing = track('netease:5', { playlistKey: 'queue' })
+    const loadedKey = JSON.stringify(['queue', 'netease:5'])
+    // 断流重载：选中的仍是 5，只是音频在重新装载
+    expect(isNeteasePlaybackPending(playing, { trackKey: loadedKey, loading: true })).toBe(true)
+    expect(neteaseCollectionTargetId(playing)).toBe(5)
+    expect(isNeteasePlaybackPending(playing, { trackKey: loadedKey, loading: false })).toBe(false)
+    expect(isNeteasePlaybackPending(track('netease:6', { playlistKey: 'queue' }), { trackKey: loadedKey, loading: false })).toBe(true)
+    expect(isNeteasePlaybackPending(null, { trackKey: loadedKey, loading: true })).toBe(false)
+    expect(neteaseCollectionTargetId(track('bilibili:BV1xx411c7mD'))).toBeNull()
+    expect(neteaseCollectionTargetId(null)).toBeNull()
   })
 
   it('shows a sync with nothing to sync as information rather than success', () => {

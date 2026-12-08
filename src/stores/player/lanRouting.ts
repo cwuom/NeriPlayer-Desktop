@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import type { RepeatMode, TrackInfo } from '@/types/track'
+import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { lanTakeover, type LanTakeoverHandlers } from './lanTakeover'
 import type { PlaybackCommandSource, PlayerCoreState } from './types'
 
@@ -176,7 +177,8 @@ export function createLanAdoption(core: AdoptionState, hooks: LanAdoptionHooks) 
     const trackChanged = core.currentTrack.value?.id !== current?.id
     adoptQueue(snapshot, current)
     adoptTrack(snapshot, current, trackChanged)
-    if (snapshot.generation !== null) hooks.adoptGeneration(snapshot.generation, current?.id ?? null)
+    // 与本机装载时同一种键，收藏和歌词时长的「已装载」判断才认得房间里的歌
+    if (snapshot.generation !== null) hooks.adoptGeneration(snapshot.generation, current ? loadedPlaybackTrackKey(current) : null)
     adoptPlaying(snapshot, trackChanged)
   }
 

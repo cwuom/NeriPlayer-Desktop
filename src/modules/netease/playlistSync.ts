@@ -168,12 +168,23 @@ export function neteaseCollectionSong(
   track: TrackInfo | null | undefined,
   playback: LoadedNeteasePlayback,
 ): NeteaseSyncSong | null {
-  if (!track || playback.loading || playback.trackKey !== loadedPlaybackTrackKey(track)) return null
-  if (!playsNeteaseAudio(playback.audioInfo)) return null
-  const target = resolveCommentTarget(track)
-  const id = target?.platform === 'netease' ? positiveId(target.target) : null
-  // 提交的是正在播放的网易云 id，不回退到歌词匹配的 id
+  if (!track || isNeteasePlaybackPending(track, playback) || !playsNeteaseAudio(playback.audioInfo)) return null
+  const id = neteaseCollectionTargetId(track)
   return id ? toNeteaseSyncSong(track, id) : null
+}
+
+/** 选中曲目自己的音频还没装载好：加载中、断流重载，或选中项刚换成别的条目 */
+export function isNeteasePlaybackPending(
+  track: TrackInfo | null | undefined,
+  playback: Pick<LoadedNeteasePlayback, 'trackKey' | 'loading'>,
+): boolean {
+  return !!track && (playback.loading || playback.trackKey !== loadedPlaybackTrackKey(track))
+}
+
+/** 选中曲目的网易云歌曲 id，不看装载的音频；提交的是正在播放的网易云 id，不回退到歌词匹配的 id */
+export function neteaseCollectionTargetId(track: TrackInfo | null | undefined): number | null {
+  const target = track ? resolveCommentTarget(track) : null
+  return target?.platform === 'netease' ? positiveId(target.target) : null
 }
 
 export function fetchNeteaseSyncPlaylists(): Promise<NeteaseRemotePlaylist[]> {

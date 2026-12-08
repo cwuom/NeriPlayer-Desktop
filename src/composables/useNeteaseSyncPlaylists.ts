@@ -4,9 +4,11 @@ import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import {
   fetchNeteaseSyncPlaylists,
+  isNeteasePlaybackPending,
   isNeteaseSyncLoginRequired,
   neteaseCollectionOutcome,
   neteaseCollectionSong,
+  neteaseCollectionTargetId,
   syncSongsToNetease,
   type NeteaseCollectionOutcome,
   type NeteaseRemotePlaylist,
@@ -67,12 +69,17 @@ export function useNeteasePlaylistCollection() {
   const toast = useToastStore()
   const player = usePlayerStore()
   const { t } = useI18n()
-  /** 可以收藏的正在播放的网易云歌曲；选中的曲目还没装载自己的音频时为 null */
-  const currentSong = computed(() => neteaseCollectionSong(player.currentTrack, {
+  const playback = computed(() => ({
     audioInfo: player.audioInfo,
     trackKey: player.loadedPlaybackTrackKey,
     loading: player.isLoadingAudio,
   }))
+  /** 可以收藏的正在播放的网易云歌曲；选中的曲目还没装载自己的音频时为 null */
+  const currentSong = computed(() => neteaseCollectionSong(player.currentTrack, playback.value))
+  /** 选中曲目的网易云 id，不看音频是否装载好，只用来判断是否切了歌 */
+  const selectedId = computed(() => neteaseCollectionTargetId(player.currentTrack))
+  /** 选中曲目的音频还在装载（含断流重载），这期间既不能提交，也不能断定换了源 */
+  const audioPending = computed(() => isNeteasePlaybackPending(player.currentTrack, playback.value))
 
   async function submit(playlist: NeteaseRemotePlaylist, song: NeteaseSyncSong) {
     const params = { name: playlist.name }
@@ -96,5 +103,5 @@ export function useNeteasePlaylistCollection() {
     return true
   }
 
-  return { collecting, collect, currentSong }
+  return { collecting, collect, currentSong, selectedId, audioPending }
 }
