@@ -60,6 +60,7 @@ import { useUpdateSettings } from '@/composables/useUpdateSettings'
 import { useAutostartSettings } from '@/composables/useAutostartSettings'
 import { useSyncSettings } from '@/components/settings/useSyncSettings'
 import { uiScaleSupported, uiScaleError, uiScaleMax } from '@/modules/settings/uiScale'
+import { applyNetworkEndpoints } from '@/modules/settings/networkRoute'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 
 const { t, locale } = useI18n()
@@ -101,6 +102,7 @@ const settingsIpc: SettingsIpc = {
   getLogDir: () => invoke<string>('get_log_dir'),
   revealInFileManager: path => invoke('reveal_in_file_manager', { path }),
   setBypassProxy: bypass => invoke('set_bypass_proxy', { bypass }),
+  setNetworkEndpoints: (proxyEndpoint, dohEndpoint) => applyNetworkEndpoints(proxyEndpoint, dohEndpoint),
   getDefaultDownloadDir: () => invoke<string>('get_default_download_dir'),
   setDownloadDir: path => invoke<string>('set_download_dir', { path }),
   getStorageUsage: dir => invoke('get_storage_usage', { downloadDir: dir }),
@@ -155,6 +157,7 @@ const { autostartSupported, autostartEnabled, autostartBusy, changeAutostart } =
 
 const networkSettings = useNetworkSettings(settingsIpc)
 const {
+  customProxy, dohSummary, openProxyDialog, openDohDialog,
   handleBypassProxyChange, intlChecking, handleIntlToggle, showResetLtIdentityConfirm, handleLtNicknameChange,
 } = networkSettings
 
@@ -858,17 +861,35 @@ useEscapeClose(
       <span>{{ t('settings.network') }}</span>
     </div>
 
-    <div class="setting-card">
+    <button type="button" class="setting-card setting-card-button" @click="openProxyDialog">
+      <span class="setting-icon-wrap"><span class="material-symbols-rounded">router</span></span>
+      <span class="setting-info">
+        <span class="setting-title">{{ t('settings.custom_proxy') }}</span>
+        <span class="setting-desc">{{ customProxy?.uri ?? t('settings.network_proxy_disabled') }}</span>
+      </span>
+      <span class="material-symbols-rounded setting-card-trailing">edit</span>
+    </button>
+
+    <div class="setting-card" :class="{ 'setting-card-disabled': customProxy }">
       <div class="setting-icon-wrap"><span class="material-symbols-rounded">vpn_lock</span></div>
       <div class="setting-info">
         <div class="setting-title">{{ t('settings.bypass_proxy') }}</div>
-        <div class="setting-desc">{{ t('settings.bypass_proxy_desc') }}</div>
+        <div class="setting-desc">{{ customProxy ? t('settings.network_proxy_priority') : t('settings.bypass_proxy_desc') }}</div>
       </div>
       <label class="m3-switch">
-        <input type="checkbox" :checked="bypassProxy" @change="handleBypassProxyChange(($event.target as HTMLInputElement).checked)" />
+        <input type="checkbox" :checked="bypassProxy" :disabled="!!customProxy" :aria-label="t('settings.bypass_proxy')" @change="handleBypassProxyChange(($event.target as HTMLInputElement).checked)" />
         <span class="track"><span class="thumb"><span v-if="bypassProxy" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span>
       </label>
     </div>
+
+    <button type="button" class="setting-card setting-card-button" @click="openDohDialog">
+      <span class="setting-icon-wrap"><span class="material-symbols-rounded">dns</span></span>
+      <span class="setting-info">
+        <span class="setting-title">{{ t('settings.dns_over_https') }}</span>
+        <span class="setting-desc">{{ dohSummary }}</span>
+      </span>
+      <span class="material-symbols-rounded setting-card-trailing">edit</span>
+    </button>
         </div>
 
     <!-- 一起听 -->

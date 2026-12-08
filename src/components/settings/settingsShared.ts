@@ -1,6 +1,7 @@
 import { createLogger } from '@/utils/logger'
 import type { AudioOutputFormat } from '@/modules/playback/playbackAudioInfo'
 import type { StorageCacheClearOptions, StorageUsageSummary } from '@/utils/storage'
+import type { NetworkEndpoints } from '@/modules/settings/networkRoute'
 
 // 设置页拆出的各 composable 沿用页面原有日志作用域，日志过滤方式保持不变
 export const settingsLog = createLogger('settings-view')
@@ -51,6 +52,7 @@ export interface SettingsIpc {
   getLogDir(): Promise<string>
   revealInFileManager(path: string): Promise<unknown>
   setBypassProxy(bypass: boolean): Promise<unknown>
+  setNetworkEndpoints(proxyEndpoint: string, dohEndpoint: string): Promise<NetworkEndpoints>
   getDefaultDownloadDir(): Promise<string>
   setDownloadDir(path: string): Promise<string>
   getStorageUsage(downloadDir: string | null): Promise<StorageUsageSummary>

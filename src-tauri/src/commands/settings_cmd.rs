@@ -8,6 +8,7 @@ use neri_platform::api::bilibili::client::{
     bili_quality_key, is_lossless_stream, BiliAudioStream, BiliClient, BiliVideoInfo,
 };
 use neri_platform::api::netease::client::NeteasePlaybackUnavailableReason;
+use neri_platform::api::network::{parse_doh_endpoint, NetworkRoute, ProxyEndpoint};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -861,6 +862,60 @@ pub async fn set_bypass_proxy(bypass: bool, state: State<'_, AppState>) -> AppRe
     Ok(())
 }
 
+/// 规范化后的自定义代理与 DoH 地址，空串表示关闭
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkEndpoints {
+    pub proxy_endpoint: String,
+    pub doh_endpoint: String,
+}
+
+/// 设置自定义代理与 DoH：校验后立即重建客户端，返回规范化的值供前端写进设置
+#[tauri::command]
+pub async fn set_network_endpoints(
+    proxy_endpoint: String,
+    doh_endpoint: String,
+    state: State<'_, AppState>,
+) -> AppResult<NetworkEndpoints> {
+    let (proxy, doh) = parse_network_endpoints(&proxy_endpoint, &doh_endpoint)?;
+    let endpoints = NetworkEndpoints {
+        proxy_endpoint: proxy.as_ref().map(ProxyEndpoint::uri).unwrap_or_default(),
+        doh_endpoint: doh.as_ref().map(ToString::to_string).unwrap_or_default(),
+    };
+    state.set_network_endpoints(proxy, doh);
+    Ok(endpoints)
+}
+
+fn parse_network_endpoints(
+    proxy_endpoint: &str,
+    doh_endpoint: &str,
+) -> AppResult<(Option<ProxyEndpoint>, Option<url::Url>)> {
+    let proxy = match proxy_endpoint.trim() {
+        "" => None,
+        value => Some(
+            ProxyEndpoint::parse(value)
+                .ok_or_else(|| AppError::Api("invalid proxy endpoint".into()))?,
+        ),
+    };
+    let doh = match doh_endpoint.trim() {
+        "" => None,
+        value => Some(
+            parse_doh_endpoint(value)
+                .ok_or_else(|| AppError::Api("invalid DNS over HTTPS endpoint".into()))?,
+        ),
+    };
+    Ok((proxy, doh))
+}
+
+/// 设置里的网络路由；无效的代理或 DoH 地址按关闭处理
+pub fn network_route(settings: &AppSettings) -> NetworkRoute {
+    NetworkRoute {
+        bypass_proxy: settings.bypass_proxy,
+        proxy: ProxyEndpoint::parse(&settings.network_proxy_endpoint),
+        doh: parse_doh_endpoint(&settings.network_doh_endpoint),
+    }
+}
+
 /// 获取构建信息
 #[derive(Serialize)]
 pub struct BuildInfo {
@@ -1055,6 +1110,54 @@ pub fn get_system_accent_color() -> Option<String> {
 mod tests {
     use super::{await_current_playback_resolution, report_rejected_then_check_current};
     use neri_common::error::AppResult;
+
+    #[test]
+    fn network_endpoints_are_validated_and_empty_values_turn_them_off() {
+        let (proxy, doh) = super::parse_network_endpoints(
+            " http://代理.example:8080 ",
+            " https://cloudflare-dns.com/dns-query ",
+        )
+        .unwrap();
+        assert_eq!(
+            proxy.map(|endpoint| endpoint.uri()).as_deref(),
+            Some("http://xn--mnq481g.example:8080")
+        );
+        assert_eq!(
+            doh.map(String::from).as_deref(),
+            Some("https://cloudflare-dns.com/dns-query")
+        );
+        assert_eq!(
+            super::parse_network_endpoints("", " ").unwrap(),
+            (None, None)
+        );
+        assert!(super::parse_network_endpoints("http://proxy.example", "").is_err());
+        assert!(super::parse_network_endpoints("", "http://dns.google/dns-query").is_err());
+    }
+
+    #[test]
+    fn saved_network_settings_become_the_route_and_ignore_invalid_endpoints() {
+        let mut settings = crate::settings::store::AppSettings {
+            bypass_proxy: false,
+            network_proxy_endpoint: "socks5://127.0.0.1:1080".into(),
+            network_doh_endpoint: "https://dns.quad9.net/dns-query".into(),
+            ..Default::default()
+        };
+        let route = super::network_route(&settings);
+        assert!(!route.bypass_proxy);
+        assert_eq!(
+            route.proxy.map(|endpoint| endpoint.uri()).as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        assert_eq!(
+            route.doh.map(String::from).as_deref(),
+            Some("https://dns.quad9.net/dns-query")
+        );
+
+        settings.network_proxy_endpoint = "socks5://127.0.0.1".into();
+        settings.network_doh_endpoint = "dns.quad9.net".into();
+        let route = super::network_route(&settings);
+        assert_eq!((route.proxy, route.doh), (None, None));
+    }
 
     #[test]
     fn a_rejected_stream_is_reported_even_when_its_resolve_was_superseded() {

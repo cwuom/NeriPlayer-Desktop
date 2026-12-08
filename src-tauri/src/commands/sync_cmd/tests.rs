@@ -753,6 +753,41 @@ fn android_settings_apply_maps_known_keys_only() {
 }
 
 #[test]
+fn android_network_endpoints_are_imported_with_their_android_keys() {
+    use super::AndroidTypedSettings;
+    let android = AndroidTypedSettings {
+        booleans: [("bypass_proxy".into(), false)].into_iter().collect(),
+        floats: Default::default(),
+        longs: Default::default(),
+        strings: [
+            (
+                "network_proxy_endpoint".into(),
+                "socks5://[::1]:1080".into(),
+            ),
+            (
+                "network_doh_endpoint".into(),
+                "https://dns.adguard-dns.com/dns-query".into(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let mut settings = AppSettings::default();
+    android.apply_to(&mut settings);
+    let settings = settings.normalized();
+
+    assert_eq!(settings.network_proxy_endpoint, "socks5://[::1]:1080");
+    assert_eq!(
+        settings.network_doh_endpoint,
+        "https://dns.adguard-dns.com/dns-query"
+    );
+    let route = crate::commands::settings_cmd::network_route(&settings);
+    assert!(!route.bypass_proxy);
+    assert!(!route.prefers_direct());
+    assert!(route.doh.is_some());
+}
+
+#[test]
 fn android_youtube_content_preferences_use_the_same_keys() {
     use super::AndroidTypedSettings;
     let android = AndroidTypedSettings {

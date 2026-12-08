@@ -1762,8 +1762,6 @@ pub async fn download_track(
 ) -> AppResult<()> {
     let app_handle = app.clone();
     let task_track_id = track_id.clone();
-    let client = state.http();
-    let hls_http = state.hls_transport();
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let task_cancel_flag = cancel_flag.clone();
     register_download_task(&state.download_tasks, track_id, || {
@@ -1798,9 +1796,13 @@ pub async fn download_track(
                 // 各次尝试之间交接已下载的前缀，任务结束时没被接走的随它删掉
                 let resume = Arc::new(resume::ResumeSlot::default());
                 let transfer = |candidate: recovery::Source| {
+                    // 排队或刷新直链期间路由记忆和代理设置都可能变了，每次传输按当下的直链现选客户端
+                    let app_state = app_handle.state::<AppState>();
+                    let client = super::player_cmd::media_client(&app_state, &candidate.url);
+                    let hls_http = app_state.hls_transport();
                     perform_download(
                         app_handle.clone(),
-                        client.clone(),
+                        client,
                         task_cancel_flag.clone(),
                         candidate.url,
                         task_track_id.clone(),
@@ -1813,7 +1815,7 @@ pub async fn download_track(
                         download_dir.clone(),
                         name_template.clone(),
                         candidate.stream_type,
-                        hls_http.clone(),
+                        hls_http,
                         candidate.content_length,
                         candidate.content_md5,
                         Arc::clone(&resume),

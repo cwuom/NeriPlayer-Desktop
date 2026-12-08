@@ -93,6 +93,11 @@ fn main() {
     let launched_at_login = neri_player_desktop::startup::autostart::launched_at_login_now();
     let mut context = tauri::generate_context!();
     neri_player_desktop::startup::apply_graphics_mode(context.config_mut(), launch.mode);
+    // 内嵌 WebView 的代理只能在建窗口时定下，按启动时保存的自定义代理写进窗口配置
+    neri_player_desktop::webview_args::apply_network_proxy(
+        context.config_mut(),
+        neri_player_desktop::webview_args::bootstrap_proxy_endpoint().as_ref(),
+    );
 
     tauri::Builder::default()
         // 单实例保护必须最先注册：双实例会共享 deviceId 与 causal counter，
@@ -220,8 +225,10 @@ fn main() {
             // 代理模式与 YouTube 地区偏好在首批请求前就按已保存的设置生效，不等前端水合
             match neri_player_desktop::settings::store::load_settings(&handle) {
                 Ok(loaded) => {
-                    if !loaded.settings.bypass_proxy {
-                        handle.state::<AppState>().rebuild_http(false);
+                    let route = settings_cmd::network_route(&loaded.settings);
+                    let state = handle.state::<AppState>();
+                    if route != state.network_route() {
+                        state.apply_network_route(route);
                     }
                     settings_cmd::apply_runtime_settings(&loaded.settings);
                     let handle_prune = handle.clone();
@@ -241,7 +248,7 @@ fn main() {
                     auth_cmd::maybe_refresh_youtube_session(&handle_yt, state.inner(), true).await;
                     // 会话保鲜之后再预热：首页请求和令牌页面都要用轮换后的 Cookie
                     let auth = state.auth.lock().youtube.clone();
-                    neri_platform::api::youtube::playback::warm_playback(auth.clone(), state.bypasses_system_proxy()).await;
+                    neri_platform::api::youtube::playback::warm_playback(auth.clone(), || state.bypasses_system_proxy()).await;
                     // 令牌绑首页配置里的身份，等首页配置拿到后再起隐藏页面铸造
                     neri_platform::api::youtube::playback::warm_po_token_session(
                         auth.as_ref(),
@@ -683,6 +690,7 @@ fn main() {
             settings_cmd::get_youtube_audio_url,
             settings_cmd::save_file_bytes,
             settings_cmd::set_bypass_proxy,
+            settings_cmd::set_network_endpoints,
             settings_cmd::get_build_info,
             settings_cmd::get_linux_graphics_compat,
             settings_cmd::claim_linux_first_run_notice,

@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::network::{self, RouteScoped};
 
 const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 const IMAGE_CACHE_DIRECTORY: &str = "image_cache";
@@ -201,17 +202,17 @@ pub async fn fetch_bilibili_cover(
     Ok(data_url)
 }
 
-/// 按「是否绕过系统代理」各缓存一个客户端：每张封面都新建客户端会重复 TLS 初始化，连接也没法复用
-static COVER_CLIENTS: parking_lot::Mutex<[Option<reqwest::Client>; 2]> =
-    parking_lot::const_mutex([None, None]);
+/// 按「是否直连」各缓存一个客户端：每张封面都新建客户端会重复 TLS 初始化，连接也没法复用。
+/// 代理或 DoH 设置变化后重建
+static COVER_CLIENTS: [RouteScoped<reqwest::Client>; 2] = [RouteScoped::new(), RouteScoped::new()];
 
 fn cover_client(state: &AppState) -> AppResult<reqwest::Client> {
-    let no_proxy = state.bypasses_system_proxy();
-    let slot = usize::from(no_proxy);
-    if let Some(client) = COVER_CLIENTS.lock()[slot].clone() {
-        return Ok(client);
-    }
-    let mut builder = reqwest::Client::builder()
+    let direct = state.bypasses_system_proxy();
+    COVER_CLIENTS[usize::from(direct)].get_or_try_init(|| build_cover_client(state, direct))
+}
+
+fn build_cover_client(state: &AppState, direct: bool) -> AppResult<reqwest::Client> {
+    let builder = reqwest::Client::builder()
         .cookie_provider(state.cookie_jar.clone())
         .user_agent(COVER_USER_AGENT)
         .connect_timeout(COVER_CONNECT_TIMEOUT)
@@ -223,14 +224,9 @@ fn cover_client(state: &AppState) -> AppResult<reqwest::Client> {
                 attempt.follow()
             }
         }));
-    if no_proxy {
-        builder = builder.no_proxy();
-    }
-    let client = builder
+    network::configure(builder, direct)
         .build()
-        .map_err(|err| AppError::Other(err.to_string()))?;
-    COVER_CLIENTS.lock()[slot] = Some(client.clone());
-    Ok(client)
+        .map_err(|err| AppError::Other(err.to_string()))
 }
 
 fn normalize_cover_url(raw_url: &str) -> AppResult<Url> {
