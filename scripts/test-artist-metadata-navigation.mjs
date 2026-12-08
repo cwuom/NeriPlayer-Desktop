@@ -475,6 +475,8 @@ async function lyricActions(fields, {
   }).useLyricOffsetStore(pinia.createPinia())
   lyricSource.rememberLyricSource(player.currentTrack, null)
   let displayedLyrics = []
+  // 组合式函数里由同步 watch 在 id、playlistKey 变化时加一；这里由用例自己模拟换歌
+  const trackSwitches = { value: 0 }
   const result = searchResult ?? {
     id: 'netease:77', source: 'netease', title: '匹配歌曲', artist: '匹配歌手', cover_url: 'https://p1.music.126.net/match.jpg',
     synced_lyrics: '[00:01.00]新歌词',
@@ -491,16 +493,16 @@ async function lyricActions(fields, {
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
-    settings: { preferWordTimedLyrics: preferWordTimed },
+    settings: { preferWordTimedLyrics: preferWordTimed }, trackSwitches,
     async fetchQqSongLyrics(args) {
       qqRequests.push(args)
-      whileFetching(player)
+      whileFetching(player, trackSwitches)
       if (qqLyrics instanceof Error) throw qqLyrics
       return qqLyrics
     },
     async fetchLyrics(args) {
       waterfallRequests.push(args)
-      whileFetching(player)
+      whileFetching(player, trackSwitches)
       return fetchedLyrics
     },
     goBackToMain() {}, goBackTo() {},
@@ -672,6 +674,26 @@ await test('QQ lyrics that arrive after the track changed are not written to the
   assert.deepEqual(actions.displayedLyrics, [])
 })
 
+await test('QQ lyrics requested before switching away and back are not written over the replayed track', async () => {
+  const actions = await lyricActions({ title: false, artist: false, cover: false, lyrics: true }, {
+    searchResult: qqSearchResult,
+    qqLyrics: { lyric: '[00:01.00]沈むように', translatedLyric: '[00:01.00]像是沉溺', wordTimed: { source: null, lines: [] } },
+    whileFetching: (player, trackSwitches) => {
+      // A → B → A：回到同一个队列条目，id 和 playlistKey 与发起时一样
+      const replayed = player.currentTrack
+      switchToNextTrack(player)
+      trackSwitches.value++
+      player.currentTrack = replayed
+      trackSwitches.value++
+    },
+  })
+  await actions.confirmApplySearchResult()
+  assert.equal(actions.player.currentTrack.id, 'bilibili:123')
+  assert.equal(actions.player.currentTrack.syncPayload.matchedLyric, '[00:01.00]旧歌词')
+  assert.deepEqual(actions.stored, [], 'nothing from the stale request may be persisted')
+  assert.deepEqual(actions.displayedLyrics, [])
+})
+
 await test('the fallback waterfall also drops lyrics fetched for a track that is no longer playing', async () => {
   const actions = await lyricActions({ title: false, artist: false, cover: false, lyrics: true }, {
     searchResult: { id: 'netease:77', source: 'netease', title: '匹配歌曲', artist: '匹配歌手' },
@@ -700,6 +722,13 @@ for (const [name, qqLyrics, message] of [
     assert.equal(actions.player.currentTrack.syncPayload.matchedLyricSource, undefined)
   })
 }
+
+const trackInfoEditingSource = await readFile(new URL('../src/components/now-playing/useTrackInfoEditing.ts', import.meta.url), 'utf8')
+assert.match(
+  trackInfoEditingSource,
+  /watch\(\s*\[\(\) => player\.currentTrack\?\.id, \(\) => player\.currentTrack\?\.playlistKey\],\s*\(\) => \{ trackSwitches\.value\+\+ \},\s*\{ flush: 'sync' \},?\s*\)/,
+  'every track switch, including A → B → A, must invalidate pending lyric applies',
+)
 
 const searchFunction = findFunction('doSearch')
 assert.ok(searchFunction)

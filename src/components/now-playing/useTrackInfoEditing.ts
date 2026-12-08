@@ -1,4 +1,4 @@
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
@@ -43,6 +43,17 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     cover: true,
     lyrics: true,
   })
+
+  /**
+   * 每换一次歌加一。从 A 切到 B 再切回 A 时 id、playlistKey 都对得上，只比它们拦不住换歌前发起的取词，
+   * 旧结果会盖掉用户这期间在歌词编辑器里存下的歌词
+   */
+  const trackSwitches = ref(0)
+  watch(
+    [() => player.currentTrack?.id, () => player.currentTrack?.playlistKey],
+    () => { trackSwitches.value++ },
+    { flush: 'sync' },
+  )
 
   /** 搜过之后才显示「无搜索结果」 */
   const infoSearched = ref(false)
@@ -123,6 +134,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   async function applySelectedSearchResult() {
     const result = infoApplyCandidate.value
     const track = player.currentTrack
+    const switches = trackSwitches.value
     if (!result || !track) return
     // 首次覆盖前的原始展示信息, 供 original* 回退
     const original = {
@@ -150,17 +162,18 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
       player.patchCurrentTrackSyncPayload(nextPayload)
       await persistTrackSyncPayload(player.currentTrack)
     }
-    const lyricsError = applyInfoFields.value.lyrics ? await applySearchResultLyrics(result, track) : null
+    const lyricsError = applyInfoFields.value.lyrics ? await applySearchResultLyrics(result, track, switches) : null
     if (lyricsError) toast.error(lyricsError)
     else toast.success(t('player.info_applied'))
     infoApplyCandidate.value = null
     goBackToMain()
   }
 
-  /** 取词要联网，期间可能已经换歌：歌词只写回发起应用的那一首 */
-  function isStillCurrentTrack(track: TrackInfo): boolean {
+  /** 取词要联网，期间可能已经换歌：歌词只写回发起应用的那一首，中途换过歌（哪怕又切回来）就作废 */
+  function isStillCurrentTrack(track: TrackInfo, switches: number): boolean {
     const current = player.currentTrack
-    return !!current && current.id === track.id && (current.playlistKey ?? '') === (track.playlistKey ?? '')
+    return switches === trackSwitches.value && !!current && current.id === track.id
+      && (current.playlistKey ?? '') === (track.playlistKey ?? '')
   }
 
   async function writeLyricsToCurrentTrack(
@@ -177,7 +190,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   }
 
   /** 返回要提示的错误；写入成功或已换歌放弃写入时返回 null */
-  async function applySearchResultLyrics(result: InfoSearchResult, track: TrackInfo): Promise<string | null> {
+  async function applySearchResultLyrics(result: InfoSearchResult, track: TrackInfo, switches: number): Promise<string | null> {
     const source = lyricSourceForPlatform(result.source || result.platform)
     const idText = String(result.id || '')
     const qqSongMid = idText.startsWith('qq:') ? idText.replace('qq:', '') : null
@@ -191,9 +204,9 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
           )
         } catch (e) {
           log.warn('QQ lyrics for the selected result unavailable:', e)
-          return isStillCurrentTrack(track) ? t('player.lyrics_match_failed', { error: String(e) }) : null
+          return isStillCurrentTrack(track, switches) ? t('player.lyrics_match_failed', { error: String(e) }) : null
         }
-        if (!isStillCurrentTrack(track)) {
+        if (!isStillCurrentTrack(track, switches)) {
           log.warn('Track changed while fetching QQ lyrics, not applied')
           return null
         }
@@ -205,7 +218,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
       }
       const direct = await parseLyricsFromSearchResult(result, ipc.parseLrc)
       if (direct && direct.lines.length > 0) {
-        if (isStillCurrentTrack(track)) {
+        if (isStillCurrentTrack(track, switches)) {
           await writeLyricsToCurrentTrack(direct.lines, direct.rawLyric, direct.rawTranslated, direct.source ?? source)
         }
         return null
@@ -220,7 +233,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
         qqSongMid: null,
         youtubeVideoId: null,
       })
-      if (!isStillCurrentTrack(track)) {
+      if (!isStillCurrentTrack(track, switches)) {
         log.warn('Track changed while fetching lyrics, not applied')
         return null
       }
