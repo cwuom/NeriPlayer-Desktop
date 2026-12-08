@@ -197,6 +197,14 @@ describe('secondary lyric alignment around notices', () => {
     expect(translated.map(line => line.translation)).toEqual([undefined, 'Hello', undefined, 'Goodbye'])
   })
 
+  it('aligns a longer secondary group by its tail when picking the notice counterpart', () => {
+    const translated = mergeParsedLyricsWithTranslations(
+      timed([[0, '你好'], [0, '酷狗音乐 就是歌多'], [2000, '再见']]),
+      timed([[0, '作词：某人'], [0, 'Hello'], [0, 'Kugou Music has every song'], [2000, 'Goodbye']]),
+    )
+    expect(translated.map(line => line.translation)).toEqual(['Hello', undefined, 'Goodbye'])
+  })
+
   it('lets lines receive their secondary text when every original line is a notice', () => {
     const original = timed([[0, '纯音乐，请欣赏']])
     expect(mergeParsedLyricsWithTranslations(original, timed([[0, 'Instrumental, enjoy']])).map(line => line.translation))

@@ -453,10 +453,12 @@ function sharedNoticeCounterparts(moment: boolean[], secondary: number[], slots:
   const body = moment.filter(notice => !notice).length
   const surplus = secondary.filter(index => slots[index].kept).length - body
   const paired = Math.min(secondary.length, moment.length)
+  // 两组都取组尾：副轨同刻行多于原文时，多出的在组头
   const noticeSlots = moment.slice(moment.length - paired)
+  const pairedSecondary = secondary.slice(secondary.length - paired)
   const picked: number[] = []
   for (let offset = paired - 1; offset >= 0 && picked.length < surplus; offset--) {
-    if (noticeSlots[offset] && slots[secondary[offset]].kept) picked.push(secondary[offset])
+    if (noticeSlots[offset] && slots[pairedSecondary[offset]].kept) picked.push(pairedSecondary[offset])
   }
   return picked
 }

@@ -377,12 +377,14 @@ fn shared_notice_counterparts(
     let body = moment.iter().filter(|notice| !**notice).count();
     let present = secondary.iter().filter(|&&index| slots[index].1).count();
     let paired = secondary.len().min(moment.len());
+    // 两组都取组尾：副轨同刻行多于原文时，多出的在组头
     let notice_slots = &moment[moment.len() - paired..];
+    let paired_secondary = &secondary[secondary.len() - paired..];
     (0..paired)
         .rev()
-        .filter(|&offset| notice_slots[offset] && slots[secondary[offset]].1)
+        .filter(|&offset| notice_slots[offset] && slots[paired_secondary[offset]].1)
         .take(present.saturating_sub(body))
-        .map(|offset| secondary[offset])
+        .map(|offset| paired_secondary[offset])
         .collect()
 }
 
@@ -696,6 +698,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             [None, Some("Hello"), None, Some("Goodbye")],
             "副轨里的声明已被当成署名去掉，配对仍按它原来的位置算，丢的是宣传语那行"
+        );
+    }
+
+    #[test]
+    fn notice_pairing_aligns_a_longer_secondary_group_by_its_tail() {
+        let mut lines = parse_lrc("[00:00.00]你好\n[00:00.00]酷狗音乐 就是歌多\n[00:02.00]再见");
+        merge_translation(
+            &mut lines,
+            "[00:00.00]作词：某人\n[00:00.00]Hello\n[00:00.00]Kugou Music has every song\n[00:02.00]Goodbye",
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.translation.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("Hello"), None, Some("Goodbye")],
+            "副轨同刻行比原文多时，多出的署名在组头，声明对应的是组尾的宣传语译文"
         );
     }
 
