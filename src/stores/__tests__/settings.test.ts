@@ -335,6 +335,43 @@ describe('settings store', () => {
       expect(saved.at(-1)?.equalizerBands).toEqual([0, 0, 600, 0, 0])
     })
 
+    it('reports whether an immediate save reached the backend', async () => {
+      const settings = await hydrated()
+      expect(await settings.persistNow()).toBe(true)
+
+      router.set('save_settings', () => { throw new Error('disk full') })
+      // 浏览器开发模式没有后端，只维护 localStorage 影子，不算失败
+      expect(await settings.persistNow()).toBe(true)
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+      expect(await settings.persistNow()).toBe(false)
+
+      // 失败不卡住后续保存
+      router.set('save_settings', args => args?.settings)
+      expect(await settings.persistNow()).toBe(true)
+    })
+
+    it('publishes the saved snapshot only after the backend accepted it, debounced saves included', async () => {
+      const settings = await hydrated()
+      const loaded = settings.savedSnapshot
+      expect(loaded?.youtubeContentLanguage).toBe('')
+
+      router.set('save_settings', () => { throw new Error('disk full') })
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+      settings.youtubeContentLanguage = 'ja'
+      await flushPromises()
+      vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS)
+      await flushPromises()
+      // 后端没写进去，依赖它的目录刷新不能按新值触发
+      expect(settings.savedSnapshot).toBe(loaded)
+
+      router.set('save_settings', args => args?.settings)
+      settings.volume = 0.4
+      await flushPromises()
+      vi.advanceTimersByTime(PERSIST_DEBOUNCE_MS)
+      await flushPromises()
+      expect(settings.savedSnapshot).toMatchObject({ youtubeContentLanguage: 'ja', volume: 0.4 })
+    })
+
     it('adopts the value the backend canonicalized when nothing changed meanwhile', async () => {
       const settings = await hydrated()
       router.set('save_settings', args => ({ ...(args?.settings as AppSettings), downloadDir: '/canonical' }))

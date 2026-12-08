@@ -714,6 +714,7 @@ fn main() {
             auth_cmd::login_youtube,
             auth_cmd::login_with_cookies,
             auth_cmd::refresh_youtube_profile,
+            auth_cmd::get_youtube_session_status,
             auth_cmd::check_auth_status,
             auth_cmd::get_debug_cookie_storage_status,
             auth_cmd::clear_debug_cookie_storage,

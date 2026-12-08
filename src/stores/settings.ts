@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, watch, type Ref } from 'vue'
+import { ref, shallowRef, watch, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { createLogger } from '@/utils/logger'
 import { normalizeDesktopLyricsStyle, sanitizeFontFamily, type DesktopLyricsStyle } from '@/modules/desktopLyrics/style'
@@ -117,6 +117,14 @@ export interface AppSettings {
   youtubeQuality: string
   biliQuality: string
   youtubePlaybackSource: YouTubePlaybackSource
+  /** YouTube 内容语言，空串为按界面语言推导（Android youtube_content_language），取值由后端按白名单规整 */
+  youtubeContentLanguage: string
+  /** YouTube 内容地区，空串为按界面语言推导（Android youtube_content_country） */
+  youtubeContentCountry: string
+  /** 目录里隐藏露骨内容（Android youtube_hide_explicit） */
+  youtubeHideExplicit: boolean
+  /** 目录里隐藏 MV（Android youtube_hide_music_videos） */
+  youtubeHideMusicVideos: boolean
   neteaseAutoSourceSwitch: boolean
   neteaseLocalSourceFallback: boolean
   bypassProxy: boolean
@@ -290,6 +298,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   youtubeQuality: 'very_high',
   biliQuality: 'high',
   youtubePlaybackSource: 'automatic',
+  youtubeContentLanguage: '',
+  youtubeContentCountry: '',
+  youtubeHideExplicit: false,
+  youtubeHideMusicVideos: false,
   neteaseAutoSourceSwitch: false,
   neteaseLocalSourceFallback: false,
   bypassProxy: true,
@@ -533,6 +545,8 @@ function normalizeSnapshot(input: unknown): AppSettings {
   if (!['off', 'error', 'warn', 'info', 'debug', 'trace'].includes(result.logLevel)) result.logLevel = DEFAULT_SETTINGS.logLevel
   if (result.themeColor.startsWith('#')) result.themeColor = result.themeColor === '#6750A4' ? 'purple' : DEFAULT_SETTINGS.themeColor
   result.youtubePlaybackSource = normalizeYouTubePlaybackSource(result.youtubePlaybackSource)
+  result.youtubeContentLanguage = result.youtubeContentLanguage.trim()
+  result.youtubeContentCountry = result.youtubeContentCountry.trim()
   result.downloadParallelism = Number.isFinite(result.downloadParallelism)
     ? clamp(Math.round(result.downloadParallelism), MIN_DOWNLOAD_PARALLELISM, MAX_DOWNLOAD_PARALLELISM)
     : DEFAULT_DOWNLOAD_PARALLELISM
@@ -763,6 +777,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const youtubeQuality = ref(initial.youtubeQuality)
   const biliQuality = ref(initial.biliQuality)
   const youtubePlaybackSource = ref(initial.youtubePlaybackSource)
+  const youtubeContentLanguage = ref(initial.youtubeContentLanguage)
+  const youtubeContentCountry = ref(initial.youtubeContentCountry)
+  const youtubeHideExplicit = ref(initial.youtubeHideExplicit)
+  const youtubeHideMusicVideos = ref(initial.youtubeHideMusicVideos)
   const neteaseAutoSourceSwitch = ref(initial.neteaseAutoSourceSwitch)
   const neteaseLocalSourceFallback = ref(initial.neteaseLocalSourceFallback)
   const bypassProxy = ref(initial.bypassProxy)
@@ -825,7 +843,8 @@ export const useSettingsStore = defineStore('settings', () => {
     lowPerformanceMode, coverBlurBg,
     coverBlurAmount, coverBlurDarken, neteaseQuality, qqMusicQuality,
     youtubeQuality, biliQuality, bypassProxy, internationalizationEnabled, exploreSearchHistoryEnabled,
-    youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
+    neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     backgroundImageUri, backgroundImageBlur, backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur,
     enhancedAdvancedBlurRadius, devModeEnabled,
     logToFile, logLevel,
@@ -843,6 +862,8 @@ export const useSettingsStore = defineStore('settings', () => {
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   // 最近一次与后端一致的设置；applySnapshot 换掉对象型设置会触发 deep watch，内容没变时不再重复保存
   let syncedSnapshot: AppSettings | null = null
+  // 同一份值的响应式出口：依赖后端已采用设置的动作（如重拉 YouTube 目录）按它变化触发，防抖保存成功也算
+  const savedSnapshot = shallowRef<AppSettings | null>(null)
   // 已发出但尚未完成的保存；完成后后端会是这个值，跳过判断要以它为准
   let pendingSnapshot: AppSettings | null = null
   // 保存串行执行，后发出的写入一定后落盘
@@ -869,26 +890,42 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  function persistNow(): Promise<void> {
+  /** 立即保存；结果为 false 表示后端没写进去，依赖新设置的后续动作应当放弃 */
+  function persistNow(): Promise<boolean> {
     const next = snapshot()
     pendingSnapshot = next
     writeLegacyShadow(next)
     const run = persistChain.then(() => save(next))
-    persistChain = run.catch(() => undefined)
+    persistChain = run.then(() => undefined)
     return run
   }
 
-  async function save(next: AppSettings) {
+  function markSynced(value: AppSettings) {
+    syncedSnapshot = value
+    savedSnapshot.value = value
+  }
+
+  function adoptLoaded() {
+    const current = snapshot()
+    markSynced(current)
+    writeLegacyShadow(current)
+  }
+
+  async function save(next: AppSettings): Promise<boolean> {
     try {
       const saved = await invoke<AppSettings | undefined>('save_settings', { settings: next })
-      syncedSnapshot = saved ? normalizeSnapshot(saved) : next
+      const accepted = saved ? normalizeSnapshot(saved) : next
+      markSynced(accepted)
       // Rust 会再规整一遍（去空白、夹范围）；保存期间没有新改动时采用它，两边不必等到重启才一致
-      if (saved && sameSnapshot(snapshot(), next) && !sameSnapshot(syncedSnapshot, next)) {
+      if (saved && sameSnapshot(snapshot(), next) && !sameSnapshot(accepted, next)) {
         applySnapshot(saved)
       }
+      return true
     } catch (error) {
       // 浏览器开发模式没有 Rust bridge 时仍保留 localStorage 兼容缓存
-      if (hasTauriBridge()) log.error('save_settings failed:', error)
+      if (!hasTauriBridge()) return true
+      log.error('save_settings failed:', error)
+      return false
     } finally {
       if (pendingSnapshot === next) pendingSnapshot = null
     }
@@ -915,16 +952,12 @@ export const useSettingsStore = defineStore('settings', () => {
         applySnapshot(loaded.persisted ? loaded.settings : legacy)
         isHydrated.value = true
         if (shouldMigrate || !loaded.persisted) await persistNow()
-        else {
-          syncedSnapshot = snapshot()
-          writeLegacyShadow(syncedSnapshot)
-        }
+        else adoptLoaded()
       } catch {
         applySnapshot(readLegacySnapshot())
         isHydrated.value = true
         // 没有后端时只维护 localStorage 影子，读入本身不算改动
-        syncedSnapshot = snapshot()
-        writeLegacyShadow(syncedSnapshot)
+        adoptLoaded()
       }
     })()
     return hydrationPromise
@@ -933,7 +966,7 @@ export const useSettingsStore = defineStore('settings', () => {
   watch(Object.values(settingRefs), schedulePersist, { deep: true })
 
   return {
-    isHydrated, hydrate, snapshot, applySnapshot,
+    isHydrated, hydrate, snapshot, applySnapshot, persistNow, savedSnapshot,
     darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
     defaultScreen, libraryTabOrder, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
@@ -948,7 +981,8 @@ export const useSettingsStore = defineStore('settings', () => {
     advancedLyrics, preferWordTimedLyrics, defaultLyricSource, dynamicBackground,
     colorMode, audioReactive, lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
     neteaseQuality, qqMusicQuality, youtubeQuality, biliQuality, bypassProxy,
-    youtubePlaybackSource, neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
+    youtubePlaybackSource, youtubeContentLanguage, youtubeContentCountry, youtubeHideExplicit, youtubeHideMusicVideos,
+    neteaseAutoSourceSwitch, neteaseLocalSourceFallback,
     internationalizationEnabled, exploreSearchHistoryEnabled, backgroundImageUri, backgroundImageBlur,
     backgroundImageAlpha, backgroundImageDim, enhancedAdvancedBlur, enhancedAdvancedBlurRadius,
     devModeEnabled, logToFile, logLevel, maxCacheSize, downloadNameTemplate,

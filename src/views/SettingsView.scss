@@ -214,6 +214,8 @@
 }
 
 .account-status.connected { color: var(--md-primary); }
+.account-status.expired,
+.account-expired { color: var(--md-error); }
 
 .account-status-dot {
   width: 6px;

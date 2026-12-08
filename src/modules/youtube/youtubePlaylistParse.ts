@@ -3,8 +3,9 @@
  * 覆盖 library / playlist detail 多种布局
  */
 import type { TrackInfo } from '@/types/track'
-import { asArray, asRecord, asString, dig, objectChildren } from '@/utils/json'
+import { asArray, asRecord, asString, dig, objectChildren, type JsonRecord } from '@/utils/json'
 import { upgradeYouTubeThumbnailUrl } from '@/utils/trackCover'
+import { youtubeContentLabel, type YouTubeContentLabel } from './youtubeContent'
 
 export interface YoutubePlaylistMeta {
   playlistName: string
@@ -20,44 +21,212 @@ export interface YoutubeLibraryPlaylist {
   description?: string
 }
 
-export interface YoutubeHomeFeedShelf {
+export interface YoutubeHomeFeedItem {
   title: string
-  items: Array<{ title: string; subtitle: string; coverUrl: string; browseId?: string; videoId?: string; pageType?: string; durationMs?: number }>
+  subtitle: string
+  coverUrl: string
+  browseId?: string
+  videoId?: string
+  pageType?: string
+  durationMs?: number
+  /** 副标题里带歌手页链接的片段，多位歌手用 " / " 连接 */
+  artist?: string
+  /** 副标题里带专辑页链接的片段 */
+  album?: string
 }
 
-export function parseYouTubeHomeFeed(data: unknown): YoutubeHomeFeedShelf[] {
-  const shelves: YoutubeHomeFeedShelf[] = []
-  const layout = dig(data, 'contents', 'singleColumnBrowseResultsRenderer') || dig(data, 'contents', 'twoColumnBrowseResultsRenderer')
-  const contents = dig(layout, 'tabs', 0, 'tabRenderer', 'content', 'sectionListRenderer', 'contents')
-    || dig(data, 'contents', 'sectionListRenderer', 'contents')
-  for (const section of asArray(contents)) {
-    const shelf = asRecord(dig(section, 'musicCarouselShelfRenderer'))
-    if (!shelf) continue
-    const title = extractText(dig(shelf, 'header', 'musicCarouselShelfBasicHeaderRenderer', 'title'))
-    const items = asArray(shelf.contents).flatMap((item) => {
-      const renderer = asRecord(dig(item, 'musicTwoRowItemRenderer') || dig(item, 'musicResponsiveListItemRenderer'))
-      if (!renderer) return []
-      const responsive = !!dig(item, 'musicResponsiveListItemRenderer')
-      const itemTitle = responsive
-        ? extractColumnText(renderer.flexColumns, 0, 'musicResponsiveListItemFlexColumnRenderer')
-        : extractText(renderer.title)
-      if (!itemTitle) return []
-      const browseEndpoint = dig(renderer, 'navigationEndpoint', 'browseEndpoint')
-      return [{
-        title: itemTitle,
-        subtitle: responsive
-          ? extractColumnText(renderer.flexColumns, 1, 'musicResponsiveListItemFlexColumnRenderer')
-          : extractText(renderer.subtitle),
-        coverUrl: extractMusicThumbnailUrl(renderer.thumbnailRenderer || renderer.thumbnail),
-        browseId: asString(dig(browseEndpoint, 'browseId')),
-        videoId: extractTrackVideoId(renderer) || undefined,
-        pageType: asString(dig(browseEndpoint, 'browseEndpointContextSupportedConfigs', 'browseEndpointContextMusicConfig', 'pageType')),
-        durationMs: parseDurationTextToMs(extractTrackDurationText(renderer) || extractDurationFromRuns(renderer.subtitle)),
-      }]
-    })
-    if (title && items.length) shelves.push({ title, items })
+export interface YoutubeHomeFeedShelf {
+  title: string
+  items: YoutubeHomeFeedItem[]
+  /** 货架自己的续页 token，补全这个货架剩下的条目 */
+  continuation?: string
+}
+
+/** 单个货架续页带回的条目，以及这个货架的下一个 token */
+export interface YoutubeHomeShelfContinuation {
+  items: YoutubeHomeFeedItem[]
+  continuation?: string
+}
+
+function rendererContinuation(renderer: unknown): string {
+  for (const item of asArray(dig(renderer, 'continuations'))) {
+    const token = firstNonBlank(dig(item, 'nextContinuationData', 'continuation'))
+    if (token) return token
   }
-  return shelves
+  return ''
+}
+
+function itemsContinuation(items: unknown): string {
+  for (const item of asArray(items)) {
+    const token = firstNonBlank(dig(item, 'continuationItemRenderer', 'continuationEndpoint', 'continuationCommand', 'token'))
+    if (token) return token
+  }
+  return ''
+}
+
+function appendedContinuationItems(data: unknown): unknown[] | undefined {
+  for (const action of asArray(dig(data, 'onResponseReceivedActions'))) {
+    const items = dig(action, 'appendContinuationItemsAction', 'continuationItems')
+    if (Array.isArray(items)) return items
+  }
+  return undefined
+}
+
+/// 首屏在首个 tab 的 sectionList，整页续页在 sectionListContinuation（对齐 Android findHomeSectionListRenderer）
+function homeSectionList(data: unknown): unknown {
+  const layout = dig(data, 'contents', 'singleColumnBrowseResultsRenderer') || dig(data, 'contents', 'twoColumnBrowseResultsRenderer')
+  return dig(layout, 'tabs', 0, 'tabRenderer', 'content', 'sectionListRenderer')
+    || dig(data, 'contents', 'sectionListRenderer')
+    || dig(data, 'continuationContents', 'sectionListContinuation')
+}
+
+function homeSections(data: unknown): unknown[] {
+  const contents = dig(homeSectionList(data), 'contents')
+  return Array.isArray(contents) ? contents : asArray(appendedContinuationItems(data))
+}
+
+/// 轮播货架必须带标题头，没有的多半是广告位（对齐 Android homeShelfRenderer）
+function homeShelfRenderer(section: unknown): unknown {
+  const carousel = asRecord(dig(section, 'musicCarouselShelfRenderer'))
+  if (carousel && asRecord(dig(carousel, 'header', 'musicCarouselShelfBasicHeaderRenderer'))) return carousel
+  return asRecord(dig(section, 'musicShelfRenderer')) || asRecord(dig(section, 'gridRenderer'))
+}
+
+interface HomeBrowseRoute {
+  browseId: string
+  pageType: string
+}
+
+function homeBrowseRoute(browseEndpoint: unknown): HomeBrowseRoute {
+  return {
+    browseId: asString(dig(browseEndpoint, 'browseId'))?.trim() ?? '',
+    pageType: asString(dig(browseEndpoint, 'browseEndpointContextSupportedConfigs', 'browseEndpointContextMusicConfig', 'pageType')) ?? '',
+  }
+}
+
+function browseEndpointInRuns(runs: unknown): unknown {
+  for (const run of asArray(runs)) {
+    const endpoint = dig(run, 'navigationEndpoint', 'browseEndpoint')
+    if (endpoint) return endpoint
+  }
+  return undefined
+}
+
+/// 卡片自己没有导航时退回标题链接（对齐 Android homeItemRoute）
+function homeItemRoute(renderer: unknown): HomeBrowseRoute {
+  return homeBrowseRoute(dig(renderer, 'navigationEndpoint', 'browseEndpoint')
+    || browseEndpointInRuns(dig(renderer, 'flexColumns', 0, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs')))
+}
+
+function linkedRouteRole({ browseId, pageType }: HomeBrowseRoute): 'artist' | 'album' | null {
+  if (browseId.startsWith('UC') || pageType.endsWith('_ARTIST')) return 'artist'
+  return browseId.startsWith('MPRE') || browseId.includes('release_detail') || pageType.endsWith('_ALBUM') ? 'album' : null
+}
+
+/// 只认带歌手页 / 专辑页链接的片段，纯文本的类型、播放量和时长都不算（对齐 Android homeLinkedMetadata）
+function homeLinkedMetadata(runs: unknown[]): { artist: string; album: string } {
+  const artists = new Set<string>()
+  let album = ''
+  for (const run of runs) {
+    const endpoint = dig(run, 'navigationEndpoint', 'browseEndpoint')
+    const text = asString(dig(run, 'text'))?.trim() ?? ''
+    if (!endpoint || !text) continue
+    const role = linkedRouteRole(homeBrowseRoute(endpoint))
+    if (role === 'artist') artists.add(text)
+    else if (role === 'album') album = text
+  }
+  return { artist: [...artists].join(' / '), album }
+}
+
+interface HomeItemText {
+  title: string
+  subtitle: string
+  /** 标题以外的 runs，从中找歌手页 / 专辑页链接 */
+  metadataRuns: unknown[]
+}
+
+/// 列表行的标题、副标题分散在各个 flexColumn，两行卡片直接放在 title / subtitle
+function homeItemText(renderer: JsonRecord, responsive: boolean): HomeItemText {
+  if (!responsive) {
+    return { title: extractText(renderer.title), subtitle: extractText(renderer.subtitle), metadataRuns: asArray(dig(renderer.subtitle, 'runs')) }
+  }
+  const columns = renderer.flexColumns
+  return {
+    title: extractColumnText(columns, 0, 'musicResponsiveListItemFlexColumnRenderer'),
+    subtitle: extractColumnText(columns, 1, 'musicResponsiveListItemFlexColumnRenderer'),
+    metadataRuns: asArray(columns).slice(1).flatMap(column => asArray(dig(column, 'musicResponsiveListItemFlexColumnRenderer', 'text', 'runs'))),
+  }
+}
+
+function optionalText(value: string): string | undefined {
+  return value || undefined
+}
+
+function parseHomeItem(item: unknown): YoutubeHomeFeedItem | null {
+  const responsive = asRecord(dig(item, 'musicResponsiveListItemRenderer'))
+  const renderer = responsive || asRecord(dig(item, 'musicTwoRowItemRenderer'))
+  if (!renderer) return null
+  const { title, subtitle, metadataRuns } = homeItemText(renderer, !!responsive)
+  if (!title.trim()) return null
+  const { artist, album } = homeLinkedMetadata(metadataRuns)
+  const route = homeItemRoute(renderer)
+  return {
+    title,
+    subtitle,
+    coverUrl: extractMusicThumbnailUrl(renderer.thumbnailRenderer || renderer.thumbnail),
+    browseId: optionalText(route.browseId),
+    videoId: optionalText(firstNonBlank(dig(renderer, 'navigationEndpoint', 'watchEndpoint', 'videoId'), extractTrackVideoId(renderer))),
+    pageType: optionalText(route.pageType),
+    durationMs: parseDurationTextToMs(extractTrackDurationText(renderer) || extractDurationFromRuns(renderer.subtitle)),
+    artist: optionalText(artist),
+    album: optionalText(album),
+  }
+}
+
+function parseHomeItems(contents: unknown): YoutubeHomeFeedItem[] {
+  return asArray(contents).flatMap(item => parseHomeItem(item) ?? [])
+}
+
+/// 一页里的货架：轮播、列表与网格都算，只剩续页 token 的空货架也保留以便之后补全（对齐 Android parseHomeShelfPages）
+export function parseYouTubeHomeFeed(data: unknown): YoutubeHomeFeedShelf[] {
+  return homeSections(data).flatMap((section) => {
+    const renderer = homeShelfRenderer(section)
+    if (!renderer) return []
+    const contents = Array.isArray(dig(renderer, 'contents')) ? dig(renderer, 'contents') : dig(renderer, 'items')
+    const items = parseHomeItems(contents)
+    const continuation = rendererContinuation(renderer) || itemsContinuation(contents)
+    if (!items.length && !continuation) return []
+    const title = extractText(dig(renderer, 'header', 'musicCarouselShelfBasicHeaderRenderer', 'title')
+      || dig(renderer, 'header', 'gridHeaderRenderer', 'title')
+      || dig(renderer, 'title'))
+    return [{ title, items, ...(continuation ? { continuation } : {}) }]
+  })
+}
+
+/** 整页续页的 token：sectionList 自带的 continuations，或页尾的 continuationItemRenderer */
+export function extractYouTubeHomeContinuation(data: unknown): string {
+  return rendererContinuation(homeSectionList(data)) || itemsContinuation(homeSections(data))
+}
+
+const SHELF_CONTINUATION_KEYS = [
+  ['gridContinuation', 'items'],
+  ['musicPlaylistShelfContinuation', 'contents'],
+  ['musicShelfContinuation', 'contents'],
+  ['musicCarouselShelfContinuation', 'contents'],
+] as const
+
+/// 单个货架的续页：continuationContents 里的货架续页或 append 动作（对齐 Android findBrowseItemsContinuation）
+export function parseYouTubeHomeShelfContinuation(data: unknown): YoutubeHomeShelfContinuation {
+  for (const [rendererKey, itemsKey] of SHELF_CONTINUATION_KEYS) {
+    const renderer = asRecord(dig(data, 'continuationContents', rendererKey))
+    if (!renderer) continue
+    const contents = renderer[itemsKey]
+    const continuation = rendererContinuation(renderer) || itemsContinuation(contents)
+    return { items: parseHomeItems(contents), ...(continuation ? { continuation } : {}) }
+  }
+  const appended = appendedContinuationItems(data)
+  const continuation = itemsContinuation(appended)
+  return { items: parseHomeItems(appended), ...(continuation ? { continuation } : {}) }
 }
 
 function joinRuns(runs: unknown[]): string {
@@ -201,12 +370,11 @@ function isMusicPlaylistBrowseId(browseId: string, browseEndpoint?: unknown): bo
   return pageType === 'MUSIC_PAGE_TYPE_PLAYLIST' || pageType === 'MUSIC_PAGE_TYPE_AUDIOBOOK'
 }
 
+/// 只认“数字 + 曲目单位”；副标题里的年份、“N 天前”之类不是曲目数，认不出时返回 0（对齐 Android parseTrackCount）
 function parseTrackCount(subtitle: string): number {
-  if (!subtitle) return 0
-  const match = subtitle.match(/([\d,]+)\s*(songs?|tracks?|首|曲)/i)
-    || subtitle.match(/([\d,]+)/)
+  const match = subtitle.trim().match(/([0-9][0-9,]*)\s*(?:首歌|首歌曲?|首|曲|集|songs?|tracks?|videos?|episodes?)/i)
   if (!match) return 0
-  return Number(String(match[1]).replace(/,/g, '')) || 0
+  return Number(match[1].replace(/,/g, '')) || 0
 }
 
 function walkSections(root: unknown): unknown[] {
@@ -430,11 +598,24 @@ function findPlaylistShelfContents(root: unknown): unknown[] {
   return []
 }
 
-/** 专辑页页头里的专辑信息，用来补齐曲目行 */
-interface AlbumContext {
+/** 歌单页头里用来补齐曲目行的信息 */
+interface PlaylistContext {
+  isAlbum: boolean
   title: string
+  /** 专辑页是专辑歌手，普通歌单是创建者 */
   artist: string
   coverUrl: string
+}
+
+export interface YouTubePlaylistParseOptions {
+  /** 路由里的 browseId：MPRE 专辑页的响应不一定带 OLAK5uy_ 标记 */
+  browseId?: string
+}
+
+/// 路由 browseId 是 MPRE 专辑页或 OLAK5uy_ 专辑歌单（对齐 Android isYouTubeMusicAlbum）
+function isAlbumBrowseId(browseId: string): boolean {
+  const id = browseId.trim()
+  return id.startsWith('MPRE') || id.replace(/^VL/, '').startsWith('OLAK5uy_')
 }
 
 /// 专辑页（MPREb_）的规范链接和页头播放按钮都指向 OLAK5uy_ 专辑歌单，普通歌单不会
@@ -444,33 +625,37 @@ function isAlbumDetail(data: unknown, header: unknown): boolean {
   return collectStrings(dig(header, 'buttons'), 'playlistId').some(id => id.startsWith('OLAK5uy_'))
 }
 
-/// 专辑页的曲目行通常不带封面，个别行只带视频截图；歌手列常为空，
-/// 第三列是播放量而不是专辑名，所以拿页头的专辑信息补上
-function findAlbumContext(data: unknown): AlbumContext | null {
+function findPlaylistContext(data: unknown, browseId: string): PlaylistContext | null {
   const header = findPlaylistHeaderRenderer(data)
-  if (!header || !isAlbumDetail(data, header)) return null
+  if (!header) return null
   return {
+    isAlbum: isAlbumBrowseId(browseId) || isAlbumDetail(data, header),
     title: extractText(dig(header, 'title')).trim(),
     artist: extractText(dig(header, 'straplineTextOne')).trim(),
     coverUrl: extractHeaderCoverUrl(header),
   }
 }
 
-function parseListItemTrack(renderer: unknown, albumContext: AlbumContext | null = null): TrackInfo | null {
+/// 专辑页的曲目行通常不带封面，个别行只带视频截图；歌手列常为空，第三列是播放量而不是专辑名，
+/// 所以封面、歌手、专辑都拿页头的专辑信息。普通歌单只在行内缺字段时兜底：
+/// 歌手用创建者、专辑用歌单名、封面用视频缩略图（对齐 Android buildYouTubeMusicPlaylistSong）
+function parseListItemTrack(renderer: unknown, context: PlaylistContext | null = null): TrackInfo | null {
   const flexColumns = dig(renderer, 'flexColumns')
   const videoId = extractTrackVideoId(renderer)
   const title = extractColumnText(flexColumns, 0, 'musicResponsiveListItemFlexColumnRenderer')
   if (!videoId || !title.trim()) return null
 
   const durationMs = parseDurationTextToMs(extractTrackDurationText(renderer))
-  const coverUrl = albumContext?.coverUrl || extractMusicThumbnailUrl(dig(renderer, 'thumbnail'))
+  const coverUrl = (context?.isAlbum ? context.coverUrl : '')
+    || extractMusicThumbnailUrl(dig(renderer, 'thumbnail'))
+    || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
 
   const artist = extractColumnText(flexColumns, 1, 'musicResponsiveListItemFlexColumnRenderer')
-    || albumContext?.artist
+    || context?.artist
     || ''
-  const album = albumContext
-    ? albumContext.title
-    : extractColumnText(flexColumns, 2, 'musicResponsiveListItemFlexColumnRenderer')
+  const album = (context?.isAlbum ? '' : extractColumnText(flexColumns, 2, 'musicResponsiveListItemFlexColumnRenderer'))
+    || context?.title
+    || ''
 
   return {
     id: `youtube:${videoId}`,
@@ -495,43 +680,55 @@ function parseListItemTrack(renderer: unknown, albumContext: AlbumContext | null
   }
 }
 
+export interface YouTubePlaylistTracks {
+  tracks: TrackInfo[]
+  /** 曲目 id → 内容标签，没有标签的曲目不出现；详情不在后端过滤，展示时按偏好隐藏 */
+  contentLabels: Record<string, YouTubeContentLabel>
+}
+
 /** 解析歌单详情曲目列表（含 secondaryContents / continuation） */
-export function parseYouTubePlaylistTracks(data: unknown): TrackInfo[] {
+export function parseYouTubePlaylistTracks(data: unknown, options: YouTubePlaylistParseOptions = {}): TrackInfo[] {
+  return parseYouTubePlaylistDetailTracks(data, options).tracks
+}
+
+/** 曲目连同露骨 / MV 标签一起解析（对齐 Android parsePlaylistTrack 的 contentLabel） */
+export function parseYouTubePlaylistDetailTracks(data: unknown, options: YouTubePlaylistParseOptions = {}): YouTubePlaylistTracks {
   const result: TrackInfo[] = []
+  const contentLabels: Record<string, YouTubeContentLabel> = {}
   const seen = new Set<string>()
-  const albumContext = findAlbumContext(data)
-  const contents = findPlaylistShelfContents(data)
-  for (const item of contents) {
-    const renderer = dig(item, 'musicResponsiveListItemRenderer')
-    if (!renderer) continue
-    const track = parseListItemTrack(renderer, albumContext)
-    if (!track || seen.has(track.id)) continue
+  const context = findPlaylistContext(data, options.browseId ?? '')
+  const accept = (renderer: unknown) => {
+    const track = parseListItemTrack(renderer, context)
+    if (!track || seen.has(track.id)) return
     seen.add(track.id)
     result.push(track)
+    const label = youtubeContentLabel(renderer)
+    if (label) contentLabels[track.id] = label
+  }
+  for (const item of findPlaylistShelfContents(data)) {
+    const renderer = dig(item, 'musicResponsiveListItemRenderer')
+    if (renderer) accept(renderer)
   }
 
   // 兜底：深搜 list item
-  if (result.length === 0) {
-    const stack: unknown[] = [data]
-    const visited = new Set<object>()
-    while (stack.length) {
-      const node = stack.pop()
-      if (!node || typeof node !== 'object' || visited.has(node)) continue
-      visited.add(node)
-      const listItem = dig(node, 'musicResponsiveListItemRenderer')
-      if (listItem) {
-        const track = parseListItemTrack(listItem, albumContext)
-        if (track && !seen.has(track.id)) {
-          seen.add(track.id)
-          result.push(track)
-        }
-      }
-      stack.push(...objectChildren(node))
-      if (visited.size > 8000) break
-    }
-  }
+  if (result.length === 0) visitNestedListItems(data, accept)
 
-  return result
+  return { tracks: result, contentLabels }
+}
+
+/// 遍历的节点数设上限，异常庞大的响应不至于卡住解析
+function visitNestedListItems(data: unknown, visit: (renderer: unknown) => void): void {
+  const stack: unknown[] = [data]
+  const visited = new Set<object>()
+  while (stack.length) {
+    const node = stack.pop()
+    if (!node || typeof node !== 'object' || visited.has(node)) continue
+    visited.add(node)
+    const listItem = dig(node, 'musicResponsiveListItemRenderer')
+    if (listItem) visit(listItem)
+    stack.push(...objectChildren(node))
+    if (visited.size > 8000) break
+  }
 }
 
 /**
@@ -590,6 +787,23 @@ function extractHeaderCoverUrl(header: unknown): string {
 /** 后端分页没展开完整（中途失败或达到页数上限），对齐 Android fullyLoaded 的反义 */
 export function isYouTubePlaylistIncomplete(data: unknown): boolean {
   return dig(data, '_neriContinuationIncomplete') === true
+}
+
+/**
+ * 歌单确实被清空：分页已翻完、页头在且没声明曲目数、也一首都没解析出来。
+ * 页头缺失或声明了曲目却解析不出时更像响应残缺，不能据此覆盖缓存（对齐 Android declaredTrackCount 判定）
+ */
+export function isYouTubePlaylistConfirmedEmpty(data: unknown): boolean {
+  return !isYouTubePlaylistIncomplete(data) && !!findPlaylistHeaderRenderer(data) && parseYouTubePlaylistTrackCount(data) === 0
+}
+
+/// 歌单首屏能确定的曲目数：页头声明的数量优先；没有声明时只有整张歌单都已加载才数行数，
+/// 否则返回 0 表示未知（对齐 Android parsePlaylistTrackCount）
+export function parseYouTubePlaylistTrackCount(data: unknown): number {
+  const header = findPlaylistHeaderRenderer(data)
+  const declared = parseTrackCount(extractText(dig(header, 'secondSubtitle')) || extractText(dig(header, 'subtitle')))
+  if (declared > 0) return declared
+  return isYouTubePlaylistIncomplete(data) ? 0 : parseYouTubePlaylistTracks(data).length
 }
 
 export function parseYouTubePlaylistMeta(data: unknown): YoutubePlaylistMeta {

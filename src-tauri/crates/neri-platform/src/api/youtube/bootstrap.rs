@@ -540,6 +540,7 @@ async fn fetch_live(
         .iter()
         .filter_map(|value| value.to_str().ok().map(String::from))
         .collect::<Vec<_>>();
+    let host = response.url().host_str().unwrap_or_default().to_string();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if bytes.len().saturating_add(chunk.len()) > MAX_HTML_BYTES {
@@ -559,12 +560,9 @@ async fn fetch_live(
         ));
     }
     bootstrap.cookies = auth.map(|auth| auth.cookies.clone()).unwrap_or_default();
-    for cookie in super::session::parse_set_cookie_headers(&observed) {
-        bootstrap
-            .cookies
-            .retain(|saved| saved.name != cookie.name || saved.domain != cookie.domain);
-        bootstrap.cookies.push(cookie);
-    }
+    // 新的父域值要顶掉它覆盖的旧窄域副本，否则选择器按最具体的域仍会把旧值发给 /player
+    let observed = super::session::parse_set_cookie_headers(&observed, &host);
+    super::session::replace_covered_cookies(&mut bootstrap.cookies, &observed);
     Ok(bootstrap)
 }
 

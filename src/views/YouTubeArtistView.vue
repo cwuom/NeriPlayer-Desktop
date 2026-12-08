@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useToastStore } from '@/stores/toast'
+import { useSettingsStore } from '@/stores/settings'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
@@ -14,6 +15,7 @@ import { collectionWebUrl } from '@/utils/collectionLinks'
 import { useArtistFavorite } from '@/modules/library/favoriteArtistState'
 import { parseYouTubeArtistDetail, parseYouTubeArtistItems, youtubeArtistItemTrack, type YouTubeArtistDetail, type YouTubeArtistItem, type YouTubeArtistSection } from '@/modules/library/youtubeArtistDetail'
 import { playlistDetailCacheKey, previewCachedDetail, writePlaylistDetailCache } from '@/modules/library/playlistDetailCache'
+import { savedYouTubeCatalogKey } from '@/modules/youtube/youtubeContent'
 import { formatTrackDuration } from '@/utils/timeFormat'
 
 const route = useRoute()
@@ -22,6 +24,7 @@ const { t } = useI18n()
 const player = usePlayerStore()
 const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
 const toast = useToastStore()
+const settings = useSettingsStore()
 const browseId = computed(() => String(route.params.browseId || ''))
 const detail = ref<YouTubeArtistDetail | null>(null)
 const loading = ref(false)
@@ -47,6 +50,8 @@ function playFromMenu(track: TrackInfo) {
   if (section && item) void playSection(section, item)
 }
 const sectionPages = ref<Record<string, { items: YouTubeArtistItem[]; continuation: string }>>({})
+// 一次加载更多最多连续跳过的空页数
+const SECTION_EMPTY_PAGE_LIMIT = 10
 let generation = 0
 // detail 当前属于哪位创作者
 let detailId = ''
@@ -69,14 +74,21 @@ function canLoadSection(section: YouTubeArtistSection) {
   return !!section.moreEndpoint && (!page || !!page.continuation)
 }
 
+// 歌手页在后端按内容偏好过滤，语言、地区和过滤开关都进缓存键（对齐 Android catalogKey）；
+// 以后端已保存的偏好为准，与这次请求实际用的一致
+function artistCacheKey(id: string) {
+  const catalog = savedYouTubeCatalogKey(settings.savedSnapshot, true)
+  return catalog ? playlistDetailCacheKey('youtube-artist-v1', `${id}@${catalog}`) : null
+}
+
 async function load() {
   const id = browseId.value
   if (!id) return
   const request = ++generation
-  const cacheKey = playlistDetailCacheKey('youtube-artist-v1', id)
+  const cacheKey = artistCacheKey(id)
   // 换了创作者就先撤下上一位的内容，同一位重试时保留已显示的列表
   if (detailId !== id) { detail.value = null; detailId = '' }
-  const cached = previewCachedDetail<YouTubeArtistDetail>(cacheKey, (value) => {
+  const cached = cacheKey && previewCachedDetail<YouTubeArtistDetail>(cacheKey, (value) => {
     if (request !== generation) return false
     detail.value = value
     detailId = id
@@ -90,11 +102,12 @@ async function load() {
   error.value = ''
   try {
     const raw = await invoke('get_youtube_artist_detail', { browseId: id })
-    cached.markFresh()
+    if (cached) cached.markFresh()
     if (request !== generation) return
     detail.value = parseYouTubeArtistDetail(raw, header.value)
     detailId = id
-    writePlaylistDetailCache(cacheKey, detail.value)
+    // 请求期间偏好存下了新值：这份结果不一定属于原来的目录，不写缓存
+    if (cacheKey && cacheKey === artistCacheKey(id)) writePlaylistDetailCache(cacheKey, detail.value)
   } catch (cause) {
     if (request === generation) error.value = String(cause)
   } finally {
@@ -113,7 +126,8 @@ async function fetchSectionPage(section: YouTubeArtistSection) {
   })
   if (request !== generation) return []
   const page = parseYouTubeArtistItems(raw)
-  if (page.continuation && (!page.items.length || page.continuation === previous?.continuation)) {
+  // 内容过滤可能把整页滤空却保留下一页 token：空页照常记下新游标，只有 token 原地不动才算卡住
+  if (page.continuation && page.continuation === previous?.continuation) {
     throw new Error('YouTube artist pagination did not advance')
   }
   const seen = new Set<string>()
@@ -127,11 +141,28 @@ async function fetchSectionPage(section: YouTubeArtistSection) {
   return items
 }
 
+/** 加载更多要翻到真有新条目为止：滤空的页接着翻，游标绕回走过的位置或连续空页太多就报错 */
+async function fetchSectionItems(section: YouTubeArtistSection) {
+  const key = sectionKey(section)
+  const request = generation
+  const before = sectionPages.value[key]
+  const visited = new Set(before?.continuation ? [before.continuation] : [])
+  for (let empty = 0; ; empty++) {
+    await fetchSectionPage(section)
+    const page = sectionPages.value[key]
+    if (request !== generation || !page?.continuation || page.items.length > (before?.items.length ?? 0)) return
+    if (empty >= SECTION_EMPTY_PAGE_LIMIT || visited.has(page.continuation)) {
+      throw new Error('YouTube artist pagination did not advance')
+    }
+    visited.add(page.continuation)
+  }
+}
+
 async function loadSection(section: YouTubeArtistSection) {
   if (sectionLoading.value || queueLoading.value) return
   const request = generation
   sectionLoading.value = sectionKey(section)
-  try { await fetchSectionPage(section) } catch (cause) { if (request === generation) toast.error(String(cause)) }
+  try { await fetchSectionItems(section) } catch (cause) { if (request === generation) toast.error(String(cause)) }
   finally { if (request === generation) sectionLoading.value = '' }
 }
 

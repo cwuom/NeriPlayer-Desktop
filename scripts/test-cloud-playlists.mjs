@@ -54,12 +54,18 @@ async function runtime(cache = null) {
       return request.promise
     } },
     './toast': { useToastStore: () => ({ success() {}, error: message => toasts.push(message) }) },
+    // 目录监听只看已保存设置；这些场景不改内容偏好
+    './settings': { useSettingsStore: () => ({ savedSnapshot: null }) },
+    '@/modules/youtube/youtubeContent': { youtubeCatalogKey: () => '' },
     '@/utils/logger': { createLogger: () => ({ error: (...args) => errors.push(args), warn() {} }) },
     '@/utils/json': jsonUtil,
     '@/modules/library/biliLibraryPlaylists': biliLibraryPlaylists,
     '@/utils/neteaseCover': { resolveNeteaseCover: (...values) => values.find(value => typeof value === 'string' && value) || '' },
     '@/modules/youtube/youtubePlaylistParse': {
-      parseYouTubeLibraryPlaylists: data => data.playlists, parseYouTubeHomeFeed: () => [],
+      parseYouTubeLibraryPlaylists: data => data.playlists,
+    },
+    '@/modules/youtube/youtubeHomePaging': {
+      toYoutubeHomePage: () => ({ shelves: [], next: null }), appendYoutubeHomeShelves: shelves => shelves, youtubeHomeRequestIdentity: () => '',
     },
   })
   pinia.setActivePinia(pinia.createPinia())

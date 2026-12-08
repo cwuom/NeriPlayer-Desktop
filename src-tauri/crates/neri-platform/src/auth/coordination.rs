@@ -55,6 +55,8 @@ pub struct AuthOperations {
     generations: [u64; 3],
     profile_attempts: [Option<ProfileAttempt>; 3],
     pending_logins: [Option<u64>; 3],
+    /// 平台确认登录已失效时那次登录的代际；登录、导入或登出换了代际就自然作废
+    expired_sessions: [Option<u64>; 3],
 }
 
 struct ProfileAttempt {
@@ -74,8 +76,13 @@ impl AuthOperations {
     }
 
     pub fn begin_login(&mut self, platform: AuthPlatform) -> AuthOperation {
+        let was_expired = self.is_session_expired(platform);
         let operation = self.begin(platform);
         self.pending_logins[platform.index()] = Some(operation.generation);
+        // 登录窗口打开期间存档仍是原会话：取消登录后失效标记要还在，提交新会话时再撤销
+        if was_expired {
+            self.expired_sessions[platform.index()] = Some(operation.generation);
+        }
         operation
     }
 
@@ -126,6 +133,27 @@ impl AuthOperations {
             retry_at: None,
         });
         Some(operation)
+    }
+
+    /// 记下平台已判定当前会话失效；期间换了号则不记
+    pub fn mark_session_expired(&mut self, operation: AuthOperation) -> bool {
+        if !self.is_current(operation) {
+            return false;
+        }
+        self.expired_sessions[operation.platform.index()] = Some(operation.generation);
+        true
+    }
+
+    /// 重新读到登录态时撤销失效标记
+    pub fn clear_session_expired(&mut self, operation: AuthOperation) {
+        let expired = &mut self.expired_sessions[operation.platform.index()];
+        if *expired == Some(operation.generation) {
+            *expired = None;
+        }
+    }
+
+    pub fn is_session_expired(&self, platform: AuthPlatform) -> bool {
+        self.expired_sessions[platform.index()] == Some(self.current(platform).generation)
     }
 
     pub fn finish_profile_refresh(
@@ -221,6 +249,46 @@ mod tests {
         assert!(operations
             .claim_profile_refresh(AuthPlatform::Bilibili, now + super::PROFILE_RETRY_COOLDOWN)
             .is_none());
+    }
+
+    #[test]
+    fn expired_session_marks_only_the_current_login_and_clear_on_account_change() {
+        let mut operations = AuthOperations::default();
+        let stale = operations.begin(AuthPlatform::Youtube);
+        let current = operations.begin(AuthPlatform::Youtube);
+        assert!(!operations.mark_session_expired(stale));
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+
+        assert!(operations.mark_session_expired(current));
+        assert!(operations.is_session_expired(AuthPlatform::Youtube));
+        assert!(!operations.is_session_expired(AuthPlatform::Netease));
+        operations.clear_session_expired(stale);
+        assert!(operations.is_session_expired(AuthPlatform::Youtube));
+        operations.clear_session_expired(current);
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+
+        operations.mark_session_expired(current);
+        // 导入或登出换掉了存档会话，旧标记随之失效
+        operations.begin(AuthPlatform::Youtube);
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+    }
+
+    #[test]
+    fn cancelled_relogin_keeps_the_saved_session_marked_expired() {
+        let mut operations = AuthOperations::default();
+        let saved = operations.begin(AuthPlatform::Youtube);
+        assert!(operations.mark_session_expired(saved));
+
+        // 从失效提示发起重新登录又取消：存档仍是原会话
+        let login = operations.begin_login(AuthPlatform::Youtube);
+        operations.finish_login(login);
+        assert!(operations.is_session_expired(AuthPlatform::Youtube));
+
+        // 新会话提交时由提交方撤销
+        let login = operations.begin_login(AuthPlatform::Youtube);
+        operations.clear_session_expired(login);
+        assert!(!operations.is_session_expired(AuthPlatform::Youtube));
+        assert!(!operations.is_session_expired(AuthPlatform::Netease));
     }
 
     #[test]

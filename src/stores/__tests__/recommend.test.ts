@@ -1,6 +1,8 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useRecommendStore, type PlaylistInfo } from '@/stores/recommend'
+import { YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT, claimHomeFeedCursor, useRecommendStore, type PlaylistInfo } from '@/stores/recommend'
+import { useSettingsStore } from '@/stores/settings'
+import type { YoutubeHomeCursor } from '@/modules/youtube/youtubeHomePaging'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
@@ -25,6 +27,32 @@ vi.mock('@/stores/toast', () => ({
 
 const CACHE_KEY = 'neri:recommend:cache'
 
+/** 资料库 grid：subtitle 为空表示副标题里没有曲目数 */
+function youtubeLibraryResponse(items: Array<{ id: string; subtitle: string }>) {
+  return {
+    contents: { singleColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{
+      gridRenderer: {
+        items: items.map(item => ({
+          musicTwoRowItemRenderer: {
+            title: { runs: [{ text: `Name ${item.id}` }] },
+            subtitle: { runs: [{ text: item.subtitle }] },
+            navigationEndpoint: { browseEndpoint: { browseId: item.id } },
+          },
+        })),
+      },
+    }] } } } }] } },
+  }
+}
+
+/** 歌单详情首屏：页头 secondSubtitle 声明曲目数 */
+function youtubeDetailWithCount(text: string) {
+  return {
+    contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { sectionListRenderer: { contents: [{
+      musicResponsiveHeaderRenderer: { title: { runs: [{ text: 'Detail' }] }, secondSubtitle: { runs: [{ text: text }] } },
+    }] } } } }] } },
+  }
+}
+
 function neteasePlaylistResponse(...names: string[]) {
   return {
     playlist: names.map((name, index) => ({
@@ -33,6 +61,26 @@ function neteasePlaylistResponse(...names: string[]) {
     })),
   }
 }
+
+describe('claimHomeFeedCursor', () => {
+  const cursor = (token: string, shelfKey?: string): YoutubeHomeCursor => ({
+    token, locale: { hl: 'ja', gl: 'JP' }, visitedTokens: [], pendingShelves: [], nextShelfIndex: 0,
+    ...(shelfKey ? { activeShelf: { key: shelfKey, title: 'Shelf', token, visitedTokens: [token] } } : {}),
+  })
+
+  it('claims each page or shelf request once and stops on missing tokens', () => {
+    const requested = new Set<string>()
+    const page2 = cursor('page2')
+    expect(claimHomeFeedCursor(null, requested)).toBeNull()
+    expect(claimHomeFeedCursor(cursor(''), requested)).toBeNull()
+    expect(claimHomeFeedCursor(page2, requested)).toBe(page2)
+    expect(claimHomeFeedCursor(cursor('page2'), requested)).toBeNull()
+    // 同一个 token 作货架续页时是另一个请求
+    const shelfPage = cursor('page2', 'shelf-0')
+    expect(claimHomeFeedCursor(shelfPage, requested)).toBe(shelfPage)
+    expect(requested.size).toBe(2)
+  })
+})
 
 describe('recommend store', () => {
   let router: ReturnType<typeof createInvokeRouter>
@@ -176,6 +224,43 @@ describe('recommend store', () => {
       expect(recommend.userPlaylistsStatus.netease).toBeUndefined()
     })
 
+    it('looks up missing YouTube track counts one page at a time for the first playlists only', async () => {
+      const ids = Array.from({ length: YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT + 2 }, (_, index) => `VL${index}`)
+      router.on('get_user_playlists', () => youtubeLibraryResponse(ids.map((id, index) => ({
+        id, subtitle: index === 1 ? 'Playlist • 7 songs' : 'Playlist • 2024',
+      }))))
+      router.on('get_youtube_playlist_detail', args => {
+        if (args?.browseId === 'VL2') throw 'network down'
+        return youtubeDetailWithCount(`${String(args?.browseId).slice(2)}0 songs`)
+      })
+      const recommend = useRecommendStore()
+
+      await recommend.fetchUserPlaylists('youtube')
+
+      const lookups = router.callsOf('get_youtube_playlist_detail').map(call => call.args)
+      // 第 2 个副标题已有数量，前 8 个之外的不补查
+      expect(lookups).toEqual(ids.slice(0, YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT).filter(id => id !== 'VL1')
+        .map(browseId => ({ browseId, maxPages: 1 })))
+      expect(recommend.userPlaylists.youtube?.map(playlist => playlist.trackCount))
+        .toEqual([0, 7, 0, 30, 40, 50, 60, 70, 0, 0])
+    })
+
+    it('stops looking up YouTube track counts once the account changed', async () => {
+      router.on('get_user_playlists', () => youtubeLibraryResponse([{ id: 'VLa', subtitle: '' }, { id: 'VLb', subtitle: '' }]))
+      const lookup = deferred<unknown>()
+      router.on('get_youtube_playlist_detail', () => lookup.promise)
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchUserPlaylists('youtube')
+      await flushPromises()
+      recommend.invalidatePlatform('youtube')
+      lookup.resolve(youtubeDetailWithCount('3 songs'))
+      await pending
+
+      expect(router.callsOf('get_youtube_playlist_detail')).toHaveLength(1)
+      expect(recommend.userPlaylists.youtube).toBeUndefined()
+    })
+
     it('keeps cached playlists on failure and only toasts when the page has nothing to show', async () => {
       storage.setItem(CACHE_KEY, JSON.stringify({ userPlaylists: { netease: [{ id: 1, name: 'Cached', coverUrl: '', trackCount: 1 }] } }))
       router.on('get_user_playlists', () => { throw 'timeout' })
@@ -269,6 +354,215 @@ describe('recommend store', () => {
 
       expect(recommend.homeFeedShelves).toEqual([])
       expect(recommend.isLoading).toBe(false)
+    })
+
+    const continuationItem = (token: string) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } })
+    const song = (videoId: string) => ({ musicTwoRowItemRenderer: { title: { runs: [{ text: videoId }] }, navigationEndpoint: { watchEndpoint: { videoId } } } })
+    const carousel = (title: string, ...contents: unknown[]) => ({ musicCarouselShelfRenderer: {
+      header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: title }] } } }, contents,
+    } })
+    const firstPage = (...sections: unknown[]) => ({ data: { contents: { sectionListRenderer: { contents: sections } } }, locale: { hl: 'ja', gl: 'JP' } })
+    const appended = (...items: unknown[]) => ({ data: { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: items } }] }, locale: { hl: 'ja', gl: 'JP' } })
+    const shelfTitles = (recommend: ReturnType<typeof useRecommendStore>) =>
+      recommend.homeFeedShelves.map(shelf => `${shelf.title}:${shelf.items.map(item => item.videoId).join(',')}`)
+
+    it('shows the first page at once and keeps paging with the first page locale', async () => {
+      const second = deferred<unknown>()
+      router.on('get_home_feed',
+        () => firstPage(carousel('Quick picks', song('a'), continuationItem('shelf-more')), continuationItem('page2')),
+        () => second.promise,
+        () => appended(song('a2')))
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchHomeFeed(false)
+      await flushPromises()
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a'])
+      expect(recommend.homeFeedLoading).toBe(false)
+      expect(recommend.homeFeedLoadingMore).toBe(true)
+
+      second.resolve(appended(carousel('Albums', song('b')), continuationItem('page2')))
+      await pending
+
+      expect(router.callsOf('get_home_feed').map(call => call.args)).toEqual([
+        {}, { continuation: 'page2', locale: { hl: 'ja', gl: 'JP' } }, { continuation: 'shelf-more', locale: { hl: 'ja', gl: 'JP' } },
+      ])
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a,a2', 'Albums:b'])
+      expect(recommend.homeFeedLoadingMore).toBe(false)
+      expect(recommend.isLoading).toBe(false)
+    })
+
+    it('keeps the loaded shelves when a later page fails and resumes from that page', async () => {
+      router.on('get_home_feed',
+        () => firstPage(carousel('Quick picks', song('a')), continuationItem('page2')),
+        () => { throw 'HTTP 503' },
+        () => appended(carousel('Later', song('b'))))
+      const recommend = useRecommendStore()
+
+      await recommend.fetchHomeFeed(true)
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a'])
+      expect(recommend.homeFeedLoadMoreError).toBe('HTTP 503')
+      expect(recommend.homeFeedError).toBeNull()
+
+      await recommend.retryHomeFeedContinuation()
+      expect(router.callsOf('get_home_feed').at(-1)?.args).toEqual({ continuation: 'page2', locale: { hl: 'ja', gl: 'JP' } })
+      expect(shelfTitles(recommend)).toEqual(['Quick picks:a', 'Later:b'])
+      expect(recommend.homeFeedLoadMoreError).toBeNull()
+    })
+
+    it('reports a failed first page separately from a failed continuation', async () => {
+      router.on('get_home_feed', () => { throw 'offline' })
+      const recommend = useRecommendStore()
+
+      await recommend.fetchHomeFeed(false)
+
+      expect(recommend.homeFeedError).toBe('offline')
+      expect(recommend.homeFeedLoadMoreError).toBeNull()
+      await recommend.retryHomeFeedContinuation()
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+    })
+
+    it('reuses the feed for the same sign-in state and reloads it when the state changes', async () => {
+      router.on('get_home_feed', () => firstPage(carousel('Guest', song('g'))), () => firstPage(carousel('Signed in', song('s'))))
+      const recommend = useRecommendStore()
+
+      await recommend.ensureHomeFeed(false)
+      await recommend.ensureHomeFeed(false)
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+
+      await recommend.ensureHomeFeed(true)
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(shelfTitles(recommend)).toEqual(['Signed in:s'])
+    })
+
+    it('joins the request that is already loading instead of starting another one', async () => {
+      const first = deferred<unknown>()
+      router.on('get_home_feed', () => first.promise)
+      const recommend = useRecommendStore()
+
+      const loading = recommend.ensureHomeFeed(false)
+      const joined = recommend.ensureHomeFeed(false)
+      first.resolve(firstPage(carousel('Guest', song('g'))))
+      await Promise.all([loading, joined])
+
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+    })
+
+    it('stops when a continuation is offered again for the same request', async () => {
+      router.on('get_home_feed',
+        () => firstPage(carousel('Quick picks', song('a')), continuationItem('loop')),
+        () => appended(carousel('More', song('b')), continuationItem('loop')))
+      const recommend = useRecommendStore()
+
+      await recommend.fetchHomeFeed(false)
+
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(recommend.homeFeedLoadingMore).toBe(false)
+    })
+
+    it('does not report a failure that arrives after the account changed', async () => {
+      const second = deferred<unknown>()
+      router.on('get_home_feed', () => firstPage(carousel('Old', song('a')), continuationItem('page2')), () => second.promise)
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchHomeFeed(true)
+      await flushPromises()
+      recommend.invalidatePlatform('youtube')
+      second.reject('HTTP 503')
+      await pending
+
+      expect(recommend.homeFeedError).toBeNull()
+      expect(recommend.homeFeedLoadMoreError).toBeNull()
+      await recommend.retryHomeFeedContinuation()
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+    })
+
+    it('stops paging once the account changes mid-way', async () => {
+      const second = deferred<unknown>()
+      router.on('get_home_feed', () => firstPage(carousel('Old', song('a')), continuationItem('page2')), () => second.promise)
+      const recommend = useRecommendStore()
+
+      const pending = recommend.fetchHomeFeed(true)
+      await flushPromises()
+      expect(recommend.homeFeedLoadingMore).toBe(true)
+      recommend.invalidatePlatform('youtube')
+      expect(recommend.homeFeedLoadingMore).toBe(false)
+      expect(recommend.isLoading).toBe(false)
+      second.resolve(appended(carousel('Stale', song('x')), continuationItem('page3')))
+      await pending
+
+      expect(recommend.homeFeedShelves).toEqual([])
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+    })
+  })
+
+  describe('YouTube content preferences', () => {
+    const feedPage = (title: string) => ({ data: { contents: { sectionListRenderer: { contents: [{ musicCarouselShelfRenderer: {
+      header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: title }] } } },
+      contents: [{ musicTwoRowItemRenderer: { title: { runs: [{ text: 'Song' }] }, navigationEndpoint: { watchEndpoint: { videoId: 's' } } } }],
+    } }] } } }, locale: { hl: 'fr', gl: 'CA' } })
+
+    // 对齐 Android catalogKeyFlow：换了语言、地区或过滤开关，已经用到的首页和资料库按新目录重拉
+    it('reloads the feed and library that are in use and drops responses for the old catalog', async () => {
+      const staleLibrary = deferred<unknown>()
+      router.on('get_home_feed', () => feedPage('Old catalog'), () => feedPage('New catalog'))
+      router.on('get_user_playlists', () => staleLibrary.promise, () => youtubeLibraryResponse([{ id: 'VLnew', subtitle: '3 songs' }]))
+      const recommend = useRecommendStore()
+      await recommend.fetchHomeFeed(true)
+      const pendingLibrary = recommend.fetchUserPlaylists('youtube')
+      const revision = recommend.youtubeCatalogRevision
+
+      recommend.reloadYouTubeCatalog()
+      expect(recommend.youtubeCatalogRevision).toBe(revision + 1)
+      expect(recommend.homeFeedShelves).toEqual([])
+      staleLibrary.resolve(youtubeLibraryResponse([{ id: 'VLold', subtitle: '2 songs' }]))
+      await pendingLibrary
+      await flushPromises()
+
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(router.callsOf('get_user_playlists')).toHaveLength(2)
+      expect(recommend.homeFeedShelves.map(shelf => shelf.title)).toEqual(['New catalog'])
+      expect(recommend.userPlaylists.youtube?.map(playlist => playlist.id)).toEqual(['VLnew'])
+      expect(mocks.toasts).toEqual([])
+    })
+
+    // 监听跟 store 同寿命：设置页早已卸载、保存失败后才由防抖重试保存成功，也要按新目录重拉
+    it('reloads the catalog when new preferences are saved, without any settings page mounted', async () => {
+      vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+      router.on('get_home_feed', () => feedPage('Old catalog'), () => feedPage('New catalog'))
+      router.on('save_settings', args => args?.settings)
+      const recommend = useRecommendStore()
+      const settings = useSettingsStore()
+      expect(await settings.persistNow()).toBe(true)
+      await recommend.fetchHomeFeed(true)
+
+      router.set('save_settings', () => { throw new Error('disk full') })
+      settings.youtubeContentLanguage = 'ja'
+      expect(await settings.persistNow()).toBe(false)
+      await flushPromises()
+      // 后端仍是旧偏好，重拉只会拿回旧目录
+      expect(router.callsOf('get_home_feed')).toHaveLength(1)
+
+      router.set('save_settings', args => args?.settings)
+      settings.volume = 0.3
+      expect(await settings.persistNow()).toBe(true)
+      await flushPromises()
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+      expect(recommend.homeFeedShelves.map(shelf => shelf.title)).toEqual(['New catalog'])
+
+      // 与目录无关的保存不再重拉
+      settings.volume = 0.4
+      expect(await settings.persistNow()).toBe(true)
+      await flushPromises()
+      expect(router.callsOf('get_home_feed')).toHaveLength(2)
+    })
+
+    it('does not start requests for YouTube data that was never loaded', () => {
+      const recommend = useRecommendStore()
+
+      recommend.reloadYouTubeCatalog()
+
+      expect(router.calls).toEqual([])
+      expect(recommend.youtubeCatalogRevision).toBe(1)
     })
   })
 })

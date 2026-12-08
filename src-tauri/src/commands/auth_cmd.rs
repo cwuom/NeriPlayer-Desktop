@@ -11,7 +11,10 @@ use crate::auth::cookies;
 use crate::state::AppState;
 use crate::webview_args::MainBrowserArgs;
 use neri_common::error::{AppError, AppResult};
-use neri_platform::api::youtube::client::YouTubeAccountProfile;
+use neri_platform::api::youtube::account::{
+    sent_login_credentials, YouTubeAccountProfile, YouTubeAccountProfileResult, YouTubeProfileLoad,
+};
+use neri_platform::api::youtube::client::YouTubeSessionUpdate;
 use neri_platform::auth::cookie_jar;
 use neri_platform::auth::coordination::{AuthOperation, AuthOperations, AuthPlatform};
 use neri_platform::auth::state::{
@@ -219,7 +222,7 @@ fn has_new_completed_login(
 async fn fetch_youtube_profile(
     state: &AppState,
     auth: &YouTubeAuth,
-) -> AppResult<YouTubeAccountProfile> {
+) -> AppResult<YouTubeAccountProfileResult> {
     let jar = isolated_cookie_jar(&auth.cookies);
     let (http, alternate) = state.auth_http_clients(jar)?;
     let client = neri_platform::api::youtube::client::YouTubeClient::with_transport(
@@ -280,7 +283,7 @@ fn commit_login(
     jar: &Arc<reqwest::cookie::Jar>,
 ) -> AppResult<AuthInfo> {
     cookie_jar::sync_auth_from_jar(jar, &mut candidate);
-    let operations = state.auth_operations.lock();
+    let mut operations = state.auth_operations.lock();
     let mut auth = state.auth.lock();
     let info = commit_login_state(
         &operations,
@@ -289,8 +292,24 @@ fn commit_login(
         operation,
         candidate,
     )?;
+    // 重新登录期间沿用的失效标记属于被替换掉的旧会话
+    operations.clear_session_expired(operation);
+    if operation.platform == AuthPlatform::Youtube {
+        reset_youtube_session_gates(state);
+    }
     cookies::save_auth(app, &auth);
     Ok(info)
+}
+
+/// 换号（登录、导入、登出）后新会话不能继承旧账号的续期退避与熔断（对齐 Android resetForAccountChange）。
+/// 调用方已持有 auth_operations 与 auth 锁，闸门锁排在它们之后
+pub(crate) fn reset_youtube_session_gates(state: &AppState) {
+    let mut page_gate = state.youtube_refresh.lock();
+    let mut rotation_gate = state.youtube_cookie_rotation.lock();
+    neri_platform::api::youtube::refresh::reset_for_account_change(
+        &mut page_gate,
+        &mut rotation_gate,
+    );
 }
 
 fn commit_login_state(
@@ -331,7 +350,8 @@ fn apply_youtube_profile(auth: &mut YouTubeAuth, profile: YouTubeAccountProfile)
 
 async fn apply_youtube_profile_best_effort(state: &AppState, auth: &mut YouTubeAuth) {
     match fetch_youtube_profile(state, auth).await {
-        Ok(profile) => apply_youtube_profile(auth, profile),
+        Ok(YouTubeAccountProfileResult::Loaded(profile)) => apply_youtube_profile(auth, profile),
+        Ok(other) => log::warn!(target: "auth", "YouTube 账号资料不可用: {other:?}"),
         Err(e) => log::warn!(target: "auth", "YouTube 账号资料获取失败: {}", e),
     }
 }
@@ -620,6 +640,8 @@ mod tests {
                 {"name": "SID", "value": "sid", "domain": ".youtube.com"},
                 {"name": "__Secure-1PSIDTS", "value": "first-old", "domain": ".google.com"},
                 {"name": "__Secure-3PSIDTS", "value": "third-old", "domain": ".google.com"},
+                {"name": "__Secure-1PSIDTS", "value": "first-youtube", "domain": ".youtube.com"},
+                {"name": "__Secure-3PSIDTS", "value": "third-youtube", "domain": ".youtube.com"},
             ],
             "nickname": "saved account", "avatar_url": "saved.png", "auth_user": "2",
         }))
@@ -650,7 +672,7 @@ mod tests {
                     &[CookieEntry {
                         name: name.into(),
                         value: "rotation-update".into(),
-                        domain: ".google.com".into(),
+                        domain: ".youtube.com".into(),
                     }],
                 );
                 let before = serde_json::to_value(&saved).unwrap();
@@ -669,7 +691,7 @@ mod tests {
         let mut saved = snapshot.clone();
         saved.cookies.reverse();
         for cookie in &mut saved.cookies {
-            if cookie.name.ends_with("PSIDTS") {
+            if cookie.name.ends_with("PSIDTS") && cookie.domain == ".google.com" {
                 cookie.domain = "GOOGLE.COM".into();
             }
         }
@@ -726,27 +748,46 @@ mod tests {
                 CookieEntry {
                     name: "__Secure-1PSIDTS".into(),
                     value: "first-new".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 },
                 CookieEntry {
                     name: "__Secure-3PSIDTS".into(),
                     value: "third-new".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 },
             ],
         );
         assert!(super::merge_youtube_session_update_state(
             &mut saved, &snapshot, updated,
         ));
-        for (name, value) in [
-            ("__Secure-1PSIDTS", "first-new"),
-            ("__Secure-3PSIDTS", "third-new"),
+        for (name, domain, value) in [
+            ("__Secure-1PSIDTS", ".youtube.com", "first-new"),
+            ("__Secure-3PSIDTS", ".youtube.com", "third-new"),
+            ("__Secure-1PSIDTS", ".google.com", "first-old"),
+            ("__Secure-3PSIDTS", ".google.com", "third-old"),
         ] {
-            assert!(saved
-                .cookies
-                .iter()
-                .any(|cookie| cookie.name == name && cookie.value == value));
+            assert!(saved.cookies.iter().any(|cookie| cookie.name == name
+                && cookie.domain == domain
+                && cookie.value == value));
         }
+    }
+
+    #[test]
+    fn youtube_session_update_that_loses_the_login_is_not_saved() {
+        let snapshot = youtube_refresh_fixture();
+        let mut saved = snapshot.clone();
+        let mut updated = snapshot.clone();
+        for cookie in &mut updated.cookies {
+            if cookie.name == "SAPISID" {
+                cookie.domain = ".google.com".into();
+            }
+        }
+        assert!(!updated.has_login());
+        let before = serde_json::to_value(&saved).unwrap();
+        assert!(!super::merge_youtube_session_update_state(
+            &mut saved, &snapshot, updated,
+        ));
+        assert_eq!(serde_json::to_value(&saved).unwrap(), before);
     }
 
     #[test]
@@ -759,7 +800,7 @@ mod tests {
                 &[CookieEntry {
                     name: name.into(),
                     value: "committed-rotation".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 }],
             );
             let delayed_result = merge_rotated_youtube_cookies(
@@ -767,7 +808,7 @@ mod tests {
                 &[CookieEntry {
                     name: name.into(),
                     value: "late-rotation".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 }],
             );
             let mut saved = snapshot.clone();
@@ -800,7 +841,7 @@ mod tests {
                 &[CookieEntry {
                     name: "__Secure-1PSIDTS".into(),
                     value: "committed-rotation".into(),
-                    domain: ".google.com".into(),
+                    domain: ".youtube.com".into(),
                 }],
             );
             let auth = parking_lot::Mutex::new(super::AuthState {
@@ -816,10 +857,10 @@ mod tests {
                 &snapshot,
                 || {
                     if success {
-                        gate.record_success(60_000);
+                        gate.record_success(0, 60_000);
                     } else {
                         for _ in 0..3 {
-                            gate.record_failure();
+                            gate.record_failure(0);
                         }
                     }
                 },
@@ -861,7 +902,7 @@ mod tests {
                 &auth,
                 operation,
                 &previous,
-                || gate.record_success(60_000),
+                || gate.record_success(0, 60_000),
             );
             assert!(
                 applied.is_none(),
@@ -894,10 +935,396 @@ mod tests {
             &auth,
             operation,
             &current,
-            || gate.record_success(60_000)
+            || gate.record_success(0, 60_000)
         )
         .is_some());
         assert!(gate.should_attempt(60_000, false, true));
+    }
+
+    #[test]
+    fn catalog_commit_writes_only_its_own_cookie_changes() {
+        use neri_platform::api::youtube::session::merge_youtube_auth_cookies;
+        let cookie = |name: &str, value: &str| CookieEntry {
+            name: name.into(),
+            value: value.into(),
+            domain: ".youtube.com".into(),
+        };
+        let mut snapshot = youtube_refresh_fixture();
+        snapshot.cookies.push(cookie("SIDCC", "snapshot"));
+        snapshot.cookies.push(cookie("YSC", "snapshot"));
+        snapshot.cookies.push(CookieEntry {
+            name: "VISITOR_INFO1_LIVE".into(),
+            value: "host-only-old".into(),
+            domain: "music.youtube.com".into(),
+        });
+        // 同一快照发出的另一个目录请求先提交了 SIDCC
+        let mut saved = snapshot.clone();
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved,
+            &snapshot,
+            merge_youtube_auth_cookies(&snapshot, &[cookie("SIDCC", "first-request")]),
+        ));
+        // 后完成的请求只改了 YSC，并清掉了被宽域新值覆盖的窄域旧副本
+        let late = merge_youtube_auth_cookies(
+            &snapshot,
+            &[
+                cookie("YSC", "second-request"),
+                cookie("VISITOR_INFO1_LIVE", "fresh"),
+            ],
+        );
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved, &snapshot, late,
+        ));
+        let value = |name: &str, domain: &str| {
+            saved
+                .cookies
+                .iter()
+                .find(|cookie| cookie.name == name && cookie.domain == domain)
+                .map(|cookie| cookie.value.clone())
+        };
+        assert_eq!(
+            value("SIDCC", ".youtube.com").as_deref(),
+            Some("first-request")
+        );
+        assert_eq!(
+            value("YSC", ".youtube.com").as_deref(),
+            Some("second-request")
+        );
+        assert_eq!(
+            value("VISITOR_INFO1_LIVE", ".youtube.com").as_deref(),
+            Some("fresh")
+        );
+        assert_eq!(value("VISITOR_INFO1_LIVE", "music.youtube.com"), None);
+        assert_eq!(value("SID", ".youtube.com").as_deref(), Some("sid"));
+    }
+
+    #[test]
+    fn catalog_commit_keeps_a_narrow_copy_another_request_already_updated() {
+        use neri_platform::api::youtube::session::merge_youtube_auth_cookies;
+        let narrow = |value: &str| CookieEntry {
+            name: "SIDCC".into(),
+            value: value.into(),
+            domain: "music.youtube.com".into(),
+        };
+        let mut snapshot = youtube_refresh_fixture();
+        snapshot.cookies.push(narrow("snapshot"));
+        let mut saved = snapshot.clone();
+        // 第一个请求更新了窄域 SIDCC
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved,
+            &snapshot,
+            merge_youtube_auth_cookies(&snapshot, &[narrow("first-request")]),
+        ));
+        // 第二个请求只下发父域 SIDCC，它的局部结果里窄域旧副本被清掉了
+        let late = merge_youtube_auth_cookies(
+            &snapshot,
+            &[CookieEntry {
+                name: "SIDCC".into(),
+                value: "parent".into(),
+                domain: ".youtube.com".into(),
+            }],
+        );
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved, &snapshot, late,
+        ));
+        assert!(saved
+            .cookies
+            .iter()
+            .any(|cookie| cookie.domain == "music.youtube.com" && cookie.value == "first-request"));
+        assert!(saved
+            .cookies
+            .iter()
+            .any(|cookie| cookie.domain == ".youtube.com" && cookie.value == "parent"));
+    }
+
+    #[test]
+    fn catalog_commit_after_a_renewal_is_checked_against_the_renewed_session() {
+        use neri_platform::api::youtube::session::merge_rotated_youtube_cookies;
+        let rotate = |auth: &super::YouTubeAuth, value: &str| {
+            merge_rotated_youtube_cookies(
+                auth,
+                &[CookieEntry {
+                    name: "__Secure-1PSIDTS".into(),
+                    value: value.into(),
+                    domain: ".youtube.com".into(),
+                }],
+            )
+        };
+        let t0 = youtube_refresh_fixture();
+        // 401 后续期把 T1 写进存档，重试又收到 T2
+        let t1 = rotate(&t0, "T1");
+        let t2 = rotate(&t1, "T2");
+        let mut saved = t1.clone();
+        // 以请求前的 T0 为基准是过期快照，照旧拒绝
+        assert!(!super::merge_youtube_session_update_state(
+            &mut saved,
+            &t0,
+            t2.clone()
+        ));
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved, &t1, t2,
+        ));
+        assert!(saved
+            .cookies
+            .iter()
+            .any(|cookie| cookie.name == "__Secure-1PSIDTS"
+                && cookie.domain == ".youtube.com"
+                && cookie.value == "T2"));
+    }
+
+    #[test]
+    fn catalog_renewal_requires_the_request_generation_and_account() {
+        use neri_platform::auth::coordination::{AuthOperations, AuthPlatform};
+        let mut operations = AuthOperations::default();
+        let request = operations.begin(AuthPlatform::Youtube);
+        let previous = youtube_refresh_fixture();
+        assert!(super::renewal_target_is_current(
+            &operations,
+            Some(&previous),
+            request,
+            &previous,
+        ));
+
+        let mut other_account = previous.clone();
+        other_account
+            .cookies
+            .iter_mut()
+            .find(|cookie| cookie.name == "SAPISID")
+            .unwrap()
+            .value = "someone-else".into();
+        assert!(!super::renewal_target_is_current(
+            &operations,
+            Some(&other_account),
+            request,
+            &previous,
+        ));
+        assert!(!super::renewal_target_is_current(
+            &operations,
+            None,
+            request,
+            &previous,
+        ));
+
+        // 账号 A 的请求在账号 B 登录后才收到 401：代际已换，不能续期 B
+        operations.begin_login(AuthPlatform::Youtube);
+        assert!(!super::renewal_target_is_current(
+            &operations,
+            Some(&previous),
+            request,
+            &previous,
+        ));
+    }
+
+    #[test]
+    fn credential_version_changes_only_when_a_session_token_rotates() {
+        use neri_platform::api::youtube::session::{
+            merge_rotated_youtube_cookies, merge_youtube_auth_cookies,
+        };
+        let snapshot = youtube_refresh_fixture();
+        let version = super::youtube_credential_version(&snapshot);
+        let page = merge_youtube_auth_cookies(
+            &snapshot,
+            &[CookieEntry {
+                name: "SIDCC".into(),
+                value: "page".into(),
+                domain: ".youtube.com".into(),
+            }],
+        );
+        assert_eq!(super::youtube_credential_version(&page), version);
+        let rotated = merge_rotated_youtube_cookies(
+            &snapshot,
+            &[CookieEntry {
+                name: "__Secure-3PSIDTS".into(),
+                value: "third-new".into(),
+                domain: ".youtube.com".into(),
+            }],
+        );
+        assert_ne!(super::youtube_credential_version(&rotated), version);
+    }
+
+    #[test]
+    fn catalog_renewal_hands_back_only_the_same_account() {
+        let previous: super::YouTubeAuth = serde_json::from_value(serde_json::json!({
+            "cookies": [
+                {"name": "SAPISID", "value": "identity", "domain": ".youtube.com"},
+                {"name": "__Secure-1PSIDTS", "value": "old", "domain": ".youtube.com"},
+            ],
+            "auth_user": "1",
+        }))
+        .unwrap();
+        let mut rotated = previous.clone();
+        rotated.cookies[1].value = "rotated".into();
+        assert_eq!(
+            super::latest_youtube_session_for(Some(rotated), &previous)
+                .map(|auth| auth.cookies[1].value.clone())
+                .as_deref(),
+            Some("rotated")
+        );
+
+        let mut other_account = previous.clone();
+        other_account.cookies[0].value = "someone-else".into();
+        let mut other_index = previous.clone();
+        other_index.auth_user = Some("2".into());
+        let mut signed_out = previous.clone();
+        signed_out.cookies.retain(|cookie| cookie.name != "SAPISID");
+        for latest in [
+            Some(other_account),
+            Some(other_index),
+            Some(signed_out),
+            None,
+        ] {
+            assert!(super::latest_youtube_session_for(latest, &previous).is_none());
+        }
+    }
+
+    #[test]
+    fn youtube_session_status_serializes_the_shape_the_settings_page_reads() {
+        use neri_platform::api::youtube::refresh::YouTubeRenewalStatus;
+        let cases = [
+            (YouTubeRenewalStatus::Incomplete, "incomplete", None),
+            (YouTubeRenewalStatus::Waiting, "waiting", None),
+            (
+                YouTubeRenewalStatus::Checked { at_ms: 3_000 },
+                "checked",
+                Some(3_000),
+            ),
+            (
+                YouTubeRenewalStatus::Failed { at_ms: 4_000 },
+                "failed",
+                Some(4_000),
+            ),
+        ];
+        for (renewal, label, checked_at) in cases {
+            assert_eq!(
+                serde_json::to_value(super::youtube_session_status(true, renewal)).unwrap(),
+                serde_json::json!({
+                    "sessionExpired": true,
+                    "renewal": label,
+                    "checkedAtMs": checked_at,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn webview_cookie_cleanup_enumerates_without_holding_the_auth_lock() {
+        use neri_platform::auth::coordination::{AuthOperations, AuthPlatform};
+        let operations = parking_lot::Mutex::new(AuthOperations::default());
+        let logout = operations.lock().begin(AuthPlatform::Youtube);
+        let mut deleted = Vec::new();
+
+        super::delete_cookies_while_current(
+            &operations,
+            &[logout],
+            || {
+                // 真实的 cookies() 要等主线程应答，主线程上的命令此刻必须还能拿到这把锁
+                assert!(operations.try_lock().is_some());
+                Ok::<_, ()>(vec!["SID", "SAPISID"])
+            },
+            |cookie| deleted.push(cookie),
+        )
+        .unwrap();
+        assert_eq!(deleted, ["SID", "SAPISID"]);
+
+        // 枚举期间有新的登录接手时，不能删掉新会话的 Cookie
+        deleted.clear();
+        super::delete_cookies_while_current(
+            &operations,
+            &[logout],
+            || {
+                operations.lock().begin_login(AuthPlatform::Youtube);
+                Ok::<_, ()>(vec!["SID"])
+            },
+            |cookie| deleted.push(cookie),
+        )
+        .unwrap();
+        assert!(deleted.is_empty());
+
+        // 已经被取代的清理连枚举都不做
+        let mut listed = false;
+        super::delete_cookies_while_current(
+            &operations,
+            &[logout],
+            || {
+                listed = true;
+                Ok::<Vec<&str>, ()>(Vec::new())
+            },
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert!(!listed);
+    }
+
+    #[test]
+    fn web_login_is_rejected_only_when_the_server_reports_a_guest_page() {
+        use neri_platform::api::youtube::refresh::WebLoginVerification;
+        let candidate = || -> super::YouTubeAuth {
+            serde_json::from_value(serde_json::json!({
+                "cookies": [{"name": "SAPISID", "value": "identity", "domain": ".youtube.com"}],
+            }))
+            .unwrap()
+        };
+        let verified = |logged_in, session_index: Option<&str>| WebLoginVerification {
+            logged_in,
+            session_index: session_index.map(String::from),
+        };
+
+        let mut auth = candidate();
+        assert!(
+            super::apply_web_login_verification(&mut auth, verified(Some(false), Some("0")))
+                .is_err()
+        );
+
+        let mut auth = candidate();
+        super::apply_web_login_verification(&mut auth, verified(Some(true), Some("1"))).unwrap();
+        assert_eq!(auth.selected_auth_user(), Some("1"));
+
+        // 登录页地址里带的账号序号优先于默认页面的 SESSION_INDEX
+        let mut auth = candidate();
+        auth.auth_user = Some("2".into());
+        super::apply_web_login_verification(&mut auth, verified(Some(true), Some("0"))).unwrap();
+        assert_eq!(auth.selected_auth_user(), Some("2"));
+
+        for verification in [
+            verified(None, Some("3")),
+            verified(Some(true), Some("x; injected")),
+            verified(Some(true), None),
+        ] {
+            let mut auth = candidate();
+            super::apply_web_login_verification(&mut auth, verification).unwrap();
+            assert_eq!(auth.selected_auth_user(), None);
+        }
+    }
+
+    #[test]
+    fn login_landing_authuser_selects_the_chosen_account() {
+        let parse = |raw: &str| super::url_auth_user(Some(&url::Url::parse(raw).unwrap()));
+        assert_eq!(
+            parse("https://music.youtube.com/?authuser=1").as_deref(),
+            Some("1")
+        );
+        assert_eq!(parse("https://music.youtube.com/"), None);
+        assert_eq!(parse("https://music.youtube.com/?authuser=a%0D"), None);
+        assert_eq!(super::url_auth_user(None), None);
+    }
+
+    #[test]
+    fn youtube_webview_release_covers_google_and_youtube_session_domains() {
+        let domains = super::platform_cookie_domains("youtube");
+        for domain in [
+            ".youtube.com",
+            "music.youtube.com",
+            ".google.com",
+            "accounts.google.com",
+        ] {
+            assert!(super::cookie_domain_belongs_to(domain, domains), "{domain}");
+        }
+        for domain in ["music.163.com", ".bilibili.com", "notyoutube.com", ""] {
+            assert!(
+                !super::cookie_domain_belongs_to(domain, domains),
+                "{domain}"
+            );
+        }
     }
 
     #[test]
@@ -1182,6 +1609,29 @@ async fn poll_webview_cookies(
     timeout_secs: u64,
     close_requested: &AtomicBool,
 ) -> AppResult<Vec<CookieEntry>> {
+    poll_webview_login(
+        pending,
+        window_label,
+        sentinel_cookie,
+        required_host,
+        cookie_urls,
+        timeout_secs,
+        close_requested,
+    )
+    .await
+    .map(|(entries, _)| entries)
+}
+
+/// 同 poll_webview_cookies，另外交回登录完成时窗口所在的地址
+async fn poll_webview_login(
+    pending: &PendingLogin<'_>,
+    window_label: &str,
+    sentinel_cookie: &str,
+    required_host: Option<&str>,
+    cookie_urls: &[&str],
+    timeout_secs: u64,
+    close_requested: &AtomicBool,
+) -> AppResult<(Vec<CookieEntry>, Option<url::Url>)> {
     let app = pending.app;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let poll_interval = Duration::from_millis(800);
@@ -1220,7 +1670,7 @@ async fn poll_webview_cookies(
                 );
                 let _ = window.destroy();
                 if login_succeeded {
-                    return Ok(entries);
+                    return Ok((entries, current_url));
                 }
             }
             return Err(AppError::Other("Login cancelled".into()));
@@ -1251,7 +1701,7 @@ async fn poll_webview_cookies(
             required_host,
         ) {
             let _ = window.destroy();
-            return Ok(all_entries);
+            return Ok((all_entries, current_url));
         }
 
         tokio::time::sleep(poll_interval).await;
@@ -1453,6 +1903,12 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
     let login_url = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F";
     let label = login_window_label(operation);
 
+    // 登录窗口用的是共享的持久化 profile，先清掉残留的 Google/YouTube 会话，
+    // 免得旧会话在登录页里自行续期、和存档分叉（对齐 Android 登录前清空 WebView）
+    if let Err(e) = clear_webview_cookies(&app, Some("youtube"), &[operation]).await {
+        log::warn!(target: "auth", "登录前清除 YouTube WebView 会话失败: {}", e);
+    }
+
     let window = WebviewWindowBuilder::new(
         &app,
         &label,
@@ -1477,7 +1933,7 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
         "https://google.com",
         "https://m.youtube.com",
     ];
-    let entries = poll_webview_cookies(
+    let (entries, final_url) = poll_webview_login(
         &pending,
         &label,
         "SAPISID",
@@ -1488,8 +1944,9 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
     )
     .await?;
 
-    // 入库前按白名单过滤: google 账号域会带 LSID 等超出播放所需的整套会话 cookie,
-    // 只保留 session 持久化白名单键, 对齐 Android sanitizePersistedCookies（AU-13）
+    // 入库前按 session 持久化白名单过滤（键集合同 Android sanitizePersistedCookies,
+    // 只少了 accounts.google.com 专用的 LSID）; google.com 与 youtube.com 两套同名会话都保留,
+    // 发请求时按目标主机各取一份（AU-13）
     let mut entries = entries;
     filter_youtube_login_cookies(&mut entries);
 
@@ -1499,10 +1956,12 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
         cookies: entries,
         nickname: None,
         avatar_url: None,
-        auth_user: None,
+        auth_user: url_auth_user(final_url.as_ref()),
     };
+    let verification = verify_youtube_web_login(&state, &jar, &auth).await;
+    apply_web_login_verification(&mut auth, verification)?;
     apply_youtube_profile_best_effort(&state, &mut auth).await;
-    commit_login(
+    let info = commit_login(
         &app,
         &state,
         operation,
@@ -1511,7 +1970,72 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
             ..AuthState::default()
         },
         &jar,
-    )
+    )?;
+    release_youtube_webview_session(&app, operation);
+    Ok(info)
+}
+
+/// 登录页落到 music.youtube.com 时带的 authuser 就是用户在账号选择器里选的那个序号
+fn url_auth_user(url: Option<&url::Url>) -> Option<String> {
+    url?.query_pairs()
+        .find(|(name, _)| name == "authuser")
+        .and_then(|(_, value)| {
+            neri_platform::auth::state::youtube_auth_user(&value).map(String::from)
+        })
+}
+
+async fn verify_youtube_web_login(
+    state: &AppState,
+    jar: &Arc<reqwest::cookie::Jar>,
+    auth: &YouTubeAuth,
+) -> neri_platform::api::youtube::refresh::WebLoginVerification {
+    let Ok((http, alternate)) = state.auth_http_clients(jar.clone()) else {
+        return Default::default();
+    };
+    let http = neri_platform::api::transport::FallbackHttp::with_fallback(
+        &http,
+        &alternate,
+        "youtube-auth",
+    );
+    neri_platform::api::youtube::refresh::verify_web_login(&http, auth).await
+}
+
+/// 交接前服务端明确回了游客页就不提交，免得存下一份没生效的会话（对齐 Android YouTubeWebLoginVerifier）；
+/// 网络不通或页面没有信号时不拦登录，只记一条警告。确认登录且没有选定账号时用页面的 SESSION_INDEX 补上
+fn apply_web_login_verification(
+    auth: &mut YouTubeAuth,
+    verification: neri_platform::api::youtube::refresh::WebLoginVerification,
+) -> AppResult<()> {
+    match verification.logged_in {
+        Some(false) => Err(AppError::Other(
+            "YouTube web login was not confirmed by the server".into(),
+        )),
+        Some(true) => {
+            if auth.selected_auth_user().is_none() {
+                auth.auth_user = verification
+                    .session_index
+                    .as_deref()
+                    .and_then(neri_platform::auth::state::youtube_auth_user)
+                    .map(String::from);
+            }
+            Ok(())
+        }
+        None => {
+            log::warn!(target: "auth", "YouTube 网页登录未能向服务端确认会话，按 Cookie 提交");
+            Ok(())
+        }
+    }
+}
+
+/// 会话交给存档后，登录 WebView 里那份就成了同一会话的第二个持有者，还以明文留在 cookie 库里
+/// （对齐 Android releaseHandedOverSession）；换号期间有新操作时 clear_webview_cookies 会放弃清理
+pub(crate) fn release_youtube_webview_session(app: &AppHandle, operation: AuthOperation) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = clear_webview_cookies(&app, Some("youtube"), &[operation]).await {
+            log::warn!(target: "auth", "清除已交接的 YouTube WebView 会话失败: {}", e);
+        }
+    });
 }
 
 /// Cookie 粘贴登录（对齐 Android 端）
@@ -1658,7 +2182,7 @@ pub async fn login_with_cookies(
             }
 
             apply_youtube_profile_best_effort(&state, &mut auth).await;
-            commit_login(
+            let info = commit_login(
                 &app,
                 &state,
                 operation,
@@ -1667,7 +2191,9 @@ pub async fn login_with_cookies(
                     ..AuthState::default()
                 },
                 &jar,
-            )
+            )?;
+            release_youtube_webview_session(&app, operation);
+            Ok(info)
         }
         _ => Err(AppError::Other(format!("Unknown platform: {}", platform))),
     };
@@ -1675,13 +2201,14 @@ pub async fn login_with_cookies(
     result
 }
 
-/// 刷新已保存的 YouTube Music 账号资料
+/// 刷新已保存的 YouTube Music 账号资料。读取失败按 2s、5s 重试，
+/// 紧挨着读到两次游客页才把当前登录标成已失效（对齐 Android loadYouTubeAccountProfileIfCurrent）
 #[tauri::command]
 pub async fn refresh_youtube_profile(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<AuthInfo> {
-    let (operation, current_auth) = {
+    let (operation, initial_auth) = {
         let operations = state.auth_operations.lock();
         let auth_state = state.auth.lock();
         let auth = auth_state
@@ -1692,40 +2219,168 @@ pub async fn refresh_youtube_profile(
         (operations.current(AuthPlatform::Youtube), auth)
     };
 
-    let profile = fetch_youtube_profile(&state, &current_auth).await?;
-    let mut updated_auth = current_auth;
-    apply_youtube_profile(&mut updated_auth, profile);
+    let app_state = state.inner();
+    let load = neri_platform::api::youtube::account::load_account_profile_with_retry(
+        &neri_platform::api::youtube::account::ACCOUNT_PROFILE_RETRY_DELAYS,
+        || {
+            // 每次都用最新存档：快照里的 *PSIDTS 可能已经轮换作废
+            let current = current_youtube_profile_session(app_state, operation, &initial_auth);
+            async move {
+                let current = current?;
+                let version = sent_login_credentials(&current);
+                Some((version, fetch_youtube_profile(app_state, &current).await))
+            }
+        },
+    )
+    .await;
 
-    {
-        let operations = state.auth_operations.lock();
-        if !operations.is_current(operation) {
-            return Err(AppError::Other(
-                "Authentication superseded by a newer operation".into(),
-            ));
+    let profile = match load {
+        YouTubeProfileLoad::Loaded(profile) => profile,
+        YouTubeProfileLoad::SignedOut(version) => {
+            let mut operations = state.auth_operations.lock();
+            let auth_state = state.auth.lock();
+            let saved = auth_state
+                .youtube
+                .as_ref()
+                .filter(|saved| saved.has_login() && youtube_auth_matches(saved, &initial_auth))
+                .ok_or_else(|| AppError::Other("YouTube not logged in".into()))?;
+            // 游客页之后存档里的登录凭据又变过：结论只属于旧凭据，留给下次核验，不标记新会话
+            if sent_login_credentials(saved) != version {
+                return Err(AppError::Api(
+                    "YouTube session rotated during profile verification".into(),
+                ));
+            }
+            if operations.mark_session_expired(operation) {
+                log::warn!(target: "auth", "YouTube 连续两次读到游客页，登录已失效");
+            }
+            return Ok(youtube_auth_info(saved));
         }
-        let mut auth_state = state.auth.lock();
-        let Some(saved_auth) = auth_state.youtube.as_mut() else {
-            return Err(AppError::Other("YouTube not logged in".into()));
-        };
-        if !saved_auth.has_login() {
-            return Err(AppError::Other("YouTube not logged in".into()));
+        YouTubeProfileLoad::Unavailable => {
+            return Err(AppError::Api(
+                "YouTube account profile is unavailable for the current account".into(),
+            ))
         }
-        if !youtube_auth_matches(saved_auth, &updated_auth) {
-            return Ok(youtube_auth_info(saved_auth));
-        }
+        YouTubeProfileLoad::Failed(message) => return Err(AppError::Api(message)),
+    };
 
-        updated_auth.cookies = saved_auth.cookies.clone();
-        *saved_auth = updated_auth.clone();
-        cookies::save_auth(&app, &auth_state);
+    let mut operations = state.auth_operations.lock();
+    if !operations.is_current(operation) {
+        return Err(AppError::Other(
+            "Authentication superseded by a newer operation".into(),
+        ));
     }
+    let mut auth_state = state.auth.lock();
+    let Some(saved_auth) = auth_state.youtube.as_mut() else {
+        return Err(AppError::Other("YouTube not logged in".into()));
+    };
+    if !saved_auth.has_login() {
+        return Err(AppError::Other("YouTube not logged in".into()));
+    }
+    if !youtube_auth_matches(saved_auth, &initial_auth) {
+        return Ok(youtube_auth_info(saved_auth));
+    }
+    operations.clear_session_expired(operation);
+    // 重试期间存档可能已续期或改过其它字段，只把资料写到最新存档上
+    apply_youtube_profile(saved_auth, profile);
+    let info = youtube_auth_info(saved_auth);
+    cookies::save_auth(&app, &auth_state);
+    Ok(info)
+}
 
-    Ok(youtube_auth_info(&updated_auth))
+/// 资料重读和目录续期取同一代际、同一账号的最新存档；期间登录、导入或登出过就返回 None
+fn current_youtube_profile_session(
+    state: &AppState,
+    operation: AuthOperation,
+    initial: &YouTubeAuth,
+) -> Option<YouTubeAuth> {
+    let operations = state.auth_operations.lock();
+    if !operations.is_current(operation) {
+        return None;
+    }
+    let latest = state.auth.lock().youtube.clone();
+    latest_youtube_session_for(latest, initial)
+}
+
+/// 设置页账号卡展示的 YouTube 会话状态
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct YouTubeSessionStatus {
+    session_expired: bool,
+    /// incomplete / waiting / checked / failed
+    renewal: &'static str,
+    checked_at_ms: Option<u64>,
+}
+
+fn youtube_session_status(
+    session_expired: bool,
+    renewal: neri_platform::api::youtube::refresh::YouTubeRenewalStatus,
+) -> YouTubeSessionStatus {
+    use neri_platform::api::youtube::refresh::YouTubeRenewalStatus;
+    let (renewal, checked_at_ms) = match renewal {
+        YouTubeRenewalStatus::Incomplete => ("incomplete", None),
+        YouTubeRenewalStatus::Waiting => ("waiting", None),
+        YouTubeRenewalStatus::Checked { at_ms } => ("checked", Some(at_ms)),
+        YouTubeRenewalStatus::Failed { at_ms } => ("failed", Some(at_ms)),
+    };
+    YouTubeSessionStatus {
+        session_expired,
+        renewal,
+        checked_at_ms,
+    }
+}
+
+/// 读取 YouTube 登录失效标记与后台续期状态，不发网络请求；未登录时返回 None。
+/// 同步命令默认跑在主线程上，在那里阻塞等 auth_operations 时，持锁方若正等主线程处理 WebView 消息就会卡死整个应用
+#[tauri::command(async)]
+pub fn get_youtube_session_status(state: State<'_, AppState>) -> Option<YouTubeSessionStatus> {
+    let operations = state.auth_operations.lock();
+    let auth = state.auth.lock();
+    let current = auth.youtube.as_ref().filter(|auth| auth.has_login())?;
+    let can_rotate = neri_platform::api::youtube::refresh::has_rotation_prerequisites(current);
+    let renewal = state
+        .youtube_cookie_rotation
+        .lock()
+        .renewal_status(can_rotate);
+    Some(youtube_session_status(
+        operations.is_session_expired(AuthPlatform::Youtube),
+        renewal,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum YouTubeSessionUpdateSource {
     PageRefresh,
     CookieRotation,
+}
+
+/// 目录请求前同时取操作代次和存档会话，写回轮换结果时据此拒绝已换号的旧快照
+pub(crate) fn youtube_catalog_session(state: &AppState) -> (AuthOperation, Option<YouTubeAuth>) {
+    let operations = state.auth_operations.lock();
+    let auth = state.auth.lock();
+    (
+        operations.current(AuthPlatform::Youtube),
+        auth.youtube.clone(),
+    )
+}
+
+/// 目录响应里 YouTube 轮换出的新 Cookie 写回存档；游客请求或会话没变时什么都不做。
+/// 按更新自带的基准核对存档：续期后重试的请求以续期交回的会话为基准，真正过期的快照仍被拒绝
+pub(crate) fn commit_youtube_catalog_session(
+    app: &AppHandle,
+    state: &AppState,
+    operation: AuthOperation,
+    update: Option<YouTubeSessionUpdate>,
+) {
+    if let Some(update) = update {
+        apply_youtube_session_update(
+            app,
+            state,
+            operation,
+            &update.base,
+            update.updated,
+            YouTubeSessionUpdateSource::PageRefresh,
+        );
+    }
 }
 
 /// 机会式/强制保鲜 YouTube 登录会话(受冷却 + 熔断闸门约束)
@@ -1760,34 +2415,64 @@ pub(crate) fn apply_youtube_session_update(
     true
 }
 
-fn youtube_rotating_cookies_match(left: &YouTubeAuth, right: &YouTubeAuth) -> bool {
-    ["__Secure-1PSIDTS", "__Secure-3PSIDTS"]
-        .into_iter()
-        .all(|name| {
-            let left_values: std::collections::BTreeSet<_> = left
-                .cookies
-                .iter()
-                .filter(|cookie| cookie.name.eq_ignore_ascii_case(name))
-                .map(|cookie| {
-                    (
-                        cookie.domain.trim_start_matches('.').to_ascii_lowercase(),
-                        cookie.value.as_str(),
-                    )
-                })
-                .collect();
-            let right_values: std::collections::BTreeSet<_> = right
-                .cookies
-                .iter()
-                .filter(|cookie| cookie.name.eq_ignore_ascii_case(name))
-                .map(|cookie| {
-                    (
-                        cookie.domain.trim_start_matches('.').to_ascii_lowercase(),
-                        cookie.value.as_str(),
-                    )
-                })
-                .collect();
-            left_values == right_values
+/// 会话的轮换令牌版本：*PSIDTS 各域副本的值，轮换一次就变
+fn youtube_credential_version(
+    auth: &YouTubeAuth,
+) -> std::collections::BTreeSet<(String, String, String)> {
+    auth.cookies
+        .iter()
+        .filter_map(|cookie| {
+            let name = ["__Secure-1PSIDTS", "__Secure-3PSIDTS"]
+                .into_iter()
+                .find(|name| cookie.name.eq_ignore_ascii_case(name))?;
+            Some((
+                name.to_string(),
+                cookie.domain.trim_start_matches('.').to_ascii_lowercase(),
+                cookie.value.clone(),
+            ))
         })
+        .collect()
+}
+
+fn youtube_rotating_cookies_match(left: &YouTubeAuth, right: &YouTubeAuth) -> bool {
+    youtube_credential_version(left) == youtube_credential_version(right)
+}
+
+/// 目录响应只带回请求快照的整份 Cookie：只把相对快照真正变了的那几项落到存档上，
+/// 其它请求在此期间写入的 SIDCC、YSC 等不能被旧快照退回去
+fn apply_youtube_cookie_changes(
+    saved: &[CookieEntry],
+    current: &YouTubeAuth,
+    updated: &YouTubeAuth,
+) -> Vec<CookieEntry> {
+    let key = |cookie: &CookieEntry| {
+        (
+            cookie.name.clone(),
+            cookie.domain.trim_start_matches('.').to_ascii_lowercase(),
+        )
+    };
+    let before: std::collections::HashMap<_, _> = current
+        .cookies
+        .iter()
+        .map(|cookie| (key(cookie), cookie.value.as_str()))
+        .collect();
+    let after: std::collections::HashSet<_> = updated.cookies.iter().map(key).collect();
+    let mut merged: Vec<CookieEntry> = saved
+        .iter()
+        // 快照里有、新结果里没有的是合并时清掉的窄域旧副本；存档里那份已被其它请求更新过就保留
+        .filter(|cookie| {
+            after.contains(&key(cookie)) || before.get(&key(cookie)) != Some(&cookie.value.as_str())
+        })
+        .cloned()
+        .collect();
+    for cookie in &updated.cookies {
+        if before.get(&key(cookie)) == Some(&cookie.value.as_str()) {
+            continue;
+        }
+        merged.retain(|existing| key(existing) != key(cookie));
+        merged.push(cookie.clone());
+    }
+    merged
 }
 
 fn merge_youtube_session_update_state(
@@ -1795,8 +2480,9 @@ fn merge_youtube_session_update_state(
     current: &YouTubeAuth,
     updated: YouTubeAuth,
 ) -> bool {
-    // 仅当仍是同一账号且未登出时才落盘, 避免刷新期间账号切换被旧 cookie 覆盖
-    if !saved.has_login() || !youtube_auth_matches(saved, current) {
+    // 仅当仍是同一账号且未登出时才落盘, 避免刷新期间账号切换被旧 cookie 覆盖;
+    // 合并结果本身跌回未登录也整体放弃（对齐 Android mergeYouTubeAuthCookieUpdates）
+    if !saved.has_login() || !updated.has_login() || !youtube_auth_matches(saved, current) {
         return false;
     }
     // 会话已更新时丢弃旧请求结果，避免并发响应回退轮换令牌
@@ -1805,6 +2491,7 @@ fn merge_youtube_session_update_state(
     }
 
     let mut merged = updated;
+    merged.cookies = apply_youtube_cookie_changes(&saved.cookies, current, &merged);
     if merged.nickname.is_none() {
         merged.nickname = saved.nickname.clone();
     }
@@ -1816,6 +2503,16 @@ fn merge_youtube_session_update_state(
 }
 
 pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, force: bool) {
+    refresh_youtube_session_as(app, state, force, None).await;
+}
+
+/// expected 是调用方核对过的操作代际：此刻已换号就什么都不做，闸门只在同一代际下预记
+async fn refresh_youtube_session_as(
+    app: &AppHandle,
+    state: &AppState,
+    force: bool,
+    expected: Option<AuthOperation>,
+) {
     use neri_platform::api::youtube::refresh;
 
     let now = refresh::now_ms();
@@ -1827,38 +2524,32 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
             auth.youtube.clone().filter(YouTubeAuth::has_login),
         )
     };
+    if expected.is_some_and(|expected| expected.generation() != operation.generation()) {
+        return;
+    }
     let Some(current) = current else { return };
 
-    let Some((should_refresh, should_rotate)) = with_current_youtube_session(
+    let can_rotate = refresh::has_rotation_prerequisites(&current);
+    let Some(plan) = with_current_youtube_session(
         &state.auth_operations,
         &state.auth,
         operation,
         &current,
         || {
-            let should_refresh = {
-                let mut gate = state.youtube_refresh.lock();
-                if gate.should_attempt(now, force, true) {
-                    gate.record_attempt(now);
-                    true
-                } else {
-                    false
-                }
-            };
-            let should_rotate = {
-                let mut gate = state.youtube_cookie_rotation.lock();
-                if gate.should_attempt(now, force, refresh::has_rotation_prerequisites(&current)) {
-                    gate.record_attempt(now);
-                    true
-                } else {
-                    false
-                }
-            };
-            (should_refresh, should_rotate)
+            let mut page_gate = state.youtube_refresh.lock();
+            let mut rotation_gate = state.youtube_cookie_rotation.lock();
+            refresh::plan_session_refresh(
+                &mut page_gate,
+                &mut rotation_gate,
+                now,
+                force,
+                can_rotate,
+            )
         },
     ) else {
         return;
     };
-    if !should_refresh && !should_rotate {
+    if !plan.page_refresh && !plan.rotation {
         return;
     }
 
@@ -1871,7 +2562,7 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
         &alternate,
         "youtube-refresh",
     );
-    if should_rotate {
+    if plan.rotation {
         match refresh::rotate_youtube_session(&http, &current).await {
             Ok(result) => {
                 if with_current_youtube_session(
@@ -1883,7 +2574,7 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
                         state
                             .youtube_cookie_rotation
                             .lock()
-                            .record_success(result.next_interval_ms);
+                            .record_success(refresh::now_ms(), result.next_interval_ms);
                     },
                 )
                 .is_none()
@@ -1899,6 +2590,11 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
                         updated,
                         YouTubeSessionUpdateSource::CookieRotation,
                     ) {
+                        refresh::skip_planned_page_refresh(
+                            &mut state.youtube_refresh.lock(),
+                            plan,
+                            now,
+                        );
                         return;
                     }
                 }
@@ -1910,7 +2606,10 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
                     operation,
                     &current,
                     || {
-                        state.youtube_cookie_rotation.lock().record_failure();
+                        state
+                            .youtube_cookie_rotation
+                            .lock()
+                            .record_failure(refresh::now_ms());
                     },
                 )
                 .is_none()
@@ -1922,7 +2621,7 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
         }
     }
 
-    if !should_refresh {
+    if !plan.page_refresh {
         return;
     }
 
@@ -1975,6 +2674,61 @@ pub async fn maybe_refresh_youtube_session(app: &AppHandle, state: &AppState, fo
             log::warn!(target: "youtube-refresh", "refresh failed: {e}");
         }
     }
+}
+
+/// 目录请求遇到 401 或已登出时由客户端回调：强制续期一次，只交回同一账号的最新登录态。
+/// operation 是发起目录请求时的操作代际：期间换了号就不续期当前账号，也不把新账号的结果交给旧请求
+pub(crate) fn youtube_catalog_client(
+    app: &AppHandle,
+    state: &AppState,
+    operation: AuthOperation,
+) -> neri_platform::api::youtube::client::YouTubeClient {
+    let app = app.clone();
+    state
+        .youtube()
+        .with_auth_renewal(move |previous: YouTubeAuth| {
+            let app = app.clone();
+            async move {
+                let state = app.state::<AppState>();
+                renew_youtube_session_for(&app, &state, operation, &previous).await;
+                // 期间重新导入同一账号也会换代际：只在请求的代际内交回最新凭据
+                current_youtube_profile_session(state.inner(), operation, &previous)
+            }
+        })
+}
+
+/// 续期入口先核对请求时的代际和账号快照，旧账号的 401 不能起续期、也不能预记当前账号的闸门
+async fn renew_youtube_session_for(
+    app: &AppHandle,
+    state: &AppState,
+    operation: AuthOperation,
+    previous: &YouTubeAuth,
+) {
+    let still_current = {
+        let operations = state.auth_operations.lock();
+        let auth = state.auth.lock();
+        renewal_target_is_current(&operations, auth.youtube.as_ref(), operation, previous)
+    };
+    if still_current {
+        refresh_youtube_session_as(app, state, true, Some(operation)).await;
+    }
+}
+
+fn renewal_target_is_current(
+    operations: &AuthOperations,
+    saved: Option<&YouTubeAuth>,
+    operation: AuthOperation,
+    previous: &YouTubeAuth,
+) -> bool {
+    operations.is_current(operation)
+        && saved.is_some_and(|saved| saved.has_login() && youtube_auth_matches(saved, previous))
+}
+
+fn latest_youtube_session_for(
+    latest: Option<YouTubeAuth>,
+    previous: &YouTubeAuth,
+) -> Option<YouTubeAuth> {
+    latest.filter(|latest| latest.has_login() && youtube_auth_matches(latest, previous))
 }
 
 fn schedule_missing_account_profiles(app: &AppHandle, state: &AppState) {
@@ -2164,6 +2918,7 @@ pub async fn clear_debug_cookie_storage(
             for platform in ["netease", "bilibili", "youtube"] {
                 cookie_jar::expire_platform_cookies(&state.cookie_jar, &previous_auth, platform);
             }
+            reset_youtube_session_gates(&state);
             invalidated
         };
         clear_webview_cookies(&app, None, &operations).await
@@ -2186,7 +2941,10 @@ pub async fn logout(platform: String, app: AppHandle, state: State<'_, AppState>
     match platform.as_str() {
         "netease" => auth.netease = None,
         "bilibili" => auth.bilibili = None,
-        "youtube" => auth.youtube = None,
+        "youtube" => {
+            auth.youtube = None;
+            reset_youtube_session_gates(&state);
+        }
         _ => return Err(AppError::Other(format!("Unknown platform: {}", platform))),
     }
 
@@ -2249,11 +3007,15 @@ async fn clear_webview_cookies(
     platform: Option<&str>,
     expected: &[AuthOperation],
 ) -> AppResult<()> {
-    // 创建一个不可见的临时窗口来操作 WebView cookie
-    let label = "cookie-cleaner";
+    // 创建一个不可见的临时窗口来操作 WebView cookie；各平台的清理可能重叠，标签不能重名
+    static CLEANER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let label = format!(
+        "cookie-cleaner-{}",
+        CLEANER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let window = WebviewWindowBuilder::new(
         app,
-        label,
+        &label,
         WebviewUrl::External("about:blank".parse().unwrap()),
     )
     .visible(false)
@@ -2265,40 +3027,35 @@ async fn clear_webview_cookies(
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let state = app.state::<AppState>();
-    let operations = state.auth_operations.lock();
-    if !expected
-        .iter()
-        .all(|operation| operations.is_current(*operation))
-    {
-        let _ = window.close();
-        return Ok(());
-    }
-
     match platform {
         None => {
-            let _ = window.clear_all_browsing_data();
+            let operations = state.auth_operations.lock();
+            if operations_still_current(&operations, expected) {
+                let _ = window.clear_all_browsing_data();
+            }
         }
         Some(platform) => {
             let domains = platform_cookie_domains(platform);
-            match window.cookies() {
-                Ok(all_cookies) => {
-                    for cookie in all_cookies {
-                        let domain = cookie.domain().unwrap_or_default().to_string();
-                        if !cookie_domain_belongs_to(&domain, domains) {
-                            continue;
-                        }
-                        if let Err(e) = window.delete_cookie(cookie) {
-                            log::warn!(target: "auth", "删除 WebView cookie 失败: {}", e);
-                        }
+            let cleared = delete_cookies_while_current(
+                &state.auth_operations,
+                expected,
+                || window.cookies(),
+                |cookie| {
+                    let domain = cookie.domain().unwrap_or_default().to_string();
+                    if !cookie_domain_belongs_to(&domain, domains) {
+                        return;
                     }
-                }
-                Err(e) => {
-                    log::warn!(
-                        target: "auth",
-                        "无法枚举 WebView cookie，跳过按域清理: {}",
-                        e,
-                    );
-                }
+                    if let Err(e) = window.delete_cookie(cookie) {
+                        log::warn!(target: "auth", "删除 WebView cookie 失败: {}", e);
+                    }
+                },
+            );
+            if let Err(e) = cleared {
+                log::warn!(
+                    target: "auth",
+                    "无法枚举 WebView cookie，跳过按域清理: {}",
+                    e,
+                );
             }
         }
     }
@@ -2306,5 +3063,31 @@ async fn clear_webview_cookies(
     // 关闭临时窗口
     let _ = window.close();
 
+    Ok(())
+}
+
+fn operations_still_current(operations: &AuthOperations, expected: &[AuthOperation]) -> bool {
+    expected
+        .iter()
+        .all(|operation| operations.is_current(*operation))
+}
+
+/// 枚举时不持 auth_operations：WebView 的 cookies() 会阻塞到主线程事件循环应答，
+/// 主线程上的调用若正等这把锁，两边就互相卡死。枚举前后各核一次代际，期间换号或登出就不删；
+/// 删除只投递消息、不等主线程，可以在锁内做
+fn delete_cookies_while_current<T, E>(
+    operations: &parking_lot::Mutex<AuthOperations>,
+    expected: &[AuthOperation],
+    list: impl FnOnce() -> Result<Vec<T>, E>,
+    delete: impl FnMut(T),
+) -> Result<(), E> {
+    if !operations_still_current(&operations.lock(), expected) {
+        return Ok(());
+    }
+    let cookies = list()?;
+    let operations = operations.lock();
+    if operations_still_current(&operations, expected) {
+        cookies.into_iter().for_each(delete);
+    }
     Ok(())
 }

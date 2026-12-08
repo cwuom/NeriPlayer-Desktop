@@ -1254,6 +1254,18 @@ fn merge_followed_artists(
 }
 
 fn artist_account_fingerprint(state: &AppState, source: &str) -> Option<Vec<(String, String)>> {
+    if source == "youtubeMusicArtist" {
+        let operations = state.auth_operations.lock();
+        let auth = state.auth.lock();
+        let generation = operations
+            .current(neri_platform::auth::coordination::AuthPlatform::Youtube)
+            .generation();
+        return auth
+            .youtube
+            .as_ref()
+            .filter(|auth| auth.has_login())
+            .map(|auth| youtube_account_fingerprint(generation, auth));
+    }
     let auth = state.auth.lock();
     let cookies = match source {
         "neteaseArtist" => {
@@ -1263,28 +1275,33 @@ fn artist_account_fingerprint(state: &AppState, source: &str) -> Option<Vec<(Str
                 .filter(|auth| auth.has_login())?
                 .cookies
         }
-        "youtubeMusicArtist" => {
-            &auth
-                .youtube
-                .as_ref()
-                .filter(|auth| auth.has_login())?
-                .cookies
-        }
         _ => return None,
     };
     let mut identity: Vec<_> = cookies
         .iter()
-        .filter(|cookie| match source {
-            "neteaseArtist" => cookie.name == "MUSIC_U",
-            _ => matches!(
-                cookie.name.as_str(),
-                "SAPISID" | "__Secure-3PAPISID" | "SID" | "LOGIN_INFO" | "authuser"
-            ),
-        })
+        .filter(|cookie| cookie.name == "MUSIC_U")
         .map(|cookie| (cookie.name.clone(), cookie.value.clone()))
         .collect();
     identity.sort();
     Some(identity)
+}
+
+/// 换号必然开启新的操作代际；SID、LOGIN_INFO 会随拉取时提交的会话更新正常轮换，不能拿来判断换号
+fn youtube_account_fingerprint(
+    generation: u64,
+    auth: &neri_platform::auth::state::YouTubeAuth,
+) -> Vec<(String, String)> {
+    vec![
+        ("generation".into(), generation.to_string()),
+        (
+            "SAPISID".into(),
+            auth.get_sapisid().unwrap_or_default().to_string(),
+        ),
+        (
+            "authuser".into(),
+            auth.selected_auth_user().unwrap_or("0").to_string(),
+        ),
+    ]
 }
 
 #[tauri::command]
@@ -1299,16 +1316,19 @@ pub async fn import_followed_artists(
     let artists = match source.as_str() {
         "neteaseArtist" => load_netease_followed_artists(&state).await?,
         "youtubeMusicArtist" => {
-            let auth = state
-                .auth
-                .lock()
-                .youtube
-                .clone()
-                .ok_or_else(|| AppError::Other("请先登录 YouTube".into()))?;
-            state
-                .youtube()
-                .get_followed_artists(&auth)
-                .await?
+            let (operation, auth) = crate::commands::auth_cmd::youtube_catalog_session(&state);
+            let auth = auth.ok_or_else(|| AppError::Other("请先登录 YouTube".into()))?;
+            let (artists, refreshed_auth) =
+                crate::commands::auth_cmd::youtube_catalog_client(&app, &state, operation)
+                    .get_followed_artists(&auth)
+                    .await?;
+            crate::commands::auth_cmd::commit_youtube_catalog_session(
+                &app,
+                &state,
+                operation,
+                refreshed_auth,
+            );
+            artists
                 .into_iter()
                 .map(|artist| ArtistFavoriteInput {
                     source: source.clone(),
@@ -1530,33 +1550,69 @@ fn parse_bili_artist_detail(profile: &Value, videos: &Value, page: u32) -> BiliA
 
 #[tauri::command]
 pub async fn get_youtube_artist_detail(
+    app: AppHandle,
     browse_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    let auth = state.auth.lock().youtube.clone();
-    state
-        .youtube()
-        .get_creator_detail(&browse_id, auth.as_ref())
-        .await
+    let (operation, auth) = youtube_artist_session(&app, &state).await;
+    let (data, refreshed_auth) =
+        crate::commands::auth_cmd::youtube_catalog_client(&app, &state, operation)
+            .get_creator_detail(&browse_id, auth.as_ref())
+            .await?;
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        &state,
+        operation,
+        refreshed_auth,
+    );
+    Ok(data)
 }
 
 #[tauri::command]
 pub async fn get_youtube_artist_items(
+    app: AppHandle,
     browse_id: String,
     params: Option<String>,
     continuation: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    let auth = state.auth.lock().youtube.clone();
-    state
-        .youtube()
-        .get_creator_items(
-            &browse_id,
-            params.as_deref(),
-            continuation.as_deref(),
-            auth.as_ref(),
-        )
-        .await
+    let (operation, auth) = youtube_artist_session(&app, &state).await;
+    let (data, refreshed_auth) =
+        crate::commands::auth_cmd::youtube_catalog_client(&app, &state, operation)
+            .get_creator_items(
+                &browse_id,
+                params.as_deref(),
+                continuation.as_deref(),
+                auth.as_ref(),
+            )
+            .await?;
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        &state,
+        operation,
+        refreshed_auth,
+    );
+    Ok(data)
+}
+
+/// 登录态歌手页先按节奏保鲜再取会话和操作代际（对齐 Android getCreatorDetail 的 refreshIfNeeded(force = false)）
+async fn youtube_artist_session(
+    app: &AppHandle,
+    state: &AppState,
+) -> (
+    neri_platform::auth::coordination::AuthOperation,
+    Option<neri_platform::auth::state::YouTubeAuth>,
+) {
+    let logged_in = state
+        .auth
+        .lock()
+        .youtube
+        .as_ref()
+        .is_some_and(neri_platform::auth::state::YouTubeAuth::has_login);
+    if logged_in {
+        crate::commands::auth_cmd::maybe_refresh_youtube_session(app, state, false).await;
+    }
+    crate::commands::auth_cmd::youtube_catalog_session(state)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1705,6 +1761,37 @@ fn parse_bili_artist_collection(raw: &Value, page: u32) -> BiliArtistCollection 
 mod artist_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn youtube_artist_import_treats_session_rotation_as_the_same_account() {
+        use neri_platform::auth::state::{CookieEntry, YouTubeAuth};
+        let auth = |sapisid: &str, sid: &str, auth_user: Option<&str>| YouTubeAuth {
+            cookies: [("SAPISID", sapisid), ("SID", sid), ("LOGIN_INFO", sid)]
+                .into_iter()
+                .map(|(name, value)| CookieEntry {
+                    name: name.into(),
+                    value: value.into(),
+                    domain: ".youtube.com".into(),
+                })
+                .collect(),
+            nickname: None,
+            avatar_url: None,
+            auth_user: auth_user.map(String::from),
+        };
+        let before = youtube_account_fingerprint(3, &auth("account", "sid-old", None));
+        // 拉取期间提交的会话更新换了 SID / LOGIN_INFO，账号没变
+        assert_eq!(
+            youtube_account_fingerprint(3, &auth("account", "sid-new", Some("0"))),
+            before
+        );
+        for changed in [
+            youtube_account_fingerprint(4, &auth("account", "sid-old", None)),
+            youtube_account_fingerprint(3, &auth("other", "sid-old", None)),
+            youtube_account_fingerprint(3, &auth("account", "sid-old", Some("1"))),
+        ] {
+            assert_ne!(changed, before);
+        }
+    }
 
     fn artist(id: &str) -> ArtistFavoriteInput {
         ArtistFavoriteInput {

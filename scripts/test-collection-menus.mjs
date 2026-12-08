@@ -80,19 +80,21 @@ artist.openItem({}, video)
 artist.openCollectionMenu(event, {}, video)
 assert.deepEqual(played, [video, video], 'videos use track operations instead of collection routes')
 
-const shelf = await functions('views/ExploreView.vue', ['youtubeShelfTrack', 'youtubeShelfTarget', 'openYoutubeShelfMenu', 'goToYoutubeShelfItem'], {
-  router, collectionMenuRef, collectionWebUrl,
+const { homeFeedItemToTrack, youtubeHomeItemKind } = await plainModule('modules/youtube/youtubeHomeLayout.ts')
+const shelf = await functions('views/ExploreView.vue', ['youtubeShelfTarget', 'openYoutubeShelfMenu', 'goToYoutubeShelfItem'], {
+  router, collectionMenuRef, collectionWebUrl, homeFeedItemToTrack, youtubeHomeItemKind,
   trackMenuRef: { value: { open: (event, track) => played.push(track) } },
   player: { play: track => played.push(track) },
 })
-const song = { videoId: 'loaded', title: 'Song', subtitle: 'Artist', durationMs: 9000, coverUrl: '' }
-shelf.goToYoutubeShelfItem(song)
-shelf.openYoutubeShelfMenu(event, song)
+const song = { videoId: 'loaded', title: 'Song', subtitle: 'Song • Artist • 42 views', durationMs: 9000, coverUrl: '' }
+shelf.goToYoutubeShelfItem(song, 'Shelf')
+shelf.openYoutubeShelfMenu(event, song, 'Shelf')
 assert.deepEqual(played.at(-1), played.at(-2), 'shelf clicks and menus share complete track metadata')
 assert.equal(played.at(-1).durationMs, 9000)
+assert.deepEqual([played.at(-1).artist, played.at(-1).album], ['Artist', 'Shelf'], 'shelf songs split the subtitle like the home feed')
 const shelfArtist = { browseId: 'UCdemo', pageType: 'MUSIC_PAGE_TYPE_ARTIST', title: 'Artist', subtitle: '', coverUrl: '' }
-shelf.goToYoutubeShelfItem(shelfArtist)
-shelf.openYoutubeShelfMenu(event, shelfArtist)
+shelf.goToYoutubeShelfItem(shelfArtist, 'Shelf')
+shelf.openYoutubeShelfMenu(event, shelfArtist, 'Shelf')
 assert.equal(routed.at(-1).name, 'youtube-artist', 'artist shelf cards open the artist page')
 assert.deepEqual(menus.at(-1).route, routed.at(-1), 'artist shelf clicks and menus share their destination')
 assert.equal(menus.at(-1).webUrl, 'https://music.youtube.com/channel/UCdemo')

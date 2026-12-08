@@ -28,6 +28,13 @@ export interface BackendAuthInfo {
   avatar_url: string | null
 }
 
+/** get_youtube_session_status 的返回：平台确认的登录失效标记与后台续期状态 */
+export interface YoutubeSessionStatus {
+  sessionExpired: boolean
+  renewal: 'incomplete' | 'waiting' | 'checked' | 'failed'
+  checkedAtMs: number | null
+}
+
 /** check_auth_status 的返回：三平台登录摘要 */
 export interface AuthStatusResponse {
   netease: BackendAuthInfo
@@ -66,6 +73,8 @@ export const useAuthStore = defineStore('auth', () => {
   const statusChecked = ref(false)
   const youtubeProfileRefreshAttempted = ref(false)
   const youtubeProfileRefreshing = ref(false)
+  const youtubeSession = ref<YoutubeSessionStatus | null>(null)
+  let youtubeProfileRequest: Promise<boolean> | null = null
   const authRevisions: Record<AuthPlatform, number> = { netease: 0, bilibili: 0, youtube: 0 }
   let loginSequence = 0
   let statusSequence = 0
@@ -100,31 +109,42 @@ export const useAuthStore = defineStore('auth', () => {
     netease.value.loggedIn || bilibili.value.loggedIn || youtube.value.loggedIn
   )
 
-  /** 启动时检查所有平台登录状态 */
-  async function checkStatus(options: { invalidatePending?: readonly string[] } = {}) {
-    for (const platform of options.invalidatePending ?? []) {
+  /** 导入等操作换掉了这些平台的账号：作废在途的登录和旧账号的结论 */
+  function invalidatePendingPlatforms(platforms: readonly string[]) {
+    for (const platform of platforms) {
       if (!isAuthPlatform(platform)) continue
       authRevisions[platform]++
+      // 旧账号的失效核验结论不能挂到新账号上
+      if (platform === 'youtube') youtubeSession.value = null
       if (loggingIn.value === platform) {
         loginSequence++
         loggingIn.value = null
       }
     }
+  }
+
+  function applyAuthStatus(status: AuthStatusResponse, revisions: Record<AuthPlatform, number>) {
+    // 账号没变就保留原对象：页面按对象身份判断换号，设置页、同步后的例行检查不能让首页整页重载
+    for (const [platform, target, raw] of [['netease', netease, status.netease], ['bilibili', bilibili, status.bilibili], ['youtube', youtube, status.youtube]] as const) {
+      if (revisions[platform] !== authRevisions[platform]) continue
+      const next = mapAuth(raw)
+      if (!sameAuth(target.value, next)) target.value = next
+    }
+    if (needsYoutubeProfileRefresh(youtube.value)) {
+      void refreshYoutubeProfile()
+    }
+  }
+
+  /** 启动时检查所有平台登录状态 */
+  async function checkStatus(options: { invalidatePending?: readonly string[] } = {}) {
+    invalidatePendingPlatforms(options.invalidatePending ?? [])
     const request = ++statusSequence
     const revisions = { ...authRevisions }
     try {
       await ensureProfileListener()
       const status = await invoke<AuthStatusResponse>('check_auth_status')
       if (request !== statusSequence || disposed) return
-      // 账号没变就保留原对象：页面按对象身份判断换号，设置页、同步后的例行检查不能让首页整页重载
-      for (const [platform, target, raw] of [['netease', netease, status.netease], ['bilibili', bilibili, status.bilibili], ['youtube', youtube, status.youtube]] as const) {
-        if (revisions[platform] !== authRevisions[platform]) continue
-        const next = mapAuth(raw)
-        if (!sameAuth(target.value, next)) target.value = next
-      }
-      if (needsYoutubeProfileRefresh(youtube.value)) {
-        void refreshYoutubeProfile()
-      }
+      applyAuthStatus(status, revisions)
     } catch (e) {
       log.error('Failed to check auth status:', e)
     } finally {
@@ -143,25 +163,71 @@ export const useAuthStore = defineStore('auth', () => {
       !needsYoutubeProfileRefresh(youtube.value)
     ) return
 
-    youtubeProfileRefreshing.value = true
     youtubeProfileRefreshAttempted.value = true
+    await requestYoutubeProfile()
+  }
+
+  /** 后端重读资料（失败按 2s、5s 重试，连续两次游客页才判失效）；同时只发一次，返回是否得到了结论 */
+  function requestYoutubeProfile(): Promise<boolean> {
+    youtubeProfileRequest ??= sharedYoutubeProfileRequest()
+    return youtubeProfileRequest
+  }
+
+  async function sharedYoutubeProfileRequest(): Promise<boolean> {
     const revision = authRevisions.youtube
     try {
-      const info = await invoke<BackendAuthInfo>('refresh_youtube_profile')
-      if (revision !== authRevisions.youtube) return
-      const mapped = mapAuth(info)
-      if (mapped.loggedIn && !sameAuth(youtube.value, mapped)) {
-        youtube.value = mapped
-      }
-    } catch (e) {
-      log.warn('Failed to refresh YouTube profile:', e)
+      return await loadYoutubeProfile()
     } finally {
       youtubeProfileRefreshing.value = false
+      youtubeProfileRequest = null
+      // 请求期间换了号：旧账号的结果已丢弃，期间被这次请求挡住的新账号补全要在这里补发
       if (revision !== authRevisions.youtube && needsYoutubeProfileRefresh(youtube.value)) {
         youtubeProfileRefreshAttempted.value = false
         void refreshYoutubeProfile()
       }
     }
+  }
+
+  async function loadYoutubeProfile(): Promise<boolean> {
+    youtubeProfileRefreshing.value = true
+    const revision = authRevisions.youtube
+    try {
+      const info = await invoke<BackendAuthInfo>('refresh_youtube_profile')
+      if (revision !== authRevisions.youtube) return false
+      const mapped = mapAuth(info)
+      if (mapped.loggedIn && !sameAuth(youtube.value, mapped)) {
+        youtube.value = mapped
+      }
+      return true
+    } catch (e) {
+      log.warn('Failed to refresh YouTube profile:', e)
+      return false
+    }
+  }
+
+  /** 读取登录失效标记与后台续期状态，后端不发网络请求 */
+  async function loadYoutubeSessionStatus() {
+    const revision = authRevisions.youtube
+    try {
+      const status = await invoke<YoutubeSessionStatus | null>('get_youtube_session_status')
+      if (revision === authRevisions.youtube) youtubeSession.value = status
+    } catch (e) {
+      log.warn('Failed to read YouTube session status:', e)
+    }
+  }
+
+  /**
+   * 设置页展示账号时核对 YouTube 登录：重读资料让平台判定会话是否仍有效，再取失效标记和续期状态
+   * （对齐 Android 账号卡按账号会话读取资料）。返回是否得到了结论，读取失败时调用方可下次再试
+   */
+  async function verifyYoutubeAccount(): Promise<boolean> {
+    if (!youtube.value.loggedIn) {
+      youtubeSession.value = null
+      return false
+    }
+    const settled = await requestYoutubeProfile()
+    await loadYoutubeSessionStatus()
+    return settled
   }
 
   const { t } = i18n.global
@@ -208,6 +274,7 @@ export const useAuthStore = defineStore('auth', () => {
       authRevisions[key]++
       target.value = mapped
       if (key === 'youtube') {
+        youtubeSession.value = null
         youtubeProfileRefreshAttempted.value = false
         if (needsYoutubeProfileRefresh(mapped)) void refreshYoutubeProfile()
       }
@@ -260,7 +327,10 @@ export const useAuthStore = defineStore('auth', () => {
       switch (platform) {
         case 'netease': netease.value = emptyAuth(); break
         case 'bilibili': bilibili.value = emptyAuth(); break
-        case 'youtube': youtube.value = emptyAuth(); break
+        case 'youtube':
+          youtube.value = emptyAuth()
+          youtubeSession.value = null
+          break
       }
       notifyAuthChanged(platform)
       toast.success(t('settings.logout_success', { platform: platformLabel(platform) }))
@@ -285,6 +355,7 @@ export const useAuthStore = defineStore('auth', () => {
       authRevisions[platform]++
       target.value = mapped
       if (platform === 'youtube') {
+        youtubeSession.value = null
         youtubeProfileRefreshAttempted.value = false
         if (needsYoutubeProfileRefresh(mapped)) void refreshYoutubeProfile()
       }
@@ -304,7 +375,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   return {
-    netease, bilibili, youtube, loggingIn, statusChecked, isAnyLoggedIn,
-    checkStatus, refreshYoutubeProfile, loginNetease, loginBilibili, loginYoutube, loginWithCookies, notifyAuthChanged, logout,
+    netease, bilibili, youtube, youtubeSession, loggingIn, statusChecked, isAnyLoggedIn,
+    checkStatus, refreshYoutubeProfile, verifyYoutubeAccount, loginNetease, loginBilibili, loginYoutube, loginWithCookies,
+    notifyAuthChanged, logout,
   }
 })

@@ -107,6 +107,14 @@ pub fn apply_runtime_settings(settings: &AppSettings) {
         settings.internationalization_enabled,
         &settings.locale,
     );
+    neri_platform::api::youtube::set_content_preferences(
+        neri_platform::api::youtube::content::ContentPreferences {
+            language: settings.youtube_content_language.clone(),
+            country: settings.youtube_content_country.clone(),
+            hide_explicit: settings.youtube_hide_explicit,
+            hide_music_videos: settings.youtube_hide_music_videos,
+        },
+    );
 }
 
 const BACKGROUND_DIR: &str = "background";

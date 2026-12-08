@@ -47,8 +47,8 @@ const YOUTUBE_COOKIE_DOMAINS: &[&str] = &[
 ];
 
 // 轮换会话令牌（与 api::youtube::session::ROTATING_SESSION_COOKIE_KEYS 一致）:
-// 一旦本地已有值就不从共享 Jar 收编轮换值, 把轮换主导权让给主力设备,
-// 避免与 session 侧 merge 策略打架（AU-06）
+// 共享 Jar 不区分账号和操作代际: 换号前发出的请求晚到时会把旧账号的令牌写进 Jar,
+// 因此从不经 Jar 回收; 轮换结果只走校验账号与代际的会话提交入口写回存档
 const ROTATING_SESSION_COOKIE_KEYS: &[&str] = &["__Secure-1PSIDTS", "__Secure-3PSIDTS"];
 
 fn is_rotating_session_cookie(name: &str) -> bool {
@@ -724,6 +724,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rotated_youtube_session_token_in_the_jar_never_overwrites_the_saved_copy() {
+        let jar = Arc::new(Jar::default());
+        let saved = vec![
+            CookieEntry {
+                name: "SAPISID".into(),
+                value: "binding".into(),
+                domain: ".youtube.com".into(),
+            },
+            CookieEntry {
+                name: "__Secure-1PSIDTS".into(),
+                value: "google-copy".into(),
+                domain: ".google.com".into(),
+            },
+            CookieEntry {
+                name: "__Secure-1PSIDTS".into(),
+                value: "persisted".into(),
+                domain: ".youtube.com".into(),
+            },
+        ];
+        inject_cookies(&jar, &saved);
+        jar.add_cookie_str(
+            "__Secure-1PSIDTS=server-rotated; Domain=.youtube.com; Path=/",
+            &"https://music.youtube.com".parse::<Url>().unwrap(),
+        );
+        jar.add_cookie_str(
+            "__Secure-1PSIDTS=jar-google; Domain=.google.com; Path=/",
+            &"https://accounts.google.com".parse::<Url>().unwrap(),
+        );
+        let mut auth = AuthState {
+            youtube: Some(YouTubeAuth {
+                cookies: saved,
+                nickname: None,
+                avatar_url: None,
+                auth_user: None,
+            }),
+            ..Default::default()
+        };
+
+        // Jar 里的值可能来自换号前的旧请求，不能绕过账号与代际校验写回存档
+        assert!(!sync_auth_from_jar(&jar, &mut auth));
+        let token = |domain: &str| {
+            auth.youtube
+                .as_ref()
+                .unwrap()
+                .cookies
+                .iter()
+                .find(|cookie| cookie.name == "__Secure-1PSIDTS" && cookie.domain == domain)
+                .map(|cookie| cookie.value.clone())
+        };
+        assert_eq!(token(".youtube.com").as_deref(), Some("persisted"));
+        assert_eq!(token(".google.com").as_deref(), Some("google-copy"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onBeforeUnmount, onMounted } from 'vue'
+import { ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { SUPPORTED_LOCALES } from '@/i18n'
@@ -36,6 +36,7 @@ import CacheLocationSetting from '@/components/settings/CacheLocationSetting.vue
 import GraphicsModeSetting from '@/components/graphics/GraphicsModeSetting.vue'
 import LibraryTabOrderSetting from '@/components/library/LibraryTabOrderSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
+import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
 import SettingsSidebar from '@/components/settings/SettingsSidebar.vue'
@@ -160,8 +161,13 @@ const {
 const accountSettings = useAccountSettings()
 const {
   isAvatarLoadFailed, handleAvatarError, platformAccounts, showLogoutConfirm, showCookieLogin, cookieLoginPlatform,
-  requestLogout,
+  requestLogout, youtubeSessionExpired, youtubeRenewalText, verifyYoutubeAccount,
 } = accountSettings
+
+// 账号分区可见时核对 YouTube 登录是否仍有效；启动时的登录态检查返回后同样要补一次
+watch([activeSettingsSection, () => auth.youtube], ([section]) => {
+  if (section === 'accounts') void verifyYoutubeAccount()
+}, { immediate: true })
 
 const lyricsSettings = useLyricsSettings()
 
@@ -260,13 +266,21 @@ useEscapeClose(
       </div>
       <div class="setting-info">
         <div class="setting-title">{{ account.label }}</div>
-        <div class="setting-desc" v-if="account.auth.loggedIn">
+        <div class="setting-desc account-expired" v-if="account.key === 'youtube' && youtubeSessionExpired">
+          {{ t('settings.account_profile_signed_out') }}
+        </div>
+        <div class="setting-desc" v-else-if="account.auth.loggedIn">
           {{ t('settings.signed_in_as', { name: account.auth.nickname || '—' }) }}
         </div>
         <div class="setting-desc" v-else-if="auth.loggingIn === account.key">
           {{ t('settings.signing_in') }}
         </div>
-        <div class="account-status" :class="{ connected: account.auth.loggedIn }">
+        <div class="setting-desc" v-if="account.key === 'youtube' && youtubeRenewalText">{{ youtubeRenewalText }}</div>
+        <div v-if="account.key === 'youtube' && youtubeSessionExpired" class="account-status expired">
+          <span class="account-status-dot"></span>
+          {{ t('settings.account_session_expired') }}
+        </div>
+        <div v-else class="account-status" :class="{ connected: account.auth.loggedIn }">
           <span class="account-status-dot"></span>
           {{ account.auth.loggedIn ? t('settings.account_connected') : t('settings.account_not_connected') }}
         </div>
@@ -291,6 +305,12 @@ useEscapeClose(
           <span class="material-symbols-rounded" style="font-size: 16px">logout</span>
           {{ t('settings.sign_out') }}
         </button>
+        <button
+          v-if="account.key === 'youtube' && youtubeSessionExpired"
+          class="account-login-btn"
+          :disabled="auth.loggingIn === account.key"
+          @click="account.login()"
+        >{{ t('settings.sign_in') }}</button>
       </template>
       <template v-else>
         <button
@@ -378,6 +398,8 @@ useEscapeClose(
       </div>
       <label class="m3-switch"><input type="checkbox" v-model="exploreSearchHistoryEnabled" /><span class="track"><span class="thumb"><span v-if="exploreSearchHistoryEnabled" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
     </div>
+
+    <YouTubeContentSettings />
 
         </div>
 

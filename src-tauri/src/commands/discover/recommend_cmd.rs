@@ -5,6 +5,8 @@ use neri_platform::api::bilibili::client::{
     BiliFavoriteFolderContents, BiliFavoriteVideo, BiliMusicRank, BiliMusicRankPeriod,
     BiliWatchLaterList,
 };
+use neri_platform::api::youtube::account::YouTubeAccountProfileResult;
+use neri_platform::api::youtube::client::RequestLocale;
 use neri_platform::auth::state::AuthState;
 use serde::Serialize;
 use serde_json::Value;
@@ -41,7 +43,11 @@ pub async fn get_recommended_songs(state: State<'_, AppState>) -> AppResult<Valu
 
 /// 获取用户歌单列表（多平台）
 #[tauri::command]
-pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) -> AppResult<Value> {
+pub async fn get_user_playlists(
+    app: tauri::AppHandle,
+    platform: String,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
     match platform.as_str() {
         "netease" => {
             // 在独立作用域内取值，确保 MutexGuard 在 await 前释放
@@ -119,15 +125,21 @@ pub async fn get_user_playlists(platform: String, state: State<'_, AppState>) ->
             Ok(resp)
         }
         "youtube" => {
-            let yt_auth = {
-                let auth = state.auth.lock();
-                auth.youtube
-                    .as_ref()
-                    .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-                    .clone()
-            };
-            let client = state.youtube();
-            client.get_library_playlists(&yt_auth).await
+            crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false)
+                .await;
+            let (operation, yt_auth) =
+                crate::commands::auth_cmd::youtube_catalog_session(state.inner());
+            let yt_auth = yt_auth.ok_or_else(|| AppError::Api("YouTube not logged in".into()))?;
+            let client =
+                crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner(), operation);
+            let (data, refreshed_auth) = client.get_library_playlists(&yt_auth).await?;
+            crate::commands::auth_cmd::commit_youtube_catalog_session(
+                &app,
+                state.inner(),
+                operation,
+                refreshed_auth,
+            );
+            Ok(data)
         }
         _ => Err(AppError::Api(format!("Unknown platform: {}", platform))),
     }
@@ -156,27 +168,54 @@ pub async fn get_user_account(platform: String, state: State<'_, AppState>) -> A
                     .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
             };
             let client = state.youtube();
-            let profile = client.get_account_profile(&auth).await?;
-            serde_json::to_value(profile).map_err(Into::into)
+            match client.get_account_profile(&auth).await? {
+                YouTubeAccountProfileResult::Loaded(profile) => {
+                    serde_json::to_value(profile).map_err(Into::into)
+                }
+                YouTubeAccountProfileResult::SignedOut => Err(AppError::Api(
+                    "YouTube returned a signed-out page for the saved session".into(),
+                )),
+                YouTubeAccountProfileResult::Unavailable => Err(AppError::Api(
+                    "YouTube account menu did not contain the current account".into(),
+                )),
+            }
         }
         _ => Err(AppError::Api(format!("Unsupported platform: {}", platform))),
     }
 }
 
-/// 获取 YouTube Music 首页信息流（需登录）
+/// YouTube Music 首页信息流的一页，连同实际使用的 locale：前端续页时原样交回
+#[derive(Debug, serde::Serialize)]
+pub struct HomeFeedPage {
+    data: Value,
+    locale: RequestLocale,
+}
+
+/// 获取 YouTube Music 首页信息流的一页：有 Music 会话取个性化首页，没有就取游客首页（对齐 Android getHomeFeedPage）
 #[tauri::command]
-pub async fn get_home_feed(app: tauri::AppHandle, state: State<'_, AppState>) -> AppResult<Value> {
-    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过)
-    crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
-    let yt_auth = {
-        let auth = state.auth.lock();
-        auth.youtube
-            .as_ref()
-            .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-            .clone()
-    };
-    let client = state.youtube();
-    client.get_home_feed(&yt_auth).await
+pub async fn get_home_feed(
+    app: tauri::AppHandle,
+    continuation: Option<String>,
+    locale: Option<RequestLocale>,
+    state: State<'_, AppState>,
+) -> AppResult<HomeFeedPage> {
+    // 首屏前机会式保鲜 YouTube 会话(未登录、冷却/熔断内会自动跳过)，续页不再重复
+    if continuation.is_none() {
+        crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
+    }
+    let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner(), operation);
+    let (data, locale, refreshed_auth) = client
+        .get_home_feed_page(yt_auth.as_ref(), continuation.as_deref(), locale.as_ref())
+        .await?;
+    // 续页命令会重新读存档，轮换出的 *PSIDTS 不写回的话下一页还会带旧 Cookie
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        state.inner(),
+        operation,
+        refreshed_auth,
+    );
+    Ok(HomeFeedPage { data, locale })
 }
 
 /// 获取网易云精品歌单（按分类，无需登录）
@@ -652,50 +691,43 @@ pub async fn get_netease_artist_songs(
 /// 单次歌单详情最多展开的 continuation 页数
 const YOUTUBE_PLAYLIST_MAX_PAGES: usize = 80;
 
-/// 获取 YouTube Music 歌单详情(自动展开 continuation 分页 + 会话刷新)
+/// 调用方只要首屏（如资料库补曲目数）时可以少翻页，但不能突破单次上限
+fn youtube_playlist_page_limit(requested: Option<usize>) -> usize {
+    requested.map_or(YOUTUBE_PLAYLIST_MAX_PAGES, |pages| {
+        pages.clamp(1, YOUTUBE_PLAYLIST_MAX_PAGES)
+    })
+}
+
+/// 获取 YouTube Music 歌单详情(自动展开 continuation 分页 + 会话刷新)；
+/// 未登录或只有 www 会话时按游客浏览公开歌单和专辑
 #[tauri::command]
 pub async fn get_youtube_playlist_detail(
     app: tauri::AppHandle,
     browse_id: String,
+    max_pages: Option<usize>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过)
+    // 加载前机会式保鲜 YouTube 会话(冷却/熔断内会自动跳过，未登录时直接返回)
     crate::commands::auth_cmd::maybe_refresh_youtube_session(&app, state.inner(), false).await;
-    let (operation, yt_auth) = {
-        let operations = state.auth_operations.lock();
-        let auth = state.auth.lock();
-        let yt_auth = auth
-            .youtube
-            .as_ref()
-            .ok_or_else(|| AppError::Api("YouTube not logged in".into()))?
-            .clone();
-        (
-            operations.current(neri_platform::auth::coordination::AuthPlatform::Youtube),
-            yt_auth,
-        )
-    };
+    let (operation, yt_auth) = crate::commands::auth_cmd::youtube_catalog_session(state.inner());
     let browse_id = neri_platform::api::youtube::playlist::ensure_browse_id(&browse_id)?;
-    let client = state.youtube();
+    let client = crate::commands::auth_cmd::youtube_catalog_client(&app, state.inner(), operation);
     let (detail, refreshed_auth) =
         neri_platform::api::youtube::playlist::fetch_playlist_detail_pages(
             &client,
             &browse_id,
-            &yt_auth,
-            YOUTUBE_PLAYLIST_MAX_PAGES,
+            yt_auth.as_ref(),
+            youtube_playlist_page_limit(max_pages),
         )
         .await?;
 
-    // 分页结果复用会话提交入口，拒绝加载期间已换号或轮换的旧快照
-    if let Some(updated) = refreshed_auth {
-        crate::commands::auth_cmd::apply_youtube_session_update(
-            &app,
-            state.inner(),
-            operation,
-            &yt_auth,
-            updated,
-            crate::commands::auth_cmd::YouTubeSessionUpdateSource::PageRefresh,
-        );
-    }
+    // 分页结果复用会话提交入口，拒绝加载期间已换号或轮换的旧快照；游客路径没有会话可写回
+    crate::commands::auth_cmd::commit_youtube_catalog_session(
+        &app,
+        state.inner(),
+        operation,
+        refreshed_auth,
+    );
 
     Ok(detail)
 }
@@ -772,10 +804,11 @@ fn append_collected_page(out: &mut Vec<Value>, resp: &Value) -> bool {
 mod tests {
     use super::{
         append_collected_page, append_song_batch, bili_login_account_mid,
-        load_for_watch_later_account, merge_extra_tracks, AppError, AppResult, AuthState,
-        BiliDetailLoads, BiliFavoriteFolderContents, BiliFavoriteFolderLoad, BiliFavoriteVideo,
-        BiliMusicRank, BiliMusicRankLoad, BiliMusicRankPeriod, BiliWatchLaterList,
-        BiliWatchLaterLoad, BILI_DETAIL_LOAD_SUPERSEDED, BILI_WATCH_LATER_ACCOUNT_CHANGED,
+        load_for_watch_later_account, merge_extra_tracks, youtube_playlist_page_limit, AppError,
+        AppResult, AuthState, BiliDetailLoads, BiliFavoriteFolderContents, BiliFavoriteFolderLoad,
+        BiliFavoriteVideo, BiliMusicRank, BiliMusicRankLoad, BiliMusicRankPeriod,
+        BiliWatchLaterList, BiliWatchLaterLoad, BILI_DETAIL_LOAD_SUPERSEDED,
+        BILI_WATCH_LATER_ACCOUNT_CHANGED, YOUTUBE_PLAYLIST_MAX_PAGES,
     };
     use neri_platform::auth::state::{BiliAuth, CookieEntry};
     use serde_json::json;
@@ -1006,6 +1039,20 @@ mod tests {
         assert_eq!(value["tracks"][0]["id"], "bilibili:BV1");
         assert_eq!(value["tracks"][0]["artist"], "Up");
         assert_eq!(value["tracks"][0]["duration_ms"], 60_000);
+    }
+
+    #[test]
+    fn youtube_playlist_page_limit_stays_within_one_to_the_detail_cap() {
+        assert_eq!(
+            youtube_playlist_page_limit(None),
+            YOUTUBE_PLAYLIST_MAX_PAGES
+        );
+        assert_eq!(youtube_playlist_page_limit(Some(0)), 1);
+        assert_eq!(youtube_playlist_page_limit(Some(1)), 1);
+        assert_eq!(
+            youtube_playlist_page_limit(Some(usize::MAX)),
+            YOUTUBE_PLAYLIST_MAX_PAGES
+        );
     }
 
     #[test]

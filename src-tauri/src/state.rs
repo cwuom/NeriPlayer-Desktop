@@ -86,6 +86,10 @@ pub struct AppState {
     /// 系统代理配错时直连能通，需要代理才能出网时直连不通 —— 两种情况都存在，
     /// 单一设置无法覆盖。平台请求在网络层失败时用它重试一次，两个方向都能自愈。
     alt_http: parking_lot::RwLock<reqwest::Client>,
+    /// YouTube 游客请求专用的一对客户端：独立 Jar，不带共享 Jar 里的登录 Cookie。
+    /// 登出或换号前发出的响应晚到时会把登录 Cookie 写回共享 Jar，游客请求不能把它们带出去
+    guest_jar: Arc<reqwest::cookie::Jar>,
+    guest_http: parking_lot::RwLock<(reqwest::Client, reqwest::Client)>,
 }
 
 impl Default for AppState {
@@ -106,6 +110,10 @@ impl AppState {
         let alt = api_client_builder(jar.clone())
             .build()
             .expect("Failed to create fallback HTTP client");
+
+        let guest_jar = Arc::new(reqwest::cookie::Jar::default());
+        let guest_http =
+            Self::build_api_pair(&guest_jar, true).expect("Failed to create guest HTTP clients");
 
         let playback_generation = Arc::new(AtomicU64::new(0));
         Self {
@@ -138,7 +146,25 @@ impl AppState {
             stats: Mutex::new(neri_library::stats::load()),
             media_metadata: Mutex::new(None),
             alt_http: parking_lot::RwLock::new(alt),
+            guest_jar,
+            guest_http: parking_lot::RwLock::new(guest_http),
         }
+    }
+
+    /// 首选 + 代理设置相反的备用客户端
+    fn build_api_pair(
+        jar: &Arc<reqwest::cookie::Jar>,
+        bypass_proxy: bool,
+    ) -> Result<(reqwest::Client, reqwest::Client), reqwest::Error> {
+        let build = |no_proxy: bool| {
+            let builder = api_client_builder(jar.clone());
+            if no_proxy {
+                builder.no_proxy().build()
+            } else {
+                builder.build()
+            }
+        };
+        Ok((build(bypass_proxy)?, build(!bypass_proxy)?))
     }
 
     /// 重建 HTTP Client，切换代理模式
@@ -164,6 +190,9 @@ impl AppState {
         }
         if let Ok(client) = Self::build_sync_http(!bypass_proxy) {
             *self.sync_alt_http.write() = client;
+        }
+        if let Ok(pair) = Self::build_api_pair(&self.guest_jar, bypass_proxy) {
+            *self.guest_http.write() = pair;
         }
     }
 
@@ -247,9 +276,15 @@ impl AppState {
     }
 
     pub fn youtube(&self) -> neri_platform::api::youtube::client::YouTubeClient {
+        let (guest, guest_alt) = self.guest_http.read().clone();
         neri_platform::api::youtube::client::YouTubeClient::with_transport(
             self.transport("youtube"),
         )
+        .with_guest_transport(neri_platform::api::transport::FallbackHttp::with_fallback(
+            &guest,
+            &guest_alt,
+            "youtube-guest",
+        ))
     }
 
     pub fn bilibili(&self) -> neri_platform::api::bilibili::client::BiliClient {
@@ -275,6 +310,39 @@ impl AppState {
 mod tests {
     use super::AppState;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn youtube_guest_clients_never_carry_shared_login_cookies() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let size = socket.read(&mut request).await.unwrap();
+                requests.push(String::from_utf8_lossy(&request[..size]).to_ascii_lowercase());
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            requests
+        });
+        // 晚到的响应把登录 Cookie 写进了共享 Jar
+        let shared = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        shared.add_cookie_str("SID=login", &origin.parse::<reqwest::Url>().unwrap());
+        let guest_jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        let (guest, guest_alt) = AppState::build_api_pair(&guest_jar, true).unwrap();
+        let (shared_client, _) = AppState::build_api_pair(&shared, true).unwrap();
+
+        guest.get(&origin).send().await.unwrap();
+        shared_client.get(&origin).send().await.unwrap();
+        let requests = server.await.unwrap();
+        assert!(!requests[0].contains("cookie:"));
+        assert!(requests[1].contains("sid=login"));
+        drop(guest_alt);
+    }
 
     #[tokio::test]
     async fn sync_client_does_not_follow_redirects() {
