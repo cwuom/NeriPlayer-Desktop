@@ -77,10 +77,15 @@ function shortHash(value: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
+/** 缓存键里的账号段：只放账号标识的短哈希，不把昵称等原文写进缓存键 */
+export function accountCacheScope(account?: string | null): string {
+  return account ? `account-${shortHash(account)}` : 'public'
+}
+
 export function playlistDetailCacheKey(kind: string, id: string | number, account?: string | null): string {
   const key = `${kind}:${id}`
   if (kind !== 'netease-playlist' || !NETEASE_RADAR_PLAYLIST_IDS.has(String(id))) return key
-  return `${key}:${account ? `account-${shortHash(account)}` : 'public'}`
+  return `${key}:${accountCacheScope(account)}`
 }
 
 export async function readPlaylistDetailCache<T extends PlaylistDetailCacheValue>(key: string): Promise<T | null> {

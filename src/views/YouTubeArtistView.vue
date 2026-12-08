@@ -50,6 +50,8 @@ function playFromMenu(track: TrackInfo) {
   if (section && item) void playSection(section, item)
 }
 const sectionPages = ref<Record<string, { items: YouTubeArtistItem[]; continuation: string }>>({})
+// 一次加载更多最多连续跳过的空页数
+const SECTION_EMPTY_PAGE_LIMIT = 10
 let generation = 0
 // detail 当前属于哪位创作者
 let detailId = ''
@@ -117,7 +119,8 @@ async function fetchSectionPage(section: YouTubeArtistSection) {
   })
   if (request !== generation) return []
   const page = parseYouTubeArtistItems(raw)
-  if (page.continuation && (!page.items.length || page.continuation === previous?.continuation)) {
+  // 内容过滤可能把整页滤空却保留下一页 token：空页照常记下新游标，只有 token 原地不动才算卡住
+  if (page.continuation && page.continuation === previous?.continuation) {
     throw new Error('YouTube artist pagination did not advance')
   }
   const seen = new Set<string>()
@@ -131,11 +134,28 @@ async function fetchSectionPage(section: YouTubeArtistSection) {
   return items
 }
 
+/** 加载更多要翻到真有新条目为止：滤空的页接着翻，游标绕回走过的位置或连续空页太多就报错 */
+async function fetchSectionItems(section: YouTubeArtistSection) {
+  const key = sectionKey(section)
+  const request = generation
+  const before = sectionPages.value[key]
+  const visited = new Set(before?.continuation ? [before.continuation] : [])
+  for (let empty = 0; ; empty++) {
+    await fetchSectionPage(section)
+    const page = sectionPages.value[key]
+    if (request !== generation || !page?.continuation || page.items.length > (before?.items.length ?? 0)) return
+    if (empty >= SECTION_EMPTY_PAGE_LIMIT || visited.has(page.continuation)) {
+      throw new Error('YouTube artist pagination did not advance')
+    }
+    visited.add(page.continuation)
+  }
+}
+
 async function loadSection(section: YouTubeArtistSection) {
   if (sectionLoading.value || queueLoading.value) return
   const request = generation
   sectionLoading.value = sectionKey(section)
-  try { await fetchSectionPage(section) } catch (cause) { if (request === generation) toast.error(String(cause)) }
+  try { await fetchSectionItems(section) } catch (cause) { if (request === generation) toast.error(String(cause)) }
   finally { if (request === generation) sectionLoading.value = '' }
 }
 
