@@ -65,11 +65,32 @@ fn media_urls_follow_the_route_of_the_platform_that_resolved_them() {
             Some("bilibili"),
         ),
         ("https://ws.stream.qqmusic.qq.com/C400a.m4a", Some("qq")),
+        (
+            "https://xy1x2x3x4xy.mcdn.bilivideo.cn:4483/upgcxcode/a.m4s",
+            Some("bilibili"),
+        ),
+        ("https://Music.YouTube.com./watch", Some("youtube-playback")),
         ("https://example.com/music.126.net.mp3", None),
         ("http://192.168.1.2:8080/audio", None),
         ("not a url", None),
     ] {
         assert_eq!(media_route(url), route, "{url}");
+    }
+}
+
+#[test]
+fn platform_names_outside_the_host_do_not_pick_a_media_route() {
+    // 局域网音频若被认成平台直链，会跟着该平台记下的兜底路由走代理，代理到不了局域网就播不了
+    for url in [
+        "http://192.168.1.10/track.mp3?source=y.qq.com",
+        "http://192.168.1.10/track.mp3?from=bilibili.com",
+        "http://nas.local/www.youtube.com/a.m4a",
+        "http://nas.local/rr1.googlevideo.com.flac",
+        "http://nas.local/a.mp3#qqmusic.qq.com",
+        "https://notbilivideo.com/a.m4s",
+        "https://fakeyoutube.com/watch",
+    ] {
+        assert_eq!(media_route(url), None, "{url}");
     }
 }
 

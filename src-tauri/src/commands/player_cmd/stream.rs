@@ -28,25 +28,39 @@ pub(crate) fn playback_referer(url: &str) -> &'static str {
     }
 }
 
+/// 各平台直链所在的域名（含子域名）；B 站 CDN 对齐 Android BiliStreamDomains
+const MEDIA_ROUTE_DOMAINS: [(&str, &[&str]); 4] = [
+    (
+        "bilibili",
+        &[
+            "bilibili.com",
+            "bilivideo.com",
+            "bilivideo.cn",
+            "mountaintoys.cn",
+        ],
+    ),
+    ("youtube-playback", &["youtube.com", "googlevideo.com"]),
+    ("qq", &["qqmusic.qq.com", "y.qq.com"]),
+    ("netease", &["126.net", "163.com", "netease.com"]),
+];
+
 /// 直链所属平台的路由标签，与解析它的平台客户端所用 FallbackHttp 的 target 一致
+///
+/// 只看主机名：路径或查询参数里带平台域名的局域网地址不能被引到该平台记下的兜底路由上
 pub(crate) fn media_route(url: &str) -> Option<&'static str> {
-    if is_bili_stream_url(url) {
-        return Some("bilibili");
-    }
-    if url.contains("youtube.com") || url.contains("googlevideo.com") {
-        return Some("youtube-playback");
-    }
-    if url.contains("qqmusic.qq.com") || url.contains("y.qq.com") {
-        return Some("qq");
-    }
     let host = reqwest::Url::parse(url)
         .ok()?
         .host_str()?
+        .trim_end_matches('.')
         .to_ascii_lowercase();
-    ["126.net", "163.com", "netease.com"]
+    MEDIA_ROUTE_DOMAINS
         .iter()
-        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
-        .then_some("netease")
+        .find(|(_, domains)| {
+            domains
+                .iter()
+                .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+        })
+        .map(|(route, _)| *route)
 }
 
 /// 取流、下载用的客户端：沿用解析这条直链的平台 API 实际走通的路由
