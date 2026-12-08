@@ -174,7 +174,9 @@ describe('YouTube content settings section', () => {
       new URL('../../../components/settings/content/YouTubeContentSettings.vue', import.meta.url),
       'utf8',
     )
-    // 保存失败时后端仍是旧偏好，重拉只会按旧目录取回来
-    expect(source).toMatch(/if \(await settings\.persistNow\(\)\) recommend\.reloadYouTubeCatalog\(\)/)
+    // 保存失败时后端仍是旧偏好，重拉只会按旧目录取回来；防抖重试保存成功同样要重拉
+    expect(source).toMatch(/youtubeCatalogKey\(settings\.savedSnapshot, true\)/)
+    expect(source).toMatch(/if \(key && previous && key !== previous\) recommend\.reloadYouTubeCatalog\(\)/)
+    expect(source).not.toMatch(/youtubeCatalogKey\(settings, true\)/)
   })
 })

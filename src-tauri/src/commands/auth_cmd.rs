@@ -12,8 +12,9 @@ use crate::state::AppState;
 use crate::webview_args::MainBrowserArgs;
 use neri_common::error::{AppError, AppResult};
 use neri_platform::api::youtube::account::{
-    YouTubeAccountProfile, YouTubeAccountProfileResult, YouTubeProfileLoad,
+    sent_login_credentials, YouTubeAccountProfile, YouTubeAccountProfileResult, YouTubeProfileLoad,
 };
+use neri_platform::api::youtube::client::YouTubeSessionUpdate;
 use neri_platform::auth::cookie_jar;
 use neri_platform::auth::coordination::{AuthOperation, AuthOperations, AuthPlatform};
 use neri_platform::auth::state::{
@@ -995,6 +996,80 @@ mod tests {
         );
         assert_eq!(value("VISITOR_INFO1_LIVE", "music.youtube.com"), None);
         assert_eq!(value("SID", ".youtube.com").as_deref(), Some("sid"));
+    }
+
+    #[test]
+    fn catalog_commit_keeps_a_narrow_copy_another_request_already_updated() {
+        use neri_platform::api::youtube::session::merge_youtube_auth_cookies;
+        let narrow = |value: &str| CookieEntry {
+            name: "SIDCC".into(),
+            value: value.into(),
+            domain: "music.youtube.com".into(),
+        };
+        let mut snapshot = youtube_refresh_fixture();
+        snapshot.cookies.push(narrow("snapshot"));
+        let mut saved = snapshot.clone();
+        // 第一个请求更新了窄域 SIDCC
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved,
+            &snapshot,
+            merge_youtube_auth_cookies(&snapshot, &[narrow("first-request")]),
+        ));
+        // 第二个请求只下发父域 SIDCC，它的局部结果里窄域旧副本被清掉了
+        let late = merge_youtube_auth_cookies(
+            &snapshot,
+            &[CookieEntry {
+                name: "SIDCC".into(),
+                value: "parent".into(),
+                domain: ".youtube.com".into(),
+            }],
+        );
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved, &snapshot, late,
+        ));
+        assert!(saved
+            .cookies
+            .iter()
+            .any(|cookie| cookie.domain == "music.youtube.com" && cookie.value == "first-request"));
+        assert!(saved
+            .cookies
+            .iter()
+            .any(|cookie| cookie.domain == ".youtube.com" && cookie.value == "parent"));
+    }
+
+    #[test]
+    fn catalog_commit_after_a_renewal_is_checked_against_the_renewed_session() {
+        use neri_platform::api::youtube::session::merge_rotated_youtube_cookies;
+        let rotate = |auth: &super::YouTubeAuth, value: &str| {
+            merge_rotated_youtube_cookies(
+                auth,
+                &[CookieEntry {
+                    name: "__Secure-1PSIDTS".into(),
+                    value: value.into(),
+                    domain: ".youtube.com".into(),
+                }],
+            )
+        };
+        let t0 = youtube_refresh_fixture();
+        // 401 后续期把 T1 写进存档，重试又收到 T2
+        let t1 = rotate(&t0, "T1");
+        let t2 = rotate(&t1, "T2");
+        let mut saved = t1.clone();
+        // 以请求前的 T0 为基准是过期快照，照旧拒绝
+        assert!(!super::merge_youtube_session_update_state(
+            &mut saved,
+            &t0,
+            t2.clone()
+        ));
+        assert!(super::merge_youtube_session_update_state(
+            &mut saved, &t1, t2,
+        ));
+        assert!(saved
+            .cookies
+            .iter()
+            .any(|cookie| cookie.name == "__Secure-1PSIDTS"
+                && cookie.domain == ".youtube.com"
+                && cookie.value == "T2"));
     }
 
     #[test]
@@ -2152,7 +2227,7 @@ pub async fn refresh_youtube_profile(
             let current = current_youtube_profile_session(app_state, operation, &initial_auth);
             async move {
                 let current = current?;
-                let version = youtube_credential_version(&current);
+                let version = sent_login_credentials(&current);
                 Some((version, fetch_youtube_profile(app_state, &current).await))
             }
         },
@@ -2169,8 +2244,8 @@ pub async fn refresh_youtube_profile(
                 .as_ref()
                 .filter(|saved| saved.has_login() && youtube_auth_matches(saved, &initial_auth))
                 .ok_or_else(|| AppError::Other("YouTube not logged in".into()))?;
-            // 游客页之后存档又轮换过：结论只属于旧凭据，留给下次核验，不标记新会话
-            if youtube_credential_version(saved) != version {
+            // 游客页之后存档里的登录凭据又变过：结论只属于旧凭据，留给下次核验，不标记新会话
+            if sent_login_credentials(saved) != version {
                 return Err(AppError::Api(
                     "YouTube session rotated during profile verification".into(),
                 ));
@@ -2212,7 +2287,7 @@ pub async fn refresh_youtube_profile(
     Ok(info)
 }
 
-/// 资料重读时取同一账号的最新存档；期间登录、导入或登出过就返回 None
+/// 资料重读和目录续期取同一代际、同一账号的最新存档；期间登录、导入或登出过就返回 None
 fn current_youtube_profile_session(
     state: &AppState,
     operation: AuthOperation,
@@ -2288,21 +2363,21 @@ pub(crate) fn youtube_catalog_session(state: &AppState) -> (AuthOperation, Optio
     )
 }
 
-/// 目录响应里 YouTube 轮换出的新 Cookie 写回存档；游客请求或会话没变时什么都不做
+/// 目录响应里 YouTube 轮换出的新 Cookie 写回存档；游客请求或会话没变时什么都不做。
+/// 按更新自带的基准核对存档：续期后重试的请求以续期交回的会话为基准，真正过期的快照仍被拒绝
 pub(crate) fn commit_youtube_catalog_session(
     app: &AppHandle,
     state: &AppState,
     operation: AuthOperation,
-    previous: Option<&YouTubeAuth>,
-    updated: Option<YouTubeAuth>,
+    update: Option<YouTubeSessionUpdate>,
 ) {
-    if let (Some(updated), Some(previous)) = (updated, previous) {
+    if let Some(update) = update {
         apply_youtube_session_update(
             app,
             state,
             operation,
-            previous,
-            updated,
+            &update.base,
+            update.updated,
             YouTubeSessionUpdateSource::PageRefresh,
         );
     }
@@ -2384,8 +2459,10 @@ fn apply_youtube_cookie_changes(
     let after: std::collections::HashSet<_> = updated.cookies.iter().map(key).collect();
     let mut merged: Vec<CookieEntry> = saved
         .iter()
-        // 快照里有、新结果里没有的是合并时清掉的窄域旧副本
-        .filter(|cookie| after.contains(&key(cookie)) || !before.contains_key(&key(cookie)))
+        // 快照里有、新结果里没有的是合并时清掉的窄域旧副本；存档里那份已被其它请求更新过就保留
+        .filter(|cookie| {
+            after.contains(&key(cookie)) || before.get(&key(cookie)) != Some(&cookie.value.as_str())
+        })
         .cloned()
         .collect();
     for cookie in &updated.cookies {
@@ -2614,8 +2691,8 @@ pub(crate) fn youtube_catalog_client(
             async move {
                 let state = app.state::<AppState>();
                 renew_youtube_session_for(&app, &state, operation, &previous).await;
-                let latest = state.auth.lock().youtube.clone();
-                latest_youtube_session_for(latest, &previous)
+                // 期间重新导入同一账号也会换代际：只在请求的代际内交回最新凭据
+                current_youtube_profile_session(state.inner(), operation, &previous)
             }
         })
 }

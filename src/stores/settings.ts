@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, watch, type Ref } from 'vue'
+import { ref, shallowRef, watch, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { createLogger } from '@/utils/logger'
 import { normalizeDesktopLyricsStyle, sanitizeFontFamily, type DesktopLyricsStyle } from '@/modules/desktopLyrics/style'
@@ -873,6 +873,8 @@ export const useSettingsStore = defineStore('settings', () => {
   let persistTimer: ReturnType<typeof setTimeout> | null = null
   // 最近一次与后端一致的设置；applySnapshot 换掉对象型设置会触发 deep watch，内容没变时不再重复保存
   let syncedSnapshot: AppSettings | null = null
+  // 同一份值的响应式出口：依赖后端已采用设置的动作（如重拉 YouTube 目录）按它变化触发，防抖保存成功也算
+  const savedSnapshot = shallowRef<AppSettings | null>(null)
   // 已发出但尚未完成的保存；完成后后端会是这个值，跳过判断要以它为准
   let pendingSnapshot: AppSettings | null = null
   // 保存串行执行，后发出的写入一定后落盘
@@ -909,12 +911,24 @@ export const useSettingsStore = defineStore('settings', () => {
     return run
   }
 
+  function markSynced(value: AppSettings) {
+    syncedSnapshot = value
+    savedSnapshot.value = value
+  }
+
+  function adoptLoaded() {
+    const current = snapshot()
+    markSynced(current)
+    writeLegacyShadow(current)
+  }
+
   async function save(next: AppSettings): Promise<boolean> {
     try {
       const saved = await invoke<AppSettings | undefined>('save_settings', { settings: next })
-      syncedSnapshot = saved ? normalizeSnapshot(saved) : next
+      const accepted = saved ? normalizeSnapshot(saved) : next
+      markSynced(accepted)
       // Rust 会再规整一遍（去空白、夹范围）；保存期间没有新改动时采用它，两边不必等到重启才一致
-      if (saved && sameSnapshot(snapshot(), next) && !sameSnapshot(syncedSnapshot, next)) {
+      if (saved && sameSnapshot(snapshot(), next) && !sameSnapshot(accepted, next)) {
         applySnapshot(saved)
       }
       return true
@@ -949,16 +963,12 @@ export const useSettingsStore = defineStore('settings', () => {
         applySnapshot(loaded.persisted ? loaded.settings : legacy)
         isHydrated.value = true
         if (shouldMigrate || !loaded.persisted) await persistNow()
-        else {
-          syncedSnapshot = snapshot()
-          writeLegacyShadow(syncedSnapshot)
-        }
+        else adoptLoaded()
       } catch {
         applySnapshot(readLegacySnapshot())
         isHydrated.value = true
         // 没有后端时只维护 localStorage 影子，读入本身不算改动
-        syncedSnapshot = snapshot()
-        writeLegacyShadow(syncedSnapshot)
+        adoptLoaded()
       }
     })()
     return hydrationPromise
@@ -967,7 +977,7 @@ export const useSettingsStore = defineStore('settings', () => {
   watch(Object.values(settingRefs), schedulePersist, { deep: true })
 
   return {
-    isHydrated, hydrate, snapshot, applySnapshot, persistNow,
+    isHydrated, hydrate, snapshot, applySnapshot, persistNow, savedSnapshot,
     darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
     defaultScreen, libraryTabOrder, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
