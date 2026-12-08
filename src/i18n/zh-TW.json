@@ -1601,7 +1601,7 @@
     "bypass_proxy_desc": "不走系統代理，直接連線；代理導致連不上時使用",
     "bypass_proxy_failed": "代理模式切換失敗，已恢復原設定",
     "custom_proxy": "自訂代理",
-    "custom_proxy_desc": "音樂請求、播放和下載使用免驗證代理，新連線生效；代理連不上時自動改用直連",
+    "custom_proxy_desc": "音樂請求、播放和下載使用免驗證代理，新連線生效；代理連不上時音樂請求改用直連，之後開始的播放和下載也隨之直連",
     "custom_proxy_webview_restart": "登入等內嵌網頁在重新啟動應用程式後使用此代理",
     "custom_proxy_webview_macos": "macOS 上登入等內嵌網頁仍跟隨系統代理",
     "network_proxy_off": "關閉",

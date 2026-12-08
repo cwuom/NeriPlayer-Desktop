@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, toRefs } from 'vue'
 import type { SettingsIpc } from '@/components/settings/settingsShared'
+import type { NetworkEndpoints } from '@/modules/settings/networkRoute'
 
 const state = reactive({
   bypassProxy: true,
@@ -79,6 +80,39 @@ describe('custom proxy and DNS over HTTPS settings', () => {
     expect(toastError).toHaveBeenCalledWith('settings.network_apply_failed')
     expect(settings.showProxyDialog.value).toBe(true)
     expect(settings.networkApplying.value).toBe(false)
+  })
+
+  it('leaves a dialog opened while an earlier save was applying open with its draft', async () => {
+    const finishes: Array<(value: NetworkEndpoints) => void> = []
+    const apply = vi.fn(() => new Promise<NetworkEndpoints>(resolve => finishes.push(resolve)))
+    const settings = useNetworkSettings(ipcWith(apply))
+    settings.openProxyDialog()
+    settings.proxyChoice.value = 'http'
+    settings.proxyHost.value = 'proxy.example'
+    const savingProxy = settings.saveProxyEndpoint()
+
+    // 等待期间取消代理对话框，转去编辑 DoH
+    settings.showProxyDialog.value = false
+    settings.openDohDialog()
+    settings.dohChoice.value = CUSTOM_DOH
+    settings.dohCustomUrl.value = 'https://doh.example.net/abc'
+    finishes[0]({ proxyEndpoint: 'http://proxy.example:8080', dohEndpoint: '' })
+    await savingProxy
+
+    expect(state.networkProxyEndpoint).toBe('http://proxy.example:8080')
+    expect(settings.showDohDialog.value).toBe(true)
+    expect(settings.dohCustomUrl.value).toBe('https://doh.example.net/abc')
+    expect(settings.networkApplying.value).toBe(false)
+
+    // 同一个对话框关掉再打开也一样
+    const savingDoh = settings.saveDohEndpoint()
+    settings.showDohDialog.value = false
+    settings.openDohDialog()
+    finishes[1]({ proxyEndpoint: 'http://proxy.example:8080', dohEndpoint: 'https://doh.example.net/abc' })
+    await savingDoh
+
+    expect(state.networkDohEndpoint).toBe('https://doh.example.net/abc')
+    expect(settings.showDohDialog.value).toBe(true)
   })
 
   it('distinguishes presets, custom resolvers and system DNS', async () => {

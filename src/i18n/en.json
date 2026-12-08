@@ -1601,7 +1601,7 @@
     "bypass_proxy_desc": "Connect directly instead of through the system proxy. Use when the proxy breaks connections",
     "bypass_proxy_failed": "Couldn't switch the proxy mode, so the previous setting was kept",
     "custom_proxy": "Custom Proxy",
-    "custom_proxy_desc": "Music requests, playback and downloads use this proxy without authentication on new connections. If it can't be reached, requests retry directly",
+    "custom_proxy_desc": "Music requests, playback and downloads use this proxy without authentication on new connections. If it can't be reached, music requests retry directly, and playback and downloads started after that connect directly too",
     "custom_proxy_webview_restart": "Sign-in and other embedded pages use it after the app restarts",
     "custom_proxy_webview_macos": "On macOS, sign-in and other embedded pages keep using the system proxy",
     "network_proxy_off": "Off",

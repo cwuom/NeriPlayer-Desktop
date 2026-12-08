@@ -32,7 +32,8 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/
 /** 只接受 `http://` 或 `socks5://` 加主机和显式端口，不带账号、路径、查询和片段 */
 export function parseProxyEndpoint(raw: string): ProxyEndpoint | null {
   const match = /^(http|socks5):\/\/(.*)$/i.exec(raw.trim())
-  if (!match || /[@/?#]/.test(match[2])) return null
+  // URL 解析把反斜杠当路径分隔符，主机会被静默截断，先拒掉
+  if (!match || /[@/?#\\]/.test(match[2])) return null
   const parts = splitAuthority(match[2])
   if (!parts) return null
   const host = normalizeHost(parts.hostPart)

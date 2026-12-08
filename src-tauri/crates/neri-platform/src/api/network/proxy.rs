@@ -179,6 +179,7 @@ mod tests {
             "host:8080",
             "[2001:db8:::1]",
             "2001:db8::1",
+            "proxy.example\\ignored",
         ] {
             assert_eq!(
                 ProxyEndpoint::parse(&format!("http://{host}:8080")),

@@ -37,7 +37,10 @@ describe('custom proxy endpoints', () => {
   })
 
   it('rejects malformed hosts and out of range ports in the dialog fields', () => {
-    for (const host of ['', 'bad host', 'a..example', 'user@host', 'host/path', 'host:8080', '[2001:db8:::1]']) {
+    for (const host of [
+      '', 'bad host', 'a..example', 'user@host', 'host/path', 'host:8080', '[2001:db8:::1]',
+      'proxy.example\\ignored',
+    ]) {
       expect(proxyEndpointFromFields('http', host, '8080'), host).toBeNull()
     }
     for (const port of ['', 'abc', '-1', '0', '65536']) {
@@ -48,7 +51,7 @@ describe('custom proxy endpoints', () => {
   it('does not treat invalid ports, paths or credentials as proxy endpoints', () => {
     for (const value of [
       'http://host', 'http://host:0', 'socks5://host:65536', 'http://host:99/path',
-      'http://user@proxy:80', 'https://host:443', 'http://host:99?q=x',
+      'http://user@proxy:80', 'https://host:443', 'http://host:99?q=x', 'http://proxy.example\\ignored:8080',
     ]) {
       expect(parseProxyEndpoint(value), value).toBeNull()
     }

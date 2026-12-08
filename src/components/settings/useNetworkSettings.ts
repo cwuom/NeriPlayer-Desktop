@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, type Ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
@@ -33,6 +33,8 @@ export function useNetworkSettings(ipc: SettingsIpc) {
   const customProxy = computed(() => parseProxyEndpoint(networkProxyEndpoint.value))
   const dohSummary = computed(() => dohEndpointLabel(networkDohEndpoint.value) ?? t('settings.network_system_dns'))
   const networkApplying = ref(false)
+  // 每打开一次对话框加一：提交等待期间用户可能已关掉再打开，迟到的结果不能关掉后开的那次
+  let dialogSession = 0
 
   const showProxyDialog = ref(false)
   const proxyChoice = ref<ProxyChoice>('off')
@@ -47,6 +49,7 @@ export function useNetworkSettings(ipc: SettingsIpc) {
     proxyChoice.value = current?.kind ?? 'off'
     proxyHost.value = current?.host ?? ''
     proxyPort.value = String(current?.port ?? 8080)
+    dialogSession += 1
     showProxyDialog.value = true
   }
 
@@ -62,18 +65,23 @@ export function useNetworkSettings(ipc: SettingsIpc) {
     const preset = DNS_PROVIDERS.some(provider => provider.url === current)
     dohChoice.value = preset ? current : current ? CUSTOM_DOH : ''
     dohCustomUrl.value = preset ? '' : current
+    dialogSession += 1
     showDohDialog.value = true
   }
 
-  async function submitNetworkEndpoints(proxyEndpoint: string | null, dohEndpoint: string | null) {
+  async function submitNetworkEndpoints(
+    proxyEndpoint: string | null,
+    dohEndpoint: string | null,
+    dialog: Ref<boolean>,
+  ) {
     if (proxyEndpoint === null || dohEndpoint === null || networkApplying.value) return
     networkApplying.value = true
+    const session = dialogSession
     try {
       const applied = await ipc.setNetworkEndpoints(proxyEndpoint, dohEndpoint)
       networkProxyEndpoint.value = applied.proxyEndpoint
       networkDohEndpoint.value = applied.dohEndpoint
-      showProxyDialog.value = false
-      showDohDialog.value = false
+      if (session === dialogSession) dialog.value = false
     } catch (e) {
       log.error('Failed to apply network endpoints:', e)
       toast.error(t('settings.network_apply_failed'))
@@ -82,8 +90,10 @@ export function useNetworkSettings(ipc: SettingsIpc) {
     }
   }
 
-  const saveProxyEndpoint = () => submitNetworkEndpoints(pendingProxyEndpoint.value, networkDohEndpoint.value)
-  const saveDohEndpoint = () => submitNetworkEndpoints(networkProxyEndpoint.value, pendingDohEndpoint.value)
+  const saveProxyEndpoint = () =>
+    submitNetworkEndpoints(pendingProxyEndpoint.value, networkDohEndpoint.value, showProxyDialog)
+  const saveDohEndpoint = () =>
+    submitNetworkEndpoints(networkProxyEndpoint.value, pendingDohEndpoint.value, showDohDialog)
 
   // 网络：绕过代理
   async function handleBypassProxyChange(val: boolean) {
