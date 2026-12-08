@@ -109,31 +109,42 @@ export const useAuthStore = defineStore('auth', () => {
     netease.value.loggedIn || bilibili.value.loggedIn || youtube.value.loggedIn
   )
 
-  /** 启动时检查所有平台登录状态 */
-  async function checkStatus(options: { invalidatePending?: readonly string[] } = {}) {
-    for (const platform of options.invalidatePending ?? []) {
+  /** 导入等操作换掉了这些平台的账号：作废在途的登录和旧账号的结论 */
+  function invalidatePendingPlatforms(platforms: readonly string[]) {
+    for (const platform of platforms) {
       if (!isAuthPlatform(platform)) continue
       authRevisions[platform]++
+      // 旧账号的失效核验结论不能挂到新账号上
+      if (platform === 'youtube') youtubeSession.value = null
       if (loggingIn.value === platform) {
         loginSequence++
         loggingIn.value = null
       }
     }
+  }
+
+  function applyAuthStatus(status: AuthStatusResponse, revisions: Record<AuthPlatform, number>) {
+    // 账号没变就保留原对象：页面按对象身份判断换号，设置页、同步后的例行检查不能让首页整页重载
+    for (const [platform, target, raw] of [['netease', netease, status.netease], ['bilibili', bilibili, status.bilibili], ['youtube', youtube, status.youtube]] as const) {
+      if (revisions[platform] !== authRevisions[platform]) continue
+      const next = mapAuth(raw)
+      if (!sameAuth(target.value, next)) target.value = next
+    }
+    if (needsYoutubeProfileRefresh(youtube.value)) {
+      void refreshYoutubeProfile()
+    }
+  }
+
+  /** 启动时检查所有平台登录状态 */
+  async function checkStatus(options: { invalidatePending?: readonly string[] } = {}) {
+    invalidatePendingPlatforms(options.invalidatePending ?? [])
     const request = ++statusSequence
     const revisions = { ...authRevisions }
     try {
       await ensureProfileListener()
       const status = await invoke<AuthStatusResponse>('check_auth_status')
       if (request !== statusSequence || disposed) return
-      // 账号没变就保留原对象：页面按对象身份判断换号，设置页、同步后的例行检查不能让首页整页重载
-      for (const [platform, target, raw] of [['netease', netease, status.netease], ['bilibili', bilibili, status.bilibili], ['youtube', youtube, status.youtube]] as const) {
-        if (revisions[platform] !== authRevisions[platform]) continue
-        const next = mapAuth(raw)
-        if (!sameAuth(target.value, next)) target.value = next
-      }
-      if (needsYoutubeProfileRefresh(youtube.value)) {
-        void refreshYoutubeProfile()
-      }
+      applyAuthStatus(status, revisions)
     } catch (e) {
       log.error('Failed to check auth status:', e)
     } finally {

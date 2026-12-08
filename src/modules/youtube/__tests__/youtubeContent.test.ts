@@ -167,3 +167,14 @@ describe('YouTube content labels', () => {
     expect(contentLabels).toEqual({ 'youtube:explicit': 'EXPLICIT', 'youtube:video': 'MUSIC_VIDEO' })
   })
 })
+
+describe('YouTube content settings section', () => {
+  it('reloads the catalog only after the new preferences were saved', () => {
+    const source = readFileSync(
+      new URL('../../../components/settings/content/YouTubeContentSettings.vue', import.meta.url),
+      'utf8',
+    )
+    // 保存失败时后端仍是旧偏好，重拉只会按旧目录取回来
+    expect(source).toMatch(/if \(await settings\.persistNow\(\)\) recommend\.reloadYouTubeCatalog\(\)/)
+  })
+})

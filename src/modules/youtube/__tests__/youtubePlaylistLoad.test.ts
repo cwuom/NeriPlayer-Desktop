@@ -171,6 +171,30 @@ describe('loadYouTubePlaylist', () => {
     expect(requests).toEqual(['preview'])
   })
 
+  it('shows a confirmed empty playlist instead of the stale cache', async () => {
+    const emptied = { ...remote([], false, 'Emptied'), confirmedEmpty: true }
+    const { loader, shown, requests } = harness(cache(['a', 'b'], STALE), { preview: emptied })
+    expect(await loadYouTubePlaylist(loader, { playlistId: PLAYLIST_ID, now: NOW })).toEqual({ outcome: 'preview-complete' })
+    expect(shown).toEqual(['cache:2', 'Emptied:0'])
+    expect(requests).toEqual(['preview'])
+  })
+
+  it('replaces the cache when the full load confirms the playlist was emptied', async () => {
+    const { loader, shown } = harness(cache(wholePlaylist, STALE), {
+      preview: remote(['changed'], true, 'Preview'),
+      full: { ...remote([], false, 'Full'), confirmedEmpty: true },
+    })
+    expect(await loadYouTubePlaylist(loader, { playlistId: PLAYLIST_ID, now: NOW })).toEqual({ outcome: 'full' })
+    expect(shown.at(-1)).toBe('Full:0')
+  })
+
+  it('keeps a stale cache when a complete first page is empty without confirmation', async () => {
+    const { loader, shown, requests } = harness(cache(['a'], STALE), { preview: remote([], false) })
+    expect(await loadYouTubePlaylist(loader, { playlistId: PLAYLIST_ID, now: NOW })).toEqual({ outcome: 'cache-confirmed' })
+    expect(shown).toEqual(['cache:1'])
+    expect(requests).toEqual(['preview'])
+  })
+
   it('keeps the cache when the full load comes back empty', async () => {
     const { loader, shown } = harness(cache(wholePlaylist, STALE), {
       preview: remote(['changed'], true, 'Preview'),
