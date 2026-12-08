@@ -142,10 +142,24 @@ fn apply_proxy(
     }
 }
 
+/// 向系统代理设置问代理主机用的目标：保留域名之外再加文档保留地址（RFC 5737 / RFC 3849），
+/// 排除列表按域名排除了 `.invalid` 时仍能问出来；全部排除只能是 `*`，那时本来就不走代理
+const SYSTEM_PROXY_PROBES: [&str; 6] = [
+    "http://neriplayer.invalid/",
+    "https://neriplayer.invalid/",
+    "http://192.0.2.1/",
+    "https://192.0.2.1/",
+    "http://[2001:db8::1]/",
+    "https://[2001:db8::1]/",
+];
+
 /// 记下 reqwest 跟随系统时会用的代理主机：解析它们要走系统 DNS，对齐 Android 的 systemProxyHosts
 fn record_system_proxy_hosts() {
-    let matcher = hyper_util::client::proxy::matcher::Matcher::from_system();
-    for probe in ["http://neriplayer.invalid/", "https://neriplayer.invalid/"] {
+    remember_intercepted_proxy_hosts(&hyper_util::client::proxy::matcher::Matcher::from_system());
+}
+
+fn remember_intercepted_proxy_hosts(matcher: &hyper_util::client::proxy::matcher::Matcher) {
+    for probe in SYSTEM_PROXY_PROBES {
         let Ok(uri) = probe.parse::<http::Uri>() else {
             continue;
         };

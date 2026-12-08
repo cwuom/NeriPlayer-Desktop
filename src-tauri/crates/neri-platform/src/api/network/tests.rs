@@ -10,8 +10,8 @@ use url::Url;
 use super::dns::tests::{read_request, spawn_doh_server, CountingDns};
 use super::dns::DnsLookup;
 use super::{
-    generation, install, is_system_proxy_host, remember_proxy_host, Installed, NetworkRoute,
-    ProxyEndpoint, RouteScoped,
+    generation, install, is_system_proxy_host, remember_intercepted_proxy_hosts,
+    remember_proxy_host, Installed, NetworkRoute, ProxyEndpoint, RouteScoped,
 };
 
 const NO_CONTENT: &[u8] =
@@ -275,6 +275,26 @@ fn proxy_hosts_never_go_to_the_encrypted_resolver() {
     remember_proxy_host(&"http://Gateway.Corp.Example.:3128".parse().unwrap());
     assert!(is_system_proxy_host("gateway.corp.example"));
     assert!(resolver.uses_system_dns("GATEWAY.CORP.EXAMPLE."));
+}
+
+#[test]
+fn system_proxy_hosts_are_found_even_when_the_probe_domain_is_excluded() {
+    use hyper_util::client::proxy::matcher::Matcher;
+    // Windows 的 ProxyOverride 会去掉 `*.`，`*.invalid` 到这里就是 `invalid`
+    for (index, excluded) in [".invalid", "invalid", "neriplayer.invalid, 192.0.2.0/24"]
+        .into_iter()
+        .enumerate()
+    {
+        let gateway = format!("excluded-probe-{index}.corp.example");
+        let matcher = Matcher::builder()
+            .all(format!("http://{gateway}:3128"))
+            .no(excluded)
+            .build();
+
+        remember_intercepted_proxy_hosts(&matcher);
+
+        assert!(is_system_proxy_host(&gateway), "{excluded}");
+    }
 }
 
 #[test]
