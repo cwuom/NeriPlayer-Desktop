@@ -170,7 +170,7 @@ impl FallbackHttp {
         &self,
         build: impl Fn(&Client) -> RequestBuilder,
     ) -> Result<Response, reqwest::Error> {
-        self.send_routed(&build, is_transport_failure, false)
+        self.send_routed(&build, is_transport_failure, &mut false)
             .await
             .map(|(response, _)| response)
     }
@@ -184,7 +184,7 @@ impl FallbackHttp {
         &self,
         build: impl Fn(&Client) -> RequestBuilder,
     ) -> Result<Response, reqwest::Error> {
-        self.send_routed(&build, |error| error.is_connect(), false)
+        self.send_routed(&build, |error| error.is_connect(), &mut false)
             .await
             .map(|(response, _)| response)
     }
@@ -193,15 +193,20 @@ impl FallbackHttp {
     ///
     /// 对齐 Android retryHttp1OnStreamReset：发送或读 body 时 HTTP/2 流被重置，
     /// 就在同一条路由上用 HTTP/1.1 客户端重发一次。只给 Android 同样开启的接口用。
+    /// 发送、读 body 和两条路由共用这一次：Android 每个请求只降级一次，换路后再被重置不再降级
     pub async fn fetch_json<T: serde::de::DeserializeOwned>(
         &self,
         build: impl Fn(&Client) -> RequestBuilder,
         context: &str,
     ) -> AppResult<T> {
-        let (response, route) = self.send_routed(&build, is_transport_failure, true).await?;
+        let mut http1_retry = true;
+        let (response, route) = self
+            .send_routed(&build, is_transport_failure, &mut http1_retry)
+            .await?;
         let body = read_text_limited(response).await;
         let reset = h2_body_reset(&body);
-        let (Some(reason), Some(http1)) = (reset, self.http1_client(route)) else {
+        let http1 = self.http1_client(route).filter(|_| http1_retry);
+        let (Some(reason), Some(http1)) = (reset, http1) else {
             return json_from_body(body, context);
         };
         log::warn!(
@@ -223,15 +228,16 @@ impl FallbackHttp {
         })
     }
 
+    /// `http1_retry` 为 true 表示还能改走一次 HTTP/1.1，用掉后置为 false
     async fn send_routed<B: Fn(&Client) -> RequestBuilder>(
         &self,
         build: &B,
         retryable: impl Fn(&reqwest::Error) -> bool,
-        http1_on_reset: bool,
+        http1_retry: &mut bool,
     ) -> Result<(Response, Route), reqwest::Error> {
         let Some(fallback) = self.fallback.as_ref() else {
             let response = self
-                .attempt(Route::Primary, &self.primary, build, http1_on_reset)
+                .attempt(Route::Primary, &self.primary, build, http1_retry)
                 .await?;
             return Ok((response, Route::Primary));
         };
@@ -240,10 +246,7 @@ impl FallbackHttp {
             order.reverse();
         }
         let [(first, first_client), (second, second_client)] = order;
-        let error = match self
-            .attempt(first, first_client, build, http1_on_reset)
-            .await
-        {
+        let error = match self.attempt(first, first_client, build, http1_retry).await {
             Ok(response) => return Ok((response, first)),
             Err(error) => error,
         };
@@ -258,7 +261,7 @@ impl FallbackHttp {
             describe_error(&error),
         );
         let response = self
-            .attempt(second, second_client, build, http1_on_reset)
+            .attempt(second, second_client, build, http1_retry)
             .await?;
         if is_route_failure(&error) {
             self.routes.remember(
@@ -276,7 +279,7 @@ impl FallbackHttp {
         route: Route,
         client: &Client,
         build: &B,
-        http1_on_reset: bool,
+        http1_retry: &mut bool,
     ) -> Result<Response, reqwest::Error> {
         let error = match build(client).send().await {
             Ok(response) => return Ok(response),
@@ -284,10 +287,11 @@ impl FallbackHttp {
         };
         let http1 = self
             .http1_client(route)
-            .filter(|_| http1_on_reset && is_transient_h2_stream_reset(&error));
+            .filter(|_| *http1_retry && is_transient_h2_stream_reset(&error));
         let Some(http1) = http1 else {
             return Err(error);
         };
+        *http1_retry = false;
         log::warn!(
             target: "transport",
             "{} HTTP/2 stream reset, retrying with HTTP/1.1: {}",
@@ -1111,6 +1115,65 @@ mod tests {
             describe_error(&error)
         );
         assert_eq!(h1_hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// 两条路由都是 HTTP/2；HTTP/1.1 重发经一个只接连接不回包的代理，必然超时，返回它收到的连接数
+    async fn transport_with_stalled_http1() -> (FallbackHttp, Arc<AtomicUsize>) {
+        let (stalled, http1_hits) = black_hole().await;
+        let h2 = Client::builder()
+            .no_proxy()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        let http1 = routed_through(&stalled);
+        let transport = FallbackHttp::with_fallback(&h2, &h2, "http1-budget")
+            .with_http1_retry(&http1, &http1)
+            .with_routes(isolated_routes());
+        (transport, http1_hits)
+    }
+
+    #[tokio::test]
+    async fn both_routes_share_a_single_http1_resend() {
+        // 首路由被 CANCEL、改走 HTTP/1.1 又超时，换路后再被 CANCEL 时只换路不再降级
+        let (url, h2_hits, _) = h2_reset_server(H2Reset::BeforeHeaders(h2::Reason::CANCEL)).await;
+        let (transport, http1_hits) = transport_with_stalled_http1().await;
+
+        let error = transport
+            .fetch_json::<serde_json::Value>(|client| client.get(&url), "test")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, AppError::Network(_)), "{error}");
+        assert_eq!(h2_hits.load(Ordering::SeqCst), 2, "both routes are tried");
+        assert_eq!(http1_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_resend_spent_while_sending_is_not_repeated_for_the_body() {
+        let (cancelled, _, _) = h2_reset_server(H2Reset::BeforeHeaders(h2::Reason::CANCEL)).await;
+        let (cut_short, _, _) = h2_reset_server(H2Reset::MidBody(h2::Reason::CANCEL)).await;
+        let (transport, http1_hits) = transport_with_stalled_http1().await;
+        let built = AtomicUsize::new(0);
+
+        // 依次是：首路由 HTTP/2、首路由 HTTP/1.1、第二条路由 HTTP/2（读 body 时被重置）
+        let error = transport
+            .fetch_json::<serde_json::Value>(
+                |client| {
+                    let url = if built.fetch_add(1, Ordering::SeqCst) < 2 {
+                        &cancelled
+                    } else {
+                        &cut_short
+                    };
+                    client.get(url)
+                },
+                "test",
+            )
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("failed to read body"), "{error}");
+        assert_eq!(built.load(Ordering::SeqCst), 3);
+        assert_eq!(http1_hits.load(Ordering::SeqCst), 1);
     }
 
     /// 回一段原始 HTTP 响应；`body` 为 None 时发完响应头就挂着不动
