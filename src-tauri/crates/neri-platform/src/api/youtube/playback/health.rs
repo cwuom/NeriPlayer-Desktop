@@ -1,7 +1,7 @@
 //! player 客户端的健康记录与限流退避，对齐 Android PlayerClientHealthTracker 和 YouTubePlaybackHttpPolicy
 //!
 //! 某个客户端版本在部分账号或出口上恒回 400，换 bootstrap 也没用，每次解析都白付一次往返：
-//! 连续被拒到阈值后先停半小时，成功一次就恢复。
+//! 连续被拒到阈值后半小时内排到最后，其余客户端都没拿到可播的流才问它，成功一次就恢复。
 //! 脏 IP 下的 429/503 先退避再问下一个客户端，密集重试只会把限流等级推得更高。
 
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ const RATE_LIMIT_BACKOFF_MAX_SHIFT: u32 = 3;
 #[derive(Default)]
 pub(super) struct ClientHealth {
     session: Option<String>,
+    /// 换会话时加一；请求发出前取一次，回来时据此丢掉换会话之前的结论（换走再换回同一账号也算换过）
+    generation: u64,
     failures: HashMap<String, u32>,
     suppressed_until_ms: HashMap<String, u64>,
 }
@@ -35,6 +37,11 @@ impl ClientHealth {
         self.failures.clear();
         self.suppressed_until_ms.clear();
         self.session = Some(session.to_owned());
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(super) fn is_suppressed(&mut self, client: &str, now_ms: u64) -> bool {
@@ -69,13 +76,13 @@ impl ClientHealth {
     /// 请求发出后换了账号，迟到的结论属于旧会话，不能压制或放行新会话的客户端
     pub(super) fn record_player_outcome(
         &mut self,
-        session: &str,
+        expected_generation: Option<u64>,
         client: &str,
         accepted: bool,
         status: StatusCode,
         now_ms: u64,
     ) {
-        if self.session.as_deref() != Some(session) {
+        if expected_generation.is_some_and(|generation| generation != self.generation) {
             return;
         }
         if accepted {
@@ -86,56 +93,85 @@ impl ClientHealth {
     }
 }
 
-/// 去掉被压制的客户端；全部被压制时原样保留，否则解析直接无路可走
-fn select_usable<T>(
+/// 按是否被压制拆成两组，各自保持原顺序
+fn split_suppressed<T>(
     profiles: Vec<T>,
     client_name: impl Fn(&T) -> &str,
     mut is_suppressed: impl FnMut(&str) -> bool,
-) -> Vec<T> {
-    let suppressed = profiles
-        .iter()
-        .map(|profile| is_suppressed(client_name(profile)))
-        .collect::<Vec<_>>();
-    if suppressed.iter().all(|value| *value) {
-        return profiles;
-    }
+) -> (Vec<T>, Vec<T>) {
     profiles
         .into_iter()
-        .zip(suppressed)
-        .filter_map(|(profile, suppressed)| (!suppressed).then_some(profile))
-        .collect()
+        .partition(|profile| !is_suppressed(client_name(profile)))
 }
 
-/// 去掉连续拒绝 player 请求的客户端（对齐 Android selectUsablePlayerClients）；用户指定的播放源照问不误
+/// 连续拒绝 player 请求的客户端挪到最后兜底（对齐 Android selectUsablePlayerClients 的压制）：
+/// Android 直接跳过，但只有它能放的内容（登录、会员）就要等压制到期；先问其余客户端，
+/// 它们都没拿到可播的流才问。用户指定的播放源照问不误。返回 (先问的, 兜底的)
 pub(super) fn usable_profiles(
     profiles: Vec<&'static PlayerClientProfile>,
     preferred: Option<&str>,
     records: &Mutex<ClientHealth>,
     now: u64,
-) -> Vec<&'static PlayerClientProfile> {
+) -> (
+    Vec<&'static PlayerClientProfile>,
+    Vec<&'static PlayerClientProfile>,
+) {
     let Ok(mut records) = records.lock() else {
-        return profiles;
+        return (profiles, Vec::new());
     };
-    let usable = select_usable(
-        profiles.clone(),
+    let (usable, suppressed) = split_suppressed(
+        profiles,
         |profile| profile.client_name,
         |client| Some(client) != preferred && records.is_suppressed(client, now),
     );
-    if usable.len() < profiles.len() {
-        let mut skipped = profiles
+    if !suppressed.is_empty() {
+        let mut skipped = suppressed
             .iter()
-            .filter(|profile| !usable.iter().any(|kept| std::ptr::eq(*kept, **profile)))
             .map(|profile| profile.client_name)
             .collect::<Vec<_>>();
         skipped.sort_unstable();
         skipped.dedup();
         log::info!(
             target: "youtube-playback",
-            "skip clients that keep rejecting player requests: {}",
+            "ask clients that keep rejecting player requests last: {}",
             skipped.join(","),
         );
     }
-    usable
+    (usable, suppressed)
+}
+
+/// 一轮解析要问的客户端。首轮还要等配置、签名或令牌的挪到队尾再问一次；
+/// 先问的都问完（含挪到队尾的）仍没结果，才放出被压制的兜底
+pub(super) struct ClientQueue<T> {
+    queue: Vec<(T, bool)>,
+    position: usize,
+    suppressed: Vec<T>,
+}
+
+impl<T: Copy> ClientQueue<T> {
+    pub(super) fn new(usable: Vec<T>, suppressed: Vec<T>) -> Self {
+        Self {
+            queue: usable.into_iter().map(|profile| (profile, false)).collect(),
+            position: 0,
+            suppressed,
+        }
+    }
+
+    /// 下一个要问的客户端，以及它是不是挪到队尾后的第二次
+    pub(super) fn next(&mut self) -> Option<(T, bool)> {
+        if self.position == self.queue.len() {
+            let fallback = std::mem::take(&mut self.suppressed);
+            self.queue
+                .extend(fallback.into_iter().map(|profile| (profile, false)));
+        }
+        let next = self.queue.get(self.position).copied()?;
+        self.position += 1;
+        Some(next)
+    }
+
+    pub(super) fn defer(&mut self, profile: T) {
+        self.queue.push((profile, true));
+    }
 }
 
 /// 408、429 以外的 4xx：请求本身不被这个客户端接受
@@ -224,11 +260,14 @@ mod tests {
     #[test]
     fn late_player_outcomes_of_a_previous_account_are_dropped() {
         let mut health = ClientHealth::default();
+        health.sync_session("account-a");
+        let account_a = Some(health.generation());
         health.sync_session("account-b");
+        let account_b = Some(health.generation());
         // 账号 A 的请求在换号之后才回 400：不能累计成 B 的压制
         for _ in 0..3 {
             health.record_player_outcome(
-                "account-a",
+                account_a,
                 "WEB_REMIX",
                 false,
                 StatusCode::BAD_REQUEST,
@@ -237,24 +276,18 @@ mod tests {
         }
         assert!(!health.is_suppressed("WEB_REMIX", NOW));
         for _ in 0..3 {
-            health.record_player_outcome(
-                "account-b",
-                "TVHTML5",
-                false,
-                StatusCode::BAD_REQUEST,
-                NOW,
-            );
+            health.record_player_outcome(account_b, "TVHTML5", false, StatusCode::BAD_REQUEST, NOW);
         }
         assert!(health.is_suppressed("TVHTML5", NOW));
         // A 迟到的成功同样不能放行 B 已压制的客户端
-        health.record_player_outcome("account-a", "TVHTML5", true, StatusCode::OK, NOW);
+        health.record_player_outcome(account_a, "TVHTML5", true, StatusCode::OK, NOW);
         assert!(health.is_suppressed("TVHTML5", NOW));
-        health.record_player_outcome("account-b", "TVHTML5", true, StatusCode::OK, NOW);
+        health.record_player_outcome(account_b, "TVHTML5", true, StatusCode::OK, NOW);
         assert!(!health.is_suppressed("TVHTML5", NOW));
         // 408、429 不算被拒
         for _ in 0..3 {
             health.record_player_outcome(
-                "account-b",
+                account_b,
                 "VISIONOS",
                 false,
                 StatusCode::TOO_MANY_REQUESTS,
@@ -265,17 +298,67 @@ mod tests {
     }
 
     #[test]
-    fn suppressed_clients_are_skipped_but_never_all_of_them() {
-        let profiles = vec!["VISIONOS", "ANDROID_VR", "WEB_REMIX"];
-        assert_eq!(
-            select_usable(profiles.clone(), |name| name, |name| name == "ANDROID_VR"),
-            ["VISIONOS", "WEB_REMIX"]
+    fn a_request_sent_before_switching_away_and_back_is_still_stale() {
+        let mut health = ClientHealth::default();
+        health.sync_session("account-a");
+        let sent_under_a = Some(health.generation());
+        // 请求还在路上时切到 B 又切回 A：指纹相同，但已经是另一段会话
+        health.sync_session("account-b");
+        health.sync_session("account-a");
+        for _ in 0..3 {
+            health.record_player_outcome(
+                sent_under_a,
+                "WEB_REMIX",
+                false,
+                StatusCode::BAD_REQUEST,
+                NOW,
+            );
+        }
+        assert!(!health.is_suppressed("WEB_REMIX", NOW));
+        let current = Some(health.generation());
+        for _ in 0..3 {
+            health.record_player_outcome(current, "WEB_REMIX", false, StatusCode::BAD_REQUEST, NOW);
+        }
+        assert!(health.is_suppressed("WEB_REMIX", NOW));
+        // 迟到的成功同样不能放行
+        health.record_player_outcome(sent_under_a, "WEB_REMIX", true, StatusCode::OK, NOW);
+        assert!(health.is_suppressed("WEB_REMIX", NOW));
+    }
+
+    #[test]
+    fn suppressed_clients_are_split_off_in_order() {
+        let profiles = vec!["VISIONOS", "ANDROID_VR", "WEB_REMIX", "TVHTML5"];
+        let (usable, suppressed) = split_suppressed(
+            profiles.clone(),
+            |name| name,
+            |name| name == "ANDROID_VR" || name == "TVHTML5",
         );
-        assert_eq!(
-            select_usable(profiles.clone(), |name| name, |_| true),
-            profiles
-        );
-        assert!(select_usable(Vec::<&str>::new(), |name| name, |_| true).is_empty());
+        assert_eq!(usable, ["VISIONOS", "WEB_REMIX"]);
+        assert_eq!(suppressed, ["ANDROID_VR", "TVHTML5"]);
+        let (usable, suppressed) = split_suppressed(profiles.clone(), |name| name, |_| true);
+        assert!(usable.is_empty());
+        assert_eq!(suppressed, profiles);
+    }
+
+    #[test]
+    fn suppressed_clients_are_asked_only_after_every_other_client_including_deferred_ones() {
+        let mut queue = ClientQueue::new(vec!["VISIONOS", "ANDROID_VR"], vec!["WEB_REMIX"]);
+        assert_eq!(queue.next(), Some(("VISIONOS", false)));
+        // 首轮要等签名的挪到队尾，它的第二次排在兜底之前
+        queue.defer("VISIONOS");
+        assert_eq!(queue.next(), Some(("ANDROID_VR", false)));
+        assert_eq!(queue.next(), Some(("VISIONOS", true)));
+        assert_eq!(queue.next(), Some(("WEB_REMIX", false)));
+        // 兜底的客户端同样可以挪到队尾再问一次
+        queue.defer("WEB_REMIX");
+        assert_eq!(queue.next(), Some(("WEB_REMIX", true)));
+        assert_eq!(queue.next(), None);
+        assert_eq!(queue.next(), None);
+        // 全部被压制时直接从兜底问起
+        let mut queue = ClientQueue::new(Vec::new(), vec!["WEB_REMIX", "TVHTML5"]);
+        assert_eq!(queue.next(), Some(("WEB_REMIX", false)));
+        assert_eq!(queue.next(), Some(("TVHTML5", false)));
+        assert_eq!(queue.next(), None);
     }
 
     #[test]

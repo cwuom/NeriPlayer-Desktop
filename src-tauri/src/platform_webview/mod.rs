@@ -34,13 +34,7 @@ impl YouTubeHost for TauriYouTubeHost {
     }
 
     fn warm_po_token(&self, request: PoTokenRequest) {
-        youtube_web_po::warm(
-            self.0.clone(),
-            request.auth,
-            request.video_id,
-            request.identity,
-            request.remote_host,
-        );
+        youtube_web_po::warm(self.0.clone(), request);
     }
 
     fn mint_po_token(&self, request: PoTokenRequest, force_refresh: bool) -> PoTokenFuture {
