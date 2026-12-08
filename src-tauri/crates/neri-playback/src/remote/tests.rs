@@ -3443,18 +3443,60 @@ fn range_401_stops_the_source_without_marking_the_link_forbidden() {
 /// 同一次播放请求里前一个候选起播时被拒、换上的候选之后断流：报的只能是正在放的那条
 #[test]
 fn a_rejection_of_an_earlier_candidate_does_not_mark_the_one_now_playing() {
-    use super::{forbidden_in_generation, note_remote_forbidden, note_remote_opened};
+    use super::{forbidden_in_generation, note_playback_candidate, note_remote_forbidden};
     let generation = (1 << 40) + 2;
-    note_remote_opened(generation, "https://rr1.googlevideo.com/a");
+    note_playback_candidate(generation, "https://rr1.googlevideo.com/a");
     note_remote_forbidden(generation, "https://rr1.googlevideo.com/a");
     assert!(forbidden_in_generation(generation));
-    note_remote_opened(generation, "https://rr1.googlevideo.com/b");
+    note_playback_candidate(generation, "https://rr1.googlevideo.com/b");
     assert!(!forbidden_in_generation(generation));
     // 被拒候选迟到的后台请求也不能把标记挂回来
     note_remote_forbidden(generation, "https://rr1.googlevideo.com/a");
     assert!(!forbidden_in_generation(generation));
     note_remote_forbidden(generation, "https://rr1.googlevideo.com/b");
     assert!(forbidden_in_generation(generation));
+}
+
+/// 直链起播后被 403，同一次播放请求接着换上 HLS 或播放缓存：它们不经 RemoteAudioSource，
+/// 断流时不能把前一条直链的拒绝当成正在放的这条被拒
+#[test]
+fn a_rejected_direct_candidate_is_not_blamed_on_the_hls_or_cached_one_after_it() {
+    use super::{
+        forbidden_in_generation, note_playback_candidate, note_remote_forbidden,
+        REMOTE_INITIAL_BLOCK_BYTES,
+    };
+    let total_len = REMOTE_INITIAL_BLOCK_BYTES * 4;
+    let body: Arc<Vec<u8>> = Arc::new(vec![0u8; total_len as usize]);
+    let (url, _requests) = spawn_forbidden_range_server(body, REMOTE_INITIAL_BLOCK_BYTES);
+    let generation = (1 << 40) + 3;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut source = runtime
+        .block_on(RemoteAudioSource::open(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            url.clone(),
+            String::new(),
+            None,
+            0,
+            Arc::new(AtomicU64::new(generation)),
+            generation,
+        ))
+        .expect("first block is served");
+    let mut buffer = vec![0u8; REMOTE_INITIAL_BLOCK_BYTES as usize + 1];
+    assert!(source.read_exact(&mut buffer).is_err());
+    assert!(forbidden_in_generation(generation));
+
+    note_playback_candidate(
+        generation,
+        "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/a",
+    );
+    assert!(!forbidden_in_generation(generation));
+    // 被拒直链的后台请求迟到也不能把标记挂到 HLS 上
+    note_remote_forbidden(generation, &url);
+    assert!(!forbidden_in_generation(generation));
+
+    note_playback_candidate(generation, "/cache/audio/ready.m4a");
+    note_remote_forbidden(generation, &url);
+    assert!(!forbidden_in_generation(generation));
 }
 
 /// 回归（YouTube seek 后 403 无限重试）：403 是永久错误，需求读必须

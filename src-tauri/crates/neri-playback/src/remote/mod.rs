@@ -113,9 +113,9 @@ fn playback_user_agent(url: &str) -> &'static str {
     }
 }
 
-/// 每个播放代际最近打开的直链和被远端 403 拒绝的直链。断流时据此告诉前端正在放的直链被拒，
+/// 每个播放代际最近起播的候选和被远端 403 拒绝的直链。断流时据此告诉前端正在放的直链被拒，
 /// 前端才会把它交回解析端作废令牌，而不只是原样重新解析。
-/// 同一代际会依次试多个候选：前一条起播时被拒，不代表后来正在放的那条也被拒
+/// 同一代际会依次试多个候选（直链、HLS、播放缓存、本地文件）：前一条被拒，不代表后来正在放的那条也被拒
 struct GenerationMark {
     generation: u64,
     opened: Option<String>,
@@ -149,8 +149,13 @@ fn update_mark(generation: u64, update: impl FnOnce(&mut GenerationMark)) {
     update(&mut marks[index]);
 }
 
-fn note_remote_opened(generation: u64, url: &str) {
-    update_mark(generation, |mark| mark.opened = Some(url.to_owned()));
+/// 每个候选起播前登记，locator 是它的直链、文件路径或缓存键。HLS、播放缓存和本地文件不经
+/// RemoteAudioSource，不登记的话前一个直链候选的 403 会被算到它们头上
+pub fn note_playback_candidate(generation: u64, locator: &str) {
+    update_mark(generation, |mark| {
+        mark.opened = Some(locator.to_owned());
+        mark.forbidden = None;
+    });
 }
 
 /// 已经换成别的候选时，旧候选迟到的拒绝不再记

@@ -22,8 +22,16 @@ static WARM_BACKOFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30 * 60);
 // Android 的 WebPo 页面常驻，缺 WebPoClient 时下一次请求马上就知道；这里每次都要新开整页，
 // 同一会话刚铸失败又立刻重开只会让每首歌都白等一次页面加载。强制重铸不受限
-static MINT_UNAVAILABLE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+static MINT_UNAVAILABLE: Mutex<Option<MintBackoff>> = Mutex::new(None);
 const MINT_FAILURE_BACKOFF: Duration = Duration::from_secs(5 * 60);
+
+/// 同一会话最近一次没铸出：退避期内再来的请求不开页面，沿用这次的结论
+struct MintBackoff {
+    /// 见 [`page_session_key`]
+    key: String,
+    until: Instant,
+    verdict: MintFailure,
+}
 
 struct Token {
     /// 见 [`token_key`]
@@ -73,21 +81,42 @@ fn page_session_key(fingerprint: &str, remote_host: &str) -> String {
     format!("{remote_host}|{fingerprint}")
 }
 
-fn recently_unavailable(failure: &Option<(String, Instant)>, key: &str, now: Instant) -> bool {
+fn recently_unavailable(failure: &Option<MintBackoff>, key: &str, now: Instant) -> bool {
     failure
         .as_ref()
-        .is_some_and(|(failed, until)| failed == key && now < *until)
+        .is_some_and(|failure| failure.key == key && now < failure.until)
 }
 
 /// 强制重铸不受短退避限制，但排在同一会话刚铸失败的那次后面时，那次的结论就是这次的结论：
 /// 强制重铸不随解析取消，连续几次强制解析排上来时不该各自再开一遍页面
-fn failed_since(failure: &Option<(String, Instant)>, key: &str, requested_at: Instant) -> bool {
-    failure.as_ref().is_some_and(|(failed, until)| {
-        failed == key
-            && until
+fn failed_since(failure: &Option<MintBackoff>, key: &str, requested_at: Instant) -> bool {
+    failure.as_ref().is_some_and(|failure| {
+        failure.key == key
+            && failure
+                .until
                 .checked_sub(MINT_FAILURE_BACKOFF)
                 .is_some_and(|failed_at| failed_at >= requested_at)
     })
+}
+
+/// 退避命中时交回上次的结论：页面确认过铸不出的仍算铸不出，否则 tokenless 优先开不起来、
+/// 缺令牌也会被报成超时；上次只是窗口故障之类的仍算不确定
+fn backed_off_verdict(
+    failure: &Option<MintBackoff>,
+    key: &str,
+    force_refresh: bool,
+    requested_at: Instant,
+    now: Instant,
+) -> Option<MintFailure> {
+    let hit = if force_refresh {
+        failed_since(failure, key, requested_at)
+    } else {
+        recently_unavailable(failure, key, now)
+    };
+    failure
+        .as_ref()
+        .filter(|_| hit)
+        .map(|failure| failure.verdict)
 }
 
 fn remove_token(tokens: &mut VecDeque<Token>, value: &str) -> bool {
@@ -389,14 +418,16 @@ pub(crate) async fn mint(
             return Ok(token);
         }
     }
-    if MINT_UNAVAILABLE.lock().is_ok_and(|failure| {
-        if force_refresh {
-            failed_since(&failure, &page_key, requested_at)
-        } else {
-            recently_unavailable(&failure, &page_key, Instant::now())
-        }
+    if let Some(verdict) = MINT_UNAVAILABLE.lock().ok().and_then(|failure| {
+        backed_off_verdict(
+            &failure,
+            &page_key,
+            force_refresh,
+            requested_at,
+            Instant::now(),
+        )
     }) {
-        return Err(MintFailure::Inconclusive);
+        return Err(verdict);
     }
     let mut result = None;
     let mut conclusive = true;
@@ -430,18 +461,23 @@ pub(crate) async fn mint(
             }
         }
     }
+    let verdict = if conclusive {
+        MintFailure::Unavailable
+    } else {
+        MintFailure::Inconclusive
+    };
     if let Ok(mut failure) = MINT_UNAVAILABLE.lock() {
         *failure = match result {
             Some(_) => None,
-            None => Some((page_key, Instant::now() + MINT_FAILURE_BACKOFF)),
+            None => Some(MintBackoff {
+                key: page_key,
+                until: Instant::now() + MINT_FAILURE_BACKOFF,
+                verdict,
+            }),
         };
     }
     let Some(result) = result else {
-        return Err(if conclusive {
-            MintFailure::Unavailable
-        } else {
-            MintFailure::Inconclusive
-        });
+        return Err(verdict);
     };
     if let Ok(mut tokens) = TOKENS.lock() {
         store_token(
@@ -785,11 +821,19 @@ mod tests {
         assert_eq!(result.token, "late-token");
     }
 
+    fn backoff(key: &str, until: Instant, verdict: MintFailure) -> Option<MintBackoff> {
+        Some(MintBackoff {
+            key: key.to_owned(),
+            until,
+            verdict,
+        })
+    }
+
     #[test]
     fn a_page_that_could_not_mint_is_not_reopened_for_the_same_session_right_away() {
         let now = Instant::now();
         let key = page_session_key("fingerprint", "remote");
-        let failure = Some((key.clone(), now + MINT_FAILURE_BACKOFF));
+        let failure = backoff(&key, now + MINT_FAILURE_BACKOFF, MintFailure::Unavailable);
         assert!(recently_unavailable(&failure, &key, now));
         assert!(!recently_unavailable(
             &failure,
@@ -805,30 +849,74 @@ mod tests {
         // 强制重铸只认请求发出之后才下的结论
         let requested_at = now;
         assert!(!failed_since(
-            &Some((
-                key.clone(),
-                now + MINT_FAILURE_BACKOFF - Duration::from_secs(1)
-            )),
+            &backoff(
+                &key,
+                now + MINT_FAILURE_BACKOFF - Duration::from_secs(1),
+                MintFailure::Unavailable
+            ),
             &key,
             requested_at
         ));
         assert!(failed_since(
-            &Some((
-                key.clone(),
-                now + Duration::from_secs(1) + MINT_FAILURE_BACKOFF
-            )),
+            &backoff(
+                &key,
+                now + Duration::from_secs(1) + MINT_FAILURE_BACKOFF,
+                MintFailure::Unavailable
+            ),
             &key,
             requested_at
         ));
         assert!(!failed_since(
-            &Some((
-                page_session_key("other-account", "remote"),
-                now + Duration::from_secs(1) + MINT_FAILURE_BACKOFF
-            )),
+            &backoff(
+                &page_session_key("other-account", "remote"),
+                now + Duration::from_secs(1) + MINT_FAILURE_BACKOFF,
+                MintFailure::Unavailable
+            ),
             &key,
             requested_at
         ));
         assert!(!failed_since(&None, &key, requested_at));
+    }
+
+    /// 退避期内不开页面，但结论要沿用上次的：页面确认过铸不出的仍报铸不出（开启 tokenless 优先、报 empty），
+    /// 上次只是窗口故障的仍算不确定；强制重铸排在那次后面时同样如此
+    #[test]
+    fn a_backed_off_mint_keeps_the_verdict_of_the_failure_it_waits_on() {
+        use neri_platform::api::youtube::host::PoTokenMint;
+        let now = Instant::now();
+        let key = page_session_key("fingerprint", "remote");
+        let failed_later = now + Duration::from_secs(1) + MINT_FAILURE_BACKOFF;
+        for (verdict, expected) in [
+            (MintFailure::Unavailable, PoTokenMint::Failed),
+            (MintFailure::Inconclusive, PoTokenMint::Inconclusive),
+        ] {
+            let failure = backoff(&key, failed_later, verdict);
+            let backed_off = backed_off_verdict(&failure, &key, false, now, now)
+                .expect("the session is still backing off");
+            assert_eq!(backed_off.into_mint(), expected);
+            let queued = backed_off_verdict(&failure, &key, true, now, now)
+                .expect("the forced mint waited on this failure");
+            assert_eq!(queued.into_mint(), expected);
+            assert_eq!(
+                backed_off_verdict(&failure, &key, false, now, failed_later),
+                None
+            );
+            assert_eq!(
+                backed_off_verdict(&failure, &key, true, now + Duration::from_secs(2), now),
+                None
+            );
+            assert_eq!(
+                backed_off_verdict(
+                    &failure,
+                    &page_session_key("other-account", "remote"),
+                    false,
+                    now,
+                    now
+                ),
+                None
+            );
+        }
+        assert_eq!(backed_off_verdict(&None, &key, false, now, now), None);
     }
 
     #[tokio::test]

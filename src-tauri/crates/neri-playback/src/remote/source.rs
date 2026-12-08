@@ -37,7 +37,7 @@ impl RemoteAudioSource {
         if playback_generation.load(Ordering::Acquire) != expected_generation {
             return Err(AppError::Audio("Playback request superseded".into()));
         }
-        note_remote_opened(expected_generation, &url);
+        note_playback_candidate(expected_generation, &url);
         let initial_block = initial_block_bytes(duration_hint_ms);
         let probe_started = Instant::now();
         tokio::select! {
