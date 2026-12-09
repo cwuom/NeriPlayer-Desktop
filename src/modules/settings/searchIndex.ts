@@ -11,6 +11,7 @@ export interface SettingsSearchEntry {
   focus?: string
   macOnly?: boolean
   windowsOnly?: boolean
+  linuxOnly?: boolean
 }
 
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
@@ -191,6 +192,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'motion', title: 'settings.audio_reactive', desc: 'settings.audio_reactive_desc' },
   { section: 'motion', title: 'settings.low_performance_mode', desc: 'settings.low_performance_mode_desc' },
   { section: 'motion', title: 'settings.graphics_compat_mode', desc: 'settings.graphics_compat_mode_desc', keywords: ['GPU', '硬件加速', '显卡', '驱动', '软件渲染', 'hardware acceleration', 'graphics', 'driver', 'WebView2', 'safe mode', '安全模式'], windowsOnly: true },
+  { section: 'motion', title: 'settings.high_refresh_rate', desc: 'settings.high_refresh_rate_desc', keywords: ['刷新率', '高刷', '帧率', 'Hz', 'fps', '60fps', '120Hz', '144Hz', 'refresh rate', 'frame rate', 'WebKitGTK', 'Linux'], linuxOnly: true },
   { section: 'motion', title: 'settings.cover_blur', desc: 'settings.cover_blur_desc' },
   { section: 'motion', title: 'settings.blur_amount' },
   { section: 'motion', title: 'settings.bg_darken' },

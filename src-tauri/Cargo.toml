@@ -188,6 +188,8 @@ windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Co
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading.workspace = true
+# 高刷新率：dlsym（RTLD_NEXT）、errno 与绝对时间睡眠
+libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

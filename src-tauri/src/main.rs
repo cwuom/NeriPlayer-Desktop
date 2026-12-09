@@ -81,6 +81,9 @@ fn main() {
     // the timer-based vblank (DMA-BUF hardware compositing stays on; SHM is not forced);
     // set NERI_WEBKIT_FORCE_SHM=1 to fall back to shared-memory compositing, or
     // NERI_DISABLE_NVIDIA_QUIRK=1 to skip this layer. Explicit env vars always win.
+    // 高刷新率要排在 NVIDIA 兼容层前面：它把 WEBKIT_FORCE_VBLANK_TIMER 设成 0，兼容层就不再强制 60Hz 定时器
+    #[cfg(target_os = "linux")]
+    neri_player_desktop::linux_high_refresh::apply();
     #[cfg(target_os = "linux")]
     neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds();
     // WebKitGTK 2.54.x 的 Skia 合成器会让过渡与动态背景闪烁，与显卡无关，所有 Linux 都要在 WebView 启动前处理
@@ -145,10 +148,10 @@ fn main() {
             if let Some(quirk) = neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds() {
                 log::info!(
                     target: "linux-graphics",
-                    "NVIDIA WebKitGTK workaround active: explicit_sync_disabled={}, frames_allowed={:?}, vsync_disabled={}, dmabuf_atlas_disabled={}, vblank_timer_forced={}, dmabuf_shm_forced={}, dmabuf_disabled={}, software_compositing={}",
+                    "NVIDIA WebKitGTK workaround active: explicit_sync_disabled={}, frames_allowed={:?}, vsync_disabled={}, dmabuf_atlas_disabled={}, vblank_timer_forced={}, dmabuf_shm_forced={}, dmabuf_disabled={}, software_compositing={}, dmabuf_renderer_forced={}",
                     quirk.explicit_sync_disabled, quirk.frames_allowed, quirk.vsync_disabled,
                     quirk.dmabuf_atlas_disabled, quirk.vblank_timer_forced, quirk.dmabuf_shm_forced,
-                    quirk.dmabuf_disabled, quirk.software_compositing,
+                    quirk.dmabuf_disabled, quirk.software_compositing, quirk.dmabuf_renderer_forced,
                 );
             }
             #[cfg(target_os = "linux")]
@@ -702,6 +705,8 @@ fn main() {
             settings_cmd::get_graphics_status,
             settings_cmd::set_graphics_mode,
             settings_cmd::take_graphics_notice,
+            settings_cmd::get_high_refresh_status,
+            settings_cmd::set_high_refresh_enabled,
             settings_cmd::get_system_accent_color,
             settings_cmd::probe_platform_connectivity,
             debug_cmd::get_recent_logs,

@@ -455,6 +455,22 @@ flicker caused by the 2.54 Skia compositor (upstream WebKit bugs 327524 / 326841
 GPU acceleration stays on. Set the variable explicitly (for example `=1`) or set `NERI_WEBKIT_KEEP_SKIA_COMPOSITOR=1`
 to keep Skia; the detected version and decision are logged under `linux-graphics`.
 
+WebKitGTK as packaged by Debian / Ubuntu (including the Ubuntu 22.04 build bundled in the AppImage) carries
+`disable-nvidia-dmabuf.patch`, which skips the DMA-BUF renderer on NVIDIA. Since 2.50 that is the only accelerated
+compositing path, so `webkit://gpu` reports `Policy: never` and the whole page is painted on the CPU, making scrolling
+and the lyrics page visibly janky. The compatibility layer therefore sets `WEBKIT_FORCE_DMABUF_RENDERER=1` by default;
+unpatched WebKit ignores it. Separately, nvidia-drm does not support `drmWaitVBlank`, so WebKit falls back to a 60Hz
+timer and the WebView tops out at 60fps on NVIDIA-driven displays.
+
+Settings → Motion Settings → High refresh rate (`src-tauri/src/linux_high_refresh.rs`, off by default, applied on restart)
+lifts that cap: when the driver refuses, a `drmWaitVBlank` exported by the executable emulates vblank at the CRTC's
+refresh period, WebKit's `PreferPageRenderingUpdatesNear60FPS` is turned off before the page loads, and the GTK3
+frame clock is given the monitor's refresh interval. While it is on and `WEBKIT_FORCE_VBLANK_TIMER` is not set
+explicitly, it is set to `0`, so the compatibility layer no longer forces timer-based vblank. The toggle is an empty
+file named `linux-high-refresh-rate` in the config directory (e.g. `~/.config/moe.ouom.neriplayer.desktop/`); delete
+it to turn the feature off if the UI cannot be reached. Look for `PreferPageRenderingUpdatesNear60FPS disabled` and
+`emulating vblank` in the `webview` log to confirm it is active.
+
 Explicitly set NVIDIA / WebKit environment variables take priority; the compatibility layer does not overwrite them.
 For example, an explicit `WEBKIT_DISABLE_DMABUF_RENDERER` prevents additional forced SHM.
 Compare one option at a time and verify changes in a new process:
@@ -469,6 +485,7 @@ Compare one option at a time and verify changes in a new process:
 | `NERI_WEBKIT_DMABUF_NO_GBM=1` | Request bypassing NVIDIA GBM allocation; off by default |
 | `NERI_WEBKIT_FORCE_VBLANK_TIMER=1` | Request timer-based vblank; off by default |
 | `NERI_WEBKIT_SOFTWARE_COMPOSITING=1` | Disable accelerated compositing as a troubleshooting fallback, potentially reducing performance substantially |
+| `NERI_WEBKIT_NO_FORCE_DMABUF=1` | Leave `WEBKIT_FORCE_DMABUF_RENDERER` unset; patched WebKit then falls back to CPU painting on NVIDIA. Troubleshooting only |
 
 In a Linux shell, set an option only for this development launch, for example:
 
