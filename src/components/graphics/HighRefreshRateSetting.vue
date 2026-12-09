@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToastStore } from '@/stores/toast'
 import { getHighRefreshStatus, setHighRefreshEnabled, type HighRefreshStatus } from '@/modules/settings/highRefreshRate'
+import { isLinuxPlatform } from '@/modules/shortcuts/platform'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('settings-view')
@@ -37,18 +38,22 @@ async function apply(on: boolean, restart: boolean) {
 }
 
 function onToggle(event: Event) {
-  void apply((event.target as HTMLInputElement).checked, false)
+  const input = event.target as HTMLInputElement
+  // 保存失败时 status 不变，Vue 不会重写 checked，要手动拨回保存的值
+  void apply(input.checked, false).finally(() => { input.checked = enabled.value })
 }
 
 function restartNow() {
   void apply(enabled.value, true)
 }
 
-onMounted(load)
+onMounted(() => {
+  if (isLinuxPlatform) void load()
+})
 </script>
 
 <template>
-  <div v-if="status?.supported" id="settings-high-refresh-rate" class="setting-card">
+  <div v-if="isLinuxPlatform" id="settings-high-refresh-rate" class="setting-card">
     <div class="setting-icon-wrap"><span class="material-symbols-rounded">display_settings</span></div>
     <div class="setting-info">
       <div class="setting-title">{{ t('settings.high_refresh_rate') }}</div>
@@ -66,7 +71,7 @@ onMounted(load)
       <input
         type="checkbox"
         :checked="enabled"
-        :disabled="busy"
+        :disabled="busy || !status"
         :aria-label="t('settings.high_refresh_rate')"
         @change="onToggle"
       />

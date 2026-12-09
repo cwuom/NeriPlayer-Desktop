@@ -525,7 +525,7 @@ do not attach full configuration exports or databases.
 - **System integration**: tray behavior, click-through, global shortcuts, and media sessions depend on the OS and desktop environment.
   Shortcuts may conflict with other applications.
 - **Linux rendering**: the Linux build is a test environment and rendering depends on WebKitGTK; proprietary NVIDIA drivers additionally enable compatibility handling and reduced full-page transitions.
-  WebKitGTK caps the interface at 60 fps; on high refresh rate displays, Settings → Motion Settings → High refresh rate lifts the cap (experimental, applied on restart; GPU usage and power draw rise with the refresh rate).
+  WebKitGTK caps the interface at 60 fps; on high refresh rate displays, Settings → Motion Settings → High refresh rate tries to lift the cap (experimental and dependent on the driver and WebKitGTK version, applied on restart; GPU usage and power draw rise with the refresh rate).
   Since WebKitGTK 2.54 replaced its compositor, the dynamic background and page switches flicker intermittently (upstream WebKit bug 327524, unfixed in 2.54.x).
   On 2.54.x the app falls back to the previous compositor by default (`WEBKIT_USE_SKIA_FOR_COMPOSITION=0`), but the first run still disables the background and says why.
   If flickering remains, follow the [contribution guide](./CONTRIBUTING_EN.md).

@@ -45,8 +45,6 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HighRefreshStatus {
-    /// 只在 Linux 上提供 / Only offered on Linux.
-    pub supported: bool,
     /// 保存的开关，下次启动按它来 / Saved toggle, used from the next launch.
     pub saved: bool,
     /// 这次启动是否已生效 / Whether this launch applied it.
@@ -63,7 +61,6 @@ fn saved_enabled() -> bool {
 
 pub fn status() -> HighRefreshStatus {
     HighRefreshStatus {
-        supported: cfg!(target_os = "linux"),
         saved: saved_enabled(),
         active: ACTIVE.load(Ordering::Relaxed),
     }
@@ -102,6 +99,7 @@ pub fn apply() -> bool {
 }
 
 /// 第 `current` 帧之后应等到哪一帧：相对请求往后数，绝对请求不早于当前帧。
+#[cfg(any(target_os = "linux", test))]
 fn vblank_target(current: u64, relative: bool, sequence: u32) -> u64 {
     if relative {
         current + u64::from(sequence)
@@ -111,6 +109,7 @@ fn vblank_target(current: u64, relative: bool, sequence: u32) -> u64 {
 }
 
 /// 显示模式的帧周期（纳秒），算法与内核 `drm_mode_vrefresh` 一致。
+#[cfg(any(target_os = "linux", test))]
 fn mode_period_ns(clock_khz: u32, htotal: u16, vtotal: u16, vscan: u16, flags: u32) -> u64 {
     const INTERLACE: u32 = 1 << 4;
     const DBLSCAN: u32 = 1 << 5;
@@ -130,9 +129,39 @@ fn mode_period_ns(clock_khz: u32, htotal: u16, vtotal: u16, vscan: u16, flags: u
     period
 }
 
+/// 一个 CRTC 的模拟 vblank 时间线：从 `base_ns` 起每 `period_ns` 一帧，帧号从 `first_seq` 数起。
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Timeline {
+    base_ns: u64,
+    period_ns: u64,
+    first_seq: u64,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Timeline {
+    fn current(&self, now_ns: u64) -> u64 {
+        self.first_seq + (now_ns - self.base_ns) / self.period_ns
+    }
+
+    /// 第 `seq` 帧开始的时刻；`seq` 不能早于 `first_seq`。
+    fn deadline(&self, seq: u64) -> u64 {
+        self.base_ns + (seq - self.first_seq) * self.period_ns
+    }
+
+    /// 显示模式变了：从现在起换成新周期，帧号接着当前帧往下数，不会倒退。
+    fn retimed(&self, now_ns: u64, period_ns: u64) -> Self {
+        Self {
+            base_ns: now_ns,
+            period_ns,
+            first_seq: self.current(now_ns),
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod hooks {
-    use super::{mode_period_ns, vblank_target, ACTIVE};
+    use super::{mode_period_ns, vblank_target, Timeline, ACTIVE};
     use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr};
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicU8, Ordering};
@@ -261,11 +290,13 @@ mod hooks {
     struct Emulated {
         fd: c_int,
         crtc: c_uint,
-        base_ns: u64,
-        period_ns: u64,
+        timeline: Timeline,
+        checked_ns: u64,
     }
 
     static EMULATED: Mutex<Vec<Emulated>> = Mutex::new(Vec::new());
+    /// 运行中可能换显示模式（改刷新率），每秒最多重查一次 CRTC 周期
+    const RECHECK_NS: u64 = 1_000_000_000;
 
     /// CRTC 当前模式的帧周期；查不到或不在 10–1000Hz 之间返回 `None`。
     unsafe fn crtc_period_ns(fd: c_int, index: c_uint) -> Option<u64> {
@@ -299,28 +330,47 @@ mod hooks {
             .then_some(period)
     }
 
-    /// 取（或建立）某个 CRTC 的模拟时间线：`(起点, 周期)`。
-    unsafe fn emulated_timeline(fd: c_int, crtc: c_uint) -> Option<(u64, u64)> {
+    /// 取（或建立）某个 CRTC 的模拟时间线；显示模式变了就换成新周期。
+    unsafe fn emulated_timeline(fd: c_int, crtc: c_uint) -> Option<Timeline> {
         let mut emulated = EMULATED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(e) = emulated.iter().find(|e| e.fd == fd && e.crtc == crtc) {
-            return Some((e.base_ns, e.period_ns));
+        let now = now_ns();
+        if let Some(e) = emulated.iter_mut().find(|e| e.fd == fd && e.crtc == crtc) {
+            if now - e.checked_ns >= RECHECK_NS {
+                e.checked_ns = now;
+                match crtc_period_ns(fd, crtc) {
+                    Some(period_ns) if period_ns != e.timeline.period_ns => {
+                        e.timeline = e.timeline.retimed(now, period_ns);
+                        log::info!(
+                            target: "webview",
+                            "display mode changed; emulating vblank on crtc {crtc}: {:.3} Hz",
+                            1e9 / period_ns as f64
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return Some(e.timeline);
         }
         let period_ns = crtc_period_ns(fd, crtc)?;
-        let base_ns = now_ns();
+        let timeline = Timeline {
+            base_ns: now,
+            period_ns,
+            first_seq: 0,
+        };
         emulated.push(Emulated {
             fd,
             crtc,
-            base_ns,
-            period_ns,
+            timeline,
+            checked_ns: now,
         });
         log::info!(
             target: "webview",
             "emulating vblank on crtc {crtc}: {:.3} Hz",
             1e9 / period_ns as f64
         );
-        Some((base_ns, period_ns))
+        Some(timeline)
     }
 
     /// 盖过 libdrm 的同名函数（构建脚本把它导出到动态符号表）。驱动支持或未开启时原样转发。
@@ -348,14 +398,13 @@ mod hooks {
         } else {
             (request.kind & DRM_VBLANK_HIGH_CRTC_MASK) >> 1
         };
-        let Some((base_ns, period_ns)) = emulated_timeline(fd, crtc) else {
+        let Some(timeline) = emulated_timeline(fd, crtc) else {
             *libc::__errno_location() = libc::EOPNOTSUPP;
             return result;
         };
-        let current = (now_ns() - base_ns) / period_ns;
         let relative = request.kind & DRM_VBLANK_RELATIVE != 0;
-        let target = vblank_target(current, relative, request.sequence);
-        let deadline = base_ns + target * period_ns;
+        let target = vblank_target(timeline.current(now_ns()), relative, request.sequence);
+        let deadline = timeline.deadline(target);
         let wake = libc::timespec {
             tv_sec: (deadline / 1_000_000_000) as libc::time_t,
             tv_nsec: (deadline % 1_000_000_000) as c_long,
@@ -542,6 +591,21 @@ mod tests {
         assert_eq!(vblank_target(100, true, 0), 100);
         assert_eq!(vblank_target(100, false, 105), 105);
         assert_eq!(vblank_target(100, false, 42), 100);
+    }
+
+    #[test]
+    fn a_new_period_keeps_frame_numbers_increasing() {
+        let timeline = Timeline {
+            base_ns: 1_000,
+            period_ns: 10,
+            first_seq: 0,
+        };
+        assert_eq!(timeline.current(1_095), 9);
+        assert_eq!(timeline.deadline(10), 1_100);
+        let retimed = timeline.retimed(1_095, 4);
+        assert_eq!(retimed.current(1_095), 9);
+        assert_eq!(retimed.deadline(10), 1_099);
+        assert_eq!(retimed.current(1_103), 11);
     }
 
     #[test]
