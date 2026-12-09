@@ -17,6 +17,28 @@
 //! An explicit `WEBKIT_DISABLE_DMABUF_RENDERER` is respected without also forcing SHM;
 //! setting both can leave WebKit without a valid backing store.
 //!
+//! 发行版补丁 / Distro patch:
+//! Debian/Ubuntu 的 WebKitGTK 带 `disable-nvidia-dmabuf.patch`：GL_VENDOR 含 NVIDIA 时
+//! 不启用 DMA-BUF renderer，除非设置 `WEBKIT_FORCE_DMABUF_RENDERER=1`。2.50 起这是唯一的
+//! 加速合成路径，被它关掉后 `webkit://gpu` 显示 `Policy: never`，整页由 Web 进程主线程
+//! 用 CPU 绘制（AppImage 打包的 Ubuntu 22.04 WebKitGTK 2.50.4 实测如此，歌词页单核跑满）。
+//! 未打补丁的 WebKit（如 Arch）不读这个变量，设置它没有副作用。
+//! Debian/Ubuntu ship WebKitGTK with `disable-nvidia-dmabuf.patch`: when GL_VENDOR
+//! contains NVIDIA the DMA-BUF renderer is skipped unless `WEBKIT_FORCE_DMABUF_RENDERER=1`.
+//! Since 2.50 that is the only accelerated compositing path, so `webkit://gpu` reports
+//! `Policy: never` and the Web process main thread paints the whole page on the CPU
+//! (measured with the Ubuntu 22.04 WebKitGTK 2.50.4 bundled in the AppImage: one core
+//! pegged on the lyrics page). Unpatched WebKit (e.g. Arch) ignores the variable.
+//!
+//! 帧率上限 / Frame-rate ceiling:
+//! nvidia-drm 不支持 `DRM_IOCTL_WAIT_VBLANK`（返回 EOPNOTSUPP），WebKit 的 DRM vblank
+//! 监视器建不起来，总会退回写死 60Hz 的定时器。所以 NVIDIA 驱动的显示器上 WebKit 最高
+//! 60fps，与下面的 vblank 开关无关。
+//! nvidia-drm does not support `DRM_IOCTL_WAIT_VBLANK` (EOPNOTSUPP), so WebKit's DRM
+//! vblank monitor cannot be created and it always falls back to a hard-coded 60Hz timer.
+//! WebKit therefore tops out at 60fps on NVIDIA-driven displays regardless of the vblank
+//! knobs below.
+//!
 //! 开关 / Knobs:
 //! - `NERI_DISABLE_NVIDIA_QUIRK=1`：完全跳过本兼容层 / skip this layer entirely.
 //! - `NERI_NVIDIA_FRAMES_ALLOWED=N`：覆盖在途帧上限（0 = 不设置）/ override the frame cap.
@@ -45,6 +67,10 @@
 //!   compatibility switch; timer-based vblank is now the default.
 //! - `NERI_WEBKIT_SOFTWARE_COMPOSITING=1`：完全关闭加速合成（最慢）/
 //!   disable accelerated compositing entirely (slowest).
+//! - `NERI_WEBKIT_NO_FORCE_DMABUF=1`：不设置 `WEBKIT_FORCE_DMABUF_RENDERER`，让发行版
+//!   补丁照常把 NVIDIA 退回 CPU 绘制（很慢，仅用于排障）/ leave
+//!   `WEBKIT_FORCE_DMABUF_RENDERER` unset so the distro patch falls back to CPU painting
+//!   on NVIDIA (slow; troubleshooting only).
 //!
 //! 显式设置的环境变量永远优先 / Explicitly set environment variables always win.
 
@@ -62,6 +88,7 @@ pub struct AppliedNvidiaQuirk {
     pub dmabuf_shm_forced: bool,
     pub dmabuf_disabled: bool,
     pub software_compositing: bool,
+    pub dmabuf_renderer_forced: bool,
 }
 
 static APPLIED: OnceLock<Option<AppliedNvidiaQuirk>> = OnceLock::new();
@@ -232,12 +259,31 @@ pub fn apply_nvidia_webkit_workarounds() -> Option<AppliedNvidiaQuirk> {
             false
         };
 
+        // 绕过 Debian/Ubuntu 的 NVIDIA DMA-BUF 封锁（见模块注释），否则上面这些 DMA-BUF
+        // 设置在打补丁的 WebKit 上都不生效，整页退回 CPU 绘制。用户显式关闭 DMA-BUF 或
+        // 加速合成时不强开。
+        // Bypass the Debian/Ubuntu NVIDIA DMA-BUF block (see module docs); otherwise the
+        // DMA-BUF settings above never take effect on a patched WebKit and the page falls
+        // back to CPU painting. Not forced when the user disabled DMA-BUF or compositing.
+        let dmabuf_renderer_forced = if dmabuf_disabled
+            || software_compositing
+            || std::env::var_os("WEBKIT_FORCE_DMABUF_RENDERER").is_some()
+            || std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_some()
+            || env_truthy("NERI_WEBKIT_NO_FORCE_DMABUF")
+        {
+            false
+        } else {
+            std::env::set_var("WEBKIT_FORCE_DMABUF_RENDERER", "1");
+            true
+        };
+
         eprintln!(
             "neri: NVIDIA proprietary driver detected; explicit_sync_disabled={explicit_sync_disabled} \
              frames_allowed={frames_allowed:?} vsync_disabled={vsync_disabled} \
              dmabuf_atlas_disabled={dmabuf_atlas_disabled} vblank_timer_forced={vblank_timer_forced} \
              dmabuf_shm_forced={dmabuf_shm_forced} \
-             dmabuf_disabled={dmabuf_disabled} software_compositing={software_compositing}"
+             dmabuf_disabled={dmabuf_disabled} software_compositing={software_compositing} \
+             dmabuf_renderer_forced={dmabuf_renderer_forced}"
         );
         Some(AppliedNvidiaQuirk {
             explicit_sync_disabled,
@@ -248,6 +294,7 @@ pub fn apply_nvidia_webkit_workarounds() -> Option<AppliedNvidiaQuirk> {
             dmabuf_shm_forced,
             dmabuf_disabled,
             software_compositing,
+            dmabuf_renderer_forced,
         })
     })
 }
