@@ -118,6 +118,39 @@ fn env_u32(name: &str) -> Option<u32> {
     std::env::var(name).ok()?.trim().parse::<u32>().ok()
 }
 
+const VBLANK_TIMER_ENV: &str = "WEBKIT_FORCE_VBLANK_TIMER";
+/// 应用自己设置 `WEBKIT_FORCE_VBLANK_TIMER` 时把值也记在这里。应用内重启会把环境原样传给新进程，
+/// 新进程靠它区分用户的设置与上一个进程留下的值（高刷新率开关会改变这个值）。
+/// Records the value whenever the app itself sets `WEBKIT_FORCE_VBLANK_TIMER`. An in-app
+/// restart passes the whole environment on, and the new process uses this to tell the user's
+/// setting apart from one left by the previous process (the high refresh toggle changes it).
+const VBLANK_TIMER_SET_BY_APP_ENV: &str = "NERI_APP_SET_WEBKIT_FORCE_VBLANK_TIMER";
+
+/// 未设置 `WEBKIT_FORCE_VBLANK_TIMER` 时设成 `value` 并返回 `true`。
+/// Set `WEBKIT_FORCE_VBLANK_TIMER` to `value` unless already set; returns whether it did.
+pub(crate) fn set_vblank_timer_if_unset(value: &str) -> bool {
+    if std::env::var_os(VBLANK_TIMER_ENV).is_some() {
+        return false;
+    }
+    std::env::set_var(VBLANK_TIMER_ENV, value);
+    std::env::set_var(VBLANK_TIMER_SET_BY_APP_ENV, value);
+    true
+}
+
+/// 去掉上一个进程自己设置、经应用内重启继承下来的值；用户显式设置的保留。
+/// 要在任何 `set_vblank_timer_if_unset` 之前调用。
+/// Drop a value the previous process set itself and passed on through an in-app restart;
+/// a value the user set is kept. Call before any `set_vblank_timer_if_unset`.
+pub(crate) fn forget_inherited_vblank_timer() {
+    let Some(set_by_app) = std::env::var_os(VBLANK_TIMER_SET_BY_APP_ENV) else {
+        return;
+    };
+    if std::env::var_os(VBLANK_TIMER_ENV) == Some(set_by_app) {
+        std::env::remove_var(VBLANK_TIMER_ENV);
+    }
+    std::env::remove_var(VBLANK_TIMER_SET_BY_APP_ENV);
+}
+
 /// 在 GTK/WebKit 初始化前应用 NVIDIA 兼容设置。
 /// Apply NVIDIA compatibility settings before GTK/WebKit initializes.
 ///
@@ -196,14 +229,8 @@ pub fn apply_nvidia_webkit_workarounds() -> Option<AppliedNvidiaQuirk> {
         // forced SHM is needed. On by default; `NERI_WEBKIT_KEEP_NATIVE_VBLANK=1` opts
         // out (`NERI_WEBKIT_FORCE_VBLANK_TIMER` is kept as a compatibility switch, now a
         // no-op because the timer is already the default).
-        let vblank_timer_forced = if std::env::var_os("WEBKIT_FORCE_VBLANK_TIMER").is_some()
-            || env_truthy("NERI_WEBKIT_KEEP_NATIVE_VBLANK")
-        {
-            false
-        } else {
-            std::env::set_var("WEBKIT_FORCE_VBLANK_TIMER", "1");
-            true
-        };
+        let vblank_timer_forced =
+            !env_truthy("NERI_WEBKIT_KEEP_NATIVE_VBLANK") && set_vblank_timer_if_unset("1");
 
         // 备选路径：NVIDIA 的 GBM 分配也可能导致闪烁，默认不动，
         // 仅在用户显式要求时切换，便于逐项定位。

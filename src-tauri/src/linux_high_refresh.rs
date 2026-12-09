@@ -38,7 +38,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MARKER_FILE: &str = "linux-high-refresh-rate";
-const VBLANK_TIMER_ENV: &str = "WEBKIT_FORCE_VBLANK_TIMER";
 
 /// 这次启动是否已接管帧节奏；启动后不再变化。
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -89,13 +88,14 @@ pub fn set_saved_enabled(enabled: bool) -> std::io::Result<()> {
 /// 显式设置的 `WEBKIT_FORCE_VBLANK_TIMER` 照旧优先。
 /// Call before GTK/WebKit init and before the NVIDIA quirk; returns whether it is on for this
 /// launch. An explicitly set `WEBKIT_FORCE_VBLANK_TIMER` still wins.
+#[cfg(target_os = "linux")]
 pub fn apply() -> bool {
-    let enabled = cfg!(target_os = "linux") && saved_enabled();
+    // 应用内重启会带着上一个进程设置的值启动，先去掉，否则关→开重启后仍是 60Hz 定时器
+    crate::linux_graphics::forget_inherited_vblank_timer();
+    let enabled = saved_enabled();
     if enabled {
         ACTIVE.store(true, Ordering::Relaxed);
-        if std::env::var_os(VBLANK_TIMER_ENV).is_none() {
-            std::env::set_var(VBLANK_TIMER_ENV, "0");
-        }
+        crate::linux_graphics::set_vblank_timer_if_unset("0");
     }
     eprintln!("neri: high refresh rate enabled={enabled}");
     enabled
