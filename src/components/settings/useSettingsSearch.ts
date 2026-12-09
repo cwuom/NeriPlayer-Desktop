@@ -1,7 +1,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SETTINGS_SEARCH_INDEX } from '@/modules/settings/searchIndex'
-import { isMacPlatform, isWindowsPlatform } from '@/modules/shortcuts/platform'
+import { isLinuxPlatform, isMacPlatform, isWindowsPlatform } from '@/modules/shortcuts/platform'
 import { filterAndRank, searchValue } from '@/modules/search/textMatcher'
 import { SETTINGS_SECTION_IDS, type SettingsSectionId, type SettingsSections } from './useSettingsSections'
 
@@ -51,7 +51,7 @@ export function useSettingsSearch(sections: SettingsSections) {
         key: `section:${item.id}`, section: item.id, title: item.label, desc: item.description, keywords: [], isSection: true,
       })),
       ...SETTINGS_SEARCH_INDEX
-        .filter(entry => SETTINGS_SECTION_IDS.includes(entry.section as SettingsSectionId) && (isMacPlatform || !entry.macOnly) && (isWindowsPlatform || !entry.windowsOnly))
+        .filter(entry => SETTINGS_SECTION_IDS.includes(entry.section as SettingsSectionId) && (isMacPlatform || !entry.macOnly) && (isWindowsPlatform || !entry.windowsOnly) && (isLinuxPlatform || !entry.linuxOnly))
         .map(entry => ({
           key: `${entry.section}:${entry.title}`,
           section: entry.section as SettingsSectionId,

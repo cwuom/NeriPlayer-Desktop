@@ -414,6 +414,13 @@ Debian / Ubuntu 打包的 WebKitGTK（含 AppImage 内置的 Ubuntu 22.04 版）
 `WEBKIT_FORCE_DMABUF_RENDERER=1`；未打补丁的 WebKit 不读取该变量。另外 nvidia-drm 不支持
 `drmWaitVBlank`，WebKit 会退回 60Hz 定时器，NVIDIA 驱动的显示器上 WebView 最高 60fps。
 
+「设置 → 动效设置 → 高刷新率」（`src-tauri/src/linux_high_refresh.rs`，默认关闭，重启生效）解除这个上限：
+驱动不支持时由可执行文件导出的 `drmWaitVBlank` 按 CRTC 刷新周期模拟 vblank，在页面加载前关闭 WebKit 的
+`PreferPageRenderingUpdatesNear60FPS`，并给 GTK3 帧时钟补上显示器的刷新间隔。开启时若未显式设置
+`WEBKIT_FORCE_VBLANK_TIMER`，会把它设为 `0`，兼容层不再强制定时 vblank。开关存为配置目录下的空文件
+`linux-high-refresh-rate`（如 `~/.config/moe.ouom.neriplayer.desktop/`），进不了界面时删掉它即可关闭；
+是否生效看 `webview` 日志里的 `PreferPageRenderingUpdatesNear60FPS disabled` 与 `emulating vblank`。
+
 已经显式设置的 NVIDIA / WebKit 环境变量优先，兼容层不覆盖它们。
 例如显式设置 `WEBKIT_DISABLE_DMABUF_RENDERER` 时，不再叠加强制 SHM。
 可按问题逐项对照以下开关，修改后以新进程验证：

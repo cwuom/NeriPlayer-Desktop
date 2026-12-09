@@ -10,6 +10,8 @@ pub mod lan;
 /// Linux WebKitGTK/NVIDIA graphics compatibility (sets env vars before startup).
 #[cfg(target_os = "linux")]
 pub mod linux_graphics;
+/// Linux 高刷新率：解开 WebKitGTK/GTK3 的 60fps 上限；开关读写与平台无关。
+pub mod linux_high_refresh;
 /// WebKitGTK 2.54 Skia 合成器闪烁规避；决策逻辑与平台无关，便于单测。
 pub mod linux_webkit_compositor;
 pub mod logging;

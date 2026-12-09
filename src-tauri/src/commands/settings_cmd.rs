@@ -1028,6 +1028,27 @@ pub fn take_graphics_notice() -> Option<startup::guard::NoticeReason> {
     startup::guard::take_notice()
 }
 
+/// Linux 高刷新率：保存的开关与这次启动是否已生效
+#[tauri::command]
+pub fn get_high_refresh_status() -> crate::linux_high_refresh::HighRefreshStatus {
+    crate::linux_high_refresh::status()
+}
+
+/// 保存 Linux 高刷新率开关；`restart` 为真时立即重启使之生效
+#[tauri::command]
+pub fn set_high_refresh_enabled(
+    app: AppHandle,
+    enabled: bool,
+    restart: bool,
+) -> AppResult<crate::linux_high_refresh::HighRefreshStatus> {
+    crate::linux_high_refresh::set_saved_enabled(enabled)?;
+    log::info!(target: "startup", "high refresh rate set to {enabled} by the user (restart now: {restart})");
+    if restart {
+        app.request_restart();
+    }
+    Ok(crate::linux_high_refresh::status())
+}
+
 /// “Linux 首次运行提示已展示过”的标记文件，放在应用数据目录。
 /// Marker file in the app data directory recording that the Linux first-run notice was
 /// already shown.

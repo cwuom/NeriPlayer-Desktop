@@ -33,11 +33,11 @@
 //! 帧率上限 / Frame-rate ceiling:
 //! nvidia-drm 不支持 `DRM_IOCTL_WAIT_VBLANK`（返回 EOPNOTSUPP），WebKit 的 DRM vblank
 //! 监视器建不起来，总会退回写死 60Hz 的定时器。所以 NVIDIA 驱动的显示器上 WebKit 最高
-//! 60fps，与下面的 vblank 开关无关。
+//! 60fps，与下面的 vblank 开关无关；设置里的高刷新率开关（`linux_high_refresh`）解除这个上限。
 //! nvidia-drm does not support `DRM_IOCTL_WAIT_VBLANK` (EOPNOTSUPP), so WebKit's DRM
 //! vblank monitor cannot be created and it always falls back to a hard-coded 60Hz timer.
 //! WebKit therefore tops out at 60fps on NVIDIA-driven displays regardless of the vblank
-//! knobs below.
+//! knobs below; the high refresh rate setting (`linux_high_refresh`) lifts that cap.
 //!
 //! 开关 / Knobs:
 //! - `NERI_DISABLE_NVIDIA_QUIRK=1`：完全跳过本兼容层 / skip this layer entirely.
