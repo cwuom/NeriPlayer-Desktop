@@ -2205,6 +2205,79 @@ fn only_sound_server_pcms_follow_sink_removal() {
     assert!(!super::routes_through_sound_server("hw:CARD=PCH,DEV=0"));
 }
 
+/// 设备监视每轮不再打开声音服务器的 PCM：先认出哪些 PCM 由声音服务器提供
+#[cfg(target_os = "linux")]
+#[test]
+fn sound_server_pcms_are_recognised_from_their_name_and_hint() {
+    use super::SoundServer::{PipeWire, PulseAudio};
+    assert_eq!(
+        super::sound_server_behind("pipewire", Some("PipeWire Sound Server")),
+        Some(PipeWire)
+    );
+    assert_eq!(super::sound_server_behind("pulse", None), Some(PulseAudio));
+    assert_eq!(
+        super::sound_server_behind(
+            "default",
+            Some("Default ALSA Output (currently PipeWire Media Server)")
+        ),
+        Some(PipeWire)
+    );
+    assert_eq!(
+        super::sound_server_behind(
+            "default",
+            Some("Default ALSA Output (currently PulseAudio Sound Server)")
+        ),
+        Some(PulseAudio)
+    );
+    // 纯 ALSA 的 default 是声卡本身，拔掉 USB 声卡后它会打不开，仍要每轮真正打开确认
+    assert_eq!(
+        super::sound_server_behind("default", Some("Default Audio Device")),
+        None
+    );
+    assert_eq!(super::sound_server_behind("default", None), None);
+    assert_eq!(
+        super::sound_server_behind("hw:CARD=PCH,DEV=0", Some("PipeWire")),
+        None
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn running_sound_servers_are_found_by_their_sockets() {
+    let runtime = std::env::temp_dir().join(format!("neri-sound-servers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&runtime);
+    std::fs::create_dir_all(runtime.join("pulse")).unwrap();
+    let detect = |remote: Option<&str>, pulse: Option<&str>| {
+        super::RunningSoundServers::from_environment(Some(&runtime), remote, pulse)
+    };
+    assert_eq!(detect(None, None), super::RunningSoundServers::default());
+
+    std::fs::write(runtime.join("pipewire-0"), b"").unwrap();
+    std::fs::write(runtime.join("pulse").join("native"), b"").unwrap();
+    let both = detect(None, None);
+    assert!(both.is_running(super::SoundServer::PipeWire));
+    assert!(both.is_running(super::SoundServer::PulseAudio));
+
+    // PIPEWIRE_REMOTE 换了套接字名，或者给了绝对路径
+    assert!(!detect(Some("pipewire-1"), None).pipewire);
+    std::fs::write(runtime.join("pipewire-1"), b"").unwrap();
+    assert!(detect(Some("pipewire-1"), None).pipewire);
+    let absolute = runtime.join("pipewire-0");
+    assert!(detect(absolute.to_str(), None).pipewire);
+
+    // 没有运行时目录时只认 PULSE_SERVER（可能是远程服务器）
+    let without_runtime =
+        super::RunningSoundServers::from_environment(None, None, Some("tcp:host"));
+    assert_eq!(
+        without_runtime,
+        super::RunningSoundServers {
+            pipewire: false,
+            pulse: true
+        }
+    );
+    std::fs::remove_dir_all(&runtime).unwrap();
+}
+
 /// #111：经声音服务器输出时按音源采样率开流，重采样交给服务器；服务器不接受时才用默认采样率
 #[test]
 fn shared_output_uses_the_source_rate_when_the_sound_server_accepts_it() {
