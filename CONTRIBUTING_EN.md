@@ -84,7 +84,7 @@ Follow the [official Tauri prerequisites](https://v2.tauri.app/start/prerequisit
   ```bash
   sudo apt-get update
   sudo apt-get install -y build-essential pkg-config curl wget file libssl-dev \
-    libxdo-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+    libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
     patchelf libasound2-dev
   ```
 

@@ -305,6 +305,11 @@ jobs:
       - name: Prepare FFmpeg bundle config
         run: node scripts/ffmpeg/bundle-config.mjs ${{ matrix.ffmpeg_target }}
 
+      # 托盘库连同依赖打进 AppImage，与包里自带的 GLib 配套，新版 GLib 的发行版上托盘才打得开（#129）
+      - name: Prepare AppImage config
+        if: matrix.os == 'linux'
+        run: node scripts/linux/appimage-config.mjs ${{ matrix.target }}
+
       - name: Build Windows and Linux packages
         if: matrix.os != 'macos'
         env:
@@ -316,6 +321,7 @@ jobs:
           --bundles "${{ matrix.bundles }}"
           --config .cache/ffmpeg-build/${{ matrix.ffmpeg_target }}/tauri.bundle.json
           --config .cache/release/tauri.version.json
+          ${{ matrix.os == 'linux' && '--config .cache/linux/tauri.appimage.json' || '' }}
           -- --locked
 
       # Tauri 在 CI 上会跳过设置 DMG 背景与图标位置的 Finder 脚本，这里只出 .app，DMG 由下一步生成
