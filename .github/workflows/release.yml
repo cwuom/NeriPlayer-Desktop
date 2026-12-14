@@ -516,6 +516,8 @@ jobs:
             for library in "${libraries[@]}"; do
               find "$extract_dir/squashfs-root" -path "*/ffmpeg/$library" | grep -q .
             done
+            # 托盘库及其依赖必须从包内解析，与包里自带的 GLib 配套（#129）
+            bash scripts/linux/check-appimage-tray.sh "$extract_dir/squashfs-root"
             rm -rf "$extract_dir"
             mkdir -p update-tree/appimage
             cp "$app_image_path" update-tree/appimage/NeriPlayer.AppImage

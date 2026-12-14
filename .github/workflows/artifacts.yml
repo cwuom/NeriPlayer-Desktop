@@ -250,6 +250,16 @@ jobs:
           src-tauri/target/${{ matrix.target }}/release/neri-player-desktop
           .cache/ffmpeg-build/${{ matrix.ffmpeg_target }}
 
+      # 托盘库及其依赖必须从包内解析，否则新版 GLib 的发行版上托盘仍打不开（#129）
+      - name: Check AppImage tray libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for app_image in src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage; do
+            bash scripts/linux/check-appimage-tray.sh "$app_image"
+          done
+
       - name: Stage artifacts
         shell: bash
         run: |

@@ -82,5 +82,9 @@ tty_args=()
     check_paths=("$CARGO_TARGET_DIR/$NERI_TARGET/release/neri-player-desktop")
     compgen -G "$ffmpeg_dir/*.so.*" >/dev/null && check_paths+=("$ffmpeg_dir")
     bash scripts/linux/check-glibc.sh --max "$NERI_GLIBC_MAX" "${check_paths[@]}"
+    shopt -s nullglob
+    for app_image in "$CARGO_TARGET_DIR/$NERI_TARGET/release/bundle/appimage/"*.AppImage; do
+      bash scripts/linux/check-appimage-tray.sh "$app_image"
+    done
     echo "bundles: $CARGO_TARGET_DIR/$NERI_TARGET/release/bundle"
   ' neri-build "$@"

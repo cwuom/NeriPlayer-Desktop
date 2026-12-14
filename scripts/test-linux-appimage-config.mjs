@@ -74,15 +74,18 @@ try {
     })
   })
 
-  await run('Linux packaging installs Ayatana and every AppImage build merges the config', async () => {
+  await run('Linux packaging installs Ayatana and every AppImage build merges and checks the config', async () => {
     const deps = await readFile(new URL('./linux/install-build-deps.sh', import.meta.url), 'utf8')
     assert.match(deps, /^\s*libayatana-appindicator3-dev\s*$/m)
     const containerBuild = await readFile(new URL('./linux/build-in-container.sh', import.meta.url), 'utf8')
     assert.match(containerBuild, /node scripts\/linux\/appimage-config\.mjs/)
+    assert.match(containerBuild, /bash scripts\/linux\/check-appimage-tray\.sh/)
     for (const workflow of ['release.yml', 'artifacts.yml']) {
       const text = readFileSync(new URL(`../.github/workflows/${workflow}`, import.meta.url), 'utf8')
       assert.match(text, /node scripts\/linux\/appimage-config\.mjs/, workflow)
       assert.match(text, /--config \.cache\/linux\/tauri\.appimage\.json/, workflow)
+      // 打完包要确认托盘库及其依赖确实从包内解析，只合并配置不等于真的打进去了
+      assert.match(text, /bash scripts\/linux\/check-appimage-tray\.sh/, workflow)
     }
   })
 

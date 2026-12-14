@@ -218,7 +218,7 @@ Linux builds `.AppImage` locally; workflows compress it as `.tar.gz` for upload.
 
 Linux binaries pin glibc symbol versions to the build machine: a package built on a rolling distribution fails on
 Debian / Ubuntu LTS with `GLIBC_2.xx not found`. The Release and Artifacts workflows build inside an `ubuntu:22.04`
-container, fixing the floor at glibc 2.35, and `scripts/linux/check-glibc.sh` verifies the main binary and bundled FFmpeg.
+container, fixing the floor at glibc 2.35, `scripts/linux/check-glibc.sh` verifies the main binary and bundled FFmpeg, and `scripts/linux/check-appimage-tray.sh` confirms the AppImage loads its tray library and that library's dependencies from inside the package.
 To share a local test build, run `scripts/linux/build-in-container.sh` with Docker or Podman; output goes to
 `src-tauri/target/linux-glibc-2.35/`, and the script prints the highest GLIBC version required.
 
