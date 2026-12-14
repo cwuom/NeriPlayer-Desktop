@@ -480,6 +480,8 @@ where
     // 第一次回调时在渲染线程上提升优先级，随回调一起在该线程上释放
     #[cfg(target_os = "windows")]
     let mut priority: Option<super::render_priority::RenderPriority> = None;
+    #[cfg(target_os = "linux")]
+    let mut priority_requested = false;
     device
         .build_output_stream(
             config,
@@ -489,6 +491,12 @@ where
                     let raised = super::render_priority::RenderPriority::raise("shared");
                     log::info!(target: "cpal-output", "shared render thread priority={}", raised.label());
                     priority = Some(raised);
+                }
+                // Linux 由后台线程代为申请实时调度，回调里只交出线程号
+                #[cfg(target_os = "linux")]
+                if !priority_requested {
+                    priority_requested = true;
+                    super::render_priority::request_realtime("shared");
                 }
                 let stamp = info.timestamp();
                 start_gate::record_callback(
@@ -528,6 +536,8 @@ pub(super) struct OutputChain {
     /// 上一次回调结束时实际用到的增益；音量和淡入淡出在回调内逐帧过渡过去，
     /// 不在回调边界上整段跳变（跳变会听到"拉链声"）
     applied_gain: Option<f32>,
+    /// 写进设备前的最后一道：超出满幅的部分平滑压下，代替硬削波
+    limiter: SafetyLimiter,
 }
 
 impl OutputChain {
@@ -557,6 +567,7 @@ impl OutputChain {
             scratch: vec![0.0; RENDER_CHUNK_FRAMES * channels],
             clock_remainder_us: 0.0,
             applied_gain: None,
+            limiter: SafetyLimiter::new(channels, shared.sample_rate, RENDER_CHUNK_FRAMES),
         }
     }
 }
@@ -674,6 +685,7 @@ fn render_music<T>(
         scratch,
         clock_remainder_us,
         applied_gain,
+        limiter,
     } = chain;
     let started_ns = metrics::monotonic_ns();
     let silence = T::from_sample(0.0);
@@ -724,21 +736,24 @@ fn render_music<T>(
         let filled = rendered.frames * channels;
         effects.process(&mut scratch[..filled]);
         dsp.process(&mut scratch[..filled]);
-        for (frame, (targets, samples)) in chunk[..filled]
-            .chunks_exact_mut(channels)
-            .zip(scratch[..filled].chunks_exact(channels))
-            .enumerate()
-        {
+        for (frame, samples) in scratch[..filled].chunks_exact_mut(channels).enumerate() {
             let gain = ramp.at(chunk_start + frame);
-            for (target, sample) in targets.iter_mut().zip(samples.iter().copied()) {
-                // 音效全关时样本原样直通；NaN 的 clamp 还是 NaN，不能交给设备
-                let value = sample * gain;
-                *target = T::from_sample(if value.is_finite() {
-                    value.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                });
+            for sample in samples {
+                *sample *= gain;
             }
+        }
+        limiter.process(&mut scratch[..filled]);
+        for (target, value) in chunk[..filled]
+            .iter_mut()
+            .zip(scratch[..filled].iter().copied())
+        {
+            // 音效全关、没有超出满幅时样本原样直通；限幅后浮点误差可能略超 ±1，
+            // clamp 兜底；NaN 的 clamp 还是 NaN，不能交给设备
+            *target = T::from_sample(if value.is_finite() {
+                value.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            });
         }
         chunk[filled..].fill(silence);
         rendered_frames += rendered.frames;
@@ -779,7 +794,7 @@ fn render_music<T>(
     let dominant = shared.fade_gain.load() >= 0.5;
     counters.record_effects(
         dominant.then(|| gain_to_millibels(effects.normalization_gain())),
-        effects.take_limited_frames(),
+        effects.take_limited_frames() + limiter.take_limited_frames(),
     );
     let underrun = silent_frames > 0 && !draining;
     counters.record_callback(

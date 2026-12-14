@@ -24,6 +24,7 @@ use crate::metrics::{
     self, CommandStamps, FirstFrameProbe, MetricsReporter, OutputMetrics, StartKind,
 };
 use crate::pcm::PcmSource;
+use crate::processing::safety_limiter::SafetyLimiter;
 use crate::remote::{
     RemoteAudioSource, RemoteReadCancellation, SourceAudioInfo, SymphoniaAudioDecoder,
 };
@@ -38,7 +39,7 @@ mod loudness;
 mod output;
 mod output_device;
 mod pipeline;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod render_priority;
 mod resample;
 pub mod start_gate;
