@@ -497,6 +497,26 @@
   letter-spacing: -0.3px;
 }
 
+/* 有专辑可打开时歌名是按钮，外观与标题一致，悬停加下划线（与歌手名同一套交互） */
+.np-title-link {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  &:hover { text-decoration: underline; }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 3px; }
+}
+
 .np-artist {
   display: block;
   cursor: pointer;

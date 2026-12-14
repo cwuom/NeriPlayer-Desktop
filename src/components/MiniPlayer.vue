@@ -11,6 +11,7 @@ import EditableRangeValue from './ui/EditableRangeValue.vue'
 import TrackContextMenu from './TrackContextMenu.vue'
 import { createContextMenuItem } from '@/utils/contextMenu'
 import { wheelAdjustedVolume } from '@/utils/volume'
+import { useHoverPopover } from '@/composables/useHoverPopover'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { formatTimeMs as formatTime } from '@/utils/timeFormat'
 import { useEscapeClose } from '@/composables/useEscapeClose'
@@ -53,6 +54,14 @@ const showQueue = ref(false)
 const showLtPanel = ref(false)
 const showVolumeSlider = ref(false)
 const volumeWrapRef = ref<HTMLDivElement>()
+const volumeHover = useHoverPopover(volumeWrapRef, {
+  isOpen: () => showVolumeSlider.value,
+  open: () => { showVolumeSlider.value = true },
+  close: () => { showVolumeSlider.value = false },
+})
+function toggleVolumeSlider() {
+  showVolumeSlider.value = !showVolumeSlider.value
+}
 
 // 进度条拖拽
 const isDraggingProgress = ref(false)
@@ -342,14 +351,19 @@ defineExpose({
         >
           <span class="material-symbols-rounded" :class="{ filled: desktopLyricsOpen }">lyrics</span>
         </button>
-        <div ref="volumeWrapRef" class="mp-volume-wrap">
+        <div
+          ref="volumeWrapRef"
+          class="mp-volume-wrap"
+          @pointerenter="volumeHover.pointerEnter"
+          @pointerleave="volumeHover.pointerLeave"
+        >
           <button
             class="mp-tool-btn"
             :class="{ active: showVolumeSlider }"
             :title="t('player.volume')"
             :aria-label="t('player.volume')"
             :aria-expanded="showVolumeSlider"
-            @click="showVolumeSlider = !showVolumeSlider"
+            @click="volumeHover.click(toggleVolumeSlider)"
             @wheel.prevent="onVolumeWheel"
           >
             <span class="material-symbols-rounded">{{ volumeIcon }}</span>

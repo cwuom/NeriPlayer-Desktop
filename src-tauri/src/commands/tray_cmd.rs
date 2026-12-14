@@ -963,6 +963,13 @@ pub fn publish_tray_snapshot(
 ) -> AppResult<()> {
     require_window(&window, "main")?;
     sanitize(&mut snapshot);
+    crate::window_title::update(
+        &app,
+        snapshot
+            .track
+            .as_ref()
+            .map(|track| (track.title.as_str(), track.artist.as_str())),
+    );
     {
         let mut guard = TRAY.lock();
         let Some(runtime) = guard.as_mut() else {
