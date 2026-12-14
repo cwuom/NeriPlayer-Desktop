@@ -1,16 +1,20 @@
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { artistNavigationTargetKey, artistSearchRoute } from '@/modules/library/artistTrackNavigation'
+import { lookupYouTubeTrackAlbum, youtubeVideoIdOf, type YouTubeTrackAlbum } from '@/modules/youtube/youtubeTrackAlbum'
 import { createLogger } from '@/utils/logger'
 import { primaryArtistOf } from './nowPlayingHelpers'
 import type { NowPlayingSheetContext } from './types'
 
 const log = createLogger('now-playing')
 
-/** 更多面板里的「查看专辑 / 查看歌手」（仅网易云曲目有精确的专辑与歌手 ID） */
+/**
+ * 歌名链接与更多面板里的「查看专辑 / 查看歌手」：网易云按歌曲详情取专辑与歌手 ID；
+ * YouTube Music 换歌时查一次所属专辑，查到才显示入口（官方 MV 等没有专辑）
+ */
 export function useTrackNavigation(context: NowPlayingSheetContext) {
   const { ipc, emit, hideMoreSheet, albumName, quality } = context
   const { currentSource } = quality
@@ -28,11 +32,35 @@ export function useTrackNavigation(context: NowPlayingSheetContext) {
 
   const canViewNeteaseAlbum = computed(() => currentSource.value === 'netease' && !!albumName.value && !!currentNeteaseSongNumericId.value)
 
+  const youtubeAlbum = ref<YouTubeTrackAlbum | null>(null)
+  watch(() => player.currentTrack?.id, (trackId) => {
+    youtubeAlbum.value = null
+    const videoId = youtubeVideoIdOf(trackId)
+    if (!videoId) return
+    lookupYouTubeTrackAlbum(videoId)
+      .then((album) => {
+        // 查询期间已经换歌时丢弃，不能把上一首的专辑挂到这一首上
+        if (player.currentTrack?.id === trackId) youtubeAlbum.value = album
+      })
+      .catch((e: unknown) => log.warn('Look up YouTube Music album failed:', e))
+  }, { immediate: true })
+
+  const canViewAlbum = computed(() => canViewNeteaseAlbum.value || !!youtubeAlbum.value)
+  /** 链接上提示的专辑名：YouTube Music 用查到的专辑名，曲目自带的可能是首页货架名 */
+  const albumLinkName = computed(() => youtubeAlbum.value?.title || albumName.value)
+
   const primaryArtistName = computed(() => primaryArtistOf(player.currentTrack?.artist || ''))
   const canViewNeteaseArtist = computed(() =>
     currentSource.value === 'netease' && !!primaryArtistName.value && !!currentNeteaseSongNumericId.value)
 
   async function openCurrentAlbum() {
+    const album = youtubeAlbum.value
+    if (album) {
+      hideMoreSheet()
+      emit('collapse')
+      await router.push({ name: 'youtube-playlist', params: { browseId: album.browseId } })
+      return
+    }
     const songId = currentNeteaseSongNumericId.value
     if (!songId) return
     try {
@@ -91,7 +119,8 @@ export function useTrackNavigation(context: NowPlayingSheetContext) {
   }
 
   return {
-    canViewNeteaseAlbum,
+    canViewAlbum,
+    albumLinkName,
     primaryArtistName,
     canViewNeteaseArtist,
     openCurrentAlbum,

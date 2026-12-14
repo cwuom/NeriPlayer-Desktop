@@ -765,6 +765,7 @@ fn main() {
             recommend_cmd::validate_auth,
             recommend_cmd::get_netease_playlist_detail,
             recommend_cmd::get_youtube_playlist_detail,
+            recommend_cmd::get_youtube_track_album,
             sync_cmd::get_github_sync_config,
             sync_cmd::get_sync_preferences,
             sync_cmd::validate_github_token,

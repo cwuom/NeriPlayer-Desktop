@@ -393,6 +393,20 @@ impl YouTubeClient {
         Ok(None)
     }
 
+    /// 曲目所属专辑（#118）：读 next 接口里这首歌的署名行和菜单；游客请求即可，不带账号
+    pub async fn get_track_album(
+        &self,
+        video_id: &str,
+    ) -> AppResult<Option<super::playlist::TrackAlbum>> {
+        let body = json!({
+            "context": self.build_context(),
+            "videoId": video_id,
+            "isAudioOnly": true
+        });
+        let resp = self.innertube_post("next", &body).await?;
+        Ok(super::playlist::track_album_from_watch(&resp, video_id))
+    }
+
     // 需要登录的 API
     /// 认证版 InnerTube POST: 使用完整 SAPISID*HASH (对齐 Android buildYouTubeInnertubeRequestHeaders)
     async fn innertube_post_auth(

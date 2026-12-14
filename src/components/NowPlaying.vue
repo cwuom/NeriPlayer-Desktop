@@ -677,7 +677,7 @@ const sheetContext: NowPlayingSheetContext = {
 }
 provideNowPlayingSheetContext(sheetContext)
 // 网易云曲目有精确的专辑 ID 时歌名可点，直接打开所属专辑（#118）
-const { canViewNeteaseAlbum, openCurrentAlbum } = useTrackNavigation(sheetContext)
+const { canViewAlbum, albumLinkName, openCurrentAlbum } = useTrackNavigation(sheetContext)
 </script>
 
 <template>
@@ -838,10 +838,10 @@ const { canViewNeteaseAlbum, openCurrentAlbum } = useTrackNavigation(sheetContex
             <div :key="nowPlayingTrackKey" class="np-meta">
               <h2 class="np-title" @contextmenu="openContextMenu($event, 'title')">
                 <button
-                  v-if="canViewNeteaseAlbum"
+                  v-if="canViewAlbum"
                   type="button"
                   class="np-title-link"
-                  :title="t('player.view_album', { name: albumName })"
+                  :title="t('player.view_album', { name: albumLinkName })"
                   @click="openCurrentAlbum"
                 >{{ player.currentTrack?.title }}</button>
                 <template v-else>{{ player.currentTrack?.title || t('player.not_playing') }}</template>
