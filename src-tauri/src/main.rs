@@ -145,10 +145,10 @@ fn main() {
             if let Some(quirk) = neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds() {
                 log::info!(
                     target: "linux-graphics",
-                    "NVIDIA WebKitGTK workaround active: explicit_sync_disabled={}, frames_allowed={:?}, vsync_disabled={}, dmabuf_atlas_disabled={}, vblank_timer_forced={}, dmabuf_shm_forced={}, dmabuf_disabled={}, software_compositing={}",
+                    "NVIDIA WebKitGTK workaround active: explicit_sync_disabled={}, frames_allowed={:?}, vsync_disabled={}, dmabuf_atlas_disabled={}, vblank_timer_forced={}, dmabuf_shm_forced={}, dmabuf_disabled={}, software_compositing={}, dmabuf_renderer_forced={}",
                     quirk.explicit_sync_disabled, quirk.frames_allowed, quirk.vsync_disabled,
                     quirk.dmabuf_atlas_disabled, quirk.vblank_timer_forced, quirk.dmabuf_shm_forced,
-                    quirk.dmabuf_disabled, quirk.software_compositing,
+                    quirk.dmabuf_disabled, quirk.software_compositing, quirk.dmabuf_renderer_forced,
                 );
             }
             #[cfg(target_os = "linux")]
