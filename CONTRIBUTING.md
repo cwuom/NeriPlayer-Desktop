@@ -439,6 +439,11 @@ NERI_WEBKIT_KEEP_DMABUF=1 pnpm tauri dev
 不需要为排障全局修改系统配置。记录驱动、桌面会话、WebKitGTK 版本、实际环境变量和
 `linux-graphics` 日志；这些兼容策略不能替代目标系统上的实际界面验证。
 
+`src-tauri/src/startup/webkit_watch.rs` 监听主窗口与桌面歌词窗口的 `web-process-terminated`：web 进程崩溃或超出内存上限时，
+按 `startup/webview_failure.rs` 与 Windows 共用的规则就地重新加载（每个窗口 10 分钟内最多 3 次），主窗口的页面没了时先暂停播放，
+重新加载后的界面与引擎状态一致；次数用完则等用户从托盘或启动器再次打开窗口时重新加载，不再留下无法恢复的空白窗口。
+处理结果记录在 `webview` 日志中。
+
 ---
 
 ### 测试与提交流程 / Testing & PR

@@ -472,6 +472,7 @@ pub async fn open_desktop_lyrics(
     }
     if let Some(existing) = app.get_webview_window(WINDOW_LABEL) {
         snapshot().lock().adopt(session_id);
+        crate::startup::webview_failure::revive_if_dead(&existing);
         return existing
             .show()
             .map_err(|error| AppError::Other(error.to_string()));
@@ -497,6 +498,11 @@ pub async fn open_desktop_lyrics(
         log::error!(target: "desktop-lyrics", "window creation failed: {error}");
         error
     })?;
+    // 渲染进程崩溃时就地重新加载，不留一块透明的空白窗口
+    #[cfg(windows)]
+    crate::startup::webview_watch::install(&app, &lyrics_window);
+    #[cfg(target_os = "linux")]
+    crate::startup::webkit_watch::install(&app, &lyrics_window);
     let event_app = app.clone();
     lyrics_window.on_window_event(move |event| match event {
         WindowEvent::Destroyed => {

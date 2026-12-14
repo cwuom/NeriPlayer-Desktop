@@ -106,6 +106,8 @@ auto-launch = "0.6"
 libc = "0.2"
 # Linux 建托盘前探测 AppIndicator 库能否打开；与 libappindicator-sys 用同一版本，加载方式完全一致
 libloading = "0.7"
+# Linux 监听 WebKitGTK web 进程退出；必须与 tauri（wry）用的 webkit2gtk 同版本，拿到的 WebView 类型才对得上
+webkit2gtk = { version = "2", features = ["v2_20"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 tauri-plugin-global-shortcut = "2"
 webview2-com = "0.39"
@@ -188,6 +190,7 @@ windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Co
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading.workspace = true
+webkit2gtk.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

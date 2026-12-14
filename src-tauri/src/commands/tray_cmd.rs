@@ -412,6 +412,8 @@ pub fn show_main_window(app: &AppHandle) {
     if MAIN_HIDDEN.swap(false, Ordering::AcqRel) {
         set_page_visible(&window, true);
     }
+    // 渲染进程崩溃且自动重新加载用完时页面是空白的：用户从托盘、启动器再打开时重新加载
+    crate::startup::webview_failure::revive_if_dead(&window);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();

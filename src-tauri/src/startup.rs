@@ -11,11 +11,16 @@ pub mod main_window;
 pub mod native_crash;
 /// 系统、显卡与 WebView2 版本摘要
 pub mod system_info;
+/// WebKitGTK web 进程退出时的处理
+#[cfg(target_os = "linux")]
+pub mod webkit_watch;
+/// WebView 子进程失败后与平台无关的处理：限速重新加载、空白窗口再次打开时恢复
+pub mod webview_failure;
 /// 主窗口 WebView2 建不起来时的自救顺序
 pub mod webview_recovery;
 /// 没有可用的 WebView2 运行时时帮用户装上
 pub mod webview_runtime;
-/// 主窗口 WebView2 子进程失败时的处理
+/// WebView2 子进程失败时的处理
 #[cfg(windows)]
 pub mod webview_watch;
 
