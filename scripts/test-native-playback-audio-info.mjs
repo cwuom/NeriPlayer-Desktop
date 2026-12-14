@@ -173,7 +173,9 @@ async function runtime(options = {}) {
     '@/modules/library/albumDisplay': { displayAlbum: album => album },
     '@/modules/persistence/userData': {
       LEGACY_PLAYER_STATE_KEY: 'neri:player-state',
-      preloadedUserData: () => options.playbackState ? { playbackState: options.playbackState } : null,
+      preloadedUserData: () => options.playbackState
+        ? { playbackState: options.playbackState, trayRestore: options.trayRestore }
+        : null,
       persistUserData: async () => undefined,
       finishLegacyPlayerStateCleanup: () => {},
     },
@@ -335,6 +337,62 @@ await run('a tray or system media action can start a restored queue before any p
   r.events.get('media:toggle')()
   await flush()
   assert.equal(r.store.isPlaying, true)
+  assert.equal(r.calls.filter(call => call.command === 'play_url_streaming').length, 1)
+})
+
+async function restoreTrayPlayer({ isPlaying = true, ended = false, loadedGeneration = 42 } = {}) {
+  const first = track('101')
+  const playbackState = { queue: [first, track('102')], queueIndex: 0, hasPlaybackSession: true, currentTrackId: first.id }
+  const playback = {
+    trackKey: request.loadedPlaybackTrackKey(first), generation: 42, positionMs: 1000,
+    repeatMode: 'all', shuffleEnabled: true, shuffleBag: [1], shuffleHistory: [], shuffleFuture: [],
+    downloadPath: null, audioInfo: null, fromCache: true, streamUrl: null, resolvedAt: 0,
+  }
+  const trayRestore = {
+    snapshot: { playback }, isPlaying, ended, loadedGeneration, positionMs: ended ? 180000 : 34000, durationMs: 180000,
+  }
+  const result = await runtime({ playbackState, trayRestore })
+  result.store.initEvents()
+  return result
+}
+
+await run('restoring a live tray session keeps the native generation, clock and shuffle order', async () => {
+  const r = await restoreTrayPlayer()
+  assert.equal(r.store.isPlaying, true)
+  assert.equal(r.store.positionMs, 34000)
+  assert.equal(r.store.playbackGenerationFloor(), 42)
+  assert.equal(r.store.repeatMode, 'all')
+  assert.deepEqual(r.store.trayPlaybackState().shuffleBag, [1])
+  assert.equal(r.store.isPlayingFromCache, true)
+  r.events.get('player:position')({ payload: { positionMs: 47000, durationMs: 180000, requestGeneration: 42 } })
+  assert.equal(r.store.positionMs, 47000)
+  await r.store.seekTo(60000)
+  assert.equal(r.calls.find(call => call.command === 'seek').args.requestGeneration, 42)
+  assert.equal(r.calls.some(call => ['play_url_streaming', 'set_audio_output_device', 'resume'].includes(call.command)), false)
+})
+
+await run('a paused tray session resumes without reloading the song', async () => {
+  const r = await restoreTrayPlayer({ isPlaying: false })
+  assert.equal(r.store.isPlaying, false)
+  await r.store.togglePlayPause()
+  assert.equal(r.calls.filter(call => call.command === 'resume').length, 1)
+  assert.equal(r.calls.some(call => call.command === 'play_url_streaming'), false)
+})
+
+await run('a stale tray generation cannot take over a new native session', async () => {
+  const r = await restoreTrayPlayer({ loadedGeneration: 43 })
+  assert.equal(r.store.isPlaying, false)
+  assert.equal(r.store.loadedPlaybackTrackKey, null)
+  assert.equal(r.store.positionMs, 1000)
+})
+
+await run('a track ending without a window advances exactly once after a background wake', async () => {
+  const r = await restoreTrayPlayer({ isPlaying: false, ended: true })
+  const payload = { requestGeneration: 42, endedTransition: 7, positionMs: 180000, durationMs: 180000 }
+  r.events.get('player:track-ended')({ payload })
+  r.events.get('player:position')({ payload })
+  await flush()
+  assert.equal(r.store.currentTrack.id, 'netease:102')
   assert.equal(r.calls.filter(call => call.command === 'play_url_streaming').length, 1)
 })
 

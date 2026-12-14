@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use tauri::{App, Manager, WebviewWindowBuilder};
+use tauri::{App, AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use super::guard::{self, FailureKind};
 use super::webview_recovery::{self, CreateFailure, RecoveryPlan, RecoveryStep, PROFILE_DIR_NAME};
@@ -18,35 +18,19 @@ const PROFILE_RELEASE_POLL: Duration = Duration::from_millis(250);
 /// 在 setup 钩子最前面调用，之后 `get_webview_window("main")` 才拿得到窗口。
 /// 建不起来且自救无望时弹出说明并结束进程，不会返回
 pub fn create(app: &App) {
-    let Some(config) = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|window| window.label == LABEL)
-        .cloned()
-    else {
-        give_up(
-            app,
-            "the main window is missing from tauri.conf.json",
-            &RecoveryPlan::new(false, false),
-        );
-    };
     let mut plan = RecoveryPlan::new(
         cfg!(windows) && guard::profile_reset_allowed(),
         guard::can_recover(),
     );
     loop {
-        let built = WebviewWindowBuilder::from_config(app.handle(), &config)
-            .and_then(|builder| builder.build());
-        let error = match built {
+        let error = match build(app.handle()) {
             Ok(_) => {
                 if plan.has_tried_anything() {
                     log::warn!(target: "webview", "main window created after recovering from earlier failures");
                 }
                 return;
             }
-            Err(error) => error.to_string(),
+            Err(error) => error,
         };
         let failure = CreateFailure::classify(&error);
         let step = plan.next(failure);
@@ -65,6 +49,76 @@ pub fn create(app: &App) {
             RecoveryStep::GiveUp => give_up(app, &error, &plan),
         }
     }
+}
+
+/// 首次创建与从托盘恢复共用窗口配置和每个窗口都要安装的原生钩子。
+/// 恢复失败时让托盘保留重试机会，启动期的重置与重启策略仅在 create 中执行。
+pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == LABEL)
+        .ok_or("the main window is missing from tauri.conf.json")?;
+    let window = WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = window.set_decorations(false);
+    #[cfg(windows)]
+    {
+        super::webview_watch::install(app, &window);
+        pause_rendering_while_minimized(&window);
+        let handle = app.clone();
+        let win = window.clone();
+        if let Err(error) =
+            app.run_on_main_thread(move || crate::taskbar_thumbbar::install(&handle, &win))
+        {
+            log::warn!(target: "thumbbar", "could not install main window toolbar: {error}");
+        }
+    }
+    Ok(window)
+}
+
+/// 窗口最小化时告诉 WebView2 页面不可见，恢复时再设回可见
+///
+/// WebView2 不会自己察觉窗口最小化：页面仍报告可见，并按没有 vsync 的 300 多帧每秒驱动 rAF、
+/// 动画与合成，只放着听歌也要吃掉半个核。设为不可见后 Chromium 暂停这些渲染；计时器节流已在
+/// 启动参数里关掉，播放、桌面歌词等后台逻辑照常运行。
+#[cfg(windows)]
+fn pause_rendering_while_minimized(window: &WebviewWindow) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let visible = Arc::new(AtomicBool::new(true));
+    let handle = window.clone();
+    window.on_window_event(move |event| {
+        if !matches!(event, tauri::WindowEvent::Resized(_)) {
+            return;
+        }
+        let show = !handle.is_minimized().unwrap_or(false);
+        if visible.swap(show, Ordering::AcqRel) == show {
+            return;
+        }
+        let result = handle.with_webview(move |webview| {
+            // SAFETY: with_webview 的回调在 UI 线程上执行，控制器在窗口存活期间有效
+            if let Err(error) = unsafe { webview.controller().SetIsVisible(show) } {
+                log::warn!(target: "window", "WebView2 visibility not set to {show}: {error}");
+            }
+        });
+        match result {
+            Ok(()) => log::info!(
+                target: "window",
+                "webview rendering {}",
+                if show { "resumed" } else { "paused while minimized" },
+            ),
+            Err(error) => log::warn!(
+                target: "window",
+                "could not reach the webview to set visibility {show}: {error}",
+            ),
+        }
+    });
 }
 
 /// 把 WebView2 数据目录里的 `EBWebView` 改名挪开。设置、歌单、播放记录与登录信息由后端另存，

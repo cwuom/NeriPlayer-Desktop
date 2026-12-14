@@ -6,7 +6,7 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, displayAlbum } from '@/stores/player'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
-import { installGlobalShortcuts, type ShortcutActions } from '@/modules/shortcuts/globalShortcuts'
+import { installGlobalShortcuts, runShortcutAction, type ShortcutActions } from '@/modules/shortcuts/globalShortcuts'
 import { applySystemShortcuts, clearSystemShortcuts, listenGlobalMouseShortcuts } from '@/modules/shortcuts/systemShortcuts'
 import { detectPlatform } from '@/utils/platform'
 import { shortcutRecording } from '@/modules/shortcuts/recording'
@@ -15,6 +15,8 @@ import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge, quitApp } from '@/integrations/tray'
 import { installPlatformPlayHistorySync } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
+import { useLightweightMode } from '@/integrations/lightweightMode'
+import { preloadedUserData } from '@/modules/persistence/userData'
 import { syncFrequencyDelayMs, useSyncStore } from '@/stores/sync'
 import { useAuthStore } from '@/stores/auth'
 import { useRecommendStore } from '@/stores/recommend'
@@ -84,7 +86,12 @@ const likedSongs = useLikedSongsStore()
 const route = useRoute()
 const router = useRouter()
 useUpcomingLyricsPrefetch()
-const isNowPlayingOpen = ref(false)
+const trayRestore = preloadedUserData()?.trayRestore
+const isNowPlayingOpen = ref(!!trayRestore?.snapshot.nowPlaying && player.hasPlaybackSession)
+const lightweightMode = useLightweightMode(() => ({
+  route: route.fullPath,
+  nowPlaying: isNowPlayingOpen.value,
+}))
 // 静音前的音量，取消静音时还原
 let volumeBeforeMute = 0.5
 let uninstallShortcuts: (() => void) | null = null
@@ -273,8 +280,12 @@ async function handleCloseRequested(event: { preventDefault: () => void }) {
   if (closeFlushing) return
   closeFlushing = true
   try {
-    if (await closeHidesToTray(settingsStore.closeToTray)) await flushBeforeExit()
-    else await quitApp(flushBeforeExit)
+    if (await closeHidesToTray(settingsStore.closeToTray)) {
+      lightweightMode.enterTray()
+      await flushBeforeExit()
+    } else {
+      await quitApp(flushBeforeExit)
+    }
   } catch {
     // 落盘失败不阻塞
   } finally {
@@ -394,6 +405,7 @@ async function applySystemAccent() {
 
 // 切回窗口时重新读一次，用户在系统设置里换了强调色能跟上
 function handleWindowFocus() {
+  lightweightMode.cancelRelease()
   if (settingsStore.colorMode === 'system') void applySystemAccent()
 }
 
@@ -461,26 +473,16 @@ onMounted(async () => {
       void router.push({ name: 'settings', query: { section: 'desktop_lyrics', focus: 'desktop-lyrics', at: String(Date.now()) } })
     },
   })
-  uninstallTray = installTrayBridge({
-    openNowPlaying: () => void openNowPlaying(),
-    flushBeforeQuit: flushBeforeExit,
-  })
   const syncStore = useSyncStore()
   const authStore = useAuthStore()
   window.addEventListener('beforeunload', handleBeforeUnload)
   window.addEventListener('pagehide', handleBeforeUnload)
   // 播放统计和媒体键在首曲之前接入，托盘也可以启动刚恢复的队列
-  usePlaybackStatsStore().attach()
+  usePlaybackStatsStore().attach(trayRestore)
   uninstallPlayHistorySync = installPlatformPlayHistorySync()
   if (isTauri()) player.initEvents()
   // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络
   if (isTauri()) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)
-  try {
-    unlistenCloseRequested = await getCurrentWindow().onCloseRequested(handleCloseRequested)
-  } catch {
-    // 浏览器开发模式没有原生窗口事件时依赖 pagehide/beforeunload
-  }
-
   // Rust 配置是启动后的规范来源，本地影子只负责首屏快速显示
   const shortcutActions: ShortcutActions = {
     togglePlay: () => void player.togglePlayPause(),
@@ -550,6 +552,18 @@ onMounted(async () => {
     () => settingsStore.shortcutBindings,
     () => settingsStore.globalShortcutsEnabled,
   )
+  // 在第一次 await 之前发起所有播放、托盘和快捷键监听，重建窗口时才能接到待处理的事件。
+  uninstallTray = installTrayBridge({
+    openNowPlaying: () => void openNowPlaying(),
+    onShow: lightweightMode.cancelRelease,
+    onShortcut: action => runShortcutAction(action, shortcutActions),
+    flushBeforeQuit: flushBeforeExit,
+  })
+  try {
+    unlistenCloseRequested = await getCurrentWindow().onCloseRequested(handleCloseRequested)
+  } catch {
+    // 浏览器开发模式没有原生窗口事件时依赖 pagehide/beforeunload
+  }
   // 背景图模式下吸顶栏只在正文滚到它下面时才显示玻璃
   if (contentRef.value) uninstallScrolledState = installScrolledState(contentRef.value)
   // 鼠标侧键 / Alt+←→：后退时先收起播放页，再走路由历史。
@@ -588,8 +602,8 @@ onMounted(async () => {
   window.addEventListener('focus', handleWindowFocus)
   setLocale(settingsStore.locale, false)
   void adoptManagedBackgroundImage()
-  await player.applyPersistedSettings()
-  if (route.name === 'home' && settingsStore.defaultScreen !== 'home') {
+  if (!trayRestore) await player.applyPersistedSettings()
+  if (!trayRestore && route.name === 'home' && settingsStore.defaultScreen !== 'home') {
     await router.replace({ name: settingsStore.defaultScreen })
   }
   try {

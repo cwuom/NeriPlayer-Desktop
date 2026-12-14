@@ -121,6 +121,19 @@ export class PlaybackStatsTracker<T extends StatsTrackKey> {
     return this.flush(this.shouldCountCurrentPlay(), true)
   }
 
+  /** 轻量模式释放页面前已经结算过时长。null 表示本轮已经计次。 */
+  msUntilPlayCount(): number | null {
+    if (this.hasCountedCurrentPlay) return null
+    return Math.max(0, Math.round(MIN_LISTEN_MS_FOR_PLAY_COUNT - this.currentPlayListenedMs))
+  }
+
+  resumeFromTray(remainingMs: number | null, listenedMs: number) {
+    if (!this.trackingTrack) return
+    this.hasCountedCurrentPlay = remainingMs === null
+    this.currentPlayListenedMs = MIN_LISTEN_MS_FOR_PLAY_COUNT - (remainingMs ?? 0) + listenedMs
+    this.accumulatedMs += listenedMs
+  }
+
   shouldFlushPeriodically(): boolean {
     if (!this.playing || !this.trackingTrack || this.periodicFlushMs <= 0) return false
     return this.accumulatedMs + this.activeSegmentMs() >= this.periodicFlushMs

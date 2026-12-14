@@ -1,3 +1,43 @@
+import type { RepeatMode, TrackInfo } from '@/types/track'
+import type { AudioInfo } from './playbackAudioInfo'
+
+/** 轻量模式只在原生进程内保留的会话信息，独立于冷启动的进度、播放模式偏好。 */
+export interface TrayPlaybackState {
+  trackKey: string | null
+  detachedTrack: TrackInfo | null
+  generation: number | null
+  positionMs: number
+  repeatMode: RepeatMode
+  shuffleEnabled: boolean
+  shuffleBag: number[]
+  shuffleHistory: number[]
+  shuffleFuture: number[]
+  replayCurrentNext: boolean
+  audioInfo: AudioInfo | null
+  downloadPath: string | null
+  fromCache: boolean
+  streamUrl: string | null
+  resolvedAt: number
+}
+
+export interface TrayWindowSnapshot {
+  route: string
+  nowPlaying: boolean
+  playback: TrayPlaybackState
+  msUntilPlayCount: number | null
+}
+
+export interface TrayRestore {
+  snapshot: TrayWindowSnapshot
+  loadedGeneration: number | null
+  positionMs: number
+  durationMs: number
+  isPlaying: boolean
+  ended: boolean
+  elapsedMs: number
+  hidden: boolean
+}
+
 export interface PlaybackStateTrackIdentity {
   id: string
   playlistKey?: string

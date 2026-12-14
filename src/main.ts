@@ -8,7 +8,7 @@ import i18n, { setViewTransitionSupported } from './i18n'
 import { initTheme } from './utils/theme'
 import { detectPlatform } from './utils/platform'
 import { installHostBackgroundSync } from './integrations/hostBackground'
-import { preloadUserData } from './modules/persistence/userData'
+import { preloadedUserData, preloadUserData } from './modules/persistence/userData'
 import { removeLegacyCacheBuckets } from './modules/persistence/persistentCache'
 import { installNativeContextMenuPolicy } from './integrations/nativeContextMenu'
 import { installZoomGuard } from './integrations/zoomGuard'
@@ -118,6 +118,8 @@ async function mountMainWindow() {
   app.use(i18n)
   const settings = useSettingsStore(pinia)
   await settings.hydrate()
+  const previousRoute = preloadedUserData()?.trayRestore?.snapshot.route
+  if (previousRoute && router.resolve(previousRoute).matched.length) await router.replace(previousRoute)
   app.onUnmount(await installUiScale(settings))
   app.mount('#app')
   installClipboardPasteGuard()

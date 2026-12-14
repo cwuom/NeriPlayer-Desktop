@@ -35,6 +35,26 @@ function requireSnapshot(
 }
 
 describe('PlaybackStatsTracker listening time', () => {
+  it('counts across tray releases and only submits the time since the last flush', () => {
+    const { clock, tracker } = createTracker()
+    tracker.onTrackChanged(songA)
+    tracker.onPlayingChanged(true)
+    clock.advance(20_000)
+    expect(requireSnapshot(tracker.flushFinal()).playCountIncrement).toBe(0)
+
+    const restored = createTracker().tracker
+    restored.onTrackChanged(songA)
+    restored.onPlayingChanged(true)
+    restored.resumeFromTray(tracker.msUntilPlayCount(), 11_000)
+    expect(restored.flushFinal()).toMatchObject({ listenedMs: 11_000, playCountIncrement: 1 })
+
+    const reopened = createTracker().tracker
+    reopened.onTrackChanged(songA)
+    reopened.onPlayingChanged(true)
+    reopened.resumeFromTray(restored.msUntilPlayCount(), 45_000)
+    expect(reopened.onTrackEnded()).toMatchObject({ listenedMs: 45_000, playCountIncrement: 0 })
+  })
+
   it('records nothing before a track is being tracked', () => {
     const { clock, tracker } = createTracker()
     expect(tracker.onPlayingChanged(true)).toBeNull()

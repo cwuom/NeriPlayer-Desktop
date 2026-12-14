@@ -8,6 +8,8 @@
 //! 托盘与菜单句柄的方法会派发到主线程并等待执行完，调用时一律不持有 TRAY 锁，
 //! 否则主线程同时处理托盘事件时会互相等待
 
+pub mod lightweight;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -406,6 +408,9 @@ fn set_page_visible(window: &WebviewWindow, visible: bool) {
 }
 
 pub fn show_main_window(app: &AppHandle) {
+    if lightweight::request(app, lightweight::Request::Show) {
+        return;
+    }
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -415,6 +420,7 @@ pub fn show_main_window(app: &AppHandle) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    let _ = app.emit_to("main", "tray:shown", ());
 }
 
 /// 关闭主窗口 = 收进托盘，播放继续
@@ -432,7 +438,9 @@ pub fn hide_main_window(app: &AppHandle) {
 /// 开机自启留在托盘：主窗口从没显示过，直接按收进托盘处理，看不见的页面不再按满帧率渲染
 pub fn keep_main_window_in_tray(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        mark_main_window_hidden(&window);
+        // 新建页面还没有设置过 WebView2 可见性，旧窗口的隐藏标记不适用。
+        MAIN_HIDDEN.store(true, Ordering::Release);
+        set_page_visible(&window, false);
     }
 }
 
@@ -444,11 +452,12 @@ fn mark_main_window_hidden(window: &WebviewWindow) {
 
 /// 主窗口被其他途径（前端 show、系统切换）重新显示并获得焦点时，补上恢复页面渲染
 pub fn main_window_focused(app: &AppHandle) {
-    if !MAIN_HIDDEN.swap(false, Ordering::AcqRel) {
+    let Some(window) = app.get_webview_window("main") else {
         return;
-    }
-    if let Some(window) = app.get_webview_window("main") {
+    };
+    if window.is_visible().unwrap_or(false) && MAIN_HIDDEN.swap(false, Ordering::AcqRel) {
         set_page_visible(&window, true);
+        let _ = app.emit_to("main", "tray:shown", ());
     }
 }
 
@@ -593,6 +602,7 @@ fn build(app: &tauri::App) -> tauri::Result<()> {
 fn handle_icon_event(app: &AppHandle, event: TrayIconEvent) {
     // 光标移到图标上就预建面板：WebView 创建、页面加载要几百毫秒，等到右键再建会明显迟滞
     if USE_POPUP
+        && !lightweight::active()
         && matches!(
             event,
             TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. }
@@ -620,30 +630,30 @@ fn handle_icon_event(app: &AppHandle, event: TrayIconEvent) {
     }
 }
 
+pub fn send_main_event(app: &AppHandle, name: &'static str, payload: serde_json::Value) {
+    if lightweight::request(app, lightweight::Request::Event(name, &payload)) {
+        return;
+    }
+    if let Err(error) = app.emit_to("main", name, payload) {
+        log::warn!(target: "tray", "could not deliver {name}: {error}");
+    }
+}
+
 /// 托盘菜单、面板共用的动作分发
 fn handle_action(app: &AppHandle, action: &str) {
+    use serde_json::Value::Null;
     match action {
-        "previous" => {
-            let _ = app.emit_to("main", "media:previous", ());
-        }
-        "toggle" => {
-            let _ = app.emit_to("main", "media:toggle", ());
-        }
-        "next" => {
-            let _ = app.emit_to("main", "media:next", ());
-        }
+        "previous" => send_main_event(app, "media:previous", Null),
+        "toggle" => send_main_event(app, "media:toggle", Null),
+        "next" => send_main_event(app, "media:next", Null),
         "now-playing" => {
             show_main_window(app);
-            let _ = app.emit_to("main", OPEN_NOW_PLAYING_EVENT, ());
+            send_main_event(app, OPEN_NOW_PLAYING_EVENT, Null);
         }
         "show-main" => show_main_window(app),
-        "desktop-lyrics" => {
-            let _ = app.emit_to("main", TOGGLE_DESKTOP_LYRICS_EVENT, ());
-        }
+        "desktop-lyrics" => send_main_event(app, TOGGLE_DESKTOP_LYRICS_EVENT, Null),
         #[cfg(target_os = "macos")]
-        "menu-bar-lyrics" => {
-            let _ = app.emit_to("main", TOGGLE_MENU_BAR_LYRICS_EVENT, ());
-        }
+        "menu-bar-lyrics" => send_main_event(app, TOGGLE_MENU_BAR_LYRICS_EVENT, Null),
         "quit" => request_quit(app),
         _ => log::warn!(target: "tray", "unknown tray action: {action}"),
     }
@@ -655,14 +665,18 @@ pub fn request_quit(app: &AppHandle) {
         return;
     }
     hide_popup(app);
-    if app.get_webview_window("main").is_none() || app.emit_to("main", QUIT_EVENT, ()).is_err() {
+    let flushing_in_rust = lightweight::quit_if_unloaded(app);
+    if !flushing_in_rust
+        && (app.get_webview_window("main").is_none()
+            || app.emit_to("main", QUIT_EVENT, ()).is_err())
+    {
         app.exit(0);
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(QUIT_FLUSH_TIMEOUT);
-        log::warn!(target: "tray", "main window did not finish flushing in time, exiting anyway");
+        log::warn!(target: "tray", "playback state did not finish flushing in time, exiting anyway");
         app.exit(0);
     });
 }
@@ -680,6 +694,23 @@ fn hide_popup(app: &AppHandle) {
         if let Some(runtime) = TRAY.lock().as_mut() {
             runtime.popup_hidden_at = Some(Instant::now());
         }
+    }
+    release_hidden_popup(app);
+}
+
+fn release_hidden_popup(app: &AppHandle) {
+    if !USE_POPUP || !lightweight::active() {
+        return;
+    }
+    let Some(window) = app.get_webview_window(POPUP_LABEL) else {
+        return;
+    };
+    let pending_open = TRAY
+        .lock()
+        .as_ref()
+        .is_some_and(|runtime| runtime.popup_anchor.is_some());
+    if !pending_open && !window.is_visible().unwrap_or(true) {
+        let _ = window.destroy();
     }
 }
 
@@ -1009,6 +1040,8 @@ pub fn tray_popup_ready(
     });
     if let Some(anchor) = anchor {
         show_popup(&app, &window, anchor);
+    } else {
+        release_hidden_popup(&app);
     }
     Ok(())
 }
@@ -1017,6 +1050,11 @@ pub fn tray_popup_ready(
 pub fn tray_popup_action(app: AppHandle, window: WebviewWindow, action: String) -> AppResult<()> {
     require_window(&window, POPUP_LABEL)?;
     match action.as_str() {
+        // request_quit 先标记正在退出，再隐藏面板，避免最后一个 WebView 销毁时抢在落盘前退出。
+        "quit" => {
+            request_quit(&app);
+            return Ok(());
+        }
         // 切歌、播放暂停后面板保持打开，方便连续操作
         "previous" | "toggle" | "next" => {}
         _ => hide_popup(&app),

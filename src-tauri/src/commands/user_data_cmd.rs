@@ -28,6 +28,8 @@ pub struct LegacyMigrationState {
 #[serde(rename_all = "camelCase")]
 pub struct UserDataSnapshot {
     pub playback_state: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tray_restore: Option<super::tray_cmd::lightweight::TrayRestore>,
     pub history: play_history::PlayHistory,
     pub lyric_offsets: BTreeMap<String, i64>,
     pub bili_video_skip_rules: Vec<bili_video_skip::BiliVideoSkipRule>,
@@ -38,6 +40,7 @@ fn snapshot_from(database: &UserDatabase) -> AppResult<UserDataSnapshot> {
     database.read(|connection| {
         Ok(UserDataSnapshot {
             playback_state: playback_queue::load_from(connection)?,
+            tray_restore: None,
             history: play_history::load_from(connection)?,
             lyric_offsets: lyric_offsets::load_from(connection)?,
             bili_video_skip_rules: bili_video_skip::load_from(connection)?,
@@ -59,8 +62,10 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn load_user_data_snapshot() -> AppResult<UserDataSnapshot> {
-    blocking(snapshot_from).await
+pub async fn load_user_data_snapshot(state: State<'_, AppState>) -> AppResult<UserDataSnapshot> {
+    let mut snapshot = blocking(snapshot_from).await?;
+    snapshot.tray_restore = super::tray_cmd::lightweight::restore_state(&state);
+    Ok(snapshot)
 }
 
 /// 导入旧版 localStorage 数据；没有旧数据的数据域同样写入迁移标记，

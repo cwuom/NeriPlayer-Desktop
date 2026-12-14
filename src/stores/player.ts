@@ -13,6 +13,8 @@ import {
 import { PlaybackFailure } from '@/modules/playback/playbackFailure'
 import { shouldRefreshUrlBeforeResume, shouldRefreshUrlBeforeSeek } from '@/modules/playback/youtubeSeekRefreshPolicy'
 import { PlaybackStartupWatchdog } from '@/modules/playback/playbackPolicy'
+import type { TrayPlaybackState, TrayRestore } from '@/modules/playback/playerState'
+import { preloadedUserData } from '@/modules/persistence/userData'
 import {
   isPlaybackSeekCompletionCurrent, loadedPlaybackTrackKey as playbackTrackKey, resolvePlaybackLoadStart, shouldDeferPlaybackSeek,
   type DeferredPlaybackSeek,
@@ -198,7 +200,7 @@ export const usePlayerStore = defineStore('player', () => {
   } = createCommandSource(currentTrack)
   const { rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove } = createShuffleOrder(core)
   const {
-    flushPlayerState, savePlayerState, loadPlayerState, maybePersistProgress,
+    flushPlayerState, flushForTray, savePlayerState, loadPlayerState, maybePersistProgress,
     persistLongFormProgress, persistCurrentLongFormProgress, rememberedLongFormStart,
   } = createPlayerPersistence({
     ...core, currentRenderedPosition, setRenderedPosition, rebuildShuffleBag,
@@ -1601,10 +1603,84 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  // 初始化：恢复持久化状态
+  function trayPlaybackState(): TrayPlaybackState {
+    const track = currentTrack.value
+    const loaded = !_needsReload && loadedPlaybackRequestToken === playbackRequestToken
+    return {
+      trackKey: track && playbackTrackKey(track),
+      // 清空队列时正在播放的曲目仍可继续，但数据库里已经没有这一行。
+      detachedTrack: queue.value.length === 0 ? track : null,
+      generation: loaded ? playbackRequestToken : null,
+      positionMs: currentRenderedPosition(),
+      repeatMode: repeatMode.value,
+      shuffleEnabled: shuffleEnabled.value,
+      shuffleBag: shuffleBag.value,
+      shuffleHistory: shuffleHistory.value,
+      shuffleFuture: shuffleFuture.value,
+      replayCurrentNext: pendingReplayIndex() >= 0,
+      audioInfo: audioInfo.value,
+      downloadPath: _currentLoadedFromDownloadPath,
+      fromCache: isPlayingFromCache.value,
+      streamUrl: currentStreamUrl.value,
+      resolvedAt: lastUrlResolveTime,
+    }
+  }
+
+  function restoreTrayQueueOrder(saved: TrayPlaybackState) {
+    repeatMode.value = saved.repeatMode
+    shuffleEnabled.value = saved.shuffleEnabled
+    shuffleBag.value = saved.shuffleBag
+    shuffleHistory.value = saved.shuffleHistory
+    shuffleFuture.value = saved.shuffleFuture
+    if (saved.replayCurrentNext && currentTrack.value) insertQueueNext(currentTrack.value)
+  }
+
+  function restoreTrayPlayback(restore: TrayRestore) {
+    const saved = restore.snapshot.playback
+    if (saved.detachedTrack && !queue.value.length) {
+      currentTrack.value = saved.detachedTrack
+      hasPlaybackSession.value = true
+      _needsReload = true
+    }
+    const track = currentTrack.value
+    const trackKey = track && playbackTrackKey(track)
+    if (saved.trackKey !== trackKey) return
+
+    restoreTrayQueueOrder(saved)
+    if (!track) return
+    if (saved.generation === null || saved.generation !== restore.loadedGeneration) {
+      setRenderedPosition(saved.positionMs)
+      return
+    }
+    // 新页面的初始 token 来自当前时间。接回原引擎后，位置、曲终和 seek 必须沿用原请求代次。
+    playbackRequestToken = saved.generation
+    loadedPlaybackRequestToken = saved.generation
+    loadedPlaybackTrackKey.value = saved.trackKey
+    _needsReload = false
+    _currentLoadedFromDownloadPath = saved.downloadPath
+    isPlayingFromDownload.value = !!saved.downloadPath
+    isPlayingFromCache.value = saved.fromCache
+    currentStreamUrl.value = saved.streamUrl
+    if (saved.streamUrl) setResolvedStreamUrls([saved.streamUrl])
+    lastUrlResolveTime = saved.resolvedAt
+    audioInfo.value = saved.audioInfo
+    durationMs.value = restore.durationMs || track.durationMs
+    setRenderedPosition(restore.positionMs)
+    // 引擎标记曲终时已停止输出，前端仍需接收最后一次曲终通知来推进队列。
+    isPlaying.value = restore.isPlaying || restore.ended
+    if (restore.isPlaying) startInterpolationFromRenderedPosition()
+    prepareBiliVideoSkipTrack(track, saved.generation)
+    if (!audioInfo.value) readPlaybackAudioInfo(saved.generation)
+  }
+
   loadPlayerState()
   restoreHeartbeatState()
-  void applyPersistedSettings()
+  const trayRestore = preloadedUserData()?.trayRestore
+  if (trayRestore) {
+    restoreTrayPlayback(trayRestore)
+  } else {
+    void applyPersistedSettings()
+  }
   void loadDecoderCapabilities()
 
   return {
@@ -1628,7 +1704,7 @@ export const usePlayerStore = defineStore('player', () => {
     initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
     // 入房前交给后端对齐代际基线（见 lan_cmd）
     playbackGenerationFloor: () => playbackRequestToken,
-    flushPlayerState,
+    flushPlayerState, flushForTray, trayPlaybackState,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,
     resolveShareableStreamUrls,

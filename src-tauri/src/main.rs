@@ -117,7 +117,15 @@ fn main() {
             log_cfg.level,
         ))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        tray_cmd::lightweight::shortcut_pressed(app, shortcut);
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -136,10 +144,6 @@ fn main() {
             // 主窗口在这里建（配置里 create: false）：WebView2 建不起来时先自救，不让 Tauri 直接 panic。
             // 下面用到主窗口的都要排在它后面
             neri_player_desktop::startup::main_window::create(app);
-            #[cfg(windows)]
-            if let Some(win) = app.get_webview_window("main") {
-                neri_player_desktop::startup::webview_watch::install(&handle, &win);
-            }
 
             #[cfg(target_os = "linux")]
             if let Some(quirk) = neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds() {
@@ -185,19 +189,6 @@ fn main() {
                 log::warn!(target: "update", "could not start update cleanup: {error}");
             }
 
-            // macOS 使用原生红绿灯（Overlay 标题栏）；Windows/Linux 移除原生装饰，
-            // 由前端 TitleBar.vue 自绘窗口控制。配置里 decorations 默认为 true 以
-            // 启用 macOS 的 titleBarStyle Overlay，其余平台在此运行时关闭。
-            #[cfg(not(target_os = "macos"))]
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_decorations(false);
-            }
-
-            #[cfg(windows)]
-            if let Some(win) = app.get_webview_window("main") {
-                pause_rendering_while_minimized(win);
-            }
-
             // 系统托盘：关闭主窗口后收进托盘继续播放。托盘建不出来（资源管理器没起来、精简版系统、Linux 上打不开 AppIndicator 库）
             // 不该让整个应用打不开，没有托盘时关闭主窗口改为直接退出
             if let Err(error) = tray_cmd::setup(app) {
@@ -206,9 +197,6 @@ fn main() {
             // 开机自启拉起并选了留在托盘时不弹出主窗口，也不用兜底显示：页面卡住时从托盘打开一样看得到
             if !neri_player_desktop::startup::autostart::decide_start_in_tray(&handle, launched_at_login) {
                 neri_player_desktop::startup::reveal_main_window_when_stuck(&handle);
-            }
-            if let Some(win) = app.get_webview_window("main") {
-                neri_player_desktop::taskbar_thumbbar::install(&handle, &win);
             }
 
             // 本地音乐库：读索引、开始监视文件夹，后台做一次增量校对
@@ -278,20 +266,13 @@ fn main() {
             // 初始化系统媒体会话 (SMTC / MPRIS)
             let (media_action_tx, media_action_rx) = mpsc::channel::<MediaAction>();
 
-            // 获取 HWND（Windows 必需）
+            // SMTC 会话绑定到 HWND。使用进程生命周期的原生窗口，主界面释放后媒体键仍可用。
             let hwnd: Option<*mut std::ffi::c_void> = {
                 #[cfg(target_os = "windows")]
                 {
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    let result = app.get_webview_window("main").and_then(|w| {
-                        let handle = w.window_handle().ok()?;
-                        if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                            Some(h.hwnd.get() as *mut std::ffi::c_void)
-                        } else {
-                            None
-                        }
-                    });
-                    result
+                    media_session_window().or_else(|| {
+                        app.get_webview_window("main")?.hwnd().ok().map(|hwnd| hwnd.0)
+                    })
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
@@ -327,29 +308,18 @@ fn main() {
 
                     // 处理媒体键事件
                     while let Ok(action) = media_action_rx.try_recv() {
-                        match action {
-                            MediaAction::Play => {
-                                let _ = handle_ticker.emit("media:play", ());
-                            }
-                            MediaAction::Pause => {
-                                let _ = handle_ticker.emit("media:pause", ());
-                            }
-                            MediaAction::Toggle => {
-                                let _ = handle_ticker.emit("media:toggle", ());
-                            }
-                            MediaAction::Next => {
-                                let _ = handle_ticker.emit("media:next", ());
-                            }
-                            MediaAction::Previous => {
-                                let _ = handle_ticker.emit("media:previous", ());
-                            }
-                            MediaAction::SeekTo(ms) => {
-                                let _ = handle_ticker.emit(
-                                    "media:seek-requested",
-                                    serde_json::json!({ "positionMs": ms }),
-                                );
-                            }
-                        }
+                        use serde_json::Value::Null;
+                        let (name, payload) = match action {
+                            MediaAction::Play => ("media:play", Null),
+                            MediaAction::Pause => ("media:pause", Null),
+                            MediaAction::Toggle => ("media:toggle", Null),
+                            MediaAction::Next => ("media:next", Null),
+                            MediaAction::Previous => ("media:previous", Null),
+                            MediaAction::SeekTo(ms) => (
+                                "media:seek-requested", serde_json::json!({ "positionMs": ms }),
+                            ),
+                        };
+                        tray_cmd::send_main_event(&handle_ticker, name, payload);
                     }
 
                     // 快速快照（锁持有 <1μs）
@@ -374,14 +344,16 @@ fn main() {
                     }; // <- 锁在此释放
 
                     if let Some(request_generation) = output_removed_generation {
-                        let _ = handle_ticker.emit(
+                        tray_cmd::send_main_event(
+                            &handle_ticker,
                             "player:output-device-removed",
                             serde_json::json!({ "requestGeneration": request_generation }),
                         );
                     }
                     // 暂停态下输出会话重建失败被丢弃：让前端下次继续时重新装载
                     if let Some(request_generation) = lost_session_generation {
-                        let _ = handle_ticker.emit(
+                        tray_cmd::send_main_event(
+                            &handle_ticker,
                             "player:output-session-lost",
                             serde_json::json!({ "requestGeneration": request_generation }),
                         );
@@ -516,7 +488,8 @@ fn main() {
                                     .state::<neri_player_desktop::lan::LanService>()
                                     .playback_stalled(generation);
                             }
-                            let _ = handle_ticker.emit(
+                            tray_cmd::send_main_event(
+                                &handle_ticker,
                                 "player:playback-stalled",
                                 serde_json::json!({
                                     "positionMs": position_ms,
@@ -535,7 +508,8 @@ fn main() {
                                     .state::<neri_player_desktop::lan::LanService>()
                                     .track_ended(generation);
                             }
-                            let _ = handle_ticker.emit(
+                            tray_cmd::send_main_event(
+                                &handle_ticker,
                                 "player:track-ended",
                                 serde_json::json!({
                                     "requestGeneration": queried_generation.unwrap_or(0),
@@ -849,6 +823,7 @@ fn main() {
             tray_cmd::tray_popup_action,
             tray_cmd::quit_app,
             tray_cmd::tray_available,
+            tray_cmd::lightweight::release_main_window,
             update_cmd::update_check,
             update_cmd::update_download,
             update_cmd::update_cancel,
@@ -878,6 +853,8 @@ fn main() {
         .run(|app_handle, event| match event {
             // 窗口与 setup 都已成功，之后的致命错误不再算启动失败
             tauri::RunEvent::Ready => neri_player_desktop::startup::mark_started(),
+            tauri::RunEvent::ExitRequested { code: None, api, .. }
+                if tray_cmd::lightweight::prevent_implicit_exit() => api.prevent_exit(),
             tauri::RunEvent::ExitRequested { code, .. } => {
                 if code == Some(tauri::RESTART_EXIT_CODE) {
                     neri_player_desktop::startup::autostart::before_restart(app_handle);
@@ -924,6 +901,9 @@ fn main() {
                 event: WindowEvent::Destroyed,
                 ..
             } if label == "main" => {
+                if tray_cmd::lightweight::destroyed(app_handle) {
+                    return;
+                }
                 // 主窗口销毁时一并关闭桌面歌词窗口与托盘面板
                 for child in [desktop_lyrics_cmd::WINDOW_LABEL, tray_cmd::POPUP_LABEL] {
                     if let Some(window) = app_handle.get_webview_window(child) {
@@ -938,44 +918,33 @@ fn main() {
         });
 }
 
-/// 窗口最小化时告诉 WebView2 页面不可见，恢复时再设回可见
-///
-/// WebView2 不会自己察觉窗口最小化：页面仍报告可见，并按没有 vsync 的 300 多帧每秒驱动 rAF、
-/// 动画与合成，只放着听歌也要吃掉半个核。设为不可见后 Chromium 暂停这些渲染；计时器节流已在
-/// 启动参数里关掉，播放、桌面歌词等后台逻辑照常运行。
 #[cfg(windows)]
-fn pause_rendering_while_minimized(window: tauri::WebviewWindow) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+fn media_session_window() -> Option<*mut std::ffi::c_void> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::core::w;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
 
-    let visible = Arc::new(AtomicBool::new(true));
-    let handle = window.clone();
-    window.on_window_event(move |event| {
-        if !matches!(event, tauri::WindowEvent::Resized(_)) {
-            return;
-        }
-        let show = !handle.is_minimized().unwrap_or(false);
-        if visible.swap(show, Ordering::AcqRel) == show {
-            return;
-        }
-        let result = handle.with_webview(move |webview| {
-            // SAFETY: with_webview 的回调在 UI 线程上执行，控制器在窗口存活期间有效
-            if let Err(error) = unsafe { webview.controller().SetIsVisible(show) } {
-                log::warn!(target: "window", "WebView2 visibility not set to {show}: {error}");
-            }
-        });
-        match result {
-            Ok(()) => log::info!(
-                target: "window",
-                "webview rendering {}",
-                if show { "resumed" } else { "paused while minimized" },
-            ),
-            Err(error) => log::warn!(
-                target: "window",
-                "could not reach the webview to set visibility {show}: {error}",
-            ),
-        }
-    });
+    // SAFETY: 在主线程使用系统预定义窗口类，两个字符串均以 NUL 结尾。
+    // 隐藏窗口随 UI 线程退出由系统销毁，不持有任何 WebView。
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("NeriPlayer"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    (!hwnd.is_null()).then_some(hwnd)
 }
 
 /// 桌面歌词窗口只能读自己的快照、报告解锁按钮位置、把工具栏操作转给主窗口；

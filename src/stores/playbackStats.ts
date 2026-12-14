@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
+import type { TrayRestore } from '@/modules/playback/playerState'
 import {
   PLAYBACK_STATS_PERIODIC_FLUSH_MS,
   PlaybackStatsTracker,
@@ -112,7 +113,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
   const unlistens: Array<() => void> = []
 
   /// 接入播放器状态，全局只需调用一次
-  function attach() {
+  function attach(restore?: TrayRestore) {
     if (attached) return
     attached = true
     const generation = ++attachGeneration
@@ -129,6 +130,10 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
       (playing) => void submit(tracker.onPlayingChanged(playing)),
       { immediate: true },
     ))
+
+    if (restore && player.loadedPlaybackTrackKey && player.loadedPlaybackTrackKey === restore.snapshot.playback.trackKey) {
+      tracker.resumeFromTray(restore.snapshot.msUntilPlayCount, restore.elapsedMs)
+    }
 
     // 位置回绕 = 单曲循环走完一轮，Android 同款判定
     watchStops.push(watch(
@@ -200,6 +205,13 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     await submit(tracker.flushFinal())
   }
 
+  function traySession() {
+    const player = usePlayerStore()
+    const current = toTracked(player.currentTrack)
+    if (!current || !player.isPlaying) return null
+    return { track: toBackendTrack(current.track), localPlaylistId: current.localPlaylistId }
+  }
+
   async function clearAll() {
     await invoke('clear_playback_stats')
     await refresh()
@@ -222,6 +234,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     refresh,
     flushAndRefresh,
     flushFinal,
+    traySession,
+    msUntilPlayCount: () => tracker.msUntilPlayCount(),
     clearAll,
     removeTracks,
   }

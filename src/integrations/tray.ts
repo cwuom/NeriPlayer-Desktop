@@ -9,6 +9,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
 import { isMacPlatform } from '@/modules/shortcuts/platform'
+import type { ShortcutActionId } from '@/modules/shortcuts/bindings'
 import { activeLineIndex } from '@/modules/desktopLyrics/timeline'
 import {
   closeDesktopLyricsWindow,
@@ -47,6 +48,8 @@ const MAX_TRAY_COVER_URL_CHARS = 1_000_000
 
 export interface TrayBridgeOptions {
   openNowPlaying: () => void
+  onShow: () => void
+  onShortcut: (action: ShortcutActionId) => void
   /** 退出前的落盘（播放状态、统计） */
   flushBeforeQuit: () => Promise<unknown>
 }
@@ -204,6 +207,8 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
 
   void Promise.all([
+    listen('tray:shown', () => options.onShow()),
+    listen<ShortcutActionId>('tray:shortcut', ({ payload }) => options.onShortcut(payload)),
     listen('tray:open-now-playing', () => {
       if (player.hasPlaybackSession) options.openNowPlaying()
     }),

@@ -98,9 +98,19 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
         trackId: currentTrack.value?.id,
         queueWritten: !queueUnchanged,
       })
+      return { ...state, queue: null }
     } catch (error) {
       uiLog.error('state persistence failed:', error)
+      return null
     }
+  }
+
+  /** 队列已入库，托盘直接退出时只需更新同一行的进度。 */
+  async function flushForTray() {
+    if (!preloadedUserData()) return null
+    if (_persistDebounceTimer) clearTimeout(_persistDebounceTimer)
+    _persistDebounceTimer = null
+    return persistPlayerStateToDatabase()
   }
 
   /** 退出前立即落盘，避免防抖定时器尚未执行 */
@@ -241,7 +251,7 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
   }
 
   return {
-    flushPlayerState, savePlayerState, loadPlayerState, maybePersistProgress,
+    flushPlayerState, flushForTray, savePlayerState, loadPlayerState, maybePersistProgress,
     persistLongFormProgress, persistCurrentLongFormProgress, rememberedLongFormStart,
   }
 }
