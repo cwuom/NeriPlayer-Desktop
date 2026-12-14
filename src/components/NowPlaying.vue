@@ -1078,7 +1078,6 @@ const { canViewAlbum, albumLinkName, openCurrentAlbum } = useTrackNavigation(she
             <button
               class="tool-btn tool-btn--feedback"
               :class="{ active: showVolumeSlider }"
-              :title="t('player.volume')"
               :aria-label="t('player.volume')"
               :aria-expanded="showVolumeSlider"
               @click="triggerControlFeedbackPulse(); volumeHover.click(() => toggleToolbarPanel('volume'))"

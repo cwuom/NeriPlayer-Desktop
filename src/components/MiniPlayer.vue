@@ -360,7 +360,6 @@ defineExpose({
           <button
             class="mp-tool-btn"
             :class="{ active: showVolumeSlider }"
-            :title="t('player.volume')"
             :aria-label="t('player.volume')"
             :aria-expanded="showVolumeSlider"
             @click="volumeHover.click(toggleVolumeSlider)"
