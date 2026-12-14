@@ -602,6 +602,26 @@ impl RunningSoundServers {
     }
 }
 
+/// 这个 PCM 是否经由正在运行的声音服务器输出：名字或 alsa-lib 描述指向 PipeWire / PulseAudio，
+/// 且对应的服务器套接字在
+#[cfg(target_os = "linux")]
+pub(super) fn served_by_running_sound_server(name: &str) -> bool {
+    if !routes_through_sound_server(name) {
+        return false;
+    }
+    let description = alsa_pcm_hints()
+        .into_iter()
+        .find(|(hint, _)| hint == name)
+        .and_then(|(_, description)| description);
+    sound_server_behind(name, description.as_deref())
+        .is_some_and(|server| RunningSoundServers::detect().is_running(server))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn served_by_running_sound_server(_name: &str) -> bool {
+    false
+}
+
 /// 只按播放方向打开一次并读一次硬件参数，对应 cpal 判断“能输出”的条件
 #[cfg(target_os = "linux")]
 fn playback_pcm_opens(name: &str) -> bool {

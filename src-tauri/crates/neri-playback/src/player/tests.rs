@@ -2241,6 +2241,34 @@ fn sound_server_pcms_are_recognised_from_their_name_and_hint() {
     );
 }
 
+/// 经声音服务器的共享流要 200 ms 缓冲；Windows 一律 50 ms；其余用 cpal 默认
+#[test]
+fn shared_buffer_follows_the_platform_and_output_path() {
+    let base = cpal::StreamConfig {
+        channels: 2,
+        sample_rate: cpal::SampleRate(44_100),
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let direct = super::shared_stream_config(&base, 48_000, false);
+    let served = super::shared_stream_config(&base, 48_000, true);
+    assert_eq!(served.sample_rate.0, 48_000);
+    assert_eq!(served.channels, 2);
+    if cfg!(target_os = "windows") {
+        assert_eq!(direct.buffer_size, cpal::BufferSize::Fixed(2_400));
+        assert_eq!(served.buffer_size, cpal::BufferSize::Fixed(2_400));
+    } else if cfg!(target_os = "linux") {
+        assert_eq!(direct.buffer_size, cpal::BufferSize::Default);
+        assert_eq!(served.buffer_size, cpal::BufferSize::Fixed(9_600));
+        assert_eq!(
+            super::shared_stream_config(&base, 44_100, true).buffer_size,
+            cpal::BufferSize::Fixed(8_820)
+        );
+    } else {
+        assert_eq!(direct.buffer_size, cpal::BufferSize::Default);
+        assert_eq!(served.buffer_size, cpal::BufferSize::Default);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn running_sound_servers_are_found_by_their_sockets() {

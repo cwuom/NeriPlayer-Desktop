@@ -465,6 +465,8 @@ struct OutputDeviceProfile {
     /// 声音服务器（PipeWire / PulseAudio）的 ALSA PCM 按当前声道与格式接受的采样率范围；
     /// 其他设备和平台为空。打开设备时查一次，换歌时不再探测
     server_rates: Vec<(u32, u32)>,
+    /// 经正在运行的 PipeWire / PulseAudio 输出（只有 Linux 会为 true），共享流按它选设备缓冲
+    via_sound_server: bool,
 }
 
 impl OutputDeviceProfile {
@@ -496,6 +498,7 @@ impl OutputDeviceProfile {
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
         let server_rates = sound_server_rates(&device, &name, &config, sample_format);
+        let via_sound_server = served_by_running_sound_server(&name);
         Ok(Self {
             device,
             config,
@@ -503,6 +506,7 @@ impl OutputDeviceProfile {
             name,
             exclusive: EXCLUSIVE_OUTPUT_SUPPORTED && exclusive_output_requested(),
             server_rates,
+            via_sound_server,
         })
     }
 }

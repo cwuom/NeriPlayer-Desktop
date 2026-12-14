@@ -309,7 +309,7 @@ pub(super) fn open_output_stream(
         return attach_exclusive_stream(pending, shared, loopback_tx, playback_generation)
             .map(OutputStream::Exclusive);
     }
-    let config = shared_stream_config(&profile.config, plan.sample_rate);
+    let config = shared_stream_config(&profile.config, plan.sample_rate, profile.via_sound_server);
     let built = build_output_stream(
         &profile.device,
         &config,
@@ -346,15 +346,36 @@ pub(super) fn open_output_stream(
 
 /// 共享模式设备缓冲的时长。WASAPI 默认只给一个引擎周期（约 10ms），CPU 一忙渲染线程晚醒一次就断音；
 /// 放宽到 50ms，偶尔晚醒也有余量。延迟由回调时间戳实测补偿，进度显示不受影响
-#[cfg(target_os = "windows")]
-const SHARED_BUFFER_MS: u32 = 50;
+const WINDOWS_SHARED_BUFFER_MS: u32 = 50;
 
-/// 共享流的实际参数：会话采样率，Windows 上再要一块更大的设备缓冲
-fn shared_stream_config(base: &StreamConfig, sample_rate: u32) -> StreamConfig {
-    #[cfg(target_os = "windows")]
-    let buffer_size = cpal::BufferSize::Fixed(sample_rate.max(1) * SHARED_BUFFER_MS / 1_000);
-    #[cfg(not(target_os = "windows"))]
-    let buffer_size = base.buffer_size;
+/// 经 PipeWire / PulseAudio 输出时的设备缓冲时长。cpal 在 ALSA 上默认 25 ms 周期、100 ms 缓冲，
+/// 经声音服务器的 ALSA 插件时中间还隔着一层客户端线程：线程晚醒几十毫秒，插件就整个周期补静音。
+/// 同样的 25/100 ms 参数下 aplay 也会这样断续，200 ms 时不再出现。取 200 ms（GStreamer
+/// pulsesink 的默认值），周期 50 ms；延迟同样由回调时间戳补偿
+const SOUND_SERVER_BUFFER_MS: u32 = 200;
+
+/// 共享流要的设备缓冲时长，None 表示用 cpal 的默认值。直连的 ALSA 设备（含 dmix）保持默认：
+/// 它们的缓冲由驱动或 dmix 配置决定，不一定接受指定的大小
+pub(super) fn shared_buffer_ms(via_sound_server: bool) -> Option<u32> {
+    if cfg!(target_os = "windows") {
+        Some(WINDOWS_SHARED_BUFFER_MS)
+    } else if cfg!(target_os = "linux") && via_sound_server {
+        Some(SOUND_SERVER_BUFFER_MS)
+    } else {
+        None
+    }
+}
+
+/// 共享流的实际参数：会话采样率，按平台和输出路径再要一块更大的设备缓冲
+pub(super) fn shared_stream_config(
+    base: &StreamConfig,
+    sample_rate: u32,
+    via_sound_server: bool,
+) -> StreamConfig {
+    let buffer_size = match shared_buffer_ms(via_sound_server) {
+        Some(ms) => cpal::BufferSize::Fixed(sample_rate.max(1) * ms / 1_000),
+        None => base.buffer_size,
+    };
     StreamConfig {
         channels: base.channels,
         sample_rate: cpal::SampleRate(sample_rate),
