@@ -547,6 +547,7 @@ pub(super) fn prepare_session(
         stretch_buffered: AtomicUsize::new(0),
         effects,
         loudness,
+        gain_reset: AtomicBool::new(false),
     });
     // 越早开始，起播前等到整首估计的机会越大；音量均衡关着时不花这份 CPU
     if normalize && shared.loudness.begin_scan() {

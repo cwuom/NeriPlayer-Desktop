@@ -712,6 +712,8 @@ fn render_music<T>(
     let silence = T::from_sample(0.0);
     if shared.paused.load(Ordering::Acquire) || shared.buffering.load(Ordering::Acquire) {
         output.fill(silence);
+        // 静音期间没有在用的增益，重新出声时从当时的目标增益起步
+        *applied_gain = None;
         counters.record_callback(
             0,
             0,
@@ -726,6 +728,10 @@ fn render_music<T>(
     let pitch = shared.effects.snapshot().effective_pitch(speed);
     let draining = shared.finished.load(Ordering::Acquire);
     let target_gain = shared.volume.load() * shared.fade_gain.load();
+    // 暂停时设备不回调，上面的静音分支清不到；恢复时由 resume 标记
+    if shared.gain_reset.swap(false, Ordering::AcqRel) {
+        *applied_gain = None;
+    }
     let ramp = GainRamp::new(
         applied_gain.unwrap_or(target_gain),
         target_gain,

@@ -392,9 +392,20 @@ struct PlaybackShared {
     effects: Arc<EffectsControl>,
     /// 这首歌的响度统计：解码线程写，输出回调读；同一首歌重建会话时沿用
     loudness: Arc<TrackLoudness>,
+    /// 从暂停恢复后，输出回调要丢掉暂停前记下的增益：暂停时设备不再回调，
+    /// 回调里来不及清掉它，否则恢复淡入的第一段会从暂停前的音量往下走
+    gain_reset: AtomicBool,
 }
 
 impl PlaybackShared {
+    /// 解除暂停；之前确实暂停过时让输出回调从当前目标增益起步
+    fn resume(&self) {
+        if self.paused.load(Ordering::Acquire) {
+            self.gain_reset.store(true, Ordering::Release);
+        }
+        self.paused.store(false, Ordering::Release);
+    }
+
     fn buffered_frames(&self) -> usize {
         self.ring.readable_samples() / self.channels.max(1)
     }
@@ -525,7 +536,7 @@ impl FileReleaseRequest {
 
 impl PlaybackSession {
     fn play(&self) -> Result<(), String> {
-        self.shared.paused.store(false, Ordering::Release);
+        self.shared.resume();
         // 唤醒可能在暂停态长睡的解码线程（见 spawn_decode_worker 的暂停等待）
         self.shared.wake.notify_all();
         self.stream.play()

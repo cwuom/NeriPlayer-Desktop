@@ -270,6 +270,7 @@ fn local_file_release_waits_for_decoder_before_file_operations() {
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
     let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_shared = Arc::clone(&shared);
@@ -370,6 +371,7 @@ fn local_file_release_does_not_wait_for_a_remote_worker() {
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
     let (resume, blocked) = mpsc::channel();
     let (exited, done) = mpsc::channel();
@@ -634,6 +636,7 @@ fn android_alignment_committed_decode_worker_survives_the_next_seek_generation()
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
     let decoder = crate::remote::SymphoniaAudioDecoder::new(
         Box::new(std::io::Cursor::new(
@@ -965,6 +968,7 @@ fn render_test_shared(channels: usize, capacity_samples: usize) -> Arc<super::Pl
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -1158,6 +1162,35 @@ fn render_output_stays_silent_and_uncounted_while_paused() {
     assert_eq!(shared.ring.readable_samples(), 2, "暂停时不消费 ring");
     assert_eq!(counters.snapshot().underruns, 0);
     assert_eq!(shared.first_frame_ns.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn fade_in_after_a_pause_starts_from_silence_not_the_volume_before_it() {
+    let shared = render_test_shared(1, 64);
+    for _ in 0..16 {
+        assert!(shared.ring.try_push_frame(&[0.5]));
+    }
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [0.0f32; 4];
+    callback.render(&shared, &mut output, &counters);
+    assert!((output[3] - 0.5).abs() < 1e-6, "暂停前以满音量播放");
+
+    // 暂停会停掉设备流，暂停期间一次回调都没有；恢复淡入先把淡入增益归零
+    shared.paused.store(true, Ordering::Release);
+    shared.fade_gain.store(0.0);
+    shared.resume();
+    callback.render(&shared, &mut output, &counters);
+    assert!(
+        output.iter().all(|sample| sample.abs() < 1e-6),
+        "恢复后第一段应从静音起步：{output:?}"
+    );
+
+    // 之后的音量变化照常在回调内渐变
+    shared.fade_gain.store(1.0);
+    callback.render(&shared, &mut output, &counters);
+    assert!(output[0] > 0.0 && output[0] < output[3]);
+    assert!((output[3] - 0.5).abs() < 1e-6);
 }
 
 #[test]

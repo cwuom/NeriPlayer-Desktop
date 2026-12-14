@@ -8,7 +8,8 @@ pub(super) enum ResampleQuality {
     /// 带限的 Kaiser 窗 sinc：播放用。线性插值没有抗混叠滤波，44.1↔48 kHz 时高频会折叠出
     /// 不和谐的杂音（-15 dB 左右），镲片、齿音听起来发毛（#111）
     BandLimited,
-    /// 两点线性插值：只给响度扫描用，整首扫一遍要快，混叠对积分响度的影响可以忽略
+    /// 两点线性插值：只给响度扫描用，整首扫一遍要快（带限插值在 96 kHz 降到 48 kHz 时慢约 30 倍）。
+    /// 降采样时先过 [`AntiAlias`] 低通，超出输出奈奎斯特频率的能量不会折叠进响度统计
     Linear,
 }
 
@@ -29,6 +30,10 @@ pub(super) struct FrameResampler {
     sinc: Option<SincState>,
     /// 读源帧用的缓冲，带限插值每次读一帧
     source_frame: Vec<f32>,
+    /// 线性插值降采样时的抗混叠低通；按输出采样率建立，升采样或采样率相同时为 None
+    antialias: Option<AntiAlias>,
+    /// 抗混叠低通是按哪个输出采样率准备的；0 表示还没准备过
+    antialias_output: u32,
 }
 
 /// 源声道多于输出时的下混系数（按 WAVE 标准声道顺序推断布局）
@@ -150,6 +155,8 @@ impl FrameResampler {
             downmix_output: 0,
             sinc: None,
             source_frame: vec![0.0; source_channels],
+            antialias: None,
+            antialias_output: 0,
         }
     }
 
@@ -170,6 +177,9 @@ impl FrameResampler {
         if let Some(sinc) = self.sinc.as_mut() {
             sinc.reset();
         }
+        if let Some(filter) = self.antialias.as_mut() {
+            filter.reset();
+        }
     }
 
     fn mixed_sample(&self, frame: &[f32], channel: usize, output_channels: usize) -> f32 {
@@ -189,15 +199,37 @@ impl FrameResampler {
         true
     }
 
+    /// 线性插值读源帧：降采样时先过抗混叠低通
+    fn read_linear_frame(
+        source: &mut dyn PcmSource,
+        antialias: &mut Option<AntiAlias>,
+        frame: &mut [f32],
+    ) -> bool {
+        if !Self::read_source_frame(source, frame) {
+            return false;
+        }
+        if let Some(filter) = antialias {
+            filter.process(frame);
+        }
+        true
+    }
+
+    fn prepare_antialias(&mut self, output_rate: u32) {
+        if self.antialias_output != output_rate {
+            self.antialias_output = output_rate;
+            self.antialias = AntiAlias::new(self.source_rate, output_rate, self.current.len());
+        }
+    }
+
     fn initialize(&mut self) -> bool {
         if self.initialized {
             return !self.finished;
         }
-        if !Self::read_source_frame(self.source.as_mut(), &mut self.current) {
+        if !Self::read_linear_frame(self.source.as_mut(), &mut self.antialias, &mut self.current) {
             self.finished = true;
             return false;
         }
-        if !Self::read_source_frame(self.source.as_mut(), &mut self.next) {
+        if !Self::read_linear_frame(self.source.as_mut(), &mut self.antialias, &mut self.next) {
             self.next.copy_from_slice(&self.current);
             self.source_ended = true;
         }
@@ -218,7 +250,11 @@ impl FrameResampler {
         if self.quality == ResampleQuality::BandLimited && output_rate != self.source_rate {
             return self.next_band_limited_frame(output_rate, output);
         }
-        if self.finished || !self.initialize() {
+        if self.finished {
+            return false;
+        }
+        self.prepare_antialias(output_rate);
+        if !self.initialize() {
             return false;
         }
 
@@ -239,7 +275,7 @@ impl FrameResampler {
                 break;
             }
             self.current.copy_from_slice(&self.next);
-            if !Self::read_source_frame(self.source.as_mut(), &mut self.next) {
+            if !Self::read_linear_frame(self.source.as_mut(), &mut self.antialias, &mut self.next) {
                 self.next.copy_from_slice(&self.current);
                 self.source_ended = true;
             }
@@ -288,6 +324,80 @@ impl FrameResampler {
         }
         self.source_frame = frame;
         read
+    }
+}
+
+/// 抗混叠低通的二阶节数：四节串联成 8 阶巴特沃斯
+const ANTIALIAS_SECTIONS: usize = 4;
+/// 抗混叠低通的截止频率占输出奈奎斯特频率的比例
+const ANTIALIAS_CUTOFF: f64 = 0.9;
+
+/// 线性插值降采样前的抗混叠低通（8 阶巴特沃斯）
+///
+/// 不滤的话，高采样率母带里超出输出奈奎斯特频率的能量（超声噪声、DSD 转来的噪声整形）
+/// 会折叠进可听频段，扫描得到的响度高于播放时经带限插值的信号，目标增益就偏小。
+/// 输出 48 kHz 时截止在 21.6 kHz：16 kHz 处 -0.04 dB，30 kHz 压低约 23 dB，40 kHz 约 43 dB；
+/// 每个源样本只多十几次乘加，远比带限插值便宜
+struct AntiAlias {
+    sections: [AntiAliasSection; ANTIALIAS_SECTIONS],
+    /// 每声道每节的延迟线 [s1, s2]（直接 II 型转置）
+    state: Vec<[f64; 2]>,
+}
+
+/// 低通二阶节的系数，已按 a0 归一化；低通的 b2 与 b0 相等
+#[derive(Clone, Copy)]
+struct AntiAliasSection {
+    b0: f64,
+    b1: f64,
+    a1: f64,
+    a2: f64,
+}
+
+impl AntiAlias {
+    fn new(source_rate: u32, output_rate: u32, channels: usize) -> Option<Self> {
+        if output_rate >= source_rate {
+            return None;
+        }
+        let cutoff = ANTIALIAS_CUTOFF * f64::from(output_rate) / 2.0;
+        let (sin, cos) = (std::f64::consts::TAU * cutoff / f64::from(source_rate)).sin_cos();
+        let sections = std::array::from_fn(|index| {
+            // 巴特沃斯各节的 Q = 1 / (2 cos((2k + 1)π / 2n))，n 为总阶数
+            let angle =
+                (2 * index + 1) as f64 * std::f64::consts::PI / (4 * ANTIALIAS_SECTIONS) as f64;
+            let alpha = sin * angle.cos();
+            let a0 = 1.0 + alpha;
+            let b1 = (1.0 - cos) / a0;
+            AntiAliasSection {
+                b0: b1 / 2.0,
+                b1,
+                a1: -2.0 * cos / a0,
+                a2: (1.0 - alpha) / a0,
+            }
+        });
+        Some(Self {
+            sections,
+            state: vec![[0.0; 2]; channels.max(1) * ANTIALIAS_SECTIONS],
+        })
+    }
+
+    fn process(&mut self, frame: &mut [f32]) {
+        for (sample, states) in frame
+            .iter_mut()
+            .zip(self.state.chunks_exact_mut(ANTIALIAS_SECTIONS))
+        {
+            let mut value = f64::from(*sample);
+            for (section, state) in self.sections.iter().zip(states) {
+                let output = section.b0 * value + state[0];
+                state[0] = section.b1 * value - section.a1 * output + state[1];
+                state[1] = section.b0 * value - section.a2 * output;
+                value = output;
+            }
+            *sample = value as f32;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state.fill([0.0; 2]);
     }
 }
 
@@ -627,6 +737,56 @@ mod resample_tests {
 
     fn decibels(ratio: f64) -> f64 {
         20.0 * ratio.max(1e-12).log10()
+    }
+
+    #[test]
+    fn linear_downsampling_keeps_ultrasonic_content_out_of_the_audible_band() {
+        // 96 kHz 里的 30 kHz 不滤就会折叠到 48 - 30 = 18 kHz
+        let ultrasonic = render(
+            FrameResampler::linear(VecSource::boxed(
+                sine(30_000.0, 96_000, 96_000, 1),
+                1,
+                96_000,
+            )),
+            48_000,
+            1,
+        );
+        let alias = decibels(magnitude(&ultrasonic, 18_000.0, 48_000) / 0.5);
+        assert!(alias < -20.0, "aliased 30 kHz at {alias:.1} dB");
+
+        let audible = render(
+            FrameResampler::linear(VecSource::boxed(
+                sine(1_000.0, 96_000, 96_000, 1),
+                1,
+                96_000,
+            )),
+            48_000,
+            1,
+        );
+        let passband = decibels(magnitude(&audible, 1_000.0, 48_000) / 0.5);
+        assert!(passband.abs() < 0.1, "1 kHz changed by {passband:.2} dB");
+    }
+
+    #[test]
+    fn loudness_scan_matches_playback_for_hi_res_sources_with_ultrasonic_energy() {
+        let tone = sine(1_000.0, 96_000, 192_000, 2);
+        let noise = sine(30_000.0, 96_000, 192_000, 2);
+        let input: Vec<f32> = tone.iter().zip(&noise).map(|(a, b)| a + b).collect();
+        let loudness = |converter: FrameResampler| {
+            let mut scanner = crate::effects::LoudnessScanner::default();
+            scanner.observe(&render(converter, 48_000, 2));
+            scanner.finish().rms_dbfs()
+        };
+        let playback = loudness(FrameResampler::new(VecSource::boxed(
+            input.clone(),
+            2,
+            96_000,
+        )));
+        let scan = loudness(FrameResampler::linear(VecSource::boxed(input, 2, 96_000)));
+        assert!(
+            (scan - playback).abs() < 0.1,
+            "scan {scan:.2} dBFS vs playback {playback:.2} dBFS"
+        );
     }
 
     #[test]
