@@ -254,8 +254,11 @@ The `1.0.0` in package / Cargo metadata does not mean the project has left previ
   - Player, AMLL lyrics, menus, shared interactions, and helpers; translations live in `src/i18n/`.
   - Layers only depend downwards: `types → utils → modules → composables / stores / integrations → components → views`.
 - `src-tauri/src/` (app shell `neri-player-desktop`)
-  - `main.rs`, `lib.rs`, `state.rs`: Tauri application and shared runtime state, command registration, windows,
-    tray, plugins, and native events.
+  - `main.rs`: composition root that wires plugins, managed state, startup steps, command registration, and
+    run events in order.
+  - `lib.rs`, `state.rs`: module entry and shared runtime state. `ipc_registry.rs` holds the command registry
+    and the per-window IPC guard, `playback_ticker.rs` pushes playback position, syncs media sessions, and
+    detects track ends, and `app_lifecycle.rs` handles window and exit events.
   - `commands/`: domain IPC entry points (playback, accounts, downloads, local files, storage, sync, discovery,
     diagnostics); large command modules are split into directories such as `player_cmd/`, `sync_cmd/`,
     `download_cmd/`, and `discover/`.
@@ -276,7 +279,7 @@ The `1.0.0` in package / Cargo metadata does not mean the project has left previ
   - Frontend regressions, development startup, FFmpeg builds, interoperability helpers, quality gates, CI, and releases.
 
 Adding IPC requires an implementation in `commands/` (with business logic in the matching crate), registration in
-`main.rs` through `generate_handler!`, and aligned frontend command names, arguments, and return types.
+`ipc_registry.rs` through `generate_handler!`, and aligned frontend command names, arguments, and return types.
 New `invoke()` calls belong in stores / modules, not in components or views.
 Keep JavaScript arguments consistent with Rust / serde naming. Reuse existing stores / modules for shared state
 and dispose event listeners with their component or scope.
@@ -417,7 +420,7 @@ authenticated video requests and desktop window rendering still require native v
 #### 8. Modify windows, shortcuts, or system integration
 
 1. Trace lifecycles from `src/main.ts`, `src/components/TitleBar.vue`, `src/modules/shortcuts/`,
-   `src/integrations/tray.ts`, and corresponding Rust commands / `main.rs`.
+   `src/integrations/tray.ts`, and corresponding Rust commands / `main.rs` and `app_lifecycle.rs`.
 2. Preserve single-instance behavior, window state, event cleanup, IME input, and global shortcut boundaries.
    Avoid unnecessary expansion of Tauri permissions.
 3. Check the main window, tray popup, desktop lyrics, media keys, and exit paths in the actual WebView runtime.

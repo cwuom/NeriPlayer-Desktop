@@ -60,7 +60,7 @@ Test files (`__tests__/`) and declaration files (`*.d.ts`) are excluded from fro
 
 Configuration: [`ipc-contract.json`](../../config/quality/ipc-contract.json)
 
-- Every `#[tauri::command]` must be registered in `main.rs`; every registration needs a definition and may appear only once
+- Every `#[tauri::command]` must be registered in `ipc_registry.rs`; every registration needs a definition and may appear only once
 - Command names invoked with string literals must be registered
 - Non-literal calls (such as `invoke(command)`) must declare candidates in `dynamic_invocations`, and each candidate must appear as a literal in that file
 - Wrappers that forward a command name (such as `persistUserData`) are registered in `invoke_wrappers`: literal command names at their call sites count as references; `scope: "file"` only counts calls inside the defining file; only the wrapper's own file may forward a non-literal command name

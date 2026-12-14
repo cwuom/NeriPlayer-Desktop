@@ -1,0 +1,410 @@
+//! 播放心跳：每 200ms 把播放位置、电平和输出变化推给前端，同步系统媒体会话（SMTC / MPRIS）
+//! 与托盘，并在锁外检测曲终和曲中断流。main 只负责组装，心跳的每一步在这里各自成段、可单测
+
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use neri_playback::analyzer::SharedAudioLevel;
+use neri_playback::media_session::{MediaAction, MediaSessionController};
+use neri_playback::player::OutputFormatInfo;
+use serde_json::json;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::commands::{auth_cmd, tray_cmd};
+use crate::lan::LanService;
+use crate::state::AppState;
+
+const TICK: Duration = Duration::from_millis(200);
+/// 约 60s 回收一次服务端轮换的 Cookie
+const COOKIE_SYNC_TICKS: u32 = 300;
+/// 媒体会话的进度约 1s 同步一次，元数据换歌时立即同步
+const MEDIA_PROGRESS_TICKS: u32 = 5;
+/// 在锁外等音频线程回答"是否已经播完"的上限
+const FINISHED_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlaybackFinishState {
+    None,
+    Ended,
+    Stalled,
+}
+
+pub(crate) fn classify_playback_finish(
+    finished_flag: bool,
+    was_playing: bool,
+    position_ms: u64,
+    duration_ms: u64,
+    queried_generation: Option<u64>,
+    loaded_generation: Option<u64>,
+) -> PlaybackFinishState {
+    if queried_generation.is_none()
+        || queried_generation != loaded_generation
+        || !finished_flag
+        || !was_playing
+        || position_ms <= 500
+    {
+        return PlaybackFinishState::None;
+    }
+
+    // 流式内容可能没有 Content-Length，duration 为 0 时 EOF 就是正常结束。
+    // 只有已知时长且明显不在结尾才作为中段断流恢复
+    if duration_ms == 0
+        || position_ms.saturating_add(5_000) >= duration_ms
+        || position_ms.saturating_mul(100) / duration_ms >= 98
+    {
+        PlaybackFinishState::Ended
+    } else {
+        PlaybackFinishState::Stalled
+    }
+}
+
+/// 建系统媒体会话并起心跳线程。主窗口要先建好：Windows 的 SMTC 绑在主窗口 HWND 上
+pub fn start(app: &tauri::App) {
+    let (action_tx, action_rx) = mpsc::channel::<MediaAction>();
+    let media_session = MediaSessionController::new(main_window_hwnd(app), action_tx);
+    if media_session.is_none() {
+        log::warn!(target: "media_session", "系统媒体会话不可用（非致命）");
+    }
+    let mut ticker = Ticker::new(app.handle().clone(), media_session, action_rx);
+    let spawned = std::thread::Builder::new()
+        .name("playback-ticker".into())
+        .spawn(move || loop {
+            std::thread::sleep(TICK);
+            ticker.tick();
+        });
+    if let Err(error) = spawned {
+        log::error!(target: "player", "playback ticker could not start: {error}");
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn main_window_hwnd(app: &tauri::App) -> Option<*mut std::ffi::c_void> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window = app.get_webview_window("main")?;
+    let handle = window.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn main_window_hwnd(_app: &tauri::App) -> Option<*mut std::ffi::c_void> {
+    None
+}
+
+/// 一次快照里前端和媒体会话要用的播放状态（持锁 <1μs 取出，之后都在锁外处理）
+struct PlaybackSnapshot {
+    playing: bool,
+    position_ms: u64,
+    duration_ms: u64,
+    generation: u64,
+    ended_transition: Option<u64>,
+    shared_level: std::sync::Arc<std::sync::Mutex<SharedAudioLevel>>,
+}
+
+struct Ticker {
+    app: AppHandle,
+    media_session: Option<MediaSessionController>,
+    media_actions: Receiver<MediaAction>,
+    ticks: u32,
+    media_progress_ticks: u32,
+    /// 上次发给媒体会话的曲目 ID，相同曲目不重复设置元数据
+    last_media_track_id: String,
+    last_output_format: Option<OutputFormatInfo>,
+    /// 上次报告的断流（加载代次、过渡代次），同一次断流只通知一次
+    last_stalled: Option<(Option<u64>, u64)>,
+}
+
+impl Ticker {
+    fn new(
+        app: AppHandle,
+        media_session: Option<MediaSessionController>,
+        media_actions: Receiver<MediaAction>,
+    ) -> Self {
+        Self {
+            app,
+            media_session,
+            media_actions,
+            ticks: 0,
+            media_progress_ticks: 0,
+            last_media_track_id: String::new(),
+            last_output_format: None,
+            last_stalled: None,
+        }
+    }
+
+    fn tick(&mut self) {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks.is_multiple_of(COOKIE_SYNC_TICKS) {
+            let state = self.app.state::<AppState>();
+            auth_cmd::persist_rotated_cookies(&self.app, state.inner());
+        }
+        self.forward_media_actions();
+        let snapshot = self.take_snapshot();
+        self.emit_output_format();
+        // 托盘更新会等主线程执行，必须在 player 锁外调用
+        tray_cmd::sync_playing(&self.app, snapshot.as_ref().is_some_and(|s| s.playing));
+        let Some(snapshot) = snapshot else {
+            self.last_stalled = None;
+            self.stop_media_session();
+            return;
+        };
+        self.emit_position(&snapshot);
+        self.sync_media_session(&snapshot);
+        self.check_finished();
+    }
+
+    /// 系统媒体键交给前端处理，播放逻辑只在前端一处
+    fn forward_media_actions(&self) {
+        while let Ok(action) = self.media_actions.try_recv() {
+            let _ = match action {
+                MediaAction::Play => self.app.emit("media:play", ()),
+                MediaAction::Pause => self.app.emit("media:pause", ()),
+                MediaAction::Toggle => self.app.emit("media:toggle", ()),
+                MediaAction::Next => self.app.emit("media:next", ()),
+                MediaAction::Previous => self.app.emit("media:previous", ()),
+                MediaAction::SeekTo(ms) => self
+                    .app
+                    .emit("media:seek-requested", json!({ "positionMs": ms })),
+            };
+        }
+    }
+
+    /// 取播放快照，顺带取走拔出耳机、输出会话丢失这类一次性事件并通知前端
+    fn take_snapshot(&self) -> Option<PlaybackSnapshot> {
+        let state = self.app.state::<AppState>();
+        let (snapshot, output_removed_generation, lost_session_generation) = {
+            let mut player = state.player.lock();
+            // 先对齐拔出耳机导致的暂停，下面的快照才是暂停态
+            let output_removed_generation = player
+                .take_output_removed_pause()
+                .then(|| player.loaded_generation().unwrap_or(0));
+            let lost_session_generation = player.take_lost_output_session();
+            let snapshot = player.current_path.is_some().then(|| PlaybackSnapshot {
+                playing: player.is_playing,
+                position_ms: player.position_ms(),
+                duration_ms: player.duration_ms,
+                generation: player.loaded_generation().unwrap_or(0),
+                ended_transition: player.ended_transition(),
+                shared_level: player.shared_audio_level.clone(),
+            });
+            (snapshot, output_removed_generation, lost_session_generation)
+        };
+        if let Some(request_generation) = output_removed_generation {
+            let _ = self.app.emit(
+                "player:output-device-removed",
+                json!({ "requestGeneration": request_generation }),
+            );
+        }
+        // 暂停态下输出会话重建失败被丢弃：让前端下次继续时重新装载
+        if let Some(request_generation) = lost_session_generation {
+            let _ = self.app.emit(
+                "player:output-session-lost",
+                json!({ "requestGeneration": request_generation }),
+            );
+        }
+        snapshot
+    }
+
+    /// 换歌、拔出设备、系统默认设备变化都会重建输出流，设置页据此刷新独占状态
+    fn emit_output_format(&mut self) {
+        let output_format = neri_playback::player::active_output_format();
+        if output_format != self.last_output_format {
+            let _ = self.app.emit("player:output-format", &output_format);
+            self.last_output_format = output_format;
+        }
+    }
+
+    fn emit_position(&self, snapshot: &PlaybackSnapshot) {
+        if snapshot.playing || snapshot.position_ms > 0 {
+            let _ = self.app.emit(
+                "player:position",
+                json!({
+                    "positionMs": snapshot.position_ms,
+                    "durationMs": snapshot.duration_ms,
+                    "isPlaying": snapshot.playing,
+                    "requestGeneration": snapshot.generation,
+                    // 曲终事件只发一次，位置快照可让主页面在漏收后补处理
+                    "endedTransition": snapshot.ended_transition,
+                }),
+            );
+        }
+        if snapshot.playing {
+            if let Some((level, beat)) = SharedAudioLevel::try_snapshot(&snapshot.shared_level) {
+                let _ = self.app.emit(
+                    "player:audio-level",
+                    json!({ "level": level, "beat": beat }),
+                );
+            }
+        }
+    }
+
+    fn stop_media_session(&mut self) {
+        if self.last_media_track_id.is_empty() {
+            return;
+        }
+        if let Some(session) = &self.media_session {
+            session.stop();
+        }
+        self.last_media_track_id.clear();
+    }
+
+    fn sync_media_session(&mut self, snapshot: &PlaybackSnapshot) {
+        let Some(session) = &self.media_session else {
+            return;
+        };
+        self.media_progress_ticks += 1;
+        // 元数据来源是前端镜像：PlayQueue 从不被前端填充，读它 SMTC/MPRIS 永远拿不到曲目信息（PB-01）
+        let metadata = self.app.state::<AppState>().media_metadata.lock().clone();
+        if let Some(meta) = metadata {
+            if !meta.id.is_empty() && meta.id != self.last_media_track_id {
+                session.update_metadata(
+                    &meta.title,
+                    &meta.artist,
+                    &meta.album,
+                    meta.cover_url.as_deref(),
+                    meta.duration_ms,
+                );
+                self.last_media_track_id = meta.id;
+            }
+        }
+        if self.media_progress_ticks >= MEDIA_PROGRESS_TICKS {
+            self.media_progress_ticks = 0;
+            session.update_playback(snapshot.playing, snapshot.position_ms);
+        }
+    }
+
+    /// 慢检测：短锁发起查询，锁外等待结果。旧实现在持锁状态下 recv_timeout(100ms)，
+    /// 音频线程忙（crossfade/prepare/seek）时每 tick 持锁满 100ms，阻塞 pause/get_player_state 等命令。
+    /// 中段解码饿死/虚拟 body 落点失败不能当「播完」，只在接近曲尾才 emit track-ended
+    fn check_finished(&mut self) {
+        let state = self.app.state::<AppState>();
+        let (finished_rx, position_ms, duration_ms, queried_generation, queried_transition) = {
+            let player = state.player.lock();
+            (
+                player.begin_finished_query(),
+                player.position_ms(),
+                player.duration_ms,
+                player.loaded_generation(),
+                player.transition_generation(),
+            )
+        };
+        let finished_flag = finished_rx
+            .map(|rx| rx.recv_timeout(FINISHED_QUERY_TIMEOUT).unwrap_or(false))
+            .unwrap_or(false);
+        let finish_state = {
+            let mut player = state.player.lock();
+            let finish_state = classify_playback_finish(
+                finished_flag,
+                player.is_playing && player.transition_generation() == queried_transition,
+                position_ms,
+                duration_ms,
+                queried_generation,
+                player.loaded_generation(),
+            );
+            // 等待期间可能已经加载新歌，校验与结束标记必须共用这次锁
+            if finish_state == PlaybackFinishState::Ended {
+                player.mark_ended(queried_transition);
+            }
+            finish_state
+        };
+        // 曲中断流/解码饿死/DeviceLost 重建失败不能当播完静默卡死，发独立 stalled 事件让前端从当前位置重试
+        let stalled = (finish_state == PlaybackFinishState::Stalled)
+            .then_some((queried_generation, queried_transition));
+        if stalled.is_some() && stalled != self.last_stalled {
+            if let Some(generation) = queried_generation {
+                self.app.state::<LanService>().playback_stalled(generation);
+            }
+            let _ = self.app.emit(
+                "player:playback-stalled",
+                json!({
+                    "positionMs": position_ms,
+                    "requestGeneration": queried_generation.unwrap_or(0),
+                    // 直链被远端拒绝时前端要把它交回解析端，而不只是原样重新解析
+                    "forbidden": queried_generation.is_some_and(
+                        neri_playback::remote::forbidden_in_generation,
+                    ),
+                }),
+            );
+        }
+        self.last_stalled = stalled;
+        if finish_state == PlaybackFinishState::Ended {
+            if let Some(generation) = queried_generation {
+                self.app.state::<LanService>().track_ended(generation);
+            }
+            let _ = self.app.emit(
+                "player:track-ended",
+                json!({
+                    "requestGeneration": queried_generation.unwrap_or(0),
+                    "endedTransition": queried_transition,
+                    "positionMs": position_ms,
+                    "durationMs": duration_ms,
+                }),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_playback_finish, PlaybackFinishState};
+
+    #[test]
+    fn unknown_duration_eof_ends_track() {
+        assert_eq!(
+            classify_playback_finish(true, true, 10_000, 0, Some(8), Some(8)),
+            PlaybackFinishState::Ended,
+        );
+    }
+
+    #[test]
+    fn known_duration_near_end_eof_ends_track() {
+        assert_eq!(
+            classify_playback_finish(true, true, 97_000, 100_000, Some(8), Some(8)),
+            PlaybackFinishState::Ended,
+        );
+    }
+
+    #[test]
+    fn known_duration_middle_eof_is_stalled() {
+        assert_eq!(
+            classify_playback_finish(true, true, 30_000, 100_000, Some(8), Some(8)),
+            PlaybackFinishState::Stalled,
+        );
+    }
+
+    #[test]
+    fn previous_track_eof_does_not_end_a_new_loaded_track() {
+        assert_eq!(
+            classify_playback_finish(true, true, 97_000, 100_000, Some(8), Some(9)),
+            PlaybackFinishState::None,
+        );
+    }
+
+    #[test]
+    fn previous_track_middle_eof_does_not_stall_a_new_loaded_track() {
+        assert_eq!(
+            classify_playback_finish(true, true, 30_000, 100_000, Some(8), Some(9)),
+            PlaybackFinishState::None,
+        );
+    }
+
+    #[test]
+    fn unloaded_track_does_not_accept_a_delayed_eof() {
+        assert_eq!(
+            classify_playback_finish(true, true, 97_000, 100_000, Some(8), None),
+            PlaybackFinishState::None,
+        );
+    }
+
+    #[test]
+    fn finish_query_without_a_loaded_generation_cannot_end_playback() {
+        for loaded_generation in [None, Some(8)] {
+            assert_eq!(
+                classify_playback_finish(true, true, 97_000, 100_000, None, loaded_generation),
+                PlaybackFinishState::None,
+            );
+        }
+    }
+}
