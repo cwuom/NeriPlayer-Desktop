@@ -38,6 +38,8 @@ mod loudness;
 mod output;
 mod output_device;
 mod pipeline;
+#[cfg(target_os = "windows")]
+mod render_priority;
 mod resample;
 pub mod start_gate;
 mod transition;
@@ -459,6 +461,9 @@ struct OutputDeviceProfile {
     name: String,
     /// 打开时是否请求了独占输出，切换开关后通过强制重建生效
     exclusive: bool,
+    /// 声音服务器（PipeWire / PulseAudio）的 ALSA PCM 按当前声道与格式接受的采样率范围；
+    /// 其他设备和平台为空。打开设备时查一次，换歌时不再探测
+    server_rates: Vec<(u32, u32)>,
 }
 
 impl OutputDeviceProfile {
@@ -488,13 +493,15 @@ impl OutputDeviceProfile {
             .default_output_config()
             .map_err(|error| format!("Could not query output format: {error}"))?;
         let sample_format = supported.sample_format();
-        let config = supported.into();
+        let config: StreamConfig = supported.into();
+        let server_rates = sound_server_rates(&device, &name, &config, sample_format);
         Ok(Self {
             device,
             config,
             sample_format,
             name,
             exclusive: EXCLUSIVE_OUTPUT_SUPPORTED && exclusive_output_requested(),
+            server_rates,
         })
     }
 }

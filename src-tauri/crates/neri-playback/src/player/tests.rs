@@ -2205,6 +2205,21 @@ fn only_sound_server_pcms_follow_sink_removal() {
     assert!(!super::routes_through_sound_server("hw:CARD=PCH,DEV=0"));
 }
 
+/// #111：经声音服务器输出时按音源采样率开流，重采样交给服务器；服务器不接受时才用默认采样率
+#[test]
+fn shared_output_uses_the_source_rate_when_the_sound_server_accepts_it() {
+    let pipewire = [(1, 384_000)];
+    assert_eq!(super::shared_output_rate(&pipewire, 48_000, 44_100), 48_000);
+    assert_eq!(super::shared_output_rate(&pipewire, 96_000, 44_100), 96_000);
+    // 只接受固定采样率的 dmix
+    let dmix = [(48_000, 48_000)];
+    assert_eq!(super::shared_output_rate(&dmix, 44_100, 48_000), 48_000);
+    assert_eq!(super::shared_output_rate(&dmix, 48_000, 48_000), 48_000);
+    // 不经服务器的设备、其他平台没有记录，一律用默认采样率
+    assert_eq!(super::shared_output_rate(&[], 48_000, 44_100), 44_100);
+    assert_eq!(super::shared_output_rate(&pipewire, 0, 44_100), 44_100);
+}
+
 #[test]
 fn removal_pause_records_the_generation_from_before_a_concurrent_resume() {
     let signal = super::OutputRemovedSignal::default();
@@ -2486,4 +2501,37 @@ fn start_gate_counts_underruns_only_after_a_scheduled_start() {
     );
     assert_eq!(super::start_gate::take_underruns(), 0);
     super::start_gate::reset_for_test();
+}
+
+#[test]
+fn gain_ramp_ends_exactly_on_the_target() {
+    let ramp = super::output::GainRamp::new(1.0, 0.5, 4);
+    let gains: Vec<f32> = (0..4).map(|frame| ramp.at(frame)).collect();
+    assert_eq!(gains, vec![0.875, 0.75, 0.625, 0.5]);
+    let steady = super::output::GainRamp::new(0.8, 0.8, 4);
+    assert!((0..4).all(|frame| steady.at(frame) == 0.8));
+    let empty = super::output::GainRamp::new(1.0, 0.25, 0);
+    assert_eq!(empty.at(0), 0.25, "空回调直接落到目标");
+}
+
+#[test]
+fn render_output_glides_volume_changes_across_the_callback() {
+    let shared = render_test_shared(1, 64);
+    for _ in 0..8 {
+        assert!(shared.ring.try_push_frame(&[0.5]));
+    }
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [0.0f32; 4];
+
+    callback.render(&shared, &mut output, &counters);
+    assert_eq!(output, [0.5; 4], "第一次回调直接用当前音量");
+
+    shared.volume.store(0.5);
+    callback.render(&shared, &mut output, &counters);
+    assert_eq!(
+        output,
+        [0.4375, 0.375, 0.3125, 0.25],
+        "音量变化在回调内逐帧过渡，不在边界上跳变"
+    );
 }

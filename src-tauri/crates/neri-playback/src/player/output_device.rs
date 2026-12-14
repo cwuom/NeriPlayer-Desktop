@@ -345,6 +345,66 @@ pub(super) fn routes_through_sound_server(pcm_name: &str) -> bool {
     matches!(pcm_name, "default" | "pipewire" | "pulse")
 }
 
+/// 声音服务器的 PCM 在当前声道数与样本格式下接受的采样率范围
+///
+/// cpal 的 ALSA 默认配置只要范围里有 44.1 kHz 就选它，经 PipeWire 输出时每首 48 kHz 的歌都先被
+/// 应用转成 44.1k，再被 PipeWire 转回 48k（#111）。记下服务器接受的范围，开流时直接用音源的采样率，
+/// 重采样交给声音服务器自己的高质量重采样器，或者在采样率一致时完全不用
+#[cfg(target_os = "linux")]
+pub(super) fn sound_server_rates(
+    device: &cpal::Device,
+    name: &str,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+) -> Vec<(u32, u32)> {
+    if !routes_through_sound_server(name) {
+        return Vec::new();
+    }
+    match device.supported_output_configs() {
+        Ok(configs) => configs
+            .filter(|supported| {
+                supported.channels() == config.channels
+                    && supported.sample_format() == sample_format
+            })
+            .map(|supported| (supported.min_sample_rate().0, supported.max_sample_rate().0))
+            .collect(),
+        Err(error) => {
+            log::warn!(
+                target: "cpal-output",
+                "could not list the sample rates of {name}, resampling to the default rate: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn sound_server_rates(
+    _device: &cpal::Device,
+    _name: &str,
+    _config: &StreamConfig,
+    _sample_format: SampleFormat,
+) -> Vec<(u32, u32)> {
+    Vec::new()
+}
+
+/// 共享输出的会话采样率：声音服务器接受音源的采样率就直接用，否则用设备默认采样率
+pub(super) fn shared_output_rate(
+    server_rates: &[(u32, u32)],
+    source_rate: u32,
+    default_rate: u32,
+) -> u32 {
+    let accepted = source_rate > 0
+        && server_rates
+            .iter()
+            .any(|&(min, max)| (min..=max).contains(&source_rate));
+    if accepted {
+        source_rate
+    } else {
+        default_rate
+    }
+}
+
 /// sink 移除的观察要对应到当时那次播放：新的播放请求已取代它时不暂停新曲目；
 /// 只对经由服务器输出的 PCM 生效，没档案时用的是默认 PCM
 pub(super) fn sound_server_sink_removal_applies(
