@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
 import { playlistFiles } from '@/modules/library/m3uPlaylists'
 
@@ -43,9 +43,19 @@ export function createPlaylistDropTracker(enabled: () => boolean) {
 
 export function usePlaylistFileDrop(options: { enabled: () => boolean, onDrop: (paths: string[]) => void }) {
   const active = ref(false)
-  const tracker = createPlaylistDropTracker(options.enabled)
+  // 音乐库页在 keep-alive 里：切到别的页面时只是停用、不卸载，监听还在。
+  // 停用期间不接拖放，否则在别的页面拖进 M3U 也会悄悄建歌单
+  let shown = true
+  const tracker = createPlaylistDropTracker(() => shown && options.enabled())
   let unlisten: (() => void) | null = null
   let disposed = false
+
+  onActivated(() => { shown = true })
+  onDeactivated(() => {
+    shown = false
+    tracker.handle({ type: 'leave' })
+    active.value = false
+  })
 
   onMounted(async () => {
     if (!isTauri()) return

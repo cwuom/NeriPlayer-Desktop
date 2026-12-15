@@ -339,7 +339,10 @@ fn read_m3u_playlist(
     let bytes = std::fs::read(path)?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let playlist = m3u::parse_m3u_bytes(&bytes, base_dir, Path::is_file);
-    let files: Vec<std::path::PathBuf> = playlist.files().map(Path::to_path_buf).collect();
+    let files: Vec<std::path::PathBuf> = playlist
+        .files()
+        .map(|file| m3u::local_file_identity(file, |path| std::fs::canonicalize(path).ok()))
+        .collect();
     let unsupported = playlist.entries.len() - files.len();
     let (tracks, skipped) = scanner::read_audio_files(&files, name_template);
     for item in skipped.iter().take(20) {

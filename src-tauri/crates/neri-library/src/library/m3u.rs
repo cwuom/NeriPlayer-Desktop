@@ -2,9 +2,9 @@
 //!
 //! 老牌本地播放器（foobar2000、Winamp、MusicBee、VLC、Poweramp……）之间迁移歌单最常用的就是 M3U：
 //! 一行一个文件路径，`#EXTINF` 行带时长和「歌手 - 标题」。这里只做纯文本解析与生成，
-//! 读文件、查标签、建歌单在命令层完成；路径是否存在由调用方传入的闭包判断，便于测试。
+//! 读文件、查标签、建歌单在命令层完成；路径是否存在、解析到哪个真实文件由调用方传入的闭包判断，便于测试。
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR_STR};
 
 /// 超过这个大小的文件不当作播放列表读（正常的万首歌单也只有几 MB）
 pub const MAX_M3U_BYTES: u64 = 8 * 1024 * 1024;
@@ -162,7 +162,7 @@ fn resolve_location(line: &str, base_dir: &Path) -> M3uLocation {
             .ok()
             .and_then(|url| url.to_file_path().ok())
         {
-            return M3uLocation::File(normalize_lexically(&path));
+            return M3uLocation::File(path);
         }
     }
     if has_url_scheme(line) {
@@ -170,19 +170,44 @@ fn resolve_location(line: &str, base_dir: &Path) -> M3uLocation {
     }
     let path = native_separators(line);
     let path = Path::new(&path);
-    M3uLocation::File(normalize_lexically(&if path.is_absolute() {
+    // `..` 原样保留：它前面若是符号链接，字面上去掉会指向另一个文件，由 local_file_identity 结合文件系统处理
+    M3uLocation::File(if path.is_absolute() {
         path.to_path_buf()
     } else {
         base_dir.join(path)
-    }))
+    })
+}
+
+/// 播放列表里的文件路径换成用作曲目 id 的路径（曲目 id 就是文件路径）
+///
+/// 没有 `..` 时只去掉 `.`。有 `..` 时，字面上去掉它们的结果才和扫描到的路径一致
+/// （`lists/../a.flac` 与 `a.flac` 否则会被当成两首歌，导出时也会原样写出绕路的路径），
+/// 但只有它和原路径在文件系统上是同一个文件时才能用：`..` 前面是符号链接时，
+/// `/lists/link/../a.flac` 实际在链接目标的上一级，字面结果会变成另一首歌或找不到，这时用解析后的真实路径。
+/// 原路径本身不存在时原样返回，导入时计为找不到。
+pub fn local_file_identity(
+    path: &Path,
+    canonicalize: impl Fn(&Path) -> Option<PathBuf>,
+) -> PathBuf {
+    if !path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return path.components().collect();
+    }
+    let Some(real) = canonicalize(path) else {
+        return path.to_path_buf();
+    };
+    let lexical = normalize_lexically(path);
+    if canonicalize(&lexical).as_ref() == Some(&real) {
+        lexical
+    } else {
+        PathBuf::from(super::local_index::strip_verbatim(&real))
+    }
 }
 
 /// 只在字面上去掉 `.` 和 `..`，不访问文件系统、不展开符号链接
-///
-/// 曲目 id 就是文件路径：`lists/../a.flac` 和扫描得到的 `a.flac` 会被当成两首歌，
-/// 导出时也会原样写出这种绕路的路径
 fn normalize_lexically(path: &Path) -> PathBuf {
-    use std::path::Component;
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
@@ -269,9 +294,13 @@ pub fn write_m3u8(
         };
         out.push_str(&format!("#EXTINF:{duration},{label}\n"));
         let relative = playlist_dir.and_then(|dir| entry.path.strip_prefix(dir).ok());
-        out.push_str(&single_line(
-            &relative.unwrap_or(entry.path).to_string_lossy(),
-        ));
+        let line = single_line(&relative.unwrap_or(entry.path).to_string_lossy());
+        // `#41.flac` 这样以 # 开头的相对路径会被读成注释，导出再导入就丢了这首歌
+        if line.starts_with('#') {
+            out.push('.');
+            out.push_str(MAIN_SEPARATOR_STR);
+        }
+        out.push_str(&line);
         out.push('\n');
     }
     out
@@ -304,15 +333,10 @@ mod tests {
         let playlist = parse_m3u_text(text, &base());
         assert_eq!(playlist.name.as_deref(), Some("Road trip"));
         assert_eq!(playlist.entries.len(), 3);
-        let expected = if cfg!(windows) {
-            PathBuf::from("C:\\Music\\a\\song.flac")
-        } else {
-            PathBuf::from("/music/a/song.flac")
-        };
         assert_eq!(
             playlist.entries[0].location,
-            M3uLocation::File(expected),
-            "`..` is resolved so the track id matches the scanned file"
+            M3uLocation::File(base().join("..").join("a").join("song.flac")),
+            "`..` is kept until the filesystem says where it leads"
         );
         assert_eq!(playlist.entries[0].title.as_deref(), Some("Artist - Song"));
         assert_eq!(playlist.entries[0].duration_secs, Some(215));
@@ -348,6 +372,85 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    /// 假的文件系统：`real` 里列出每个存在的路径解析到的真实文件
+    fn fake_canonical<'a>(
+        real: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&Path) -> Option<PathBuf> + 'a {
+        move |path| {
+            real.iter()
+                .find(|(from, _)| Path::new(from) == path)
+                .map(|(_, to)| PathBuf::from(to))
+        }
+    }
+
+    #[test]
+    fn parent_segments_collapse_only_when_they_name_the_same_file() {
+        // 普通目录：字面结果与扫描路径一致
+        let plain = [
+            ("/music/lists/../a/song.flac", "/music/a/song.flac"),
+            ("/music/a/song.flac", "/music/a/song.flac"),
+        ];
+        assert_eq!(
+            local_file_identity(
+                Path::new("/music/lists/../a/song.flac"),
+                fake_canonical(&plain)
+            ),
+            PathBuf::from("/music/a/song.flac")
+        );
+        // `link` 指向 /other/album：`..` 回到 /other，字面上的 /lists/song.flac 是另一首歌
+        let symlinked = [
+            ("/lists/link/../song.flac", "/other/song.flac"),
+            ("/lists/song.flac", "/lists/song.flac"),
+        ];
+        assert_eq!(
+            local_file_identity(
+                Path::new("/lists/link/../song.flac"),
+                fake_canonical(&symlinked)
+            ),
+            PathBuf::from("/other/song.flac")
+        );
+        // 字面结果不存在时同样用真实路径
+        let only_real = [("/lists/link/../song.flac", "/other/song.flac")];
+        assert_eq!(
+            local_file_identity(
+                Path::new("/lists/link/../song.flac"),
+                fake_canonical(&only_real)
+            ),
+            PathBuf::from("/other/song.flac")
+        );
+        // 原路径不存在：不能换成碰巧存在的字面路径
+        let lexical_only = [("/lists/song.flac", "/lists/song.flac")];
+        assert_eq!(
+            local_file_identity(
+                Path::new("/lists/link/../song.flac"),
+                fake_canonical(&lexical_only)
+            ),
+            PathBuf::from("/lists/link/../song.flac")
+        );
+        // 没有 `..`：不碰文件系统，只去掉 `.`
+        assert_eq!(
+            local_file_identity(Path::new("/music/./a/b.flac"), |_| panic!("no lookup")),
+            PathBuf::from("/music/a/b.flac")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_before_a_parent_segment_keeps_its_target() {
+        let root = std::env::temp_dir().join(format!("neri-m3u-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("other/album")).unwrap();
+        std::fs::create_dir_all(root.join("lists")).unwrap();
+        std::fs::write(root.join("other/song.flac"), b"real").unwrap();
+        std::fs::write(root.join("lists/song.flac"), b"different").unwrap();
+        std::os::unix::fs::symlink(root.join("other/album"), root.join("lists/link")).unwrap();
+        let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+        let resolved = local_file_identity(&root.join("lists/link/../song.flac"), canonical);
+        let result = std::fs::read(&resolved);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result.unwrap(), b"real");
     }
 
     #[test]
@@ -431,6 +534,7 @@ mod tests {
     fn writes_extended_m3u8_that_reads_back() {
         let dir = base();
         let inside = dir.join("Album").join("01.flac");
+        let hashed = dir.join("#41.flac");
         let outside = if cfg!(windows) {
             PathBuf::from("E:\\Other\\02.mp3")
         } else {
@@ -451,6 +555,12 @@ mod tests {
                     artist: "",
                     title: "Two\r\nlines",
                 },
+                M3uWriteEntry {
+                    path: &hashed,
+                    duration_ms: 1000,
+                    artist: "",
+                    title: "Forty-one",
+                },
             ],
             Some(&dir),
         );
@@ -460,8 +570,10 @@ mod tests {
         assert_eq!(back.name.as_deref(), Some("Mix Tape"));
         assert_eq!(
             back.files().collect::<Vec<_>>(),
-            vec![inside.as_path(), outside.as_path()]
+            vec![inside.as_path(), outside.as_path(), hashed.as_path()],
+            "a file name starting with # is not read back as a comment"
         );
+        assert!(text.contains(&format!(".{MAIN_SEPARATOR_STR}#41.flac\n")));
         assert!(
             !text.contains(&dir.to_string_lossy().to_string()),
             "songs under the playlist folder are written relative"
