@@ -36,6 +36,40 @@ describe('createWheelInterpreter', () => {
     expect(kinds([at(11, 11), at(120, 120), at(57, 57)])).toEqual(['pan', 'pan', 'pan'])
   })
 
+  it('keeps zooming when a high-resolution wheel reports a tiny step', () => {
+    // 评审给出的序列：中间一格取整后两个值几乎相等，看起来像触控板
+    expect(kinds([
+      wheel({ deltaY: 6.25, wheelDeltaY: -7 }),
+      wheel({ deltaY: 3.125, wheelDeltaY: -3 }),
+      wheel({ deltaY: 6.25, wheelDeltaY: -7 }),
+    ])).toEqual(['zoom', 'zoom', 'zoom'])
+    // 从小位移开始时第一格无从分辨，之后的鼠标比例能纠正过来
+    expect(kinds([
+      wheel({ deltaY: 3.125, wheelDeltaY: -3 }),
+      wheel({ deltaY: 6.25, wheelDeltaY: -7 }),
+      wheel({ deltaY: 3.125, wheelDeltaY: -3 }),
+    ])).toEqual(['pan', 'zoom', 'zoom'])
+  })
+
+  it('tolerates how each engine rounds wheelDeltaY for a trackpad', () => {
+    // WebView2：浮点误差让截断后恰好少 1
+    expect(kinds([wheel({ deltaY: 70, wheelDeltaY: -69 })])).toEqual(['pan'])
+    expect(kinds([wheel({ deltaY: 315, wheelDeltaY: -314 })])).toEqual(['pan'])
+    // macOS WKWebView 实测：21 对 62，而不是 63
+    expect(kinds([wheel({ deltaY: 21, wheelDeltaY: -62 })])).toEqual(['pan'])
+    // 慢速滑动的一次位移，界面缩放后 wheelDeltaY 会截断成 0
+    expect(kinds([wheel({ deltaY: 0.8, wheelDeltaY: 0 })])).toEqual(['pan'])
+  })
+
+  it('lets sideways finger movement overrule an earlier mouse guess', () => {
+    // macOS 触控板第一下恰好 40px，与整格滚轮一样
+    expect(kinds([
+      wheel({ deltaY: 40, wheelDeltaY: -120 }),
+      wheel({ deltaX: 1, deltaY: 38, wheelDeltaY: -114 }),
+      wheel({ deltaY: 33, wheelDeltaY: -99 }),
+    ])).toEqual(['zoom', 'pan', 'pan'])
+  })
+
   it('pans with a two-finger scroll, including its momentum', () => {
     const interpret = createWheelInterpreter()
     expect(interpret(wheel({ deltaX: 2, deltaY: -1, wheelDeltaY: 3 }))).toEqual({ kind: 'pan', dx: 2, dy: -1 })

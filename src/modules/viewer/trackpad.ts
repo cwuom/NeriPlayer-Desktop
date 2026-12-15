@@ -28,46 +28,61 @@ const NOTCH_WHEEL_DELTA = 120
 const WEBKIT_LEGACY_RATIO = 3
 /** macOS 普通鼠标每格的最小位移，滚得快时是它的整数倍；触控板给出的是整数或半像素 */
 const MAC_MOUSE_STEP = 4.000244140625
-/** 比任何鼠标滚轮的一格都小 */
+/** WebKit 里比任何鼠标滚轮的一格都小 */
 const FINE_DELTA = 4
+/** 浮点误差余量 */
+const ROUNDING = 0.01
 
 function isMultipleOf(value: number, step: number): boolean {
   const ratio = value / step
   return ratio >= 1 && Math.abs(ratio - Math.round(ratio)) < 1e-6
 }
 
-/** 按 deltaY 与 wheelDeltaY 的比例判断；distance 与 legacy 分别是两者的绝对值 */
-function detectByRatio(distance: number, legacy: number): WheelDevice | null {
-  // WebView2：触控板的两个值相等，只差向零取整的零头；鼠标一格是 120 对 100，行数设置只改变后者。
-  // 界面缩放会让两个值一起变小，所以只能比较比例，不能看是不是 120 的整数倍
-  if (legacy > 0 && Math.abs(legacy - distance * WEBKIT_LEGACY_RATIO) >= 1) {
-    const truncated = distance - legacy
-    return truncated > -0.01 && truncated < 1 ? 'trackpad' : 'mouse'
-  }
-  // WebKit：比例固定，只能看是不是整格
-  return isMultipleOf(legacy, NOTCH_WHEEL_DELTA) || isMultipleOf(distance, MAC_MOUSE_STEP) ? 'mouse' : null
+/** certain：单凭这个事件就能下结论，可以推翻同一次滚动里之前的判断 */
+interface Evidence {
+  device: WheelDevice
+  certain: boolean
 }
 
-/** 单个事件能否说明来自哪种设备；看不出来时返回 null */
-function detectDevice(event: WheelInput): WheelDevice | null {
+/**
+ * WebView2：触控板的两个值相等，wheelDeltaY 只会因取整少 0 到 1；鼠标一格是 120 对 100，行数设置只改变后者。
+ * 界面缩放会让两个值一起变小，所以只能比较比例，不能看是不是 120 的整数倍
+ */
+function evidenceFromWebView2(distance: number, legacy: number): Evidence {
+  const truncated = distance - legacy
+  const equal = truncated > -ROUNDING && truncated < 1 + ROUNDING
+  // 高精度滚轮的位移很小时，取整会把比例抹平，“像触控板”不算定论；触控板则绝不会得出鼠标的比例
+  return equal ? { device: 'trackpad', certain: false } : { device: 'mouse', certain: true }
+}
+
+/** WebKit：两种设备的比例相同，只能看位移大小 */
+function evidenceFromWebKit(distance: number, legacy: number): Evidence {
+  if (distance < FINE_DELTA) return { device: 'trackpad', certain: true }
+  // 触控板快速滑动时位移可能恰好等于整格，不算定论；不是整格则多半是触控板起手就滑得快
+  const notched = isMultipleOf(legacy, NOTCH_WHEEL_DELTA) || isMultipleOf(distance, MAC_MOUSE_STEP)
+  return { device: notched ? 'mouse' : 'trackpad', certain: false }
+}
+
+/** 单个事件指向哪种设备；没有竖直位移时看不出来，返回 null */
+function detectDevice(event: WheelInput): Evidence | null {
   // 按行 / 按页滚动只有鼠标滚轮会用
-  if (event.deltaMode !== 0) return 'mouse'
+  if (event.deltaMode !== 0) return { device: 'mouse', certain: true }
   // 按住 Shift 时普通滚轮也会变成横向
-  if (event.deltaX !== 0 && !event.shiftKey) return 'trackpad'
+  if (event.deltaX !== 0 && !event.shiftKey) return { device: 'trackpad', certain: true }
   const distance = Math.abs(event.deltaY)
   if (distance === 0) return null
-  if (distance < FINE_DELTA) return 'trackpad'
-  return detectByRatio(distance, Math.abs(event.wheelDeltaY ?? 0))
+  const legacy = Math.abs(event.wheelDeltaY ?? distance * WEBKIT_LEGACY_RATIO)
+  // 取整最多让 wheelDeltaY 少 1
+  return Math.abs(legacy - distance * WEBKIT_LEGACY_RATIO) < 2
+    ? evidenceFromWebKit(distance, legacy)
+    : evidenceFromWebView2(distance, legacy)
 }
 
 /** 结合同一次滚动里已有的判断 */
 function resolveDevice(known: WheelDevice | null, event: WheelInput): WheelDevice | null {
-  const detected = detectDevice(event)
-  // 触控板快速滑动时位移可能恰好等于整格滚轮，已认定触控板就不改判
-  if (detected === 'mouse') return known ?? 'mouse'
-  if (detected === 'trackpad') return 'trackpad'
-  // 既不像整格滚轮又没有历史可参考，是触控板起手就滑得快；没有竖直位移时不下结论
-  return known ?? (event.deltaY !== 0 ? 'trackpad' : null)
+  const evidence = detectDevice(event)
+  if (!evidence) return known
+  return evidence.certain ? evidence.device : known ?? evidence.device
 }
 
 /** 每次打开查看器建一个；判断结果在同一次滚动内保持，避免惯性滚动中途从平移变成缩放 */
