@@ -46,7 +46,7 @@ export function usePointerListReorder(options: PointerListReorderOptions) {
   let dragStartRowTop = 0
   let dragRowHeight = 0
   let dragRowSnapshots: RowSnapshot[] = []
-  let dragLandingTimer: ReturnType<typeof window.setTimeout> | null = null
+  let dragLandingTimer: number | null = null
   // 拖拽行的相邻行 key，用于屏蔽等价于原位的无效落点
   let dragPrevSiblingKey: string | null = null
   let dragNextSiblingKey: string | null = null

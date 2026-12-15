@@ -178,6 +178,8 @@
     "m3u_imported": "Imported {playlists} playlist(s) with {count} song | Imported {playlists} playlist(s) with {count} songs",
     "m3u_import_missing": "{count} song not found on this computer | {count} songs not found on this computer",
     "m3u_import_unsupported": "skipped {count} web address | skipped {count} web addresses",
+    "m3u_import_omitted": "A playlist can import up to 10000 entries. {count} entry past that was not imported | A playlist can import up to 10000 entries. {count} entries past that were not imported",
+    "m3u_import_queued": "Still importing. These files will be imported next",
     "m3u_import_empty": "No songs from “{name}” were found on this computer, so no playlist was created",
     "m3u_import_failed": "Couldn't read “{name}”",
     "export_m3u": "Export as M3U8",

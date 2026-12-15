@@ -178,6 +178,8 @@
     "m3u_imported": "{playlists} 件のプレイリスト（{count} 曲）を読み込みました",
     "m3u_import_missing": "{count} 曲がこのコンピューターに見つかりません",
     "m3u_import_unsupported": "Web アドレス {count} 件をスキップ",
+    "m3u_import_omitted": "1 つのプレイリストで読み込めるのは 10000 件までです。超えた {count} 件は読み込まれませんでした",
+    "m3u_import_queued": "読み込み中です。終わりしだい、これらのファイルも読み込みます",
     "m3u_import_empty": "「{name}」の曲がこのコンピューターに見つからないため、プレイリストは作成されませんでした",
     "m3u_import_failed": "「{name}」を読み込めませんでした",
     "export_m3u": "M3U8 として書き出す",

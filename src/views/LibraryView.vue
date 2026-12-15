@@ -501,9 +501,11 @@ onUnmounted(() => {
       </div>
       <Transition name="m3u-drop">
         <div v-if="m3uDropActive" class="m3u-drop-overlay" role="status" aria-live="polite">
-          <span class="material-symbols-rounded" aria-hidden="true">playlist_add</span>
-          <strong>{{ t('library.m3u_drop_hint') }}</strong>
-          <span>{{ t('library.m3u_drop_detail') }}</span>
+          <div class="m3u-drop-message">
+            <span class="material-symbols-rounded" aria-hidden="true">playlist_add</span>
+            <strong>{{ t('library.m3u_drop_hint') }}</strong>
+            <span>{{ t('library.m3u_drop_detail') }}</span>
+          </div>
         </div>
       </Transition>
       <div class="list-divider" />

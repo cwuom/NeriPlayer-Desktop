@@ -325,12 +325,15 @@ pub struct M3uImportResult {
     missing: usize,
     /// 网络地址等无法放进本地歌单的条目
     unsupported: usize,
+    /// 超过单个播放列表的条目上限、没有导入的条目
+    omitted: usize,
 }
 
+/// 读出的歌曲和要报告给用户的计数；`result` 里的歌单 id 与 added 在建好歌单后填
 fn read_m3u_playlist(
     path: &Path,
     name_template: Option<&str>,
-) -> AppResult<(String, Vec<TrackInfo>, usize, usize)> {
+) -> AppResult<(M3uImportResult, Vec<TrackInfo>)> {
     use neri_library::library::m3u;
     let metadata = std::fs::metadata(path)?;
     if !metadata.is_file() || metadata.len() > m3u::MAX_M3U_BYTES {
@@ -357,7 +360,15 @@ fn read_m3u_playlist(
         })
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "M3U".to_string());
-    Ok((name, tracks, skipped.len(), unsupported))
+    let result = M3uImportResult {
+        playlist_id: None,
+        name,
+        added: 0,
+        missing: skipped.len(),
+        unsupported,
+        omitted: playlist.omitted,
+    };
+    Ok((result, tracks))
 }
 
 /// 把一个 M3U / M3U8 文件导入为本地歌单（#101）：按列表顺序读取其中的本地音频，
@@ -369,28 +380,18 @@ pub async fn import_m3u_playlist(
     name_template: Option<String>,
 ) -> AppResult<M3uImportResult> {
     let file = std::path::PathBuf::from(&path);
-    let (name, tracks, missing, unsupported) =
+    let (mut result, tracks) =
         tokio::task::spawn_blocking(move || read_m3u_playlist(&file, name_template.as_deref()))
             .await
             .map_err(|error| AppError::Other(error.to_string()))??;
-    if tracks.is_empty() {
-        return Ok(M3uImportResult {
-            playlist_id: None,
-            name,
-            added: 0,
-            missing,
-            unsupported,
-        });
+    if !tracks.is_empty() {
+        let (id, name, added) =
+            super::library_cmd::create_playlist_with_tracks(&app, &result.name, tracks)?;
+        result.playlist_id = Some(id);
+        result.name = name;
+        result.added = added;
     }
-    let playlist = super::library_cmd::create_playlist(app.clone(), name).await?;
-    let added = super::library_cmd::add_tracks_to_playlist(app, playlist.id, tracks).await?;
-    Ok(M3uImportResult {
-        playlist_id: Some(playlist.id),
-        name: playlist.name,
-        added,
-        missing,
-        unsupported,
-    })
+    Ok(result)
 }
 
 #[derive(Debug, serde::Serialize)]

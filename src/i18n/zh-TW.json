@@ -178,6 +178,8 @@
     "m3u_imported": "已匯入 {playlists} 個播放清單，共 {count} 首",
     "m3u_import_missing": "{count} 首在本機找不到",
     "m3u_import_unsupported": "略過 {count} 個網路位址",
+    "m3u_import_omitted": "單個播放清單最多匯入 10000 筆，超出的 {count} 筆沒有匯入",
+    "m3u_import_queued": "正在匯入，完成後會接著匯入這些檔案",
     "m3u_import_empty": "「{name}」中沒有本機上的歌曲，未建立播放清單",
     "m3u_import_failed": "無法讀取「{name}」",
     "export_m3u": "匯出為 M3U8",

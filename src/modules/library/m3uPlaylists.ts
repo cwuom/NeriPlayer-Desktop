@@ -20,6 +20,8 @@ export interface M3uImportResult {
   added: number
   missing: number
   unsupported: number
+  /** 超过单个列表的条目上限、没有导入的条目 */
+  omitted: number
 }
 
 export interface M3uImportSummary {
@@ -27,6 +29,7 @@ export interface M3uImportSummary {
   added: number
   missing: number
   unsupported: number
+  omitted: number
   /** 一首本地歌都没找到、没有建歌单的文件名 */
   empty: string[]
   failed: string[]
@@ -41,13 +44,14 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() || path
 /** 逐个导入：同名歌单按顺序编号，也不会同时读很多文件的标签 */
 export async function importM3uPlaylists(paths: readonly string[], nameTemplate: string | null,
   importOne: typeof importM3uPlaylist = importM3uPlaylist): Promise<M3uImportSummary> {
-  const summary: M3uImportSummary = { playlists: 0, added: 0, missing: 0, unsupported: 0, empty: [], failed: [] }
+  const summary: M3uImportSummary = { playlists: 0, added: 0, missing: 0, unsupported: 0, omitted: 0, empty: [], failed: [] }
   for (const path of playlistFiles(paths)) {
     try {
       const result = await importOne(path, nameTemplate)
       summary.added += result.added
       summary.missing += result.missing
       summary.unsupported += result.unsupported
+      summary.omitted += result.omitted
       if (result.playlistId === null) summary.empty.push(fileName(path))
       else summary.playlists++
     } catch {

@@ -26,10 +26,10 @@ describe('m3u playlist helpers', () => {
       seen.push(path)
       expect(template).toBe('tpl')
       if (path.endsWith('broken.m3u')) throw new Error('unreadable')
-      if (path.endsWith('empty.m3u')) return { playlistId: null, name: 'empty', added: 0, missing: 3, unsupported: 1 }
-      return { playlistId: 7, name: 'one', added: 12, missing: 2, unsupported: 0 }
+      if (path.endsWith('empty.m3u')) return { playlistId: null, name: 'empty', added: 0, missing: 3, unsupported: 1, omitted: 0 }
+      return { playlistId: 7, name: 'one', added: 12, missing: 2, unsupported: 0, omitted: 4 }
     })
     expect(seen).toEqual(['/x/one.m3u8', '/x/empty.m3u', '/x/broken.m3u'])
-    expect(summary).toEqual({ playlists: 1, added: 12, missing: 5, unsupported: 1, empty: ['empty.m3u'], failed: ['broken.m3u'] })
+    expect(summary).toEqual({ playlists: 1, added: 12, missing: 5, unsupported: 1, omitted: 4, empty: ['empty.m3u'], failed: ['broken.m3u'] })
   })
 })

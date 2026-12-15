@@ -197,25 +197,47 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
 
   // M3U / M3U8：拖进来或从文件选择导入为新歌单，行菜单导出
   const importingM3u = ref(false)
+  const queuedM3u: string[] = []
 
+  /** 正在导入时再拖进来或选中的文件排队，前一批完成后接着导入 */
   async function importPlaylistFiles(paths: string[]) {
-    if (!paths.length || importingM3u.value) return
+    if (!paths.length) return
+    queuedM3u.push(...paths)
+    if (importingM3u.value) {
+      toast.show(t('library.m3u_import_queued'))
+      return
+    }
     importingM3u.value = true
     try {
-      const summary = await importM3u(paths, settings.downloadNameTemplate || null)
-      const notes = [
-        summary.missing ? t('library.m3u_import_missing', { count: summary.missing }, summary.missing) : '',
-        summary.unsupported ? t('library.m3u_import_unsupported', { count: summary.unsupported }, summary.unsupported) : '',
-      ].filter(Boolean)
-      if (summary.playlists) {
-        toast.success([t('library.m3u_imported', { playlists: summary.playlists, count: summary.added }, summary.added), ...notes].join(' · '), 5000)
-        await loadPlaylists()
-      }
-      for (const name of summary.empty) toast.error([t('library.m3u_import_empty', { name }), ...notes].join(' · '), 5000)
-      for (const name of summary.failed) toast.error(t('library.m3u_import_failed', { name }))
+      while (queuedM3u.length) await importM3uBatch(queuedM3u.splice(0))
     } finally {
       importingM3u.value = false
     }
+  }
+
+  async function importM3uBatch(paths: string[]) {
+    try {
+      await reportM3uImport(await importM3u(paths, settings.downloadNameTemplate || null))
+    } catch (e) {
+      // 这一批出错不能挡住后面排队的文件
+      log.error('Import M3U failed:', e)
+      toast.error(t('library.m3u_import_failed', { name: 'M3U' }))
+    }
+  }
+
+  async function reportM3uImport(summary: M3uImportSummary) {
+    const notes = [
+      summary.missing ? t('library.m3u_import_missing', { count: summary.missing }, summary.missing) : '',
+      summary.unsupported ? t('library.m3u_import_unsupported', { count: summary.unsupported }, summary.unsupported) : '',
+    ].filter(Boolean)
+    if (summary.playlists) {
+      toast.success([t('library.m3u_imported', { playlists: summary.playlists, count: summary.added }, summary.added), ...notes].join(' · '), 5000)
+      await loadPlaylists()
+    }
+    // 没导完整要单独提醒并留在通知里，不能只显示导入成功
+    if (summary.omitted) toast.error(t('library.m3u_import_omitted', { count: summary.omitted }, summary.omitted), 5000)
+    for (const name of summary.empty) toast.error([t('library.m3u_import_empty', { name }), ...notes].join(' · '), 5000)
+    for (const name of summary.failed) toast.error(t('library.m3u_import_failed', { name }))
   }
 
   async function pickPlaylistFiles() {

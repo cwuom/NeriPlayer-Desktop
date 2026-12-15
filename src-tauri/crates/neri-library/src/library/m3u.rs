@@ -30,6 +30,8 @@ pub struct M3uPlaylist {
     /// `#PLAYLIST:` 指定的名字
     pub name: Option<String>,
     pub entries: Vec<M3uEntry>,
+    /// 超过 [`MAX_M3U_ENTRIES`] 没有读入的条目数，由界面告诉用户导入不完整
+    pub omitted: usize,
 }
 
 impl M3uPlaylist {
@@ -108,14 +110,15 @@ pub fn parse_m3u_text(text: &str, base_dir: &Path) -> M3uPlaylist {
         if line.starts_with('#') {
             continue;
         }
+        if playlist.entries.len() >= MAX_M3U_ENTRIES {
+            playlist.omitted += 1;
+            continue;
+        }
         playlist.entries.push(M3uEntry {
             location: resolve_location(line, base_dir),
             title: pending_title.take(),
             duration_secs: pending_duration.take(),
         });
-        if playlist.entries.len() >= MAX_M3U_ENTRIES {
-            break;
-        }
     }
     playlist
 }
@@ -566,10 +569,17 @@ mod tests {
 
     #[test]
     fn caps_the_number_of_entries() {
-        let text = "a.mp3\n".repeat(MAX_M3U_ENTRIES + 5);
+        let playlist = parse_m3u_text(&"a.mp3\n".repeat(MAX_M3U_ENTRIES), &base());
         assert_eq!(
-            parse_m3u_text(&text, &base()).entries.len(),
-            MAX_M3U_ENTRIES
+            (playlist.entries.len(), playlist.omitted),
+            (MAX_M3U_ENTRIES, 0)
+        );
+        let text = "#EXTINF:1,T\na.mp3\n".repeat(MAX_M3U_ENTRIES + 5);
+        let playlist = parse_m3u_text(&text, &base());
+        assert_eq!(
+            (playlist.entries.len(), playlist.omitted),
+            (MAX_M3U_ENTRIES, 5),
+            "entries past the cap are counted, not silently dropped"
         );
     }
 
