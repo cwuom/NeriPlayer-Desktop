@@ -947,6 +947,7 @@
     "share": "Share",
     "share_copied": "Share link copied",
     "view_album": "View album \"{name}\"",
+    "view_album_untitled": "View album",
     "view_artist": "View artist \"{name}\"",
     "artist_tab_songs": "Songs",
     "artist_videos": "Videos",

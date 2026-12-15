@@ -100,4 +100,48 @@ await test('MiniPlayer fills the track from mute to the current volume', async (
   }
 })
 
+// 悬停就会展开滑块，原生 title 提示再出现只会盖住滑块下方的百分比。WebKitGTK 在指针移入时
+// 就定下提示文字，展开后再去掉 title 也挡不住，所以音量按钮不设 title，靠 aria-label 给读屏
+for (const [component, wrapClass] of [['NowPlaying', 'volume-wrap'], ['MiniPlayer', 'mp-volume-wrap']]) {
+  await test(`${component} volume button has no tooltip to cover its slider`, async () => {
+    const source = await readFile(new URL(`../src/components/${component}.vue`, import.meta.url), 'utf8')
+    function find(node) {
+      if (node.tag === 'div' && node.props?.some(prop => prop.name === 'class' && prop.value?.content === wrapClass)) {
+        return node.children.find(child => child.tag === 'button')
+      }
+      for (const child of node.children ?? []) {
+        const result = find(child)
+        if (result) return result
+      }
+    }
+    const button = find(parse(source).descriptor.template.ast)
+    assert.ok(button, `${component} must render a volume button inside .${wrapClass}`)
+    const template = compileTemplate({
+      source: button.loc.source, filename: `${component}.vue`, id: 'volume-tooltip-test',
+      compilerOptions: { expressionPlugins: ['typescript'] },
+    })
+    assert.deepEqual(template.errors, [])
+    const exports = {}
+    new Function('require', 'exports', ts.transpileModule(template.code, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText)(name => { assert.equal(name, 'vue'); return vue }, exports)
+    const noop = () => {}
+    const state = vue.reactive({ showVolumeSlider: false })
+    const context = vue.proxyRefs({
+      get showVolumeSlider() { return state.showVolumeSlider },
+      t: key => (key === 'player.volume' ? 'Volume' : key),
+      player: { volume: 0.5 },
+      volumeIcon: 'volume_up',
+      volumeHover: { pointerEnter: noop, pointerLeave: noop, click: noop },
+      toggleVolumeSlider: noop, toggleToolbarPanel: noop, triggerControlFeedbackPulse: noop, onVolumeWheel: noop,
+    })
+    for (const open of [false, true]) {
+      state.showVolumeSlider = open
+      const props = exports.render(context, []).props
+      assert.equal(props.title, undefined, 'a native tooltip would cover the slider that hovering opens')
+      assert.equal(props['aria-label'], 'Volume', 'screen readers keep the label')
+    }
+  })
+}
+
 if (failures) process.exitCode = 1

@@ -947,6 +947,7 @@
     "share": "共有",
     "share_copied": "共有リンクをコピーしました",
     "view_album": "アルバム「{name}」を表示",
+    "view_album_untitled": "アルバムを表示",
     "view_artist": "アーティスト「{name}」を表示",
     "artist_tab_songs": "曲",
     "artist_videos": "動画",

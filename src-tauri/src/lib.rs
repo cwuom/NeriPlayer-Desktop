@@ -26,3 +26,5 @@ pub mod sync_state;
 /// Windows 任务栏缩略图工具栏（上一首 / 播放暂停 / 下一首）
 pub mod taskbar_thumbbar;
 pub mod webview_args;
+/// 主窗口标题跟随当前歌曲，任务栏和窗口列表直接显示在放什么
+pub mod window_title;
