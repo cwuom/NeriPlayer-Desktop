@@ -214,7 +214,7 @@ export const usePlayerStore = defineStore('player', () => {
   const {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle,
     releaseHeartbeatOwnership, forgetHeartbeatTrack, clearHeartbeatInsertedSongs, restoreHeartbeatState,
-    isHeartbeatInserted,
+    heartbeatSession, isHeartbeatInserted,
   } = createHeartbeat({ ...core, savePlayerState, maybePrefetchNext })
   const {
     currentStreamUrl, setResolvedStreamUrls, rememberStreamQualities,
@@ -1624,7 +1624,8 @@ export const usePlayerStore = defineStore('player', () => {
     },
     localPlaylistSource: localPlaylistSourceAccess,
     currentRenderedPosition, setRenderedPosition, startInterpolationFromRenderedPosition, pendingReplayIndex,
-    insertQueueNext, setResolvedStreamUrls, prepareBiliVideoSkipTrack, readPlaybackAudioInfo, applyPersistedSettings,
+    insertQueueNext, heartbeatSession, restoreHeartbeatState,
+    setResolvedStreamUrls, prepareBiliVideoSkipTrack, readPlaybackAudioInfo, applyPersistedSettings,
   })
 
   loadPlayerState()

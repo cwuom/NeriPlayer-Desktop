@@ -5,6 +5,7 @@ import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
 import { biliAutoSkipMayApply, type BiliVideoSkipRule, type BiliVideoSkipTarget } from '@/modules/playback/biliVideoSkip'
 import { loadedPlaybackTrackKey as playbackTrackKey } from '@/modules/playback/playbackRequest'
 import type { LocalPlaylistSourceSnapshot, TrayPlaybackState, TrayRestore } from '@/modules/playback/playerState'
+import type { HeartbeatSession } from '@/modules/playback/heartbeat'
 import type { TrackInfo } from '@/types/track'
 import type { PlayerCoreState } from './types'
 
@@ -44,6 +45,8 @@ export interface TrayHandoffContext extends PlayerCoreState {
   startInterpolationFromRenderedPosition: () => void
   pendingReplayIndex: () => number
   insertQueueNext: (track: TrackInfo) => void
+  heartbeatSession: () => HeartbeatSession
+  restoreHeartbeatState: (fromTray: HeartbeatSession | null) => void
   setResolvedStreamUrls: (urls: string[]) => void
   prepareBiliVideoSkipTrack: (track: TrackInfo, generation: number) => void
   readPlaybackAudioInfo: (generation: number) => void
@@ -82,6 +85,7 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
       streamUrl: ctx.currentStreamUrl.value,
       resolvedAt: source.resolvedAt,
       localPlaylistSource: ctx.localPlaylistSource.snapshot(),
+      heartbeat: ctx.heartbeatSession(),
     }
   }
 
@@ -113,6 +117,8 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
     ctx.shuffleFuture.value = saved.shuffleFuture
     ctx.localPlaylistSource.restore(saved.localPlaylistSource)
     if (saved.replayCurrentNext && currentTrack.value) ctx.insertQueueNext(currentTrack.value)
+    // 关着「记住播放模式」时冷启动不恢复心动；托盘重建要接着补歌，插进来的歌也还归心动管
+    ctx.restoreHeartbeatState(saved.heartbeat ?? null)
   }
 
   function adoptEngine(track: TrackInfo, generation: number, restore: TrayRestore) {

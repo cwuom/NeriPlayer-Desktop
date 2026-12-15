@@ -96,6 +96,7 @@ async function releaseWindow(sources: LightweightModeSources, cancelled: () => b
     playHistoryListenedMs: sources.playHistoryListenedMs(),
     syncDeadlines: sources.syncDeadlines(),
     longFormTrack: settings.rememberLongFormProgress ? player.currentTrack : null,
+    stagedUpdate: useUpdateStore().stagedForTray(),
   }
   let released = false
   try {

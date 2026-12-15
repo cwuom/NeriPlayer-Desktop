@@ -59,6 +59,8 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
     startInterpolationFromRenderedPosition: vi.fn(),
     pendingReplayIndex: () => -1,
     insertQueueNext: vi.fn(),
+    heartbeatSession: () => ({ enabled: true, insertedKeys: ['b'] }),
+    restoreHeartbeatState: vi.fn(),
     setResolvedStreamUrls: vi.fn(),
     prepareBiliVideoSkipTrack: vi.fn(),
     readPlaybackAudioInfo: vi.fn(),
@@ -181,7 +183,17 @@ describe('restoring a released page', () => {
     expect(after.ctx.setRenderedPosition).toHaveBeenCalledWith(42_000)
     expect(after.ctx.repeatMode.value).toBe('one')
     expect(after.ctx.insertQueueNext).toHaveBeenCalledWith(after.ctx.currentTrack.value)
+    expect(after.ctx.restoreHeartbeatState).toHaveBeenCalledWith({ enabled: true, insertedKeys: ['b'] })
     expect(after.ctx.prepareBiliVideoSkipTrack).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the cold-start heartbeat state for a snapshot without one', () => {
+    const before = setup()
+    const { heartbeat: _omitted, ...saved } = before.handoff.trayPlaybackState()
+    const after = setup()
+    userData.trayRestore = restoreOf(saved)
+    after.handoff.restoreOnStartup()
+    expect(after.ctx.restoreHeartbeatState).toHaveBeenCalledWith(null)
   })
 
   it('ignores a snapshot for a different track', () => {

@@ -41,7 +41,7 @@ vi.mock('@/stores/lan', () => ({ useLanStore: () => ({ active: false, starting: 
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => listenTogether }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ loggingIn: null }) }))
 vi.mock('@/stores/sync', () => ({ useSyncStore: () => ({ isSyncing: false }) }))
-vi.mock('@/stores/update', () => ({ useUpdateStore: () => ({ busy: false }) }))
+vi.mock('@/stores/update', () => ({ useUpdateStore: () => ({ busy: false, stagedForTray: () => ({ latestVersion: '2.0.0' }) }) }))
 
 describe('lightweight tray mode', () => {
   let scope: ReturnType<typeof effectScope>
@@ -217,6 +217,7 @@ describe('lightweight tray mode', () => {
         syncDeadlines: { historyBatch: 1_234 },
         msUntilPlayCount: 5_000,
         statsSettledAtMs: expect.any(Number),
+        stagedUpdate: { latestVersion: '2.0.0' },
       }),
     }))
   })

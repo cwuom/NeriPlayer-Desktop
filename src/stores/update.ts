@@ -12,6 +12,7 @@ import {
   type UpdateErrorCode,
   type UpdateProgress,
 } from '@/modules/update/updateModel'
+import { preloadedUserData } from '@/modules/persistence/userData'
 import { createLogger } from '@/utils/logger'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
@@ -56,6 +57,13 @@ export const useUpdateStore = defineStore('update', () => {
   const autoCheck = ref(readItem(AUTO_CHECK_KEY) === '1')
   const skippedVersion = ref(readItem(SKIPPED_KEY))
   const lastCheckAt = ref<number | null>(Number(readItem(LAST_CHECK_KEY)) || null)
+
+  // 轻量模式重建的页面接回已下载好的更新：安装包一直留在原生端，不用重新检查、下载
+  const staged = preloadedUserData()?.trayRestore?.snapshot.stagedUpdate
+  if (staged) {
+    check.value = staged
+    phase.value = 'ready'
+  }
 
   const busy = computed(() => ['checking', 'downloading', 'installing'].includes(phase.value))
   const hasUpdate = computed(() => check.value?.status === 'available')
@@ -170,9 +178,15 @@ export const useUpdateStore = defineStore('update', () => {
     dialogOpen.value = true
   }
 
+  /** 轻量模式释放页面时交出已下载好、还没安装的更新 */
+  function stagedForTray(): UpdateCheck | null {
+    return phase.value === 'ready' ? check.value : null
+  }
+
   return {
     phase, check, progress, errorCode, errorStage, dialogOpen, autoCheck, skippedVersion, lastCheckAt,
     busy, hasUpdate,
     checkForUpdates, download, cancelDownload, install, retry, skipCurrentVersion, setAutoCheck, checkOnLaunch, openDialog,
+    stagedForTray,
   }
 })

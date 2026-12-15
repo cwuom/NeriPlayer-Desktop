@@ -8,7 +8,7 @@ import { lanTakeover } from './lanTakeover'
 import { useToastStore } from '@/stores/toast'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
 import {
-  HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate,
+  HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate, type HeartbeatSession,
   heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
 } from '@/modules/playback/heartbeat'
 import { createLogger } from '@/utils/logger'
@@ -24,10 +24,7 @@ interface HeartbeatBatchResponse {
   songs: unknown[]
 }
 
-interface PersistedHeartbeatState {
-  enabled: boolean
-  insertedKeys: string[]
-}
+type PersistedHeartbeatState = HeartbeatSession
 
 export function readPersistedHeartbeatState(raw: string | null): PersistedHeartbeatState | null {
   if (!raw) return null
@@ -280,8 +277,15 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   }
 
   /** 冷启动只恢复开关和插入记录，不补歌：开始播放或切歌时再检查 */
-  function restoreHeartbeatState() {
-    const state = settings.keepPlaybackMode ? readPersistedHeartbeatState(localStorage.getItem(STORAGE_KEY)) : null
+  /** 轻量模式释放页面时交给原生端暂存，与「记住播放模式」无关 */
+  function heartbeatSession(): HeartbeatSession {
+    return { enabled: heartbeatEnabled.value, insertedKeys: [...insertedKeys.value] }
+  }
+
+  /** fromTray：从托盘重建页面不是冷启动，心动会话照旧接回，不看「记住播放模式」 */
+  function restoreHeartbeatState(fromTray: HeartbeatSession | null = null) {
+    const state = fromTray
+      ?? (settings.keepPlaybackMode ? readPersistedHeartbeatState(localStorage.getItem(STORAGE_KEY)) : null)
     if (!state) return
     const queued = new Set(queue.value.map(heartbeatKey))
     setInsertedKeys(state.insertedKeys.filter(key => queued.has(key)))
@@ -314,6 +318,6 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   return {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching,
     setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle, releaseHeartbeatOwnership, forgetHeartbeatTrack,
-    clearHeartbeatInsertedSongs, restoreHeartbeatState, isHeartbeatInserted, fillHeartbeatQueue,
+    clearHeartbeatInsertedSongs, restoreHeartbeatState, heartbeatSession, isHeartbeatInserted, fillHeartbeatQueue,
   }
 }

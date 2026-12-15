@@ -57,19 +57,26 @@ impl PendingActions {
         }
     }
 
+    /// 页面超时显示后：打开请求走普通的显示流程（只记下来），事件仍排队。返回是否由会话接手
+    fn push_revealed(&mut self, request: Request<'_>) -> bool {
+        let queued = matches!(request, Request::Event(..));
+        self.push(request);
+        queued
+    }
+
     fn needs_window(&self) -> bool {
         self.show_window || !self.events.is_empty()
     }
 }
 
 impl Phase {
-    /// 恢复超时：Restoring → Revealed，取出待补发的事件。会话本身留给页面读取。
-    fn reveal(&mut self, pending: &mut PendingActions) -> Option<Vec<(&'static str, Value)>> {
+    /// 恢复超时：Restoring → Revealed。会话和待补发的事件都留到页面就绪，那时它的监听器才注册好。
+    fn reveal(&mut self) -> bool {
         if *self != Self::Restoring {
-            return None;
+            return false;
         }
         *self = Self::Revealed;
-        Some(std::mem::take(&mut pending.events))
+        true
     }
 
     /// 仅允许一次 Dormant → Restoring。销毁中的请求留给 Destroyed 回调处理。
@@ -178,6 +185,9 @@ pub struct WindowSnapshot {
     /// 前端结算统计的时刻（Unix 毫秒）。释放后的收听从这一刻、从 playback.position_ms 起算
     #[serde(default)]
     stats_settled_at_ms: Option<i64>,
+    /// 已下载好、还没安装的更新，重建的页面据此直接显示安装
+    #[serde(default)]
+    staged_update: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -366,11 +376,7 @@ pub(super) fn request(app: &AppHandle, request: Request<'_>) -> bool {
             return false;
         };
         if session.phase == Phase::Revealed {
-            // 窗口已经交还普通流程；记下用户打开过，页面读取恢复数据时按可见处理
-            if matches!(request, Request::Show) {
-                session.pending.show_window = true;
-            }
-            return false;
+            return session.pending.push_revealed(request);
         }
         session.pending.push(request);
         session.phase.begin_restore(&session.pending)
@@ -442,22 +448,24 @@ fn finish_when_stuck(app: AppHandle, epoch: u64) {
             if RESTORE_EPOCH.load(Ordering::Acquire) != epoch {
                 return;
             }
-            let pending = {
+            let show_window = {
                 let mut guard = SESSION.lock();
                 let Some(session) = guard.as_mut() else {
                     return;
                 };
-                let Some(events) = session.phase.reveal(&mut session.pending) else {
+                if !session.phase.reveal() {
                     return;
-                };
-                (session.pending.show_window, events)
+                }
+                session.pending.show_window
             };
             log::warn!(
                 target: "tray",
                 "restored page not ready after {}s, handing the window back",
                 MAIN_WINDOW_REVEAL_TIMEOUT.as_secs(),
             );
-            deliver(&app, pending.0, pending.1);
+            if show_window {
+                super::show_main_window(&app);
+            }
         });
     if let Err(error) = spawned {
         log::warn!(target: "tray", "could not start the restore reveal timer: {error}");
@@ -595,7 +603,7 @@ pub fn ready(app: &AppHandle) {
         .lock()
         .take_if(|session| matches!(session.phase, Phase::Restoring | Phase::Revealed));
     if let Some(session) = session {
-        // 超时交还时已经显示过窗口、补发过事件
+        // 超时交还时已经显示过窗口；事件一直排到现在
         let show_window = session.phase == Phase::Restoring && session.pending.show_window;
         deliver(app, show_window, session.pending.events);
     }
@@ -644,22 +652,24 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_timeout_replays_events_once_and_keeps_the_session() {
+    fn a_restore_timeout_reveals_the_window_but_keeps_events_for_the_ready_page() {
         let mut phase = Phase::Restoring;
         let mut pending = PendingActions::default();
-        pending.push(Request::Show);
         pending.push(Request::Event("media:next", &Value::Null));
-        assert_eq!(
-            phase.reveal(&mut pending),
-            Some(vec![("media:next", Value::Null)])
-        );
+        assert!(phase.reveal());
         assert_eq!(phase, Phase::Revealed);
-        // 打开请求仍记着，页面读取恢复数据时按可见处理
+        assert!(!phase.reveal());
+        let mut dormant = Phase::Dormant;
+        assert!(!dormant.reveal());
+        // 打开请求走普通的显示流程，只记下来；事件仍排队，等页面注册好监听器
+        assert!(!pending.push_revealed(Request::Show));
+        assert!(pending.push_revealed(Request::Event("media:pause", &Value::Null)));
         assert!(pending.show_window);
-        assert!(pending.events.is_empty());
-        assert_eq!(phase.reveal(&mut pending), None);
+        assert_eq!(
+            pending.events,
+            [("media:next", Value::Null), ("media:pause", Value::Null)]
+        );
         assert!(!phase.begin_restore(&pending));
-        assert_eq!(Phase::Dormant.reveal(&mut pending), None);
     }
 
     #[test]

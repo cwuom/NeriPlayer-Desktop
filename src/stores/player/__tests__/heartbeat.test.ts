@@ -184,6 +184,16 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:3'])
   })
 
+  it('takes the session back from the tray even when the play mode is not remembered', async () => {
+    const state = setup()
+    state.settings.keepPlaybackMode = false
+    state.restoreHeartbeatState({ enabled: true, insertedKeys: ['netease:3', 'netease:gone'] })
+    await flushPromises()
+    expect(state.heartbeatEnabled.value).toBe(true)
+    expect(state.heartbeatSession()).toEqual({ enabled: true, insertedKeys: ['netease:3'] })
+    expect(requests).toHaveLength(0)
+  })
+
   it('keeps a Play Next pick ahead of a batch that was already in flight', async () => {
     const state = setup()
     const pending = deferred<unknown>()
