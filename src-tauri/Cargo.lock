@@ -3193,6 +3193,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs-next",
+ "encoding_rs",
  "fast2s",
  "flate2",
  "futures-util",

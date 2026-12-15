@@ -1,0 +1,470 @@
+//! M3U / M3U8 播放列表的读写（#101）。
+//!
+//! 老牌本地播放器（foobar2000、Winamp、MusicBee、VLC、Poweramp……）之间迁移歌单最常用的就是 M3U：
+//! 一行一个文件路径，`#EXTINF` 行带时长和「歌手 - 标题」。这里只做纯文本解析与生成，
+//! 读文件、查标签、建歌单在命令层完成；路径是否存在由调用方传入的闭包判断，便于测试。
+
+use std::path::{Path, PathBuf};
+
+/// 超过这个大小的文件不当作播放列表读（正常的万首歌单也只有几 MB）
+pub const MAX_M3U_BYTES: u64 = 8 * 1024 * 1024;
+/// 单个播放列表最多导入的条目数，和本地扫描的规模同量级
+pub const MAX_M3U_ENTRIES: usize = 10_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum M3uLocation {
+    File(PathBuf),
+    /// 网络流或其它非文件地址，本地歌单放不下，导入时只计数
+    Url(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct M3uEntry {
+    pub location: M3uLocation,
+    pub title: Option<String>,
+    pub duration_secs: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct M3uPlaylist {
+    /// `#PLAYLIST:` 指定的名字
+    pub name: Option<String>,
+    pub entries: Vec<M3uEntry>,
+}
+
+impl M3uPlaylist {
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.location {
+                M3uLocation::File(path) => Some(path.as_path()),
+                M3uLocation::Url(_) => None,
+            })
+    }
+}
+
+/// 解码并解析播放列表。
+///
+/// 带 BOM 或本身是合法 UTF-8 时直接用；否则是旧式 `.m3u` 的系统代码页，猜不出是哪一种
+/// （GBK 能把大多数 Latin-1 文本也「解」成汉字），所以每种候选都解析一遍，
+/// 选能找到最多本地文件的那个。
+pub fn parse_m3u_bytes(
+    bytes: &[u8],
+    base_dir: &Path,
+    exists: impl Fn(&Path) -> bool,
+) -> M3uPlaylist {
+    if let Some((encoding, bom_length)) = encoding_rs::Encoding::for_bom(bytes) {
+        let (text, _) = encoding.decode_without_bom_handling(&bytes[bom_length..]);
+        return parse_m3u_text(&text, base_dir);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return parse_m3u_text(text, base_dir);
+    }
+    let mut best: Option<(usize, M3uPlaylist)> = None;
+    for encoding in [
+        encoding_rs::GBK,
+        encoding_rs::BIG5,
+        encoding_rs::SHIFT_JIS,
+        encoding_rs::WINDOWS_1252,
+    ] {
+        let (text, _, had_errors) = encoding.decode(bytes);
+        if had_errors && encoding != encoding_rs::WINDOWS_1252 {
+            continue;
+        }
+        let playlist = parse_m3u_text(&text, base_dir);
+        let found = playlist.files().filter(|path| exists(path)).count();
+        if best
+            .as_ref()
+            .is_none_or(|(best_found, _)| found > *best_found)
+        {
+            best = Some((found, playlist));
+        }
+    }
+    best.map(|(_, playlist)| playlist).unwrap_or_default()
+}
+
+pub fn parse_m3u_text(text: &str, base_dir: &Path) -> M3uPlaylist {
+    let mut playlist = M3uPlaylist::default();
+    let mut pending_title = None;
+    let mut pending_duration = None;
+    for raw in text.lines() {
+        let line = raw.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(info) = strip_prefix_ignore_case(line, "#EXTINF:") {
+            let (duration, title) = parse_extinf(info);
+            pending_duration = duration;
+            pending_title = title;
+            continue;
+        }
+        if let Some(name) = strip_prefix_ignore_case(line, "#PLAYLIST:") {
+            let name = name.trim();
+            if !name.is_empty() {
+                playlist.name = Some(name.to_string());
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        playlist.entries.push(M3uEntry {
+            location: resolve_location(line, base_dir),
+            title: pending_title.take(),
+            duration_secs: pending_duration.take(),
+        });
+        if playlist.entries.len() >= MAX_M3U_ENTRIES {
+            break;
+        }
+    }
+    playlist
+}
+
+fn strip_prefix_ignore_case<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    line.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &line[prefix.len()..])
+}
+
+/// `#EXTINF:<时长>[ 属性...],<标题>`；属性值可以带引号，引号里的逗号不算分隔
+fn parse_extinf(info: &str) -> (Option<i64>, Option<String>) {
+    let mut in_quotes = false;
+    let mut comma = None;
+    for (index, character) in info.char_indices() {
+        match character {
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => {
+                comma = Some(index);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (head, title) = match comma {
+        Some(index) => (&info[..index], Some(info[index + 1..].trim())),
+        None => (info, None),
+    };
+    let duration = head
+        .split_whitespace()
+        .next()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value.round() as i64);
+    (
+        duration,
+        title.filter(|title| !title.is_empty()).map(str::to_string),
+    )
+}
+
+fn resolve_location(line: &str, base_dir: &Path) -> M3uLocation {
+    if strip_prefix_ignore_case(line, "file://").is_some() {
+        if let Some(path) = url::Url::parse(line)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+        {
+            return M3uLocation::File(normalize_lexically(&path));
+        }
+    }
+    if has_url_scheme(line) {
+        return M3uLocation::Url(line.to_string());
+    }
+    let path = native_separators(line);
+    let path = Path::new(&path);
+    M3uLocation::File(normalize_lexically(&if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base_dir.join(path)
+    }))
+}
+
+/// 只在字面上去掉 `.` 和 `..`，不访问文件系统、不展开符号链接
+///
+/// 曲目 id 就是文件路径：`lists/../a.flac` 和扫描得到的 `a.flac` 会被当成两首歌，
+/// 导出时也会原样写出这种绕路的路径
+fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                // 根目录之上还是根目录
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                // 相对路径开头的 `..` 无处可退，原样保留
+                _ => normalized.push(".."),
+            },
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// `http://`、`rtsp://` 之类；Windows 盘符 `C:\` 只有一个字母，不算 scheme
+fn has_url_scheme(line: &str) -> bool {
+    line.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
+/// Windows 上生成的歌单在 Linux / macOS 打开时，相对路径里是反斜杠
+fn native_separators(line: &str) -> String {
+    if cfg!(windows) || is_windows_absolute(line) {
+        line.to_string()
+    } else {
+        line.replace('\\', "/")
+    }
+}
+
+fn is_windows_absolute(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || line.starts_with("\\\\")
+}
+
+pub struct M3uWriteEntry<'a> {
+    pub path: &'a Path,
+    pub duration_ms: u64,
+    pub artist: &'a str,
+    pub title: &'a str,
+}
+
+/// 生成 UTF-8 的扩展 M3U。歌曲在播放列表所在目录之下时写相对路径，整个文件夹搬走后仍然可用
+pub fn write_m3u8(
+    name: &str,
+    entries: &[M3uWriteEntry<'_>],
+    playlist_dir: Option<&Path>,
+) -> String {
+    let mut out = String::from("#EXTM3U\n");
+    let name = single_line(name);
+    if !name.is_empty() {
+        out.push_str("#PLAYLIST:");
+        out.push_str(&name);
+        out.push('\n');
+    }
+    for entry in entries {
+        let duration = if entry.duration_ms == 0 {
+            -1
+        } else {
+            ((entry.duration_ms + 500) / 1000).min(i64::MAX as u64) as i64
+        };
+        let title = single_line(entry.title);
+        let artist = single_line(entry.artist);
+        let label = if artist.is_empty() {
+            title
+        } else {
+            format!("{artist} - {title}")
+        };
+        out.push_str(&format!("#EXTINF:{duration},{label}\n"));
+        let relative = playlist_dir.and_then(|dir| entry.path.strip_prefix(dir).ok());
+        out.push_str(&single_line(
+            &relative.unwrap_or(entry.path).to_string_lossy(),
+        ));
+        out.push('\n');
+    }
+    out
+}
+
+fn single_line(value: &str) -> String {
+    value
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from("C:\\Music\\Lists")
+        } else {
+            PathBuf::from("/music/lists")
+        }
+    }
+
+    #[test]
+    fn reads_extended_m3u_with_titles_durations_and_relative_paths() {
+        let text = "\u{feff}#EXTM3U\n#PLAYLIST:Road trip\n#EXTINF:215,Artist - Song\n../a/song.flac\n\n#EXTINF:-1 tvg-name=\"x, y\",Radio\nhttps://radio.example/stream\nplain.mp3\n";
+        let playlist = parse_m3u_text(text, &base());
+        assert_eq!(playlist.name.as_deref(), Some("Road trip"));
+        assert_eq!(playlist.entries.len(), 3);
+        let expected = if cfg!(windows) {
+            PathBuf::from("C:\\Music\\a\\song.flac")
+        } else {
+            PathBuf::from("/music/a/song.flac")
+        };
+        assert_eq!(
+            playlist.entries[0].location,
+            M3uLocation::File(expected),
+            "`..` is resolved so the track id matches the scanned file"
+        );
+        assert_eq!(playlist.entries[0].title.as_deref(), Some("Artist - Song"));
+        assert_eq!(playlist.entries[0].duration_secs, Some(215));
+        assert_eq!(
+            playlist.entries[1].location,
+            M3uLocation::Url("https://radio.example/stream".into())
+        );
+        assert_eq!(
+            playlist.entries[1].title.as_deref(),
+            Some("Radio"),
+            "commas inside quoted attributes are skipped"
+        );
+        assert_eq!(playlist.entries[1].duration_secs, None, "-1 means unknown");
+        assert_eq!(
+            playlist.entries[2].title, None,
+            "a plain entry does not inherit the previous #EXTINF"
+        );
+    }
+
+    #[test]
+    fn normalizes_dot_segments_without_touching_the_disk() {
+        let cases = [
+            ("a/./b/../c.flac", "a/c.flac"),
+            ("../../x.flac", "../../x.flac"),
+            ("a/../../x.flac", "../x.flac"),
+            ("/../x.flac", "/x.flac"),
+            ("/m/lists/../a.flac", "/m/a.flac"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_lexically(Path::new(input)),
+                PathBuf::from(expected),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn understands_absolute_paths_and_file_urls() {
+        let (absolute, url) = if cfg!(windows) {
+            ("D:\\Songs\\x.mp3", "file:///D:/Songs/%E6%AD%8C.mp3")
+        } else {
+            ("/srv/songs/x.mp3", "file:///srv/songs/%E6%AD%8C.mp3")
+        };
+        let playlist = parse_m3u_text(&format!("{absolute}\n{url}\n"), &base());
+        assert_eq!(
+            playlist.entries[0].location,
+            M3uLocation::File(PathBuf::from(absolute))
+        );
+        let expected = if cfg!(windows) {
+            PathBuf::from("D:\\Songs\\歌.mp3")
+        } else {
+            PathBuf::from("/srv/songs/歌.mp3")
+        };
+        assert_eq!(playlist.entries[1].location, M3uLocation::File(expected));
+    }
+
+    #[test]
+    fn windows_relative_paths_open_on_other_systems() {
+        let playlist = parse_m3u_text("Album\\01 Intro.flac\n", &base());
+        let M3uLocation::File(path) = &playlist.entries[0].location else {
+            panic!("expected a file")
+        };
+        assert!(path.ends_with(Path::new("Album").join("01 Intro.flac")));
+        assert!(!has_url_scheme("C:\\Music\\a.mp3"));
+        assert!(has_url_scheme("rtsp://example/live"));
+    }
+
+    #[test]
+    fn picks_the_code_page_that_finds_the_files() {
+        let gbk = encoding_rs::GBK
+            .encode("周杰伦 - 稻香.mp3\n")
+            .0
+            .into_owned();
+        assert!(std::str::from_utf8(&gbk).is_err());
+        let wanted = base().join("周杰伦 - 稻香.mp3");
+        let playlist = parse_m3u_bytes(&gbk, &base(), |path| path == wanted);
+        assert_eq!(playlist.files().next(), Some(wanted.as_path()));
+
+        let latin = encoding_rs::WINDOWS_1252
+            .encode("Beyoncé - Halo.mp3\n")
+            .0
+            .into_owned();
+        let wanted = base().join("Beyoncé - Halo.mp3");
+        let playlist = parse_m3u_bytes(&latin, &base(), |path| path == wanted);
+        assert_eq!(
+            playlist.files().next(),
+            Some(wanted.as_path()),
+            "GBK would decode this too, but finds nothing"
+        );
+    }
+
+    #[test]
+    fn utf16_with_bom_is_decoded() {
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in "#EXTM3U\n歌.flac\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let playlist = parse_m3u_bytes(&bytes, &base(), |_| false);
+        assert_eq!(
+            playlist.entries[0].location,
+            M3uLocation::File(base().join("歌.flac"))
+        );
+    }
+
+    #[test]
+    fn caps_the_number_of_entries() {
+        let text = "a.mp3\n".repeat(MAX_M3U_ENTRIES + 5);
+        assert_eq!(
+            parse_m3u_text(&text, &base()).entries.len(),
+            MAX_M3U_ENTRIES
+        );
+    }
+
+    #[test]
+    fn writes_extended_m3u8_that_reads_back() {
+        let dir = base();
+        let inside = dir.join("Album").join("01.flac");
+        let outside = if cfg!(windows) {
+            PathBuf::from("E:\\Other\\02.mp3")
+        } else {
+            PathBuf::from("/other/02.mp3")
+        };
+        let text = write_m3u8(
+            "Mix\nTape",
+            &[
+                M3uWriteEntry {
+                    path: &inside,
+                    duration_ms: 214_600,
+                    artist: "A",
+                    title: "One",
+                },
+                M3uWriteEntry {
+                    path: &outside,
+                    duration_ms: 0,
+                    artist: "",
+                    title: "Two\r\nlines",
+                },
+            ],
+            Some(&dir),
+        );
+        assert!(text.starts_with("#EXTM3U\n#PLAYLIST:Mix Tape\n#EXTINF:215,A - One\n"));
+        assert!(text.contains("#EXTINF:-1,Two lines\n"));
+        let back = parse_m3u_text(&text, &dir);
+        assert_eq!(back.name.as_deref(), Some("Mix Tape"));
+        assert_eq!(
+            back.files().collect::<Vec<_>>(),
+            vec![inside.as_path(), outside.as_path()]
+        );
+        assert!(
+            !text.contains(&dir.to_string_lossy().to_string()),
+            "songs under the playlist folder are written relative"
+        );
+    }
+}

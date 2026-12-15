@@ -117,6 +117,8 @@ fn commands() -> Handler {
         local_files_cmd::local_library_cancel_scan,
         local_files_cmd::edit_local_file_tags,
         local_files_cmd::get_local_audio_info,
+        local_files_cmd::import_m3u_playlist,
+        local_files_cmd::export_playlist_m3u,
         player_cmd::release_audio_file,
         player_cmd::get_playback_audio_info,
         player_cmd::get_audio_output_format,
