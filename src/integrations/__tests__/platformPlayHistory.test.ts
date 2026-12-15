@@ -14,8 +14,10 @@ vi.mock('@/stores/auth', () => ({ AUTH_CHANGED_EVENT: 'neri:auth-changed' }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: vi.fn() }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: vi.fn() }))
 
+import { usePlayerStore } from '@/stores/player'
+import { useSettingsStore } from '@/stores/settings'
 import {
-  playHistoryPlayerState, playHistoryPort, subscribePlayHistoryAccountChanges, type PlayHistoryPlayerSource,
+  playHistoryNeedsPage, playHistoryPlayerState, playHistoryPort, subscribePlayHistoryAccountChanges, type PlayHistoryPlayerSource,
 } from '../platformPlayHistory'
 
 const changed = (target: EventTarget, platform: unknown, accountChanged?: boolean) =>
@@ -120,5 +122,22 @@ describe('playHistoryPort', () => {
     expect(invokeMock).toHaveBeenCalledWith('resolve_bili_play_history_target', expect.objectContaining({
       bvid: 'BV1xx411c7mD', hints: { title: 'Part two', legacyId: true },
     }))
+  })
+})
+
+describe('playHistoryNeedsPage', () => {
+  const video = { id: 'bilibili:BV17x411w7KC', title: 'v', artist: 'up', album: '', durationMs: 1, coverUrl: '', audioUrl: '', source: 'bilibili' }
+
+  function given(biliPlayHistorySyncEnabled: boolean, currentTrack: unknown) {
+    vi.mocked(useSettingsStore).mockReturnValue({ biliPlayHistorySyncEnabled } as never)
+    vi.mocked(usePlayerStore).mockReturnValue({ currentTrack } as never)
+    return playHistoryNeedsPage()
+  }
+
+  it('keeps the page only while a bilibili video reports its progress', () => {
+    expect(given(true, video)).toBe(true)
+    expect(given(false, video)).toBe(false)
+    expect(given(true, { ...video, id: '1', source: 'netease' })).toBe(false)
+    expect(given(true, null)).toBe(false)
   })
 })

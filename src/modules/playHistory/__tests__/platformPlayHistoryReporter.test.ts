@@ -391,6 +391,33 @@ describe('PlatformPlayHistoryReporter', () => {
     expect(target.listenedMs()).toBeNull()
   })
 
+  it('hands over only the lane of the platform the song reports to', async () => {
+    const before = reporter({ bili: true })
+    play(before, netease(1), 40_000)
+    // 网易云同步中途才开启，它的计时线从开启时算起
+    before.updateFlags({ netease: true, bili: true })
+    before.onPlayerState(netease(1), true, 40_000)
+    elapsed += 1_000
+    before.onPlayerState(netease(1), true, 41_000)
+    expect(before.listenedMs()).toBe(1_000)
+
+    const after = reporter({ netease: true, bili: true })
+    after.onPlayerState(netease(1), true, 41_000)
+    after.resumeListening(1_000)
+    elapsed += 5_000
+    after.onPlayerState(netease(1), true, 46_000)
+    after.onPlayerState(netease(2), true, 0)
+    await after.idle()
+    // 只听了 7 秒，不满足网易云的 30 秒门槛
+    expect(port.scrobbles).toEqual([])
+  })
+
+  it('has nothing to hand over for a song of a platform that is off', () => {
+    const neteaseOnly = reporter({ netease: true })
+    play(neteaseOnly, bili(), 20_000)
+    expect(neteaseOnly.listenedMs()).toBeNull()
+  })
+
   it('listening before a platform is enabled is not reported after enabling it', async () => {
     const target = reporter({ bili: true })
     play(target, netease(1), 90_000)

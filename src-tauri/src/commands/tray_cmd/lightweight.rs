@@ -34,6 +34,8 @@ enum Phase {
     Releasing,
     Dormant,
     Restoring,
+    /// 重建的页面迟迟没有报就绪：窗口交还普通的显示流程，恢复数据留到页面就绪时再释放
+    Revealed,
 }
 
 pub(super) enum Request<'a> {
@@ -61,6 +63,15 @@ impl PendingActions {
 }
 
 impl Phase {
+    /// 恢复超时：Restoring → Revealed，取出待补发的事件。会话本身留给页面读取。
+    fn reveal(&mut self, pending: &mut PendingActions) -> Option<Vec<(&'static str, Value)>> {
+        if *self != Self::Restoring {
+            return None;
+        }
+        *self = Self::Revealed;
+        Some(std::mem::take(&mut pending.events))
+    }
+
     /// 仅允许一次 Dormant → Restoring。销毁中的请求留给 Destroyed 回调处理。
     fn begin_restore(&mut self, pending: &PendingActions) -> bool {
         if *self != Self::Dormant || !pending.needs_window() {
@@ -164,6 +175,9 @@ pub struct WindowSnapshot {
     /// 前端自动同步没到期的延时任务，原样交给重建的页面接着计时
     #[serde(default)]
     sync_deadlines: serde_json::Map<String, Value>,
+    /// 前端结算统计的时刻（Unix 毫秒）。释放后的收听从这一刻、从 playback.position_ms 起算
+    #[serde(default)]
+    stats_settled_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -198,8 +212,17 @@ impl Session {
             self.snapshot.playback.position_ms,
             engine.position_ms,
             engine.speed,
-            self.started.elapsed(),
+            self.listening_elapsed(),
         )
+    }
+
+    fn listening_elapsed(&self) -> Duration {
+        self.snapshot
+            .stats_settled_at_ms
+            .and_then(|settled_at| {
+                u64::try_from(chrono::Utc::now().timestamp_millis() - settled_at).ok()
+            })
+            .map_or_else(|| self.started.elapsed(), Duration::from_millis)
     }
 }
 
@@ -277,10 +300,10 @@ pub fn release_main_window(
     playback_state: PlaybackStateInput,
     stats: Option<stats_cmd::PlaybackSessionInput>,
     shortcuts: HashMap<String, String>,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     super::require_window(&window, main_window::LABEL)?;
     if !can_release(&app, &window) {
-        return Ok(());
+        return Ok(false);
     }
     let bounds = Bounds::capture(&window);
     let shortcuts = shortcuts
@@ -293,7 +316,7 @@ pub fn release_main_window(
     {
         let mut slot = SESSION.lock();
         if slot.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         *slot = Some(Session {
             phase: Phase::Releasing,
@@ -312,7 +335,7 @@ pub fn release_main_window(
     }
     super::release_hidden_popup(&app);
     log::info!(target: "tray", "released the main window");
-    Ok(())
+    Ok(true)
 }
 
 /// 最后一个窗口销毁引起的自动退出由事件循环拦截。销毁途中到达的打开请求在这里补办。
@@ -342,6 +365,13 @@ pub(super) fn request(app: &AppHandle, request: Request<'_>) -> bool {
         let Some(session) = guard.as_mut() else {
             return false;
         };
+        if session.phase == Phase::Revealed {
+            // 窗口已经交还普通流程；记下用户打开过，页面读取恢复数据时按可见处理
+            if matches!(request, Request::Show) {
+                session.pending.show_window = true;
+            }
+            return false;
+        }
         session.pending.push(request);
         session.phase.begin_restore(&session.pending)
     };
@@ -412,14 +442,22 @@ fn finish_when_stuck(app: AppHandle, epoch: u64) {
             if RESTORE_EPOCH.load(Ordering::Acquire) != epoch {
                 return;
             }
-            if let Some(session) = take_restoring() {
-                log::warn!(
-                    target: "tray",
-                    "restored page not ready after {}s, handing the window back",
-                    MAIN_WINDOW_REVEAL_TIMEOUT.as_secs(),
-                );
-                deliver(&app, session);
-            }
+            let pending = {
+                let mut guard = SESSION.lock();
+                let Some(session) = guard.as_mut() else {
+                    return;
+                };
+                let Some(events) = session.phase.reveal(&mut session.pending) else {
+                    return;
+                };
+                (session.pending.show_window, events)
+            };
+            log::warn!(
+                target: "tray",
+                "restored page not ready after {}s, handing the window back",
+                MAIN_WINDOW_REVEAL_TIMEOUT.as_secs(),
+            );
+            deliver(&app, pending.0, pending.1);
         });
     if let Err(error) = spawned {
         log::warn!(target: "tray", "could not start the restore reveal timer: {error}");
@@ -541,17 +579,11 @@ async fn save_long_form_bookmark(track: Value, engine: &EngineState) {
     }
 }
 
-fn take_restoring() -> Option<Session> {
-    SESSION
-        .lock()
-        .take_if(|session| session.phase == Phase::Restoring)
-}
-
-fn deliver(app: &AppHandle, session: Session) {
-    if session.pending.show_window {
+fn deliver(app: &AppHandle, show_window: bool, events: Vec<(&'static str, Value)>) {
+    if show_window {
         super::show_main_window(app);
     }
-    for (name, payload) in session.pending.events {
+    for (name, payload) in events {
         if let Err(error) = app.emit_to(main_window::LABEL, name, payload) {
             log::warn!(target: "tray", "could not replay {name}: {error}");
         }
@@ -559,8 +591,13 @@ fn deliver(app: &AppHandle, session: Session) {
 }
 
 pub fn ready(app: &AppHandle) {
-    if let Some(session) = take_restoring() {
-        deliver(app, session);
+    let session = SESSION
+        .lock()
+        .take_if(|session| matches!(session.phase, Phase::Restoring | Phase::Revealed));
+    if let Some(session) = session {
+        // 超时交还时已经显示过窗口、补发过事件
+        let show_window = session.phase == Phase::Restoring && session.pending.show_window;
+        deliver(app, show_window, session.pending.events);
     }
 }
 
@@ -604,6 +641,25 @@ mod tests {
             pending.events,
             [("media:next", Value::Null), ("media:pause", Value::Null)]
         );
+    }
+
+    #[test]
+    fn a_restore_timeout_replays_events_once_and_keeps_the_session() {
+        let mut phase = Phase::Restoring;
+        let mut pending = PendingActions::default();
+        pending.push(Request::Show);
+        pending.push(Request::Event("media:next", &Value::Null));
+        assert_eq!(
+            phase.reveal(&mut pending),
+            Some(vec![("media:next", Value::Null)])
+        );
+        assert_eq!(phase, Phase::Revealed);
+        // 打开请求仍记着，页面读取恢复数据时按可见处理
+        assert!(pending.show_window);
+        assert!(pending.events.is_empty());
+        assert_eq!(phase.reveal(&mut pending), None);
+        assert!(!phase.begin_restore(&pending));
+        assert_eq!(Phase::Dormant.reveal(&mut pending), None);
     }
 
     #[test]

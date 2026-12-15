@@ -15,7 +15,7 @@ import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge, quitApp } from '@/integrations/tray'
-import { installPlatformPlayHistorySync, playHistoryListenedMs } from '@/integrations/platformPlayHistory'
+import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
 import { preloadedUserData } from '@/modules/persistence/userData'
@@ -98,6 +98,7 @@ const lightweightMode = useLightweightMode({
   view: () => ({ route: route.fullPath, nowPlaying: isNowPlayingOpen.value }),
   playHistoryListenedMs,
   syncDeadlines: () => autoSyncTimers.deadlines(),
+  playHistoryNeedsPage,
 })
 // 静音前的音量，取消静音时还原
 let volumeBeforeMute = 0.5

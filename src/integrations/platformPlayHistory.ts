@@ -7,6 +7,7 @@ import type { TrackInfo } from '@/types/track'
 import { biliSubtitleHints } from '@/modules/lyrics/biliSubtitle'
 import {
   PlatformPlayHistoryReporter,
+  platformPlayHistoryTarget,
   resolveBiliPlayHistoryTarget,
   watchPlatformPlayHistory,
   type BiliPlayHistoryTarget,
@@ -60,6 +61,15 @@ let activeReporter: PlatformPlayHistoryReporter | null = null
 /** 轻量模式释放页面前读取当前这首已累计的收听，没有开启同步时为 null */
 export function playHistoryListenedMs(): number | null {
   return activeReporter?.listenedMs() ?? null
+}
+
+/**
+ * B 站进度心跳只在页面里定时发送，当前歌曲要往 B 站上报时轻量模式保留页面。
+ * 只读响应式的设置和当前曲目，释放条件随之重新计算
+ */
+export function playHistoryNeedsPage(): boolean {
+  const track = usePlayerStore().currentTrack
+  return useSettingsStore().biliPlayHistorySyncEnabled && !!track && platformPlayHistoryTarget(track)?.platform === 'bili'
 }
 
 /**

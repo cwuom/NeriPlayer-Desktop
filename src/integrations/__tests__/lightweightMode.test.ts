@@ -24,10 +24,11 @@ const player = reactive({
 const playHistory = { listenedMs: null as number | null }
 const downloads = reactive({ runningDownloadCount: 0 })
 const stats = {
-  flushFinal: vi.fn(),
-  msUntilPlayCount: () => null,
-  traySession: () => null,
+  handOffToTray: vi.fn(() => ({ saved: Promise.resolve(), msUntilPlayCount: 5_000, session: null })),
+  resumeAfterTrayHandOff: vi.fn(),
 }
+const listenTogether = reactive({ isInSession: false })
+const playHistoryPage = reactive({ needed: false })
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }))
@@ -37,7 +38,7 @@ vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
 vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => stats }))
 vi.mock('@/stores/download', () => ({ useDownloadStore: () => downloads }))
 vi.mock('@/stores/lan', () => ({ useLanStore: () => ({ active: false, starting: false }) }))
-vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({ roomId: null }) }))
+vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => listenTogether }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ loggingIn: null }) }))
 vi.mock('@/stores/sync', () => ({ useSyncStore: () => ({ isSyncing: false }) }))
 vi.mock('@/stores/update', () => ({ useUpdateStore: () => ({ busy: false }) }))
@@ -55,6 +56,8 @@ describe('lightweight tray mode', () => {
     settings.rememberLongFormProgress = false
     player.flushForTray.mockResolvedValue({ queue: null })
     player.pageNeeded = false
+    listenTogether.isInSession = false
+    playHistoryPage.needed = false
     playHistory.listenedMs = null
     downloads.runningDownloadCount = 0
     scope = effectScope()
@@ -62,6 +65,7 @@ describe('lightweight tray mode', () => {
       view: () => ({ route: '/library', nowPlaying: false }),
       playHistoryListenedMs: () => playHistory.listenedMs,
       syncDeadlines: () => ({ historyBatch: 1_234 }),
+      playHistoryNeedsPage: () => playHistoryPage.needed,
     }))!
   })
 
@@ -110,12 +114,41 @@ describe('lightweight tray mode', () => {
     settings.persistNow.mockReturnValueOnce(new Promise(resolve => { finishSave = resolve }))
     mode.enterTray()
     await settle()
-    expect(stats.flushFinal).toHaveBeenCalledOnce()
     mode.cancelRelease()
     await nextTick()
     finishSave(true)
     await settle()
+    expect(stats.handOffToTray).not.toHaveBeenCalled()
     expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('gives the listening back to the page when the release is cancelled or refused', async () => {
+    let finishStats!: () => void
+    stats.handOffToTray.mockReturnValueOnce({
+      saved: new Promise<void>(resolve => { finishStats = resolve }), msUntilPlayCount: 5_000, session: null,
+    })
+    mode.enterTray()
+    await settle()
+    mode.cancelRelease()
+    await nextTick()
+    finishStats()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(stats.resumeAfterTrayHandOff).toHaveBeenCalledOnce()
+
+    invoke.mockResolvedValueOnce(false)
+    mode.enterTray()
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+    expect(stats.resumeAfterTrayHandOff).toHaveBeenCalledTimes(2)
+
+    invoke.mockResolvedValueOnce(true)
+    mode.cancelRelease()
+    await nextTick()
+    mode.enterTray()
+    await settle()
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(stats.resumeAfterTrayHandOff).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the original page if the settings or queue could not be saved', async () => {
@@ -159,6 +192,19 @@ describe('lightweight tray mode', () => {
     expect(invoke).toHaveBeenCalledOnce()
   })
 
+  it('keeps the page while Bilibili history or a Listen Together connection needs it', async () => {
+    playHistoryPage.needed = true
+    listenTogether.isInSession = true
+    mode.enterTray()
+    await settle()
+    playHistoryPage.needed = false
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    listenTogether.isInSession = false
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
   it('hands platform listening, pending syncs and the long-form track to the native side', async () => {
     playHistory.listenedMs = 42_000
     settings.rememberLongFormProgress = true
@@ -169,6 +215,8 @@ describe('lightweight tray mode', () => {
         playHistoryListenedMs: 42_000,
         longFormTrack: player.currentTrack,
         syncDeadlines: { historyBatch: 1_234 },
+        msUntilPlayCount: 5_000,
+        statsSettledAtMs: expect.any(Number),
       }),
     }))
   })

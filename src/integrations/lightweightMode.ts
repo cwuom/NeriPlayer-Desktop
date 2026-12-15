@@ -32,6 +32,8 @@ export interface LightweightModeSources {
   playHistoryListenedMs: () => number | null
   /** 自动同步没到期的延时任务。页面释放后计时器随之消失，交给原生端带到重建的页面 */
   syncDeadlines: () => AutoSyncDeadlines
+  /** B 站听歌记录的进度心跳只在页面里发送 */
+  playHistoryNeedsPage: () => boolean
 }
 
 function globalShortcutActions() {
@@ -48,17 +50,18 @@ function globalShortcutActions() {
   return actions
 }
 
-function needsPlaybackController() {
+function needsPlaybackController(sources: LightweightModeSources) {
   const settings = useSettingsStore()
   const player = usePlayerStore()
   if (player.isLoadingAudio || player.sleepTimerMode || player.heartbeatSearching) return true
   // 起播看门狗、B 站自动跳过只在页面里运行
-  if (player.needsPageForPlayback()) return true
+  if (player.needsPageForPlayback() || sources.playHistoryNeedsPage()) return true
   // 删除当前队列项后，选中项已经改变，原生引擎可能还在播放上一首。
   const track = player.currentTrack
   if (player.isPlaying && track && player.loadedPlaybackTrackKey !== loadedPlaybackTrackKey(track)) return true
   if (desktopLyricsOpen.value || (isMacPlatform && settings.showMenuBarLyrics)) return true
-  return !!useListenTogetherStore().roomId || useLanStore().active || useLanStore().starting
+  // 建房、加入房间的请求还在途时 roomId 仍为空，连接中也要保留页面
+  return useListenTogetherStore().isInSession || useLanStore().active || useLanStore().starting
 }
 
 function hasPendingTasks() {
@@ -77,27 +80,37 @@ async function releaseWindow(sources: LightweightModeSources, cancelled: () => b
   const [settingsSaved, playbackState] = await Promise.all([
     settings.persistNow(),
     player.flushForTray(),
-    stats.flushFinal(),
   ])
   if (cancelled()) return false
   if (!settingsSaved || !playbackState) return true
   // 保存期间开始了新的播放请求：起播状态变化会让 watch 重新安排释放
   if (player.playbackGenerationFloor() !== generation) return false
 
+  // 统计结算、播放进度和听歌记录在同一时刻取值，原生端从这一刻接着算收听
+  const handOff = stats.handOffToTray()
   const snapshot: TrayWindowSnapshot = {
     ...sources.view(),
     playback: player.trayPlaybackState(),
-    msUntilPlayCount: stats.msUntilPlayCount(),
+    msUntilPlayCount: handOff.msUntilPlayCount,
+    statsSettledAtMs: Date.now(),
     playHistoryListenedMs: sources.playHistoryListenedMs(),
     syncDeadlines: sources.syncDeadlines(),
     longFormTrack: settings.rememberLongFormProgress ? player.currentTrack : null,
   }
-  await invoke('release_main_window', {
-    snapshot,
-    playbackState,
-    stats: stats.traySession(),
-    shortcuts: globalShortcutActions(),
-  })
+  let released = false
+  try {
+    await handOff.saved
+    if (cancelled()) return false
+    released = await invoke<boolean>('release_main_window', {
+      snapshot,
+      playbackState,
+      stats: handOff.session,
+      shortcuts: globalShortcutActions(),
+    })
+  } finally {
+    // 没有释放（取消或原生端拒绝）时，这段收听仍由页面结算
+    if (!released) stats.resumeAfterTrayHandOff()
+  }
   return false
 }
 
@@ -116,7 +129,7 @@ export function useLightweightMode(sources: LightweightModeSources) {
 
   function canRelease() {
     if (!inTray.value || !settings.closeToTray || !settings.lightweightMode) return false
-    return !needsPlaybackController() && !hasPendingTasks()
+    return !needsPlaybackController(sources) && !hasPendingTasks()
   }
 
   if (preloadedUserData()?.trayRestore?.hidden) enterTray()

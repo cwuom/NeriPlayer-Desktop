@@ -190,7 +190,12 @@ export function biliAutoSkipMayApply(
 ): boolean {
   if (!isBiliVideoSkipTrack(track)) return false
   if (sponsorBlockEnabled) return true
-  return intervalsForBiliVideoSkipPlayback(rules, target, resolveBiliVideoSkipCid(track), resolveBiliVideoSkipBvid(track)).length > 0
+  const cid = resolveBiliVideoSkipCid(track), bvid = resolveBiliVideoSkipBvid(track)
+  // 只有 BV 号的整视频要等查出分 P 才知道用哪条规则：查询期间同一视频任一分 P 有区间都可能生效
+  if (cid === null && bvid && !normalizeBiliVideoSkipTarget(target)) {
+    return rules.some(rule => rule.bvid === bvid && !rule.isDeleted && rule.intervals.length > 0)
+  }
+  return intervalsForBiliVideoSkipPlayback(rules, target, cid, bvid).length > 0
 }
 
 export class BiliVideoSkipTracker {

@@ -120,7 +120,7 @@ describe('trayPlayHistoryResumeMs', () => {
   function restore(listened: number | null): TrayRestore {
     return {
       snapshot: {
-        route: '/', nowPlaying: false, msUntilPlayCount: null, playHistoryListenedMs: listened, longFormTrack: null, syncDeadlines: {},
+        route: '/', nowPlaying: false, msUntilPlayCount: null, statsSettledAtMs: 0, playHistoryListenedMs: listened, longFormTrack: null, syncDeadlines: {},
         playback: { trackKey: 'k' } as TrayRestore['snapshot']['playback'],
       },
       loadedGeneration: 1, positionMs: 0, durationMs: 0, isPlaying: true, ended: false, elapsedMs: 15_000, hidden: true,

@@ -121,6 +121,7 @@ export async function resolveBiliPlayHistoryTarget(
 class Lane {
   private readonly tracker: PlatformPlayReportTracker<TrackInfo>
   private lastSongKey: string | null = null
+  private song: TrackInfo | null = null
   private lastPlaying = false
   private started = false
 
@@ -135,6 +136,7 @@ class Lane {
     const songChanged = !this.started || key !== this.lastSongKey
     events.push(...this.tracker.onSongChanged(song))
     this.lastSongKey = key
+    this.song = song
     if (playing !== this.lastPlaying) events.push(...this.tracker.onPlayingChanged(playing))
     this.lastPlaying = playing
     this.started = true
@@ -145,6 +147,11 @@ class Lane {
 
   listenedMs(): number {
     return this.tracker.listenedSoFar()
+  }
+
+  /** 当前歌曲所属平台；只有这个平台的计时线会上报它 */
+  songPlatform(): Platform | null {
+    return this.song && (platformPlayHistoryTarget(this.song)?.platform ?? null)
   }
 
   resume(listenedMs: number): void {
@@ -220,19 +227,24 @@ export class PlatformPlayHistoryReporter {
     bili.forEach(event => this.dispatchBili(event))
   }
 
-  /** 轻量模式释放页面前交给原生端暂存；同一首歌只属于一个平台，取开启的计时线里最长的一条 */
+  /**
+   * 轻量模式释放页面前交给原生端暂存。只读当前歌曲所属平台的计时线：
+   * 各平台开启的时刻可能不同，别的计时线的时长不能算到它头上
+   */
   listenedMs(): number | null {
-    const lanes = this.enabledPlatforms().map(platform => this.lanes[platform].listenedMs())
-    return lanes.length ? Math.max(...lanes) : null
+    const platform = this.reportingPlatform()
+    return platform ? this.lanes[platform].listenedMs() : null
   }
 
   /** 页面重建后接回当前这首在释放前和释放期间的收听，曲终时照常判断是否上报 */
   resumeListening(listenedMs: number): void {
-    for (const platform of this.enabledPlatforms()) this.lanes[platform].resume(listenedMs)
+    const platform = this.reportingPlatform()
+    if (platform) this.lanes[platform].resume(listenedMs)
   }
 
-  private enabledPlatforms(): Platform[] {
-    return this.closed ? [] : PLATFORMS.filter(platform => this.flags[platform])
+  private reportingPlatform(): Platform | null {
+    if (this.closed) return null
+    return PLATFORMS.find(platform => this.flags[platform] && this.lanes[platform].songPlatform() === platform) ?? null
   }
 
   /** 开关全部关闭时调用：正在等待的请求和排队中的请求都直接放弃（对齐 Android 取消消费者协程） */

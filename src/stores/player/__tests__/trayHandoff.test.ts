@@ -70,7 +70,7 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
 
 function restoreOf(playback: TrayPlaybackState, overrides: Partial<TrayRestore> = {}): TrayRestore {
   return {
-    snapshot: { route: '/', nowPlaying: false, playback, msUntilPlayCount: null, playHistoryListenedMs: null, longFormTrack: null, syncDeadlines: {} },
+    snapshot: { route: '/', nowPlaying: false, playback, msUntilPlayCount: null, statsSettledAtMs: 0, playHistoryListenedMs: null, longFormTrack: null, syncDeadlines: {} },
     loadedGeneration: playback.generation,
     positionMs: 90_000,
     durationMs: 200_000,

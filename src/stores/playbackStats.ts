@@ -75,6 +75,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
   let attachGeneration = 0
   let refreshSequence = 0
   let flushTimer: ReturnType<typeof setInterval> | null = null
+  // 轻量模式交给原生端之后，页面销毁前不再结算，同一段收听不会计入两次
+  let handedOffToTray = false
 
   async function submit(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null) {
     if (!snapshot) return
@@ -154,7 +156,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
     // 周期落盘：崩溃或强杀最多只丢一个窗口的收听时长
     flushTimer = setInterval(() => {
-      if (tracker.shouldFlushPeriodically()) {
+      if (!handedOffToTray && tracker.shouldFlushPeriodically()) {
         void submit(tracker.flushPeriodic())
       }
     }, PLAYBACK_STATS_PERIODIC_FLUSH_MS)
@@ -202,14 +204,27 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
   /// 退出前结算，由 App 的关闭流程 await，比 beforeunload 里的 fire-and-forget 可靠
   async function flushFinal() {
-    await submit(tracker.flushFinal())
+    if (!handedOffToTray) await submit(tracker.flushFinal())
   }
 
-  function traySession() {
+  /**
+   * 轻量模式释放页面：结算到此刻，之后的收听由原生端从同一时刻接着算。
+   * saved 在入库后完成；页面没有被释放时调用 resumeAfterTrayHandOff
+   */
+  function handOffToTray() {
+    const saved = submit(tracker.flushFinal())
+    handedOffToTray = true
     const player = usePlayerStore()
-    const current = toTracked(player.currentTrack)
-    if (!current || !player.isPlaying) return null
-    return { track: toBackendTrack(current.track), localPlaylistId: current.localPlaylistId }
+    const current = player.isPlaying ? toTracked(player.currentTrack) : null
+    return {
+      saved,
+      msUntilPlayCount: tracker.msUntilPlayCount(),
+      session: current && { track: toBackendTrack(current.track), localPlaylistId: current.localPlaylistId },
+    }
+  }
+
+  function resumeAfterTrayHandOff() {
+    handedOffToTray = false
   }
 
   async function clearAll() {
@@ -234,8 +249,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     refresh,
     flushAndRefresh,
     flushFinal,
-    traySession,
-    msUntilPlayCount: () => tracker.msUntilPlayCount(),
+    handOffToTray,
+    resumeAfterTrayHandOff,
     clearAll,
     removeTracks,
   }

@@ -35,6 +35,8 @@ export interface TrayWindowSnapshot {
   playback: TrayPlaybackState
   msUntilPlayCount: number | null
   /** 平台听歌记录在释放前已累计的收听时长 */
+  /** 释放前结算统计的时刻（Unix 毫秒），原生端从这一刻起计收听 */
+  statsSettledAtMs: number
   playHistoryListenedMs: number | null
   /** 自动同步没到期的延时任务，重建后接着计时 */
   syncDeadlines: AutoSyncDeadlines
