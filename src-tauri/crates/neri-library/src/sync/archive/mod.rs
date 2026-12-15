@@ -22,6 +22,8 @@ const MAX_METADATA_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RECORDS: u64 = 131_072;
 const MAX_PARALLEL_DOWNLOADS: usize = 4;
 const LEGACY_CANDIDATES: &str = "_legacyLyricCandidates";
+/// Android 把「不喜欢」名单直接放在清单头里，没有对应的记录类型
+const HEADER_LISTS: [&str; 2] = ["dislikeEntries", "dislikeDeletions"];
 
 #[derive(Clone, PartialEq, Message, serde::Serialize, serde::Deserialize)]
 struct ObjectRef {
@@ -266,12 +268,10 @@ fn validate_original(value: &OriginalManifest) -> AppResult<()> {
         return Err(invalid("retained metadata exceeds 32 MiB budget"));
     }
     let header = wire::decode("data", &value.header)?;
-    if header
-        .as_object()
-        .unwrap()
-        .values()
-        .any(|value| value.as_array().is_some_and(|items| !items.is_empty()))
-    {
+    if header.as_object().unwrap().iter().any(|(name, value)| {
+        !HEADER_LISTS.contains(&name.as_str())
+            && value.as_array().is_some_and(|items| !items.is_empty())
+    }) {
         return Err(invalid("manifest embeds unexpected records"));
     }
     Ok(())
@@ -927,7 +927,8 @@ pub fn prepare(data: &SyncData, publication_id: Option<String>) -> AppResult<Pre
                 | "lyricOverrides"
                 | "playlistUsageDeletions"
                 | LEGACY_CANDIDATES
-        ) {
+        ) && !HEADER_LISTS.contains(&key.as_str())
+        {
             return Err(invalid("unsupported future metadata cannot be rewritten"));
         }
     }
@@ -958,8 +959,8 @@ pub fn prepare(data: &SyncData, publication_id: Option<String>) -> AppResult<Pre
     let main_original = tree(&raw, 3, &mut v3_objects)?;
     let legacy_original = tree(&legacy, 3, &mut v3_objects)?;
     let mut header = serde_json::to_value(&data).map_err(|e| invalid(&e.to_string()))?;
-    for value in header.as_object_mut().unwrap().values_mut() {
-        if value.is_array() {
+    for (name, value) in header.as_object_mut().unwrap() {
+        if value.is_array() && !HEADER_LISTS.contains(&name.as_str()) {
             *value = Value::Array(Vec::new());
         }
     }
@@ -1674,6 +1675,73 @@ mod tests {
                 reread.data.playback_stat_buckets[0].name,
                 "different historical metadata"
             );
+        }
+    }
+
+    /// 夹具由 Android 编码器生成：名单放在清单头里，等于默认值的字段不会写出
+    #[tokio::test]
+    async fn android_dislike_lists_survive_reading_and_republishing() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/sync/archive/fixtures/v4-dislikes");
+        let entries = serde_json::json!([
+            {"key":"artist:逃跑计划","kind":"ARTIST","suppressCount":null,"suppressUsed":0,"blockUntilMs":null,"permanent":true,"createdAtMs":1_764_000_000_000_i64,"updatedAtMs":1_764_000_000_500_i64,"title":"逃跑计划","subtitle":"歌手"},
+            {"key":"netease:1","kind":"SONG","suppressCount":0,"suppressUsed":0,"blockUntilMs":null,"permanent":false,"createdAtMs":1_764_000_001_000_i64,"updatedAtMs":1_764_000_001_000_i64,"title":null,"subtitle":null},
+            {"key":"netease:2","kind":"SONG","suppressCount":4,"suppressUsed":2,"blockUntilMs":1_764_900_000_000_i64,"permanent":false,"createdAtMs":1_764_000_002_000_i64,"updatedAtMs":1_764_000_003_000_i64,"title":"夜空中最亮的星","subtitle":null},
+        ]);
+        let deletions = serde_json::json!([
+            {"key":"artist:旧歌手","kind":"ARTIST","deletedAt":1_764_000_004_000_i64},
+            {"key":"netease:3","kind":"SONG","deletedAt":1_764_000_005_000_i64},
+        ]);
+        let assert_lists = |data: &SyncData| {
+            assert_eq!(data.extensions["dislikeEntries"], entries);
+            assert_eq!(data.extensions["dislikeDeletions"], deletions);
+        };
+
+        let manifest = std::fs::read(directory.join(MANIFEST_FILE)).unwrap();
+        let remote = load(&manifest, |path| {
+            std::future::ready(
+                std::fs::read(directory.join(path)).map_err(|error| invalid(&error.to_string())),
+            )
+        })
+        .await
+        .unwrap()
+        .data;
+        assert_lists(&remote);
+
+        // 桌面端自己没有名单，合并后既不能丢条目，也不能因为顺序不同反复上传
+        let merged = crate::sync::merge::three_way_merge(
+            &SyncData::default(),
+            &remote,
+            0,
+            &Default::default(),
+        );
+        assert_lists(&merged);
+        assert_eq!(merged.extensions, remote.extensions);
+
+        let republished = prepare(&merged, None).unwrap();
+        let reread = load(&republished.content, |path| {
+            std::future::ready(
+                republished
+                    .objects
+                    .get(&path)
+                    .cloned()
+                    .ok_or_else(|| invalid("missing object")),
+            )
+        })
+        .await
+        .unwrap();
+        assert_lists(&reread.data);
+
+        for name in ["legacy.bin", "legacy.json"] {
+            let content = std::fs::read(directory.join(name)).unwrap();
+            let legacy = crate::sync::serializer::deserialize(&content).unwrap();
+            let merged = crate::sync::merge::three_way_merge(
+                &SyncData::default(),
+                &legacy,
+                0,
+                &Default::default(),
+            );
+            assert_lists(&merged);
         }
     }
 

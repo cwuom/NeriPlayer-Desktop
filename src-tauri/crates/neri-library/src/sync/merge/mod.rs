@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::models::*;
 
 // 按数据域拆分的子模块，通过 `use super::*` 共享模型与公共工具
+mod dislikes;
 mod equality;
 mod extensions;
 mod favorites;
@@ -12,6 +13,7 @@ mod playlists;
 mod recent;
 mod songs;
 mod stats;
+use dislikes::converge_dislikes;
 pub use equality::has_data_changed;
 use extensions::*;
 pub use extensions::{record_local_playlist_play, record_playlist_open};

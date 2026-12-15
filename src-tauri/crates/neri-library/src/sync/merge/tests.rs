@@ -1574,3 +1574,148 @@ fn hourly_only_changes_trigger_an_upload_and_dirty_rows_do_not() {
         })
     ));
 }
+
+fn dislike_extensions(
+    entries: serde_json::Value,
+    deletions: serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        ("dislikeEntries".into(), entries),
+        ("dislikeDeletions".into(), deletions),
+    ])
+}
+
+fn dislike_keys(extensions: &serde_json::Map<String, serde_json::Value>) -> Vec<&str> {
+    extensions["dislikeEntries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["key"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn dislike_lists_converge_in_both_directions_like_android() {
+    let local = dislike_extensions(
+        serde_json::json!([
+            {"key":"1","kind":"SONG","suppressCount":4,"suppressUsed":3,"createdAtMs":1,"updatedAtMs":10,"title":"a"},
+            {"key":"2","kind":"SONG","createdAtMs":5,"updatedAtMs":5},
+            {"key":"3","kind":"SONG","createdAtMs":6,"updatedAtMs":30},
+            {"key":" ","kind":"SONG","createdAtMs":7},
+            {"key":"4","kind":"ALBUM","createdAtMs":7},
+        ]),
+        serde_json::json!([{"key":"9","kind":"ARTIST","deletedAt":1}]),
+    );
+    let remote = dislike_extensions(
+        serde_json::json!([
+            {"key":"1","kind":"SONG","suppressCount":4,"suppressUsed":1,"createdAtMs":1,"updatedAtMs":10,"title":"b"},
+            {"key":"1","kind":"ARTIST","permanent":true,"createdAtMs":9},
+        ]),
+        serde_json::json!([
+            {"key":"2","kind":"SONG","deletedAt":6},
+            {"key":"3","kind":"SONG","deletedAt":29},
+            {"key":"9","kind":"ARTIST","deletedAt":8},
+        ]),
+    );
+    let merged = merge_extensions(&local, &remote);
+    assert_eq!(merged, merge_extensions(&remote, &local));
+    assert_eq!(merged, merge_extensions(&merged, &merged));
+    assert_eq!(
+        merged["dislikeEntries"],
+        serde_json::json!([
+            {"key":"1","kind":"ARTIST","suppressCount":null,"suppressUsed":0,"blockUntilMs":null,"permanent":true,"createdAtMs":9,"updatedAtMs":0,"title":null,"subtitle":null},
+            {"key":"1","kind":"SONG","suppressCount":4,"suppressUsed":3,"blockUntilMs":null,"permanent":false,"createdAtMs":1,"updatedAtMs":10,"title":"b","subtitle":null},
+            {"key":"3","kind":"SONG","suppressCount":null,"suppressUsed":0,"blockUntilMs":null,"permanent":false,"createdAtMs":6,"updatedAtMs":30,"title":null,"subtitle":null},
+        ])
+    );
+    // 比墓碑更新的条目会重新生效，对应的旧墓碑随之清除
+    assert_eq!(
+        merged["dislikeDeletions"],
+        serde_json::json!([
+            {"key":"9","kind":"ARTIST","deletedAt":8},
+            {"key":"2","kind":"SONG","deletedAt":6},
+        ])
+    );
+}
+
+#[test]
+fn dislike_revisions_prefer_the_newer_policy_over_a_larger_counter() {
+    let older = dislike_extensions(
+        serde_json::json!([{"key":"1","kind":"SONG","suppressCount":9,"suppressUsed":8,"createdAtMs":1,"updatedAtMs":10,"title":"old"}]),
+        serde_json::json!([]),
+    );
+    let newer = dislike_extensions(
+        serde_json::json!([{"key":"1","kind":"SONG","suppressCount":2,"suppressUsed":0,"createdAtMs":1,"updatedAtMs":11}]),
+        serde_json::json!([]),
+    );
+    let merged = merge_extensions(&older, &newer);
+    let entry = &merged["dislikeEntries"][0];
+    assert_eq!(entry["suppressCount"], 2);
+    assert_eq!(entry["suppressUsed"], 0);
+    assert!(entry["title"].is_null());
+}
+
+#[test]
+fn dislike_list_over_capacity_evicts_the_oldest_entries_with_tombstones() {
+    let entries: Vec<_> = (1..=1_002)
+        .map(|index| serde_json::json!({"key": format!("{index}"), "kind": "SONG", "createdAtMs": index}))
+        .collect();
+    let merged = merge_extensions(
+        &dislike_extensions(serde_json::json!(entries), serde_json::json!([])),
+        &serde_json::Map::new(),
+    );
+    let keys = dislike_keys(&merged);
+    assert_eq!(keys.len(), 1_000);
+    assert_eq!(keys.first(), Some(&"3"));
+    assert_eq!(
+        merged["dislikeDeletions"],
+        serde_json::json!([
+            {"key":"1","kind":"SONG","deletedAt":2},
+            {"key":"2","kind":"SONG","deletedAt":3},
+        ])
+    );
+}
+
+#[test]
+fn dislike_tombstones_over_capacity_keep_those_the_merge_still_needs() {
+    let deletions: Vec<_> = (1..=2_100)
+        .map(|index| serde_json::json!({"key": format!("{index}"), "kind": "SONG", "deletedAt": 1_000 + index}))
+        .collect();
+    let merged = merge_extensions(
+        &dislike_extensions(
+            serde_json::json!([{"key":"1","kind":"SONG","createdAtMs":1}]),
+            serde_json::json!([]),
+        ),
+        &dislike_extensions(serde_json::json!([]), serde_json::json!(deletions)),
+    );
+    assert!(dislike_keys(&merged).is_empty());
+    let kept = merged["dislikeDeletions"].as_array().unwrap();
+    assert_eq!(kept.len(), 2_000);
+    let has = |key: &str| kept.iter().any(|deletion| deletion["key"] == key);
+    // "1" 是最旧的墓碑，但本机还留着这条，不能先被裁掉
+    assert!(has("1") && has("102"));
+    assert!(!has("2") && !has("101"));
+}
+
+#[test]
+fn dislike_order_follows_android_utf16_comparison() {
+    // U+FF01 的码点小于 emoji，但 emoji 的首个代理项 U+D83D 更小
+    let merged = merge_extensions(
+        &dislike_extensions(
+            serde_json::json!([{"key":"！","kind":"SONG"}, {"key":"😀","kind":"SONG"}]),
+            serde_json::json!([]),
+        ),
+        &serde_json::Map::new(),
+    );
+    assert_eq!(dislike_keys(&merged), ["😀", "！"]);
+}
+
+#[test]
+fn unreadable_dislike_lists_are_left_for_the_archive_to_reject() {
+    let broken = serde_json::json!([{"key":"1","kind":"SONG","suppressUsed":"x"}]);
+    let merged = merge_extensions(
+        &dislike_extensions(broken.clone(), serde_json::json!([])),
+        &serde_json::Map::new(),
+    );
+    assert_eq!(merged["dislikeEntries"], broken);
+}

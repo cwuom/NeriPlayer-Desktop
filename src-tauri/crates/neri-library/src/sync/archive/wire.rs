@@ -4,6 +4,7 @@ use neri_common::error::{AppError, AppResult};
 
 pub(super) const MAX_RECORD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DECODED_OBJECTS: usize = 131_072;
+const DISLIKE_KIND_SONG: &str = "SONG";
 
 pub(super) fn invalid(message: &str) -> AppError {
     AppError::Other(format!("Sync archive: {message}"))
@@ -126,6 +127,7 @@ pub(super) fn field(output: &mut Vec<u8>, key: u64, body: &[u8]) {
 #[derive(Clone, Copy)]
 enum Kind {
     Int,
+    OptionalInt,
     Bool,
     OptionalBool,
     Text,
@@ -159,6 +161,8 @@ fn schema(context: &str) -> AppResult<Schema> {
             ("biliVideoSkipRules", List("skip")),
             ("lyricOverrides", List("song")),
             ("playlistUsageDeletions", List("usageDeletion")),
+            ("dislikeEntries", List("dislike")),
+            ("dislikeDeletions", List("dislikeDeletion")),
         ],
         "playlist" => &[
             ("id", Int),
@@ -356,6 +360,19 @@ fn schema(context: &str) -> AppResult<Schema> {
             ("deletionTokens", List("token")),
             ("deletedAt", Int),
         ],
+        "dislike" => &[
+            ("key", Text),
+            ("kind", Text),
+            ("suppressCount", OptionalInt),
+            ("suppressUsed", Int),
+            ("blockUntilMs", OptionalInt),
+            ("permanent", Bool),
+            ("createdAtMs", Int),
+            ("updatedAtMs", Int),
+            ("title", OptionalText),
+            ("subtitle", OptionalText),
+        ],
+        "dislikeDeletion" => &[("key", Text), ("kind", Text), ("deletedAt", Int)],
         _ => return Err(invalid("unknown record schema")),
     })
 }
@@ -380,6 +397,7 @@ fn narrow_integer(context: &str, name: &str) -> bool {
             | ("shard", "playCount")
             | ("hour", "localHour")
             | ("usage", "trackCount" | "openCount")
+            | ("dislike", "suppressCount" | "suppressUsed")
     )
 }
 
@@ -428,7 +446,8 @@ pub(super) fn validate_json(context: &str, value: &Value) -> AppResult<()> {
                     (context, alias),
                     ("song", "legacyAddedAt") | ("log", "playlistId" | "songId")
                 ) => {}
-            Int => {
+            OptionalInt if value.is_null() => {}
+            Int | OptionalInt => {
                 let integer = value
                     .as_i64()
                     .or_else(|| value.as_str()?.parse().ok())
@@ -492,7 +511,7 @@ pub(super) fn encode(context: &str, value: &Value) -> AppResult<Vec<u8>> {
                     number(&mut output, u64::from(boolean));
                 }
             }
-            Int | Action => {
+            Int | OptionalInt | Action => {
                 let integer = if matches!(kind, Action) {
                     ACTIONS
                         .iter()
@@ -507,7 +526,10 @@ pub(super) fn encode(context: &str, value: &Value) -> AppResult<Vec<u8>> {
                 if narrow_integer(context, name) {
                     i32::try_from(integer).map_err(|_| invalid("Android integer overflow"))?;
                 }
-                if integer != 0 || matches!(*name, "legacyAddedAt" | "playlistId" | "songId") {
+                if integer != 0
+                    || matches!(kind, OptionalInt)
+                    || matches!(*name, "legacyAddedAt" | "playlistId" | "songId")
+                {
                     number(&mut output, key);
                     number(&mut output, integer as u64);
                 }
@@ -552,7 +574,7 @@ fn decode_inner(
             Text => Value::String(String::new()),
             Action => Value::String(ACTIONS[0].into()),
             Message(child) => decode_inner(child, &[], objects, depth + 1)?,
-            OptionalText | OptionalBool => Value::Null,
+            OptionalText | OptionalBool | OptionalInt => Value::Null,
         };
         object.insert((*name).into(), default);
     }
@@ -563,6 +585,10 @@ fn decode_inner(
     if context == "log" {
         object.insert("playlistId".into(), Value::Null);
         object.insert("songId".into(), Value::Null);
+    }
+    // Android 不写出等于默认值的字段，「不喜欢」条目的 kind 默认是 SONG 而不是空串
+    if matches!(context, "dislike" | "dislikeDeletion") {
+        object.insert("kind".into(), Value::String(DISLIKE_KIND_SONG.into()));
     }
     for entry in fields(bytes)? {
         let Some((name, kind)) = definitions.get((entry.key >> 3) as usize - 1) else {
@@ -579,11 +605,11 @@ fn decode_inner(
                     .into(),
             ),
             Message(child) | List(child) => decode_inner(child, &entry.body, objects, depth + 1)?,
-            Int | Bool | OptionalBool | Action => {
+            Int | OptionalInt | Bool | OptionalBool | Action => {
                 let mut cursor = Cursor::new(&entry.body);
                 let integer = cursor.number()?;
                 cursor.finish()?;
-                if matches!(kind, Int) && narrow_integer(context, name) {
+                if matches!(kind, Int | OptionalInt) && narrow_integer(context, name) {
                     i32::try_from(integer as i64)
                         .map_err(|_| invalid("Android integer overflow"))?;
                 }
