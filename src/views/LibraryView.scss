@@ -98,6 +98,63 @@
   }
 }
 
+/* 从 M3U 导入（#101）：新建歌单行右侧的次要按钮 */
+.import-m3u-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  margin-left: auto;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--md-primary);
+  font: inherit;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--duration-short);
+
+  &:hover:not(:disabled) { background: color-mix(in srgb, var(--md-primary) 10%, transparent); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+  &:disabled { opacity: .6; cursor: progress; }
+}
+
+/* 拖着 .m3u / .m3u8 经过窗口时，歌单列表上方显示放置提示 */
+.local-playlists-view { position: relative; }
+.m3u-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  min-height: 220px;
+  border: 2px dashed color-mix(in srgb, var(--md-primary) 70%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--md-primary) 10%, var(--md-surface));
+  color: var(--md-on-surface);
+  text-align: center;
+  pointer-events: none;
+}
+/* 背景盖住整张列表，文字跟着可见区域走：歌单很多时列表远高于窗口，居中在列表里就看不到了 */
+.m3u-drop-message {
+  position: sticky;
+  top: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: min(100%, 50vh);
+  padding: 24px;
+
+  .material-symbols-rounded { color: var(--md-primary); font-size: 36px; }
+  strong { font-size: var(--fs-16); font-weight: 700; }
+  span:last-child { max-width: 360px; color: var(--md-on-surface-variant); font-size: var(--fs-13); line-height: 1.5; }
+}
+.m3u-drop-enter-active, .m3u-drop-leave-active { transition: opacity var(--duration-short) var(--ease-standard); }
+.m3u-drop-enter-from, .m3u-drop-leave-to { opacity: 0; }
+
 .new-playlist-copy {
   min-width: 0;
   display: flex;

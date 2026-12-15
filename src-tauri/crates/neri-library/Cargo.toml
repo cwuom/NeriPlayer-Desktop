@@ -14,6 +14,7 @@ neri-playback.workspace = true
 base64.workspace = true
 chrono.workspace = true
 dirs-next.workspace = true
+encoding_rs.workspace = true
 fast2s.workspace = true
 flate2.workspace = true
 futures-util.workspace = true

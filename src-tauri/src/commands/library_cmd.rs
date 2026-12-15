@@ -419,72 +419,114 @@ pub async fn add_tracks_to_playlist(
     tracks: Vec<TrackInfo>,
 ) -> AppResult<usize> {
     let added = PlaylistStore::update(|store| {
-        let mut seen = std::collections::HashSet::new();
-        let new_tracks: Vec<TrackInfo> = {
-            let pl = store
-                .playlists
-                .iter()
-                .find(|p| p.id == playlist_id)
-                .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-            tracks
-                .into_iter()
-                .filter(|track| {
-                    let key = playlist_track_key(track);
-                    !track.id.is_empty()
-                        && !pl
-                            .tracks
-                            .iter()
-                            .any(|current| playlist_track_key(current) == key)
-                        && seen.insert(key)
-                })
-                .collect()
-        };
-
-        let added = new_tracks.len();
-        if added == 0 {
-            return Ok((0, false));
-        }
-        let newest_added_at = {
-            let pl = store
-                .playlists
-                .iter()
-                .find(|p| p.id == playlist_id)
-                .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-            next_track_added_at(&pl.tracks, added)
-        };
-        let tokens =
-            manager::next_sync_causal_tokens_pub(&crate::sync_state::TauriSyncState(&app), added)?;
-        let stamped_tracks: Vec<TrackInfo> = new_tracks
-            .into_iter()
-            .zip(tokens)
-            .enumerate()
-            .map(|(index, (track, token))| {
-                let added_at = newest_added_at.saturating_sub(index as i64).max(1);
-                stamp_track_for_playlist_insert(track, added_at, token)
-            })
-            .collect();
-        for track in &stamped_tracks {
-            if let Some(sync_song) = manager::tracks_to_sync_songs_pub(std::slice::from_ref(track))
-                .into_iter()
-                .next()
-            {
-                store.clear_playlist_song_deletion(&playlist_id.to_string(), &sync_song);
-            }
-        }
-        let pl = store
-            .playlists
-            .iter_mut()
-            .find(|p| p.id == playlist_id)
-            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        for track in stamped_tracks.into_iter().rev() {
-            pl.tracks.insert(0, track);
-        }
-        pl.modified_at = newest_added_at as u64;
-        Ok((added, true))
+        let added = insert_tracks(store, playlist_id, tracks, |count| sync_tokens(&app, count))?;
+        Ok((added, added > 0))
     })?;
     if added > 0 {
         let _ = app.emit("playlists-changed", ());
     }
+    Ok(added)
+}
+
+/// 新建歌单并放入歌曲，返回 (歌单 id, 实际名字, 加入的歌曲数)
+///
+/// 两步在同一次歌单读写里完成：加歌失败时什么都不保存，不会留下一个空歌单
+pub(crate) fn create_playlist_with_tracks(
+    app: &AppHandle,
+    name: &str,
+    tracks: Vec<TrackInfo>,
+) -> AppResult<(i64, String, usize)> {
+    let created = PlaylistStore::update(|store| {
+        let created = create_with_tracks(store, name, tracks, |count| sync_tokens(app, count))?;
+        Ok((created, true))
+    })?;
+    let _ = app.emit("playlists-changed", ());
+    Ok(created)
+}
+
+fn create_with_tracks(
+    store: &mut PlaylistStore,
+    name: &str,
+    tracks: Vec<TrackInfo>,
+    next_tokens: impl FnOnce(usize) -> AppResult<Vec<SyncCausalToken>>,
+) -> AppResult<(i64, String, usize)> {
+    let name = store.sanitized_name(name, None)?;
+    let id = store.create(name.clone()).id;
+    let added = insert_tracks(store, id, tracks, next_tokens)?;
+    Ok((id, name, added))
+}
+
+fn sync_tokens(app: &AppHandle, count: usize) -> AppResult<Vec<SyncCausalToken>> {
+    manager::next_sync_causal_tokens_pub(&crate::sync_state::TauriSyncState(app), count)
+}
+
+/// 把歌单里还没有的歌曲按给定顺序放到最前面，返回加入的数量
+fn insert_tracks(
+    store: &mut PlaylistStore,
+    playlist_id: i64,
+    tracks: Vec<TrackInfo>,
+    next_tokens: impl FnOnce(usize) -> AppResult<Vec<SyncCausalToken>>,
+) -> AppResult<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let new_tracks: Vec<TrackInfo> = {
+        let pl = store
+            .playlists
+            .iter()
+            .find(|p| p.id == playlist_id)
+            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+        tracks
+            .into_iter()
+            .filter(|track| {
+                let key = playlist_track_key(track);
+                !track.id.is_empty()
+                    && !pl
+                        .tracks
+                        .iter()
+                        .any(|current| playlist_track_key(current) == key)
+                    && seen.insert(key)
+            })
+            .collect()
+    };
+
+    let added = new_tracks.len();
+    if added == 0 {
+        return Ok(0);
+    }
+    let newest_added_at = {
+        let pl = store
+            .playlists
+            .iter()
+            .find(|p| p.id == playlist_id)
+            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+        next_track_added_at(&pl.tracks, added)
+    };
+    let tokens = next_tokens(added)?;
+    let stamped_tracks: Vec<TrackInfo> = new_tracks
+        .into_iter()
+        .zip(tokens)
+        .enumerate()
+        .map(|(index, (track, token))| {
+            let added_at = newest_added_at.saturating_sub(index as i64).max(1);
+            stamp_track_for_playlist_insert(track, added_at, token)
+        })
+        .collect();
+    for track in &stamped_tracks {
+        if let Some(sync_song) = manager::tracks_to_sync_songs_pub(std::slice::from_ref(track))
+            .into_iter()
+            .next()
+        {
+            store.clear_playlist_song_deletion(&playlist_id.to_string(), &sync_song);
+        }
+    }
+    let pl = store
+        .playlists
+        .iter_mut()
+        .find(|p| p.id == playlist_id)
+        .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+    for track in stamped_tracks.into_iter().rev() {
+        pl.tracks.insert(0, track);
+    }
+    pl.modified_at = newest_added_at as u64;
     Ok(added)
 }
 
@@ -883,6 +925,30 @@ mod tests {
             tracks: Vec::new(),
             modified_at: 1,
         }
+    }
+
+    #[test]
+    fn creating_with_tracks_fails_as_a_whole() {
+        let mut store = PlaylistStore::default();
+        // PlaylistStore::update 只在闭包返回 Ok 时保存：取同步令牌失败必须让整次新建失败
+        let failed = create_with_tracks(&mut store, "Mix", vec![track("a", "A", None)], |_| {
+            Err(AppError::Other("sync state".into()))
+        });
+        assert!(failed.is_err());
+
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![playlist(1, "Mix")];
+        let tokens = |count: usize| Ok((0..count).map(|_| SyncCausalToken::default()).collect());
+        let tracks = ["a", "b", "a"].map(|id| track(id, "A", None)).to_vec();
+        let (id, name, added) = create_with_tracks(&mut store, "Mix", tracks, tokens).unwrap();
+        assert_eq!((name.as_str(), added), ("Mix_2", 2));
+        let created = store.playlists.iter().find(|p| p.id == id).unwrap();
+        let ids: Vec<_> = created.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["a", "b"],
+            "list order is kept and repeats are dropped"
+        );
     }
 
     #[test]

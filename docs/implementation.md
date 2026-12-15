@@ -79,7 +79,10 @@ graph TD
 
 | 路径 | 职责 |
 | --- | --- |
-| `main.rs` | Tauri Builder、插件、窗口事件、托盘、后台事件推送；唯一的 `generate_handler![...]` 注册表 |
+| `main.rs` | 组装根：Tauri Builder、插件、托管状态与启动步骤的顺序 |
+| `ipc_registry.rs` | 唯一的 `generate_handler![...]` 注册表，以及只放行主窗口（桌面歌词、托盘面板各开放几条只读命令）的 IPC 护栏 |
+| `playback_ticker.rs` | 每 200ms 的播放心跳：位置与电平事件、SMTC / MPRIS 同步、曲终与断流检测 |
+| `app_lifecycle.rs` | 运行期事件：关闭收进托盘、退出前落盘 Cookie、红绿灯复位、Windows 最小化暂停渲染 |
 | `commands/` | 按业务划分的 `#[tauri::command]` 入口，只做参数转换、状态获取与错误映射，业务逻辑放在 crate 中 |
 | `state.rs` | 唯一被 `.manage()` 的 `AppState`：播放引擎、队列、可重建的 HTTP 客户端、Cookie Jar、登录态、一起听会话、下载登记 |
 | `auth/cookies.rs` | 登录凭据持久化与旧版明文 store 迁移 |
@@ -150,7 +153,7 @@ types → utils → modules → composables / stores / integrations → componen
 ## 常见改动入口
 
 - **新增 IPC 命令**：在 `src-tauri/src/commands/` 实现命令，业务逻辑放进对应 crate；
-  在 `main.rs` 的 `generate_handler!` 注册；前端在 stores / modules 中调用并声明返回类型；
+  在 `ipc_registry.rs` 的 `generate_handler!` 注册；前端在 stores / modules 中调用并声明返回类型；
   运行 IPC 契约门禁。
 - **新增领域 crate**：在 `src-tauri/crates/<name>/` 创建，`Cargo.toml` 使用 workspace 继承；
   写 README；在 `module-boundaries.json` 登记允许的依赖；更新本文的依赖图。

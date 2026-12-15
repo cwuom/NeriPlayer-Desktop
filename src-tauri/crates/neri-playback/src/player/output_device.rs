@@ -345,6 +345,66 @@ pub(super) fn routes_through_sound_server(pcm_name: &str) -> bool {
     matches!(pcm_name, "default" | "pipewire" | "pulse")
 }
 
+/// 声音服务器的 PCM 在当前声道数与样本格式下接受的采样率范围
+///
+/// cpal 的 ALSA 默认配置只要范围里有 44.1 kHz 就选它，经 PipeWire 输出时每首 48 kHz 的歌都先被
+/// 应用转成 44.1k，再被 PipeWire 转回 48k（#111）。记下服务器接受的范围，开流时直接用音源的采样率，
+/// 重采样交给声音服务器自己的高质量重采样器，或者在采样率一致时完全不用
+#[cfg(target_os = "linux")]
+pub(super) fn sound_server_rates(
+    device: &cpal::Device,
+    name: &str,
+    config: &StreamConfig,
+    sample_format: SampleFormat,
+) -> Vec<(u32, u32)> {
+    if !routes_through_sound_server(name) {
+        return Vec::new();
+    }
+    match device.supported_output_configs() {
+        Ok(configs) => configs
+            .filter(|supported| {
+                supported.channels() == config.channels
+                    && supported.sample_format() == sample_format
+            })
+            .map(|supported| (supported.min_sample_rate().0, supported.max_sample_rate().0))
+            .collect(),
+        Err(error) => {
+            log::warn!(
+                target: "cpal-output",
+                "could not list the sample rates of {name}, resampling to the default rate: {error}"
+            );
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn sound_server_rates(
+    _device: &cpal::Device,
+    _name: &str,
+    _config: &StreamConfig,
+    _sample_format: SampleFormat,
+) -> Vec<(u32, u32)> {
+    Vec::new()
+}
+
+/// 共享输出的会话采样率：声音服务器接受音源的采样率就直接用，否则用设备默认采样率
+pub(super) fn shared_output_rate(
+    server_rates: &[(u32, u32)],
+    source_rate: u32,
+    default_rate: u32,
+) -> u32 {
+    let accepted = source_rate > 0
+        && server_rates
+            .iter()
+            .any(|&(min, max)| (min..=max).contains(&source_rate));
+    if accepted {
+        source_rate
+    } else {
+        default_rate
+    }
+}
+
 /// sink 移除的观察要对应到当时那次播放：新的播放请求已取代它时不暂停新曲目；
 /// 只对经由服务器输出的 PCM 生效，没档案时用的是默认 PCM
 pub(super) fn sound_server_sink_removal_applies(
@@ -414,8 +474,46 @@ impl SoundServerSinkWatch {
 /// Deliberately not `list_audio_output_devices()`: that one may list sound server
 /// sinks through `pactl`, which must not be spawned on every poll. The engine also
 /// matches its preferred ALSA device against these names, so sinks do not belong here.
+///
+/// Linux 上不走 cpal 枚举：cpal 0.15 每列一次设备，就把每个 PCM 按播放、录音各打开一次。
+/// 经 PipeWire / PulseAudio 输出的 PCM 每打开一次都要连一次声音服务器，起一个数据线程并向 rtkit
+/// 申请实时优先级。播放时每 2 秒一轮，几十秒就用完用户的 rtkit 配额（默认 20 秒 25 次），
+/// 渲染线程和其他程序的申请随之被拒。声音服务器在运行时这些 PCM 一直能用，真正的设备移除由
+/// `SoundServerSinkWatch` 判断，所以只确认服务器还在；其他 PCM 只按播放方向打开一次
+#[cfg(target_os = "linux")]
 fn poll_alsa_output_devices() -> AppResult<(Vec<String>, Option<String>)> {
     crate::quiet::silence_library_diagnostics();
+    let hints = alsa_pcm_hints();
+    if hints.is_empty() {
+        return poll_cpal_output_devices();
+    }
+    let servers = RunningSoundServers::detect();
+    let mut available: Vec<String> = Vec::new();
+    for (name, description) in hints {
+        if name == "null" || available.contains(&name) {
+            continue;
+        }
+        let reachable = match sound_server_behind(&name, description.as_deref()) {
+            Some(server) if servers.is_running(server) => true,
+            _ => playback_pcm_opens(&name),
+        };
+        if reachable {
+            available.push(name);
+        }
+    }
+    let default = cpal::default_host()
+        .default_output_device()
+        .and_then(|device| device.name().ok());
+    Ok((available, default))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn poll_alsa_output_devices() -> AppResult<(Vec<String>, Option<String>)> {
+    crate::quiet::silence_library_diagnostics();
+    poll_cpal_output_devices()
+}
+
+fn poll_cpal_output_devices() -> AppResult<(Vec<String>, Option<String>)> {
     let host = cpal::default_host();
     let default = host
         .default_output_device()
@@ -425,6 +523,111 @@ fn poll_alsa_output_devices() -> AppResult<(Vec<String>, Option<String>)> {
         .filter_map(|device| device.name().ok())
         .collect();
     Ok((available, default))
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SoundServer {
+    PipeWire,
+    PulseAudio,
+}
+
+#[cfg(target_os = "linux")]
+/// 这个 PCM 背后的声音服务器。`default` 看 alsa-lib 的描述：pipewire-alsa、pulseaudio-alsa
+/// 改写默认设备时会写上 “currently PipeWire Media Server / PulseAudio Sound Server”
+pub(super) fn sound_server_behind(name: &str, description: Option<&str>) -> Option<SoundServer> {
+    match name {
+        "pipewire" => Some(SoundServer::PipeWire),
+        "pulse" => Some(SoundServer::PulseAudio),
+        "default" => {
+            let description = description?;
+            if description.contains("PipeWire") {
+                Some(SoundServer::PipeWire)
+            } else if description.contains("PulseAudio") {
+                Some(SoundServer::PulseAudio)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// 看套接字判断声音服务器是否在运行，不建立连接。socket 激活时套接字一直在，连上就会拉起服务
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RunningSoundServers {
+    pub(super) pipewire: bool,
+    pub(super) pulse: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl RunningSoundServers {
+    fn detect() -> Self {
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        let pipewire_remote = std::env::var("PIPEWIRE_REMOTE").ok();
+        let pulse_server = std::env::var("PULSE_SERVER").ok();
+        Self::from_environment(
+            runtime_dir.as_deref(),
+            pipewire_remote.as_deref(),
+            pulse_server.as_deref(),
+        )
+    }
+
+    pub(super) fn from_environment(
+        runtime_dir: Option<&std::path::Path>,
+        pipewire_remote: Option<&str>,
+        pulse_server: Option<&str>,
+    ) -> Self {
+        let remote = pipewire_remote
+            .map(str::trim)
+            .filter(|remote| !remote.is_empty())
+            .unwrap_or("pipewire-0");
+        let pipewire = if remote.starts_with('/') {
+            std::path::Path::new(remote).exists()
+        } else {
+            runtime_dir.is_some_and(|dir| dir.join(remote).exists())
+        };
+        // PULSE_SERVER 可能指向远程服务器，无法本地核实，按设置了就算在运行
+        let pulse = pulse_server.is_some_and(|server| !server.trim().is_empty())
+            || runtime_dir.is_some_and(|dir| dir.join("pulse").join("native").exists());
+        Self { pipewire, pulse }
+    }
+
+    pub(super) fn is_running(self, server: SoundServer) -> bool {
+        match server {
+            SoundServer::PipeWire => self.pipewire,
+            SoundServer::PulseAudio => self.pulse,
+        }
+    }
+}
+
+/// 这个 PCM 是否经由正在运行的声音服务器输出：名字或 alsa-lib 描述指向 PipeWire / PulseAudio，
+/// 且对应的服务器套接字在
+#[cfg(target_os = "linux")]
+pub(super) fn served_by_running_sound_server(name: &str) -> bool {
+    if !routes_through_sound_server(name) {
+        return false;
+    }
+    let description = alsa_pcm_hints()
+        .into_iter()
+        .find(|(hint, _)| hint == name)
+        .and_then(|(_, description)| description);
+    sound_server_behind(name, description.as_deref())
+        .is_some_and(|server| RunningSoundServers::detect().is_running(server))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn served_by_running_sound_server(_name: &str) -> bool {
+    false
+}
+
+/// 只按播放方向打开一次并读一次硬件参数，对应 cpal 判断“能输出”的条件
+#[cfg(target_os = "linux")]
+fn playback_pcm_opens(name: &str) -> bool {
+    alsa::pcm::PCM::new(name, alsa::Direction::Playback, true)
+        .and_then(|pcm| alsa::pcm::HwParams::any(&pcm).map(|_| ()))
+        .is_ok()
 }
 
 /// 在独立线程里定期枚举输出设备，把结果交给控制线程

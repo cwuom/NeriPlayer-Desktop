@@ -45,11 +45,13 @@ import ContextMenu from './ui/ContextMenu.vue'
 import NowPlayingMoreSheet from './now-playing/NowPlayingMoreSheet.vue'
 import LyricsAutoMatchPrompt from './now-playing/LyricsAutoMatchPrompt.vue'
 import { wheelAdjustedVolume } from '@/utils/volume'
+import { useHoverPopover } from '@/composables/useHoverPopover'
 import { writeClipboardText } from '@/utils/clipboard'
 import { playbackSessionTrackKey } from '@/modules/playback/playbackRequest'
 import { accentBackdropColor, buildDynamicColorVars, type DynamicColorVars } from './now-playing/dynamicColors'
 import { formatSleepRemaining, playbackSourceIconFor, playbackSourceLabelFor } from './now-playing/nowPlayingHelpers'
 import { provideNowPlayingSheetContext } from './now-playing/sheetContext'
+import { useTrackNavigation } from './now-playing/useTrackNavigation'
 import { useAudioInfoRow } from './now-playing/useAudioInfoRow'
 import { useAudioQuality } from './now-playing/useAudioQuality'
 import { useNowPlayingContextMenu } from './now-playing/useNowPlayingContextMenu'
@@ -62,6 +64,7 @@ import type {
   MoreSheetView,
   NeteaseSongDetail,
   NowPlayingIpc,
+  NowPlayingSheetContext,
   YoutubeCreator,
 } from './now-playing/types'
 
@@ -100,6 +103,14 @@ const showAudioFxPanel = ref(false)
 const showComments = ref(false)
 const commentTarget = computed(() => resolveCommentTarget(player.currentTrack))
 const showSleepMenu = ref(false)
+const volumeWrapRef = ref<HTMLDivElement>()
+const volumeHover = useHoverPopover(volumeWrapRef, {
+  isOpen: () => showVolumeSlider.value,
+  // 队列、睡眠定时、音效面板开着时不靠悬停把它们挤掉，仍可点按钮切换
+  canOpen: () => !showQueue.value && !showSleepMenu.value && !showAudioFxPanel.value && !showAddToPlaylist.value,
+  open: () => { closeToolbarPopovers('volume'); showVolumeSlider.value = true },
+  close: () => { showVolumeSlider.value = false },
+})
 const showMoreSheet = ref(false)
 const showLtPanel = ref(false)
 const isTrackSwitchAnimating = ref(false)
@@ -632,7 +643,7 @@ const dynamicColorVars = computed<DynamicColorVars>(() => {
 // 进度条与按钮共用强调色，避免再次压暗后在深色背景上看不清
 const sliderActiveColor = computed(() => dynamicColorVars.value['--np-primary'] || '#fff')
 
-provideNowPlayingSheetContext({
+const sheetContext: NowPlayingSheetContext = {
   ipc: nowPlayingIpc,
   emit,
   showMoreSheet,
@@ -663,7 +674,10 @@ provideNowPlayingSheetContext({
     showComments.value = true
   },
   openAudioEffectsSettings,
-})
+}
+provideNowPlayingSheetContext(sheetContext)
+// 网易云曲目有精确的专辑 ID 时歌名可点，直接打开所属专辑（#118）
+const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sheetContext)
 </script>
 
 <template>
@@ -822,7 +836,16 @@ provideNowPlayingSheetContext({
         <div class="np-info">
           <transition :name="metaTransitionName">
             <div :key="nowPlayingTrackKey" class="np-meta">
-              <h2 class="np-title" @contextmenu="openContextMenu($event, 'title')">{{ player.currentTrack?.title || t('player.not_playing') }}</h2>
+              <h2 class="np-title" @contextmenu="openContextMenu($event, 'title')">
+                <button
+                  v-if="canViewAlbum"
+                  type="button"
+                  class="np-title-link"
+                  :title="albumLinkLabel"
+                  @click="openCurrentAlbum"
+                >{{ player.currentTrack?.title }}</button>
+                <template v-else>{{ player.currentTrack?.title || t('player.not_playing') }}</template>
+              </h2>
               <button type="button" class="np-artist" :disabled="artistLinksLoading || !player.currentTrack?.artist.trim()" :aria-label="t('player.open_artist')" @click="openArtistPage" @contextmenu="openContextMenu($event, 'artist')">{{ player.currentTrack?.artist || '' }}</button>
             </div>
           </transition>
@@ -1046,14 +1069,18 @@ provideNowPlayingSheetContext({
             </div>
             </Transition>
           </div>
-          <div class="volume-wrap">
+          <div
+            ref="volumeWrapRef"
+            class="volume-wrap"
+            @pointerenter="volumeHover.pointerEnter"
+            @pointerleave="volumeHover.pointerLeave"
+          >
             <button
               class="tool-btn tool-btn--feedback"
               :class="{ active: showVolumeSlider }"
-              :title="t('player.volume')"
               :aria-label="t('player.volume')"
               :aria-expanded="showVolumeSlider"
-              @click="triggerControlFeedbackPulse(); toggleToolbarPanel('volume')"
+              @click="triggerControlFeedbackPulse(); volumeHover.click(() => toggleToolbarPanel('volume'))"
               @wheel.prevent="onVolumeWheel"
             >
               <span class="material-symbols-rounded">{{ player.volume === 0 ? 'volume_off' : player.volume < 0.5 ? 'volume_down' : 'volume_up' }}</span>

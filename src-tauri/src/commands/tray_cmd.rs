@@ -72,6 +72,14 @@ pub struct TrayTrack {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TitleTrack {
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TrayTheme {
     pub dark: bool,
     /// 主窗口当前生效的 --md-* 颜色（含动态取色结果）
@@ -90,6 +98,10 @@ pub struct TraySnapshot {
     pub texts: HashMap<String, String>,
     #[serde(default)]
     pub track: Option<TrayTrack>,
+    /// 当前曲目，不看有没有播放会话，只用于主窗口标题：网络曲目加载途中暂停会清掉播放会话、
+    /// 托盘随之不显示曲目，但窗口标题应保留歌名
+    #[serde(default)]
+    pub current_track: Option<TitleTrack>,
     #[serde(default)]
     pub theme: TrayTheme,
     #[serde(default)]
@@ -350,6 +362,10 @@ fn sanitize(snapshot: &mut TraySnapshot) {
         if track.cover_url.len() > MAX_COVER_URL_BYTES {
             track.cover_url.clear();
         }
+    }
+    if let Some(track) = snapshot.current_track.as_mut() {
+        track.title = truncate_chars(track.title.trim(), 200);
+        track.artist = truncate_chars(track.artist.trim(), 200);
     }
     if snapshot.show_menu_bar_lyrics && snapshot.track.is_some() {
         let text: String = snapshot
@@ -998,6 +1014,7 @@ pub fn publish_tray_snapshot(
 ) -> AppResult<()> {
     require_window(&window, "main")?;
     sanitize(&mut snapshot);
+    crate::window_title::update(&app, window_title_track(&snapshot));
     {
         let mut guard = TRAY.lock();
         let Some(runtime) = guard.as_mut() else {
@@ -1007,6 +1024,14 @@ pub fn publish_tray_snapshot(
     }
     refresh(&app);
     Ok(())
+}
+
+/// 窗口标题取当前曲目而不是托盘曲目：后者只在有播放会话时才有
+fn window_title_track(snapshot: &TraySnapshot) -> Option<(&str, &str)> {
+    snapshot
+        .current_track
+        .as_ref()
+        .map(|track| (track.title.as_str(), track.artist.as_str()))
 }
 
 #[tauri::command]
@@ -1264,6 +1289,26 @@ mod tests {
         runtime.snapshot.show_menu_bar_lyrics = false;
         assert_eq!(runtime.take_menu_bar_title_update(), Some(String::new()));
         assert_eq!(runtime.take_menu_bar_title_update(), None);
+    }
+
+    #[test]
+    fn window_title_keeps_the_track_while_the_tray_has_no_session() {
+        let mut snapshot = TraySnapshot {
+            track: None,
+            current_track: Some(TitleTrack {
+                title: "  Song ".into(),
+                artist: "Artist".into(),
+            }),
+            ..Default::default()
+        };
+        sanitize(&mut snapshot);
+        assert_eq!(window_title_track(&snapshot), Some(("Song", "Artist")));
+        snapshot.current_track = None;
+        assert_eq!(
+            window_title_track(&snapshot),
+            None,
+            "没有当前曲目时回退应用名"
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, PCSTR};
+use windows::core::PCSTR;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
@@ -27,16 +27,14 @@ use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
 };
-use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventA, GetCurrentThread,
-    SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_TIME_CRITICAL,
-};
+use windows::Win32::System::Threading::{CreateEventA, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_LPWSTR;
 
 use super::exclusive_format::{
     channel_mask, frames_to_hns, ExclusiveFormat, ExclusiveSampleKind, ExclusiveWakeStats,
     EXCLUSIVE_FORMAT_CANDIDATES,
 };
+use super::render_priority::RenderPriority;
 
 /// 渲染回调拿到的设备缓冲，按协商出的样本类型区分
 pub enum ExclusiveBuffer<'a> {
@@ -181,61 +179,6 @@ impl Drop for ComGuard {
     }
 }
 
-/// 渲染线程的调度优先级
-///
-/// 事件驱动的独占流每个周期（常见 10ms）都要按时交出一整块数据，普通优先级的线程
-/// 被界面、WebView 渲染抢占就会错过截止时间，设备播出旧数据，听起来就是爆音和卡顿。
-/// 共享模式没有这个问题，是因为截止时间落在已注册 MMCSS 的系统音频引擎里。
-/// 按微软独占模式示例注册 MMCSS 的 Pro Audio 任务，服务不可用时退回时间关键优先级
-enum RenderPriority {
-    Mmcss(HANDLE),
-    TimeCritical,
-    Normal,
-}
-
-impl RenderPriority {
-    fn raise() -> Self {
-        let mut task_index = 0u32;
-        let mmcss_error =
-            match unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task_index) } {
-                Ok(task) => return Self::Mmcss(task),
-                Err(error) => error,
-            };
-        match unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
-            Ok(()) => {
-                log::warn!(
-                    target: "cpal-output",
-                    "exclusive render thread not registered with MMCSS ({mmcss_error}), using time-critical priority"
-                );
-                Self::TimeCritical
-            }
-            Err(error) => {
-                log::warn!(
-                    target: "cpal-output",
-                    "exclusive render thread priority unchanged: MMCSS {mmcss_error}; SetThreadPriority {error}"
-                );
-                Self::Normal
-            }
-        }
-    }
-
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Mmcss(_) => "mmcss-pro-audio",
-            Self::TimeCritical => "time-critical",
-            Self::Normal => "normal",
-        }
-    }
-}
-
-impl Drop for RenderPriority {
-    fn drop(&mut self) {
-        if let Self::Mmcss(task) = self {
-            let _ = unsafe { AvRevertMmThreadCharacteristics(*task) };
-        }
-    }
-}
-
 struct Opened {
     client: IAudioClient,
     render_client: IAudioRenderClient,
@@ -269,7 +212,7 @@ fn run(
         let _ = ready.send(Err(error));
         return;
     }
-    let priority = RenderPriority::raise();
+    let priority = RenderPriority::raise("exclusive");
     if ready.send(Ok((opened.sample_rate, opened.format))).is_err() {
         return;
     }
