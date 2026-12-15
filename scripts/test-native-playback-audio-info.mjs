@@ -303,6 +303,43 @@ await run('pause and resume keep the page until the native side has committed th
   }
 })
 
+await run('a seek keeps the page until it lands, rolls back or recovers from a refused range', async () => {
+  const gates = { seek: deferred(), load: null, state: deferred() }
+  const r = await runtime({
+    commands: {
+      seek: () => gates.seek.promise,
+      get_player_state: () => gates.state.promise,
+      play_url_streaming: () => gates.load ? gates.load.promise : 180000,
+    },
+  })
+  await r.store.play(track('101'))
+  await flush()
+
+  await r.store.seekTo(60000)
+  assert.equal(r.pageWork.running, 1, 'a pending seek must hold the page')
+  gates.seek.resolve(); await flush()
+  assert.equal(r.pageWork.running, 0)
+
+  gates.seek = deferred()
+  await r.store.seekTo(90000)
+  gates.seek.reject(new Error('decoder failed')); await flush()
+  assert.equal(r.pageWork.running, 1, 'the rollback still needs the page')
+  gates.state.resolve({ is_playing: true, position_ms: 60000, duration_ms: 180000 }); await flush()
+  assert.equal(r.pageWork.running, 0)
+  assert.equal(r.store.positionMs, 60000)
+
+  gates.seek = deferred(); gates.load = deferred()
+  await r.store.seekTo(120000)
+  const loads = () => r.calls.filter(call => call.command === 'play_url_streaming').length
+  const before = loads()
+  gates.seek.reject(new Error('remote range request forbidden: 403')); await flush()
+  assert.equal(r.store.isLoadingAudio, true, 'the loading flag takes over from the seek')
+  assert.equal(loads(), before + 1)
+  gates.load.resolve(180000); await flush()
+  assert.equal(r.store.isLoadingAudio, false)
+  assert.equal(r.pageWork.running, 0)
+})
+
 await run('a queued EOF report cannot advance the track while an earlier seek is pending', async () => {
   const r = await runtime()
   const first = track('101')

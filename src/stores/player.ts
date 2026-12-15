@@ -30,6 +30,7 @@ import {
   normalizeBiliVideoSkipTarget, resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget,
   selectBiliVideoSkipOption, type BiliSponsorBlockSegment, type BiliVideoSkipTarget, type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { createAudioEffects } from './player/audioEffects'
 import { createAudioInfoReaders } from './player/audioInfo'
 import { createCommandSource } from './player/commandSource'
@@ -1110,8 +1111,8 @@ export const usePlayerStore = defineStore('player', () => {
       return
     }
 
-    // Fire-and-forget：不阻塞 UI，后端异步执行 seek
-    invoke('seek', { positionMs: safePosMs, requestGeneration }).then(() => {
+    // Fire-and-forget：不阻塞 UI，后端异步执行 seek。失败后的重新解析、回滚都在下面的回调里，完成前不能释放页面
+    void runPageWork(() => invoke('seek', { positionMs: safePosMs, requestGeneration }).then(() => {
       if (!isPlaybackSeekCompletionCurrent(
         requestGeneration,
         playbackRequestToken,
@@ -1145,7 +1146,8 @@ export const usePlayerStore = defineStore('player', () => {
       // seek 失败：停止乐观插值，回到后端真实位置，避免「进度条在走但无声」
       _interpIsPlaying = isPlaying.value
       if (_interpIsPlaying) _startInterpolationLoop()
-      void invoke<{
+      log.error('Seek failed:', e)
+      return invoke<{
         is_playing?: boolean
         position_ms?: number
         duration_ms?: number
@@ -1165,8 +1167,7 @@ export const usePlayerStore = defineStore('player', () => {
           if (_interpIsPlaying) _startInterpolationLoop()
         }
       }).catch(() => {})
-      log.error('Seek failed:', e)
-    })
+    }))
   }
 
   /**
