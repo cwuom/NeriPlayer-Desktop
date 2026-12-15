@@ -17,6 +17,8 @@ use crate::state::AppState;
 const TICK: Duration = Duration::from_millis(200);
 /// 约 60s 回收一次服务端轮换的 Cookie
 const COOKIE_SYNC_TICKS: u32 = 300;
+/// 约 15s 结算一次托盘里的收听，与页面在时的落盘间隔一致
+const TRAY_CHECKPOINT_TICKS: u32 = 75;
 /// 媒体会话的进度约 1s 同步一次，元数据换歌时立即同步
 const MEDIA_PROGRESS_TICKS: u32 = 5;
 /// 在锁外等音频线程回答"是否已经播完"的上限
@@ -179,6 +181,9 @@ impl Ticker {
         if self.ticks.is_multiple_of(COOKIE_SYNC_TICKS) {
             let state = self.app.state::<AppState>();
             auth_cmd::persist_rotated_cookies(&self.app, state.inner());
+        }
+        if self.ticks.is_multiple_of(TRAY_CHECKPOINT_TICKS) {
+            tray_cmd::lightweight::checkpoint(&self.app);
         }
         self.forward_media_actions();
         let snapshot = self.take_snapshot();

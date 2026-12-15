@@ -22,6 +22,10 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 /// 每次重建加一。页面一直没报就绪时，超时兜底只处理自己那一次重建。
 static RESTORE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
+/// 结算要读引擎、写数据库，同一时间只做一份；重建页面和退出都等在途的写完，
+/// 较旧的进度才不会盖住之后写的
+static SETTLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 标题栏中点向下取样的距离：落在某个显示器的工作区内，用户才拖得动窗口。
 const TITLE_BAR_PROBE_PX: i64 = 16;
 /// 与前端 longFormProgress 一致：15 分钟以上的内容记住进度，接近片尾记 0，太靠前不记。
@@ -208,7 +212,16 @@ struct Session {
     stats: Option<stats_cmd::PlaybackSessionInput>,
     shortcuts: HashMap<u32, String>,
     started: Instant,
+    /// 释放后的收听里已经定期入账的部分
+    settled_ms: u64,
     pending: PendingActions,
+}
+
+/// 一次结算要写下的内容
+struct Settlement {
+    playback_state: Option<PlaybackStateInput>,
+    long_form_track: Option<Value>,
+    stats: Option<stats_cmd::PlaybackSessionInput>,
 }
 
 impl Session {
@@ -224,6 +237,52 @@ impl Session {
             engine.speed,
             self.listening_elapsed(),
         )
+    }
+
+    /// 还没入账的收听时长
+    fn unsettled_ms(&self, engine: &EngineState) -> u64 {
+        self.listened_ms(engine).saturating_sub(self.settled_ms)
+    }
+
+    /// 结算到此刻。先在内存里记账再写库，之后交给重建页面的只剩没入账的部分，不会算两次；
+    /// 引擎已换成别的播放请求时没有可结算的
+    fn settle(&mut self, engine: &EngineState) -> Option<Settlement> {
+        let generation = self.snapshot.playback.generation?;
+        if engine.generation != Some(generation) {
+            return None;
+        }
+        let listened = self.unsettled_ms(engine);
+        self.settled_ms += listened;
+        if let Some(history_ms) = self.snapshot.play_history_listened_ms.as_mut() {
+            *history_ms += listened as f64;
+        }
+        let listened_ms = i64::try_from(listened).unwrap_or(i64::MAX);
+        let remaining = self
+            .snapshot
+            .ms_until_play_count
+            .map(|remaining| remaining.saturating_sub(listened_ms));
+        let count_play = remaining.is_some_and(|remaining| engine.ended || remaining <= 0);
+        self.snapshot.ms_until_play_count = remaining.filter(|_| !count_play);
+        Some(Settlement {
+            playback_state: self
+                .playback_state
+                .position_ms
+                .is_some()
+                .then(|| PlaybackStateInput {
+                    position_ms: Some(engine.position_ms as f64),
+                    ..self.playback_state.clone()
+                }),
+            long_form_track: self.snapshot.long_form_track.clone(),
+            stats: self
+                .stats
+                .clone()
+                .filter(|_| listened > 0 || count_play)
+                .map(|stats| stats_cmd::PlaybackSessionInput {
+                    listened_ms,
+                    play_count_increment: i32::from(count_play),
+                    ..stats
+                }),
+        })
     }
 
     fn listening_elapsed(&self) -> Duration {
@@ -336,6 +395,7 @@ pub fn release_main_window(
             stats,
             shortcuts,
             started: Instant::now(),
+            settled_ms: 0,
             pending: PendingActions::default(),
         });
     }
@@ -486,33 +546,56 @@ pub struct TrayRestore {
 }
 
 pub async fn restore_state(state: &AppState) -> Option<TrayRestore> {
-    let (snapshot, hidden) = {
-        let guard = SESSION.lock();
-        let session = guard.as_ref()?;
-        (session.snapshot.clone(), !session.pending.show_window)
-    };
+    SESSION.lock().as_ref()?;
+    let _settling = SETTLING.lock().await;
     let engine = engine_state(state).await?;
-    let elapsed_ms = {
-        let guard = SESSION.lock();
-        let session = guard.as_ref()?;
-        let same_request = engine.generation.is_some()
-            && engine.generation == session.snapshot.playback.generation;
-        if same_request {
-            session.listened_ms(&engine)
-        } else {
-            0
-        }
+    let guard = SESSION.lock();
+    let session = guard.as_ref()?;
+    let same_request =
+        engine.generation.is_some() && engine.generation == session.snapshot.playback.generation;
+    let elapsed_ms = if same_request {
+        session.unsettled_ms(&engine)
+    } else {
+        0
     };
     Some(TrayRestore {
-        snapshot,
+        snapshot: session.snapshot.clone(),
         loaded_generation: engine.generation,
         position_ms: engine.position_ms,
         duration_ms: engine.duration_ms,
         is_playing: engine.is_playing,
         ended: engine.ended,
         elapsed_ms,
-        hidden,
+        hidden: !session.pending.show_window,
     })
+}
+
+/// 页面在时每 15 秒落盘一次统计和续播位置；释放后由播放心跳按同样的间隔调用，
+/// 崩溃或被强制结束时最多丢一个间隔，不会丢掉整首长音频
+pub fn checkpoint(app: &AppHandle) {
+    if !SESSION.lock().as_ref().is_some_and(can_checkpoint) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _settling = SETTLING.lock().await;
+        let Some(engine) = engine_state(&app.state::<AppState>()).await else {
+            return;
+        };
+        // 等待期间页面可能已经开始重建，之后的收听由它结算
+        let settlement = SESSION
+            .lock()
+            .as_mut()
+            .filter(|session| can_checkpoint(session) && session.unsettled_ms(&engine) > 0)
+            .and_then(|session| session.settle(&engine));
+        if let Some(settlement) = settlement {
+            settlement.write(&app, &engine).await;
+        }
+    });
+}
+
+fn can_checkpoint(session: &Session) -> bool {
+    session.phase == Phase::Dormant && session.stats.is_some()
 }
 
 /// 直接从托盘退出时没有主页面来结算，沿用已落库的队列，只更新同一播放请求的进度和统计。
@@ -530,33 +613,28 @@ pub fn quit_if_unloaded(app: &AppHandle) -> bool {
 
 impl Session {
     async fn flush_before_exit(mut self, app: &AppHandle) {
-        let Some(generation) = self.snapshot.playback.generation else {
+        let _settling = SETTLING.lock().await;
+        let Some(engine) = engine_state(&app.state::<AppState>()).await else {
             return;
         };
-        let state = app.state::<AppState>();
-        let Some(engine) = engine_state(&state).await else {
-            return;
-        };
-        if engine.generation != Some(generation) {
-            return;
+        if let Some(settlement) = self.settle(&engine) {
+            settlement.write(app, &engine).await;
         }
-        let listened_ms = i64::try_from(self.listened_ms(&engine)).unwrap_or(i64::MAX);
-        if self.playback_state.position_ms.is_some() {
-            self.playback_state.position_ms = Some(engine.position_ms as f64);
-            if let Err(error) = user_data_cmd::save_playback_state(self.playback_state).await {
+    }
+}
+
+impl Settlement {
+    async fn write(self, app: &AppHandle, engine: &EngineState) {
+        if let Some(playback_state) = self.playback_state {
+            if let Err(error) = user_data_cmd::save_playback_state(playback_state).await {
                 log::warn!(target: "tray", "could not save playback progress: {error}");
             }
         }
-        if let Some(track) = self.snapshot.long_form_track.take() {
-            save_long_form_bookmark(track, &engine).await;
+        if let Some(track) = self.long_form_track {
+            save_long_form_bookmark(track, engine).await;
         }
-        if let Some(mut stats) = self.stats {
-            stats.listened_ms = listened_ms;
-            let count_play = self
-                .snapshot
-                .ms_until_play_count
-                .is_some_and(|remaining| engine.ended || listened_ms >= remaining);
-            stats.play_count_increment = i32::from(count_play);
+        if let Some(stats) = self.stats {
+            let state = app.state::<AppState>();
             if let Err(error) = stats_cmd::record_playback_session(stats, app.clone(), state).await
             {
                 log::warn!(target: "tray", "could not save playback stats: {error}");
@@ -565,7 +643,7 @@ impl Session {
     }
 }
 
-/// 页面释放后不再每 15 秒写播放历史里的续播位置，退出前补写最新位置。
+/// 播放历史里的续播位置，随同步在其他设备接着播。
 async fn save_long_form_bookmark(track: Value, engine: &EngineState) {
     let duration_ms = track
         .get("durationMs")
@@ -716,8 +794,99 @@ mod tests {
             stats: None,
             shortcuts: HashMap::new(),
             started: Instant::now(),
+            settled_ms: 0,
             pending: PendingActions::default(),
         }
+    }
+
+    fn playing_session(ms_until_play_count: Option<i64>) -> Session {
+        let mut session = session(Phase::Dormant);
+        session.snapshot.ms_until_play_count = ms_until_play_count;
+        session.snapshot.play_history_listened_ms = Some(1_000.0);
+        // 墙钟上限放宽到一小时，只看引擎进度
+        session.snapshot.stats_settled_at_ms =
+            Some(chrono::Utc::now().timestamp_millis() - 60 * 60 * 1000);
+        session.playback_state.position_ms = Some(0.0);
+        session.stats = Some(
+            serde_json::from_value(serde_json::json!({
+                "track": {
+                    "id": "netease:1", "title": "", "artist": "", "album": "",
+                    "duration_ms": 3_600_000, "source": "netease", "url": "", "cover_url": null,
+                },
+            }))
+            .expect("stats session"),
+        );
+        session
+    }
+
+    fn engine_at(position_ms: u64) -> EngineState {
+        EngineState {
+            generation: Some(7),
+            position_ms,
+            duration_ms: 3_600_000,
+            is_playing: true,
+            ended: false,
+            speed: 1.0,
+        }
+    }
+
+    fn counted(settlement: Option<Settlement>) -> Option<(i64, i32)> {
+        settlement?
+            .stats
+            .map(|stats| (stats.listened_ms, stats.play_count_increment))
+    }
+
+    #[test]
+    fn checkpoints_write_only_new_listening_and_count_the_play_once() {
+        let mut session = playing_session(Some(20_000));
+        let first = session.settle(&engine_at(15_000)).expect("settlement");
+        assert_eq!(
+            first
+                .playback_state
+                .as_ref()
+                .and_then(|state| state.position_ms),
+            Some(15_000.0)
+        );
+        assert_eq!(counted(Some(first)), Some((15_000, 0)));
+        assert_eq!(session.snapshot.ms_until_play_count, Some(5_000));
+        assert_eq!(
+            counted(session.settle(&engine_at(30_000))),
+            Some((15_000, 1))
+        );
+        assert_eq!(session.snapshot.ms_until_play_count, None);
+        // 已计次：之后只有时长，播完也不再计；没有新收听就不写统计
+        assert_eq!(
+            counted(session.settle(&engine_at(45_000))),
+            Some((15_000, 0))
+        );
+        let ended = EngineState {
+            ended: true,
+            ..engine_at(45_000)
+        };
+        assert_eq!(counted(session.settle(&ended)), None);
+    }
+
+    #[test]
+    fn a_rebuilt_page_only_receives_what_the_checkpoints_left() {
+        let mut session = playing_session(Some(20_000));
+        session.settle(&engine_at(15_000));
+        assert_eq!(session.unsettled_ms(&engine_at(18_000)), 3_000);
+        // 平台听歌记录由页面上报，已结算的部分并进交还的累计值，加上剩余部分仍是总收听
+        assert_eq!(session.snapshot.play_history_listened_ms, Some(16_000.0));
+    }
+
+    #[test]
+    fn nothing_is_settled_for_another_playback_request() {
+        let mut session = playing_session(Some(20_000));
+        let other = EngineState {
+            generation: Some(8),
+            ..engine_at(15_000)
+        };
+        assert!(session.settle(&other).is_none());
+        assert_eq!(session.settled_ms, 0);
+        assert!(can_checkpoint(&session));
+        session.phase = Phase::Restoring;
+        assert!(!can_checkpoint(&session), "重建中的收听由页面结算");
     }
 
     #[test]
