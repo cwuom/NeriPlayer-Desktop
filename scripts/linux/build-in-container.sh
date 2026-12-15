@@ -66,7 +66,9 @@ tty_args=()
     export PATH="/opt/cargo/bin:$PATH"
     pnpm install --frozen-lockfile
 
-    config_args=()
+    # 托盘库连同依赖打进 AppImage，与包里自带的 GLib 配套（#129）
+    node scripts/linux/appimage-config.mjs "$NERI_TARGET"
+    config_args=(--config .cache/linux/tauri.appimage.json)
     ffmpeg_dir=".cache/ffmpeg-build/linux-x86_64"
     if compgen -G "$ffmpeg_dir/*.so.*" >/dev/null; then
       node scripts/ffmpeg/bundle-config.mjs linux-x86_64
@@ -80,5 +82,9 @@ tty_args=()
     check_paths=("$CARGO_TARGET_DIR/$NERI_TARGET/release/neri-player-desktop")
     compgen -G "$ffmpeg_dir/*.so.*" >/dev/null && check_paths+=("$ffmpeg_dir")
     bash scripts/linux/check-glibc.sh --max "$NERI_GLIBC_MAX" "${check_paths[@]}"
+    shopt -s nullglob
+    for app_image in "$CARGO_TARGET_DIR/$NERI_TARGET/release/bundle/appimage/"*.AppImage; do
+      bash scripts/linux/check-appimage-tray.sh "$app_image"
+    done
     echo "bundles: $CARGO_TARGET_DIR/$NERI_TARGET/release/bundle"
   ' neri-build "$@"

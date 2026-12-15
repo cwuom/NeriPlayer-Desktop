@@ -81,7 +81,7 @@
   ```bash
   sudo apt-get update
   sudo apt-get install -y build-essential pkg-config curl wget file libssl-dev \
-    libxdo-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+    libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
     patchelf libasound2-dev
   ```
 
@@ -207,7 +207,7 @@ Linux 本地生成 `.AppImage`，工作流上传时压为 `.tar.gz`。
 
 Linux 产物会把 glibc 符号版本钉在构建机上：滚动发行版本机编出的包在 Debian / Ubuntu LTS 上会报
 `GLIBC_2.xx not found`。Release 与 Artifacts 工作流在 `ubuntu:22.04` 容器里构建，下限固定为 glibc 2.35，
-并用 `scripts/linux/check-glibc.sh` 校验主程序与随包 FFmpeg。要把本地测试包发给别人时，用 Docker 或
+并用 `scripts/linux/check-glibc.sh` 校验主程序与随包 FFmpeg，用 `scripts/linux/check-appimage-tray.sh` 确认 AppImage 里的托盘库及其依赖都从包内加载。要把本地测试包发给别人时，用 Docker 或
 Podman 运行 `scripts/linux/build-in-container.sh`，产物在 `src-tauri/target/linux-glibc-2.35/`，结束时会打印所需的最高 GLIBC 版本。
 
 Flatpak 是可选渠道：`packaging/flatpak/` 把 `.deb` 重新打包进固定的 GNOME 51 运行时（WebKitGTK 版本随之固定），

@@ -181,6 +181,11 @@ jobs:
       - name: Prepare FFmpeg bundle config
         run: node scripts/ffmpeg/bundle-config.mjs ${{ matrix.ffmpeg_target }}
 
+      # 托盘库连同依赖打进 AppImage，与包里自带的 GLib 配套，新版 GLib 的发行版上托盘才打得开（#129）
+      - name: Prepare AppImage config
+        if: runner.os == 'Linux'
+        run: node scripts/linux/appimage-config.mjs ${{ matrix.target }}
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@eac0f66a48bc4b70a10b9acd4c4e930f835d95ff
         with:
@@ -217,7 +222,10 @@ jobs:
           NERI_BUILD_GIT_SHA: ${{ env.NERI_BUILD_GIT_SHA }}
           NERI_BUILD_UUID: ${{ env.NERI_BUILD_UUID }}
         with:
-          args: --target ${{ matrix.target }} --config .cache/ffmpeg-build/${{ matrix.ffmpeg_target }}/tauri.bundle.json
+          args: >-
+            --target ${{ matrix.target }}
+            --config .cache/ffmpeg-build/${{ matrix.ffmpeg_target }}/tauri.bundle.json
+            ${{ runner.os == 'Linux' && '--config .cache/linux/tauri.appimage.json' || '' }}
 
       # Tauri 在 CI 上打的 DMG 没有背景与图标位置，用与发布相同的脚本重新生成
       - name: Build macOS DMG with installer layout
@@ -241,6 +249,16 @@ jobs:
           bash scripts/linux/check-glibc.sh --max 2.35
           src-tauri/target/${{ matrix.target }}/release/neri-player-desktop
           .cache/ffmpeg-build/${{ matrix.ffmpeg_target }}
+
+      # 托盘库及其依赖必须从包内解析，否则新版 GLib 的发行版上托盘仍打不开（#129）
+      - name: Check AppImage tray libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for app_image in src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage; do
+            bash scripts/linux/check-appimage-tray.sh "$app_image"
+          done
 
       - name: Stage artifacts
         shell: bash
