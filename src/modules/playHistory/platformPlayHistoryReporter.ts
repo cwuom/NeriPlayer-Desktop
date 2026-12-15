@@ -370,6 +370,8 @@ export interface PlayHistorySyncSources {
   player: () => PlayHistoryPlayerState
   /** 订阅平台账号变化，返回取消订阅 */
   accountChanges?: (listener: (platform: PlayHistoryPlatform) => void) => () => void
+  /** 订阅自然播完，参数是引擎停下的位置；要在切到下一首之前同步通知。返回取消订阅 */
+  trackEnds?: (listener: (positionMs: number) => void) => () => void
 }
 
 /**
@@ -398,6 +400,11 @@ export function watchPlatformPlayHistory(
     // 新账号从当前这一刻开始计时
     feed()
   })
+  // 曲终前最后一段进度可能没送到：轻量模式重建页面期间播完时，页面停在重建那一刻的进度上
+  const stopEnds = sources.trackEnds?.(positionMs => {
+    const state = sources.player()
+    reporter?.onPlayerState(state.track, state.playing, positionMs)
+  })
   const stopFlags = watch(
     () => [sources.flags().netease, sources.flags().bili] as const,
     ([netease, bili]) => {
@@ -418,6 +425,7 @@ export function watchPlatformPlayHistory(
   )
   return () => {
     stopAccounts?.()
+    stopEnds?.()
     stopFlags()
     stopActive()
   }

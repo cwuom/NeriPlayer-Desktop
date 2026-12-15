@@ -1,5 +1,6 @@
 // 听歌记录同步接入：把设置开关和播放器状态交给上报器，请求经后端命令发出
 import { invoke } from '@tauri-apps/api/core'
+import { watch } from 'vue'
 import { AUTH_CHANGED_EVENT, type AuthChangedDetail } from '@/stores/auth'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
@@ -84,13 +85,23 @@ export function installPlatformPlayHistorySync(resumeListenedMs = 0): () => void
       flags: () => ({ netease: settings.neteasePlayHistorySyncEnabled, bili: settings.biliPlayHistorySyncEnabled }),
       player: () => playHistoryPlayerState(player),
       accountChanges: listener => subscribePlayHistoryAccountChanges(listener),
+      trackEnds: listener => watch(
+        () => player.nativeTrackEndCount,
+        () => listener(player.nativeTrackEndPositionMs),
+        { flush: 'sync' },
+      ),
     },
     () => (activeReporter = new PlatformPlayHistoryReporter({
       port: playHistoryPort,
       songKey: track => `${track.source ?? ''}:${track.id}`,
     })),
   )
-  activeReporter?.resumeListening(resumeListenedMs)
+  if (resumeListenedMs > 0) {
+    activeReporter?.resumeListening(resumeListenedMs)
+    // 计时线不采用随新歌一起到达的进度；补送一次，紧接着切歌时才知道这首听到了哪里
+    const { track, playing, positionMs } = playHistoryPlayerState(player)
+    activeReporter?.onPlayerState(track, playing, positionMs)
+  }
   return () => {
     stop()
     activeReporter = null

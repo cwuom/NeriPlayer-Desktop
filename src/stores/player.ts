@@ -316,7 +316,7 @@ export const usePlayerStore = defineStore('player', () => {
     applyResolvedBiliVideoSkipTarget, takePrefetchedPlaybackUrl, playbackSourceSettings, hasCompleteCachedAudio,
     currentRequestGeneration: () => playbackRequestToken,
   })
-  const { initEvents, nativeTrackEndCount } = createPlayerEvents({
+  const { initEvents, nativeTrackEndCount, nativeTrackEndPositionMs } = createPlayerEvents({
     currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
     isLoadedRequest: token => token === loadedPlaybackRequestToken,
     lastCommandSequence: () => lastCommandSequence.value,
@@ -1624,7 +1624,7 @@ export const usePlayerStore = defineStore('player', () => {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, applyShuffleButtonMode,
     isHeartbeatInserted,
     audioLevel, beatImpulse, audioInfo, isPlayingFromDownload, isPlayingFromCache,
-    lastCommandSource, lastCommandSequence, lastSeekCommand, isRemoteSyncGuardActive, nativeTrackEndCount,
+    lastCommandSource, lastCommandSequence, lastSeekCommand, isRemoteSyncGuardActive, nativeTrackEndCount, nativeTrackEndPositionMs,
     playbackSpeed, playbackPitch, vinylEffectEnabled, effectivePlaybackPitch, setVinylEffect, setAudioExclusiveMode,
     currentStreamUrl, sleepTimerMode, sleepRemainingSeconds,
     loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands, hasActiveEffects,
