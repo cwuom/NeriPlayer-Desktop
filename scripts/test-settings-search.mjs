@@ -55,10 +55,10 @@ const searchStatement = searchBody.find(statement => ts.isVariableStatement(stat
 const searchCompiled = ts.transpileModule(searchStatement.getText(parsed), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
-function searchSettings(query, { mac = false, windows = false } = {}) {
-  return new Function('computed', 'settingsQuery', 'settingsNavGroups', 'SETTINGS_SEARCH_INDEX', 'SETTINGS_SECTION_IDS', 't', 'filterAndRank', 'searchValue', 'isMacPlatform', 'isWindowsPlatform', `${searchCompiled}\nreturn settingsSearchResults`)(
+function searchSettings(query, { mac = false, windows = false, linux = false } = {}) {
+  return new Function('computed', 'settingsQuery', 'settingsNavGroups', 'SETTINGS_SEARCH_INDEX', 'SETTINGS_SECTION_IDS', 't', 'filterAndRank', 'searchValue', 'isMacPlatform', 'isWindowsPlatform', 'isLinuxPlatform', `${searchCompiled}\nreturn settingsSearchResults`)(
     callback => callback(), { value: query }, { value: [] }, index, sectionIds, key => key,
-    matcher.filterAndRank, matcher.searchValue, mac, windows,
+    matcher.filterAndRank, matcher.searchValue, mac, windows, linux,
   )
 }
 for (const mac of [false, true]) {
@@ -70,6 +70,11 @@ for (const windows of [false, true]) {
   const results = searchSettings('WASAPI', { windows })
   assert.equal(results.some(result => result.key === 'audio:settings.audio_exclusive'), windows,
     'WASAPI exclusive output must only appear in search on Windows')
+}
+for (const linux of [false, true]) {
+  const results = searchSettings('refresh rate', { linux })
+  assert.equal(results.some(result => result.key === 'motion:settings.high_refresh_rate'), linux,
+    'the high refresh rate switch must only appear in search on Linux')
 }
 
 for (const [query, expected] of [

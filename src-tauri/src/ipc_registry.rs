@@ -200,6 +200,8 @@ fn commands() -> Handler {
         settings_cmd::get_graphics_status,
         settings_cmd::set_graphics_mode,
         settings_cmd::take_graphics_notice,
+        settings_cmd::get_high_refresh_status,
+        settings_cmd::set_high_refresh_enabled,
         settings_cmd::get_system_accent_color,
         settings_cmd::probe_platform_connectivity,
         debug_cmd::get_recent_logs,
