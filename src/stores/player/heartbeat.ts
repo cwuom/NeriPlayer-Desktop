@@ -317,6 +317,10 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   watch(isPlaying, (playing) => {
     if (playing) void fillHeartbeatQueue('resume')
   })
+  // 启动和托盘重建时登录状态晚于播放恢复，之前因为「未登录」跳过的补歌在这里补上
+  watch(() => useAuthStore().netease.loggedIn, (loggedIn) => {
+    if (loggedIn && isPlaying.value) void fillHeartbeatQueue('loggedIn')
+  })
   // 一起听房间里的播放由房间控制，心动选出来的歌没人会听；进房间直接关，队列交给房间同步
   watch(() => useListenTogetherStore().roomId, (roomId) => {
     if (!roomId || !heartbeatEnabled.value) return

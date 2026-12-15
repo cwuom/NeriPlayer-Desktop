@@ -30,6 +30,7 @@ const stats = {
 const listenTogether = reactive({ isInSession: false })
 const playHistoryPage = reactive({ needed: false })
 const biliParts = reactive({ collection: null as object | null })
+const auth = reactive({ loggingIn: null, statusChecked: true })
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }))
@@ -41,7 +42,7 @@ vi.mock('@/stores/biliVideoParts', () => ({ useBiliVideoPartsStore: () => biliPa
 vi.mock('@/stores/download', () => ({ useDownloadStore: () => downloads }))
 vi.mock('@/stores/lan', () => ({ useLanStore: () => ({ active: false, starting: false }) }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => listenTogether }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ loggingIn: null }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/stores/sync', () => ({ useSyncStore: () => ({ isSyncing: false }) }))
 vi.mock('@/stores/update', () => ({ useUpdateStore: () => ({ busy: false, stagedForTray: () => ({ latestVersion: '2.0.0' }) }) }))
 
@@ -108,6 +109,16 @@ describe('lightweight tray mode', () => {
     await settle()
     expect(invoke).not.toHaveBeenCalled()
     player.isLoadingAudio = false
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('waits until the login state has been read back after a rebuild', async () => {
+    auth.statusChecked = false
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    auth.statusChecked = true
     await settle()
     expect(invoke).toHaveBeenCalledOnce()
   })

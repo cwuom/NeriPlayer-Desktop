@@ -210,6 +210,31 @@ describe('createHeartbeat', () => {
     expect(requests).toHaveLength(0)
   })
 
+  it('refills as soon as the login state arrives after a rebuild, but only while playing', async () => {
+    mocks.auth!.netease.loggedIn = false
+    const state = setup()
+    state.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    state.isPlaying.value = true
+    state.queueIndex.value = 1
+    state.currentTrack.value = state.queue.value[1]
+    await flushPromises()
+    expect(requests).toHaveLength(0)
+    mocks.auth!.netease.loggedIn = true
+    await flushPromises()
+    expect(requests.map(args => args?.seedSongId)).toEqual([2])
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:10', 'netease:11', 'netease:3'])
+
+    requests = []
+    mocks.auth!.netease.loggedIn = false
+    const paused = setup()
+    paused.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    state.isPlaying.value = false
+    await flushPromises()
+    mocks.auth!.netease.loggedIn = true
+    await flushPromises()
+    expect(requests).toHaveLength(0)
+  })
+
   it('keeps a Play Next pick ahead of new recommendations after the page was rebuilt', async () => {
     const before = setup(['netease:1', 'netease:9', 'netease:2'])
     before.restoreHeartbeatState({ enabled: true, insertedKeys: [] })

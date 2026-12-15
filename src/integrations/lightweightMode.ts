@@ -67,6 +67,8 @@ function needsPlaybackController(sources: LightweightModeSources) {
 }
 
 function hasPendingTasks() {
+  // 重建后登录状态还没读回时，心动补歌这类要登录的工作都还没开始，这时释放就一直轮不到它们
+  if (!useAuthStore().statusChecked) return true
   // 分 P 视频收藏在等用户选择整集还是单集
   return hasPageWork() || !!useBiliVideoPartsStore().collection
     || useDownloadStore().runningDownloadCount > 0
