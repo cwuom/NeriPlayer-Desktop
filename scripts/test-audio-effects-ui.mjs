@@ -336,6 +336,26 @@ try {
   console.log('PASS adjustment mode and folded 10-band EQ survive leaving the page')
 } finally { returnApp.unmount(); globalThis.setInterval = originalSetInterval; globalThis.clearInterval = originalClearInterval }
 
+{
+  // 参数均衡列表的样式：一行布局放不下时必须已切到两行；列表不裁剪，最后一行的数值错误提示能完整显示
+  const style = (await read('../src/components/settings/effects/ParametricEqList.vue')).match(/<style[^>]*>([\s\S]*)<\/style>/)[1]
+  const rule = selector => style.match(new RegExp(`(?:^|\\n)${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
+  const list = rule('.peq-list')
+  assert.doesNotMatch(list, /overflow\s*:\s*(hidden|clip)/, 'the PEQ list must not clip the value error bubble')
+  const columns = list.match(/--peq-columns:\s*([^;]+);/)[1]
+  const minimum = [...columns.matchAll(/repeat\((\d+),\s*minmax\((\d+)px[^)]*\)\)|minmax\((\d+)px[^)]*\)|(\d+)px/g)]
+    .reduce((sum, [, times, repeated, single, fixed]) => sum + (times ? Number(times) * Number(repeated) : Number(single ?? fixed)), 0)
+  const tracks = columns.replace(/repeat\((\d+),[^)]*\)\)/g, (_, times) => 'x '.repeat(Number(times))).replace(/minmax\([^)]*\)/g, 'x').trim().split(/\s+/).length
+  const grid = rule('.peq-columns, .peq-row')
+  const gap = Number(grid.match(/gap:\s*(\d+)px/)[1])
+  const padding = grid.match(/padding:\s*([^;]+);/)[1].split(/\s+/).map(value => Number.parseFloat(value) || 0)
+  const required = minimum + gap * (tracks - 1) + padding[1] + padding[3]
+  const breakpoint = Number(style.match(/@container peq-list \(max-width:\s*(\d+)px\)/)[1])
+  assert.equal(required, 530)
+  assert.ok(breakpoint >= required, `two-row layout starts at ${breakpoint}px but one row needs ${required}px`)
+  console.log('PASS PEQ list switches to two rows before its columns overflow and leaves error bubbles unclipped')
+}
+
 const nowPlaying = await read('../src/components/NowPlaying.vue')
 const functionSource = nowPlaying.match(/function openAudioEffectsSettings\(\)[^{]*\{([\s\S]*?)\n\}/)?.[1]
 const pushed = [], emitted = [], popover = { value: true }, sheet = { value: true }

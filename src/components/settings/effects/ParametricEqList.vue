@@ -65,10 +65,15 @@ const formatQ = (value: number) => String(Number(value.toFixed(3)))
 
 <style scoped lang="scss">
 .peq-list {
+  /* 一行布局至少要 44 + 128 + 3 × 88 + 36 = 472px 的列、5 × 8 = 40px 的间距和 18px 的左右内边距，
+     共 530px；更窄时由下面的容器查询换成两行，两处数值一起改 */
   --peq-columns: 44px minmax(128px, 1.4fr) repeat(3, minmax(88px, 1fr)) 36px;
+  /* 不裁剪：数值超范围的提示气泡挂在输入框下方，最后一行的气泡要能越过列表底边。
+     抬高一层，气泡盖在下面的「添加滤波器」按钮上；仍低于吸顶的频响曲线（z-index: 2） */
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
   border-radius: var(--radius-md);
   background: var(--effects-card-bg, var(--md-surface-container-lowest));
   box-shadow: 0 0 0 1px var(--hairline);
@@ -136,8 +141,9 @@ const formatQ = (value: number) => String(Number(value.toFixed(3)))
   &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
 }
 
-/* 窄时每个滤波器两行：编号、类型、删除一行，三个数值一行并带上各自的标签 */
-@container peq-list (max-width: 520px) {
+/* 窄时每个滤波器两行：编号、类型、删除一行，三个数值一行并带上各自的标签。
+   断点留在一行布局的最小宽度（530px）之上，避免列宽撑不开时右侧的删除按钮被挤出列表 */
+@container peq-list (max-width: 559px) {
   .peq-columns { display: none; }
   .peq-row {
     grid-template-columns: 44px repeat(3, minmax(0, 1fr)) 36px;
