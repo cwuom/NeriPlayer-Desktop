@@ -4,6 +4,7 @@ pub mod favorites;
 pub mod local_file_tags;
 pub mod local_index;
 pub mod lyric_offsets;
+pub mod m3u;
 pub mod play_history;
 pub mod playback_queue;
 pub mod playlist;

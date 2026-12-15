@@ -29,6 +29,7 @@ import { hasProxiedCoverFallback, toDisplayableLibraryCoverUrl, useLibraryCovers
 import { useLibraryTabs } from '@/components/library/useLibraryTabs'
 import { useLocalPlaylists } from '@/components/library/useLocalPlaylists'
 import { usePlaylistActions } from '@/components/library/usePlaylistActions'
+import { usePlaylistFileDrop } from '@/composables/usePlaylistFileDrop'
 import { useLocalArtists } from '@/components/library/useLocalArtists'
 import { FAVORITE_CATEGORIES, useFavoritePlaylists, type FavoriteCategory } from '@/components/library/useFavoritePlaylists'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
@@ -112,6 +113,9 @@ const {
   showBatchDeleteDialog,
   requestDeleteSelected,
   confirmDeleteSelected,
+  importingM3u,
+  importPlaylistFiles,
+  pickPlaylistFiles,
 } = usePlaylistActions({ ipc: libraryIpc, local: localPlaylists, createInputRef: inputRef, renameInputRef })
 
 const collectionMenuRef = ref<InstanceType<typeof CollectionContextMenu> | null>(null)
@@ -133,6 +137,12 @@ const {
 
 // 所有 tab（含下载页与本地的两个分类）共用同一搜索栏，位置固定不动
 const isLocalArtistSearch = computed(() => activeTab.value === 'local' && localCategory.value === 'artists')
+
+// 把 .m3u / .m3u8 拖到本地歌单列表上导入为新歌单（#101）
+const { active: m3uDropActive } = usePlaylistFileDrop({
+  enabled: () => activeTab.value === 'local' && localCategory.value === 'playlists' && !isMultiSelectMode.value,
+  onDrop: paths => void importPlaylistFiles(paths),
+})
 const tabSearchModel = computed({
   get: () => (isLocalArtistSearch.value ? localArtistQuery.value : tabQuery.value),
   set: (value: string) => {
@@ -473,12 +483,31 @@ onUnmounted(() => {
       <LocalFilesView v-else-if="localCategory === 'files'" key="local-files" embedded :search-query="tabQuery" />
 
       <!-- 歌单视图 -->
-      <div v-else key="local-playlists" class="local-subview">
-      <!-- 新建歌单（对齐 Android：+ 新建歌单 行） -->
+      <div v-else key="local-playlists" class="local-subview local-playlists-view" :class="{ 'm3u-drop-active': m3uDropActive }">
+      <!-- 新建歌单（对齐 Android：+ 新建歌单 行）；右侧从 M3U 文件导入 -->
       <div class="new-playlist-row" @click="openCreateDialog">
         <span class="material-symbols-rounded" style="font-size: 20px">add</span>
         <span>{{ t('library.create_playlist') }}</span>
+        <button
+          type="button"
+          class="import-m3u-btn"
+          :disabled="importingM3u"
+          :title="t('library.import_m3u_hint')"
+          @click.stop="pickPlaylistFiles"
+        >
+          <span class="material-symbols-rounded" style="font-size: 18px" aria-hidden="true">{{ importingM3u ? 'hourglass_top' : 'playlist_add' }}</span>
+          <span>{{ t('library.import_m3u') }}</span>
+        </button>
       </div>
+      <Transition name="m3u-drop">
+        <div v-if="m3uDropActive" class="m3u-drop-overlay" role="status" aria-live="polite">
+          <div class="m3u-drop-message">
+            <span class="material-symbols-rounded" aria-hidden="true">playlist_add</span>
+            <strong>{{ t('library.m3u_drop_hint') }}</strong>
+            <span>{{ t('library.m3u_drop_detail') }}</span>
+          </div>
+        </div>
+      </Transition>
       <div class="list-divider" />
 
       <!-- 歌单列表：进入 / 移除走 TransitionGroup；拖拽重排与歌单详情页
