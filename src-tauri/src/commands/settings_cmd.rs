@@ -965,11 +965,12 @@ pub fn get_linux_graphics_compat() -> LinuxGraphicsCompat {
 
 /// 前端挂载完、主窗口已显示：这次启动算成功，启动守护清掉未完成记录
 #[tauri::command]
-pub fn startup_ready() {
+pub fn startup_ready(app: AppHandle) {
     startup::guard::mark_ready();
+    tray_cmd::lightweight::ready(&app);
 }
 
-/// 前端每次挂载完都问：开机自启拉起、要留在托盘且主窗口没在显示时，按收进托盘处理并返回 true
+/// 只有开机静默启动或轻量模式在后台接管队列时，才需要把新页面留在托盘。
 #[tauri::command]
 pub fn startup_stays_in_tray(app: AppHandle) -> bool {
     // 页面挂载完之前用户已经从托盘打开了主窗口，就照常显示
@@ -977,11 +978,13 @@ pub fn startup_stays_in_tray(app: AppHandle) -> bool {
         .get_webview_window("main")
         .and_then(|window| window.is_visible().ok())
         .unwrap_or(false);
-    if !startup::autostart::stays_in_tray(visible) {
+    let stay_hidden = tray_cmd::lightweight::stays_in_tray()
+        .unwrap_or_else(|| startup::autostart::stays_in_tray(visible));
+    if visible || !stay_hidden {
         return false;
     }
     tray_cmd::keep_main_window_in_tray(&app);
-    log::info!(target: "startup", "launched at login, staying in the tray");
+    log::info!(target: "startup", "staying in the tray");
     true
 }
 

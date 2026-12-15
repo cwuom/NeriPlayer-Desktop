@@ -7,6 +7,7 @@ import { useSettingsStore } from './settings'
 import { useToastStore } from './toast'
 import i18n from '@/i18n'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { getDownloadCoverUrl } from '@/utils/trackCover'
 import { resolveDownloadSource } from '@/modules/playback/playbackSource'
 import { DownloadQueue } from '@/modules/download/downloadQueue'
@@ -661,10 +662,10 @@ export const useDownloadStore = defineStore('download', () => {
 
   async function redownloadTrack(track: TrackInfo) {
     if (isDownloading(track.id)) return
-    if (isDownloaded(track.id)) {
-      await deleteDownload(track.id, { silent: true })
-    }
-    await downloadTrack(track)
+    await runPageWork(async () => {
+      if (isDownloaded(track.id)) await deleteDownload(track.id, { silent: true })
+      await downloadTrack(track)
+    })
   }
 
   function isDownloaded(trackId: string): boolean {

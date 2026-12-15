@@ -14,6 +14,7 @@ import {
   type ContextMenuItem,
 } from '@/utils/contextMenu'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { deletablePlaylistIds, isProtectedPlaylist, type LocalPlaylistSummary } from './libraryPlaylists'
 import type { LocalPlaylistsState } from './useLocalPlaylists'
 
@@ -209,7 +210,9 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
     }
     importingM3u.value = true
     try {
-      while (queuedM3u.length) await importM3uBatch(queuedM3u.splice(0))
+      await runPageWork(async () => {
+        while (queuedM3u.length) await importM3uBatch(queuedM3u.splice(0))
+      })
     } finally {
       importingM3u.value = false
     }
@@ -285,9 +288,9 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
   async function confirmDeleteSelected() {
     const ids = deletablePlaylistIds(selectedPlaylists.value, filteredPlaylists.value, playlists.value)
     try {
-      for (const id of ids) {
-        await ipc.deletePlaylist(id)
-      }
+      await runPageWork(async () => {
+        for (const id of ids) await ipc.deletePlaylist(id)
+      })
       showBatchDeleteDialog.value = false
       exitMultiSelect()
       await loadPlaylists()

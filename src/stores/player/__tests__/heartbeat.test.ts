@@ -6,6 +6,7 @@ import { createHeartbeat, readPersistedHeartbeatState, type HeartbeatContext } f
 import { useDislikedSongsStore } from '@/stores/dislikedSongs'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
+import { hasPageWork } from '@/modules/persistence/pageWork'
 
 const mocks = vi.hoisted(() => ({
   invoke: null as null | ((command: string, args?: Record<string, unknown>) => Promise<unknown>),
@@ -88,6 +89,21 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:10', 'netease:2', 'netease:3'])
     expect(state.queueIndex.value).toBe(1)
     expect(state.heartbeatEnabled.value).toBe(false)
+  })
+
+  it('keeps the page during automatic refills that show no search indicator', async () => {
+    const state = setup()
+    state.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    const batch = deferred<unknown>()
+    mocks.invoke = async () => batch.promise
+    state.isPlaying.value = true
+    await flushPromises()
+    expect(state.heartbeatSearching.value).toBe(false)
+    expect(hasPageWork()).toBe(true)
+    batch.resolve({ status: 'ok', songs: [song(10)] })
+    await flushPromises()
+    expect(hasPageWork()).toBe(false)
+    expect(ids(state.queue.value)).toContain('netease:10')
   })
 
   it('drops a batch that arrives after the user switched songs and checks again for the new song', async () => {
@@ -182,6 +198,57 @@ describe('createHeartbeat', () => {
     state.releaseHeartbeatOwnership(track('netease:2'))
     state.setHeartbeatEnabled(false)
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:3'])
+  })
+
+  it('takes the session back from the tray even when the play mode is not remembered', async () => {
+    const state = setup()
+    state.settings.keepPlaybackMode = false
+    state.restoreHeartbeatState({ enabled: true, insertedKeys: ['netease:3', 'netease:gone'] })
+    await flushPromises()
+    expect(state.heartbeatEnabled.value).toBe(true)
+    expect(state.heartbeatSession()).toEqual({ enabled: true, insertedKeys: ['netease:3'], pinnedNextKeys: [] })
+    expect(requests).toHaveLength(0)
+  })
+
+  it('refills as soon as the login state arrives after a rebuild, but only while playing', async () => {
+    mocks.auth!.netease.loggedIn = false
+    const state = setup()
+    state.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    state.isPlaying.value = true
+    state.queueIndex.value = 1
+    state.currentTrack.value = state.queue.value[1]
+    await flushPromises()
+    expect(requests).toHaveLength(0)
+    mocks.auth!.netease.loggedIn = true
+    await flushPromises()
+    expect(requests.map(args => args?.seedSongId)).toEqual([2])
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:10', 'netease:11', 'netease:3'])
+
+    requests = []
+    mocks.auth!.netease.loggedIn = false
+    const paused = setup()
+    paused.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    state.isPlaying.value = false
+    await flushPromises()
+    mocks.auth!.netease.loggedIn = true
+    await flushPromises()
+    expect(requests).toHaveLength(0)
+  })
+
+  it('keeps a Play Next pick ahead of new recommendations after the page was rebuilt', async () => {
+    const before = setup(['netease:1', 'netease:9', 'netease:2'])
+    before.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    before.releaseHeartbeatOwnership(track('netease:9'), { playNext: true })
+    before.releaseHeartbeatOwnership(track('netease:gone'), { playNext: true })
+    const session = before.heartbeatSession()
+    expect(session.pinnedNextKeys).toEqual(['netease:9', 'netease:gone'])
+
+    const after = setup(['netease:1', 'netease:9', 'netease:2'])
+    after.restoreHeartbeatState(session)
+    expect(after.heartbeatSession().pinnedNextKeys).toEqual(['netease:9'])
+    after.isPlaying.value = true
+    await flushPromises()
+    expect(ids(after.queue.value)).toEqual(['netease:1', 'netease:9', 'netease:10', 'netease:11', 'netease:2'])
   })
 
   it('keeps a Play Next pick ahead of a batch that was already in flight', async () => {

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { nextTick, reactive } from 'vue'
 import type { TrackInfo } from '@/types/track'
+import { hasPageWork } from '@/modules/persistence/pageWork'
 import { PlatformPlayReportTracker, type PlatformPlayFinished } from '../platformPlayReportTracker'
 import {
   PlatformPlayHistoryReporter,
@@ -302,6 +303,19 @@ describe('PlatformPlayHistoryReporter', () => {
     expect(port.biliReports).toEqual([])
   })
 
+  it('keeps the page until a finished song has been reported', async () => {
+    const gate = deferred()
+    port.scrobbleGate = gate.promise
+    const target = reporter({ netease: true })
+    play(target, netease(1), 40_000)
+    expect(hasPageWork()).toBe(false)
+    target.onPlayerState(netease(2), true, 0)
+    expect(hasPageWork()).toBe(true)
+    gate.resolve()
+    await target.idle()
+    expect(hasPageWork()).toBe(false)
+  })
+
   it('closing while a scrobble is in flight ends its session so the backend abandons the remaining uploads', async () => {
     const gate = deferred()
     port.scrobbleGate = gate.promise
@@ -363,6 +377,59 @@ describe('PlatformPlayHistoryReporter', () => {
     expect(scrobbled()).toEqual([[1, 40], [3, 40]])
     expect(port.reportSessions).toEqual([1, 2])
     expect(port.ended).toEqual([['netease', 1]])
+  })
+
+  it('hands the listening of the current song across a released page', async () => {
+    const before = reporter({ netease: true })
+    play(before, netease(1), 20_000)
+    const carried = before.listenedMs()
+    expect(carried).toBe(20_000)
+    before.close()
+    expect(before.listenedMs()).toBeNull()
+
+    // 重建的页面从释放时的位置接着走，托盘里又听了 15 秒
+    const after = reporter({ netease: true })
+    after.onPlayerState(netease(1), true, 35_000)
+    after.resumeListening(carried! + 15_000)
+    elapsed += 5_000
+    after.onPlayerState(netease(1), true, 40_000)
+    after.onPlayerState(netease(2), true, 0)
+    await after.idle()
+
+    expect(scrobbled()).toEqual([[1, 40]])
+  })
+
+  it('has nothing to hand over while every platform is off', () => {
+    const target = reporter({})
+    target.resumeListening(60_000)
+    expect(target.listenedMs()).toBeNull()
+  })
+
+  it('hands over only the lane of the platform the song reports to', async () => {
+    const before = reporter({ bili: true })
+    play(before, netease(1), 40_000)
+    // 网易云同步中途才开启，它的计时线从开启时算起
+    before.updateFlags({ netease: true, bili: true })
+    before.onPlayerState(netease(1), true, 40_000)
+    elapsed += 1_000
+    before.onPlayerState(netease(1), true, 41_000)
+    expect(before.listenedMs()).toBe(1_000)
+
+    const after = reporter({ netease: true, bili: true })
+    after.onPlayerState(netease(1), true, 41_000)
+    after.resumeListening(1_000)
+    elapsed += 5_000
+    after.onPlayerState(netease(1), true, 46_000)
+    after.onPlayerState(netease(2), true, 0)
+    await after.idle()
+    // 只听了 7 秒，不满足网易云的 30 秒门槛
+    expect(port.scrobbles).toEqual([])
+  })
+
+  it('has nothing to hand over for a song of a platform that is off', () => {
+    const neteaseOnly = reporter({ netease: true })
+    play(neteaseOnly, bili(), 20_000)
+    expect(neteaseOnly.listenedMs()).toBeNull()
   })
 
   it('listening before a platform is enabled is not reported after enabling it', async () => {

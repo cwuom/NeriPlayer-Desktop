@@ -75,13 +75,20 @@ export class PlaybackStartupWatchdog {
   private timer: ReturnType<typeof setTimeout> | null = null
   private generation = 0
 
+  /**
+   * @param onPendingChange 是否还在等起播进度。看门狗随页面存在，轻量模式要等它判定完才能释放页面
+   */
+  constructor(private readonly onPendingChange: (pending: boolean) => void = () => {}) {}
+
   schedule(options: PlaybackStartupWatchdogOptions): void {
     this.cancel()
     const generation = ++this.generation
     const toleranceMs = Math.max(0, options.positionToleranceMs ?? 1000)
     const timeoutMs = Math.max(1, options.timeoutMs)
+    this.onPendingChange(true)
     this.timer = setTimeout(() => {
       this.timer = null
+      this.onPendingChange(false)
       if (generation !== this.generation || !options.isActive()) return
       const advancedMs = options.getPositionMs() - options.startPositionMs
       if (advancedMs <= toleranceMs) options.onStall()
@@ -90,7 +97,10 @@ export class PlaybackStartupWatchdog {
 
   cancel(): void {
     this.generation += 1
-    if (this.timer) clearTimeout(this.timer)
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.onPendingChange(false)
+    }
     this.timer = null
   }
 }

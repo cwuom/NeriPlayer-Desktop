@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use tauri::{App, Manager, WebviewWindowBuilder};
+use tauri::{App, AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use super::guard::{self, FailureKind};
 use super::webview_recovery::{self, CreateFailure, RecoveryPlan, RecoveryStep, PROFILE_DIR_NAME};
@@ -14,39 +14,34 @@ pub const LABEL: &str = "main";
 /// 失败那次起来的浏览器进程可能还拿着数据目录里的文件，挪目录前最多等这么久
 const PROFILE_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROFILE_RELEASE_POLL: Duration = Duration::from_millis(250);
+const MISSING_CONFIG: &str = "the main window is missing from tauri.conf.json";
 
 /// 在 setup 钩子最前面调用，之后 `get_webview_window("main")` 才拿得到窗口。
 /// 建不起来且自救无望时弹出说明并结束进程，不会返回
 pub fn create(app: &App) {
-    let Some(config) = app
+    // 配置缺失不是 WebView2 故障，重试、重置数据目录都无济于事
+    if !app
         .config()
         .app
         .windows
         .iter()
-        .find(|window| window.label == LABEL)
-        .cloned()
-    else {
-        give_up(
-            app,
-            "the main window is missing from tauri.conf.json",
-            &RecoveryPlan::new(false, false),
-        );
-    };
+        .any(|window| window.label == LABEL)
+    {
+        give_up(app, MISSING_CONFIG, &RecoveryPlan::new(false, false));
+    }
     let mut plan = RecoveryPlan::new(
         cfg!(windows) && guard::profile_reset_allowed(),
         guard::can_recover(),
     );
     loop {
-        let built = WebviewWindowBuilder::from_config(app.handle(), &config)
-            .and_then(|builder| builder.build());
-        let error = match built {
+        let error = match build(app.handle()) {
             Ok(_) => {
                 if plan.has_tried_anything() {
                     log::warn!(target: "webview", "main window created after recovering from earlier failures");
                 }
                 return;
             }
-            Err(error) => error.to_string(),
+            Err(error) => error,
         };
         let failure = CreateFailure::classify(&error);
         let step = plan.next(failure);
@@ -65,6 +60,42 @@ pub fn create(app: &App) {
             RecoveryStep::GiveUp => give_up(app, &error, &plan),
         }
     }
+}
+
+/// 首次创建与从托盘恢复共用窗口配置和每个窗口都要安装的原生钩子。
+/// 恢复失败时让托盘保留重试机会，启动期的重置与重启策略仅在 create 中执行。
+pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == LABEL)
+        .ok_or(MISSING_CONFIG)?;
+    let window = WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| error.to_string())?;
+    // macOS 使用原生红绿灯（配置里 decorations 为 true 以启用 Overlay 标题栏）；
+    // Windows/Linux 在这里移除原生装饰，由前端 TitleBar.vue 自绘窗口控制
+    #[cfg(not(target_os = "macos"))]
+    let _ = window.set_decorations(false);
+    #[cfg(windows)]
+    {
+        super::webview_watch::install(app, &window);
+        crate::app_lifecycle::pause_rendering_while_minimized(window.clone());
+        let handle = app.clone();
+        let win = window.clone();
+        if let Err(error) =
+            app.run_on_main_thread(move || crate::taskbar_thumbbar::install(&handle, &win))
+        {
+            log::warn!(target: "thumbbar", "could not install main window toolbar: {error}");
+        }
+    }
+    // 从托盘重建的窗口也要盯住 web 进程，崩溃后才能就地重新加载
+    #[cfg(target_os = "linux")]
+    super::webkit_watch::install(app, &window);
+    crate::window_title::restore(&window);
+    Ok(window)
 }
 
 /// 把 WebView2 数据目录里的 `EBWebView` 改名挪开。设置、歌单、播放记录与登录信息由后端另存，

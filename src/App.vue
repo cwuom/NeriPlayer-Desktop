@@ -6,15 +6,21 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, displayAlbum } from '@/stores/player'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
-import { installGlobalShortcuts, type ShortcutActions } from '@/modules/shortcuts/globalShortcuts'
-import { applySystemShortcuts, clearSystemShortcuts, listenGlobalMouseShortcuts } from '@/modules/shortcuts/systemShortcuts'
+import { installGlobalShortcuts, runShortcutAction, type ShortcutActions } from '@/modules/shortcuts/globalShortcuts'
+import {
+  applySystemShortcuts, clearSystemShortcuts, listenGlobalMouseShortcuts, pressReachedPageShortcuts,
+} from '@/modules/shortcuts/systemShortcuts'
 import { detectPlatform } from '@/utils/platform'
 import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge, quitApp } from '@/integrations/tray'
-import { installPlatformPlayHistorySync } from '@/integrations/platformPlayHistory'
+import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
+import { useLightweightMode } from '@/integrations/lightweightMode'
+import { preloadedUserData } from '@/modules/persistence/userData'
+import { trayPlayHistoryResumeMs } from '@/modules/playback/playerState'
+import { AutoSyncTimers, type AutoSyncTimer } from '@/modules/sync/autoSyncTimers'
 import { syncFrequencyDelayMs, useSyncStore } from '@/stores/sync'
 import { useAuthStore } from '@/stores/auth'
 import { useRecommendStore } from '@/stores/recommend'
@@ -84,7 +90,16 @@ const likedSongs = useLikedSongsStore()
 const route = useRoute()
 const router = useRouter()
 useUpcomingLyricsPrefetch()
-const isNowPlayingOpen = ref(false)
+const trayRestore = preloadedUserData()?.trayRestore
+const isNowPlayingOpen = ref(!!trayRestore?.snapshot.nowPlaying && player.hasPlaybackSession)
+const autoSyncTimers = new AutoSyncTimers(runAutoSync)
+autoSyncTimers.restore(trayRestore?.snapshot.syncDeadlines)
+const lightweightMode = useLightweightMode({
+  view: () => ({ route: route.fullPath, nowPlaying: isNowPlayingOpen.value }),
+  playHistoryListenedMs,
+  syncDeadlines: () => autoSyncTimers.deadlines(),
+  playHistoryNeedsPage,
+})
 // 静音前的音量，取消静音时还原
 let volumeBeforeMute = 0.5
 let uninstallShortcuts: (() => void) | null = null
@@ -243,10 +258,6 @@ const DEBOUNCE_SYNC_MS = 5_000
 // 长音频进度播放时每 15 秒写一次：比写入间隔长，连续播放时不同步，暂停或停下后再同步
 const HISTORY_PROGRESS_SETTLE_MS = 30_000
 const PERIODIC_SYNC_MS = 60 * 60 * 1000
-let debounceSyncTimer: ReturnType<typeof setTimeout> | null = null
-let historyBatchedTimer: ReturnType<typeof setTimeout> | null = null
-let historyProgressTimer: ReturnType<typeof setTimeout> | null = null
-let periodicSyncTimer: ReturnType<typeof setInterval> | null = null
 let unlistenPlaylistChanged: UnlistenFn | null = null
 let unlistenPlaylistUsage: UnlistenFn | null = null
 let unlistenCloseRequested: UnlistenFn | null = null
@@ -273,8 +284,12 @@ async function handleCloseRequested(event: { preventDefault: () => void }) {
   if (closeFlushing) return
   closeFlushing = true
   try {
-    if (await closeHidesToTray(settingsStore.closeToTray)) await flushBeforeExit()
-    else await quitApp(flushBeforeExit)
+    if (await closeHidesToTray(settingsStore.closeToTray)) {
+      lightweightMode.enterTray()
+      await flushBeforeExit()
+    } else {
+      await quitApp(flushBeforeExit)
+    }
   } catch {
     // 落盘失败不阻塞
   } finally {
@@ -290,11 +305,33 @@ function scheduleDebouncedSync() {
     return
   }
 
-  if (debounceSyncTimer) clearTimeout(debounceSyncTimer)
-  debounceSyncTimer = setTimeout(() => {
-    debounceSyncTimer = null
-    void syncStore.syncAuto(true)
-  }, DEBOUNCE_SYNC_MS)
+  autoSyncTimers.reschedule('debounce', DEBOUNCE_SYNC_MS)
+}
+
+function runAutoSync(timer: AutoSyncTimer) {
+  if (timer !== 'periodic') {
+    triggerSilentSync()
+    return
+  }
+  autoSyncTimers.schedule('periodic', PERIODIC_SYNC_MS)
+  void useSyncStore().syncAuto(true)
+}
+
+function refreshOnLaunch() {
+  // 自动同步（配置开启且已配置），静默模式
+  void useSyncStore().syncAuto(true)
+
+  // 云端歌单先用上次的缓存显示，这里在后台按已登录的账号各刷新一份，进音乐库时就是新的。
+  // 关了国际化就没有 YouTube 入口，不去请求它
+  const authStore = useAuthStore()
+  const recommend = useRecommendStore()
+  const prefetched = settingsStore.internationalizationEnabled
+    ? ['netease', 'bilibili', 'youtube'] as const
+    : ['netease', 'bilibili'] as const
+  for (const platform of prefetched) {
+    if (authStore[platform].loggedIn) void recommend.ensureUserPlaylists(platform, { quiet: true })
+  }
+  if (authStore.netease.loggedIn) void recommend.ensureUserAlbums({ quiet: true })
 }
 
 function triggerSilentSync() {
@@ -320,27 +357,16 @@ function scheduleHistorySync(event: Event) {
   const delay = syncFrequencyDelayMs(syncStore.syncFrequency)
   if (delay === 0) {
     if (type === 'progress') {
-      if (historyProgressTimer) clearTimeout(historyProgressTimer)
-      historyProgressTimer = setTimeout(() => {
-        historyProgressTimer = null
-        triggerSilentSync()
-      }, HISTORY_PROGRESS_SETTLE_MS)
+      autoSyncTimers.reschedule('historyProgress', HISTORY_PROGRESS_SETTLE_MS)
       return
     }
-    if (historyProgressTimer) {
-      clearTimeout(historyProgressTimer)
-      historyProgressTimer = null
-    }
+    autoSyncTimers.cancel('historyProgress')
     triggerSilentSync()
     return
   }
 
   // 批量窗口从第一条修改开始计时；每次播放都重新计时的话，连续听歌时永远等不到同步
-  if (historyBatchedTimer) return
-  historyBatchedTimer = setTimeout(() => {
-    historyBatchedTimer = null
-    triggerSilentSync()
-  }, delay)
+  autoSyncTimers.schedule('historyBatch', delay)
 }
 
 // 滚动位置保持（UI-009）：.content 是各路由共享的滚动容器，keep-alive 只缓存组件状态、
@@ -394,6 +420,7 @@ async function applySystemAccent() {
 
 // 切回窗口时重新读一次，用户在系统设置里换了强调色能跟上
 function handleWindowFocus() {
+  lightweightMode.cancelRelease()
   if (settingsStore.colorMode === 'system') void applySystemAccent()
 }
 
@@ -461,26 +488,18 @@ onMounted(async () => {
       void router.push({ name: 'settings', query: { section: 'desktop_lyrics', focus: 'desktop-lyrics', at: String(Date.now()) } })
     },
   })
-  uninstallTray = installTrayBridge({
-    openNowPlaying: () => void openNowPlaying(),
-    flushBeforeQuit: flushBeforeExit,
-  })
   const syncStore = useSyncStore()
   const authStore = useAuthStore()
   window.addEventListener('beforeunload', handleBeforeUnload)
   window.addEventListener('pagehide', handleBeforeUnload)
   // 播放统计和媒体键在首曲之前接入，托盘也可以启动刚恢复的队列
-  usePlaybackStatsStore().attach()
-  uninstallPlayHistorySync = installPlatformPlayHistorySync()
+  usePlaybackStatsStore().attach(trayRestore)
+  uninstallPlayHistorySync = installPlatformPlayHistorySync(
+    trayPlayHistoryResumeMs(trayRestore, player.loadedPlaybackTrackKey),
+  )
   if (isTauri()) player.initEvents()
-  // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络
-  if (isTauri()) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)
-  try {
-    unlistenCloseRequested = await getCurrentWindow().onCloseRequested(handleCloseRequested)
-  } catch {
-    // 浏览器开发模式没有原生窗口事件时依赖 pagehide/beforeunload
-  }
-
+  // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络；从托盘重建页面不是新的启动
+  if (isTauri() && !trayRestore) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)
   // Rust 配置是启动后的规范来源，本地影子只负责首屏快速显示
   const shortcutActions: ShortcutActions = {
     togglePlay: () => void player.togglePlayPause(),
@@ -550,6 +569,20 @@ onMounted(async () => {
     () => settingsStore.shortcutBindings,
     () => settingsStore.globalShortcutsEnabled,
   )
+  // 在第一次 await 之前发起所有播放、托盘和快捷键监听，重建窗口时才能接到待处理的事件。
+  uninstallTray = installTrayBridge({
+    openNowPlaying: () => void openNowPlaying(),
+    onShow: lightweightMode.cancelRelease,
+    onShortcut: (action, pressedAt) => {
+      if (!pressReachedPageShortcuts(pressedAt)) runShortcutAction(action, shortcutActions)
+    },
+    flushBeforeQuit: flushBeforeExit,
+  })
+  try {
+    unlistenCloseRequested = await getCurrentWindow().onCloseRequested(handleCloseRequested)
+  } catch {
+    // 浏览器开发模式没有原生窗口事件时依赖 pagehide/beforeunload
+  }
   // 背景图模式下吸顶栏只在正文滚到它下面时才显示玻璃
   if (contentRef.value) uninstallScrolledState = installScrolledState(contentRef.value)
   // 鼠标侧键 / Alt+←→：后退时先收起播放页，再走路由历史。
@@ -588,8 +621,8 @@ onMounted(async () => {
   window.addEventListener('focus', handleWindowFocus)
   setLocale(settingsStore.locale, false)
   void adoptManagedBackgroundImage()
-  await player.applyPersistedSettings()
-  if (route.name === 'home' && settingsStore.defaultScreen !== 'home') {
+  if (!trayRestore) await player.applyPersistedSettings()
+  if (!trayRestore && route.name === 'home' && settingsStore.defaultScreen !== 'home') {
     await router.replace({ name: settingsStore.defaultScreen })
   }
   try {
@@ -605,26 +638,15 @@ onMounted(async () => {
     likedSongs.start(),
   ])
 
-  periodicSyncTimer = setInterval(() => {
-    void syncStore.syncAuto(true)
-  }, PERIODIC_SYNC_MS)
-
-  // 自动同步（配置开启且已配置），静默模式
-  void syncStore.syncAuto(true)
+  // 从托盘重建的页面接着上一个页面的计时；释放期间到期的同步在这里立即补上
+  autoSyncTimers.schedule('periodic', PERIODIC_SYNC_MS)
+  autoSyncTimers.start()
 
   // 账号状态就绪后再接着下上次没下完的任务（解析地址需要登录态）
   void useDownloadStore().resumePendingDownloads().catch(error => appLog.warn('Resume pending downloads failed:', error))
 
-  // 云端歌单先用上次的缓存显示，这里在后台按已登录的账号各刷新一份，进音乐库时就是新的。
-  // 关了国际化就没有 YouTube 入口，不去请求它
-  const recommend = useRecommendStore()
-  const prefetched = settingsStore.internationalizationEnabled
-    ? ['netease', 'bilibili', 'youtube'] as const
-    : ['netease', 'bilibili'] as const
-  for (const platform of prefetched) {
-    if (authStore[platform].loggedIn) void recommend.ensureUserPlaylists(platform, { quiet: true })
-  }
-  if (authStore.netease.loggedIn) void recommend.ensureUserAlbums({ quiet: true })
+  // 轻量模式下切歌、媒体键都会重建页面，启动时的同步和预取只在真正启动时跑一次
+  if (!trayRestore) refreshOnLaunch()
 
   // 监听后端 playlists-changed 事件，防抖触发自动同步；同步自己写回的歌单带 "sync" 标记，不再触发
   unlistenPlaylistChanged = await listen<string | null>('playlists-changed', (event) => {
@@ -659,10 +681,7 @@ onUnmounted(() => {
   window.removeEventListener('focus', handleWindowFocus)
   resetFlipState()
   if (nowPlayingMotionTimer) clearTimeout(nowPlayingMotionTimer)
-  if (debounceSyncTimer) clearTimeout(debounceSyncTimer)
-  if (historyBatchedTimer) clearTimeout(historyBatchedTimer)
-  if (historyProgressTimer) clearTimeout(historyProgressTimer)
-  if (periodicSyncTimer) clearInterval(periodicSyncTimer)
+  autoSyncTimers.dispose()
   likedSongs.stop()
   window.removeEventListener(HISTORY_CHANGED_EVENT, scheduleHistorySync)
   if (unlistenPlaylistChanged) unlistenPlaylistChanged()

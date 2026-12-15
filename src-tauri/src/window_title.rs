@@ -2,7 +2,7 @@
 //! 没有歌曲时恢复应用名。暂停时保留歌名，换歌途中播放状态短暂翻转也不会让标题来回闪
 
 use parking_lot::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 
 const APP_NAME: &str = "NeriPlayer";
 /// Windows 任务栏和窗口列表都会自己截断，这里只防止异常长的元数据拖慢窗口管理器
@@ -55,6 +55,19 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, track: Option<(&str, &str)>) {
     match window.set_title(&title) {
         Ok(()) => state.sent = Some(title),
         Err(error) => log::warn!(target: "window", "window title not updated: {error}"),
+    }
+}
+
+/// 轻量模式重建的主窗口带的是配置里的默认标题：补上最近一次的标题，否则同一首歌会被当成已经设过
+pub fn restore<R: Runtime>(window: &WebviewWindow<R>) {
+    let mut state = STATE.lock();
+    let Some(title) = state.sent.as_deref() else {
+        return;
+    };
+    if let Err(error) = window.set_title(title) {
+        log::warn!(target: "window", "window title not restored: {error}");
+        // 没设上就忘掉，页面下一次快照再设
+        state.sent = None;
     }
 }
 

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   toasts: [] as Array<{ text: string; action?: { handler: () => void } }>,
   listenError: null as unknown,
+  userData: null as unknown,
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -26,6 +27,7 @@ vi.mock('@/utils/logger', () => ({
   createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }),
 }))
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
+vi.mock('@/modules/persistence/userData', () => ({ preloadedUserData: () => mocks.userData }))
 vi.mock('@/stores/toast', () => ({
   useToastStore: () => ({
     show: (text: string, _type: string, options: { action?: { handler: () => void } }) => {
@@ -56,6 +58,7 @@ describe('update store', () => {
     mocks.listeners.clear()
     mocks.toasts = []
     mocks.listenError = null
+    mocks.userData = null
   })
 
   afterEach(() => {
@@ -232,5 +235,23 @@ describe('update store', () => {
     // 刚检查过，间隔内再次启动不重复请求
     await store.checkOnLaunch()
     expect(mocks.router!.callsOf('update_check')).toHaveLength(1)
+  })
+
+  it('hands a downloaded update across a released page so it can still be installed', async () => {
+    const store = useUpdateStore()
+    expect(store.stagedForTray()).toBeNull()
+    store.check = check()
+    store.phase = 'ready'
+    const staged = store.stagedForTray()
+    expect(staged).toEqual(check())
+
+    setActivePinia(createPinia())
+    mocks.userData = { trayRestore: { snapshot: { stagedUpdate: staged } } }
+    const rebuilt = useUpdateStore()
+    expect(rebuilt.phase).toBe('ready')
+    expect(rebuilt.check).toEqual(check())
+    mocks.router!.on('update_install', () => undefined)
+    await rebuilt.install()
+    expect(mocks.router!.callsOf('update_install')).toHaveLength(1)
   })
 })

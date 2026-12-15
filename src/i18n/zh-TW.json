@@ -1377,6 +1377,8 @@
     "library_tab_order_reset_done": "已恢復預設順序",
     "close_to_tray": "關閉時最小化到系統匣",
     "close_to_tray_desc": "點擊關閉按鈕後在系統匣繼續播放；關閉此項則直接退出",
+    "lightweight_mode": "輕量模式",
+    "lightweight_mode_desc": "關閉至系統匣時釋放主介面以節省記憶體。音樂繼續播放，再次開啟時會重新載入介面。",
     "autostart": "開機自動啟動",
     "autostart_desc": "登入系統後自動開啟 NeriPlayer",
     "autostart_to_tray": "靜默啟動",

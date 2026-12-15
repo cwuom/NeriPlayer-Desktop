@@ -348,6 +348,7 @@ fn commands() -> Handler {
         tray_cmd::tray_popup_action,
         tray_cmd::quit_app,
         tray_cmd::tray_available,
+        tray_cmd::lightweight::release_main_window,
         update_cmd::update_check,
         update_cmd::update_download,
         update_cmd::update_cancel,

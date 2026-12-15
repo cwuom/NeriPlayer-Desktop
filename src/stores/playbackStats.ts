@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
+import type { TrayRestore } from '@/modules/playback/playerState'
 import {
   PLAYBACK_STATS_PERIODIC_FLUSH_MS,
   PlaybackStatsTracker,
@@ -74,6 +75,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
   let attachGeneration = 0
   let refreshSequence = 0
   let flushTimer: ReturnType<typeof setInterval> | null = null
+  // 轻量模式交给原生端之后，页面销毁前不再结算，同一段收听不会计入两次
+  let handedOffToTray = false
 
   async function submit(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null) {
     if (!snapshot) return
@@ -112,7 +115,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
   const unlistens: Array<() => void> = []
 
   /// 接入播放器状态，全局只需调用一次
-  function attach() {
+  function attach(restore?: TrayRestore) {
     if (attached) return
     attached = true
     const generation = ++attachGeneration
@@ -129,6 +132,10 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
       (playing) => void submit(tracker.onPlayingChanged(playing)),
       { immediate: true },
     ))
+
+    if (restore && player.loadedPlaybackTrackKey && player.loadedPlaybackTrackKey === restore.snapshot.playback.trackKey) {
+      tracker.resumeFromTray(restore.snapshot.msUntilPlayCount, restore.elapsedMs)
+    }
 
     // 位置回绕 = 单曲循环走完一轮，Android 同款判定
     watchStops.push(watch(
@@ -149,7 +156,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
     // 周期落盘：崩溃或强杀最多只丢一个窗口的收听时长
     flushTimer = setInterval(() => {
-      if (tracker.shouldFlushPeriodically()) {
+      if (!handedOffToTray && tracker.shouldFlushPeriodically()) {
         void submit(tracker.flushPeriodic())
       }
     }, PLAYBACK_STATS_PERIODIC_FLUSH_MS)
@@ -197,7 +204,27 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
   /// 退出前结算，由 App 的关闭流程 await，比 beforeunload 里的 fire-and-forget 可靠
   async function flushFinal() {
-    await submit(tracker.flushFinal())
+    if (!handedOffToTray) await submit(tracker.flushFinal())
+  }
+
+  /**
+   * 轻量模式释放页面：结算到此刻，之后的收听由原生端从同一时刻接着算。
+   * saved 在入库后完成；页面没有被释放时调用 resumeAfterTrayHandOff
+   */
+  function handOffToTray() {
+    const saved = submit(tracker.flushFinal())
+    handedOffToTray = true
+    const player = usePlayerStore()
+    const current = player.isPlaying ? toTracked(player.currentTrack) : null
+    return {
+      saved,
+      msUntilPlayCount: tracker.msUntilPlayCount(),
+      session: current && { track: toBackendTrack(current.track), localPlaylistId: current.localPlaylistId },
+    }
+  }
+
+  function resumeAfterTrayHandOff() {
+    handedOffToTray = false
   }
 
   async function clearAll() {
@@ -222,6 +249,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     refresh,
     flushAndRefresh,
     flushFinal,
+    handOffToTray,
+    resumeAfterTrayHandOff,
     clearAll,
     removeTracks,
   }

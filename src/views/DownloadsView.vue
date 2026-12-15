@@ -17,6 +17,7 @@ import {
   type ContextMenuPosition,
 } from '@/utils/contextMenu'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { useSettingsStore } from '@/stores/settings'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import CustomSelect from '@/components/ui/CustomSelect.vue'
@@ -340,7 +341,10 @@ function requestBatchDelete() {
 }
 
 async function confirmDelete() {
-  if (batchDeleting.value) return
+  if (!batchDeleting.value) await runPageWork(deleteTargets)
+}
+
+async function deleteTargets() {
   batchDeleting.value = true
   deletionProgress.value = { done: 0, total: deleteTarget.value ? 1 : selectedCount.value, failed: 0 }
   try {

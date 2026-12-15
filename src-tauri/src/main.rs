@@ -75,7 +75,15 @@ fn main() {
             log_cfg.level,
         ))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        tray_cmd::lightweight::shortcut_pressed(app, shortcut);
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -94,14 +102,6 @@ fn main() {
             // 主窗口在这里建（配置里 create: false）：WebView2 建不起来时先自救，不让 Tauri 直接 panic。
             // 下面用到主窗口的都要排在它后面
             neri_player_desktop::startup::main_window::create(app);
-            #[cfg(windows)]
-            if let Some(win) = app.get_webview_window("main") {
-                neri_player_desktop::startup::webview_watch::install(&handle, &win);
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(win) = app.get_webview_window("main") {
-                neri_player_desktop::startup::webkit_watch::install(&handle, &win);
-            }
 
             #[cfg(target_os = "linux")]
             if let Some(quirk) = neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds() {
@@ -147,19 +147,6 @@ fn main() {
                 log::warn!(target: "update", "could not start update cleanup: {error}");
             }
 
-            // macOS 使用原生红绿灯（Overlay 标题栏）；Windows/Linux 移除原生装饰，
-            // 由前端 TitleBar.vue 自绘窗口控制。配置里 decorations 默认为 true 以
-            // 启用 macOS 的 titleBarStyle Overlay，其余平台在此运行时关闭。
-            #[cfg(not(target_os = "macos"))]
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_decorations(false);
-            }
-
-            #[cfg(windows)]
-            if let Some(win) = app.get_webview_window("main") {
-                neri_player_desktop::app_lifecycle::pause_rendering_while_minimized(win);
-            }
-
             // 系统托盘：关闭主窗口后收进托盘继续播放。托盘建不出来（资源管理器没起来、精简版系统、Linux 上打不开 AppIndicator 库）
             // 不该让整个应用打不开，没有托盘时关闭主窗口改为直接退出
             if let Err(error) = tray_cmd::setup(app) {
@@ -168,9 +155,6 @@ fn main() {
             // 开机自启拉起并选了留在托盘时不弹出主窗口，也不用兜底显示：页面卡住时从托盘打开一样看得到
             if !neri_player_desktop::startup::autostart::decide_start_in_tray(&handle, launched_at_login) {
                 neri_player_desktop::startup::reveal_main_window_when_stuck(&handle);
-            }
-            if let Some(win) = app.get_webview_window("main") {
-                neri_player_desktop::taskbar_thumbbar::install(&handle, &win);
             }
 
             // 本地音乐库：读索引、开始监视文件夹，后台做一次增量校对

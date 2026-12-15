@@ -12,6 +12,7 @@ import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
 import { resolveCommentTarget } from '@/modules/playback/commentTarget'
 import { resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import { PlatformPlayReportTracker, type PlatformPlayReportEvent } from './platformPlayReportTracker'
 
@@ -121,6 +122,7 @@ export async function resolveBiliPlayHistoryTarget(
 class Lane {
   private readonly tracker: PlatformPlayReportTracker<TrackInfo>
   private lastSongKey: string | null = null
+  private song: TrackInfo | null = null
   private lastPlaying = false
   private started = false
 
@@ -135,12 +137,26 @@ class Lane {
     const songChanged = !this.started || key !== this.lastSongKey
     events.push(...this.tracker.onSongChanged(song))
     this.lastSongKey = key
+    this.song = song
     if (playing !== this.lastPlaying) events.push(...this.tracker.onPlayingChanged(playing))
     this.lastPlaying = playing
     this.started = true
     // 切歌时新歌会先和上一首的进度一起到达，这个进度不能作为新会话的回绕基准
     if (!songChanged) events.push(...this.tracker.onProgress(positionMs))
     return events
+  }
+
+  listenedMs(): number {
+    return this.tracker.listenedSoFar()
+  }
+
+  /** 当前歌曲所属平台；只有这个平台的计时线会上报它 */
+  songPlatform(): Platform | null {
+    return this.song && (platformPlayHistoryTarget(this.song)?.platform ?? null)
+  }
+
+  resume(listenedMs: number): void {
+    this.tracker.addListened(listenedMs)
   }
 }
 
@@ -210,6 +226,26 @@ export class PlatformPlayHistoryReporter {
     // 每条计时线只处理自己平台的歌曲，两个平台都开启时同一首歌不会重复上报
     netease.forEach(event => this.dispatchNetease(event))
     bili.forEach(event => this.dispatchBili(event))
+  }
+
+  /**
+   * 轻量模式释放页面前交给原生端暂存。只读当前歌曲所属平台的计时线：
+   * 各平台开启的时刻可能不同，别的计时线的时长不能算到它头上
+   */
+  listenedMs(): number | null {
+    const platform = this.reportingPlatform()
+    return platform ? this.lanes[platform].listenedMs() : null
+  }
+
+  /** 页面重建后接回当前这首在释放前和释放期间的收听，曲终时照常判断是否上报 */
+  resumeListening(listenedMs: number): void {
+    const platform = this.reportingPlatform()
+    if (platform) this.lanes[platform].resume(listenedMs)
+  }
+
+  private reportingPlatform(): Platform | null {
+    if (this.closed) return null
+    return PLATFORMS.find(platform => this.flags[platform] && this.lanes[platform].songPlatform() === platform) ?? null
   }
 
   /** 开关全部关闭时调用：正在等待的请求和排队中的请求都直接放弃（对齐 Android 取消消费者协程） */
@@ -300,7 +336,7 @@ export class PlatformPlayHistoryReporter {
     this.queue.push({ platform, generation: this.generations[platform], session: this.sessions[platform] ?? NO_SESSION, run })
     // 积压时丢掉最旧的一条，与 Android 的 DROP_OLDEST 队列一致
     if (this.queue.length > REPORT_QUEUE_CAPACITY) this.queue.shift()
-    if (!this.draining) this.drained = this.drain()
+    if (!this.draining) this.drained = runPageWork(() => this.drain())
   }
 
   // 标记在循环退出的同一步清掉：等待中的微任务里再入队也一定会被接着发出
@@ -334,6 +370,8 @@ export interface PlayHistorySyncSources {
   player: () => PlayHistoryPlayerState
   /** 订阅平台账号变化，返回取消订阅 */
   accountChanges?: (listener: (platform: PlayHistoryPlatform) => void) => () => void
+  /** 订阅自然播完，参数是引擎停下的位置；要在切到下一首之前同步通知。返回取消订阅 */
+  trackEnds?: (listener: (positionMs: number) => void) => () => void
 }
 
 /**
@@ -362,6 +400,11 @@ export function watchPlatformPlayHistory(
     // 新账号从当前这一刻开始计时
     feed()
   })
+  // 曲终前最后一段进度可能没送到：轻量模式重建页面期间播完时，页面停在重建那一刻的进度上
+  const stopEnds = sources.trackEnds?.(positionMs => {
+    const state = sources.player()
+    reporter?.onPlayerState(state.track, state.playing, positionMs)
+  })
   const stopFlags = watch(
     () => [sources.flags().netease, sources.flags().bili] as const,
     ([netease, bili]) => {
@@ -382,6 +425,7 @@ export function watchPlatformPlayHistory(
   )
   return () => {
     stopAccounts?.()
+    stopEnds?.()
     stopFlags()
     stopActive()
   }

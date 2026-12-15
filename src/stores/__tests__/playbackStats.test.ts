@@ -217,6 +217,35 @@ describe('playbackStats store', () => {
       await stats.flushFinal()
       expect(sessions.map(session => session.listenedMs)).toEqual([5_000, 2_000])
     })
+
+    it('settles once when handing off to the tray and counts nothing more until the hand-off is undone', async () => {
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:1'))
+      vi.advanceTimersByTime(10_000)
+
+      const handOff = stats.handOffToTray()
+      await handOff.saved
+      expect(handOff.msUntilPlayCount).toBe(20_000)
+      expect(handOff.session).toMatchObject({ track: { id: 'netease:1' }, localPlaylistId: 'playlist-9' })
+      // 页面销毁前的结算和周期落盘都交给原生端，不再重复计入
+      vi.advanceTimersByTime(16_000)
+      await stats.flushFinal()
+      expect(sessions.map(session => session.listenedMs)).toEqual([10_000])
+
+      // 原生端拒绝释放：这段收听仍由页面结算
+      stats.resumeAfterTrayHandOff()
+      await stats.flushFinal()
+      expect(sessions.map(session => session.listenedMs)).toEqual([10_000, 16_000])
+    })
+
+    it('hands no session to the tray while paused', async () => {
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:3'))
+      await update(state => { state.isPlaying = false })
+      expect(stats.handOffToTray().session).toBeNull()
+    })
   })
 
   describe('summaries', () => {

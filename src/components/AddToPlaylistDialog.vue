@@ -9,6 +9,7 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 
 const log = createLogger('add-to-playlist')
 
@@ -123,12 +124,14 @@ async function createAndAdd() {
   if (!newName.value.trim() || targets.length === 0 || isSubmitting.value) return
   isSubmitting.value = true
   try {
-    const pl = await invoke<PlaylistInfo>('create_playlist', { name: newName.value.trim() })
-    if (targets.length === 1) {
-      await invoke('add_to_playlist', { playlistId: pl.id, track: toBackendTrack(targets[0]) })
-    } else {
-      await invoke('add_tracks_to_playlist', { playlistId: pl.id, tracks: targets.map(toBackendTrack) })
-    }
+    await runPageWork(async () => {
+      const pl = await invoke<PlaylistInfo>('create_playlist', { name: newName.value.trim() })
+      if (targets.length === 1) {
+        await invoke('add_to_playlist', { playlistId: pl.id, track: toBackendTrack(targets[0]) })
+      } else {
+        await invoke('add_tracks_to_playlist', { playlistId: pl.id, tracks: targets.map(toBackendTrack) })
+      }
+    })
     toast.success(t('library.added_to_playlist'))
     emit('update:open', false)
   } catch (e) {

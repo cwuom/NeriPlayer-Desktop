@@ -1,3 +1,76 @@
+import type { RepeatMode, TrackInfo } from '@/types/track'
+import type { AudioInfo } from './playbackAudioInfo'
+import type { AutoSyncDeadlines } from '@/modules/sync/autoSyncTimers'
+import type { UpdateCheck } from '@/modules/update/updateModel'
+import type { HeartbeatSession } from './heartbeat'
+
+/** 队列从哪个本地歌单开始播放，以及当时歌单里的歌（按 playlistKey 或 id） */
+export interface LocalPlaylistSourceSnapshot {
+  id: string
+  members: string[]
+}
+
+/** 轻量模式只在原生进程内保留的会话信息，独立于冷启动的进度、播放模式偏好。 */
+export interface TrayPlaybackState {
+  trackKey: string | null
+  /** 正在播放、但已不在队列当前槽位上的曲目（清空或删除后仍在播），数据库里找不回它 */
+  detachedTrack: TrackInfo | null
+  generation: number | null
+  positionMs: number
+  repeatMode: RepeatMode
+  shuffleEnabled: boolean
+  shuffleBag: number[]
+  shuffleHistory: number[]
+  shuffleFuture: number[]
+  replayCurrentNext: boolean
+  audioInfo: AudioInfo | null
+  downloadPath: string | null
+  fromCache: boolean
+  streamUrl: string | null
+  resolvedAt: number
+  localPlaylistSource: LocalPlaylistSourceSnapshot | null
+  /** 旧版本释放的快照没有这一项 */
+  heartbeat?: HeartbeatSession
+}
+
+export interface TrayWindowSnapshot {
+  route: string
+  nowPlaying: boolean
+  playback: TrayPlaybackState
+  msUntilPlayCount: number | null
+  /** 释放前结算统计的时刻（Unix 毫秒），原生端从这一刻起计收听 */
+  statsSettledAtMs: number
+  /** 平台听歌记录在释放前已累计的收听时长 */
+  playHistoryListenedMs: number | null
+  /** 自动同步没到期的延时任务，重建后接着计时 */
+  syncDeadlines: AutoSyncDeadlines
+  /** 开启记住长音频进度时的当前曲目，原生端退出前据此写续播位置 */
+  longFormTrack: TrackInfo | null
+  /** 已下载好、还没安装的更新；安装包留在原生端，重建后仍可直接安装 */
+  stagedUpdate?: UpdateCheck | null
+}
+
+export interface TrayRestore {
+  snapshot: TrayWindowSnapshot
+  loadedGeneration: number | null
+  positionMs: number
+  durationMs: number
+  isPlaying: boolean
+  ended: boolean
+  elapsedMs: number
+  hidden: boolean
+}
+
+/**
+ * 重建的页面接回的是释放前那首歌时，返回它在释放前和释放期间已听的平台收听时长；
+ * 否则（换了歌、引擎换了请求、当时没开同步）不接续
+ */
+export function trayPlayHistoryResumeMs(restore: TrayRestore | undefined, loadedTrackKey: string | null): number {
+  const carried = restore?.snapshot.playHistoryListenedMs
+  if (carried == null || !loadedTrackKey || loadedTrackKey !== restore?.snapshot.playback.trackKey) return 0
+  return carried + restore.elapsedMs
+}
+
 export interface PlaybackStateTrackIdentity {
   id: string
   playlistKey?: string

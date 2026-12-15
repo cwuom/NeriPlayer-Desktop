@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   buildPersistedPlaybackQueue,
   restorePersistedPlaybackQueue,
+  trayPlayHistoryResumeMs,
+  type TrayRestore,
 } from '@/modules/playback/playerState'
 
 interface TestTrack {
@@ -111,5 +113,28 @@ describe('restorePersistedPlaybackQueue', () => {
     expect(restored.queueIndex).toBe(-1)
     expect(restored.currentTrack).toBeNull()
     expect(restored.hasPlaybackSession).toBe(false)
+  })
+})
+
+describe('trayPlayHistoryResumeMs', () => {
+  function restore(listened: number | null): TrayRestore {
+    return {
+      snapshot: {
+        route: '/', nowPlaying: false, msUntilPlayCount: null, statsSettledAtMs: 0, playHistoryListenedMs: listened, longFormTrack: null, syncDeadlines: {},
+        playback: { trackKey: 'k' } as TrayRestore['snapshot']['playback'],
+      },
+      loadedGeneration: 1, positionMs: 0, durationMs: 0, isPlaying: true, ended: false, elapsedMs: 15_000, hidden: true,
+    }
+  }
+
+  it('adds the time listened while released when the same track is still loaded', () => {
+    expect(trayPlayHistoryResumeMs(restore(20_000), 'k')).toBe(35_000)
+  })
+
+  it('starts over for another track, a cold start or when sync was off', () => {
+    expect(trayPlayHistoryResumeMs(restore(20_000), 'other')).toBe(0)
+    expect(trayPlayHistoryResumeMs(restore(20_000), null)).toBe(0)
+    expect(trayPlayHistoryResumeMs(undefined, 'k')).toBe(0)
+    expect(trayPlayHistoryResumeMs(restore(null), 'k')).toBe(0)
   })
 })

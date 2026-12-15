@@ -10,6 +10,7 @@ import { fetchLyrics, fetchQqSongLyrics } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
 import { persistTrackSyncPayload, withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import type { LyricLine, TrackInfo } from '@/types/track'
 import {
   loadQqSearchResultLyrics,
@@ -121,7 +122,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (isApplyingInfo.value) return
     isApplyingInfo.value = true
     try {
-      await applySelectedSearchResult()
+      await runPageWork(applySelectedSearchResult)
     } finally {
       isApplyingInfo.value = false
     }

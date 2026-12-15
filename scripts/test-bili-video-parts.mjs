@@ -322,6 +322,7 @@ const { useLikedSongsStore } = evaluate(await readFile(new URL('src/stores/liked
   '@/modules/playback/biliVideoSkip': skipPolicy,
   '@/stores/biliVideoParts': { useBiliVideoPartsStore },
   '@/utils/logger': { createLogger: () => ({ error: (...args) => warnings.push(args), warn: (...args) => warnings.push(args) }) },
+  '@/modules/persistence/pageWork': { runPageWork: work => work() },
 })
 const liked = useLikedSongsStore()
 await liked.loadLikedPlaylist()

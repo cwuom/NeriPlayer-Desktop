@@ -1377,6 +1377,8 @@
     "library_tab_order_reset_done": "Default order restored",
     "close_to_tray": "Minimize to Tray on Close",
     "close_to_tray_desc": "Keep playing from the system tray after closing the window; turn off to quit instead",
+    "lightweight_mode": "Lightweight Mode",
+    "lightweight_mode_desc": "Unload the main window when closing to the tray to save memory. Music keeps playing and the interface reloads when you reopen it.",
     "autostart": "Launch at Startup",
     "autostart_desc": "Open NeriPlayer automatically when you sign in",
     "autostart_to_tray": "Start Silently",

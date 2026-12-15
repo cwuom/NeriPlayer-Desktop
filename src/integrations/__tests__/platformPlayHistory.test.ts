@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, reactive } from 'vue'
 import type { TrackInfo } from '@/types/track'
 import {
@@ -14,8 +14,10 @@ vi.mock('@/stores/auth', () => ({ AUTH_CHANGED_EVENT: 'neri:auth-changed' }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: vi.fn() }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: vi.fn() }))
 
+import { usePlayerStore } from '@/stores/player'
+import { useSettingsStore } from '@/stores/settings'
 import {
-  playHistoryPlayerState, playHistoryPort, subscribePlayHistoryAccountChanges, type PlayHistoryPlayerSource,
+  installPlatformPlayHistorySync, playHistoryNeedsPage, playHistoryPlayerState, playHistoryPort, subscribePlayHistoryAccountChanges, type PlayHistoryPlayerSource,
 } from '../platformPlayHistory'
 
 const changed = (target: EventTarget, platform: unknown, accountChanged?: boolean) =>
@@ -120,5 +122,85 @@ describe('playHistoryPort', () => {
     expect(invokeMock).toHaveBeenCalledWith('resolve_bili_play_history_target', expect.objectContaining({
       bvid: 'BV1xx411c7mD', hints: { title: 'Part two', legacyId: true },
     }))
+  })
+})
+
+describe('playHistoryNeedsPage', () => {
+  const video = { id: 'bilibili:BV17x411w7KC', title: 'v', artist: 'up', album: '', durationMs: 1, coverUrl: '', audioUrl: '', source: 'bilibili' }
+
+  function given(biliPlayHistorySyncEnabled: boolean, currentTrack: unknown) {
+    vi.mocked(useSettingsStore).mockReturnValue({ biliPlayHistorySyncEnabled } as never)
+    vi.mocked(usePlayerStore).mockReturnValue({ currentTrack } as never)
+    return playHistoryNeedsPage()
+  }
+
+  it('keeps the page only while a bilibili video reports its progress', () => {
+    expect(given(true, video)).toBe(true)
+    expect(given(false, video)).toBe(false)
+    expect(given(true, { ...video, id: '1', source: 'netease' })).toBe(false)
+    expect(given(true, null)).toBe(false)
+  })
+})
+
+describe('installPlatformPlayHistorySync after a lightweight rebuild', () => {
+  const song = (id: number, durationMs: number): TrackInfo =>
+    ({ id: `netease:${id}`, title: `n${id}`, artist: 'a', album: 'Netease', durationMs, coverUrl: '', audioUrl: '', source: 'netease' })
+  const player = reactive({
+    currentTrack: null as TrackInfo | null, isPlaying: true, isLoadingAudio: false, positionMs: 0,
+    nativeTrackEndCount: 0, nativeTrackEndPositionMs: 0,
+  })
+  let stop = () => {}
+
+  const scrobbled = async () => {
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('begin_play_history_session', { platform: 'netease' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    return invokeMock.mock.calls.filter(([command]) => command === 'scrobble_netease_play').map(([, args]) => args.songId)
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('window', new EventTarget())
+    invokeMock.mockReset()
+    invokeMock.mockImplementation(async (command: string) => (command === 'begin_play_history_session' ? 1 : true))
+    Object.assign(player, { currentTrack: song(1, 20_000), positionMs: 0, nativeTrackEndCount: 0, nativeTrackEndPositionMs: 0 })
+    vi.mocked(usePlayerStore).mockReturnValue(player as unknown as ReturnType<typeof usePlayerStore>)
+    vi.mocked(useSettingsStore).mockReturnValue(
+      { neteasePlayHistorySyncEnabled: true, biliPlayHistorySyncEnabled: false } as ReturnType<typeof useSettingsStore>,
+    )
+  })
+  afterEach(() => {
+    stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('reports a short song that was already at its end when the page came back', async () => {
+    player.positionMs = 19_900
+    stop = installPlatformPlayHistorySync(19_900)
+    Object.assign(player, { currentTrack: song(2, 200_000), positionMs: 0 })
+    await nextTick()
+    expect(await scrobbled()).toEqual([1])
+  })
+
+  it('reports a short song that ended while the page was still being rebuilt', async () => {
+    player.positionMs = 12_000
+    stop = installPlatformPlayHistorySync(12_000)
+    // 重建期间播完：页面的进度停在 12 秒，曲终通知带来真正的终点，同一时刻切到下一首
+    Object.assign(player, { nativeTrackEndPositionMs: 19_900, nativeTrackEndCount: 1 })
+    Object.assign(player, { currentTrack: song(2, 200_000), positionMs: 0 })
+    await nextTick()
+    expect(await scrobbled()).toEqual([1])
+  })
+
+  it('does not treat a short song skipped halfway as played', async () => {
+    player.positionMs = 12_000
+    stop = installPlatformPlayHistorySync(12_000)
+    Object.assign(player, { currentTrack: song(2, 200_000), positionMs: 0 })
+    await nextTick()
+    expect(await scrobbled()).toEqual([])
+  })
+
+  it('stops listening for track ends once uninstalled', async () => {
+    installPlatformPlayHistorySync(12_000)()
+    Object.assign(player, { nativeTrackEndPositionMs: 19_900, nativeTrackEndCount: 1 })
+    expect(await scrobbled()).toEqual([])
   })
 })

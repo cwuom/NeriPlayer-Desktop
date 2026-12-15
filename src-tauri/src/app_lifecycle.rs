@@ -11,6 +11,10 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     match event {
         // 窗口与 setup 都已成功，之后的致命错误不再算启动失败
         RunEvent::Ready => crate::startup::mark_started(),
+        // 轻量模式释放主窗口后没有窗口了，Tauri 会自动请求退出；播放还在继续，不能退
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } if tray_cmd::lightweight::prevent_implicit_exit() => api.prevent_exit(),
         RunEvent::ExitRequested { code, .. } => {
             if code == Some(tauri::RESTART_EXIT_CODE) {
                 crate::startup::autostart::before_restart(app);
@@ -51,8 +55,12 @@ fn handle_main_window_event(app: &AppHandle, event: WindowEvent) {
         | WindowEvent::ScaleFactorChanged { .. }
         | WindowEvent::ThemeChanged(_)
         | WindowEvent::Focused(false) => reapply_traffic_lights(app),
-        // 主窗口销毁时一并关闭桌面歌词窗口与托盘面板
         WindowEvent::Destroyed => {
+            // 轻量模式主动释放的窗口之后还会重建
+            if tray_cmd::lightweight::destroyed(app) {
+                return;
+            }
+            // 主窗口销毁时一并关闭桌面歌词窗口与托盘面板
             for child in [desktop_lyrics_cmd::WINDOW_LABEL, tray_cmd::POPUP_LABEL] {
                 if let Some(window) = app.get_webview_window(child) {
                     let _ = window.close();

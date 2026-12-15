@@ -4,6 +4,7 @@
 // 数据按数据域导入一次。写入经串行队列发出，先发出的命令一定先落库
 import { invoke } from '@tauri-apps/api/core'
 import type { BiliVideoSkipRule } from '@/modules/playback/biliVideoSkip'
+import type { TrayRestore } from '@/modules/playback/playerState'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('user-data')
@@ -20,6 +21,7 @@ export interface PersistedHistory {
 
 export interface UserDataSnapshot {
   playbackState: Record<string, unknown> | null
+  trayRestore?: TrayRestore
   history: PersistedHistory
   lyricOffsets: Record<string, number>
   biliVideoSkipRules?: BiliVideoSkipRule[]

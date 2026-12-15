@@ -112,6 +112,18 @@ export class PlatformPlayReportTracker<T> {
     return present(this.heartbeat())
   }
 
+  /** 当前这首已累计的收听时长，含正在进行的一段 */
+  listenedSoFar(): number {
+    this.collectSegment()
+    this.startSegment()
+    return this.listenedMs
+  }
+
+  /** 轻量模式重建页面后，补上释放前与释放期间这首歌的收听 */
+  addListened(ms: number): void {
+    if (this.song !== null && ms > 0) this.listenedMs += ms
+  }
+
   // 只有真正听过大半首才算单曲循环，切歌时残留的上一首进度不会被当成播完
   private hasHeardMostOf(current: T): boolean {
     this.collectSegment()

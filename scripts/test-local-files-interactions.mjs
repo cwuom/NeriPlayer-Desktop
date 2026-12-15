@@ -66,6 +66,7 @@ async function mountPage(options = {}) {
     '@/stores/settings': { useSettingsStore: () => settings },
     '@/stores/toast': { useToastStore: () => ({ error() {} }) },
     '@/utils/contextMenu': { createContextMenuItem: () => ({}), createContextMenuSeparator: () => ({}) },
+    '@/modules/persistence/pageWork': { runPageWork: work => work() },
     '@/composables/useTrackSelection': load(await read('../src/composables/useTrackSelection.ts'), { vue: Vue }),
     '@/modules/library/localScanPreview': load(await read('../src/modules/library/localScanPreview.ts')),
   }

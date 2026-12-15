@@ -1,0 +1,254 @@
+import { effectScope, nextTick, reactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLightweightMode } from '@/integrations/lightweightMode'
+import { runPageWork } from '@/modules/persistence/pageWork'
+
+const invoke = vi.fn()
+const settings = reactive({
+  closeToTray: true,
+  lightweightMode: true,
+  globalShortcutsEnabled: false,
+  rememberLongFormProgress: false,
+  persistNow: vi.fn(),
+})
+const player = reactive({
+  isLoadingAudio: false,
+  sleepTimerMode: null,
+  pageNeeded: false,
+  currentTrack: { id: 'podcast', durationMs: 3_600_000 },
+  needsPageForPlayback(): boolean { return this.pageNeeded },
+  playbackGenerationFloor: () => 7,
+  trayPlaybackState: () => ({ generation: 7 }),
+  flushForTray: vi.fn(),
+})
+const playHistory = { listenedMs: null as number | null }
+const downloads = reactive({ runningDownloadCount: 0 })
+const stats = {
+  handOffToTray: vi.fn(() => ({ saved: Promise.resolve(), msUntilPlayCount: 5_000, session: null })),
+  resumeAfterTrayHandOff: vi.fn(),
+}
+const listenTogether = reactive({ isInSession: false })
+const playHistoryPage = reactive({ needed: false })
+const biliParts = reactive({ collection: null as object | null })
+const auth = reactive({ loggingIn: null, statusChecked: true })
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
+vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }))
+vi.mock('@/modules/persistence/userData', () => ({ preloadedUserData: () => null }))
+vi.mock('@/stores/settings', () => ({ useSettingsStore: () => settings }))
+vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
+vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => stats }))
+vi.mock('@/stores/biliVideoParts', () => ({ useBiliVideoPartsStore: () => biliParts }))
+vi.mock('@/stores/download', () => ({ useDownloadStore: () => downloads }))
+vi.mock('@/stores/lan', () => ({ useLanStore: () => ({ active: false, starting: false }) }))
+vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => listenTogether }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
+vi.mock('@/stores/sync', () => ({ useSyncStore: () => ({ isSyncing: false }) }))
+vi.mock('@/stores/update', () => ({ useUpdateStore: () => ({ busy: false, stagedForTray: () => ({ latestVersion: '2.0.0' }) }) }))
+
+describe('lightweight tray mode', () => {
+  let scope: ReturnType<typeof effectScope>
+  let mode: ReturnType<typeof useLightweightMode>
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+    settings.closeToTray = true
+    settings.lightweightMode = true
+    settings.persistNow.mockResolvedValue(true)
+    settings.rememberLongFormProgress = false
+    player.flushForTray.mockResolvedValue({ queue: null })
+    player.pageNeeded = false
+    listenTogether.isInSession = false
+    playHistoryPage.needed = false
+    biliParts.collection = null
+    playHistory.listenedMs = null
+    downloads.runningDownloadCount = 0
+    scope = effectScope()
+    mode = scope.run(() => useLightweightMode({
+      view: () => ({ route: '/library', nowPlaying: false }),
+      playHistoryListenedMs: () => playHistory.listenedMs,
+      syncDeadlines: () => ({ historyBatch: 1_234 }),
+      playHistoryNeedsPage: () => playHistoryPage.needed,
+    }))!
+  })
+
+  afterEach(() => {
+    scope.stop()
+    vi.useRealTimers()
+  })
+
+  async function settle() {
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(1500)
+  }
+
+  it('requires an explicit close with both tray settings enabled', async () => {
+    settings.closeToTray = false
+    mode.enterTray()
+    await settle()
+    settings.closeToTray = true
+    settings.lightweightMode = false
+    mode.enterTray()
+    settings.lightweightMode = true
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    mode.enterTray()
+    await settle()
+    expect(invoke).toHaveBeenCalledWith('release_main_window', expect.objectContaining({
+      snapshot: expect.objectContaining({ route: '/library', playback: { generation: 7 } }),
+    }))
+  })
+
+  it('defers release until downloads and playback preparation finish', async () => {
+    downloads.runningDownloadCount = 1
+    mode.enterTray()
+    await settle()
+    player.isLoadingAudio = true
+    downloads.runningDownloadCount = 0
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    player.isLoadingAudio = false
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('waits until the login state has been read back after a rebuild', async () => {
+    auth.statusChecked = false
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    auth.statusChecked = true
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('waits for multi-step page work and an open collection choice', async () => {
+    let finish!: () => void
+    const work = runPageWork(() => new Promise<void>(resolve => { finish = resolve }))
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    biliParts.collection = {}
+    finish()
+    await work
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    biliParts.collection = null
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('cancels a pending release when reopened during the flush', async () => {
+    let finishSave!: (saved: boolean) => void
+    settings.persistNow.mockReturnValueOnce(new Promise(resolve => { finishSave = resolve }))
+    mode.enterTray()
+    await settle()
+    mode.cancelRelease()
+    await nextTick()
+    finishSave(true)
+    await settle()
+    expect(stats.handOffToTray).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('gives the listening back to the page when the release is cancelled or refused', async () => {
+    let finishStats!: () => void
+    stats.handOffToTray.mockReturnValueOnce({
+      saved: new Promise<void>(resolve => { finishStats = resolve }), msUntilPlayCount: 5_000, session: null,
+    })
+    mode.enterTray()
+    await settle()
+    mode.cancelRelease()
+    await nextTick()
+    finishStats()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(stats.resumeAfterTrayHandOff).toHaveBeenCalledOnce()
+
+    invoke.mockResolvedValueOnce(false)
+    mode.enterTray()
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+    expect(stats.resumeAfterTrayHandOff).toHaveBeenCalledTimes(2)
+
+    invoke.mockResolvedValueOnce(true)
+    mode.cancelRelease()
+    await nextTick()
+    mode.enterTray()
+    await settle()
+    expect(invoke).toHaveBeenCalledTimes(2)
+    expect(stats.resumeAfterTrayHandOff).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the original page if the settings or queue could not be saved', async () => {
+    settings.persistNow.mockResolvedValueOnce(false)
+    mode.enterTray()
+    await settle()
+    mode.cancelRelease()
+    await vi.advanceTimersByTimeAsync(120_000)
+    player.flushForTray.mockResolvedValueOnce(null)
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    mode.cancelRelease()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('retries with a growing delay after a failed save', async () => {
+    settings.persistNow.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+    mode.enterTray()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(750)
+    expect(settings.persistNow).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(settings.persistNow).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settings.persistNow).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(invoke).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the page while the startup watchdog or Bilibili skipping still need it', async () => {
+    player.pageNeeded = true
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    player.pageNeeded = false
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the page while Bilibili history or a Listen Together connection needs it', async () => {
+    playHistoryPage.needed = true
+    listenTogether.isInSession = true
+    mode.enterTray()
+    await settle()
+    playHistoryPage.needed = false
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    listenTogether.isInSession = false
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('hands platform listening, pending syncs and the long-form track to the native side', async () => {
+    playHistory.listenedMs = 42_000
+    settings.rememberLongFormProgress = true
+    mode.enterTray()
+    await settle()
+    expect(invoke).toHaveBeenCalledWith('release_main_window', expect.objectContaining({
+      snapshot: expect.objectContaining({
+        playHistoryListenedMs: 42_000,
+        longFormTrack: player.currentTrack,
+        syncDeadlines: { historyBatch: 1_234 },
+        msUntilPlayCount: 5_000,
+        statsSettledAtMs: expect.any(Number),
+        stagedUpdate: { latestVersion: '2.0.0' },
+      }),
+    }))
+  })
+})

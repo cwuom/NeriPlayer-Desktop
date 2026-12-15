@@ -102,6 +102,8 @@ pub struct AppSettings {
     pub library_tab_order: Vec<String>,
     /// 关闭主窗口时收进托盘继续播放；关掉后关闭即退出
     pub close_to_tray: bool,
+    /// 收进托盘后释放主窗口的 WebView
+    pub lightweight_mode: bool,
     /// 开机自启拉起时不弹出主窗口，留在托盘；手动打开照常显示
     pub autostart_to_tray: bool,
     pub show_cover_badge: bool,
@@ -425,6 +427,7 @@ impl Default for AppSettings {
             default_screen: "home".into(),
             library_tab_order: Vec::new(),
             close_to_tray: true,
+            lightweight_mode: false,
             autostart_to_tray: true,
             show_cover_badge: true,
             show_now_playing_title: true,
@@ -1076,6 +1079,17 @@ mod tests {
         let normalized = settings.normalized();
         assert_eq!(normalized.network_proxy_endpoint, "");
         assert_eq!(normalized.network_doh_endpoint, "");
+    }
+
+    #[test]
+    fn lightweight_mode_is_opt_in_and_survives_settings_round_trip() {
+        let mut settings: AppSettings = serde_json::from_str(r#"{"closeToTray":true}"#).unwrap();
+        assert!(!settings.lightweight_mode);
+        settings.lightweight_mode = true;
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["lightweightMode"], true);
+        let loaded: AppSettings = serde_json::from_value(saved).unwrap();
+        assert!(loaded.lightweight_mode);
     }
 
     #[test]

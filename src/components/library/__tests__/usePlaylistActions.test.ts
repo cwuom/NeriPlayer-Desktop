@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import type { M3uImportSummary } from '@/modules/library/m3uPlaylists'
 import type { PlaylistActionsOptions } from '../usePlaylistActions'
+import { hasPageWork } from '@/modules/persistence/pageWork'
 
 const toast = { show: vi.fn(), success: vi.fn(), error: vi.fn() }
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -46,9 +47,11 @@ describe('M3U import', () => {
     settle[0]!.reject(new Error('ipc'))
     await vi.waitFor(() => expect(batches).toEqual([['/a.m3u'], ['/b.m3u', '/c.m3u']]))
     expect(actions.importingM3u.value).toBe(true)
+    expect(hasPageWork()).toBe(true)
     settle[1]!.resolve(summary())
     await running
     expect(actions.importingM3u.value).toBe(false)
+    expect(hasPageWork()).toBe(false)
     expect(toast.error).toHaveBeenCalledWith('library.m3u_import_failed')
     expect(toast.success).toHaveBeenCalledTimes(1)
     expect(loadPlaylists).toHaveBeenCalledTimes(1)

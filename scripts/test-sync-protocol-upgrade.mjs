@@ -83,6 +83,7 @@ const mocks = {
   '@/i18n': { __esModule: true, default: { global: { t: key => key } }, setLocale() {} },
   '@/utils/json': jsonUtil,
   '@/utils/logger': { createLogger: () => ({ error() {} }) },
+  '@/modules/persistence/pageWork': { runPageWork: work => work() },
 }
 const exports = {}
 new Function('require', 'exports', compiled)(name => {

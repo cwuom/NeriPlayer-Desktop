@@ -15,6 +15,7 @@ import { shortcutRecording } from '@/modules/shortcuts/recording'
 import {
   applySystemShortcuts,
   listenGlobalMouseShortcuts,
+  pressReachedPageShortcuts,
   systemShortcutFailures,
 } from '@/modules/shortcuts/systemShortcuts'
 
@@ -266,6 +267,16 @@ describe('in-app mouse shortcuts', () => {
     document.body.dispatchEvent(mouse({ button: 3 }))
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, bubbles: true }))
     expect(triggered).toEqual(['next'])
+  })
+})
+
+describe('shortcut presses replayed after a tray restore', () => {
+  it('skips only presses that happened after this page took over the system shortcuts', async () => {
+    const before = Date.now() - 1
+    expect(pressReachedPageShortcuts(before)).toBe(false)
+    await applySystemShortcuts(normalizeShortcutBindings({}), true, fakeActions().actions)
+    expect(pressReachedPageShortcuts(before)).toBe(false)
+    expect(pressReachedPageShortcuts(Date.now())).toBe(true)
   })
 })
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 use neri_playback::analyzer::SharedAudioLevel;
 use neri_playback::media_session::{MediaAction, MediaSessionController};
 use neri_playback::player::OutputFormatInfo;
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::{auth_cmd, tray_cmd};
@@ -17,6 +17,8 @@ use crate::state::AppState;
 const TICK: Duration = Duration::from_millis(200);
 /// 约 60s 回收一次服务端轮换的 Cookie
 const COOKIE_SYNC_TICKS: u32 = 300;
+/// 约 15s 结算一次托盘里的收听，与页面在时的落盘间隔一致
+const TRAY_CHECKPOINT_TICKS: u32 = 75;
 /// 媒体会话的进度约 1s 同步一次，元数据换歌时立即同步
 const MEDIA_PROGRESS_TICKS: u32 = 5;
 /// 在锁外等音频线程回答"是否已经播完"的上限
@@ -58,13 +60,13 @@ pub(crate) fn classify_playback_finish(
     }
 }
 
-/// 建系统媒体会话并起心跳线程。主窗口要先建好：Windows 的 SMTC 绑在主窗口 HWND 上
+/// 建系统媒体会话并起心跳线程
 ///
 /// 心跳线程起不来时返回错误、让启动失败：没有它前端收不到进度校准和曲终通知，
 /// 播放看起来正常却到曲尾就停住，比直接报启动失败更难排查
 pub fn start(app: &tauri::App) -> std::io::Result<()> {
     let (action_tx, action_rx) = mpsc::channel::<MediaAction>();
-    let media_session = MediaSessionController::new(main_window_hwnd(app), action_tx);
+    let media_session = MediaSessionController::new(media_session_hwnd(app), action_tx);
     if media_session.is_none() {
         log::warn!(target: "media_session", "系统媒体会话不可用（非致命）");
     }
@@ -81,6 +83,47 @@ pub fn start(app: &tauri::App) -> std::io::Result<()> {
         })
 }
 
+/// SMTC 会话绑定到 HWND。用与进程同寿命的原生窗口，轻量模式释放主窗口后媒体键仍可用；
+/// 建不出来时退回主窗口，所以主窗口要先建好
+#[cfg(target_os = "windows")]
+fn media_session_hwnd(app: &tauri::App) -> Option<*mut std::ffi::c_void> {
+    hidden_window().or_else(|| main_window_hwnd(app))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn media_session_hwnd(_app: &tauri::App) -> Option<*mut std::ffi::c_void> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn hidden_window() -> Option<*mut std::ffi::c_void> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::core::w;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    // SAFETY: 在主线程使用系统预定义窗口类，两个字符串均以 NUL 结尾。
+    // 隐藏窗口随 UI 线程退出由系统销毁，不持有任何 WebView。
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("NeriPlayer"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    (!hwnd.is_null()).then_some(hwnd)
+}
+
 #[cfg(target_os = "windows")]
 fn main_window_hwnd(app: &tauri::App) -> Option<*mut std::ffi::c_void> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -90,11 +133,6 @@ fn main_window_hwnd(app: &tauri::App) -> Option<*mut std::ffi::c_void> {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
         _ => None,
     }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn main_window_hwnd(_app: &tauri::App) -> Option<*mut std::ffi::c_void> {
-    None
 }
 
 /// 一次快照里前端和媒体会话要用的播放状态（持锁 <1μs 取出，之后都在锁外处理）
@@ -144,6 +182,9 @@ impl Ticker {
             let state = self.app.state::<AppState>();
             auth_cmd::persist_rotated_cookies(&self.app, state.inner());
         }
+        if self.ticks.is_multiple_of(TRAY_CHECKPOINT_TICKS) {
+            tray_cmd::lightweight::checkpoint(&self.app);
+        }
         self.forward_media_actions();
         let snapshot = self.take_snapshot();
         self.emit_output_format();
@@ -159,19 +200,18 @@ impl Ticker {
         self.check_finished();
     }
 
-    /// 系统媒体键交给前端处理，播放逻辑只在前端一处
+    /// 系统媒体键交给前端处理，播放逻辑只在前端一处。主页面已释放时由托盘先重建页面再补发
     fn forward_media_actions(&self) {
         while let Ok(action) = self.media_actions.try_recv() {
-            let _ = match action {
-                MediaAction::Play => self.app.emit("media:play", ()),
-                MediaAction::Pause => self.app.emit("media:pause", ()),
-                MediaAction::Toggle => self.app.emit("media:toggle", ()),
-                MediaAction::Next => self.app.emit("media:next", ()),
-                MediaAction::Previous => self.app.emit("media:previous", ()),
-                MediaAction::SeekTo(ms) => self
-                    .app
-                    .emit("media:seek-requested", json!({ "positionMs": ms })),
+            let (name, payload) = match action {
+                MediaAction::Play => ("media:play", Value::Null),
+                MediaAction::Pause => ("media:pause", Value::Null),
+                MediaAction::Toggle => ("media:toggle", Value::Null),
+                MediaAction::Next => ("media:next", Value::Null),
+                MediaAction::Previous => ("media:previous", Value::Null),
+                MediaAction::SeekTo(ms) => ("media:seek-requested", json!({ "positionMs": ms })),
             };
+            tray_cmd::send_main_event(&self.app, name, payload);
         }
     }
 
@@ -196,14 +236,16 @@ impl Ticker {
             (snapshot, output_removed_generation, lost_session_generation)
         };
         if let Some(request_generation) = output_removed_generation {
-            let _ = self.app.emit(
+            tray_cmd::send_main_event(
+                &self.app,
                 "player:output-device-removed",
                 json!({ "requestGeneration": request_generation }),
             );
         }
         // 暂停态下输出会话重建失败被丢弃：让前端下次继续时重新装载
         if let Some(request_generation) = lost_session_generation {
-            let _ = self.app.emit(
+            tray_cmd::send_main_event(
+                &self.app,
                 "player:output-session-lost",
                 json!({ "requestGeneration": request_generation }),
             );
@@ -221,7 +263,10 @@ impl Ticker {
     }
 
     fn emit_position(&self, snapshot: &PlaybackSnapshot) {
-        if snapshot.playing || snapshot.position_ms > 0 {
+        // 重建的页面已在监听位置、但还没收到排队的托盘操作时，位置快照里的曲终会抢先切歌，
+        // 之前按下的「下一首」就会多跳一首。曲终通知本身也在队列里，这里等交接完再发
+        let held = snapshot.ended_transition.is_some() && tray_cmd::lightweight::active();
+        if !held && (snapshot.playing || snapshot.position_ms > 0) {
             let _ = self.app.emit(
                 "player:position",
                 json!({
@@ -320,7 +365,8 @@ impl Ticker {
             if let Some(generation) = queried_generation {
                 self.app.state::<LanService>().playback_stalled(generation);
             }
-            let _ = self.app.emit(
+            tray_cmd::send_main_event(
+                &self.app,
                 "player:playback-stalled",
                 json!({
                     "positionMs": position_ms,
@@ -337,7 +383,8 @@ impl Ticker {
             if let Some(generation) = queried_generation {
                 self.app.state::<LanService>().track_ended(generation);
             }
-            let _ = self.app.emit(
+            tray_cmd::send_main_event(
+                &self.app,
                 "player:track-ended",
                 json!({
                     "requestGeneration": queried_generation.unwrap_or(0),

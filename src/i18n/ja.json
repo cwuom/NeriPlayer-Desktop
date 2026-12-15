@@ -1377,6 +1377,8 @@
     "library_tab_order_reset_done": "デフォルトの並び順に戻しました",
     "close_to_tray": "閉じるときにトレイへ最小化",
     "close_to_tray_desc": "ウィンドウを閉じてもシステムトレイで再生を続けます。オフにすると終了します",
+    "lightweight_mode": "軽量モード",
+    "lightweight_mode_desc": "トレイに格納するときにメイン画面を解放してメモリを節約します。音楽は再生を続け、再び開くと画面を読み込み直します。",
     "autostart": "ログイン時に起動",
     "autostart_desc": "サインインすると NeriPlayer を自動で開きます",
     "autostart_to_tray": "サイレント起動",

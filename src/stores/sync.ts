@@ -12,6 +12,7 @@ import i18n from '@/i18n'
 import { setLocale } from '@/i18n'
 import { asString, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 
 const log = createLogger('sync')
 
@@ -921,7 +922,12 @@ export const useSyncStore = defineStore('sync', () => {
     }
   }
 
-  async function importConfig(options: ConfigImportOptions = {}): Promise<ConfigImportResult> {
+  /** 导入后页面还要套用新设置、刷新登录态，期间不能被轻量模式释放 */
+  function importConfig(options: ConfigImportOptions = {}): Promise<ConfigImportResult> {
+    return runPageWork(() => importConfigFile(options))
+  }
+
+  async function importConfigFile(options: ConfigImportOptions): Promise<ConfigImportResult> {
     const generations = { ...configurationGeneration }
     const toast = useToastStore()
     const settings = useSettingsStore()
