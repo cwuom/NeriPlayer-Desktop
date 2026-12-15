@@ -2,10 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useEscapeClose } from '@/composables/useEscapeClose'
-import { IDENTITY, clampPan, wheelZoomFactor, zoomAround, type ViewerTransform } from '@/modules/viewer/zoom'
+import { IDENTITY, clampPan, panBy, zoomAround, type ViewerTransform } from '@/modules/viewer/zoom'
+import { createWheelInterpreter } from '@/modules/viewer/trackpad'
 import { previewImageSource } from '@/modules/viewer/previewSource'
 
-// 封面大图预览（#52）：单击封面打开；滚轮以光标为中心缩放，按住拖动平移，
+// 封面大图预览（#52）：单击封面打开；滚轮或触控板捏合以光标为中心缩放，按住拖动或双指滑动平移，
 // 双击在适应窗口与 2.5 倍之间切换，Esc / 点空白处关闭，+ - 0 键缩放与复位
 const props = defineProps<{
   open: boolean
@@ -26,6 +27,10 @@ const transform = ref<ViewerTransform>({ ...IDENTITY })
 const loaded = ref(false)
 const failed = ref(false)
 const dragging = ref(false)
+/** 触控板手势进行中：图片逐帧跟手，不叠加缩放过渡 */
+const gesturing = ref(false)
+let gestureTimer: ReturnType<typeof setTimeout> | undefined
+let interpretWheel = createWheelInterpreter()
 let dragStart: { x: number; y: number; originX: number; originY: number; moved: boolean } | null = null
 
 const displaySrc = computed(() => previewImageSource({ src: props.src, placeholder: props.placeholder, loaded: loaded.value, failed: failed.value }))
@@ -66,10 +71,14 @@ function onWindowResize() {
 }
 
 onMounted(() => window.addEventListener('resize', onWindowResize))
-onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWindowResize)
+  clearTimeout(gestureTimer)
+})
 
 watch(() => [props.open, props.src] as const, ([open]) => {
   transform.value = { ...IDENTITY }
+  interpretWheel = createWheelInterpreter()
   loaded.value = false
   failed.value = false
   if (!open || !props.src) return
@@ -91,18 +100,61 @@ function stageSize() {
 
 /** 光标相对图片中心（未变换时）的坐标 */
 function anchorFrom(event: { clientX: number; clientY: number }) {
-  const rect = stageRef.value?.getBoundingClientRect()
-  if (!rect) return { x: 0, y: 0 }
-  return { x: event.clientX - (rect.left + rect.width / 2), y: event.clientY - (rect.top + rect.height / 2) }
+  const stage = stageRef.value
+  const image = stage?.querySelector('img')
+  if (!stage || !image) return { x: 0, y: 0 }
+  const rect = stage.getBoundingClientRect()
+  // 舞台上下留白不等，图片中心不在舞台中心；offset* 不受 transform 影响，正好是未变换时的位置
+  return {
+    x: event.clientX - (rect.left + image.offsetLeft + image.offsetWidth / 2),
+    y: event.clientY - (rect.top + image.offsetTop + image.offsetHeight / 2),
+  }
 }
 
 function zoomTo(scale: number, anchor = { x: 0, y: 0 }) {
   transform.value = zoomAround(transform.value, scale, anchor, stageSize())
 }
 
+/** 触控板没有统一的“手势结束”事件（惯性滚动、ctrl+wheel 都没有），停顿片刻即视为结束 */
+function followGesture() {
+  gesturing.value = true
+  clearTimeout(gestureTimer)
+  gestureTimer = setTimeout(() => { gesturing.value = false }, 120)
+}
+
 function onWheel(event: WheelEvent) {
   event.preventDefault()
-  zoomTo(transform.value.scale * wheelZoomFactor(event.deltaY), anchorFrom(event))
+  const intent = interpretWheel(event)
+  if (intent.kind === 'pan') {
+    followGesture()
+    transform.value = panBy(transform.value, intent, stageSize())
+    return
+  }
+  if (intent.continuous) followGesture()
+  zoomTo(transform.value.scale * intent.factor, anchorFrom(event))
+}
+
+// macOS 的 WKWebView 不把捏合转成 ctrl+wheel，而是发 gesture* 事件；scale 从手势开始累计
+interface WebKitGestureEvent extends Event {
+  scale: number
+  clientX: number
+  clientY: number
+}
+let gestureScale = 1
+
+function onGestureStart(event: Event) {
+  event.preventDefault()
+  gestureScale = 1
+}
+
+function onGestureChange(event: Event) {
+  event.preventDefault()
+  const { scale, clientX, clientY } = event as WebKitGestureEvent
+  if (!(scale > 0)) return
+  followGesture()
+  // 按相邻两次的比值累乘：捏过上下限后往回捏能立刻响应
+  zoomTo(transform.value.scale * (scale / gestureScale), anchorFrom({ clientX, clientY }))
+  gestureScale = scale
 }
 
 function onDoubleClick(event: MouseEvent) {
@@ -157,13 +209,15 @@ useEscapeClose(() => props.open, () => emit('close'))
         role="dialog"
         aria-modal="true"
         :aria-label="title || t('player.cover_preview')"
+        @wheel="onWheel"
+        @gesturestart="onGestureStart"
+        @gesturechange="onGestureChange"
       >
         <div
           ref="stageRef"
           class="cover-preview-stage"
-          :class="{ zoomed: transform.scale > 1, dragging }"
+          :class="{ zoomed: transform.scale > 1, dragging, gesturing }"
           tabindex="-1"
-          @wheel="onWheel"
           @dblclick="onDoubleClick"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
@@ -240,7 +294,7 @@ useEscapeClose(() => props.open, () => emit('close'))
   transform-origin: center;
   transition: transform 140ms var(--ease-standard);
 
-  .dragging & { transition: none; }
+  .dragging &, .gesturing & { transition: none; }
 }
 
 .cover-preview-empty {
@@ -304,7 +358,10 @@ useEscapeClose(() => props.open, () => emit('close'))
 .cover-preview-leave-active {
   transition: opacity 200ms var(--ease-standard);
 
-  .cover-preview-image { transition: transform 260ms var(--ease-emphasized-decel); }
+  // 动画还没放完就开始的手势也要跟手
+  .cover-preview-stage:not(.gesturing):not(.dragging) .cover-preview-image {
+    transition: transform 260ms var(--ease-emphasized-decel);
+  }
 }
 
 .cover-preview-enter-from,

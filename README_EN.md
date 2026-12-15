@@ -118,6 +118,7 @@ The current scope:
 - **Rich word-synced lyrics**:
   AMLL provides word highlighting, translations, and phonetics, with automatic multi-source retrieval,
   manual matching, editing, and offset adjustment. Now Playing includes a cover-colored WebGL fluid background and audio response.
+  Click the cover for a full-size view with touchpad pinch-to-zoom, two-finger panning, and mouse wheel zoom.
 - **A manageable local library**:
   multiple indexed folders, file monitoring and incremental scans, playback from filtered lists,
   playlists and artist grouping, tag editing, and download management work together.

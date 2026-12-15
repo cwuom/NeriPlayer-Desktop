@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { IDENTITY, clampPan, clampScale, wheelZoomFactor, zoomAround } from '@/modules/viewer/zoom'
+import { IDENTITY, clampPan, clampScale, panBy, pinchWheelFactor, wheelZoomFactor, zoomAround } from '@/modules/viewer/zoom'
 
 const size = { width: 400, height: 400 }
 
@@ -35,5 +35,17 @@ describe('viewer zoom math', () => {
     expect(wheelZoomFactor(100)).toBeLessThan(1)
     expect(wheelZoomFactor(-100) * wheelZoomFactor(100)).toBeCloseTo(1)
     expect(wheelZoomFactor(-10000)).toBe(wheelZoomFactor(-200))
+  })
+
+  it('pans against the scroll delta and stops at the image edge', () => {
+    expect(panBy({ scale: 2, x: 0, y: 0 }, { dx: 30, dy: -20 }, size)).toEqual({ scale: 2, x: -30, y: 20 })
+    expect(panBy({ scale: 2, x: -190, y: 0 }, { dx: 50, dy: 0 }, size)).toEqual({ scale: 2, x: -200, y: 0 })
+    // 适应窗口时没有可平移的余量
+    expect(panBy(IDENTITY, { dx: 30, dy: -30 }, size).x).toBeCloseTo(0)
+    expect(panBy(IDENTITY, { dx: 30, dy: -30 }, size).y).toBeCloseTo(0)
+  })
+
+  it('recovers the pinch scale from a synthesized ctrl+wheel', () => {
+    for (const scale of [0.9, 1.08, 1.3]) expect(pinchWheelFactor(-100 * Math.log(scale))).toBeCloseTo(scale)
   })
 })

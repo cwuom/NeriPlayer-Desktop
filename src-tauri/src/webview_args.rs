@@ -100,6 +100,21 @@ mod tests {
         }
     }
 
+    /// 带上 --disable-pinch 时 WebView2 会丢弃触控板捏合，封面预览在 Windows 上就不能捏合缩放；
+    /// 整页缩放由前端 zoomGuard 与 touch-action 拦截，不需要这个参数
+    #[test]
+    fn touchpad_pinch_reaches_the_page() {
+        let config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        assert!(config.app.windows.iter().all(|window| {
+            !window
+                .additional_browser_args
+                .as_deref()
+                .unwrap_or_default()
+                .contains("--disable-pinch")
+        }));
+    }
+
     #[test]
     fn without_a_custom_proxy_the_window_configuration_is_untouched() {
         let mut config = config();

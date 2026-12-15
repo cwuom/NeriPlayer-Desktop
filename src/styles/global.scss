@@ -135,6 +135,9 @@ html.platform-mac.window-fullscreen {
   box-sizing: border-box;
 }
 
+/* 触摸屏双指捏合会放大整页且不会自动恢复；只留滚动，子元素一并生效 */
+html { touch-action: pan-x pan-y; }
+
 html, body, #app {
   width: 100%;
   height: 100%;

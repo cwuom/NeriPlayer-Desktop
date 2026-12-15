@@ -46,7 +46,21 @@ export function zoomAround(
   }, size)
 }
 
-/** 滚轮增量换算成缩放倍率，触控板的细粒度增量也能平滑缩放 */
+/** 以手势增量平移，方向与系统滚动一致：内容跟着手指走 */
+export function panBy(
+  current: ViewerTransform,
+  delta: { dx: number; dy: number },
+  size: { width: number; height: number },
+): ViewerTransform {
+  return clampPan({ scale: current.scale, x: current.x - delta.dx, y: current.y - delta.dy }, size)
+}
+
+/** 鼠标滚轮增量换算成缩放倍率 */
 export function wheelZoomFactor(deltaY: number): number {
   return Math.exp(-Math.max(-200, Math.min(200, deltaY)) * 0.0025)
+}
+
+/** 捏合合成的 ctrl+wheel 换算成缩放倍率：Chromium 按 deltaY = -100·ln(倍率) 合成，反算即可跟手 */
+export function pinchWheelFactor(deltaY: number): number {
+  return Math.exp(-deltaY * 0.01)
 }
