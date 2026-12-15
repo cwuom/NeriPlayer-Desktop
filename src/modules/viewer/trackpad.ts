@@ -30,6 +30,8 @@ const WEBKIT_LEGACY_RATIO = 3
 const MAC_MOUSE_STEP = 4.000244140625
 /** WebKit 里比任何鼠标滚轮的一格都小 */
 const FINE_DELTA = 4
+/** 真滚轮的 wheelDeltaY 与 deltaY 之比的上限：系统设为一格 1 行时是 3.6，其余设置更小 */
+const MAX_WHEEL_RATIO = 3.7
 /** 浮点误差余量 */
 const ROUNDING = 0.01
 
@@ -78,11 +80,35 @@ function detectDevice(event: WheelInput): Evidence | null {
     : evidenceFromWebView2(distance, legacy)
 }
 
+function hasZoomModifier(event: WheelInput): boolean {
+  return event.ctrlKey || event.metaKey
+}
+
+/**
+ * 是不是捏合合成的 wheel。它带着 ctrlKey，deltaY 很小，wheelDeltaY 却固定是一整格；
+ * 按住 Ctrl / ⌘ 滚真滚轮或双指滑动时，两个值成比例
+ */
+function isSyntheticPinch(event: WheelInput): boolean {
+  if (!hasZoomModifier(event)) return false
+  if (event.wheelDeltaY === undefined) return true
+  return Math.abs(event.wheelDeltaY) > Math.abs(event.deltaY) * MAX_WHEEL_RATIO
+}
+
 /** 结合同一次滚动里已有的判断 */
 function resolveDevice(known: WheelDevice | null, event: WheelInput): WheelDevice | null {
   const evidence = detectDevice(event)
   if (!evidence) return known
   return evidence.certain ? evidence.device : known ?? evidence.device
+}
+
+/** 已知设备与按键时这一下滚动的含义 */
+function scrollIntent(event: WheelInput, device: WheelDevice | null): WheelIntent {
+  const zoom: WheelIntent = { kind: 'zoom', factor: wheelZoomFactor(event.deltaY), continuous: device !== 'mouse' }
+  if (hasZoomModifier(event)) return zoom
+  // macOS 自己把 Shift+滚轮换成横向，其他平台送到页面的仍是 deltaY
+  if (event.shiftKey) return { kind: 'pan', dx: event.deltaX || event.deltaY, dy: 0 }
+  if (device === 'mouse' && event.deltaY !== 0) return zoom
+  return { kind: 'pan', dx: event.deltaX, dy: event.deltaY }
 }
 
 /** 每次打开查看器建一个；判断结果在同一次滚动内保持，避免惯性滚动中途从平移变成缩放 */
@@ -91,15 +117,11 @@ export function createWheelInterpreter(): (event: WheelInput) => WheelIntent {
   let lastTime = Number.NEGATIVE_INFINITY
 
   return event => {
-    if (event.ctrlKey || event.metaKey) {
+    if (isSyntheticPinch(event)) {
       return { kind: 'zoom', factor: pinchWheelFactor(event.deltaY), continuous: true }
     }
     device = resolveDevice(event.timeStamp - lastTime > SEQUENCE_GAP_MS ? null : device, event)
     lastTime = event.timeStamp
-
-    if (device === 'mouse' && event.deltaY !== 0) {
-      return { kind: 'zoom', factor: wheelZoomFactor(event.deltaY), continuous: false }
-    }
-    return { kind: 'pan', dx: event.deltaX, dy: event.deltaY }
+    return scrollIntent(event, device)
   }
 }

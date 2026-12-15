@@ -45,9 +45,7 @@ describe('viewer zoom math', () => {
     expect(panBy(IDENTITY, { dx: 30, dy: -30 }, size).y).toBeCloseTo(0)
   })
 
-  it('recovers the pinch scale and caps coarse ctrl+wheel steps', () => {
-    expect(pinchWheelFactor(-100 * Math.log(1.08))).toBeCloseTo(1.08)
-    expect(pinchWheelFactor(-100)).toBeCloseTo(wheelZoomFactor(-100))
-    expect(pinchWheelFactor(500)).toBe(pinchWheelFactor(25))
+  it('recovers the pinch scale from a synthesized ctrl+wheel', () => {
+    for (const scale of [0.9, 1.08, 1.3]) expect(pinchWheelFactor(-100 * Math.log(scale))).toBeCloseTo(scale)
   })
 })

@@ -6,14 +6,19 @@ import CoverPreview from '../CoverPreview.vue'
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
 const IMAGE_SIZE = 400
-const CENTER = { x: 512, y: 384 }
+/** 舞台底部留白比顶部多 40px，图片中心比舞台中心（384）高 20px */
+const CENTER = { x: 512, y: 364 }
 let app: App | null = null
 
 beforeEach(() => {
   vi.useFakeTimers()
-  // happy-dom 不做布局：舞台铺满 1024×768，图片 400×400 居中
+  // happy-dom 不做布局：舞台铺满 1024×768，图片 400×400
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(IMAGE_SIZE)
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(IMAGE_SIZE)
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(IMAGE_SIZE)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(IMAGE_SIZE)
+  vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockReturnValue(CENTER.x - IMAGE_SIZE / 2)
+  vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(CENTER.y - IMAGE_SIZE / 2)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1024, 768))
 })
 

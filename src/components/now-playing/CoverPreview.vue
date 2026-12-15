@@ -100,9 +100,15 @@ function stageSize() {
 
 /** 光标相对图片中心（未变换时）的坐标 */
 function anchorFrom(event: { clientX: number; clientY: number }) {
-  const rect = stageRef.value?.getBoundingClientRect()
-  if (!rect) return { x: 0, y: 0 }
-  return { x: event.clientX - (rect.left + rect.width / 2), y: event.clientY - (rect.top + rect.height / 2) }
+  const stage = stageRef.value
+  const image = stage?.querySelector('img')
+  if (!stage || !image) return { x: 0, y: 0 }
+  const rect = stage.getBoundingClientRect()
+  // 舞台上下留白不等，图片中心不在舞台中心；offset* 不受 transform 影响，正好是未变换时的位置
+  return {
+    x: event.clientX - (rect.left + image.offsetLeft + image.offsetWidth / 2),
+    y: event.clientY - (rect.top + image.offsetTop + image.offsetHeight / 2),
+  }
 }
 
 function zoomTo(scale: number, anchor = { x: 0, y: 0 }) {
@@ -352,7 +358,10 @@ useEscapeClose(() => props.open, () => emit('close'))
 .cover-preview-leave-active {
   transition: opacity 200ms var(--ease-standard);
 
-  .cover-preview-image { transition: transform 260ms var(--ease-emphasized-decel); }
+  // 动画还没放完就开始的手势也要跟手
+  .cover-preview-stage:not(.gesturing):not(.dragging) .cover-preview-image {
+    transition: transform 260ms var(--ease-emphasized-decel);
+  }
 }
 
 .cover-preview-enter-from,

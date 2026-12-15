@@ -95,9 +95,13 @@ describe('createWheelInterpreter', () => {
     ])).toEqual(['pan', 'zoom', 'pan'])
   })
 
-  it('pans sideways with shift + mouse wheel without mistaking it for a trackpad', () => {
+  it.each([
+    // macOS 已换成横向；Windows / Linux 送到页面的仍是 deltaY
+    ['macOS', { deltaX: 100 }],
+    ['Windows', { deltaY: 100, wheelDeltaY: -120 }],
+  ])('pans sideways with shift + mouse wheel on %s', (_platform, delta) => {
     const interpret = createWheelInterpreter()
-    expect(interpret(wheel({ deltaX: 100, shiftKey: true }))).toEqual({ kind: 'pan', dx: 100, dy: 0 })
+    expect(interpret(wheel({ ...delta, shiftKey: true }))).toEqual({ kind: 'pan', dx: 100, dy: 0 })
     expect(interpret(wheel({ deltaY: 100, wheelDeltaY: -120 })).kind).toBe('zoom')
   })
 
@@ -113,11 +117,27 @@ describe('createWheelInterpreter', () => {
     expect(scale).toBeCloseTo(steps.reduce((a, b) => a * b, 1))
   })
 
-  it('zooms with ctrl or cmd held, one mouse notch at the usual step', () => {
-    const interpret = createWheelInterpreter()
-    const plain = interpret(wheel({ deltaY: -100, wheelDeltaY: 120 }))
-    const held = interpret(wheel({ deltaY: -100, wheelDeltaY: 120, ctrlKey: true }))
-    expect(plain.kind === 'zoom' && plain.factor).toBeCloseTo(held.kind === 'zoom' ? held.factor : Number.NaN)
-    expect(interpret(wheel({ deltaY: -3, metaKey: true })).kind).toBe('zoom')
+  it.each([
+    ['Windows, 3 lines', { deltaY: -100, wheelDeltaY: 120 }],
+    ['Windows, 1 line', { deltaY: -33.33333206176758, wheelDeltaY: 120 }],
+    ['Windows, 125% interface scale', { deltaY: -80, wheelDeltaY: 96 }],
+    ['Windows, high resolution', { deltaY: -12.5, wheelDeltaY: 15 }],
+    ['Linux', { deltaY: -40, wheelDeltaY: 120 }],
+    ['macOS', { deltaY: -4.000244140625, wheelDeltaY: 12 }],
+  ])('zooms a mouse wheel the same with ctrl or cmd held: %s', (_name, delta) => {
+    const plain = createWheelInterpreter()(wheel(delta))
+    expect(plain).toMatchObject({ kind: 'zoom', continuous: false })
+    expect(createWheelInterpreter()(wheel({ ...delta, ctrlKey: true }))).toEqual(plain)
+    expect(createWheelInterpreter()(wheel({ ...delta, metaKey: true }))).toEqual(plain)
+  })
+
+  it('follows fingers when scrolling on a trackpad with cmd held', () => {
+    expect(createWheelInterpreter()(wheel({ deltaY: -3, wheelDeltaY: 9, metaKey: true }))).toMatchObject({ kind: 'zoom', continuous: true })
+  })
+
+  it('recognizes a pinch at other interface scales', () => {
+    // 125% 界面缩放：合成事件的两个值都除以 1.25，仍能认出是捏合
+    expect(createWheelInterpreter()(wheel({ ctrlKey: true, deltaY: -8, wheelDeltaY: 96 }))).toMatchObject({ kind: 'zoom', continuous: true })
+    expect(createWheelInterpreter()(wheel({ ctrlKey: true, deltaY: 0, wheelDeltaY: 0 }))).toMatchObject({ kind: 'zoom', factor: 1 })
   })
 })

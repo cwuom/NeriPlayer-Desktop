@@ -60,10 +60,7 @@ export function wheelZoomFactor(deltaY: number): number {
   return Math.exp(-Math.max(-200, Math.min(200, deltaY)) * 0.0025)
 }
 
-/**
- * ctrl+wheel 换算成缩放倍率。Chromium 合成捏合事件时 deltaY = -100·ln(倍率)，反算即可与手指同步；
- * 按住 Ctrl 滚普通滚轮也走这里，一格约 100，限幅后与不按 Ctrl 的一格倍率相同
- */
+/** 捏合合成的 ctrl+wheel 换算成缩放倍率：Chromium 按 deltaY = -100·ln(倍率) 合成，反算即可跟手 */
 export function pinchWheelFactor(deltaY: number): number {
-  return Math.exp(-Math.max(-25, Math.min(25, deltaY)) * 0.01)
+  return Math.exp(-deltaY * 0.01)
 }
