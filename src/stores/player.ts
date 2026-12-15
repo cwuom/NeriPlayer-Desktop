@@ -51,6 +51,7 @@ import { tracePlaybackUi } from './player/trace'
 import { lanTakeover } from './player/lanTakeover'
 import { createLanAdoption, createLanRouting, effectivePlaybackRate } from './player/lanRouting'
 import { createTrackEditing } from './player/trackEditing'
+import { sendPause, sendResume } from './player/transport'
 import { createTrayHandoff } from './player/trayHandoff'
 import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot, SeekOptions } from './player/types'
 
@@ -941,19 +942,11 @@ export const usePlayerStore = defineStore('player', () => {
     }
 
     try {
-      const settings = useSettingsStore()
       if (optimistic) {
-        if (settings.fadeIn && settings.fadeInDuration > 0) {
-          await invoke('resume_with_fade', { durationMs: Math.round(settings.fadeInDuration) })
-        } else {
-          await invoke('resume')
-        }
-      } else if (settings.fadeIn && settings.fadeOutDuration > 0) {
-        playbackStartupWatchdog.cancel()
-        await invoke('pause_with_fade', { durationMs: Math.round(settings.fadeOutDuration) })
+        await sendResume()
       } else {
         playbackStartupWatchdog.cancel()
-        await invoke('pause')
+        await sendPause()
       }
     } catch {
       isPlaying.value = previousPlaying
@@ -1017,12 +1010,7 @@ export const usePlayerStore = defineStore('player', () => {
       return
     }
     try {
-      const settings = useSettingsStore()
-      if (settings.fadeIn && settings.fadeOutDuration > 0) {
-        await invoke('pause_with_fade', { durationMs: Math.round(settings.fadeOutDuration) })
-      } else {
-        await invoke('pause')
-      }
+      await sendPause()
     } catch {
       // 暂停是乐观更新，后端失败时界面保持暂停，与本地意图一致
     }
@@ -1074,12 +1062,7 @@ export const usePlayerStore = defineStore('player', () => {
     isPlaying.value = true
     startInterpolationFromRenderedPosition()
     try {
-      const settings = useSettingsStore()
-      if (settings.fadeIn && settings.fadeInDuration > 0) {
-        await invoke('resume_with_fade', { durationMs: Math.round(settings.fadeInDuration) })
-      } else {
-        await invoke('resume')
-      }
+      await sendResume()
     } catch {
       // 恢复是乐观更新，后端失败时保留界面状态，由位置事件和启动看门狗兜底
     }

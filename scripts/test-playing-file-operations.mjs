@@ -60,6 +60,7 @@ function runtime({ playing = true, releaseError = false, switching = false, lan 
     durationMs: ref(240000), lastSeekCommand: ref({ seq: 0 }),
     markOptimisticSeek: pos => { positionMs.value = pos; return pos },
     useDownloadStore: () => ({ getDownloadedTrack: () => ({ filePath: switching ? 'C:/Music/next.flac' : path }) }),
+    sendPause: () => context.invoke('pause'), sendResume: () => context.invoke('resume'),
     invoke: async command => { calls.push(command); if (command === 'release_audio_file') { await release.promise; if (releaseError) throw new Error('release failed'); return true } },
     play: async (...args) => {
       playRequests.push(args)

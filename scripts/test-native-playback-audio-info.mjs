@@ -124,12 +124,13 @@ async function runtime(options = {}) {
   const settings = vue.reactive({
     audioEffects: audioEffectsModel.normalizeAudioEffectsSettings(undefined), vinylEffectEnabled: false,
     volume: 0.7, playbackSpeed: 1, playbackPitch: 1, loudnessGainMb: 0, equalizerEnabled: false, equalizerPresetId: 'flat', equalizerBands: [0, 0, 0, 0, 0],
-    volumeBalance: 0, maxCacheSize: 1024, fadeIn: false, crossfade: !!options.crossfade, crossfadeNext: !!options.crossfade,
+    volumeBalance: 0, maxCacheSize: 1024, fadeIn: !!options.fadeIn, crossfade: !!options.crossfade, crossfadeNext: !!options.crossfade,
     crossfadeInDuration: 100, crossfadeOutDuration: 100, fadeInDuration: 100, fadeOutDuration: 100,
     neteaseQuality: 'hires', qqMusicQuality: 'high', biliQuality: 'high', youtubeQuality: 'high',
     neteaseAutoSourceSwitch: false, neteaseLocalSourceFallback: !!options.localFallback,
     rememberLongFormProgress: options.rememberLongForm !== false,
   })
+  const pageWork = { running: 0 }
   const dependencies = {
     '@/modules/audioEffects/model': audioEffectsModel,
     '@/modules/audioEffects/listening': listeningTuning,
@@ -164,7 +165,12 @@ async function runtime(options = {}) {
     '@/modules/playback/playbackRequest': request,
     '@/modules/playback/playerState': state,
     '@/utils/logger': { createLogger: () => ({ info() {}, warn() {}, error() {} }) },
-    '@/modules/persistence/pageWork': { runPageWork: work => work() },
+    '@/modules/persistence/pageWork': {
+      runPageWork: async work => {
+        pageWork.running++
+        try { return await work() } finally { pageWork.running-- }
+      },
+    },
     '@/utils/timeFormat': { formatTimeMs: value => String(value) },
     '@/utils/trackCover': coverUrls,
     '@/utils/logSanitizer': { summarizeLogError: String },
@@ -198,7 +204,7 @@ async function runtime(options = {}) {
   }
   const loaded = await load(source, dependencies)
   pinia.setActivePinia(pinia.createPinia())
-  return { store: loaded.usePlayerStore(), calls, metadata, events }
+  return { store: loaded.usePlayerStore(), calls, metadata, events, pageWork }
 }
 
 let failures = 0
@@ -271,6 +277,30 @@ await run('the position event advances the loaded track when the standalone EOF 
   assert.equal(r.store.currentTrack.id, second.id)
   assert.equal(r.calls.filter(call => call.command === 'play_url_streaming').length, 2)
   assert.equal(r.store.nativeTrackEndCount, 1)
+})
+
+await run('pause and resume keep the page until the native side has committed the new state', async () => {
+  for (const fadeIn of [true, false]) {
+    const gates = {}
+    const commands = Object.fromEntries(['pause', 'resume', 'pause_with_fade', 'resume_with_fade']
+      .map(command => [command, () => (gates[command] = deferred()).promise]))
+    const r = await runtime({ fadeIn, commands })
+    await r.store.play(track('101'))
+    await flush()
+    const steps = [['pause', 'pause'], ['resume', 'resume'], ['togglePlayPause', 'pause'], ['togglePlayPause', 'resume']]
+    for (const [action, kind] of steps) {
+      const command = fadeIn ? `${kind}_with_fade` : kind
+      const done = r.store[action]()
+      await flush()
+      assert.deepEqual(r.calls.at(-1).command, command)
+      if (fadeIn) assert.deepEqual(r.calls.at(-1).args, { durationMs: 100 })
+      assert.equal(r.store.isPlaying, kind === 'resume', `${action} must update the interface at once`)
+      assert.equal(r.pageWork.running, 1, `${action} must hold the page while ${command} is pending`)
+      gates[command].resolve()
+      await done
+      assert.equal(r.pageWork.running, 0)
+    }
+  }
 })
 
 await run('a queued EOF report cannot advance the track while an earlier seek is pending', async () => {

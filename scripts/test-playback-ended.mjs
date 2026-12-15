@@ -47,7 +47,7 @@ function fixture({
     markCommandSource() {}, freezeRenderedPosition() {}, persistCurrentLongFormProgress() {},
     persistLongFormProgress() {}, savePlayerState() {}, cancelSleepTimer() { calls.push('cancelSleepTimer') },
     playbackStartupWatchdog: { cancel() {} },
-    useSettingsStore: () => ({ fadeIn: false }),
+    sendPause: () => context.invoke('pause'),
     invoke: async command => { calls.push(command); await pauseAck },
     next: async () => { calls.push('next') }, play: async () => { calls.push('play') },
     seekTo: async (ms, source, options) => { calls.push(`seekTo:${ms}:${source}:refresh=${options?.refreshStream !== false}`) },
