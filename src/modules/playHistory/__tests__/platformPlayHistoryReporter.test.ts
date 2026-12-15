@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { nextTick, reactive } from 'vue'
 import type { TrackInfo } from '@/types/track'
+import { hasPageWork } from '@/modules/persistence/pageWork'
 import { PlatformPlayReportTracker, type PlatformPlayFinished } from '../platformPlayReportTracker'
 import {
   PlatformPlayHistoryReporter,
@@ -300,6 +301,19 @@ describe('PlatformPlayHistoryReporter', () => {
     await target.idle()
 
     expect(port.biliReports).toEqual([])
+  })
+
+  it('keeps the page until a finished song has been reported', async () => {
+    const gate = deferred()
+    port.scrobbleGate = gate.promise
+    const target = reporter({ netease: true })
+    play(target, netease(1), 40_000)
+    expect(hasPageWork()).toBe(false)
+    target.onPlayerState(netease(2), true, 0)
+    expect(hasPageWork()).toBe(true)
+    gate.resolve()
+    await target.idle()
+    expect(hasPageWork()).toBe(false)
   })
 
   it('closing while a scrobble is in flight ends its session so the backend abandons the remaining uploads', async () => {

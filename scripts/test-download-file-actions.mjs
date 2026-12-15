@@ -49,6 +49,7 @@ function downloadsRuntime({ failingDelete, failingRedownload = false } = {}) {
     player: vue.reactive({ currentTrack: playing, isPlayingFromDownload: true, handleDownloadedFileRemoved: (...args) => invalidations.push(args) }),
     toast: Object.fromEntries(['show', 'success', 'error'].map(method => [method, (...args) => notices.push({ method, args })])),
     log: { error() {} },
+    runPageWork: work => work(),
     t: key => key,
     createContextMenuItem: (label, options) => ({ label, ...options }),
     createContextMenuSeparator: id => ({ id, separator: true }),
@@ -58,7 +59,7 @@ function downloadsRuntime({ failingDelete, failingRedownload = false } = {}) {
     deletionProgress: vue.ref({ done: 0, total: 0, failed: 0 }),
     downloadContextMenuTarget: vue.ref({ kind: 'downloaded', track: playing }),
   }
-  const functions = ['downloadToTrack', 'enterSelectionMode', 'leaveSelectionMode', 'toggleSelected', 'toggleSelectAllVisible', 'requestDelete', 'requestBatchDelete', 'confirmDelete', 'redownloadTrack']
+  const functions = ['downloadToTrack', 'enterSelectionMode', 'leaveSelectionMode', 'toggleSelected', 'toggleSelectAllVisible', 'requestDelete', 'requestBatchDelete', 'confirmDelete', 'deleteTargets', 'redownloadTrack']
   const computed = ['selectedCount', 'visibleSelectedCount', 'allVisibleSelected', 'downloadContextMenuItems']
   const actual = evaluate(downloadsSource, ['isTrackInUse', 'selectableVisibleDownloads', ...computed, ...functions], context, [...computed, ...functions])
   return { ...context, ...actual, calls, notices, invalidations, running }

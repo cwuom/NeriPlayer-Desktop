@@ -1,6 +1,7 @@
 import { effectScope, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useLightweightMode } from '@/integrations/lightweightMode'
+import { runPageWork } from '@/modules/persistence/pageWork'
 
 const invoke = vi.fn()
 const settings = reactive({
@@ -13,7 +14,6 @@ const settings = reactive({
 const player = reactive({
   isLoadingAudio: false,
   sleepTimerMode: null,
-  heartbeatSearching: false,
   pageNeeded: false,
   currentTrack: { id: 'podcast', durationMs: 3_600_000 },
   needsPageForPlayback(): boolean { return this.pageNeeded },
@@ -29,6 +29,7 @@ const stats = {
 }
 const listenTogether = reactive({ isInSession: false })
 const playHistoryPage = reactive({ needed: false })
+const biliParts = reactive({ collection: null as object | null })
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }))
@@ -36,6 +37,7 @@ vi.mock('@/modules/persistence/userData', () => ({ preloadedUserData: () => null
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => settings }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
 vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => stats }))
+vi.mock('@/stores/biliVideoParts', () => ({ useBiliVideoPartsStore: () => biliParts }))
 vi.mock('@/stores/download', () => ({ useDownloadStore: () => downloads }))
 vi.mock('@/stores/lan', () => ({ useLanStore: () => ({ active: false, starting: false }) }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => listenTogether }))
@@ -58,6 +60,7 @@ describe('lightweight tray mode', () => {
     player.pageNeeded = false
     listenTogether.isInSession = false
     playHistoryPage.needed = false
+    biliParts.collection = null
     playHistory.listenedMs = null
     downloads.runningDownloadCount = 0
     scope = effectScope()
@@ -105,6 +108,22 @@ describe('lightweight tray mode', () => {
     await settle()
     expect(invoke).not.toHaveBeenCalled()
     player.isLoadingAudio = false
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('waits for multi-step page work and an open collection choice', async () => {
+    let finish!: () => void
+    const work = runPageWork(() => new Promise<void>(resolve => { finish = resolve }))
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    biliParts.collection = {}
+    finish()
+    await work
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    biliParts.collection = null
     await settle()
     expect(invoke).toHaveBeenCalledOnce()
   })

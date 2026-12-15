@@ -95,6 +95,7 @@ async function runtime(options = {}) {
     './toast': { useToastStore: () => Object.fromEntries(['show', 'error', 'success'].map(method => [method, (...args) => messages.push({ method, args })])) },
     '@/i18n': { default: { global: { t: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key } } },
     '@/utils/logger': { createLogger: () => ({ error() {}, warn() {} }) },
+    '@/modules/persistence/pageWork': { runPageWork: work => work() },
     '@/utils/trackCover': trackCover,
     '@/modules/playback/playbackSource': { resolveDownloadSource: async (item, quality) => {
       resolved.push({ item, quality })

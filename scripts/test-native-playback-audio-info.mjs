@@ -164,6 +164,7 @@ async function runtime(options = {}) {
     '@/modules/playback/playbackRequest': request,
     '@/modules/playback/playerState': state,
     '@/utils/logger': { createLogger: () => ({ info() {}, warn() {}, error() {} }) },
+    '@/modules/persistence/pageWork': { runPageWork: work => work() },
     '@/utils/timeFormat': { formatTimeMs: value => String(value) },
     '@/utils/trackCover': coverUrls,
     '@/utils/logSanitizer': { summarizeLogError: String },

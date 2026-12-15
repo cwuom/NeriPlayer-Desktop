@@ -8,6 +8,7 @@ import { isMacPlatform } from '@/modules/shortcuts/platform'
 import { effectiveShortcuts, toAccelerator } from '@/modules/shortcuts/bindings'
 import type { AutoSyncDeadlines } from '@/modules/sync/autoSyncTimers'
 import { useAuthStore } from '@/stores/auth'
+import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
 import { useDownloadStore } from '@/stores/download'
 import { useLanStore } from '@/stores/lan'
 import { useListenTogetherStore } from '@/stores/listenTogether'
@@ -17,6 +18,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useSyncStore } from '@/stores/sync'
 import { useUpdateStore } from '@/stores/update'
 import { createLogger } from '@/utils/logger'
+import { hasPageWork } from '@/modules/persistence/pageWork'
 
 const log = createLogger('tray')
 // 合并快速重开和连续的托盘操作，也给托盘快照的防抖发布留出时间。
@@ -53,7 +55,7 @@ function globalShortcutActions() {
 function needsPlaybackController(sources: LightweightModeSources) {
   const settings = useSettingsStore()
   const player = usePlayerStore()
-  if (player.isLoadingAudio || player.sleepTimerMode || player.heartbeatSearching) return true
+  if (player.isLoadingAudio || player.sleepTimerMode) return true
   // 起播看门狗、B 站自动跳过只在页面里运行
   if (player.needsPageForPlayback() || sources.playHistoryNeedsPage()) return true
   // 删除当前队列项后，选中项已经改变，原生引擎可能还在播放上一首。
@@ -65,7 +67,9 @@ function needsPlaybackController(sources: LightweightModeSources) {
 }
 
 function hasPendingTasks() {
-  return useDownloadStore().runningDownloadCount > 0
+  // 分 P 视频收藏在等用户选择整集还是单集
+  return hasPageWork() || !!useBiliVideoPartsStore().collection
+    || useDownloadStore().runningDownloadCount > 0
     || useSyncStore().isSyncing
     || !!useAuthStore().loggingIn
     || useUpdateStore().busy

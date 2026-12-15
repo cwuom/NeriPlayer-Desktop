@@ -11,6 +11,7 @@ import { resolveBiliPartCid, resolveBiliVideoReference } from '@/modules/playbac
 import { isBiliVideoSkipTrack } from '@/modules/playback/biliVideoSkip'
 import { useBiliVideoPartsStore, type BiliCollectionIdentity } from '@/stores/biliVideoParts'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 
 const log = createLogger('liked-songs')
 
@@ -138,9 +139,10 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
 
   function requestToggleTrack(track?: TrackInfo | null) {
     if (!track?.id) return
-    void useBiliVideoPartsStore().requestCollection(track, (target, identity) => {
-      void toggleTrack(target, identity)
-    }, (target, video) => !!findLikedTrack(target, false, video))
+    // 查分 P、建收藏歌单都要等待，从托盘或快捷键收藏时页面要留到写完
+    void runPageWork(() => useBiliVideoPartsStore().requestCollection(track, (target, identity) => {
+      void runPageWork(() => toggleTrack(target, identity))
+    }, (target, video) => !!findLikedTrack(target, false, video)))
   }
 
   async function toggleTrack(track: TrackInfo, identity?: BiliCollectionIdentity) {

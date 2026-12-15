@@ -12,6 +12,7 @@ import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
 import { resolveCommentTarget } from '@/modules/playback/commentTarget'
 import { resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import { PlatformPlayReportTracker, type PlatformPlayReportEvent } from './platformPlayReportTracker'
 
@@ -335,7 +336,7 @@ export class PlatformPlayHistoryReporter {
     this.queue.push({ platform, generation: this.generations[platform], session: this.sessions[platform] ?? NO_SESSION, run })
     // 积压时丢掉最旧的一条，与 Android 的 DROP_OLDEST 队列一致
     if (this.queue.length > REPORT_QUEUE_CAPACITY) this.queue.shift()
-    if (!this.draining) this.drained = this.drain()
+    if (!this.draining) this.drained = runPageWork(() => this.drain())
   }
 
   // 标记在循环退出的同一步清掉：等待中的微任务里再入队也一定会被接着发出

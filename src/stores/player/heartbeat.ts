@@ -12,6 +12,7 @@ import {
   heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
 } from '@/modules/playback/heartbeat'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import type { TrackInfo } from '@/types/track'
 import type { PlayerCoreState } from './types'
 
@@ -140,7 +141,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     fillInFlight = true
     heartbeatSearching.value = showSearching
     try {
-      return await requestBatch(heartbeatSongId(anchor)!)
+      return await runPageWork(() => requestBatch(heartbeatSongId(anchor)!))
     } finally {
       fillInFlight = false
       if (generation === sessionGeneration) heartbeatSearching.value = false

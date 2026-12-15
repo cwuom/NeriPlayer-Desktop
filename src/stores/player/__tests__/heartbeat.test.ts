@@ -6,6 +6,7 @@ import { createHeartbeat, readPersistedHeartbeatState, type HeartbeatContext } f
 import { useDislikedSongsStore } from '@/stores/dislikedSongs'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
+import { hasPageWork } from '@/modules/persistence/pageWork'
 
 const mocks = vi.hoisted(() => ({
   invoke: null as null | ((command: string, args?: Record<string, unknown>) => Promise<unknown>),
@@ -88,6 +89,21 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:10', 'netease:2', 'netease:3'])
     expect(state.queueIndex.value).toBe(1)
     expect(state.heartbeatEnabled.value).toBe(false)
+  })
+
+  it('keeps the page during automatic refills that show no search indicator', async () => {
+    const state = setup()
+    state.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    const batch = deferred<unknown>()
+    mocks.invoke = async () => batch.promise
+    state.isPlaying.value = true
+    await flushPromises()
+    expect(state.heartbeatSearching.value).toBe(false)
+    expect(hasPageWork()).toBe(true)
+    batch.resolve({ status: 'ok', songs: [song(10)] })
+    await flushPromises()
+    expect(hasPageWork()).toBe(false)
+    expect(ids(state.queue.value)).toContain('netease:10')
   })
 
   it('drops a batch that arrives after the user switched songs and checks again for the new song', async () => {
