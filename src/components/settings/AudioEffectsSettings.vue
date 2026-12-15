@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { writeClipboardText } from '@/utils/clipboard'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isTauri } from '@tauri-apps/api/core'
 import { usePlayerStore } from '@/stores/player'
@@ -9,16 +9,24 @@ import {
   type AudioEffectsSound, type ParametricEqBand, type SpeakerOptimizerSettings,
 } from '@/modules/audioEffects/model'
 import { LISTENING_CONTROLS, protectListeningSound, type ListeningControlKey } from '@/modules/audioEffects/listening'
+import { loadAudioEffectsEditorLayout, saveAudioEffectsEditorLayout } from '@/modules/audioEffects/editorLayout'
 import CustomSelect from '@/components/ui/CustomSelect.vue'
 import DspNumberControl from './DspNumberControl.vue'
 import DspFrequencyGraph from './DspFrequencyGraph.vue'
+import ParametricEqList from './effects/ParametricEqList.vue'
 
 const player = usePlayerStore()
 const { t } = useI18n()
 const sound = computed(() => player.audioEffectsProfile.sound)
 const currentOutput = computed(() => player.audioEffectsOutputDevice === 'system_default' ? t('dsp.system_default') : player.audioEffectsOutputDevice)
 const root = ref<HTMLElement | null>(null)
-const mode = ref<'simple' | 'advanced'>('simple')
+// 设置页按分组挂载，离开再回来组件是新的：调节模式和 10 段是否收起要记下来（#119）
+const savedLayout = loadAudioEffectsEditorLayout()
+const mode = ref(savedLayout.mode)
+const graphicEqCollapsed = ref(savedLayout.graphicEqCollapsed)
+watch([mode, graphicEqCollapsed], ([nextMode, collapsed]) =>
+  saveAudioEffectsEditorLayout({ mode: nextMode, graphicEqCollapsed: collapsed }))
+const adjustedBands = computed(() => sound.value.equalizerBandsDb.filter(gain => Math.abs(gain) >= 0.05).length)
 const category = ref('common')
 const categories = ['common', 'all', 'style', 'tone', 'scene', 'device', 'user']
 const commonPresets = ['flat', 'pop', 'vocal_boost', 'bass_boost', 'warm', 'live', 'night', 'headphone_hifi']
@@ -61,7 +69,6 @@ const presetStatus = ref<{ text: string, error: boolean } | null>(null)
 const autoEqStatus = ref<{ text: string, error: boolean } | null>(null)
 let presetStatusTimer: ReturnType<typeof setTimeout> | undefined
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
-const peqTypes = ['peak', 'low_shelf', 'high_shelf', 'low_pass', 'high_pass', 'notch', 'band_pass']
 const sections = ['tone', 'space', 'dynamics'] as const
 const soundSwitches = { space: ['mono', 'swapChannels'], dynamics: ['compressorEnabled', 'limiterEnabled'], tone: [] } as const
 const rateControls = [
@@ -271,7 +278,7 @@ async function readAutoEqFile(event: Event) {
     <div v-show="mode === 'advanced'" class="effects-professional">
       <div class="section-label">{{ t('dsp.expert_mode') }}</div>
 
-      <details class="effects-section" open>
+      <details class="effects-section effects-section--eq" open>
         <summary>
           <span class="setting-icon-wrap"><span class="material-symbols-rounded" aria-hidden="true">{{ sectionIcons.equalizer }}</span></span>
           <span class="effects-summary-title">{{ t('dsp.equalizer_section') }}</span>
@@ -279,26 +286,21 @@ async function readAutoEqFile(event: Event) {
           <span class="material-symbols-rounded effects-chevron" aria-hidden="true">expand_more</span>
         </summary>
         <div class="effects-content">
-          <DspFrequencyGraph :sound="sound" />
+          <div class="effects-graph-sticky"><DspFrequencyGraph :sound="sound" :show-help="false" /></div>
+          <p class="setting-desc effects-graph-help">{{ t('dsp.response_help') }}</p>
           <div class="effects-grid"><DspNumberControl v-for="control in SOUND_CONTROLS.filter(item => item.section === 'equalizer')" :key="control.key" :label="t(`dsp.controls.${control.key}`)" :help="t(`dsp.help.${control.key}`)" :model-value="sound[control.key]" :min="control.min" :max="control.max" :step="control.step" :unit="control.unit" @update:model-value="changeSound(control.key, $event)" /></div>
           <div class="effects-heading"><div class="setting-info"><div class="setting-title">{{ t('dsp.graphic_eq') }}</div><div class="setting-desc">{{ t('settings.audio_effects_eq_desc') }}</div></div>
             <label class="m3-switch"><input type="checkbox" :checked="sound.equalizerEnabled" :aria-label="t('dsp.graphic_eq')" @change="toggleSound('equalizerEnabled', ($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"></span></span></label></div>
-          <div class="effects-grid effects-eq-bands">
-            <DspNumberControl v-for="(frequency, index) in GRAPHIC_EQ_FREQUENCIES" :key="frequency" class="effects-band" :label="t('settings.audio_effects_band', { frequency })" :model-value="sound.equalizerBandsDb[index] ?? 0" :min="-12" :max="12" :step="0.1" unit="dB" @update:model-value="changeBand(index, $event)" />
-          </div>
+          <details class="effects-fold" :open="!graphicEqCollapsed" @toggle="graphicEqCollapsed = !($event.target as HTMLDetailsElement).open">
+            <summary><span class="setting-title">{{ t('dsp.graphic_bands') }}</span>
+              <span class="effects-fold-meta">{{ adjustedBands ? t('dsp.graphic_bands_changed', { count: adjustedBands }, adjustedBands) : t('dsp.graphic_bands_flat') }}</span></summary>
+            <div class="effects-grid effects-eq-bands">
+              <DspNumberControl v-for="(frequency, index) in GRAPHIC_EQ_FREQUENCIES" :key="frequency" class="effects-band" :label="t('settings.audio_effects_band', { frequency })" :model-value="sound.equalizerBandsDb[index] ?? 0" :min="-12" :max="12" :step="0.1" unit="dB" @update:model-value="changeBand(index, $event)" />
+            </div>
+          </details>
           <div class="effects-heading"><div class="setting-info"><div class="setting-title">{{ t('dsp.parametric_eq') }}</div><div class="setting-desc">{{ t('dsp.parametric_help') }}</div></div>
             <label class="m3-switch"><input type="checkbox" :checked="sound.parametricEnabled" :aria-label="t('dsp.parametric_eq')" @change="toggleSound('parametricEnabled', ($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"></span></span></label></div>
-          <div v-for="(band, index) in sound.parametricBands" :key="index" class="peq-band">
-            <div class="effects-toolbar"><strong>{{ t('dsp.filter_number', { number: index + 1 }) }}</strong>
-              <label class="peq-enabled"><input type="checkbox" :checked="band.enabled" :aria-label="t('dsp.filter_enabled', { number: index + 1 })" @change="changePeq(index, { enabled: ($event.target as HTMLInputElement).checked })" />{{ t('dsp.filter_on') }}</label>
-              <button type="button" class="m3-chip sm danger" :aria-label="t('dsp.remove_filter', { number: index + 1 })" @click="removePeq(index)">{{ t('dsp.remove') }}</button></div>
-            <CustomSelect :model-value="band.type" :options="peqTypes.map(type => ({ value: type, label: t(`dsp.filters.${type}`) }))" :label="t('dsp.filter_type')" @update:model-value="changePeq(index, { type: $event as ParametricEqBand['type'] })" />
-            <div class="effects-grid">
-              <DspNumberControl :label="t('dsp.filter_frequency', { number: index + 1 })" :model-value="band.frequencyHz" :min="20" :max="20000" :step="1" unit="Hz" @update:model-value="changePeq(index, { frequencyHz: $event })" />
-              <DspNumberControl v-if="['peak', 'low_shelf', 'high_shelf'].includes(band.type)" :label="t('dsp.filter_gain', { number: index + 1 })" :model-value="band.gainDb" :min="-30" :max="24" :step="0.1" unit="dB" @update:model-value="changePeq(index, { gainDb: $event })" />
-              <DspNumberControl :label="t('dsp.filter_q', { number: index + 1 })" :model-value="band.q" :min="0.1" :max="20" :step="0.001" unit="Q" @update:model-value="changePeq(index, { q: $event })" />
-            </div>
-          </div>
+          <ParametricEqList v-if="sound.parametricBands.length" :bands="sound.parametricBands" @change="changePeq" @remove="removePeq" />
           <button type="button" :disabled="sound.parametricBands.length >= 10" class="m3-chip effects-add" @click="addPeq"><span class="material-symbols-rounded" aria-hidden="true">add</span>{{ t('dsp.add_filter') }} ({{ sound.parametricBands.length }}/10)</button>
           <details class="effects-import"><summary class="setting-title">{{ t('dsp.autoeq') }}</summary><p class="setting-desc">{{ t('dsp.autoeq_help') }}</p>
             <textarea v-model="autoEqText" :aria-label="t('dsp.autoeq_text')" :placeholder="t('dsp.autoeq_text')" spellcheck="false"></textarea>
@@ -698,22 +700,52 @@ details.effects-section {
 }
 .effects-summary-title { flex: 1; min-width: 0; font-size: var(--fs-14); font-weight: 600; letter-spacing: var(--tracking-title); }
 .effects-chevron { flex-shrink: 0; color: var(--md-on-surface-variant); font-size: 22px; transition: transform var(--duration-medium) var(--ease-standard); }
-.effects-content { display: flex; flex-direction: column; gap: 14px; padding: 4px 18px 18px; }
+.effects-content { --effects-content-pad: 18px; display: flex; flex-direction: column; gap: 14px; padding: 4px var(--effects-content-pad) 18px; }
 .effects-add { align-self: flex-start; }
 
-.peq-band {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px;
-  border-radius: var(--radius-md);
-  background: var(--effects-card-bg);
-  box-shadow: 0 0 0 1px var(--hairline);
-
-  strong { font-size: var(--fs-13); font-weight: 600; }
-  .effects-toolbar .m3-chip { margin-left: auto; }
+/* 频响曲线在均衡器分区里吸顶：往下调 10 段或参数均衡时仍能看到曲线（#119）。
+   粘在分区内容里，滚出均衡器分区就跟着离开 */
+.effects-graph-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: -4px calc(var(--effects-content-pad) * -1) 0;
+  padding: 4px var(--effects-content-pad) 8px;
+  background: var(--md-surface-container-low);
 }
-.peq-enabled { display: flex; align-items: center; gap: 6px; font-size: var(--fs-12); cursor: pointer; }
+
+.effects-fold {
+  > summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 0 2px;
+    border-radius: var(--radius-sm);
+    list-style: none;
+    cursor: pointer;
+
+    &::-webkit-details-marker { display: none; }
+    &::after {
+      content: 'expand_more';
+      margin-left: auto;
+      color: var(--md-on-surface-variant);
+      font-family: 'Material Symbols Rounded';
+      font-size: 22px;
+      transition: transform var(--duration-medium) var(--ease-standard);
+    }
+    &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+  }
+
+  &[open] > summary { margin-bottom: 10px; }
+  &[open] > summary::after { transform: rotate(180deg); }
+}
+.effects-fold-meta { color: var(--md-on-surface-variant); font-size: var(--fs-12); }
+.effects-graph-help { margin: -12px 2px 0; }
+/* 设置搜索、滚动定位到均衡器分区里的项目时，留出吸顶曲线的高度，目标不被曲线挡住 */
+.effects-section--eq .effects-content :is(.setting-card, .effects-heading, .effects-fold > summary, .effects-import, .peq-list) {
+  scroll-margin-top: 230px;
+}
 
 .effects-import {
   padding: 0 14px;
@@ -773,7 +805,7 @@ details.effects-section {
 
 @container audio-effects (max-width: 560px) {
   .effects-indent { padding-left: 0; }
-  .effects-content { padding: 4px 12px 12px; }
+  .effects-content { --effects-content-pad: 12px; padding: 4px var(--effects-content-pad) 12px; }
   .effects-tabs--fit { flex: 1 1 100%; }
   .effects-select { flex-basis: 100%; margin-left: 0; }
 }

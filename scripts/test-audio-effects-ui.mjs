@@ -14,6 +14,10 @@ function loadModule(source, dependencies = {}) {
 }
 const model = loadModule(await read('../src/modules/audioEffects/model.ts'))
 const listening = loadModule(await read('../src/modules/audioEffects/listening.ts'), { './model': model })
+const editorLayout = loadModule(await read('../src/modules/audioEffects/editorLayout.ts'))
+// 音效页的版面偏好存在 localStorage，这里用内存版本模拟跨次进入
+const storedLayout = new Map()
+globalThis.localStorage = { getItem: key => storedLayout.get(key) ?? null, setItem: (key, value) => { storedLayout.set(key, String(value)) } }
 const initial = () => model.normalizeAudioEffectsSettings(undefined)
 const calls = []
 let statsCalls = 0
@@ -63,6 +67,7 @@ async function component(path, dependencyOverrides = {}) {
     '@/stores/player': { usePlayerStore: () => player },
     '@/modules/audioEffects/model': model,
     '@/modules/audioEffects/listening': listening,
+    '@/modules/audioEffects/editorLayout': editorLayout,
     '@/utils/clipboard': { writeClipboardText: async text => { clipboardWrite = text } },
     '@/utils/editableRange': loadModule(await read('../src/utils/editableRange.ts')),
     './ui/CustomSelect.vue': { default: select }, '@/components/ui/CustomSelect.vue': { default: select },
@@ -132,6 +137,20 @@ components['./ui/EditableRangeValue.vue'] = { default: editable }
 components['@/components/ui/EditableRangeValue.vue'] = { default: editable }
 components['./DspNumberControl.vue'] = { default: await component('../src/components/settings/DspNumberControl.vue') }
 components['./DspFrequencyGraph.vue'] = { default: await component('../src/components/settings/DspFrequencyGraph.vue') }
+components['./effects/ParametricEqList.vue'] = { default: await component('../src/components/settings/effects/ParametricEqList.vue') }
+const noEvent = { preventDefault() {}, stopPropagation() {} }
+// 数值框提交后用 window.setTimeout 吞掉同一次点击，Node 里只有全局 setTimeout
+globalThis.window ??= { setTimeout: (callback, milliseconds) => setTimeout(callback, milliseconds) }
+// 参数均衡的数值是可点击输入的数值框：点开、输入、回车提交
+async function typeValue(tree, label, value) {
+  const display = findAll(tree, node => node.type === 'button' && node.props['aria-label'] === label)[0]
+  assert.ok(display, `${label} has a value to edit`)
+  display.props.onClick(noEvent); await vue.nextTick()
+  const input = findAll(tree, node => node.type === 'input' && node.props['aria-label'] === label && node.matches('.editable-range-input'))[0]
+  input.props.onInput({ currentTarget: Object.assign(new TestInputElement('input'), { value: String(value) }) })
+  input.props.onKeydown({ key: 'Enter', ...noEvent }); await vue.nextTick()
+}
+const byClass = (tree, name) => findAll(tree, node => node instanceof TestElement && node.matches(`.${name}`))
 
 let details = 0
 const panelTree = { children: [] }
@@ -198,8 +217,16 @@ try {
   assert.equal(professional.style.display, '', 'advanced mode reveals the full controls')
   for (const range of ranges(detailTree)) assert.ok(range.props['aria-label'])
   assert.equal(intervals.size, 1); assert.equal([...intervals.values()][0].milliseconds, 1000); assert.equal(statsCalls, 1)
+  const fold = byClass(detailTree, 'effects-fold')[0]
+  assert.equal(fold.props.open, true, 'the 10-band EQ starts unfolded')
+  assert.equal(byClass(detailTree, 'effects-fold-meta')[0].text, 'dsp.graphic_bands_flat')
   rangeByLabel(detailTree, 'settings.audio_effects_band:125').props.onInput({ target: { value: '-3.5' } })
   assert.deepEqual([...player.audioEffectsProfile.sound.equalizerBandsDb], [0, 0, -3.5, 0, 0, 0, 0, 0, 0, 0])
+  await vue.nextTick()
+  assert.equal(byClass(detailTree, 'effects-fold-meta')[0].text, 'dsp.graphic_bands_changed', 'the folded bar says how many bands are in use')
+  fold.props.onToggle({ target: { open: false } }); await vue.nextTick()
+  assert.equal(fold.props.open, false, 'the 10-band EQ folds away')
+  assert.ok(byClass(detailTree, 'effects-graph-sticky')[0], 'the response graph is pinned while editing below it')
   byLabel(detailTree, 'dsp.graphic_eq').props.onChange({ target: { checked: false } })
   assert.equal(player.audioEffectsProfile.sound.equalizerBandsDb[2], -3.5, 'graphic EQ disable preserves saved gains')
   byLabel(detailTree, 'dsp.graphic_eq').props.onChange({ target: { checked: true } })
@@ -224,14 +251,21 @@ try {
   byLabel(detailTree, 'dsp.graphic_eq').props.onChange({ target: { checked: false } })
   byLabel(detailTree, 'dsp.parametric_eq').props.onChange({ target: { checked: true } })
   assert.equal(player.audioEffectsProfile.sound.equalizerEnabled, true, 'enabling PEQ also enables its containing EQ section')
-  rangeByLabel(detailTree, 'dsp.filter_frequency:1').props.onInput({ target: { value: '60' } })
-  rangeByLabel(detailTree, 'dsp.filter_gain:1').props.onInput({ target: { value: '4.5' } })
-  rangeByLabel(detailTree, 'dsp.filter_q:1').props.onInput({ target: { value: '0.8' } })
+  assert.equal(byClass(detailTree, 'peq-row').length, 1, 'each filter is one compact row')
+  assert.equal(findAll(byClass(detailTree, 'peq-list')[0], node => node.type === 'input' && node.props.type === 'range').length, 0,
+    'filters use typed values instead of three full-width sliders each')
+  await typeValue(detailTree, 'dsp.filter_frequency:1', 60)
+  await typeValue(detailTree, 'dsp.filter_gain:1', 4.5)
+  await typeValue(detailTree, 'dsp.filter_q:1', 0.8)
   assert.deepEqual(vue.toRaw(player.audioEffectsProfile.sound.parametricBands[0]), { enabled: true, type: 'peak', frequencyHz: 60, gainDb: 4.5, q: 0.8 })
+  byLabel(detailTree, 'dsp.filter_enabled:1').props.onChange({ target: { checked: false } }); await vue.nextTick()
+  assert.equal(player.audioEffectsProfile.sound.parametricBands[0].enabled, false)
+  assert.ok(byClass(detailTree, 'peq-row')[0].matches('.off'), 'a disabled filter is dimmed in place')
+  byLabel(detailTree, 'dsp.filter_enabled:1').props.onChange({ target: { checked: true } }); await vue.nextTick()
   const filterType = findAll(detailTree, node => node.type === 'preset-select' && node.props.label === 'dsp.filter_type')[0]
   assert.equal(filterType.props.options.length, 7)
   filterType.props.onChoose('high_pass'); await vue.nextTick()
-  assert.equal(rangeByLabel(detailTree, 'dsp.filter_gain:1'), undefined, 'gain-free filter types hide irrelevant gain')
+  assert.equal(byLabel(detailTree, 'dsp.filter_gain:1'), undefined, 'gain-free filter types hide irrelevant gain')
   assert.equal(player.audioEffectsProfile.sound.parametricBands[0].gainDb, 4.5, 'filter changes preserve stored gain')
   byLabel(detailTree, 'dsp.remove_filter:1').props.onClick(); await vue.nextTick()
   assert.equal(player.audioEffectsProfile.sound.parametricBands.length, 0)
@@ -286,7 +320,41 @@ try {
     editors[0].props.onKeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); await vue.nextTick()
   }
   console.log('PASS full DSP parameter wiring, master bypass, PEQ, AutoEQ, named presets, per-output settings and independent real editors')
-} finally { detailApp.unmount(); assert.equal(intervals.size, 0, 'detail unmount clears stats polling'); globalThis.setInterval = originalSetInterval; globalThis.clearInterval = originalClearInterval }
+} finally { detailApp.unmount(); assert.equal(intervals.size, 0, 'detail unmount clears stats polling') }
+
+// 设置页切换分组会卸载音效页：回来时仍是专业调节、10 段仍收起（#119）
+const returnTree = { children: [] }
+const returnApp = renderer.createApp(await component('../src/components/settings/AudioEffectsSettings.vue'))
+returnApp.mount(returnTree)
+try {
+  await vue.nextTick()
+  assert.equal(byClass(returnTree, 'effects-professional')[0].style.display, '', 'expert mode is remembered')
+  assert.equal(byClass(returnTree, 'effects-fold')[0].props.open, false, 'the folded 10-band EQ stays folded')
+  button(returnTree, 'dsp.simple_mode').props.onClick(); await vue.nextTick()
+  byClass(returnTree, 'effects-fold')[0].props.onToggle({ target: { open: true } }); await vue.nextTick()
+  assert.deepEqual(JSON.parse(storedLayout.get(editorLayout.AUDIO_EFFECTS_EDITOR_LAYOUT_KEY)), { mode: 'simple', graphicEqCollapsed: false })
+  console.log('PASS adjustment mode and folded 10-band EQ survive leaving the page')
+} finally { returnApp.unmount(); globalThis.setInterval = originalSetInterval; globalThis.clearInterval = originalClearInterval }
+
+{
+  // 参数均衡列表的样式：一行布局放不下时必须已切到两行；列表不裁剪，最后一行的数值错误提示能完整显示
+  const style = (await read('../src/components/settings/effects/ParametricEqList.vue')).match(/<style[^>]*>([\s\S]*)<\/style>/)[1]
+  const rule = selector => style.match(new RegExp(`(?:^|\\n)${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
+  const list = rule('.peq-list')
+  assert.doesNotMatch(list, /overflow\s*:\s*(hidden|clip)/, 'the PEQ list must not clip the value error bubble')
+  const columns = list.match(/--peq-columns:\s*([^;]+);/)[1]
+  const minimum = [...columns.matchAll(/repeat\((\d+),\s*minmax\((\d+)px[^)]*\)\)|minmax\((\d+)px[^)]*\)|(\d+)px/g)]
+    .reduce((sum, [, times, repeated, single, fixed]) => sum + (times ? Number(times) * Number(repeated) : Number(single ?? fixed)), 0)
+  const tracks = columns.replace(/repeat\((\d+),[^)]*\)\)/g, (_, times) => 'x '.repeat(Number(times))).replace(/minmax\([^)]*\)/g, 'x').trim().split(/\s+/).length
+  const grid = rule('.peq-columns, .peq-row')
+  const gap = Number(grid.match(/gap:\s*(\d+)px/)[1])
+  const padding = grid.match(/padding:\s*([^;]+);/)[1].split(/\s+/).map(value => Number.parseFloat(value) || 0)
+  const required = minimum + gap * (tracks - 1) + padding[1] + padding[3]
+  const breakpoint = Number(style.match(/@container peq-list \(max-width:\s*(\d+)px\)/)[1])
+  assert.equal(required, 530)
+  assert.ok(breakpoint >= required, `two-row layout starts at ${breakpoint}px but one row needs ${required}px`)
+  console.log('PASS PEQ list switches to two rows before its columns overflow and leaves error bubbles unclipped')
+}
 
 const nowPlaying = await read('../src/components/NowPlaying.vue')
 const functionSource = nowPlaying.match(/function openAudioEffectsSettings\(\)[^{]*\{([\s\S]*?)\n\}/)?.[1]
@@ -307,5 +375,6 @@ for (const locale of ['zh-CN', 'zh-TW', 'en', 'ja']) {
   for (const preset of model.AUDIO_EFFECT_PRESETS) assert.ok(messages.dsp.presets[preset.id], `${locale} preset ${preset.id}`)
   for (const control of model.SOUND_CONTROLS) { assert.ok(messages.dsp.controls[control.key]); assert.ok(messages.dsp.help[control.key]) }
   for (const type of ['peak', 'low_shelf', 'high_shelf', 'low_pass', 'high_pass', 'notch', 'band_pass']) assert.ok(messages.dsp.filters[type])
+  for (const key of ['graphic_bands', 'graphic_bands_flat', 'graphic_bands_changed', 'peq_frequency', 'peq_gain', 'peq_no_gain']) assert.ok(messages.dsp[key], `${locale} dsp.${key}`)
 }
 console.log('PASS settings navigation, full parameter search and four-language DSP coverage')
