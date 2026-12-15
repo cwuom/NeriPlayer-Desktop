@@ -153,7 +153,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             libasound2-dev
@@ -198,7 +198,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             libasound2-dev
@@ -277,7 +277,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             libasound2-dev
@@ -286,6 +286,7 @@ jobs:
         uses: dtolnay/rust-toolchain@eac0f66a48bc4b70a10b9acd4c4e930f835d95ff # 1.95.0
         with:
           targets: ${{ matrix.target }}
+          components: clippy
 
       - name: Rust cache
         uses: swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
@@ -293,9 +294,11 @@ jobs:
           workspaces: src-tauri -> target
           shared-key: ${{ matrix.target }}
 
-      - name: Check Rust backend
+      # Rust lint 只在 Linux 上跑，Windows / macOS 专属代码（WebView2、WASAPI、AppKit）靠这里检查：
+      # clippy 包含 cargo check 的全部检查，多出的只是 lint
+      - name: Lint Rust backend
         working-directory: src-tauri
-        run: cargo check --locked --workspace --all-targets --target ${{ matrix.target }}
+        run: cargo clippy --locked --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
 
       - name: Test native configuration backups and authentication
         if: ${{ (runner.arch == 'X64' && startsWith(matrix.target, 'x86_64-')) || (runner.arch == 'ARM64' && startsWith(matrix.target, 'aarch64-')) }}
@@ -344,7 +347,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             libasound2-dev

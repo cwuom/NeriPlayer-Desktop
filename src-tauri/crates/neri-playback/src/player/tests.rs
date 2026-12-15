@@ -270,6 +270,7 @@ fn local_file_release_waits_for_decoder_before_file_operations() {
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
     let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_shared = Arc::clone(&shared);
@@ -370,6 +371,7 @@ fn local_file_release_does_not_wait_for_a_remote_worker() {
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
     let (resume, blocked) = mpsc::channel();
     let (exited, done) = mpsc::channel();
@@ -634,6 +636,7 @@ fn android_alignment_committed_decode_worker_survives_the_next_seek_generation()
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
     let decoder = crate::remote::SymphoniaAudioDecoder::new(
         Box::new(std::io::Cursor::new(
@@ -965,6 +968,7 @@ fn render_test_shared(channels: usize, capacity_samples: usize) -> Arc<super::Pl
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
         loudness: crate::effects::TrackLoudness::new_shared(),
+        gain_reset: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -1158,6 +1162,35 @@ fn render_output_stays_silent_and_uncounted_while_paused() {
     assert_eq!(shared.ring.readable_samples(), 2, "暂停时不消费 ring");
     assert_eq!(counters.snapshot().underruns, 0);
     assert_eq!(shared.first_frame_ns.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn fade_in_after_a_pause_starts_from_silence_not_the_volume_before_it() {
+    let shared = render_test_shared(1, 64);
+    for _ in 0..16 {
+        assert!(shared.ring.try_push_frame(&[0.5]));
+    }
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [0.0f32; 4];
+    callback.render(&shared, &mut output, &counters);
+    assert!((output[3] - 0.5).abs() < 1e-6, "暂停前以满音量播放");
+
+    // 暂停会停掉设备流，暂停期间一次回调都没有；恢复淡入先把淡入增益归零
+    shared.paused.store(true, Ordering::Release);
+    shared.fade_gain.store(0.0);
+    shared.resume();
+    callback.render(&shared, &mut output, &counters);
+    assert!(
+        output.iter().all(|sample| sample.abs() < 1e-6),
+        "恢复后第一段应从静音起步：{output:?}"
+    );
+
+    // 之后的音量变化照常在回调内渐变
+    shared.fade_gain.store(1.0);
+    callback.render(&shared, &mut output, &counters);
+    assert!(output[0] > 0.0 && output[0] < output[3]);
+    assert!((output[3] - 0.5).abs() < 1e-6);
 }
 
 #[test]
@@ -2205,6 +2238,122 @@ fn only_sound_server_pcms_follow_sink_removal() {
     assert!(!super::routes_through_sound_server("hw:CARD=PCH,DEV=0"));
 }
 
+/// 设备监视每轮不再打开声音服务器的 PCM：先认出哪些 PCM 由声音服务器提供
+#[cfg(target_os = "linux")]
+#[test]
+fn sound_server_pcms_are_recognised_from_their_name_and_hint() {
+    use super::SoundServer::{PipeWire, PulseAudio};
+    assert_eq!(
+        super::sound_server_behind("pipewire", Some("PipeWire Sound Server")),
+        Some(PipeWire)
+    );
+    assert_eq!(super::sound_server_behind("pulse", None), Some(PulseAudio));
+    assert_eq!(
+        super::sound_server_behind(
+            "default",
+            Some("Default ALSA Output (currently PipeWire Media Server)")
+        ),
+        Some(PipeWire)
+    );
+    assert_eq!(
+        super::sound_server_behind(
+            "default",
+            Some("Default ALSA Output (currently PulseAudio Sound Server)")
+        ),
+        Some(PulseAudio)
+    );
+    // 纯 ALSA 的 default 是声卡本身，拔掉 USB 声卡后它会打不开，仍要每轮真正打开确认
+    assert_eq!(
+        super::sound_server_behind("default", Some("Default Audio Device")),
+        None
+    );
+    assert_eq!(super::sound_server_behind("default", None), None);
+    assert_eq!(
+        super::sound_server_behind("hw:CARD=PCH,DEV=0", Some("PipeWire")),
+        None
+    );
+}
+
+/// 经声音服务器的共享流要 200 ms 缓冲；Windows 一律 50 ms；其余用 cpal 默认
+#[test]
+fn shared_buffer_follows_the_platform_and_output_path() {
+    let base = cpal::StreamConfig {
+        channels: 2,
+        sample_rate: cpal::SampleRate(44_100),
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let direct = super::shared_stream_config(&base, 48_000, false);
+    let served = super::shared_stream_config(&base, 48_000, true);
+    assert_eq!(served.sample_rate.0, 48_000);
+    assert_eq!(served.channels, 2);
+    if cfg!(target_os = "windows") {
+        assert_eq!(direct.buffer_size, cpal::BufferSize::Fixed(2_400));
+        assert_eq!(served.buffer_size, cpal::BufferSize::Fixed(2_400));
+    } else if cfg!(target_os = "linux") {
+        assert_eq!(direct.buffer_size, cpal::BufferSize::Default);
+        assert_eq!(served.buffer_size, cpal::BufferSize::Fixed(9_600));
+        assert_eq!(
+            super::shared_stream_config(&base, 44_100, true).buffer_size,
+            cpal::BufferSize::Fixed(8_820)
+        );
+    } else {
+        assert_eq!(direct.buffer_size, cpal::BufferSize::Default);
+        assert_eq!(served.buffer_size, cpal::BufferSize::Default);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn running_sound_servers_are_found_by_their_sockets() {
+    let runtime = std::env::temp_dir().join(format!("neri-sound-servers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&runtime);
+    std::fs::create_dir_all(runtime.join("pulse")).unwrap();
+    let detect = |remote: Option<&str>, pulse: Option<&str>| {
+        super::RunningSoundServers::from_environment(Some(&runtime), remote, pulse)
+    };
+    assert_eq!(detect(None, None), super::RunningSoundServers::default());
+
+    std::fs::write(runtime.join("pipewire-0"), b"").unwrap();
+    std::fs::write(runtime.join("pulse").join("native"), b"").unwrap();
+    let both = detect(None, None);
+    assert!(both.is_running(super::SoundServer::PipeWire));
+    assert!(both.is_running(super::SoundServer::PulseAudio));
+
+    // PIPEWIRE_REMOTE 换了套接字名，或者给了绝对路径
+    assert!(!detect(Some("pipewire-1"), None).pipewire);
+    std::fs::write(runtime.join("pipewire-1"), b"").unwrap();
+    assert!(detect(Some("pipewire-1"), None).pipewire);
+    let absolute = runtime.join("pipewire-0");
+    assert!(detect(absolute.to_str(), None).pipewire);
+
+    // 没有运行时目录时只认 PULSE_SERVER（可能是远程服务器）
+    let without_runtime =
+        super::RunningSoundServers::from_environment(None, None, Some("tcp:host"));
+    assert_eq!(
+        without_runtime,
+        super::RunningSoundServers {
+            pipewire: false,
+            pulse: true
+        }
+    );
+    std::fs::remove_dir_all(&runtime).unwrap();
+}
+
+/// #111：经声音服务器输出时按音源采样率开流，重采样交给服务器；服务器不接受时才用默认采样率
+#[test]
+fn shared_output_uses_the_source_rate_when_the_sound_server_accepts_it() {
+    let pipewire = [(1, 384_000)];
+    assert_eq!(super::shared_output_rate(&pipewire, 48_000, 44_100), 48_000);
+    assert_eq!(super::shared_output_rate(&pipewire, 96_000, 44_100), 96_000);
+    // 只接受固定采样率的 dmix
+    let dmix = [(48_000, 48_000)];
+    assert_eq!(super::shared_output_rate(&dmix, 44_100, 48_000), 48_000);
+    assert_eq!(super::shared_output_rate(&dmix, 48_000, 48_000), 48_000);
+    // 不经服务器的设备、其他平台没有记录，一律用默认采样率
+    assert_eq!(super::shared_output_rate(&[], 48_000, 44_100), 44_100);
+    assert_eq!(super::shared_output_rate(&pipewire, 0, 44_100), 44_100);
+}
+
 #[test]
 fn removal_pause_records_the_generation_from_before_a_concurrent_resume() {
     let signal = super::OutputRemovedSignal::default();
@@ -2486,4 +2635,37 @@ fn start_gate_counts_underruns_only_after_a_scheduled_start() {
     );
     assert_eq!(super::start_gate::take_underruns(), 0);
     super::start_gate::reset_for_test();
+}
+
+#[test]
+fn gain_ramp_ends_exactly_on_the_target() {
+    let ramp = super::output::GainRamp::new(1.0, 0.5, 4);
+    let gains: Vec<f32> = (0..4).map(|frame| ramp.at(frame)).collect();
+    assert_eq!(gains, vec![0.875, 0.75, 0.625, 0.5]);
+    let steady = super::output::GainRamp::new(0.8, 0.8, 4);
+    assert!((0..4).all(|frame| steady.at(frame) == 0.8));
+    let empty = super::output::GainRamp::new(1.0, 0.25, 0);
+    assert_eq!(empty.at(0), 0.25, "空回调直接落到目标");
+}
+
+#[test]
+fn render_output_glides_volume_changes_across_the_callback() {
+    let shared = render_test_shared(1, 64);
+    for _ in 0..8 {
+        assert!(shared.ring.try_push_frame(&[0.5]));
+    }
+    let counters = crate::metrics::OutputMetrics::new();
+    let mut callback = CallbackState::new(&shared);
+    let mut output = [0.0f32; 4];
+
+    callback.render(&shared, &mut output, &counters);
+    assert_eq!(output, [0.5; 4], "第一次回调直接用当前音量");
+
+    shared.volume.store(0.5);
+    callback.render(&shared, &mut output, &counters);
+    assert_eq!(
+        output,
+        [0.4375, 0.375, 0.3125, 0.25],
+        "音量变化在回调内逐帧过渡，不在边界上跳变"
+    );
 }

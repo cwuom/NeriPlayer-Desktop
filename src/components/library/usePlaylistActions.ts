@@ -1,12 +1,20 @@
 import { computed, nextTick, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToastStore } from '@/stores/toast'
+import { useSettingsStore } from '@/stores/settings'
+import {
+  exportPlaylistM3u,
+  importM3uPlaylists,
+  type M3uExportResult,
+  type M3uImportSummary,
+} from '@/modules/library/m3uPlaylists'
 import {
   createContextMenuItem,
   type ContextMenuActionItem,
   type ContextMenuItem,
 } from '@/utils/contextMenu'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { deletablePlaylistIds, isProtectedPlaylist, type LocalPlaylistSummary } from './libraryPlaylists'
 import type { LocalPlaylistsState } from './useLocalPlaylists'
 
@@ -16,6 +24,9 @@ export interface PlaylistActionsIpc {
   createPlaylist: (name: string) => Promise<unknown>
   renamePlaylist: (id: number, name: string) => Promise<unknown>
   deletePlaylist: (id: number) => Promise<unknown>
+  /** 默认走 m3uPlaylists 模块；测试里替换 */
+  importM3u?: (paths: string[], nameTemplate: string | null) => Promise<M3uImportSummary>
+  exportM3u?: (id: number, name: string, dialogTitle: string) => Promise<M3uExportResult | null>
 }
 
 interface FocusableInput {
@@ -30,7 +41,7 @@ export interface PlaylistActionsOptions {
   renameInputRef: Ref<FocusableInput | undefined>
 }
 
-/** 本地歌单的新建 / 重命名 / 删除 / 批量删除对话框与行菜单 */
+/** 本地歌单的新建 / 重命名 / 删除 / 批量删除对话框与行菜单，以及 M3U 导入导出（#101） */
 export function usePlaylistActions(options: PlaylistActionsOptions) {
   const { ipc, local, createInputRef, renameInputRef } = options
   const {
@@ -45,6 +56,9 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
   } = local
   const { t } = useI18n()
   const toast = useToastStore()
+  const settings = useSettingsStore()
+  const importM3u = ipc.importM3u ?? ((paths: string[], nameTemplate: string | null) => importM3uPlaylists(paths, nameTemplate))
+  const exportM3u = ipc.exportM3u ?? exportPlaylistM3u
 
   // M3 Dialog 创建播放列表
   const showCreateDialog = ref(false)
@@ -137,6 +151,7 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
     return [
       createContextMenuItem(t('common.multi_select'), { id: 'select', icon: 'checklist' }),
       createContextMenuItem(t('library.rename_playlist'), { id: 'rename', icon: 'edit' }),
+      createContextMenuItem(t('library.export_m3u'), { id: 'export_m3u', icon: 'ios_share' }),
       createContextMenuItem(t('library.delete_playlist'), {
         id: 'delete',
         icon: 'delete',
@@ -158,6 +173,10 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
       case 'rename':
         requestRename(playlist)
         break
+      case 'export_m3u':
+        closeContextMenu()
+        void exportPlaylist(playlist)
+        break
       case 'delete':
         requestDelete(playlist)
         break
@@ -177,6 +196,87 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
     }
   }
 
+  // M3U / M3U8：拖进来或从文件选择导入为新歌单，行菜单导出
+  const importingM3u = ref(false)
+  const queuedM3u: string[] = []
+
+  /** 正在导入时再拖进来或选中的文件排队，前一批完成后接着导入 */
+  async function importPlaylistFiles(paths: string[]) {
+    if (!paths.length) return
+    queuedM3u.push(...paths)
+    if (importingM3u.value) {
+      toast.show(t('library.m3u_import_queued'))
+      return
+    }
+    importingM3u.value = true
+    try {
+      await runPageWork(async () => {
+        while (queuedM3u.length) await importM3uBatch(queuedM3u.splice(0))
+      })
+    } finally {
+      importingM3u.value = false
+    }
+  }
+
+  async function importM3uBatch(paths: string[]) {
+    try {
+      await reportM3uImport(await importM3u(paths, settings.downloadNameTemplate || null))
+    } catch (e) {
+      // 这一批出错不能挡住后面排队的文件
+      log.error('Import M3U failed:', e)
+      toast.error(t('library.m3u_import_failed', { name: 'M3U' }))
+    }
+  }
+
+  async function reportM3uImport(summary: M3uImportSummary) {
+    const notes = [
+      summary.missing ? t('library.m3u_import_missing', { count: summary.missing }, summary.missing) : '',
+      summary.unsupported ? t('library.m3u_import_unsupported', { count: summary.unsupported }, summary.unsupported) : '',
+    ].filter(Boolean)
+    if (summary.playlists) {
+      toast.success([t('library.m3u_imported', { playlists: summary.playlists, count: summary.added }, summary.added), ...notes].join(' · '), 5000)
+      await loadPlaylists()
+    }
+    // 没导完整要单独提醒并留在通知里，不能只显示导入成功
+    if (summary.omitted) toast.error(t('library.m3u_import_omitted', { count: summary.omitted }, summary.omitted), 5000)
+    for (const name of summary.empty) toast.error([t('library.m3u_import_empty', { name }), ...notes].join(' · '), 5000)
+    for (const name of summary.failed) toast.error(t('library.m3u_import_failed', { name }))
+  }
+
+  async function pickPlaylistFiles() {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog')
+      const picked = await open({
+        title: t('library.import_m3u'),
+        multiple: true,
+        filters: [{ name: 'M3U / M3U8', extensions: ['m3u', 'm3u8'] }],
+      })
+      const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked]
+      await importPlaylistFiles(paths)
+    } catch (e) {
+      log.error('Import M3U failed:', e)
+      toast.error(t('library.m3u_import_failed', { name: 'M3U' }))
+    }
+  }
+
+  async function exportPlaylist(pl: LocalPlaylistSummary) {
+    try {
+      const result = await exportM3u(pl.id, pl.name, t('library.export_m3u'))
+      if (!result) return
+      if (!result.written) {
+        toast.error(t('library.m3u_export_nothing'), 5000)
+        return
+      }
+      const skipped = result.skippedOnline
+        ? ` · ${t('library.m3u_export_skipped_online', { count: result.skippedOnline }, result.skippedOnline)}`
+        : ''
+      toast.success(`${t('library.m3u_exported', { count: result.written }, result.written)}${skipped}`, 5000)
+    } catch (e) {
+      log.error('Export M3U failed:', e)
+      toast.error(t('library.m3u_export_failed'))
+    }
+  }
+
   // 批量删除确认
   const showBatchDeleteDialog = ref(false)
 
@@ -188,9 +288,9 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
   async function confirmDeleteSelected() {
     const ids = deletablePlaylistIds(selectedPlaylists.value, filteredPlaylists.value, playlists.value)
     try {
-      for (const id of ids) {
-        await ipc.deletePlaylist(id)
-      }
+      await runPageWork(async () => {
+        for (const id of ids) await ipc.deletePlaylist(id)
+      })
       showBatchDeleteDialog.value = false
       exitMultiSelect()
       await loadPlaylists()
@@ -221,5 +321,9 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
     showBatchDeleteDialog,
     requestDeleteSelected,
     confirmDeleteSelected,
+    importingM3u,
+    importPlaylistFiles,
+    pickPlaylistFiles,
+    exportPlaylist,
   }
 }

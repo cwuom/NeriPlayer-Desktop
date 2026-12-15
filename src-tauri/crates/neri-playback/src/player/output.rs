@@ -282,12 +282,11 @@ pub(super) fn plan_output(profile: &OutputDeviceProfile, source_rate: u32) -> Ou
             ),
         }
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = source_rate;
+    let sample_rate = shared_output_rate(&profile.server_rates, source_rate, mix_rate);
     OutputPlan {
-        sample_rate: mix_rate,
+        sample_rate,
         format: OutputFormatInfo::shared(
-            mix_rate,
+            sample_rate,
             profile.config.channels,
             profile.sample_format,
             profile.exclusive,
@@ -310,17 +309,78 @@ pub(super) fn open_output_stream(
         return attach_exclusive_stream(pending, shared, loopback_tx, playback_generation)
             .map(OutputStream::Exclusive);
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = plan;
-    build_output_stream(
+    let config = shared_stream_config(&profile.config, plan.sample_rate, profile.via_sound_server);
+    let built = build_output_stream(
         &profile.device,
-        &profile.config,
+        &config,
         profile.sample_format,
-        shared,
-        loopback_tx,
+        Arc::clone(&shared),
+        loopback_tx.clone(),
         playback_generation,
-    )
-    .map(OutputStream::Shared)
+    );
+    // 个别驱动不接受指定的缓冲时长：退回系统默认，至少还能出声
+    let built = match built {
+        Err(error) if config.buffer_size != cpal::BufferSize::Default => {
+            log::warn!(
+                target: "cpal-output",
+                "output with a {:?} frame buffer failed, retrying with the default buffer: {error}",
+                config.buffer_size
+            );
+            let fallback = StreamConfig {
+                buffer_size: cpal::BufferSize::Default,
+                ..config
+            };
+            build_output_stream(
+                &profile.device,
+                &fallback,
+                profile.sample_format,
+                shared,
+                loopback_tx,
+                playback_generation,
+            )
+        }
+        other => other,
+    };
+    built.map(OutputStream::Shared)
+}
+
+/// 共享模式设备缓冲的时长。WASAPI 默认只给一个引擎周期（约 10ms），CPU 一忙渲染线程晚醒一次就断音；
+/// 放宽到 50ms，偶尔晚醒也有余量。延迟由回调时间戳实测补偿，进度显示不受影响
+const WINDOWS_SHARED_BUFFER_MS: u32 = 50;
+
+/// 经 PipeWire / PulseAudio 输出时的设备缓冲时长。cpal 在 ALSA 上默认 25 ms 周期、100 ms 缓冲，
+/// 经声音服务器的 ALSA 插件时中间还隔着一层客户端线程：线程晚醒几十毫秒，插件就整个周期补静音。
+/// 同样的 25/100 ms 参数下 aplay 也会这样断续，200 ms 时不再出现。取 200 ms（GStreamer
+/// pulsesink 的默认值），周期 50 ms；延迟同样由回调时间戳补偿
+const SOUND_SERVER_BUFFER_MS: u32 = 200;
+
+/// 共享流要的设备缓冲时长，None 表示用 cpal 的默认值。直连的 ALSA 设备（含 dmix）保持默认：
+/// 它们的缓冲由驱动或 dmix 配置决定，不一定接受指定的大小
+pub(super) fn shared_buffer_ms(via_sound_server: bool) -> Option<u32> {
+    if cfg!(target_os = "windows") {
+        Some(WINDOWS_SHARED_BUFFER_MS)
+    } else if cfg!(target_os = "linux") && via_sound_server {
+        Some(SOUND_SERVER_BUFFER_MS)
+    } else {
+        None
+    }
+}
+
+/// 共享流的实际参数：会话采样率，按平台和输出路径再要一块更大的设备缓冲
+pub(super) fn shared_stream_config(
+    base: &StreamConfig,
+    sample_rate: u32,
+    via_sound_server: bool,
+) -> StreamConfig {
+    let buffer_size = match shared_buffer_ms(via_sound_server) {
+        Some(ms) => cpal::BufferSize::Fixed(sample_rate.max(1) * ms / 1_000),
+        None => base.buffer_size,
+    };
+    StreamConfig {
+        channels: base.channels,
+        sample_rate: cpal::SampleRate(sample_rate),
+        buffer_size,
+    }
 }
 
 /// 设备失效时与 cpal 错误回调一致：进入重缓冲，并向控制线程报告一次 DeviceLost
@@ -438,10 +498,27 @@ where
 {
     let callback_shared = Arc::clone(&shared);
     let mut chain = OutputChain::new(&shared);
+    // 第一次回调时在渲染线程上提升优先级，随回调一起在该线程上释放
+    #[cfg(target_os = "windows")]
+    let mut priority: Option<super::render_priority::RenderPriority> = None;
+    #[cfg(target_os = "linux")]
+    let mut priority_requested = false;
     device
         .build_output_stream(
             config,
             move |output: &mut [T], info: &cpal::OutputCallbackInfo| {
+                #[cfg(target_os = "windows")]
+                if priority.is_none() {
+                    let raised = super::render_priority::RenderPriority::raise("shared");
+                    log::info!(target: "cpal-output", "shared render thread priority={}", raised.label());
+                    priority = Some(raised);
+                }
+                // Linux 由后台线程代为申请实时调度，回调里只交出线程号
+                #[cfg(target_os = "linux")]
+                if !priority_requested {
+                    priority_requested = true;
+                    super::render_priority::request_realtime("shared");
+                }
                 let stamp = info.timestamp();
                 start_gate::record_callback(
                     stamp
@@ -477,6 +554,11 @@ pub(super) struct OutputChain {
     scratch: Vec<f32>,
     /// 时钟按整微秒推进，余下的零头留到下一次回调，长时间播放不累积偏差
     clock_remainder_us: f64,
+    /// 上一次回调结束时实际用到的增益；音量和淡入淡出在回调内逐帧过渡过去，
+    /// 不在回调边界上整段跳变（跳变会听到"拉链声"）
+    applied_gain: Option<f32>,
+    /// 写进设备前的最后一道：超出满幅的部分平滑压下，代替硬削波
+    limiter: SafetyLimiter,
 }
 
 impl OutputChain {
@@ -505,6 +587,8 @@ impl OutputChain {
             ),
             scratch: vec![0.0; RENDER_CHUNK_FRAMES * channels],
             clock_remainder_us: 0.0,
+            applied_gain: None,
+            limiter: SafetyLimiter::new(channels, shared.sample_rate, RENDER_CHUNK_FRAMES),
         }
     }
 }
@@ -582,6 +666,31 @@ fn skip_frames(shared: &PlaybackShared, chain: &mut OutputChain, frames: usize) 
     skipped
 }
 
+/// 一次回调内从上次增益线性走到这次的目标增益，最后一帧正好落在目标上
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct GainRamp {
+    start: f32,
+    step: f32,
+}
+
+impl GainRamp {
+    pub(super) fn new(start: f32, target: f32, frames: usize) -> Self {
+        let step = if frames == 0 || !start.is_finite() || !target.is_finite() {
+            0.0
+        } else {
+            (target - start) / frames as f32
+        };
+        Self {
+            start: if step == 0.0 { target } else { start },
+            step,
+        }
+    }
+
+    pub(super) fn at(self, frame: usize) -> f32 {
+        self.start + self.step * (frame + 1) as f32
+    }
+}
+
 fn render_music<T>(
     shared: &PlaybackShared,
     output: &mut [T],
@@ -596,11 +705,15 @@ fn render_music<T>(
         dsp,
         scratch,
         clock_remainder_us,
+        applied_gain,
+        limiter,
     } = chain;
     let started_ns = metrics::monotonic_ns();
     let silence = T::from_sample(0.0);
     if shared.paused.load(Ordering::Acquire) || shared.buffering.load(Ordering::Acquire) {
         output.fill(silence);
+        // 静音期间没有在用的增益，重新出声时从当时的目标增益起步
+        *applied_gain = None;
         counters.record_callback(
             0,
             0,
@@ -614,7 +727,18 @@ fn render_music<T>(
     let speed = shared.speed.load();
     let pitch = shared.effects.snapshot().effective_pitch(speed);
     let draining = shared.finished.load(Ordering::Acquire);
-    let gain = shared.volume.load() * shared.fade_gain.load();
+    let target_gain = shared.volume.load() * shared.fade_gain.load();
+    // 暂停时设备不回调，上面的静音分支清不到；恢复时由 resume 标记
+    if shared.gain_reset.swap(false, Ordering::AcqRel) {
+        *applied_gain = None;
+    }
+    let ramp = GainRamp::new(
+        applied_gain.unwrap_or(target_gain),
+        target_gain,
+        output.len() / channels,
+    );
+    *applied_gain = Some(target_gain);
+    let mut frame_offset = 0usize;
     let mut pull = |target: &mut [f32]| shared.ring.pop_frames(target, channels);
     let mut rendered_frames = 0usize;
     let mut media_frames = 0.0f64;
@@ -622,6 +746,8 @@ fn render_music<T>(
     let chunk_samples = (scratch.len() / channels * channels).max(channels);
     for chunk in output.chunks_mut(chunk_samples) {
         let frames = chunk.len() / channels;
+        let chunk_start = frame_offset;
+        frame_offset += frames;
         if silent_frames > 0 {
             chunk.fill(silence);
             silent_frames += frames;
@@ -637,12 +763,19 @@ fn render_music<T>(
         let filled = rendered.frames * channels;
         effects.process(&mut scratch[..filled]);
         dsp.process(&mut scratch[..filled]);
-        for (target, sample) in chunk[..filled]
+        for (frame, samples) in scratch[..filled].chunks_exact_mut(channels).enumerate() {
+            let gain = ramp.at(chunk_start + frame);
+            for sample in samples {
+                *sample *= gain;
+            }
+        }
+        limiter.process(&mut scratch[..filled]);
+        for (target, value) in chunk[..filled]
             .iter_mut()
             .zip(scratch[..filled].iter().copied())
         {
-            // 音效全关时样本原样直通；NaN 的 clamp 还是 NaN，不能交给设备
-            let value = sample * gain;
+            // 音效全关、没有超出满幅时样本原样直通；限幅后浮点误差可能略超 ±1，
+            // clamp 兜底；NaN 的 clamp 还是 NaN，不能交给设备
             *target = T::from_sample(if value.is_finite() {
                 value.clamp(-1.0, 1.0)
             } else {
@@ -688,7 +821,7 @@ fn render_music<T>(
     let dominant = shared.fade_gain.load() >= 0.5;
     counters.record_effects(
         dominant.then(|| gain_to_millibels(effects.normalization_gain())),
-        effects.take_limited_frames(),
+        effects.take_limited_frames() + limiter.take_limited_frames(),
     );
     let underrun = silent_frames > 0 && !draining;
     counters.record_callback(

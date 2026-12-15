@@ -811,6 +811,20 @@ pub async fn get_youtube_playlist_detail(
     Ok(detail)
 }
 
+/// 当前 YouTube Music 曲目所属专辑（#118），正在播放页据此把歌名做成专辑链接；
+/// 官方 MV、单独上传的视频没有专辑时返回 None
+#[tauri::command]
+pub async fn get_youtube_track_album(
+    video_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Option<neri_platform::api::youtube::playlist::TrackAlbum>> {
+    let video_id = video_id.trim();
+    if video_id.is_empty() {
+        return Ok(None);
+    }
+    state.youtube().get_track_album(video_id).await
+}
+
 /// 验证平台登录状态是否仍有效
 #[tauri::command]
 pub async fn validate_auth(platform: String, state: State<'_, AppState>) -> AppResult<bool> {

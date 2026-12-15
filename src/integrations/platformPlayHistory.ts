@@ -1,5 +1,6 @@
 // 听歌记录同步接入：把设置开关和播放器状态交给上报器，请求经后端命令发出
 import { invoke } from '@tauri-apps/api/core'
+import { watch } from 'vue'
 import { AUTH_CHANGED_EVENT, type AuthChangedDetail } from '@/stores/auth'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
@@ -7,6 +8,7 @@ import type { TrackInfo } from '@/types/track'
 import { biliSubtitleHints } from '@/modules/lyrics/biliSubtitle'
 import {
   PlatformPlayHistoryReporter,
+  platformPlayHistoryTarget,
   resolveBiliPlayHistoryTarget,
   watchPlatformPlayHistory,
   type BiliPlayHistoryTarget,
@@ -55,16 +57,53 @@ export function subscribePlayHistoryAccountChanges(
   return () => target.removeEventListener(AUTH_CHANGED_EVENT, handle)
 }
 
-/** 返回值停止同步，放弃排队和在途的上报 */
-export function installPlatformPlayHistorySync(): () => void {
+let activeReporter: PlatformPlayHistoryReporter | null = null
+
+/** 轻量模式释放页面前读取当前这首已累计的收听，没有开启同步时为 null */
+export function playHistoryListenedMs(): number | null {
+  return activeReporter?.listenedMs() ?? null
+}
+
+/**
+ * B 站进度心跳只在页面里定时发送，当前歌曲要往 B 站上报时轻量模式保留页面。
+ * 只读响应式的设置和当前曲目，释放条件随之重新计算
+ */
+export function playHistoryNeedsPage(): boolean {
+  const track = usePlayerStore().currentTrack
+  return useSettingsStore().biliPlayHistorySyncEnabled && !!track && platformPlayHistoryTarget(track)?.platform === 'bili'
+}
+
+/**
+ * 返回值停止同步，放弃排队和在途的上报。
+ * @param resumeListenedMs 从托盘重建页面时，当前这首在释放前和释放期间已听的时长
+ */
+export function installPlatformPlayHistorySync(resumeListenedMs = 0): () => void {
   const settings = useSettingsStore()
   const player = usePlayerStore()
-  return watchPlatformPlayHistory(
+  const stop = watchPlatformPlayHistory(
     {
       flags: () => ({ netease: settings.neteasePlayHistorySyncEnabled, bili: settings.biliPlayHistorySyncEnabled }),
       player: () => playHistoryPlayerState(player),
       accountChanges: listener => subscribePlayHistoryAccountChanges(listener),
+      trackEnds: listener => watch(
+        () => player.nativeTrackEndCount,
+        () => listener(player.nativeTrackEndPositionMs),
+        { flush: 'sync' },
+      ),
     },
-    () => new PlatformPlayHistoryReporter({ port: playHistoryPort, songKey: track => `${track.source ?? ''}:${track.id}` }),
+    () => (activeReporter = new PlatformPlayHistoryReporter({
+      port: playHistoryPort,
+      songKey: track => `${track.source ?? ''}:${track.id}`,
+    })),
   )
+  if (resumeListenedMs > 0) {
+    activeReporter?.resumeListening(resumeListenedMs)
+    // 计时线不采用随新歌一起到达的进度；补送一次，紧接着切歌时才知道这首听到了哪里
+    const { track, playing, positionMs } = playHistoryPlayerState(player)
+    activeReporter?.onPlayerState(track, playing, positionMs)
+  }
+  return () => {
+    stop()
+    activeReporter = null
+  }
 }

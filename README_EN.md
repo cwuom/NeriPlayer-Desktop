@@ -270,6 +270,14 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
 - **Desktop integration and diagnostics**: tray, close to tray, single instance, system media sessions,
   media keys, in-app/global shortcuts, macOS menu bar lyrics, recent logs, and diagnostic reports.
 
+Under **Settings → General → Startup & window**, enable **Minimize to Tray on Close** to use
+**Lightweight Mode**. This option is off by default. When enabled, closing to the tray unloads
+the main WebView while music continues playing. Track changes and tray controls can briefly
+reload the interface in the background. Reopening the window restores the previous page and
+playback position. Desktop lyrics, Listen Together, sleep timers, and downloads keep the interface
+loaded while they need it.
+[View the Lightweight Mode settings (Chinese)](docs/lightweight-mode.png)
+
 ### Default shortcuts
 
 `Mod` means `Ctrl` on Windows/Linux and `Cmd` on macOS.

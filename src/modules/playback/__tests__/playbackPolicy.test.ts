@@ -192,6 +192,20 @@ describe('PlaybackStartupWatchdog', () => {
     expect(first.onStall).not.toHaveBeenCalled()
   })
 
+  it('reports a pending check until it fires or is cancelled', () => {
+    const changes: boolean[] = []
+    const watchdog = new PlaybackStartupWatchdog(pending => changes.push(pending))
+    watchdog.cancel()
+    expect(changes).toEqual([])
+    watchdog.schedule(watchdogOptions({ positionMs: 5_000 }))
+    vi.advanceTimersByTime(5_000)
+    expect(changes).toEqual([true, false])
+
+    watchdog.schedule(watchdogOptions())
+    watchdog.cancel()
+    expect(changes).toEqual([true, false, true, false])
+  })
+
   it('never fires after cancel', () => {
     const watchdog = new PlaybackStartupWatchdog()
     const options = watchdogOptions()

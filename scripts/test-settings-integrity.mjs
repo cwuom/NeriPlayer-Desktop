@@ -112,6 +112,20 @@ const RUST_INTEGER_KEYS = [...rustStruct.matchAll(/pub (\w+): (?:i32|u32),/g)]
   .map(match => camel(match[1]))
   .filter(key => key !== 'formatVersion')
 
+await regression('lightweight mode is opt-in and survives saving and reopening settings', async store => {
+  loadResult = { settings: { closeToTray: true }, persisted: true }
+  await store.hydrate()
+  assert.equal(store.lightweightMode, false)
+  store.lightweightMode = true
+  await flushPersist()
+  assert.equal(saved.at(-1).lightweightMode, true)
+  store.applySnapshot({ lightweightMode: 'true' })
+  assert.equal(store.lightweightMode, false)
+  store.applySnapshot(saved.at(-1))
+  assert.equal(store.lightweightMode, true)
+  assert.match(settingsView, /v-model="lightweightMode" :disabled="!closeToTray"/)
+})
+
 await regression('old settings preserve single-click playback and the default local library order', store => {
   store.applySnapshot({})
   assert.equal(store.doubleClickPlay, false)

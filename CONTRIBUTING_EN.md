@@ -84,7 +84,7 @@ Follow the [official Tauri prerequisites](https://v2.tauri.app/start/prerequisit
   ```bash
   sudo apt-get update
   sudo apt-get install -y build-essential pkg-config curl wget file libssl-dev \
-    libxdo-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+    libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
     patchelf libasound2-dev
   ```
 
@@ -218,7 +218,7 @@ Linux builds `.AppImage` locally; workflows compress it as `.tar.gz` for upload.
 
 Linux binaries pin glibc symbol versions to the build machine: a package built on a rolling distribution fails on
 Debian / Ubuntu LTS with `GLIBC_2.xx not found`. The Release and Artifacts workflows build inside an `ubuntu:22.04`
-container, fixing the floor at glibc 2.35, and `scripts/linux/check-glibc.sh` verifies the main binary and bundled FFmpeg.
+container, fixing the floor at glibc 2.35, `scripts/linux/check-glibc.sh` verifies the main binary and bundled FFmpeg, and `scripts/linux/check-appimage-tray.sh` confirms the AppImage loads its tray library and that library's dependencies from inside the package.
 To share a local test build, run `scripts/linux/build-in-container.sh` with Docker or Podman; output goes to
 `src-tauri/target/linux-glibc-2.35/`, and the script prints the highest GLIBC version required.
 
@@ -254,8 +254,11 @@ The `1.0.0` in package / Cargo metadata does not mean the project has left previ
   - Player, AMLL lyrics, menus, shared interactions, and helpers; translations live in `src/i18n/`.
   - Layers only depend downwards: `types → utils → modules → composables / stores / integrations → components → views`.
 - `src-tauri/src/` (app shell `neri-player-desktop`)
-  - `main.rs`, `lib.rs`, `state.rs`: Tauri application and shared runtime state, command registration, windows,
-    tray, plugins, and native events.
+  - `main.rs`: composition root that wires plugins, managed state, startup steps, command registration, and
+    run events in order.
+  - `lib.rs`, `state.rs`: module entry and shared runtime state. `ipc_registry.rs` holds the command registry
+    and the per-window IPC guard, `playback_ticker.rs` pushes playback position, syncs media sessions, and
+    detects track ends, and `app_lifecycle.rs` handles window and exit events.
   - `commands/`: domain IPC entry points (playback, accounts, downloads, local files, storage, sync, discovery,
     diagnostics); large command modules are split into directories such as `player_cmd/`, `sync_cmd/`,
     `download_cmd/`, and `discover/`.
@@ -276,7 +279,7 @@ The `1.0.0` in package / Cargo metadata does not mean the project has left previ
   - Frontend regressions, development startup, FFmpeg builds, interoperability helpers, quality gates, CI, and releases.
 
 Adding IPC requires an implementation in `commands/` (with business logic in the matching crate), registration in
-`main.rs` through `generate_handler!`, and aligned frontend command names, arguments, and return types.
+`ipc_registry.rs` through `generate_handler!`, and aligned frontend command names, arguments, and return types.
 New `invoke()` calls belong in stores / modules, not in components or views.
 Keep JavaScript arguments consistent with Rust / serde naming. Reuse existing stores / modules for shared state
 and dispose event listeners with their component or scope.
@@ -417,7 +420,7 @@ authenticated video requests and desktop window rendering still require native v
 #### 8. Modify windows, shortcuts, or system integration
 
 1. Trace lifecycles from `src/main.ts`, `src/components/TitleBar.vue`, `src/modules/shortcuts/`,
-   `src/integrations/tray.ts`, and corresponding Rust commands / `main.rs`.
+   `src/integrations/tray.ts`, and corresponding Rust commands / `main.rs` and `app_lifecycle.rs`.
 2. Preserve single-instance behavior, window state, event cleanup, IME input, and global shortcut boundaries.
    Avoid unnecessary expansion of Tauri permissions.
 3. Check the main window, tray popup, desktop lyrics, media keys, and exit paths in the actual WebView runtime.
@@ -496,6 +499,12 @@ NERI_WEBKIT_KEEP_DMABUF=1 pnpm tauri dev
 Troubleshooting does not require global system configuration changes. Record the driver, desktop session,
 WebKitGTK version, actual environment variables, and `linux-graphics` logs.
 These compatibility strategies do not replace runtime UI validation on the target system.
+
+`src-tauri/src/startup/webkit_watch.rs` listens for `web-process-terminated` on the main and desktop lyrics windows.
+When a web process crashes or exceeds its memory limit, the page is reloaded in place under the rules shared with Windows
+in `startup/webview_failure.rs` (at most 3 times per window within 10 minutes). Losing the main page pauses playback first,
+so the reloaded interface matches the engine. Once the budget is used up, the page reloads the next time the user opens
+the window from the tray or launcher instead of staying blank. Decisions are logged under `webview`.
 
 ---
 

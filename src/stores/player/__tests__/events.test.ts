@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 type EventHandler = (event: { payload: unknown }) => unknown
 
@@ -60,8 +60,9 @@ function setup(options: { playing: boolean, currentRequest: number, track?: Trac
     previous: vi.fn(async () => {}),
     seekTo: vi.fn(async () => {}),
   }
-  createPlayerEvents(ctx).initEvents()
-  return { pause, isPlaying, commandSequence, markNeedsReload, recoverStalledPlayback }
+  const events = createPlayerEvents(ctx)
+  events.initEvents()
+  return { events, pause, isPlaying, commandSequence, markNeedsReload, recoverStalledPlayback }
 }
 
 function flushPromises() {
@@ -180,6 +181,19 @@ describe('player events: output device removed', () => {
     expect(markNeedsReload).not.toHaveBeenCalled()
     await listeners.get('player:output-session-lost')?.({ payload: { requestGeneration: 7 } })
     expect(markNeedsReload).toHaveBeenCalledOnce()
+  })
+})
+
+describe('player events: track ended', () => {
+  it('reports where the engine stopped together with the end', () => {
+    const { events } = setup({ playing: true, currentRequest: 7 })
+    const ends: number[] = []
+    watch(events.nativeTrackEndCount, () => ends.push(events.nativeTrackEndPositionMs.value), { flush: 'sync' })
+    const payload = { requestGeneration: 7, endedTransition: 1, positionMs: 19_800, durationMs: 20_000 }
+    listeners.get('player:track-ended')?.({ payload })
+    listeners.get('player:position')?.({ payload })
+    listeners.get('player:track-ended')?.({ payload: { ...payload, requestGeneration: 6, endedTransition: 2, positionMs: 5 } })
+    expect(ends).toEqual([19_800])
   })
 })
 

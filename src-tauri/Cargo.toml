@@ -80,6 +80,7 @@ uuid = { version = "1", features = ["v4"] }
 whoami = "1"
 log = "0.4"
 dirs-next = "2"
+encoding_rs = "0.8"
 prost = "0.13"
 flate2 = "1"
 zstd = "0.13"
@@ -106,6 +107,8 @@ auto-launch = "0.6"
 libc = "0.2"
 # Linux 建托盘前探测 AppIndicator 库能否打开；与 libappindicator-sys 用同一版本，加载方式完全一致
 libloading = "0.7"
+# Linux 监听 WebKitGTK web 进程退出；必须与 tauri（wry）用的 webkit2gtk 同版本，拿到的 WebView 类型才对得上
+webkit2gtk = { version = "2", features = ["v2_20"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 tauri-plugin-global-shortcut = "2"
 webview2-com = "0.39"
@@ -114,6 +117,8 @@ windows-core = "0.62"
 winreg = "0.55"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 alsa = "0.9"
+# Linux 经 RealtimeKit / Flatpak 门户为渲染线程申请实时调度；与 souvlaki 用的是同一份，不新增依赖
+dbus = "0.9"
 # WASAPI 独占输出；与 cpal 0.15 同版本，不会引入第二份 windows crate
 windows = { version = "0.54", features = ["Win32_Media_Audio", "Win32_Foundation", "Win32_Devices_Properties", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
 objc2 = "0.6"
@@ -190,6 +195,7 @@ windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_System_Co
 libloading.workspace = true
 # 高刷新率：dlsym（RTLD_NEXT）、errno 与绝对时间睡眠
 libc.workspace = true
+webkit2gtk.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

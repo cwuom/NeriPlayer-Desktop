@@ -8,10 +8,11 @@ import { lanTakeover } from './lanTakeover'
 import { useToastStore } from '@/stores/toast'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
 import {
-  HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate,
+  HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate, type HeartbeatSession,
   heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
 } from '@/modules/playback/heartbeat'
 import { createLogger } from '@/utils/logger'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import type { TrackInfo } from '@/types/track'
 import type { PlayerCoreState } from './types'
 
@@ -24,10 +25,7 @@ interface HeartbeatBatchResponse {
   songs: unknown[]
 }
 
-interface PersistedHeartbeatState {
-  enabled: boolean
-  insertedKeys: string[]
-}
+type PersistedHeartbeatState = HeartbeatSession
 
 export function readPersistedHeartbeatState(raw: string | null): PersistedHeartbeatState | null {
   if (!raw) return null
@@ -143,7 +141,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     fillInFlight = true
     heartbeatSearching.value = showSearching
     try {
-      return await requestBatch(heartbeatSongId(anchor)!)
+      return await runPageWork(() => requestBatch(heartbeatSongId(anchor)!))
     } finally {
       fillInFlight = false
       if (generation === sessionGeneration) heartbeatSearching.value = false
@@ -279,12 +277,27 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     persistHeartbeatState()
   }
 
-  /** 冷启动只恢复开关和插入记录，不补歌：开始播放或切歌时再检查 */
-  function restoreHeartbeatState() {
-    const state = settings.keepPlaybackMode ? readPersistedHeartbeatState(localStorage.getItem(STORAGE_KEY)) : null
+  /** 轻量模式释放页面时交给原生端暂存，与「记住播放模式」无关 */
+  function heartbeatSession(): HeartbeatSession {
+    return {
+      enabled: heartbeatEnabled.value,
+      insertedKeys: [...insertedKeys.value],
+      pinnedNextKeys: [...pinnedNextKeys],
+    }
+  }
+
+  /**
+   * 冷启动只恢复开关和插入记录，不补歌：开始播放或切歌时再检查。
+   * fromTray：从托盘重建页面不是冷启动，心动会话照旧接回，不看「记住播放模式」
+   */
+  function restoreHeartbeatState(fromTray: HeartbeatSession | null = null) {
+    const state = fromTray
+      ?? (settings.keepPlaybackMode ? readPersistedHeartbeatState(localStorage.getItem(STORAGE_KEY)) : null)
     if (!state) return
     const queued = new Set(queue.value.map(heartbeatKey))
-    setInsertedKeys(state.insertedKeys.filter(key => queued.has(key)))
+    const stillQueued = (keys: string[] = []) => new Set(keys.filter(key => queued.has(key)))
+    setInsertedKeys(stillQueued(state.insertedKeys))
+    pinnedNextKeys = stillQueued(state.pinnedNextKeys)
     heartbeatEnabled.value = state.enabled
   }
 
@@ -304,6 +317,10 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   watch(isPlaying, (playing) => {
     if (playing) void fillHeartbeatQueue('resume')
   })
+  // 启动和托盘重建时登录状态晚于播放恢复，之前因为「未登录」跳过的补歌在这里补上
+  watch(() => useAuthStore().netease.loggedIn, (loggedIn) => {
+    if (loggedIn && isPlaying.value) void fillHeartbeatQueue('loggedIn')
+  })
   // 一起听房间里的播放由房间控制，心动选出来的歌没人会听；进房间直接关，队列交给房间同步
   watch(() => useListenTogetherStore().roomId, (roomId) => {
     if (!roomId || !heartbeatEnabled.value) return
@@ -314,6 +331,6 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   return {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching,
     setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle, releaseHeartbeatOwnership, forgetHeartbeatTrack,
-    clearHeartbeatInsertedSongs, restoreHeartbeatState, isHeartbeatInserted, fillHeartbeatQueue,
+    clearHeartbeatInsertedSongs, restoreHeartbeatState, heartbeatSession, isHeartbeatInserted, fillHeartbeatQueue,
   }
 }

@@ -1,6 +1,6 @@
 {
   "commands_dir": "src-tauri/src/commands",
-  "handler_file": "src-tauri/src/main.rs",
+  "handler_file": "src-tauri/src/ipc_registry.rs",
   "frontend_root": "src",
   "dynamic_invocations": {
     "src/stores/auth.ts": [

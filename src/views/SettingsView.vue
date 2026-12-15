@@ -74,7 +74,7 @@ const player = usePlayerStore()
 const lt = useListenTogetherStore()
 const {
   coverStyle, appFontFamily, lyricFontFamily, uiScale,
-  defaultScreen, closeToTray, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock, showQualitySwitch,
+  defaultScreen, closeToTray, lightweightMode, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock, showQualitySwitch,
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
   crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
@@ -356,6 +356,17 @@ useEscapeClose(
           <div class="setting-desc">{{ t('settings.close_to_tray_desc') }}</div>
         </div>
         <label class="m3-switch"><input type="checkbox" v-model="closeToTray" /><span class="track"><span class="thumb"><span v-if="closeToTray" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+      </div>
+      <div class="setting-card sub-card">
+        <div class="setting-icon-wrap"><span class="material-symbols-rounded">memory</span></div>
+        <div class="setting-info">
+          <div class="setting-title">{{ t('settings.lightweight_mode') }}</div>
+          <div class="setting-desc">{{ t('settings.lightweight_mode_desc') }}</div>
+        </div>
+        <label class="m3-switch">
+          <input type="checkbox" v-model="lightweightMode" :disabled="!closeToTray" :aria-label="t('settings.lightweight_mode')" />
+          <span class="track"><span class="thumb"><span v-if="lightweightMode" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span>
+        </label>
       </div>
       <template v-if="autostartSupported">
         <div class="setting-card">

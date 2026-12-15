@@ -61,6 +61,8 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
   let eventsInitialized = false
   let lastNativeEnd: { requestGeneration: number; transition: number } | null = null
   const nativeTrackEndCount = ref(0)
+  /** 最近一次曲终时引擎停在哪里，先于计数更新 */
+  const nativeTrackEndPositionMs = ref(0)
 
   function acceptNativeTrackEnd(requestGeneration: number, transition: number, position: number, duration: number) {
     if (!isCurrentRequest(requestGeneration)
@@ -69,6 +71,7 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     // 刚发出的 seek 可能与旧的曲终通知在途交错，等位置收敛后再接受自然结束
     if (hasPendingSeek() && (isWithinSeekGuard() || !shouldAcceptPositionAfterSeek(position, duration))) return
     lastNativeEnd = { requestGeneration, transition }
+    nativeTrackEndPositionMs.value = position
     nativeTrackEndCount.value++
     void handleTrackEnded().catch(error => log.warn('track advancement failed:', error))
   }
@@ -217,5 +220,5 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     })
   }
 
-  return { initEvents, nativeTrackEndCount }
+  return { initEvents, nativeTrackEndCount, nativeTrackEndPositionMs }
 }

@@ -17,9 +17,9 @@
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
-use tauri::AppHandle;
 #[cfg(windows)]
-use tauri::Emitter;
+use crate::commands::tray_cmd;
+use tauri::AppHandle;
 
 /// 鼠标键事件名；payload 是命中的组合键字符串（如 "MouseBack" / "Ctrl+MouseBack"）
 pub const MOUSE_EVENT: &str = "shortcut:mouse-button";
@@ -205,12 +205,7 @@ fn start_dispatcher() -> bool {
         .spawn(move || {
             while let Ok(combo) = receiver.recv() {
                 if let Some(app) = app_handle().get() {
-                    if let Err(error) = app.emit(MOUSE_EVENT, combo) {
-                        log::warn!(
-                            target: "mouse-hook",
-                            "emitting the mouse event failed: {error}"
-                        );
-                    }
+                    tray_cmd::send_main_event(app, MOUSE_EVENT, combo.into());
                 }
             }
         });

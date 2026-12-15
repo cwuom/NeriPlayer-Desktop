@@ -48,7 +48,7 @@ const { t } = useI18n()
 const context = useNowPlayingSheetContext()
 const {
   showMoreSheet, hideMoreSheet, moreSheetView, moreSheetTransition, goToSubView, goBackToMain,
-  albumName, commentTarget, quality, shareSong, openQualitySwitcher, openBiliVideoSkip,
+  commentTarget, quality, shareSong, openQualitySwitcher, openBiliVideoSkip,
   openListenTogetherFromMore, openComments, openAudioEffectsSettings,
 } = context
 // 搜索、编辑这类需要输入的子视图常驻（#53）：点面板外不关闭，只轻晃一下提示，用 × 或 Esc 关闭
@@ -76,7 +76,7 @@ const {
 const {
   downloadActionIcon, downloadActionLabel, downloadActionDesc, downloadActionDisabled, handleDownloadAction,
 } = useCurrentTrackDownload(showMoreSheet)
-const { canViewNeteaseAlbum, primaryArtistName, canViewNeteaseArtist, openCurrentAlbum, openCurrentArtist } =
+const { canViewAlbum, albumLinkLabel, primaryArtistName, canViewNeteaseArtist, openCurrentAlbum, openCurrentArtist } =
   useTrackNavigation(context)
 const {
   currentLyricDefaultOffsetMs, currentLyricUserOffsetMs, currentLyricTotalOffsetMs, lyricOffsetSliderMin,
@@ -373,10 +373,10 @@ async function switchQuality(key: string) {
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
             </button>
-            <button v-if="canViewNeteaseAlbum" class="np-more-list-item" @click="openCurrentAlbum">
+            <button v-if="canViewAlbum" class="np-more-list-item" @click="openCurrentAlbum">
               <span class="material-symbols-rounded">library_music</span>
               <div class="np-more-list-info">
-                <span class="np-more-list-headline">{{ t('player.view_album', { name: albumName }) }}</span>
+                <span class="np-more-list-headline">{{ albumLinkLabel }}</span>
               </div>
             </button>
             <button v-if="canViewNeteaseArtist" class="np-more-list-item" @click="openCurrentArtist">

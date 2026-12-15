@@ -124,12 +124,13 @@ async function runtime(options = {}) {
   const settings = vue.reactive({
     audioEffects: audioEffectsModel.normalizeAudioEffectsSettings(undefined), vinylEffectEnabled: false,
     volume: 0.7, playbackSpeed: 1, playbackPitch: 1, loudnessGainMb: 0, equalizerEnabled: false, equalizerPresetId: 'flat', equalizerBands: [0, 0, 0, 0, 0],
-    volumeBalance: 0, maxCacheSize: 1024, fadeIn: false, crossfade: !!options.crossfade, crossfadeNext: !!options.crossfade,
+    volumeBalance: 0, maxCacheSize: 1024, fadeIn: !!options.fadeIn, crossfade: !!options.crossfade, crossfadeNext: !!options.crossfade,
     crossfadeInDuration: 100, crossfadeOutDuration: 100, fadeInDuration: 100, fadeOutDuration: 100,
     neteaseQuality: 'hires', qqMusicQuality: 'high', biliQuality: 'high', youtubeQuality: 'high',
     neteaseAutoSourceSwitch: false, neteaseLocalSourceFallback: !!options.localFallback,
     rememberLongFormProgress: options.rememberLongForm !== false,
   })
+  const pageWork = { running: 0 }
   const dependencies = {
     '@/modules/audioEffects/model': audioEffectsModel,
     '@/modules/audioEffects/listening': listeningTuning,
@@ -164,6 +165,12 @@ async function runtime(options = {}) {
     '@/modules/playback/playbackRequest': request,
     '@/modules/playback/playerState': state,
     '@/utils/logger': { createLogger: () => ({ info() {}, warn() {}, error() {} }) },
+    '@/modules/persistence/pageWork': {
+      runPageWork: async work => {
+        pageWork.running++
+        try { return await work() } finally { pageWork.running-- }
+      },
+    },
     '@/utils/timeFormat': { formatTimeMs: value => String(value) },
     '@/utils/trackCover': coverUrls,
     '@/utils/logSanitizer': { summarizeLogError: String },
@@ -173,7 +180,9 @@ async function runtime(options = {}) {
     '@/modules/library/albumDisplay': { displayAlbum: album => album },
     '@/modules/persistence/userData': {
       LEGACY_PLAYER_STATE_KEY: 'neri:player-state',
-      preloadedUserData: () => options.playbackState ? { playbackState: options.playbackState } : null,
+      preloadedUserData: () => options.playbackState
+        ? { playbackState: options.playbackState, trayRestore: options.trayRestore }
+        : null,
       persistUserData: async () => undefined,
       finishLegacyPlayerStateCleanup: () => {},
     },
@@ -195,7 +204,7 @@ async function runtime(options = {}) {
   }
   const loaded = await load(source, dependencies)
   pinia.setActivePinia(pinia.createPinia())
-  return { store: loaded.usePlayerStore(), calls, metadata, events }
+  return { store: loaded.usePlayerStore(), calls, metadata, events, pageWork }
 }
 
 let failures = 0
@@ -270,6 +279,67 @@ await run('the position event advances the loaded track when the standalone EOF 
   assert.equal(r.store.nativeTrackEndCount, 1)
 })
 
+await run('pause and resume keep the page until the native side has committed the new state', async () => {
+  for (const fadeIn of [true, false]) {
+    const gates = {}
+    const commands = Object.fromEntries(['pause', 'resume', 'pause_with_fade', 'resume_with_fade']
+      .map(command => [command, () => (gates[command] = deferred()).promise]))
+    const r = await runtime({ fadeIn, commands })
+    await r.store.play(track('101'))
+    await flush()
+    const steps = [['pause', 'pause'], ['resume', 'resume'], ['togglePlayPause', 'pause'], ['togglePlayPause', 'resume']]
+    for (const [action, kind] of steps) {
+      const command = fadeIn ? `${kind}_with_fade` : kind
+      const done = r.store[action]()
+      await flush()
+      assert.deepEqual(r.calls.at(-1).command, command)
+      if (fadeIn) assert.deepEqual(r.calls.at(-1).args, { durationMs: 100 })
+      assert.equal(r.store.isPlaying, kind === 'resume', `${action} must update the interface at once`)
+      assert.equal(r.pageWork.running, 1, `${action} must hold the page while ${command} is pending`)
+      gates[command].resolve()
+      await done
+      assert.equal(r.pageWork.running, 0)
+    }
+  }
+})
+
+await run('a seek keeps the page until it lands, rolls back or recovers from a refused range', async () => {
+  const gates = { seek: deferred(), load: null, state: deferred() }
+  const r = await runtime({
+    commands: {
+      seek: () => gates.seek.promise,
+      get_player_state: () => gates.state.promise,
+      play_url_streaming: () => gates.load ? gates.load.promise : 180000,
+    },
+  })
+  await r.store.play(track('101'))
+  await flush()
+
+  await r.store.seekTo(60000)
+  assert.equal(r.pageWork.running, 1, 'a pending seek must hold the page')
+  gates.seek.resolve(); await flush()
+  assert.equal(r.pageWork.running, 0)
+
+  gates.seek = deferred()
+  await r.store.seekTo(90000)
+  gates.seek.reject(new Error('decoder failed')); await flush()
+  assert.equal(r.pageWork.running, 1, 'the rollback still needs the page')
+  gates.state.resolve({ is_playing: true, position_ms: 60000, duration_ms: 180000 }); await flush()
+  assert.equal(r.pageWork.running, 0)
+  assert.equal(r.store.positionMs, 60000)
+
+  gates.seek = deferred(); gates.load = deferred()
+  await r.store.seekTo(120000)
+  const loads = () => r.calls.filter(call => call.command === 'play_url_streaming').length
+  const before = loads()
+  gates.seek.reject(new Error('remote range request forbidden: 403')); await flush()
+  assert.equal(r.store.isLoadingAudio, true, 'the loading flag takes over from the seek')
+  assert.equal(loads(), before + 1)
+  gates.load.resolve(180000); await flush()
+  assert.equal(r.store.isLoadingAudio, false)
+  assert.equal(r.pageWork.running, 0)
+})
+
 await run('a queued EOF report cannot advance the track while an earlier seek is pending', async () => {
   const r = await runtime()
   const first = track('101')
@@ -335,6 +405,62 @@ await run('a tray or system media action can start a restored queue before any p
   r.events.get('media:toggle')()
   await flush()
   assert.equal(r.store.isPlaying, true)
+  assert.equal(r.calls.filter(call => call.command === 'play_url_streaming').length, 1)
+})
+
+async function restoreTrayPlayer({ isPlaying = true, ended = false, loadedGeneration = 42 } = {}) {
+  const first = track('101')
+  const playbackState = { queue: [first, track('102')], queueIndex: 0, hasPlaybackSession: true, currentTrackId: first.id }
+  const playback = {
+    trackKey: request.loadedPlaybackTrackKey(first), generation: 42, positionMs: 1000,
+    repeatMode: 'all', shuffleEnabled: true, shuffleBag: [1], shuffleHistory: [], shuffleFuture: [],
+    downloadPath: null, audioInfo: null, fromCache: true, streamUrl: null, resolvedAt: 0,
+  }
+  const trayRestore = {
+    snapshot: { playback }, isPlaying, ended, loadedGeneration, positionMs: ended ? 180000 : 34000, durationMs: 180000,
+  }
+  const result = await runtime({ playbackState, trayRestore })
+  result.store.initEvents()
+  return result
+}
+
+await run('restoring a live tray session keeps the native generation, clock and shuffle order', async () => {
+  const r = await restoreTrayPlayer()
+  assert.equal(r.store.isPlaying, true)
+  assert.equal(r.store.positionMs, 34000)
+  assert.equal(r.store.playbackGenerationFloor(), 42)
+  assert.equal(r.store.repeatMode, 'all')
+  assert.deepEqual(r.store.trayPlaybackState().shuffleBag, [1])
+  assert.equal(r.store.isPlayingFromCache, true)
+  r.events.get('player:position')({ payload: { positionMs: 47000, durationMs: 180000, requestGeneration: 42 } })
+  assert.equal(r.store.positionMs, 47000)
+  await r.store.seekTo(60000)
+  assert.equal(r.calls.find(call => call.command === 'seek').args.requestGeneration, 42)
+  assert.equal(r.calls.some(call => ['play_url_streaming', 'set_audio_output_device', 'resume'].includes(call.command)), false)
+})
+
+await run('a paused tray session resumes without reloading the song', async () => {
+  const r = await restoreTrayPlayer({ isPlaying: false })
+  assert.equal(r.store.isPlaying, false)
+  await r.store.togglePlayPause()
+  assert.equal(r.calls.filter(call => call.command === 'resume').length, 1)
+  assert.equal(r.calls.some(call => call.command === 'play_url_streaming'), false)
+})
+
+await run('a stale tray generation cannot take over a new native session', async () => {
+  const r = await restoreTrayPlayer({ loadedGeneration: 43 })
+  assert.equal(r.store.isPlaying, false)
+  assert.equal(r.store.loadedPlaybackTrackKey, null)
+  assert.equal(r.store.positionMs, 1000)
+})
+
+await run('a track ending without a window advances exactly once after a background wake', async () => {
+  const r = await restoreTrayPlayer({ isPlaying: false, ended: true })
+  const payload = { requestGeneration: 42, endedTransition: 7, positionMs: 180000, durationMs: 180000 }
+  r.events.get('player:track-ended')({ payload })
+  r.events.get('player:position')({ payload })
+  await flush()
+  assert.equal(r.store.currentTrack.id, 'netease:102')
   assert.equal(r.calls.filter(call => call.command === 'play_url_streaming').length, 1)
 })
 

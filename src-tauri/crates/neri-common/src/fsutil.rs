@@ -97,6 +97,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_atomic_write_keeps_the_existing_file() {
+        let dir = std::env::temp_dir().join(format!("neri-fsutil-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let target = dir.join("list.m3u8");
+        // 临时文件的位置被目录占住，写入必然失败
+        std::fs::create_dir_all(temp_path_for(&target)).unwrap();
+        std::fs::write(&target, "original").unwrap();
+        let result = atomic_write(&target, "replacement");
+        let kept = std::fs::read_to_string(&target);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_err());
+        assert_eq!(kept.unwrap(), "original");
+    }
+
+    #[test]
     fn atomic_write_creates_and_replaces() {
         let dir = std::env::temp_dir().join(format!("neri-fsutil-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

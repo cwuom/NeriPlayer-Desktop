@@ -8,11 +8,11 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `player` | `PlayerEngine`：cpal 输出、控制循环、交叉淡化与无缝切换 |
+| `player` | `PlayerEngine`：cpal 输出、控制循环、交叉淡化与无缝切换；渲染线程优先级（Windows MMCSS、Linux 实时调度） |
 | `remote` | 远程拉流：分段并发预取、磁盘缓存、seek 索引、`SymphoniaAudioDecoder` |
 | `hls` | HLS 播放列表与分片（含加密分片） |
 | `decoder` / `ffmpeg` | symphonia 解码，以及运行时加载 FFmpeg 的兜底解码 |
-| `effects` / `dsp` / `dsp_settings` / `stretch` | 原生 DSP 音效链、参数与变速不变调 |
+| `effects` / `dsp` / `dsp_settings` / `stretch` | 原生 DSP 音效链、参数与变速不变调；写进设备前的输出级安全限幅 |
 | `analyzer` / `metrics` | 推给前端可视化的电平数据；输出回调与起播耗时指标 |
 | `queue` | 播放队列与随机/循环策略 |
 | `media_session` | 系统媒体会话（souvlaki） |
@@ -36,11 +36,11 @@ Playback engine. Depends on `neri-common`, `neri-model`, and `neri-platform` (st
 
 | Module | Responsibility |
 | --- | --- |
-| `player` | `PlayerEngine`: cpal output, control loop, crossfade and gapless transitions |
+| `player` | `PlayerEngine`: cpal output, control loop, crossfade and gapless transitions; render thread priority (Windows MMCSS, Linux realtime scheduling) |
 | `remote` | Remote streaming: concurrent ranged prefetch, disk cache, seek index, `SymphoniaAudioDecoder` |
 | `hls` | HLS playlists and segments (including encrypted segments) |
 | `decoder` / `ffmpeg` | symphonia decoding and the runtime-loaded FFmpeg fallback |
-| `effects` / `dsp` / `dsp_settings` / `stretch` | Native DSP effect chain, parameters, and time stretching |
+| `effects` / `dsp` / `dsp_settings` / `stretch` | Native DSP effect chain, parameters, and time stretching; output-stage safety limiter before the device |
 | `analyzer` / `metrics` | Level data for frontend visualizers; output callback and startup latency metrics |
 | `queue` | Play queue with shuffle/repeat policies |
 | `media_session` | System media session (souvlaki) |

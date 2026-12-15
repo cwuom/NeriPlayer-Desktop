@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watchEffect } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useLanStore } from '@/stores/lan'
@@ -11,6 +11,8 @@ import EditableRangeValue from './ui/EditableRangeValue.vue'
 import TrackContextMenu from './TrackContextMenu.vue'
 import { createContextMenuItem } from '@/utils/contextMenu'
 import { wheelAdjustedVolume } from '@/utils/volume'
+import { useHoverPopover } from '@/composables/useHoverPopover'
+import { useProgressBarFill } from '@/composables/useProgressBarFill'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { formatTimeMs as formatTime } from '@/utils/timeFormat'
 import { useEscapeClose } from '@/composables/useEscapeClose'
@@ -53,6 +55,14 @@ const showQueue = ref(false)
 const showLtPanel = ref(false)
 const showVolumeSlider = ref(false)
 const volumeWrapRef = ref<HTMLDivElement>()
+const volumeHover = useHoverPopover(volumeWrapRef, {
+  isOpen: () => showVolumeSlider.value,
+  open: () => { showVolumeSlider.value = true },
+  close: () => { showVolumeSlider.value = false },
+})
+function toggleVolumeSlider() {
+  showVolumeSlider.value = !showVolumeSlider.value
+}
 
 // 进度条拖拽
 const isDraggingProgress = ref(false)
@@ -70,12 +80,14 @@ const displayProgress = computed(() =>
 const progressFillRef = ref<HTMLDivElement>()
 const progressThumbRef = ref<HTMLDivElement>()
 
-// 进度逐帧变化，直接写样式：放进模板绑定会让整个迷你播放器每帧重渲染
-watchEffect(() => {
-  const progress = Math.max(0, Math.min(1, displayProgress.value))
-  if (progressFillRef.value) progressFillRef.value.style.transform = `scaleX(${progress})`
-  if (progressThumbRef.value) progressThumbRef.value.style.transform = `translateX(${progress * 100}%)`
-}, { flush: 'post' })
+// 进度逐帧变化，直接写样式：放进模板绑定会让整个迷你播放器每帧重渲染；
+// 只在移动满一个物理像素时才写，见 useProgressBarFill
+useProgressBarFill({
+  track: progressTrackRef,
+  fill: progressFillRef,
+  thumb: progressThumbRef,
+  progress: () => displayProgress.value,
+})
 
 /** 悬浮位置对应的时间（ms） */
 const hoverTimeMs = computed(() => {
@@ -342,14 +354,18 @@ defineExpose({
         >
           <span class="material-symbols-rounded" :class="{ filled: desktopLyricsOpen }">lyrics</span>
         </button>
-        <div ref="volumeWrapRef" class="mp-volume-wrap">
+        <div
+          ref="volumeWrapRef"
+          class="mp-volume-wrap"
+          @pointerenter="volumeHover.pointerEnter"
+          @pointerleave="volumeHover.pointerLeave"
+        >
           <button
             class="mp-tool-btn"
             :class="{ active: showVolumeSlider }"
-            :title="t('player.volume')"
             :aria-label="t('player.volume')"
             :aria-expanded="showVolumeSlider"
-            @click="showVolumeSlider = !showVolumeSlider"
+            @click="volumeHover.click(toggleVolumeSlider)"
             @wheel.prevent="onVolumeWheel"
           >
             <span class="material-symbols-rounded">{{ volumeIcon }}</span>

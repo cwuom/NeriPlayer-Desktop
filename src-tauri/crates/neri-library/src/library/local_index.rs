@@ -175,7 +175,7 @@ fn normalize_folder(path: &str) -> AppResult<String> {
 }
 
 /// Windows canonicalize 会带 `\\?\` 前缀，展示和与播放路径比较时都去掉
-fn strip_verbatim(path: &Path) -> String {
+pub(crate) fn strip_verbatim(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{rest}");

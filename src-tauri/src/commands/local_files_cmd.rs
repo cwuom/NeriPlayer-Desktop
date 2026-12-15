@@ -313,3 +313,136 @@ mod tests {
         );
     }
 }
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct M3uImportResult {
+    /// 没有任何本地音频可导入时不建歌单，为 None
+    playlist_id: Option<i64>,
+    name: String,
+    added: usize,
+    /// 列表里写了、但本机找不到或读不出来的文件
+    missing: usize,
+    /// 网络地址等无法放进本地歌单的条目
+    unsupported: usize,
+    /// 超过单个播放列表的条目上限、没有导入的条目
+    omitted: usize,
+}
+
+/// 读出的歌曲和要报告给用户的计数；`result` 里的歌单 id 与 added 在建好歌单后填
+fn read_m3u_playlist(
+    path: &Path,
+    name_template: Option<&str>,
+) -> AppResult<(M3uImportResult, Vec<TrackInfo>)> {
+    use neri_library::library::m3u;
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() || metadata.len() > m3u::MAX_M3U_BYTES {
+        return Err(AppError::Other("不是可导入的播放列表文件".into()));
+    }
+    let bytes = std::fs::read(path)?;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let playlist = m3u::parse_m3u_bytes(&bytes, base_dir, Path::is_file);
+    let files: Vec<std::path::PathBuf> = playlist
+        .files()
+        .map(|file| m3u::local_file_identity(file, |path| std::fs::canonicalize(path).ok()))
+        .collect();
+    let unsupported = playlist.entries.len() - files.len();
+    let (tracks, skipped) = scanner::read_audio_files(&files, name_template);
+    for item in skipped.iter().take(20) {
+        log::info!(target: "m3u", "skip {}: {}", item.path, item.reason);
+    }
+    let name = playlist
+        .name
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().trim().to_string())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "M3U".to_string());
+    let result = M3uImportResult {
+        playlist_id: None,
+        name,
+        added: 0,
+        missing: skipped.len(),
+        unsupported,
+        omitted: playlist.omitted,
+    };
+    Ok((result, tracks))
+}
+
+/// 把一个 M3U / M3U8 文件导入为本地歌单（#101）：按列表顺序读取其中的本地音频，
+/// 新建同名歌单（重名时自动加序号）
+#[tauri::command]
+pub async fn import_m3u_playlist(
+    app: AppHandle,
+    path: String,
+    name_template: Option<String>,
+) -> AppResult<M3uImportResult> {
+    let file = std::path::PathBuf::from(&path);
+    let (mut result, tracks) =
+        tokio::task::spawn_blocking(move || read_m3u_playlist(&file, name_template.as_deref()))
+            .await
+            .map_err(|error| AppError::Other(error.to_string()))??;
+    if !tracks.is_empty() {
+        let (id, name, added) =
+            super::library_cmd::create_playlist_with_tracks(&app, &result.name, tracks)?;
+        result.playlist_id = Some(id);
+        result.name = name;
+        result.added = added;
+    }
+    Ok(result)
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct M3uExportResult {
+    written: usize,
+    /// 在线歌曲没有本地文件，M3U 放不下
+    skipped_online: usize,
+}
+
+/// 把本地歌单导出为 UTF-8 的 M3U8：写入其中的本地文件，在线歌曲跳过并计数
+#[tauri::command]
+pub async fn export_playlist_m3u(
+    id: i64,
+    name: String,
+    path: String,
+) -> AppResult<M3uExportResult> {
+    use neri_library::library::{m3u, playlist};
+    tokio::task::spawn_blocking(move || {
+        let tracks = playlist::load_playlist_tracks(id)?
+            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+        let target = std::path::PathBuf::from(&path);
+        let local: Vec<(&TrackInfo, &Path)> = tracks
+            .iter()
+            .filter(|track| {
+                track.source == crate::state::TrackSource::Local && !track.url.trim().is_empty()
+            })
+            .map(|track| (track, Path::new(track.url.as_str())))
+            .collect();
+        let entries: Vec<m3u::M3uWriteEntry<'_>> = local
+            .iter()
+            .map(|(track, file)| m3u::M3uWriteEntry {
+                path: file,
+                duration_ms: track.duration_ms,
+                artist: &track.artist,
+                title: &track.title,
+            })
+            .collect();
+        // 一首本地歌都没有时不写空文件，由前端提示在线歌曲放不进 M3U
+        if !entries.is_empty() {
+            // 覆盖已有歌单时先写完临时文件再替换：磁盘写满之类的失败不会毁掉原来的文件
+            neri_common::fsutil::atomic_write(
+                &target,
+                m3u::write_m3u8(&name, &entries, target.parent()),
+            )?;
+        }
+        Ok(M3uExportResult {
+            written: entries.len(),
+            skipped_online: tracks.len() - entries.len(),
+        })
+    })
+    .await
+    .map_err(|error| AppError::Other(error.to_string()))?
+}

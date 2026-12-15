@@ -20,6 +20,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import CustomSelect from '@/components/ui/CustomSelect.vue'
 import { invoke } from '@tauri-apps/api/core'
 import { createContextMenuItem, createContextMenuSeparator, type ContextMenuActionItem } from '@/utils/contextMenu'
+import { runPageWork } from '@/modules/persistence/pageWork'
 
 const props = withDefaults(defineProps<{ embedded?: boolean; searchQuery?: string }>(), { embedded: false, searchQuery: '' })
 const { t } = useI18n()
@@ -128,7 +129,9 @@ async function addFolders() {
   try {
     const picked = await dialogOpen({ directory: true, multiple: true, defaultPath: library.folders[0]?.path })
     const paths = Array.isArray(picked) ? picked : typeof picked === 'string' ? [picked] : []
-    for (const path of paths) await library.addFolder(path)
+    await runPageWork(async () => {
+      for (const path of paths) await library.addFolder(path)
+    })
   } catch (error) {
     toast.error(`${t('library.scan_failed')}: ${String(error)}`)
   }

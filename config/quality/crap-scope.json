@@ -17,11 +17,13 @@
     "src/modules/settings/searchIndex.ts",
     "src/modules/settings/uiScaleRange.ts",
     "src/modules/shortcuts/platform.ts",
+    "src/modules/sync/autoSyncTimers.ts",
     "src/stores/library.ts",
     "src/stores/listenTogether/session.ts",
     "src/stores/playbackStats.ts",
     "src/stores/player/pauseGuard.ts",
     "src/stores/player/sleepTimer.ts",
+    "src/stores/player/trayHandoff.ts",
     "src/stores/searchHistory.ts",
     "src/stores/toast.ts",
     "src/utils/bilibiliCover.ts",
@@ -38,5 +40,5 @@
     "src/utils/themeColor.ts",
     "src/utils/timeFormat.ts"
   ],
-  "unscoped_failure_baseline": 636
+  "unscoped_failure_baseline": 634
 }

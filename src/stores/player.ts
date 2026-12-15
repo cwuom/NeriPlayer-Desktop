@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, shallowReactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useHistoryStore } from './history'
 import { useToastStore } from './toast'
@@ -30,6 +30,7 @@ import {
   normalizeBiliVideoSkipTarget, resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget,
   selectBiliVideoSkipOption, type BiliSponsorBlockSegment, type BiliVideoSkipTarget, type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
+import { runPageWork } from '@/modules/persistence/pageWork'
 import { createAudioEffects } from './player/audioEffects'
 import { createAudioInfoReaders } from './player/audioInfo'
 import { createCommandSource } from './player/commandSource'
@@ -51,6 +52,8 @@ import { tracePlaybackUi } from './player/trace'
 import { lanTakeover } from './player/lanTakeover'
 import { createLanAdoption, createLanRouting, effectivePlaybackRate } from './player/lanRouting'
 import { createTrackEditing } from './player/trackEditing'
+import { sendPause, sendResume } from './player/transport'
+import { createTrayHandoff } from './player/trayHandoff'
 import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot, SeekOptions } from './player/types'
 
 const log = createLogger('player')
@@ -99,14 +102,16 @@ let lastTrackEndedTime = 0
 let lastTrackEndedRequestToken = -1
 
 // 播放抽象层：解析缓存、预热仲裁、启动看门狗
-const playbackStartupWatchdog = new PlaybackStartupWatchdog()
+// 看门狗还在等起播进度时，轻量模式不释放页面
+const playbackStartupPending = ref(false)
+const playbackStartupWatchdog = new PlaybackStartupWatchdog(pending => { playbackStartupPending.value = pending })
 
 // 恢复后需重新加载标记
 let _needsReload = false
 let _currentLoadedFromDownloadPath: string | null = null
 
 export const usePlayerStore = defineStore('player', () => {
-  const audioFileMutations = new Map<string, AudioFileMutation>()
+  const audioFileMutations = shallowReactive(new Map<string, AudioFileMutation>())
 
   function currentAudioFileMutation() {
     return [...audioFileMutations.values()].find(mutation =>
@@ -198,7 +203,7 @@ export const usePlayerStore = defineStore('player', () => {
   } = createCommandSource(currentTrack)
   const { rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove } = createShuffleOrder(core)
   const {
-    flushPlayerState, savePlayerState, loadPlayerState, maybePersistProgress,
+    flushPlayerState, flushForTray, savePlayerState, loadPlayerState, maybePersistProgress,
     persistLongFormProgress, persistCurrentLongFormProgress, rememberedLongFormStart,
   } = createPlayerPersistence({
     ...core, currentRenderedPosition, setRenderedPosition, rebuildShuffleBag,
@@ -211,7 +216,7 @@ export const usePlayerStore = defineStore('player', () => {
   const {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle,
     releaseHeartbeatOwnership, forgetHeartbeatTrack, clearHeartbeatInsertedSongs, restoreHeartbeatState,
-    isHeartbeatInserted,
+    heartbeatSession, isHeartbeatInserted,
   } = createHeartbeat({ ...core, savePlayerState, maybePrefetchNext })
   const {
     currentStreamUrl, setResolvedStreamUrls, rememberStreamQualities,
@@ -234,7 +239,7 @@ export const usePlayerStore = defineStore('player', () => {
   const {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
     toggleRepeatMode: toggleRepeatModeLocal, playMode, cyclePlayMode: cyclePlayModeLocal,
-    applyListenTogetherPlaybackMode, localPlaylistIdFor,
+    applyListenTogetherPlaybackMode, localPlaylistIdFor, localPlaylistSourceAccess,
     playAll: replaceQueueAndPlay, shufflePlay: shuffleQueueAndPlay, playQueueItem: playQueueItemLocal,
     addToQueueEnd: appendToQueue, moveQueueItem: moveQueueItemLocal,
     removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
@@ -312,7 +317,7 @@ export const usePlayerStore = defineStore('player', () => {
     applyResolvedBiliVideoSkipTarget, takePrefetchedPlaybackUrl, playbackSourceSettings, hasCompleteCachedAudio,
     currentRequestGeneration: () => playbackRequestToken,
   })
-  const { initEvents, nativeTrackEndCount } = createPlayerEvents({
+  const { initEvents, nativeTrackEndCount, nativeTrackEndPositionMs } = createPlayerEvents({
     currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest,
     isLoadedRequest: token => token === loadedPlaybackRequestToken,
     lastCommandSequence: () => lastCommandSequence.value,
@@ -938,19 +943,11 @@ export const usePlayerStore = defineStore('player', () => {
     }
 
     try {
-      const settings = useSettingsStore()
       if (optimistic) {
-        if (settings.fadeIn && settings.fadeInDuration > 0) {
-          await invoke('resume_with_fade', { durationMs: Math.round(settings.fadeInDuration) })
-        } else {
-          await invoke('resume')
-        }
-      } else if (settings.fadeIn && settings.fadeOutDuration > 0) {
-        playbackStartupWatchdog.cancel()
-        await invoke('pause_with_fade', { durationMs: Math.round(settings.fadeOutDuration) })
+        await sendResume()
       } else {
         playbackStartupWatchdog.cancel()
-        await invoke('pause')
+        await sendPause()
       }
     } catch {
       isPlaying.value = previousPlaying
@@ -1014,12 +1011,7 @@ export const usePlayerStore = defineStore('player', () => {
       return
     }
     try {
-      const settings = useSettingsStore()
-      if (settings.fadeIn && settings.fadeOutDuration > 0) {
-        await invoke('pause_with_fade', { durationMs: Math.round(settings.fadeOutDuration) })
-      } else {
-        await invoke('pause')
-      }
+      await sendPause()
     } catch {
       // 暂停是乐观更新，后端失败时界面保持暂停，与本地意图一致
     }
@@ -1071,12 +1063,7 @@ export const usePlayerStore = defineStore('player', () => {
     isPlaying.value = true
     startInterpolationFromRenderedPosition()
     try {
-      const settings = useSettingsStore()
-      if (settings.fadeIn && settings.fadeInDuration > 0) {
-        await invoke('resume_with_fade', { durationMs: Math.round(settings.fadeInDuration) })
-      } else {
-        await invoke('resume')
-      }
+      await sendResume()
     } catch {
       // 恢复是乐观更新，后端失败时保留界面状态，由位置事件和启动看门狗兜底
     }
@@ -1124,8 +1111,8 @@ export const usePlayerStore = defineStore('player', () => {
       return
     }
 
-    // Fire-and-forget：不阻塞 UI，后端异步执行 seek
-    invoke('seek', { positionMs: safePosMs, requestGeneration }).then(() => {
+    // Fire-and-forget：不阻塞 UI，后端异步执行 seek。失败后的重新解析、回滚都在下面的回调里，完成前不能释放页面
+    void runPageWork(() => invoke('seek', { positionMs: safePosMs, requestGeneration }).then(() => {
       if (!isPlaybackSeekCompletionCurrent(
         requestGeneration,
         playbackRequestToken,
@@ -1159,7 +1146,8 @@ export const usePlayerStore = defineStore('player', () => {
       // seek 失败：停止乐观插值，回到后端真实位置，避免「进度条在走但无声」
       _interpIsPlaying = isPlaying.value
       if (_interpIsPlaying) _startInterpolationLoop()
-      void invoke<{
+      log.error('Seek failed:', e)
+      return invoke<{
         is_playing?: boolean
         position_ms?: number
         duration_ms?: number
@@ -1179,8 +1167,7 @@ export const usePlayerStore = defineStore('player', () => {
           if (_interpIsPlaying) _startInterpolationLoop()
         }
       }).catch(() => {})
-      log.error('Seek failed:', e)
-    })
+    }))
   }
 
   /**
@@ -1601,10 +1588,33 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  // 初始化：恢复持久化状态
+  const { trayPlaybackState, needsPageForPlayback, restoreOnStartup } = createTrayHandoff({
+    ...core, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, loadedPlaybackTrackKey,
+    currentBiliVideoSkipTarget, startupPending: playbackStartupPending, audioFileMutations,
+    biliSkipRules: () => useBiliVideoSkipStore().rules,
+    request: {
+      token: () => playbackRequestToken,
+      loadedToken: () => loadedPlaybackRequestToken,
+      needsReload: () => _needsReload,
+      source: () => ({ downloadPath: _currentLoadedFromDownloadPath, resolvedAt: lastUrlResolveTime }),
+      markNeedsReload: () => { _needsReload = true },
+      adopt: (generation, source) => {
+        playbackRequestToken = generation
+        loadedPlaybackRequestToken = generation
+        _needsReload = false
+        _currentLoadedFromDownloadPath = source.downloadPath
+        lastUrlResolveTime = source.resolvedAt
+      },
+    },
+    localPlaylistSource: localPlaylistSourceAccess,
+    currentRenderedPosition, setRenderedPosition, startInterpolationFromRenderedPosition, pendingReplayIndex,
+    insertQueueNext, heartbeatSession, restoreHeartbeatState,
+    setResolvedStreamUrls, prepareBiliVideoSkipTrack, readPlaybackAudioInfo, applyPersistedSettings,
+  })
+
   loadPlayerState()
   restoreHeartbeatState()
-  void applyPersistedSettings()
+  restoreOnStartup()
   void loadDecoderCapabilities()
 
   return {
@@ -1615,7 +1625,7 @@ export const usePlayerStore = defineStore('player', () => {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, applyShuffleButtonMode,
     isHeartbeatInserted,
     audioLevel, beatImpulse, audioInfo, isPlayingFromDownload, isPlayingFromCache,
-    lastCommandSource, lastCommandSequence, lastSeekCommand, isRemoteSyncGuardActive, nativeTrackEndCount,
+    lastCommandSource, lastCommandSequence, lastSeekCommand, isRemoteSyncGuardActive, nativeTrackEndCount, nativeTrackEndPositionMs,
     playbackSpeed, playbackPitch, vinylEffectEnabled, effectivePlaybackPitch, setVinylEffect, setAudioExclusiveMode,
     currentStreamUrl, sleepTimerMode, sleepRemainingSeconds,
     loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands, hasActiveEffects,
@@ -1628,7 +1638,7 @@ export const usePlayerStore = defineStore('player', () => {
     initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
     // 入房前交给后端对齐代际基线（见 lan_cmd）
     playbackGenerationFloor: () => playbackRequestToken,
-    flushPlayerState,
+    flushPlayerState, flushForTray, trayPlaybackState, needsPageForPlayback,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,
     resolveShareableStreamUrls,

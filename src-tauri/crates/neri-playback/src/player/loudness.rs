@@ -211,7 +211,9 @@ pub(super) fn scan_track_loudness(
     cancel: &AtomicBool,
 ) -> Result<(LoudnessStats, u64), String> {
     let decoder = make_decoder_for_position(source, 0, false)?;
-    let mut converter = FrameResampler::new(decoder);
+    // 整首要尽快扫完，带限插值太慢，用线性插值：降采样前先过抗混叠低通，
+    // 与播放时带限插值的信号响度一致（差别在 0.1 dB 以内），帧数也与播放时一致
+    let mut converter = FrameResampler::linear(decoder);
     let channels = output_channels.max(1);
     let measured_channels = loudness_channels(converter.source_channels(), channels);
     let mut frame = vec![0.0; channels];
@@ -252,7 +254,7 @@ pub(super) fn estimate_track_loudness(
     if duration < QUICK_ESTIMATE_WINDOW * QUICK_ESTIMATE_WINDOWS * 2 {
         return Ok(None);
     }
-    let mut converter = FrameResampler::new(decoder);
+    let mut converter = FrameResampler::linear(decoder);
     let channels = output_channels.max(1);
     let measured_channels = loudness_channels(converter.source_channels(), channels);
     let window_frames = duration_to_frames(QUICK_ESTIMATE_WINDOW, output_rate);

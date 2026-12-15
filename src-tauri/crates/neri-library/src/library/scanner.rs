@@ -262,6 +262,40 @@ pub fn is_audio_path(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+/// 按给定顺序读取一组音频文件的元数据（导入 M3U 歌单用），和目录扫描用同一套标签与封面规则。
+/// 不是音频、读不出来的文件放进 skipped，不中断其它文件
+pub fn read_audio_files(
+    paths: &[PathBuf],
+    name_template: Option<&str>,
+) -> (Vec<TrackInfo>, Vec<ScanSkipped>) {
+    let mut cover_cache = CoverLookupCache::default();
+    let mut tracks = Vec::new();
+    let mut skipped = Vec::new();
+    let mut seen = HashSet::new();
+    for path in paths {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let result = if !is_audio_path(path) {
+            Err(neri_common::error::AppError::Metadata(
+                "不是支持的音频文件".into(),
+            ))
+        } else if !path.is_file() {
+            Err(neri_common::error::AppError::NotFound("文件不存在".into()))
+        } else {
+            read_track_info(path, name_template, &mut cover_cache)
+        };
+        match result {
+            Ok(track) => tracks.push(track),
+            Err(error) => skipped.push(ScanSkipped {
+                path: path.display().to_string(),
+                reason: error.to_string(),
+            }),
+        }
+    }
+    (tracks, skipped)
+}
+
 pub fn is_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())

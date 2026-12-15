@@ -965,11 +965,12 @@ pub fn get_linux_graphics_compat() -> LinuxGraphicsCompat {
 
 /// 前端挂载完、主窗口已显示：这次启动算成功，启动守护清掉未完成记录
 #[tauri::command]
-pub fn startup_ready() {
+pub fn startup_ready(app: AppHandle) {
     startup::guard::mark_ready();
+    tray_cmd::lightweight::ready(&app);
 }
 
-/// 前端每次挂载完都问：开机自启拉起、要留在托盘且主窗口没在显示时，按收进托盘处理并返回 true
+/// 只有开机静默启动或轻量模式在后台接管队列时，才需要把新页面留在托盘。
 #[tauri::command]
 pub fn startup_stays_in_tray(app: AppHandle) -> bool {
     // 页面挂载完之前用户已经从托盘打开了主窗口，就照常显示
@@ -977,11 +978,13 @@ pub fn startup_stays_in_tray(app: AppHandle) -> bool {
         .get_webview_window("main")
         .and_then(|window| window.is_visible().ok())
         .unwrap_or(false);
-    if !startup::autostart::stays_in_tray(visible) {
+    let stay_hidden = tray_cmd::lightweight::stays_in_tray()
+        .unwrap_or_else(|| startup::autostart::stays_in_tray(visible));
+    if visible || !stay_hidden {
         return false;
     }
     tray_cmd::keep_main_window_in_tray(&app);
-    log::info!(target: "startup", "launched at login, staying in the tray");
+    log::info!(target: "startup", "staying in the tray");
     true
 }
 
@@ -1103,34 +1106,51 @@ pub async fn get_build_info() -> AppResult<BuildInfo> {
 /// 旧系统回退 AccentColorMenu；其余平台返回 None（由前端 CSS accent 关键字兜底）。
 #[tauri::command]
 pub fn get_system_accent_color() -> Option<String> {
-    #[cfg(target_os = "windows")]
-    {
-        use winreg::enums::HKEY_CURRENT_USER;
-        use winreg::RegKey;
+    system_accent_color()
+}
 
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let accent = hkcu
-            .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Accent")
-            .ok()?;
-        let raw: u32 = accent
-            .get_value("SystemAccentColor")
-            .or_else(|_| accent.get_value("AccentColorMenu"))
-            .ok()?;
-        let r = raw & 0xFF;
-        let g = (raw >> 8) & 0xFF;
-        let b = (raw >> 16) & 0xFF;
-        return Some(format!("rgb({r}, {g}, {b})"));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+#[cfg(target_os = "windows")]
+fn system_accent_color() -> Option<String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let accent = hkcu
+        .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Accent")
+        .ok()?;
+    let raw: u32 = accent
+        .get_value("SystemAccentColor")
+        .or_else(|_| accent.get_value("AccentColorMenu"))
+        .ok()?;
+    Some(accent_rgb(raw))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_accent_color() -> Option<String> {
+    None
+}
+
+/// 注册表里的颜色是 ABGR：低字节是红色
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn accent_rgb(abgr: u32) -> String {
+    let r = abgr & 0xFF;
+    let g = (abgr >> 8) & 0xFF;
+    let b = (abgr >> 16) & 0xFF;
+    format!("rgb({r}, {g}, {b})")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{await_current_playback_resolution, report_rejected_then_check_current};
+    use super::{
+        accent_rgb, await_current_playback_resolution, report_rejected_then_check_current,
+    };
     use neri_common::error::AppResult;
+
+    #[test]
+    fn accent_colors_are_read_as_abgr() {
+        assert_eq!(accent_rgb(0xFF_D7_78_00), "rgb(0, 120, 215)");
+        assert_eq!(accent_rgb(0x00_00_00_FF), "rgb(255, 0, 0)");
+    }
 
     #[test]
     fn network_endpoints_are_validated_and_empty_values_turn_them_off() {

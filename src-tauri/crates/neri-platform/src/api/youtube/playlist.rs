@@ -332,6 +332,73 @@ fn merge_continuation_items(root: &mut Value, next: &Value) {
     }
 }
 
+/// 曲目所属的 YouTube Music 专辑：`browse_id` 是 MPREb_ 专辑页，可直接交给歌单详情打开
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackAlbum {
+    pub browse_id: String,
+    pub title: String,
+}
+
+/// 从 next 接口的播放队列里找出 `video_id` 所属的专辑（#118）：
+/// 先看署名行里页面类型为专辑的链接，再看「前往专辑」菜单。官方 MV、单独上传的视频没有专辑，返回 None
+pub fn track_album_from_watch(root: &Value, video_id: &str) -> Option<TrackAlbum> {
+    let queue = root["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]
+        ["watchNextTabbedResultsRenderer"]["tabs"]
+        .as_array()?
+        .iter()
+        .find_map(|tab| {
+            tab["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]
+                ["contents"]
+                .as_array()
+        })?;
+    let video = queue.iter().find_map(|item| {
+        let wrapper = &item["playlistPanelVideoWrapperRenderer"];
+        let counterparts = wrapper["counterpart"].as_array().into_iter().flatten();
+        std::iter::once(&item["playlistPanelVideoRenderer"])
+            .chain(std::iter::once(
+                &wrapper["primaryRenderer"]["playlistPanelVideoRenderer"],
+            ))
+            .chain(counterparts.map(|c| &c["counterpartRenderer"]["playlistPanelVideoRenderer"]))
+            .find(|renderer| renderer["videoId"].as_str() == Some(video_id))
+    })?;
+    let byline = video["longBylineText"]["runs"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    if let Some(album) = byline.clone().find_map(|run| {
+        album_browse_id(&run["navigationEndpoint"]["browseEndpoint"]).map(|browse_id| TrackAlbum {
+            browse_id,
+            title: run["text"].as_str().unwrap_or_default().trim().to_string(),
+        })
+    }) {
+        return Some(album);
+    }
+    video["menu"]["menuRenderer"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|item| {
+            album_browse_id(
+                &item["menuNavigationItemRenderer"]["navigationEndpoint"]["browseEndpoint"],
+            )
+        })
+        .map(|browse_id| TrackAlbum {
+            browse_id,
+            title: String::new(),
+        })
+}
+
+/// 只认专辑页：MPREb_ 前缀，带页面类型时必须是专辑，排除歌手、歌曲信息等其他 browse 链接
+fn album_browse_id(endpoint: &Value) -> Option<String> {
+    let id = endpoint["browseId"].as_str()?.trim();
+    let page_type = endpoint["browseEndpointContextSupportedConfigs"]
+        ["browseEndpointContextMusicConfig"]["pageType"]
+        .as_str();
+    (id.starts_with("MPREb_") && page_type.is_none_or(|kind| kind == "MUSIC_PAGE_TYPE_ALBUM"))
+        .then(|| id.to_string())
+}
+
 pub fn ensure_browse_id(browse_id: &str) -> AppResult<String> {
     let id = browse_id.trim();
     if id.is_empty() {
@@ -356,6 +423,116 @@ pub fn normalize_playlist_browse_id(browse_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn watch_response(queue_item: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"contents": {"singleColumnMusicWatchNextResultsRenderer": {"tabbedRenderer": {
+            "watchNextTabbedResultsRenderer": {"tabs": [
+                {"tabRenderer": {"title": "Up next", "content": {"musicQueueRenderer": {"content": {
+                    "playlistPanelRenderer": {"contents": [queue_item, {"automixPreviewVideoRenderer": {}}]}
+                }}}}},
+                {"tabRenderer": {"title": "Lyrics", "endpoint": {"browseEndpoint": {"browseId": "MPLYt_x"}}}}
+            ]}
+        }}}})
+    }
+
+    fn browse(id: &str, page_type: &str) -> serde_json::Value {
+        serde_json::json!({"browseEndpoint": {"browseId": id, "browseEndpointContextSupportedConfigs": {
+            "browseEndpointContextMusicConfig": {"pageType": page_type}
+        }}})
+    }
+
+    // 按 2026-12 真实 next 响应裁剪：署名行是「歌手 • 专辑 • 年份」，菜单里也有「前往专辑」
+    fn album_track() -> serde_json::Value {
+        serde_json::json!({"playlistPanelVideoRenderer": {
+            "videoId": "lYBUbBu4W08",
+            "longBylineText": {"runs": [
+                {"text": "Rick Astley", "navigationEndpoint": browse("UCwZEU0wAwIyZb4x5G_KJp2w", "MUSIC_PAGE_TYPE_ARTIST")},
+                {"text": " • "},
+                {"text": "Whenever You Need Somebody", "navigationEndpoint": browse("MPREb_dcYZhAh5urI", "MUSIC_PAGE_TYPE_ALBUM")},
+                {"text": " • "},
+                {"text": "1987"}
+            ]},
+            "menu": {"menuRenderer": {"items": [
+                {"menuNavigationItemRenderer": {"text": {"runs": [{"text": "Go to album"}]}, "navigationEndpoint": browse("MPREb_dcYZhAh5urI", "MUSIC_PAGE_TYPE_ALBUM")}},
+                {"menuNavigationItemRenderer": {"text": {"runs": [{"text": "View song credits"}]}, "navigationEndpoint": browse("MPTClYBUbBu4W08", "MUSIC_PAGE_TYPE_TRACK_CREDITS")}}
+            ]}}
+        }})
+    }
+
+    #[test]
+    fn the_album_comes_from_the_byline() {
+        let album = super::track_album_from_watch(&watch_response(album_track()), "lYBUbBu4W08");
+        assert_eq!(
+            album,
+            Some(super::TrackAlbum {
+                browse_id: "MPREb_dcYZhAh5urI".into(),
+                title: "Whenever You Need Somebody".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_menu_is_used_when_the_byline_has_no_album() {
+        let mut track = album_track();
+        track["playlistPanelVideoRenderer"]["longBylineText"]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        let album = super::track_album_from_watch(&watch_response(track), "lYBUbBu4W08").unwrap();
+        assert_eq!(album.browse_id, "MPREb_dcYZhAh5urI");
+        assert_eq!(album.title, "");
+    }
+
+    #[test]
+    fn music_videos_and_other_tracks_have_no_album() {
+        // 官方 MV：署名行是「歌手 • 播放量 • 点赞」，菜单没有专辑
+        let video = serde_json::json!({"playlistPanelVideoRenderer": {
+            "videoId": "dQw4w9WgXcQ",
+            "longBylineText": {"runs": [
+                {"text": "Rick Astley", "navigationEndpoint": browse("UCwZEU0wAwIyZb4x5G_KJp2w", "MUSIC_PAGE_TYPE_ARTIST")},
+                {"text": " • "}, {"text": "1.8B views"}
+            ]}
+        }});
+        assert_eq!(
+            super::track_album_from_watch(&watch_response(video), "dQw4w9WgXcQ"),
+            None
+        );
+        // 队列里不是请求的那首歌时不能拿别人的专辑
+        assert_eq!(
+            super::track_album_from_watch(&watch_response(album_track()), "other"),
+            None
+        );
+        assert_eq!(
+            super::track_album_from_watch(&serde_json::json!({}), "lYBUbBu4W08"),
+            None
+        );
+    }
+
+    #[test]
+    fn counterpart_versions_are_matched_by_video_id() {
+        let wrapped = serde_json::json!({"playlistPanelVideoWrapperRenderer": {
+            "primaryRenderer": {"playlistPanelVideoRenderer": {"videoId": "omv", "longBylineText": {"runs": []}}},
+            "counterpart": [{"counterpartRenderer": album_track()}]
+        }});
+        let album = super::track_album_from_watch(&watch_response(wrapped), "lYBUbBu4W08").unwrap();
+        assert_eq!(album.browse_id, "MPREb_dcYZhAh5urI");
+    }
+
+    #[test]
+    fn non_album_browse_links_are_ignored() {
+        assert_eq!(
+            super::album_browse_id(&browse("MPREb_x", "MUSIC_PAGE_TYPE_ARTIST")["browseEndpoint"]),
+            None
+        );
+        assert_eq!(
+            super::album_browse_id(&browse("UCx", "MUSIC_PAGE_TYPE_ALBUM")["browseEndpoint"]),
+            None
+        );
+        assert_eq!(
+            super::album_browse_id(&serde_json::json!({"browseId": " MPREb_y "})),
+            Some("MPREb_y".into())
+        );
+    }
+
     use super::{
         expand_guest_continuations, expand_playlist_continuations, extract_continuation_token,
         extract_playlist_continuation_token, merge_continuation_items,
