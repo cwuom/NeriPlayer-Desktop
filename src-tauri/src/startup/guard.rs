@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +23,10 @@ pub const AUTO_COMPAT_THRESHOLD: u32 = 2;
 pub const PREVIOUS_EXIT_TIMEOUT_MS: u32 = 10_000;
 /// 关闭 GPU 后 Chromium 全部改走软件渲染；两项都要写，只关前者时合成仍可能走 GPU
 pub const COMPATIBILITY_BROWSER_ARGS: [&str; 2] = ["--disable-gpu", "--disable-gpu-compositing"];
-/// 界面就绪后渲染进程退出时最多自动重新加载几次，避免页面本身有问题时无限重载
-const MAX_RUNTIME_RELOADS: u32 = 3;
+/// 界面就绪后渲染进程退出时，`RUNTIME_RELOAD_WINDOW` 内最多自动重新加载几次：页面本身有问题时
+/// 不会无限重载，长时间开着的播放器隔很久崩一次也总能恢复，不会用完一辈子的次数后留下空白窗口
+const MAX_RUNTIME_RELOADS: usize = 3;
+const RUNTIME_RELOAD_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// WebView2 的渲染方式
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,7 +305,7 @@ pub fn compose_browser_args(base: Option<&str>, mode: GraphicsMode) -> Option<St
     Some(args.join(" "))
 }
 
-/// WebView2 报告的子进程失败，只区分处理方式不同的几类
+/// WebView 报告的子进程失败，只区分处理方式不同的几类
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebviewFailure {
     BrowserExited,
@@ -327,6 +330,8 @@ pub enum WebviewReaction {
 pub struct WebviewHealth {
     gpu_exits: u32,
     renderer_exits: u32,
+    /// 界面就绪后最近几次自动重新加载的时刻；过了 `RUNTIME_RELOAD_WINDOW` 的格子可以再用
+    runtime_reloads: [Option<Instant>; MAX_RUNTIME_RELOADS],
 }
 
 impl WebviewHealth {
@@ -334,16 +339,33 @@ impl WebviewHealth {
         Self {
             gpu_exits: 0,
             renderer_exits: 0,
+            runtime_reloads: [None; MAX_RUNTIME_RELOADS],
+        }
+    }
+
+    /// 窗口期内还有重新加载的余量就记下这一次并返回 true
+    fn take_runtime_reload(&mut self, now: Instant) -> bool {
+        let free = self.runtime_reloads.iter_mut().find(|at| {
+            at.is_none_or(|at| now.saturating_duration_since(at) >= RUNTIME_RELOAD_WINDOW)
+        });
+        match free {
+            Some(slot) => {
+                *slot = Some(now);
+                true
+            }
+            None => false,
         }
     }
 }
 
-/// 决定怎么处理 WebView2 的子进程失败。`can_recover`：当前是自动模式，且这次启动没被参数指定模式
+/// 决定怎么处理 WebView 的子进程失败（Windows 的 WebView2、Linux 的 WebKitGTK web 进程）。
+/// `can_recover`：当前是自动模式，且这次启动没被参数指定模式；`now` 用来给运行中的重新加载限速
 pub fn react_to_webview_failure(
     health: &mut WebviewHealth,
     failure: WebviewFailure,
     ready: bool,
     can_recover: bool,
+    now: Instant,
 ) -> WebviewReaction {
     let recover_or_give_up = if can_recover {
         WebviewReaction::Recover
@@ -367,7 +389,7 @@ pub fn react_to_webview_failure(
         WebviewFailure::RendererExited => {
             health.renderer_exits = health.renderer_exits.saturating_add(1);
             if ready {
-                if health.renderer_exits <= MAX_RUNTIME_RELOADS {
+                if health.take_runtime_reload(now) {
                     WebviewReaction::Reload
                 } else {
                     WebviewReaction::Ignore
@@ -739,6 +761,16 @@ mod tests {
 
     fn signals() -> LaunchSignals {
         LaunchSignals::default()
+    }
+
+    /// 不关心时间窗的用例都按同一时刻处理
+    fn react_now(
+        health: &mut WebviewHealth,
+        failure: WebviewFailure,
+        ready: bool,
+        can_recover: bool,
+    ) -> WebviewReaction {
+        react_to_webview_failure(health, failure, ready, can_recover, Instant::now())
     }
 
     #[test]
@@ -1143,11 +1175,11 @@ mod tests {
     fn a_browser_process_exit_during_startup_recovers_or_gives_up() {
         let mut health = WebviewHealth::default();
         assert_eq!(
-            react_to_webview_failure(&mut health, WebviewFailure::BrowserExited, false, true),
+            react_now(&mut health, WebviewFailure::BrowserExited, false, true),
             WebviewReaction::Recover
         );
         assert_eq!(
-            react_to_webview_failure(&mut health, WebviewFailure::BrowserExited, false, false),
+            react_now(&mut health, WebviewFailure::BrowserExited, false, false),
             WebviewReaction::GiveUp
         );
     }
@@ -1158,7 +1190,7 @@ mod tests {
         let mut health = WebviewHealth::default();
         for can_recover in [true, false] {
             assert_eq!(
-                react_to_webview_failure(
+                react_now(
                     &mut health,
                     WebviewFailure::BrowserExited,
                     true,
@@ -1173,25 +1205,25 @@ mod tests {
     fn repeated_gpu_crashes_before_the_interface_shows_trigger_recovery() {
         let mut health = WebviewHealth::default();
         assert_eq!(
-            react_to_webview_failure(&mut health, WebviewFailure::GpuExited, false, true),
+            react_now(&mut health, WebviewFailure::GpuExited, false, true),
             WebviewReaction::Ignore
         );
         assert_eq!(
-            react_to_webview_failure(&mut health, WebviewFailure::GpuExited, false, true),
+            react_now(&mut health, WebviewFailure::GpuExited, false, true),
             WebviewReaction::Recover
         );
 
         let mut running = WebviewHealth::default();
         for _ in 0..5 {
             assert_eq!(
-                react_to_webview_failure(&mut running, WebviewFailure::GpuExited, true, true),
+                react_now(&mut running, WebviewFailure::GpuExited, true, true),
                 WebviewReaction::Ignore
             );
         }
         let mut forced = WebviewHealth::default();
         for _ in 0..3 {
             assert_eq!(
-                react_to_webview_failure(&mut forced, WebviewFailure::GpuExited, false, false),
+                react_now(&mut forced, WebviewFailure::GpuExited, false, false),
                 WebviewReaction::Ignore
             );
         }
@@ -1201,33 +1233,67 @@ mod tests {
     fn a_dead_renderer_is_reloaded_a_bounded_number_of_times() {
         let mut starting = WebviewHealth::default();
         assert_eq!(
-            react_to_webview_failure(&mut starting, WebviewFailure::RendererExited, false, true),
+            react_now(&mut starting, WebviewFailure::RendererExited, false, true),
             WebviewReaction::Reload
         );
         assert_eq!(
-            react_to_webview_failure(&mut starting, WebviewFailure::RendererExited, false, true),
+            react_now(&mut starting, WebviewFailure::RendererExited, false, true),
             WebviewReaction::Recover
         );
 
         let mut running = WebviewHealth::default();
         for _ in 0..MAX_RUNTIME_RELOADS {
             assert_eq!(
-                react_to_webview_failure(&mut running, WebviewFailure::RendererExited, true, true),
+                react_now(&mut running, WebviewFailure::RendererExited, true, true),
                 WebviewReaction::Reload
             );
         }
         assert_eq!(
-            react_to_webview_failure(&mut running, WebviewFailure::RendererExited, true, true),
+            react_now(&mut running, WebviewFailure::RendererExited, true, true),
             WebviewReaction::Ignore
         );
         assert_eq!(
-            react_to_webview_failure(
+            react_now(
                 &mut running,
                 WebviewFailure::RendererUnresponsive,
                 false,
                 true
             ),
             WebviewReaction::Ignore
+        );
+    }
+
+    /// 运行中的重新加载按时间窗限速：窗口期内用完就不再重载，过了窗口期又能恢复，
+    /// 长时间开着的播放器不会因为很久以前的几次崩溃而永远停在空白页
+    #[test]
+    fn runtime_reloads_are_limited_per_window_not_per_process() {
+        let start = Instant::now();
+        let mut running = WebviewHealth::default();
+        let mut crash_at = |at: Instant| {
+            react_to_webview_failure(
+                &mut running,
+                WebviewFailure::RendererExited,
+                true,
+                false,
+                at,
+            )
+        };
+        for minute in 0..MAX_RUNTIME_RELOADS as u64 {
+            let at = start + Duration::from_secs(minute * 60);
+            assert_eq!(crash_at(at), WebviewReaction::Reload);
+        }
+        assert_eq!(
+            crash_at(start + Duration::from_secs(5 * 60)),
+            WebviewReaction::Ignore
+        );
+        // 第一次重载过去整整一个窗口期后，腾出一次余量
+        let later = start + RUNTIME_RELOAD_WINDOW;
+        assert_eq!(crash_at(later), WebviewReaction::Reload);
+        assert_eq!(crash_at(later), WebviewReaction::Ignore);
+        // 隔了几个小时再崩一次，照样恢复
+        assert_eq!(
+            crash_at(start + Duration::from_secs(5 * 60 * 60)),
+            WebviewReaction::Reload
         );
     }
 

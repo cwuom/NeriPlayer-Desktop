@@ -97,8 +97,9 @@ function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape') void close().catch(() => {})
 }
 
-watch(locked, () => {
-  lockedHover.value = false
+// 解锁时收起悬停态；加锁时不清：页面重新加载后，后端补发的悬停事件可能先于快照里的锁定态到达
+watch(locked, (now) => {
+  if (!now) lockedHover.value = false
   void nextTick(reportHitRegion)
 })
 

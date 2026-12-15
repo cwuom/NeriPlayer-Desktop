@@ -89,6 +89,9 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
             log::warn!(target: "thumbbar", "could not install main window toolbar: {error}");
         }
     }
+    // 从托盘重建的窗口也要盯住 web 进程，崩溃后才能就地重新加载
+    #[cfg(target_os = "linux")]
+    super::webkit_watch::install(app, &window);
     Ok(window)
 }
 

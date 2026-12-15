@@ -455,6 +455,13 @@ flicker caused by the 2.54 Skia compositor (upstream WebKit bugs 327524 / 326841
 GPU acceleration stays on. Set the variable explicitly (for example `=1`) or set `NERI_WEBKIT_KEEP_SKIA_COMPOSITOR=1`
 to keep Skia; the detected version and decision are logged under `linux-graphics`.
 
+WebKitGTK as packaged by Debian / Ubuntu (including the Ubuntu 22.04 build bundled in the AppImage) carries
+`disable-nvidia-dmabuf.patch`, which skips the DMA-BUF renderer on NVIDIA. Since 2.50 that is the only accelerated
+compositing path, so `webkit://gpu` reports `Policy: never` and the whole page is painted on the CPU, making scrolling
+and the lyrics page visibly janky. The compatibility layer therefore sets `WEBKIT_FORCE_DMABUF_RENDERER=1` by default;
+unpatched WebKit ignores it. Separately, nvidia-drm does not support `drmWaitVBlank`, so WebKit falls back to a 60Hz
+timer and the WebView tops out at 60fps on NVIDIA-driven displays.
+
 Explicitly set NVIDIA / WebKit environment variables take priority; the compatibility layer does not overwrite them.
 For example, an explicit `WEBKIT_DISABLE_DMABUF_RENDERER` prevents additional forced SHM.
 Compare one option at a time and verify changes in a new process:
@@ -469,6 +476,7 @@ Compare one option at a time and verify changes in a new process:
 | `NERI_WEBKIT_DMABUF_NO_GBM=1` | Request bypassing NVIDIA GBM allocation; off by default |
 | `NERI_WEBKIT_FORCE_VBLANK_TIMER=1` | Request timer-based vblank; off by default |
 | `NERI_WEBKIT_SOFTWARE_COMPOSITING=1` | Disable accelerated compositing as a troubleshooting fallback, potentially reducing performance substantially |
+| `NERI_WEBKIT_NO_FORCE_DMABUF=1` | Leave `WEBKIT_FORCE_DMABUF_RENDERER` unset; patched WebKit then falls back to CPU painting on NVIDIA. Troubleshooting only |
 
 In a Linux shell, set an option only for this development launch, for example:
 
@@ -479,6 +487,12 @@ NERI_WEBKIT_KEEP_DMABUF=1 pnpm tauri dev
 Troubleshooting does not require global system configuration changes. Record the driver, desktop session,
 WebKitGTK version, actual environment variables, and `linux-graphics` logs.
 These compatibility strategies do not replace runtime UI validation on the target system.
+
+`src-tauri/src/startup/webkit_watch.rs` listens for `web-process-terminated` on the main and desktop lyrics windows.
+When a web process crashes or exceeds its memory limit, the page is reloaded in place under the rules shared with Windows
+in `startup/webview_failure.rs` (at most 3 times per window within 10 minutes). Losing the main page pauses playback first,
+so the reloaded interface matches the engine. Once the budget is used up, the page reloads the next time the user opens
+the window from the tray or launcher instead of staying blank. Decisions are logged under `webview`.
 
 ---
 
