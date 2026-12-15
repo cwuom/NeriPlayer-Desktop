@@ -135,6 +135,25 @@ describe('createWheelInterpreter', () => {
     expect(createWheelInterpreter()(wheel({ deltaY: -3, wheelDeltaY: 9, metaKey: true }))).toMatchObject({ kind: 'zoom', continuous: true })
   })
 
+  it('stays with a fast pinch whose merged updates are as large as a wheel notch', () => {
+    const interpret = createWheelInterpreter()
+    const pinch = (scale: number, gap?: number) => interpret(wheel({ ctrlKey: true, deltaY: -100 * Math.log(scale), wheelDeltaY: 120 }, gap))
+    for (const scale of [1.1, 1.4, 2, 1.1]) {
+      const intent = pinch(scale)
+      expect(intent).toMatchObject({ kind: 'zoom', continuous: true })
+      expect(intent.kind === 'zoom' && intent.factor).toBeCloseTo(scale)
+    }
+    // 松开后的 Ctrl + 真滚轮恢复普通步长
+    const notch = { deltaY: -100, wheelDeltaY: 120 }
+    expect(interpret(wheel({ ...notch, ctrlKey: true }, 400))).toEqual(createWheelInterpreter()(wheel(notch)))
+  })
+
+  it('keeps panning when a pinch turns into a two-finger scroll', () => {
+    const interpret = createWheelInterpreter()
+    interpret(wheel({ ctrlKey: true, deltaY: -5, wheelDeltaY: 120 }))
+    expect(interpret(wheel({ deltaY: 120, wheelDeltaY: -120 })).kind).toBe('pan')
+  })
+
   it('recognizes a pinch at other interface scales', () => {
     // 125% 界面缩放：合成事件的两个值都除以 1.25，仍能认出是捏合
     expect(createWheelInterpreter()(wheel({ ctrlKey: true, deltaY: -8, wheelDeltaY: 96 }))).toMatchObject({ kind: 'zoom', continuous: true })

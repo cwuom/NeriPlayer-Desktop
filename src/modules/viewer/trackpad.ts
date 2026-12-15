@@ -85,11 +85,10 @@ function hasZoomModifier(event: WheelInput): boolean {
 }
 
 /**
- * 是不是捏合合成的 wheel。它带着 ctrlKey，deltaY 很小，wheelDeltaY 却固定是一整格；
- * 按住 Ctrl / ⌘ 滚真滚轮或双指滑动时，两个值成比例
+ * 带 Ctrl / ⌘ 的 wheel 像不像捏合合成的。合成事件的 deltaY 很小，wheelDeltaY 却固定是一整格；
+ * 按住按键滚真滚轮或双指滑动时，两个值成比例
  */
-function isSyntheticPinch(event: WheelInput): boolean {
-  if (!hasZoomModifier(event)) return false
+function looksLikePinch(event: WheelInput): boolean {
   if (event.wheelDeltaY === undefined) return true
   return Math.abs(event.wheelDeltaY) > Math.abs(event.deltaY) * MAX_WHEEL_RATIO
 }
@@ -114,14 +113,22 @@ function scrollIntent(event: WheelInput, device: WheelDevice | null): WheelInten
 /** 每次打开查看器建一个；判断结果在同一次滚动内保持，避免惯性滚动中途从平移变成缩放 */
 export function createWheelInterpreter(): (event: WheelInput) => WheelIntent {
   let device: WheelDevice | null = null
+  let pinching = false
   let lastTime = Number.NEGATIVE_INFINITY
 
   return event => {
-    if (isSyntheticPinch(event)) {
+    if (event.timeStamp - lastTime > SEQUENCE_GAP_MS) {
+      device = null
+      pinching = false
+    }
+    lastTime = event.timeStamp
+    // 快速捏合时浏览器会合并更新，单次 deltaY 可能大到像真滚轮，所以认出捏合后整段都按捏合处理
+    pinching = hasZoomModifier(event) && (pinching || looksLikePinch(event))
+    if (pinching) {
+      device = 'trackpad'
       return { kind: 'zoom', factor: pinchWheelFactor(event.deltaY), continuous: true }
     }
-    device = resolveDevice(event.timeStamp - lastTime > SEQUENCE_GAP_MS ? null : device, event)
-    lastTime = event.timeStamp
+    device = resolveDevice(device, event)
     return scrollIntent(event, device)
   }
 }
