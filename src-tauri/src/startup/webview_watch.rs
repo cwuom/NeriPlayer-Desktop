@@ -1,9 +1,8 @@
-//! 盯住主窗口 WebView2 的子进程。GPU 进程起不来时 Chromium 会让浏览器进程退出，窗口里什么都
-//! 不会画出来；以前要等用户放弃，现在当场切到兼容渲染模式重启，或者说明原因后退出
+//! 盯住 WebView2 的子进程。GPU 进程起不来时 Chromium 会让浏览器进程退出，窗口里什么都
+//! 不会画出来；以前要等用户放弃，现在当场切到兼容渲染模式重启，或者说明原因后退出。
+//! 怎么处理由 `webview_failure` 决定，这里只订阅事件、在出事的 WebView 上执行
 
-use std::sync::Mutex;
-
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2ProcessFailedEventArgs, ICoreWebView2ProcessFailedEventArgs2,
     COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
@@ -16,17 +15,17 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{CoTaskMemPWSTR, ProcessFailedEventHandler};
 use windows_core::Interface;
 
-use super::guard::{self, WebviewFailure, WebviewHealth, WebviewReaction};
-use super::{failure_message, show_failure_dialog, FailureStage};
+use super::guard::{self, WebviewFailure, WebviewReaction};
+use super::webview_failure::{self, FailureContext};
 
-static HEALTH: Mutex<WebviewHealth> = Mutex::new(WebviewHealth::new());
-
+/// 主窗口与桌面歌词等辅助窗口都装上；只有主窗口的失败会切兼容渲染或退出
 pub fn install(app: &AppHandle, window: &WebviewWindow) {
     let handle = app.clone();
+    let label = window.label().to_string();
     let result = window.with_webview(move |webview| {
         // SAFETY: with_webview 的回调在 UI 线程上执行，控制器在窗口存活期间有效
-        let registered =
-            unsafe { webview.controller().CoreWebView2() }.and_then(|core| register(&core, handle));
+        let registered = unsafe { webview.controller().CoreWebView2() }
+            .and_then(|core| register(&core, handle, label));
         if let Err(error) = registered {
             log::warn!(target: "webview", "could not watch WebView2 process failures: {error}");
         }
@@ -37,16 +36,16 @@ pub fn install(app: &AppHandle, window: &WebviewWindow) {
 }
 
 /// 只在 UI 线程上调用（with_webview 的回调里）
-fn register(core: &ICoreWebView2, app: AppHandle) -> windows_core::Result<()> {
+fn register(core: &ICoreWebView2, app: AppHandle, label: String) -> windows_core::Result<()> {
     let mut browser_pid = 0u32;
     // SAFETY: 在 UI 线程上，core 有效
     unsafe {
         let _ = core.BrowserProcessId(&mut browser_pid);
     }
-    log::info!(target: "webview", "WebView2 browser process {browser_pid}");
+    log::info!(target: "webview", "WebView2 browser process {browser_pid} for `{label}`");
     let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
         if let Some(args) = args {
-            on_process_failed(&app, sender, &args, browser_pid);
+            on_process_failed(&app, &label, sender, &args, browser_pid);
         }
         Ok(())
     }));
@@ -103,24 +102,23 @@ fn describe(
 
 fn on_process_failed(
     app: &AppHandle,
+    label: &str,
     sender: Option<ICoreWebView2>,
     args: &ICoreWebView2ProcessFailedEventArgs,
     browser_pid: u32,
 ) {
     let (kind, detail) = describe(args);
     let failure = classify(kind);
-    let ready = guard::is_ready();
-    let reaction = {
-        let mut health = HEALTH
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard::react_to_webview_failure(&mut health, failure, ready, guard::can_recover())
-    };
+    let context = FailureContext::current(label);
+    let reaction = webview_failure::react(label, failure, context);
     log::error!(
         target: "webview",
-        "{detail} (interface ready: {ready}, graphics: {}) -> {reaction:?}",
+        "`{label}`: {detail} (interface ready: {}, graphics: {}) -> {reaction:?}",
+        context.ready,
         guard::describe_active_mode(),
     );
+    let ready = context.ready;
+    webview_failure::pause_if_page_lost(app, label, failure, reaction);
     match reaction {
         WebviewReaction::Ignore => {}
         WebviewReaction::Reload => {
@@ -140,24 +138,9 @@ fn on_process_failed(
                 );
                 app.request_restart();
             } else {
-                give_up(app, &detail, ready);
+                webview_failure::give_up(app, &detail, ready);
             }
         }
-        WebviewReaction::GiveUp => give_up(app, &detail, ready),
+        WebviewReaction::GiveUp => webview_failure::give_up(app, &detail, ready),
     }
-}
-
-/// 兼容渲染下界面也起不来：说明原因与日志位置后退出，不留一个永远空白的窗口
-fn give_up(app: &AppHandle, detail: &str, ready: bool) {
-    guard::record_failure(guard::FailureKind::WebviewProcessFailed, detail);
-    let stage = if ready {
-        FailureStage::Running
-    } else {
-        FailureStage::Startup
-    };
-    show_failure_dialog(failure_message(stage, detail, &crate::logging::log_dir()));
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
-    app.exit(1);
 }

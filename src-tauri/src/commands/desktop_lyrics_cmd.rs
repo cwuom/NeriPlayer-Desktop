@@ -216,6 +216,17 @@ struct LockState {
     /// 每次加锁加一，旧的轮询任务据此退出
     generation: u64,
     hit_region: Option<HitRegion>,
+    /// 歌词页刚（重新）订阅：轮询任务下一轮把光标是否在窗口内再发一次。
+    /// 渲染进程崩溃后页面会重新加载，轮询任务还在、只在状态变化时发事件，
+    /// 新页面不知道光标已经在窗口里，解锁按钮会一直藏着
+    hover_resync: bool,
+}
+
+impl LockState {
+    /// 轮询任务每轮取一次；取走后清零
+    fn take_hover_resync(&mut self) -> bool {
+        std::mem::take(&mut self.hover_resync)
+    }
 }
 
 #[derive(Default)]
@@ -227,6 +238,12 @@ struct DesktopLyricsState {
 }
 
 impl DesktopLyricsState {
+    /// 歌词页挂载时先订阅事件、再取快照：这时让轮询任务补发一次悬停状态
+    fn page_snapshot(&mut self) -> DesktopLyricsFrame {
+        self.lock.hover_resync = true;
+        self.frame.clone()
+    }
+
     fn adopt(&mut self, session_id: String) {
         if self.session_id != session_id {
             self.frame = DesktopLyricsFrame::default();
@@ -472,6 +489,7 @@ pub async fn open_desktop_lyrics(
     }
     if let Some(existing) = app.get_webview_window(WINDOW_LABEL) {
         snapshot().lock().adopt(session_id);
+        crate::startup::webview_failure::revive_if_dead(&existing);
         return existing
             .show()
             .map_err(|error| AppError::Other(error.to_string()));
@@ -497,6 +515,11 @@ pub async fn open_desktop_lyrics(
         log::error!(target: "desktop-lyrics", "window creation failed: {error}");
         error
     })?;
+    // 渲染进程崩溃时就地重新加载，不留一块透明的空白窗口
+    #[cfg(windows)]
+    crate::startup::webview_watch::install(&app, &lyrics_window);
+    #[cfg(target_os = "linux")]
+    crate::startup::webkit_watch::install(&app, &lyrics_window);
     let event_app = app.clone();
     lyrics_window.on_window_event(move |event| match event {
         WindowEvent::Destroyed => {
@@ -580,7 +603,7 @@ pub async fn publish_desktop_lyrics(
 #[tauri::command]
 pub fn get_desktop_lyrics_snapshot(window: WebviewWindow) -> AppResult<DesktopLyricsFrame> {
     require_reader(window.label())?;
-    Ok(snapshot().lock().frame.clone())
+    Ok(snapshot().lock().page_snapshot())
 }
 
 /// 锁定：窗口点击穿透；光标移进窗口时通知歌词窗口显示解锁按钮，落在按钮上时才接收点击
@@ -629,12 +652,12 @@ async fn poll_locked_cursor(app: AppHandle, generation: u64) {
     let mut was_pressed = primary_button_pressed();
     loop {
         tokio::time::sleep(LOCK_POLL).await;
-        let region = {
-            let state = snapshot().lock();
+        let (region, resync) = {
+            let mut state = snapshot().lock();
             if !state.lock.locked || state.lock.generation != generation {
                 break;
             }
-            state.lock.hit_region
+            (state.lock.hit_region, state.lock.take_hover_resync())
         };
         let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
             break;
@@ -652,7 +675,7 @@ async fn poll_locked_cursor(app: AppHandle, generation: u64) {
         let y = cursor.y - f64::from(origin.y);
         let now_inside =
             x >= 0.0 && y >= 0.0 && x < f64::from(size.width) && y < f64::from(size.height);
-        if now_inside != inside {
+        if now_inside != inside || resync {
             inside = now_inside;
             let _ = app.emit_to(
                 WINDOW_LABEL,
@@ -838,6 +861,19 @@ mod tests {
         assert!(state.owns("session-new"));
         assert_eq!(state.retire("native-new"), Some("session-new".into()));
         assert!(!state.owns("session-new"));
+    }
+
+    #[test]
+    fn a_reloaded_page_gets_the_hover_state_again() {
+        let mut state = DesktopLyricsState::default();
+        state.lock.locked = true;
+        assert!(
+            !state.lock.take_hover_resync(),
+            "没有页面重新订阅时只在变化时通知"
+        );
+        let _ = state.page_snapshot();
+        assert!(state.lock.take_hover_resync(), "页面取快照后补发一次");
+        assert!(!state.lock.take_hover_resync(), "只补发一次");
     }
 
     #[test]

@@ -3372,6 +3372,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "webkit2gtk",
  "webview2-com",
  "whoami",
  "windows 0.54.0",

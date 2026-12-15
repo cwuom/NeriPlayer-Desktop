@@ -488,6 +488,12 @@ Troubleshooting does not require global system configuration changes. Record the
 WebKitGTK version, actual environment variables, and `linux-graphics` logs.
 These compatibility strategies do not replace runtime UI validation on the target system.
 
+`src-tauri/src/startup/webkit_watch.rs` listens for `web-process-terminated` on the main and desktop lyrics windows.
+When a web process crashes or exceeds its memory limit, the page is reloaded in place under the rules shared with Windows
+in `startup/webview_failure.rs` (at most 3 times per window within 10 minutes). Losing the main page pauses playback first,
+so the reloaded interface matches the engine. Once the budget is used up, the page reloads the next time the user opens
+the window from the tray or launcher instead of staying blank. Decisions are logged under `webview`.
+
 ---
 
 ### Testing & PR

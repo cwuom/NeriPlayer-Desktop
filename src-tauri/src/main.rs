@@ -140,6 +140,10 @@ fn main() {
             if let Some(win) = app.get_webview_window("main") {
                 neri_player_desktop::startup::webview_watch::install(&handle, &win);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(win) = app.get_webview_window("main") {
+                neri_player_desktop::startup::webkit_watch::install(&handle, &win);
+            }
 
             #[cfg(target_os = "linux")]
             if let Some(quirk) = neri_player_desktop::linux_graphics::apply_nvidia_webkit_workarounds() {
