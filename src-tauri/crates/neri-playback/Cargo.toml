@@ -35,6 +35,9 @@ windows.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # 读取 alsa-lib 设备提示生成可读的输出设备名；版本与 cpal 使用的一致
 alsa.workspace = true
+# 渲染线程的实时调度：直接 sched_setscheduler，或经 RealtimeKit / Flatpak 门户申请
+dbus.workspace = true
+libc.workspace = true
 
 [build-dependencies]
 cc.workspace = true
