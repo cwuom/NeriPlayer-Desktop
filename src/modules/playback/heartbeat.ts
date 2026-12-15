@@ -2,13 +2,15 @@
 // 往哪插、插哪些、关闭时删哪些，以及随机键三档的切换顺序
 import type { TrackInfo } from '@/types/track'
 
-/** 开启心动模式时一次往队列里补多少首 */
 /** 心动会话：是否开启、插进队列的歌。冷启动按「记住播放模式」落盘，轻量模式重建页面时原样接回 */
 export interface HeartbeatSession {
   enabled: boolean
   insertedKeys: string[]
+  /** 还没播到的「下一首播放」，补歌时排在它们后面；只随轻量模式重建带回，不落盘 */
+  pinnedNextKeys?: string[]
 }
 
+/** 开启心动模式时一次往队列里补多少首 */
 export const HEARTBEAT_BATCH_SIZE = 30
 /** 当前歌后面连续的心动歌少于等于这个数时再补一批，免得播到头才去请求 */
 export const HEARTBEAT_REFILL_THRESHOLD = 3

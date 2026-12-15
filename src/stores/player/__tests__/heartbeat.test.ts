@@ -206,8 +206,24 @@ describe('createHeartbeat', () => {
     state.restoreHeartbeatState({ enabled: true, insertedKeys: ['netease:3', 'netease:gone'] })
     await flushPromises()
     expect(state.heartbeatEnabled.value).toBe(true)
-    expect(state.heartbeatSession()).toEqual({ enabled: true, insertedKeys: ['netease:3'] })
+    expect(state.heartbeatSession()).toEqual({ enabled: true, insertedKeys: ['netease:3'], pinnedNextKeys: [] })
     expect(requests).toHaveLength(0)
+  })
+
+  it('keeps a Play Next pick ahead of new recommendations after the page was rebuilt', async () => {
+    const before = setup(['netease:1', 'netease:9', 'netease:2'])
+    before.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
+    before.releaseHeartbeatOwnership(track('netease:9'), { playNext: true })
+    before.releaseHeartbeatOwnership(track('netease:gone'), { playNext: true })
+    const session = before.heartbeatSession()
+    expect(session.pinnedNextKeys).toEqual(['netease:9', 'netease:gone'])
+
+    const after = setup(['netease:1', 'netease:9', 'netease:2'])
+    after.restoreHeartbeatState(session)
+    expect(after.heartbeatSession().pinnedNextKeys).toEqual(['netease:9'])
+    after.isPlaying.value = true
+    await flushPromises()
+    expect(ids(after.queue.value)).toEqual(['netease:1', 'netease:9', 'netease:10', 'netease:11', 'netease:2'])
   })
 
   it('keeps a Play Next pick ahead of a batch that was already in flight', async () => {
