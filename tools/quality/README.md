@@ -60,7 +60,7 @@ pnpm crap   # 先生成 Vitest 覆盖率，再运行 crap_report.py
 
 配置：[`ipc-contract.json`](../../config/quality/ipc-contract.json)
 
-- 每个 `#[tauri::command]` 都必须在 `main.rs` 注册，注册项必须有对应定义，且不得重复
+- 每个 `#[tauri::command]` 都必须在 `ipc_registry.rs` 注册，注册项必须有对应定义，且不得重复
 - 前端以字面量调用的命令名必须已注册
 - 变量形式的调用（如 `invoke(command)`）必须在 `dynamic_invocations` 声明候选，且候选名必须以字面量出现在该文件
 - 转发命令名的封装函数（如 `persistUserData`）登记在 `invoke_wrappers`：调用处的字面量命令名计入引用；`scope: "file"` 只统计定义文件内的调用；只有封装所在文件可以继续转发变量命令名

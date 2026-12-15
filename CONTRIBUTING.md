@@ -241,7 +241,9 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
   - 播放器、AMLL 歌词、菜单、共用交互与工具函数；语言资源在 `src/i18n/`。
   - 分层只能向下依赖：`types → utils → modules → composables / stores / integrations → components → views`。
 - `src-tauri/src/`（应用壳层 `neri-player-desktop`）
-  - `main.rs`、`lib.rs`、`state.rs`：Tauri 应用与共享运行状态，命令注册、窗口、托盘、插件和原生事件。
+  - `main.rs`：组装根，只按顺序接起插件、托管状态、启动步骤、命令注册与运行期事件。
+  - `lib.rs`、`state.rs`：模块入口与共享运行状态；`ipc_registry.rs` 是命令注册表与按窗口放行的 IPC 护栏，
+    `playback_ticker.rs` 推送播放位置、同步媒体会话并检测曲终，`app_lifecycle.rs` 处理窗口与退出事件。
   - `commands/`：按业务划分的 IPC 入口（播放、账号、下载、本地文件、存储、同步、探索、诊断），
     较大的命令模块拆成子目录，例如 `player_cmd/`、`sync_cmd/`、`download_cmd/`、`discover/`。
   - `auth/cookies.rs`、`settings/`、`logging/`：凭据持久化、设置与统一日志。
@@ -256,7 +258,7 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 - `scripts/`、`tools/quality/`、`.github/workflows/`
   - 前端回归、开发启动、FFmpeg 构建、跨端辅助检查、质量门禁与 CI / 发布。
 
-新增 IPC 时，需要实现 `commands/` 入口（业务逻辑放进对应 crate）、在 `main.rs` 的 `generate_handler!` 注册，
+新增 IPC 时，需要实现 `commands/` 入口（业务逻辑放进对应 crate）、在 `ipc_registry.rs` 的 `generate_handler!` 注册，
 并同步前端命令、参数和返回类型；新的 `invoke()` 放在 stores / modules，不放进组件和页面。JavaScript 参数与 Rust / serde 命名保持一致。
 共享状态复用已有 store / module，事件监听随组件或作用域销毁时清理。
 
@@ -375,7 +377,7 @@ Bilibili CC 字幕移植依据 Android PR #575，参考提交 `43cf89ae2e331f80e
 #### 8. 修改窗口、快捷键或系统集成
 
 1. 从 `src/main.ts`、`src/components/TitleBar.vue`、`src/modules/shortcuts/`、
-   `src/integrations/tray.ts` 及对应 Rust 命令 / `main.rs` 追踪生命周期。
+   `src/integrations/tray.ts` 及对应 Rust 命令 / `main.rs`、`app_lifecycle.rs` 追踪生命周期。
 2. 保留单实例、窗口状态、事件清理、IME 输入与全局快捷键边界；不要扩大不必要的 Tauri 权限。
 3. 在实际 WebView 环境检查主窗口、托盘弹窗、桌面歌词、媒体键和退出路径。
    涉及平台分支时，明确记录已验证平台与未验证平台。

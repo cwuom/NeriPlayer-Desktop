@@ -85,7 +85,10 @@ The NetEase comment token also needs a WebView; only the command layer uses it, 
 
 | Path | Responsibility |
 | --- | --- |
-| `main.rs` | Tauri builder, plugins, window events, tray, background event pushes; the single `generate_handler![...]` list |
+| `main.rs` | Composition root: the order of the Tauri builder, plugins, managed state, and startup steps |
+| `ipc_registry.rs` | The single `generate_handler![...]` list and the IPC guard that only admits the main window (desktop lyrics and the tray popup get a few read-only commands) |
+| `playback_ticker.rs` | The 200 ms playback heartbeat: position and level events, SMTC / MPRIS sync, track-end and stall detection |
+| `app_lifecycle.rs` | Run events: close to tray, flush cookies before exit, traffic-light reset, pause rendering while minimized on Windows |
 | `commands/` | `#[tauri::command]` entry points by domain. They convert arguments, fetch state, and map errors; business logic stays in crates |
 | `state.rs` | The single `.manage()`d `AppState`: playback engine, queue, rebuildable HTTP client, cookie jar, login state, Listen Together session, download registry |
 | `auth/cookies.rs` | Credential persistence and migration from the legacy plaintext store |
@@ -161,7 +164,7 @@ None of these checks replace verifying real playback, login, windows, and instal
 ## Common changes
 
 - **New IPC command**: implement it in `src-tauri/src/commands/` with the business logic in the matching crate;
-  register it in `generate_handler!` in `main.rs`; call it from a store or module on the frontend with a
+  register it in `generate_handler!` in `ipc_registry.rs`; call it from a store or module on the frontend with a
   declared return type; run the IPC contract gate.
 - **New domain crate**: create `src-tauri/crates/<name>/` with workspace inheritance in `Cargo.toml`; write a
   README; register its allowed dependencies in `module-boundaries.json`; update the graph in this document.
