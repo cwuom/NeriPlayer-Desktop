@@ -238,7 +238,7 @@ fn main() {
             sync_cmd::initialize_secure_storage(&handle);
 
             // 系统媒体会话 (SMTC / MPRIS) 与每 200ms 的播放心跳；要排在主窗口创建之后
-            neri_player_desktop::playback_ticker::start(app);
+            neri_player_desktop::playback_ticker::start(app)?;
 
             Ok(())
         })

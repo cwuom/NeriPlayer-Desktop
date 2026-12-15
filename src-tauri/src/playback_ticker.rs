@@ -59,22 +59,26 @@ pub(crate) fn classify_playback_finish(
 }
 
 /// 建系统媒体会话并起心跳线程。主窗口要先建好：Windows 的 SMTC 绑在主窗口 HWND 上
-pub fn start(app: &tauri::App) {
+///
+/// 心跳线程起不来时返回错误、让启动失败：没有它前端收不到进度校准和曲终通知，
+/// 播放看起来正常却到曲尾就停住，比直接报启动失败更难排查
+pub fn start(app: &tauri::App) -> std::io::Result<()> {
     let (action_tx, action_rx) = mpsc::channel::<MediaAction>();
     let media_session = MediaSessionController::new(main_window_hwnd(app), action_tx);
     if media_session.is_none() {
         log::warn!(target: "media_session", "系统媒体会话不可用（非致命）");
     }
     let mut ticker = Ticker::new(app.handle().clone(), media_session, action_rx);
-    let spawned = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("playback-ticker".into())
         .spawn(move || loop {
             std::thread::sleep(TICK);
             ticker.tick();
-        });
-    if let Err(error) = spawned {
-        log::error!(target: "player", "playback ticker could not start: {error}");
-    }
+        })
+        .map(drop)
+        .inspect_err(|error| {
+            log::error!(target: "player", "playback ticker could not start: {error}");
+        })
 }
 
 #[cfg(target_os = "windows")]
