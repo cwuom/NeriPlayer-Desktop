@@ -161,6 +161,9 @@ pub struct WindowSnapshot {
     /// 开启“记住长音频进度”时的当前曲目，直接从托盘退出时在这里更新续播位置
     #[serde(default)]
     long_form_track: Option<Value>,
+    /// 前端自动同步没到期的延时任务，原样交给重建的页面接着计时
+    #[serde(default)]
+    sync_deadlines: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -185,24 +188,27 @@ struct Session {
 }
 
 impl Session {
-    /// 只计释放后引擎进度实际推进的时长：暂停、拔出耳机停下的时间不算；
-    /// 倍速播放时进度比墙钟走得快，以墙钟时长为上限。
-    fn listened_ms(&self, position_ms: u64) -> u64 {
+    /// 只计释放后引擎实际在播的时长：暂停、拔出耳机停下的时间不算。
+    /// 页面释放后没有界面能改倍速，进度按当前倍速换算回墙钟时长，再以墙钟时长为上限。
+    fn listened_ms(&self, engine: &EngineState) -> u64 {
         if self.stats.is_none() {
             return 0;
         }
-        advanced_ms(
+        played_ms(
             self.snapshot.playback.position_ms,
-            position_ms,
+            engine.position_ms,
+            engine.speed,
             self.started.elapsed(),
         )
     }
 }
 
-fn advanced_ms(released_at_ms: f64, position_ms: u64, elapsed: Duration) -> u64 {
+fn played_ms(released_at_ms: f64, position_ms: u64, speed: f32, elapsed: Duration) -> u64 {
     let released_at = released_at_ms.max(0.0) as u64;
     let elapsed = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-    position_ms.saturating_sub(released_at).min(elapsed)
+    let advanced = position_ms.saturating_sub(released_at) as f64;
+    let played = (advanced / f64::from(speed.max(0.1))).round() as u64;
+    played.min(elapsed)
 }
 
 /// 释放前那一次播放请求在引擎里的状态；引擎已换成别的请求时 generation 为 None。
@@ -212,6 +218,7 @@ struct EngineState {
     duration_ms: u64,
     is_playing: bool,
     ended: bool,
+    speed: f32,
 }
 
 /// 播放引擎的锁可能被解码线程持有一阵，异步上下文里不直接加锁。
@@ -228,6 +235,7 @@ async fn engine_state(state: &AppState) -> Option<EngineState> {
             duration_ms: player.duration_ms,
             is_playing: player.is_playing,
             ended: player.ended_transition().is_some(),
+            speed: player.speed,
         }
     })
     .await
@@ -444,7 +452,7 @@ pub async fn restore_state(state: &AppState) -> Option<TrayRestore> {
         let same_request = engine.generation.is_some()
             && engine.generation == session.snapshot.playback.generation;
         if same_request {
-            session.listened_ms(engine.position_ms)
+            session.listened_ms(&engine)
         } else {
             0
         }
@@ -486,7 +494,7 @@ impl Session {
         if engine.generation != Some(generation) {
             return;
         }
-        let listened_ms = i64::try_from(self.listened_ms(engine.position_ms)).unwrap_or(i64::MAX);
+        let listened_ms = i64::try_from(self.listened_ms(&engine)).unwrap_or(i64::MAX);
         if self.playback_state.position_ms.is_some() {
             self.playback_state.position_ms = Some(engine.position_ms as f64);
             if let Err(error) = user_data_cmd::save_playback_state(self.playback_state).await {
@@ -627,14 +635,17 @@ mod tests {
     }
 
     #[test]
-    fn listening_counts_only_while_the_engine_advances() {
+    fn listening_counts_only_while_the_engine_plays() {
         let minute = Duration::from_secs(60);
-        assert_eq!(advanced_ms(30_000.0, 90_000, minute), 60_000);
+        assert_eq!(played_ms(30_000.0, 90_000, 1.0, minute), 60_000);
         // 释放后不久拔出耳机暂停，之后的一分钟不计入
-        assert_eq!(advanced_ms(30_000.0, 35_000, minute * 2), 5_000);
-        // 倍速播放按墙钟时长封顶，seek 回退不计负数
-        assert_eq!(advanced_ms(0.0, 120_000, minute), 60_000);
-        assert_eq!(advanced_ms(90_000.0, 10_000, minute), 0);
+        assert_eq!(played_ms(30_000.0, 35_000, 1.0, minute * 2), 5_000);
+        // 0.5 倍速播放一分钟只推进 30 秒，仍按一分钟计
+        assert_eq!(played_ms(0.0, 30_000, 0.5, minute), 60_000);
+        assert_eq!(played_ms(0.0, 120_000, 2.0, minute), 60_000);
+        // 以墙钟时长封顶，seek 回退不计负数
+        assert_eq!(played_ms(0.0, 120_000, 1.0, minute), 60_000);
+        assert_eq!(played_ms(90_000.0, 10_000, 1.0, minute), 0);
     }
 
     #[test]

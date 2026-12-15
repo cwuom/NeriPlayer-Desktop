@@ -6,6 +6,7 @@ import type { TrayWindowSnapshot } from '@/modules/playback/playerState'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { isMacPlatform } from '@/modules/shortcuts/platform'
 import { effectiveShortcuts, toAccelerator } from '@/modules/shortcuts/bindings'
+import type { AutoSyncDeadlines } from '@/modules/sync/autoSyncTimers'
 import { useAuthStore } from '@/stores/auth'
 import { useDownloadStore } from '@/stores/download'
 import { useLanStore } from '@/stores/lan'
@@ -29,6 +30,8 @@ export interface LightweightModeSources {
   view: () => ViewState
   /** 平台听歌记录当前这首已累计的收听，没有开启同步时为 null */
   playHistoryListenedMs: () => number | null
+  /** 自动同步没到期的延时任务。页面释放后计时器随之消失，交给原生端带到重建的页面 */
+  syncDeadlines: () => AutoSyncDeadlines
 }
 
 function globalShortcutActions() {
@@ -86,6 +89,7 @@ async function releaseWindow(sources: LightweightModeSources, cancelled: () => b
     playback: player.trayPlaybackState(),
     msUntilPlayCount: stats.msUntilPlayCount(),
     playHistoryListenedMs: sources.playHistoryListenedMs(),
+    syncDeadlines: sources.syncDeadlines(),
     longFormTrack: settings.rememberLongFormProgress ? player.currentTrack : null,
   }
   await invoke('release_main_window', {

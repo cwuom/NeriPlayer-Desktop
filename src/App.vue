@@ -20,6 +20,7 @@ import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
 import { preloadedUserData } from '@/modules/persistence/userData'
 import { trayPlayHistoryResumeMs } from '@/modules/playback/playerState'
+import { AutoSyncTimers, type AutoSyncTimer } from '@/modules/sync/autoSyncTimers'
 import { syncFrequencyDelayMs, useSyncStore } from '@/stores/sync'
 import { useAuthStore } from '@/stores/auth'
 import { useRecommendStore } from '@/stores/recommend'
@@ -91,9 +92,12 @@ const router = useRouter()
 useUpcomingLyricsPrefetch()
 const trayRestore = preloadedUserData()?.trayRestore
 const isNowPlayingOpen = ref(!!trayRestore?.snapshot.nowPlaying && player.hasPlaybackSession)
+const autoSyncTimers = new AutoSyncTimers(runAutoSync)
+autoSyncTimers.restore(trayRestore?.snapshot.syncDeadlines)
 const lightweightMode = useLightweightMode({
   view: () => ({ route: route.fullPath, nowPlaying: isNowPlayingOpen.value }),
   playHistoryListenedMs,
+  syncDeadlines: () => autoSyncTimers.deadlines(),
 })
 // 静音前的音量，取消静音时还原
 let volumeBeforeMute = 0.5
@@ -253,10 +257,6 @@ const DEBOUNCE_SYNC_MS = 5_000
 // 长音频进度播放时每 15 秒写一次：比写入间隔长，连续播放时不同步，暂停或停下后再同步
 const HISTORY_PROGRESS_SETTLE_MS = 30_000
 const PERIODIC_SYNC_MS = 60 * 60 * 1000
-let debounceSyncTimer: ReturnType<typeof setTimeout> | null = null
-let historyBatchedTimer: ReturnType<typeof setTimeout> | null = null
-let historyProgressTimer: ReturnType<typeof setTimeout> | null = null
-let periodicSyncTimer: ReturnType<typeof setInterval> | null = null
 let unlistenPlaylistChanged: UnlistenFn | null = null
 let unlistenPlaylistUsage: UnlistenFn | null = null
 let unlistenCloseRequested: UnlistenFn | null = null
@@ -304,11 +304,16 @@ function scheduleDebouncedSync() {
     return
   }
 
-  if (debounceSyncTimer) clearTimeout(debounceSyncTimer)
-  debounceSyncTimer = setTimeout(() => {
-    debounceSyncTimer = null
-    void syncStore.syncAuto(true)
-  }, DEBOUNCE_SYNC_MS)
+  autoSyncTimers.reschedule('debounce', DEBOUNCE_SYNC_MS)
+}
+
+function runAutoSync(timer: AutoSyncTimer) {
+  if (timer !== 'periodic') {
+    triggerSilentSync()
+    return
+  }
+  autoSyncTimers.schedule('periodic', PERIODIC_SYNC_MS)
+  void useSyncStore().syncAuto(true)
 }
 
 function refreshOnLaunch() {
@@ -351,27 +356,16 @@ function scheduleHistorySync(event: Event) {
   const delay = syncFrequencyDelayMs(syncStore.syncFrequency)
   if (delay === 0) {
     if (type === 'progress') {
-      if (historyProgressTimer) clearTimeout(historyProgressTimer)
-      historyProgressTimer = setTimeout(() => {
-        historyProgressTimer = null
-        triggerSilentSync()
-      }, HISTORY_PROGRESS_SETTLE_MS)
+      autoSyncTimers.reschedule('historyProgress', HISTORY_PROGRESS_SETTLE_MS)
       return
     }
-    if (historyProgressTimer) {
-      clearTimeout(historyProgressTimer)
-      historyProgressTimer = null
-    }
+    autoSyncTimers.cancel('historyProgress')
     triggerSilentSync()
     return
   }
 
   // 批量窗口从第一条修改开始计时；每次播放都重新计时的话，连续听歌时永远等不到同步
-  if (historyBatchedTimer) return
-  historyBatchedTimer = setTimeout(() => {
-    historyBatchedTimer = null
-    triggerSilentSync()
-  }, delay)
+  autoSyncTimers.schedule('historyBatch', delay)
 }
 
 // 滚动位置保持（UI-009）：.content 是各路由共享的滚动容器，keep-alive 只缓存组件状态、
@@ -643,9 +637,9 @@ onMounted(async () => {
     likedSongs.start(),
   ])
 
-  periodicSyncTimer = setInterval(() => {
-    void syncStore.syncAuto(true)
-  }, PERIODIC_SYNC_MS)
+  // 从托盘重建的页面接着上一个页面的计时；释放期间到期的同步在这里立即补上
+  autoSyncTimers.schedule('periodic', PERIODIC_SYNC_MS)
+  autoSyncTimers.start()
 
   // 账号状态就绪后再接着下上次没下完的任务（解析地址需要登录态）
   void useDownloadStore().resumePendingDownloads().catch(error => appLog.warn('Resume pending downloads failed:', error))
@@ -686,10 +680,7 @@ onUnmounted(() => {
   window.removeEventListener('focus', handleWindowFocus)
   resetFlipState()
   if (nowPlayingMotionTimer) clearTimeout(nowPlayingMotionTimer)
-  if (debounceSyncTimer) clearTimeout(debounceSyncTimer)
-  if (historyBatchedTimer) clearTimeout(historyBatchedTimer)
-  if (historyProgressTimer) clearTimeout(historyProgressTimer)
-  if (periodicSyncTimer) clearInterval(periodicSyncTimer)
+  autoSyncTimers.dispose()
   likedSongs.stop()
   window.removeEventListener(HISTORY_CHANGED_EVENT, scheduleHistorySync)
   if (unlistenPlaylistChanged) unlistenPlaylistChanged()

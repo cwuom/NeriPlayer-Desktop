@@ -61,6 +61,7 @@ describe('lightweight tray mode', () => {
     mode = scope.run(() => useLightweightMode({
       view: () => ({ route: '/library', nowPlaying: false }),
       playHistoryListenedMs: () => playHistory.listenedMs,
+      syncDeadlines: () => ({ historyBatch: 1_234 }),
     }))!
   })
 
@@ -158,13 +159,17 @@ describe('lightweight tray mode', () => {
     expect(invoke).toHaveBeenCalledOnce()
   })
 
-  it('hands platform listening and the long-form track to the native side', async () => {
+  it('hands platform listening, pending syncs and the long-form track to the native side', async () => {
     playHistory.listenedMs = 42_000
     settings.rememberLongFormProgress = true
     mode.enterTray()
     await settle()
     expect(invoke).toHaveBeenCalledWith('release_main_window', expect.objectContaining({
-      snapshot: expect.objectContaining({ playHistoryListenedMs: 42_000, longFormTrack: player.currentTrack }),
+      snapshot: expect.objectContaining({
+        playHistoryListenedMs: 42_000,
+        longFormTrack: player.currentTrack,
+        syncDeadlines: { historyBatch: 1_234 },
+      }),
     }))
   })
 })

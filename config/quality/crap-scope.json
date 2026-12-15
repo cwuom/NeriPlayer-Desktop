@@ -17,6 +17,7 @@
     "src/modules/settings/searchIndex.ts",
     "src/modules/settings/uiScaleRange.ts",
     "src/modules/shortcuts/platform.ts",
+    "src/modules/sync/autoSyncTimers.ts",
     "src/stores/library.ts",
     "src/stores/listenTogether/session.ts",
     "src/stores/playbackStats.ts",

@@ -1,5 +1,6 @@
 import type { RepeatMode, TrackInfo } from '@/types/track'
 import type { AudioInfo } from './playbackAudioInfo'
+import type { AutoSyncDeadlines } from '@/modules/sync/autoSyncTimers'
 
 /** 队列从哪个本地歌单开始播放，以及当时歌单里的歌（按 playlistKey 或 id） */
 export interface LocalPlaylistSourceSnapshot {
@@ -35,6 +36,8 @@ export interface TrayWindowSnapshot {
   msUntilPlayCount: number | null
   /** 平台听歌记录在释放前已累计的收听时长 */
   playHistoryListenedMs: number | null
+  /** 自动同步没到期的延时任务，重建后接着计时 */
+  syncDeadlines: AutoSyncDeadlines
   /** 开启记住长音频进度时的当前曲目，原生端退出前据此写续播位置 */
   longFormTrack: TrackInfo | null
 }
