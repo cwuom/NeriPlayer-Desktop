@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AUDIO_EFFECTS_EDITOR_LAYOUT_KEY, loadAudioEffectsEditorLayout, normalizeAudioEffectsEditorLayout, saveAudioEffectsEditorLayout,
 } from '../editorLayout'
@@ -13,6 +13,11 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe('audio effects editor layout', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(globalThis, 'localStorage')
+  })
+
   it('starts in simple mode with the graphic EQ open', () => {
     expect(loadAudioEffectsEditorLayout(memoryStorage())).toEqual({ mode: 'simple', graphicEqCollapsed: false })
     expect(loadAudioEffectsEditorLayout(null)).toEqual({ mode: 'simple', graphicEqCollapsed: false })
@@ -40,5 +45,26 @@ describe('audio effects editor layout', () => {
     }
     expect(loadAudioEffectsEditorLayout(broken)).toEqual({ mode: 'simple', graphicEqCollapsed: false })
     expect(() => saveAudioEffectsEditorLayout({ mode: 'advanced', graphicEqCollapsed: true }, broken)).not.toThrow()
+  })
+
+  it('uses the page localStorage by default and copes when there is none', () => {
+    expect(loadAudioEffectsEditorLayout()).toEqual({ mode: 'simple', graphicEqCollapsed: false })
+    expect(() => saveAudioEffectsEditorLayout({ mode: 'advanced', graphicEqCollapsed: true })).not.toThrow()
+
+    const storage = memoryStorage()
+    vi.stubGlobal('localStorage', storage)
+    saveAudioEffectsEditorLayout({ mode: 'advanced', graphicEqCollapsed: true })
+    expect(storage.data.has(AUDIO_EFFECTS_EDITOR_LAYOUT_KEY)).toBe(true)
+    expect(loadAudioEffectsEditorLayout()).toEqual({ mode: 'advanced', graphicEqCollapsed: true })
+  })
+
+  it('falls back to defaults when touching localStorage itself throws', () => {
+    // 隐私模式下读 window.localStorage 这个属性就会抛 SecurityError
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get: () => { throw new Error('SecurityError') },
+    })
+    expect(loadAudioEffectsEditorLayout()).toEqual({ mode: 'simple', graphicEqCollapsed: false })
+    expect(() => saveAudioEffectsEditorLayout({ mode: 'advanced', graphicEqCollapsed: true })).not.toThrow()
   })
 })
