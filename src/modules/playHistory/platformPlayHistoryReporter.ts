@@ -142,6 +142,14 @@ class Lane {
     if (!songChanged) events.push(...this.tracker.onProgress(positionMs))
     return events
   }
+
+  listenedMs(): number {
+    return this.tracker.listenedSoFar()
+  }
+
+  resume(listenedMs: number): void {
+    this.tracker.addListened(listenedMs)
+  }
 }
 
 export interface PlatformPlayHistoryReporterOptions {
@@ -210,6 +218,21 @@ export class PlatformPlayHistoryReporter {
     // 每条计时线只处理自己平台的歌曲，两个平台都开启时同一首歌不会重复上报
     netease.forEach(event => this.dispatchNetease(event))
     bili.forEach(event => this.dispatchBili(event))
+  }
+
+  /** 轻量模式释放页面前交给原生端暂存；同一首歌只属于一个平台，取开启的计时线里最长的一条 */
+  listenedMs(): number | null {
+    const lanes = this.enabledPlatforms().map(platform => this.lanes[platform].listenedMs())
+    return lanes.length ? Math.max(...lanes) : null
+  }
+
+  /** 页面重建后接回当前这首在释放前和释放期间的收听，曲终时照常判断是否上报 */
+  resumeListening(listenedMs: number): void {
+    for (const platform of this.enabledPlatforms()) this.lanes[platform].resume(listenedMs)
+  }
+
+  private enabledPlatforms(): Platform[] {
+    return this.closed ? [] : PLATFORMS.filter(platform => this.flags[platform])
   }
 
   /** 开关全部关闭时调用：正在等待的请求和排队中的请求都直接放弃（对齐 Android 取消消费者协程） */

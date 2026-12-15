@@ -49,7 +49,8 @@ const MAX_TRAY_COVER_URL_CHARS = 1_000_000
 export interface TrayBridgeOptions {
   openNowPlaying: () => void
   onShow: () => void
-  onShortcut: (action: ShortcutActionId) => void
+  /** 页面释放期间按下、由原生端补发的全局快捷键；pressedAt 为按下时的 Unix 毫秒 */
+  onShortcut: (action: ShortcutActionId, pressedAt: number) => void
   /** 退出前的落盘（播放状态、统计） */
   flushBeforeQuit: () => Promise<unknown>
 }
@@ -208,7 +209,10 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
 
   void Promise.all([
     listen('tray:shown', () => options.onShow()),
-    listen<ShortcutActionId>('tray:shortcut', ({ payload }) => options.onShortcut(payload)),
+    listen<{ action: ShortcutActionId; pressedAt: number }>(
+      'tray:shortcut',
+      ({ payload }) => options.onShortcut(payload.action, payload.pressedAt),
+    ),
     listen('tray:open-now-playing', () => {
       if (player.hasPlaybackSession) options.openNowPlaying()
     }),

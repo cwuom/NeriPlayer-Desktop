@@ -24,6 +24,16 @@ const log = createLogger('shortcuts')
 export const systemShortcutFailures = ref<ShortcutActionId[]>([])
 
 let generation = 0
+// 本页面接管系统快捷键的时间：此后插件把按键交给本页面注册的回调
+let ownedSince: number | null = null
+
+/**
+ * 从托盘重建页面时，原生端会补发页面就绪前按下的快捷键。
+ * 按下时本页面已经接管的那份已由页面回调执行过，不再重复执行
+ */
+export function pressReachedPageShortcuts(pressedAt: number): boolean {
+  return ownedSince !== null && pressedAt >= ownedSince
+}
 
 /// 全局鼠标键事件名，与 Rust 侧 mouse_hook 保持一致
 const MOUSE_EVENT = 'shortcut:mouse-button'
@@ -51,6 +61,7 @@ export async function applySystemShortcuts(
     log.warn('unregister global shortcuts failed:', error)
   }
   if (current !== generation) return
+  ownedSince ??= Date.now()
   if (!enabled) {
     systemShortcutFailures.value = []
     await applyGlobalMouseShortcuts(bindings, false)

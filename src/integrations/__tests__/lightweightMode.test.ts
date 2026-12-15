@@ -7,16 +7,21 @@ const settings = reactive({
   closeToTray: true,
   lightweightMode: true,
   globalShortcutsEnabled: false,
+  rememberLongFormProgress: false,
   persistNow: vi.fn(),
 })
 const player = reactive({
   isLoadingAudio: false,
   sleepTimerMode: null,
   heartbeatSearching: false,
+  pageNeeded: false,
+  currentTrack: { id: 'podcast', durationMs: 3_600_000 },
+  needsPageForPlayback(): boolean { return this.pageNeeded },
   playbackGenerationFloor: () => 7,
   trayPlaybackState: () => ({ generation: 7 }),
   flushForTray: vi.fn(),
 })
+const playHistory = { listenedMs: null as number | null }
 const downloads = reactive({ runningDownloadCount: 0 })
 const stats = {
   flushFinal: vi.fn(),
@@ -47,10 +52,16 @@ describe('lightweight tray mode', () => {
     settings.closeToTray = true
     settings.lightweightMode = true
     settings.persistNow.mockResolvedValue(true)
+    settings.rememberLongFormProgress = false
     player.flushForTray.mockResolvedValue({ queue: null })
+    player.pageNeeded = false
+    playHistory.listenedMs = null
     downloads.runningDownloadCount = 0
     scope = effectScope()
-    mode = scope.run(() => useLightweightMode(() => ({ route: '/library', nowPlaying: false })))!
+    mode = scope.run(() => useLightweightMode({
+      view: () => ({ route: '/library', nowPlaying: false }),
+      playHistoryListenedMs: () => playHistory.listenedMs,
+    }))!
   })
 
   afterEach(() => {
@@ -111,10 +122,49 @@ describe('lightweight tray mode', () => {
     mode.enterTray()
     await settle()
     mode.cancelRelease()
-    await nextTick()
+    await vi.advanceTimersByTimeAsync(120_000)
     player.flushForTray.mockResolvedValueOnce(null)
     mode.enterTray()
     await settle()
     expect(invoke).not.toHaveBeenCalled()
+    mode.cancelRelease()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('retries with a growing delay after a failed save', async () => {
+    settings.persistNow.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+    mode.enterTray()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(750)
+    expect(settings.persistNow).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(settings.persistNow).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settings.persistNow).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(invoke).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the page while the startup watchdog or Bilibili skipping still need it', async () => {
+    player.pageNeeded = true
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    player.pageNeeded = false
+    await settle()
+    expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('hands platform listening and the long-form track to the native side', async () => {
+    playHistory.listenedMs = 42_000
+    settings.rememberLongFormProgress = true
+    mode.enterTray()
+    await settle()
+    expect(invoke).toHaveBeenCalledWith('release_main_window', expect.objectContaining({
+      snapshot: expect.objectContaining({ playHistoryListenedMs: 42_000, longFormTrack: player.currentTrack }),
+    }))
   })
 })

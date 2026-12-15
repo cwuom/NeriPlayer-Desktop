@@ -1,0 +1,159 @@
+// 轻量模式：主页面释放前交出播放会话，从托盘重建后接回仍在播放的原生引擎
+import type { Ref } from 'vue'
+import { preloadedUserData } from '@/modules/persistence/userData'
+import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
+import { biliAutoSkipMayApply, type BiliVideoSkipRule, type BiliVideoSkipTarget } from '@/modules/playback/biliVideoSkip'
+import { loadedPlaybackTrackKey as playbackTrackKey } from '@/modules/playback/playbackRequest'
+import type { LocalPlaylistSourceSnapshot, TrayPlaybackState, TrayRestore } from '@/modules/playback/playerState'
+import type { TrackInfo } from '@/types/track'
+import type { PlayerCoreState } from './types'
+
+export interface LoadedPlaybackSource {
+  downloadPath: string | null
+  resolvedAt: number
+}
+
+/** 播放请求代次与已装载的来源由 store 的闭包变量持有，这里只经访问器读写 */
+export interface TrayRequestAccess {
+  token: () => number
+  loadedToken: () => number
+  needsReload: () => boolean
+  source: () => LoadedPlaybackSource
+  markNeedsReload: () => void
+  /** 接回原引擎：之后的位置、曲终和 seek 都沿用原请求代次 */
+  adopt: (generation: number, source: LoadedPlaybackSource) => void
+}
+
+export interface TrayHandoffContext extends PlayerCoreState {
+  audioInfo: Ref<AudioInfo | null>
+  isPlayingFromDownload: Ref<boolean>
+  isPlayingFromCache: Ref<boolean>
+  currentStreamUrl: Ref<string | null>
+  loadedPlaybackTrackKey: Ref<string | null>
+  currentBiliVideoSkipTarget: Ref<BiliVideoSkipTarget | null>
+  /** 起播看门狗还在等进度 */
+  startupPending: Readonly<Ref<boolean>>
+  biliSkipRules: () => readonly BiliVideoSkipRule[]
+  request: TrayRequestAccess
+  localPlaylistSource: {
+    snapshot: () => LocalPlaylistSourceSnapshot | null
+    restore: (saved: LocalPlaylistSourceSnapshot | null) => void
+  }
+  currentRenderedPosition: () => number
+  setRenderedPosition: (position: number) => number
+  startInterpolationFromRenderedPosition: () => void
+  pendingReplayIndex: () => number
+  insertQueueNext: (track: TrackInfo) => void
+  setResolvedStreamUrls: (urls: string[]) => void
+  prepareBiliVideoSkipTrack: (track: TrackInfo, generation: number) => void
+  readPlaybackAudioInfo: (generation: number) => void
+  applyPersistedSettings: () => Promise<void>
+}
+
+export function createTrayHandoff(ctx: TrayHandoffContext) {
+  const { queue, queueIndex, currentTrack, request } = ctx
+
+  /** 当前曲目已不在队列的当前槽位上（清空队列、删掉当前项后它仍在播放），数据库里找不回它 */
+  function detachedTrack(): TrackInfo | null {
+    const track = currentTrack.value
+    if (!track) return null
+    const slot = queue.value[queueIndex.value]
+    return slot && playbackTrackKey(slot) === playbackTrackKey(track) ? null : track
+  }
+
+  function trayPlaybackState(): TrayPlaybackState {
+    const track = currentTrack.value
+    const loaded = !request.needsReload() && request.loadedToken() === request.token()
+    const source = request.source()
+    return {
+      trackKey: track && playbackTrackKey(track),
+      detachedTrack: detachedTrack(),
+      generation: loaded ? request.token() : null,
+      positionMs: ctx.currentRenderedPosition(),
+      repeatMode: ctx.repeatMode.value,
+      shuffleEnabled: ctx.shuffleEnabled.value,
+      shuffleBag: ctx.shuffleBag.value,
+      shuffleHistory: ctx.shuffleHistory.value,
+      shuffleFuture: ctx.shuffleFuture.value,
+      replayCurrentNext: ctx.pendingReplayIndex() >= 0,
+      audioInfo: ctx.audioInfo.value,
+      downloadPath: source.downloadPath,
+      fromCache: ctx.isPlayingFromCache.value,
+      streamUrl: ctx.currentStreamUrl.value,
+      resolvedAt: source.resolvedAt,
+      localPlaylistSource: ctx.localPlaylistSource.snapshot(),
+    }
+  }
+
+  /**
+   * 起播看门狗和 B 站自动跳过都由页面里的计时器、进度回调执行，原生端不会在那些时刻唤醒页面；
+   * 它们生效期间页面不能释放
+   */
+  function needsPageForPlayback(): boolean {
+    if (ctx.startupPending.value) return true
+    const track = currentTrack.value
+    return !!track && biliAutoSkipMayApply(
+      track, ctx.biliSkipRules(), ctx.currentBiliVideoSkipTarget.value, ctx.settings.biliSponsorBlockEnabled,
+    )
+  }
+
+  function restoreDetachedTrack(saved: TrayPlaybackState) {
+    if (!saved.detachedTrack) return
+    currentTrack.value = saved.detachedTrack
+    queueIndex.value = -1
+    ctx.hasPlaybackSession.value = true
+    request.markNeedsReload()
+  }
+
+  function restoreQueueOrder(saved: TrayPlaybackState) {
+    ctx.repeatMode.value = saved.repeatMode
+    ctx.shuffleEnabled.value = saved.shuffleEnabled
+    ctx.shuffleBag.value = saved.shuffleBag
+    ctx.shuffleHistory.value = saved.shuffleHistory
+    ctx.shuffleFuture.value = saved.shuffleFuture
+    ctx.localPlaylistSource.restore(saved.localPlaylistSource)
+    if (saved.replayCurrentNext && currentTrack.value) ctx.insertQueueNext(currentTrack.value)
+  }
+
+  function adoptEngine(track: TrackInfo, generation: number, restore: TrayRestore) {
+    const saved = restore.snapshot.playback
+    request.adopt(generation, { downloadPath: saved.downloadPath, resolvedAt: saved.resolvedAt })
+    ctx.loadedPlaybackTrackKey.value = saved.trackKey
+    ctx.isPlayingFromDownload.value = !!saved.downloadPath
+    ctx.isPlayingFromCache.value = saved.fromCache
+    ctx.currentStreamUrl.value = saved.streamUrl
+    if (saved.streamUrl) ctx.setResolvedStreamUrls([saved.streamUrl])
+    ctx.audioInfo.value = saved.audioInfo
+    ctx.durationMs.value = restore.durationMs || track.durationMs
+    ctx.setRenderedPosition(restore.positionMs)
+    // 引擎标记曲终时已停止输出，前端仍需接收最后一次曲终通知来推进队列。
+    ctx.isPlaying.value = restore.isPlaying || restore.ended
+    if (restore.isPlaying) ctx.startInterpolationFromRenderedPosition()
+    ctx.prepareBiliVideoSkipTrack(track, generation)
+    if (!saved.audioInfo) ctx.readPlaybackAudioInfo(generation)
+  }
+
+  function restoreTrayPlayback(restore: TrayRestore) {
+    const saved = restore.snapshot.playback
+    restoreDetachedTrack(saved)
+    const track = currentTrack.value
+    if (saved.trackKey !== (track && playbackTrackKey(track))) return
+    restoreQueueOrder(saved)
+    if (!track) return
+    const generation = saved.generation
+    if (generation === null || generation !== restore.loadedGeneration) {
+      ctx.setRenderedPosition(saved.positionMs)
+      return
+    }
+    adoptEngine(track, generation, restore)
+  }
+
+  /** 从托盘重建的页面接回原引擎；冷启动照常应用持久化的音效与播放设置 */
+  function restoreOnStartup() {
+    const restore = preloadedUserData()?.trayRestore
+    if (restore) restoreTrayPlayback(restore)
+    else void ctx.applyPersistedSettings()
+  }
+
+  return { trayPlaybackState, needsPageForPlayback, restoreOnStartup }
+}

@@ -14,10 +14,21 @@ pub const LABEL: &str = "main";
 /// 失败那次起来的浏览器进程可能还拿着数据目录里的文件，挪目录前最多等这么久
 const PROFILE_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROFILE_RELEASE_POLL: Duration = Duration::from_millis(250);
+const MISSING_CONFIG: &str = "the main window is missing from tauri.conf.json";
 
 /// 在 setup 钩子最前面调用，之后 `get_webview_window("main")` 才拿得到窗口。
 /// 建不起来且自救无望时弹出说明并结束进程，不会返回
 pub fn create(app: &App) {
+    // 配置缺失不是 WebView2 故障，重试、重置数据目录都无济于事
+    if !app
+        .config()
+        .app
+        .windows
+        .iter()
+        .any(|window| window.label == LABEL)
+    {
+        give_up(app, MISSING_CONFIG, &RecoveryPlan::new(false, false));
+    }
     let mut plan = RecoveryPlan::new(
         cfg!(windows) && guard::profile_reset_allowed(),
         guard::can_recover(),
@@ -60,7 +71,7 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
         .windows
         .iter()
         .find(|window| window.label == LABEL)
-        .ok_or("the main window is missing from tauri.conf.json")?;
+        .ok_or(MISSING_CONFIG)?;
     let window = WebviewWindowBuilder::from_config(app, config)
         .and_then(|builder| builder.build())
         .map_err(|error| error.to_string())?;

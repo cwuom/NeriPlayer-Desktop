@@ -55,16 +55,34 @@ export function subscribePlayHistoryAccountChanges(
   return () => target.removeEventListener(AUTH_CHANGED_EVENT, handle)
 }
 
-/** 返回值停止同步，放弃排队和在途的上报 */
-export function installPlatformPlayHistorySync(): () => void {
+let activeReporter: PlatformPlayHistoryReporter | null = null
+
+/** 轻量模式释放页面前读取当前这首已累计的收听，没有开启同步时为 null */
+export function playHistoryListenedMs(): number | null {
+  return activeReporter?.listenedMs() ?? null
+}
+
+/**
+ * 返回值停止同步，放弃排队和在途的上报。
+ * @param resumeListenedMs 从托盘重建页面时，当前这首在释放前和释放期间已听的时长
+ */
+export function installPlatformPlayHistorySync(resumeListenedMs = 0): () => void {
   const settings = useSettingsStore()
   const player = usePlayerStore()
-  return watchPlatformPlayHistory(
+  const stop = watchPlatformPlayHistory(
     {
       flags: () => ({ netease: settings.neteasePlayHistorySyncEnabled, bili: settings.biliPlayHistorySyncEnabled }),
       player: () => playHistoryPlayerState(player),
       accountChanges: listener => subscribePlayHistoryAccountChanges(listener),
     },
-    () => new PlatformPlayHistoryReporter({ port: playHistoryPort, songKey: track => `${track.source ?? ''}:${track.id}` }),
+    () => (activeReporter = new PlatformPlayHistoryReporter({
+      port: playHistoryPort,
+      songKey: track => `${track.source ?? ''}:${track.id}`,
+    })),
   )
+  activeReporter?.resumeListening(resumeListenedMs)
+  return () => {
+    stop()
+    activeReporter = null
+  }
 }

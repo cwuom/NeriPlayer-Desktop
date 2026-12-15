@@ -178,6 +178,21 @@ export function intervalsForBiliVideoSkipPlayback(
   return matched && !matched.isDeleted ? matched.intervals : []
 }
 
+/**
+ * 这首 B 站视频播放中可能自动跳过：有自定义区间，或开着社区片段（片段异步加载，按开关保守判断）。
+ * 两者都由前端的进度回调执行，生效期间轻量模式不能释放页面
+ */
+export function biliAutoSkipMayApply(
+  track: SkipTrack,
+  rules: readonly BiliVideoSkipRule[],
+  target: BiliVideoSkipTarget | null,
+  sponsorBlockEnabled: boolean,
+): boolean {
+  if (!isBiliVideoSkipTrack(track)) return false
+  if (sponsorBlockEnabled) return true
+  return intervalsForBiliVideoSkipPlayback(rules, target, resolveBiliVideoSkipCid(track), resolveBiliVideoSkipBvid(track)).length > 0
+}
+
 export class BiliVideoSkipTracker {
   private skippedIntervals = new Set<string>()
   private lastPositionMs: number | null = null

@@ -7,16 +7,19 @@ import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, displayAlbum } from '@/stores/player'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
 import { installGlobalShortcuts, runShortcutAction, type ShortcutActions } from '@/modules/shortcuts/globalShortcuts'
-import { applySystemShortcuts, clearSystemShortcuts, listenGlobalMouseShortcuts } from '@/modules/shortcuts/systemShortcuts'
+import {
+  applySystemShortcuts, clearSystemShortcuts, listenGlobalMouseShortcuts, pressReachedPageShortcuts,
+} from '@/modules/shortcuts/systemShortcuts'
 import { detectPlatform } from '@/utils/platform'
 import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge, quitApp } from '@/integrations/tray'
-import { installPlatformPlayHistorySync } from '@/integrations/platformPlayHistory'
+import { installPlatformPlayHistorySync, playHistoryListenedMs } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
 import { preloadedUserData } from '@/modules/persistence/userData'
+import { trayPlayHistoryResumeMs } from '@/modules/playback/playerState'
 import { syncFrequencyDelayMs, useSyncStore } from '@/stores/sync'
 import { useAuthStore } from '@/stores/auth'
 import { useRecommendStore } from '@/stores/recommend'
@@ -88,10 +91,10 @@ const router = useRouter()
 useUpcomingLyricsPrefetch()
 const trayRestore = preloadedUserData()?.trayRestore
 const isNowPlayingOpen = ref(!!trayRestore?.snapshot.nowPlaying && player.hasPlaybackSession)
-const lightweightMode = useLightweightMode(() => ({
-  route: route.fullPath,
-  nowPlaying: isNowPlayingOpen.value,
-}))
+const lightweightMode = useLightweightMode({
+  view: () => ({ route: route.fullPath, nowPlaying: isNowPlayingOpen.value }),
+  playHistoryListenedMs,
+})
 // 静音前的音量，取消静音时还原
 let volumeBeforeMute = 0.5
 let uninstallShortcuts: (() => void) | null = null
@@ -308,6 +311,23 @@ function scheduleDebouncedSync() {
   }, DEBOUNCE_SYNC_MS)
 }
 
+function refreshOnLaunch() {
+  // 自动同步（配置开启且已配置），静默模式
+  void useSyncStore().syncAuto(true)
+
+  // 云端歌单先用上次的缓存显示，这里在后台按已登录的账号各刷新一份，进音乐库时就是新的。
+  // 关了国际化就没有 YouTube 入口，不去请求它
+  const authStore = useAuthStore()
+  const recommend = useRecommendStore()
+  const prefetched = settingsStore.internationalizationEnabled
+    ? ['netease', 'bilibili', 'youtube'] as const
+    : ['netease', 'bilibili'] as const
+  for (const platform of prefetched) {
+    if (authStore[platform].loggedIn) void recommend.ensureUserPlaylists(platform, { quiet: true })
+  }
+  if (authStore.netease.loggedIn) void recommend.ensureUserAlbums({ quiet: true })
+}
+
 function triggerSilentSync() {
   const syncStore = useSyncStore()
   if (syncStore.isSyncing) {
@@ -479,10 +499,12 @@ onMounted(async () => {
   window.addEventListener('pagehide', handleBeforeUnload)
   // 播放统计和媒体键在首曲之前接入，托盘也可以启动刚恢复的队列
   usePlaybackStatsStore().attach(trayRestore)
-  uninstallPlayHistorySync = installPlatformPlayHistorySync()
+  uninstallPlayHistorySync = installPlatformPlayHistorySync(
+    trayPlayHistoryResumeMs(trayRestore, player.loadedPlaybackTrackKey),
+  )
   if (isTauri()) player.initEvents()
-  // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络
-  if (isTauri()) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)
+  // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络；从托盘重建页面不是新的启动
+  if (isTauri() && !trayRestore) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)
   // Rust 配置是启动后的规范来源，本地影子只负责首屏快速显示
   const shortcutActions: ShortcutActions = {
     togglePlay: () => void player.togglePlayPause(),
@@ -556,7 +578,9 @@ onMounted(async () => {
   uninstallTray = installTrayBridge({
     openNowPlaying: () => void openNowPlaying(),
     onShow: lightweightMode.cancelRelease,
-    onShortcut: action => runShortcutAction(action, shortcutActions),
+    onShortcut: (action, pressedAt) => {
+      if (!pressReachedPageShortcuts(pressedAt)) runShortcutAction(action, shortcutActions)
+    },
     flushBeforeQuit: flushBeforeExit,
   })
   try {
@@ -623,22 +647,11 @@ onMounted(async () => {
     void syncStore.syncAuto(true)
   }, PERIODIC_SYNC_MS)
 
-  // 自动同步（配置开启且已配置），静默模式
-  void syncStore.syncAuto(true)
-
   // 账号状态就绪后再接着下上次没下完的任务（解析地址需要登录态）
   void useDownloadStore().resumePendingDownloads().catch(error => appLog.warn('Resume pending downloads failed:', error))
 
-  // 云端歌单先用上次的缓存显示，这里在后台按已登录的账号各刷新一份，进音乐库时就是新的。
-  // 关了国际化就没有 YouTube 入口，不去请求它
-  const recommend = useRecommendStore()
-  const prefetched = settingsStore.internationalizationEnabled
-    ? ['netease', 'bilibili', 'youtube'] as const
-    : ['netease', 'bilibili'] as const
-  for (const platform of prefetched) {
-    if (authStore[platform].loggedIn) void recommend.ensureUserPlaylists(platform, { quiet: true })
-  }
-  if (authStore.netease.loggedIn) void recommend.ensureUserAlbums({ quiet: true })
+  // 轻量模式下切歌、媒体键都会重建页面，启动时的同步和预取只在真正启动时跑一次
+  if (!trayRestore) refreshOnLaunch()
 
   // 监听后端 playlists-changed 事件，防抖触发自动同步；同步自己写回的歌单带 "sync" 标记，不再触发
   unlistenPlaylistChanged = await listen<string | null>('playlists-changed', (event) => {

@@ -365,6 +365,32 @@ describe('PlatformPlayHistoryReporter', () => {
     expect(port.ended).toEqual([['netease', 1]])
   })
 
+  it('hands the listening of the current song across a released page', async () => {
+    const before = reporter({ netease: true })
+    play(before, netease(1), 20_000)
+    const carried = before.listenedMs()
+    expect(carried).toBe(20_000)
+    before.close()
+    expect(before.listenedMs()).toBeNull()
+
+    // 重建的页面从释放时的位置接着走，托盘里又听了 15 秒
+    const after = reporter({ netease: true })
+    after.onPlayerState(netease(1), true, 35_000)
+    after.resumeListening(carried! + 15_000)
+    elapsed += 5_000
+    after.onPlayerState(netease(1), true, 40_000)
+    after.onPlayerState(netease(2), true, 0)
+    await after.idle()
+
+    expect(scrobbled()).toEqual([[1, 40]])
+  })
+
+  it('has nothing to hand over while every platform is off', () => {
+    const target = reporter({})
+    target.resumeListening(60_000)
+    expect(target.listenedMs()).toBeNull()
+  })
+
   it('listening before a platform is enabled is not reported after enabling it', async () => {
     const target = reporter({ bili: true })
     play(target, netease(1), 90_000)

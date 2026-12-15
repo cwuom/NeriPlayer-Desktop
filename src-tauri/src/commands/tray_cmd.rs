@@ -721,13 +721,17 @@ fn toggle_popup(app: &AppHandle, anchor: PhysicalPosition<f64>) {
         let Some(runtime) = guard.as_mut() else {
             return;
         };
+        let just_hidden = runtime
+            .popup_hidden_at
+            .is_some_and(|at| at.elapsed() < REOPEN_GUARD);
+        // 轻量模式下失焦隐藏会顺带销毁面板；这次点击本意是关掉它，不再新建
+        if window.is_none() && just_hidden {
+            return;
+        }
         if window.is_none() || !runtime.popup_ready {
             // 页面就绪后在最后一次右键的位置弹出
             runtime.popup_anchor = Some(anchor);
         }
-        let just_hidden = runtime
-            .popup_hidden_at
-            .is_some_and(|at| at.elapsed() < REOPEN_GUARD);
         (runtime.popup_ready, just_hidden)
     };
     let Some(window) = window.filter(|_| ready) else {

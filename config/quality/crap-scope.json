@@ -22,6 +22,7 @@
     "src/stores/playbackStats.ts",
     "src/stores/player/pauseGuard.ts",
     "src/stores/player/sleepTimer.ts",
+    "src/stores/player/trayHandoff.ts",
     "src/stores/searchHistory.ts",
     "src/stores/toast.ts",
     "src/utils/bilibiliCover.ts",
@@ -38,5 +39,5 @@
     "src/utils/themeColor.ts",
     "src/utils/timeFormat.ts"
   ],
-  "unscoped_failure_baseline": 636
+  "unscoped_failure_baseline": 634
 }

@@ -64,7 +64,7 @@ async fn blocking<T: Send + 'static>(
 #[tauri::command]
 pub async fn load_user_data_snapshot(state: State<'_, AppState>) -> AppResult<UserDataSnapshot> {
     let mut snapshot = blocking(snapshot_from).await?;
-    snapshot.tray_restore = super::tray_cmd::lightweight::restore_state(&state);
+    snapshot.tray_restore = super::tray_cmd::lightweight::restore_state(&state).await;
     Ok(snapshot)
 }
 

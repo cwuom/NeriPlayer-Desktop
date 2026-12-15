@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { resolvePlaybackQueueStartIndex } from '@/modules/playback/playbackQueue'
 import { buildQueueDisplayOrder } from '@/modules/playback/queueDisplayOrder'
+import type { LocalPlaylistSourceSnapshot } from '@/modules/playback/playerState'
 import { createLogger } from '@/utils/logger'
 import type { RepeatMode, TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
@@ -233,6 +234,15 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     return localPlaylistSource?.members.has(localPlaylistMemberKey(track)) ? localPlaylistSource.id : null
   }
 
+  /** 轻量模式释放页面时带走来源歌单，重建后歌单播放次数照常计入 */
+  const localPlaylistSourceAccess = {
+    snapshot: (): LocalPlaylistSourceSnapshot | null =>
+      localPlaylistSource && { id: localPlaylistSource.id, members: [...localPlaylistSource.members] },
+    restore: (saved: LocalPlaylistSourceSnapshot | null) => {
+      localPlaylistSource = saved && { id: saved.id, members: new Set(saved.members) }
+    },
+  }
+
   /** @param localPlaylistId 从本地歌单开始播放时传入，用于歌单播放统计 */
   function playAll(
     tracks: TrackInfo[],
@@ -388,7 +398,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
   return {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
     toggleRepeatMode, playMode, cyclePlayMode, applyListenTogetherPlaybackMode, localPlaylistIdFor,
-    playAll, shufflePlay, playQueueItem, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
+    localPlaylistSourceAccess, playAll, shufflePlay, playQueueItem, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
   }
 }
 

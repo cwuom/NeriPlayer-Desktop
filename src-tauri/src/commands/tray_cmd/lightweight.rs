@@ -2,8 +2,8 @@
 //! destroy 只投递销毁请求，收到 Destroyed 后才能再次使用同一个窗口标签。
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -13,12 +13,21 @@ use tauri_plugin_global_shortcut::Shortcut;
 
 use super::{is_available, QUITTING};
 use crate::commands::{desktop_lyrics_cmd, stats_cmd, user_data_cmd};
-use crate::startup::main_window;
+use crate::startup::{main_window, MAIN_WINDOW_REVEAL_TIMEOUT};
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
 use neri_library::library::playback_queue::PlaybackStateInput;
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+/// 每次重建加一。页面一直没报就绪时，超时兜底只处理自己那一次重建。
+static RESTORE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// 标题栏中点向下取样的距离：落在某个显示器的工作区内，用户才拖得动窗口。
+const TITLE_BAR_PROBE_PX: i64 = 16;
+/// 与前端 longFormProgress 一致：15 分钟以上的内容记住进度，接近片尾记 0，太靠前不记。
+const LONG_FORM_MIN_DURATION_MS: u64 = 15 * 60 * 1000;
+const LONG_FORM_MIN_RESUME_MS: u64 = 5_000;
+const LONG_FORM_COMPLETION_TOLERANCE_MS: u64 = 30_000;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Phase {
@@ -70,25 +79,72 @@ struct Bounds {
 }
 
 impl Bounds {
+    /// 最小化时系统把窗口移到屏幕外，最大化时读到的是铺满屏幕的尺寸，两者都不是还原尺寸。
+    /// 最大化仍记下位置，新窗口先回到原来的显示器再最大化。
     fn capture(window: &WebviewWindow) -> Self {
+        let minimized = window.is_minimized().unwrap_or(false);
+        let maximized = window.is_maximized().unwrap_or(false);
         Self {
-            position: window.outer_position().ok(),
-            size: window.inner_size().ok(),
-            maximized: window.is_maximized().unwrap_or(false),
+            position: window.outer_position().ok().filter(|_| !minimized),
+            size: window
+                .inner_size()
+                .ok()
+                .filter(|_| !minimized && !maximized),
+            maximized,
         }
     }
 
     fn apply(self, window: &WebviewWindow) {
-        if let Some(position) = self.position {
-            let _ = window.set_position(position);
-        }
         if let Some(size) = self.size {
             let _ = window.set_size(size);
+        }
+        if let Some(position) = self.position {
+            // 释放期间显示器可能被拔掉或改了排布，原位置够不着就放到当前显示器中间。
+            let width = window.outer_size().map_or(0, |size| size.width);
+            let areas: Vec<_> = window
+                .available_monitors()
+                .unwrap_or_default()
+                .iter()
+                .map(|monitor| {
+                    let area = monitor.work_area();
+                    (area.position, area.size)
+                })
+                .collect();
+            if title_bar_reachable(position, width, &areas) {
+                let _ = window.set_position(position);
+            } else {
+                let _ = window.center();
+            }
         }
         if self.maximized {
             let _ = window.maximize();
         }
     }
+}
+
+fn title_bar_reachable(
+    position: PhysicalPosition<i32>,
+    width: u32,
+    areas: &[(PhysicalPosition<i32>, PhysicalSize<u32>)],
+) -> bool {
+    let x = i64::from(position.x) + i64::from(width / 2);
+    let y = i64::from(position.y) + TITLE_BAR_PROBE_PX;
+    areas.iter().any(|(origin, size)| {
+        let left = i64::from(origin.x);
+        let top = i64::from(origin.y);
+        (left..left + i64::from(size.width)).contains(&x)
+            && (top..top + i64::from(size.height)).contains(&y)
+    })
+}
+
+fn long_form_bookmark(duration_ms: u64, position_ms: u64) -> Option<u64> {
+    if duration_ms < LONG_FORM_MIN_DURATION_MS {
+        return None;
+    }
+    if position_ms >= duration_ms.saturating_sub(LONG_FORM_COMPLETION_TOLERANCE_MS) {
+        return Some(0);
+    }
+    (position_ms >= LONG_FORM_MIN_RESUME_MS).then_some(position_ms)
 }
 
 /// 临时状态只保存在本进程内。队列由用户数据库恢复，取流和随机播放细节由前端原样接回。
@@ -99,11 +155,20 @@ pub struct WindowSnapshot {
     now_playing: bool,
     playback: PlaybackSnapshot,
     ms_until_play_count: Option<i64>,
+    /// 释放时平台听歌记录已累计的收听时长，重建后交还上报器
+    #[serde(default)]
+    play_history_listened_ms: Option<f64>,
+    /// 开启“记住长音频进度”时的当前曲目，直接从托盘退出时在这里更新续播位置
+    #[serde(default)]
+    long_form_track: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PlaybackSnapshot {
     generation: Option<u64>,
+    #[serde(default)]
+    position_ms: f64,
     #[serde(flatten)]
     frontend: serde_json::Map<String, Value>,
 }
@@ -120,13 +185,53 @@ struct Session {
 }
 
 impl Session {
-    fn listened_ms(&self) -> u64 {
-        if self.stats.is_some() {
-            self.started.elapsed().as_millis() as u64
-        } else {
-            0
+    /// 只计释放后引擎进度实际推进的时长：暂停、拔出耳机停下的时间不算；
+    /// 倍速播放时进度比墙钟走得快，以墙钟时长为上限。
+    fn listened_ms(&self, position_ms: u64) -> u64 {
+        if self.stats.is_none() {
+            return 0;
         }
+        advanced_ms(
+            self.snapshot.playback.position_ms,
+            position_ms,
+            self.started.elapsed(),
+        )
     }
+}
+
+fn advanced_ms(released_at_ms: f64, position_ms: u64, elapsed: Duration) -> u64 {
+    let released_at = released_at_ms.max(0.0) as u64;
+    let elapsed = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    position_ms.saturating_sub(released_at).min(elapsed)
+}
+
+/// 释放前那一次播放请求在引擎里的状态；引擎已换成别的请求时 generation 为 None。
+struct EngineState {
+    generation: Option<u64>,
+    position_ms: u64,
+    duration_ms: u64,
+    is_playing: bool,
+    ended: bool,
+}
+
+/// 播放引擎的锁可能被解码线程持有一阵，异步上下文里不直接加锁。
+async fn engine_state(state: &AppState) -> Option<EngineState> {
+    let player = state.player.clone();
+    let current = state.playback_generation.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let player = player.lock();
+        EngineState {
+            generation: player
+                .loaded_generation()
+                .filter(|generation| *generation == current.load(Ordering::Acquire)),
+            position_ms: player.position_ms(),
+            duration_ms: player.duration_ms,
+            is_playing: player.is_playing,
+            ended: player.ended_transition().is_some(),
+        }
+    })
+    .await
+    .ok()
 }
 
 pub fn active() -> bool {
@@ -239,6 +344,7 @@ pub(super) fn request(app: &AppHandle, request: Request<'_>) -> bool {
 }
 
 /// 快捷键仍由插件注册，原 WebView 的 JS 回调已随页面释放。
+/// 新页面注册自己的回调后同一次按键两边都会收到，前端按按下时间去掉重复的那份。
 pub fn shortcut_pressed(app: &AppHandle, shortcut: &Shortcut) {
     let action = SESSION
         .lock()
@@ -248,13 +354,18 @@ pub fn shortcut_pressed(app: &AppHandle, shortcut: &Shortcut) {
         if action == "show_window" {
             super::show_main_window(app);
         } else {
-            super::send_main_event(app, "tray:shortcut", action.into());
+            let payload = serde_json::json!({
+                "action": action,
+                "pressedAt": chrono::Utc::now().timestamp_millis(),
+            });
+            super::send_main_event(app, "tray:shortcut", payload);
         }
     }
 }
 
 fn rebuild(app: &AppHandle) {
     let app = app.clone();
+    let epoch = RESTORE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
     // WebView2 不能在托盘事件回调中同步创建。
     tauri::async_runtime::spawn_blocking(move || {
         if QUITTING.load(Ordering::Acquire) {
@@ -279,7 +390,32 @@ fn rebuild(app: &AppHandle) {
             runtime.sent_thumbbar = None;
         }
         super::refresh(&app);
+        finish_when_stuck(app, epoch);
     });
+}
+
+/// 页面一直没有报就绪时，会话会一直停在 Restoring，之后的打开请求都被吞掉。
+/// 超时后按就绪处理：显示窗口（如果用户要求过），把托盘交还给普通的显示与隐藏流程。
+fn finish_when_stuck(app: AppHandle, epoch: u64) {
+    let spawned = std::thread::Builder::new()
+        .name("tray-restore-reveal".into())
+        .spawn(move || {
+            std::thread::sleep(MAIN_WINDOW_REVEAL_TIMEOUT);
+            if RESTORE_EPOCH.load(Ordering::Acquire) != epoch {
+                return;
+            }
+            if let Some(session) = take_restoring() {
+                log::warn!(
+                    target: "tray",
+                    "restored page not ready after {}s, handing the window back",
+                    MAIN_WINDOW_REVEAL_TIMEOUT.as_secs(),
+                );
+                deliver(&app, session);
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!(target: "tray", "could not start the restore reveal timer: {error}");
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -295,27 +431,31 @@ pub struct TrayRestore {
     hidden: bool,
 }
 
-pub fn restore_state(state: &AppState) -> Option<TrayRestore> {
-    let (snapshot, elapsed_ms, hidden) = {
+pub async fn restore_state(state: &AppState) -> Option<TrayRestore> {
+    let (snapshot, hidden) = {
         let guard = SESSION.lock();
         let session = guard.as_ref()?;
-        (
-            session.snapshot.clone(),
-            session.listened_ms(),
-            !session.pending.show_window,
-        )
+        (session.snapshot.clone(), !session.pending.show_window)
     };
-    let player = state.player.lock();
-    let loaded_generation = player
-        .loaded_generation()
-        .filter(|generation| *generation == state.playback_generation.load(Ordering::Acquire));
+    let engine = engine_state(state).await?;
+    let elapsed_ms = {
+        let guard = SESSION.lock();
+        let session = guard.as_ref()?;
+        let same_request = engine.generation.is_some()
+            && engine.generation == session.snapshot.playback.generation;
+        if same_request {
+            session.listened_ms(engine.position_ms)
+        } else {
+            0
+        }
+    };
     Some(TrayRestore {
         snapshot,
-        loaded_generation,
-        position_ms: player.position_ms(),
-        duration_ms: player.duration_ms,
-        is_playing: player.is_playing,
-        ended: player.ended_transition().is_some(),
+        loaded_generation: engine.generation,
+        position_ms: engine.position_ms,
+        duration_ms: engine.duration_ms,
+        is_playing: engine.is_playing,
+        ended: engine.ended,
         elapsed_ms,
         hidden,
     })
@@ -340,28 +480,28 @@ impl Session {
             return;
         };
         let state = app.state::<AppState>();
-        let (position, ended) = {
-            let player = state.player.lock();
-            if player.loaded_generation() != Some(generation)
-                || state.playback_generation.load(Ordering::Acquire) != generation
-            {
-                return;
-            }
-            (player.position_ms(), player.ended_transition().is_some())
+        let Some(engine) = engine_state(&state).await else {
+            return;
         };
-        let listened_ms = self.listened_ms() as i64;
+        if engine.generation != Some(generation) {
+            return;
+        }
+        let listened_ms = i64::try_from(self.listened_ms(engine.position_ms)).unwrap_or(i64::MAX);
         if self.playback_state.position_ms.is_some() {
-            self.playback_state.position_ms = Some(position as f64);
+            self.playback_state.position_ms = Some(engine.position_ms as f64);
             if let Err(error) = user_data_cmd::save_playback_state(self.playback_state).await {
                 log::warn!(target: "tray", "could not save playback progress: {error}");
             }
+        }
+        if let Some(track) = self.snapshot.long_form_track.take() {
+            save_long_form_bookmark(track, &engine).await;
         }
         if let Some(mut stats) = self.stats {
             stats.listened_ms = listened_ms;
             let count_play = self
                 .snapshot
                 .ms_until_play_count
-                .is_some_and(|remaining| ended || listened_ms >= remaining);
+                .is_some_and(|remaining| engine.ended || listened_ms >= remaining);
             stats.play_count_increment = i32::from(count_play);
             if let Err(error) = stats_cmd::record_playback_session(stats, app.clone(), state).await
             {
@@ -371,11 +511,35 @@ impl Session {
     }
 }
 
-pub fn ready(app: &AppHandle) {
-    let session = SESSION
+/// 页面释放后不再每 15 秒写播放历史里的续播位置，退出前补写最新位置。
+async fn save_long_form_bookmark(track: Value, engine: &EngineState) {
+    let duration_ms = track
+        .get("durationMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .max(engine.duration_ms);
+    let position_ms = if engine.ended {
+        duration_ms
+    } else {
+        engine.position_ms
+    };
+    let Some(bookmark) = long_form_bookmark(duration_ms, position_ms) else {
+        return;
+    };
+    let played_at = chrono::Utc::now().timestamp_millis();
+    let bookmark = i64::try_from(bookmark).unwrap_or(0);
+    if let Err(error) = user_data_cmd::record_play_history(track, played_at, Some(bookmark)).await {
+        log::warn!(target: "tray", "could not save the long-form bookmark: {error}");
+    }
+}
+
+fn take_restoring() -> Option<Session> {
+    SESSION
         .lock()
-        .take_if(|session| session.phase == Phase::Restoring);
-    let Some(session) = session else { return };
+        .take_if(|session| session.phase == Phase::Restoring)
+}
+
+fn deliver(app: &AppHandle, session: Session) {
     if session.pending.show_window {
         super::show_main_window(app);
     }
@@ -386,9 +550,22 @@ pub fn ready(app: &AppHandle) {
     }
 }
 
+pub fn ready(app: &AppHandle) {
+    if let Some(session) = take_restoring() {
+        deliver(app, session);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area(x: i32, y: i32, width: u32, height: u32) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+        (
+            PhysicalPosition::new(x, y),
+            PhysicalSize::new(width, height),
+        )
+    }
 
     #[test]
     fn reopen_during_release_waits_for_destruction_and_builds_only_once() {
@@ -419,5 +596,53 @@ mod tests {
             pending.events,
             [("media:next", Value::Null), ("media:pause", Value::Null)]
         );
+    }
+
+    #[test]
+    fn a_window_left_on_a_removed_monitor_is_not_restored_there() {
+        let screens = [area(0, 0, 1920, 1040), area(1920, 0, 1920, 1040)];
+        let secondary = PhysicalPosition::new(2200, 100);
+        assert!(title_bar_reachable(secondary, 1280, &screens));
+        assert!(!title_bar_reachable(secondary, 1280, &screens[..1]));
+    }
+
+    #[test]
+    fn a_maximized_window_still_counts_as_on_its_monitor() {
+        let screens = [area(0, 0, 1920, 1040)];
+        assert!(title_bar_reachable(
+            PhysicalPosition::new(-8, -8),
+            1936,
+            &screens
+        ));
+        assert!(!title_bar_reachable(
+            PhysicalPosition::new(-32000, -32000),
+            160,
+            &screens
+        ));
+        assert!(!title_bar_reachable(
+            PhysicalPosition::new(100, 1035),
+            1280,
+            &screens
+        ));
+    }
+
+    #[test]
+    fn listening_counts_only_while_the_engine_advances() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(advanced_ms(30_000.0, 90_000, minute), 60_000);
+        // 释放后不久拔出耳机暂停，之后的一分钟不计入
+        assert_eq!(advanced_ms(30_000.0, 35_000, minute * 2), 5_000);
+        // 倍速播放按墙钟时长封顶，seek 回退不计负数
+        assert_eq!(advanced_ms(0.0, 120_000, minute), 60_000);
+        assert_eq!(advanced_ms(90_000.0, 10_000, minute), 0);
+    }
+
+    #[test]
+    fn long_form_bookmark_follows_the_frontend_policy() {
+        let hour = 60 * 60 * 1000;
+        assert_eq!(long_form_bookmark(10 * 60 * 1000, 120_000), None);
+        assert_eq!(long_form_bookmark(hour, 4_000), None);
+        assert_eq!(long_form_bookmark(hour, 600_000), Some(600_000));
+        assert_eq!(long_form_bookmark(hour, hour - 10_000), Some(0));
     }
 }
