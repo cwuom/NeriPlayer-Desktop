@@ -18,6 +18,17 @@ describe('snapProgressToPixels', () => {
     expect(snapProgressToPixels(0.12345, 0, 1)).toBe(0.12345)
     expect(snapProgressToPixels(0.5, 1000, 0)).toBe(0.5)
   })
+
+  it('never passes the track ends when the physical width is fractional', () => {
+    // 1002 CSS px × 1.25 = 1252.5 个物理像素：直接取整会得到 1253 / 1252.5 > 1
+    expect(snapProgressToPixels(1, 1002, 1.25)).toBe(1)
+    expect(snapProgressToPixels(0.9999, 1002, 1.25)).toBeLessThanOrEqual(1)
+    expect(snapProgressToPixels(0.99999, 1003, 1.25)).toBeLessThanOrEqual(1)
+    expect(snapProgressToPixels(0, 1002, 1.25)).toBe(0)
+    expect(snapProgressToPixels(0.0001, 1002, 1.25)).toBeGreaterThanOrEqual(0)
+    // 中间位置仍对齐到物理像素
+    expect(snapProgressToPixels(0.5, 1002, 1.25) * 1252.5).toBeCloseTo(626, 9)
+  })
 })
 
 describe('createProgressBarWriter', () => {

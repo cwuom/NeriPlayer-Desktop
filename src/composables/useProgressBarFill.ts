@@ -12,12 +12,18 @@ interface Styled {
   style: { transform: string }
 }
 
-/** 把 0..1 的进度对齐到轨道的物理像素；轨道宽度未知时原样返回（限制在 0..1） */
+const clampUnit = (value: number) => Math.min(1, Math.max(0, value))
+
+/**
+ * 把 0..1 的进度对齐到轨道的物理像素；轨道宽度未知时原样返回（限制在 0..1）。
+ * 两端原样保留；轨道的物理宽度不是整数（如 1002 px × 1.25）时，取整可能越过末端，结果再限制一次
+ */
 export function snapProgressToPixels(progress: number, trackWidth: number, pixelRatio: number): number {
-  const clamped = Number.isFinite(progress) ? Math.min(1, Math.max(0, progress)) : 0
+  const clamped = Number.isFinite(progress) ? clampUnit(progress) : 0
+  if (clamped === 0 || clamped === 1) return clamped
   const pixels = trackWidth * (pixelRatio > 0 ? pixelRatio : 1)
   if (!(pixels > 0) || !Number.isFinite(pixels)) return clamped
-  return Math.round(clamped * pixels) / pixels
+  return clampUnit(Math.round(clamped * pixels) / pixels)
 }
 
 /**
