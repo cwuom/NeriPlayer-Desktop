@@ -285,6 +285,7 @@ pub(super) fn merge_extensions(
             result.insert("biliVideoSkipRules".into(), serde_json::json!(rules));
         }
     }
+    converge_dislikes(&mut result);
     lift_local_playlist_stats(&mut result);
     result
 }

@@ -104,7 +104,8 @@ the `build.rs` of `neri-playback`.
 
 - **Platform signing and encryption** (`neri-platform`) must match the platforms byte for byte; compare with
   the Android client before changing them.
-- **ProtoBuf tags** (`neri-model`) are hand-aligned with `@ProtoNumber` in Android `SyncDataModels.kt`.
+- **ProtoBuf tags** (`neri-model` and the field tables in `neri-library::sync::archive::wire`) are hand-aligned with `@ProtoNumber` in Android `SyncDataModels.kt`.
+  Archive decoding rejects fields missing from the tables so a rewrite never drops data; extend the tables whenever Android adds a field.
 - **Sync merging** (`neri-library::sync`) is three-way (local, remote, last synced base); never replace it
   with last-write-wins.
 - **Playback engine lock**: commands that touch the `PlayerEngine` lock go through `run_player_blocking`;

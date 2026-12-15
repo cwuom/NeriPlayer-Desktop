@@ -96,7 +96,8 @@ graph TD
 ### 容易出错的地方
 
 - **平台签名与加密**（`neri-platform`）：必须与平台现有方案逐字节一致，改动前对照 Android 端。
-- **ProtoBuf 字段号**（`neri-model`）：与 Android `SyncDataModels.kt` 的 `@ProtoNumber` 手工对齐。
+- **ProtoBuf 字段号**（`neri-model` 与 `neri-library::sync::archive::wire` 的字段表）：与 Android `SyncDataModels.kt` 的 `@ProtoNumber` 手工对齐。
+  归档解码遇到字段表里没有的字段会拒绝同步，避免回写时丢掉数据，Android 新增字段后需同步补表。
 - **同步合并**（`neri-library::sync`）：三路合并（本地、远端、上次同步基线），不能改成最后写入者胜。
 - **播放引擎锁**：命令层触碰 `PlayerEngine` 锁时必须走 `run_player_blocking`，不能在异步命令里直接持锁。
 - **凭据存储**（`neri-common::security`）：按 `cfg(debug_assertions)` 切换实现，debug 与 release 都要检查。
