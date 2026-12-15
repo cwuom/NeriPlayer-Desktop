@@ -514,7 +514,9 @@
   white-space: nowrap;
   cursor: pointer;
   &:hover { text-decoration: underline; }
-  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 3px; }
+  // .np-title 裁掉溢出：焦点框画在按钮内侧，否则键盘焦点看不见
+  border-radius: 4px;
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 }
 
 .np-artist {

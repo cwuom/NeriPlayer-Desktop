@@ -46,8 +46,14 @@ export function useTrackNavigation(context: NowPlayingSheetContext) {
   }, { immediate: true })
 
   const canViewAlbum = computed(() => canViewNeteaseAlbum.value || !!youtubeAlbum.value)
-  /** 链接上提示的专辑名：YouTube Music 用查到的专辑名，曲目自带的可能是首页货架名 */
-  const albumLinkName = computed(() => youtubeAlbum.value?.title || albumName.value)
+  /**
+   * 链接上的提示：YouTube Music 只用查到的专辑名，曲目自带的可能是首页货架名（如 Quick picks），
+   * 查到的专辑没有名字时用不带专辑名的通用文案；网易云用曲目自带的专辑名
+   */
+  const albumLinkLabel = computed(() => {
+    const name = youtubeAlbum.value ? youtubeAlbum.value.title : albumName.value
+    return name ? t('player.view_album', { name }) : t('player.view_album_untitled')
+  })
 
   const primaryArtistName = computed(() => primaryArtistOf(player.currentTrack?.artist || ''))
   const canViewNeteaseArtist = computed(() =>
@@ -120,7 +126,7 @@ export function useTrackNavigation(context: NowPlayingSheetContext) {
 
   return {
     canViewAlbum,
-    albumLinkName,
+    albumLinkLabel,
     primaryArtistName,
     canViewNeteaseArtist,
     openCurrentAlbum,

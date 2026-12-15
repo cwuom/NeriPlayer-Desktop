@@ -371,6 +371,23 @@ await test('menu bar lyrics are bounded, single line, and cleared when playback 
   } finally { bridge.stop() }
 })
 
+await test('the window title keeps the current track when pausing drops the playback session', async () => {
+  const bridge = bridgeRuntime('')
+  bridge.start()
+  try {
+    await bridge.flush()
+    assert.deepEqual(bridge.snapshots.at(-1).currentTrack, { title: 'First song', artist: 'Artist' })
+    // 网络曲目加载途中暂停：播放会话清掉、当前曲目还在
+    bridge.player.hasPlaybackSession = false
+    await bridge.flush()
+    assert.equal(bridge.snapshots.at(-1).track, null)
+    assert.deepEqual(bridge.snapshots.at(-1).currentTrack, { title: 'First song', artist: 'Artist' })
+    bridge.player.currentTrack = null
+    await bridge.flush()
+    assert.equal(bridge.snapshots.at(-1).currentTrack, null)
+  } finally { bridge.stop() }
+})
+
 await test('the macOS tray menu toggles the persistent lyric preference', async () => {
   const bridge = bridgeRuntime('', true)
   bridge.start()

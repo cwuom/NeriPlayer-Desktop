@@ -947,6 +947,7 @@
     "share": "分享",
     "share_copied": "分享連結已複製",
     "view_album": "查看專輯「{name}」",
+    "view_album_untitled": "查看專輯",
     "view_artist": "查看歌手「{name}」",
     "artist_tab_songs": "歌曲",
     "artist_videos": "影片",

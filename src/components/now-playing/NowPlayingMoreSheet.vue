@@ -76,7 +76,7 @@ const {
 const {
   downloadActionIcon, downloadActionLabel, downloadActionDesc, downloadActionDisabled, handleDownloadAction,
 } = useCurrentTrackDownload(showMoreSheet)
-const { canViewAlbum, albumLinkName, primaryArtistName, canViewNeteaseArtist, openCurrentAlbum, openCurrentArtist } =
+const { canViewAlbum, albumLinkLabel, primaryArtistName, canViewNeteaseArtist, openCurrentAlbum, openCurrentArtist } =
   useTrackNavigation(context)
 const {
   currentLyricDefaultOffsetMs, currentLyricUserOffsetMs, currentLyricTotalOffsetMs, lyricOffsetSliderMin,
@@ -376,7 +376,7 @@ async function switchQuality(key: string) {
             <button v-if="canViewAlbum" class="np-more-list-item" @click="openCurrentAlbum">
               <span class="material-symbols-rounded">library_music</span>
               <div class="np-more-list-info">
-                <span class="np-more-list-headline">{{ t('player.view_album', { name: albumLinkName }) }}</span>
+                <span class="np-more-list-headline">{{ albumLinkLabel }}</span>
               </div>
             </button>
             <button v-if="canViewNeteaseArtist" class="np-more-list-item" @click="openCurrentArtist">

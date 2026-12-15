@@ -134,13 +134,16 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
   function snapshot() {
     const texts: Record<string, string> = {}
     for (const key of MENU_TEXT_KEYS) texts[key] = i18n.global.t(`tray.${key}`)
-    const track = player.hasPlaybackSession ? player.currentTrack : null
+    const current = player.currentTrack
+    const track = player.hasPlaybackSession ? current : null
     return {
       locale: currentLocale(),
       texts,
       track: track
         ? { title: track.title || '', artist: track.artist || '', coverUrl: coverUrl.value }
         : null,
+      // 窗口标题跟随当前曲目：加载途中暂停会清掉播放会话，但歌名应留在标题上
+      currentTrack: current ? { title: current.title || '', artist: current.artist || '' } : null,
       theme: readTheme(),
       desktopLyricsOpen: desktopLyricsOpen.value,
       showMenuBarLyrics: isMacPlatform && settings.showMenuBarLyrics,
