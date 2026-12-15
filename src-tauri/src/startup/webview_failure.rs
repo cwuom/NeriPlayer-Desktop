@@ -8,6 +8,7 @@
 //! 与 `webkit_watch`（Linux）负责。macOS 上 Tauri 默认在 WKWebView 内容进程退出时重新加载
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -88,7 +89,10 @@ fn react_at(
 }
 
 /// 主窗口的页面没了（渲染进程退出）时先暂停原生播放。重新加载出来的页面从保存的状态恢复、显示为暂停；
-/// 不暂停的话界面显示暂停而声音还在放，这首播完也不会接着放下一首：新页面认不出旧页面发起的播放请求
+/// 不暂停的话界面显示暂停而声音还在放，这首播完也不会接着放下一首：新页面认不出旧页面发起的播放请求。
+///
+/// 旧页面可能还有请求在打开远程音源，那时还没有在播放，单看 `is_playing` 会漏掉它：
+/// 先推进播放代际，让这类请求在提交给引擎前被拒；已经起播、还没登记的会话由音频线程按代际静音
 pub fn pause_if_page_lost(
     app: &AppHandle,
     label: &str,
@@ -102,13 +106,24 @@ pub fn pause_if_page_lost(
     // 引擎锁可能要等一会儿，不能卡住 UI 线程
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(state) = app.try_state::<crate::state::AppState>() {
+            let generation = invalidate_page_requests(&state.playback_generation);
             let mut player = state.player.lock();
             if player.is_playing {
                 player.pause();
                 log::warn!(target: "webview", "paused playback because the main page was lost");
             }
+            // 排在音频线程正在处理的播放命令之后：刚起播的旧会话也会被暂停
+            player.silence_stale_sessions(generation);
         }
     });
+}
+
+/// 让旧页面发出、还没提交的播放请求失效，返回新的代际
+///
+/// 前端的请求代际从页面加载时的时间戳（微秒）起算，重新加载的页面发出的代际远大于这里，
+/// 照常被接受
+fn invalidate_page_requests(generation: &AtomicU64) -> u64 {
+    generation.fetch_add(1, Ordering::AcqRel) + 1
 }
 
 fn should_pause(label: &str, failure: WebviewFailure, reaction: WebviewReaction) -> bool {
@@ -292,6 +307,24 @@ mod tests {
             WebviewFailure::RendererExited,
             WebviewReaction::Reload
         ));
+    }
+
+    #[test]
+    fn a_lost_page_invalidates_its_pending_requests_but_not_the_reloaded_pages() {
+        // 旧页面在页面加载时刻的微秒时间戳上递增；正在打开音源的请求持有当前代际
+        let loaded_at_us = 1_765_000_000_000_000u64;
+        let pending = loaded_at_us + 3;
+        let generation = AtomicU64::new(pending);
+        let next = invalidate_page_requests(&generation);
+        assert_ne!(
+            generation.load(Ordering::Acquire),
+            pending,
+            "旧请求在提交前被拒"
+        );
+        assert_eq!(next, pending + 1);
+        // 重新加载的页面在一秒后起算，它的第一个请求照常能登记（与 claim_generation 相同的判断）
+        let reloaded = loaded_at_us + 1_000_000;
+        assert!(generation.fetch_max(reloaded, Ordering::AcqRel) <= reloaded);
     }
 
     #[test]
