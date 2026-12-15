@@ -587,25 +587,50 @@ async fn save_long_form_bookmark(track: Value, engine: &EngineState) {
     }
 }
 
-fn deliver(app: &AppHandle, show_window: bool, events: Vec<(&'static str, Value)>) {
-    if show_window {
-        super::show_main_window(app);
+/// 页面就绪后的一步交接
+#[derive(Debug, PartialEq)]
+enum HandBack {
+    Replay(Vec<(&'static str, Value)>),
+    Done { show_window: bool },
+}
+
+/// 排队的操作补发完才结束会话：会话还在时实时的曲终一直按住（见 playback_ticker），
+/// 补发期间新到的操作也接着排在后面，先按下的「下一首」不会被随后的曲终抢先
+fn hand_back(slot: &mut Option<Session>) -> Option<HandBack> {
+    let session = slot
+        .as_mut()
+        .filter(|session| matches!(session.phase, Phase::Restoring | Phase::Revealed))?;
+    if !session.pending.events.is_empty() {
+        return Some(HandBack::Replay(std::mem::take(
+            &mut session.pending.events,
+        )));
     }
-    for (name, payload) in events {
-        if let Err(error) = app.emit_to(main_window::LABEL, name, payload) {
-            log::warn!(target: "tray", "could not replay {name}: {error}");
-        }
-    }
+    // 超时交还时已经显示过窗口
+    let show_window = session.phase == Phase::Restoring && session.pending.show_window;
+    *slot = None;
+    Some(HandBack::Done { show_window })
 }
 
 pub fn ready(app: &AppHandle) {
-    let session = SESSION
-        .lock()
-        .take_if(|session| matches!(session.phase, Phase::Restoring | Phase::Revealed));
-    if let Some(session) = session {
-        // 超时交还时已经显示过窗口；事件一直排到现在
-        let show_window = session.phase == Phase::Restoring && session.pending.show_window;
-        deliver(app, show_window, session.pending.events);
+    loop {
+        // 锁只在取下一步时持有：显示窗口会再次读取会话
+        let step = hand_back(&mut SESSION.lock());
+        match step {
+            Some(HandBack::Replay(events)) => {
+                for (name, payload) in events {
+                    if let Err(error) = app.emit_to(main_window::LABEL, name, payload) {
+                        log::warn!(target: "tray", "could not replay {name}: {error}");
+                    }
+                }
+            }
+            Some(HandBack::Done { show_window }) => {
+                if show_window {
+                    super::show_main_window(app);
+                }
+                return;
+            }
+            None => return,
+        }
     }
 }
 
@@ -670,6 +695,70 @@ mod tests {
             [("media:next", Value::Null), ("media:pause", Value::Null)]
         );
         assert!(!phase.begin_restore(&pending));
+    }
+
+    fn session(phase: Phase) -> Session {
+        Session {
+            phase,
+            bounds: Bounds {
+                position: None,
+                size: None,
+                maximized: false,
+            },
+            snapshot: serde_json::from_value(serde_json::json!({
+                "route": "/",
+                "nowPlaying": false,
+                "playback": { "generation": 7 },
+                "msUntilPlayCount": null,
+            }))
+            .expect("window snapshot"),
+            playback_state: serde_json::from_value(serde_json::json!({})).expect("playback state"),
+            stats: None,
+            shortcuts: HashMap::new(),
+            started: Instant::now(),
+            pending: PendingActions::default(),
+        }
+    }
+
+    #[test]
+    fn the_session_outlives_the_replay_so_a_live_track_end_cannot_overtake_queued_controls() {
+        let mut slot = Some(session(Phase::Restoring));
+        let pending = &mut slot.as_mut().expect("session").pending;
+        pending.push(Request::Event("media:next", &Value::Null));
+        pending.push(Request::Show);
+        assert_eq!(
+            hand_back(&mut slot),
+            Some(HandBack::Replay(vec![("media:next", Value::Null)]))
+        );
+        // 补发期间会话还在，实时曲终按住；这时到的通知排在后面
+        let pending = &mut slot.as_mut().expect("session").pending;
+        pending.push(Request::Event("player:track-ended", &Value::Null));
+        assert_eq!(
+            hand_back(&mut slot),
+            Some(HandBack::Replay(vec![("player:track-ended", Value::Null)]))
+        );
+        assert_eq!(
+            hand_back(&mut slot),
+            Some(HandBack::Done { show_window: true })
+        );
+        assert!(slot.is_none());
+        assert_eq!(hand_back(&mut slot), None);
+    }
+
+    #[test]
+    fn a_window_already_revealed_by_the_timeout_is_not_shown_again() {
+        let mut slot = Some(session(Phase::Revealed));
+        slot.as_mut().expect("session").pending.show_window = true;
+        assert_eq!(
+            hand_back(&mut slot),
+            Some(HandBack::Done { show_window: false })
+        );
+        // 没有页面在恢复时，多余的就绪通知不影响会话
+        for phase in [Phase::Releasing, Phase::Dormant] {
+            let mut slot = Some(session(phase));
+            assert_eq!(hand_back(&mut slot), None);
+            assert!(slot.is_some());
+        }
     }
 
     #[test]

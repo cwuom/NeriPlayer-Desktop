@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ref, shallowRef } from 'vue'
+import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import type { TrayPlaybackState, TrayRestore } from '@/modules/playback/playerState'
 import { createTrayHandoff, type TrayHandoffContext } from '@/stores/player/trayHandoff'
@@ -39,6 +39,7 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
     loadedPlaybackTrackKey: ref<string | null>(null),
     currentBiliVideoSkipTarget: ref(null),
     startupPending: shallowRef(false),
+    audioFileMutations: shallowReactive(new Map<string, unknown>()),
     biliSkipRules: () => [],
     request: {
       token: () => request.token,
@@ -230,6 +231,16 @@ describe('keeping the page for playback work', () => {
     expect(handoff.needsPageForPlayback()).toBe(false)
     ctx.startupPending.value = true
     expect(handoff.needsPageForPlayback()).toBe(true)
+  })
+
+  it('stays until tag edits and file deletions finish', () => {
+    const { ctx, handoff } = setup()
+    const needsPage = computed(() => handoff.needsPageForPlayback())
+    expect(needsPage.value).toBe(false)
+    ctx.audioFileMutations.set('/music/a.flac', {})
+    expect(needsPage.value).toBe(true)
+    ctx.audioFileMutations.delete('/music/a.flac')
+    expect(needsPage.value).toBe(false)
   })
 
   it('stays while Bilibili segments may be skipped', () => {

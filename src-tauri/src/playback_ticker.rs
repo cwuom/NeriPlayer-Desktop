@@ -258,7 +258,10 @@ impl Ticker {
     }
 
     fn emit_position(&self, snapshot: &PlaybackSnapshot) {
-        if snapshot.playing || snapshot.position_ms > 0 {
+        // 重建的页面已在监听位置、但还没收到排队的托盘操作时，位置快照里的曲终会抢先切歌，
+        // 之前按下的「下一首」就会多跳一首。曲终通知本身也在队列里，这里等交接完再发
+        let held = snapshot.ended_transition.is_some() && tray_cmd::lightweight::active();
+        if !held && (snapshot.playing || snapshot.position_ms > 0) {
             let _ = self.app.emit(
                 "player:position",
                 json!({

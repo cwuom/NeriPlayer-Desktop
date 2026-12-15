@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, shallowReactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useHistoryStore } from './history'
 import { useToastStore } from './toast'
@@ -109,7 +109,7 @@ let _needsReload = false
 let _currentLoadedFromDownloadPath: string | null = null
 
 export const usePlayerStore = defineStore('player', () => {
-  const audioFileMutations = new Map<string, AudioFileMutation>()
+  const audioFileMutations = shallowReactive(new Map<string, AudioFileMutation>())
 
   function currentAudioFileMutation() {
     return [...audioFileMutations.values()].find(mutation =>
@@ -1606,7 +1606,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   const { trayPlaybackState, needsPageForPlayback, restoreOnStartup } = createTrayHandoff({
     ...core, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, loadedPlaybackTrackKey,
-    currentBiliVideoSkipTarget, startupPending: playbackStartupPending,
+    currentBiliVideoSkipTarget, startupPending: playbackStartupPending, audioFileMutations,
     biliSkipRules: () => useBiliVideoSkipStore().rules,
     request: {
       token: () => playbackRequestToken,

@@ -34,6 +34,8 @@ export interface TrayHandoffContext extends PlayerCoreState {
   currentBiliVideoSkipTarget: Ref<BiliVideoSkipTarget | null>
   /** 起播看门狗还在等进度 */
   startupPending: Readonly<Ref<boolean>>
+  /** 正在改写或删除的音频文件，响应式 */
+  audioFileMutations: ReadonlyMap<string, unknown>
   biliSkipRules: () => readonly BiliVideoSkipRule[]
   request: TrayRequestAccess
   localPlaylistSource: {
@@ -91,10 +93,10 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
 
   /**
    * 起播看门狗和 B 站自动跳过都由页面里的计时器、进度回调执行，原生端不会在那些时刻唤醒页面；
-   * 它们生效期间页面不能释放
+   * 它们生效期间页面不能释放。改标签、删文件时播放会先停下，写完由页面接着播，也要等它结束
    */
   function needsPageForPlayback(): boolean {
-    if (ctx.startupPending.value) return true
+    if (ctx.startupPending.value || ctx.audioFileMutations.size > 0) return true
     const track = currentTrack.value
     return !!track && biliAutoSkipMayApply(
       track, ctx.biliSkipRules(), ctx.currentBiliVideoSkipTarget.value, ctx.settings.biliSponsorBlockEnabled,
