@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest'
+import { createWheelInterpreter, type WheelInput } from '@/modules/viewer/trackpad'
+
+let clock = 0
+
+function wheel(init: Partial<WheelInput>, gap = 8): WheelInput {
+  clock += gap
+  return { deltaX: 0, deltaY: 0, deltaMode: 0, ctrlKey: false, metaKey: false, shiftKey: false, timeStamp: clock, ...init }
+}
+
+function kinds(events: WheelInput[]) {
+  const interpret = createWheelInterpreter()
+  return events.map(event => interpret(event).kind)
+}
+
+describe('createWheelInterpreter', () => {
+  it('zooms with a notched mouse wheel on every platform', () => {
+    // Windows：默认一格 3 行，以及系统设为一次 1 行、一次一屏
+    expect(kinds([wheel({ deltaY: 100, wheelDeltaY: -120 })])).toEqual(['zoom'])
+    expect(kinds([wheel({ deltaY: -33.33333206176758, wheelDeltaY: 120 })])).toEqual(['zoom'])
+    expect(kinds([wheel({ deltaY: 1, deltaMode: 2, wheelDeltaY: -120 })])).toEqual(['zoom'])
+    // Linux：一格 40px
+    expect(kinds([wheel({ deltaY: 40, wheelDeltaY: -120 })])).toEqual(['zoom'])
+    // macOS：慢滚一格与快滚的整数倍
+    expect(kinds([wheel({ deltaY: 4.000244140625, wheelDeltaY: -12 })])).toEqual(['zoom'])
+    expect(kinds([wheel({ deltaY: 4.000244140625 * 7, wheelDeltaY: -84 })])).toEqual(['zoom'])
+  })
+
+  it.each([0.8, 1.1, 1.25, 1.5, 2])('tells the devices apart in WebView2 at %s× interface scale', scale => {
+    // WebView2 把两个值都除以界面缩放，wheelDeltaY 再截断取整
+    const at = (deltaY: number, legacy: number) => wheel({ deltaY: deltaY / scale, wheelDeltaY: Math.trunc(-legacy / scale) })
+    expect(kinds([at(100, 120)])).toEqual(['zoom'])
+    // 高精度滚轮一次只走八分之一格
+    expect(kinds([at(12.5, 15)])).toEqual(['zoom'])
+    // 精确式触控板：竖直滑动没有横向分量，起手就快也能认出
+    expect(kinds([at(11, 11), at(120, 120), at(57, 57)])).toEqual(['pan', 'pan', 'pan'])
+  })
+
+  it('pans with a two-finger scroll, including its momentum', () => {
+    const interpret = createWheelInterpreter()
+    expect(interpret(wheel({ deltaX: 2, deltaY: -1, wheelDeltaY: 3 }))).toEqual({ kind: 'pan', dx: 2, dy: -1 })
+    // 滑得快时位移会恰好等于整格滚轮，不能中途变成缩放
+    expect(interpret(wheel({ deltaY: 40, wheelDeltaY: -120 }))).toEqual({ kind: 'pan', dx: 0, dy: 40 })
+    expect(interpret(wheel({ deltaY: 120, wheelDeltaY: -120 })).kind).toBe('pan')
+  })
+
+  it('treats a fast two-finger swipe as panning from its first event', () => {
+    expect(kinds([wheel({ deltaY: 23, wheelDeltaY: -69 }), wheel({ deltaY: 80, wheelDeltaY: -240 })])).toEqual(['pan', 'pan'])
+  })
+
+  it('works without the non-standard wheelDeltaY', () => {
+    expect(kinds([wheel({ deltaY: 2 })])).toEqual(['pan'])
+    expect(kinds([wheel({ deltaY: 4.000244140625 })])).toEqual(['zoom'])
+  })
+
+  it('re-detects the device once the previous scroll has ended', () => {
+    expect(kinds([
+      wheel({ deltaY: 2, wheelDeltaY: -6 }),
+      wheel({ deltaY: 100, wheelDeltaY: -120 }, 400),
+      wheel({ deltaY: 1.5, wheelDeltaY: -4 }, 400),
+    ])).toEqual(['pan', 'zoom', 'pan'])
+  })
+
+  it('pans sideways with shift + mouse wheel without mistaking it for a trackpad', () => {
+    const interpret = createWheelInterpreter()
+    expect(interpret(wheel({ deltaX: 100, shiftKey: true }))).toEqual({ kind: 'pan', dx: 100, dy: 0 })
+    expect(interpret(wheel({ deltaY: 100, wheelDeltaY: -120 })).kind).toBe('zoom')
+  })
+
+  it('follows a Chromium / WebView2 pinch at the speed of the fingers', () => {
+    const interpret = createWheelInterpreter()
+    // Chromium 为捏合合成 deltaY = -100·ln(倍率)，wheelDeltaY 固定 ±120
+    const steps = [1.02, 1.05, 1.1, 0.97]
+    const scale = steps.reduce((total, step) => {
+      const intent = interpret(wheel({ ctrlKey: true, deltaY: -100 * Math.log(step), wheelDeltaY: step > 1 ? 120 : -120 }))
+      expect(intent).toMatchObject({ kind: 'zoom', continuous: true })
+      return intent.kind === 'zoom' ? total * intent.factor : Number.NaN
+    }, 1)
+    expect(scale).toBeCloseTo(steps.reduce((a, b) => a * b, 1))
+  })
+
+  it('zooms with ctrl or cmd held, one mouse notch at the usual step', () => {
+    const interpret = createWheelInterpreter()
+    const plain = interpret(wheel({ deltaY: -100, wheelDeltaY: 120 }))
+    const held = interpret(wheel({ deltaY: -100, wheelDeltaY: 120, ctrlKey: true }))
+    expect(plain.kind === 'zoom' && plain.factor).toBeCloseTo(held.kind === 'zoom' ? held.factor : Number.NaN)
+    expect(interpret(wheel({ deltaY: -3, metaKey: true })).kind).toBe('zoom')
+  })
+})

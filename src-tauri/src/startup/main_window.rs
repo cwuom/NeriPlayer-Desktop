@@ -72,9 +72,14 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
         .iter()
         .find(|window| window.label == LABEL)
         .ok_or(MISSING_CONFIG)?;
-    let window = WebviewWindowBuilder::from_config(app, config)
-        .and_then(|builder| builder.build())
-        .map_err(|error| error.to_string())?;
+    let builder =
+        WebviewWindowBuilder::from_config(app, config).map_err(|error| error.to_string())?;
+    // WebView2 关掉缩放时，触控板捏合在送达页面前就被丢弃，封面预览收不到。这里让它把捏合
+    // 作为 ctrl+wheel 发给页面，整页缩放由前端 zoomGuard 取消。只对 Windows 打开：
+    // 其他平台上这个开关是让 Tauri 注入一段整页缩放脚本。别的窗口沿用默认值，仍不能缩放
+    #[cfg(windows)]
+    let builder = builder.zoom_hotkeys_enabled(true);
+    let window = builder.build().map_err(|error| error.to_string())?;
     // macOS 使用原生红绿灯（配置里 decorations 为 true 以启用 Overlay 标题栏）；
     // Windows/Linux 在这里移除原生装饰，由前端 TitleBar.vue 自绘窗口控制
     #[cfg(not(target_os = "macos"))]
