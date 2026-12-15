@@ -293,17 +293,28 @@ pub fn write_m3u8(
             format!("{artist} - {title}")
         };
         out.push_str(&format!("#EXTINF:{duration},{label}\n"));
-        let relative = playlist_dir.and_then(|dir| entry.path.strip_prefix(dir).ok());
-        let line = single_line(&relative.unwrap_or(entry.path).to_string_lossy());
-        // `#41.flac` 这样以 # 开头的相对路径会被读成注释，导出再导入就丢了这首歌
-        if line.starts_with('#') {
-            out.push('.');
-            out.push_str(MAIN_SEPARATOR_STR);
-        }
-        out.push_str(&line);
+        out.push_str(&path_line(entry.path, playlist_dir));
         out.push('\n');
     }
     out
+}
+
+/// 歌曲路径写成播放列表里的一行，读回来必须还是同一个文件，所以不能像标题那样整理空白
+fn path_line(path: &Path, playlist_dir: Option<&Path>) -> String {
+    let relative = playlist_dir.and_then(|dir| path.strip_prefix(dir).ok());
+    let line = relative.unwrap_or(path).to_string_lossy();
+    // 文件名里的换行会把一行拆成两行；Windows 以外反斜杠是合法字符，读取时却当作目录分隔符。
+    // 这两种只能写成百分号编码的 file:// 地址
+    if line.contains(['\r', '\n']) || (cfg!(not(windows)) && line.contains('\\')) {
+        if let Ok(url) = url::Url::from_file_path(path) {
+            return url.into();
+        }
+    }
+    // 读取时会去掉行首空白，`#` 开头的行是注释：` 01.flac`、`#41.flac` 前面加上 `./`
+    if line.starts_with(|c: char| c == '#' || c == '\u{feff}' || c.is_whitespace()) {
+        return format!(".{MAIN_SEPARATOR_STR}{line}");
+    }
+    line.into_owned()
 }
 
 fn single_line(value: &str) -> String {
@@ -519,6 +530,38 @@ mod tests {
             playlist.entries[0].location,
             M3uLocation::File(base().join("歌.flac"))
         );
+    }
+
+    #[test]
+    fn awkward_file_names_survive_an_export() {
+        let dir = base();
+        let mut names = vec![
+            "#41.flac",
+            " 01 Intro.flac",
+            "\u{3000}前奏.flac",
+            "a  b.flac",
+        ];
+        if cfg!(not(windows)) {
+            names.extend(["two\nlines.flac", "back\\slash.flac", " 100% #1\r.flac"]);
+        }
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        let entries: Vec<_> = paths
+            .iter()
+            .map(|path| M3uWriteEntry {
+                path,
+                duration_ms: 1000,
+                artist: "",
+                title: "T",
+            })
+            .collect();
+        for playlist_dir in [Some(dir.as_path()), None] {
+            let back = parse_m3u_text(&write_m3u8("Mix", &entries, playlist_dir), &dir);
+            let read: Vec<PathBuf> = back
+                .files()
+                .map(|path| local_file_identity(path, |_| None))
+                .collect();
+            assert_eq!(read, paths);
+        }
     }
 
     #[test]

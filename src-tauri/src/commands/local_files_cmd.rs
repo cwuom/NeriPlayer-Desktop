@@ -431,7 +431,11 @@ pub async fn export_playlist_m3u(
             .collect();
         // 一首本地歌都没有时不写空文件，由前端提示在线歌曲放不进 M3U
         if !entries.is_empty() {
-            std::fs::write(&target, m3u::write_m3u8(&name, &entries, target.parent()))?;
+            // 覆盖已有歌单时先写完临时文件再替换：磁盘写满之类的失败不会毁掉原来的文件
+            neri_common::fsutil::atomic_write(
+                &target,
+                m3u::write_m3u8(&name, &entries, target.parent()),
+            )?;
         }
         Ok(M3uExportResult {
             written: entries.len(),
