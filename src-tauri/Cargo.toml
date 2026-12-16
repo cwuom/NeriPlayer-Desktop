@@ -204,6 +204,15 @@ objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
 block2.workspace = true
 
+# 红绿灯回归测试要自己建一个 NSWindow
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSGraphics"] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSRunLoop"] }
+
+[[test]]
+name = "macos_traffic_lights"
+harness = false
+
 [profile.dev.package.symphonia]
 opt-level = 2
 
