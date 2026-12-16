@@ -5,10 +5,20 @@
 //! 切换外观等时机重新布局标题栏后，按钮就回到系统默认位置（贴着窗口顶部，与自绘顶栏
 //! 错位）。复位的时机不固定（系统弹窗、失焦动画结束时都可能发生），只靠事件后定时补摆会
 //! 漏掉，所以同时监听按钮容器与按钮自身的 frame 变化：一被系统改动就立即摆回。
+//!
+//! frame 通知在系统（或 tao、wry）逐个移动按钮的中途同步送达，此时几个按钮的位置新旧混杂。
+//! 按钮间距不能从当前位置反算，否则算错一次就会一直错下去，所以只在开始监听前量一次。
 
 #[cfg(target_os = "macos")]
-use std::sync::atomic::AtomicBool;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(target_os = "macos")]
+use objc2::rc::{Retained, Weak};
+#[cfg(target_os = "macos")]
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSButton, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
 
 /// 前端顶栏的默认高度（pt）；界面缩放后由前端通过 `set_titlebar_height` 更新
 pub const DEFAULT_TITLEBAR_HEIGHT: f64 = 68.0;
@@ -42,6 +52,12 @@ pub fn layout(
         button_y: ((container_height - button_height) / 2.0).round(),
         button_x: [x, x + button_spacing, x + button_spacing * 2.0],
     }
+}
+
+/// 由关闭与最小化按钮的位置得到系统间距；按钮重叠说明标题栏还没布局好，等下一次再量
+pub fn system_spacing(close_x: f64, minimize_x: f64, button_width: f64) -> Option<f64> {
+    let spacing = minimize_x - close_x;
+    (button_width > 0.0 && spacing >= button_width).then_some(spacing)
 }
 
 pub fn titlebar_height() -> f64 {
@@ -107,7 +123,6 @@ pub fn apply<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, x: f64) {
 #[cfg(target_os = "macos")]
 fn apply_on_main_thread<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, x: f64) {
     let target = window.clone();
-    let titlebar = titlebar_height();
     // AppKit 视图只能在主线程操作
     let _ = window.run_on_main_thread(move || {
         let Ok(pointer) = target.ns_window() else {
@@ -117,102 +132,164 @@ fn apply_on_main_thread<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, x: 
             return;
         }
         // SAFETY: Tauri 返回的是当前存活窗口的 NSWindow 指针，且此处在主线程
-        let ns_window = unsafe { &*(pointer as *const objc2_app_kit::NSWindow) };
-        apply_to_ns_window(ns_window, x, titlebar);
-        install_frame_observer(&target, ns_window, x);
+        let ns_window = unsafe { &*(pointer as *const NSWindow) };
+        align(ns_window, x);
     });
 }
 
+/// 正在监听的主窗口。轻量模式会销毁再重建主窗口，换了窗口要重新量间距、重装观察者
 #[cfg(target_os = "macos")]
-static FRAME_OBSERVER_INSTALLED: AtomicBool = AtomicBool::new(false);
+struct TrackedWindow {
+    window: Weak<NSWindow>,
+    /// 系统原有的按钮间距
+    spacing: f64,
+    observers: [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2],
+}
 
-/// 系统改动按钮或其容器的 frame 后立刻摆回。只装一次，观察者随应用存活；
-/// 回调里异步排队摆放，摆放发现位置已正确就不再写 frame，不会自激循环
 #[cfg(target_os = "macos")]
-fn install_frame_observer<R: tauri::Runtime>(
-    window: &tauri::WebviewWindow<R>,
-    ns_window: &objc2_app_kit::NSWindow,
-    x: f64,
-) {
-    use objc2_app_kit::{NSView, NSViewFrameDidChangeNotification, NSWindowButton};
-    use objc2_foundation::NSNotificationCenter;
+thread_local! {
+    // 只在主线程使用：NSWindow 不能跨线程
+    static TRACKED: RefCell<Option<TrackedWindow>> = const { RefCell::new(None) };
+    /// 正在写 frame，由此产生的通知不用再处理
+    static ALIGNING: Cell<bool> = const { Cell::new(false) };
+    /// 已经排了一次布局完成后的摆放
+    static ALIGN_QUEUED: Cell<bool> = const { Cell::new(false) };
+}
 
-    let Some(close) = ns_window.standardWindowButton(NSWindowButton::CloseButton) else {
-        return;
-    };
-    // SAFETY: 只读取视图层级
-    let Some(container) = (unsafe { close.superview().and_then(|view| view.superview()) }) else {
-        return;
-    };
-    if FRAME_OBSERVER_INSTALLED.swap(true, Ordering::AcqRel) {
+#[cfg(target_os = "macos")]
+struct TitlebarViews {
+    container: Retained<NSView>,
+    close: Retained<NSButton>,
+    minimize: Retained<NSButton>,
+    zoom: Retained<NSButton>,
+}
+
+#[cfg(target_os = "macos")]
+impl TitlebarViews {
+    fn of(window: &NSWindow) -> Option<Self> {
+        let close = window.standardWindowButton(NSWindowButton::CloseButton)?;
+        // SAFETY: superview 只读取视图层级，按钮存活期间其父视图同样存活
+        let container = unsafe { close.superview()?.superview()? };
+        Some(Self {
+            container,
+            close,
+            minimize: window.standardWindowButton(NSWindowButton::MiniaturizeButton)?,
+            zoom: window.standardWindowButton(NSWindowButton::ZoomButton)?,
+        })
+    }
+}
+
+/// 把红绿灯摆到自绘顶栏的中线上。第一次见到某个窗口时先量系统间距，再开始监听 frame 变化
+#[cfg(target_os = "macos")]
+pub fn align(window: &NSWindow, x: f64) {
+    // 全屏时系统接管标题栏，不去改动
+    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
         return;
     }
+    let Some(views) = TitlebarViews::of(window) else {
+        return;
+    };
+    let Some(spacing) = tracked_spacing(window).or_else(|| track(window, &views, x)) else {
+        return;
+    };
+    if ALIGNING.replace(true) {
+        return;
+    }
+    place(window, &views, spacing, x);
+    ALIGNING.set(false);
+}
 
-    let target = window.clone();
-    let block = block2::RcBlock::new(move |_notification| {
-        apply_on_main_thread(&target, x);
+#[cfg(target_os = "macos")]
+fn tracked_spacing(window: &NSWindow) -> Option<f64> {
+    TRACKED.with_borrow(|tracked| {
+        let tracked = tracked.as_ref()?;
+        let current = tracked.window.load()?;
+        std::ptr::eq(&*current, window).then_some(tracked.spacing)
+    })
+}
+
+/// 量下系统间距并监听按钮及其容器的 frame，替换掉上一个窗口的观察者
+#[cfg(target_os = "macos")]
+fn track(window: &NSWindow, views: &TitlebarViews, x: f64) -> Option<f64> {
+    use objc2_app_kit::NSViewFrameDidChangeNotification;
+    use objc2_foundation::{NSNotificationCenter, NSOperationQueue};
+
+    let close = views.close.frame();
+    let spacing = system_spacing(
+        close.origin.x,
+        views.minimize.frame().origin.x,
+        close.size.width,
+    )?;
+
+    let target = Weak::new(window);
+    let after_layout = block2::RcBlock::new(move || {
+        ALIGN_QUEUED.set(false);
+        if let Some(window) = target.load() {
+            align(&window, x);
+        }
     });
+    let target = Weak::new(window);
+    let frame_changed = block2::RcBlock::new(move |_notification| {
+        if ALIGNING.get() {
+            return;
+        }
+        // 立即摆回，避免闪一帧；系统可能接着改剩下的按钮，布局完成后再摆一次
+        if let Some(window) = target.load() {
+            align(&window, x);
+        }
+        if !ALIGN_QUEUED.replace(true) {
+            // SAFETY: 通知与主队列都在主线程，block 不会离开主线程
+            unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&after_layout) };
+        }
+    });
+
     let center = NSNotificationCenter::defaultCenter();
-    let views: [&NSView; 2] = [&container, &close];
-    for view in views {
+    let close: &NSView = &views.close;
+    let observers = [&*views.container, close].map(|view| {
         view.setPostsFrameChangedNotifications(true);
-        // SAFETY: object 传入被观察的视图；queue 为 None 时回调在发通知的主线程同步执行，
-        // 回调只往主线程队列投递一次摆放，不跨线程使用 AppKit 对象
-        let token = unsafe {
+        // SAFETY: object 传入被观察的视图；queue 为 None 时回调在发通知的主线程同步执行
+        unsafe {
             center.addObserverForName_object_queue_usingBlock(
                 Some(NSViewFrameDidChangeNotification),
                 Some(view),
                 None,
-                &block,
+                &frame_changed,
             )
-        };
-        // 主窗口与应用同生命周期，观察者无需注销
-        std::mem::forget(token);
+        }
+    });
+    let previous = TRACKED.replace(Some(TrackedWindow {
+        window: Weak::new(window),
+        spacing,
+        observers,
+    }));
+    for observer in previous.iter().flat_map(|tracked| &tracked.observers) {
+        // SAFETY: 传入的是注册时返回的观察者
+        unsafe { center.removeObserver((**observer).as_ref()) };
     }
+    Some(spacing)
 }
 
 #[cfg(target_os = "macos")]
-fn apply_to_ns_window(window: &objc2_app_kit::NSWindow, x: f64, titlebar: f64) {
-    use objc2_app_kit::NSWindowButton;
-
-    let (Some(close), Some(minimize), Some(zoom)) = (
-        window.standardWindowButton(NSWindowButton::CloseButton),
-        window.standardWindowButton(NSWindowButton::MiniaturizeButton),
-        window.standardWindowButton(NSWindowButton::ZoomButton),
-    ) else {
-        return;
-    };
-    // SAFETY: superview 只读取视图层级，按钮存活期间其父视图同样存活
-    let Some(container) = (unsafe { close.superview().and_then(|view| view.superview()) }) else {
-        return;
-    };
-    // 全屏时系统接管标题栏，不去改动
-    if window
-        .styleMask()
-        .contains(objc2_app_kit::NSWindowStyleMask::FullScreen)
-    {
-        return;
-    }
-
-    let close_frame = close.frame();
+fn place(window: &NSWindow, views: &TitlebarViews, spacing: f64, x: f64) {
     let geometry = layout(
         window.frame().size.height,
-        titlebar,
-        close_frame.size.height,
-        minimize.frame().origin.x - close_frame.origin.x,
+        titlebar_height(),
+        views.close.frame().size.height,
+        spacing,
         x,
     );
-    // 位置已经正确时不写 frame：写入会再发 frame 变化通知
-    let mut container_frame = container.frame();
+    // 位置已经正确时不写 frame，免得引起多余的重绘
+    let mut container_frame = views.container.frame();
     if container_frame.size.height != geometry.container_height
         || container_frame.origin.y != geometry.container_origin_y
     {
         container_frame.size.height = geometry.container_height;
         container_frame.origin.y = geometry.container_origin_y;
-        container.setFrame(container_frame);
+        views.container.setFrame(container_frame);
     }
 
-    for (button, button_x) in [close, minimize, zoom].iter().zip(geometry.button_x) {
+    let buttons = [&views.close, &views.minimize, &views.zoom];
+    for (button, button_x) in buttons.into_iter().zip(geometry.button_x) {
         let mut origin = button.frame().origin;
         if origin.x == button_x && origin.y == geometry.button_y {
             continue;
@@ -228,7 +305,7 @@ pub fn apply<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>, _x: f64) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, set_titlebar_height, DEFAULT_TITLEBAR_HEIGHT};
+    use super::{layout, set_titlebar_height, system_spacing, DEFAULT_TITLEBAR_HEIGHT};
 
     #[test]
     fn buttons_are_centred_in_the_custom_titlebar() {
@@ -250,6 +327,14 @@ mod tests {
         );
         assert_eq!(geometry.button_x[2] - geometry.button_x[1], 23.0);
         assert!((geometry.button_y + 8.0 - 32.5).abs() <= 0.5);
+    }
+
+    #[test]
+    fn spacing_is_only_measured_from_a_finished_titlebar_layout() {
+        assert_eq!(system_spacing(9.0, 29.0, 14.0), Some(20.0));
+        assert_eq!(system_spacing(9.0, 32.0, 14.0), Some(23.0));
+        assert_eq!(system_spacing(0.0, 0.0, 0.0), None);
+        assert_eq!(system_spacing(20.0, 29.0, 14.0), None);
     }
 
     #[test]
