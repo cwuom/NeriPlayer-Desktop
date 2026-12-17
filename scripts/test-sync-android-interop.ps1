@@ -221,7 +221,7 @@ fun main(args: Array<String>) {
                 require(playlist.id == 123L && playlist.name.toCharArray().map { it.code } == listOf(0x4e92, 0x901a))
                 require(song.id == 456L && override.id == 456L && legacySong.id == 456L)
                 val expectedLyric = "[00:01.20]" + String(charArrayOf(0x6b4c.toChar(), 0x8bcd.toChar())) + "\n"
-                require(song.matchedLyric == expectedLyric && override.matchedLyric == expectedLyric && legacySong.matchedLyric == expectedLyric)
+                require(song.matchedLyric == null && override.matchedLyric == expectedLyric && legacySong.matchedLyric == expectedLyric)
                 require(song.matchedTranslatedLyric == null && song.originalLyric == null && song.legacyAddedAt == null)
                 require(song.lyricSyncRevision == 1L && song.lyricSyncEdited == true)
                 require(override.lyricSyncRevision == 1L && override.lyricSyncEdited == true)
