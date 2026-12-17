@@ -112,18 +112,61 @@ pub fn record_lyric_override(
     result
 }
 
-pub(super) fn normalize_lyric_state(song: &SyncSong) -> SyncSong {
-    let mut song = song.clone();
-    let has_text = [
-        song.matched_lyric.as_ref(),
-        song.matched_translated_lyric.as_ref(),
-        song.matched_romanized_lyric.as_ref(),
-        song.original_lyric.as_ref(),
-        song.original_translated_lyric.as_ref(),
-        song.original_romanized_lyric.as_ref(),
+/// 歌单、收藏和最近播放里的歌曲只留歌词版本标记，正文由 `lyricOverrides` 保存一份
+///（对齐 Android SyncArchiveLyricProjection.reference），读取时再由 `converge_lyrics` 还原。
+/// 必须在 `converge_lyrics` 之后调用，此时每份正文都已有覆盖记录
+pub(crate) fn strip_container_lyrics(data: &mut SyncData) {
+    for song in data
+        .playlists
+        .iter_mut()
+        .flat_map(|playlist| playlist.songs.iter_mut())
+        .chain(
+            data.favorite_playlists
+                .iter_mut()
+                .flat_map(|playlist| playlist.songs.iter_mut()),
+        )
+        .chain(data.recent_plays.iter_mut().map(|play| &mut play.song))
+    {
+        clear_lyric_text(song);
+    }
+}
+
+/// 来源未知的旧歌词候选，只保留曲目身份和歌词（对齐 Android SyncLegacyLyricArchive.candidates），
+/// 否则封面、加入时间等展示字段不同就会让同一份歌词重复保存
+pub(crate) fn legacy_lyric_candidate(song: &SyncSong) -> Option<SyncSong> {
+    if song.lyric_sync_edited.is_some() || !has_lyric_text(song) {
+        return None;
+    }
+    let mut candidate = lyric_override_record(song);
+    candidate.lyric_sync_revision = 0;
+    Some(candidate)
+}
+
+fn has_lyric_text(song: &SyncSong) -> bool {
+    [
+        &song.matched_lyric,
+        &song.matched_translated_lyric,
+        &song.matched_romanized_lyric,
+        &song.original_lyric,
+        &song.original_translated_lyric,
+        &song.original_romanized_lyric,
     ]
     .iter()
-    .any(|value| value.is_some());
+    .any(|value| value.is_some())
+}
+
+fn clear_lyric_text(song: &mut SyncSong) {
+    song.matched_lyric = None;
+    song.matched_translated_lyric = None;
+    song.matched_romanized_lyric = None;
+    song.original_lyric = None;
+    song.original_translated_lyric = None;
+    song.original_romanized_lyric = None;
+}
+
+pub(super) fn normalize_lyric_state(song: &SyncSong) -> SyncSong {
+    let mut song = song.clone();
+    let has_text = has_lyric_text(&song);
     let channel = song.channel_id.as_deref().unwrap_or_default().trim();
     let bilibili = if channel.is_empty() {
         song.identity()
@@ -157,12 +200,7 @@ pub(super) fn normalize_lyric_state(song: &SyncSong) -> SyncSong {
             song.lyric_sync_revision = song.lyric_sync_revision.max(0);
         }
         song.lyric_sync_edited = Some(false);
-        song.matched_lyric = None;
-        song.matched_translated_lyric = None;
-        song.matched_romanized_lyric = None;
-        song.original_lyric = None;
-        song.original_translated_lyric = None;
-        song.original_romanized_lyric = None;
+        clear_lyric_text(&mut song);
     }
     song
 }

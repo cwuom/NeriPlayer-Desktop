@@ -12,7 +12,7 @@ use prost::Message;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::models::SyncData;
+use super::models::{SyncData, SyncSong};
 use neri_common::error::AppResult;
 use wire::invalid;
 
@@ -653,10 +653,15 @@ where
             if !song["lyricSyncEdited"].is_null() || song["lyricSyncRevision"].as_i64() != Some(0) {
                 return Err(invalid("invalid legacy lyric candidate"));
             }
-            candidates.push(song);
+            candidates.push(
+                serde_json::from_value::<SyncSong>(song)
+                    .map_err(|error| invalid(&error.to_string()))?,
+            );
         }
-        data.extensions
-            .insert(LEGACY_CANDIDATES.into(), Value::Array(candidates));
+        data.extensions.insert(
+            LEGACY_CANDIDATES.into(),
+            Value::Array(legacy_candidate_values(candidates.iter())?),
+        );
     } else if !legacy.is_empty() {
         return Err(invalid("unexpected legacy bytes"));
     }
@@ -935,6 +940,7 @@ pub fn prepare(data: &SyncData, publication_id: Option<String>) -> AppResult<Pre
     let mut data = data.normalized_for_sync();
     capture_legacy_lyrics(&mut data)?;
     super::merge::converge_lyrics(&mut data, false)?;
+    super::merge::strip_container_lyrics(&mut data);
     let (raw, records) = write_records(&data)?;
     let mut legacy = Vec::new();
     let mut legacy_records = 0;
@@ -1035,12 +1041,17 @@ fn encode_manifest(manifest: &V4Manifest) -> AppResult<Vec<u8>> {
 }
 
 pub(crate) fn capture_legacy_lyrics(data: &mut SyncData) -> AppResult<()> {
-    let mut candidates = data
+    // 已有候选也要重新规整，旧版桌面端写入的候选带着整首歌的元数据
+    let stored: Vec<SyncSong> = data
         .extensions
         .get(LEGACY_CANDIDATES)
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|error| invalid(&error.to_string()))
+        })
+        .collect::<AppResult<_>>()?;
     let songs = data
         .playlists
         .iter()
@@ -1051,31 +1062,23 @@ pub(crate) fn capture_legacy_lyrics(data: &mut SyncData) -> AppResult<()> {
                 .flat_map(|playlist| playlist.songs.iter()),
         )
         .chain(data.recent_plays.iter().map(|play| &play.song));
-    for song in songs {
-        if song.lyric_sync_edited.is_none()
-            && [
-                song.matched_lyric.as_ref(),
-                song.matched_translated_lyric.as_ref(),
-                song.matched_romanized_lyric.as_ref(),
-                song.original_lyric.as_ref(),
-                song.original_translated_lyric.as_ref(),
-                song.original_romanized_lyric.as_ref(),
-            ]
-            .iter()
-            .any(|value| value.is_some())
-        {
-            let mut value = serde_json::to_value(song).map_err(|e| invalid(&e.to_string()))?;
-            value["lyricSyncRevision"] = Value::from(0);
-            candidates.push(value);
-        }
-    }
-    candidates.sort_by_key(Value::to_string);
-    candidates.dedup();
+    let candidates = legacy_candidate_values(stored.iter().chain(songs))?;
     if !candidates.is_empty() {
         data.extensions
             .insert(LEGACY_CANDIDATES.into(), Value::Array(candidates));
     }
     Ok(())
+}
+
+/// 读取、合并和写入共用同一种候选形状与顺序，避免内容没变却被判定为需要上传
+fn legacy_candidate_values<'a>(songs: impl Iterator<Item = &'a SyncSong>) -> AppResult<Vec<Value>> {
+    let mut candidates = songs
+        .filter_map(super::merge::legacy_lyric_candidate)
+        .map(|song| serde_json::to_value(song).map_err(|error| invalid(&error.to_string())))
+        .collect::<AppResult<Vec<_>>>()?;
+    candidates.sort_by_key(Value::to_string);
+    candidates.dedup();
+    Ok(candidates)
 }
 
 pub fn encode_legacy_proto(data: &SyncData) -> AppResult<Vec<u8>> {
@@ -1162,7 +1165,7 @@ pub(crate) fn test_proto_fields(bytes: &[u8]) -> Vec<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::models::{SyncPlaylist, SyncSong};
+    use crate::sync::models::SyncPlaylist;
     use serde_json::Map;
 
     #[test]
@@ -1799,6 +1802,122 @@ mod tests {
         assert!(loaded.data.extensions[LEGACY_CANDIDATES]
             .as_array()
             .is_some_and(|items| !items.is_empty()));
+    }
+
+    async fn reload(prepared: &PreparedArchive) -> SyncData {
+        load(&prepared.content, |path| {
+            std::future::ready(
+                prepared
+                    .objects
+                    .get(&path)
+                    .cloned()
+                    .ok_or_else(|| invalid("missing test object")),
+            )
+        })
+        .await
+        .unwrap()
+        .data
+    }
+
+    fn playlist(id: usize, song: SyncSong) -> SyncPlaylist {
+        SyncPlaylist {
+            id: id.to_string(),
+            name: format!("playlist {id}"),
+            songs: vec![song],
+            created_at: 0,
+            modified_at: 0,
+            is_deleted: false,
+            song_order_version: 1,
+        }
+    }
+
+    /// 同一首歌出现在很多歌单里时，归档只存一份歌词；按份展开会超过 32 MiB 预算
+    #[tokio::test]
+    async fn lyrics_shared_by_many_containers_are_archived_once() {
+        let lyric = "[00:01.00]line\n".repeat(70_000);
+        let song = SyncSong {
+            id: "1".into(),
+            album: "netease".into(),
+            matched_lyric: Some(lyric.clone()),
+            original_lyric: Some(String::new()),
+            lyric_sync_edited: Some(true),
+            lyric_sync_revision: 5,
+            ..Default::default()
+        };
+        let copies = MAX_METADATA_BYTES / lyric.len() + 1;
+        let data = SyncData {
+            playlists: (1..=copies).map(|id| playlist(id, song.clone())).collect(),
+            favorite_playlists: vec![serde_json::from_value(serde_json::json!({
+                "id": "9", "name": "favorite", "source": "netease", "songs": [song]
+            }))
+            .unwrap()],
+            recent_plays: vec![serde_json::from_value(serde_json::json!({
+                "songId": 1, "song": song, "playedAt": 1, "deviceId": "desktop"
+            }))
+            .unwrap()],
+            ..Default::default()
+        };
+
+        let prepared = prepare(&data, None).unwrap();
+        let manifest: V4Manifest = proto_decode(&envelope(&prepared.content).unwrap().1).unwrap();
+        assert!((manifest.original.unwrap().raw_bytes as usize) < lyric.len() * 2);
+
+        let restored = reload(&prepared).await;
+        assert_eq!(restored.playlists.len(), copies);
+        for song in restored
+            .playlists
+            .iter()
+            .flat_map(|playlist| &playlist.songs)
+            .chain(&restored.favorite_playlists[0].songs)
+            .chain([&restored.recent_plays[0].song])
+        {
+            assert_eq!(song.matched_lyric.as_ref(), Some(&lyric));
+            assert_eq!(song.original_lyric.as_deref(), Some(""));
+            assert_eq!(song.lyric_sync_revision, 5);
+        }
+    }
+
+    /// 旧歌词候选只保留身份和歌词；旧版桌面端写入的完整元数据也收敛成同一份
+    #[tokio::test]
+    async fn legacy_lyric_candidates_ignore_display_metadata() {
+        let song = |name: &str, added_at: i64, lyric: &str| SyncSong {
+            id: "1".into(),
+            album: "netease".into(),
+            name: name.into(),
+            added_at,
+            cover_url: format!("https://example.com/{added_at}.jpg"),
+            matched_lyric: Some(lyric.into()),
+            sync_metadata_version: 1,
+            ..Default::default()
+        };
+        let data = SyncData {
+            playlists: vec![
+                playlist(1, song("first", 1, "same")),
+                playlist(2, song("second", 2, "same")),
+                playlist(3, song("third", 3, "different")),
+            ],
+            extensions: Map::from_iter([(
+                LEGACY_CANDIDATES.into(),
+                serde_json::json!([song("stored by an older desktop", 4, "same")]),
+            )]),
+            ..Default::default()
+        };
+
+        let restored = reload(&prepare(&data, None).unwrap()).await;
+        let candidates = restored.extensions[LEGACY_CANDIDATES].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().all(|candidate| candidate["name"] == ""));
+
+        // 候选形状在读取和合并之间保持一致，否则没有改动也会重新上传
+        let merged = crate::sync::merge::three_way_merge(&data, &restored, 0, &Default::default());
+        assert_eq!(
+            merged.extensions[LEGACY_CANDIDATES],
+            restored.extensions[LEGACY_CANDIDATES]
+        );
+        assert!(!crate::sync::merge::has_data_changed(
+            &restored,
+            &crate::sync::merge::three_way_merge(&restored, &restored, 0, &Default::default())
+        ));
     }
 
     #[tokio::test]

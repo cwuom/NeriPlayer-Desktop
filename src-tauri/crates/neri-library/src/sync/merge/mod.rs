@@ -19,6 +19,7 @@ use extensions::*;
 pub use extensions::{record_local_playlist_play, record_playlist_open};
 use favorites::*;
 pub use lyrics::{converge_lyrics, record_lyric_override};
+pub(super) use lyrics::{legacy_lyric_candidate, strip_container_lyrics};
 use playlists::*;
 use recent::*;
 use songs::*;
