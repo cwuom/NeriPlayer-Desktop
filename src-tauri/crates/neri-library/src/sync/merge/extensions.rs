@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// 按记录合并的扩展段与各自判断新旧的时间字段
+const RECORD_SECTIONS: [(&str, &str); 4] = [
+    ("playlistUsageDeletions", "deletedAt"),
+    ("playlistUsageStats", "lastOpenedAt"),
+    ("localPlaylistPlaybackStats", "lastPlayedAt"),
+    ("localPlaylistPlaybackBuckets", "lastPlayedAt"),
+];
+
 /// 记一次歌单打开（对齐 Android PlaylistUsageRepository.recordOpen）
 ///
 /// 只增加本机的计数分片（epoch 0），其它设备的分片原样保留，同步时按分片相加；
@@ -229,21 +237,8 @@ pub(super) fn merge_extensions(
             result.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
-    for (section, keys, timestamp) in [
-        ("playlistUsageDeletions", &["playlistKey"][..], "deletedAt"),
-        ("playlistUsageStats", &["playlistKey"][..], "lastOpenedAt"),
-        (
-            "localPlaylistPlaybackStats",
-            &["playlistId"][..],
-            "lastPlayedAt",
-        ),
-        (
-            "localPlaylistPlaybackBuckets",
-            &["playlistId", "dayStartAt"][..],
-            "lastPlayedAt",
-        ),
-    ] {
-        let mut groups: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for (section, timestamp) in RECORD_SECTIONS {
+        let mut groups: BTreeMap<(String, i64, i64), serde_json::Value> = BTreeMap::new();
         let Some(items) = result
             .get(section)
             .and_then(serde_json::Value::as_array)
@@ -260,20 +255,17 @@ pub(super) fn merge_extensions(
             {
                 continue;
             }
-            let key = keys
-                .iter()
-                .map(|key| item[*key].to_string())
-                .collect::<Vec<_>>()
-                .join("|");
             if section == "playlistUsageStats" && !usage_observes_deletions(&item, &result) {
                 continue;
             }
+            // 与 Android 一样先规范化每条记录，再按键合并
+            let item = merge_metadata_record(section, &item, &item, timestamp);
             groups
-                .entry(key)
+                .entry(record_key(section, &item))
                 .and_modify(|previous| {
                     *previous = merge_metadata_record(section, previous, &item, timestamp)
                 })
-                .or_insert_with(|| merge_metadata_record(section, &item, &item, timestamp));
+                .or_insert(item);
         }
         result.insert(
             section.into(),
@@ -288,6 +280,66 @@ pub(super) fn merge_extensions(
     converge_dislikes(&mut result);
     lift_local_playlist_stats(&mut result);
     result
+}
+
+/// 记录的归并键，同时决定归档里的顺序（对齐 Android：本地歌单按 id，再按日期的数值大小）
+fn record_key(section: &str, record: &serde_json::Value) -> (String, i64, i64) {
+    // 使用统计里的 playlistId 是平台字段，不参与归并
+    if matches!(section, "playlistUsageDeletions" | "playlistUsageStats") {
+        let key = record["playlistKey"].as_str().unwrap_or_default();
+        (key.to_string(), 0, 0)
+    } else {
+        (
+            String::new(),
+            json_i64(record, "playlistId"),
+            json_i64(record, "dayStartAt"),
+        )
+    }
+}
+
+/// 两侧扩展段的内容是否相同（对齐 Android SyncPlaylistUsageStatsMergePolicy.same）
+///
+/// 按记录合并的段先规范化，再比较实际写进归档的字节，不看顺序和空值写法；其余段逐字比较
+pub(super) fn same_extensions(
+    left: &serde_json::Map<String, serde_json::Value>,
+    right: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    left.keys()
+        .chain(right.keys())
+        .filter(|key| !RECORD_SECTIONS.iter().any(|(section, _)| section == key))
+        .all(|key| left.get(key) == right.get(key))
+        && RECORD_SECTIONS.iter().all(|(section, timestamp)| {
+            left.get(*section) == right.get(*section)
+                || archived_records(left, section, timestamp)
+                    == archived_records(right, section, timestamp)
+        })
+}
+
+fn archived_records(
+    extensions: &serde_json::Map<String, serde_json::Value>,
+    section: &str,
+    timestamp: &str,
+) -> Vec<Vec<u8>> {
+    let mut records: Vec<_> = extensions
+        .get(section)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            archived_bytes(
+                section,
+                &merge_metadata_record(section, item, item, timestamp),
+            )
+        })
+        .collect();
+    records.sort();
+    records
+}
+
+/// 记录写进归档的字节；无法编码的按原文处理，留给归档校验拒绝
+fn archived_bytes(section: &str, record: &serde_json::Value) -> Vec<u8> {
+    crate::sync::archive::encode_section_record(section, record)
+        .unwrap_or_else(|_| record.to_string().into_bytes())
 }
 
 fn lift_local_playlist_stats(extensions: &mut serde_json::Map<String, serde_json::Value>) {
@@ -380,13 +432,17 @@ fn merge_metadata_record(
     right: &serde_json::Value,
     timestamp: &str,
 ) -> serde_json::Value {
-    let newer = if (json_i64(left, timestamp), left.to_string())
-        >= (json_i64(right, timestamp), right.to_string())
-    {
-        left
-    } else {
-        right
-    };
+    // 时间相同时按归档字节决定，缺键与空值的写法差异不能让两台设备各选一份、反复互相覆盖
+    let order = json_i64(left, timestamp)
+        .cmp(&json_i64(right, timestamp))
+        .then_with(|| {
+            if left == right {
+                std::cmp::Ordering::Equal
+            } else {
+                archived_bytes(section, left).cmp(&archived_bytes(section, right))
+            }
+        });
+    let newer = if order.is_ge() { left } else { right };
     let mut result = newer.clone();
     if section == "playlistUsageDeletions" {
         let tokens = normalize_sync_causal_tokens(
