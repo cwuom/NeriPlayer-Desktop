@@ -9,6 +9,7 @@ import { DEFAULT_LYRIC_SOURCES, type DefaultLyricSource } from '@/modules/lyrics
 import { normalizeUiScale, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from '@/modules/settings/uiScaleRange'
 import { normalizeTextScale, TEXT_SCALE_DEFAULT } from '@/modules/settings/textScale'
 import { BACKGROUND_TINT_DEFAULT, BACKGROUND_TINT_STRENGTH_DEFAULT, clampTintStrength, normalizeBackgroundTint } from '@/utils/theme/cleanScheme'
+import { normalizeInsightSource, type InsightSource } from '@/modules/insight/musicMood'
 import { normalizeLibraryTabOrder, type LibraryTabKey } from '@/modules/library/libraryTabOrder'
 
 const log = createLogger('settings')
@@ -76,6 +77,10 @@ export interface AppSettings {
   crossfadeOutDuration: number
   keepProgress: boolean
   rememberLongFormProgress: boolean
+  /** 音乐情绪识别（Android track_mood_enabled）；关闭后不再识别，已有结论保留 */
+  trackMoodEnabled: boolean
+  /** 情绪以谁为准（Android track_insight_source）：平台标签加本地分析，或只用本地分析 */
+  trackInsightSource: InsightSource
   /** 查询 BilibiliSponsorBlock 社区片段并自动跳过（Android bili_sponsor_block_enabled），会把 BV 号哈希前缀发给第三方，默认关 */
   biliSponsorBlockEnabled: boolean
   keepPlaybackMode: boolean
@@ -272,6 +277,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   crossfadeOutDuration: 500,
   keepProgress: true,
   rememberLongFormProgress: true,
+  trackMoodEnabled: true,
+  trackInsightSource: 'netease',
   biliSponsorBlockEnabled: false,
   keepPlaybackMode: true,
   prevRestartsTrack: true,
@@ -558,6 +565,7 @@ function normalizeSnapshot(input: unknown): AppSettings {
   if (!['zh-CN', 'zh-TW', 'en', 'ja'].includes(result.locale)) result.locale = DEFAULT_SETTINGS.locale
   if (!['off', 'error', 'warn', 'info', 'debug', 'trace'].includes(result.logLevel)) result.logLevel = DEFAULT_SETTINGS.logLevel
   if (result.themeColor.startsWith('#')) result.themeColor = result.themeColor === '#6750A4' ? 'purple' : DEFAULT_SETTINGS.themeColor
+  result.trackInsightSource = normalizeInsightSource(result.trackInsightSource)
   result.youtubePlaybackSource = normalizeYouTubePlaybackSource(result.youtubePlaybackSource)
   result.youtubeContentLanguage = result.youtubeContentLanguage.trim()
   result.youtubeContentCountry = result.youtubeContentCountry.trim()
@@ -758,6 +766,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const crossfadeOutDuration = ref(initial.crossfadeOutDuration)
   const keepProgress = ref(initial.keepProgress)
   const rememberLongFormProgress = ref(initial.rememberLongFormProgress)
+  const trackMoodEnabled = ref(initial.trackMoodEnabled)
+  const trackInsightSource = ref(initial.trackInsightSource)
   const biliSponsorBlockEnabled = ref(initial.biliSponsorBlockEnabled)
   const keepPlaybackMode = ref(initial.keepPlaybackMode)
   const prevRestartsTrack = ref(initial.prevRestartsTrack)
@@ -855,7 +865,7 @@ export const useSettingsStore = defineStore('settings', () => {
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     fadeInDuration, fadeOutDuration, crossfadeNext, crossfadeInDuration,
-    crossfadeOutDuration, keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack,
+    crossfadeOutDuration, keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack,
     doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation,
     showRomanization, lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs, cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset,
@@ -996,7 +1006,7 @@ export const useSettingsStore = defineStore('settings', () => {
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn, fadeInDuration, fadeOutDuration,
     crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-    keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+    keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation, showRomanization,
     lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs,
     cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset, amllTtmlOffset,

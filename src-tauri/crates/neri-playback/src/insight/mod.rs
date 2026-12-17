@@ -1,0 +1,140 @@
+//! 本地音乐情绪分析（对齐 Android `core/player/audio/analysis`）：整首解码一遍，
+//! 由响度、音色、起音与歌词词义得出情绪和速度。全程离线，不碰数据库和网络
+
+mod decimate;
+mod features;
+mod lexicon;
+mod mood;
+mod tempo;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use neri_model::insight::MoodShare;
+
+use crate::decoder::AudioDecoder;
+use features::{FeatureExtractor, TrackFeatures};
+
+pub const CANCELLED: &str = "mood analysis cancelled";
+
+/// 再长就不是一首歌，而是播客、有声书或串烧
+const MAX_SECONDS: u64 = 900;
+/// 约 18 秒；太短的片段（试听、提示音）谈不上情绪
+const MIN_CELLS: usize = 48;
+/// 每解出这么多帧交给特征提取一次，并检查一次取消
+const BLOCK_FRAMES: usize = 4_096;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalMood {
+    /// 为空表示听完整首也判断不出来（太短、太长或没有声音）
+    pub moods: Vec<MoodShare>,
+    pub bpm: Option<u32>,
+    /// 实际解出的时长
+    pub audio_ms: u64,
+}
+
+/// 在独立线程上分析一个本地文件，结束后把结论交给 `done`。
+///
+/// 删除或改写文件前会先停下它，与响度扫描相同；线程起不来时返回错误，`done` 不会被调用
+pub fn spawn_file_analysis(
+    path: &Path,
+    lyrics: Vec<String>,
+    cancel: Arc<AtomicBool>,
+    done: impl FnOnce(Result<LocalMood, String>) + Send + 'static,
+) -> Result<(), String> {
+    let source = path.to_path_buf();
+    let stop = Arc::clone(&cancel);
+    let handle = thread::Builder::new()
+        .name("mood-analysis".into())
+        .spawn(move || done(analyze_file(&source, &lyrics, &stop)))
+        .map_err(|error| error.to_string())?;
+    crate::player::register_file_scan(&path.to_string_lossy(), cancel, handle);
+    Ok(())
+}
+
+/// 整首解码并分析；`lyrics` 是逐行歌词原文，没有歌词时传空
+pub fn analyze_file(
+    path: &Path,
+    lyrics: &[String],
+    cancel: &AtomicBool,
+) -> Result<LocalMood, String> {
+    analyze(crate::player::open_file_decoder(path)?, lyrics, cancel)
+}
+
+fn analyze(
+    mut decoder: Box<dyn AudioDecoder>,
+    lyrics: &[String],
+    cancel: &AtomicBool,
+) -> Result<LocalMood, String> {
+    let channels = usize::from(decoder.channels()).max(1);
+    let rate = decoder.sample_rate();
+    if rate == 0 {
+        return Err("audio has no sample rate".into());
+    }
+    let mut extractor = FeatureExtractor::new(rate);
+    let mut mid = Vec::with_capacity(BLOCK_FRAMES);
+    let mut side = Vec::with_capacity(BLOCK_FRAMES);
+    let mut frames = 0u64;
+    let mut ended = false;
+    while !ended {
+        if cancel.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        mid.clear();
+        side.clear();
+        while mid.len() < BLOCK_FRAMES {
+            let Some((left, right)) = next_pair(&mut decoder, channels) else {
+                ended = true;
+                break;
+            };
+            mid.push((left + right) * 0.5);
+            side.push((left - right) * 0.5);
+        }
+        frames += mid.len() as u64;
+        if frames > MAX_SECONDS * u64::from(rate) {
+            return Ok(LocalMood {
+                moods: Vec::new(),
+                bpm: None,
+                audio_ms: frames * 1_000 / u64::from(rate),
+            });
+        }
+        extractor.push(&mut mid, &mut side);
+    }
+    if frames == 0 {
+        return Err("audio could not be decoded".into());
+    }
+    let (moods, bpm) = conclude(&extractor.finish(), lyrics);
+    Ok(LocalMood {
+        moods,
+        bpm,
+        audio_ms: frames * 1_000 / u64::from(rate),
+    })
+}
+
+/// 取前两个声道；单声道复制成两份
+fn next_pair(samples: &mut dyn Iterator<Item = f32>, channels: usize) -> Option<(f32, f32)> {
+    let left = samples.next()?;
+    if channels == 1 {
+        return Some((left, left));
+    }
+    let right = samples.next()?;
+    for _ in 2..channels {
+        samples.next()?;
+    }
+    Some((left, right))
+}
+
+fn conclude(features: &TrackFeatures, lyrics: &[String]) -> (Vec<MoodShare>, Option<u32>) {
+    if features.cells() < MIN_CELLS {
+        return (Vec::new(), None);
+    }
+    match mood::read_cues(features) {
+        Some(cues) => (mood::classify(&cues, &lexicon::evidence(lyrics)), cues.bpm),
+        None => (Vec::new(), None),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -131,6 +131,8 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'playback', title: 'settings.double_click_play', desc: 'settings.double_click_play_desc', keywords: ['单击', '双击', 'click', 'double click'] },
   { section: 'playback', title: 'settings.remember_long_form_progress', desc: 'settings.remember_long_form_progress_desc' },
   { section: 'playback', title: 'settings.bili_sponsor_block', desc: 'settings.bili_sponsor_block_desc', keywords: ['SponsorBlock', '空降助手', '跳过', '片头', '片尾', 'skip', 'Bilibili', 'B站'] },
+  { section: 'playback', title: 'settings.track_mood', desc: 'settings.track_mood_desc', keywords: ['情绪', '心情', '曲风', '统计', 'mood', 'stats', 'genre'] },
+  { section: 'playback', title: 'settings.track_insight_source', desc: 'settings.track_insight_source_netease_desc', keywords: ['网易云', '本地分析', 'netease', 'on-device'] },
   { section: 'playback', title: 'settings.keep_mode', desc: 'settings.keep_mode_desc' },
   { section: 'playback', title: 'settings.prev_restarts_track', desc: 'settings.prev_restarts_track_desc', keywords: ['上一首', '上一曲', '重播', 'previous', 'restart', 'rewind'] },
   { section: 'network', title: 'settings.custom_proxy', desc: 'settings.custom_proxy_desc', keywords: ['proxy', 'socks5', 'http', '代理'] },

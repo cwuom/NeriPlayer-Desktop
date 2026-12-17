@@ -60,6 +60,7 @@ const settingsModule = load(await read('../src/stores/settings.ts'), {
   '@/modules/settings/textScale': load(await read('../src/modules/settings/textScale.ts')),
   '@/utils/theme/cleanScheme': load(await read('../src/utils/theme/cleanScheme.ts')),
   '@/modules/library/libraryTabOrder': load(await read('../src/modules/library/libraryTabOrder.ts')),
+  '@/modules/insight/musicMood': load(await read('../src/modules/insight/musicMood.ts')),
 })
 const { roundToStepPrecision } = load(await read('../src/utils/editableRange.ts'))
 
@@ -204,6 +205,17 @@ await regression('library tab order keeps known tabs and survives hydration and 
   store.libraryTabOrder = ['local', 'favorite', 'downloads', 'netease', 'bilibili', 'youtube_music']
   await flushPersist()
   assert.deepEqual(saved.at(-1).libraryTabOrder, [])
+})
+
+await regression('mood recognition is on by default and an unknown source falls back', store => {
+  store.applySnapshot({})
+  assert.equal(store.trackMoodEnabled, true)
+  assert.equal(store.trackInsightSource, 'netease')
+  store.applySnapshot({ trackMoodEnabled: false, trackInsightSource: 'local' })
+  assert.equal(store.trackMoodEnabled, false)
+  assert.equal(store.snapshot().trackInsightSource, 'local')
+  store.applySnapshot({ trackInsightSource: 'somewhere' })
+  assert.equal(store.trackInsightSource, 'netease')
 })
 
 await regression('translation scale defaults preserve the existing size and independent lyric settings', store => {

@@ -1,0 +1,234 @@
+//! `track_insight` 表的读写。文本格式与 Android `TrackInsightCodec` 相同；
+//! 无法识别的片段逐个跳过，旧版本读到新情绪、或数据被外部改坏时都不会整行作废
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use neri_common::error::AppResult;
+use neri_model::insight::{InsightSource, MoodShare, MusicMood, TrackMood};
+
+use super::fusion;
+
+const PERMILLE: f32 = 1_000.0;
+
+/// 某个来源对一首歌的答案；`moods` 与 `tags` 都为空表示该来源确认没有
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsightRecord {
+    pub moods: Vec<MoodShare>,
+    pub tags: Vec<String>,
+    pub bpm: Option<u32>,
+    /// 平台结论取自哪首曲目，本地分析为 None
+    pub subject: Option<String>,
+    /// 结论对应的录音时长
+    pub audio_ms: Option<u64>,
+    pub revision: i64,
+    pub updated_at: i64,
+}
+
+pub fn find(
+    connection: &Connection,
+    identity_key: &str,
+    source: InsightSource,
+) -> AppResult<Option<InsightRecord>> {
+    let record = connection
+        .prepare_cached(
+            "SELECT moods, tags, bpm, subject, audio_ms, revision, updated_at
+             FROM track_insight WHERE identity_key = ?1 AND source = ?2",
+        )?
+        .query_row(params![identity_key, source.key()], |row| {
+            Ok(InsightRecord {
+                moods: decode_moods(&row.get::<_, String>(0)?),
+                tags: decode_tags(&row.get::<_, String>(1)?),
+                bpm: row.get(2)?,
+                subject: row.get(3)?,
+                audio_ms: unsigned(row, 4)?,
+                revision: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })
+        .optional()?;
+    Ok(record)
+}
+
+pub fn save(
+    connection: &Connection,
+    identity_key: &str,
+    source: InsightSource,
+    record: &InsightRecord,
+) -> AppResult<()> {
+    connection.execute(
+        "INSERT OR REPLACE INTO track_insight
+         (identity_key, source, moods, tags, bpm, subject, audio_ms, revision, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            identity_key,
+            source.key(),
+            encode_moods(&record.moods),
+            encode_tags(&record.tags),
+            record.bpm,
+            record.subject,
+            record
+                .audio_ms
+                .map(|value| i64::try_from(value).unwrap_or(i64::MAX)),
+            record.revision,
+            record.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// 取这些歌的合成情绪；没有记录、或两个来源都确认没有的歌不出现在结果里
+pub fn read_moods(
+    connection: &Connection,
+    identity_keys: &[String],
+    preferred: InsightSource,
+) -> AppResult<HashMap<String, TrackMood>> {
+    let wanted: HashSet<&str> = identity_keys.iter().map(String::as_str).collect();
+    let mut candidates: HashMap<String, Vec<TrackMood>> = HashMap::new();
+    let mut statement = connection
+        .prepare_cached("SELECT identity_key, source, moods, tags, bpm FROM track_insight")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
+        let Some(source) = InsightSource::from_key(&row.get::<_, String>(1)?) else {
+            continue;
+        };
+        if wanted.contains(key.as_str()) {
+            candidates.entry(key).or_default().push(TrackMood {
+                moods: decode_moods(&row.get::<_, String>(2)?),
+                tags: decode_tags(&row.get::<_, String>(3)?),
+                bpm: row.get(4)?,
+                source,
+                supplement: None,
+            });
+        }
+    }
+    Ok(candidates
+        .into_iter()
+        .filter_map(|(key, moods)| Some((key, fusion::fuse(moods, preferred)?)))
+        .collect())
+}
+
+fn unsigned(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<u64>> {
+    Ok(row
+        .get::<_, Option<i64>>(index)?
+        .and_then(|value| u64::try_from(value).ok()))
+}
+
+fn encode_moods(moods: &[MoodShare]) -> String {
+    moods
+        .iter()
+        .map(|share| {
+            let permille = (share.weight * PERMILLE).round() as i32;
+            format!("{},{permille}", share.mood.key())
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// 跳过不认识的情绪后重新归一，占比之和始终为 1
+fn decode_moods(text: &str) -> Vec<MoodShare> {
+    let mut shares = text
+        .split(';')
+        .filter_map(|record| {
+            let (key, permille) = record.split_once(',')?;
+            Some(MoodShare {
+                mood: MusicMood::from_key(key)?,
+                weight: permille.parse::<i32>().ok().filter(|value| *value > 0)? as f32 / PERMILLE,
+            })
+        })
+        .collect();
+    fusion::normalize(&mut shares);
+    shares
+}
+
+fn encode_tags(tags: &[String]) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.replace('\n', " ").trim().to_string();
+        if !tag.is_empty() && !kept.contains(&tag) {
+            kept.push(tag);
+        }
+    }
+    kept.join("\n")
+}
+
+fn decode_tags(text: &str) -> Vec<String> {
+    text.split('\n')
+        .filter(|tag| !tag.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::UserDatabase;
+
+    fn record(moods: &str, tags: &[&str]) -> InsightRecord {
+        InsightRecord {
+            moods: decode_moods(moods),
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            bpm: Some(137),
+            subject: Some("186016".into()),
+            audio_ms: Some(269_000),
+            revision: 1,
+            updated_at: 5,
+        }
+    }
+
+    #[test]
+    fn damaged_or_unknown_fragments_do_not_invalidate_the_row() {
+        let shares = decode_moods("sad,300;from_the_future,500;calm,oops;;happy,100;tense,-4");
+        let moods: Vec<_> = shares.iter().map(|share| share.mood).collect();
+        assert_eq!(moods, [MusicMood::Sad, MusicMood::Happy]);
+        assert!((shares[0].weight - 0.75).abs() < 1e-5);
+        assert!(decode_moods("").is_empty());
+        assert_eq!(encode_moods(&shares), "sad,750;happy,250");
+        let tags = [
+            "流行".to_string(),
+            " a\nb ".into(),
+            "流行".into(),
+            " ".into(),
+        ];
+        assert_eq!(decode_tags(&encode_tags(&tags)), ["流行", "a b"]);
+    }
+
+    #[test]
+    fn each_source_keeps_its_own_row_and_reading_merges_them() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let platform = record("sad,1000", &["流行"]);
+        database
+            .write(|transaction| {
+                save(transaction, "a", InsightSource::Netease, &platform)?;
+                save(
+                    transaction,
+                    "a",
+                    InsightSource::Local,
+                    &record("longing,1000", &[]),
+                )?;
+                // 再写一次覆盖，不留重复行
+                save(transaction, "a", InsightSource::Netease, &platform)?;
+                let nothing = InsightRecord {
+                    bpm: None,
+                    ..record("", &[])
+                };
+                save(transaction, "empty", InsightSource::Netease, &nothing)
+            })
+            .unwrap();
+        database
+            .read(|connection| {
+                let stored = find(connection, "a", InsightSource::Netease)?;
+                assert_eq!(stored, Some(platform));
+                assert_eq!(find(connection, "b", InsightSource::Netease)?, None);
+                let keys = ["a".to_string(), "empty".into(), "b".into()];
+                let moods = read_moods(connection, &keys, InsightSource::Netease)?;
+                assert_eq!(moods.len(), 1);
+                assert_eq!(moods["a"].moods.len(), 2);
+                assert!(read_moods(connection, &[], InsightSource::Netease)?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+    }
+}

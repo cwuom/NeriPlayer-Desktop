@@ -15,6 +15,7 @@ import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge, quitApp } from '@/integrations/tray'
+import { installTrackMoodRecognition } from '@/integrations/trackMood'
 import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
@@ -263,6 +264,7 @@ let unlistenPlaylistUsage: UnlistenFn | null = null
 let unlistenCloseRequested: UnlistenFn | null = null
 let uninstallTray: (() => void) | null = null
 let uninstallPlayHistorySync: (() => void) | null = null
+let uninstallTrackMood: (() => void) | null = null
 
 function handleBeforeUnload() {
   void player.flushPlayerState()
@@ -497,6 +499,7 @@ onMounted(async () => {
   uninstallPlayHistorySync = installPlatformPlayHistorySync(
     trayPlayHistoryResumeMs(trayRestore, player.loadedPlaybackTrackKey),
   )
+  uninstallTrackMood = installTrackMoodRecognition()
   if (isTauri()) player.initEvents()
   // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络；从托盘重建页面不是新的启动
   if (isTauri() && !trayRestore) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)
@@ -691,6 +694,8 @@ onUnmounted(() => {
   uninstallTray = null
   uninstallPlayHistorySync?.()
   uninstallPlayHistorySync = null
+  uninstallTrackMood?.()
+  uninstallTrackMood = null
 })
 </script>
 

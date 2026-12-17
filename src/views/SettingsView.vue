@@ -62,6 +62,7 @@ import { useUpdateSettings } from '@/composables/useUpdateSettings'
 import { useAutostartSettings } from '@/composables/useAutostartSettings'
 import { useSyncSettings } from '@/components/settings/useSyncSettings'
 import { uiScaleSupported, uiScaleError, uiScaleMax } from '@/modules/settings/uiScale'
+import { normalizeInsightSource } from '@/modules/insight/musicMood'
 import { applyNetworkEndpoints } from '@/modules/settings/networkRoute'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 
@@ -78,7 +79,7 @@ const {
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
   crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-  keepProgress, rememberLongFormProgress, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+  keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
   advancedLyrics, dynamicBackground, audioReactive,
   lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
   neteaseQuality, youtubeQuality, biliQuality,
@@ -136,7 +137,7 @@ const {
 } = useSettingsSearch(sections)
 
 const {
-  youtubePlaybackSourceOptions, youtubePlaybackSourceDescription, changeYouTubePlaybackSource,
+  youtubePlaybackSourceOptions, youtubePlaybackSourceDescription, changeYouTubePlaybackSource, trackInsightSourceOptions,
   audioOutputOptions, audioOutputSwitching, loadAudioOutputDevices, changeAudioOutputDevice, volumeBalanceLabel,
   exclusiveOutputAvailable, changeAudioExclusiveMode, audioOutputFormatText, audioOutputFormatFallback,
   neteaseQualityOptions, downloadNeteaseQualityOptions, youtubeQualityOptions, biliQualityOptions,
@@ -865,6 +866,26 @@ useEscapeClose(
         </div>
         <label class="m3-switch"><input type="checkbox" v-model="prevRestartsTrack" :aria-label="t('settings.prev_restarts_track')" /><span class="track"><span class="thumb" /></span></label>
       </div>
+
+      <div class="setting-card">
+        <div class="setting-icon-wrap"><span class="material-symbols-rounded">mood</span></div>
+        <div class="setting-info">
+          <div class="setting-title">{{ t('settings.track_mood') }}</div>
+          <div class="setting-desc">{{ t('settings.track_mood_desc') }}</div>
+        </div>
+        <label class="m3-switch"><input type="checkbox" v-model="trackMoodEnabled" :aria-label="t('settings.track_mood')" /><span class="track"><span class="thumb"><span v-if="trackMoodEnabled" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
+      </div>
+
+      <Transition @enter="onExpandEnter" @after-enter="onExpandAfterEnter" @leave="onExpandLeave" @after-leave="onExpandAfterLeave">
+        <div v-if="trackMoodEnabled"><div class="setting-card setting-card--select sub-card">
+          <div class="setting-info">
+            <div class="setting-title">{{ t('settings.track_insight_source') }}</div>
+            <div class="setting-desc">{{ t(`settings.track_insight_source_${trackInsightSource}_desc`) }}</div>
+          </div>
+          <CustomSelect class="settings-select" :model-value="trackInsightSource" :options="trackInsightSourceOptions"
+            :label="t('settings.track_insight_source')" @update:model-value="trackInsightSource = normalizeInsightSource($event)" />
+        </div></div>
+      </Transition>
     </div></Transition>
         </div>
 

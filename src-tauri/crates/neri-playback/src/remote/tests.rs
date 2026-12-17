@@ -22,14 +22,14 @@ use super::{
     adaptive_block_bytes, cache_duration_is_suspicious, can_return_partial_read,
     claim_prefetch_sequence_start, ewma_bps_after_failure, ewma_bps_after_success,
     format_cache_marker, halved_fetch_len, is_fragmented_mp4_url, parse_cache_marker,
-    parse_content_range, prefetch_lane_count, prefetch_plan, prefetch_window, ranges_cover_source,
-    release_prefetch_start, remember_validated_audio_cache, replenish_prefetch_window,
-    request_timeout_for, reuse_validated_audio_cache, splice_skip_retryable, throughput_sample_bps,
-    CacheMarker, CachedRange, CachedSegment, HttpByteRange, InflightFetch, PrefetchPlan,
-    PrefetchWindow, RemoteAccessMode, RemoteAudioCache, RemoteAudioInner, RemoteAudioSource,
-    RemoteReadCancellation, RemoteSeekIndex, SeekIndexEntry, SymphoniaAudioDecoder,
-    ValidatedCacheFile, REMOTE_PREFETCH_CONCURRENCY, REMOTE_PREFETCH_FALLBACK_LOW_WATER_BYTES,
-    REMOTE_PREFETCH_FALLBACK_TARGET_BYTES,
+    parse_content_range, prefetch_lane_count, prefetch_plan, prefetch_window, published_audio,
+    ranges_cover_source, release_prefetch_start, remember_validated_audio_cache,
+    replenish_prefetch_window, request_timeout_for, reuse_validated_audio_cache,
+    splice_skip_retryable, throughput_sample_bps, CacheMarker, CachedRange, CachedSegment,
+    HttpByteRange, InflightFetch, PrefetchPlan, PrefetchWindow, RemoteAccessMode, RemoteAudioCache,
+    RemoteAudioInner, RemoteAudioSource, RemoteReadCancellation, RemoteSeekIndex, SeekIndexEntry,
+    SymphoniaAudioDecoder, ValidatedCacheFile, REMOTE_PREFETCH_CONCURRENCY,
+    REMOTE_PREFETCH_FALLBACK_LOW_WATER_BYTES, REMOTE_PREFETCH_FALLBACK_TARGET_BYTES,
 };
 use reqwest::header::HeaderValue;
 use std::collections::HashMap;
@@ -2734,6 +2734,7 @@ fn published_entry_check_needs_no_validation_or_staging() {
         RemoteAudioCache::new(root.path().to_path_buf(), "quick-check", 0, None, 0).expect("probe")
     };
     assert!(!probe().has_published_entry());
+    assert_eq!(published_audio(root.path(), probe().entry_id()), None);
 
     let writer = RemoteAudioCache::new(
         root.path().to_path_buf(),
@@ -2764,6 +2765,10 @@ fn published_entry_check_needs_no_validation_or_staging() {
         .map(|entry| entry.path())
         .find(|path| path.extension().and_then(|value| value.to_str()) == Some("audio"))
         .expect("published audio file");
+    assert_eq!(
+        published_audio(root.path(), published.entry_id()),
+        Some(audio.clone())
+    );
     std::fs::write(&audio, &wav[..wav.len() / 2]).unwrap();
     assert!(!probe().has_published_entry());
 }

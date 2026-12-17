@@ -260,6 +260,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   or sync multiple skip ranges identified by `bvid + cid`. Automatic skipping pauses during Listen Together.
 - **Backups and stats**: playlist JSON import/export, full configuration import/export, recent-play management,
   play counts and listening time, and GitHub/WebDAV metadata sync.
+- **Music mood**: while a song plays, NetEase labels and on-device audio analysis are combined to recognize its moods.
+  Listening stats show the mood distribution, genre tags, and the most played songs of each mood.
+  You can switch to on-device analysis only or turn it off. Results stay on the device, and each device recognizes songs itself.
 - **Listen Together**: create/join rooms, invitations, playback and queue sync, member controls,
   reconnection, repeat/shuffle modes, custom servers, and configurable session playback URL sharing.
   LAN Listen Together works without a server: it interoperates with Android (protocol v9),
@@ -344,7 +347,7 @@ check live performances, covers, and edited versions manually.
 
 ### Local data and security
 
-- `neri_user_data.db` stores playlists, favorites, history, the queue, stats, download records,
+- `neri_user_data.db` stores playlists, favorites, history, the queue, stats, music moods, download records,
   sync metadata, and detail/lyric caches.
 - Library folders and the file index are stored separately in `local-library.json`;
   settings and credentials also have separate storage.
@@ -594,6 +597,8 @@ When the same installer works on another computer, this is the most likely cause
   listening history sync in Settings → Accounts are song / video IDs, listening time and playback progress sent to
   NetEase Cloud Music or Bilibili under your account.
   Login, search, playback, comments, and other requests are still processed by the respective platforms.
+- Music mood recognition is on by default. With NetEase Cloud Music as the source, song IDs are sent to NetEase
+  to look up labels; on-device analysis makes no online lookup.
 - Listen Together exchanges session information with the configured server and room members.
   The default server is `https://neriplayer.hancat.work`, and temporary playback URL sharing is enabled by default.
   You can change the server and disable URL sharing in Settings.

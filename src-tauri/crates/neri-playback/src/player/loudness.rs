@@ -22,7 +22,8 @@ struct FileScan {
     handle: JoinHandle<()>,
 }
 
-pub(super) fn register_file_scan(path: &str, cancel: Arc<AtomicBool>, handle: JoinHandle<()>) {
+/// 登记一个正在整首读取本地文件的线程（响度扫描、情绪分析）
+pub(crate) fn register_file_scan(path: &str, cancel: Arc<AtomicBool>, handle: JoinHandle<()>) {
     let mut scans = FILE_SCANS.lock().unwrap_or_else(PoisonError::into_inner);
     scans.retain(|scan| !scan.handle.is_finished());
     scans.push(FileScan {

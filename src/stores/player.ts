@@ -1638,6 +1638,8 @@ export const usePlayerStore = defineStore('player', () => {
     initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
     // 入房前交给后端对齐代际基线（见 lan_cmd）
     playbackGenerationFloor: () => playbackRequestToken,
+    /** loadedPlaybackTrackKey 那首歌的播放代际 */
+    loadedPlaybackGeneration: () => loadedPlaybackRequestToken,
     flushPlayerState, flushForTray, trayPlaybackState, needsPageForPlayback,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,

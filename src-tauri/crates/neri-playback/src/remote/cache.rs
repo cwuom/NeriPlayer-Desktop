@@ -14,22 +14,29 @@ impl RemoteAudioCache {
         expected_duration_ms: u64,
     ) -> AppResult<Self> {
         let digest = hex::encode(Sha256::digest(cache_key.as_bytes()));
-        let shard = digest.get(0..2).unwrap_or("00");
-        let dir = root.join(shard);
         Ok(Self {
+            expected_content_length: expected_content_length.filter(|length| *length > 0),
+            expected_duration_ms: (expected_duration_ms > 0).then_some(expected_duration_ms),
+            ..Self::for_entry(root, digest, max_cache_bytes)
+        })
+    }
+
+    fn for_entry(root: PathBuf, digest: String, max_cache_bytes: u64) -> Self {
+        let dir = root.join(digest.get(0..2).unwrap_or("00"));
+        Self {
             cache_root: root,
             cache_dir: dir.clone(),
             digest: digest.clone(),
             legacy_data_path: dir.join(format!("{}.audio", digest)),
             staging: Arc::new(Mutex::new(CacheStaging { path: None })),
             ready_path: dir.join(format!("{}.ready", digest)),
-            expected_content_length: expected_content_length.filter(|length| *length > 0),
+            expected_content_length: None,
             expected_content_md5: None,
-            expected_duration_ms: (expected_duration_ms > 0).then_some(expected_duration_ms),
+            expected_duration_ms: None,
             max_cache_bytes,
             published_path: Arc::new(Mutex::new(None)),
             bypass_ready: Arc::new(AtomicBool::new(false)),
-        })
+        }
     }
 
     pub fn with_expected_md5(mut self, value: Option<&str>) -> AppResult<Self> {
@@ -397,21 +404,29 @@ impl RemoteAudioCache {
     /// 只看 .ready 标记与已发布文件长度、不做哈希校验的快速判断：
     /// 用来决定是否值得先发网络解析。真正播放前仍走 ready_path 的完整校验
     pub fn has_published_entry(&self) -> bool {
-        let Ok(marker) = std::fs::read_to_string(&self.ready_path) else {
-            return false;
-        };
-        let Some(CacheMarker::Validated {
+        self.published_entry().is_some()
+    }
+
+    fn published_entry(&self) -> Option<PathBuf> {
+        let marker = std::fs::read_to_string(&self.ready_path).ok()?;
+        let CacheMarker::Validated {
             content_length,
             file_name,
             ..
-        }) = parse_cache_marker(marker.trim())
+        } = parse_cache_marker(marker.trim())?
         else {
-            return false;
+            return None;
         };
-        self.resolve_marker_file(&file_name)
-            .and_then(|path| std::fs::metadata(path).ok())
-            .is_some_and(|metadata| metadata.is_file() && metadata.len() == content_length)
+        self.resolve_marker_file(&file_name).filter(|path| {
+            std::fs::metadata(path)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == content_length)
+        })
     }
+}
+
+/// 按条目标识（[`RemoteAudioCache::entry_id`]）找已经下完并发布的音频；还在下载时返回 None
+pub fn published_audio(root: &Path, entry_id: &str) -> Option<PathBuf> {
+    RemoteAudioCache::for_entry(root.to_path_buf(), entry_id.to_string(), 0).published_entry()
 }
 
 fn create_cache_staging(directory: &Path, digest: &str) -> io::Result<PathBuf> {

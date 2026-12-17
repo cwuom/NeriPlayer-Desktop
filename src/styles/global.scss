@@ -73,6 +73,8 @@
   --state-hover: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
   --state-pressed: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
   --hairline: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+  /* 音乐情绪配色的基准明度，各情绪在它上下微调 */
+  --mood-lightness: 0.65;
   /* 弹窗与抽屉的面：浅色为纯白卡片，深色抬高一档，统一所有对话框 */
   --clean-dialog-surface: var(--md-surface-container-lowest);
 
@@ -165,6 +167,7 @@ html, body, #app {
   --state-hover: color-mix(in srgb, var(--md-on-surface) 7%, transparent);
   --state-pressed: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
   --hairline: color-mix(in srgb, var(--md-on-surface) 9%, transparent);
+  --mood-lightness: 0.8;
   --clean-dialog-surface: var(--md-surface-container-high);
 }
 

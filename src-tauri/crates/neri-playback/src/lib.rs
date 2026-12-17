@@ -7,6 +7,7 @@ pub mod decoder;
 pub mod ffmpeg;
 pub mod growing;
 pub mod hls;
+pub mod insight;
 pub mod media_session;
 pub mod metrics;
 pub mod pcm;

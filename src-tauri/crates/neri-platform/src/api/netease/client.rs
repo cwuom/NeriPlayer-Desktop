@@ -1239,6 +1239,22 @@ impl NeteaseClient {
         .await
     }
 
+    /// 只问曲风、情绪标签与速度，一次请求；百科页用 [`Self::get_song_encyclopedia`]
+    pub async fn get_song_music_info(
+        &self,
+        song_id: u64,
+    ) -> AppResult<Option<super::encyclopedia::EncyclopediaMusicInfo>> {
+        super::encyclopedia::load_music_info(song_id, |request| self.encyclopedia_get(request))
+            .await
+    }
+
+    pub async fn get_song_duration_ms(&self, song_id: u64) -> AppResult<Option<u64>> {
+        super::encyclopedia::load_song_duration_ms(song_id, |request| {
+            self.encyclopedia_get(request)
+        })
+        .await
+    }
+
     async fn encyclopedia_get(
         &self,
         request: super::encyclopedia::EncyclopediaRequest,

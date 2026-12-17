@@ -12,6 +12,7 @@
 | `sync::models` | 云同步 JSON 模型（歌单、收藏、最近播放、统计、删除墓碑） |
 | `sync::proto_models` | 同步数据的 ProtoBuf 编码 |
 | `bili_video_skip` | B 站视频跳过规则 |
+| `insight` | 音乐情绪：情绪的种类与效价 / 唤醒度坐标、来源和逐曲结论 |
 
 约束：
 
@@ -32,6 +33,7 @@ Data models shared across layers. No I/O.
 | `sync::models` | Cloud sync JSON models (playlists, favorites, recent plays, stats, deletion tombstones) |
 | `sync::proto_models` | ProtoBuf encoding of sync data |
 | `bili_video_skip` | Bilibili video skip rules |
+| `insight` | Music moods: the moods with their valence/arousal coordinates, sources, and per-track results |
 
 Constraints:
 
