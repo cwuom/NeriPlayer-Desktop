@@ -1048,9 +1048,7 @@ pub(crate) fn capture_legacy_lyrics(data: &mut SyncData) -> AppResult<()> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|value| {
-            serde_json::from_value(value.clone()).map_err(|error| invalid(&error.to_string()))
-        })
+        .map(stored_candidate)
         .collect::<AppResult<_>>()?;
     let songs = data
         .playlists
@@ -1068,6 +1066,39 @@ pub(crate) fn capture_legacy_lyrics(data: &mut SyncData) -> AppResult<()> {
             .insert(LEGACY_CANDIDATES.into(), Value::Array(candidates));
     }
     Ok(())
+}
+
+/// 旧 JSON 备份允许整数写成字符串，先去掉会被丢弃的展示字段再反序列化，
+/// 避免它们的形状让整次迁移失败
+fn stored_candidate(value: &Value) -> AppResult<SyncSong> {
+    wire::validate_json("song", value)?;
+    let mut value = value.clone();
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|name, _| {
+            matches!(
+                name.as_str(),
+                "id" | "album"
+                    | "mediaUri"
+                    | "channelId"
+                    | "audioId"
+                    | "subAudioId"
+                    | "matchedLyric"
+                    | "lyric"
+                    | "matchedTranslatedLyric"
+                    | "translatedLyric"
+                    | "matchedRomanizedLyric"
+                    | "matchedLyricSource"
+                    | "lyricSource"
+                    | "matchedSongId"
+                    | "lyricSongId"
+                    | "originalLyric"
+                    | "originalTranslatedLyric"
+                    | "originalRomanizedLyric"
+                    | "lyricSyncEdited"
+            )
+        });
+    }
+    serde_json::from_value(value).map_err(|error| invalid(&error.to_string()))
 }
 
 /// 读取、合并和写入共用同一种候选形状与顺序，避免内容没变却被判定为需要上传
@@ -1918,6 +1949,31 @@ mod tests {
             &restored,
             &crate::sync::merge::three_way_merge(&restored, &restored, 0, &Default::default())
         ));
+    }
+
+    /// 旧 JSON 备份里的整数可能是字符串，候选仍要能迁移进归档
+    #[tokio::test]
+    async fn legacy_json_candidates_with_string_integers_still_migrate() {
+        let data = decode_legacy_json(serde_json::json!({
+            LEGACY_CANDIDATES: [{
+                "id": "1",
+                "album": "netease",
+                "durationMs": "215000",
+                "addedAt": "1764000000000",
+                "syncMetadataVersion": "1",
+                "lyricSyncRevision": "0",
+                "matchedSongId": 42,
+                "matchedLyric": "kept"
+            }]
+        }))
+        .unwrap();
+
+        let restored = reload(&prepare(&data, None).unwrap()).await;
+        let candidates = restored.extensions[LEGACY_CANDIDATES].as_array().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["id"], 1);
+        assert_eq!(candidates[0]["matchedSongId"], "42");
+        assert_eq!(candidates[0]["matchedLyric"], "kept");
     }
 
     #[tokio::test]
