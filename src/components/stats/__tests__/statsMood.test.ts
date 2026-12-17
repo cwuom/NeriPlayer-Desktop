@@ -21,7 +21,7 @@ const stat = (name: string) => ({ identityKey: name, name, artist: 'artist', tot
 async function mount() {
   const state = reactive({
     insights: {
-      moods: MUSIC_MOODS.slice(0, 8).map((mood, index) => ({ mood, share: 0.125, tracks: [stat(`song-${index}`)] })),
+      moods: MUSIC_MOODS.slice(0, 11).map((mood, index) => ({ mood, share: index < 9 ? 0.11 : 0.005, tracks: [stat(`song-${index}`)] })),
       tags: [{ tag: 'Pop', listenMs: 1, trackCount: 3 }],
       analyzedTracks: 8,
     } as MoodListeningInsights<TrackStat>,
@@ -39,13 +39,13 @@ async function mount() {
 }
 
 describe('StatsMood', () => {
-  it('shows six moods, the rest as one, the coverage and the tags', async () => {
+  it('lists every sizeable mood, merges the tiny ones and shows coverage and tags', async () => {
     const { root } = await mount()
-    expect(root.querySelectorAll('button.mood-chip')).toHaveLength(6)
-    expect(root.querySelector('.mood-chip.other')?.textContent).toContain('25%')
+    expect(root.querySelectorAll('button.mood-chip')).toHaveLength(9)
+    expect(root.querySelector('.mood-chip.other')?.textContent).toContain('1%')
     expect(root.querySelector('.card-subtitle')?.textContent).toContain('8 of 10')
     expect(root.querySelector('.tag-chip')?.textContent).toContain('Pop')
-    expect(root.querySelector('.mood-spectrum')?.getAttribute('aria-label')).toContain('Happy 12.5%')
+    expect(root.querySelector('.mood-spectrum')?.getAttribute('aria-label')).toContain('Happy 11%')
   })
 
   it('lists the songs of the chosen mood, switches between moods and closes again', async () => {

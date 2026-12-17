@@ -73,3 +73,12 @@ export function summarizeMoodListening<T extends ListenedTrack>(
     analyzedTracks,
   }
 }
+
+/** 占比不到这么多的情绪才并进「其他」，光谱上也窄得看不清 */
+const MIN_LISTED_SHARE = 0.01
+
+/** 按占比从高到低的情绪里，单独列出前多少种；只剩一种时不必为它单开「其他」 */
+export function listedMoodCount(moods: ReadonlyArray<{ share: number }>): number {
+  const listed = moods.filter(entry => entry.share >= MIN_LISTED_SHARE).length
+  return moods.length - listed <= 1 ? moods.length : listed
+}

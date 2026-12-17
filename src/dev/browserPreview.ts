@@ -138,7 +138,7 @@ function exploreSearch(args: Record<string, unknown> | undefined): unknown {
 
 const SAMPLE_MOODS = [
   ['energetic', 'euphoric'], ['calm', 'dreamy', 'relaxed'], ['longing', 'sad'], ['sad', 'heartbroken'], ['confident'],
-  ['healing', 'happy'], ['calm'], ['energetic', 'happy'], ['passionate'],
+  ['healing', 'happy'], ['lonely', 'melancholy'], ['romantic', 'sweet', 'happy'], ['passionate', 'tense'],
 ]
 const SAMPLE_TAGS = ['流行', '日语', '华语', '古典', '合成器']
 

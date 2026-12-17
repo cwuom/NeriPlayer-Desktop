@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TrackStat } from '@/stores/playbackStats'
-import type { MoodListening, MoodListeningInsights } from '@/modules/insight/moodListening'
+import { listedMoodCount, type MoodListening, type MoodListeningInsights } from '@/modules/insight/moodListening'
 import { moodColor, type MusicMood } from '@/modules/insight/musicMood'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import MoodGlyph from './MoodGlyph.vue'
@@ -21,17 +21,17 @@ const emit = defineEmits<{
   menu: [event: MouseEvent, item: TrackStat]
 }>()
 
-const MAX_MOODS = 6
-const MAX_TAGS = 8
+const MAX_TAGS = 16
 
 const { t } = useI18n()
 const format = useStatsFormat()
 
 const chosen = ref<MusicMood | null>(null)
-const shown = computed(() => props.insights.moods.slice(0, MAX_MOODS))
+const listed = computed(() => listedMoodCount(props.insights.moods))
+const shown = computed(() => props.insights.moods.slice(0, listed.value))
 const selected = computed(() => shown.value.find(entry => entry.mood === chosen.value) ?? null)
 const tags = computed(() => props.insights.tags.slice(0, MAX_TAGS))
-const otherShare = computed(() => props.insights.moods.slice(MAX_MOODS).reduce((sum, entry) => sum + entry.share, 0))
+const otherShare = computed(() => props.insights.moods.slice(listed.value).reduce((sum, entry) => sum + entry.share, 0))
 
 // 收起时仍显示刚才那种情绪的歌，直到收起动画结束
 const opened = shallowRef<MoodListening<TrackStat> | null>(null)
@@ -60,7 +60,7 @@ function toggle(mood: MusicMood) {
     <template v-if="shown.length">
       <StatsMoodSpectrum
         :moods="insights.moods"
-        :limit="MAX_MOODS"
+        :limit="listed"
         :selected="selected?.mood ?? null"
         :label="spectrumLabel"
         @select="toggle"

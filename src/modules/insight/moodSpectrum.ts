@@ -11,7 +11,7 @@ export interface SpectrumBand {
 
 const REST = 0.3
 /** 达到这个宽度才隆到全高，很窄的一段否则会变成一根尖刺 */
-const FULL_WIDTH = 0.16
+const FULL_WIDTH = 0.12
 /** 相邻两段各拿出这么宽的比例用来过渡颜色 */
 const BLEND = 0.16
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { summarizeMoodListening } from '../moodListening'
+import { listedMoodCount, summarizeMoodListening } from '../moodListening'
 import type { MoodShare, TrackMood } from '../musicMood'
 
 function mood(moods: MoodShare[], tags: string[] = []): TrackMood {
@@ -53,5 +53,16 @@ describe('summarizeMoodListening', () => {
       5,
     )
     expect(result.moods.map(entry => entry.mood)).toEqual(['happy', 'tense'])
+  })
+})
+
+describe('listedMoodCount', () => {
+  const count = (...shares: number[]) => listedMoodCount(shares.map(share => ({ share })))
+
+  it('merges only tiny moods, and never a single one', () => {
+    expect(count()).toBe(0)
+    expect(count(0.3, 0.2, 0.2, 0.1, 0.1, 0.05, 0.03, 0.01, 0.01)).toBe(9)
+    expect(count(0.6, 0.39, 0.005, 0.005)).toBe(2)
+    expect(count(0.6, 0.39, 0.01)).toBe(3)
   })
 })

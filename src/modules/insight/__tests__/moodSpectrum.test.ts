@@ -23,7 +23,7 @@ describe('moodSpectrum', () => {
     expect(spectrumHeightAt(bands, 0.5)).toBeCloseTo(0.3)
     expect(spectrumHeightAt(bands, 0.5 * 0.22)).toBeCloseTo(1)
     const narrow = spectrumBands([{ mood: 'energetic', share: 0.97 }, { mood: 'tense', share: 0.03 }], 6)
-    expect(spectrumHeightAt(narrow, 0.97 + 0.03 * 0.22)).toBeLessThan(0.4)
+    expect(spectrumHeightAt(narrow, 0.97 + 0.03 * 0.22)).toBeLessThan(0.45)
   })
 
   it('blends neighbouring colours at the border and dims the moods that are not selected', () => {
