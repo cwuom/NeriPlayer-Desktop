@@ -3,6 +3,8 @@ mod cache;
 mod compact;
 mod wire;
 
+pub(super) use wire::encode_section_record;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::io::{Read, Write};

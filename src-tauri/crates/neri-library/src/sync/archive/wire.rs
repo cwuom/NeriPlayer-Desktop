@@ -542,6 +542,14 @@ pub(super) fn encode(context: &str, value: &Value) -> AppResult<Vec<u8>> {
     Ok(output)
 }
 
+/// 按归档格式编码某个列表段里的一条记录；空值与默认值不写出，同样内容的字节必然相同
+pub(in crate::sync) fn encode_section_record(section: &str, value: &Value) -> AppResult<Vec<u8>> {
+    match schema("data")?.iter().find(|(name, _)| *name == section) {
+        Some((_, List(child))) => encode(child, value),
+        _ => Err(invalid("unknown record section")),
+    }
+}
+
 pub(super) fn decode(context: &str, bytes: &[u8]) -> AppResult<Value> {
     decode_inner(context, bytes, &mut 0, 0)
 }

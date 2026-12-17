@@ -113,10 +113,7 @@ pub fn has_data_changed(remote: &SyncData, merged: &SyncData) -> bool {
     {
         return true;
     }
-    if remote.extensions != merged.extensions {
-        return true;
-    }
-    false
+    !same_extensions(&remote.extensions, &merged.extensions)
 }
 
 fn same_playlist(left: &SyncPlaylist, right: &SyncPlaylist) -> bool {

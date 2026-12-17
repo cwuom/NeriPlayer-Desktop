@@ -1719,3 +1719,156 @@ fn unreadable_dislike_lists_are_left_for_the_archive_to_reject() {
     );
     assert_eq!(merged["dislikeEntries"], broken);
 }
+
+/// 写进归档再读出来，得到另一台设备看到的远端数据
+async fn archive_round_trip(data: &SyncData) -> SyncData {
+    let prepared = crate::sync::archive::prepare(data, None).unwrap();
+    crate::sync::archive::load(&prepared.content, |path| {
+        std::future::ready(
+            prepared
+                .objects
+                .get(&path)
+                .cloned()
+                .ok_or_else(|| neri_common::error::AppError::Other("missing test object".into())),
+        )
+    })
+    .await
+    .unwrap()
+    .data
+}
+
+fn counted_shard(device: &str, count: i32, first: i64, last: i64) -> serde_json::Value {
+    serde_json::json!({"deviceId":device,"epochStartedAt":0,"totalListenMs":0,"playCount":count,"firstPlayedAt":first,"lastPlayedAt":last})
+}
+
+/// 三个带计数分片的扩展段；日期和歌单 id 的数值顺序与字符串顺序不同
+fn counted_extensions(device: &str) -> SyncData {
+    let day = 86_400_000_i64;
+    let bucket = |playlist: i64, start: i64, count: i32| serde_json::json!({"dayStartAt":start,"playlistId":playlist,"playCount":count,"lastPlayedAt":start + 20,"firstPlayedAt":start + 10,"counterBasePlayCount":0,"counterShards":[counted_shard(device, count, start + 10, start + 20)]});
+    let stat = |playlist: i64, first: i64, last: i64, count: i32| serde_json::json!({"playlistId":playlist,"totalPlayCount":count,"lastPlayedAt":last,"firstPlayedAt":first,"counterBasePlayCount":0,"counterShards":[counted_shard(device, count, first, last)]});
+    let usage = |key: &str, platform_id: Option<&str>, count: i32| serde_json::json!({"playlistKey":key,"source":"netease","id":7,"name":"Mix","trackCount":3,"lastOpenedAt":200,"firstOpenedAt":100,"openCount":count,"counterBaseOpenCount":0,"counterShards":[counted_shard(device, count, 100, 200)],"playlistId":platform_id,"observedDeletionTokens":[]});
+    SyncData {
+        device_id: device.into(),
+        extensions: serde_json::Map::from_iter([
+            (
+                "localPlaylistPlaybackBuckets".to_string(),
+                serde_json::json!([
+                    bucket(10, 9 * day, 1),
+                    bucket(9, 200 * day, 3),
+                    bucket(9, 9 * day, 2),
+                ]),
+            ),
+            (
+                "localPlaylistPlaybackStats".to_string(),
+                serde_json::json!([
+                    stat(10, 9 * day + 10, 9 * day + 20, 1),
+                    stat(9, 9 * day + 10, 200 * day + 20, 5),
+                ]),
+            ),
+            (
+                "playlistUsageStats".to_string(),
+                serde_json::json!([
+                    usage("netease:8", Some("12"), 1),
+                    usage("netease:7", None, 2)
+                ]),
+            ),
+        ]),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn merging_an_archive_with_itself_is_not_a_data_change() {
+    let remote = archive_round_trip(&counted_extensions("desktop")).await;
+    let merged = three_way_merge(&remote, &remote, 0, &Default::default());
+    assert!(!has_data_changed(&remote, &merged));
+
+    // 归档按数值排列，与 Android 的输出一致
+    let buckets: Vec<_> = merged.extensions["localPlaylistPlaybackBuckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|bucket| {
+            (
+                json_i64(bucket, "playlistId"),
+                json_i64(bucket, "dayStartAt") / MILLIS_PER_DAY,
+            )
+        })
+        .collect();
+    assert_eq!(buckets, [(9, 9), (9, 200), (10, 9)]);
+
+    // 归档里只写出非默认字段，旧备份缺这些键时内容仍然相同
+    let mut sparse = remote.clone();
+    for record in sparse.extensions["playlistUsageStats"]
+        .as_array_mut()
+        .unwrap()
+    {
+        let record = record.as_object_mut().unwrap();
+        record.retain(|_, value| !value.is_null() && *value != serde_json::json!(0));
+    }
+    assert!(!has_data_changed(&remote, &sparse));
+}
+
+#[tokio::test]
+async fn real_counter_changes_in_extensions_are_data_changes() {
+    let remote = archive_round_trip(&counted_extensions("desktop")).await;
+    for (section, count_key) in [
+        ("localPlaylistPlaybackBuckets", "playCount"),
+        ("localPlaylistPlaybackStats", "totalPlayCount"),
+        ("playlistUsageStats", "openCount"),
+    ] {
+        let mut changed = remote.clone();
+        let record = &mut changed.extensions[section][0];
+        record[count_key] = (json_i64(record, count_key) + 1).into();
+        assert!(has_data_changed(&remote, &changed), "{section} total");
+
+        let mut changed = remote.clone();
+        let shard = &mut changed.extensions[section][0]["counterShards"][0];
+        shard["playCount"] = (json_i64(shard, "playCount") + 1).into();
+        assert!(has_data_changed(&remote, &changed), "{section} shard");
+
+        let mut changed = remote.clone();
+        changed.extensions[section].as_array_mut().unwrap().pop();
+        assert!(has_data_changed(&remote, &changed), "{section} removal");
+    }
+
+    let mut local = three_way_merge(&remote, &remote, 0, &Default::default());
+    assert!(record_local_playlist_play(
+        &mut local.extensions,
+        9,
+        9 * MILLIS_PER_DAY,
+        "desktop",
+        9 * MILLIS_PER_DAY + 30
+    ));
+    let merged = three_way_merge(&local, &remote, 0, &Default::default());
+    assert!(has_data_changed(&remote, &merged));
+}
+
+#[tokio::test]
+async fn two_devices_syncing_in_turn_stop_uploading() {
+    let mut first = counted_extensions("desktop-a");
+    let mut second = counted_extensions("desktop-b");
+    // 打开时间相同但展示信息不同，两台设备必须选中同一份
+    second.extensions["playlistUsageStats"][0]["name"] = "Renamed".into();
+    second.extensions["playlistUsageStats"][0]["coverUrl"] = "https://example.test/b.jpg".into();
+
+    let mut remote = archive_round_trip(&first).await;
+    let mut uploads = Vec::new();
+    for _ in 0..3 {
+        for local in [&mut second, &mut first] {
+            *local = three_way_merge(local, &remote, 0, &Default::default());
+            let changed = has_data_changed(&remote, local);
+            if changed {
+                remote = archive_round_trip(local).await;
+            }
+            uploads.push(changed);
+        }
+    }
+    assert_eq!(uploads, [true, false, false, false, false, false]);
+    assert!(!has_data_changed(&first, &second));
+    let usage = &first.extensions["playlistUsageStats"];
+    assert_eq!(json_i64(&usage[0], "openCount"), 4);
+    assert_eq!(json_i64(&usage[1], "openCount"), 2);
+    let stats = &first.extensions["localPlaylistPlaybackStats"];
+    assert_eq!(json_i64(&stats[0], "totalPlayCount"), 10);
+}
