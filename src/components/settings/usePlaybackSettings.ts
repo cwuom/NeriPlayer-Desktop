@@ -1,3 +1,4 @@
+import { INSIGHT_SOURCES } from '@/modules/insight/musicMood'
 import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -78,6 +79,11 @@ export function usePlaybackSettings(ipc: SettingsIpc) {
     const source = YOUTUBE_PLAYBACK_SOURCES.find(source => source === value)
     if (source) youtubePlaybackSource.value = source
   }
+
+  const trackInsightSourceOptions = computed(() => INSIGHT_SOURCES.map(value => ({
+    value,
+    label: t(`settings.track_insight_source_${value}`),
+  })))
 
   const audioOutputDevices = ref<AudioOutputDeviceOption[]>([])
   const audioOutputSwitching = ref(false)
@@ -233,6 +239,7 @@ export function usePlaybackSettings(ipc: SettingsIpc) {
     youtubePlaybackSourceOptions,
     youtubePlaybackSourceDescription,
     changeYouTubePlaybackSource,
+    trackInsightSourceOptions,
     audioOutputOptions,
     audioOutputSwitching,
     loadAudioOutputDevices,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -14,6 +14,7 @@ import {
   sortStatTracks,
   type StatsSortMode,
 } from '@/modules/library/playbackStatsInsights'
+import { summarizeMoodListening } from '@/modules/insight/moodListening'
 import { buildHourlyRhythm } from '@/modules/library/playbackHourlyRhythm'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
@@ -23,19 +24,23 @@ import StatsSpotlight from '@/components/stats/StatsSpotlight.vue'
 import StatsRotation from '@/components/stats/StatsRotation.vue'
 import StatsBarChart from '@/components/stats/StatsBarChart.vue'
 import StatsHourlyRhythm from '@/components/stats/StatsHourlyRhythm.vue'
+import StatsMood from '@/components/stats/StatsMood.vue'
 import StatsRangeCompare from '@/components/stats/StatsRangeCompare.vue'
 import StatsTrackList from '@/components/stats/StatsTrackList.vue'
 import { useStatTrackPlayback } from '@/components/stats/useStatTrackPlayback'
 import { useToastStore } from '@/stores/toast'
+import { useTrackMoodsStore } from '@/stores/trackMoods'
 
 type StatsView = 'overview' | 'tracks'
 
 const router = useRouter()
 const stats = usePlaybackStatsStore()
+const trackMoods = useTrackMoodsStore()
 const toast = useToastStore()
 const { t } = useI18n()
 
 const TOP_CHART_SIZE = 5
+const MOOD_TRACKS = 5
 const CHART_TITLE_KEYS: Record<StatsSortMode, string> = {
   play_count: 'stats.most_played',
   listen_time: 'stats.chart_listen_time',
@@ -51,6 +56,7 @@ const summary = computed(() => stats.current)
 const hasAnyStats = computed(() => STATS_PERIODS.some(period => stats.summaries[period].trackCount > 0))
 const insights = computed(() => buildStatsInsights(summary.value.items, summary.value))
 const hourlyRhythm = computed(() => buildHourlyRhythm(summary.value.hourListenMs))
+const moodListening = computed(() => summarizeMoodListening(summary.value.items, trackMoods.moods, MOOD_TRACKS))
 const mostPlayed = computed(() => sortStatTracks(summary.value.items, 'play_count').slice(0, TOP_CHART_SIZE))
 const rankedTracks = computed(() => sortStatTracks(summary.value.items, sortMode.value))
 const rankedTop = computed(() => rankedTracks.value.slice(0, TOP_CHART_SIZE))
@@ -92,9 +98,16 @@ async function confirmClear() {
   }
 }
 
+// 「总」包含所有时间范围的歌，切换范围时不必重新读取；听得久的先补查
+watch(() => stats.summaries.all.items, (items) => {
+  trackMoods.show(sortStatTracks(items, 'listen_time').map(item => item.identityKey))
+}, { immediate: true })
+
 onMounted(() => {
   void stats.flushAndRefresh()
 })
+
+onUnmounted(() => trackMoods.hide())
 </script>
 
 <template>
@@ -186,6 +199,16 @@ onMounted(() => {
               @play="playStat"
               @menu="openStatMenu"
             />
+            <Transition name="stats-fade">
+              <StatsMood
+                v-if="moodListening.moods.length || moodListening.tags.length"
+                :insights="moodListening"
+                :total-tracks="summary.trackCount"
+                :is-current="isCurrent"
+                @play="playStat"
+                @menu="openStatMenu"
+              />
+            </Transition>
             <StatsRangeCompare :summaries="stats.summaries" :active="stats.activePeriod" @select="selectPeriod" />
           </div>
         </div>
@@ -219,6 +242,7 @@ onMounted(() => {
           <StatsTrackList
             :items="rankedTracks"
             :mode="sortMode"
+            :moods="trackMoods.moods"
             :starting-key="startingIdentity"
             :is-current="isCurrent"
             @play="playStat"
@@ -443,9 +467,17 @@ onMounted(() => {
 
 .stats-swap-leave-to { opacity: 0; }
 
+.stats-fade-enter-active,
+.stats-fade-leave-active { transition: opacity 200ms var(--ease-standard); }
+
+.stats-fade-enter-from,
+.stats-fade-leave-to { opacity: 0; }
+
 @media (prefers-reduced-motion: reduce) {
   .stats-swap-enter-active,
-  .stats-swap-leave-active { transition: none; }
+  .stats-swap-leave-active,
+  .stats-fade-enter-active,
+  .stats-fade-leave-active { transition: none; }
 
   .stats-swap-enter-from { transform: none; }
 }

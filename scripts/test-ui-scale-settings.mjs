@@ -61,6 +61,7 @@ const settingsModule = load(await read('../src/stores/settings.ts'), {
   '@/modules/settings/textScale': load(await read('../src/modules/settings/textScale.ts')),
   '@/utils/theme/cleanScheme': load(await read('../src/utils/theme/cleanScheme.ts')),
   '@/modules/library/libraryTabOrder': load(await read('../src/modules/library/libraryTabOrder.ts')),
+  '@/modules/insight/musicMood': load(await read('../src/modules/insight/musicMood.ts')),
 })
 
 let cases = 0

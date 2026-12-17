@@ -4,12 +4,16 @@ import type { TrackStat } from '@/stores/playbackStats'
 import type { StatsSortMode } from '@/modules/library/playbackStatsInsights'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import { displayAlbum } from '@/modules/library/albumDisplay'
+import type { TrackMood } from '@/modules/insight/musicMood'
+import StatTrackMoods from './StatTrackMoods.vue'
 import { useStatsFormat } from './useStatsFormat'
 
 // 歌曲排行列表（对齐 Android StatTrackRow）：右侧主数值跟随当前排序方式
 const props = defineProps<{
   items: TrackStat[]
   mode: StatsSortMode
+  /** 键是统计身份键；不传就不显示情绪 */
+  moods?: Readonly<Record<string, TrackMood>>
   startingKey: string
   isCurrent: (item: TrackStat) => boolean
 }>()
@@ -67,7 +71,10 @@ function onKeydown(event: KeyboardEvent, item: TrackStat) {
       </span>
       <span class="stat-info">
         <span class="stat-title">{{ item.name || t('stats.unknown_track') }}</span>
-        <span class="stat-artist">{{ item.artist }}</span>
+        <span class="stat-meta">
+          <span class="stat-artist">{{ item.artist }}</span>
+          <StatTrackMoods v-if="moods?.[item.identityKey]" :mood="moods[item.identityKey]" />
+        </span>
       </span>
       <span class="stat-album">{{ displayAlbum(item.album) }}</span>
       <span class="stat-values">
@@ -146,6 +153,14 @@ function onKeydown(event: KeyboardEvent, item: TrackStat) {
   min-width: 0;
   flex-direction: column;
   gap: 2px;
+}
+
+.stat-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: calc(17px * var(--text-scale));
 }
 
 .stat-title,

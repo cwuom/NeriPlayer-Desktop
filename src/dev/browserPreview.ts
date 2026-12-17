@@ -136,6 +136,28 @@ function exploreSearch(args: Record<string, unknown> | undefined): unknown {
   }
 }
 
+const SAMPLE_MOODS = [
+  ['energetic', 'euphoric'], ['calm', 'dreamy', 'relaxed'], ['longing', 'sad'], ['sad', 'heartbroken'], ['confident'],
+  ['healing', 'happy'], ['calm'], ['energetic', 'happy'], ['passionate'],
+]
+const SAMPLE_TAGS = ['流行', '日语', '华语', '古典', '合成器']
+
+/** 每隔几首留一首没识别的，覆盖率才看得出区别 */
+function sampleTrackMoods(identityKeys: string[]) {
+  return Object.fromEntries(identityKeys.flatMap((key, index) => {
+    if (index % 6 === 5) return []
+    const moods = SAMPLE_MOODS[index % SAMPLE_MOODS.length]
+    const total = moods.length * (moods.length + 1) / 2
+    return [[key, {
+      moods: moods.map((mood, rank) => ({ mood, weight: (moods.length - rank) / total })),
+      tags: [SAMPLE_TAGS[index % SAMPLE_TAGS.length]],
+      bpm: 96,
+      source: 'netease',
+      supplement: null,
+    }]]
+  }))
+}
+
 // 浏览器预览没有 Windows 的 WebView2，按 Windows 的样子给出渲染方式，设置页才看得到这一项；
 // 想看自动切换后的说明，先在控制台 localStorage.setItem('preview:graphics-notice', 'recovery')
 let previewGraphics = {
@@ -212,6 +234,10 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return null
     case 'get_playback_stats_overview':
       return playbackStatsOverview()
+    case 'get_track_moods':
+      return sampleTrackMoods(Array.isArray(args?.identityKeys) ? args.identityKeys : [])
+    case 'backfill_track_moods':
+      return { asked: 0, updated: 0, remaining: 0, failedKeys: [] }
   }
   if (cmd.startsWith('plugin:window|') || cmd.startsWith('plugin:webview|')) return null
   if (/^(list|get_.*s$|load_.*s$)/.test(cmd)) return []
