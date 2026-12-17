@@ -1,0 +1,407 @@
+//! 音乐情绪命令：播放时向网易云询问并分析正在播放的音频，统计页读取合成后的结论。
+//! 结论只存在本机，请求失败不落库，下次播放再问
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use rusqlite::{Connection, Transaction};
+use tauri::{AppHandle, State};
+
+use crate::settings::media_cache;
+use crate::state::{AppState, TrackInfo};
+use neri_common::error::{AppError, AppResult};
+use neri_library::db::user_db;
+use neri_library::insight::{self, InsightRecord, PlatformSubject};
+use neri_library::sync::manager::playback_stats_identity_key_pub;
+use neri_model::insight::{InsightSource, TrackMood};
+use neri_platform::api::netease::client::NeteaseClient;
+
+/// 再长就不是一首歌，而是播客、有声书或串烧，不必等它缓存完
+const MAX_SONG_MS: u64 = 900_000;
+/// 在线歌曲要等整首缓存完才能分析，隔这么久看一次
+const CACHE_POLL: Duration = Duration::from_secs(4);
+/// 补查旧歌时两次请求之间的间隔
+const BACKFILL_INTERVAL: Duration = Duration::from_millis(350);
+const MAX_BACKFILL_BATCH: usize = 20;
+/// 连续失败这么多次多半是断网或被限流，这一批就此停下
+const MAX_BACKFILL_FAILURES: usize = 3;
+const MAX_LYRIC_LINES: usize = 2_000;
+
+/// 正在等待或分析的歌，同一首不重复开工
+static ANALYSING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+struct AnalysisSlot(String);
+
+impl AnalysisSlot {
+    fn claim(identity_key: &str) -> Option<Self> {
+        ANALYSING
+            .lock()
+            .insert(identity_key.to_string())
+            .then(|| Self(identity_key.to_string()))
+    }
+}
+
+impl Drop for AnalysisSlot {
+    fn drop(&mut self) {
+        ANALYSING.lock().remove(&self.0);
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+async fn read_db<T: Send + 'static>(
+    operation: impl FnOnce(&Connection) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(move || user_db()?.read(operation))
+        .await
+        .map_err(|error| AppError::Other(error.to_string()))?
+}
+
+async fn write_db(
+    operation: impl FnOnce(&Transaction<'_>) -> AppResult<()> + Send + 'static,
+) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || user_db()?.write(operation))
+        .await
+        .map_err(|error| AppError::Other(error.to_string()))?
+}
+
+async fn find(identity_key: &str, source: InsightSource) -> AppResult<Option<InsightRecord>> {
+    let key = identity_key.to_string();
+    read_db(move |connection| insight::find(connection, &key, source)).await
+}
+
+/// 返回这份答案有没有内容，前端据此决定要不要刷新统计
+async fn store(
+    identity_key: String,
+    source: InsightSource,
+    record: InsightRecord,
+) -> AppResult<bool> {
+    let informative = !record.moods.is_empty() || !record.tags.is_empty();
+    write_db(move |transaction| insight::save(transaction, &identity_key, source, &record)).await?;
+    Ok(informative)
+}
+
+/// 向平台询问一次；返回 None 表示时长未知、无从核对录音版本，不能记成平台没有
+async fn ask_platform(
+    client: &NeteaseClient,
+    subject: PlatformSubject,
+    duration_ms: u64,
+) -> AppResult<Option<InsightRecord>> {
+    let duration = Some(duration_ms).filter(|value| *value > 0);
+    let same_recording = if subject.direct {
+        true
+    } else if duration.is_none() {
+        return Ok(None);
+    } else {
+        let platform = client.get_song_duration_ms(subject.song_id).await?;
+        platform.is_some() && InsightSource::Netease.covers_audio(platform, duration)
+    };
+    let info = if same_recording {
+        client.get_song_music_info(subject.song_id).await?
+    } else {
+        None
+    }
+    .unwrap_or_default();
+    let mood = insight::mood_of(&info.tags, &info.genres, info.bpm);
+    Ok(Some(InsightRecord {
+        moods: mood.moods,
+        tags: mood.tags,
+        bpm: mood.bpm,
+        subject: Some(subject.song_id.to_string()),
+        audio_ms: duration,
+        revision: insight::revision(InsightSource::Netease),
+        updated_at: now_ms(),
+    }))
+}
+
+/// 向网易云询问这首歌的情绪标签；没有对应曲目、或已经有答案时不发请求
+#[tauri::command]
+pub async fn lookup_track_mood(track: TrackInfo, state: State<'_, AppState>) -> AppResult<bool> {
+    let Some(subject) = insight::platform_subject(&track) else {
+        return Ok(false);
+    };
+    let identity_key = playback_stats_identity_key_pub(&track);
+    let known = find(&identity_key, InsightSource::Netease).await?;
+    if !insight::needs_platform_lookup(known.as_ref(), &subject, track.duration_ms, now_ms()) {
+        return Ok(false);
+    }
+    match ask_platform(&state.netease(), subject, track.duration_ms).await? {
+        Some(record) => store(identity_key, InsightSource::Netease, record).await,
+        None => Ok(false),
+    }
+}
+
+/// 正在播放的音频来自哪里
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CurrentAudio {
+    File(PathBuf),
+    /// 边播边写的缓存条目
+    Entry(String),
+}
+
+struct Playing {
+    audio: CurrentAudio,
+    duration_ms: u64,
+}
+
+async fn playing(state: &AppState) -> AppResult<Option<Playing>> {
+    let player = Arc::clone(&state.player);
+    tokio::task::spawn_blocking(move || {
+        let player = player.lock();
+        let file = player.current_path.as_deref().map(Path::new);
+        let audio = match (&player.current_cache_entry, file) {
+            (Some(entry), _) => CurrentAudio::Entry(entry.clone()),
+            (None, Some(path)) if path.is_file() => CurrentAudio::File(path.to_path_buf()),
+            _ => return None,
+        };
+        Some(Playing {
+            audio,
+            duration_ms: player.duration_ms,
+        })
+    })
+    .await
+    .map_err(|error| AppError::Other(error.to_string()))
+}
+
+/// 等正在播放的音频整首可读。切歌或停止后再看最后一眼：播到结尾时缓存往往刚好写完
+async fn wait_for_audio(
+    audio: CurrentAudio,
+    cache_root: Option<PathBuf>,
+    state: &AppState,
+) -> AppResult<Option<PathBuf>> {
+    let entry = match &audio {
+        CurrentAudio::File(path) => return Ok(Some(path.clone())),
+        CurrentAudio::Entry(entry) => entry.clone(),
+    };
+    let Some(root) = cache_root else {
+        return Ok(None);
+    };
+    loop {
+        let replaced = playing(state)
+            .await?
+            .is_none_or(|playing| playing.audio != audio);
+        let (root, entry) = (root.clone(), entry.clone());
+        let published = tokio::task::spawn_blocking(move || {
+            neri_playback::remote::published_audio(&root, &entry)
+        })
+        .await
+        .map_err(|error| AppError::Other(error.to_string()))?;
+        if published.is_some() || replaced {
+            return Ok(published);
+        }
+        tokio::time::sleep(CACHE_POLL).await;
+    }
+}
+
+/// 分析正在播放的这首歌；`lyrics` 是逐行歌词原文。在线歌曲会一直等到整首缓存完成
+#[tauri::command]
+pub async fn analyze_track_mood(
+    track: TrackInfo,
+    mut lyrics: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<bool> {
+    let identity_key = playback_stats_identity_key_pub(&track);
+    let Some(_slot) = AnalysisSlot::claim(&identity_key) else {
+        return Ok(false);
+    };
+    let Some(current) = playing(&state).await? else {
+        return Ok(false);
+    };
+    let playing_ms = if current.duration_ms > 0 {
+        current.duration_ms
+    } else {
+        track.duration_ms
+    };
+    if playing_ms > MAX_SONG_MS {
+        return Ok(false);
+    }
+    let known = find(&identity_key, InsightSource::Local).await?;
+    if !insight::needs_local_analysis(known.as_ref(), playing_ms) {
+        return Ok(false);
+    }
+    let cache_root =
+        media_cache::media_cache_root(&app).map(|root| root.join(media_cache::PLAYBACK_AUDIO_DIR));
+    let Some(path) = wait_for_audio(current.audio, cache_root, &state).await? else {
+        return Ok(false);
+    };
+
+    let started = std::time::Instant::now();
+    lyrics.truncate(MAX_LYRIC_LINES);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    neri_playback::insight::spawn_file_analysis(&path, lyrics, cancel, move |result| {
+        let _ = sender.send(result);
+    })
+    .map_err(AppError::Audio)?;
+    let found = receiver
+        .await
+        .map_err(|error| AppError::Audio(error.to_string()))?
+        .map_err(AppError::Audio)?;
+    log::info!(
+        target: "track-mood",
+        "local analysis finished audio_ms={} moods={} elapsed_ms={}",
+        found.audio_ms,
+        found.moods.len(),
+        started.elapsed().as_millis(),
+    );
+    // 缓存或下载的可能是另一版录音（试听片段、剪辑版），不能记到这首歌名下
+    if !InsightSource::Local.covers_audio(Some(found.audio_ms), Some(playing_ms)) {
+        return Ok(false);
+    }
+    let record = InsightRecord {
+        moods: found.moods,
+        tags: Vec::new(),
+        bpm: found.bpm,
+        subject: None,
+        audio_ms: Some(found.audio_ms),
+        revision: insight::revision(InsightSource::Local),
+        updated_at: now_ms(),
+    };
+    store(identity_key, InsightSource::Local, record).await
+}
+
+/// 批量读取合成后的情绪，没有结论的歌不出现在结果里
+#[tauri::command]
+pub async fn get_track_moods(
+    identity_keys: Vec<String>,
+    source: InsightSource,
+) -> AppResult<HashMap<String, TrackMood>> {
+    read_db(move |connection| insight::read_moods(connection, &identity_keys, source)).await
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoodBackfill {
+    /// 这一批问了多少首
+    pub asked: usize,
+    /// 其中得到情绪或标签的歌数
+    pub updated: usize,
+    /// 这一批之后还没问过的歌数
+    pub remaining: usize,
+    /// 请求失败的歌，本次运行期间前端不再传来
+    pub failed_keys: Vec<String>,
+}
+
+struct PendingLookup {
+    identity_key: String,
+    subject: PlatformSubject,
+    duration_ms: u64,
+}
+
+/// 统计里还没问过平台的网易云歌曲，保持传入的先后
+async fn pending_lookups(
+    identity_keys: &[String],
+    state: &AppState,
+) -> AppResult<Vec<PendingLookup>> {
+    let candidates: Vec<PendingLookup> = {
+        let store = state.stats.lock();
+        let by_key: HashMap<&str, _> = store
+            .stats
+            .iter()
+            .map(|stat| (stat.identity_key.as_str(), stat))
+            .collect();
+        identity_keys
+            .iter()
+            .filter_map(|key| {
+                let track = super::stat_to_track(by_key.get(key.as_str())?)?;
+                Some(PendingLookup {
+                    identity_key: key.clone(),
+                    subject: insight::platform_subject(&track)?,
+                    duration_ms: track.duration_ms,
+                })
+            })
+            .collect()
+    };
+    let now = now_ms();
+    read_db(move |connection| {
+        let mut pending = Vec::new();
+        for item in candidates {
+            let known = insight::find(connection, &item.identity_key, InsightSource::Netease)?;
+            if insight::needs_platform_lookup(known.as_ref(), &item.subject, item.duration_ms, now)
+            {
+                pending.push(item);
+            }
+        }
+        Ok(pending)
+    })
+    .await
+}
+
+/// 给已经在统计里、但本机没识别过的网易云歌曲补查情绪（例如从 Android 同步来的收听记录）。
+/// 逐首询问并留出间隔，每批最多 `limit` 首
+#[tauri::command]
+pub async fn backfill_track_moods(
+    identity_keys: Vec<String>,
+    limit: usize,
+    state: State<'_, AppState>,
+) -> AppResult<MoodBackfill> {
+    let pending = pending_lookups(&identity_keys, &state).await?;
+    let total = pending.len();
+    let mut result = MoodBackfill::default();
+    let mut failures = 0;
+    let client = state.netease();
+    for item in pending.into_iter().take(limit.min(MAX_BACKFILL_BATCH)) {
+        if result.asked > 0 {
+            tokio::time::sleep(BACKFILL_INTERVAL).await;
+        }
+        result.asked += 1;
+        match ask_platform(&client, item.subject, item.duration_ms).await {
+            Ok(record) => {
+                failures = 0;
+                if let Some(record) = record {
+                    let informative =
+                        store(item.identity_key, InsightSource::Netease, record).await?;
+                    result.updated += usize::from(informative);
+                }
+            }
+            Err(error) => {
+                log::warn!(target: "track-mood", "mood backfill request failed: {error}");
+                result.failed_keys.push(item.identity_key);
+                failures += 1;
+                if failures >= MAX_BACKFILL_FAILURES {
+                    break;
+                }
+            }
+        }
+    }
+    result.remaining = total - result.asked;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_song_is_analysed_by_one_caller_at_a_time() {
+        let slot = AnalysisSlot::claim("slot-test").expect("first caller");
+        assert!(AnalysisSlot::claim("slot-test").is_none());
+        assert!(AnalysisSlot::claim("slot-test-other").is_some());
+        drop(slot);
+        assert!(AnalysisSlot::claim("slot-test").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_matched_song_without_a_duration_is_not_recorded_as_missing() {
+        let http = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap())
+            .build()
+            .unwrap();
+        let client = NeteaseClient::with_transport(
+            neri_platform::api::transport::FallbackHttp::new(&http, "test"),
+        );
+        let matched = PlatformSubject {
+            song_id: 7,
+            direct: false,
+        };
+        assert_eq!(ask_platform(&client, matched, 0).await.unwrap(), None);
+        assert!(ask_platform(&client, matched, 1_000).await.is_err());
+    }
+}

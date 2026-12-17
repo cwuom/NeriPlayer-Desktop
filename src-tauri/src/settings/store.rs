@@ -140,6 +140,10 @@ pub struct AppSettings {
     pub keep_progress: bool,
     /// 15 分钟以上内容记住播放位置并随同步续播（对齐 Android remember_long_form_playback_progress）
     pub remember_long_form_progress: bool,
+    /// 音乐情绪识别（对齐 Android track_mood_enabled）；关闭后不再识别，已有结论保留
+    pub track_mood_enabled: bool,
+    /// 情绪以谁为准：netease（平台标签，本地分析补充）/ local（只用本地分析，不联网）
+    pub track_insight_source: String,
     /// 查询 BilibiliSponsorBlock 社区片段并自动跳过（对齐 Android bili_sponsor_block_enabled）；
     /// 会把 BV 号哈希前缀发给第三方，默认关
     pub bili_sponsor_block_enabled: bool,
@@ -454,6 +458,8 @@ impl Default for AppSettings {
             crossfade_out_duration: 500,
             keep_progress: true,
             remember_long_form_progress: true,
+            track_mood_enabled: true,
+            track_insight_source: "netease".into(),
             bili_sponsor_block_enabled: false,
             keep_playback_mode: true,
             prev_restarts_track: true,
@@ -568,6 +574,8 @@ impl AppSettings {
             "home",
         );
         self.library_tab_order = normalize_library_tab_order(&self.library_tab_order);
+        self.track_insight_source =
+            normalize_choice(&self.track_insight_source, &["netease", "local"], "netease");
         self.cover_style = normalize_choice(&self.cover_style, &["disc", "card"], "card");
         self.local_library_sort_by = normalize_choice(
             &self.local_library_sort_by,
@@ -1692,6 +1700,25 @@ mod tests {
             let restored: AppSettings = serde_json::from_value(saved).expect("restored settings");
             let restored = serde_json::to_value(restored.normalized()).expect("restored settings");
             assert_eq!(restored["lyricEmphasisThresholdMs"], expected);
+        }
+    }
+
+    #[test]
+    fn mood_recognition_is_on_by_default_and_unknown_sources_fall_back() {
+        let old: AppSettings = serde_json::from_str("{}").expect("old settings");
+        assert!(old.track_mood_enabled);
+        for (value, expected) in [
+            ("local", "local"),
+            ("netease", "netease"),
+            ("qq", "netease"),
+        ] {
+            let settings: AppSettings = serde_json::from_value(serde_json::json!({
+                "trackMoodEnabled": false, "trackInsightSource": value
+            }))
+            .expect("mood settings");
+            let json = serde_json::to_value(settings.normalized()).expect("settings");
+            assert_eq!(json["trackMoodEnabled"], false);
+            assert_eq!(json["trackInsightSource"], expected);
         }
     }
 

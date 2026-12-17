@@ -12,6 +12,7 @@
 | `library` | 歌单、收藏、播放历史、播放队列快照、歌词偏移、本地音乐扫描与文件夹监视索引 |
 | `lyrics` | 歌词获取（网易云/QQ/LRCLIB/内嵌/旁挂）、匹配、清洗、LRC/TTML 解析与生成 |
 | `stats` | 播放统计的存储与查询 |
+| `insight` | 音乐情绪的存储（不同步）、网易云标签解析，以及平台与本地两份结论的合成 |
 | `download_metadata` / `downloads` | 下载文件的元数据旁挂、标签写入，以及下载完整性校验（长度/MD5/可解码时长） |
 | `sync` | 云同步：基线快照三路合并、GitHub/WebDAV 后端、归档格式、ProtoBuf 序列化 |
 
@@ -40,6 +41,7 @@ User data and sync. Depends on `neri-common`, `neri-model`, `neri-platform`, and
 | `library` | Playlists, favorites, play history, queue snapshots, lyric offsets, local music scanning and the watched-folder index |
 | `lyrics` | Lyrics fetching (NetEase/QQ/LRCLIB/embedded/sidecar), matching, sanitizing, LRC/TTML parsing and writing |
 | `stats` | Playback statistics storage and queries |
+| `insight` | Music mood storage (not synced), NetEase label parsing, and fusion of the platform and on-device results |
 | `download_metadata` / `downloads` | Sidecar metadata and tag writing for downloads, plus download integrity checks (length/MD5/decodable duration) |
 | `sync` | Cloud sync: three-way merge against a base snapshot, GitHub/WebDAV backends, archive format, ProtoBuf serialization |
 

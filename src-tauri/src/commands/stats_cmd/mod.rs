@@ -6,6 +6,8 @@ use neri_common::error::AppResult;
 use neri_library::stats::{self, PlaybackSession, PlaybackStatsSummary, StatsPeriod};
 use neri_library::sync::manager;
 
+pub mod moods;
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

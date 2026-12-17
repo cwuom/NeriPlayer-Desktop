@@ -7,9 +7,9 @@ use rusqlite::Connection;
 
 use neri_common::error::{AppError, AppResult};
 
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 const V1: &str = r#"
 CREATE TABLE migration_metadata (
@@ -269,6 +269,23 @@ ALTER TABLE play_history ADD COLUMN resume_position_ms INTEGER;
 const V4: &str = r#"
 ALTER TABLE playback_stat_bucket ADD COLUMN recorded_local_date TEXT;
 ALTER TABLE playback_stat_bucket ADD COLUMN hourly_totals_json TEXT NOT NULL DEFAULT '[]';
+"#;
+
+// 逐曲音乐情绪（对齐 Android track_insight）：两个来源各存一行，读取时合成；不进同步存档。
+// 有行就表示问过，moods 与 tags 为空表示该来源确认没有
+const V5: &str = r#"
+CREATE TABLE track_insight (
+    identity_key TEXT NOT NULL,
+    source TEXT NOT NULL,
+    moods TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    bpm INTEGER,
+    subject TEXT,
+    audio_ms INTEGER,
+    revision INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (identity_key, source)
+);
 "#;
 
 pub fn migrate(connection: &Connection) -> AppResult<()> {

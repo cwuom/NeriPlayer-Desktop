@@ -165,6 +165,30 @@ where
     }))
 }
 
+/// 只取基础板块里的曲风、标签与速度；`Ok(None)` 表示平台没有收录这首歌
+pub async fn load_music_info<F, Fut>(
+    song_id: u64,
+    fetch: F,
+) -> AppResult<Option<EncyclopediaMusicInfo>>
+where
+    F: Fn(EncyclopediaRequest) -> Fut,
+    Fut: Future<Output = AppResult<Value>>,
+{
+    let summary = fetch(EncyclopediaRequest::Summary(song_id)).await?;
+    Ok(parse_summary(&summary)?.map(|(music_info, _, _)| music_info))
+}
+
+/// 平台录音的时长，单位毫秒；`Ok(None)` 表示歌曲不存在或没有时长
+pub async fn load_song_duration_ms<F, Fut>(song_id: u64, fetch: F) -> AppResult<Option<u64>>
+where
+    F: Fn(EncyclopediaRequest) -> Fut,
+    Fut: Future<Output = AppResult<Value>>,
+{
+    let detail = fetch(EncyclopediaRequest::SongDetail(song_id)).await?;
+    require_success(&detail, "NetEase song detail")?;
+    Ok(positive(&detail["songs"][0]["duration"]))
+}
+
 async fn optional<F, Fut, T>(
     fetch: &F,
     request: EncyclopediaRequest,
@@ -448,12 +472,12 @@ mod tests {
         }
 
         async fn load(&self, song_id: u64) -> AppResult<Option<SongEncyclopedia>> {
-            load_song_encyclopedia(song_id, |request| {
-                self.calls.borrow_mut().push(request);
-                let response = (self.responses)(request);
-                async move { response }
-            })
-            .await
+            load_song_encyclopedia(song_id, |request| self.fetch(request)).await
+        }
+
+        async fn fetch(&self, request: EncyclopediaRequest) -> AppResult<Value> {
+            self.calls.borrow_mut().push(request);
+            (self.responses)(request)
         }
     }
 
@@ -674,6 +698,34 @@ mod tests {
         });
         assert_eq!(api.load(77).await.unwrap(), None);
         assert_eq!(*api.calls.borrow(), [EncyclopediaRequest::Summary(77)]);
+    }
+
+    #[tokio::test]
+    async fn music_info_and_duration_take_one_request_each() {
+        let api = FakeApi::new(|request| match request {
+            EncyclopediaRequest::Summary(_) => Ok(basic_block()),
+            EncyclopediaRequest::SongDetail(_) => Ok(song_detail()),
+            _ => panic!("mood lookup needs no other request"),
+        });
+        let info = load_music_info(5, |request| api.fetch(request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((info.bpm, info.genres.len()), (Some(61), 1));
+        let duration = load_song_duration_ms(5, |request| api.fetch(request)).await;
+        assert_eq!(duration.unwrap(), Some(325_000));
+        assert_eq!(api.calls.borrow().len(), 2);
+
+        let busy = FakeApi::new(|_| Ok(json!({"code":500})));
+        assert!(load_music_info(5, |request| busy.fetch(request))
+            .await
+            .is_err());
+        assert!(load_song_duration_ms(5, |request| busy.fetch(request))
+            .await
+            .is_err());
+        let missing = FakeApi::new(|_| Ok(json!({"code":200,"songs":[]})));
+        let duration = load_song_duration_ms(5, |request| missing.fetch(request)).await;
+        assert_eq!(duration.unwrap(), None);
     }
 
     #[tokio::test]

@@ -50,6 +50,7 @@ use control_loop::*;
 pub use exclusive_format::{
     exclusive_output_requested, set_exclusive_output, EXCLUSIVE_OUTPUT_SUPPORTED,
 };
+pub(crate) use loudness::register_file_scan;
 use loudness::*;
 use output::*;
 pub use output::{active_output_format, OutputFormatInfo};
@@ -221,6 +222,12 @@ impl AudioSource {
 }
 
 /// 读本地文件开头一段用于嗅探编码；读不了时交给后续的打开流程报告错误
+/// 从头打开一个本地文件的解码器，与播放走同一套嗅探和 FFmpeg 兜底
+pub(crate) fn open_file_decoder(path: &Path) -> Result<Box<dyn AudioDecoder>, String> {
+    let source = AudioSource::File(path.to_string_lossy().into_owned(), 0);
+    make_decoder_for_position(&source, 0, false)
+}
+
 fn sniff_file(path: &Path) -> Option<decoder::SniffedCodec> {
     let mut header = Vec::with_capacity(decoder::SNIFF_BYTES);
     std::fs::File::open(path)

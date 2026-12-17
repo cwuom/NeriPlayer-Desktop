@@ -865,6 +865,24 @@ fn android_bili_sponsor_block_switch_is_imported_with_its_android_key() {
 }
 
 #[test]
+fn android_mood_settings_are_imported_with_their_android_keys() {
+    use super::AndroidTypedSettings;
+    let android = AndroidTypedSettings {
+        booleans: [("track_mood_enabled".into(), false)].into_iter().collect(),
+        strings: [("track_insight_source".into(), "local".into())]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let mut settings = AppSettings::default();
+
+    android.apply_to(&mut settings);
+
+    assert!(!settings.track_mood_enabled);
+    assert_eq!(settings.track_insight_source, "local");
+}
+
+#[test]
 fn android_dynamic_color_maps_to_system_mode() {
     use super::AndroidTypedSettings;
     let android = AndroidTypedSettings {

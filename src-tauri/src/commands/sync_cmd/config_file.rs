@@ -208,6 +208,7 @@ impl AndroidTypedSettings {
                 "nowplaying_cover_blur_background_enabled" => settings.cover_blur_bg = *value,
                 "nowplaying_toolbar_dock_enabled" => settings.show_toolbar_dock = *value,
                 "bili_sponsor_block_enabled" => settings.bili_sponsor_block_enabled = *value,
+                "track_mood_enabled" => settings.track_mood_enabled = *value,
                 _ => {}
             }
         }
@@ -234,6 +235,7 @@ impl AndroidTypedSettings {
                 "audio_quality" => settings.netease_quality = value.clone(),
                 "youtube_audio_quality" => settings.youtube_quality = value.clone(),
                 "bili_audio_quality" => settings.bili_quality = value.clone(),
+                "track_insight_source" => settings.track_insight_source = value.clone(),
                 "network_proxy_endpoint" => settings.network_proxy_endpoint = value.clone(),
                 "network_doh_endpoint" => settings.network_doh_endpoint = value.clone(),
                 _ => {}
