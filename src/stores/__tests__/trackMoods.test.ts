@@ -56,15 +56,37 @@ describe('track moods store', () => {
     expect(calls('backfill_track_moods')).toHaveLength(2)
   })
 
+  it('stops the previous visit and waits for its last batch before starting over', async () => {
+    const pending: Array<() => void> = []
+    mocks.invoke.mockImplementation((command: string) => command === 'get_track_moods'
+      ? Promise.resolve({})
+      : new Promise(resolve => pending.push(() => resolve({ asked: 8, updated: 0, remaining: 50, failedKeys: ['a'] }))))
+    const store = useTrackMoodsStore()
+    store.show(['a', 'b'])
+    await flushPromises()
+    store.hide()
+    await flushPromises()
+    store.show(['a', 'b'])
+    await flushPromises()
+    expect(calls('backfill_track_moods')).toHaveLength(1)
+
+    pending.shift()?.()
+    await flushPromises()
+    expect(calls('backfill_track_moods')).toHaveLength(2)
+    // 上次失败的歌这次重新询问
+    expect(calls('backfill_track_moods')[1][1]).toMatchObject({ identityKeys: ['a', 'b'] })
+    expect(pending).toHaveLength(1)
+  })
+
   it('never goes online for the local source and clears everything when turned off', async () => {
     settings.trackInsightSource = 'local'
     const store = useTrackMoodsStore()
     store.show(['a'])
-    await store.recognize(track, async () => ['歌词'])
+    await store.recognize(track, 7, async () => ['歌词'])
     await flushPromises()
     expect(calls('backfill_track_moods')).toHaveLength(0)
     expect(calls('lookup_track_mood')).toHaveLength(0)
-    expect(calls('analyze_track_mood')[0][1]).toMatchObject({ lyrics: ['歌词'], track: { id: '1' } })
+    expect(calls('analyze_track_mood')[0][1]).toMatchObject({ lyrics: ['歌词'], requestGeneration: 7, track: { id: '1' } })
 
     settings.trackMoodEnabled = false
     await flushPromises()
@@ -80,7 +102,7 @@ describe('track moods store', () => {
       if (command === 'analyze_track_mood') throw new Error('unsupported')
       return command === 'get_track_moods' ? { a: happy } : true
     })
-    await store.recognize(track, async () => [])
+    await store.recognize(track, 7, async () => [])
     expect(calls('get_track_moods')).toHaveLength(loaded + 1)
   })
 })

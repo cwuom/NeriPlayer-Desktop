@@ -3,9 +3,8 @@ import { MOOD_BACKFILL_BATCH, MOOD_BACKFILL_LIMIT, runMoodBackfill } from '../mo
 import type { MoodBackfillBatch } from '../trackMoodApi'
 
 function setup(batches: Array<Partial<MoodBackfillBatch>>) {
-  const failed = new Set<string>()
   const ask = vi.fn(async () => ({ asked: 8, updated: 0, remaining: 1_000, failedKeys: [], ...batches.shift() }))
-  return { failed, ask, onUpdated: vi.fn(), keys: () => ['a', 'b', 'c', 'd'], isActive: () => true }
+  return { ask, onUpdated: vi.fn(), keys: () => ['a', 'b', 'c', 'd'], isActive: () => true }
 }
 
 describe('runMoodBackfill', () => {
@@ -42,7 +41,8 @@ describe('runMoodBackfill', () => {
     expect(options.ask).toHaveBeenLastCalledWith(['b', 'c', 'd'], MOOD_BACKFILL_BATCH)
     expect(options.ask).toHaveBeenCalledTimes(2)
 
-    await runMoodBackfill(options)
-    expect(options.ask).toHaveBeenCalledTimes(2)
+    // 下一轮从头再试，断网时失败的歌不会一直补不上
+    await runMoodBackfill({ ...options, keys: () => ['a'] })
+    expect(options.ask).toHaveBeenNthCalledWith(3, ['a'], MOOD_BACKFILL_BATCH)
   })
 })

@@ -22,10 +22,12 @@ export const useTrackMoodsStore = defineStore('trackMoods', () => {
   const moods = shallowRef<Record<string, TrackMood>>({})
   /** 统计页打开时是它的全部歌曲，按收听时长从多到少；关闭后为 null */
   const shownKeys = shallowRef<string[] | null>(null)
-  const failedKeys = new Set<string>()
   let reloadSequence = 0
   /** 每次打开统计页只补查一轮：听歌会不断刷新统计，断网时也不该跟着反复询问 */
   let backfilled = false
+  /** 离开统计页就换一次，上次打开时留下的补查据此停下 */
+  let visit = 0
+  let backfillRun: Promise<void> = Promise.resolve()
 
   async function reload() {
     const request = ++reloadSequence
@@ -45,16 +47,21 @@ export const useTrackMoodsStore = defineStore('trackMoods', () => {
 
   const canBackfill = () => shownKeys.value !== null && settings.trackMoodEnabled && settings.trackInsightSource === 'netease'
 
-  async function backfill() {
+  function backfill() {
     if (backfilled || !shownKeys.value?.length || !canBackfill()) return
     backfilled = true
+    backfillRun = backfillVisit(visit, backfillRun)
+  }
+
+  /** 上一轮可能还有一批没问完，等它结束再开始，免得同一首歌问两遍 */
+  async function backfillVisit(current: number, previous: Promise<void>) {
+    await previous
     try {
       await runMoodBackfill({
         keys: () => shownKeys.value ?? [],
         ask: backfillTrackMoods,
-        isActive: canBackfill,
+        isActive: () => current === visit && canBackfill(),
         onUpdated: () => void reload(),
-        failed: failedKeys,
       })
     } catch (error) {
       log.warn('mood backfill stopped:', summarizeLogError(error))
@@ -68,15 +75,19 @@ export const useTrackMoodsStore = defineStore('trackMoods', () => {
   function hide() {
     shownKeys.value = null
     backfilled = false
+    visit++
   }
 
   watch([shownKeys, () => settings.trackMoodEnabled, () => settings.trackInsightSource], () => {
     void reload()
-    void backfill()
+    backfill()
   })
 
-  /** 识别正在播放的歌；平台与本地各自成败，失败的那份不留记录，下次播放再试 */
-  async function recognize(track: TrackInfo, loadLyrics: () => Promise<string[]>): Promise<void> {
+  /**
+   * 识别正在播放的歌；平台与本地各自成败，失败的那份不留记录，下次播放再试。
+   * generation 是这首歌的播放代际，等歌词时换了歌就不再分析
+   */
+  async function recognize(track: TrackInfo, generation: number, loadLyrics: () => Promise<string[]>): Promise<void> {
     const attempt = async (name: string, request: () => Promise<boolean>) => {
       try {
         if (await request()) await reload()
@@ -86,7 +97,7 @@ export const useTrackMoodsStore = defineStore('trackMoods', () => {
     }
     await Promise.all([
       settings.trackInsightSource === 'netease' ? attempt('platform', () => lookupTrackMood(track)) : null,
-      attempt('local', async () => analyzeTrackMood(track, await loadLyrics())),
+      attempt('local', async () => analyzeTrackMood(track, await loadLyrics(), generation)),
     ])
   }
 

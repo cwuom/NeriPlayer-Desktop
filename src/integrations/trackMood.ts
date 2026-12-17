@@ -1,6 +1,7 @@
 // 音乐情绪识别接入：一首歌稳定播放后识别一次，歌词词义用界面或缓存里现成的，不为此联网取词
 import { watch } from 'vue'
 import { readCachedLyrics } from '@/modules/lyrics/lyricsCache'
+import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { watchSteadyPlayback } from '@/modules/insight/steadyPlayback'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { usePlayerStore } from '@/stores/player'
@@ -41,8 +42,11 @@ export function installTrackMoodRecognition(): () => void {
     () => {
       const track = player.currentTrack
       if (!settings.trackMoodEnabled || !track?.id) return null
-      return { key: `${track.source ?? ''}:${track.id}`, track, playing: player.isPlaying && !player.isLoadingAudio }
+      // 删掉正在播放的歌后队列会先选中下一首，引擎里放的仍是原来那首
+      const loaded = player.hasPlaybackSession && !player.isLoadingAudio
+        && player.loadedPlaybackTrackKey === loadedPlaybackTrackKey(track)
+      return { key: `${track.source ?? ''}:${track.id}`, track, playing: player.isPlaying && loaded }
     },
-    track => void moods.recognize(track, () => availableLyricLines(track)),
+    track => void moods.recognize(track, player.loadedPlaybackGeneration(), () => availableLyricLines(track)),
   )
 }

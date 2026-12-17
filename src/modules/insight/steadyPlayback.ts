@@ -33,7 +33,7 @@ export function watchSteadyPlayback<T>(
       timer = setTimeout(() => {
         timer = null
         const current = state()
-        if (current?.key !== key) return
+        if (current?.key !== key || !current.playing) return
         handledKey = key
         onSteady(current.track)
       }, STEADY_PLAYBACK_MS)

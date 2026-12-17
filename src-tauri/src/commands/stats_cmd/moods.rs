@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,11 +147,14 @@ enum CurrentAudio {
 
 struct Playing {
     audio: CurrentAudio,
+    /// 这份音频属于哪一次播放请求
+    generation: u64,
     duration_ms: u64,
 }
 
 async fn playing(state: &AppState) -> AppResult<Option<Playing>> {
     let player = Arc::clone(&state.player);
+    let generation = Arc::clone(&state.playback_generation);
     tokio::task::spawn_blocking(move || {
         let player = player.lock();
         let file = player.current_path.as_deref().map(Path::new);
@@ -162,6 +165,8 @@ async fn playing(state: &AppState) -> AppResult<Option<Playing>> {
         };
         Some(Playing {
             audio,
+            // 换歌先登记代际再装载音频，所以持锁读到的代际不会比音频旧
+            generation: generation.load(Ordering::Acquire),
             duration_ms: player.duration_ms,
         })
     })
@@ -199,11 +204,13 @@ async fn wait_for_audio(
     }
 }
 
-/// 分析正在播放的这首歌；`lyrics` 是逐行歌词原文。在线歌曲会一直等到整首缓存完成
+/// 分析正在播放的这首歌；`lyrics` 是逐行歌词原文。在线歌曲会一直等到整首缓存完成。
+/// `request_generation` 是这首歌的播放代际：等歌词期间可能已经换歌，不能把别的音频记到它名下
 #[tauri::command]
 pub async fn analyze_track_mood(
     track: TrackInfo,
     mut lyrics: Vec<String>,
+    request_generation: u64,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<bool> {
@@ -211,7 +218,10 @@ pub async fn analyze_track_mood(
     let Some(_slot) = AnalysisSlot::claim(&identity_key) else {
         return Ok(false);
     };
-    let Some(current) = playing(&state).await? else {
+    let Some(current) = playing(&state)
+        .await?
+        .filter(|current| current.generation == request_generation)
+    else {
         return Ok(false);
     };
     let playing_ms = if current.duration_ms > 0 {
@@ -285,7 +295,7 @@ pub struct MoodBackfill {
     pub updated: usize,
     /// 这一批之后还没问过的歌数
     pub remaining: usize,
-    /// 请求失败的歌，本次运行期间前端不再传来
+    /// 请求失败的歌，这一轮补查里前端不再传来
     pub failed_keys: Vec<String>,
 }
 

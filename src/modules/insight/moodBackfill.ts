@@ -14,11 +14,11 @@ export interface MoodBackfillOptions {
   ask: (keys: string[], limit: number) => Promise<MoodBackfillBatch>
   isActive: () => boolean
   onUpdated: () => void
-  /** 这次运行期间失败过的歌，不再反复询问 */
-  failed: Set<string>
 }
 
-export async function runMoodBackfill({ keys, ask, isActive, onUpdated, failed }: MoodBackfillOptions): Promise<void> {
+export async function runMoodBackfill({ keys, ask, isActive, onUpdated }: MoodBackfillOptions): Promise<void> {
+  // 失败多半是暂时的：这一轮不再反复询问，下次打开统计页重新试
+  const failed = new Set<string>()
   let asked = 0
   while (isActive() && asked < MOOD_BACKFILL_LIMIT) {
     const pending = keys().filter(key => !failed.has(key))
