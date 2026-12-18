@@ -10,11 +10,14 @@ pub use store::{find, read_moods, save, InsightRecord};
 
 use neri_model::insight::InsightSource;
 
-/// 算法或标签规则变化后加一，旧版本的结论会重新得出；与 Android 的版本号各自独立演进
+/// 算法或标签规则变化后加一，旧版本的结论会重新得出；与 Android 的版本号各自独立演进。
+///
+/// 本地第 4 版：被否定的歌词不算证据，恒定音调与噪声不给结论，
+/// 情绪与速度只用曲内相对的声学线索和大小调（对齐 Android #991–#993）
 pub const fn revision(source: InsightSource) -> i64 {
     match source {
         InsightSource::Netease => 1,
-        InsightSource::Local => 3,
+        InsightSource::Local => 4,
     }
 }
 
@@ -94,5 +97,15 @@ mod tests {
         assert!(needs_local_analysis(Some(&known), 320_000));
         known.revision = 0;
         assert!(needs_local_analysis(Some(&known), 269_000));
+    }
+
+    /// 旧版算法的本地结论（包括判断不出来的空结论）都要按新算法重算一次
+    #[test]
+    fn local_answers_from_the_previous_algorithm_are_recomputed() {
+        let mut known = record(InsightSource::Local);
+        known.revision = 3;
+        assert!(needs_local_analysis(Some(&known), 269_000));
+        known.revision = revision(InsightSource::Local);
+        assert!(!needs_local_analysis(Some(&known), 269_000));
     }
 }
