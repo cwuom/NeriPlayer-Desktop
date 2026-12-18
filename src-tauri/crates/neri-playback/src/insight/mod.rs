@@ -1,11 +1,12 @@
 //! 本地音乐情绪分析（对齐 Android `core/player/audio/analysis`）：整首解码一遍，
-//! 由响度、音色、起音与歌词词义得出情绪和速度。全程离线，不碰数据库和网络
+//! 由曲内动态、音色、和声、起音与歌词词义得出情绪和速度。全程离线，不碰数据库和网络
 
 mod decimate;
 mod features;
 mod lexicon;
 mod mood;
 mod tempo;
+mod tonality;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +29,7 @@ const BLOCK_FRAMES: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalMood {
-    /// 为空表示听完整首也判断不出来（太短、太长或没有声音）
+    /// 为空表示听完整首也判断不出来（太短、太长、没有声音，或只是恒定的音调与噪声）
     pub moods: Vec<MoodShare>,
     pub bpm: Option<u32>,
     /// 实际解出的时长

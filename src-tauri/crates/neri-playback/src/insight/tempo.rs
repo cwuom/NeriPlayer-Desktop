@@ -15,15 +15,18 @@ pub(super) struct Tempo {
     pub bpm: f32,
     /// 节拍清晰度，0..1
     pub clarity: f32,
+    /// 每秒明显起音的个数
+    pub onsets_per_second: f32,
 }
 
 pub(super) fn estimate(onset: &[f32], rate: f32) -> Tempo {
-    let total: f64 = onset.iter().copied().map(f64::from).sum();
-    let mean = (total / onset.len().max(1) as f64) as f32;
-    if (onset.len() as f32) < rate * MIN_SECONDS || mean < 1e-4 {
+    let Some(mean) = usable_mean(onset, rate) else {
+        return Tempo::default();
+    };
+    let density = onset_density(onset, rate, mean);
+    if density == 0.0 {
         return Tempo::default();
     }
-    let density = onset_density(onset, rate, mean);
     let shortest = ((rate * 60.0 / MAX_BPM) as usize).max(1);
     let longest = ((rate * 60.0 / MIN_BPM) as usize).max(shortest);
     let correlation = autocorrelation(onset, (longest + 1) * 8 + 4, mean);
@@ -36,12 +39,26 @@ pub(super) fn estimate(onset: &[f32], rate: f32) -> Tempo {
     }
     let lag = best.0;
     if correlation[lag] <= 0.0 {
-        return Tempo::default();
+        return Tempo {
+            onsets_per_second: density,
+            ..Tempo::default()
+        };
     }
     Tempo {
         bpm: rate * 60.0 / (lag as f32 + parabolic_offset(&correlation, lag)),
-        clarity: correlation[lag].min(1.0),
+        clarity: correlation[lag].clamp(0.0, 1.0),
+        onsets_per_second: density,
     }
+}
+
+/// 包络太短、采样率无效、全程平坦或含有非有限值时没有可用的均值
+fn usable_mean(onset: &[f32], rate: f32) -> Option<f32> {
+    if !rate.is_finite() || rate <= 0.0 || (onset.len() as f32) < rate * MIN_SECONDS {
+        return None;
+    }
+    let total: f64 = onset.iter().copied().map(f64::from).sum();
+    let mean = (total / onset.len() as f64) as f32;
+    (mean.is_finite() && mean >= 1e-4).then_some(mean)
 }
 
 /// 某个拍长的可信度：流行音乐几乎都是二分的，真正的拍长从半拍到两小节都应该自相似。
@@ -160,5 +177,27 @@ mod tests {
         assert_eq!(estimate(&pulses(100.0, 5.0), RATE), Tempo::default());
         assert_eq!(estimate(&[0.0; 4_000], RATE), Tempo::default());
         assert_eq!(estimate(&[], RATE), Tempo::default());
+        let flat = vec![0.25; 2_000];
+        assert_eq!(estimate(&flat, RATE), Tempo::default());
+        let mut broken = flat.clone();
+        broken[10] = f32::NAN;
+        assert_eq!(estimate(&broken, RATE), Tempo::default());
+    }
+
+    #[test]
+    fn invalid_sampling_rates_cannot_turn_pulses_into_a_beat() {
+        let pulses: Vec<f32> = (0..2_000)
+            .map(|index| if index % 20 == 0 { 1.0 } else { 0.0 })
+            .collect();
+        for rate in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+            assert_eq!(estimate(&pulses, rate), Tempo::default(), "{rate}");
+        }
+    }
+
+    #[test]
+    fn steady_pulses_report_how_many_onsets_they_have() {
+        let tempo = estimate(&pulses(120.0, 60.0), RATE);
+        // 每拍一重一轻，120 BPM 即每秒 4 个起音
+        assert!((tempo.onsets_per_second - 4.0).abs() < 0.2, "{tempo:?}");
     }
 }

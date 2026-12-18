@@ -113,12 +113,48 @@ impl AudioDecoder for Samples {
 }
 
 fn run(values: Vec<f32>, channels: u16, rate: u32) -> Result<LocalMood, String> {
+    run_with_lyrics(values, channels, rate, &[])
+}
+
+fn run_with_lyrics(
+    values: Vec<f32>,
+    channels: u16,
+    rate: u32,
+    lyrics: &[&str],
+) -> Result<LocalMood, String> {
     let decoder = Samples {
         values: values.into_iter(),
         channels,
         rate,
     };
-    analyze(Box::new(decoder), &[], &AtomicBool::new(false))
+    let lyrics: Vec<String> = lyrics.iter().map(|line| line.to_string()).collect();
+    analyze(Box::new(decoder), &lyrics, &AtomicBool::new(false))
+}
+
+/// 单声道样本直接提取特征，供测试改写其中的测量值
+fn features_of(samples: &[f32], rate: u32) -> TrackFeatures {
+    let mut extractor = FeatureExtractor::new(rate);
+    for chunk in samples.chunks(BLOCK_FRAMES) {
+        extractor.push(&mut chunk.to_vec(), &mut vec![0.0; chunk.len()]);
+    }
+    extractor.finish()
+}
+
+/// `rate` 采样率下 `seconds` 秒的正弦，从 `sound_from` 秒起才有声音；
+/// `vary_pitch` 时每 16 秒换一个音高，否则从头到尾是同一个音
+fn steady_tone(rate: u32, seconds: u32, sound_from: u32, vary_pitch: bool) -> Vec<f32> {
+    let block = rate / 10;
+    (0..seconds * 10)
+        .flat_map(|part| {
+            let level = if part >= sound_from * 10 { 0.4 } else { 0.0 };
+            let step = if vary_pitch && part / 160 % 2 == 0 {
+                0.72
+            } else {
+                0.12
+            };
+            (0..block).map(move |index| level * ((part * block + index) as f32 * step).sin())
+        })
+        .collect()
 }
 
 #[test]
@@ -184,16 +220,157 @@ fn clips_silence_and_hour_long_audio_have_no_mood() {
     assert!(run(Vec::new(), 2, 44_100).is_err());
 }
 
-/// 采样率很低的录音频谱够不着人声频带的上沿，一格也可能长达数秒
+/// 采样率很低的录音频谱够不着人声频带的上沿，曾经数组越界
 #[test]
 fn very_low_sample_rates_stay_within_the_spectrum() {
-    for rate in [1_000u32, 4_000, 8_000] {
-        let seconds = if rate == 1_000 { 480 } else { 120 };
-        let samples = (0..rate * seconds)
-            .map(|index| 0.4 * (index as f32 * 0.12).sin())
-            .collect();
-        assert!(!run(samples, 1, rate).unwrap().moods.is_empty(), "{rate}");
+    for rate in [4_000u32, 6_000, 8_000] {
+        let steady = run(steady_tone(rate, 120, 0, false), 1, rate).unwrap();
+        assert!(steady.moods.is_empty(), "{rate}: {steady:?}");
+        assert!(!run(steady_tone(rate, 120, 0, true), 1, rate)
+            .unwrap()
+            .moods
+            .is_empty());
     }
+}
+
+/// 1 kHz 时一格长达 4 秒，测速只剩几格可用；恒定的音没有情绪，换音的才有
+#[test]
+fn one_cell_may_last_several_seconds() {
+    for rate in [1_000u32, 2_000] {
+        let seconds = 480_000 / rate;
+        let steady = run(steady_tone(rate, seconds, 30, false), 1, rate).unwrap();
+        assert!(steady.moods.is_empty(), "{rate}: {steady:?}");
+        let notes = run(steady_tone(rate, seconds, 30, true), 1, rate).unwrap();
+        assert!(!notes.moods.is_empty(), "{rate}: {notes:?}");
+        let silent = run(steady_tone(rate, seconds, seconds, true), 1, rate).unwrap();
+        assert!(silent.moods.is_empty(), "{rate}");
+    }
+}
+
+/// 16 位量化的恒定正弦与平稳噪声也有很强的周期性，不能因此得到情绪或速度，歌词也不能单独定调
+#[test]
+fn steady_pcm_tones_and_stationary_noise_do_not_acquire_mood_or_tempo() {
+    for rate in [44_100u32, 48_000] {
+        for hz in [0.0, 220.0, 440.0, 880.0] {
+            let mut noise = StdRng::seed_from_u64(440);
+            let samples = (0..rate * 32)
+                .map(|index| {
+                    let value = if hz == 0.0 {
+                        noise.gen::<f64>() - 0.5
+                    } else {
+                        0.6 * (2.0 * std::f64::consts::PI * hz * f64::from(index) / f64::from(rate))
+                            .sin()
+                    };
+                    ((32_768.0 * value).round() / 32_768.0) as f32
+                })
+                .collect();
+            let found = run_with_lyrics(samples, 1, rate, &["happy"]).unwrap();
+            assert!(found.moods.is_empty(), "rate={rate} hz={hz}: {found:?}");
+            assert_eq!(found.bpm, None, "rate={rate} hz={hz}");
+        }
+    }
+}
+
+#[test]
+fn a_short_sound_inside_a_silent_file_cannot_supply_enough_musical_evidence() {
+    let found = run(steady_tone(22_050, 60, 58, true), 1, 22_050).unwrap();
+    assert!(found.moods.is_empty(), "{found:?}");
+}
+
+#[test]
+fn missing_or_invalid_acoustic_measurements_cannot_be_scored_from_lyrics_alone() {
+    let mut features = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
+    let lyrics = vec!["happy".to_string()];
+    assert!(!conclude(&features, &lyrics).0.is_empty());
+    let index = features.cells() / 2;
+    let fields: [fn(&mut TrackFeatures) -> &mut Vec<f32>; 2] = [
+        |features| &mut features.centroid,
+        |features| &mut features.loudness,
+    ];
+    for pick in fields {
+        let saved = pick(&mut features)[index];
+        for broken in [f32::NAN, f32::NEG_INFINITY] {
+            pick(&mut features)[index] = broken;
+            assert_eq!(conclude(&features, &lyrics), (Vec::new(), None), "{broken}");
+        }
+        pick(&mut features)[index] = saved;
+    }
+    features.centroid.fill(0.0);
+    assert_eq!(conclude(&features, &lyrics), (Vec::new(), None));
+}
+
+#[test]
+fn invalid_harmonicity_or_chroma_cannot_emit_non_finite_mood_coordinates() {
+    let mut features = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
+    assert!(mood::read_cues(&features).is_some());
+    let saved = features.harmonicity.clone();
+    features.harmonicity.fill(f32::NAN);
+    assert_eq!(mood::read_cues(&features), None);
+    features.harmonicity = saved;
+    features.fine_chroma.fill(f32::NAN);
+    assert_eq!(mood::read_cues(&features), None);
+}
+
+#[test]
+fn quiet_instrumental_with_changing_notes_still_has_a_mood() {
+    let quiet = Section {
+        bars: 16,
+        energy: 0.001,
+        drums: false,
+        ..VERSE
+    };
+    assert!(!run(song(120.0, &[&quiet]), 1, 22_050)
+        .unwrap()
+        .moods
+        .is_empty());
+}
+
+/// 同一首歌整体调低音量，情绪的先后、占比和速度都不变
+#[test]
+fn input_gain_keeps_the_mood_ranking_weights_and_beat() {
+    let samples = song(120.0, &[&VERSE, &CHORUS]);
+    let at = |gain: f32| {
+        run(
+            samples.iter().map(|value| value * gain).collect(),
+            1,
+            22_050,
+        )
+        .unwrap()
+    };
+    let original = at(1.0);
+    assert!(!original.moods.is_empty());
+    for gain in [0.501_187_2, 0.251_188_6, 0.063_095_7] {
+        let quieter = at(gain);
+        assert_eq!(original.bpm, quieter.bpm, "{gain}");
+        assert_eq!(original.moods.len(), quieter.moods.len(), "{gain}");
+        for (expected, actual) in original.moods.iter().zip(&quieter.moods) {
+            assert_eq!(expected.mood, actual.mood, "{gain}");
+            assert!((expected.weight - actual.weight).abs() < 1e-3, "{gain}");
+        }
+    }
+}
+
+#[test]
+fn a_slow_minor_progression_can_lead_with_melancholy_without_lyrics() {
+    let quiet = Section {
+        bars: 8,
+        chords: [0, 8, 5, 7],
+        melody: [0, 3, 2, 0, 0, 3, 2, 0],
+        energy: 0.08,
+        drums: false,
+        minor: true,
+    };
+    let rising = Section {
+        melody: [7, 5, 3, 2, 7, 5, 3, 2],
+        energy: 0.40,
+        ..quiet
+    };
+    let found = run(song(62.0, &[&quiet, &rising]), 1, 22_050).unwrap();
+    assert_eq!(found.moods[0].mood, MusicMood::Melancholy, "{found:?}");
+    assert!(found
+        .moods
+        .iter()
+        .all(|share| share.weight.is_finite() && share.weight > 0.0));
 }
 
 #[test]
