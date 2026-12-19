@@ -314,7 +314,8 @@ reuse `neri_common::fsutil` and existing atomic replacement procedures for file 
   that Release includes libraries. macOS Intel also has different CI decoder coverage from other targets.
 - **Sync covers metadata**: a local path does not make media accessible on another device.
   Cloud sync is not an audio backup, and full configuration export is not a complete database / media backup.
-- **V4 has a client upgrade boundary**: current archives use V4 while retaining the publication filename
+- **V4 and V5 have client upgrade boundaries**: archives use V4 while the library fits, and V5 when it does not,
+  when the user has approved V5, or when the remote is already V5. Both keep the publication filename
   `neriplayer-sync-v3.manifest`. Preserve legacy reads, migration approval, and complete object validation;
   do not infer the protocol version from the filename. Compare Android implementations when changing
   ProtoBuf, record kinds, deletion, or ordering semantics.
@@ -391,10 +392,10 @@ authenticated video requests and desktop window rendering still require native v
 
 1. Read `sync/models.rs` and `sync/proto_models.rs` in `neri-model`; `sync/serializer.rs`, `sync/archive/`,
    `sync/merge/`, and `sync/manager.rs` in `neri-library`; and `commands/sync_cmd/`. Record the Android reference commit.
-2. Preserve ProtoBuf field numbers and V4 record kinds. New fields need default reads;
+2. Preserve ProtoBuf field numbers and the record kinds shared by V4 and V5. New fields need default reads;
    old field numbers must not be reassigned. Preserve three-way merge, causal tokens,
    deletion records, and membership restoration semantics.
-3. Bilibili per-part skip rules bind to `bvid + cid`, using `biliVideoSkipRules` and V4 kind 14.
+3. Bilibili per-part skip rules bind to `bvid + cid`, using `biliVideoSkipRules` and record kind 14.
    Clearing retains a tombstone so older clients cannot restore the rule.
 4. Migration approval must match the current backend, destination, credentials, and remote contents.
    Preserve conditional HEAD updates for GitHub. WebDAV supports both finite exclusive collection leases
@@ -403,6 +404,10 @@ authenticated video requests and desktop window rendering still require native v
    a lease. Without one, every object and the new manifest use create-only `If-None-Match: *`;
    before publication, the legacy source is read again and checked against the approved upgrade fingerprint.
    Do not bypass these concurrency and migration protections.
+   Approval to move to V5 covers the whole sync target rather than its current contents, and is confirmed separately
+   from the migration to V4. The legacy lyric source inside a V5 archive is never rewritten:
+   later publications carry it over byte for byte. Records are published as a patch against the remote base,
+   so both clients must encode a record to identical bytes; otherwise unchanged data is uploaded again.
 5. Exercise Desktop write → Android read → Android write → Desktop read, covering edits, deletion,
    restoration, and conflicts. Fixed codec fixtures do not replace provider or cross-platform runtime testing.
 

@@ -287,7 +287,8 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
   开发缓存可加载库，不表示 Release 已包含库；macOS Intel 的 CI 解码覆盖也不同于其他目标。
 - **同步范围是元数据**：本地路径不等于另一台设备可访问的媒体地址，云同步不替代音频备份，
   完整配置导出也不是数据库与媒体的完整备份。
-- **V4 与旧客户端存在升级边界**：当前归档使用 V4，发布点仍为 `neriplayer-sync-v3.manifest`。
+- **V4、V5 与旧客户端存在升级边界**：归档放得下时使用 V4；放不下、用户已确认改用 V5 或远端已经是 V5 时使用 V5，
+  发布点都是 `neriplayer-sync-v3.manifest`。
   保留旧格式读取、迁移确认和完整对象校验，不能仅凭文件名判断协议版本。
   修改 ProtoBuf、记录类型、删除或顺序语义时必须对照 Android 实现。
 - **一起听跨仓库维护**：本仓库只能覆盖桌面客户端；Worker 和 Android 的变化需要单独核对。
@@ -353,15 +354,18 @@ Bilibili CC 字幕移植依据 Android PR #575，参考提交 `43cf89ae2e331f80e
 
 1. 先读 `neri-model` 的 `sync/models.rs`、`sync/proto_models.rs`，`neri-library` 的 `sync/serializer.rs`、
    `sync/archive/`、`sync/merge/`、`sync/manager.rs`，以及 `commands/sync_cmd/`，记录对照的 Android 提交。
-2. 保持 ProtoBuf 字段号与 V4 记录类型；新字段需要缺省读取，旧字段号不能重新分配。
+2. 保持 ProtoBuf 字段号与 V4/V5 共用的记录类型；新字段需要缺省读取，旧字段号不能重新分配。
    保留三路合并、因果 token、删除记录和成员恢复语义。
-3. Bilibili 分 P 跳过规则按 `bvid + cid` 绑定，使用 `biliVideoSkipRules` 和 V4 类型 14；
+3. Bilibili 分 P 跳过规则按 `bvid + cid` 绑定，使用 `biliVideoSkipRules` 和记录类型 14；
    清空时保留 tombstone，避免旧端恢复规则。
 4. 迁移授权必须与当前后端、目标、凭据和远端内容匹配。GitHub 发布保留 HEAD 条件更新；
    WebDAV 同时维护有限排他集合租约和无锁兼容路径，保留适用的 ETag 条件写入、
    清单指纹检查、发布后回读及完整对象校验。旧单文件可在有租约或无租约时迁移；
    无租约迁移的每个对象和新清单均使用 `If-None-Match: *` 只创建不覆盖，
    发布前还会重读旧源并核对升级确认指纹。不要跳过这些并发与迁移保护。
+   改用 V5 的授权对整个同步目标有效，不绑定远端内容，并与迁移到 V4 的授权分开确认；
+   V5 里的旧歌词来源发布后不再改写，重新发布时逐字节沿用；
+   记录以补丁相对远端基线发布，两端对同一条记录的编码必须逐字节相同，否则没有改动的数据也会重新上传。
 5. 执行桌面写 → Android 读 → Android 写 → 桌面读，覆盖编辑、删除、恢复与冲突。
    固定夹具的编解码测试不能替代 provider 和双端运行验收。
 
