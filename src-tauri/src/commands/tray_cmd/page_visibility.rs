@@ -121,10 +121,14 @@ pub fn reveal_main_window(window: WebviewWindow) {
 
 /// 页面收到了点击却迟迟没有新的一帧：能点到说明窗口显示着，让 WebView2 重新进入可见状态。
 /// 值没变的写入可能被忽略，所以先隐藏再显示。记录里仍在托盘时一并告诉页面已经显示，
-/// 否则轻量模式会把用户正在用的窗口当成收起的来释放
+/// 否则轻量模式会把用户正在用的窗口当成收起的来释放。点击之后才最小化或收起的窗口是有意暂停的，不恢复
 #[tauri::command]
 pub fn recover_page_rendering(window: WebviewWindow) {
-    if window.label() != main_window::LABEL || !window.is_visible().unwrap_or(false) {
+    // 最小化的窗口在 Windows 上仍算可见，要单独排除
+    if window.label() != main_window::LABEL
+        || !window.is_visible().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+    {
         return;
     }
     let recorded = *HIDDEN.lock();

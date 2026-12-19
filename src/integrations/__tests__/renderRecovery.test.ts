@@ -17,6 +17,11 @@ function press() {
   document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
 }
 
+function setHidden(hidden: boolean) {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden)
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   frames = new Map()
@@ -33,6 +38,7 @@ beforeEach(() => {
 
 afterEach(() => {
   release()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -63,6 +69,27 @@ describe('installRenderRecovery', () => {
     renderFrame()
     vi.advanceTimersByTime(5_000)
     expect(recover).not.toHaveBeenCalled()
+  })
+
+  it('leaves a window alone when it is minimized or closed to the tray right after the click', () => {
+    press()
+    vi.advanceTimersByTime(100)
+    setHidden(true)
+    vi.advanceTimersByTime(5_000)
+    expect(recover).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('still recovers a page that was already marked hidden before the click', () => {
+    setHidden(true)
+    press()
+    vi.advanceTimersByTime(750)
+    expect(recover).toHaveBeenCalledTimes(1)
+    // 恢复时的隐藏再显示不打断复查
+    setHidden(true)
+    setHidden(false)
+    vi.advanceTimersByTime(750)
+    expect(warn).toHaveBeenCalledTimes(2)
   })
 
   it('watches one frame at a time and tries again on the next click when recovery did not help', () => {
