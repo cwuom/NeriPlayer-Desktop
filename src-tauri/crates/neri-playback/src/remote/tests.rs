@@ -20,16 +20,17 @@ fn android_alignment_completed_aac_reaches_eof_without_virtual_body_waits() {
 use super::decoder::{seek_target_time, track_duration};
 use super::{
     adaptive_block_bytes, cache_duration_is_suspicious, can_return_partial_read,
-    claim_prefetch_sequence_start, ewma_bps_after_failure, ewma_bps_after_success,
-    format_cache_marker, halved_fetch_len, is_fragmented_mp4_url, parse_cache_marker,
-    parse_content_range, prefetch_lane_count, prefetch_plan, prefetch_window, published_audio,
+    claim_next_prefetch_block, ewma_bps_after_failure, ewma_bps_after_success, format_cache_marker,
+    halved_fetch_len, is_fragmented_mp4_url, needs_prefetch, parse_cache_marker,
+    parse_content_range, prefetch_lane_count, prefetch_window, published_audio,
     ranges_cover_source, release_prefetch_start, remember_validated_audio_cache,
     replenish_prefetch_window, request_timeout_for, reuse_validated_audio_cache,
     splice_skip_retryable, throughput_sample_bps, CacheMarker, CachedRange, CachedSegment,
-    HttpByteRange, InflightFetch, PrefetchPlan, PrefetchWindow, RemoteAccessMode, RemoteAudioCache,
+    HttpByteRange, InflightFetch, PrefetchWindow, RemoteAccessMode, RemoteAudioCache,
     RemoteAudioInner, RemoteAudioSource, RemoteReadCancellation, RemoteSeekIndex, SeekIndexEntry,
     SymphoniaAudioDecoder, ValidatedCacheFile, REMOTE_PREFETCH_CONCURRENCY,
     REMOTE_PREFETCH_FALLBACK_LOW_WATER_BYTES, REMOTE_PREFETCH_FALLBACK_TARGET_BYTES,
+    REMOTE_PREFETCH_MAX_CONCURRENCY,
 };
 use reqwest::header::HeaderValue;
 use std::collections::HashMap;
@@ -657,15 +658,15 @@ fn decoder_preserves_pcm_below_sixteen_bit_resolution() {
 
 #[test]
 fn prefetch_window_uses_duration_hint_for_time_based_buffering() {
-    // 9MB / 180s ≈ 50KB/s → 5s=250KB、15s=750KB，均被抬到 min
-    let window = prefetch_window(9_000_000, 180_000);
+    // 2MB / 180s ≈ 11KB/s → 20s、45s 都不到下限，抬到 min
+    let window = prefetch_window(2_000_000, 180_000);
     assert_eq!(window.low_water_bytes, 256 * 1024);
     assert_eq!(window.target_bytes, 1024 * 1024);
 
     // 更高码率时按时间窗口缩放
     let hi = prefetch_window(36_000_000, 180_000);
-    assert_eq!(hi.low_water_bytes, 1_000_000);
-    assert_eq!(hi.target_bytes, 3_000_000);
+    assert_eq!(hi.low_water_bytes, 4_000_000);
+    assert_eq!(hi.target_bytes, 9_000_000);
 }
 
 #[test]
@@ -682,40 +683,22 @@ fn prefetch_window_falls_back_when_duration_is_unknown() {
 }
 
 #[test]
-fn prefetch_plan_refills_only_after_reaching_low_watermark() {
+fn prefetch_refills_only_after_reaching_low_watermark() {
     let window = PrefetchWindow {
         low_water_bytes: 250_000,
         target_bytes: 750_000,
     };
 
-    assert_eq!(prefetch_plan(1_000_000, 1_250_001, 5_000_000, window), None);
-    assert_eq!(
-        prefetch_plan(1_000_000, 1_250_000, 5_000_000, window),
-        Some(PrefetchPlan {
-            start: 1_250_000,
-            target_end: 1_750_000,
-        })
-    );
+    assert!(!needs_prefetch(1_000_000, 1_250_001, 5_000_000, window));
+    assert!(needs_prefetch(1_000_000, 1_250_000, 5_000_000, window));
+    // 靠近文件尾：还有没下完的就补，下完了或已读到头就不补
+    assert!(needs_prefetch(4_800_000, 4_900_000, 5_000_000, window));
+    assert!(!needs_prefetch(4_800_000, 5_000_000, 5_000_000, window));
+    assert!(!needs_prefetch(5_000_000, 5_000_000, 5_000_000, window));
 }
 
 #[test]
-fn prefetch_plan_never_reads_past_source_end() {
-    let window = PrefetchWindow {
-        low_water_bytes: 250_000,
-        target_bytes: 750_000,
-    };
-
-    assert_eq!(
-        prefetch_plan(4_800_000, 4_900_000, 5_000_000, window),
-        Some(PrefetchPlan {
-            start: 4_900_000,
-            target_end: 5_000_000,
-        })
-    );
-}
-
-#[test]
-fn duplicate_prefetch_sequence_is_rejected_before_task_submission() {
+fn a_claimed_prefetch_block_is_not_claimed_again() {
     let inner = RemoteAudioInner {
         client: reqwest::Client::new(),
         url: "http://127.0.0.1:9/should-not-be-requested".into(),
@@ -736,6 +719,7 @@ fn duplicate_prefetch_sequence_is_rejected_before_task_submission() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -746,22 +730,16 @@ fn duplicate_prefetch_sequence_is_rejected_before_task_submission() {
         playback_generation: Arc::new(AtomicU64::new(1)),
         expected_generation: 1,
     };
-    let plan = PrefetchPlan {
-        start: 0,
-        target_end: 4,
-    };
 
-    let (start, _end, entry) =
-        claim_prefetch_sequence_start(&inner, plan).expect("first sequence claim");
-    assert_eq!(start, 0);
-    assert!(claim_prefetch_sequence_start(&inner, plan).is_none());
+    let block = claim_next_prefetch_block(&inner).expect("first claim");
+    assert_eq!((block.start, block.end), (0, 3));
+    assert!(claim_next_prefetch_block(&inner).is_none());
     assert_eq!(inner.in_flight.lock().expect("in-flight lock").len(), 1);
 
-    release_prefetch_start(&inner, 0, &entry);
-    let (start, _end, entry) =
-        claim_prefetch_sequence_start(&inner, plan).expect("reclaim after release");
-    assert_eq!(start, 0);
-    release_prefetch_start(&inner, 0, &entry);
+    release_prefetch_start(&inner, 0, &block.entry);
+    let block = claim_next_prefetch_block(&inner).expect("reclaim after release");
+    assert_eq!((block.start, block.end), (0, 3));
+    release_prefetch_start(&inner, 0, &block.entry);
 }
 
 #[test]
@@ -791,6 +769,7 @@ fn demand_read_waits_for_matching_prefetch_instead_of_downloading_twice() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -855,6 +834,7 @@ fn demand_read_shares_inflight_range_covering_its_offset() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -921,6 +901,7 @@ fn epoch_invalidation_releases_inflight_waiters_immediately() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -993,6 +974,7 @@ fn claim_rejects_offset_covered_by_inflight_range() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -1152,6 +1134,7 @@ fn superseded_remote_source_cancels_before_network_or_cache_io() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -1201,6 +1184,7 @@ fn stopped_session_cancels_remote_read_without_changing_track_generation() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -1258,6 +1242,7 @@ fn fragmented_mp4_starts_progressively_and_promotes_for_seek() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(false),
             virtual_body_origin: AtomicU64::new(0),
@@ -1313,6 +1298,7 @@ fn long_form_progressive_promotes_to_standard_seekable() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(false),
             virtual_body_origin: AtomicU64::new(0),
@@ -1398,6 +1384,7 @@ fn long_form_prefers_virtual_body_before_and_after_promote() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(false),
             virtual_body_origin: AtomicU64::new(0),
@@ -1443,6 +1430,7 @@ fn virtual_body_media_source_seekable_after_open_only() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(true),
             virtual_body_origin: AtomicU64::new(5_000),
@@ -1523,6 +1511,7 @@ fn sniffed_fragments_must_not_enable_virtual_body_seek() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             // open 阶段顺序读，避免 symphonia 顺着 moof 链扫完整个文件
             demuxer_open_sequential: AtomicBool::new(true),
@@ -1594,6 +1583,7 @@ fn fragmented_streams_seek_through_the_virtual_body() {
                 disk_cache: None,
                 cache_finalize_started: AtomicBool::new(false),
                 prefetch_epoch: AtomicU64::new(0),
+                prefetch_lanes: Mutex::default(),
                 remote_forbidden: AtomicBool::new(false),
                 demuxer_open_sequential: AtomicBool::new(true),
                 virtual_body_origin: AtomicU64::new(0),
@@ -1752,6 +1742,7 @@ fn yt_virtual_body_end_to_end_decodes_real_bytes() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(true),
             virtual_body_origin: AtomicU64::new(25_212_301),
@@ -1817,6 +1808,7 @@ fn reads_never_cross_the_virtual_body_boundary() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(true),
             virtual_body_origin: AtomicU64::new(ORIGIN),
@@ -1874,6 +1866,7 @@ fn virtual_body_reports_the_full_remaining_length() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(false),
             virtual_body_origin: AtomicU64::new(57_047_830),
@@ -1980,6 +1973,7 @@ fn virtual_body_maps_logical_header_and_body() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(false),
             virtual_body_origin: AtomicU64::new(5_000),
@@ -2031,6 +2025,7 @@ fn virtual_body_normalizes_absolute_sample_seeks() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(false),
             virtual_body_origin: AtomicU64::new(54_947_352),
@@ -2110,6 +2105,7 @@ fn virtual_body_seek_uses_logical_sample_offsets() {
             disk_cache: None,
             cache_finalize_started: AtomicBool::new(false),
             prefetch_epoch: AtomicU64::new(0),
+            prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             demuxer_open_sequential: AtomicBool::new(false),
             virtual_body_origin: AtomicU64::new(5_000),
@@ -2402,6 +2398,7 @@ fn invalidate_prefetch_epoch_clears_in_flight_and_allows_reclaim() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -2458,6 +2455,7 @@ fn trim_cache_keeps_protected_tail_segments() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -2928,25 +2926,39 @@ fn throughput_ewma_blends_successes_and_only_sinks_on_failures() {
 #[test]
 fn adaptive_block_shrinks_on_slow_and_recovers_on_fast_networks() {
     // 无样本：保持调用方默认块（冷启动行为不变）
-    assert_eq!(adaptive_block_bytes(0, 256 * 1024, 256 * 1024), 256 * 1024);
-    assert_eq!(adaptive_block_bytes(0, 512 * 1024, 1024 * 1024), 512 * 1024);
+    assert_eq!(
+        adaptive_block_bytes(0, 256 * 1024, 256 * 1024, 8),
+        256 * 1024
+    );
+    assert_eq!(
+        adaptive_block_bytes(0, 512 * 1024, 1024 * 1024, 8),
+        512 * 1024
+    );
     // 慢网 50KB/s：8s 目标 → 400KB，向下对齐 64KB → 384KB
     assert_eq!(
-        adaptive_block_bytes(51_200, 512 * 1024, 1024 * 1024),
+        adaptive_block_bytes(51_200, 512 * 1024, 1024 * 1024, 8),
         393_216
     );
     // 需求读上限受 mode 块钳制
     assert_eq!(
-        adaptive_block_bytes(2 * 1024 * 1024, 256 * 1024, 256 * 1024),
+        adaptive_block_bytes(2 * 1024 * 1024, 256 * 1024, 256 * 1024, 8),
         256 * 1024
     );
     // 快网 2MB/s：预取恢复到 1MB 上限
     assert_eq!(
-        adaptive_block_bytes(2 * 1024 * 1024, 512 * 1024, 1024 * 1024),
+        adaptive_block_bytes(2 * 1024 * 1024, 512 * 1024, 1024 * 1024, 8),
         1024 * 1024
     );
     // 极慢网也不低于 64KB 下限
-    assert_eq!(adaptive_block_bytes(1_000, 512 * 1024, 1024 * 1024), 65_536);
+    assert_eq!(
+        adaptive_block_bytes(1_000, 512 * 1024, 1024 * 1024, 8),
+        65_536
+    );
+    // 马上要读到的部分按更短的时间选块：同样 50KB/s，2s 目标只取 64KB
+    assert_eq!(
+        adaptive_block_bytes(51_200, 512 * 1024, 1024 * 1024, 2),
+        65_536
+    );
 }
 
 #[test]
@@ -2970,19 +2982,23 @@ fn request_timeout_scales_with_block_size_and_throughput() {
     );
 }
 
+/// 回归：单连接低于码率时曾经降到 1 条，CDN 按连接限速时必然喂不饱，反复断音
 #[test]
-fn prefetch_concurrency_yields_to_demand_reads_on_slow_networks() {
+fn prefetch_concurrency_makes_up_for_slow_connections() {
     // 吞吐或码率未知：维持默认并发
     assert_eq!(prefetch_lane_count(0, 45_000), REMOTE_PREFETCH_CONCURRENCY);
     assert_eq!(prefetch_lane_count(200_000, 0), REMOTE_PREFETCH_CONCURRENCY);
-    // EWMA 低于码率：单 lane，带宽让给需求读
-    assert_eq!(prefetch_lane_count(40_000, 45_000), 1);
-    // 1-2 倍码率之间：2 lane
-    assert_eq!(prefetch_lane_count(60_000, 45_000), 2);
-    // 富余吞吐：恢复满并发
+    // 富余吞吐：默认并发就够
     assert_eq!(
         prefetch_lane_count(200_000, 45_000),
         REMOTE_PREFETCH_CONCURRENCY
+    );
+    // 实机日志：924kbps 的 FLAC，单连接 41KB/s，凑够 1.5 倍码率要 5 条
+    assert_eq!(prefetch_lane_count(41_984, 115_549), 5);
+    // 再慢也有上限
+    assert_eq!(
+        prefetch_lane_count(1_000, 115_549),
+        REMOTE_PREFETCH_MAX_CONCURRENCY
     );
 }
 
@@ -3097,6 +3113,7 @@ fn demand_fetch_retries_transient_failures_with_halved_blocks() {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),
@@ -3125,8 +3142,13 @@ fn demand_fetch_retries_transient_failures_with_halved_blocks() {
         requests.lock().expect("requests lock").clone(),
         vec![(0, 262_143), (0, 131_071), (0, 65_535)],
     );
-    // 成功后在途登记必须清空（等待方不会悬挂在残留登记上）
-    assert!(inner.in_flight.lock().expect("in-flight lock").is_empty());
+    // 成功后在途登记必须清空（等待方不会悬挂在残留登记上）。
+    // 读到第一段就返回了，整块收完还要一点时间
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !inner.in_flight.lock().expect("in-flight lock").is_empty() {
+        assert!(Instant::now() < deadline, "在途登记没有清空");
+        thread::sleep(Duration::from_millis(5));
+    }
     // 成功样本已混入吞吐估计，供后续自适应选块
     assert!(inner.throughput_bps() > 0);
 }
@@ -3350,7 +3372,7 @@ fn spawn_rejecting_range_server(
     (format!("http://{}/audio.bin", addr), requests)
 }
 
-fn forbidden_test_inner(url: String, total_len: u64) -> Arc<RemoteAudioInner> {
+pub(super) fn forbidden_test_inner(url: String, total_len: u64) -> Arc<RemoteAudioInner> {
     Arc::new(RemoteAudioInner {
         client: reqwest::Client::builder()
             .no_proxy()
@@ -3374,6 +3396,7 @@ fn forbidden_test_inner(url: String, total_len: u64) -> Arc<RemoteAudioInner> {
         disk_cache: None,
         cache_finalize_started: AtomicBool::new(false),
         prefetch_epoch: AtomicU64::new(0),
+        prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
         demuxer_open_sequential: AtomicBool::new(false),
         virtual_body_origin: AtomicU64::new(0),

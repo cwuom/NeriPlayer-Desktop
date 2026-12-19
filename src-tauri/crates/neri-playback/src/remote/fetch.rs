@@ -16,6 +16,81 @@ pub(super) fn fetch_range_block(
     ))
 }
 
+/// 需求读的拉取放进运行时：读线程拿到第一段数据就能回去解码，剩下的继续边收边入缓存。
+/// 结果只在一个字节都没等到时才有人看
+pub(super) fn spawn_demand_fetch(
+    inner: &Arc<RemoteAudioInner>,
+    start: u64,
+    end: u64,
+    entry: Arc<InflightFetch>,
+    read_cancellation: Option<RemoteReadCancellation>,
+) -> std::sync::mpsc::Receiver<io::Result<()>> {
+    let (finished, result) = std::sync::mpsc::channel();
+    let inner = Arc::clone(inner);
+    crate::runtime::spawn(async move {
+        let fetched =
+            demand_fetch_with_retry(&inner, start, end, &entry, read_cancellation.as_ref()).await;
+        // 先给结果再摘登记：读线程被唤醒时一定看得到它
+        let _ = finished.send(fetched);
+        release_prefetch_start(&inner, start, &entry);
+    });
+    result
+}
+
+/// 超时/传输中断绝不直接 fatal：对同一起点折半块大小重试（短退避），
+/// 连续 REMOTE_DEMAND_MAX_ATTEMPTS 次失败才把错误抛给解码层。
+/// 播放侧表现为 rebuffering（read 等在外面）而非会话死亡
+async fn demand_fetch_with_retry(
+    inner: &RemoteAudioInner,
+    start: u64,
+    end: u64,
+    entry: &InflightFetch,
+    read_cancellation: Option<&RemoteReadCancellation>,
+) -> io::Result<()> {
+    let mut attempt_end = end;
+    let mut attempt = 0usize;
+    loop {
+        attempt += 1;
+        let err = match fetch_range_block_async(inner, start, attempt_end, read_cancellation).await
+        {
+            Ok(_) => return Ok(()),
+            Err(err) => err,
+        };
+        if attempt >= REMOTE_DEMAND_MAX_ATTEMPTS || !is_transient_fetch_error(&err) {
+            return Err(err);
+        }
+        let current_len = attempt_end.saturating_sub(start).saturating_add(1);
+        let next_len = halved_fetch_len(current_len);
+        attempt_end = start
+            .saturating_add(next_len)
+            .saturating_sub(1)
+            .min(inner.total_len.saturating_sub(1));
+        // 收缩在途登记边界并唤醒等待方：落在收缩区外的等待方
+        // 立即改走自己的 claim，不悬挂在本重试循环上
+        entry.end.store(attempt_end, Ordering::Release);
+        inner.range_available.notify_all();
+        log::warn!(
+            target: "remote-range",
+            "demand fetch retry attempt={}/{} range={}..{} next_len={} error={}",
+            attempt,
+            REMOTE_DEMAND_MAX_ATTEMPTS,
+            start,
+            attempt_end,
+            next_len,
+            summarize_remote_error(&err),
+        );
+        // 短退避（按次数放大），期间保持取消即时性
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(
+                REMOTE_DEMAND_RETRY_BACKOFF_MS * attempt as u64,
+            )) => {}
+            () = wait_for_remote_read_cancellation(inner, read_cancellation) => {
+                return Err(io::Error::other("remote read superseded"));
+            }
+        }
+    }
+}
+
 pub(super) async fn fetch_range_block_async(
     inner: &RemoteAudioInner,
     start: u64,
@@ -25,7 +100,7 @@ pub(super) async fn fetch_range_block_async(
     let mut end = end;
     let mut shrunk = false;
     loop {
-        match fetch_range_once(inner, start, end, read_cancellation).await {
+        match fetch_range_once(inner, start, end, shrunk, read_cancellation).await {
             Err(error)
                 if error
                     .get_ref()
@@ -45,13 +120,7 @@ pub(super) async fn fetch_range_block_async(
                 end = shorter_end;
                 shrunk = true;
             }
-            Ok(data) => {
-                if shrunk && remembers_range_limit(&inner.url) {
-                    inner.limit_range_block(end.saturating_sub(start).saturating_add(1));
-                }
-                return Ok(data);
-            }
-            Err(error) => return Err(error),
+            result => return result,
         }
     }
 }
@@ -96,10 +165,98 @@ fn is_netease_flac(url: &url::Url) -> bool {
         && url.path().to_ascii_lowercase().ends_with(".flac")
 }
 
+/// 正在接收的一块：收到多少就先接进内存缓存多少，解码不用等整块下完。
+/// 请求被取消（seek、换歌）时已收到的部分照样落盘，否则磁盘缓存会留下补不上的洞
+struct ReceivingBlock<'a> {
+    inner: &'a RemoteAudioInner,
+    start: u64,
+    /// Content-Range 声明的长度，多出来的字节不可信
+    declared_len: usize,
+    data: Vec<u8>,
+    segment: Option<u64>,
+    sampled: bool,
+    window_bytes: u64,
+    window_started: Instant,
+}
+
+impl<'a> ReceivingBlock<'a> {
+    fn new(
+        inner: &'a RemoteAudioInner,
+        range: HttpByteRange,
+        request_started: Instant,
+    ) -> ReceivingBlock<'a> {
+        let declared_len = (range.end - range.start).saturating_add(1) as usize;
+        Self {
+            inner,
+            start: range.start,
+            declared_len,
+            data: Vec::with_capacity(declared_len),
+            segment: None,
+            sampled: false,
+            window_bytes: 0,
+            window_started: request_started,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        let room = self.declared_len.saturating_sub(self.data.len());
+        append_to_cache(
+            self.inner,
+            &mut self.segment,
+            self.start + self.data.len() as u64,
+            &chunk[..chunk.len().min(room)],
+            self.declared_len,
+        );
+        self.data.extend_from_slice(chunk);
+        notify_range_available(self.inner);
+        self.window_bytes += chunk.len() as u64;
+        if self.window_started.elapsed() >= THROUGHPUT_SAMPLE_WINDOW {
+            self.record_sample();
+        }
+    }
+
+    fn record_sample(&mut self) {
+        let elapsed_ms = self.window_started.elapsed().as_millis() as u64;
+        self.inner
+            .record_fetch_success(self.window_bytes, elapsed_ms.max(1));
+        self.sampled = true;
+        self.window_bytes = 0;
+        self.window_started = Instant::now();
+    }
+
+    /// 整块正常收完：补记最后不足一个窗口的样本
+    fn record_tail_sample(&mut self) {
+        if !self.sampled || self.window_started.elapsed() >= THROUGHPUT_MIN_TAIL_SAMPLE {
+            self.record_sample();
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.persist();
+        std::mem::take(&mut self.data)
+    }
+
+    fn persist(&self) {
+        if self.data.len() <= self.declared_len && !self.inner.playback_cancelled() {
+            write_disk_range(self.inner, self.start, &self.data);
+        }
+    }
+}
+
+impl Drop for ReceivingBlock<'_> {
+    fn drop(&mut self) {
+        if !self.data.is_empty() {
+            self.persist();
+        }
+    }
+}
+
+/// `shrunk`：这个区间是 416 之后缩小过的，远端接受了就记住它的大小
 async fn fetch_range_once(
     inner: &RemoteAudioInner,
     start: u64,
     end: u64,
+    shrunk: bool,
     read_cancellation: Option<&RemoteReadCancellation>,
 ) -> io::Result<Vec<u8>> {
     let request_started = Instant::now();
@@ -128,17 +285,26 @@ async fn fetch_range_once(
             .headers()
             .get(CONTENT_RANGE)
             .and_then(parse_content_range);
-        // 只有 206 的响应体才会进入缓存。对 200/4xx 直接丢弃 response，
+        // 只有 206 且区间、总长都对得上的响应体才会进入缓存。对 200/4xx 直接丢弃 response，
         // 避免 Range 被网关忽略时把整首音频读进内存后再报错（SR-04）。
         // 中途断开时已收到的部分照样留下，下一次从断开处接着要
-        let mut data = Vec::new();
+        let usable = content_range.filter(|range| {
+            status == StatusCode::PARTIAL_CONTENT
+                && range.total == inner.total_len
+                && range.start == start
+                && range.end <= end
+        });
+        // 读的人不等整块收完就会去要下一块，这里就得记下来，否则下一块又先撞一次 416
+        if usable.is_some() && shrunk && remembers_range_limit(&inner.url) {
+            inner.limit_range_block(requested_len);
+        }
+        let mut received = usable.map(|range| ReceivingBlock::new(inner, range, request_started));
         let mut interrupted = None;
-        if status == StatusCode::PARTIAL_CONTENT {
+        if let Some(block) = received.as_mut() {
             // 最多多读一个字节，分得清正常结束和超长
-            let limit = requested_len.saturating_add(1);
-            while (data.len() as u64) < limit {
+            while block.data.len() <= block.declared_len {
                 match response.chunk().await {
-                    Ok(Some(chunk)) => data.extend_from_slice(&chunk),
+                    Ok(Some(chunk)) => block.push(&chunk),
                     Ok(None) => break,
                     Err(error) => {
                         interrupted = Some(error);
@@ -147,7 +313,7 @@ async fn fetch_range_once(
                 }
             }
         }
-        Ok::<_, reqwest::Error>((status, content_range, data, interrupted))
+        Ok::<_, reqwest::Error>((status, content_range, received, interrupted))
     };
     tokio::pin!(request);
     let failed = |error: reqwest::Error| {
@@ -189,9 +355,10 @@ async fn fetch_range_once(
         }
     };
 
-    let (status, content_range, data, interrupted) = result;
+    let (status, content_range, received, interrupted) = result;
+    let received_len = received.as_ref().map_or(0, |block| block.data.len());
     let interrupted = match interrupted {
-        Some(error) if data.is_empty() => return Err(failed(error)),
+        Some(error) if received_len == 0 => return Err(failed(error)),
         Some(error) => {
             // 记一次失败样本并照常打日志，已收到的前缀仍按 206 校验后入缓存
             let error = failed(error);
@@ -200,7 +367,7 @@ async fn fetch_range_once(
                 "keeping interrupted prefix generation={}, start={}, bytes={}, kind={:?}",
                 inner.expected_generation,
                 start,
-                data.len(),
+                received_len,
                 error.kind(),
             );
             true
@@ -216,7 +383,7 @@ async fn fetch_range_once(
             start,
             end,
             status,
-            data.len(),
+            received_len,
             elapsed_ms,
         );
     } else {
@@ -227,7 +394,7 @@ async fn fetch_range_once(
             start,
             end,
             status,
-            data.len(),
+            received_len,
             elapsed_ms,
         );
     }
@@ -247,12 +414,15 @@ async fn fetch_range_once(
                 ),
             ));
         }
-        validate_http_range_data(served_prefix(content_range, &data), start, end, &data)?;
+        let data = received.as_ref().map_or(&[][..], |block| &block.data);
+        validate_http_range_data(served_prefix(content_range, data), start, end, data)?;
+        let Some(mut block) = received else {
+            return Ok(Vec::new());
+        };
         if !interrupted {
-            inner.record_fetch_success(data.len() as u64, elapsed_ms.max(1) as u64);
+            block.record_tail_sample();
         }
-        write_disk_range(inner, start, &data);
-        return Ok(data);
+        return Ok(block.finish());
     }
 
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
@@ -360,16 +530,21 @@ pub(super) fn ewma_bps_after_failure(old_bps: u64, requested_bytes: u64, elapsed
     ewma_bps_after_success(old_bps, upper_bound)
 }
 
-/// 按近期吞吐选块：目标 8s 内可完成，64KB 对齐，夹在 [64KB, max_block]。
+/// 按近期吞吐选块：目标 fill_secs 内可完成，64KB 对齐，夹在 [64KB, max_block]。
 /// 无样本时用调用方默认块（保持冷启动行为不变）
-pub(super) fn adaptive_block_bytes(ewma_bps: u64, default_block: u64, max_block: u64) -> u64 {
+pub(super) fn adaptive_block_bytes(
+    ewma_bps: u64,
+    default_block: u64,
+    max_block: u64,
+    fill_secs: u64,
+) -> u64 {
     if ewma_bps == 0 {
         return default_block.clamp(
             REMOTE_MIN_BLOCK_BYTES,
             max_block.max(REMOTE_MIN_BLOCK_BYTES),
         );
     }
-    let raw = ewma_bps.saturating_mul(REMOTE_BLOCK_FILL_TARGET_SECS);
+    let raw = ewma_bps.saturating_mul(fill_secs);
     let aligned = (raw / REMOTE_MIN_BLOCK_BYTES) * REMOTE_MIN_BLOCK_BYTES;
     aligned.clamp(
         REMOTE_MIN_BLOCK_BYTES,
@@ -389,19 +564,21 @@ pub(super) fn request_timeout_for(len: u64, ewma_bps: u64) -> Duration {
     budget.clamp(REMOTE_REQUEST_TIMEOUT_FLOOR, REMOTE_REQUEST_TIMEOUT_CEILING)
 }
 
-/// 慢网降低预取并发：EWMA 低于码率时单流都喂不饱，多开只会挤占需求读；
-/// 码率或吞吐未知时维持默认并发（冷启动行为不变）
+/// 预取并发数：凑够 1.5 倍码率需要几条连接就开几条，码率或吞吐未知时用默认值。
+///
+/// 吞吐是单条连接的。CDN 限速和高延迟链路限的往往是每条连接，总带宽还有富余，
+/// 单连接低于码率时只能靠多开来凑。总带宽本来就不够时多开不会更快，但也不会更糟：
+/// 读头附近的块很小，需求读等第一个字节时 lane 也会让路
 pub(super) fn prefetch_lane_count(ewma_bps: u64, bitrate_bps: u64) -> usize {
-    if ewma_bps == 0 || bitrate_bps == 0 {
+    if ewma_bps == 0 {
         return REMOTE_PREFETCH_CONCURRENCY;
     }
-    if ewma_bps < bitrate_bps {
-        1
-    } else if ewma_bps < bitrate_bps.saturating_mul(2) {
-        2
-    } else {
-        REMOTE_PREFETCH_CONCURRENCY
-    }
+    let wanted = bitrate_bps
+        .saturating_mul(3)
+        .div_ceil(ewma_bps.saturating_mul(2));
+    usize::try_from(wanted)
+        .unwrap_or(usize::MAX)
+        .clamp(REMOTE_PREFETCH_CONCURRENCY, REMOTE_PREFETCH_MAX_CONCURRENCY)
 }
 
 /// 需求读折半重试的下一个长度（下限 64KB）

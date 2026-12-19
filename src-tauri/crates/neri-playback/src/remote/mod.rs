@@ -49,14 +49,18 @@ const REMOTE_PREFETCH_BLOCK_BYTES: u64 = 512 * 1024;
 /// 预取流水线并发数：单流有效吞吐可低于码率（实机 65-430KB/s < 356KB/s），
 /// 多条并发请求掩盖单请求延迟；受 prefetch_target 窗口约束不会过量拉取
 const REMOTE_PREFETCH_CONCURRENCY: usize = 3;
+/// 单连接比码率慢时最多加到这么多条（与浏览器对同一主机的上限一致）
+const REMOTE_PREFETCH_MAX_CONCURRENCY: usize = 6;
 const REMOTE_FRAGMENTED_SEEK_BLOCK_BYTES: u64 = 8 * 1024 * 1024;
 const REMOTE_DECODER_BUFFER_BYTES: usize = 128 * 1024;
 /// virtual-body 远程 demuxer 缓冲：需覆盖单段 moof+mdat 回跳
 const REMOTE_VIRTUAL_DECODER_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 const REMOTE_MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 // 超长媒体按 bitrate 估算时 low/target 会落到 min；抬高下限保证首帧 moov+音频够解码
-const REMOTE_PREFETCH_LOW_WATER_MS: u64 = 5_000;
-const REMOTE_PREFETCH_TARGET_MS: u64 = 15_000;
+//
+// 网速常在几十秒内大起大落：低水位要留够一次掉速，快的时候多存一些
+const REMOTE_PREFETCH_LOW_WATER_MS: u64 = 20_000;
+const REMOTE_PREFETCH_TARGET_MS: u64 = 45_000;
 const REMOTE_PREFETCH_MIN_LOW_WATER_BYTES: u64 = 256 * 1024;
 const REMOTE_PREFETCH_MAX_LOW_WATER_BYTES: u64 = 8 * 1024 * 1024;
 const REMOTE_PREFETCH_MIN_TARGET_BYTES: u64 = 1024 * 1024;
@@ -86,8 +90,14 @@ const REMOTE_ADAPTIVE_MAX_BLOCK_BYTES: u64 = 1024 * 1024;
 const REMOTE_RANGE_SHRINK_MIN_BYTES: u64 = 128 * 1024;
 /// 自适应选块目标：按近期吞吐估计，块应能在 ~8s 内完成（远小于超时预算）
 const REMOTE_BLOCK_FILL_TARGET_SECS: u64 = 8;
+/// 马上要读到的部分用更小的块，几条 lane 交替推进，读头不用等一大块慢慢到
+const REMOTE_URGENT_FILL_TARGET_SECS: u64 = 2;
 /// 吞吐 EWMA 新样本权重（百分数）：0.3 兼顾收敛速度与抗单样本抖动
 const THROUGHPUT_EWMA_NEW_WEIGHT_PERCENT: u64 = 30;
+/// 单个请求每传这么久记一次吞吐样本：等整块下完才记，掉速要十几秒后才反应得过来
+const THROUGHPUT_SAMPLE_WINDOW: Duration = Duration::from_secs(2);
+/// 请求末尾不足一个采样窗口的零头短于此就不记，避免几毫秒的样本带偏估计
+const THROUGHPUT_MIN_TAIL_SAMPLE: Duration = Duration::from_millis(500);
 /// 失败样本至少跑满该时长才计入吞吐估计：瞬时连接错误会注入天价上界样本
 const THROUGHPUT_FAILURE_MIN_ELAPSED_MS: u64 = 3_000;
 /// 需求读连续失败上限：超时/传输中断类错误折半重试，
@@ -358,6 +368,7 @@ struct RemoteAudioInner {
     cache_finalize_started: AtomicBool,
     /// 预取世代：seek 时 +1，旧预取任务看到后立刻停
     prefetch_epoch: AtomicU64,
+    prefetch_lanes: Mutex<PrefetchLanes>,
     /// 远端已明确拒绝访问（HTTP 403/401，直链过期/风控）：
     /// 该状态对本直链是永久的，置位后停止一切新预取，
     /// 避免每次读都重新孵化注定 403 的后台请求
@@ -372,7 +383,7 @@ struct RemoteAudioInner {
     /// 成功请求按 bytes/elapsed 混入；超时失败只允许向下修正（上界样本）
     throughput_ewma_bps: AtomicU64,
     /// 媒体码率估算（bytes/s，total_len/duration_hint）；0 表示未知。
-    /// 预取并发降级用：EWMA 低于码率说明链路喂不饱解码，带宽应让给需求读
+    /// 与单连接吞吐相比，决定要开几条预取连接
     bitrate_bps: u64,
     /// 远端（代理）只接受的最大区间；0 表示没有限制。416 缩块成功后记下，本次播放后续的块不再先撞一次 416
     range_block_cap: AtomicU64,
@@ -495,12 +506,6 @@ struct PrefetchWindow {
     target_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PrefetchPlan {
-    start: u64,
-    target_end: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CacheMarker {
     Legacy {
@@ -533,5 +538,7 @@ struct ValidatedCacheStamp {
     sha256: String,
 }
 
+#[cfg(test)]
+mod streaming_tests;
 #[cfg(test)]
 mod tests;
