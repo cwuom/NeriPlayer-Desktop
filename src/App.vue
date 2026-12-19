@@ -559,8 +559,7 @@ onMounted(async () => {
       void toggle.catch(() => useToastStore().error(i18n.global.t('player.desktop_lyrics_failed')))
     },
     showWindow: () => {
-      const appWindow = getCurrentWindow()
-      void appWindow.unminimize().then(() => appWindow.show()).then(() => appWindow.setFocus()).catch(() => {})
+      void invoke('reveal_main_window').catch(() => { /* 浏览器开发模式没有原生窗口 */ })
     },
     // 覆盖所有实际存在的弹层根类，弹层打开时不响应全局播放快捷键（UI-002）
     isOverlayOpen: () => document.querySelector(

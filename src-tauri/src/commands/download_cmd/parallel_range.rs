@@ -898,8 +898,9 @@ mod tests {
             let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_in_flight.fetch_max(now, Ordering::SeqCst);
             std::thread::sleep(self.respond_delay);
-            self.respond(&mut stream, start, end, attempt);
+            // 先减再回应：客户端一收到响应就会发下一个请求，回应之后才减会把它算成多出来的并发
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            self.respond(&mut stream, start, end, attempt);
         }
 
         fn respond(&self, stream: &mut std::net::TcpStream, start: u64, end: u64, attempt: usize) {

@@ -1,5 +1,5 @@
 //! 应用运行期的窗口与退出事件：关闭主窗口收进托盘、退出前落盘轮换的 Cookie、
-//! macOS 红绿灯复位、主窗口销毁时收尾子窗口，以及 Windows 最小化时暂停 WebView 渲染
+//! macOS 红绿灯复位、主窗口销毁时收尾子窗口
 
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
@@ -79,46 +79,6 @@ fn reapply_traffic_lights(app: &AppHandle) {
     if let Some((x, _)) = crate::macos_traffic_lights::configured_position(app) {
         crate::macos_traffic_lights::apply(&window, x);
     }
-}
-
-/// 窗口最小化时告诉 WebView2 页面不可见，恢复时再设回可见
-///
-/// WebView2 不会自己察觉窗口最小化：页面仍报告可见，并按没有 vsync 的 300 多帧每秒驱动 rAF、
-/// 动画与合成，只放着听歌也要吃掉半个核。设为不可见后 Chromium 暂停这些渲染；计时器节流已在
-/// 启动参数里关掉，播放、桌面歌词等后台逻辑照常运行。
-#[cfg(windows)]
-pub fn pause_rendering_while_minimized(window: tauri::WebviewWindow) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    let visible = Arc::new(AtomicBool::new(true));
-    let handle = window.clone();
-    window.on_window_event(move |event| {
-        if !matches!(event, WindowEvent::Resized(_)) {
-            return;
-        }
-        let show = !handle.is_minimized().unwrap_or(false);
-        if visible.swap(show, Ordering::AcqRel) == show {
-            return;
-        }
-        let result = handle.with_webview(move |webview| {
-            // SAFETY: with_webview 的回调在 UI 线程上执行，控制器在窗口存活期间有效
-            if let Err(error) = unsafe { webview.controller().SetIsVisible(show) } {
-                log::warn!(target: "window", "WebView2 visibility not set to {show}: {error}");
-            }
-        });
-        match result {
-            Ok(()) => log::info!(
-                target: "window",
-                "webview rendering {}",
-                if show { "resumed" } else { "paused while minimized" },
-            ),
-            Err(error) => log::warn!(
-                target: "window",
-                "could not reach the webview to set visibility {show}: {error}",
-            ),
-        }
-    });
 }
 
 #[cfg(test)]

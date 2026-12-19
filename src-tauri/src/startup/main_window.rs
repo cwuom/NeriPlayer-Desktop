@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use tauri::{App, AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 
+use crate::commands::tray_cmd::page_visibility;
+
 use super::guard::{self, FailureKind};
 use super::webview_recovery::{self, CreateFailure, RecoveryPlan, RecoveryStep, PROFILE_DIR_NAME};
 use super::{failure_message, show_failure_dialog, wait_until, write_failure_report, FailureStage};
@@ -72,6 +74,7 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
         .iter()
         .find(|window| window.label == LABEL)
         .ok_or(MISSING_CONFIG)?;
+    page_visibility::reset();
     let builder =
         WebviewWindowBuilder::from_config(app, config).map_err(|error| error.to_string())?;
     // WebView2 关掉缩放时，触控板捏合在送达页面前就被丢弃，封面预览收不到。这里让它把捏合
@@ -87,7 +90,7 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
     #[cfg(windows)]
     {
         super::webview_watch::install(app, &window);
-        crate::app_lifecycle::pause_rendering_while_minimized(window.clone());
+        page_visibility::pause_while_minimized(&window);
         let handle = app.clone();
         let win = window.clone();
         if let Err(error) =

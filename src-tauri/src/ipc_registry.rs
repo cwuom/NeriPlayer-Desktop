@@ -356,6 +356,8 @@ fn commands() -> Handler {
         tray_cmd::quit_app,
         tray_cmd::tray_available,
         tray_cmd::lightweight::release_main_window,
+        tray_cmd::page_visibility::recover_page_rendering,
+        tray_cmd::page_visibility::reveal_main_window,
         update_cmd::update_check,
         update_cmd::update_download,
         update_cmd::update_cancel,
