@@ -94,7 +94,12 @@ const { parseSyncProtocolUpgrade, useSyncStore } = exports
 assert.deepEqual(parseSyncProtocolUpgrade(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(challenges.github)}`), challenges.github)
 assert.equal(parseSyncProtocolUpgrade('ordinary failure'), null)
 assert.equal(parseSyncProtocolUpgrade('SYNC_PROTOCOL_UPGRADE_REQUIRED:{invalid'), null)
-for (const patch of [{ backend: 'unknown' }, { fingerprint: 'invalid' }, { sourceProtocol: 4 }, { targetProtocol: 5 }, { target: '' }]) {
+for (const patch of [{ targetProtocol: 5 }, { sourceProtocol: 0, targetProtocol: 5 }, { sourceProtocol: 4, targetProtocol: 5 }]) {
+  const challenge = { ...challenges.github, ...patch }
+  assert.deepEqual(parseSyncProtocolUpgrade(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(challenge)}`), challenge)
+}
+for (const patch of [{ backend: 'unknown' }, { fingerprint: 'invalid' }, { sourceProtocol: 4 }, { sourceProtocol: 5, targetProtocol: 5 },
+  { sourceProtocol: 1 }, { targetProtocol: 6 }, { target: '' }]) {
   assert.equal(parseSyncProtocolUpgrade(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify({ ...challenges.github, ...patch })}`), null)
 }
 pinia.setActivePinia(pinia.createPinia())

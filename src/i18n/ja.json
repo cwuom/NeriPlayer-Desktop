@@ -1719,6 +1719,7 @@
     "data_saver_warning_confirm": "続行",
     "sync_upgrade_title": "クラウド同期形式を更新しますか？",
     "sync_upgrade_message": "{provider} のクラウドデータを現在の Android 同期形式に更新します。旧バージョンでは読み込めなくなる場合があります。他の端末を先に更新してください。",
+    "sync_upgrade_expanded_message": "ライブラリと歌詞が {provider} のクラウドデータの現在の形式に収まらなくなりました。同期を続けるには、より大きな容量に対応した新しい形式への更新が必要です。旧バージョンでは読み込めなくなるため、他の端末を先に更新してください。",
     "sync_upgrade_confirm": "更新して同期",
     "sync_upgrade_all_devices": "すべてのデバイスの NeriPlayer を新しい形式に対応したバージョンに更新しました",
     "sync_upgrade_attempt_failed": "アップグレードに失敗しました。しばらくしてから再試行してください。",

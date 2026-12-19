@@ -1719,6 +1719,7 @@
     "data_saver_warning_confirm": "Continue",
     "sync_upgrade_title": "Upgrade cloud sync format?",
     "sync_upgrade_message": "Upgrade the {provider} cloud data to the current Android sync format. Older clients may no longer read it. Update your other devices first.",
+    "sync_upgrade_expanded_message": "Your library and lyrics no longer fit the current format of the {provider} cloud data. Syncing can only continue with a newer format that holds more. Older clients cannot read it. Update your other devices first.",
     "sync_upgrade_confirm": "Upgrade and sync",
     "sync_upgrade_all_devices": "I've updated NeriPlayer on every device to a version that supports the new format",
     "sync_upgrade_attempt_failed": "The upgrade failed. Try again later.",

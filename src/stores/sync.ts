@@ -203,8 +203,9 @@ export interface SyncProtocolUpgrade {
   backend: SyncBackend
   target: string
   fingerprint: string
-  sourceProtocol: 0 | 3
-  targetProtocol: 4
+  sourceProtocol: 0 | 3 | 4
+  /** 4 是旧格式迁移，5 是曲库放不进当前格式时改用容量更大的格式 */
+  targetProtocol: 4 | 5
 }
 
 export function parseSyncProtocolUpgrade(error: unknown): SyncProtocolUpgrade | null {
@@ -217,8 +218,9 @@ export function parseSyncProtocolUpgrade(error: unknown): SyncProtocolUpgrade | 
     if ((value.backend !== 'github' && value.backend !== 'webdav')
       || typeof value.target !== 'string' || !value.target
       || !/^[0-9a-f]{64}$/.test(value.fingerprint)
-      || (value.sourceProtocol !== 0 && value.sourceProtocol !== 3)
-      || value.targetProtocol !== 4) return null
+      || ![0, 3, 4].includes(value.sourceProtocol)
+      || ![4, 5].includes(value.targetProtocol)
+      || value.sourceProtocol >= value.targetProtocol) return null
     return value as SyncProtocolUpgrade
   } catch {
     return null
