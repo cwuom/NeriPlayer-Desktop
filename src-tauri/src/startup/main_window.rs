@@ -73,20 +73,18 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
         .windows
         .iter()
         .find(|window| window.label == LABEL)
+        .cloned()
         .ok_or(MISSING_CONFIG)?;
+    let config = prepare_window_config(config);
     page_visibility::reset();
     let builder =
-        WebviewWindowBuilder::from_config(app, config).map_err(|error| error.to_string())?;
+        WebviewWindowBuilder::from_config(app, &config).map_err(|error| error.to_string())?;
     // WebView2 关掉缩放时，触控板捏合在送达页面前就被丢弃，封面预览收不到。这里让它把捏合
     // 作为 ctrl+wheel 发给页面，整页缩放由前端 zoomGuard 取消。只对 Windows 打开：
     // 其他平台上这个开关是让 Tauri 注入一段整页缩放脚本。别的窗口沿用默认值，仍不能缩放
     #[cfg(windows)]
     let builder = builder.zoom_hotkeys_enabled(true);
     let window = builder.build().map_err(|error| error.to_string())?;
-    // macOS 使用原生红绿灯（配置里 decorations 为 true 以启用 Overlay 标题栏）；
-    // Windows/Linux 在这里移除原生装饰，由前端 TitleBar.vue 自绘窗口控制
-    #[cfg(not(target_os = "macos"))]
-    let _ = window.set_decorations(false);
     #[cfg(windows)]
     {
         super::webview_watch::install(app, &window);
@@ -104,6 +102,20 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
     super::webkit_watch::install(app, &window);
     crate::window_title::restore(&window);
     Ok(window)
+}
+
+/// macOS 使用原生红绿灯（配置里 decorations 为 true 以启用 Overlay 标题栏）；
+/// Windows/Linux 由前端 TitleBar.vue 自绘窗口控制，必须在创建时就设为无装饰。
+/// Wayland（如 COSMIC）下 tao 只在创建时 decorations=false 才给窗口挂空标题栏（CSD），
+/// 阻止合成器画服务端标题栏；窗口建好后再调 `set_decorations(false)` 去不掉它。
+fn prepare_window_config(
+    mut config: tauri::utils::config::WindowConfig,
+) -> tauri::utils::config::WindowConfig {
+    #[cfg(not(target_os = "macos"))]
+    {
+        config.decorations = false;
+    }
+    config
 }
 
 /// 把 WebView2 数据目录里的 `EBWebView` 改名挪开。设置、歌单、播放记录与登录信息由后端另存，
