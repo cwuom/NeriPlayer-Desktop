@@ -19,6 +19,7 @@ import { installTrackMoodRecognition } from '@/integrations/trackMood'
 import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
+import { savePageReload } from '@/modules/persistence/pageReload'
 import { preloadedUserData } from '@/modules/persistence/userData'
 import { trayPlayHistoryResumeMs } from '@/modules/playback/playerState'
 import { AutoSyncTimers, type AutoSyncTimer } from '@/modules/sync/autoSyncTimers'
@@ -266,10 +267,13 @@ let uninstallTray: (() => void) | null = null
 let uninstallPlayHistorySync: (() => void) | null = null
 let uninstallTrackMood: (() => void) | null = null
 
-function handleBeforeUnload() {
+function handleBeforeUnload(event: Event) {
   void player.flushPlayerState()
   // 结算最后一段收听，否则关窗前听的时长会丢
   void usePlaybackStatsStore().flushFinal()
+  // beforeunload 之后页面不一定真的离开，只在 pagehide 时交出播放会话
+  const session = event.type === 'pagehide' ? lightweightMode.reloadSnapshot() : null
+  if (session) savePageReload(session)
 }
 
 function flushBeforeExit() {
@@ -648,8 +652,8 @@ onMounted(async () => {
   // 账号状态就绪后再接着下上次没下完的任务（解析地址需要登录态）
   void useDownloadStore().resumePendingDownloads().catch(error => appLog.warn('Resume pending downloads failed:', error))
 
-  // 轻量模式下切歌、媒体键都会重建页面，启动时的同步和预取只在真正启动时跑一次
-  if (!trayRestore) refreshOnLaunch()
+  // 轻量模式下切歌、媒体键都会重建页面，启动时的同步和预取只在真正启动、或用户主动刷新页面时跑一次
+  if (!trayRestore || trayRestore.pageReload) refreshOnLaunch()
 
   // 监听后端 playlists-changed 事件，防抖触发自动同步；同步自己写回的歌单带 "sync" 标记，不再触发
   unlistenPlaylistChanged = await listen<string | null>('playlists-changed', (event) => {

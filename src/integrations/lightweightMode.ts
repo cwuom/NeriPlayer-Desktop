@@ -77,6 +77,20 @@ function hasPendingTasks() {
     || useUpdateStore().busy
 }
 
+function windowSnapshot(sources: LightweightModeSources, msUntilPlayCount: number | null): TrayWindowSnapshot {
+  const player = usePlayerStore()
+  return {
+    ...sources.view(),
+    playback: player.trayPlaybackState(),
+    msUntilPlayCount,
+    statsSettledAtMs: Date.now(),
+    playHistoryListenedMs: sources.playHistoryListenedMs(),
+    syncDeadlines: sources.syncDeadlines(),
+    longFormTrack: useSettingsStore().rememberLongFormProgress ? player.currentTrack : null,
+    stagedUpdate: useUpdateStore().stagedForTray(),
+  }
+}
+
 /** 返回 true 表示保存失败、需要稍后重试 */
 async function releaseWindow(sources: LightweightModeSources, cancelled: () => boolean): Promise<boolean> {
   const settings = useSettingsStore()
@@ -94,16 +108,7 @@ async function releaseWindow(sources: LightweightModeSources, cancelled: () => b
 
   // 统计结算、播放进度和听歌记录在同一时刻取值，原生端从这一刻接着算收听
   const handOff = stats.handOffToTray()
-  const snapshot: TrayWindowSnapshot = {
-    ...sources.view(),
-    playback: player.trayPlaybackState(),
-    msUntilPlayCount: handOff.msUntilPlayCount,
-    statsSettledAtMs: Date.now(),
-    playHistoryListenedMs: sources.playHistoryListenedMs(),
-    syncDeadlines: sources.syncDeadlines(),
-    longFormTrack: settings.rememberLongFormProgress ? player.currentTrack : null,
-    stagedUpdate: useUpdateStore().stagedForTray(),
-  }
+  const snapshot = windowSnapshot(sources, handOff.msUntilPlayCount)
   let released = false
   try {
     await handOff.saved
@@ -161,5 +166,13 @@ export function useLightweightMode(sources: LightweightModeSources) {
       clearTimeout(timer)
     })
   }, { immediate: true })
-  return { enterTray, cancelRelease }
+
+  /** 页面重新加载前的会话，先结算统计再取。局域网房间接管时引擎放的是房间音频，不能当成本机播放接回 */
+  function reloadSnapshot(): TrayWindowSnapshot | null {
+    const lan = useLanStore()
+    if (lan.active || lan.starting) return null
+    return windowSnapshot(sources, usePlaybackStatsStore().msUntilPlayCount())
+  }
+
+  return { enterTray, cancelRelease, reloadSnapshot }
 }

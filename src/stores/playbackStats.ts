@@ -77,9 +77,12 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
   let flushTimer: ReturnType<typeof setInterval> | null = null
   // 轻量模式交给原生端之后，页面销毁前不再结算，同一段收听不会计入两次
   let handedOffToTray = false
+  // 打开着的统计页数量：入库后立即重新读取，否则页面一直停在打开那一刻的数字
+  let liveViews = 0
 
-  async function submit(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null) {
-    if (!snapshot) return
+  /** 返回是否已入库 */
+  async function record(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null): Promise<boolean> {
+    if (!snapshot) return false
     try {
       await invoke('record_playback_session', {
         session: {
@@ -92,10 +95,16 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
           localPlaylistId: snapshot.track.localPlaylistId,
         },
       })
+      return true
     } catch (e) {
       // 统计失败绝不能影响播放
       log.warn('record playback session failed:', e)
+      return false
     }
+  }
+
+  async function submit(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null) {
+    if (await record(snapshot) && liveViews > 0) void refresh()
   }
 
   function toTracked(track: TrackInfo | null): TrackedPlayback | null {
@@ -120,15 +129,22 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     attached = true
     const generation = ++attachGeneration
     const player = usePlayerStore()
+    // 交叉淡化切歌时新歌还在加载，播放器却仍报告在播；没出声的这段不算收听（与平台听歌记录一致）
+    const listening = () => player.isPlaying && !player.isLoadingAudio
 
     watchStops.push(watch(
       () => (player.currentTrack ? `${player.currentTrack.source}:${player.currentTrack.id}` : null),
-      () => void submit(tracker.onTrackChanged(toTracked(player.currentTrack))),
+      () => {
+        void submit(tracker.onTrackChanged(toTracked(player.currentTrack)))
+        // 换歌会停掉上一首的计时。交叉淡化和局域网房间换歌时播放态不变，下面的 watch 不会触发，
+        // 这里不重新告知一次，新歌就整首都记 0 毫秒
+        void submit(tracker.onPlayingChanged(listening()))
+      },
       { immediate: true },
     ))
 
     watchStops.push(watch(
-      () => player.isPlaying,
+      listening,
       (playing) => void submit(tracker.onPlayingChanged(playing)),
       { immediate: true },
     ))
@@ -198,8 +214,19 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
   /// 立刻结算当前收听并刷新，进统计页时调用，避免刚听的歌不计数
   async function flushAndRefresh() {
-    await submit(tracker.flushPeriodic())
+    await record(tracker.flushPeriodic())
     await refresh()
+  }
+
+  /** 统计页打开期间保持数字最新，返回值在页面关闭时调用 */
+  function watchLive(): () => void {
+    liveViews++
+    void flushAndRefresh()
+    let stopped = false
+    return () => {
+      if (!stopped) liveViews--
+      stopped = true
+    }
   }
 
   /// 退出前结算，由 App 的关闭流程 await，比 beforeunload 里的 fire-and-forget 可靠
@@ -227,6 +254,11 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     handedOffToTray = false
   }
 
+  /** 页面刷新前结算之后取值，重建的页面接着算同一次播放，不会重复计次 */
+  function msUntilPlayCount(): number | null {
+    return tracker.msUntilPlayCount()
+  }
+
   async function clearAll() {
     await invoke('clear_playback_stats')
     await refresh()
@@ -248,6 +280,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     detach,
     refresh,
     flushAndRefresh,
+    watchLive,
+    msUntilPlayCount,
     flushFinal,
     handOffToTray,
     resumeAfterTrayHandOff,

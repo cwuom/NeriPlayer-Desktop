@@ -26,7 +26,9 @@ const downloads = reactive({ runningDownloadCount: 0 })
 const stats = {
   handOffToTray: vi.fn(() => ({ saved: Promise.resolve(), msUntilPlayCount: 5_000, session: null })),
   resumeAfterTrayHandOff: vi.fn(),
+  msUntilPlayCount: () => 12_000,
 }
+const lan = reactive({ active: false, starting: false })
 const listenTogether = reactive({ isInSession: false })
 const playHistoryPage = reactive({ needed: false })
 const biliParts = reactive({ collection: null as object | null })
@@ -40,7 +42,7 @@ vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
 vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => stats }))
 vi.mock('@/stores/biliVideoParts', () => ({ useBiliVideoPartsStore: () => biliParts }))
 vi.mock('@/stores/download', () => ({ useDownloadStore: () => downloads }))
-vi.mock('@/stores/lan', () => ({ useLanStore: () => ({ active: false, starting: false }) }))
+vi.mock('@/stores/lan', () => ({ useLanStore: () => lan }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => listenTogether }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('@/stores/sync', () => ({ useSyncStore: () => ({ isSyncing: false }) }))
@@ -82,6 +84,25 @@ describe('lightweight tray mode', () => {
     await nextTick()
     await vi.advanceTimersByTimeAsync(1500)
   }
+
+  it('describes the session for a reloaded page without handing it to the tray', () => {
+    playHistory.listenedMs = 4_000
+    expect(mode.reloadSnapshot()).toMatchObject({
+      route: '/library', nowPlaying: false, playback: { generation: 7 }, msUntilPlayCount: 12_000,
+      playHistoryListenedMs: 4_000, syncDeadlines: { historyBatch: 1_234 },
+    })
+    expect(stats.handOffToTray).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('does not treat LAN room audio as the local session on reload', () => {
+    lan.active = true
+    expect(mode.reloadSnapshot()).toBeNull()
+    lan.active = false
+    lan.starting = true
+    expect(mode.reloadSnapshot()).toBeNull()
+    lan.starting = false
+  })
 
   it('requires an explicit close with both tray settings enabled', async () => {
     settings.closeToTray = false

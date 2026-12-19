@@ -1,4 +1,4 @@
-// 轻量模式：主页面释放前交出播放会话，从托盘重建后接回仍在播放的原生引擎
+// 轻量模式：主页面释放前交出播放会话，从托盘重建后接回仍在播放的原生引擎；页面重新加载（F5）走同一条路径
 import type { Ref } from 'vue'
 import { preloadedUserData } from '@/modules/persistence/userData'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
@@ -23,6 +23,8 @@ export interface TrayRequestAccess {
   markNeedsReload: () => void
   /** 接回原引擎：之后的位置、曲终和 seek 都沿用原请求代次 */
   adopt: (generation: number, source: LoadedPlaybackSource) => void
+  /** 接不回引擎：作废旧页面的请求并停声 */
+  abandon: () => void
 }
 
 export interface TrayHandoffContext extends PlayerCoreState {
@@ -141,26 +143,32 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
     if (!saved.audioInfo) ctx.readPlaybackAudioInfo(generation)
   }
 
-  function restoreTrayPlayback(restore: TrayRestore) {
+  /** 返回是否接回了引擎 */
+  function restoreTrayPlayback(restore: TrayRestore): boolean {
     const saved = restore.snapshot.playback
     restoreDetachedTrack(saved)
     const track = currentTrack.value
-    if (saved.trackKey !== (track && playbackTrackKey(track))) return
+    if (saved.trackKey !== (track && playbackTrackKey(track))) return false
     restoreQueueOrder(saved)
-    if (!track) return
+    if (!track) return false
     const generation = saved.generation
     if (generation === null || generation !== restore.loadedGeneration) {
       ctx.setRenderedPosition(saved.positionMs)
-      return
+      return false
     }
     adoptEngine(track, generation, restore)
+    return true
   }
 
-  /** 从托盘重建的页面接回原引擎；冷启动照常应用持久化的音效与播放设置 */
+  /** 从托盘重建或重新加载的页面接回原引擎；冷启动照常应用持久化的音效与播放设置 */
   function restoreOnStartup() {
     const restore = preloadedUserData()?.trayRestore
-    if (restore) restoreTrayPlayback(restore)
-    else void ctx.applyPersistedSettings()
+    if (!restore) {
+      void ctx.applyPersistedSettings()
+      return
+    }
+    // 重新加载可能发生在切歌加载途中：旧请求稍后会自己出声，上一首也可能还在淡出，而界面显示的是暂停
+    if (!restoreTrayPlayback(restore) && restore.pageReload) request.abandon()
   }
 
   return { trayPlaybackState, needsPageForPlayback, restoreOnStartup }

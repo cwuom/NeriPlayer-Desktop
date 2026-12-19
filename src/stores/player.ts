@@ -1605,6 +1605,11 @@ export const usePlayerStore = defineStore('player', () => {
         _currentLoadedFromDownloadPath = source.downloadPath
         lastUrlResolveTime = source.resolvedAt
       },
+      abandon: () => {
+        void invoke('begin_playback_request', { requestGeneration: ++playbackRequestToken, silencePrevious: true })
+          .catch(error => log.warn('could not supersede the previous page request:', error))
+        void invoke('pause').catch(() => {})
+      },
     },
     localPlaylistSource: localPlaylistSourceAccess,
     currentRenderedPosition, setRenderedPosition, startInterpolationFromRenderedPosition, pendingReplayIndex,

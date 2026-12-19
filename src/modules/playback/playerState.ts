@@ -59,6 +59,8 @@ export interface TrayRestore {
   ended: boolean
   elapsedMs: number
   hidden: boolean
+  /** 页面被重新加载（F5），不是从托盘重建 */
+  pageReload?: boolean
 }
 
 /**

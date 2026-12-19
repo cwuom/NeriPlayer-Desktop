@@ -345,6 +345,10 @@ pub struct PlayerStateDto {
     pub current_track: Option<crate::state::TrackInfo>,
     pub repeat_mode: crate::state::RepeatMode,
     pub shuffle: bool,
+    /// 引擎装载的播放请求，已被更新的请求取代时为空；刷新后的页面据此认回正在播放的歌
+    pub loaded_generation: Option<u64>,
+    /// 已播完、曲终还没有被页面处理
+    pub ended: bool,
 }
 
 #[cfg(test)]
