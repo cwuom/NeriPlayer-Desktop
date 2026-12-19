@@ -65,6 +65,7 @@ fn commands() -> Handler {
         desktop_lyrics_cmd::desktop_lyrics_action,
         player_cmd::trace_playback_ui,
         player_cmd::begin_playback_request,
+        player_cmd::abandon_previous_playback,
         player_cmd::play_file,
         player_cmd::play_cached_audio,
         player_cmd::play_cached_audio_candidates,

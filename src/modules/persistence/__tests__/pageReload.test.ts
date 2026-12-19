@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrayWindowSnapshot } from '@/modules/playback/playerState'
-import { adoptPageReload, savePageReload } from '@/modules/persistence/pageReload'
+import { adoptPageReload, savePageReload, type PageReloadSession } from '@/modules/persistence/pageReload'
 import type { UserDataSnapshot } from '@/modules/persistence/userData'
 
 const invoke = vi.hoisted(() => vi.fn())
@@ -26,16 +26,18 @@ const snapshot = {
   route: '/stats', nowPlaying: false, playback: { generation: 7, trackKey: '[null,"a"]', positionMs: 42_000 },
   msUntilPlayCount: 18_000, statsSettledAtMs: NOW - 900,
 } as unknown as TrayWindowSnapshot
+const pendingStats = [{ receipt: 'r-1', track: {}, listenedMs: 900, playCountIncrement: 1, localPlaylistId: null }]
+const session: PageReloadSession = { snapshot, playbackState: { queue: null, queueIndex: 1 }, pendingStats }
 
 function engine(overrides: Record<string, unknown> = {}) {
-  return { is_playing: true, position_ms: 42_900, duration_ms: 200_000, loaded_generation: 7, ended: false, ...overrides }
+  return { is_playing: true, position_ms: 42_900, duration_ms: 200_000, loaded_generation: 7, ended: false, speed: 1, ...overrides }
 }
 
 describe('page reload hand-off', () => {
   let storage: ReturnType<typeof memoryStorage>
 
   async function restored() {
-    userData.current = {}
+    userData.current = { playbackState: { queue: ['saved'], queueIndex: 0, volume: 1 } }
     await adoptPageReload(storage)
     return userData.current.trayRestore
   }
@@ -50,21 +52,55 @@ describe('page reload hand-off', () => {
 
   it('restores the saved session with the engine state, once', async () => {
     invoke.mockResolvedValue(engine())
-    savePageReload(snapshot, storage)
+    savePageReload(session, storage)
 
     expect(await restored()).toEqual({
       snapshot, loadedGeneration: 7, positionMs: 42_900, durationMs: 200_000,
-      isPlaying: true, ended: false, elapsedMs: 900, hidden: false, pageReload: true,
+      isPlaying: true, ended: false, elapsedMs: 900, hidden: false, pageReload: { pendingStats },
     })
     expect(invoke).toHaveBeenCalledWith('get_player_state')
     expect(await restored()).toBeUndefined()
     expect(invoke).toHaveBeenCalledOnce()
   })
 
-  it('counts no listening while the engine is paused', async () => {
-    invoke.mockResolvedValue(engine({ is_playing: false }))
-    savePageReload(snapshot, storage)
-    expect(await restored()).toMatchObject({ isPlaying: false, elapsedMs: 0 })
+  it.each([
+    ['paused before the reload', { is_playing: false, position_ms: 42_000 }, 0],
+    ['stopped during the reload', { is_playing: false, position_ms: 42_300 }, 300],
+    ['finished during the reload', { is_playing: false, ended: true, position_ms: 42_500 }, 500],
+    ['playing at double speed', { speed: 2, position_ms: 43_400 }, 700],
+    ['reporting a position ahead of the clock', { position_ms: 60_000 }, 900],
+  ])('counts only what was heard: %s', async (_name, state, elapsedMs) => {
+    invoke.mockResolvedValue(engine(state))
+    savePageReload(session, storage)
+    expect(await restored()).toMatchObject({ elapsedMs })
+  })
+
+  it('takes over the playback state, reusing the saved queue only when it is confirmed', async () => {
+    invoke.mockResolvedValue(engine())
+    savePageReload(session, storage)
+    await restored()
+    expect(userData.current?.playbackState).toEqual({ queue: ['saved'], queueIndex: 1 })
+
+    savePageReload({ ...session, playbackState: { queue: ['edited', 'saved'], queueIndex: 1 } }, storage)
+    await restored()
+    expect(userData.current?.playbackState).toEqual({ queue: ['edited', 'saved'], queueIndex: 1 })
+  })
+
+  it('keeps enough to stop the old playback when the engine does not answer', async () => {
+    invoke.mockRejectedValue(new Error('engine gone'))
+    savePageReload(session, storage)
+    expect(await restored()).toMatchObject({ snapshot, loadedGeneration: null, isPlaying: false, pageReload: { pendingStats } })
+  })
+
+  it('only stops the old playback when the unsaved queue does not fit', async () => {
+    invoke.mockResolvedValue(engine())
+    const setItem = (key: string, value: string) => {
+      if (value.includes('huge')) throw new Error('quota')
+      storage.setItem(key, value)
+    }
+    savePageReload({ ...session, playbackState: { queue: ['huge'] } }, { ...storage, setItem })
+    expect(await restored()).toMatchObject({ snapshot: { playback: { generation: null, positionMs: 42_000 } }, pageReload: { pendingStats } })
+    expect(userData.current?.playbackState).toMatchObject({ queue: ['saved'] })
   })
 
   it('does nothing on a normal start', async () => {
@@ -74,7 +110,7 @@ describe('page reload hand-off', () => {
 
   it('prefers the session kept by the native tray and still drops its own', async () => {
     invoke.mockResolvedValue(engine())
-    savePageReload(snapshot, storage)
+    savePageReload(session, storage)
     const fromTray = { hidden: true } as UserDataSnapshot['trayRestore']
     userData.current = { trayRestore: fromTray }
     await adoptPageReload(storage)
@@ -91,15 +127,14 @@ describe('page reload hand-off', () => {
 
   it('never blocks leaving or opening the page', async () => {
     const full = { ...storage, setItem: () => { throw new Error('quota') } }
-    expect(() => savePageReload(snapshot, full)).not.toThrow()
+    expect(() => savePageReload(session, full)).not.toThrow()
 
-    invoke.mockRejectedValue(new Error('engine gone'))
-    savePageReload(snapshot, storage)
-    expect(await restored()).toBeUndefined()
+    const blocked = { ...storage, getItem: () => { throw new Error('blocked') } }
+    await expect(adoptPageReload(blocked)).resolves.toBeUndefined()
 
     userData.current = null
     invoke.mockResolvedValue(engine())
-    savePageReload(snapshot, storage)
+    savePageReload(session, storage)
     await expect(adoptPageReload(storage)).resolves.toBeUndefined()
   })
 })

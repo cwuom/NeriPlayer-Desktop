@@ -18,6 +18,7 @@ pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerSta
             .loaded_generation()
             .filter(|generation| is_generation_current(&state.playback_generation, *generation)),
         ended: player.ended_transition().is_some(),
+        speed: player.speed,
     })
 }
 

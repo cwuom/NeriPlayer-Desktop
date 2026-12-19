@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { ref, watch } from 'vue'
 import { desktopLyricsOpen } from '@/modules/desktopLyrics/bridge'
+import type { PageReloadSession } from '@/modules/persistence/pageReload'
 import { preloadedUserData } from '@/modules/persistence/userData'
 import type { TrayWindowSnapshot } from '@/modules/playback/playerState'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
@@ -168,11 +169,15 @@ export function useLightweightMode(sources: LightweightModeSources) {
   }, { immediate: true })
 
   /** 页面重新加载前的会话，先结算统计再取。局域网房间接管时引擎放的是房间音频，不能当成本机播放接回 */
-  function reloadSnapshot(): TrayWindowSnapshot | null {
+  function reloadSession(): PageReloadSession | null {
     const lan = useLanStore()
     if (lan.active || lan.starting) return null
-    return windowSnapshot(sources, usePlaybackStatsStore().msUntilPlayCount())
+    const stats = usePlaybackStatsStore()
+    const snapshot = windowSnapshot(sources, stats.msUntilPlayCount())
+    // 重新加载后不再在一起听的房间里，接着放就会按本机规则自动切歌；与主动离开房间一样先停下
+    if (useListenTogetherStore().isInSession) snapshot.playback.generation = null
+    return { snapshot, playbackState: usePlayerStore().stateForReload(), pendingStats: stats.unconfirmedSessions() }
   }
 
-  return { enterTray, cancelRelease, reloadSnapshot }
+  return { enterTray, cancelRelease, reloadSession }
 }

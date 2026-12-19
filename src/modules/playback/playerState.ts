@@ -50,6 +50,17 @@ export interface TrayWindowSnapshot {
   stagedUpdate?: UpdateCheck | null
 }
 
+/** 上报给原生端的一段收听 */
+export interface PlaybackSessionInput {
+  /** 原生端的 TrackInfo（snake_case） */
+  track: object
+  listenedMs: number
+  playCountIncrement: number
+  localPlaylistId: string | null
+  /** 每次上报的编号：页面离开时没等到确认的会重发，原生端据此只入账一次 */
+  receipt: string
+}
+
 export interface TrayRestore {
   snapshot: TrayWindowSnapshot
   loadedGeneration: number | null
@@ -59,8 +70,8 @@ export interface TrayRestore {
   ended: boolean
   elapsedMs: number
   hidden: boolean
-  /** 页面被重新加载（F5），不是从托盘重建 */
-  pageReload?: boolean
+  /** 页面被重新加载（F5），不是从托盘重建；旧页面没等到确认的收听由新页面重发 */
+  pageReload?: { pendingStats: PlaybackSessionInput[] }
 }
 
 /**

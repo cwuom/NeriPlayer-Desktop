@@ -272,7 +272,7 @@ function handleBeforeUnload(event: Event) {
   // 结算最后一段收听，否则关窗前听的时长会丢
   void usePlaybackStatsStore().flushFinal()
   // beforeunload 之后页面不一定真的离开，只在 pagehide 时交出播放会话
-  const session = event.type === 'pagehide' ? lightweightMode.reloadSnapshot() : null
+  const session = event.type === 'pagehide' ? lightweightMode.reloadSession() : null
   if (session) savePageReload(session)
 }
 

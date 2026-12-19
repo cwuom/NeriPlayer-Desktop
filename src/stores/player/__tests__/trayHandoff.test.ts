@@ -225,7 +225,7 @@ describe('restoring a released page', () => {
     const after = setup()
     after.ctx.isPlaying.value = false
     after.request.token = 99
-    userData.trayRestore = restoreOf(saved, { pageReload: true, hidden: false })
+    userData.trayRestore = restoreOf(saved, { pageReload: { pendingStats: [] }, hidden: false })
     after.handoff.restoreOnStartup()
     expect(after.ctx.isPlaying.value).toBe(true)
     expect(after.request.token).toBe(7)
@@ -240,7 +240,7 @@ describe('restoring a released page', () => {
 
     const reloaded = setup()
     reloaded.ctx.isPlaying.value = false
-    userData.trayRestore = restoreOf(saved, { pageReload: true, hidden: false, loadedGeneration: null })
+    userData.trayRestore = restoreOf(saved, { pageReload: { pendingStats: [] }, hidden: false, loadedGeneration: null })
     reloaded.handoff.restoreOnStartup()
     expect(reloaded.ctx.request.abandon).toHaveBeenCalledOnce()
     expect(reloaded.ctx.isPlaying.value).toBe(false)

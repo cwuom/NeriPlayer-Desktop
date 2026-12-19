@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
-import type { TrayRestore } from '@/modules/playback/playerState'
+import type { PlaybackSessionInput, TrayRestore } from '@/modules/playback/playerState'
 import {
   PLAYBACK_STATS_PERIODIC_FLUSH_MS,
   PlaybackStatsTracker,
@@ -79,28 +79,38 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
   let handedOffToTray = false
   // 打开着的统计页数量：入库后立即重新读取，否则页面一直停在打开那一刻的数字
   let liveViews = 0
+  // 已上报、原生端还没确认的收听，按编号存放。页面这时离开就交给重新加载的页面重发
+  const unconfirmed = new Map<string, PlaybackSessionInput>()
+  const receiptPrefix = Date.now().toString(36)
+  let receiptSequence = 0
 
   /** 返回是否已入库 */
-  async function record(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null): Promise<boolean> {
-    if (!snapshot) return false
+  async function send(session: PlaybackSessionInput): Promise<boolean> {
+    unconfirmed.set(session.receipt, session)
     try {
-      await invoke('record_playback_session', {
-        session: {
-          // 后端 TrackInfo 是 snake_case 且 duration_ms/url 必填，
-          // 直接传前端 camelCase TrackInfo 会反序列化失败被静默吞掉，
-          // 必须走 toBackendTrack 转换（与 update_playlist_track 同一约定）
-          track: toBackendTrack(snapshot.track.track),
-          listenedMs: snapshot.listenedMs,
-          playCountIncrement: snapshot.playCountIncrement,
-          localPlaylistId: snapshot.track.localPlaylistId,
-        },
-      })
+      await invoke('record_playback_session', { session })
       return true
     } catch (e) {
       // 统计失败绝不能影响播放
       log.warn('record playback session failed:', e)
       return false
+    } finally {
+      unconfirmed.delete(session.receipt)
     }
+  }
+
+  async function record(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null): Promise<boolean> {
+    if (!snapshot) return false
+    return send({
+      // 后端 TrackInfo 是 snake_case 且 duration_ms/url 必填，
+      // 直接传前端 camelCase TrackInfo 会反序列化失败被静默吞掉，
+      // 必须走 toBackendTrack 转换（与 update_playlist_track 同一约定）
+      track: toBackendTrack(snapshot.track.track),
+      listenedMs: snapshot.listenedMs,
+      playCountIncrement: snapshot.playCountIncrement,
+      localPlaylistId: snapshot.track.localPlaylistId,
+      receipt: `${receiptPrefix}-${++receiptSequence}`,
+    })
   }
 
   async function submit(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null) {
@@ -148,6 +158,9 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
       (playing) => void submit(tracker.onPlayingChanged(playing)),
       { immediate: true },
     ))
+
+    // 旧页面把这几段标成了已结算，没等到确认就离开了；已经入账的由原生端按编号跳过
+    for (const session of restore?.pageReload?.pendingStats ?? []) void send(session)
 
     if (restore && player.loadedPlaybackTrackKey && player.loadedPlaybackTrackKey === restore.snapshot.playback.trackKey) {
       tracker.resumeFromTray(restore.snapshot.msUntilPlayCount, restore.elapsedMs)
@@ -259,6 +272,11 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     return tracker.msUntilPlayCount()
   }
 
+  /** 已上报、还没确认入库的收听 */
+  function unconfirmedSessions(): PlaybackSessionInput[] {
+    return [...unconfirmed.values()]
+  }
+
   async function clearAll() {
     await invoke('clear_playback_stats')
     await refresh()
@@ -282,6 +300,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     flushAndRefresh,
     watchLive,
     msUntilPlayCount,
+    unconfirmedSessions,
     flushFinal,
     handOffToTray,
     resumeAfterTrayHandOff,

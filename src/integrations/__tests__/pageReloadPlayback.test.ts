@@ -41,6 +41,8 @@ class Engine {
   ended = false
   playbackState: Args | null = null
   sessions: Array<{ id: string; listenedMs: number; plays: number }> = []
+  stateUnavailable = false
+  private receipts = new Set<unknown>()
   private position = 0
   private since = 0
   private transition = 0
@@ -62,13 +64,21 @@ class Engine {
         this.position = this.positionMs()
         this.playing = false
         return null
+      case 'abandon_previous_playback':
+        await this.invoke('begin_playback_request', args)
+        return this.invoke('pause')
       case 'get_player_state':
+        if (this.stateUnavailable) throw new Error('unavailable')
         return {
           is_playing: this.playing, position_ms: this.positionMs(), duration_ms: TRACK_MS,
-          loaded_generation: this.loaded === this.current ? this.loaded : null, ended: this.ended,
+          loaded_generation: this.loaded === this.current ? this.loaded : null, ended: this.ended, speed: 1,
         }
       case 'record_playback_session': {
-        const session = args.session as { track: { id: string }; listenedMs: number; playCountIncrement: number }
+        const session = args.session as {
+          track: { id: string }; listenedMs: number; playCountIncrement: number; receipt: string
+        }
+        if (this.receipts.has(session.receipt)) return null
+        this.receipts.add(session.receipt)
         this.sessions.push({ id: session.track.id, listenedMs: session.listenedMs, plays: session.playCountIncrement })
         return null
       }
@@ -130,6 +140,9 @@ function track(id: string): TrackInfo {
   }
 }
 
+/** 离页时发出的写入：照常确认、送达但页面等不到确认、根本没送达 */
+type UnloadWrites = 'confirmed' | 'unconfirmed' | 'lost'
+
 describe('listening statistics and reloads with the real stores', () => {
   let engine: Engine
   let scope: EffectScope | undefined
@@ -161,14 +174,28 @@ describe('listening statistics and reloads with the real stores', () => {
 
     return {
       player,
-      async reload() {
+      stats,
+      async joinOnlineRoom() {
+        const { useListenTogetherStore } = await import('@/stores/listenTogether')
+        useListenTogetherStore().roomId = 'room'
+      },
+      async reload({ writes = 'confirmed', loadingMs = 0 }: { writes?: UnloadWrites; loadingMs?: number } = {}) {
+        if (writes !== 'confirmed') {
+          host.invoke = (command, args) => {
+            if (writes === 'unconfirmed') void engine.invoke(command, args)
+            return new Promise(() => {})
+          }
+        }
         void player.flushPlayerState()
         void stats.flushFinal()
-        const session = mode.reloadSnapshot()
+        const session = mode.reloadSession()
         if (session) savePageReload(session)
         await vi.advanceTimersByTimeAsync(0)
         stats.detach()
         scope?.stop()
+        host.listeners.clear()
+        host.invoke = (command, args) => engine.invoke(command, args)
+        await vi.advanceTimersByTimeAsync(loadingMs)
         return openPage(crossfade)
       },
     }
@@ -221,6 +248,72 @@ describe('listening statistics and reloads with the real stores', () => {
     const { listenedMs, plays } = engine.heard('local:a')
     expect(plays).toBe(1)
     expect(Math.abs(listenedMs - TRACK_MS)).toBeLessThan(1_000)
+  })
+
+  it.each(['unconfirmed', 'lost'] as const)(
+    'counts the play once when the writes made while leaving are %s', async (writes) => {
+      const first = await openPage(false)
+      await first.player.playAll([track('a'), track('b')])
+      // 30 秒的计次门槛落在两次定期结算之间，由离页那次结算跨过
+      await vi.advanceTimersByTimeAsync(40_000)
+      expect(engine.heard('local:a').plays).toBe(0)
+
+      await first.reload({ writes })
+      await vi.advanceTimersByTimeAsync(TRACK_MS)
+      const { listenedMs, plays } = engine.heard('local:a')
+      expect(plays).toBe(1)
+      expect(Math.abs(listenedMs - TRACK_MS)).toBeLessThan(1_000)
+    },
+  )
+
+  it('continues with the queue as it was left even if saving it never went out', async () => {
+    const first = await openPage(false)
+    await first.player.playAll([track('a'), track('b')])
+    await vi.advanceTimersByTimeAsync(5_000)
+    first.player.addToQueueNext(track('c'))
+
+    const { player } = await first.reload({ writes: 'lost' })
+    expect(player.queue.map(item => item.id)).toEqual(['local:a', 'local:c', 'local:b'])
+    await vi.advanceTimersByTimeAsync(TRACK_MS)
+    expect(player.currentTrack?.id).toBe('local:c')
+    expect(engine.playing).toBe(true)
+  })
+
+  it('keeps the listening up to the end of a track that finished while the page was loading', async () => {
+    const first = await openPage(false)
+    await first.player.playAll([track('a'), track('b')])
+    await vi.advanceTimersByTimeAsync(TRACK_MS - 2_000)
+
+    const { player } = await first.reload({ loadingMs: 8_000 })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(player.currentTrack?.id).toBe('local:b')
+    const { listenedMs, plays } = engine.heard('local:a')
+    expect(plays).toBe(1)
+    expect(Math.abs(listenedMs - TRACK_MS)).toBeLessThan(1_000)
+  })
+
+  it('stops instead of advancing on its own after reloading inside an online room', async () => {
+    const first = await openPage(false)
+    await first.player.playAll([track('a'), track('b')])
+    await vi.advanceTimersByTimeAsync(20_000)
+    await first.joinOnlineRoom()
+
+    const { player } = await first.reload()
+    expect(player.isPlaying).toBe(false)
+    expect(engine.playing).toBe(false)
+    await vi.advanceTimersByTimeAsync(2 * TRACK_MS)
+    expect(player.currentTrack?.id).toBe('local:a')
+  })
+
+  it('stops the old playback when the engine cannot be asked about it', async () => {
+    const first = await openPage(false)
+    await first.player.playAll([track('a')])
+    await vi.advanceTimersByTimeAsync(5_000)
+    engine.stateUnavailable = true
+
+    const { player } = await first.reload()
+    expect(player.isPlaying).toBe(false)
+    expect(engine.playing).toBe(false)
   })
 
   it('stays paused after reloading a paused track', async () => {

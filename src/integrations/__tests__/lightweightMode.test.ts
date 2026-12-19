@@ -20,6 +20,7 @@ const player = reactive({
   playbackGenerationFloor: () => 7,
   trayPlaybackState: () => ({ generation: 7 }),
   flushForTray: vi.fn(),
+  stateForReload: () => ({ queue: null, queueIndex: 2 }),
 })
 const playHistory = { listenedMs: null as number | null }
 const downloads = reactive({ runningDownloadCount: 0 })
@@ -27,6 +28,7 @@ const stats = {
   handOffToTray: vi.fn(() => ({ saved: Promise.resolve(), msUntilPlayCount: 5_000, session: null })),
   resumeAfterTrayHandOff: vi.fn(),
   msUntilPlayCount: () => 12_000,
+  unconfirmedSessions: () => [{ receipt: 'r-1' }],
 }
 const lan = reactive({ active: false, starting: false })
 const listenTogether = reactive({ isInSession: false })
@@ -87,9 +89,13 @@ describe('lightweight tray mode', () => {
 
   it('describes the session for a reloaded page without handing it to the tray', () => {
     playHistory.listenedMs = 4_000
-    expect(mode.reloadSnapshot()).toMatchObject({
-      route: '/library', nowPlaying: false, playback: { generation: 7 }, msUntilPlayCount: 12_000,
-      playHistoryListenedMs: 4_000, syncDeadlines: { historyBatch: 1_234 },
+    expect(mode.reloadSession()).toMatchObject({
+      snapshot: {
+        route: '/library', nowPlaying: false, playback: { generation: 7 }, msUntilPlayCount: 12_000,
+        playHistoryListenedMs: 4_000, syncDeadlines: { historyBatch: 1_234 },
+      },
+      playbackState: { queue: null, queueIndex: 2 },
+      pendingStats: [{ receipt: 'r-1' }],
     })
     expect(stats.handOffToTray).not.toHaveBeenCalled()
     expect(invoke).not.toHaveBeenCalled()
@@ -97,11 +103,16 @@ describe('lightweight tray mode', () => {
 
   it('does not treat LAN room audio as the local session on reload', () => {
     lan.active = true
-    expect(mode.reloadSnapshot()).toBeNull()
+    expect(mode.reloadSession()).toBeNull()
     lan.active = false
     lan.starting = true
-    expect(mode.reloadSnapshot()).toBeNull()
+    expect(mode.reloadSession()).toBeNull()
     lan.starting = false
+  })
+
+  it('does not let a reloaded page take over the playback of an online room', () => {
+    listenTogether.isInSession = true
+    expect(mode.reloadSession()).toMatchObject({ snapshot: { playback: { generation: null } } })
   })
 
   it('requires an explicit close with both tray settings enabled', async () => {

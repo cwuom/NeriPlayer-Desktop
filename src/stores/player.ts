@@ -203,7 +203,7 @@ export const usePlayerStore = defineStore('player', () => {
   } = createCommandSource(currentTrack)
   const { rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove } = createShuffleOrder(core)
   const {
-    flushPlayerState, flushForTray, savePlayerState, loadPlayerState, maybePersistProgress,
+    flushPlayerState, flushForTray, stateForReload, savePlayerState, loadPlayerState, maybePersistProgress,
     persistLongFormProgress, persistCurrentLongFormProgress, rememberedLongFormStart,
   } = createPlayerPersistence({
     ...core, currentRenderedPosition, setRenderedPosition, rebuildShuffleBag,
@@ -1606,9 +1606,8 @@ export const usePlayerStore = defineStore('player', () => {
         lastUrlResolveTime = source.resolvedAt
       },
       abandon: () => {
-        void invoke('begin_playback_request', { requestGeneration: ++playbackRequestToken, silencePrevious: true })
-          .catch(error => log.warn('could not supersede the previous page request:', error))
-        void invoke('pause').catch(() => {})
+        void invoke('abandon_previous_playback', { requestGeneration: ++playbackRequestToken })
+          .catch(error => log.warn('could not stop the previous page request:', error))
       },
     },
     localPlaylistSource: localPlaylistSourceAccess,
@@ -1645,7 +1644,7 @@ export const usePlayerStore = defineStore('player', () => {
     playbackGenerationFloor: () => playbackRequestToken,
     /** loadedPlaybackTrackKey 那首歌的播放代际 */
     loadedPlaybackGeneration: () => loadedPlaybackRequestToken,
-    flushPlayerState, flushForTray, trayPlaybackState, needsPageForPlayback,
+    flushPlayerState, flushForTray, stateForReload, trayPlaybackState, needsPageForPlayback,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,
     resolveShareableStreamUrls,

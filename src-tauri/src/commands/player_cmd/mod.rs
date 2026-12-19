@@ -336,6 +336,23 @@ pub async fn begin_playback_request(
     Ok(())
 }
 
+/// 重新加载的页面接不回旧页面的播放：作废它的请求并停声
+///
+/// 在引擎锁内核对代际：用户已经开始新的播放时什么都不做，不会把新歌暂停掉
+#[tauri::command]
+pub async fn abandon_previous_playback(
+    request_generation: u64,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    claim_playback_request(&state, request_generation)?;
+    let mut player = state.player.lock();
+    if is_generation_current(&state.playback_generation, request_generation) {
+        player.silence_stale_sessions(request_generation);
+        player.pause();
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct PlayerStateDto {
     pub is_playing: bool,
@@ -349,6 +366,8 @@ pub struct PlayerStateDto {
     pub loaded_generation: Option<u64>,
     /// 已播完、曲终还没有被页面处理
     pub ended: bool,
+    /// 实际生效的倍速，页面据此把进度换算回收听时长
+    pub speed: f32,
 }
 
 #[cfg(test)]

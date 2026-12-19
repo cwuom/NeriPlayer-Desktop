@@ -82,14 +82,18 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
     return state
   }
 
-  async function persistPlayerStateToDatabase() {
+  /** 队列已确认入库时 state.queue 为 null，沿用数据库里的那份 */
+  function unsavedPlayerState() {
     const state = persistedPlayerState()
     const queueJson = JSON.stringify(state.queue)
     const queueUnchanged = queueJson === _lastPersistedQueueJson
+    return { state: queueUnchanged ? { ...state, queue: null } : state, queueJson, queueUnchanged }
+  }
+
+  async function persistPlayerStateToDatabase() {
+    const { state, queueJson, queueUnchanged } = unsavedPlayerState()
     try {
-      await persistUserData('save_playback_state', {
-        state: queueUnchanged ? { ...state, queue: null } : state,
-      })
+      await persistUserData('save_playback_state', { state })
       _lastPersistedQueueJson = queueJson
       finishLegacyPlayerStateCleanup()
       uiLog.info('state persisted', {
@@ -155,6 +159,11 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
         })
       }
     }
+  }
+
+  /** 页面重新加载前的播放状态：离开时的写入可能还排在队里没发出，由新页面直接接手 */
+  function stateForReload(): Record<string, unknown> {
+    return { ...unsavedPlayerState().state }
   }
 
   /** 保存播放器状态（250ms debounce） */
@@ -259,7 +268,7 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
   }
 
   return {
-    flushPlayerState, flushForTray, savePlayerState, loadPlayerState, maybePersistProgress,
+    flushPlayerState, flushForTray, stateForReload, savePlayerState, loadPlayerState, maybePersistProgress,
     persistLongFormProgress, persistCurrentLongFormProgress, rememberedLongFormStart,
   }
 }

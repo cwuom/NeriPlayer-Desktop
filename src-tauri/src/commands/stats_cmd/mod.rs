@@ -1,4 +1,7 @@
 // 播放统计命令：与 Android 播放统计页对齐
+use std::collections::VecDeque;
+
+use parking_lot::Mutex;
 use tauri::{AppHandle, State};
 
 use crate::state::{AppState, TrackSource};
@@ -7,6 +10,27 @@ use neri_library::stats::{self, PlaybackSession, PlaybackStatsSummary, StatsPeri
 use neri_library::sync::manager;
 
 pub mod moods;
+
+/// 记住多少条已入账的凭据；重新加载的页面只重发离开那一刻还没确认的几条
+const RECEIPT_HISTORY: usize = 64;
+
+/// 本进程内已入账的收听凭据。页面重新加载时进程还在，重发的同一段收听据此只算一次
+static RECEIPTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// 登记一条收听，返回是否第一次送达；没有凭据的不去重
+fn first_delivery(receipts: &mut VecDeque<String>, receipt: Option<&str>) -> bool {
+    let Some(receipt) = receipt else {
+        return true;
+    };
+    if receipts.iter().any(|seen| seen == receipt) {
+        return false;
+    }
+    if receipts.len() >= RECEIPT_HISTORY {
+        receipts.pop_front();
+    }
+    receipts.push_back(receipt.to_owned());
+    true
+}
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -27,6 +51,9 @@ pub struct PlaybackSessionInput {
     /// 这首歌是从哪个本地歌单开始的队列里播的
     #[serde(default)]
     pub local_playlist_id: Option<String>,
+    /// 页面给每次上报的编号。离页时没等到确认的会由重新加载的页面原样重发
+    #[serde(default)]
+    pub receipt: Option<String>,
 }
 
 /// 计入播放的本地歌单 id（对齐 Android countedLocalPlaylistId：只有算一次播放时才计歌单）
@@ -105,6 +132,9 @@ pub async fn record_playback_session(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
+    if !first_delivery(&mut RECEIPTS.lock(), session.receipt.as_deref()) {
+        return Ok(());
+    }
     let device_id = manager::get_or_create_device_id_pub(&crate::sync_state::TauriSyncState(&app));
     let played_at = now_ms();
     {
@@ -288,6 +318,24 @@ pub async fn playback_stats_identity_key(track: crate::state::TrackInfo) -> AppR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resent_session_is_recorded_once() {
+        let mut receipts = VecDeque::new();
+        assert!(first_delivery(&mut receipts, Some("a")));
+        assert!(!first_delivery(&mut receipts, Some("a")));
+        assert!(first_delivery(&mut receipts, Some("b")));
+        assert!(first_delivery(&mut receipts, None));
+        assert!(
+            first_delivery(&mut receipts, None),
+            "没有凭据的上报不受影响"
+        );
+
+        for index in 0..RECEIPT_HISTORY * 2 {
+            first_delivery(&mut receipts, Some(&index.to_string()));
+        }
+        assert_eq!(receipts.len(), RECEIPT_HISTORY, "凭据不能无限增长");
+    }
 
     /// 入参契约：track 必须是 toBackendTrack 产出的 snake_case 结构
     /// （TrackInfo 的 duration_ms/url 必填且无 camelCase 别名）
