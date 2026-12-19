@@ -24,7 +24,7 @@ pub fn is_conflict(error: &AppError) -> bool {
     matches!(error, AppError::Api(message) if message.starts_with(CONFLICT_PREFIX))
 }
 
-fn conflict(message: &str) -> AppError {
+pub fn conflict(message: &str) -> AppError {
     AppError::Api(format!("{CONFLICT_PREFIX}: {message}"))
 }
 fn invalid(message: &str) -> AppError {
@@ -412,6 +412,19 @@ impl WebDavArchiveClient {
         verified_paths: &HashSet<String>,
         lease: Option<&Lease>,
     ) -> AppResult<RemoteFile> {
+        self.put_objects(prepared, observed, verified_paths, lease)
+            .await?;
+        self.put_manifest(prepared, observed, lease).await
+    }
+
+    /// 上传清单引用的对象；清单写入之前它们不影响其他设备
+    pub async fn put_objects(
+        &self,
+        prepared: &PreparedArchive,
+        observed: Option<&RemoteFile>,
+        verified_paths: &HashSet<String>,
+        lease: Option<&Lease>,
+    ) -> AppResult<()> {
         // 部分服务端忽略条件头，无锁时也要先核对本次合并依据的清单
         self.require_unchanged_manifest(observed, lease).await?;
         for (path, content) in &prepared.objects {
@@ -451,6 +464,16 @@ impl WebDavArchiveClient {
                 Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+
+    /// 写入清单，归档从这一刻起生效
+    pub async fn put_manifest(
+        &self,
+        prepared: &PreparedArchive,
+        observed: Option<&RemoteFile>,
+        lease: Option<&Lease>,
+    ) -> AppResult<RemoteFile> {
         let etag = observed.and_then(|file| file.etag.as_deref());
         let opaque = lease.is_none() && etag.is_some_and(opaque_etag);
         let condition = if let Some(etag) = etag.filter(|etag| strong_etag(etag) || opaque) {
@@ -1322,13 +1345,13 @@ mod tests {
         assert!(!target.contains(&config.username));
         assert!(!target.contains(&config.password));
         let challenge = SyncProtocolUpgrade::new("webdav", target, b"backup", 0);
-        approval::approve_verified(&challenge, &challenge).unwrap();
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         config.password = "fixture-replaced-credential".into();
         let changed = WebDavArchiveClient::new(&http, &config).unwrap();
         assert_eq!(changed.scope(), scope);
         let replacement = SyncProtocolUpgrade::new("webdav", changed.target(), b"backup", 0);
         assert!(approval::require(&replacement).is_err());
-        assert!(approval::approve_verified(&challenge, &replacement).is_err());
+        assert!(approval::approve_verified(&challenge, Some(&replacement)).is_err());
         approval::consume("webdav", &challenge.target).unwrap();
     }
 

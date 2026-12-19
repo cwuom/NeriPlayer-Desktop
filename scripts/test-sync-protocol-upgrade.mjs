@@ -740,6 +740,38 @@ await regression('a failed upgrade approval stays inline and hides server detail
   assert.equal(exports.describeUpgradeFailure('WEBDAV_AUTH_FAILED'), 'settings.webdav_auth_failed')
 })
 
+await regression('a remote that changed while confirming must be confirmed again', async current => {
+  approved.delete('github')
+  await current.syncGitHub()
+  const changed = { ...challenges.github, fingerprint: 'c'.repeat(64), sourceProtocol: 4 }
+  const approval = delayInvoke('approve_sync_protocol_upgrade')
+  const before = calls.filter(call => call.command === 'sync_github').length
+  const pending = current.approveProtocolUpgrade(true)
+  approval.reject(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(changed)}`)
+  await pending
+  assert.deepEqual(current.pendingProtocolUpgrade, changed)
+  assert.equal(current.upgradeError, 'settings.sync_upgrade_remote_changed')
+  assert.equal(calls.filter(call => call.command === 'sync_github').length, before, 'nothing may sync on the old confirmation')
+  await current.approveProtocolUpgrade(true)
+  assert.equal(current.pendingProtocolUpgrade, null)
+})
+
+await regression('postponing one upgrade shows the other and keeps automatic sync paused', async current => {
+  approved.clear()
+  await current.loadConfigs()
+  await current.syncAuto()
+  assert.equal(current.pendingProtocolUpgrade.backend, 'github')
+  current.postponeProtocolUpgrade()
+  assert.equal(current.pendingProtocolUpgrade.backend, 'webdav')
+  current.postponeProtocolUpgrade()
+  assert.equal(current.pendingProtocolUpgrade, null)
+  const before = calls.length
+  await current.syncAuto()
+  assert.equal(calls.length, before, 'a postponed upgrade must not let automatic sync through')
+  await current.syncGitHub()
+  assert.equal(current.pendingProtocolUpgrade.backend, 'github', 'a manual sync asks again')
+})
+
 assert.deepEqual(exports.parseSyncFailure('WEBDAV_DIRECTORY_NOT_FOUND'), { code: 'WEBDAV_DIRECTORY_NOT_FOUND' })
 assert.deepEqual(exports.parseSyncFailure('WEBDAV_NOT_DIRECTORY'), { code: 'WEBDAV_NOT_DIRECTORY' })
 

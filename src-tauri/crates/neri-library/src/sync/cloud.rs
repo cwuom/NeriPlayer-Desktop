@@ -12,6 +12,7 @@ use super::{manager, merge, serializer};
 use neri_common::error::{AppError, AppResult};
 
 const RETRIES: usize = 3;
+const LEGACY_FILE: &str = "neriplayer-sync.json";
 const LEGACY_BYTES: usize = 12 * 1024 * 1024;
 /// 发布时写的协议
 const PROTOCOL: u8 = 5;
@@ -192,10 +193,18 @@ where
     })
 }
 
-async fn webdav_snapshot(
+/// 一次读到的 WebDAV 远端：有清单时以清单为准，否则看旧文件
+#[derive(Default)]
+struct WebDavRemote {
+    manifest: Option<RemoteFile>,
+    legacy_fingerprint: Option<String>,
+    snapshot: Option<Snapshot>,
+}
+
+async fn webdav_remote(
     api: &WebDavArchiveClient,
     lease: Option<&Lease>,
-) -> AppResult<(Option<RemoteFile>, Option<Snapshot>)> {
+) -> AppResult<WebDavRemote> {
     if let Some(file) = api
         .get(archive::MANIFEST_FILE, lease, archive::MAX_OBJECT_BYTES)
         .await?
@@ -214,9 +223,13 @@ async fn webdav_snapshot(
         )
         .await?;
         let snapshot = Snapshot::archived(loaded, "webdav", &api.target(), &file.content);
-        return Ok((Some(file), Some(snapshot)));
+        return Ok(WebDavRemote {
+            manifest: Some(file),
+            snapshot: Some(snapshot),
+            ..Default::default()
+        });
     }
-    if let Some(file) = api.get("neriplayer-sync.json", lease, LEGACY_BYTES).await? {
+    if let Some(file) = api.get(LEGACY_FILE, lease, LEGACY_BYTES).await? {
         let snapshot = legacy_snapshot("webdav", &api.target(), &file.content, |path| async move {
             api.get(&path, lease, archive::MAX_OBJECT_BYTES)
                 .await?
@@ -226,37 +239,61 @@ async fn webdav_snapshot(
                 })
         })
         .await?;
-        return Ok((None, Some(snapshot)));
+        return Ok(WebDavRemote {
+            legacy_fingerprint: Some(file.fingerprint),
+            snapshot: Some(snapshot),
+            ..Default::default()
+        });
     }
-    Ok((None, None))
+    Ok(WebDavRemote::default())
+}
+
+/// 清单还不存在时，旧版应用可能刚写过旧文件；内容变了就重新读取合并，不能盖过去（对齐 Android）
+async fn require_unchanged_legacy_file(
+    api: &WebDavArchiveClient,
+    lease: Option<&Lease>,
+    remote: &WebDavRemote,
+) -> AppResult<()> {
+    if remote.manifest.is_some() {
+        return Ok(());
+    }
+    let current = api.get(LEGACY_FILE, lease, LEGACY_BYTES).await?;
+    if current.map(|file| file.fingerprint) != remote.legacy_fingerprint {
+        return Err(webdav_archive::conflict(
+            "legacy backup changed before publication",
+        ));
+    }
+    Ok(())
 }
 
 pub async fn inspect_github_upgrade(
     http: &reqwest::Client,
     config: &GitHubSyncConfig,
-) -> AppResult<SyncProtocolUpgrade> {
+) -> AppResult<Option<SyncProtocolUpgrade>> {
     let api = GitHubApiClient::new(http, &config.token);
     let head = api.get_repository_head(&config.owner, &config.repo).await?;
-    github_snapshot(&api, config, &head)
+    Ok(github_snapshot(&api, config, &head)
         .await?
-        .and_then(|snapshot| snapshot.challenge)
-        .ok_or_else(|| {
-            AppError::Other("Current GitHub target does not require a protocol upgrade".into())
-        })
+        .and_then(|snapshot| snapshot.challenge))
 }
 
 pub async fn inspect_webdav_upgrade(
     http: &reqwest::Client,
     config: &WebDavSyncConfig,
-) -> AppResult<SyncProtocolUpgrade> {
+) -> AppResult<Option<SyncProtocolUpgrade>> {
     let api = WebDavArchiveClient::new(http, config)?;
-    webdav_snapshot(&api, None)
+    Ok(webdav_remote(&api, None)
         .await?
-        .1
-        .and_then(|snapshot| snapshot.challenge)
-        .ok_or_else(|| {
-            AppError::Other("Current WebDAV target does not require a protocol upgrade".into())
-        })
+        .snapshot
+        .and_then(|snapshot| snapshot.challenge))
+}
+
+/// 远端已经是新协议或者被清空，之前的升级许可就不再有效
+fn drop_stale_approval(backend: &str, target: &str, snapshot: Option<&Snapshot>) -> AppResult<()> {
+    if snapshot.is_some_and(|snapshot| snapshot.challenge.is_some()) {
+        return Ok(());
+    }
+    approval::consume(backend, target)
 }
 
 /// 一轮同步的合并结果，以及需要发布时已经编码好的归档
@@ -327,6 +364,7 @@ pub(super) async fn github(
         let head = api.get_repository_head(&config.owner, &config.repo).await?;
         let snapshot = github_snapshot(&api, config, &head).await?;
         let target = github_target(config, &head);
+        drop_stale_approval("github", &target, snapshot.as_ref())?;
         let scope = format!("github-{}", archive::digest(target.as_bytes()));
         let base = manager::load_base_snapshot(&scope)?;
         let Plan { merged, upload } =
@@ -421,56 +459,43 @@ async fn webdav_with_epoch_guard(
     let operation = async {
         for attempt in 0..=RETRIES {
             ensure_epoch()?;
-            let (observed, snapshot) = webdav_snapshot(&api, lease.as_ref()).await?;
+            let remote = webdav_remote(&api, lease.as_ref()).await?;
+            let snapshot = remote.snapshot.as_ref();
+            drop_stale_approval("webdav", &api.target(), snapshot)?;
             // 拿不到锁的服务器也能迁移旧单文件（对齐 Android）：清单以 If-None-Match: * 只创建不覆盖，
-            // 发布前再核对一次旧文件；旧客户端之后的写入由"所有设备已更新"确认兜底
+            // 写清单前再核对一次旧文件；旧客户端之后的写入由"所有设备已更新"确认兜底
             let Plan { merged, upload } =
-                plan(local, snapshot.as_ref(), config.last_sync_time, &base).await?;
+                plan(local, snapshot, config.last_sync_time, &base).await?;
             let verified = snapshot
-                .as_ref()
                 .map(|snapshot| snapshot.paths.clone())
                 .unwrap_or_default();
             let Some(prepared) = upload else {
+                let observed = remote.manifest.unwrap();
                 return Ok((
                     Completed {
                         merged,
-                        remote: snapshot.map(|snapshot| snapshot.data),
-                        version: observed.as_ref().unwrap().fingerprint.clone(),
+                        remote: remote.snapshot.map(|snapshot| snapshot.data),
+                        version: observed.fingerprint.clone(),
                         scope: scope.clone(),
                         uploaded: false,
                     },
-                    observed.unwrap(),
+                    observed,
                     verified,
                     HashSet::new(),
                 ));
             };
             ensure_epoch()?;
-            // 旧单文件仍是迁移依据，发布前确认它没有被旧客户端改写
-            if snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.protocol == 0)
-            {
-                let legacy = api
-                    .get("neriplayer-sync.json", lease.as_ref(), LEGACY_BYTES)
-                    .await?
-                    .ok_or_else(|| {
-                        AppError::Other("Legacy WebDAV source disappeared during upgrade".into())
-                    })?;
-                let current = SyncProtocolUpgrade::new("webdav", api.target(), &legacy.content, 0);
-                if snapshot
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.challenge.as_ref())
-                    != Some(&current)
-                {
-                    return Err(AppError::Other(
-                        "Legacy WebDAV source changed; refresh upgrade confirmation".into(),
-                    ));
-                }
-            }
-            match api
-                .put_archive(&prepared, observed.as_ref(), &verified, lease.as_ref())
-                .await
-            {
+            let publication = async {
+                let lease = lease.as_ref();
+                let observed = remote.manifest.as_ref();
+                // 旧文件变了就不必上传；上传可能要很久，写清单前还要再核对一次
+                require_unchanged_legacy_file(&api, lease, &remote).await?;
+                api.put_objects(&prepared, observed, &verified, lease)
+                    .await?;
+                require_unchanged_legacy_file(&api, lease, &remote).await?;
+                api.put_manifest(&prepared, observed, lease).await
+            };
+            match publication.await {
                 Ok(published) => {
                     let loaded = archive::load(&published.content, |path| {
                         let api = &api;
@@ -511,7 +536,7 @@ async fn webdav_with_epoch_guard(
                     return Ok((
                         Completed {
                             merged,
-                            remote: snapshot.map(|snapshot| snapshot.data),
+                            remote: remote.snapshot.map(|snapshot| snapshot.data),
                             version: published.fingerprint.clone(),
                             scope: scope.clone(),
                             uploaded: true,
@@ -700,16 +725,24 @@ mod tests {
         }
     }
 
-    /// 只有旧版单文件的 WebDAV 目录；`rewrite_legacy` 模拟旧客户端在首次读取之后改写了它
-    async fn legacy_server(finite_lease: bool, rewrite_legacy: bool) -> LegacyServer {
+    /// 旧客户端在什么时候写旧文件
+    #[derive(Clone, Copy, PartialEq)]
+    enum LegacyWrite {
+        Never,
+        AfterFirstRead,
+        DuringUpload,
+    }
+
+    /// 只有旧版单文件的 WebDAV 目录
+    async fn legacy_server(finite_lease: bool, legacy_write: LegacyWrite) -> LegacyServer {
         let legacy = serde_json::to_vec(&SyncData::default()).unwrap();
-        let files = BTreeMap::from([("neriplayer-sync.json".to_string(), legacy)]);
-        webdav_server(finite_lease, rewrite_legacy, files).await
+        let files = BTreeMap::from([(LEGACY_FILE.to_string(), legacy)]);
+        webdav_server(finite_lease, legacy_write, files).await
     }
 
     async fn webdav_server(
         finite_lease: bool,
-        rewrite_legacy: bool,
+        legacy_write: LegacyWrite,
         mut files: BTreeMap<String, Vec<u8>>,
     ) -> LegacyServer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -726,7 +759,7 @@ mod tests {
             .build()
             .unwrap();
         let api = WebDavArchiveClient::new(&http, &config).unwrap();
-        let legacy = files.get("neriplayer-sync.json").cloned();
+        let legacy = files.get(LEGACY_FILE).cloned();
         let challenge =
             SyncProtocolUpgrade::new("webdav", api.target(), &legacy.unwrap_or_default(), 0);
         let (shutdown, mut stopped) = tokio::sync::oneshot::channel::<()>();
@@ -786,8 +819,11 @@ mod tests {
                     "PROPFIND" => ("207 Multi-Status", "", COLLECTION.to_vec()),
                     _ => panic!("unexpected fixture method {method}"),
                 };
-                let rewrites_source =
-                    rewrite_legacy && method == "GET" && path == "neriplayer-sync.json";
+                let rewrites_source = match legacy_write {
+                    LegacyWrite::Never => false,
+                    LegacyWrite::AfterFirstRead => method == "GET" && path == LEGACY_FILE,
+                    LegacyWrite::DuringUpload => method == "PUT" && path != archive::MANIFEST_FILE,
+                };
                 let mut response = format!(
                     "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -799,8 +835,8 @@ mod tests {
                 socket.shutdown().await.unwrap();
                 if rewrites_source {
                     files.insert(
-                        "neriplayer-sync.json".to_string(),
-                        b"{\"rewritten\":true}".to_vec(),
+                        LEGACY_FILE.to_string(),
+                        serde_json::to_vec(&library()).unwrap(),
                     );
                 }
             }
@@ -861,9 +897,9 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_webdav_upgrade_without_collection_lease_publishes_create_only() {
-        let server = legacy_server(false, false).await;
+        let server = legacy_server(false, LegacyWrite::Never).await;
         let challenge = server.challenge.clone();
-        approval::approve_verified(&challenge, &challenge).unwrap();
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         let completed =
             webdav_with_epoch_guard(&server.http, &server.config, &library(), || Ok(()))
                 .await
@@ -894,20 +930,28 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_webdav_upgrade_stops_when_an_old_client_rewrites_the_source() {
-        let server = legacy_server(false, true).await;
+        let server = legacy_server(false, LegacyWrite::AfterFirstRead).await;
         let challenge = server.challenge.clone();
-        approval::approve_verified(&challenge, &challenge).unwrap();
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         let error = match webdav_with_epoch_guard(&server.http, &server.config, &library(), || {
             Ok(())
         })
         .await
         {
             Ok(_) => panic!("a rewritten legacy source must not be migrated"),
-            Err(error) => error,
+            Err(error) => error.to_string(),
         };
         assert!(
-            error.to_string().contains("Legacy WebDAV source changed"),
+            error.starts_with("SYNC_PROTOCOL_UPGRADE_REQUIRED:"),
             "{error}"
+        );
+        assert!(
+            !error.contains(&challenge.fingerprint),
+            "the new content needs its own confirmation: {error}"
+        );
+        assert!(
+            approval::require(&challenge).is_err(),
+            "the earlier confirmation no longer counts"
         );
         let served = server.finish().await;
         assert!(served
@@ -915,14 +959,33 @@ mod tests {
             .iter()
             .all(|request| !request.starts_with(b"PUT ")));
         assert!(!served.files.contains_key(archive::MANIFEST_FILE));
-        approval::consume("webdav", &challenge.target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_backup_that_an_old_client_writes_during_the_first_upload_is_not_bypassed() {
+        let server = webdav_server(false, LegacyWrite::DuringUpload, BTreeMap::new()).await;
+        let error = match webdav_with_epoch_guard(&server.http, &server.config, &library(), || {
+            Ok(())
+        })
+        .await
+        {
+            Ok(_) => panic!("the old client's backup must be merged first"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.starts_with("SYNC_PROTOCOL_UPGRADE_REQUIRED:"),
+            "{error}"
+        );
+        let served = server.finish().await;
+        assert!(served.files.contains_key(LEGACY_FILE));
+        assert!(!served.files.contains_key(archive::MANIFEST_FILE));
     }
 
     #[tokio::test]
     async fn legacy_webdav_upgrade_with_finite_lease_publishes_and_validates_complete_archive() {
-        let server = legacy_server(true, false).await;
+        let server = legacy_server(true, LegacyWrite::Never).await;
         let challenge = server.challenge.clone();
-        approval::approve_verified(&challenge, &challenge).unwrap();
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         let completed =
             webdav_with_epoch_guard(&server.http, &server.config, &library(), || Ok(()))
                 .await
@@ -1044,12 +1107,19 @@ mod tests {
             "{error}"
         );
 
-        approval::approve_verified(&challenge, &challenge).unwrap();
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         // 确认之后旧版设备又写了一次，说明并非每台设备都已更新，要重新确认
         let rewritten = remote_of(&local).await;
         assert!(plan(&local, Some(&rewritten), 0, &HashMap::new())
             .await
             .is_err());
+        assert!(
+            plan(&local, Some(&remote), 0, &HashMap::new())
+                .await
+                .is_err(),
+            "the confirmation is gone once an older device has written again"
+        );
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
 
         // 内容没有变化也要改写，之后远端已经是 V5，不再询问也不再上传
         let planned = plan(&remote.data, Some(&remote), 0, &HashMap::new())
@@ -1141,7 +1211,7 @@ mod tests {
     async fn an_android_v5_backup_on_webdav_is_merged_and_then_left_alone() {
         let files = android_v5_files();
         let original = load_files(&files).await.data;
-        let server = webdav_server(true, false, files).await;
+        let server = webdav_server(true, LegacyWrite::Never, files).await;
         let mut manifests = HashSet::new();
         let local = SyncData {
             playlists: vec![named_playlist("桌面歌单", Vec::new())],
@@ -1189,12 +1259,12 @@ mod tests {
         let original =
             SyncProtocolUpgrade::new("github", github_target(&config, &head), b"backup", 0);
         assert!(!original.target.contains(&config.token));
-        approval::approve_verified(&original, &original).unwrap();
+        approval::approve_verified(&original, Some(&original)).unwrap();
         config.token = "fixture-replaced-credential".into();
         let changed =
             SyncProtocolUpgrade::new("github", github_target(&config, &head), b"backup", 0);
         assert!(approval::require(&changed).is_err());
-        assert!(approval::approve_verified(&original, &changed).is_err());
+        assert!(approval::approve_verified(&original, Some(&changed)).is_err());
         approval::consume("github", &original.target).unwrap();
     }
 }
