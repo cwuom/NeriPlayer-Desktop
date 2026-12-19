@@ -1251,7 +1251,7 @@ mod tests {
 
     async fn publication_error(responses: Vec<String>) -> GitHubApiError {
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         let (base, _requests, server) = mock_server(responses).await;
         let api = GitHubApiClient::new_with_api_base(&loopback_client(), "fixture", &base);
@@ -1311,7 +1311,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_graphql_failure_is_a_conflict_only_when_the_branch_moved() {
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         let failed = r#"{"errors":[{"type":"INTERNAL","message":"something went wrong"}]}"#;
         for (current_head, conflict) in [("moved-head", true), ("old-head", false)] {
@@ -1349,7 +1349,7 @@ mod tests {
 
     #[tokio::test]
     async fn archive_publication_is_one_atomic_before_oid_update_and_preserves_unrelated_files() {
-        let prepared = super::super::archive::prepare(
+        let prepared = super::super::archive::v4::prepare(
             &super::super::models::SyncData::default(),
             Some("publish".into()),
         )
@@ -1401,7 +1401,7 @@ mod tests {
     #[tokio::test]
     async fn atomic_stale_data_is_a_conflict_and_never_falls_back_to_rest_ref_patch() {
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         let (base, mut requests, server) = mock_server(archive_publication_responses(
             &prepared,
@@ -1464,7 +1464,7 @@ mod tests {
     #[tokio::test]
     async fn small_archive_publishes_with_one_conditional_graphql_commit() {
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         let head = GitHubHead {
             branch: "sync-data".into(),
@@ -1589,7 +1589,7 @@ mod tests {
         server.await.unwrap();
         let proof = proof_for(&api, &head);
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         for (owner, repo, candidate) in [
             ("another", "repo", head.clone()),
@@ -1650,7 +1650,7 @@ mod tests {
             repository_id: "repo-node".into(),
         };
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         let (base, mut requests, server) = mock_server(vec![response(
             "200 OK",
@@ -1694,7 +1694,7 @@ mod tests {
             repository_id: "repo-node".into(),
         };
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         for (pointer, wrong_value) in [
             ("/clientMutationId", serde_json::json!("another-mutation")),
@@ -1748,7 +1748,7 @@ mod tests {
             repository_id: "repo-node".into(),
         };
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         for (failure, rate_limited) in [
             (
@@ -1792,7 +1792,7 @@ mod tests {
             repository_id: "repo-node".into(),
         };
         let prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         let responses: Vec<_> = archive_publication_responses(
             &prepared,
@@ -1845,7 +1845,7 @@ mod tests {
             GitHubApiClient::new_with_api_base(&loopback_client(), "fixture", "http://127.0.0.1:1");
         let proof = proof_for(&api, &head);
         let mut prepared =
-            super::super::archive::prepare(&super::super::models::SyncData::default(), None)
+            super::super::archive::v4::prepare(&super::super::models::SyncData::default(), None)
                 .unwrap();
         prepared.objects.clear();
         for size in [

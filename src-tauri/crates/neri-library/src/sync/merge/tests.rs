@@ -51,6 +51,7 @@ fn playlist_opens_count_this_device_and_add_up_with_other_devices() {
             ..Default::default()
         },
         None,
+        None,
     )
     .expect("the record must satisfy the strict archive schema");
 
@@ -143,6 +144,7 @@ fn local_playlist_plays_count_the_total_and_the_day_on_this_device() {
             extensions: extensions.clone(),
             ..Default::default()
         },
+        None,
         None,
     )
     .expect("the records must satisfy the strict archive schema");
@@ -1888,7 +1890,7 @@ fn unreadable_dislike_lists_are_left_for_the_archive_to_reject() {
 
 /// 写进归档再读出来，得到另一台设备看到的远端数据
 async fn archive_round_trip(data: &SyncData) -> SyncData {
-    let prepared = crate::sync::archive::prepare(data, None).unwrap();
+    let prepared = crate::sync::archive::prepare(data, None, None).unwrap();
     crate::sync::archive::load(&prepared.content, |path| {
         std::future::ready(
             prepared

@@ -1,15 +1,12 @@
-use super::super::{draft, envelope, load, publishable, MANIFEST_FILE, MAX_METADATA_BYTES};
+use super::super::{envelope, load, prepare, publishable, v4, MANIFEST_FILE, MAX_METADATA_BYTES};
 use super::*;
 use crate::sync::models::{SyncPlaylist, SyncRecentPlay, SyncSong, SyncTrackStat};
 use serde_json::json;
 
 const HOUR_MS: i64 = 3_600_000;
 
-/// 不管数据多小都按 V5 写出；真实同步只有放不下或用户确认过才会走到这里
 fn expanded(data: &SyncData, remote: Option<&RemoteArchive>) -> PreparedArchive {
-    let draft = draft(data, remote, true).unwrap();
-    assert_eq!(draft.protocol(), 5);
-    draft.prepare(Some("fixture".into())).unwrap()
+    prepare(data, remote, Some("fixture".into())).unwrap()
 }
 
 async fn reload(prepared: &PreparedArchive) -> AppResult<LoadedArchive> {
@@ -556,7 +553,7 @@ fn maintenance_keeps_the_content_and_only_changes_the_publication() {
     data.playlists[0].name = "另一个歌单".into();
     let other = expanded(&data, None);
     assert!(!super::super::same_closure(&other.content, &prepared.content).unwrap());
-    let v4 = super::super::prepare(&interop_library(), None).unwrap();
+    let v4 = v4::prepare(&interop_library(), None).unwrap();
     assert!(!super::super::same_closure(&v4.content, &prepared.content).unwrap());
 }
 
@@ -596,24 +593,11 @@ async fn a_library_beyond_v4_is_published_as_v5_and_restored_exactly() {
         ..Default::default()
     };
 
-    let draft = draft(&data, None, false).unwrap();
-    assert_eq!(draft.protocol(), 5);
-    let prepared = draft.prepare(None).unwrap();
+    assert!(v4::prepare(&data, None).is_err());
+    let prepared = expanded(&data, None);
     assert!(manifest(&prepared).main.raw_bytes < MAX_METADATA_BYTES as i64 / 64);
     let restored = reload(&prepared).await.unwrap().data;
     assert_eq!(json!(restored.playlists), json!(data.playlists));
-
-    // 已经是 V5 的远端即使变小也不退回 V4，旧歌词来源才不会丢
-    let small = SyncData::default();
-    let remote = reload(&expanded(&small, None)).await.unwrap().remote;
-    let protocol = |remote, expand| {
-        super::super::draft(&small, remote, expand)
-            .unwrap()
-            .protocol()
-    };
-    assert_eq!(protocol(None, false), 4);
-    assert_eq!(protocol(None, true), 5);
-    assert_eq!(protocol(remote.as_ref(), false), 5);
 }
 
 #[tokio::test]

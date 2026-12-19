@@ -13,6 +13,8 @@ use neri_common::error::{AppError, AppResult};
 
 const RETRIES: usize = 3;
 const LEGACY_BYTES: usize = 12 * 1024 * 1024;
+/// 发布时写的协议
+const PROTOCOL: u8 = 5;
 
 struct Snapshot {
     data: SyncData,
@@ -21,8 +23,8 @@ struct Snapshot {
     protocol: u8,
     /// 归档清单写在旧文件名下，内容没有变化也要发布到正式的清单文件名
     misplaced: bool,
-    /// 改写成更高协议前需要的确认，按目标协议各一份
-    upgrades: Vec<SyncProtocolUpgrade>,
+    /// 远端还是旧协议时，升级前需要的确认
+    challenge: Option<SyncProtocolUpgrade>,
     /// 远端的 V5 归档，再次发布只写相对它的改动
     archive: Option<RemoteArchive>,
     github_proof: Option<GitHubArchiveProof>,
@@ -31,7 +33,9 @@ struct Snapshot {
 impl Snapshot {
     fn archived(loaded: LoadedArchive, backend: &str, target: &str, content: &[u8]) -> Self {
         Self {
-            upgrades: SyncProtocolUpgrade::candidates(backend, target, content, loaded.protocol),
+            challenge: (loaded.protocol < PROTOCOL).then(|| {
+                SyncProtocolUpgrade::new(backend, target.into(), content, loaded.protocol)
+            }),
             data: loaded.data,
             paths: loaded.paths,
             protocol: loaded.protocol,
@@ -41,10 +45,9 @@ impl Snapshot {
         }
     }
 
-    fn upgrade(&self, protocol: u8) -> Option<&SyncProtocolUpgrade> {
-        self.upgrades
-            .iter()
-            .find(|upgrade| upgrade.target_protocol == protocol)
+    /// 远端还是旧协议时，用户确认每台设备都已更新之前不同步（对齐 Android SyncProtocolUpgradeRepository）
+    fn require_approval(&self) -> AppResult<()> {
+        self.challenge.as_ref().map_or(Ok(()), approval::require)
     }
 }
 
@@ -183,7 +186,7 @@ where
         paths: HashSet::new(),
         protocol: 0,
         misplaced: false,
-        upgrades: SyncProtocolUpgrade::candidates(backend, target, content, 0),
+        challenge: Some(SyncProtocolUpgrade::new(backend, target.into(), content, 0)),
         archive: None,
         github_proof: None,
     })
@@ -231,13 +234,12 @@ async fn webdav_snapshot(
 pub async fn inspect_github_upgrade(
     http: &reqwest::Client,
     config: &GitHubSyncConfig,
-    protocol: u8,
 ) -> AppResult<SyncProtocolUpgrade> {
     let api = GitHubApiClient::new(http, &config.token);
     let head = api.get_repository_head(&config.owner, &config.repo).await?;
     github_snapshot(&api, config, &head)
         .await?
-        .and_then(|snapshot| snapshot.upgrade(protocol).cloned())
+        .and_then(|snapshot| snapshot.challenge)
         .ok_or_else(|| {
             AppError::Other("Current GitHub target does not require a protocol upgrade".into())
         })
@@ -246,19 +248,18 @@ pub async fn inspect_github_upgrade(
 pub async fn inspect_webdav_upgrade(
     http: &reqwest::Client,
     config: &WebDavSyncConfig,
-    protocol: u8,
 ) -> AppResult<SyncProtocolUpgrade> {
     let api = WebDavArchiveClient::new(http, config)?;
     webdav_snapshot(&api, None)
         .await?
         .1
-        .and_then(|snapshot| snapshot.upgrade(protocol).cloned())
+        .and_then(|snapshot| snapshot.challenge)
         .ok_or_else(|| {
             AppError::Other("Current WebDAV target does not require a protocol upgrade".into())
         })
 }
 
-/// 一轮同步的合并结果，以及内容有变化时已经编码好的归档
+/// 一轮同步的合并结果，以及需要发布时已经编码好的归档
 struct Plan {
     merged: SyncData,
     upload: Option<PreparedArchive>,
@@ -270,6 +271,9 @@ async fn plan(
     last_sync_time: i64,
     base: &HashMap<String, HashSet<String>>,
 ) -> AppResult<Plan> {
+    if let Some(snapshot) = snapshot {
+        snapshot.require_approval()?;
+    }
     let merged = snapshot
         .map(|snapshot| merge::three_way_merge(local, &snapshot.data, last_sync_time, base))
         .unwrap_or_else(|| local.normalized_for_sync());
@@ -280,15 +284,9 @@ async fn plan(
     if let Some(snapshot) = published {
         archive::replace_legacy_candidates(&mut shareable, &snapshot.data);
     }
-    // 用户已经确认每台设备都能读 V5，内容没有变化也改写过去
-    let expand = match snapshot.and_then(|snapshot| snapshot.upgrade(5)) {
-        Some(upgrade) => approval::granted(upgrade)?,
-        None => false,
-    };
     let upload = snapshot.is_none_or(|snapshot| {
         snapshot.misplaced
-            || snapshot.protocol < 4
-            || expand
+            || snapshot.protocol < PROTOCOL
             || merge::has_data_changed(&snapshot.data, &shareable)
     });
     if !upload {
@@ -297,12 +295,7 @@ async fn plan(
             upload: None,
         });
     }
-    let draft = archive::draft(&shareable, remote, expand)?;
-    // 编码之后才知道要写哪个协议，确认只问一次，问的就是实际要写的那个；未获许可时远端保持原样
-    if let Some(upgrade) = snapshot.and_then(|snapshot| snapshot.upgrade(draft.protocol())) {
-        approval::require(upgrade)?;
-    }
-    let prepared = draft.prepare(Some(uuid::Uuid::new_v4().to_string()))?;
+    let prepared = archive::prepare(&shareable, remote, Some(uuid::Uuid::new_v4().to_string()))?;
     let mut checked =
         archive::load(&prepared.content, |path| {
             std::future::ready(
@@ -466,7 +459,7 @@ async fn webdav_with_epoch_guard(
                 let current = SyncProtocolUpgrade::new("webdav", api.target(), &legacy.content, 0);
                 if snapshot
                     .as_ref()
-                    .and_then(|snapshot| snapshot.upgrade(current.target_protocol))
+                    .and_then(|snapshot| snapshot.challenge.as_ref())
                     != Some(&current)
                 {
                     return Err(AppError::Other(
@@ -586,7 +579,7 @@ mod tests {
     async fn github_snapshot_reads_and_checks_objects_against_the_fixed_commit_tree() {
         use sha1::{Digest, Sha1};
         for damaged in [false, true] {
-            let prepared = archive::prepare(&SyncData::default(), None).unwrap();
+            let prepared = archive::prepare(&library(), None, None).unwrap();
             let head = GitHubHead {
                 branch: "main".into(),
                 sha: "1".repeat(40),
@@ -824,7 +817,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_manifest_under_a_legacy_name_is_loaded_as_an_archive_and_republished() {
-        let prepared = archive::prepare(&SyncData::default(), None).unwrap();
+        let prepared = archive::prepare(&library(), None, None).unwrap();
         let objects = prepared.objects.clone();
         let snapshot = legacy_snapshot("webdav", "target", &prepared.content, |path| {
             std::future::ready(
@@ -840,9 +833,9 @@ mod tests {
             snapshot.misplaced,
             "a misplaced manifest must be republished under the real name"
         );
-        assert_eq!(snapshot.protocol, 4);
+        assert_eq!(snapshot.protocol, 5);
         assert!(
-            snapshot.upgrade(4).is_none(),
+            snapshot.challenge.is_none(),
             "current-format content needs no upgrade confirmation"
         );
         assert_eq!(
@@ -860,7 +853,7 @@ mod tests {
         assert!(!snapshot.misplaced);
         assert_eq!(
             snapshot
-                .upgrade(4)
+                .challenge
                 .map(|challenge| challenge.source_protocol),
             Some(0)
         );
@@ -871,14 +864,10 @@ mod tests {
         let server = legacy_server(false, false).await;
         let challenge = server.challenge.clone();
         approval::approve_verified(&challenge, &challenge).unwrap();
-        let completed = webdav_with_epoch_guard(
-            &server.http,
-            &server.config,
-            &SyncData::default(),
-            || Ok(()),
-        )
-        .await
-        .unwrap();
+        let completed =
+            webdav_with_epoch_guard(&server.http, &server.config, &library(), || Ok(()))
+                .await
+                .unwrap();
         assert!(completed.uploaded);
         let served = server.finish().await;
         assert!(served.files.contains_key(archive::MANIFEST_FILE));
@@ -908,12 +897,9 @@ mod tests {
         let server = legacy_server(false, true).await;
         let challenge = server.challenge.clone();
         approval::approve_verified(&challenge, &challenge).unwrap();
-        let error = match webdav_with_epoch_guard(
-            &server.http,
-            &server.config,
-            &SyncData::default(),
-            || Ok(()),
-        )
+        let error = match webdav_with_epoch_guard(&server.http, &server.config, &library(), || {
+            Ok(())
+        })
         .await
         {
             Ok(_) => panic!("a rewritten legacy source must not be migrated"),
@@ -937,14 +923,10 @@ mod tests {
         let server = legacy_server(true, false).await;
         let challenge = server.challenge.clone();
         approval::approve_verified(&challenge, &challenge).unwrap();
-        let completed = webdav_with_epoch_guard(
-            &server.http,
-            &server.config,
-            &SyncData::default(),
-            || Ok(()),
-        )
-        .await
-        .unwrap();
+        let completed =
+            webdav_with_epoch_guard(&server.http, &server.config, &library(), || Ok(()))
+                .await
+                .unwrap();
         assert!(completed.uploaded);
         assert!(completed.remote.is_some());
         let served = server.finish().await;
@@ -961,7 +943,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(loaded.protocol, 4);
+        assert_eq!(loaded.protocol, 5);
         assert!(loaded
             .paths
             .iter()
@@ -1031,122 +1013,63 @@ mod tests {
         }
     }
 
-    /// 正文不多，但每首歌把同一份歌词存了六遍，展开后超过 V4 的总量
-    fn oversized_library() -> SyncData {
-        let songs = (1..=3)
-            .map(|index| {
-                let lyric = Some(format!("{index} la").repeat(480_000));
-                SyncSong {
-                    id: index.to_string(),
-                    album: "netease".into(),
-                    matched_lyric: lyric.clone(),
-                    matched_translated_lyric: lyric.clone(),
-                    matched_romanized_lyric: lyric.clone(),
-                    original_lyric: lyric.clone(),
-                    original_translated_lyric: lyric.clone(),
-                    original_romanized_lyric: lyric,
-                    lyric_sync_revision: 100,
-                    lyric_sync_edited: Some(true),
-                    ..Default::default()
-                }
-            })
-            .collect();
-        SyncData {
-            playlists: vec![named_playlist("大曲库", songs)],
-            ..Default::default()
-        }
-    }
-
+    /// 更新应用之后，V4 远端也要先确认每台设备都已更新：确认前不合并也不上传，确认后整份改写成 V5
     #[tokio::test]
-    async fn confirming_the_v4_migration_never_allows_writing_v5() {
+    async fn a_v4_remote_blocks_sync_until_every_device_is_confirmed() {
         let target = uuid::Uuid::new_v4().to_string();
-        let archived = archive::draft(&SyncData::default(), None, false)
-            .unwrap()
-            .prepare(None)
-            .unwrap();
-        let content = archived.content.clone();
-        let mut remote =
-            Snapshot::archived(load_prepared(archived).await, "webdav", &target, &content);
-        remote.protocol = 3;
-        remote.upgrades = SyncProtocolUpgrade::candidates("webdav", &target, &content, 3);
-        let local = oversized_library();
-        let migration = remote.upgrade(4).unwrap().clone();
-        approval::approve_verified(&migration, &migration).unwrap();
-
+        let local = SyncData {
+            playlists: vec![named_playlist("本机歌单", Vec::new())],
+            ..Default::default()
+        };
+        let remote_of = |data: &SyncData| {
+            let archived = archive::v4::prepare(data, None).unwrap();
+            let target = target.clone();
+            async move {
+                let content = archived.content.clone();
+                Snapshot::archived(load_prepared(archived).await, "github", &target, &content)
+            }
+        };
+        let remote = remote_of(&SyncData::default()).await;
+        let challenge = remote.challenge.clone().unwrap();
+        assert_eq!(
+            (challenge.source_protocol, challenge.target_protocol),
+            (4, 5)
+        );
         let error = match plan(&local, Some(&remote), 0, &HashMap::new()).await {
-            Ok(_) => panic!("writing V5 needs its own confirmation"),
+            Ok(_) => panic!("an unconfirmed upgrade must stop the sync"),
             Err(error) => error.to_string(),
         };
-        assert!(error.contains("\"targetProtocol\":5"), "{error}");
+        assert!(
+            error.starts_with("SYNC_PROTOCOL_UPGRADE_REQUIRED:"),
+            "{error}"
+        );
 
-        let expansion = remote.upgrade(5).unwrap().clone();
-        approval::approve_verified(&expansion, &expansion).unwrap();
-        let planned = plan(&local, Some(&remote), 0, &HashMap::new())
+        approval::approve_verified(&challenge, &challenge).unwrap();
+        // 确认之后旧版设备又写了一次，说明并非每台设备都已更新，要重新确认
+        let rewritten = remote_of(&local).await;
+        assert!(plan(&local, Some(&rewritten), 0, &HashMap::new())
+            .await
+            .is_err());
+
+        // 内容没有变化也要改写，之后远端已经是 V5，不再询问也不再上传
+        let planned = plan(&remote.data, Some(&remote), 0, &HashMap::new())
             .await
             .unwrap();
-        let restored = load_prepared(planned.upload.unwrap()).await;
-        assert_eq!(restored.protocol, 5);
-        let lyrics = |data: &SyncData| {
-            let songs = data.playlists[0].songs.iter();
-            songs
-                .map(|song| (song.id.clone(), song.matched_lyric.clone()))
-                .collect::<BTreeMap<_, _>>()
-        };
-        assert!(lyrics(&restored.data) == lyrics(&local));
-        approval::consume("webdav", &target).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_library_that_fits_stays_on_v4_without_asking() {
-        let archived = archive::draft(&SyncData::default(), None, false)
-            .unwrap()
-            .prepare(None)
-            .unwrap();
-        let content = archived.content.clone();
-        let remote =
-            Snapshot::archived(load_prepared(archived).await, "github", "target", &content);
-        let local = SyncData {
-            playlists: vec![named_playlist("小曲库", Vec::new())],
-            ..Default::default()
-        };
-        let planned = plan(&local, Some(&remote), 0, &HashMap::new())
-            .await
-            .unwrap();
-        assert_eq!(load_prepared(planned.upload.unwrap()).await.protocol, 4);
-    }
-
-    /// 用户确认过每台设备都能读 V5，曲库放得下、内容也没有变化，仍然改写过去
-    #[tokio::test]
-    async fn a_confirmed_upgrade_moves_a_fitting_library_to_v5() {
-        let target = uuid::Uuid::new_v4().to_string();
-        let archived = archive::draft(&SyncData::default(), None, false)
-            .unwrap()
-            .prepare(None)
-            .unwrap();
-        let content = archived.content.clone();
-        let remote = Snapshot::archived(load_prepared(archived).await, "github", &target, &content);
-        let local = remote.data.clone();
-        let idle = plan(&local, Some(&remote), 0, &HashMap::new())
-            .await
-            .unwrap();
-        assert!(idle.upload.is_none());
-
-        let expansion = remote.upgrade(5).unwrap().clone();
-        approval::approve_verified(&expansion, &expansion).unwrap();
-        let planned = plan(&local, Some(&remote), 0, &HashMap::new())
-            .await
-            .unwrap();
-        let prepared = planned.upload.unwrap();
-        let content = prepared.content.clone();
-        let remote = Snapshot::archived(load_prepared(prepared).await, "github", &target, &content);
-        assert_eq!(remote.protocol, 5);
-
-        // 远端已经是 V5，没有改动就不再上传
-        let idle = plan(&local, Some(&remote), 0, &HashMap::new())
+        let upgraded = snapshot_of(planned.upload.unwrap()).await;
+        assert_eq!(upgraded.protocol, 5);
+        assert!(upgraded.challenge.is_none());
+        let idle = plan(&planned.merged, Some(&upgraded), 0, &HashMap::new())
             .await
             .unwrap();
         assert!(idle.upload.is_none());
         approval::consume("github", &target).unwrap();
+    }
+
+    fn library() -> SyncData {
+        SyncData {
+            playlists: vec![named_playlist("曲库", Vec::new())],
+            ..Default::default()
+        }
     }
 
     async fn snapshot_of(prepared: PreparedArchive) -> Snapshot {
@@ -1155,15 +1078,15 @@ mod tests {
     }
 
     /// 反复同步到不再需要上传；旧元数据的规整要占用头几轮
-    async fn settle(mut local: SyncData, mut remote: Snapshot) -> (usize, SyncData, Snapshot) {
-        for round in 0..5 {
+    async fn settle(mut local: SyncData, mut remote: Snapshot) -> (SyncData, Snapshot) {
+        for _ in 0..5 {
             let planned = plan(&local, Some(&remote), 0, &HashMap::new())
                 .await
                 .unwrap();
             local = planned.merged;
             match planned.upload {
                 Some(prepared) => remote = snapshot_of(prepared).await,
-                None => return (round, local, remote),
+                None => return (local, remote),
             }
         }
         panic!("repeated syncs must stop uploading");
@@ -1174,19 +1097,13 @@ mod tests {
     async fn local_only_candidates_stay_local_beside_a_v5_remote() {
         let files = android_v5_files();
         let android = load_files(&files).await;
-        let same_data_in_v4 = archive::draft(&android.data, None, false)
-            .unwrap()
-            .prepare(None)
-            .unwrap();
         let remote = Snapshot::archived(android, "github", "target", &[]);
-        assert!(remote.upgrades.is_empty());
+        assert!(remote.challenge.is_none());
         let desktop = || SyncData {
             playlists: vec![named_playlist("桌面歌单", Vec::new())],
             ..Default::default()
         };
-        let (v4_rounds, ..) = settle(desktop(), snapshot_of(same_data_in_v4).await).await;
-        let (v5_rounds, mut local, remote) = settle(desktop(), remote).await;
-        assert_eq!(v5_rounds, v4_rounds, "V5 must settle as soon as V4 does");
+        let (mut local, remote) = settle(desktop(), remote).await;
         assert_eq!(remote.protocol, 5);
 
         let kept = SyncSong {

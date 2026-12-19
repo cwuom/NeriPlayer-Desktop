@@ -204,8 +204,7 @@ export interface SyncProtocolUpgrade {
   target: string
   fingerprint: string
   sourceProtocol: 0 | 3 | 4
-  /** 4 是旧格式迁移，5 是曲库放不进当前格式时改用容量更大的格式 */
-  targetProtocol: 4 | 5
+  targetProtocol: 5
 }
 
 export function parseSyncProtocolUpgrade(error: unknown): SyncProtocolUpgrade | null {
@@ -219,8 +218,7 @@ export function parseSyncProtocolUpgrade(error: unknown): SyncProtocolUpgrade | 
       || typeof value.target !== 'string' || !value.target
       || !/^[0-9a-f]{64}$/.test(value.fingerprint)
       || ![0, 3, 4].includes(value.sourceProtocol)
-      || ![4, 5].includes(value.targetProtocol)
-      || value.sourceProtocol >= value.targetProtocol) return null
+      || value.targetProtocol !== 5) return null
     return value as SyncProtocolUpgrade
   } catch {
     return null

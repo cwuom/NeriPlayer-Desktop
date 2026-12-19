@@ -1,6 +1,8 @@
 pub mod approval;
 mod cache;
 mod compact;
+#[cfg(test)]
+pub(super) mod v4;
 mod v5;
 mod wire;
 
@@ -129,7 +131,7 @@ pub struct LoadedArchive {
     pub remote: Option<RemoteArchive>,
 }
 
-/// 数据本身有效、只是放不进当前协议的情况要单独区分，只有它允许改用容量更大的协议
+/// 数据本身有效、只是超出归档容量的情况要单独区分，提示和数据损坏不同
 enum WriteError {
     Capacity,
     Invalid(AppError),
@@ -183,39 +185,6 @@ impl Records {
         self.bytes.extend_from_slice(&payload);
         self.count += 1;
         Ok(())
-    }
-}
-
-/// 已经编码、尚未压缩的归档：先确定要用哪个协议，需要升级确认时就不必白压缩一遍
-pub struct Draft<'a>(EncodedDraft<'a>);
-
-enum EncodedDraft<'a> {
-    /// 记录直接内嵌歌词全文
-    V4 {
-        header: Vec<u8>,
-        main: Records,
-        legacy: Records,
-    },
-    V5(v5::Draft<'a>),
-}
-
-impl Draft<'_> {
-    pub fn protocol(&self) -> u8 {
-        match self.0 {
-            EncodedDraft::V4 { .. } => 4,
-            EncodedDraft::V5(_) => 5,
-        }
-    }
-
-    pub fn prepare(self, publication_id: Option<String>) -> AppResult<PreparedArchive> {
-        match self.0 {
-            EncodedDraft::V4 {
-                header,
-                main,
-                legacy,
-            } => publish_v4(header, &main, &legacy, publication_id),
-            EncodedDraft::V5(draft) => draft.publish(publication_id),
-        }
     }
 }
 
@@ -1100,18 +1069,6 @@ fn store_object(
 /// 写出一个对象；第二个参数表示是不是索引
 type StoreObject<'a> = dyn FnMut(&[u8], bool) -> AppResult<ObjectRef> + 'a;
 
-fn tree(raw: &[u8], protocol: u8, objects: &mut BTreeMap<String, Vec<u8>>) -> AppResult<Stream> {
-    let maximum = if protocol == 4 {
-        MAX_LEAF_BYTES
-    } else {
-        1024 * 1024
-    };
-    tree_of(
-        &content_chunks(raw, MIN_CHUNK_BYTES, maximum),
-        &mut |raw, index| store_object(raw, index, protocol, objects),
-    )
-}
-
 /// 把切好的块依次存成叶子，再在上面建立索引
 fn tree_of(chunks: &[&[u8]], store: &mut StoreObject<'_>) -> AppResult<Stream> {
     let mut leaves = Vec::new();
@@ -1209,98 +1166,18 @@ fn publishable(data: &SyncData) -> AppResult<SyncData> {
     Ok(data)
 }
 
-/// 放得下时继续写 V4，其它设备不必升级。放不下、用户已经确认每台设备都能读 V5（`expand`），
-/// 或者远端已经是 V5 时写 V5（对齐 Android SyncArchiveRepository.prepareAdaptive）
-pub fn draft<'a>(
+/// 归档一律写成 V5，更低的协议只读（对齐 Android SyncArchiveRepository.prepareV5）。
+/// 远端已经是 V5 时只写相对它的改动
+pub fn prepare(
     data: &SyncData,
-    remote: Option<&'a RemoteArchive>,
-    expand: bool,
-) -> AppResult<Draft<'a>> {
-    let data = publishable(data)?;
-    if remote.is_none() && !expand {
-        match encode_v4(&data) {
-            Ok(draft) => return Ok(Draft(draft)),
-            Err(WriteError::Capacity) => {}
-            Err(WriteError::Invalid(error)) => return Err(error),
-        }
-    }
-    match v5::encode(&data, remote) {
-        Ok(draft) => Ok(Draft(EncodedDraft::V5(draft))),
+    remote: Option<&RemoteArchive>,
+    publication_id: Option<String>,
+) -> AppResult<PreparedArchive> {
+    match v5::encode(&publishable(data)?, remote) {
+        Ok(draft) => draft.publish(publication_id),
         Err(WriteError::Capacity) => Err(invalid("library exceeds the sync capacity")),
         Err(WriteError::Invalid(error)) => Err(error),
     }
-}
-
-/// V4 的两端读取器都把主记录和旧歌词来源合并计量，写入时就要同时放得进两边
-fn encode_v4(data: &SyncData) -> WriteResult<EncodedDraft<'static>> {
-    let mut budget = WriteBudget {
-        bytes: MAX_METADATA_BYTES,
-        records: MAX_RECORDS,
-        objects: wire::MAX_DECODED_OBJECTS,
-    };
-    let mut bodies = HashSet::new();
-    let mut count =
-        |song: &mut Value| v5::count_bodies(song, &mut bodies, compact::MAX_POOL_BODIES);
-    Ok(EncodedDraft::V4 {
-        header: encode_header(data, &mut budget)?,
-        main: write_records(data, &mut budget, &mut count)?,
-        legacy: write_legacy_records(data, &mut budget, &mut count)?,
-    })
-}
-
-#[cfg(test)]
-pub(super) fn prepare(
-    data: &SyncData,
-    publication_id: Option<String>,
-) -> AppResult<PreparedArchive> {
-    draft(data, None, false)?.prepare(publication_id)
-}
-
-fn publish_v4(
-    header: Vec<u8>,
-    main: &Records,
-    legacy: &Records,
-    publication_id: Option<String>,
-) -> AppResult<PreparedArchive> {
-    let mut v3_objects = BTreeMap::new();
-    let main_original = tree(&main.bytes, 3, &mut v3_objects)?;
-    let legacy_original = tree(&legacy.bytes, 3, &mut v3_objects)?;
-    let original = OriginalManifest {
-        protocol: 3,
-        header,
-        root: main_original.root,
-        records: main.count as i64,
-        raw_bytes: main.bytes.len() as i64,
-        chunks: main_original.chunks,
-        legacy: if legacy.count == 0 {
-            None
-        } else {
-            Some(LegacySource {
-                root: legacy_original.root,
-                records: legacy.count as i64,
-                raw_bytes: legacy.bytes.len() as i64,
-                chunks: legacy_original.chunks,
-            })
-        },
-    };
-    validate_original(&original)?;
-    let (main_compact, legacy_compact, pool) = compact::pack_literal(&main.bytes, &legacy.bytes)?;
-    let mut objects = BTreeMap::new();
-    let manifest = V4Manifest {
-        protocol: 4,
-        schema: 1,
-        original: Some(original),
-        main: Some(tree(&main_compact, OBJECT_FORMAT, &mut objects)?),
-        legacy: Some(tree(&legacy_compact, OBJECT_FORMAT, &mut objects)?),
-        pool: Some(tree(&pool, OBJECT_FORMAT, &mut objects)?),
-        main_raw_hash: digest(&main.bytes),
-        legacy_raw_hash: digest(&legacy.bytes),
-        publication_id,
-    };
-    Ok(PreparedArchive {
-        content: write_envelope(V4_MAGIC, &encode_manifest(&manifest)?)?,
-        objects,
-    })
 }
 
 fn encode_manifest(manifest: &V4Manifest) -> AppResult<Vec<u8>> {
@@ -1571,7 +1448,7 @@ mod tests {
                 },
             ),
         ] {
-            let prepared = prepare(&data, Some("desktop-interop-test".into())).unwrap();
+            let prepared = v4::prepare(&data, Some("desktop-interop-test".into())).unwrap();
             let path = std::path::PathBuf::from(&destination).join(name);
             std::fs::create_dir_all(&path).unwrap();
             std::fs::write(path.join(MANIFEST_FILE), &prepared.content).unwrap();
@@ -1777,7 +1654,7 @@ mod tests {
     #[tokio::test]
     async fn downloaded_objects_are_reused_only_with_current_remote_proof() {
         let directory = tempfile::tempdir().unwrap();
-        let prepared = prepare(&SyncData::default(), None).unwrap();
+        let prepared = v4::prepare(&SyncData::default(), None).unwrap();
         let fetched = std::sync::atomic::AtomicUsize::new(0);
         let fetch = |path: String| {
             fetched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1834,7 +1711,7 @@ mod tests {
     #[tokio::test]
     async fn corrupt_cached_objects_are_refetched_before_remote_proof_is_consulted() {
         let directory = tempfile::tempdir().unwrap();
-        let prepared = prepare(&SyncData::default(), None).unwrap();
+        let prepared = v4::prepare(&SyncData::default(), None).unwrap();
         let fetch = |path: String| std::future::ready(Ok(prepared.objects[&path].clone()));
         load_cached_at(
             &prepared.content,
@@ -1872,7 +1749,7 @@ mod tests {
     #[tokio::test]
     async fn rejected_cache_proof_cannot_mask_missing_remote_objects() {
         let directory = tempfile::tempdir().unwrap();
-        let prepared = prepare(&SyncData::default(), None).unwrap();
+        let prepared = v4::prepare(&SyncData::default(), None).unwrap();
         load_cached_at(
             &prepared.content,
             |path: String| std::future::ready(Ok(prepared.objects[&path].clone())),
@@ -1917,7 +1794,7 @@ mod tests {
             let file = std::fs::File::create(&obsolete).unwrap();
             file.set_len(257 * 1024 * 1024).unwrap();
             drop(file);
-            let prepared = prepare(&SyncData::default(), None).unwrap();
+            let prepared = v4::prepare(&SyncData::default(), None).unwrap();
             if cancel {
                 let result = tokio::time::timeout(
                     std::time::Duration::from_millis(20),
@@ -1968,7 +1845,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_or_duplicate_archive_fields_fail_before_fetch_or_maintenance() {
-        let prepared = prepare(&SyncData::default(), None).unwrap();
+        let prepared = v4::prepare(&SyncData::default(), None).unwrap();
         let (_, raw) = envelope(&prepared.content).unwrap();
         for (tag, value) in [(10, 1), (1, 4)] {
             let mut changed = raw.clone();
@@ -2023,7 +1900,7 @@ mod tests {
                 .unwrap();
             assert_eq!(candidates.len(), 2);
             assert_ne!(candidates[0]["matchedLyric"], candidates[1]["matchedLyric"]);
-            let migrated = prepare(&restored.data, None).unwrap();
+            let migrated = v4::prepare(&restored.data, None).unwrap();
             let reread = load(&migrated.content, |path| {
                 std::future::ready(
                     migrated
@@ -2171,7 +2048,7 @@ mod tests {
         assert_lists(&merged);
         assert_eq!(merged.extensions, remote.extensions);
 
-        let republished = prepare(&merged, None).unwrap();
+        let republished = v4::prepare(&merged, None).unwrap();
         let reread = load(&republished.content, |path| {
             std::future::ready(
                 republished
@@ -2224,7 +2101,7 @@ mod tests {
             )]),
             ..Default::default()
         };
-        let prepared = prepare(&data, None).unwrap();
+        let prepared = v4::prepare(&data, None).unwrap();
         let loaded = load(&prepared.content, |path| {
             std::future::ready(
                 prepared
@@ -2308,7 +2185,7 @@ mod tests {
             ..Default::default()
         };
 
-        let prepared = prepare(&data, None).unwrap();
+        let prepared = v4::prepare(&data, None).unwrap();
         let manifest: V4Manifest = proto_decode(&envelope(&prepared.content).unwrap().1).unwrap();
         assert!((manifest.original.unwrap().raw_bytes as usize) < lyric.len() * 2);
 
@@ -2353,7 +2230,7 @@ mod tests {
             ..Default::default()
         };
 
-        let restored = reload(&prepare(&data, None).unwrap()).await;
+        let restored = reload(&v4::prepare(&data, None).unwrap()).await;
         let candidates = restored.extensions[LEGACY_CANDIDATES].as_array().unwrap();
         assert_eq!(candidates.len(), 2);
         assert!(candidates.iter().all(|candidate| candidate["name"] == ""));
@@ -2387,7 +2264,7 @@ mod tests {
         }))
         .unwrap();
 
-        let restored = reload(&prepare(&data, None).unwrap()).await;
+        let restored = reload(&v4::prepare(&data, None).unwrap()).await;
         let candidates = restored.extensions[LEGACY_CANDIDATES].as_array().unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0]["id"], 1);
@@ -2424,7 +2301,7 @@ mod tests {
         });
         data.extensions
             .insert("lyricOverrides".into(), serde_json::json!([committed]));
-        let prepared = prepare(&data, None).unwrap();
+        let prepared = v4::prepare(&data, None).unwrap();
         let restored = load(&prepared.content, |path| {
             std::future::ready(
                 prepared
@@ -2452,7 +2329,7 @@ mod tests {
 
     #[tokio::test]
     async fn corrupted_or_missing_remote_object_never_applies_partial_data() {
-        let prepared = prepare(&SyncData::default(), None).unwrap();
+        let prepared = v4::prepare(&SyncData::default(), None).unwrap();
         assert!(load(&prepared.content, |_| std::future::ready(Ok(vec![0])))
             .await
             .is_err());
@@ -2584,7 +2461,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let prepared = prepare(&data, None).unwrap();
+        let prepared = v4::prepare(&data, None).unwrap();
         let restored = load(&prepared.content, |path| {
             std::future::ready(
                 prepared

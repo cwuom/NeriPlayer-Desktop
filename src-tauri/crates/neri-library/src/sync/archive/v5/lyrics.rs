@@ -33,24 +33,6 @@ fn key_of(body: &[u8]) -> Key {
     Sha256::digest(body).into()
 }
 
-/// 统计不重复的歌词正文：V4 的正文池有条数上限，写入前就要知道对方读不读得回来
-pub(crate) fn count_bodies(
-    song: &Value,
-    seen: &mut HashSet<Key>,
-    maximum: usize,
-) -> WriteResult<()> {
-    for text in LYRIC_FIELDS
-        .iter()
-        .filter_map(|field| song[*field].as_str())
-    {
-        seen.insert(key_of(text.as_bytes()));
-    }
-    if seen.len() > maximum {
-        return Err(WriteError::Capacity);
-    }
-    Ok(())
-}
-
 /// 空文本和缺失是两种不同的歌词状态，空文本也算有歌词
 pub(super) fn has_lyric_text(song: &Value) -> bool {
     LYRIC_FIELDS.iter().any(|field| song[*field].is_string())
@@ -387,20 +369,6 @@ fn grouped<'a>(bodies: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<&'a [u8]>> {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn only_distinct_bodies_count_towards_the_v4_pool() {
-        let mut seen = HashSet::new();
-        let song =
-            json!({"matchedLyric": "一", "originalLyric": "二", "matchedTranslatedLyric": null});
-        for _ in 0..3 {
-            assert!(count_bodies(&song, &mut seen, 2).is_ok());
-        }
-        assert!(matches!(
-            count_bodies(&json!({"originalLyric": "三"}), &mut seen, 2),
-            Err(WriteError::Capacity)
-        ));
-    }
 
     /// 读取时仍接受 256 MiB，写入只到手机读得了的 128 MiB
     #[test]

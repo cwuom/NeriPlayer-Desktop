@@ -1381,7 +1381,8 @@ mod tests {
 
     #[tokio::test]
     async fn nutstore_unlocked_publication_uses_opaque_etag_verbatim() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let (api, task) = server(vec![
             response("200 OK", "ETag: opaque-token\r\n", b"old"),
             response("204 No Content", "", b""),
@@ -1409,7 +1410,8 @@ mod tests {
 
     #[tokio::test]
     async fn nutstore_opaque_conflict_rechecks_before_falling_back() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         for changed in [false, true] {
             let mut responses = vec![
                 response("200 OK", "ETag: opaque-token\r\n", b"old"),
@@ -1454,7 +1456,8 @@ mod tests {
 
     #[tokio::test]
     async fn unlocked_publication_without_an_etag_checks_fingerprints_and_rereads() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         for etag in ["", "ETag: W/\"weak\"\r\n"] {
             let (api, task) = server(vec![
                 response("200 OK", etag, b"old"),
@@ -1484,7 +1487,8 @@ mod tests {
 
     #[tokio::test]
     async fn unlocked_publication_rejects_a_manifest_changed_before_or_after_put() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         for before in [false, true] {
             let mut responses = vec![response("200 OK", "", if before { b"new" } else { b"old" })];
             if !before {
@@ -1513,7 +1517,8 @@ mod tests {
 
     #[tokio::test]
     async fn unlocked_preflight_failure_stops_before_any_object_upload() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let (api, task) = server(vec![response("403 Forbidden", "", b"")]).await;
         let error = api
             .put_archive(&prepared, None, &HashSet::new(), None)
@@ -1557,7 +1562,7 @@ mod tests {
 
     #[tokio::test]
     async fn initial_archive_upload_uses_create_only_for_every_object_and_manifest() {
-        let prepared = archive::prepare(
+        let prepared = archive::v4::prepare(
             &super::super::models::SyncData::default(),
             Some("initial".into()),
         )
@@ -1614,7 +1619,8 @@ mod tests {
 
     #[tokio::test]
     async fn stale_strong_etag_fails_without_an_unconditional_overwrite() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let (api, task) = server(vec![
             response("200 OK", "ETag: \"old\"\r\n", b"old"),
             response("412 Precondition Failed", "", b""),
@@ -1716,7 +1722,8 @@ mod tests {
 
     #[tokio::test]
     async fn manifest_put_409_is_a_conflict_only_while_the_folder_exists() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let verified: HashSet<String> = prepared.objects.keys().cloned().collect();
         let (api, task) = server(vec![
             response("404 Not Found", "", b""),
@@ -1752,7 +1759,8 @@ mod tests {
 
     #[tokio::test]
     async fn finite_lease_guards_weak_etag_publication_and_release() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let lock = grant("12345", "Second-300", None);
         let responses = vec![
             response("200 OK", "Lock-Token: 12345\r\n", lock.as_bytes()),
@@ -2061,7 +2069,8 @@ mod tests {
 
     #[tokio::test]
     async fn uncertain_unlock_requires_reacquisition_matching_manifest_and_complete_closure() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let lock = grant("12345", "Second-300", None);
         let mut responses = vec![
             response("200 OK", "Lock-Token: <12345>\r\n", lock.as_bytes()),
@@ -2102,7 +2111,7 @@ mod tests {
 
     #[tokio::test]
     async fn retired_object_is_deleted_only_after_fenced_closure_and_strong_object_condition() {
-        let prepared = archive::prepare(
+        let prepared = archive::v4::prepare(
             &super::super::models::SyncData::default(),
             Some("observed".into()),
         )
@@ -2199,7 +2208,7 @@ mod tests {
 
     #[tokio::test]
     async fn objects_of_the_replaced_manifest_restart_their_retention() {
-        let prepared = archive::prepare(
+        let prepared = archive::v4::prepare(
             &super::super::models::SyncData::default(),
             Some("observed".into()),
         )

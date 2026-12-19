@@ -209,7 +209,7 @@ const {
           <span class="material-symbols-rounded">warning</span>
         </div>
         <h3 class="dialog-title">{{ t('settings.sync_upgrade_title') }}</h3>
-        <p class="dialog-desc">{{ t(syncStore.pendingProtocolUpgrade.targetProtocol === 5 ? 'settings.sync_upgrade_expanded_message' : 'settings.sync_upgrade_message', { provider: syncStore.pendingProtocolUpgrade.backend === 'github' ? 'GitHub' : 'WebDAV' }) }}</p>
+        <p class="dialog-desc">{{ t('settings.sync_upgrade_message', { provider: syncStore.pendingProtocolUpgrade.backend === 'github' ? 'GitHub' : 'WebDAV' }) }}</p>
         <label class="dialog-check">
           <input v-model="upgradeDevicesConfirmed" type="checkbox" :disabled="syncStore.isSyncing" />
           <span>{{ t('settings.sync_upgrade_all_devices') }}</span>

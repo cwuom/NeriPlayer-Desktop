@@ -31,7 +31,6 @@ use wire::{invalid, ObjectBudget};
 
 mod lyrics;
 mod patch;
-pub(super) use lyrics::count_bodies;
 use lyrics::{has_lyric_text, LegacyLyrics, PoolReader, PoolWriter, RemotePool};
 
 const PROTOCOL: i32 = 5;

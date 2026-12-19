@@ -7,7 +7,7 @@ const BLOCK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PART_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FIELDS: usize = 262_144;
 const MAX_ROWS: usize = 32_768;
-pub(super) const MAX_POOL_BODIES: usize = 131_072;
+const MAX_POOL_BODIES: usize = 131_072;
 /// 一组正文的上限，与 Android SyncLyricBodyWire 一致
 const GROUP_BYTES: usize = 4 * 1024 * 1024;
 const GROUP_BODIES: usize = 4096;
@@ -565,6 +565,8 @@ pub(super) fn decode_bodies(raw: &[u8]) -> AppResult<Vec<Vec<u8>>> {
     Ok(result)
 }
 
+/// 只用来给测试生成 V4 归档
+#[cfg(test)]
 pub(super) fn pack_literal(main: &[u8], legacy: &[u8]) -> AppResult<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     let mut output = RECORD_MAGIC.to_vec();
     append_literals(&mut output, main, 1)?;
