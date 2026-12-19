@@ -747,12 +747,8 @@ pub fn desktop_lyrics_action(
         return Err(AppError::Other("Unknown desktop lyrics action".into()));
     }
     if action == "open-settings" {
-        // 主窗口可能最小化或在托盘里，前端没有恢复窗口的权限，这里直接拉起来
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.unminimize();
-            let _ = main.show();
-            let _ = main.set_focus();
-        }
+        // 主窗口可能最小化或在托盘里，走托盘的显示流程才会一并恢复页面渲染
+        super::tray_cmd::show_main_window(&app);
     }
     app.emit_to("main", ACTION_EVENT, serde_json::json!({"action":action}))
         .map_err(|error| AppError::Other(error.to_string()))

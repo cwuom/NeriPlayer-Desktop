@@ -15,6 +15,7 @@ import { installZoomGuard } from './integrations/zoomGuard'
 import { installDragClickGuard } from './integrations/dragClickGuard'
 import { installMacTrafficLightAlignment } from './integrations/macTrafficLights'
 import { installRangeFill } from './integrations/rangeFill'
+import { installRenderRecovery } from './integrations/renderRecovery'
 import { installClipboardPasteGuard } from './integrations/clipboardPaste'
 import { bootMainWindow, describeBootError, renderBootFailure } from './integrations/mainWindowBoot'
 import { useSettingsStore } from './stores/settings'
@@ -126,6 +127,12 @@ async function mountMainWindow() {
   installHostBackgroundSync()
   installMacTrafficLightAlignment()
   installRangeFill()
+  if (isTauri()) {
+    installRenderRecovery({
+      recover: () => invoke('recover_page_rendering'),
+      warn: message => createLogger('window').warn(message),
+    })
+  }
 }
 
 void mountWindow()

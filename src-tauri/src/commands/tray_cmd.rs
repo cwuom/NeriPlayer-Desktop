@@ -9,6 +9,7 @@
 //! 否则主线程同时处理托盘事件时会互相等待
 
 pub mod lightweight;
+pub mod page_visibility;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,8 +58,6 @@ const QUIT_EVENT: &str = "tray:quit";
 
 static TRAY: Mutex<Option<TrayRuntime>> = Mutex::new(None);
 static QUITTING: AtomicBool = AtomicBool::new(false);
-/// 主窗口是否被收进托盘（WebView2 页面已设为不可见，重新显示时要恢复）
-static MAIN_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -405,24 +404,6 @@ fn popup_origin(anchor: (i32, i32), size: (i32, i32), area: (i32, i32, i32, i32)
     )
 }
 
-/// 托盘收起主窗口时告诉 WebView2 页面不可见（同最小化）：否则看不见的页面仍按满帧率跑动画
-fn set_page_visible(window: &WebviewWindow, visible: bool) {
-    #[cfg(windows)]
-    {
-        let result = window.with_webview(move |webview| {
-            // SAFETY: with_webview 的回调在 UI 线程上执行，控制器在窗口存活期间有效
-            if let Err(error) = unsafe { webview.controller().SetIsVisible(visible) } {
-                log::warn!(target: "tray", "WebView2 visibility not set to {visible}: {error}");
-            }
-        });
-        if let Err(error) = result {
-            log::warn!(target: "tray", "could not reach the webview to set visibility: {error}");
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = (window, visible);
-}
-
 pub fn show_main_window(app: &AppHandle) {
     if lightweight::request(app, lightweight::Request::Show) {
         return;
@@ -430,14 +411,17 @@ pub fn show_main_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if MAIN_HIDDEN.swap(false, Ordering::AcqRel) {
-        set_page_visible(&window, true);
-    }
+    page_visibility::reveal(&window);
     // 渲染进程崩溃且自动重新加载用完时页面是空白的：用户从托盘、启动器再打开时重新加载
     crate::startup::webview_failure::revive_if_dead(&window);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    notify_shown(app);
+}
+
+/// 告诉页面窗口已显示，轻量模式据此取消释放
+fn notify_shown(app: &AppHandle) {
     let _ = app.emit_to("main", "tray:shown", ());
 }
 
@@ -450,21 +434,13 @@ pub fn hide_main_window(app: &AppHandle) {
         return;
     }
     let _ = window.hide();
-    mark_main_window_hidden(&window);
+    page_visibility::enter_tray(&window);
 }
 
 /// 开机自启留在托盘：主窗口从没显示过，直接按收进托盘处理，看不见的页面不再按满帧率渲染
 pub fn keep_main_window_in_tray(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        // 新建页面还没有设置过 WebView2 可见性，旧窗口的隐藏标记不适用。
-        MAIN_HIDDEN.store(true, Ordering::Release);
-        set_page_visible(&window, false);
-    }
-}
-
-fn mark_main_window_hidden(window: &WebviewWindow) {
-    if !MAIN_HIDDEN.swap(true, Ordering::AcqRel) {
-        set_page_visible(window, false);
+        page_visibility::enter_tray(&window);
     }
 }
 
@@ -473,9 +449,9 @@ pub fn main_window_focused(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if window.is_visible().unwrap_or(false) && MAIN_HIDDEN.swap(false, Ordering::AcqRel) {
-        set_page_visible(&window, true);
-        let _ = app.emit_to("main", "tray:shown", ());
+    if page_visibility::in_tray() && window.is_visible().unwrap_or(false) {
+        page_visibility::reveal(&window);
+        notify_shown(app);
     }
 }
 

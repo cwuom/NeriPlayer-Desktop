@@ -82,7 +82,8 @@ graph TD
 | `main.rs` | 组装根：Tauri Builder、插件、托管状态与启动步骤的顺序 |
 | `ipc_registry.rs` | 唯一的 `generate_handler![...]` 注册表，以及只放行主窗口（桌面歌词、托盘面板各开放几条只读命令）的 IPC 护栏 |
 | `playback_ticker.rs` | 每 200ms 的播放心跳：位置与电平事件、SMTC / MPRIS 同步、曲终与断流检测 |
-| `app_lifecycle.rs` | 运行期事件：关闭收进托盘、退出前落盘 Cookie、红绿灯复位、Windows 最小化暂停渲染 |
+| `app_lifecycle.rs` | 运行期事件：关闭收进托盘、退出前落盘 Cookie、红绿灯复位 |
+| `commands/tray_cmd/page_visibility.rs` | 主窗口页面的 WebView2 可见性：收进托盘、最小化时暂停渲染，显示窗口时恢复 |
 | `commands/` | 按业务划分的 `#[tauri::command]` 入口，只做参数转换、状态获取与错误映射，业务逻辑放在 crate 中 |
 | `state.rs` | 唯一被 `.manage()` 的 `AppState`：播放引擎、队列、可重建的 HTTP 客户端、Cookie Jar、登录态、一起听会话、下载登记 |
 | `auth/cookies.rs` | 登录凭据持久化与旧版明文 store 迁移 |
