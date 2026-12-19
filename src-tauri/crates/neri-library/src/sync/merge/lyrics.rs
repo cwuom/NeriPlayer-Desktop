@@ -7,6 +7,7 @@ pub fn converge_lyrics(
     validate_references: bool,
 ) -> neri_common::error::AppResult<()> {
     let mut overrides: HashMap<String, SyncSong> = HashMap::new();
+    let mut legacy_states = Vec::new();
     if let Some(values) = data
         .extensions
         .get("lyricOverrides")
@@ -16,7 +17,11 @@ pub fn converge_lyrics(
             let song: SyncSong = serde_json::from_value(value.clone()).map_err(|error| {
                 neri_common::error::AppError::Other(format!("Invalid lyric override: {error}"))
             })?;
-            select_lyric_override(&mut overrides, normalize_lyric_state(&song));
+            let song = normalize_lyric_state(&song);
+            if holds_legacy_state(&song) {
+                legacy_states.push(song.clone());
+            }
+            select_lyric_override(&mut overrides, song);
         }
     }
     if validate_references {
@@ -73,6 +78,7 @@ pub fn converge_lyrics(
         }
         *song = normalized;
     }
+    retain_displaced_lyrics(data, legacy_states, &overrides)?;
     let mut values: Vec<_> = overrides.into_iter().collect();
     values.sort_by(|left, right| left.0.cmp(&right.0));
     let values = values
@@ -87,6 +93,37 @@ pub fn converge_lyrics(
             .insert("lyricOverrides".into(), serde_json::Value::Array(values));
     }
     Ok(())
+}
+
+/// 由旧歌词归一化而来的登记条目被替换时，把它保存的全文交还候选名单，
+/// 否则这份来源未知的文本会随登记表一起消失（对齐 Android SyncLyricCandidates.displaced）
+fn retain_displaced_lyrics(
+    data: &mut SyncData,
+    before: Vec<SyncSong>,
+    after: &HashMap<String, SyncSong>,
+) -> neri_common::error::AppResult<()> {
+    let displaced: Vec<SyncSong> = before
+        .into_iter()
+        .filter(|song| {
+            after
+                .get(&song.identity().stable_key())
+                .filter(|current| holds_legacy_state(current))
+                .is_none_or(|current| lyric_state_key(current) != lyric_state_key(song))
+        })
+        .map(|mut song| {
+            song.lyric_sync_edited = None;
+            song.lyric_sync_revision = 0;
+            song
+        })
+        .collect();
+    if displaced.is_empty() {
+        return Ok(());
+    }
+    crate::sync::archive::retain_legacy_lyrics(&mut data.extensions, displaced.iter())
+}
+
+fn holds_legacy_state(song: &SyncSong) -> bool {
+    song.lyric_sync_edited == Some(true) && song.lyric_sync_revision == 1 && has_lyric_text(song)
 }
 
 /// 把一首歌当前的歌词状态并入覆盖记录，修订号更高才替换（对齐 Android SyncLyricOverrideStore）
@@ -206,23 +243,67 @@ pub(super) fn normalize_lyric_state(song: &SyncSong) -> SyncSong {
 }
 
 fn lyric_payload_key(song: &SyncSong) -> Vec<u16> {
-    let key: String = [
-        song.matched_lyric.as_ref(),
-        song.matched_translated_lyric.as_ref(),
-        song.matched_romanized_lyric.as_ref(),
-        song.original_lyric.as_ref(),
-        song.original_translated_lyric.as_ref(),
-        song.original_romanized_lyric.as_ref(),
-        song.matched_lyric_source.as_ref(),
-        song.matched_song_id.as_ref(),
-    ]
-    .iter()
-    .map(|value| match value {
-        Some(value) => format!("{}:{value}", value.encode_utf16().count()),
-        None => "-1:".into(),
-    })
-    .collect();
-    key.encode_utf16().collect()
+    lyric_payload([
+        &song.matched_lyric,
+        &song.matched_translated_lyric,
+        &song.matched_romanized_lyric,
+        &song.original_lyric,
+        &song.original_translated_lyric,
+        &song.original_romanized_lyric,
+        &song.matched_lyric_source,
+        &song.matched_song_id,
+    ])
+    .encode_utf16()
+    .collect()
+}
+
+/// 每个字段带上长度，缺失与空文本、字段之间的边界都不会混淆
+fn lyric_payload(fields: [&Option<String>; 8]) -> String {
+    fields
+        .iter()
+        .map(|value| match value {
+            Some(value) => format!("{}:{value}", value.encode_utf16().count()),
+            None => "-1:".into(),
+        })
+        .collect()
+}
+
+/// 旧歌词的等价键：曲目身份加完整的歌词状态（对齐 Android SyncLyricCandidates）。
+/// 来源和匹配歌曲也参与同版本裁决，歌名、添加时间等展示字段不影响歌词
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct LyricStateKey {
+    identity: String,
+    state: String,
+}
+
+/// 来源未知的候选先按旧歌词规则补全匹配歌词再比较；登记表条目按实际保存的内容比较，
+/// 空缺的字段可能是用户确认过的，不能当成可以补全
+pub(crate) fn lyric_state_key(song: &SyncSong) -> LyricStateKey {
+    let unconfirmed = song.lyric_sync_edited.is_none();
+    let matched = |matched, original| match matched {
+        &None if unconfirmed => original,
+        matched => matched,
+    };
+    let state = lyric_payload([
+        matched(&song.matched_lyric, &song.original_lyric),
+        matched(
+            &song.matched_translated_lyric,
+            &song.original_translated_lyric,
+        ),
+        matched(
+            &song.matched_romanized_lyric,
+            &song.original_romanized_lyric,
+        ),
+        &song.original_lyric,
+        &song.original_translated_lyric,
+        &song.original_romanized_lyric,
+        &song.matched_lyric_source,
+        &song.matched_song_id,
+    ]);
+    LyricStateKey {
+        identity: song.identity().stable_key(),
+        state: crate::sync::archive::digest(state.as_bytes()),
+    }
 }
 
 fn lyric_override_record(song: &SyncSong) -> SyncSong {

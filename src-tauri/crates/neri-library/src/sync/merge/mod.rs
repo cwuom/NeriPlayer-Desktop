@@ -19,7 +19,9 @@ use extensions::*;
 pub use extensions::{record_local_playlist_play, record_playlist_open};
 use favorites::*;
 pub use lyrics::{converge_lyrics, record_lyric_override};
-pub(super) use lyrics::{legacy_lyric_candidate, strip_container_lyrics};
+pub(super) use lyrics::{
+    legacy_lyric_candidate, lyric_state_key, strip_container_lyrics, LyricStateKey,
+};
 use playlists::*;
 use recent::*;
 use songs::*;
@@ -99,8 +101,9 @@ pub fn three_way_merge(
         playlist_song_deletions: playlist_deletions,
         extensions: merge_extensions(&local.extensions, &remote.extensions),
     };
-    // 歌词版本独立于歌单重排和歌曲展示元数据
-    let _ = converge_lyrics(&mut result, false);
+    // 歌词版本独立于歌单重排和歌曲展示元数据；两侧的旧歌词候选并在一起后要重新去重
+    let _ = converge_lyrics(&mut result, false)
+        .and_then(|()| super::archive::capture_legacy_lyrics(&mut result));
     result
 }
 

@@ -771,11 +771,11 @@ impl SyncData {
     }
 }
 
-/// 空白 optional 文本 -> None (与 Android nonBlank 语义对齐)
+/// 空白 optional 文本 -> None (与 Android nonBlank 语义对齐)。有内容的文本原样保留：
+/// 裁掉首尾空白会让两端写出的同一首歌不同，同步补丁就要带上本来没有改过的记录
 fn normalize_optional_text(value: Option<&str>) -> Option<String> {
     value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .map(ToString::to_string)
 }
 
@@ -1666,7 +1666,13 @@ mod legacy_json_tests {
         assert_eq!(normalized.original_lyric.as_deref(), Some(" keep "));
         assert!(normalized.matched_lyric_source.is_none());
         assert!(normalized.custom_name.is_none());
-        assert_eq!(normalized.channel_id.as_deref(), Some("netease"));
+        // 首尾空白与 Android 一样原样保留，身份比较时才忽略
+        assert_eq!(normalized.channel_id.as_deref(), Some(" netease "));
+        let trimmed = SyncSong {
+            channel_id: Some("netease".into()),
+            ..song
+        };
+        assert_eq!(normalized.identity(), trimmed.identity());
     }
 }
 

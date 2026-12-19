@@ -1329,7 +1329,7 @@ mod tests {
         let replacement = SyncProtocolUpgrade::new("webdav", changed.target(), b"backup", 0);
         assert!(approval::require(&replacement).is_err());
         assert!(approval::approve_verified(&challenge, &replacement).is_err());
-        approval::consume(&challenge).unwrap();
+        approval::consume("webdav", &challenge.target).unwrap();
     }
 
     #[tokio::test]

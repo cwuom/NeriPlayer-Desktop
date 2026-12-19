@@ -3,11 +3,29 @@ use serde_json::{Map, Value};
 use neri_common::error::{AppError, AppResult};
 
 pub(super) const MAX_RECORD_BYTES: usize = 32 * 1024 * 1024;
-const MAX_DECODED_OBJECTS: usize = 131_072;
+pub(super) const MAX_DECODED_OBJECTS: usize = 131_072;
 const DISLIKE_KIND_SONG: &str = "SONG";
+/// Android 的收藏歌单里，这两个字段缺省时取 `addedTime`，相等就不写出
+const FAVORITE_TIMES: [&str; 2] = ["modifiedAt", "sortOrder"];
 
 pub(super) fn invalid(message: &str) -> AppError {
     AppError::Other(format!("Sync archive: {message}"))
+}
+
+/// 还能解码多少个对象；嵌套消息和补出来的缺省消息都计入，因为它们同样占用内存
+pub(super) struct ObjectBudget(usize);
+
+impl ObjectBudget {
+    pub fn new(maximum: usize) -> Self {
+        Self(maximum)
+    }
+    fn take(&mut self) -> AppResult<()> {
+        self.0 = self
+            .0
+            .checked_sub(1)
+            .ok_or_else(|| invalid("decoded object budget exceeded"))?;
+        Ok(())
+    }
 }
 
 pub(super) struct Cursor<'a> {
@@ -32,6 +50,12 @@ impl<'a> Cursor<'a> {
         let result = &self.bytes[self.position..self.position + count];
         self.position += count;
         Ok(result)
+    }
+    /// 看一眼后面的字节，不移动位置
+    pub fn peek(&self, count: usize) -> AppResult<&'a [u8]> {
+        self.bytes
+            .get(self.position..self.position + count)
+            .ok_or_else(|| invalid("truncated payload"))
     }
     pub fn number(&mut self) -> AppResult<u64> {
         let mut result = 0;
@@ -217,7 +241,7 @@ fn schema(context: &str) -> AppResult<Schema> {
             ("playlistContextId", OptionalText),
             ("syncMembershipTokens", List("token")),
             ("syncMetadataVersion", Int),
-            ("legacyAddedAt", Int),
+            ("legacyAddedAt", OptionalInt),
             ("lyricSyncRevision", Int),
             ("lyricSyncEdited", OptionalBool),
             ("matchedRomanizedLyric", OptionalText),
@@ -241,8 +265,8 @@ fn schema(context: &str) -> AppResult<Schema> {
             ("timestamp", Int),
             ("deviceId", Text),
             ("action", Action),
-            ("playlistId", Int),
-            ("songId", Int),
+            ("playlistId", OptionalInt),
+            ("songId", OptionalInt),
             ("details", OptionalText),
         ],
         "token" => &[("deviceId", Text), ("counter", Int)],
@@ -401,6 +425,11 @@ fn narrow_integer(context: &str, name: &str) -> bool {
     )
 }
 
+/// 旧 JSON 备份允许把整数写成字符串
+fn integer(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+}
+
 pub(super) fn validate_json(context: &str, value: &Value) -> AppResult<()> {
     let object = value
         .as_object()
@@ -441,17 +470,9 @@ pub(super) fn validate_json(context: &str, value: &Value) -> AppResult<()> {
                 }
             }
             Message(child) => validate_json(child, value)?,
-            Int if value.is_null()
-                && matches!(
-                    (context, alias),
-                    ("song", "legacyAddedAt") | ("log", "playlistId" | "songId")
-                ) => {}
             OptionalInt if value.is_null() => {}
             Int | OptionalInt => {
-                let integer = value
-                    .as_i64()
-                    .or_else(|| value.as_str()?.parse().ok())
-                    .ok_or_else(|| invalid("integer expected"))?;
+                let integer = integer(value).ok_or_else(|| invalid("integer expected"))?;
                 if narrow_integer(context, alias) {
                     i32::try_from(integer).map_err(|_| invalid("Android integer overflow"))?;
                 }
@@ -479,6 +500,8 @@ pub(super) fn validate_json(context: &str, value: &Value) -> AppResult<()> {
     Ok(())
 }
 
+/// 同一份内容必须与 Android 编码出相同的字节：字段按编号升序，等于默认值的字段不写。
+/// V5 按整条记录的字节比较改动，多写一个零也会被当成改过
 pub(super) fn encode(context: &str, value: &Value) -> AppResult<Vec<u8>> {
     validate_json(context, value)?;
     let object = value
@@ -497,7 +520,12 @@ pub(super) fn encode(context: &str, value: &Value) -> AppResult<Vec<u8>> {
                     field(&mut output, key | 2, &encode(child, item)?);
                 }
             }
-            Message(child) => field(&mut output, key | 2, &encode(child, value)?),
+            Message(child) => {
+                let message = encode(child, value)?;
+                if !message.is_empty() {
+                    field(&mut output, key | 2, &message);
+                }
+            }
             Text | OptionalText => {
                 let text = value.as_str().ok_or_else(|| invalid("text expected"))?;
                 if !text.is_empty() || matches!(kind, OptionalText) {
@@ -518,18 +546,17 @@ pub(super) fn encode(context: &str, value: &Value) -> AppResult<Vec<u8>> {
                         .position(|action| value.as_str() == Some(*action))
                         .ok_or_else(|| invalid("invalid action"))? as i64
                 } else {
-                    value
-                        .as_i64()
-                        .or_else(|| value.as_str()?.parse().ok())
-                        .ok_or_else(|| invalid("integer expected"))?
+                    integer(value).ok_or_else(|| invalid("integer expected"))?
                 };
                 if narrow_integer(context, name) {
                     i32::try_from(integer).map_err(|_| invalid("Android integer overflow"))?;
                 }
-                if integer != 0
-                    || matches!(kind, OptionalInt)
-                    || matches!(*name, "legacyAddedAt" | "playlistId" | "songId")
-                {
+                let default = if context == "favorite" && FAVORITE_TIMES.contains(name) {
+                    self::integer(&object["addedTime"]).unwrap_or(0)
+                } else {
+                    0
+                };
+                if integer != default || matches!(kind, OptionalInt) {
                     number(&mut output, key);
                     number(&mut output, integer as u64);
                 }
@@ -550,14 +577,38 @@ pub(in crate::sync) fn encode_section_record(section: &str, value: &Value) -> Ap
     }
 }
 
+/// 读取端解码这条记录时会计入预算的对象数，写入前据此判断对方读不读得回来
+pub(super) fn object_count(context: &str, value: &Value) -> AppResult<usize> {
+    let mut count = 1;
+    for (name, kind) in schema(context)? {
+        let value = &value[*name];
+        match kind {
+            // 解码时先补一份缺省消息，再被实际内容替换，两份都计入
+            Message(child) => {
+                count += object_count(child, &Value::Null)?;
+                if value.is_object() {
+                    count += object_count(child, value)?;
+                }
+            }
+            List(child) => {
+                for item in value.as_array().into_iter().flatten() {
+                    count += object_count(child, item)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(count)
+}
+
 pub(super) fn decode(context: &str, bytes: &[u8]) -> AppResult<Value> {
-    decode_inner(context, bytes, &mut 0, 0)
+    decode_budgeted(context, bytes, &mut ObjectBudget::new(MAX_DECODED_OBJECTS))
 }
 
 pub(super) fn decode_budgeted(
     context: &str,
     bytes: &[u8],
-    objects: &mut usize,
+    objects: &mut ObjectBudget,
 ) -> AppResult<Value> {
     decode_inner(context, bytes, objects, 0)
 }
@@ -565,13 +616,13 @@ pub(super) fn decode_budgeted(
 fn decode_inner(
     context: &str,
     bytes: &[u8],
-    objects: &mut usize,
+    objects: &mut ObjectBudget,
     depth: usize,
 ) -> AppResult<Value> {
-    *objects += 1;
-    if depth > 8 || *objects > MAX_DECODED_OBJECTS {
-        return Err(invalid("decoded object budget exceeded"));
+    if depth > 8 {
+        return Err(invalid("decoded nesting budget exceeded"));
     }
+    objects.take()?;
     let definitions = schema(context)?;
     let mut object = Map::new();
     for (name, kind) in definitions {
@@ -586,18 +637,11 @@ fn decode_inner(
         };
         object.insert((*name).into(), default);
     }
-    // 未出现的可空 Long 与出现的零必须区分
-    if context == "song" {
-        object.insert("legacyAddedAt".into(), Value::Null);
-    }
-    if context == "log" {
-        object.insert("playlistId".into(), Value::Null);
-        object.insert("songId".into(), Value::Null);
-    }
     // Android 不写出等于默认值的字段，「不喜欢」条目的 kind 默认是 SONG 而不是空串
     if matches!(context, "dislike" | "dislikeDeletion") {
         object.insert("kind".into(), Value::String(DISLIKE_KIND_SONG.into()));
     }
+    let mut favorite_times: Vec<_> = FAVORITE_TIMES.to_vec();
     for entry in fields(bytes)? {
         let Some((name, kind)) = definitions.get((entry.key >> 3) as usize - 1) else {
             return Err(invalid("record contains unsupported future fields"));
@@ -638,6 +682,7 @@ fn decode_inner(
                 }
             }
         };
+        favorite_times.retain(|time| time != name);
         if matches!(kind, List(_)) {
             object
                 .get_mut(*name)
@@ -649,7 +694,36 @@ fn decode_inner(
             object.insert((*name).into(), value);
         }
     }
+    if context == "favorite" {
+        for name in favorite_times {
+            object.insert(name.into(), object["addedTime"].clone());
+        }
+    }
     Ok(Value::Object(object))
+}
+
+/// 每个字段都不等于默认值的一条记录，按 Android 的字段顺序和类型写出
+#[cfg(test)]
+pub(super) fn populated(context: &str) -> Vec<u8> {
+    let mut output = Vec::new();
+    for (index, (name, kind)) in schema(context).unwrap().iter().enumerate() {
+        let key = ((index + 1) as u64) << 3;
+        match kind {
+            // 歌单头不内嵌歌曲
+            List("song") => {}
+            Message(child) | List(child) => field(&mut output, key | 2, &populated(child)),
+            Text | OptionalText => field(&mut output, key | 2, format!(" {name} ").as_bytes()),
+            Bool | OptionalBool | Action => {
+                number(&mut output, key);
+                number(&mut output, 1);
+            }
+            Int | OptionalInt => {
+                number(&mut output, key);
+                number(&mut output, index as u64 + 100);
+            }
+        }
+    }
+    output
 }
 
 pub(super) fn context(kind: u8) -> AppResult<&'static str> {

@@ -316,8 +316,12 @@ pub async fn approve_sync_protocol_upgrade(
                 )
             });
             (
-                neri_library::sync::cloud::inspect_github_upgrade(&state.sync_http(), &config)
-                    .await?,
+                neri_library::sync::cloud::inspect_github_upgrade(
+                    &state.sync_http(),
+                    &config,
+                    challenge.target_protocol,
+                )
+                .await?,
                 request,
             )
         }
@@ -329,8 +333,12 @@ pub async fn approve_sync_protocol_upgrade(
                 )
             });
             (
-                neri_library::sync::cloud::inspect_webdav_upgrade(&state.sync_http(), &config)
-                    .await?,
+                neri_library::sync::cloud::inspect_webdav_upgrade(
+                    &state.sync_http(),
+                    &config,
+                    challenge.target_protocol,
+                )
+                .await?,
                 request,
             )
         }

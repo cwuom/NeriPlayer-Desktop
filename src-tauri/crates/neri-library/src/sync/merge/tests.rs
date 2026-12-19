@@ -274,6 +274,137 @@ fn latest_lyric_survives_older_selected_display_metadata_and_registry_stays_mini
     assert_eq!(merged.extensions["lyricOverrides"][0]["addedAt"], 0);
 }
 
+const CANDIDATES: &str = "_legacyLyricCandidates";
+
+fn candidates(data: &SyncData) -> Vec<SyncSong> {
+    data.extensions
+        .get(CANDIDATES)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|value| serde_json::from_value(value.clone()).unwrap())
+        .collect()
+}
+
+fn with_override(song: &SyncSong) -> SyncData {
+    let mut data = sync_data(Vec::new());
+    data.extensions
+        .insert("lyricOverrides".into(), serde_json::json!([song]));
+    data
+}
+
+/// 由旧歌词归一化来的登记条目是那份全文唯一的保存处，落选后要回到候选名单
+#[test]
+fn registry_text_of_unknown_origin_survives_being_replaced() {
+    let mut legacy = edited_lyrics(1, "旧歌词");
+    legacy.matched_lyric_source = Some("CLOUD_MUSIC".into());
+    let edited = edited_lyrics(50, "新歌词");
+    for (local, remote) in [(&legacy, &edited), (&edited, &legacy)] {
+        let merged = three_way_merge(
+            &with_override(local),
+            &with_override(remote),
+            0,
+            &HashMap::new(),
+        );
+        assert_eq!(
+            merged.extensions["lyricOverrides"][0]["matchedLyric"],
+            "新歌词"
+        );
+        let kept = candidates(&merged);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].matched_lyric, legacy.matched_lyric);
+        assert_eq!(kept[0].matched_lyric_source, legacy.matched_lyric_source);
+        assert_eq!(
+            (kept[0].lyric_sync_edited, kept[0].lyric_sync_revision),
+            (None, 0)
+        );
+        let again = three_way_merge(&merged, &merged, 0, &HashMap::new());
+        assert!(!has_data_changed(&merged, &again));
+    }
+
+    // 登记表里仍有同样内容时不必再存一份；确认过的新版本被替换也不属于旧歌词
+    let unchanged = three_way_merge(
+        &with_override(&legacy),
+        &with_override(&legacy),
+        0,
+        &HashMap::new(),
+    );
+    assert!(candidates(&unchanged).is_empty());
+    let replaced = three_way_merge(
+        &with_override(&edited),
+        &with_override(&edited_lyrics(60, "更新的歌词")),
+        0,
+        &HashMap::new(),
+    );
+    assert!(candidates(&replaced).is_empty());
+
+    let mut extensions = with_override(&legacy).extensions;
+    record_lyric_override(&mut extensions, &edited).unwrap();
+    assert_eq!(extensions[CANDIDATES].as_array().unwrap().len(), 1);
+}
+
+/// 登记表里空缺的匹配歌词可能是用户清掉的，和补全后的内容不是同一种状态
+#[test]
+fn a_confirmed_empty_field_is_not_treated_as_a_missing_one() {
+    let mut cleared = edited_lyrics(1, "");
+    cleared.matched_lyric = None;
+    cleared.original_lyric = Some("原词".into());
+    let mut filled = cleared.clone();
+    filled.matched_lyric = cleared.original_lyric.clone();
+    let mut registry = with_override(&cleared);
+    registry.extensions["lyricOverrides"] = serde_json::json!([cleared, filled]);
+
+    converge_lyrics(&mut registry, false).unwrap();
+
+    let chosen: SyncSong =
+        serde_json::from_value(registry.extensions["lyricOverrides"][0].clone()).unwrap();
+    assert_eq!(chosen.matched_lyric, filled.matched_lyric);
+    let kept = candidates(&registry);
+    assert_eq!(kept.len(), 1, "the losing state must stay recoverable");
+    assert!(kept[0].matched_lyric.is_none());
+}
+
+#[test]
+fn candidates_are_deduplicated_by_the_state_they_would_merge_into() {
+    let missing = SyncSong {
+        id: "1".into(),
+        album: "netease".into(),
+        original_lyric: Some("原词".into()),
+        ..Default::default()
+    };
+    let filled = SyncSong {
+        name: "展示字段不影响歌词".into(),
+        added_at: 9,
+        matched_lyric: missing.original_lyric.clone(),
+        ..missing.clone()
+    };
+    let empty = SyncSong {
+        matched_lyric: Some(String::new()),
+        ..missing.clone()
+    };
+    let sourced = SyncSong {
+        matched_lyric_source: Some("QQ_MUSIC".into()),
+        ..missing.clone()
+    };
+    let other = SyncSong {
+        id: "2".into(),
+        ..missing.clone()
+    };
+    let retained = |songs: &[&SyncSong]| {
+        let mut extensions = serde_json::Map::new();
+        crate::sync::archive::retain_legacy_lyrics(&mut extensions, songs.iter().copied()).unwrap();
+        extensions[CANDIDATES].clone()
+    };
+
+    let kept = retained(&[&missing, &filled, &empty, &sourced, &other]);
+    assert_eq!(kept.as_array().unwrap().len(), 4);
+    assert_eq!(
+        kept,
+        retained(&[&other, &sourced, &empty, &filled, &missing]),
+        "the kept copy must not depend on the input order"
+    );
+}
+
 #[test]
 fn legacy_bilibili_lyric_reference_restores_the_committed_override() {
     let committed = SyncSong {

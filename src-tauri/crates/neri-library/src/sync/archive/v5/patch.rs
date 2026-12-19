@@ -1,0 +1,334 @@
+//! 记录流的补丁：照抄、跳过、插入三种操作按顺序排列，总是直接作用于基线，不叠加成链
+//!
+//! 听一首歌只改几条记录，补丁只有几 KB；基线不动，其它设备也不必重新下载。
+
+use std::collections::HashMap;
+
+use super::super::wire::{self, invalid, Cursor};
+use super::RECORD_FRAME_BYTES;
+use neri_common::error::AppResult;
+
+const MAGIC: &[u8; 8] = b"NPPTCH01";
+const COPY: u64 = 0;
+const SKIP: u64 = 1;
+const ADD: u64 = 2;
+/// 失配后向前寻找公共记录的范围，两侧分别计算；找不到就整段替换，由补丁大小决定是否重写基线
+const WINDOW: usize = 4096;
+const WINDOW_BYTES: usize = 4 * 1024 * 1024;
+
+/// 一条完整记录（类型、长度、内容），比较和补丁都以整条为单位
+fn frame<'a>(input: &mut Cursor<'a>) -> AppResult<&'a [u8]> {
+    let header = input.peek(RECORD_FRAME_BYTES)?;
+    let size = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    if size > wire::MAX_RECORD_BYTES {
+        return Err(invalid("record exceeds budget"));
+    }
+    input.bytes(RECORD_FRAME_BYTES + size)
+}
+
+fn frames(records: &[u8]) -> AppResult<Vec<&[u8]>> {
+    let mut input = Cursor::new(records);
+    let mut frames = Vec::new();
+    while input.remaining() > 0 {
+        frames.push(frame(&mut input)?);
+    }
+    Ok(frames)
+}
+
+/// 按补丁还原记录流；基线和补丁必须恰好用完，`maximum` 是清单声明的结果大小
+pub(super) fn apply(
+    base: &[u8],
+    base_records: u64,
+    patch: &[u8],
+    maximum: usize,
+) -> AppResult<Vec<u8>> {
+    let mut base = Cursor::new(base);
+    let mut patch = Cursor::new(patch);
+    if patch.bytes(MAGIC.len())? != MAGIC {
+        return Err(invalid("unknown patch version"));
+    }
+    let mut unused = base_records;
+    let mut output = Vec::with_capacity(maximum);
+    while patch.remaining() > 0 {
+        let operation = patch.number()?;
+        let count = operation >> 2;
+        if count == 0 || operation & 3 > ADD {
+            return Err(invalid("invalid patch operation"));
+        }
+        if operation & 3 != ADD {
+            unused = unused
+                .checked_sub(count)
+                .ok_or_else(|| invalid("patch refers to missing records"))?;
+        }
+        for _ in 0..count {
+            let record = match operation & 3 {
+                ADD => frame(&mut patch)?,
+                _ => frame(&mut base)?,
+            };
+            if operation & 3 == SKIP {
+                continue;
+            }
+            if record.len() > maximum - output.len() {
+                return Err(invalid("patched records exceed budget"));
+            }
+            output.extend_from_slice(record);
+        }
+    }
+    if unused != 0 {
+        return Err(invalid("patch leaves unused records"));
+    }
+    base.finish()?;
+    Ok(output)
+}
+
+/// 从基线到新记录的补丁；超过 `maximum` 说明改动太大，返回空值，由调用方重写基线
+pub(super) fn diff(base: &[u8], next: &[u8], maximum: usize) -> AppResult<Option<Vec<u8>>> {
+    let (base, next) = (frames(base)?, frames(next)?);
+    let mut window = Window::new(&base);
+    let mut output = MAGIC.to_vec();
+    let (mut old, mut new) = (0, 0);
+    while old < base.len() || new < next.len() {
+        let same = base[old..]
+            .iter()
+            .zip(&next[new..])
+            .take_while(|(left, right)| left == right)
+            .count();
+        operation(&mut output, COPY, same);
+        old += same;
+        new += same;
+        let (skipped, added) = window.nearest_common(old, &next[new..]);
+        operation(&mut output, SKIP, skipped);
+        operation(&mut output, ADD, added);
+        for record in &next[new..new + added] {
+            output.extend_from_slice(record);
+            if output.len() > maximum {
+                return Ok(None);
+            }
+        }
+        old += skipped;
+        new += added;
+    }
+    Ok((output.len() <= maximum).then_some(output))
+}
+
+/// 从开头数起，前瞻范围内有多少条记录
+fn within_window(records: &[&[u8]]) -> usize {
+    let mut bytes = 0;
+    records
+        .iter()
+        .take(WINDOW)
+        .take_while(|record| {
+            let fits = bytes < WINDOW_BYTES;
+            bytes += record.len();
+            fits
+        })
+        .count()
+}
+
+fn operation(output: &mut Vec<u8>, kind: u64, count: usize) {
+    if count > 0 {
+        wire::number(output, (count as u64) << 2 | kind);
+    }
+}
+
+/// 基线前方的记录到位置的索引，失配时才建立，随比较位置向前推进
+struct Window<'a> {
+    base: &'a [&'a [u8]],
+    positions: HashMap<&'a [u8], usize>,
+    indexed: usize,
+}
+
+impl<'a> Window<'a> {
+    fn new(base: &'a [&'a [u8]]) -> Self {
+        Self {
+            base,
+            positions: HashMap::new(),
+            indexed: 0,
+        }
+    }
+
+    /// 跳过与插入之和最小的公共记录；范围内没有公共记录时返回整个范围
+    fn nearest_common(&mut self, old: usize, next: &[&[u8]]) -> (usize, usize) {
+        let next = &next[..within_window(next)];
+        let mut best = (self.advance(old), next.len());
+        let mut distance = usize::MAX;
+        for (added, record) in next.iter().enumerate() {
+            if added >= distance {
+                break;
+            }
+            let Some(skipped) = self
+                .positions
+                .get(record)
+                .and_then(|position| position.checked_sub(old))
+            else {
+                continue;
+            };
+            if skipped + added < distance {
+                distance = skipped + added;
+                best = (skipped, added);
+            }
+        }
+        best
+    }
+
+    /// 把范围推进到 `old` 之后，返回范围内的记录数
+    fn advance(&mut self, old: usize) -> usize {
+        let end = old + within_window(&self.base[old..]);
+        for position in self.indexed.max(old)..end {
+            let first = self
+                .positions
+                .entry(self.base[position])
+                .or_insert(position);
+            // 已经走过的位置不能再用，重复的记录改指向下一次出现
+            if *first < old {
+                *first = position;
+            }
+        }
+        self.indexed = self.indexed.max(end);
+        self.indexed - old
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(text: &str) -> Vec<u8> {
+        let mut output = vec![6];
+        output.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        output.extend_from_slice(text.as_bytes());
+        output
+    }
+
+    fn records<T: AsRef<str>>(items: &[T]) -> Vec<u8> {
+        items
+            .iter()
+            .flat_map(|item| record(item.as_ref()))
+            .collect()
+    }
+
+    fn patched(operations: &[(u64, &[&str])]) -> Vec<u8> {
+        let mut output = MAGIC.to_vec();
+        for (kind, items) in operations {
+            operation(&mut output, *kind, items.len());
+            if *kind == ADD {
+                output.extend(records(items));
+            }
+        }
+        output
+    }
+
+    /// 基线的条数由清单声明，这里按实际条数传入
+    fn applied(base: &[u8], patch: &[u8], maximum: usize) -> AppResult<Vec<u8>> {
+        apply(base, frames(base).unwrap().len() as u64, patch, maximum)
+    }
+
+    fn numbered(range: std::ops::Range<usize>) -> Vec<String> {
+        range.map(|index| format!("记录 {index}")).collect()
+    }
+
+    fn round_trip(base: &[String], next: &[String]) -> usize {
+        let (base, next) = (records(base), records(next));
+        let patch = diff(&base, &next, usize::MAX).unwrap().unwrap();
+        assert!(applied(&base, &patch, next.len()).unwrap() == next);
+        patch.len()
+    }
+
+    #[test]
+    fn small_edits_anywhere_produce_small_patches() {
+        let base = numbered(0..20_000);
+        assert_eq!(round_trip(&base, &base), MAGIC.len() + 3);
+
+        let mut edited = base.clone();
+        edited.insert(0, "新的最近播放".into());
+        edited[9_000] = "改过的统计".into();
+        edited.remove(15_000);
+        edited.push("末尾的新歌词".into());
+        assert!(round_trip(&base, &edited) < 200);
+
+        let mut moved = base.clone();
+        let song = moved.remove(10_000);
+        moved.insert(9_000, song);
+        assert!(round_trip(&base, &moved) < 100);
+
+        // 整段删除和整段插入都在前瞻范围内
+        let mut shifted = base.clone();
+        shifted.drain(500..4_000);
+        assert!(round_trip(&base, &shifted) < 50);
+        assert!(round_trip(&shifted, &base) < 80_000);
+    }
+
+    #[test]
+    fn unrelated_repeated_and_empty_streams_still_restore_exactly() {
+        let base = numbered(0..9_000);
+        round_trip(&base, &numbered(50_000..62_000));
+        round_trip(&base, &[]);
+        round_trip(&[], &base);
+        round_trip(&[], &[]);
+        let repeated: Vec<String> = "ABCABCX"
+            .repeat(1_000)
+            .chars()
+            .map(|letter| letter.to_string())
+            .collect();
+        let mut longer = vec!["B".to_string(), "C".into()];
+        longer.extend(repeated.iter().cloned());
+        round_trip(&repeated, &longer);
+        round_trip(&longer, &repeated);
+    }
+
+    #[test]
+    fn a_large_change_asks_for_a_new_base() {
+        let base = records(&numbered(0..100));
+        let next = records(&numbered(100..200));
+        assert!(diff(&base, &next, 500).unwrap().is_none());
+        let patch = diff(&base, &next, usize::MAX).unwrap().unwrap();
+        assert!(diff(&base, &next, patch.len()).unwrap().is_some());
+        assert!(diff(&base, &next, patch.len() - 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn adjacent_operations_of_one_kind_are_accepted() {
+        let base = records(&["一", "二", "三", "四"]);
+        let patch = patched(&[
+            (COPY, &["一"]),
+            (COPY, &["二"]),
+            (ADD, &["新"]),
+            (ADD, &["再新"]),
+            (SKIP, &["三"]),
+            (SKIP, &["四"]),
+        ]);
+        let expected = records(&["一", "二", "新", "再新"]);
+        assert!(applied(&base, &patch, expected.len()).unwrap() == expected);
+    }
+
+    #[test]
+    fn forged_patches_are_rejected() {
+        let base = records(&["一", "二"]);
+        let with = |raw: &[u8]| [MAGIC.as_slice(), raw].concat();
+        let copy_all = (2 << 2) as u8;
+        assert!(applied(&base, &with(&[copy_all]), base.len()).is_ok());
+        for wrong_count in [0, 1, 3] {
+            assert!(apply(&base, wrong_count, &with(&[copy_all]), base.len()).is_err());
+        }
+        for (name, patch) in [
+            ("magic", b"NPPTCH02\x08".to_vec()),
+            ("no magic", Vec::new()),
+            ("unused base", with(&[4])),
+            ("missing base", with(&[12])),
+            ("zero count", with(&[0, copy_all])),
+            ("unknown operation", with(&[copy_all, 7])),
+            ("noncanonical count", with(&[0x88, 0])),
+            ("truncated count", with(&[0x88])),
+            ("overflow", with(&[0xff; 11])),
+            ("missing record", with(&[copy_all, 6])),
+            ("truncated record", with(&[copy_all, 6, 6, 0, 0, 0, 9, 1])),
+            (
+                "negative record size",
+                with(&[copy_all, 6, 6, 0xff, 0xff, 0xff, 0xff]),
+            ),
+        ] {
+            assert!(applied(&base, &patch, 1 << 20).is_err(), "{name}");
+        }
+        assert!(applied(&base, &with(&[copy_all]), base.len() - 1).is_err());
+    }
+}
