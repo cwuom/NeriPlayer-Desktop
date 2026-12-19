@@ -1238,10 +1238,13 @@ fn encode_v4(data: &SyncData) -> WriteResult<EncodedDraft<'static>> {
         records: MAX_RECORDS,
         objects: wire::MAX_DECODED_OBJECTS,
     };
+    let mut bodies = HashSet::new();
+    let mut count =
+        |song: &mut Value| v5::count_bodies(song, &mut bodies, compact::MAX_POOL_BODIES);
     Ok(EncodedDraft::V4 {
         header: encode_header(data, &mut budget)?,
-        main: write_records(data, &mut budget, &mut |_| Ok(()))?,
-        legacy: write_legacy_records(data, &mut budget, &mut |_| Ok(()))?,
+        main: write_records(data, &mut budget, &mut count)?,
+        legacy: write_legacy_records(data, &mut budget, &mut count)?,
     })
 }
 

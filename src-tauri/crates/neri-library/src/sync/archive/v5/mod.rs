@@ -31,6 +31,7 @@ use wire::{invalid, ObjectBudget};
 
 mod lyrics;
 mod patch;
+pub(super) use lyrics::count_bodies;
 use lyrics::{has_lyric_text, LegacyLyrics, PoolReader, PoolWriter, RemotePool};
 
 const PROTOCOL: i32 = 5;
@@ -57,6 +58,8 @@ const MAX_EXPANDED_BYTES: usize = 512 * MIB as usize;
 const MAX_LEGACY_BYTES: i64 = 256 * MIB;
 const MAX_POOL_BYTES: i64 = 256 * MIB;
 const MAX_BODIES: i64 = 524_288;
+/// 手机最多读取 128 MiB 歌词正文（Android SyncArchiveExpandedLimits），写得更多手机就无法同步
+const SHARED_POOL_BYTES: usize = 128 * MIB as usize;
 
 /// 基线的分块至少这么大：块越小，歌名和封面地址越难共用压缩字典
 const BASE_CHUNK_BYTES: usize = MIB as usize;

@@ -248,6 +248,41 @@ fn lyric_versions_reset_and_utf16_ties_match_android_independent_of_input_order(
     }
 }
 
+/// 两端对同一组冲突必须选出同一首，否则会轮流用自己的结果覆盖对方
+#[test]
+fn song_conflicts_resolve_in_the_same_order_as_android() {
+    let song = SyncSong {
+        id: "1".into(),
+        album: "netease".into(),
+        sync_metadata_version: CURRENT_SYNC_METADATA_VERSION,
+        ..Default::default()
+    };
+    let named = |name: &str| SyncSong {
+        name: name.into(),
+        ..song.clone()
+    };
+    let romanized = |text: &str| SyncSong {
+        matched_romanized_lyric: Some(text.into()),
+        ..song.clone()
+    };
+    for (loser, winner) in [
+        (named("\u{10000}"), named("\u{e000}\u{e000}")),
+        (romanized("a"), romanized("b")),
+        (song.clone(), romanized("")),
+    ] {
+        let expected = canonical_payload_key(&winner);
+        assert!(expected >= canonical_payload_key(&loser));
+        for songs in [[&loser, &winner], [&winner, &loser]] {
+            let merged = merge_songs_with_deterministic_payload(
+                std::slice::from_ref(songs[0]),
+                std::slice::from_ref(songs[1]),
+            );
+            assert_eq!(merged.len(), 1);
+            assert_eq!(canonical_payload_key(&merged[0]), expected);
+        }
+    }
+}
+
 #[test]
 fn latest_lyric_survives_older_selected_display_metadata_and_registry_stays_minimal() {
     let mut local = sync_data(vec![playlist(vec![SyncSong {

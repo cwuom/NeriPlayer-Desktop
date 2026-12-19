@@ -9,7 +9,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::super::{compact, valid_hash, wire::invalid, ObjectRef, WriteError, WriteResult};
-use super::{PoolStream, MAX_BODIES, MAX_EXPANDED_BYTES, MAX_POOL_BYTES};
+use super::{PoolStream, MAX_BODIES, MAX_EXPANDED_BYTES, SHARED_POOL_BYTES};
 use neri_common::error::AppResult;
 
 const SHARED: char = '#';
@@ -27,10 +27,28 @@ const LYRIC_FIELDS: [&str; 6] = [
 ];
 
 /// 正文的内容哈希
-type Key = [u8; 32];
+pub(crate) type Key = [u8; 32];
 
 fn key_of(body: &[u8]) -> Key {
     Sha256::digest(body).into()
+}
+
+/// 统计不重复的歌词正文：V4 的正文池有条数上限，写入前就要知道对方读不读得回来
+pub(crate) fn count_bodies(
+    song: &Value,
+    seen: &mut HashSet<Key>,
+    maximum: usize,
+) -> WriteResult<()> {
+    for text in LYRIC_FIELDS
+        .iter()
+        .filter_map(|field| song[*field].as_str())
+    {
+        seen.insert(key_of(text.as_bytes()));
+    }
+    if seen.len() > maximum {
+        return Err(WriteError::Capacity);
+    }
+    Ok(())
 }
 
 /// 空文本和缺失是两种不同的歌词状态，空文本也算有歌词
@@ -231,7 +249,7 @@ impl<'a> PoolWriter<'a> {
         if !self.used.insert(key) {
             return Ok(false);
         }
-        if size > MAX_POOL_BYTES as usize - self.bytes || self.used.len() > MAX_BODIES as usize {
+        if size > SHARED_POOL_BYTES - self.bytes || self.used.len() > MAX_BODIES as usize {
             return Err(WriteError::Capacity);
         }
         self.bytes += size;
@@ -272,7 +290,7 @@ impl<'a> PoolWriter<'a> {
         wasteful.sort_by_key(|group| std::cmp::Reverse(dead(group)));
         let mut moved = HashSet::new();
         for group in wasteful {
-            if bytes <= MAX_POOL_BYTES as usize && bodies <= MAX_BODIES as usize {
+            if bytes <= SHARED_POOL_BYTES && bodies <= MAX_BODIES as usize {
                 break;
             }
             bytes -= dead(group);
@@ -363,4 +381,38 @@ fn grouped<'a>(bodies: impl Iterator<Item = &'a [u8]>) -> Vec<Vec<&'a [u8]>> {
         }
     }
     groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_distinct_bodies_count_towards_the_v4_pool() {
+        let mut seen = HashSet::new();
+        let song =
+            json!({"matchedLyric": "一", "originalLyric": "二", "matchedTranslatedLyric": null});
+        for _ in 0..3 {
+            assert!(count_bodies(&song, &mut seen, 2).is_ok());
+        }
+        assert!(matches!(
+            count_bodies(&json!({"originalLyric": "三"}), &mut seen, 2),
+            Err(WriteError::Capacity)
+        ));
+    }
+
+    /// 读取时仍接受 256 MiB，写入只到手机读得了的 128 MiB
+    #[test]
+    fn the_pool_never_outgrows_what_a_phone_can_read() {
+        let remote = RemotePool::default();
+        let mut pool = PoolWriter::new(&remote);
+        pool.bytes = SHARED_POOL_BYTES - 3;
+        assert!(pool.share(&mut json!({"matchedLyric": "歌"})).is_ok());
+        assert!(pool.share(&mut json!({"originalLyric": "歌"})).is_ok());
+        assert!(matches!(
+            pool.share(&mut json!({"matchedLyric": "词"})),
+            Err(WriteError::Capacity)
+        ));
+    }
 }

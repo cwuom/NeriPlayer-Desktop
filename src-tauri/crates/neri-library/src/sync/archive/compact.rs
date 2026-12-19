@@ -7,7 +7,7 @@ const BLOCK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PART_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FIELDS: usize = 262_144;
 const MAX_ROWS: usize = 32_768;
-const MAX_POOL_BODIES: usize = 131_072;
+pub(super) const MAX_POOL_BODIES: usize = 131_072;
 /// 一组正文的上限，与 Android SyncLyricBodyWire 一致
 const GROUP_BYTES: usize = 4 * 1024 * 1024;
 const GROUP_BODIES: usize = 4096;
