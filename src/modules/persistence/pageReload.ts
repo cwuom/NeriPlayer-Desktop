@@ -55,13 +55,9 @@ export function savePageReload(session: PageReloadSession, storage: StorageLike 
   store({ ...session, snapshot: stopOnly, playbackState: null }, storage)
 }
 
-/** 取出即删除：同一份会话只接回一次 */
-function takePageReload(storage: StorageLike): PageReloadSession | null {
+function readPageReload(storage: StorageLike): PageReloadSession | null {
   try {
-    const raw = storage.getItem(PAGE_RELOAD_KEY)
-    if (raw === null) return null
-    storage.removeItem(PAGE_RELOAD_KEY)
-    const session = JSON.parse(raw) as PageReloadSession | null
+    const session = JSON.parse(storage.getItem(PAGE_RELOAD_KEY) ?? 'null') as PageReloadSession | null
     return session?.snapshot?.playback ? session : null
   } catch (error) {
     log.warn('could not read the playback session kept before the reload:', error)
@@ -88,9 +84,13 @@ function listenedSince(snapshot: TrayWindowSnapshot, engine: EngineState): numbe
   return Math.min(Math.round(advanced / Math.max(0.1, engine.speed)), elapsed)
 }
 
-/** 启动快照取回之后、创建 store 之前调用；原生端从托盘重建页面时带着自己的会话，以它为准 */
+/**
+ * 启动快照取回之后、创建 store 之前调用；原生端从托盘重建页面时带着自己的会话，以它为准。
+ * 这里不删除会话：页面还没挂载就又被刷新时，下一个页面要靠同一份再接一次。
+ * 接回按播放代际核对、统计按编号去重，重复接不会出错
+ */
 export async function adoptPageReload(storage: StorageLike = globalThis.sessionStorage): Promise<void> {
-  const session = takePageReload(storage)
+  const session = readPageReload(storage)
   if (!session) return
   const engine = await readEngine()
   const userData = preloadedUserData()
@@ -109,5 +109,14 @@ export async function adoptPageReload(storage: StorageLike = globalThis.sessionS
     elapsedMs: listenedSince(snapshot, engine),
     hidden: false,
     pageReload: { pendingStats },
+  }
+}
+
+/** 播放器和统计都已接手、离页保存也装好之后调用；此后再刷新由这个页面重新交出会话 */
+export function finishPageReload(storage: StorageLike = globalThis.sessionStorage) {
+  try {
+    storage.removeItem(PAGE_RELOAD_KEY)
+  } catch (error) {
+    log.warn('could not drop the playback session kept before the reload:', error)
   }
 }

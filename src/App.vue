@@ -19,7 +19,7 @@ import { installTrackMoodRecognition } from '@/integrations/trackMood'
 import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
-import { savePageReload } from '@/modules/persistence/pageReload'
+import { finishPageReload, savePageReload } from '@/modules/persistence/pageReload'
 import { preloadedUserData } from '@/modules/persistence/userData'
 import { trayPlayHistoryResumeMs } from '@/modules/playback/playerState'
 import { AutoSyncTimers, type AutoSyncTimer } from '@/modules/sync/autoSyncTimers'
@@ -500,6 +500,7 @@ onMounted(async () => {
   window.addEventListener('pagehide', handleBeforeUnload)
   // 播放统计和媒体键在首曲之前接入，托盘也可以启动刚恢复的队列
   usePlaybackStatsStore().attach(trayRestore)
+  finishPageReload()
   uninstallPlayHistorySync = installPlatformPlayHistorySync(
     trayPlayHistoryResumeMs(trayRestore, player.loadedPlaybackTrackKey),
   )

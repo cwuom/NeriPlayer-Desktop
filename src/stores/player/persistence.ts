@@ -27,8 +27,10 @@ const uiLog = createLogger('playback-ui')
 // 状态持久化：正常运行写用户数据库，浏览器开发模式退回 localStorage
 const PLAYER_STATE_KEY = LEGACY_PLAYER_STATE_KEY
 let _persistDebounceTimer: ReturnType<typeof setTimeout> | null = null
-// 上次成功落库的队列序列化结果；队列不变时只更新播放状态行
+// 数据库里确定存着的队列（序列化结果）；队列不变时只更新播放状态行。
+// 有队列正在写、或写失败时为 null：那时不知道库里会是哪一份，不能省略队列
 let _lastPersistedQueueJson: string | null = null
+let _queueWriteSequence = 0
 let _progressPersistTime = 0
 const PERSIST_DEBOUNCE_MS = 250
 const PROGRESS_PERSIST_INTERVAL_MS = 15000
@@ -92,9 +94,15 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
 
   async function persistPlayerStateToDatabase() {
     const { state, queueJson, queueUnchanged } = unsavedPlayerState()
+    if (!queueUnchanged) {
+      _queueWriteSequence++
+      _lastPersistedQueueJson = null
+    }
+    const queueWrite = _queueWriteSequence
     try {
       await persistUserData('save_playback_state', { state })
-      _lastPersistedQueueJson = queueJson
+      // 写入按顺序落库，之后又写了别的队列时以最后那次为准
+      if (queueWrite === _queueWriteSequence) _lastPersistedQueueJson = queueJson
       finishLegacyPlayerStateCleanup()
       uiLog.info('state persisted', {
         queueSize: queue.value.length,

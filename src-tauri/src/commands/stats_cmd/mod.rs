@@ -54,6 +54,16 @@ pub struct PlaybackSessionInput {
     /// 页面给每次上报的编号。离页时没等到确认的会由重新加载的页面原样重发
     #[serde(default)]
     pub receipt: Option<String>,
+    /// 这段收听结算的时刻（Unix 毫秒），只有重发的才带
+    #[serde(default)]
+    pub settled_at_ms: Option<i64>,
+}
+
+/// 重发的收听结算在清除统计之前：再入账会把用户清掉的记录写回来，还会同步到其他设备
+fn settled_before_clear(input: &PlaybackSessionInput, cleared_at: i64) -> bool {
+    input
+        .settled_at_ms
+        .is_some_and(|settled_at| settled_at <= cleared_at)
 }
 
 /// 计入播放的本地歌单 id（对齐 Android countedLocalPlaylistId：只有算一次播放时才计歌单）
@@ -139,8 +149,10 @@ pub async fn record_playback_session(
     let played_at = now_ms();
     {
         let mut store = state.stats.lock();
-        store.record(&to_session(&session), &device_id, played_at);
-        stats::save(&store);
+        if !settled_before_clear(&session, store.cleared_at) {
+            store.record(&to_session(&session), &device_id, played_at);
+            stats::save(&store);
+        }
     }
     let playlists = counted_local_playlist_id(&session).into_iter().collect();
     record_local_playlist_plays(device_id, playlists, played_at).await;
@@ -367,6 +379,30 @@ mod tests {
         assert_eq!(session.play_count_increment, 1);
         assert_eq!(session.duration_ms, 200_000);
         assert_eq!(session.media_uri, None, "在线歌曲不记录播放地址");
+    }
+
+    /// 重发的收听可能在别的设备清除统计、同步过来之后才第一次送达
+    #[test]
+    fn resent_session_does_not_bring_back_cleared_stats() {
+        let input = |settled_at: Option<i64>| -> PlaybackSessionInput {
+            serde_json::from_value(serde_json::json!({
+                "track": {
+                    "id": "netease:1", "title": "Song", "artist": "Artist", "album": "",
+                    "duration_ms": 200_000, "cover_url": null, "url": "", "source": "netease",
+                },
+                "listenedMs": 15_000,
+                "playCountIncrement": 1,
+                "receipt": "r-1",
+                "settledAtMs": settled_at,
+            }))
+            .unwrap()
+        };
+        assert!(settled_before_clear(&input(Some(1_000)), 1_000));
+        assert!(!settled_before_clear(&input(Some(1_001)), 1_000));
+        assert!(
+            !settled_before_clear(&input(None), i64::MAX),
+            "正常上报的收听不受其他设备的时钟影响"
+        );
     }
 
     #[test]

@@ -59,6 +59,8 @@ export interface PlaybackSessionInput {
   localPlaylistId: string | null
   /** 每次上报的编号：页面离开时没等到确认的会重发，原生端据此只入账一次 */
   receipt: string
+  /** 结算的时刻（Unix 毫秒），只有重发的才带：期间统计被清除过的话，这段不再入账 */
+  settledAtMs?: number
 }
 
 export interface TrayRestore {

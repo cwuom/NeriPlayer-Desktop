@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrayWindowSnapshot } from '@/modules/playback/playerState'
-import { adoptPageReload, savePageReload, type PageReloadSession } from '@/modules/persistence/pageReload'
+import { adoptPageReload, finishPageReload, savePageReload, type PageReloadSession } from '@/modules/persistence/pageReload'
 import type { UserDataSnapshot } from '@/modules/persistence/userData'
 
 const invoke = vi.hoisted(() => vi.fn())
@@ -50,7 +50,7 @@ describe('page reload hand-off', () => {
 
   afterEach(() => vi.useRealTimers())
 
-  it('restores the saved session with the engine state, once', async () => {
+  it('restores the saved session with the engine state until a page has taken it over', async () => {
     invoke.mockResolvedValue(engine())
     savePageReload(session, storage)
 
@@ -59,8 +59,12 @@ describe('page reload hand-off', () => {
       isPlaying: true, ended: false, elapsedMs: 900, hidden: false, pageReload: { pendingStats },
     })
     expect(invoke).toHaveBeenCalledWith('get_player_state')
+
+    // 还没挂载就又被刷新：下一个页面照样接得回
+    expect(await restored()).toMatchObject({ snapshot, loadedGeneration: 7, pageReload: { pendingStats } })
+    finishPageReload(storage)
     expect(await restored()).toBeUndefined()
-    expect(invoke).toHaveBeenCalledOnce()
+    expect(invoke).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -108,20 +112,18 @@ describe('page reload hand-off', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 
-  it('prefers the session kept by the native tray and still drops its own', async () => {
+  it('prefers the session kept by the native tray', async () => {
     invoke.mockResolvedValue(engine())
     savePageReload(session, storage)
     const fromTray = { hidden: true } as UserDataSnapshot['trayRestore']
     userData.current = { trayRestore: fromTray }
     await adoptPageReload(storage)
     expect(userData.current.trayRestore).toBe(fromTray)
-    expect(storage.values.size).toBe(0)
   })
 
-  it.each(['{broken', 'null', '{}'])('drops an unusable record: %s', async (raw) => {
+  it.each(['{broken', 'null', '{}'])('ignores an unusable record: %s', async (raw) => {
     storage.setItem(KEY, raw)
     expect(await restored()).toBeUndefined()
-    expect(storage.values.size).toBe(0)
     expect(invoke).not.toHaveBeenCalled()
   })
 
@@ -131,6 +133,7 @@ describe('page reload hand-off', () => {
 
     const blocked = { ...storage, getItem: () => { throw new Error('blocked') } }
     await expect(adoptPageReload(blocked)).resolves.toBeUndefined()
+    expect(() => finishPageReload({ ...storage, removeItem: () => { throw new Error('blocked') } })).not.toThrow()
 
     userData.current = null
     invoke.mockResolvedValue(engine())

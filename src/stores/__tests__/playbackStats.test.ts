@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
+import type { TrayRestore } from '@/modules/playback/playerState'
 import type { TrackInfo } from '@/types/track'
 import { usePlaybackStatsStore, type StatsSummary } from '@/stores/playbackStats'
 import { createInvokeRouter, deferred, flushPromises, type Deferred } from './storeTestUtils'
@@ -362,6 +363,29 @@ describe('playbackStats store', () => {
       await update(state => { state.isPlaying = false })
       expect(sessions).toHaveLength(3)
       expect(router.callsOf('get_playback_stats_overview')).toHaveLength(2)
+    })
+
+    // 暂停时刷新统计页：之后没有新的收听来触发刷新，重发的那段入账后要自己更新
+    it('shows the listening resent after a reload, keeping when it was settled', async () => {
+      const resent = {
+        track: {}, listenedMs: 900, playCountIncrement: 1, localPlaylistId: null, receipt: 'old-1', settledAtMs: 1_000,
+      }
+      const delivery: Deferred<null> = deferred<null>()
+      router.set('record_playback_session', () => delivery.promise)
+      router.on('get_playback_stats_overview', () => [summary('all', 0)], () => [summary('all', 1)])
+      const stats = usePlaybackStatsStore()
+      const stopLive = stats.watchLive()
+      stats.attach({ snapshot: { playback: {} }, pageReload: { pendingStats: [resent] } } as unknown as TrayRestore)
+      await flushPromises()
+      expect(stats.summaries.all.totalPlayCount).toBe(0)
+      // 再次刷新时仍按最初结算的时刻重发
+      expect(stats.unconfirmedSessions()).toEqual([resent])
+
+      delivery.resolve(null)
+      await flushPromises()
+      expect(stats.summaries.all.totalPlayCount).toBe(1)
+      expect(stats.unconfirmedSessions()).toEqual([])
+      stopLive()
     })
 
     it('does not reread the stats when a write failed', async () => {

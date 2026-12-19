@@ -143,22 +143,38 @@ function track(id: string): TrackInfo {
 /** 离页时发出的写入：照常确认、送达但页面等不到确认、根本没送达 */
 type UnloadWrites = 'confirmed' | 'unconfirmed' | 'lost'
 
+interface ReloadOptions {
+  writes?: UnloadWrites
+  /** 离开到新页面开始启动之间的时间 */
+  loadingMs?: number
+  /** 新页面读到会话、还没挂载就又被刷新 */
+  interrupted?: boolean
+}
+
+interface Page {
+  player: ReturnType<typeof import('@/stores/player').usePlayerStore>
+  stats: ReturnType<typeof import('@/stores/playbackStats').usePlaybackStatsStore>
+  joinOnlineRoom: () => Promise<void>
+  reload: (options?: ReloadOptions) => Promise<Page>
+}
+
 describe('listening statistics and reloads with the real stores', () => {
   let engine: Engine
   let scope: EffectScope | undefined
   let ticker: ReturnType<typeof setInterval>
 
   /** 与 main.ts、App.vue 相同的启动顺序 */
-  async function openPage(crossfade: boolean) {
+  async function openPage(crossfade: boolean, interrupted = false): Promise<Page> {
     vi.resetModules()
     host.listeners.clear()
     const { preloadUserData, preloadedUserData } = await import('@/modules/persistence/userData')
-    const { adoptPageReload, savePageReload } = await import('@/modules/persistence/pageReload')
+    const { adoptPageReload, finishPageReload, savePageReload } = await import('@/modules/persistence/pageReload')
     const { useSettingsStore } = await import('@/stores/settings')
     const { usePlayerStore } = await import('@/stores/player')
     const { usePlaybackStatsStore } = await import('@/stores/playbackStats')
     const { useLightweightMode } = await import('@/integrations/lightweightMode')
     if (await preloadUserData()) await adoptPageReload()
+    if (interrupted) return openPage(crossfade)
     setActivePinia(createPinia())
     useSettingsStore().crossfadeNext = crossfade
     const player = usePlayerStore()
@@ -169,6 +185,7 @@ describe('listening statistics and reloads with the real stores', () => {
       syncDeadlines: () => ({}), playHistoryNeedsPage: () => false,
     }))!
     stats.attach(preloadedUserData()?.trayRestore)
+    finishPageReload()
     player.initEvents()
     await vi.advanceTimersByTimeAsync(0)
 
@@ -179,7 +196,7 @@ describe('listening statistics and reloads with the real stores', () => {
         const { useListenTogetherStore } = await import('@/stores/listenTogether')
         useListenTogetherStore().roomId = 'room'
       },
-      async reload({ writes = 'confirmed', loadingMs = 0 }: { writes?: UnloadWrites; loadingMs?: number } = {}) {
+      async reload({ writes = 'confirmed', loadingMs = 0, interrupted = false }: ReloadOptions = {}) {
         if (writes !== 'confirmed') {
           host.invoke = (command, args) => {
             if (writes === 'unconfirmed') void engine.invoke(command, args)
@@ -196,7 +213,7 @@ describe('listening statistics and reloads with the real stores', () => {
         host.listeners.clear()
         host.invoke = (command, args) => engine.invoke(command, args)
         await vi.advanceTimersByTimeAsync(loadingMs)
-        return openPage(crossfade)
+        return openPage(crossfade, interrupted)
       },
     }
   }
@@ -277,6 +294,80 @@ describe('listening statistics and reloads with the real stores', () => {
     await vi.advanceTimersByTimeAsync(TRACK_MS)
     expect(player.currentTrack?.id).toBe('local:c')
     expect(engine.playing).toBe(true)
+  })
+
+  it('hands the session on when the page is reloaded again before it mounted', async () => {
+    const first = await openPage(false)
+    await first.player.playAll([track('a'), track('b')])
+    await vi.advanceTimersByTimeAsync(40_000)
+
+    const { player } = await first.reload({ writes: 'lost', interrupted: true })
+    expect(player.isPlaying).toBe(true)
+    await vi.advanceTimersByTimeAsync(TRACK_MS)
+    expect(player.currentTrack?.id).toBe('local:b')
+    const { listenedMs, plays } = engine.heard('local:a')
+    expect(plays).toBe(1)
+    expect(Math.abs(listenedMs - TRACK_MS)).toBeLessThan(1_000)
+  })
+
+  describe('when an edited queue is still being written as it is changed back', () => {
+    const ids = (queue: unknown) => (queue as TrackInfo[]).map(item => item.id)
+    let landed: Array<() => void>
+
+    /** 已保存 [a, b]，[a, c, b] 正在写，界面上又改回 [a, b] */
+    async function editAndRevert(confirmWrites: boolean) {
+      const page = await openPage(false)
+      await page.player.playAll([track('a'), track('b')])
+      await vi.advanceTimersByTimeAsync(5_000)
+      landed = []
+      host.invoke = (command, args) => command !== 'save_playback_state'
+        ? engine.invoke(command, args)
+        : new Promise((resolve) => {
+            landed.push(() => {
+              const written = engine.invoke(command, args)
+              if (confirmWrites) resolve(written)
+            })
+          })
+      page.player.addToQueueNext(track('c'))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(landed).toHaveLength(1)
+      page.player.removeFromQueue(1)
+      expect(ids(page.player.queue)).toEqual(['local:a', 'local:b'])
+      return page
+    }
+
+    it('reopens with the queue on screen, not the one written last', async () => {
+      const page = await editAndRevert(false)
+      setTimeout(() => landed[0](), 100)
+      const { player } = await page.reload({ writes: 'lost', loadingMs: 500 })
+      expect(ids(engine.playbackState?.queue)).toEqual(['local:a', 'local:c', 'local:b'])
+      expect(ids(player.queue)).toEqual(['local:a', 'local:b'])
+    })
+
+    it('ends up with the queue on screen in the database', async () => {
+      await editAndRevert(true)
+      await vi.advanceTimersByTimeAsync(500)
+      landed[0]()
+      await vi.advanceTimersByTimeAsync(0)
+      landed[1]()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(ids(engine.playbackState?.queue)).toEqual(['local:a', 'local:b'])
+    })
+
+    it('does not take an older write for the latest one', async () => {
+      const { player } = await editAndRevert(true)
+      await vi.advanceTimersByTimeAsync(500)
+      // [a, c, b] 写完、[a, b] 还在写，这时又改成 [a, c, b]：它不在库里，要重新写一遍
+      landed[0]()
+      await vi.advanceTimersByTimeAsync(0)
+      player.addToQueueNext(track('c'))
+      await vi.advanceTimersByTimeAsync(500)
+      landed[1]()
+      await vi.advanceTimersByTimeAsync(0)
+      landed[2]()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(ids(engine.playbackState?.queue)).toEqual(['local:a', 'local:c', 'local:b'])
+    })
   })
 
   it('keeps the listening up to the end of a track that finished while the page was loading', async () => {

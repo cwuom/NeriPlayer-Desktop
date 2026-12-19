@@ -86,7 +86,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
   /** 返回是否已入库 */
   async function send(session: PlaybackSessionInput): Promise<boolean> {
-    unconfirmed.set(session.receipt, session)
+    unconfirmed.set(session.receipt, { settledAtMs: Date.now(), ...session })
     try {
       await invoke('record_playback_session', { session })
       return true
@@ -99,9 +99,13 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     }
   }
 
-  async function record(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null): Promise<boolean> {
-    if (!snapshot) return false
-    return send({
+  /** 上报一段收听，入账后更新打开着的统计页 */
+  async function sendLive(session: PlaybackSessionInput) {
+    if (await send(session) && liveViews > 0) void refresh()
+  }
+
+  function toSession(snapshot: PlaybackStatsSnapshot<TrackedPlayback>): PlaybackSessionInput {
+    return {
       // 后端 TrackInfo 是 snake_case 且 duration_ms/url 必填，
       // 直接传前端 camelCase TrackInfo 会反序列化失败被静默吞掉，
       // 必须走 toBackendTrack 转换（与 update_playlist_track 同一约定）
@@ -110,11 +114,11 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
       playCountIncrement: snapshot.playCountIncrement,
       localPlaylistId: snapshot.track.localPlaylistId,
       receipt: `${receiptPrefix}-${++receiptSequence}`,
-    })
+    }
   }
 
   async function submit(snapshot: PlaybackStatsSnapshot<TrackedPlayback> | null) {
-    if (await record(snapshot) && liveViews > 0) void refresh()
+    if (snapshot) await sendLive(toSession(snapshot))
   }
 
   function toTracked(track: TrackInfo | null): TrackedPlayback | null {
@@ -160,7 +164,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     ))
 
     // 旧页面把这几段标成了已结算，没等到确认就离开了；已经入账的由原生端按编号跳过
-    for (const session of restore?.pageReload?.pendingStats ?? []) void send(session)
+    for (const session of restore?.pageReload?.pendingStats ?? []) void sendLive(session)
 
     if (restore && player.loadedPlaybackTrackKey && player.loadedPlaybackTrackKey === restore.snapshot.playback.trackKey) {
       tracker.resumeFromTray(restore.snapshot.msUntilPlayCount, restore.elapsedMs)
@@ -227,7 +231,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
   /// 立刻结算当前收听并刷新，进统计页时调用，避免刚听的歌不计数
   async function flushAndRefresh() {
-    await record(tracker.flushPeriodic())
+    const snapshot = tracker.flushPeriodic()
+    if (snapshot) await send(toSession(snapshot))
     await refresh()
   }
 
