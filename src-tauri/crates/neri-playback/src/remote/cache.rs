@@ -782,7 +782,8 @@ fn cache_file_digest(path: &Path) -> Option<&str> {
     (digest.bytes().all(|value| value.is_ascii_hexdigit())).then_some(digest)
 }
 
-pub(super) fn contiguous_cached_end(inner: &RemoteAudioInner, pos: u64) -> u64 {
+/// 内存和磁盘里已有的区间，未排序
+pub(super) fn cached_ranges(inner: &RemoteAudioInner) -> Vec<CachedRange> {
     let mut ranges = Vec::new();
     if let Ok(cache) = inner.cache.lock() {
         ranges.extend(cache.iter().map(|segment| CachedRange {
@@ -793,19 +794,51 @@ pub(super) fn contiguous_cached_end(inner: &RemoteAudioInner, pos: u64) -> u64 {
     if let Ok(disk_ranges) = inner.disk_ranges.lock() {
         ranges.extend(disk_ranges.iter().copied());
     }
-    ranges.sort_by_key(|range| range.start);
+    ranges
+}
 
-    let mut end = pos.min(inner.total_len);
-    for range in ranges {
-        if range.end <= end {
-            continue;
-        }
-        if range.start > end {
-            break;
-        }
-        end = range.end.min(inner.total_len);
+pub(super) fn contiguous_cached_end(inner: &RemoteAudioInner, pos: u64) -> u64 {
+    let pos = pos.min(inner.total_len);
+    first_gap(cached_ranges(inner), pos, inner.total_len)
+        .map_or(inner.total_len, |(gap_start, _)| gap_start)
+}
+
+/// 把在途请求刚收到的一段接进内存缓存，解码线程马上就能读到。
+/// `segment` 是这次请求自己的缓存段起点，首次写入时新建；这段数据已经有了就跳过
+pub(super) fn append_to_cache(
+    inner: &RemoteAudioInner,
+    segment: &mut Option<u64>,
+    position: u64,
+    chunk: &[u8],
+    expected_len: usize,
+) {
+    if chunk.is_empty() {
+        return;
     }
-    end
+    let Ok(mut cache) = inner.cache.lock() else {
+        return;
+    };
+    let own = cache.iter_mut().find(|candidate| {
+        Some(candidate.start) == *segment
+            && candidate.start + candidate.data.len() as u64 == position
+    });
+    if let Some(own) = own {
+        own.data.extend_from_slice(chunk);
+        return;
+    }
+    if cache_contains_position(&cache, position) {
+        *segment = None;
+        return;
+    }
+    let mut data = Vec::with_capacity(expected_len.max(chunk.len()));
+    data.extend_from_slice(chunk);
+    cache.push(CachedSegment {
+        start: position,
+        data,
+    });
+    cache.sort_by_key(|candidate| candidate.start);
+    trim_cache(inner, &mut cache, cache_center(inner, position));
+    *segment = Some(position);
 }
 
 pub(super) fn write_disk_range(inner: &RemoteAudioInner, start: u64, data: &[u8]) {

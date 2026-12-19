@@ -1,4 +1,4 @@
-//! 顺序预取窗口规划、预取流水线与在途请求登记
+//! 预取窗口规划、并发 lane 调度与在途请求登记
 
 use super::*;
 
@@ -48,28 +48,17 @@ fn estimated_buffer_bytes(
     estimated.clamp(min_bytes, max_bytes).min(total_len)
 }
 
-pub(super) fn prefetch_plan(
+/// 读头前的连续缓冲降到低水位、窗口里还有没下完的部分时才需要补
+pub(super) fn needs_prefetch(
     read_pos: u64,
     cached_end: u64,
     total_len: u64,
     window: PrefetchWindow,
-) -> Option<PrefetchPlan> {
+) -> bool {
     let read_pos = read_pos.min(total_len);
-    if read_pos >= total_len {
-        return None;
-    }
-
     let cached_end = cached_end.clamp(read_pos, total_len);
-    let buffered_bytes = cached_end.saturating_sub(read_pos);
-    if buffered_bytes > window.low_water_bytes {
-        return None;
-    }
-
     let target_end = read_pos.saturating_add(window.target_bytes).min(total_len);
-    (cached_end < target_end).then_some(PrefetchPlan {
-        start: cached_end,
-        target_end,
-    })
+    cached_end - read_pos <= window.low_water_bytes && cached_end < target_end
 }
 
 pub(super) fn replenish_prefetch_window(inner: &Arc<RemoteAudioInner>, read_pos: u64) {
@@ -85,189 +74,251 @@ pub(super) fn replenish_prefetch_window(inner: &Arc<RemoteAudioInner>, read_pos:
         try_mark_disk_cache_ready(inner);
         return;
     }
-
-    let Some(plan) = prefetch_plan(read_pos, cached_end, inner.total_len, inner.prefetch_window)
-    else {
-        return;
-    };
-    spawn_prefetch_sequence(inner.clone(), plan);
-}
-
-fn spawn_prefetch_sequence(inner: Arc<RemoteAudioInner>, plan: PrefetchPlan) {
-    // 先占首块：既是 0 号 lane 的首个任务，也天然拒绝重复提交的整段预取
-    let Some((first_start, first_end, first_entry)) = claim_prefetch_sequence_start(&inner, plan)
-    else {
-        return;
-    };
-    let epoch = inner.prefetch_epoch.load(Ordering::Acquire);
-    // 共享游标：各 lane 从这里领取下一块起点，构成并发流水线，
-    // 掩盖单请求往返延迟（串行 256KB 块的有效吞吐在慢链路上低于码率）
-    let cursor = Arc::new(AtomicU64::new(first_end.saturating_add(1)));
-    let stop = Arc::new(AtomicBool::new(false));
-    // 慢网降并发：EWMA 低于码率时单流都喂不饱，多 lane 只会挤占需求读带宽
-    let lanes = prefetch_lane_count(inner.throughput_bps(), inner.bitrate_bps);
-    for lane in 0..lanes {
-        let preclaimed = (lane == 0).then(|| (first_start, first_end, Arc::clone(&first_entry)));
-        let inner = Arc::clone(&inner);
-        let cursor = Arc::clone(&cursor);
-        let stop = Arc::clone(&stop);
-        crate::runtime::spawn(async move {
-            prefetch_lane(inner, plan, epoch, cursor, stop, preclaimed).await;
-        });
+    if needs_prefetch(read_pos, cached_end, inner.total_len, inner.prefetch_window) {
+        spawn_prefetch_lanes(inner);
     }
 }
 
-/// 当前预取块大小：按近期吞吐自适应（8s 可完成），无样本时用 512KB 默认
-fn current_prefetch_block_bytes(inner: &RemoteAudioInner) -> u64 {
+/// 把 lane 补到当前吞吐需要的条数。先领到块再起任务：窗口里没有空档时不空起 lane
+fn spawn_prefetch_lanes(inner: &Arc<RemoteAudioInner>) {
+    let epoch = inner.prefetch_epoch.load(Ordering::Acquire);
+    let lanes = prefetch_lane_count(inner.throughput_bps(), inner.bitrate_bps);
+    while let Some(slot) = PrefetchLaneSlot::acquire(inner, epoch, lanes) {
+        let Some(block) = claim_next_prefetch_block(inner) else {
+            break;
+        };
+        crate::runtime::spawn(prefetch_lane(slot, block));
+    }
+}
+
+/// 在跑的预取 lane 计数
+#[derive(Default)]
+pub(super) struct PrefetchLanes {
+    epoch: u64,
+    active: usize,
+    /// 有 lane 失败：其余 lane 做完手上的块就停，等全部退出后由下一次读重新发起，
+    /// 远端不可用时不会每条 lane 各自反复重试
+    halted: bool,
+}
+
+/// 一条 lane 的名额，退出时归还。seek 换代后旧 lane 不再占新一代的名额
+struct PrefetchLaneSlot {
+    inner: Arc<RemoteAudioInner>,
+    epoch: u64,
+}
+
+impl PrefetchLaneSlot {
+    fn acquire(inner: &Arc<RemoteAudioInner>, epoch: u64, max: usize) -> Option<Self> {
+        let mut lanes = inner.prefetch_lanes.lock().ok()?;
+        if lanes.epoch > epoch {
+            return None;
+        }
+        if lanes.epoch < epoch || lanes.active == 0 {
+            *lanes = PrefetchLanes {
+                epoch,
+                ..PrefetchLanes::default()
+            };
+        }
+        if lanes.halted || lanes.active >= max {
+            return None;
+        }
+        lanes.active += 1;
+        Some(Self {
+            inner: Arc::clone(inner),
+            epoch,
+        })
+    }
+
+    fn halt(&self) {
+        if let Ok(mut lanes) = self.inner.prefetch_lanes.lock() {
+            if lanes.epoch == self.epoch {
+                lanes.halted = true;
+            }
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.inner.playback_cancelled()
+            || self.inner.remote_forbidden.load(Ordering::Acquire)
+            || self.inner.prefetch_epoch.load(Ordering::Acquire) != self.epoch
+            || self
+                .inner
+                .prefetch_lanes
+                .lock()
+                .is_ok_and(|lanes| lanes.epoch == self.epoch && lanes.halted)
+    }
+}
+
+impl Drop for PrefetchLaneSlot {
+    fn drop(&mut self) {
+        if let Ok(mut lanes) = self.inner.prefetch_lanes.lock() {
+            if lanes.epoch == self.epoch {
+                lanes.active = lanes.active.saturating_sub(1);
+            }
+        }
+    }
+}
+
+/// 已登记为在途、等着拉取的一块 [start, end]
+pub(super) struct ClaimedBlock {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) entry: Arc<InflightFetch>,
+}
+
+/// 预取块大小：按近期吞吐自适应，无样本时用 512KB 默认。
+/// 快要读到的部分切小：并发的几块各自从头往后到，块越大，读头越要干等自己那块
+fn prefetch_block_bytes(inner: &RemoteAudioInner, distance: u64) -> u64 {
+    let fill_secs = if distance < inner.prefetch_window.low_water_bytes / 2 {
+        REMOTE_URGENT_FILL_TARGET_SECS
+    } else {
+        REMOTE_BLOCK_FILL_TARGET_SECS
+    };
     inner.capped_block_bytes(adaptive_block_bytes(
         inner.throughput_bps(),
         REMOTE_PREFETCH_BLOCK_BYTES,
         REMOTE_ADAPTIVE_MAX_BLOCK_BYTES,
+        fill_secs,
     ))
 }
 
-/// 预取块长度：夹到窗口/文件边界
-fn prefetch_block_len(block: u64, start: u64, limit: u64) -> u64 {
-    block.min(limit.saturating_sub(start))
-}
-
-/// 从共享游标领取下一块 [start, end]。块大小逐次按最新吞吐估计计算，
-/// CAS 推进游标保证变长块之间无空洞、无重叠
-fn take_prefetch_block(cursor: &AtomicU64, limit: u64, block: u64) -> Option<(u64, u64)> {
-    loop {
-        let start = cursor.load(Ordering::Acquire);
-        if start >= limit {
-            return None;
-        }
-        let len = prefetch_block_len(block, start, limit);
-        if len == 0 {
-            return None;
-        }
-        if cursor
-            .compare_exchange(start, start + len, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            return Some((start, start + len - 1));
-        }
-    }
-}
-
-/// 单条预取 lane：从共享游标领块 → 登记在途 → 拉取 → 入缓存 → 发布。
-/// 出错/短响应/换代即停整条流水线，空洞由下一轮 replenish 从
-/// contiguous_cached_end 重新规划补齐
-async fn prefetch_lane(
-    inner: Arc<RemoteAudioInner>,
-    plan: PrefetchPlan,
-    epoch: u64,
-    cursor: Arc<AtomicU64>,
-    stop: Arc<AtomicBool>,
-    preclaimed: Option<(u64, u64, Arc<InflightFetch>)>,
-) {
-    let limit = plan.target_end.min(inner.total_len);
-    let mut pending = preclaimed;
-    loop {
-        let lane_cancelled = || {
-            stop.load(Ordering::Acquire)
-                || inner.playback_cancelled()
-                || inner.prefetch_epoch.load(Ordering::Acquire) != epoch
-        };
-        let (start, end, entry) = match pending.take() {
-            Some(next) => next,
-            None => {
-                // 需求读优先：解码线程正亲自拉块时暂缓开新请求，
-                // 已在途的请求继续跑完，只是不再抢新带宽
-                while inner.demand_fetches.load(Ordering::Acquire) > 0 && !lane_cancelled() {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                if lane_cancelled() {
-                    break;
-                }
-                // 每块领取时都按最新吞吐估计选块：慢网自动缩小、快网恢复大块
-                let block = current_prefetch_block_bytes(&inner);
-                let Some((start, end)) = take_prefetch_block(&cursor, limit, block) else {
-                    break;
-                };
-                match claim_prefetch_start(&inner, start, end) {
-                    Some(entry) => (start, end, entry),
-                    // 已缓存或已被别人（需求读）拉着：跳过本块领下一块
-                    None => continue,
-                }
-            }
-        };
-        if lane_cancelled() {
-            release_prefetch_start(&inner, start, &entry);
-            break;
-        }
-        // seek 换代时立刻中止在途预取请求，不让旧位置继续吃带宽
-        let fetch = fetch_range_block_async(&inner, start, end, None);
-        tokio::pin!(fetch);
-        let result = tokio::select! {
-            result = &mut fetch => result,
-            () = wait_for_generation_change(&inner.prefetch_epoch, epoch) => Err(
-                io::Error::new(io::ErrorKind::Interrupted, "prefetch epoch invalidated"),
-            ),
-        };
-
-        let requested = end - start + 1;
-        match result {
-            Ok(data) if !data.is_empty() => {
-                let fetched_len = data.len() as u64;
-                // epoch 变了：丢弃本块，避免旧位置继续污染缓存中心
-                if inner.prefetch_epoch.load(Ordering::Acquire) == epoch {
-                    if let Ok(mut cache) = inner.cache.lock() {
-                        if !cache_contains_position(&cache, start) {
-                            cache.push(CachedSegment { start, data });
-                            cache.sort_by_key(|segment| segment.start);
-                            trim_cache(&inner, &mut cache, cache_center(&inner, start));
-                        }
-                    }
-                } else {
-                    stop.store(true, Ordering::Release);
-                }
-                release_prefetch_start(&inner, start, &entry);
-                // 短响应在块尾留下空洞：停流水线交给 replenish 补齐
-                if fetched_len < requested {
-                    stop.store(true, Ordering::Release);
-                    break;
-                }
-            }
-            Ok(_) => {
-                release_prefetch_start(&inner, start, &entry);
-                stop.store(true, Ordering::Release);
-                break;
-            }
-            Err(err) => {
-                release_prefetch_start(&inner, start, &entry);
-                if err.kind() != io::ErrorKind::Interrupted && !inner.playback_cancelled() {
-                    log::warn!(
-                        target: "remote-audio",
-                        "prefetch stopped at {}: {}",
-                        start, err
-                    );
-                }
-                stop.store(true, Ordering::Release);
-                break;
-            }
-        }
-    }
-    // 走到文件尾时触发磁盘缓存收尾检查（内部校验覆盖完整性，幂等）
-    if cursor.load(Ordering::Acquire) >= inner.total_len {
-        try_mark_disk_cache_ready(&inner);
-    }
-}
-
-pub(super) fn claim_prefetch_sequence_start(
-    inner: &RemoteAudioInner,
-    plan: PrefetchPlan,
-) -> Option<(u64, u64, Arc<InflightFetch>)> {
-    let limit = plan.target_end.min(inner.total_len);
-    let start = plan.start;
+/// 从读头往后找第一段既没缓存也没在途的空档并登记。窗口跟着读头走，
+/// 中途断开留下的空档总是排在最前面，由下一个空出来的 lane 补上
+pub(super) fn claim_next_prefetch_block(inner: &RemoteAudioInner) -> Option<ClaimedBlock> {
+    // 全程持登记锁：请求结束时先入缓存再摘登记，这样不会把刚下完的块看成空档
+    let mut in_flight = inner.in_flight.lock().ok()?;
+    let read_pos = cache_center(inner, 0);
+    let limit = read_pos
+        .saturating_add(inner.prefetch_window.target_bytes)
+        .min(inner.total_len);
+    let (start, gap_end) = first_gap(
+        occupied_ranges(inner, &in_flight),
+        read_pos,
+        inner.total_len,
+    )?;
     if start >= limit {
         return None;
     }
-    let block = current_prefetch_block_bytes(inner);
-    let end = start + prefetch_block_len(block, start, limit) - 1;
-    claim_prefetch_start(inner, start, end).map(|entry| (start, end, entry))
+    // 块可以越过窗口末尾：按末尾截断的话，读头每前进一点就会多出一个几 KB 的小请求
+    let len = prefetch_block_bytes(inner, start - read_pos).min(gap_end - start);
+    let end = start + len - 1;
+    let entry = Arc::new(InflightFetch {
+        end: AtomicU64::new(end),
+        done: AtomicBool::new(false),
+    });
+    in_flight.insert(start, Arc::clone(&entry));
+    Some(ClaimedBlock { start, end, entry })
+}
+
+/// 已缓存和在途的区间
+fn occupied_ranges(
+    inner: &RemoteAudioInner,
+    in_flight: &HashMap<u64, Arc<InflightFetch>>,
+) -> Vec<CachedRange> {
+    let mut ranges = cached_ranges(inner);
+    ranges.extend(in_flight.iter().map(|(start, entry)| CachedRange {
+        start: *start,
+        end: entry.end.load(Ordering::Acquire).saturating_add(1),
+    }));
+    ranges
+}
+
+/// [from, limit) 里第一段没被覆盖的区间
+pub(super) fn first_gap(
+    mut covered: Vec<CachedRange>,
+    from: u64,
+    limit: u64,
+) -> Option<(u64, u64)> {
+    covered.sort_by_key(|range| range.start);
+    let mut start = from;
+    for range in covered {
+        if range.end <= start {
+            continue;
+        }
+        if range.start > start {
+            return (start < limit).then(|| (start, range.start.min(limit)));
+        }
+        start = range.end;
+    }
+    (start < limit).then_some((start, limit))
+}
+
+/// 需求读的块尾夹到下一段已缓存或在途的数据之前，不重复拉别人手上的部分
+pub(super) fn clip_to_gap(inner: &RemoteAudioInner, start: u64, end: u64) -> u64 {
+    let Ok(in_flight) = inner.in_flight.lock() else {
+        return end;
+    };
+    match first_gap(
+        occupied_ranges(inner, &in_flight),
+        start,
+        end.saturating_add(1),
+    ) {
+        Some((gap_start, gap_end)) if gap_start == start => gap_end - 1,
+        _ => end,
+    }
+}
+
+/// 单条预取 lane：拉一块（边收边入缓存）→ 摘登记 → 领下一块，直到窗口补满。
+/// 返回装箱的 future：lane 会反过来补起新的 lane，类型不能互相嵌套
+fn prefetch_lane(
+    slot: PrefetchLaneSlot,
+    first: ClaimedBlock,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let inner = Arc::clone(&slot.inner);
+        let mut next = Some(first);
+        while let Some(block) = next.take() {
+            if slot.cancelled() {
+                release_prefetch_start(&inner, block.start, &block.entry);
+                return;
+            }
+            // seek 换代时立刻中止在途预取请求，不让旧位置继续吃带宽
+            let result = {
+                let fetch = fetch_range_block_async(&inner, block.start, block.end, None);
+                tokio::pin!(fetch);
+                tokio::select! {
+                    result = &mut fetch => result,
+                    () = wait_for_generation_change(&inner.prefetch_epoch, slot.epoch) => Err(
+                        io::Error::new(io::ErrorKind::Interrupted, "prefetch epoch invalidated"),
+                    ),
+                }
+            };
+            release_prefetch_start(&inner, block.start, &block.entry);
+            match result {
+                // 中途断开时只收到前缀也算成功，剩下的空档由下面重新领
+                Ok(data) if !data.is_empty() => {}
+                Ok(_) => {
+                    slot.halt();
+                    return;
+                }
+                Err(err) => {
+                    slot.halt();
+                    if err.kind() != io::ErrorKind::Interrupted && !inner.playback_cancelled() {
+                        log::warn!(
+                            target: "remote-audio",
+                            "prefetch stopped at {}: {}",
+                            block.start, err
+                        );
+                    }
+                    return;
+                }
+            }
+            // 需求读优先：解码线程一个字节都没等到时暂缓开新请求，在途的照常跑完
+            while inner.demand_fetches.load(Ordering::Acquire) > 0 && !slot.cancelled() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if slot.cancelled() {
+                return;
+            }
+            next = claim_next_prefetch_block(&inner);
+            // 吞吐估计刚更新过：链路变慢时读的人可能正卡着，等不到它来补 lane
+            if next.is_some() {
+                spawn_prefetch_lanes(&inner);
+            }
+        }
+        // 下到文件尾时触发磁盘缓存收尾检查（内部校验覆盖完整性，幂等）
+        try_mark_disk_cache_ready(&inner);
+    })
 }
 
 /// 登记 [start, end] 的在途请求；起点已被在途请求覆盖或已被连续缓存覆盖时
@@ -306,8 +357,10 @@ pub(super) fn release_prefetch_start(
     start: u64,
     entry: &Arc<InflightFetch>,
 ) {
-    entry.done.store(true, Ordering::Release);
     if let Ok(mut in_flight) = inner.in_flight.lock() {
+        // 置 done 和摘登记必须在同一把锁里：读线程常常正停在这块的末尾，
+        // 若先看到 done 而登记还在，它会反复认为「有人在拉」又等不到数据，最后报错
+        entry.done.store(true, Ordering::Release);
         if in_flight
             .get(&start)
             .is_some_and(|current| Arc::ptr_eq(current, entry))
@@ -315,6 +368,12 @@ pub(super) fn release_prefetch_start(
             in_flight.remove(&start);
         }
     }
+    inner.range_available.notify_all();
+}
+
+/// 唤醒等数据的读线程。它在登记锁里复查缓存再睡，这里先过一遍锁，通知就不会落在两步之间
+pub(super) fn notify_range_available(inner: &RemoteAudioInner) {
+    drop(inner.in_flight.lock());
     inner.range_available.notify_all();
 }
 
