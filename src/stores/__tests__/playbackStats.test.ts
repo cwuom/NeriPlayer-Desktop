@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
+import type { TrayRestore } from '@/modules/playback/playerState'
 import type { TrackInfo } from '@/types/track'
 import { usePlaybackStatsStore, type StatsSummary } from '@/stores/playbackStats'
 import { createInvokeRouter, deferred, flushPromises, type Deferred } from './storeTestUtils'
@@ -8,6 +9,7 @@ import { createInvokeRouter, deferred, flushPromises, type Deferred } from './st
 interface PlayerStub {
   currentTrack: TrackInfo | null
   isPlaying: boolean
+  isLoadingAudio: boolean
   positionMs: number
   lastSeekCommand: { seq: number }
   nativeTrackEndCount: number
@@ -85,6 +87,7 @@ describe('playbackStats store', () => {
     player = reactive<PlayerStub>({
       currentTrack: null,
       isPlaying: false,
+      isLoadingAudio: false,
       positionMs: 0,
       lastSeekCommand: { seq: 0 },
       nativeTrackEndCount: 0,
@@ -154,6 +157,37 @@ describe('playbackStats store', () => {
       await flushPromises()
 
       expect(sessions).toEqual([expect.objectContaining({ listenedMs: 5_000, playCountIncrement: 1 })])
+    })
+
+    // 回归 #155：交叉淡化切歌、局域网房间换歌时 isPlaying 一直为 true，新歌曾经整首不计时
+    it('keeps timing the next track when playback never reports a pause in between', async () => {
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:3'))
+      vi.advanceTimersByTime(10_000)
+      await update(state => { state.currentTrack = track('netease:4') })
+      vi.advanceTimersByTime(40_000)
+      player.nativeTrackEndCount++
+      await flushPromises()
+
+      const next = sessions.filter(session => session.track.id === 'netease:4')
+      expect(next.reduce((total, session) => total + session.listenedMs, 0)).toBe(40_000)
+      expect(next.reduce((total, session) => total + session.playCountIncrement, 0)).toBe(1)
+      expect(sum('listenedMs')).toBe(50_000)
+    })
+
+    it('starts timing a crossfaded track only once it has loaded', async () => {
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:3'))
+      vi.advanceTimersByTime(10_000)
+      await update(state => { state.currentTrack = track('netease:4'); state.isLoadingAudio = true })
+      vi.advanceTimersByTime(3_000)
+      await update(state => { state.isLoadingAudio = false })
+      vi.advanceTimersByTime(8_000)
+      await stats.flushFinal()
+
+      expect(sessions.map(session => [session.track.id, session.listenedMs])).toEqual([['netease:3', 10_000], ['netease:4', 8_000]])
     })
 
     it('counts a repeat-one loop but not a manual seek back to the start', async () => {
@@ -239,6 +273,19 @@ describe('playbackStats store', () => {
       expect(sessions.map(session => session.listenedMs)).toEqual([10_000, 16_000])
     })
 
+    it('tells a reloaded page how much listening is left before the play counts', async () => {
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:3'))
+      vi.advanceTimersByTime(12_000)
+      await stats.flushFinal()
+      expect(stats.msUntilPlayCount()).toBe(18_000)
+      vi.advanceTimersByTime(18_000)
+      await stats.flushFinal()
+      expect(stats.msUntilPlayCount()).toBeNull()
+      expect(sum('playCountIncrement')).toBe(1)
+    })
+
     it('hands no session to the tray while paused', async () => {
       const stats = usePlaybackStatsStore()
       stats.attach()
@@ -291,6 +338,67 @@ describe('playbackStats store', () => {
         'remove_playback_stats', 'get_playback_stats_overview', 'clear_playback_stats', 'get_playback_stats_overview',
       ])
       expect(router.callsOf('remove_playback_stats')[0].args).toEqual({ identityKeys: ['netease:1|a'] })
+    })
+
+    it('keeps an open stats page current and stops once it closes', async () => {
+      router.on('get_playback_stats_overview', () => [summary('all', sessions.length)])
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:3'))
+      vi.advanceTimersByTime(5_000)
+
+      const stopLive = stats.watchLive()
+      await flushPromises()
+      expect(router.callsOf('get_playback_stats_overview')).toHaveLength(1)
+      expect(stats.summaries.all.totalPlayCount).toBe(1)
+
+      vi.advanceTimersByTime(5_000)
+      player.nativeTrackEndCount++
+      await flushPromises()
+      expect(stats.summaries.all.totalPlayCount).toBe(2)
+
+      stopLive()
+      stopLive()
+      vi.advanceTimersByTime(5_000)
+      await update(state => { state.isPlaying = false })
+      expect(sessions).toHaveLength(3)
+      expect(router.callsOf('get_playback_stats_overview')).toHaveLength(2)
+    })
+
+    // 暂停时刷新统计页：之后没有新的收听来触发刷新，重发的那段入账后要自己更新
+    it('shows the listening resent after a reload, keeping when it was settled', async () => {
+      const resent = {
+        track: {}, listenedMs: 900, playCountIncrement: 1, localPlaylistId: null, receipt: 'old-1', settledAtMs: 1_000,
+      }
+      const delivery: Deferred<null> = deferred<null>()
+      router.set('record_playback_session', () => delivery.promise)
+      router.on('get_playback_stats_overview', () => [summary('all', 0)], () => [summary('all', 1)])
+      const stats = usePlaybackStatsStore()
+      const stopLive = stats.watchLive()
+      stats.attach({ snapshot: { playback: {} }, pageReload: { pendingStats: [resent] } } as unknown as TrayRestore)
+      await flushPromises()
+      expect(stats.summaries.all.totalPlayCount).toBe(0)
+      // 再次刷新时仍按最初结算的时刻重发
+      expect(stats.unconfirmedSessions()).toEqual([resent])
+
+      delivery.resolve(null)
+      await flushPromises()
+      expect(stats.summaries.all.totalPlayCount).toBe(1)
+      expect(stats.unconfirmedSessions()).toEqual([])
+      stopLive()
+    })
+
+    it('does not reread the stats when a write failed', async () => {
+      router.on('get_playback_stats_overview', () => [summary('all', 0)])
+      router.set('record_playback_session', () => { throw new Error('db busy') })
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      const stopLive = stats.watchLive()
+      await play(track('netease:3'))
+      vi.advanceTimersByTime(5_000)
+      await update(state => { state.isPlaying = false })
+      expect(router.callsOf('get_playback_stats_overview')).toHaveLength(1)
+      stopLive()
     })
 
     it('refreshes when the backend announces new stats', async () => {

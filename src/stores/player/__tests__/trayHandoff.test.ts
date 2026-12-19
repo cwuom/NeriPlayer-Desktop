@@ -50,6 +50,7 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
       adopt: (generation: number, source: { downloadPath: string | null; resolvedAt: number }) => {
         Object.assign(request, { token: generation, loadedToken: generation, needsReload: false, ...source })
       },
+      abandon: vi.fn(),
     },
     localPlaylistSource: {
       snapshot: () => localSource,
@@ -216,6 +217,39 @@ describe('restoring a released page', () => {
     after.handoff.restoreOnStartup()
     expect(after.ctx.shuffleEnabled.value).toBe(true)
     expect(after.ctx.setRenderedPosition).not.toHaveBeenCalled()
+  })
+
+  // 回归 #155：F5 之后歌还在放，界面却显示暂停
+  it('picks up the running engine after the page is reloaded', () => {
+    const saved = setup().handoff.trayPlaybackState()
+    const after = setup()
+    after.ctx.isPlaying.value = false
+    after.request.token = 99
+    userData.trayRestore = restoreOf(saved, { pageReload: { pendingStats: [] }, hidden: false })
+    after.handoff.restoreOnStartup()
+    expect(after.ctx.isPlaying.value).toBe(true)
+    expect(after.request.token).toBe(7)
+    expect(after.ctx.request.abandon).not.toHaveBeenCalled()
+  })
+
+  it('stops the old page request when a reload interrupted loading', () => {
+    const before = setup()
+    before.request.token = 8
+    const saved = before.handoff.trayPlaybackState()
+    expect(saved.generation).toBeNull()
+
+    const reloaded = setup()
+    reloaded.ctx.isPlaying.value = false
+    userData.trayRestore = restoreOf(saved, { pageReload: { pendingStats: [] }, hidden: false, loadedGeneration: null })
+    reloaded.handoff.restoreOnStartup()
+    expect(reloaded.ctx.request.abandon).toHaveBeenCalledOnce()
+    expect(reloaded.ctx.isPlaying.value).toBe(false)
+
+    // 从托盘重建时引擎由原生端照看，不在这里停
+    const rebuilt = setup()
+    userData.trayRestore = restoreOf(saved, { loadedGeneration: null })
+    rebuilt.handoff.restoreOnStartup()
+    expect(rebuilt.ctx.request.abandon).not.toHaveBeenCalled()
   })
 
   it('applies the persisted playback settings on a normal start', () => {

@@ -1,4 +1,7 @@
 // 播放统计命令：与 Android 播放统计页对齐
+use std::collections::VecDeque;
+
+use parking_lot::Mutex;
 use tauri::{AppHandle, State};
 
 use crate::state::{AppState, TrackSource};
@@ -7,6 +10,27 @@ use neri_library::stats::{self, PlaybackSession, PlaybackStatsSummary, StatsPeri
 use neri_library::sync::manager;
 
 pub mod moods;
+
+/// 记住多少条已入账的凭据；重新加载的页面只重发离开那一刻还没确认的几条
+const RECEIPT_HISTORY: usize = 64;
+
+/// 本进程内已入账的收听凭据。页面重新加载时进程还在，重发的同一段收听据此只算一次
+static RECEIPTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// 登记一条收听，返回是否第一次送达；没有凭据的不去重
+fn first_delivery(receipts: &mut VecDeque<String>, receipt: Option<&str>) -> bool {
+    let Some(receipt) = receipt else {
+        return true;
+    };
+    if receipts.iter().any(|seen| seen == receipt) {
+        return false;
+    }
+    if receipts.len() >= RECEIPT_HISTORY {
+        receipts.pop_front();
+    }
+    receipts.push_back(receipt.to_owned());
+    true
+}
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -27,6 +51,19 @@ pub struct PlaybackSessionInput {
     /// 这首歌是从哪个本地歌单开始的队列里播的
     #[serde(default)]
     pub local_playlist_id: Option<String>,
+    /// 页面给每次上报的编号。离页时没等到确认的会由重新加载的页面原样重发
+    #[serde(default)]
+    pub receipt: Option<String>,
+    /// 这段收听结算的时刻（Unix 毫秒），只有重发的才带
+    #[serde(default)]
+    pub settled_at_ms: Option<i64>,
+}
+
+/// 重发的收听结算在清除统计之前：再入账会把用户清掉的记录写回来，还会同步到其他设备
+fn settled_before_clear(input: &PlaybackSessionInput, cleared_at: i64) -> bool {
+    input
+        .settled_at_ms
+        .is_some_and(|settled_at| settled_at <= cleared_at)
 }
 
 /// 计入播放的本地歌单 id（对齐 Android countedLocalPlaylistId：只有算一次播放时才计歌单）
@@ -105,12 +142,17 @@ pub async fn record_playback_session(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
+    if !first_delivery(&mut RECEIPTS.lock(), session.receipt.as_deref()) {
+        return Ok(());
+    }
     let device_id = manager::get_or_create_device_id_pub(&crate::sync_state::TauriSyncState(&app));
     let played_at = now_ms();
     {
         let mut store = state.stats.lock();
-        store.record(&to_session(&session), &device_id, played_at);
-        stats::save(&store);
+        if !settled_before_clear(&session, store.cleared_at) {
+            store.record(&to_session(&session), &device_id, played_at);
+            stats::save(&store);
+        }
     }
     let playlists = counted_local_playlist_id(&session).into_iter().collect();
     record_local_playlist_plays(device_id, playlists, played_at).await;
@@ -289,6 +331,24 @@ pub async fn playback_stats_identity_key(track: crate::state::TrackInfo) -> AppR
 mod tests {
     use super::*;
 
+    #[test]
+    fn resent_session_is_recorded_once() {
+        let mut receipts = VecDeque::new();
+        assert!(first_delivery(&mut receipts, Some("a")));
+        assert!(!first_delivery(&mut receipts, Some("a")));
+        assert!(first_delivery(&mut receipts, Some("b")));
+        assert!(first_delivery(&mut receipts, None));
+        assert!(
+            first_delivery(&mut receipts, None),
+            "没有凭据的上报不受影响"
+        );
+
+        for index in 0..RECEIPT_HISTORY * 2 {
+            first_delivery(&mut receipts, Some(&index.to_string()));
+        }
+        assert_eq!(receipts.len(), RECEIPT_HISTORY, "凭据不能无限增长");
+    }
+
     /// 入参契约：track 必须是 toBackendTrack 产出的 snake_case 结构
     /// （TrackInfo 的 duration_ms/url 必填且无 camelCase 别名）
     #[test]
@@ -319,6 +379,30 @@ mod tests {
         assert_eq!(session.play_count_increment, 1);
         assert_eq!(session.duration_ms, 200_000);
         assert_eq!(session.media_uri, None, "在线歌曲不记录播放地址");
+    }
+
+    /// 重发的收听可能在别的设备清除统计、同步过来之后才第一次送达
+    #[test]
+    fn resent_session_does_not_bring_back_cleared_stats() {
+        let input = |settled_at: Option<i64>| -> PlaybackSessionInput {
+            serde_json::from_value(serde_json::json!({
+                "track": {
+                    "id": "netease:1", "title": "Song", "artist": "Artist", "album": "",
+                    "duration_ms": 200_000, "cover_url": null, "url": "", "source": "netease",
+                },
+                "listenedMs": 15_000,
+                "playCountIncrement": 1,
+                "receipt": "r-1",
+                "settledAtMs": settled_at,
+            }))
+            .unwrap()
+        };
+        assert!(settled_before_clear(&input(Some(1_000)), 1_000));
+        assert!(!settled_before_clear(&input(Some(1_001)), 1_000));
+        assert!(
+            !settled_before_clear(&input(None), i64::MAX),
+            "正常上报的收听不受其他设备的时钟影响"
+        );
     }
 
     #[test]

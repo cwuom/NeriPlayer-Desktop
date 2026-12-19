@@ -103,11 +103,16 @@ watch(() => stats.summaries.all.items, (items) => {
   trackMoods.show(sortStatTracks(items, 'listen_time').map(item => item.identityKey))
 }, { immediate: true })
 
+let stopLive: (() => void) | null = null
+
 onMounted(() => {
-  void stats.flushAndRefresh()
+  stopLive = stats.watchLive()
 })
 
-onUnmounted(() => trackMoods.hide())
+onUnmounted(() => {
+  stopLive?.()
+  trackMoods.hide()
+})
 </script>
 
 <template>

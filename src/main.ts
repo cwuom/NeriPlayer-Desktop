@@ -9,6 +9,7 @@ import { initTheme } from './utils/theme'
 import { detectPlatform } from './utils/platform'
 import { installHostBackgroundSync } from './integrations/hostBackground'
 import { preloadedUserData, preloadUserData } from './modules/persistence/userData'
+import { adoptPageReload } from './modules/persistence/pageReload'
 import { removeLegacyCacheBuckets } from './modules/persistence/persistentCache'
 import { installNativeContextMenuPolicy } from './integrations/nativeContextMenu'
 import { installZoomGuard } from './integrations/zoomGuard'
@@ -109,7 +110,10 @@ async function mountMainWindow() {
   })
 
   // 播放队列、历史与歌词偏移在 store 创建前取回，恢复仍是同步的，不会与首个操作竞争
-  if (await preloadUserData()) removeLegacyCacheBuckets()
+  if (await preloadUserData()) {
+    removeLegacyCacheBuckets()
+    await adoptPageReload()
+  }
 
   const app = createApp(App)
   const pinia = createPinia()

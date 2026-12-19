@@ -14,6 +14,11 @@ pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerSta
         current_track: queue.current().cloned(),
         repeat_mode: queue.repeat_mode,
         shuffle: queue.shuffle,
+        loaded_generation: player
+            .loaded_generation()
+            .filter(|generation| is_generation_current(&state.playback_generation, *generation)),
+        ended: player.ended_transition().is_some(),
+        speed: player.speed,
     })
 }
 
