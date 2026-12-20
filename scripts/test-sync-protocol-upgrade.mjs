@@ -10,8 +10,8 @@ const compiled = ts.transpileModule(source, {
 }).outputText
 const calls = []
 const challenges = {
-  github: { backend: 'github', target: 'owner/repo', fingerprint: 'a'.repeat(64), sourceProtocol: 3, targetProtocol: 4 },
-  webdav: { backend: 'webdav', target: 'https://example.test/backup/', fingerprint: 'b'.repeat(64), sourceProtocol: 0, targetProtocol: 4 },
+  github: { backend: 'github', target: 'owner/repo', fingerprint: 'a'.repeat(64), sourceProtocol: 3, targetProtocol: 5 },
+  webdav: { backend: 'webdav', target: 'https://example.test/backup/', fingerprint: 'b'.repeat(64), sourceProtocol: 0, targetProtocol: 5 },
 }
 const approved = new Set()
 const queuedResponses = new Map()
@@ -94,7 +94,12 @@ const { parseSyncProtocolUpgrade, useSyncStore } = exports
 assert.deepEqual(parseSyncProtocolUpgrade(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(challenges.github)}`), challenges.github)
 assert.equal(parseSyncProtocolUpgrade('ordinary failure'), null)
 assert.equal(parseSyncProtocolUpgrade('SYNC_PROTOCOL_UPGRADE_REQUIRED:{invalid'), null)
-for (const patch of [{ backend: 'unknown' }, { fingerprint: 'invalid' }, { sourceProtocol: 4 }, { targetProtocol: 5 }, { target: '' }]) {
+for (const patch of [{ sourceProtocol: 0 }, { sourceProtocol: 4 }]) {
+  const challenge = { ...challenges.github, ...patch }
+  assert.deepEqual(parseSyncProtocolUpgrade(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(challenge)}`), challenge)
+}
+for (const patch of [{ backend: 'unknown' }, { fingerprint: 'invalid' }, { sourceProtocol: 5 },
+  { sourceProtocol: 1 }, { targetProtocol: 4 }, { targetProtocol: 6 }, { target: '' }]) {
   assert.equal(parseSyncProtocolUpgrade(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify({ ...challenges.github, ...patch })}`), null)
 }
 pinia.setActivePinia(pinia.createPinia())
@@ -733,6 +738,38 @@ await regression('a failed upgrade approval stays inline and hides server detail
   assert.equal(current.pendingProtocolUpgrade.backend, 'github', 'the dialog stays open for another attempt')
   assert.equal(exports.describeUpgradeFailure('connection reset'), 'settings.sync_upgrade_attempt_failed')
   assert.equal(exports.describeUpgradeFailure('WEBDAV_AUTH_FAILED'), 'settings.webdav_auth_failed')
+})
+
+await regression('a remote that changed while confirming must be confirmed again', async current => {
+  approved.delete('github')
+  await current.syncGitHub()
+  const changed = { ...challenges.github, fingerprint: 'c'.repeat(64), sourceProtocol: 4 }
+  const approval = delayInvoke('approve_sync_protocol_upgrade')
+  const before = calls.filter(call => call.command === 'sync_github').length
+  const pending = current.approveProtocolUpgrade(true)
+  approval.reject(`SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(changed)}`)
+  await pending
+  assert.deepEqual(current.pendingProtocolUpgrade, changed)
+  assert.equal(current.upgradeError, 'settings.sync_upgrade_remote_changed')
+  assert.equal(calls.filter(call => call.command === 'sync_github').length, before, 'nothing may sync on the old confirmation')
+  await current.approveProtocolUpgrade(true)
+  assert.equal(current.pendingProtocolUpgrade, null)
+})
+
+await regression('postponing one upgrade shows the other and keeps automatic sync paused', async current => {
+  approved.clear()
+  await current.loadConfigs()
+  await current.syncAuto()
+  assert.equal(current.pendingProtocolUpgrade.backend, 'github')
+  current.postponeProtocolUpgrade()
+  assert.equal(current.pendingProtocolUpgrade.backend, 'webdav')
+  current.postponeProtocolUpgrade()
+  assert.equal(current.pendingProtocolUpgrade, null)
+  const before = calls.length
+  await current.syncAuto()
+  assert.equal(calls.length, before, 'a postponed upgrade must not let automatic sync through')
+  await current.syncGitHub()
+  assert.equal(current.pendingProtocolUpgrade.backend, 'github', 'a manual sync asks again')
 })
 
 assert.deepEqual(exports.parseSyncFailure('WEBDAV_DIRECTORY_NOT_FOUND'), { code: 'WEBDAV_DIRECTORY_NOT_FOUND' })

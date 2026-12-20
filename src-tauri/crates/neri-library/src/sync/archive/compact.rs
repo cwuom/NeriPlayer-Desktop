@@ -7,6 +7,13 @@ const BLOCK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PART_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FIELDS: usize = 262_144;
 const MAX_ROWS: usize = 32_768;
+const MAX_POOL_BODIES: usize = 131_072;
+/// 一组正文的上限，与 Android SyncLyricBodyWire 一致
+const GROUP_BYTES: usize = 4 * 1024 * 1024;
+const GROUP_BODIES: usize = 4096;
+const NUMBER_COLUMNS: usize = 8;
+const RECORD_MAGIC: &[u8; 8] = b"NPCOMP01";
+const POOL_MAGIC: &[u8; 8] = b"NPBODY01";
 
 fn unzigzag(value: u64) -> u64 {
     (value >> 1) ^ (0_u64.wrapping_sub(value & 1))
@@ -52,7 +59,7 @@ pub(super) fn unpack(
     )?;
     let mut main = Cursor::new(main);
     let mut legacy = Cursor::new(legacy);
-    if main.bytes(8)? != b"NPCOMP01" || legacy.bytes(8)? != b"NPORDR01" {
+    if main.bytes(8)? != RECORD_MAGIC || legacy.bytes(8)? != b"NPORDR01" {
         return Err(invalid("unknown compact version"));
     }
     let mut main_output = Vec::new();
@@ -60,42 +67,13 @@ pub(super) fn unpack(
     while main.remaining() > 0 {
         match main.byte()? {
             0 => {
-                let encoded = main.part(MAX_PART_BYTES)?;
+                let block = Block::read(&mut main)?;
                 let order = legacy.part(MAX_PART_BYTES)?;
-                let sections = wire::fields(encoded)?;
-                if sections.iter().map(|field| field.key).collect::<Vec<_>>() != [10, 18, 26, 34] {
-                    return Err(invalid("invalid compact sections"));
-                }
-                let dictionary = read_dictionary(&sections[3].body)?;
-                let tables = read_tables(&sections[1].body, &sections[2].body)?;
-                restore_order(
-                    &sections[0].body,
-                    &tables,
-                    &dictionary,
-                    &bodies,
-                    &mut main_output,
-                    expected_main,
-                )?;
-                restore_order(
-                    order,
-                    &tables,
-                    &dictionary,
-                    &bodies,
-                    &mut legacy_output,
-                    expected_legacy,
-                )?;
+                block.restore(&block.order, &bodies, &mut main_output, expected_main)?;
+                block.restore(order, &bodies, &mut legacy_output, expected_legacy)?;
             }
-            mode @ (1 | 2) => {
-                let kind = main.byte()?;
-                wire::context(kind)?;
-                let raw = main.part(wire::MAX_RECORD_BYTES)?;
-                let (output, maximum) = if mode == 1 {
-                    (&mut main_output, expected_main)
-                } else {
-                    (&mut legacy_output, expected_legacy)
-                };
-                append_frame(output, maximum, kind, raw)?;
-            }
+            1 => read_literal(&mut main, &mut main_output, expected_main)?,
+            2 => read_literal(&mut main, &mut legacy_output, expected_legacy)?,
             _ => return Err(invalid("unknown compact block mode")),
         }
     }
@@ -104,6 +82,78 @@ pub(super) fn unpack(
         return Err(invalid("restored stream size mismatch"));
     }
     Ok((main_output, legacy_output))
+}
+
+/// V5 的记录流自成一体：没有伴随的次序流，歌词只以引用出现，用不到正文池
+pub(super) fn unpack_records(raw: &[u8], expected: usize) -> AppResult<Vec<u8>> {
+    // 没有记录时连流也不写；只有文件头的流同样表示空
+    if raw.is_empty() && expected == 0 {
+        return Ok(Vec::new());
+    }
+    let mut input = Cursor::new(raw);
+    if input.bytes(8)? != RECORD_MAGIC {
+        return Err(invalid("unknown compact version"));
+    }
+    let bodies = HashMap::new();
+    let mut output = Vec::new();
+    while input.remaining() > 0 {
+        match input.byte()? {
+            0 => {
+                let block = Block::read(&mut input)?;
+                block.restore(&block.order, &bodies, &mut output, expected)?;
+            }
+            1 => read_literal(&mut input, &mut output, expected)?,
+            _ => return Err(invalid("unknown compact block mode")),
+        }
+    }
+    if output.len() != expected {
+        return Err(invalid("restored stream size mismatch"));
+    }
+    Ok(output)
+}
+
+/// 一个列式块：记录拆成表和字典，`order` 按原来的顺序指回各行
+struct Block {
+    order: Vec<u8>,
+    tables: HashMap<String, Table>,
+    dictionary: Vec<Dictionary>,
+}
+
+impl Block {
+    fn read(input: &mut Cursor<'_>) -> AppResult<Self> {
+        let mut sections = wire::fields(input.part(MAX_PART_BYTES)?)?;
+        if sections.iter().map(|field| field.key).collect::<Vec<_>>() != [10, 18, 26, 34] {
+            return Err(invalid("invalid compact sections"));
+        }
+        Ok(Self {
+            dictionary: read_dictionary(&sections[3].body)?,
+            tables: read_tables(&sections[1].body, &sections[2].body)?,
+            order: std::mem::take(&mut sections[0].body),
+        })
+    }
+
+    fn restore(
+        &self,
+        order: &[u8],
+        bodies: &HashMap<String, Vec<u8>>,
+        output: &mut Vec<u8>,
+        maximum: usize,
+    ) -> AppResult<()> {
+        restore_order(
+            order,
+            &self.tables,
+            &self.dictionary,
+            bodies,
+            output,
+            maximum,
+        )
+    }
+}
+
+fn read_literal(input: &mut Cursor<'_>, output: &mut Vec<u8>, maximum: usize) -> AppResult<()> {
+    let kind = input.byte()?;
+    wire::context(kind)?;
+    append_frame(output, maximum, kind, input.part(wire::MAX_RECORD_BYTES)?)
 }
 
 fn append_frame(output: &mut Vec<u8>, maximum: usize, kind: u8, bytes: &[u8]) -> AppResult<()> {
@@ -342,7 +392,7 @@ fn restore_message(
 
 fn decode_pool(raw: &[u8], maximum: usize) -> AppResult<HashMap<String, Vec<u8>>> {
     let mut input = Cursor::new(raw);
-    if input.bytes(8)? != b"NPBODY01" {
+    if input.bytes(8)? != POOL_MAGIC {
         return Err(invalid("unknown lyric pool version"));
     }
     let mut pool = HashMap::new();
@@ -351,7 +401,7 @@ fn decode_pool(raw: &[u8], maximum: usize) -> AppResult<HashMap<String, Vec<u8>>
     while input.remaining() > 0 {
         for body in decode_bodies(input.part(MAX_PART_BYTES)?)? {
             total += body.len();
-            if total > maximum || pool.len() >= 131_072 {
+            if total > maximum || pool.len() >= MAX_POOL_BODIES {
                 return Err(invalid("lyric pool exceeds original budget"));
             }
             let hash = super::digest(&body);
@@ -382,7 +432,8 @@ fn parts(input: &mut Cursor<'_>, expected: usize) -> AppResult<Vec<Vec<u8>>> {
     Ok(result)
 }
 
-fn decode_bodies(raw: &[u8]) -> AppResult<Vec<Vec<u8>>> {
+/// 还原一组歌词正文，V4 和 V5 的正文池共用这种编码
+pub(super) fn decode_bodies(raw: &[u8]) -> AppResult<Vec<Vec<u8>>> {
     let mut input = Cursor::new(raw);
     let mode = input.byte()?;
     if mode > 1 {
@@ -427,22 +478,22 @@ fn decode_bodies(raw: &[u8]) -> AppResult<Vec<Vec<u8>>> {
                     .get(index)
                     .ok_or_else(|| invalid("invalid palette index"))?,
             );
-            if output.len() > 4 * 1024 * 1024 {
+            if output.len() > GROUP_BYTES {
                 return Err(invalid("lyric literal group exceeds budget"));
             }
         }
         output
     };
-    if literals.len() > 4 * 1024 * 1024 {
+    if literals.len() > GROUP_BYTES {
         return Err(invalid("lyric literal group exceeds budget"));
     }
     let mut layout = Cursor::new(&parts[0]);
     let mut numbers = Cursor::new(&parts[1]);
-    let number_parts = self::parts(&mut numbers, 8)?;
+    let number_parts = self::parts(&mut numbers, NUMBER_COLUMNS)?;
     numbers.finish()?;
     let mut columns: Vec<_> = number_parts.iter().map(|raw| Cursor::new(raw)).collect();
     let mut text = Cursor::new(&literals);
-    let count = layout.count(4096)?;
+    let count = layout.count(GROUP_BODIES)?;
     let mut result = Vec::new();
     let mut total = 0;
     for _ in 0..count {
@@ -501,7 +552,7 @@ fn decode_bodies(raw: &[u8]) -> AppResult<Vec<Vec<u8>>> {
         let count = layout.count(BLOCK_BYTES)?;
         body.extend_from_slice(text.bytes(count)?);
         total += body.len();
-        if body.len() > BLOCK_BYTES || total > 4 * 1024 * 1024 {
+        if body.len() > BLOCK_BYTES || total > GROUP_BYTES {
             return Err(invalid("restored lyric group exceeds budget"));
         }
         result.push(body);
@@ -514,22 +565,59 @@ fn decode_bodies(raw: &[u8]) -> AppResult<Vec<Vec<u8>>> {
     Ok(result)
 }
 
+/// 只用来给测试生成 V4 归档
+#[cfg(test)]
 pub(super) fn pack_literal(main: &[u8], legacy: &[u8]) -> AppResult<(Vec<u8>, Vec<u8>, Vec<u8>)> {
-    let mut output = b"NPCOMP01".to_vec();
-    for (stream, mode) in [(main, 1), (legacy, 2)] {
-        let mut input = Cursor::new(stream);
-        while input.remaining() > 0 {
-            let kind = input.byte()?;
-            wire::context(kind)?;
-            let raw_size = u32::from_be_bytes(input.bytes(4)?.try_into().unwrap()) as usize;
-            if raw_size > wire::MAX_RECORD_BYTES {
-                return Err(invalid("record exceeds budget"));
-            }
-            let raw = input.bytes(raw_size)?;
-            output.push(mode);
-            output.push(kind);
-            wire::part(&mut output, raw);
-        }
+    let mut output = RECORD_MAGIC.to_vec();
+    append_literals(&mut output, main, 1)?;
+    append_literals(&mut output, legacy, 2)?;
+    Ok((output, b"NPORDR01".to_vec(), POOL_MAGIC.to_vec()))
+}
+
+/// 自成一体的记录流，`unpack_records` 的反向操作
+pub(super) fn pack_records(records: &[u8]) -> AppResult<Vec<u8>> {
+    if records.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok((output, b"NPORDR01".to_vec(), b"NPBODY01".to_vec()))
+    let mut output = RECORD_MAGIC.to_vec();
+    append_literals(&mut output, records, 1)?;
+    Ok(output)
+}
+
+fn append_literals(output: &mut Vec<u8>, records: &[u8], mode: u8) -> AppResult<()> {
+    let mut input = Cursor::new(records);
+    while input.remaining() > 0 {
+        let kind = input.byte()?;
+        wire::context(kind)?;
+        let raw_size = u32::from_be_bytes(input.bytes(4)?.try_into().unwrap()) as usize;
+        if raw_size > wire::MAX_RECORD_BYTES {
+            return Err(invalid("record exceeds budget"));
+        }
+        let raw = input.bytes(raw_size)?;
+        output.push(mode);
+        output.push(kind);
+        wire::part(output, raw);
+    }
+    Ok(())
+}
+
+/// `decode_bodies` 的反向操作，用模式 0：正文原样拼接，不抽取时间戳，压缩交给外层 Zstd
+pub(super) fn encode_bodies(bodies: &[&[u8]]) -> Vec<u8> {
+    let mut layout = Vec::new();
+    wire::number(&mut layout, bodies.len() as u64);
+    for body in bodies {
+        wire::number(&mut layout, 0);
+        wire::number(&mut layout, body.len() as u64);
+    }
+    let mut columns = Vec::new();
+    wire::number(&mut columns, NUMBER_COLUMNS as u64);
+    for _ in 0..NUMBER_COLUMNS {
+        wire::part(&mut columns, &[]);
+    }
+    let mut group = vec![0];
+    wire::number(&mut group, 3);
+    wire::part(&mut group, &layout);
+    wire::part(&mut group, &columns);
+    wire::part(&mut group, &bodies.concat());
+    group
 }

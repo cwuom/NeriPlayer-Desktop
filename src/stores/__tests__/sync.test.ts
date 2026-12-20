@@ -274,7 +274,7 @@ describe('sync store', () => {
     })
 
     it('holds a protocol upgrade for confirmation and skips silent syncs until approved', async () => {
-      const challenge = { backend: 'github', target: 'me/backup', fingerprint: 'a'.repeat(64), sourceProtocol: 3, targetProtocol: 4 }
+      const challenge = { backend: 'github', target: 'me/backup', fingerprint: 'a'.repeat(64), sourceProtocol: 4, targetProtocol: 5 }
       router.on('sync_github', () => { throw `SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(challenge)}` })
       const sync = useSyncStore()
 
@@ -284,6 +284,22 @@ describe('sync store', () => {
 
       await sync.syncGitHub(true)
       expect(router.callsOf('sync_github')).toHaveLength(1)
+    })
+
+    it('asks again when an outdated device rewrites the remote after the confirmation', async () => {
+      const first = { backend: 'github', target: 'me/backup', fingerprint: 'a'.repeat(64), sourceProtocol: 4, targetProtocol: 5 }
+      const rewritten = { ...first, fingerprint: 'b'.repeat(64) }
+      let required = first
+      router.on('sync_github', () => { throw `SYNC_PROTOCOL_UPGRADE_REQUIRED:${JSON.stringify(required)}` })
+      router.on('approve_sync_protocol_upgrade', () => { required = rewritten })
+      const sync = useSyncStore()
+
+      await sync.syncGitHub(true)
+      await sync.approveProtocolUpgrade(true)
+
+      expect(router.callsOf('approve_sync_protocol_upgrade')).toHaveLength(1)
+      expect(sync.pendingProtocolUpgrade).toEqual(rewritten)
+      expect(sync.isSyncing).toBe(false)
     })
   })
 

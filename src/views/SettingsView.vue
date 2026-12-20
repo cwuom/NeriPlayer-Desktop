@@ -187,7 +187,7 @@ const {
 const syncSettings = useSyncSettings(openExternalUrl)
 const {
   syncFrequencyOptions, configTransferMode, showGitHubDialog, openGitHubSetup, showWebDavDialog, formatSyncTime,
-  showClearGitHubConfirm, hideProtocolUpgrade,
+  showClearGitHubConfirm,
 } = syncSettings
 
 // 启动时检查登录状态
@@ -224,10 +224,6 @@ for (const dialog of [
 ]) {
   useEscapeClose(() => dialog.value, () => { dialog.value = false })
 }
-useEscapeClose(
-  () => !!syncStore.pendingProtocolUpgrade && !hideProtocolUpgrade.value,
-  () => { hideProtocolUpgrade.value = true },
-)
 </script>
 
 <template>

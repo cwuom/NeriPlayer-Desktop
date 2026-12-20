@@ -1,6 +1,7 @@
 //! 网易云侧：把业务标签分成情绪与场景，并确定一首歌对应哪首平台曲目
 
 use neri_model::insight::{InsightSource, MoodShare, MusicMood, TrackMood};
+use neri_model::sync::models::trimmed_text;
 use neri_model::TrackInfo;
 
 /// 平台把「悲伤」「KTV」「助眠」放在同一组里返回，只有真正描述情绪的才进情绪画像；
@@ -127,7 +128,7 @@ pub fn platform_subject(track: &TrackInfo) -> Option<PlatformSubject> {
     {
         return None;
     }
-    let matched = payload.matched_song_id.as_deref()?;
+    let matched = trimmed_text(payload.matched_song_id.as_deref())?;
     Some(PlatformSubject {
         song_id: positive(matched.strip_prefix("netease:").unwrap_or(matched))?,
         direct: false,

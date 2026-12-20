@@ -338,7 +338,7 @@ pub async fn approve_sync_protocol_upgrade(
     };
     with_config_generations(|generations| {
         generations.complete(request, || {
-            neri_library::sync::archive::approval::approve_verified(&challenge, &current)
+            neri_library::sync::archive::approval::approve_verified(&challenge, current.as_ref())
         })
     })
 }

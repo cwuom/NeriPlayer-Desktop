@@ -533,9 +533,7 @@ pub fn track_to_sync_song(track: &TrackInfo) -> SyncSong {
         let mut preserved = payload.normalized_for_sync();
         if track.source == TrackSource::Bilibili
             || track.id.starts_with("bilibili:")
-            || preserved
-                .channel_id
-                .as_deref()
+            || trimmed_text(preserved.channel_id.as_deref())
                 .is_some_and(|channel| channel.eq_ignore_ascii_case("bilibili"))
         {
             fill_bilibili_sync_metadata(track, &mut preserved);
@@ -612,9 +610,7 @@ fn fill_bilibili_sync_metadata(track: &TrackInfo, song: &mut SyncSong) {
         song.album.clone_from(&track.album);
     }
     if bilibili_bvid_from_album(&song.album).is_none() {
-        let cid = song
-            .sub_audio_id
-            .as_deref()
+        let cid = trimmed_text(song.sub_audio_id.as_deref())
             .or_else(|| bilibili_cid_from_album(&song.album));
         let bvid = bilibili_bvid_from_album(&track.album)
             .or_else(|| {
@@ -747,11 +743,10 @@ pub fn sync_song_to_track_pub(song: &SyncSong) -> TrackInfo {
 fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
     use neri_model::TrackSource;
 
-    let channel = song
-        .channel_id
-        .as_deref()
+    let channel = trimmed_text(song.channel_id.as_deref())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let audio_id = trimmed_text(song.audio_id.as_deref());
     let is_youtube = channel == "youtube_music"
         || channel == "youtubemusic"
         || channel == "youtube"
@@ -762,9 +757,7 @@ fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
 
     let (full_id, source) = if is_youtube {
         // ytmusic://video/{videoId}?playlistId=... -> 提取 videoId
-        let video_id = song
-            .audio_id
-            .as_deref()
+        let video_id = audio_id
             .or_else(|| song.media_uri.strip_prefix("ytmusic://video/"))
             .unwrap_or(&song.id)
             .split('?')
@@ -772,25 +765,13 @@ fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
             .unwrap_or(&song.id);
         (format!("youtube:{}", video_id), TrackSource::Youtube)
     } else if is_bilibili {
-        let bili_id = song
-            .audio_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&song.id);
+        let bili_id = audio_id.unwrap_or(&song.id);
         (format!("bilibili:{}", bili_id), TrackSource::Bilibili)
     } else if is_qq {
-        let qq_id = song
-            .audio_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&song.id);
+        let qq_id = audio_id.unwrap_or(&song.id);
         (format!("qq:{}", qq_id), TrackSource::Qq)
     } else if is_netease {
-        let netease_id = song
-            .audio_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&song.id);
+        let netease_id = audio_id.unwrap_or(&song.id);
         (format!("netease:{}", netease_id), TrackSource::Netease)
     } else {
         // 无法识别来源
@@ -804,18 +785,10 @@ fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
         .cloned()
         .or_else(|| (!song.cover_url.is_empty()).then(|| song.cover_url.clone()));
     let playback_album = if is_bilibili {
-        let cid = song
-            .sub_audio_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|cid| !cid.is_empty())
+        let cid = trimmed_text(song.sub_audio_id.as_deref())
             .or_else(|| bilibili_cid_from_album(&song.album));
         let bvid = bilibili_bvid_from_album(&song.album)
-            .or_else(|| {
-                song.audio_id
-                    .as_deref()
-                    .and_then(bilibili_bvid_from_audio_id)
-            })
+            .or_else(|| audio_id.and_then(bilibili_bvid_from_audio_id))
             .or_else(|| bilibili_bvid_from_audio_id(&song.id));
         match (cid, bvid) {
             (Some(cid), Some(bvid)) => format!("Bilibili|{cid}|{bvid}"),
@@ -1605,6 +1578,46 @@ mod tests {
         let roundtrip = tracks_to_sync_songs_pub(&[imported]);
 
         assert_eq!(roundtrip[0].added_at, 777);
+    }
+
+    /// 载荷原样保留首尾空白，播放标识不能带上它，也不能因此认错平台
+    #[test]
+    fn padded_platform_fields_still_select_the_right_source() {
+        let song = |channel: &str, audio: &str| SyncSong {
+            id: "42".into(),
+            name: "Song".into(),
+            channel_id: Some(format!(" {channel} ")),
+            audio_id: Some(format!(" {audio} ")),
+            ..Default::default()
+        };
+        for (channel, audio, id, source) in [
+            ("qq", "MID", "qq:MID", TrackSource::Qq),
+            ("netease", "7", "netease:7", TrackSource::Netease),
+            (
+                "youtube_music",
+                "video",
+                "youtube:video",
+                TrackSource::Youtube,
+            ),
+            ("bilibili", "BV1", "bilibili:BV1", TrackSource::Bilibili),
+        ] {
+            let padded = song(channel, audio);
+            let track = sync_song_to_track(&padded);
+            assert_eq!((track.id.as_str(), track.source), (id, source));
+            let payload = track.sync_payload.unwrap();
+            assert_eq!(payload.channel_id, padded.channel_id);
+            assert_eq!(payload.audio_id, padded.audio_id);
+        }
+        let mut part = song("bilibili", "BV1");
+        part.sub_audio_id = Some(" 9 ".into());
+        let track = sync_song_to_track(&part);
+        assert_eq!(track.album, "Bilibili|9|BV1");
+        part.album.clear();
+        let payload = TrackInfo {
+            sync_payload: Some(part),
+            ..track
+        };
+        assert_eq!(track_to_sync_song(&payload).album, "Bilibili|9|BV1");
     }
 
     #[test]

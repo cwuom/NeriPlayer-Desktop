@@ -1,6 +1,8 @@
 //! 慢链路上的拉流行为：单连接限速时的并发、边收边读、缺口优先级与取消后的落盘
 
-use super::prefetch::{claim_next_prefetch_block, first_gap, release_prefetch_start};
+use super::prefetch::{
+    claim_next_prefetch_block, claim_prefetch_batch, first_gap, release_prefetch_start,
+};
 use super::tests::forbidden_test_inner;
 use super::{
     CachedRange, CachedSegment, PrefetchWindow, RemoteAccessMode, RemoteAudioCache,
@@ -297,6 +299,32 @@ fn failed_prefetch_lanes_stop_until_the_next_read() {
             "第 {round} 轮后共 {count} 个请求"
         );
     }
+}
+
+/// 一批领齐之后才启动，批里有 lane 失败时不再补新的；全部退出后由下一次读重新发起
+#[test]
+fn a_failed_lane_blocks_new_ones_until_its_whole_batch_is_gone() {
+    let inner = test_inner(
+        "http://127.0.0.1:9/unused".into(),
+        16 * 1024 * 1024,
+        |inner| {
+            inner.prefetch_window = PrefetchWindow {
+                low_water_bytes: 4 * 1024 * 1024,
+                target_bytes: 8 * 1024 * 1024,
+            };
+        },
+    );
+    let mut batch = claim_prefetch_batch(&inner);
+    assert_eq!(batch.len(), super::REMOTE_PREFETCH_CONCURRENCY);
+    let (failed, _) = batch.remove(0);
+    failed.halt();
+    drop(failed);
+    assert!(claim_prefetch_batch(&inner).is_empty());
+    drop(batch);
+    assert_eq!(
+        claim_prefetch_batch(&inner).len(),
+        super::REMOTE_PREFETCH_CONCURRENCY
+    );
 }
 
 /// seek 打断正在下的块时，已收到的前缀也要落盘：内存里有就不会再拉，

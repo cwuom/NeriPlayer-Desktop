@@ -124,7 +124,7 @@ The current scope:
   playlists and artist grouping, tag editing, and download management work together.
   Removing a library folder does not delete its audio files.
 - **Sync that preserves edits and deletions**:
-  GitHub/WebDAV use three-way merges and V4 chunked archives, retaining deletion and clearing records
+  GitHub/WebDAV use three-way merges and V5 chunked archives, retaining deletion and clearing records
   for playlist membership, recent plays, stats, and skip ranges rather than replacing the whole library with the last write.
 - **Everyday desktop controls**:
   independent desktop lyrics, the system tray, close-to-tray behavior, media keys, system media sessions,
@@ -421,17 +421,19 @@ Current sync targets:
 
 ### Technical details
 
-- **V4 archives**: current writes use a ProtoBuf manifest and Zstd chunks.
+- **V5 archives**: writes use a ProtoBuf manifest and Zstd chunks.
   The filename remains `neriplayer-sync-v3.manifest`; it does not indicate the protocol version.
+  Each lyric text is stored once per archive, and later syncs upload only changed records and new lyrics.
 - **Merge policy**: three-way merging, causal membership records, and deletion markers handle conflicts
   rather than replacing the whole library with the last write.
 - **Conditional publication**: reads use a fixed commit, and publication checks the branch head.
   Branch conflicts are reported or trigger a new merge rather than force-overwriting another device's commit.
   The GitHub service must support the relevant GraphQL publication endpoints.
-- **Legacy formats**: reads support legacy JSON, GZIP, historical Base64, and V3 archives.
+- **Legacy formats**: reads support legacy JSON, GZIP, historical Base64, and V3 and V4 archives.
   Corrupt current manifests or unknown versions fail explicitly rather than silently loading an old snapshot.
-- **Cross-device upgrades**: every participating client should support V4.
-  Older clients that keep reading/writing legacy files cannot automatically converge with V4 archives.
+- **Cross-device upgrades**: older clients cannot read V5. While the remote is still in an older format,
+  a dialog asks you to confirm that every device has been updated. Sync continues only after that
+  and rewrites the whole remote as V5; nothing is merged or uploaded before you confirm.
   Update every client and keep backups before migration.
 - **Security boundary**: remote archives are not end-to-end encrypted.
   Audio, downloaded files, platform cookies, and playback tokens are not uploaded.
@@ -453,7 +455,7 @@ Current sync targets:
 
 ## WebDAV Sync
 
-WebDAV uses the same sync targets, V4 archives, and merge rules as GitHub.
+WebDAV uses the same sync targets, V5 archives, and merge rules as GitHub.
 
 1. Select WebDAV in Settings → Backup & Sync and enter the remote URL, username, and password
 2. Test read/write access; HTTPS is recommended
@@ -489,7 +491,7 @@ They have no fixed schedule.
 - [x] AMLL word-synced lyrics, manual multi-source matching, and independent desktop lyrics
 - [x] Multi-folder local libraries, incremental scans, artist management, and tag editing
 - [x] SQLite user data and legacy storage migration
-- [x] GitHub/WebDAV V4 archives, three-way merging, and Android protocol vectors
+- [x] GitHub/WebDAV V5 archives, three-way merging, and Android protocol vectors
 - [x] Listen Together rooms, queues, and playback mode sync
 - [x] LAN Listen Together (interoperable with Android)
 - [x] NetEase/Bilibili comment browsing and signed-in interactions
@@ -543,7 +545,7 @@ do not attach full configuration exports or databases.
   On 2.54.x the app falls back to the previous compositor by default (`WEBKIT_USE_SKIA_FOR_COMPOSITION=0`), but the first run still disables the background and says why.
   If flickering remains, follow the [contribution guide](./CONTRIBUTING_EN.md).
 - **Sync boundary**: remote sync transfers metadata only. Prepare local audio, downloads, device paths, and account authorization separately.
-  Back up and confirm client compatibility before V4 upgrades or concurrent multi-device use.
+  Back up and confirm client compatibility before upgrading to V5 or concurrent multi-device use.
 
 ### Windows startup and graphics compatibility
 

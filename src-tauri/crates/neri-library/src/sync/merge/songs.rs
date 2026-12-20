@@ -81,7 +81,7 @@ pub(super) fn deduplicate_songs(songs: &[SyncSong]) -> Vec<SyncSong> {
     accumulator.into_songs()
 }
 
-fn merge_songs_with_deterministic_payload(
+pub(super) fn merge_songs_with_deterministic_payload(
     local: &[SyncSong],
     remote: &[SyncSong],
 ) -> Vec<SyncSong> {
@@ -379,7 +379,9 @@ fn source_hint(song: &SyncSong) -> Option<String> {
     }
 }
 
-fn canonical_payload_key(song: &SyncSong) -> String {
+/// 没有先后关系时的裁决顺序，各端必须一致：字段及其次序与 Android SyncPayloadOrder.songs 相同，
+/// 并按 UTF-16 比较，否则两台设备会各自坚持不同的结果、轮流重传
+pub(super) fn canonical_payload_key(song: &SyncSong) -> Vec<u16> {
     let values = [
         song.id.clone(),
         song.name.clone(),
@@ -408,12 +410,19 @@ fn canonical_payload_key(song: &SyncSong) -> String {
         song.sub_audio_id.clone().unwrap_or_default(),
         song.playlist_context_id.clone().unwrap_or_default(),
         song.sync_metadata_version.to_string(),
+        song.lyric_sync_revision.to_string(),
+        song.lyric_sync_edited
+            .map_or_else(String::new, |edited| edited.to_string()),
+        song.matched_romanized_lyric.clone().unwrap_or_default(),
     ];
     values
         .iter()
-        .map(|value| format!("{}:{}", value.encode_utf16().count(), value))
-        .collect::<Vec<_>>()
-        .concat()
+        .flat_map(|value| {
+            format!("{}:{}", value.encode_utf16().count(), value)
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 fn resolve_selected_sync_payload(selected: &SyncSong, candidates: &[SyncSong]) -> SyncSong {

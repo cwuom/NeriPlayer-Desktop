@@ -24,7 +24,7 @@ pub fn is_conflict(error: &AppError) -> bool {
     matches!(error, AppError::Api(message) if message.starts_with(CONFLICT_PREFIX))
 }
 
-fn conflict(message: &str) -> AppError {
+pub fn conflict(message: &str) -> AppError {
     AppError::Api(format!("{CONFLICT_PREFIX}: {message}"))
 }
 fn invalid(message: &str) -> AppError {
@@ -412,6 +412,19 @@ impl WebDavArchiveClient {
         verified_paths: &HashSet<String>,
         lease: Option<&Lease>,
     ) -> AppResult<RemoteFile> {
+        self.put_objects(prepared, observed, verified_paths, lease)
+            .await?;
+        self.put_manifest(prepared, observed, lease).await
+    }
+
+    /// 上传清单引用的对象；清单写入之前它们不影响其他设备
+    pub async fn put_objects(
+        &self,
+        prepared: &PreparedArchive,
+        observed: Option<&RemoteFile>,
+        verified_paths: &HashSet<String>,
+        lease: Option<&Lease>,
+    ) -> AppResult<()> {
         // 部分服务端忽略条件头，无锁时也要先核对本次合并依据的清单
         self.require_unchanged_manifest(observed, lease).await?;
         for (path, content) in &prepared.objects {
@@ -451,6 +464,16 @@ impl WebDavArchiveClient {
                 Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+
+    /// 写入清单，归档从这一刻起生效
+    pub async fn put_manifest(
+        &self,
+        prepared: &PreparedArchive,
+        observed: Option<&RemoteFile>,
+        lease: Option<&Lease>,
+    ) -> AppResult<RemoteFile> {
         let etag = observed.and_then(|file| file.etag.as_deref());
         let opaque = lease.is_none() && etag.is_some_and(opaque_etag);
         let condition = if let Some(etag) = etag.filter(|etag| strong_etag(etag) || opaque) {
@@ -1322,14 +1345,14 @@ mod tests {
         assert!(!target.contains(&config.username));
         assert!(!target.contains(&config.password));
         let challenge = SyncProtocolUpgrade::new("webdav", target, b"backup", 0);
-        approval::approve_verified(&challenge, &challenge).unwrap();
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         config.password = "fixture-replaced-credential".into();
         let changed = WebDavArchiveClient::new(&http, &config).unwrap();
         assert_eq!(changed.scope(), scope);
         let replacement = SyncProtocolUpgrade::new("webdav", changed.target(), b"backup", 0);
         assert!(approval::require(&replacement).is_err());
-        assert!(approval::approve_verified(&challenge, &replacement).is_err());
-        approval::consume(&challenge).unwrap();
+        assert!(approval::approve_verified(&challenge, Some(&replacement)).is_err());
+        approval::consume("webdav", &challenge.target).unwrap();
     }
 
     #[tokio::test]
@@ -1381,7 +1404,8 @@ mod tests {
 
     #[tokio::test]
     async fn nutstore_unlocked_publication_uses_opaque_etag_verbatim() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let (api, task) = server(vec![
             response("200 OK", "ETag: opaque-token\r\n", b"old"),
             response("204 No Content", "", b""),
@@ -1409,7 +1433,8 @@ mod tests {
 
     #[tokio::test]
     async fn nutstore_opaque_conflict_rechecks_before_falling_back() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         for changed in [false, true] {
             let mut responses = vec![
                 response("200 OK", "ETag: opaque-token\r\n", b"old"),
@@ -1454,7 +1479,8 @@ mod tests {
 
     #[tokio::test]
     async fn unlocked_publication_without_an_etag_checks_fingerprints_and_rereads() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         for etag in ["", "ETag: W/\"weak\"\r\n"] {
             let (api, task) = server(vec![
                 response("200 OK", etag, b"old"),
@@ -1484,7 +1510,8 @@ mod tests {
 
     #[tokio::test]
     async fn unlocked_publication_rejects_a_manifest_changed_before_or_after_put() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         for before in [false, true] {
             let mut responses = vec![response("200 OK", "", if before { b"new" } else { b"old" })];
             if !before {
@@ -1513,7 +1540,8 @@ mod tests {
 
     #[tokio::test]
     async fn unlocked_preflight_failure_stops_before_any_object_upload() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let (api, task) = server(vec![response("403 Forbidden", "", b"")]).await;
         let error = api
             .put_archive(&prepared, None, &HashSet::new(), None)
@@ -1557,7 +1585,7 @@ mod tests {
 
     #[tokio::test]
     async fn initial_archive_upload_uses_create_only_for_every_object_and_manifest() {
-        let prepared = archive::prepare(
+        let prepared = archive::v4::prepare(
             &super::super::models::SyncData::default(),
             Some("initial".into()),
         )
@@ -1614,7 +1642,8 @@ mod tests {
 
     #[tokio::test]
     async fn stale_strong_etag_fails_without_an_unconditional_overwrite() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let (api, task) = server(vec![
             response("200 OK", "ETag: \"old\"\r\n", b"old"),
             response("412 Precondition Failed", "", b""),
@@ -1716,7 +1745,8 @@ mod tests {
 
     #[tokio::test]
     async fn manifest_put_409_is_a_conflict_only_while_the_folder_exists() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let verified: HashSet<String> = prepared.objects.keys().cloned().collect();
         let (api, task) = server(vec![
             response("404 Not Found", "", b""),
@@ -1752,7 +1782,8 @@ mod tests {
 
     #[tokio::test]
     async fn finite_lease_guards_weak_etag_publication_and_release() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let lock = grant("12345", "Second-300", None);
         let responses = vec![
             response("200 OK", "Lock-Token: 12345\r\n", lock.as_bytes()),
@@ -2061,7 +2092,8 @@ mod tests {
 
     #[tokio::test]
     async fn uncertain_unlock_requires_reacquisition_matching_manifest_and_complete_closure() {
-        let prepared = archive::prepare(&super::super::models::SyncData::default(), None).unwrap();
+        let prepared =
+            archive::v4::prepare(&super::super::models::SyncData::default(), None).unwrap();
         let lock = grant("12345", "Second-300", None);
         let mut responses = vec![
             response("200 OK", "Lock-Token: <12345>\r\n", lock.as_bytes()),
@@ -2102,7 +2134,7 @@ mod tests {
 
     #[tokio::test]
     async fn retired_object_is_deleted_only_after_fenced_closure_and_strong_object_condition() {
-        let prepared = archive::prepare(
+        let prepared = archive::v4::prepare(
             &super::super::models::SyncData::default(),
             Some("observed".into()),
         )
@@ -2199,7 +2231,7 @@ mod tests {
 
     #[tokio::test]
     async fn objects_of_the_replaced_manifest_restart_their_retention() {
-        let prepared = archive::prepare(
+        let prepared = archive::v4::prepare(
             &super::super::models::SyncData::default(),
             Some("observed".into()),
         )

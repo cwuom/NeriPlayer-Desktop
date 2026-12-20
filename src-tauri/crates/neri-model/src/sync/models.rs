@@ -637,11 +637,7 @@ impl SyncSong {
 
         let channel =
             normalized_channel_id(self.channel_id.as_deref(), &self.album, &self.media_uri);
-        let audio = self
-            .audio_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        let audio = trimmed_text(self.audio_id.as_deref())
             .map(ToString::to_string)
             .or_else(|| {
                 if self.id.is_empty() || self.id == "0" {
@@ -771,12 +767,17 @@ impl SyncData {
     }
 }
 
-/// 空白 optional 文本 -> None (与 Android nonBlank 语义对齐)
+/// 空白 optional 文本 -> None (与 Android nonBlank 语义对齐)。有内容的文本原样保留：
+/// 裁掉首尾空白会让两端写出的同一首歌不同，同步补丁就要带上本来没有改过的记录
 fn normalize_optional_text(value: Option<&str>) -> Option<String> {
     value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .map(ToString::to_string)
+}
+
+/// 可选文本随载荷原样同步，拿来判断来源、拼标识或查找时要去掉首尾空白
+pub fn trimmed_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 /// 歌曲身份标识，用于去重
@@ -1666,7 +1667,13 @@ mod legacy_json_tests {
         assert_eq!(normalized.original_lyric.as_deref(), Some(" keep "));
         assert!(normalized.matched_lyric_source.is_none());
         assert!(normalized.custom_name.is_none());
-        assert_eq!(normalized.channel_id.as_deref(), Some("netease"));
+        // 首尾空白与 Android 一样原样保留，身份比较时才忽略
+        assert_eq!(normalized.channel_id.as_deref(), Some(" netease "));
+        let trimmed = SyncSong {
+            channel_id: Some("netease".into()),
+            ..song
+        };
+        assert_eq!(normalized.identity(), trimmed.identity());
     }
 }
 

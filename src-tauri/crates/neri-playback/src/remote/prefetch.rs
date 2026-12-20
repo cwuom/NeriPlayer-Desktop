@@ -79,16 +79,25 @@ pub(super) fn replenish_prefetch_window(inner: &Arc<RemoteAudioInner>, read_pos:
     }
 }
 
-/// 把 lane 补到当前吞吐需要的条数。先领到块再起任务：窗口里没有空档时不空起 lane
+/// 把 lane 补到当前吞吐需要的条数。整批领齐再启动：边领边启动的话，前面的 lane 可能已经失败退出，
+/// 名额清零后停止标记也跟着清掉，同一次读就会接着发起新的请求
 fn spawn_prefetch_lanes(inner: &Arc<RemoteAudioInner>) {
-    let epoch = inner.prefetch_epoch.load(Ordering::Acquire);
-    let lanes = prefetch_lane_count(inner.throughput_bps(), inner.bitrate_bps);
-    while let Some(slot) = PrefetchLaneSlot::acquire(inner, epoch, lanes) {
-        let Some(block) = claim_next_prefetch_block(inner) else {
-            break;
-        };
+    for (slot, block) in claim_prefetch_batch(inner) {
         crate::runtime::spawn(prefetch_lane(slot, block));
     }
+}
+
+/// 领到块才占名额：窗口里没有空档时不空起 lane
+pub(super) fn claim_prefetch_batch(
+    inner: &Arc<RemoteAudioInner>,
+) -> Vec<(PrefetchLaneSlot, ClaimedBlock)> {
+    let epoch = inner.prefetch_epoch.load(Ordering::Acquire);
+    let lanes = prefetch_lane_count(inner.throughput_bps(), inner.bitrate_bps);
+    std::iter::from_fn(|| {
+        let slot = PrefetchLaneSlot::acquire(inner, epoch, lanes)?;
+        Some((slot, claim_next_prefetch_block(inner)?))
+    })
+    .collect()
 }
 
 /// 在跑的预取 lane 计数
@@ -102,7 +111,7 @@ pub(super) struct PrefetchLanes {
 }
 
 /// 一条 lane 的名额，退出时归还。seek 换代后旧 lane 不再占新一代的名额
-struct PrefetchLaneSlot {
+pub(super) struct PrefetchLaneSlot {
     inner: Arc<RemoteAudioInner>,
     epoch: u64,
 }
@@ -129,7 +138,7 @@ impl PrefetchLaneSlot {
         })
     }
 
-    fn halt(&self) {
+    pub(super) fn halt(&self) {
         if let Ok(mut lanes) = self.inner.prefetch_lanes.lock() {
             if lanes.epoch == self.epoch {
                 lanes.halted = true;

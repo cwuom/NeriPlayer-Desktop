@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
@@ -134,13 +134,6 @@ export function useSyncSettings(openExternalUrl: (url: string) => Promise<void>)
     await syncStore.disconnectGitHub()
   }
 
-  const hideProtocolUpgrade = ref(false)
-  const upgradeDevicesConfirmed = ref(false)
-  watch(() => syncStore.pendingProtocolUpgrade, () => {
-    hideProtocolUpgrade.value = false
-    upgradeDevicesConfirmed.value = false
-  })
-
   return {
     syncFrequencyOptions,
     configTransferMode,
@@ -168,8 +161,6 @@ export function useSyncSettings(openExternalUrl: (url: string) => Promise<void>)
     formatSyncTime: (ms: number) => formatSyncTime(ms, locale.value),
     showClearGitHubConfirm,
     confirmClearGitHub,
-    hideProtocolUpgrade,
-    upgradeDevicesConfirmed,
   }
 }
 

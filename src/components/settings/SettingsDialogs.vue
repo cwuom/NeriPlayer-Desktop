@@ -30,7 +30,7 @@ const {
   showGitHubDialog, githubPhase, githubToken, githubUsername, githubIsValidating, githubRepoMode,
   githubNewRepoName, githubExistingRepo, githubIsSettingRepo, githubValidateToken, githubFinishSetup, openGitHubTokenPage,
   showWebDavDialog, webdavUrl, webdavUsername, webdavPassword, webdavBasePath, webdavConfiguring, configureWebDav,
-  showClearGitHubConfirm, confirmClearGitHub, hideProtocolUpgrade, upgradeDevicesConfirmed,
+  showClearGitHubConfirm, confirmClearGitHub,
   configTransferMode, applyImportedConfig,
 } = props.sync
 const { showLogoutConfirm, logoutTargetLabel, confirmLogout, showCookieLogin, cookieLoginPlatform } = props.accounts
@@ -194,30 +194,6 @@ const {
         <div class="dialog-actions">
           <button class="dialog-btn" @click="showClearGitHubConfirm = false">{{ t('settings.cancel') }}</button>
           <button class="dialog-btn danger" @click="confirmClearGitHub">{{ t('settings.clear_config_confirm') }}</button>
-        </div>
-      </div>
-    </div>
-    </Transition>
-  </Teleport>
-
-  <!-- 旧客户端无法读取升级后的归档，写入前需明确确认 -->
-  <Teleport to="body">
-    <Transition name="settings-dialog">
-    <div v-if="syncStore.pendingProtocolUpgrade && !hideProtocolUpgrade" class="dialog-overlay" @click.self="hideProtocolUpgrade = true">
-      <div class="dialog-card" style="width: 380px">
-        <div class="dialog-icon warning">
-          <span class="material-symbols-rounded">warning</span>
-        </div>
-        <h3 class="dialog-title">{{ t('settings.sync_upgrade_title') }}</h3>
-        <p class="dialog-desc">{{ t('settings.sync_upgrade_message', { provider: syncStore.pendingProtocolUpgrade.backend === 'github' ? 'GitHub' : 'WebDAV' }) }}</p>
-        <label class="dialog-check">
-          <input v-model="upgradeDevicesConfirmed" type="checkbox" :disabled="syncStore.isSyncing" />
-          <span>{{ t('settings.sync_upgrade_all_devices') }}</span>
-        </label>
-        <p v-if="syncStore.upgradeError" class="dialog-error">{{ syncStore.upgradeError }}</p>
-        <div class="dialog-actions">
-          <button class="dialog-btn" :disabled="syncStore.isSyncing" @click="hideProtocolUpgrade = true">{{ t('settings.cancel') }}</button>
-          <button class="dialog-btn primary" :disabled="syncStore.isSyncing || !upgradeDevicesConfirmed" @click="syncStore.approveProtocolUpgrade(upgradeDevicesConfirmed)">{{ t('settings.sync_upgrade_confirm') }}</button>
         </div>
       </div>
     </div>
@@ -472,22 +448,6 @@ const {
   font-size: var(--fs-12);
   color: var(--md-error);
   margin-bottom: 12px;
-}
-
-.dialog-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 12px 0;
-  font-size: var(--fs-13);
-  line-height: 1.4;
-  color: var(--md-on-surface);
-  cursor: pointer;
-
-  input {
-    margin-top: 2px;
-    accent-color: var(--md-primary);
-  }
 }
 
 .dialog-desc {
