@@ -1248,7 +1248,10 @@ impl NeteaseClient {
             .await
     }
 
-    pub async fn get_song_duration_ms(&self, song_id: u64) -> AppResult<Option<u64>> {
+    pub async fn get_song_duration_ms(
+        &self,
+        song_id: u64,
+    ) -> AppResult<super::encyclopedia::SongDuration> {
         super::encyclopedia::load_song_duration_ms(song_id, |request| {
             self.encyclopedia_get(request)
         })

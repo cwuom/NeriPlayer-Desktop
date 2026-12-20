@@ -128,7 +128,7 @@ fn run_with_lyrics(
         rate,
     };
     let lyrics: Vec<String> = lyrics.iter().map(|line| line.to_string()).collect();
-    analyze(Box::new(decoder), &lyrics, &AtomicBool::new(false))
+    analyze(Box::new(decoder), "", &lyrics, &AtomicBool::new(false))
 }
 
 /// 单声道样本直接提取特征，供测试改写其中的测量值
@@ -281,7 +281,7 @@ fn a_short_sound_inside_a_silent_file_cannot_supply_enough_musical_evidence() {
 fn missing_or_invalid_acoustic_measurements_cannot_be_scored_from_lyrics_alone() {
     let mut features = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
     let lyrics = vec!["happy".to_string()];
-    assert!(!conclude(&features, &lyrics).0.is_empty());
+    assert!(!conclude(&features, "", &lyrics).0.is_empty());
     let index = features.cells() / 2;
     let fields: [fn(&mut TrackFeatures) -> &mut Vec<f32>; 2] = [
         |features| &mut features.centroid,
@@ -291,12 +291,16 @@ fn missing_or_invalid_acoustic_measurements_cannot_be_scored_from_lyrics_alone()
         let saved = pick(&mut features)[index];
         for broken in [f32::NAN, f32::NEG_INFINITY] {
             pick(&mut features)[index] = broken;
-            assert_eq!(conclude(&features, &lyrics), (Vec::new(), None), "{broken}");
+            assert_eq!(
+                conclude(&features, "", &lyrics),
+                (Vec::new(), None),
+                "{broken}"
+            );
         }
         pick(&mut features)[index] = saved;
     }
     features.centroid.fill(0.0);
-    assert_eq!(conclude(&features, &lyrics), (Vec::new(), None));
+    assert_eq!(conclude(&features, "", &lyrics), (Vec::new(), None));
 }
 
 #[test]
@@ -323,6 +327,90 @@ fn quiet_instrumental_with_changing_notes_still_has_a_mood() {
         .unwrap()
         .moods
         .is_empty());
+}
+
+#[test]
+fn the_title_is_only_a_weak_fallback_when_lyrics_are_missing() {
+    let track = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
+    let read = |title: &str, lyrics: &[String]| conclude(&track, title, lyrics).0;
+    let happy = |moods: &[MoodShare]| {
+        moods
+            .iter()
+            .find(|item| item.mood == MusicMood::Happy)
+            .map_or(0.0, |item| item.weight)
+    };
+    let plain = read("", &[]);
+    let title = read("【MV】喜悅 (Sad Remix)", &[]);
+    let sung = read("", &["喜悅".into()]);
+    assert!(
+        happy(&plain) < happy(&title) && happy(&title) < happy(&sung),
+        "{plain:?} {title:?} {sung:?}"
+    );
+    assert_eq!(title, read("喜悅", &["  ".into()]));
+    assert_eq!(plain, read("Song [Happy Mix]", &[]));
+    assert_eq!(plain, read("Song (Live (Acoustic) 喜悅)", &[]));
+    assert_eq!(plain, read("Song【Live（[Acoustic] 喜悅）傷心】", &[]));
+    assert_eq!(title, read("Song (Live [Sad Remix] 喜悅", &[]));
+    assert_eq!(title, read("【傷心】喜悅 (Live (Sad))", &[]));
+    assert_eq!(plain, read("不開心", &[]));
+    assert_eq!(plain, read("喜悅", &["並不開心".into()]));
+    assert_eq!(sung, read("喜悅", &["喜悅".into()]));
+    let steady = features_of(&steady_tone(22_050, 32, 0, false), 22_050);
+    assert_eq!(conclude(&steady, "喜悅", &[]), (Vec::new(), None));
+}
+
+#[test]
+fn bright_dense_unaccented_onsets_raise_arousal_without_implying_joy() {
+    let mut track = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
+    track.fine_chroma.fill(0.0);
+    track.mood_onset.fill(0.0);
+    let gaps = [5, 7, 4, 8, 6, 9, 5, 4, 7, 8, 5, 6, 4];
+    let mut index = 0;
+    for gap in gaps.into_iter().cycle() {
+        if index >= track.mood_onset.len() {
+            break;
+        }
+        track.mood_onset[index] = 0.25;
+        index += gap;
+    }
+    let with_centroid = |track: &mut TrackFeatures, hz| {
+        track.centroid.fill(hz);
+        mood::read_cues(track).unwrap()
+    };
+    let neutral = with_centroid(&mut track, 1_800.0);
+    let bright = with_centroid(&mut track, 3_000.0);
+    assert!(bright.arousal > neutral.arousal);
+    assert!(bright.valence < neutral.valence);
+    track.mood_onset.fill(0.0);
+    for value in track.mood_onset.iter_mut().step_by(6) {
+        *value = 0.25;
+    }
+    assert!(
+        with_centroid(&mut track, 3_000.0).valence > with_centroid(&mut track, 1_800.0).valence
+    );
+}
+
+#[test]
+fn faster_even_pulses_raise_arousal_without_making_the_same_harmony_happier() {
+    let mut track = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
+    let mut with_pulse = |period| {
+        track.mood_onset.fill(0.0);
+        for value in track.mood_onset.iter_mut().step_by(period) {
+            *value = 1.0;
+        }
+        mood::read_cues(&track).unwrap()
+    };
+    let slow = with_pulse(16);
+    let fast = with_pulse(12);
+    assert!(fast.bpm.unwrap() > slow.bpm.unwrap(), "{slow:?} {fast:?}");
+    assert!(fast.arousal > slow.arousal);
+    assert!((slow.valence - fast.valence).abs() < 1e-4);
+
+    // 听不出拍子时不施加负向偏移，只移除清晰节拍的正向加分
+    track.mood_onset.fill(0.0);
+    let unmetered = mood::read_cues(&track).unwrap();
+    assert_eq!(unmetered.bpm, None);
+    assert!((slow.valence - unmetered.valence - 0.09).abs() < 1e-4);
 }
 
 /// 同一首歌整体调低音量，情绪的先后、占比和速度都不变
@@ -381,7 +469,7 @@ fn cancelling_stops_before_the_next_block() {
         rate: 44_100,
     };
     assert_eq!(
-        analyze(Box::new(decoder), &[], &AtomicBool::new(true)),
+        analyze(Box::new(decoder), "", &[], &AtomicBool::new(true)),
         Err(CANCELLED.to_string())
     );
 }
@@ -410,6 +498,7 @@ fn a_file_is_analysed_on_its_own_thread() {
     let (sender, receiver) = std::sync::mpsc::channel();
     spawn_file_analysis(
         &path,
+        String::new(),
         Vec::new(),
         Arc::new(AtomicBool::new(false)),
         move |result| sender.send(result).unwrap(),

@@ -5,43 +5,64 @@ use neri_model::TrackInfo;
 
 /// 平台把「悲伤」「KTV」「助眠」放在同一组里返回，只有真正描述情绪的才进情绪画像；
 /// 其余原样保留为标签，不认识的词同样归入标签，不猜测含义
-const MOOD_TAGS: &[(&str, MusicMood)] = &[
-    ("欢快", MusicMood::Happy),
-    ("快乐", MusicMood::Happy),
-    ("活力", MusicMood::Energetic),
-    ("动感", MusicMood::Energetic),
-    ("狂欢", MusicMood::Euphoric),
-    ("兴奋", MusicMood::Euphoric),
-    ("热血励志", MusicMood::Passionate),
-    ("热血", MusicMood::Passionate),
-    ("励志", MusicMood::Passionate),
-    ("激情", MusicMood::Passionate),
-    ("自信", MusicMood::Confident),
-    ("甜蜜", MusicMood::Sweet),
-    ("浪漫", MusicMood::Romantic),
-    ("治愈", MusicMood::Healing),
-    ("温暖", MusicMood::Healing),
-    ("感动", MusicMood::Healing),
-    ("放松", MusicMood::Relaxed),
-    ("平静", MusicMood::Calm),
-    ("安静", MusicMood::Calm),
-    ("冥想", MusicMood::Calm),
-    ("梦幻", MusicMood::Dreamy),
-    ("思念", MusicMood::Longing),
-    ("怀旧", MusicMood::Longing),
-    ("孤独", MusicMood::Lonely),
-    ("悲伤", MusicMood::Sad),
-    ("伤感", MusicMood::Sad),
-    ("苦情", MusicMood::Heartbroken),
-    ("抑郁", MusicMood::Melancholy),
-    ("紧张", MusicMood::Tense),
-    ("愤怒", MusicMood::Tense),
-];
-
 fn mood_tag(tag: &str) -> Option<MusicMood> {
-    MOOD_TAGS
-        .iter()
-        .find_map(|(word, mood)| (*word == tag.trim()).then_some(*mood))
+    match tag.trim() {
+        "欢快" | "快乐" | "开心" | "愉悦" | "愉快" | "欢乐" | "喜悦" | "歡快" | "快樂" | "開心" => {
+            Some(MusicMood::Happy)
+        }
+        "活力" | "动感" | "动感十足" | "活力四射" | "元气" | "充满活力" | "動感" | "元氣" => {
+            Some(MusicMood::Energetic)
+        }
+        "狂欢" | "兴奋" | "亢奋" | "狂喜" | "狂歡" | "興奮" | "亢奮" => {
+            Some(MusicMood::Euphoric)
+        }
+        "热血励志" | "热血" | "励志" | "激情" | "激昂" | "激励" | "振奋" | "慷慨激昂" | "熱血"
+        | "勵志" => Some(MusicMood::Passionate),
+        "自信" | "自信满满" | "信心满满" | "无畏" | "自信滿滿" | "無畏" => {
+            Some(MusicMood::Confident)
+        }
+        "甜蜜" | "甜美" | "甜甜" | "甜蜜幸福" | "甜蜜恋爱" | "甜蜜戀愛" => {
+            Some(MusicMood::Sweet)
+        }
+        "浪漫" | "温馨浪漫" | "柔情" | "深情" | "浪漫甜蜜" | "溫馨浪漫" => {
+            Some(MusicMood::Romantic)
+        }
+        "治愈" | "温暖" | "感动" | "暖心" | "温馨" | "疗愈" | "治癒" | "溫暖" | "療癒" => {
+            Some(MusicMood::Healing)
+        }
+        "放松" | "轻松" | "悠闲" | "惬意" | "舒心" | "慵懒" | "放鬆" | "輕鬆" | "悠閒" => {
+            Some(MusicMood::Relaxed)
+        }
+        "平静" | "安静" | "冥想" | "宁静" | "安宁" | "静谧" | "平和" | "平靜" | "安靜" | "寧靜" => {
+            Some(MusicMood::Calm)
+        }
+        "梦幻" | "空灵" | "迷幻梦境" | "如梦似幻" | "夢幻" | "空靈" => {
+            Some(MusicMood::Dreamy)
+        }
+        "思念" | "怀旧" | "想念" | "怀念" | "眷恋" | "乡愁" | "相思" | "懷舊" | "懷念" | "鄉愁" => {
+            Some(MusicMood::Longing)
+        }
+        "孤独" | "孤单" | "寂寞" | "孤寂" | "落寞" | "孤獨" | "孤單" => {
+            Some(MusicMood::Lonely)
+        }
+        "悲伤" | "伤感" | "悲情" | "伤心" | "难过" | "哀伤" | "悲痛" | "悲傷" | "傷感" | "傷心" => {
+            Some(MusicMood::Sad)
+        }
+        "苦情" | "心碎" | "心痛" | "失恋" | "撕心裂肺" | "失戀" => {
+            Some(MusicMood::Heartbroken)
+        }
+        "抑郁" | "忧郁" | "忧伤" | "惆怅" | "低落" | "压抑" | "消沉" | "憂鬱" | "憂傷" | "抑鬱" => {
+            Some(MusicMood::Melancholy)
+        }
+        "紧张" | "愤怒" | "焦虑" | "不安" | "恐惧" | "紧迫" | "緊張" | "憤怒" | "焦慮" | "恐懼" => {
+            Some(MusicMood::Tense)
+        }
+        _ => None,
+    }
+}
+
+pub fn contains_mood(tags: &[String]) -> bool {
+    tags.iter().any(|tag| mood_tag(tag).is_some())
 }
 
 /// 由百科的标签与曲风得出情绪；平台可能只给曲风，此时 `moods` 为空，标签仍然有效
@@ -136,6 +157,42 @@ mod tests {
         assert_eq!(found.tags, ["流行-华语流行", "KTV"]);
         assert_eq!(found.bpm, Some(137));
         assert!(mood_of(&[], &texts(&["摇滚"]), None).moods.is_empty());
+    }
+
+    #[test]
+    fn aliases_cover_all_moods_without_counting_synonyms_or_scenes_twice() {
+        let mut tags = texts(&[
+            "开心",
+            "动感十足",
+            "亢奋",
+            "激昂",
+            "自信满满",
+            "甜美",
+            "温馨浪漫",
+            "暖心",
+            "轻松",
+            "宁静",
+            "空灵",
+            "想念",
+            "孤单",
+            "悲情",
+            "心碎",
+            "忧郁",
+            "焦虑",
+        ]);
+        let expected = mood_of(&tags, &[], None).moods;
+        let moods: Vec<_> = expected.iter().map(|share| share.mood).collect();
+        assert_eq!(moods, MusicMood::ALL);
+
+        let scenes = texts(&["伤感情歌", "安静读书", "轻音乐", "KTV", "助眠", "未知标签"]);
+        assert!(!contains_mood(&scenes));
+        assert!(contains_mood(&texts(&["流行", " 憂鬱 "])));
+        assert_eq!(mood_tag(" 憂鬱 "), Some(MusicMood::Melancholy));
+        tags.extend(texts(&[" 寂寞 ", "心碎", "憂鬱"]));
+        tags.extend_from_slice(&scenes);
+        let found = mood_of(&tags, &[], None);
+        assert_eq!(found.moods, expected);
+        assert_eq!(found.tags, scenes);
     }
 
     #[test]

@@ -6,18 +6,17 @@ mod netease;
 mod store;
 
 pub use netease::{mood_of, platform_subject, PlatformSubject};
-pub use store::{find, read_moods, save, InsightRecord};
+pub use store::{find, read_moods, save, save_matched_lookup, InsightRecord};
 
 use neri_model::insight::InsightSource;
 
 /// 算法或标签规则变化后加一，旧版本的结论会重新得出；与 Android 的版本号各自独立演进。
 ///
-/// 本地第 4 版：被否定的歌词不算证据，恒定音调与噪声不给结论，
-/// 情绪与速度只用曲内相对的声学线索和大小调（对齐 Android #991–#993）
+/// 本地第 6 版修正了半速误判和明亮音色的效价，网易云第 2 版扩充了标签词表
 pub const fn revision(source: InsightSource) -> i64 {
     match source {
-        InsightSource::Netease => 1,
-        InsightSource::Local => 4,
+        InsightSource::Netease => 2,
+        InsightSource::Local => 6,
     }
 }
 
@@ -35,7 +34,9 @@ pub fn needs_platform_lookup(
     let Some(known) = known else {
         return true;
     };
-    known.revision < revision(InsightSource::Netease)
+    // 旧记录里曲风和场景共用一列，丢失了原始标签顺序，只补查可能新增的情绪
+    known.revision < 1
+        || known.revision == 1 && netease::contains_mood(&known.tags)
         || known.subject.as_deref() != Some(subject.song_id.to_string().as_str())
         || !InsightSource::Netease.covers_audio(known.audio_ms, Some(duration_ms))
         || known.moods.is_empty() && now_ms - known.updated_at > EMPTY_ANSWER_TTL_MS
@@ -90,6 +91,26 @@ mod tests {
     }
 
     #[test]
+    fn only_old_platform_tags_that_may_contain_new_moods_need_an_early_refresh() {
+        let subject = PlatformSubject {
+            song_id: 186_016,
+            direct: true,
+        };
+        let ask =
+            |known: &InsightRecord| needs_platform_lookup(Some(known), &subject, 269_000, DAY);
+        let mut known = record(InsightSource::Netease);
+        known.revision = 1;
+        known.tags = vec!["民谣".into(), "助眠".into()];
+        assert!(!ask(&known));
+        known.tags.push(" 心碎 ".into());
+        assert!(ask(&known));
+        known.moods = mood_of(&["孤独".into()], &[], None).moods;
+        assert!(ask(&known));
+        known.revision = revision(InsightSource::Netease);
+        assert!(!ask(&known));
+    }
+
+    #[test]
     fn one_recording_is_analysed_once() {
         let mut known = record(InsightSource::Local);
         assert!(needs_local_analysis(None, 269_000));
@@ -103,7 +124,11 @@ mod tests {
     #[test]
     fn local_answers_from_the_previous_algorithm_are_recomputed() {
         let mut known = record(InsightSource::Local);
-        known.revision = 3;
+        for old in [3, 4, 5] {
+            known.revision = old;
+            assert!(needs_local_analysis(Some(&known), 269_000));
+        }
+        known.moods = mood_of(&["平静".into()], &[], None).moods;
         assert!(needs_local_analysis(Some(&known), 269_000));
         known.revision = revision(InsightSource::Local);
         assert!(!needs_local_analysis(Some(&known), 269_000));

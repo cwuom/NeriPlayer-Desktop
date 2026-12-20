@@ -178,15 +178,26 @@ where
     Ok(parse_summary(&summary)?.map(|(music_info, _, _)| music_info))
 }
 
-/// 平台录音的时长，单位毫秒；`Ok(None)` 表示歌曲不存在或没有时长
-pub async fn load_song_duration_ms<F, Fut>(song_id: u64, fetch: F) -> AppResult<Option<u64>>
+/// 只有明确返回空曲目列表时，才能把这次查询记为平台没有收录
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SongDuration {
+    MissingSong,
+    Unknown,
+    Millis(u64),
+}
+
+pub async fn load_song_duration_ms<F, Fut>(song_id: u64, fetch: F) -> AppResult<SongDuration>
 where
     F: Fn(EncyclopediaRequest) -> Fut,
     Fut: Future<Output = AppResult<Value>>,
 {
     let detail = fetch(EncyclopediaRequest::SongDetail(song_id)).await?;
     require_success(&detail, "NetEase song detail")?;
-    Ok(positive(&detail["songs"][0]["duration"]))
+    if detail["songs"].as_array().is_some_and(Vec::is_empty) {
+        return Ok(SongDuration::MissingSong);
+    }
+    Ok(positive(&detail["songs"][0]["duration"])
+        .map_or(SongDuration::Unknown, SongDuration::Millis))
 }
 
 async fn optional<F, Fut, T>(
@@ -713,7 +724,7 @@ mod tests {
             .unwrap();
         assert_eq!((info.bpm, info.genres.len()), (Some(61), 1));
         let duration = load_song_duration_ms(5, |request| api.fetch(request)).await;
-        assert_eq!(duration.unwrap(), Some(325_000));
+        assert_eq!(duration.unwrap(), SongDuration::Millis(325_000));
         assert_eq!(api.calls.borrow().len(), 2);
 
         let busy = FakeApi::new(|_| Ok(json!({"code":500})));
@@ -725,7 +736,15 @@ mod tests {
             .is_err());
         let missing = FakeApi::new(|_| Ok(json!({"code":200,"songs":[]})));
         let duration = load_song_duration_ms(5, |request| missing.fetch(request)).await;
-        assert_eq!(duration.unwrap(), None);
+        assert_eq!(duration.unwrap(), SongDuration::MissingSong);
+        for body in [
+            json!({"code":200}),
+            json!({"code":200,"songs":[{}]}),
+            json!({"code":200,"songs":[{"duration":0}]}),
+        ] {
+            let duration = load_song_duration_ms(5, |_| std::future::ready(Ok(body.clone()))).await;
+            assert_eq!(duration.unwrap(), SongDuration::Unknown);
+        }
     }
 
     #[tokio::test]

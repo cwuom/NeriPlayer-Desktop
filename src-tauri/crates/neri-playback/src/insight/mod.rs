@@ -26,6 +26,7 @@ const MAX_SECONDS: u64 = 900;
 const MIN_CELLS: usize = 48;
 /// 每解出这么多帧交给特征提取一次，并检查一次取消
 const BLOCK_FRAMES: usize = 4_096;
+const TITLE_WEIGHT: f32 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalMood {
@@ -41,6 +42,7 @@ pub struct LocalMood {
 /// 删除或改写文件前会先停下它，与响度扫描相同；线程起不来时返回错误，`done` 不会被调用
 pub fn spawn_file_analysis(
     path: &Path,
+    title: String,
     lyrics: Vec<String>,
     cancel: Arc<AtomicBool>,
     done: impl FnOnce(Result<LocalMood, String>) + Send + 'static,
@@ -49,7 +51,7 @@ pub fn spawn_file_analysis(
     let stop = Arc::clone(&cancel);
     let handle = thread::Builder::new()
         .name("mood-analysis".into())
-        .spawn(move || done(analyze_file(&source, &lyrics, &stop)))
+        .spawn(move || done(analyze_file(&source, &title, &lyrics, &stop)))
         .map_err(|error| error.to_string())?;
     crate::player::register_file_scan(&path.to_string_lossy(), cancel, handle);
     Ok(())
@@ -58,14 +60,21 @@ pub fn spawn_file_analysis(
 /// 整首解码并分析；`lyrics` 是逐行歌词原文，没有歌词时传空
 pub fn analyze_file(
     path: &Path,
+    title: &str,
     lyrics: &[String],
     cancel: &AtomicBool,
 ) -> Result<LocalMood, String> {
-    analyze(crate::player::open_file_decoder(path)?, lyrics, cancel)
+    analyze(
+        crate::player::open_file_decoder(path)?,
+        title,
+        lyrics,
+        cancel,
+    )
 }
 
 fn analyze(
     mut decoder: Box<dyn AudioDecoder>,
+    title: &str,
     lyrics: &[String],
     cancel: &AtomicBool,
 ) -> Result<LocalMood, String> {
@@ -106,7 +115,7 @@ fn analyze(
     if frames == 0 {
         return Err("audio could not be decoded".into());
     }
-    let (moods, bpm) = conclude(&extractor.finish(), lyrics);
+    let (moods, bpm) = conclude(&extractor.finish(), title, lyrics);
     Ok(LocalMood {
         moods,
         bpm,
@@ -127,14 +136,50 @@ fn next_pair(samples: &mut dyn Iterator<Item = f32>, channels: usize) -> Option<
     Some((left, right))
 }
 
-fn conclude(features: &TrackFeatures, lyrics: &[String]) -> (Vec<MoodShare>, Option<u32>) {
+fn conclude(
+    features: &TrackFeatures,
+    title: &str,
+    lyrics: &[String],
+) -> (Vec<MoodShare>, Option<u32>) {
     if features.cells() < MIN_CELLS {
         return (Vec::new(), None);
     }
-    match mood::read_cues(features) {
-        Some(cues) => (mood::classify(&cues, &lexicon::evidence(lyrics)), cues.bpm),
-        None => (Vec::new(), None),
+    let Some(cues) = mood::read_cues(features) else {
+        return (Vec::new(), None);
+    };
+    // 只有歌词缺失时才借用歌名，括号里的版本说明不参与判断
+    let evidence = if lyrics.iter().any(|line| !line.trim().is_empty()) {
+        lexicon::evidence(lyrics)
+    } else {
+        let mut fallback = lexicon::evidence(&[without_title_notes(title)]);
+        for weight in fallback.values_mut() {
+            *weight *= TITLE_WEIGHT;
+        }
+        fallback
+    };
+    (mood::classify(&cues, &evidence), cues.bpm)
+}
+
+// 闭合时才删掉配对的备注，嵌套版本名和缺右括号的歌名都能保留正文
+fn without_title_notes(title: &str) -> String {
+    let mut name = String::with_capacity(title.len());
+    let mut notes = Vec::<(char, usize)>::new();
+    for ch in title.chars() {
+        if let Some((_, start)) = notes.pop_if(|(end, _)| *end == ch) {
+            name.truncate(start);
+            name.push(' ');
+            continue;
+        }
+        match ch {
+            '(' => notes.push((')', name.len())),
+            '（' => notes.push(('）', name.len())),
+            '[' => notes.push((']', name.len())),
+            '【' => notes.push(('】', name.len())),
+            _ => {}
+        }
+        name.push(ch);
     }
+    name
 }
 
 #[cfg(test)]

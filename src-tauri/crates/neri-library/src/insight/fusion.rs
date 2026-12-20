@@ -24,17 +24,21 @@ pub(super) fn fuse(mut candidates: Vec<TrackMood>, preferred: InsightSource) -> 
             .iter()
             .filter(|mood| mood.source == InsightSource::Local)
             .flat_map(|mood| &mood.moods)
-            .filter(|share| agrees(share, &moods))
+            .filter(|share| share.weight > 0.0 && agrees(share, &moods))
             .copied()
             .collect(),
     };
+    let moods = if added.is_empty() {
+        moods
+    } else {
+        blend(&moods, &added)
+    };
+    let supplemented = added
+        .iter()
+        .any(|share| moods.iter().any(|item| item.mood == share.mood));
     Some(TrackMood {
-        supplement: (!added.is_empty()).then_some(InsightSource::Local),
-        moods: if added.is_empty() {
-            moods
-        } else {
-            blend(&moods, &added)
-        },
+        supplement: supplemented.then_some(InsightSource::Local),
+        moods,
         tags: candidates
             .iter()
             .find(|mood| !mood.tags.is_empty())
@@ -56,10 +60,10 @@ fn agrees(share: &MoodShare, known: &[MoodShare]) -> bool {
 
 fn blend(platform: &[MoodShare], local: &[MoodShare]) -> Vec<MoodShare> {
     let mut blended: Vec<MoodShare> = Vec::new();
-    for (shares, portion) in [
-        (platform, 1.0 - LOCAL_MOOD_SHARE),
-        (local, LOCAL_MOOD_SHARE),
-    ] {
+    // 被过滤的份额还给平台，避免只剩一条微弱的本地线索时反而排到首位
+    let local_share =
+        LOCAL_MOOD_SHARE * local.iter().map(|share| share.weight).sum::<f32>().min(1.0);
+    for (shares, portion) in [(platform, 1.0 - local_share), (local, local_share)] {
         let total: f32 = shares.iter().map(|share| share.weight).sum();
         for share in shares {
             let weight = share.weight / total * portion;
@@ -121,7 +125,8 @@ mod tests {
         assert_eq!(found.supplement, Some(InsightSource::Local));
         let kept: Vec<_> = found.moods.iter().map(|share| share.mood).collect();
         assert_eq!(kept, [MusicMood::Sad, MusicMood::Longing]);
-        assert!((found.moods[0].weight - 0.65).abs() < 1e-5);
+        assert!((found.moods[0].weight - 0.825).abs() < 1e-5);
+        assert!((found.moods[1].weight - 0.175).abs() < 1e-5);
 
         let found = fuse(vec![platform, local.clone()], InsightSource::Local).unwrap();
         assert_eq!(
@@ -130,6 +135,83 @@ mod tests {
         );
         assert_eq!(found.moods, local.moods);
         assert_eq!(found.tags, ["流行"]);
+    }
+
+    #[test]
+    fn filtering_conflicting_moods_does_not_promote_the_weakest_match() {
+        let platform = mood(
+            InsightSource::Netease,
+            &[
+                (MusicMood::Lonely, 0.43),
+                (MusicMood::Calm, 0.32),
+                (MusicMood::Melancholy, 0.25),
+            ],
+            &[],
+        );
+        let local = mood(
+            InsightSource::Local,
+            &[
+                (MusicMood::Tense, 0.30),
+                (MusicMood::Passionate, 0.27),
+                (MusicMood::Confident, 0.25),
+                (MusicMood::Heartbroken, 0.18),
+            ],
+            &[],
+        );
+        let found = fuse(vec![platform, local], InsightSource::Netease).unwrap();
+        let kept: Vec<_> = found.moods.iter().map(|share| share.mood).collect();
+        assert_eq!(
+            kept,
+            [
+                MusicMood::Lonely,
+                MusicMood::Calm,
+                MusicMood::Melancholy,
+                MusicMood::Heartbroken
+            ]
+        );
+        assert!((found.moods[3].weight - 0.18 * 0.35).abs() < 1e-5);
+        let total: f32 = found.moods.iter().map(|share| share.weight).sum();
+        assert!((total - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn only_local_votes_kept_in_the_final_mix_count_as_a_supplement() {
+        let platform = mood(
+            InsightSource::Netease,
+            &[
+                (MusicMood::Lonely, 0.25),
+                (MusicMood::Calm, 0.25),
+                (MusicMood::Melancholy, 0.25),
+                (MusicMood::Dreamy, 0.25),
+            ],
+            &[],
+        );
+        let mix = |last| {
+            let local = mood(
+                InsightSource::Local,
+                &[
+                    (MusicMood::Tense, 0.30),
+                    (MusicMood::Passionate, 0.27),
+                    (MusicMood::Confident, 0.25),
+                    (last, 0.18),
+                ],
+                &[],
+            );
+            fuse(vec![platform.clone(), local], InsightSource::Netease).unwrap()
+        };
+        assert_eq!(mix(MusicMood::Heartbroken), platform);
+        let merged = mix(MusicMood::Calm);
+        assert_eq!(merged.supplement, Some(InsightSource::Local));
+        assert_eq!(merged.moods[0].mood, MusicMood::Calm);
+    }
+
+    #[test]
+    fn fully_compatible_moods_keep_the_full_local_share() {
+        let platform = mood(InsightSource::Netease, &[(MusicMood::Sad, 1.0)], &[]);
+        let local = mood(InsightSource::Local, &[(MusicMood::Longing, 1.0)], &[]);
+        let found = fuse(vec![platform, local], InsightSource::Netease).unwrap();
+        assert!((found.moods[0].weight - 0.65).abs() < 1e-5);
+        assert!((found.moods[1].weight - 0.35).abs() < 1e-5);
     }
 
     #[test]

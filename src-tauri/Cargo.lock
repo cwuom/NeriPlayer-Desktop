@@ -3318,6 +3318,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "url",
  "urlencoding",
  "windows 0.54.0",

@@ -23,7 +23,14 @@ export async function runMoodBackfill({ keys, ask, isActive, onUpdated }: MoodBa
   while (isActive() && asked < MOOD_BACKFILL_LIMIT) {
     const pending = keys().filter(key => !failed.has(key))
     if (!pending.length) return
-    const batch = await ask(pending, MOOD_BACKFILL_BATCH)
+    let batch: MoodBackfillBatch
+    try {
+      batch = await ask(pending, MOOD_BACKFILL_BATCH)
+    } catch (error) {
+      // 后端逐首提交，批次失败时前面的歌可能已经写入
+      onUpdated()
+      throw error
+    }
     batch.failedKeys.forEach(key => failed.add(key))
     if (batch.updated > 0) onUpdated()
     if (!batch.asked || !batch.remaining || batch.failedKeys.length >= MOOD_BACKFILL_MAX_FAILURES) return
