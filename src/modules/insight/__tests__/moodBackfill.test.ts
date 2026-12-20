@@ -16,6 +16,16 @@ describe('runMoodBackfill', () => {
     expect(options.onUpdated).toHaveBeenCalledTimes(2)
   })
 
+  it('refreshes once for a partially saved batch and propagates the error', async () => {
+    const options = setup([])
+    const error = new Error('failed to save the second song')
+    options.ask.mockRejectedValueOnce(error)
+
+    await expect(runMoodBackfill(options)).rejects.toBe(error)
+    expect(options.onUpdated).toHaveBeenCalledTimes(1)
+    expect(options.ask).toHaveBeenCalledTimes(1)
+  })
+
   it('stops at the limit, when the page closes and when there is nothing left to ask', async () => {
     const limited = setup([])
     await runMoodBackfill(limited)

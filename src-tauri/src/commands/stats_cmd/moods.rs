@@ -19,6 +19,7 @@ use neri_library::insight::{self, InsightRecord, PlatformSubject};
 use neri_library::sync::manager::playback_stats_identity_key_pub;
 use neri_model::insight::{InsightSource, TrackMood};
 use neri_platform::api::netease::client::NeteaseClient;
+use neri_platform::api::netease::encyclopedia::SongDuration;
 
 /// 再长就不是一首歌，而是播客、有声书或串烧，不必等它缓存完
 const MAX_SONG_MS: u64 = 900_000;
@@ -74,12 +75,11 @@ fn save_mood(
     source: InsightSource,
     record: &InsightRecord,
 ) -> AppResult<bool> {
-    let has_content = |item: &InsightRecord| !item.moods.is_empty() || !item.tags.is_empty();
     // 播放和补查可能同时返回，空答案覆盖了什么要以写入时的记录为准
-    let refresh = has_content(record)
+    let refresh = record.has_content()
         || insight::find(transaction, identity_key, source)?
             .as_ref()
-            .is_some_and(has_content);
+            .is_some_and(InsightRecord::has_content);
     insight::save(transaction, identity_key, source, record)?;
     Ok(refresh)
 }
@@ -97,6 +97,24 @@ async fn store(
     .map_err(|error| AppError::Other(error.to_string()))?
 }
 
+/// 只靠歌词关联时，两边时长都有效才能判断是否同一录音
+fn recording_matches(
+    subject: PlatformSubject,
+    duration: Option<u64>,
+    platform: SongDuration,
+) -> Option<bool> {
+    if subject.direct {
+        return Some(true);
+    }
+    let playing_ms = duration.filter(|ms| *ms > 0)?;
+    let platform_ms = match platform {
+        SongDuration::MissingSong => return Some(false),
+        SongDuration::Unknown | SongDuration::Millis(0) => return None,
+        SongDuration::Millis(ms) => ms,
+    };
+    Some(InsightSource::Netease.covers_audio(Some(platform_ms), Some(playing_ms)))
+}
+
 /// 向平台询问一次；返回 None 表示时长未知、无从核对录音版本，不能记成平台没有
 async fn ask_platform(
     client: &NeteaseClient,
@@ -104,13 +122,13 @@ async fn ask_platform(
     duration_ms: u64,
 ) -> AppResult<Option<InsightRecord>> {
     let duration = Some(duration_ms).filter(|value| *value > 0);
-    let same_recording = if subject.direct {
-        true
-    } else if duration.is_none() {
-        return Ok(None);
+    let platform = if !subject.direct && duration.is_some() {
+        client.get_song_duration_ms(subject.song_id).await?
     } else {
-        let platform = client.get_song_duration_ms(subject.song_id).await?;
-        platform.is_some() && InsightSource::Netease.covers_audio(platform, duration)
+        SongDuration::Unknown
+    };
+    let Some(same_recording) = recording_matches(subject, duration, platform) else {
+        return Ok(None);
     };
     let info = if same_recording {
         client.get_song_music_info(subject.song_id).await?
@@ -141,10 +159,30 @@ pub async fn lookup_track_mood(track: TrackInfo, state: State<'_, AppState>) -> 
     if !insight::needs_platform_lookup(known.as_ref(), &subject, track.duration_ms, now_ms()) {
         return Ok(false);
     }
-    match ask_platform(&state.netease(), subject, track.duration_ms).await? {
-        Some(record) => store(identity_key, InsightSource::Netease, record).await,
-        None => Ok(false),
+    let answer = ask_platform(&state.netease(), subject, track.duration_ms).await?;
+    if subject.direct {
+        return match answer {
+            Some(record) => store(identity_key, InsightSource::Netease, record).await,
+            None => Ok(false),
+        };
     }
+    if answer.is_none() && known.is_none() {
+        return Ok(false);
+    }
+    tokio::task::spawn_blocking(move || {
+        user_db()?.write(|transaction| {
+            insight::save_matched_lookup(
+                transaction,
+                &identity_key,
+                &subject,
+                track.duration_ms,
+                known.as_ref(),
+                answer.as_ref(),
+            )
+        })
+    })
+    .await
+    .map_err(|error| AppError::Other(error.to_string()))?
 }
 
 /// 正在播放的音频来自哪里
@@ -465,5 +503,27 @@ mod tests {
         };
         assert_eq!(ask_platform(&client, matched, 0).await.unwrap(), None);
         assert!(ask_platform(&client, matched, 1_000).await.is_err());
+    }
+
+    #[test]
+    fn missing_platform_duration_is_not_a_recording_mismatch() {
+        let matched = PlatformSubject {
+            song_id: 7,
+            direct: false,
+        };
+        let check = |platform| recording_matches(matched, Some(180_000), platform);
+        assert_eq!(check(SongDuration::Unknown), None);
+        assert_eq!(check(SongDuration::Millis(0)), None);
+        assert_eq!(check(SongDuration::MissingSong), Some(false));
+        assert_eq!(check(SongDuration::Millis(181_500)), Some(true));
+        assert_eq!(check(SongDuration::Millis(181_501)), Some(false));
+        let direct = PlatformSubject {
+            direct: true,
+            ..matched
+        };
+        assert_eq!(
+            recording_matches(direct, None, SongDuration::Unknown),
+            Some(true)
+        );
     }
 }

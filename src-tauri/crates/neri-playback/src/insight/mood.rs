@@ -70,13 +70,12 @@ pub(super) fn read_cues(features: &TrackFeatures) -> Option<MoodCues> {
     let arousal = 0.47 + 0.15 * bright + 0.06 * (width + compression + rough) + 0.04 * bass + drive;
     // 节拍不清晰时降低它的权重，避免把听不出拍子当成低落
     let beat = regularity * (tempo.clarity / MIN_CLARITY).clamp(0.0, 1.0);
-    let valence = 0.46
-        + 0.13 * attack
-        + 0.09 * beat
-        + 0.09 * width
-        + 0.06 * compression
-        + 0.06 * bright
-        + 0.10 * mode;
+    let tone =
+        0.46 + 0.13 * attack + 0.09 * width + 0.06 * compression + 0.06 * bright + 0.10 * mode;
+    // 音色明亮且起音密集也可能是紧张，重音、稳定节拍或大调能减弱这条线索
+    let tension =
+        bright.max(0.0) * density.max(0.0) * (1.0 - attack.max(regularity).max(mode).max(0.0));
+    let valence = 0.5 + 0.90 * (tone - 0.5) + 0.09 * beat - 0.20 * tension;
     if !arousal.is_finite() || !valence.is_finite() {
         return None;
     }

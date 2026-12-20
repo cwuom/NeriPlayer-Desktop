@@ -10,11 +10,10 @@ mod tonality;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::thread;
 
 use neri_model::insight::MoodShare;
-use regex::Regex;
 
 use crate::decoder::AudioDecoder;
 use features::{FeatureExtractor, TrackFeatures};
@@ -28,10 +27,6 @@ const MIN_CELLS: usize = 48;
 /// 每解出这么多帧交给特征提取一次，并检查一次取消
 const BLOCK_FRAMES: usize = 4_096;
 const TITLE_WEIGHT: f32 = 0.5;
-static TITLE_NOTES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\([^()]*\)|（[^（）]*）|\[[^\[\]]*\]|【[^【】]*】")
-        .expect("valid title notes pattern")
-});
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalMood {
@@ -156,14 +151,35 @@ fn conclude(
     let evidence = if lyrics.iter().any(|line| !line.trim().is_empty()) {
         lexicon::evidence(lyrics)
     } else {
-        let name = TITLE_NOTES.replace_all(title, " ");
-        let mut fallback = lexicon::evidence(&[name.into_owned()]);
+        let mut fallback = lexicon::evidence(&[without_title_notes(title)]);
         for weight in fallback.values_mut() {
             *weight *= TITLE_WEIGHT;
         }
         fallback
     };
     (mood::classify(&cues, &evidence), cues.bpm)
+}
+
+// 闭合时才删掉配对的备注，嵌套版本名和缺右括号的歌名都能保留正文
+fn without_title_notes(title: &str) -> String {
+    let mut name = String::with_capacity(title.len());
+    let mut notes = Vec::<(char, usize)>::new();
+    for ch in title.chars() {
+        if let Some((_, start)) = notes.pop_if(|(end, _)| *end == ch) {
+            name.truncate(start);
+            name.push(' ');
+            continue;
+        }
+        match ch {
+            '(' => notes.push((')', name.len())),
+            '（' => notes.push(('）', name.len())),
+            '[' => notes.push((']', name.len())),
+            '【' => notes.push(('】', name.len())),
+            _ => {}
+        }
+        name.push(ch);
+    }
+    name
 }
 
 #[cfg(test)]

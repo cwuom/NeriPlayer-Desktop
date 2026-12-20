@@ -1670,6 +1670,10 @@ impl Index {
             let Some(candidates) = self.phrases.get(&first) else {
                 continue;
             };
+            // 不能从“离别难过”中截出安慰语“别难过”
+            if is_compound_bie(first, before) {
+                continue;
+            }
             for &(phrase, group) in candidates {
                 if votes[group] == 2 {
                     continue;
@@ -1737,6 +1741,11 @@ fn is_inline_space(char: char) -> bool {
     char.is_whitespace() && char != '\n' && char != '\r'
 }
 
+fn is_compound_bie(ch: char, before: &str) -> bool {
+    matches!(ch, '别' | '別')
+        && before.ends_with(|c: char| "离離告分道送惜永久诀訣辞辭临臨作特".contains(c))
+}
+
 /// 只检查词组之外的修饰语，保留“不放弃”和“没有人懂”等固定表达
 fn negated_before(before: &str) -> bool {
     let mut rest = before;
@@ -1767,11 +1776,11 @@ fn modifier_before(rest: &str) -> Option<&str> {
             .then_some(word);
     }
     // 先取完整的“特别”，避免把末尾的“别”当成否定
-    PARTICLES
-        .iter()
-        .chain(NEGATORS)
-        .copied()
-        .find(|part| rest.ends_with(*part))
+    let particle = PARTICLES.iter().copied().find(|part| rest.ends_with(*part));
+    if particle.is_some() || is_compound_bie(last, &rest[..rest.len() - last.len_utf8()]) {
+        return particle;
+    }
+    NEGATORS.iter().copied().find(|part| rest.ends_with(*part))
 }
 
 #[cfg(test)]
@@ -1921,6 +1930,23 @@ mod tests {
         assert_eq!(read(&["特別開心"]), read(&["그동안 행복해"]));
         assert_eq!(read(&["안 행복해, 이제 행복해"]), read(&["happy"]));
         assert_eq!(read(&["諦めない"]), read(&["don't give up"]));
+    }
+
+    #[test]
+    fn parting_is_not_a_command_to_stop_feeling_sad() {
+        for line in [
+            "我为离别难过",
+            "我為離別難過",
+            "告别难过",
+            "分別難過",
+            "特别难过",
+            "離別很難過",
+        ] {
+            assert_eq!(read(&[line]), read(&["难过"]), "{line}");
+        }
+        for line in ["别难过", "別難過", "你别难过", "告別後別難過"] {
+            assert_eq!(read(&[line]), read(&["温暖"]), "{line}");
+        }
     }
 
     #[test]

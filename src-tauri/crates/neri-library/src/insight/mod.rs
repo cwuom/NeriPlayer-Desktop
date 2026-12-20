@@ -6,17 +6,17 @@ mod netease;
 mod store;
 
 pub use netease::{mood_of, platform_subject, PlatformSubject};
-pub use store::{find, read_moods, save, InsightRecord};
+pub use store::{find, read_moods, save, save_matched_lookup, InsightRecord};
 
 use neri_model::insight::InsightSource;
 
 /// 算法或标签规则变化后加一，旧版本的结论会重新得出；与 Android 的版本号各自独立演进。
 ///
-/// 本地第 5 版调整了节奏权重和歌词识别，网易云第 2 版扩充了标签词表
+/// 本地第 6 版修正了半速误判和明亮音色的效价，网易云第 2 版扩充了标签词表
 pub const fn revision(source: InsightSource) -> i64 {
     match source {
         InsightSource::Netease => 2,
-        InsightSource::Local => 5,
+        InsightSource::Local => 6,
     }
 }
 
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn local_answers_from_the_previous_algorithm_are_recomputed() {
         let mut known = record(InsightSource::Local);
-        for old in [3, 4] {
+        for old in [3, 4, 5] {
             known.revision = old;
             assert!(needs_local_analysis(Some(&known), 269_000));
         }

@@ -348,11 +348,46 @@ fn the_title_is_only_a_weak_fallback_when_lyrics_are_missing() {
     );
     assert_eq!(title, read("喜悅", &["  ".into()]));
     assert_eq!(plain, read("Song [Happy Mix]", &[]));
+    assert_eq!(plain, read("Song (Live (Acoustic) 喜悅)", &[]));
+    assert_eq!(plain, read("Song【Live（[Acoustic] 喜悅）傷心】", &[]));
+    assert_eq!(title, read("Song (Live [Sad Remix] 喜悅", &[]));
+    assert_eq!(title, read("【傷心】喜悅 (Live (Sad))", &[]));
     assert_eq!(plain, read("不開心", &[]));
     assert_eq!(plain, read("喜悅", &["並不開心".into()]));
     assert_eq!(sung, read("喜悅", &["喜悅".into()]));
     let steady = features_of(&steady_tone(22_050, 32, 0, false), 22_050);
     assert_eq!(conclude(&steady, "喜悅", &[]), (Vec::new(), None));
+}
+
+#[test]
+fn bright_dense_unaccented_onsets_raise_arousal_without_implying_joy() {
+    let mut track = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
+    track.fine_chroma.fill(0.0);
+    track.mood_onset.fill(0.0);
+    let gaps = [5, 7, 4, 8, 6, 9, 5, 4, 7, 8, 5, 6, 4];
+    let mut index = 0;
+    for gap in gaps.into_iter().cycle() {
+        if index >= track.mood_onset.len() {
+            break;
+        }
+        track.mood_onset[index] = 0.25;
+        index += gap;
+    }
+    let with_centroid = |track: &mut TrackFeatures, hz| {
+        track.centroid.fill(hz);
+        mood::read_cues(track).unwrap()
+    };
+    let neutral = with_centroid(&mut track, 1_800.0);
+    let bright = with_centroid(&mut track, 3_000.0);
+    assert!(bright.arousal > neutral.arousal);
+    assert!(bright.valence < neutral.valence);
+    track.mood_onset.fill(0.0);
+    for value in track.mood_onset.iter_mut().step_by(6) {
+        *value = 0.25;
+    }
+    assert!(
+        with_centroid(&mut track, 3_000.0).valence > with_centroid(&mut track, 1_800.0).valence
+    );
 }
 
 #[test]

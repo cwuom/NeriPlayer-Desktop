@@ -3,12 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 
 use neri_common::error::AppResult;
 use neri_model::insight::{InsightSource, MoodShare, MusicMood, TrackMood};
 
-use super::fusion;
+use super::{fusion, PlatformSubject};
 
 const PERMILLE: f32 = 1_000.0;
 
@@ -24,6 +24,20 @@ pub struct InsightRecord {
     pub audio_ms: Option<u64>,
     pub revision: i64,
     pub updated_at: i64,
+}
+
+impl InsightRecord {
+    pub fn has_content(&self) -> bool {
+        !self.moods.is_empty() || !self.tags.is_empty()
+    }
+
+    fn conflicts_with(&self, subject: &PlatformSubject, duration_ms: u64) -> bool {
+        self.subject
+            .as_deref()
+            .and_then(|id| id.parse::<u64>().ok())
+            .is_some_and(|id| id != subject.song_id)
+            || !InsightSource::Netease.covers_audio(self.audio_ms, Some(duration_ms))
+    }
 }
 
 pub fn find(
@@ -76,6 +90,34 @@ pub fn save(
         ],
     )?;
     Ok(())
+}
+
+/// 歌词匹配可能在等待平台期间改变，只替换请求发起时看到的那份答案
+pub fn save_matched_lookup(
+    transaction: &Transaction<'_>,
+    identity_key: &str,
+    subject: &PlatformSubject,
+    duration_ms: u64,
+    known: Option<&InsightRecord>,
+    answer: Option<&InsightRecord>,
+) -> AppResult<bool> {
+    let source = InsightSource::Netease;
+    if find(transaction, identity_key, source)?.as_ref() != known {
+        return Ok(false);
+    }
+    if let Some(record) = answer {
+        save(transaction, identity_key, source, record)?;
+    } else if known.is_some_and(|old| old.conflicts_with(subject, duration_ms)) {
+        // 旧录音已不适用，新录音还没核实，不能写空答案阻止下次重查
+        transaction.execute(
+            "DELETE FROM track_insight WHERE identity_key = ?1 AND source = ?2",
+            params![identity_key, source.key()],
+        )?;
+    } else {
+        return Ok(false);
+    }
+    Ok(answer.is_some_and(InsightRecord::has_content)
+        || known.is_some_and(InsightRecord::has_content))
 }
 
 /// 取这些歌的合成情绪；没有记录、或两个来源都确认没有的歌不出现在结果里
@@ -193,6 +235,95 @@ mod tests {
             " ".into(),
         ];
         assert_eq!(decode_tags(&encode_tags(&tags)), ["流行", "a b"]);
+    }
+
+    #[test]
+    fn unverified_matches_discard_only_an_incompatible_platform_answer() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let old = record("sad,1000", &["心碎"]);
+        let source = InsightSource::Netease;
+        let same = PlatformSubject {
+            song_id: 186016,
+            direct: false,
+        };
+        let other = PlatformSubject {
+            song_id: 7,
+            direct: false,
+        };
+        database
+            .write(|tx| {
+                let check = |subject, duration| {
+                    save_matched_lookup(tx, "a", subject, duration, Some(&old), None)
+                };
+                save(tx, "a", source, &old)?;
+                save(tx, "a", InsightSource::Local, &record("happy,1000", &[]))?;
+                assert!(!check(&same, 0)?);
+                assert!(!check(&same, 270_500)?);
+                assert_eq!(find(tx, "a", source)?.as_ref(), Some(&old));
+                assert!(check(&other, 269_000)?);
+                let found = read_moods(tx, &["a".into()], source)?;
+                assert_eq!(found["a"].source, InsightSource::Local);
+                assert!(found["a"].tags.is_empty());
+                assert!(crate::insight::needs_platform_lookup(
+                    find(tx, "a", source)?.as_ref(),
+                    &other,
+                    269_000,
+                    6
+                ));
+                save(tx, "a", source, &old)?;
+                assert!(check(&same, 270_501)?);
+                assert_eq!(find(tx, "a", source)?, None);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_late_lookup_does_not_clear_or_replace_a_concurrent_answer() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let old = record("sad,1000", &["心碎"]);
+        let updated = record("happy,1000", &["流行"]);
+        let source = InsightSource::Netease;
+        let other = PlatformSubject {
+            song_id: 7,
+            direct: false,
+        };
+        let missing = InsightRecord {
+            subject: Some("7".into()),
+            revision: crate::insight::revision(source),
+            ..record("", &[])
+        };
+        database
+            .write(|tx| {
+                save(tx, "a", source, &updated)?;
+                for answer in [None, Some(&missing)] {
+                    assert!(!save_matched_lookup(
+                        tx,
+                        "a",
+                        &other,
+                        269_000,
+                        Some(&old),
+                        answer
+                    )?);
+                    assert_eq!(find(tx, "a", source)?.as_ref(), Some(&updated));
+                }
+                assert!(save_matched_lookup(
+                    tx,
+                    "a",
+                    &other,
+                    269_000,
+                    Some(&updated),
+                    Some(&missing)
+                )?);
+                assert!(!crate::insight::needs_platform_lookup(
+                    find(tx, "a", source)?.as_ref(),
+                    &other,
+                    269_000,
+                    6
+                ));
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

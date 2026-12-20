@@ -24,17 +24,21 @@ pub(super) fn fuse(mut candidates: Vec<TrackMood>, preferred: InsightSource) -> 
             .iter()
             .filter(|mood| mood.source == InsightSource::Local)
             .flat_map(|mood| &mood.moods)
-            .filter(|share| agrees(share, &moods))
+            .filter(|share| share.weight > 0.0 && agrees(share, &moods))
             .copied()
             .collect(),
     };
+    let moods = if added.is_empty() {
+        moods
+    } else {
+        blend(&moods, &added)
+    };
+    let supplemented = added
+        .iter()
+        .any(|share| moods.iter().any(|item| item.mood == share.mood));
     Some(TrackMood {
-        supplement: (!added.is_empty()).then_some(InsightSource::Local),
-        moods: if added.is_empty() {
-            moods
-        } else {
-            blend(&moods, &added)
-        },
+        supplement: supplemented.then_some(InsightSource::Local),
+        moods,
         tags: candidates
             .iter()
             .find(|mood| !mood.tags.is_empty())
@@ -168,6 +172,37 @@ mod tests {
         assert!((found.moods[3].weight - 0.18 * 0.35).abs() < 1e-5);
         let total: f32 = found.moods.iter().map(|share| share.weight).sum();
         assert!((total - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn only_local_votes_kept_in_the_final_mix_count_as_a_supplement() {
+        let platform = mood(
+            InsightSource::Netease,
+            &[
+                (MusicMood::Lonely, 0.25),
+                (MusicMood::Calm, 0.25),
+                (MusicMood::Melancholy, 0.25),
+                (MusicMood::Dreamy, 0.25),
+            ],
+            &[],
+        );
+        let mix = |last| {
+            let local = mood(
+                InsightSource::Local,
+                &[
+                    (MusicMood::Tense, 0.30),
+                    (MusicMood::Passionate, 0.27),
+                    (MusicMood::Confident, 0.25),
+                    (last, 0.18),
+                ],
+                &[],
+            );
+            fuse(vec![platform.clone(), local], InsightSource::Netease).unwrap()
+        };
+        assert_eq!(mix(MusicMood::Heartbroken), platform);
+        let merged = mix(MusicMood::Calm);
+        assert_eq!(merged.supplement, Some(InsightSource::Local));
+        assert_eq!(merged.moods[0].mood, MusicMood::Calm);
     }
 
     #[test]
