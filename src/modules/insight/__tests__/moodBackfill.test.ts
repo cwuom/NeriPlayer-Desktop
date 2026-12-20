@@ -45,6 +45,14 @@ describe('runMoodBackfill', () => {
     expect(done.ask).toHaveBeenCalledTimes(1)
   })
 
+  it('stops without an empty request when all remaining keys failed in this run', async () => {
+    const options = setup([{ asked: 2, failedKeys: ['a', 'b'], remaining: 2 }])
+    await runMoodBackfill({ ...options, keys: () => ['a', 'b'] })
+    expect(options.ask).toHaveBeenCalledTimes(1)
+    expect(options.ask).toHaveBeenCalledWith(['a', 'b'], MOOD_BACKFILL_BATCH)
+    expect(options.onUpdated).not.toHaveBeenCalled()
+  })
+
   it('skips songs that failed and gives up after a run of failures', async () => {
     const options = setup([{ failedKeys: ['a'] }, { failedKeys: ['b', 'c', 'd'] }])
     await runMoodBackfill(options)
