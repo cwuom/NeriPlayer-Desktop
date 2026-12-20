@@ -1,9 +1,11 @@
-//! 歌词词义证据：只收歧义小的词；中文和日文按子串匹配，英文按整词匹配，避免 “glad” 命中 “gladiator”。
+//! 歌词词义证据，中文、日文和韩文按短语匹配，英文按整词或固定搭配匹配
 //! 被否定的词（“不开心”“not happy”）不算证据，也不反过来猜成相反的情绪
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use neri_model::insight::MusicMood;
+use unicode_normalization::UnicodeNormalization;
 
 const SATURATION: f32 = 3.2;
 /// 否定词与情绪词之间最多隔这么多个修饰语
@@ -17,15 +19,64 @@ const MODIFIERS: &[&str] = &[
 ];
 /// 长的在前，“不是” 先于 “不” 匹配
 const NEGATORS: &[&str] = &[
-    "不是", "不得", "没有", "沒有", "未曾", "无法", "無法", "并非", "並非", "不", "没", "沒", "未",
+    "不是",
+    "不得",
+    "没有",
+    "沒有",
+    "未曾",
+    "无法",
+    "無法",
+    "并非",
+    "並非",
+    "不要",
+    "不曾",
+    "不准",
+    "没有人",
+    "沒有人",
+    "没人",
+    "沒人",
+    "无人",
+    "無人",
+    "不必",
+    "不用",
+    "无需",
+    "無需",
+    "不",
+    "没",
+    "沒",
+    "未",
     "非",
+    "别",
+    "別",
+    "无",
+    "無",
 ];
 /// 夹在否定词与情绪词之间时不打断否定，例如 “不太开心”
 const PARTICLES: &[&str] = &[
-    "那么", "那麼", "这么", "這麼", "怎么", "怎麼", "真的", "觉得", "覺得", "很", "太", "再", "够",
-    "夠", "会", "會", "能", "想",
+    "那么", "那麼", "这么", "這麼", "怎么", "怎麼", "真的", "觉得", "覺得", "感到", "感觉", "感覺",
+    "特别", "特別", "很", "太", "再", "够", "夠", "会", "會", "能", "想",
 ];
-const NEGATIVE_ENDINGS: &[&str] = &["じゃない", "ではない", "じゃなかった", "ではなかった"];
+const NEGATIVE_ENDINGS: &[&str] = &[
+    "じゃない",
+    "ではない",
+    "じゃなかった",
+    "ではなかった",
+    "じゃありません",
+    "ではありません",
+    "ない",
+    "なかった",
+    "ません",
+    "くない",
+    "くなかった",
+    "たくない",
+    "たくなかった",
+    "いない",
+    "いなかった",
+    "がない",
+    "はない",
+    "わけじゃない",
+    "わけではない",
+];
 
 /// 情绪、按子串匹配的短语、按整词匹配的英文词；与 Android `LyricMoodLexicon` 一致
 type Entry = (MusicMood, &'static [&'static str], &'static [&'static str]);
@@ -34,109 +85,823 @@ const LEXICON: &[Entry] = &[
     (
         MusicMood::Happy,
         &[
+            "欢乐",
+            "歡樂",
+            "愉快",
+            "欢欣",
+            "歡欣",
+            "笑脸",
+            "笑臉",
+            "笑声",
+            "笑聲",
+            "大笑",
+            "欢呼",
+            "歡呼",
+            "欢畅",
+            "歡暢",
+            "欢天喜地",
+            "歡天喜地",
+            "乐开怀",
+            "樂開懷",
+            "笑开怀",
+            "笑開懷",
+            "欣喜",
+            "高兴",
+            "高興",
+            "欢聚",
+            "歡聚",
+            "欢歌",
+            "歡歌",
+            "幸せ",
+            "しあわせ",
+            "喜び",
+            "笑おう",
+            "행복한",
+            "기쁨",
+            "즐거운",
+            "즐겁게",
+            "기분이 좋아",
             "开心",
             "開心",
             "快乐",
             "快樂",
             "欢笑",
+            "歡笑",
             "微笑",
+            "喜悦",
+            "喜悅",
+            "欢喜",
+            "歡喜",
+            "幸福",
+            "欢快",
+            "歡快",
+            "笑容",
+            "欢声笑语",
+            "歡聲笑語",
+            "笑开了花",
+            "笑開了花",
+            "心花怒放",
+            "笑い声",
+            "笑って",
             "嬉しい",
+            "うれしい",
             "楽しい",
             "笑顔",
+            "행복해",
+            "기뻐",
         ],
-        &["happy", "smile", "smiling", "sunshine", "glad"],
+        &[
+            "happy",
+            "smile",
+            "smiling",
+            "sunshine",
+            "glad",
+            "joy",
+            "joyful",
+            "cheerful",
+            "happiness",
+            "laughter",
+            "smiles",
+            "smiled",
+            "celebrate",
+            "delight",
+            "bliss",
+            "rejoice",
+            "wonderful",
+            "merry",
+            "cheering",
+        ],
     ),
     (
         MusicMood::Energetic,
-        &["奔跑", "跳动", "出发", "走り出", "踊ろう", "飛び出"],
-        &["run", "running", "jump", "move", "alive"],
+        &[
+            "跳舞",
+            "起舞",
+            "飞奔",
+            "飛奔",
+            "奔向前",
+            "舞动",
+            "舞動",
+            "向前冲",
+            "向前衝",
+            "跑起来",
+            "跑起來",
+            "蹦蹦跳跳",
+            "跳跃",
+            "跳躍",
+            "駆け抜け",
+            "走ろう",
+            "달려가",
+            "춤을 춰",
+            "힘차게",
+            "뛰어가",
+            "춤춰",
+            "shake it",
+            "hands up",
+            "turn it up",
+            "hands in the air",
+            "奔跑",
+            "跳动",
+            "跳動",
+            "出发",
+            "出發",
+            "活力四射",
+            "充满活力",
+            "充滿活力",
+            "动感十足",
+            "動感十足",
+            "跃动",
+            "躍動",
+            "尽情摇摆",
+            "盡情搖擺",
+            "跳起来",
+            "跳起來",
+            "全速前进",
+            "全速前進",
+            "駆け出す",
+            "飛び跳ね",
+            "走り出",
+            "踊ろう",
+            "飛び出",
+            "元気いっぱい",
+            "뛰어올라",
+        ],
+        &[
+            "run",
+            "running",
+            "jump",
+            "move",
+            "alive",
+            "energetic",
+            "upbeat",
+            "lively",
+            "jumping",
+            "bounce",
+        ],
     ),
     (
         MusicMood::Euphoric,
-        &["狂欢", "派对", "尖叫", "沸腾", "嗨起来", "パーティー"],
-        &["party", "tonight", "dance", "dancing", "club", "dj"],
+        &[
+            "放声高歌",
+            "放聲高歌",
+            "狂热",
+            "狂熱",
+            "舞池",
+            "狂野",
+            "狂放",
+            "热闹",
+            "熱鬧",
+            "一起嗨",
+            "騒ごう",
+            "フィーバー",
+            "소리 질러",
+            "파티",
+            "흥분",
+            "having fun",
+            "狂喜",
+            "狂舞",
+            "不醉不归",
+            "不醉不歸",
+            "踊り明かす",
+            "go wild",
+            "狂欢",
+            "狂歡",
+            "派对",
+            "派對",
+            "尖叫",
+            "沸腾",
+            "沸騰",
+            "嗨起来",
+            "嗨起來",
+            "兴奋",
+            "興奮",
+            "亢奋",
+            "亢奮",
+            "パーティー",
+            "ハイテンション",
+            "신나게",
+        ],
+        &[
+            "party",
+            "dance",
+            "dancing",
+            "clubbing",
+            "euphoric",
+            "euphoria",
+            "ecstatic",
+            "rave",
+            "ecstasy",
+            "excited",
+            "celebration",
+        ],
     ),
     (
         MusicMood::Passionate,
         &[
+            "勇气",
+            "勇氣",
+            "热情",
+            "熱情",
+            "奋斗",
+            "奮鬥",
+            "拼搏",
+            "坚持到底",
+            "堅持到底",
+            "不认输",
+            "不認輸",
+            "不后退",
+            "不後退",
+            "不低头",
+            "不低頭",
+            "不怕输",
+            "不怕輸",
+            "追逐梦想",
+            "追逐夢想",
+            "不投降",
+            "不退缩",
+            "不退縮",
+            "不屈服",
+            "勇往直前",
+            "奋勇",
+            "奮勇",
+            "勇気",
+            "情熱",
+            "あきらめない",
+            "戦う",
+            "열정",
+            "용기를",
+            "불타는",
+            "don't give up",
+            "never give in",
+            "奋不顾身",
+            "奮不顧身",
+            "乘风破浪",
+            "乘風破浪",
+            "一往无前",
+            "一往無前",
+            "永不言败",
+            "永不言敗",
+            "披荆斩棘",
+            "披荊斬棘",
+            "冲破",
+            "衝破",
+            "立ち向かう",
+            "never give up",
+            "never surrender",
             "燃烧",
+            "燃燒",
             "热血",
+            "熱血",
             "不放弃",
+            "不放棄",
             "战斗",
+            "戰鬥",
             "勇敢",
             "逆风",
+            "逆風",
+            "斗志",
+            "鬥志",
+            "激昂",
+            "激情",
             "闘",
             "諦めない",
             "立ち上が",
             "負けない",
+            "燃え上がる",
+            "포기하지 않아",
         ],
         &[
-            "fight", "fighting", "rise", "fire", "burning", "warrior", "brave",
+            "fight",
+            "fighting",
+            "rise",
+            "fire",
+            "burning",
+            "warrior",
+            "brave",
+            "passion",
+            "passionate",
+            "courage",
+            "victory",
+            "overcome",
+            "fighter",
         ],
     ),
     (
         MusicMood::Confident,
-        &["无所畏惧", "王者", "巅峰", "称霸", "不服", "最強"],
-        &["boss", "money", "king", "queen", "flex", "legend"],
+        &[
+            "骄傲",
+            "驕傲",
+            "自豪",
+            "信心满满",
+            "信心滿滿",
+            "天不怕",
+            "谁怕谁",
+            "誰怕誰",
+            "昂首挺胸",
+            "我做得到",
+            "战胜自己",
+            "戰勝自己",
+            "誇り",
+            "勝利",
+            "당당하게",
+            "두렵지 않아",
+            "자신감",
+            "당당한",
+            "i know i can",
+            "i'm the best",
+            "胜利",
+            "我能做到",
+            "我相信自己",
+            "毫不畏惧",
+            "毫不畏懼",
+            "势不可挡",
+            "勢不可擋",
+            "无人能挡",
+            "無人能擋",
+            "believe in myself",
+            "无所畏惧",
+            "無所畏懼",
+            "王者",
+            "巅峰",
+            "巔峰",
+            "称霸",
+            "稱霸",
+            "不服",
+            "自信",
+            "无敌",
+            "無敵",
+            "最強",
+            "負ける気がしない",
+            "자신 있어",
+        ],
+        &[
+            "boss",
+            "king",
+            "queen",
+            "flex",
+            "legend",
+            "confidence",
+            "confident",
+            "fearless",
+            "invincible",
+            "proud",
+            "winning",
+            "winner",
+            "champion",
+        ],
     ),
     (
         MusicMood::Sweet,
         &[
+            "初恋",
+            "初戀",
+            "甜言蜜语",
+            "甜言蜜語",
+            "羞红",
+            "羞紅",
+            "害羞",
+            "羞涩",
+            "羞澀",
+            "疼爱",
+            "疼愛",
+            "心里甜",
+            "心裡甜",
+            "愛しい",
+            "いとしい",
+            "달콤한",
+            "귀여운",
+            "두근두근",
+            "愛おしい",
+            "小甜心",
+            "脸红",
+            "臉紅",
+            "宠爱",
+            "寵愛",
+            "小鹿乱撞",
+            "小鹿亂撞",
+            "心跳加速",
+            "ときめき",
+            "ときめく",
             "甜蜜",
             "甜甜",
+            "甜美",
             "撒娇",
+            "撒嬌",
             "宝贝",
+            "寶貝",
             "亲亲",
+            "親親",
             "可爱",
+            "可愛",
             "大好き",
-            "可愛い",
+            "かわいい",
+            "달콤해",
         ],
-        &["honey", "sweet", "sugar", "darling", "cute"],
+        &[
+            "honey",
+            "sweet",
+            "sugar",
+            "darling",
+            "cute",
+            "sweetheart",
+            "adorable",
+            "sweetness",
+            "darlin",
+            "sweetest",
+            "sweeter",
+            "tenderness",
+            "dearest",
+        ],
     ),
     (
         MusicMood::Romantic,
         &[
+            "深爱",
+            "深愛",
+            "真爱",
+            "真愛",
+            "热吻",
+            "熱吻",
+            "吻你",
+            "情话",
+            "情話",
+            "恋爱",
+            "戀愛",
+            "相恋",
+            "相戀",
+            "爱恋",
+            "愛戀",
+            "依恋",
+            "依戀",
+            "爱慕",
+            "愛慕",
+            "情深",
+            "深情",
+            "柔情",
+            "相依相偎",
+            "永远爱你",
+            "永遠愛你",
+            "喜欢你",
+            "喜歡你",
+            "爱着你",
+            "愛著你",
+            "キス",
+            "くちづけ",
+            "口づけ",
+            "愛し合",
+            "사랑한다",
+            "사랑하는",
+            "키스",
+            "안아줘",
+            "입맞춤",
+            "사랑합니다",
+            "true love",
+            "loving you",
+            "be mine",
+            "抱き合",
+            "爱上你",
+            "愛上你",
+            "相拥",
+            "相擁",
+            "依偎",
+            "白头偕老",
+            "白頭偕老",
+            "心上人",
+            "恋に落ち",
+            "手をつな",
+            "love you",
+            "in love",
+            "hold me close",
+            "hold you close",
             "拥抱",
+            "擁抱",
             "亲吻",
+            "親吻",
             "我爱你",
+            "我愛你",
             "牵手",
+            "牽手",
             "浪漫",
             "心动",
+            "心動",
             "一生一世",
+            "相爱",
+            "相愛",
             "愛してる",
+            "愛している",
             "抱きしめ",
             "恋をし",
+            "사랑해",
         ],
-        &["kiss", "romance", "lover", "valentine", "forever"],
+        &[
+            "kiss",
+            "romance",
+            "lover",
+            "valentine",
+            "romantic",
+            "kisses",
+            "kissing",
+            "beloved",
+            "adore",
+            "lovers",
+            "kissed",
+        ],
     ),
     (
         MusicMood::Healing,
         &[
+            "安慰",
+            "祝福",
+            "暖暖",
+            "暖心",
+            "安抚",
+            "安撫",
+            "安心",
+            "陪着你",
+            "陪著你",
+            "陪你走",
+            "在你身边",
+            "在你身邊",
+            "别哭",
+            "別哭",
+            "不要哭",
+            "抚平",
+            "撫平",
+            "别难过",
+            "別難過",
+            "不要伤心",
+            "不要傷心",
+            "優しさ",
+            "ぬくもり",
+            "やさしさ",
+            "温もり",
+            "고마워",
+            "따뜻한",
+            "따스한",
+            "힘이 돼",
+            "don't worry",
+            "don't be afraid",
+            "there for you",
+            "better days",
+            "you're not alone",
+            "别担心",
+            "別擔心",
+            "别害怕",
+            "別害怕",
+            "守护你",
+            "守護你",
+            "雨过天晴",
+            "雨過天晴",
+            "寄り添う",
+            "そばにいて",
+            "here for you",
+            "by your side",
             "温暖",
+            "溫暖",
             "阳光",
+            "陽光",
             "陪伴",
             "别怕",
+            "別怕",
             "会好的",
+            "會好的",
             "治愈",
+            "治癒",
+            "抚慰",
+            "撫慰",
             "大丈夫",
             "そばにいる",
             "光が",
+            "癒される",
+            "괜찮아",
+            "温柔以待",
+            "溫柔以待",
+            "心が休まる",
+            "心が和む",
+            "위로해",
+            "safe and sound",
+            "everything will be alright",
         ],
-        &["heal", "healing", "hope", "warm", "shelter"],
+        &[
+            "heal",
+            "healing",
+            "hope",
+            "warm",
+            "shelter",
+            "comfort",
+            "comforting",
+            "soothing",
+            "hopeful",
+            "warmth",
+            "softly",
+            "gentle",
+            "gently",
+            "soothe",
+            "soothes",
+            "reassuring",
+            "comforted",
+        ],
     ),
     (
         MusicMood::Relaxed,
-        &["微风", "午后", "悠闲", "散步", "慢慢走", "のんびり"],
-        &["breeze", "chill", "easy", "lazy"],
+        &[
+            "轻松",
+            "輕鬆",
+            "轻快",
+            "輕快",
+            "闲暇",
+            "閒暇",
+            "懒洋洋",
+            "懶洋洋",
+            "慢悠悠",
+            "慢慢来",
+            "慢慢來",
+            "逍遥",
+            "逍遙",
+            "无拘无束",
+            "無拘無束",
+            "舒服",
+            "清风",
+            "清風",
+            "轻风",
+            "輕風",
+            "そよ風",
+            "気ままに",
+            "気楽に",
+            "쉬어가",
+            "살랑살랑",
+            "여유를",
+            "sit back",
+            "take your time",
+            "take it slow",
+            "free and easy",
+            "自由自在",
+            "无忧无虑",
+            "無憂無慮",
+            "悠哉",
+            "慵懒",
+            "慵懶",
+            "惬意",
+            "愜意",
+            "ひと休み",
+            "take it easy",
+            "微风",
+            "微風",
+            "午后",
+            "午後",
+            "悠闲",
+            "悠閒",
+            "散步",
+            "慢慢走",
+            "放松",
+            "放鬆",
+            "悠然",
+            "のんびり",
+            "ゆったり",
+            "여유롭게",
+            "悠々",
+            "くつろぐ",
+            "느긋한",
+            "laid back",
+        ],
+        &[
+            "breeze",
+            "chill",
+            "lazy",
+            "relax",
+            "relaxed",
+            "relaxing",
+            "unwind",
+            "carefree",
+            "chillin",
+            "leisurely",
+            "laidback",
+        ],
     ),
     (
         MusicMood::Calm,
-        &["宁静", "平静", "安静地", "静か"],
-        &["calm", "peace", "quiet", "silence"],
+        &[
+            "安然",
+            "恬静",
+            "恬靜",
+            "平和",
+            "静悄悄",
+            "靜悄悄",
+            "寂静",
+            "寂靜",
+            "静默",
+            "靜默",
+            "静下来",
+            "靜下來",
+            "安らぎ",
+            "조용히",
+            "편안한",
+            "고요한",
+            "잔잔한",
+            "心安",
+            "安详",
+            "安詳",
+            "万籁俱寂",
+            "萬籟俱寂",
+            "风平浪静",
+            "風平浪靜",
+            "静寂",
+            "静けさ",
+            "やすらぎ",
+            "宁静",
+            "寧靜",
+            "平静",
+            "平靜",
+            "安静",
+            "安靜",
+            "安宁",
+            "安寧",
+            "静谧",
+            "靜謐",
+            "静か",
+            "穏やか",
+            "고요해",
+            "心如止水",
+            "平心静气",
+            "平心靜氣",
+            "安らか",
+        ],
+        &[
+            "calm",
+            "peace",
+            "quiet",
+            "silence",
+            "peaceful",
+            "stillness",
+            "tranquil",
+            "serene",
+            "serenity",
+            "lullaby",
+            "quietly",
+            "silently",
+            "tranquility",
+            "tranquillity",
+            "serenely",
+            "peacefully",
+            "hush",
+        ],
     ),
     (
         MusicMood::Dreamy,
-        &["梦境", "星空", "银河", "云端", "宇宙", "夢の中", "銀河"],
+        &[
+            "幻想",
+            "美梦",
+            "美夢",
+            "夜空",
+            "星光",
+            "月色",
+            "繁星",
+            "星海",
+            "星夜",
+            "迷离",
+            "迷離",
+            "朦胧",
+            "朦朧",
+            "入梦",
+            "入夢",
+            "梦游",
+            "夢遊",
+            "好梦",
+            "好夢",
+            "梦乡",
+            "夢鄉",
+            "仙境",
+            "流れ星",
+            "달빛",
+            "별빛",
+            "꿈처럼",
+            "꿈같은",
+            "星河",
+            "流星雨",
+            "星辰",
+            "如幻",
+            "幻境",
+            "月光",
+            "月明かり",
+            "星屑",
+            "星降る",
+            "夢のよう",
+            "梦境",
+            "夢境",
+            "星空",
+            "银河",
+            "銀河",
+            "云端",
+            "雲端",
+            "宇宙",
+            "梦幻",
+            "夢幻",
+            "如梦",
+            "如夢",
+            "夢の中",
+            "夢見る",
+            "꿈속에",
+        ],
         &[
             "dream",
             "dreams",
@@ -144,225 +909,875 @@ const LEXICON: &[Entry] = &[
             "stars",
             "galaxy",
             "moonlight",
+            "dreamy",
+            "starlight",
+            "daydream",
+            "dreamed",
+            "fantasy",
+            "dreamer",
+            "twilight",
+            "wonderland",
+            "dreamt",
         ],
     ),
     (
         MusicMood::Longing,
         &[
+            "难忘",
+            "難忘",
+            "忘不了",
+            "牵挂",
+            "牽掛",
+            "眷念",
+            "追忆",
+            "追憶",
+            "留恋",
+            "留戀",
+            "想起你",
+            "旧时",
+            "舊時",
+            "旧日",
+            "舊日",
+            "旧梦",
+            "舊夢",
+            "旧情",
+            "舊情",
+            "回想",
+            "回首",
+            "舍不得",
+            "捨不得",
+            "难舍",
+            "難捨",
+            "念旧",
+            "念舊",
+            "魂牵梦萦",
+            "魂牽夢縈",
+            "盼你",
+            "想见你",
+            "想見你",
+            "思乡",
+            "思鄉",
+            "あの頃",
+            "面影",
+            "추억",
+            "그리움",
+            "그리운",
+            "보고싶어",
+            "보고 싶다",
+            "think of you",
+            "come back to me",
+            "그립다",
+            "thinking of you",
+            "惦记",
+            "惦記",
+            "挂念",
+            "掛念",
+            "眷恋",
+            "眷戀",
+            "乡愁",
+            "鄉愁",
+            "相思",
+            "想家",
+            "念念不忘",
+            "好想再见",
+            "好想再見",
+            "忘れられない",
+            "逢いたい",
+            "wish you were here",
             "想念",
             "思念",
             "想你",
             "回忆",
+            "回憶",
             "从前",
+            "從前",
             "那年",
             "当年",
+            "當年",
+            "怀念",
+            "懷念",
+            "怀旧",
+            "懷舊",
             "会いたい",
             "思い出",
             "あの日",
             "懐かし",
+            "恋しい",
+            "그리워",
+            "보고 싶어",
         ],
-        &["miss", "missing", "remember", "memories", "yesterday"],
+        &[
+            "miss",
+            "missing",
+            "remember",
+            "memories",
+            "yesterday",
+            "longing",
+            "yearning",
+            "nostalgia",
+            "nostalgic",
+            "homesick",
+            "memory",
+        ],
     ),
     (
         MusicMood::Lonely,
         &[
+            "孤零零",
+            "孤影",
+            "孤灯",
+            "孤燈",
+            "孤枕",
+            "寂寥",
+            "冷清",
+            "无人懂",
+            "無人懂",
+            "无人能懂",
+            "無人能懂",
+            "没人懂",
+            "沒人懂",
+            "无人相伴",
+            "無人相伴",
+            "没人爱我",
+            "沒人愛我",
+            "只剩自己",
+            "只剩下自己",
+            "淋しい",
+            "寂しさ",
+            "さみしい",
+            "一人きり",
+            "さびしい",
+            "외로움",
+            "외로운",
+            "쓸쓸한",
+            "no one there",
+            "all by myself",
+            "no friends",
+            "no one cares",
+            "孤寂",
+            "落寞",
+            "形单影只",
+            "形單影隻",
+            "无人陪伴",
+            "無人陪伴",
+            "无人问津",
+            "無人問津",
+            "没人陪伴",
+            "沒人陪伴",
+            "没有人陪伴",
+            "沒有人陪伴",
+            "只剩下我",
+            "一人ぼっち",
+            "誰もいない",
+            "nobody cares",
+            "no one understands",
             "孤独",
+            "孤獨",
             "孤单",
+            "孤單",
             "寂寞",
-            "一个人",
+            "孤身一人",
+            "独自一人",
+            "獨自一人",
+            "只剩我一个人",
+            "只剩我一個人",
             "没有人懂",
+            "沒有人懂",
             "独り",
             "ひとりぼっち",
+            "ひとりきり",
             "寂しい",
+            "외로워",
         ],
-        &["lonely", "alone", "lonesome"],
+        &[
+            "lonely",
+            "alone",
+            "lonesome",
+            "loneliness",
+            "solitude",
+            "isolated",
+            "abandoned",
+            "isolation",
+        ],
     ),
     (
         MusicMood::Sad,
         &[
+            "痛苦",
+            "后悔",
+            "後悔",
+            "悲哀",
+            "心酸",
+            "痛哭",
+            "苦涩",
+            "苦澀",
+            "伤痛",
+            "傷痛",
+            "泪光",
+            "淚光",
+            "泪痕",
+            "淚痕",
+            "泪珠",
+            "淚珠",
+            "泪滴",
+            "淚滴",
+            "含泪",
+            "含淚",
+            "流下泪",
+            "流下淚",
+            "落泪",
+            "落淚",
+            "哭了",
+            "哭着",
+            "哭著",
+            "哭声",
+            "哭聲",
+            "心疼",
+            "受伤",
+            "受傷",
+            "难受",
+            "難受",
+            "辛酸",
+            "悲凉",
+            "悲涼",
+            "离愁",
+            "離愁",
+            "哭红",
+            "哭紅",
+            "泪眼",
+            "淚眼",
+            "痛楚",
+            "苦痛",
+            "泣いた",
+            "せつない",
+            "哀しい",
+            "かなしい",
+            "슬픈",
+            "슬픔",
+            "울었어",
+            "눈물이 나",
+            "悲しさ",
+            "泣ける",
+            "流泪",
+            "流淚",
+            "泣不成声",
+            "泣不成聲",
+            "泪如雨下",
+            "淚如雨下",
+            "伤悲",
+            "傷悲",
+            "哽咽",
+            "哀愁",
+            "切ない",
             "眼泪",
+            "眼淚",
             "哭泣",
             "难过",
+            "難過",
             "悲伤",
+            "悲傷",
             "泪水",
+            "淚水",
             "泪流",
+            "淚流",
             "遗憾",
+            "遺憾",
+            "伤心",
+            "傷心",
+            "伤感",
+            "傷感",
+            "悲痛",
             "涙",
             "悲しい",
             "悲しみ",
+            "悲しかった",
             "泣いて",
             "泣き",
+            "슬퍼",
+            "悲恸",
+            "悲慟",
+            "悲しんで",
+            "눈물나",
         ],
-        &["cry", "crying", "tears", "sad", "sorrow"],
+        &[
+            "cry",
+            "crying",
+            "tears",
+            "sad",
+            "sorrow",
+            "sorrowful",
+            "weep",
+            "weeping",
+            "grief",
+            "sadness",
+            "unhappy",
+            "cried",
+            "cryin",
+            "cries",
+            "misery",
+            "teardrops",
+            "sorrows",
+            "hurting",
+            "tearful",
+            "wailing",
+            "wept",
+            "grieving",
+            "mourn",
+            "mourning",
+        ],
     ),
     (
         MusicMood::Heartbroken,
         &[
+            "伤痕",
+            "傷痕",
+            "分开以后",
+            "分開以後",
+            "各奔东西",
+            "各奔東西",
+            "失去的爱",
+            "失去的愛",
+            "心伤",
+            "心傷",
+            "情伤",
+            "情傷",
+            "绝情",
+            "絕情",
+            "不再爱",
+            "不再愛",
+            "离我而去",
+            "離我而去",
+            "伤透",
+            "傷透",
+            "心已碎",
+            "心都碎",
+            "心在滴血",
+            "心如刀绞",
+            "心如刀絞",
+            "你走以后",
+            "你走以後",
+            "一刀两断",
+            "一刀兩斷",
+            "变心",
+            "變心",
+            "サヨナラ",
+            "さようなら",
+            "이별",
+            "헤어진",
+            "you're gone",
+            "break up",
+            "we're through",
+            "love is gone",
+            "失去你",
+            "再也不见",
+            "再也不見",
+            "撕心裂肺",
+            "破镜难圆",
+            "破鏡難圓",
+            "心如刀割",
+            "失去了你",
+            "愛してくれない",
+            "broke my heart",
+            "break my heart",
+            "left me behind",
+            "lost you",
+            "walked away",
             "分手",
             "心碎",
             "离开我",
+            "離開我",
             "忘了我",
             "不爱我",
+            "不愛我",
             "辜负",
+            "辜負",
             "背叛",
             "心痛",
+            "失恋",
+            "失戀",
             "さよなら",
             "別れ",
+            "振られた",
+            "헤어졌어",
         ],
-        &["goodbye", "heartbreak", "heartbroken", "broken", "ex"],
+        &[
+            "goodbye",
+            "heartbreak",
+            "heartbroken",
+            "broken",
+            "breakup",
+            "heartache",
+            "betrayed",
+            "betrayal",
+            "farewell",
+            "heartaches",
+        ],
     ),
     (
         MusicMood::Melancholy,
         &[
+            "忧伤",
+            "憂傷",
+            "失落",
+            "失意",
+            "失望",
+            "忧愁",
+            "憂愁",
+            "迷茫",
+            "烦恼",
+            "煩惱",
+            "苦恼",
+            "苦惱",
+            "凄凉",
+            "淒涼",
+            "迷失",
+            "沮丧",
+            "沮喪",
+            "失眠",
+            "无奈",
+            "無奈",
+            "低落",
+            "心累",
+            "压抑",
+            "壓抑",
+            "悲观",
+            "悲觀",
+            "痛不欲生",
+            "やるせない",
+            "むなしい",
+            "空っぽ",
+            "절망",
+            "괴로워",
+            "우울한",
+            "공허한",
+            "心灰意冷",
+            "心如死灰",
+            "消沉",
+            "迷惘",
+            "空虚",
+            "空虛",
+            "灰心",
+            "无助",
+            "無助",
+            "虚しい",
+            "falling apart",
             "绝望",
+            "絕望",
             "崩溃",
+            "崩潰",
             "黑暗中",
             "窒息",
             "麻木",
             "厌倦",
+            "厭倦",
+            "忧郁",
+            "憂鬱",
+            "惆怅",
+            "惆悵",
             "死にたい",
             "消えたい",
             "絶望",
+            "憂うつ",
+            "우울해",
         ],
-        &["numb", "hopeless", "drowning", "depressed", "empty"],
+        &[
+            "numb",
+            "hopeless",
+            "drowning",
+            "depressed",
+            "empty",
+            "melancholy",
+            "despair",
+            "hopelessness",
+            "gloomy",
+            "emptiness",
+            "helpless",
+            "desperate",
+            "gloom",
+            "depression",
+            "desperation",
+        ],
     ),
     (
         MusicMood::Tense,
         &[
-            "危险", "逃离", "深渊", "恐惧", "杀戮", "狂気", "地獄", "呪い",
+            "害怕",
+            "生气",
+            "生氣",
+            "恨你",
+            "我恨",
+            "颤抖",
+            "顫抖",
+            "心慌",
+            "慌张",
+            "慌張",
+            "惊吓",
+            "驚嚇",
+            "惊醒",
+            "驚醒",
+            "恐怖",
+            "怒火",
+            "愤恨",
+            "憤恨",
+            "煎熬",
+            "忐忑",
+            "心神不宁",
+            "心神不寧",
+            "噩梦",
+            "噩夢",
+            "惊惶",
+            "驚惶",
+            "慌乱",
+            "慌亂",
+            "恐い",
+            "怒り",
+            "두려워",
+            "두려운",
+            "불안해",
+            "불안한",
+            "愤怒",
+            "憤怒",
+            "惊慌",
+            "驚慌",
+            "战栗",
+            "戰慄",
+            "不寒而栗",
+            "惊恐",
+            "驚恐",
+            "怯えて",
+            "震えてる",
+            "危险",
+            "危險",
+            "逃离",
+            "逃離",
+            "深渊",
+            "深淵",
+            "恐惧",
+            "恐懼",
+            "杀戮",
+            "殺戮",
+            "紧张",
+            "緊張",
+            "恐慌",
+            "焦虑",
+            "焦慮",
+            "狂気",
+            "地獄",
+            "呪い",
+            "怖い",
+            "무서워",
+            "暴怒",
+            "暴躁",
+            "仇恨",
+            "怨恨",
+            "憎恨",
+            "恼怒",
+            "惱怒",
+            "怒吼",
+            "暴力",
+            "屠杀",
+            "屠殺",
+            "谋杀",
+            "謀殺",
+            "血腥",
+            "鲜血",
+            "鮮血",
+            "仇敌",
+            "仇敵",
+            "枪声",
+            "槍聲",
+            "战火",
+            "戰火",
+            "嘶吼",
+            "惊悚",
+            "驚悚",
+            "惶恐",
+            "心惊胆战",
+            "心驚膽戰",
+            "惊魂未定",
+            "驚魂未定",
+            "惴惴不安",
+            "惊惧",
+            "驚懼",
+            "焦躁",
+            "憎しみ",
+            "怯える",
+            "憎い",
+            "叫び声",
+            "怒鳴",
+            "憤り",
+            "분노",
+            "증오",
+            "공포",
+            "무서운",
+            "두렵다",
+            "소름",
+            "under attack",
         ],
-        &["danger", "kill", "demon", "hell", "scream", "nightmare"],
+        &[
+            "danger",
+            "kill",
+            "demon",
+            "hell",
+            "scream",
+            "nightmare",
+            "afraid",
+            "scared",
+            "panic",
+            "anxious",
+            "fear",
+            "anger",
+            "rage",
+            "terrified",
+            "fears",
+            "screaming",
+            "angry",
+            "frightened",
+            "terror",
+            "nightmares",
+            "hate",
+            "hatred",
+            "murder",
+            "murderer",
+            "murders",
+            "murdered",
+            "violence",
+            "fury",
+            "furious",
+            "horror",
+            "horrors",
+            "horrified",
+            "terrorized",
+            "terrifying",
+            "attacked",
+            "chaos",
+            "panicked",
+            "raging",
+            "wrath",
+            "enraged",
+            "screams",
+            "screamed",
+            "wars",
+            "warfare",
+            "weapon",
+            "weapons",
+            "gunfire",
+            "gunshots",
+            "gun",
+            "guns",
+            "enemies",
+            "enemy",
+            "evil",
+            "demons",
+            "slaughter",
+            "massacre",
+            "killing",
+            "killed",
+            "killer",
+            "homicide",
+            "destruction",
+            "deadly",
+            "bloodshed",
+            "dread",
+            "torment",
+            "tormented",
+            "agony",
+            "threat",
+            "threatened",
+            "fright",
+            "vengeance",
+            "revenge",
+            "brutality",
+            "violent",
+        ],
     ),
 ];
 
-/// 返回每种情绪 0..1 的证据强度；同一句反复唱只算两次，避免副歌一句话定调
-pub(super) fn evidence(lines: &[String]) -> HashMap<MusicMood, f32> {
-    let mut repeats: HashMap<String, u32> = HashMap::new();
-    for line in lines {
-        *repeats.entry(line.trim().to_lowercase()).or_default() += 1;
-    }
-    let mut hits: HashMap<MusicMood, f32> = HashMap::new();
-    for (line, count) in &repeats {
-        let words = affirmed_words(line);
-        for (mood, phrases, terms) in LEXICON {
-            let found = phrases
-                .iter()
-                .filter(|phrase| affirmed_phrase(line, phrase))
-                .count()
-                + terms.iter().filter(|term| words.contains(**term)).count();
-            if found > 0 {
-                *hits.entry(*mood).or_default() += ((*count).min(2) * found.min(2) as u32) as f32;
+// 每首歌共用同一份索引，桶编号对应词表中的情绪顺序
+#[derive(Default)]
+struct Index {
+    phrases: HashMap<char, Vec<(&'static str, usize)>>,
+    words: HashMap<&'static str, usize>,
+}
+
+static INDEX: LazyLock<Index> = LazyLock::new(|| {
+    let mut index = Index::default();
+    for (group, &(_, phrases, words)) in LEXICON.iter().enumerate() {
+        for &phrase in phrases {
+            if let Some(first) = phrase.chars().next() {
+                index
+                    .phrases
+                    .entry(first)
+                    .or_default()
+                    .push((phrase, group));
             }
         }
+        for &word in words {
+            index.words.insert(word, group);
+        }
     }
-    hits.into_iter()
-        .map(|(mood, hit)| (mood, 1.0 - (-hit / SATURATION).exp()))
+    index
+});
+
+/// 同一句反复唱只算两次，同一句里每种情绪也最多取两个不同的词
+pub(super) fn evidence(lines: &[String]) -> HashMap<MusicMood, f32> {
+    // 重复副歌只规范化一次，大小写和全角不同的行仍共享计分上限
+    let mut raw: HashMap<&str, u32> = HashMap::new();
+    for line in lines {
+        *raw.entry(line.trim()).or_default() += 1;
+    }
+    let mut repeats: HashMap<String, u32> = HashMap::new();
+    for (line, count) in raw {
+        *repeats.entry(normalize(line)).or_default() += count;
+    }
+    let mut hits = [0u32; LEXICON.len()];
+    for (line, count) in repeats {
+        for (hit, votes) in hits.iter_mut().zip(INDEX.line_votes(&line)) {
+            *hit += count.min(2) * u32::from(votes);
+        }
+    }
+    LEXICON
+        .iter()
+        .zip(hits)
+        .filter(|(_, hit)| *hit > 0)
+        .map(|(entry, hit)| (entry.0, 1.0 - (-(hit as f32) / SATURATION).exp()))
         .collect()
 }
 
-/// 没被否定的英文词。否定只撤销附近的证据，不猜反义词，也不跨标点或分句；
-/// 否定词后面紧跟的第一个非修饰语承接否定，再出现一个否定词则负负得正
-fn affirmed_words(line: &str) -> HashSet<String> {
-    let line = line.replace('’', "'");
-    let mut affirmed = HashSet::new();
-    let mut end = 0;
-    let mut remaining = 0;
-    for (start, raw) in ascii_words(&line) {
-        if remaining > 0 && has_break(&line[end..start]) {
-            remaining = 0;
-        }
-        let word = raw.trim_matches('\'');
-        remaining = if is_negator(word) {
-            if remaining == 0 {
-                MAX_MODIFIERS + 1
-            } else {
-                0
+impl Index {
+    fn line_votes(&self, line: &str) -> [u8; LEXICON.len()] {
+        let mut votes = [0; LEXICON.len()];
+        let mut next_match = HashMap::<&str, usize>::new();
+        let mut word_end = 0;
+        for (start, first) in line.char_indices() {
+            // 英文词内部不能再起一个词或搭配
+            if start < word_end {
+                continue;
             }
-        } else if remaining == 0 {
-            affirmed.insert(word.to_owned());
-            0
-        } else if MODIFIERS.contains(&word) {
-            remaining - 1
-        } else {
-            0
+            let before = &line[..start];
+            let rest = &line[start..];
+            if is_word_letter(first) {
+                word_end = line.len() - rest.trim_start_matches(is_word_letter).len();
+                let word = &line[start..word_end];
+                if let Some(&group) = self.words.get(word) {
+                    if votes[group] < 2 && !next_match.contains_key(word) && !negated_before(before)
+                    {
+                        votes[group] += 1;
+                        next_match.insert(word, line.len());
+                    }
+                }
+            }
+            let Some(candidates) = self.phrases.get(&first) else {
+                continue;
+            };
+            for &(phrase, group) in candidates {
+                if votes[group] == 2 {
+                    continue;
+                }
+                let Some(after) = rest.strip_prefix(phrase) else {
+                    continue;
+                };
+                // 和 Android 一样跳过同一个短语的重叠位置，被否定后仍可在后文命中
+                let next = next_match.entry(phrase).or_default();
+                if *next > start {
+                    continue;
+                }
+                *next = start + phrase.len();
+                if (is_word_letter(first) && after.starts_with(is_word_letter))
+                    || NEGATIVE_ENDINGS
+                        .iter()
+                        .any(|ending| after.starts_with(ending))
+                    || negated_before(before)
+                {
+                    continue;
+                }
+                *next = line.len();
+                votes[group] += 1;
+            }
+        }
+        votes
+    }
+}
+
+// 引号是分隔符，只有单词内部的撇号才是缩写的一部分
+fn normalize(line: &str) -> String {
+    let lower = line.nfkc().collect::<String>().to_lowercase();
+    let mut chars = lower.chars().peekable();
+    let mut out = String::with_capacity(lower.len());
+    while let Some(ch) = chars.next() {
+        let value = match ch {
+            '\'' | '‘' | '’' => {
+                if out.ends_with(|c: char| c.is_ascii_lowercase())
+                    && chars.peek().is_some_and(char::is_ascii_lowercase)
+                {
+                    '\''
+                } else {
+                    ' '
+                }
+            }
+            '\t' => ' ',
+            other => other,
         };
-        end = start + raw.len();
-    }
-    affirmed
-}
-
-/// 连续的小写英文字母与撇号，连同它们在行内的起点
-fn ascii_words(line: &str) -> Vec<(usize, &str)> {
-    let mut words = Vec::new();
-    let mut start = None;
-    for (index, char) in line.char_indices() {
-        let inside = char.is_ascii_lowercase() || char == '\'';
-        match (inside, start) {
-            (true, None) => start = Some(index),
-            (false, Some(from)) => {
-                words.push((from, &line[from..index]));
-                start = None;
-            }
-            _ => {}
+        if value != ' ' || !out.ends_with(' ') {
+            out.push(value);
         }
     }
-    if let Some(from) = start {
-        words.push((from, &line[from..]));
+    if out.trim().len() == out.len() {
+        out
+    } else {
+        out.trim().to_owned()
     }
-    words
 }
 
-fn is_negator(word: &str) -> bool {
-    NEGATIVES.contains(&word) || word.ends_with("n't")
-}
-
-/// 两个词之间除了同一行内的空白还有别的东西，例如标点或换行
-fn has_break(gap: &str) -> bool {
-    gap.chars().any(|char| !is_inline_space(char))
+fn is_word_letter(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '\'')
 }
 
 fn is_inline_space(char: char) -> bool {
     char.is_whitespace() && char != '\n' && char != '\r'
 }
 
-/// 这一行里至少有一处 `phrase` 没被前面的否定词或后面的日语否定结尾否定
-fn affirmed_phrase(line: &str, phrase: &str) -> bool {
-    let mut from = 0;
-    while let Some(offset) = line[from..].find(phrase) {
-        let start = from + offset;
-        let end = start + phrase.len();
-        let denied = NEGATIVE_ENDINGS
-            .iter()
-            .any(|ending| line[end..].starts_with(ending));
-        if !denied && !negated_before(&line[..start]) {
-            return true;
-        }
-        from = end;
-    }
-    false
-}
-
-/// 只检查词组之外的修饰语，保留 “不放弃” 和 “没有人懂” 等固定表达
+/// 只检查词组之外的修饰语，保留“不放弃”和“没有人懂”等固定表达
 fn negated_before(before: &str) -> bool {
     let mut rest = before;
     let mut negated = false;
     for _ in 0..=MAX_MODIFIERS {
         rest = rest.trim_end_matches(is_inline_space);
-        if let Some(negator) = NEGATORS.iter().find(|word| rest.ends_with(*word)) {
+        let Some(part) = modifier_before(rest) else {
+            break;
+        };
+        if !MODIFIERS.contains(&part) && !PARTICLES.contains(&part) {
             negated = !negated;
-            rest = &rest[..rest.len() - negator.len()];
-        } else if let Some(particle) = PARTICLES.iter().find(|word| rest.ends_with(*word)) {
-            rest = &rest[..rest.len() - particle.len()];
-        } else {
-            return negated;
         }
+        rest = &rest[..rest.len() - part.len()];
     }
     negated
+}
+
+fn modifier_before(rest: &str) -> Option<&str> {
+    let last = rest.chars().next_back()?;
+    if is_word_letter(last) {
+        let word = &rest[rest.trim_end_matches(is_word_letter).len()..];
+        return (MODIFIERS.contains(&word) || NEGATIVES.contains(&word) || word.ends_with("n't"))
+            .then_some(word);
+    }
+    if matches!(last, '가'..='힣') {
+        let (prefix, word) = rest.split_at(rest.len() - last.len_utf8());
+        return (matches!(last, '안' | '못') && !prefix.ends_with(|c| matches!(c, '가'..='힣')))
+            .then_some(word);
+    }
+    // 先取完整的“特别”，避免把末尾的“别”当成否定
+    PARTICLES
+        .iter()
+        .chain(NEGATORS)
+        .copied()
+        .find(|part| rest.ends_with(*part))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     fn read(lines: &[&str]) -> HashMap<MusicMood, f32> {
         evidence(
@@ -374,8 +1789,164 @@ mod tests {
     }
 
     #[test]
+    fn anger_and_tranquility_respect_negation_and_word_boundaries() {
+        for word in ["仇恨", "槍聲", "憎しみ", "분노", "hatred", "under attack"] {
+            assert_eq!(read(&[word]), read(&["恐惧"]));
+        }
+        assert_eq!(read(&["心如止水"]), read(&["平静"]));
+        assert_eq!(read(&["peacefully"]), read(&["平静"]));
+        for line in [
+            "没有仇恨",
+            "no violence",
+            "not under attack",
+            "whatever",
+            "shotgun",
+        ] {
+            assert!(read(&[line]).is_empty());
+        }
+    }
+
+    #[test]
     fn every_mood_has_its_own_words() {
         assert!(LEXICON.iter().map(|entry| &entry.0).eq(MusicMood::ALL));
+    }
+
+    #[test]
+    fn each_term_belongs_to_only_one_mood() {
+        let mut unique = HashSet::new();
+        let single = read(&["happy"])[&MusicMood::Happy];
+        for (mood, phrases, words) in LEXICON {
+            for term in phrases.iter().chain(*words) {
+                assert!(unique.insert(*term), "{term}");
+                assert_eq!(read(&[term]), HashMap::from([(*mood, single)]), "{term}");
+            }
+        }
+        assert_eq!(unique.len(), 1390);
+    }
+
+    #[test]
+    fn indexed_matching_counts_distinct_terms_per_line_and_retries_after_negation() {
+        let once = read(&["happy"]);
+        let twice = read(&["happy", "happy"]);
+        assert_eq!(read(&["happy happy happy"]), once);
+        assert_eq!(read(&["happy glad smile 开心"]), twice);
+        assert_eq!(read(&["不开心，但开心开心"]), once);
+        assert_eq!(read(&["not happy, later happy"]), once);
+        assert_eq!(read(&["not in love, eventually in love"]), read(&["浪漫"]));
+        assert!(read(&["不甜甜甜"]).is_empty());
+        assert_eq!(read(&["不甜甜甜甜"]), read(&["甜蜜"]));
+    }
+
+    #[test]
+    fn mixed_scripts_count_the_same_evidence_once() {
+        for (mood, words) in [
+            (
+                MusicMood::Happy,
+                ["露出笑臉", "みんなの喜び", "작은 기쁨", "we smiled"],
+            ),
+            (
+                MusicMood::Longing,
+                ["依然牵挂", "あの頃", "그리움", "come back to me"],
+            ),
+            (
+                MusicMood::Lonely,
+                ["只剩自己", "一人きり", "외로움", "no one cares"],
+            ),
+            (MusicMood::Sad, ["心酸", "泣いた", "눈물이 나", "I cried"]),
+            (
+                MusicMood::Healing,
+                ["给你安慰", "ぬくもり", "따뜻한 손", "better days ahead"],
+            ),
+        ] {
+            let expected = HashMap::from([(mood, read(&["happy"])[&MusicMood::Happy])]);
+            for word in words {
+                assert_eq!(read(&[word]), expected, "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn fullwidth_text_and_quotes_normalize_before_counting_repeats() {
+        assert_eq!(
+            read(&["happy", "happy"]),
+            read(&[" ＨＡＰＰＹ ", "‘Happy’", "'happy'", "happy"])
+        );
+        assert_eq!(read(&["'in love'"]), read(&["浪漫"]));
+        assert_eq!(read(&["Ｉ　ＬＯＶＥ\t  ＹＯＵ!"]), read(&["我爱你"]));
+        assert_eq!(read(&["‘don’t worry’"]), read(&["温暖"]));
+        assert_eq!(read(&["not in love, but I love you"]), read(&["我爱你"]));
+    }
+
+    #[test]
+    fn english_words_and_expressions_need_both_boundaries() {
+        for line in [
+            "love yourself",
+            "begin love",
+            "I love, you",
+            "in love's shadow",
+            "ＬＯＶＥ ＹＯＵ２",
+            "my_happy_place",
+            "happy123",
+            "in love_again",
+            "think of yourself",
+        ] {
+            assert!(read(&[line]).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn local_negation_includes_mixed_scripts_and_negative_endings() {
+        for line in [
+            "我並不ＨＡＰＰＹ",
+            "我不是很joyful",
+            "not 開心",
+            "I’m ｎｏｔ ｒｅａｌｌｙ ｈａｐｐｙ",
+            "not 'in love'",
+            "I don't 'love you'",
+            "isn't ‘happy’",
+            "not 'very' happy",
+            "不必害怕",
+            "無需害怕",
+            "沒有感到孤獨",
+            "無煩惱",
+            "大好きではありません",
+            "自信がない",
+            "泣きたくない",
+            "愛してるわけじゃない",
+            "안 행복해",
+            "난 못 뛰어올라",
+        ] {
+            assert!(read(&[line]).is_empty(), "{line}");
+        }
+        assert_eq!(read(&["特別開心"]), read(&["그동안 행복해"]));
+        assert_eq!(read(&["안 행복해, 이제 행복해"]), read(&["happy"]));
+        assert_eq!(read(&["諦めない"]), read(&["don't give up"]));
+    }
+
+    #[test]
+    fn ambiguous_words_and_negated_fragments_do_not_add_extra_moods() {
+        assert!(read(&[
+            "tonight",
+            "money",
+            "forever",
+            "一个人",
+            "一個人",
+            "book club",
+            "DJ edit"
+        ])
+        .is_empty());
+        assert_eq!(read(&["想念一個人"]), read(&["想念"]));
+        assert_eq!(read(&["没有人陪伴"]), read(&["孤独"]));
+        for line in [
+            "别害怕",
+            "別難過",
+            "不要伤心",
+            "别哭了",
+            "don't be afraid",
+            "you’re not alone",
+        ] {
+            assert_eq!(read(&[line]), read(&["温暖"]), "{line}");
+        }
     }
 
     #[test]

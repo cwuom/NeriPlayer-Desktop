@@ -31,6 +31,7 @@ const KEEP_RATIO: f32 = 0.5;
 const SPREAD: f32 = 0.2;
 const LYRIC_GAIN: f32 = 3.0;
 const LYRIC_TONE: f32 = 0.44;
+const UNSUPPORTED_THEME: f32 = 0.85;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct MoodCues {
@@ -52,16 +53,30 @@ pub(super) fn read_cues(features: &TrackFeatures) -> Option<MoodCues> {
         return None;
     }
     let tempo = tempo::estimate(&features.mood_onset, features.onset_rate);
-    let pulse = pulse(&tempo, &features.mood_onset);
+    let attack = scale(quantile(&features.mood_onset, 0.9), 0.30, 0.30);
+    let regularity = scale(tempo.clarity, 0.25, 0.25);
+    let speed = scale(tempo.bpm, 100.0, 45.0) * (tempo.clarity / 0.25).clamp(0.0, 1.0);
+    let density = scale(tempo.onsets_per_second, 4.0, 2.0);
     let bright = scale(quantile(&centroid, 0.5), 1_800.0, 1_200.0);
     let harmonicity = quantile(&at_cells(&features.harmonicity, &cells), 0.5);
     let rough = scale(0.91 - harmonicity, 0.0, 0.06);
     let bass = scale(bands.bass, 0.30, 0.30);
     // 只比较曲内的强弱落差和每格占用的频带，不使用母带的绝对响度
-    let texture = (scale(bands.width, 9.0, 5.0) - scale(span, 6.0, 6.0)) / 2.0;
+    let width = scale(bands.width, 9.0, 5.0);
+    let compression = scale(6.0 - span, 0.0, 6.0);
     let mode = scale(tonality::triad_balance(features, &cells), 0.0, 0.05);
-    let arousal = 0.5 + 0.18 * bright + 0.14 * texture + 0.09 * rough + 0.07 * bass + 0.06 * pulse;
-    let valence = 0.5 + 0.25 * pulse + 0.15 * texture + 0.07 * bright + 0.08 * mode;
+    // 快速且密集的起音提高唤醒度，不能单凭速度把激烈的小调推向欢快
+    let drive = 0.05 * speed + 0.05 * density + 0.04 * regularity + 0.02 * attack;
+    let arousal = 0.47 + 0.15 * bright + 0.06 * (width + compression + rough) + 0.04 * bass + drive;
+    // 节拍不清晰时降低它的权重，避免把听不出拍子当成低落
+    let beat = regularity * (tempo.clarity / MIN_CLARITY).clamp(0.0, 1.0);
+    let valence = 0.46
+        + 0.13 * attack
+        + 0.09 * beat
+        + 0.09 * width
+        + 0.06 * compression
+        + 0.06 * bright
+        + 0.10 * mode;
     if !arousal.is_finite() || !valence.is_finite() {
         return None;
     }
@@ -75,14 +90,6 @@ pub(super) fn read_cues(features: &TrackFeatures) -> Option<MoodCues> {
 fn reliable_bpm(tempo: &Tempo) -> Option<u32> {
     (tempo.clarity >= MIN_CLARITY && tempo.onsets_per_second >= MIN_ONSETS_PER_SECOND)
         .then(|| tempo.bpm.round() as u32)
-}
-
-/// 鼓点有多干脆、多规整、多快，-1..1
-fn pulse(tempo: &Tempo, onset: &[f32]) -> f32 {
-    let attack = scale(quantile(onset, 0.9), 0.30, 0.30);
-    let regularity = scale(tempo.clarity, 0.25, 0.25);
-    let speed = scale(tempo.bpm, 100.0, 45.0) * (tempo.clarity / 0.25).clamp(0.0, 1.0);
-    0.4 * attack + 0.4 * regularity + 0.2 * speed
 }
 
 /// 有声范围内、离最响处不太远的格；任一格的测量值无效，或有声时间不够时返回 None
@@ -168,22 +175,37 @@ fn mean(values: &[f32]) -> f64 {
 /// 离得越近占比越高，所以相邻的情绪会自然并存。歌词词义先整体拉动效价，再推高具体的情绪；
 /// 两者都只作用在本来就说得通的邻域里，几个伤感的词不会把一首快歌判成悲伤
 pub(super) fn classify(cues: &MoodCues, lyrics: &HashMap<MusicMood, f32>) -> Vec<MoodShare> {
-    let evidence = |mood: MusicMood| lyrics.get(&mood).copied().unwrap_or(0.0);
-    let tone: f32 = MusicMood::ALL
-        .iter()
-        .map(|mood| (mood.valence() - 0.5) * evidence(*mood))
-        .sum();
+    // 近义词可能分属多个情绪，共享一次偏移上限，零星的单词仍按原强度参与
+    let mut strength = 0.0_f32;
+    let mut sum = 0.0;
+    for &mood in MusicMood::ALL {
+        if let Some(&weight) = lyrics.get(&mood) {
+            strength += weight;
+            sum += (f64::from(mood.valence()) - 0.5) * f64::from(weight);
+        }
+    }
+    let tone = sum as f32 / strength.max(1.0);
     let valence = (cues.valence + LYRIC_TONE * tone).clamp(0.0, 1.0);
     let arousal = cues.arousal.clamp(0.0, 1.0);
     let mut scored: Vec<MoodShare> = MusicMood::ALL
         .iter()
         .map(|&mood| {
-            let dv = (valence - mood.valence()) / SPREAD;
+            // 歌词越明确，越不依赖音色猜测正负情绪，快慢和激烈程度仍需吻合
+            let evidence = lyrics.get(&mood).copied();
+            let dv = (valence - mood.valence()) / SPREAD * (1.0 - evidence.unwrap_or(0.0));
             let da = (arousal - mood.arousal()) / SPREAD;
             let near = (-0.5 * (dv * dv + da * da)).exp();
+            // 浪漫和自信靠近中性区域，单靠音色难以确认主题
+            let text_weight = match evidence {
+                Some(weight) => 1.0 + LYRIC_GAIN * weight,
+                None if matches!(mood, MusicMood::Romantic | MusicMood::Confident) => {
+                    UNSUPPORTED_THEME
+                }
+                None => 1.0,
+            };
             MoodShare {
                 mood,
-                weight: near * (1.0 + LYRIC_GAIN * evidence(mood)),
+                weight: near * text_weight,
             }
         })
         .collect();
@@ -191,7 +213,10 @@ pub(super) fn classify(cues: &MoodCues, lyrics: &HashMap<MusicMood, f32>) -> Vec
     scored.truncate(MAX_MOODS);
     let strongest = scored[0].weight;
     scored.retain(|share| share.weight >= strongest * KEEP_RATIO);
-    let total: f32 = scored.iter().map(|share| share.weight).sum();
+    let total = scored
+        .iter()
+        .map(|share| f64::from(share.weight))
+        .sum::<f64>() as f32;
     for share in &mut scored {
         share.weight /= total;
     }
@@ -264,6 +289,57 @@ mod tests {
         assert_eq!(classify(&cues(0.40, 0.34), &sad)[0].mood, MusicMood::Sad);
         let fast = classify(&cues(0.70, 0.85), &sad);
         assert!(fast.iter().all(|share| share.mood != MusicMood::Sad));
+    }
+
+    #[test]
+    fn related_sad_words_do_not_turn_dance_music_tense() {
+        let sad = HashMap::from([
+            (MusicMood::Sad, 0.8),
+            (MusicMood::Melancholy, 0.8),
+            (MusicMood::Heartbroken, 0.8),
+            (MusicMood::Lonely, 0.8),
+            (MusicMood::Longing, 0.8),
+        ]);
+        let dance = classify(&cues(0.70, 0.92), &sad);
+        assert!(dance.iter().all(|share| share.mood != MusicMood::Tense));
+        assert!(matches!(
+            dance[0].mood,
+            MusicMood::Energetic | MusicMood::Euphoric
+        ));
+        let fear = HashMap::from([(MusicMood::Tense, 0.7)]);
+        assert_eq!(classify(&cues(0.51, 0.79), &fear)[0].mood, MusicMood::Tense);
+    }
+
+    #[test]
+    fn strong_tension_can_outweigh_bright_timbre_but_one_word_cannot() {
+        let fast = cues(0.72, 0.80);
+        let mut evidence = HashMap::from([
+            (MusicMood::Energetic, 0.27),
+            (MusicMood::Passionate, 0.4),
+            (MusicMood::Tense, 0.27),
+        ]);
+        assert_ne!(classify(&fast, &evidence)[0].mood, MusicMood::Tense);
+        evidence.insert(MusicMood::Tense, 0.8);
+        assert_eq!(classify(&fast, &evidence)[0].mood, MusicMood::Tense);
+        assert!(classify(&cues(0.4, 0.24), &evidence)
+            .iter()
+            .all(|share| share.mood != MusicMood::Tense));
+    }
+
+    #[test]
+    fn lyrical_support_distinguishes_themes_from_nearby_moods() {
+        for (sound, theme, nearby) in [
+            (cues(0.60, 0.42), MusicMood::Romantic, MusicMood::Healing),
+            (
+                cues(0.55, 0.71),
+                MusicMood::Confident,
+                MusicMood::Passionate,
+            ),
+        ] {
+            assert_eq!(classify(&sound, &HashMap::new())[0].mood, nearby);
+            let evidence = HashMap::from([(theme, 0.3)]);
+            assert_eq!(classify(&sound, &evidence)[0].mood, theme);
+        }
     }
 
     #[test]

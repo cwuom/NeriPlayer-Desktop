@@ -63,28 +63,38 @@ async fn read_db<T: Send + 'static>(
         .map_err(|error| AppError::Other(error.to_string()))?
 }
 
-async fn write_db(
-    operation: impl FnOnce(&Transaction<'_>) -> AppResult<()> + Send + 'static,
-) -> AppResult<()> {
-    tokio::task::spawn_blocking(move || user_db()?.write(operation))
-        .await
-        .map_err(|error| AppError::Other(error.to_string()))?
-}
-
 async fn find(identity_key: &str, source: InsightSource) -> AppResult<Option<InsightRecord>> {
     let key = identity_key.to_string();
     read_db(move |connection| insight::find(connection, &key, source)).await
 }
 
-/// 返回这份答案有没有内容，前端据此决定要不要刷新统计
+fn save_mood(
+    transaction: &Transaction<'_>,
+    identity_key: &str,
+    source: InsightSource,
+    record: &InsightRecord,
+) -> AppResult<bool> {
+    let has_content = |item: &InsightRecord| !item.moods.is_empty() || !item.tags.is_empty();
+    // 播放和补查可能同时返回，空答案覆盖了什么要以写入时的记录为准
+    let refresh = has_content(record)
+        || insight::find(transaction, identity_key, source)?
+            .as_ref()
+            .is_some_and(has_content);
+    insight::save(transaction, identity_key, source, record)?;
+    Ok(refresh)
+}
+
+/// 新增内容或清空旧结论时通知前端刷新统计
 async fn store(
     identity_key: String,
     source: InsightSource,
     record: InsightRecord,
 ) -> AppResult<bool> {
-    let informative = !record.moods.is_empty() || !record.tags.is_empty();
-    write_db(move |transaction| insight::save(transaction, &identity_key, source, &record)).await?;
-    Ok(informative)
+    tokio::task::spawn_blocking(move || {
+        user_db()?.write(|transaction| save_mood(transaction, &identity_key, source, &record))
+    })
+    .await
+    .map_err(|error| AppError::Other(error.to_string()))?
 }
 
 /// 向平台询问一次；返回 None 表示时长未知、无从核对录音版本，不能记成平台没有
@@ -246,9 +256,15 @@ pub async fn analyze_track_mood(
     lyrics.truncate(MAX_LYRIC_LINES);
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let cancel = Arc::new(AtomicBool::new(false));
-    neri_playback::insight::spawn_file_analysis(&path, lyrics, cancel, move |result| {
-        let _ = sender.send(result);
-    })
+    neri_playback::insight::spawn_file_analysis(
+        &path,
+        track.title,
+        lyrics,
+        cancel,
+        move |result| {
+            let _ = sender.send(result);
+        },
+    )
     .map_err(AppError::Audio)?;
     let found = receiver
         .await
@@ -291,7 +307,7 @@ pub async fn get_track_moods(
 pub struct MoodBackfill {
     /// 这一批问了多少首
     pub asked: usize,
-    /// 其中得到情绪或标签的歌数
+    /// 其中需要刷新情绪或标签的歌数
     pub updated: usize,
     /// 这一批之后还没问过的歌数
     pub remaining: usize,
@@ -366,9 +382,8 @@ pub async fn backfill_track_moods(
             Ok(record) => {
                 failures = 0;
                 if let Some(record) = record {
-                    let informative =
-                        store(item.identity_key, InsightSource::Netease, record).await?;
-                    result.updated += usize::from(informative);
+                    let refresh = store(item.identity_key, InsightSource::Netease, record).await?;
+                    result.updated += usize::from(refresh);
                 }
             }
             Err(error) => {
@@ -388,6 +403,43 @@ pub async fn backfill_track_moods(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_answers_refresh_stats_only_when_replacing_moods_or_tags() {
+        use neri_model::insight::{MoodShare, MusicMood};
+
+        let db = neri_library::db::UserDatabase::open_in_memory().unwrap();
+        for source in [InsightSource::Local, InsightSource::Netease] {
+            let empty = InsightRecord {
+                moods: Vec::new(),
+                tags: Vec::new(),
+                bpm: None,
+                subject: None,
+                audio_ms: Some(180_000),
+                revision: insight::revision(source),
+                updated_at: 2,
+            };
+            let mut old = empty.clone();
+            old.revision -= 1;
+            match source {
+                InsightSource::Local => old.moods.push(MoodShare {
+                    mood: MusicMood::Sad,
+                    weight: 1.0,
+                }),
+                InsightSource::Netease => old.tags.push("心碎".into()),
+            }
+            db.write(|transaction| {
+                let save = |record| save_mood(transaction, "song", source, record);
+                assert!(!save_mood(transaction, "new", source, &empty)?);
+                assert!(save(&old)?);
+                assert!(save(&empty)?);
+                assert!(!save(&empty)?);
+                assert_eq!(insight::find(transaction, "song", source)?, Some(empty));
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
 
     #[test]
     fn the_same_song_is_analysed_by_one_caller_at_a_time() {

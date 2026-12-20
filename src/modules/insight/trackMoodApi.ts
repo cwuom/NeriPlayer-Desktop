@@ -9,12 +9,12 @@ export function fetchTrackMoods(identityKeys: string[], source: InsightSource) {
   return invoke<Record<string, TrackMood>>('get_track_moods', { identityKeys, source })
 }
 
-/** 向网易云询问这首歌的标签；返回是否得到了新内容 */
+/** 向网易云询问标签，新增内容或清空旧结论时通知统计页刷新 */
 export function lookupTrackMood(track: TrackInfo) {
   return invoke<boolean>('lookup_track_mood', { track: toBackendTrack(track) })
 }
 
-/** 分析这一代际正在播放的音频，在线歌曲会等到整首缓存完成；返回是否得到了新内容，已经换歌时为否 */
+/** 分析这一代际正在播放的音频，在线歌曲等整首缓存完成，返回是否需要刷新统计 */
 export function analyzeTrackMood(track: TrackInfo, lyrics: string[], requestGeneration: number) {
   return invoke<boolean>('analyze_track_mood', { track: toBackendTrack(track), lyrics, requestGeneration })
 }
