@@ -143,6 +143,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  /* 简介展开后信息区高于封面，封面保持顶对齐留在原位，不随底部下移 */
+  align-self: flex-start;
   box-shadow: var(--shadow-2), inset 0 0 0 1px var(--hairline);
 
   img {
@@ -255,6 +257,7 @@
     text-align: center;
   }
 
+  .hero-cover { align-self: center; }
   .hero-info { align-items: center; }
   .hero-actions { justify-content: center; }
 }
