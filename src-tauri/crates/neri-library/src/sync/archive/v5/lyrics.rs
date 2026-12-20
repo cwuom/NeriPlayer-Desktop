@@ -8,13 +8,17 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::super::{compact, valid_hash, wire::invalid, ObjectRef, WriteError, WriteResult};
-use super::{PoolStream, MAX_BODIES, MAX_EXPANDED_BYTES, SHARED_POOL_BYTES};
+use super::super::{
+    compact, valid_hash, wire::invalid, ObjectRef, WriteError, WriteResult, MAX_EXPANDED_BYTES,
+};
+use super::{PoolStream, MAX_BODIES, SHARED_POOL_BYTES};
 use neri_common::error::AppResult;
 
 const SHARED: char = '#';
 const INLINE: char = '=';
-/// 一组正文的上限，也是单段正文能进池的上限；编码后仍放得进一个归档对象
+/// 一组正文的上限，也是单段正文能进池的上限；编码后仍放得进一个归档对象。
+/// 更长的歌词两端都先按这个上限改成内联，不查远端池：只有一端沿用远端的正文，
+/// 同一条记录就有两种写法，两台设备会轮流重传
 const GROUP_BYTES: usize = 1024 * 1024;
 const GROUP_BODIES: usize = 4096;
 const LYRIC_FIELDS: [&str; 6] = [

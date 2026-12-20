@@ -28,6 +28,10 @@ const MAX_METADATA_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RECORDS: u64 = 131_072;
 const MAX_PARALLEL_DOWNLOADS: usize = 4;
 const RECORD_FRAME_BYTES: usize = 5;
+/// 归档里的歌词全部展开后的总量。每段正文只存一次，还原后每处引用各有一份全文，
+/// 一段正文被上万首歌引用就能占满内存和数据库。取 Android 的最大值（正文上限 128 MiB 的 4 倍），
+/// 它能写出的归档这里都读得回来；复制到歌单和播放记录里的全文按同样的上限另算
+pub(super) const MAX_EXPANDED_BYTES: usize = 512 * 1024 * 1024;
 /// V5 沿用 V4 的归档对象、索引树和压缩窗口，两个协议可以复用同一批对象
 const OBJECT_FORMAT: u8 = 4;
 const COMPACT_WINDOW: u32 = 22;

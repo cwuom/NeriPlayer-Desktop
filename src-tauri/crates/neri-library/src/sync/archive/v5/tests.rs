@@ -366,9 +366,21 @@ async fn forged_manifest_totals_never_restore_partial_data() {
     }
 }
 
+/// 从加载入口读一份无效的清单：必须在请求任何对象之前就失败
+async fn rejected_before_any_download(content: &[u8]) {
+    let downloads = std::sync::atomic::AtomicUsize::new(0);
+    let result = load(content, |_| {
+        downloads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::future::ready(Err(invalid("must not fetch")))
+    })
+    .await;
+    assert!(result.is_err());
+    assert_eq!(downloads.into_inner(), 0);
+}
+
 #[tokio::test]
 async fn unknown_duplicate_or_missing_fields_fail_before_any_download() {
-    let prepared = expanded(&SyncData::default(), None);
+    let prepared = patched_archive().await;
     let (_, raw) = envelope(&prepared.content).unwrap();
     let append = |tag: u64, value: u64| {
         let mut changed = raw.clone();
@@ -380,13 +392,7 @@ async fn unknown_duplicate_or_missing_fields_fail_before_any_download() {
     without_hash.main.raw_hash.clear();
     for changed in [append(8, 1), append(1, 5), without_hash.encode_to_vec()] {
         let content = write_envelope(V5_MAGIC, &changed).unwrap();
-        let error = load(&content, |_| {
-            std::future::ready(Err(invalid("must not fetch")))
-        })
-        .await
-        .err()
-        .unwrap();
-        assert!(!error.to_string().contains("must not fetch"), "{error}");
+        rejected_before_any_download(&content).await;
         assert!(super::super::renew_publication_id(&content).is_err());
         assert!(super::super::same_closure(&content, &prepared.content).is_err());
     }
@@ -448,6 +454,8 @@ async fn declared_sizes_are_checked_before_any_download() {
         let mut value = valid.clone();
         enlarge(&mut value);
         assert!(validate(&value).is_err(), "case {index}");
+        let content = write_envelope(V5_MAGIC, &value.encode_to_vec()).unwrap();
+        rejected_before_any_download(&content).await;
     }
     let mut value = valid.clone();
     value.main.base.stream.raw_bytes = packed_limit(&value.main.base);
@@ -541,6 +549,32 @@ async fn a_remote_legacy_source_is_never_rewritten() {
         restored.data.playlists[0].songs[0].matched_lyric.as_deref(),
         Some("新歌词")
     );
+}
+
+/// 旧来源不重新编码，但读取端解码它时与主记录共用对象上限，写入时也要算进去
+#[tokio::test]
+async fn a_reused_legacy_source_counts_against_the_object_limit() {
+    let data = publishable(&interop_library()).unwrap();
+    let mut remote = reload(&expanded(&interop_library(), None))
+        .await
+        .unwrap()
+        .remote
+        .unwrap();
+    let mut budget = WriteBudget {
+        bytes: MAX_LEGACY_BYTES as usize,
+        records: MAX_RECORDS as u64,
+        objects: MAX_OBJECTS,
+    };
+    assert!(write_legacy_records(&data, &mut budget, &mut |_| Ok(())).is_ok());
+    assert_eq!(remote.legacy_objects, MAX_OBJECTS - budget.objects);
+    assert!(remote.legacy_objects > 0);
+
+    assert!(encode(&data, Some(&remote)).is_ok());
+    remote.legacy_objects = MAX_OBJECTS;
+    assert!(matches!(
+        encode(&data, Some(&remote)),
+        Err(super::super::WriteError::Capacity)
+    ));
 }
 
 #[test]

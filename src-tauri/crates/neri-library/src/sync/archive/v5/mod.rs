@@ -48,10 +48,6 @@ const POOL_SLACK_BYTES: i64 = 4 * MIB;
 const RECORD_SLACK_BYTES: i64 = 8 * POOL_SLACK_BYTES;
 /// 补丁里每个操作最多占用的字节
 const OPERATION_BYTES: i64 = 10;
-/// 引用全部展开后的歌词总量：正文池只算不重复的部分，还原后每首歌各有一份全文，
-/// 一段正文被上万首歌引用就能占满内存和数据库。取 Android 的最大值（正文上限 128 MiB 的 4 倍），
-/// 它能写出的归档这里都读得回来
-const MAX_EXPANDED_BYTES: usize = 512 * MIB as usize;
 
 // 以下与 Android SyncArchiveV5Format 相同：旧歌词来源不可变，写出去就要保证各端都能读取
 const MAX_LEGACY_BYTES: i64 = 256 * MIB;
@@ -229,6 +225,8 @@ pub struct RemoteArchive {
     patch_paths: HashSet<String>,
     legacy_paths: HashSet<String>,
     legacy_lyrics: LegacyLyrics,
+    /// 旧歌词来源解码出的对象数；它每次都随归档重新发布，与主记录共用读取端的上限
+    legacy_objects: usize,
     pool: RemotePool,
 }
 
@@ -283,6 +281,7 @@ pub(super) fn encode<'a>(
         records: MAX_RECORDS as u64,
         objects: MAX_OBJECTS,
     };
+    budget.objects(remote.map_or(0, |remote| remote.legacy_objects))?;
     let header = encode_header(data, &mut budget)?;
     let main = write_records(data, &mut budget, &mut |song| pool.share(song))?;
     let legacy = match remote {
@@ -547,6 +546,7 @@ where
     )?;
     drop(main);
     let mut legacy_lyrics = LegacyLyrics::default();
+    let unused_objects = budget.remaining();
     let candidates = read_legacy_records(
         &legacy,
         manifest.legacy.records as u64,
@@ -558,6 +558,7 @@ where
             reader.restore_legacy(song, &mut legacy_lyrics)
         },
     )?;
+    let legacy_objects = unused_objects - budget.remaining();
     if !candidates.is_empty() {
         data.extensions.insert(
             LEGACY_CANDIDATES.into(),
@@ -580,6 +581,7 @@ where
             patch_paths,
             legacy_paths,
             legacy_lyrics,
+            legacy_objects,
             pool,
         }),
     })

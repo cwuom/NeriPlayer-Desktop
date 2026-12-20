@@ -314,9 +314,9 @@ reuse `neri_common::fsutil` and existing atomic replacement procedures for file 
   that Release includes libraries. macOS Intel also has different CI decoder coverage from other targets.
 - **Sync covers metadata**: a local path does not make media accessible on another device.
   Cloud sync is not an audio backup, and full configuration export is not a complete database / media backup.
-- **V4 and V5 have client upgrade boundaries**: archives use V4 while the library fits, and V5 when it does not,
-  when the user has approved V5, or when the remote is already V5. Both keep the publication filename
-  `neriplayer-sync-v3.manifest`. Preserve legacy reads, migration approval, and complete object validation;
+- **V5 is a client upgrade boundary**: archives are always written as V5, and the publication filename is still
+  `neriplayer-sync-v3.manifest`. While the remote is below V5, sync stops until the user confirms
+  that every device has been updated. Preserve legacy reads, migration approval, and complete object validation;
   do not infer the protocol version from the filename. Compare Android implementations when changing
   ProtoBuf, record kinds, deletion, or ordering semantics.
 - **Listen Together spans repositories**: this repository covers the desktop client;
@@ -404,8 +404,8 @@ authenticated video requests and desktop window rendering still require native v
    a lease. Without one, every object and the new manifest use create-only `If-None-Match: *`;
    before publication, the legacy source is read again and checked against the approved upgrade fingerprint.
    Do not bypass these concurrency and migration protections.
-   Approval to move to V5 covers the whole sync target rather than its current contents, and is confirmed separately
-   from the migration to V4. The legacy lyric source inside a V5 archive is never rewritten:
+   V4 is read-only; the writer in `sync/archive/v4.rs` exists only so tests can create old archives.
+   The legacy lyric source inside a V5 archive is never rewritten:
    later publications carry it over byte for byte. Records are published as a patch against the remote base,
    so both clients must encode a record to identical bytes; otherwise unchanged data is uploaded again.
 5. Exercise Desktop write → Android read → Android write → Desktop read, covering edits, deletion,

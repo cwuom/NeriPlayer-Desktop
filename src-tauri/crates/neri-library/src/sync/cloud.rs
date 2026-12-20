@@ -397,6 +397,8 @@ pub(super) async fn github(
             .await
         {
             Ok(version) => {
+                // 远端已经改写，许可到此用完；后面的回读失败也不能留着它再升级一次
+                approval::consume("github", &target)?;
                 let committed = api
                     .get_file_at_ref(
                         &config.owner,
@@ -413,7 +415,6 @@ pub(super) async fn github(
                     ));
                 }
                 // 原闭包已按固定提交验证，新对象由原子发布回执确认，避免再次下载整份归档
-                approval::consume("github", &target)?;
                 return Ok(Completed {
                     merged,
                     remote: snapshot.map(|snapshot| snapshot.data),
@@ -497,6 +498,8 @@ async fn webdav_with_epoch_guard(
             };
             match publication.await {
                 Ok(published) => {
+                    // 远端已经改写，许可到此用完；后面的回读、整理或解锁失败也不能留着它再升级一次
+                    approval::consume("webdav", &api.target())?;
                     let loaded = archive::load(&published.content, |path| {
                         let api = &api;
                         let lease = lease.as_ref();
@@ -586,9 +589,6 @@ async fn webdav_with_epoch_guard(
         } else {
             return Err(error);
         }
-    }
-    if completed.uploaded {
-        approval::consume("webdav", &api.target())?;
     }
     Ok(completed)
 }
@@ -725,24 +725,28 @@ mod tests {
         }
     }
 
-    /// 旧客户端在什么时候写旧文件
+    /// 同步途中服务器上的文件被别人怎样改动
     #[derive(Clone, Copy, PartialEq)]
-    enum LegacyWrite {
+    enum Interference {
         Never,
-        AfterFirstRead,
-        DuringUpload,
+        /// 旧客户端在第一次读取之后改写旧文件
+        LegacyAfterFirstRead,
+        /// 旧客户端在上传期间改写旧文件
+        LegacyDuringUpload,
+        /// 新清单刚写好就被删掉，只剩原来的旧文件
+        ManifestRemoved,
     }
 
     /// 只有旧版单文件的 WebDAV 目录
-    async fn legacy_server(finite_lease: bool, legacy_write: LegacyWrite) -> LegacyServer {
+    async fn legacy_server(finite_lease: bool, interference: Interference) -> LegacyServer {
         let legacy = serde_json::to_vec(&SyncData::default()).unwrap();
         let files = BTreeMap::from([(LEGACY_FILE.to_string(), legacy)]);
-        webdav_server(finite_lease, legacy_write, files).await
+        webdav_server(finite_lease, interference, files).await
     }
 
     async fn webdav_server(
         finite_lease: bool,
-        legacy_write: LegacyWrite,
+        interference: Interference,
         mut files: BTreeMap<String, Vec<u8>>,
     ) -> LegacyServer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -819,11 +823,20 @@ mod tests {
                     "PROPFIND" => ("207 Multi-Status", "", COLLECTION.to_vec()),
                     _ => panic!("unexpected fixture method {method}"),
                 };
-                let rewrites_source = match legacy_write {
-                    LegacyWrite::Never => false,
-                    LegacyWrite::AfterFirstRead => method == "GET" && path == LEGACY_FILE,
-                    LegacyWrite::DuringUpload => method == "PUT" && path != archive::MANIFEST_FILE,
+                let rewrites_source = match interference {
+                    Interference::LegacyAfterFirstRead => method == "GET" && path == LEGACY_FILE,
+                    Interference::LegacyDuringUpload => {
+                        method == "PUT" && path != archive::MANIFEST_FILE
+                    }
+                    Interference::Never | Interference::ManifestRemoved => false,
                 };
+                // 发布函数自己会先读回一次，之后的核对才发现清单没了
+                if interference == Interference::ManifestRemoved
+                    && method == "GET"
+                    && path == archive::MANIFEST_FILE
+                {
+                    files.remove(path);
+                }
                 let mut response = format!(
                     "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -897,7 +910,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_webdav_upgrade_without_collection_lease_publishes_create_only() {
-        let server = legacy_server(false, LegacyWrite::Never).await;
+        let server = legacy_server(false, Interference::Never).await;
         let challenge = server.challenge.clone();
         approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         let completed =
@@ -928,9 +941,35 @@ mod tests {
         );
     }
 
+    /// 已经写出过新清单，许可就用完了：远端随后退回旧文件时要重新确认，不能悄悄再升级一次
+    #[tokio::test]
+    async fn an_upgrade_that_fails_after_publication_still_uses_up_its_approval() {
+        for finite_lease in [false, true] {
+            let server = legacy_server(finite_lease, Interference::ManifestRemoved).await;
+            let challenge = server.challenge.clone();
+            approval::approve_verified(&challenge, Some(&challenge)).unwrap();
+            for expected in [
+                "Published WebDAV manifest missing",
+                "SYNC_PROTOCOL_UPGRADE_REQUIRED:",
+            ] {
+                let error =
+                    match webdav_with_epoch_guard(&server.http, &server.config, &library(), || {
+                        Ok(())
+                    })
+                    .await
+                    {
+                        Ok(_) => panic!("the published manifest is gone"),
+                        Err(error) => error.to_string(),
+                    };
+                assert!(error.starts_with(expected), "{error}");
+            }
+            server.finish().await;
+        }
+    }
+
     #[tokio::test]
     async fn legacy_webdav_upgrade_stops_when_an_old_client_rewrites_the_source() {
-        let server = legacy_server(false, LegacyWrite::AfterFirstRead).await;
+        let server = legacy_server(false, Interference::LegacyAfterFirstRead).await;
         let challenge = server.challenge.clone();
         approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         let error = match webdav_with_epoch_guard(&server.http, &server.config, &library(), || {
@@ -963,7 +1002,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_backup_that_an_old_client_writes_during_the_first_upload_is_not_bypassed() {
-        let server = webdav_server(false, LegacyWrite::DuringUpload, BTreeMap::new()).await;
+        let server = webdav_server(false, Interference::LegacyDuringUpload, BTreeMap::new()).await;
         let error = match webdav_with_epoch_guard(&server.http, &server.config, &library(), || {
             Ok(())
         })
@@ -983,7 +1022,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_webdav_upgrade_with_finite_lease_publishes_and_validates_complete_archive() {
-        let server = legacy_server(true, LegacyWrite::Never).await;
+        let server = legacy_server(true, Interference::Never).await;
         let challenge = server.challenge.clone();
         approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         let completed =
@@ -1162,6 +1201,45 @@ mod tests {
         panic!("repeated syncs must stop uploading");
     }
 
+    /// 第一次写成 V5 时旧歌词来源还没有定稿，本机独有的候选要一起写进去，别的设备才读得到
+    #[tokio::test]
+    async fn the_first_v5_publication_takes_over_local_only_candidates() {
+        let target = uuid::Uuid::new_v4().to_string();
+        let candidate = |id: &str, lyric: &str| SyncSong {
+            id: id.into(),
+            album: "netease".into(),
+            matched_lyric: Some(lyric.into()),
+            ..Default::default()
+        };
+        let holding = |song: SyncSong| SyncData {
+            extensions: serde_json::Map::from_iter([(
+                CANDIDATES.into(),
+                serde_json::json!([song]),
+            )]),
+            ..Default::default()
+        };
+        let archived =
+            archive::v4::prepare(&holding(candidate("1", "云端的旧歌词")), None).unwrap();
+        let content = archived.content.clone();
+        let remote = Snapshot::archived(load_prepared(archived).await, "github", &target, &content);
+        let challenge = remote.challenge.clone().unwrap();
+        approval::approve_verified(&challenge, Some(&challenge)).unwrap();
+        let local = holding(candidate("2", "只有本机有的旧歌词"));
+        let planned = plan(&local, Some(&remote), 0, &HashMap::new())
+            .await
+            .unwrap();
+        let published = snapshot_of(planned.upload.unwrap()).await;
+        let mut lyrics: Vec<_> = published.data.extensions[CANDIDATES]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|song| song["matchedLyric"].as_str().unwrap())
+            .collect();
+        lyrics.sort_unstable();
+        assert_eq!(lyrics, ["云端的旧歌词", "只有本机有的旧歌词"]);
+        approval::consume("github", &target).unwrap();
+    }
+
     /// V5 的旧歌词来源不可变，本机独有的候选只留在本地，不能让每一轮都重新上传
     #[tokio::test]
     async fn local_only_candidates_stay_local_beside_a_v5_remote() {
@@ -1211,7 +1289,7 @@ mod tests {
     async fn an_android_v5_backup_on_webdav_is_merged_and_then_left_alone() {
         let files = android_v5_files();
         let original = load_files(&files).await.data;
-        let server = webdav_server(true, LegacyWrite::Never, files).await;
+        let server = webdav_server(true, Interference::Never, files).await;
         let mut manifests = HashSet::new();
         let local = SyncData {
             playlists: vec![named_playlist("桌面歌单", Vec::new())],

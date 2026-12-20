@@ -637,11 +637,7 @@ impl SyncSong {
 
         let channel =
             normalized_channel_id(self.channel_id.as_deref(), &self.album, &self.media_uri);
-        let audio = self
-            .audio_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        let audio = trimmed_text(self.audio_id.as_deref())
             .map(ToString::to_string)
             .or_else(|| {
                 if self.id.is_empty() || self.id == "0" {
@@ -777,6 +773,11 @@ fn normalize_optional_text(value: Option<&str>) -> Option<String> {
     value
         .filter(|value| !value.trim().is_empty())
         .map(ToString::to_string)
+}
+
+/// 可选文本随载荷原样同步，拿来判断来源、拼标识或查找时要去掉首尾空白
+pub fn trimmed_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
 }
 
 /// 歌曲身份标识，用于去重

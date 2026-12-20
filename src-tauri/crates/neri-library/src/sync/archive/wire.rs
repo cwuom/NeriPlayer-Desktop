@@ -19,6 +19,9 @@ impl ObjectBudget {
     pub fn new(maximum: usize) -> Self {
         Self(maximum)
     }
+    pub fn remaining(&self) -> usize {
+        self.0
+    }
     fn take(&mut self) -> AppResult<()> {
         self.0 = self
             .0

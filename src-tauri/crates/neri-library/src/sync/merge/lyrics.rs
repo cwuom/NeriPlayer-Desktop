@@ -1,6 +1,7 @@
 //! 歌词覆盖记录的规整、选取与收敛
 
 use super::*;
+use crate::sync::archive::MAX_EXPANDED_BYTES;
 
 pub fn converge_lyrics(
     data: &mut SyncData,
@@ -61,6 +62,9 @@ pub fn converge_lyrics(
     {
         select_lyric_override(&mut overrides, normalize_lyric_state(song));
     }
+    if validate_references {
+        require_lyric_capacity(data, &overrides, MAX_EXPANDED_BYTES)?;
+    }
     for song in data
         .playlists
         .iter_mut()
@@ -91,6 +95,43 @@ pub fn converge_lyrics(
     if !values.is_empty() || data.extensions.contains_key("lyricOverrides") {
         data.extensions
             .insert("lyricOverrides".into(), serde_json::Value::Array(values));
+    }
+    Ok(())
+}
+
+/// 归档里每首歌的歌词只有一份，还原后每个歌单、收藏和播放记录条目各有一份全文。
+/// 复制之前先算好总量，一首很长的歌词配上几千条播放记录也不会占满内存
+pub(super) fn require_lyric_capacity(
+    data: &SyncData,
+    overrides: &HashMap<String, SyncSong>,
+    maximum: usize,
+) -> neri_common::error::AppResult<()> {
+    let mut remaining = maximum;
+    for song in data
+        .playlists
+        .iter()
+        .flat_map(|playlist| playlist.songs.iter())
+        .chain(
+            data.favorite_playlists
+                .iter()
+                .flat_map(|playlist| playlist.songs.iter()),
+        )
+        .chain(data.recent_plays.iter().map(|play| &play.song))
+    {
+        let bytes = overrides
+            .get(&song.identity().stable_key())
+            .map_or(0, |latest| {
+                lyric_texts(latest)
+                    .into_iter()
+                    .flatten()
+                    .map(String::len)
+                    .sum()
+            });
+        remaining = remaining.checked_sub(bytes).ok_or_else(|| {
+            neri_common::error::AppError::Other(
+                "Sync lyrics expand beyond the sync capacity".into(),
+            )
+        })?;
     }
     Ok(())
 }
@@ -179,7 +220,7 @@ pub(crate) fn legacy_lyric_candidate(song: &SyncSong) -> Option<SyncSong> {
     Some(candidate)
 }
 
-fn has_lyric_text(song: &SyncSong) -> bool {
+fn lyric_texts(song: &SyncSong) -> [&Option<String>; 6] {
     [
         &song.matched_lyric,
         &song.matched_translated_lyric,
@@ -188,8 +229,10 @@ fn has_lyric_text(song: &SyncSong) -> bool {
         &song.original_translated_lyric,
         &song.original_romanized_lyric,
     ]
-    .iter()
-    .any(|value| value.is_some())
+}
+
+fn has_lyric_text(song: &SyncSong) -> bool {
+    lyric_texts(song).iter().any(|value| value.is_some())
 }
 
 fn clear_lyric_text(song: &mut SyncSong) {

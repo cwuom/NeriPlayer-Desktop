@@ -1,4 +1,4 @@
-use super::lyrics::{normalize_lyric_state, select_lyric_override};
+use super::lyrics::{normalize_lyric_state, require_lyric_capacity, select_lyric_override};
 use super::*;
 
 fn usage_open(track_count: i64) -> crate::library::playlist_usage::PlaylistUsageOpen {
@@ -494,6 +494,53 @@ fn legacy_bilibili_lyric_reference_restores_the_committed_override() {
             .to_string()
             .contains("Sync lyric reference has no committed override"));
     }
+}
+
+/// 一份归档只存一段长歌词，几千条播放记录却会让它在内存里各复制一份，要在复制之前拒绝
+#[test]
+fn lyrics_copied_to_every_entry_are_counted_before_copying() {
+    let committed = SyncSong {
+        id: "1".into(),
+        album: "netease".into(),
+        matched_lyric: Some("词".repeat(512 * 1024 / 3)),
+        original_lyric: Some(String::new()),
+        lyric_sync_revision: 3,
+        lyric_sync_edited: Some(true),
+        ..Default::default()
+    };
+    let reference = SyncSong {
+        matched_lyric: None,
+        original_lyric: None,
+        ..committed.clone()
+    };
+    let with_entries = |plays: usize| {
+        let mut data = sync_data(vec![playlist(vec![reference.clone()])]);
+        data.recent_plays = (0..plays)
+            .map(|at| SyncRecentPlay {
+                song_id: "1".into(),
+                song: reference.clone(),
+                played_at: at as i64,
+                device_id: "desktop".into(),
+                resume_position_ms: 0,
+            })
+            .collect();
+        data.extensions
+            .insert("lyricOverrides".into(), serde_json::json!([committed]));
+        data
+    };
+    let error = converge_lyrics(&mut with_entries(2_048), true).unwrap_err();
+    assert!(error.to_string().contains("sync capacity"), "{error}");
+
+    let mut data = with_entries(3);
+    let overrides = HashMap::from([(committed.identity().stable_key(), committed.clone())]);
+    let total = 4 * committed.matched_lyric.as_ref().unwrap().len();
+    assert!(require_lyric_capacity(&data, &overrides, total).is_ok());
+    assert!(require_lyric_capacity(&data, &overrides, total - 1).is_err());
+    converge_lyrics(&mut data, true).unwrap();
+    assert!(data
+        .recent_plays
+        .iter()
+        .all(|play| play.song.matched_lyric == committed.matched_lyric));
 }
 
 #[test]
