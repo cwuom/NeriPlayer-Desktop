@@ -64,9 +64,9 @@ export async function saveCachedPlaylistDetail(key: string, value: PlaylistDetai
   })
 }
 
-// 网易云私人雷达歌单因人而异：按账号区分缓存（对齐 Android NeteaseRadarCacheContext），
+// 网易云私人雷达和雷达歌单因人而异：按账号区分缓存（对齐 Android NeteaseRadarCacheContext），
 // 切换账号后不会先看到上一个账号的雷达
-const NETEASE_RADAR_PLAYLIST_IDS = new Set(['5320167908', '5362359247', '5300458264', '5327906368', '5341776086'])
+const NETEASE_RADAR_PLAYLIST_IDS = new Set(['3136952023', '5320167908', '5362359247', '5300458264', '5327906368', '5341776086'])
 
 function shortHash(value: string): string {
   let hash = 0x811c9dc5

@@ -3,6 +3,7 @@ import type { AudioInfo } from './playbackAudioInfo'
 import type { AutoSyncDeadlines } from '@/modules/sync/autoSyncTimers'
 import type { UpdateCheck } from '@/modules/update/updateModel'
 import type { HeartbeatSession } from './heartbeat'
+import type { RoamingSession } from '@/modules/netease/roamingStation'
 
 /** 队列从哪个本地歌单开始播放，以及当时歌单里的歌（按 playlistKey 或 id） */
 export interface LocalPlaylistSourceSnapshot {
@@ -31,6 +32,8 @@ export interface TrayPlaybackState {
   localPlaylistSource: LocalPlaylistSourceSnapshot | null
   /** 旧版本释放的快照没有这一项 */
   heartbeat?: HeartbeatSession
+  /** 正在放的私人漫游；没有在漫游时为 null */
+  roaming?: RoamingSession | null
 }
 
 export interface TrayWindowSnapshot {

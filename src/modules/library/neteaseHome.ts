@@ -1,11 +1,15 @@
 import type { TrackInfo } from '@/types/track'
 import { COVER_SIZE_LIST, withCoverSize } from '@/utils/trackCover'
 
+/** 首页每个分区最多显示的条目，与「更多」打开的完整列表一样都对齐 Android */
+export const HOME_SECTION_LIMIT = 30
+export const HOME_FULL_LIST_LIMIT = 100
+
+/** 顺序对齐 Android HomeSectionOrder 的默认顺序；私人漫游不是一份歌单，由首页卡片单独呈现 */
 export const NETEASE_HOME_SECTIONS = [
+  { key: 'daily_recommend', titleKey: 'home.daily_recommend', kind: 'songs', requiresLogin: true, icon: 'today' },
   { key: 'personal_radar', titleKey: 'home.radar', kind: 'songs', requiresLogin: false, icon: 'radar' },
   { key: 'radar_playlists', titleKey: 'home.radar_playlists', kind: 'radar', requiresLogin: false, icon: 'explore' },
-  { key: 'daily_recommend', titleKey: 'home.daily_recommend', kind: 'songs', requiresLogin: true, icon: 'today' },
-  { key: 'private_fm', titleKey: 'home.private_fm', kind: 'songs', requiresLogin: true, icon: 'radio' },
   { key: 'top_soaring', titleKey: 'home.trending', kind: 'songs', requiresLogin: false, icon: 'bolt' },
   { key: 'personalized_new_songs', titleKey: 'home.new_songs', kind: 'songs', requiresLogin: false, icon: 'new_releases' },
   { key: 'top_hot', titleKey: 'home.hot_rank', kind: 'songs', requiresLogin: false, icon: 'local_fire_department' },
@@ -19,6 +23,22 @@ export const NETEASE_HOME_SECTIONS = [
 
 export type NeteaseHomeSource = typeof NETEASE_HOME_SECTIONS[number]['key']
 export type HomeSectionKind = typeof NETEASE_HOME_SECTIONS[number]['kind']
+
+/** 榜单和私人雷达本身就是网易云歌单，「更多」直接进歌单详情 */
+const SECTION_PLAYLIST_IDS: Partial<Record<NeteaseHomeSource, string>> = {
+  personal_radar: '3136952023',
+  top_soaring: '19723756',
+  top_hot: '3778678',
+  top_new: '3779629',
+}
+
+/** 「更多」打开的页面；雷达歌单首页已经全部列出，没有更多 */
+export function homeSectionMoreRoute(source: NeteaseHomeSource) {
+  const playlistId = SECTION_PLAYLIST_IDS[source]
+  if (playlistId) return { name: 'netease-playlist', params: { id: playlistId } }
+  if (source === 'radar_playlists') return null
+  return { name: 'netease-home-list', params: { source } }
+}
 
 export interface HomePlaylist {
   id: string
@@ -131,26 +151,30 @@ function parsePlaylist(value: unknown): HomePlaylist | null {
   }
 }
 
-function uniqueItems<T extends { id: string }>(raw: unknown[], parse: (value: unknown) => T | null): T[] {
+function uniqueItems<T extends { id: string }>(raw: unknown[], parse: (value: unknown) => T | null, limit: number): T[] {
   const seen = new Set<string>(), items: T[] = []
   for (const value of raw) {
     const item = parse(value)
     if (!item || seen.has(item.id)) continue
     seen.add(item.id)
     items.push(item)
-    if (items.length === 30) break
+    if (items.length === limit) break
   }
   return items
 }
 
-export function normalizeHomeSection(raw: unknown, kind: HomeSectionKind): Pick<HomeSectionState, 'songs' | 'playlists'> {
+export function normalizeHomeSection(
+  raw: unknown,
+  kind: HomeSectionKind,
+  limit = HOME_SECTION_LIMIT,
+): Pick<HomeSectionState, 'songs' | 'playlists'> {
   const root = record(typeof raw === 'string' ? JSON.parse(raw) as unknown : raw)
   if (!root || Number(root.code) !== 200) throw new Error(`api_code=${root?.code ?? -1}`)
   const data = record(root.data)
   if (kind === 'songs') {
     const songs = firstArray([data?.dailySongs, data?.songs, root.data, root.result, root.songs, record(root.playlist)?.tracks])
-    return { songs: uniqueItems(songs, parseNeteaseSong), playlists: [] }
+    return { songs: uniqueItems(songs, parseNeteaseSong, limit), playlists: [] }
   }
   const playlists = firstArray([root.result, root.recommend, root.playlists, data?.playlists, data?.list])
-  return { songs: [], playlists: uniqueItems(playlists, parsePlaylist) }
+  return { songs: [], playlists: uniqueItems(playlists, parsePlaylist, limit) }
 }

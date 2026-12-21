@@ -74,6 +74,7 @@ async function mountMainWindow() {
     history: createWebHistory(),
     routes: [
       { path: '/', name: 'home', meta: { section: 'home' }, component: () => import('./views/HomeView.vue') },
+      { path: '/home/netease/:source(daily_recommend|personalized_new_songs|personalized|daily_resource|high_quality|hot_playlists|acg_playlists)', name: 'netease-home-list', meta: { section: 'home' }, component: () => import('./views/home/NeteaseHomeListView.vue') },
       { path: '/explore', name: 'explore', meta: { section: 'explore' }, component: () => import('./views/ExploreView.vue') },
       { path: '/library', name: 'library', meta: { section: 'library' }, component: () => import('./views/LibraryView.vue') },
       { path: '/settings', name: 'settings', meta: { section: 'settings' }, component: () => import('./views/SettingsView.vue') },

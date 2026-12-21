@@ -5,7 +5,7 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use super::scrobble::{self, NeteaseScrobble, NeteaseScrobbleIdentity, NeteaseScr
 use crate::api::transport::{parse_json_response, FallbackHttp};
 use neri_common::error::{AppError, AppResult};
 
-const BASE_URL: &str = "https://music.163.com";
+pub(super) const BASE_URL: &str = "https://music.163.com";
 const SONG_URL_PATH: &str = "/eapi/song/enhance/player/url/v1";
 const SONG_LIKE_PATH: &str = "/weapi/radio/like";
 const PLAYLIST_TRACKS_PATH: &str = "/weapi/playlist/manipulate/tracks";
@@ -28,8 +28,9 @@ const PLAYMODE_EAPI_PATH: &str = "/eapi/playmode/intelligence/list";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const EAPI_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 10; NeriPlayer) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 
-const HOME_SECTION_LIMIT: usize = 30;
-const PRIVATE_FM_MAX_BATCHES: usize = 10;
+/// 首页每个分区请求的条目数；二级页要更多，按上限截断
+const HOME_SECTION_LIMIT: u32 = 30;
+const HOME_SECTION_LIMIT_MAX: u32 = 100;
 const RADAR_PLAYLISTS: [(i64, &str); 5] = [
     (5320167908, "时光雷达"),
     (5362359247, "宝藏雷达"),
@@ -41,7 +42,6 @@ const RADAR_PLAYLISTS: [(i64, &str); 5] = [
 #[derive(Clone, Copy)]
 enum HomeSectionKind {
     Raw,
-    PrivateFm,
     RadarPlaylists,
 }
 
@@ -53,10 +53,11 @@ struct HomeSectionRequest {
     kind: HomeSectionKind,
 }
 
-fn home_section_request(source: &str) -> AppResult<HomeSectionRequest> {
+fn home_section_request(source: &str, limit: u32) -> AppResult<HomeSectionRequest> {
+    let limit = limit.clamp(1, HOME_SECTION_LIMIT_MAX);
     let chart = |id: &str| HomeSectionRequest {
         path: "/api/v6/playlist/detail",
-        params: json!({"id":id,"n":"30","s":"0"}),
+        params: json!({"id":id,"n":limit.to_string(),"s":"0"}),
         encrypted: false,
         requires_login: false,
         kind: HomeSectionKind::Raw,
@@ -78,27 +79,27 @@ fn home_section_request(source: &str) -> AppResult<HomeSectionRequest> {
             json!({"afresh":"true"}),
             true,
         ),
-        "private_fm" => HomeSectionRequest {
-            kind: HomeSectionKind::PrivateFm,
-            ..weapi("/weapi/v1/radio/get", json!({}), true)
-        },
         "personalized_new_songs" => weapi(
             "/weapi/personalized/newsong",
-            json!({"type":"recommend","limit":"30","areaId":"0"}),
+            json!({"type":"recommend","limit":limit.to_string(),"areaId":"0"}),
             false,
         ),
-        "personalized" => weapi("/weapi/personalized/playlist", json!({"limit":"30"}), false),
+        "personalized" => weapi(
+            "/weapi/personalized/playlist",
+            json!({"limit":limit.to_string()}),
+            false,
+        ),
         "daily_resource" => weapi("/weapi/v1/discovery/recommend/resource", json!({}), true),
         "high_quality" => weapi(
             "/weapi/playlist/highquality/list",
-            json!({"cat":"全部","limit":30,"lasttime":0,"total":true}),
+            json!({"cat":"全部","limit":limit,"lasttime":0,"total":true}),
             false,
         ),
         "hot_playlists" | "acg_playlists" => weapi(
             "/weapi/playlist/list",
             json!({
                 "cat":if source == "acg_playlists" { "ACG" } else { "全部" },
-                "order":"hot","limit":"30","offset":"0","total":"true",
+                "order":"hot","limit":limit.to_string(),"offset":"0","total":"true",
             }),
             false,
         ),
@@ -132,62 +133,6 @@ fn validate_home_response(body: Value) -> AppResult<Value> {
 
 fn should_retry_home_anonymously(source: &str, logged_in: bool, body: &Value) -> bool {
     source == "personalized" && logged_in && matches!(json_i64(&body["code"]), Some(301 | 50000005))
-}
-
-fn home_song_batch(body: &Value) -> Vec<&Value> {
-    let songs = [
-        "/data/dailySongs",
-        "/data/songs",
-        "/data",
-        "/result",
-        "/songs",
-        "/playlist/tracks",
-    ]
-    .into_iter()
-    .find_map(|pointer| body.pointer(pointer).and_then(Value::as_array));
-    songs
-        .into_iter()
-        .flatten()
-        .filter_map(|container| {
-            let song = container
-                .get("song")
-                .filter(|value| value.is_object())
-                .unwrap_or(container);
-            let id = json_i64(&song["id"])?;
-            let name = song["name"].as_str()?;
-            (id > 0 && !name.trim().is_empty()).then_some(song)
-        })
-        .take(HOME_SECTION_LIMIT)
-        .collect()
-}
-
-async fn collect_private_fm<F, Fut>(mut fetch: F) -> AppResult<Value>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = AppResult<Value>>,
-{
-    let mut songs = Vec::new();
-    let mut seen = HashSet::new();
-    for _ in 0..PRIVATE_FM_MAX_BATCHES {
-        let body = match fetch().await.and_then(validate_home_response) {
-            Ok(body) => body,
-            Err(error) if songs.is_empty() => return Err(error),
-            Err(_) => break,
-        };
-        let previous_count = songs.len();
-        for song in home_song_batch(&body) {
-            if seen.insert(json_i64(&song["id"]).expect("validated song id")) {
-                songs.push(song.clone());
-                if songs.len() == HOME_SECTION_LIMIT {
-                    break;
-                }
-            }
-        }
-        if songs.len() == previous_count || songs.len() == HOME_SECTION_LIMIT {
-            break;
-        }
-    }
-    Ok(json!({"code":200,"data":songs}))
 }
 
 fn radar_metadata_params(id: i64) -> Value {
@@ -347,16 +292,19 @@ impl NeteaseClient {
         parse_json_response(response, "netease home api").await
     }
 
-    pub async fn get_home_section(&self, source: &str, bypass_proxy: bool) -> AppResult<Value> {
-        let request = home_section_request(source)?;
+    pub async fn get_home_section(
+        &self,
+        source: &str,
+        limit: Option<u32>,
+        bypass_proxy: bool,
+    ) -> AppResult<Value> {
+        let limit = limit.unwrap_or(HOME_SECTION_LIMIT);
+        let request = home_section_request(source, limit)?;
         let logged_in = self.has_login();
         if request.requires_login && !logged_in {
             return Err(AppError::Api("NetEase home source requires login".into()));
         }
         match request.kind {
-            HomeSectionKind::PrivateFm => {
-                collect_private_fm(|| self.fetch_home_request(&request)).await
-            }
             HomeSectionKind::RadarPlaylists => {
                 if logged_in {
                     self.ensure_weapi_session().await;
@@ -365,7 +313,7 @@ impl NeteaseClient {
                 for definition in RADAR_PLAYLISTS {
                     let metadata_request = HomeSectionRequest {
                         params: radar_metadata_params(definition.0),
-                        ..home_section_request(source)?
+                        ..home_section_request(source, limit)?
                     };
                     let body = self.fetch_home_request(&metadata_request).await.ok();
                     playlists.push(radar_playlist_summary(definition, body.as_ref()));
@@ -379,7 +327,7 @@ impl NeteaseClient {
                         .fetch_home_request(&request)
                         .await?;
                 }
-                // 前端按 Android 规则过滤有效条目后再取 30，保留原始数组避免提前截掉有效项
+                // 前端按 Android 规则过滤有效条目后再截断，保留原始数组避免提前截掉有效项
                 validate_home_response(body)
             }
         }
@@ -468,7 +416,7 @@ impl NeteaseClient {
     }
 
     /// WEAPI POST 请求（幂等读接口）
-    async fn weapi_post(&self, url: &str, params: &Value) -> AppResult<Value> {
+    pub(super) async fn weapi_post(&self, url: &str, params: &Value) -> AppResult<Value> {
         self.weapi_request(url, params, true).await
     }
 
@@ -1278,7 +1226,7 @@ impl NeteaseClient {
     }
 
     /// 心动模式单页推荐（对齐 Android getPlaymodeIntelligenceListCancellable）。
-    /// 只能走 eapi：明文 POST 只回空 body，api 模式有额外校验；已登录却回 301 时预热会话重试一次
+    /// 只能走 eapi：明文 POST 只回空 body，api 模式有额外校验
     pub async fn get_playmode_intelligence(
         &self,
         song_id: u64,
@@ -1293,26 +1241,37 @@ impl NeteaseClient {
             "startMusicId": start_music_id.to_string(),
             "count": count.clamp(1, super::playmode::PLAYMODE_PAGE_SIZE).to_string(),
         });
-        let mut body = self.playmode_eapi_post(&params).await?;
-        if json_i64(&body["code"]) == Some(301) && self.has_login() {
-            self.ensure_weapi_session().await;
-            body = self.playmode_eapi_post(&params).await?;
-        }
-        Ok(body)
+        self.eapi_read(PLAYMODE_EAPI_PATH, &params, "netease eapi playmode")
+            .await
     }
 
-    async fn playmode_eapi_post(&self, params: &Value) -> AppResult<Value> {
-        let encrypted = crypto::eapi_encrypt(PLAYMODE_EAPI_PATH, &serde_json::to_string(params)?);
+    /// eapi 读接口：已登录却回 301 时预热会话重试一次，其余业务码交给调用方判断
+    pub(super) async fn eapi_read(
+        &self,
+        path: &str,
+        params: &Value,
+        context: &str,
+    ) -> AppResult<Value> {
+        let body = self.eapi_read_once(path, params, context).await?;
+        if json_i64(&body["code"]) != Some(301) || !self.has_login() {
+            return Ok(body);
+        }
+        self.ensure_weapi_session().await;
+        self.eapi_read_once(path, params, context).await
+    }
+
+    async fn eapi_read_once(&self, path: &str, params: &Value, context: &str) -> AppResult<Value> {
+        let encrypted = crypto::eapi_encrypt(path, &serde_json::to_string(params)?);
         self.http
             .fetch_json(
                 |client| {
                     client
-                        .post(format!("{EAPI_BASE_URL}{PLAYMODE_EAPI_PATH}"))
+                        .post(format!("{EAPI_BASE_URL}{path}"))
                         .header("User-Agent", EAPI_USER_AGENT)
                         .header("Referer", BASE_URL)
                         .form(&[("params", encrypted.as_str())])
                 },
-                "netease eapi playmode",
+                context,
             )
             .await
     }
@@ -1994,7 +1953,6 @@ mod tests {
 #[cfg(test)]
 mod home_section_tests {
     use super::*;
-    use std::collections::VecDeque;
 
     #[test]
     fn home_requests_match_android_endpoints_parameters_and_login_rules() {
@@ -2013,7 +1971,6 @@ mod home_section_tests {
                 true,
                 true,
             ),
-            ("private_fm", "/weapi/v1/radio/get", json!({}), true, true),
             (
                 "top_soaring",
                 "/api/v6/playlist/detail",
@@ -2085,14 +2042,29 @@ mod home_section_tests {
                 false,
             ),
         ] {
-            let request = home_section_request(source).unwrap();
+            let request = home_section_request(source, HOME_SECTION_LIMIT).unwrap();
             assert_eq!(request.path, path, "{source}");
             assert_eq!(request.params, params, "{source}");
             assert_eq!(request.encrypted, encrypted, "{source}");
             assert_eq!(request.requires_login, login, "{source}");
         }
-        assert!(home_section_request("unknown").is_err());
-        assert!(home_section_request("/weapi/song/like").is_err());
+        for source in ["unknown", "private_fm", "/weapi/song/like"] {
+            assert!(home_section_request(source, HOME_SECTION_LIMIT).is_err());
+        }
+    }
+
+    #[test]
+    fn full_list_requests_ask_for_more_items_within_the_limit() {
+        let limit_of = |source, limit, key: &str| {
+            home_section_request(source, limit).unwrap().params[key].clone()
+        };
+        assert_eq!(limit_of("top_hot", 100, "n"), "100");
+        assert_eq!(limit_of("personalized_new_songs", 100, "limit"), "100");
+        assert_eq!(limit_of("personalized", 100, "limit"), "100");
+        assert_eq!(limit_of("high_quality", 100, "limit"), 100);
+        assert_eq!(limit_of("hot_playlists", 100, "limit"), "100");
+        assert_eq!(limit_of("personalized", 100_000, "limit"), "100");
+        assert_eq!(limit_of("personalized", 0, "limit"), "1");
     }
 
     #[test]
@@ -2141,117 +2113,6 @@ mod home_section_tests {
             let error = validate_home_response(body).unwrap_err().to_string();
             assert!(error.ends_with(expected), "{error}");
         }
-    }
-
-    fn fm_batch(ids: &[i64]) -> Value {
-        json!({"code":200,"data":ids.iter().map(|id| json!({"id":id,"name":format!("Song {id}")})).collect::<Vec<_>>()})
-    }
-
-    #[test]
-    fn fm_parser_filters_invalid_songs_before_limiting_and_unwraps_android_arrays() {
-        let mut items = vec![json!({"id":0,"name":"Invalid"}); 35];
-        items.extend([
-            json!(null),
-            json!({"id":-1,"name":"Invalid"}),
-            json!({"id":1,"name":" "}),
-        ]);
-        items.extend((1..=35).map(|id| json!({"song":{"id":id.to_string(),"name":"Valid"}})));
-        for pointer in [
-            "/data/dailySongs",
-            "/data/songs",
-            "/data",
-            "/result",
-            "/songs",
-            "/playlist/tracks",
-        ] {
-            let mut body = json!({"code":200});
-            let parts: Vec<_> = pointer.trim_start_matches('/').split('/').collect();
-            let mut parent = &mut body;
-            for key in &parts[..parts.len() - 1] {
-                parent[*key] = json!({});
-                parent = &mut parent[*key];
-            }
-            parent[parts[parts.len() - 1]] = json!(items);
-            let songs = home_song_batch(&body);
-            assert_eq!(songs.len(), 30, "{pointer}");
-            assert_eq!(songs[0]["id"], "1");
-            assert_eq!(songs[29]["id"], "30");
-        }
-    }
-
-    #[tokio::test]
-    async fn private_fm_preserves_first_seen_order_and_stops_on_duplicate_or_empty_batches() {
-        let mut calls = 0;
-        let mut batches =
-            VecDeque::from([fm_batch(&[1, 2, 1]), fm_batch(&[2, 3]), fm_batch(&[3, 1])]);
-        let response = collect_private_fm(|| {
-            calls += 1;
-            std::future::ready(Ok(batches.pop_front().unwrap()))
-        })
-        .await
-        .unwrap();
-        assert_eq!(calls, 3);
-        assert_eq!(
-            response["data"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|song| song["id"].as_i64().unwrap())
-                .collect::<Vec<_>>(),
-            vec![1, 2, 3]
-        );
-
-        let mut calls = 0;
-        let response = collect_private_fm(|| {
-            calls += 1;
-            std::future::ready(Ok(fm_batch(&[])))
-        })
-        .await
-        .unwrap();
-        assert_eq!(calls, 1);
-        assert_eq!(response, json!({"code":200,"data":[]}));
-    }
-
-    #[tokio::test]
-    async fn private_fm_limits_both_requests_and_returned_songs() {
-        let mut calls = 0;
-        let response = collect_private_fm(|| {
-            calls += 1;
-            std::future::ready(Ok(fm_batch(&[calls])))
-        })
-        .await
-        .unwrap();
-        assert_eq!(calls, 10);
-        assert_eq!(response["data"].as_array().unwrap().len(), 10);
-
-        let mut calls = 0;
-        let response = collect_private_fm(|| {
-            calls += 1;
-            std::future::ready(Ok(fm_batch(&(1..=50).collect::<Vec<_>>())))
-        })
-        .await
-        .unwrap();
-        assert_eq!(calls, 1);
-        assert_eq!(response["data"].as_array().unwrap().len(), 30);
-    }
-
-    #[tokio::test]
-    async fn private_fm_keeps_fetched_songs_after_an_error_but_rejects_initial_errors() {
-        let mut batches = VecDeque::from([fm_batch(&[1]), json!({"code":301})]);
-        let response = collect_private_fm(|| std::future::ready(Ok(batches.pop_front().unwrap())))
-            .await
-            .unwrap();
-        assert_eq!(response, fm_batch(&[1]));
-        assert!(collect_private_fm(|| std::future::ready(Err(AppError::Api(
-            "fixture failure".into()
-        ))))
-        .await
-        .is_err());
-        assert!(
-            collect_private_fm(|| std::future::ready(Ok(json!({"code":301}))))
-                .await
-                .is_err()
-        );
     }
 
     #[test]
@@ -2328,8 +2189,8 @@ mod home_section_tests {
     #[tokio::test]
     async fn login_required_sources_and_unknown_sources_fail_before_network() {
         let client = NeteaseClient::cookieless_client(true).unwrap();
-        for source in ["daily_recommend", "private_fm", "daily_resource", "unknown"] {
-            assert!(client.get_home_section(source, true).await.is_err());
+        for source in ["daily_recommend", "daily_resource", "unknown"] {
+            assert!(client.get_home_section(source, None, true).await.is_err());
         }
     }
 

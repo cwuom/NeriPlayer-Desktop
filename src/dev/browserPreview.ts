@@ -66,9 +66,34 @@ function neteasePlaylists(count: number) {
 
 function homeSection(args: Record<string, unknown> | undefined): unknown {
   const source = String(args?.source ?? '')
-  const songSections = ['personal_radar', 'daily_recommend', 'private_fm', 'top_soaring', 'personalized_new_songs', 'top_hot', 'top_new']
-  if (songSections.includes(source)) return { code: 200, data: { dailySongs: neteaseSongs(12) } }
-  return { code: 200, result: neteasePlaylists(10) }
+  const full = Number(args?.limit ?? 30) > 30
+  if (source === 'daily_recommend') return dailyRecommend(0)
+  const songSections = ['personal_radar', 'top_soaring', 'personalized_new_songs', 'top_hot', 'top_new']
+  if (songSections.includes(source)) return { code: 200, result: neteaseSongs(full ? 40 : 12) }
+  return { code: 200, result: neteasePlaylists(full ? 36 : 10) }
+}
+
+/** 第 daysAgo 天的日推；每三首带一条推荐理由 */
+function dailyRecommend(daysAgo: number): unknown {
+  const reasons = ['根据你常听的歌曲推荐', '超 80% 人播放', '小众佳作']
+  const songs = neteaseSongs(30).map(song => ({ ...song, id: song.id + daysAgo * 100 }))
+  return {
+    code: 200,
+    data: {
+      dailySongs: daysAgo % 2 ? songs.reverse() : songs,
+      recommendReasons: songs.flatMap((song, index) => index % 3 ? [] : [{ songId: song.id, reason: reasons[index / 3 % reasons.length] }]),
+    },
+  }
+}
+
+const PREVIEW_HISTORY_DATES = ['2026-12-20', '2026-12-18', '2026-12-15', '2026-12-11', '2026-12-07']
+
+// 每次给 3 首没给过的歌；延迟一会儿，看得到「正在准备」的状态
+let previewRoamingId = 6000
+async function roamingSongs(): Promise<unknown> {
+  await new Promise(resolve => setTimeout(resolve, 700))
+  previewRoamingId += 3
+  return { code: 200, data: neteaseSongs(16).slice(previewRoamingId / 3 % 13).slice(0, 3).map((song, index) => ({ ...song, id: previewRoamingId + index })) }
 }
 
 const STAT_PERIOD_SIZES = { day: 4, week: 9, month: 15, year: 21, all: 24 } as const
@@ -178,7 +203,7 @@ function takePreviewGraphicsNotice(): string | null {
   return notice
 }
 
-// 想看网易云登录后才有的入口（如心动模式），先在控制台 localStorage.setItem('preview:netease-login', '1')
+// 想看网易云登录后才有的入口（如每日推荐、私人漫游、心动模式），先在控制台 localStorage.setItem('preview:netease-login', '1')
 function previewAuthStatus() {
   const account = (platform: string, loggedIn: boolean) => ({
     platform, logged_in: loggedIn, nickname: loggedIn ? 'Preview' : null, avatar_url: null,
@@ -215,6 +240,12 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return exploreSearch(args)
     case 'get_netease_home_section':
       return homeSection(args)
+    case 'get_netease_daily_history_dates':
+      return { code: 200, data: { dates: PREVIEW_HISTORY_DATES } }
+    case 'get_netease_daily_history_songs':
+      return dailyRecommend(PREVIEW_HISTORY_DATES.indexOf(String(args?.date)) + 1)
+    case 'get_netease_roaming_songs':
+      return roamingSongs()
     case 'get_settings':
       throw new Error('preview: settings come from localStorage')
     case 'ui_scale_supported':
