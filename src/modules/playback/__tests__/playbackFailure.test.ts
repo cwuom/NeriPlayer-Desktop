@@ -4,6 +4,9 @@ import {
   keepForbiddenStreamError,
   playbackFailureMessageKey,
   poTokenUnavailableCode,
+  retrySongUrlResolution,
+  SONG_URL_RETRY_BUDGET_MS,
+  SONG_URL_RETRY_COUNT,
 } from '@/modules/playback/playbackFailure'
 
 const poTokenError = (code: string) => `API error: YouTube GVS PO token unavailable: ${code}`
@@ -39,6 +42,36 @@ describe('playbackFailureMessageKey', () => {
   it('maps other reasons to their fixed message regardless of the error text', () => {
     expect(playbackFailureMessageKey('no_permission')).toBe('player.playback_no_permission')
     expect(playbackFailureMessageKey('requires_login', poTokenError('empty'))).toBe('player.playback_login_required')
+  })
+})
+
+describe('retrySongUrlResolution', () => {
+  /** 每轮都失败，返回一共试了几轮 */
+  async function attemptsFor(message: string, attemptMs: number) {
+    let clock = 0
+    let attempts = 0
+    const result = await retrySongUrlResolution(async () => {
+      attempts++
+      clock += attemptMs
+      return { type: 'failure', reason: 'url_error', message, retryable: true }
+    }, { delay: async ms => { clock += ms }, now: () => clock })
+    expect(result).toMatchObject({ type: 'failure', message })
+    return attempts
+  }
+
+  it('uses every retry while failures come back quickly', async () => {
+    expect(await attemptsFor('Network error: connection reset', 200)).toBe(SONG_URL_RETRY_COUNT + 1)
+  })
+
+  it('starts no new attempt once the retry budget is spent', async () => {
+    expect(await attemptsFor('Network error: timed out', SONG_URL_RETRY_BUDGET_MS)).toBe(1)
+    expect(await attemptsFor('Network error: timed out', SONG_URL_RETRY_BUDGET_MS / 2)).toBe(2)
+  })
+
+  it('does not retry a video that every YouTube client reported as missing', async () => {
+    expect(await attemptsFor('API error: YouTube video unavailable: VISIONOS:ERROR | WEB_REMIX:ERROR', 200)).toBe(1)
+    expect(await attemptsFor('API error: YouTube playback failed: VISIONOS:ERROR | WEB_REMIX:LOGIN_REQUIRED', 200))
+      .toBe(SONG_URL_RETRY_COUNT + 1)
   })
 })
 

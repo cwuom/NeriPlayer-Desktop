@@ -3322,6 +3322,7 @@ dependencies = [
  "url",
  "urlencoding",
  "windows 0.54.0",
+ "zbus",
 ]
 
 [[package]]
@@ -3335,6 +3336,7 @@ dependencies = [
  "dirs-next",
  "ecb",
  "futures-util",
+ "gtk",
  "hex",
  "image",
  "libc",
@@ -3383,6 +3385,8 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]

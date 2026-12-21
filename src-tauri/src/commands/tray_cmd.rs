@@ -8,6 +8,8 @@
 //! 托盘与菜单句柄的方法会派发到主线程并等待执行完，调用时一律不持有 TRAY 锁，
 //! 否则主线程同时处理托盘事件时会互相等待
 
+#[cfg(target_os = "linux")]
+mod host;
 pub mod lightweight;
 pub mod page_visibility;
 
@@ -50,6 +52,7 @@ const MAX_COVER_URL_BYTES: usize = 1_000_000;
 
 const STATE_EVENT: &str = "tray-popup:state";
 const SHOWN_EVENT: &str = "tray-popup:shown";
+const VOLUME_EVENT: &str = "media:volume-changed";
 const OPEN_NOW_PLAYING_EVENT: &str = "tray:open-now-playing";
 const TOGGLE_DESKTOP_LYRICS_EVENT: &str = "tray:toggle-desktop-lyrics";
 #[cfg(target_os = "macos")]
@@ -500,9 +503,25 @@ fn build_native_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, NativeMenu)> 
     Ok((menu, items))
 }
 
-/// 托盘是否建好；建不出来时关闭主窗口要直接退出，否则窗口收起后再也找不回来
-pub fn is_available() -> bool {
+/// 托盘对象是否建好。登录时桌面面板可能还没起来，开机自启只看这一项
+pub fn is_created() -> bool {
     TRAY.lock().is_some()
+}
+
+/// 托盘图标此刻有没有地方显示；没有时关闭主窗口要直接退出，否则窗口收起后再也找不回来
+pub fn is_available() -> bool {
+    is_created() && host_present()
+}
+
+#[cfg(target_os = "linux")]
+fn host_present() -> bool {
+    host::present()
+}
+
+/// Windows 与 macOS 的托盘由系统提供，一直都在
+#[cfg(not(target_os = "linux"))]
+fn host_present() -> bool {
+    true
 }
 
 /// libappindicator-sys 依次尝试打开的库，顺序与它一致；后两个无版本号的名字来自它的 backcompat 特性（tray-icon 开启）
@@ -628,6 +647,23 @@ pub fn send_main_event(app: &AppHandle, name: &'static str, payload: serde_json:
     if lightweight::request(app, lightweight::Request::Event(name, &payload)) {
         return;
     }
+    emit_to_main(app, name, payload);
+}
+
+/// 桌面环境改了音量：引擎已经生效，这里让页面的滑块和设置跟上
+pub fn volume_changed(app: &AppHandle, volume: f64) {
+    if lightweight::request(app, lightweight::Request::Volume(volume)) {
+        return;
+    }
+    let (name, payload) = volume_event(volume);
+    emit_to_main(app, name, payload);
+}
+
+fn volume_event(volume: f64) -> (&'static str, serde_json::Value) {
+    (VOLUME_EVENT, serde_json::json!({ "volume": volume }))
+}
+
+fn emit_to_main(app: &AppHandle, name: &'static str, payload: serde_json::Value) {
     if let Err(error) = app.emit_to("main", name, payload) {
         log::warn!(target: "tray", "could not deliver {name}: {error}");
     }

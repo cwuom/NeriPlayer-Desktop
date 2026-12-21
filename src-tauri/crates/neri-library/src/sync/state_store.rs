@@ -1,5 +1,5 @@
 //! 同步引擎需要跨启动保留的少量键值：设备 ID 与因果计数器。
-//! 存储位置由宿主决定（桌面端为 tauri-plugin-store 的 sync-state.json）
+//! 存储位置由宿主决定（桌面端为数据目录下的 sync-state.json）
 
 use serde_json::Value;
 

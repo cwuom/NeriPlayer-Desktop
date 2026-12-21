@@ -410,7 +410,10 @@ void build_downmix_matrix(NeriFfDecoder* decoder, const AVChannelLayout& source)
 void configure_channels(NeriFfDecoder* decoder) {
     const int channels = decoder->frame->ch_layout.nb_channels;
     decoder->frame_channels = channels;
-    decoder->output_channels = channels > decoder->max_output_channels ? decoder->max_output_channels : channels;
+    // 输出声道数在打开时定死：调用方按它分配缓冲、解释交错样本，码流中途换声道只改映射
+    if (decoder->output_channels == 0) {
+        decoder->output_channels = channels > decoder->max_output_channels ? decoder->max_output_channels : channels;
+    }
     decoder->use_matrix = channels > decoder->output_channels;
     if (decoder->use_matrix) build_downmix_matrix(decoder, decoder->frame->ch_layout);
 }
@@ -730,8 +733,12 @@ int32_t neri_ff_info(const NeriFfDecoder* decoder, NeriFfStreamInfo* out) {
     return 0;
 }
 
-int32_t neri_ff_read(NeriFfDecoder* decoder, float* out, int32_t max_frames) {
-    if (decoder == nullptr || out == nullptr || max_frames <= 0) return -1;
+// capacity 是 out 能放下的样本数（不是帧数），返回写入的帧数
+int32_t neri_ff_read(NeriFfDecoder* decoder, float* out, int32_t capacity) {
+    if (decoder == nullptr || out == nullptr || decoder->output_channels <= 0) return -1;
+    const int outputs = decoder->output_channels;
+    const int32_t max_frames = capacity / outputs;
+    if (max_frames <= 0) return -1;
     int32_t written = 0;
     while (written < max_frames) {
         if (!decoder->frame_ready) {
@@ -747,7 +754,6 @@ int32_t neri_ff_read(NeriFfDecoder* decoder, float* out, int32_t max_frames) {
         const AVFrame* frame = decoder->frame;
         const int available = frame->nb_samples - decoder->frame_offset;
         const int count = available < max_frames - written ? available : max_frames - written;
-        const int outputs = decoder->output_channels;
         for (int sample = 0; sample < count; ++sample) {
             const int index = decoder->frame_offset + sample;
             float* target = out + static_cast<size_t>(written + sample) * outputs;
@@ -760,8 +766,10 @@ int32_t neri_ff_read(NeriFfDecoder* decoder, float* out, int32_t max_frames) {
                     target[output] = mixed;
                 }
             } else {
+                // 中途变成单声道时，多出来的输出声道重复最后一个源声道
                 for (int channel = 0; channel < outputs; ++channel) {
-                    target[channel] = sample_at(frame, decoder->frame_channels, channel, index);
+                    const int source = channel < decoder->frame_channels ? channel : decoder->frame_channels - 1;
+                    target[channel] = source < 0 ? 0.0f : sample_at(frame, decoder->frame_channels, source, index);
                 }
             }
         }

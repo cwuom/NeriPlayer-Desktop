@@ -203,23 +203,13 @@ pub(super) fn apply_playlist_song_deletions(
         .iter()
         .flat_map(|deletion| deletion.removed_membership_tokens.iter().cloned())
         .collect();
+    let deleted_at = latest_song_deletions(playlist_id, deletions);
     songs
         .iter()
         .filter_map(|song| {
-            let identity_deletions: Vec<&SyncPlaylistSongDeletion> = relevant
-                .iter()
-                .copied()
-                .filter(|deletion| deletion.matches_song(playlist_id, song))
-                .collect();
             let song_tokens = normalize_sync_causal_tokens(&song.sync_membership_tokens);
             if song_tokens.is_empty() {
-                let latest = identity_deletions
-                    .iter()
-                    .max_by(|left, right| deletion_cmp(left, right));
-                return match latest {
-                    Some(deletion) if effective_added_at(song) <= deletion.deleted_at => None,
-                    _ => Some(song.clone()),
-                };
+                return (!deleted_since_added(song, &deleted_at)).then(|| song.clone());
             }
             let remaining: Vec<SyncCausalToken> = song_tokens
                 .into_iter()
@@ -234,6 +224,34 @@ pub(super) fn apply_playlist_song_deletions(
             }
         })
         .collect()
+}
+
+/// 歌单里每个歌曲身份最后一次被删除的时间
+pub(super) fn latest_song_deletions(
+    playlist_id: &str,
+    deletions: &[SyncPlaylistSongDeletion],
+) -> HashMap<String, i64> {
+    let mut latest = HashMap::new();
+    for deletion in deletions
+        .iter()
+        .filter(|deletion| deletion.playlist_id == playlist_id)
+    {
+        let time = latest
+            .entry(deletion.song_identity_key())
+            .or_insert(deletion.deleted_at);
+        *time = deletion.deleted_at.max(*time);
+    }
+    latest
+}
+
+pub(super) fn deleted_since_added(song: &SyncSong, deleted_at: &HashMap<String, i64>) -> bool {
+    if deleted_at.is_empty() {
+        return false;
+    }
+    let added_at = effective_added_at(song);
+    song.identity_keys()
+        .iter()
+        .any(|key| deleted_at.get(key).is_some_and(|time| added_at <= *time))
 }
 
 fn effective_added_at(song: &SyncSong) -> i64 {
@@ -322,6 +340,22 @@ pub(super) fn prune_playlist_song_deletions(
     deletions: &[SyncPlaylistSongDeletion],
     playlists: &[SyncPlaylist],
 ) -> Vec<SyncPlaylistSongDeletion> {
+    // 每个歌单里带 token 的活跃歌，按身份键记最晚的 added_at
+    let mut readded_at: HashMap<(&str, String), i64> = HashMap::new();
+    for playlist in playlists.iter().filter(|playlist| !playlist.is_deleted) {
+        for song in &playlist.songs {
+            if normalize_sync_causal_tokens(&song.sync_membership_tokens).is_empty() {
+                continue;
+            }
+            let added_at = effective_added_at(song);
+            for key in song.identity_keys() {
+                let latest = readded_at
+                    .entry((playlist.id.as_str(), key))
+                    .or_insert(added_at);
+                *latest = added_at.max(*latest);
+            }
+        }
+    }
     let mut result: Vec<SyncPlaylistSongDeletion> = deletions
         .iter()
         .filter(|deletion| {
@@ -332,15 +366,9 @@ pub(super) fn prune_playlist_song_deletions(
             // 确实是新版本重新添加）且 added_at 晚于删除时刻才裁 legacy 墓碑。
             // legacy 迁移合成的 addedAt（无 token）不可据此判定重新添加，否则
             // 误裁墓碑会让已删歌在所有端复活（对齐 Android SyncPlaylistDeletionPolicy P1-1）
-            playlists.iter().all(|playlist| {
-                playlist.id != deletion.playlist_id
-                    || playlist.is_deleted
-                    || playlist.songs.iter().all(|song| {
-                        !deletion.matches_song(&playlist.id, song)
-                            || normalize_sync_causal_tokens(&song.sync_membership_tokens).is_empty()
-                            || effective_added_at(song) <= deletion.deleted_at
-                    })
-            })
+            readded_at
+                .get(&(deletion.playlist_id.as_str(), deletion.song_identity_key()))
+                .is_none_or(|added_at| *added_at <= deletion.deleted_at)
         })
         .cloned()
         .collect();

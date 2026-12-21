@@ -22,13 +22,16 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-souvlaki.workspace = true
 symphonia.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
 urlencoding.workspace = true
+
+# Linux 的 MPRIS 自己实现（media_session/mpris），souvlaki 只封装 SMTC 与 Now Playing
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+souvlaki.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
@@ -39,6 +42,12 @@ alsa.workspace = true
 # 渲染线程的实时调度：直接 sched_setscheduler，或经 RealtimeKit / Flatpak 门户申请
 dbus.workspace = true
 libc.workspace = true
+# MPRIS 媒体会话
+zbus.workspace = true
+
+# 测试经点对点 D-Bus 连接访问 MPRIS，不需要会话总线
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["p2p"] }
 
 [build-dependencies]
 cc.workspace = true

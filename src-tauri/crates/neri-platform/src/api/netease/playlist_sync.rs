@@ -20,7 +20,6 @@ pub const SONG_DETAIL_BATCH_SIZE: usize = 300;
 /// 前端据此提示登录，不当作普通失败
 pub const SYNC_LOGIN_REQUIRED: &str = "NETEASE_SYNC_LOGIN_REQUIRED";
 
-const USER_PLAYLIST_LIMIT: u32 = 1000;
 const MAX_TRANSIENT_RETRIES: u32 = 3;
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const CODE_OK: i64 = 200;
@@ -265,11 +264,7 @@ where
         let Some(uid) = self.uid else {
             return LikedPlaylistLookup::Unknown;
         };
-        match self
-            .client
-            .get_user_playlists(uid, USER_PLAYLIST_LIMIT, 0)
-            .await
-        {
+        match self.client.get_user_playlists(uid).await {
             Ok(body) => parse_liked_lookup(&body, uid),
             Err(error) => {
                 log::warn!(target: "netease", "liked playlist lookup failed: {error}");
@@ -310,7 +305,7 @@ impl NeteaseClient {
             return Err(AppError::Api(SYNC_LOGIN_REQUIRED.into()));
         }
         self.ensure_weapi_session().await;
-        let body = self.get_user_playlists(uid, USER_PLAYLIST_LIMIT, 0).await?;
+        let body = self.get_user_playlists(uid).await?;
         parse_remote_playlists(&body, Some(uid))
     }
 

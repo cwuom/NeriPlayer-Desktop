@@ -492,7 +492,7 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    runPageWork: work => work(),
+    runPageWork: work => work(), editTargetChanged: () => false,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
     settings: { preferWordTimedLyrics: preferWordTimed }, trackSwitches,
     async fetchQqSongLyrics(args) {

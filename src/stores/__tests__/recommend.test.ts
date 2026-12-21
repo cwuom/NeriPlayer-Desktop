@@ -224,6 +224,27 @@ describe('recommend store', () => {
       expect(recommend.userPlaylistsStatus.netease).toBeUndefined()
     })
 
+    it('keeps cached YouTube playlists when a later library page failed', async () => {
+      const all = [{ id: 'VLa', subtitle: '3 songs' }, { id: 'VLb', subtitle: '4 songs' }]
+      const firstPage = youtubeLibraryResponse([{ id: 'VLa', subtitle: '5 songs' }])
+      router.on(
+        'get_user_playlists',
+        () => youtubeLibraryResponse(all),
+        () => ({ ...firstPage, _neriContinuationIncomplete: true }),
+        () => firstPage,
+      )
+      const recommend = useRecommendStore()
+      const shown = () => recommend.userPlaylists.youtube?.map(playlist => [playlist.id, playlist.trackCount])
+
+      await recommend.fetchUserPlaylists('youtube')
+      await recommend.fetchUserPlaylists('youtube')
+      expect(shown()).toEqual([['VLa', 5], ['VLb', 4]])
+
+      // 完整的结果里没有了，就是真的删掉了
+      await recommend.fetchUserPlaylists('youtube')
+      expect(shown()).toEqual([['VLa', 5]])
+    })
+
     it('looks up missing YouTube track counts one page at a time for the first playlists only', async () => {
       const ids = Array.from({ length: YOUTUBE_TRACK_COUNT_RESOLVE_LIMIT + 2 }, (_, index) => `VL${index}`)
       router.on('get_user_playlists', () => youtubeLibraryResponse(ids.map((id, index) => ({

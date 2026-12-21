@@ -76,7 +76,7 @@ export interface QueueEditingContext extends PlayerCoreState {
 /** 队列编辑、播放模式与队列展示顺序 */
 export function createQueueEditing(ctx: QueueEditingContext) {
   const {
-    queue, queueIndex, currentTrack, queueSelectionNeedsPlayback, repeatMode, shuffleEnabled,
+    queue, queueIndex, currentTrack, queueSelectionNeedsPlayback, nextQueueOffset, repeatMode, shuffleEnabled,
     shuffleBag, shuffleHistory, shuffleFuture, play, pause, savePlayerState, maybePrefetchNext,
     blockedByListenTogether, blocksLocalSongInRoom, rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
   } = ctx
@@ -114,6 +114,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
         }
       }
       queueSelectionNeedsPlayback.value = false
+      nextQueueOffset.value = 1
       currentTrack.value = track
       queueIndex.value = nextQueueIndex
       publishMediaMetadata(track)
@@ -364,6 +365,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     if (queue.value.length === 0) {
       queueIndex.value = -1
       queueSelectionNeedsPlayback.value = false
+      nextQueueOffset.value = 1
       currentTrack.value = null
       shuffleBag.value = []
       shuffleHistory.value = []
@@ -375,7 +377,8 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     if (index < queueIndex.value) {
       queueIndex.value--
     } else if (wasCurrentTrack) {
-      // 被删除的是当前曲目，索引保持（指向下一首），但不超界
+      // 被删除的是当前曲目，索引保持（指向下一首），但不超界；删的是队尾时选中的是前一首，它已经播过
+      nextQueueOffset.value = index < queue.value.length ? 0 : 1
       queueIndex.value = Math.min(queueIndex.value, queue.value.length - 1)
       // 这里只更新选中项，尚未加载替代歌曲，不能提前消费它的待播记录
       queueSelectionNeedsPlayback.value = true
@@ -389,6 +392,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     queue.value = []
     queueIndex.value = -1
     queueSelectionNeedsPlayback.value = false
+    nextQueueOffset.value = 1
     shuffleBag.value = []
     shuffleHistory.value = []
     shuffleFuture.value = []

@@ -9,7 +9,6 @@
 //! 确定拿不到（没有 rtkit 服务、服务不允许实时优先级）后不再重试，免得每次换歌、拖动进度都白跑一趟；
 //! rtkit 的频率限制等临时拒绝只跳过这一次
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::OnceLock;
@@ -113,7 +112,7 @@ fn promote(thread: u64) -> Result<String, Failure> {
         Ok(()) => return Ok(format!("sched-rr{TARGET_PRIORITY}")),
         Err(error) => error,
     };
-    if Path::new("/.flatpak-info").exists() {
+    if neri_common::flatpak::sandboxed() {
         return via_portal(thread)
             .map_err(|error| error.context(&format!("sched: {direct}; portal")));
     }

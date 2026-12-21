@@ -6,9 +6,16 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
   // 编辑当前曲目信息
   let originalTrackInfo: TrackInfo | null = null
 
+  // 副本只属于编辑时的那一首：换歌后既不能拿来还原别的歌，也不能挡住新歌自己的副本
+  function originalOfCurrentTrack(): TrackInfo | null {
+    const track = currentTrack.value
+    if (!originalTrackInfo || !track || originalTrackInfo.id !== track.id) return null
+    return (originalTrackInfo.playlistKey ?? '') === (track.playlistKey ?? '') ? originalTrackInfo : null
+  }
+
   function updateCurrentTrackInfo(patch: Partial<TrackInfo>) {
     if (!currentTrack.value) return
-    if (!originalTrackInfo) {
+    if (!originalOfCurrentTrack()) {
       originalTrackInfo = { ...currentTrack.value }
     }
     currentTrack.value = { ...currentTrack.value, ...patch }
@@ -29,14 +36,14 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
   }
 
   function restoreOriginalTrackInfo() {
-    if (originalTrackInfo && currentTrack.value) {
-      currentTrack.value = { ...originalTrackInfo }
-      originalTrackInfo = null
-    }
+    const original = originalOfCurrentTrack()
+    if (!original) return
+    currentTrack.value = { ...original }
+    originalTrackInfo = null
   }
 
   function hasOriginalTrackInfo() {
-    return originalTrackInfo !== null
+    return originalOfCurrentTrack() !== null
   }
 
   return { updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo }

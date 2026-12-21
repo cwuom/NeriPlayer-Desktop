@@ -1,15 +1,18 @@
 //! 播放心跳：每 200ms 把播放位置、电平和输出变化推给前端，同步系统媒体会话（SMTC / MPRIS）
 //! 与托盘，并在锁外检测曲终和曲中断流。main 只负责组装，心跳的每一步在这里各自成段、可单测
 
-use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+mod media;
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use neri_playback::analyzer::SharedAudioLevel;
-use neri_playback::media_session::{MediaAction, MediaSessionController};
+use neri_playback::media_session::{MediaAction, MediaSessionController, PlaybackProgress};
 use neri_playback::player::OutputFormatInfo;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use self::media::MediaSync;
 use crate::commands::{auth_cmd, tray_cmd};
 use crate::lan::LanService;
 use crate::state::AppState;
@@ -19,8 +22,6 @@ const TICK: Duration = Duration::from_millis(200);
 const COOKIE_SYNC_TICKS: u32 = 300;
 /// 约 15s 结算一次托盘里的收听，与页面在时的落盘间隔一致
 const TRAY_CHECKPOINT_TICKS: u32 = 75;
-/// 媒体会话的进度约 1s 同步一次，元数据换歌时立即同步
-const MEDIA_PROGRESS_TICKS: u32 = 5;
 /// 在锁外等音频线程回答"是否已经播完"的上限
 const FINISHED_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -43,7 +44,6 @@ pub(crate) fn classify_playback_finish(
         || queried_generation != loaded_generation
         || !finished_flag
         || !was_playing
-        || position_ms <= 500
     {
         return PlaybackFinishState::None;
     }
@@ -70,17 +70,29 @@ pub fn start(app: &tauri::App) -> std::io::Result<()> {
     if media_session.is_none() {
         log::warn!(target: "media_session", "系统媒体会话不可用（非致命）");
     }
-    let mut ticker = Ticker::new(app.handle().clone(), media_session, action_rx);
+    let ticker = Ticker::new(app.handle().clone(), media_session);
     std::thread::Builder::new()
         .name("playback-ticker".into())
-        .spawn(move || loop {
-            std::thread::sleep(TICK);
-            ticker.tick();
-        })
+        .spawn(move || ticker.run(&action_rx))
         .map(drop)
         .inspect_err(|error| {
             log::error!(target: "player", "playback ticker could not start: {error}");
         })
+}
+
+/// 等到下一次心跳为止收一批系统媒体操作；没有操作时返回空。
+///
+/// 会话没建起来时发送端已断开，照样要等满，否则心跳会变成空转
+fn wait_for_actions(actions: &Receiver<MediaAction>, until: Instant) -> Vec<MediaAction> {
+    let timeout = until.saturating_duration_since(Instant::now());
+    match actions.recv_timeout(timeout) {
+        Ok(first) => std::iter::once(first).chain(actions.try_iter()).collect(),
+        Err(RecvTimeoutError::Timeout) => Vec::new(),
+        Err(RecvTimeoutError::Disconnected) => {
+            std::thread::sleep(timeout);
+            Vec::new()
+        }
+    }
 }
 
 /// SMTC 会话绑定到 HWND。用与进程同寿命的原生窗口，轻量模式释放主窗口后媒体键仍可用；
@@ -140,6 +152,7 @@ struct PlaybackSnapshot {
     playing: bool,
     position_ms: u64,
     duration_ms: u64,
+    speed: f32,
     generation: u64,
     ended_transition: Option<u64>,
     shared_level: std::sync::Arc<std::sync::Mutex<SharedAudioLevel>>,
@@ -147,32 +160,35 @@ struct PlaybackSnapshot {
 
 struct Ticker {
     app: AppHandle,
-    media_session: Option<MediaSessionController>,
-    media_actions: Receiver<MediaAction>,
+    media: MediaSync,
     ticks: u32,
-    media_progress_ticks: u32,
-    /// 上次发给媒体会话的曲目 ID，相同曲目不重复设置元数据
-    last_media_track_id: String,
     last_output_format: Option<OutputFormatInfo>,
     /// 上次报告的断流（加载代次、过渡代次），同一次断流只通知一次
     last_stalled: Option<(Option<u64>, u64)>,
 }
 
 impl Ticker {
-    fn new(
-        app: AppHandle,
-        media_session: Option<MediaSessionController>,
-        media_actions: Receiver<MediaAction>,
-    ) -> Self {
+    fn new(app: AppHandle, media_session: Option<MediaSessionController>) -> Self {
         Self {
             app,
-            media_session,
-            media_actions,
+            media: MediaSync::new(media_session),
             ticks: 0,
-            media_progress_ticks: 0,
-            last_media_track_id: String::new(),
             last_output_format: None,
             last_stalled: None,
+        }
+    }
+
+    /// 系统媒体操作一到就处理，其余工作仍按心跳的节奏
+    fn run(mut self, actions: &Receiver<MediaAction>) {
+        let mut next_tick = Instant::now() + TICK;
+        loop {
+            let batch = wait_for_actions(actions, next_tick);
+            self.handle_media_actions(batch);
+            // 操作连续不断时也要照常心跳
+            if Instant::now() >= next_tick {
+                self.tick();
+                next_tick = Instant::now() + TICK;
+            }
         }
     }
 
@@ -185,14 +201,14 @@ impl Ticker {
         if self.ticks.is_multiple_of(TRAY_CHECKPOINT_TICKS) {
             tray_cmd::lightweight::checkpoint(&self.app);
         }
-        self.forward_media_actions();
-        let snapshot = self.take_snapshot();
+        let (snapshot, volume) = self.take_snapshot();
+        self.media.volume(volume);
         self.emit_output_format();
         // 托盘更新会等主线程执行，必须在 player 锁外调用
         tray_cmd::sync_playing(&self.app, snapshot.as_ref().is_some_and(|s| s.playing));
         let Some(snapshot) = snapshot else {
             self.last_stalled = None;
-            self.stop_media_session();
+            self.media.stop();
             return;
         };
         self.emit_position(&snapshot);
@@ -200,9 +216,11 @@ impl Ticker {
         self.check_finished();
     }
 
-    /// 系统媒体键交给前端处理，播放逻辑只在前端一处。主页面已释放时由托盘先重建页面再补发
-    fn forward_media_actions(&self) {
-        while let Ok(action) = self.media_actions.try_recv() {
+    /// 播放逻辑只在前端一处，系统媒体键交给它处理；主页面已释放时由托盘先重建页面再补发。
+    /// 音量和窗口不需要页面，直接生效
+    fn handle_media_actions(&mut self, mut actions: Vec<MediaAction>) {
+        media::drop_superseded_volumes(&mut actions);
+        for action in actions {
             let (name, payload) = match action {
                 MediaAction::Play => ("media:play", Value::Null),
                 MediaAction::Pause => ("media:pause", Value::Null),
@@ -210,15 +228,37 @@ impl Ticker {
                 MediaAction::Next => ("media:next", Value::Null),
                 MediaAction::Previous => ("media:previous", Value::Null),
                 MediaAction::SeekTo(ms) => ("media:seek-requested", json!({ "positionMs": ms })),
+                MediaAction::SetVolume(volume) => {
+                    self.set_volume(volume);
+                    continue;
+                }
+                MediaAction::Raise => {
+                    tray_cmd::show_main_window(&self.app);
+                    continue;
+                }
+                MediaAction::Quit => {
+                    tray_cmd::request_quit(&self.app);
+                    continue;
+                }
             };
             tray_cmd::send_main_event(&self.app, name, payload);
         }
     }
 
+    fn set_volume(&mut self, volume: f64) {
+        self.app
+            .state::<AppState>()
+            .player
+            .lock()
+            .set_volume(volume as f32);
+        self.media.volume_changed_by_session();
+        tray_cmd::volume_changed(&self.app, volume);
+    }
+
     /// 取播放快照，顺带取走拔出耳机、输出会话丢失这类一次性事件并通知前端
-    fn take_snapshot(&self) -> Option<PlaybackSnapshot> {
+    fn take_snapshot(&self) -> (Option<PlaybackSnapshot>, f32) {
         let state = self.app.state::<AppState>();
-        let (snapshot, output_removed_generation, lost_session_generation) = {
+        let (snapshot, volume, output_removed_generation, lost_session_generation) = {
             let mut player = state.player.lock();
             // 先对齐拔出耳机导致的暂停，下面的快照才是暂停态
             let output_removed_generation = player
@@ -229,11 +269,17 @@ impl Ticker {
                 playing: player.is_playing,
                 position_ms: player.position_ms(),
                 duration_ms: player.duration_ms,
+                speed: player.speed,
                 generation: player.loaded_generation().unwrap_or(0),
                 ended_transition: player.ended_transition(),
                 shared_level: player.shared_audio_level.clone(),
             });
-            (snapshot, output_removed_generation, lost_session_generation)
+            (
+                snapshot,
+                player.volume,
+                output_removed_generation,
+                lost_session_generation,
+            )
         };
         if let Some(request_generation) = output_removed_generation {
             tray_cmd::send_main_event(
@@ -250,7 +296,7 @@ impl Ticker {
                 json!({ "requestGeneration": request_generation }),
             );
         }
-        snapshot
+        (snapshot, volume)
     }
 
     /// 换歌、拔出设备、系统默认设备变化都会重建输出流，设置页据此刷新独占状态
@@ -289,39 +335,17 @@ impl Ticker {
         }
     }
 
-    fn stop_media_session(&mut self) {
-        if self.last_media_track_id.is_empty() {
-            return;
-        }
-        if let Some(session) = &self.media_session {
-            session.stop();
-        }
-        self.last_media_track_id.clear();
-    }
-
     fn sync_media_session(&mut self, snapshot: &PlaybackSnapshot) {
-        let Some(session) = &self.media_session else {
-            return;
-        };
-        self.media_progress_ticks += 1;
         // 元数据来源是前端镜像：PlayQueue 从不被前端填充，读它 SMTC/MPRIS 永远拿不到曲目信息（PB-01）
         let metadata = self.app.state::<AppState>().media_metadata.lock().clone();
-        if let Some(meta) = metadata {
-            if !meta.id.is_empty() && meta.id != self.last_media_track_id {
-                session.update_metadata(
-                    &meta.title,
-                    &meta.artist,
-                    &meta.album,
-                    meta.cover_url.as_deref(),
-                    meta.duration_ms,
-                );
-                self.last_media_track_id = meta.id;
-            }
-        }
-        if self.media_progress_ticks >= MEDIA_PROGRESS_TICKS {
-            self.media_progress_ticks = 0;
-            session.update_playback(snapshot.playing, snapshot.position_ms);
-        }
+        self.media.playback(
+            metadata,
+            PlaybackProgress {
+                playing: snapshot.playing,
+                position_ms: snapshot.position_ms,
+                rate: f64::from(snapshot.speed),
+            },
+        );
     }
 
     /// 慢检测：短锁发起查询，锁外等待结果。旧实现在持锁状态下 recv_timeout(100ms)，
@@ -399,7 +423,28 @@ impl Ticker {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_playback_finish, PlaybackFinishState};
+    use super::*;
+
+    #[test]
+    fn media_actions_are_delivered_without_waiting_for_the_next_tick() {
+        let (sender, actions) = mpsc::channel();
+        sender.send(MediaAction::Next).unwrap();
+        sender.send(MediaAction::SetVolume(0.5)).unwrap();
+        let started = Instant::now();
+        let batch = wait_for_actions(&actions, started + Duration::from_secs(60));
+        assert_eq!(batch, [MediaAction::Next, MediaAction::SetVolume(0.5)]);
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn the_heartbeat_keeps_its_pace_without_a_media_session() {
+        let (sender, actions) = mpsc::channel();
+        drop(sender);
+        let started = Instant::now();
+        let pace = Duration::from_millis(50);
+        assert!(wait_for_actions(&actions, started + pace).is_empty());
+        assert!(started.elapsed() >= pace);
+    }
 
     #[test]
     fn unknown_duration_eof_ends_track() {

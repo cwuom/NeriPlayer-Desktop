@@ -7,7 +7,7 @@ import { asArray, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
 import {
-  parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubePlaylistTrackCount,
+  isYouTubePlaylistIncomplete, parseYouTubeLibraryPlaylists as parseYouTubeLibraryPlaylistsShared, parseYouTubePlaylistTrackCount,
 } from '@/modules/youtube/youtubePlaylistParse'
 import type { HomeFeedItem, HomeFeedShelf } from '@/modules/youtube/youtubeHomeLayout'
 import {
@@ -471,6 +471,11 @@ export const useRecommendStore = defineStore('recommend', () => {
         // YouTube browse 响应需要解析 sectionListRenderer
         playlists = parseYouTubeLibraryPlaylistsShared(data)
         await resolveMissingYouTubeTrackCounts(playlists, isCurrent)
+        // 后面的页没拉到时，缓存里有、这次没见到的歌单先留着，免得一次超时把它们全清掉
+        if (isYouTubePlaylistIncomplete(data)) {
+          const fetched = new Set(playlists.map(p => String(p.id)))
+          playlists = [...playlists, ...(userPlaylists.value.youtube || []).filter(p => !fetched.has(String(p.id)))]
+        }
       }
       return playlists
     } finally {

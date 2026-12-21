@@ -109,8 +109,47 @@ pub struct IndexedScan {
     pub parsed: usize,
 }
 
+/// 扫描和监视共用的遍历范围：默认不跟随符号链接，避免逃逸到根目录或网络挂载点
+fn walk_library(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+    WalkDir::new(root)
+        .follow_links(false)
+        .max_depth(MAX_SCAN_DEPTH)
+        .into_iter()
+        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".tmp")
+}
+
+/// 扫描会进入的全部目录，含根目录；先给出上级再读它的内容
+pub(super) fn library_directories(root: &Path) -> impl Iterator<Item = PathBuf> {
+    walk_library(root)
+        .take(MAX_SCAN_ENTRIES)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_dir())
+        .map(walkdir::DirEntry::into_path)
+}
+
+#[cfg(unix)]
+fn device_of(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|metadata| metadata.dev())
+}
+
+#[cfg(not(unix))]
+fn device_of(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// 目录本身是不是一个挂载点；读不到或平台没有这个概念时为 None
+pub(super) fn is_mount_point(path: &Path) -> Option<bool> {
+    let device = device_of(path)?;
+    match path.parent() {
+        Some(parent) => Some(device_of(parent)? != device),
+        None => Some(true),
+    }
+}
+
 /// 增量扫描：`previous` 以规范化后的文件路径为键，指纹一致的文件不再读标签。
-/// 一万首的库在没有改动时只剩一次目录遍历 + stat，监视到变化后可以放心整夹重扫
+/// 一万首的库在没有改动时只剩一次目录遍历 + stat，监视到变化后可以放心整夹重扫。
+/// 途中读不了的位置沿用 `previous` 里的曲目
 pub fn scan_directory_indexed(
     dir: &str,
     name_template: Option<&str>,
@@ -139,16 +178,13 @@ pub fn scan_directory_indexed(
         neri_common::error::AppError::Other(format!("扫描目录读取失败: {dir}: {e}"))
     })?;
 
-    // 默认不跟随符号链接，避免扫描逃逸到根目录或网络挂载点。
+    let root_device = device_of(&root);
+    let mut unreadable: Vec<PathBuf> = Vec::new();
+
     // 规范化路径同时用于去重，防止别名路径重复导入同一个文件（SC-2/SC-13）
     let mut seen_files = HashSet::new();
     let mut visited_entries = 0usize;
-    for entry_result in WalkDir::new(&root)
-        .follow_links(false)
-        .max_depth(MAX_SCAN_DEPTH)
-        .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".tmp")
-    {
+    for entry_result in walk_library(&root) {
         if cancelled.load(Ordering::Relaxed) {
             return Err(neri_common::error::AppError::Other("Scan cancelled".into()));
         }
@@ -163,6 +199,9 @@ pub fn scan_directory_indexed(
         let entry = match entry_result {
             Ok(entry) => entry,
             Err(error) => {
+                if error.io_error().is_none_or(is_read_failure) {
+                    unreadable.push(error.path().unwrap_or(&root).to_path_buf());
+                }
                 skipped.push(ScanSkipped {
                     path: error
                         .path()
@@ -189,6 +228,9 @@ pub fn scan_directory_indexed(
                 continue;
             }
             Err(error) => {
+                if is_read_failure(&error) {
+                    unreadable.push(entry.path().to_path_buf());
+                }
                 skipped.push(ScanSkipped {
                     path: entry.path().display().to_string(),
                     reason: format!("无法规范化文件路径: {error}"),
@@ -225,11 +267,22 @@ pub fn scan_directory_indexed(
                     path: path.display().to_string(),
                     reason: error.to_string(),
                 });
+                if is_read_failure(&error) {
+                    seen_files.remove(&path);
+                    unreadable.push(path);
+                }
                 continue;
             }
         };
-        let key = path.to_string_lossy().to_string();
-        if let Some(cached) = previous.get(&key).filter(|cached| cached.stamp == stamp) {
+        // 曲目路径以字符串保存和播放，替换掉无效字节后的路径打不开任何文件
+        let Some(key) = path.to_str() else {
+            skipped.push(ScanSkipped {
+                path: path.display().to_string(),
+                reason: "文件名或所在目录名不是有效的 UTF-8 编码".into(),
+            });
+            continue;
+        };
+        if let Some(cached) = previous.get(key).filter(|cached| cached.stamp == stamp) {
             tracks.push(cached.clone());
             continue;
         }
@@ -248,12 +301,35 @@ pub fn scan_directory_indexed(
         }
     }
 
+    // 途中被卸载或拔出时，剩下的目录都读成「不存在」，这次的结果不完整
+    if !root.is_dir() || device_of(&root) != root_device {
+        return Err(neri_common::error::AppError::Other(format!(
+            "扫描途中目录变得不可访问: {dir}"
+        )));
+    }
+    if !unreadable.is_empty() {
+        let mut kept: Vec<(&String, &IndexedTrack)> = previous
+            .iter()
+            .filter(|(key, _)| {
+                let path = Path::new(key);
+                !seen_files.contains(path) && unreadable.iter().any(|error| path.starts_with(error))
+            })
+            .collect();
+        kept.sort_by_key(|(key, _)| *key);
+        tracks.extend(kept.into_iter().map(|(_, entry)| entry.clone()));
+    }
+
     on_progress(visited_entries, tracks.len(), skipped.len(), &root);
     Ok(IndexedScan {
         entries: tracks,
         skipped,
         parsed,
     })
+}
+
+/// 文件或目录不存在是扫描途中被删掉了，其它错误才是读不了
+fn is_read_failure(error: &std::io::Error) -> bool {
+    error.kind() != std::io::ErrorKind::NotFound
 }
 
 pub fn is_audio_path(path: &Path) -> bool {
@@ -850,8 +926,7 @@ fn normalize_metadata_value(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_nearby_cover, scan_directory, CoverLookupCache};
-    use std::path::PathBuf;
+    use super::*;
 
     /// 回归：旧版下载把 FLAC 存成 .mp3，按扩展名解析时 30/35 首被跳过，其余算出 12 小时这类时长
     #[test]
@@ -1167,5 +1242,105 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    const SILENCE: &[u8] = include_bytes!("../../../neri-playback/src/fixtures/hls-silence.aac");
+
+    #[cfg(unix)]
+    #[test]
+    fn library_directories_stay_inside_the_folder() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let nested = root.path().join("Artist/Album");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(root.path().join(".tmp/part")).unwrap();
+        std::fs::create_dir_all(outside.path().join("deep")).unwrap();
+        symlink(outside.path(), root.path().join("elsewhere")).unwrap();
+        symlink(root.path(), nested.join("loop")).unwrap();
+
+        let mut directories: Vec<_> = library_directories(root.path()).collect();
+        directories.sort();
+        assert_eq!(
+            directories,
+            [
+                root.path().to_path_buf(),
+                root.path().join("Artist"),
+                nested
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_that_disappears_during_the_scan_is_an_error() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("drive");
+        std::fs::create_dir_all(root.join("Album")).unwrap();
+        std::fs::write(root.join("Album/a.aac"), SILENCE).unwrap();
+        let result = scan_directory_with_control(
+            root.to_str().unwrap(),
+            None,
+            &AtomicBool::new(false),
+            |visited, _, _, _| {
+                if visited == 1 {
+                    let _ = std::fs::remove_dir_all(&root);
+                }
+            },
+        );
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_directories_keep_their_indexed_tracks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().join("Locked");
+        let removed = root.path().join("Removed");
+        for directory in [&locked, &removed] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::write(directory.join("a.aac"), SILENCE).unwrap();
+        }
+        let dir = root.path().to_str().unwrap();
+        let never = AtomicBool::new(false);
+        let first =
+            scan_directory_indexed(dir, None, &never, &HashMap::new(), |_, _, _, _| {}).unwrap();
+        assert_eq!(first.entries.len(), 2);
+        let previous: HashMap<String, IndexedTrack> = first
+            .entries
+            .into_iter()
+            .map(|entry| (entry.track.url.clone(), entry))
+            .collect();
+
+        std::fs::remove_dir_all(&removed).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root 用户不受权限位限制，读得到就不会走到要测的分支
+        let enforced = std::fs::read_dir(&locked).is_err();
+        let again = scan_directory_indexed(dir, None, &never, &previous, |_, _, _, _| {});
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let again = again.unwrap();
+        assert_eq!(again.entries.len(), 1, "the removed directory is dropped");
+        assert!(again.entries[0].track.url.contains("Locked"));
+        assert_eq!(again.skipped.len(), usize::from(enforced));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn files_with_invalid_utf8_names_are_reported_instead_of_listed() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("good.aac"), SILENCE).unwrap();
+        let gbk = OsStr::from_bytes(b"\xb8\xe8.aac");
+        std::fs::write(root.path().join(gbk), SILENCE).unwrap();
+
+        let result = scan_directory(root.path().to_str().unwrap(), None).unwrap();
+        assert_eq!(result.tracks.len(), 1);
+        assert!(Path::new(&result.tracks[0].url).is_file());
+        assert_eq!(result.skipped.len(), 1);
     }
 }

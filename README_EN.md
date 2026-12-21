@@ -13,7 +13,6 @@
   <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases">
     <img alt="Release" src="https://img.shields.io/github/v/release/cwuom/NeriPlayer-Desktop?include_prereleases&label=Release" />
   </a>
-  <img alt="Preview" src="https://img.shields.io/badge/status-preview-orange" />
   <img alt="Platforms" src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-desktop-4C8BF5" />
   <a href="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml">
     <img alt="CI" src="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml/badge.svg" />
@@ -37,8 +36,6 @@ built with <strong>Tauri 2 + Vue 3 + Rust</strong> for Windows, macOS, and Linux
 Development focuses on multi-source discovery, native playback, local control, and cross-device sync.
 </p>
 
-<strong>🚧 Work in progress / 开发中</strong>
-
 </div>
 
 > [!WARNING]
@@ -53,14 +50,11 @@ Development focuses on multi-source discovery, native playback, local control, a
 > [!NOTE]
 > NeriPlayer Desktop does not provide a public cloud music library or media distribution service.
 > Online features depend on third-party APIs, connectivity, accounts, and content permissions. Membership and other restricted content remain subject to the source platform's rules.
-> This is still a Preview release. Back up important playlists and configuration before updating or migrating.
-> The packaging metadata version `1.0.0` does not indicate a stable release. Refer to the relevant build and release notes for changes.
+> Back up important playlists and configuration before updating or migrating, and refer to the release notes of each build for changes.
 
 ---
 
 > [!CAUTION]
-> **The Linux build is a test environment**: rendering depends on WebKitGTK, so it can be unstable, noticeably slower than Windows / macOS, and page switches may flash.
->
 > **Photosensitive epilepsy notice (every Linux build)**: on this environment the player's dynamic background (a WebGL shader) **flickers** when the background or page changes, and no setting can remove it, so it is turned off on the first run together with a notice.
 > If you or someone near you has photosensitive epilepsy, or is sensitive to flashing, do **not** enable it by hand (**Settings → Motion → Dynamic Background**; enabling it shows a severe warning again). The cover-blur background is an alternative.
 > Other platform builds are not affected.
@@ -527,7 +521,7 @@ do not attach full configuration exports or databases.
 
 ### Limitations
 
-- **Preview and updates**: there is no in-app automatic updater. Install the relevant Release manually.
+- **Updates**: there is no in-app automatic updater. Install the relevant Release manually.
 - **Decoding and audio devices**: format support depends on built-in and loaded FFmpeg decoders;
   output and media-key behavior also depend on the OS and device.
 - **Download recovery**: unfinished tasks download again without byte-range resume.
@@ -538,8 +532,9 @@ do not attach full configuration exports or databases.
   macOS. Wayland sessions have no standard bitmap clipboard protocol, so the copy may fail there; save the
   PNG file instead.
 - **System integration**: tray behavior, click-through, global shortcuts, and media sessions depend on the OS and desktop environment.
-  Shortcuts may conflict with other applications.
-- **Linux rendering**: the Linux build is a test environment and rendering depends on WebKitGTK; proprietary NVIDIA drivers additionally enable compatibility handling and reduced full-page transitions.
+  Shortcuts may conflict with other applications. On Linux desktops without a tray (GNOME without an extension, tiling
+  compositors without a bar), closing the window quits the app.
+- **Linux rendering**: the interface is rendered by the system's WebKitGTK, so smoothness depends on its version and the graphics driver and is usually below Windows / macOS; proprietary NVIDIA drivers additionally enable compatibility handling and reduced full-page transitions.
   WebKitGTK caps the interface at 60 fps; on high refresh rate displays, Settings → Motion Settings → High refresh rate tries to lift the cap (experimental and dependent on the driver and WebKitGTK version, applied on restart; GPU usage and power draw rise with the refresh rate).
   Since WebKitGTK 2.54 replaced its compositor, the dynamic background and page switches flicker intermittently (upstream WebKit bug 327524, unfixed in 2.54.x).
   On 2.54.x the app falls back to the previous compositor by default (`WEBKIT_USE_SKIA_FOR_COMPOSITION=0`), but the first run still disables the background and says why.
@@ -586,6 +581,22 @@ When the same installer works on another computer, this is the most likely cause
 - **Reporting**: logs and crash reports are in `%APPDATA%\NeriPlayer\logs`. The `crashes\` folder holds panic, native crash
   (access violations and similar), and startup failure reports with the OS version (including an LTSC marker), CPU, GPU and
   driver version, WebView2 version, and the faulting module. The start record is `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`.
+
+### Linux startup and graphics compatibility
+
+The interface runs in WebKitGTK. When the graphics driver does not match the system's Mesa / GLVND, the WebKitGTK web process
+crashes during startup, often with `Could not create default EGL display` in the terminal. There is no window, or it stays blank.
+
+- **Automatic handling**: when the web process keeps crashing before the interface appears, the app switches to compatibility
+  rendering (Mesa software rendering, bypassing the graphics driver) and restarts. If the app itself crashes, two starts in a row
+  without an interface also switch it on the next start. A notice explains the switch, and a dialog explains the failure if
+  compatibility rendering does not start either.
+- **Turning it on by hand**: run `neri-player-desktop --safe-mode` in a terminal (that start only), set the environment variable
+  `NERI_GRAPHICS_MODE=compatibility`, or use Settings → Motion Settings → Compatibility rendering, which takes effect after a restart.
+- **Variables it sets**: `LIBGL_ALWAYS_SOFTWARE`, `__GLX_VENDOR_LIBRARY_NAME`, `__EGL_VENDOR_LIBRARY_FILENAMES`,
+  `WEBKIT_DISABLE_DMABUF_RENDERER`, and `WEBKIT_SKIA_ENABLE_CPU_RENDERING`. Values you set yourself are kept.
+- **Reporting**: logs and crash reports are in `~/.local/share/NeriPlayer/logs`. Reports include the distribution, session type,
+  desktop, graphics driver, and package kind.
 
 ---
 
@@ -669,7 +680,7 @@ NeriPlayer Desktop is released under **GPL-3.0-or-later**. See [LICENSE](./LICEN
 
 ## Contributing
 
-Reproducible Issues, PRs, documentation improvements, and Preview validation are all welcome.
+Reproducible Issues, PRs, documentation improvements, and help validating new releases are all welcome.
 Before contributing, read [CONTRIBUTING_EN.md](./CONTRIBUTING_EN.md) and follow the [Code of Conduct](./CODE_OF_CONDUCT.md).
 
 ---

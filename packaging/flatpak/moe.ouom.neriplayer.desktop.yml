@@ -24,7 +24,7 @@ finish-args:
   - --device=dri
   # cpal 走 ALSA，运行时的 ALSA 配置会转到 PulseAudio / PipeWire
   - --socket=pulseaudio
-  # MPRIS 媒体会话（souvlaki 的 dbus_name 是 neri_player）
+  # MPRIS 媒体会话
   - --own-name=org.mpris.MediaPlayer2.neri_player
   # 托盘：StatusNotifier 协议，图标文件写在 $XDG_RUNTIME_DIR/tray-icon
   - --talk-name=org.kde.StatusNotifierWatcher

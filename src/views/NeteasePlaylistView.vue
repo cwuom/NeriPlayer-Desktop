@@ -267,21 +267,21 @@ async function loadDetail() {
     }
     // 缓存不记完整性：残缺结果写进去，下次预览会被当成完整列表拿去收藏
     if (!detailIncomplete.value) saveDetailCache(cacheKey)
-    recordOpen()
+    recordOpen(id)
     // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
     if (Number(route.params.id) === id && !detailIncomplete.value) syncFavorite()
   } catch (e) {
-    if (await cached.shown()) recordOpen()
+    if (await cached.shown()) recordOpen(id)
     else error.value = String(e ?? '') || t('player.load_failed')
   } finally {
     isLoading.value = false
   }
 }
 
-function recordOpen() {
+function recordOpen(id: number) {
   recordPlaylistOpen({
     source: props.isAlbum ? 'neteaseAlbum' : 'netease',
-    id: String(route.params.id),
+    id,
     name: playlistName.value,
     coverUrl: coverUrl.value,
     trackCount: trackCount.value || tracks.value.length,

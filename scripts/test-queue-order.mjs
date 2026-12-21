@@ -53,7 +53,7 @@ function fixture({ tracks = ['a', 'b', 'c', 'd', 'e'].map(id => track(id)), curr
     lanTakeover: () => null,
     ref, computed, buildQueueDisplayOrder, queue, queueIndex, currentTrack,
     shuffleBag, shuffleHistory, shuffleFuture, shuffleEnabled: ref(shuffle), repeatMode: ref('off'),
-    queueSelectionNeedsPlayback: ref(false),
+    queueSelectionNeedsPlayback: ref(false), nextQueueOffset: ref(1),
     positionMs: ref(0), log: { info() {} }, Math: Object.assign(Object.create(Math), { random: () => 0.99 }),
     blockedByListenTogether: () => blocked, blocksLocalSongInRoom: () => false, markCommandSource() {},
     isRemotePlaybackTrack: () => true, getPlaybackSourceKindForPrefetch: () => source,

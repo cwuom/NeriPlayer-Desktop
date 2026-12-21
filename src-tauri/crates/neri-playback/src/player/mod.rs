@@ -78,6 +78,8 @@ const DECODE_FULL_WAIT: Duration = Duration::from_millis(10);
 const DECODE_PAUSED_WAIT: Duration = Duration::from_millis(20);
 const READY_POLL: Duration = Duration::from_millis(20);
 const FADE_STEP: Duration = Duration::from_millis(10);
+/// 流出错后每次错误回调歇这么久再返回
+const STREAM_ERROR_BACKOFF: Duration = Duration::from_millis(20);
 const ANALYSIS_FRAME_SIZE: usize = 2_048;
 const PLAYBACK_SUPERSEDED: &str = "Playback request superseded";
 const SEEK_SUPERSEDED: &str = "Seek request superseded";
@@ -413,6 +415,12 @@ impl PlaybackShared {
         self.paused.store(false, Ordering::Release);
     }
 
+    /// 不带淡入的继续：淡出暂停停在 0 增益，不恢复的话整首歌都没有声音
+    fn resume_at_full_gain(&self) {
+        self.fade_gain.store(1.0);
+        self.resume();
+    }
+
     fn buffered_frames(&self) -> usize {
         self.ring.readable_samples() / self.channels.max(1)
     }
@@ -599,6 +607,7 @@ impl PlaybackSession {
 impl Drop for PlaybackSession {
     fn drop(&mut self) {
         self.stop();
+        self.stream.close();
     }
 }
 
@@ -635,8 +644,10 @@ pub struct PlayerEngine {
     output_removed: OutputRemovedSignal,
     /// 因拔出而暂停后的切换代际；seek 会带着它前进，其余控制推进代际即失效
     output_removed_transition: Option<u64>,
-    /// 两段式淡入继续已发出、尚未 commit_fade_resume 时的切换代际
+    /// 两段式淡入继续已发出、尚未 finish_fade_resume 时的切换代际
     fade_resume_transition: Option<u64>,
+    /// 两段式淡出暂停已发出、尚未 finish_fade_pause 时的切换代际
+    fade_pause_transition: Option<u64>,
     output_session_lost: OutputSessionLostSignal,
 }
 

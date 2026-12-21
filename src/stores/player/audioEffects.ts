@@ -58,6 +58,13 @@ export function createAudioEffects(ctx: AudioEffectsContext) {
     effectivePlaybackSpeed, applyPlaybackParameter, scheduleNativeAudioEffects, setSpeed, setPitch, setVinylEffect,
   } = ctx
 
+  /** 音量在后端已经改好（系统媒体控件）：界面和设置跟上，不再下发，拖动时才不会和后续改动互相覆盖 */
+  function adoptVolume(vol: number) {
+    volume.value = Math.max(0, Math.min(1, vol))
+    settings.volume = volume.value
+    savePlayerState()
+  }
+
   async function setVolume(vol: number) {
     volume.value = Math.max(0, Math.min(1, vol))
     settings.volume = volume.value
@@ -315,7 +322,7 @@ export function createAudioEffects(ctx: AudioEffectsContext) {
   }
 
   return {
-    setVolume, effectivePlaybackPitch,
+    setVolume, adoptVolume, effectivePlaybackPitch,
     audioEffects, audioEffectsOutputDevice, audioEffectsProfile, listeningTuning,
     updateAudioEffects, updateAudioEffectsProfile, updateAudioEffectsSound, setAudioEffectsPreset,
     setListeningTuning, resetListeningTuning, resetAudioEffectsSection, saveAudioEffectsPreset,

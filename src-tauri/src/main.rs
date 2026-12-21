@@ -39,6 +39,9 @@ fn main() {
     // the timer-based vblank (DMA-BUF hardware compositing stays on; SHM is not forced);
     // set NERI_WEBKIT_FORCE_SHM=1 to fall back to shared-memory compositing, or
     // NERI_DISABLE_NVIDIA_QUIRK=1 to skip this layer. Explicit env vars always win.
+    // 兼容渲染要排在最前：它关掉的 DMA-BUF 渲染会影响后面几层的判断
+    #[cfg(target_os = "linux")]
+    neri_player_desktop::startup::software_rendering::apply(launch.mode);
     // 高刷新率要排在 NVIDIA 兼容层前面：它把 WEBKIT_FORCE_VBLANK_TIMER 设成 0，兼容层就不再强制 60Hz 定时器
     #[cfg(target_os = "linux")]
     neri_player_desktop::linux_high_refresh::apply();

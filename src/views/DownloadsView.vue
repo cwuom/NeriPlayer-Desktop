@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { filterAndRank, searchValue, trackSearchTokens } from '@/modules/search/textMatcher'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import { useDownloadStore, type ActiveDownloadTask, type DownloadedTrack } from '@/stores/download'
@@ -19,6 +19,7 @@ import {
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { useSettingsStore } from '@/stores/settings'
+import { useIncrementalList } from '@/composables/useIncrementalList'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import CustomSelect from '@/components/ui/CustomSelect.vue'
 import { displayAlbum } from '@/modules/library/albumDisplay'
@@ -81,6 +82,34 @@ const filteredDownloads = computed(() => filterAndRank(searchQuery.value, sorted
 
 const activeTasks = computed(() => filterAndRank(searchQuery.value, downloadStore.activeDownloads, task =>
   [searchValue(task.title, 0), searchValue(task.artist, 4), searchValue(task.source, 10)]))
+
+// 分块渲染：任务和已下载都可能上千行，任务还随进度频繁刷新，整列渲染在 WebKitGTK 上会卡住整页。
+// useIncrementalList 按首项判断是否换了一份列表，而这里每次进度都会换成新对象、下载完成又会插到最前，
+// 直接传列表会不停收回已展开的行；改传搜索词和排序，只有它们变了才从头渲染
+const listKey = computed(() => JSON.stringify([searchQuery.value, sortBy.value, sortDescending.value]))
+
+function useRowWindow<T>(rows: () => readonly T[]) {
+  const { visibleItems, hasMore, expand } = useIncrementalList(() => rows().map(() => listKey.value))
+  const visibleRows = computed(() => rows().slice(0, visibleItems.value.length))
+  // 两个列表上下相接、共用外层滚动区，各看各自末尾的哨兵，不能只按是否滚到底判断
+  const sentinel = ref<HTMLElement | null>(null)
+  let observer: IntersectionObserver | null = null
+  watch(sentinel, (element) => {
+    observer?.disconnect()
+    if (!element) return
+    observer = new IntersectionObserver((entries) => {
+      if (entries.some(entry => entry.isIntersecting)) expand()
+    }, { root: element.closest('.content'), rootMargin: '2400px 0px' })
+    observer.observe(element)
+  })
+  onBeforeUnmount(() => observer?.disconnect())
+  return { visibleRows, hasMore, sentinel }
+}
+
+const { visibleRows: visibleTasks, hasMore: hasMoreTasks, sentinel: taskSentinel } = useRowWindow(() => activeTasks.value)
+const { visibleRows: visibleDownloads, hasMore: hasMoreDownloads, sentinel: downloadSentinel } =
+  useRowWindow(() => filteredDownloads.value)
+
 const downloadedCount = computed(() => downloadStore.downloads.length)
 const activeCount = computed(() => downloadStore.runningDownloadCount)
 const finishedTaskCount = computed(() => downloadStore.activeDownloads.length - activeCount.value)
@@ -442,7 +471,7 @@ function progressWidth(task: ActiveDownloadTask) {
       </div>
       <div class="task-list">
         <div
-          v-for="task in activeTasks"
+          v-for="task in visibleTasks"
           :key="task.trackId"
           class="task-row"
           :class="`status-${task.status}`"
@@ -487,6 +516,8 @@ function progressWidth(task: ActiveDownloadTask) {
           </button>
         </div>
       </div>
+      <!-- 换 key 重建哨兵：扩容后它可能仍在预加载范围内，同一个元素不会再次触发观察 -->
+      <div v-if="hasMoreTasks" :key="visibleTasks.length" ref="taskSentinel" class="list-sentinel" aria-hidden="true" />
     </section>
 
     <section class="downloads-section">
@@ -529,7 +560,7 @@ function progressWidth(task: ActiveDownloadTask) {
 
       <div v-if="filteredDownloads.length > 0" class="download-list">
         <div
-          v-for="track in filteredDownloads"
+          v-for="track in visibleDownloads"
           :key="track.id"
           class="download-row"
           :class="{
@@ -573,6 +604,7 @@ function progressWidth(task: ActiveDownloadTask) {
             </button>
           </div>
         </div>
+        <div v-if="hasMoreDownloads" :key="visibleDownloads.length" ref="downloadSentinel" class="list-sentinel" aria-hidden="true" />
       </div>
 
       <div v-else class="empty-state">
@@ -653,6 +685,10 @@ function progressWidth(task: ActiveDownloadTask) {
   border-radius: 18px;
   background: transparent;
   transition: background var(--duration-short), border-color var(--duration-short);
+}
+
+.list-sentinel {
+  height: 1px;
 }
 
 .task-icon {

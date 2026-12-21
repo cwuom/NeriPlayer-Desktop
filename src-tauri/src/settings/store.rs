@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use tauri::AppHandle;
-use tauri_plugin_store::StoreExt;
 
 use neri_common::error::{AppError, AppResult};
+use neri_common::fsutil::JsonStore;
 use neri_platform::api::network::{parse_doh_endpoint, ProxyEndpoint};
 use neri_platform::api::youtube::content;
 use neri_playback::dsp_settings::{AudioEffectsSettings, ParametricEqBand};
@@ -818,11 +818,20 @@ where
     serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
-pub fn load_settings(app: &AppHandle) -> AppResult<SettingsLoadResult> {
-    let store = app
-        .store(SETTINGS_STORE_FILE)
+/// 应用数据目录下的键值文件，路径与 tauri-plugin-store 相同。
+/// 同一个文件不要再经插件打开：插件退出时会用自己的内存副本覆盖一遍
+pub(crate) fn json_store(app: &AppHandle, file: &str) -> AppResult<Arc<JsonStore>> {
+    let path = tauri_plugin_store::resolve_store_path(app, file)
         .map_err(|error| AppError::Other(error.to_string()))?;
-    let Some(mut value) = store.get(SETTINGS_STORE_KEY) else {
+    Ok(JsonStore::open(path))
+}
+
+pub fn load_settings(app: &AppHandle) -> AppResult<SettingsLoadResult> {
+    load_settings_from(json_store(app, SETTINGS_STORE_FILE)?.as_ref())
+}
+
+fn load_settings_from(store: &JsonStore) -> AppResult<SettingsLoadResult> {
+    let Some(mut value) = store.get(SETTINGS_STORE_KEY)? else {
         return Ok(SettingsLoadResult {
             settings: AppSettings::default(),
             persisted: false,
@@ -843,7 +852,7 @@ pub fn load_settings(app: &AppHandle) -> AppResult<SettingsLoadResult> {
     let before_normalize = settings.clone();
     settings.normalize();
     if migrated || settings != before_normalize {
-        persist_settings(&store, &settings)?;
+        persist_settings(store, &settings)?;
     }
     Ok(SettingsLoadResult {
         settings,
@@ -853,24 +862,23 @@ pub fn load_settings(app: &AppHandle) -> AppResult<SettingsLoadResult> {
 
 pub fn save_settings(app: &AppHandle, settings: AppSettings) -> AppResult<AppSettings> {
     let normalized = settings.normalized();
-    let store = app
-        .store(SETTINGS_STORE_FILE)
-        .map_err(|error| AppError::Other(error.to_string()))?;
-    persist_settings(&store, &normalized)?;
+    persist_settings(json_store(app, SETTINGS_STORE_FILE)?.as_ref(), &normalized)?;
     // 日志级别可运行时即时调整；文件开关受插件限制需重启生效
     crate::logging::set_runtime_level(crate::logging::parse_level(&normalized.log_level));
     Ok(normalized)
 }
 
-fn persist_settings<R: tauri::Runtime>(
-    store: &tauri_plugin_store::Store<R>,
-    settings: &AppSettings,
-) -> AppResult<()> {
-    let value = serde_json::to_value(settings)?;
-    store.set(SETTINGS_STORE_KEY, value);
-    store
-        .save()
-        .map_err(|error| AppError::Other(error.to_string()))?;
+/// 页面不在时只改音量这一项
+pub fn save_volume(app: &AppHandle, volume: f32) -> AppResult<()> {
+    let settings = AppSettings {
+        volume,
+        ..load_settings(app)?.settings
+    };
+    save_settings(app, settings).map(drop)
+}
+
+fn persist_settings(store: &JsonStore, settings: &AppSettings) -> AppResult<()> {
+    store.set(SETTINGS_STORE_KEY, serde_json::to_value(settings)?)?;
     Ok(())
 }
 
@@ -1379,7 +1387,10 @@ mod tests {
         assert_eq!(json["audioExclusiveMode"], false);
     }
 
-    use super::{AppSettings, MAX_MEDIA_CACHE_SIZE_MB, MIN_MEDIA_CACHE_SIZE_MB};
+    use super::{
+        load_settings_from, persist_settings, AppSettings, JsonStore, MAX_MEDIA_CACHE_SIZE_MB,
+        MIN_MEDIA_CACHE_SIZE_MB, SETTINGS_STORE_FILE, SETTINGS_STORE_KEY,
+    };
 
     #[test]
     fn lyric_translation_scale_defaults_and_normalizes_independently() {
@@ -2063,5 +2074,27 @@ mod tests {
         };
         oversized.normalize();
         assert_eq!(oversized.max_cache_size, MAX_MEDIA_CACHE_SIZE_MB);
+    }
+
+    #[test]
+    fn settings_file_keeps_the_plugin_layout_and_a_damaged_one_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_STORE_FILE);
+        std::fs::write(&path, r#"{ "appSettings": { "volume": 0.25 } }"#).unwrap();
+        let store = JsonStore::open(path.clone());
+        let loaded = load_settings_from(&store).unwrap();
+        assert!(loaded.persisted);
+        assert_eq!(loaded.settings.volume, 0.25);
+        persist_settings(&store, &loaded.settings).unwrap();
+        // 日志与 WebView 参数在建应用之前直接读这个文件
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written[SETTINGS_STORE_KEY]["volume"], 0.25);
+
+        let damaged = dir.path().join("damaged.json");
+        std::fs::write(&damaged, r#"{ "appSettings": { "volume": 0."#).unwrap();
+        let store = JsonStore::open(damaged.clone());
+        assert!(!load_settings_from(&store).unwrap().persisted);
+        assert!(!damaged.exists());
     }
 }

@@ -1,5 +1,5 @@
-//! 系统、处理器、显卡与 WebView2 版本摘要，写进启动日志、原生崩溃报告和诊断报告。
-//! 「某类电脑上打不开」这类反馈，靠它们才分得清是系统版本、显卡驱动还是 WebView2 的问题
+//! 系统、处理器、显卡与 WebView 环境的摘要，写进启动日志、崩溃报告和诊断报告。
+//! 「某类电脑上打不开」这类反馈，靠它们才分得清是系统版本、显卡驱动还是 WebView 的问题
 
 use std::sync::OnceLock;
 
@@ -37,7 +37,7 @@ fn collect() -> String {
         std::env::consts::OS,
         std::env::consts::ARCH
     )];
-    lines.extend(registry::lines());
+    lines.extend(platform_lines());
     lines.join("\n")
 }
 
@@ -64,6 +64,13 @@ pub fn is_basic_display_adapter(description: &str) -> bool {
         .to_ascii_lowercase()
         .contains("microsoft basic display adapter")
 }
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::lines as platform_lines;
+#[cfg(windows)]
+use registry::lines as platform_lines;
 
 #[cfg(windows)]
 mod registry {
@@ -157,12 +164,10 @@ mod registry {
     }
 }
 
-#[cfg(not(windows))]
-mod registry {
-    /// 其他平台的版本与硬件信息由系统自己的报告给出
-    pub fn lines() -> Vec<String> {
-        Vec::new()
-    }
+/// macOS 的版本与硬件信息由系统自己的报告给出
+#[cfg(target_os = "macos")]
+fn platform_lines() -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@
 | `analyzer` / `metrics` | 推给前端可视化的电平数据；输出回调与起播耗时指标 |
 | `insight` | 本地情绪分析：从音频的节奏、频谱、曲内动态、和声与歌词词义估计一首歌的情绪和速度 |
 | `queue` | 播放队列与随机/循环策略 |
-| `media_session` | 系统媒体会话（souvlaki） |
+| `media_session` | 系统媒体会话：Windows SMTC 与 macOS 正在播放经 souvlaki，Linux MPRIS 自己实现（`mpris/`） |
 | `runtime` | 宿主注入的 tokio 运行时；未注入时（单元测试）惰性创建独立运行时 |
 
 `build.rs` 用 `cc` 编译 `native/dsp`（C++17 DSP 引擎）和 `native/ffmpeg`（FFmpeg 运行时加载垫片，只依赖仓库内固定版本的头文件）。
@@ -45,7 +45,7 @@ Playback engine. Depends on `neri-common`, `neri-model`, and `neri-platform` (st
 | `analyzer` / `metrics` | Level data for frontend visualizers; output callback and startup latency metrics |
 | `insight` | On-device mood analysis: estimates moods and tempo from rhythm, spectrum, in-track dynamics, harmony, and lyric wording |
 | `queue` | Play queue with shuffle/repeat policies |
-| `media_session` | System media session (souvlaki) |
+| `media_session` | System media session: Windows SMTC and macOS Now Playing through souvlaki, Linux MPRIS implemented here (`mpris/`) |
 | `runtime` | Host-injected tokio runtime; falls back to a private runtime when none is installed (unit tests) |
 
 `build.rs` compiles `native/dsp` (C++17 DSP engine) and `native/ffmpeg` (runtime FFmpeg loader shim that only needs the pinned headers in the repository) with `cc`.

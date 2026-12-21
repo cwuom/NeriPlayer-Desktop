@@ -236,7 +236,7 @@ impl Drop for CacheStaging {
 
 #[derive(Clone)]
 pub struct RemoteAudioSource {
-    inner: Arc<RemoteAudioInner>,
+    inner: Arc<RemoteAudioView>,
     pos: u64,
     access_mode: RemoteAccessMode,
     read_cancellation: Option<RemoteReadCancellation>,
@@ -345,6 +345,36 @@ impl RemoteAccessMode {
     }
 }
 
+/// 一个解码器看到的流：下载与缓存在 `shared` 里共用，逻辑↔物理地址的映射各自一份。
+///
+/// 换输出设备时旧解码器还开着，新会话没建成要由它接着读：映射若也共用，
+/// 新会话改过的落点会让它读到别处的字节。
+struct RemoteAudioView {
+    shared: Arc<RemoteAudioInner>,
+    /// demuxer 打开阶段：对 isomp4 隐藏 seekable，避免扫完整 mdat
+    demuxer_open_sequential: AtomicBool,
+    /// 虚拟 body：逻辑 header_end 对应的远端 moof 起点；0 表示关闭
+    virtual_body_origin: AtomicU64,
+}
+
+impl RemoteAudioView {
+    fn new(shared: Arc<RemoteAudioInner>, demuxer_open_sequential: bool) -> Arc<Self> {
+        Arc::new(Self {
+            shared,
+            demuxer_open_sequential: AtomicBool::new(demuxer_open_sequential),
+            virtual_body_origin: AtomicU64::new(0),
+        })
+    }
+}
+
+impl std::ops::Deref for RemoteAudioView {
+    type Target = RemoteAudioInner;
+
+    fn deref(&self) -> &RemoteAudioInner {
+        &self.shared
+    }
+}
+
 struct RemoteAudioInner {
     client: reqwest::Client,
     url: String,
@@ -373,10 +403,6 @@ struct RemoteAudioInner {
     /// 该状态对本直链是永久的，置位后停止一切新预取，
     /// 避免每次读都重新孵化注定 403 的后台请求
     remote_forbidden: AtomicBool,
-    /// demuxer 打开阶段：对 isomp4 隐藏 seekable，避免扫完整 mdat
-    demuxer_open_sequential: AtomicBool,
-    /// 虚拟 body：逻辑 header_end 对应的远端 moof 起点；0 表示关闭
-    virtual_body_origin: AtomicU64,
     /// 粗粒度时间→字节映射（来自 sidx 或线性估算），长内容 seek 用
     seek_index: Mutex<Option<RemoteSeekIndex>>,
     /// 近期实测下行吞吐 EWMA（bytes/s）；0 表示尚无样本。

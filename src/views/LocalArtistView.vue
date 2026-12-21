@@ -46,16 +46,18 @@ function formatTotal(ms: number): string {
 
 async function load() {
   loading.value = true
+  // 离场动画期间旧页面还活着，route 已指向别处：打开时就取好歌手名，加载完不会找错、记错
+  const name = artistName.value
   try {
     const all = await loadArtistSourceTracks()
-    const wanted = localArtistStableKey(artistName.value)
+    const wanted = localArtistStableKey(name)
     const artist = groupLocalArtists(all, t('library.local_artist_unknown')).find(
       (entry) => entry.key === wanted,
     )
     tracks.value = artist?.tracks ?? []
     recordPlaylistOpen({
       source: 'localArtist',
-      name: artist?.name || artistName.value,
+      name: artist?.name || name,
       coverUrl: tracks.value.find(track => track.coverUrl)?.coverUrl,
       trackCount: tracks.value.length,
     })

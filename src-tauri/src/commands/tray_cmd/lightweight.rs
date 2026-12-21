@@ -45,12 +45,15 @@ enum Phase {
 pub(super) enum Request<'a> {
     Show,
     Event(&'static str, &'a Value),
+    /// 桌面环境改了音量，引擎已经生效：只等页面重建时补给它，不为此唤醒页面
+    Volume(f64),
 }
 
 #[derive(Default)]
 struct PendingActions {
     show_window: bool,
     events: Vec<(&'static str, Value)>,
+    volume: Option<f64>,
 }
 
 impl PendingActions {
@@ -58,12 +61,19 @@ impl PendingActions {
         match request {
             Request::Show => self.show_window = true,
             Request::Event(name, payload) => self.events.push((name, payload.clone())),
+            Request::Volume(volume) => self.volume = Some(volume),
         }
+    }
+
+    /// 取走要补发给页面的事件。音量排在最前：它已经生效，后面的操作都在它之后
+    fn take_events(&mut self) -> Vec<(&'static str, Value)> {
+        let volume = self.volume.take().map(super::volume_event);
+        volume.into_iter().chain(self.events.drain(..)).collect()
     }
 
     /// 页面超时显示后：打开请求走普通的显示流程（只记下来），事件仍排队。返回是否由会话接手
     fn push_revealed(&mut self, request: Request<'_>) -> bool {
-        let queued = matches!(request, Request::Event(..));
+        let queued = !matches!(request, Request::Show);
         self.push(request);
         queued
     }
@@ -613,6 +623,12 @@ pub fn quit_if_unloaded(app: &AppHandle) -> bool {
 
 impl Session {
     async fn flush_before_exit(mut self, app: &AppHandle) {
+        // 音量平时由页面写进设置，这次退出没有页面
+        if let Some(volume) = self.pending.volume {
+            if let Err(error) = crate::settings::store::save_volume(app, volume as f32) {
+                log::warn!(target: "tray", "could not save the volume: {error}");
+            }
+        }
         let _settling = SETTLING.lock().await;
         let Some(engine) = engine_state(&app.state::<AppState>()).await else {
             return;
@@ -678,10 +694,9 @@ fn hand_back(slot: &mut Option<Session>) -> Option<HandBack> {
     let session = slot
         .as_mut()
         .filter(|session| matches!(session.phase, Phase::Restoring | Phase::Revealed))?;
-    if !session.pending.events.is_empty() {
-        return Some(HandBack::Replay(std::mem::take(
-            &mut session.pending.events,
-        )));
+    let events = session.pending.take_events();
+    if !events.is_empty() {
+        return Some(HandBack::Replay(events));
     }
     // 超时交还时已经显示过窗口
     let show_window = session.phase == Phase::Restoring && session.pending.show_window;
@@ -773,6 +788,35 @@ mod tests {
             [("media:next", Value::Null), ("media:pause", Value::Null)]
         );
         assert!(!phase.begin_restore(&pending));
+    }
+
+    #[test]
+    fn a_volume_change_waits_for_the_page_without_waking_it() {
+        let mut slot = Some(session(Phase::Dormant));
+        let current = slot.as_mut().expect("session");
+        current.pending.push(Request::Volume(0.8));
+        current.pending.push(Request::Volume(0.25));
+        assert!(!current.phase.begin_restore(&current.pending));
+
+        current
+            .pending
+            .push(Request::Event("media:next", &Value::Null));
+        assert!(current.phase.begin_restore(&current.pending));
+        // 只补发最后的音量，且先于之后的操作
+        assert_eq!(
+            hand_back(&mut slot),
+            Some(HandBack::Replay(vec![
+                (
+                    super::super::VOLUME_EVENT,
+                    serde_json::json!({ "volume": 0.25 })
+                ),
+                ("media:next", Value::Null),
+            ]))
+        );
+        assert_eq!(
+            hand_back(&mut slot),
+            Some(HandBack::Done { show_window: false })
+        );
     }
 
     fn session(phase: Phase) -> Session {

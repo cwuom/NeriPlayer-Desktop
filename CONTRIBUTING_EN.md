@@ -4,7 +4,7 @@
 
 Thank you for contributing to NeriPlayer Desktop.
 This guide describes **the current desktop implementation**. Keep it aligned with source code and runtime behavior.
-The project is in preview; use recoverable copies of your data for development and testing.
+Use recoverable copies of your data for development and testing.
 
 ---
 
@@ -236,7 +236,7 @@ Settings shows the build number `<7-characterGitHash>.<MMddHHmm>` followed by th
 Manual releases use `YY.M.minutes` for both the public version and the MSI product version. The minute count starts at zero at midnight on the first day of each month. For example, November 21, 2026 at 13:40 gives `26.11.29620`.
 `scripts/run-tauri.mjs` supplies `NERI_BUILD_EPOCH`; CI shares Git SHA, epoch, and UUID to correlate
 platform packages. This does not establish byte-for-byte reproducible binaries.
-The `1.0.0` in package / Cargo metadata does not mean the project has left preview.
+The `1.0.0` in package / Cargo metadata is packaging metadata, unrelated to the public version number.
 
 ---
 
@@ -355,7 +355,7 @@ reuse `neri_common::fsutil` and existing atomic replacement procedures for file 
 #### 3. Modify downloads, local music, or tags
 
 1. Inspect `src/modules/download/`, `src/stores/download.ts`, `commands/download_cmd/` (`mod.rs`, `catalog.rs`,
-   `recovery.rs`, `artwork.rs`), and `download_metadata.rs` / `downloads.rs` in `neri-library`.
+   `recovery.rs`, `validation.rs`, `artwork.rs`), and `download_metadata.rs` / `downloads.rs` in `neri-library`.
 2. For scans and tags, inspect `commands/local_files_cmd.rs` plus `library/local_index.rs`
    and `library/local_file_tags.rs` in `neri-library`. Distinguish indexes, playlist entries, and actual files.
 3. Preserve cancellation, recovery, sidecars, and catalog consistency.
@@ -612,7 +612,6 @@ Current workflow boundaries:
 
 Gate rules and baselines are described in [tools/quality/README_EN.md](tools/quality/README_EN.md); the maintainability metrics can be reproduced with `python3 -B tools/quality/maintainability.py --run`.
 CI and Artifacts ignore documentation-only, license, and template changes; missing runs do not mean checks passed.
-GitHub's prerelease flag is separate from the project's preview status.
 Workflow package inspection does not replace native acceptance after installation.
 
 ---

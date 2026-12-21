@@ -37,7 +37,7 @@ pub(super) fn spawn_demand_fetch(
     result
 }
 
-/// 超时/传输中断绝不直接 fatal：对同一起点折半块大小重试（短退避），
+/// 超时/传输中断、5xx/408/429 绝不直接 fatal：对同一起点折半块大小重试（短退避），
 /// 连续 REMOTE_DEMAND_MAX_ATTEMPTS 次失败才把错误抛给解码层。
 /// 播放侧表现为 rebuffering（read 等在外面）而非会话死亡
 async fn demand_fetch_with_retry(
@@ -56,7 +56,8 @@ async fn demand_fetch_with_retry(
             Ok(_) => return Ok(()),
             Err(err) => err,
         };
-        if attempt >= REMOTE_DEMAND_MAX_ATTEMPTS || !is_transient_fetch_error(&err) {
+        let retryable = is_transient_fetch_error(&err) || is_temporary_rejection(&err);
+        if attempt >= REMOTE_DEMAND_MAX_ATTEMPTS || !retryable {
             return Err(err);
         }
         let current_len = attempt_end.saturating_sub(start).saturating_add(1);
@@ -137,6 +138,25 @@ impl std::fmt::Display for RangeNotSatisfiable {
 }
 
 impl std::error::Error for RangeNotSatisfiable {}
+
+/// 远端一时处理不了（5xx/408/429），稍后重试同一区间通常就好。
+/// kind 仍是 Other：重试用尽后对上层是永久错误，demuxer 打开期不会再逐包重复请求
+#[derive(Debug)]
+struct TemporaryRejection(StatusCode);
+
+impl std::fmt::Display for TemporaryRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "remote range temporarily rejected: {}", self.0)
+    }
+}
+
+impl std::error::Error for TemporaryRejection {}
+
+fn is_temporary_rejection(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<TemporaryRejection>())
+}
 
 /// 已知会因区间过大回 416 的来源（对齐 Android 的分块读取：googlevideo 直链与网易云 FLAC），
 /// 逐级减半到 128KiB 再试；其它来源的 416 仍按永久错误上抛
@@ -451,6 +471,13 @@ async fn fetch_range_once(
         ));
     }
 
+    if status.is_server_error()
+        || status == StatusCode::REQUEST_TIMEOUT
+        || status == StatusCode::TOO_MANY_REQUESTS
+    {
+        return Err(io::Error::other(TemporaryRejection(status)));
+    }
+
     Err(io::Error::other(format!(
         "unexpected remote range status: {}",
         status
@@ -587,7 +614,7 @@ pub(super) fn halved_fetch_len(len: u64) -> u64 {
 }
 
 /// 超时/传输中断类错误：可通过折半重试恢复；
-/// 4xx、长度变化和主动取消等永久失败不在此列
+/// 4xx、长度变化和主动取消等永久失败不在此列（5xx/408/429 见 [`is_temporary_rejection`]）
 /// splice 打开期能否把 next_packet/decode 错误当「moov 假样本区」继续跳过：
 /// 解码/格式类错误可跳；IO 错误里只有预取边缘的瞬时类可跳。
 /// PermissionDenied（403 直链失效）、Other（读已被更新操作取消）等

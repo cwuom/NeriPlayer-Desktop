@@ -7,6 +7,9 @@
 //! - 进程直接崩溃或被结束、来不及处理时，下次启动看到接连没走到就绪，也切过去；
 //! - 切换后提示用户，用户随时可以在设置里改回自动。
 //!
+//! Linux 上 WebKitGTK 的 web 进程也会因显卡驱动起不来，走同一套规则，具体怎么换成软件渲染见
+//! `software_rendering`。macOS 的 WebView 没有这类开关
+//!
 //! 状态写在配置目录的 startup-guard.json，只属于这台机器，不进设置快照，也不参与同步
 
 use std::path::{Path, PathBuf};
@@ -16,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+/// 这个平台能不能切换渲染方式
+const COMPATIBILITY_SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 const GUARD_FILE_NAME: &str = "startup-guard.json";
 /// 接连这么多次启动都没走到界面就绪，就改用兼容渲染模式
 pub const AUTO_COMPAT_THRESHOLD: u32 = 2;
@@ -28,7 +33,7 @@ pub const COMPATIBILITY_BROWSER_ARGS: [&str; 2] = ["--disable-gpu", "--disable-g
 const MAX_RUNTIME_RELOADS: usize = 3;
 const RUNTIME_RELOAD_WINDOW: Duration = Duration::from_secs(10 * 60);
 
-/// WebView2 的渲染方式
+/// WebView 的渲染方式
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GraphicsMode {
@@ -189,7 +194,7 @@ fn parse_mode_name(value: &str) -> Option<GraphicsMode> {
 }
 
 /// 决定这次启动用哪种渲染方式，并整理好要写回的状态。
-/// `supports_compatibility` 只在 Windows 上为真：其他平台的 WebView 不读这些浏览器参数
+/// `supports_compatibility` 为假时（macOS）始终用自动渲染
 pub fn plan_launch(
     mut state: GuardState,
     signals: LaunchSignals,
@@ -482,7 +487,7 @@ pub fn begin(version: &str) -> LaunchPlan {
         shift_held: platform::shift_held(),
         previous_still_running,
     };
-    let plan = plan_launch(state, signals, cfg!(windows));
+    let plan = plan_launch(state, signals, COMPATIBILITY_SUPPORTED);
     for pid in &plan.wait_for_exit {
         platform::wait_for_exit(*pid, PREVIOUS_EXIT_TIMEOUT_MS);
     }
@@ -578,7 +583,9 @@ pub fn record_failure(kind: FailureKind, detail: &str) {
 /// 本次运行能否自动切到兼容渲染：自动模式、没被启动参数指定、平台支持
 pub fn can_recover() -> bool {
     with_session(|session| {
-        cfg!(windows) && session.mode == GraphicsMode::Auto && !session.origin.is_launch_override()
+        COMPATIBILITY_SUPPORTED
+            && session.mode == GraphicsMode::Auto
+            && !session.origin.is_launch_override()
     })
     .unwrap_or(false)
 }
@@ -650,7 +657,7 @@ pub struct GraphicsStatus {
 
 pub fn status() -> GraphicsStatus {
     with_session(|session| GraphicsStatus {
-        supported: cfg!(windows),
+        supported: COMPATIBILITY_SUPPORTED,
         saved_mode: session.state.graphics_mode,
         saved_origin: session.state.graphics_origin,
         active_mode: session.mode,
@@ -658,13 +665,18 @@ pub fn status() -> GraphicsStatus {
         last_failure: session.state.last_failure.clone(),
     })
     .unwrap_or(GraphicsStatus {
-        supported: cfg!(windows),
+        supported: COMPATIBILITY_SUPPORTED,
         saved_mode: GraphicsMode::Auto,
         saved_origin: None,
         active_mode: GraphicsMode::Auto,
         active_origin: ModeOrigin::Default,
         last_failure: None,
     })
+}
+
+/// 这次启动用的是不是兼容渲染
+pub fn compatibility_active() -> bool {
+    matches!(ACTIVE_MODE.get(), Some((GraphicsMode::Compatibility, _)))
 }
 
 /// 本次运行的渲染方式，写进日志与崩溃报告；不拿锁，崩溃路径上也能调用
@@ -733,7 +745,55 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    /// 建 GTK 之前没有统一的办法读按键状态，Linux 用 `--safe-mode`
+    pub fn shift_held() -> bool {
+        false
+    }
+
+    /// 进程还活着，并且就是本程序（防 PID 被别的程序复用）
+    pub fn is_same_app_running(pid: u32) -> bool {
+        // 升级后旧进程的 exe 链接会带上「 (deleted)」，与新文件对不上，按已退出处理
+        std::fs::read_link(proc_dir(pid).join("exe"))
+            .is_ok_and(|image| std::env::current_exe().is_ok_and(|current| current == image))
+    }
+
+    pub fn wait_for_exit(pid: u32, timeout_ms: u32) {
+        crate::startup::wait_until(
+            || !is_same_app_running(pid),
+            Duration::from_millis(u64::from(timeout_ms)),
+            Duration::from_millis(50),
+        );
+    }
+
+    fn proc_dir(pid: u32) -> PathBuf {
+        PathBuf::from(format!("/proc/{pid}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_a_live_process_of_this_program_counts() {
+            assert!(is_same_app_running(std::process::id()));
+            let mut other = std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn");
+            assert!(!is_same_app_running(other.id()));
+            let _ = other.kill();
+            let _ = other.wait();
+            assert!(!is_same_app_running(other.id()));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 mod platform {
     pub fn shift_held() -> bool {
         false

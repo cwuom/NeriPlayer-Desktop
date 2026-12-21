@@ -25,6 +25,9 @@ pub use music::{BiliMusicRank, BiliMusicRankPeriod};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const MIXIN_KEY_TTL: Duration = Duration::from_secs(10 * 60);
+const ANONYMOUS_COOKIE_TTL: Duration = Duration::from_secs(3600);
+/// 指纹没拿到时隔多久再要；断网时每个请求都先等一次指纹超时会慢一倍
+const ANONYMOUS_COOKIE_RETRY_GAP: Duration = Duration::from_secs(30);
 
 type MixinKeyCache = TokioMutex<Option<(String, Instant)>>;
 type AnonymousCookieCache = TokioMutex<Option<(BTreeMap<String, String>, Instant)>>;
@@ -241,12 +244,13 @@ impl BiliClient {
         self
     }
 
-    async fn ensure_anonymous_session(&self) -> AppResult<()> {
+    /// 给匿名请求补上设备指纹；指纹只用来降低风控概率，拿不到也照常发后面的请求
+    async fn ensure_anonymous_session(&self) {
         let Some(jar) = self.cookie_jar.as_ref() else {
-            return Ok(());
+            return;
         };
         if has_bili_identity(jar) {
-            return Ok(());
+            return;
         }
         static CACHE: OnceLock<AnonymousCookieCache> = OnceLock::new();
         let mut cache = CACHE.get_or_init(|| TokioMutex::new(None)).lock().await;
@@ -254,13 +258,8 @@ impl BiliClient {
             .as_ref()
             .is_none_or(|(_, expires)| *expires <= Instant::now())
         {
-            let response = self.http.send(|client| client.get("https://api.bilibili.com/x/frontend/finger/spi")
-                .header("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1 Edg/114.0.0.0")).await?;
-            let body: Value = parse_json_response(response, "bilibili fingerprint").await?;
-            *cache = Some((
-                parse_anonymous_cookies(&body),
-                Instant::now() + Duration::from_secs(3600),
-            ));
+            let (cookies, ttl) = anonymous_cookie_entry(self.fetch_fingerprint().await);
+            *cache = Some((cookies, Instant::now() + ttl));
         }
         // 等待指纹请求时用户可能已登录，不能覆盖新的会话
         if !has_bili_identity(jar) {
@@ -269,7 +268,12 @@ impl BiliClient {
                 inject_anonymous_cookies(jar, cookies, max_age);
             }
         }
-        Ok(())
+    }
+
+    async fn fetch_fingerprint(&self) -> AppResult<Value> {
+        let response = self.http.send(|client| client.get("https://api.bilibili.com/x/frontend/finger/spi")
+            .header("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1 Edg/114.0.0.0")).await?;
+        parse_json_response(response, "bilibili fingerprint").await
     }
 
     /// 获取或刷新 mixin_key
@@ -283,7 +287,7 @@ impl BiliClient {
             }
         }
 
-        self.ensure_anonymous_session().await?;
+        self.ensure_anonymous_session().await;
         let nav: AppResult<String> = async {
             let response = self
                 .http
@@ -340,7 +344,7 @@ impl BiliClient {
     }
 
     async fn api_get(&self, url: &str, params: &BTreeMap<String, String>) -> AppResult<Value> {
-        self.ensure_anonymous_session().await?;
+        self.ensure_anonymous_session().await;
         let response = self
             .http
             .send(|client| {
@@ -357,7 +361,7 @@ impl BiliClient {
 
     /// 带 Wbi 签名的 GET 请求
     async fn wbi_get(&self, url: &str, mut params: BTreeMap<String, String>) -> AppResult<Value> {
-        self.ensure_anonymous_session().await?;
+        self.ensure_anonymous_session().await;
         let mixin_key = self.ensure_mixin_key().await?;
         wbi::sign_params(&mut params, &mixin_key);
 
@@ -507,7 +511,7 @@ impl BiliClient {
     // 需要登录的 API
     /// 获取登录用户信息（也用于 Wbi key 刷新）
     pub async fn get_user_info(&self) -> AppResult<Value> {
-        self.ensure_anonymous_session().await?;
+        self.ensure_anonymous_session().await;
         let resp = self
             .http
             .send(|client| {
@@ -1382,6 +1386,16 @@ fn parse_anonymous_cookies(body: &Value) -> BTreeMap<String, String> {
     .collect()
 }
 
+/// 指纹应答该缓存什么、缓存多久。没有 buvid3 的应答（风控、报错）等于没拿到，不能占住缓存一小时
+fn anonymous_cookie_entry(answer: AppResult<Value>) -> (BTreeMap<String, String>, Duration) {
+    match answer.map(|body| parse_anonymous_cookies(&body)) {
+        Ok(cookies) if cookies.contains_key("buvid3") => return (cookies, ANONYMOUS_COOKIE_TTL),
+        Ok(_) => log::warn!(target: "bilibili", "fingerprint response has no buvid3"),
+        Err(error) => log::warn!(target: "bilibili", "fingerprint request failed: {error}"),
+    }
+    (BTreeMap::new(), ANONYMOUS_COOKIE_RETRY_GAP)
+}
+
 fn inject_anonymous_cookies(jar: &Jar, cookies: &BTreeMap<String, String>, max_age: u64) {
     if has_bili_identity(jar) {
         return;
@@ -1887,6 +1901,25 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("restricted fixture"));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn only_a_usable_fingerprint_is_cached_for_long() {
+        let (cookies, ttl) = anonymous_cookie_entry(Ok(
+            json!({ "code": 0, "data": { "b_3": "fixture-buvid", "b_4": "fixture-buvid4" } }),
+        ));
+        assert_eq!(cookies["buvid3"], "fixture-buvid");
+        assert_eq!(ttl, ANONYMOUS_COOKIE_TTL);
+        // 请求失败或应答里没有指纹：不带指纹继续，过一会儿再要
+        for answer in [
+            Err(AppError::Api("offline fixture".into())),
+            Ok(json!({ "code": -412, "message": "request was banned" })),
+            Ok(json!({ "code": 0, "data": { "b_3": "", "b_4": "fixture-buvid4" } })),
+        ] {
+            let (cookies, ttl) = anonymous_cookie_entry(answer);
+            assert!(cookies.is_empty());
+            assert_eq!(ttl, ANONYMOUS_COOKIE_RETRY_GAP);
+        }
     }
 
     #[test]

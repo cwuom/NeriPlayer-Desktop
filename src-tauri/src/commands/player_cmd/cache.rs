@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::settings::media_cache;
+use tauri::Manager;
 
 /// 预开下一首的直链（总长 + 首包），切过去时省掉冷连接上的首包等待；失败不影响播放
 #[tauri::command]
@@ -109,7 +110,16 @@ pub async fn has_cached_audio(cache_keys: Vec<String>, app: AppHandle) -> AppRes
 pub fn prune_media_caches(app: &AppHandle, max_cache_size_mb: i32) {
     let max_bytes = (max_cache_size_mb.max(0) as u64).saturating_mul(1024 * 1024);
     if let Some(root) = playback_cache_root(app) {
-        neri_playback::remote::prune_remote_audio_cache(&root, max_bytes);
+        let playing = {
+            let state = app.state::<AppState>();
+            let player = state.player.lock();
+            player
+                .current_cache_entry
+                .clone()
+                .or_else(|| player.current_path.clone())
+                .map(PathBuf::from)
+        };
+        neri_playback::remote::prune_remote_audio_cache(&root, max_bytes, playing.as_deref());
     }
     if let Some(cache_dir) = media_cache::media_cache_root(app) {
         crate::commands::image_cmd::prune_cover_cache_dir(&cache_dir);

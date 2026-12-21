@@ -1031,6 +1031,367 @@ fn remote_only_change_uses_remote_membership_and_payload() {
     );
 }
 
+struct SimulatedDevice {
+    data: SyncData,
+    base: HashMap<String, HashSet<String>>,
+    last_sync_time: i64,
+}
+
+impl SimulatedDevice {
+    fn new(songs: Vec<SyncSong>) -> Self {
+        Self {
+            data: sync_data(vec![playlist(songs)]),
+            base: HashMap::new(),
+            last_sync_time: 0,
+        }
+    }
+
+    /// 与正式同步一样：合并云端、上传、写回本地，再记下基线和本机的完成时间
+    fn sync(&mut self, cloud: &mut SyncData, now: i64) {
+        self.data = three_way_merge(&self.data, cloud, self.last_sync_time, &self.base);
+        *cloud = self.data.clone();
+        self.base = self
+            .data
+            .playlists
+            .iter()
+            .map(|playlist| {
+                let keys = playlist.songs.iter().flat_map(SyncSong::identity_keys);
+                (playlist.id.clone(), keys.collect())
+            })
+            .collect();
+        self.last_sync_time = now;
+    }
+
+    fn add(&mut self, added: SyncSong) {
+        let playlist = &mut self.data.playlists[0];
+        playlist.modified_at = added.added_at;
+        playlist.songs.insert(0, added);
+    }
+
+    fn delete(&mut self, id: &str, deleted_at: i64, record_tokens: bool) {
+        let playlist = &mut self.data.playlists[0];
+        let position = playlist.songs.iter().position(|song| song.id == id);
+        let removed = playlist.songs.remove(position.unwrap());
+        playlist.modified_at = deleted_at;
+        let removed_membership_tokens = if record_tokens {
+            removed.sync_membership_tokens
+        } else {
+            Vec::new()
+        };
+        self.data
+            .playlist_song_deletions
+            .push(SyncPlaylistSongDeletion {
+                playlist_id: "1".into(),
+                song_id: removed.id,
+                album: removed.album,
+                deleted_at,
+                device_id: "deleter".into(),
+                removed_membership_tokens,
+                ..Default::default()
+            });
+    }
+
+    fn song_ids(&self) -> Vec<&str> {
+        let songs = self.data.playlists[0].songs.iter();
+        songs.map(|song| song.id.as_str()).collect()
+    }
+}
+
+fn song_with_token(id: &str, added_at: i64, device_id: &str, counter: i64) -> SyncSong {
+    let mut song = song(id, added_at);
+    song.sync_membership_tokens = vec![SyncCausalToken {
+        device_id: device_id.into(),
+        counter,
+    }];
+    song
+}
+
+/// 离线加的歌在另一台设备同步之后才上传：修改时间早于那台设备的上次同步，也不能被当成没有这首歌
+#[test]
+fn a_song_uploaded_late_survives_the_next_edit_on_another_device() {
+    let mut cloud = SyncData::default();
+    let mut desktop = SimulatedDevice::new(vec![song_with_token("1", 10, "desktop", 1)]);
+    let mut phone = SimulatedDevice::new(Vec::new());
+    desktop.sync(&mut cloud, 100);
+    phone.sync(&mut cloud, 110);
+
+    phone.add(song_with_token("2", 200, "phone", 1));
+    desktop.sync(&mut cloud, 300);
+    phone.sync(&mut cloud, 400);
+    desktop.add(song_with_token("3", 500, "desktop", 2));
+    desktop.sync(&mut cloud, 600);
+    assert!(
+        desktop.song_ids().contains(&"2"),
+        "{:?}",
+        desktop.song_ids()
+    );
+
+    phone.sync(&mut cloud, 700);
+    let published = cloud.clone();
+    desktop.sync(&mut cloud, 800);
+    assert_eq!(desktop.song_ids().len(), 3);
+    assert_eq!(desktop.song_ids(), phone.song_ids());
+    assert!(!has_data_changed(&published, &cloud), "both devices settle");
+}
+
+#[test]
+fn a_deleted_song_is_not_revived_from_the_side_that_looks_unchanged() {
+    for record_tokens in [true, false] {
+        let mut cloud = SyncData::default();
+        let mut desktop = SimulatedDevice::new(vec![
+            song_with_token("1", 10, "desktop", 1),
+            song_with_token("2", 20, "desktop", 2),
+        ]);
+        let mut phone = SimulatedDevice::new(Vec::new());
+        desktop.sync(&mut cloud, 100);
+        phone.sync(&mut cloud, 110);
+
+        // 删除方上传时云端看着没改过，另一台设备合并时则是本机看着没改过
+        desktop.delete("2", 200, record_tokens);
+        desktop.sync(&mut cloud, 300);
+        assert_eq!(desktop.song_ids(), ["1"]);
+        phone.sync(&mut cloud, 400);
+        assert_eq!(phone.song_ids(), ["1"]);
+    }
+}
+
+/// 离线删除、晚上传：另一台设备先改了歌单，记下的令牌仍然能删掉那首歌
+#[test]
+fn a_deletion_uploaded_late_still_removes_the_song_everywhere() {
+    let mut cloud = SyncData::default();
+    let mut desktop = SimulatedDevice::new(vec![
+        song_with_token("1", 10, "desktop", 1),
+        song_with_token("2", 20, "desktop", 2),
+    ]);
+    let mut phone = SimulatedDevice::new(Vec::new());
+    desktop.sync(&mut cloud, 100);
+    phone.sync(&mut cloud, 110);
+
+    phone.delete("1", 200, true);
+    desktop.sync(&mut cloud, 300);
+    phone.sync(&mut cloud, 400);
+    desktop.add(song_with_token("3", 500, "desktop", 3));
+    desktop.sync(&mut cloud, 600);
+    phone.sync(&mut cloud, 700);
+    assert_eq!(desktop.song_ids(), ["3", "2"]);
+    assert_eq!(desktop.song_ids(), phone.song_ids());
+}
+
+/// 固定种子的线性同余序列，只为造出覆盖各种身份、令牌和时间组合的数据
+struct Sequence(u64);
+
+impl Sequence {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (self.0 >> 33) % limit
+    }
+
+    fn song(&mut self) -> SyncSong {
+        let id = self.below(6).to_string();
+        let added_at = self.below(12) as i64 * 10;
+        let mut song = song(&id, added_at);
+        match self.below(5) {
+            0 => song.channel_id = Some("bilibili".into()),
+            1 => {
+                song.channel_id = None;
+                song.audio_id = None;
+            }
+            2 => {
+                song.channel_id = None;
+                song.audio_id = None;
+                song.media_uri = format!("ytmusic://video/{id}");
+            }
+            3 => song.audio_id = Some(self.below(6).to_string()),
+            _ => {}
+        }
+        song.album = ["netease", "", "Bilibili|7"][self.below(3) as usize].into();
+        song.name = ["Song", " song ", "Other"][self.below(3) as usize].into();
+        song.sync_membership_tokens = self.tokens();
+        song
+    }
+
+    fn tokens(&mut self) -> Vec<SyncCausalToken> {
+        (0..self.below(3))
+            .map(|_| SyncCausalToken {
+                device_id: ["a", "b", ""][self.below(3) as usize].into(),
+                counter: self.below(4) as i64,
+            })
+            .collect()
+    }
+
+    /// 一半的墓碑对应现有歌曲的某个身份，其余多半谁也不匹配
+    fn identity(&mut self, songs: &[SyncSong]) -> SongIdentity {
+        let song = songs[self.below(songs.len() as u64) as usize].clone();
+        match self.below(4) {
+            0 => song.identity(),
+            1 | 2 => song.raw_identity(),
+            _ => self.song().identity(),
+        }
+    }
+}
+
+fn payloads<T: serde::Serialize>(values: &[T]) -> serde_json::Value {
+    serde_json::to_value(values).unwrap()
+}
+
+/// 索引只是加速：结果必须与逐条比较完全一致
+#[test]
+fn indexed_lookups_match_a_full_comparison() {
+    let mut sequence = Sequence(7);
+    for _ in 0..200 {
+        let songs: Vec<SyncSong> = (0..12).map(|_| sequence.song()).collect();
+        let others: Vec<SyncSong> = (0..12).map(|_| sequence.song()).collect();
+        let lookup = SongLookup::new(&others);
+        for song in &songs {
+            assert_eq!(
+                lookup.contains(song),
+                others.iter().any(|other| songs_match(other, song))
+            );
+        }
+
+        let deletions: Vec<SyncPlaylistSongDeletion> = (0..10)
+            .map(|_| {
+                let identity = sequence.identity(&songs);
+                SyncPlaylistSongDeletion {
+                    playlist_id: (1 + sequence.below(2)).to_string(),
+                    song_id: identity.id,
+                    album: identity.album,
+                    media_uri: Some(identity.media_uri),
+                    deleted_at: sequence.below(12) as i64 * 10,
+                    device_id: "a".into(),
+                    removed_membership_tokens: sequence.tokens(),
+                }
+            })
+            .collect();
+        let removed: HashSet<SyncCausalToken> = deletions
+            .iter()
+            .filter(|deletion| deletion.playlist_id == "1")
+            .flat_map(|deletion| deletion.removed_membership_tokens.clone())
+            .collect();
+        let expected: Vec<SyncSong> = songs
+            .iter()
+            .filter_map(|song| {
+                let mut tokens = normalize_sync_causal_tokens(&song.sync_membership_tokens);
+                if tokens.is_empty() {
+                    let deleted = deletions.iter().any(|deletion| {
+                        deletion.matches_song("1", song) && added_at(song) <= deletion.deleted_at
+                    });
+                    return (!deleted).then(|| song.clone());
+                }
+                tokens.retain(|token| !removed.contains(token));
+                (!tokens.is_empty()).then(|| SyncSong {
+                    sync_membership_tokens: tokens,
+                    ..song.clone()
+                })
+            })
+            .collect();
+        assert_eq!(
+            payloads(&apply_playlist_song_deletions("1", &songs, &deletions)),
+            payloads(&expected)
+        );
+
+        let mut playlists = vec![playlist(songs.clone()), playlist(others.clone())];
+        playlists[1].id = "2".into();
+        playlists[1].is_deleted = sequence.below(4) == 0;
+        let kept = deletions.iter().filter(|deletion| {
+            !deletion.removed_membership_tokens.is_empty()
+                || !playlists.iter().any(|playlist| {
+                    !playlist.is_deleted
+                        && playlist.songs.iter().any(|song| {
+                            deletion.matches_song(&playlist.id, song)
+                                && !normalize_sync_causal_tokens(&song.sync_membership_tokens)
+                                    .is_empty()
+                                && added_at(song) > deletion.deleted_at
+                        })
+                })
+        });
+        let mut kept: Vec<_> = kept
+            .map(|deletion| payloads(&[deletion]).to_string())
+            .collect();
+        let mut pruned: Vec<_> = prune_playlist_song_deletions(&deletions, &playlists)
+            .iter()
+            .map(|deletion| payloads(&[deletion]).to_string())
+            .collect();
+        kept.sort();
+        pruned.sort();
+        assert_eq!(pruned, kept);
+    }
+}
+
+fn added_at(song: &SyncSong) -> i64 {
+    if song.added_at > 0 {
+        song.added_at
+    } else {
+        i64::MIN
+    }
+}
+
+#[test]
+fn indexed_recent_play_deletions_match_a_full_comparison() {
+    let mut sequence = Sequence(11);
+    for _ in 0..200 {
+        let recent: Vec<SyncRecentPlay> = (0..12)
+            .map(|_| {
+                let song = sequence.song();
+                SyncRecentPlay {
+                    song_id: song.id.clone(),
+                    song,
+                    played_at: sequence.below(12) as i64 * 10,
+                    device_id: "a".into(),
+                    resume_position_ms: 0,
+                }
+            })
+            .collect();
+        let songs: Vec<SyncSong> = recent.iter().map(|play| play.song.clone()).collect();
+        let deletions: Vec<SyncRecentPlayDeletion> = (0..6)
+            .map(|_| {
+                let identity = sequence.identity(&songs);
+                SyncRecentPlayDeletion {
+                    song_id: identity.id,
+                    album: identity.album,
+                    media_uri: identity.media_uri,
+                    deleted_at: sequence.below(12) as i64 * 10,
+                    device_id: "a".into(),
+                }
+            })
+            .collect();
+        let matches = |deletion: &SyncRecentPlayDeletion, play: &SyncRecentPlay| {
+            let key = deletion.identity().stable_key();
+            play.song.identity_keys().contains(&key)
+        };
+
+        // 每首歌只看最近一次播放，它之后又被删过才消失
+        let expected: Vec<_> = merge_recent_plays(&recent, &[], &[])
+            .into_iter()
+            .filter(|play| {
+                !deletions.iter().any(|deletion| {
+                    matches(deletion, play) && deletion.deleted_at >= play.played_at
+                })
+            })
+            .collect();
+        assert_eq!(
+            payloads(&merge_recent_plays(&recent, &[], &deletions)),
+            payloads(&expected)
+        );
+
+        let kept = deletions.iter().filter(|deletion| {
+            recent
+                .iter()
+                .all(|play| !matches(deletion, play) || play.played_at <= deletion.deleted_at)
+        });
+        let mut kept: Vec<_> = kept
+            .map(|deletion| payloads(&[deletion]).to_string())
+            .collect();
+        let mut pruned: Vec<_> = prune_recent_play_deletions(&deletions, &recent)
+            .iter()
+            .map(|deletion| payloads(&[deletion]).to_string())
+            .collect();
+        kept.sort();
+        pruned.sort();
+        assert_eq!(pruned, kept);
+    }
+}
+
 #[test]
 fn bridge_aliases_collapse_the_full_membership_component() {
     let token_a = SyncCausalToken {

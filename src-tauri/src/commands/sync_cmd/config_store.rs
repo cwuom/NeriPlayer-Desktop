@@ -1,37 +1,67 @@
-//! 同步配置的持久化：tauri store 与系统安全存储读写
+//! 同步配置的持久化：配置文件与凭据存储读写。
+//! 凭据读不出来时读取返回错误，调用方不会拿着空凭据再保存一遍，把原来的删掉
 
 use super::*;
 
 /// 启动时迁移旧版同步凭据，避免只有打开设置页后才清理明文
 pub fn initialize_secure_storage(app: &AppHandle) {
-    let _ = load_github_config(app);
-    let _ = load_webdav_config(app);
+    if let Err(error) = load_github_config(app) {
+        log::error!(target: "sync", "GitHub sync config is unreadable: {error}");
+    }
+    if let Err(error) = load_webdav_config(app) {
+        log::error!(target: "sync", "WebDAV sync config is unreadable: {error}");
+    }
 }
 
-pub(super) fn load_github_config(app: &AppHandle) -> GitHubSyncConfig {
+/// 配置文件里的某一项；没有或格式不对时为默认值，文件读不出来时返回错误
+fn stored_config<T: serde::de::DeserializeOwned>(
+    app: &AppHandle,
+    key: &str,
+) -> AppResult<Option<T>> {
+    Ok(store::json_store(app, SYNC_STORE)?
+        .get(key)?
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
+fn save_config(app: &AppHandle, key: &str, value: Value) {
+    let saved = store::json_store(app, SYNC_STORE).and_then(|store| Ok(store.set(key, value)?));
+    if let Err(error) = saved {
+        log::error!(target: "sync", "saving {key} failed: {error}");
+    }
+}
+
+pub(super) fn load_github_config(app: &AppHandle) -> AppResult<GitHubSyncConfig> {
     with_sync_config(|| load_github_config_unlocked(app))
 }
 
-pub(super) fn load_github_config_unlocked(app: &AppHandle) -> GitHubSyncConfig {
-    let mut config: GitHubSyncConfig = app
-        .store(SYNC_STORE)
-        .ok()
-        .and_then(|s| s.get(GITHUB_CONFIG_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+/// 不含 Token 的 GitHub 配置：重新填写 Token 时旧的读不出来也能继续
+pub(super) fn load_github_settings_unlocked(app: &AppHandle) -> AppResult<GitHubSyncConfig> {
+    let mut config = stored_github_config(app)?;
+    config.token.clear();
+    Ok(config)
+}
+
+/// 旧版配置文件可能还带着明文 Token
+fn stored_github_config(app: &AppHandle) -> AppResult<GitHubSyncConfig> {
+    let mut config: GitHubSyncConfig = stored_config(app, GITHUB_CONFIG_KEY)?.unwrap_or_default();
     config.history_update_mode = normalize_history_update_mode(&config.history_update_mode);
+    Ok(config)
+}
+
+pub(super) fn load_github_config_unlocked(app: &AppHandle) -> AppResult<GitHubSyncConfig> {
+    let mut config = stored_github_config(app)?;
     let legacy_token = std::mem::take(&mut config.token);
 
-    if let Some(token) = security::get_secret(security::GITHUB_TOKEN_KEY) {
+    if let Some(token) = security::get_secret(security::GITHUB_TOKEN_KEY)? {
         config.token = token;
         if !legacy_token.is_empty() {
             save_github_config_unlocked(app, &config);
         }
-        return config;
+        return Ok(config);
     }
 
     if legacy_token.is_empty() {
-        return config;
+        return Ok(config);
     }
 
     if security::set_secret(security::GITHUB_TOKEN_KEY, &legacy_token) {
@@ -43,7 +73,7 @@ pub(super) fn load_github_config_unlocked(app: &AppHandle) -> GitHubSyncConfig {
         config.token.clear();
         save_github_config_unlocked(app, &config);
     }
-    config
+    Ok(config)
 }
 
 pub(super) fn save_github_config_unlocked(app: &AppHandle, config: &GitHubSyncConfig) {
@@ -53,35 +83,34 @@ pub(super) fn save_github_config_unlocked(app: &AppHandle, config: &GitHubSyncCo
         log::error!(target: "sync", "凭据存储不可用，GitHub Token 未持久化");
     }
 
-    if let Ok(s) = app.store(SYNC_STORE) {
-        s.set(GITHUB_CONFIG_KEY, github_config_store_value(config));
-        let _ = s.save();
-    }
+    save_config(app, GITHUB_CONFIG_KEY, github_config_store_value(config));
 }
 
-pub(super) fn load_webdav_config(app: &AppHandle) -> WebDavSyncConfig {
+pub(super) fn load_webdav_config(app: &AppHandle) -> AppResult<WebDavSyncConfig> {
     with_sync_config(|| load_webdav_config_unlocked(app))
 }
 
-pub(super) fn load_webdav_config_unlocked(app: &AppHandle) -> WebDavSyncConfig {
-    let mut config: WebDavSyncConfig = app
-        .store(SYNC_STORE)
-        .ok()
-        .and_then(|s| s.get(WEBDAV_CONFIG_KEY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+/// 不含密码的 WebDAV 配置，用途与 `load_github_settings_unlocked` 相同
+pub(super) fn load_webdav_settings_unlocked(app: &AppHandle) -> AppResult<WebDavSyncConfig> {
+    let mut config: WebDavSyncConfig = stored_config(app, WEBDAV_CONFIG_KEY)?.unwrap_or_default();
+    config.password.clear();
+    Ok(config)
+}
+
+pub(super) fn load_webdav_config_unlocked(app: &AppHandle) -> AppResult<WebDavSyncConfig> {
+    let mut config: WebDavSyncConfig = stored_config(app, WEBDAV_CONFIG_KEY)?.unwrap_or_default();
     let legacy_password = std::mem::take(&mut config.password);
 
-    if let Some(password) = security::get_secret(security::WEBDAV_PASSWORD_KEY) {
+    if let Some(password) = security::get_secret(security::WEBDAV_PASSWORD_KEY)? {
         config.password = password;
         if !legacy_password.is_empty() {
             save_webdav_config_unlocked(app, &config);
         }
-        return config;
+        return Ok(config);
     }
 
     if legacy_password.is_empty() {
-        return config;
+        return Ok(config);
     }
 
     if security::set_secret(security::WEBDAV_PASSWORD_KEY, &legacy_password) {
@@ -93,7 +122,7 @@ pub(super) fn load_webdav_config_unlocked(app: &AppHandle) -> WebDavSyncConfig {
         config.password.clear();
         save_webdav_config_unlocked(app, &config);
     }
-    config
+    Ok(config)
 }
 
 pub(super) fn save_webdav_config_unlocked(app: &AppHandle, config: &WebDavSyncConfig) {
@@ -103,43 +132,37 @@ pub(super) fn save_webdav_config_unlocked(app: &AppHandle, config: &WebDavSyncCo
         log::error!(target: "sync", "凭据存储不可用，WebDAV 密码未持久化");
     }
 
-    if let Ok(s) = app.store(SYNC_STORE) {
-        s.set(WEBDAV_CONFIG_KEY, webdav_config_store_value(config));
-        let _ = s.save();
-    }
+    save_config(app, WEBDAV_CONFIG_KEY, webdav_config_store_value(config));
 }
 
-pub(super) fn load_sync_preferences(app: &AppHandle) -> SyncPreferencesConfig {
+pub(super) fn load_sync_preferences(app: &AppHandle) -> AppResult<SyncPreferencesConfig> {
     with_sync_config(|| load_sync_preferences_unlocked(app))
 }
 
-pub(super) fn load_sync_preferences_unlocked(app: &AppHandle) -> SyncPreferencesConfig {
-    let stored = app
-        .store(SYNC_STORE)
-        .ok()
-        .and_then(|s| s.get(SYNC_PREFERENCES_KEY))
-        .and_then(|v| serde_json::from_value::<SyncPreferencesConfig>(v.clone()).ok());
+pub(super) fn load_sync_preferences_unlocked(app: &AppHandle) -> AppResult<SyncPreferencesConfig> {
+    let stored: Option<SyncPreferencesConfig> = stored_config(app, SYNC_PREFERENCES_KEY)?;
     let has_stored = stored.is_some();
 
-    let mut config = stored.unwrap_or_else(|| {
+    let mut config = match stored {
+        Some(config) => config,
         // 旧版本把频率放在 GitHub 配置中，首次读取时迁移到全局偏好
-        let github = load_github_config_unlocked(app);
-        SyncPreferencesConfig {
-            history_update_mode: github.history_update_mode,
-        }
-    });
+        None => SyncPreferencesConfig {
+            history_update_mode: load_github_settings_unlocked(app)?.history_update_mode,
+        },
+    };
     config.history_update_mode = normalize_history_update_mode(&config.history_update_mode);
     if !has_stored {
         save_sync_preferences_unlocked(app, &config);
     }
-    config
+    Ok(config)
 }
 
 pub(super) fn save_sync_preferences_unlocked(app: &AppHandle, config: &SyncPreferencesConfig) {
-    if let Ok(store) = app.store(SYNC_STORE) {
-        store.set(SYNC_PREFERENCES_KEY, sync_preferences_store_value(config));
-        let _ = store.save();
-    }
+    save_config(
+        app,
+        SYNC_PREFERENCES_KEY,
+        sync_preferences_store_value(config),
+    );
 }
 
 pub(super) fn github_config_store_value(config: &GitHubSyncConfig) -> Value {

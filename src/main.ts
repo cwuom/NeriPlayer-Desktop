@@ -20,6 +20,7 @@ import { installRenderRecovery } from './integrations/renderRecovery'
 import { installClipboardPasteGuard } from './integrations/clipboardPaste'
 import { bootMainWindow, describeBootError, renderBootFailure } from './integrations/mainWindowBoot'
 import { useSettingsStore } from './stores/settings'
+import { restoreRoute } from './views/restoreRoute'
 import { installUiScale } from './modules/settings/uiScale'
 import '@fontsource-variable/fraunces'
 import '@fontsource-variable/fraunces/wght-italic.css'
@@ -124,7 +125,7 @@ async function mountMainWindow() {
   const settings = useSettingsStore(pinia)
   await settings.hydrate()
   const previousRoute = preloadedUserData()?.trayRestore?.snapshot.route
-  if (previousRoute && router.resolve(previousRoute).matched.length) await router.replace(previousRoute)
+  if (previousRoute) await restoreRoute(router, previousRoute)
   app.onUnmount(await installUiScale(settings))
   app.mount('#app')
   installClipboardPasteGuard()

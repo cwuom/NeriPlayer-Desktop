@@ -9,7 +9,10 @@ pub mod guard;
 pub mod main_window;
 /// 访问违例等原生崩溃的现场记录
 pub mod native_crash;
-/// 系统、显卡与 WebView2 版本摘要
+/// Linux 上的兼容渲染：换用 Mesa 的软件实现
+#[cfg(target_os = "linux")]
+pub mod software_rendering;
+/// 系统、显卡与 WebView 版本摘要
 pub mod system_info;
 /// WebKitGTK web 进程退出时的处理
 #[cfg(target_os = "linux")]
@@ -132,6 +135,16 @@ pub fn has_started() -> bool {
     STARTED.load(Ordering::Acquire)
 }
 
+/// Linux 启动失败时怎么进兼容渲染；已经在兼容渲染下失败的，再试一次也没有用，不提
+fn safe_mode_hint(stage: FailureStage, compatibility_active: bool) -> &'static str {
+    if !cfg!(target_os = "linux") || stage != FailureStage::Startup || compatibility_active {
+        return "";
+    }
+    "\n\n显卡驱动不兼容时，可在终端运行 neri-player-desktop --safe-mode，改用兼容渲染模式（关闭硬件加速）。\n\
+     If the graphics driver is the problem, run neri-player-desktop --safe-mode in a terminal to use \
+     compatibility rendering (hardware acceleration off)."
+}
+
 /// 致命错误的说明：中英双语，附错误原文与日志位置，方便用户截图反馈
 pub fn failure_message(stage: FailureStage, error: &str, log_dir: &Path) -> String {
     let title = match stage {
@@ -144,7 +157,7 @@ pub fn failure_message(stage: FailureStage, error: &str, log_dir: &Path) -> Stri
         "{title}\n\n{error}\n\n日志与崩溃报告 / Logs and crash reports:\n{}",
         log_dir.display()
     );
-    if error.to_ascii_lowercase().contains("webview") {
+    if cfg!(windows) && error.to_ascii_lowercase().contains("webview") {
         message.push_str(&format!(
             "\n\n可尝试修复或重新安装 Microsoft Edge WebView2 Runtime：\n\
              Try repairing or reinstalling the Microsoft Edge WebView2 Runtime:\n{WEBVIEW2_DOWNLOAD_URL}"
@@ -158,6 +171,7 @@ pub fn failure_message(stage: FailureStage, error: &str, log_dir: &Path) -> Stri
              compatibility rendering (hardware acceleration off), and update the driver from the vendor's website.",
         );
     }
+    message.push_str(safe_mode_hint(stage, guard::compatibility_active()));
     message.push_str(
         "\n\n问题持续时请到 GitHub Issues 反馈并附上以上信息。\n\
          If it keeps happening, please report it on GitHub Issues with the details above.",
@@ -294,12 +308,35 @@ fn show_failure_dialog(message: String) {
     }
 }
 
-#[cfg(not(windows))]
+/// 启动早期 GTK 还没初始化就先初始化；连不上显示服务器时没法弹窗，说明已经写到标准错误
+#[cfg(target_os = "linux")]
+fn show_failure_dialog(message: String) {
+    use gtk::prelude::*;
+
+    let on_gtk_thread =
+        gtk::is_initialized_main_thread() || (!gtk::is_initialized() && gtk::init().is_ok());
+    if !on_gtk_thread {
+        return;
+    }
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Close,
+        &message,
+    );
+    dialog.set_title("NeriPlayer");
+    dialog.set_keep_above(true);
+    dialog.run();
+    dialog.close();
+}
+
+#[cfg(target_os = "macos")]
 fn show_failure_dialog(_message: String) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{failure_message, wait_until, FailureStage};
+    use super::{failure_message, safe_mode_hint, wait_until, FailureStage};
     use std::path::Path;
     use std::time::{Duration, Instant};
 
@@ -367,13 +404,18 @@ mod tests {
         assert!(message.contains("index out of bounds"));
     }
 
-    /// 启动失败的说明要告诉 Windows 用户怎么进兼容渲染模式；运行中出错与其他平台不提
+    /// 启动失败的说明要告诉用户怎么进兼容渲染模式；运行中出错、macOS 与已在兼容渲染时不提。
+    /// 渲染方式是进程全局的，其它测试会改它，所以 Linux 的提示单独测
     #[test]
-    fn startup_failures_on_windows_mention_compatibility_rendering() {
+    fn startup_failures_mention_compatibility_rendering() {
         let startup = failure_message(FailureStage::Startup, "boom", Path::new("/tmp/logs"));
         assert_eq!(startup.contains("Shift"), cfg!(windows));
+        let hint = safe_mode_hint(FailureStage::Startup, false);
+        assert_eq!(hint.contains("--safe-mode"), cfg!(target_os = "linux"));
+        assert!(safe_mode_hint(FailureStage::Startup, true).is_empty());
         let running = failure_message(FailureStage::Running, "boom", Path::new("/tmp/logs"));
         assert!(!running.contains("Shift"));
+        assert!(!running.contains("--safe-mode"));
     }
 
     /// 兼容渲染的开关要写进每个配置窗口，其余窗口经 MainBrowserArgs 读到同一份
@@ -433,7 +475,11 @@ mod tests {
             Path::new("/tmp/logs"),
         );
         assert!(message.contains("Failed to setup app"));
-        assert!(message.contains("WebView2 Runtime"));
-        assert!(message.contains("https://go.microsoft.com/fwlink/p/?LinkId=2124703"));
+        // 其他平台的错误里也常有 webview 字样，但装 WebView2 帮不上忙
+        assert_eq!(message.contains("WebView2 Runtime"), cfg!(windows));
+        assert_eq!(
+            message.contains("https://go.microsoft.com/fwlink/p/?LinkId=2124703"),
+            cfg!(windows)
+        );
     }
 }

@@ -51,7 +51,7 @@ export function useSettingsSearch(sections: SettingsSections) {
         key: `section:${item.id}`, section: item.id, title: item.label, desc: item.description, keywords: [], isSection: true,
       })),
       ...SETTINGS_SEARCH_INDEX
-        .filter(entry => SETTINGS_SECTION_IDS.includes(entry.section as SettingsSectionId) && (isMacPlatform || !entry.macOnly) && (isWindowsPlatform || !entry.windowsOnly) && (isLinuxPlatform || !entry.linuxOnly))
+        .filter(entry => SETTINGS_SECTION_IDS.includes(entry.section as SettingsSectionId) && (isMacPlatform ? !entry.notOnMac : !entry.macOnly) && (isWindowsPlatform || !entry.windowsOnly) && (isLinuxPlatform || !entry.linuxOnly))
         .map(entry => ({
           key: `${entry.section}:${entry.title}`,
           section: entry.section as SettingsSectionId,

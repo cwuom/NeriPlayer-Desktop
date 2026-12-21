@@ -1,4 +1,4 @@
-// Windows 上界面的渲染方式（WebView2 是否用显卡加速）。保存在本机的 startup-guard.json，
+// Windows 与 Linux 上界面的渲染方式（是否用显卡加速）。保存在本机的 startup-guard.json，
 // 不进设置快照，也不参与同步：一台电脑的显卡驱动有问题，不该把别的设备也切成软件渲染
 import { invoke } from '@tauri-apps/api/core'
 
@@ -18,7 +18,7 @@ export interface StartFailure {
 }
 
 export interface GraphicsStatus {
-  /** 只有 Windows 能切换：其他平台的 WebView 不读这些浏览器参数 */
+  /** Windows 与 Linux 能切换；macOS 的 WKWebView 没有这个选项 */
   supported: boolean
   savedMode: GraphicsMode
   savedOrigin: GraphicsOrigin | null

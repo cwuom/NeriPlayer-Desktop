@@ -136,6 +136,8 @@ async function loadFirstPage(nextSort: CommentSort, mode: 'reset' | 'sort' | 're
   const current = target.value
   if (!current) return
   const requestId = ++requestSeq
+  // 面板关着时换歌不会作废请求：记下请求的是哪一首，重开时才不会把旧评论当成新歌的
+  const requestKey = `${targetKey()}:${nextSort}`
   failed.value = false
   loadMoreFailed.value = false
   loadingMore.value = false
@@ -160,7 +162,7 @@ async function loadFirstPage(nextSort: CommentSort, mode: 'reset' | 'sort' | 're
     hasMore.value = result.has_more
     page = 1
     cursor = result.cursor
-    loadedKey = `${targetKey()}:${nextSort}`
+    loadedKey = requestKey
     if (mode !== 'refresh') void nextTick(() => bodyEl.value?.scrollTo({ top: 0 }))
   } catch {
     if (requestId !== requestSeq) return

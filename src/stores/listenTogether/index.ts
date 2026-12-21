@@ -242,10 +242,8 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     } catch (e) {
       if (generation !== session.generation) return
       const msg = e instanceof Error ? e.message : String(e)
-      sessionError.value = msg
-      connectionState.value = 'disconnected'
-      liveRoomSettings.value = null
       toast.error(t('listen_together.create_failed', { msg }))
+      await abandonFailedEntry(msg)
     }
   }
 
@@ -304,11 +302,23 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     } catch (e) {
       if (generation !== session.generation) return
       const msg = e instanceof Error ? e.message : String(e)
-      sessionError.value = msg
+      toast.error(t('listen_together.join_failed', { msg }))
+      await abandonFailedEntry(msg)
+    }
+  }
+
+  /**
+   * 建房或加入没有走完：房间接口已经成功、只是实时连接没建起来时要退干净，
+   * 否则界面回到未连接、连离开按钮都没有，播放器却仍按房间成员处理（播完一首就停、不能切本地歌曲）
+   */
+  async function abandonFailedEntry(reason: string) {
+    if (roomId.value) {
+      await endSession(true)
+    } else {
       connectionState.value = 'disconnected'
       liveRoomSettings.value = null
-      toast.error(t('listen_together.join_failed', { msg }))
     }
+    sessionError.value = reason
   }
 
   /** 离开房间 */

@@ -16,7 +16,7 @@ import type { PlayerCoreState } from './types'
 
 /** 取流地址预热：下一首、悬停意图与列表首屏，当前播放需求始终优先 */
 export function createPlaybackPrefetch(ctx: PlayerCoreState) {
-  const { settings, queue, queueIndex, repeatMode, shuffleEnabled, shuffleBag, shuffleFuture, durationMs, currentTrack } = ctx
+  const { settings, queue, queueIndex, nextQueueOffset, repeatMode, shuffleEnabled, shuffleBag, shuffleFuture, durationMs, currentTrack } = ctx
 
   // URL 预热
   function playbackSourceSettings(): PlaybackSourceSettings {
@@ -50,7 +50,7 @@ export function createPlaybackPrefetch(ctx: PlayerCoreState) {
         if (shuffleBag.value.length > 0) return shuffleBag.value[0]
         return -1
       }
-      const nextIndex = queueIndex.value + 1
+      const nextIndex = queueIndex.value + nextQueueOffset.value
       if (nextIndex < queue.value.length) return nextIndex
       return repeatMode.value === 'all' ? 0 : -1
     })()

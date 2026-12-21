@@ -106,13 +106,6 @@ mod runtime {
         (version.major > 0).then_some(version)
     }
 
-    fn env_truthy(name: &str) -> bool {
-        matches!(
-            std::env::var(name).ok().as_deref(),
-            Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON")
-        )
-    }
-
     /// 在 WebView 创建前调用；重复调用返回首次结果。
     /// Call before any WebView is created; repeated calls return the first result.
     pub fn apply_skia_compositor_workaround() -> (Option<WebKitVersion>, SkiaCompositorDecision) {
@@ -121,7 +114,7 @@ mod runtime {
             let decision = decide_skia_compositor(
                 version,
                 std::env::var_os(SKIA_COMPOSITION_ENV).is_some(),
-                env_truthy(KEEP_SKIA_ENV),
+                crate::linux_graphics::env_truthy(KEEP_SKIA_ENV),
             );
             if decision == SkiaCompositorDecision::UseTextureMapper {
                 std::env::set_var(SKIA_COMPOSITION_ENV, "0");

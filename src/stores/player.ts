@@ -134,6 +134,7 @@ export const usePlayerStore = defineStore('player', () => {
   const queue = ref<TrackInfo[]>([])
   const queueIndex = ref(-1)
   const queueSelectionNeedsPlayback = ref(false)
+  const nextQueueOffset = ref<0 | 1>(1)
   const repeatMode = ref<RepeatMode>('off')
   const shuffleEnabled = ref(false)
   const shuffleBag = ref<number[]>([])
@@ -159,7 +160,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   const core: PlayerCoreState = {
     settings, isPlaying, currentTrack, positionMs, durationMs, queue, queueIndex, queueSelectionNeedsPlayback,
-    repeatMode, shuffleEnabled, shuffleBag, shuffleHistory, shuffleFuture, volume, isLoadingAudio, hasPlaybackSession,
+    nextQueueOffset, repeatMode, shuffleEnabled, shuffleBag, shuffleHistory, shuffleFuture, volume, isLoadingAudio, hasPlaybackSession,
   }
 
   // 睡眠定时器
@@ -230,7 +231,8 @@ export const usePlayerStore = defineStore('player', () => {
   const {
     next: nextLocal, previous: previousLocal, toggleShuffle: toggleShuffleOrder, pendingReplayIndex,
     addToQueueNext: insertQueueNext, discardSupersededReplay,
-    schedulePlaybackStartupWatchdog, resetPlaybackFailures, handlePlaybackFailure, recoverStalledPlayback,
+    schedulePlaybackStartupWatchdog, resetPlaybackFailures, confirmPlaybackProgress, handlePlaybackFailure,
+    recoverStalledPlayback,
   } = createQueueNavigation({
     ...core, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
     rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove, savePlayerState,
@@ -325,9 +327,14 @@ export const usePlayerStore = defineStore('player', () => {
     hasPendingSeek: () => pendingSeek !== null,
     isWithinSeekGuard: () => Date.now() < seekGuardUntil,
     isInterpolating: () => _interpIsPlaying,
-    _startInterpolationLoop, shouldAcceptPositionAfterSeek, normalizePositionAfterPause, commitBackendPosition,
+    _startInterpolationLoop, shouldAcceptPositionAfterSeek, normalizePositionAfterPause,
+    commitBackendPosition: (nextPositionMs, nextDurationMs) => {
+      confirmPlaybackProgress(nextPositionMs)
+      commitBackendPosition(nextPositionMs, nextDurationMs)
+    },
     maybeAutoSkipBiliVideoInterval, maybePersistProgress, recoverStalledPlayback, handleTrackEnded,
     resume, pause, togglePlayPause, next, previous, seekTo,
+    adoptVolume: level => adoptVolume(level),
   })
 
   function commitBackendPosition(nextPositionMs: number, nextDurationMs?: number, forceRendered = false) {
@@ -821,7 +828,7 @@ export const usePlayerStore = defineStore('player', () => {
       _startInterpolationLoop()
 
       // 重置连续失败计数
-      resetPlaybackFailures()
+      resetPlaybackFailures(track)
       if (playingPreviewClip) {
         useToastStore().show(i18n.global.t('player.playback_preview_only'), 'info')
       }
@@ -872,6 +879,8 @@ export const usePlayerStore = defineStore('player', () => {
       isPlayingFromDownload.value = false
       isPlayingFromCache.value = false
       hasPlaybackSession.value = false
+      // 后端装着的还是上一首（或什么都没有），再按播放要重新加载这首，不能直接继续
+      _needsReload = !!currentTrack.value
       // crossfade 失败时旧后端会话可能仍在出声（PCM ring 最多 4s 已解码帧），
       // 一律回查后端真实状态决定 isPlaying，而非武断置 false。原 `!trackCommitted`
       // 条件恒为 false（commitTrack 在 try 前已置位），使该恢复分支永为死代码（PB-05）
@@ -901,6 +910,7 @@ export const usePlayerStore = defineStore('player', () => {
   async function togglePlayPause(commandSource: PlaybackCommandSource = 'local') {
     const lan = lanTakeover()
     if (lan) { lan.toggle(); return }
+    if (blockedByListenTogether(commandSource)) return
     const mutation = currentAudioFileMutation()
     if (mutation) {
       markCommandSource(commandSource)
@@ -1219,14 +1229,16 @@ export const usePlayerStore = defineStore('player', () => {
     // 与 next(false) 的判断一致：随机播放的未播池耗尽时它会直接返回，不能当作还有下一首
     const canAdvance = shuffleEnabled.value
       ? shuffleFuture.value.length > 0 || shuffleBag.value.length > 0
-      : queueIndex.value < queue.value.length - 1 || hasPendingReplay
+      : queueIndex.value + nextQueueOffset.value < queue.value.length || hasPendingReplay
+    // 播放中清空队列后没有歌可循环，按顺序播放到底处理
+    const repeatsQueue = repeatMode.value === 'all' && queue.value.length > 0
     if (sleepTimerMode.value === 'end_of_track') {
       await pause('local_safety')
       cancelSleepTimer()
       return
     }
     if (sleepTimerMode.value === 'end_of_queue') {
-      if (!canAdvance && repeatMode.value !== 'all') {
+      if (!canAdvance && !repeatsQueue) {
         await pause('local_safety')
         cancelSleepTimer()
         return
@@ -1238,7 +1250,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (currentTrack.value) {
         await play(currentTrack.value, 'local_safety')
       }
-    } else if (repeatMode.value === 'all') {
+    } else if (repeatsQueue) {
       // 列表循环：强制推进到下一首（到末尾回到开头）
       await next(true, 'local_safety')
     } else {
@@ -1401,7 +1413,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   const {
-    setVolume, effectivePlaybackPitch,
+    setVolume, adoptVolume, effectivePlaybackPitch,
     audioEffects, audioEffectsOutputDevice, audioEffectsProfile, listeningTuning,
     updateAudioEffects, updateAudioEffectsProfile, updateAudioEffectsSound, setAudioEffectsPreset,
     setListeningTuning, resetListeningTuning, resetAudioEffectsSection, saveAudioEffectsPreset,

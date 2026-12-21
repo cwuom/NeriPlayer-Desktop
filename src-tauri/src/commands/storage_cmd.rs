@@ -92,13 +92,21 @@ fn webview_data_paths(app_cache_dir: Option<&Path>) -> Vec<PathBuf> {
     paths
 }
 
-/// 下载目录里未完成的 `.part` / `.reserve` 文件属于下载暂存，不是已下载的音乐
-fn is_download_staging_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .is_some_and(|extension| {
-            matches!(extension.to_ascii_lowercase().as_str(), "part" | "reserve")
+/// 下载目录里没下完的文件：`.tmp` 里的 `.part`，以及根目录里的 `.reserve` 占位。
+/// 只认这两处，用户可能把 ~/Downloads 设成下载目录，别处的 `.part` 是其它程序的
+fn download_staging_files(root: &Path) -> Vec<PathBuf> {
+    [(root.join(".tmp"), "part"), (root.to_path_buf(), "reserve")]
+        .into_iter()
+        .filter_map(|(folder, extension)| Some((fs::read_dir(folder).ok()?, extension)))
+        .flat_map(|(entries, extension)| {
+            entries.flatten().filter_map(move |entry| {
+                let path = entry.path();
+                (entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && path.extension().and_then(|value| value.to_str()) == Some(extension))
+                .then_some(path)
+            })
         })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,8 +124,7 @@ pub async fn get_storage_usage(
 ) -> AppResult<StorageUsageSummary> {
     let app_data_dir = app.path().app_data_dir().ok();
     let app_cache_dir = app.path().app_cache_dir().ok();
-    let default_download_dir = app_data_dir.as_ref().map(|dir| dir.join("downloads"));
-    let download_roots = download_roots(default_download_dir.as_deref(), download_dir.as_deref());
+    let download_roots = download_roots(default_download_dirs(&app), download_dir.as_deref());
     let media_root = media_cache::media_cache_root(&app);
 
     let playback_cache = media_root
@@ -330,7 +337,7 @@ pub async fn clear_storage_cache(
 
     let mut targets = Vec::new();
     if options.audio_cache {
-        targets.extend(playback_cache);
+        targets.extend(playback_cache.clone());
     }
     if options.image_cache {
         targets.extend(image_cache);
@@ -361,7 +368,11 @@ pub async fn clear_storage_cache(
             continue;
         }
         // 删不掉的条目（被占用、无权限）跳过继续，按实际释放的字节统计
-        let failed = clear_directory_contents(&target);
+        let failed = if playback_cache.as_ref() == Some(&target) {
+            media_cache::clear_cache_files(&target, &cache_in_use(&app))
+        } else {
+            clear_directory_contents(&target)
+        };
         let after = stats_for_path(&target, &[]);
         result.cleared_bytes = result
             .cleared_bytes
@@ -373,8 +384,7 @@ pub async fn clear_storage_cache(
     }
 
     if options.download_staging {
-        let default_download_dir = app_data_dir.as_ref().map(|dir| dir.join("downloads"));
-        for root in download_roots(default_download_dir.as_deref(), download_dir.as_deref()) {
+        for root in download_roots(default_download_dirs(&app), download_dir.as_deref()) {
             remove_download_staging_files(&root, &mut result);
         }
     }
@@ -480,16 +490,7 @@ async fn change_media_cache_dir(
             // 先切换再搬：搬移期间新缓存直接写进新目录
             media_cache::set_custom_root(&saved.media_cache_dir);
         }
-        // 正在播放的缓存不能搬走或删掉：本地会话 seek 时按原路径重开，远程流按原路径读写它的缓存条目
-        let in_use = {
-            let state = app.state::<crate::state::AppState>();
-            let player = state.player.lock();
-            media_cache::CacheInUse {
-                files: player.current_path.iter().map(PathBuf::from).collect(),
-                entries: player.current_cache_entry.iter().cloned().collect(),
-            }
-        };
-        let report = media_cache::relocate(&old_root, &new_root, existing, &in_use);
+        let report = media_cache::relocate(&old_root, &new_root, existing, &cache_in_use(&app));
         log::info!(
             target: "storage",
             "缓存目录已切换 moved={} bytes={} removed={} failed={}",
@@ -507,22 +508,24 @@ async fn change_media_cache_dir(
     .map_err(|error| AppError::Other(error.to_string()))?
 }
 
-fn remove_download_staging_files(path: &Path, result: &mut StorageClearResult) {
-    let Ok(entries) = fs::read_dir(path) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let child = entry.path();
-        if child.is_dir() {
-            remove_download_staging_files(&child, result);
-        } else if is_download_staging_file(&child) {
-            let size = fs::metadata(&child).map(|meta| meta.len()).unwrap_or(0);
-            if fs::remove_file(&child).is_ok() {
-                result.cleared_bytes = result.cleared_bytes.saturating_add(size);
-                result.deleted_files = result.deleted_files.saturating_add(1);
-            } else {
-                result.failed_count = result.failed_count.saturating_add(1);
-            }
+/// 正在播放的缓存不能搬走或删掉：本地会话 seek 时按原路径重开，远程流按原路径读写它的缓存条目
+fn cache_in_use(app: &AppHandle) -> media_cache::CacheInUse {
+    let state = app.state::<crate::state::AppState>();
+    let player = state.player.lock();
+    media_cache::CacheInUse {
+        files: player.current_path.iter().map(PathBuf::from).collect(),
+        entries: player.current_cache_entry.iter().cloned().collect(),
+    }
+}
+
+fn remove_download_staging_files(root: &Path, result: &mut StorageClearResult) {
+    for path in download_staging_files(root) {
+        let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if fs::remove_file(&path).is_ok() {
+            result.cleared_bytes = result.cleared_bytes.saturating_add(size);
+            result.deleted_files = result.deleted_files.saturating_add(1);
+        } else {
+            result.failed_count = result.failed_count.saturating_add(1);
         }
     }
 }
@@ -702,21 +705,26 @@ fn clear_directory_contents(path: &Path) -> u64 {
     failed
 }
 
-fn download_roots(default_root: Option<&Path>, custom_root: Option<&str>) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(root) = default_root {
-        roots.push(root.to_path_buf());
-    }
-    if let Some(custom) = custom_root.map(str::trim).filter(|value| !value.is_empty()) {
-        let path = PathBuf::from(custom);
-        if !roots
-            .iter()
-            .any(|root| canonical_key(root) == canonical_key(&path))
-        {
-            roots.push(path);
-        }
-    }
-    roots
+/// 默认下载目录，以及旧版本用过的应用数据目录
+fn default_download_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    use super::download_cmd::{default_downloads_dir, legacy_downloads_dir};
+    [default_downloads_dir(app), legacy_downloads_dir(app)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn download_roots(default_roots: Vec<PathBuf>, custom_root: Option<&str>) -> Vec<PathBuf> {
+    let custom = custom_root
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let mut seen = HashSet::new();
+    default_roots
+        .into_iter()
+        .chain(custom)
+        .filter(|root| seen.insert(canonical_key(root)))
+        .collect()
 }
 
 #[derive(Default)]
@@ -728,17 +736,33 @@ struct DownloadStats {
 
 fn scan_download_roots(roots: &[PathBuf]) -> DownloadStats {
     let mut total = DownloadStats::default();
+    let staging: HashSet<PathBuf> = roots
+        .iter()
+        .flat_map(|root| download_staging_files(root))
+        .collect();
+    for path in &staging {
+        total.staging += stats_for_path(path, &[]);
+    }
     for root in roots {
-        scan_download_path(root, &mut total);
+        // 默认目录可能就在自定义目录里（~/Music/NeriPlayer 与 ~/Music），只从外层数一遍
+        let nested = roots
+            .iter()
+            .any(|other| other != root && is_excluded(root, std::slice::from_ref(other)));
+        if !nested {
+            scan_download_path(root, &staging, &mut total);
+        }
     }
     total
 }
 
-fn scan_download_path(path: &Path, stats: &mut DownloadStats) {
+fn scan_download_path(path: &Path, staging: &HashSet<PathBuf>, stats: &mut DownloadStats) {
     if !path.exists() {
         return;
     }
     if path.is_file() {
+        if staging.contains(path) {
+            return;
+        }
         let file_stats = FileStats {
             size_bytes: fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
             file_count: 1,
@@ -747,9 +771,7 @@ fn scan_download_path(path: &Path, stats: &mut DownloadStats) {
             .extension()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if is_download_staging_file(path) {
-            stats.staging += file_stats;
-        } else if matches!(extension.to_ascii_lowercase().as_str(), "lrc" | "tlrc") {
+        if matches!(extension.to_ascii_lowercase().as_str(), "lrc" | "tlrc") {
             stats.lyrics += file_stats;
         } else if path.file_name().and_then(|value| value.to_str()) != Some("manifest.json") {
             stats.music += file_stats;
@@ -760,7 +782,7 @@ fn scan_download_path(path: &Path, stats: &mut DownloadStats) {
         return;
     };
     for entry in entries.flatten() {
-        scan_download_path(&entry.path(), stats);
+        scan_download_path(&entry.path(), staging, stats);
     }
 }
 
@@ -872,7 +894,8 @@ mod tests {
     fn unfinished_download_files_count_as_staging() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("song.flac"), vec![0; 300]).unwrap();
-        fs::write(root.path().join("song.flac.part"), vec![0; 200]).unwrap();
+        fs::create_dir(root.path().join(".tmp")).unwrap();
+        fs::write(root.path().join(".tmp/song.flac.part"), vec![0; 200]).unwrap();
         fs::write(root.path().join("next.mp3.reserve"), vec![0; 50]).unwrap();
         fs::write(root.path().join("song.lrc"), vec![0; 7]).unwrap();
         let stats = scan_download_roots(&[root.path().to_path_buf()]);
@@ -889,6 +912,59 @@ mod tests {
         remove_download_staging_files(root.path(), &mut result);
         assert_eq!(result.cleared_bytes, 250);
         assert!(root.path().join("song.flac").exists());
-        assert!(!root.path().join("song.flac.part").exists());
+        assert!(!root.path().join(".tmp/song.flac.part").exists());
+        assert!(!root.path().join("next.mp3.reserve").exists());
+    }
+
+    /// 回归：下载目录设成 ~/Downloads 时，清理下载暂存会删掉浏览器没下完的文件，
+    /// 还会顺着软链接删到下载目录外面
+    #[test]
+    fn clearing_staging_leaves_partial_files_of_other_programs() {
+        let root = tempfile::tempdir().unwrap();
+        let firefox = root.path().join("distro.iso.part");
+        let nested = root.path().join("videos/clip.mp4.part");
+        fs::create_dir(root.path().join("videos")).unwrap();
+        fs::write(&firefox, b"paused").unwrap();
+        fs::write(&nested, b"paused").unwrap();
+        #[cfg(unix)]
+        let (_outside, linked) = {
+            let outside = tempfile::tempdir().unwrap();
+            let linked = outside.path().join("other.part");
+            fs::write(&linked, b"other").unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+            (outside, linked)
+        };
+
+        let mut result = StorageClearResult {
+            cleared_bytes: 0,
+            deleted_files: 0,
+            failed_count: 0,
+        };
+        remove_download_staging_files(root.path(), &mut result);
+
+        assert_eq!(result.deleted_files, 0);
+        assert!(firefox.is_file() && nested.is_file());
+        #[cfg(unix)]
+        assert!(linked.is_file());
+        let stats = scan_download_roots(&[root.path().to_path_buf()]);
+        assert_eq!(stats.staging.file_count, 0);
+    }
+
+    #[test]
+    fn nested_and_repeated_download_folders_are_counted_once() {
+        let music = tempfile::tempdir().unwrap();
+        let default = music.path().join("NeriPlayer");
+        fs::create_dir_all(default.join(".tmp")).unwrap();
+        fs::write(default.join("song.flac"), vec![0; 300]).unwrap();
+        fs::write(default.join(".tmp/next.flac.part"), vec![0; 20]).unwrap();
+
+        let roots = download_roots(
+            vec![default.clone(), default.clone()],
+            music.path().to_str(),
+        );
+        assert_eq!(roots, [default, music.path().to_path_buf()]);
+        let stats = scan_download_roots(&roots);
+        assert_eq!(stats.music.size_bytes, 300);
+        assert_eq!(stats.staging.size_bytes, 20);
     }
 }

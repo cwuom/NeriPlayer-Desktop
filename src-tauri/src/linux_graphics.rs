@@ -107,7 +107,8 @@ pub fn nvidia_proprietary_driver_loaded() -> bool {
         || Path::new("/sys/module/nvidia").exists()
 }
 
-fn env_truthy(name: &str) -> bool {
+/// 开关类环境变量是否打开；图形相关的几处规避共用
+pub(crate) fn env_truthy(name: &str) -> bool {
     matches!(
         std::env::var(name).ok().as_deref(),
         Some("1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON")

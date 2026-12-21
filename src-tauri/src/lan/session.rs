@@ -448,6 +448,10 @@ impl Session {
             self.host_ticks = 0;
             if let Some(host) = self.host.as_mut() {
                 host.tick();
+                // 换 Wi-Fi 或插拔网线后地址会变，界面要给出现在能连上的；断网期间保留原地址
+                if let Some(address) = neri_lanltw::net::host_address() {
+                    self.ui.address = address;
+                }
             }
         }
     }

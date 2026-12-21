@@ -723,13 +723,18 @@ pub async fn export_config(
 ) -> AppResult<Value> {
     let include_login_state = include_login_state.unwrap_or(false);
     let auth = include_login_state.then(|| state.auth.lock().clone());
-    let preferences = load_sync_preferences(&app);
-    let github = include_login_state.then(|| {
-        let mut github = load_github_config(&app);
+    let preferences = load_sync_preferences(&app)?;
+    // 凭据读不出来时直接报错，不能导出一份悄悄少了凭据的备份
+    let (github, webdav) = if include_login_state {
+        let mut github = load_github_config(&app)?;
         github.history_update_mode = preferences.history_update_mode.clone();
-        ConfigGitHubSync::from(&github)
-    });
-    let webdav = include_login_state.then(|| ConfigWebDavSync::from(&load_webdav_config(&app)));
+        (
+            Some(ConfigGitHubSync::from(&github)),
+            Some(ConfigWebDavSync::from(&load_webdav_config(&app)?)),
+        )
+    } else {
+        (None, None)
+    };
     let config = DesktopConfigFile {
         kind: CONFIG_FILE_KIND.into(),
         format_version: CONFIG_FILE_VERSION,
@@ -950,7 +955,7 @@ pub async fn import_config(
         }
         if generations.is_current(github_request) {
             if let Some(github) = imported.github_sync {
-                let current = load_github_config_unlocked(&app);
+                let current = load_github_settings_unlocked(&app).unwrap_or_default();
                 let github = github_connection_preferences(
                     github_preferences,
                     generations.github_preferences,
@@ -962,7 +967,7 @@ pub async fn import_config(
         }
         if generations.is_current(webdav_request) {
             if let Some(webdav) = imported.webdav_sync {
-                let current = load_webdav_config_unlocked(&app);
+                let current = load_webdav_settings_unlocked(&app).unwrap_or_default();
                 let webdav = webdav_connection_preferences(
                     webdav_preferences,
                     generations.webdav_preferences,

@@ -1004,16 +1004,11 @@ impl NeteaseClient {
         .await
     }
 
-    /// 获取用户歌单列表
-    pub async fn get_user_playlists(&self, uid: u64, limit: u32, offset: u32) -> AppResult<Value> {
+    /// 获取用户自建和收藏的全部歌单
+    pub async fn get_user_playlists(&self, uid: u64) -> AppResult<Value> {
         self.weapi_post(
             &format!("{}/weapi/user/playlist", BASE_URL),
-            &json!({
-                "uid": uid.to_string(),
-                "offset": offset.to_string(),
-                "limit": limit.to_string(),
-                "includeVideo": "true"
-            }),
+            &user_playlist_params(uid),
         )
         .await
     }
@@ -1278,7 +1273,7 @@ impl NeteaseClient {
 
     /// 「我喜欢的音乐」歌单 id，心动模式请求必须带真实 id，不能用 0 占位
     pub async fn get_liked_playlist(&self, uid: u64) -> AppResult<super::playmode::LikedPlaylist> {
-        let body = self.get_user_playlists(uid, 1000, 0).await?;
+        let body = self.get_user_playlists(uid).await?;
         Ok(super::playmode::parse_liked_playlist(&body, uid))
     }
 
@@ -1321,6 +1316,18 @@ impl NeteaseClient {
             )
             .await
     }
+}
+
+/// 一次取完，不翻页：歌单多的用户，后面收藏的歌单不能被截掉
+const USER_PLAYLIST_LIMIT: u32 = 1000;
+
+fn user_playlist_params(uid: u64) -> Value {
+    json!({
+        "uid": uid.to_string(),
+        "offset": "0",
+        "limit": USER_PLAYLIST_LIMIT.to_string(),
+        "includeVideo": "true"
+    })
 }
 
 /// 与 api-enhanced 的 like 模块和 Android buildSongLikeParams 一致：like 是 JSON 布尔值
@@ -1589,13 +1596,21 @@ fn cookie_header_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_song_url_response, song_like_params, NeteaseClient, NeteasePlaybackUnavailableReason,
-        SONG_LIKE_PATH,
+        parse_song_url_response, song_like_params, user_playlist_params, NeteaseClient,
+        NeteasePlaybackUnavailableReason, SONG_LIKE_PATH,
     };
     use crate::api::transport::FallbackHttp;
     use reqwest::cookie::Jar;
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn user_playlists_are_requested_in_one_large_page() {
+        assert_eq!(
+            user_playlist_params(42),
+            json!({ "uid": "42", "offset": "0", "limit": "1000", "includeVideo": "true" })
+        );
+    }
 
     #[test]
     fn weapi_csrf_uses_latest_value_from_shared_cookie_jar() {

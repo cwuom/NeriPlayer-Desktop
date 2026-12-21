@@ -212,16 +212,13 @@ impl RemoteAudioCache {
         Ok(path)
     }
 
-    pub fn publish_complete_bytes(&self, bytes: &[u8]) -> AppResult<PathBuf> {
-        self.prepare(bytes.len() as u64)
-            .map_err(|err| AppError::Other(err.to_string()))?;
-        self.write_range(0, bytes)
-            .map_err(|err| AppError::Other(err.to_string()))?;
-        self.mark_ready()
-            .map_err(|err| AppError::Other(err.to_string()))?;
-        self.published_path()
-            .map_err(|err| AppError::Other(err.to_string()))?
-            .ok_or_else(|| AppError::Other("cache publish produced no readable file".into()))
+    /// 内容不对（长度、校验和不符，或解不出声音）时是 InvalidData，其余是磁盘问题
+    pub fn publish_complete_bytes(&self, bytes: &[u8]) -> io::Result<PathBuf> {
+        self.prepare(bytes.len() as u64)?;
+        self.write_range(0, bytes)?;
+        self.mark_ready()?;
+        self.published_path()?
+            .ok_or_else(|| io::Error::other("cache publish produced no readable file"))
     }
 
     pub fn prepare_sequential_write(&self, total_len: u64) -> AppResult<PathBuf> {
@@ -357,15 +354,20 @@ impl RemoteAudioCache {
                 ),
             ));
         }
-        std::fs::rename(&staging_path, &final_path)?;
+        {
+            // 改名和换路径在同一把锁里：读的人打不开暂存文件时，再查一次就一定拿得到新路径
+            let mut published = self
+                .published_path
+                .lock()
+                .map_err(|_| io::Error::other("published cache path lock poisoned"))?;
+            std::fs::rename(&staging_path, &final_path)?;
+            *published = Some(final_path.clone());
+        }
         sync_parent_directory(&final_path)?;
         let final_modified = std::fs::metadata(&final_path)
             .and_then(|metadata| metadata.modified())
             .ok();
         remember_validated_audio_cache(&final_path, final_modified, &validated);
-        if let Ok(mut published) = self.published_path.lock() {
-            *published = Some(final_path.clone());
-        }
 
         let marker = format_cache_marker(
             validated.content_length,
@@ -620,7 +622,12 @@ pub(super) fn remember_validated_audio_cache(
 }
 
 fn validate_audio_file(path: &Path, expected_duration_ms: Option<u64>) -> Result<(), String> {
-    let decoder = SymphoniaAudioDecoder::new_file(path)?;
+    // 与播放同一套后端：Opus、E-AC-3 这类只有 FFmpeg 能解的也算有效
+    let mut decoder = crate::player::open_file_decoder(path)?;
+    // FFmpeg 只凭文件头就能打开，得真解出声音才算数
+    if decoder.next().is_none() {
+        return Err("cache file contains no decodable audio".into());
+    }
     let actual_duration_ms = decoder
         .total_duration()
         .map(|duration| duration.as_millis() as u64)
@@ -725,9 +732,11 @@ fn prune_disk_cache(root: &PathBuf, max_cache_bytes: u64, keep_digest: &str) {
     }
 }
 
-/// 按上限裁剪整个音频缓存（启动时、调小缓存上限后调用；平时只在新文件发布时裁剪）
-pub fn prune_remote_audio_cache(root: &Path, max_cache_bytes: u64) {
-    prune_disk_cache(&root.to_path_buf(), max_cache_bytes, "");
+/// 按上限裁剪整个音频缓存（启动时、调小缓存上限后调用；平时只在新文件发布时裁剪）。
+/// `playing` 是正在播放的缓存文件或条目：拖动进度时会按原路径重开，不能删
+pub fn prune_remote_audio_cache(root: &Path, max_cache_bytes: u64, playing: Option<&Path>) {
+    let keep_digest = playing.and_then(cache_file_digest).unwrap_or_default();
+    prune_disk_cache(&root.to_path_buf(), max_cache_bytes, keep_digest);
 }
 
 fn collect_disk_cache_files(
@@ -847,6 +856,13 @@ pub(super) fn write_disk_range(inner: &RemoteAudioInner, start: u64, data: &[u8]
     };
     if cache.write_range(start, data).is_ok() {
         record_disk_range(inner, start, data.len() as u64);
+    }
+}
+
+/// 磁盘副本读不出来（文件被清掉、盘被拔走）：登记全部作废，之后按没下载过重新拉
+pub(super) fn forget_disk_ranges(inner: &RemoteAudioInner) {
+    if let Ok(mut ranges) = inner.disk_ranges.lock() {
+        ranges.clear();
     }
 }
 
@@ -1032,17 +1048,18 @@ pub(super) fn trim_cache(
         return;
     }
 
-    // 先丢离读头最远且未受保护（非头/尾 moov）的块
+    // 从末尾往前丢：离读头最远且未受保护（非头/尾 moov）的块排最后
     cache.sort_by_key(|segment| {
         let protected = segment_is_protected(inner, segment);
-        (protected, segment_distance(segment, current_pos))
+        (!protected, segment_distance(segment, current_pos))
     });
     while total > REMOTE_MAX_CACHE_BYTES {
         let Some(segment) = cache.pop() else {
             break;
         };
-        // 只剩保护块时停止，避免把 moov 裁掉导致 seek 重开 demuxer 扫全文件
-        if segment_is_protected(inner, &segment) {
+        // 只剩保护块和读头所在的块时停止：裁掉 moov 会让 seek 重开 demuxer 扫全文件，
+        // 裁掉读头所在的块会让正在等它的读落空
+        if segment_is_protected(inner, &segment) || segment_distance(&segment, current_pos) == 0 {
             cache.push(segment);
             break;
         }

@@ -27,8 +27,8 @@ use super::{
     replenish_prefetch_window, request_timeout_for, reuse_validated_audio_cache,
     splice_skip_retryable, throughput_sample_bps, CacheMarker, CachedRange, CachedSegment,
     HttpByteRange, InflightFetch, PrefetchWindow, RemoteAccessMode, RemoteAudioCache,
-    RemoteAudioInner, RemoteAudioSource, RemoteReadCancellation, RemoteSeekIndex, SeekIndexEntry,
-    SymphoniaAudioDecoder, ValidatedCacheFile, REMOTE_PREFETCH_CONCURRENCY,
+    RemoteAudioInner, RemoteAudioSource, RemoteAudioView, RemoteReadCancellation, RemoteSeekIndex,
+    SeekIndexEntry, SymphoniaAudioDecoder, ValidatedCacheFile, REMOTE_PREFETCH_CONCURRENCY,
     REMOTE_PREFETCH_FALLBACK_LOW_WATER_BYTES, REMOTE_PREFETCH_FALLBACK_TARGET_BYTES,
     REMOTE_PREFETCH_MAX_CONCURRENCY,
 };
@@ -41,6 +41,17 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use symphonia::core::units::{Time, TimeBase};
+
+fn view(inner: RemoteAudioInner) -> Arc<RemoteAudioView> {
+    RemoteAudioView::new(Arc::new(inner), false)
+}
+
+fn place_body(source: &RemoteAudioSource, sequential: bool, origin: u64) {
+    let view = &source.inner;
+    view.demuxer_open_sequential
+        .store(sequential, Ordering::Release);
+    view.virtual_body_origin.store(origin, Ordering::Release);
+}
 
 fn silent_flac_24bit_stereo() -> Vec<u8> {
     use symphonia::core::checksum::{Crc16Ansi, Crc8Ccitt};
@@ -721,8 +732,6 @@ fn a_claimed_prefetch_block_is_not_claimed_again() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -771,8 +780,6 @@ fn demand_read_waits_for_matching_prefetch_instead_of_downloading_twice() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -794,7 +801,7 @@ fn demand_read_waits_for_matching_prefetch_instead_of_downloading_twice() {
         release_prefetch_start(&producer_inner, 0, &inflight_entry);
     });
     let mut source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -836,8 +843,6 @@ fn demand_read_shares_inflight_range_covering_its_offset() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -859,7 +864,7 @@ fn demand_read_shares_inflight_range_covering_its_offset() {
         release_prefetch_start(&producer_inner, 0, &inflight_entry);
     });
     let mut source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 512,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -903,8 +908,6 @@ fn epoch_invalidation_releases_inflight_waiters_immediately() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -927,7 +930,7 @@ fn epoch_invalidation_releases_inflight_waiters_immediately() {
         super::invalidate_prefetch_epoch(&invalidator_inner);
     });
     let mut source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -976,8 +979,6 @@ fn claim_rejects_offset_covered_by_inflight_range() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -1136,8 +1137,6 @@ fn superseded_remote_source_cancels_before_network_or_cache_io() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -1147,7 +1146,7 @@ fn superseded_remote_source_cancels_before_network_or_cache_io() {
     });
     playback_generation.store(2, std::sync::atomic::Ordering::Release);
     let mut source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -1186,8 +1185,6 @@ fn stopped_session_cancels_remote_read_without_changing_track_generation() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -1196,7 +1193,7 @@ fn stopped_session_cancels_remote_read_without_changing_track_generation() {
         expected_generation: 1,
     });
     let mut source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: Some(RemoteReadCancellation::new(
@@ -1222,7 +1219,7 @@ fn fragmented_mp4_starts_progressively_and_promotes_for_seek() {
     ));
 
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://cdn.example/audio/track.m4s".into(),
             referer: "https://example.com".into(),
@@ -1244,8 +1241,6 @@ fn fragmented_mp4_starts_progressively_and_promotes_for_seek() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1263,7 +1258,7 @@ fn fragmented_mp4_starts_progressively_and_promotes_for_seek() {
     let seekable = source.seekable_clone();
     // demuxer open 阶段隐藏 seekable，避免扫 mdat
     assert!(!symphonia::core::io::MediaSource::is_seekable(&seekable));
-    assert!(source
+    assert!(seekable
         .inner
         .demuxer_open_sequential
         .load(std::sync::atomic::Ordering::Acquire));
@@ -1278,7 +1273,7 @@ fn fragmented_mp4_starts_progressively_and_promotes_for_seek() {
 #[test]
 fn long_form_progressive_promotes_to_standard_seekable() {
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://cdn.example/audio/long.m4a".into(),
             referer: "https://example.com".into(),
@@ -1300,8 +1295,6 @@ fn long_form_progressive_promotes_to_standard_seekable() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1321,7 +1314,7 @@ fn long_form_progressive_promotes_to_standard_seekable() {
     assert_eq!(seekable.access_mode, RemoteAccessMode::StandardSeekable);
     // demuxer open 阶段隐藏 seekable，finish 后才对 demuxer 暴露
     assert!(!symphonia::core::io::MediaSource::is_seekable(&seekable));
-    assert!(source
+    assert!(seekable
         .inner
         .demuxer_open_sequential
         .load(std::sync::atomic::Ordering::Acquire));
@@ -1364,7 +1357,7 @@ fn long_form_prefers_virtual_body_before_and_after_promote() {
         exact_times: true,
     };
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://cdn.example/audio/long.m4a".into(),
             referer: "https://example.com".into(),
@@ -1386,8 +1379,6 @@ fn long_form_prefers_virtual_body_before_and_after_promote() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(Some(index)),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1410,7 +1401,7 @@ fn long_form_prefers_virtual_body_before_and_after_promote() {
 #[test]
 fn virtual_body_media_source_seekable_after_open_only() {
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://cdn.example/audio/long.m4a".into(),
             referer: "https://example.com".into(),
@@ -1432,8 +1423,6 @@ fn virtual_body_media_source_seekable_after_open_only() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(true),
-            virtual_body_origin: AtomicU64::new(5_000),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1445,6 +1434,7 @@ fn virtual_body_media_source_seekable_after_open_only() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, true, 5_000);
 
     assert!(!symphonia::core::io::MediaSource::is_seekable(&source));
     assert!(symphonia::core::io::MediaSource::byte_len(&source).is_none());
@@ -1491,7 +1481,7 @@ fn fragmented_mp4_is_sniffed_from_sidx_moof_and_mvex() {
 #[test]
 fn sniffed_fragments_must_not_enable_virtual_body_seek() {
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://rr1---sn-x.googlevideo.com/videoplayback?itag=140".into(),
             referer: "https://www.youtube.com".into(),
@@ -1514,8 +1504,6 @@ fn sniffed_fragments_must_not_enable_virtual_body_seek() {
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
             // open 阶段顺序读，避免 symphonia 顺着 moof 链扫完整个文件
-            demuxer_open_sequential: AtomicBool::new(true),
-            virtual_body_origin: AtomicU64::new(0),
             // 嗅探路径不建索引，交给 symphonia 原生 sidx 定位
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
@@ -1528,6 +1516,7 @@ fn sniffed_fragments_must_not_enable_virtual_body_seek() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, true, 0);
 
     // 打开阶段对 demuxer 隐藏 seekable / byte_len，否则会扫全文件
     assert!(!symphonia::core::io::MediaSource::is_seekable(&source));
@@ -1563,7 +1552,7 @@ fn fragmented_streams_seek_through_the_virtual_body() {
         RemoteAccessMode::LongFormProgressive,
     ] {
         let source = RemoteAudioSource {
-            inner: Arc::new(RemoteAudioInner {
+            inner: view(RemoteAudioInner {
                 client: reqwest::Client::new(),
                 url: "https://rr5---sn-x.googlevideo.com/videoplayback?itag=140".into(),
                 referer: "https://www.youtube.com".into(),
@@ -1585,8 +1574,6 @@ fn fragmented_streams_seek_through_the_virtual_body() {
                 prefetch_epoch: AtomicU64::new(0),
                 prefetch_lanes: Mutex::default(),
                 remote_forbidden: AtomicBool::new(false),
-                demuxer_open_sequential: AtomicBool::new(true),
-                virtual_body_origin: AtomicU64::new(0),
                 seek_index: Mutex::new(Some(RemoteSeekIndex {
                     duration_ms: 8_352_000,
                     entries: vec![
@@ -1611,6 +1598,7 @@ fn fragmented_streams_seek_through_the_virtual_body() {
             access_mode: mode,
             read_cancellation: None,
         };
+        place_body(&source, true, 0);
 
         let seekable = source.seekable_clone();
         assert!(
@@ -1713,7 +1701,7 @@ fn yt_virtual_body_end_to_end_decodes_real_bytes() {
     let mid = std::fs::read(format!("{dir}/yt-mid.bin")).expect("yt-mid.bin");
 
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://example.invalid/videoplayback".into(),
             referer: String::new(),
@@ -1744,8 +1732,6 @@ fn yt_virtual_body_end_to_end_decodes_real_bytes() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(true),
-            virtual_body_origin: AtomicU64::new(25_212_301),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1757,6 +1743,7 @@ fn yt_virtual_body_end_to_end_decodes_real_bytes() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, true, 25_212_301);
 
     let decoder = SymphoniaAudioDecoder::new_remote_virtual(source, true)
         .expect("virtual body open should succeed");
@@ -1788,7 +1775,7 @@ fn reads_never_cross_the_virtual_body_boundary() {
         data: vec![b'B'; 262_144],
     };
     let mut source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://example.invalid/audio.m4a".into(),
             referer: String::new(),
@@ -1810,8 +1797,6 @@ fn reads_never_cross_the_virtual_body_boundary() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(true),
-            virtual_body_origin: AtomicU64::new(ORIGIN),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1823,6 +1808,7 @@ fn reads_never_cross_the_virtual_body_boundary() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, true, ORIGIN);
 
     // 一次性请求 8KB，跨过 header_end：前 5831 字节必须是 'H'，之后必须是 'B'
     let mut out = vec![0_u8; 8_192];
@@ -1846,7 +1832,7 @@ fn reads_never_cross_the_virtual_body_boundary() {
 #[test]
 fn virtual_body_reports_the_full_remaining_length() {
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://rr5---sn-x.googlevideo.com/videoplayback".into(),
             referer: String::new(),
@@ -1868,8 +1854,6 @@ fn virtual_body_reports_the_full_remaining_length() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(57_047_830),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1881,6 +1865,7 @@ fn virtual_body_reports_the_full_remaining_length() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, false, 57_047_830);
 
     // 逻辑长度 = 头部 + 从落点到文件尾，而不是「已经拉下来的那一段」
     let expected = 10_799 + (135_169_876 - 57_047_830);
@@ -1938,6 +1923,33 @@ fn detect_mp4_header_end_finds_mdat() {
     assert_eq!(super::detect_mp4_header_end(&data), Some(24));
 }
 
+/// 首包可能断在 64 位长度中间，长度本身也可能是坏的：都不能越界
+#[test]
+fn truncated_or_bogus_large_atom_sizes_are_not_read_past_the_buffer() {
+    let mut head = mp4_box(b"ftyp", b"isomiso2");
+    head.extend_from_slice(&1u32.to_be_bytes());
+    head.extend_from_slice(b"mdat");
+    head.extend_from_slice(&[0; 4]);
+    assert!(!super::detect_fragmented_mp4(&head));
+
+    let large = |kind: &[u8; 4], size: u64| {
+        let mut data = mp4_box(b"ftyp", b"isomiso2");
+        data.extend_from_slice(&1u32.to_be_bytes());
+        data.extend_from_slice(kind);
+        data.extend_from_slice(&size.to_be_bytes());
+        data.extend_from_slice(&[0; 64]);
+        data
+    };
+    for size in [0, 8, 15, u64::MAX - 7, u64::MAX] {
+        let sidx = large(b"sidx", size);
+        assert!(super::parse_sidx_from_bytes(&sidx, 0, 0, 1_000).is_none());
+        let free = large(b"free", size);
+        assert!(!super::detect_fragmented_mp4(&free));
+        assert_eq!(super::detect_mp4_header_end(&free), None);
+        assert_eq!(super::find_moof_offset_near(&free, 0, 64), None);
+    }
+}
+
 #[test]
 fn find_moof_offset_near_snaps_past_garbage_prefix() {
     // 12 字节垃圾 + moof(size=32)
@@ -1953,7 +1965,7 @@ fn find_moof_offset_near_snaps_past_garbage_prefix() {
 #[test]
 fn virtual_body_maps_logical_header_and_body() {
     let source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://cdn.example/audio/long.m4a".into(),
             referer: "https://example.com".into(),
@@ -1975,8 +1987,6 @@ fn virtual_body_maps_logical_header_and_body() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(5_000),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -1988,6 +1998,7 @@ fn virtual_body_maps_logical_header_and_body() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, false, 5_000);
 
     assert_eq!(source.map_logical_to_physical(0), 0);
     assert_eq!(source.map_logical_to_physical(99), 99);
@@ -2005,7 +2016,7 @@ fn virtual_body_normalizes_absolute_sample_seeks() {
     use std::io::{Seek, SeekFrom};
     // 对齐真实长视频：header=10799, body_origin≈55MB, total≈135MB
     let mut source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://cdn.example/audio/long.m4a".into(),
             referer: "https://example.com".into(),
@@ -2027,8 +2038,6 @@ fn virtual_body_normalizes_absolute_sample_seeks() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(54_947_352),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -2040,6 +2049,7 @@ fn virtual_body_normalizes_absolute_sample_seeks() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, false, 54_947_352);
 
     // 相对样本：逻辑 header_end → 物理 origin
     assert_eq!(source.map_logical_to_physical(10_799), 54_947_352);
@@ -2085,7 +2095,7 @@ fn estimate_segment_start_snaps_to_entry_boundary() {
 fn virtual_body_seek_uses_logical_sample_offsets() {
     use std::io::{Seek, SeekFrom};
     let mut source = RemoteAudioSource {
-        inner: Arc::new(RemoteAudioInner {
+        inner: view(RemoteAudioInner {
             client: reqwest::Client::new(),
             url: "https://cdn.example/audio/long.m4a".into(),
             referer: "https://example.com".into(),
@@ -2107,8 +2117,6 @@ fn virtual_body_seek_uses_logical_sample_offsets() {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(5_000),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(0),
             range_block_cap: AtomicU64::new(0),
@@ -2120,6 +2128,7 @@ fn virtual_body_seek_uses_logical_sample_offsets() {
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
     };
+    place_body(&source, false, 5_000);
 
     // sample Seek 用逻辑坐标；映射到物理 body
     assert_eq!(source.seek(SeekFrom::Start(100)).unwrap(), 100);
@@ -2227,7 +2236,7 @@ fn virtual_body_seek_to_end_decodes_the_last_fragment_to_eof() {
     });
     assert!(super::build_seek_index_from_head(&inner, duration_ms));
     let source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -2305,7 +2314,7 @@ fn remote_decoder_source_marks_only_an_actual_eof_and_clears_it_on_seek() {
     });
     let eof = Arc::new(AtomicBool::new(false));
     let source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -2400,8 +2409,6 @@ fn invalidate_prefetch_epoch_clears_in_flight_and_allows_reclaim() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -2457,8 +2464,6 @@ fn trim_cache_keeps_protected_tail_segments() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -3115,8 +3120,6 @@ fn demand_fetch_retries_transient_failures_with_halved_blocks() {
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -3125,7 +3128,7 @@ fn demand_fetch_retries_transient_failures_with_halved_blocks() {
         expected_generation: 1,
     });
     let mut source = RemoteAudioSource {
-        inner: Arc::clone(&inner),
+        inner: RemoteAudioView::new(Arc::clone(&inner), false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -3172,7 +3175,7 @@ fn demand_only_inner(
 
 fn demand_source(inner: &Arc<RemoteAudioInner>) -> RemoteAudioSource {
     RemoteAudioSource {
-        inner: Arc::clone(inner),
+        inner: RemoteAudioView::new(Arc::clone(inner), false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -3398,8 +3401,6 @@ pub(super) fn forbidden_test_inner(url: String, total_len: u64) -> Arc<RemoteAud
         prefetch_epoch: AtomicU64::new(0),
         prefetch_lanes: Mutex::default(),
         remote_forbidden: AtomicBool::new(false),
-        demuxer_open_sequential: AtomicBool::new(false),
-        virtual_body_origin: AtomicU64::new(0),
         seek_index: Mutex::new(None),
         throughput_ewma_bps: AtomicU64::new(0),
         range_block_cap: AtomicU64::new(0),
@@ -3426,7 +3427,7 @@ fn range_403_marks_only_its_own_playback_generation_as_forbidden() {
     let inner = Arc::new(inner);
     assert!(!forbidden_in_generation(generation));
     let mut source = RemoteAudioSource {
-        inner,
+        inner: RemoteAudioView::new(inner, false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -3453,7 +3454,7 @@ fn range_401_stops_the_source_without_marking_the_link_forbidden() {
     inner.expected_generation = generation;
     let inner = Arc::new(inner);
     let mut source = RemoteAudioSource {
-        inner: Arc::clone(&inner),
+        inner: RemoteAudioView::new(Arc::clone(&inner), false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -3537,7 +3538,7 @@ fn range_403_fails_fast_without_retry_and_disables_prefetch() {
     let (url, requests) = spawn_forbidden_range_server(Arc::clone(&body), 0);
     let inner = forbidden_test_inner(url, total_len);
     let mut source = RemoteAudioSource {
-        inner: Arc::clone(&inner),
+        inner: RemoteAudioView::new(Arc::clone(&inner), false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -3584,7 +3585,7 @@ fn virtual_body_probe_403_aborts_seek_configuration() {
         exact_times: true,
     });
     let source = RemoteAudioSource {
-        inner: Arc::clone(&inner),
+        inner: RemoteAudioView::new(Arc::clone(&inner), false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -3597,7 +3598,7 @@ fn virtual_body_probe_403_aborts_seek_configuration() {
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     // 探测只打一发请求，配置未生效（不会留下半配置的虚拟 body）
     assert_eq!(requests.lock().expect("requests lock").len(), 1);
-    assert_eq!(inner.virtual_body_origin.load(Ordering::Acquire), 0);
+    assert_eq!(source.inner.virtual_body_origin.load(Ordering::Acquire), 0);
     assert!(inner.remote_forbidden.load(Ordering::Acquire));
 }
 
@@ -3765,7 +3766,7 @@ fn bili_virtual_body_seek_starts_exactly_at_the_target() {
         "B 站 fMP4 首包带 sidx"
     );
     let source = RemoteAudioSource {
-        inner: Arc::clone(&inner),
+        inner: RemoteAudioView::new(Arc::clone(&inner), false),
         pos: 0,
         access_mode: RemoteAccessMode::StandardSeekable,
         read_cancellation: None,
@@ -3828,7 +3829,7 @@ fn fragmented_progressive_builds_index_and_prefers_virtual_body() {
     inner.header_end.store(64, Ordering::Release);
 
     let source = RemoteAudioSource {
-        inner: Arc::clone(&inner),
+        inner: RemoteAudioView::new(Arc::clone(&inner), false),
         pos: 0,
         access_mode: RemoteAccessMode::FragmentedProgressive,
         read_cancellation: None,
