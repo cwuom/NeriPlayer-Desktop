@@ -109,13 +109,13 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
 /// Wayland（如 COSMIC）下 tao 只在创建时 decorations=false 才给窗口挂空标题栏（CSD），
 /// 阻止合成器画服务端标题栏；窗口建好后再调 `set_decorations(false)` 去不掉它。
 fn prepare_window_config(
-    mut config: tauri::utils::config::WindowConfig,
+    config: tauri::utils::config::WindowConfig,
 ) -> tauri::utils::config::WindowConfig {
-    #[cfg(not(target_os = "macos"))]
-    {
-        config.decorations = false;
+    // 用 cfg! 而不是 #[cfg] 块改字段：macOS 下不改任何东西，参数若写成 mut 会触发 unused_mut
+    tauri::utils::config::WindowConfig {
+        decorations: cfg!(target_os = "macos") && config.decorations,
+        ..config
     }
-    config
 }
 
 /// 把 WebView2 数据目录里的 `EBWebView` 改名挪开。设置、歌单、播放记录与登录信息由后端另存，
