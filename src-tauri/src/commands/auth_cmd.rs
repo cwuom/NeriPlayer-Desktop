@@ -2971,9 +2971,23 @@ pub async fn logout(platform: String, app: AppHandle, state: State<'_, AppState>
 /// 只在真的发生变更时落盘，避免心跳频繁写钥匙串。
 pub fn persist_rotated_cookies(app: &AppHandle, state: &AppState) {
     let mut auth = state.auth.lock();
+    // 启动时没读出来的登录凭据可能已经可读，补回登录态并让页面刷新
+    let restored = cookies::recover_auth(&mut auth);
+    cookie_jar::inject_all(&state.cookie_jar, &restored);
     if cookie_jar::sync_auth_from_jar(&state.cookie_jar, &mut auth) {
         cookies::save_auth(app, &auth);
         log::info!(target: "auth", "已回收服务端轮换的 Cookie 并落盘");
+    }
+    drop(auth);
+    for (platform, present) in [
+        (AuthPlatform::Netease, restored.netease.is_some()),
+        (AuthPlatform::Bilibili, restored.bilibili.is_some()),
+        (AuthPlatform::Youtube, restored.youtube.is_some()),
+    ] {
+        if present {
+            log::info!(target: "auth", "restored the stored {} login", platform.as_str());
+            let _ = app.emit("auth-profile-updated", platform.as_str());
+        }
     }
 }
 

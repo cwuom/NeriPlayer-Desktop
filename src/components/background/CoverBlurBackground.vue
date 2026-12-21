@@ -46,7 +46,12 @@ watch(() => props.coverUrl, (newUrl) => {
     showBack.value = false
     return
   }
-  if (newUrl === frontUrl.value) return
+  if (newUrl === frontUrl.value) {
+    // 淡入中途又换回当前封面：交换定时器已经取消，不收起上层就会一直盖着另一首的封面
+    backUrl.value = ''
+    showBack.value = false
+    return
+  }
 
   // 预加载新图片，加载完成后交叉淡入
   // 预加载必须和下面的 <img> 同为非 CORS 请求：CORS 模式不同的请求不共用缓存，封面会被下载两次
@@ -60,6 +65,7 @@ watch(() => props.coverUrl, (newUrl) => {
     backUrl.value = newUrl
     // 触发淡入 back 层
     requestAnimationFrame(() => {
+      if (newUrl !== props.coverUrl) return
       showBack.value = true
       // 过渡结束后交换：back->front，重置 back
       swapTimer = setTimeout(() => {

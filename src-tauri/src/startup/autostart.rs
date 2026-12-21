@@ -78,7 +78,7 @@ pub fn decide_start_in_tray(app: &AppHandle, launched_at_login: bool) -> bool {
     let in_tray = should_start_in_tray(
         launched_at_login,
         to_tray,
-        tray_cmd::is_available(),
+        tray_cmd::is_created(),
         WINDOW_REQUESTED.load(Ordering::Acquire),
     );
     if launched_at_login {
@@ -186,7 +186,7 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> AppResult<AutostartStatus>
 
 /// Flatpak 里写到的是沙箱内的 ~/.config/autostart，系统不会去读，要走 Background 门户，暂不提供
 fn supported() -> bool {
-    !cfg!(target_os = "linux") || !std::path::Path::new("/.flatpak-info").exists()
+    !neri_common::flatpak::sandboxed()
 }
 
 /// Windows 的卸载程序按产品名删除 Run 项；macOS 的 LaunchAgent 习惯以包标识作 Label 与文件名

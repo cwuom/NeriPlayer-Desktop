@@ -46,6 +46,8 @@ export interface PlayerEventsContext {
   next: (force?: boolean, commandSource?: PlaybackCommandSource) => Promise<void>
   previous: PlaybackControl
   seekTo: SeekControl
+  /** 音量在后端已经改好，只更新界面和设置 */
+  adoptVolume: (volume: number) => void
 }
 
 /** 后端播放事件与系统媒体键的监听（首次播放时才注册），以及原生曲终通知的去重 */
@@ -54,7 +56,7 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, markNeedsReload, hasPendingSeek,
     isWithinSeekGuard, isInterpolating, _startInterpolationLoop, shouldAcceptPositionAfterSeek,
     normalizePositionAfterPause, commitBackendPosition, maybeAutoSkipBiliVideoInterval, maybePersistProgress,
-    recoverStalledPlayback, handleTrackEnded, resume, pause, togglePlayPause, next, previous, seekTo,
+    recoverStalledPlayback, handleTrackEnded, resume, pause, togglePlayPause, next, previous, seekTo, adoptVolume,
   } = ctx
 
   // 是否已初始化事件监听
@@ -217,6 +219,10 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
 
     listen<{ positionMs: number }>('media:seek-requested', (e) => {
       void seekTo(e.payload.positionMs)
+    })
+
+    listen<{ volume: number }>('media:volume-changed', (e) => {
+      adoptVolume(e.payload.volume)
     })
   }
 

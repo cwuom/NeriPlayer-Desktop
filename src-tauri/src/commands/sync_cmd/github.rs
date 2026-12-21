@@ -5,10 +5,20 @@ use super::*;
 /// 获取 GitHub 同步配置（不含 token 明文）
 #[tauri::command]
 pub async fn get_github_sync_config(app: AppHandle) -> AppResult<Value> {
-    let config = load_github_config(&app);
-    let preferences = load_sync_preferences(&app);
+    // Token 一时读不出来不等于没配置，同步时会报出具体错误
+    let (config, configured) = with_sync_config(|| match load_github_config_unlocked(&app) {
+        Ok(config) => {
+            let configured = github_sync_configured(&config);
+            Ok((config, configured))
+        }
+        Err(_) => load_github_settings_unlocked(&app).map(|config| {
+            let configured = !config.owner.is_empty() && !config.repo.is_empty();
+            (config, configured)
+        }),
+    })?;
+    let preferences = load_sync_preferences(&app)?;
     Ok(serde_json::json!({
-        "configured": github_sync_configured(&config),
+        "configured": configured,
         "owner": config.owner,
         "repo": config.repo,
         "autoSync": config.auto_sync,
@@ -33,11 +43,9 @@ pub async fn validate_github_token(
     // 暂存 token（还没配置完，只保存 token 和 owner）
     with_config_generations(|generations| {
         generations.complete(request, || {
-            let config = validated_github_identity(
-                load_github_config_unlocked(&app),
-                token,
-                username.clone(),
-            );
+            let current = load_github_config_unlocked(&app)
+                .or_else(|_| load_github_settings_unlocked(&app))?;
+            let config = validated_github_identity(current, token, username.clone());
             save_github_config_unlocked(&app, &config);
             Ok(())
         })
@@ -59,7 +67,7 @@ pub async fn create_github_repo(
     let (config, request, preferences) = with_config_generations(|generations| {
         let request = generations.begin(ConfigProvider::GitHub)?;
         Ok::<_, AppError>((
-            load_github_config_unlocked(&app),
+            load_github_config_unlocked(&app)?,
             request,
             generations.github_preferences,
         ))
@@ -82,7 +90,7 @@ pub async fn create_github_repo(
     };
     with_config_generations(|generations| {
         generations.complete(request, || {
-            let current = load_github_config_unlocked(&app);
+            let current = load_github_settings_unlocked(&app)?;
             let updated = github_connection_preferences(
                 preferences,
                 generations.github_preferences,
@@ -112,7 +120,7 @@ pub async fn use_existing_github_repo(
     let (config, request, preferences) = with_config_generations(|generations| {
         let request = generations.begin(ConfigProvider::GitHub)?;
         Ok::<_, AppError>((
-            load_github_config_unlocked(&app),
+            load_github_config_unlocked(&app)?,
             request,
             generations.github_preferences,
         ))
@@ -135,7 +143,7 @@ pub async fn use_existing_github_repo(
     };
     with_config_generations(|generations| {
         generations.complete(request, || {
-            let current = load_github_config_unlocked(&app);
+            let current = load_github_settings_unlocked(&app)?;
             let updated = github_connection_preferences(
                 preferences,
                 generations.github_preferences,
@@ -185,7 +193,7 @@ pub async fn configure_github_sync(
     };
     with_config_generations(|generations| {
         generations.complete(request, || {
-            let current = load_github_config_unlocked(&app);
+            let current = load_github_settings_unlocked(&app)?;
             let config = github_connection_preferences(
                 preferences,
                 generations.github_preferences,
@@ -212,11 +220,11 @@ pub async fn sync_github(
     history_deletions: Option<Vec<manager::SyncHistoryDeletion>>,
 ) -> AppResult<SyncResult> {
     let (config, request) = with_config_generations(|generations| {
-        (
-            load_github_config_unlocked(&app),
+        Ok::<_, AppError>((
+            load_github_config_unlocked(&app)?,
             generations.snapshot(ConfigProvider::GitHub),
-        )
-    });
+        ))
+    })?;
     if !github_sync_configured(&config) {
         return Err(AppError::Api("GitHub sync not configured".into()));
     }
@@ -245,7 +253,7 @@ pub async fn sync_github(
             |completed| {
                 with_config_generations(|generations| {
                     generations.complete(request, || {
-                        let mut current = load_github_config_unlocked(&app);
+                        let mut current = load_github_config_unlocked(&app)?;
                         let outcome = complete_for_current_target(
                             &mut current,
                             &config,
@@ -302,23 +310,21 @@ pub(super) fn github_cooldown_target(config: &GitHubSyncConfig) -> String {
 }
 
 fn load_github_cooldown(app: &AppHandle) -> Option<GitHubCooldown> {
-    app.store(SYNC_STORE)
+    let stored = store::json_store(app, SYNC_STORE)
         .ok()?
         .get(GITHUB_COOLDOWN_KEY)
-        .and_then(|value| serde_json::from_value(value).ok())
+        .ok()??;
+    serde_json::from_value(stored).ok()
 }
 
 fn save_github_cooldown(app: &AppHandle, cooldown: Option<&GitHubCooldown>) {
-    let Ok(store) = app.store(SYNC_STORE) else {
+    let Ok(store) = store::json_store(app, SYNC_STORE) else {
         return;
     };
-    match cooldown {
+    let _ = match cooldown {
         Some(cooldown) => store.set(GITHUB_COOLDOWN_KEY, serde_json::json!(cooldown)),
-        None => {
-            store.delete(GITHUB_COOLDOWN_KEY);
-        }
-    }
-    let _ = store.save();
+        None => store.remove(GITHUB_COOLDOWN_KEY),
+    };
 }
 
 /// 限流时记一次冷却，交给前端的错误带上冷却后的重试时间和是否还自动重试
@@ -363,7 +369,7 @@ fn github_sync_failed(
     if matches!(error, AppError::Sync(SyncFailure::GitHubTokenExpired)) {
         // 对齐 Android：失效 token 不会自己恢复，清掉后自动同步不再反复请求
         let cleared = with_config_generations(|generations| {
-            let mut current = load_github_config_unlocked(app);
+            let mut current = load_github_config_unlocked(app)?;
             if !clear_rejected_github_token(&mut current, config) {
                 return Ok(());
             }
@@ -408,7 +414,7 @@ pub async fn update_github_sync_settings(
     history_update_mode: Option<String>,
 ) -> AppResult<()> {
     with_config_generations(|generations| {
-        let mut config = load_github_config_unlocked(&app);
+        let mut config = load_github_config_unlocked(&app)?;
         if config.token.is_empty() {
             return Err(AppError::Api("GitHub sync not configured".into()));
         }

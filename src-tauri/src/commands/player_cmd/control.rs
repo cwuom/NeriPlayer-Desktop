@@ -63,8 +63,8 @@ pub async fn set_audio_output_device(
     // that stream at the current position.
     #[cfg(target_os = "linux")]
     if let Some(sink) = name.clone() {
-        // pactl is blocking and has no timeout; keep both the lookup and the
-        // set-default call off the Tokio worker thread.
+        // pactl blocks for up to a few seconds when the server is stuck; keep both the
+        // lookup and the set-default call off the Tokio worker thread.
         let pactl_sink = sink.clone();
         let switched = tokio::task::spawn_blocking(move || {
             let known = neri_playback::system_sinks::list()
@@ -322,14 +322,10 @@ pub async fn pause_with_fade(duration_ms: u32, state: State<'_, AppState>) -> Ap
         engine.request_pause_with_fade(duration_ms)
     })
     .await?;
-    tokio::task::spawn_blocking(move || receive_fade_result(receiver, duration_ms))
+    let result = tokio::task::spawn_blocking(move || receive_fade_result(receiver, duration_ms))
         .await
-        .map_err(|error| AppError::Other(error.to_string()))??;
-    run_player_blocking(player, |engine| {
-        engine.commit_fade_pause();
-        Ok(())
-    })
-    .await
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    run_player_blocking(player, move |engine| engine.finish_fade_pause(result)).await
 }
 
 #[tauri::command]
@@ -340,14 +336,10 @@ pub async fn resume_with_fade(duration_ms: u32, state: State<'_, AppState>) -> A
         engine.request_resume_with_fade(duration_ms)
     })
     .await?;
-    tokio::task::spawn_blocking(move || receive_fade_result(receiver, duration_ms))
+    let result = tokio::task::spawn_blocking(move || receive_fade_result(receiver, duration_ms))
         .await
-        .map_err(|error| AppError::Other(error.to_string()))??;
-    run_player_blocking(player, |engine| {
-        engine.commit_fade_resume();
-        Ok(())
-    })
-    .await
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    run_player_blocking(player, move |engine| engine.finish_fade_resume(result)).await
 }
 
 #[cfg(test)]

@@ -143,10 +143,11 @@ impl RemoteAudioSource {
                 .max(1),
         );
 
+        let mut disk_cache = disk_cache;
         if let Some(cache) = disk_cache.as_ref().cloned() {
             let cache_started = Instant::now();
             let queued_at = Instant::now();
-            tokio::task::spawn_blocking(move || {
+            let prepared = tokio::task::spawn_blocking(move || {
                 log::info!(
                     target: "remote-cache",
                     "prepare worker started queued_ms={}",
@@ -155,15 +156,31 @@ impl RemoteAudioSource {
                 cache.prepare(total_len)
             })
             .await
-            .map_err(|error| AppError::Other(error.to_string()))?
-            .map_err(|error| AppError::Other(error.to_string()))?;
-            log::info!(
-                target: "remote-cache",
-                "prepare host={}, total_len={}, elapsed_ms={}",
-                host,
-                total_len,
-                cache_started.elapsed().as_millis(),
-            );
+            .unwrap_or_else(|error| Err(io::Error::other(error)));
+            match prepared {
+                Ok(()) => log::info!(
+                    target: "remote-cache",
+                    "prepare host={}, total_len={}, elapsed_ms={}",
+                    host,
+                    total_len,
+                    cache_started.elapsed().as_millis(),
+                ),
+                // 远端给的不是要播的那个文件，换掉缓存也不能播
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    return Err(AppError::Other(error.to_string()));
+                }
+                // 磁盘满、目录不可写：缓存只是加速，没有它照样能边下边播
+                Err(error) => {
+                    log::warn!(
+                        target: "remote-cache",
+                        "disk cache unavailable, streaming without it host={}, total_len={}, error={}",
+                        host,
+                        total_len,
+                        error,
+                    );
+                    disk_cache = None;
+                }
+            }
         }
 
         let head_len = initial_segment
@@ -216,8 +233,6 @@ impl RemoteAudioSource {
             prefetch_epoch: AtomicU64::new(0),
             prefetch_lanes: Mutex::default(),
             remote_forbidden: AtomicBool::new(false),
-            demuxer_open_sequential: AtomicBool::new(false),
-            virtual_body_origin: AtomicU64::new(0),
             seek_index: Mutex::new(None),
             throughput_ewma_bps: AtomicU64::new(initial_throughput_bps),
             range_block_cap: AtomicU64::new(0),
@@ -237,10 +252,6 @@ impl RemoteAudioSource {
             );
         }
         if sniffed_fragmented {
-            // 打开阶段隐藏 seekable，避免 symphonia 顺着 moof 链把整个文件读完；
-            // sidx 位于 header_end 之前，顺序读同样能拿到，不影响后续按 sidx seek。
-            // finish_demuxer_open() 会在打开完成后恢复可 seek。
-            inner.demuxer_open_sequential.store(true, Ordering::Release);
             log::info!(
                 target: "remote-audio",
                 "fragmented mp4 sniffed from payload host={}, mode={:?}, opening sequentially",
@@ -348,7 +359,10 @@ impl RemoteAudioSource {
         );
 
         Ok(Self {
-            inner,
+            // 嗅探出的分片流打开阶段隐藏 seekable，避免 symphonia 顺着 moof 链把整个文件读完；
+            // sidx 位于 header_end 之前，顺序读同样能拿到，不影响后续按 sidx seek。
+            // finish_demuxer_open() 会在打开完成后恢复可 seek。
+            inner: RemoteAudioView::new(inner, sniffed_fragmented),
             pos: 0,
             access_mode,
             read_cancellation: None,
@@ -371,13 +385,9 @@ impl RemoteAudioSource {
         invalidate_prefetch_epoch(&self.inner);
         // 长内容/分片升级：demuxer 打开必须假装不可 seek，否则会扫完整 mdat
         // 短内容本身就是 StandardSeekable，moov 可能在尾部，不能强制顺序打开
-        if sequential_demuxer_open {
-            self.inner
-                .demuxer_open_sequential
-                .store(true, Ordering::Release);
-        }
+        let sequential = sequential_demuxer_open || self.is_demuxer_open_sequential();
         Self {
-            inner: Arc::clone(&self.inner),
+            inner: RemoteAudioView::new(Arc::clone(&self.inner.shared), sequential),
             pos: 0,
             access_mode,
             read_cancellation: self.read_cancellation.clone(),
@@ -688,7 +698,19 @@ impl RemoteAudioSource {
         let Some(len) = disk_cached_len(&self.inner, physical, out.len()) else {
             return 0;
         };
-        cache.read_cached(physical, &mut out[..len]).unwrap_or(0)
+        match cache.read_cached(physical, &mut out[..len]) {
+            Ok(read) if read > 0 => read,
+            result => {
+                forget_disk_ranges(&self.inner);
+                log::warn!(
+                    target: "remote-cache",
+                    "disk copy unreadable, falling back to the network position={}, error={:?}",
+                    physical,
+                    result.err().map(|error| error.kind()),
+                );
+                0
+            }
+        }
     }
 
     fn has_cached_physical(&self, physical: u64) -> bool {
@@ -762,7 +784,7 @@ impl RemoteAudioSource {
         // 等第一段数据期间预取 lane 暂缓开新请求，带宽让给解码急需的数据
         let demand_guard = DemandFetchGuard::new(&self.inner);
         let finished = spawn_demand_fetch(
-            &self.inner,
+            &self.inner.shared,
             physical,
             end,
             entry,
@@ -786,7 +808,7 @@ impl RemoteAudioSource {
             self.wait_for_data(physical, || false)?;
         }
         drop(demand_guard);
-        replenish_prefetch_window(&self.inner, physical);
+        replenish_prefetch_window(&self.inner.shared, physical);
         Ok(())
     }
 
@@ -909,7 +931,7 @@ impl Read for RemoteAudioSource {
             total_read += read;
             remember_read_pos(&self.inner, physical.saturating_add(read as u64));
             if !self.is_demuxer_open_sequential() {
-                replenish_prefetch_window(&self.inner, physical.saturating_add(read as u64));
+                replenish_prefetch_window(&self.inner.shared, physical.saturating_add(read as u64));
             }
         }
 

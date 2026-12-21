@@ -45,9 +45,9 @@ pub(super) fn merge_songs(
             deduplicate_songs(local)
         }
     } else if remote_changed && !local_changed {
-        merge_membership_tokens_into_primary(remote, local)
+        merge_one_sided_change(remote, local, playlist_id, deletions)
     } else if local_changed && !remote_changed {
-        merge_membership_tokens_into_primary(local, remote)
+        merge_one_sided_change(local, remote, playlist_id, deletions)
     } else if local_changed && local_modified_at > remote_modified_at {
         merge_concurrent_changes(local, remote)
     } else if local_changed && remote_modified_at > local_modified_at {
@@ -56,13 +56,19 @@ pub(super) fn merge_songs(
         merge_songs_with_deterministic_payload(local, remote)
     };
 
-    if !base_songs.is_empty() {
+    if !base_songs.is_empty()
+        && merged
+            .iter()
+            .any(|song| song.sync_membership_tokens.is_empty())
+    {
+        let local_songs = SongLookup::new(local);
+        let remote_songs = SongLookup::new(remote);
         merged.retain(|song| {
             if !song.sync_membership_tokens.is_empty() {
                 return true;
             }
-            let local_has = contains_matching_song(local, song);
-            let remote_has = contains_matching_song(remote, song);
+            let local_has = local_songs.contains(song);
+            let remote_has = remote_songs.contains(song);
             if local_has == remote_has {
                 return true;
             }
@@ -92,16 +98,27 @@ pub(super) fn merge_songs_with_deterministic_payload(
     accumulator.into_songs()
 }
 
-fn merge_membership_tokens_into_primary(
+/// 只有 primary 一侧改过歌单时，成员与顺序以它为准
+///
+/// 改没改过是拿修改时间和本机上次同步的时间比的：另一台设备先加歌、晚上传，就会被当成没改过。
+/// 带成员令牌的歌被移除时一定留有墓碑，没有墓碑说明 primary 还没见过这首歌，要留下
+fn merge_one_sided_change(
     primary: &[SyncSong],
     secondary: &[SyncSong],
+    playlist_id: &str,
+    deletions: &[SyncPlaylistSongDeletion],
 ) -> Vec<SyncSong> {
+    let deleted_at = latest_song_deletions(playlist_id, deletions);
     let mut accumulator = SongMergeAccumulator::new(false);
     for song in primary {
         accumulator.add_if_absent(song);
     }
     for song in secondary {
-        accumulator.merge_matching_membership_tokens(song);
+        if song.sync_membership_tokens.is_empty() || deleted_since_added(song, &deleted_at) {
+            accumulator.merge_matching_membership_tokens(song);
+        } else {
+            accumulator.add_if_absent(song);
+        }
     }
     accumulator.into_songs()
 }
@@ -303,7 +320,7 @@ impl SongMergeAccumulator {
     }
 }
 
-fn songs_match(left: &SyncSong, right: &SyncSong) -> bool {
+pub(super) fn songs_match(left: &SyncSong, right: &SyncSong) -> bool {
     if left
         .sync_membership_tokens
         .iter()
@@ -575,8 +592,30 @@ fn same_song_payload(left: &SyncSong, right: &SyncSong) -> bool {
             == normalize_sync_causal_tokens(&right.sync_membership_tokens)
 }
 
-fn contains_matching_song(songs: &[SyncSong], target: &SyncSong) -> bool {
-    songs.iter().any(|song| songs_match(song, target))
+/// 按召回键查一侧有没有同一首歌，结果与逐首 songs_match 一致（见 SongIndexKey）
+pub(super) struct SongLookup<'a> {
+    songs: &'a [SyncSong],
+    index: HashMap<SongIndexKey, Vec<usize>>,
+}
+
+impl<'a> SongLookup<'a> {
+    pub(super) fn new(songs: &'a [SyncSong]) -> Self {
+        let mut index: HashMap<SongIndexKey, Vec<usize>> = HashMap::new();
+        for (position, song) in songs.iter().enumerate() {
+            for key in song_index_keys(song) {
+                index.entry(key).or_default().push(position);
+            }
+        }
+        Self { songs, index }
+    }
+
+    pub(super) fn contains(&self, target: &SyncSong) -> bool {
+        song_index_keys(target)
+            .iter()
+            .filter_map(|key| self.index.get(key))
+            .flatten()
+            .any(|position| songs_match(&self.songs[*position], target))
+    }
 }
 
 fn song_matches_base(song: &SyncSong, base_songs: &HashSet<String>) -> bool {

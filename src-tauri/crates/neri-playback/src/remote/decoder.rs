@@ -707,6 +707,8 @@ impl Iterator for SymphoniaAudioDecoder {
                 }
 
                 match self.decoder.decode(&packet) {
+                    // 空缓冲不是结尾：Vorbis 重置后的第一个包只重建重叠状态、不出样本
+                    Ok(decoded) if decoded.frames() == 0 => {}
                     Ok(decoded) => break decoded,
                     // DecodeError + Unsupported（如 aac coupling）都可跳，不能当 fatal 杀 worker
                     Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::Unsupported(_))
@@ -825,4 +827,80 @@ fn skip_back_tiny_bit(mut time: Time) -> Time {
 
 fn seek_error(message: String) -> PcmSeekError {
     PcmSeekError::new(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SymphoniaAudioDecoder;
+    use symphonia::core::audio::{AsAudioBufferRef, AudioBuffer, AudioBufferRef};
+    use symphonia::core::codecs::{
+        CodecDescriptor, CodecParameters, Decoder, DecoderOptions, FinalizeResult,
+    };
+    use symphonia::core::errors::{Error, Result};
+    use symphonia::core::formats::Packet;
+
+    /// 第一个包报错，下一个包解出空缓冲：Vorbis 碰到坏包再重置之后就是这样
+    struct DamagedPacket {
+        inner: Box<dyn Decoder>,
+        empty: AudioBuffer<f32>,
+        packets: usize,
+    }
+
+    impl Decoder for DamagedPacket {
+        fn try_new(_: &CodecParameters, _: &DecoderOptions) -> Result<Self> {
+            unreachable!()
+        }
+
+        fn supported_codecs() -> &'static [CodecDescriptor] {
+            &[]
+        }
+
+        fn reset(&mut self) {
+            self.inner.reset();
+        }
+
+        fn codec_params(&self) -> &CodecParameters {
+            self.inner.codec_params()
+        }
+
+        fn decode(&mut self, packet: &Packet) -> Result<AudioBufferRef<'_>> {
+            self.packets += 1;
+            match self.packets {
+                1 => Err(Error::DecodeError("damaged packet")),
+                2 => Ok(self.empty.as_audio_buffer_ref()),
+                _ => self.inner.decode(packet),
+            }
+        }
+
+        fn finalize(&mut self) -> FinalizeResult {
+            self.inner.finalize()
+        }
+
+        fn last_decoded(&self) -> AudioBufferRef<'_> {
+            self.inner.last_decoded()
+        }
+    }
+
+    fn open() -> SymphoniaAudioDecoder {
+        SymphoniaAudioDecoder::new(
+            Box::new(std::io::Cursor::new(
+                include_bytes!("../fixtures/hls-silence.aac").as_slice(),
+            )),
+            Some("aac"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_empty_buffer_after_a_damaged_packet_does_not_end_the_track() {
+        let intact = open().count();
+        let mut decoder = open();
+        let packet_samples = decoder.buffer.len();
+        decoder.decoder = Box::new(DamagedPacket {
+            inner: open().decoder,
+            empty: AudioBuffer::new(1_024, decoder.spec),
+            packets: 0,
+        });
+        assert_eq!(decoder.count(), intact - 2 * packet_samples);
+    }
 }

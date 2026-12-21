@@ -207,6 +207,15 @@ fn audio_control_loop(
                         &output_removed,
                     );
                 }
+                let available = keep_held_output(
+                    available,
+                    output_profile
+                        .profile
+                        .as_ref()
+                        .filter(|profile| !profile.via_sound_server)
+                        .map(|profile| profile.name.as_str()),
+                    playback_pcm_busy,
+                );
                 let Some(name) = output_device_to_switch(
                     output_profile.preferred_name.as_deref(),
                     &available,
@@ -443,6 +452,7 @@ fn audio_control_loop(
             }
             AudioCmd::Resume => {
                 if let Some(session) = &current {
+                    session.shared.resume_at_full_gain();
                     let _ = session.play();
                 }
             }
@@ -855,6 +865,8 @@ fn audio_control_loop(
                     );
                     continue;
                 }
+                let device_removed =
+                    device_removed || direct_output_missing(output_profile.profile.as_ref());
                 log::warn!(
                     target: "cpal-output",
                     "output device lost generation={lost_generation} removed={device_removed}, rebuilding on default device",

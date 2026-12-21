@@ -60,7 +60,7 @@ mod sys {
             error_len: i32,
         ) -> i32;
         pub fn neri_ff_info(decoder: *const Decoder, out: *mut StreamInfo) -> i32;
-        pub fn neri_ff_read(decoder: *mut Decoder, out: *mut f32, max_frames: i32) -> i32;
+        pub fn neri_ff_read(decoder: *mut Decoder, out: *mut f32, capacity: i32) -> i32;
         pub fn neri_ff_seek(decoder: *mut Decoder, target_us: i64) -> i32;
         pub fn neri_ff_decoder_error(decoder: *const Decoder) -> *const c_char;
         pub fn neri_ff_close(decoder: *mut Decoder);
@@ -517,11 +517,11 @@ impl FfmpegDecoder {
 
     /// 解出交错 f32 样本填进 `out`，返回帧数；0 表示流已结束
     pub fn read_frames(&mut self, out: &mut [f32]) -> Result<usize, FfmpegError> {
-        let channels = usize::from(self.info.output_channels.max(1));
-        let capacity = i32::try_from(out.len() / channels).unwrap_or(i32::MAX);
-        if capacity == 0 {
+        if out.len() < usize::from(self.info.output_channels.max(1)) {
             return Ok(0);
         }
+        // 传样本数而不是帧数：垫片写入前按自己的声道数换算，两边声道数不一致也不会越界
+        let capacity = i32::try_from(out.len()).unwrap_or(i32::MAX);
         let frames = unsafe { sys::neri_ff_read(self.handle.as_ptr(), out.as_mut_ptr(), capacity) };
         if frames >= 0 {
             return Ok(frames as usize);
@@ -815,6 +815,56 @@ mod tests {
             (left / right - 1.0).abs() < 0.05,
             "中置应均匀分到左右: L={left:.4} R={right:.4}"
         );
+    }
+
+    /// AC-3 允许中途换声道；输出声道数必须保持打开时报告的值，写入量不能超过给出的缓冲
+    #[test]
+    fn a_channel_change_mid_stream_keeps_the_output_layout_and_the_buffer_bounds() {
+        if !ffmpeg_ready() {
+            return;
+        }
+        const GUARD: f32 = 1234.5;
+        let (mono, stereo) = (fixture("ac3-mono-0.2s.ac3"), fixture("ac3-stereo-0.3s.ac3"));
+        for (first, second, channels) in [(&mono, &stereo, 1u16), (&stereo, &mono, 2)] {
+            let bytes = [first.as_slice(), second.as_slice()].concat();
+            let mut decoder = FfmpegDecoder::open(
+                Box::new(std::io::Cursor::new(bytes)),
+                &OpenOptions {
+                    max_output_channels: 2,
+                    ..OpenOptions::default()
+                },
+            )
+            .expect("the concatenated stream should open");
+            assert_eq!(decoder.info().output_channels, channels);
+
+            let mut samples = Vec::new();
+            // 缓冲后面留一段哨兵，越界写会改掉它
+            let mut block = vec![GUARD; 8192];
+            loop {
+                let frames = decoder.read_frames(&mut block[..4096]).expect("read");
+                assert!(
+                    block[4096..].iter().all(|sample| *sample == GUARD),
+                    "the shim wrote past the buffer it was given"
+                );
+                if frames == 0 {
+                    break;
+                }
+                samples.extend_from_slice(&block[..frames * usize::from(channels)]);
+            }
+            // 两段共 17 个 AC-3 帧，每帧 1536 个采样
+            assert_eq!(samples.len(), 17 * 1536 * usize::from(channels));
+            let tail = &samples[samples.len() - 4096..];
+            assert!(
+                rms(tail.iter().copied()) > 0.1,
+                "the second part is audible"
+            );
+            if channels == 2 {
+                assert!(
+                    tail.chunks_exact(2).all(|frame| frame[0] == frame[1]),
+                    "mono must be duplicated to both sides"
+                );
+            }
+        }
     }
 
     #[test]

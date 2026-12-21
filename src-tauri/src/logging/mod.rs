@@ -247,11 +247,18 @@ pub fn log_dir() -> PathBuf {
 /// 应用标识（与 tauri.conf.json 的 identifier 保持一致）
 const APP_IDENTIFIER: &str = "moe.ouom.neriplayer.desktop";
 
-/// 应用配置目录（plugin-store 的 settings.json 也在这里）；建 Tauri 应用之前就要用，所以不经 app handle
+/// 应用配置目录（启动守护、重启标记等）；建 Tauri 应用之前就要用，所以不经 app handle
 pub(crate) fn app_config_dir() -> Option<PathBuf> {
     dirs_next::config_dir().map(|dir| dir.join(APP_IDENTIFIER))
 }
-/// tauri-plugin-store 的设置文件名
+
+/// 设置文件存在数据目录（`BaseDirectory::AppData`）：Windows、macOS 与配置目录是同一个，
+/// Linux 上一个是 ~/.local/share、一个是 ~/.config
+fn settings_store_path() -> Option<PathBuf> {
+    dirs_next::data_dir().map(|dir| dir.join(APP_IDENTIFIER).join(SETTINGS_STORE_FILE))
+}
+
+/// 设置文件名
 const SETTINGS_STORE_FILE: &str = "settings.json";
 /// settings.json 中的顶层键
 const SETTINGS_STORE_KEY: &str = "appSettings";
@@ -274,8 +281,8 @@ impl Default for BootstrapConfig {
 
 /// 在插件初始化前读取持久化设置，决定是否写文件及日志级别。
 ///
-/// 此时还没有 Tauri app handle，因此直接按 plugin-store 的落盘路径
-/// （`config_dir/{identifier}/settings.json`）解析。任何缺失或解析失败
+/// 此时还没有 Tauri app handle，因此直接按设置文件的落盘路径
+/// （`data_dir/{identifier}/settings.json`）解析。任何缺失或解析失败
 /// 都回退到默认配置，绝不 panic。
 pub fn load_bootstrap_config() -> BootstrapConfig {
     let Some(settings) = read_bootstrap_settings() else {
@@ -296,8 +303,7 @@ pub fn load_bootstrap_config() -> BootstrapConfig {
 
 /// 建 Tauri 应用之前读取已保存的设置（`appSettings` 这一层）；文件缺失或损坏时返回 None
 pub fn read_bootstrap_settings() -> Option<serde_json::Value> {
-    let path = app_config_dir()?.join(SETTINGS_STORE_FILE);
-    let content = std::fs::read_to_string(path).ok()?;
+    let content = std::fs::read_to_string(settings_store_path()?).ok()?;
     let mut root: serde_json::Value = serde_json::from_str(&content).ok()?;
     root.get_mut(SETTINGS_STORE_KEY)
         .map(serde_json::Value::take)
@@ -441,6 +447,20 @@ pub fn build_plugin<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::redact_sensitive;
+
+    /// 回归：Linux 上曾去配置目录找，文件日志、日志级别和 WebView 代理重启后都不生效
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bootstrap_settings_are_read_from_the_store_directory_not_the_config_one() {
+        let path = super::settings_store_path().expect("data dir");
+        assert_eq!(
+            path,
+            dirs_next::data_dir()
+                .unwrap()
+                .join("moe.ouom.neriplayer.desktop/settings.json")
+        );
+        assert_ne!(path.parent(), super::app_config_dir().as_deref());
+    }
 
     /// 崩溃现场取日志：按旧到新给出最后几条；锁被占着时立即放弃，不能卡住崩溃路径
     #[test]

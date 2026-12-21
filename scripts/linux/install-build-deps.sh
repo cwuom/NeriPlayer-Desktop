@@ -19,7 +19,7 @@ packages=(
   libayatana-appindicator3-dev
   # cpal、alsa crate
   libasound2-dev
-  # souvlaki MPRIS、keyring Secret Service 都走 libdbus
+  # 渲染线程的实时调度申请、keyring Secret Service 都走 libdbus
   libdbus-1-dev
   # tokio-tungstenite native-tls
   libssl-dev

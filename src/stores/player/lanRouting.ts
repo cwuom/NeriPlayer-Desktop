@@ -130,7 +130,7 @@ export interface LanAdoptionHooks {
   stopClock(): void
 }
 
-type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueIndex' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
+type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueIndex' | 'nextQueueOffset' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
   | 'shuffleHistory' | 'shuffleFuture' | 'currentTrack' | 'durationMs' | 'hasPlaybackSession' | 'isLoadingAudio' | 'isPlaying'>
 
 /**
@@ -141,6 +141,7 @@ export function createLanAdoption(core: AdoptionState, hooks: LanAdoptionHooks) 
   function adoptQueue(snapshot: LanPlaybackSnapshot, current: TrackInfo | null) {
     core.queue.value = snapshot.tracks
     core.queueIndex.value = current ? snapshot.index : -1
+    core.nextQueueOffset.value = 1
     core.repeatMode.value = snapshot.repeat
     core.shuffleEnabled.value = snapshot.shuffle
     // 房间队列已经是播放顺序：随机模式下前后历史就是队列本身，展示顺序与房间一致

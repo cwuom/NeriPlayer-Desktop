@@ -5,8 +5,8 @@ use super::*;
 /// 获取 WebDAV 同步配置
 #[tauri::command]
 pub async fn get_webdav_sync_config(app: AppHandle) -> AppResult<Value> {
-    let config = load_webdav_config(&app);
-    let preferences = load_sync_preferences(&app);
+    let config = with_sync_config(|| load_webdav_settings_unlocked(&app))?;
+    let preferences = load_sync_preferences(&app)?;
     Ok(serde_json::json!({
         "configured": !config.server_url.is_empty(),
         "serverUrl": config.server_url,
@@ -51,7 +51,7 @@ pub async fn configure_webdav_sync(
         .await?;
     with_config_generations(|generations| {
         generations.complete(request, || {
-            let current = load_webdav_config_unlocked(&app);
+            let current = load_webdav_settings_unlocked(&app)?;
             let config = webdav_connection_preferences(
                 preferences,
                 generations.webdav_preferences,
@@ -78,11 +78,11 @@ pub async fn sync_webdav(
     history_deletions: Option<Vec<manager::SyncHistoryDeletion>>,
 ) -> AppResult<SyncResult> {
     let (config, request) = with_config_generations(|generations| {
-        (
-            load_webdav_config_unlocked(&app),
+        Ok::<_, AppError>((
+            load_webdav_config_unlocked(&app)?,
             generations.snapshot(ConfigProvider::WebDav),
-        )
-    });
+        ))
+    })?;
     if config.server_url.is_empty() {
         return Err(AppError::Api("WebDAV sync not configured".into()));
     }
@@ -102,7 +102,7 @@ pub async fn sync_webdav(
             |completed| {
                 with_config_generations(|generations| {
                     generations.complete(request, || {
-                        let mut current = load_webdav_config_unlocked(&app);
+                        let mut current = load_webdav_config_unlocked(&app)?;
                         let outcome = complete_for_current_target(
                             &mut current,
                             &config,
@@ -144,7 +144,7 @@ pub async fn sync_webdav(
 #[tauri::command]
 pub async fn update_webdav_sync_settings(app: AppHandle, auto_sync: Option<bool>) -> AppResult<()> {
     with_config_generations(|generations| {
-        let mut config = load_webdav_config_unlocked(&app);
+        let mut config = load_webdav_config_unlocked(&app)?;
         if config.server_url.is_empty() {
             return Err(AppError::Api("WebDAV sync not configured".into()));
         }

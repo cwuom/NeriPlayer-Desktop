@@ -131,7 +131,8 @@ describe('lan routing', () => {
 describe('lan adoption', () => {
   function core(current: TrackInfo | null = null, playing = false) {
     return {
-      queue: ref<TrackInfo[]>([]), queueIndex: ref(0), repeatMode: ref<RepeatMode>('off'), shuffleEnabled: ref(false),
+      queue: ref<TrackInfo[]>([]), queueIndex: ref(0), nextQueueOffset: ref<0 | 1>(0),
+      repeatMode: ref<RepeatMode>('off'), shuffleEnabled: ref(false),
       shuffleBag: ref([9]), shuffleHistory: ref<number[]>([]), shuffleFuture: ref<number[]>([]),
       currentTrack: ref<TrackInfo | null>(current), durationMs: ref(0), hasPlaybackSession: ref(false),
       isLoadingAudio: ref(true), isPlaying: ref(playing),
@@ -153,6 +154,7 @@ describe('lan adoption', () => {
     })
     expect(state.queue.value).toEqual(tracks)
     expect(state.queueIndex.value).toBe(2)
+    expect(state.nextQueueOffset.value).toBe(1)
     expect(state.repeatMode.value).toBe('all')
     expect(state.shuffleBag.value).toEqual([])
     expect(state.shuffleHistory.value).toEqual([0, 1])

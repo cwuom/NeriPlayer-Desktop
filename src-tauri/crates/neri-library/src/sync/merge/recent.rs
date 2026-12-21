@@ -16,13 +16,19 @@ pub(crate) fn merge_recent_plays(
             .then_with(|| right.device_id.cmp(&left.device_id))
             .then_with(|| recent_song_key(left).cmp(&recent_song_key(right)))
     });
+    let mut deleted_at: HashMap<String, i64> = HashMap::new();
+    for deletion in deletions {
+        for key in deletion.identity_keys() {
+            let latest = deleted_at.entry(key).or_insert(deletion.deleted_at);
+            *latest = deletion.deleted_at.max(*latest);
+        }
+    }
     let mut seen = HashSet::new();
     let mut result = Vec::new();
     for mut recent in all {
         recent.song = recent.song.normalized_for_sync();
         let key = recent_song_key(&recent);
-        if !seen.insert(key.clone()) || recent_is_deleted(&recent.song, recent.played_at, deletions)
-        {
+        if !seen.insert(key) || recent_is_deleted(&recent, &deleted_at) {
             continue;
         }
         result.push(recent);
@@ -34,17 +40,12 @@ fn recent_song_key(recent: &SyncRecentPlay) -> String {
     recent.song.identity().stable_key()
 }
 
-fn recent_is_deleted(
-    song: &SyncSong,
-    played_at: i64,
-    deletions: &[SyncRecentPlayDeletion],
-) -> bool {
-    deletions.iter().any(|deletion| {
-        let matches = deletion
-            .identity_keys()
-            .iter()
-            .any(|key| song.identity_keys().iter().any(|song_key| song_key == key));
-        matches && deletion.deleted_at >= played_at
+/// `deleted_at`：每个歌曲身份键最后一次被删除的时间
+fn recent_is_deleted(recent: &SyncRecentPlay, deleted_at: &HashMap<String, i64>) -> bool {
+    recent.song.identity_keys().iter().any(|key| {
+        deleted_at
+            .get(key)
+            .is_some_and(|time| *time >= recent.played_at)
     })
 }
 
@@ -90,18 +91,20 @@ pub(super) fn prune_recent_play_deletions(
     deletions: &[SyncRecentPlayDeletion],
     recent: &[SyncRecentPlay],
 ) -> Vec<SyncRecentPlayDeletion> {
+    let mut played_at: HashMap<String, i64> = HashMap::new();
+    for played in recent {
+        for key in played.song.identity_keys() {
+            let latest = played_at.entry(key).or_insert(played.played_at);
+            *latest = played.played_at.max(*latest);
+        }
+    }
     let mut result: Vec<SyncRecentPlayDeletion> = deletions
         .iter()
         .filter(|deletion| {
-            recent.iter().all(|played| {
-                let matches = deletion.identity_keys().iter().any(|key| {
-                    played
-                        .song
-                        .identity_keys()
-                        .iter()
-                        .any(|song_key| song_key == key)
-                });
-                !matches || played.played_at <= deletion.deleted_at
+            deletion.identity_keys().iter().all(|key| {
+                played_at
+                    .get(key)
+                    .is_none_or(|time| *time <= deletion.deleted_at)
             })
         })
         .cloned()

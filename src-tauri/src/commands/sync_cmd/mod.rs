@@ -14,7 +14,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_store::StoreExt;
 
 // 按职责拆分的命令与辅助逻辑，通过 `use super::*` 共享本模块的导入、常量与配置请求代际
 mod config_file;
@@ -229,7 +228,7 @@ fn complete_for_current_target<C, R>(
 /// 获取全局同步偏好
 #[tauri::command]
 pub async fn get_sync_preferences(app: AppHandle) -> AppResult<Value> {
-    let preferences = load_sync_preferences(&app);
+    let preferences = load_sync_preferences(&app)?;
     Ok(serde_json::json!({
         "historyUpdateMode": preferences.history_update_mode,
     }))
@@ -242,7 +241,7 @@ pub async fn update_sync_preferences(
     history_update_mode: Option<String>,
 ) -> AppResult<()> {
     with_config_generations(|generations| {
-        let mut preferences = load_sync_preferences_unlocked(&app);
+        let mut preferences = load_sync_preferences_unlocked(&app)?;
         if let Some(mode) = history_update_mode {
             advance_preference_revision(&mut generations.sync_preferences_revision)?;
             preferences.history_update_mode = normalize_history_update_mode(&mode);
@@ -310,11 +309,11 @@ pub async fn approve_sync_protocol_upgrade(
     let (current, request) = match challenge.backend.as_str() {
         "github" => {
             let (config, request) = with_config_generations(|generations| {
-                (
-                    load_github_config_unlocked(&app),
+                Ok::<_, AppError>((
+                    load_github_config_unlocked(&app)?,
                     generations.snapshot(ConfigProvider::GitHub),
-                )
-            });
+                ))
+            })?;
             (
                 neri_library::sync::cloud::inspect_github_upgrade(&state.sync_http(), &config)
                     .await?,
@@ -323,11 +322,11 @@ pub async fn approve_sync_protocol_upgrade(
         }
         "webdav" => {
             let (config, request) = with_config_generations(|generations| {
-                (
-                    load_webdav_config_unlocked(&app),
+                Ok::<_, AppError>((
+                    load_webdav_config_unlocked(&app)?,
                     generations.snapshot(ConfigProvider::WebDav),
-                )
-            });
+                ))
+            })?;
             (
                 neri_library::sync::cloud::inspect_webdav_upgrade(&state.sync_http(), &config)
                     .await?,

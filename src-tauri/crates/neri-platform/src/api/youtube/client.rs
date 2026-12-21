@@ -543,37 +543,28 @@ impl YouTubeClient {
         session.adopt(&first);
         let mut data = first.data;
         super::content::apply_catalog_filter(&mut data);
-        let mut locale = first.locale;
-        let mut continuation = super::playlist::extract_continuation_token(&data);
-        let mut seen_tokens = std::collections::HashSet::new();
-        let mut pages = Vec::new();
-        while pages.len() < 79 {
-            let Some(token) = continuation.take() else {
-                break;
-            };
-            if !seen_tokens.insert(token.clone()) {
-                break;
+        // 续页沿用上一页实际用的 locale 和最新会话
+        let latest = Mutex::new((session, first.locale));
+        let data = super::playlist::expand_library_continuations(data, |token| {
+            let latest = &latest;
+            async move {
+                let (current, locale) = {
+                    let latest = latest.lock();
+                    (latest.0.auth.clone(), latest.1.clone())
+                };
+                let body = json!({"context": self.build_context(), "continuation": token});
+                let mut page = self
+                    .innertube_post_auth_in("browse", &body, &current, Some(&locale))
+                    .await?;
+                let mut latest = latest.lock();
+                latest.0.adopt(&page);
+                latest.1 = page.locale;
+                super::content::apply_catalog_filter(&mut page.data);
+                Ok(page.data)
             }
-            let body = json!({"context": self.build_context(), "continuation": token});
-            let page = match self
-                .innertube_post_auth_in("browse", &body, &session.auth, Some(&locale))
-                .await
-            {
-                Ok(value) => value,
-                Err(_) => {
-                    break;
-                }
-            };
-            session.adopt(&page);
-            locale = page.locale;
-            let mut page_data = page.data;
-            super::content::apply_catalog_filter(&mut page_data);
-            continuation = super::playlist::extract_continuation_token(&page_data);
-            pages.push(page_data);
-        }
-        if !pages.is_empty() {
-            data["_neriLibraryContinuationPages"] = json!(pages);
-        }
+        })
+        .await;
+        let session = latest.into_inner().0;
         // 诊断用：区分「请求没发出」「返回了但目录为空」「返回有内容但前端解析不出」
         log::info!(
             target: "youtube",

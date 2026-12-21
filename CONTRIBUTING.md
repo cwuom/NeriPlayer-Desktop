@@ -4,7 +4,7 @@
 
 感谢你愿意为 NeriPlayer Desktop 做出贡献。
 本文描述**当前桌面客户端的真实实现**，请以源码和运行行为为准同步维护文档。
-项目目前处于预览阶段，开发和测试请使用可恢复的数据副本。
+开发和测试请使用可恢复的数据副本。
 
 ---
 
@@ -223,7 +223,7 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 手动发布时，公开版本号和 MSI 内部版本号均为 `YY.M.月内分钟数`，每月 1 日 00:00 从 0 起算。例如，2026 年 11 月 21 日 13:40 对应 `26.11.29620`。
 `scripts/run-tauri.mjs` 注入 `NERI_BUILD_EPOCH`，CI 统一 Git SHA、epoch 与 UUID，
 用于关联多平台产物；不代表二进制逐字节可复现。`package.json` / Cargo 的 `1.0.0`
-是打包元数据，不表示项目已脱离预览阶段。
+是打包元数据，与公开版本号无关。
 
 ---
 
@@ -321,7 +321,7 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 #### 3. 修改下载、本地音乐或标签
 
 1. 查看 `src/modules/download/`、`src/stores/download.ts` 与
-   `commands/download_cmd/`（`mod.rs`、`catalog.rs`、`recovery.rs`、`artwork.rs`），以及 `neri-library` 的
+   `commands/download_cmd/`（`mod.rs`、`catalog.rs`、`recovery.rs`、`validation.rs`、`artwork.rs`），以及 `neri-library` 的
    `download_metadata.rs`、`downloads.rs`。
 2. 修改扫描和标签时检查 `commands/local_files_cmd.rs`，以及 `neri-library` 的 `library/local_index.rs`
    与 `library/local_file_tags.rs`，区分索引、歌单记录和真实文件。
@@ -548,7 +548,7 @@ node -p "typeof require('node:zlib').zstdDecompressSync"
 
 门禁规则与基线说明见 [tools/quality/README.md](tools/quality/README.md)，可维护性度量可用 `python3 -B tools/quality/maintainability.py --run` 复现。
 CI 和 Artifacts 对纯文档、许可证和模板变更设有路径忽略；没有运行记录不等于检查通过。
-GitHub prerelease 标记与项目仍处于预览阶段是不同概念。工作流检查包内容不替代安装后的原生验收。
+工作流检查包内容不替代安装后的原生验收。
 
 ---
 

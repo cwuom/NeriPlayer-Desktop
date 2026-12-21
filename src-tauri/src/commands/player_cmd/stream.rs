@@ -169,23 +169,43 @@ pub(super) async fn download_url_to_temp_audio(
     request_generation: u64,
 ) -> AppResult<String> {
     let data = download_url_bytes(url, state, "playback_temp", request_generation).await?;
-    tokio::task::spawn_blocking(move || -> AppResult<String> {
-        // 创建新临时文件前顺带回收上次会话遗留的同前缀孤儿文件
-        sweep_orphaned_temp_audio();
-        let mut file = tempfile::Builder::new()
-            .prefix("neri-playback-")
-            .suffix(".audio")
-            .tempfile()
-            .map_err(|e| AppError::Other(e.to_string()))?;
-        file.write_all(&data)
-            .map_err(|e| AppError::Other(e.to_string()))?;
-        let (_file, path) = file
-            .keep()
-            .map_err(|e| AppError::Other(e.error.to_string()))?;
-        Ok(path.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|e| AppError::Other(e.to_string()))?
+    let path = tokio::task::spawn_blocking(move || write_temp_audio(&data))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))??;
+    Ok(path.to_string_lossy().to_string())
+}
+
+fn write_temp_audio(data: &[u8]) -> AppResult<PathBuf> {
+    // 创建新临时文件前顺带回收上次会话遗留的同前缀孤儿文件
+    sweep_orphaned_temp_audio();
+    let mut file = tempfile::Builder::new()
+        .prefix("neri-playback-")
+        .suffix(".audio")
+        .tempfile()
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    file.write_all(data)
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    let (_file, path) = file
+        .keep()
+        .map_err(|e| AppError::Other(e.error.to_string()))?;
+    Ok(path)
+}
+
+/// 整曲已经在内存里：缓存目录写不了就落到临时文件照样播，内容不对才拒绝
+pub(super) fn store_complete_audio(cache: &RemoteAudioCache, data: &[u8]) -> AppResult<PathBuf> {
+    match cache.publish_complete_bytes(data) {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            Err(AppError::Other(error.to_string()))
+        }
+        Err(error) => {
+            log::warn!(
+                target: "playback_cache_fallback",
+                "playback cache unavailable, using a temporary file: {error}",
+            );
+            write_temp_audio(data)
+        }
+    }
 }
 
 pub(super) async fn download_url_to_playback_cache(
@@ -197,7 +217,7 @@ pub(super) async fn download_url_to_playback_cache(
     let data =
         download_url_bytes(url, state, "playback_cache_fallback", request_generation).await?;
     ensure_playback_request(state, request_generation)?;
-    tokio::task::spawn_blocking(move || cache.publish_complete_bytes(&data))
+    tokio::task::spawn_blocking(move || store_complete_audio(&cache, &data))
         .await
         .map_err(|err| AppError::Other(err.to_string()))?
 }

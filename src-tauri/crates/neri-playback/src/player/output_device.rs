@@ -335,6 +335,20 @@ pub(super) fn output_device_to_switch(
     (current != Some(target)).then(|| target.to_string())
 }
 
+/// 自己正占着的 ALSA PCM 轮询时打不开，不会出现在枚举结果里；它还在，补回去，免得当成已拔出而切走
+pub(super) fn keep_held_output(
+    mut available: Vec<String>,
+    current: Option<&str>,
+    held: impl FnOnce(&str) -> bool,
+) -> Vec<String> {
+    if let Some(name) = current {
+        if output_device_removed(Some(name), &available) && held(name) {
+            available.push(name.to_string());
+        }
+    }
+    available
+}
+
 /// 正在用的设备不在最新的枚举结果里，即已被拔出或断开
 pub(super) fn output_device_removed(current: Option<&str>, available: &[String]) -> bool {
     current.is_some_and(|name| !available.iter().any(|item| item == name))
@@ -625,9 +639,48 @@ pub(super) fn served_by_running_sound_server(_name: &str) -> bool {
 /// 只按播放方向打开一次并读一次硬件参数，对应 cpal 判断“能输出”的条件
 #[cfg(target_os = "linux")]
 fn playback_pcm_opens(name: &str) -> bool {
+    probe_playback_pcm(name).is_ok()
+}
+
+/// 失败时返回 errno
+#[cfg(target_os = "linux")]
+fn probe_playback_pcm(name: &str) -> Result<(), i32> {
     alsa::pcm::PCM::new(name, alsa::Direction::Playback, true)
         .and_then(|pcm| alsa::pcm::HwParams::any(&pcm).map(|_| ()))
-        .is_ok()
+        .map_err(|error| error.errno())
+}
+
+/// PCM 在，但已被占用。没有 dmix 的设备同一时间只能打开一次，自己正在用时就是这个结果
+#[cfg(target_os = "linux")]
+pub(super) fn playback_pcm_busy(name: &str) -> bool {
+    probe_playback_pcm(name) == Err(libc::EBUSY)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn playback_pcm_busy(_name: &str) -> bool {
+    false
+}
+
+/// 直连的 ALSA 设备已经没了
+///
+/// cpal 把 ALSA 流的各种错误都报成笼统的后端错误，分不出是拔出还是暂时故障，
+/// 所以流出错时再打开一次看看。经声音服务器的设备由 `SoundServerSinkWatch` 判断
+#[cfg(target_os = "linux")]
+pub(super) fn direct_output_missing(profile: Option<&OutputDeviceProfile>) -> bool {
+    profile.is_some_and(|profile| {
+        !profile.via_sound_server
+            && probe_playback_pcm(&profile.name).is_err_and(pcm_error_means_missing)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn direct_output_missing(_profile: Option<&OutputDeviceProfile>) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn pcm_error_means_missing(errno: i32) -> bool {
+    matches!(errno, libc::ENODEV | libc::ENOENT | libc::ENXIO)
 }
 
 /// 在独立线程里定期枚举输出设备，把结果交给控制线程

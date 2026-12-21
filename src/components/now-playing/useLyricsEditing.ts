@@ -19,6 +19,7 @@ import { fetchNeteaseRomanization } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
+import { useEditTarget } from './editTarget'
 import type { NowPlayingSheetContext } from './types'
 
 const log = createLogger('now-playing')
@@ -34,6 +35,7 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
   const currentLyrics = useCurrentLyricsStore()
   const lyricOffsetStore = useLyricOffsetStore()
   const { t } = useI18n()
+  const { lockEditTarget, editTargetChanged } = useEditTarget()
 
   const lyricsEditorText = ref('')
   const lyricsTranslationEditorText = ref('')
@@ -48,6 +50,7 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
   const lyricsEditorSource = ref<string | null>(null)
 
   function openLyricsEditor(returnView: 'main' | 'editinfo' = 'main') {
+    lockEditTarget()
     const initial = editableLyricsOfCurrentTrack()
     lyricsEditorTab.value = 'original'
     lyricsEditorReturnView.value = returnView
@@ -93,6 +96,7 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
   }
 
   async function applyLyricsFromEditor() {
+    if (editTargetChanged()) return
     const text = lyricsEditorText.value.trim()
     const translationText = lyricsTranslationEditorText.value.trim()
     const romanizationText = lyricsRomanizationEditorText.value.trim()
@@ -115,6 +119,8 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
         ),
         await parseOptionalLyricTrack(romanizationText, 'romanization'),
       )
+      // 解析期间也可能切歌
+      if (editTargetChanged()) return
       const source = lyricsEditorSource.value ?? 'LOCAL_EDIT'
       rememberLyricSource(player.currentTrack, source)
       currentLyrics.replace(nextLyrics)
@@ -129,6 +135,15 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
       toast.error(String(e))
     }
     leaveLyricsEditor()
+  }
+
+  async function clearLyricsFromEditor() {
+    // 先确认还是同一首再清空，拒绝写入时不丢已输入的歌词
+    if (editTargetChanged()) return
+    lyricsEditorText.value = ''
+    lyricsTranslationEditorText.value = ''
+    lyricsRomanizationEditorText.value = ''
+    await applyLyricsFromEditor()
   }
 
   // 歌词匹配（对齐 Android 编辑器「匹配」）：从编辑器进来时填回编辑器，从菜单进来时直接应用
@@ -187,6 +202,7 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
     openLyricsEditor,
     leaveLyricsEditor,
     applyLyricsFromEditor,
+    clearLyricsFromEditor,
     lyricMatchTarget,
     lyricMatchSession,
     openLyricMatch,

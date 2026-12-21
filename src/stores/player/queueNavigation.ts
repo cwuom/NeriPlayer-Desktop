@@ -43,6 +43,10 @@ let pendingReplayTrackId: string | null = null
 
 // 启动看门狗：起播后迟迟不出声时原地重试，超过次数按失败跳过
 let startupRecoveryAttempts = 0
+let startupRecoveryTrackId: string | null = null
+// 在线流装载成功也可能一直不出声：记下起播位置，后端进度真正越过它才算播起来。null 表示不必再等
+let awaitingProgressFromMs: number | null = null
+const PLAYBACK_PROGRESS_CONFIRM_MS = 1_000
 const MAX_STARTUP_RECOVERY_ATTEMPTS = 2
 const STARTUP_WATCHDOG_REMOTE_MS = 8_000
 const STARTUP_WATCHDOG_YOUTUBE_MS = 12_000
@@ -71,7 +75,7 @@ export interface QueueNavigationContext extends PlayerCoreState {
 export function createQueueNavigation(ctx: QueueNavigationContext) {
   const {
     settings, queue, queueIndex, currentTrack, positionMs, isPlaying, isLoadingAudio, queueSelectionNeedsPlayback,
-    repeatMode, shuffleEnabled, shuffleBag, shuffleHistory, shuffleFuture,
+    nextQueueOffset, repeatMode, shuffleEnabled, shuffleBag, shuffleHistory, shuffleFuture,
     play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
     rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove, savePlayerState,
     currentRenderedPosition, isCurrentRequest, playbackStartupWatchdog,
@@ -84,6 +88,12 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     commandSource: PlaybackCommandSource,
   ): void {
     if (!isRemotePlaybackTrack(track)) return
+    awaitingProgressFromMs = startPositionMs
+    // 换了歌或用户重新点播，重试次数从头算；看门狗自己的重试不会以 local 发起
+    if (commandSource === 'local' || startupRecoveryTrackId !== track.id) {
+      startupRecoveryTrackId = track.id
+      startupRecoveryAttempts = 0
+    }
     const sourceKind = getPlaybackSourceKind(track)
     const timeoutMs = sourceKind === 'youtube'
       ? STARTUP_WATCHDOG_YOUTUBE_MS
@@ -101,11 +111,7 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
         const recoverySource = internalFollowUpSource(commandSource)
         if (startupRecoveryAttempts >= MAX_STARTUP_RECOVERY_ATTEMPTS) {
           playbackStartupWatchdog.cancel()
-          consecutivePlayFailures += 1
-          _isAutoSkipping = true
-          void next(true, recoverySource).finally(() => {
-            _isAutoSkipping = false
-          })
+          skipUnplayableTrack(recoverySource)
           return
         }
         startupRecoveryAttempts += 1
@@ -115,11 +121,35 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     })
   }
 
-  /** 起播成功后清零连续失败与启动恢复计数 */
-  function resetPlaybackFailures() {
-    consecutivePlayFailures = 0
+  /** 装载成功后清零失败计数；在线流的连续失败等进度走动再清，否则播不出声的歌会无限重试、整队列空转 */
+  function resetPlaybackFailures(track: TrackInfo) {
     consecutiveLoginSkips = 0
+    awaitingProgressFromMs = null
+    if (!isRemotePlaybackTrack(track)) consecutivePlayFailures = 0
+  }
+
+  /** 收到当前播放的后端位置：越过起播位置才说明真的播起来了 */
+  function confirmPlaybackProgress(backendPositionMs: number) {
+    if (awaitingProgressFromMs === null
+      || backendPositionMs - awaitingProgressFromMs <= PLAYBACK_PROGRESS_CONFIRM_MS) return
+    awaitingProgressFromMs = null
+    consecutivePlayFailures = 0
     startupRecoveryAttempts = 0
+  }
+
+  /** 重试也播不出来：计一次失败换下一首，连续失败过多或队列已空时停下 */
+  function skipUnplayableTrack(commandSource: PlaybackCommandSource) {
+    consecutivePlayFailures++
+    useToastStore().error(i18n.global.t('player.playback_network_error'))
+    if (consecutivePlayFailures >= MAX_CONSECUTIVE_FAILURES) {
+      void pause(commandSource)
+      useToastStore().error(i18n.global.t('player.too_many_failures'))
+    } else if (queue.value.length === 0) {
+      void pause(commandSource)
+    } else if (!_isAutoSkipping) {
+      _isAutoSkipping = true
+      void next(true, commandSource).finally(() => { _isAutoSkipping = false })
+    }
   }
 
   /** 取流或解码失败：提示原因，再按熔断规则决定是否自动跳到下一首 */
@@ -155,8 +185,12 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       } finally {
         _isAutoSkipping = false
       }
-    } else if (consecutivePlayFailures >= MAX_CONSECUTIVE_FAILURES) {
-      toast.error(i18n.global.t('player.too_many_failures', '连续播放失败过多，已停止'))
+    } else {
+      if (consecutivePlayFailures >= MAX_CONSECUTIVE_FAILURES) {
+        toast.error(i18n.global.t('player.too_many_failures', '连续播放失败过多，已停止'))
+      }
+      // 停在这首时上一首的后端会话只是静音、仍算播放中，不暂停的话系统媒体控件会一直显示播放
+      await pause(internalFollowUpSource(commandSource))
     }
   }
 
@@ -169,15 +203,7 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     const now = Date.now()
     if (shouldThrottlePlaybackRefresh(_lastStallRecovery, track.id, now)) {
       _lastStallRecovery = null
-      consecutivePlayFailures++
-      useToastStore().error(i18n.global.t('player.playback_network_error'))
-      if (consecutivePlayFailures >= MAX_CONSECUTIVE_FAILURES) {
-        void pause('local_safety')
-        useToastStore().error(i18n.global.t('player.too_many_failures'))
-      } else if (!_isAutoSkipping) {
-        _isAutoSkipping = true
-        void next(true, 'local_safety').finally(() => { _isAutoSkipping = false })
-      }
+      skipUnplayableTrack('local_safety')
       return
     }
     _lastStallRecovery = { key: track.id, at: now }
@@ -243,15 +269,17 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
             if (!queueSelectionNeedsPlayback.value) shuffleHistory.value.push(queueIndex.value)
             nextIdx = shuffleBag.value.shift()!
           } else {
-            return
+            // 队列只有当前这首：和顺序播放回绕到开头一样重播它
+            nextIdx = queueIndex.value
           }
         } else {
           return // 顺序播放结束
         }
       }
     } else {
-      if (queueIndex.value < queue.value.length - 1) {
-        nextIdx = queueIndex.value + 1
+      const followingIdx = queueIndex.value + nextQueueOffset.value
+      if (followingIdx < queue.value.length) {
+        nextIdx = followingIdx
       } else {
         if (force || repeatMode.value === 'all') {
           nextIdx = 0
@@ -348,14 +376,19 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       queue.value.splice(existing, 1)
       if (existing < queueIndex.value) queueIndex.value--
     }
-    const idx = queueIndex.value + 1
+    // 正在播放的歌刚被移除时，选中的就是待播的下一首：新歌要插到它前面并改为选中，否则先播的还是它。
+    // 随机播放的下一首由 shuffleFuture 决定，不受影响
+    const beforeSelection = !shuffleEnabled.value && nextQueueOffset.value === 0
+    const idx = beforeSelection ? queueIndex.value : queueIndex.value + 1
     queue.value.splice(idx, 0, track)
+    if (beforeSelection) currentTrack.value = queue.value[idx]
     if (shuffleEnabled.value) shiftShuffleIndicesForPlayNext(idx)
     savePlayerState()
   }
 
   return {
     next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, discardSupersededReplay,
-    schedulePlaybackStartupWatchdog, resetPlaybackFailures, handlePlaybackFailure, recoverStalledPlayback,
+    schedulePlaybackStartupWatchdog, resetPlaybackFailures, confirmPlaybackProgress, handlePlaybackFailure,
+    recoverStalledPlayback,
   }
 }

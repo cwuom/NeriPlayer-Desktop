@@ -30,6 +30,7 @@ function setup(ids: number[], index = 0) {
     }),
     queue,
     queueIndex: ref(index),
+    nextQueueOffset: ref<0 | 1>(1),
     repeatMode: ref<RepeatMode>('off'),
     shuffleEnabled: ref(false),
     shuffleBag: ref<number[]>([]),
@@ -67,6 +68,18 @@ describe('maybePrefetchNext', () => {
     await flushPromises()
 
     expect(retarget.mock.calls.map(([tracks]) => tracks.map(item => item.id))).toEqual([['netease:3']])
+  })
+
+  it('prefetches the song that took the place of a removed one', async () => {
+    const retarget = vi.spyOn(playbackPrefetchManager, 'prefetchNext').mockImplementation(() => {})
+    const { ctx, maybePrefetchNext } = setup([2, 3])
+    ctx.nextQueueOffset.value = 0
+
+    maybePrefetchNext()
+    cacheLookups[0].resolve(false)
+    await flushPromises()
+
+    expect(retarget.mock.calls.map(([tracks]) => tracks.map(item => item.id))).toEqual([['netease:2']])
   })
 
   it('retargets to nothing when the next track is fully cached or there is none', async () => {

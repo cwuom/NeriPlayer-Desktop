@@ -88,7 +88,8 @@ impl LanWsServer {
         let accept_shared = Arc::clone(&shared);
         let accept_stopped = Arc::clone(&stopped);
         let accept = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            loop {
+                let stream = super::listen::accept(&listener).await;
                 if accept_stopped.load(Ordering::Acquire) {
                     break;
                 }

@@ -467,24 +467,17 @@ fn insert_tracks(
     tracks: Vec<TrackInfo>,
     next_tokens: impl FnOnce(usize) -> AppResult<Vec<SyncCausalToken>>,
 ) -> AppResult<usize> {
-    let mut seen = std::collections::HashSet::new();
     let new_tracks: Vec<TrackInfo> = {
         let pl = store
             .playlists
             .iter()
             .find(|p| p.id == playlist_id)
             .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+        let mut seen: std::collections::HashSet<String> =
+            pl.tracks.iter().map(playlist_track_key).collect();
         tracks
             .into_iter()
-            .filter(|track| {
-                let key = playlist_track_key(track);
-                !track.id.is_empty()
-                    && !pl
-                        .tracks
-                        .iter()
-                        .any(|current| playlist_track_key(current) == key)
-                    && seen.insert(key)
-            })
+            .filter(|track| !track.id.is_empty() && seen.insert(playlist_track_key(track)))
             .collect()
     };
 
@@ -510,22 +503,16 @@ fn insert_tracks(
             stamp_track_for_playlist_insert(track, added_at, token)
         })
         .collect();
-    for track in &stamped_tracks {
-        if let Some(sync_song) = manager::tracks_to_sync_songs_pub(std::slice::from_ref(track))
-            .into_iter()
-            .next()
-        {
-            store.clear_playlist_song_deletion(&playlist_id.to_string(), &sync_song);
-        }
-    }
+    store.clear_playlist_song_deletions(
+        &playlist_id.to_string(),
+        &manager::tracks_to_sync_songs_pub(&stamped_tracks),
+    );
     let pl = store
         .playlists
         .iter_mut()
         .find(|p| p.id == playlist_id)
         .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-    for track in stamped_tracks.into_iter().rev() {
-        pl.tracks.insert(0, track);
-    }
+    pl.tracks.splice(0..0, stamped_tracks);
     pl.modified_at = newest_added_at as u64;
     Ok(added)
 }
@@ -771,11 +758,9 @@ pub async fn remove_tracks_from_playlist(
         pl.modified_at = chrono::Utc::now().timestamp_millis() as u64;
         let device_id =
             manager::get_or_create_device_id_pub(&crate::sync_state::TauriSyncState(&app));
-        for track in &removed_tracks {
-            let deletion =
-                manager::track_to_playlist_song_deletion_pub(playlist_id, track, device_id.clone());
-            store.record_playlist_song_deletion(deletion);
-        }
+        store.record_playlist_song_deletions(removed_tracks.iter().map(|track| {
+            manager::track_to_playlist_song_deletion_pub(playlist_id, track, device_id.clone())
+        }));
         Ok((removed, true))
     })?;
     if removed > 0 {
@@ -949,6 +934,59 @@ mod tests {
             ["a", "b"],
             "list order is kept and repeats are dropped"
         );
+    }
+
+    #[test]
+    fn inserted_tracks_go_on_top_once_and_lift_only_their_own_legacy_deletions() {
+        let online = |id: u32| TrackInfo {
+            source: TrackSource::Netease,
+            ..track(&format!("netease:{id}"), "", None)
+        };
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![playlist(1, "Mix")];
+        store.playlists[0].tracks = vec![online(9), online(1)];
+        let deletion = |id: u32, token: Option<i64>| {
+            let mut deletion =
+                manager::track_to_playlist_song_deletion_pub(1, &online(id), "phone".into());
+            deletion.removed_membership_tokens = token
+                .map(|counter| SyncCausalToken {
+                    device_id: "phone".into(),
+                    counter,
+                })
+                .into_iter()
+                .collect();
+            deletion
+        };
+        store.record_playlist_song_deletions([
+            deletion(2, None),
+            deletion(2, Some(1)),
+            deletion(4, None),
+        ]);
+
+        let tokens = |count: usize| {
+            Ok((1..=count)
+                .map(|counter| SyncCausalToken {
+                    device_id: "desktop".into(),
+                    counter: counter as i64,
+                })
+                .collect())
+        };
+        let tracks = [1, 2, 3, 2].map(online).to_vec();
+        assert_eq!(insert_tracks(&mut store, 1, tracks, tokens).unwrap(), 2);
+
+        let tracks = &store.playlists[0].tracks;
+        let ids: Vec<_> = tracks.iter().map(|track| track.id.as_str()).collect();
+        assert_eq!(ids, ["netease:2", "netease:3", "netease:9", "netease:1"]);
+        assert!(tracks[0].added_at > tracks[1].added_at);
+        let left: Vec<_> = store
+            .playlist_song_deletions
+            .iter()
+            .map(|deletion| {
+                let causal = !deletion.removed_membership_tokens.is_empty();
+                (deletion.song_id.as_str(), causal)
+            })
+            .collect();
+        assert_eq!(left, [("2", true), ("4", false)]);
     }
 
     #[test]

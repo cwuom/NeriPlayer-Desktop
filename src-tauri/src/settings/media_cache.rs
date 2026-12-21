@@ -207,7 +207,7 @@ pub fn ensure_no_overlap(old_root: &Path, new_root: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// 播放器正在读写、换目录时必须留在原处的缓存
+/// 播放器正在读写、换目录或清缓存时必须留在原处的缓存
 #[derive(Debug, Default)]
 pub struct CacheInUse {
     /// 本地文件会话正在读的文件
@@ -387,6 +387,14 @@ fn discard_tree(source: &Path, in_use: &InUseMatcher, report: &mut RelocationRep
             }
         }
     }
+}
+
+/// 清空一个缓存子目录，正在播放的留下；返回删不掉的文件数
+pub fn clear_cache_files(directory: &Path, in_use: &CacheInUse) -> u64 {
+    let mut report = RelocationReport::default();
+    discard_tree(directory, &InUseMatcher::new(in_use), &mut report);
+    remove_empty_dirs(directory);
+    report.failed_count
 }
 
 /// 自底向上删除空目录；remove_dir 只删空目录，留下的非缓存文件会让目录保留
@@ -713,6 +721,35 @@ mod tests {
         assert_eq!(report.removed_files, 0);
         assert!(staging.is_file(), "丢弃时保留正在写的暂存文件");
         assert!(published.is_file());
+    }
+
+    #[test]
+    fn clearing_keeps_what_the_player_is_reading() {
+        // 回归：清缓存删掉正在播放的文件，下一次 seek 按路径重开失败，播放随之停止
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join(PLAYBACK_AUDIO_DIR);
+        let playing = cache.join("ab").join("ab12.x7Qz.audio");
+        let streaming = cache.join("cd").join("cd34.k2Lm.part");
+        let idle = cache.join("ef").join("ef56.p9Rt.audio");
+        for path in [&playing, &streaming, &idle] {
+            write(path, b"bytes");
+        }
+
+        let failed = clear_cache_files(
+            &cache,
+            &CacheInUse {
+                files: vec![playing.clone()],
+                entries: vec!["cd34".into()],
+            },
+        );
+
+        assert_eq!(failed, 0);
+        assert!(playing.is_file() && streaming.is_file());
+        assert!(!idle.exists());
+
+        clear_cache_files(&cache, &CacheInUse::default());
+        assert!(!cache.exists());
+        assert_eq!(clear_cache_files(&cache, &CacheInUse::default()), 0);
     }
 
     #[test]

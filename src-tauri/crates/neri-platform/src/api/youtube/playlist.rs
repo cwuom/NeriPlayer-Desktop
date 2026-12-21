@@ -268,8 +268,58 @@ where
     root
 }
 
-/// 歌单详情未完整展开的标记，前端据此决定是否写缓存
+/// 歌单详情、资料库未完整展开的标记，前端据此决定能不能覆盖缓存
 const PLAYLIST_INCOMPLETE_KEY: &str = "_neriContinuationIncomplete";
+
+const LIBRARY_MAX_CONTINUATIONS: usize = 79;
+
+/// 展开资料库分页，续页原样附在 root 上由前端解析；没翻到末页时和歌单详情一样打上未完整标记
+pub(super) async fn expand_library_continuations<F, Fut>(
+    mut root: Value,
+    mut fetch_continuation: F,
+) -> Value
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = AppResult<Value>>,
+{
+    let mut token = extract_continuation_token(&root);
+    let mut seen_tokens = std::collections::HashSet::new();
+    let mut pages = Vec::new();
+    let mut interrupted = false;
+    while pages.len() < LIBRARY_MAX_CONTINUATIONS {
+        let Some(next_token) = token.take() else {
+            break;
+        };
+        if !seen_tokens.insert(next_token.clone()) {
+            interrupted = true;
+            break;
+        }
+        match fetch_continuation(next_token).await {
+            Ok(page) => {
+                token = extract_continuation_token(&page);
+                pages.push(page);
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "youtube",
+                    "library continuation stopped after page {}: {error}",
+                    pages.len() + 1,
+                );
+                interrupted = true;
+                break;
+            }
+        }
+    }
+    if let Some(obj) = root.as_object_mut() {
+        if !pages.is_empty() {
+            obj.insert("_neriLibraryContinuationPages".into(), Value::Array(pages));
+        }
+        if interrupted || token.is_some() {
+            obj.insert(PLAYLIST_INCOMPLETE_KEY.into(), Value::Bool(true));
+        }
+    }
+    root
+}
 
 fn merge_continuation_items(root: &mut Value, next: &Value) {
     let next_items = playlist_page_items(next).cloned().unwrap_or_default();
@@ -534,8 +584,8 @@ mod tests {
     }
 
     use super::{
-        expand_guest_continuations, expand_playlist_continuations, extract_continuation_token,
-        extract_playlist_continuation_token, merge_continuation_items,
+        expand_guest_continuations, expand_library_continuations, expand_playlist_continuations,
+        extract_continuation_token, extract_playlist_continuation_token, merge_continuation_items,
         normalize_playlist_browse_id, playlist_session, PLAYLIST_INCOMPLETE_KEY,
     };
     use crate::api::youtube::client::RequestLocale;
@@ -664,6 +714,50 @@ mod tests {
         assert_eq!(shelf_video_ids(&merged), ["v1", "v2", "v3", "v4"]);
         // 页数上限截断时仍有下一页，同样算未加载完整
         assert_eq!(merged[PLAYLIST_INCOMPLETE_KEY], true);
+    }
+
+    fn library_page(next: Option<&str>) -> Value {
+        match next {
+            Some(token) => json!({"nextContinuationData": {"continuation": token}}),
+            None => json!({"gridContinuation": {"items": []}}),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_library_that_stops_before_the_last_page_is_marked_incomplete() {
+        let expand = |second: fn() -> neri_common::error::AppResult<Value>| async move {
+            expand_library_continuations(library_page(Some("P2")), |token| async move {
+                match token.as_str() {
+                    "P2" => Ok(library_page(Some("P3"))),
+                    _ => second(),
+                }
+            })
+            .await
+        };
+        let complete = expand(|| Ok(library_page(None))).await;
+        assert_eq!(
+            complete["_neriLibraryContinuationPages"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        assert!(complete.get(PLAYLIST_INCOMPLETE_KEY).is_none());
+        // 后面的页失败时保留已拿到的页，同时告诉前端这份不完整
+        let failed =
+            expand(|| Err(neri_common::error::AppError::Api("fixture offline".into()))).await;
+        assert_eq!(
+            failed["_neriLibraryContinuationPages"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(failed[PLAYLIST_INCOMPLETE_KEY], true);
+        let looped = expand(|| Ok(library_page(Some("P2")))).await;
+        assert_eq!(looped[PLAYLIST_INCOMPLETE_KEY], true);
+        // 只有一页的资料库不受影响
+        let single =
+            expand_library_continuations(library_page(None), |_| async { unreachable!() }).await;
+        assert_eq!(single, library_page(None));
     }
 
     fn youtube_auth(domain: &str) -> YouTubeAuth {

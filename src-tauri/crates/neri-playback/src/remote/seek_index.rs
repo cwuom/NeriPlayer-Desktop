@@ -110,7 +110,11 @@ pub(super) fn detect_fragmented_mp4(data: &[u8]) -> bool {
 
         let header_len = if size == 1 { 16 } else { 8 };
         let atom_size = if size == 1 {
-            let Ok(size_bytes) = data[offset + 8..offset + 16].try_into() else {
+            // 首包可能恰好断在 64 位长度中间
+            let Some(size_bytes) = data
+                .get(offset + 8..offset + 16)
+                .and_then(|bytes| bytes.try_into().ok())
+            else {
                 return false;
             };
             u64::from_be_bytes(size_bytes) as usize
@@ -123,7 +127,7 @@ pub(super) fn detect_fragmented_mp4(data: &[u8]) -> bool {
             return false;
         }
         // mdat 之后不会再有头部信息，且首包通常放不下整个 mdat
-        if kind == b"mdat" {
+        if kind == b"mdat" || atom_size > data.len() - offset {
             return false;
         }
         offset += atom_size;
@@ -277,7 +281,7 @@ pub(super) fn detect_mp4_header_end(data: &[u8]) -> Option<u64> {
         if kind == b"mdat" || kind == b"moof" {
             return Some(offset as u64);
         }
-        if offset + atom_size > data.len() {
+        if atom_size > data.len() - offset {
             // 不完整 atom：若不是 mdat/moof，停止
             break;
         }
@@ -314,7 +318,7 @@ pub(super) fn find_moof_offset_near(data: &[u8], start: usize, window: u64) -> O
             offset += 1;
             continue;
         }
-        if offset + atom_size > data.len() {
+        if atom_size > data.len() - offset {
             // 不完整：在剩余窗口里暴力找 moof fourcc
             let search = &data[offset..end];
             if let Some(pos) = search.windows(4).position(|w| w == b"moof") {
@@ -348,6 +352,7 @@ pub(super) fn parse_sidx_from_bytes(
     while offset + 8 <= data.len() {
         let size = u32::from_be_bytes(data[offset..offset + 4].try_into().ok()?) as usize;
         let kind = &data[offset + 4..offset + 8];
+        let header_len = if size == 1 { 16 } else { 8 };
         let atom_size = if size == 1 {
             if offset + 16 > data.len() {
                 break;
@@ -358,11 +363,10 @@ pub(super) fn parse_sidx_from_bytes(
         } else {
             size
         };
-        if atom_size < 8 || offset + atom_size > data.len() {
+        if atom_size < header_len || atom_size > data.len() - offset {
             break;
         }
         if kind == b"sidx" {
-            let header_len = if size == 1 { 16 } else { 8 };
             let body = &data[offset + header_len..offset + atom_size];
             if let Some(index) = parse_sidx_body(
                 body,

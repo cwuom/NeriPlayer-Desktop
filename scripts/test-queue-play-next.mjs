@@ -39,6 +39,7 @@ function fixture({
   const context = {
     queue, queueIndex,
     shuffleEnabled: ref(shuffle),
+    nextQueueOffset: ref(1), currentTrack: ref(tracks[currentIndex] ?? null),
     savePlayerState() { saved.push(queue.value.map(item => item.title)) },
   }
   const methods = new Function(

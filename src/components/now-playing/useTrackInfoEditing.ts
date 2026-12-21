@@ -12,6 +12,7 @@ import { persistTrackSyncPayload, withUpdatedCustomInfoPayload } from '@/modules
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import type { LyricLine, TrackInfo } from '@/types/track'
+import { useEditTarget } from './editTarget'
 import {
   loadQqSearchResultLyrics,
   lyricSourceForPlatform,
@@ -51,6 +52,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
    * 旧结果会盖掉用户这期间在歌词编辑器里存下的歌词
    */
   const trackSwitches = trackSwitchCounter(player)
+  const { lockEditTarget, editTargetChanged } = useEditTarget()
 
   /** 搜过之后才显示「无搜索结果」 */
   const infoSearched = ref(false)
@@ -60,6 +62,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
 
   // 打开即按当前歌名搜一次（对齐 Android），不用再手动点搜索
   function openInfoSearch() {
+    lockEditTarget()
     searchQuery.value = player.currentTrack?.title || ''
     searchResults.value = []
     infoApplyCandidate.value = null
@@ -132,7 +135,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     const result = infoApplyCandidate.value
     const track = player.currentTrack
     const switches = trackSwitches.value
-    if (!result || !track) return
+    if (!result || !track || editTargetChanged()) return
     // 首次覆盖前的原始展示信息, 供 original* 回退
     const original = {
       title: track.title || '',
@@ -256,6 +259,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const editCoverUrl = ref('')
 
   function openEditInfo() {
+    lockEditTarget()
     editTitle.value = player.currentTrack?.title || ''
     editArtist.value = player.currentTrack?.artist || ''
     editCoverUrl.value = player.currentTrack?.coverUrl || ''
@@ -264,7 +268,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
 
   async function saveEditInfo() {
     const track = player.currentTrack
-    if (!track) return
+    if (!track || editTargetChanged()) return
     const original = {
       title: track.title || '',
       artist: track.artist || '',
@@ -292,6 +296,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   }
 
   function restoreInfo() {
+    if (editTargetChanged()) return
     player.restoreOriginalTrackInfo()
     toast.success(t('player.info_restored'))
     goBackToMain()

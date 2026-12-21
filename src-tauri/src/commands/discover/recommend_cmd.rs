@@ -63,7 +63,7 @@ pub async fn get_user_playlists(
                     .ok_or_else(|| AppError::Api("Netease not logged in".into()))?
             };
             let client = state.netease();
-            client.get_user_playlists(uid, 50, 0).await
+            client.get_user_playlists(uid).await
         }
         "bilibili" => {
             let mid = {

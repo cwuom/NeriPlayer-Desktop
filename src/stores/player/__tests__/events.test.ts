@@ -31,6 +31,7 @@ function setup(options: { playing: boolean, currentRequest: number, track?: Trac
   const pause = vi.fn(async () => {})
   const markNeedsReload = vi.fn()
   const recoverStalledPlayback = vi.fn()
+  const adoptVolume = vi.fn()
   const noop = () => {}
   const ctx: PlayerEventsContext = {
     currentTrack: ref(options.track ?? null),
@@ -59,10 +60,11 @@ function setup(options: { playing: boolean, currentRequest: number, track?: Trac
     next: vi.fn(async () => {}),
     previous: vi.fn(async () => {}),
     seekTo: vi.fn(async () => {}),
+    adoptVolume,
   }
   const events = createPlayerEvents(ctx)
   events.initEvents()
-  return { events, pause, isPlaying, commandSequence, markNeedsReload, recoverStalledPlayback }
+  return { events, pause, isPlaying, commandSequence, markNeedsReload, recoverStalledPlayback, adoptVolume }
 }
 
 function flushPromises() {
@@ -237,5 +239,20 @@ describe('player events: playback stalled', () => {
     expect(reportRejectedPlaybackStream).not.toHaveBeenCalled()
     expect(recoverStalledPlayback).toHaveBeenCalledOnce()
     expect(recoverStalledPlayback).toHaveBeenCalledWith(1_000)
+  })
+})
+
+// 回归 #148：桌面环境写入的音量后端已经生效，页面只跟着显示，再下发一次会和后续拖动互相覆盖
+describe('player events: volume changed by the desktop', () => {
+  beforeEach(() => {
+    listeners.clear()
+    invoke.mockReset()
+  })
+
+  it('adopts the new volume without sending it back', async () => {
+    const { adoptVolume } = setup({ playing: true, currentRequest: 1 })
+    await listeners.get('media:volume-changed')?.({ payload: { volume: 0.35 } })
+    expect(adoptVolume).toHaveBeenCalledExactlyOnceWith(0.35)
+    expect(invoke).not.toHaveBeenCalled()
   })
 })

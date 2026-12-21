@@ -1,0 +1,184 @@
+//! 播放器状态 → 系统媒体会话。只发变化，会话后端按各平台的节奏展示
+
+use std::time::{Duration, Instant};
+
+use neri_playback::media_session::{
+    MediaAction, MediaSessionController, PlaybackProgress, TrackMetadata,
+};
+
+use crate::state::MediaMetadataMirror;
+
+/// 桌面环境改过音量后，隔这么久没有新的改动才把播放器音量报回去
+const VOLUME_QUIET_PERIOD: Duration = Duration::from_millis(200);
+
+pub(super) struct MediaSync {
+    session: Option<MediaSessionController>,
+    /// 上次发给会话的曲目，没有变化就不重复设置
+    track: Option<TrackMetadata>,
+    volume: VolumeSync,
+}
+
+impl MediaSync {
+    pub fn new(session: Option<MediaSessionController>) -> Self {
+        Self {
+            session,
+            track: None,
+            volume: VolumeSync::default(),
+        }
+    }
+
+    /// 没有曲目时也同步：桌面环境随时会读音量，不能等到开始播放
+    pub fn volume(&mut self, volume: f32) {
+        if let (Some(session), Some(volume)) =
+            (&self.session, self.volume.report(Instant::now(), volume))
+        {
+            session.set_volume(volume);
+        }
+    }
+
+    pub fn volume_changed_by_session(&mut self) {
+        self.volume.changed_by_session(Instant::now());
+    }
+
+    pub fn playback(&mut self, metadata: Option<MediaMetadataMirror>, progress: PlaybackProgress) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        if let Some(track) = metadata.and_then(track_from) {
+            if self.track.as_ref() != Some(&track) {
+                session.set_track(track.clone());
+                self.track = Some(track);
+            }
+        }
+        session.set_progress(progress);
+    }
+
+    pub fn stop(&mut self) {
+        if self.track.take().is_none() {
+            return;
+        }
+        if let Some(session) = &self.session {
+            session.stop();
+        }
+    }
+}
+
+fn track_from(meta: MediaMetadataMirror) -> Option<TrackMetadata> {
+    (!meta.id.is_empty()).then_some(TrackMetadata {
+        id: meta.id,
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
+        cover_url: meta.cover_url,
+        duration_ms: meta.duration_ms,
+    })
+}
+
+/// 决定何时把播放器音量报给媒体会话。
+///
+/// 桌面环境写入的音量在会话那边已经生效，立刻报回去可能赶在下一次写入之后才到，
+/// 正在拖动的滑块就会弹回旧值；停手后再对一次账，两边撞在一起时以播放器为准
+#[derive(Default)]
+struct VolumeSync {
+    reported: Option<f32>,
+    changed_by_session: Option<Instant>,
+}
+
+impl VolumeSync {
+    fn changed_by_session(&mut self, now: Instant) {
+        self.reported = None;
+        self.changed_by_session = Some(now);
+    }
+
+    fn report(&mut self, now: Instant, volume: f32) -> Option<f32> {
+        let settling = self
+            .changed_by_session
+            .is_some_and(|at| now.duration_since(at) < VOLUME_QUIET_PERIOD);
+        if settling || self.reported == Some(volume) {
+            return None;
+        }
+        self.reported = Some(volume);
+        Some(volume)
+    }
+}
+
+/// 拖动音量条会连着来一串，播放线程一时没空时只有最后一个值还有意义；不跨过别的操作合并
+pub(super) fn drop_superseded_volumes(actions: &mut Vec<MediaAction>) {
+    actions.dedup_by(|next, kept| {
+        let superseded = matches!(
+            (&*kept, &*next),
+            (MediaAction::SetVolume(_), MediaAction::SetVolume(_))
+        );
+        if superseded {
+            std::mem::swap(kept, next);
+        }
+        superseded
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_player_volume_is_reported_at_startup_and_then_only_when_it_changes() {
+        let now = Instant::now();
+        let mut sync = VolumeSync::default();
+        assert_eq!(sync.report(now, 0.4), Some(0.4));
+        assert_eq!(sync.report(now, 0.4), None);
+        assert_eq!(sync.report(now, 0.6), Some(0.6));
+    }
+
+    #[test]
+    fn a_volume_being_dragged_by_the_desktop_is_not_echoed_until_it_settles() {
+        let start = Instant::now();
+        let mut sync = VolumeSync::default();
+        sync.report(start, 1.0);
+        for step in 0..20 {
+            let now = start + Duration::from_millis(step * 50);
+            sync.changed_by_session(now);
+            assert_eq!(sync.report(now, 0.9 - step as f32 * 0.01), None);
+        }
+        let settled = start + Duration::from_millis(19 * 50) + VOLUME_QUIET_PERIOD;
+        assert_eq!(sync.report(settled, 0.71), Some(0.71));
+        assert_eq!(sync.report(settled, 0.71), None);
+    }
+
+    #[test]
+    fn only_the_last_of_consecutive_volume_changes_is_kept() {
+        let mut actions = vec![
+            MediaAction::SetVolume(0.9),
+            MediaAction::SetVolume(0.8),
+            MediaAction::Next,
+            MediaAction::Next,
+            MediaAction::SetVolume(0.7),
+            MediaAction::SetVolume(0.6),
+            MediaAction::SetVolume(0.5),
+        ];
+        drop_superseded_volumes(&mut actions);
+        assert_eq!(
+            actions,
+            [
+                MediaAction::SetVolume(0.8),
+                MediaAction::Next,
+                MediaAction::Next,
+                MediaAction::SetVolume(0.5),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_mirror_without_a_track_is_not_shown() {
+        assert_eq!(track_from(MediaMetadataMirror::default()), None);
+        let track = track_from(MediaMetadataMirror {
+            id: "local:1".into(),
+            title: "Song".into(),
+            ..MediaMetadataMirror::default()
+        })
+        .expect("track");
+        assert_eq!(
+            (track.id.as_str(), track.title.as_str()),
+            ("local:1", "Song")
+        );
+    }
+}

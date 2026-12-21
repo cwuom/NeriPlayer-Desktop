@@ -46,6 +46,7 @@ impl PlayerEngine {
             output_removed,
             output_removed_transition: None,
             fade_resume_transition: None,
+            fade_pause_transition: None,
             output_session_lost,
         }
     }
@@ -295,7 +296,9 @@ impl PlayerEngine {
     }
 
     pub fn pause(&mut self) {
-        if self.is_playing || self.ended_transition().is_some() {
+        // 淡入继续还没提交时 is_playing 仍为 false，但声音已经在放，同样要停
+        let fading_in = self.fade_resume_transition == Some(self.transition_generation());
+        if self.is_playing || fading_in || self.ended_transition().is_some() {
             self.transition_generation.fetch_add(1, Ordering::AcqRel);
             let _ = self.cmd_tx.send(AudioCmd::Pause);
             self.is_playing = false;
@@ -321,7 +324,7 @@ impl PlayerEngine {
         {
             return false;
         }
-        // 淡入继续已在音频线程完成、commit_fade_resume 还没提交（引擎仍是暂停态）：留到提交后再对齐
+        // 淡入继续已在音频线程完成、finish_fade_resume 还没提交（引擎仍是暂停态）：留到提交后再对齐
         if !self.is_playing
             && self.fade_resume_transition == Some(signal.transition_generation)
             && self.transition_generation() == signal.transition_generation
@@ -378,7 +381,7 @@ impl PlayerEngine {
             && self.output_removed_transition == Some(self.transition_generation())
     }
 
-    /// seek 不改变暂停与否：推进代际时让拔出信号、拔出暂停记录和未提交的淡入继续标记一起跟上，
+    /// seek 不改变暂停与否：推进代际时让拔出信号、拔出暂停记录和未提交的淡入淡出标记一起跟上，
     /// 否则会被误判为用户操作过而作废。持信号锁推进，音频线程写信号时在同一把锁里读代际，两者不会交错
     fn advance_transition_for_seek(&mut self) {
         let mut signal = self
@@ -399,12 +402,15 @@ impl PlayerEngine {
         };
         carry(&mut self.output_removed_transition);
         carry(&mut self.fade_resume_transition);
+        carry(&mut self.fade_pause_transition);
     }
 
     pub fn resume(&mut self) {
         // 设备刚被拔出、状态还没对齐时 is_playing 仍为 true，先对齐，否则这次继续会被吞掉
         self.take_output_removed_pause();
-        if !self.is_playing && self.current_path.is_some() {
+        // 淡出暂停还没提交时 is_playing 仍为 true，这时继续要取消它
+        let fading_out = self.fade_pause_transition == Some(self.transition_generation());
+        if (!self.is_playing || fading_out) && self.current_path.is_some() {
             self.transition_generation.fetch_add(1, Ordering::AcqRel);
             let _ = self.cmd_tx.send(AudioCmd::Resume);
             self.is_playing = true;
@@ -577,6 +583,10 @@ impl PlayerEngine {
         let seeking_after_end = self.ended_transition().is_some();
         let position_ms = clamp_position(position_ms, self.duration_ms);
         self.advance_transition_for_seek();
+        // 推进代际会打断正在进行的淡出，但暂停仍要生效：先暂停，seek 重建时会沿用暂停态
+        if self.fade_pause_transition == Some(self.transition_generation()) {
+            let _ = self.cmd_tx.send(AudioCmd::Pause);
+        }
         let seek_generation = self.seek_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let (reply_tx, reply_rx) = mpsc::channel();
         self.cmd_tx
@@ -600,7 +610,7 @@ impl PlayerEngine {
     }
 
     pub fn is_finished(&self) -> bool {
-        if !self.is_playing || self.position_ms() < 500 {
+        if !self.is_playing {
             return false;
         }
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -619,11 +629,12 @@ impl PlayerEngine {
     /// 结束查询的非阻塞变体：发送 QueryEmpty 后立即返回接收端，供 ticker
     /// 在释放 `player` 锁之后再等待结果（避免持锁做 100ms 阻塞 recv）。
     ///
-    /// - 返回 `None`：当前明确未结束（未在播放或播放不足 500ms），无需等待；
+    /// - 返回 `None`：当前明确未结束（未在播放），无需等待；
     /// - 返回 `Some(rx)`：调用方应在锁外 `recv_timeout` 等待，超时按未结束处理。
     ///   音频线程已断开时接收端会立刻给出 `true`，与 `is_finished` 语义一致。
     pub fn begin_finished_query(&self) -> Option<mpsc::Receiver<bool>> {
-        if !self.is_playing || self.position_ms() < 500 {
+        // 不按位置判断：解码结束且缓冲放完才算结束，不足半秒的音频也要能播完
+        if !self.is_playing {
             return None;
         }
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -672,6 +683,7 @@ impl PlayerEngine {
                 reply: reply_tx,
             })
             .map_err(|_| AppError::Audio("Audio thread disconnected".into()))?;
+        self.fade_pause_transition = Some(transition_generation);
         Ok(reply_rx)
     }
 
@@ -694,33 +706,52 @@ impl PlayerEngine {
         Ok(reply_rx)
     }
 
-    /// 淡化完成后的状态提交（两段式第二段收尾，短锁内调用）
-    pub fn commit_fade_pause(&mut self) {
-        self.is_playing = false;
+    /// 按淡出结果提交暂停（两段式第二段收尾，短锁内调用）
+    pub fn finish_fade_pause(&mut self, result: AppResult<()>) -> AppResult<()> {
+        let marker = self.fade_pause_transition.take();
+        if self.fade_still_applies(marker, result)? {
+            self.is_playing = false;
+        }
+        Ok(())
     }
 
-    /// 淡化完成后的状态提交（两段式第二段收尾，短锁内调用）
-    pub fn commit_fade_resume(&mut self) {
-        self.fade_resume_transition = None;
-        self.is_playing = true;
+    /// 按淡入结果提交继续（两段式第二段收尾，短锁内调用）
+    pub fn finish_fade_resume(&mut self, result: AppResult<()>) -> AppResult<()> {
+        let marker = self.fade_resume_transition.take();
+        if self.fade_still_applies(marker, result)? {
+            self.is_playing = true;
+        }
+        Ok(())
+    }
+
+    /// 淡化收尾时暂停或继续是否仍然有效
+    ///
+    /// 只有 seek 会带着标记前进，标记等于当前代际就说明之后没有过别的操作。seek 会打断淡化、
+    /// 让它以“已被取代”收场，但不改变暂停与否，状态照样要提交
+    fn fade_still_applies(&self, marker: Option<u64>, result: AppResult<()>) -> AppResult<bool> {
+        let current = marker == Some(self.transition_generation());
+        match result {
+            Ok(()) => Ok(current),
+            Err(AppError::Audio(reason))
+                if current
+                    && reason == PLAYBACK_SUPERSEDED
+                    && self.loaded_generation
+                        == Some(self.playback_generation.load(Ordering::Acquire)) =>
+            {
+                Ok(true)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn pause_with_fade(&mut self, duration_ms: u32) -> AppResult<()> {
         let reply_rx = self.request_pause_with_fade(duration_ms)?;
-        let result = receive_fade_result(reply_rx, duration_ms);
-        if result.is_ok() {
-            self.is_playing = false;
-        }
-        result
+        self.finish_fade_pause(receive_fade_result(reply_rx, duration_ms))
     }
 
     pub fn resume_with_fade(&mut self, duration_ms: u32) -> AppResult<()> {
         let reply_rx = self.request_resume_with_fade(duration_ms)?;
-        let result = receive_fade_result(reply_rx, duration_ms);
-        if result.is_ok() {
-            self.commit_fade_resume();
-        }
-        result
+        self.finish_fade_resume(receive_fade_result(reply_rx, duration_ms))
     }
 
     pub fn crossfade_bytes(

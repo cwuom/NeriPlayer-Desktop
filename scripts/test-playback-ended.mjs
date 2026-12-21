@@ -39,7 +39,7 @@ function fixture({
     lanTakeover: () => lan,
     currentTrack, durationMs: ref(180000), isPlaying: ref(true), isLoadingAudio: ref(false),
     hasPlaybackSession: ref(true), queue: ref(last ? [currentTrack.value] : [currentTrack.value, { id: 'netease:2' }]),
-    queueIndex: ref(0), shuffleEnabled: ref(shuffle), repeatMode: ref('off'), sleepTimerMode: ref(sleepTimerMode),
+    queueIndex: ref(0), nextQueueOffset: ref(1), shuffleEnabled: ref(shuffle), repeatMode: ref('off'), sleepTimerMode: ref(sleepTimerMode),
     shuffleBag: ref(shuffleBag), shuffleFuture: ref(shuffleFuture),
     pendingReplayIndex: () => pendingReplay,
     useListenTogetherStore: () => lt,

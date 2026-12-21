@@ -25,6 +25,9 @@ const INDEX_FILE: &str = "local-library.json";
 const INDEX_VERSION: u32 = 1;
 /// 最后一个文件事件之后静默这么久才重扫：拷贝一整张专辑只触发一次
 const WATCH_SETTLE: Duration = Duration::from_millis(1500);
+/// notify 在 Linux 上靠遍历目录实现递归监视，会跟着符号链接走出音乐文件夹（指到 `/` 时要走遍
+/// 整个系统）。那里改为按扫描的同一范围逐个目录监视，其它平台由系统原生递归
+const WATCH_EACH_DIRECTORY: bool = cfg!(target_os = "linux");
 pub const CHANGED_EVENT: &str = "local-library-changed";
 pub const PROGRESS_EVENT: &str = "local-library-progress";
 
@@ -33,6 +36,9 @@ pub const PROGRESS_EVENT: &str = "local-library-progress";
 pub struct LocalFolder {
     pub path: String,
     pub added_at: i64,
+    /// 上次扫描成功时它是不是挂载点，用来认出没挂载时留下的空目录
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mount_point: Option<bool>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -81,11 +87,15 @@ struct ScanProgress {
 struct LocalLibrary {
     index: IndexFile,
     skipped: Vec<ScanSkipped>,
+    /// 最近一次扫描读不了的文件夹，索引沿用之前的
+    unavailable: HashSet<String>,
     name_template: Option<String>,
 }
 
 struct Runtime {
     library: Mutex<LocalLibrary>,
+    /// 串行化索引写盘，写的时候不占用曲库锁
+    index_file: Mutex<()>,
     scanning: AtomicBool,
     /// 扫描进行中又来了新的请求：结束后补一轮，保证最后一次改动一定被看到
     rescan_requested: AtomicBool,
@@ -100,26 +110,34 @@ struct PendingChanges {
     folders: HashSet<String>,
     /// 封面图片变了：这些目录下的曲目要丢掉缓存重新解析（指纹没变也要重新找封面）
     dirty_dirs: HashSet<PathBuf>,
+    /// 新出现、还没有监视的目录（见 WATCH_EACH_DIRECTORY）
+    new_dirs: HashSet<PathBuf>,
     last_event: Option<Instant>,
 }
 
-fn runtime() -> &'static Arc<Runtime> {
-    static RUNTIME: OnceLock<Arc<Runtime>> = OnceLock::new();
-    RUNTIME.get_or_init(|| {
-        Arc::new(Runtime {
+impl Runtime {
+    fn new(index: IndexFile) -> Self {
+        Self {
             library: Mutex::new(LocalLibrary {
-                index: load_index(),
+                index,
                 skipped: Vec::new(),
+                unavailable: HashSet::new(),
                 name_template: None,
             }),
+            index_file: Mutex::new(()),
             scanning: AtomicBool::new(false),
             rescan_requested: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             watcher: Mutex::new(None),
             pending: Mutex::new(PendingChanges::default()),
             events: Mutex::new(None),
-        })
-    })
+        }
+    }
+}
+
+fn runtime() -> &'static Arc<Runtime> {
+    static RUNTIME: OnceLock<Arc<Runtime>> = OnceLock::new();
+    RUNTIME.get_or_init(|| Arc::new(Runtime::new(load_index())))
 }
 
 fn index_path() -> PathBuf {
@@ -152,8 +170,11 @@ fn load_index() -> IndexFile {
     }
 }
 
-fn save_index(index: &IndexFile) {
-    match serde_json::to_vec(index) {
+/// 调用前要先放开曲库锁。先占住写盘再取内容，最后落盘的一定是最新状态
+fn save_index(runtime: &Runtime) {
+    let _writing = runtime.index_file.lock();
+    let serialized = serde_json::to_vec(&runtime.library.lock().index);
+    match serialized {
         Ok(bytes) => {
             if let Err(error) = neri_common::fsutil::atomic_write(index_path(), bytes) {
                 log::warn!(target: "local-library", "save local library index failed: {error}");
@@ -186,17 +207,17 @@ pub(crate) fn strip_verbatim(path: &Path) -> String {
 }
 
 fn snapshot_of(runtime: &Runtime) -> LocalLibrarySnapshot {
-    let library = runtime.library.lock();
     let mut seen = HashSet::new();
     let mut tracks = Vec::new();
     let mut folders = Vec::new();
+    let library = runtime.library.lock();
     for folder in &library.index.folders {
         let entries = library.index.entries.get(&folder.path);
         folders.push(FolderSummary {
             path: folder.path.clone(),
             added_at: folder.added_at,
             track_count: entries.map_or(0, Vec::len),
-            available: Path::new(&folder.path).is_dir(),
+            available: !library.unavailable.contains(&folder.path),
         });
         // 嵌套添加的文件夹（父子都加了）同一文件只出现一次
         for entry in entries.into_iter().flatten() {
@@ -208,11 +229,17 @@ fn snapshot_of(runtime: &Runtime) -> LocalLibrarySnapshot {
             }
         }
     }
+    let skipped = library.skipped.clone();
+    // 网络盘失联时访问它可能卡很久，不能占着曲库锁
+    drop(library);
+    for folder in &mut folders {
+        folder.available = folder.available && Path::new(&folder.path).is_dir();
+    }
     LocalLibrarySnapshot {
         folders,
         tracks,
         scanning: runtime.scanning.load(Ordering::Acquire),
-        skipped: library.skipped.clone(),
+        skipped,
     }
 }
 
@@ -274,28 +301,39 @@ fn run_scan(runtime: &Runtime, only: Option<HashSet<String>>, dirty_dirs: HashSe
         (targets, library.name_template.clone())
     };
     let app = runtime.events.lock().clone();
+    let dirty_dirs: HashSet<String> = dirty_dirs.iter().map(|dir| comparable_path(dir)).collect();
     let mut skipped_all = Vec::new();
     for folder in targets {
         if runtime.cancelled.load(Ordering::Acquire) {
             break;
         }
-        let previous: HashMap<String, IndexedTrack> = {
+        let (indexed, was_mount_point) = {
             let library = runtime.library.lock();
-            library
-                .index
-                .entries
-                .get(&folder)
-                .into_iter()
-                .flatten()
-                .filter(|entry| {
-                    let parent = Path::new(&entry.track.url).parent();
-                    !parent.is_some_and(|parent| {
-                        dirty_dirs.iter().any(|dirty| paths_equal(dirty, parent))
-                    })
-                })
-                .map(|entry| (canonical_key(&entry.track.url), entry.clone()))
-                .collect()
+            (
+                library
+                    .index
+                    .entries
+                    .get(&folder)
+                    .cloned()
+                    .unwrap_or_default(),
+                library
+                    .index
+                    .folders
+                    .iter()
+                    .find(|item| item.path == folder)
+                    .and_then(|item| item.mount_point),
+            )
         };
+        let previous: HashMap<String, IndexedTrack> = indexed
+            .into_iter()
+            .map(|mut entry| {
+                let parent = Path::new(&entry.track.url).parent();
+                if parent.is_some_and(|parent| dirty_dirs.contains(&comparable_path(parent))) {
+                    entry.stamp.modified_ms = -1;
+                }
+                (canonical_key(&entry.track.url), entry)
+            })
+            .collect();
         let folder_for_progress = folder.clone();
         let result = scanner::scan_directory_indexed(
             &folder,
@@ -317,11 +355,28 @@ fn run_scan(runtime: &Runtime, only: Option<HashSet<String>>, dirty_dirs: HashSe
                 }
             },
         );
+        let mount_point = scanner::is_mount_point(Path::new(&folder));
+        let result = result.and_then(|scan| {
+            let emptied = scan.entries.is_empty() && !previous.is_empty();
+            if emptied && looks_unmounted(was_mount_point, mount_point) {
+                return Err(AppError::Other(format!(
+                    "文件夹所在的磁盘没有挂载: {folder}"
+                )));
+            }
+            Ok(scan)
+        });
         match result {
             Ok(scan) => {
                 let mut library = runtime.library.lock();
+                library.unavailable.remove(&folder);
                 // 扫描期间文件夹被移除了就丢弃结果
-                if library.index.folders.iter().any(|item| item.path == folder) {
+                let indexed = library
+                    .index
+                    .folders
+                    .iter_mut()
+                    .find(|item| item.path == folder);
+                if let Some(indexed) = indexed {
+                    indexed.mount_point = mount_point;
                     let entries = scan
                         .entries
                         .into_iter()
@@ -332,7 +387,8 @@ fn run_scan(runtime: &Runtime, only: Option<HashSet<String>>, dirty_dirs: HashSe
                         })
                         .collect();
                     library.index.entries.insert(folder.clone(), entries);
-                    save_index(&library.index);
+                    drop(library);
+                    save_index(runtime);
                 }
                 if scan.parsed > 0 {
                     log::info!(target: "local-library", "rescanned {folder}: {} file(s) parsed", scan.parsed);
@@ -342,6 +398,9 @@ fn run_scan(runtime: &Runtime, only: Option<HashSet<String>>, dirty_dirs: HashSe
             Err(error) => {
                 // 文件夹暂时不可用（移动硬盘没插、网络盘断开）：保留上次索引，不清空
                 log::warn!(target: "local-library", "scan {folder} failed: {error}");
+                if !runtime.cancelled.load(Ordering::Acquire) {
+                    runtime.library.lock().unavailable.insert(folder.clone());
+                }
                 skipped_all.push(ScanSkipped {
                     path: folder.clone(),
                     reason: error.to_string(),
@@ -350,6 +409,11 @@ fn run_scan(runtime: &Runtime, only: Option<HashSet<String>>, dirty_dirs: HashSe
         }
     }
     runtime.library.lock().skipped = skipped_all;
+}
+
+/// 挂载点没挂载时是一个读得到的空目录。不知道它以前是不是挂载点时按没挂载处理，宁可留着旧索引
+fn looks_unmounted(was_mount_point: Option<bool>, is_mount_point: Option<bool>) -> bool {
+    is_mount_point == Some(false) && was_mount_point != Some(false)
 }
 
 fn canonical_key(path: &str) -> String {
@@ -361,12 +425,12 @@ fn canonical_key(path: &str) -> String {
 /// Windows、macOS 默认文件系统不分大小写，Linux 分：/Music/A.flac 与 /Music/a.flac 是两首歌
 const CASE_INSENSITIVE_PATHS: bool = cfg!(any(windows, target_os = "macos"));
 
-fn paths_equal(left: &Path, right: &Path) -> bool {
-    let (left, right) = (strip_verbatim(left), strip_verbatim(right));
+fn comparable_path(path: &Path) -> String {
+    let path = strip_verbatim(path);
     if CASE_INSENSITIVE_PATHS {
-        left.to_lowercase() == right.to_lowercase()
+        path.to_lowercase()
     } else {
-        left == right
+        path
     }
 }
 
@@ -404,7 +468,9 @@ fn on_fs_event(result: notify::Result<notify::Event>) {
     let runtime = runtime();
     let mut touched = false;
     for path in &event.paths {
-        let relevant = scanner::is_audio_path(path)
+        let new_directory = WATCH_EACH_DIRECTORY && is_new_directory(&event.kind, path);
+        let relevant = new_directory
+            || scanner::is_audio_path(path)
             || scanner::is_image_path(path)
             // 目录增删改名没有扩展名
             || path.extension().is_none();
@@ -416,6 +482,9 @@ fn on_fs_event(result: notify::Result<notify::Event>) {
         };
         let mut pending = runtime.pending.lock();
         pending.folders.insert(folder);
+        if new_directory {
+            pending.new_dirs.insert(path.clone());
+        }
         if scanner::is_image_path(path) {
             if let Some(parent) = path.parent() {
                 pending.dirty_dirs.insert(parent.to_path_buf());
@@ -430,6 +499,18 @@ fn on_fs_event(result: notify::Result<notify::Event>) {
     }
     if touched {
         ensure_settle_thread();
+    }
+}
+
+fn is_new_directory(kind: &notify::EventKind, path: &Path) -> bool {
+    use notify::event::{CreateKind, ModifyKind, RenameMode};
+    match kind {
+        notify::EventKind::Create(CreateKind::Folder) => true,
+        // 移进来的可能是文件，也可能是指向别处的链接
+        notify::EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
+            std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        }
+        _ => false,
     }
 }
 
@@ -453,6 +534,7 @@ fn ensure_settle_thread() {
                             Some((
                                 std::mem::take(&mut pending.folders),
                                 std::mem::take(&mut pending.dirty_dirs),
+                                std::mem::take(&mut pending.new_dirs),
                             ))
                         }
                         Some(_) => None,
@@ -462,7 +544,11 @@ fn ensure_settle_thread() {
                         }
                     }
                 };
-                if let Some((folders, dirty)) = ready {
+                if let Some((folders, dirty, new_dirs)) = ready {
+                    // 先监视再扫描，期间放进新目录的文件两边至少有一边看得到
+                    for directory in &new_dirs {
+                        watch_each_directory(runtime, directory);
+                    }
                     if !folders.is_empty() {
                         spawn_scan(Arc::clone(runtime), Some(folders), dirty);
                     }
@@ -473,6 +559,8 @@ fn ensure_settle_thread() {
 }
 
 fn rebuild_watcher(runtime: &Runtime) {
+    let mut slot = runtime.watcher.lock();
+    *slot = None;
     let folders: Vec<String> = runtime
         .library
         .lock()
@@ -481,8 +569,6 @@ fn rebuild_watcher(runtime: &Runtime) {
         .iter()
         .map(|folder| folder.path.clone())
         .collect();
-    let mut slot = runtime.watcher.lock();
-    *slot = None;
     if folders.is_empty() {
         return;
     }
@@ -493,21 +579,54 @@ fn rebuild_watcher(runtime: &Runtime) {
             return;
         }
     };
-    for folder in &folders {
-        if let Err(error) = watcher.watch(Path::new(folder), RecursiveMode::Recursive) {
-            log::warn!(target: "local-library", "watch {folder} failed: {error}");
+    if !WATCH_EACH_DIRECTORY {
+        for folder in &folders {
+            if let Err(error) = watcher.watch(Path::new(folder), RecursiveMode::Recursive) {
+                log::warn!(target: "local-library", "watch {folder} failed: {error}");
+            }
         }
     }
     *slot = Some(watcher);
+    drop(slot);
+    if WATCH_EACH_DIRECTORY {
+        for folder in &folders {
+            watch_each_directory(runtime, Path::new(folder));
+        }
+    }
 }
 
-/// 应用启动时调用：接上事件出口、开始监视，并在后台做一次增量校对
+/// 遍历可能很久（大目录、网络盘），期间不占着监视器，移除文件夹等操作才不会跟着等
+fn watch_each_directory(runtime: &Runtime, root: &Path) {
+    for directory in scanner::library_directories(root) {
+        let result = match runtime.watcher.lock().as_mut() {
+            Some(watcher) => watcher.watch(&directory, RecursiveMode::NonRecursive),
+            None => return,
+        };
+        if let Err(error) = result {
+            log::warn!(target: "local-library", "watch {} failed: {error}", directory.display());
+            // 到了系统的监视数量上限，后面的目录也加不上，靠启动时的扫描兜底
+            if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+                return;
+            }
+        }
+    }
+}
+
+/// 应用启动时调用：接上事件出口、开始监视，并在后台做一次增量校对。
+/// 读索引、建立监视都要访问磁盘，慢盘或失联的网络盘不能拖住启动，所以全部放到后台线程
 pub fn start(events: SharedEventSink) {
-    let runtime = runtime();
-    *runtime.events.lock() = Some(events);
-    rebuild_watcher(runtime);
-    if !runtime.library.lock().index.folders.is_empty() {
-        spawn_scan(Arc::clone(runtime), None, HashSet::new());
+    let spawned = std::thread::Builder::new()
+        .name("local-library-start".into())
+        .spawn(move || {
+            let runtime = runtime();
+            *runtime.events.lock() = Some(events);
+            rebuild_watcher(runtime);
+            if !runtime.library.lock().index.folders.is_empty() {
+                spawn_scan(Arc::clone(runtime), None, HashSet::new());
+            }
+        });
+    if let Err(error) = spawned {
+        log::error!(target: "local-library", "could not start the local library: {error}");
     }
 }
 
@@ -521,6 +640,7 @@ pub fn set_name_template(template: Option<String>) {
 
 pub fn add_folder(path: &str) -> AppResult<LocalLibrarySnapshot> {
     let normalized = normalize_folder(path)?;
+    let mount_point = scanner::is_mount_point(Path::new(&normalized));
     let runtime = runtime();
     {
         let mut library = runtime.library.lock();
@@ -536,9 +656,10 @@ pub fn add_folder(path: &str) -> AppResult<LocalLibrarySnapshot> {
         library.index.folders.push(LocalFolder {
             path: normalized.clone(),
             added_at: chrono::Utc::now().timestamp_millis(),
+            mount_point,
         });
-        save_index(&library.index);
     }
+    save_index(runtime);
     rebuild_watcher(runtime);
     spawn_scan(
         Arc::clone(runtime),
@@ -554,8 +675,9 @@ pub fn remove_folder(path: &str) -> LocalLibrarySnapshot {
         let mut library = runtime.library.lock();
         library.index.folders.retain(|folder| folder.path != path);
         library.index.entries.remove(path);
-        save_index(&library.index);
+        library.unavailable.remove(path);
     }
+    save_index(runtime);
     rebuild_watcher(runtime);
     emit_changed(runtime);
     snapshot_of(runtime)
@@ -583,24 +705,29 @@ pub fn cancel() {
 /// 标签编辑后同步更新索引里的那一条，不必等监视器回调
 pub fn update_track_tags(file_path: &str, title: &str, artist: &str, album: &str) {
     let runtime = runtime();
+    let stamp = std::fs::metadata(file_path)
+        .ok()
+        .map(|metadata| scanner::FileStamp::of(&metadata));
+    let edited = comparable_path(Path::new(file_path));
     let mut library = runtime.library.lock();
     let mut changed = false;
     for entries in library.index.entries.values_mut() {
         for entry in entries
             .iter_mut()
-            .filter(|entry| paths_equal(Path::new(&entry.track.url), Path::new(file_path)))
+            .filter(|entry| comparable_path(Path::new(&entry.track.url)) == edited)
         {
             entry.track.title = title.to_string();
             entry.track.artist = artist.to_string();
             entry.track.album = album.to_string();
-            if let Ok(metadata) = std::fs::metadata(file_path) {
-                entry.stamp = scanner::FileStamp::of(&metadata);
+            if let Some(stamp) = stamp {
+                entry.stamp = stamp;
             }
             changed = true;
         }
     }
+    drop(library);
     if changed {
-        save_index(&library.index);
+        save_index(runtime);
     }
 }
 
@@ -625,44 +752,33 @@ mod tests {
             sync_payload: None,
             playlist_key: None,
         };
-        let runtime = Runtime {
-            library: Mutex::new(LocalLibrary {
-                index: IndexFile {
-                    version: INDEX_VERSION,
-                    folders: vec![LocalFolder {
-                        path: folder.clone(),
-                        added_at: 1,
-                    }],
-                    entries: HashMap::from([(
-                        folder,
-                        vec![
-                            IndexedTrack {
-                                track: track("a.flac"),
-                                stamp: scanner::FileStamp {
-                                    size: 10,
-                                    modified_ms: 1234,
-                                },
-                            },
-                            IndexedTrack {
-                                track: track("b.flac"),
-                                stamp: scanner::FileStamp {
-                                    size: 20,
-                                    modified_ms: 5678,
-                                },
-                            },
-                        ],
-                    )]),
-                },
-                skipped: Vec::new(),
-                name_template: None,
-            }),
-            scanning: AtomicBool::new(false),
-            rescan_requested: AtomicBool::new(false),
-            cancelled: AtomicBool::new(false),
-            watcher: Mutex::new(None),
-            pending: Mutex::new(PendingChanges::default()),
-            events: Mutex::new(None),
-        };
+        let runtime = Runtime::new(IndexFile {
+            version: INDEX_VERSION,
+            folders: vec![LocalFolder {
+                path: folder.clone(),
+                added_at: 1,
+                mount_point: None,
+            }],
+            entries: HashMap::from([(
+                folder,
+                vec![
+                    IndexedTrack {
+                        track: track("a.flac"),
+                        stamp: scanner::FileStamp {
+                            size: 10,
+                            modified_ms: 1234,
+                        },
+                    },
+                    IndexedTrack {
+                        track: track("b.flac"),
+                        stamp: scanner::FileStamp {
+                            size: 20,
+                            modified_ms: 5678,
+                        },
+                    },
+                ],
+            )]),
+        });
 
         let snapshot = serde_json::to_value(snapshot_of(&runtime)).unwrap();
         assert_eq!(snapshot["tracks"][0]["id"], "local:a.flac");
@@ -675,6 +791,159 @@ mod tests {
             snapshot["tracks"][0].get("track").is_none(),
             "track metadata stays flattened for existing clients"
         );
+    }
+
+    fn index_with(folder: &str, mount_point: Option<bool>, names: &[&str]) -> IndexFile {
+        let entry = |name: &&str| IndexedTrack {
+            track: TrackInfo {
+                id: format!("local:{folder}/{name}"),
+                title: name.to_string(),
+                artist: String::new(),
+                album: String::new(),
+                duration_ms: 1,
+                source: neri_model::TrackSource::Local,
+                url: format!("{folder}/{name}"),
+                cover_url: None,
+                added_at: 1,
+                sync_payload: None,
+                playlist_key: None,
+            },
+            stamp: scanner::FileStamp {
+                size: 1,
+                modified_ms: 1,
+            },
+        };
+        IndexFile {
+            version: INDEX_VERSION,
+            folders: vec![LocalFolder {
+                path: folder.to_string(),
+                added_at: 1,
+                mount_point,
+            }],
+            entries: HashMap::from([(folder.to_string(), names.iter().map(entry).collect())]),
+        }
+    }
+
+    /// 没挂载的挂载点是一个读得到的空目录，不能和「用户清空了文件夹」混为一谈
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_mount_point_keeps_the_index_but_an_emptied_folder_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = normalize_folder(root.path().to_str().unwrap()).unwrap();
+        for (was_mount_point, kept) in [(Some(true), 2), (None, 2), (Some(false), 0)] {
+            let runtime = Runtime::new(index_with(&folder, was_mount_point, &["a.aac", "b.aac"]));
+            run_scan(&runtime, None, HashSet::new());
+            let snapshot = snapshot_of(&runtime);
+            assert_eq!(snapshot.tracks.len(), kept, "{was_mount_point:?}");
+            assert_eq!(snapshot.folders[0].available, kept == 0);
+            assert_eq!(snapshot.skipped.len(), usize::from(kept > 0));
+        }
+
+        // 磁盘重新挂上、内容读得到之后恢复正常
+        std::fs::write(
+            root.path().join("a.aac"),
+            include_bytes!("../../../neri-playback/src/fixtures/hls-silence.aac"),
+        )
+        .unwrap();
+        let runtime = Runtime::new(index_with(&folder, Some(true), &["a.aac", "b.aac"]));
+        runtime.library.lock().unavailable.insert(folder.clone());
+        run_scan(&runtime, None, HashSet::new());
+        let snapshot = snapshot_of(&runtime);
+        assert_eq!(snapshot.tracks.len(), 1);
+        assert!(snapshot.folders[0].available);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mount_points_are_told_apart_from_ordinary_directories() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(scanner::is_mount_point(root.path()), Some(false));
+        assert_eq!(scanner::is_mount_point(Path::new("/")), Some(true));
+        assert_eq!(scanner::is_mount_point(Path::new("/dev")), Some(true));
+        assert_eq!(scanner::is_mount_point(&root.path().join("missing")), None);
+    }
+
+    #[test]
+    fn a_changed_cover_makes_only_its_directory_reparse() {
+        let root = tempfile::tempdir().unwrap();
+        for album in ["one", "two"] {
+            std::fs::create_dir(root.path().join(album)).unwrap();
+            std::fs::write(
+                root.path().join(album).join("a.aac"),
+                include_bytes!("../../../neri-playback/src/fixtures/hls-silence.aac"),
+            )
+            .unwrap();
+        }
+        let folder = normalize_folder(root.path().to_str().unwrap()).unwrap();
+        let runtime = Runtime::new(index_with(&folder, None, &[]));
+        run_scan(&runtime, None, HashSet::new());
+        for entry in runtime
+            .library
+            .lock()
+            .index
+            .entries
+            .get_mut(&folder)
+            .unwrap()
+        {
+            entry.track.title = "Cached".into();
+        }
+        let dirty = HashSet::from([Path::new(&folder).join("one")]);
+        run_scan(&runtime, None, dirty);
+        let tracks = snapshot_of(&runtime).tracks;
+        assert_eq!(tracks.len(), 2);
+        for item in tracks {
+            let reparsed = item.track.url.contains("one");
+            assert_eq!(item.track.title != "Cached", reparsed);
+        }
+    }
+
+    /// 逐个目录监视时：子目录和后来新建的目录都看得到，符号链接指向的外部目录不监视
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watching_covers_nested_and_new_directories_but_not_link_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("Artist/Album")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+
+        let (sender, events) = std::sync::mpsc::channel();
+        let runtime = Runtime::new(IndexFile::default());
+        *runtime.watcher.lock() = notify::recommended_watcher(sender).ok();
+        watch_each_directory(&runtime, root.path());
+        let wait_for = |name: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while let Ok(event) = events.recv_timeout(deadline - Instant::now()) {
+                let event: notify::Event = event.unwrap();
+                if let Some(path) = event.paths.iter().find(|path| path.ends_with(name)) {
+                    return Some((is_new_directory(&event.kind, path), path.clone()));
+                }
+            }
+            None
+        };
+
+        std::fs::write(outside.path().join("outside.mp3"), b"x").unwrap();
+        std::fs::write(root.path().join("Artist/Album/a.mp3"), b"x").unwrap();
+        let first = events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(
+            first.paths[0].ends_with("Artist/Album/a.mp3"),
+            "the file behind the link was written first and must not be reported: {first:?}"
+        );
+
+        let created = root.path().join("Vol. 2");
+        std::fs::create_dir(&created).unwrap();
+        assert_eq!(wait_for("Vol. 2"), Some((true, created.clone())));
+        watch_each_directory(&runtime, &created);
+        std::fs::write(created.join("b.mp3"), b"x").unwrap();
+        assert!(wait_for("Vol. 2/b.mp3").is_some());
+
+        // 移动目录报告的是改名，同样要补上监视；移进来的文件和链接不算目录
+        let moved = root.path().join("Moved.Dir");
+        std::fs::rename(&created, &moved).unwrap();
+        let renamed = std::iter::from_fn(|| wait_for("Moved.Dir")).find(|(new, _)| *new);
+        assert_eq!(renamed, Some((true, moved)));
     }
 
     #[test]
@@ -712,14 +981,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_path_comparisons_preserve_case() {
-        assert!(paths_equal(
-            Path::new("/Music/A.flac"),
-            Path::new("/Music/A.flac")
-        ));
-        assert!(!paths_equal(
-            Path::new("/Music/A.flac"),
-            Path::new("/Music/a.flac")
-        ));
+        assert_ne!(
+            comparable_path(Path::new("/Music/A.flac")),
+            comparable_path(Path::new("/Music/a.flac"))
+        );
         assert!(!starts_with_folder("/Music/song.mp3", "/music"));
     }
 

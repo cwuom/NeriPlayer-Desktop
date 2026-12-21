@@ -344,7 +344,7 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
-    <div v-else-if="!lt.isConnected && lt.connectionState !== 'connecting'" class="lt-body">
+    <div v-else-if="!lt.isConnected && lt.connectionState !== 'connecting' && !lt.roomId" class="lt-body">
       <div class="lt-field">
         <label for="lt-nickname">{{ t('listen_together.nickname') }}</label>
         <input
@@ -399,13 +399,18 @@ onUnmounted(() => {
       <div v-if="lt.sessionError" class="lt-error">{{ lt.sessionError }}</div>
     </div>
 
-    <!-- 连接中 -->
-    <div v-else-if="lt.connectionState === 'connecting'" class="lt-body lt-center">
+    <!-- 连接中；房间还在但通道断开时（等下一次重连）也停在这里 -->
+    <div v-else-if="!lt.isConnected" class="lt-body lt-center">
       <span class="material-symbols-rounded spinning">progress_activity</span>
       <span>{{ lt.roomId ? t('listen_together.reconnecting') : t('listen_together.connecting') }}</span>
       <small class="lt-center-desc">
         {{ lt.roomId ? t('listen_together.reconnecting_desc') : t('listen_together.connecting_desc') }}
       </small>
+      <!-- 重连可能一直连不上，房间还在就要能退出 -->
+      <button v-if="lt.roomId" class="lt-btn danger lt-leave" @click="handleLeave">
+        <span class="material-symbols-rounded">logout</span>
+        {{ t('listen_together.leave_room') }}
+      </button>
     </div>
 
     <!-- 已连接状态 -->

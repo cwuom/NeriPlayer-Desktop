@@ -87,8 +87,11 @@ The NetEase comment token also needs a WebView; only the command layer uses it, 
 | --- | --- |
 | `main.rs` | Composition root: the order of the Tauri builder, plugins, managed state, and startup steps |
 | `ipc_registry.rs` | The single `generate_handler![...]` list and the IPC guard that only admits the main window (desktop lyrics and the tray popup get a few read-only commands) |
-| `playback_ticker.rs` | The 200 ms playback heartbeat: position and level events, SMTC / MPRIS sync, track-end and stall detection |
+| `playback_ticker.rs`, `playback_ticker/media.rs` | The 200 ms playback heartbeat: position and level events, track-end and stall detection; two-way track, progress, and volume sync with SMTC / MPRIS |
+| `startup/` | Startup guard (switches to compatibility rendering after repeated failed starts), reload and recovery when a WebView process fails, startup failure message, autostart, system summary |
+| `linux_graphics.rs`, `linux_webkit_compositor.rs`, `linux_high_refresh.rs` | Linux: NVIDIA and WebKitGTK compositor workarounds, high refresh rate; environment variables must be set before GTK initializes |
 | `app_lifecycle.rs` | Run events: close to tray, flush cookies before exit, traffic-light reset |
+| `commands/tray_cmd/host.rs` | Whether the Linux desktop currently has a tray; without one, closing the window quits instead of hiding where it cannot be brought back |
 | `commands/tray_cmd/page_visibility.rs` | WebView2 visibility of the main page: pause rendering in the tray or while minimized, resume when the window is shown |
 | `commands/` | `#[tauri::command]` entry points by domain. They convert arguments, fetch state, and map errors; business logic stays in crates |
 | `state.rs` | The single `.manage()`d `AppState`: playback engine, queue, rebuildable HTTP client, cookie jar, login state, Listen Together session, download registry |

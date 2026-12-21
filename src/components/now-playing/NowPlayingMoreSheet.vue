@@ -65,7 +65,7 @@ const { currentSource, switchableQualities, canSwitchCurrentAudioQuality, curren
 
 const {
   lyricsEditorText, lyricsTranslationEditorText, lyricsRomanizationEditorText, lyricsEditorTab,
-  openLyricsEditor, leaveLyricsEditor, applyLyricsFromEditor,
+  openLyricsEditor, leaveLyricsEditor, applyLyricsFromEditor, clearLyricsFromEditor,
   lyricMatchTarget, lyricMatchSession, openLyricMatch, leaveLyricMatch, onLyricMatchPicked,
 } = useLyricsEditing(context)
 const {
@@ -730,7 +730,7 @@ async function switchQuality(key: string) {
                 <span class="material-symbols-rounded">check</span>
                 {{ t('player.lyrics_apply') }}
               </button>
-              <button class="np-more-form-btn" @click="lyricsEditorText = ''; lyricsTranslationEditorText = ''; lyricsRomanizationEditorText = ''; applyLyricsFromEditor()">
+              <button class="np-more-form-btn" @click="clearLyricsFromEditor">
                 <span class="material-symbols-rounded">clear_all</span>
                 {{ t('player.lyrics_clear') }}
               </button>

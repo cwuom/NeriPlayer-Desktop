@@ -4,6 +4,7 @@
 pub mod config_backup;
 pub mod error;
 pub mod events;
+pub mod flatpak;
 pub mod fsutil;
 pub mod security;
 pub mod sync_failure;

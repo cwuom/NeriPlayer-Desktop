@@ -4,12 +4,8 @@ import { usePlayerStore } from '@/stores/player'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useLanStore } from '@/stores/lan'
 import { useI18n } from 'vue-i18n'
-import QueuePanel from './QueuePanel.vue'
-import ListenTogetherPanel from './ListenTogetherPanel.vue'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import EditableRangeValue from './ui/EditableRangeValue.vue'
-import TrackContextMenu from './TrackContextMenu.vue'
-import { createContextMenuItem } from '@/utils/contextMenu'
 import { wheelAdjustedVolume } from '@/utils/volume'
 import { useHoverPopover } from '@/composables/useHoverPopover'
 import { useProgressBarFill } from '@/composables/useProgressBarFill'
@@ -27,7 +23,13 @@ type CoverSnapshot = {
   src: string
 }
 
-const emit = defineEmits<{ expand: [] }>()
+// 切歌时整个组件会重建，要跨切歌保留的面板和菜单放在 MiniPlayerPanels 里
+const emit = defineEmits<{
+  expand: []
+  toggleQueue: []
+  toggleListenTogether: []
+  openTrackMenu: [event: MouseEvent]
+}>()
 const props = withDefaults(defineProps<{
   coverHiddenByFlip?: boolean
   coverFallbackSrc?: string
@@ -51,8 +53,6 @@ async function toggleDesktopLyrics() {
   }
 }
 
-const showQueue = ref(false)
-const showLtPanel = ref(false)
 const showVolumeSlider = ref(false)
 const volumeWrapRef = ref<HTMLDivElement>()
 const volumeHover = useHoverPopover(volumeWrapRef, {
@@ -158,16 +158,6 @@ function onVolumeWheel(event: WheelEvent) {
   if (next !== player.volume) void player.setVolume(next)
 }
 
-const trackMenuRef = ref<InstanceType<typeof TrackContextMenu> | null>(null)
-
-function trackMenuExtras() {
-  return [createContextMenuItem(t('tray.open_now_playing'), { id: 'open-now-playing', icon: 'open_in_full' })]
-}
-
-function openTrackMenu(event: MouseEvent) {
-  if (player.currentTrack) trackMenuRef.value?.open(event, player.currentTrack)
-}
-
 function handleMiniPlayerPointerDown(e: PointerEvent) {
   if (!showVolumeSlider.value) return
   const target = e.target as Node | null
@@ -261,7 +251,7 @@ defineExpose({
     <!-- 三栏主体 -->
     <div class="mp-body">
       <!-- 左：封面 + 歌曲信息 -->
-      <div class="mp-left" @click="emit('expand')" @contextmenu="openTrackMenu">
+      <div class="mp-left" @click="emit('expand')" @contextmenu="emit('openTrackMenu', $event)">
         <div ref="coverRef" class="mp-cover" :class="{ playing: player.isPlaying, 'mp-cover-hidden': props.coverHiddenByFlip }">
           <BilibiliCoverImage
             v-if="displayCoverUrl"
@@ -403,7 +393,7 @@ defineExpose({
           :class="{ active: lt.isConnected || lan.active }"
           :title="t('listen_together.title')"
           :aria-label="t('listen_together.title')"
-          @click="showLtPanel = !showLtPanel; if (showLtPanel) showQueue = false"
+          @click="emit('toggleListenTogether')"
         >
           <span class="material-symbols-rounded">{{ lt.isConnected || lan.active ? 'radar' : 'group' }}</span>
         </button>
@@ -411,7 +401,7 @@ defineExpose({
           class="mp-tool-btn"
           :title="t('player.queue')"
           :aria-label="t('player.queue')"
-          @click="showQueue = !showQueue; if (showQueue) showLtPanel = false"
+          @click="emit('toggleQueue')"
         >
           <span class="material-symbols-rounded">queue_music</span>
         </button>
@@ -420,22 +410,6 @@ defineExpose({
         </button>
       </div>
     </div>
-
-    <!-- 队列面板（Teleport 到 body，避免被 .mini-player 的 backdrop-filter 包含块限制） -->
-    <Teleport to="body">
-      <Transition name="queue-sheet">
-        <QueuePanel v-if="showQueue" @close="showQueue = false" />
-      </Transition>
-    </Teleport>
-
-    <!-- 一起听弹窗（组件内部自带 Teleport） -->
-    <ListenTogetherPanel v-model:open="showLtPanel" />
-    <TrackContextMenu
-      ref="trackMenuRef"
-      :playable="false"
-      :extra-items="trackMenuExtras"
-      @action="id => id === 'open-now-playing' && emit('expand')"
-    />
   </div>
 </template>
 

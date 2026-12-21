@@ -49,6 +49,8 @@ export interface PlayerCoreState {
   queue: Ref<TrackInfo[]>
   queueIndex: Ref<number>
   queueSelectionNeedsPlayback: Ref<boolean>
+  /** 顺序播放的下一首相对 queueIndex 的偏移：平时为 1，正在播的歌被移出队列后选中项就是还没播的下一首，为 0 */
+  nextQueueOffset: Ref<0 | 1>
   repeatMode: Ref<RepeatMode>
   shuffleEnabled: Ref<boolean>
   shuffleBag: Ref<number[]>

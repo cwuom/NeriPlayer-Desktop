@@ -78,20 +78,18 @@ pub fn align_traffic_lights(app: AppHandle, titlebar_height: f64) {
 pub async fn save_settings(app: AppHandle, mut settings: AppSettings) -> AppResult<AppSettings> {
     let (saved, previous_cache_limit) = {
         let _write = media_cache::settings_write_lock();
-        let previous = store::load_settings(&app)
-            .ok()
-            .map(|loaded| loaded.settings);
+        // 读不出原设置时不保存，否则自定义的缓存位置会被默认值盖掉
+        let previous = store::load_settings(&app)?.settings;
         // 缓存位置要连同旧缓存一起搬，只能经 set_media_cache_dir 修改；前端快照可能是旧值
-        settings.media_cache_dir = previous
-            .as_ref()
-            .map(|previous| previous.media_cache_dir.clone())
-            .unwrap_or_default();
-        let previous_cache_limit = previous.map(|previous| previous.max_cache_size);
-        (store::save_settings(&app, settings)?, previous_cache_limit)
+        settings.media_cache_dir = previous.media_cache_dir;
+        (
+            store::save_settings(&app, settings)?,
+            previous.max_cache_size,
+        )
     };
     apply_runtime_settings(&saved);
     // 调小缓存上限后立刻按新上限裁剪，而不是等下一首下载完成
-    if previous_cache_limit.is_some_and(|previous| saved.max_cache_size < previous) {
+    if saved.max_cache_size < previous_cache_limit {
         let app = app.clone();
         let limit = saved.max_cache_size;
         tauri::async_runtime::spawn_blocking(move || {
@@ -738,6 +736,10 @@ pub struct YtAudioResult {
     pub stream_type: neri_platform::api::youtube::client::YtStreamType,
 }
 
+/// 一次播放解析的总时限。慢网下首页、播放器脚本、验签、铸令牌、探测依次走完约 50 秒，留到 60 秒；
+/// 再久就是连不上，各步自己的超时会累加成好几分钟
+const YOUTUBE_PLAYBACK_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[tauri::command]
 pub async fn get_youtube_audio_url(
     video_id: String,
@@ -774,6 +776,7 @@ pub async fn get_youtube_audio_url(
         Some(source) => source,
         None => store::load_settings(&app)?.settings.youtube_playback_source,
     };
+    let deadline = tokio::time::Instant::now() + YOUTUBE_PLAYBACK_RESOLVE_TIMEOUT;
     let resolution = neri_platform::api::youtube::playback::resolve_audio_streams_with_source(
         &video_id,
         yt_auth.as_ref().filter(|a| a.has_login()),
@@ -781,10 +784,10 @@ pub async fn get_youtube_audio_url(
         force_refresh.unwrap_or(false),
         avoid_direct.unwrap_or(false),
         &playback_source,
-        None,
+        Some(deadline),
     );
     let streams = await_current_playback_resolution(
-        resolution,
+        resolve_before(deadline, resolution),
         request_generation,
         &state.playback_generation,
     )
@@ -826,6 +829,19 @@ fn report_rejected_then_check_current(
         return Err(AppError::Audio("Playback request superseded".into()));
     }
     Ok(())
+}
+
+async fn resolve_before<T>(
+    deadline: tokio::time::Instant,
+    resolution: impl std::future::Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    tokio::time::timeout_at(deadline, resolution)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Api(
+                "YouTube playback resolution timed out".into(),
+            ))
+        })
 }
 
 async fn await_current_playback_resolution<T>(
@@ -1256,6 +1272,24 @@ mod tests {
         let text = root.path().join("notes.txt");
         std::fs::write(&text, b"x").unwrap();
         assert!(super::copy_background_into(&managed, &text).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_youtube_resolution_that_never_finishes_stops_at_the_deadline() {
+        use std::time::Duration;
+        let after = |delay| tokio::time::Instant::now() + delay;
+        let stuck = super::resolve_before(
+            after(Duration::from_millis(20)),
+            std::future::pending::<AppResult<()>>(),
+        );
+        let error = tokio::time::timeout(Duration::from_secs(5), stuck)
+            .await
+            .expect("a stuck resolution must end at its deadline")
+            .unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+        let finished =
+            super::resolve_before(after(Duration::from_secs(60)), std::future::ready(Ok(7)));
+        assert_eq!(finished.await.unwrap(), 7);
     }
 
     #[tokio::test]

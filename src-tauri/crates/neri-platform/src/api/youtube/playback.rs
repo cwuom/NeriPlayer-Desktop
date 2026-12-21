@@ -21,12 +21,14 @@ use std::sync::LazyLock;
 
 mod health;
 mod hls_fallback;
+mod outcome;
 pub mod redirect;
 mod rejections;
 mod session;
 mod tail_probe;
 use health::{usable_profiles, ClientHealth, ClientQueue};
 use hls_fallback::{carries_rejected_token, collect_hls_candidates};
+use outcome::{retry_with_fresh_bootstrap, ResolveFailure, RoundOutcome};
 use rejections::StreamRejections;
 use session::{
     finish_pending_token, forget_rejected_token, sync_playback_session, IssuedStreams,
@@ -50,8 +52,6 @@ const PO_TOKEN_FAST_PATH_WAIT: Duration = Duration::from_millis(150);
 // 其余客户端都失败后才会等到这里，铸造已在后台跑了一段；等不到就让它在后台铸完留给下一次解析，
 // 铸不出时页面会直接回报，这个上限只兜住页面迟迟加载不完的情况
 const PO_TOKEN_FINISH_WAIT: Duration = Duration::from_secs(15);
-// 对齐 Android PLAYER_REQUEST_MAX_ATTEMPTS
-const PLAYER_REQUEST_MAX_ATTEMPTS: usize = 2;
 // 第一轮里已预热的签名求解只限时等待，超时同样挪到第二轮阻塞重试
 const CHALLENGE_WARMUP_WAIT: Duration = Duration::from_millis(2500);
 const CHALLENGE_WARMING: &str = "YouTube JS challenge is still warming up";
@@ -805,6 +805,8 @@ fn build_playback_client(no_proxy: bool) -> AppResult<Client> {
         // API 与 CDN 地址均已规范化，禁止带 token 的 Location 跨来源跟随
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
+        // 连不上时早点换路由，不等满上面的总时限
+        .connect_timeout(Duration::from_secs(10))
         // 经代理时一次 TLS 握手就要 2-3 秒，连接留在池里跨曲目复用，并用心跳保活
         .pool_idle_timeout(Duration::from_secs(10 * 60))
         .tcp_keepalive(Duration::from_secs(30))
@@ -1445,66 +1447,6 @@ fn commit_streams(cache_key: &str, streams: Vec<YtAudioStream>) -> Vec<YtAudioSt
     }
 }
 
-/// 整次解析失败：两轮的全部错误，以及是不是只差 GVS PO token
-#[derive(Debug, Default)]
-struct ResolveFailure {
-    errors: Vec<String>,
-    po_token_unavailable: Option<PoTokenUnavailable>,
-}
-
-impl ResolveFailure {
-    /// 只差令牌时单独报出来（对齐 Android YouTubePoTokenUnavailableException），
-    /// 前端据此给出专门的提示，否则用户只看到泛泛的取流失败，会误以为是网络或歌曲的问题
-    fn into_error(self) -> AppError {
-        let details = self.errors.join(" | ");
-        match self.po_token_unavailable {
-            Some(reason) => {
-                log::warn!(
-                    target: "youtube-playback",
-                    "resolve failed for missing gvs po token reason={}: {details}",
-                    reason.code(),
-                );
-                AppError::Api(format!(
-                    "YouTube GVS PO token unavailable: {}",
-                    reason.code()
-                ))
-            }
-            None => AppError::Api(format!("YouTube playback failed: {details}")),
-        }
-    }
-}
-
-/// 跑一轮解析，不行再视结论换一份首页配置跑第二轮；失败时带回两轮的全部错误
-async fn retry_with_fresh_bootstrap<F, Fut>(
-    mut round: F,
-) -> Result<Vec<YtAudioStream>, ResolveFailure>
-where
-    F: FnMut(bool) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<YtAudioStream>, RoundOutcome>>,
-{
-    let mut failure = ResolveFailure::default();
-    for attempt in 0..PLAYER_REQUEST_MAX_ATTEMPTS {
-        let outcome = match round(attempt > 0).await {
-            Ok(streams) => return Ok(streams),
-            Err(outcome) => outcome,
-        };
-        failure.errors.extend(outcome.errors.iter().cloned());
-        // 后一轮没再问到要令牌的客户端时，不能抹掉前一轮缺令牌的结论
-        failure.po_token_unavailable = outcome
-            .po_token_unavailable
-            .or(failure.po_token_unavailable);
-        if attempt + 1 == PLAYER_REQUEST_MAX_ATTEMPTS || !outcome.should_refresh_bootstrap() {
-            break;
-        }
-        log::info!(
-            target: "youtube-playback",
-            "no client answered OK, refresh bootstrap before player retry: {}",
-            outcome.errors.join(" | "),
-        );
-    }
-    Err(failure)
-}
-
 struct ResolveRequest<'a> {
     video_id: &'a str,
     auth: Option<&'a YouTubeAuth>,
@@ -1518,43 +1460,6 @@ struct ResolveRequest<'a> {
     deadline: Option<tokio::time::Instant>,
     /// 整次解析（两轮合计）撞上 429/503 的次数，退避按它指数增长
     rate_limit_hits: AtomicU32,
-}
-
-/// 一轮解析没拿到可播的流时，判断要不要换一份首页配置再问一轮
-#[derive(Default)]
-struct RoundOutcome {
-    errors: Vec<String>,
-    /// 有客户端回了 OK：bootstrap 与账号上下文能用，问题出在签名、令牌或选流
-    saw_ok: bool,
-    /// 发出过 player 请求却没拿到 OK（非 OK 状态或请求失败）
-    saw_player_failure: bool,
-    /// 最后一次失败是 408、429 以外的 4xx：请求本身不被接受
-    last_failure_non_retryable: bool,
-    /// 要令牌的客户端回了 OK、其余来源都没拿到流，最后等令牌也没等到
-    po_token_unavailable: Option<PoTokenUnavailable>,
-}
-
-impl RoundOutcome {
-    /// 对齐 Android shouldRefreshBootstrapBeforePlayerRetry：见过 OK 时重拉首页换不来不同结果，
-    /// 4xx 换新 bootstrap 也改变不了；只在 player 都没给出 OK 时怀疑 visitor 或配置被风控。
-    /// 一次 player 请求都没发出（首页本身拿不到）时立刻重拉也没用
-    fn should_refresh_bootstrap(&self) -> bool {
-        !self.saw_ok && self.saw_player_failure && !self.last_failure_non_retryable
-    }
-
-    fn record_status(&mut self, status: &str) {
-        if status == "OK" {
-            self.saw_ok = true;
-        } else {
-            self.saw_player_failure = true;
-            self.last_failure_non_retryable = false;
-        }
-    }
-
-    fn record_request_failure(&mut self, status: Option<reqwest::StatusCode>) {
-        self.saw_player_failure = true;
-        self.last_failure_non_retryable = status.is_some_and(health::is_non_retryable_client_error);
-    }
 }
 
 /// 一轮解析；refresh_bootstrap 时两份首页配置都强制重拉，令牌也强制重铸
@@ -2326,13 +2231,21 @@ mod tests {
         let mut calls = Vec::new();
         let errors = super::retry_with_fresh_bootstrap(|refresh| {
             calls.push(refresh);
-            let result = Err(failed_round(&["ERROR"]));
+            let result = Err(failed_round(&["ERROR", "UNPLAYABLE"]));
             async move { result }
         })
         .await
         .unwrap_err();
         assert_eq!(calls, [false, true]);
-        assert_eq!(errors.errors, ["CLIENT:ERROR", "CLIENT:ERROR"]);
+        assert_eq!(
+            errors.errors,
+            [
+                "CLIENT:ERROR",
+                "CLIENT:UNPLAYABLE",
+                "CLIENT:ERROR",
+                "CLIENT:UNPLAYABLE"
+            ]
+        );
         assert!(errors.po_token_unavailable.is_none());
         // 见过 OK 只是签名失败：首页配置没问题，不重拉
         let mut calls = Vec::new();
@@ -2344,6 +2257,41 @@ mod tests {
         .await
         .is_err());
         assert_eq!(calls, [false]);
+    }
+
+    #[tokio::test]
+    async fn a_video_every_client_reports_as_error_is_final() {
+        let resolve = |errors: &'static [&'static str]| async move {
+            let mut calls = 0;
+            let failure = super::retry_with_fresh_bootstrap(|_| {
+                calls += 1;
+                let mut outcome = super::RoundOutcome::default();
+                for error in errors {
+                    outcome.record_status(error.rsplit(':').next().unwrap());
+                    outcome.errors.push(error.to_string());
+                }
+                async move { Err(outcome) }
+            })
+            .await
+            .unwrap_err();
+            (calls, failure.into_error().to_string())
+        };
+        assert_eq!(
+            resolve(&["VISIONOS:ERROR", "WEB_REMIX:ERROR"]).await,
+            (
+                1,
+                "API error: YouTube video unavailable: VISIONOS:ERROR | WEB_REMIX:ERROR".into()
+            )
+        );
+        // 有客户端要登录，或者根本没问成，就还不能断定视频没了
+        for errors in [
+            &["VISIONOS:ERROR", "WEB_REMIX:LOGIN_REQUIRED"][..],
+            &["ANDROID_VR:missing_visitor", "VISIONOS:ERROR"][..],
+        ] {
+            let (calls, error) = resolve(errors).await;
+            assert_eq!(calls, 2);
+            assert!(error.contains("YouTube playback failed"));
+        }
     }
 
     #[tokio::test]

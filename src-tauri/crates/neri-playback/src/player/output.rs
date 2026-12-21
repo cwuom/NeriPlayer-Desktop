@@ -49,56 +49,72 @@ pub(super) fn wait_until_ready(
 
 /// 会话持有的输出流：cpal 共享流，或 Windows 上的 WASAPI 独占流
 pub(super) enum OutputStream {
-    Shared(Stream),
+    Shared(SharedStream),
     #[cfg(target_os = "windows")]
     Exclusive(super::wasapi_exclusive::ExclusiveStream),
     /// 旧流已提前释放：同一设备上的新流要等它让出设备才打得开
-    /// （独占流占着设备时谁都打不开；共享流还在时，端点关闭“独占优先”就初始化不了独占）
-    #[cfg(target_os = "windows")]
+    /// （独占流占着设备时谁都打不开；共享流还在时，端点关闭“独占优先”就初始化不了独占；
+    /// 直连的 ALSA PCM 多半也只能打开一次）
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     Released,
+}
+
+pub(super) struct SharedStream {
+    stream: Stream,
+    /// 不经声音服务器、直接打开的 ALSA PCM 名
+    #[cfg(target_os = "linux")]
+    direct_pcm: Option<String>,
 }
 
 impl OutputStream {
     pub(super) fn play(&self) -> Result<(), String> {
         match self {
-            Self::Shared(stream) => stream
+            Self::Shared(shared) => shared
+                .stream
                 .play()
                 .map_err(|error| format!("Could not start audio output: {error}")),
             #[cfg(target_os = "windows")]
             Self::Exclusive(stream) => stream.play(),
-            #[cfg(target_os = "windows")]
-            Self::Released => Err("Exclusive audio output was released".into()),
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            Self::Released => Err("Audio output was released".into()),
         }
     }
 
     pub(super) fn pause(&self) -> Result<(), String> {
         match self {
-            Self::Shared(stream) => stream.pause().map_err(|error| error.to_string()),
+            Self::Shared(shared) => shared.stream.pause().map_err(|error| error.to_string()),
             #[cfg(target_os = "windows")]
             Self::Exclusive(stream) => stream.pause(),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             Self::Released => Ok(()),
         }
     }
 
     /// 流已经让出设备（之后的重建失败了也会停在这个状态）
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(super) fn is_released(&self) -> bool {
         matches!(self, Self::Released)
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     pub(super) fn is_released(&self) -> bool {
         false
     }
 
-    /// 是否独占着输出设备（只有 Windows 独占流会）
+    /// 是否独占着输出设备：Windows 独占流，或 Linux 上直接打开、别人再打不开的 ALSA PCM
     #[cfg(target_os = "windows")]
     pub(super) fn holds_device_exclusively(&self) -> bool {
         matches!(self, Self::Exclusive(_))
     }
 
-    #[cfg(not(target_os = "windows"))]
+    /// dmix 之类能同时打开多次的 PCM 不算独占，经声音服务器的流不做探测
+    #[cfg(target_os = "linux")]
+    pub(super) fn holds_device_exclusively(&self) -> bool {
+        matches!(self, Self::Shared(shared)
+            if shared.direct_pcm.as_deref().is_some_and(playback_pcm_busy))
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     pub(super) fn holds_device_exclusively(&self) -> bool {
         false
     }
@@ -113,20 +129,67 @@ impl OutputStream {
     /// WASAPI 在端点关闭“独占优先”时，只要还有共享流就初始化不了独占，会静默回退共享。
     /// 返回是否真的释放了
     pub(super) fn release_before_reopen(&mut self, next_exclusive: bool) -> bool {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         if !matches!(self, Self::Released)
             && release_needed(self.holds_device_exclusively(), next_exclusive)
         {
-            *self = Self::Released;
+            self.close();
             return true;
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         let _ = next_exclusive;
         false
     }
+
+    /// 关掉流并归还设备
+    #[cfg(target_os = "windows")]
+    pub(super) fn close(&mut self) {
+        *self = Self::Released;
+    }
+
+    /// 关掉流并归还设备
+    ///
+    /// ALSA 流坏在写入途中时，cpal 的渲染线程一直重试写入、不再理会停止信号，直接 drop 会让
+    /// 控制线程永远等它退出。所以放到独立线程里关；正常的流立刻就能关完，等它关完再返回，
+    /// 接下来才能重新打开同一个设备
+    #[cfg(target_os = "linux")]
+    pub(super) fn close(&mut self) {
+        // 只为把流带进关流线程，在那里 drop
+        struct AlsaStream(#[allow(dead_code)] Stream);
+        // SAFETY: cpal 为了照顾其他平台把 Stream 一律标成 !Send；ALSA 的流只有渲染线程句柄、
+        // PCM 句柄和唤醒管道，都允许跨线程使用，交出去之后本线程不再持有它
+        unsafe impl Send for AlsaStream {}
+
+        if let Self::Shared(shared) = std::mem::replace(self, Self::Released) {
+            if !drop_within(AlsaStream(shared.stream), STREAM_CLOSE_WAIT) {
+                log::warn!(target: "cpal-output", "output stream did not close in time, leaving it to a background thread");
+            }
+        }
+    }
+
+    /// 其他平台上流随会话一起 drop
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    pub(super) fn close(&mut self) {}
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "linux")]
+const STREAM_CLOSE_WAIT: Duration = Duration::from_millis(500);
+
+/// 在独立线程里 drop，最多等 `limit`；返回是否已经 drop 完，没完的留给那个线程继续
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn drop_within<T: Send + 'static>(value: T, limit: Duration) -> bool {
+    let (done, dropped) = mpsc::channel::<()>();
+    let spawned = thread::Builder::new()
+        .name("audio-close".into())
+        .spawn(move || {
+            drop(value);
+            drop(done);
+        });
+    // 线程起不来时闭包连同 value 已经在本线程 drop
+    spawned.is_err() || dropped.recv_timeout(limit) != Err(mpsc::RecvTimeoutError::Timeout)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn release_needed(holds_exclusive: bool, next_exclusive: bool) -> bool {
     holds_exclusive || next_exclusive
 }
@@ -341,7 +404,13 @@ pub(super) fn open_output_stream(
         }
         other => other,
     };
-    built.map(OutputStream::Shared)
+    built.map(|stream| {
+        OutputStream::Shared(SharedStream {
+            stream,
+            #[cfg(target_os = "linux")]
+            direct_pcm: (!profile.via_sound_server).then(|| profile.name.clone()),
+        })
+    })
 }
 
 /// 共享模式设备缓冲的时长。WASAPI 默认只给一个引擎周期（约 10ms），CPU 一忙渲染线程晚醒一次就断音；
@@ -383,21 +452,42 @@ pub(super) fn shared_stream_config(
     }
 }
 
-/// 设备失效时与 cpal 错误回调一致：进入重缓冲，并向控制线程报告一次 DeviceLost
+/// 设备失效时与 cpal 错误回调一致：进入重缓冲，并向控制线程报告一次 DeviceLost。
+/// 返回这次是不是第一次报告
 fn report_device_lost(
     shared: &Arc<PlaybackShared>,
     loopback_tx: &mpsc::Sender<AudioCmd>,
     playback_generation: u64,
     device_removed: bool,
-) {
+) -> bool {
     shared.begin_rebuffering();
-    if !shared.device_lost.swap(true, Ordering::AcqRel) {
+    let first = !shared.device_lost.swap(true, Ordering::AcqRel);
+    if first {
         let _ = loopback_tx.send(AudioCmd::DeviceLost {
             playback_generation,
             session_cancelled: Arc::clone(&shared.cancelled),
             device_removed,
         });
     }
+    first
+}
+
+/// cpal 报告流出错（拔耳机、蓝牙断连等）：向控制线程上报一次 DeviceLost，由它以默认设备
+/// 原地重建会话。运行在渲染线程，上报是无界通道的 send，不会等待
+///
+/// ALSA 上设备没了以后，cpal 的渲染线程会不停重试并每次都回调到这里：日志只写第一次，
+/// 每次都歇一下，免得实时线程占满 CPU、超过 RLIMIT_RTTIME 后整个进程被内核结束
+pub(super) fn handle_stream_error(
+    shared: &Arc<PlaybackShared>,
+    loopback_tx: &mpsc::Sender<AudioCmd>,
+    playback_generation: u64,
+    error: &cpal::StreamError,
+) {
+    let device_removed = matches!(error, cpal::StreamError::DeviceNotAvailable);
+    if report_device_lost(shared, loopback_tx, playback_generation, device_removed) {
+        log::error!(target: "cpal-output", "stream error: {error}");
+    }
+    thread::sleep(STREAM_ERROR_BACKOFF);
 }
 
 #[cfg(target_os = "windows")]
@@ -533,14 +623,7 @@ where
                     &metrics::OUTPUT_METRICS,
                 );
             },
-            move |error| {
-                log::error!(target: "cpal-output", "stream error: {error}");
-                // 输出设备失效（拔耳机/蓝牙断连）恢复：向控制线程上报一次
-                // DeviceLost，由它以默认设备原地重建会话。此回调运行在音频
-                // 线程，仅做无阻塞 send（std mpsc 无界通道，不会等待）
-                let device_removed = matches!(error, cpal::StreamError::DeviceNotAvailable);
-                report_device_lost(&shared, &loopback_tx, playback_generation, device_removed);
-            },
+            move |error| handle_stream_error(&shared, &loopback_tx, playback_generation, &error),
             None,
         )
         .map_err(|error| format!("Could not build audio output: {error}"))

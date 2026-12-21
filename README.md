@@ -13,7 +13,6 @@
   <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases">
     <img alt="Release" src="https://img.shields.io/github/v/release/cwuom/NeriPlayer-Desktop?include_prereleases&label=Release" />
   </a>
-  <img alt="Preview" src="https://img.shields.io/badge/status-preview-orange" />
   <img alt="Platforms" src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-desktop-4C8BF5" />
   <a href="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml">
     <img alt="CI" src="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml/badge.svg" />
@@ -37,8 +36,6 @@
 围绕「多源探索、原生播放、本地可控、跨端同步」持续打磨。
 </p>
 
-<strong>🚧 开发中 / Work in progress</strong>
-
 </div>
 
 > [!WARNING]
@@ -53,14 +50,11 @@
 > [!NOTE]
 > NeriPlayer Desktop 不提供公共云端曲库或媒体分发服务。
 > 在线能力取决于第三方平台接口、网络、账号与内容权限，会员或受限内容仍需遵循原平台规则。
-> 当前版本仍处于预览阶段；更新或迁移前请保留重要歌单和配置备份。
-> 打包元数据中的 `1.0.0` 不表示已经发布稳定版，具体变化以对应构建和发布说明为准。
+> 更新或迁移前请保留重要歌单和配置备份，具体变化以对应构建的发布说明为准。
 
 ---
 
 > [!CAUTION]
-> **Linux 版本为测试环境**：渲染依赖 WebKitGTK，可能不稳定、性能明显低于 Windows / macOS，页面切换时也可能闪一下。
->
 > **光敏性癫痫提示（所有 Linux 版本）**：播放页的动态背景（WebGL 着色器）在该环境下切换背景或页面时会**闪烁**，且无法通过设置消除，因此首次运行时会主动关闭并给出提示。
 > 若你或身边的人有光敏性癫痫，或对闪烁敏感，请**不要**手动开启（**设置 → 动效设置 → 动态背景**，开启时会再次严重警告），可改用「封面模糊背景」。
 > 其他平台版本不受该问题影响。
@@ -491,7 +485,7 @@ WebDAV 远端同样不是端到端加密备份，用户名、密码与配置导�
 
 ### 能力边界
 
-- **预览版与更新**：当前不提供应用内自动更新，请从对应 Release 手动安装。
+- **更新**：当前不提供应用内自动更新，请从对应 Release 手动安装。
 - **解码与音频设备**：格式支持取决于内置和已加载的 FFmpeg 解码器；
   输出与媒体键行为也受系统及设备影响。
 - **下载恢复**：未完成任务会重新下载，不支持按字节续传；
@@ -500,8 +494,9 @@ WebDAV 远端同样不是端到端加密备份，用户名、密码与配置导�
 - **剪贴板图片**：复制海报依赖系统位图剪贴板，Windows 与 macOS 可用；Linux 的 Wayland 会话
   没有标准位图剪贴板协议，复制可能失败，此时请改用保存 PNG 文件。
 - **系统集成**：托盘、点击穿透、全局快捷键与媒体会话受操作系统和桌面环境影响；
-  快捷键可能与其它应用冲突。
-- **Linux 渲染**：Linux 端整体属于测试环境，渲染依赖 WebKitGTK；NVIDIA 私有驱动下会额外启用兼容处理并减少整页转场。
+  快捷键可能与其它应用冲突。Linux 桌面没有托盘（未装扩展的 GNOME、没有状态栏的平铺合成器）时，关闭窗口会直接退出。
+- **Linux 渲染**：界面由系统的 WebKitGTK 渲染，流畅度取决于它的版本与显卡驱动，一般不如 Windows / macOS；
+  NVIDIA 私有驱动下会额外启用兼容处理并减少整页转场。
   WebKitGTK 默认把界面限制在 60fps，高刷新率显示器可在「设置 → 动效设置 → 高刷新率」尝试解除（实验性，效果取决于驱动与 WebKitGTK 版本，重启后生效，GPU 占用与功耗随刷新率增加）。
   WebKitGTK 2.54 重写了合成器后，动态背景与页面切换会出现间歇性闪烁（上游 WebKit bug 327524，2.54.x 未修复）。
   应用在 2.54.x 上默认退回旧合成器规避（`WEBKIT_USE_SKIA_FOR_COMPOSITION=0`），但首次运行仍会关闭动态背景并提示；仍有闪烁时可按 [贡献指南](./CONTRIBUTING.md#调试与日志--debugging--logs)排查。
@@ -540,6 +535,19 @@ WebDAV 远端同样不是端到端加密备份，用户名、密码与配置导�
 - **需要反馈时**：日志与崩溃报告在 `%APPDATA%\NeriPlayer\logs`，其中 `crashes\` 收录 panic、原生崩溃（访问违例等）与启动失败报告，
   报告里有系统版本（含 LTSC 标记）、CPU、显卡及驱动版本、WebView2 版本和出错模块；启动记录在
   `%APPDATA%\moe.ouom.neriplayer.desktop\startup-guard.json`。
+
+### Linux 启动与显卡兼容
+
+界面运行在 WebKitGTK 里。显卡驱动与系统的 Mesa / GLVND 不匹配时，WebKitGTK 的网页进程会在启动时崩溃，
+终端里常见 `Could not create default EGL display`，表现为没有窗口或窗口空白。
+
+- **自动处理**：网页进程在界面出来之前接连崩溃，应用会改用兼容渲染（Mesa 软件渲染，不经过显卡驱动）并自动重启；
+  应用自己直接崩溃时，接连两次没出界面，下次启动也会切换。切换后会弹出说明；兼容渲染也起不来时弹窗说明原因。
+- **手动进入**：在终端运行 `neri-player-desktop --safe-mode`（只对这一次生效），设置环境变量 `NERI_GRAPHICS_MODE=compatibility`，
+  或在「设置 → 动效设置 → 兼容渲染模式」开关，重启后生效。
+- **兼容渲染的变量**：`LIBGL_ALWAYS_SOFTWARE`、`__GLX_VENDOR_LIBRARY_NAME`、`__EGL_VENDOR_LIBRARY_FILENAMES`、
+  `WEBKIT_DISABLE_DMABUF_RENDERER`、`WEBKIT_SKIA_ENABLE_CPU_RENDERING`。自己设置过的以你的值为准。
+- **需要反馈时**：日志与崩溃报告在 `~/.local/share/NeriPlayer/logs`，报告里有发行版、会话类型、桌面环境、显卡驱动和安装方式。
 
 ---
 
@@ -615,7 +623,7 @@ NeriPlayer Desktop 使用 **GPL-3.0-or-later** 发布，详细条款见 [LICENSE
 
 ## 参与贡献 / Contributing
 
-欢迎提交可复现的 Issue、PR、文档改进，或参与预览版验证。
+欢迎提交可复现的 Issue、PR、文档改进，或参与新版本验证。
 贡献前请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)，并遵守 [社区行为准则](./CODE_OF_CONDUCT.md)。
 
 ---

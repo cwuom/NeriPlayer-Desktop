@@ -76,6 +76,8 @@ export function keepForbiddenStreamError(streamError: unknown, fallbackError: un
 // 对齐 Android SongUrlResolutionRetry：失败后最多再试 5 次，间隔 250ms × 次数
 export const SONG_URL_RETRY_COUNT = 5
 export const SONG_URL_RETRY_DELAY_MS = 250
+/** 开始解析这么久以后不再另起一轮：每轮都等到网络超时的话，5 次重试会让人干等好几分钟 */
+export const SONG_URL_RETRY_BUDGET_MS = 60_000
 
 const FAILURE_KIND_MAX_RETRIES: Record<PlaybackFailureKind, number> = {
   transient: SONG_URL_RETRY_COUNT,
@@ -84,11 +86,15 @@ const FAILURE_KIND_MAX_RETRIES: Record<PlaybackFailureKind, number> = {
   definitive: 0,
 }
 
+/** 所有 YouTube 客户端都答 ERROR：视频已删或不存在，文案由后端 playback/outcome.rs 给出 */
+const YOUTUBE_VIDEO_UNAVAILABLE = 'YouTube video unavailable'
+
 /** 只重试可能是瞬时的失败；被新请求取代、身份不符、受限资源重试也不会成功 */
 export function isRetryablePlaybackFailure(result: PlaybackResolution): boolean {
   return result.type === 'failure'
     && result.retryable
     && !/superseded|identity mismatch/i.test(result.message)
+    && !result.message.includes(YOUTUBE_VIDEO_UNAVAILABLE)
 }
 
 /** 这次结果之后最多还能重试几次；没标类别的失败按瞬时失败处理，其他平台保持原有的 5 次 */
@@ -101,6 +107,7 @@ export interface SongUrlRetryOptions {
   retryCount?: number
   retryDelayMs?: number
   delay?: (ms: number) => Promise<void>
+  now?: () => number
   /** 请求已作废（缓存清空、被强制刷新取代）时停止重试 */
   shouldContinue?: () => boolean
 }
@@ -115,10 +122,13 @@ export async function retrySongUrlResolution(
   const retryDelayMs = options.retryDelayMs ?? SONG_URL_RETRY_DELAY_MS
   const delay = options.delay ?? wait
   const shouldContinue = options.shouldContinue ?? (() => true)
+  const now = options.now ?? Date.now
+  const retryUntil = now() + SONG_URL_RETRY_BUDGET_MS
   for (let attemptIndex = 0; ; attemptIndex++) {
     const result = await attempt()
     // 预算按最后一轮的失败类别收紧：先瞬时失败、再答复无地址时，不再按瞬时失败继续试
     if (attemptIndex >= Math.min(retryCount, playbackFailureRetryLimit(result)) || !shouldContinue()) return result
+    if (now() >= retryUntil) return result
     await delay(retryDelayMs * (attemptIndex + 1))
     if (!shouldContinue()) return result
   }

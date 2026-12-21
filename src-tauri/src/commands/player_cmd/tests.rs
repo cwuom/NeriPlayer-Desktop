@@ -10,8 +10,8 @@ fn playback_ratios_reject_non_finite_values() {
 
 use super::{
     balance_centi, claim_candidate, claim_generation, is_generation_current, media_route,
-    playback_referer, playback_trace_field, stream_length_matches, CachedAudioPlaybackRequest,
-    PlaybackUiTraceRequest,
+    playback_referer, playback_trace_field, store_complete_audio, stream_length_matches,
+    CachedAudioPlaybackRequest, PlaybackUiTraceRequest, RemoteAudioCache,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -186,6 +186,24 @@ fn sequential_stream_length_guard_rejects_truncated_content() {
     assert!(stream_length_matches(Some(128), 128));
     assert!(!stream_length_matches(Some(128), 127));
     assert!(stream_length_matches(None, 127));
+}
+
+/// 整曲已经下完：缓存目录写不了就从临时文件播；长度对不上的内容仍要拒绝
+#[test]
+fn complete_audio_falls_back_to_a_temporary_file_when_the_cache_is_unwritable() {
+    let data =
+        include_bytes!("../../../crates/neri-playback/src/fixtures/ffmpeg/pcm-s16-stereo-0.5s.wav");
+    let root = tempfile::tempdir().unwrap();
+    let blocked = root.path().join("not-a-directory");
+    std::fs::write(&blocked, b"file").unwrap();
+    let cache =
+        |root, length| RemoteAudioCache::new(root, "complete-audio", 0, Some(length), 0).unwrap();
+
+    let path = store_complete_audio(&cache(blocked, data.len() as u64), data).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    std::fs::remove_file(path).unwrap();
+
+    assert!(store_complete_audio(&cache(root.path().join("audio"), 1), data).is_err());
 }
 
 #[test]

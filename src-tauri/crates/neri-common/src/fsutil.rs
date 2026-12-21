@@ -2,8 +2,12 @@
 //! 避免崩溃/断电/并发时留下半截文件（半截 JSON 解析失败会被上层
 //! 误判为空数据并二次覆盖，造成永久数据丢失）
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::{Map, Value};
 
 /// 生成同目录临时文件路径（rename 跨文件系统会失败，必须同目录）
 fn temp_path_for(path: &Path) -> PathBuf {
@@ -92,9 +96,178 @@ pub fn touch_modified(path: impl AsRef<Path>) {
     }
 }
 
+/// `{ 键: 值 }` 形式的配置文件，路径和格式沿用 tauri-plugin-store，旧文件直接可读。
+/// 不用那个插件落盘：它原地截断重写，中途断电留下半截文件，下次又把读不懂的文件当成空的覆盖掉
+pub struct JsonStore {
+    path: PathBuf,
+    /// 读成功后常驻内存；读不出来时保持 None，下次再读
+    values: Mutex<Option<Map<String, Value>>>,
+}
+
+impl JsonStore {
+    /// 同一路径全进程共用一份，否则两份内存各写各的会互相覆盖
+    pub fn open(path: PathBuf) -> Arc<Self> {
+        static STORES: Mutex<BTreeMap<PathBuf, Arc<JsonStore>>> = Mutex::new(BTreeMap::new());
+        let mut stores = STORES.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = stores.entry(path.clone()).or_insert_with(|| {
+            Arc::new(Self {
+                path,
+                values: Mutex::new(None),
+            })
+        });
+        Arc::clone(store)
+    }
+
+    pub fn get(&self, key: &str) -> std::io::Result<Option<Value>> {
+        self.with_values(|values| Ok(values.get(key).cloned()))
+    }
+
+    /// 改完立即落盘。写盘失败时内存里仍是新值，随下一次写入补上
+    pub fn set(&self, key: &str, value: Value) -> std::io::Result<()> {
+        self.with_values(|values| {
+            values.insert(key.to_owned(), value);
+            self.write(values)
+        })
+    }
+
+    pub fn remove(&self, key: &str) -> std::io::Result<()> {
+        self.with_values(|values| {
+            values.remove(key);
+            self.write(values)
+        })
+    }
+
+    fn with_values<R>(
+        &self,
+        operation: impl FnOnce(&mut Map<String, Value>) -> std::io::Result<R>,
+    ) -> std::io::Result<R> {
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        let values = match &mut *values {
+            Some(values) => values,
+            unread => unread.insert(self.read()?),
+        };
+        operation(values)
+    }
+
+    /// 权限、占用等读取失败原样返回，不能当成空文件，否则下一次写入会清空原有内容
+    fn read(&self) -> std::io::Result<Map<String, Value>> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            let kept = quarantine_corrupt_file(&self.path);
+            log::error!(
+                "[fsutil] {:?} is not valid JSON ({error}), starting empty; damaged file kept as {kept:?}",
+                self.path
+            );
+            Map::new()
+        }))
+    }
+
+    fn write(&self, values: &Map<String, Value>) -> std::io::Result<()> {
+        atomic_write(&self.path, serde_json::to_vec_pretty(values)?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 重新打开文件，相当于重启后再读
+    fn reopened(path: &Path) -> JsonStore {
+        JsonStore {
+            path: path.to_path_buf(),
+            values: Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn json_store_reads_plugin_files_and_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync-config.json");
+        // tauri-plugin-store 写出的样子
+        std::fs::write(&path, "{\n  \"a\": {\n    \"x\": 1\n  },\n  \"b\": 2\n}").unwrap();
+        let store = reopened(&path);
+        assert_eq!(store.get("a").unwrap(), Some(serde_json::json!({ "x": 1 })));
+        store.set("b", serde_json::json!(3)).unwrap();
+        store.set("c", serde_json::json!("new")).unwrap();
+        store.remove("missing").unwrap();
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({ "a": { "x": 1 }, "b": 3, "c": "new" })
+        );
+    }
+
+    #[test]
+    fn json_store_sets_a_damaged_file_aside_instead_of_overwriting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{ "appSettings": { "vol"#).unwrap();
+        let store = reopened(&path);
+        assert_eq!(store.get("appSettings").unwrap(), None);
+        store.set("appSettings", serde_json::json!({})).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            r#"{ "appSettings": { "vol"#
+        );
+        assert!(reopened(&path).get("appSettings").unwrap().is_some());
+    }
+
+    #[test]
+    fn json_store_never_writes_over_a_file_it_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // 目录占住路径，读取必然失败且不是 NotFound
+        std::fs::create_dir(&path).unwrap();
+        let store = reopened(&path);
+        assert!(store.get("a").is_err());
+        assert!(store.set("a", serde_json::json!(1)).is_err());
+        assert!(path.is_dir());
+        // 恢复可读后不需要重启
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"a":7}"#).unwrap();
+        assert_eq!(store.get("a").unwrap(), Some(serde_json::json!(7)));
+    }
+
+    #[test]
+    fn json_store_failed_write_leaves_the_file_and_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync-state.json");
+        std::fs::write(&path, r#"{"counter":1}"#).unwrap();
+        let blocker = temp_path_for(&path);
+        std::fs::create_dir(&blocker).unwrap();
+        let store = reopened(&path);
+        assert!(store.set("counter", serde_json::json!(2)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"counter":1}"#);
+        assert_eq!(store.get("counter").unwrap(), Some(serde_json::json!(2)));
+        std::fs::remove_dir(&blocker).unwrap();
+        store.set("other", serde_json::json!(true)).unwrap();
+        assert_eq!(
+            reopened(&path).get("counter").unwrap(),
+            Some(serde_json::json!(2))
+        );
+    }
+
+    #[test]
+    fn json_store_is_shared_per_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.json");
+        let first = JsonStore::open(path.clone());
+        let second = JsonStore::open(path);
+        first.set("a", serde_json::json!(1)).unwrap();
+        second.set("b", serde_json::json!(2)).unwrap();
+        assert_eq!(first.get("b").unwrap(), Some(serde_json::json!(2)));
+        assert!(Arc::ptr_eq(&first, &second));
+    }
 
     #[test]
     fn a_failed_atomic_write_keeps_the_existing_file() {

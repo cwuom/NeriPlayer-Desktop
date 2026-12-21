@@ -40,6 +40,7 @@ import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import AppBackgroundImage from '@/components/background/AppBackgroundImage.vue'
 import MiniPlayer from '@/components/MiniPlayer.vue'
+import MiniPlayerPanels from '@/components/player/MiniPlayerPanels.vue'
 import NowPlaying from '@/components/NowPlaying.vue'
 import SideNav from '@/components/SideNav.vue'
 import AppToast from '@/components/AppToast.vue'
@@ -113,6 +114,7 @@ let stopSystemShortcuts: (() => void) | null = null
 let uninstallDesktopLyrics: (() => void) | null = null
 const contentRef = ref<HTMLElement | null>(null)
 const miniPlayerRef = ref<InstanceType<typeof MiniPlayer> | null>(null)
+const miniPlayerPanelsRef = ref<InstanceType<typeof MiniPlayerPanels> | null>(null)
 const nowPlayingRef = ref<InstanceType<typeof NowPlaying> | null>(null)
 const playerTransitionPulse = ref(0)
 const flipOverlay = ref<CoverSnapshot | null>(null)
@@ -268,17 +270,23 @@ let uninstallTray: (() => void) | null = null
 let uninstallPlayHistorySync: (() => void) | null = null
 let uninstallTrackMood: (() => void) | null = null
 
+// 设置改动要等一小段时间才落盘，退出前立即写一次；还没读完设置时写会把默认值盖上去
+function saveSettingsBeforeExit() {
+  return settingsStore.isHydrated ? settingsStore.persistNow() : undefined
+}
+
 function handleBeforeUnload(event: Event) {
   void player.flushPlayerState()
   // 结算最后一段收听，否则关窗前听的时长会丢
   void usePlaybackStatsStore().flushFinal()
+  void saveSettingsBeforeExit()
   // beforeunload 之后页面不一定真的离开，只在 pagehide 时交出播放会话
   const session = event.type === 'pagehide' ? lightweightMode.reloadSession() : null
   if (session) savePageReload(session)
 }
 
 function flushBeforeExit() {
-  return Promise.allSettled([player.flushPlayerState(), usePlaybackStatsStore().flushFinal()])
+  return Promise.allSettled([player.flushPlayerState(), usePlaybackStatsStore().flushFinal(), saveSettingsBeforeExit()])
 }
 
 // 关窗流程进行中：重复的关闭请求不再触发落盘
@@ -747,8 +755,16 @@ onUnmounted(() => {
         :cover-fallback-src="miniCoverFallbackSrc"
         :key="`mini:${transitionTrackKey}:${playerTransitionPulse}`"
         @expand="openNowPlaying()"
+        @toggle-queue="miniPlayerPanelsRef?.toggleQueue()"
+        @toggle-listen-together="miniPlayerPanelsRef?.toggleListenTogether()"
+        @open-track-menu="miniPlayerPanelsRef?.openTrackMenu($event)"
       />
     </transition>
+    <MiniPlayerPanels
+      v-if="hasMiniPlayer && !isNowPlayingOpen"
+      ref="miniPlayerPanelsRef"
+      @expand="openNowPlaying()"
+    />
 
     <!-- NowPlaying 全屏覆盖 -->
     <transition :key="nowPlayingBoundaryKey" name="slide-up">
@@ -792,12 +808,12 @@ onUnmounted(() => {
     <M3Dialog
       :open="linuxNoticeOpen"
       icon="info"
-      :title="t('settings.linux_test_notice_title')"
+      :title="t('settings.linux_notice_title')"
       :cancel-text="t('common.close')"
-      :confirm-text="t('settings.linux_test_notice_ack')"
+      :confirm-text="t('settings.linux_notice_ack')"
       @cancel="linuxNoticeOpen = false"
       @confirm="linuxNoticeOpen = false"
-    >{{ t('settings.linux_test_notice_body') }}</M3Dialog>
+    >{{ t('settings.linux_notice_body') }}</M3Dialog>
 
     <AppToast />
     <BiliVideoPartsDialog />

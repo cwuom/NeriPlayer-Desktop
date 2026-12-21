@@ -109,6 +109,7 @@ libc = "0.2"
 libloading = "0.7"
 # Linux 监听 WebKitGTK web 进程退出；必须与 tauri（wry）用的 webkit2gtk 同版本，拿到的 WebView 类型才对得上
 webkit2gtk = { version = "2", features = ["v2_20"] }
+gtk = "0.18"
 rusqlite = { version = "0.40", features = ["bundled"] }
 tauri-plugin-global-shortcut = "2"
 webview2-com = "0.39"
@@ -117,8 +118,12 @@ windows-core = "0.62"
 winreg = "0.55"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 alsa = "0.9"
-# Linux 经 RealtimeKit / Flatpak 门户为渲染线程申请实时调度；与 souvlaki 用的是同一份，不新增依赖
+# Linux 经 RealtimeKit / Flatpak 门户为渲染线程申请实时调度；与 keyring 的 Secret Service 用的是同一份，不新增依赖
 dbus = "0.9"
+# Linux MPRIS 媒体会话；与单实例、opener 插件用的是同一份，不新增依赖
+zbus = "5"
+# Linux 查询 X11 系统托盘；与剪贴板、全局快捷键用的是同一份，不新增依赖
+x11rb = "0.13"
 # WASAPI 独占输出；与 cpal 0.15 同版本，不会引入第二份 windows crate
 windows = { version = "0.54", features = ["Win32_Media_Audio", "Win32_Foundation", "Win32_Devices_Properties", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
 objc2 = "0.6"
@@ -196,6 +201,11 @@ libloading.workspace = true
 # 高刷新率：dlsym（RTLD_NEXT）、errno 与绝对时间睡眠
 libc.workspace = true
 webkit2gtk.workspace = true
+# 关闭窗口前确认桌面有地方显示托盘图标：StatusNotifier 面板或 X11 系统托盘
+x11rb.workspace = true
+zbus.workspace = true
+# 启动失败时的说明弹窗；必须与 tauri 用的 gtk 同版本
+gtk.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

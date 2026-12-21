@@ -64,10 +64,15 @@ fn on_terminated(
         WebviewReaction::Ignore => {}
         // 重新加载会拉起新的 web 进程，页面从保存的状态恢复
         WebviewReaction::Reload => view.reload(),
-        // Linux 不切换渲染方式（`can_recover` 恒为 false），走不到 Recover；万一走到也按放弃处理
-        WebviewReaction::Recover | WebviewReaction::GiveUp => {
-            webview_failure::give_up(app, &detail, context.ready);
+        WebviewReaction::Recover => {
+            if guard::prepare_recovery(&detail, vec![std::process::id()]) {
+                log::warn!(target: "webview", "switching to software rendering and restarting");
+                app.request_restart();
+            } else {
+                webview_failure::give_up(app, &detail, context.ready);
+            }
         }
+        WebviewReaction::GiveUp => webview_failure::give_up(app, &detail, context.ready),
     }
 }
 

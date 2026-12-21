@@ -10,7 +10,7 @@ use crate::library::playlist::{self, Playlist, PlaylistStore};
 use neri_common::error::{AppError, AppResult};
 use neri_model::{TrackInfo, TrackSource};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use tokio::sync::{Mutex as TokioMutex, MutexGuard};
 
@@ -305,24 +305,29 @@ fn history_entries_to_sync(
     device_id: &str,
     stored: &[SyncRecentPlay],
 ) -> Vec<SyncRecentPlay> {
+    let mut stored_by_song: HashMap<String, Vec<&SyncRecentPlay>> = HashMap::new();
+    for previous in stored {
+        stored_by_song
+            .entry(previous.song.identity().stable_key())
+            .or_default()
+            .push(previous);
+    }
     entries
         .iter()
         .filter(|entry| entry.track.source != TrackSource::Local && !entry.track.id.is_empty())
         .map(|entry| {
             let song = track_to_sync_song(&entry.track);
-            let key = song.identity().stable_key();
-            let same_song =
-                |previous: &&SyncRecentPlay| previous.song.identity().stable_key() == key;
-            let same_play = stored
+            let same_song = stored_by_song
+                .get(&song.identity().stable_key())
+                .map_or(&[][..], Vec::as_slice);
+            let same_play = same_song
                 .iter()
-                .filter(same_song)
                 .find(|previous| previous.played_at == entry.played_at);
             let resume_position_ms = match (same_play, entry.resume_position_ms) {
                 (Some(previous), _) => previous.resume_position_ms,
                 (None, Some(position)) => position.max(0),
-                (None, None) => stored
+                (None, None) => same_song
                     .iter()
-                    .filter(same_song)
                     .max_by_key(|previous| previous.played_at)
                     .map_or(0, |previous| previous.resume_position_ms),
             };
@@ -1061,15 +1066,9 @@ fn merged_playlist_store(merged: &SyncData) -> AppResult<PlaylistStore> {
             .map(sync_song_to_track)
             .filter(|track| !track.id.is_empty())
             .collect();
-        let mut local_track_ids: HashSet<String> =
-            tracks.iter().map(|track| track.id.clone()).collect();
         if let Some(current) = current_playlist {
             restore_local_covers(&mut tracks, &current.tracks);
-            for track in &current.tracks {
-                if track.source == TrackSource::Local && local_track_ids.insert(track.id.clone()) {
-                    tracks.push(track.clone());
-                }
-            }
+            tracks = keep_local_tracks_in_place(tracks, &current.tracks);
         }
 
         new_playlists.push(Playlist {
@@ -1121,6 +1120,44 @@ fn merged_playlist_store(merged: &SyncData) -> AppResult<PlaylistStore> {
         .collect();
     store.fix_next_id();
     Ok(store)
+}
+
+/// 本地文件不参与同步，回写时仍跟在原来的前一首后面，不能每轮同步都被挤到歌单末尾；
+/// 同一处新同步来的歌按加入时间与它们排先后
+fn keep_local_tracks_in_place(synced: Vec<TrackInfo>, current: &[TrackInfo]) -> Vec<TrackInfo> {
+    let mut positions: HashMap<&str, usize> = HashMap::new();
+    for (index, track) in synced.iter().enumerate() {
+        positions.entry(track.id.as_str()).or_insert(index);
+    }
+    let mut known = HashSet::new();
+    let mut placed = HashSet::new();
+    // 第 0 组排在最前，第 n 组跟在 synced 的第 n 首后面
+    let mut groups: Vec<Vec<TrackInfo>> = vec![Vec::new(); synced.len() + 1];
+    let mut group = 0;
+    for track in current {
+        if let Some(index) = positions.get(track.id.as_str()) {
+            known.insert(*index);
+            group = index + 1;
+        } else if track.source == TrackSource::Local && placed.insert(track.id.as_str()) {
+            groups[group].push(track.clone());
+        }
+    }
+    let mut groups = groups.into_iter();
+    let mut waiting: VecDeque<TrackInfo> = groups.next().unwrap_or_default().into();
+    let mut tracks = Vec::with_capacity(synced.len() + placed.len());
+    for ((index, track), following) in synced.into_iter().enumerate().zip(groups) {
+        let newest_first = |local: &TrackInfo| track.added_at <= local.added_at;
+        while waiting
+            .front()
+            .is_some_and(|local| known.contains(&index) || newest_first(local))
+        {
+            tracks.extend(waiting.pop_front());
+        }
+        tracks.push(track);
+        waiting.extend(following);
+    }
+    tracks.extend(waiting);
+    tracks
 }
 
 /// 上传时去掉了只在本机有效的封面，回写本地时按曲目把本机原来的补回来（对齐 Android SyncCoverMapping）
@@ -1434,6 +1471,128 @@ mod tests {
             reset[0].resume_position_ms, 0,
             "a position the desktop reset wins on recency"
         );
+    }
+
+    #[test]
+    fn history_lookup_by_song_matches_scanning_every_stored_play() {
+        let track = |id: u64| TrackInfo {
+            id: format!("netease:{id}"),
+            title: format!("Song {id}"),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration_ms: 1_000,
+            source: TrackSource::Netease,
+            url: String::new(),
+            cover_url: None,
+            added_at: 0,
+            sync_payload: None,
+            playlist_key: None,
+        };
+        let stored: Vec<SyncRecentPlay> = (0..60)
+            .map(|index| {
+                let song = track_to_sync_song(&track(index % 7));
+                SyncRecentPlay {
+                    song_id: song.id.clone(),
+                    song,
+                    played_at: (index as i64 * 13) % 40,
+                    device_id: format!("device-{index}"),
+                    resume_position_ms: index as i64,
+                }
+            })
+            .collect();
+        let entries: Vec<SyncHistoryEntry> = (0..80)
+            .map(|index| SyncHistoryEntry {
+                track: track(index % 9),
+                played_at: index as i64 % 40,
+                resume_position_ms: (index % 3 == 0).then_some(index as i64 - 5),
+            })
+            .collect();
+
+        let converted = history_entries_to_sync(&entries, "desktop", &stored);
+        assert_eq!(converted.len(), entries.len());
+        for (entry, converted) in entries.iter().zip(&converted) {
+            let key = converted.song.identity().stable_key();
+            let same_song: Vec<&SyncRecentPlay> = stored
+                .iter()
+                .filter(|play| play.song.identity().stable_key() == key)
+                .collect();
+            let same_play = same_song
+                .iter()
+                .find(|play| play.played_at == entry.played_at);
+            let latest = same_song.iter().max_by_key(|play| play.played_at);
+            let position = match (same_play, entry.resume_position_ms) {
+                (Some(play), _) => play.resume_position_ms,
+                (None, Some(position)) => position.max(0),
+                (None, None) => latest.map_or(0, |play| play.resume_position_ms),
+            };
+            let device = same_play.map_or("desktop", |play| play.device_id.as_str());
+            assert_eq!(
+                (converted.resume_position_ms, converted.device_id.as_str()),
+                (position, device)
+            );
+        }
+    }
+
+    #[test]
+    fn local_files_keep_their_place_when_a_sync_is_written_back() {
+        let track = |id: &str, added_at: i64| TrackInfo {
+            id: id.into(),
+            title: id.into(),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 1_000,
+            source: if id.starts_with("local:") {
+                TrackSource::Local
+            } else {
+                TrackSource::Netease
+            },
+            url: String::new(),
+            cover_url: None,
+            added_at,
+            sync_payload: None,
+            playlist_key: None,
+        };
+        let current = [
+            track("local:top", 90),
+            track("netease:1", 80),
+            track("local:middle", 70),
+            track("netease:2", 60),
+            track("netease:3", 50),
+            track("local:end", 40),
+        ];
+        let ids = |synced: &[(&str, i64)]| -> Vec<String> {
+            let synced = synced.iter().map(|(id, at)| track(id, *at)).collect();
+            let kept = keep_local_tracks_in_place(synced, &current);
+            kept.into_iter().map(|track| track.id).collect()
+        };
+
+        assert_eq!(
+            ids(&[("netease:1", 80), ("netease:2", 60), ("netease:3", 50)]),
+            current
+                .iter()
+                .map(|track| track.id.clone())
+                .collect::<Vec<_>>(),
+            "a sync without changes keeps the order"
+        );
+        assert_eq!(
+            ids(&[
+                ("netease:new", 95),
+                ("netease:older", 85),
+                ("netease:1", 80),
+                ("netease:3", 50)
+            ]),
+            [
+                "netease:new",
+                "local:top",
+                "netease:older",
+                "netease:1",
+                "local:middle",
+                "netease:3",
+                "local:end"
+            ],
+            "new songs are placed by time, and a removed neighbour does not move the local file"
+        );
+        assert_eq!(ids(&[]), ["local:top", "local:middle", "local:end"]);
     }
 
     async fn mock_github_server(responses: Vec<String>) -> (String, tokio::task::JoinHandle<()>) {

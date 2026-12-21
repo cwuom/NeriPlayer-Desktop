@@ -16,11 +16,12 @@ use tokio::io::AsyncWriteExt;
 mod parallel_range;
 mod recovery;
 mod resume;
+mod validation;
+
+use validation::{sweep_stale_download_markers, validate_manifest_files};
 
 pub(crate) use neri_library::download_metadata as metadata;
-use neri_library::downloads::{
-    has_download_size_mismatch, validate_download_audio, DownloadedTrack,
-};
+use neri_library::downloads::{validate_download_audio, DownloadedTrack};
 use neri_library::lyrics::lrc_text::build_translation_lrc_text;
 
 mod artwork;
@@ -574,7 +575,7 @@ fn downloads_dir(app: &AppHandle, custom_dir: Option<&str>) -> AppResult<PathBuf
 }
 
 /// 默认下载目录
-fn default_downloads_dir(app: &AppHandle) -> AppResult<PathBuf> {
+pub(super) fn default_downloads_dir(app: &AppHandle) -> AppResult<PathBuf> {
     if let Some(music) = dirs_next::audio_dir() {
         Ok(music.join("NeriPlayer"))
     } else {
@@ -582,7 +583,7 @@ fn default_downloads_dir(app: &AppHandle) -> AppResult<PathBuf> {
     }
 }
 
-fn legacy_downloads_dir(app: &AppHandle) -> AppResult<PathBuf> {
+pub(super) fn legacy_downloads_dir(app: &AppHandle) -> AppResult<PathBuf> {
     Ok(app
         .path()
         .app_data_dir()
@@ -972,14 +973,19 @@ fn candidate_download_sidecars(audio_path: &std::path::Path) -> Vec<PathBuf> {
     candidates
 }
 
-fn remove_download_artifacts(file_path: &str) {
-    let audio_path = std::path::Path::new(file_path);
-    // 先删同名 sidecar，再删主音频；全部忽略错误，避免手动删除/占用时影响 manifest 清理。
+/// 忽略错误，避免手动删除/占用时影响 manifest 清理
+fn remove_download_sidecars(audio_path: &std::path::Path) {
     for sidecar in candidate_download_sidecars(audio_path) {
         if sidecar.is_file() {
             let _ = std::fs::remove_file(sidecar);
         }
     }
+}
+
+fn remove_download_artifacts(file_path: &str) {
+    let audio_path = std::path::Path::new(file_path);
+    // 先删同名 sidecar，再删主音频
+    remove_download_sidecars(audio_path);
     let _ = std::fs::remove_file(audio_path);
 }
 
@@ -1084,133 +1090,9 @@ fn remove_download_artifacts_strict(audio: &std::path::Path) -> AppResult<Staged
     Ok(transaction)
 }
 
-/// 清扫遗留的下载标记和半截下载文件
-///
-/// 只清理最后修改超过 1 小时的：活动下载的 .part 和 .reserve 由任务自身负责删除，
-/// 且流有 30s 空闲超时，能活过 1 小时的标记通常是崩溃或断电遗留
-fn marker_is_stale(path: &std::path::Path, stale_after: Duration) -> bool {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|time| time.elapsed().ok())
-        .is_some_and(|age| age >= stale_after)
-}
-
-fn reserve_has_fresh_part(reserve_path: &std::path::Path, stale_after: Duration) -> bool {
-    let Some(file_name) = reserve_path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(audio_name) = file_name.strip_suffix(".reserve") else {
-        return false;
-    };
-    let part_path = reserve_path.with_file_name(format!("{audio_name}.part"));
-    let classified_part = reserve_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(".tmp")
-        .join(format!("{audio_name}.part"));
-    [part_path, classified_part]
-        .iter()
-        .any(|path| path.is_file() && !marker_is_stale(path, stale_after))
-}
-
-fn sweep_stale_download_markers(dirs: impl IntoIterator<Item = PathBuf>) -> usize {
-    const STALE_AFTER: Duration = Duration::from_secs(3_600);
-    let mut removed = 0_usize;
-    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    for dir in dirs
-        .into_iter()
-        .flat_map(|dir| [dir.clone(), dir.join(".tmp")])
-    {
-        if !seen.insert(dir.clone()) {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_marker = matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("part" | "reserve")
-            );
-            if !is_marker || !path.is_file() {
-                continue;
-            }
-            let stale = marker_is_stale(&path, STALE_AFTER);
-            // reservation 只在任务启动时写入，长下载中自身会超过阈值。
-            // 只要同名 part 仍在持续写入，就不能把 reservation 当成崩溃残留删掉
-            let active_reservation = path.extension().and_then(|ext| ext.to_str())
-                == Some("reserve")
-                && reserve_has_fresh_part(&path, STALE_AFTER);
-            if stale && !active_reservation && std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
-        }
-    }
-    removed
-}
-
-fn validate_manifest_files(app: &AppHandle) -> AppResult<DownloadManifestValidation> {
-    let _manifest_guard = manifest_lock();
-    let manifest = read_manifest(app)?;
-
-    // 顺带清扫崩溃或断电遗留的下载标记：默认下载目录加 manifest 涉及的自定义目录
-    let mut sweep_dirs: Vec<PathBuf> = manifest
-        .iter()
-        .filter_map(|track| {
-            std::path::Path::new(&track.file_path)
-                .parent()
-                .map(|parent| parent.to_path_buf())
-        })
-        .collect();
-    if let Ok(default_dir) = default_downloads_dir(app) {
-        sweep_dirs.push(default_dir);
-    }
-    let swept = sweep_stale_download_markers(sweep_dirs);
-    if swept > 0 {
-        log::info!(target: "download", "swept {} stale download markers", swept);
-    }
-
-    let mut valid = Vec::with_capacity(manifest.len());
-    let mut removed_count = 0_usize;
-    let mut integrity_mismatch_count = 0_usize;
-    let mut changed = false;
-
-    for track in manifest {
-        let path = std::path::Path::new(&track.file_path);
-        if path.is_file() {
-            if let Ok(meta) = std::fs::metadata(path) {
-                let actual_size = meta.len();
-                // 大小不一致是检测截断/外部篡改的唯一信号, 不再静默自愈改写 manifest
-                // （会销毁完整性证据, DL-2）; 仅告警, 保留清单记录的期望大小
-                if has_download_size_mismatch(track.file_size, actual_size) {
-                    integrity_mismatch_count += 1;
-                    log::warn!(
-                        target: "download",
-                        "下载文件大小与清单不一致(疑似截断/篡改): path={}, manifest={}, actual={}",
-                        track.file_path, track.file_size, actual_size
-                    );
-                }
-            }
-            valid.push(track);
-        } else {
-            // 主音频已丢失时，也顺手清理同名歌词/封面 sidecar，避免残留。
-            remove_download_artifacts(&track.file_path);
-            removed_count += 1;
-            changed = true;
-        }
-    }
-
-    if changed {
-        write_manifest(app, &valid)?;
-    }
-
-    Ok(DownloadManifestValidation {
-        tracks: valid,
-        removed_count,
-        integrity_mismatch_count,
-    })
+/// 只按时间节流：按字节数触发的话，网速越快下载页重绘越频繁。收完的那次总要发出
+fn progress_due(received: u64, total: Option<u64>, since_last: Duration) -> bool {
+    total.is_some_and(|total| received >= total) || since_last >= Duration::from_millis(200)
 }
 
 fn emit_download_progress(
@@ -1413,12 +1295,8 @@ async fn perform_download(
     });
     let mut file_size = offset;
     let mut last_emit_at = Instant::now() - Duration::from_millis(500);
-    let mut last_emitted_bytes = offset;
     let mut emit_progress = |received: u64| {
-        if total_bytes.is_some_and(|total| received >= total)
-            || received.saturating_sub(last_emitted_bytes) >= 256 * 1024
-            || last_emit_at.elapsed() >= Duration::from_millis(200)
-        {
+        if progress_due(received, total_bytes, last_emit_at.elapsed()) {
             emit_download_progress(
                 &app,
                 &track_id,
@@ -1429,7 +1307,6 @@ async fn perform_download(
                 total_bytes,
             );
             last_emit_at = Instant::now();
-            last_emitted_bytes = received;
         }
     };
     // 集中收敛写入阶段的所有失败出口，统一在块外清理 .part
@@ -1897,7 +1774,7 @@ pub async fn list_downloads(app: AppHandle) -> AppResult<Vec<DownloadedTrack>> {
     Ok(validate_manifest_files(&app)?.tracks)
 }
 
-/// 校验下载清单，自动移除磁盘文件已不存在的记录
+/// 校验下载清单，自动移除文件已被删除的记录；下载盘没挂载时记录原样保留
 #[tauri::command]
 pub async fn validate_downloads(app: AppHandle) -> AppResult<DownloadManifestValidation> {
     validate_manifest_files(&app)
@@ -2456,57 +2333,13 @@ mod tests {
         assert!(out.is_char_boundary(out.len()));
     }
 
-    /// 超 1 小时的下载标记会被清扫，新鲜标记与正常文件保留
     #[test]
-    fn stale_download_markers_are_swept_but_fresh_ones_kept() {
-        let dir = std::env::temp_dir().join(format!("neri-part-sweep-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let stale = dir.join("old.mp3.part");
-        let stale_reserve = dir.join("old.flac.reserve");
-        let fresh = dir.join("new.mp3.part");
-        let fresh_reserve = dir.join("new.flac.reserve");
-        let active_reserve = dir.join("active.m4a.reserve");
-        let active_part = dir.join("active.m4a.part");
-        let audio = dir.join("keep.mp3");
-        std::fs::write(&stale, b"x").unwrap();
-        std::fs::write(&stale_reserve, b"").unwrap();
-        std::fs::write(&fresh, b"x").unwrap();
-        std::fs::write(&fresh_reserve, b"").unwrap();
-        std::fs::write(&active_reserve, b"").unwrap();
-        std::fs::write(&active_part, b"x").unwrap();
-        std::fs::write(&audio, b"x").unwrap();
-        // 把 stale 的 mtime 拨回 2 小时前
-        let old_time = std::time::SystemTime::now() - Duration::from_secs(7_200);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&stale)
-            .unwrap();
-        file.set_modified(old_time).unwrap();
-        drop(file);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&active_reserve)
-            .unwrap();
-        file.set_modified(old_time).unwrap();
-        drop(file);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&stale_reserve)
-            .unwrap();
-        file.set_modified(old_time).unwrap();
-        drop(file);
-
-        let removed = sweep_stale_download_markers([dir.clone()]);
-
-        assert_eq!(removed, 2);
-        assert!(!stale.exists());
-        assert!(!stale_reserve.exists());
-        assert!(fresh.exists());
-        assert!(fresh_reserve.exists());
-        assert!(active_reserve.exists());
-        assert!(active_part.exists());
-        assert!(audio.exists());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn progress_is_throttled_by_time_alone_and_completion_always_reports() {
+        let soon = Duration::from_millis(20);
+        assert!(!progress_due(64 * 1024 * 1024, Some(u64::MAX), soon));
+        assert!(!progress_due(64 * 1024 * 1024, None, soon));
+        assert!(progress_due(1, Some(100), Duration::from_millis(200)));
+        assert!(progress_due(100, Some(100), Duration::ZERO));
     }
 
     #[test]
@@ -2570,14 +2403,5 @@ mod tests {
         let (moved, _) =
             reserve_download_path_replacing(dir.path(), "Tune", "flac", Some(&own)).unwrap();
         assert_eq!(moved, dir.path().join("Tune (2).flac"));
-    }
-
-    #[test]
-    fn download_size_mismatch_requires_a_known_expected_size() {
-        assert!(!has_download_size_mismatch(0, 0));
-        assert!(!has_download_size_mismatch(0, 12));
-        assert!(!has_download_size_mismatch(12, 12));
-        assert!(has_download_size_mismatch(12, 11));
-        assert!(has_download_size_mismatch(12, 0));
     }
 }

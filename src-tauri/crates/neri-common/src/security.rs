@@ -8,9 +8,13 @@
 // 不承诺抵御同机同用户的恶意进程（Keychain 对未签名应用同样给不出这个承诺）。
 // 旧 Keychain 凭据在首次读取时自动迁入并删除。
 
+use std::io;
+
 const SERVICE_NAME: &str = "moe.ouom.neriplayer.desktop";
 
 pub const AUTH_STATE_KEY: &str = "auth-state-v1";
+/// 登录凭据读不出来期间新登录的账号，等原文件可读后合并回去
+pub const AUTH_PENDING_KEY: &str = "auth-pending-v1";
 pub const GITHUB_TOKEN_KEY: &str = "github-token-v1";
 pub const WEBDAV_PASSWORD_KEY: &str = "webdav-password-v1";
 
@@ -19,7 +23,10 @@ pub const WEBDAV_PASSWORD_KEY: &str = "webdav-password-v1";
 /// Release 只读加密文件。旧 Keychain 凭据在整个安装生命周期里只迁移一次
 /// （见 [`migrate_legacy_keychain_once`]）：以前每次读不到文件都回落 Keychain，
 /// 没配置过的 WebDAV/GitHub 凭据永远读不到，ad-hoc 签名的新版本每次启动都会弹授权框。
-pub fn get_secret(key: &str) -> Option<String> {
+///
+/// `Ok(None)` 是确实没有存过；`Err` 是存过但这次读不出来，文件原样保留，
+/// 调用方不能当成没有凭据去覆盖或删除
+pub fn get_secret(key: &str) -> io::Result<Option<String>> {
     #[cfg(debug_assertions)]
     {
         debug_secret_storage::get(key)
@@ -27,13 +34,13 @@ pub fn get_secret(key: &str) -> Option<String> {
 
     #[cfg(not(debug_assertions))]
     {
-        if let Some(value) = encrypted_secret_storage::get(key) {
-            return Some(value);
+        if let Some(value) = encrypted_secret_storage::get(key)? {
+            return Ok(Some(value));
         }
         if migrate_legacy_keychain_once() {
             return encrypted_secret_storage::get(key);
         }
-        None
+        Ok(None)
     }
 }
 
@@ -49,7 +56,8 @@ fn migrate_legacy_keychain_once() -> bool {
         return false;
     }
     for key in [AUTH_STATE_KEY, GITHUB_TOKEN_KEY, WEBDAV_PASSWORD_KEY] {
-        if encrypted_secret_storage::get(key).is_some() {
+        // 读不出来的文件也算已有凭据，不能拿 Keychain 里的旧副本覆盖
+        if !matches!(encrypted_secret_storage::get(key), Ok(None)) {
             continue;
         }
         let Some(legacy) = get_keyring_secret(key).filter(|value| !value.is_empty()) else {
@@ -119,6 +127,7 @@ mod encrypted_secret_storage {
     use hmac::{Hmac, Mac};
     use rand::RngCore;
     use sha2::{Digest, Sha256};
+    use std::io;
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -186,19 +195,45 @@ mod encrypted_secret_storage {
     /// OnceLock 缓存首次结果：macOS 每次派生都 spawn `ioreg` 太重，
     /// 且中途一次失败会静默切到 env 回退派生、导致同进程内新旧密文
     /// 密钥漂移——缓存后单进程内密钥必然一致
-    fn machine_identity() -> &'static [u8] {
-        static IDENTITY: OnceLock<Vec<u8>> = OnceLock::new();
-        IDENTITY.get_or_init(compute_machine_identity)
+    fn machine_identity() -> &'static MachineIdentity {
+        static IDENTITY: OnceLock<MachineIdentity> = OnceLock::new();
+        IDENTITY.get_or_init(|| MachineIdentity::from_system(system_machine_identity()))
     }
 
-    fn compute_machine_identity() -> Vec<u8> {
+    struct MachineIdentity {
+        id: Vec<u8>,
+        /// 系统标识没读到、临时用环境变量代替：此时解不开的文件多半是用真正的标识加密的，不是损坏
+        fallback: bool,
+    }
+
+    impl MachineIdentity {
+        fn from_system(id: Option<Vec<u8>>) -> Self {
+            let fallback = id.is_none();
+            if fallback {
+                log::warn!(target: "security", "machine id unavailable, deriving keys from the environment");
+            }
+            Self {
+                id: id.unwrap_or_else(fallback_machine_identity),
+                fallback,
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn first_machine_id<P: AsRef<std::path::Path>>(paths: &[P]) -> Option<Vec<u8>> {
+        paths.iter().find_map(|path| {
+            let id = std::fs::read_to_string(path).ok()?;
+            let id = id.trim();
+            (!id.is_empty()).then(|| id.as_bytes().to_vec())
+        })
+    }
+
+    fn system_machine_identity() -> Option<Vec<u8>> {
         #[cfg(target_os = "linux")]
         {
-            if let Ok(id) = std::fs::read_to_string("/etc/machine-id") {
-                let id = id.trim();
-                if !id.is_empty() {
-                    return id.as_bytes().to_vec();
-                }
+            // 没有 systemd 的发行版可能只有 D-Bus 自己生成的那份
+            if let Some(id) = first_machine_id(&["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+                return Some(id);
             }
         }
         #[cfg(target_os = "macos")]
@@ -216,7 +251,7 @@ mod encrypted_secret_storage {
                     for line in text.lines() {
                         if let Some(rest) = line.split("\"IOPlatformUUID\" = \"").nth(1) {
                             if let Some(uuid) = rest.split('"').next().filter(|id| !id.is_empty()) {
-                                return uuid.as_bytes().to_vec();
+                                return Some(uuid.as_bytes().to_vec());
                             }
                         }
                     }
@@ -225,17 +260,21 @@ mod encrypted_secret_storage {
         }
         #[cfg(target_os = "windows")]
         {
-            // 主机名/用户名可变，Windows MachineGuid 才是跨启动稳定的本机标识
-            if let Ok(output) = std::process::Command::new("reg")
-                .args([
-                    "query",
-                    r"HKLM\SOFTWARE\Microsoft\Cryptography",
-                    "/v",
-                    "MachineGuid",
-                ])
-                .output()
-            {
-                if output.status.success() {
+            // 主机名/用户名可变，Windows MachineGuid 才是跨启动稳定的本机标识；
+            // reg 同样可能偶发启动失败，与 macOS 一样重试
+            for _ in 0..3 {
+                if let Ok(output) = std::process::Command::new("reg")
+                    .args([
+                        "query",
+                        r"HKLM\SOFTWARE\Microsoft\Cryptography",
+                        "/v",
+                        "MachineGuid",
+                    ])
+                    .output()
+                {
+                    if !output.status.success() {
+                        continue;
+                    }
                     let text = String::from_utf8_lossy(&output.stdout);
                     if let Some(value) = text
                         .lines()
@@ -243,16 +282,16 @@ mod encrypted_secret_storage {
                         .and_then(|line| line.split_whitespace().last())
                         .filter(|value| !value.is_empty())
                     {
-                        return value.as_bytes().to_vec();
+                        return Some(value.as_bytes().to_vec());
                     }
                 }
             }
         }
-        fallback_machine_identity()
+        None
     }
 
-    // 早期 Windows 构建与非 Windows 兜底使用这一组环境变量派生密钥。
-    // MachineGuid 上线后仍需保留它作为旧密文的只读迁移候选
+    // 早期 Windows 构建与各平台读不到系统标识时用这一组环境变量派生密钥，
+    // 系统标识可用后仍要能读出那时写下的文件
     fn fallback_machine_identity() -> Vec<u8> {
         let mut fallback = Vec::new();
         for var in [
@@ -271,61 +310,43 @@ mod encrypted_secret_storage {
         fallback
     }
 
-    fn legacy_machine_identity_candidates() -> Vec<Vec<u8>> {
-        #[cfg(target_os = "windows")]
-        {
-            vec![fallback_machine_identity()]
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Vec::new()
-        }
-    }
-
     fn derive_keys_for_identity(identity: &[u8]) -> ([u8; 32], [u8; 32]) {
         let enc = Sha256::digest([APP_SALT, b"/enc/", identity].concat());
         let mac = Sha256::digest([APP_SALT, b"/mac/", identity].concat());
         (enc.into(), mac.into())
     }
 
-    fn derive_keys() -> ([u8; 32], [u8; 32]) {
-        derive_keys_for_identity(machine_identity())
-    }
-
-    pub(super) fn get(key: &str) -> Option<String> {
+    pub(super) fn get(key: &str) -> io::Result<Option<String>> {
         let _guard = lock_store();
-        get_inner(key)
+        get_inner(key, machine_identity())
     }
 
-    fn get_inner(key: &str) -> Option<String> {
+    fn get_inner(key: &str, identity: &MachineIdentity) -> io::Result<Option<String>> {
         let path = secret_path(key);
         let blob = match std::fs::read(&path) {
             Ok(blob) => blob,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                // 权限/磁盘等瞬时读取故障不能当作损坏文件隔离，保留现场等待下次重试
-                log::warn!(
-                    target: "security",
-                    "读取加密凭据失败, 保留文件等待重试: {error}"
-                );
-                return None;
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // 权限/磁盘等瞬时读取故障不能当作损坏文件隔离，保留现场等待下次重试
+            Err(error) => return Err(error),
         };
-        let legacy_identities = legacy_machine_identity_candidates();
         match decode_blob_with_identity_candidates(
             key,
             &blob,
-            machine_identity(),
-            &legacy_identities,
+            &identity.id,
+            &[fallback_machine_identity()],
         ) {
             Ok((plain, needs_reencrypt)) => {
                 if needs_reencrypt {
-                    // 旧 MAC 格式或旧 Windows 身份验证通过后立即用当前身份重写，
+                    // 旧 MAC 格式或旧身份验证通过后立即用当前身份重写，
                     // 之后 blob 改名冒充其它凭据不再可行
-                    let _ = set_inner(key, &plain);
+                    let _ = set_inner(key, &plain, identity);
                 }
-                Some(plain)
+                Ok(Some(plain))
             }
+            Err(reason) if identity.fallback => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("stored credential cannot be decrypted without the machine id ({reason})"),
+            )),
             Err(reason) => {
                 // 校验失败的文件不可再用：隔离现场（保排查线索），
                 // 同时让后续读取直接 miss 走 keyring 迁移路径而非反复失败
@@ -334,7 +355,7 @@ mod encrypted_secret_storage {
                     target: "security",
                     "加密凭据校验失败({reason}), 文件已隔离: {quarantined:?}",
                 );
-                None
+                Ok(None)
             }
         }
     }
@@ -386,7 +407,7 @@ mod encrypted_secret_storage {
 
     #[cfg(test)]
     fn decode_blob(key: &str, blob: &[u8]) -> Result<(String, bool), &'static str> {
-        decode_blob_with_identity(key, blob, machine_identity())
+        decode_blob_with_identity(key, blob, &machine_identity().id)
     }
 
     fn decode_blob_with_identity_candidates(
@@ -414,11 +435,11 @@ mod encrypted_secret_storage {
 
     pub(super) fn set(key: &str, value: &str) -> bool {
         let _guard = lock_store();
-        set_inner(key, value)
+        set_inner(key, value, machine_identity())
     }
 
-    fn set_inner(key: &str, value: &str) -> bool {
-        let (enc_key, mac_key) = derive_keys();
+    fn set_inner(key: &str, value: &str, identity: &MachineIdentity) -> bool {
+        let (enc_key, mac_key) = derive_keys_for_identity(&identity.id);
         let mut iv = [0_u8; 16];
         rand::thread_rng().fill_bytes(&mut iv);
 
@@ -459,6 +480,21 @@ mod encrypted_secret_storage {
 
     #[cfg(test)]
     mod tests {
+        use super::MachineIdentity;
+
+        fn identity(id: &[u8], fallback: bool) -> MachineIdentity {
+            MachineIdentity {
+                id: id.to_vec(),
+                fallback,
+            }
+        }
+
+        /// 容器里可能没有机器标识；读写规则按标识可用时检查
+        fn get(key: &str) -> Option<String> {
+            let _guard = super::lock_store();
+            super::get_inner(key, &identity(&super::machine_identity().id, false)).unwrap()
+        }
+
         /// 密文必须过 MAC 校验：翻转任何一个字节都读不出值
         #[test]
         fn tampered_blob_is_rejected() {
@@ -469,7 +505,7 @@ mod encrypted_secret_storage {
             let last = blob.len() - 1;
             blob[last] ^= 0x01;
             std::fs::write(&path, blob).unwrap();
-            assert_eq!(super::get(key), None, "篡改后的密文必须拒收");
+            assert_eq!(get(key), None, "篡改后的密文必须拒收");
             assert!(super::delete(key));
         }
 
@@ -479,11 +515,11 @@ mod encrypted_secret_storage {
             let key_b = "test-roundtrip-b";
             assert!(super::set(key_a, "值A：含中文 / emoji 🎵"));
             assert!(super::set(key_b, "value-b"));
-            assert_eq!(super::get(key_a).as_deref(), Some("值A：含中文 / emoji 🎵"));
-            assert_eq!(super::get(key_b).as_deref(), Some("value-b"));
+            assert_eq!(get(key_a).as_deref(), Some("值A：含中文 / emoji 🎵"));
+            assert_eq!(get(key_b).as_deref(), Some("value-b"));
             assert!(super::delete(key_a));
-            assert_eq!(super::get(key_a), None, "删除后不得残留");
-            assert_eq!(super::get(key_b).as_deref(), Some("value-b"));
+            assert_eq!(get(key_a), None, "删除后不得残留");
+            assert_eq!(get(key_b).as_deref(), Some("value-b"));
             assert!(super::delete(key_b));
         }
 
@@ -509,7 +545,7 @@ mod encrypted_secret_storage {
             use hmac::Mac;
             use rand::RngCore;
 
-            let (enc_key, mac_key) = super::derive_keys();
+            let (enc_key, mac_key) = super::derive_keys_for_identity(&super::machine_identity().id);
             let mut iv = [0_u8; 16];
             rand::thread_rng().fill_bytes(&mut iv);
             let mut buffer = vec![0_u8; value.len() + 16];
@@ -557,7 +593,7 @@ mod encrypted_secret_storage {
         fn legacy_blob_is_readable_and_transparently_upgraded() {
             let key = "test-legacy-upgrade";
             write_legacy_blob(key, "legacy-secret");
-            assert_eq!(super::get(key).as_deref(), Some("legacy-secret"));
+            assert_eq!(get(key).as_deref(), Some("legacy-secret"));
 
             let blob = std::fs::read(super::secret_path(key)).unwrap();
             let (plain, legacy) = super::decode_blob(key, &blob).expect("upgraded blob decodes");
@@ -585,6 +621,73 @@ mod encrypted_secret_storage {
             assert!(needs_reencrypt, "旧身份密文必须用当前身份重写");
         }
 
+        /// 机器标识偶尔读不到时，用它加密的凭据只是暂时解不开，不能当成损坏文件移走
+        #[test]
+        fn fallback_identity_keeps_files_it_cannot_decrypt() {
+            let key = "test-fallback-keeps";
+            let system = identity(b"machine-guid", false);
+            assert!(super::set_inner(key, "login", &system));
+            let before = std::fs::read(super::secret_path(key)).unwrap();
+
+            let fallback = MachineIdentity::from_system(None);
+            assert!(fallback.fallback);
+            assert!(super::get_inner(key, &fallback).is_err());
+
+            assert_eq!(std::fs::read(super::secret_path(key)).unwrap(), before);
+            assert_eq!(
+                super::get_inner(key, &system).unwrap().as_deref(),
+                Some("login")
+            );
+            assert!(super::delete(key));
+        }
+
+        /// 标识读不到时写下的凭据，标识恢复后仍可读，并改用真正的标识重写
+        #[test]
+        fn files_written_with_the_fallback_identity_stay_readable() {
+            let key = "test-fallback-readable";
+            let fallback = MachineIdentity::from_system(None);
+            assert!(super::set_inner(key, "login", &fallback));
+
+            let system = MachineIdentity::from_system(Some(b"machine-guid".to_vec()));
+            assert_eq!(
+                super::get_inner(key, &system).unwrap().as_deref(),
+                Some("login")
+            );
+
+            let blob = std::fs::read(super::secret_path(key)).unwrap();
+            let (plain, _) = super::decode_blob_with_identity(key, &blob, b"machine-guid")
+                .expect("rewritten with the system identity");
+            assert_eq!(plain, "login");
+            assert!(super::delete(key));
+        }
+
+        #[test]
+        fn unreadable_file_is_an_error_not_a_missing_secret() {
+            let key = "test-unreadable";
+            let path = super::secret_path(key);
+            // 目录占住路径，读取必然失败且不是 NotFound
+            std::fs::create_dir_all(&path).unwrap();
+            assert!(super::get(key).is_err());
+            assert!(path.is_dir());
+            std::fs::remove_dir(&path).unwrap();
+            assert_eq!(super::get(key).unwrap(), None);
+        }
+
+        #[test]
+        fn machine_id_falls_back_to_the_dbus_copy() {
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("missing");
+            let empty = dir.path().join("empty");
+            let dbus = dir.path().join("dbus");
+            std::fs::write(&empty, "\n").unwrap();
+            std::fs::write(&dbus, "0123456789abcdef\n").unwrap();
+            assert_eq!(
+                super::first_machine_id(&[&missing, &empty, &dbus]).as_deref(),
+                Some(b"0123456789abcdef".as_slice())
+            );
+            assert_eq!(super::first_machine_id(&[&missing, &empty]), None);
+        }
+
         /// 新格式 MAC 绑定 key 名：blob 拷到别的 key 路径读不出且被隔离
         #[test]
         fn renamed_blob_cannot_impersonate_another_key() {
@@ -593,12 +696,12 @@ mod encrypted_secret_storage {
             assert!(super::set(key_src, "value-src"));
             std::fs::copy(super::secret_path(key_src), super::secret_path(key_dst)).unwrap();
 
-            assert_eq!(super::get(key_dst), None, "改名冒充必须拒收");
+            assert_eq!(get(key_dst), None, "改名冒充必须拒收");
             assert!(
                 !super::secret_path(key_dst).exists(),
                 "校验失败的文件必须被隔离"
             );
-            assert_eq!(super::get(key_src).as_deref(), Some("value-src"));
+            assert_eq!(get(key_src).as_deref(), Some("value-src"));
             assert!(super::delete(key_src));
         }
 
@@ -640,7 +743,9 @@ fn delete_keyring_secret(key: &str) -> bool {
 
 #[cfg(debug_assertions)]
 mod debug_secret_storage {
-    use super::{AUTH_STATE_KEY, GITHUB_TOKEN_KEY, SERVICE_NAME, WEBDAV_PASSWORD_KEY};
+    use super::{
+        AUTH_PENDING_KEY, AUTH_STATE_KEY, GITHUB_TOKEN_KEY, SERVICE_NAME, WEBDAV_PASSWORD_KEY,
+    };
     use serde::{Deserialize, Serialize};
     use std::fs;
     use std::io::{self, ErrorKind};
@@ -649,6 +754,7 @@ mod debug_secret_storage {
     use uuid::Uuid;
 
     const AUTH_STORE_DIRECTORY: &str = "debug-auth";
+    const AUTH_PENDING_STORE_DIRECTORY: &str = "debug-auth-pending";
     const GITHUB_STORE_DIRECTORY: &str = "debug-github-token";
     const WEBDAV_STORE_DIRECTORY: &str = "debug-webdav-password";
     const LOCATION_FILE: &str = "location.json";
@@ -684,18 +790,13 @@ mod debug_secret_storage {
         }
     }
 
-    pub(super) fn get(key: &str) -> Option<String> {
-        let root = storage_root(key)?;
+    /// 瞬时 IO 错误（EACCES 等）不整库删除（会静默丢失登录且不留现场），原样返回（AU-10, 对齐 Release 侧不销毁）
+    pub(super) fn get(key: &str) -> io::Result<Option<String>> {
+        let Some(root) = storage_root(key) else {
+            return Ok(None);
+        };
         let _guard = lock_store();
-        match read_secret_from_root(&root) {
-            Ok(value) => value,
-            Err(error) => {
-                // 瞬时 IO 错误（EACCES 等）不再整库删除（会静默丢失登录且不留现场）:
-                // 保留数据本次返回 None, 交下次启动重试或人工排查（AU-10, 对齐 Release 侧不销毁）
-                log::error!(target: "security", "调试凭据存储读取失败, 已保留现场: {error}");
-                None
-            }
-        }
+        read_secret_from_root(&root)
     }
 
     pub(super) fn set(key: &str, value: &str) -> bool {
@@ -740,6 +841,7 @@ mod debug_secret_storage {
     fn storage_root(key: &str) -> Option<PathBuf> {
         let directory = match key {
             AUTH_STATE_KEY => AUTH_STORE_DIRECTORY,
+            AUTH_PENDING_KEY => AUTH_PENDING_STORE_DIRECTORY,
             GITHUB_TOKEN_KEY => GITHUB_STORE_DIRECTORY,
             WEBDAV_PASSWORD_KEY => WEBDAV_STORE_DIRECTORY,
             _ => return None,
@@ -920,9 +1022,11 @@ mod debug_secret_storage {
         #[test]
         fn known_secrets_use_independent_debug_directories() {
             let auth_root = storage_root(AUTH_STATE_KEY).expect("auth storage root");
+            let pending_root = storage_root(AUTH_PENDING_KEY).expect("pending auth storage root");
             let github_root = storage_root(GITHUB_TOKEN_KEY).expect("GitHub storage root");
             let webdav_root = storage_root(WEBDAV_PASSWORD_KEY).expect("WebDAV storage root");
 
+            assert_ne!(auth_root, pending_root);
             assert_ne!(auth_root, github_root);
             assert_ne!(auth_root, webdav_root);
             assert_ne!(github_root, webdav_root);

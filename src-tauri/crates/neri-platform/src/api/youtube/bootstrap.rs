@@ -14,6 +14,8 @@ const TTL: Duration = Duration::from_secs(10 * 60);
 const SNAPSHOT_TTL_MS: u64 = 12 * 60 * 60 * 1000;
 const SNAPSHOT_VERSION: u32 = 2;
 const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
+// 登录用户同时要用三份：自己的 music 页，加上匿名客户端的 www 页和搜索、歌词的游客 music 页
+const MAX_CACHED: usize = 4;
 static CACHE: LazyLock<Mutex<VecDeque<Cached>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 static REFRESHING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -297,8 +299,8 @@ pub(super) fn cached(
     if let Some(value) = fresh_in_memory(&key, auth) {
         return Some(value);
     }
-    let (value, age) =
-        snapshot_path(music_context).and_then(|path| load_snapshot(&path, &key, auth, now_ms()))?;
+    let (value, age) = snapshot_path(auth, music_context)
+        .and_then(|path| load_snapshot(&path, &key, auth, now_ms()))?;
     if age >= TTL.as_millis() as u64 {
         refresh_in_background(http, auth, music_context);
     }
@@ -344,7 +346,8 @@ pub(super) async fn fetch(
     let archived = if force_refresh {
         None
     } else {
-        snapshot_path(music_context).and_then(|path| load_snapshot(&path, &key, auth, now_ms()))
+        snapshot_path(auth, music_context)
+            .and_then(|path| load_snapshot(&path, &key, auth, now_ms()))
     };
     if let Some((value, age)) = &archived {
         if *age < TTL.as_millis() as u64 {
@@ -364,22 +367,29 @@ pub(super) async fn fetch(
         Ok(value) => value,
         Err(error) => return archived.map(|(value, _)| value).ok_or(error),
     };
-    if let Some(path) = snapshot_path(music_context) {
+    if let Some(path) = snapshot_path(auth, music_context) {
         let _ = save_snapshot(&path, &key, &bootstrap, now_ms());
     }
     if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|entry| entry.key != key);
-        cache.push_back(Cached {
-            key,
-            value: bootstrap.clone(),
-            auth_cookies: auth.map(|auth| auth.cookies.clone()).unwrap_or_default(),
-            fetched_at: Instant::now(),
-        });
-        while cache.len() > 2 {
-            cache.pop_front();
-        }
+        remember(
+            &mut cache,
+            Cached {
+                key,
+                value: bootstrap.clone(),
+                auth_cookies: auth.map(|auth| auth.cookies.clone()).unwrap_or_default(),
+                fetched_at: Instant::now(),
+            },
+        );
     }
     Ok(bootstrap)
+}
+
+fn remember(cache: &mut VecDeque<Cached>, entry: Cached) {
+    cache.retain(|cached| cached.key != entry.key);
+    cache.push_back(entry);
+    while cache.len() > MAX_CACHED {
+        cache.pop_front();
+    }
 }
 
 fn now_ms() -> u64 {
@@ -390,16 +400,21 @@ fn now_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
-fn snapshot_path(music_context: bool) -> Option<std::path::PathBuf> {
+fn snapshot_path(auth: Option<&YouTubeAuth>, music_context: bool) -> Option<std::path::PathBuf> {
     dirs_next::cache_dir().map(|root| {
         root.join("NeriPlayer")
             .join("youtube-playback")
-            .join(if music_context {
-                "bootstrap-music.json"
-            } else {
-                "bootstrap-web.json"
-            })
+            .join(snapshot_file_name(auth, music_context))
     })
+}
+
+/// 登录用户搜索、取歌词走的是游客 music 页，和自己的那份共用一个文件会互相覆盖
+fn snapshot_file_name(auth: Option<&YouTubeAuth>, music_context: bool) -> &'static str {
+    match (auth.is_some_and(YouTubeAuth::has_login), music_context) {
+        (true, true) => "bootstrap-music.json",
+        (false, true) => "bootstrap-music-guest.json",
+        (_, false) => "bootstrap-web.json",
+    }
 }
 
 fn load_snapshot(
@@ -476,6 +491,18 @@ fn save_snapshot(
     result
 }
 
+/// 欧盟、英国出口不带 SOCS 会被 302 到 consent.youtube.com，游客因此拿不到首页配置；登录会话照存档原样发
+fn page_cookie_header(values: &BTreeMap<String, String>, authenticated: bool) -> String {
+    if !authenticated {
+        return super::account::build_cookie_header(values);
+    }
+    values
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 async fn fetch_live(
     http: &FallbackHttp,
     auth: Option<&YouTubeAuth>,
@@ -495,11 +522,7 @@ async fn fetch_live(
             )
         })
         .unwrap_or_default();
-    let cookie_header = cookie_values
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join("; ");
+    let cookie_header = page_cookie_header(&cookie_values, authenticated);
     let page_url = if music_context {
         "https://music.youtube.com/"
     } else {
@@ -746,6 +769,55 @@ mod tests {
         let cookies = lookup(&cache, &key, Some(&dropped)).unwrap().cookies;
         assert!(value_of(&cookies, "SIDCC").is_none());
         assert_eq!(value_of(&cookies, "YSC").as_deref(), Some("ysc"));
+    }
+
+    #[test]
+    fn guest_and_signed_in_bootstraps_do_not_evict_each_other() {
+        let auth = auth_with(vec![cookie("SAPISID", "account")], None);
+        // 登录用户播放要用自己的 music 页和匿名 www 页，搜索、歌词再要一份游客 music 页
+        let users = [(Some(&auth), true), (None, false), (None, true)];
+        let mut files = users.map(|(auth, music)| snapshot_file_name(auth, music));
+        files.sort_unstable();
+        assert!(files.windows(2).all(|pair| pair[0] != pair[1]));
+
+        let mut cache = VecDeque::new();
+        for _ in 0..2 {
+            for (auth, music) in users {
+                remember(
+                    &mut cache,
+                    Cached {
+                        key: cache_key(auth, music),
+                        value: parse(r#"{"INNERTUBE_API_KEY":"key"}"#).unwrap(),
+                        auth_cookies: Vec::new(),
+                        fetched_at: Instant::now(),
+                    },
+                );
+            }
+        }
+        assert_eq!(cache.len(), users.len());
+        for (auth, music) in users {
+            assert!(lookup(&cache, &cache_key(auth, music), auth).is_some());
+        }
+        for index in 0..10 {
+            remember(
+                &mut cache,
+                Cached {
+                    key: index.to_string(),
+                    value: parse(r#"{"INNERTUBE_API_KEY":"key"}"#).unwrap(),
+                    auth_cookies: Vec::new(),
+                    fetched_at: Instant::now(),
+                },
+            );
+        }
+        assert_eq!(cache.len(), MAX_CACHED);
+    }
+
+    #[test]
+    fn consent_cookie_is_added_for_guests_only() {
+        let guest = BTreeMap::new();
+        assert_eq!(page_cookie_header(&guest, false), "SOCS=CAI");
+        let session = BTreeMap::from([("SAPISID".to_string(), "account".to_string())]);
+        assert_eq!(page_cookie_header(&session, true), "SAPISID=account");
     }
 
     #[test]

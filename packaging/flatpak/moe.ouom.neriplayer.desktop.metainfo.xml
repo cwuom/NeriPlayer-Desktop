@@ -15,8 +15,8 @@
       sync to Linux.
     </p>
     <p>
-      The Linux build is a test environment: rendering depends on WebKitGTK and may be
-      slower or less stable than on Windows and macOS.
+      The interface is rendered by WebKitGTK, so smoothness depends on the graphics driver.
+      If the driver cannot be used, the app switches to software rendering on its own.
     </p>
   </description>
   <launchable type="desktop-id">moe.ouom.neriplayer.desktop.desktop</launchable>

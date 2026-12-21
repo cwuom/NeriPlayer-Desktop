@@ -24,6 +24,7 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
     queue: ref(tracks),
     queueIndex: ref(index),
     queueSelectionNeedsPlayback: ref(false),
+    nextQueueOffset: ref<0 | 1>(1),
     repeatMode: ref('off'),
     shuffleEnabled: ref(false),
     shuffleBag: ref<number[]>([]),

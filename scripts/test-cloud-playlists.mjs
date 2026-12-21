@@ -63,6 +63,7 @@ async function runtime(cache = null) {
     '@/utils/neteaseCover': { resolveNeteaseCover: (...values) => values.find(value => typeof value === 'string' && value) || '' },
     '@/modules/youtube/youtubePlaylistParse': {
       parseYouTubeLibraryPlaylists: data => data.playlists,
+      isYouTubePlaylistIncomplete: () => false,
     },
     '@/modules/youtube/youtubeHomePaging': {
       toYoutubeHomePage: () => ({ shelves: [], next: null }), appendYoutubeHomeShelves: shelves => shelves, youtubeHomeRequestIdentity: () => '',
