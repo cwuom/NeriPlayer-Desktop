@@ -276,6 +276,33 @@ describe('removing the song that is playing', () => {
     expect(player.currentTrack?.title).toBe('b')
   })
 
+  it('plays a Play Next song before the one that followed', async () => {
+    player.removeFromQueue(0)
+    player.addToQueueNext(localTrack('d'))
+    player.addToQueueNext(localTrack('e'))
+    // 选中项始终是接下来要播的那首
+    expect(player.currentTrack?.title).toBe('e')
+    await vi.advanceTimersByTimeAsync(5 * (TRACK_MS + 2_000))
+    expect(titles(engine.loads)).toEqual(['a', 'e', 'd', 'b', 'c'])
+  })
+
+  it('moves a queued song to the front on Play Next', async () => {
+    player.removeFromQueue(0)
+    player.addToQueueNext(localTrack('c'))
+    expect(player.queue.map(item => item.title)).toEqual(['c', 'b'])
+    await player.next()
+    await player.next()
+    expect(titles(engine.loads)).toEqual(['a', 'c', 'b'])
+  })
+
+  it('honors Play Next when shuffle is on', async () => {
+    player.toggleShuffle()
+    player.removeFromQueue(0)
+    player.addToQueueNext(localTrack('d'))
+    await player.next()
+    expect(player.currentTrack?.title).toBe('d')
+  })
+
   it('plays the only song left before the queue ends', async () => {
     player.removeFromQueue(2)
     player.removeFromQueue(0)

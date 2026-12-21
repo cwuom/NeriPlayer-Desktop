@@ -376,8 +376,12 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       queue.value.splice(existing, 1)
       if (existing < queueIndex.value) queueIndex.value--
     }
-    const idx = queueIndex.value + 1
+    // 正在播放的歌刚被移除时，选中的就是待播的下一首：新歌要插到它前面并改为选中，否则先播的还是它。
+    // 随机播放的下一首由 shuffleFuture 决定，不受影响
+    const beforeSelection = !shuffleEnabled.value && nextQueueOffset.value === 0
+    const idx = beforeSelection ? queueIndex.value : queueIndex.value + 1
     queue.value.splice(idx, 0, track)
+    if (beforeSelection) currentTrack.value = queue.value[idx]
     if (shuffleEnabled.value) shiftShuffleIndicesForPlayNext(idx)
     savePlayerState()
   }
