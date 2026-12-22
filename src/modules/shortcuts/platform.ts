@@ -44,3 +44,13 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   // 滑条（设置页音量/淡入淡出/模糊等 12+ 个滑条无法键盘调节，UI-003）
   return !['checkbox', 'radio', 'button', 'submit', 'reset', 'color'].includes(type)
 }
+
+const SLIDER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'])
+
+/// 这次按键是否该留给焦点所在的控件。滑条只用方向键一类的键调值，
+/// 拖过它之后焦点会留在上面，空格暂停、M 静音这些快捷键不能因此失灵
+export function ownsKey(target: EventTarget | null, key: string): boolean {
+  if (!isEditableTarget(target)) return false
+  if (target instanceof HTMLInputElement && target.type === 'range') return SLIDER_KEYS.has(key)
+  return true
+}

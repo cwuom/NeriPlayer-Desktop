@@ -6,7 +6,7 @@ import { useLanStore } from '@/stores/lan'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import EditableRangeValue from './ui/EditableRangeValue.vue'
-import { muteToggledVolume, wheelAdjustedVolume } from '@/utils/volume'
+import { blurAfterDrag, muteToggledVolume, wheelAdjustedVolume } from '@/utils/volume'
 import { useProgressBarFill } from '@/composables/useProgressBarFill'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { formatTimeMs as formatTime } from '@/utils/timeFormat'
@@ -329,6 +329,7 @@ defineExpose({
               class="mp-volume-slider"
               :aria-label="t('player.volume')"
               :style="{ '--volume': `${volumePercent}%` }"
+              @pointerdown="blurAfterDrag"
               @input="player.setVolume(parseFloat(($event.target as HTMLInputElement).value))"
             />
           </span>
@@ -619,8 +620,9 @@ defineExpose({
   white-space: nowrap;
   color: var(--md-on-surface-variant);
   transition: opacity 140ms ease-out;
-  /* 音量条往左抽出时盖过这里，先让开 */
-  .mp-right:has(.mp-volume:is(:hover, :focus-within)) & { opacity: 0; }
+  /* 音量条往左抽出时盖过这里，先让开。条件必须和下面音量条展开的一致：
+     换成 :focus-within 的话，鼠标拖过滑块后焦点还在滑块上，指针移开后时间就再也不出来 */
+  .mp-right:has(.mp-volume:hover, .mp-volume :focus-visible, .mp-volume :active) & { opacity: 0; }
 }
 
 /* 音量条平时收在图标里，指针移上来往左抽出，右边的按钮不会被挤动。

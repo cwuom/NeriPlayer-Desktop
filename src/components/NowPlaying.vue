@@ -45,7 +45,7 @@ import AudioEffectsPanel from './AudioEffectsPanel.vue'
 import ContextMenu from './ui/ContextMenu.vue'
 import NowPlayingMoreSheet from './now-playing/NowPlayingMoreSheet.vue'
 import LyricsAutoMatchPrompt from './now-playing/LyricsAutoMatchPrompt.vue'
-import { wheelAdjustedVolume } from '@/utils/volume'
+import { blurAfterDrag, wheelAdjustedVolume } from '@/utils/volume'
 import { useHoverPopover } from '@/composables/useHoverPopover'
 import { writeClipboardText } from '@/utils/clipboard'
 import { playbackSessionTrackKey } from '@/modules/playback/playbackRequest'
@@ -1097,6 +1097,7 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
                 class="volume-slider"
                 :style="{ '--volume-fill': `${Math.round(player.volume * 100)}%` }"
                 :aria-valuetext="`${Math.round(player.volume * 100)}%`"
+                @pointerdown="blurAfterDrag"
                 @input="player.setVolume(parseFloat(($event.target as HTMLInputElement).value))"
               />
               <span class="material-symbols-rounded volume-popover-icon" aria-hidden="true">{{ player.volume === 0 ? 'volume_off' : player.volume < 0.5 ? 'volume_down' : 'volume_up' }}</span>
