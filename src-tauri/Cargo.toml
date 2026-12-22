@@ -277,3 +277,34 @@ opt-level = 3
 
 [profile.dev.package.rquickjs-core]
 opt-level = 2
+
+# 封面显示前要整张解码校验一遍，未优化时一张要一两百毫秒，封面会晚一拍才出来
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.zune-core]
+opt-level = 3
+
+[profile.dev.package."png@0.18.1"]
+opt-level = 2
+
+[profile.dev.package.image-webp]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.simd-adler32]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package."base64@0.22.1"]
+opt-level = 2
