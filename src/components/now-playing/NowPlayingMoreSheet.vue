@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 更多选项面板（对齐 Android MoreOptionsSheet）。样式在 NowPlaying.global.scss，Teleport 到 body 后同样生效
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
 import { LYRIC_FONT_SCALE_MAX, LYRIC_FONT_SCALE_MIN, LYRIC_FONT_SCALE_STEP, useSettingsStore } from '@/stores/settings'
@@ -24,6 +24,7 @@ import NowPlayingEncyclopedia from './NowPlayingEncyclopedia.vue'
 import NowPlayingFontScaleView from './NowPlayingFontScaleView.vue'
 import NowPlayingNeteasePlaylist from './NowPlayingNeteasePlaylist.vue'
 import NowPlayingTrackDetail from './NowPlayingTrackDetail.vue'
+import NowPlayingDislikeArtists from './sheet/NowPlayingDislikeArtists.vue'
 import { platformLabel } from './nowPlayingHelpers'
 import { useNowPlayingSheetContext } from './sheetContext'
 import { useCurrentTrackDownload } from './useCurrentTrackDownload'
@@ -31,6 +32,7 @@ import { useLyricOffsetControls } from './useLyricOffsetControls'
 import { useLyricsEditing } from './useLyricsEditing'
 import { useTrackInfoEditing } from './useTrackInfoEditing'
 import { useTrackNavigation } from './useTrackNavigation'
+import { useArtistDislike } from '@/composables/useArtistDislike'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 import { useNeteasePlaylistCollection } from '@/composables/useNeteaseSyncPlaylists'
 
@@ -82,6 +84,27 @@ const {
   currentLyricDefaultOffsetMs, currentLyricUserOffsetMs, currentLyricTotalOffsetMs, lyricOffsetSliderMin,
   lyricOffsetSliderMax, nudgeLyricOffset, resetLyricOffsetToDefault, currentLyricSourceLabel, lyricOffsetSummary,
 } = useLyricOffsetControls()
+
+const {
+  choices: artistChoices, marked: markedArtists, waiting: artistDislikeWaiting, isMarked: isArtistMarked,
+  resolveArtists, toggle: toggleArtistDislike, activate: activateArtistDislike,
+} = useArtistDislike(() => player.currentTrack, songId => context.ipc.getNeteaseSongDetail(songId))
+const artistDislikeNames = computed(() =>
+  (markedArtists.value.length ? markedArtists.value : artistChoices.value).map(choice => choice.name).join(' / '))
+
+// 打开菜单就先查歌手 id：手机上按 id 标记过的歌手要显示成已标记
+watch([showMoreSheet, () => player.currentTrack?.id], ([open]) => {
+  if (open) void resolveArtists()
+}, { immediate: true })
+// 选择面板里是点开时那首歌的歌手，切歌就退回主菜单
+watch(() => player.currentTrack?.id, () => {
+  if (moreSheetView.value === 'dislike-artists') goBackToMain()
+})
+
+function openArtistPicker() {
+  // 等歌手 id 期间可能已经关掉面板或进了别的子视图
+  if (showMoreSheet.value && moreSheetView.value === 'main') goToSubView('dislike-artists')
+}
 
 const canManageBiliVideoSkip = computed(() => !!player.currentTrack && !!resolveBiliVideoSkipBvid(player.currentTrack))
 const canCollectToNetease = computed(() => !!neteaseCollectSong.value)
@@ -247,6 +270,23 @@ async function switchQuality(key: string) {
               <div class="np-more-list-info">
                 <span class="np-more-list-headline">{{ dislikeLabel(player.currentTrack) }}</span>
               </div>
+            </button>
+            <button
+              v-if="artistChoices.length"
+              class="np-more-list-item"
+              :aria-busy="artistDislikeWaiting"
+              @click="activateArtistDislike(openArtistPicker)"
+            >
+              <span class="material-symbols-rounded" :class="{ filled: markedArtists.length }">person_off</span>
+              <div class="np-more-list-info">
+                <Transition name="np-more-swap" mode="out-in">
+                  <span :key="markedArtists.length ? 'marked' : 'action'" class="np-more-list-headline">
+                    {{ t(markedArtists.length ? 'player.heartbeat_dislike_artist_marked' : 'player.heartbeat_dislike_artist_action') }}
+                  </span>
+                </Transition>
+                <span class="np-more-list-desc">{{ artistDislikeNames }}</span>
+              </div>
+              <span v-if="artistChoices.length > 1" class="material-symbols-rounded np-more-chevron">chevron_right</span>
             </button>
           </div>
 
@@ -640,6 +680,16 @@ async function switchQuality(key: string) {
 
         <template v-else-if="moreSheetView === 'netease-playlist'">
           <NowPlayingNeteasePlaylist :locked-id="neteaseCollectTargetId" />
+        </template>
+
+        <!-- 子视图：歌里有多位歌手时选不喜欢哪一位 -->
+        <template v-else-if="moreSheetView === 'dislike-artists'">
+          <NowPlayingDislikeArtists
+            :choices="artistChoices"
+            :is-marked="isArtistMarked"
+            @toggle="toggleArtistDislike"
+            @back="goBackToMain()"
+          />
         </template>
 
         <!-- 子视图：音质切换 -->

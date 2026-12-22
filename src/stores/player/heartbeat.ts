@@ -2,11 +2,14 @@ import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
+import { useDislikedArtistsStore } from '@/stores/dislikedArtists'
 import { useDislikedSongsStore } from '@/stores/dislikedSongs'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { lanTakeover } from './lanTakeover'
 import { useToastStore } from '@/stores/toast'
+import { neteaseArtistsOfSong } from '@/modules/library/artistNavigation'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
+import { dislikeArtistKeys, filterDislikedArtists, type ArtistFilterResult, type DislikeEntry } from '@/modules/netease/dislikedArtists'
 import {
   HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate, type HeartbeatSession,
   heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
@@ -26,6 +29,11 @@ interface HeartbeatBatchResponse {
 }
 
 type PersistedHeartbeatState = HeartbeatSession
+
+interface HeartbeatBatch extends ArtistFilterResult<TrackInfo> {
+  /** 有候选，只是全被歌手名单拦下了：接口是正常的，不算取歌失败 */
+  allBlocked: boolean
+}
 
 export function readPersistedHeartbeatState(raw: string | null): PersistedHeartbeatState | null {
   if (!raw) return null
@@ -111,18 +119,27 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     return [...new Set(ids)]
   }
 
-  async function requestBatch(seedSongId: number): Promise<TrackInfo[]> {
+  function selectBatch(songs: readonly unknown[]): HeartbeatBatch {
+    const dislikedSongs = useDislikedSongsStore().snapshot()
+    const candidates = songs.flatMap((raw) => {
+      const track = parseNeteaseSong(raw)
+      if (!track || dislikedSongs.has(heartbeatKey(track))) return []
+      return [{ item: track, artistKeys: dislikeArtistKeys(track.artist, neteaseArtistsOfSong(raw)) }]
+    })
+    const result = filterDislikedArtists(candidates, useDislikedArtistsStore().entries, Date.now())
+    return { ...result, allBlocked: candidates.length > 0 && result.accepted.length === 0 }
+  }
+
+  async function requestBatch(seedSongId: number): Promise<HeartbeatBatch> {
     try {
       const response = await invoke<HeartbeatBatchResponse>('get_netease_heartbeat_songs', {
         seedSongId, limit: HEARTBEAT_BATCH_SIZE, excludeIds: excludedSongIds(),
       })
       if (response.status !== 'ok') log.info('heartbeat batch unavailable:', response.status)
-      const disliked = useDislikedSongsStore().snapshot()
-      return response.songs.map(parseNeteaseSong)
-        .filter((track): track is TrackInfo => !!track && !disliked.has(heartbeatKey(track)))
+      return selectBatch(response.songs)
     } catch (error) {
       log.warn('heartbeat batch request failed:', error)
-      return []
+      return selectBatch([])
     }
   }
 
@@ -153,16 +170,18 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   }
 
   /** 首批就拿不到要立刻说明，否则用户点了心动却什么都没发生；之后连续失败到熔断再说，每个会话只说一次 */
-  function noteEmptyFill(reason: string) {
-    const tripped = failureGate.recordFailure()
+  function noteEmptyFill(reason: string, allBlocked: boolean) {
+    if (allBlocked) failureGate.recordSuccess()
+    const tripped = !allBlocked && failureGate.recordFailure()
     if (failureNoticeShown || !(tripped || reason === 'enable')) return
     failureNoticeShown = true
     useToastStore().show(t('player.heartbeat_candidates_insufficient'))
   }
 
-  function insertFillBatch(batch: TrackInfo[], reason: string): boolean {
+  /** 返回真正插进队列的歌 */
+  function insertFillBatch(batch: TrackInfo[], reason: string): TrackInfo[] {
     const plan = planHeartbeatInsertion(queue.value, queueIndex.value, insertedKeys.value, batch, pinnedNextKeys)
-    if (!plan) return false
+    if (!plan) return []
     failureGate.recordSuccess()
     queue.value = plan.queue
     setInsertedKeys([...insertedKeys.value, ...plan.added.map(heartbeatKey)])
@@ -170,7 +189,33 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     savePlayerState()
     persistHeartbeatState()
     maybePrefetchNext()
-    return true
+    return plan.added
+  }
+
+  /**
+   * 手机上可以给歌手设「跳过 N 次」：一批推荐被采用才算一次跳过，被丢弃的不算。
+   * 次数用完后第一次放行时说一声，免得用户以为屏蔽失效了
+   */
+  async function recordArtistSkips(batch: HeartbeatBatch, added: readonly TrackInfo[]) {
+    const released = new Map<string, { entry: DislikeEntry; track: TrackInfo }>()
+    for (const track of added) {
+      const entry = batch.released.get(track)
+      if (entry && !released.has(entry.key)) released.set(entry.key, { entry, track })
+    }
+    if (batch.rejected.length === 0 && released.size === 0) return
+    try {
+      const announced = await useDislikedArtistsStore()
+        .recordOutcome(batch.rejected, [...released.values()].map(item => item.entry))
+      for (const entry of announced) {
+        const track = released.get(entry.key)?.track
+        if (!track) continue
+        useToastStore().show(t('player.heartbeat_dislike_artist_released', {
+          artist: entry.title?.trim() || track.artist, count: entry.suppressCount, song: track.title,
+        }))
+      }
+    } catch (error) {
+      log.warn('record artist skips failed:', error)
+    }
   }
 
   /**
@@ -186,11 +231,13 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     if (inRoom()) return
     if (isStaleFill(generation, revision)) {
       log.debug(`heartbeat batch dropped (reason=${reason})`)
-    } else if (!insertFillBatch(batch, reason)) {
-      noteEmptyFill(reason)
+      void recheck()
       return
     }
-    void recheck()
+    const added = insertFillBatch(batch.accepted, reason)
+    void recordArtistSkips(batch, added)
+    if (added.length === 0) noteEmptyFill(reason, batch.allBlocked)
+    else void recheck()
   }
 
   async function recheck() {

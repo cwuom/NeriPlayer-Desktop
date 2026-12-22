@@ -1,12 +1,14 @@
 //! 「不喜欢」名单合并：与 Android SyncDislikeMergePolicy 同一套规则
 //!
-//! 桌面端没有这份名单的界面，只负责在同步时保留并合并。排序和裁剪也必须与 Android 一致，
+//! 桌面端只读写歌手条目，歌曲条目在同步时保留并合并。排序和裁剪也必须与 Android 一致，
 //! 否则两端会反复改写对方的结果
 
 use std::cmp::Reverse;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use neri_common::error::{AppError, AppResult};
 
 use super::*;
 
@@ -22,9 +24,10 @@ const MAX_MERGE_DELETIONS: usize = 2 * (MAX_SONG_ENTRIES + MAX_ARTIST_ENTRIES);
 /// （kind, key）
 type Identity = (String, String);
 
-#[derive(Clone, Serialize, Deserialize)]
+/// 名单条目，字段与 Android SyncDislikeEntry 一致
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Entry {
+pub struct DislikeEntry {
     key: String,
     kind: String,
     suppress_count: Option<i32>,
@@ -37,7 +40,7 @@ struct Entry {
     subtitle: Option<String>,
 }
 
-impl Default for Entry {
+impl Default for DislikeEntry {
     fn default() -> Self {
         Self {
             key: String::new(),
@@ -54,7 +57,7 @@ impl Default for Entry {
     }
 }
 
-impl Entry {
+impl DislikeEntry {
     fn identity(&self) -> Identity {
         (self.kind.clone(), self.key.clone())
     }
@@ -65,6 +68,22 @@ impl Entry {
         } else {
             self.created_at_ms
         }
+    }
+
+    /// 三项策略都没有的旧条目按永久屏蔽处理
+    fn is_blocking_at(&self, now: i64) -> bool {
+        self.permanent
+            || (self
+                .suppress_count
+                .is_none_or(|count| self.suppress_used < count)
+                && self.block_until_ms.is_none_or(|until| now < until))
+    }
+
+    /// 计次期间对方可能改过处理方式，修订不同就不是同一条规则
+    fn same_revision(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+            && self.revision() == other.revision()
+            && self.policy() == other.policy()
     }
 
     fn policy(&self) -> (bool, Option<i32>, Option<i64>) {
@@ -104,6 +123,130 @@ impl Default for Deletion {
     }
 }
 
+impl Deletion {
+    fn identity(&self) -> Identity {
+        (self.kind.clone(), self.key.clone())
+    }
+}
+
+/// 名单里的歌手条目。读不懂的单条跳过，不影响其余歌手
+pub fn disliked_artists(extensions: &Map<String, Value>) -> Vec<DislikeEntry> {
+    extensions
+        .get(ENTRIES)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| DislikeEntry::deserialize(entry).ok())
+        .filter(|entry| entry.kind == KIND_ARTIST && valid_identity(&entry.identity()))
+        .collect()
+}
+
+/// 把一位歌手加进名单（对齐 Android DislikedSongRepository.toggle），默认永久屏蔽。
+/// 返回名单是否有变化
+pub fn mark_disliked_artist(
+    extensions: &mut Map<String, Value>,
+    key: &str,
+    name: &str,
+    now: i64,
+) -> AppResult<bool> {
+    let identity: Identity = (KIND_ARTIST.into(), key.trim().into());
+    if !valid_identity(&identity) {
+        return Err(AppError::Other("Dislike artist key is empty".into()));
+    }
+    edit(extensions, |entries, deletions| {
+        if entries.iter().any(|entry| entry.identity() == identity) {
+            return false;
+        }
+        // 墓碑可能来自时钟更快的设备，重新标记要比它新，否则下次同步又会被删掉
+        let revision = deletions
+            .iter()
+            .filter(|deletion| deletion.identity() == identity)
+            .map(|deletion| deletion.deleted_at.saturating_add(1))
+            .fold(now, i64::max);
+        let (kind, key) = identity;
+        entries.push(DislikeEntry {
+            key,
+            kind,
+            permanent: true,
+            created_at_ms: now,
+            updated_at_ms: revision,
+            title: Some(name.trim().to_string()).filter(|name| !name.is_empty()),
+            ..Default::default()
+        });
+        true
+    })
+}
+
+/// 把歌手移出名单并留下墓碑，否则会从另一台设备复活。返回名单是否有变化
+pub fn unmark_disliked_artists(
+    extensions: &mut Map<String, Value>,
+    keys: &[String],
+    now: i64,
+) -> AppResult<bool> {
+    edit(extensions, |entries, deletions| {
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(entries)
+            .into_iter()
+            .partition(|entry| entry.kind == KIND_ARTIST && keys.contains(&entry.key));
+        *entries = kept;
+        let changed = !removed.is_empty();
+        deletions.extend(removed.into_iter().map(|entry| Deletion {
+            deleted_at: now.max(entry.revision().saturating_add(1)),
+            key: entry.key,
+            kind: entry.kind,
+        }));
+        changed
+    })
+}
+
+/// 一批心动推荐被采用后记一次跳过（对齐 Android DislikedSongRepository.recordBatchOutcome）。
+/// `rejected` 是这批里拦下过歌的计次条目；`released` 是次数已用完、这次放行了歌的条目，
+/// 已用次数记到上限 + 1 表示提示过。返回需要提示的条目；计次不刷新修改时间
+pub fn record_disliked_artist_outcome(
+    extensions: &mut Map<String, Value>,
+    rejected: &[DislikeEntry],
+    released: &[DislikeEntry],
+    now: i64,
+) -> AppResult<(bool, Vec<DislikeEntry>)> {
+    let mut announced = Vec::new();
+    let changed = edit(extensions, |entries, _| {
+        let mut changed = false;
+        for entry in entries.iter_mut() {
+            let Some(count) = entry.suppress_count else {
+                continue;
+            };
+            let listed = |list: &[DislikeEntry]| list.iter().any(|item| item.same_revision(entry));
+            if listed(rejected) && entry.is_blocking_at(now) {
+                entry.suppress_used = entry.suppress_used.saturating_add(1);
+                changed = true;
+            } else if listed(released) && entry.suppress_used == count {
+                entry.suppress_used = count.saturating_add(1);
+                announced.push(entry.clone());
+                changed = true;
+            }
+        }
+        changed
+    })?;
+    Ok((changed, announced))
+}
+
+/// 本机修改名单；名单读不懂时报错而不是覆盖，免得丢掉别的设备写的条目
+fn edit(
+    extensions: &mut Map<String, Value>,
+    update: impl FnOnce(&mut Vec<DislikeEntry>, &mut Vec<Deletion>) -> bool,
+) -> AppResult<bool> {
+    let (Some(mut entries), Some(mut deletions)) = (
+        section::<DislikeEntry>(extensions, ENTRIES),
+        section::<Deletion>(extensions, DELETIONS),
+    ) else {
+        return Err(AppError::Other("Dislike list is not readable".into()));
+    };
+    if !update(&mut entries, &mut deletions) {
+        return Ok(false);
+    }
+    store(extensions, merge(entries, deletions));
+    Ok(true)
+}
+
 /// 收敛扩展段里的「不喜欢」名单；两端的条目与墓碑须已拼接在同一段内
 ///
 /// 无法识别的内容原样留给归档校验拒绝，不在这里丢弃
@@ -112,12 +255,18 @@ pub(super) fn converge_dislikes(extensions: &mut Map<String, Value>) {
         return;
     }
     let (Some(entries), Some(deletions)) = (
-        section::<Entry>(extensions, ENTRIES),
+        section::<DislikeEntry>(extensions, ENTRIES),
         section::<Deletion>(extensions, DELETIONS),
     ) else {
         return;
     };
-    let (entries, deletions) = merge(entries, deletions);
+    store(extensions, merge(entries, deletions));
+}
+
+fn store(
+    extensions: &mut Map<String, Value>,
+    (entries, deletions): (Vec<DislikeEntry>, Vec<Deletion>),
+) {
     extensions.insert(ENTRIES.into(), serde_json::json!(entries));
     extensions.insert(DELETIONS.into(), serde_json::json!(deletions));
 }
@@ -132,14 +281,17 @@ fn section<T: serde::de::DeserializeOwned>(
     }
 }
 
-fn merge(entries: Vec<Entry>, deletions: Vec<Deletion>) -> (Vec<Entry>, Vec<Deletion>) {
-    let input_keys: HashSet<Identity> = entries.iter().map(Entry::identity).collect();
+fn merge(
+    entries: Vec<DislikeEntry>,
+    deletions: Vec<Deletion>,
+) -> (Vec<DislikeEntry>, Vec<Deletion>) {
+    let input_keys: HashSet<Identity> = entries.iter().map(DislikeEntry::identity).collect();
     let mut tombstones = BTreeMap::new();
     for deletion in deletions {
         bury(&mut tombstones, deletion);
     }
 
-    let mut groups: HashMap<Identity, Vec<Entry>> = HashMap::new();
+    let mut groups: HashMap<Identity, Vec<DislikeEntry>> = HashMap::new();
     for entry in entries {
         let identity = entry.identity();
         let deleted = tombstones
@@ -183,19 +335,19 @@ fn bury(tombstones: &mut BTreeMap<Identity, i64>, deletion: Deletion) {
 }
 
 /// 同一条目取最新修订；修订时间相同时已用次数与展示文字取较大者
-fn merge_revisions(group: Vec<Entry>) -> Option<Entry> {
+fn merge_revisions(group: Vec<DislikeEntry>) -> Option<DislikeEntry> {
     let winner = group.iter().max_by_key(|entry| entry.order())?.clone();
     let same_revision = || {
         group
             .iter()
             .filter(|entry| entry.revision() == winner.revision())
     };
-    let largest_text = |text: fn(&Entry) -> &Option<String>| {
+    let largest_text = |text: fn(&DislikeEntry) -> &Option<String>| {
         same_revision()
             .filter_map(|entry| text(entry).clone())
             .max_by_key(|value| utf16(value))
     };
-    Some(Entry {
+    Some(DislikeEntry {
         suppress_used: same_revision()
             .filter(|entry| entry.policy() == winner.policy())
             .map(|entry| entry.suppress_used)
@@ -208,7 +360,7 @@ fn merge_revisions(group: Vec<Entry>) -> Option<Entry> {
 }
 
 /// 按类型、标记时间排序，每类只保留最近标记的条目
-fn partition_by_capacity(mut entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
+fn partition_by_capacity(mut entries: Vec<DislikeEntry>) -> (Vec<DislikeEntry>, Vec<DislikeEntry>) {
     entries
         .sort_by_cached_key(|entry| (entry.kind.clone(), entry.created_at_ms, utf16(&entry.key)));
     let (artists, songs): (Vec<_>, Vec<_>) = entries
@@ -227,7 +379,7 @@ fn partition_by_capacity(mut entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
 /// 去掉已被重新标记的墓碑，超出上限时优先保留本次合并用得到的
 fn prune_tombstones(
     tombstones: BTreeMap<Identity, i64>,
-    entries: &[Entry],
+    entries: &[DislikeEntry],
     input_keys: &HashSet<Identity>,
 ) -> Vec<Deletion> {
     let revisions: HashMap<Identity, i64> = entries

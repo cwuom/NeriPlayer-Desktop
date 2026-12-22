@@ -190,6 +190,9 @@ async function runtime(options = {}) {
     '@/modules/playback/heartbeat': heartbeat,
     '@/modules/library/neteaseHome': { parseNeteaseSong: () => null },
     '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: false } }) },
+    '@/modules/library/artistNavigation': { neteaseArtistsOfSong: () => [] },
+    '@/modules/netease/dislikedArtists': { dislikeArtistKeys: () => new Set(), filterDislikedArtists: () => ({ accepted: [], rejected: [], released: new Map() }) },
+    '@/stores/dislikedArtists': { useDislikedArtistsStore: () => ({ entries: [], recordOutcome: async () => [] }) },
     '@/stores/dislikedSongs': { useDislikedSongsStore: () => ({ keys: [], snapshot: () => new Set() }) },
     '@/modules/audioEffects/eqPresets': eqPresets,
   }
