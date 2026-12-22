@@ -141,11 +141,11 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
         </span>
         <span class="track-end">
           <span class="track-time">{{ song.durationMs > 0 ? formatTrackDuration(song.durationMs) : '' }}</span>
-          <span class="track-actions">
-            <button type="button" tabindex="-1" :title="t('player.play_next')" :aria-label="t('player.play_next')" @click.stop="player.addToQueueNext(song)" @dblclick.stop>
+          <span class="track-actions" @click.stop @dblclick.stop>
+            <button type="button" tabindex="-1" :title="t('player.play_next')" :aria-label="t('player.play_next')" @click="player.addToQueueNext(song)">
               <span class="material-symbols-rounded">queue_play_next</span>
             </button>
-            <button type="button" tabindex="-1" :title="t('home.more')" :aria-label="t('home.more')" @click="emit('songMenu', $event, songs, index)" @dblclick.stop>
+            <button type="button" tabindex="-1" :title="t('home.more')" :aria-label="t('home.more')" @click="emit('songMenu', $event, songs, index)">
               <span class="material-symbols-rounded">more_horiz</span>
             </button>
           </span>
@@ -318,9 +318,12 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
   > * { grid-area: 1 / 1; transition: opacity 150ms ease-out, transform 280ms var(--spring-soft); }
 }
 
-.track-time { font-size: var(--fs-12); font-variant-numeric: tabular-nums; color: var(--md-on-surface-variant); }
+/* 变透明的元素会叠到同一格的按钮上面，不让它接收点击，否则点按钮等于点这一行 */
+.track-time { font-size: var(--fs-12); font-variant-numeric: tabular-nums; color: var(--md-on-surface-variant); pointer-events: none; }
 
 .track-actions {
+  position: relative;
+  z-index: 1;
   display: flex;
   opacity: 0;
   transform: translateX(8px);
@@ -332,11 +335,12 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
     height: 32px;
     border-radius: 50%;
     color: var(--md-on-surface-variant);
-    transition: background 150ms ease-out, color 150ms ease-out, transform 240ms var(--spring-pop);
+    transition: background 150ms ease-out, color 150ms ease-out;
 
-    .material-symbols-rounded { font-size: 20px; }
+    /* 按下时只缩图标，按钮的点击范围不变 */
+    .material-symbols-rounded { font-size: 20px; transition: transform 240ms var(--spring-pop); }
     &:hover { background: var(--state-hover); color: var(--md-on-surface); }
-    &:active { transform: scale(0.86); }
+    &:active .material-symbols-rounded { transform: scale(0.86); }
   }
 }
 

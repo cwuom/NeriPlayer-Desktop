@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// 货架上的一张歌单；歌手用圆形头像。点开时封面会飞进详情页，所以把封面元素一起交出去
-import { ref } from 'vue'
+// 货架上的一张歌单；歌手用圆形头像
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 
 defineProps<{
@@ -10,13 +9,12 @@ defineProps<{
   /** 圆形头像（歌手） */
   round?: boolean
 }>()
-const emit = defineEmits<{ open: [cover: HTMLElement | null] }>()
-const coverRef = ref<HTMLElement | null>(null)
+const emit = defineEmits<{ open: [] }>()
 </script>
 
 <template>
-  <button type="button" class="home-card" :class="{ round }" data-rove :title="name" @click="emit('open', coverRef)">
-    <span ref="coverRef" class="card-cover">
+  <button type="button" class="home-card" :class="{ round }" data-rove :title="name" @click="emit('open')">
+    <span class="card-cover">
       <span class="material-symbols-rounded" aria-hidden="true">{{ round ? 'person' : 'queue_music' }}</span>
       <BilibiliCoverImage v-if="coverUrl" :src="coverUrl" loading="lazy" />
     </span>

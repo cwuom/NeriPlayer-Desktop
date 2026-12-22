@@ -54,8 +54,8 @@ function isActive(item: NavItem): boolean {
   return ((route.meta.section as string) ?? name) === item.match
 }
 
-/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐。同号的 B 站收藏夹和合集只有参数不同，所以看完整地址 */
-const glideKey = computed(() => `${String(route.name ?? '')}|${route.fullPath}|${playlistCurrent.value}`)
+/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐 */
+const glideKey = computed(() => `${route.path}|${playlistCurrent.value}`)
 
 const userCollapsed = ref(readSidebarCollapsed())
 const viewportWidth = ref(window.innerWidth)

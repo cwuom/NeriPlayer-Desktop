@@ -6,9 +6,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
-/// 前端默认隐藏的栏目，与 homeLayout.ts 的 DEFAULT_HIDDEN 保持一致
-const DEFAULT_HIDDEN: &str = "my_playlists";
-
 /// Android 的顺序键 → 桌面端的分组
 const ANDROID_ORDER_KEYS: [(&str, &str); 5] = [
     ("home_major_order", "domestic"),
@@ -19,7 +16,8 @@ const ANDROID_ORDER_KEYS: [(&str, &str); 5] = [
 ];
 
 /// Android 用一个个开关存大栏目的显示状态
-const ANDROID_MAJOR_SWITCHES: [(&str, &str); 4] = [
+const ANDROID_MAJOR_SWITCHES: [(&str, &str); 5] = [
+    ("home_card_continue", "continue"),
     ("home_card_trending", "trending"),
     ("home_card_radar", "radar"),
     ("home_card_recommended", "recommended"),
@@ -45,26 +43,13 @@ const DESKTOP_SECTIONS: [&str; 7] = [
     "bili_music_hot",
 ];
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct HomeLayout {
     /// 分组 → 栏目顺序，只有改过的分组才有
     #[serde(default)]
     pub order: BTreeMap<String, Vec<String>>,
-    #[serde(default = "default_hidden")]
+    #[serde(default)]
     pub hidden: Vec<String>,
-}
-
-fn default_hidden() -> Vec<String> {
-    vec![DEFAULT_HIDDEN.into()]
-}
-
-impl Default for HomeLayout {
-    fn default() -> Self {
-        Self {
-            order: BTreeMap::new(),
-            hidden: default_hidden(),
-        }
-    }
 }
 
 /// 类型不对时当作没设置，不能因为这一项让整份设置回退默认值
@@ -148,7 +133,7 @@ mod tests {
         let settings: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(
             serde_json::to_value(&settings).unwrap()["homeLayout"],
-            json!({ "order": {}, "hidden": ["my_playlists"] })
+            json!({ "order": {}, "hidden": [] })
         );
     }
 
@@ -190,6 +175,7 @@ mod tests {
         };
         layout.apply_android(
             &[
+                ("home_card_continue".into(), false),
                 ("home_card_trending".into(), true),
                 ("home_card_bilibili".into(), false),
             ]
@@ -212,7 +198,14 @@ mod tests {
         assert!(!layout.order.contains_key("radar"));
         assert_eq!(
             layout.hidden,
-            ["recent", "bilibili", "personal_radar", "artist", "album"]
+            [
+                "recent",
+                "continue",
+                "bilibili",
+                "personal_radar",
+                "artist",
+                "album"
+            ]
         );
     }
 

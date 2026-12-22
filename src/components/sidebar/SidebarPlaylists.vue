@@ -1,16 +1,12 @@
 <script setup lang="ts">
-// 侧栏里的歌单：任何页面都能直接点开，右键可收藏、复制链接；侧栏收成图标栏时只留封面
+// 侧栏里的本地歌单：任何页面都能直接点开，顺序和音乐库一致；侧栏收成图标栏时只留封面
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
-import { departCover } from '@/modules/layout/pageCoverFlight'
-import { buildSidebarPlaylists, keepListedOrder, samePlaylistPage, type SidebarPlaylist } from '@/modules/library/sidebarPlaylists'
-import { useAuthStore } from '@/stores/auth'
-import { useContinuePlaylistsStore } from '@/stores/continuePlaylists'
-import { useRecommendStore } from '@/stores/recommend'
-import { useSettingsStore } from '@/stores/settings'
+import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
+import { useLocalPlaylistsStore } from '@/stores/localPlaylists'
 
 defineProps<{ collapsed: boolean }>()
 /** 列表里的歌单变了，并且已经画到页面上 */
@@ -18,63 +14,44 @@ const emit = defineEmits<{ listed: [] }>()
 /** 当前页就是列表里的某个歌单；此时上面的「音乐库」不再点亮，「你在这里」只标一处 */
 const current = defineModel<boolean>('current', { required: true })
 
-const recent = useContinuePlaylistsStore()
-const recommend = useRecommendStore()
-const settings = useSettingsStore()
-const auth = useAuthStore()
+const local = useLocalPlaylistsStore()
 const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
 const menuRef = ref<InstanceType<typeof CollectionContextMenu> | null>(null)
 
-// B 站收藏夹在音乐库里单独看；YouTube 歌单随国际化开关显示，和首页一致
-const owned = computed(() => Object.fromEntries(Object.entries(recommend.userPlaylists)
-  .filter(([platform]) => platform !== 'bilibili' && (platform !== 'youtube' || settings.internationalizationEnabled))))
-
-const playlists = ref<SidebarPlaylist[]>([])
-watch(() => buildSidebarPlaylists(recent.playlists, owned.value), next => {
-  playlists.value = keepListedOrder(playlists.value.map(item => item.key), next)
-}, { immediate: true })
+const playlists = computed(() => {
+  const labels = { favorites: t('library.liked_songs'), localFiles: t('library.local_files') }
+  return local.playlists.map((playlist) => {
+    const target = { name: 'local-playlist', params: { id: playlist.id } }
+    return {
+      id: playlist.id, name: localPlaylistDisplayName(playlist, labels), coverUrl: playlist.cover_url ?? '',
+      target, path: router.resolve(target).path,
+    }
+  })
+})
 watch(playlists, () => emit('listed'), { flush: 'post' })
 
-const hrefOf = (target: RouteLocationRaw) => router.resolve(target).href
-const currentKey = computed(() => playlists.value.find(item => samePlaylistPage(router.resolve(item.target.route), route))?.key ?? '')
-watch(currentKey, key => { current.value = key !== '' }, { immediate: true })
+const currentId = computed(() => playlists.value.find(item => item.path === route.path)?.id ?? '')
+watch(currentId, id => { current.value = id !== '' }, { immediate: true })
 
-function openPlaylist(event: MouseEvent, item: SidebarPlaylist) {
-  const target = router.resolve(item.target.route)
-  if (samePlaylistPage(target, route)) return
-  // 路径相同时页面不重新挂载，封面没有地方可落
-  if (target.path !== route.path) {
-    departCover((event.currentTarget as HTMLElement).querySelector('.playlist-cover'), route.path, target.path, true)
-  }
-  void router.push(target)
-}
-
-function openMenu(event: MouseEvent, item: SidebarPlaylist) {
-  menuRef.value?.open(event, item.target, item.favorite)
-}
-
-onMounted(() => void recent.start())
-watch(() => auth.netease.loggedIn, loggedIn => {
-  if (loggedIn) void recommend.ensureUserPlaylists('netease')
-}, { immediate: true })
+onMounted(() => void local.start())
 </script>
 
 <template>
   <ul v-if="playlists.length" class="sidebar-playlists" role="list" :aria-label="t('nav.section_playlists')">
-    <li v-for="item in playlists" :key="item.key">
+    <li v-for="item in playlists" :key="item.id">
       <a
         class="sidebar-playlist"
         data-rove
         data-glide
-        :data-glide-active="item.key === currentKey ? '' : undefined"
-        :class="{ active: item.key === currentKey }"
-        :href="hrefOf(item.target.route)"
+        :data-glide-active="item.id === currentId ? '' : undefined"
+        :class="{ active: item.id === currentId }"
+        :href="item.path"
         :title="item.name"
-        :aria-current="item.key === currentKey ? 'page' : undefined"
-        @click.prevent="openPlaylist($event, item)"
-        @contextmenu="openMenu($event, item)"
+        :aria-current="item.id === currentId ? 'page' : undefined"
+        @click.prevent="router.push(item.target)"
+        @contextmenu="menuRef?.open($event, { route: item.target })"
       >
         <span class="playlist-cover">
           <span class="material-symbols-rounded" aria-hidden="true">queue_music</span>
@@ -84,10 +61,10 @@ watch(() => auth.netease.loggedIn, loggedIn => {
       </a>
     </li>
   </ul>
-  <button v-else-if="recent.failed && !collapsed" type="button" class="sidebar-retry" @click="recent.load()">
+  <button v-else-if="local.failed && !collapsed" type="button" class="sidebar-retry" @click="local.load()">
     <span class="material-symbols-rounded" aria-hidden="true">refresh</span>{{ t('nav.playlists_failed') }}
   </button>
-  <p v-else-if="!recent.loading && !collapsed" class="sidebar-empty">{{ t('nav.playlists_empty') }}</p>
+  <p v-else-if="!local.loading && !collapsed" class="sidebar-empty">{{ t('nav.playlists_empty') }}</p>
   <CollectionContextMenu ref="menuRef" />
 </template>
 

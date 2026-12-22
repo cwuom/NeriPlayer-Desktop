@@ -9,13 +9,14 @@
     "stats": "再生統計",
     "section_playlists": "プレイリスト",
     "playlists_failed": "プレイリストを読み込めませんでした。再試行",
-    "playlists_empty": "開いたプレイリストがここに表示されます",
+    "playlists_empty": "ローカルのプレイリストがここに並びます",
     "resize_sidebar": "サイドバーの幅を調整",
     "collapse_sidebar": "サイドバーを折りたたむ",
     "expand_sidebar": "サイドバーを展開",
     "search": "検索"
   },
   "home": {
+    "continue_play": "続きを聴く",
     "recent_play": "最近再生",
     "favorites": "お気に入り",
     "local_music": "ローカル音楽",

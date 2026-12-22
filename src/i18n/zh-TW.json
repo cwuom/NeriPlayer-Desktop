@@ -9,13 +9,14 @@
     "stats": "播放統計",
     "section_playlists": "歌單",
     "playlists_failed": "歌單載入失敗，點此重試",
-    "playlists_empty": "開啟過的歌單會出現在這裡",
+    "playlists_empty": "本機歌單會列在這裡",
     "resize_sidebar": "調整側欄寬度",
     "collapse_sidebar": "收合側欄",
     "expand_sidebar": "展開側欄",
     "search": "搜尋"
   },
   "home": {
+    "continue_play": "繼續播放",
     "recent_play": "最近播放",
     "favorites": "我的收藏",
     "local_music": "本機音樂",

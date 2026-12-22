@@ -9,13 +9,14 @@
     "stats": "播放统计",
     "section_playlists": "歌单",
     "playlists_failed": "歌单加载失败，点此重试",
-    "playlists_empty": "打开过的歌单会出现在这里",
+    "playlists_empty": "本地歌单会列在这里",
     "resize_sidebar": "调整侧栏宽度",
     "collapse_sidebar": "收起侧栏",
     "expand_sidebar": "展开侧栏",
     "search": "搜索"
   },
   "home": {
+    "continue_play": "继续播放",
     "recent_play": "最近播放",
     "favorites": "我的收藏",
     "local_music": "本地音乐",

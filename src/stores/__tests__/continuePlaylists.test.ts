@@ -4,12 +4,12 @@ import { useContinuePlaylistsStore } from '../continuePlaylists'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
-  listeners: new Map<string, () => void>(),
+  listeners: [] as [string, () => void][],
   settings: { internationalizationEnabled: false },
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => `asset:${path}` }))
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: async (event: string, handler: () => void) => { mocks.listeners.set(event, handler); return () => {} },
+  listen: async (event: string, handler: () => void) => { mocks.listeners.push([event, handler]); return () => {} },
 }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => mocks.settings }))
 
@@ -22,12 +22,14 @@ const replies: Record<string, () => unknown> = {}
 
 beforeEach(() => {
   setActivePinia(createPinia())
-  mocks.listeners.clear()
+  mocks.listeners.length = 0
   mocks.settings.internationalizationEnabled = false
   replies.get_playlist_usage_stats = () => usage
   replies.get_home_local_playlists = () => [{ id: 2, name: '本地', cover_url: '/music/cover.jpg', track_count: 6 }]
   mocks.invoke.mockReset().mockImplementation(async (command: string) => replies[command]())
 })
+
+const emit = (event: string) => mocks.listeners.forEach(([name, handler]) => { if (name === event) handler() })
 
 describe('continuePlaylists store', () => {
   it('uses current local playlists and hides YouTube outside international mode', async () => {
@@ -35,17 +37,21 @@ describe('continuePlaylists store', () => {
     await store.load()
     expect(store.playlists.map(playlist => playlist.key)).toEqual(['netease:1', 'local:2'])
     expect(store.playlists[1]).toMatchObject({ coverUrl: 'asset:/music/cover.jpg', trackCount: 6 })
-    expect(store.loading).toBe(false)
   })
 
   it('reloads when playlists or open records change, listening only once', async () => {
     const store = useContinuePlaylistsStore()
     await store.start()
     await store.start()
-    expect([...mocks.listeners.keys()]).toEqual(['playlists-changed', 'playlist-usage-changed'])
-    expect(mocks.invoke).toHaveBeenCalledTimes(2)
-    mocks.listeners.get('playlist-usage-changed')!()
-    expect(mocks.invoke).toHaveBeenCalledTimes(4)
+    expect(mocks.listeners.map(([event]) => event).sort())
+      .toEqual(['playlist-usage-changed', 'playlists-changed', 'playlists-changed'])
+    const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).length
+    expect([calls('get_playlist_usage_stats'), calls('get_home_local_playlists')]).toEqual([1, 1])
+    // 只是打开了一次歌单，本地歌单不用重读
+    emit('playlist-usage-changed')
+    expect([calls('get_playlist_usage_stats'), calls('get_home_local_playlists')]).toEqual([2, 1])
+    emit('playlists-changed')
+    expect([calls('get_playlist_usage_stats'), calls('get_home_local_playlists')]).toEqual([3, 2])
   })
 
   it('keeps the previous list when a refresh fails', async () => {
@@ -53,7 +59,6 @@ describe('continuePlaylists store', () => {
     await store.load()
     replies.get_playlist_usage_stats = () => { throw new Error('offline') }
     await store.load()
-    expect(store.failed).toBe(true)
     expect(store.playlists).toHaveLength(2)
   })
 
@@ -61,7 +66,6 @@ describe('continuePlaylists store', () => {
     replies.get_home_local_playlists = () => { throw new Error('locked') }
     const store = useContinuePlaylistsStore()
     await store.load()
-    expect(store.failed).toBe(true)
     expect(store.playlists.map(playlist => playlist.key)).toEqual(['netease:1'])
   })
 

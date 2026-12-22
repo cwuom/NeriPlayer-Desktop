@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({ roaming: null as unknown as { activeMode: Roam
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, te: () => false }) }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => ({ currentTrack: null, isPlaying: false }) }))
 vi.mock('@/stores/roaming', () => ({ useRoamingStore: () => mocks.roaming }))
-vi.mock('@/composables/useTrackActivation', () => ({ useTrackActivation: () => ({}) }))
+vi.mock('@/composables/useTrackActivation', () => ({ useTrackActivation: () => ({ onTrackClick: (_event: MouseEvent, run: () => void) => run() }) }))
 vi.mock('@/composables/useScrollRow', async () => {
   const { ref: createRef } = await import('vue')
   return { useScrollRow: () => ({ canPrev: createRef(false), canNext: createRef(false), updateEdges() {}, page() {}, pageBy() {} }) }
@@ -60,6 +60,22 @@ describe('tab stops after a refresh', () => {
     cards.value = ['a', 'c', 'd']
     await nextTick()
     expect(tabStops()).toEqual([0, -1, -1])
+  })
+})
+
+describe('song row actions', () => {
+  it('never starts playback from the area around the buttons', async () => {
+    const section = reactive({ songs: [song('a')], loading: false, error: null }) as unknown as HomeSectionState
+    const play = vi.fn()
+    const openMenu = vi.fn()
+    await mount(() => h(HomeTrackList, { title: 'Songs', section, onPlay: play, onSongMenu: openMenu }))
+    const actions = document.querySelector<HTMLElement>('.track-actions')!
+    actions.click()
+    actions.querySelector<HTMLElement>('[title="home.more"]')!.click()
+    expect(openMenu).toHaveBeenCalledOnce()
+    expect(play).not.toHaveBeenCalled()
+    items()[0].click()
+    expect(play).toHaveBeenCalledOnce()
   })
 })
 

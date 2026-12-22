@@ -15,10 +15,11 @@ import {
 import {
   platformPlaylistFavoriteTarget, type PlatformPlaylistSummary, type PlaylistFavoriteTarget,
 } from '@/modules/library/playlistFavorite'
-import { platformPlaylistTarget } from '@/modules/library/sidebarPlaylists'
+import { continuePlaylistTarget, platformPlaylistTarget } from '@/modules/library/playlistTargets'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 import { buildYoutubeHomeSections, filterYoutubeHomeKinds, type YoutubeHomeCard, type YoutubeHomeSection } from '@/modules/youtube/youtubeHomeLayout'
 import { useAuthStore } from '@/stores/auth'
+import { useContinuePlaylistsStore } from '@/stores/continuePlaylists'
 import { useHistoryStore } from '@/stores/history'
 import { useHomeFeedStore } from '@/stores/homeFeed'
 import { useLibraryStore } from '@/stores/library'
@@ -83,6 +84,7 @@ export function useHomeSections(biliMusic: ReturnType<typeof createBiliMusicHome
   const recommend = useRecommendStore()
   const history = useHistoryStore()
   const library = useLibraryStore()
+  const recentPlaylists = useContinuePlaylistsStore()
   const { t, locale } = useI18n()
   const today = useToday(locale)
   const international = computed(() => settings.internationalizationEnabled)
@@ -155,7 +157,15 @@ export function useHomeSections(biliMusic: ReturnType<typeof createBiliMusicHome
     .flatMap(([platform, playlists]) => playlists.map(playlist => playlistCard(platform, playlist)))
     .slice(0, PLAYLIST_LIMIT))
 
-  function shelfView(id: string, title: string, cards: HomeCardItem[], more: RouteLocationRaw): HomeSectionView | null {
+  const continueCards = computed(() => recentPlaylists.playlists.flatMap((playlist): HomeCardItem[] => {
+    const opened = continuePlaylistTarget(playlist)
+    return opened ? [{
+      key: playlist.key, name: playlist.name, coverUrl: playlist.coverUrl, meta: trackCountText(playlist.trackCount),
+      round: playlist.source.toLowerCase() === 'localartist', ...opened,
+    }] : []
+  }))
+
+  function shelfView(id: string, title: string, cards: HomeCardItem[], more: RouteLocationRaw | null): HomeSectionView | null {
     return cards.length ? view(id, title, songsState([]), { cards, more }) : null
   }
 
@@ -169,6 +179,7 @@ export function useHomeSections(biliMusic: ReturnType<typeof createBiliMusicHome
     bili_music_hot: () => hasContent(biliMusic.state.hot) || isPending(biliMusic.state.hot)
       ? view('bili_music_hot', t(BILI_MUSIC_HOT_SECTION.titleKey), biliMusic.state.hot, { retry: () => void biliMusic.loadHot(true) })
       : null,
+    continue: () => shelfView('continue', t('home.continue_play'), continueCards.value, null),
     recent: () => tracksView('recent', t('home.recent_play'), recentTracks.value, '/recent'),
     local_music: () => tracksView('local_music', t('home.local_music'), library.tracks.slice(0, LOCAL_LIMIT), '/library'),
     bili_favorites: () => international.value ? null

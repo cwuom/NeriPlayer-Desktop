@@ -11,7 +11,7 @@ describe('home layout order', () => {
   // 与 Android HomeSectionOrderTest 的 parseOrderKeepsUserOrderAndAppendsMissing 等同一组规则
   it('keeps the saved order and appends missing sections', () => {
     const saved = normalizeHomeLayout({ order: { domestic: ['trending', 'radar'] }, hidden: [] })
-    expect(homeGroupOrder(saved, 'domestic')).toEqual(['trending', 'radar', 'recommended', 'bilibili', 'library'])
+    expect(homeGroupOrder(saved, 'domestic')).toEqual(['trending', 'radar', 'continue', 'recommended', 'bilibili', 'library'])
   })
 
   it('drops unknown ids and stores nothing when the result is the default order', () => {
@@ -57,22 +57,23 @@ describe('home layout visibility', () => {
     expect(setHomeSectionVisible(hidden, 'top_hot', true).hidden).toEqual([])
   })
 
-  it('keeps an explicitly emptied hidden list', () => {
-    expect(normalizeHomeLayout({ order: {}, hidden: [] }).hidden).toEqual([])
-    expect(isDefaultHomeLayout(layout())).toBe(false)
+  it('shows every section by default', () => {
+    expect(isDefaultHomeLayout(layout())).toBe(true)
+    expect(isDefaultHomeLayout(setHomeSectionVisible(layout(), 'my_playlists', false))).toBe(false)
   })
 
   it('knows which sections have children', () => {
     expect(homeChildGroup('radar')).toBe('radar')
     expect(homeChildGroup('daily_recommend')).toBeNull()
     expect(homeChildGroup('domestic')).toBeNull()
-    for (const major of HOME_SECTION_GROUPS.domestic) expect(homeChildGroup(major)).toBe(major)
+    // 「继续播放」本身就是一排歌单，下面没有小栏目
+    for (const major of HOME_SECTION_GROUPS.domestic) expect(homeChildGroup(major)).toBe(major === 'continue' ? null : major)
   })
 })
 
 describe('home blocks', () => {
   const shapes: Record<string, HomeSectionShape> = {
-    private_fm: 'feature', daily_recommend: 'feature', radar_playlists: 'shelf', personalized: 'shelf', bili_favorites: null,
+    private_fm: 'feature', daily_recommend: 'feature', radar_playlists: 'shelf', personalized: 'shelf', bili_favorites: null, continue: null,
   }
   const shapeOf = (id: string): HomeSectionShape => id in shapes ? shapes[id] : 'songs'
 

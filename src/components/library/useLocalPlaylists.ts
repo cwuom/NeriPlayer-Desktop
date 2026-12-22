@@ -6,6 +6,7 @@ import type { LibraryTabKey } from '@/modules/library/libraryTabOrder'
 import {
   LEGACY_PLAYLIST_ORDER_KEY,
   localPlaylistDisplayName,
+  orderLocalPlaylists,
   playlistOrderIds,
   readLegacyPlaylistOrder,
   visibleSelection,
@@ -15,7 +16,6 @@ import { createLogger } from '@/utils/logger'
 import {
   isProtectedPlaylist,
   movePlaylist,
-  orderLibraryPlaylists,
   playlistDragKey,
   type LocalPlaylistSummary,
 } from './libraryPlaylists'
@@ -151,7 +151,7 @@ export function useLocalPlaylists(options: LocalPlaylistsOptions) {
   async function loadPlaylists() {
     try {
       await migrateLegacyPlaylistOrder()
-      playlists.value = orderLibraryPlaylists(await ipc.listPlaylists())
+      playlists.value = orderLocalPlaylists(await ipc.listPlaylists())
     } catch (e) {
       log.error('Load playlists failed:', e)
     }

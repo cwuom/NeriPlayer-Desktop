@@ -4,6 +4,7 @@ import { NETEASE_HOME_SECTIONS } from '@/modules/library/neteaseHome'
 const TITLE_KEYS: Record<string, string> = {
   ...Object.fromEntries(NETEASE_HOME_SECTIONS.map(section => [section.key, section.titleKey])),
   private_fm: 'roaming.title',
+  continue: 'home.continue_play',
   bili_music_rank: 'home.bili_music_rank',
   bili_music_hot: 'home.bili_music_hot',
   youtube_guess: 'home.youtube_guess',

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
@@ -13,7 +13,6 @@ import RoamingCard from '@/components/home/RoamingCard.vue'
 import GlidePill from '@/components/ui/GlidePill.vue'
 import { useHomeSections, type HomeCardItem, type HomeSectionView } from '@/composables/useHomeSections'
 import { BILI_MUSIC_RANK_TYPES, createBiliMusicHome } from '@/modules/bilibili/biliMusicHome'
-import { departCover } from '@/modules/layout/pageCoverFlight'
 import { homeSectionFailureText } from '@/modules/search/neteaseFailure'
 import { useAuthStore } from '@/stores/auth'
 import { useContinuePlaylistsStore } from '@/stores/continuePlaylists'
@@ -26,7 +25,6 @@ import { useSettingsStore } from '@/stores/settings'
 defineOptions({ name: 'HomeView' })
 
 const router = useRouter()
-const route = useRoute()
 const player = usePlayerStore()
 const library = useLibraryStore()
 const auth = useAuthStore()
@@ -80,8 +78,14 @@ onDeactivated(() => {
 })
 onUnmounted(() => homeFeed.deactivate())
 
-// 启动时恢复上次扫描；歌单先显示缓存，本次启动第一次用到时在后台刷新。网易云歌单由侧栏负责
-onMounted(() => void library.ensureStarted())
+// 启动时恢复上次扫描；歌单先显示缓存，本次启动第一次用到时在后台刷新
+onMounted(() => {
+  void library.ensureStarted()
+  void continuePlaylists.start()
+})
+watch(() => auth.netease.loggedIn, loggedIn => {
+  if (loggedIn) void recommend.ensureUserPlaylists('netease')
+}, { immediate: true })
 watch(() => auth.bilibili.loggedIn, loggedIn => {
   if (loggedIn) void recommend.ensureUserPlaylists('bilibili')
 }, { immediate: true })
@@ -160,10 +164,8 @@ function openMore(section: HomeSectionView) {
   if (section.more) void router.push(section.more)
 }
 
-function openCard(card: HomeCardItem, cover: HTMLElement | null) {
-  const target = router.resolve(card.target.route)
-  departCover(cover, route.path, target.path)
-  void router.push(target)
+function openCard(card: HomeCardItem) {
+  void router.push(card.target.route)
 }
 </script>
 
@@ -243,7 +245,7 @@ function openCard(card: HomeCardItem, cover: HTMLElement | null) {
               :cover-url="card.coverUrl"
               :meta="card.meta"
               :round="card.round"
-              @open="cover => openCard(card, cover)"
+              @open="openCard(card)"
               @contextmenu="collectionMenuRef?.open($event, card.target, card.favorite)"
             />
           </HomeShelf>

@@ -9,13 +9,14 @@
     "stats": "Listening stats",
     "section_playlists": "Playlists",
     "playlists_failed": "Couldn't load playlists. Retry",
-    "playlists_empty": "Playlists you open show up here",
+    "playlists_empty": "Your local playlists show up here",
     "resize_sidebar": "Resize sidebar",
     "collapse_sidebar": "Collapse sidebar",
     "expand_sidebar": "Expand sidebar",
     "search": "Search"
   },
   "home": {
+    "continue_play": "Continue listening",
     "recent_play": "Recent Plays",
     "favorites": "Favorites",
     "local_music": "Local Music",

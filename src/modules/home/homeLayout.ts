@@ -3,10 +3,10 @@
 // 这个文件不依赖别的模块，设置的读写和测试脚本都会单独加载它
 
 export const HOME_SECTION_GROUPS = {
-  /** 国内模式的大栏目。Android 的「继续播放」在桌面端由侧栏的歌单列表承担，不算首页栏目 */
-  domestic: ['radar', 'trending', 'recommended', 'bilibili', 'library'],
+  /** 国内模式的大栏目。Android 把「继续播放」放在最前，桌面端第一行留给私人漫游和每日推荐 */
+  domestic: ['radar', 'continue', 'trending', 'recommended', 'bilibili', 'library'],
   /** 国际化模式的大栏目 */
-  international: ['spotlight', 'feed', 'library'],
+  international: ['spotlight', 'continue', 'feed', 'library'],
   // 漫游在每日推荐前面，后面两个歌曲列表才能相邻、在宽窗口里排成一行
   radar: ['private_fm', 'daily_recommend', 'personal_radar', 'radar_playlists'],
   trending: ['top_soaring', 'personalized_new_songs', 'top_hot', 'top_new'],
@@ -30,11 +30,9 @@ export interface HomeLayout {
 
 const GROUP_IDS = Object.keys(HOME_SECTION_GROUPS) as HomeLayoutGroup[]
 const SECTION_IDS: readonly string[] = [...new Set(GROUP_IDS.flatMap(group => [...HOME_SECTION_GROUPS[group]]))]
-/** 侧栏一直列着自己的歌单，首页默认不再重复一遍 */
-const DEFAULT_HIDDEN: readonly string[] = ['my_playlists']
 
 export function defaultHomeLayout(): HomeLayout {
-  return { order: {}, hidden: [...DEFAULT_HIDDEN] }
+  return { order: {}, hidden: [] }
 }
 
 /** 大栏目下面还有小栏目时返回小栏目所在的分组 */
@@ -68,7 +66,7 @@ export function normalizeHomeLayout(value: unknown): HomeLayout {
   const orders = (order !== null && typeof order === 'object' ? order : {}) as Record<string, unknown>
   const base: HomeLayout = {
     order: {},
-    hidden: Array.isArray(hidden) ? SECTION_IDS.filter(id => hidden.includes(id)) : [...DEFAULT_HIDDEN],
+    hidden: Array.isArray(hidden) ? SECTION_IDS.filter(id => hidden.includes(id)) : [],
   }
   return GROUP_IDS.reduce((layout, group) => {
     const saved = orders[group]
@@ -117,5 +115,5 @@ export function dropHomeSection(
 }
 
 export function isDefaultHomeLayout(layout: HomeLayout): boolean {
-  return Object.keys(layout.order).length === 0 && sameOrder(layout.hidden, DEFAULT_HIDDEN)
+  return Object.keys(layout.order).length === 0 && layout.hidden.length === 0
 }
