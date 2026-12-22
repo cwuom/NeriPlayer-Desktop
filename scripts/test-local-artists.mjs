@@ -103,6 +103,12 @@ const activationCompiled = ts.transpileModule(await readFile(new URL('../src/com
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
 
+const incrementalCompiled = ts.transpileModule(
+  (await readFile(new URL('../src/composables/useIncrementalList.ts', import.meta.url), 'utf8')).replace(/^import .*$/m, '').replace('export function', 'function'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText
+const useIncrementalList = new Function('computed', 'ref', 'watch', `${incrementalCompiled}\nreturn useIncrementalList`)(Vue.computed, Vue.ref, Vue.watch)
+
 async function mountArtist(data = artistTracks) {
   const played = [], shuffled = [], opened = []
   const settings = Vue.reactive({ doubleClickPlay: false })
@@ -112,7 +118,7 @@ async function mountArtist(data = artistTracks) {
     return { useSettingsStore: () => settings }
   }, activation)
   const imports = {
-    useTrackActivation: activation.useTrackActivation,
+    useTrackActivation: activation.useTrackActivation, useIncrementalList,
     useRoute: () => ({ params: { name: '鹿乃' } }), useRouter: () => ({ back() {} }),
     useI18n: () => ({ t: key => key }),
     usePlayerStore: () => ({ currentTrack: null, isPlaying: false, playAll: (...args) => played.push(args), shufflePlay: queue => shuffled.push(queue) }),
@@ -163,6 +169,13 @@ async function test(name, run) {
   catch (error) { failed++; console.error(`FAIL ${name}: ${error.message}`) }
 }
 
+/** 长列表先画前 100 首，滚到底再补齐 */
+async function allTitles(page) {
+  const first = page.titles().length
+  byClass(page.root, 'detail-view')[0].props.onScrollPassive({ currentTarget: { scrollTop: 900, clientHeight: 100, scrollHeight: 1000 } })
+  await settle()
+  return [first, page.titles().length]
+}
 await test('local artist search matches all loaded titles, artists and albums', async () => {
   const page = await mountArtist()
   try {
@@ -175,7 +188,7 @@ await test('local artist search matches all loaded titles, artists and albums', 
     await page.search('ピエロ')
     assert.deepEqual(page.titles(), ['ピエロ'])
     await page.search('  ')
-    assert.equal(page.titles().length, 123)
+    assert.deepEqual(await allTitles(page), [100, 123])
   } finally { page.stop() }
 })
 
@@ -233,11 +246,11 @@ await test('unmatched search shows a search-empty state and clearing or Escape r
     assert.ok(clear, 'search must offer a clear button')
     clear.props.onClick()
     await settle()
-    assert.equal(page.titles().length, 123)
+    assert.deepEqual(await allTitles(page), [100, 123])
     await page.search('needle')
     allNodes(page.root).find(node => node.type === 'input').props.onKeydown({ key: 'Escape' })
     await settle()
-    assert.equal(page.titles().length, 123)
+    assert.deepEqual(await allTitles(page), [100, 123])
   } finally { page.stop() }
 })
 await test('artists without tracks retain their original empty state', async () => {

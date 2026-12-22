@@ -15,7 +15,7 @@
 
 .page-title {
   font-size: calc(clamp(26px, 3.4cqi, 36px) * var(--text-scale));
-  font-weight: 750;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
@@ -760,7 +760,6 @@
 .empty-desc {
   font-size: var(--fs-13);
   color: var(--md-on-surface-variant);
-  opacity: 0.5;
 }
 
 /* 对话框描述文本 */

@@ -68,7 +68,10 @@ export const useTrackMoodsStore = defineStore('trackMoods', () => {
     }
   }
 
+  /** 听歌时统计每隔一会儿重读一次，多半只是排序变了；歌没变就不用重新读取情绪 */
   function show(keys: string[]) {
+    const shown = new Set(shownKeys.value)
+    if (shownKeys.value && keys.length === shown.size && keys.every(key => shown.has(key))) return
     shownKeys.value = keys
   }
 

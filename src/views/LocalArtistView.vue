@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
+import { useIncrementalList } from '@/composables/useIncrementalList'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import {
   groupLocalArtists,
@@ -29,6 +30,7 @@ const tracks = ref<TrackInfo[]>([])
 const searchQuery = ref('')
 const trackMenuRef = ref<InstanceType<typeof TrackContextMenu> | null>(null)
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, trackSearchTokens))
+const { visibleItems: visibleTracks, onScroll } = useIncrementalList(() => filteredTracks.value)
 
 const artistName = computed(() => String(route.params.name ?? ''))
 const totalDurationMs = computed(() =>
@@ -86,7 +88,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="detail-view">
+  <div class="detail-view" @scroll.passive="onScroll">
     <div class="detail-header" data-tauri-drag-region>
       <button class="back-btn" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
@@ -148,7 +150,7 @@ onMounted(load)
       </div>
       <div v-else class="track-list">
         <div
-          v-for="(track, index) in filteredTracks"
+          v-for="(track, index) in visibleTracks"
           :key="track.id"
           class="track-item"
           :class="{ active: player.currentTrack?.id === track.id }"

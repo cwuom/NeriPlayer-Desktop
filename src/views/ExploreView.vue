@@ -807,7 +807,7 @@ onMounted(() => {
 
 .page-title {
   font-size: calc(clamp(26px, 3.4cqi, 36px) * var(--text-scale));
-  font-weight: 750;
+  font-weight: 700;
   letter-spacing: -0.02em;
   margin-bottom: 18px;
 }
@@ -1187,7 +1187,7 @@ onMounted(() => {
 
   h2 {
     font-size: 18px;
-    font-weight: 800;
+    font-weight: 700;
     margin-bottom: 3px;
   }
 

@@ -107,7 +107,7 @@ const metrics = computed(() => [
 
 .hero-number {
   font-size: calc(clamp(40px, 6cqi, 60px) * var(--text-scale));
-  font-weight: 750;
+  font-weight: 700;
   line-height: 1;
   letter-spacing: -0.03em;
 }
