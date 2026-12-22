@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import type { RepeatMode, TrackInfo } from '@/types/track'
+import { isQueueReplacement } from '@/modules/playback/playbackQueue'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { lanTakeover, type LanTakeoverHandlers } from './lanTakeover'
 import type { PlaybackCommandSource, PlayerCoreState } from './types'
@@ -112,6 +113,8 @@ export interface LanPlaybackSnapshot {
   shuffle: boolean
   /** 不在队列里的当前曲目（清空队列后仍在播放的那首）；队列里有对应条目时以条目为准 */
   current?: TrackInfo | null
+  /** 这份队列是本机刚要求整队换上的；和原来的歌相同或是其中几首时，光看前后对比看不出来 */
+  replaced?: boolean
   generation: number | null
   positionMs?: number | null
   /** 离开房间后交还本地播放：引擎里还是房间音频，下次播放必须重新装载 */
@@ -130,7 +133,7 @@ export interface LanAdoptionHooks {
   stopClock(): void
 }
 
-type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueIndex' | 'nextQueueOffset' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
+type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueEpoch' | 'queueIndex' | 'nextQueueOffset' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
   | 'shuffleHistory' | 'shuffleFuture' | 'currentTrack' | 'durationMs' | 'hasPlaybackSession' | 'isLoadingAudio' | 'isPlaying'>
 
 /**
@@ -139,6 +142,7 @@ type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueIndex' | 'nextQueueOf
  */
 export function createLanAdoption(core: AdoptionState, hooks: LanAdoptionHooks) {
   function adoptQueue(snapshot: LanPlaybackSnapshot, current: TrackInfo | null) {
+    if (snapshot.replaced || isQueueReplacement(core.queue.value, snapshot.tracks)) core.queueEpoch.value++
     core.queue.value = snapshot.tracks
     core.queueIndex.value = current ? snapshot.index : -1
     core.nextQueueOffset.value = 1

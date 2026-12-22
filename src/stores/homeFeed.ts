@@ -122,16 +122,15 @@ export const useHomeFeedStore = defineStore('homeFeed', () => {
     return request.generation === generation
   }
 
-  /// 偶发失败自动重试（对齐 Android fetchWithRetry）：私人 FM 每次结果都不同只试一次；
-  /// 风控、限流再请求只会延长限制，代次变了说明结果已经没人要，这几种都不再重试
+  /// 偶发失败自动重试（对齐 Android fetchWithRetry）；
+  /// 风控、限流再请求只会延长限制，代次变了说明结果已经没人要，这两种都不再重试
   async function fetchSection(request: SectionRequest) {
     const definition = NETEASE_HOME_SECTIONS.find(section => section.key === request.source)!
-    const attempts = request.source === 'private_fm' ? 1 : MAX_SECTION_ATTEMPTS
     for (let attempt = 1; ; attempt++) {
       try {
         return normalizeHomeSection(await invoke<unknown>('get_netease_home_section', { source: request.source }), definition.kind)
       } catch (error) {
-        if (attempt >= attempts || !isCurrent(request) || isNeteaseRetryBlocked(error)) throw error
+        if (attempt >= MAX_SECTION_ATTEMPTS || !isCurrent(request) || isNeteaseRetryBlocked(error)) throw error
       }
     }
   }

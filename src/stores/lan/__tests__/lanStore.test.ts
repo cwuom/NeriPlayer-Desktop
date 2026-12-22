@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { reactive } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { EMPTY_LAN_STATE, type LanUiState } from '../types'
 
 const mocks = vi.hoisted(() => ({
@@ -332,6 +332,39 @@ describe('lan store', () => {
     await new Promise(resolve => setTimeout(resolve, 10))
     const edits = mocks.calls.filter(([command]) => command === 'lan_queue_edit').map(([, args]) => (args!.edit as { type: string }).type)
     expect(edits).toEqual(['SELECT'])
+  })
+
+  it('knows its own list took over even when the room already held those songs', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const online = (id: string) => ({ id: `netease:${id}`, title: id, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '', source: 'netease' })
+    const replaced = () => (mocks.player!.adopted as Array<{ replaced: boolean }>).at(-1)!.replaced
+    const room = async (revision: number, ...songs: string[]) => {
+      emit(roomState({ room: { ...roomState().room!, queue: { revision, currentId: songs[0], entries: songs.map(id => ({ id, track: track(id) })) } } }))
+      await nextTick()
+      return replaced()
+    }
+    const play = async (...songs: string[]) => {
+      mocks.takeover!.playQueue(songs.map(online), 0)
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    expect(await room(2, '1', '2', '3')).toBe(false)
+
+    await play('1', '2')
+    // 主控还没处理，期间的其它状态更新不算
+    expect(await room(2, '1', '2', '3')).toBe(false)
+    expect(await room(3, '2', '1')).toBe(true)
+    expect(await room(4, '1')).toBe(false)
+
+    // 别人先改了队列，这次请求会被主控以过期拒绝；之后碰巧变成同样的歌也不算
+    await play('5')
+    expect(await room(5, '1', '2')).toBe(false)
+    expect(await room(6, '5')).toBe(false)
+
+    // 没有权限时请求没发出去
+    emit(roomState({ room: { ...lan.room!, permissions: { playPause: true, seek: false, volume: false } } }))
+    await play('5')
+    expect(await room(7, '5')).toBe(false)
   })
 
   it('gives a member back the playback it had before joining', async () => {

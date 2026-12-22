@@ -12,11 +12,14 @@ const props = defineProps<{
   title?: string
   /** 并排榜单使用的单列紧凑样式 */
   compact?: boolean
+  /** 「更多」按钮文案；为空时不显示 */
+  moreLabel?: string
   /** 返回 true 的卡片用圆形头像（歌手） */
   roundCover?: (playlist: HomePlaylist) => boolean
 }>()
 const emit = defineEmits<{
   retry: []
+  more: []
   play: [songs: TrackInfo[], index: number]
   playlist: [playlist: HomePlaylist]
   songMenu: [event: MouseEvent, songs: TrackInfo[], index: number]
@@ -78,13 +81,16 @@ onUnmounted(() => resizeObserver?.disconnect())
     <div class="feed-header">
       <h2 class="feed-title"><span class="material-symbols-rounded">{{ definition.icon }}</span>{{ definition.titleKey ? t(definition.titleKey) : title }}</h2>
       <slot name="actions" />
-      <div v-if="definition.kind === 'songs' && pageCount > 1" class="feed-pages">
-        <button :disabled="page === 0" :aria-label="t('home.previous_page')" @click="page--"><span class="material-symbols-rounded">chevron_left</span></button>
-        <button :disabled="page >= pageCount - 1" :aria-label="t('home.next_page')" @click="page++"><span class="material-symbols-rounded">chevron_right</span></button>
-      </div>
-      <div v-else-if="definition.kind !== 'songs' && (canScrollPrev || canScrollNext)" class="feed-pages">
-        <button :disabled="!canScrollPrev" :aria-label="t('home.previous_page')" @click="scrollPlaylists(-1)"><span class="material-symbols-rounded">chevron_left</span></button>
-        <button :disabled="!canScrollNext" :aria-label="t('home.next_page')" @click="scrollPlaylists(1)"><span class="material-symbols-rounded">chevron_right</span></button>
+      <div class="feed-actions">
+        <button v-if="moreLabel && hasItems" type="button" class="feed-more" @click="emit('more')">{{ moreLabel }}</button>
+        <div v-if="definition.kind === 'songs' && pageCount > 1" class="feed-pages">
+          <button :disabled="page === 0" :aria-label="t('home.previous_page')" @click="page--"><span class="material-symbols-rounded">chevron_left</span></button>
+          <button :disabled="page >= pageCount - 1" :aria-label="t('home.next_page')" @click="page++"><span class="material-symbols-rounded">chevron_right</span></button>
+        </div>
+        <div v-else-if="definition.kind !== 'songs' && (canScrollPrev || canScrollNext)" class="feed-pages">
+          <button :disabled="!canScrollPrev" :aria-label="t('home.previous_page')" @click="scrollPlaylists(-1)"><span class="material-symbols-rounded">chevron_left</span></button>
+          <button :disabled="!canScrollNext" :aria-label="t('home.next_page')" @click="scrollPlaylists(1)"><span class="material-symbols-rounded">chevron_right</span></button>
+        </div>
       </div>
     </div>
     <div v-if="section.error && !section.hidden" class="feed-state feed-error" role="status">
@@ -127,6 +133,9 @@ onUnmounted(() => resizeObserver?.disconnect())
 .feed-title { display: flex; align-items: center; gap: 8px; color: var(--md-on-surface); font-size: calc(19px * var(--text-scale)); font-weight: 700; letter-spacing: var(--tracking-title); }
 /* Clean：分区标题只靠字重区分层级，图标弱化为辅助识别 */
 .feed-title > .material-symbols-rounded { font-size: 20px; color: var(--md-on-surface-variant); }
+.feed-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.feed-more { height: 30px; padding: 0 12px; margin-right: 4px; border-radius: var(--radius-full); font-size: var(--fs-13); font-weight: 600; color: var(--md-on-surface-variant); transition: background var(--duration-short), color var(--duration-short); }
+.feed-more:hover { background: var(--state-hover); color: var(--md-on-surface); }
 .feed-pages { display: flex; gap: 4px; }
 .feed-pages button { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-full); color: var(--md-on-surface-variant); background: var(--md-surface-container-low); box-shadow: var(--shadow-1); transition: background var(--duration-short), color var(--duration-short); }
 .feed-pages button .material-symbols-rounded { font-size: 20px; }

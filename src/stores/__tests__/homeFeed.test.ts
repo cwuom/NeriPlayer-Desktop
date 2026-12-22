@@ -263,9 +263,9 @@ describe('homeFeed store', () => {
       expect(firstTitle(store, 'top_hot')).toBe('top_hot song')
     })
 
-    it('reports the error after three attempts but tries the private FM only once', async () => {
+    it('reports the error after three attempts', async () => {
       respond = (source) => {
-        if (source === 'top_new' || source === 'private_fm') throw new Error('timeout')
+        if (source === 'top_new') throw new Error('timeout')
         return sectionResponse(source)
       }
       const store = useHomeFeedStore()
@@ -273,9 +273,7 @@ describe('homeFeed store', () => {
       await store.refresh(true, 'u1')
 
       expect(failures('top_new')).toBe(3)
-      expect(failures('private_fm')).toBe(1)
       expect(store.sections.top_new.error).toBe('timeout')
-      expect(store.sections.private_fm.error).toBe('timeout')
     })
 
     it('does not retry risk control or throttling', async () => {

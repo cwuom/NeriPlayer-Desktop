@@ -49,6 +49,7 @@ import UpdateDialog from '@/components/UpdateDialog.vue'
 import SyncUpgradeDialog from '@/components/SyncUpgradeDialog.vue'
 import GraphicsCompatNotice from '@/components/graphics/GraphicsCompatNotice.vue'
 import { useUpdateStore } from '@/stores/update'
+import { useRoamingStore } from '@/stores/roaming'
 import TitleBar from '@/components/TitleBar.vue'
 import i18n, { setLocale } from '@/i18n'
 import { useToastStore } from '@/stores/toast'
@@ -94,6 +95,8 @@ const likedSongs = useLikedSongsStore()
 const route = useRoute()
 const router = useRouter()
 useUpcomingLyricsPrefetch()
+// 漫游要在任何页面、收进托盘再重建后都能接着补歌，不能等首页挂载才创建
+useRoamingStore()
 const trayRestore = preloadedUserData()?.trayRestore
 const isNowPlayingOpen = ref(!!trayRestore?.snapshot.nowPlaying && player.hasPlaybackSession)
 const autoSyncTimers = new AutoSyncTimers(runAutoSync)

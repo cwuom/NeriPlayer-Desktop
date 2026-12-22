@@ -32,8 +32,8 @@ const parser = await load(parserPath, {
 })
 const { NETEASE_HOME_SECTIONS, normalizeHomeSection } = parser
 const neteaseFailure = await load(new URL('../src/modules/search/neteaseFailure.ts', import.meta.url))
-const sources = ['personal_radar', 'radar_playlists', 'daily_recommend', 'private_fm', 'top_soaring', 'personalized_new_songs', 'top_hot', 'top_new', 'personalized', 'daily_resource', 'high_quality', 'hot_playlists', 'acg_playlists']
-const privateSources = ['daily_recommend', 'private_fm', 'daily_resource']
+const sources = ['daily_recommend', 'personal_radar', 'radar_playlists', 'top_soaring', 'personalized_new_songs', 'top_hot', 'top_new', 'personalized', 'daily_resource', 'high_quality', 'hot_playlists', 'acg_playlists']
+const privateSources = ['daily_recommend', 'daily_resource']
 const song = (id = 1, overrides = {}) => ({ id, name: `歌曲 ${id}`, ar: [{ id: 3, name: '甲' }, { id: 4, name: '乙' }], al: { id: 5, name: '专辑', picUrl: 'http://cover.test/song.jpg' }, dt: 123000, ...overrides })
 const playlist = (id = 1, overrides = {}) => ({ id, name: `歌单 ${id}`, picUrl: 'http://cover.test/playlist.jpg', trackCount: 12, ...overrides })
 const rawFor = source => ({ code: 200, result: source === 'radar_playlists' || ['personalized', 'daily_resource', 'high_quality', 'hot_playlists', 'acg_playlists'].includes(source) ? [playlist(1, { name: source })] : [song(1, { name: source })] })
@@ -176,7 +176,7 @@ try {
     assert.equal(JSON.stringify(r.store.sections).includes('旧账号'), false)
     block = false; account = '新账号'
     await r.store.refresh(true, 'nickname|avatar|1')
-    assert.equal(r.calls.length, before + 13); assert.equal(r.store.sections.daily_recommend.songs[0].title, '新账号')
+    assert.equal(r.calls.length, before + sources.length); assert.equal(r.store.sections.daily_recommend.songs[0].title, '新账号')
   }
   {
     const r = await runtime(); await r.store.refresh(false, '')

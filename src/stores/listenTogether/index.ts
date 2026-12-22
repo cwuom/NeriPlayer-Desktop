@@ -33,6 +33,7 @@ import {
   isValidLtRoomId,
 } from './protocol'
 import { trackInfoToLtTrack, ltTrackToTrackInfo, toShareableQueueSnapshot } from './mapper'
+import { isQueueReplacement } from '@/modules/playback/playbackQueue'
 import { trustedInboundStreamUrls } from '@/modules/playback/streamTrust'
 import { queueReferences, applyListenTogetherQueueMutation } from './queue'
 import { acceptRoomState, resolveExpectedPosition, resolvePositionSync, resolveSoftSyncRecheckAction, SOFT_SYNC_RECHECK_INTERVAL_MS, updateServerClockOffset } from './playbackSync'
@@ -990,6 +991,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
       ...ltTrackToTrackInfo(track, preferredStreamQuality(track.channelId)),
       playlistKey: JSON.stringify(references[index]),
     }))
+    if (isQueueReplacement(player.queue, tracks)) player.queueEpoch++
     player.queue.splice(0, player.queue.length, ...tracks)
     player.queueIndex = currentIndex >= 0 && currentIndex < tracks.length ? currentIndex : -1
     session.lastReportedQueueKeys = queue.map(track => track.stableKey)

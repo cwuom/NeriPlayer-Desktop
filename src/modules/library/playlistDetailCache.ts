@@ -64,9 +64,9 @@ export async function saveCachedPlaylistDetail(key: string, value: PlaylistDetai
   })
 }
 
-// 网易云私人雷达歌单因人而异：按账号区分缓存（对齐 Android NeteaseRadarCacheContext），
+// 网易云私人雷达和雷达歌单因人而异：按账号区分缓存（对齐 Android NeteaseRadarCacheContext），
 // 切换账号后不会先看到上一个账号的雷达
-const NETEASE_RADAR_PLAYLIST_IDS = new Set(['5320167908', '5362359247', '5300458264', '5327906368', '5341776086'])
+const NETEASE_RADAR_PLAYLIST_IDS = new Set(['3136952023', '5320167908', '5362359247', '5300458264', '5327906368', '5341776086'])
 
 function shortHash(value: string): string {
   let hash = 0x811c9dc5
@@ -82,10 +82,25 @@ export function accountCacheScope(account?: string | null): string {
   return account ? `account-${shortHash(account)}` : 'public'
 }
 
-export function playlistDetailCacheKey(kind: string, id: string | number, account?: string | null): string {
-  const key = `${kind}:${id}`
-  if (kind !== 'netease-playlist' || !NETEASE_RADAR_PLAYLIST_IDS.has(String(id))) return key
-  return `${key}:${accountCacheScope(account)}`
+export function playlistDetailCacheKey(kind: string, id: string | number): string {
+  return `${kind}:${id}`
+}
+
+/**
+ * 网易云歌单详情的缓存键。雷达歌单按账号 ID 区分：昵称可能重名，不能用来认账号。
+ * 分不清是哪个账号时返回 null，这次既不读也不写缓存：已登录却还没取到账号 ID，或者登录状态还没确认，
+ * 后者界面上显示未登录，请求用的却可能是已登录的会话。
+ * uid、guest 两段是新起的：旧版按昵称区分，没有昵称时也存进 public，那些缓存分不清归谁，不能再读
+ */
+export function neteasePlaylistCacheKey(
+  id: string | number,
+  account: { loggedIn: boolean; accountId: string | null },
+  statusConfirmed: boolean,
+): string | null {
+  const key = playlistDetailCacheKey('netease-playlist', id)
+  if (!NETEASE_RADAR_PLAYLIST_IDS.has(String(id))) return key
+  if (!account.loggedIn) return statusConfirmed ? `${key}:guest` : null
+  return account.accountId ? `${key}:uid-${shortHash(account.accountId)}` : null
 }
 
 export async function readPlaylistDetailCache<T extends PlaylistDetailCacheValue>(key: string): Promise<T | null> {

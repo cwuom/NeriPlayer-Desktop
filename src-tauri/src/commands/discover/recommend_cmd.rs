@@ -20,12 +20,41 @@ use tauri::State;
 #[tauri::command]
 pub async fn get_netease_home_section(
     source: String,
+    limit: Option<u32>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
     state
         .netease()
-        .get_home_section(&source, state.bypasses_system_proxy())
+        .get_home_section(&source, limit, state.bypasses_system_proxy())
         .await
+}
+
+/// 私人漫游的下一批歌
+#[tauri::command]
+pub async fn get_netease_roaming_songs(
+    mode: String,
+    sub_mode: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    state
+        .netease()
+        .get_roaming_songs(&mode, sub_mode.as_deref())
+        .await
+}
+
+/// 历史日推可选的日期（黑胶会员功能）
+#[tauri::command]
+pub async fn get_netease_daily_history_dates(state: State<'_, AppState>) -> AppResult<Value> {
+    state.netease().get_daily_history_dates().await
+}
+
+/// 某一天的历史日推
+#[tauri::command]
+pub async fn get_netease_daily_history_songs(
+    date: String,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    state.netease().get_daily_history_songs(&date).await
 }
 
 /// 获取网易云个性化推荐歌单（需登录）

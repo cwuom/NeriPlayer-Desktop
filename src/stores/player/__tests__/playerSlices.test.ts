@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { createPauseGuard } from '@/stores/player/pauseGuard'
-import { createShuffleOrder } from '@/stores/player/queueEditing'
+import { createQueueEditing, createShuffleOrder, type QueueEditingContext } from '@/stores/player/queueEditing'
 import { createSleepTimer } from '@/stores/player/sleepTimer'
 import type { TrackInfo } from '@/types/track'
 
-vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: vi.fn() }))
+vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: vi.fn(() => ({ reportQueueReorder() {} })) }))
 
 function track(id: string): TrackInfo {
   return { id, title: id, artist: 'artist', album: '', durationMs: 180_000, coverUrl: '', audioUrl: '' }
@@ -88,6 +88,39 @@ describe('createShuffleOrder', () => {
     expect(state.shuffleBag.value).toEqual([0, 2])
     expect(state.shuffleHistory.value).toEqual([])
     expect(state.shuffleFuture.value).toEqual([2])
+  })
+})
+
+describe('createQueueEditing', () => {
+  function editing() {
+    const queueEpoch = ref(0)
+    const context = {
+      queue: ref(['a', 'b', 'c'].map(track)), queueEpoch, queueIndex: ref(0), currentTrack: ref(track('a')),
+      queueSelectionNeedsPlayback: ref(false), nextQueueOffset: ref(1), repeatMode: ref('off'), shuffleEnabled: ref(false),
+      shuffleBag: ref([]), shuffleHistory: ref([]), shuffleFuture: ref([]),
+      play: async () => {}, pause: async () => {}, savePlayerState() {}, maybePrefetchNext() {},
+      blockedByListenTogether: () => false, blocksLocalSongInRoom: () => false,
+      rebuildShuffleBag() {}, shiftShuffleIndicesForRemove() {}, toggleShuffle: async () => {},
+    } as unknown as QueueEditingContext
+    return { ...createQueueEditing(context), queue: context.queue, queueEpoch }
+  }
+
+  it('gives the queue a new number only when a whole list takes over', () => {
+    const { playAll, shufflePlay, clearQueue, addToQueueEnd, moveQueueItem, removeFromQueue, queue, queueEpoch } = editing()
+    addToQueueEnd(track('d'))
+    moveQueueItem(0, 2)
+    removeFromQueue(1)
+    expect(queueEpoch.value).toBe(0)
+
+    // 重新播放同一个列表也算换过
+    playAll([...queue.value])
+    expect(queueEpoch.value).toBe(1)
+    shufflePlay([track('x'), track('y')])
+    expect(queueEpoch.value).toBe(2)
+    playAll([])
+    expect(queueEpoch.value).toBe(2)
+    clearQueue()
+    expect(queueEpoch.value).toBe(3)
   })
 })
 

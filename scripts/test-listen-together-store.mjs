@@ -106,7 +106,8 @@ for (const specifier of new Set([indexSource, ...Object.values(storeSliceSources
 }
 const protocol = helperDependencies['./protocol']
 const mapper = helperDependencies['./mapper']
-const { resolvePlaybackQueueStartIndex } = await loadHelper(new URL('../../modules/playback/playbackQueue.ts', sourceRoot))
+const playbackQueue = await loadHelper(new URL('../../modules/playback/playbackQueue.ts', sourceRoot))
+const { resolvePlaybackQueueStartIndex } = playbackQueue
 const { buildPersistedPlaybackQueue, restorePersistedPlaybackQueue } = await loadHelper(new URL('../../modules/playback/playerState.ts', sourceRoot))
 
 async function flush() {
@@ -207,7 +208,7 @@ async function harness(options = {}) {
   const markSource = source => commandSource.markCommandSource(source ?? 'local')
   const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
   const player = vue.reactive({
-    queue: [], queueIndex: -1, currentTrack: null, hasPlaybackSession: false, isPlaying: false, isLoadingAudio: false,
+    queue: [], queueEpoch: 0, queueIndex: -1, currentTrack: null, hasPlaybackSession: false, isPlaying: false, isLoadingAudio: false,
     positionMs: 0, repeatMode: 'off', shuffleEnabled: false,
     lastCommandSource, lastCommandSequence,
     lastSeekCommand,
@@ -294,6 +295,7 @@ async function harness(options = {}) {
     '@/stores/toast': { useToastStore: () => ({ error: message => toasts.push(message), show: message => notices.push(message), success() {} }) },
     '@/i18n': { default: { global: { t: key => key } } },
     '@/utils/logger': { createLogger: () => Object.fromEntries(['debug', 'warn', 'error'].map(level => [level, (...args) => logs.push({ level, args })])) },
+    '@/modules/playback/playbackQueue': playbackQueue,
     '@/modules/playback/streamTrust': await loadHelper(new URL('../../modules/playback/streamTrust.ts', sourceRoot)),
     ...helperDependencies,
     timers, storage: { getItem: () => '11111111-1111-4111-8111-111111111111', setItem() {} },
@@ -373,6 +375,17 @@ await test('welcome applies playback and accepts position supplements without re
   await h.message({ type: 'room_state_updated', state: room([wireTrack(2)], { roomId: 'DEF234', version: 8 }) })
   assert.equal(h.playback.length, count)
   assert.equal(h.store.roomState.value.version, 5)
+})
+
+await test('a room queue that takes over is told apart from edits to the current one', async h => {
+  h.player.queue = [{ id: 'netease:91' }, { id: 'netease:92' }]
+  await h.join()
+  await h.message({ type: 'welcome', state: room([wireTrack(1), wireTrack(2)], { version: 5 }), role: 'listener' })
+  const epoch = h.player.queueEpoch
+  assert.ok(epoch > 0)
+  await h.message({ type: 'room_state_updated', state: room([wireTrack(1), wireTrack(2), wireTrack(3)], { version: 6 }) })
+  assert.equal(h.player.queue.length, 3)
+  assert.equal(h.player.queueEpoch, epoch)
 })
 
 await test('late WebSocket messages and disconnects cannot override a newer connection', async h => {
