@@ -98,6 +98,8 @@
   /* 播放页里浮在歌词和流光上的面板：不透明的深色，带一点封面主题色。
      半透明加背景模糊在 WebKit 上盖不住发光的歌词，字会从面板里透出来 */
   --np-panel: color-mix(in oklab, var(--md-primary, #d0bcff) 10%, #27272c);
+  /* 深色面板上的强调色：浅色主题的主题色偏深，要提亮才看得清 */
+  --np-accent: color-mix(in oklab, var(--md-primary, #d0bcff) 45%, white);
 
   --duration-short: 150ms;
   --duration-medium: 300ms;

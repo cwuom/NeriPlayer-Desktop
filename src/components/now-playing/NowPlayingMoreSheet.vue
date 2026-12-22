@@ -34,6 +34,7 @@ import { useNowPlayingSheetContext } from './sheetContext'
 import { useCurrentTrackDownload } from './useCurrentTrackDownload'
 import { useLyricOffsetControls } from './useLyricOffsetControls'
 import { useLyricsEditing } from './useLyricsEditing'
+import { useSheetResize } from './sheet/useSheetResize'
 import { useTrackInfoEditing } from './useTrackInfoEditing'
 import { useTrackNavigation } from './useTrackNavigation'
 import { useArtistDislike } from './sheet/useArtistDislike'
@@ -70,26 +71,14 @@ function scrollSheetToTop() {
 }
 
 // 进出子视图时菜单从原来的大小长到新的大小；宽度跟着正在显示的内容走，旧内容离场途中不会突然变宽
-const RESIZE_MS = 340
+const { beforeSwitch: measureSheet, afterSwitch, touched: onSheetTouched } = useSheetResize(sheetRef)
 const settledView = ref(moreSheetView.value)
 watch(showMoreSheet, open => { if (open) void nextTick(() => { settledView.value = moreSheetView.value }) })
-let previousSize: { width: number; height: number } | null = null
 
-function measureSheet() {
-  const sheet = sheetRef.value
-  previousSize = sheet && { width: sheet.offsetWidth, height: sheet.offsetHeight }
-}
-
-async function growSheet() {
-  const sheet = sheetRef.value
-  const from = previousSize
+async function growSheet(content: Element) {
   settledView.value = moreSheetView.value
   await nextTick()
-  if (!sheet || !from || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  sheet.animate([
-    { width: `${from.width}px`, height: `${from.height}px`, overflow: 'hidden' },
-    { width: `${sheet.offsetWidth}px`, height: `${sheet.offsetHeight}px`, overflow: 'hidden' },
-  ], { duration: RESIZE_MS, easing: getComputedStyle(sheet).getPropertyValue('--spring-soft').trim() || 'ease-out' })
+  afterSwitch(content as HTMLElement)
 }
 
 function onMoreOverlayClick() {
@@ -235,6 +224,8 @@ async function switchQuality(key: string) {
         :aria-label="t('player.more_options')"
         :class="{ 'np-more-sheet--nudge': sheetNudge, 'np-more-sheet--menu': settledView === 'main', 'np-more-sheet--wide': PERSISTENT_SHEET_VIEWS.has(settledView) }"
         @click.stop
+        @pointerdown.capture="onSheetTouched"
+        @keydown.capture="onSheetTouched"
         @animationend.self="sheetNudge = false"
       >
         <button

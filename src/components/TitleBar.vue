@@ -469,7 +469,7 @@ onUnmounted(() => {
   font-size: var(--fs-10);
   font-weight: 600;
   color: inherit;
-  opacity: 0.45;
+  opacity: 0.6;
   text-transform: uppercase;
   letter-spacing: 1.2px;
   line-height: 1.2;

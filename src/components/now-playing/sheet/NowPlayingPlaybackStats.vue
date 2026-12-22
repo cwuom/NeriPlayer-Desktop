@@ -11,6 +11,7 @@ import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import MoodGlyph from '@/components/stats/MoodGlyph.vue'
 import { useStatsFormat } from '@/components/stats/useStatsFormat'
+import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useNowPlayingSheetContext } from '../sheetContext'
 
 const log = createLogger('now-playing')
@@ -24,20 +25,24 @@ const { goBackToMain } = useNowPlayingSheetContext()
 const status = shallowRef<'loading' | 'ready' | 'empty' | 'failed'>('loading')
 const stat = shallowRef<TrackStat | null>(null)
 const mood = shallowRef<TrackMood | null>(null)
+// 读取通常只要几毫秒，「加载中」闪一下反而像卡了；慢了才显示
+const showLoading = useDelayedFlag(computed(() => status.value === 'loading'), 250)
 // 快速切歌时旧请求晚回来，按序号丢弃，不把上一首的统计显示到新歌上
 let requestToken = 0
 
 async function load() {
   const track = player.currentTrack
   const token = ++requestToken
-  // 读取通常只要几毫秒，切歌时不清空，免得面板先塌一下再撑开
+  // 切歌时不清空，免得面板先塌一下再撑开
   if (!stat.value) status.value = 'loading'
   try {
     const found = track ? await stats.trackTotal(track) : null
+    // 情绪和次数一起出现，面板不用长两次
+    const foundMood = found && token === requestToken ? await findMood(found.identityKey) : null
     if (token !== requestToken) return
     stat.value = found
+    mood.value = foundMood
     status.value = found ? 'ready' : 'empty'
-    if (found) await loadMood(found.identityKey, token)
   } catch (error) {
     if (token !== requestToken) return
     log.warn('track stats load failed:', summarizeLogError(error))
@@ -46,21 +51,18 @@ async function load() {
   }
 }
 
-async function loadMood(identityKey: string, token: number) {
-  if (!settings.trackMoodEnabled) return
+/** 情绪只是补充，读不到不影响其余统计 */
+async function findMood(identityKey: string): Promise<TrackMood | null> {
+  if (!settings.trackMoodEnabled) return null
   try {
-    const found = await fetchTrackMoods([identityKey], settings.trackInsightSource)
-    if (token === requestToken) mood.value = found[identityKey] ?? null
+    return (await fetchTrackMoods([identityKey], settings.trackInsightSource))[identityKey] ?? null
   } catch (error) {
-    // 情绪只是补充，读不到不影响次数和时长
     log.warn('track mood load failed:', summarizeLogError(error))
+    return stat.value?.identityKey === identityKey ? mood.value : null
   }
 }
 
-watch(() => player.currentTrack && `${player.currentTrack.source}:${player.currentTrack.id}`, () => {
-  mood.value = null
-  void load()
-}, { immediate: true })
+watch(() => player.currentTrack && `${player.currentTrack.source}:${player.currentTrack.id}`, () => { void load() }, { immediate: true })
 // 第一次听的歌切过来时还没有记录，要等这一段收听入库才有
 watch(() => stats.recorded, () => { void load() })
 onBeforeUnmount(() => { requestToken += 1 })
@@ -80,7 +82,7 @@ const moodSources = computed(() => {
     <h4 class="np-more-title">{{ t('stats.title') }}</h4>
   </div>
 
-  <div v-if="status === 'loading'" class="np-more-status" role="status">{{ t('common.loading') }}</div>
+  <div v-if="status === 'loading'" class="np-more-status" role="status">{{ showLoading ? t('common.loading') : '' }}</div>
   <div v-else-if="status === 'empty'" class="np-more-status">{{ t('stats.empty') }}</div>
   <div v-else-if="status === 'failed'" class="np-more-status">
     <span>{{ t('player.load_failed') }}</span>

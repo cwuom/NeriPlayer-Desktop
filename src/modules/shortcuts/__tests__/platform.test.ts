@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isEditableTarget } from '@/modules/shortcuts/platform'
+import { isEditableTarget, ownsKey } from '@/modules/shortcuts/platform'
 
 interface FakeNavigator {
   platform: string
@@ -98,6 +98,13 @@ describe('isEditableTarget', () => {
     for (const type of ['text', 'search', 'number', 'email', 'password', 'range']) {
       expect(isEditableTarget(input(type)), type).toBe(true)
     }
+  })
+
+  it('leaves a focused slider only the keys that move it', () => {
+    for (const key of ['ArrowLeft', 'ArrowUp', 'Home', 'PageDown']) expect(ownsKey(input('range'), key), key).toBe(true)
+    for (const key of [' ', 'm', 'MediaPlayPause']) expect(ownsKey(input('range'), key), key).toBe(false)
+    expect(ownsKey(input('text'), ' ')).toBe(true)
+    expect(ownsKey(document.createElement('div'), 'ArrowLeft')).toBe(false)
   })
 
   it('does not treat button-like inputs as editable', () => {

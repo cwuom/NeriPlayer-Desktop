@@ -1,3 +1,5 @@
+@use '@/styles/np-panel.scss' as np;
+
 /* 「更多」菜单从按钮那一角弹出来，收回时更快 */
 .more-sheet-enter-active {
   transition: opacity 140ms ease-out;
@@ -42,15 +44,12 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  background: var(--np-panel);
   border-radius: 20px;
   padding: 18px;
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 64px rgb(0 0 0 / 0.42), 0 4px 14px rgb(0 0 0 / 0.2);
   /* 从「⋮」按钮那一角长出来 */
   transform-origin: calc(100% - 20px) 0;
-  /* 面板恒为深色玻璃, 文字不能继承浅色主题的全局黑字；主题色在浅色主题里偏深，也要提亮 */
-  color: rgba(255,255,255,0.9);
-  --np-more-accent: color-mix(in oklab, var(--md-primary, #d0bcff) 45%, white);
+  @include np.panel;
 
   &::-webkit-scrollbar { width: 0; height: 0; display: none; }
 }
@@ -155,7 +154,7 @@
 .np-more-list-check {
   margin-left: auto;
   font-size: 20px;
-  color: var(--np-more-accent);
+  color: var(--np-accent);
 }
 
 // Android 风格列表项
@@ -184,7 +183,7 @@
     }
     > .material-symbols-rounded:first-child {
       background: color-mix(in srgb, var(--md-primary, #D0BCFF) 26%, transparent);
-      color: var(--np-more-accent);
+      color: var(--np-accent);
     }
   }
 
@@ -379,7 +378,7 @@
 
 // 这首歌单独调过偏移时用主色标出
 .np-more-list-desc--custom {
-  color: var(--np-more-accent);
+  color: var(--np-accent);
 }
 
 .np-more-text-btn {
@@ -389,7 +388,7 @@
   margin-top: 4px;
   padding: 6px 14px;
   border-radius: var(--radius-full, 999px);
-  color: var(--np-more-accent);
+  color: var(--np-accent);
   background: rgba(255,255,255,0.06);
   font-size: var(--fs-13);
   font-weight: 600;
@@ -494,7 +493,7 @@
   transition: border-color 0.15s;
 
   &:focus { border-color: rgba(255,255,255,0.3); }
-  &::placeholder { color: rgba(255,255,255,0.3); }
+  &::placeholder { color: rgba(255,255,255,0.5); }
 }
 
 .np-more-search-btn {
@@ -515,7 +514,7 @@
 
 .np-more-status {
   text-align: center;
-  color: rgba(255,255,255,0.35);
+  color: var(--md-on-surface-variant);
   font-size: var(--fs-13);
   padding: 16px 0;
 }
@@ -604,7 +603,7 @@
 .np-more-search-source {
   font-size: var(--fs-10);
   font-weight: 600;
-  color: rgba(255,255,255,0.3);
+  color: var(--md-on-surface-variant);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   flex-shrink: 0;
@@ -890,7 +889,7 @@
   transition: border-color 0.15s;
 
   &:focus { border-color: rgba(255,255,255,0.3); }
-  &::placeholder { color: rgba(255,255,255,0.2); }
+  &::placeholder { color: rgba(255,255,255,0.5); }
   &::-webkit-scrollbar { width: 4px; }
   &::-webkit-scrollbar-thumb {
     background: rgba(255,255,255,0.12);
@@ -915,7 +914,7 @@
   &:hover { background: rgba(255,255,255,0.06); }
 
   &.active {
-    color: var(--md-primary-container, #E8DEF8);
+    color: var(--np-accent);
     font-weight: 600;
   }
 }

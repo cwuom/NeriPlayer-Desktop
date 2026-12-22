@@ -898,6 +898,8 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
 </template>
 
 <style scoped lang="scss">
+@use '@/styles/np-panel.scss' as np;
+
 .lyrics-view {
   // 页面缩放会缩小 CSS 视口，补回比例以让歌词跟随整页一起缩放
   --amll-lp-font-size: calc(max(5vh * var(--app-ui-scale, 1), 2.5vw * var(--app-ui-scale, 1), 12px) * var(--lyric-font-scale, 1));
@@ -920,12 +922,12 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 999px;
-  background: var(--np-panel);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
   opacity: 0;
   pointer-events: none;
   transform: translate(-50%, 6px);
   transition: opacity 180ms ease, transform 180ms ease;
+  @include np.panel;
 }
 
 .translation-notice {

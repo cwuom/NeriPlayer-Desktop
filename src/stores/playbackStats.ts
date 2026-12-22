@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
@@ -56,7 +56,8 @@ function emptySummary(period: StatsPeriod): StatsSummary {
 }
 
 export const usePlaybackStatsStore = defineStore('playbackStats', () => {
-  const summaries = ref<Record<StatsPeriod, StatsSummary>>({
+  // 五个时间范围合起来有几千条记录，每次都整份替换：不做深层响应式，否则排序、汇总每读一个字段都要过一层代理
+  const summaries = shallowRef<Record<StatsPeriod, StatsSummary>>({
     day: emptySummary('day'),
     week: emptySummary('week'),
     month: emptySummary('month'),

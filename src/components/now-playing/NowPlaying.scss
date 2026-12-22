@@ -1,3 +1,5 @@
+@use '@/styles/np-panel.scss' as np;
+
 .now-playing {
   position: fixed;
   inset: 0;
@@ -1325,12 +1327,11 @@
   overflow: hidden;
   isolation: isolate;
   border-radius: 18px;
-  background: var(--np-panel);
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.08),
     0 18px 48px rgba(0, 0, 0, 0.45),
     0 2px 8px rgba(0, 0, 0, 0.22);
-  color: rgba(255, 255, 255, 0.92);
+  @include np.panel;
 }
 
 /* 顶部一道极淡的高光，让玻璃有厚度而不染色 */

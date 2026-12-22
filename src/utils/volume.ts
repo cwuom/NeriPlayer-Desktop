@@ -16,3 +16,19 @@ export function wheelAdjustedVolume(current: number, deltaY: number): number {
   const next = current + (deltaY < 0 ? VOLUME_WHEEL_STEP : -VOLUME_WHEEL_STEP)
   return Math.round(Math.max(0, Math.min(1, next)) * 100) / 100
 }
+
+/**
+ * 绑在音量滑块的 pointerdown 上：松开后交还焦点。
+ * 焦点留在滑块上时，方向键会继续调音量而不是快进，音量条收起后更看不出原因；键盘移过来的焦点不受影响
+ */
+export function blurAfterDrag(event: PointerEvent) {
+  const slider = event.currentTarget
+  if (!(slider instanceof HTMLElement)) return
+  const release = () => {
+    window.removeEventListener('pointerup', release, true)
+    window.removeEventListener('pointercancel', release, true)
+    slider.blur()
+  }
+  window.addEventListener('pointerup', release, true)
+  window.addEventListener('pointercancel', release, true)
+}

@@ -49,6 +49,12 @@ describe('track moods store', () => {
     await flushPromises()
     expect(calls('backfill_track_moods')).toHaveLength(1)
 
+    // 只是名次变了：情绪还是那些，不重新读
+    const reads = calls('get_track_moods').length
+    store.show(['c', 'a', 'b'])
+    await flushPromises()
+    expect(calls('get_track_moods')).toHaveLength(reads)
+
     store.hide()
     await flushPromises()
     store.show(['a'])

@@ -28,6 +28,7 @@ import StatsMood from '@/components/stats/StatsMood.vue'
 import StatsRangeCompare from '@/components/stats/StatsRangeCompare.vue'
 import StatsTrackList from '@/components/stats/StatsTrackList.vue'
 import { useStatTrackPlayback } from '@/components/stats/useStatTrackPlayback'
+import { useIncrementalList } from '@/composables/useIncrementalList'
 import { useToastStore } from '@/stores/toast'
 import { useTrackMoodsStore } from '@/stores/trackMoods'
 
@@ -59,6 +60,11 @@ const hourlyRhythm = computed(() => buildHourlyRhythm(summary.value.hourListenMs
 const moodListening = computed(() => summarizeMoodListening(summary.value.items, trackMoods.moods, MOOD_TRACKS))
 const mostPlayed = computed(() => sortStatTracks(summary.value.items, 'play_count').slice(0, TOP_CHART_SIZE))
 const rankedTracks = computed(() => sortStatTracks(summary.value.items, sortMode.value))
+// 听过的歌常有上千首，一次画完会停顿几百毫秒：先画一屏多，滚动到底再加
+const { visibleItems: visibleTracks, onScroll } = useIncrementalList(
+  () => rankedTracks.value,
+  () => `${view.value}:${stats.activePeriod}:${sortMode.value}`,
+)
 const rankedTop = computed(() => rankedTracks.value.slice(0, TOP_CHART_SIZE))
 
 const periodOptions = computed(() => STATS_PERIODS.map(period => ({ value: period, label: t(`stats.period_${period}`) })))
@@ -116,7 +122,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="rootRef" class="detail-view stats-view">
+  <div ref="rootRef" class="detail-view stats-view" @scroll.passive="onScroll">
     <header class="detail-header" data-tauri-drag-region>
       <button type="button" class="back-btn" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
@@ -245,7 +251,7 @@ onUnmounted(() => {
             <SegmentedControl v-model="sortMode" :options="sortOptions" :label="t('stats.sort_label')" />
           </div>
           <StatsTrackList
-            :items="rankedTracks"
+            :items="visibleTracks"
             :mode="sortMode"
             :moods="trackMoods.moods"
             :starting-key="startingIdentity"

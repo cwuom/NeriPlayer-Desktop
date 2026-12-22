@@ -17,7 +17,7 @@ import {
   type ShortcutActionId,
   type ShortcutBindings,
 } from './bindings'
-import { hasNativeMouseHook, isEditableTarget } from './platform'
+import { hasNativeMouseHook, isEditableTarget, ownsKey } from './platform'
 import { shortcutRecording } from './recording'
 
 export interface ShortcutActions {
@@ -85,7 +85,7 @@ export function installGlobalShortcuts(
       return
     }
 
-    if (isEditableTarget(event.target)) return
+    if (ownsKey(event.target, event.key)) return
     const combo = comboFromEvent(event)
     if (!combo) return
     const id = actionForCombo(effectiveShortcuts(bindings(), 'local'), combo)

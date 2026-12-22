@@ -262,6 +262,8 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return exploreSearch(args)
     case 'get_netease_home_section':
       return homeSection(args)
+    case 'get_netease_sync_playlists':
+      return neteasePlaylists(24).map(({ id, name, trackCount }) => ({ id, name, trackCount }))
     case 'get_netease_playlist_detail':
       return neteasePlaylistDetail(Number(args?.playlistId))
     case 'get_netease_daily_history_dates':

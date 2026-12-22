@@ -4,6 +4,9 @@ import * as vue from 'vue'
 import { compileStyleAsync, compileTemplate, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
 
+const sourceRoot = new URL('../src/', import.meta.url)
+const sassOptions = { importers: [{ findFileUrl: url => (url.startsWith('@/') ? new URL(url.slice(2), sourceRoot) : null) }] }
+
 async function volumeSlider(component, className) {
   const source = await readFile(new URL(`../src/components/${component}.vue`, import.meta.url), 'utf8')
   const descriptor = parse(source).descriptor
@@ -69,7 +72,7 @@ for (const [component, className, orientation] of [['NowPlaying', 'volume-slider
       : style.content
     const compiled = await compileStyleAsync({
       source: styleSource, filename: `${component}.vue`, id: 'volume-controls-test',
-      preprocessLang: style.lang,
+      preprocessLang: style.lang, preprocessOptions: sassOptions,
     })
     assert.deepEqual(compiled.errors, [])
     let transform = 'none'
@@ -91,6 +94,25 @@ for (const [component, className, orientation] of [['NowPlaying', 'volume-slider
     assert.ok(maximum.y < minimum.y, 'increasing the native range value must move the thumb upward')
   })
 }
+
+// 音量条抽出时时间让位，收回时时间回来：两处条件不一致，时间就会一直藏着，或者和音量条叠在一起
+await test('MiniPlayer hides the time exactly while the volume drawer is out', async () => {
+  const [style] = (await volumeSlider('MiniPlayer', 'mp-volume-slider')).descriptor.styles
+  const compiled = await compileStyleAsync({
+    source: style.content, filename: 'MiniPlayer.vue', id: 'volume-controls-test',
+    preprocessLang: style.lang, preprocessOptions: sassOptions,
+  })
+  const states = matches => {
+    const found = new Set()
+    compiled.rawResult.root.walkRules(rule => {
+      if (matches(rule)) for (const [state] of rule.selector.matchAll(/:(?:hover|active|focus[a-z-]*)/g)) found.add(state)
+    })
+    return [...found].sort()
+  }
+  const hidden = states(rule => /\.mp-time$/.test(rule.selector) && rule.nodes.some(node => node.prop === 'opacity' && node.value === '0'))
+  assert.deepEqual(hidden, [':active', ':focus-visible', ':hover'])
+  assert.deepEqual(states(rule => /^\.mp-volume:is\(.*\)$/.test(rule.selector)), hidden)
+})
 
 await test('MiniPlayer fills the track from mute to the current volume', async () => {
   const slider = await volumeSlider('MiniPlayer', 'mp-volume-slider')
