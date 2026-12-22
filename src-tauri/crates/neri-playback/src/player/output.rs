@@ -436,6 +436,21 @@ pub(super) fn shared_buffer_ms(via_sound_server: bool) -> Option<u32> {
     }
 }
 
+/// cpal 在 ALSA 上给固定大小的缓冲划分的周期数
+const ALSA_PERIODS_PER_BUFFER: u32 = 4;
+
+/// 指定缓冲时长对应的帧数。cpal 在 ALSA 上把周期设为缓冲的 1/4（向下取整），再要求缓冲正好等于
+/// 请求值；声音服务器的 ALSA 插件只接受整数个周期，除不尽就报 EINVAL。22050 Hz 的 200 ms 是
+/// 4410 帧，每次开流都先失败一次再退回默认缓冲（#175），所以 Linux 上取成 4 的倍数
+fn shared_buffer_frames(sample_rate: u32, ms: u32) -> u32 {
+    let frames = sample_rate.max(1) * ms / 1_000;
+    if cfg!(target_os = "linux") {
+        frames - frames % ALSA_PERIODS_PER_BUFFER
+    } else {
+        frames
+    }
+}
+
 /// 共享流的实际参数：会话采样率，按平台和输出路径再要一块更大的设备缓冲
 pub(super) fn shared_stream_config(
     base: &StreamConfig,
@@ -443,7 +458,7 @@ pub(super) fn shared_stream_config(
     via_sound_server: bool,
 ) -> StreamConfig {
     let buffer_size = match shared_buffer_ms(via_sound_server) {
-        Some(ms) => cpal::BufferSize::Fixed(sample_rate.max(1) * ms / 1_000),
+        Some(ms) => cpal::BufferSize::Fixed(shared_buffer_frames(sample_rate, ms)),
         None => base.buffer_size,
     };
     StreamConfig {
