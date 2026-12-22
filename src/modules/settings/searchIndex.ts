@@ -36,6 +36,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'appearance', title: 'settings.theme_mode', keywords: ['深色', '夜间', '黑色', '浅色', '主题', 'dark', 'light', 'night', 'theme'] },
   { section: 'appearance', title: 'settings.ui_scale', desc: 'settings.ui_scale_desc', keywords: ['缩放', '高分屏', '4K', 'HiDPI', 'DPI', 'zoom', 'scale', 'scaling', 'size'] },
   { section: 'appearance', title: 'settings.accent_color', desc: 'settings.accent_color_desc', keywords: ['主题色', '取色', '封面取色', '配色', '颜色', 'theme color', 'color'] },
+  { section: 'appearance', title: 'settings.app_icon', keywords: ['图标', '圖示', '程序坞', '任务栏', '托盘', 'logo', 'icon', 'dock', 'taskbar', 'アイコン'] },
   { section: 'appearance', title: 'settings.app_font', desc: 'settings.app_font_desc', keywords: ['字体', '界面字体', 'font', 'typeface', 'family'] },
   { section: 'lyrics', title: 'settings.lyric_font', desc: 'settings.lyric_font_desc', keywords: ['歌词字体', 'font', 'lyrics', 'typeface', 'family'] },
   { section: 'appearance', title: 'settings.background_tint', desc: 'settings.background_tint_desc', keywords: ['底色', '灰色', '纯黑', '颜色', 'tint', 'color'] },

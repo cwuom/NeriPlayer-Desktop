@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, shallowRef, watch, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { createLogger } from '@/utils/logger'
+import { DEFAULT_APP_ICON, normalizeAppIcon, type AppIcon } from '@/modules/settings/appIcon'
 import { normalizeDesktopLyricsStyle, sanitizeFontFamily, type DesktopLyricsStyle } from '@/modules/desktopLyrics/style'
 import { normalizeShortcutBindings, type ShortcutBindings } from '@/modules/shortcuts/bindings'
 import { migrateLegacyAudioEffects, normalizeAudioEffectsSettings, type AudioEffectsSettings } from '@/modules/audioEffects/model'
@@ -40,6 +41,7 @@ export interface AppSettings {
   backgroundTint: string
   /** 背景偏色强度 0–100 */
   backgroundTintStrength: number
+  appIcon: AppIcon
   appFontFamily: string
   lyricFontFamily: string
   locale: string
@@ -247,6 +249,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   textScale: TEXT_SCALE_DEFAULT,
   backgroundTint: BACKGROUND_TINT_DEFAULT,
   backgroundTintStrength: BACKGROUND_TINT_STRENGTH_DEFAULT,
+  appIcon: DEFAULT_APP_ICON,
   appFontFamily: '',
   lyricFontFamily: '',
   locale: detectLocale(),
@@ -379,6 +382,7 @@ const LEGACY_KEYS: Partial<Record<SettingKey, string>> = {
   darkMode: 'dark_mode',
   themeColor: 'theme_color',
   uiScale: 'ui_scale',
+  appIcon: 'app_icon',
   appFontFamily: 'app_font_family',
   lyricFontFamily: 'lyric_font_family',
   defaultScreen: 'default_screen',
@@ -556,6 +560,7 @@ function normalizeSnapshot(input: unknown): AppSettings {
   result.textScale = normalizeTextScale(result.textScale)
   result.backgroundTint = normalizeBackgroundTint(result.backgroundTint)
   result.backgroundTintStrength = clampTintStrength(result.backgroundTintStrength)
+  result.appIcon = normalizeAppIcon(result.appIcon)
   result.appFontFamily = sanitizeFontFamily(result.appFontFamily)
   result.lyricFontFamily = sanitizeFontFamily(result.lyricFontFamily)
   if (!['disc', 'card'].includes(result.coverStyle)) result.coverStyle = DEFAULT_SETTINGS.coverStyle
@@ -739,6 +744,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const textScale = ref(initial.textScale)
   const backgroundTint = ref(initial.backgroundTint)
   const backgroundTintStrength = ref(initial.backgroundTintStrength)
+  const appIcon = ref(initial.appIcon)
   const appFontFamily = ref(initial.appFontFamily)
   const lyricFontFamily = ref(initial.lyricFontFamily)
   const locale = ref(initial.locale)
@@ -867,7 +873,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const globalShortcutsEnabled = ref(initial.globalShortcutsEnabled)
 
   const settingRefs: SettingRefs = {
-    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, defaultScreen, libraryTabOrder, homeLayout, closeToTray, lightweightMode, autostartToTray, showCoverBadge,
+    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appIcon, appFontFamily, lyricFontFamily, locale, defaultScreen, libraryTabOrder, homeLayout, closeToTray, lightweightMode, autostartToTray, showCoverBadge,
     showNowPlayingTitle, showToolbarDock, showQualitySwitch, showAudioCodec,
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
@@ -1007,7 +1013,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   return {
     isHydrated, hydrate, snapshot, applySnapshot, persistNow, savedSnapshot,
-    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
+    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appIcon, appFontFamily, lyricFontFamily, locale, coverStyle,
     defaultScreen, libraryTabOrder, homeLayout, closeToTray, lightweightMode, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,

@@ -63,6 +63,7 @@ import { FFMPEG_LEGAL_URL, PROJECT_REPOSITORY_URL, useAboutSettings } from '@/co
 import { useUpdateSettings } from '@/composables/useUpdateSettings'
 import { useAutostartSettings } from '@/composables/useAutostartSettings'
 import { useSyncSettings } from '@/components/settings/useSyncSettings'
+import { appIconUrl } from '@/modules/settings/appIcon'
 import { uiScaleSupported, uiScaleError, uiScaleMax } from '@/modules/settings/uiScale'
 import { normalizeInsightSource } from '@/modules/insight/musicMood'
 import { applyNetworkEndpoints } from '@/modules/settings/networkRoute'
@@ -76,7 +77,7 @@ const downloadStore = useDownloadStore()
 const player = usePlayerStore()
 const lt = useListenTogetherStore()
 const {
-  coverStyle, appFontFamily, uiScale,
+  coverStyle, appIcon, appFontFamily, uiScale,
   defaultScreen, closeToTray, lightweightMode, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock, showQualitySwitch,
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
@@ -1498,7 +1499,7 @@ for (const dialog of [
             <div class="section-label">{{ t('settings.group_build') }}</div>
             <div class="setting-card about-card" @click="handleVersionTap" style="cursor: pointer">
               <div class="setting-icon-wrap accent">
-                <img src="/app-icon.png" alt="NeriPlayer" style="width: 24px; height: 24px; border-radius: 4px;" />
+                <img :src="appIconUrl(appIcon)" alt="NeriPlayer" style="width: 24px; height: 24px; border-radius: 4px;" />
               </div>
               <div class="setting-info">
                 <div class="setting-title about-wordmark">NeriPlayer <span class="about-wordmark-hand">Desktop</span>{{ devModeEnabled ? ' (dev)' : '' }}</div>

@@ -17,6 +17,8 @@ const dependencies = {
   'vue-i18n': { useI18n: () => ({ t: key => key }) },
   '@tauri-apps/api/window': { getCurrentWindow: () => ({}) },
   '@/modules/shortcuts/platform': { isMacPlatform: false },
+  '@/modules/settings/appIcon': { appIconUrl: icon => `/${icon}` },
+  '@/stores/settings': { useSettingsStore: () => ({ appIcon: 'classic' }) },
 }
 const component = new Function('require', 'exports', `${compiled}\nreturn component`)(name => {
   assert.ok(name in dependencies, `unexpected dependency: ${name}`)

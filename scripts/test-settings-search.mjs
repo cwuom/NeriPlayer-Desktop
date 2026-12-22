@@ -51,7 +51,7 @@ panels.forEach((panel, i) => {
 // 否则搜得到却定位不到
 const childFiles = {
   home: ['settings/appearance/HomeLayoutSetting', 'library/LibraryTabOrderSetting', 'settings/content/YouTubeContentSettings'],
-  appearance: ['settings/appearance/ThemeAppearanceSettings'],
+  appearance: ['settings/appearance/ThemeAppearanceSettings', 'settings/appearance/AppIconSetting'],
   storage: ['settings/CacheLocationSetting'],
   performance: ['graphics/GraphicsModeSetting', 'graphics/HighRefreshRateSetting'],
 }

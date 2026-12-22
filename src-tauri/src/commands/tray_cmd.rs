@@ -612,6 +612,17 @@ fn build(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 换成所选的应用图标；macOS 菜单栏用的是单色模板图，不跟着换
+#[cfg(not(target_os = "macos"))]
+pub fn set_icon(app: &AppHandle, icon: Option<tauri::image::Image<'_>>) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if let Err(error) = tray.set_icon(icon) {
+        log::warn!(target: "tray", "tray icon not changed: {error}");
+    }
+}
+
 fn handle_icon_event(app: &AppHandle, event: TrayIconEvent) {
     // 光标移到图标上就预建面板：WebView 创建、页面加载要几百毫秒，等到右键再建会明显迟滞
     if USE_POPUP

@@ -45,7 +45,7 @@ pub async fn probe_platform_connectivity(
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> AppResult<SettingsLoadResult> {
     let loaded = store::load_settings(&app)?;
-    apply_runtime_settings(&loaded.settings);
+    apply_runtime_settings(&app, &loaded.settings);
     Ok(loaded)
 }
 
@@ -87,7 +87,7 @@ pub async fn save_settings(app: AppHandle, mut settings: AppSettings) -> AppResu
             previous.max_cache_size,
         )
     };
-    apply_runtime_settings(&saved);
+    apply_runtime_settings(&app, &saved);
     // 调小缓存上限后立刻按新上限裁剪，而不是等下一首下载完成
     if saved.max_cache_size < previous_cache_limit {
         let app = app.clone();
@@ -100,7 +100,8 @@ pub async fn save_settings(app: AppHandle, mut settings: AppSettings) -> AppResu
 }
 
 /// 把需要后端立即生效的设置推到各子系统
-pub fn apply_runtime_settings(settings: &AppSettings) {
+pub fn apply_runtime_settings(app: &AppHandle, settings: &AppSettings) {
+    crate::app_icon::apply(app, &settings.app_icon);
     media_cache::set_custom_root(&settings.media_cache_dir);
     neri_platform::api::youtube::set_locale_preferences(
         settings.internationalization_enabled,

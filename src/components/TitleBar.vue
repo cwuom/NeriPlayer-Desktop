@@ -3,7 +3,9 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { UnlistenFn } from '@tauri-apps/api/event'
+import { appIconUrl } from '@/modules/settings/appIcon'
 import { isMacPlatform } from '@/modules/shortcuts/platform'
+import { useSettingsStore } from '@/stores/settings'
 
 const props = withDefaults(defineProps<{
   forceLight?: boolean
@@ -22,6 +24,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const settings = useSettingsStore()
 const titleBarTrackText = computed(() => (
   props.hasPlaybackSession ? props.albumName || props.trackName || '' : ''
 ))
@@ -119,7 +122,7 @@ onUnmounted(() => {
       <div class="tb-left-stack" data-tauri-drag-region>
         <transition name="tb-brand-fade">
           <div v-if="!nowPlaying" key="brand" class="tb-brand" data-tauri-drag-region>
-            <img src="/app-icon.png" alt="logo" class="tb-icon" />
+            <img :src="appIconUrl(settings.appIcon)" alt="logo" class="tb-icon" />
             <span class="tb-title">NeriPlayer</span>
           </div>
         </transition>

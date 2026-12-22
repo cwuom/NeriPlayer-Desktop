@@ -210,8 +210,9 @@ gtk.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 libc.workspace = true
-objc2-app-kit.workspace = true
-objc2-foundation.workspace = true
+# 换程序坞图标要用 NSApplication 与 NSImage
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSImage"] }
+objc2-foundation = { workspace = true, features = ["NSData"] }
 block2.workspace = true
 
 # 红绿灯回归测试要自己建一个 NSWindow

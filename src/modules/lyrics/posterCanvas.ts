@@ -391,10 +391,10 @@ export async function renderPoster(source: PosterSource, logo: HTMLImageElement 
   return { canvas, plan, extraScrim }
 }
 
-/** 品牌图标：与标题栏同一张 /app-icon.png */
-export async function loadPosterLogo(): Promise<HTMLImageElement | null> {
+/** 品牌图标：与标题栏同一张，跟随设置里选的应用图标 */
+export async function loadPosterLogo(url: string): Promise<HTMLImageElement | null> {
   try {
-    return await loadImage('/app-icon.png')
+    return await loadImage(url)
   } catch {
     return null
   }

@@ -274,7 +274,7 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   moment once all members are ready, and shares the queue, cover art, and volume.
 - **Appearance and languages**: Simplified Chinese, Traditional Chinese, English, and Japanese;
   light/dark themes, cover colors, custom/fluid backgrounds, interface/lyric fonts,
-  interface scaling, and settings search.
+  interface scaling, nine selectable app icons, and settings search.
 - **Desktop integration and diagnostics**: tray, close to tray, single instance, system media sessions,
   media keys, in-app/global shortcuts, macOS menu bar lyrics, recent logs, and diagnostic reports.
 
