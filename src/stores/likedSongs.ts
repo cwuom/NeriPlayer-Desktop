@@ -36,6 +36,7 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
   /** 每收到一次歌单变化就加一；读完时没再变，内容才算最新 */
   let changes = 0
   let loadedChanges = -1
+  let toggles: Promise<unknown> = Promise.resolve()
   let unlistenPlaylistsChanged: UnlistenFn | null = null
 
   function inferTrackSource(trackId: string) {
@@ -165,7 +166,28 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     }, (target, video) => !!findLikedTrack(target, false, video)))
   }
 
-  async function toggleTrack(track: TrackInfo, identity?: BiliCollectionIdentity) {
+  /** 写完以重读到的内容为准，不在本地拼结果：分 P 的歌单键由后端生成，别的入口也可能同时在改，
+   *  按晚到的回执去改列表会盖掉更新的内容 */
+  async function writeAndReload(write: () => Promise<unknown>) {
+    const before = changes
+    await write()
+    // 变化通知比回执先到时，重读已经开始甚至读完，等它就行
+    if (changes === before) {
+      changes++
+      await reloadAfterChange()
+    } else if (loadedChanges !== changes) {
+      await (queuedLoad ?? loadLikedPlaylist())
+    }
+  }
+
+  /** 逐个执行：上一次写完并重读之后，才能判断这一次是收藏还是取消 */
+  function toggleTrack(track: TrackInfo, identity?: BiliCollectionIdentity) {
+    const run = toggles.then(() => applyToggle(track, identity))
+    toggles = run.catch(() => undefined)
+    return run
+  }
+
+  async function applyToggle(track: TrackInfo, identity?: BiliCollectionIdentity) {
     if (!isCurrent() && !await (queuedLoad ?? loadLikedPlaylist())) return false
     const cid = resolveBiliPartCid(track) ?? identity?.singlePageCid
     const existing = findLikedTrack(track, false, identity?.video, cid)
@@ -176,24 +198,12 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     try {
       if (shouldLike) {
         const playlistId = await ensureLikedPlaylist()
-        const before = changes
-        await invoke('add_to_playlist', { playlistId, track: toBackendTrack(track) })
-        // 变化通知引发的重读已经读完，列表就是最新的：回执晚到也不能再往里加，
-        // 否则会多出一条没有歌单键的，或者把这期间已经取消的收藏又点亮
-        if (changes === before || loadedChanges !== changes) {
-          // 先亮起红心；分 P 的歌单键由后端生成，要重读才有
-          likedTracks.value = [{ ...track, playlistKey: undefined }, ...likedTracks.value]
-          await (changes === before ? reloadAfterChange() : queuedLoad ?? loadPromise ?? loadLikedPlaylist())
-        }
+        await writeAndReload(() => invoke('add_to_playlist', { playlistId, track: toBackendTrack(track) }))
       } else if (likedPlaylistId.value !== null) {
         const trackId = existing.playlistKey || (!isBiliVideoSkipTrack(existing) ? existing.id : '')
         if (!trackId) return false
-        await invoke('remove_from_playlist', {
-          playlistId: likedPlaylistId.value,
-          trackId,
-        })
-        likedTracks.value = likedTracks.value.filter(item => item.playlistKey && existing.playlistKey
-          ? item.playlistKey !== existing.playlistKey : item.id !== existing.id || resolveBiliPartCid(item) !== resolveBiliPartCid(existing))
+        const playlistId = likedPlaylistId.value
+        await writeAndReload(() => invoke('remove_from_playlist', { playlistId, trackId }))
       }
       if (neteaseSongId !== null) {
         // 网易云端红心上报失败（会话失效/业务码非 200）不能静默：本地已收藏但云端未同步，
