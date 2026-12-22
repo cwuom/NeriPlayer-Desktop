@@ -46,6 +46,7 @@ class Engine {
   commands: string[] = []
   playing = false
   seekDelayMs = 0
+  seekFails = false
   loadDelayMs = 0
   startPositions: number[] = []
   private current = 0
@@ -97,10 +98,13 @@ class Engine {
         this.since = Date.now()
         this.playing = command === 'resume'
         return null
+      case 'get_player_state':
+        return { is_playing: this.playing, position_ms: this.positionMs(), duration_ms: TRACK_MS }
       case 'seek': {
         const refused = this.forbidden.has(this.loads[this.loads.length - 1])
         await new Promise(resolve => setTimeout(resolve, this.seekDelayMs))
         if (refused) throw new Error('remote range request forbidden')
+        if (this.seekFails) throw new Error('seek timed out')
         Object.assign(this, { position: args.positionMs, since: Date.now() })
         return null
       }
@@ -536,6 +540,40 @@ describe('switching the audio quality', () => {
     await player.resume()
     await vi.advanceTimersByTimeAsync(1_000)
     expect(engine.startPositions).toEqual([0, 12_000])
+  })
+
+  it.each([
+    ['keeps the dragged position when that seek fails after the switch', true, 12_000],
+    ['still goes back to the real position when a seek fails without a switch', false, 6_000],
+  ])('%s', async (_, switches, expected) => {
+    await player.pause()
+    engine.seekDelayMs = 1_000
+    engine.seekFails = true
+    await player.seekTo(12_000)
+    if (switches) await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.positionMs).toBe(expected)
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.startPositions).toEqual(switches ? [0, 12_000] : [0])
+  })
+
+  // 缓存按新选的音质建键，不会放回旧音质；取流刚失败过（例如断网），有缓存就先播
+  it('may play the cached copy of the new quality once fetching it has failed', async () => {
+    player.removeFromQueue(1)
+    await player.pause()
+    await player.replayWithQuality()
+    engine.broken.add(stream('a'))
+    engine.cached = true
+    engine.loads = []
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(false)
+    expect(engine.loads).not.toContain('cache')
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads.at(-1)).toBe('cache')
+    expect(player.isPlaying).toBe(true)
   })
 
   it('drops the parameters of the old stream but keeps the qualities on offer', async () => {

@@ -1217,6 +1217,14 @@ export const usePlayerStore = defineStore('player', () => {
       return
     }
 
+    // 跳转途中暂停着换了音质：继续时从目标位置重新装载，旧会话跳没跳成都不再影响显示的位置
+    const failureMatters = () => !_reloadNeedsFreshUrl && isPlaybackSeekCompletionCurrent(
+      requestGeneration,
+      playbackRequestToken,
+      seekSeq,
+      lastSeekCommand.value.seq,
+    )
+
     // Fire-and-forget：不阻塞 UI，后端异步执行 seek。失败后的重新解析、回滚都在下面的回调里，完成前不能释放页面
     void runPageWork(() => invoke('seek', { positionMs: safePosMs, requestGeneration }).then(() => {
       if (!isPlaybackSeekCompletionCurrent(
@@ -1233,12 +1241,7 @@ export const usePlayerStore = defineStore('player', () => {
       // 长时间停留后跳转，之前的下一首预取可能已过期：跳转成功后重新预热（对齐 Android STATE_READY 重新预取）
       maybePrefetchNext()
     }).catch((e) => {
-      if (!isPlaybackSeekCompletionCurrent(
-        requestGeneration,
-        playbackRequestToken,
-        seekSeq,
-        lastSeekCommand.value.seq,
-      )) return
+      if (!failureMatters()) return
       // 远端对目标区间返回 403（googlevideo 直链对远跳 range 的风控）：
       // 直链本身已不可用于该偏移，唯一出路是重新解析 URL 并从目标位置起播
       // （对齐 Android YouTubeSeekRefreshPolicy 的 seek 前刷新语义）
@@ -1260,12 +1263,7 @@ export const usePlayerStore = defineStore('player', () => {
         position_ms?: number
         duration_ms?: number
       }>('get_player_state').then((state) => {
-        if (!isPlaybackSeekCompletionCurrent(
-          requestGeneration,
-          playbackRequestToken,
-          seekSeq,
-          lastSeekCommand.value.seq,
-        )) return
+        if (!failureMatters()) return
         if (typeof state?.position_ms === 'number') {
           setRenderedPosition(state.position_ms, state.duration_ms)
         }

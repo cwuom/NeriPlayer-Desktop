@@ -549,31 +549,73 @@ await test('remote mode updates after a local command do not echo back as member
     'synchronous room queue and mode writes must not be reported as local controls')
 })
 
-// 暂停中换音质、地址失效后，继续播放要重新装载；装载失败时房主还停着，不能告诉房间已经在播
-for (const [outcome, applyResume, expected] of [
-  ['plays', player => { player.isPlaying = true }, ['PLAY', 'playing']],
-  ['is still loading', player => { player.isLoadingAudio = true }, ['PLAY', 'playing']],
-  ['fails to load', () => {}, ['HEARTBEAT', 'paused']],
-]) {
-  const memberResume = async h => {
-    h.player.queue.push(mapper.ltTrackToTrackInfo(wireTrack(1)))
-    h.player.queueIndex = 0
-    h.player.currentTrack = h.player.queue[0]
-    await h.create()
-    await h.message({ type: 'welcome', role: 'controller', state: room() })
-    await h.timers.advance(4_000)
-    h.player.isPlaying = false
-    await flush()
-    h.player.resume = async () => { applyResume(h.player) }
-    const baseline = h.commands.length
-    await h.message({ type: 'member_control_requested', track: wireTrack(1),
-      causedBy: { userUuid: 'listener', type: 'REQUEST_PLAY', eventId: 'member-resume' } })
-    await flush()
-    assert.deepEqual(h.commands.slice(baseline).filter(entry => entry.command === 'lt_send_event')
-      .map(({ args: { event } }) => [event.type, event.state]), [expected])
+/** 房主暂停在第一首；返回取之后发给房间的事件的函数 */
+async function pausedHost(h) {
+  h.player.queue.push(mapper.ltTrackToTrackInfo(wireTrack(1)), mapper.ltTrackToTrackInfo(wireTrack(2)))
+  h.player.queueIndex = 0
+  h.player.currentTrack = h.player.queue[0]
+  await h.create()
+  await h.message({ type: 'welcome', role: 'controller', state: room([wireTrack(1), wireTrack(2)]) })
+  await h.timers.advance(4_000)
+  h.player.isPlaying = false
+  await flush()
+  let seen = h.commands.length
+  return () => {
+    const events = h.commands.slice(seen).filter(entry => entry.command === 'lt_send_event').map(entry => entry.args.event)
+    seen = h.commands.length
+    return events
   }
-  memberResume.options = { role: 'controller' }
-  await test(`a member play request reports the real state when the controller ${outcome}`, memberResume)
+}
+const memberRequest = (h, type) => h.message({ type: 'member_control_requested', track: wireTrack(1),
+  causedBy: { userUuid: 'listener', type, eventId: `member-${type}` } })
+const hostTest = (name, run) => test(name, Object.assign(run, { options: { role: 'controller' } }))
+
+// 暂停中换音质、地址失效后，继续播放要重新装载，可能失败或自动换到下一首：只能把房主的实际情况告诉房间
+for (const [outcome, applyResume, expected] of [
+  ['plays', player => { player.isPlaying = true }, ['PLAY', 'netease:1', 'playing']],
+  ['fails to load', () => {}, ['HEARTBEAT', 'netease:1', 'paused']],
+  ['moves on to the next song', player => {
+    Object.assign(player, { queueIndex: 1, currentTrack: player.queue[1], isPlaying: true })
+  }, ['SET_TRACK', 'netease:2', true]],
+]) {
+  await hostTest(`a member play request reports the real state when the controller ${outcome}`, async h => {
+    const sent = await pausedHost(h)
+    h.player.resume = async () => { applyResume(h.player) }
+    await memberRequest(h, 'REQUEST_PLAY')
+    await flush()
+    assert.deepEqual(sent().map(event => [event.type, event.track.stableKey, event.state ?? event.shouldPlay]), [expected])
+  })
+}
+
+await hostTest('a member play request does not announce a load the controller has yet to finish', async h => {
+  const sent = await pausedHost(h)
+  const load = deferred()
+  h.playGates.push(load)
+  void h.player.play(h.player.currentTrack, 'local', 0)
+  await flush()
+  await memberRequest(h, 'REQUEST_PLAY')
+  await flush()
+  assert.equal(h.player.isLoadingAudio, true)
+  assert.deepEqual(sent().map(event => event.type), [])
+  load.resolve()
+  await flush()
+  assert.deepEqual(sent().map(event => event.type), ['PLAY'])
+})
+
+for (const [request, command, expected] of [['REQUEST_PAUSE', 'resume', 'PLAY'], ['REQUEST_PLAY', 'pause', 'PAUSE']]) {
+  await hostTest(`a controller ${command} is still reported after a member ${request}`, async h => {
+    const sent = await pausedHost(h)
+    await h.player.resume('local')
+    if (request === 'REQUEST_PLAY') await h.player.pause('local')
+    await flush()
+    await h.timers.advance(4_000)
+    await memberRequest(h, request)
+    await h.timers.advance(4_000)
+    sent()
+    await h.player[command]('local')
+    await flush()
+    assert.deepEqual(sent().map(event => event.type), [expected])
+  })
 }
 
 for (const requestType of ['REQUEST_SET_TRACK', 'REQUEST_SET_QUEUE']) {
