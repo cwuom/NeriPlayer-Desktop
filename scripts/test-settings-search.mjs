@@ -47,7 +47,37 @@ panels.forEach((panel, i) => {
     if (!indexed.has(`${panel[1]}:${match[1]}`)) missing.push(`${panel[1]}:${match[1]}`)
   }
 })
+// 拆成子组件的设置项同样要能搜到；反过来，索引里的标题也必须在某个分区的模板里真实存在，
+// 否则搜得到却定位不到
+const childFiles = {
+  home: ['settings/appearance/HomeLayoutSetting', 'library/LibraryTabOrderSetting', 'settings/content/YouTubeContentSettings'],
+  appearance: ['settings/appearance/ThemeAppearanceSettings'],
+  storage: ['settings/CacheLocationSetting'],
+  performance: ['graphics/GraphicsModeSetting', 'graphics/HighRefreshRateSetting'],
+}
+const rendered = new Set()
+panels.forEach((panel, i) => {
+  const body = template.slice(panel.index, panels[i + 1]?.index ?? template.length)
+  for (const match of body.matchAll(/class="setting-title"[^>]*>\s*\{\{ t\('([\w.]+)'\) \}\}/g)) rendered.add(`${panel[1]}:${match[1]}`)
+})
+for (const [section, files] of Object.entries(childFiles)) {
+  for (const file of files) {
+    const source = await read(`../src/components/${file}.vue`)
+    const titles = [...source.matchAll(/class="setting-title"[^>]*>\s*\{\{ t\('([\w.]+)'\) \}\}/g)].map(match => match[1])
+    assert.ok(titles.length > 0, `${file} renders setting titles`)
+    for (const title of titles) {
+      rendered.add(`${section}:${title}`)
+      if (!indexed.has(`${section}:${title}`)) missing.push(`${section}:${title}`)
+    }
+  }
+}
 assert.deepEqual(missing, [], 'every static setting title is searchable')
+// 音效、快捷键、字幕、音频信息和播放记录同步的标题由数据生成，不在模板里；字幕和播放记录同步在下面按真实渲染核对
+const audioInfo = ['audio_bitrate', 'audio_format', 'audio_channels', 'audio_sample_rate', 'audio_bit_depth'].map(key => `settings.${key}`)
+const stale = index.filter(entry => !['audio_effects', 'shortcuts'].includes(entry.section)
+  && !/^(bili_subtitle\.|settings\.play_history_sync)/.test(entry.title) && !audioInfo.includes(entry.title) && entry.title !== 'settings.accounts'
+  && !rendered.has(`${entry.section}:${entry.focus ?? entry.title}`)).map(entry => `${entry.section}:${entry.title}`)
+assert.deepEqual(stale, [], 'every indexed title exists in its section')
 for (const entry of index) assert.ok(sectionIds.includes(entry.section), `index entry ${entry.title} points to a real section`)
 
 const matcher = {}

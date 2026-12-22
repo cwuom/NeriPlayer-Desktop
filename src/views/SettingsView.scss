@@ -26,7 +26,7 @@
   margin: 0 auto;
 }
 
-:deep(.setting-card.search-highlight) {
+:deep(.search-highlight) {
   animation: settings-search-flash 1.6s var(--ease-standard);
 }
 
