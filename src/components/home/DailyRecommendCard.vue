@@ -18,10 +18,12 @@ const errorText = computed(() => {
   const failure = homeSectionFailureText(props.section.error)
   return t(failure.key, failure.params ?? {})
 })
+// 刷新失败时旧的日推还在，照样能播，但要说明没刷新成功
+const refreshFailed = computed(() => !!props.section.error && !props.section.loading)
 const subtitle = computed(() => {
+  if (refreshFailed.value) return errorText.value
   if (hasSongs.value) return t('home.daily_card_subtitle', { count: props.section.songs.length })
-  if (props.section.loading) return t('player.loading')
-  return props.section.error ? errorText.value : t('home.no_recommendations')
+  return props.section.loading ? t('player.loading') : t('home.no_recommendations')
 })
 
 // 应用常驻不关，日期要跟着跨天走
@@ -56,7 +58,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <button v-if="hasSongs" type="button" class="daily-pill" @click="emit('play')">
           <span class="material-symbols-rounded filled" aria-hidden="true">play_arrow</span>{{ t('player.play_all') }}
         </button>
-        <button v-else-if="section.error && !section.loading" type="button" class="daily-pill" @click="emit('retry')">
+        <button v-if="refreshFailed" type="button" class="daily-pill" :class="{ tonal: hasSongs }" @click="emit('retry')">
           <span class="material-symbols-rounded" aria-hidden="true">refresh</span>{{ t('player.retry') }}
         </button>
       </div>
@@ -161,7 +163,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
   opacity: 0.82;
 }
 
-.daily-actions { min-height: 34px; }
+.daily-actions { display: flex; flex-wrap: wrap; gap: 8px; min-height: 34px; }
 
 .daily-pill {
   display: inline-flex;
@@ -174,6 +176,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
   color: #1c1b20;
   font-size: var(--fs-13);
   font-weight: 650;
+  white-space: nowrap;
   pointer-events: auto;
   transition: background var(--duration-short), transform var(--duration-short);
 
@@ -181,6 +184,13 @@ onBeforeUnmount(() => window.clearInterval(timer))
   &:hover { background: rgb(255 255 255 / 0.9); }
   &:active { transform: scale(0.97); }
   &:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+  &.tonal {
+    background: rgb(255 255 255 / 0.18);
+    color: #fff;
+
+    &:hover { background: rgb(255 255 255 / 0.28); }
+  }
 }
 
 .daily-deck {

@@ -82,10 +82,22 @@ export function accountCacheScope(account?: string | null): string {
   return account ? `account-${shortHash(account)}` : 'public'
 }
 
-export function playlistDetailCacheKey(kind: string, id: string | number, account?: string | null): string {
-  const key = `${kind}:${id}`
-  if (kind !== 'netease-playlist' || !NETEASE_RADAR_PLAYLIST_IDS.has(String(id))) return key
-  return `${key}:${accountCacheScope(account)}`
+export function playlistDetailCacheKey(kind: string, id: string | number): string {
+  return `${kind}:${id}`
+}
+
+/**
+ * 网易云歌单详情的缓存键。雷达歌单按账号 ID 区分：昵称可能重名，不能用来认账号；
+ * 已登录却还没取到账号 ID 时返回 null，这次既不读也不写缓存
+ */
+export function neteasePlaylistCacheKey(
+  id: string | number,
+  account: { loggedIn: boolean; accountId: string | null },
+): string | null {
+  const key = playlistDetailCacheKey('netease-playlist', id)
+  if (!NETEASE_RADAR_PLAYLIST_IDS.has(String(id))) return key
+  if (account.loggedIn && !account.accountId) return null
+  return `${key}:${accountCacheScope(account.loggedIn ? account.accountId : null)}`
 }
 
 export async function readPlaylistDetailCache<T extends PlaylistDetailCacheValue>(key: string): Promise<T | null> {

@@ -15,6 +15,7 @@ const ids = (...values: Array<number | string>) => values.map(id => `netease:${i
 
 class FakePlayer implements RoamingPlayerPort {
   queue: TrackInfo[] = []
+  epoch = 0
   index = -1
   account: string | null = 'a'
   playedBatchSizes: number[] = []
@@ -24,6 +25,7 @@ class FakePlayer implements RoamingPlayerPort {
   onChange: () => void = () => {}
 
   queueIds = () => this.queue.map(track => track.id)
+  queueEpoch = () => this.epoch
   currentId = () => this.queue[this.index]?.id ?? null
   remaining = () => this.index < 0 ? null : this.queue.length - 1 - this.index
   accountKey = () => this.account
@@ -42,7 +44,13 @@ class FakePlayer implements RoamingPlayerPort {
 
   replace(...songs: TrackInfo[]) {
     this.queue = songs
+    this.epoch++
     this.index = songs.length ? 0 : -1
+    this.onChange()
+  }
+
+  remove(...removed: string[]) {
+    this.queue = this.queue.filter(track => !removed.includes(track.id))
     this.onChange()
   }
 
@@ -177,6 +185,19 @@ describe('RoamingStation', () => {
     expect(requested).toHaveLength(fetches)
   })
 
+  it('ends when a playlist holding some of its songs, or the very same songs, is played', async () => {
+    await startNight()
+    player.replace(song(1), song(2), song(3))
+    await settle()
+    expect(state()).toEqual(IDLE)
+    expect(player.queueIds()).toEqual(ids(1, 2, 3))
+
+    await startNight()
+    player.replace(...player.queue)
+    await settle()
+    expect(state()).toEqual(IDLE)
+  })
+
   it('leaves a playlist started during the first fetch alone', async () => {
     const release = holdFetches()
     void station.start(NIGHT)
@@ -235,6 +256,21 @@ describe('RoamingStation', () => {
     expect(state()).toEqual(IDLE)
   })
 
+  it('does not mistake songs already in the old queue for the start going through', async () => {
+    player.replace(song(1), song('x'))
+    player.detached = true
+    void station.start(NIGHT)
+    await settle()
+    player.moveTo(1)
+    await settle()
+    expect(state()).toEqual({ mode: NIGHT, starting: true })
+
+    player.detached = false
+    player.replace(song(1), song(2), song(3))
+    await settle()
+    expect(state()).toEqual({ mode: NIGHT, starting: false })
+  })
+
   it('waits for a queue that is replaced asynchronously', async () => {
     player.detached = true
     void station.start(NIGHT)
@@ -269,6 +305,39 @@ describe('RoamingStation', () => {
     player.moveTo(4)
     await settle()
     expect(requested).toHaveLength(fetches + 2)
+  })
+
+  it('can fetch refilled songs again once the room host turned them down', async () => {
+    const batches = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [7, 8, 9, 10], [7, 8, 9]]
+    nextBatch = () => (batches.shift() ?? []).map(song)
+    await startNight()
+    player.detached = true
+    player.moveTo(3)
+    await settle()
+    // 主控还没答复：不算放过，也不能重复要求加同一首
+    expect(station.session()!.songIds).toEqual(ids(1, 2, 3, 4, 5, 6))
+    player.moveTo(4)
+    await settle()
+    expect(batches).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
+    player.detached = false
+    player.moveTo(5)
+    await settle()
+    expect(player.queueIds()).toEqual(ids(1, 2, 3, 4, 5, 6, 7, 8, 9))
+  })
+
+  it('keeps refilled songs that the room host accepted late', async () => {
+    await startNight()
+    player.detached = true
+    player.moveTo(3)
+    await settle()
+    player.detached = false
+    player.append([song(7), song(8), song(9)])
+    // 进过队列就算放过，之后被删掉也不再加回来
+    player.remove(...ids(8))
+    await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
+    expect(station.session()!.songIds).toEqual(ids(1, 2, 3, 4, 5, 6, 7, 8, 9))
   })
 
   it('returns to the running scene when a new one fails to start', async () => {
@@ -307,11 +376,18 @@ describe('RoamingStation', () => {
     expect(failures).toEqual([])
   })
 
-  it('keeps going when a few songs are queued by hand', async () => {
+  it('keeps going however many songs are added or removed by hand', async () => {
     await startNight()
-    player.append([song('x'), song('y')])
+    player.append(Array.from({ length: 10 }, (_, index) => song(`x${index}`)))
+    player.remove(...ids(2, 3, 4, 5, 6))
     await settle()
     expect(state().mode).toBe(NIGHT)
+
+    player.moveTo(8)
+    await settle()
+    expect(player.queueIds().slice(-3)).toEqual(ids(7, 8, 9))
+    player.remove(...player.queueIds())
+    expect(state()).toEqual(IDLE)
   })
 
   it('waits for the next song before retrying a failed refill', async () => {
@@ -369,7 +445,7 @@ describe('RoamingStation', () => {
   })
 
   it('does not take over a queue that is no longer its own', async () => {
-    player.replace(song('x'), song(1))
+    player.replace(song('x'), song('y'))
     station.restore(NIGHT, ids(1, 2, 3))
     await settle()
     expect(states).toEqual([])

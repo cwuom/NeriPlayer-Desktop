@@ -206,7 +206,7 @@ function takePreviewGraphicsNotice(): string | null {
 // 想看网易云登录后才有的入口（如每日推荐、私人漫游、心动模式），先在控制台 localStorage.setItem('preview:netease-login', '1')
 function previewAuthStatus() {
   const account = (platform: string, loggedIn: boolean) => ({
-    platform, logged_in: loggedIn, nickname: loggedIn ? 'Preview' : null, avatar_url: null,
+    platform, logged_in: loggedIn, account_id: loggedIn && platform !== 'youtube' ? '1' : null, nickname: loggedIn ? 'Preview' : null, avatar_url: null,
   })
   const netease = localStorage.getItem('preview:netease-login') === '1'
   return { netease: account('netease', netease), bilibili: account('bilibili', false), youtube: account('youtube', false) }

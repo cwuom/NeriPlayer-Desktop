@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isQueueReplacement,
   resolvePlaybackQueueStartIndex,
   resolveQueueEntryIndex,
   type PlaybackQueueTrackIdentity,
@@ -11,6 +12,29 @@ const tracks: PlaybackQueueTrackIdentity[] = [
   { id: 'second', playlistKey: 'membership:second-b' },
   { id: 'third', playlistKey: 'membership:third' },
 ]
+
+describe('isQueueReplacement', () => {
+  const list = (ids: string) => [...ids].map(id => ({ id }))
+
+  it.each([
+    ['abc', 'xy', '别的歌单'],
+    ['abc', 'abxy', '和原队列有几首重复的歌单'],
+    ['abc', 'x', '只播一首别的歌'],
+    ['abc', '', '清空'],
+  ])('treats %s → %s as another list (%s)', (before, after) => {
+    expect(isQueueReplacement(list(before), list(after))).toBe(true)
+  })
+
+  it.each([
+    ['', 'abc', '空队列放进第一批歌'],
+    ['abc', 'cab', '排序'],
+    ['abc', 'abcxyz', '往后加歌'],
+    ['abcd', 'a', '删歌'],
+    ['abc', 'axc', '换掉一首'],
+  ])('treats %s → %s as an edit (%s)', (before, after) => {
+    expect(isQueueReplacement(list(before), list(after))).toBe(false)
+  })
+})
 
 describe('resolvePlaybackQueueStartIndex', () => {
   it('returns -1 for an empty queue', () => {

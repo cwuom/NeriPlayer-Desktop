@@ -31,13 +31,15 @@ export const useRoamingStore = defineStore('roaming', () => {
   const auth = useAuthStore()
   const t = i18n.global.t
   const state = shallowRef<RoamingState>({ mode: null, starting: false })
-  /** 每次换号 +1：账号摘要里只有昵称和头像，两个账号可能一样 */
+  /** 每次换号 +1：账号标识要等资料补齐才有，昵称和头像又可能重复 */
   const accountRevision = ref(0)
-  /** 页面释放或重新加载前的场景，等登录状态查完再接回 */
+  /** 页面释放或重新加载前的场景，等确认了登录状态再接回 */
   let pendingRestore: RoamingSession | null = preloadedUserData()?.trayRestore?.snapshot.playback.roaming ?? null
+  const restoredQueueEpoch = player.queueEpoch
 
   const port: RoamingPlayerPort = {
     queueIds: () => player.queue.map(track => track.id),
+    queueEpoch: () => player.queueEpoch,
     currentId: () => player.currentTrack?.id ?? null,
     remaining: () => {
       const current = player.queueDisplayCurrentIndex
@@ -87,23 +89,34 @@ export const useRoamingStore = defineStore('roaming', () => {
 
   // 电台空闲时不跟踪队列；在播时队列内容、当前歌、剩余数量或账号任一变化都重新检查
   watch(() => state.value.mode && {
-    queue: port.queueIds(), current: port.currentId(), remaining: port.remaining(), account: port.accountKey(),
+    queue: port.queueIds(), epoch: port.queueEpoch(), current: port.currentId(), remaining: port.remaining(), account: port.accountKey(),
   }, () => station.check())
 
+  // 心动和漫游都会自己往队列里加歌，同时开着会混在一起；后开的那个算数
+  watch(() => player.heartbeatEnabled, enabled => { if (enabled && state.value.mode) station.stop() })
+
+  /** 等待接回期间队列被换掉，或者开了心动，之前的场景就不该再接回 */
+  function savedSession(): RoamingSession | null {
+    return player.queueEpoch === restoredQueueEpoch && !player.heartbeatEnabled ? pendingRestore : null
+  }
+
   function restorePending() {
-    const saved = pendingRestore
+    const saved = savedSession()
     pendingRestore = null
     const mode = saved && roamingModeById(saved.modeId)
     if (mode && auth.netease.loggedIn) station.restore(mode, saved.songIds)
   }
 
-  // 登录状态查完之前账号都显示未登录，这时接回会被当成已经退出
-  if (auth.statusChecked) restorePending()
-  else watch(() => auth.statusChecked, restorePending, { once: true })
+  // 登录状态没确认之前账号都显示未登录，这时接回会被当成已经退出；查询失败也不算确认，留着等下一次
+  if (auth.statusConfirmed) restorePending()
+  else watch(() => auth.statusConfirmed, restorePending, { once: true })
 
   function handleAuthChanged(event: Event) {
     const { platform, accountChanged } = (event as CustomEvent<AuthChangedDetail>).detail
-    if (platform === 'netease' && accountChanged) accountRevision.value++
+    if (platform !== 'netease' || !accountChanged) return
+    accountRevision.value++
+    // 之前的场景是上一个账号的推荐
+    pendingRestore = null
   }
   window.addEventListener(AUTH_CHANGED_EVENT, handleAuthChanged)
   onScopeDispose(() => window.removeEventListener(AUTH_CHANGED_EVENT, handleAuthChanged))
@@ -111,6 +124,6 @@ export const useRoamingStore = defineStore('roaming', () => {
   return {
     activeMode, starting, activeTitle, start, stop,
     /** 轻量模式释放页面、页面重新加载时交出去；还没接回的照原样再交一次 */
-    session: () => pendingRestore ?? station.session(),
+    session: () => savedSession() ?? station.session(),
   }
 })

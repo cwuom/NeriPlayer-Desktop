@@ -25,6 +25,7 @@ import {
   type ContextMenuItem,
 } from '@/utils/contextMenu'
 import {
+  neteasePlaylistCacheKey,
   playlistDetailCacheKey,
   previewCachedDetail,
   writePlaylistDetailCache,
@@ -193,6 +194,10 @@ function formatTotalDuration(ms: number): string {
   return `${totalMin}${t('common.minute_short')}`
 }
 
+function detailCacheKey(id: number): string | null {
+  return props.isAlbum ? playlistDetailCacheKey('netease-album', id) : neteasePlaylistCacheKey(id, auth.netease)
+}
+
 async function loadDetail() {
   if (props.isCloud) {
     playlistName.value = t('library.netease_cloud_title')
@@ -202,15 +207,11 @@ async function loadDetail() {
   const id = Number(route.params.id)
   if (!id) return
 
-  const cacheKey = playlistDetailCacheKey(
-    props.isAlbum ? 'netease-album' : 'netease-playlist',
-    id,
-    auth.netease.loggedIn ? auth.netease.nickname : null,
-  )
+  const cacheKey = detailCacheKey(id)
   isLoading.value = true
   error.value = null
   detailIncomplete.value = false
-  const cached = previewCachedDetail<NeteaseDetailCache>(cacheKey, (detail) => {
+  const cached = cacheKey === null ? null : previewCachedDetail<NeteaseDetailCache>(cacheKey, (detail) => {
     applyDetailCache(detail)
     isLoading.value = false
   })
@@ -218,7 +219,7 @@ async function loadDetail() {
   try {
     if (props.isAlbum) {
       const data = await invoke<unknown>('get_album_detail', { albumId: id })
-      cached.markFresh()
+      cached?.markFresh()
       const album = asRecord(dig(data, 'album')) ?? {}
       playlistName.value = String(album.name || '')
       const albumCover = resolveNeteaseCover(
@@ -245,7 +246,7 @@ async function loadDetail() {
       trackCount.value = tracks.value.length
     } else {
       const data = await invoke<unknown>('get_netease_playlist_detail', { playlistId: id })
-      cached.markFresh()
+      cached?.markFresh()
       detailIncomplete.value = dig(data, '_neriTracksIncomplete') === true
       const pl = asRecord(dig(data, 'playlist')) ?? {}
       playlistName.value = String(pl.name || '')
@@ -265,13 +266,14 @@ async function loadDetail() {
         audioUrl: '',
       }))
     }
-    // 缓存不记完整性：残缺结果写进去，下次预览会被当成完整列表拿去收藏
-    if (!detailIncomplete.value) saveDetailCache(cacheKey)
+    // 缓存不记完整性：残缺结果写进去，下次预览会被当成完整列表拿去收藏。
+    // 请求期间换了账号时，分不清雷达歌单是给哪个账号的，也不写
+    if (!detailIncomplete.value && cacheKey !== null && cacheKey === detailCacheKey(id)) saveDetailCache(cacheKey)
     recordOpen(id)
     // 离场动画期间旧页面还活着，route 已指向新歌单：只在仍停留在本歌单时刷新收藏
     if (Number(route.params.id) === id && !detailIncomplete.value) syncFavorite()
   } catch (e) {
-    if (await cached.shown()) recordOpen(id)
+    if (await cached?.shown()) recordOpen(id)
     else error.value = String(e ?? '') || t('player.load_failed')
   } finally {
     isLoading.value = false

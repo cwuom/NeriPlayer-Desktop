@@ -26,13 +26,13 @@ describe('useBiliWatchLaterEntry', () => {
   let scope: ReturnType<typeof effectScope>
 
   function signIn(nickname: string) {
-    auth.bilibili = { loggedIn: true, nickname, avatarUrl: null }
+    auth.bilibili = { loggedIn: true, accountId: null, nickname, avatarUrl: null }
   }
 
   beforeEach(() => {
     router = createInvokeRouter()
     mocks.router = router
-    auth.bilibili = { loggedIn: false, nickname: null, avatarUrl: null }
+    auth.bilibili = { loggedIn: false, accountId: null, nickname: null, avatarUrl: null }
     scope = effectScope()
   })
 
@@ -50,7 +50,7 @@ describe('useBiliWatchLaterEntry', () => {
     await flushPromises()
     expect(entry.value).toEqual(route(7))
 
-    auth.bilibili = { loggedIn: false, nickname: null, avatarUrl: null }
+    auth.bilibili = { loggedIn: false, accountId: null, nickname: null, avatarUrl: null }
     await nextTick()
     await flushPromises()
     expect(entry.value).toBeNull()

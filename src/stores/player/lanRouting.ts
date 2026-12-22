@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import type { RepeatMode, TrackInfo } from '@/types/track'
+import { isQueueReplacement } from '@/modules/playback/playbackQueue'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { lanTakeover, type LanTakeoverHandlers } from './lanTakeover'
 import type { PlaybackCommandSource, PlayerCoreState } from './types'
@@ -130,7 +131,7 @@ export interface LanAdoptionHooks {
   stopClock(): void
 }
 
-type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueIndex' | 'nextQueueOffset' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
+type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueEpoch' | 'queueIndex' | 'nextQueueOffset' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
   | 'shuffleHistory' | 'shuffleFuture' | 'currentTrack' | 'durationMs' | 'hasPlaybackSession' | 'isLoadingAudio' | 'isPlaying'>
 
 /**
@@ -139,6 +140,7 @@ type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueIndex' | 'nextQueueOf
  */
 export function createLanAdoption(core: AdoptionState, hooks: LanAdoptionHooks) {
   function adoptQueue(snapshot: LanPlaybackSnapshot, current: TrackInfo | null) {
+    if (isQueueReplacement(core.queue.value, snapshot.tracks)) core.queueEpoch.value++
     core.queue.value = snapshot.tracks
     core.queueIndex.value = current ? snapshot.index : -1
     core.nextQueueOffset.value = 1
