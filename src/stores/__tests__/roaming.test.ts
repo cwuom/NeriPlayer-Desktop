@@ -8,7 +8,7 @@ import { flushPromises } from './storeTestUtils'
 const mocks = vi.hoisted(() => ({
   invoke: null as null | ((command: string, args?: Record<string, unknown>) => Promise<unknown>),
   toasts: [] as string[],
-  auth: null as unknown as { netease: { loggedIn: boolean }; statusChecked: boolean },
+  auth: null as unknown as { netease: { loggedIn: boolean }; statusConfirmed: boolean },
   player: null as unknown as ReturnType<typeof createPlayer>,
   restore: null as null | { modeId: string; songIds: string[] },
 }))
@@ -32,16 +32,21 @@ const { useRoamingStore } = await import('@/stores/roaming')
 const track = (id: string) => ({ id }) as TrackInfo
 
 function createPlayer() {
-  const state = reactive({ queue: [] as TrackInfo[], currentTrack: null as TrackInfo | null, heartbeatEnabled: true })
+  const state = reactive({ queue: [] as TrackInfo[], queueEpoch: 0, currentTrack: null as TrackInfo | null, heartbeatEnabled: false })
   return reactive({
     ...toRefs(state),
     queueDisplayIndices: computed(() => state.queue.map((_, index) => index)),
     queueDisplayCurrentIndex: computed(() => state.queue.findIndex(item => item.id === state.currentTrack?.id)),
     playAll(songs: TrackInfo[]) {
       state.queue = [...songs]
+      state.queueEpoch++
       state.currentTrack = songs[0]
     },
     addToQueueEnd: (song: TrackInfo) => { state.queue.push(song) },
+    restoreQueue(...ids: string[]) {
+      state.queue = ids.map(track)
+      state.currentTrack = state.queue[0]
+    },
     setHeartbeatEnabled: vi.fn((enabled: boolean) => { state.heartbeatEnabled = enabled }),
   })
 }
@@ -61,7 +66,7 @@ beforeEach(() => {
   vi.stubGlobal('window', events)
   nextId = 1
   mocks.toasts = []
-  mocks.auth = reactive({ netease: { loggedIn: true }, statusChecked: true })
+  mocks.auth = reactive({ netease: { loggedIn: true }, statusConfirmed: true })
   mocks.player = createPlayer()
   mocks.restore = null
   mocks.invoke = vi.fn(async () => ({
@@ -72,6 +77,7 @@ beforeEach(() => {
 
 describe('roaming store', () => {
   it('asks for the scene, plays it and turns heartbeat mode off', async () => {
+    mocks.player.heartbeatEnabled = true
     const store = useRoamingStore()
     store.start(roamingModeById('NIGHT_EMO')!)
     expect(store.starting).toBe(true)
@@ -96,6 +102,17 @@ describe('roaming store', () => {
     await flushPromises()
     expect(store.activeMode).toBeNull()
     expect(queueIds()).toEqual(['local:x'])
+  })
+
+  it.each([['starting', false], ['playing', true]])('ends when heartbeat mode is turned on while %s', async (_stage, started) => {
+    const store = useRoamingStore()
+    store.start(roamingModeById('DEFAULT')!)
+    if (started) await flushPromises()
+    mocks.player.heartbeatEnabled = true
+    await flushPromises()
+    expect(store.activeMode).toBeNull()
+    expect(mocks.player.queue).toHaveLength(started ? 6 : 0)
+    expect(mocks.player.heartbeatEnabled).toBe(true)
   })
 
   it('ends when the NetEase account changes but not for other platforms', async () => {
@@ -131,23 +148,42 @@ describe('roaming store', () => {
 
   it('takes the station back after the page was rebuilt, once the login state is known', async () => {
     mocks.restore = { modeId: 'RELAX', songIds: ['netease:101', 'netease:102'] }
-    mocks.auth.statusChecked = false
-    mocks.player.playAll([track('netease:101'), track('netease:102')])
+    mocks.auth.statusConfirmed = false
+    // 释放前用户往队列里手动加过几首别的歌，队列还归漫游
+    mocks.player.restoreQueue('netease:101', 'netease:102', 'local:x', 'local:y', 'local:z')
     const store = useRoamingStore()
     expect(store.activeMode).toBeNull()
-    // 登录状态还没查完又被释放：场景原样再交出去
+    // 登录状态还没确认（或者查询失败）又被释放：场景原样再交出去
     expect(store.session()).toEqual(mocks.restore)
 
-    mocks.auth.statusChecked = true
+    mocks.auth.statusConfirmed = true
+    mocks.player.currentTrack = mocks.player.queue[4]
     await flushPromises()
     expect(store.activeMode?.id).toBe('RELAX')
-    expect(mocks.player.queue.length).toBeGreaterThan(2)
+    expect(mocks.player.queue.length).toBeGreaterThan(5)
+  })
+
+  it.each([
+    ['another list was played', () => mocks.player.playAll([track('netease:101'), track('local:x')])],
+    ['heartbeat mode was turned on', () => { mocks.player.heartbeatEnabled = true }],
+    ['the account changed', () => accountChanged()],
+  ])('does not take the station back when %s before the login state is known', async (_reason, meanwhile) => {
+    mocks.restore = { modeId: 'RELAX', songIds: ['netease:101'] }
+    mocks.auth.statusConfirmed = false
+    mocks.player.restoreQueue('netease:101')
+    const store = useRoamingStore()
+    meanwhile()
+    expect(store.session()).toBeNull()
+    mocks.auth.statusConfirmed = true
+    await flushPromises()
+    expect(store.activeMode).toBeNull()
+    expect(mocks.invoke).not.toHaveBeenCalled()
   })
 
   it('drops the saved scene when signed out', async () => {
     mocks.restore = { modeId: 'RELAX', songIds: ['netease:101'] }
     mocks.auth.netease.loggedIn = false
-    mocks.player.playAll([track('netease:101')])
+    mocks.player.restoreQueue('netease:101')
     const store = useRoamingStore()
     await flushPromises()
     expect(store.activeMode).toBeNull()

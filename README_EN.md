@@ -200,7 +200,7 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
 
 - **Home and Explore**: Private Radio and the daily mix sit on top; songs and playlists below gain columns
   as the window widens, with hover actions, context menus, and arrow keys. Home sections can be dragged
-  into any order or hidden (from the top right of Home, or Settings > General). NetEase/Bilibili/YouTube
+  into any order or hidden (from the top right of Home, or Settings → Home & content). NetEase/Bilibili/YouTube
   Music search, and search history that can be cleared or turned off.
   International mode supports YouTube Music home shelves for signed-in accounts.
 - **Sidebar**: recently opened playlists and your own playlists stay one click away. Drag the right edge to

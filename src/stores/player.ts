@@ -132,6 +132,7 @@ export const usePlayerStore = defineStore('player', () => {
   const positionMs = ref(0)
   const durationMs = ref(0)
   const queue = ref<TrackInfo[]>([])
+  const queueEpoch = ref(0)
   const queueIndex = ref(-1)
   const queueSelectionNeedsPlayback = ref(false)
   const nextQueueOffset = ref<0 | 1>(1)
@@ -159,7 +160,7 @@ export const usePlayerStore = defineStore('player', () => {
   const isPlayingFromCache = ref(false)
 
   const core: PlayerCoreState = {
-    settings, isPlaying, currentTrack, positionMs, durationMs, queue, queueIndex, queueSelectionNeedsPlayback,
+    settings, isPlaying, currentTrack, positionMs, durationMs, queue, queueEpoch, queueIndex, queueSelectionNeedsPlayback,
     nextQueueOffset, repeatMode, shuffleEnabled, shuffleBag, shuffleHistory, shuffleFuture, volume, isLoadingAudio, hasPlaybackSession,
   }
 
@@ -1634,7 +1635,7 @@ export const usePlayerStore = defineStore('player', () => {
   void loadDecoderCapabilities()
 
   return {
-    isPlaying, currentTrack, currentBiliVideoSkipTarget, positionMs, durationMs, queue, queueIndex,
+    isPlaying, currentTrack, currentBiliVideoSkipTarget, positionMs, durationMs, queue, queueEpoch, queueIndex,
     queueDisplayIndices, queueDisplayCurrentIndex,
     repeatMode, shuffleEnabled, volume, lyrics, playError, isLoadingAudio, isLoadingAudioSlow,
     hasPlaybackSession, loadedPlaybackTrackKey,

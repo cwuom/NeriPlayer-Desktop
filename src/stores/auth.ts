@@ -21,6 +21,8 @@ const log = createLogger('auth')
 
 export interface PlatformAuth {
   loggedIn: boolean
+  /** 平台的账号 ID（网易云用户 ID、B 站 mid）；YouTube 没有，刚登录还没取到资料时也为 null */
+  accountId: string | null
   nickname: string | null
   avatarUrl: string | null
 }
@@ -29,6 +31,7 @@ export interface PlatformAuth {
 export interface BackendAuthInfo {
   platform: string
   logged_in: boolean
+  account_id?: string | null
   nickname: string | null
   avatar_url: string | null
 }
@@ -47,7 +50,7 @@ export interface AuthStatusResponse {
   youtube: BackendAuthInfo
 }
 
-const emptyAuth = (): PlatformAuth => ({ loggedIn: false, nickname: null, avatarUrl: null })
+const emptyAuth = (): PlatformAuth => ({ loggedIn: false, accountId: null, nickname: null, avatarUrl: null })
 type AuthPlatform = 'netease' | 'bilibili' | 'youtube'
 
 function isAuthPlatform(platform: string): platform is AuthPlatform {
@@ -55,13 +58,14 @@ function isAuthPlatform(platform: string): platform is AuthPlatform {
 }
 
 function sameAuth(a: PlatformAuth, b: PlatformAuth): boolean {
-  return a.loggedIn === b.loggedIn && a.nickname === b.nickname && a.avatarUrl === b.avatarUrl
+  return a.loggedIn === b.loggedIn && a.accountId === b.accountId && a.nickname === b.nickname && a.avatarUrl === b.avatarUrl
 }
 
 /** 后端 snake_case -> 前端 camelCase */
 function mapAuth(raw: BackendAuthInfo | null | undefined): PlatformAuth {
   return {
     loggedIn: raw?.logged_in ?? false,
+    accountId: raw?.account_id ?? null,
     nickname: raw?.nickname ?? null,
     avatarUrl: raw?.avatar_url ?? null,
   }
@@ -76,6 +80,8 @@ export const useAuthStore = defineStore('auth', () => {
   const loggingIn = ref<string | null>(null)
   // 启动时的登录态检查是否已经返回（无论成败）；返回前各平台 loggedIn 都还是默认的 false
   const statusChecked = ref(false)
+  // 后端至少成功给过一次登录态；检查失败时仍为 false，此时的 loggedIn 不能当成已退出
+  const statusConfirmed = ref(false)
   const youtubeProfileRefreshAttempted = ref(false)
   const youtubeProfileRefreshing = ref(false)
   const youtubeSession = ref<YoutubeSessionStatus | null>(null)
@@ -92,7 +98,7 @@ export const useAuthStore = defineStore('auth', () => {
       profileListener = listen<string>('auth-profile-updated', async event => {
         if (disposed || !isAuthPlatform(event.payload)) return
         await checkStatus()
-        // 账号 ID 不在界面摘要中，补齐后仍需让曲库重拉一次；账号本身没换
+        // 补齐的是账号 ID 和资料，需要账号 ID 的曲库要重拉一次；账号本身没换
         if (!disposed) notifyAuthChanged(event.payload, { accountChanged: false })
       }).then(unlisten => {
         if (disposed) unlisten()
@@ -150,6 +156,7 @@ export const useAuthStore = defineStore('auth', () => {
       const status = await invoke<AuthStatusResponse>('check_auth_status')
       if (request !== statusSequence || disposed) return
       applyAuthStatus(status, revisions)
+      statusConfirmed.value = true
     } catch (e) {
       log.error('Failed to check auth status:', e)
     } finally {
@@ -383,7 +390,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   return {
-    netease, bilibili, youtube, youtubeSession, loggingIn, statusChecked, isAnyLoggedIn,
+    netease, bilibili, youtube, youtubeSession, loggingIn, statusChecked, statusConfirmed, isAnyLoggedIn,
     checkStatus, refreshYoutubeProfile, verifyYoutubeAccount, loginNetease, loginBilibili, loginYoutube, loginWithCookies,
     notifyAuthChanged, logout,
   }

@@ -64,7 +64,7 @@ function fixture(results, platform = 'netease') {
     queueIndex.value = resolvePlaybackQueueStartIndex(queue.value, track.id, track.playlistKey)
   }
   const player = evaluate(declarations(playerSource, ['playAll'], true), {
-    queue, queueIndex, play, resolvePlaybackQueueStartIndex,
+    queue, queueEpoch: ref(0), queueIndex, play, resolvePlaybackQueueStartIndex,
     shuffleEnabled: ref(false), shuffleBag: ref([]), shuffleHistory: ref([]), shuffleFuture: ref([]),
     rebuildShuffleBag() {}, setLocalPlaylistSource() {}, tracePlaybackUi() {},
   }, ['playAll'])

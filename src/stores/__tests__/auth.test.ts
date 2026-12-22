@@ -52,11 +52,11 @@ vi.mock('@/modules/playback/playbackPrefetch', () => ({
 }))
 
 function info(platform: string, nickname: string | null, avatar: string | null = `https://img/${platform}.png`): BackendAuthInfo {
-  return { platform, logged_in: true, nickname, avatar_url: avatar }
+  return { platform, logged_in: true, account_id: platform === 'youtube' ? null : `${platform}-id`, nickname, avatar_url: avatar }
 }
 
 function loggedOutInfo(platform: string): BackendAuthInfo {
-  return { platform, logged_in: false, nickname: null, avatar_url: null }
+  return { platform, logged_in: false, account_id: null, nickname: null, avatar_url: null }
 }
 
 function status(overrides: Partial<AuthStatusResponse> = {}): AuthStatusResponse {
@@ -68,7 +68,7 @@ function status(overrides: Partial<AuthStatusResponse> = {}): AuthStatusResponse
   }
 }
 
-const loggedOut = { loggedIn: false, nickname: null, avatarUrl: null }
+const loggedOut = { loggedIn: false, accountId: null, nickname: null, avatarUrl: null }
 
 describe('auth store', () => {
   let router: ReturnType<typeof createInvokeRouter>
@@ -109,9 +109,9 @@ describe('auth store', () => {
 
       await auth.checkStatus()
 
-      expect(auth.netease).toEqual({ loggedIn: true, nickname: 'neo', avatarUrl: 'https://img/netease.png' })
+      expect(auth.netease).toEqual({ loggedIn: true, accountId: 'netease-id', nickname: 'neo', avatarUrl: 'https://img/netease.png' })
       expect(auth.bilibili).toEqual(loggedOut)
-      expect(auth.youtube).toEqual({ loggedIn: true, nickname: 'yt', avatarUrl: 'https://img/youtube.png' })
+      expect(auth.youtube).toEqual({ loggedIn: true, accountId: null, nickname: 'yt', avatarUrl: 'https://img/youtube.png' })
       expect(auth.isAnyLoggedIn).toBe(true)
       expect(auth.statusChecked).toBe(true)
       // 资料完整时不额外刷新 YouTube 资料
@@ -143,14 +143,29 @@ describe('auth store', () => {
       expect(auth.netease).toBe(before)
     })
 
+    it('tells apart accounts that share a nickname and avatar', async () => {
+      const first = info('netease', 'neo')
+      router.on('check_auth_status', () => status({ netease: first }), () => status({ netease: { ...first, account_id: 'other' } }))
+      const auth = useAuthStore()
+      await auth.checkStatus()
+
+      await auth.checkStatus()
+
+      expect(auth.netease.accountId).toBe('other')
+    })
+
     it('marks the check as finished even when the backend fails', async () => {
-      router.on('check_auth_status', () => { throw new Error('bridge down') })
+      router.on('check_auth_status', () => { throw new Error('bridge down') }, () => status())
       const auth = useAuthStore()
 
       await expect(auth.checkStatus()).resolves.toBeUndefined()
 
       expect(auth.statusChecked).toBe(true)
       expect(auth.netease).toEqual(loggedOut)
+      // 查完了但没有结论，不能当成已退出；之后查成功才算确认
+      expect(auth.statusConfirmed).toBe(false)
+      await auth.checkStatus()
+      expect(auth.statusConfirmed).toBe(true)
     })
 
     it('supersedes a pending login of an invalidated platform', async () => {
@@ -200,7 +215,7 @@ describe('auth store', () => {
       await flushPromises()
 
       expect(router.callsOf('refresh_youtube_profile')).toHaveLength(1)
-      expect(auth.youtube).toEqual({ loggedIn: true, nickname: null, avatarUrl: null })
+      expect(auth.youtube).toEqual({ loggedIn: true, accountId: null, nickname: null, avatarUrl: null })
     })
 
     it('applies a completed profile but ignores a logged-out refresh result', async () => {
@@ -217,7 +232,7 @@ describe('auth store', () => {
       await auth.loginYoutube()
       await flushPromises()
 
-      expect(auth.youtube).toEqual({ loggedIn: true, nickname: 'Filled', avatarUrl: 'https://img/filled.png' })
+      expect(auth.youtube).toEqual({ loggedIn: true, accountId: null, nickname: 'Filled', avatarUrl: 'https://img/filled.png' })
       expect(router.callsOf('refresh_youtube_profile')).toHaveLength(2)
     })
   })
@@ -347,7 +362,7 @@ describe('auth store', () => {
 
       await auth.loginNetease()
 
-      expect(auth.netease).toEqual({ loggedIn: true, nickname: 'neo', avatarUrl: 'https://img/netease.png' })
+      expect(auth.netease).toEqual({ loggedIn: true, accountId: 'netease-id', nickname: 'neo', avatarUrl: 'https://img/netease.png' })
       expect(auth.loggingIn).toBeNull()
       expect(authEvents).toEqual(['netease'])
       expect(accountChanges).toEqual([true])
@@ -444,7 +459,7 @@ describe('auth store', () => {
 
       await expect(auth.loginWithCookies('bilibili', 'SESSDATA=ok')).resolves.toBe(true)
 
-      expect(auth.bilibili).toEqual({ loggedIn: true, nickname: 'up', avatarUrl: 'https://img/bilibili.png' })
+      expect(auth.bilibili).toEqual({ loggedIn: true, accountId: 'bilibili-id', nickname: 'up', avatarUrl: 'https://img/bilibili.png' })
       expect(authEvents).toEqual(['bilibili'])
     })
   })

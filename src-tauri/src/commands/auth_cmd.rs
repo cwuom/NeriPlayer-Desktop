@@ -360,6 +360,7 @@ fn youtube_auth_info(auth: &YouTubeAuth) -> AuthInfo {
     AuthInfo {
         platform: "youtube".into(),
         logged_in: auth.has_login(),
+        account_id: None,
         nickname: auth.nickname.clone(),
         avatar_url: auth.avatar_url.clone(),
     }

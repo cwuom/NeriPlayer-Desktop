@@ -45,6 +45,8 @@ const dialog = await loadComponent(new URL('../src/components/ui/M3Dialog.vue', 
   vue: runtime,
   'vue-i18n': { useI18n: () => ({ t: translate }) },
   '@/composables/useEscapeClose': escapeExports,
+  // 这里的节点没有焦点，焦点行为由 useDialogFocus.test.ts 覆盖
+  '@/composables/useDialogFocus': { useDialogFocus: () => ({ keepTabInside() {} }) },
 })
 
 function node(type, text = '') {

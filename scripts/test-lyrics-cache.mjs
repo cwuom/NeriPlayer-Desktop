@@ -73,7 +73,7 @@ assert.equal((await exports.readCachedLyrics(bili)).source, 'LOCAL_EDIT')
 await exports.saveCachedLyrics(online, lines, 'local')
 assert.equal((await exports.readCachedLyrics(online)).source, 'local')
 
-// 网易云私人雷达歌单的详情缓存按账号区分，其余歌单键不变
+// 网易云私人雷达歌单的详情缓存按账号 ID 区分，登录了还不知道 ID 时不用缓存；其余歌单键不变
 const detailSource = await readFile(new URL('../src/modules/library/playlistDetailCache.ts', import.meta.url), 'utf8')
 const detailCompiled = ts.transpileModule(detailSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -83,11 +83,14 @@ new Function('require', 'exports', detailCompiled)(name => {
   if (name === '@/modules/persistence/persistentCache') return persistentCache
   throw new Error(`Unexpected detail cache dependency: ${name}`)
 }, detail)
-const radarA = detail.playlistDetailCacheKey('netease-playlist', 5320167908, 'alice')
-const radarB = detail.playlistDetailCacheKey('netease-playlist', 5320167908, 'bob')
+const signedIn = accountId => ({ loggedIn: true, accountId })
+const radarA = detail.neteasePlaylistCacheKey(5320167908, signedIn('1001'))
+const radarB = detail.neteasePlaylistCacheKey(5320167908, signedIn('1002'))
 assert.notEqual(radarA, radarB)
-assert.match(detail.playlistDetailCacheKey('netease-playlist', 5320167908, null), /:public$/)
-assert.equal(detail.playlistDetailCacheKey('netease-playlist', 42, 'alice'), 'netease-playlist:42')
-assert.equal(detail.playlistDetailCacheKey('netease-album', 5320167908, 'alice'), 'netease-album:5320167908')
+assert.doesNotMatch(radarA, /1001/)
+assert.match(detail.neteasePlaylistCacheKey(5320167908, { loggedIn: false, accountId: null }), /:public$/)
+assert.equal(detail.neteasePlaylistCacheKey(5320167908, signedIn(null)), null)
+assert.equal(detail.neteasePlaylistCacheKey(42, signedIn(null)), 'netease-playlist:42')
+assert.equal(detail.playlistDetailCacheKey('netease-album', 5320167908), 'netease-album:5320167908')
 
 console.log('lyrics cache tests passed')

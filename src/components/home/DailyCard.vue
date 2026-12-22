@@ -23,8 +23,9 @@ const player = usePlayerStore()
 const songs = computed(() => props.section.songs)
 const fan = computed(() => songs.value.slice(0, FAN))
 const highlights = computed(() => fan.value.map(song => song.title).join(' · '))
+/** 刷新失败时之前的歌还在，照样能放，但要说明没刷新成功 */
 const errorText = computed(() => {
-  if (!props.section.error || songs.value.length) return ''
+  if (!props.section.error || props.section.loading) return ''
   const failure = homeSectionFailureText(props.section.error)
   return t(failure.key, failure.params ?? {})
 })
@@ -66,20 +67,19 @@ function settle() {
       <p v-if="errorText" class="daily-highlights" role="status">{{ errorText }}</p>
       <p v-else class="daily-highlights">{{ highlights || (section.loading ? t('player.loading') : t('home.no_recommendations')) }}</p>
       <div class="daily-actions">
+        <button
+          v-if="songs.length || !errorText"
+          type="button"
+          class="feature-play"
+          :disabled="!songs.length"
+          :title="playing ? t('tray.pause') : t('player.play_all')"
+          :aria-label="playing ? t('tray.pause') : t('player.play_all')"
+          @click="toggle"
+        ><PlayPauseGlyph :playing="playing" /></button>
         <button v-if="errorText" type="button" class="daily-more" @click="emit('retry')">{{ t('player.retry') }}</button>
-        <template v-else>
-          <button
-            type="button"
-            class="feature-play"
-            :disabled="!songs.length"
-            :title="playing ? t('tray.pause') : t('player.play_all')"
-            :aria-label="playing ? t('tray.pause') : t('player.play_all')"
-            @click="toggle"
-          ><PlayPauseGlyph :playing="playing" /></button>
-          <button type="button" class="daily-more" @click="emit('more')">
-            {{ t('home.more') }}<span class="material-symbols-rounded" aria-hidden="true">chevron_right</span>
-          </button>
-        </template>
+        <button v-else type="button" class="daily-more" @click="emit('more')">
+          {{ t('home.more') }}<span class="material-symbols-rounded" aria-hidden="true">chevron_right</span>
+        </button>
       </div>
     </div>
 
