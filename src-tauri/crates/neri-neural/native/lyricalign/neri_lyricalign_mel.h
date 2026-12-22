@@ -4,6 +4,7 @@
 #include "vocalsep/neri_vocalsep_fft.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

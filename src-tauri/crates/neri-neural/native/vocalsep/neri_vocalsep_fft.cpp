@@ -1,6 +1,7 @@
 #include "vocalsep/neri_vocalsep_fft.h"
 
 #include <cmath>
+#include <cstddef>
 
 namespace neri::vocalsep {
 

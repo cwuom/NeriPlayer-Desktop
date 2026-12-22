@@ -1,6 +1,7 @@
 #include "lyricalign/neri_lyricalign_session.h"
 
 #include <algorithm>
+#include <cstddef>
 
 namespace neri::lyricalign {
 
