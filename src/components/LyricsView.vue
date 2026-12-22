@@ -606,9 +606,20 @@ function syncMountedGroupSizes(refreshMasks = false): boolean {
   return changed
 }
 
+/// 没量过高度的行，AMLL 每帧都会去读一次 clientHeight 判断是否进入画面，等于每帧强制整页重算样式。
+/// 先按它排版时用的缺省行高（容器高度的 1/5）记上，挂载后由 ResizeObserver 换成真实高度
+function seedGroupSizes(player: DomLyricPlayer): void {
+  const estimated = player.size[1] / 5
+  if (estimated <= 0) return
+  for (const group of player.currentLyricGroups) {
+    if (!player.lyricGroupSize.has(group)) player.lyricGroupSize.set(group, [player.size[0], estimated])
+  }
+}
+
 function forceLayoutAtCurrentTime(refreshMasks = false): boolean {
   if (!lyricPlayer) return false
   const hasPlayerSize = syncPlayerElementSize()
+  seedGroupSizes(lyricPlayer)
   const time = Math.max(0, Math.round(amllTimeMs.value))
 
   lyricPlayer.setCurrentTime(time, true)

@@ -7,6 +7,27 @@ const IDLE_LAN = {
   phase: 'IDLE', room: null, selfId: null, hosting: false, address: '', port: 0, synced: false,
   rttMs: 0, nudgeMs: 0, error: null, preparing: false, receivedBytes: 0, totalBytes: 0, audioSuspended: false,
 }
+const LYRIC_LINES = [
+  ['把 灯 调 暗 一 点 听 雨 落 在 窗 沿', 'Dim the light and hear the rain on the sill'],
+  ['We keep the window open just to hear the evening', '开着窗，只为听见傍晚'],
+  ['路 过 的 车 灯 像 慢 慢 翻 过 的 书 页', 'Headlights passing like pages slowly turned'],
+  ['Every little sound becomes a place to stay', '每个细小的声音，都成了可以停留的地方'],
+]
+const LYRIC_LINE_MS = 3600
+
+/** 逐字歌词加翻译：播放页最重的一种歌词，查看动效和性能都要有它 */
+function sampleLyrics() {
+  return Array.from({ length: 48 }, (_, index) => {
+    const [text, translation] = LYRIC_LINES[index % LYRIC_LINES.length]
+    const latin = /[a-z]/i.test(text)
+    const parts = text.split(' ').map(word => latin ? `${word} ` : word)
+    const startMs = index * LYRIC_LINE_MS
+    const step = (LYRIC_LINE_MS - 400) / parts.length
+    const words = parts.map((word, at) => ({ startMs: Math.round(startMs + at * step), durationMs: Math.round(step), text: word }))
+    return { startMs, durationMs: LYRIC_LINE_MS, text: parts.join('').trim(), words, translation, roman: null }
+  })
+}
+
 const engine = { playing: false, positionMs: 0, requestGeneration: 0, since: 0 }
 
 const position = () => engine.positionMs + (engine.playing ? performance.now() - engine.since : 0)
@@ -51,8 +72,8 @@ export function respondPlayer(cmd: string, args?: Record<string, unknown>): unkn
       return { url: `https://preview.invalid/${String(args?.songId)}.mp3`, bitrate: 320_000, format: 'mp3', level: args?.quality, song_id: args?.songId }
     case 'lan_state':
       return IDLE_LAN
-    case 'get_lyrics':
-      return null
+    case 'fetch_lyrics':
+      return { source: 'preview', lines: sampleLyrics() }
   }
   return undefined
 }

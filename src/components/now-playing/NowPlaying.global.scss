@@ -30,7 +30,7 @@
   display: flex;
   align-items: flex-start;
   justify-content: flex-end;
-  padding: calc(var(--titlebar-height, 48px) + 2px) calc(14px + var(--window-controls-width, 0px)) 14px 14px;
+  padding: calc(var(--titlebar-height, 48px) + 2px) calc(16px + var(--window-controls-width, 0px)) 14px 14px;
 }
 
 .np-more-sheet {

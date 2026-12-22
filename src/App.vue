@@ -129,6 +129,9 @@ const hasMiniPlayer = computed(() => hasVisiblePlaybackSession(
   player.currentTrack?.id,
 ))
 const isNowPlayingMotionActive = computed(() => nowPlayingMotionState.value !== null)
+// 播放页完全盖住之后，下面的页面才停止渲染、不再接受焦点。两件事都要重算整页样式，
+// 放在滑入动画开始的那一刻做，动画起步会顿一下
+const isPageCovered = computed(() => isNowPlayingOpen.value && !isNowPlayingMotionActive.value)
 const skipMiniEnter = ref(false)
 const miniTransitionName = computed(() => skipMiniEnter.value ? 'mini-none' : 'mini-enter')
 let nowPlayingMotionTimer: ReturnType<typeof setTimeout> | null = null
@@ -717,12 +720,12 @@ onUnmounted(() => {
       :opacity="settingsStore.backgroundImageAlpha"
       :dim="settingsStore.backgroundImageDim"
     />
-    <SideNav class="app-side-nav" :inert="isNowPlayingOpen || undefined" />
+    <SideNav class="app-side-nav" :class="{ covered: isPageCovered }" :inert="isPageCovered || undefined" />
     <main
       ref="contentRef"
       class="content"
-      :class="{ 'has-mini-player': hasMiniPlayer }"
-      :inert="isNowPlayingOpen || undefined"
+      :class="{ 'has-mini-player': hasMiniPlayer, covered: isPageCovered }"
+      :inert="isPageCovered || undefined"
     >
       <!-- 顶栏这一行的窗口拖动区：吸附在滚动区顶部，页面的吸顶栏会盖在它上面并自带拖动区 -->
       <div class="content-drag-strip" data-tauri-drag-region aria-hidden="true" />
@@ -816,6 +819,10 @@ onUnmounted(() => {
   position: relative;
   z-index: 2;
 }
+
+/* 被播放页盖住时不渲染：里面的动画、模糊都不再占 CPU，滚动位置保留 */
+.app-side-nav.covered,
+.content.covered { content-visibility: hidden; }
 
 .content {
   flex: 1;

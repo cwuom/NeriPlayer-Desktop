@@ -334,10 +334,9 @@ function render(nowMs = performance.now()) {
   }
 
   const c = canvas.value!
-  // mac/GPU 富余场景允许到 2.0，保证 Retina/HiDPI 清晰度；其余仍限制以省 GPU
-  const dprCap = window.devicePixelRatio >= 2 ? 2.0 : 1.5
-  // 内部渲染分辨率 = 设备缩放 × 自适应档位（低档时由 CSS 拉伸，背景本就模糊无感知）
-  const dpr = Math.min(window.devicePixelRatio || 1, dprCap) * QUALITY_SCALES[scaleTier]
+  // 画面是几团很大的渐变，没有细节：按 CSS 像素渲染再拉伸，看不出差别。
+  // 以前在 Retina 屏上按 2 倍渲染，每帧要多算三倍的像素
+  const dpr = Math.min(window.devicePixelRatio || 1, 1) * QUALITY_SCALES[scaleTier]
   // canvas 尺寸只存整数；不取整的话小数 DPR 下每帧都判定变化，重设尺寸会重新分配绘图缓冲
   const w = Math.max(1, Math.round(c.clientWidth * dpr))
   const h = Math.max(1, Math.round(c.clientHeight * dpr))

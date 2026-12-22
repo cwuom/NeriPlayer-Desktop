@@ -151,13 +151,14 @@ export class CoverFlight {
     if (this.target === target && target.dataset.coverLanding === 'landed') this.release()
   }
 
-  /** 目的地没有出现，或者不在画面里：原地淡出 */
+  /** 目的地没有出现、不在画面里，或者被滚走了：原地淡出，真封面马上显示，之后也不再落地 */
   async dismiss(): Promise<void> {
     if (this.done) return
+    this.done = true
     this.release()
     await this.layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, easing: 'ease-out', fill: 'forwards' })
       .finished.catch(() => undefined)
-    this.dispose()
+    this.layer.remove()
   }
 
   dispose(): void {

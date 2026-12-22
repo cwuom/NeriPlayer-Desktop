@@ -129,7 +129,7 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
           <span class="material-symbols-rounded" aria-hidden="true">music_note</span>
           <BilibiliCoverImage v-if="song.coverUrl" :src="song.coverUrl" :thumbnail="[96, 96]" loading="lazy" />
           <span class="track-veil" aria-hidden="true">
-            <span class="track-wave" :class="{ still: !player.isPlaying }"><i /><i /><i /></span>
+            <span v-if="isCurrent(song)" class="track-wave" :class="{ still: !player.isPlaying }"><i /><i /><i /></span>
             <span class="material-symbols-rounded filled">play_arrow</span>
           </span>
         </button>
@@ -278,8 +278,6 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
   align-items: center;
   gap: 3px;
   height: 16px;
-  opacity: 0;
-  .current & { opacity: 1; }
 
   i {
     width: 3px;

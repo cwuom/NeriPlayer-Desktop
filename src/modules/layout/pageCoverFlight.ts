@@ -21,6 +21,7 @@ let trip: Trip | null = null
 let flight: CoverFlight | null = null
 /** 还原被藏起来的卡片封面；很快就返回时由返回的那段飞行提前接手，不让计时中途把它露出来 */
 let revealSource = () => {}
+let stopWatchingScroll = () => {}
 
 const titlebarHeight = () => document.querySelector<HTMLElement>('.content-drag-strip')?.offsetHeight ?? 56
 
@@ -72,10 +73,29 @@ function takeOffFromHero(hero: HTMLElement | null): CoverFlight | null {
 
 /** 新页面插入后调用 */
 export function enterPage(page: Element, path: string): void {
+  stopWatchingScroll()
   if (!flight || flight.finished || !trip) return
+  if (path !== trip.from && path !== trip.to) {
+    void flight.dismiss()
+    return
+  }
+  dismissOnScroll(flight)
   if (path === trip.to) void waitForHero(page, flight)
-  else if (path === trip.from) returnToCard(trip.source, flight)
-  else void flight.dismiss()
+  else returnToCard(trip.source, flight)
+}
+
+/** 副本钉在窗口上，不跟页面滚动。封面还没落稳用户就滚走了，副本会一直盖着别的内容，这时直接放手 */
+function dismissOnScroll(current: CoverFlight) {
+  const onWheel = ({ deltaY }: WheelEvent) => {
+    if (deltaY === 0) return
+    stopWatchingScroll()
+    void current.dismiss()
+  }
+  window.addEventListener('wheel', onWheel, { passive: true })
+  stopWatchingScroll = () => {
+    window.removeEventListener('wheel', onWheel)
+    stopWatchingScroll = () => {}
+  }
 }
 
 function returnToCard(source: HTMLElement, current: CoverFlight) {

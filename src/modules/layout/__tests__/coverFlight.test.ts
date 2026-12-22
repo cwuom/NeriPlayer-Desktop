@@ -219,6 +219,38 @@ describe('page cover flight', () => {
     expect(layers()).toBe(0)
   })
 
+  it('lets go of the copy when the user scrolls before it has landed', async () => {
+    const card = cover()
+    page(card)
+    departCover(card, '/', '/playlist/10')
+    const detailCover = hero()
+    enterPage(page(detailCover), '/playlist/10')
+    expect(detailCover.dataset.coverLanding).toBe('')
+
+    window.dispatchEvent(new WheelEvent('wheel', { deltaX: 30, deltaY: 0 }))
+    expect(detailCover.dataset.coverLanding).toBe('')
+
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    expect(detailCover.dataset.coverLanding).toBeUndefined()
+    await playOut()
+    expect(detailCover.dataset.coverLanding).toBeUndefined()
+    expect(layers()).toBe(0)
+  })
+
+  it('does not land any more once scrolled away while the detail page is loading', async () => {
+    const card = cover()
+    page(card)
+    departCover(card, '/', '/playlist/11')
+    const loading = page()
+    enterPage(loading, '/playlist/11')
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    const detailCover = hero()
+    loading.append(detailCover)
+    await playOut()
+    expect(detailCover.dataset.coverLanding).toBeUndefined()
+    expect(layers()).toBe(0)
+  })
+
   it('drops the copy when leaving for another page mid-flight', async () => {
     const card = cover()
     page(card)
