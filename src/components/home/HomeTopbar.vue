@@ -82,8 +82,10 @@ function openNotifications() {
   gap: 12px;
   /* 占用窗口顶栏这一行：与红绿灯 / 窗口按钮同一中线，右侧给 Windows 窗口按钮让位 */
   height: var(--titlebar-height, 48px);
-  margin: calc(-1 * var(--titlebar-height, 48px)) calc(-1 * var(--home-gutter)) 0;
-  padding: 0 calc(var(--home-gutter) + var(--window-controls-width, 0px)) 0 var(--home-gutter);
+  /* 超宽窗口里正文居中限宽，玻璃底仍铺满整行，搜索框和正文左缘对齐 */
+  --topbar-inset: calc(var(--home-gutter) + 50cqi - 50%);
+  margin: calc(-1 * var(--titlebar-height, 48px)) calc(-1 * var(--topbar-inset)) 0;
+  padding: 0 max(var(--topbar-inset), calc(var(--home-gutter) + var(--window-controls-width, 0px))) 0 var(--topbar-inset);
   /* 渐隐玻璃底由 global.scss 统一绘制 */
 }
 
@@ -93,26 +95,29 @@ function openNotifications() {
   align-items: center;
   flex: 1 1 auto;
   max-width: 420px;
-  height: 32px;
-  padding: 0 4px 0 9px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--md-on-surface) 5%, transparent);
-  box-shadow: inset 0 0 0 1px var(--hairline);
-  transition: background var(--duration-short), box-shadow var(--duration-short);
+  height: 36px;
+  padding: 0 5px 0 13px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
+  transition: max-width 420ms var(--spring-soft), background 200ms ease-out, box-shadow 200ms ease-out;
 
-  &:hover { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); }
+  &:hover { background: color-mix(in srgb, var(--md-on-surface) 9%, transparent); }
+  /* 输入时往右多展开一点 */
   &:focus-within {
+    max-width: 500px;
     background: var(--md-surface-container-lowest);
-    box-shadow: inset 0 0 0 1.5px var(--md-primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-primary) 55%, transparent), 0 6px 20px rgb(0 0 0 / 0.08);
+    .home-search-icon { color: var(--md-primary); }
   }
 
   input {
     flex: 1;
     min-width: 0;
     height: 100%;
-    padding: 0 8px;
+    padding: 0 9px;
     background: transparent;
     color: var(--md-on-surface);
+    font-family: inherit;
     font-size: var(--fs-13);
     border: 0;
     outline: 0;
@@ -123,16 +128,17 @@ function openNotifications() {
 }
 
 .home-search-icon {
-  font-size: 18px;
+  font-size: 19px;
   color: var(--md-on-surface-variant);
+  transition: color 200ms ease-out;
 }
 
 .home-search-kbd {
   flex-shrink: 0;
-  padding: 0 6px;
-  margin-right: 3px;
-  border-radius: var(--radius-xs);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  padding: 0 8px;
+  margin-right: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
   color: var(--md-on-surface-variant);
   font-family: var(--font-family);
   font-size: var(--fs-11);
@@ -142,11 +148,11 @@ function openNotifications() {
 .home-search-go {
   display: grid;
   place-items: center;
-  flex: 0 0 26px;
-  height: 24px;
-  border-radius: var(--radius-xs);
+  flex: 0 0 28px;
+  height: 28px;
+  border-radius: 50%;
   color: var(--md-primary);
-  transition: background var(--duration-short);
+  transition: background 150ms ease-out;
 
   .material-symbols-rounded { font-size: 18px; }
   &:hover { background: var(--state-hover); }
@@ -162,24 +168,24 @@ function openNotifications() {
   position: relative;
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-sm);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
   color: var(--md-on-surface-variant);
-  transition: background var(--duration-short), color var(--duration-short);
+  transition: background 150ms ease-out, color 150ms ease-out, transform 260ms var(--spring-pop);
 
   .material-symbols-rounded { font-size: 20px; }
   &:hover { background: var(--state-hover); color: var(--md-on-surface); }
-  &:active { background: var(--state-pressed); }
-  &[aria-expanded='true'] { background: var(--state-hover); color: var(--md-primary); }
+  &:active { transform: scale(0.88); }
+  &[aria-expanded='true'] { background: color-mix(in srgb, var(--md-primary) 14%, transparent); color: var(--md-primary); }
   &:disabled { cursor: default; }
   &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 }
 
 .notif-badge {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: 2px;
+  right: 2px;
   display: grid;
   place-items: center;
   min-width: 15px;

@@ -1,3 +1,5 @@
+@use 'sass:list';
+
 /* Clean 主题令牌：中性表面 + 强调色（运行时由 utils/cleanScheme.ts 按强调色与背景偏色重算，
    这里是首帧兜底值，对应默认紫色强调色的深色方案） */
 :root {
@@ -38,20 +40,17 @@
   --clean-accent-soft: rgb(65, 60, 86);
   --clean-sidebar: rgb(13, 12, 17);
 
-  /* 圆角：桌面端控件密、离得近，圆角收得比 Android 小得多；封面是唱片封套，几乎直角 */
-  --radius-xs: 3px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
-  --radius-xl: 14px;
+  /* Clean 圆角：比 M3 更柔和统一，桌面端控件密度更高所以比 Android 小一档 */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
   --radius-full: 9999px;
-  --radius-cover: 4px;
 
-  /* 桌面密度：列表行、按钮和指针的统一尺寸。
-     指针是整个界面的标记：侧栏当前页、漫游刻度、进度和音量都用同一根竖线指出「在这里」 */
-  --row-height: 44px;
-  --control-height: 30px;
-  --needle-width: 3px;
+  /* 桌面密度：首页歌曲行与标题行里的按钮 */
+  --row-height: 56px;
+  --control-height: 32px;
 
   /* 排版：--text-scale 由「文字大小」设置驱动，只放大文字不改布局；
      小字号整体上调半档到一档，CJK 在 Windows 上 11–12px 偏小难读 */
@@ -92,13 +91,18 @@
   --ease-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
   --ease-emphasized-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
 
+  /* 弹簧曲线：soft 不过冲，给位移和展开；pop 略微过冲，给图标、按钮这类小件。
+     下面的 cubic-bezier 是不支持 linear() 的旧引擎用的近似值 */
+  --spring-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring-pop: cubic-bezier(0.34, 1.42, 0.5, 1);
+
   --duration-short: 150ms;
   --duration-medium: 300ms;
   --duration-long: 500ms;
   --duration-extra-long: 700ms;
 
   /* 迷你播放器高度：MiniPlayer 与内容区 padding 共用，改动只需一处 */
-  --mini-player-height: 64px;
+  --mini-player-height: 76px;
 
   /* 顶栏高度：TitleBar / 内容区 / NowPlaying 顶部安全区共用。
      内容区铺到窗口顶边，页面自己的吸顶栏（返回、搜索）就落在这一行，与窗口按钮同一中线；
@@ -119,6 +123,13 @@
   --font-display: 'Fraunces Variable', var(--font-family);
   --font-mono: 'Geist Mono Variable', 'Cascadia Mono', Consolas, var(--font-family);
   --font-hand: 'Caveat Variable', var(--font-family);
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring-soft: linear(0, 0.094, 0.272, 0.453, 0.606, 0.724, 0.811, 0.872, 0.915, 0.944, 0.963, 0.976, 0.985, 0.99, 0.994, 0.996, 0.997, 0.998, 1);
+    --spring-pop: linear(0, 0.069, 0.228, 0.422, 0.613, 0.778, 0.906, 0.995, 1.05, 1.077, 1.083, 1.077, 1.063, 1.047, 1.031, 1.018, 1.007, 1, 0.996, 0.993, 0.993, 0.994, 0.995, 0.996, 0.998, 0.999, 1);
+  }
 }
 
 html.sidebar-collapsed {
@@ -226,28 +237,41 @@ select,
   border-width: 2px;
 }
 
-/* 路由页面过渡：M3 Emphasized。
+/* 路由页面过渡：旧页面很快淡出，新页面带一点上移浮出来。
    吸顶栏（返回、搜索）占着窗口顶栏这一行，整页位移/缩放会让它跟着下沉再弹回、红绿灯旁边一跳一跳；
    所以整页只做透明度，位移只给吸顶栏之后的正文。没有吸顶栏的页面仍整页上滑 */
 .fade-enter-active,
 .fade-enter-active :is(.home-topbar, .detail-header) ~ * {
-  transition: opacity var(--duration-medium) var(--ease-decelerate),
-              transform var(--duration-medium) var(--ease-decelerate);
+  transition: opacity 260ms ease-out, transform 460ms var(--spring-soft);
 }
 .fade-leave-active {
-  transition: opacity 100ms var(--ease-accelerate);
+  transition: opacity 90ms ease-in;
 }
 .fade-enter-from { opacity: 0; }
 .fade-enter-from :is(.home-topbar, .detail-header) ~ *,
-.fade-enter-from:not(:has(.home-topbar, .detail-header)) { transform: translateY(8px); }
+.fade-enter-from:not(:has(.home-topbar, .detail-header)) { transform: translateY(14px); }
 .fade-leave-to { opacity: 0; }
 
-/* NowPlaying 覆盖层过渡：仅向上位移，禁止缩放 */
-.slide-up-enter-active {
-  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+/* 封面飞行（modules/layout/coverFlight）：副本盖在最上层，途中真正的封面先藏起来 */
+.cover-flight {
+  position: fixed;
+  z-index: 350;
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+  background: var(--md-surface-container-highest);
+  box-shadow: 0 20px 56px rgb(0 0 0 / 0.3);
+
+  img { display: block; width: 100%; height: 100%; object-fit: cover; }
 }
+[data-cover-landing] { transition: none !important; }
+[data-cover-landing=''] { opacity: 0 !important; }
+
+/* NowPlaying 覆盖层过渡：仅向上位移，禁止缩放；和封面飞行同一条曲线、同时停稳 */
+.slide-up-enter-active,
 .slide-up-leave-active {
-  transition: transform 400ms var(--ease-emphasized-accel);
+  transition: transform 480ms var(--spring-soft);
 }
 .slide-up-enter-from { transform: translateY(100%); }
 /* NVIDIA + WebKitGTK：整页 opacity/transform 会提升为合成层并触发重绘闪烁，
@@ -416,7 +440,7 @@ input[type='checkbox']:not(:where(.m3-switch input, .audiofx-toggle input, .debu
   }
 }
 
-/* 滑块：细轨道 + 竖直指针；已填充部分由 --slider-fill（0–100%）驱动，未设置时只显示轨道 */
+/* 滑块（Clean）：细轨道 + 白色圆形拇指；已填充部分由 --slider-fill（0–100%）驱动，未设置时只显示轨道 */
 input[type='range'].m3-slider {
   appearance: none;
   -webkit-appearance: none;
@@ -435,24 +459,23 @@ input[type='range'].m3-slider {
   &::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 5px;
-    height: 16px;
-    margin-top: -6px;
-    border-radius: 2px;
-    background: var(--md-on-surface);
-    /* 指针两侧留一圈底色，和轨道分得开 */
-    box-shadow: 0 0 0 2px var(--slider-gap, var(--clean-dialog-surface));
-    transition: transform var(--duration-short) var(--ease-standard), background var(--duration-short) var(--ease-standard);
+    width: 18px;
+    height: 18px;
+    margin-top: -7px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.22);
+    transition: transform var(--duration-short) var(--ease-standard);
   }
 
-  &:hover::-webkit-slider-thumb { transform: scaleY(1.15); }
-  &:active::-webkit-slider-thumb { background: var(--md-primary); }
-  &:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 45%, transparent); }
+  &:hover::-webkit-slider-thumb { transform: scale(1.08); }
+  &:active::-webkit-slider-thumb { transform: scale(0.94); }
+  &:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 40%, transparent), 0 2px 6px rgb(0 0 0 / 0.22); }
   &:disabled { opacity: 0.45; cursor: default; }
 
   &::-moz-range-track { height: 4px; border-radius: 9999px; background: var(--slider-track); }
   &::-moz-range-progress { height: 4px; border-radius: 9999px; background: var(--md-primary); }
-  &::-moz-range-thumb { width: 5px; height: 16px; border: 0; border-radius: 2px; background: var(--md-on-surface); }
+  &::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgb(0 0 0 / 0.22); }
 }
 
 /* 自定义背景图：#app 内的 surface 系变量换成半透明，背景图从页面、侧栏和卡片下透出来。
@@ -491,8 +514,7 @@ html.has-custom-bg .mini-player {
 /* 进阶高级模糊（Android enhanced_advanced_blur）：透出背景的卡片、输入框和半透明高亮都加实时玻璃模糊，文字压在图上也清楚 */
 html.has-custom-bg.enhanced-blur #app :is(
   .setting-card, .settings-nav-group, .home-search, .search-bar, .search-box,
-  .home-track:hover, .roaming-dial, .home-action, .header-action:hover, .section-state,
-  .nav-item:hover, .nav-item.active, .sidebar-playlist:hover, .sidebar-playlist.active,
+  .home-card-panel, .home-action, .header-action:hover, .section-state, .side-nav .glide-pill,
   .stats-card, .stats-hero, .spotlight, .tracks-panel,
   /* 探索 */
   .platform-tabs, .kind-chip, .tag-chip:hover, .link-example, .link-notice, .result-item:hover,
@@ -557,13 +579,6 @@ html.has-custom-bg #app {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   #app { --topbar-tint: var(--md-surface); }
   html.has-custom-bg #app { --topbar-tint: var(--bg-solid-container-low); }
-}
-
-/* 浮层（音量条等）：surface 变量在背景图模式下是半透明的，浮层没有模糊就看不清；不论是否开启进阶模糊都给玻璃 */
-html.has-custom-bg #app .mp-volume-popover {
-  background: color-mix(in srgb, var(--bg-solid-container-high) 72%, transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
-  backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
 }
 
 /* 切页：页面里的玻璃靠 backdrop-filter 采样背景图，而祖先 opacity < 1 会让整页自成背景采样边界，
@@ -678,24 +693,41 @@ html.theme-ripple-active.theme-ripple-css::view-transition-new(root) {
 }
 
 /* 主题切换平滑过渡（非 ripple 路径）
-   CSS 变量本身无法 transition，改为让消费变量的属性过渡：
-   theme.ts / themeColor.ts 在改 --md-* 变量或深浅色类之前给 html 加
-   .theme-switching，350ms 后移除（JS 侧共享计时器防连点叠加）。
-   取舍：!important 会在 350ms 窗口内覆盖元素既有的 transition 声明，
-   属性列表只含颜色类属性、不含 transform/opacity——已在跑的位移/淡入
-   动画（CSS animation、View Transition）不受影响；窗口内新触发的
-   transform/opacity transition 会瞬时完成，主题切换瞬间几乎不会与
-   路由/列表动画并发，可接受。
-   :not(.theme-ripple-active) 保证与 ripple 的 transition:none 互斥，
-   圆形扩散期间圆外区域不会提前变色。 */
+   theme.ts / themeColor.ts 在改 --md-* 变量或深浅色类之前给 html 加 .theme-switching，
+   350ms 后移除（JS 侧共享计时器防连点叠加）。
+   配色变量注册成 <color> 后可以在根元素上直接过渡，用到它们的元素跟着逐帧变色，
+   元素自己的 transition 不受影响——开了封面取色时每次切歌都会换主题，
+   那一刻切歌、封面飞行这些动效都要照常播放。
+   :not(.theme-ripple-active) 保证与 ripple 的 transition:none 互斥，圆形扩散期间圆外区域不会提前变色。 */
+$theme-colors: (
+  '--clean-accent-soft', '--clean-sidebar', '--md-background', '--md-error', '--md-error-container',
+  '--md-inverse-on-surface', '--md-inverse-primary', '--md-inverse-surface', '--md-on-error', '--md-on-error-container',
+  '--md-on-primary', '--md-on-primary-container', '--md-on-secondary', '--md-on-secondary-container',
+  '--md-on-surface', '--md-on-surface-variant', '--md-on-tertiary', '--md-on-tertiary-container',
+  '--md-outline', '--md-outline-variant', '--md-primary', '--md-primary-container', '--md-secondary', '--md-secondary-container',
+  '--md-surface', '--md-surface-bright', '--md-surface-container', '--md-surface-container-high',
+  '--md-surface-container-highest', '--md-surface-container-low', '--md-surface-container-lowest',
+  '--md-surface-dim', '--md-surface-variant', '--md-tertiary', '--md-tertiary-container',
+);
+$theme-transition: ();
+@each $token in $theme-colors {
+  @property #{$token} { syntax: '<color>'; inherits: true; initial-value: transparent; }
+  $theme-transition: list.append($theme-transition, #{$token} 320ms ease, comma);
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  html.theme-switching:not(.theme-ripple-active),
-  html.theme-switching:not(.theme-ripple-active) *,
-  html.theme-switching:not(.theme-ripple-active) *::before,
-  html.theme-switching:not(.theme-ripple-active) *::after {
-    transition: background-color .3s ease, color .3s ease,
-                border-color .3s ease, fill .3s ease, stroke .3s ease,
-                box-shadow .3s ease !important;
+  html.theme-switching:not(.theme-ripple-active) { transition: $theme-transition; }
+
+  /* 旧 WebView 不能过渡注册变量，仍由各元素过渡颜色；窗口内新触发的位移、淡入会瞬时完成 */
+  @supports not (transition-timing-function: linear(0, 1)) {
+    html.theme-switching:not(.theme-ripple-active),
+    html.theme-switching:not(.theme-ripple-active) *,
+    html.theme-switching:not(.theme-ripple-active) *::before,
+    html.theme-switching:not(.theme-ripple-active) *::after {
+      transition: background-color .3s ease, color .3s ease,
+                  border-color .3s ease, fill .3s ease, stroke .3s ease,
+                  box-shadow .3s ease !important;
+    }
   }
 }
 

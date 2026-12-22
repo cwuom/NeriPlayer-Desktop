@@ -195,9 +195,10 @@ export function useHomeSections(biliMusic: ReturnType<typeof createBiliMusicHome
   /** 哪些栏目画成歌曲列表：歌单类的栏目加载时还没有卡片，不能靠内容判断 */
   function shapeOf(id: string): HomeSectionShape {
     // 漫游跟着网易云账号走，未登录时不显示（对齐 Android）
-    if (id === 'private_fm') return auth.netease.loggedIn ? 'roaming' : null
+    if (id === 'private_fm') return auth.netease.loggedIn ? 'feature' : null
     const section = views.value.get(id)
     if (!section) return null
+    if (id === 'daily_recommend') return 'feature'
     const kind = NETEASE_BY_KEY.get(id)?.kind
     if (kind) return kind === 'songs' ? 'songs' : 'shelf'
     return section.cards.length ? 'shelf' : 'songs'

@@ -143,7 +143,7 @@ function toggleExpanded(id: string) {
 
 .layout-item {
   position: relative;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   transition: transform 170ms cubic-bezier(0.2, 0, 0, 1), background var(--duration-short), box-shadow var(--duration-short);
 
   /* 拖动中的行跟着指针走 */
@@ -163,8 +163,8 @@ function toggleExpanded(id: string) {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 34px;
-  border-radius: var(--radius-sm);
+  height: 38px;
+  border-radius: 12px;
   transition: background var(--duration-short);
 
   &:hover { background: var(--state-hover); }
@@ -178,7 +178,7 @@ function toggleExpanded(id: string) {
   flex-shrink: 0;
   width: 30px;
   height: 30px;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   color: var(--md-on-surface-variant);
   transition: background var(--duration-short), color var(--duration-short), opacity var(--duration-short);
 
@@ -198,7 +198,7 @@ function toggleExpanded(id: string) {
   min-width: 0;
   height: 100%;
   padding: 0 6px;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   font-size: var(--fs-13);
   text-align: left;
   color: var(--md-on-surface);

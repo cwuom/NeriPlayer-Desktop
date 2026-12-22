@@ -128,7 +128,8 @@
       "dev": [
         "types",
         "utils",
-        "modules"
+        "modules",
+        "dev"
       ]
     },
     "ipc_layers": [

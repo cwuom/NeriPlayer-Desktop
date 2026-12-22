@@ -54,10 +54,9 @@ watch(open, async isOpen => {
   max-width: calc(100vw - 48px);
   max-height: min(620px, calc(100vh - var(--titlebar-height, 48px) - var(--mini-player-height) - 28px));
   overflow: hidden;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-lg);
+  border-radius: 20px;
   background: var(--clean-dialog-surface);
-  box-shadow: 0 12px 40px rgb(0 0 0 / 0.22), 0 2px 8px rgb(0 0 0 / 0.1);
+  box-shadow: 0 0 0 1px var(--hairline), 0 18px 56px rgb(0 0 0 / 0.2), 0 3px 10px rgb(0 0 0 / 0.08);
   transform-origin: top right;
   outline: none;
 }
@@ -67,28 +66,31 @@ watch(open, async isOpen => {
   align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
-  height: 42px;
-  padding: 0 8px 0 14px;
-  border-bottom: 1px solid var(--hairline);
+  height: 48px;
+  padding: 0 10px 0 18px;
 
-  h3 { font-size: var(--fs-14); font-weight: 650; }
+  h3 { font-size: calc(15px * var(--text-scale)); font-weight: 700; }
 }
 
 .home-panel-body {
   min-height: 0;
-  padding: 6px;
+  padding: 0 8px 10px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-/* 开合都走 transition，连点按钮时从当前状态反向，不会闪 */
-.home-panel-enter-active, .home-panel-leave-active {
-  transition: opacity 180ms var(--ease-decelerate);
-  .home-panel { transition: transform 200ms var(--ease-emphasized-decel); }
+/* 从按钮那一角长出来；开合都走 transition，连点按钮时从当前状态反向，不会闪 */
+.home-panel-enter-active {
+  transition: opacity 160ms ease-out;
+  .home-panel { transition: transform 380ms var(--spring-pop); }
 }
-.home-panel-leave-active { transition-duration: 120ms; }
+.home-panel-leave-active {
+  transition: opacity 120ms ease-in;
+  .home-panel { transition: transform 140ms ease-in; }
+}
 .home-panel-enter-from, .home-panel-leave-to {
   opacity: 0;
-  .home-panel { transform: translateY(-6px) scale(0.98); }
+  .home-panel { transform: scale(0.9); }
 }
+.home-panel-leave-to .home-panel { transform: scale(0.96); }
 </style>

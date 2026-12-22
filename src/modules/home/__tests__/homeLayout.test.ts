@@ -72,14 +72,14 @@ describe('home layout visibility', () => {
 
 describe('home blocks', () => {
   const shapes: Record<string, HomeSectionShape> = {
-    private_fm: 'roaming', radar_playlists: 'shelf', personalized: 'shelf', bili_favorites: null,
+    private_fm: 'feature', daily_recommend: 'feature', radar_playlists: 'shelf', personalized: 'shelf', bili_favorites: null,
   }
   const shapeOf = (id: string): HomeSectionShape => id in shapes ? shapes[id] : 'songs'
 
-  it('puts neighbouring song lists on one row and leaves shelves alone', () => {
+  it('pairs feature cards and song lists with their neighbours and leaves shelves alone', () => {
     expect(packHomeRows(HOME_SECTION_GROUPS.radar, shapeOf)).toEqual([
-      { key: 'private_fm', shape: 'roaming', sections: ['private_fm'] },
-      { key: 'daily_recommend', shape: 'songs', sections: ['daily_recommend', 'personal_radar'] },
+      { key: 'private_fm', shape: 'feature', sections: ['private_fm', 'daily_recommend'] },
+      { key: 'personal_radar', shape: 'songs', sections: ['personal_radar'] },
       { key: 'radar_playlists', shape: 'shelf', sections: ['radar_playlists'] },
     ])
   })

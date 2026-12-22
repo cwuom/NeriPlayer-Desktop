@@ -1254,7 +1254,10 @@
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: opacity 240ms ease-out;
 }
+/* 封面从播放条飞上来的途中角标还没有东西可贴，等封面落稳再淡入 */
+.cover-wrap:has([data-cover-landing='']) .source-badge { opacity: 0; transition: none; }
 
 /* 黑胶是圆形，右下角落在唱片外：改为居中压在封面下方的盘面上（不用 transform，避免与切换动画冲突） */
 .source-badge--disc {

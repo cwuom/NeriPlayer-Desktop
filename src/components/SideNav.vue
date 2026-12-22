@@ -9,6 +9,7 @@ import {
 } from '@/modules/layout/sidebar'
 import { moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 import SidebarPlaylists from './sidebar/SidebarPlaylists.vue'
+import GlidePill from './ui/GlidePill.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -51,6 +52,9 @@ function isActive(item: NavItem): boolean {
   if (mineNames.has(name)) return false
   return ((route.meta.section as string) ?? name) === item.match
 }
+
+/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐 */
+const glideKey = computed(() => `${String(route.name ?? '')}|${route.path}|${playlistCurrent.value}`)
 
 const userCollapsed = ref(readSidebarCollapsed())
 const viewportWidth = ref(window.innerWidth)
@@ -109,11 +113,15 @@ function go(item: NavItem) {
 <template>
   <nav class="side-nav" :class="{ collapsed }" :aria-label="t('nav.home')">
     <div class="nav-scroll" @focusin="syncRovingTabStop" @keydown="moveRovingFocus($event, { axis: 'vertical' })">
+      <GlidePill />
+      <GlidePill :follow="glideKey" />
       <ul class="nav-group" role="list">
         <li v-for="item in primaryItems" :key="item.path">
           <a
             class="nav-item"
             data-rove
+            data-glide
+            :data-glide-active="isActive(item) ? '' : undefined"
             :class="{ active: isActive(item) }"
             :href="item.path"
             :title="collapsed ? t(item.key) : undefined"
@@ -132,6 +140,8 @@ function go(item: NavItem) {
           <a
             class="nav-item"
             data-rove
+            data-glide
+            :data-glide-active="isActive(item) ? '' : undefined"
             :class="{ active: isActive(item) }"
             :href="item.path"
             :title="collapsed ? t(item.key) : undefined"
@@ -150,9 +160,13 @@ function go(item: NavItem) {
     </div>
 
     <ul class="nav-group nav-footer" role="list">
+      <GlidePill />
+      <GlidePill :follow="glideKey" />
       <li v-for="item in footerItems" :key="item.path">
         <a
           class="nav-item"
+          data-glide
+          :data-glide-active="isActive(item) ? '' : undefined"
           :class="{ active: isActive(item) }"
           :href="item.path"
           :title="collapsed ? t(item.key) : undefined"
@@ -166,6 +180,7 @@ function go(item: NavItem) {
       <li v-if="!autoRail">
         <button
           class="nav-item nav-toggle"
+          data-glide
           type="button"
           :title="t(collapsed ? 'nav.expand_sidebar' : 'nav.collapse_sidebar')"
           :aria-label="t(collapsed ? 'nav.expand_sidebar' : 'nav.collapse_sidebar')"
@@ -201,22 +216,24 @@ function go(item: NavItem) {
 
 <style scoped lang="scss">
 .side-nav {
+  --glide-radius: 12px;
   width: var(--sidebar-width, 228px);
   height: 100%;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   /* 侧栏从窗口顶边开始，顶栏品牌与窗口按钮叠在它上面 */
-  padding: calc(var(--titlebar-height, 36px) + 2px) 8px 8px;
+  padding: calc(var(--titlebar-height, 36px) + 4px) 10px 10px;
   background: var(--clean-sidebar, var(--md-surface-container));
   border-right: 1px solid var(--hairline);
   transition: width 260ms var(--ease-emphasized);
 }
 
 .nav-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
-  padding-bottom: 8px;
+  padding-bottom: 12px;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
@@ -224,84 +241,61 @@ function go(item: NavItem) {
 }
 
 .nav-group {
+  position: relative;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
-.nav-footer {
-  padding-top: 8px;
-  border-top: 1px solid var(--hairline);
-}
+.nav-footer { padding-top: 8px; }
 
 .nav-section-title {
-  margin: 0 10px 4px;
+  margin: 0 12px 6px;
   font-size: var(--fs-11);
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--md-on-surface-variant);
+  opacity: 0.8;
   white-space: nowrap;
 }
 
 .nav-divider {
   height: 1px;
-  margin: 10px;
+  margin: 12px;
   background: var(--hairline);
 }
 
+/* 底色由 GlidePill 画，这里只管文字和图标 */
 .nav-item {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   width: 100%;
-  height: 32px;
-  padding: 0 10px 0 11px;
-  border-radius: var(--radius-sm);
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
   color: var(--md-on-surface-variant);
-  font-size: var(--fs-13);
-  font-weight: 500;
+  font-size: calc(13.5px * var(--text-scale));
+  font-weight: 550;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--duration-short) var(--ease-standard),
-              color var(--duration-short) var(--ease-standard);
-
-  /* 指针：当前页左侧的竖线，切页时从中间长出来 */
-  &::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 8px;
-    bottom: 8px;
-    width: var(--needle-width);
-    border-radius: 2px;
-    background: var(--md-primary);
-    transform: scaleY(0);
-    transition: transform 220ms var(--ease-emphasized);
-  }
+  transition: color 180ms ease-out;
 
   .collapsed & {
     justify-content: center;
     gap: 0;
-    height: 38px;
+    height: 42px;
     padding: 0;
   }
 
-  &:hover {
-    background: var(--state-hover);
-    color: var(--md-on-surface);
-  }
-
-  &:active { background: var(--state-pressed); }
-
+  &:hover { color: var(--md-on-surface); }
+  &:active .nav-icon { transform: scale(0.86); }
   &.active {
-    background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
-    color: var(--md-on-surface);
+    color: var(--md-primary);
     font-weight: 650;
-
-    &::before { transform: none; }
-    .nav-icon { color: var(--md-primary); }
   }
 
   &:focus-visible {
@@ -311,11 +305,11 @@ function go(item: NavItem) {
 }
 
 .nav-icon {
-  font-size: 19px;
+  font-size: 20px;
   flex-shrink: 0;
-  transition: color var(--duration-short) var(--ease-standard);
+  transition: transform 280ms var(--spring-pop);
 
-  .collapsed & { font-size: 22px; }
+  .collapsed & { font-size: 23px; }
 }
 
 .nav-label {
@@ -352,7 +346,7 @@ function go(item: NavItem) {
   }
 
   &:hover::after,
-  &:focus-visible::after { opacity: 0.7; }
+  &:focus-visible::after { opacity: 0.6; }
 }
 
 /* 拖动时宽度要跟手，不能走展开收起的过渡 */

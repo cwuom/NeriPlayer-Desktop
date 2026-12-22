@@ -1,14 +1,8 @@
 // 仅开发模式下、在普通浏览器（非 Tauri）里打开时加载：模拟窗口与 IPC，
 // 让界面能在浏览器里完整渲染，便于做 UI 调整和多尺寸检查。生产构建不会引入本文件。
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
-
-const COVER_HUES = [12, 38, 160, 205, 262, 318]
-
-function sampleCover(index: number): string {
-  const hue = COVER_HUES[index % COVER_HUES.length]
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},62%,62%)"/><stop offset="1" stop-color="hsl(${(hue + 40) % 360},55%,32%)"/></linearGradient></defs><rect width="240" height="240" fill="url(#g)"/></svg>`
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-}
+import { sampleCover } from './previewCovers'
+import { respondPlayer } from './previewPlayer'
 
 const SAMPLE_TITLES = [
   '夜に駆ける', 'Blue Hour', '晴天', 'Lemon', 'Wonderwall', '稻香', 'Clair de Lune', 'Shape of You',
@@ -73,6 +67,21 @@ function neteasePlaylists(count: number) {
     trackCount: 40 + index * 3,
     playCount: 120_000 * (index + 1),
   }))
+}
+
+/** 歌单详情：名称和封面与首页卡片对得上；晚一点才返回，看得到加载中的样子 */
+async function neteasePlaylistDetail(id: number): Promise<unknown> {
+  await new Promise(resolve => setTimeout(resolve, 350))
+  const playlist = neteasePlaylists(36).find(item => item.id === id)
+  const usage = samplePlaylistUsage().find(item => item.id === String(id))
+  return {
+    code: 200,
+    playlist: {
+      name: playlist?.name ?? usage?.name ?? '示例歌单', coverImgUrl: playlist?.picUrl ?? usage?.coverUrl ?? sampleCover(0),
+      trackCount: 24, playCount: playlist?.playCount ?? 86_000, creator: { nickname: 'Preview' },
+      description: '夜里开车时听的歌。慢一点，留一点空白。', tracks: neteaseSongs(24),
+    },
+  }
 }
 
 function homeSection(args: Record<string, unknown> | undefined): unknown {
@@ -230,6 +239,8 @@ function heartbeatSongs(args?: Record<string, unknown>) {
 }
 
 function respond(cmd: string, args?: Record<string, unknown>): unknown {
+  const player = respondPlayer(cmd, args)
+  if (player !== undefined) return player
   switch (cmd) {
     case 'check_auth_status':
       return previewAuthStatus()
@@ -251,6 +262,8 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return exploreSearch(args)
     case 'get_netease_home_section':
       return homeSection(args)
+    case 'get_netease_playlist_detail':
+      return neteasePlaylistDetail(Number(args?.playlistId))
     case 'get_netease_daily_history_dates':
       return { code: 200, data: { dates: PREVIEW_HISTORY_DATES } }
     case 'get_netease_daily_history_songs':
@@ -282,7 +295,7 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return { asked: 0, updated: 0, remaining: 0, failedKeys: [] }
   }
   if (cmd.startsWith('plugin:window|') || cmd.startsWith('plugin:webview|')) return null
-  if (/^(list|get_.*s$|load_.*s$)/.test(cmd)) return []
+  if (/^(list|search|get_.*s$|load_.*s$)/.test(cmd)) return []
   return null
 }
 

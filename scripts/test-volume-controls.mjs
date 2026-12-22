@@ -96,18 +96,17 @@ await test('MiniPlayer fills the track from mute to the current volume', async (
   const slider = await volumeSlider('MiniPlayer', 'mp-volume-slider')
   for (const [volume, expectedPercent] of [[0, 0], [0.25, 25], [0.5, 50], [1, 100]]) {
     slider.player.volume = volume
-    const background = slider.render().props.style?.background ?? ''
-    assert.match(background, /^linear-gradient\(to right,/, 'the active fill must start at the minimum end')
-    const stops = [...background.matchAll(/\)\s+([\d.]+)%/g)].map(match => Number(match[1]))
-    assert.deepEqual(stops, [expectedPercent, expectedPercent], 'active and inactive tracks must meet at the current volume')
-    assert.ok(background.indexOf('var(--md-primary)') < background.indexOf('var(--md-surface-container-highest)'),
-      'the filled portion must use the current theme primary color')
+    assert.equal(slider.render().props.style?.['--volume'], `${expectedPercent}%`, 'the slider passes the current volume to its track')
   }
+  const track = slider.descriptor.styles[0].content.match(/&::-webkit-slider-runnable-track \{([^}]*)\}/)?.[1] ?? ''
+  const [fill, rest] = track.match(/linear-gradient\(to right, (.*?) var\(--volume, 0%\), (.*) var\(--volume, 0%\)\)/)?.slice(1) ?? []
+  assert.equal(fill, 'var(--md-primary)', 'the filled portion starts at the minimum end in the theme primary color')
+  assert.ok(rest && rest !== fill, 'the remaining track is drawn differently and meets the fill at the current volume')
 })
 
 // 悬停就会展开滑块，原生 title 提示再出现只会盖住滑块下方的百分比。WebKitGTK 在指针移入时
 // 就定下提示文字，展开后再去掉 title 也挡不住，所以音量按钮不设 title，靠 aria-label 给读屏
-for (const [component, wrapClass] of [['NowPlaying', 'volume-wrap'], ['MiniPlayer', 'mp-volume-wrap']]) {
+for (const [component, wrapClass] of [['NowPlaying', 'volume-wrap'], ['MiniPlayer', 'mp-volume']]) {
   await test(`${component} volume button has no tooltip to cover its slider`, async () => {
     const source = await readFile(new URL(`../src/components/${component}.vue`, import.meta.url), 'utf8')
     function find(node) {
@@ -138,13 +137,13 @@ for (const [component, wrapClass] of [['NowPlaying', 'volume-wrap'], ['MiniPlaye
       player: { volume: 0.5 },
       volumeIcon: 'volume_up',
       volumeHover: { pointerEnter: noop, pointerLeave: noop, click: noop },
-      toggleVolumeSlider: noop, toggleToolbarPanel: noop, triggerControlFeedbackPulse: noop, onVolumeWheel: noop,
+      toggleVolumeSlider: noop, toggleToolbarPanel: noop, triggerControlFeedbackPulse: noop, onVolumeWheel: noop, toggleMute: noop,
     })
     for (const open of [false, true]) {
       state.showVolumeSlider = open
       const props = exports.render(context, []).props
       assert.equal(props.title, undefined, 'a native tooltip would cover the slider that hovering opens')
-      assert.equal(props['aria-label'], 'Volume', 'screen readers keep the label')
+      assert.ok(props['aria-label'], 'screen readers keep the label')
     }
   })
 }

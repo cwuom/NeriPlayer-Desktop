@@ -1,8 +1,8 @@
-// 把用户排好的栏目切成首页的一行行：相邻的歌曲列表并成一行，宽窗口里并排显示
+// 把用户排好的栏目切成首页的一行行：相邻的主视觉卡片、相邻的歌曲列表各自并成一行，宽窗口里并排显示
 import { visibleHomeSections, homeChildGroup, type HomeLayout, type HomeLayoutMode } from './homeLayout'
 
-/** 栏目当前的呈现方式；没有内容、未登录等不该显示的返回 null */
-export type HomeSectionShape = 'songs' | 'shelf' | 'roaming' | null
+/** 栏目当前的呈现方式：feature 是每日推荐、私人漫游这样的大卡片；没有内容、未登录等不该显示的返回 null */
+export type HomeSectionShape = 'songs' | 'shelf' | 'feature' | null
 
 export interface HomeBlock {
   key: string
@@ -17,7 +17,7 @@ export function packHomeRows(sections: readonly string[], shapeOf: (id: string) 
     const shape = shapeOf(id)
     if (!shape) continue
     const last = blocks[blocks.length - 1]
-    if (shape === 'songs' && last?.shape === 'songs') last.sections.push(id)
+    if (shape !== 'shelf' && last?.shape === shape) last.sections.push(id)
     else blocks.push({ key: id, shape, sections: [id] })
   }
   return blocks

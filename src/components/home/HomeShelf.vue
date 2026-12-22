@@ -80,7 +80,7 @@ const { canPrev, canNext, updateEdges, page } = useScrollRow(rowRef)
   span {
     aspect-ratio: 1;
     margin-bottom: 40px;
-    border-radius: var(--radius-cover);
+    border-radius: 16px;
     background: color-mix(in srgb, var(--md-on-surface) 7%, transparent);
     opacity: calc(1.05 - var(--card) * 0.12);
   }
@@ -89,15 +89,15 @@ const { canPrev, canNext, updateEdges, page } = useScrollRow(rowRef)
 .shelf-row {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: clamp(118px, 11.5cqi, 156px);
-  gap: 22px;
+  grid-auto-columns: clamp(140px, 14cqi, 184px);
+  gap: 20px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
-  scroll-padding-inline: 4px;
-  /* 焦点框和从封套里滑出来的唱片要留出位置，不被滚动容器裁掉 */
-  padding: 4px 18px 4px 4px;
-  margin: -4px;
+  scroll-padding-inline: 24px;
+  /* 封面悬停时会上浮并投下阴影，四周留出位置，不被滚动容器裁掉 */
+  padding: 10px 24px 34px;
+  margin: -10px -24px -34px;
   scrollbar-width: none;
 
   @include section.edge-fade;

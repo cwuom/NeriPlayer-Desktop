@@ -22,6 +22,12 @@ export function useScrollRow(rowRef: Ref<HTMLElement | null>) {
     row?.scrollBy({ left: direction * row.clientWidth * PAGE_RATIO, behavior: 'smooth' })
   }
 
+  /** 每页正好一屏的列表用这个，滚动吸附会对齐到列 */
+  function pageBy(direction: 1 | -1) {
+    const row = rowRef.value
+    row?.scrollBy({ left: direction * row.clientWidth, behavior: 'smooth' })
+  }
+
   onMounted(() => {
     void nextTick(updateEdges)
     // 行尺寸变化和内容增删都要重算：后者只改 scrollWidth，ResizeObserver 不会触发
@@ -29,5 +35,5 @@ export function useScrollRow(rowRef: Ref<HTMLElement | null>) {
   })
   onBeforeUnmount(() => stopWatching?.())
 
-  return { canPrev, canNext, updateEdges, page }
+  return { canPrev, canNext, updateEdges, page, pageBy }
 }

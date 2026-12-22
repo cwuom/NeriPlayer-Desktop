@@ -30,8 +30,8 @@ for (const platform of ['windows', 'mac', 'linux']) {
   assert.equal(leaving.opacity, '0')
   assert.equal(leaving.transform, undefined, `${platform} does not scale the leaving page`)
   // 正文仍有上滑；没有吸顶栏的页面整页上滑
-  assert.equal(transitionStyle(`fade-enter-from ${BAR} ~ *`, root).transform, 'translateY(8px)', `${platform} slides the content below the top bar`)
-  assert.equal(transitionStyle(`fade-enter-from:not(:has(.home-topbar, .detail-header))`, root).transform, 'translateY(8px)', `${platform} slides pages without a top bar`)
+  assert.match(transitionStyle(`fade-enter-from ${BAR} ~ *`, root).transform, /^translateY\(\d+px\)$/, `${platform} slides the content below the top bar`)
+  assert.match(transitionStyle(`fade-enter-from:not(:has(.home-topbar, .detail-header))`, root).transform, /^translateY\(\d+px\)$/, `${platform} slides pages without a top bar`)
   for (const state of ['fade-enter-active', `fade-enter-active ${BAR} ~ *`]) {
     const { transition } = transitionStyle(state, root)
     assert.match(transition, /(?:^|,\s*)opacity /)

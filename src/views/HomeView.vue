@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
+import DailyCard from '@/components/home/DailyCard.vue'
 import HomeCard from '@/components/home/HomeCard.vue'
 import HomeShelf from '@/components/home/HomeShelf.vue'
 import HomeTopbar from '@/components/home/HomeTopbar.vue'
 import HomeTrackList from '@/components/home/HomeTrackList.vue'
-import RoamingTuner from '@/components/home/RoamingTuner.vue'
+import RoamingCard from '@/components/home/RoamingCard.vue'
+import GlidePill from '@/components/ui/GlidePill.vue'
 import { useHomeSections, type HomeCardItem, type HomeSectionView } from '@/composables/useHomeSections'
 import { BILI_MUSIC_RANK_TYPES, createBiliMusicHome } from '@/modules/bilibili/biliMusicHome'
+import { departCover } from '@/modules/layout/pageCoverFlight'
 import { homeSectionFailureText } from '@/modules/search/neteaseFailure'
 import { useAuthStore } from '@/stores/auth'
 import { useContinuePlaylistsStore } from '@/stores/continuePlaylists'
@@ -23,6 +26,7 @@ import { useSettingsStore } from '@/stores/settings'
 defineOptions({ name: 'HomeView' })
 
 const router = useRouter()
+const route = useRoute()
 const player = usePlayerStore()
 const library = useLibraryStore()
 const auth = useAuthStore()
@@ -40,6 +44,8 @@ const biliMusic = createBiliMusicHome()
 const showBiliMusic = computed(() => !settings.internationalizationEnabled)
 const { blocks, views, youtubeSections } = useHomeSections(biliMusic)
 const viewsOf = (ids: string[]) => ids.flatMap(id => views.value.get(id) ?? [])
+/** 有名次的榜单 */
+const RANKED = new Set(['top_soaring', 'top_hot', 'top_new', 'bili_music_rank'])
 
 let neteaseSessionRevision = 0
 
@@ -154,7 +160,11 @@ function openMore(section: HomeSectionView) {
   if (section.more) void router.push(section.more)
 }
 
-const openCard = (card: HomeCardItem) => void router.push(card.target.route)
+function openCard(card: HomeCardItem, cover: HTMLElement | null) {
+  const target = router.resolve(card.target.route)
+  departCover(cover, route.path, target.path)
+  void router.push(target)
+}
 </script>
 
 <template>
@@ -163,9 +173,24 @@ const openCard = (card: HomeCardItem) => void router.push(card.target.route)
       <HomeTopbar v-model:customizing="showCustomize" :refreshing="refreshing" @refresh="refreshHome" />
       <h1 class="home-heading">{{ t('nav.home') }}</h1>
 
-      <TransitionGroup tag="div" name="home-block" class="home-blocks">
-        <div v-for="block in blocks" :key="block.key" class="home-block">
-          <RoamingTuner v-if="block.shape === 'roaming'" />
+      <TransitionGroup tag="div" name="home-block" appear class="home-blocks">
+        <div v-for="(block, order) in blocks" :key="block.key" class="home-block" :style="{ '--order': Math.min(order, 6) }">
+          <div v-if="block.shape === 'feature'" class="features">
+            <template v-for="id in block.sections" :key="id">
+              <RoamingCard v-if="id === 'private_fm'" />
+              <DailyCard
+                v-for="section in id === 'private_fm' ? [] : viewsOf([id])"
+                :key="section.id"
+                :title="section.title"
+                :note="section.note"
+                :section="section.state"
+                @more="openMore(section)"
+                @retry="section.retry()"
+                @play="(songs, index) => playSection(section, songs, index)"
+                @song-menu="(event, songs, index) => openSongMenu(section, event, songs, index)"
+              />
+            </template>
+          </div>
           <!-- 相邻的歌曲列表并排，窗口越宽一行放得越多 -->
           <div v-else-if="block.shape === 'songs'" class="track-lists" :data-count="block.sections.length">
             <HomeTrackList
@@ -175,6 +200,8 @@ const openCard = (card: HomeCardItem) => void router.push(card.target.route)
               :note="section.note"
               :section="section.state"
               :single="section.single"
+              :boxed="block.sections.length > 1"
+              :ranked="RANKED.has(section.id)"
               :more-label="section.more ? t('home.more') : undefined"
               @more="openMore(section)"
               @retry="section.retry()"
@@ -183,11 +210,13 @@ const openCard = (card: HomeCardItem) => void router.push(card.target.route)
             >
               <template v-if="section.id === 'bili_music_rank'" #actions>
                 <div class="rank-types" role="group" :aria-label="section.title">
+                  <GlidePill :follow="String(biliMusic.state.rankType)" />
                   <button
                     v-for="option in BILI_MUSIC_RANK_TYPES"
                     :key="option.type"
                     type="button"
                     class="rank-type"
+                    :data-glide-active="biliMusic.state.rankType === option.type ? '' : undefined"
                     :class="{ active: biliMusic.state.rankType === option.type }"
                     :aria-pressed="biliMusic.state.rankType === option.type"
                     @click="biliMusic.selectRankType(option.type)"
@@ -214,7 +243,7 @@ const openCard = (card: HomeCardItem) => void router.push(card.target.route)
               :cover-url="card.coverUrl"
               :meta="card.meta"
               :round="card.round"
-              @click="openCard(card)"
+              @open="cover => openCard(card, cover)"
               @contextmenu="collectionMenuRef?.open($event, card.target, card.favorite)"
             />
           </HomeShelf>
@@ -241,14 +270,14 @@ const openCard = (card: HomeCardItem) => void router.push(card.target.route)
 /* 首页：吸顶搜索栏下面直接是内容，按用户排好的栏目依次往下。
    所有列数按容器宽度而非窗口宽度计算，侧栏拖宽、收起都跟着变 */
 .home-view {
-  --home-gutter: clamp(16px, 2.4vw, 32px);
+  --home-gutter: clamp(18px, 2.6vw, 36px);
   container-type: inline-size;
   /* 切页淡入时整页 opacity < 1 会自成层叠上下文，若层级不高于 .content-drag-strip（z-index: 1），
      淡入全程吸顶栏都被拖动条的毛玻璃盖住，动画结束才突然冒出来；固定压在拖动条之上 */
   position: relative;
   z-index: 2;
   min-height: 100%;
-  padding: 0 var(--home-gutter) 32px;
+  padding: 0 var(--home-gutter) 40px;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -272,50 +301,67 @@ const openCard = (card: HomeCardItem) => void router.push(card.target.route)
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  padding-top: 10px;
+  gap: 32px;
+  padding-top: 12px;
 }
 
+/* 打开首页时各栏从上到下依次浮上来 */
 .home-block { min-width: 0; }
-.home-block-move { transition: transform 320ms var(--ease-emphasized); }
-.home-block-enter-active { transition: opacity 240ms var(--ease-decelerate); }
-.home-block-enter-from { opacity: 0; }
+.home-block-move { transition: transform 420ms var(--spring-soft); }
+.home-block-enter-active {
+  transition: opacity 320ms ease-out, transform 560ms var(--spring-soft);
+  transition-delay: calc(var(--order) * 45ms);
+}
+.home-block-enter-from { opacity: 0; transform: translateY(22px); }
+
+.features { display: grid; gap: 20px; }
+@container (min-width: 860px) {
+  .features { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+}
 
 /* 两列时落单的最后一个占满整行，不留半边空白 */
 .track-lists {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 28px 32px;
+  gap: 20px;
 }
-@container (min-width: 640px) {
+@container (min-width: 680px) {
   .track-lists:not([data-count='1']) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .track-lists > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
-@container (min-width: 940px) {
+@container (min-width: 980px) {
   .track-lists[data-count='3'] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     > :last-child { grid-column: auto; }
   }
 }
-@container (min-width: 1180px) {
-  .track-lists[data-count='4'] { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 24px; }
+@container (min-width: 1320px) {
+  .track-lists[data-count='4'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 /* ---------- B 站音乐榜类型 ---------- */
-.rank-types { display: flex; flex-shrink: 0; margin-left: 6px; }
+.rank-types {
+  --glide-radius: 13px;
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  margin-left: 4px;
+}
 
 .rank-type {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius-xs);
+  position: relative;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 13px;
   font-size: var(--fs-12);
+  font-weight: 550;
   white-space: nowrap;
   color: var(--md-on-surface-variant);
-  transition: background var(--duration-short), color var(--duration-short);
+  transition: color 160ms ease-out;
 
-  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
+  &:hover { color: var(--md-on-surface); }
   &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
-  &.active { color: var(--md-primary); font-weight: 650; }
+  &.active { color: var(--md-primary); }
 }
 
 .rank-period {
@@ -340,13 +386,14 @@ const openCard = (card: HomeCardItem) => void router.push(card.target.route)
 }
 
 .section-state-action {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
   font-size: var(--fs-12);
+  font-weight: 600;
   color: var(--md-on-surface);
   background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
-  transition: background var(--duration-short);
+  transition: background 150ms ease-out;
   &:hover { background: color-mix(in srgb, var(--md-on-surface) 13%, transparent); }
 }
 

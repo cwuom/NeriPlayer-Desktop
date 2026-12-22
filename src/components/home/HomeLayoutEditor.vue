@@ -46,7 +46,7 @@ function reset() {
     height: 28px;
     padding: 0 10px;
     margin-top: 4px;
-    border-radius: var(--radius-sm);
+    border-radius: 10px;
     font-size: var(--fs-12);
     color: var(--md-on-surface-variant);
     transition: background var(--duration-short), color var(--duration-short);

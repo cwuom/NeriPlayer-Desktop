@@ -5,6 +5,7 @@ import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
+import { departCover } from '@/modules/layout/pageCoverFlight'
 import { buildSidebarPlaylists, keepListedOrder, type SidebarPlaylist } from '@/modules/library/sidebarPlaylists'
 import { useAuthStore } from '@/stores/auth'
 import { useContinuePlaylistsStore } from '@/stores/continuePlaylists'
@@ -37,6 +38,13 @@ const hrefOf = (target: RouteLocationRaw) => router.resolve(target).href
 const currentKey = computed(() => playlists.value.find(item => router.resolve(item.target.route).path === route.path)?.key ?? '')
 watch(currentKey, key => { current.value = key !== '' }, { immediate: true })
 
+function openPlaylist(event: MouseEvent, item: SidebarPlaylist) {
+  const target = router.resolve(item.target.route)
+  if (target.path === route.path) return
+  departCover((event.currentTarget as HTMLElement).querySelector('.playlist-cover'), route.path, target.path, true)
+  void router.push(target)
+}
+
 function openMenu(event: MouseEvent, item: SidebarPlaylist) {
   menuRef.value?.open(event, item.target, item.favorite)
 }
@@ -53,11 +61,13 @@ watch(() => auth.netease.loggedIn, loggedIn => {
       <a
         class="sidebar-playlist"
         data-rove
+        data-glide
+        :data-glide-active="item.key === currentKey ? '' : undefined"
         :class="{ active: item.key === currentKey }"
         :href="hrefOf(item.target.route)"
         :title="item.name"
         :aria-current="item.key === currentKey ? 'page' : undefined"
-        @click.prevent="router.push(item.target.route)"
+        @click.prevent="openPlaylist($event, item)"
         @contextmenu="openMenu($event, item)"
       >
         <span class="playlist-cover">
@@ -86,35 +96,18 @@ watch(() => auth.netease.loggedIn, loggedIn => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding: 0 10px 0 9px;
-  border-radius: var(--radius-sm);
+  gap: 11px;
+  height: 44px;
+  padding: 0 12px 0 7px;
+  border-radius: 12px;
   color: var(--md-on-surface-variant);
   font-size: var(--fs-13);
-  transition: background var(--duration-short) var(--ease-standard), color var(--duration-short) var(--ease-standard);
+  font-weight: 500;
+  transition: color 180ms ease-out;
 
-  &::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 9px;
-    bottom: 9px;
-    width: var(--needle-width);
-    border-radius: 2px;
-    background: var(--md-primary);
-    transform: scaleY(0);
-    transition: transform 220ms var(--ease-emphasized);
-  }
-
-  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
-  &:active { background: var(--state-pressed); }
-  &.active {
-    background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
-    color: var(--md-on-surface);
-    font-weight: 600;
-    &::before { transform: none; }
-  }
+  &:hover { color: var(--md-on-surface); .playlist-cover { transform: scale(1.06); } }
+  &:active .playlist-cover { transform: scale(0.94); }
+  &.active { color: var(--md-primary); font-weight: 600; }
   &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 }
 
@@ -122,13 +115,14 @@ watch(() => auth.netease.loggedIn, loggedIn => {
   position: relative;
   display: grid;
   place-items: center;
-  flex: 0 0 24px;
-  height: 24px;
+  flex: 0 0 32px;
+  height: 32px;
   overflow: hidden;
-  border-radius: var(--radius-xs);
-  background: var(--md-surface-variant);
+  border-radius: 9px;
+  background: var(--md-surface-container-highest);
+  transition: transform 300ms var(--spring-pop);
 
-  .material-symbols-rounded { font-size: 15px; opacity: 0.5; }
+  .material-symbols-rounded { font-size: 17px; opacity: 0.5; }
   :deep(img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 }
 
@@ -151,11 +145,12 @@ watch(() => auth.netease.loggedIn, loggedIn => {
   display: flex;
   align-items: center;
   gap: 6px;
+  border-radius: 12px;
   text-align: left;
   .material-symbols-rounded { font-size: 16px; }
   &:hover { background: var(--state-hover); color: var(--md-on-surface); }
 }
 
-:global(html.sidebar-collapsed .sidebar-playlist) { justify-content: center; height: 40px; padding: 0; }
-:global(html.sidebar-collapsed .sidebar-playlist .playlist-cover) { flex-basis: 30px; height: 30px; }
+:global(html.sidebar-collapsed .sidebar-playlist) { justify-content: center; height: 48px; padding: 0; }
+:global(html.sidebar-collapsed .sidebar-playlist .playlist-cover) { flex-basis: 36px; height: 36px; }
 </style>

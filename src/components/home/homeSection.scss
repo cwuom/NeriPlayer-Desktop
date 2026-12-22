@@ -1,19 +1,20 @@
-// 首页各栏目共用的标题行：标题、「更多」和翻页按钮。列表和货架长得不同，但标题行必须对齐成一条线
+// 首页各栏目共用的样式：标题行、主视觉卡片、失败提示。列表和货架长得不同，但标题行必须对齐成一条线
 
 @mixin header {
   display: flex;
   align-items: center;
-  gap: 4px;
-  height: var(--control-height);
-  margin-bottom: 8px;
+  gap: 6px;
+  min-height: var(--control-height);
+  margin-bottom: 12px;
 }
 
 @mixin title {
   min-width: 0;
   overflow: hidden;
-  font-size: calc(15px * var(--text-scale));
-  font-weight: 650;
-  letter-spacing: var(--tracking-title);
+  font-size: calc(19px * var(--text-scale));
+  font-weight: 700;
+  letter-spacing: var(--tracking-tight);
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--md-on-surface);
@@ -23,40 +24,92 @@
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
-  height: 24px;
-  padding: 0 2px 0 8px;
-  margin-left: 4px;
-  border-radius: var(--radius-xs);
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-radius: 14px;
   font-size: var(--fs-12);
+  font-weight: 550;
   color: var(--md-on-surface-variant);
-  transition: background var(--duration-short), color var(--duration-short);
+  transition: background 150ms ease-out, color 150ms ease-out;
 
-  .material-symbols-rounded { font-size: 16px; }
-  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
+  .material-symbols-rounded { font-size: 18px; transition: transform 300ms var(--spring-pop); }
+  &:hover { background: var(--state-hover); color: var(--md-on-surface); .material-symbols-rounded { transform: translateX(2px); } }
   &:active { background: var(--state-pressed); }
-  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -1px; }
 }
 
 @mixin pager {
   display: flex;
   flex-shrink: 0;
+  gap: 2px;
   margin-left: auto;
 
   button {
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: var(--radius-sm);
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
     color: var(--md-on-surface-variant);
-    transition: background var(--duration-short), color var(--duration-short), opacity var(--duration-short);
+    transition: background 150ms ease-out, color 150ms ease-out, opacity 200ms ease-out, transform 260ms var(--spring-pop);
 
-    .material-symbols-rounded { font-size: 20px; }
+    .material-symbols-rounded { font-size: 22px; }
     &:hover:not(:disabled) { background: var(--state-hover); color: var(--md-on-surface); }
-    &:active:not(:disabled) { background: var(--state-pressed); }
-    &:disabled { opacity: 0.3; cursor: default; }
+    &:active:not(:disabled) { transform: scale(0.86); }
+    &:disabled { opacity: 0.28; cursor: default; }
     &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
   }
+}
+
+/// 主视觉卡片：每日推荐和私人漫游。底色都很满，文字固定用白色
+@mixin feature {
+  --feature-pad: 22px;
+  position: relative;
+  isolation: isolate;
+  height: 224px;
+  padding: 20px var(--feature-pad);
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  color: #fff;
+  > * { z-index: 1; }
+  > [aria-hidden='true'] { z-index: 0; }
+}
+
+@mixin feature-title {
+  overflow: hidden;
+  font-size: calc(24px * var(--text-scale));
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@mixin feature-note {
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: var(--fs-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgb(255 255 255 / 0.8);
+}
+
+@mixin feature-play {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #fff;
+  color: #1b1722;
+  font-size: 25px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.2);
+  transition: transform 300ms var(--spring-pop), box-shadow 220ms ease-out, opacity 200ms ease-out;
+
+  &:hover:not(:disabled) { transform: scale(1.08); box-shadow: 0 8px 24px rgb(0 0 0 / 0.28); }
+  &:active:not(:disabled) { transform: scale(0.92); }
+  &:disabled { opacity: 0.6; cursor: default; }
+  &:focus-visible { outline-color: #fff; outline-offset: 3px; }
 }
 
 @mixin failure {
@@ -64,21 +117,21 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  min-height: 48px;
+  min-height: 56px;
   font-size: var(--fs-13);
   color: var(--md-error);
 }
 
 @mixin action {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
   font-size: var(--fs-12);
+  font-weight: 600;
   color: var(--md-on-surface);
   background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
-  transition: background var(--duration-short);
+  transition: background 150ms ease-out;
   &:hover { background: color-mix(in srgb, var(--md-on-surface) 13%, transparent); }
-  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
 }
 
 /* 注册成长度才能做过渡 */
@@ -88,7 +141,7 @@
 /// 横向滚动的行：装不下的一侧淡出，看得出那边还有
 @mixin edge-fade {
   mask-image: linear-gradient(90deg, transparent, #000 var(--edge-fade-start), #000 calc(100% - var(--edge-fade-end)), transparent);
-  transition: --edge-fade-start 200ms var(--ease-standard), --edge-fade-end 200ms var(--ease-standard);
+  transition: --edge-fade-start 200ms ease-out, --edge-fade-end 200ms ease-out;
 
   &.fade-start { --edge-fade-start: 40px; }
   &.fade-end { --edge-fade-end: 56px; }

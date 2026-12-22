@@ -38,7 +38,7 @@ function formatTime(timestamp: number): string {
 .notif-clear {
   height: 26px;
   padding: 0 8px;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   font-size: var(--fs-12);
   color: var(--md-on-surface-variant);
   transition: background var(--duration-short), color var(--duration-short);
@@ -57,7 +57,7 @@ function formatTime(timestamp: number): string {
   align-items: flex-start;
   gap: 10px;
   padding: 8px;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   transition: background var(--duration-short);
 
   &:hover { background: var(--state-hover); }
