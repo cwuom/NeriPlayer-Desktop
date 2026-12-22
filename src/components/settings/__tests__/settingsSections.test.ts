@@ -25,6 +25,10 @@ describe('readSettingsUiState', () => {
     expect(resolveSettingsSection(undefined)).toBeNull()
   })
 
+  it('lists accounts and sync before everything else', () => {
+    expect(SETTINGS_SECTION_IDS.slice(0, 4)).toEqual(['accounts', 'backup', 'listen_together', 'general'])
+  })
+
   it('falls back to defaults for missing, corrupt or unreadable storage', () => {
     expect(readSettingsUiState(storage(null))).toEqual({})
     expect(readSettingsUiState(storage('{oops'))).toEqual({})

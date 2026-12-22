@@ -3,6 +3,9 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 
 export type SettingsSectionId =
+  | 'accounts'
+  | 'backup'
+  | 'listen_together'
   | 'general'
   | 'home'
   | 'shortcuts'
@@ -14,9 +17,6 @@ export type SettingsSectionId =
   | 'quality'
   | 'audio'
   | 'audio_effects'
-  | 'accounts'
-  | 'backup'
-  | 'listen_together'
   | 'downloads'
   | 'storage'
   | 'network'
@@ -29,8 +29,8 @@ const ROUTE_FOCUS_TITLES: Record<string, string> = {
   'graphics-mode': 'settings.graphics_compat_mode',
 }
 export const SETTINGS_SECTION_IDS: SettingsSectionId[] = [
-  'general', 'home', 'shortcuts', 'appearance', 'now_playing', 'lyrics', 'desktop_lyrics',
-  'playback', 'quality', 'audio', 'audio_effects', 'accounts', 'backup', 'listen_together',
+  'accounts', 'backup', 'listen_together', 'general', 'home', 'shortcuts',
+  'appearance', 'now_playing', 'lyrics', 'desktop_lyrics', 'playback', 'quality', 'audio', 'audio_effects',
   'downloads', 'storage', 'network', 'performance', 'about',
 ]
 /** 并进别处的旧分区：升级前记住的位置、旧链接仍能打开对应的新分区 */
@@ -124,6 +124,14 @@ export function useSettingsSections() {
 
   const settingsNavGroups = computed<SettingsNavGroup[]>(() => [
     {
+      label: t('settings.nav_group_sync'),
+      items: [
+        { id: 'accounts', label: t('settings.accounts'), description: t('settings.nav_accounts_desc'), icon: 'account_circle' },
+        { id: 'backup', label: t('settings.backup'), description: t('settings.nav_backup_desc'), icon: 'sync' },
+        { id: 'listen_together', label: t('listen_together.title'), description: t('settings.nav_listen_together_desc'), icon: 'group' },
+      ],
+    },
+    {
       label: t('settings.nav_group_general'),
       items: [
         { id: 'general', label: t('settings.general'), description: t('settings.nav_general_desc'), icon: 'settings' },
@@ -147,14 +155,6 @@ export function useSettingsSections() {
         { id: 'quality', label: t('settings.quality_section'), description: t('settings.nav_quality_desc'), icon: 'high_quality' },
         { id: 'audio', label: t('settings.audio_section'), description: t('settings.nav_audio_desc'), icon: 'speaker' },
         { id: 'audio_effects', label: t('settings.audio_effects_section'), description: t('settings.audio_effects_desc'), icon: 'tune' },
-      ],
-    },
-    {
-      label: t('settings.nav_group_sync'),
-      items: [
-        { id: 'accounts', label: t('settings.accounts'), description: t('settings.nav_accounts_desc'), icon: 'account_circle' },
-        { id: 'backup', label: t('settings.backup'), description: t('settings.nav_backup_desc'), icon: 'sync' },
-        { id: 'listen_together', label: t('listen_together.title'), description: t('settings.nav_listen_together_desc'), icon: 'group' },
       ],
     },
     {
