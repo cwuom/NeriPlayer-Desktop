@@ -27,7 +27,8 @@ export interface LanTakeoverHandlers {
   playQueue(tracks: TrackInfo[], index: number): void
   playQueueItem(index: number): void
   addNext(track: TrackInfo): void
-  addEnd(track: TrackInfo): void
+  /** @param stillWanted 提交给房间前再问一次，返回 false 就不加了：映射曲目是异步的，期间队列可能已经换过 */
+  addEnd(track: TrackInfo, stillWanted?: () => boolean): void
   move(fromIndex: number, toIndex: number): void
   remove(index: number): void
   clear(): void

@@ -12,8 +12,8 @@ const track = (id: string, extra: Partial<TrackInfo> = {}): TrackInfo => ({
 function localActions(): LocalQueueActions {
   const resolved = () => vi.fn(() => Promise.resolve())
   return {
-    next: resolved(), previous: resolved(), addToQueueNext: vi.fn(), addToQueueEnd: vi.fn(), playAll: vi.fn(),
-    shufflePlay: vi.fn(), playQueueItem: resolved(), moveQueueItem: vi.fn(() => false), removeFromQueue: vi.fn(),
+    next: resolved(), previous: resolved(), addToQueueNext: vi.fn(), addToQueueEnd: vi.fn(), playAll: vi.fn(() => false),
+    shufflePlay: vi.fn(() => false), playQueueItem: resolved(), moveQueueItem: vi.fn(() => false), removeFromQueue: vi.fn(),
     clearQueue: vi.fn(), toggleRepeatMode: resolved(), toggleShuffle: resolved(), cyclePlayMode: resolved(),
   }
 }
@@ -41,8 +41,8 @@ describe('lan routing', () => {
     await routing.previous('remote_sync')
     routing.addToQueueNext(tracks[0])
     routing.addToQueueEnd(tracks[0])
-    routing.playAll(tracks, 'a', 'k', 'p')
-    routing.shufflePlay(tracks, 'p')
+    expect(routing.playAll(tracks, 'a', 'k', 'p')).toBe(false)
+    expect(routing.shufflePlay(tracks, 'p')).toBe(false)
     await routing.playQueueItem(2, 'remote_sync')
     expect(routing.moveQueueItem(0, 1, tracks)).toBe(false)
     routing.removeFromQueue(3)
@@ -71,7 +71,9 @@ describe('lan routing', () => {
     await routing.previous()
     routing.addToQueueNext(tracks[0])
     routing.addToQueueEnd(tracks[1])
-    routing.playAll(tracks, 'b', 'z')
+    const stillWanted = () => false
+    routing.addToQueueEnd(tracks[2], stillWanted)
+    expect(routing.playAll(tracks, 'b', 'z')).toBe(true)
     routing.playAll(tracks, 'b')
     routing.playAll(tracks, 'missing')
     await routing.playQueueItem(2)
@@ -81,7 +83,7 @@ describe('lan routing', () => {
     expect(lan.next).toHaveBeenCalledOnce()
     expect(lan.previous).toHaveBeenCalledOnce()
     expect(lan.addNext).toHaveBeenCalledWith(tracks[0])
-    expect(lan.addEnd).toHaveBeenCalledWith(tracks[1])
+    expect(lan.addEnd.mock.calls).toEqual([[tracks[1]], [tracks[2], stillWanted]])
     expect(lan.playQueue.mock.calls.map(call => call[1])).toEqual([2, 1, 0])
     expect(lan.playQueueItem).toHaveBeenCalledWith(2)
     expect(lan.move).toHaveBeenCalledWith(0, 2)
@@ -95,8 +97,8 @@ describe('lan routing', () => {
     const lan = lanHandlers()
     setLanTakeover(lan)
     const tracks = ['a', 'b', 'c', 'd'].map(id => track(id))
-    routing.shufflePlay([])
-    routing.shufflePlay(tracks)
+    expect(routing.shufflePlay([])).toBe(false)
+    expect(routing.shufflePlay(tracks)).toBe(true)
     expect(lan.playQueue).toHaveBeenCalledOnce()
     const [sent, index] = lan.playQueue.mock.calls[0]
     expect(index).toBe(0)

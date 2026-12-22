@@ -12,6 +12,8 @@ export const ROAMING_REFILL_THRESHOLD = 2
 export const ROAMING_MAX_FETCH_ROUNDS = 4
 /** 局域网房间里换队列、加歌都要等主控确认，超过这个时间就当作没成 */
 export const ROAMING_HANDOFF_TIMEOUT_MS = 10_000
+/** 提示没播成之后，主控又在这段时间里答应了，电台照样接上；再晚就不认了 */
+export const ROAMING_LATE_HANDOFF_MS = 60_000
 
 /** 电台对播放器的全部依赖，便于在测试里替换 */
 export interface RoamingPlayerPort {
@@ -24,8 +26,10 @@ export interface RoamingPlayerPort {
   remaining: () => number | null
   /** 当前网易云账号的标识，退出或换号后会变；未登录为 null */
   accountKey: () => string | null
-  play: (songs: TrackInfo[]) => void
-  append: (songs: TrackInfo[]) => void
+  /** 返回 false 表示播放器没接、队列没动（例如一起听里不能控制播放），原因由播放器自己提示 */
+  play: (songs: TrackInfo[]) => boolean
+  /** 加歌可能是异步的，真正加进去之前要再问一次 stillWanted */
+  append: (songs: TrackInfo[], stillWanted: () => boolean) => void
   /** 心动模式会往当前歌后面插自己的歌，和电台抢同一个队列；电台的歌真的进了队列才关 */
   turnOffHeartbeat: () => void
 }
@@ -68,9 +72,16 @@ interface QueueSnapshot {
   epoch: number
 }
 
+/** 等主控确认超时的那次开播，主控可能只是答复得慢 */
+interface LateHandoff {
+  session: Session
+  epochBefore: number
+  expiresAt: number
+}
+
 type OpenResult =
   | { kind: 'opened' }
-  /** 用户在这期间改播别的，或者换了账号 */
+  /** 用户在这期间改播别的、换了账号，或者播放器没接 */
   | { kind: 'superseded' }
   | { kind: 'failed'; failure: RoamingFailure; error?: unknown }
 
@@ -90,6 +101,7 @@ export class RoamingStation {
   /** 补歌失败后同一首歌上不再重试，等切到下一首再试，免得弱网下连续打接口 */
   private refillBlockedAt: string | null = null
   private handoffWaiter: (() => void) | null = null
+  private late: LateHandoff | null = null
 
   constructor(
     private readonly port: RoamingPlayerPort,
@@ -139,6 +151,7 @@ export class RoamingStation {
   /** 队列、当前歌或账号变了之后调用：队列不归电台就停下，快放完就补歌 */
   check(): void {
     this.handoffWaiter?.()
+    this.adoptLateHandoff()
     const session = this.playing
     if (!session) return
     this.confirmQueued(session)
@@ -182,6 +195,7 @@ export class RoamingStation {
     this.refilling = false
     this.refillBlockedAt = null
     this.starting = false
+    this.late = null
     const run = ++this.run
     // 上一次开播若还在等队列交接，让它立刻发现自己已经作废
     this.handoffWaiter?.()
@@ -208,10 +222,32 @@ export class RoamingStation {
     if (!this.queueKept(queueAtRequest) || this.port.accountKey() !== session.account) {
       return { kind: 'superseded' }
     }
-    this.port.play(songs)
-    if (!await this.waitForHandoff(session, run, queueAtRequest.epoch)) return { kind: 'failed', failure: 'not_played' }
+    if (!this.port.play(songs)) return { kind: 'superseded' }
+    if (!await this.waitForHandoff(session, run, queueAtRequest.epoch)) {
+      this.late = { session, epochBefore: queueAtRequest.epoch, expiresAt: Date.now() + ROAMING_LATE_HANDOFF_MS }
+      return { kind: 'failed', failure: 'not_played' }
+    }
     if (run === this.run) this.port.turnOffHeartbeat()
     return { kind: 'opened' }
+  }
+
+  /**
+   * 主控过了时限才换上这批歌：歌已经在放，电台就得接着管，不然放完就停。
+   * 隔得久了，用户可能自己放了含有其中几首的歌单，所以要求队列里全是这批歌才认
+   */
+  private adoptLateHandoff(): void {
+    const late = this.late
+    if (!late) return
+    const { session, epochBefore, expiresAt } = late
+    if (Date.now() > expiresAt || this.port.accountKey() !== session.account) {
+      this.late = null
+      return
+    }
+    if (!this.port.queueIds().every(id => session.songIds.has(id)) || !this.takeQueue(session, epochBefore)) return
+    this.beginRun()
+    this.playing = session
+    this.callbacks.onState({ mode: session.mode, starting: false })
+    this.port.turnOffHeartbeat()
   }
 
   /** 平时换队列是立刻生效的；局域网房间里要等主控把新队列发回来 */
@@ -263,7 +299,8 @@ export class RoamingStation {
     if (added.length === 0) return false
     if (!queueKept) return true
     const before = this.port.queueIds()
-    this.port.append(added)
+    const run = this.run
+    this.port.append(added, () => run === this.run && this.isStillPlaying(session))
     for (const song of added) session.unconfirmed.add(song.id)
     this.confirmQueued(session)
     if (session.unconfirmed.size > 0) setTimeout(() => this.forgetRejected(session, added), ROAMING_HANDOFF_TIMEOUT_MS)

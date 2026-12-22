@@ -328,10 +328,27 @@ describe('lan store', () => {
     mocks.takeover!.playQueue([online('5'), online('6')], 0)
     mocks.takeover!.playQueueItem(0)
     mocks.takeover!.addEnd(online('7'))
+    mocks.takeover!.addEnd(online('8'), () => true)
     emit({ ...EMPTY_LAN_STATE })
     await new Promise(resolve => setTimeout(resolve, 10))
     const edits = mocks.calls.filter(([command]) => command === 'lan_queue_edit').map(([, args]) => (args!.edit as { type: string }).type)
     expect(edits).toEqual(['SELECT'])
+  })
+
+  it('asks again before adding a song whose queue may be gone by then', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState({ hosting: true }))
+    const online = (id: string) => ({ id: `netease:${id}`, title: id, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '', source: 'netease' })
+    let wanted = true
+    mocks.takeover!.addEnd(online('5'), () => wanted)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    mocks.takeover!.addEnd(online('6'), () => wanted)
+    wanted = false
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const added = mocks.calls.filter(([command]) => command === 'lan_queue_edit')
+      .map(([, args]) => (args!.edit as { tracks: Array<{ audioId: string }> }).tracks[0].audioId)
+    expect(added).toEqual(['5'])
   })
 
   it('gives a member back the playback it had before joining', async () => {
