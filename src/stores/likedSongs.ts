@@ -177,8 +177,11 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
         const playlistId = await ensureLikedPlaylist()
         const before = changes
         await invoke('add_to_playlist', { playlistId, track: toBackendTrack(track) })
-        // 先亮起红心；分 P 的歌单键由后端生成，要重读才有。变化通知已经引发重读时等它就行
-        likedTracks.value = [{ ...track, playlistKey: undefined }, ...likedTracks.value]
+        // 先亮起红心；分 P 的歌单键由后端生成，要重读才有。变化通知已经引发重读时等它就行，
+        // 重读甚至可能比写入的回执更早完成，这时列表里已经是带键的那条，不能再叠一条没有键的
+        if (!findLikedTrack(track, false, identity?.video, cid)) {
+          likedTracks.value = [{ ...track, playlistKey: undefined }, ...likedTracks.value]
+        }
         await (changes === before ? reloadAfterChange() : queuedLoad ?? loadPromise)
       } else if (likedPlaylistId.value !== null) {
         const trackId = existing.playlistKey || (!isBiliVideoSkipTrack(existing) ? existing.id : '')

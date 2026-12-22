@@ -310,6 +310,30 @@ describe('likedSongs store', () => {
       }
     })
 
+    it('keeps the stored row when the reload finishes before the reply to a like', async () => {
+      const rows: Array<Record<string, unknown>> = []
+      const liked = await withFavorites([])
+      router.set('get_playlist_tracks', () => rows.map(row => ({ ...row })))
+      await liked.start()
+      const reply = deferred<unknown>()
+      router.on('add_to_playlist', () => {
+        rows.unshift(storedRow('bilibili:170001:200', { album: 'Bilibili|200|BV1abc', playlist_key: 'p200' }))
+        mocks.listeners.get('playlists-changed')!()
+        return reply.promise
+      })
+
+      liked.requestToggleTrack(biliPart(200))
+      await flushPromises(60)
+      expect(liked.isTrackLiked(biliPart(200))).toBe(true)
+      reply.resolve(undefined)
+      await flushPromises(60)
+      // 分 P 只能按歌单键移出，收藏后马上取消也要拿得到它
+      await toggle(liked, biliPart(200))
+
+      expect(router.callsOf('remove_from_playlist').map(call => call.args)).toEqual([{ playlistId: FAVORITES_ID, trackId: 'p200' }])
+      expect(liked.isTrackLiked(biliPart(200))).toBe(false)
+    })
+
     it('decides from the latest read when a change arrived during the previous one', async () => {
       const liked = await withFavorites([])
       await liked.start()
