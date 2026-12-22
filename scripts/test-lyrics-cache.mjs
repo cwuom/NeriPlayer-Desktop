@@ -84,13 +84,20 @@ new Function('require', 'exports', detailCompiled)(name => {
   throw new Error(`Unexpected detail cache dependency: ${name}`)
 }, detail)
 const signedIn = accountId => ({ loggedIn: true, accountId })
-const radarA = detail.neteasePlaylistCacheKey(5320167908, signedIn('1001'))
-const radarB = detail.neteasePlaylistCacheKey(5320167908, signedIn('1002'))
+const signedOut = { loggedIn: false, accountId: null }
+const radarA = detail.neteasePlaylistCacheKey(5320167908, signedIn('1001'), true)
+const radarB = detail.neteasePlaylistCacheKey(5320167908, signedIn('1002'), true)
 assert.notEqual(radarA, radarB)
 assert.doesNotMatch(radarA, /1001/)
-assert.match(detail.neteasePlaylistCacheKey(5320167908, { loggedIn: false, accountId: null }), /:public$/)
-assert.equal(detail.neteasePlaylistCacheKey(5320167908, signedIn(null)), null)
-assert.equal(detail.neteasePlaylistCacheKey(42, signedIn(null)), 'netease-playlist:42')
+assert.match(detail.neteasePlaylistCacheKey(5320167908, signedOut, true), /:guest$/)
+// 旧版的账号段是昵称的哈希，没有昵称时是 public：别人的昵称正好等于这个账号 ID 也不能读到
+for (const old of [detail.accountCacheScope('1001'), detail.accountCacheScope(null)]) {
+  assert.ok(![radarA, detail.neteasePlaylistCacheKey(5320167908, signedOut, true)].some(key => key.endsWith(old)))
+}
+assert.equal(detail.neteasePlaylistCacheKey(5320167908, signedIn(null), true), null)
+assert.equal(detail.neteasePlaylistCacheKey(5320167908, signedOut, false), null)
+assert.equal(detail.neteasePlaylistCacheKey(5320167908, signedIn('1001'), false), radarA)
+assert.equal(detail.neteasePlaylistCacheKey(42, signedOut, false), 'netease-playlist:42')
 assert.equal(detail.playlistDetailCacheKey('netease-album', 5320167908), 'netease-album:5320167908')
 
 console.log('lyrics cache tests passed')

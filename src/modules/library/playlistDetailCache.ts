@@ -87,17 +87,20 @@ export function playlistDetailCacheKey(kind: string, id: string | number): strin
 }
 
 /**
- * 网易云歌单详情的缓存键。雷达歌单按账号 ID 区分：昵称可能重名，不能用来认账号；
- * 已登录却还没取到账号 ID 时返回 null，这次既不读也不写缓存
+ * 网易云歌单详情的缓存键。雷达歌单按账号 ID 区分：昵称可能重名，不能用来认账号。
+ * 分不清是哪个账号时返回 null，这次既不读也不写缓存：已登录却还没取到账号 ID，或者登录状态还没确认，
+ * 后者界面上显示未登录，请求用的却可能是已登录的会话。
+ * uid、guest 两段是新起的：旧版按昵称区分，没有昵称时也存进 public，那些缓存分不清归谁，不能再读
  */
 export function neteasePlaylistCacheKey(
   id: string | number,
   account: { loggedIn: boolean; accountId: string | null },
+  statusConfirmed: boolean,
 ): string | null {
   const key = playlistDetailCacheKey('netease-playlist', id)
   if (!NETEASE_RADAR_PLAYLIST_IDS.has(String(id))) return key
-  if (account.loggedIn && !account.accountId) return null
-  return `${key}:${accountCacheScope(account.loggedIn ? account.accountId : null)}`
+  if (!account.loggedIn) return statusConfirmed ? `${key}:guest` : null
+  return account.accountId ? `${key}:uid-${shortHash(account.accountId)}` : null
 }
 
 export async function readPlaylistDetailCache<T extends PlaylistDetailCacheValue>(key: string): Promise<T | null> {

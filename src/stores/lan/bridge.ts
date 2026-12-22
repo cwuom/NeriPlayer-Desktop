@@ -18,16 +18,26 @@ interface BridgeContext {
   presentation: Ref<LanPresentation | null>
   hostTracks: Map<string, TrackInfo>
   request: (intent: string, track: unknown, positionSeconds: number) => void
-  editQueue: (edit: LanQueueEdit) => void
+  /** 没有权限、没发出去时返回 false */
+  editQueue: (edit: LanQueueEdit) => boolean
   suspend: () => void
 }
 
 // 当前曲目单独记下：清空队列后仍在播放的那首不在队列里
 type LocalSession = LanPersistedSession
 
+/** 已经发给房间、还没等到结果的整队替换 */
+interface PendingReplacement {
+  baseRevision: number
+  trackKeys: string[]
+}
+
+const sortedKeys = (tracks: readonly ListenTogetherTrack[]) => tracks.map(track => track.stableKey).sort()
+
 export function createLanPlayerBridge(ctx: BridgeContext) {
   let stopWatch: WatchStopHandle | null = null
   let localSession: LocalSession | null = null
+  let pendingReplacement: PendingReplacement | null = null
 
   const roomQueue = () => ctx.state.value.room?.queue
   const entries = () => roomQueue()?.entries ?? []
@@ -62,11 +72,24 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     return { tracks: entries().map(entry => displayTrack(entry.track)), index }
   }
 
+  /**
+   * 房间换上了本机要求的那份队列时返回 true。主控只接受基于最新版本的整队替换，换上之后正好是下一个版本，
+   * 所以队列版本第一次往前走时就有结论：内容对得上是换上了，对不上是被拒绝了。随机播放会重排，不比较顺序
+   */
+  function settleReplacement(): boolean {
+    const pending = pendingReplacement
+    if (!pending || (roomQueue()?.revision ?? 0) <= pending.baseRevision) return false
+    pendingReplacement = null
+    const keys = sortedKeys(entries().map(entry => entry.track))
+    return keys.length === pending.trackKeys.length && keys.every((key, index) => key === pending.trackKeys[index])
+  }
+
   function apply() {
     const lan = ctx.state.value
     usePlayerStore().adoptLanPlayback({
       ...queueView(),
       ...fromWireModes(roomQueue()),
+      replaced: settleReplacement(),
       playing: lan.outputPlaying,
       generation: lan.engineGeneration,
       positionMs: Math.round((lan.room?.playback?.positionSeconds ?? 0) * 1000),
@@ -136,7 +159,9 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
         if (!still(...token)) return
         if (mapped.tracks.length === 0) { fail('UNSUPPORTED_TRACK'); return }
         if (ctx.state.value.hosting) mapped.sources.forEach((item, key) => ctx.hostTracks.set(key, item))
-        ctx.editQueue({ type: 'REPLACE', tracks: mapped.tracks, currentIndex: Math.max(0, mapped.currentIndex) })
+        const baseRevision = roomQueue()?.revision ?? 0
+        const sent = ctx.editQueue({ type: 'REPLACE', tracks: mapped.tracks, currentIndex: Math.max(0, mapped.currentIndex) })
+        pendingReplacement = sent ? { baseRevision, trackKeys: sortedKeys(mapped.tracks) } : null
       })()
     },
     playQueueItem(index) {
@@ -235,6 +260,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
 
   function detach() {
     session++
+    pendingReplacement = null
     stopWatch?.()
     stopWatch = null
     setLanTakeover(null)

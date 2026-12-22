@@ -237,9 +237,10 @@ export const useLanStore = defineStore('lan', () => {
     void run('lan_request_playback', { intent, track, positionSeconds })
   }
 
-  function editQueue(edit: LanQueueEdit) {
-    if (!canEditQueue.value) { toast().error(errorText('DENIED')); return }
+  function editQueue(edit: LanQueueEdit): boolean {
+    if (!canEditQueue.value) { toast().error(errorText('DENIED')); return false }
     void run('lan_queue_edit', { edit: { baseRevision: queue.value?.revision ?? 0, ...edit } })
+    return true
   }
 
   function setPermissions(next: Partial<LanPermissions>) {

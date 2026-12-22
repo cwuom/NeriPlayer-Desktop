@@ -55,7 +55,7 @@ describe('daily card', () => {
 
   it('says the refresh failed and offers a retry while the old songs stay playable', async () => {
     const { status, buttons } = await show({ songs, error: 'offline' })
-    expect(status).not.toContain('First')
+    expect(status).toBe('home.recommend_load_failed')
     buttons.forEach(button => button.click())
     expect(events).toEqual(['play', 'retry'])
   })

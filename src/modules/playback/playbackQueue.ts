@@ -27,7 +27,8 @@ export function resolvePlaybackQueueStartIndex(
 
 /**
  * 房间只同步队列的最新样子，不说这次是换了一批歌还是增删了几首，要靠前后对比判断：
- * 原来的歌一首不剩，或者同时有歌进出（换掉当前一首除外），就是整队换掉
+ * 原来的歌一首不剩，或者同时有歌进出（换掉当前一首除外），就是整队换掉。
+ * 别人换成其中几首、或者只换了顺序的同一批歌，和删歌、拖动分不出来，按增删算；本机自己换的不靠这里判断
  */
 export function isQueueReplacement(
   before: readonly PlaybackQueueTrackIdentity[],
