@@ -242,6 +242,9 @@ impl AndroidTypedSettings {
             }
         }
         self.apply_youtube_content_preferences(settings);
+        settings
+            .home_layout
+            .apply_android(&self.booleans, &self.strings);
     }
 
     /// Android 选「自动」、关掉过滤时直接删键，导入自身备份也是整份替换、缺键回到默认；
