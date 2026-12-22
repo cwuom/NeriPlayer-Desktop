@@ -10,6 +10,7 @@ import { useToastStore } from '@/stores/toast'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { renderPoster, loadPosterLogo, posterToBlob, createPosterMeasure, writePosterToClipboard, type RenderedPoster } from '@/modules/lyrics/posterCanvas'
 import { MAX_POSTER_VISUAL_LINES, posterVisualLines } from '@/modules/lyrics/posterLayout'
+import { LYRIC_COPY_PARTS, lyricCopyText, readLyricCopyParts, writeLyricCopyParts, type LyricCopyLine, type LyricCopyPart } from '@/modules/lyrics/lyricCopy'
 import { readImageBytes, safeFileName, saveImageWithDialog } from '@/utils/imageTransfer'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
@@ -18,8 +19,8 @@ const log = createLogger('lyric-share')
 
 const props = defineProps<{
   open: boolean
-  /** 勾选列表的数据源，由调用方从歌词行取好显示文本 */
-  lines: { index: number, text: string }[]
+  /** 勾选列表的数据源，由调用方从歌词行取好原文、译文与音译 */
+  lines: ({ index: number } & LyricCopyLine)[]
   /** 打开时默认选中的行（右键点的那一句） */
   initialIndex: number
 }>()
@@ -53,34 +54,43 @@ const previewRef = ref<HTMLCanvasElement | null>(null)
 const listRef = ref<HTMLDivElement | null>(null)
 
 const selectedCount = computed(() => selected.value.size)
-const selectedLines = computed(() => props.lines
-  .filter(line => selected.value.has(line.index))
-  .map(line => line.text))
+const selectedLines = computed(() => props.lines.filter(line => selected.value.has(line.index)))
+const selectedTexts = computed(() => selectedLines.value.map(line => line.text))
 const measure = createPosterMeasure()
 /** 版面占用按折行后的视觉行算：一句长歌词可能占两三行 */
-const visualLines = computed(() => posterVisualLines(selectedLines.value, measure))
-/** 版面满了就不让再勾 */
-const atLimit = computed(() => visualLines.value >= MAX_POSTER_VISUAL_LINES)
-/** 点下去才发现这一句装不下：用它把上限提示顶出来，否则用户只看到点了没反应 */
-const rejectedAdd = ref(false)
-const limitReached = computed(() => atLimit.value || rejectedAdd.value)
-const canSubmit = computed(() => selectedCount.value > 0 && !busy.value)
+const visualLines = computed(() => posterVisualLines(selectedTexts.value, measure))
+/** 只有海报受版面限制，勾选和复制不受 */
+const posterOverflows = computed(() => visualLines.value > MAX_POSTER_VISUAL_LINES)
+const canSubmit = computed(() => selectedCount.value > 0 && !posterOverflows.value && !busy.value)
 
-/** 拟议的这批句子能不能排进海报预算（含"排不下会丢行"那种情况） */
-function fitsBudget(texts: string[]): boolean {
-  return posterVisualLines(texts, measure) <= MAX_POSTER_VISUAL_LINES
+/** 这首歌有哪几种内容可复制；只有原文时不显示选项 */
+const availableParts = computed(() => LYRIC_COPY_PARTS.filter(part => part === 'text' || props.lines.some(line => line[part].trim())))
+const PART_LABELS: Record<LyricCopyPart, string> = {
+  text: 'lyrics.copy_part_text',
+  translation: 'lyrics.translation_chip',
+  roman: 'lyrics.romanization_chip',
 }
+const chosenParts = ref(readLyricCopyParts())
+/** 上次选了译文而这首没有时，退回原文 */
+const copyParts = computed(() => {
+  const parts = availableParts.value.filter(part => chosenParts.value.has(part))
+  return new Set<LyricCopyPart>(parts.length ? parts : ['text'])
+})
+const copyText = computed(() => lyricCopyText(selectedLines.value, copyParts.value))
 
-/** 按勾选顺序取出给定集合的歌词文本 */
-function textsOf(indices: Set<number>): string[] {
-  return props.lines.filter(line => indices.has(line.index)).map(line => line.text)
+function toggleCopyPart(part: LyricCopyPart) {
+  const next = new Set(copyParts.value)
+  if (!next.delete(part)) next.add(part)
+  // 至少留一种
+  if (!next.size) return
+  chosenParts.value = next
+  writeLyricCopyParts(next)
 }
 
 watch(() => props.open, async open => {
   if (!open) return
   stage.value = 'select'
   poster.value = null
-  rejectedAdd.value = false
   // 旧会话的渲染结果会被会话号丢掉，所以这里直接放开 busy：
   // 否则新会话要等那张已经作废的海报画完才能点"生成海报"，看起来就像按钮坏了
   busy.value = false
@@ -97,13 +107,10 @@ watch(() => props.open, async open => {
   for (const line of props.lines) {
     if (initial.length >= DEFAULT_SELECTED_LINES) break
     if (line.index < anchor || !line.text.trim()) continue
-    if (!fitsBudget([...picked, line.text])) break
+    // 右键那一句总要选上；再往后的只选到海报放得下为止
+    if (initial.length && posterVisualLines([...picked, line.text], measure) > MAX_POSTER_VISUAL_LINES) break
     picked.push(line.text)
     initial.push(line.index)
-  }
-  if (!initial.length) {
-    // 连右键那句本身都排不进预算时不预选，同时把上限提示顶出来
-    rejectedAdd.value = true
   }
   selected.value = new Set(initial)
   void scrollToAnchor()
@@ -136,58 +143,27 @@ function close() {
 
 useEscapeClose(() => props.open, close)
 
-function toggleLine(index: number, event?: Event) {
+function toggleLine(index: number) {
   const next = new Set(selected.value)
-  if (next.has(index)) {
-    next.delete(index)
-    rejectedAdd.value = false
-  } else {
-    // 按"加上这一句之后"的集合试算：一句长歌词可能占两三个视觉行，
-    // 只看当前选择会放行到 25/24，海报就会超出书面承诺的上限
-    const proposed = new Set(next)
-    proposed.add(index)
-    if (!fitsBudget(textsOf(proposed))) {
-      rejectedAdd.value = true
-      // 浏览器在 change 之前就把勾选框翻上了，这里必须按模型退回，
-      // 否则会出现"框勾着、行没高亮、选择里也没有"的脱钩
-      const input = event?.target as HTMLInputElement | null
-      if (input) input.checked = selected.value.has(index)
-      return
-    }
-    next.add(index)
-    rejectedAdd.value = false
-  }
+  if (!next.delete(index)) next.add(index)
   selected.value = next
   poster.value = null
 }
 
-/** 全选只取放得下的前若干句：碰到第一句装不下的就停，保持选段连续 */
 function selectAll() {
-  const picked: string[] = []
-  const next = new Set<number>()
-  for (const line of props.lines) {
-    if (!line.text.trim()) continue
-    // 第一句也要试算：整首歌词被存成一句超长文本时，短路会让它直接被选进去、出图又被截断
-    if (!fitsBudget([...picked, line.text])) break
-    picked.push(line.text)
-    next.add(line.index)
-  }
-  selected.value = next
-  rejectedAdd.value = false
+  selected.value = new Set(props.lines.filter(line => line.text.trim()).map(line => line.index))
   poster.value = null
 }
 
 function clearSelection() {
   selected.value = new Set()
-  rejectedAdd.value = false
   poster.value = null
 }
 
 async function copySelectedText() {
-  const text = selectedLines.value.join('\n')
-  if (!text) return
+  if (!copyText.value) return
   try {
-    await writeText(text)
+    await writeText(copyText.value)
     toast.success(t('player.copied'))
   } catch (error) {
     log.warn('copy selected lyrics failed:', summarizeLogError(error))
@@ -196,13 +172,13 @@ async function copySelectedText() {
 }
 
 async function generatePoster() {
-  if (!selectedLines.value.length || busy.value) return
+  if (!canSubmit.value) return
   busy.value = true
   const generation = ++renderGeneration
   // 出图内容在点击这一刻定稿：封面取图要 await，期间切歌或改勾选都不能把
   // 新曲目的歌名歌手拼到旧歌词上，也不能让成图和按钮提交时的选择不一致
   const snapshot = {
-    lines: selectedLines.value.slice(),
+    lines: selectedTexts.value.slice(),
     title: title.value,
     artist: artist.value,
   }
@@ -330,12 +306,30 @@ async function copyPosterImage() {
                   class="lsd-check"
                   :checked="selected.has(line.index)"
                   :disabled="!line.text.trim() || busy"
-                  @change="toggleLine(line.index, $event)"
+                  @change="toggleLine(line.index)"
                 />
-                <span class="lsd-text">{{ line.text }}</span>
+                <span class="lsd-text">
+                  <span :class="{ muted: !copyParts.has('text') }">{{ line.text }}</span>
+                  <small v-if="copyParts.has('translation') && line.translation">{{ line.translation }}</small>
+                  <small v-if="copyParts.has('roman') && line.roman">{{ line.roman }}</small>
+                </span>
               </label>
             </div>
-            <p v-if="limitReached" class="lsd-hint">{{ t('lyrics.line_limit_hint', { max: MAX_POSTER_VISUAL_LINES }) }}</p>
+            <div v-if="availableParts.length > 1" class="lsd-parts" role="group" :aria-label="t('lyrics.copy_parts')">
+              <span>{{ t('lyrics.copy_parts') }}</span>
+              <button
+                v-for="part in availableParts"
+                :key="part"
+                type="button"
+                class="lsd-chip"
+                :class="{ active: copyParts.has(part) }"
+                :aria-pressed="copyParts.has(part)"
+                @click="toggleCopyPart(part)"
+              >
+                <span class="material-symbols-rounded" aria-hidden="true">check</span>{{ t(PART_LABELS[part]) }}
+              </button>
+            </div>
+            <p v-if="posterOverflows" class="lsd-hint" role="status">{{ t('lyrics.line_limit_hint', { max: MAX_POSTER_VISUAL_LINES }) }}</p>
           </div>
 
           <div v-else class="lsd-body lsd-preview-body">
@@ -349,7 +343,7 @@ async function copyPosterImage() {
           <div class="lsd-actions">
             <button class="lsd-btn text" @click="close">{{ t('common.cancel') }}</button>
             <template v-if="stage === 'select'">
-              <button class="lsd-btn text" :disabled="!selectedCount || busy" @click="copySelectedText">
+              <button class="lsd-btn text" :disabled="!copyText || busy" @click="copySelectedText">
                 {{ t('lyrics.copy_selected') }}
               </button>
               <button class="lsd-btn filled" :disabled="!canSubmit" @click="generatePoster">
@@ -490,6 +484,57 @@ async function copyPosterImage() {
     font-size: var(--fs-15);
     line-height: 1.5;
     color: var(--md-on-surface);
+
+    > * { display: block; }
+    small { font-size: var(--fs-13); color: var(--md-on-surface-variant); }
+    /* 不复制原文时原文仍要看得见，用来对照选的是哪一句 */
+    .muted { color: var(--md-on-surface-variant); opacity: 0.7; }
+  }
+}
+
+.lsd-parts {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  font-size: var(--fs-13);
+  color: var(--md-on-surface-variant);
+
+  > span:first-child { margin-right: 4px; }
+}
+
+.lsd-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+  font-size: var(--fs-13);
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 150ms ease-out, color 150ms ease-out;
+
+  /* 勾号随选中展开，未选时不占宽度 */
+  .material-symbols-rounded {
+    width: 0;
+    font-size: 16px;
+    opacity: 0;
+    overflow: hidden;
+    transition: width 180ms var(--ease-standard), opacity 120ms ease-out;
+  }
+
+  &:hover { color: var(--md-on-surface); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+
+  &.active {
+    background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+    color: var(--md-primary);
+
+    .material-symbols-rounded { width: 20px; opacity: 1; }
   }
 }
 
@@ -518,7 +563,7 @@ async function copyPosterImage() {
 }
 
 .lsd-hint {
-  margin: 0;
+  margin: 10px 0 0;
   font-size: var(--fs-12);
   line-height: 1.5;
   color: var(--md-on-surface-variant);
@@ -590,5 +635,10 @@ async function copyPosterImage() {
     transform: scale(0.9);
     opacity: 0;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lsd-chip,
+  .lsd-chip .material-symbols-rounded { transition: none; }
 }
 </style>

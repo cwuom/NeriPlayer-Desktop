@@ -226,9 +226,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   local/embedded lyrics, and per-source/per-track offsets.
   Manually match lyrics from NetEase, QQ Music, Kugou, LRCLIB, and AMLL TTML.
   Applying lyrics from a different source in Now Playing restores that source's configured default offset.
-- **Lyric share poster**: right-click a lyric line, choose "Select lyrics", tick the lines, then either copy
-  the selected text or render a poster drawn locally: blurred cover background, brand mark, lyric block and
-  an info bar with the cover thumbnail. Layout counts wrapped visual lines (up to 24); the canvas is 1080
+- **Lyric copying and share poster**: right-click a lyric line, choose "Select lyrics" and tick any number of lines, then
+  copy the original, translation and/or romanization, or render a poster drawn locally: blurred cover background, brand mark, lyric block and
+  an info bar with the cover thumbnail. The poster counts wrapped visual lines (up to 24); the canvas is 1080
   wide and grows between 1080 and 2400. Lyric text and the rendered image stay on this machine, and export
   is a PNG file or a clipboard image.
 - **Bilibili CC subtitles**: signed-in accounts can display video captions in Now Playing and desktop lyrics,
