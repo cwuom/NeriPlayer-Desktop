@@ -3,7 +3,7 @@ use neri_common::error::{AppError, AppResult};
 use neri_library::library::{
     favorite_playlist,
     playlist::{self, PlaylistStore},
-    scanner,
+    playlist_member, scanner,
 };
 use neri_library::sync::manager;
 use neri_model::sync::models::SyncCausalToken;
@@ -324,13 +324,17 @@ fn reorder_store_playlists(store: &mut PlaylistStore, ordered_ids: &[i64], now: 
 #[tauri::command]
 pub async fn get_playlist_tracks(
     id: PlaylistId,
-    without_lyrics: Option<bool>,
+    identity_only: Option<bool>,
 ) -> AppResult<tauri::ipc::Response> {
     let id = id.into_i64()?;
     let started = Instant::now();
     log::info!(target: "playlist-io", "tracks begin playlist_id={}", id);
     let (count, json) = tokio::task::spawn_blocking(move || {
-        playlist::playlist_tracks_json(id, without_lyrics.unwrap_or(false))
+        if identity_only.unwrap_or(false) {
+            playlist::playlist_identities_json(id)
+        } else {
+            playlist::playlist_tracks_json(id)
+        }
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))??;
@@ -347,42 +351,13 @@ pub async fn get_playlist_tracks(
 
 #[tauri::command]
 pub async fn add_to_playlist(app: AppHandle, playlist_id: i64, track: TrackInfo) -> AppResult<()> {
-    let added = PlaylistStore::update(|store| {
-        let added_at = {
-            let pl = store
-                .playlists
-                .iter()
-                .find(|p| p.id == playlist_id)
-                .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-            if pl
-                .tracks
-                .iter()
-                .any(|current| playlist_track_key(current) == playlist_track_key(&track))
-            {
-                return Ok((false, false));
-            }
-            next_track_added_at(&pl.tracks, 1)
-        };
+    let added = playlist_member::add_member(playlist_id, track, |track, added_at| {
         let token =
             manager::next_sync_causal_tokens_pub(&crate::sync_state::TauriSyncState(&app), 1)?
                 .into_iter()
                 .next()
                 .expect("one causal token must be allocated");
-        let stamped = stamp_track_for_playlist_insert(track, added_at, token);
-        let sync_song = manager::tracks_to_sync_songs_pub(std::slice::from_ref(&stamped))
-            .into_iter()
-            .next();
-        let pl = store
-            .playlists
-            .iter_mut()
-            .find(|p| p.id == playlist_id)
-            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        pl.tracks.insert(0, stamped);
-        pl.modified_at = added_at as u64;
-        if let Some(sync_song) = sync_song {
-            store.clear_playlist_song_deletion(&playlist_id.to_string(), &sync_song);
-        }
-        Ok((true, true))
+        Ok(stamp_track_for_playlist_insert(track, added_at, token))
     })?;
     if added {
         let _ = app.emit("playlists-changed", ());
@@ -510,9 +485,8 @@ fn playlist_track_key(track: &TrackInfo) -> String {
 }
 
 fn next_track_added_at(tracks: &[TrackInfo], count: usize) -> i64 {
-    let now = chrono::Utc::now().timestamp_millis();
     let existing_max = tracks.iter().map(|track| track.added_at).max().unwrap_or(0);
-    now.max(existing_max.saturating_add(count as i64)).max(1)
+    playlist_member::next_added_at(existing_max, count)
 }
 
 /// 记一次歌单打开（对齐 Android PlaylistUsageRepository.recordOpen）：首页「继续播放」按它排序，
@@ -600,9 +574,8 @@ pub async fn update_playlist_track(
 ) -> AppResult<usize> {
     let playlist_id = playlist_id.map(PlaylistId::into_i64).transpose()?;
     let now = chrono::Utc::now().timestamp_millis().max(1) as u64;
-    let updated = PlaylistStore::update(|store| {
-        let updated = apply_playlist_track_update(store, playlist_id, &track, now);
-        Ok((updated, updated > 0))
+    let updated = playlist_member::update_members(playlist_id, &track, now, |existing| {
+        updated_playlist_track(existing, &track)
     })?;
     if updated > 0 {
         let _ = app.emit("playlists-changed", ());
@@ -610,50 +583,23 @@ pub async fn update_playlist_track(
     Ok(updated)
 }
 
-fn apply_playlist_track_update(
-    store: &mut PlaylistStore,
-    playlist_id: Option<i64>,
-    track: &TrackInfo,
-    now: u64,
-) -> usize {
-    let target_key = playlist_track_key(track);
-    let mut updated = 0usize;
-    for pl in store.playlists.iter_mut() {
-        if playlist_id.is_some_and(|pid| pl.id != pid) {
-            continue;
-        }
-        let mut touched = false;
-        for existing in pl.tracks.iter_mut() {
-            let same = playlist_track_key(existing) == target_key
-                || (!track.id.is_empty() && existing.id == track.id);
-            if !same {
-                continue;
-            }
-            // 保留歌单内加入时间与 playlist_key, 只覆盖展示字段与 sync_payload
-            let added_at = existing.added_at;
-            let playlist_key = existing.playlist_key.clone();
-            *existing = track.clone();
-            existing.added_at = added_at;
-            if existing.playlist_key.is_none() {
-                existing.playlist_key = playlist_key.or_else(|| Some(playlist_track_key(existing)));
-            }
-            // 确保上传载荷使用 CURRENT metadata version (对齐 Android fromSongItem)
-            // 注意: 此处不能调用 normalized_for_sync, 它会把有意清空的 "" 歌词剥成 None,
-            // 本地会丢失 CLEARED 语义并在下次播放时重新在线拉取
-            if let Some(payload) = existing.sync_payload.as_mut() {
-                if payload.sync_metadata_version
-                    < neri_model::sync::models::CURRENT_SYNC_METADATA_VERSION
-                {
-                    payload.sync_metadata_version =
-                        neri_model::sync::models::CURRENT_SYNC_METADATA_VERSION;
-                }
-            }
-            touched = true;
-            updated += 1;
-        }
-        if touched {
-            pl.modified_at = now;
-        }
+/// 保留歌单内加入时间与 playlist_key，只覆盖展示字段与 sync_payload
+fn updated_playlist_track(existing: &TrackInfo, track: &TrackInfo) -> TrackInfo {
+    let mut updated = track.clone();
+    updated.added_at = existing.added_at;
+    if updated.playlist_key.is_none() {
+        updated.playlist_key = existing
+            .playlist_key
+            .clone()
+            .or_else(|| Some(playlist_track_key(&updated)));
+    }
+    // 确保上传载荷使用 CURRENT metadata version (对齐 Android fromSongItem)
+    // 注意: 此处不能调用 normalized_for_sync, 它会把有意清空的 "" 歌词剥成 None,
+    // 本地会丢失 CLEARED 语义并在下次播放时重新在线拉取
+    if let Some(payload) = updated.sync_payload.as_mut() {
+        payload.sync_metadata_version = payload
+            .sync_metadata_version
+            .max(neri_model::sync::models::CURRENT_SYNC_METADATA_VERSION);
     }
     updated
 }
@@ -665,35 +611,12 @@ pub async fn remove_from_playlist(
     track_id: String,
 ) -> AppResult<()> {
     let playlist_id = playlist_id.into_i64()?;
-    let removed = PlaylistStore::update(|store| {
-        let pl = store
-            .playlists
-            .iter_mut()
-            .find(|p| p.id == playlist_id)
-            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        let uses_playlist_key = pl
-            .tracks
-            .iter()
-            .any(|track| playlist_track_key(track) == track_id);
-        let matches = |track: &TrackInfo| {
-            if uses_playlist_key {
-                playlist_track_key(track) == track_id
-            } else {
-                track.id == track_id
-            }
-        };
-        let Some(track) = pl.tracks.iter().find(|track| matches(track)).cloned() else {
-            return Ok((false, false));
-        };
-        pl.tracks.retain(|current| !matches(current));
-        pl.modified_at = chrono::Utc::now().timestamp_millis() as u64;
-        let deletion = manager::track_to_playlist_song_deletion_pub(
+    let removed = playlist_member::remove_member(playlist_id, &track_id, |track| {
+        manager::track_to_playlist_song_deletion_pub(
             playlist_id,
-            &track,
+            track,
             manager::get_or_create_device_id_pub(&crate::sync_state::TauriSyncState(&app)),
-        );
-        store.record_playlist_song_deletion(deletion);
-        Ok((true, true))
+        )
     })?;
     if removed {
         let _ = app.emit("playlists-changed", ());

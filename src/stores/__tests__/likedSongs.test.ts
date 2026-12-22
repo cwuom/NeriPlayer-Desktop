@@ -105,7 +105,7 @@ describe('likedSongs store', () => {
       const liked = await withFavorites([storedRow('netease:1', { playlist_key: 'k1', sync_payload: { a: 1 } })])
 
       expect(liked.likedPlaylistId).toBe(FAVORITES_ID)
-      expect(router.callsOf('get_playlist_tracks')[0].args).toEqual({ id: FAVORITES_ID, withoutLyrics: true })
+      expect(router.callsOf('get_playlist_tracks')[0].args).toEqual({ id: FAVORITES_ID, identityOnly: true })
       expect(liked.isTrackLiked(track('netease:1'))).toBe(true)
       expect(liked.isReady).toBe(true)
       expect(liked.isLoading).toBe(false)
@@ -279,6 +279,55 @@ describe('likedSongs store', () => {
       expect(mocks.toasts).toEqual(['info:player.like_cloud_sync_failed', 'info:player.like_cloud_sync_failed'])
     })
 
+    it('trusts what it already read while it is listening for changes', async () => {
+      const liked = await withFavorites([storedRow('netease:1')])
+      await liked.start()
+      const reads = router.callsOf('list_playlists').length
+
+      await toggle(liked, track('netease:1'))
+
+      expect(router.callsOf('remove_from_playlist')).toHaveLength(1)
+      expect(router.callsOf('list_playlists')).toHaveLength(reads)
+      expect(liked.isTrackLiked(track('netease:1'))).toBe(false)
+    })
+
+    it('reads once after a like, whether the notice or the reply arrives first', async () => {
+      const rows = [storedRow('netease:1')]
+      const liked = await withFavorites(rows)
+      router.set('get_playlist_tracks', () => rows.map(row => ({ ...row })))
+      await liked.start()
+      const add = (notify: boolean) => (args?: Record<string, unknown>) => {
+        const { id } = args!.track as { id: string }
+        rows.unshift(storedRow(id, { playlist_key: `key ${id}` }))
+        if (notify) mocks.listeners.get('playlists-changed')!()
+      }
+      for (const [id, notify] of [['netease:2', true], ['netease:3', false]] as const) {
+        const reads = router.callsOf('get_playlist_tracks').length
+        router.set('add_to_playlist', add(notify))
+        await toggle(liked, track(id))
+        expect(router.callsOf('get_playlist_tracks')).toHaveLength(reads + 1)
+        expect(liked.isTrackLiked(track(id))).toBe(true)
+      }
+    })
+
+    it('decides from the latest read when a change arrived during the previous one', async () => {
+      const liked = await withFavorites([])
+      await liked.start()
+      const slow = deferred<unknown>()
+      router.set('get_playlist_tracks', () => slow.promise)
+      mocks.listeners.get('playlists-changed')!()
+      await flushPromises()
+      router.set('get_playlist_tracks', () => [storedRow('netease:5')])
+      mocks.listeners.get('playlists-changed')!()
+
+      liked.requestToggleTrack(track('netease:5'))
+      slow.resolve([])
+      await flushPromises(60)
+
+      expect(router.callsOf('add_to_playlist')).toHaveLength(0)
+      expect(router.callsOf('remove_from_playlist')).toHaveLength(1)
+    })
+
     it('ignores empty requests', async () => {
       const liked = useLikedSongsStore()
       let asked = false
@@ -308,6 +357,25 @@ describe('likedSongs store', () => {
 
       liked.stop()
       expect(mocks.listeners.has('playlists-changed')).toBe(false)
+    })
+
+    it('reads once more when a change arrives during a read', async () => {
+      const liked = await withFavorites([])
+      await liked.start()
+      const slow = deferred<unknown>()
+      router.set('get_playlist_tracks', () => slow.promise)
+      const before = router.callsOf('get_playlist_tracks').length
+
+      mocks.listeners.get('playlists-changed')!()
+      await flushPromises()
+      router.set('get_playlist_tracks', () => [storedRow('netease:5')])
+      mocks.listeners.get('playlists-changed')!()
+      mocks.listeners.get('playlists-changed')!()
+      slow.resolve([])
+      await flushPromises(60)
+
+      expect(router.callsOf('get_playlist_tracks')).toHaveLength(before + 2)
+      expect(liked.isTrackLiked(track('netease:5'))).toBe(true)
     })
 
     it('still loads when the event bridge is unavailable', async () => {

@@ -32,6 +32,10 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
   const isReady = ref(false)
 
   let loadPromise: Promise<boolean> | null = null
+  let queuedLoad: Promise<boolean> | null = null
+  /** 每收到一次歌单变化就加一；读完时没再变，内容才算最新 */
+  let changes = 0
+  let loadedChanges = -1
   let unlistenPlaylistsChanged: UnlistenFn | null = null
 
   function inferTrackSource(trackId: string) {
@@ -64,9 +68,9 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     return Number.isFinite(id) ? id : null
   }
 
-  /** 只用来判断收没收藏，不带歌词：几百首歌的歌词有好几 MB，每次歌单变化都会重读 */
+  /** 只用来判断收没收藏，不要歌名和歌词：几百首歌的歌词有好几 MB，每次歌单变化都会重读 */
   async function readLikedTracks(id: number) {
-    const tracks = await invoke<Array<{ id: string; album: string; source?: string; sync_payload?: TrackInfo['syncPayload']; playlist_key?: string }>>('get_playlist_tracks', { id, withoutLyrics: true })
+    const tracks = await invoke<Array<{ id: string; album: string; source?: string; sync_payload?: TrackInfo['syncPayload']; playlist_key?: string }>>('get_playlist_tracks', { id, identityOnly: true })
     likedTracks.value = tracks.map(track => ({
       id: track.id, album: track.album, source: track.source,
       syncPayload: track.sync_payload, playlistKey: track.playlist_key,
@@ -77,6 +81,7 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     if (loadPromise) return loadPromise
 
     loadPromise = (async () => {
+      const readChanges = changes
       isLoading.value = true
       try {
         const playlists = await invoke<PlaylistInfo[]>('list_playlists')
@@ -84,11 +89,11 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
         if (!liked) {
           likedPlaylistId.value = null
           likedTracks.value = []
-          return true
+        } else {
+          likedPlaylistId.value = liked.id
+          await readLikedTracks(liked.id)
         }
-
-        likedPlaylistId.value = liked.id
-        await readLikedTracks(liked.id)
+        loadedChanges = readChanges
         return true
       } catch (e) {
         log.error('loadLikedPlaylist:', e)
@@ -102,6 +107,19 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
 
     return loadPromise
   }
+
+  /** 正在进行的读取可能早于刚才的改动，等它结束后再读一次；多次改动合并成一次 */
+  function reloadAfterChange() {
+    if (!loadPromise) return loadLikedPlaylist()
+    queuedLoad ??= loadPromise.then(() => {
+      queuedLoad = null
+      return loadLikedPlaylist()
+    })
+    return queuedLoad
+  }
+
+  /** 一直在听变化通知，并且最后一次通知之后读过，就不用再读 */
+  const isCurrent = () => !!unlistenPlaylistsChanged && loadedChanges === changes
 
   async function ensureLikedPlaylist() {
     if (likedPlaylistId.value !== null) return likedPlaylistId.value
@@ -147,7 +165,7 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
   }
 
   async function toggleTrack(track: TrackInfo, identity?: BiliCollectionIdentity) {
-    if (!await loadLikedPlaylist()) return false
+    if (!isCurrent() && !await (queuedLoad ?? loadLikedPlaylist())) return false
     const cid = resolveBiliPartCid(track) ?? identity?.singlePageCid
     const existing = findLikedTrack(track, false, identity?.video, cid)
       ?? (identity?.allowWholeFavorite ? findLikedTrack(track, true, identity.video, cid) : undefined)
@@ -157,10 +175,11 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     try {
       if (shouldLike) {
         const playlistId = await ensureLikedPlaylist()
+        const before = changes
         await invoke('add_to_playlist', { playlistId, track: toBackendTrack(track) })
-        // 等待可能在写入前开始的读取，再取后端生成的分 P 歌单键
-        await loadPromise
-        await loadLikedPlaylist()
+        // 先亮起红心；分 P 的歌单键由后端生成，要重读才有。变化通知已经引发重读时等它就行
+        likedTracks.value = [{ ...track, playlistKey: undefined }, ...likedTracks.value]
+        await (changes === before ? reloadAfterChange() : queuedLoad ?? loadPromise)
       } else if (likedPlaylistId.value !== null) {
         const trackId = existing.playlistKey || (!isBiliVideoSkipTrack(existing) ? existing.id : '')
         if (!trackId) return false
@@ -203,7 +222,8 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     if (!unlistenPlaylistsChanged) {
       try {
         unlistenPlaylistsChanged = await listen('playlists-changed', () => {
-          loadLikedPlaylist()
+          changes++
+          void reloadAfterChange()
         })
       } catch (e) {
         log.error('listen playlists-changed for liked songs:', e)
