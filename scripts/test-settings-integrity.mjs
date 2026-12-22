@@ -58,6 +58,7 @@ const settingsModule = load(await read('../src/stores/settings.ts'), {
   '@/modules/lyrics/lyricSourcePreference': load(await read('../src/modules/lyrics/lyricSourcePreference.ts')),
   '@/modules/settings/uiScaleRange': load(await read('../src/modules/settings/uiScaleRange.ts')),
   '@/modules/settings/textScale': load(await read('../src/modules/settings/textScale.ts')),
+  '@/modules/settings/appIcon': load(await read('../src/modules/settings/appIcon.ts')),
   '@/utils/theme/cleanScheme': load(await read('../src/utils/theme/cleanScheme.ts')),
   '@/modules/library/libraryTabOrder': load(await read('../src/modules/library/libraryTabOrder.ts')),
   '@/modules/home/homeLayout': load(await read('../src/modules/home/homeLayout.ts')),

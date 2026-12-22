@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore, type ColorMode } from '@/stores/settings'
 import SegmentedControl from '@/components/ui/SegmentedControl.vue'
+import AppIconSetting from './AppIconSetting.vue'
 import { switchThemeWithRipple, type ThemeMode } from '@/utils/theme'
 import { THEME_COLORS, switchThemeColorWithRipple } from '@/utils/themeColor'
 import {
@@ -217,6 +218,8 @@ function onTextScale(event: Event) {
       </div>
       <p class="text-preview">{{ t('settings.text_size_preview') }}</p>
     </div>
+
+    <AppIconSetting />
   </div>
 </template>
 

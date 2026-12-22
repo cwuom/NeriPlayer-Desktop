@@ -58,6 +58,10 @@ const textScale = {}
 new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/settings/textScale.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText)(textScale)
+const appIcon = {}
+new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/settings/appIcon.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText)(appIcon)
 const cleanScheme = {}
 new Function('exports', ts.transpileModule(await readFile(new URL('../src/utils/theme/cleanScheme.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -90,6 +94,7 @@ new Function('require', 'exports', compiled)(name => {
   if (name === '@/modules/lyrics/lyricSourcePreference') return lyricSourcePreference
   if (name === '@/modules/settings/uiScaleRange') return uiScaleRange
   if (name === '@/modules/settings/textScale') return textScale
+  if (name === '@/modules/settings/appIcon') return appIcon
   if (name === '@/utils/theme/cleanScheme') return cleanScheme
   if (name === '@/modules/library/libraryTabOrder') return libraryTabOrder
   if (name === '@/modules/home/homeLayout') return homeLayout

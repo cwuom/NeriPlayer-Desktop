@@ -3,7 +3,9 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { appIconUrl } from '@/modules/settings/appIcon'
 import { usePlayerStore } from '@/stores/player'
+import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { renderPoster, loadPosterLogo, posterToBlob, createPosterMeasure, writePosterToClipboard, type RenderedPoster } from '@/modules/lyrics/posterCanvas'
@@ -27,6 +29,7 @@ const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 const { t } = useI18n()
 const toast = useToastStore()
 const player = usePlayerStore()
+const settings = useSettingsStore()
 
 const title = computed(() => player.currentTrack?.title || '')
 const artist = computed(() => player.currentTrack?.artist || '')
@@ -221,7 +224,7 @@ async function generatePoster() {
     if (generation !== renderGeneration) return
     const rendered = await renderPoster(
       { coverUrl: coverSource, lines: snapshot.lines, title: snapshot.title, artist: snapshot.artist },
-      await loadPosterLogo(),
+      await loadPosterLogo(appIconUrl(settings.appIcon)),
     )
     // 期间弹窗被关掉又重开过（或又点了一次生成）：这一版结果属于旧会话，整张丢掉
     if (generation !== renderGeneration) return

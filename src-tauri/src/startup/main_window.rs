@@ -101,6 +101,7 @@ pub fn build(app: &AppHandle) -> Result<WebviewWindow, String> {
     #[cfg(target_os = "linux")]
     super::webkit_watch::install(app, &window);
     crate::window_title::restore(&window);
+    crate::app_icon::restore(&window);
     Ok(window)
 }
 

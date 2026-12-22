@@ -2,6 +2,8 @@
 //! 宿主能力（事件出口、WebView 令牌、同步状态存储、异步运行时）接到 Tauri 上。
 //! 业务逻辑位于 crates/ 下的 neri-* crate
 
+/// 可以在设置里更换的应用图标
+pub mod app_icon;
 /// 应用运行期的窗口与退出事件（收进托盘、退出前落盘、红绿灯复位）
 pub mod app_lifecycle;
 pub mod auth;

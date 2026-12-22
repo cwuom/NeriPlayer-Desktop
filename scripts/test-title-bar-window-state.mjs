@@ -38,6 +38,8 @@ function mount({ mac = true, fullscreen = false, register, query } = {}) {
     vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) },
     '@tauri-apps/api/window': { getCurrentWindow: () => nativeWindow },
     '@/modules/shortcuts/platform': { isMacPlatform: mac },
+    '@/modules/settings/appIcon': { appIconUrl: icon => `/${icon}` },
+    '@/stores/settings': { useSettingsStore: () => ({ appIcon: 'classic' }) },
   }
   const component = new Function('require', 'exports', 'document', 'setTimeout', 'clearTimeout', `${compiled}\nreturn component`)(
     name => { assert.ok(name in dependencies, `unexpected dependency: ${name}`); return dependencies[name] },

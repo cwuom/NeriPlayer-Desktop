@@ -98,6 +98,8 @@ pub struct AppSettings {
     pub lyric_font_family: String,
     pub locale: String,
     pub default_screen: String,
+    /// 应用图标，见 app_icon
+    pub app_icon: String,
     /// 媒体库顶部标签的自定义顺序，空数组表示跟随默认顺序（对齐 Android library_tab_order）
     #[serde(deserialize_with = "lenient_string_vec")]
     pub library_tab_order: Vec<String>,
@@ -433,6 +435,7 @@ impl Default for AppSettings {
             lyric_font_family: String::new(),
             locale: "zh-CN".into(),
             default_screen: "home".into(),
+            app_icon: crate::app_icon::CLASSIC.into(),
             library_tab_order: Vec::new(),
             home_layout: HomeLayout::default(),
             close_to_tray: true,
@@ -578,6 +581,7 @@ impl AppSettings {
             &["home", "explore", "library"],
             "home",
         );
+        self.app_icon = crate::app_icon::known(&self.app_icon).into();
         self.library_tab_order = normalize_library_tab_order(&self.library_tab_order);
         self.track_insight_source =
             normalize_choice(&self.track_insight_source, &["netease", "local"], "netease");

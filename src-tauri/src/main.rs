@@ -182,7 +182,7 @@ fn main() {
                     if route != state.network_route() {
                         state.apply_network_route(route);
                     }
-                    settings_cmd::apply_runtime_settings(&loaded.settings);
+                    settings_cmd::apply_runtime_settings(&handle, &loaded.settings);
                     let handle_prune = handle.clone();
                     let cache_limit = loaded.settings.max_cache_size;
                     tauri::async_runtime::spawn_blocking(move || {
