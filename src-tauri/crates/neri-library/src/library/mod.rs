@@ -8,5 +8,6 @@ pub mod m3u;
 pub mod play_history;
 pub mod playback_queue;
 pub mod playlist;
+pub mod playlist_member;
 pub mod playlist_usage;
 pub mod scanner;

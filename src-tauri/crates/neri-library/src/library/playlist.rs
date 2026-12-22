@@ -136,13 +136,7 @@ impl PlaylistStore {
             .collect::<Result<Vec<_>, _>>()?;
         let deleted_playlist_ids = deletions.iter().map(|(id, _)| *id).collect();
         let deleted_playlist_times = deletions.into_iter().collect();
-        let playlist_song_deletions = connection
-            .prepare("SELECT deletion_payload_json FROM playlist_song_deletion ORDER BY position")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|payload| -> AppResult<SyncPlaylistSongDeletion> {
-                Ok(serde_json::from_str(&payload?)?)
-            })
-            .collect::<AppResult<Vec<_>>>()?;
+        let playlist_song_deletions = load_song_deletions(connection)?;
         let mut store = Self {
             playlists,
             deleted_playlist_ids,
@@ -165,7 +159,9 @@ impl PlaylistStore {
     }
 
     fn save_with(&self, database: &UserDatabase) -> AppResult<()> {
-        database.write(|transaction| self.save_into(transaction))?;
+        // 几百首歌连同歌词要打包十几兆文本，占着连接做会让别的读取一起等
+        let payloads = self.member_payloads()?;
+        database.write(|transaction| self.save_payloads_into(transaction, &payloads))?;
         mark_io_changed();
         Ok(())
     }
@@ -184,24 +180,43 @@ impl PlaylistStore {
     }
 
     pub fn save_into(&self, transaction: &Transaction<'_>) -> AppResult<()> {
+        self.save_payloads_into(transaction, &self.member_payloads()?)
+    }
+
+    /// 每个歌单的成员原文，与 `playlists` 一一对应
+    fn member_payloads(&self) -> AppResult<Vec<Vec<String>>> {
+        self.playlists
+            .iter()
+            .map(|playlist| {
+                playlist
+                    .tracks
+                    .iter()
+                    .map(|track| Ok(serde_json::to_string(track)?))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn save_payloads_into(
+        &self,
+        transaction: &Transaction<'_>,
+        member_payloads: &[Vec<String>],
+    ) -> AppResult<()> {
         let stored_hashes: HashMap<i64, i64> = transaction
             .prepare("SELECT playlist_id, members_hash FROM local_playlist")?
             .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut kept = HashSet::new();
-        for (position, playlist) in self.playlists.iter().enumerate() {
+        for (position, (playlist, payloads)) in
+            self.playlists.iter().zip(member_payloads).enumerate()
+        {
             if !kept.insert(playlist.id) {
                 return Err(AppError::Other(format!(
                     "Duplicate local playlist id {} cannot be stored",
                     playlist.id
                 )));
             }
-            let payloads = playlist
-                .tracks
-                .iter()
-                .map(serde_json::to_string)
-                .collect::<Result<Vec<_>, _>>()?;
-            let hash = payload_hash(&payloads);
+            let hash = payload_hash(payloads);
             let is_system = crate::sync::manager::is_system_playlist(playlist.id, &playlist.name);
             if stored_hashes.get(&playlist.id) == Some(&hash) {
                 transaction.execute(
@@ -242,30 +257,16 @@ impl PlaylistStore {
                 "DELETE FROM playlist_member WHERE playlist_id = ?1",
                 [playlist.id],
             )?;
-            let mut insert = transaction.prepare_cached(
-                "INSERT INTO playlist_member (playlist_id, display_position, identity_key, track_id,
-                     source, name, artist, album, duration_ms, cover_url, media_uri, added_at,
-                     member_payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            )?;
             for (member_position, (track, payload)) in
-                playlist.tracks.iter().zip(&payloads).enumerate()
+                playlist.tracks.iter().zip(payloads).enumerate()
             {
-                insert.execute(params![
+                insert_member(
+                    transaction,
                     playlist.id,
                     member_position as i64,
-                    crate::sync::manager::playlist_track_identity_key_pub(track),
-                    track.id,
-                    source_key(&track.source),
-                    track.title,
-                    track.artist,
-                    track.album,
-                    clamp_u64(track.duration_ms),
-                    track.cover_url,
-                    (!track.url.is_empty()).then_some(track.url.as_str()),
-                    track.added_at,
+                    track,
                     payload,
-                ])?;
+                )?;
             }
         }
         for id in stored_hashes.keys().filter(|id| !kept.contains(id)) {
@@ -299,37 +300,7 @@ impl PlaylistStore {
             )?;
         }
 
-        let payloads = self
-            .playlist_song_deletions
-            .iter()
-            .map(serde_json::to_string)
-            .collect::<Result<Vec<_>, _>>()?;
-        let hash = payload_hash(&payloads);
-        if db::meta::get_i64(transaction, SONG_DELETIONS_HASH_KEY)? == Some(hash) {
-            return Ok(());
-        }
-        transaction.execute("DELETE FROM playlist_song_deletion", [])?;
-        let mut insert = transaction.prepare_cached(
-            "INSERT INTO playlist_song_deletion (position, playlist_id, song_identity_key,
-                 deleted_at, device_id, deletion_payload_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )?;
-        for (position, (deletion, payload)) in self
-            .playlist_song_deletions
-            .iter()
-            .zip(&payloads)
-            .enumerate()
-        {
-            insert.execute(params![
-                position as i64,
-                deletion.playlist_id,
-                deletion.song_identity_key(),
-                deletion.deleted_at,
-                deletion.device_id,
-                payload,
-            ])?;
-        }
-        db::meta::set_i64(transaction, SONG_DELETIONS_HASH_KEY, hash)
+        save_song_deletions_into(transaction, &self.playlist_song_deletions)
     }
 
     pub fn create(&mut self, name: String) -> &Playlist {
@@ -499,80 +470,19 @@ impl PlaylistStore {
         self.record_playlist_song_deletions([deletion]);
     }
 
-    /// 依次记下删除：同一首歌不带令牌的墓碑留较新的一条，带令牌的合并成一条
     pub fn record_playlist_song_deletions(
         &mut self,
         deletions: impl IntoIterator<Item = SyncPlaylistSongDeletion>,
     ) {
-        #[derive(Default)]
-        struct Slots {
-            legacy: Option<usize>,
-            causal: Vec<usize>,
-        }
-        let mut slots: Vec<Option<SyncPlaylistSongDeletion>> =
-            std::mem::take(&mut self.playlist_song_deletions)
-                .into_iter()
-                .map(Some)
-                .collect();
-        let mut index: HashMap<String, Slots> = HashMap::new();
-        for (position, existing) in slots.iter().flatten().enumerate() {
-            let known = index.entry(existing.identity()).or_default();
-            if !existing.removed_membership_tokens.is_empty() {
-                known.causal.push(position);
-            } else if known.legacy.is_none() {
-                known.legacy = Some(position);
-            }
-        }
-        for mut deletion in deletions {
-            deletion.removed_membership_tokens =
-                normalize_sync_causal_tokens(&deletion.removed_membership_tokens);
-            let known = index.entry(deletion.identity()).or_default();
-            if deletion.removed_membership_tokens.is_empty() {
-                match known.legacy {
-                    Some(position) => {
-                        if slots[position].as_ref().is_none_or(|existing| {
-                            deletion_snapshot_cmp(&deletion, existing).is_ge()
-                        }) {
-                            slots[position] = Some(deletion);
-                        }
-                    }
-                    None => {
-                        known.legacy = Some(slots.len());
-                        slots.push(Some(deletion));
-                    }
-                }
-                continue;
-            }
-            let mut tokens = deletion.removed_membership_tokens.clone();
-            let mut merged = deletion;
-            for position in known.causal.drain(..).rev() {
-                let Some(existing) = slots[position].take() else {
-                    continue;
-                };
-                tokens.extend_from_slice(&existing.removed_membership_tokens);
-                if deletion_snapshot_cmp(&existing, &merged).is_gt() {
-                    merged = existing;
-                }
-            }
-            merged.removed_membership_tokens = normalize_sync_causal_tokens(&tokens);
-            known.causal.push(slots.len());
-            slots.push(Some(merged));
-        }
-        self.playlist_song_deletions = slots.into_iter().flatten().collect();
+        record_song_deletions(&mut self.playlist_song_deletions, deletions);
     }
 
     pub fn clear_playlist_song_deletion(&mut self, playlist_id: &str, song: &SyncSong) {
         self.clear_playlist_song_deletions(playlist_id, std::slice::from_ref(song));
     }
 
-    /// 重新加入歌曲时撤掉不带令牌的墓碑；带令牌的只作用于被删的那次加入，继续保留
     pub fn clear_playlist_song_deletions(&mut self, playlist_id: &str, songs: &[SyncSong]) {
-        let keys: HashSet<String> = songs.iter().flat_map(SyncSong::identity_keys).collect();
-        self.playlist_song_deletions.retain(|deletion| {
-            deletion.playlist_id != playlist_id
-                || !deletion.removed_membership_tokens.is_empty()
-                || !keys.contains(&deletion.song_identity_key())
-        });
+        clear_song_deletions(&mut self.playlist_song_deletions, playlist_id, songs);
     }
 
     /// 确保 next_id 大于所有正数歌单 ID
@@ -607,6 +517,154 @@ impl PlaylistStore {
         }
         reassigned
     }
+}
+
+/// 成员行的身份键与展示列都从这首歌现算，写入只有这一处
+pub(super) fn insert_member(
+    transaction: &Transaction<'_>,
+    playlist_id: i64,
+    position: i64,
+    track: &TrackInfo,
+    payload: &str,
+) -> AppResult<()> {
+    transaction
+        .prepare_cached(
+            "INSERT OR REPLACE INTO playlist_member (playlist_id, display_position, identity_key,
+                 track_id, source, name, artist, album, duration_ms, cover_url, media_uri, added_at,
+                 member_payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        )?
+        .execute(params![
+            playlist_id,
+            position,
+            crate::sync::manager::playlist_track_identity_key_pub(track),
+            track.id,
+            source_key(&track.source),
+            track.title,
+            track.artist,
+            track.album,
+            clamp_u64(track.duration_ms),
+            track.cover_url,
+            (!track.url.is_empty()).then_some(track.url.as_str()),
+            track.added_at,
+            payload,
+        ])?;
+    Ok(())
+}
+
+pub(super) fn load_song_deletions(
+    connection: &Connection,
+) -> AppResult<Vec<SyncPlaylistSongDeletion>> {
+    connection
+        .prepare("SELECT deletion_payload_json FROM playlist_song_deletion ORDER BY position")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|payload| Ok(serde_json::from_str(&payload?)?))
+        .collect()
+}
+
+pub(super) fn save_song_deletions_into(
+    transaction: &Transaction<'_>,
+    deletions: &[SyncPlaylistSongDeletion],
+) -> AppResult<()> {
+    let payloads = deletions
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()?;
+    let hash = payload_hash(&payloads);
+    if db::meta::get_i64(transaction, SONG_DELETIONS_HASH_KEY)? == Some(hash) {
+        return Ok(());
+    }
+    transaction.execute("DELETE FROM playlist_song_deletion", [])?;
+    let mut insert = transaction.prepare_cached(
+        "INSERT INTO playlist_song_deletion (position, playlist_id, song_identity_key,
+             deleted_at, device_id, deletion_payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (position, (deletion, payload)) in deletions.iter().zip(&payloads).enumerate() {
+        insert.execute(params![
+            position as i64,
+            deletion.playlist_id,
+            deletion.song_identity_key(),
+            deletion.deleted_at,
+            deletion.device_id,
+            payload,
+        ])?;
+    }
+    db::meta::set_i64(transaction, SONG_DELETIONS_HASH_KEY, hash)
+}
+
+/// 依次记下删除：同一首歌不带令牌的墓碑留较新的一条，带令牌的合并成一条
+pub(super) fn record_song_deletions(
+    stored: &mut Vec<SyncPlaylistSongDeletion>,
+    deletions: impl IntoIterator<Item = SyncPlaylistSongDeletion>,
+) {
+    #[derive(Default)]
+    struct Slots {
+        legacy: Option<usize>,
+        causal: Vec<usize>,
+    }
+    let mut slots: Vec<Option<SyncPlaylistSongDeletion>> =
+        std::mem::take(stored).into_iter().map(Some).collect();
+    let mut index: HashMap<String, Slots> = HashMap::new();
+    for (position, existing) in slots.iter().flatten().enumerate() {
+        let known = index.entry(existing.identity()).or_default();
+        if !existing.removed_membership_tokens.is_empty() {
+            known.causal.push(position);
+        } else if known.legacy.is_none() {
+            known.legacy = Some(position);
+        }
+    }
+    for mut deletion in deletions {
+        deletion.removed_membership_tokens =
+            normalize_sync_causal_tokens(&deletion.removed_membership_tokens);
+        let known = index.entry(deletion.identity()).or_default();
+        if deletion.removed_membership_tokens.is_empty() {
+            match known.legacy {
+                Some(position) => {
+                    if slots[position]
+                        .as_ref()
+                        .is_none_or(|existing| deletion_snapshot_cmp(&deletion, existing).is_ge())
+                    {
+                        slots[position] = Some(deletion);
+                    }
+                }
+                None => {
+                    known.legacy = Some(slots.len());
+                    slots.push(Some(deletion));
+                }
+            }
+            continue;
+        }
+        let mut tokens = deletion.removed_membership_tokens.clone();
+        let mut merged = deletion;
+        for position in known.causal.drain(..).rev() {
+            let Some(existing) = slots[position].take() else {
+                continue;
+            };
+            tokens.extend_from_slice(&existing.removed_membership_tokens);
+            if deletion_snapshot_cmp(&existing, &merged).is_gt() {
+                merged = existing;
+            }
+        }
+        merged.removed_membership_tokens = normalize_sync_causal_tokens(&tokens);
+        known.causal.push(slots.len());
+        slots.push(Some(merged));
+    }
+    *stored = slots.into_iter().flatten().collect();
+}
+
+/// 重新加入歌曲时撤掉不带令牌的墓碑；带令牌的只作用于被删的那次加入，继续保留
+pub(super) fn clear_song_deletions(
+    stored: &mut Vec<SyncPlaylistSongDeletion>,
+    playlist_id: &str,
+    songs: &[SyncSong],
+) {
+    let keys: HashSet<String> = songs.iter().flat_map(SyncSong::identity_keys).collect();
+    stored.retain(|deletion| {
+        deletion.playlist_id != playlist_id
+            || !deletion.removed_membership_tokens.is_empty()
+            || !keys.contains(&deletion.song_identity_key())
+    });
 }
 
 /// 歌单列表摘要（按展示顺序）
@@ -645,16 +703,25 @@ pub fn load_playlist_tracks(playlist_id: i64) -> AppResult<Option<Vec<TrackInfo>
         .transpose()
 }
 
-/// 给界面的歌单内容：去掉重复成员、补上歌单内的键，直接转成 JSON 文本。
-/// 只用来认歌的地方不需要歌词，去掉后内容小一个数量级
-pub fn playlist_tracks_json(playlist_id: i64, without_lyrics: bool) -> AppResult<(usize, String)> {
-    let stored = load_playlist_tracks(playlist_id)?
-        .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-    let tracks = displayed_tracks(stored, without_lyrics);
+/// 给界面的歌单内容：去掉重复成员、补上歌单内的键，直接转成 JSON 文本
+pub fn playlist_tracks_json(playlist_id: i64) -> AppResult<(usize, String)> {
+    let tracks = displayed_tracks(require_playlist_tracks(playlist_id)?);
     Ok((tracks.len(), serde_json::to_string(&tracks)?))
 }
 
-fn displayed_tracks(stored: Vec<TrackInfo>, without_lyrics: bool) -> Vec<TrackInfo> {
+/// 只用来认歌的内容：判断收没收藏用不到歌名、封面和歌词，几百首歌从几兆减到几十 KB
+pub fn playlist_identities_json(playlist_id: i64) -> AppResult<(usize, String)> {
+    let tracks = displayed_tracks(require_playlist_tracks(playlist_id)?);
+    let identities: Vec<_> = tracks.iter().map(track_identity).collect();
+    Ok((identities.len(), serde_json::to_string(&identities)?))
+}
+
+fn require_playlist_tracks(playlist_id: i64) -> AppResult<Vec<TrackInfo>> {
+    load_playlist_tracks(playlist_id)?
+        .ok_or_else(|| AppError::NotFound("Playlist not found".into()))
+}
+
+fn displayed_tracks(stored: Vec<TrackInfo>) -> Vec<TrackInfo> {
     let mut seen = HashSet::new();
     stored
         .into_iter()
@@ -664,15 +731,55 @@ fn displayed_tracks(stored: Vec<TrackInfo>, without_lyrics: bool) -> Vec<TrackIn
                 return None;
             }
             track.playlist_key = Some(key);
-            if let Some(song) = track.sync_payload.as_mut().filter(|_| without_lyrics) {
-                song.matched_lyric = None;
-                song.matched_translated_lyric = None;
-                song.original_lyric = None;
-                song.original_translated_lyric = None;
-            }
             Some(track)
         })
         .collect()
+}
+
+#[derive(Serialize)]
+struct TrackIdentity<'a> {
+    id: &'a str,
+    album: &'a str,
+    source: &'a TrackSource,
+    playlist_key: Option<&'a str>,
+    /// 只有 B 站的分 P 要靠它认：视频号和 cid 可能只记在这里
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_payload: Option<VideoIdentity<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VideoIdentity<'a> {
+    album: &'a str,
+    channel_id: Option<&'a str>,
+    audio_id: Option<&'a str>,
+    sub_audio_id: Option<&'a str>,
+}
+
+fn track_identity(track: &TrackInfo) -> TrackIdentity<'_> {
+    let is_bilibili = |text: &str| {
+        text.get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bilibili"))
+    };
+    let sync_payload = track.sync_payload.as_ref().filter(|song| {
+        track.source == TrackSource::Bilibili
+            || is_bilibili(&track.id)
+            || is_bilibili(&track.album)
+            || is_bilibili(&song.album)
+            || song.channel_id.as_deref().is_some_and(is_bilibili)
+    });
+    TrackIdentity {
+        id: &track.id,
+        album: &track.album,
+        source: &track.source,
+        playlist_key: track.playlist_key.as_deref(),
+        sync_payload: sync_payload.map(|song| VideoIdentity {
+            album: &song.album,
+            channel_id: song.channel_id.as_deref(),
+            audio_id: song.audio_id.as_deref(),
+            sub_audio_id: song.sub_audio_id.as_deref(),
+        }),
+    }
 }
 
 fn load_member_payloads(
@@ -761,7 +868,7 @@ pub(crate) fn adopt_system_playlist_ids_once(
     Ok(Vec::new())
 }
 
-fn parse_member(payload: &str) -> AppResult<TrackInfo> {
+pub(super) fn parse_member(payload: &str) -> AppResult<TrackInfo> {
     serde_json::from_str(payload)
         .map_err(|error| AppError::Other(format!("Stored playlist member is invalid: {error}")))
 }
@@ -805,7 +912,7 @@ pub(crate) fn payload_hash(payloads: &[String]) -> i64 {
     hasher.finish() as i64
 }
 
-fn clamp_u64(value: u64) -> i64 {
+pub(super) fn clamp_u64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
@@ -914,28 +1021,54 @@ mod tests {
     }
 
     #[test]
-    fn displayed_tracks_drop_duplicates_and_optionally_lyrics() {
-        let mut liked = track("netease:1", "");
-        liked.sync_payload = Some(crate::sync::models::SyncSong {
-            id: "1".into(),
-            matched_lyric: Some("[00:01]词".into()),
-            original_translated_lyric: Some("[00:01]译".into()),
-            audio_id: Some("BV1".into()),
-            ..Default::default()
-        });
-        let stored = || vec![liked.clone(), liked.clone(), track("", "")];
+    fn displayed_tracks_drop_duplicates_and_carry_their_key() {
+        let shown = displayed_tracks(vec![
+            track("netease:1", ""),
+            track("netease:1", ""),
+            track("", ""),
+        ]);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].playlist_key.is_some());
+    }
 
-        let full = displayed_tracks(stored(), false);
-        assert_eq!(full.len(), 1);
-        assert!(full[0].playlist_key.is_some());
-        let song = full[0].sync_payload.as_ref().unwrap();
-        assert_eq!(song.matched_lyric.as_deref(), Some("[00:01]词"));
+    #[test]
+    fn identities_keep_the_video_part_and_leave_out_the_rest() {
+        let with_payload = |id: &str, channel: &str| {
+            let mut item = track(id, "https://cover");
+            item.sync_payload = Some(SyncSong {
+                album: item.album.clone(),
+                channel_id: Some(channel.into()),
+                audio_id: Some("170001".into()),
+                sub_audio_id: Some("200".into()),
+                matched_lyric: Some("[00:01]词".into()),
+                ..Default::default()
+            });
+            item
+        };
+        let shown = displayed_tracks(vec![
+            with_payload("netease:1", "netease"),
+            with_payload("video", "bilibili"),
+        ]);
+        let json =
+            serde_json::to_value(shown.iter().map(track_identity).collect::<Vec<_>>()).unwrap();
 
-        let slim = displayed_tracks(stored(), true);
-        assert_eq!(slim[0].playlist_key, full[0].playlist_key);
-        let song = slim[0].sync_payload.as_ref().unwrap();
-        assert!(song.matched_lyric.is_none() && song.original_translated_lyric.is_none());
-        assert_eq!(song.audio_id.as_deref(), Some("BV1"));
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {
+                    "id": "netease:1", "album": "Album", "source": "netease",
+                    "playlist_key": shown[0].playlist_key,
+                },
+                {
+                    "id": "video", "album": "Album", "source": "netease",
+                    "playlist_key": shown[1].playlist_key,
+                    "sync_payload": {
+                        "album": "Album", "channelId": "bilibili",
+                        "audioId": "170001", "subAudioId": "200",
+                    },
+                },
+            ])
+        );
     }
 
     #[test]

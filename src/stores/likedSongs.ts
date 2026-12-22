@@ -32,6 +32,11 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
   const isReady = ref(false)
 
   let loadPromise: Promise<boolean> | null = null
+  let queuedLoad: Promise<boolean> | null = null
+  /** 每收到一次歌单变化就加一；读完时没再变，内容才算最新 */
+  let changes = 0
+  let loadedChanges = -1
+  let toggles: Promise<unknown> = Promise.resolve()
   let unlistenPlaylistsChanged: UnlistenFn | null = null
 
   function inferTrackSource(trackId: string) {
@@ -64,9 +69,9 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     return Number.isFinite(id) ? id : null
   }
 
-  /** 只用来判断收没收藏，不带歌词：几百首歌的歌词有好几 MB，每次歌单变化都会重读 */
+  /** 只用来判断收没收藏，不要歌名和歌词：几百首歌的歌词有好几 MB，每次歌单变化都会重读 */
   async function readLikedTracks(id: number) {
-    const tracks = await invoke<Array<{ id: string; album: string; source?: string; sync_payload?: TrackInfo['syncPayload']; playlist_key?: string }>>('get_playlist_tracks', { id, withoutLyrics: true })
+    const tracks = await invoke<Array<{ id: string; album: string; source?: string; sync_payload?: TrackInfo['syncPayload']; playlist_key?: string }>>('get_playlist_tracks', { id, identityOnly: true })
     likedTracks.value = tracks.map(track => ({
       id: track.id, album: track.album, source: track.source,
       syncPayload: track.sync_payload, playlistKey: track.playlist_key,
@@ -77,6 +82,7 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     if (loadPromise) return loadPromise
 
     loadPromise = (async () => {
+      const readChanges = changes
       isLoading.value = true
       try {
         const playlists = await invoke<PlaylistInfo[]>('list_playlists')
@@ -84,11 +90,11 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
         if (!liked) {
           likedPlaylistId.value = null
           likedTracks.value = []
-          return true
+        } else {
+          likedPlaylistId.value = liked.id
+          await readLikedTracks(liked.id)
         }
-
-        likedPlaylistId.value = liked.id
-        await readLikedTracks(liked.id)
+        loadedChanges = readChanges
         return true
       } catch (e) {
         log.error('loadLikedPlaylist:', e)
@@ -102,6 +108,20 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
 
     return loadPromise
   }
+
+  /** 正在进行的读取可能早于刚才的改动，等它结束后再读一次；多次改动合并成一次 */
+  function reloadAfterChange() {
+    if (!loadPromise) return loadLikedPlaylist()
+    queuedLoad ??= loadPromise.then(() => {
+      queuedLoad = null
+      return loadLikedPlaylist()
+    })
+    return queuedLoad
+  }
+
+  /** 一直在听变化通知，并且最后一次通知之后读过，就不用再读。
+   *  红心显示的也是这份内容，点下去是收藏还是取消，要和用户看到的一致 */
+  const isCurrent = () => !!unlistenPlaylistsChanged && loadedChanges === changes
 
   async function ensureLikedPlaylist() {
     if (likedPlaylistId.value !== null) return likedPlaylistId.value
@@ -146,8 +166,29 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     }, (target, video) => !!findLikedTrack(target, false, video)))
   }
 
-  async function toggleTrack(track: TrackInfo, identity?: BiliCollectionIdentity) {
-    if (!await loadLikedPlaylist()) return false
+  /** 写完以重读到的内容为准，不在本地拼结果：分 P 的歌单键由后端生成，别的入口也可能同时在改，
+   *  按晚到的回执去改列表会盖掉更新的内容 */
+  async function writeAndReload(write: () => Promise<unknown>) {
+    const before = changes
+    await write()
+    // 变化通知比回执先到时，重读已经开始甚至读完，等它就行
+    if (changes === before) {
+      changes++
+      await reloadAfterChange()
+    } else if (loadedChanges !== changes) {
+      await (queuedLoad ?? loadLikedPlaylist())
+    }
+  }
+
+  /** 逐个执行：上一次写完并重读之后，才能判断这一次是收藏还是取消 */
+  function toggleTrack(track: TrackInfo, identity?: BiliCollectionIdentity) {
+    const run = toggles.then(() => applyToggle(track, identity))
+    toggles = run.catch(() => undefined)
+    return run
+  }
+
+  async function applyToggle(track: TrackInfo, identity?: BiliCollectionIdentity) {
+    if (!isCurrent() && !await (queuedLoad ?? loadLikedPlaylist())) return false
     const cid = resolveBiliPartCid(track) ?? identity?.singlePageCid
     const existing = findLikedTrack(track, false, identity?.video, cid)
       ?? (identity?.allowWholeFavorite ? findLikedTrack(track, true, identity.video, cid) : undefined)
@@ -157,19 +198,12 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     try {
       if (shouldLike) {
         const playlistId = await ensureLikedPlaylist()
-        await invoke('add_to_playlist', { playlistId, track: toBackendTrack(track) })
-        // 等待可能在写入前开始的读取，再取后端生成的分 P 歌单键
-        await loadPromise
-        await loadLikedPlaylist()
+        await writeAndReload(() => invoke('add_to_playlist', { playlistId, track: toBackendTrack(track) }))
       } else if (likedPlaylistId.value !== null) {
         const trackId = existing.playlistKey || (!isBiliVideoSkipTrack(existing) ? existing.id : '')
         if (!trackId) return false
-        await invoke('remove_from_playlist', {
-          playlistId: likedPlaylistId.value,
-          trackId,
-        })
-        likedTracks.value = likedTracks.value.filter(item => item.playlistKey && existing.playlistKey
-          ? item.playlistKey !== existing.playlistKey : item.id !== existing.id || resolveBiliPartCid(item) !== resolveBiliPartCid(existing))
+        const playlistId = likedPlaylistId.value
+        await writeAndReload(() => invoke('remove_from_playlist', { playlistId, trackId }))
       }
       if (neteaseSongId !== null) {
         // 网易云端红心上报失败（会话失效/业务码非 200）不能静默：本地已收藏但云端未同步，
@@ -203,7 +237,8 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     if (!unlistenPlaylistsChanged) {
       try {
         unlistenPlaylistsChanged = await listen('playlists-changed', () => {
-          loadLikedPlaylist()
+          changes++
+          void reloadAfterChange()
         })
       } catch (e) {
         log.error('listen playlists-changed for liked songs:', e)

@@ -105,7 +105,7 @@ describe('likedSongs store', () => {
       const liked = await withFavorites([storedRow('netease:1', { playlist_key: 'k1', sync_payload: { a: 1 } })])
 
       expect(liked.likedPlaylistId).toBe(FAVORITES_ID)
-      expect(router.callsOf('get_playlist_tracks')[0].args).toEqual({ id: FAVORITES_ID, withoutLyrics: true })
+      expect(router.callsOf('get_playlist_tracks')[0].args).toEqual({ id: FAVORITES_ID, identityOnly: true })
       expect(liked.isTrackLiked(track('netease:1'))).toBe(true)
       expect(liked.isReady).toBe(true)
       expect(liked.isLoading).toBe(false)
@@ -279,6 +279,123 @@ describe('likedSongs store', () => {
       expect(mocks.toasts).toEqual(['info:player.like_cloud_sync_failed', 'info:player.like_cloud_sync_failed'])
     })
 
+    it('does not read before the write while it is listening for changes', async () => {
+      const liked = await withFavorites([storedRow('netease:1')])
+      await liked.start()
+      const calls = router.calls.length
+
+      await toggle(liked, track('netease:1'))
+
+      expect(router.calls.slice(calls).map(call => call.command)).toEqual(['remove_from_playlist', 'list_playlists', 'get_playlist_tracks'])
+      expect(liked.isTrackLiked(track('netease:1'))).toBe(false)
+    })
+
+    it('reads once after a like, whether the notice or the reply arrives first', async () => {
+      const rows = [storedRow('netease:1')]
+      const liked = await withFavorites(rows)
+      router.set('get_playlist_tracks', () => rows.map(row => ({ ...row })))
+      await liked.start()
+      const add = (notify: boolean) => (args?: Record<string, unknown>) => {
+        const { id } = args!.track as { id: string }
+        rows.unshift(storedRow(id, { playlist_key: `key ${id}` }))
+        if (notify) mocks.listeners.get('playlists-changed')!()
+      }
+      for (const [id, notify] of [['netease:2', true], ['netease:3', false]] as const) {
+        const reads = router.callsOf('get_playlist_tracks').length
+        router.set('add_to_playlist', add(notify))
+        await toggle(liked, track(id))
+        expect(router.callsOf('get_playlist_tracks')).toHaveLength(reads + 1)
+        expect(liked.isTrackLiked(track(id))).toBe(true)
+      }
+    })
+
+    /** 收藏歌单里只有一个 B 站分 P；写入的回执由测试放行，通知按 `notify` 决定要不要先到 */
+    async function withHeldReplies(initial: Array<Record<string, unknown>>) {
+      const part = storedRow('bilibili:170001:200', { album: 'Bilibili|200|BV1abc', playlist_key: 'p200' })
+      let rows = [...initial]
+      const liked = await withFavorites([])
+      router.set('get_playlist_tracks', () => rows.map(row => ({ ...row })))
+      await liked.start()
+      const replies: Array<ReturnType<typeof deferred<unknown>>> = []
+      const notice = { early: true }
+      const write = (next: Array<Record<string, unknown>>) => {
+        rows = next
+        if (notice.early) mocks.listeners.get('playlists-changed')!()
+        const reply = deferred<unknown>()
+        replies.push(reply)
+        return reply.promise
+      }
+      router.set('add_to_playlist', () => write([part]))
+      router.set('remove_from_playlist', () => write([]))
+      const release = async (index: number) => { replies[index].resolve(undefined); await flushPromises(60) }
+      return { liked, part, notice, write, release }
+    }
+
+    it('can unlike a part right after liking it, whichever of notice, reload and reply comes first', async () => {
+      for (const early of [true, false]) {
+        const { liked, notice, release } = await withHeldReplies([])
+        notice.early = early
+        const removals = router.callsOf('remove_from_playlist').length
+
+        // 第二次点击赶在第一次的回执之前
+        await toggle(liked, biliPart(200))
+        await toggle(liked, biliPart(200))
+        await release(0)
+        await release(1)
+
+        // 分 P 只能按歌单键移出
+        expect(router.callsOf('remove_from_playlist').slice(removals).map(call => call.args)).toEqual([{ playlistId: FAVORITES_ID, trackId: 'p200' }])
+        expect(liked.isTrackLiked(biliPart(200))).toBe(false)
+        liked.stop()
+        setActivePinia(createPinia())
+      }
+    })
+
+    it('never shows a part as liked before it can be unliked', async () => {
+      const { liked, notice, release } = await withHeldReplies([])
+      notice.early = false
+      const slow = deferred<unknown>()
+
+      await toggle(liked, biliPart(200))
+      router.set('get_playlist_tracks', () => slow.promise)
+      await release(0)
+      expect(liked.isTrackLiked(biliPart(200))).toBe(false)
+      slow.resolve([storedRow('bilibili:170001:200', { album: 'Bilibili|200|BV1abc', playlist_key: 'p200' })])
+      await flushPromises(60)
+
+      expect(liked.isTrackLiked(biliPart(200))).toBe(true)
+    })
+
+    it('keeps a song that was added again before the reply to its removal', async () => {
+      const { liked, part, write, release } = await withHeldReplies([storedRow('bilibili:170001:200', { album: 'Bilibili|200|BV1abc', playlist_key: 'p200' })])
+
+      await toggle(liked, biliPart(200))
+      // 从「加入歌单」等别的入口重新加回来
+      void write([part])
+      await flushPromises(60)
+      await release(0)
+
+      expect(liked.isTrackLiked(biliPart(200))).toBe(true)
+    })
+
+    it('decides from the latest read when a change arrived during the previous one', async () => {
+      const liked = await withFavorites([])
+      await liked.start()
+      const slow = deferred<unknown>()
+      router.set('get_playlist_tracks', () => slow.promise)
+      mocks.listeners.get('playlists-changed')!()
+      await flushPromises()
+      router.set('get_playlist_tracks', () => [storedRow('netease:5')])
+      mocks.listeners.get('playlists-changed')!()
+
+      liked.requestToggleTrack(track('netease:5'))
+      slow.resolve([])
+      await flushPromises(60)
+
+      expect(router.callsOf('add_to_playlist')).toHaveLength(0)
+      expect(router.callsOf('remove_from_playlist')).toHaveLength(1)
+    })
+
     it('ignores empty requests', async () => {
       const liked = useLikedSongsStore()
       let asked = false
@@ -308,6 +425,25 @@ describe('likedSongs store', () => {
 
       liked.stop()
       expect(mocks.listeners.has('playlists-changed')).toBe(false)
+    })
+
+    it('reads once more when a change arrives during a read', async () => {
+      const liked = await withFavorites([])
+      await liked.start()
+      const slow = deferred<unknown>()
+      router.set('get_playlist_tracks', () => slow.promise)
+      const before = router.callsOf('get_playlist_tracks').length
+
+      mocks.listeners.get('playlists-changed')!()
+      await flushPromises()
+      router.set('get_playlist_tracks', () => [storedRow('netease:5')])
+      mocks.listeners.get('playlists-changed')!()
+      mocks.listeners.get('playlists-changed')!()
+      slow.resolve([])
+      await flushPromises(60)
+
+      expect(router.callsOf('get_playlist_tracks')).toHaveLength(before + 2)
+      expect(liked.isTrackLiked(track('netease:5'))).toBe(true)
     })
 
     it('still loads when the event bridge is unavailable', async () => {

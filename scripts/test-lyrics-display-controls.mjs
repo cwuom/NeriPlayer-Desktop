@@ -3,8 +3,9 @@ import { readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
-import { format } from './bili-subtitle-test-loader.mjs'
+import { format, loadModule } from './bili-subtitle-test-loader.mjs'
 
+const lineSizes = loadModule('../src/modules/lyrics/lineSizes.ts')
 const source = await readFile(new URL('../src/components/LyricsView.vue', import.meta.url), 'utf8')
 const script = compileScript(parse(source).descriptor, {
   id: 'lyrics-display-controls-test', genDefaultAs: 'component', inlineTemplate: true,
@@ -102,6 +103,7 @@ async function mount({ lyrics = richLyrics, settingOverrides = {} } = {}) {
   const dependencies = {
     '@/modules/layout/afterPageLeaves': { afterPageLeaves: release => release() },
     '@/modules/lyrics/lyricsFormat': format,
+    '@/modules/lyrics/lineSizes': lineSizes,
     vue,
     '@amll-core/lyric-player/dom/index.ts': { DomLyricPlayer: FakeDomLyricPlayer },
     '@/stores/settings': { useSettingsStore: () => settings },

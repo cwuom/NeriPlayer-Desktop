@@ -55,6 +55,8 @@ let animFrame = 0
 let shaderTime = 0
 let lastFrameMs = 0
 let resizeObserver: ResizeObserver | null = null
+// 画布的显示尺寸只在变化时量：每帧读一次的话，歌词刚改完样式，会逼着整页当场重算一遍
+let displaySize: { width: number; height: number } | null = null
 const SETTLED_EPSILON = 1e-3
 
 // —— 自适应渲染质量 ——
@@ -312,6 +314,18 @@ function initGL() {
   render()
 }
 
+function measureDisplaySize(element: HTMLCanvasElement) {
+  const size = { width: element.clientWidth, height: element.clientHeight }
+  // 没有尺寸通知时不能记住，否则改了窗口大小画面会一直是旧尺寸
+  if (resizeObserver) displaySize = size
+  return size
+}
+
+function handleResize() {
+  displaySize = null
+  wake()
+}
+
 // Runs on the shared frame loop: the same rAF as the lyrics and the waveform, which is
 // where low performance mode caps the frame rate for all three
 function render(nowMs = performance.now()) {
@@ -339,8 +353,9 @@ function render(nowMs = performance.now()) {
   // 以前在 Retina 屏上按 2 倍渲染，每帧要多算三倍的像素
   const dpr = Math.min(window.devicePixelRatio || 1, 1) * QUALITY_SCALES[scaleTier]
   // canvas 尺寸只存整数；不取整的话小数 DPR 下每帧都判定变化，重设尺寸会重新分配绘图缓冲
-  const w = Math.max(1, Math.round(c.clientWidth * dpr))
-  const h = Math.max(1, Math.round(c.clientHeight * dpr))
+  const size = displaySize ?? measureDisplaySize(c)
+  const w = Math.max(1, Math.round(size.width * dpr))
+  const h = Math.max(1, Math.round(size.height * dpr))
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
   gl.viewport(0, 0, w, h)
 
@@ -471,7 +486,7 @@ onMounted(() => {
   canvas.value?.addEventListener('webglcontextlost', handleContextLost)
   canvas.value?.addEventListener('webglcontextrestored', handleContextRestored)
   if (canvas.value && typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(wake)
+    resizeObserver = new ResizeObserver(handleResize)
     resizeObserver.observe(canvas.value)
   }
 })
