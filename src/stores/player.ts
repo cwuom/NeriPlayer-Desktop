@@ -1707,8 +1707,10 @@ export const usePlayerStore = defineStore('player', () => {
       token: () => playbackRequestToken,
       loadedToken: () => loadedPlaybackRequestToken,
       needsReload: () => _needsReload,
+      needsFreshUrl: () => _reloadNeedsFreshUrl,
       source: () => ({ downloadPath: _currentLoadedFromDownloadPath, resolvedAt: lastUrlResolveTime }),
       markNeedsReload: () => { _needsReload = true },
+      markNeedsFreshUrl: () => { _reloadNeedsFreshUrl = true },
       adopt: (generation, source) => {
         playbackRequestToken = generation
         loadedPlaybackRequestToken = generation

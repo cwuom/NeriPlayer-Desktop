@@ -3,6 +3,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlaybackResolution } from '@/modules/playback/playbackSource'
+import type { TrayPlaybackState } from '@/modules/playback/playerState'
 import type { TrackInfo } from '@/types/track'
 
 const TRACK_MS = 20_000
@@ -39,6 +40,8 @@ class Engine {
   forbidden = new Set<string>()
   /** 能打开但一直没有数据的地址 */
   silent = new Set<string>()
+  /** 是否每首歌都有完整缓存 */
+  cached = false
   loads: string[] = []
   commands: string[] = []
   playing = false
@@ -52,6 +55,11 @@ class Engine {
   private position = 0
   private since = 0
   private transition = 0
+
+  private start(generation: unknown, position: unknown, progresses = true) {
+    Object.assign(this, { loaded: generation, playing: true, ended: false, progresses, position: position ?? 0, since: Date.now() })
+    this.transition++
+  }
 
   private positionMs() {
     const elapsed = this.playing && this.progresses ? Date.now() - this.since : 0
@@ -72,12 +80,16 @@ class Engine {
         this.startPositions.push(args.startPositionMs as number ?? 0)
         if (this.loadDelayMs) await new Promise(resolve => setTimeout(resolve, this.loadDelayMs))
         if (this.broken.has(address)) throw new Error('cannot open')
-        Object.assign(this, {
-          loaded: args.requestGeneration, playing: true, ended: false, progresses: !this.silent.has(address),
-          position: args.startPositionMs ?? 0, since: Date.now(),
-        })
-        this.transition++
+        this.start(args.requestGeneration, args.startPositionMs, !this.silent.has(address))
         return TRACK_MS
+      }
+      case 'play_cached_audio_candidates': {
+        if (!this.cached) return null
+        const request = args.request as { requestGeneration: number; startPositionMs: number }
+        this.loads.push('cache')
+        this.startPositions.push(request.startPositionMs)
+        this.start(request.requestGeneration, request.startPositionMs)
+        return { source: 'netease', qualityKey: 'exhigh', durationMs: TRACK_MS }
       }
       case 'pause':
       case 'resume':
@@ -93,7 +105,7 @@ class Engine {
         return null
       }
       case 'has_cached_audio':
-        return false
+        return this.cached
       default:
         return null
     }
@@ -135,8 +147,8 @@ let engine: Engine
 let ticker: ReturnType<typeof setInterval>
 let player: ReturnType<typeof import('@/stores/player').usePlayerStore>
 
-/** 失败与重试计数是模块级状态，每个用例都重新加载模块 */
-async function openPlayer() {
+/** 失败与重试计数是模块级状态，每个用例都重新加载模块；给了 saved 就是从托盘重建的页面 */
+async function openPlayer(saved?: TrayPlaybackState) {
   vi.resetModules()
   host.listeners.clear()
   setActivePinia(createPinia())
@@ -147,6 +159,14 @@ async function openPlayer() {
   }))
   const { useSettingsStore } = await import('@/stores/settings')
   useSettingsStore().crossfadeNext = false
+  if (saved) {
+    const userData = await import('@/modules/persistence/userData')
+    vi.spyOn(userData, 'preloadedUserData').mockReturnValue({
+      playbackState: JSON.parse(localStorage.getItem('neri:player-state') ?? 'null'),
+      trayRestore: { snapshot: { playback: saved }, loadedGeneration: null, positionMs: 0, durationMs: 0, isPlaying: false, ended: false },
+      history: { recent: [] }, lyricOffsets: {}, migrated: { playbackState: true, history: true, lyricOffsets: true },
+    } as never)
+  }
   const { usePlayerStore } = await import('@/stores/player')
   player = usePlayerStore()
   player.initEvents()
@@ -526,6 +546,51 @@ describe('switching the audio quality', () => {
     await player.replayWithQuality()
     expect(player.audioInfo).toEqual({ source: 'netease', qualityOptions })
     expect(player.isPlayingFromCache).toBe(false)
+  })
+
+  it('ignores the actual quality of the old cached copy when it is looked up too late', async () => {
+    const memory = await import('@/modules/playback/playedQualityMemory')
+    let found!: (played: { qualityKey: string; bitrateKbps: number }) => void
+    vi.spyOn(memory, 'recallPlayedQuality').mockReturnValue(new Promise(resolve => { found = resolve }))
+    engine.cached = true
+    await player.next()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.isPlayingFromCache).toBe(true)
+    await player.pause()
+    await player.replayWithQuality()
+    found({ qualityKey: 'standard', bitrateKbps: 128 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(player.audioInfo?.qualityKey).toBeUndefined()
+    expect(player.audioInfo?.bitrate).toBeUndefined()
+  })
+
+  it('shows the actual quality of a cached copy that keeps playing', async () => {
+    const memory = await import('@/modules/playback/playedQualityMemory')
+    vi.spyOn(memory, 'recallPlayedQuality').mockResolvedValue({ qualityKey: 'standard', bitrateKbps: 128 })
+    engine.cached = true
+    await player.next()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.audioInfo).toMatchObject({ qualityKey: 'standard', bitrate: 128 })
+  })
+
+  it.each([
+    ['skips the cached copy after the page was rebuilt from the tray', true, stream('a')],
+    ['still uses the cached copy after a rebuild without a switch', false, 'cache'],
+  ])('%s', async (_, switches, expected) => {
+    await player.pause()
+    const pausedAt = player.positionMs
+    if (switches) await player.replayWithQuality()
+    const saved = { ...player.trayPlaybackState(), generation: null }
+    await player.flushPlayerState()
+    await openPlayer(saved)
+    expect(player.currentTrack?.title).toBe('a')
+    engine.cached = true
+    engine.loads = []
+    engine.startPositions = []
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([expected])
+    expect(engine.startPositions).toEqual([pausedAt])
   })
 
   it('makes no sound for a room member without control', async () => {

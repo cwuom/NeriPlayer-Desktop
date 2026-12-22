@@ -17,6 +17,8 @@ export interface TrayPlaybackState {
   /** 正在播放、但已不在队列当前槽位上的曲目（清空或删除后仍在播），数据库里找不回它 */
   detachedTrack: TrackInfo | null
   generation: number | null
+  /** 继续时要换新地址，不能用缓存（暂停中换了音质，或原地址失效）；旧版本释放的快照没有这一项 */
+  needsFreshUrl?: boolean
   positionMs: number
   repeatMode: RepeatMode
   shuffleEnabled: boolean

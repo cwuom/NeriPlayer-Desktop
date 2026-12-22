@@ -148,7 +148,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
   })
   const {
     hasPendingListenerQueueEvent, resetOutbound, replayOutbox, sendEvent, reportPlayEvent, reportPauseEvent,
-    reportSeekEvent, reportPlaybackModeEvent, reportSetTrackEvent, completeQueueEvent, failRejectedQueueEvent,
+    reportSeekEvent, reportPlaybackModeEvent, reportSetTrackEvent, intendsToPlay, completeQueueEvent, failRejectedQueueEvent,
     retryLegacyQueueSnapshot, reportQueueEvent, reportQueueReorder, reportTrackFinished,
   } = outbound
   const { setupPlayerWatch, teardownPlayerWatch } = createLtPlayerWatch({
@@ -862,7 +862,9 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
         case 'REQUEST_PLAY':
           if (!player.isPlaying) await player.resume('remote_sync')
           if (!requestStillCurrent()) return
-          reportPlayEvent()
+          // 重新装载可能失败，房主其实还停着：只报实际状态，不能让听众跟着起播
+          if (intendsToPlay()) reportPlayEvent()
+          else reportHeartbeat()
           break
         case 'REQUEST_PAUSE':
           if (player.isPlaying) await player.pause('remote_sync')

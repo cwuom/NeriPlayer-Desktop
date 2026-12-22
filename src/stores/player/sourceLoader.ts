@@ -305,7 +305,8 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
           }
           // 缓存键是首选音质，实际写入的可能是降级流：换成记录下来的实际音质
           void recallPlayedQuality(qualityMemoryKey).then((played) => {
-            if (!played?.qualityKey || !isCurrent() || !audioInfo.value) return
+            // 查到之前可能已经暂停换了音质，这份缓存的参数就不再适用
+            if (!played?.qualityKey || !isCurrent() || !isPlayingFromCache.value || !audioInfo.value) return
             audioInfo.value = {
               ...audioInfo.value,
               qualityKey: played.qualityKey,
