@@ -473,6 +473,98 @@ describe('seeking while paused', () => {
   })
 })
 
+describe('switching the audio quality', () => {
+  const heard = () => engine.commands.filter(command => /^(play_|crossfade_|resume)/.test(command))
+
+  beforeEach(async () => {
+    await player.playAll([onlineTrack('a'), onlineTrack('b')])
+    await vi.advanceTimersByTimeAsync(6_000)
+  })
+
+  it('makes no sound while paused, and resumes from the same position with a new address', async () => {
+    await player.pause()
+    const pausedAt = player.positionMs
+    expect(pausedAt).toBeGreaterThan(5_000)
+    engine.commands = []
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(heard()).toEqual([])
+    expect(engine.playing).toBe(false)
+    expect(player.isPlaying).toBe(false)
+    expect(player.isLoadingAudio).toBe(false)
+    expect(player.positionMs).toBe(pausedAt)
+
+    const { playbackUrlResolver } = await import('@/modules/playback/playbackSource')
+    vi.mocked(playbackUrlResolver.resolve).mockClear()
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(true)
+    // 继续的不能是后端还装着的旧音质
+    expect(engine.loads).toEqual([stream('a'), stream('a')])
+    expect(engine.startPositions[1]).toBe(pausedAt)
+    expect(vi.mocked(playbackUrlResolver.resolve)).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'a' }), expect.anything(), expect.objectContaining({ forceRefresh: true }),
+    )
+  })
+
+  it('starts from where the paused song was dragged to after the switch', async () => {
+    await player.pause()
+    await player.replayWithQuality()
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(engine.loads).toHaveLength(1)
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.startPositions).toEqual([0, 12_000])
+  })
+
+  it('drops the parameters of the old stream but keeps the qualities on offer', async () => {
+    const qualityOptions = [{ key: 'high', label: 'high' }, { key: 'low', label: 'low' }]
+    await player.pause()
+    player.audioInfo = { source: 'netease', qualityKey: 'high', qualityLabel: 'high', bitrate: 320, codec: 'flac', qualityOptions }
+    player.isPlayingFromCache = true
+    await player.replayWithQuality()
+    expect(player.audioInfo).toEqual({ source: 'netease', qualityOptions })
+    expect(player.isPlayingFromCache).toBe(false)
+  })
+
+  it('makes no sound for a room member without control', async () => {
+    await player.pause()
+    const { useListenTogetherStore } = await import('@/stores/listenTogether')
+    const room = useListenTogetherStore()
+    room.roomId = 'ABC234'
+    room.role = 'listener'
+    room.$patch({ roomState: { roomStatus: 'controller_offline' } })
+    engine.commands = []
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(heard()).toEqual([])
+    expect(engine.playing).toBe(false)
+  })
+
+  it('leaves the paused song loaded when the selected one has not played yet', async () => {
+    await player.pause()
+    const pausedAt = player.positionMs
+    player.removeFromQueue(0)
+    expect(player.currentTrack?.title).toBe('b')
+    engine.commands = []
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(heard()).toEqual([])
+    expect(player.positionMs).toBe(pausedAt)
+  })
+
+  it('switches right away while playing', async () => {
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(true)
+    expect(engine.playing).toBe(true)
+    expect(engine.loads).toEqual([stream('a'), stream('a')])
+    expect(engine.startPositions[1]).toBeGreaterThan(5_000)
+    expect(player.positionMs).toBeGreaterThan(6_000)
+  })
+})
+
 describe('seeking while a song loads', () => {
   it('does not bring back the earlier song when its seek fails after the user moved on', async () => {
     engine.loadDelayMs = 1_000

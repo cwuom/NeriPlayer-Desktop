@@ -332,7 +332,7 @@ export const usePlayerStore = defineStore('player', () => {
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
   } = createTrackEditing(currentTrack, queue)
   const { loadPlaybackSource, replayWithQuality } = createPlaybackSourceLoader({
-    currentTrack, positionMs, isPlaying, play, pause,
+    currentTrack, positionMs, isPlaying, isLoadingAudio, play, switchQualityOnResume,
     playError, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, audioFileMutations,
     setLoadedFromDownloadPath: path => { _currentLoadedFromDownloadPath = path },
     resetUrlResolveTime: () => { lastUrlResolveTime = 0 },
@@ -964,9 +964,14 @@ export const usePlayerStore = defineStore('player', () => {
       void play(track, commandSource, targetMs, true)
       return
     }
+    renewStreamOnResume(track, targetMs)
+  }
+
+  /** 暂停中要换新地址：后端留着旧会话不动，用户继续时从 targetMs 重新装载 */
+  function renewStreamOnResume(track: TrackInfo, targetMs: number) {
     _needsReload = true
     _reloadNeedsFreshUrl = true
-    // 这条地址不能用了，一起听的听众这时来要链接也不能给它，连同解析缓存里的一起作废
+    // 旧地址失效或音质不对，一起听的听众这时来要链接也不能给它，连同解析缓存里的一起作废
     playbackUrlResolver.invalidate(track, playbackSourceSettings())
     currentStreamUrl.value = null
     setResolvedStreamUrls([])
@@ -974,6 +979,15 @@ export const usePlayerStore = defineStore('player', () => {
     seekGuardUntil = 0
     setRenderedPosition(targetMs)
     savePlayerState()
+  }
+
+  function switchQualityOnResume(track: TrackInfo) {
+    // 局域网房间的音源由房间准备；选中的替代歌曲还没装载过，轮到它时本来就按新音质解析
+    if (lanTakeover() || queueSelectionNeedsPlayback.value) return
+    renewStreamOnResume(track, positionMs.value)
+    // 旧音质的参数不再适用，只留可选的音质；没有实际音质时界面显示刚选的那一档
+    if (audioInfo.value) audioInfo.value = { source: audioInfo.value.source, qualityOptions: audioInfo.value.qualityOptions }
+    isPlayingFromCache.value = false
   }
 
   async function togglePlayPause(commandSource: PlaybackCommandSource = 'local') {

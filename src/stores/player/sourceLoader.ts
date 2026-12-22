@@ -39,7 +39,7 @@ import { summarizeLogError } from '@/utils/logSanitizer'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import type { TrackInfo } from '@/types/track'
 import { tracePlaybackUi } from './trace'
-import type { PlaybackControl, PlayFunction } from './types'
+import type { PlayFunction } from './types'
 
 const log = createLogger('player')
 
@@ -141,8 +141,10 @@ export interface PlaybackSourceLoaderContext {
   currentTrack: Ref<TrackInfo | null>
   positionMs: Ref<number>
   isPlaying: Ref<boolean>
+  isLoadingAudio: Ref<boolean>
   play: PlayFunction
-  pause: PlaybackControl
+  /** 暂停中换了音质：记下来，等用户继续时再按新音质装载 */
+  switchQualityOnResume: (track: TrackInfo) => void
   playError: Ref<string | null>
   audioInfo: Ref<AudioInfo | null>
   isPlayingFromDownload: Ref<boolean>
@@ -171,7 +173,7 @@ export interface PlaybackSourceLoaderContext {
  */
 export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
   const {
-    currentTrack, positionMs, isPlaying, play, pause,
+    currentTrack, positionMs, isPlaying, isLoadingAudio, play, switchQualityOnResume,
     playError, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, audioFileMutations,
     setLoadedFromDownloadPath, resetUrlResolveTime, setResolvedStreamUrls, rememberStreamQualities,
     resetDecodedAudioInfo, readLocalAudioInfo, applyResolvedBiliVideoSkipTarget, takePrefetchedPlaybackUrl,
@@ -508,24 +510,25 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
     return { dur, playedFromPlaybackCache, playingPreviewClip }
   }
 
-  // 用指定音质重新播放当前曲目（保持进度）
+  // 用指定音质重新播放当前曲目（保持进度）；暂停中不出声，继续时才换
   async function replayWithQuality() {
     const track = currentTrack.value
     if (!track) return
     const pos = positionMs.value
-    const wasPlaying = isPlaying.value
     const sourceSettings = playbackSourceSettings()
     playbackPrefetchManager.clearForTrack(track, sourceSettings)
     playbackUrlResolver.invalidate(track, sourceSettings)
-    resetUrlResolveTime()
     playError.value = null
+    // 装载完就会出声，先播再暂停总会漏出一小段
+    if (!isPlaying.value && !isLoadingAudio.value) {
+      switchQualityOnResume(track)
+      return
+    }
+    resetUrlResolveTime()
     // 换音质只影响本机，一起听里没有控制权时也允许
     await play(track, 'local_safety', pos, true)
     if (playError.value) {
       throw new Error(playError.value)
-    }
-    if (!wasPlaying && currentTrack.value?.id === track.id) {
-      await pause('local')
     }
   }
 
