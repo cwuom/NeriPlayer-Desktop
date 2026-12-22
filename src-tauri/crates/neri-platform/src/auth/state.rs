@@ -120,6 +120,8 @@ pub fn youtube_auth_user(raw: &str) -> Option<&str> {
 pub struct AuthInfo {
     pub platform: String,
     pub logged_in: bool,
+    /// 平台账号 ID，前端按账号区分缓存；YouTube 没有稳定 ID，未取到资料时也为空
+    pub account_id: Option<String>,
     pub nickname: Option<String>,
     pub avatar_url: Option<String>,
 }
@@ -140,12 +142,14 @@ impl AuthState {
                 Some(a) => AuthInfo {
                     platform: "netease".into(),
                     logged_in: a.has_login(),
+                    account_id: a.user_id.map(|id| id.to_string()),
                     nickname: a.nickname.clone(),
                     avatar_url: a.avatar_url.clone(),
                 },
                 None => AuthInfo {
                     platform: "netease".into(),
                     logged_in: false,
+                    account_id: None,
                     nickname: None,
                     avatar_url: None,
                 },
@@ -154,12 +158,14 @@ impl AuthState {
                 Some(a) => AuthInfo {
                     platform: "bilibili".into(),
                     logged_in: a.has_login(),
+                    account_id: a.mid.map(|id| id.to_string()),
                     nickname: a.nickname.clone(),
                     avatar_url: a.avatar_url.clone(),
                 },
                 None => AuthInfo {
                     platform: "bilibili".into(),
                     logged_in: false,
+                    account_id: None,
                     nickname: None,
                     avatar_url: None,
                 },
@@ -168,12 +174,14 @@ impl AuthState {
                 Some(a) => AuthInfo {
                     platform: "youtube".into(),
                     logged_in: a.has_login(),
+                    account_id: None,
                     nickname: a.nickname.clone(),
                     avatar_url: a.avatar_url.clone(),
                 },
                 None => AuthInfo {
                     platform: "youtube".into(),
                     logged_in: false,
+                    account_id: None,
                     nickname: None,
                     avatar_url: None,
                 },
@@ -184,7 +192,25 @@ impl AuthState {
 
 #[cfg(test)]
 mod tests {
-    use super::{CookieEntry, YouTubeAuth};
+    use super::{AuthState, CookieEntry, NeteaseAuth, YouTubeAuth};
+
+    #[test]
+    fn status_exposes_the_account_id_once_it_is_known() {
+        let mut state = AuthState::default();
+        assert_eq!(state.to_status_response().netease.account_id, None);
+        state.netease = Some(NeteaseAuth {
+            cookies: Vec::new(),
+            user_id: None,
+            nickname: Some("same name".into()),
+            avatar_url: None,
+        });
+        assert_eq!(state.to_status_response().netease.account_id, None);
+        state.netease.as_mut().unwrap().user_id = Some(1001);
+        assert_eq!(
+            state.to_status_response().netease.account_id.as_deref(),
+            Some("1001")
+        );
+    }
 
     #[test]
     fn youtube_account_index_is_optional_and_rejects_header_injection() {

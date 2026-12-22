@@ -7,6 +7,7 @@ import { LYRIC_FONT_SCALE_MAX, LYRIC_FONT_SCALE_MIN, LYRIC_FONT_SCALE_STEP, useS
 import { useToastStore } from '@/stores/toast'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useAuthStore } from '@/stores/auth'
+import { useRoamingStore } from '@/stores/roaming'
 import { AUDIO_EFFECT_PRESETS } from '@/modules/audioEffects/model'
 import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
 import { formatLyricOffsetMs, LYRIC_OFFSET_STEP_MS } from '@/modules/lyrics/lyricOffset'
@@ -23,6 +24,7 @@ import EditableRangeValue from '../ui/EditableRangeValue.vue'
 import NowPlayingEncyclopedia from './NowPlayingEncyclopedia.vue'
 import NowPlayingFontScaleView from './NowPlayingFontScaleView.vue'
 import NowPlayingNeteasePlaylist from './NowPlayingNeteasePlaylist.vue'
+import NowPlayingRoaming from '../roaming/NowPlayingRoaming.vue'
 import NowPlayingTrackDetail from './NowPlayingTrackDetail.vue'
 import { platformLabel } from './nowPlayingHelpers'
 import { useNowPlayingSheetContext } from './sheetContext'
@@ -41,6 +43,7 @@ const settings = useSettingsStore()
 const toast = useToastStore()
 const currentLyrics = useCurrentLyricsStore()
 const auth = useAuthStore()
+const roaming = useRoamingStore()
 const { collecting: neteaseCollecting, currentSong: neteaseCollectSong } = useNeteasePlaylistCollection()
 const { canDislike, dislikeLabel, toggleDislike, isDisliked } = useHeartbeatDislike()
 const { t } = useI18n()
@@ -55,6 +58,12 @@ const {
 const PERSISTENT_SHEET_VIEWS = new Set(['lyrics-fill', 'search', 'editinfo', 'lyrics-editor'])
 const sheetPersistent = computed(() => PERSISTENT_SHEET_VIEWS.has(moreSheetView.value))
 const sheetNudge = ref(false)
+const sheetRef = ref<HTMLElement | null>(null)
+
+// 整个面板是同一个滚动容器：从主菜单底部点进较长的子视图时，不能停在主菜单的滚动位置
+function scrollSheetToTop() {
+  sheetRef.value?.scrollTo({ top: 0 })
+}
 
 function onMoreOverlayClick() {
   if (sheetPersistent.value) sheetNudge.value = true
@@ -172,7 +181,7 @@ async function switchQuality(key: string) {
   <Teleport to="body">
     <Transition name="more-sheet">
     <div v-if="player.hasPlaybackSession && showMoreSheet" class="np-more-overlay" @click="onMoreOverlayClick">
-      <div class="np-more-sheet" :class="{ 'np-more-sheet--nudge': sheetNudge, 'np-more-sheet--wide': sheetPersistent }" @click.stop @animationend="sheetNudge = false">
+      <div ref="sheetRef" class="np-more-sheet" :class="{ 'np-more-sheet--nudge': sheetNudge, 'np-more-sheet--wide': sheetPersistent }" @click.stop @animationend="sheetNudge = false">
         <button
           v-if="sheetPersistent"
           type="button"
@@ -184,7 +193,7 @@ async function switchQuality(key: string) {
           <span class="material-symbols-rounded">close</span>
         </button>
 
-        <Transition :name="moreSheetTransition" mode="out-in">
+        <Transition :name="moreSheetTransition" mode="out-in" @before-enter="scrollSheetToTop">
         <div :key="moreSheetView" class="np-more-sheet-content">
 
         <!-- 主菜单：分组与顺序对齐 Android MoreOptionsMainContent；常用的偏移、字号直接在行内加减 -->
@@ -396,6 +405,14 @@ async function switchQuality(key: string) {
               <div class="np-more-list-info">
                 <span class="np-more-list-headline">{{ t('listen_together.title') }}</span>
                 <span class="np-more-list-desc">{{ t('listen_together.entry_desc') }}</span>
+              </div>
+              <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
+            </button>
+            <button v-if="auth.netease.loggedIn" class="np-more-list-item" :class="{ active: roaming.activeMode }" @click="goToSubView('roaming')">
+              <span class="material-symbols-rounded">radio</span>
+              <div class="np-more-list-info">
+                <span class="np-more-list-headline">{{ t('roaming.title') }}</span>
+                <span class="np-more-list-desc">{{ roaming.activeTitle || t('roaming.idle') }}</span>
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
             </button>
@@ -636,6 +653,11 @@ async function switchQuality(key: string) {
         <!-- 子视图：歌曲百科 -->
         <template v-else-if="moreSheetView === 'encyclopedia'">
           <NowPlayingEncyclopedia />
+        </template>
+
+        <!-- 子视图：私人漫游，与首页卡片的「全部场景」是同一个面板 -->
+        <template v-else-if="moreSheetView === 'roaming'">
+          <NowPlayingRoaming />
         </template>
 
         <template v-else-if="moreSheetView === 'netease-playlist'">

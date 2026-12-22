@@ -47,6 +47,8 @@ export interface PlayerCoreState {
   positionMs: Ref<number>
   durationMs: Ref<number>
   queue: Ref<TrackInfo[]>
+  /** 队列每次被整个换掉（播放别的列表、清空、房间换队列）+1；手动增删、拖动和恢复上次的队列都不变 */
+  queueEpoch: Ref<number>
   queueIndex: Ref<number>
   queueSelectionNeedsPlayback: Ref<boolean>
   /** 顺序播放的下一首相对 queueIndex 的偏移：平时为 1，正在播的歌被移出队列后选中项就是还没播的下一首，为 0 */

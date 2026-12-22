@@ -15,6 +15,7 @@ import { useLanStore } from '@/stores/lan'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { usePlaybackStatsStore } from '@/stores/playbackStats'
 import { usePlayerStore } from '@/stores/player'
+import { useRoamingStore } from '@/stores/roaming'
 import { useSettingsStore } from '@/stores/settings'
 import { useSyncStore } from '@/stores/sync'
 import { useUpdateStore } from '@/stores/update'
@@ -82,7 +83,7 @@ function windowSnapshot(sources: LightweightModeSources, msUntilPlayCount: numbe
   const player = usePlayerStore()
   return {
     ...sources.view(),
-    playback: player.trayPlaybackState(),
+    playback: { ...player.trayPlaybackState(), roaming: useRoamingStore().session() },
     msUntilPlayCount,
     statsSettledAtMs: Date.now(),
     playHistoryListenedMs: sources.playHistoryListenedMs(),

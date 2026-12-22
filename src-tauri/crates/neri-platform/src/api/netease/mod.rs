@@ -6,4 +6,5 @@ pub mod encyclopedia;
 pub mod errors;
 pub mod playlist_sync;
 pub mod playmode;
+pub mod recommend;
 pub mod scrobble;

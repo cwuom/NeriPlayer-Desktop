@@ -131,7 +131,7 @@ describe('lan routing', () => {
 describe('lan adoption', () => {
   function core(current: TrackInfo | null = null, playing = false) {
     return {
-      queue: ref<TrackInfo[]>([]), queueIndex: ref(0), nextQueueOffset: ref<0 | 1>(0),
+      queue: ref<TrackInfo[]>([]), queueEpoch: ref(0), queueIndex: ref(0), nextQueueOffset: ref<0 | 1>(0),
       repeatMode: ref<RepeatMode>('off'), shuffleEnabled: ref(false),
       shuffleBag: ref([9]), shuffleHistory: ref<number[]>([]), shuffleFuture: ref<number[]>([]),
       currentTrack: ref<TrackInfo | null>(current), durationMs: ref(0), hasPlaybackSession: ref(false),
@@ -169,6 +169,22 @@ describe('lan adoption', () => {
     expect(hook.startClock).toHaveBeenCalledOnce()
     expect(hook.markNeedsReload).not.toHaveBeenCalled()
     expect(hook.publishMetadata).toHaveBeenCalledWith(tracks[2])
+  })
+
+  it('counts a room queue as replaced only when a different list took over', () => {
+    const state = core()
+    const { adoptLanPlayback } = createLanAdoption(state, hooks())
+    const adopt = (ids: string[], replaced = false) => {
+      adoptLanPlayback({ tracks: ids.map(id => track(id)), index: 0, playing: false, repeat: 'off', shuffle: false, generation: null, replaced })
+      return state.queueEpoch.value
+    }
+    expect(adopt(['a', 'b', 'c'])).toBe(0)
+    expect(adopt(['c', 'a', 'b', 'd'])).toBe(0)
+    expect(adopt(['a'])).toBe(0)
+    expect(adopt(['x', 'y'])).toBe(1)
+    // 本机点了同一批歌、或其中几首重新播放：对比看不出来，按请求算
+    expect(adopt(['x', 'y'], true)).toBe(2)
+    expect(adopt(['y'], true)).toBe(3)
   })
 
   it('keeps the running clock for the same playing track and only swaps the entry', () => {

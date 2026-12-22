@@ -19,9 +19,11 @@ import { normalizeContinuePlaylists, continuePlaylistRoute, type ContinuePlaylis
 import { createLogger } from '@/utils/logger'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 import { useHomeFeedStore } from '@/stores/homeFeed'
-import { NETEASE_HOME_SECTIONS, insertBiliShelf, isHomeSectionHidden } from '@/modules/library/neteaseHome'
+import { NETEASE_HOME_SECTIONS, homeSectionMoreRoute, insertBiliShelf, isHomeSectionHidden } from '@/modules/library/neteaseHome'
 import HomeFeedSection from '@/components/HomeFeedSection.vue'
+import DailyRecommendCard from '@/components/home/DailyRecommendCard.vue'
 import HomeShelf from '@/components/home/HomeShelf.vue'
+import RoamingCard from '@/components/home/RoamingCard.vue'
 import { comboLabelParts, effectiveShortcuts } from '@/modules/shortcuts/bindings'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
@@ -141,16 +143,28 @@ type NeteaseHomeItem = NeteaseHomeBlock | { key: string; biliShelf: true; defini
 
 const CHART_PAIR = new Set(['top_hot', 'top_new'])
 
+// 「为你」一行：每日推荐和私人漫游都跟着网易云账号走，未登录时不显示（对齐 Android）
+const showForYou = computed(() => !settings.internationalizationEnabled && auth.netease.loggedIn)
+const showDailyCard = computed(() => neteaseHomeSections.value.some(section => section.key === 'daily_recommend'))
+
 // 热歌榜与新歌榜合成一个并排块，放在原先热歌榜的位置
 const neteaseHomeBlocks = computed<NeteaseHomeItem[]>(() => {
-  const charts = neteaseHomeSections.value.filter(section => CHART_PAIR.has(section.key))
+  // 每日推荐在上面的卡片里，不再列成一个分区
+  const sections = neteaseHomeSections.value.filter(section => section.key !== 'daily_recommend')
+  const charts = sections.filter(section => CHART_PAIR.has(section.key))
   const blocks: NeteaseHomeBlock[] = []
-  for (const definition of neteaseHomeSections.value) {
+  for (const definition of sections) {
     if (!CHART_PAIR.has(definition.key) || charts.length < 2) blocks.push({ key: definition.key, definition })
     else if (definition.key === charts[0].key) blocks.push({ key: charts.map(chart => chart.key).join('+'), pair: charts })
   }
   return settings.internationalizationEnabled ? blocks : insertBiliShelf(blocks)
 })
+
+function openHomeSectionMore(source: NeteaseHomeDefinition['key']) {
+  const target = homeSectionMoreRoute(source)
+  if (target) void router.push(target)
+}
+
 let neteaseSessionRevision = 0
 
 function refreshNeteaseHome(force = false) {
@@ -508,6 +522,19 @@ function formatNotifTime(ts: number): string {
       <button class="section-state-action" @click="recommend.retryHomeFeedContinuation()">{{ t('player.retry') }}</button>
     </div>
 
+    <Transition name="for-you">
+      <div v-if="showForYou" class="for-you">
+        <DailyRecommendCard
+          v-if="showDailyCard"
+          :section="homeFeed.sections.daily_recommend"
+          @open="openHomeSectionMore('daily_recommend')"
+          @play="playHomeSongs(homeFeed.sections.daily_recommend.songs, 0)"
+          @retry="homeFeed.retry('daily_recommend')"
+        />
+        <RoamingCard />
+      </div>
+    </Transition>
+
     <template v-for="block in neteaseHomeBlocks" :key="block.key">
       <HomeShelf
         v-if="'biliShelf' in block && bilibiliPlaylists.length"
@@ -535,6 +562,8 @@ function formatNotifTime(ts: number): string {
           compact
           :definition="definition"
           :section="homeFeed.sections[definition.key]"
+          :more-label="homeSectionMoreRoute(definition.key) ? t('home.more') : undefined"
+          @more="openHomeSectionMore(definition.key)"
           @retry="homeFeed.retry(definition.key)"
           @play="playHomeSongs"
           @song-menu="openSongMenu"
@@ -544,6 +573,8 @@ function formatNotifTime(ts: number): string {
         v-else-if="block.definition"
         :definition="block.definition"
         :section="homeFeed.sections[block.definition.key]"
+        :more-label="homeSectionMoreRoute(block.definition.key) ? t('home.more') : undefined"
+        @more="openHomeSectionMore(block.definition.key)"
         @retry="homeFeed.retry(block.definition.key)"
         @play="playHomeSongs"
         @song-menu="openSongMenu"
@@ -665,6 +696,17 @@ function formatNotifTime(ts: number): string {
   max-width: 1480px;
   margin: 0 auto;
 }
+
+/* ---------- 为你：每日推荐 + 私人漫游 ---------- */
+.for-you {
+  display: grid;
+  /* 放不下两张时自动换成上下排，侧栏展开收起也跟着变 */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 16px;
+  margin-bottom: 36px;
+}
+.for-you-enter-active, .for-you-leave-active { transition: opacity 240ms var(--ease-emphasized), transform 240ms var(--ease-emphasized); }
+.for-you-enter-from, .for-you-leave-to { opacity: 0; transform: translateY(8px); }
 
 /* ---------- 吸顶顶栏 ---------- */
 .home-topbar {

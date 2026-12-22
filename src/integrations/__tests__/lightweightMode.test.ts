@@ -22,6 +22,7 @@ const player = reactive({
   flushForTray: vi.fn(),
   stateForReload: () => ({ queue: null, queueIndex: 2 }),
 })
+const roaming = { modeId: 'RELAX', songIds: ['netease:1'] }
 const playHistory = { listenedMs: null as number | null }
 const downloads = reactive({ runningDownloadCount: 0 })
 const stats = {
@@ -41,6 +42,7 @@ vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }))
 vi.mock('@/modules/persistence/userData', () => ({ preloadedUserData: () => null }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => settings }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
+vi.mock('@/stores/roaming', () => ({ useRoamingStore: () => ({ session: () => roaming }) }))
 vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => stats }))
 vi.mock('@/stores/biliVideoParts', () => ({ useBiliVideoPartsStore: () => biliParts }))
 vi.mock('@/stores/download', () => ({ useDownloadStore: () => downloads }))
@@ -91,7 +93,8 @@ describe('lightweight tray mode', () => {
     playHistory.listenedMs = 4_000
     expect(mode.reloadSession()).toMatchObject({
       snapshot: {
-        route: '/library', nowPlaying: false, playback: { generation: 7 }, msUntilPlayCount: 12_000,
+        route: '/library', nowPlaying: false, msUntilPlayCount: 12_000,
+        playback: { generation: 7, roaming },
         playHistoryListenedMs: 4_000, syncDeadlines: { historyBatch: 1_234 },
       },
       playbackState: { queue: null, queueIndex: 2 },
@@ -128,7 +131,7 @@ describe('lightweight tray mode', () => {
     mode.enterTray()
     await settle()
     expect(invoke).toHaveBeenCalledWith('release_main_window', expect.objectContaining({
-      snapshot: expect.objectContaining({ route: '/library', playback: { generation: 7 } }),
+      snapshot: expect.objectContaining({ route: '/library', playback: { generation: 7, roaming } }),
     }))
   })
 

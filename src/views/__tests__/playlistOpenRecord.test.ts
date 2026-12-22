@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   recordPlaylistOpen: vi.fn(),
   loadArtistSourceTracks: vi.fn(),
+  auth: { statusConfirmed: true, netease: { loggedIn: false, accountId: null as string | null } },
+  writeCache: vi.fn(),
 }))
 const blank = vi.hoisted(() => () => ({ default: { render: () => null } }))
 
@@ -16,7 +18,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('vue-router', () => ({ useRoute: () => mocks.route, useRouter: () => ({ push: vi.fn(), back: vi.fn() }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => ({ currentTrack: null }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ netease: { loggedIn: false } }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('@/stores/download', () => ({
   useDownloadStore: () => ({
     initEvents: vi.fn(), loadDownloads: vi.fn(), isDownloaded: () => false, isDownloading: () => false,
@@ -36,10 +38,10 @@ vi.mock('@/composables/useNeteaseCloudSongs', () => ({
 vi.mock('@/composables/useLocateCurrentTrack', () => ({
   useLocateCurrentTrack: () => ({ fabVisible: ref(false), locate: vi.fn() }),
 }))
-vi.mock('@/modules/library/playlistDetailCache', () => ({
-  playlistDetailCacheKey: () => 'key',
+vi.mock('@/modules/library/playlistDetailCache', async importOriginal => ({
+  ...await importOriginal<typeof import('@/modules/library/playlistDetailCache')>(),
   previewCachedDetail: () => ({ markFresh: vi.fn(), shown: async () => false }),
-  writePlaylistDetailCache: vi.fn(),
+  writePlaylistDetailCache: mocks.writeCache,
 }))
 vi.mock('@/modules/library/playlistUsage', () => ({ recordPlaylistOpen: mocks.recordPlaylistOpen }))
 vi.mock('@/modules/library/localArtists', async importOriginal => ({
@@ -61,7 +63,11 @@ function mount(view: Component) {
   app.mount(document.body.appendChild(document.createElement('div')))
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.auth.statusConfirmed = true
+  Object.assign(mocks.auth.netease, { loggedIn: false, accountId: null })
+})
 afterEach(() => {
   app?.unmount()
   app = null
@@ -96,5 +102,48 @@ describe('playlist open records', () => {
     source.resolve([{ id: 'local:1', title: 'song', artist: 'Aimer', album: '', durationMs: 1000, coverUrl: '', audioUrl: '' }])
     await flushPromises()
     expect(mocks.recordPlaylistOpen).toHaveBeenCalledWith(expect.objectContaining({ name: 'Aimer', trackCount: 1 }))
+  })
+})
+
+describe('radar playlist cache', () => {
+  const RADAR_ID = '3136952023'
+
+  async function openRadar(duringRequest: () => void = () => {}) {
+    const detail = deferred<unknown>()
+    mocks.invoke.mockReturnValue(detail.promise)
+    mocks.route = reactive({ params: { id: RADAR_ID } })
+    mount((await import('../NeteasePlaylistView.vue')).default)
+    duringRequest()
+    detail.resolve({ playlist: { name: 'Radar', trackCount: 1, tracks: [{ id: 1, name: 'song' }] } })
+    await flushPromises()
+  }
+
+  it('is written under the account that asked for it', async () => {
+    Object.assign(mocks.auth.netease, { loggedIn: true, accountId: '1001' })
+    await openRadar()
+    expect(mocks.writeCache).toHaveBeenCalledOnce()
+    expect(mocks.writeCache.mock.calls[0]![0]).toMatch(/^netease-playlist:3136952023:uid-/)
+  })
+
+  // 收进托盘后重建页面时，登录状态还没查回来，界面显示未登录，请求用的却是已登录的会话
+  it.each([
+    ['until the login check is back', () => {}],
+    ['even if the check comes back during the request', () => { mocks.auth.statusConfirmed = true }],
+  ])('never files songs under the guest %s', async (_when, duringRequest) => {
+    mocks.auth.statusConfirmed = false
+    await openRadar(duringRequest)
+    expect(mocks.recordPlaylistOpen).toHaveBeenCalledOnce()
+    expect(mocks.writeCache).not.toHaveBeenCalled()
+  })
+
+  // 还不知道是哪个账号，或者请求途中换了号：存下来就可能给另一个账号看到
+  it.each([
+    ['the account id is unknown', null, () => {}],
+    ['the account changed meanwhile', '1001', () => { mocks.auth.netease.accountId = '1002' }],
+  ])('is skipped when %s', async (_reason, accountId, duringRequest) => {
+    Object.assign(mocks.auth.netease, { loggedIn: true, accountId })
+    await openRadar(duringRequest)
+    expect(mocks.recordPlaylistOpen).toHaveBeenCalledOnce()
+    expect(mocks.writeCache).not.toHaveBeenCalled()
   })
 })

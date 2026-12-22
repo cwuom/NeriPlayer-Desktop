@@ -26,6 +26,24 @@ export function resolvePlaybackQueueStartIndex(
 }
 
 /**
+ * 房间只同步队列的最新样子，不说这次是换了一批歌还是增删了几首，要靠前后对比判断：
+ * 原来的歌一首不剩，或者同时有歌进出（换掉当前一首除外），就是整队换掉。
+ * 别人换成其中几首、或者只换了顺序的同一批歌，和删歌、拖动分不出来，按增删算；本机自己换的不靠这里判断
+ */
+export function isQueueReplacement(
+  before: readonly PlaybackQueueTrackIdentity[],
+  after: readonly PlaybackQueueTrackIdentity[],
+): boolean {
+  const beforeIds = new Set(before.map(track => track.id))
+  const afterIds = new Set(after.map(track => track.id))
+  if (beforeIds.size === 0) return false
+  const removed = [...beforeIds].filter(id => !afterIds.has(id)).length
+  const added = [...afterIds].filter(id => !beforeIds.has(id)).length
+  if (removed === beforeIds.size) return true
+  return added > 0 && removed > 0 && !(added === 1 && removed === 1)
+}
+
+/**
  * 找回某个队列条目当前的下标。先按对象本身找；条目被换成新对象（如下载文件删除后清空 audioUrl）时，
  * 再按 id + playlistKey 找离原下标最近的同一首。已经不在队列里返回 -1
  */

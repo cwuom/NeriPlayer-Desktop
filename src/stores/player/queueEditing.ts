@@ -76,7 +76,7 @@ export interface QueueEditingContext extends PlayerCoreState {
 /** 队列编辑、播放模式与队列展示顺序 */
 export function createQueueEditing(ctx: QueueEditingContext) {
   const {
-    queue, queueIndex, currentTrack, queueSelectionNeedsPlayback, nextQueueOffset, repeatMode, shuffleEnabled,
+    queue, queueEpoch, queueIndex, currentTrack, queueSelectionNeedsPlayback, nextQueueOffset, repeatMode, shuffleEnabled,
     shuffleBag, shuffleHistory, shuffleFuture, play, pause, savePlayerState, maybePrefetchNext,
     blockedByListenTogether, blocksLocalSongInRoom, rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
   } = ctx
@@ -270,6 +270,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       `index=${startIndex}, tracks=${tracks.length}, requestedId=${requestedTrackId || '-'}`,
     )
     queue.value = [...tracks]
+    queueEpoch.value++
     queueIndex.value = startIndex
     shuffleHistory.value = []
     shuffleFuture.value = []
@@ -294,6 +295,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
     }
     queue.value = shuffled
+    queueEpoch.value++
     queueIndex.value = 0
     shuffleHistory.value = []
     shuffleFuture.value = []
@@ -390,6 +392,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
   // 清空队列
   function clearQueue() {
     queue.value = []
+    queueEpoch.value++
     queueIndex.value = -1
     queueSelectionNeedsPlayback.value = false
     nextQueueOffset.value = 1
