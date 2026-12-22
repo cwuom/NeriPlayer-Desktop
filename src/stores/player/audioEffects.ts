@@ -30,6 +30,7 @@ import { EQ_PRESETS } from '@/modules/audioEffects/eqPresets'
 import { setDecodableCodecs } from '@/modules/playback/playbackSource'
 import { createLogger } from '@/utils/logger'
 import type { AudioEffectsRuntimeStats, DecoderCapabilities, PlayerSettings } from './types'
+import { randomUuid } from '@/utils/compat/uuid'
 
 const log = createLogger('player')
 
@@ -124,7 +125,7 @@ export function createAudioEffects(ctx: AudioEffectsContext) {
     const normalizedName = Array.from(name.trim()).slice(0, 24).join('')
     if (!normalizedName) throw new Error(i18n.global.t('dsp.preset_name'))
     if (settings.audioEffects.userPresets.length >= 50) throw new Error(i18n.global.t('dsp.preset_limit'))
-    const id = `user_${crypto.randomUUID()}`
+    const id = `user_${randomUuid()}`
     updateAudioEffects({ userPresets: [...settings.audioEffects.userPresets,
       { id, name: normalizedName, sound: audioEffectsProfile.value.sound }] })
     updateAudioEffectsProfile({ presetId: id })
@@ -160,7 +161,7 @@ export function createAudioEffects(ctx: AudioEffectsContext) {
         continue
       }
       if (presets.length >= 50) { skipped++; continue }
-      const id = `user_${crypto.randomUUID()}`
+      const id = `user_${randomUuid()}`
       presets.push({ id, name, sound: normalizeAudioEffectsSound(entry.sound) })
       if (entry.sourceId) idMap.set(entry.sourceId, id)
       added++

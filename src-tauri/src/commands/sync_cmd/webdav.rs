@@ -58,7 +58,7 @@ pub async fn configure_webdav_sync(
                 &current,
                 config,
             );
-            save_webdav_config_unlocked(&app, &config);
+            save_webdav_config_unlocked(&app, &config)?;
             Ok(())
         })
     })?;
@@ -121,7 +121,7 @@ pub async fn sync_webdav(
                                 current.last_sync_time = chrono::Utc::now().timestamp_millis();
                             },
                         )?;
-                        save_webdav_config_unlocked(&app, &current);
+                        save_webdav_config_unlocked(&app, &current)?;
                         Ok(outcome)
                     })
                 })
@@ -152,7 +152,7 @@ pub async fn update_webdav_sync_settings(app: AppHandle, auto_sync: Option<bool>
             advance_preference_revision(&mut generations.webdav_preferences.auto_sync)?;
             config.auto_sync = v;
         }
-        save_webdav_config_unlocked(&app, &config);
+        save_webdav_config_unlocked(&app, &config)?;
         Ok(())
     })
 }
@@ -162,7 +162,7 @@ pub async fn update_webdav_sync_settings(app: AppHandle, auto_sync: Option<bool>
 pub async fn disconnect_webdav_sync(app: AppHandle) -> AppResult<()> {
     with_config_generations(|generations| {
         generations.invalidate(ConfigProvider::WebDav)?;
-        save_webdav_config_unlocked(&app, &WebDavSyncConfig::default());
+        save_webdav_config_unlocked(&app, &WebDavSyncConfig::default())?;
         Ok(())
     })
 }

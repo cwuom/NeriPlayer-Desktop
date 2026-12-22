@@ -69,12 +69,12 @@ pub async fn lan_leave(app: AppHandle, service: State<'_, LanService>) -> AppRes
 }
 
 #[tauri::command]
-pub fn lan_discovery(
-    enabled: bool,
-    app: AppHandle,
-    service: State<'_, LanService>,
-) -> AppResult<()> {
-    service.set_discovery(&app, enabled).map_err(lan_error)
+pub async fn lan_discovery(enabled: bool, app: AppHandle) -> AppResult<()> {
+    // 停止浏览要等 mDNS 线程退出，不能占着主线程
+    tokio::task::spawn_blocking(move || app.state::<LanService>().set_discovery(&app, enabled))
+        .await
+        .map_err(|error| AppError::Other(error.to_string()))?
+        .map_err(lan_error)
 }
 
 #[tauri::command]

@@ -34,6 +34,7 @@ pub(crate) enum PlaybackFinishState {
 
 pub(crate) fn classify_playback_finish(
     finished_flag: bool,
+    output_lost: bool,
     was_playing: bool,
     position_ms: u64,
     duration_ms: u64,
@@ -46,6 +47,11 @@ pub(crate) fn classify_playback_finish(
         || !was_playing
     {
         return PlaybackFinishState::None;
+    }
+
+    // 设备打不开而丢了会话：时长未知或接近曲尾时也不是播完，不能跳到下一首
+    if output_lost {
+        return PlaybackFinishState::Stalled;
     }
 
     // 流式内容可能没有 Content-Length，duration 为 0 时 EOF 就是正常结束。
@@ -370,6 +376,7 @@ impl Ticker {
             let mut player = state.player.lock();
             let finish_state = classify_playback_finish(
                 finished_flag,
+                player.lost_output_session(queried_generation),
                 player.is_playing && player.transition_generation() == queried_transition,
                 position_ms,
                 duration_ms,
@@ -449,7 +456,7 @@ mod tests {
     #[test]
     fn unknown_duration_eof_ends_track() {
         assert_eq!(
-            classify_playback_finish(true, true, 10_000, 0, Some(8), Some(8)),
+            classify_playback_finish(true, false, true, 10_000, 0, Some(8), Some(8)),
             PlaybackFinishState::Ended,
         );
     }
@@ -457,15 +464,38 @@ mod tests {
     #[test]
     fn known_duration_near_end_eof_ends_track() {
         assert_eq!(
-            classify_playback_finish(true, true, 97_000, 100_000, Some(8), Some(8)),
+            classify_playback_finish(true, false, true, 97_000, 100_000, Some(8), Some(8)),
             PlaybackFinishState::Ended,
+        );
+    }
+
+    /// 回归：换设备失败后没有会话被当成播完，时长未知的节目直接跳到下一首
+    #[test]
+    fn losing_the_output_device_is_never_the_end_of_the_track() {
+        for (position_ms, duration_ms) in [(10_000, 0), (99_000, 100_000)] {
+            assert_eq!(
+                classify_playback_finish(
+                    true,
+                    true,
+                    true,
+                    position_ms,
+                    duration_ms,
+                    Some(8),
+                    Some(8)
+                ),
+                PlaybackFinishState::Stalled,
+            );
+        }
+        assert_eq!(
+            classify_playback_finish(true, true, false, 10_000, 0, Some(8), Some(8)),
+            PlaybackFinishState::None,
         );
     }
 
     #[test]
     fn known_duration_middle_eof_is_stalled() {
         assert_eq!(
-            classify_playback_finish(true, true, 30_000, 100_000, Some(8), Some(8)),
+            classify_playback_finish(true, false, true, 30_000, 100_000, Some(8), Some(8)),
             PlaybackFinishState::Stalled,
         );
     }
@@ -473,7 +503,7 @@ mod tests {
     #[test]
     fn previous_track_eof_does_not_end_a_new_loaded_track() {
         assert_eq!(
-            classify_playback_finish(true, true, 97_000, 100_000, Some(8), Some(9)),
+            classify_playback_finish(true, false, true, 97_000, 100_000, Some(8), Some(9)),
             PlaybackFinishState::None,
         );
     }
@@ -481,7 +511,7 @@ mod tests {
     #[test]
     fn previous_track_middle_eof_does_not_stall_a_new_loaded_track() {
         assert_eq!(
-            classify_playback_finish(true, true, 30_000, 100_000, Some(8), Some(9)),
+            classify_playback_finish(true, false, true, 30_000, 100_000, Some(8), Some(9)),
             PlaybackFinishState::None,
         );
     }
@@ -489,7 +519,7 @@ mod tests {
     #[test]
     fn unloaded_track_does_not_accept_a_delayed_eof() {
         assert_eq!(
-            classify_playback_finish(true, true, 97_000, 100_000, Some(8), None),
+            classify_playback_finish(true, false, true, 97_000, 100_000, Some(8), None),
             PlaybackFinishState::None,
         );
     }
@@ -498,7 +528,15 @@ mod tests {
     fn finish_query_without_a_loaded_generation_cannot_end_playback() {
         for loaded_generation in [None, Some(8)] {
             assert_eq!(
-                classify_playback_finish(true, true, 97_000, 100_000, None, loaded_generation),
+                classify_playback_finish(
+                    true,
+                    false,
+                    true,
+                    97_000,
+                    100_000,
+                    None,
+                    loaded_generation
+                ),
                 PlaybackFinishState::None,
             );
         }

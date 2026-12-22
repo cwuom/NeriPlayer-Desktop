@@ -22,6 +22,7 @@ import {
 import { anchoredPositionMs, type PlaybackAnchor } from '@/modules/desktopLyrics/timeline'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
+import { randomUuid } from '@/utils/compat/uuid'
 
 const log = createLogger('desktop-lyrics')
 
@@ -237,7 +238,7 @@ export function installDesktopLyricsBridge(options: DesktopLyricsBridgeOptions =
   function activate() {
     if (active) return
     active = true
-    sessionId = crypto.randomUUID()
+    sessionId = randomUuid()
     loggedFailure = false
     releaseLyrics = lyrics.acquire()
     stopLines = watch(() => lyrics.lines, () => publish(true))

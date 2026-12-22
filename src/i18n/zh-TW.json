@@ -1871,6 +1871,7 @@
     "export_config_success": "PC 設定匯出成功",
     "export_config_failed": "PC 設定匯出失敗",
     "import_config_success": "設定匯入完成",
+    "import_config_sync_unsaved": "設定已匯入，但 {services} 同步連線未能儲存，仍在使用原本的連線",
     "import_config_failed": "PC 設定匯入失敗",
     "export_config_warning_title": "設定檔包含敏感資訊",
     "export_config_warning_desc": "包含登入狀態後，檔案將攜帶平台 Cookie、同步 Token 與密碼，等同帳號移轉憑證。請使用加密並妥善保管，不要分享。",

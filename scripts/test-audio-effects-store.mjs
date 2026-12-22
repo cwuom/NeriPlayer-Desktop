@@ -63,7 +63,7 @@ function runtime(options = {}) {
   const context = {
     ...state, ...model, ...listening, resetListeningTuningSound: listening.resetListeningTuning,
     parseAutoEq: model.importAutoEq, ref, computed, watch, EQ_PRESETS: presetModule.EQ_PRESETS,
-    i18n: { global: { t: key => key } }, crypto,
+    i18n: { global: { t: key => key } }, randomUuid: () => crypto.randomUUID(),
     invoke: async (command, args) => { calls.push([command, args]); return options.invoke?.(command, args) },
     setTimeout: callback => { const id = ++timerSequence; timers.set(id, callback); return id },
     clearTimeout: id => timers.delete(id),

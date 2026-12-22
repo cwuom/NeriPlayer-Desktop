@@ -380,6 +380,22 @@ describe('playbackStats store', () => {
       expect(router.callsOf('get_playback_stats_overview')).toHaveLength(2)
     })
 
+    it('announces each recorded listen, but not the one a song asks to settle itself', async () => {
+      router.on('get_track_playback_stat', () => null)
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:3'))
+      vi.advanceTimersByTime(5_000)
+      await stats.trackTotal(track('netease:3'))
+      expect(sessions).toHaveLength(1)
+      expect(stats.recorded).toBe(0)
+
+      vi.advanceTimersByTime(5_000)
+      player.nativeTrackEndCount++
+      await flushPromises()
+      expect(stats.recorded).toBe(1)
+    })
+
     // 暂停时刷新统计页：之后没有新的收听来触发刷新，重发的那段入账后要自己更新
     it('shows the listening resent after a reload, keeping when it was settled', async () => {
       const resent = {
@@ -413,6 +429,7 @@ describe('playbackStats store', () => {
       vi.advanceTimersByTime(5_000)
       await update(state => { state.isPlaying = false })
       expect(router.callsOf('get_playback_stats_overview')).toHaveLength(1)
+      expect(stats.recorded).toBe(0)
       stopLive()
     })
 

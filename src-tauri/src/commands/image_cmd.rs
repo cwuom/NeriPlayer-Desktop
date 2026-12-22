@@ -1,10 +1,11 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::header::{ACCEPT, CONTENT_LENGTH, REFERER, USER_AGENT};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 use tauri::{AppHandle, State};
 use url::Url;
@@ -330,9 +331,10 @@ impl CoverDiskCache {
 
     fn store(&self, bytes: &[u8], mime_type: &'static str) -> AppResult<()> {
         std::fs::create_dir_all(&self.directory).map_err(|err| AppError::Other(err.to_string()))?;
-        prune_cover_cache(
+        reserve_cover_cache_space(
             &self.root,
-            self.max_cache_bytes.saturating_sub(bytes.len() as u64),
+            bytes.len() as u64 + COVER_MARKER_BYTES,
+            self.max_cache_bytes,
             &self.digest,
         );
 
@@ -459,9 +461,34 @@ fn atomic_write_cover_marker(path: &Path, marker: &str) -> io::Result<()> {
     temporary.persist(path).map(|_| ()).map_err(|err| err.error)
 }
 
-fn prune_cover_cache(root: &Path, max_cache_bytes: u64, keep_digest: &str) {
+/// 一份 .ready 标记最多这么大，和图片一起计入占用
+const COVER_MARKER_BYTES: u64 = 256;
+
+/// 各缓存目录占用的估算。每存一张封面都遍历整个目录的话，几千张时一次就要几十毫秒，
+/// 滚动列表会接连触发；只有估算未知或超限时才真正遍历一次
+static CACHE_USAGE: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// 缓存目录整体搬动后旧的估算不再可信，下次写入时重新统计
+pub fn forget_cover_cache_usage() {
+    CACHE_USAGE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
+fn reserve_cover_cache_space(root: &Path, incoming: u64, max_cache_bytes: u64, keep_digest: &str) {
+    let mut usage = CACHE_USAGE.lock().unwrap_or_else(PoisonError::into_inner);
+    let used = match usage.get(root) {
+        Some(used) if used.saturating_add(incoming) <= max_cache_bytes => *used,
+        _ => prune_cover_cache(root, max_cache_bytes.saturating_sub(incoming), keep_digest),
+    };
+    usage.insert(root.to_path_buf(), used.saturating_add(incoming));
+}
+
+/// 超过上限时从最久没用的删起，多腾出一成，免得满了以后每张新封面都要重新遍历。返回剩余字节
+fn prune_cover_cache(root: &Path, max_cache_bytes: u64, keep_digest: &str) -> u64 {
     if !root.exists() {
-        return;
+        return 0;
     }
 
     let mut groups: HashMap<String, Vec<(PathBuf, u64, std::time::SystemTime)>> = HashMap::new();
@@ -472,8 +499,9 @@ fn prune_cover_cache(root: &Path, max_cache_bytes: u64, keep_digest: &str) {
         .map(|(_, size, _)| *size)
         .sum::<u64>();
     if total <= max_cache_bytes {
-        return;
+        return total;
     }
+    let target = max_cache_bytes - max_cache_bytes / 10;
 
     // 最近使用（命中会刷新 .ready 的修改时间）的排在后面，最久未用的先删
     let mut ordered = groups.into_iter().collect::<Vec<_>>();
@@ -485,7 +513,7 @@ fn prune_cover_cache(root: &Path, max_cache_bytes: u64, keep_digest: &str) {
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
     });
     for (_, files) in ordered {
-        if total <= max_cache_bytes {
+        if total <= target {
             break;
         }
         for (path, size, _) in files {
@@ -494,12 +522,14 @@ fn prune_cover_cache(root: &Path, max_cache_bytes: u64, keep_digest: &str) {
             }
         }
     }
+    total
 }
 
 /// 启动时按封面上限裁剪一次（之前只有新封面写入时才会裁剪）
 pub fn prune_cover_cache_dir(media_cache_root: &Path) {
-    prune_cover_cache(
+    reserve_cover_cache_space(
         &media_cache_root.join(IMAGE_CACHE_DIRECTORY),
+        0,
         IMAGE_CACHE_MAX_BYTES,
         "",
     );
@@ -685,6 +715,41 @@ mod tests {
         super::prune_cover_cache(root.path(), 150, "");
         assert!(files[0].0.exists(), "recently used cover survives");
         assert!(!files[1].0.exists(), "least recently used cover is evicted");
+    }
+    fn cover_bytes_on_disk(root: &std::path::Path) -> u64 {
+        let mut groups = std::collections::HashMap::new();
+        super::collect_cover_cache_files(root, &mut groups, "");
+        groups.values().flatten().map(|(_, size, _)| *size).sum()
+    }
+
+    #[test]
+    fn stored_covers_stay_within_the_limit_without_rescanning_every_time() {
+        let root = tempfile::tempdir().unwrap();
+        let png = valid_png();
+        // 图片加标记约 300 字节，上限放得下十来张
+        let limit = 4_000;
+        for index in 0..60 {
+            let cache = CoverDiskCache::new(
+                root.path().to_path_buf(),
+                &format!("https://i0.hdslb.com/{index}.png"),
+                limit,
+            );
+            cache.publish(&png, "image/png").unwrap();
+            assert!(cache.read().is_some(), "cover {index} was just stored");
+        }
+        let on_disk = cover_bytes_on_disk(root.path());
+        assert!(on_disk <= limit, "{on_disk} bytes on disk");
+        assert!(on_disk > limit / 2, "only {on_disk} bytes were kept");
+
+        // 估算没到上限时不遍历：外部放进来的旧文件要等下一次遍历才处理
+        let quiet = tempfile::tempdir().unwrap();
+        super::reserve_cover_cache_space(quiet.path(), 10, 1_000, "");
+        let stray = quiet.path().join(format!("{}.x.image", "c".repeat(64)));
+        std::fs::write(&stray, vec![0; 5_000]).unwrap();
+        super::reserve_cover_cache_space(quiet.path(), 10, 1_000, "");
+        assert!(stray.exists());
+        super::reserve_cover_cache_space(quiet.path(), 990, 1_000, "");
+        assert!(!stray.exists());
     }
     use base64::{engine::general_purpose::STANDARD, Engine};
 

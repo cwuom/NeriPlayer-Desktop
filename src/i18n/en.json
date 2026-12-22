@@ -1871,6 +1871,7 @@
     "export_config_success": "PC settings exported",
     "export_config_failed": "PC settings export failed",
     "import_config_success": "Settings imported",
+    "import_config_sync_unsaved": "Settings imported, but the {services} sync connection could not be saved. The previous one is still in use",
     "import_config_failed": "PC settings import failed",
     "export_config_warning_title": "This file contains sensitive information",
     "export_config_warning_desc": "Including login state adds platform cookies, sync tokens, and passwords that can transfer account access. Use encryption, store the backup safely, and do not share it.",

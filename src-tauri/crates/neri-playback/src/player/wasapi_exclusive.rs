@@ -79,9 +79,10 @@ pub struct ExclusiveStreamError {
 
 impl PendingExclusiveStream {
     /// 按 sample_rates 的顺序协商，用第一个设备接受的采样率；endpoint 为 None 时用
-    /// 系统默认输出，名字与 cpal 的设备名（友好名称）一致
+    /// 系统默认输出，名字与 cpal 的设备名（友好名称）一致；有几台同名时 prefer_default 决定先认默认那台
     pub fn open(
         endpoint: Option<String>,
+        prefer_default: bool,
         sample_rates: Vec<u32>,
         channels: u16,
     ) -> Result<Self, String> {
@@ -89,7 +90,16 @@ impl PendingExclusiveStream {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
             .name("wasapi-exclusive".into())
-            .spawn(move || run(endpoint, sample_rates, channels, command_rx, ready_tx))
+            .spawn(move || {
+                run(
+                    endpoint,
+                    prefer_default,
+                    sample_rates,
+                    channels,
+                    command_rx,
+                    ready_tx,
+                )
+            })
             .map_err(|error| format!("Could not start exclusive output thread: {error}"))?;
         match ready_rx.recv_timeout(INIT_TIMEOUT) {
             Ok(Ok((sample_rate, format))) => Ok(Self {
@@ -190,6 +200,7 @@ struct Opened {
 
 fn run(
     endpoint: Option<String>,
+    prefer_default: bool,
     sample_rates: Vec<u32>,
     channels: u16,
     commands: mpsc::Receiver<Command>,
@@ -200,7 +211,9 @@ fn run(
         return;
     }
     let _com = ComGuard;
-    let opened = match unsafe { open_client(endpoint.as_deref(), &sample_rates, channels) } {
+    let opened = match unsafe {
+        open_client(endpoint.as_deref(), prefer_default, &sample_rates, channels)
+    } {
         Ok(opened) => opened,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -357,10 +370,11 @@ unsafe fn prefill_silence(opened: &Opened) -> Result<(), String> {
 
 unsafe fn open_client(
     endpoint: Option<&str>,
+    prefer_default: bool,
     sample_rates: &[u32],
     channels: u16,
 ) -> Result<Opened, String> {
-    let device = find_device(endpoint)?;
+    let device = find_device(endpoint, prefer_default)?;
     let mut last_error = String::from("No exclusive format accepted by the device");
     for (index, &sample_rate) in sample_rates.iter().enumerate() {
         match open_at_rate(&device, sample_rate, channels) {
@@ -509,15 +523,23 @@ fn wave_format(format: ExclusiveFormat, sample_rate: u32, channels: u16) -> WAVE
     }
 }
 
-unsafe fn find_device(endpoint: Option<&str>) -> Result<IMMDevice, String> {
+unsafe fn find_device(endpoint: Option<&str>, prefer_default: bool) -> Result<IMMDevice, String> {
     let enumerator: IMMDeviceEnumerator =
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .map_err(|error| format!("Could not create device enumerator: {error}"))?;
+    let default = enumerator
+        .GetDefaultAudioEndpoint(eRender, eConsole)
+        .map_err(|error| format!("No default audio output device: {error}"));
     let Some(name) = endpoint else {
-        return enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
-            .map_err(|error| format!("No default audio output device: {error}"));
+        return default;
     };
+    // 友好名称可以重复（同型号的两台设备、同一声卡的两个口）：跟随系统默认时先认默认端点，
+    // 否则切到独占后会从另一台设备出声；用户点名选的和共享输出一样取同名的第一个
+    if let Ok(device) = default {
+        if prefer_default && friendly_name(&device).as_deref() == Some(name) {
+            return Ok(device);
+        }
+    }
     let collection = enumerator
         .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
         .map_err(|error| format!("Could not list audio endpoints: {error}"))?;

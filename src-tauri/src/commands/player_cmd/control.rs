@@ -151,11 +151,11 @@ pub async fn seek(
     request_generation: u64,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let receiver = state
+    let request = state
         .player
         .lock()
         .request_seek(position_ms, request_generation)?;
-    tokio::task::spawn_blocking(move || wait_for_seek_result(receiver))
+    tokio::task::spawn_blocking(move || wait_for_seek_result(&request))
         .await
         .map_err(|error| AppError::Other(error.to_string()))?
 }

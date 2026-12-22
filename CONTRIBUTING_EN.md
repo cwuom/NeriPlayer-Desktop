@@ -113,6 +113,9 @@ Protect these flows when making changes:
   and must not be removed as ordinary cache.
 - **Platform APIs**: preserve platform-specific requests, signatures, authentication, and client selection.
   Mock tests do not establish real login, search, or stream availability.
+- **Old system WebKit**: on macOS the interface runs in the system WebKit, which on 10.15 is only Safari 13.
+  `tools/vite/oldWebKit.ts` handles syntax and `color-mix` at build time, and `public/webkit-compat.js` fills in missing APIs.
+  `webviewSyntax.test.ts` rejects newer APIs used directly in the sources; add a replacement under `src/utils/compat/` instead.
 - **Lyrics and UI**: preserve matches, translation / romanization, word timing, offsets, seeking,
   and window lifecycles. Reuse menu, shortcut, animation, cover-cache, and event cleanup patterns.
 - **Audio and system integration**: preserve decoder fallback, output devices, DSP parameters,

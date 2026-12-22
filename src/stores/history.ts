@@ -16,6 +16,7 @@ import {
   type BiliVideoInfo,
 } from '@/modules/playback/biliVideoParts'
 import { normalizeCoverUrlForDisplay } from '@/utils/bilibiliCoverCache'
+import { int64ToDecimal } from '@/utils/compat/decimalId'
 import { asArray, asRecord, asString, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 
@@ -157,8 +158,8 @@ async function stableSyncId(value: string): Promise<string> {
     'SHA-256',
     new TextEncoder().encode(value),
   )
-  const signed = new DataView(digest).getBigInt64(0)
-  return String(signed === 0n ? 1n : signed)
+  const signed = int64ToDecimal(new Uint8Array(digest))
+  return signed === '0' ? '1' : signed
 }
 
 type HistorySyncIdentity = { songId: string; album: string; mediaUri: string; albumAliases?: string[] }

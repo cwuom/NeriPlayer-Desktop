@@ -30,7 +30,6 @@ let requestToken = 0
 async function load() {
   const track = player.currentTrack
   const token = ++requestToken
-  mood.value = null
   // 读取通常只要几毫秒，切歌时不清空，免得面板先塌一下再撑开
   if (!stat.value) status.value = 'loading'
   try {
@@ -58,7 +57,12 @@ async function loadMood(identityKey: string, token: number) {
   }
 }
 
-watch(() => player.currentTrack && `${player.currentTrack.source}:${player.currentTrack.id}`, () => { void load() }, { immediate: true })
+watch(() => player.currentTrack && `${player.currentTrack.source}:${player.currentTrack.id}`, () => {
+  mood.value = null
+  void load()
+}, { immediate: true })
+// 第一次听的歌切过来时还没有记录，要等这一段收听入库才有
+watch(() => stats.recorded, () => { void load() })
 onBeforeUnmount(() => { requestToken += 1 })
 
 const moodSources = computed(() => {

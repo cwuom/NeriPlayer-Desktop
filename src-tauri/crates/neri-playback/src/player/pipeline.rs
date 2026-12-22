@@ -387,8 +387,7 @@ pub(super) fn rebuild_after_failed_seek(
                     );
                 }
             } else {
-                // 新会话的 paused 初始为 false 且输出流建好即在跑：
-                // 暂停态下必须显式暂停，否则「UI 显示暂停但已出声」
+                // 新会话还没放行，不会出声；这里停掉已经在回调的输出流
                 restored.pause();
             }
             Some(restored)
@@ -533,7 +532,9 @@ pub(super) fn prepare_session(
         ring: Arc::new(PcmRing::new(capacity_samples)),
         channels,
         sample_rate,
-        paused: AtomicBool::new(false),
+        // cpal 的流建好就开始回调，会话提交前（尤其暂停态的 seek、重建）不能出声也不能走时钟；
+        // 由 PlaybackSession::play 放行
+        paused: AtomicBool::new(true),
         buffering: AtomicBool::new(true),
         finished: AtomicBool::new(false),
         cancelled: Arc::clone(&session_cancelled),
@@ -744,9 +745,7 @@ impl Drop for DecodeFinished {
         if thread::panicking() {
             log::error!(target: "cpal-output", "decode worker panicked, ending the stream here");
         }
-        self.0.finished.store(true, Ordering::Release);
-        self.0.update_buffering_state();
-        self.0.wake.notify_all();
+        self.0.finish();
     }
 }
 

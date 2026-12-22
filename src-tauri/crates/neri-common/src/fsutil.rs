@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
@@ -17,6 +18,41 @@ fn temp_path_for(path: &Path) -> PathBuf {
         .unwrap_or_else(|| std::ffi::OsString::from("file"));
     name.push(".tmp-write");
     path.with_file_name(name)
+}
+
+const RENAME_RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_millis(10),
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+];
+
+/// 杀毒、索引和同步盘会短暂打开刚写完的文件，Windows 上这时替换会报拒绝访问或共享冲突
+fn is_file_briefly_held(error: &std::io::Error) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        )
+}
+
+/// 只在 `transient` 认定的错误上重试，其余错误立即返回
+fn retry_while(
+    transient: impl Fn(&std::io::Error) -> bool,
+    delays: &[Duration],
+    mut operation: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    for delay in delays {
+        match operation() {
+            Err(error) if transient(&error) => std::thread::sleep(*delay),
+            result => return result,
+        }
+    }
+    operation()
 }
 
 fn write_temp_then_rename(path: &Path, contents: &[u8], mode: Option<u32>) -> std::io::Result<()> {
@@ -41,8 +77,9 @@ fn write_temp_then_rename(path: &Path, contents: &[u8], mode: Option<u32>) -> st
         // fsync 确保 rename 之前数据已持久化，否则掉电可能出现"新文件名旧内容为空"
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        retry_while(is_file_briefly_held, &RENAME_RETRY_DELAYS, || {
+            std::fs::rename(&tmp, path)
+        })
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -282,6 +319,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(result.is_err());
         assert_eq!(kept.unwrap(), "original");
+    }
+
+    #[test]
+    fn only_briefly_held_files_are_retried_and_the_attempts_are_bounded() {
+        let busy = || std::io::Error::from_raw_os_error(32);
+        let is_busy = |error: &std::io::Error| error.raw_os_error() == Some(32);
+        let delays = [Duration::ZERO; 3];
+
+        let mut attempts = 0;
+        let recovered = retry_while(is_busy, &delays, || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(busy())
+            } else {
+                Ok(())
+            }
+        });
+        assert!(recovered.is_ok());
+        assert_eq!(attempts, 3);
+
+        let mut attempts = 0;
+        let held = retry_while(is_busy, &delays, || {
+            attempts += 1;
+            Err(busy())
+        });
+        assert_eq!(held.unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(attempts, 4);
+
+        let mut attempts = 0;
+        let failed = retry_while(is_busy, &delays, || {
+            attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        assert_eq!(failed.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1);
+    }
+
+    /// 回归：杀毒软件扫描刚写好的文件时，替换失败会让这次设置保存直接丢掉
+    #[cfg(windows)]
+    #[test]
+    fn atomic_write_waits_for_a_file_that_is_briefly_held() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, b"old").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(held);
+        });
+        atomic_write(&path, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
     }
 
     #[test]

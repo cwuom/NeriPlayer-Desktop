@@ -422,7 +422,8 @@ pub(crate) fn read_tagged_file(path: &Path) -> AppResult<lofty::file::TaggedFile
     use lofty::probe::Probe;
 
     let read = || Probe::open(path)?.guess_file_type()?.read();
-    match read() {
+    contain_panic(path, || {
+        match read() {
         Ok(tagged) => Ok(tagged),
         Err(error) if is_ape_tag_error(&error) => read_ignoring_ape_tags(path).map_err(|fallback| {
             log::warn!(target: "scanner", "APE tag fallback failed for {}: {fallback}", path.display());
@@ -430,6 +431,17 @@ pub(crate) fn read_tagged_file(path: &Path) -> AppResult<lofty::file::TaggedFile
         }),
         Err(error) => Err(neri_common::error::AppError::Metadata(error.to_string())),
     }
+    })
+}
+
+/// lofty 遇到个别损坏的文件会 panic（如声道数为 0 的 Opus）；只算这一个文件读不出来，不能带走整次扫描
+fn contain_panic<T>(path: &Path, read: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
+        log::warn!(target: "scanner", "tag parser panicked on {}", path.display());
+        Err(neri_common::error::AppError::Metadata(
+            "tag parser failed on a malformed file".into(),
+        ))
+    })
 }
 
 fn read_track_info(
@@ -1061,6 +1073,60 @@ mod tests {
         assert_eq!(track.added_at, 123);
         let cover = cover.canonicalize().unwrap();
         assert_eq!(track.cover_url.as_deref(), Some(cover.to_str().unwrap()));
+    }
+
+    /// 回归：lofty 解析声道数为 0 的 Opus 会 panic，整个曲库扫描随之中断且再也扫不了
+    #[test]
+    fn a_file_that_crashes_the_tag_parser_is_skipped_and_the_rest_still_scan() {
+        fn ogg_page(header_type: u8, sequence: u32, packet: &[u8]) -> Vec<u8> {
+            let mut page = b"OggS\0".to_vec();
+            page.push(header_type);
+            page.extend(0_u64.to_le_bytes());
+            page.extend(7_u32.to_le_bytes());
+            page.extend(sequence.to_le_bytes());
+            page.extend(0_u32.to_le_bytes());
+            page.extend([1, packet.len() as u8]);
+            page.extend(packet);
+            page
+        }
+        let mut head = b"OpusHead\x01\0".to_vec();
+        head.extend([0x38, 0x01, 0x80, 0xbb, 0, 0, 0, 0, 0]);
+        let mut tags = b"OpusTags".to_vec();
+        tags.extend(4_u32.to_le_bytes());
+        tags.extend(b"test");
+        tags.extend(0_u32.to_le_bytes());
+        let mut opus = ogg_page(2, 0, &head);
+        opus.extend(ogg_page(0, 1, &tags));
+        opus.extend(ogg_page(4, 2, &[0; 16]));
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("broken.opus"), opus).unwrap();
+        std::fs::write(
+            root.path().join("good.aac"),
+            include_bytes!("../../../neri-playback/src/fixtures/hls-silence.aac"),
+        )
+        .unwrap();
+        assert!(
+            std::panic::catch_unwind(|| {
+                use lofty::file::AudioFile;
+                let file = &mut std::fs::File::open(root.path().join("broken.opus")).unwrap();
+                lofty::ogg::OpusFile::read_from(file, lofty::config::ParseOptions::new()).is_ok()
+            })
+            .is_err(),
+            "the fixture must still trip the parser, otherwise this test proves nothing"
+        );
+
+        let result = super::scan_directory_with_control(
+            root.path().to_str().unwrap(),
+            None,
+            &std::sync::atomic::AtomicBool::new(false),
+            |_, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(result.tracks.len(), 1);
+        assert!(result.tracks[0].url.ends_with("good.aac"));
+        assert_eq!(result.skipped.len(), 1);
+        assert!(result.skipped[0].path.ends_with("broken.opus"));
     }
 
     #[test]

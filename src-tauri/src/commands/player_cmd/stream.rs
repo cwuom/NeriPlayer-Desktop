@@ -129,7 +129,8 @@ pub(super) async fn download_url_bytes(
         bytes.len(),
         start.elapsed().as_millis()
     );
-    Ok(bytes.to_vec())
+    // 沿用下载时的那块内存；整曲可达上百 MB，不再复制一份
+    Ok(bytes.into())
 }
 
 /// 回收系统临时目录中遗留的 neri-playback-*.audio 孤儿文件（SR-09）

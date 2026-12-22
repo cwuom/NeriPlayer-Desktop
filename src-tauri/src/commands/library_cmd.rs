@@ -570,12 +570,15 @@ pub async fn record_lyric_override(track: TrackInfo) -> AppResult<()> {
 pub async fn update_playlist_track(
     app: AppHandle,
     playlist_id: Option<PlaylistId>,
-    track: TrackInfo,
+    track: serde_json::Value,
 ) -> AppResult<usize> {
     let playlist_id = playlist_id.map(PlaylistId::into_i64).transpose()?;
+    // 载荷要留着原文：解析后就分不清哪些项没带、哪些是有意清空的
+    let payload = track["sync_payload"].as_object().cloned();
+    let track: TrackInfo = serde_json::from_value(track)?;
     let now = chrono::Utc::now().timestamp_millis().max(1) as u64;
     let updated = playlist_member::update_members(playlist_id, &track, now, |existing| {
-        updated_playlist_track(existing, &track)
+        updated_playlist_track(existing, &track, payload.as_ref())
     })?;
     if updated > 0 {
         let _ = app.emit("playlists-changed", ());
@@ -583,25 +586,42 @@ pub async fn update_playlist_track(
     Ok(updated)
 }
 
-/// 保留歌单内加入时间与 playlist_key，只覆盖展示字段与 sync_payload
-fn updated_playlist_track(existing: &TrackInfo, track: &TrackInfo) -> TrackInfo {
-    let mut updated = track.clone();
-    updated.added_at = existing.added_at;
+/// 编辑不会换歌：id、专辑、加入时间和 playlist_key 保持不变，只覆盖展示字段与 sync_payload
+fn updated_playlist_track(
+    existing: &TrackInfo,
+    track: &TrackInfo,
+    payload: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> AppResult<TrackInfo> {
+    let mut updated = TrackInfo {
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        cover_url: track.cover_url.clone(),
+        duration_ms: track.duration_ms,
+        url: track.url.clone(),
+        ..existing.clone()
+    };
     if updated.playlist_key.is_none() {
-        updated.playlist_key = existing
-            .playlist_key
-            .clone()
-            .or_else(|| Some(playlist_track_key(&updated)));
+        updated.playlist_key = Some(playlist_track_key(existing));
     }
-    // 确保上传载荷使用 CURRENT metadata version (对齐 Android fromSongItem)
-    // 注意: 此处不能调用 normalized_for_sync, 它会把有意清空的 "" 歌词剥成 None,
-    // 本地会丢失 CLEARED 语义并在下次播放时重新在线拉取
-    if let Some(payload) = updated.sync_payload.as_mut() {
-        payload.sync_metadata_version = payload
-            .sync_metadata_version
-            .max(neri_model::sync::models::CURRENT_SYNC_METADATA_VERSION);
+    let Some(payload) = payload else {
+        return Ok(updated);
+    };
+    let song = manager::edited_sync_payload(existing, payload)?;
+    // 界面没带上的自定义名字和封面仍在载荷里，显示的内容要和它一致
+    let kept = |field: &str, value: &Option<String>| {
+        value.clone().filter(|_| !payload.contains_key(field))
+    };
+    if let Some(name) = kept("customName", &song.custom_name) {
+        updated.title = name;
     }
-    updated
+    if let Some(artist) = kept("customArtist", &song.custom_artist) {
+        updated.artist = artist;
+    }
+    if let Some(cover) = kept("customCoverUrl", &song.custom_cover_url) {
+        updated.cover_url = Some(cover);
+    }
+    updated.sync_payload = Some(song);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -834,6 +854,61 @@ mod tests {
             ["a", "b"],
             "list order is kept and repeats are dropped"
         );
+    }
+
+    #[test]
+    fn an_offset_edit_leaves_the_names_the_playlist_shows() {
+        let online = |title: &str| TrackInfo {
+            title: title.into(),
+            source: TrackSource::Netease,
+            ..track("netease:1", "Album", None)
+        };
+        let payload = |value: serde_json::Value| value.as_object().cloned().unwrap();
+        let mut stored = online("Mine");
+        stored.added_at = 5;
+        stored.sync_payload = serde_json::from_value(
+            serde_json::json!({ "id": 1, "name": "Song", "customName": "Mine" }),
+        )
+        .unwrap();
+        let played = online("Song");
+
+        let offset = payload(serde_json::json!({ "userLyricOffsetMs": 500 }));
+        let updated = updated_playlist_track(&stored, &played, Some(&offset)).unwrap();
+        assert_eq!((updated.title.as_str(), updated.added_at), ("Mine", 5));
+        let song = updated.sync_payload.unwrap();
+        assert_eq!(
+            (song.name.as_str(), song.user_lyric_offset_ms),
+            ("Song", 500)
+        );
+
+        let rename = payload(serde_json::json!({ "customName": "New" }));
+        let updated = updated_playlist_track(&stored, &online("New"), Some(&rename)).unwrap();
+        assert_eq!(updated.title, "New");
+
+        // 在编辑页清空名字：界面仍带着原来的自定义名字，显示的以界面为准
+        let blank = payload(serde_json::json!({ "customName": "Mine" }));
+        let updated = updated_playlist_track(&stored, &online(""), Some(&blank)).unwrap();
+        assert_eq!(updated.title, "");
+
+        // 完整载荷里没有自定义名字，就是已经改回原名
+        let restored = payload(serde_json::json!({ "id": 1, "name": "Song", "addedAt": 5 }));
+        let updated = updated_playlist_track(&stored, &played, Some(&restored)).unwrap();
+        assert_eq!(updated.title, "Song");
+    }
+
+    /// 收藏的是整集，播放时补上了当前分 P 的 cid，曲目 id 不变
+    #[test]
+    fn editing_while_a_part_plays_leaves_the_whole_video_as_it_was() {
+        let video = |album: &str| TrackInfo {
+            source: TrackSource::Bilibili,
+            ..track("bilibili:BV1", album, None)
+        };
+        let whole = video("");
+        let offset = serde_json::json!({ "userLyricOffsetMs": 500 });
+        let updated =
+            updated_playlist_track(&whole, &video("Bilibili|2|BV1"), offset.as_object()).unwrap();
+        assert_eq!(playlist_track_key(&updated), playlist_track_key(&whole));
+        assert_eq!(updated.sync_payload.unwrap().user_lyric_offset_ms, 500);
     }
 
     #[test]

@@ -324,6 +324,7 @@ pub(super) fn plan_output(profile: &OutputDeviceProfile, source_rate: u32) -> Ou
         // 默认设备也按名字找：名字就是 cpal 取的端点友好名称，与当前默认端点一致
         match PendingExclusiveStream::open(
             Some(profile.name.clone()),
+            profile.follows_default,
             exclusive_sample_rates(source_rate, mix_rate),
             profile.config.channels,
         ) {
@@ -695,11 +696,14 @@ pub(super) fn render_output<T>(
         shared.sample_rate,
         shared.finished.load(Ordering::Acquire),
     );
+    let silence = T::from_sample(0.0);
+    // 直接写静音，不交给 render_music：它会再读一次 paused，恰好在两次之间放行的话会绕过下面的起播闸门
     if shared.paused.load(Ordering::Acquire) {
-        render_music(shared, output, chain, counters);
+        output.fill(silence);
+        chain.applied_gain = None;
+        counters.record_callback(0, 0, false, 0);
         return;
     }
-    let silence = T::from_sample(0.0);
     let frames = output.len() / channels;
     // 定时起播：闸门放行前只写静音，时钟不走，首个音乐样本落在计划的那一帧
     let prefix =

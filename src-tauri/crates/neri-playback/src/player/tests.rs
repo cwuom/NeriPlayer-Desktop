@@ -2934,3 +2934,66 @@ fn a_lost_output_of_a_superseded_track_is_dropped() {
     assert!(current.is_none());
     assert!(shared.cancelled.load(Ordering::Acquire));
 }
+
+/// 换设备失败、原设备也恢复不了：空壳会话要丢掉并上报，否则界面显示播放中却一直没有声音
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[test]
+fn a_session_left_without_any_output_is_dropped_and_reported() {
+    let released_session = |generation| super::PlaybackSession {
+        source: AudioSource::Bytes(Arc::from(Vec::new()), 0),
+        stream: super::OutputStream::Released,
+        output_id: super::next_output_id(),
+        output_format: super::OutputFormatInfo::shared(48_000, 1, cpal::SampleFormat::F32, false),
+        shared: render_test_shared(1, 8),
+        worker: None,
+        duration_ms: 1_000,
+        audio_info: Default::default(),
+        playback_generation: generation,
+    };
+    let lost = super::OutputSessionLostSignal::default();
+    let playback_generation = AtomicU64::new(7);
+
+    let mut current = Some(released_session(7));
+    super::drop_released_session(&mut current, &playback_generation, &lost);
+    assert!(current.is_none());
+    assert_eq!(lost.lock().unwrap().take(), Some(7));
+
+    // 新的播放请求已经发出：旧会话照样丢掉，但不再上报
+    let mut current = Some(released_session(6));
+    super::drop_released_session(&mut current, &playback_generation, &lost);
+    assert!(current.is_none());
+    assert_eq!(*lost.lock().unwrap(), None);
+}
+
+/// 解码线程恰好在欠载判断与置位之间结束时，最后一次更新已经过去，不能停在缓冲里等不会再来的数据
+#[test]
+fn decoding_that_ends_while_an_underrun_is_recorded_does_not_stall_the_track() {
+    let shared = render_test_shared(1, 8);
+    shared.buffer_target_frames.store(1_000, Ordering::Release);
+    // 输出回调已经看过 finished == false，轮到它置位之前解码线程先结束了
+    shared.finish();
+    shared.enter_buffering();
+    assert!(!shared.buffering.load(Ordering::Acquire));
+
+    // 没结束时照常进入缓冲，等数据攒够
+    shared.finished.store(false, Ordering::Release);
+    shared.enter_buffering();
+    assert!(shared.buffering.load(Ordering::Acquire));
+}
+
+/// seek 等不到结果时必须把它作废，否则音频线程一直卡在读取里，后面的暂停、切歌都不生效
+#[test]
+fn a_seek_that_times_out_is_cancelled() {
+    let (mut player, _commands) = player_without_output(8);
+    let request = player.request_seek(60, 8).unwrap();
+    assert!(request.token.is_current());
+    let error = super::wait_for_seek_within(&request, Duration::from_millis(10)).unwrap_err();
+    assert!(error.to_string().contains("timeout"), "{error}");
+    assert!(!request.token.is_current(), "读取要能立刻中断");
+
+    // 已经有更新的 seek 时只放弃自己，不影响新的
+    let older = player.request_seek(70, 8).unwrap();
+    let newer = player.request_seek(80, 8).unwrap();
+    assert!(super::wait_for_seek_within(&older, Duration::from_millis(10)).is_err());
+    assert!(newer.token.is_current());
+}

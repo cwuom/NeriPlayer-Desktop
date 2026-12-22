@@ -304,10 +304,58 @@ pub(crate) async fn resolve_presentation(
     Some((presentation, cover_path))
 }
 
+/// 房间封面只增不减：离开房间时把最旧的删到上限以内。
+/// 刚用过的留着，播放历史里还可能引用它们
+pub(crate) fn trim_covers(dir: &Path, limit: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut covers: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "img"))
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
+            Some((meta.modified().ok()?, meta.len(), entry.path()))
+        })
+        .collect();
+    covers.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+    let mut kept = 0u64;
+    for (_, size, path) in covers {
+        kept = kept.saturating_add(size);
+        if kept > limit {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{file_mime, hex, PublishedSource};
+    use super::{file_mime, hex, trim_covers, PublishedSource};
     use std::path::Path;
+
+    #[test]
+    fn room_covers_are_trimmed_from_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, name) in ["old.img", "new.img", "notes.txt"].iter().enumerate() {
+            let path = dir.path().join(name);
+            std::fs::write(&path, [0u8; 100]).unwrap();
+            let modified = std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_000 * (index as u64 + 1));
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        trim_covers(dir.path(), 200);
+        assert!(dir.path().join("old.img").exists());
+        trim_covers(dir.path(), 150);
+        assert!(!dir.path().join("old.img").exists());
+        assert!(dir.path().join("new.img").exists());
+        assert!(dir.path().join("notes.txt").exists());
+        trim_covers(&dir.path().join("missing"), 0);
+    }
 
     #[test]
     fn local_files_get_audio_mime_from_extension() {

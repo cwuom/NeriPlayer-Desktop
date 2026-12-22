@@ -156,6 +156,7 @@ async function copyBuildValue(value: string | undefined | null) {
   }
 }
 
+let disposed = false
 onMounted(async () => {
   try {
     const info = await invoke<{
@@ -176,10 +177,12 @@ onMounted(async () => {
   } catch { /* 忽略 */ }
   await loadDebugCookieStorageStatus()
   await refreshCrashes()
-  startRuntimeSampling()
+  // 等待构建信息期间页面可能已经离开，再启动就没有人来停它了
+  if (!disposed) startRuntimeSampling()
 })
 
 onUnmounted(() => {
+  disposed = true
   if (crashRefreshTimer) window.clearTimeout(crashRefreshTimer)
   stopRuntimeSampling()
 })

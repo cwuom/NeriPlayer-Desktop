@@ -44,6 +44,7 @@ type PersistedPlayerState = PersistedPlaybackQueue<TrackInfo> & {
 
 export interface PlayerPersistenceContext extends PlayerCoreState {
   currentRenderedPosition: () => number
+  selectedTrackPosition: () => number
   setRenderedPosition: (position: number, durationOverride?: number) => number
   rebuildShuffleBag: () => void
   /** 恢复出的播放上下文还没装进后端，首次播放需要重新加载 */
@@ -54,7 +55,7 @@ export interface PlayerPersistenceContext extends PlayerCoreState {
 export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
   const {
     queue, queueIndex, currentTrack, volume, repeatMode, shuffleEnabled, durationMs, positionMs,
-    hasPlaybackSession, currentRenderedPosition, setRenderedPosition, rebuildShuffleBag, markNeedsReload,
+    hasPlaybackSession, queueSelectionNeedsPlayback, currentRenderedPosition, selectedTrackPosition, setRenderedPosition, rebuildShuffleBag, markNeedsReload,
   } = ctx
 
   // 状态持久化函数
@@ -62,7 +63,7 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
     const settings = useSettingsStore()
     const session = lanTakeover()?.persistedSession() ?? {
       tracks: queue.value, index: queueIndex.value, current: currentTrack.value,
-      positionMs: currentRenderedPosition(), repeat: repeatMode.value, shuffle: shuffleEnabled.value,
+      positionMs: selectedTrackPosition(), repeat: repeatMode.value, shuffle: shuffleEnabled.value,
     }
     const persistedQueue = buildPersistedPlaybackQueue(
       session.tracks,
@@ -258,7 +259,7 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
 
   /** 长音频进度写进播放历史，随同步在其它设备续播（对齐 Android PlaybackProgressOwner） */
   function persistLongFormProgress(track: TrackInfo | null, trackPositionMs: number) {
-    if (!track) return
+    if (!track || queueSelectionNeedsPlayback.value) return
     const settings = useSettingsStore()
     const trackDurationMs = Math.max(track.durationMs || 0, currentTrack.value === track ? durationMs.value : 0)
     const remembered = longFormPositionForPersistence(settings.rememberLongFormProgress, trackDurationMs, trackPositionMs)

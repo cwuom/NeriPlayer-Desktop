@@ -8,12 +8,12 @@ import NowPlayingPlaybackStats from '../sheet/NowPlayingPlaybackStats.vue'
 const mocks = vi.hoisted(() => ({
   player: { currentTrack: null as { id: string; source: string } | null },
   settings: { trackMoodEnabled: true, trackInsightSource: 'netease' },
-  trackTotal: vi.fn(),
+  stats: { recorded: 0, trackTotal: vi.fn() },
   fetchTrackMoods: vi.fn(),
 }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.player }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => mocks.settings }))
-vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => ({ trackTotal: mocks.trackTotal }) }))
+vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => mocks.stats }))
 vi.mock('@/modules/insight/trackMoodApi', () => ({ fetchTrackMoods: mocks.fetchTrackMoods }))
 vi.mock('@/components/now-playing/sheetContext', () => ({ useNowPlayingSheetContext: () => ({ goBackToMain: vi.fn() }) }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn() {} }) }))
@@ -25,7 +25,10 @@ let app: App | null = null
 beforeEach(() => {
   mocks.player = reactive({ currentTrack: { id: 'a', source: 'netease' } })
   mocks.settings.trackMoodEnabled = true
-  mocks.trackTotal.mockReset().mockImplementation(async (track: { id: string }) => stat(track.id, 12))
+  mocks.stats = reactive({
+    recorded: 0,
+    trackTotal: vi.fn().mockImplementation(async (track: { id: string }) => stat(track.id, 12)),
+  })
   mocks.fetchTrackMoods.mockReset().mockImplementation(async ([key]: string[]) => ({ [key!]: mood }))
 })
 afterEach(() => {
@@ -60,7 +63,7 @@ describe('NowPlayingPlaybackStats', () => {
 
   it('follows the playing song and drops a slow answer for the previous one', async () => {
     let answerA!: (value: unknown) => void
-    mocks.trackTotal.mockImplementationOnce(() => new Promise(resolve => { answerA = resolve }))
+    mocks.stats.trackTotal.mockImplementationOnce(() => new Promise(resolve => { answerA = resolve }))
     const text = await mount()
     mocks.player.currentTrack = { id: 'b', source: 'netease' }
     await settle()
@@ -71,18 +74,28 @@ describe('NowPlayingPlaybackStats', () => {
   })
 
   it('says so when the song has no record, and lets a failed read be retried', async () => {
-    mocks.trackTotal.mockResolvedValueOnce(null)
+    mocks.stats.trackTotal.mockResolvedValueOnce(null)
     const text = await mount()
     expect(text()).toContain(en.stats.empty)
     expect(mocks.fetchTrackMoods).not.toHaveBeenCalled()
 
-    mocks.trackTotal.mockRejectedValueOnce(new Error('ipc down'))
+    mocks.stats.trackTotal.mockRejectedValueOnce(new Error('ipc down'))
     mocks.player.currentTrack = { id: 'b', source: 'netease' }
     await settle()
     expect(text()).toContain(en.player.load_failed)
     document.querySelector<HTMLButtonElement>('.np-more-text-btn')!.click()
     await settle()
     expect(text()).toContain('12')
+  })
+
+  it('fills in once the first listen of a song has been recorded', async () => {
+    mocks.stats.trackTotal.mockResolvedValueOnce(null)
+    const text = await mount()
+    expect(text()).toContain(en.stats.empty)
+    mocks.stats.recorded++
+    await settle()
+    expect(text()).not.toContain(en.stats.empty)
+    expect(text()).toMatch(/12.*Calm 70%/)
   })
 
   it('leaves the mood out when recognition is off or cannot be read', async () => {

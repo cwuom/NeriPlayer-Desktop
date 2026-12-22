@@ -147,6 +147,9 @@ The current scope:
 4. Sign in to NetEase, Bilibili, or YouTube in Settings as needed, or start by importing local music
 5. Adjust the output device, playback quality, download directory, lyrics, and shortcuts; configure sync separately if needed
 
+On macOS the interface is rendered by the system's own WebKit, which is updated together with macOS. Systems before macOS 13.3
+lack some newer styling features, so the interface uses approximate colors and simpler layouts there; features are unaffected.
+
 If NeriPlayer shows no window on Windows, or the window stays blank or black, see [Windows startup and graphics compatibility](#windows-startup-and-graphics-compatibility).
 
 Windows installers are currently unsigned. macOS packages use ad-hoc signing and are not notarized by Apple.

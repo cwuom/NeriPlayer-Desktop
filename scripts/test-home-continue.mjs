@@ -7,8 +7,10 @@ const transpile = async (path) => ts.transpileModule(await readFile(new URL(path
 }).outputText
 const toDataUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 const referenceUrl = toDataUrl(await transpile('../src/modules/library/biliPlaylistReference.ts'))
+const decimalIdUrl = toDataUrl(await transpile('../src/utils/compat/decimalId.ts'))
 const compiled = (await transpile('../src/modules/library/homeContinue.ts'))
   .replace(`from './biliPlaylistReference'`, `from '${referenceUrl}'`)
+  .replace(`from '@/utils/compat/decimalId'`, `from '${decimalIdUrl}'`)
 const { normalizeContinuePlaylists, continuePlaylistRoute } =
   await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
 

@@ -108,6 +108,9 @@ rustup component add clippy rustfmt
   设置、凭据、媒体与文件夹索引仍有独立存储边界，不能按普通缓存清除。
 - **平台 API**：保留各平台请求、签名、认证与客户端选择语义。
   mock 测试不能证明真实平台登录、搜索或取流可用。
+- **旧系统的 WebKit**：macOS 的界面由系统 WebKit 渲染，10.15 只有 Safari 13。语法和 `color-mix` 由
+  `tools/vite/oldWebKit.ts` 在构建时处理，缺少的接口由 `public/webkit-compat.js` 补上；
+  `webviewSyntax.test.ts` 会拦下源码里直接使用的较新接口，需要时在 `src/utils/compat/` 提供替代。
 - **歌词与界面**：保护匹配结果、翻译 / 罗马字、逐字时间、偏移、点击跳转和窗口生命周期。
   复用已有菜单、快捷键、动画、封面缓存和事件清理方式。
 - **音频与系统集成**：保留解码回退、输出设备、DSP 参数和实时回调约束。

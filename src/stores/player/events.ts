@@ -26,6 +26,8 @@ export interface PlayerEventsContext {
   lastCommandSequence: () => number
   /** 后端会话已丢失：下次继续时重新装载当前曲目 */
   markNeedsReload: () => void
+  /** 暂停中跳转后等着换地址重新装载：后端还停在跳转前的位置 */
+  isAwaitingFreshUrl: () => boolean
   /** 有 seek 还在等后端位置收敛 */
   hasPendingSeek: () => boolean
   /** seek 刚发出，后端还可能报告旧位置 */
@@ -53,7 +55,7 @@ export interface PlayerEventsContext {
 /** 后端播放事件与系统媒体键的监听（首次播放时才注册），以及原生曲终通知的去重 */
 export function createPlayerEvents(ctx: PlayerEventsContext) {
   const {
-    currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, markNeedsReload, hasPendingSeek,
+    currentTrack, currentStreamUrl, isPlaying, audioLevel, beatImpulse, isCurrentRequest, isLoadedRequest, lastCommandSequence, markNeedsReload, isAwaitingFreshUrl, hasPendingSeek,
     isWithinSeekGuard, isInterpolating, _startInterpolationLoop, shouldAcceptPositionAfterSeek,
     normalizePositionAfterPause, commitBackendPosition, maybeAutoSkipBiliVideoInterval, maybePersistProgress,
     recoverStalledPlayback, handleTrackEnded, resume, pause, togglePlayPause, next, previous, seekTo, adoptVolume,
@@ -126,7 +128,7 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
         return
       }
       // seek 后时间窗口内忽略旧位置事件
-      if (isWithinSeekGuard()) return
+      if (isWithinSeekGuard() || isAwaitingFreshUrl()) return
       if (!shouldAcceptPositionAfterSeek(e.payload.positionMs, e.payload.durationMs)) return
       const normalizedPositionMs = normalizePositionAfterPause(e.payload.positionMs)
       if (normalizedPositionMs === null) return

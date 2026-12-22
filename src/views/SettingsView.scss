@@ -409,6 +409,8 @@
 }
 
 .chip-row { flex-shrink: 0; }
+// 窗口窄时选项换行，不压住左边的文字、也不伸出卡片
+.setting-card > .chip-row { max-width: 60%; }
 .chip-wrap { margin-top: 8px; }
 
 @include primitives.chip;

@@ -146,6 +146,10 @@ pub fn has_lrc_line_timestamp(content: &str) -> bool {
     content.lines().any(|line| lrc_tag_regex().is_match(line))
 }
 
+/// 一行歌词可以挂任意多个时间戳，展开时每个都复制一份正文；构造出来的几百 KB 文件能展开成几个 GB。
+/// 正常歌词展开后也就几百 KB
+const MAX_EXPANDED_LRC_BYTES: usize = 16 * 1024 * 1024;
+
 /// 解析标准 LRC 格式
 pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
     // 循环消费行首标签可支持压缩多标签行（LY-8）
@@ -155,6 +159,7 @@ pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
     let word_tag =
         WORD_TAG_RE.get_or_init(|| Regex::new(r"<\d{1,2}:\d{2}(?:[.:]\d{2,3})?>").unwrap());
     let mut lines: Vec<LyricLine> = Vec::new();
+    let mut expanded_bytes = 0_usize;
 
     for line in content.lines() {
         // 逐个吃掉行首连续时间标签，收集全部时间戳（压缩 LRC `[a][b]text` 一行多时间）
@@ -182,6 +187,11 @@ pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
         let text = word_tag.replace_all(rest.trim(), "").trim().to_string();
         if text.is_empty() {
             continue;
+        }
+        expanded_bytes = expanded_bytes.saturating_add(text.len().saturating_mul(stamps.len()));
+        if expanded_bytes > MAX_EXPANDED_LRC_BYTES {
+            log::warn!(target: "lyrics", "LRC expands past {MAX_EXPANDED_LRC_BYTES} bytes, ignoring the rest");
+            break;
         }
         for start_ms in stamps {
             lines.push(LyricLine {
@@ -547,6 +557,22 @@ mod tests {
         assert!(lines.iter().all(|l| l.text == "chorus"));
         assert_eq!(lines[0].start_ms, 1000);
         assert_eq!(lines[1].start_ms, 5000);
+    }
+
+    /// 回归：每个时间戳各复制一份正文，几百 KB 的歌词能吃掉几个 GB 内存
+    #[test]
+    fn a_line_repeated_by_thousands_of_timestamps_cannot_exhaust_memory() {
+        let bomb = format!(
+            "[00:01.00]before\n{}{}\n[00:09.00]after",
+            "[00:02.00]".repeat(20_000),
+            "x".repeat(100_000)
+        );
+        let lines = parse_lrc(&bomb);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "before");
+
+        let repeated = format!("{}chorus", "[00:02.00]".repeat(500));
+        assert_eq!(parse_lrc(&repeated).len(), 500);
     }
 
     #[test]

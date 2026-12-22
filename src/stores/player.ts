@@ -8,7 +8,7 @@ import { useListenTogetherStore } from './listenTogether'
 import { useBiliVideoSkipStore } from './biliVideoSkip'
 import i18n from '@/i18n'
 import {
-  getPlaybackSourceKind, isDirectStreamUrl, isRemotePlaybackTrack,
+  getPlaybackSourceKind, isDirectStreamUrl, isRemotePlaybackTrack, playbackUrlResolver,
 } from '@/modules/playback/playbackSource'
 import { PlaybackFailure } from '@/modules/playback/playbackFailure'
 import { shouldRefreshUrlBeforeResume, shouldRefreshUrlBeforeSeek } from '@/modules/playback/youtubeSeekRefreshPolicy'
@@ -108,6 +108,12 @@ const playbackStartupWatchdog = new PlaybackStartupWatchdog(pending => { playbac
 
 // 恢复后需重新加载标记
 let _needsReload = false
+/** 重新装载时要换新地址：暂停中跳转到旧地址读不了的位置 */
+let _reloadNeedsFreshUrl = false
+/** 选中的替代歌曲（见 queueSelectionNeedsPlayback）还没播就被拖到的起点；没拖过为 null */
+let _replacementStart: { trackKey: string; positionMs: number } | null = null
+// 装载收尾（应用加载中的拖动）时被暂停的那次请求；后端已经停下，收尾不能再把界面和看门狗当成播放中
+let _pausedWhileLoading = -1
 let _currentLoadedFromDownloadPath: string | null = null
 
 export const usePlayerStore = defineStore('player', () => {
@@ -208,7 +214,7 @@ export const usePlayerStore = defineStore('player', () => {
     flushPlayerState, flushForTray, stateForReload, savePlayerState, loadPlayerState, maybePersistProgress,
     persistLongFormProgress, persistCurrentLongFormProgress, rememberedLongFormStart,
   } = createPlayerPersistence({
-    ...core, currentRenderedPosition, setRenderedPosition, rebuildShuffleBag,
+    ...core, currentRenderedPosition, selectedTrackPosition, setRenderedPosition, rebuildShuffleBag,
     markNeedsReload: needsReload => { _needsReload = needsReload },
   })
   const {
@@ -272,7 +278,9 @@ export const usePlayerStore = defineStore('player', () => {
 
   function addToQueueNextLocal(track: TrackInfo) {
     releaseHeartbeatOwnership(track, { playNext: true })
+    const selected = currentTrack.value
     insertQueueNext(track)
+    if (currentTrack.value !== selected) showUnplayedSelection()
   }
 
   function addToQueueEndLocal(track: TrackInfo) {
@@ -283,7 +291,17 @@ export const usePlayerStore = defineStore('player', () => {
   function removeFromQueueLocal(index: number) {
     const track = queue.value[index]
     if (track) forgetHeartbeatTrack(track)
+    const selected = currentTrack.value
+    if (index === queueIndex.value) _replacementStart = null
     removeQueueItem(index)
+    if (currentTrack.value !== selected) showUnplayedSelection()
+  }
+
+  /** 选中的换成了还没播过的歌、后端又没装着上一首时，留下的进度和时长不属于任何歌 */
+  function showUnplayedSelection() {
+    if (!queueSelectionNeedsPlayback.value || !_needsReload || isPlaying.value) return
+    durationMs.value = currentTrack.value?.durationMs ?? 0
+    setRenderedPosition(0)
   }
 
   function clearQueueLocal() {
@@ -327,6 +345,7 @@ export const usePlayerStore = defineStore('player', () => {
     isLoadedRequest: token => token === loadedPlaybackRequestToken,
     lastCommandSequence: () => lastCommandSequence.value,
     markNeedsReload: () => { _needsReload = !!currentTrack.value },
+    isAwaitingFreshUrl: () => _reloadNeedsFreshUrl && !isPlaying.value,
     hasPendingSeek: () => pendingSeek !== null,
     isWithinSeekGuard: () => Date.now() < seekGuardUntil,
     isInterpolating: () => _interpIsPlaying,
@@ -402,6 +421,17 @@ export const usePlayerStore = defineStore('player', () => {
 
   function currentRenderedPosition(): number {
     return clampPlaybackPosition(_interpRenderedMs || interpolatedPositionMs.value || positionMs.value)
+  }
+
+  /** 用户给替代歌曲拖的起点；「下一首播放」会把选中的换成别的歌，那时不能沿用 */
+  function replacementStartMs(): number | null {
+    const track = currentTrack.value
+    return track && _replacementStart?.trackKey === playbackTrackKey(track) ? _replacementStart.positionMs : null
+  }
+
+  /** 选中曲目自己的进度：正在播放的歌被移出队列后，显示的进度仍属于它，不属于选中的下一首 */
+  function selectedTrackPosition(): number {
+    return queueSelectionNeedsPlayback.value ? replacementStartMs() ?? 0 : currentRenderedPosition()
   }
 
   function setRenderedPosition(position: number, durationOverride?: number): number {
@@ -656,6 +686,7 @@ export const usePlayerStore = defineStore('player', () => {
     markCommandSource(commandSource)
     const token = ++playbackRequestToken
     const isCurrent = () => token === playbackRequestToken
+    _reloadNeedsFreshUrl = false
     prepareBiliVideoSkipTrack(track, token)
     const requestStarted = performance.now()
     tracePlaybackUi(
@@ -794,6 +825,8 @@ export const usePlayerStore = defineStore('player', () => {
             log.warn('deferred seek failed after media load:', error)
           }
         }
+        // seek 失败也要等上几秒，期间可能已经换了歌
+        if (token !== playbackRequestToken) return
       }
       if (deferredPlaybackSeek?.requestGeneration === token) {
         deferredPlaybackSeek = null
@@ -811,7 +844,8 @@ export const usePlayerStore = defineStore('player', () => {
         seekGuardUntil = 0
         clearPauseGuard()
       }
-      isPlaying.value = true
+      const pausedWhileLoading = _pausedWhileLoading === token
+      isPlaying.value = !pausedWhileLoading
       hasPlaybackSession.value = true
       isLoadingAudio.value = false
       tracePlaybackUi(
@@ -826,7 +860,7 @@ export const usePlayerStore = defineStore('player', () => {
       _interpAnchorTime = performance.now()
       _interpRenderedMs = startMs
       _interpSpeed = effectivePlaybackSpeed()
-      _interpIsPlaying = true
+      _interpIsPlaying = !pausedWhileLoading
       _interpDurationMs = durationMs.value
       _startInterpolationLoop()
 
@@ -855,7 +889,7 @@ export const usePlayerStore = defineStore('player', () => {
       // 持久化状态 + 预热下一首
       savePlayerState()
       maybePrefetchNext()
-      schedulePlaybackStartupWatchdog(token, track, startMs, commandSource)
+      if (!pausedWhileLoading) schedulePlaybackStartupWatchdog(token, track, startMs, commandSource)
       maybeAutoSkipBiliVideoInterval(startMs, durationMs.value)
     } catch (e) {
       if (token !== playbackRequestToken) return // 竞态过期请求，静默忽略
@@ -910,6 +944,38 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  /** 后端没有装着当前曲目（或装着的地址已不可用）：从显示的位置重新装载 */
+  async function reloadCurrentTrack(track: TrackInfo, commandSource: PlaybackCommandSource) {
+    // 原来那首已被移出队列，选中的是还没播过的替代歌曲：进度和换地址都是原来那首的，只认用户给它拖的起点
+    if (queueSelectionNeedsPlayback.value) {
+      const startMs = replacementStartMs()
+      if (startMs === null) await play(track, commandSource)
+      else await play(track, commandSource, startMs, false, false)
+      return
+    }
+    const forceResolve = _reloadNeedsFreshUrl
+    _needsReload = false
+    await play(track, commandSource, positionMs.value, forceResolve, false)
+  }
+
+  /** 跳转要换新地址。正在播放就从目标位置重新起播；暂停中只记下目标，等用户继续时再装载，不能自己响起来 */
+  function seekWithFreshUrl(track: TrackInfo, commandSource: PlaybackCommandSource, targetMs: number) {
+    if (isPlaying.value || isLoadingAudio.value) {
+      void play(track, commandSource, targetMs, true)
+      return
+    }
+    _needsReload = true
+    _reloadNeedsFreshUrl = true
+    // 这条地址不能用了，一起听的听众这时来要链接也不能给它，连同解析缓存里的一起作废
+    playbackUrlResolver.invalidate(track, playbackSourceSettings())
+    currentStreamUrl.value = null
+    setResolvedStreamUrls([])
+    pendingSeek = null
+    seekGuardUntil = 0
+    setRenderedPosition(targetMs)
+    savePlayerState()
+  }
+
   async function togglePlayPause(commandSource: PlaybackCommandSource = 'local') {
     const lan = lanTakeover()
     if (lan) { lan.toggle(); return }
@@ -937,9 +1003,7 @@ export const usePlayerStore = defineStore('player', () => {
     }
     // 恢复后首次播放：需要重新加载曲目
     if (!isPlaying.value && currentTrack.value && _needsReload) {
-      _needsReload = false
-      const savedPos = positionMs.value
-      await play(currentTrack.value, commandSource, savedPos, false, false)
+      await reloadCurrentTrack(currentTrack.value, commandSource)
       return
     }
 
@@ -947,6 +1011,7 @@ export const usePlayerStore = defineStore('player', () => {
     const previousPlaying = isPlaying.value
     const optimistic = !isPlaying.value
     isPlaying.value = optimistic
+    _pausedWhileLoading = !optimistic && isLoadingAudio.value ? playbackRequestToken : -1
     if (optimistic) {
       startInterpolationFromRenderedPosition()
     } else {
@@ -1002,6 +1067,9 @@ export const usePlayerStore = defineStore('player', () => {
     )) {
       const cancellationToken = ++playbackRequestToken
       deferredPlaybackSeek = null
+      // 加载已取消，不会再有后端位置来确认加载中的拖动
+      pendingSeek = null
+      seekGuardUntil = 0
       isLoadingAudio.value = false
       hasPlaybackSession.value = false
       _needsReload = !!currentTrack.value
@@ -1023,6 +1091,8 @@ export const usePlayerStore = defineStore('player', () => {
       savePlayerState()
       return
     }
+    // 已经装好、还在应用加载中的拖动：装载收尾时据此保持暂停
+    if (isLoadingAudio.value) _pausedWhileLoading = playbackRequestToken
     try {
       await sendPause()
     } catch {
@@ -1052,9 +1122,7 @@ export const usePlayerStore = defineStore('player', () => {
     }
 
     if (_needsReload) {
-      _needsReload = false
-      const savedPos = positionMs.value
-      await play(currentTrack.value, commandSource, savedPos, false, false)
+      await reloadCurrentTrack(currentTrack.value, commandSource)
       return
     }
 
@@ -1073,6 +1141,7 @@ export const usePlayerStore = defineStore('player', () => {
     }
 
     // 乐观更新
+    _pausedWhileLoading = -1
     isPlaying.value = true
     startInterpolationFromRenderedPosition()
     try {
@@ -1101,6 +1170,9 @@ export const usePlayerStore = defineStore('player', () => {
       mutation.positionMs = safePosMs
       return
     }
+    if (queueSelectionNeedsPlayback.value && _needsReload && currentTrack.value) {
+      _replacementStart = { trackKey: playbackTrackKey(currentTrack.value), positionMs: safePosMs }
+    }
     persistLongFormProgress(currentTrack.value, safePosMs)
     const seekSeq = lastSeekCommand.value.seq
     const requestGeneration = playbackRequestToken
@@ -1111,6 +1183,13 @@ export const usePlayerStore = defineStore('player', () => {
         positionMs: safePosMs,
         seekSeq,
       }
+      // 没有在加载（刚启动、加载被取消）时不会有后端位置来确认，等着只会让进度时钟空转
+      if (!isLoadingAudio.value) pendingSeek = null
+      return
+    }
+    // 已经在等继续时换地址：后端还停在旧位置，只更新目标
+    if (_reloadNeedsFreshUrl && currentTrack.value) {
+      seekWithFreshUrl(currentTrack.value, commandSource, safePosMs)
       return
     }
 
@@ -1120,7 +1199,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (refreshStream && seekTrack
       && shouldRefreshUrlBeforeSeek(getPlaybackSourceKind(seekTrack) === 'youtube', currentStreamUrl.value)) {
       log.info('Refreshing YouTube stream URL before seek')
-      void play(seekTrack, commandSource, safePosMs, true)
+      seekWithFreshUrl(seekTrack, commandSource, safePosMs)
       return
     }
 
@@ -1134,6 +1213,8 @@ export const usePlayerStore = defineStore('player', () => {
       )) return
       // 后端确认后才钉死目标位置；失败时 catch 会回滚
       setRenderedPosition(safePosMs)
+      // 暂停在开头时后端不推送位置，等不到确认，进度时钟会一直空转
+      if (!isPlaying.value && safePosMs === 0) pendingSeek = null
       seekGuardUntil = Math.max(seekGuardUntil, Date.now() + SEEK_EVENT_GUARD_MS)
       // 长时间停留后跳转，之前的下一首预取可能已过期：跳转成功后重新预热（对齐 Android STATE_READY 重新预取）
       maybePrefetchNext()
@@ -1151,7 +1232,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (refreshStream && message.includes('remote range request forbidden')
         && currentTrack.value && isRemotePlaybackTrack(currentTrack.value)) {
         log.warn('Seek hit forbidden range, re-resolving stream URL:', message)
-        void play(currentTrack.value, commandSource, safePosMs, true)
+        seekWithFreshUrl(currentTrack.value, commandSource, safePosMs)
         return
       }
       pendingSeek = null
@@ -1281,6 +1362,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (generation <= playbackRequestToken) return
       playbackRequestToken = generation
       loadedPlaybackRequestToken = generation
+      _reloadNeedsFreshUrl = false
       loadedPlaybackTrackKey.value = trackKey
       // 上一代（本机播放）还没确认的 seek 不能拿来过滤房间推来的位置
       deferredPlaybackSeek = null
@@ -1626,7 +1708,8 @@ export const usePlayerStore = defineStore('player', () => {
       },
     },
     localPlaylistSource: localPlaylistSourceAccess,
-    currentRenderedPosition, setRenderedPosition, startInterpolationFromRenderedPosition, pendingReplayIndex,
+    currentRenderedPosition, selectedTrackPosition, setRenderedPosition, startInterpolationFromRenderedPosition,
+    pendingReplayIndex,
     insertQueueNext, heartbeatSession, restoreHeartbeatState,
     setResolvedStreamUrls, prepareBiliVideoSkipTrack, readPlaybackAudioInfo, applyPersistedSettings,
   })

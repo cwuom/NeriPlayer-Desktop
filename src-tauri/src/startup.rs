@@ -64,6 +64,74 @@ pub fn apply_graphics_mode(config: &mut tauri::Config, mode: guard::GraphicsMode
     }
 }
 
+/// Linux 的单实例保护靠会话总线。总线地址是插件不认识的写法（沙箱、su 里常见的 `disabled:`）时它会直接
+/// panic，应用打不开；这时只靠 [`instance_lock_plugin`]
+#[cfg(target_os = "linux")]
+pub fn single_instance_supported() -> bool {
+    zbus::Address::session().is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn single_instance_supported() -> bool {
+    true
+}
+
+/// 另一个实例正在使用同一个数据目录
+#[derive(Debug)]
+pub struct AlreadyRunning;
+
+/// 会话总线只认得同一条总线上的实例，总线不可用或另开的登录会话要靠数据目录的锁挡住。
+/// 注册在单实例插件之后：同一条总线上的已有实例由它唤到前台，轮不到这里退出
+pub fn instance_lock_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("instance-lock")
+        .setup(|app, _| {
+            // 应用自行重启时先拉起新进程，旧进程随后才退出，要等它放开
+            let dir = neri_library::db::user_data_dir();
+            let Ok(lock) = await_instance_lock(&dir, Duration::from_secs(5)) else {
+                eprintln!("NeriPlayer is already running");
+                app.cleanup_before_exit();
+                std::process::exit(0);
+            };
+            // 锁要一直占到进程结束
+            std::mem::forget(lock);
+            // 建 AppState 时还没拿到锁，读到的收听统计可能缺了上一个实例退出前写下的部分
+            let state = app.state::<crate::state::AppState>();
+            *state.stats.lock() = neri_library::stats::load();
+            Ok(())
+        })
+        .build()
+}
+
+/// 在 `timeout` 内等到锁为止
+fn await_instance_lock(
+    dir: &Path,
+    timeout: Duration,
+) -> Result<Option<std::fs::File>, AlreadyRunning> {
+    let mut claimed = Err(AlreadyRunning);
+    wait_until(
+        || {
+            claimed = claim_instance_lock(dir);
+            claimed.is_ok()
+        },
+        timeout,
+        Duration::from_millis(100),
+    );
+    claimed
+}
+
+/// 占住数据目录，两个实例同时写会互相覆盖歌单和同步数据。锁随返回的文件关闭或进程结束释放；
+/// 目录建不了或文件系统不支持加锁时返回 `None`，不因此挡住启动
+fn claim_instance_lock(dir: &Path) -> Result<Option<std::fs::File>, AlreadyRunning> {
+    let opened = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::File::create(dir.join("instance.lock")));
+    let Ok(file) = opened else { return Ok(None) };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(AlreadyRunning),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
+}
+
 /// 日志插件就绪后记下这次的渲染方式与系统摘要：默认不写日志文件，内存日志会进崩溃报告与诊断报告
 pub fn log_launch(plan: &guard::LaunchPlan) {
     log::info!(
@@ -355,6 +423,32 @@ mod tests {
         assert!(shown);
         assert_eq!(polls, 3);
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// 会话总线地址写成 `disabled:` 时单实例插件会 panic，不能用它；数据目录仍只许一个实例使用
+    #[test]
+    fn only_one_instance_can_claim_the_data_directory() {
+        use super::{await_instance_lock, claim_instance_lock};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("NeriPlayer");
+        let first = claim_instance_lock(&dir).unwrap();
+        assert!(first.is_some());
+        assert!(await_instance_lock(&dir, Duration::ZERO).is_err());
+        // 自行重启：旧进程稍后才退出，新进程等到它放开为止
+        let leaving = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(first);
+        });
+        let second = await_instance_lock(&dir, Duration::from_secs(10)).unwrap();
+        leaving.join().unwrap();
+        assert!(second.is_some());
+
+        std::fs::write(root.path().join("file"), b"").unwrap();
+        assert!(claim_instance_lock(&root.path().join("file"))
+            .unwrap()
+            .is_none());
+        #[cfg(target_os = "linux")]
+        assert!("disabled:".parse::<zbus::Address>().is_err());
     }
 
     #[test]

@@ -162,6 +162,7 @@ try {
     '@/modules/desktopLyrics/style': styleModule,
     '@/modules/desktopLyrics/timeline': timelineModule,
     '@/utils/logger': { createLogger: () => ({ warn() {} }) },
+    '@/utils/compat/uuid': { randomUuid: () => crypto.randomUUID() },
     '@/utils/logSanitizer': { summarizeLogError: String },
   })
   const dispose = installDesktopLyricsBridge({ openSettings: () => { openedSettings++ } })

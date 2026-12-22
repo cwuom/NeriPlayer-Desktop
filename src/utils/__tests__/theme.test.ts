@@ -168,6 +168,17 @@ describe('initTheme', () => {
     expect(themeClasses()).toEqual({ dark: true, light: false })
   })
 
+  it('starts and follows the system on WebKit older than Safari 14, which only has addListener', () => {
+    const addListener = vi.fn<(listener: () => void) => void>()
+    const legacy = { matches: false, addListener }
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => legacy as unknown as MediaQueryList)
+    initTheme()
+
+    legacy.matches = true
+    addListener.mock.calls[0][0]()
+    expect(themeClasses()).toEqual({ dark: true, light: false })
+  })
+
   it('ignores system preference changes when an explicit mode is stored', () => {
     storage.setItem('theme-mode', 'light')
     initTheme()

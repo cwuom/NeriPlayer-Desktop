@@ -1,4 +1,5 @@
 import { biliPlaylistRoute } from './biliPlaylistReference'
+import { compareDecimalIds, normalizeDecimalId } from '@/utils/compat/decimalId'
 
 export interface ContinuePlaylist {
   id: string
@@ -28,7 +29,7 @@ export function continuePlaylistRoute(playlist: PlaylistLocation) {
   if (source === 'localartist') {
     return playlist.name.trim() ? { name: 'local-artist', params: { name: playlist.name } } : null
   }
-  if (!/^-?\d+$/.test(id) || BigInt(id) === 0n) return null
+  if (!/^-?\d+$/.test(id) || normalizeDecimalId(id) === '0') return null
   switch (source) {
     case 'local': return { name: 'local-playlist', params: { id } }
     case 'netease': return { name: 'netease-playlist', params: { id } }
@@ -81,8 +82,5 @@ export function normalizeContinuePlaylists(raw: unknown, localPlaylists: unknown
 function compareUsage(left: ContinuePlaylist, right: ContinuePlaylist): number {
   const order = right.lastOpenedAt - left.lastOpenedAt || right.openCount - left.openCount
   if (order) return order
-  // Android Long 哈希可能超过 JS 安全整数范围
-  const leftId = BigInt(left.id)
-  const rightId = BigInt(right.id)
-  return leftId < rightId ? -1 : leftId > rightId ? 1 : 0
+  return compareDecimalIds(left.id, right.id)
 }
