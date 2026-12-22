@@ -2303,6 +2303,28 @@ fn shared_buffer_follows_the_platform_and_output_path() {
     }
 }
 
+/// 声音服务器的 ALSA 插件只接受整数个周期，cpal 的周期是缓冲的 1/4 向下取整（#175）
+#[cfg(target_os = "linux")]
+#[test]
+fn sound_server_buffer_is_a_whole_number_of_periods_at_every_rate() {
+    let base = cpal::StreamConfig {
+        channels: 2,
+        sample_rate: cpal::SampleRate(44_100),
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let frames = |rate| match super::shared_stream_config(&base, rate, true).buffer_size {
+        cpal::BufferSize::Fixed(frames) => frames,
+        cpal::BufferSize::Default => panic!("{rate} Hz lost its fixed buffer"),
+    };
+    assert_eq!(frames(22_050), 4_408);
+    assert_eq!(frames(11_025), 2_204);
+    for rate in 8_000..=192_000 {
+        let buffer = frames(rate);
+        assert_eq!(buffer % (buffer / 4), 0, "{rate} Hz");
+        assert!(rate * 200 / 1_000 - buffer < 4, "{rate} Hz");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn running_sound_servers_are_found_by_their_sockets() {
