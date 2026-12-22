@@ -4,7 +4,7 @@ import ja from '@/i18n/ja.json'
 import zhCN from '@/i18n/zh-CN.json'
 import zhTW from '@/i18n/zh-TW.json'
 import {
-  DEFAULT_ROAMING_MODE, FEATURED_ROAMING_MODES, ROAMING_MODES, roamingModeById, roamingModesOf,
+  ROAMING_GROUPS, ROAMING_MODES, roamingModeById, roamingModesOf,
 } from '../roamingModes'
 
 describe('roaming modes', () => {
@@ -12,14 +12,14 @@ describe('roaming modes', () => {
     expect(roamingModeById('EXPLORE')).toEqual({ id: 'EXPLORE', group: 'mode', mode: 'EXPLORE', subMode: null })
     expect(roamingModeById('NIGHT_EMO')).toEqual({ id: 'NIGHT_EMO', group: 'mood', mode: 'SCENE_RCMD', subMode: 'NIGHT_EMO' })
     expect(roamingModeById('nope')).toBeNull()
-    expect(DEFAULT_ROAMING_MODE.id).toBe('DEFAULT')
+    // 调台没开时指针停在第一个台，也就是按「开始漫游」会播的那个
+    expect(roamingModesOf(ROAMING_GROUPS[0])[0].id).toBe('DEFAULT')
   })
 
   it('keeps every id unique and in one group', () => {
     expect(new Set(ROAMING_MODES.map(mode => mode.id)).size).toBe(ROAMING_MODES.length)
-    expect((['mode', 'scene', 'mood', 'genre', 'language'] as const).map(group => roamingModesOf(group).length))
+    expect(ROAMING_GROUPS.map(group => roamingModesOf(group).length))
       .toEqual([3, 9, 7, 20, 6])
-    expect(FEATURED_ROAMING_MODES.every(Boolean)).toBe(true)
   })
 
   it('has a name for every mode in every language', () => {

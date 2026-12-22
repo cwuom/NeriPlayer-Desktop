@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useDislikedArtistsStore } from '@/stores/dislikedArtists'
+import { useDislikedArtistsStore } from '@/stores/heartbeat/dislikedArtists'
 import { useToastStore } from '@/stores/toast'
 import {
   neteaseNameOnlyArtistsOfSong, neteaseSongArtists, neteaseSongOfDetail, type NeteaseArtistLink,
@@ -10,7 +10,7 @@ import { heartbeatSongId } from '@/modules/playback/heartbeat'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import type { TrackInfo } from '@/types/track'
-import { useHeartbeatDislike } from './useHeartbeatDislike'
+import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 
 const log = createLogger('disliked-artists')
 

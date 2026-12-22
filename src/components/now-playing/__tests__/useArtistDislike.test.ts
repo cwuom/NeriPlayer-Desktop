@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import type { DislikeEntry } from '@/modules/netease/dislikedArtists'
-import { useDislikedArtistsStore } from '@/stores/dislikedArtists'
+import { useDislikedArtistsStore } from '@/stores/heartbeat/dislikedArtists'
 import { createInvokeRouter, deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
-import { ARTIST_LOOKUP_TIMEOUT_MS, useArtistDislike } from '../useArtistDislike'
+import { ARTIST_LOOKUP_TIMEOUT_MS, useArtistDislike } from '../sheet/useArtistDislike'
 
 const mocks = vi.hoisted(() => ({
   router: null as ReturnType<typeof import('@/stores/__tests__/storeTestUtils').createInvokeRouter> | null,

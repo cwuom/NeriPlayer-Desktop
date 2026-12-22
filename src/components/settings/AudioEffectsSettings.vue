@@ -649,23 +649,19 @@ textarea {
   background: var(--hairline);
   box-shadow: 0 0 0 1px var(--hairline);
 }
-/* 网格里的控件自成分格，不参与 primitives.card 的相邻行合组（选择器与其一一对应以压过优先级） */
-.effects-grid > .setting-card:not(.sub-card),
-.effects-grid > .setting-card:not(.sub-card):has(+ .setting-card:not(.sub-card)),
-.effects-grid > .setting-card:not(.sub-card) + .setting-card:not(.sub-card),
-.effects-grid > .setting-card:not(.sub-card) + .setting-card:not(.sub-card):has(+ .setting-card:not(.sub-card)) {
+/* 网格里的控件自成分格，不参与 primitives.card 的相邻行合组 */
+.effects-grid > .setting-card.setting-card {
   margin: 0;
   border-radius: 0;
   box-shadow: none;
+
+  &::before { content: none; }
 }
-.effects-grid > .setting-card:not(.sub-card) + .setting-card:not(.sub-card)::before { content: none; }
 @container audio-effects (min-width: 540px) {
   .effects-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .effects-grid > :last-child:nth-child(odd), .effects-grid > .listening-space { grid-column: 1 / -1; }
 }
 
-/* 折叠区段内的开关行：没有图标，分隔线从左边距开始 */
-.effects-rows > .setting-card:not(.sub-card) + .setting-card:not(.sub-card)::before { left: 18px; }
 .effects-rows > .setting-card:last-child { margin-bottom: 0; }
 .effects-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .effects-content > .effects-heading { padding: 2px 2px 0; }

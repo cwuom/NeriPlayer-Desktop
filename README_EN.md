@@ -56,7 +56,7 @@ Development focuses on multi-source discovery, native playback, local control, a
 
 > [!CAUTION]
 > **Photosensitive epilepsy notice (every Linux build)**: on this environment the player's dynamic background (a WebGL shader) **flickers** when the background or page changes, and no setting can remove it, so it is turned off on the first run together with a notice.
-> If you or someone near you has photosensitive epilepsy, or is sensitive to flashing, do **not** enable it by hand (**Settings → Motion → Dynamic Background**; enabling it shows a severe warning again). The cover-blur background is an alternative.
+> If you or someone near you has photosensitive epilepsy, or is sensitive to flashing, do **not** enable it by hand (**Settings → Now Playing → Dynamic Background**; enabling it shows a severe warning again). The cover-blur background is an alternative.
 > Other platform builds are not affected.
 
 ---
@@ -198,12 +198,17 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
 
 ## Key Features
 
-- **Home and Explore**: recent plays, frequently opened playlists, recommendations by section,
-  NetEase/Bilibili/YouTube Music search, and search history that can be cleared or turned off.
+- **Home and Explore**: Private Radio and the daily mix sit on top, Continue listening keeps the playlists you
+  opened last on any platform, and songs and playlists gain columns
+  as the window widens, with hover actions, context menus, and arrow keys. Home sections can be dragged
+  into any order or hidden (from the top right of Home, or Settings → Home & content). NetEase/Bilibili/YouTube
+  Music search, and search history that can be cleared or turned off.
   International mode supports YouTube Music home shelves for signed-in accounts.
-- **NetEase recommendations and Private Radio**: with a NetEase login the home page shows a daily
-  recommendation card with reasons and past days. Private Radio keeps playing the strategy, scene, mood,
-  genre, or language you pick and refills the queue before it runs out; it can also be switched or stopped
+- **Sidebar**: all your local playlists stay one click away. Drag the right edge to resize it,
+  double-click to reset, or collapse it to icons.
+- **NetEase recommendations and Private Radio**: with a NetEase login the home page lists the daily
+  recommendations; "More" shows the reasons and past days. The Private Radio card on Home keeps playing the
+  strategy, scene, mood, genre, or language you pick and refills the queue before it runs out; it can also be switched or stopped
   from the now playing menu. Personal Radar, charts, and playlist sections open their full lists from "More".
 - **Library and artists**: local playlists, favorite playlists and artists, downloads,
   NetEase playlists/albums, Bilibili favorites, and YouTube Music playlists;
@@ -240,9 +245,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   Sort ascending or descending by default order, file modification time, title, artist, album, or duration.
   Sorting preferences are saved, and Play all and Play selected follow the displayed order.
 - **Library interactions**: single-click playback by default, with double-click playback available
-  in Settings → Playback Settings → Double-click to play tracks.
+  in Settings → Playback → Double-click to play tracks.
   The current track keeps its full-row highlight and outline while paused.
-  Drag or use the arrows in Settings → General → Library Tab Order to reorder the tabs at the top
+  Drag or use the arrows in Settings → Home & content → Library Tab Order to reorder the tabs at the top
   of the library. After launch the library opens on the first tab; a tab you switch to stays
   selected until you restart.
 - **Download management**: individual and batch downloads, 1–8 concurrent tasks (default 6),
@@ -540,7 +545,7 @@ do not attach full configuration exports or databases.
   Shortcuts may conflict with other applications. On Linux desktops without a tray (GNOME without an extension, tiling
   compositors without a bar), closing the window quits the app.
 - **Linux rendering**: the interface is rendered by the system's WebKitGTK, so smoothness depends on its version and the graphics driver and is usually below Windows / macOS; proprietary NVIDIA drivers additionally enable compatibility handling and reduced full-page transitions.
-  WebKitGTK caps the interface at 60 fps; on high refresh rate displays, Settings → Motion Settings → High refresh rate tries to lift the cap (experimental and dependent on the driver and WebKitGTK version, applied on restart; GPU usage and power draw rise with the refresh rate).
+  WebKitGTK caps the interface at 60 fps; on high refresh rate displays, Settings → Performance & diagnostics → High refresh rate tries to lift the cap (experimental and dependent on the driver and WebKitGTK version, applied on restart; GPU usage and power draw rise with the refresh rate).
   Since WebKitGTK 2.54 replaced its compositor, the dynamic background and page switches flicker intermittently (upstream WebKit bug 327524, unfixed in 2.54.x).
   On 2.54.x the app falls back to the previous compositor by default (`WEBKIT_USE_SKIA_FOR_COMPOSITION=0`), but the first run still disables the background and says why.
   If flickering remains, follow the [contribution guide](./CONTRIBUTING_EN.md).
@@ -570,7 +575,7 @@ When the same installer works on another computer, this is the most likely cause
   - Hold Shift while NeriPlayer starts, until the window appears: compatibility rendering is saved and used on later starts;
   - Add `--safe-mode` (same as `--disable-gpu`) to the shortcut target: applies to that start only;
   - Set the environment variable `NERI_GRAPHICS_MODE=compatibility` (`auto` restores automatic): applies to starts that carry it;
-  - If the interface opens, use Settings → Motion Settings → Compatibility rendering. It takes effect after a restart.
+  - If the interface opens, use Settings → Performance & diagnostics → Compatibility rendering. It takes effect after a restart.
 - **Costs and conflicts**: compatibility rendering draws the interface on the CPU, so animations are slower than with hardware
   acceleration; Low performance mode helps. Only the interface is affected, not audio decoding or playback.
   Launch options and the environment variable take priority over the setting, and a launch option wins over the variable.
@@ -597,7 +602,7 @@ crashes during startup, often with `Could not create default EGL display` in the
   without an interface also switch it on the next start. A notice explains the switch, and a dialog explains the failure if
   compatibility rendering does not start either.
 - **Turning it on by hand**: run `neri-player-desktop --safe-mode` in a terminal (that start only), set the environment variable
-  `NERI_GRAPHICS_MODE=compatibility`, or use Settings → Motion Settings → Compatibility rendering, which takes effect after a restart.
+  `NERI_GRAPHICS_MODE=compatibility`, or use Settings → Performance & diagnostics → Compatibility rendering, which takes effect after a restart.
 - **Variables it sets**: `LIBGL_ALWAYS_SOFTWARE`, `__GLX_VENDOR_LIBRARY_NAME`, `__EGL_VENDOR_LIBRARY_FILENAMES`,
   `WEBKIT_DISABLE_DMABUF_RENDERER`, and `WEBKIT_SKIA_ENABLE_CPU_RENDERING`. Values you set yourself are kept.
 - **Reporting**: logs and crash reports are in `~/.local/share/NeriPlayer/logs`. Reports include the distribution, session type,

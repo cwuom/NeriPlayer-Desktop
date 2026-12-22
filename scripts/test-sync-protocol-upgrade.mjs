@@ -79,7 +79,7 @@ const mocks = {
   }) },
   './lyricOffset': { useLyricOffsetStore: () => ({ replaceFromSync: map => lyricOffsetReplacements.push(map) }) },
   './biliVideoSkip': { useBiliVideoSkipStore: () => ({ replaceFromSync: rules => biliSkipReplacements.push(rules) }) },
-  './dislikedArtists': { useDislikedArtistsStore: () => ({ async reload() { dislikedArtistReloads++ } }) },
+  './heartbeat/dislikedArtists': { useDislikedArtistsStore: () => ({ async reload() { dislikedArtistReloads++ } }) },
   './settings': { useSettingsStore: () => ({ applySnapshot() {} }) },
   './auth': { useAuthStore: () => ({ async checkStatus() {}, notifyAuthChanged() {} }) },
   '@/i18n': { __esModule: true, default: { global: { t: key => key } }, setLocale() {} },

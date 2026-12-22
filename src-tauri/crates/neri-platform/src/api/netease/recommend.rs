@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 
 use super::client::NeteaseClient;
-use super::errors::require_success;
+use super::errors::{require_success, NeteaseApiFailure, NeteaseFailureKind};
 use neri_common::error::{AppError, AppResult};
 
 /// 单次请求的歌曲数；服务端可能给得更少，未登录时实测每次只回 1 首
@@ -14,6 +14,7 @@ const ROAMING_EAPI_PATH: &str = "/eapi/v1/radio/get";
 const HISTORY_DATES_PATH: &str = "/weapi/discovery/recommend/songs/history/recent";
 const HISTORY_SONGS_PATH: &str = "/weapi/discovery/recommend/songs/history/detail";
 const ROAMING_MODE_MAX_LEN: usize = 32;
+const CODE_REQUIRES_LOGIN: i64 = 301;
 
 /// 模式名来自前端的模式表，这里只挡住不像服务端枚举的取值
 fn is_roaming_mode(value: &str) -> bool {
@@ -45,9 +46,18 @@ fn is_history_date(date: &str) -> bool {
 
 impl NeteaseClient {
     /// 私人漫游：按模式取下一批歌。服务端按账号记录进度，每调用一次就往后推进一批。
-    /// 与经典私人 FM 是同一个接口，带模式的请求走 eapi
+    /// 与经典私人 FM 是同一个接口，带模式的请求走 eapi。
+    /// 未登录时接口也会回歌，但与账号无关，所以不发请求，按登录失效报错
     pub async fn get_roaming_songs(&self, mode: &str, sub_mode: Option<&str>) -> AppResult<Value> {
         let params = roaming_params(mode, sub_mode)?;
+        if !self.has_login() {
+            return Err(NeteaseApiFailure {
+                code: CODE_REQUIRES_LOGIN,
+                kind: NeteaseFailureKind::Other,
+                message: None,
+            }
+            .into());
+        }
         let body = self
             .eapi_read(ROAMING_EAPI_PATH, &params, "netease eapi roaming")
             .await?;
@@ -124,5 +134,12 @@ mod tests {
         let client = NeteaseClient::new(&reqwest::Client::new());
         assert!(client.get_daily_history_songs("yesterday").await.is_err());
         assert!(client.get_roaming_songs("no such", None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn roaming_without_a_login_fails_before_any_request() {
+        let client = NeteaseClient::new(&reqwest::Client::new());
+        let error = client.get_roaming_songs("DEFAULT", None).await.unwrap_err();
+        assert_eq!(error.to_string(), "API error: NETEASE_API code=301");
     }
 }

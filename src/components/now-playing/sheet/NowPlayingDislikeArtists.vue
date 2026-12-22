@@ -2,6 +2,7 @@
 // 更多面板的「不喜欢哪位歌手」子视图（对齐 Android DislikeArtistPickerDialog）：逐位勾选，点一次标记、再点一次取消
 import { useI18n } from 'vue-i18n'
 import type { DislikeArtistChoice } from '@/modules/netease/dislikedArtists'
+import GlidePill from '@/components/ui/GlidePill.vue'
 
 defineProps<{
   choices: readonly DislikeArtistChoice[]
@@ -19,7 +20,8 @@ const { t } = useI18n()
     <h4 id="np-dislike-artists-title" class="np-more-title">{{ t('player.heartbeat_dislike_artist_picker_title') }}</h4>
   </div>
   <p class="np-more-hint">{{ t('player.heartbeat_dislike_artist_picker_desc') }}</p>
-  <div class="np-more-group" role="group" aria-labelledby="np-dislike-artists-title">
+  <div class="np-more-menu np-more-group" role="group" aria-labelledby="np-dislike-artists-title">
+    <GlidePill selector=".np-more-list-item" />
     <button
       v-for="choice in choices"
       :key="choice.keys[0]"

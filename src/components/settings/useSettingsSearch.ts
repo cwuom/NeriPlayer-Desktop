@@ -18,19 +18,6 @@ export interface SettingsSearchResult {
   focusTitle?: string
 }
 
-/** 每个分区里需要展开的折叠分组，跳转到具体设置项前先全部展开 */
-const SECTION_COLLAPSE_KEYS: Partial<Record<SettingsSectionId, string[]>> = {
-  playback: ['playback'],
-  quality: ['quality'],
-  motion: ['effects'],
-  lyrics: ['lyrics'],
-  desktop_lyrics: ['desktop_lyrics'],
-  storage: ['storage'],
-  backup: ['backup'],
-  listen_together: ['listen_together'],
-  about: ['about'],
-}
-
 export function useSettingsSearch(sections: SettingsSections) {
   const { t } = useI18n()
   const {
@@ -81,12 +68,11 @@ export function useSettingsSearch(sections: SettingsSections) {
     revealSettingsItem(result.section, result.focusTitle ?? result.title)
   }
 
+  /** 「关于」里的构建信息平时收着，跳过去之前先展开 */
   function expandCollapsedGroups(section: SettingsSectionId) {
-    const collapseKeys = SECTION_COLLAPSE_KEYS[section] ?? []
-    if (collapseKeys.length) {
-      expandedSections.value = new Set([...expandedSections.value, ...collapseKeys])
-      persistSettingsUiState()
-    }
+    if (section !== 'about') return
+    expandedSections.value = new Set([...expandedSections.value, section])
+    persistSettingsUiState()
   }
 
   /** 打开分区并定位到标题为 `title` 的设置项；换分区时等新面板进场后再定位 */
@@ -112,9 +98,11 @@ export function useSettingsSearch(sections: SettingsSections) {
     if (section === 'audio_effects' && title === t('player.eq_preset')) title = t('dsp.preset_section')
     if (section === 'audio_effects') await audioEffectsSettingsRef.value?.revealSetting(title)
     const panel = settingsContentRef.value?.querySelector(`.settings-section-panel[data-section="${section}"]`)
-    const titleEl = [...(panel?.querySelectorAll<HTMLElement>('.setting-title') ?? [])]
+    // 多数设置项是一张 .setting-card；音效和快捷键里还有别的行
+    const titleEl = [...(panel?.querySelectorAll<HTMLElement>(section === 'shortcuts' ? '.setting-title, .shortcut-name' : '.setting-title') ?? [])]
       .find(element => element.textContent?.trim() === title)
-    const card = titleEl?.closest<HTMLElement>(section === 'audio_effects' ? '.setting-card, .effects-import, .effects-section' : '.setting-card')
+    const card = titleEl?.closest<HTMLElement>(section === 'audio_effects' ? '.setting-card, .effects-import, .effects-section'
+      : section === 'shortcuts' ? '.setting-card, .shortcut-row' : '.setting-card')
     if (!card) {
       // 折叠分组的展开动画还没把内容插进来时稍后再找
       if (attempt < 6) setTimeout(() => focusSettingsItem(section, title, attempt + 1), 80)

@@ -26,7 +26,7 @@ async function volumeSlider(component, className) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText)(name => { assert.equal(name, 'vue'); return vue }, exports)
   const player = vue.reactive({ volume: 0.5, setVolume(value) { this.volume = value } })
-  const bindings = { player }
+  const bindings = { player, t: key => key }
   if (component === 'MiniPlayer') {
     const script = ts.createSourceFile(`${component}.ts`, descriptor.scriptSetup.content, ts.ScriptTarget.ES2022, true)
     const percent = script.statements.filter(ts.isVariableStatement)
@@ -48,7 +48,7 @@ async function test(name, run) {
   catch (error) { failures++; console.error(`failed: ${name}: ${error.message}`) }
 }
 
-for (const [component, className] of [['NowPlaying', 'volume-slider'], ['MiniPlayer', 'mp-volume-slider']]) {
+for (const [component, className, orientation] of [['NowPlaying', 'volume-slider', 'vertical'], ['MiniPlayer', 'mp-volume-slider', 'horizontal']]) {
   await test(`${component} keeps native range increases aligned with louder playback`, async () => {
     const slider = await volumeSlider(component, className)
     for (const [volume, nativeStep, expected] of [[0.5, 1, 0.51], [0.5, -1, 0.49], [0, 1, 0.01], [1, -1, 0.99]]) {
@@ -60,7 +60,7 @@ for (const [component, className] of [['NowPlaying', 'volume-slider'], ['MiniPla
     }
   })
 
-  await test(`${component} places maximum volume above mute after styling`, async () => {
+  await test(`${component} puts louder where a ${orientation} control should have it`, async () => {
     const slider = await volumeSlider(component, className)
     const style = slider.descriptor.styles[0]
     // 样式可经 src 引用外部文件（NowPlaying 的样式在 now-playing/NowPlaying.scss）
@@ -77,6 +77,11 @@ for (const [component, className] of [['NowPlaying', 'volume-slider'], ['MiniPla
       if (rule.selector !== `.${className}`) return
       rule.walkDecls('transform', declaration => { transform = declaration.value })
     })
+    // 播放条上的音量条是横的：不旋转，右端就是最大音量
+    if (orientation === 'horizontal') {
+      assert.equal(transform, 'none', 'a horizontal range already grows to the right')
+      return
+    }
     const rotation = /^rotate\(([-+\d.]+)(deg|rad|turn)\)$/.exec(transform)
     assert.ok(rotation, 'the horizontal range must rotate into a vertical control')
     const radians = Number(rotation[1]) * ({ deg: Math.PI / 180, rad: 1, turn: Math.PI * 2 })[rotation[2]]
@@ -91,18 +96,17 @@ await test('MiniPlayer fills the track from mute to the current volume', async (
   const slider = await volumeSlider('MiniPlayer', 'mp-volume-slider')
   for (const [volume, expectedPercent] of [[0, 0], [0.25, 25], [0.5, 50], [1, 100]]) {
     slider.player.volume = volume
-    const background = slider.render().props.style?.background ?? ''
-    assert.match(background, /^linear-gradient\(to right,/, 'the active fill must start at the minimum end')
-    const stops = [...background.matchAll(/\)\s+([\d.]+)%/g)].map(match => Number(match[1]))
-    assert.deepEqual(stops, [expectedPercent, expectedPercent], 'active and inactive tracks must meet at the current volume')
-    assert.ok(background.indexOf('var(--md-primary)') < background.indexOf('var(--md-surface-container-highest)'),
-      'the filled portion must use the current theme primary color')
+    assert.equal(slider.render().props.style?.['--volume'], `${expectedPercent}%`, 'the slider passes the current volume to its track')
   }
+  const track = slider.descriptor.styles[0].content.match(/&::-webkit-slider-runnable-track \{([^}]*)\}/)?.[1] ?? ''
+  const [fill, rest] = track.match(/linear-gradient\(to right, (.*?) var\(--volume, 0%\), (.*) var\(--volume, 0%\)\)/)?.slice(1) ?? []
+  assert.equal(fill, 'var(--md-primary)', 'the filled portion starts at the minimum end in the theme primary color')
+  assert.ok(rest && rest !== fill, 'the remaining track is drawn differently and meets the fill at the current volume')
 })
 
 // 悬停就会展开滑块，原生 title 提示再出现只会盖住滑块下方的百分比。WebKitGTK 在指针移入时
 // 就定下提示文字，展开后再去掉 title 也挡不住，所以音量按钮不设 title，靠 aria-label 给读屏
-for (const [component, wrapClass] of [['NowPlaying', 'volume-wrap'], ['MiniPlayer', 'mp-volume-wrap']]) {
+for (const [component, wrapClass] of [['NowPlaying', 'volume-wrap'], ['MiniPlayer', 'mp-volume']]) {
   await test(`${component} volume button has no tooltip to cover its slider`, async () => {
     const source = await readFile(new URL(`../src/components/${component}.vue`, import.meta.url), 'utf8')
     function find(node) {
@@ -133,13 +137,13 @@ for (const [component, wrapClass] of [['NowPlaying', 'volume-wrap'], ['MiniPlaye
       player: { volume: 0.5 },
       volumeIcon: 'volume_up',
       volumeHover: { pointerEnter: noop, pointerLeave: noop, click: noop },
-      toggleVolumeSlider: noop, toggleToolbarPanel: noop, triggerControlFeedbackPulse: noop, onVolumeWheel: noop,
+      toggleVolumeSlider: noop, toggleToolbarPanel: noop, triggerControlFeedbackPulse: noop, onVolumeWheel: noop, toggleMute: noop,
     })
     for (const open of [false, true]) {
       state.showVolumeSlider = open
       const props = exports.render(context, []).props
       assert.equal(props.title, undefined, 'a native tooltip would cover the slider that hovering opens')
-      assert.equal(props['aria-label'], 'Volume', 'screen readers keep the label')
+      assert.ok(props['aria-label'], 'screen readers keep the label')
     }
   })
 }

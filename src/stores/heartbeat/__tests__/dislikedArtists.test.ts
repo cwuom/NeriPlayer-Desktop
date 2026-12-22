@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DislikeEntry } from '@/modules/netease/dislikedArtists'
-import { createInvokeRouter } from './storeTestUtils'
+import { createInvokeRouter } from '@/stores/__tests__/storeTestUtils'
 
 const mocks = vi.hoisted(() => ({ invoke: null as null | ((command: string, args?: Record<string, unknown>) => Promise<unknown>) }))
 vi.mock('@tauri-apps/api/core', () => ({

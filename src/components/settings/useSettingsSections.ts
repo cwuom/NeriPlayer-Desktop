@@ -4,25 +4,23 @@ import { useRoute } from 'vue-router'
 
 export type SettingsSectionId =
   | 'accounts'
+  | 'backup'
+  | 'listen_together'
   | 'general'
+  | 'home'
   | 'shortcuts'
-  | 'language'
-  | 'playback'
-  | 'audio'
-  | 'audio_effects'
-  | 'quality'
-  | 'playback_sources'
   | 'appearance'
   | 'now_playing'
-  | 'background'
-  | 'motion'
   | 'lyrics'
   | 'desktop_lyrics'
+  | 'playback'
+  | 'quality'
+  | 'audio'
+  | 'audio_effects'
   | 'downloads'
   | 'storage'
   | 'network'
-  | 'backup'
-  | 'listen_together'
+  | 'performance'
   | 'about'
 
 const SETTINGS_UI_STATE_KEY = 'neri:settings-ui-state'
@@ -30,17 +28,27 @@ const SETTINGS_UI_STATE_KEY = 'neri:settings-ui-state'
 const ROUTE_FOCUS_TITLES: Record<string, string> = {
   'graphics-mode': 'settings.graphics_compat_mode',
 }
-const PAGE_LEVEL_SECTIONS = new Set(['playback', 'listen_together', 'effects', 'quality', 'storage', 'backup', 'lyrics', 'desktop_lyrics'])
 export const SETTINGS_SECTION_IDS: SettingsSectionId[] = [
-  'accounts', 'general', 'shortcuts', 'language', 'playback', 'audio', 'audio_effects', 'quality', 'playback_sources',
-  'appearance', 'now_playing', 'background', 'motion', 'lyrics', 'desktop_lyrics',
-  'downloads', 'storage', 'network', 'backup', 'listen_together', 'about',
+  'accounts', 'backup', 'listen_together', 'general', 'home', 'shortcuts',
+  'appearance', 'now_playing', 'lyrics', 'desktop_lyrics', 'playback', 'quality', 'audio', 'audio_effects',
+  'downloads', 'storage', 'network', 'performance', 'about',
 ]
+/** 并进别处的旧分区：升级前记住的位置、旧链接仍能打开对应的新分区 */
+const MERGED_SECTIONS = new Map<string, SettingsSectionId>([
+  ['language', 'general'],
+  ['background', 'appearance'],
+  ['playback_sources', 'quality'],
+  ['motion', 'performance'],
+])
+
+export function resolveSettingsSection(id: unknown): SettingsSectionId | null {
+  const name = String(id ?? '')
+  return MERGED_SECTIONS.get(name) ?? SETTINGS_SECTION_IDS.find(section => section === name) ?? null
+}
 
 export type SettingsUiState = {
   activeSection?: SettingsSectionId
   expandedSections?: string[]
-  visitedSections?: string[]
   scrollPositions?: Record<string, number>
 }
 
@@ -52,6 +60,7 @@ export interface SettingsNavItem {
 }
 
 export interface SettingsNavGroup {
+  label?: string
   items: SettingsNavItem[]
 }
 
@@ -59,50 +68,19 @@ export interface SettingsNavGroup {
 export function readSettingsUiState(storage?: Pick<Storage, 'getItem'>): SettingsUiState {
   try {
     const parsed = JSON.parse((storage ?? localStorage).getItem(SETTINGS_UI_STATE_KEY) || '{}') as SettingsUiState
-    return SETTINGS_SECTION_IDS.includes(parsed.activeSection as SettingsSectionId) ? parsed : {}
+    const activeSection = resolveSettingsSection(parsed?.activeSection)
+    return activeSection ? { ...parsed, activeSection } : {}
   } catch {
     return {}
   }
-}
-
-/** 首次进入某分区时默认展开的折叠分组 */
-const SECTION_DEFAULT_EXPANDED: Record<SettingsSectionId, string[]> = {
-  accounts: [],
-  general: [],
-  shortcuts: [],
-  language: [],
-  playback: ['playback'],
-  audio: [],
-  audio_effects: [],
-  quality: ['quality'],
-  playback_sources: [],
-  appearance: [],
-  now_playing: [],
-  background: [],
-  motion: ['effects'],
-  lyrics: ['lyrics'],
-  desktop_lyrics: ['desktop_lyrics'],
-  downloads: [],
-  storage: ['storage'],
-  network: [],
-  backup: ['backup'],
-  listen_together: ['listen_together'],
-  about: [],
 }
 
 export function useSettingsSections() {
   const { t } = useI18n()
 
   const savedSettingsUiState = readSettingsUiState()
-  const expandedSections = ref<Set<string>>(
-    new Set(savedSettingsUiState.expandedSections || ['personal']),
-  )
-  const visitedSettingsSections = ref<Set<string>>(
-    new Set(savedSettingsUiState.visitedSections || ['appearance']),
-  )
-  const activeSettingsSection = ref<SettingsSectionId>(
-    savedSettingsUiState.activeSection || 'appearance',
-  )
+  const expandedSections = ref<Set<string>>(new Set(savedSettingsUiState.expandedSections))
+  const activeSettingsSection = ref<SettingsSectionId>(savedSettingsUiState.activeSection || 'general')
   const sectionScrollPositions = ref<Record<string, number>>(savedSettingsUiState.scrollPositions || {})
   const settingsContentRef = ref<HTMLElement | null>(null)
 
@@ -118,7 +96,6 @@ export function useSettingsSections() {
       localStorage.setItem(SETTINGS_UI_STATE_KEY, JSON.stringify({
         activeSection: activeSettingsSection.value,
         expandedSections: Array.from(expandedSections.value),
-        visitedSections: Array.from(visitedSettingsSections.value),
         scrollPositions: sectionScrollPositions.value,
       }))
     } catch {
@@ -147,41 +124,41 @@ export function useSettingsSections() {
 
   const settingsNavGroups = computed<SettingsNavGroup[]>(() => [
     {
+      label: t('settings.nav_group_sync'),
       items: [
         { id: 'accounts', label: t('settings.accounts'), description: t('settings.nav_accounts_desc'), icon: 'account_circle' },
+        { id: 'backup', label: t('settings.backup'), description: t('settings.nav_backup_desc'), icon: 'sync' },
+        { id: 'listen_together', label: t('listen_together.title'), description: t('settings.nav_listen_together_desc'), icon: 'group' },
       ],
     },
     {
+      label: t('settings.nav_group_general'),
       items: [
         { id: 'general', label: t('settings.general'), description: t('settings.nav_general_desc'), icon: 'settings' },
+        { id: 'home', label: t('settings.home_section'), description: t('settings.nav_home_desc'), icon: 'home' },
         { id: 'shortcuts', label: t('shortcuts.title'), description: t('settings.nav_shortcuts_desc'), icon: 'keyboard' },
-        { id: 'language', label: t('settings.language'), description: t('settings.language_desc'), icon: 'translate' },
       ],
     },
     {
-      items: [
-        { id: 'playback', label: t('settings.playback'), description: t('settings.nav_playback_desc'), icon: 'play_circle' },
-        { id: 'audio', label: t('settings.audio_processing'), description: t('settings.nav_audio_desc'), icon: 'graphic_eq' },
-        { id: 'audio_effects', label: t('settings.audio_effects_section'), description: t('settings.audio_effects_desc'), icon: 'tune' },
-        { id: 'quality', label: t('settings.audio_quality'), description: t('settings.audio_quality_desc'), icon: 'high_quality' },
-        { id: 'playback_sources', label: t('settings.playback_sources'), description: t('settings.playback_sources_desc'), icon: 'alt_route' },
-      ],
-    },
-    {
+      label: t('settings.nav_group_look'),
       items: [
         { id: 'appearance', label: t('settings.appearance'), description: t('settings.nav_appearance_desc'), icon: 'palette' },
         { id: 'now_playing', label: t('settings.now_playing_section'), description: t('settings.nav_now_playing_desc'), icon: 'album' },
-        { id: 'background', label: t('settings.background_section'), description: t('settings.nav_background_desc'), icon: 'wallpaper' },
-        { id: 'motion', label: t('settings.motion'), description: t('settings.motion_desc'), icon: 'bolt' },
-      ],
-    },
-    {
-      items: [
         { id: 'lyrics', label: t('settings.lyrics'), description: t('settings.nav_lyrics_desc'), icon: 'lyrics' },
         { id: 'desktop_lyrics', label: t('desktop_lyrics.title'), description: t('settings.nav_desktop_lyrics_desc'), icon: 'subtitles' },
       ],
     },
     {
+      label: t('settings.nav_group_sound'),
+      items: [
+        { id: 'playback', label: t('settings.playback_section'), description: t('settings.nav_playback_desc'), icon: 'play_circle' },
+        { id: 'quality', label: t('settings.quality_section'), description: t('settings.nav_quality_desc'), icon: 'high_quality' },
+        { id: 'audio', label: t('settings.audio_section'), description: t('settings.nav_audio_desc'), icon: 'speaker' },
+        { id: 'audio_effects', label: t('settings.audio_effects_section'), description: t('settings.audio_effects_desc'), icon: 'tune' },
+      ],
+    },
+    {
+      label: t('settings.nav_group_data'),
       items: [
         { id: 'downloads', label: t('settings.downloads_section'), description: t('settings.nav_downloads_desc'), icon: 'download' },
         { id: 'storage', label: t('settings.storage'), description: t('settings.nav_storage_desc'), icon: 'storage' },
@@ -189,13 +166,9 @@ export function useSettingsSections() {
       ],
     },
     {
+      label: t('settings.nav_group_system'),
       items: [
-        { id: 'backup', label: t('settings.backup'), description: t('settings.nav_backup_desc'), icon: 'sync' },
-        { id: 'listen_together', label: t('listen_together.title'), description: t('settings.nav_listen_together_desc'), icon: 'cloud' },
-      ],
-    },
-    {
-      items: [
+        { id: 'performance', label: t('settings.performance_section'), description: t('settings.nav_performance_desc'), icon: 'speed' },
         { id: 'about', label: t('settings.about'), description: t('settings.about_desc'), icon: 'info' },
       ],
     },
@@ -209,10 +182,6 @@ export function useSettingsSections() {
     if (id === activeSettingsSection.value) return
     rememberSettingsScrollPosition()
     activeSettingsSection.value = id
-    if (!visitedSettingsSections.value.has(id)) {
-      expandedSections.value = new Set([...expandedSections.value, ...SECTION_DEFAULT_EXPANDED[id]])
-      visitedSettingsSections.value = new Set([...visitedSettingsSections.value, id])
-    }
     persistSettingsUiState()
     // 滚动位置恢复改由面板过渡的 onPanelEnter 钩子触发（等新面板插入布局后再恢复）
   }
@@ -224,29 +193,27 @@ export function useSettingsSections() {
     expandedSections.value = next
     persistSettingsUiState()
   }
-  // 双栏布局里这些分区就是整页内容，折叠只会把页面变空：始终展开（标题由页头承担）
-  function isExpanded(key: string) { return PAGE_LEVEL_SECTIONS.has(key) || expandedSections.value.has(key) }
+  function isExpanded(key: string) { return expandedSections.value.has(key) }
 
-  // 其它地方（桌面歌词工具栏的「设置」）用 ?section=lyrics&focus=desktop-lyrics 直接打开某个分区
+  // 其它地方（桌面歌词工具栏、播放页的「设置」）用 ?section=…&focus=… 直接打开某个分区
   const route = useRoute()
   // 要定位到具体设置项时交给设置搜索的定位逻辑：它会等分区切换的过渡结束再滚动，不会被恢复滚动位置覆盖
   const requestedSettingsItem = ref<{ section: SettingsSectionId; titleKey: string } | null>(null)
   function applyRouteSection() {
-    const section = String(route.query.section || '')
-    if (!SETTINGS_SECTION_IDS.includes(section as SettingsSectionId)) return
+    const section = resolveSettingsSection(route.query.section)
+    if (!section) return
     const focus = String(route.query.focus || '')
     const titleKey = ROUTE_FOCUS_TITLES[focus]
     if (titleKey) {
-      requestedSettingsItem.value = { section: section as SettingsSectionId, titleKey }
+      requestedSettingsItem.value = { section, titleKey }
       return
     }
-    selectSettingsSection(section as SettingsSectionId)
-    if (focus === 'desktop-lyrics') {
-      expandedSections.value = new Set([...expandedSections.value, 'desktop_lyrics'])
-      void nextTick(() => {
-        setTimeout(() => document.getElementById('settings-desktop-lyrics')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 260)
-      })
+    // 带 focus 打开的分区从头看起，不回到上次滚到的位置
+    if (focus) {
+      if (section === activeSettingsSection.value) settingsScrollContainer()?.scrollTo({ top: 0, behavior: 'smooth' })
+      sectionScrollPositions.value = { ...sectionScrollPositions.value, [section]: 0 }
     }
+    selectSettingsSection(section)
   }
 
   watch(() => [route.query.section, route.query.focus], applyRouteSection)

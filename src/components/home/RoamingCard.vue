@@ -1,212 +1,349 @@
 <script setup lang="ts">
-// 首页的私人漫游卡片（对齐 Android HomeRoamingCard）：胶囊一点就按那个模式开播，点卡片其余位置打开完整的模式面板
-import { computed, ref } from 'vue'
+// 私人漫游：选一个台就一直放下去。每个台有自己的颜色，换台时颜色从点的地方漫开
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import M3Dialog from '@/components/ui/M3Dialog.vue'
-import RoamingModePicker from '@/components/roaming/RoamingModePicker.vue'
-import { DEFAULT_ROAMING_MODE, FEATURED_ROAMING_MODES, roamingModeTitleKey } from '@/modules/netease/roamingModes'
+import PlayPauseGlyph from '@/components/player/PlayPauseGlyph.vue'
+import GlidePill from '@/components/ui/GlidePill.vue'
+import { useScrollRow } from '@/composables/useScrollRow'
+import { moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
+import { roamingAura, type RoamingAura } from '@/modules/netease/roamingAura'
+import {
+  ROAMING_GROUPS, roamingModeTitleKey, roamingModesOf, type RoamingGroup, type RoamingMode,
+} from '@/modules/netease/roamingModes'
+import { usePlayerStore } from '@/stores/player'
 import { useRoamingStore } from '@/stores/roaming'
 
+interface AuraLayer { key: number; aura: RoamingAura; origin: string }
+
+/** 台多的类别分两行，横向滑动看剩下的 */
+const TWO_ROWS_FROM = 6
+
 const roaming = useRoamingStore()
-const { t } = useI18n()
-const showPicker = ref(false)
+const player = usePlayerStore()
+const { t, te } = useI18n()
 
-const subtitle = computed(() => {
-  if (!roaming.activeMode) return t('roaming.idle')
-  return t(roaming.starting ? 'roaming.starting' : 'roaming.active', { mode: t(roamingModeTitleKey(roaming.activeMode)) })
+const group = ref<RoamingGroup>(roaming.activeMode?.group ?? 'mood')
+const stations = computed(() => roamingModesOf(group.value))
+const rowRef = ref<HTMLElement | null>(null)
+const { canPrev, canNext, updateEdges, page } = useScrollRow(rowRef)
+
+const playing = computed(() => Boolean(roaming.activeMode) && player.isPlaying)
+const status = computed(() => roaming.activeMode
+  ? t(roaming.starting ? 'roaming.starting' : 'roaming.active', { mode: roaming.activeTitle })
+  : t('roaming.idle'))
+const describe = (mode: RoamingMode) => te(`roaming.descriptions.${mode.id}`) ? t(`roaming.descriptions.${mode.id}`) : undefined
+
+// 新颜色盖在旧颜色上面漫开，铺满后只留最上面一层
+let layerKey = 0
+let origin = '20% 60%'
+const layers = ref<AuraLayer[]>([{ key: layerKey, aura: roamingAura(roaming.activeMode), origin }])
+watch(() => roaming.activeMode, (mode) => {
+  layers.value.push({ key: ++layerKey, aura: roamingAura(mode), origin })
+  origin = '20% 60%'
+  if (mode) group.value = mode.group
 })
-
-function toggle() {
-  if (roaming.activeMode) roaming.stop()
-  else roaming.start(DEFAULT_ROAMING_MODE)
+/** 连着换台时中间那层会先铺满，这时撤掉下面的层会打断最上面那层，所以只等最上面的铺满 */
+function settleLayers(key: number) {
+  const top = layers.value[layers.value.length - 1]
+  if (top.key === key) layers.value = [top]
 }
 
-function stopFromPicker() {
-  roaming.stop()
-  showPicker.value = false
+const cardRef = ref<HTMLElement | null>(null)
+function start(mode: RoamingMode, event?: MouseEvent) {
+  const rect = cardRef.value?.getBoundingClientRect()
+  // 键盘触发的点击没有坐标，从左边漫开
+  if (rect && event?.detail) origin = `${event.clientX - rect.left}px ${event.clientY - rect.top}px`
+  roaming.start(mode)
+}
+
+/** 没开时从当前类别的第一个台开始；开着时就是播放 / 暂停 */
+function toggle(event: MouseEvent) {
+  if (roaming.activeMode) void player.togglePlayPause()
+  else start(stations.value[0], event)
+}
+
+watch(() => [group.value, roaming.activeMode?.id], () => void nextTick(centerActive))
+onMounted(centerActive)
+
+function centerActive() {
+  const row = rowRef.value
+  const station = row?.querySelector<HTMLElement>('[aria-checked="true"]')
+  // 只滚这一行，不用 scrollIntoView：卡片在屏幕外时它会带着整个首页一起滚
+  if (row) row.scrollTo({ left: station ? station.offsetLeft - (row.clientWidth - station.offsetWidth) / 2 : 0, behavior: 'smooth' })
 }
 </script>
 
 <template>
-  <section class="roaming-card" :aria-label="t('roaming.title')">
-    <!-- 整张卡片可点，用铺满的按钮承接，里面的胶囊和开关叠在上面 -->
-    <button type="button" class="roaming-card-hit" :aria-label="t('roaming.all_scenes')" @click="showPicker = true" />
-    <div class="roaming-card-head">
-      <span class="roaming-glyph material-symbols-rounded" aria-hidden="true">{{ roaming.activeMode ? 'graphic_eq' : 'radio' }}</span>
-      <div class="roaming-card-text">
-        <h2 class="roaming-card-title">{{ t('roaming.title') }}</h2>
-        <Transition name="roaming-subtitle" mode="out-in">
-          <p :key="subtitle" class="roaming-card-subtitle" role="status">{{ subtitle }}</p>
+  <section ref="cardRef" class="feature-card roaming-card" :class="{ playing }" :aria-label="t('roaming.title')">
+    <div
+      v-for="(layer, index) in layers"
+      :key="layer.key"
+      class="aura"
+      :class="{ flood: index > 0 }"
+      :style="{ '--hue-a': layer.aura[0], '--hue-b': layer.aura[1], '--origin': layer.origin }"
+      aria-hidden="true"
+      @animationend.self="settleLayers(layer.key)"
+    ><i /><i /></div>
+
+    <header class="roaming-head">
+      <div class="roaming-copy">
+        <h2 class="feature-title">{{ t('roaming.title') }}</h2>
+        <Transition name="roaming-status" mode="out-in">
+          <p :key="status" class="feature-note" role="status">{{ status }}</p>
         </Transition>
       </div>
+      <Transition name="roaming-stop">
+        <button v-if="roaming.activeMode" type="button" class="roaming-stop" :title="t('roaming.stop')" :aria-label="t('roaming.stop')" @click="roaming.stop()">
+          <span class="material-symbols-rounded">close</span>
+        </button>
+      </Transition>
       <button
         type="button"
-        class="roaming-toggle"
+        class="feature-play"
         :disabled="roaming.starting"
-        :title="t(roaming.activeMode ? 'roaming.stop' : 'roaming.start')"
-        :aria-label="t(roaming.activeMode ? 'roaming.stop' : 'roaming.start')"
+        :title="t(roaming.activeMode ? (playing ? 'tray.pause' : 'tray.play') : 'roaming.start')"
+        :aria-label="t(roaming.activeMode ? (playing ? 'tray.pause' : 'tray.play') : 'roaming.start')"
         @click="toggle"
-      >
-        <span v-if="roaming.starting" class="material-symbols-rounded spinning">progress_activity</span>
-        <span v-else class="material-symbols-rounded filled">{{ roaming.activeMode ? 'stop' : 'play_arrow' }}</span>
-      </button>
-    </div>
-    <div class="roaming-card-chips">
-      <div class="roaming-card-featured">
-        <button
-          v-for="mode in FEATURED_ROAMING_MODES"
-          :key="mode.id"
-          type="button"
-          class="roaming-card-chip"
-          :class="{ active: roaming.activeMode?.id === mode.id }"
-          :aria-pressed="roaming.activeMode?.id === mode.id"
-          @click="roaming.start(mode)"
-        >{{ t(roamingModeTitleKey(mode)) }}</button>
-      </div>
-      <button type="button" class="roaming-card-chip all" @click="showPicker = true">
-        {{ t('roaming.all_scenes') }}<span class="material-symbols-rounded" aria-hidden="true">chevron_right</span>
-      </button>
+      ><PlayPauseGlyph :playing="playing" /></button>
+    </header>
+
+    <div class="roaming-groups" role="group" :aria-label="t('roaming.bands')">
+      <GlidePill :follow="group" />
+      <button
+        v-for="item in ROAMING_GROUPS"
+        :key="item"
+        type="button"
+        class="roaming-group"
+        :data-glide-active="group === item ? '' : undefined"
+        :class="{ selected: group === item, playing: roaming.activeMode?.group === item }"
+        :aria-pressed="group === item"
+        @click="group = item"
+      >{{ t(`roaming.groups.${item}`) }}</button>
     </div>
 
-    <M3Dialog v-model:open="showPicker" :title="t('roaming.title')" icon="radio">
-      <p class="roaming-dialog-hint">{{ t('roaming.subtitle') }}</p>
-      <RoamingModePicker @picked="showPicker = false" />
-      <template #actions="{ close }">
-        <button v-if="roaming.activeMode" type="button" class="m3-btn tonal" @click="stopFromPicker">{{ t('roaming.stop') }}</button>
-        <button type="button" class="m3-btn filled" @click="close">{{ t('common.close') }}</button>
-      </template>
-    </M3Dialog>
+    <div class="roaming-window">
+      <div ref="rowRef" class="roaming-row" :class="{ 'fade-start': canPrev, 'fade-end': canNext }" @scroll.passive="updateEdges">
+        <Transition name="roaming-swap" mode="out-in" @enter="centerActive">
+          <div
+            :key="group"
+            class="roaming-stations"
+            :class="{ single: stations.length < TWO_ROWS_FROM }"
+            role="radiogroup"
+            :aria-label="t(`roaming.groups.${group}`)"
+            @focusin="syncRovingTabStop"
+            @keydown="moveRovingFocus($event, { axis: 'horizontal' })"
+          >
+            <button
+              v-for="(mode, index) in stations"
+              :key="mode.id"
+              type="button"
+              class="roaming-station"
+              data-rove
+              role="radio"
+              :style="{ '--i': index }"
+              :tabindex="mode.id === roaming.activeMode?.id || (index === 0 && roaming.activeMode?.group !== group) ? 0 : -1"
+              :aria-checked="mode.id === roaming.activeMode?.id"
+              :title="describe(mode)"
+              @click="start(mode, $event)"
+            >{{ t(roamingModeTitleKey(mode)) }}</button>
+          </div>
+        </Transition>
+      </div>
+      <button type="button" class="roaming-page prev" :class="{ shown: canPrev }" :inert="!canPrev" :aria-label="t('home.previous_page')" @click="page(-1)">
+        <span class="material-symbols-rounded" aria-hidden="true">chevron_left</span>
+      </button>
+      <button type="button" class="roaming-page next" :class="{ shown: canNext }" :inert="!canNext" :aria-label="t('home.next_page')" @click="page(1)">
+        <span class="material-symbols-rounded" aria-hidden="true">chevron_right</span>
+      </button>
+    </div>
   </section>
 </template>
 
 <style scoped lang="scss">
-.roaming-card {
-  --roaming-frosted: color-mix(in srgb, var(--md-surface) 58%, transparent);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 14px;
-  min-width: 0;
-  padding: 18px 0;
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(135deg, var(--md-primary-container), var(--md-tertiary-container));
-  color: var(--md-on-primary-container);
-  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--hairline);
-}
+@use './homeSection.scss' as section;
 
-.roaming-card-hit {
+.feature-card { @include section.feature; }
+.feature-title { @include section.feature-title; }
+.feature-note { @include section.feature-note; }
+.feature-play { @include section.feature-play; }
+
+.roaming-card { display: flex; flex-direction: column; }
+
+/* ---------- 光 ---------- */
+.aura {
   position: absolute;
   inset: 0;
-  border-radius: inherit;
-  transition: background var(--duration-short);
+  overflow: hidden;
+  background: linear-gradient(115deg, oklch(0.55 0.15 var(--hue-a)), oklch(0.44 0.13 var(--hue-b)));
 
-  &:hover { background: color-mix(in srgb, var(--md-on-primary-container) 5%, transparent); }
-  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -3px; }
+  i {
+    position: absolute;
+    width: 62%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    animation: aura-drift 14s ease-in-out infinite alternate;
+    /* 没在播时停住，不白耗电 */
+    animation-play-state: paused;
+  }
+  i:first-child {
+    top: -55%;
+    left: -12%;
+    background: radial-gradient(closest-side, oklch(0.74 0.16 var(--hue-a) / 0.85), transparent);
+  }
+  i:last-child {
+    right: -10%;
+    bottom: -75%;
+    background: radial-gradient(closest-side, oklch(0.7 0.17 var(--hue-b) / 0.8), transparent);
+    animation-duration: 19s;
+    animation-direction: alternate-reverse;
+  }
+}
+.playing .aura i { animation-play-state: running; }
+@keyframes aura-drift {
+  from { transform: translate(-8%, -4%) scale(0.95); }
+  50% { transform: translate(26%, 14%) scale(1.15); }
+  to { transform: translate(54%, -6%) scale(1); }
 }
 
-/* 文字区不拦点击，落到底下的整卡按钮上 */
-.roaming-card-head {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 18px;
-  pointer-events: none;
+.aura.flood { animation: aura-flood 900ms cubic-bezier(0.3, 0.1, 0.2, 1) both; }
+@keyframes aura-flood {
+  from { clip-path: circle(0 at var(--origin)); }
+  to { clip-path: circle(150% at var(--origin)); }
 }
 
-.roaming-glyph {
+/* ---------- 标题 ---------- */
+.roaming-head { display: flex; align-items: flex-start; gap: 10px; }
+.roaming-copy { flex: 1; min-width: 0; }
+
+.roaming-stop {
   display: grid;
   place-items: center;
-  flex: 0 0 42px;
-  height: 42px;
+  width: 34px;
+  height: 34px;
+  margin-top: 5px;
   border-radius: 50%;
-  background: var(--roaming-frosted);
-  font-size: 22px;
+  color: rgb(255 255 255 / 0.85);
+  transition: background 150ms ease-out, transform 260ms var(--spring-pop);
+
+  .material-symbols-rounded { font-size: 20px; }
+  &:hover { background: rgb(255 255 255 / 0.18); }
+  &:active { transform: scale(0.88); }
+  &:focus-visible { outline-color: #fff; }
 }
+.roaming-stop-enter-active { transition: opacity 180ms ease-out, transform 320ms var(--spring-pop); }
+.roaming-stop-leave-active { transition: opacity 120ms ease-in, transform 120ms ease-in; }
+.roaming-stop-enter-from, .roaming-stop-leave-to { opacity: 0; transform: scale(0.5); }
 
-.roaming-card-text { flex: 1; min-width: 0; }
+.roaming-status-enter-active { transition: opacity 220ms ease-out, transform 360ms var(--spring-soft); }
+.roaming-status-leave-active { transition: opacity 90ms ease-in; }
+.roaming-status-enter-from { opacity: 0; transform: translateY(6px); }
+.roaming-status-leave-to { opacity: 0; }
 
-.roaming-card-title {
-  font-size: calc(17px * var(--text-scale));
-  font-weight: 700;
-  letter-spacing: var(--tracking-title);
-  line-height: 1.35;
-}
-
-.roaming-card-title, .roaming-card-subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.roaming-card-subtitle { font-size: var(--fs-12); line-height: 1.5; opacity: 0.76; }
-
-.roaming-toggle {
-  display: grid;
-  place-items: center;
-  flex: 0 0 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  pointer-events: auto;
-  transition: filter var(--duration-short), transform var(--duration-short);
-
-  &:hover:not(:disabled) { filter: brightness(1.06); transform: scale(1.04); }
-  &:active:not(:disabled) { transform: scale(0.96); }
-  &:disabled { cursor: default; }
-}
-
-/* 用鼠标不方便横向滚动，「全部场景」固定在右侧，常用模式在左边滚动 */
-.roaming-card-chips {
+/* ---------- 类别 ---------- */
+.roaming-groups {
+  --glide-radius: 14px;
   position: relative;
   display: flex;
-  gap: 8px;
-  padding-right: 18px;
+  align-self: flex-start;
+  max-width: 100%;
+  margin: auto 0 12px -10px;
+
+  :deep(.glide-pill.active) { background: rgb(255 255 255 / 0.2); }
 }
 
-.roaming-card-featured {
-  display: flex;
-  flex: 1;
-  gap: 8px;
-  min-width: 0;
-  padding: 0 14px 0 18px;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+.roaming-group {
+  position: relative;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  font-size: var(--fs-13);
+  font-weight: 550;
+  white-space: nowrap;
+  color: rgb(255 255 255 / 0.76);
+  transition: color 160ms ease-out;
+
+  &:hover, &.selected { color: #fff; }
+  &:focus-visible { outline-color: #fff; outline-offset: -2px; }
+  /* 正在播的类别旁有个亮点，切到别的类别也找得到 */
+  &::after {
+    content: '';
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #fff;
+    transform: scale(0);
+    transition: transform 260ms var(--spring-pop);
+  }
+  &.playing::after { transform: none; }
+}
+
+/* ---------- 台 ---------- */
+.roaming-window { position: relative; margin: 0 calc(-1 * var(--feature-pad)) -4px; }
+
+.roaming-row {
+  height: 76px;
+  padding: 4px var(--feature-pad);
   overflow-x: auto;
-  overscroll-behavior-x: contain;
   scrollbar-width: none;
-
+  @include section.edge-fade;
   &::-webkit-scrollbar { display: none; }
 }
 
-.roaming-card-chip {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: var(--radius-full);
-  background: var(--roaming-frosted);
-  color: inherit;
-  font-size: var(--fs-13);
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background var(--duration-short), color var(--duration-short), transform var(--duration-short);
-
-  &:hover { background: color-mix(in srgb, var(--md-surface) 80%, transparent); }
-  &:active { transform: scale(0.97); }
-  &.active { background: var(--md-primary); color: var(--md-on-primary); }
-  &.all { padding-right: 8px; }
-  &.all .material-symbols-rounded { font-size: 18px; }
+.roaming-stations {
+  display: grid;
+  grid-template-rows: repeat(2, 32px);
+  grid-auto-flow: column;
+  justify-content: start;
+  gap: 8px;
+  width: max-content;
+  &.single { grid-template-rows: 32px; }
 }
 
-.roaming-toggle:focus-visible, .roaming-card-chip:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
-.roaming-card-chip:focus-visible { outline-offset: -2px; }
+.roaming-station {
+  padding: 0 14px;
+  border-radius: 16px;
+  background: rgb(255 255 255 / 0.15);
+  font-size: var(--fs-13);
+  font-weight: 550;
+  white-space: nowrap;
+  color: #fff;
+  transition: background 180ms ease-out, color 180ms ease-out, transform 300ms var(--spring-pop);
 
-.roaming-dialog-hint { margin-bottom: 14px; font-size: var(--fs-13); }
+  &:hover { background: rgb(255 255 255 / 0.28); }
+  &:active { transform: scale(0.94); }
+  &[aria-checked='true'] { background: #fff; color: #1b1722; }
+  &:focus-visible { outline-color: #fff; }
+}
 
-.roaming-subtitle-enter-active, .roaming-subtitle-leave-active { transition: opacity 140ms ease; }
-.roaming-subtitle-enter-from, .roaming-subtitle-leave-to { opacity: 0; }
+.roaming-page {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  color: #fff;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
 
-.spinning { animation: roaming-spin 1s linear infinite; }
-@keyframes roaming-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinning { animation-duration: 2.4s; } }
+  &.prev { left: 0; }
+  &.next { right: 0; }
+  &.shown { opacity: 0.8; }
+  &.shown:hover { opacity: 1; }
+  &:focus-visible { outline-color: #fff; outline-offset: -4px; border-radius: 12px; }
+  .material-symbols-rounded { font-size: 24px; }
+}
+
+/* 换类别时台名依次冒出来 */
+.roaming-swap-enter-active .roaming-station {
+  transition: opacity 200ms ease-out, transform 380ms var(--spring-pop);
+  transition-delay: calc(min(var(--i), 12) * 14ms);
+}
+.roaming-swap-enter-active { transition: opacity 560ms; }
+.roaming-swap-leave-active { transition: opacity 80ms ease-in; }
+.roaming-swap-enter-from .roaming-station { opacity: 0; transform: translateY(8px) scale(0.9); }
+.roaming-swap-leave-to { opacity: 0; }
 </style>

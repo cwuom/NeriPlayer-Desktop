@@ -1,10 +1,4 @@
-import {
-  isEmptyLocalFilesPlaylist,
-  isFavoritesPlaylist,
-  isLocalFilesPlaylist,
-  isSystemPlaylist,
-  visibleSelection,
-} from '@/modules/library/localPlaylists'
+import { isSystemPlaylist, visibleSelection } from '@/modules/library/localPlaylists'
 
 /** list_playlists 返回的本地歌单摘要 */
 export interface LocalPlaylistSummary {
@@ -23,20 +17,6 @@ export function isProtectedPlaylist(pl: LocalPlaylistSummary): boolean {
 
 export function playlistDragKey(pl: LocalPlaylistSummary): string {
   return String(pl.id)
-}
-
-/** 「我喜欢的音乐」置顶，「本地音乐」置底，其余沿用数据库中的自定义顺序；空的本地音乐歌单不显示 */
-export function orderLibraryPlaylists(raw: readonly LocalPlaylistSummary[]): LocalPlaylistSummary[] {
-  const liked: LocalPlaylistSummary[] = []
-  const localFiles: LocalPlaylistSummary[] = []
-  const normal: LocalPlaylistSummary[] = []
-  for (const pl of raw) {
-    if (isEmptyLocalFilesPlaylist(pl)) continue
-    if (isFavoritesPlaylist(pl)) liked.push(pl)
-    else if (isLocalFilesPlaylist(pl)) localFiles.push(pl)
-    else normal.push(pl)
-  }
-  return [...liked, ...normal, ...localFiles]
 }
 
 /** 拖拽落点后的新顺序；任一端找不到或顺序实际没变时返回 null，调用方据此跳过保存 */

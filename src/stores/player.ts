@@ -258,14 +258,16 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function playAllLocal(...args: Parameters<typeof replaceQueueAndPlay>) {
-    clearHeartbeatInsertedSongs()
-    replaceQueueAndPlay(...args)
+    const started = replaceQueueAndPlay(...args)
+    if (started) clearHeartbeatInsertedSongs()
+    return started
   }
 
   /** 歌单「随机播放」也是开随机的入口，心动要先关；队列整体替换，不必还原 */
   function shufflePlayLocal(...args: Parameters<typeof shuffleQueueAndPlay>) {
-    if (heartbeatEnabled.value) setHeartbeatEnabled(false, { restoreQueue: false })
-    shuffleQueueAndPlay(...args)
+    const started = shuffleQueueAndPlay(...args)
+    if (started && heartbeatEnabled.value) setHeartbeatEnabled(false, { restoreQueue: false })
+    return started
   }
 
   function addToQueueNextLocal(track: TrackInfo) {

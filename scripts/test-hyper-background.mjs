@@ -81,6 +81,7 @@ function mount(overrides = {}, { hidden = false, dpr = 1, softwareRenderer = fal
   const dependencies = {
     vue,
     '@/utils/frameLoop': frameLoop,
+    '@/modules/layout/afterPageLeaves': { afterPageLeaves: release => release() },
     '@/utils/logger': { createLogger: () => ({ info: noop, warn: noop, error: noop }) },
     '@/shaders/hyperBackground': { hyperBackgroundVertexShader: '', hyperBackgroundFragmentShader: '' },
   }
@@ -222,10 +223,20 @@ await test('hidden windows cancel frames and restore one loop after a long gap',
   assert.equal(r.canvas.listenerCount(), 0)
 })
 
+for (const dpr of [1.25, 2, 3]) {
+  await test(`the background renders one pixel per CSS pixel on a ${dpr}x display`, () => {
+    const r = mount({}, { dpr })
+    try {
+      assert.deepEqual(r.draws[0], { now: 1000, width: 1280, height: 720 })
+    } finally { r.dispose() }
+  })
+}
+
 await test('fractional scaling does not clear and reallocate the canvas on every frame', () => {
-  const r = mount({}, { dpr: 1.25 })
+  // 页面缩到 67% 时宽高都带小数，画布尺寸要取整
+  const r = mount({}, { dpr: 0.67 })
   try {
-    assert.deepEqual(r.draws[0], { now: 1000, width: 1600, height: 900 })
+    assert.deepEqual(r.draws[0], { now: 1000, width: 858, height: 482 })
     const initialResizes = r.canvasSizes.length
     for (let index = 0; index < 60; index++) r.frame()
     assert.equal(r.canvasSizes.length, initialResizes)

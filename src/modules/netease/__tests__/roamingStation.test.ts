@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrackInfo } from '@/types/track'
 import { roamingModeById, type RoamingMode } from '../roamingModes'
 import {
-  ROAMING_HANDOFF_TIMEOUT_MS, ROAMING_MAX_FETCH_ROUNDS, RoamingStation,
+  ROAMING_HANDOFF_TIMEOUT_MS, ROAMING_LATE_HANDOFF_MS, ROAMING_MAX_FETCH_ROUNDS, RoamingStation,
   type RoamingFailure, type RoamingPlayerPort, type RoamingState,
 } from '../roamingStation'
 
@@ -22,6 +22,10 @@ class FakePlayer implements RoamingPlayerPort {
   heartbeatOff = 0
   /** 播放、加歌请求发出去了但队列没变（局域网房间等主控确认，或被拒绝） */
   detached = false
+  /** 播放器不接这批歌（一起听里不能控制播放） */
+  refuses = false
+  /** 加歌时交过来的确认，局域网房间真正提交前会再问一次 */
+  stillWanted: () => boolean = () => true
   onChange: () => void = () => {}
 
   queueIds = () => this.queue.map(track => track.id)
@@ -32,11 +36,14 @@ class FakePlayer implements RoamingPlayerPort {
   turnOffHeartbeat = () => { this.heartbeatOff++ }
 
   play = (songs: TrackInfo[]) => {
+    if (this.refuses) return false
     this.playedBatchSizes.push(songs.length)
     if (!this.detached) this.replace(...songs)
+    return true
   }
 
-  append = (songs: TrackInfo[]) => {
+  append = (songs: TrackInfo[], stillWanted: () => boolean = () => true) => {
+    this.stillWanted = stillWanted
     if (this.detached) return
     this.queue = [...this.queue, ...songs]
     this.onChange()
@@ -313,6 +320,69 @@ describe('RoamingStation', () => {
     expect(failures).toEqual(['not_played'])
     expect(state()).toEqual(IDLE)
     expect(player.heartbeatOff).toBe(0)
+  })
+
+  it('takes over when the room confirms the start after the time limit', async () => {
+    player.replace(song('x'), song('y'))
+    player.detached = true
+    void station.start(NIGHT)
+    await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
+    expect(state()).toEqual(IDLE)
+
+    player.detached = false
+    player.replace(song(1), song(2), song(3))
+    await settle()
+    expect(state()).toEqual({ mode: NIGHT, starting: false })
+    expect(player.heartbeatOff).toBe(1)
+    expect(player.queue).toHaveLength(6)
+  })
+
+  it.each([
+    ['another list with one of its songs is played', () => player.replace(song(1), song('x'))],
+    ['another list was played before the same songs', () => { player.replace(song('x')); player.replace(song(1), song(2), song(3)) }],
+    ['the account changed', () => { player.account = 'b'; player.replace(song(1), song(2), song(3)) }],
+    ['the user ended it', () => { station.stop(); player.replace(song(1), song(2), song(3)) }],
+    ['far too long has passed', async () => {
+      await vi.advanceTimersByTimeAsync(ROAMING_LATE_HANDOFF_MS + 1)
+      player.replace(song(1), song(2), song(3))
+    }],
+  ])('leaves a queue alone after the time limit when %s', async (_reason, change) => {
+    player.detached = true
+    void station.start(NIGHT)
+    await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
+    const fetches = requested.length
+    await change()
+    await settle()
+    expect(state()).toEqual(IDLE)
+    expect(requested).toHaveLength(fetches)
+    expect(player.heartbeatOff).toBe(0)
+  })
+
+  it('keeps the running scene when the player refuses the new one', async () => {
+    await startNight()
+    player.refuses = true
+    void station.start(RELAX)
+    await settle()
+    // 原因由播放器自己提示，电台不再等、也不再提示一遍
+    expect(failures).toEqual([])
+    expect(state()).toEqual({ mode: NIGHT, starting: false })
+    expect(player.queueIds()).toEqual(ids(1, 2, 3, 4, 5, 6))
+    expect(player.heartbeatOff).toBe(1)
+  })
+
+  it.each([
+    ['another list is played', () => player.replace(song('x'))],
+    ['the scene is ended', () => station.stop()],
+    ['another scene is started', () => void station.start(RELAX)],
+    ['the user signs out', () => { player.account = null }],
+  ])('withdraws a refill still on its way to the room when %s', async (_reason, change) => {
+    await startNight()
+    player.detached = true
+    player.moveTo(3)
+    await settle()
+    expect(player.stillWanted()).toBe(true)
+    change()
+    expect(player.stillWanted()).toBe(false)
   })
 
   it('does not keep fetching when appended songs are not accepted', async () => {

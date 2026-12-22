@@ -105,7 +105,7 @@ describe('likedSongs store', () => {
       const liked = await withFavorites([storedRow('netease:1', { playlist_key: 'k1', sync_payload: { a: 1 } })])
 
       expect(liked.likedPlaylistId).toBe(FAVORITES_ID)
-      expect(router.callsOf('get_playlist_tracks')[0].args).toEqual({ id: FAVORITES_ID })
+      expect(router.callsOf('get_playlist_tracks')[0].args).toEqual({ id: FAVORITES_ID, withoutLyrics: true })
       expect(liked.isTrackLiked(track('netease:1'))).toBe(true)
       expect(liked.isReady).toBe(true)
       expect(liked.isLoading).toBe(false)

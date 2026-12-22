@@ -47,7 +47,7 @@ export const useRoamingStore = defineStore('roaming', () => {
     },
     accountKey: () => auth.netease.loggedIn ? String(accountRevision.value) : null,
     play: songs => player.playAll(songs),
-    append: songs => songs.forEach(song => player.addToQueueEnd(song)),
+    append: (songs, stillWanted) => songs.forEach(song => player.addToQueueEnd(song, stillWanted)),
     turnOffHeartbeat: () => { if (player.heartbeatEnabled) player.setHeartbeatEnabled(false, { restoreQueue: false }) },
   }
 
@@ -87,13 +87,14 @@ export const useRoamingStore = defineStore('roaming', () => {
     station.stop()
   }
 
-  // 电台空闲时不跟踪队列；在播时队列内容、当前歌、剩余数量或账号任一变化都重新检查
-  watch(() => state.value.mode && {
+  // 在播时队列内容、当前歌、剩余数量或账号任一变化都重新检查；
+  // 空闲时只看队列有没有整个换掉，局域网主控可能过了时限才换上这批歌
+  watch(() => state.value.mode ? {
     queue: port.queueIds(), epoch: port.queueEpoch(), current: port.currentId(), remaining: port.remaining(), account: port.accountKey(),
-  }, () => station.check())
+  } : `${player.queueEpoch}:${player.queue.length}`, () => station.check())
 
   // 心动和漫游都会自己往队列里加歌，同时开着会混在一起；后开的那个算数
-  watch(() => player.heartbeatEnabled, enabled => { if (enabled && state.value.mode) station.stop() })
+  watch(() => player.heartbeatEnabled, enabled => { if (enabled) station.stop() })
 
   /** 等待接回期间队列被换掉，或者开了心动，之前的场景就不该再接回 */
   function savedSession(): RoamingSession | null {

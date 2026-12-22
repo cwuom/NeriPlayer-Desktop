@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { DomLyricPlayer, type LyricLineMouseEvent } from '@amll-core/lyric-player/dom/index.ts'
 import type {
   LyricLine as AmllLyricLine,
@@ -12,6 +12,7 @@ import type {
 import { cancelFrame, scheduleFrame } from '@/utils/frameLoop'
 import { useSettingsStore } from '@/stores/settings'
 import { useI18n } from 'vue-i18n'
+import { afterPageLeaves } from '@/modules/layout/afterPageLeaves'
 import { visibleLyricTranslation } from '@/modules/lyrics/lyricsFormat'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
@@ -606,9 +607,20 @@ function syncMountedGroupSizes(refreshMasks = false): boolean {
   return changed
 }
 
+/// 没量过高度的行，AMLL 每帧都会去读一次 clientHeight 判断是否进入画面，等于每帧强制整页重算样式。
+/// 先按它排版时用的缺省行高（容器高度的 1/5）记上，挂载后由 ResizeObserver 换成真实高度
+function seedGroupSizes(player: DomLyricPlayer): void {
+  const estimated = player.size[1] / 5
+  if (estimated <= 0) return
+  for (const group of player.currentLyricGroups) {
+    if (!player.lyricGroupSize.has(group)) player.lyricGroupSize.set(group, [player.size[0], estimated])
+  }
+}
+
 function forceLayoutAtCurrentTime(refreshMasks = false): boolean {
   if (!lyricPlayer) return false
   const hasPlayerSize = syncPlayerElementSize()
+  seedGroupSizes(lyricPlayer)
   const time = Math.max(0, Math.round(amllTimeMs.value))
 
   lyricPlayer.setCurrentTime(time, true)
@@ -715,31 +727,41 @@ function stopResizeObserver(): void {
   resizeObserver = null
 }
 
+function mountLyricPlayer(): void {
+  if (!hostRef.value || lyricPlayer) return
+
+  lyricPlayer = new DomLyricPlayer()
+  // AMLL 默认把每行开始时间最多提前 600ms，行会在唱到之前就高亮滚动；
+  // Android 按原始时间轴切行，偏移量也是按原始时间轴标定的
+  lyricPlayer.setOptimizeOptions({ tryAdvanceStartTime: false })
+  lyricPlayer.addEventListener('line-click', onLineClick as EventListener)
+  lyricPlayer.addEventListener('line-contextmenu', onLineContextMenu as EventListener)
+  hostRef.value.appendChild(lyricPlayer.getElement())
+  wakeTarget = hostRef.value
+  for (const type of WAKE_EVENTS) {
+    wakeTarget.addEventListener(type, wakeFrameLoop, { passive: true })
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  document.fonts?.addEventListener?.('loadingdone', onFontsLoaded)
+  window.addEventListener('focus', syncForeground)
+
+  startResizeObserver()
+  reloadLyrics()
+}
+
+// 建歌词行、量行高都很重。播放页展开时先让页面画出来、滑动交给合成器（见 playOncePainted），歌词随后补上
+let mountFrame = 0
+let mountTimer: ReturnType<typeof setTimeout> | undefined
+
 onMounted(() => {
-  nextTick(() => {
-    if (!hostRef.value || lyricPlayer) return
-
-    lyricPlayer = new DomLyricPlayer()
-    // AMLL 默认把每行开始时间最多提前 600ms，行会在唱到之前就高亮滚动；
-    // Android 按原始时间轴切行，偏移量也是按原始时间轴标定的
-    lyricPlayer.setOptimizeOptions({ tryAdvanceStartTime: false })
-    lyricPlayer.addEventListener('line-click', onLineClick as EventListener)
-    lyricPlayer.addEventListener('line-contextmenu', onLineContextMenu as EventListener)
-    hostRef.value.appendChild(lyricPlayer.getElement())
-    wakeTarget = hostRef.value
-    for (const type of WAKE_EVENTS) {
-      wakeTarget.addEventListener(type, wakeFrameLoop, { passive: true })
-    }
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    document.fonts?.addEventListener?.('loadingdone', onFontsLoaded)
-    window.addEventListener('focus', syncForeground)
-
-    startResizeObserver()
-    reloadLyrics()
+  mountFrame = requestAnimationFrame(() => {
+    mountFrame = requestAnimationFrame(() => { mountTimer = setTimeout(mountLyricPlayer) })
   })
 })
 
 onUnmounted(() => {
+  cancelAnimationFrame(mountFrame)
+  clearTimeout(mountTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.fonts?.removeEventListener?.('loadingdone', onFontsLoaded)
   window.removeEventListener('focus', syncForeground)
@@ -754,8 +776,11 @@ onUnmounted(() => {
 
   lyricPlayer.removeEventListener('line-click', onLineClick as EventListener)
   lyricPlayer.removeEventListener('line-contextmenu', onLineContextMenu as EventListener)
-  lyricPlayer.dispose()
+  // 收起播放页时歌词停在最后一刻，跟着页面一起滑下去
+  const leaving = lyricPlayer
   lyricPlayer = null
+  leaving.pause()
+  afterPageLeaves(() => leaving.dispose())
 })
 
 watch(() => props.lyrics, () => {
@@ -896,8 +921,7 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(20px);
+  background: var(--np-panel);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
   opacity: 0;
   pointer-events: none;

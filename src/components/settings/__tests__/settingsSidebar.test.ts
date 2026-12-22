@@ -7,11 +7,12 @@ import type { SettingsSearchResult } from '@/components/settings/useSettingsSear
 import type { SettingsNavGroup, SettingsSectionId } from '@/components/settings/useSettingsSections'
 
 const navGroups: SettingsNavGroup[] = [
-  { items: [{ id: 'general', label: 'General', description: 'Basics', icon: 'settings' }] },
-  { items: [{ id: 'lyrics', label: 'Lyrics', description: 'Lines', icon: 'lyrics' }] },
+  { label: 'Basics', items: [{ id: 'general', label: 'General', description: 'Basics', icon: 'settings' }] },
+  { label: 'Look', items: [{ id: 'lyrics', label: 'Lyrics', description: 'Lines', icon: 'lyrics' }] },
 ]
 const results: SettingsSearchResult[] = [
   { key: 'lyrics:x', section: 'lyrics', title: 'Lyric blur', desc: '', keywords: [], isSection: false },
+  { key: 'general:y', section: 'general', title: 'Glass', desc: '', keywords: ['blur'], isSection: false },
 ]
 
 let app: App | null = null
@@ -72,6 +73,39 @@ describe('SettingsSidebar', () => {
     expect(view.query.value).toBe('')
     expect(escape.defaultPrevented).toBe(true)
     expect(bubbled).toBe(false)
+  })
+
+  it('walks the results with the arrow keys and marks the matching part of a title', async () => {
+    const view = mount('blur')
+    await nextTick()
+    const press = async (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { cancelable: true, ...init })
+      view.input.dispatchEvent(event)
+      await nextTick()
+      return event
+    }
+    const options = [...view.root.querySelectorAll('[role="option"]')]
+    const selected = () => options.findIndex(option => option.getAttribute('aria-selected') === 'true')
+    expect(options.map(option => option.querySelector('mark')?.textContent)).toEqual(['blur', ''])
+    expect(options[1].querySelector('strong')?.textContent).toBe('Glass')
+    expect(selected()).toBe(0)
+
+    expect((await press({ key: 'ArrowDown' })).defaultPrevented).toBe(true)
+    expect(selected()).toBe(1)
+    expect(view.input.getAttribute('aria-activedescendant')).toBe(options[1].id)
+    await press({ key: 'ArrowDown' })
+    expect(selected()).toBe(0)
+    await press({ key: 'ArrowUp' })
+    // 输入法选词时的回车不打开结果
+    await press({ key: 'Enter', isComposing: true })
+    expect(view.opened).toEqual([])
+    await press({ key: 'Enter' })
+    expect(view.opened).toEqual([results[1]])
+  })
+
+  it('names every group of sections', () => {
+    const view = mount()
+    expect([...view.root.querySelectorAll('.settings-nav [role="group"]')].map(group => group.getAttribute('aria-label'))).toEqual(['Basics', 'Look'])
   })
 
   it('reports navigation clicks and marks the active section', () => {

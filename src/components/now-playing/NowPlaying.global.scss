@@ -1,86 +1,70 @@
-/* 更多选项面板：Overlay + Sheet 过渡 */
+/* 「更多」菜单从按钮那一角弹出来，收回时更快 */
 .more-sheet-enter-active {
-  transition: opacity 280ms cubic-bezier(0.2, 0, 0, 1);
-  .np-more-sheet {
-    transition: opacity 280ms cubic-bezier(0.2, 0, 0, 1), transform 280ms cubic-bezier(0.2, 0, 0, 1);
-  }
+  transition: opacity 140ms ease-out;
+  .np-more-sheet { transition: transform 380ms var(--spring-pop); }
 }
 .more-sheet-leave-active {
-  transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1);
-  .np-more-sheet {
-    transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
+  transition: opacity 120ms ease-in;
+  .np-more-sheet { transition: transform 130ms ease-in; }
 }
 .more-sheet-enter-from,
-.more-sheet-leave-to {
-  opacity: 0;
-  .np-more-sheet {
-    opacity: 0;
-    transform: scale(0.92) translateY(16px);
-  }
-}
+.more-sheet-leave-to { opacity: 0; }
+.more-sheet-enter-from .np-more-sheet { transform: scale(0.86); }
+.more-sheet-leave-to .np-more-sheet { transform: scale(0.95); }
 
-/* 子视图滑动过渡 */
+/* 进出子视图：旧内容很快让开，新内容跟着方向滑进来 */
 .slide-left-enter-active,
+.slide-right-enter-active { transition: transform 340ms var(--spring-soft), opacity 200ms ease-out; }
 .slide-left-leave-active,
-.slide-right-enter-active,
-.slide-right-leave-active {
-  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms cubic-bezier(0.2, 0, 0, 1);
-}
-.slide-left-enter-from { transform: translateX(24px); opacity: 0; }
-.slide-left-leave-to   { transform: translateX(-24px); opacity: 0; }
-.slide-right-enter-from { transform: translateX(-24px); opacity: 0; }
-.slide-right-leave-to   { transform: translateX(24px); opacity: 0; }
+.slide-right-leave-active { transition: transform 90ms ease-in, opacity 90ms ease-in; }
+.slide-left-enter-from { transform: translateX(28px); opacity: 0; }
+.slide-left-leave-to { transform: translateX(-14px); opacity: 0; }
+.slide-right-enter-from { transform: translateX(-28px); opacity: 0; }
+.slide-right-leave-to { transform: translateX(14px); opacity: 0; }
 
+/* 只负责点外面关闭：不压暗也不模糊，改歌词偏移、字号时要看得见后面的歌词 */
 .np-more-overlay {
   position: fixed;
   inset: 0;
   z-index: 9000;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  /* 高斯模糊遮罩，避免生硬压暗 */
-  background: rgba(8, 8, 12, 0.28);
-  backdrop-filter: blur(22px) saturate(1.08);
-  -webkit-backdrop-filter: blur(22px) saturate(1.08);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  clip-path: inset(0 round var(--radius-lg));
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: calc(var(--titlebar-height, 48px) + 2px) calc(16px + var(--window-controls-width, 0px)) 14px 14px;
 }
 
 .np-more-sheet {
-  width: min(380px, 100%);
-  max-width: calc(100vw - 32px);
-  max-height: min(80vh, calc(100vh - 32px));
+  position: relative;
+  box-sizing: border-box;
+  width: min(360px, 100%);
+  max-height: 100%;
   /* 隐藏滚动条，仍允许内容滚动 */
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: none;
-  -ms-overflow-style: none;
-  background: rgba(26, 26, 30, 0.82);
-  backdrop-filter: blur(28px) saturate(1.12);
-  -webkit-backdrop-filter: blur(28px) saturate(1.12);
-  border-radius: 24px;
-  padding: 24px;
-  box-shadow: 0 16px 48px rgba(0,0,0,0.5);
-  border: 1px solid rgba(255,255,255,0.06);
-  /* 面板恒为深色玻璃, 文字不能继承浅色主题的全局黑字 */
+  background: var(--np-panel);
+  border-radius: 20px;
+  padding: 18px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 64px rgb(0 0 0 / 0.42), 0 4px 14px rgb(0 0 0 / 0.2);
+  /* 从「⋮」按钮那一角长出来 */
+  transform-origin: calc(100% - 20px) 0;
+  /* 面板恒为深色玻璃, 文字不能继承浅色主题的全局黑字；主题色在浅色主题里偏深，也要提亮 */
   color: rgba(255,255,255,0.9);
+  --np-more-accent: color-mix(in oklab, var(--md-primary, #d0bcff) 45%, white);
 
-  /* 隐藏滚动条 */
   &::-webkit-scrollbar { width: 0; height: 0; display: none; }
 }
 
-.np-more-sheet { position: relative; transition: width 220ms var(--ease-emphasized); }
+.np-more-sheet--menu { width: min(292px, 100%); padding: 6px; }
 
 /* 搜索、编辑类子视图在桌面上需要更宽的输入与结果区 */
-.np-more-sheet--wide { width: min(520px, 100%); }
+.np-more-sheet--wide { width: min(500px, 100%); }
 
 /* 常驻子视图的关闭按钮 */
 .np-more-close {
   position: absolute;
-  top: 14px;
-  right: 14px;
+  top: 20px;
+  right: 16px;
   z-index: 2;
   display: grid;
   place-items: center;
@@ -171,7 +155,7 @@
 .np-more-list-check {
   margin-left: auto;
   font-size: 20px;
-  color: var(--md-primary, #d0bcff);
+  color: var(--np-more-accent);
 }
 
 // Android 风格列表项
@@ -200,7 +184,7 @@
     }
     > .material-symbols-rounded:first-child {
       background: color-mix(in srgb, var(--md-primary, #D0BCFF) 26%, transparent);
-      color: var(--md-primary, #D0BCFF);
+      color: var(--np-more-accent);
     }
   }
 
@@ -253,129 +237,149 @@
   transition: color 0.18s, transform 0.18s cubic-bezier(0.2, 0, 0, 1);
 }
 
-// 分组（Clean）：每组一个圆角玻璃容器，组内行去掉各自的底色，用从图标后开始的细线分隔
-.np-more-group {
-  overflow: hidden;
-  border-radius: 16px;
-  background: rgba(255,255,255,0.055);
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.05);
+// 主菜单：桌面菜单的紧凑行高，悬停底色是整个菜单共用的一块（GlidePill），跟着指针滑动
+.np-more-menu {
+  --glide-color: rgb(255 255 255 / 0.12);
+  --glide-radius: 11px;
+  position: relative;
+}
 
-  > .np-more-list-item {
+.np-more-quick {
+  display: flex;
+  gap: 0;
+
+  button {
     position: relative;
-    margin-top: 0;
-    padding: 9px 14px 9px 10px;
-    border-radius: 0;
-    background: transparent;
+    display: flex;
+    /* 按文字宽度分配，长短不一的译名也能一行写完 */
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    min-width: 56px;
+    padding: 10px 0 9px;
+    border-radius: 11px;
+    font-size: var(--fs-11);
+    font-weight: 550;
+    line-height: 1.25;
+    text-align: center;
+    color: rgb(255 255 255 / 0.8);
 
-    &:hover { background: rgba(255,255,255,0.06); }
-    &:active { transform: none; background: rgba(255,255,255,0.09); }
-    // 分组容器会裁掉外侧的焦点框，画到行内才看得见
-    &:focus-visible { outline-offset: -2px; }
-
-    > .material-symbols-rounded:first-child {
-      width: 32px;
-      height: 32px;
-      font-size: 19px;
-      border-radius: 9px;
-    }
+    .material-symbols-rounded { font-size: 21px; color: #fff; transition: transform 280ms var(--spring-pop); }
+    &:hover .material-symbols-rounded { transform: translateY(-1px) scale(1.08); }
+    &:active .material-symbols-rounded { transform: scale(0.88); }
+    &:disabled { opacity: 0.4; }
   }
+}
 
-  > .np-more-list-item + .np-more-list-item::before {
+.np-more-group {
+  position: relative;
+  margin-top: 6px;
+  padding-top: 6px;
+
+  &::before {
     content: '';
     position: absolute;
     top: 0;
-    left: 56px;
-    right: 14px;
+    left: 10px;
+    right: 10px;
     height: 1px;
-    background: rgba(255,255,255,0.07);
+    background: rgb(255 255 255 / 0.09);
   }
+
+  > .np-more-list-item {
+    position: relative;
+    gap: 11px;
+    height: 34px;
+    margin: 0;
+    padding: 0 6px 0 10px;
+    border-radius: 11px;
+    background: transparent;
+
+    &:hover { background: transparent; }
+    &:active { transform: none; background: rgb(255 255 255 / 0.05); }
+    &:disabled { opacity: 0.4; }
+    &:hover .np-more-list-desc { color: rgb(255 255 255 / 0.72); }
+  }
+
+  /* 图标不再各垫一块底，整列对齐就够清楚 */
+  > .np-more-list-item > .material-symbols-rounded:first-child,
+  .np-more-stepper-main > .material-symbols-rounded:first-child {
+    width: 20px;
+    height: 20px;
+    font-size: 19px;
+    border-radius: 0;
+    background: none;
+    color: rgb(255 255 255 / 0.72);
+    transition: color 150ms ease-out, font-variation-settings 180ms ease-out;
+  }
+  > .np-more-list-item:hover > .material-symbols-rounded:first-child,
+  .np-more-list-item:hover .np-more-stepper-main > .material-symbols-rounded:first-child { background: none; color: #fff; }
+
+  /* 名称在左、当前值在右，排成一行 */
+  .np-more-list-info { flex-direction: row; align-items: center; gap: 10px; }
+  .np-more-list-headline { flex: 1 0 auto; max-width: 100%; font-size: var(--fs-13); font-weight: 550; letter-spacing: 0; }
+  .np-more-list-desc { flex: 0 1 auto; min-width: 0; margin-left: auto; font-variant-numeric: tabular-nums; transition: color 150ms ease-out; }
+  .np-more-chevron { width: 16px; font-size: 18px !important; transform: translateX(-2px); }
+  > .np-more-list-item:hover .np-more-chevron { transform: none; }
+  .np-more-list-check { margin: 0 4px 0 0; font-size: 18px; }
 }
 
-.np-more-group + .np-more-group {
-  margin-top: 12px;
-}
-
-// 行内加减项自带左侧可点区域的内边距，组内不再叠加
+// 带行内加减的行：左边整块点进详细页，右边直接调整，不用来回进出子页
 .np-more-group > .np-more-list-item--stepper {
-  padding: 0 10px 0 0;
-}
-
-// 带行内加减的列表项：左边整块点进详细页，右边直接调整，不用来回进出子页
-.np-more-list-item--stepper {
-  padding: 0 10px 0 0;
+  padding: 0 4px 0 0;
   cursor: default;
-
-  &:active { transform: none; }
+  &:active { background: transparent; }
 }
 
 .np-more-stepper-main {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 11px;
   flex: 1;
   min-width: 0;
-  padding: 9px 0 9px 10px;
+  height: 100%;
+  padding: 0 0 0 10px;
   border: none;
   background: transparent;
   color: inherit;
   cursor: pointer;
   text-align: left;
 
-  > .material-symbols-rounded:first-child {
-    font-size: 21px;
-    color: rgba(255,255,255,0.72);
-    flex-shrink: 0;
-    width: 32px;
-    height: 32px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 9px;
-    background: rgba(255,255,255,0.08);
-    transition: background 0.18s, color 0.18s;
-  }
-
-  &:hover > .material-symbols-rounded:first-child {
-    background: color-mix(in srgb, var(--md-primary, #D0BCFF) 26%, transparent);
-    color: var(--md-primary, #D0BCFF);
-  }
+  > .material-symbols-rounded:first-child { display: flex; flex-shrink: 0; align-items: center; justify-content: center; }
 }
 
 .np-more-stepper {
   display: flex;
-  gap: 6px;
   flex-shrink: 0;
+  button { width: 26px; height: 26px; background: none; .material-symbols-rounded { font-size: 17px; } }
 }
 
 .np-more-stepper button,
 .np-more-step-btn {
-  width: 34px;
-  height: 34px;
   flex-shrink: 0;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   color: rgba(255,255,255,0.78);
+  transition: background 0.15s, color 0.15s, transform 240ms var(--spring-pop);
+
+  &:hover:not(:disabled) { background: rgb(255 255 255 / 0.18); color: #fff; }
+  &:active:not(:disabled) { transform: scale(0.84); }
+  &:disabled { opacity: 0.35; cursor: default; }
+}
+
+.np-more-step-btn {
+  width: 34px;
+  height: 34px;
   background: rgba(255,255,255,0.08);
-  transition: background 0.15s, color 0.15s;
-
   .material-symbols-rounded { font-size: 20px; }
-
-  &:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--md-primary, #D0BCFF) 26%, transparent);
-    color: var(--md-primary, #D0BCFF);
-  }
-
-  &:disabled {
-    opacity: 0.35;
-    cursor: default;
-  }
 }
 
 // 这首歌单独调过偏移时用主色标出
 .np-more-list-desc--custom {
-  color: var(--md-primary, #D0BCFF);
+  color: var(--np-more-accent);
 }
 
 .np-more-text-btn {
@@ -385,7 +389,7 @@
   margin-top: 4px;
   padding: 6px 14px;
   border-radius: var(--radius-full, 999px);
-  color: var(--md-primary, #D0BCFF);
+  color: var(--np-more-accent);
   background: rgba(255,255,255,0.06);
   font-size: var(--fs-13);
   font-weight: 600;
@@ -443,10 +447,12 @@
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: var(--md-primary, #D0BCFF);
+    background: #fff;
     cursor: pointer;
     box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+    transition: transform 220ms var(--spring-pop);
   }
+  &:active::-webkit-slider-thumb { transform: scale(1.2); }
 }
 
 .np-offset-value {
