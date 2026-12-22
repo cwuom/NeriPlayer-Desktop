@@ -184,9 +184,14 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
 .tracks-more { @include section.more; }
 .tracks-tools { @include section.pager; }
 
+/* 放不下时先收日期，标题留全 */
 .tracks-note {
-  flex-shrink: 0;
+  flex: 0 1000 auto;
+  min-width: 0;
   margin-left: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-12);
   color: var(--md-on-surface-variant);
 }

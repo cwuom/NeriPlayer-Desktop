@@ -278,6 +278,8 @@ function centerActive() {
     0 100% / 100% 6px no-repeat;
 
   &.staggered { min-width: calc(var(--count) * 44px); }
+  /* 日文台名长得多，隔行仍会碰到，间距放宽 */
+  &.staggered:lang(ja) { min-width: calc(var(--count) * 54px); }
   &.described { height: 80px; }
 }
 
