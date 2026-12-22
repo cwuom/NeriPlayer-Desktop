@@ -65,7 +65,7 @@ import { createLogger } from '@/utils/logger'
 import { hasVisiblePlaybackSession } from '@/modules/playback/playbackRequest'
 import { useUpcomingLyricsPrefetch } from '@/composables/useUpcomingLyricsPrefetch'
 import { CoverFlight, type CoverSnapshot } from '@/modules/layout/coverFlight'
-import { enterPage, leavePage } from '@/modules/layout/pageCoverFlight'
+import { keepPagePosition, slidePageIn, slidePageOut } from '@/modules/layout/pageSlide'
 
 // 根类 platform-mac / platform-windows / platform-linux 驱动平台样式分支（如 macOS 更高的
 // --titlebar-height，红绿灯垂直居中）；窗口在 mount 后才显示，不会闪
@@ -156,7 +156,7 @@ function flyCover(
   })
 }
 
-function scheduleNowPlayingMotionCleanup(delay = nvidiaCompat.value ? 0 : 520) {
+function scheduleNowPlayingMotionCleanup(delay = nvidiaCompat.value ? 0 : 620) {
   if (nowPlayingMotionTimer) {
     clearTimeout(nowPlayingMotionTimer)
   }
@@ -170,6 +170,7 @@ async function openNowPlaying() {
   if (!hasMiniPlayer.value) return
   const from = miniPlayerRef.value?.getCoverSnapshot()
   const source = miniPlayerRef.value?.coverElement()
+  keepPagePosition()
   nowPlayingMotionState.value = 'opening'
   scheduleNowPlayingMotionCleanup()
   isNowPlayingOpen.value = true
@@ -386,8 +387,7 @@ const KEEP_ALIVE_ROUTE_NAMES = ['home', 'explore', 'library']
 const _scrollPositions = new Map<string, number>()
 let _prevRouteName = route.name as string | undefined
 let pendingScrollTop = 0
-watch(() => [route.fullPath, route.path] as const, ([, path], [, previousPath]) => {
-  leavePage(contentRef.value, previousPath, path)
+watch(() => route.fullPath, () => {
   // flush:'pre'——此刻 DOM 尚未切换，contentRef.scrollTop 仍是离开页的真实滚动量
   if (_prevRouteName && contentRef.value) {
     _scrollPositions.set(_prevRouteName, contentRef.value.scrollTop)
@@ -399,9 +399,8 @@ watch(() => [route.fullPath, route.path] as const, ([, path], [, previousPath]) 
     : 0
 }, { flush: 'pre' })
 // out-in 过渡要等离开页淡出后才插入新页；在 enter 钩子里滚动，才作用在新页上
-function restoreContentScroll(page: Element) {
+function restoreContentScroll() {
   contentRef.value?.scrollTo({ top: pendingScrollTop, left: 0 })
-  enterPage(page, route.path)
 }
 
 // 动态取色：跟随封面主题色。解析当前深浅色，供令牌生成使用
@@ -755,7 +754,7 @@ onUnmounted(() => {
     />
 
     <!-- NowPlaying 全屏覆盖 -->
-    <transition :key="nowPlayingBoundaryKey" name="slide-up">
+    <transition :key="nowPlayingBoundaryKey" :css="false" @enter="slidePageIn" @leave="slidePageOut">
       <NowPlaying
         v-if="isNowPlayingOpen"
         ref="nowPlayingRef"
@@ -869,7 +868,8 @@ onUnmounted(() => {
 
   &.np-underlay-scrim--visible {
     opacity: 1;
-    transition-duration: 320ms;
+    /* 播放页要等第一帧画完才起步，遮罩晚一点跟上，不会先黑一下 */
+    transition: opacity 360ms ease-in-out 80ms;
   }
 }
 

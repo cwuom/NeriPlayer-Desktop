@@ -92,9 +92,12 @@
   --ease-emphasized-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
 
   /* 弹簧曲线：soft 不过冲，给位移和展开；pop 略微过冲，给图标、按钮这类小件。
-     下面的 cubic-bezier 是不支持 linear() 的旧引擎用的近似值 */
-  --spring-soft: cubic-bezier(0.22, 1, 0.36, 1);
-  --spring-pop: cubic-bezier(0.34, 1.42, 0.5, 1);
+     只能用 cubic-bezier：WebKit 不把 linear() 曲线的动画交给合成器，页面一忙动画就整段停住 */
+  --spring-soft: cubic-bezier(0.28, 0.5, 0.08, 1);
+  --spring-pop: cubic-bezier(0.43, 1.53, 0.04, 0.96);
+  /* 播放页里浮在歌词和流光上的面板：不透明的深色，带一点封面主题色。
+     半透明加背景模糊在 WebKit 上盖不住发光的歌词，字会从面板里透出来 */
+  --np-panel: color-mix(in oklab, var(--md-primary, #d0bcff) 10%, #27272c);
 
   --duration-short: 150ms;
   --duration-medium: 300ms;
@@ -123,13 +126,6 @@
   --font-display: 'Fraunces Variable', var(--font-family);
   --font-mono: 'Geist Mono Variable', 'Cascadia Mono', Consolas, var(--font-family);
   --font-hand: 'Caveat Variable', var(--font-family);
-}
-
-@supports (transition-timing-function: linear(0, 1)) {
-  :root {
-    --spring-soft: linear(0, 0.094, 0.272, 0.453, 0.606, 0.724, 0.811, 0.872, 0.915, 0.944, 0.963, 0.976, 0.985, 0.99, 0.994, 0.996, 0.997, 0.998, 1);
-    --spring-pop: linear(0, 0.069, 0.228, 0.422, 0.613, 0.778, 0.906, 0.995, 1.05, 1.077, 1.083, 1.077, 1.063, 1.047, 1.031, 1.018, 1.007, 1, 0.996, 0.993, 0.993, 0.994, 0.995, 0.996, 0.998, 0.999, 1);
-  }
 }
 
 html.sidebar-collapsed {
@@ -256,24 +252,16 @@ select,
 .cover-flight {
   position: fixed;
   z-index: 350;
-  overflow: hidden;
   pointer-events: none;
   transform-origin: 0 0;
   will-change: transform;
-  background: var(--md-surface-container-highest);
   box-shadow: 0 20px 56px rgb(0 0 0 / 0.3);
 
-  img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; will-change: opacity; }
 }
 [data-cover-landing] { transition: none !important; }
 [data-cover-landing=''] { opacity: 0 !important; }
 
-/* NowPlaying 覆盖层过渡：仅向上位移，禁止缩放；和封面飞行同一条曲线、同时停稳 */
-.slide-up-enter-active,
-.slide-up-leave-active {
-  transition: transform 480ms var(--spring-soft);
-}
-.slide-up-enter-from { transform: translateY(100%); }
 /* NVIDIA + WebKitGTK：整页 opacity/transform 会提升为合成层并触发重绘闪烁，
    切页改为瞬时切换；其他平台保留 M3 过渡。 */
 /* NVIDIA + WebKitGTK: a full-page opacity/transform promotes the page to a
@@ -291,20 +279,9 @@ html.nvidia-compat .fade-leave-to {
   transform: none;
 }
 
-/* NVIDIA + WebKitGTK：播放页整页滑入/滑出同样是大图层重绘，改为瞬时切换。 */
-/* NVIDIA + WebKitGTK: the full-screen now-playing slide is another large-layer
-   repaint, so switch instantly. */
-html.nvidia-compat .slide-up-enter-active,
-html.nvidia-compat .slide-up-leave-active {
-  transition: none;
-}
-html.nvidia-compat .slide-up-enter-from,
-html.nvidia-compat .slide-up-leave-to {
-  transform: none;
-}
-
-/* 压暗遮罩也是一层全屏 opacity 动画，NVIDIA 下同样改为瞬时切换。 */
-/* The dimming scrim is another full-screen opacity animation; make it instant too. */
+/* 压暗遮罩也是一层全屏 opacity 动画，NVIDIA 下同样改为瞬时切换；播放页的滑入滑出见 modules/layout/pageSlide。 */
+/* The dimming scrim is another full-screen opacity animation; make it instant too. The now-playing
+   slide is handled in modules/layout/pageSlide. */
 html.nvidia-compat .np-underlay-scrim {
   transition: none;
 }
@@ -318,9 +295,6 @@ html.nvidia-compat .np-background-enter-from {
 html.nvidia-compat .hyper-bg {
   transition: none !important;
 }
-.slide-up-leave-to { transform: translateY(100%); }
-.slide-up-enter-to,
-.slide-up-leave-from { transform: translateY(0); }
 
 /* 按钮重置 */
 button {

@@ -81,6 +81,7 @@ async function mount(overrides = {}) {
     lyricBlur: true, lyricBlurAmount: 1, lyricFontScale: 1,
   })
   const dependencies = {
+    '@/modules/layout/afterPageLeaves': { afterPageLeaves: release => release() },
     '@/modules/lyrics/lyricsFormat': format,
     vue,
     '@amll-core/lyric-player/dom/index.ts': { DomLyricPlayer: FakeDomLyricPlayer },
@@ -120,6 +121,10 @@ async function mount(overrides = {}) {
     }
   }
   await vue.nextTick()
+  // 页面画出来、滑动开始之后才建播放器
+  frame()
+  frame()
+  await new Promise(resolve => setTimeout(resolve))
   for (let index = 0; index < 6; index++) frame()
   await vue.nextTick()
   assert.equal(players.length, 1)

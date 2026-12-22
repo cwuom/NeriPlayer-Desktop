@@ -47,7 +47,7 @@ for (const state of ['fade-enter-from', 'fade-leave-to']) {
   assert.equal(style.transform, 'none', 'NVIDIA compatibility avoids the full-page compositor transform')
 }
 assert.equal(transitionStyle(`fade-enter-from ${BAR} ~ *`, nvidia).transform, 'none', 'NVIDIA compatibility does not slide the content either')
-for (const state of ['fade-enter-active', 'fade-leave-active', 'slide-up-enter-active', 'slide-up-leave-active', 'np-background-enter-active']) {
+for (const state of ['fade-enter-active', 'fade-leave-active', 'np-background-enter-active']) {
   assert.equal(transitionStyle(state, nvidia).transition, 'none', 'NVIDIA compatibility keeps the no-animation fallback')
 }
 assert.equal(transitionStyle('np-background-enter-from', nvidia).opacity, '0.8', 'NVIDIA compatibility shows the background immediately at its normal opacity')

@@ -81,6 +81,7 @@ function mount(overrides = {}, { hidden = false, dpr = 1, softwareRenderer = fal
   const dependencies = {
     vue,
     '@/utils/frameLoop': frameLoop,
+    '@/modules/layout/afterPageLeaves': { afterPageLeaves: release => release() },
     '@/utils/logger': { createLogger: () => ({ info: noop, warn: noop, error: noop }) },
     '@/shaders/hyperBackground': { hyperBackgroundVertexShader: '', hyperBackgroundFragmentShader: '' },
   }

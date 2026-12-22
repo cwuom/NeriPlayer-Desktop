@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 import { hyperBackgroundVertexShader, hyperBackgroundFragmentShader } from '@/shaders/hyperBackground'
+import { afterPageLeaves } from '@/modules/layout/afterPageLeaves'
 import { createLogger } from '@/utils/logger'
 import { cancelFrame, scheduleFrame } from '@/utils/frameLoop'
 
@@ -483,12 +484,10 @@ onUnmounted(() => {
   resizeObserver = null
   cancelFrame(animFrame)
   animFrame = 0
-  // 释放 WebGL 资源并主动丢弃 context，防止反复开关正在播放页耗尽 context 配额
-  if (gl) {
-    if (quadBuffer) gl.deleteBuffer(quadBuffer)
-    if (program) gl.deleteProgram(program)
-    gl.getExtension('WEBGL_lose_context')?.loseContext()
-  }
+  // 主动丢弃 context（缓冲和着色器随之释放），防止反复开关正在播放页耗尽 context 配额。
+  // 丢掉的一刻画布就空了，要等页面滑出去
+  const leaving = gl
+  if (leaving) afterPageLeaves(() => leaving.getExtension('WEBGL_lose_context')?.loseContext())
   quadBuffer = null
   program = null
   gl = null

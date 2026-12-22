@@ -100,6 +100,7 @@ async function mount({ lyrics = richLyrics, settingOverrides = {} } = {}) {
   const menu = {}
   const share = {}
   const dependencies = {
+    '@/modules/layout/afterPageLeaves': { afterPageLeaves: release => release() },
     '@/modules/lyrics/lyricsFormat': format,
     vue,
     '@amll-core/lyric-player/dom/index.ts': { DomLyricPlayer: FakeDomLyricPlayer },
@@ -145,6 +146,9 @@ async function mount({ lyrics = richLyrics, settingOverrides = {} } = {}) {
     }
     await vue.nextTick()
   }
+  // 播放器在第一帧画完之后才建
+  await settle()
+  await new Promise(resolve => setTimeout(resolve))
   await settle()
   assert.equal(players.length, 1, 'the real template must mount the AMLL host')
   const player = players[0]
