@@ -142,6 +142,7 @@ export interface PlaybackSourceLoaderContext {
   positionMs: Ref<number>
   isPlaying: Ref<boolean>
   isLoadingAudio: Ref<boolean>
+  queueSelectionNeedsPlayback: Ref<boolean>
   play: PlayFunction
   /** 暂停中换了音质：记下来，等用户继续时再按新音质装载 */
   switchQualityOnResume: (track: TrackInfo) => void
@@ -173,7 +174,7 @@ export interface PlaybackSourceLoaderContext {
  */
 export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
   const {
-    currentTrack, positionMs, isPlaying, isLoadingAudio, play, switchQualityOnResume,
+    currentTrack, positionMs, isPlaying, isLoadingAudio, queueSelectionNeedsPlayback, play, switchQualityOnResume,
     playError, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, audioFileMutations,
     setLoadedFromDownloadPath, resetUrlResolveTime, setResolvedStreamUrls, rememberStreamQualities,
     resetDecodedAudioInfo, readLocalAudioInfo, applyResolvedBiliVideoSkipTarget, takePrefetchedPlaybackUrl,
@@ -519,6 +520,8 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
     playbackPrefetchManager.clearForTrack(track, sourceSettings)
     playbackUrlResolver.invalidate(track, sourceSettings)
     playError.value = null
+    // 正在播的歌已移出队列，选中的下一首还没装载过：轮到它时本来就按新音质解析，现在重播会提前跳过去
+    if (queueSelectionNeedsPlayback.value) return
     // 装载完就会出声，先播再暂停总会漏出一小段
     if (!isPlaying.value && !isLoadingAudio.value) {
       switchQualityOnResume(track)

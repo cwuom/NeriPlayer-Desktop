@@ -554,6 +554,22 @@ describe('switching the audio quality', () => {
     expect(player.positionMs).toBe(pausedAt)
   })
 
+  it('keeps playing a song that left the queue instead of jumping into the next one', async () => {
+    player.removeFromQueue(0)
+    expect(player.currentTrack?.title).toBe('b')
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([stream('a')])
+    expect(engine.playing).toBe(true)
+    expect(player.isPlaying).toBe(true)
+    expect(player.positionMs).toBeGreaterThan(6_000)
+
+    // 轮到下一首时从头播
+    await vi.advanceTimersByTimeAsync(TRACK_MS)
+    expect(engine.loads).toEqual([stream('a'), stream('b')])
+    expect(engine.startPositions).toEqual([0, 0])
+  })
+
   it('switches right away while playing', async () => {
     await player.replayWithQuality()
     await vi.advanceTimersByTimeAsync(1_000)

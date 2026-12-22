@@ -332,7 +332,7 @@ export const usePlayerStore = defineStore('player', () => {
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
   } = createTrackEditing(currentTrack, queue)
   const { loadPlaybackSource, replayWithQuality } = createPlaybackSourceLoader({
-    currentTrack, positionMs, isPlaying, isLoadingAudio, play, switchQualityOnResume,
+    currentTrack, positionMs, isPlaying, isLoadingAudio, queueSelectionNeedsPlayback, play, switchQualityOnResume,
     playError, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, audioFileMutations,
     setLoadedFromDownloadPath: path => { _currentLoadedFromDownloadPath = path },
     resetUrlResolveTime: () => { lastUrlResolveTime = 0 },
@@ -982,8 +982,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function switchQualityOnResume(track: TrackInfo) {
-    // 局域网房间的音源由房间准备；选中的替代歌曲还没装载过，轮到它时本来就按新音质解析
-    if (lanTakeover() || queueSelectionNeedsPlayback.value) return
+    // 局域网房间的音源由房间准备
+    if (lanTakeover()) return
     renewStreamOnResume(track, positionMs.value)
     // 旧音质的参数不再适用，只留可选的音质；没有实际音质时界面显示刚选的那一档
     if (audioInfo.value) audioInfo.value = { source: audioInfo.value.source, qualityOptions: audioInfo.value.qualityOptions }
