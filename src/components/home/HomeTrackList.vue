@@ -1,14 +1,14 @@
 <script setup lang="ts">
 // 首页的歌曲列表：四行一列往右排，横向滑动看更多。和别的列表并排时收进一张卡片，每页一列。
 // 单击或双击播放跟随设置；右键、菜单键和悬停按钮都能打开更多操作
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import GlidePill from '@/components/ui/GlidePill.vue'
 import { useScrollRow } from '@/composables/useScrollRow'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import type { HomeSectionState } from '@/modules/library/neteaseHome'
-import { moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
+import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 import { homeSectionFailureText } from '@/modules/search/neteaseFailure'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { formatTrackDuration } from '@/utils/timeFormat'
@@ -41,6 +41,7 @@ const scrollerRef = ref<HTMLElement | null>(null)
 const { canPrev, canNext, updateEdges, pageBy } = useScrollRow(scrollerRef)
 
 const songs = computed(() => props.section.songs)
+watch(songs, () => ensureRovingTabStop(scrollerRef.value), { flush: 'post' })
 const rowLimit = computed(() => props.boxed ? 5 : 4)
 const rows = computed(() => Math.min(rowLimit.value, Math.max(1, songs.value.length)))
 /** 歌不够铺满整行时，列数以歌曲为准，右边不空着 */

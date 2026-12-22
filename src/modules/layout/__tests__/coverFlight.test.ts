@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  CoverFlight, flightTransform, predictHeroCover, sameRect, snapshotCover, type CoverSnapshot,
+  CoverFlight, flightTransform, predictHeroCover, radiusInPixels, sameRect, snapshotCover, type CoverSnapshot,
 } from '../coverFlight'
 import { departCover, enterPage, leavePage } from '../pageCoverFlight'
 
@@ -85,6 +85,13 @@ describe('geometry', () => {
       .toBe('translate3d(-100px, 600px, 0) scale(0.25, 0.5)')
   })
 
+  it.each([
+    ['24px', 24], ['50%', 100], ['20%', 40], ['calc(20% + 10px)', 50], ['calc(20% - 10px)', 30],
+    ['999px', 50], ['12px 40px', 12], ['', 0],
+  ])('reads a corner radius of %s in pixels', (value, expected) => {
+    expect(radiusInPixels(value, { left: 0, top: 0, width: 200, height: expected === 50 && value === '999px' ? 100 : 200 })).toBe(expected)
+  })
+
   it('treats sub-pixel differences as the same place', () => {
     const rect = { left: 10, top: 10, width: 100, height: 100 }
     expect(sameRect(rect, { ...rect, left: 10.4 })).toBe(true)
@@ -141,6 +148,22 @@ describe('CoverFlight', () => {
     expect(second.dataset.coverLanding).toBe('')
     await playOut()
     expect(layers()).toBe(0)
+  })
+
+  it('continues from the corner shown on screen when it changes course', () => {
+    const flight = CoverFlight.launch({ ...snapshot(), borderRadius: '8px' })!
+    const layer = document.querySelector<HTMLElement>('.cover-flight')!
+    const corner = () => animations[animations.length - 1].keyframes[0].borderRadius
+    layer.getBoundingClientRect = () => ({ left: 10, top: 200, width: 50, height: 50 }) as DOMRect
+    void flight.flyTo({ left: 100, top: 100, width: 200, height: 200 }, '24px')
+    expect(corner()).toBe('32px')
+
+    // 飞到一半：副本画成 100 像素宽，圆角动画走到 28px，画面上看到的是 14px
+    layer.getBoundingClientRect = () => ({ left: 50, top: 150, width: 100, height: 100 }) as DOMRect
+    layer.style.borderRadius = '28px'
+    expect(flight.snapshot().borderRadius).toBe('14px')
+    void flight.flyTo({ left: 10, top: 200, width: 50, height: 50 }, '8px')
+    expect(corner()).toBe('7px')
   })
 
   it('removes the copy at once when it is replaced while settling', async () => {

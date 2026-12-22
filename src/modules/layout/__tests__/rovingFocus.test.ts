@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest'
-import { moveRovingFocus, nextRovingIndex, syncRovingTabStop } from '../rovingFocus'
+import { ensureRovingTabStop, moveRovingFocus, nextRovingIndex, syncRovingTabStop } from '../rovingFocus'
 
 afterEach(() => { document.body.innerHTML = '' })
 
@@ -51,6 +51,27 @@ describe('roving focus in the DOM', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(items[1])
     expect(items.map(item => item.tabIndex)).toEqual([-1, 0])
+  })
+
+  it('always keeps one tab stop while rows come and go', () => {
+    const { list, items } = mountList()
+    const stops = () => [...list.querySelectorAll<HTMLElement>('[data-rove]')].map(item => item.tabIndex)
+    items[1].focus()
+    items[1].remove()
+    expect(stops()).toEqual([-1])
+    ensureRovingTabStop(list)
+    expect(stops()).toEqual([0])
+
+    // 新来的一行排在前面，已经聚焦的那行不受影响
+    items[0].focus()
+    items[0].insertAdjacentHTML('beforebegin', '<div data-rove tabindex="0"></div>')
+    ensureRovingTabStop(list)
+    expect(stops()).toEqual([-1, 0])
+    items[0].blur()
+    list.firstElementChild!.setAttribute('tabindex', '0')
+    ensureRovingTabStop(list)
+    expect(stops()).toEqual([0, -1])
+    ensureRovingTabStop(null)
   })
 
   it('ignores modified arrows and keys pressed on controls inside a row', () => {

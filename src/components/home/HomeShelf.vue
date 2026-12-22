@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onUpdated, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useScrollRow } from '@/composables/useScrollRow'
-import { moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
+import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 
 // 首页横向货架：标题行 + 可横向滚动的卡片行。宽窄屏都保持同一套卡片尺寸，不会因列数变化丢内容；
 // 翻页按钮只在装不下时出现，键盘用左右方向键在卡片之间移动
@@ -20,6 +20,8 @@ const PLACEHOLDERS = 8
 const { t } = useI18n()
 const rowRef = ref<HTMLElement | null>(null)
 const { canPrev, canNext, updateEdges, page } = useScrollRow(rowRef)
+// 卡片从插槽进来，换了一批时只有这里知道
+onUpdated(() => ensureRovingTabStop(rowRef.value))
 </script>
 
 <template>

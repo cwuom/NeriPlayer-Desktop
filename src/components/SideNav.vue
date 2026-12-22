@@ -7,7 +7,7 @@ import {
   clampSidebarWidth, readSidebarCollapsed, readSidebarWidth, SIDEBAR_AUTO_RAIL_WIDTH, SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, writeSidebarCollapsed, writeSidebarWidth,
 } from '@/modules/layout/sidebar'
-import { moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
+import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 import SidebarPlaylists from './sidebar/SidebarPlaylists.vue'
 import GlidePill from './ui/GlidePill.vue'
 
@@ -45,6 +45,7 @@ const footerItems = computed<NavItem[]>(() => {
 // 「我的」分组下的页面同时属于音乐库板块：命中具体子页时只点亮子页，音乐库入口不再重复高亮
 const mineNames = new Set(mineItems.map(item => item.match))
 const playlistCurrent = ref(false)
+const scrollRef = ref<HTMLElement | null>(null)
 function isActive(item: NavItem): boolean {
   if (playlistCurrent.value) return false
   const name = String(route.name ?? '')
@@ -53,8 +54,8 @@ function isActive(item: NavItem): boolean {
   return ((route.meta.section as string) ?? name) === item.match
 }
 
-/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐 */
-const glideKey = computed(() => `${String(route.name ?? '')}|${route.path}|${playlistCurrent.value}`)
+/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐。同号的 B 站收藏夹和合集只有参数不同，所以看完整地址 */
+const glideKey = computed(() => `${String(route.name ?? '')}|${route.fullPath}|${playlistCurrent.value}`)
 
 const userCollapsed = ref(readSidebarCollapsed())
 const viewportWidth = ref(window.innerWidth)
@@ -112,7 +113,7 @@ function go(item: NavItem) {
 
 <template>
   <nav class="side-nav" :class="{ collapsed }" :aria-label="t('nav.home')">
-    <div class="nav-scroll" @focusin="syncRovingTabStop" @keydown="moveRovingFocus($event, { axis: 'vertical' })">
+    <div ref="scrollRef" class="nav-scroll" @focusin="syncRovingTabStop" @keydown="moveRovingFocus($event, { axis: 'vertical' })">
       <GlidePill />
       <GlidePill :follow="glideKey" />
       <ul class="nav-group" role="list">
@@ -156,7 +157,7 @@ function go(item: NavItem) {
 
       <div class="nav-divider" aria-hidden="true" />
       <div v-if="!collapsed" class="nav-section-title">{{ t('nav.section_playlists') }}</div>
-      <SidebarPlaylists v-model:current="playlistCurrent" :collapsed="collapsed" />
+      <SidebarPlaylists v-model:current="playlistCurrent" :collapsed="collapsed" @listed="ensureRovingTabStop(scrollRef)" />
     </div>
 
     <ul class="nav-group nav-footer" role="list">

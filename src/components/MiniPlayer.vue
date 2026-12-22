@@ -47,6 +47,7 @@ async function toggleDesktopLyrics() {
 // 进度条拖拽
 const isDraggingProgress = ref(false)
 const dragRatio = ref(0)
+let dragPointerId: number | null = null
 const progressTrackRef = ref<HTMLDivElement>()
 
 // 悬浮时间提示
@@ -85,6 +86,7 @@ const showTooltip = computed(() =>
 function onProgressPointerDown(e: PointerEvent) {
   e.stopPropagation()
   isDraggingProgress.value = true
+  dragPointerId = e.pointerId
   const el = progressTrackRef.value!
   el.setPointerCapture(e.pointerId)
   updateDragRatio(e)
@@ -100,8 +102,14 @@ function onProgressPointerUp(e: PointerEvent) {
   if (!isDraggingProgress.value) return
   updateDragRatio(e)
   player.seekTo(dragRatio.value * player.durationMs)
+  endProgressDrag()
+}
+
+function endProgressDrag() {
   isDraggingProgress.value = false
-  progressTrackRef.value?.releasePointerCapture(e.pointerId)
+  const el = progressTrackRef.value
+  if (dragPointerId !== null && el?.hasPointerCapture(dragPointerId)) el.releasePointerCapture(dragPointerId)
+  dragPointerId = null
 }
 
 function onProgressMouseEnter() {
@@ -174,6 +182,8 @@ let settleTimer: ReturnType<typeof setTimeout> | null = null
 watch([miniTrackKey, () => player.queueIndex], ([key, index], [previousKey, previousIndex]) => {
   if (index !== previousIndex) direction.value = index < previousIndex ? 'prev' : 'next'
   if (key === previousKey) return
+  // 拖到一半换了歌：这个位置是给上一首选的，松手时不能拿去跳新歌
+  endProgressDrag()
   // 进度从上一首的位置滑回开头，不是一闪归零
   settling.value = true
   if (settleTimer) clearTimeout(settleTimer)

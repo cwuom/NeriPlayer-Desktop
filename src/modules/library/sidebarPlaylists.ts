@@ -14,6 +14,14 @@ export interface SidebarPlaylist {
   favorite: PlaylistFavoriteTarget | null
 }
 
+interface PlaylistLocation { path: string; query: Readonly<Record<string, unknown>> }
+
+/** B 站的收藏夹、合集、视频列表各自编号，同一个路径靠 kind 和 mid 区分；其余参数只是标题、封面等显示信息 */
+export function samePlaylistPage(left: PlaylistLocation, right: PlaylistLocation): boolean {
+  return left.path === right.path
+    && ['kind', 'mid'].every(key => String(left.query[key] ?? '') === String(right.query[key] ?? ''))
+}
+
 /** 最多列这么多；完整的在音乐库里看 */
 export const SIDEBAR_PLAYLIST_LIMIT = 40
 

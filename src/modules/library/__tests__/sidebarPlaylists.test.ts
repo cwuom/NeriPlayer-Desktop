@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeContinuePlaylists } from '../homeContinue'
-import { buildSidebarPlaylists, keepListedOrder } from '../sidebarPlaylists'
+import { buildSidebarPlaylists, keepListedOrder, samePlaylistPage } from '../sidebarPlaylists'
 
 const recent = normalizeContinuePlaylists([
   { id: '11', source: 'netease', name: '最近听的', coverUrl: 'a.jpg', trackCount: 5, lastOpenedAt: 30, openCount: 1 },
@@ -29,6 +29,20 @@ describe('buildSidebarPlaylists', () => {
   it('drops owned playlists that repeat a name and stops at the limit', () => {
     const owned = { netease: [{ id: 1, name: '本地歌单' }, { id: 2, name: '二' }, { id: 3, name: '三' }] }
     expect(buildSidebarPlaylists(recent, owned, 3).map(item => item.key)).toEqual(['netease:11', 'local:7', 'netease:2'])
+  })
+})
+
+describe('samePlaylistPage', () => {
+  const page = (query: Record<string, string> = {}, path = '/bili-playlist/5') => ({ path, query })
+  it('tells Bilibili lists with the same number apart by kind and owner', () => {
+    expect(samePlaylistPage(page(), page({ kind: 'collection', mid: '1' }))).toBe(false)
+    expect(samePlaylistPage(page({ kind: 'series', mid: '1' }), page({ kind: 'collection', mid: '1' }))).toBe(false)
+    expect(samePlaylistPage(page({ kind: 'series', mid: '1' }), page({ kind: 'series', mid: '2' }))).toBe(false)
+  })
+  it('ignores the title and cover carried along', () => {
+    expect(samePlaylistPage(page({ kind: 'series', mid: '1', name: 'A' }), page({ kind: 'series', mid: '1', cover: 'b.jpg' }))).toBe(true)
+    expect(samePlaylistPage(page({ name: 'A' }), page())).toBe(true)
+    expect(samePlaylistPage(page(), page({}, '/playlist/5'))).toBe(false)
   })
 })
 

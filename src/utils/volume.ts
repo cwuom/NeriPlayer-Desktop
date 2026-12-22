@@ -3,7 +3,7 @@ export const VOLUME_WHEEL_STEP = 0.05
 
 let volumeBeforeMute = 0.5
 
-/** 点音量图标：有声时静音，静音时回到静音前的音量 */
+/** 点音量图标或按静音快捷键：有声时静音，静音时回到静音前的音量；两处共用一份，交替用也不会记错 */
 export function muteToggledVolume(current: number): number {
   if (current <= 0) return volumeBeforeMute
   volumeBeforeMute = current

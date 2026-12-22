@@ -6,13 +6,15 @@ import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { departCover } from '@/modules/layout/pageCoverFlight'
-import { buildSidebarPlaylists, keepListedOrder, type SidebarPlaylist } from '@/modules/library/sidebarPlaylists'
+import { buildSidebarPlaylists, keepListedOrder, samePlaylistPage, type SidebarPlaylist } from '@/modules/library/sidebarPlaylists'
 import { useAuthStore } from '@/stores/auth'
 import { useContinuePlaylistsStore } from '@/stores/continuePlaylists'
 import { useRecommendStore } from '@/stores/recommend'
 import { useSettingsStore } from '@/stores/settings'
 
 defineProps<{ collapsed: boolean }>()
+/** 列表里的歌单变了，并且已经画到页面上 */
+const emit = defineEmits<{ listed: [] }>()
 /** 当前页就是列表里的某个歌单；此时上面的「音乐库」不再点亮，「你在这里」只标一处 */
 const current = defineModel<boolean>('current', { required: true })
 
@@ -33,15 +35,19 @@ const playlists = ref<SidebarPlaylist[]>([])
 watch(() => buildSidebarPlaylists(recent.playlists, owned.value), next => {
   playlists.value = keepListedOrder(playlists.value.map(item => item.key), next)
 }, { immediate: true })
+watch(playlists, () => emit('listed'), { flush: 'post' })
 
 const hrefOf = (target: RouteLocationRaw) => router.resolve(target).href
-const currentKey = computed(() => playlists.value.find(item => router.resolve(item.target.route).path === route.path)?.key ?? '')
+const currentKey = computed(() => playlists.value.find(item => samePlaylistPage(router.resolve(item.target.route), route))?.key ?? '')
 watch(currentKey, key => { current.value = key !== '' }, { immediate: true })
 
 function openPlaylist(event: MouseEvent, item: SidebarPlaylist) {
   const target = router.resolve(item.target.route)
-  if (target.path === route.path) return
-  departCover((event.currentTarget as HTMLElement).querySelector('.playlist-cover'), route.path, target.path, true)
+  if (samePlaylistPage(target, route)) return
+  // 路径相同时页面不重新挂载，封面没有地方可落
+  if (target.path !== route.path) {
+    departCover((event.currentTarget as HTMLElement).querySelector('.playlist-cover'), route.path, target.path, true)
+  }
   void router.push(target)
 }
 

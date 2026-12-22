@@ -39,6 +39,13 @@ export function syncRovingTabStop(event: FocusEvent): void {
   for (const item of rovingItems(root)) item.tabIndex = item === current ? 0 : -1
 }
 
+/** 项目增减之后调用：停靠点那一项可能已经没了，也可能新来了一个，始终只留一个 */
+export function ensureRovingTabStop(root: Element | null): void {
+  const items = root ? rovingItems(root) : []
+  const stop = items.find(item => item.contains(document.activeElement)) ?? items.find(item => item.tabIndex === 0) ?? items[0]
+  for (const item of items) item.tabIndex = item === stop ? 0 : -1
+}
+
 /** 挂在容器的 keydown 上 */
 export function moveRovingFocus(event: KeyboardEvent, options: RovingAxis): void {
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return

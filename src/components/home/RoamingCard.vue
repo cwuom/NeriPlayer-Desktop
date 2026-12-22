@@ -42,7 +42,11 @@ watch(() => roaming.activeMode, (mode) => {
   origin = '20% 60%'
   if (mode) group.value = mode.group
 })
-const settleLayers = () => { layers.value = layers.value.slice(-1) }
+/** 连着换台时中间那层会先铺满，这时撤掉下面的层会打断最上面那层，所以只等最上面的铺满 */
+function settleLayers(key: number) {
+  const top = layers.value[layers.value.length - 1]
+  if (top.key === key) layers.value = [top]
+}
 
 const cardRef = ref<HTMLElement | null>(null)
 function start(mode: RoamingMode, event?: MouseEvent) {
@@ -78,7 +82,7 @@ function centerActive() {
       :class="{ flood: index > 0 }"
       :style="{ '--hue-a': layer.aura[0], '--hue-b': layer.aura[1], '--origin': layer.origin }"
       aria-hidden="true"
-      @animationend.self="settleLayers"
+      @animationend.self="settleLayers(layer.key)"
     ><i /><i /></div>
 
     <header class="roaming-head">

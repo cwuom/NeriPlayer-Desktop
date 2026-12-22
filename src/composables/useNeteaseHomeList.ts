@@ -53,6 +53,8 @@ export function useNeteaseHomeList(
   let generation = 0
   /** 换账号后，旧账号还在路上的日期列表不能再用 */
   let session = 0
+  /** 首页那份内容只在刚进页面时能先拿来显示；之后重新开始都是因为登录状态变了，它可能还是上一个账号的 */
+  let seedUsable = true
 
   const hasContent = () => content.value.songs.length + content.value.playlists.length > 0
 
@@ -114,6 +116,7 @@ export function useNeteaseHomeList(
   }
 
   function reset() {
+    seedUsable = false
     generation++
     session++
     history.clear()
@@ -123,8 +126,9 @@ export function useNeteaseHomeList(
 
   /** 首次进入和换账号：旧账号的内容立即清空 */
   function start() {
+    const initial = seedUsable ? seed() : EMPTY
     reset()
-    content.value = { ...EMPTY, ...seed() }
+    content.value = { ...EMPTY, ...initial }
     const loaded = load(TODAY)
     if (source === 'daily_recommend') void loadDates()
     return loaded

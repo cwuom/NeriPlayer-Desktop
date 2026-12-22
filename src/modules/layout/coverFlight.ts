@@ -67,6 +67,15 @@ export function snapshotCover(element: HTMLElement | null): CoverSnapshot | null
   return width > 0 ? { rect: { left, top, width, height }, borderRadius: getComputedStyle(element).borderRadius, src: image.currentSrc || image.src } : null
 }
 
+/** 圆角换算成像素。动画走到一半时算出来的值可能是「calc(20% + 10px)」；四个角都一样，只看第一个 */
+export function radiusInPixels(value: string, { width, height }: CoverRect): number {
+  let radius = 0
+  for (const [, sign, amount, unit] of value.split(/ (?![^(]*\))/)[0].matchAll(/([+-]?)\s*([\d.]+)(px|%)/g)) {
+    radius += Number(amount) * (unit === '%' ? width / 100 : 1) * (sign === '-' ? -1 : 1)
+  }
+  return clamp(0, radius, Math.min(width, height) / 2)
+}
+
 function motionDisabled(): boolean {
   return document.hidden
     || window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -78,12 +87,10 @@ export class CoverFlight {
   private target: HTMLElement | null = null
   private motion: Animation | null = null
   private corner: Animation | null = null
-  private radius: string
   private destination: CoverRect
   private done = false
 
   private constructor(snapshot: CoverSnapshot) {
-    this.radius = snapshot.borderRadius
     this.destination = snapshot.rect
     this.layer = document.createElement('div')
     this.layer.className = 'cover-flight'
@@ -93,7 +100,7 @@ export class CoverFlight {
     image.referrerPolicy = 'no-referrer'
     this.layer.append(image)
     this.place(snapshot.rect)
-    this.layer.style.borderRadius = this.radius
+    this.layer.style.borderRadius = snapshot.borderRadius
     document.body.append(this.layer)
   }
 
@@ -106,7 +113,9 @@ export class CoverFlight {
 
   /** 飞到指定位置停住，还不落地 */
   flyTo(rect: CoverRect, borderRadius: string): Promise<void> {
+    // 起点的位置和圆角都要在撤掉旧动画之前量
     const from = this.layer.getBoundingClientRect()
+    const radius = this.shownRadius(from)
     this.motion?.cancel()
     this.corner?.cancel()
     this.destination = rect
@@ -117,10 +126,9 @@ export class CoverFlight {
     // 圆角会跟着缩放变形，按起始比例补回来；单独一段动画，不把位移拖回主线程
     const scale = from.width / rect.width
     this.corner = this.layer.animate(
-      [{ borderRadius: `calc(${this.radius} / ${scale})` }, { borderRadius }],
+      [{ borderRadius: `${radius / scale}px` }, { borderRadius }],
       timing,
     )
-    this.radius = borderRadius
     this.layer.style.borderRadius = borderRadius
     return this.motion.finished.then(() => undefined, () => undefined)
   }
@@ -176,7 +184,13 @@ export class CoverFlight {
   /** 此刻画面上的样子，给反向的下一段飞行当起点 */
   snapshot(): CoverSnapshot {
     const { left, top, width, height } = this.layer.getBoundingClientRect()
-    return { rect: { left, top, width, height }, borderRadius: this.radius, src: this.layer.querySelector('img')!.src }
+    const rect = { left, top, width, height }
+    return { rect, borderRadius: `${this.shownRadius(rect)}px`, src: this.layer.querySelector('img')!.src }
+  }
+
+  /** 画面上此刻的圆角：半路上它在起点和终点之间，还跟着副本一起缩放着 */
+  private shownRadius(shown: CoverRect): number {
+    return radiusInPixels(getComputedStyle(this.layer).borderRadius, this.destination) * (shown.width / this.destination.width)
   }
 
   private release(): void {

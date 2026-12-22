@@ -59,6 +59,7 @@ import { applyTextScale } from '@/modules/settings/textScale'
 import { installHistoryNavigation } from '@/integrations/historyNavigation'
 import { installScrolledState } from '@/integrations/scrolledState'
 import { getTrackCoverUrl } from '@/utils/trackCover'
+import { muteToggledVolume } from '@/utils/volume'
 import { applyDynamicColorFromCover, applyDynamicColorFromSeed, clearDynamicColor, resolveSystemAccentSeed } from '@/utils/colorExtractor'
 import { createLogger } from '@/utils/logger'
 import { hasVisiblePlaybackSession } from '@/modules/playback/playbackRequest'
@@ -103,8 +104,6 @@ const lightweightMode = useLightweightMode({
   syncDeadlines: () => autoSyncTimers.deadlines(),
   playHistoryNeedsPage,
 })
-// 静音前的音量，取消静音时还原
-let volumeBeforeMute = 0.5
 let uninstallShortcuts: (() => void) | null = null
 let uninstallGlobalMouseShortcuts: (() => void) | null = null
 let uninstallHistoryNavigation: (() => void) | null = null
@@ -528,14 +527,7 @@ onMounted(async () => {
     adjustVolume: (delta) => {
       void player.setVolume(Math.max(0, Math.min(1, player.volume + delta)))
     },
-    toggleMute: () => {
-      if (player.volume > 0) {
-        volumeBeforeMute = player.volume
-        void player.setVolume(0)
-      } else {
-        void player.setVolume(volumeBeforeMute || 0.5)
-      }
-    },
+    toggleMute: () => void player.setVolume(muteToggledVolume(player.volume)),
     toggleNowPlaying: () => {
       if (isNowPlayingOpen.value) void closeNowPlaying()
       else if (player.hasPlaybackSession) openNowPlaying()
