@@ -785,6 +785,8 @@ mod platform {
                 .arg("30")
                 .spawn()
                 .expect("spawn");
+            // spawn 返回时子进程可能还没换成新程序，这一瞬间 /proc 里仍是测试程序自己
+            wait_for_exit(other.id(), 5_000);
             assert!(!is_same_app_running(other.id()));
             let _ = other.kill();
             let _ = other.wait();
