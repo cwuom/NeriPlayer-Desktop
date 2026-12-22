@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { neteaseArtistsOfSong } from '@/modules/library/artistNavigation'
+import { neteaseArtistsOfSong, neteaseNameOnlyArtistsOfSong } from '@/modules/library/artistNavigation'
 import {
   artistIdentityKey, dislikeArtistChoices, dislikeArtistKey, dislikeArtistKeys, filterDislikedArtists, isBlockingAt,
   type DislikeEntry,
@@ -59,6 +59,28 @@ describe('artist choices match Android MoreOptionsDislikeActionsTest', () => {
     expect(dislikeArtistChoices('周杰伦/费玉清', []).map(choice => choice.keys[0])).toEqual(['artist:周杰伦', 'artist:费玉清'])
     expect(dislikeArtistChoices('A / a', [])).toHaveLength(1)
     expect(dislikeArtistChoices(' / ', [])).toEqual([])
+  })
+})
+
+describe('collaborations with an artist that has no id', () => {
+  const linked = [{ id: 7, name: 'Alpha' }]
+
+  it('matches the name-only artist without changing the legacy key Android wrote', () => {
+    const keys = dislikeArtistKeys('Alpha / Beta', linked, ['Beta'])
+    expect(keys).toEqual(new Set(['netease-artist:7', 'artist:alpha', 'artist:beta', 'alpha']))
+    expect(filterDislikedArtists([{ item: 'collab', artistKeys: keys }], [entry('artist:beta')], 0).accepted).toEqual([])
+  })
+
+  it('offers the name-only artist as a separate choice under its name key alone', () => {
+    const choices = dislikeArtistChoices('Alpha / Beta', linked, [' Beta ', 'beta'])
+    expect(choices).toEqual([
+      { name: 'Alpha', keys: ['netease-artist:7', 'artist:alpha', 'alpha'] },
+      { name: 'Beta', keys: ['artist:beta'] },
+    ])
+  })
+
+  it('does not list an artist twice when one of the two entries has no id', () => {
+    expect(dislikeArtistChoices('Alpha', linked, [' alpha '])).toHaveLength(1)
   })
 })
 
@@ -122,5 +144,14 @@ describe('neteaseArtistsOfSong', () => {
     expect(neteaseArtistsOfSong({ ar: [{ id: 0, name: 'A' }, null], artists })).toEqual([{ id: 2, name: 'B' }])
     expect(neteaseArtistsOfSong({ ar: 'A' })).toEqual([])
     expect(neteaseArtistsOfSong(null)).toEqual([])
+  })
+
+  it('reports artists without an id separately, from the same list as the linked ones', () => {
+    const song = { ar: [{ id: 7, name: 'Alpha' }, { id: 0, name: ' Beta ' }, { name: 'Gamma' }, { id: 0, name: ' ' }], artists: [{ id: 0, name: 'X' }] }
+    expect(neteaseArtistsOfSong(song)).toEqual([{ id: 7, name: 'Alpha' }])
+    expect(neteaseNameOnlyArtistsOfSong(song)).toEqual(['Beta', 'Gamma'])
+    // 没有任何 id 时由展示的歌手名兜底
+    expect(neteaseNameOnlyArtistsOfSong({ ar: [{ id: 0, name: 'A' }] })).toEqual([])
+    expect(neteaseNameOnlyArtistsOfSong(null)).toEqual([])
   })
 })

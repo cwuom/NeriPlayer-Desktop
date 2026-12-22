@@ -91,6 +91,21 @@ describe('useArtistDislike', () => {
     expect(dislike.choices.value.map(choice => choice.keys[0])).toEqual(['netease-artist:7', 'netease-artist:3684'])
   })
 
+  it('opens the picker for a collaboration where only one artist has an id', async () => {
+    current.value = track('netease:8', 'Alpha / Beta')
+    loadDetail.mockResolvedValue(detail(8, [7, 'Alpha'], [0, 'Beta']))
+    mocks.router!.on('set_artist_dislike', () => [entry('artist:beta')])
+    const dislike = useArtistDislike(() => current.value, loadDetail)
+    const openPicker = vi.fn()
+    await dislike.activate(openPicker)
+    expect(openPicker).toHaveBeenCalledOnce()
+    expect(mocks.router!.calls).toHaveLength(0)
+
+    await dislike.toggle(dislike.choices.value[1])
+    expect(mocks.router!.callsOf('set_artist_dislike')[0].args).toMatchObject({ keys: ['artist:beta'], disliked: true })
+    expect(dislike.marked.value.map(choice => choice.name)).toEqual(['Beta'])
+  })
+
   it('falls back to name keys from the original artist when the lookup fails or takes too long', async () => {
     vi.useFakeTimers()
     current.value = track('netease:3', '我改过的名字', { originalArtist: '周杰伦' })

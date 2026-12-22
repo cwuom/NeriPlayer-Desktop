@@ -7,7 +7,7 @@ import { useDislikedSongsStore } from '@/stores/dislikedSongs'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { lanTakeover } from './lanTakeover'
 import { useToastStore } from '@/stores/toast'
-import { neteaseArtistsOfSong } from '@/modules/library/artistNavigation'
+import { neteaseArtistsOfSong, neteaseNameOnlyArtistsOfSong } from '@/modules/library/artistNavigation'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
 import { dislikeArtistKeys, filterDislikedArtists, type ArtistFilterResult, type DislikeEntry } from '@/modules/netease/dislikedArtists'
 import {
@@ -124,7 +124,8 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     const candidates = songs.flatMap((raw) => {
       const track = parseNeteaseSong(raw)
       if (!track || dislikedSongs.has(heartbeatKey(track))) return []
-      return [{ item: track, artistKeys: dislikeArtistKeys(track.artist, neteaseArtistsOfSong(raw)) }]
+      const artistKeys = dislikeArtistKeys(track.artist, neteaseArtistsOfSong(raw), neteaseNameOnlyArtistsOfSong(raw))
+      return [{ item: track, artistKeys }]
     })
     const result = filterDislikedArtists(candidates, useDislikedArtistsStore().entries, Date.now())
     return { ...result, allBlocked: candidates.length > 0 && result.accepted.length === 0 }

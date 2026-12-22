@@ -30,8 +30,15 @@ function splitArtists(artist: string): string[] {
   return artist.split('/').map(name => name.trim()).filter(Boolean)
 }
 
-/** 一首歌会被哪些歌手 key 拦下；没有歌手 id 时按名字拆开 */
-export function dislikeArtistKeys(artist: string, artists: readonly NeteaseArtistLink[]): Set<string> {
+/**
+ * 一首歌会被哪些歌手 key 拦下；没有歌手 id 时按名字拆开。
+ *
+ * nameOnly 是合唱里没有 id 的歌手，只加名字 key。他们不能并进 artists：Android 解析时会丢掉这些人，
+ * 旧版整串 key 里没有他们的名字，并进去就认不出同步过来的旧标记
+ */
+export function dislikeArtistKeys(
+  artist: string, artists: readonly NeteaseArtistLink[], nameOnly: readonly string[] = [],
+): Set<string> {
   const keys = new Set<string>()
   if (artists.length === 0) {
     for (const name of splitArtists(artist)) keys.add(dislikeArtistKey(0, name))
@@ -40,6 +47,7 @@ export function dislikeArtistKeys(artist: string, artists: readonly NeteaseArtis
     if (id > 0) keys.add(dislikeArtistKey(id, name))
     if (name.trim()) keys.add(dislikeArtistKey(0, name))
   }
+  for (const name of nameOnly) keys.add(dislikeArtistKey(0, name))
   return keys.add(artistIdentityKey(artist, artists))
 }
 
@@ -52,7 +60,9 @@ export interface DislikeArtistChoice {
   keys: string[]
 }
 
-export function dislikeArtistChoices(artist: string, artists: readonly NeteaseArtistLink[]): DislikeArtistChoice[] {
+export function dislikeArtistChoices(
+  artist: string, artists: readonly NeteaseArtistLink[], nameOnly: readonly string[] = [],
+): DislikeArtistChoice[] {
   const named = artists.filter(item => item.name.trim())
   const links = named.length ? named : splitArtists(artist).map(name => ({ id: 0, name }))
   const joinedKey = artistIdentityKey(artist, artists)
@@ -62,6 +72,13 @@ export function dislikeArtistChoices(artist: string, artists: readonly NeteaseAr
     if (choices.has(key)) continue
     const keys = new Set([key, dislikeArtistKey(0, name), joinedKey].filter(Boolean))
     choices.set(key, { name: name.trim(), keys: [...keys] })
+  }
+  const covered = new Set([...choices.values()].flatMap(choice => choice.keys))
+  for (const name of nameOnly) {
+    const key = dislikeArtistKey(0, name)
+    if (covered.has(key)) continue
+    covered.add(key)
+    choices.set(key, { name: name.trim(), keys: [key] })
   }
   return [...choices.values()]
 }

@@ -2,7 +2,9 @@ import { computed, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDislikedArtistsStore } from '@/stores/dislikedArtists'
 import { useToastStore } from '@/stores/toast'
-import { neteaseSongArtists, type NeteaseArtistLink } from '@/modules/library/artistNavigation'
+import {
+  neteaseNameOnlyArtistsOfSong, neteaseSongArtists, neteaseSongOfDetail, type NeteaseArtistLink,
+} from '@/modules/library/artistNavigation'
 import { dislikeArtistChoices, type DislikeArtistChoice } from '@/modules/netease/dislikedArtists'
 import { heartbeatSongId } from '@/modules/playback/heartbeat'
 import { createLogger } from '@/utils/logger'
@@ -40,13 +42,14 @@ export function useArtistDislike(
     const track = currentTrack()
     return canDislike(track) ? track : null
   })
-  const lookup = shallowRef<{ trackId: string; artists: NeteaseArtistLink[] } | null>(null)
+  const lookup = shallowRef<{ trackId: string; artists: NeteaseArtistLink[]; nameOnly: string[] } | null>(null)
   let pending: { trackId: string; done: Promise<void> } | null = null
 
   const choices = computed<DislikeArtistChoice[]>(() => {
     const track = target.value
     if (!track) return []
-    return dislikeArtistChoices(originalArtist(track), lookup.value?.trackId === track.id ? lookup.value.artists : [])
+    const found = lookup.value?.trackId === track.id ? lookup.value : null
+    return dislikeArtistChoices(originalArtist(track), found?.artists ?? [], found?.nameOnly)
   })
   const marked = computed(() => choices.value.filter(store.isDisliked))
 
@@ -54,9 +57,12 @@ export function useArtistDislike(
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ARTIST_LOOKUP_TIMEOUT_MS) })
     try {
-      const artists = neteaseSongArtists(await Promise.race([loadSongDetail(songId), timeout]), songId)
+      const detail = await Promise.race([loadSongDetail(songId), timeout])
+      const artists = neteaseSongArtists(detail, songId)
       // 查不到不记下来，下次打开菜单再查
-      if (artists.length && target.value?.id === trackId) lookup.value = { trackId, artists }
+      if (artists.length && target.value?.id === trackId) {
+        lookup.value = { trackId, artists, nameOnly: neteaseNameOnlyArtistsOfSong(neteaseSongOfDetail(detail, songId)) }
+      }
     } catch (error) {
       log.warn('look up song artists failed:', summarizeLogError(error))
     } finally {

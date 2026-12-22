@@ -158,20 +158,20 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toContain('netease:10')
 
     // 与 Android 一样，标记之后不清理已经排进队列的推荐歌
-    useDislikedArtistsStore().entries = [artistEntry('netease-artist:7'), artistEntry('artist:a')]
+    useDislikedArtistsStore().entries = [artistEntry('netease-artist:7'), artistEntry('artist:a'), artistEntry('artist:nameless')]
     await flushPromises()
     expect(ids(state.queue.value)).toContain('netease:10')
 
     mocks.invoke = async (_command, args) => {
       requests.push(args)
-      return { status: 'ok', songs: [songBy(20, [7, 'Seven']), songBy(21, [7, 'Seven'], [8, 'Eight']), song(22), songBy(23, [9, 'Nine'])] }
+      return { status: 'ok', songs: [songBy(20, [7, 'Seven']), songBy(21, [7, 'Seven'], [8, 'Eight']), song(22), songBy(23, [9, 'Nine']), songBy(24, [9, 'Nine'], [0, 'Nameless'])] }
     }
     state.queueIndex.value = 2
     state.currentTrack.value = state.queue.value[2]
     await flushPromises()
     const queued = ids(state.queue.value)
     expect(queued).toContain('netease:23')
-    for (const id of ['netease:20', 'netease:21', 'netease:22']) expect(queued).not.toContain(id)
+    for (const id of ['netease:20', 'netease:21', 'netease:22', 'netease:24']) expect(queued).not.toContain(id)
   })
 
   it('counts skips only for batches that were used and announces a released artist once', async () => {
