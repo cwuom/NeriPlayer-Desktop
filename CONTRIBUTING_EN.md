@@ -32,6 +32,8 @@ Use the documents according to their purpose:
   - Project scope, capabilities, installation, sync, and privacy for users and new contributors.
 - [CONTRIBUTING_EN.md](CONTRIBUTING_EN.md) / [CONTRIBUTING.md](CONTRIBUTING.md)
   - Development environment, modules, extension paths, validation, and contribution requirements.
+- [src-tauri/crates/neri-neural/README.md](src-tauri/crates/neri-neural/README.md)
+  - Inference runtime for karaoke and word alignment: building, loading, bundling, and tests with the real models.
 - [src-tauri/crates/neri-playback/native/ffmpeg/README.md](src-tauri/crates/neri-playback/native/ffmpeg/README.md)
   - Shared libraries, runtime loading, bundle configuration, decoder testing, and distribution licensing.
 - [src-tauri/crates/neri-playback/native/dsp/README.md](src-tauri/crates/neri-playback/native/dsp/README.md)
@@ -188,27 +190,30 @@ pnpm tauri build -- --locked
 ```
 
 This builds the native application and installers, but **does not automatically download or bundle
-FFmpeg shared libraries**. Compiling the C++ shim only needs repository headers;
+the FFmpeg shared libraries or the inference runtime**. Compiling the C++ shim only needs repository headers;
 actual FFmpeg decoding requires matching libraries at runtime. Missing libraries trigger an attempt
-to use Symphonia, without guaranteeing every format remains playable.
+to use Symphonia, without guaranteeing every format remains playable. Without the inference runtime, the entry
+points for karaoke and automatic word timing are hidden and everything else keeps working.
 
-To distribute the full decoder package:
+To distribute a package with every feature:
 
 1. Build libraries using the [FFmpeg guide](src-tauri/crates/neri-playback/native/ffmpeg/README.md),
    or obtain matching `ffmpeg-<target>` artifacts from trusted workflows in this repository.
 2. Place the four libraries, `LICENSE.txt`, and `BUILDINFO.txt` in `.cache/ffmpeg-build/<target>/`.
    Do not mix architectures or library sources.
+   Do the same for the inference runtime: build it with `scripts/neural/build-runtime.sh` or take the `neural-<target>`
+   artifact, and place it in `.cache/neural-build/<target>/`.
 3. Generate resource configuration and pass it to Tauri. For Windows x64:
 
    ```powershell
-   node scripts/ffmpeg/bundle-config.mjs windows-x86_64
-   pnpm tauri build --config .cache/ffmpeg-build/windows-x86_64/tauri.bundle.json -- --locked
+   node scripts/native/bundle-config.mjs windows-x86_64
+   pnpm tauri build --config .cache/native-bundle/windows-x86_64.json -- --locked
    ```
 
-The generator checks `BUILDINFO.txt` and library hashes. `NERI_FFMPEG_DIR` only controls runtime lookup;
-it does not add files to installers. See the FFmpeg guide for full Linux / macOS commands.
+The generator checks `BUILDINFO.txt` and library hashes; with only one component, name it (`ffmpeg` or `neural`) after
+the target. `NERI_FFMPEG_DIR` and `NERI_NEURAL_DIR` only control runtime lookup; they do not add files to installers. See the FFmpeg guide for full Linux / macOS commands.
 
-| Platform | Rust target | FFmpeg target | Release assets |
+| Platform | Rust target | Library target | Release assets |
 | --- | --- | --- | --- |
 | Windows x64 | `x86_64-pc-windows-msvc` | `windows-x86_64` | NSIS `.exe` |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `macos-aarch64` | `.dmg`, minimum system setting 11.0 |
@@ -221,7 +226,7 @@ Linux builds `.AppImage` locally; workflows compress it as `.tar.gz` for upload.
 
 Linux binaries pin glibc symbol versions to the build machine: a package built on a rolling distribution fails on
 Debian / Ubuntu LTS with `GLIBC_2.xx not found`. The Release and Artifacts workflows build inside an `ubuntu:22.04`
-container, fixing the floor at glibc 2.35, `scripts/linux/check-glibc.sh` verifies the main binary and bundled FFmpeg, and `scripts/linux/check-appimage-tray.sh` confirms the AppImage loads its tray library and that library's dependencies from inside the package.
+container, fixing the floor at glibc 2.35, `scripts/linux/check-glibc.sh` verifies the main binary and the bundled libraries, and `scripts/linux/check-appimage-tray.sh` confirms the AppImage loads its tray library and that library's dependencies from inside the package.
 To share a local test build, run `scripts/linux/build-in-container.sh` with Docker or Podman; output goes to
 `src-tauri/target/linux-glibc-2.35/`, and the script prints the highest GLIBC version required.
 
@@ -271,6 +276,8 @@ The `1.0.0` in package / Cargo metadata is packaging metadata, unrelated to the 
 - `src-tauri/crates/` (Tauri-free domain crates; see the [implementation overview](docs/implementation_EN.md) for dependency rules)
   - `neri-playback`: CPAL output, Symphonia / FFmpeg decoding, Range / HLS, buffering, queues, DSP, speed, and
     media sessions; the C++17 code in `native/ffmpeg/` and `native/dsp/` is compiled by this crate's `build.rs`.
+  - `neri-neural`: on-device inference (vocal separation for karaoke, word timing for lyrics), model downloads and caches;
+    the C++ in `native/` is shared with the Android app.
   - `neri-platform`: platform requests, authentication, metadata, and the cookie jar.
     Do not duplicate platform signatures or credential logic in the frontend.
   - `neri-library`: database, local scans and tags, playlists, lyric parsing / matching, statistics,
@@ -279,7 +286,7 @@ The `1.0.0` in package / Cargo metadata is packaging metadata, unrelated to the 
     `src/stores/listenTogether/`.
   - `neri-common`, `neri-model`: errors, atomic writes, credential storage, config backup codec, and shared models.
 - `scripts/`, `tools/quality/`, `.github/workflows/`
-  - Frontend regressions, development startup, FFmpeg builds, interoperability helpers, quality gates, CI, and releases.
+  - Frontend regressions, development startup, FFmpeg and inference runtime builds, interoperability helpers, quality gates, CI, and releases.
 
 Adding IPC requires an implementation in `commands/` (with business logic in the matching crate), registration in
 `ipc_registry.rs` through `generate_handler!`, and aligned frontend command names, arguments, and return types.
@@ -561,7 +568,7 @@ Examples of targeted checks:
 | Audio effects | `pnpm test:audio-effects-model`, `pnpm test:audio-effects-store`, `pnpm test:audio-effects-ui` |
 | Sync and per-part rules | `pnpm test:sync-protocol-upgrade`, `pnpm test:history-sync`, `pnpm test:bili-video-skip` |
 | Listen Together | `pnpm test:listen-together-protocol`, `pnpm test:listen-together-queue`, `pnpm test:listen-together-reconnect` |
-| Native UI and bundle configuration | `pnpm test:tray-popup`, `pnpm test:title-bar-window-state`, `pnpm test:ffmpeg-bundle` |
+| Native UI and bundle configuration | `pnpm test:tray-popup`, `pnpm test:title-bar-window-state`, `pnpm test:native-bundle` |
 
 See `package.json` for the full list. Rust supports crate and module filters:
 
@@ -571,7 +578,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked -p neri-listentogether
 cargo test --manifest-path src-tauri/Cargo.toml --locked -p neri-library --lib library::local_file_tags::tests
 ```
 
-FFmpeg configuration tests use mock libraries; actual decoder tests require matching shared libraries.
+Library bundle configuration tests use mock libraries; actual decoder tests require matching shared libraries.
 Without `NERI_REQUIRE_FFMPEG=1`, some tests skip when libraries are missing.
 Set `NERI_FFMPEG_DIR` and that variable as described in the [FFmpeg guide](src-tauri/crates/neri-playback/native/ffmpeg/README.md),
 then separately verify packaged resources and playback after installation.
@@ -609,6 +616,7 @@ Current workflow boundaries:
 - **Artifacts / `artifacts.yml`**: main / master pushes or manual dispatch. Produces four-target test packages,
   retaining installers for 3 days and metadata for 14 days, without publishing a GitHub Release.
 - **FFmpeg / `ffmpeg.yml`**: manual or reusable workflow producing four `ffmpeg-<target>` artifacts.
+- **Neural runtime / `neural.yml`**: the same for four `neural-<target>` artifacts.
 - **Release / `release.yml`**: `v*` tags or manual `target_ref`, building and inspecting packages independently.
   Manual runs generate a build-version tag; tag-triggered releases with hyphenated tags are marked prerelease.
   Attachments include FFmpeg source, build scripts, macOS installation notes, and `SHA256SUMS.txt`.

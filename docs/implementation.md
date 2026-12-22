@@ -28,6 +28,7 @@ Tauri 把前端的 camelCase 参数映射为 Rust 的 snake_case 参数；返回
 graph TD
     app[neri-player-desktop<br/>应用壳层] --> library[neri-library]
     app --> playback[neri-playback]
+    app --> neural[neri-neural]
     app --> platform[neri-platform]
     app --> lt[neri-listentogether]
     app --> lan[neri-lanltw]
@@ -37,6 +38,7 @@ graph TD
     library --> platform
     library --> model
     library --> common
+    playback --> neural
     playback --> platform
     playback --> model
     playback --> common
@@ -50,7 +52,8 @@ graph TD
 | [`neri-common`](../src-tauri/crates/neri-common/README.md) | 错误类型、原子写入、凭据存储、配置备份编解码、同步失败分类、事件出口 | — |
 | [`neri-model`](../src-tauri/crates/neri-model/README.md) | 曲目模型、云同步 JSON / ProtoBuf 模型、B 站跳过规则 | — |
 | [`neri-platform`](../src-tauri/crates/neri-platform/README.md) | 网易云、QQ 音乐、Bilibili、YouTube、LRCLIB 客户端，登录态与 Cookie Jar | common |
-| [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | 播放引擎、解码、远程拉流缓存、HLS、原生 DSP、队列、媒体会话 | common、model、platform |
+| [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | 播放引擎、解码、远程拉流缓存、HLS、原生 DSP、队列、媒体会话 | common、model、platform、neural |
+| [`neri-neural`](../src-tauri/crates/neri-neural/README.md) | 设备端推理运行库的加载、模型下载与校验、卡拉 OK 人声分离、歌词逐字对齐 | — |
 | [`neri-library`](../src-tauri/crates/neri-library/README.md) | SQLite 用户库、本地曲库、歌词、统计、下载元数据、云同步 | common、model、platform、playback |
 | [`neri-listentogether`](../src-tauri/crates/neri-listentogether/README.md) | 一起听协议、会话与 WebSocket 客户端 | common |
 | [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | 局域网一起听协议、房间状态机、传输与房间发现 | dnssd |
@@ -95,7 +98,8 @@ graph TD
 | `events.rs`、`platform_webview/`、`sync_state.rs` | 上节的宿主能力实现 |
 
 `build.rs` 注入 `BUILD_UUID`、`BUILD_TIMESTAMP` 与 `BUILD_VERSION`（`<git短哈希>.<MMddHHmm>`），
-并为 Windows 链接目标嵌入应用清单。原生 DSP 与 FFmpeg 垫片由 `neri-playback` 的 `build.rs` 编译。
+并为 Windows 链接目标嵌入应用清单。原生 DSP 与 FFmpeg 垫片由 `neri-playback` 的 `build.rs` 编译，
+人声分离与逐字对齐的 C++ 由 `neri-neural` 的 `build.rs` 编译；推理运行库单独构建，运行时才加载。
 
 ### 容易出错的地方
 

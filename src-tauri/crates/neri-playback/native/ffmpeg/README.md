@@ -76,40 +76,33 @@ CROSS_CC=x86_64-w64-mingw32-clang bash scripts/ffmpeg/build-ffmpeg.sh windows-x8
 
 ## 合并安装包配置 / Packaging
 
-[bundle-config.mjs](../../../../../scripts/ffmpeg/bundle-config.mjs) 根据 `BUILDINFO.txt` 逐个核对库文件和 SHA-256，输出 Tauri 合并配置。所有命令从仓库根目录运行。
+[bundle-config.mjs](../../../../../scripts/native/bundle-config.mjs) 根据 `BUILDINFO.txt` 逐个核对库文件和 SHA-256，把 FFmpeg 和[推理运行库](../../../neri-neural/README.md)写进同一份 Tauri 合并配置 `.cache/native-bundle/<目标>.json`。下面的示例只打包 FFmpeg；两个都准备好时去掉末尾的 `ffmpeg`。所有命令从仓库根目录运行。
 
 Windows PowerShell（先准备上面的 Windows 库）：
 
 ```powershell
-node scripts/ffmpeg/bundle-config.mjs windows-x86_64
-pnpm tauri build --config .cache/ffmpeg-build/windows-x86_64/tauri.bundle.json -- --locked
+node scripts/native/bundle-config.mjs windows-x86_64 ffmpeg
+pnpm tauri build --config .cache/native-bundle/windows-x86_64.json -- --locked
 ```
 
 Linux：
 
 ```bash
-node scripts/ffmpeg/bundle-config.mjs linux-x86_64
-pnpm tauri build --config .cache/ffmpeg-build/linux-x86_64/tauri.bundle.json -- --locked
+node scripts/native/bundle-config.mjs linux-x86_64 ffmpeg
+pnpm tauri build --config .cache/native-bundle/linux-x86_64.json -- --locked
 ```
 
 macOS Apple Silicon（需要相应 Rust target）：
 
 ```bash
 bash scripts/ffmpeg/build-ffmpeg.sh macos-aarch64
-node scripts/ffmpeg/bundle-config.mjs macos-aarch64
+node scripts/native/bundle-config.mjs macos-aarch64 ffmpeg
 MACOSX_DEPLOYMENT_TARGET=11.0 pnpm tauri build --target aarch64-apple-darwin --bundles dmg \
-  --config .cache/ffmpeg-build/macos-aarch64/tauri.bundle.json \
+  --config .cache/native-bundle/macos-aarch64.json \
   --config '{"bundle":{"macOS":{"minimumSystemVersion":"11.0"}}}' -- --locked
 ```
 
 Intel 对应 `macos-x86_64`、`x86_64-apple-darwin` 和 `10.15`。Windows/Linux 库放进 Tauri 资源目录 `ffmpeg/`；macOS 库放入 `Contents/Frameworks`，许可证与构建信息放入 `Contents/Resources/ffmpeg/`。基础 `tauri.conf.json` 不直接登记这些资源，保持没有共享库的开发环境仍能编译。
-
-自定义目录时：
-
-```bash
-node scripts/ffmpeg/bundle-config.mjs <目标> <输出根目录> <配置文件路径>
-pnpm tauri build --config <配置文件路径> -- --locked
-```
 
 `NERI_FFMPEG_DIR` 只控制运行时查找，不负责打包资源。macOS 当前采用 ad-hoc 签名；Release 工作流检查随包 dylib 的签名和架构，这不代表 Apple 公证。修改签名方式时，应同时核查应用与共享库的签名及加载约束。
 
@@ -118,7 +111,7 @@ pnpm tauri build --config <配置文件路径> -- --locked
 配置生成逻辑检查：
 
 ```bash
-pnpm test:ffmpeg-bundle
+pnpm test:native-bundle
 ```
 
 该测试使用模拟库文件验证配置与校验逻辑，不能证明实际 FFmpeg 可以加载或解码。Windows 原生解码测试示例：

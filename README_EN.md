@@ -105,6 +105,10 @@ The current scope:
   built-in Symphonia handles common formats, while bundled FFmpeg libraries extend decoding and demuxing.
   Choose an output device, adjust speed and pitch independently, normalize loudness, and use fades or crossfades.
   On Windows, WASAPI exclusive output plays each track at its own sample rate and falls back to shared mode when the device refuses it.
+- **Karaoke and word timing that run on your computer**:
+  separate vocals from accompaniment in real time for any song and set their volumes independently. Lyrics that only
+  have line timing can get per-word timing by listening to the song.
+  Models download on demand and audio never leaves this computer; see the [inference notes](./src-tauri/crates/neri-neural/README.md) for builds and model sources.
 - **Simple controls backed by native DSP**:
   29 built-in presets, a 10-band graphic equalizer, parametric EQ, AutoEQ import, tone and spatial processing,
   compression, limiting, and speaker optimization, with effects remembered per output device.
@@ -229,6 +233,11 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   local/embedded lyrics, and per-source/per-track offsets.
   Manually match lyrics from NetEase, QQ Music, Kugou, LRCLIB, and AMLL TTML.
   Applying lyrics from a different source in Now Playing restores that source's configured default offset.
+- **Karaoke**: opened from the Now Playing toolbar or the More menu, with 0–200% levels for vocals and accompaniment and
+  presets such as accompaniment only. Two models and four performance modes; when the computer cannot keep up, a lighter
+  model or the original sound takes over.
+- **Automatic word timing**: works for Chinese, English, Japanese, and other lyrics once the song is fully cached, runs in the
+  background, and keeps results on this computer. Lyrics that already have word timing can be recalibrated or restored.
 - **Lyric copying and share poster**: right-click a lyric line, choose "Select lyrics" and tick any number of lines, then
   copy the original, translation and/or romanization, or render a poster drawn locally: blurred cover background, brand mark, lyric block and
   an info bar with the cover thumbnail. The poster counts wrapped visual lines (up to 24); the canvas is 1080
@@ -496,6 +505,7 @@ They have no fixed schedule.
 
 - [x] Native audio output, FFmpeg extended decoding, and full DSP settings
 - [x] AMLL word-synced lyrics, manual multi-source matching, and independent desktop lyrics
+- [x] Karaoke vocal separation and automatic word timing (same models as Android)
 - [x] Multi-folder local libraries, incremental scans, artist management, and tag editing
 - [x] SQLite user data and legacy storage migration
 - [x] GitHub/WebDAV V5 archives, three-way merging, and Android protocol vectors
@@ -539,8 +549,8 @@ do not attach full configuration exports or databases.
   output and media-key behavior also depend on the OS and device.
 - **Download recovery**: unfinished tasks download again without byte-range resume.
   Metadata processing failures can also leave an already-transferred task marked as failed.
-- **Lyric matching**: word timing, translations, and phonetics depend on source data.
-  Complete timing or translations cannot be generated when the corresponding content is absent.
+- **Lyric matching**: translations, phonetics, and line timing depend on source data.
+  Automatic word timing only adds the timing of each word; it does not transcribe lyrics.
 - **Clipboard images**: copying the poster relies on the system bitmap clipboard, available on Windows and
   macOS. Wayland sessions have no standard bitmap clipboard protocol, so the copy may fail there; save the
   PNG file instead.
@@ -671,6 +681,10 @@ crashes during startup, often with `Could not create default EGL display` in the
 <tr>
   <td><a href="https://ffmpeg.org/">FFmpeg</a></td>
   <td>Extended audio decoding and demuxing</td>
+</tr>
+<tr>
+  <td><a href="https://github.com/pytorch/executorch">ExecuTorch</a></td>
+  <td>On-device inference for karaoke and word timing</td>
 </tr>
 </table>
 
