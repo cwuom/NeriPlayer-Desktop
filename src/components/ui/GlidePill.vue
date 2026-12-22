@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 列表的悬停底色：整个列表共用一块，指针移到哪一行就滑到哪一行，不是每行各自亮灭。
+// 列表的悬停底色：整个列表共用一块。指针指到哪一行就立刻出现在哪一行，不滑动也不淡入，
+// 否则底色总比指针慢半拍；只有移开时才淡出。
 // 放进可定位（position: relative）的容器里，行上标 data-glide，或用 selector 指明哪些是行。
 // 传了 follow 时改为跟随带 data-glide-active 的那一行（侧栏的当前页），值变化时滑过去
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -17,8 +18,8 @@ function moveTo(item: HTMLElement, instant = false) {
   if (!pill || !container) return
   const host = container.getBoundingClientRect()
   const rect = item.getBoundingClientRect()
-  // 从外面进来时直接出现在那一行，在列表里移动才滑过去；容器在变宽变窄时要贴着行走，不能慢半拍
-  const jump = instant || !shown.value
+  // 选中底色第一次出现时直接就位，换选中项才滑过去；容器在变宽变窄时要贴着行走，不能慢半拍
+  const jump = props.follow !== undefined && (instant || !shown.value)
   if (jump) pill.style.transition = 'none'
   pill.style.width = `${rect.width}px`
   pill.style.height = `${rect.height}px`
@@ -33,6 +34,7 @@ function moveTo(item: HTMLElement, instant = false) {
 function onPointerOver(event: PointerEvent) {
   const item = (event.target as Element).closest<HTMLElement>(props.selector)
   if (item && container?.contains(item)) moveTo(item)
+  else hide()
 }
 const hide = () => { shown.value = false }
 
@@ -80,12 +82,12 @@ onBeforeUnmount(() => {
   background: var(--glide-color, var(--state-hover));
   opacity: 0;
   pointer-events: none;
-  transition: transform 260ms var(--spring-soft), width 260ms var(--spring-soft), height 200ms var(--spring-soft), opacity 140ms ease-out;
+  transition: opacity 140ms ease-out;
 
-  &.shown { opacity: 1; }
+  &.shown { opacity: 1; transition: none; }
   &.active {
     background: color-mix(in srgb, var(--md-primary) 14%, transparent);
-    transition-duration: 380ms, 380ms, 260ms, 160ms;
+    transition: transform 380ms var(--spring-soft), width 380ms var(--spring-soft), height 260ms var(--spring-soft), opacity 160ms ease-out;
   }
 }
 </style>
