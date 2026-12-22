@@ -1334,7 +1334,8 @@
     "mood_spectrum": "Mood distribution: {summary}",
     "mood_tags": "Genres and tags",
     "mood_other": "Other",
-    "mood_tracks": "Most played: {mood}"
+    "mood_tracks": "Most played: {mood}",
+    "mood_source": "Source: {source}"
   },
   "mood": {
     "happy": "Happy",

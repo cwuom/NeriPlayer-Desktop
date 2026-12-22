@@ -229,11 +229,22 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     }
   }
 
-  /// 立刻结算当前收听并刷新，进统计页时调用，避免刚听的歌不计数
-  async function flushAndRefresh() {
+  /** 把到此刻为止的收听入库，避免刚听的歌不计数 */
+  async function settle() {
     const snapshot = tracker.flushPeriodic()
     if (snapshot) await send(toSession(snapshot))
+  }
+
+  /// 立刻结算当前收听并刷新，进统计页时调用
+  async function flushAndRefresh() {
+    await settle()
     await refresh()
+  }
+
+  /** 一首歌的累计统计，包含此刻正在听的这一段；没听过时为 null */
+  async function trackTotal(track: TrackInfo): Promise<TrackStat | null> {
+    await settle()
+    return invoke<TrackStat | null>('get_track_playback_stat', { track: toBackendTrack(track) })
   }
 
   /** 统计页打开期间保持数字最新，返回值在页面关闭时调用 */
@@ -303,6 +314,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     detach,
     refresh,
     flushAndRefresh,
+    trackTotal,
     watchLive,
     msUntilPlayCount,
     unconfirmedSessions,

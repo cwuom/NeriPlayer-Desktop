@@ -479,6 +479,14 @@ impl StatsStore {
         });
     }
 
+    /// 一首歌从开始记录至今的累计；没听过时为 None
+    pub fn track_total(&self, identity_key: &str) -> Option<&SyncTrackStat> {
+        self.stats
+            .iter()
+            .find(|stat| stat.identity_key == identity_key)
+            .filter(|stat| stat.play_count > 0 || stat.total_listen_ms > 0)
+    }
+
     /// 区间聚合
     ///
     /// All 直接读聚合值，不回退到分桶求和 —— 分桶有保留窗口，求和会小于真实总量，
@@ -1023,6 +1031,26 @@ mod tests {
             listened_ms,
             play_count_increment: increment,
         }
+    }
+
+    #[test]
+    fn track_total_covers_every_listen_and_skips_songs_never_heard() {
+        let mut store = StatsStore::default();
+        let now = day_start_at(chrono::Utc::now().timestamp_millis()) + 3_600_000;
+        let first = now - 500 * MILLIS_PER_DAY;
+        store.record(&session("k", 30_000, 1), "desktop", first);
+        store.record(&session("k", 45_000, 1), "desktop", now);
+        store.record(&session("other", 5_000, 0), "desktop", now);
+        store.stats.push(SyncTrackStat {
+            identity_key: "silent".into(),
+            ..Default::default()
+        });
+
+        let total = store.track_total("k").unwrap();
+        assert_eq!((total.play_count, total.total_listen_ms), (2, 75_000));
+        assert_eq!(total.first_played_at, first);
+        assert!(store.track_total("silent").is_none());
+        assert!(store.track_total("missing").is_none());
     }
 
     #[test]

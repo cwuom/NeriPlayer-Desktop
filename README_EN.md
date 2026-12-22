@@ -263,7 +263,7 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   Artist - Song for each video, with the choice saved on this device when playback starts. Edit, preview,
   or sync multiple skip ranges identified by `bvid + cid`. Automatic skipping pauses during Listen Together.
 - **Backups and stats**: playlist JSON import/export, full configuration import/export, recent-play management,
-  play counts and listening time, and GitHub/WebDAV metadata sync.
+  play counts and listening time (More in Now Playing shows those of the current song), and GitHub/WebDAV metadata sync.
 - **Music mood** combines NetEase labels, on-device audio analysis and available lyrics in Chinese, English, Japanese and Korean.
   When lyrics are missing, the title without bracketed notes provides a weak clue.
   Listening stats show the mood distribution, genre tags, and the most played songs of each mood.

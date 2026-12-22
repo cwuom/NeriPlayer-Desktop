@@ -1334,7 +1334,8 @@
     "mood_spectrum": "ムードの分布：{summary}",
     "mood_tags": "ジャンルとタグ",
     "mood_other": "その他",
-    "mood_tracks": "「{mood}」でよく聴いた曲"
+    "mood_tracks": "「{mood}」でよく聴いた曲",
+    "mood_source": "情報元：{source}"
   },
   "mood": {
     "happy": "楽しい",

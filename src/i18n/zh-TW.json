@@ -1334,7 +1334,8 @@
     "mood_spectrum": "情緒分布：{summary}",
     "mood_tags": "曲風與標籤",
     "mood_other": "其他",
-    "mood_tracks": "{mood}裡聽得最多的歌"
+    "mood_tracks": "{mood}裡聽得最多的歌",
+    "mood_source": "來源：{source}"
   },
   "mood": {
     "happy": "歡快",
