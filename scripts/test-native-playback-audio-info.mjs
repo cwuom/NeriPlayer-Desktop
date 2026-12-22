@@ -165,6 +165,7 @@ async function runtime(options = {}) {
     '@/modules/playback/playbackRequest': request,
     '@/modules/playback/playerState': state,
     '@/utils/logger': { createLogger: () => ({ info() {}, warn() {}, error() {} }) },
+    '@/utils/compat/uuid': { randomUuid: () => crypto.randomUUID() },
     '@/modules/persistence/pageWork': {
       runPageWork: async work => {
         pageWork.running++

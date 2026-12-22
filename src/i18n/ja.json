@@ -1871,6 +1871,7 @@
     "export_config_success": "PC 設定を書き出しました",
     "export_config_failed": "PC 設定の書き出しに失敗しました",
     "import_config_success": "設定を読み込みました",
+    "import_config_sync_unsaved": "設定を読み込みましたが、{services} の同期設定は保存できませんでした。以前の設定のままです",
     "import_config_failed": "PC 設定の読み込みに失敗しました",
     "export_config_warning_title": "このファイルには機密情報が含まれます",
     "export_config_warning_desc": "ログイン状態を含めると、アカウントを移行できる Cookie、同期 Token、パスワードが保存されます。暗号化して安全に保管し、共有しないでください。",

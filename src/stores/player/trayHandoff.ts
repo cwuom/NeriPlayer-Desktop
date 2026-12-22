@@ -45,6 +45,7 @@ export interface TrayHandoffContext extends PlayerCoreState {
     restore: (saved: LocalPlaylistSourceSnapshot | null) => void
   }
   currentRenderedPosition: () => number
+  selectedTrackPosition: () => number
   setRenderedPosition: (position: number) => number
   startInterpolationFromRenderedPosition: () => void
   pendingReplayIndex: () => number
@@ -72,11 +73,13 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
     const track = currentTrack.value
     const loaded = !request.needsReload() && request.loadedToken() === request.token()
     const source = request.source()
+    // 停着的是已被移出队列的那首，选中的替代歌曲还没播过：引擎和进度都不属于它
+    const replacementSelected = ctx.queueSelectionNeedsPlayback.value && !ctx.isPlaying.value
     return {
       trackKey: track && playbackTrackKey(track),
       detachedTrack: detachedTrack(),
-      generation: loaded ? request.token() : null,
-      positionMs: ctx.currentRenderedPosition(),
+      generation: loaded && !replacementSelected ? request.token() : null,
+      positionMs: replacementSelected ? ctx.selectedTrackPosition() : ctx.currentRenderedPosition(),
       repeatMode: ctx.repeatMode.value,
       shuffleEnabled: ctx.shuffleEnabled.value,
       shuffleBag: ctx.shuffleBag.value,

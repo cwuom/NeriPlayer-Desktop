@@ -1,5 +1,6 @@
 import type { TrackInfo } from '@/types/track'
 import { COVER_SIZE_LIST, withCoverSize } from '@/utils/trackCover'
+import { normalizeDecimalId } from '@/utils/compat/decimalId'
 
 /** 首页每个分区最多显示的条目，与「更多」打开的完整列表一样都对齐 Android */
 export const HOME_SECTION_LIMIT = 30
@@ -75,8 +76,8 @@ function text(value: unknown): string {
 function positiveId(value: unknown): string | null {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? String(value) : null
   if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) return null
-  const id = BigInt(value.trim())
-  return id > 0n ? id.toString() : null
+  const id = normalizeDecimalId(value)
+  return id === '0' ? null : id
 }
 
 function nonnegativeInteger(value: unknown, fallback = 0): number {

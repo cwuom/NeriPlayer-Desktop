@@ -548,9 +548,10 @@ fn downloads_dir(app: &AppHandle, custom_dir: Option<&str>) -> AppResult<PathBuf
     let dir = if let Some(cd) = custom_dir {
         if !cd.is_empty() {
             let p = PathBuf::from(cd);
-            // 尝试创建目录（如果不存在）
-            if !p.exists() {
-                if std::fs::create_dir_all(&p).is_ok() {
+            // 旧版本把网络共享存成了相对路径（UNC\server\share），照用会落到程序的工作目录里；
+            // 和打不开的目录一样回退并提示，用户重新选一次即可
+            if !p.is_absolute() || !p.exists() {
+                if p.is_absolute() && std::fs::create_dir_all(&p).is_ok() {
                     return Ok(p);
                 }
                 // 创建失败(U盘拔出/权限变更): 静默回退默认目录会让用户以为文件落在
@@ -594,25 +595,27 @@ pub(super) fn legacy_downloads_dir(app: &AppHandle) -> AppResult<PathBuf> {
 /// 验证并设置下载目录
 #[tauri::command]
 pub async fn set_download_dir(path: String) -> AppResult<String> {
-    let p = PathBuf::from(&path);
-    // 确保目录存在
-    if !p.exists() {
-        std::fs::create_dir_all(&p)
-            .map_err(|e| AppError::Other(format!("Cannot create directory: {}", e)))?;
+    // 网络盘可能很慢，不占用异步线程
+    tokio::task::spawn_blocking(move || prepare_download_dir(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+/// 创建目录并确认可写，返回规范化路径
+fn prepare_download_dir(path: &std::path::Path) -> AppResult<String> {
+    if !path.is_absolute() {
+        return Err(AppError::Other(
+            "Download directory must be an absolute path".into(),
+        ));
     }
-    // 验证可写：创建临时文件再删除
-    let test_file = p.join(".neri_write_test");
-    std::fs::write(&test_file, b"test")
-        .map_err(|_| AppError::Other("Directory is not writable".into()))?;
-    let _ = std::fs::remove_file(&test_file);
-    // 返回规范化路径
-    let canonical = p.canonicalize().unwrap_or(p).to_string_lossy().to_string();
-    // 移除 Windows UNC 前缀 \\?\
-    let canonical = canonical
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&canonical)
-        .to_string();
-    Ok(canonical)
+    std::fs::create_dir_all(path)
+        .map_err(|e| AppError::Other(format!("Cannot create directory: {}", e)))?;
+    if !crate::settings::media_cache::is_writable_dir(path) {
+        return Err(AppError::Other("Directory is not writable".into()));
+    }
+    Ok(crate::settings::media_cache::normalized(path)
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// 获取默认下载目录路径
@@ -912,7 +915,8 @@ fn has_ambiguous_legacy_sidecar(audio_path: &std::path::Path) -> bool {
     })
 }
 
-fn candidate_download_sidecars(audio_path: &std::path::Path) -> Vec<PathBuf> {
+/// 本应用按当前规则为这首下载写的附属文件，路径不会和用户自己的文件重合
+fn own_download_sidecars(audio_path: &std::path::Path) -> Vec<PathBuf> {
     let mut candidates = Vec::with_capacity(DOWNLOAD_SIDECAR_SUFFIXES.len() * 2);
     for suffix in DOWNLOAD_SIDECAR_SUFFIXES {
         if let Some(path) = download_sidecar_path(audio_path, suffix) {
@@ -958,9 +962,17 @@ fn candidate_download_sidecars(audio_path: &std::path::Path) -> Vec<PathBuf> {
         }
     }
 
-    // 旧版本按 stem 写 sidecar。只有目录中不存在同 stem 的其它文件时才删除，
-    // 否则删除一个扩展名可能误删另一个下载仍在使用的旧 sidecar
-    if !has_ambiguous_legacy_sidecar(audio_path) {
+    candidates
+}
+
+/// 删除一首已有下载时要一起删的附属文件，包括旧版本留下的
+fn candidate_download_sidecars(audio_path: &std::path::Path) -> Vec<PathBuf> {
+    let mut candidates = own_download_sidecars(audio_path);
+    // 旧版本按 stem 直接写在音频旁边（Song.lrc、Song.jpg）。只有目录中不存在同 stem 的其它文件时才删除，
+    // 否则删除一个扩展名可能误删另一个下载仍在使用的旧 sidecar。
+    // 带元数据文件（哪怕已经损坏）的下载来自新版本，旁边同名的 Song.txt、Song.jpg 是用户自己的
+    let has_metadata = metadata::metadata_path(audio_path).is_some_and(|path| path.exists());
+    if !has_metadata && !has_ambiguous_legacy_sidecar(audio_path) {
         if let (Some(parent), Some(stem)) = (
             audio_path.parent(),
             audio_path.file_stem().and_then(|s| s.to_str()),
@@ -975,17 +987,21 @@ fn candidate_download_sidecars(audio_path: &std::path::Path) -> Vec<PathBuf> {
 
 /// 忽略错误，避免手动删除/占用时影响 manifest 清理
 fn remove_download_sidecars(audio_path: &std::path::Path) {
-    for sidecar in candidate_download_sidecars(audio_path) {
-        if sidecar.is_file() {
-            let _ = std::fs::remove_file(sidecar);
+    remove_files(candidate_download_sidecars(audio_path));
+}
+
+fn remove_files(paths: Vec<PathBuf>) {
+    for path in paths {
+        if path.is_file() {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
 
+/// 撤销一次没完成的下载：只删这次写出的文件，旁边同名的文件不是它的
 fn remove_download_artifacts(file_path: &str) {
     let audio_path = std::path::Path::new(file_path);
-    // 先删同名 sidecar，再删主音频
-    remove_download_sidecars(audio_path);
+    remove_files(own_download_sidecars(audio_path));
     let _ = std::fs::remove_file(audio_path);
 }
 
@@ -2331,6 +2347,71 @@ mod tests {
         let out = sanitize_filename(&mixed);
         assert!(out.len() <= MAX_FILENAME_STEM_BYTES);
         assert!(out.is_char_boundary(out.len()));
+    }
+
+    /// 下载目录多半就是用户的音乐文件夹：旁边同名的歌词、封面、文本不是下载写的，不能一起删
+    #[test]
+    fn files_next_to_a_download_that_it_did_not_write_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = root.path().join("Song.flac");
+        let users_files = ["Song.txt", "Song.jpg", "Song.lrc"].map(|name| root.path().join(name));
+        let write_users_files = || {
+            for path in &users_files {
+                std::fs::write(path, b"mine").unwrap();
+            }
+        };
+        let own = download_sidecar_path(&audio, "lrc").unwrap();
+        let write_download = || {
+            std::fs::write(&audio, b"audio").unwrap();
+            std::fs::write(&own, b"lyrics").unwrap();
+        };
+
+        // 元数据还没写就失败的下载
+        write_users_files();
+        write_download();
+        remove_download_artifacts(audio.to_str().unwrap());
+        assert!(!audio.exists() && !own.exists());
+        assert!(users_files.iter().all(|path| path.exists()));
+
+        // 已完成、带元数据的下载
+        write_download();
+        metadata::DownloadMetadata::default().write(&audio).unwrap();
+        remove_download_artifacts_strict(&audio)
+            .unwrap()
+            .commit()
+            .unwrap();
+        assert!(!audio.exists() && !own.exists());
+        assert!(users_files.iter().all(|path| path.exists()));
+
+        // 元数据文件损坏了也一样，不能当成旧版本的下载
+        write_download();
+        std::fs::write(metadata::metadata_path(&audio).unwrap(), b"{broken").unwrap();
+        remove_download_artifacts_strict(&audio)
+            .unwrap()
+            .commit()
+            .unwrap();
+        assert!(!audio.exists() && !own.exists());
+        assert!(users_files.iter().all(|path| path.exists()));
+
+        // 旧版本的下载没有元数据，附属文件就写在旁边，删除时一起清掉
+        write_download();
+        remove_download_artifacts_strict(&audio)
+            .unwrap()
+            .commit()
+            .unwrap();
+        assert!(users_files.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn choosing_a_download_folder_leaves_its_files_alone_and_needs_a_full_path() {
+        let root = tempfile::tempdir().unwrap();
+        let users_file = root.path().join(".neri_write_test");
+        std::fs::write(&users_file, b"mine").unwrap();
+        let chosen = prepare_download_dir(&root.path().join("Music")).unwrap();
+        assert!(std::path::Path::new(&chosen).is_dir());
+        prepare_download_dir(root.path()).unwrap();
+        assert_eq!(std::fs::read(&users_file).unwrap(), b"mine");
+        assert!(prepare_download_dir(std::path::Path::new("Music")).is_err());
     }
 
     #[test]

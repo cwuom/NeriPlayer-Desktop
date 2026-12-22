@@ -109,12 +109,25 @@ pub(super) fn ensure_preparation_current(
     }
 }
 
-pub fn wait_for_seek_result(receiver: mpsc::Receiver<Result<(), String>>) -> AppResult<()> {
+pub fn wait_for_seek_result(request: &SeekRequest) -> AppResult<()> {
     // 超长媒体 seek 可能要等 tail moov + 目标位置数据
-    receiver
-        .recv_timeout(REMOTE_SEEK_TIMEOUT)
-        .map_err(|error| AppError::Audio(format!("Seek command timeout: {error}")))?
-        .map_err(AppError::Audio)
+    wait_for_seek_within(request, REMOTE_SEEK_TIMEOUT)
+}
+
+/// 超时必须作废这次 seek：音频线程还卡在读取里时，暂停、切歌都排在它后面不生效。
+/// 作废后读取立刻中断，控制线程回到 seek 前的位置
+pub(super) fn wait_for_seek_within(request: &SeekRequest, timeout: Duration) -> AppResult<()> {
+    match request.reply_rx.recv_timeout(timeout) {
+        Ok(result) => result.map_err(AppError::Audio),
+        Err(error) => {
+            request.token.invalidate();
+            // 可能恰好在作废前完成；其余答复都算超时，不能报成「被更新的 seek 取代」
+            match request.reply_rx.recv_timeout(CANCEL_REPLY_GRACE) {
+                Ok(Ok(())) => Ok(()),
+                _ => Err(AppError::Audio(format!("Seek command timeout: {error}"))),
+            }
+        }
+    }
 }
 
 /// 在锁外等待播放命令的结果
@@ -131,7 +144,7 @@ pub fn wait_for_play_result(request: &PlayRequest) -> AppResult<PlaybackStarted>
         Err(_) => {
             request.prepare_cancel.store(true, Ordering::Release);
             // 给音频线程一点时间感知 cancel 并回包，避免泄漏阻塞
-            match request.reply_rx.recv_timeout(Duration::from_millis(500)) {
+            match request.reply_rx.recv_timeout(CANCEL_REPLY_GRACE) {
                 Ok(result) => result.map_err(AppError::Audio),
                 Err(error) => Err(AppError::Audio(format!("Audio thread timeout: {error}"))),
             }

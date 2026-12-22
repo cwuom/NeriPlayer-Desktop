@@ -8,7 +8,7 @@ use souvlaki::{
 };
 
 use super::cover::normalize_cover_uri;
-use super::{MediaAction, PlaybackProgress, SessionBackend, TrackMetadata, LOG_TARGET};
+use super::{MediaAction, PlaybackProgress, SessionBackend, TrackMetadata};
 
 /// 进度最多约 1s 写一次；系统按播放状态自己推算中间的进度
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(950);
@@ -51,11 +51,16 @@ impl SessionBackend for NativeSession {
             cover_url,
             duration: (track.duration_ms > 0).then(|| Duration::from_millis(track.duration_ms)),
         };
+        #[cfg(target_os = "macos")]
+        super::now_playing::change_track(cover_url.clone(), || {
+            let _ = self.controls.set_metadata(metadata(None));
+        });
         // Windows 上封面读取失败会让 set_metadata 提前返回、整条元数据都不提交，
         // 去掉封面再试一次，至少保证标题和歌手更新
+        #[cfg(not(target_os = "macos"))]
         if let Err(error) = self.controls.set_metadata(metadata(cover_url.as_deref())) {
             if cover_url.is_some() {
-                log::warn!(target: LOG_TARGET, "set metadata with cover failed, retrying without cover: {error:?}");
+                log::warn!(target: super::LOG_TARGET, "set metadata with cover failed, retrying without cover: {error:?}");
                 let _ = self.controls.set_metadata(metadata(None));
             }
         }
@@ -71,7 +76,7 @@ impl SessionBackend for NativeSession {
         }
         self.last_progress = Some(now);
         let position = Some(MediaPosition(Duration::from_millis(progress.position_ms)));
-        let _ = self.controls.set_playback(if progress.playing {
+        self.write_playback(if progress.playing {
             MediaPlayback::Playing { progress: position }
         } else {
             MediaPlayback::Paused { progress: position }
@@ -80,7 +85,19 @@ impl SessionBackend for NativeSession {
 
     fn stop(&mut self) {
         self.last_progress = None;
-        let _ = self.controls.set_playback(MediaPlayback::Stopped);
+        self.write_playback(MediaPlayback::Stopped);
+    }
+}
+
+impl NativeSession {
+    fn write_playback(&mut self, playback: MediaPlayback) {
+        let write = || {
+            let _ = self.controls.set_playback(playback);
+        };
+        #[cfg(target_os = "macos")]
+        super::now_playing::update(write);
+        #[cfg(not(target_os = "macos"))]
+        write();
     }
 }
 

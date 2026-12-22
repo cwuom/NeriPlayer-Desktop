@@ -46,7 +46,7 @@ pub async fn validate_github_token(
             let current = load_github_config_unlocked(&app)
                 .or_else(|_| load_github_settings_unlocked(&app))?;
             let config = validated_github_identity(current, token, username.clone());
-            save_github_config_unlocked(&app, &config);
+            save_github_config_unlocked(&app, &config)?;
             Ok(())
         })
     })?;
@@ -97,7 +97,7 @@ pub async fn create_github_repo(
                 &current,
                 updated,
             );
-            save_github_config_unlocked(&app, &updated);
+            save_github_config_unlocked(&app, &updated)?;
             Ok(())
         })
     })?;
@@ -150,7 +150,7 @@ pub async fn use_existing_github_repo(
                 &current,
                 updated,
             );
-            save_github_config_unlocked(&app, &updated);
+            save_github_config_unlocked(&app, &updated)?;
             Ok(())
         })
     })?;
@@ -200,7 +200,7 @@ pub async fn configure_github_sync(
                 &current,
                 config,
             );
-            save_github_config_unlocked(&app, &config);
+            save_github_config_unlocked(&app, &config)?;
             Ok(())
         })
     })?;
@@ -272,7 +272,7 @@ pub async fn sync_github(
                                 current.last_sync_time = chrono::Utc::now().timestamp_millis();
                             },
                         )?;
-                        save_github_config_unlocked(&app, &current);
+                        save_github_config_unlocked(&app, &current)?;
                         Ok(outcome)
                     })
                 })
@@ -374,7 +374,7 @@ fn github_sync_failed(
                 return Ok(());
             }
             generations.invalidate(ConfigProvider::GitHub)?;
-            save_github_config_unlocked(app, &current);
+            save_github_config_unlocked(app, &current)?;
             Ok::<_, AppError>(())
         });
         if let Err(clear_error) = cleared {
@@ -399,7 +399,7 @@ fn github_sync_failed(
 pub async fn disconnect_github_sync(app: AppHandle) -> AppResult<()> {
     with_config_generations(|generations| {
         generations.invalidate(ConfigProvider::GitHub)?;
-        save_github_config_unlocked(&app, &GitHubSyncConfig::default());
+        save_github_config_unlocked(&app, &GitHubSyncConfig::default())?;
         Ok(())
     })
 }
@@ -442,7 +442,7 @@ pub async fn update_github_sync_settings(
                 },
             );
         }
-        save_github_config_unlocked(&app, &config);
+        save_github_config_unlocked(&app, &config)?;
         Ok(())
     })
 }

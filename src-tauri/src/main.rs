@@ -63,11 +63,13 @@ fn main() {
         neri_player_desktop::webview_args::bootstrap_proxy_endpoint().as_ref(),
     );
 
-    tauri::Builder::default()
-        // 单实例保护必须最先注册：双实例会共享 deviceId 与 causal counter，
-        // 重复发号 token 造成跨设备同步静默数据损坏，playlists/stats 等
-        // 落盘文件也会互相覆盖。二次启动改为聚焦已有窗口
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    // 单实例保护必须最先注册：双实例会共享 deviceId 与 causal counter，
+    // 重复发号 token 造成跨设备同步静默数据损坏，playlists/stats 等
+    // 落盘文件也会互相覆盖。二次启动改为聚焦已有窗口
+    let single_instance = neri_player_desktop::startup::single_instance_supported();
+    let mut builder = tauri::Builder::default();
+    if single_instance {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // 已经在运行时系统登录又拉起一次（macOS 登录时恢复上次打开的应用），不去打扰
             if neri_player_desktop::startup::autostart::launched_at_login(&args) {
                 return;
@@ -75,7 +77,12 @@ fn main() {
             // 主窗口可能还没建好、这里显示不了：先记下，开机自启就不再留在托盘
             neri_player_desktop::startup::autostart::request_window();
             tray_cmd::show_main_window(app);
-        }))
+        }));
+    }
+    if cfg!(target_os = "linux") {
+        builder = builder.plugin(neri_player_desktop::startup::instance_lock_plugin());
+    }
+    builder
         .plugin(neri_player_desktop::logging::build_plugin(
             log_cfg.log_to_file,
             log_cfg.level,
@@ -102,6 +109,9 @@ fn main() {
             // 日志插件初始化时把 max_level 放到了 Trace，这里收回到设置的级别
             neri_player_desktop::logging::set_runtime_level(log_cfg.level);
             neri_player_desktop::startup::log_launch(&launch);
+            if !single_instance {
+                log::warn!(target: "startup", "the session bus address is unusable, running without single-instance protection");
+            }
             if let Some(note) = &runtime_install_note {
                 log::info!(target: "webview", "{note}");
             }

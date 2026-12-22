@@ -13,7 +13,6 @@ neri-model.workspace = true
 neri-platform.workspace = true
 aes.workspace = true
 cbc.workspace = true
-cpal.workspace = true
 hex.workspace = true
 log.workspace = true
 md-5.workspace = true
@@ -31,12 +30,23 @@ urlencoding.workspace = true
 
 # Linux 的 MPRIS 自己实现（media_session/mpris），souvlaki 只封装 SMTC 与 Now Playing
 [target.'cfg(not(target_os = "linux"))'.dependencies]
+# 0.15 在 macOS 上每打开一次指定的输出设备就漏掉一条流（音频单元和回调状态都不释放），0.16 已修。
+# Linux 留在 0.15：0.16 换了 ALSA 设备的枚举方式和名字，HDMI 会消失，用户存下的设备名也对不上
+cpal = "0.16"
 souvlaki.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 「正在播放」的封面
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSImage"] }
+objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cpal.workspace = true
 # 读取 alsa-lib 设备提示生成可读的输出设备名；版本与 cpal 使用的一致
 alsa.workspace = true
 # 渲染线程的实时调度：直接 sched_setscheduler，或经 RealtimeKit / Flatpak 门户申请

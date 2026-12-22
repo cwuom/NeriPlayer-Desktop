@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   toasts: [] as string[],
   failures: new Map<string, unknown>(),
+  discoveryGate: null as Promise<void> | null,
   takeover: null as Record<string, (...args: unknown[]) => void> | null,
   player: null as Record<string, unknown> | null,
 }))
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (command: string, args?: Record<string, unknown>) => {
     mocks.calls.push([command, args])
+    if (command === 'lan_discovery' && mocks.discoveryGate) await mocks.discoveryGate
     if (mocks.failures.has(command)) throw mocks.failures.get(command)
     return command === 'lan_state' ? { ...EMPTY_LAN_STATE } : undefined
   },
@@ -257,6 +259,45 @@ describe('lan store', () => {
     lan.setVolume(2)
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(mocks.calls.find(([command]) => command === 'lan_set_volume')?.[1]).toEqual({ value: 1, member: null })
+  })
+
+  it('shows the result of the latest discovery change when an earlier one fails late', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    let open = () => {}
+    mocks.discoveryGate = new Promise(resolve => { open = resolve })
+    mocks.failures.set('lan_discovery', 'busy')
+    const changes = [lan.setDiscovery(true), lan.setDiscovery(false), lan.setDiscovery(true)]
+    await Promise.resolve()
+    open()
+    await changes[0]
+    mocks.failures.delete('lan_discovery')
+    mocks.discoveryGate = null
+    await Promise.all(changes)
+    expect(lan.discovering).toBe(true)
+    expect(mocks.toasts).toEqual([])
+  })
+
+  it('applies quick discovery changes one after another, even after one fails', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const sent = () => mocks.calls.filter(([command]) => command === 'lan_discovery').map(([, args]) => args?.enabled)
+    let open = () => {}
+    mocks.discoveryGate = new Promise((resolve) => { open = resolve })
+    const starting = lan.setDiscovery(true)
+    const stopping = lan.setDiscovery(false)
+    await nextTick()
+    expect(sent()).toEqual([true])
+    mocks.failures.set('lan_discovery', 'boom')
+    open()
+    await Promise.all([starting, stopping])
+    expect(sent()).toEqual([true, false])
+
+    mocks.discoveryGate = null
+    mocks.failures.delete('lan_discovery')
+    await lan.setDiscovery(true)
+    expect(sent()).toEqual([true, false, true])
+    expect(lan.discovering).toBe(true)
   })
 
   it('shows the host presentation to members and the playing track before the queue arrives', async () => {

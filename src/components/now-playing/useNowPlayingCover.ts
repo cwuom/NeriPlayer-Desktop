@@ -46,6 +46,8 @@ export function useNowPlayingCover() {
   const coverLoadError = ref(false)
   const coverUrl = ref('')
   let coverRenderRetryCount = 0
+  /** 最近一次封面解析；刷新成功也算新的一次，之前还没回来的结果不能再覆盖它 */
+  let coverRequest = 0
 
   const extractedColors = ref(createDefaultExtractedColors())
   const paletteResult = ref<PaletteResult | null>(null)
@@ -124,6 +126,7 @@ export function useNowPlayingCover() {
       let active = true
       onCleanup(() => { active = false })
 
+      const request = ++coverRequest
       paletteRequestToken++
       coverRenderRetryCount = 0
       coverLoadError.value = false
@@ -169,14 +172,14 @@ export function useNowPlayingCover() {
             elapsedMs: Math.round(performance.now() - proxyStarted),
             error: summarizeLogError(error),
           })
-          if (!active) return
+          if (!active || request !== coverRequest) return
           // 代理封面解析失败时回退到原始 URL 直接显示，而非清空封面
           displayUrl = normalizedUrl
         }
       }
 
-      if (!active) {
-        log.info('cover proxy result ignored: stale track')
+      if (!active || request !== coverRequest) {
+        log.info('cover proxy result ignored: superseded')
         return
       }
       // 封面解析成功即显示，取色仅作背景调色板的尽力而为，不再阻塞封面渲染
@@ -233,6 +236,8 @@ export function useNowPlayingCover() {
     const expectedTrackId = track.id
     const expectedRawUrl = rawUrl
     const fallbackUrl = normalizeCoverUrlForDisplay(rawUrl)
+    const isStale = () => player.currentTrack?.id !== expectedTrackId
+      || getTrackCoverUrl(player.currentTrack, 'detail') !== expectedRawUrl
     coverLoadError.value = false
     log.warn('cover img failed, refreshing proxy:', {
       trackId: expectedTrackId,
@@ -242,14 +247,12 @@ export function useNowPlayingCover() {
 
     try {
       const refreshedUrl = await resolveCoverImage(proxiedUrl, { forceRefresh: true })
-      if (
-        player.currentTrack?.id !== expectedTrackId
-        || getTrackCoverUrl(player.currentTrack, 'detail') !== expectedRawUrl
-      ) {
+      if (isStale()) {
         log.info('cover refresh ignored: stale track')
         return
       }
 
+      coverRequest++
       // 重新解析成功即恢复封面显示，取色失败不应再次把封面隐藏
       coverUrl.value = refreshedUrl
       coverLoadError.value = false
@@ -260,6 +263,7 @@ export function useNowPlayingCover() {
       void extractColorsFromCover(refreshedUrl)
     } catch (error) {
       log.error('failed to refresh proxied cover:', summarizeLogError(error))
+      if (isStale()) return
       if (fallbackUrl) {
         coverUrl.value = fallbackUrl
         coverLoadError.value = false

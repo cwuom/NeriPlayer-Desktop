@@ -64,6 +64,8 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     all: emptySummary('all'),
   })
   const loading = ref(false)
+  /** 播放中每入库一段收听加一；打开着的单曲统计据此重新读取 */
+  const recorded = ref(0)
   // 最近一次刷新失败的原因；页面据此区分“加载失败”和“确实没有数据”
   const loadError = ref<string | null>(null)
   const activePeriod = ref<StatsPeriod>('all')
@@ -101,7 +103,9 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
 
   /** 上报一段收听，入账后更新打开着的统计页 */
   async function sendLive(session: PlaybackSessionInput) {
-    if (await send(session) && liveViews > 0) void refresh()
+    if (!await send(session)) return
+    recorded.value++
+    if (liveViews > 0) void refresh()
   }
 
   function toSession(snapshot: PlaybackStatsSnapshot<TrackedPlayback>): PlaybackSessionInput {
@@ -310,6 +314,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     activePeriod,
     loading,
     loadError,
+    recorded,
     attach,
     detach,
     refresh,

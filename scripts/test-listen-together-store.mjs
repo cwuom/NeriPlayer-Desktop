@@ -295,6 +295,7 @@ async function harness(options = {}) {
     '@/stores/toast': { useToastStore: () => ({ error: message => toasts.push(message), show: message => notices.push(message), success() {} }) },
     '@/i18n': { default: { global: { t: key => key } } },
     '@/utils/logger': { createLogger: () => Object.fromEntries(['debug', 'warn', 'error'].map(level => [level, (...args) => logs.push({ level, args })])) },
+    '@/utils/compat/uuid': { randomUuid: () => crypto.randomUUID() },
     '@/modules/playback/playbackQueue': playbackQueue,
     '@/modules/playback/streamTrust': await loadHelper(new URL('../../modules/playback/streamTrust.ts', sourceRoot)),
     ...helperDependencies,

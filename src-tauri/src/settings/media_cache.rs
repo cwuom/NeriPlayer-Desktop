@@ -139,7 +139,7 @@ pub fn prepare_root(path: &Path) -> AppResult<PathBuf> {
 
 /// 按需创建目录并实际写入一个探测文件。探测文件名每次不同，
 /// 并发的封面和音频请求不会互删对方的探测文件而误判不可写
-fn is_writable_dir(path: &Path) -> bool {
+pub(crate) fn is_writable_dir(path: &Path) -> bool {
     if fs::create_dir_all(path).is_err() {
         return false;
     }
@@ -152,7 +152,7 @@ fn is_writable_dir(path: &Path) -> bool {
 
 /// 规范化最长的已存在前缀再接回其余部分：尚未创建的目录也能和已存在的目录比较
 /// （macOS 的 /var 实为 /private/var，只规范化一边会误判不重叠）
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     let mut existing = path;
     let mut rest = Vec::new();
     let canonical = loop {

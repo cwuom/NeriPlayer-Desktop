@@ -7,7 +7,7 @@ import type { DesktopLyricsFrameLine } from '@/modules/desktopLyrics/frame'
 import { desktopLyricsCssVars, type DesktopLyricsStyle } from '@/modules/desktopLyrics/style'
 import { activeLineIndex, lineEndMs } from '@/modules/desktopLyrics/timeline'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   lines: DesktopLyricsFrameLine[]
   /** lines[0] 在整首歌词里的下标；双行布局按奇偶决定上下槽位 */
   firstIndex: number
@@ -21,7 +21,8 @@ const props = defineProps<{
   playing?: boolean
   /** clock 的锚点（进度、偏移）变化时随之变化，暂停中跳转也能重画 */
   clockKey?: string | number
-}>()
+  // 布尔属性不传时 Vue 按 false 处理，必须写明默认值
+}>(), { playing: true })
 
 // 换行过渡和新行测量都在这段时间内完成
 const IDLE_GRACE_MS = 600
@@ -91,7 +92,7 @@ function tick(now: number) {
   const index = activeLineIndex(props.lines, time)
   if (index !== active.value) active.value = index
   for (const handle of handles) handle.update(time)
-  if (props.playing === false && now >= idleDeadline) {
+  if (!props.playing && now >= idleDeadline) {
     frame = 0
     return
   }

@@ -1388,3 +1388,199 @@ fn importing_a_desktop_config_replaces_everything_but_the_cache_folder() {
     assert_eq!(merged.locale, imported.locale);
     assert_eq!(merged.media_cache_dir, "/music-cache");
 }
+
+/// 回归：新密码写不进凭据存储时仍保存了新服务器地址，下次同步把旧密码发给新服务器
+#[test]
+fn a_new_server_is_never_saved_next_to_the_previous_password() {
+    use super::config_store::replace_secret;
+    use std::cell::RefCell;
+
+    let attempt = |stored: Option<&str>, value: &str, writable: bool, deletable: bool| {
+        let secret = RefCell::new(stored.map(str::to_string));
+        let result = replace_secret(
+            value,
+            || Ok(secret.borrow().clone()),
+            |value| {
+                if writable {
+                    *secret.borrow_mut() = Some(value.into());
+                }
+                writable
+            },
+            || {
+                if deletable {
+                    secret.borrow_mut().take();
+                }
+                deletable
+            },
+        );
+        (result.is_ok(), secret.into_inner())
+    };
+
+    assert_eq!(
+        attempt(Some("old"), "new", true, true),
+        (true, Some("new".into()))
+    );
+    // 写不进去就整个放弃，原来的连接照常可用
+    for deletable in [true, false] {
+        assert_eq!(
+            attempt(Some("old"), "new", false, deletable),
+            (false, Some("old".into()))
+        );
+    }
+    assert_eq!(attempt(None, "new", false, true), (false, None));
+    // 只更新同步时间时凭据没变，写入失败不能把它删掉
+    assert_eq!(
+        attempt(Some("same"), "same", false, true),
+        (true, Some("same".into()))
+    );
+    assert_eq!(attempt(Some("old"), "", true, true), (true, None));
+    assert_eq!(attempt(None, "", true, false), (true, None));
+    assert_eq!(
+        attempt(Some("old"), "", true, false),
+        (false, Some("old".into()))
+    );
+}
+
+/// 回归：新密码存好了、连接信息却没写进磁盘，重启后旧地址会配上新密码
+#[test]
+fn a_connection_is_replaced_completely_or_not_at_all() {
+    use super::config_store::save_connection;
+    use neri_common::error::AppError;
+    use std::cell::{Cell, RefCell};
+
+    struct Outcome {
+        saved: bool,
+        secret: String,
+        config_restored: bool,
+    }
+    let attempt = |value: &str, disconnecting: bool, secret_ok: bool, config_ok: bool| {
+        let secret = RefCell::new("old".to_string());
+        let restored = Cell::new(false);
+        let result = save_connection(
+            value,
+            disconnecting,
+            Some("old".into()),
+            |value| {
+                if !secret_ok {
+                    return Err(AppError::Other("secret store".into()));
+                }
+                *secret.borrow_mut() = value.into();
+                Ok(())
+            },
+            || match config_ok {
+                true => Ok(()),
+                false => Err(AppError::Other("disk full".into())),
+            },
+            || restored.set(true),
+        );
+        Outcome {
+            saved: result.is_ok(),
+            secret: secret.into_inner(),
+            config_restored: restored.get(),
+        }
+    };
+
+    let changed = attempt("new", false, true, true);
+    assert!(changed.saved && changed.secret == "new" && !changed.config_restored);
+
+    let disk_full = attempt("new", false, true, false);
+    assert!(!disk_full.saved && disk_full.secret == "old" && disk_full.config_restored);
+
+    // 验证新账号的 Token 时还没选仓库，凭据没换成也不能把账号换掉
+    assert!(!attempt("new", false, false, true).saved);
+
+    // 同步完成后更新时间、断开连接：写盘失败照旧只记日志
+    let unchanged = attempt("old", false, true, false);
+    assert!(unchanged.saved && !unchanged.config_restored);
+    assert!(attempt("", true, false, true).saved);
+    assert!(attempt("", true, true, false).saved);
+}
+
+fn imported_playlist(
+    id: &str,
+    name: &str,
+    modified_at: i64,
+) -> neri_model::sync::models::SyncPlaylist {
+    neri_model::sync::models::SyncPlaylist {
+        id: id.into(),
+        name: name.into(),
+        songs: Vec::new(),
+        created_at: 1,
+        modified_at,
+        is_deleted: false,
+        song_order_version: 1,
+    }
+}
+
+/// 回归：备份里两个同名歌单按名字先后覆盖同一项，导入后只剩一个
+#[test]
+fn importing_playlists_that_share_a_name_keeps_all_of_them() {
+    use super::playlists::merge_imported_playlists;
+    let summary = |playlists: &[neri_model::sync::models::SyncPlaylist]| {
+        playlists
+            .iter()
+            .map(|playlist| (playlist.id.clone(), playlist.modified_at))
+            .collect::<Vec<_>>()
+    };
+    let pair = |id: &str, modified_at| (id.to_string(), modified_at);
+
+    let mut fresh = Vec::new();
+    merge_imported_playlists(
+        &mut fresh,
+        vec![
+            imported_playlist("10", "Mix", 5),
+            imported_playlist("11", "Mix", 6),
+        ],
+    );
+    assert_eq!(summary(&fresh), [pair("10", 5), pair("11", 6)]);
+
+    // 本地已有其中一个：按 id 归位，另一个同名的不能把它顶掉
+    let mut existing = vec![
+        imported_playlist("11", "Mix", 1),
+        imported_playlist("2", "Local", 1),
+    ];
+    merge_imported_playlists(
+        &mut existing,
+        vec![
+            imported_playlist("10", "Mix", 5),
+            imported_playlist("11", "Mix", 6),
+        ],
+    );
+    assert_eq!(
+        summary(&existing),
+        [pair("11", 6), pair("2", 1), pair("10", 5)]
+    );
+
+    // 名字对得上、id 不同（另一台设备建的）仍取代本地那一个，并说明取代了谁：
+    // 不说明的话回写时找不到原歌单，里面的本地文件会丢
+    let mut renamed = vec![imported_playlist("2", "Mix", 1)];
+    let mut deleted = imported_playlist("3", "Mix", 9);
+    deleted.is_deleted = true;
+    let replaced = merge_imported_playlists(
+        &mut renamed,
+        vec![deleted, imported_playlist("10", "Mix", 5)],
+    );
+    assert_eq!(summary(&renamed), [pair("10", 5)]);
+    assert_eq!(
+        replaced.into_iter().collect::<Vec<_>>(),
+        [("10".to_string(), "2".to_string())]
+    );
+
+    // 系统歌单只认 id：旧备份的负数 id 归到固定的那个，同名的普通歌单不能把它取代掉
+    let mut system = vec![imported_playlist("-1001", "Liked Songs", 1)];
+    let replaced = merge_imported_playlists(
+        &mut system,
+        vec![
+            imported_playlist("42", "Liked Songs", 5),
+            imported_playlist("-7", "我喜欢的音乐", 6),
+        ],
+    );
+    assert_eq!(summary(&system), [pair("-1001", 6), pair("42", 5)]);
+    assert!(replaced.is_empty());
+    let mut ordinary = vec![imported_playlist("42", "Liked Songs", 5)];
+    merge_imported_playlists(
+        &mut ordinary,
+        vec![imported_playlist("-1001", "Liked Songs", 6)],
+    );
+    assert_eq!(summary(&ordinary), [pair("42", 5), pair("-1001", 6)]);
+}

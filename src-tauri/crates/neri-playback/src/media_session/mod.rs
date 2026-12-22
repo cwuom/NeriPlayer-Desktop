@@ -12,6 +12,8 @@ mod cover;
 mod mpris;
 #[cfg(not(target_os = "linux"))]
 mod native;
+#[cfg(target_os = "macos")]
+mod now_playing;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 

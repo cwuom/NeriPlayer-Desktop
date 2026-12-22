@@ -1,4 +1,4 @@
-import { computed } from 'vue'
+import { computed, toRaw } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { resolvePlaybackQueueStartIndex } from '@/modules/playback/playbackQueue'
@@ -328,7 +328,8 @@ export function createQueueEditing(ctx: QueueEditingContext) {
 
   // 追加到队列末尾
   function addToQueueEnd(track: TrackInfo) {
-    if (!queue.value.find(t => t.id === track.id)) {
+    // 整张歌单逐首加入时每首都要查重，绕过响应式代理
+    if (!toRaw(queue.value).some(t => t.id === track.id)) {
       queue.value.push(track)
       if (shuffleEnabled.value) {
         shuffleBag.value.push(queue.value.length - 1)

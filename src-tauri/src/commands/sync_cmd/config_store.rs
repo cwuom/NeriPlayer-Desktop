@@ -23,6 +23,90 @@ fn stored_config<T: serde::de::DeserializeOwned>(
         .and_then(|value| serde_json::from_value(value).ok()))
 }
 
+/// 把存着的同步凭据换成 `value`（空串为删除）。换不成时旧凭据原样留着并返回错误，调用方不能再保存新的连接信息：
+/// 旧密码配上新服务器地址，下次同步就会把它发给另一台服务器
+pub(super) fn replace_secret(
+    value: &str,
+    read: impl FnOnce() -> std::io::Result<Option<String>>,
+    write: impl FnOnce(&str) -> bool,
+    delete: impl FnOnce() -> bool,
+) -> AppResult<()> {
+    if !value.is_empty() && write(value) {
+        return Ok(());
+    }
+    // 只是更新同步时间之类的保存，存着的本来就是这份凭据
+    if read().is_ok_and(|stored| stored.as_deref().unwrap_or_default() == value) {
+        return Ok(());
+    }
+    if value.is_empty() && delete() {
+        return Ok(());
+    }
+    Err(AppError::Other(
+        "The sync credential could not be stored; the previous connection was kept".into(),
+    ))
+}
+
+fn save_secret(key: &str, value: &str) -> AppResult<()> {
+    replace_secret(
+        value,
+        || security::get_secret(key),
+        |value| security::set_secret(key, value),
+        || security::delete_secret(key),
+    )
+}
+
+/// 凭据与连接信息分两处存放，换连接时要么都换成新的，要么都留着旧的。
+/// 断开连接时凭据清不掉也要让连接信息清空
+pub(super) fn save_connection(
+    secret: &str,
+    disconnecting: bool,
+    previous_secret: Option<String>,
+    mut replace_secret: impl FnMut(&str) -> AppResult<()>,
+    save_config: impl FnOnce() -> AppResult<()>,
+    restore_config: impl FnOnce(),
+) -> AppResult<()> {
+    let replaced = replace_secret(secret);
+    if !disconnecting {
+        replaced?;
+    }
+    let Err(error) = save_config() else {
+        return Ok(());
+    };
+    // 凭据没变（只更新同步时间等）或正在断开：内存里已是新值，随下一次写入补上
+    if secret.is_empty() || previous_secret.as_deref() == Some(secret) {
+        log::error!(target: "sync", "saving the sync config failed: {error}");
+        return Ok(());
+    }
+    restore_config();
+    if let Err(error) = replace_secret(previous_secret.as_deref().unwrap_or_default()) {
+        log::error!(target: "sync", "the previous sync credential was not restored: {error}");
+    }
+    Err(error)
+}
+
+fn persist_connection(
+    app: &AppHandle,
+    (secret_key, secret): (&str, &str),
+    (config_key, config): (&str, Value),
+    connected: bool,
+) -> AppResult<()> {
+    let store = store::json_store(app, SYNC_STORE)?;
+    let previous_config = store.get(config_key)?;
+    save_connection(
+        secret,
+        secret.is_empty() && !connected,
+        security::get_secret(secret_key).ok().flatten(),
+        |value| save_secret(secret_key, value),
+        || Ok(store.set(config_key, config)?),
+        || {
+            let _ = match previous_config {
+                Some(previous) => store.set(config_key, previous),
+                None => store.remove(config_key),
+            };
+        },
+    )
+}
+
 fn save_config(app: &AppHandle, key: &str, value: Value) {
     let saved = store::json_store(app, SYNC_STORE).and_then(|store| Ok(store.set(key, value)?));
     if let Err(error) = saved {
@@ -55,7 +139,7 @@ pub(super) fn load_github_config_unlocked(app: &AppHandle) -> AppResult<GitHubSy
     if let Some(token) = security::get_secret(security::GITHUB_TOKEN_KEY)? {
         config.token = token;
         if !legacy_token.is_empty() {
-            save_github_config_unlocked(app, &config);
+            save_github_config_unlocked(app, &config)?;
         }
         return Ok(config);
     }
@@ -66,24 +150,26 @@ pub(super) fn load_github_config_unlocked(app: &AppHandle) -> AppResult<GitHubSy
 
     if security::set_secret(security::GITHUB_TOKEN_KEY, &legacy_token) {
         config.token = legacy_token;
-        save_github_config_unlocked(app, &config);
+        save_github_config_unlocked(app, &config)?;
     } else {
         // 安全存储不可用时清除旧明文，不让凭据继续留在配置文件
         log::error!(target: "sync", "旧版 GitHub Token 迁移到凭据存储失败，已清除明文凭据");
         config.token.clear();
-        save_github_config_unlocked(app, &config);
+        save_github_config_unlocked(app, &config)?;
     }
     Ok(config)
 }
 
-pub(super) fn save_github_config_unlocked(app: &AppHandle, config: &GitHubSyncConfig) {
-    if config.token.is_empty() {
-        let _ = security::delete_secret(security::GITHUB_TOKEN_KEY);
-    } else if !security::set_secret(security::GITHUB_TOKEN_KEY, &config.token) {
-        log::error!(target: "sync", "凭据存储不可用，GitHub Token 未持久化");
-    }
-
-    save_config(app, GITHUB_CONFIG_KEY, github_config_store_value(config));
+pub(super) fn save_github_config_unlocked(
+    app: &AppHandle,
+    config: &GitHubSyncConfig,
+) -> AppResult<()> {
+    persist_connection(
+        app,
+        (security::GITHUB_TOKEN_KEY, &config.token),
+        (GITHUB_CONFIG_KEY, github_config_store_value(config)),
+        !config.repo.is_empty(),
+    )
 }
 
 pub(super) fn load_webdav_config(app: &AppHandle) -> AppResult<WebDavSyncConfig> {
@@ -104,7 +190,7 @@ pub(super) fn load_webdav_config_unlocked(app: &AppHandle) -> AppResult<WebDavSy
     if let Some(password) = security::get_secret(security::WEBDAV_PASSWORD_KEY)? {
         config.password = password;
         if !legacy_password.is_empty() {
-            save_webdav_config_unlocked(app, &config);
+            save_webdav_config_unlocked(app, &config)?;
         }
         return Ok(config);
     }
@@ -115,24 +201,26 @@ pub(super) fn load_webdav_config_unlocked(app: &AppHandle) -> AppResult<WebDavSy
 
     if security::set_secret(security::WEBDAV_PASSWORD_KEY, &legacy_password) {
         config.password = legacy_password;
-        save_webdav_config_unlocked(app, &config);
+        save_webdav_config_unlocked(app, &config)?;
     } else {
         // 安全存储不可用时清除旧明文，不让凭据继续留在配置文件
         log::error!(target: "sync", "旧版 WebDAV 密码迁移到凭据存储失败，已清除明文凭据");
         config.password.clear();
-        save_webdav_config_unlocked(app, &config);
+        save_webdav_config_unlocked(app, &config)?;
     }
     Ok(config)
 }
 
-pub(super) fn save_webdav_config_unlocked(app: &AppHandle, config: &WebDavSyncConfig) {
-    if config.password.is_empty() {
-        let _ = security::delete_secret(security::WEBDAV_PASSWORD_KEY);
-    } else if !security::set_secret(security::WEBDAV_PASSWORD_KEY, &config.password) {
-        log::error!(target: "sync", "凭据存储不可用，WebDAV 密码未持久化");
-    }
-
-    save_config(app, WEBDAV_CONFIG_KEY, webdav_config_store_value(config));
+pub(super) fn save_webdav_config_unlocked(
+    app: &AppHandle,
+    config: &WebDavSyncConfig,
+) -> AppResult<()> {
+    persist_connection(
+        app,
+        (security::WEBDAV_PASSWORD_KEY, &config.password),
+        (WEBDAV_CONFIG_KEY, webdav_config_store_value(config)),
+        !config.server_url.is_empty(),
+    )
 }
 
 pub(super) fn load_sync_preferences(app: &AppHandle) -> AppResult<SyncPreferencesConfig> {

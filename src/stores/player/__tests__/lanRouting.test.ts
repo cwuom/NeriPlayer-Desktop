@@ -133,7 +133,7 @@ describe('lan routing', () => {
 describe('lan adoption', () => {
   function core(current: TrackInfo | null = null, playing = false) {
     return {
-      queue: ref<TrackInfo[]>([]), queueEpoch: ref(0), queueIndex: ref(0), nextQueueOffset: ref<0 | 1>(0),
+      queue: ref<TrackInfo[]>([]), queueEpoch: ref(0), queueIndex: ref(0), queueSelectionNeedsPlayback: ref(true), nextQueueOffset: ref<0 | 1>(0),
       repeatMode: ref<RepeatMode>('off'), shuffleEnabled: ref(false),
       shuffleBag: ref([9]), shuffleHistory: ref<number[]>([]), shuffleFuture: ref<number[]>([]),
       currentTrack: ref<TrackInfo | null>(current), durationMs: ref(0), hasPlaybackSession: ref(false),
@@ -156,6 +156,8 @@ describe('lan adoption', () => {
     })
     expect(state.queue.value).toEqual(tracks)
     expect(state.queueIndex.value).toBe(2)
+    // 进房前移出队列留下的「选中项还没播过」不能带进房间，否则房间里的进度都按 0 保存
+    expect(state.queueSelectionNeedsPlayback.value).toBe(false)
     expect(state.nextQueueOffset.value).toBe(1)
     expect(state.repeatMode.value).toBe('all')
     expect(state.shuffleBag.value).toEqual([])

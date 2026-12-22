@@ -76,6 +76,7 @@ export function renderBootFailure(root: HTMLElement, error: unknown): boolean {
   reload.addEventListener('click', () => doc.defaultView?.location.reload())
 
   panel.append(title, hint, details, reload)
-  root.replaceChildren(panel)
+  root.textContent = ''
+  root.append(panel)
   return true
 }

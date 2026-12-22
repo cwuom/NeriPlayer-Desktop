@@ -372,6 +372,15 @@ impl PlayerEngine {
         Some(generation)
     }
 
+    /// 这次播放的会话已因设备打不开被丢弃。此时没有会话不等于播完
+    pub fn lost_output_session(&self, generation: Option<u64>) -> bool {
+        let lost = self
+            .output_session_lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        lost.is_some() && *lost == generation
+    }
+
     /// 前端收到拔出通知时确认：这次播放仍停在拔出造成的暂停上才需要同步暂停。
     /// 之后的继续（含淡入，淡入完成前 is_playing 仍为 false）、暂停、换歌都会推进代际，
     /// 只有 seek 会把记录带到新代际
@@ -574,7 +583,7 @@ impl PlayerEngine {
         &mut self,
         position_ms: u64,
         request_generation: u64,
-    ) -> AppResult<mpsc::Receiver<Result<(), String>>> {
+    ) -> AppResult<SeekRequest> {
         self.ensure_alive();
         self.ensure_request_current(request_generation)?;
         if self.loaded_generation != Some(request_generation) {
@@ -602,7 +611,13 @@ impl PlayerEngine {
         if seeking_after_end {
             self.is_playing = true;
         }
-        Ok(reply_rx)
+        Ok(SeekRequest {
+            reply_rx,
+            token: GenerationToken {
+                generation: Arc::clone(&self.seek_generation),
+                expected: seek_generation,
+            },
+        })
     }
 
     pub fn loaded_generation(&self) -> Option<u64> {

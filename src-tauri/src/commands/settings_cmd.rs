@@ -980,11 +980,14 @@ pub fn get_linux_graphics_compat() -> LinuxGraphicsCompat {
     }
 }
 
-/// 前端挂载完、主窗口已显示：这次启动算成功，启动守护清掉未完成记录
+/// 前端挂载完、主窗口已显示：这次启动算成功，启动守护清掉未完成记录。
+/// `failed` 表示主脚本没跑起来、只显示了错误说明：没有页面能接手播放，托盘会话留在原生端
 #[tauri::command]
-pub fn startup_ready(app: AppHandle) {
+pub fn startup_ready(app: AppHandle, failed: Option<bool>) {
     startup::guard::mark_ready();
-    tray_cmd::lightweight::ready(&app);
+    if failed != Some(true) {
+        tray_cmd::lightweight::ready(&app);
+    }
 }
 
 /// 只有开机静默启动或轻量模式在后台接管队列时，才需要把新页面留在托盘。

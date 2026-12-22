@@ -146,6 +146,9 @@ NeriPlayer Desktop 使用 **Vue 3 + TypeScript** 构建界面，
 4. 启动后按需在设置中登录网易云、Bilibili 或 YouTube，也可先导入本地音乐
 5. 根据需要调整输出设备、播放音质、下载目录、歌词和快捷键；同步服务另行配置
 
+macOS 上界面由系统自带的 WebKit 渲染，版本随系统更新。macOS 13.3 之前的系统缺少部分新的样式能力，
+界面会用近似的配色和较简单的排版，功能不受影响。
+
 Windows 上双击后没有窗口、窗口一直空白或黑屏，见 [Windows 启动与显卡兼容](#windows-启动与显卡兼容)。
 
 Windows 安装包当前未做代码签名。macOS 使用 ad-hoc 签名，未经 Apple 公证；

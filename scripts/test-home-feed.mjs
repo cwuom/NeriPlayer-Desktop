@@ -26,7 +26,9 @@ async function load(path, dependencies = {}) {
   try { return await import(`data:text/javascript;base64,${Buffer.from(`const deps = globalThis[${JSON.stringify(key)}];\n${compiled}`).toString('base64')}`) }
   finally { delete globalThis[key] }
 }
+const decimalId = await load(new URL('../src/utils/compat/decimalId.ts', import.meta.url))
 const parser = await load(parserPath, {
+  '@/utils/compat/decimalId': decimalId,
   // 解析器只做 URL 规整；尺寸参数由展示层决定，测试里透传
   '@/utils/trackCover': { COVER_SIZE_LIST: 300, withCoverSize: (url) => url },
 })

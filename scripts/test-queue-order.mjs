@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toRaw, watch } from 'vue'
 import ts from 'typescript'
 
 // player store 拆成 player.ts 与 player/ 下的切片，拼接全部源码后按名称查找实现
@@ -10,7 +10,7 @@ const playerFiles = [new URL('../src/stores/player.ts', import.meta.url),
 const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')))).join('\n')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
 const names = [
-  'next', 'previous', 'resume', 'nextPrefetchTracks', 'rebuildShuffleBag', 'pendingReplayIndex',
+  'next', 'previous', 'resume', 'reloadCurrentTrack', 'nextPrefetchTracks', 'rebuildShuffleBag', 'pendingReplayIndex',
   'addToQueueNext', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
   'removeFromQueue', 'moveQueueItem', 'clearQueue', 'playQueueItem', 'rejectsQueueStart', 'playAll', 'shufflePlay', 'applyListenTogetherPlaybackMode',
 ]
@@ -51,7 +51,7 @@ function fixture({ tracks = ['a', 'b', 'c', 'd', 'e'].map(id => track(id)), curr
   const shuffleBag = ref([...bag]), shuffleHistory = ref([...history]), shuffleFuture = ref([...future])
   const context = {
     lanTakeover: () => null,
-    ref, computed, buildQueueDisplayOrder, queue, queueEpoch: ref(0), queueIndex, currentTrack,
+    ref, computed, toRaw, buildQueueDisplayOrder, queue, queueEpoch: ref(0), queueIndex, currentTrack,
     shuffleBag, shuffleHistory, shuffleFuture, shuffleEnabled: ref(shuffle), repeatMode: ref('off'),
     queueSelectionNeedsPlayback: ref(false), nextQueueOffset: ref(1),
     positionMs: ref(0), log: { info() {} }, Math: Object.assign(Object.create(Math), { random: () => 0.99 }),
@@ -77,7 +77,7 @@ function fixture({ tracks = ['a', 'b', 'c', 'd', 'e'].map(id => track(id)), curr
   const methods = new Function(...Object.keys(context),
     'let pendingReplayTrackId = null, _isAutoSkipping = false\n'
     + 'let consecutivePlayFailures = 0, consecutiveLoginSkips = 0\n'
-    + 'let _needsReload = ' + JSON.stringify(needsReload) + ', playbackRequestToken = 1, loadedPlaybackRequestToken = 1\n'
+    + 'let _reloadNeedsFreshUrl = false, _needsReload = ' + JSON.stringify(needsReload) + ', playbackRequestToken = 1, loadedPlaybackRequestToken = 1\n'
     + compiled + '\nreturn { ' + [...names, ...displayNames].join(', ') + ' }'
   )(...Object.values(context))
   return { ...methods, ...context, played, saved, seeks }

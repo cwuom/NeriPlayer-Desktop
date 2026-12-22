@@ -44,6 +44,7 @@ import { createLtKeepalive } from './keepalive'
 import { createLtOutbound } from './outbound'
 import { createLtPlayerWatch } from './playerWatch'
 import { createLtSession } from './session'
+import { randomUuid } from '@/utils/compat/uuid'
 
 const log = createLogger('listen-together')
 
@@ -1172,7 +1173,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
    */
   function resetIdentity(): boolean {
     if (isInSession.value) return false
-    const next = crypto.randomUUID()
+    const next = randomUuid()
     localStorage.setItem(LT_UUID_KEY, next)
     userUuid.value = next
     return true
@@ -1264,7 +1265,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
   function loadOrCreateUuid(): string {
     let uuid = localStorage.getItem(LT_UUID_KEY)
     if (!uuid) {
-      uuid = crypto.randomUUID()
+      uuid = randomUuid()
       localStorage.setItem(LT_UUID_KEY, uuid)
     }
     return uuid

@@ -75,6 +75,8 @@ export const useLanStore = defineStore('lan', () => {
   const state = ref<LanUiState>({ ...EMPTY_LAN_STATE })
   const nearby = ref<LanNearbyRoom[]>([])
   const discovering = ref(false)
+  let discoveryChange: Promise<unknown> = Promise.resolve()
+  let discoveryRequest = 0
   const presentation = ref<LanPresentation | null>(null)
   const starting = ref(false)
   const hostTracks = new Map<string, TrackInfo>()
@@ -213,12 +215,18 @@ export const useLanStore = defineStore('lan', () => {
   async function setDiscovery(enabled: boolean) {
     if (discovering.value === enabled) return
     discovering.value = enabled
+    const request = ++discoveryRequest
     if (!enabled) nearby.value = []
     try {
-      await invoke('lan_discovery', { enabled })
+      // 进出页面很快时开关连着发出，按顺序执行才不会关了又被较早的开启重新打开
+      const change = discoveryChange.then(() => invoke('lan_discovery', { enabled }))
+      discoveryChange = change.catch(() => {})
+      await change
     } catch (error) {
-      discovering.value = false
       log.warn('lan discovery failed', error)
+      // 之后又切换过，界面以最后一次的结果为准
+      if (request !== discoveryRequest) return
+      discovering.value = false
       if (enabled) toast().error(errorText('DISCOVERY'))
     }
   }

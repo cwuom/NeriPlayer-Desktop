@@ -58,6 +58,7 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
       restore: (saved: typeof localSource) => { localSource = saved },
     },
     currentRenderedPosition: () => 42_000,
+    selectedTrackPosition: () => 5_000,
     setRenderedPosition: vi.fn((position: number) => position),
     startInterpolationFromRenderedPosition: vi.fn(),
     pendingReplayIndex: () => -1,
@@ -105,6 +106,15 @@ describe('tray hand-off snapshot', () => {
     const { handoff, request } = setup()
     request.needsReload = true
     expect(handoff.trayPlaybackState().generation).toBeNull()
+  })
+
+  it('does not hand the removed song over as the paused one that replaced it', () => {
+    const { ctx, handoff } = setup()
+    ctx.queueSelectionNeedsPlayback.value = true
+    // 被移除的那首还在响：引擎照旧交接
+    expect(handoff.trayPlaybackState()).toMatchObject({ generation: 7, positionMs: 42_000 })
+    ctx.isPlaying.value = false
+    expect(handoff.trayPlaybackState()).toMatchObject({ generation: null, positionMs: 5_000 })
   })
 
   it('keeps a playing track that is no longer in its queue slot', () => {

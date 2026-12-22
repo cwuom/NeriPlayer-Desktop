@@ -142,7 +142,7 @@ export interface LanAdoptionHooks {
   stopClock(): void
 }
 
-type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueEpoch' | 'queueIndex' | 'nextQueueOffset' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
+type AdoptionState = Pick<PlayerCoreState, 'queue' | 'queueEpoch' | 'queueIndex' | 'queueSelectionNeedsPlayback' | 'nextQueueOffset' | 'repeatMode' | 'shuffleEnabled' | 'shuffleBag'
   | 'shuffleHistory' | 'shuffleFuture' | 'currentTrack' | 'durationMs' | 'hasPlaybackSession' | 'isLoadingAudio' | 'isPlaying'>
 
 /**
@@ -154,6 +154,7 @@ export function createLanAdoption(core: AdoptionState, hooks: LanAdoptionHooks) 
     if (snapshot.replaced || isQueueReplacement(core.queue.value, snapshot.tracks)) core.queueEpoch.value++
     core.queue.value = snapshot.tracks
     core.queueIndex.value = current ? snapshot.index : -1
+    core.queueSelectionNeedsPlayback.value = false
     core.nextQueueOffset.value = 1
     core.repeatMode.value = snapshot.repeat
     core.shuffleEnabled.value = snapshot.shuffle

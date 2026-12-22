@@ -368,11 +368,7 @@ pub async fn clear_storage_cache(
             continue;
         }
         // 删不掉的条目（被占用、无权限）跳过继续，按实际释放的字节统计
-        let failed = if playback_cache.as_ref() == Some(&target) {
-            media_cache::clear_cache_files(&target, &cache_in_use(&app))
-        } else {
-            clear_directory_contents(&target)
-        };
+        let failed = clear_cache_target(&target, media_root.as_deref(), &cache_in_use(&app));
         let after = stats_for_path(&target, &[]);
         result.cleared_bytes = result
             .cleared_bytes
@@ -491,6 +487,7 @@ async fn change_media_cache_dir(
             media_cache::set_custom_root(&saved.media_cache_dir);
         }
         let report = media_cache::relocate(&old_root, &new_root, existing, &cache_in_use(&app));
+        crate::commands::image_cmd::forget_cover_cache_usage();
         log::info!(
             target: "storage",
             "缓存目录已切换 moved={} bytes={} removed={} failed={}",
@@ -654,12 +651,20 @@ fn stats_for_path(path: &Path, excluded: &[PathBuf]) -> FileStats {
     };
     for entry in entries.flatten() {
         let child = entry.path();
-        if is_excluded(&child, excluded) {
+        if links_to_directory(&entry) || is_excluded(&child, excluded) {
             continue;
         }
         stats += stats_for_path(&child, excluded);
     }
     stats
+}
+
+/// 指向目录的链接不往里走：它可能指回上层，几个这样的链接就能让遍历次数指数增长；
+/// 指向别处的内容也不占这个目录的空间
+fn links_to_directory(entry: &fs::DirEntry) -> bool {
+    entry
+        .file_type()
+        .is_ok_and(|kind| kind.is_symlink() && entry.path().is_dir())
 }
 
 fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
@@ -676,6 +681,28 @@ fn canonical_key(path: &Path) -> String {
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .to_string()
+}
+
+/// 媒体缓存的根目录可以是用户自己选的，封面和音频目录里可能有用户的文件，只删认得出的缓存；
+/// 其余目录由应用独占，整个清空（默认根目录就是应用缓存目录，下载暂存等也在它下面）
+fn clear_cache_target(
+    target: &Path,
+    media_root: Option<&Path>,
+    in_use: &media_cache::CacheInUse,
+) -> u64 {
+    let is_media_cache = media_root.is_some_and(|root| {
+        [
+            media_cache::PLAYBACK_AUDIO_DIR,
+            media_cache::IMAGE_CACHE_DIR,
+        ]
+        .iter()
+        .any(|dir| target == root.join(dir))
+    });
+    if is_media_cache {
+        media_cache::clear_cache_files(target, in_use)
+    } else {
+        clear_directory_contents(target)
+    }
 }
 
 /// 清空目录内容，遇到删不掉的条目继续处理其余条目；返回失败条目数
@@ -782,7 +809,9 @@ fn scan_download_path(path: &Path, staging: &HashSet<PathBuf>, stats: &mut Downl
         return;
     };
     for entry in entries.flatten() {
-        scan_download_path(&entry.path(), staging, stats);
+        if !links_to_directory(&entry) {
+            scan_download_path(&entry.path(), staging, stats);
+        }
     }
 }
 
@@ -857,6 +886,53 @@ mod tests {
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
         }
         assert_eq!(clear_directory_contents(&root.path().join("missing")), 0);
+    }
+
+    /// 回归：缓存目录可以选到用户已有的文件夹，清图片缓存时把里面的照片也删了
+    #[test]
+    fn clearing_covers_in_a_user_chosen_folder_leaves_the_users_files() {
+        let root = tempfile::tempdir().unwrap();
+        let images = root.path().join(media_cache::IMAGE_CACHE_DIR);
+        fs::create_dir_all(images.join("ab")).unwrap();
+        fs::create_dir_all(images.join("photos")).unwrap();
+        let cached =
+            ["ab/ab12.x.image", "ab/ab12.ready", "ab/ab34.part"].map(|name| images.join(name));
+        let owned = ["notes.txt", "photos/trip.jpg"].map(|name| images.join(name));
+        for path in cached.iter().chain(&owned) {
+            fs::write(path, b"1234").unwrap();
+        }
+
+        let in_use = media_cache::CacheInUse::default();
+        assert_eq!(clear_cache_target(&images, Some(root.path()), &in_use), 0);
+        assert!(cached.iter().all(|path| !path.exists()));
+        assert!(owned.iter().all(|path| path.is_file()));
+
+        let app_covers = tempfile::tempdir().unwrap();
+        fs::write(app_covers.path().join("legacy.jpg"), b"1234").unwrap();
+        clear_cache_target(app_covers.path(), Some(root.path()), &in_use);
+        assert!(!app_covers.path().join("legacy.jpg").exists());
+
+        // 默认的根目录就是应用缓存目录，同在里面的下载暂存、分享导出不是媒体缓存，要清干净
+        let shared = root.path().join("shared_media_exports");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("song.flac"), b"1234").unwrap();
+        clear_cache_target(&shared, Some(root.path()), &in_use);
+        assert!(!shared.join("song.flac").exists());
+    }
+
+    /// 回归：目录里有指回自身的链接时，统计空间的遍历次数指数增长，存储管理一直转圈
+    #[cfg(unix)]
+    #[test]
+    fn links_back_to_a_parent_folder_do_not_multiply_the_scan() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("song.flac"), vec![0; 300]).unwrap();
+        for name in ["a", "b", "c"] {
+            std::os::unix::fs::symlink(root.path(), root.path().join(name)).unwrap();
+        }
+        let stats = scan_download_roots(&[root.path().to_path_buf()]);
+        assert_eq!((stats.music.size_bytes, stats.music.file_count), (300, 1));
+        let stats = stats_for_path(root.path(), &[]);
+        assert_eq!((stats.size_bytes, stats.file_count), (300, 1));
     }
 
     #[test]

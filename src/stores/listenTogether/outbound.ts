@@ -24,6 +24,7 @@ import {
 import { resolveExpectedPosition } from './playbackSync'
 import { MEMBER_REQUEST_TTL_MS, TRACKED_MEMBER_REQUESTS } from './watchdog'
 import type { LtSession } from './session'
+import { randomUuid } from '@/utils/compat/uuid'
 
 const log = createLogger('listen-together')
 
@@ -59,7 +60,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
   // 按意图只留最新一条，最多 8 条，重连后重放；队列类保存完整快照，重放时不依赖旧的版本基线
   const _outbox = new Map<string, { event: ListenTogetherEvent; queueSnapshot: boolean }>()
   // 出站事件排序字段：实例标识会话内生成一次，序号单调递增（对齐 Android EventFactory）
-  const _clientInstanceId = crypto.randomUUID()
+  const _clientInstanceId = randomUuid()
   let _clientSequence = 0
   let _queueEventSnapshot: ListenTogetherEvent | null = null
   let _queueEventPendingSince = 0

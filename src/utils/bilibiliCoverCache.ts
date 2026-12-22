@@ -21,11 +21,6 @@ interface CoverCacheEntry {
   expiresAt: number
 }
 
-interface PendingCoverRequest {
-  generation: number
-  promise: Promise<string>
-}
-
 export interface BilibiliCoverCacheOptions {
   maxEntries?: number
   maxDataUrlChars?: number
@@ -101,8 +96,7 @@ export function validateBilibiliCoverDataUrl(dataUrl: string): void {
 
 export class BilibiliCoverCache {
   private readonly cache = new Map<string, CoverCacheEntry>()
-  private readonly pending = new Map<string, PendingCoverRequest>()
-  private readonly generations = new Map<string, number>()
+  private readonly pending = new Map<string, Promise<string>>()
   private readonly maxEntries: number
   private readonly maxDataUrlChars: number
   private readonly ttlMs: number
@@ -127,32 +121,29 @@ export class BilibiliCoverCache {
     const key = normalizeProxiedCoverUrl(rawUrl)
     if (!key) throw new Error('Cover URL is invalid')
 
-    if (options.forceRefresh) this.invalidateKey(key)
-    const generation = this.generationFor(key)
-
-    if (!options.forceRefresh) {
+    if (options.forceRefresh) {
+      this.deleteCached(key)
+    } else {
       const cached = this.readCached(key)
       if (cached) return cached
 
       const pending = this.pending.get(key)
-      if (pending?.generation === generation) return pending.promise
+      if (pending) return pending
     }
 
-    const promise = this.fetchCover(key, options.forceRefresh === true)
+    // 强制刷新会顶替在途请求；被顶替的结果只还给当初的调用方，不写缓存
+    const isLatest = () => this.pending.get(key) === request
+    const request: Promise<string> = this.fetchCover(key, options.forceRefresh === true)
       .then(async (dataUrl) => {
         validateBilibiliCoverDataUrl(dataUrl)
         await this.decodeCover(dataUrl)
-        if (this.generationFor(key) === generation) this.writeCached(key, dataUrl)
+        if (isLatest()) this.writeCached(key, dataUrl)
         return dataUrl
       })
-
-    const pendingRequest = { generation, promise }
-    this.pending.set(key, pendingRequest)
-    void promise.then(
-      () => this.clearPending(key, pendingRequest),
-      () => this.clearPending(key, pendingRequest),
-    )
-    return promise
+    this.pending.set(key, request)
+    const settle = () => { if (isLatest()) this.pending.delete(key) }
+    void request.then(settle, settle)
+    return request
   }
 
   peek(rawUrl: string): string {
@@ -209,19 +200,6 @@ export class BilibiliCoverCache {
     this.cache.delete(key)
   }
 
-  private invalidateKey(key: string): void {
-    this.deleteCached(key)
-    this.pending.delete(key)
-    this.generations.set(key, this.generationFor(key) + 1)
-  }
-
-  private generationFor(key: string): number {
-    return this.generations.get(key) ?? 0
-  }
-
-  private clearPending(key: string, request: PendingCoverRequest): void {
-    if (this.pending.get(key) === request) this.pending.delete(key)
-  }
 }
 
 function isAllowedImageHost(

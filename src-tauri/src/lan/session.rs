@@ -37,6 +37,9 @@ const SYNCED_PROBE_INTERVAL: Duration = Duration::from_millis(2_475);
 const HOUSEKEEPING: Duration = Duration::from_millis(500);
 const HOST_TICK_EVERY: u32 = 5;
 const MAX_DEFERRED_CONTROLS: usize = 16;
+/// 房间封面在缓存目录里的位置与离开房间后保留的上限
+pub(super) const COVERS_DIR: &str = "covers";
+const COVERS_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(crate) enum Input {
     Ui(UiCommand),
@@ -589,6 +592,11 @@ impl Session {
         idle.engine_generation = Some(state.playback_generation.load(Ordering::Acquire));
         self.service().publish_state(&self.app, idle.clone());
         self.ui = idle;
+        // 放在交还播放代际之后，磁盘慢也不耽误离房；仍要等它删完，下一个房间会用同一个目录
+        let covers = self.cache_dir.join(COVERS_DIR);
+        let _ =
+            tokio::task::spawn_blocking(move || source::trim_covers(&covers, COVERS_LIMIT_BYTES))
+                .await;
     }
 
     async fn client_event(&mut self, event: ClientEvent) {

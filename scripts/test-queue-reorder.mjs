@@ -57,13 +57,14 @@ function fixture({
   const lastSeekCommand = ref({ seq: 3, positionMs: 42424, source: 'remote_sync', requestGeneration: 8 })
   let methods
   const context = {
-    queue, queueIndex, currentTrack, positionMs, isPlaying, isLoadingAudio, hasPlaybackSession,
+    queue, queueIndex, currentTrack, positionMs, isPlaying, isLoadingAudio, hasPlaybackSession, queueSelectionNeedsPlayback: ref(false),
     lastCommandSource, lastCommandSequence, lastSeekCommand,
     shuffleEnabled: ref(shuffle), repeatMode: ref('all'), volume: ref(0.6), durationMs: ref(180000),
     buildPersistedPlaybackQueue,
     useSettingsStore: () => ({ keepProgress: true, keepPlaybackMode: true }),
     lanTakeover: () => lanGuestSession && { persistedSession: () => lanGuestSession },
     currentRenderedPosition: () => positionMs.value,
+    selectedTrackPosition: () => positionMs.value,
     blockedByListenTogether(source) { calls.push(['blockedByListenTogether', source]); return blocked },
     useListenTogetherStore: () => ({
       reportQueueReorder() {

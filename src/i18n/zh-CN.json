@@ -1871,6 +1871,7 @@
     "export_config_success": "PC 配置导出成功",
     "export_config_failed": "PC 配置导出失败",
     "import_config_success": "配置导入完成",
+    "import_config_sync_unsaved": "配置已导入，但 {services} 同步连接没能保存，仍在使用原来的连接",
     "import_config_failed": "PC 配置导入失败",
     "export_config_warning_title": "配置文件包含敏感信息",
     "export_config_warning_desc": "包含登录态后，文件将携带平台 Cookie、同步 Token 和密码，等同于账号迁移凭证。请使用加密并妥善保管，不要分享。",

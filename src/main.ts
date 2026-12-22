@@ -144,4 +144,6 @@ async function mountMainWindow() {
   }
 }
 
+// 从这里开始出错由 bootMainWindow 处理，不再归 theme-init.js 管
+document.documentElement.setAttribute('data-boot', 'started')
 void mountWindow()

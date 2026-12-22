@@ -255,18 +255,18 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       // Shuffle 三栈模型
       if (shuffleFuture.value.length > 0) {
         // 优先从 future 栈弹出（previous 回退过的）
-        if (!queueSelectionNeedsPlayback.value) shuffleHistory.value.push(queueIndex.value)
+        if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleHistory.value.push(queueIndex.value)
         nextIdx = shuffleFuture.value.pop()!
       } else if (shuffleBag.value.length > 0) {
         // 未播放池在重建时已洗牌，按顺序消费才能与队列和预取一致
-        if (!queueSelectionNeedsPlayback.value) shuffleHistory.value.push(queueIndex.value)
+        if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleHistory.value.push(queueIndex.value)
         nextIdx = shuffleBag.value.shift()!
       } else {
         // bag 已空
         if (force || repeatMode.value === 'all') {
           rebuildShuffleBag()
           if (shuffleBag.value.length > 0) {
-            if (!queueSelectionNeedsPlayback.value) shuffleHistory.value.push(queueIndex.value)
+            if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleHistory.value.push(queueIndex.value)
             nextIdx = shuffleBag.value.shift()!
           } else {
             // 队列只有当前这首：和顺序播放回绕到开头一样重播它
@@ -315,7 +315,7 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     if (shuffleEnabled.value) {
       // Shuffle：从 history 栈回溯
       if (shuffleHistory.value.length > 0) {
-        if (!queueSelectionNeedsPlayback.value) shuffleFuture.value.push(queueIndex.value)
+        if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleFuture.value.push(queueIndex.value)
         const prevIdx = shuffleHistory.value.pop()!
         await play(queue.value[prevIdx], commandSource, 0, false, false, prevIdx, true)
       } else {

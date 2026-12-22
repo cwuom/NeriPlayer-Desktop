@@ -262,10 +262,12 @@ fn spawn_scan(runtime: Arc<Runtime>, only: Option<HashSet<String>>, dirty_dirs: 
     }
     runtime.cancelled.store(false, Ordering::Release);
     emit_changed(&runtime);
-    std::thread::Builder::new()
+    let worker = Arc::clone(&runtime);
+    let spawned = std::thread::Builder::new()
         .name("local-library-scan".into())
         .spawn(move || {
-            run_scan(&runtime, only, dirty_dirs);
+            let runtime = worker;
+            run_scan_contained(&runtime, only, dirty_dirs);
             loop {
                 runtime.scanning.store(false, Ordering::Release);
                 emit_changed(&runtime);
@@ -282,10 +284,26 @@ fn spawn_scan(runtime: Arc<Runtime>, only: Option<HashSet<String>>, dirty_dirs: 
                         std::mem::take(&mut pending.dirty_dirs),
                     )
                 };
-                run_scan(&runtime, (!folders.is_empty()).then_some(folders), dirty);
+                run_scan_contained(&runtime, (!folders.is_empty()).then_some(folders), dirty);
             }
-        })
-        .ok();
+        });
+    if let Err(error) = spawned {
+        log::error!(target: "local-library", "could not start the scan thread: {error}");
+        runtime.scanning.store(false, Ordering::Release);
+        emit_changed(&runtime);
+    }
+}
+
+/// 扫描线程 panic 后仍要走到收尾：scanning 一直为 true 的话，重启前都不会再扫描
+fn run_scan_contained(
+    runtime: &Runtime,
+    only: Option<HashSet<String>>,
+    dirty_dirs: HashSet<PathBuf>,
+) {
+    let scan = std::panic::AssertUnwindSafe(|| run_scan(runtime, only, dirty_dirs));
+    if std::panic::catch_unwind(scan).is_err() {
+        log::error!(target: "local-library", "library scan panicked; keeping the previous index");
+    }
 }
 
 fn run_scan(runtime: &Runtime, only: Option<HashSet<String>>, dirty_dirs: HashSet<PathBuf>) {
@@ -434,7 +452,8 @@ fn comparable_path(path: &Path) -> String {
     }
 }
 
-fn folder_of(runtime: &Runtime, path: &Path) -> Option<String> {
+/// 父子文件夹都加进曲库时各自存了一份条目，文件变化要让每一份都重扫
+fn folders_containing(runtime: &Runtime, path: &Path) -> Vec<String> {
     let text = strip_verbatim(path);
     let library = runtime.library.lock();
     library
@@ -442,8 +461,8 @@ fn folder_of(runtime: &Runtime, path: &Path) -> Option<String> {
         .folders
         .iter()
         .filter(|folder| starts_with_folder(&text, &folder.path))
-        .max_by_key(|folder| folder.path.len())
         .map(|folder| folder.path.clone())
+        .collect()
 }
 
 fn starts_with_folder(path: &str, folder: &str) -> bool {
@@ -477,11 +496,12 @@ fn on_fs_event(result: notify::Result<notify::Event>) {
         if !relevant || path.components().any(|part| part.as_os_str() == ".tmp") {
             continue;
         }
-        let Some(folder) = folder_of(runtime, path) else {
+        let folders = folders_containing(runtime, path);
+        if folders.is_empty() {
             continue;
-        };
+        }
         let mut pending = runtime.pending.lock();
-        pending.folders.insert(folder);
+        pending.folders.extend(folders);
         if new_directory {
             pending.new_dirs.insert(path.clone());
         }
@@ -734,6 +754,31 @@ pub fn update_track_tags(file_path: &str, title: &str, artist: &str, album: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：只重扫最内层文件夹时，外层那份旧条目会让删掉的歌继续留在曲库里
+    #[test]
+    fn a_change_inside_nested_folders_marks_every_registered_ancestor() {
+        let folder = |path: &str| LocalFolder {
+            path: path.into(),
+            added_at: 1,
+            mount_point: None,
+        };
+        let runtime = Runtime::new(IndexFile {
+            version: INDEX_VERSION,
+            folders: vec![
+                folder("/music"),
+                folder("/music/live"),
+                folder("/music/live2"),
+                folder("/other"),
+            ],
+            entries: Default::default(),
+        });
+        assert_eq!(
+            folders_containing(&runtime, Path::new("/music/live/a.flac")),
+            ["/music", "/music/live"]
+        );
+        assert!(folders_containing(&runtime, Path::new("/elsewhere/a.flac")).is_empty());
+    }
 
     #[test]
     fn snapshot_exposes_each_files_modification_time_without_changing_track_metadata() {

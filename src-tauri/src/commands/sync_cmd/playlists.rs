@@ -36,7 +36,7 @@ pub async fn export_playlists(app: AppHandle) -> AppResult<Value> {
     let Some(path) = pick_file_path(&app, Some("neriplayer-playlists.json".into())).await? else {
         return Ok(dialog_cancelled());
     };
-    std::fs::write(&path, &json_data)
+    neri_common::fsutil::atomic_write(&path, &json_data)
         .map_err(|e| AppError::Other(format!("Write failed: {}", e)))?;
     Ok(serde_json::json!({ "success": true, "count": store.playlists.len() }))
 }
@@ -83,37 +83,81 @@ pub(super) fn dialog_cancelled() -> Value {
 
 /// 合并导入歌单到本地快照（修复 SY-1）
 ///
-/// 旧实现把导入的歌单当作全量集合直接喂给 save_synced_playlists，而后者会以
+/// 旧实现把导入的歌单当作全量集合直接回写，而回写会以
 /// merged.playlists 全量替换 store.playlists、以 merged.favorite_playlists 覆盖
 /// favorites 文件、以 merged.playlist_song_deletions 覆盖删除墓碑——传入的
 /// SyncData 除 playlists 外全为空，于是本地独有歌单 / 收藏 / 删除墓碑被一并清空。
 ///
 /// 正确语义：以本地完整快照为基底，导入项按身份（sync id / 名称）覆盖匹配项，
 /// 本地独有歌单必须保留；导入不传播删除墓碑，避免误删本地歌单。
-fn build_import_merged_playlists(
+fn import_sync_playlists(
     app: &AppHandle,
     imported: Vec<neri_model::sync::models::SyncPlaylist>,
-) -> AppResult<neri_model::sync::models::SyncData> {
-    let mut merged = neri_library::sync::manager::build_local_sync_data(
+) -> AppResult<()> {
+    neri_library::sync::manager::update_synced_playlists(
         &crate::sync_state::TauriSyncState(app),
-        None,
-        None,
-        None,
-    )?;
-    for imp in imported {
-        if imp.is_deleted {
-            continue;
-        }
-        let pos = merged
-            .playlists
-            .iter()
-            .position(|p| !p.is_deleted && (p.id == imp.id || p.name == imp.name));
-        match pos {
-            Some(i) => merged.playlists[i] = imp,
-            None => merged.playlists.push(imp),
+        |data| merge_imported_playlists(&mut data.playlists, imported),
+    )
+}
+
+/// id 对得上的先归位，剩下的才按名字找还没被本次导入占用的歌单；
+/// 否则备份里两个同名歌单会先后覆盖同一项，只剩最后一个。
+/// 系统歌单只按 id 对应：旧备份里的其他负数 id 先换成固定 id，用户自建的同名歌单仍是普通歌单。
+/// 按名字取代的歌单用备份里的 id（沿用本地 id 会撞上云端那个 id 的删除记录，下次同步又被删掉），
+/// 返回它们各自取代了哪个本地 id
+pub(super) fn merge_imported_playlists(
+    playlists: &mut Vec<neri_model::sync::models::SyncPlaylist>,
+    imported: Vec<neri_model::sync::models::SyncPlaylist>,
+) -> std::collections::HashMap<String, String> {
+    let mut replaced = std::collections::HashMap::new();
+    let known_ids: std::collections::HashSet<String> = playlists
+        .iter()
+        .filter(|playlist| !playlist.is_deleted)
+        .map(|playlist| playlist.id.clone())
+        .collect();
+    let (same_id, others): (Vec<_>, Vec<_>) = imported
+        .into_iter()
+        .filter(|playlist| !playlist.is_deleted)
+        .map(|mut playlist| {
+            if let Ok(id) = playlist.id.parse::<i64>() {
+                playlist.id = neri_library::sync::manager::sync_playlist_id(id, &playlist.name);
+            }
+            playlist
+        })
+        .partition(|playlist| known_ids.contains(&playlist.id));
+    let is_system = |playlist: &neri_model::sync::models::SyncPlaylist| {
+        let id = playlist.id.parse::<i64>();
+        id.is_ok_and(|id| neri_library::sync::manager::is_system_playlist(id, &playlist.name))
+    };
+    let mut claimed = std::collections::HashSet::new();
+    for playlist in same_id.into_iter().chain(others) {
+        let position = |matches: &dyn Fn(usize) -> bool| {
+            (0..playlists.len()).find(|&index| !playlists[index].is_deleted && matches(index))
+        };
+        let index = position(&|index| playlists[index].id == playlist.id).or_else(|| {
+            position(&|index| {
+                let local = &playlists[index];
+                !claimed.contains(&index)
+                    && local.name == playlist.name
+                    && !is_system(local)
+                    && !is_system(&playlist)
+            })
+        });
+        match index {
+            Some(index) => {
+                claimed.insert(index);
+                if playlists[index].id != playlist.id {
+                    replaced.insert(playlist.id.clone(), playlists[index].id.clone());
+                }
+                playlists[index] = playlist;
+            }
+            None => {
+                claimed.insert(playlists.len());
+                playlists.push(playlist);
+            }
         }
     }
-    Ok(merged)
+    replaced
 }
 
 /// 合并桌面格式导出的歌单：同名歌单保留本地版本，新歌单 ID 与本地冲突时换发新 ID
@@ -151,7 +195,6 @@ fn merge_desktop_playlists(
 #[tauri::command]
 pub async fn import_playlists(app: AppHandle) -> AppResult<Value> {
     use neri_library::library::playlist::{Playlist, PlaylistStore};
-    use neri_library::sync::manager::save_synced_playlists;
     use neri_model::sync::models::SyncPlaylist;
     let Some(path) = pick_file_path(&app, None).await? else {
         return Ok(dialog_cancelled());
@@ -175,8 +218,7 @@ pub async fn import_playlists(app: AppHandle) -> AppResult<Value> {
             count = sync_playlists.len();
 
             // 并入本地快照后回写：保留本地独有歌单 / 收藏 / 删除墓碑（修复 SY-1）
-            let sync_data = build_import_merged_playlists(&app, sync_playlists)?;
-            save_synced_playlists(&sync_data)?;
+            import_sync_playlists(&app, sync_playlists)?;
         } else if parsed.is_array() {
             // 尝试 Desktop 格式
             if let Ok(imported) = serde_json::from_value::<Vec<Playlist>>(parsed.clone()) {
@@ -191,8 +233,7 @@ pub async fn import_playlists(app: AppHandle) -> AppResult<Value> {
                     .map_err(|e| AppError::Other(format!("Parse playlists array: {}", e)))?;
                 count = sync_playlists.len();
                 // 并入本地快照后回写（修复 SY-1）
-                let sync_data = build_import_merged_playlists(&app, sync_playlists)?;
-                save_synced_playlists(&sync_data)?;
+                import_sync_playlists(&app, sync_playlists)?;
             }
         } else {
             return Err(AppError::Other("Unrecognized playlist format".into()));

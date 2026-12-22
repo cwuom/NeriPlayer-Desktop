@@ -35,11 +35,16 @@ vi.mock('@/utils/logger', () => ({
 class Engine {
   /** 打不开的地址 */
   broken = new Set<string>()
+  /** 服务器拒绝按范围读取的地址 */
+  forbidden = new Set<string>()
   /** 能打开但一直没有数据的地址 */
   silent = new Set<string>()
   loads: string[] = []
   commands: string[] = []
   playing = false
+  seekDelayMs = 0
+  loadDelayMs = 0
+  startPositions: number[] = []
   private current = 0
   private loaded: number | null = null
   private progresses = true
@@ -64,6 +69,8 @@ class Engine {
       case 'play_url_fast': {
         const address = (args.path ?? args.url) as string
         this.loads.push(address)
+        this.startPositions.push(args.startPositionMs as number ?? 0)
+        if (this.loadDelayMs) await new Promise(resolve => setTimeout(resolve, this.loadDelayMs))
         if (this.broken.has(address)) throw new Error('cannot open')
         Object.assign(this, {
           loaded: args.requestGeneration, playing: true, ended: false, progresses: !this.silent.has(address),
@@ -78,6 +85,13 @@ class Engine {
         this.since = Date.now()
         this.playing = command === 'resume'
         return null
+      case 'seek': {
+        const refused = this.forbidden.has(this.loads[this.loads.length - 1])
+        await new Promise(resolve => setTimeout(resolve, this.seekDelayMs))
+        if (refused) throw new Error('remote range request forbidden')
+        Object.assign(this, { position: args.positionMs, since: Date.now() })
+        return null
+      }
       case 'has_cached_audio':
         return false
       default:
@@ -90,6 +104,8 @@ class Engine {
     if (this.playing && this.positionMs() >= TRACK_MS) {
       Object.assign(this, { position: TRACK_MS, playing: false, ended: true })
     }
+    // 与后端一致：暂停在开头时不推送位置
+    if (!this.playing && !this.ended && this.positionMs() === 0) return
     const payload = {
       positionMs: this.positionMs(), durationMs: TRACK_MS, requestGeneration: this.loaded,
       endedTransition: this.ended ? this.transition : null,
@@ -338,4 +354,227 @@ it('does not let a restricted room member toggle playback', async () => {
   // 跟随房间的同步不受限制
   await player.togglePlayPause('remote_sync')
   expect(player.isPlaying).toBe(false)
+})
+
+describe('seeking while paused', () => {
+  beforeEach(async () => {
+    await player.playAll([onlineTrack('a'), onlineTrack('b')])
+    await vi.advanceTimersByTimeAsync(3_000)
+    await player.pause()
+    engine.forbidden.add(stream('a'))
+  })
+
+  it('stays paused when the address has to be renewed, and resumes from the target', async () => {
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(player.isPlaying).toBe(false)
+    expect(engine.loads).toEqual([stream('a')])
+    expect(player.positionMs).toBe(12_000)
+
+    // 又拖了一次，仍然不出声，也不再拿失效的地址去试
+    const attempts = engine.commands.filter(command => command === 'seek').length
+    await player.seekTo(15_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(engine.commands.filter(command => command === 'seek')).toHaveLength(attempts)
+    expect(player.positionMs).toBe(15_000)
+
+    const { playbackUrlResolver } = await import('@/modules/playback/playbackSource')
+    vi.mocked(playbackUrlResolver.resolve).mockClear()
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(true)
+    expect(engine.loads).toHaveLength(2)
+    expect(engine.startPositions[1]).toBe(15_000)
+    // 必须要求新地址；照旧解析可能又拿到缓存里那条失效的
+    expect(vi.mocked(playbackUrlResolver.resolve)).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'a' }), expect.anything(), expect.objectContaining({ forceRefresh: true }),
+    )
+  })
+
+  it('starts the next song from its beginning when the renewed one is removed instead', async () => {
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    player.removeFromQueue(0)
+    expect(player.currentTrack?.title).toBe('b')
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([stream('a'), stream('b')])
+    expect(engine.startPositions[1]).toBe(0)
+  })
+
+  it('starts the replacement where it was dragged to, without the old song\'s renewal', async () => {
+    const { playbackUrlResolver: resolver } = await import('@/modules/playback/playbackSource')
+    const invalidate = vi.spyOn(resolver, 'invalidate')
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    // 等换地址时原来的直链已作废，不能再分享给一起听的听众，也不能从解析缓存里又拿出来
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ title: 'a' }), expect.anything())
+    expect(player.getCurrentStreamUrl()).toBeNull()
+    expect(player.getCurrentStreamUrls()).toEqual([])
+    player.removeFromQueue(0)
+    expect(player.positionMs).toBe(0)
+    await player.seekTo(8_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.positionMs).toBe(8_000)
+    const { playbackUrlResolver } = await import('@/modules/playback/playbackSource')
+    vi.mocked(playbackUrlResolver.resolve).mockClear()
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([stream('a'), stream('b')])
+    expect(engine.startPositions[1]).toBe(8_000)
+    expect(vi.mocked(playbackUrlResolver.resolve)).not.toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.objectContaining({ forceRefresh: true }),
+    )
+  })
+
+  it.each([
+    ['keeps that position while other songs leave the queue', () => player.removeFromQueue(1), 'b', 8_000],
+    // 「下一首播放」把选中的换成了 d，它没被拖动过
+    ['does not hand that position to another song', () => player.addToQueueNext(onlineTrack('d')), 'd', 0],
+  ])('%s', async (_, change, selected, startMs) => {
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    player.addToQueueEnd(onlineTrack('c'))
+    player.removeFromQueue(0)
+    await player.seekTo(8_000)
+    change()
+    expect(player.currentTrack?.title).toBe(selected)
+    expect(player.positionMs).toBe(startMs)
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([stream('a'), stream(selected)])
+    expect(engine.startPositions[1]).toBe(startMs)
+  })
+
+  it('keeps playing from the target when the song was playing', async () => {
+    await player.resume()
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(true)
+    expect(engine.startPositions).toEqual([0, 12_000])
+  })
+
+  it('forgets the renewal once another song starts', async () => {
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await player.next()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.currentTrack?.title).toBe('b')
+    expect(player.positionMs).toBeGreaterThan(1_000)
+    await player.pause()
+    // 上一首留下的换地址不能让这一首的拖动也去重新装载
+    const seeks = engine.commands.filter(command => command === 'seek').length
+    await player.seekTo(20_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.commands.filter(command => command === 'seek')).toHaveLength(seeks + 1)
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([stream('a'), stream('b')])
+  })
+})
+
+describe('seeking while a song loads', () => {
+  it('does not bring back the earlier song when its seek fails after the user moved on', async () => {
+    engine.loadDelayMs = 1_000
+    engine.seekDelayMs = 5_000
+    engine.forbidden.add(stream('a'))
+    void player.playAll([onlineTrack('a'), onlineTrack('b')])
+    await vi.advanceTimersByTimeAsync(500)
+    await player.seekTo(9_000)
+    // a 装载完，正在等这次跳转的结果；这时换到 b，b 又要装载一会儿
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(engine.commands).toContain('seek')
+    void player.next()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(player.currentTrack?.title).toBe('b')
+    expect(player.isLoadingAudio).toBe(true)
+    expect(player.positionMs).toBe(0)
+  })
+
+  it('stays paused when the pause arrives while that seek is still running', async () => {
+    engine.loadDelayMs = 1_000
+    engine.seekDelayMs = 3_000
+    void player.playAll([onlineTrack('a'), onlineTrack('b')])
+    await vi.advanceTimersByTimeAsync(500)
+    await player.seekTo(9_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.commands).toContain('seek')
+    await player.pause()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(player.isLoadingAudio).toBe(false)
+    expect(player.isPlaying).toBe(false)
+    expect(engine.playing).toBe(false)
+    expect(engine.loads).toHaveLength(1)
+
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.isPlaying).toBe(true)
+    expect(player.positionMs).toBeGreaterThan(9_000)
+  })
+
+  it('lets the progress clock rest after the load is cancelled', async () => {
+    engine.loadDelayMs = 5_000
+    void player.playAll([onlineTrack('a'), onlineTrack('b')])
+    await vi.advanceTimersByTimeAsync(500)
+    await player.seekTo(9_000)
+    await player.pause()
+    await vi.advanceTimersByTimeAsync(100)
+    const frame = vi.spyOn(globalThis, 'requestAnimationFrame')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(frame.mock.calls.length).toBeLessThan(5)
+  })
+
+  it('lets the progress clock rest when a paused song goes back to its beginning', async () => {
+    await player.playAll(['a', 'b'].map(localTrack))
+    await vi.advanceTimersByTimeAsync(2_000)
+    await player.pause()
+    await player.seekTo(0)
+    await vi.advanceTimersByTimeAsync(100)
+    const frame = vi.spyOn(globalThis, 'requestAnimationFrame')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(player.positionMs).toBe(0)
+    expect(frame.mock.calls.length).toBeLessThan(5)
+  })
+
+  it('lets the progress clock rest when nothing is loading', async () => {
+    player.queue = ['a'].map(localTrack)
+    player.currentTrack = localTrack('a')
+    player.durationMs = TRACK_MS
+    await player.seekTo(7_000)
+    expect(player.positionMs).toBe(7_000)
+    const frame = vi.spyOn(globalThis, 'requestAnimationFrame')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(frame.mock.calls.length).toBeLessThan(5)
+  })
+})
+
+describe('a cleared queue', () => {
+  it('does not put the vanished slot into the shuffle history', async () => {
+    await player.playAll(['a', 'b'].map(localTrack))
+    player.clearQueue()
+    player.addToQueueEnd(localTrack('c'))
+    player.addToQueueEnd(localTrack('d'))
+    await player.toggleShuffle()
+    await player.next()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const started = player.currentTrack?.title
+    expect(['c', 'd']).toContain(started)
+    await player.previous()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.currentTrack).toBeTruthy()
+    expect(player.queueIndex).toBeGreaterThanOrEqual(0)
+  })
+})
+
+describe('a song removed while it plays', () => {
+  const savedState = () => JSON.parse(localStorage.getItem('neri:player-state') ?? '{}')
+
+  it('does not save its position for the song that follows', async () => {
+    await player.playAll(['a', 'b'].map(localTrack))
+    await vi.advanceTimersByTimeAsync(6_000)
+    player.removeFromQueue(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.currentTrack?.title).toBe('b')
+    expect(savedState().positionMs).toBe(0)
+  })
 })

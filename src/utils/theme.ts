@@ -86,9 +86,13 @@ export function initTheme() {
   applyThemeColor(getSavedThemeColor())
 
   // 监听系统主题变化
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  const darkScheme = window.matchMedia('(prefers-color-scheme: dark)')
+  const followSystem = () => {
     if (getThemeMode() === 'system') {
       applyTheme('system')
     }
-  })
+  }
+  // Safari 14 之前的 MediaQueryList 只有 addListener
+  if (darkScheme.addEventListener) darkScheme.addEventListener('change', followSystem)
+  else darkScheme.addListener(followSystem)
 }

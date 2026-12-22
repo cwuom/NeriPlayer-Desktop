@@ -59,6 +59,8 @@ export type ConfigImportResult =
     listenTogetherUserUuid: string
     platform: 'pc' | 'android'
     changedAuthPlatforms?: string[]
+    /** 凭据或连接信息没存下来、仍是原来那个的同步服务 */
+    unsavedSync?: string[]
   })
   | (Absent<'requiresConfirmation' | 'error'> & { success: false; requiresPassword: true; filePath: string })
   | (Absent<'requiresPassword' | 'error'> & { success: false; requiresConfirmation: true; filePath: string; platform: 'android' })
@@ -970,7 +972,11 @@ export const useSyncStore = defineStore('sync', () => {
         auth.notifyAuthChanged(platform, { accountChanged: replacedAccounts.has(platform) })
       }
       await loadConfigs(generations)
-      toast.success(t('settings.import_config_success'))
+      if (result.unsavedSync?.length) {
+        toast.error(t('settings.import_config_sync_unsaved', { services: result.unsavedSync.join(', ') }))
+      } else {
+        toast.success(t('settings.import_config_success'))
+      }
       return result
     } catch (e) {
       const error = configTransferError(e, 'settings.import_config_failed')

@@ -3,7 +3,7 @@ use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use std::collections::VecDeque;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
@@ -66,6 +66,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const REMOTE_PREPARE_TIMEOUT: Duration = Duration::from_secs(12);
 // 超长远程 seek 重建 demuxer 可能需要拉尾部 moov，单独放宽
 const REMOTE_SEEK_TIMEOUT: Duration = Duration::from_secs(45);
+// 取消之后留给音频线程回包的时间
+const CANCEL_REPLY_GRACE: Duration = Duration::from_millis(500);
 const LOCAL_PREBUFFER: Duration = Duration::from_millis(80);
 const GROWING_PREBUFFER: Duration = Duration::from_millis(800);
 const REMOTE_PREBUFFER: Duration = Duration::from_millis(400);
@@ -103,6 +105,16 @@ struct GenerationToken {
 impl GenerationToken {
     fn is_current(&self) -> bool {
         self.generation.load(Ordering::Acquire) == self.expected
+    }
+
+    /// 作废这一代；已经有更新的请求时不动它
+    fn invalidate(&self) {
+        let _ = self.generation.compare_exchange(
+            self.expected,
+            self.expected.wrapping_add(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 }
 
@@ -463,7 +475,25 @@ impl PlaybackShared {
             self.rebuffer_frames()
         };
         self.buffer_target_frames.store(target, Ordering::Release);
+        self.enter_buffering();
+    }
+
+    /// 解码线程可能在上面检查 `finished` 之后才结束，它那次更新看不到这里刚置的 `buffering`；
+    /// 两边都在写完自己的标志后再看对方的，至少有一边能发现，不会永远停在缓冲里
+    fn enter_buffering(&self) {
         self.buffering.store(true, Ordering::Release);
+        fence(Ordering::SeqCst);
+        if self.finished.load(Ordering::Acquire) {
+            self.update_buffering_state();
+        }
+        self.wake.notify_all();
+    }
+
+    /// 解码结束：剩下多少放多少，不再等缓冲攒够
+    fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
+        fence(Ordering::SeqCst);
+        self.update_buffering_state();
         self.wake.notify_all();
     }
 }
@@ -486,6 +516,9 @@ struct OutputDeviceProfile {
     config: StreamConfig,
     sample_format: SampleFormat,
     name: String,
+    /// 跟随系统默认设备打开，不是用户点名选的。只有独占输出按它在同名设备里挑，其他平台用不到
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    follows_default: bool,
     /// 打开时是否请求了独占输出，切换开关后通过强制重建生效
     exclusive: bool,
     /// 声音服务器（PipeWire / PulseAudio）的 ALSA PCM 按当前声道与格式接受的采样率范围；
@@ -502,7 +535,7 @@ impl OutputDeviceProfile {
         let device = host
             .default_output_device()
             .ok_or_else(|| "No default audio output device".to_string())?;
-        Self::from_device(device)
+        Self::from_device(device, true)
     }
 
     fn open_named(name: &str) -> Result<Self, String> {
@@ -511,10 +544,10 @@ impl OutputDeviceProfile {
             .map_err(|error| format!("Could not list audio output devices: {error}"))?
             .find(|device| device.name().is_ok_and(|candidate| candidate == name))
             .ok_or_else(|| "Selected audio output device is unavailable".to_string())?;
-        Self::from_device(device)
+        Self::from_device(device, false)
     }
 
-    fn from_device(device: Device) -> Result<Self, String> {
+    fn from_device(device: Device, follows_default: bool) -> Result<Self, String> {
         let name = device
             .name()
             .unwrap_or_else(|_| "default output".to_string());
@@ -530,6 +563,7 @@ impl OutputDeviceProfile {
             config,
             sample_format,
             name,
+            follows_default,
             exclusive: EXCLUSIVE_OUTPUT_SUPPORTED && exclusive_output_requested(),
             server_rates,
             via_sound_server,
@@ -609,6 +643,12 @@ impl Drop for PlaybackSession {
         self.stop();
         self.stream.close();
     }
+}
+
+/// seek 请求的中间状态，在锁外等待结果
+pub struct SeekRequest {
+    reply_rx: mpsc::Receiver<Result<(), String>>,
+    token: GenerationToken,
 }
 
 /// 播放请求的中间状态，持有 reply 接收端，可在锁外等待

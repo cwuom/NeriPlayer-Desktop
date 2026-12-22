@@ -42,6 +42,7 @@ function setup(options: { playing: boolean, currentRequest: number, track?: Trac
     isCurrentRequest: token => token === options.currentRequest,
     isLoadedRequest: token => token === options.currentRequest,
     lastCommandSequence: () => commandSequence.value,
+    isAwaitingFreshUrl: () => false,
     markNeedsReload,
     hasPendingSeek: () => false,
     isWithinSeekGuard: () => false,

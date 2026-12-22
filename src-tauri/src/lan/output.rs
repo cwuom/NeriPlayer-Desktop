@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::task::JoinHandle;
 
-use super::session::{Input, Session};
+use super::session::{Input, Session, COVERS_DIR};
 use super::source::{self, MediaEndpoint};
 use crate::state::AppState;
 
@@ -914,7 +914,7 @@ impl Session {
         output.requested_presentation = Some(resource.clone());
         abort(&mut output.presentation_task);
         let client = self.lan_http.clone();
-        let cache = self.cache_dir.join("covers");
+        let cache = self.cache_dir.join(COVERS_DIR);
         let tx = self.tx.clone();
         let epoch = output.epoch;
         let track_key = track.stable_key.clone();

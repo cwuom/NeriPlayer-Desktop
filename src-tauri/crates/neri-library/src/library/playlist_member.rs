@@ -10,7 +10,9 @@ use super::playlist::{
     parse_member, record_song_deletions, save_song_deletions_into,
 };
 use crate::db::{self, UserDatabase};
-use crate::sync::manager::{playlist_track_identity_key_pub, tracks_to_sync_songs_pub};
+use crate::sync::manager::{
+    are_different_video_parts, playlist_track_identity_key_pub, tracks_to_sync_songs_pub,
+};
 use crate::sync::models::SyncPlaylistSongDeletion;
 use neri_common::error::{AppError, AppResult};
 use neri_model::TrackInfo;
@@ -62,7 +64,7 @@ pub fn update_members(
     playlist_id: Option<i64>,
     track: &TrackInfo,
     now: u64,
-    update: impl Fn(&TrackInfo) -> TrackInfo,
+    update: impl Fn(&TrackInfo) -> AppResult<TrackInfo>,
 ) -> AppResult<usize> {
     let _guard = lock_io();
     let updated = update_members_in(db::user_db()?, playlist_id, track, now, update)?;
@@ -124,8 +126,9 @@ fn remove_member_in(
     let mut members = database.read(|connection| {
         require_playlist(connection, playlist_id)?;
         let found = find_members(connection, Some(playlist_id), key, key)?;
-        if !found.is_empty() {
-            return Ok(found);
+        if let Some(first) = found.first() {
+            // 同一首歌可能另有一行存着旧键，只删一行的话它还在歌单里
+            return find_members(connection, Some(playlist_id), key, &first.track.id);
         }
         // 存下的键可能是旧版本算的，和界面现算的对不上时逐首比一遍
         members_where(connection, "playlist_id = ?1", params![playlist_id])
@@ -141,7 +144,13 @@ fn remove_member_in(
     let Some(first) = members.first() else {
         return Ok(false);
     };
-    let deletion = deletion(&first.track);
+    let mut deletion = deletion(&first.track);
+    // 每一行是单独的一次加入，漏记一个令牌，同步时这首歌就会带着它回来
+    deletion.removed_membership_tokens = members
+        .iter()
+        .filter_map(|member| member.track.sync_payload.as_ref())
+        .flat_map(|song| song.sync_membership_tokens.iter().cloned())
+        .collect();
     database.write(|transaction| {
         for member in &members {
             transaction.execute(
@@ -166,19 +175,21 @@ fn update_members_in(
     playlist_id: Option<i64>,
     track: &TrackInfo,
     now: u64,
-    update: impl Fn(&TrackInfo) -> TrackInfo,
+    update: impl Fn(&TrackInfo) -> AppResult<TrackInfo>,
 ) -> AppResult<usize> {
     let key = playlist_track_identity_key_pub(track);
     let mut members =
         database.read(|connection| find_members(connection, playlist_id, &key, &track.id))?;
     members.retain(|member| {
-        has_key(&member.track, &key) || (!track.id.is_empty() && member.track.id == track.id)
+        let same_id = !track.id.is_empty() && member.track.id == track.id;
+        has_key(&member.track, &key)
+            || (same_id && !are_different_video_parts(&member.track, track))
     });
     if members.is_empty() {
         return Ok(0);
     }
     for member in &mut members {
-        member.track = update(&member.track);
+        member.track = update(&member.track)?;
     }
     database.write(|transaction| {
         for member in &members {

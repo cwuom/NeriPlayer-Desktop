@@ -1,7 +1,8 @@
 use super::super::playlist::{summarize_tracks, PlaylistStore};
 use super::*;
 use crate::sync::manager::{
-    attach_sync_membership_token_pub, track_to_playlist_song_deletion_pub, SYSTEM_FAVORITES_ID,
+    attach_sync_membership_token_pub, edited_sync_payload, track_to_playlist_song_deletion_pub,
+    SYSTEM_FAVORITES_ID,
 };
 use crate::sync::models::SyncCausalToken;
 use neri_model::TrackSource;
@@ -217,6 +218,64 @@ fn a_key_stored_by_an_older_version_still_finds_the_track() {
     assert_eq!(ids(&load(&database), 0), ["netease:2"]);
 }
 
+/// 旧版本把同一首歌存成了两行，其中一行的键是坏的；界面只显示一首，移出也要一次移干净
+#[test]
+fn removing_a_song_takes_the_copy_stored_under_an_old_key_too() {
+    let database = library();
+    let mut store = load(&database);
+    let copies = [1, 2].map(|counter| {
+        let mut copy = track("netease:1", "");
+        attach_sync_membership_token_pub(&mut copy, token(counter));
+        copy
+    });
+    store.playlists[0].tracks = vec![copies[0].clone(), track("netease:2", ""), copies[1].clone()];
+    save(&database, &store);
+    database
+        .write(|transaction| {
+            transaction.execute(
+                "UPDATE playlist_member SET identity_key = '0||' WHERE display_position = 2",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let key = playlist_track_identity_key_pub(&load(&database).playlists[0].tracks[0]);
+
+    assert!(remove_member_in(&database, FAVORITES, &key, deletion).unwrap());
+    let store = load(&database);
+    assert_eq!(ids(&store, 0), ["netease:2"]);
+    assert_eq!(
+        store.playlist_song_deletions[0].removed_membership_tokens,
+        [token(1), token(2)]
+    );
+}
+
+/// 同步回来的分 P 曲目 id 相同，只有专辑里的 cid 不同
+#[test]
+fn updating_one_video_part_leaves_the_other_alone() {
+    let database = library();
+    let part = |cid: &str, title: &str| TrackInfo {
+        title: title.into(),
+        album: format!("Bilibili|{cid}|BV1"),
+        source: TrackSource::Bilibili,
+        ..track("bilibili:170001", "")
+    };
+    let mut store = load(&database);
+    store.playlists[0].tracks = vec![part("1", "One"), part("2", "Two")];
+    save(&database, &store);
+
+    let edited = part("1", "Edited");
+    let updated = update_members_in(&database, None, &edited, 9, |_| Ok(edited.clone())).unwrap();
+
+    assert_eq!(updated, 1);
+    let titles: Vec<_> = load(&database).playlists[0]
+        .tracks
+        .iter()
+        .map(|track| track.title.clone())
+        .collect();
+    assert_eq!(titles, ["Edited", "Two"]);
+}
+
 #[test]
 fn adding_again_withdraws_only_deletions_without_tokens() {
     let database = library();
@@ -239,10 +298,12 @@ fn adding_again_withdraws_only_deletions_without_tokens() {
 fn updating_reaches_the_same_track_in_every_playlist() {
     let database = library();
     let edited = track("netease:2", "https://new");
-    let rename = |existing: &TrackInfo| TrackInfo {
-        added_at: existing.added_at,
-        title: "Edited".into(),
-        ..edited.clone()
+    let rename = |existing: &TrackInfo| {
+        Ok(TrackInfo {
+            added_at: existing.added_at,
+            title: "Edited".into(),
+            ..edited.clone()
+        })
     };
 
     assert_eq!(
@@ -278,5 +339,41 @@ fn a_full_save_after_a_single_edit_restores_the_old_members() {
     save(&database, &before);
 
     assert_eq!(ids(&load(&database), 0), ["netease:1", "netease:2"]);
+    assert_summary_is_current(&database);
+}
+
+/// 从搜索结果播放时只调了歌词偏移：载荷里只有这一项，两首歌不能因此变成同一首
+#[test]
+fn editing_songs_without_their_own_payload_keeps_them_apart() {
+    let database = library();
+    let ids = ["netease:11", "netease:12"];
+    for id in ids {
+        add_member_in(&database, FAVORITES, track(id, ""), stamp).unwrap();
+    }
+    let before = load(&database).playlists[0].tracks.clone();
+    let offset = serde_json::json!({ "userLyricOffsetMs": 500 });
+    for id in ids {
+        update_members_in(&database, None, &track(id, ""), 9, |existing| {
+            Ok(TrackInfo {
+                sync_payload: Some(edited_sync_payload(existing, offset.as_object().unwrap())?),
+                ..existing.clone()
+            })
+        })
+        .unwrap();
+    }
+
+    let after = load(&database).playlists[0].tracks.clone();
+    let songs = |tracks: &[TrackInfo]| {
+        tracks_to_sync_songs_pub(tracks)
+            .iter()
+            .map(|song| (song.identity(), song.sync_membership_tokens.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(songs(&after), songs(&before));
+    assert_eq!(
+        tracks_to_sync_songs_pub(&after)[0].user_lyric_offset_ms,
+        500
+    );
+    assert_eq!(row(&database, FAVORITES).0, 4);
     assert_summary_is_current(&database);
 }
