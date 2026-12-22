@@ -18,19 +18,6 @@ export interface SettingsSearchResult {
   focusTitle?: string
 }
 
-/** 每个分区里需要展开的折叠分组，跳转到具体设置项前先全部展开 */
-const SECTION_COLLAPSE_KEYS: Partial<Record<SettingsSectionId, string[]>> = {
-  playback: ['playback'],
-  quality: ['quality'],
-  motion: ['effects'],
-  lyrics: ['lyrics'],
-  desktop_lyrics: ['desktop_lyrics'],
-  storage: ['storage'],
-  backup: ['backup'],
-  listen_together: ['listen_together'],
-  about: ['about'],
-}
-
 export function useSettingsSearch(sections: SettingsSections) {
   const { t } = useI18n()
   const {
@@ -81,12 +68,11 @@ export function useSettingsSearch(sections: SettingsSections) {
     revealSettingsItem(result.section, result.focusTitle ?? result.title)
   }
 
+  /** 「关于」里的构建信息平时收着，跳过去之前先展开 */
   function expandCollapsedGroups(section: SettingsSectionId) {
-    const collapseKeys = SECTION_COLLAPSE_KEYS[section] ?? []
-    if (collapseKeys.length) {
-      expandedSections.value = new Set([...expandedSections.value, ...collapseKeys])
-      persistSettingsUiState()
-    }
+    if (section !== 'about') return
+    expandedSections.value = new Set([...expandedSections.value, section])
+    persistSettingsUiState()
   }
 
   /** 打开分区并定位到标题为 `title` 的设置项；换分区时等新面板进场后再定位 */

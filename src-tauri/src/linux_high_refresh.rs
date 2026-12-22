@@ -27,7 +27,7 @@
 //!    in with the monitor's real value; the private `GdkFrameTimings` layout is checked against
 //!    the public getters before the first write, and the fix is skipped on a mismatch.
 //!
-//! 开关在「动效设置」里，存成配置目录里的空标记文件：只属于这台电脑，不进设置快照也不同步，重启后生效。
+//! 开关在「性能与诊断」里，存成配置目录里的空标记文件：只属于这台电脑，不进设置快照也不同步，重启后生效。
 //! 默认关闭：渲染频率随刷新率成倍增加，GPU 占用与功耗也跟着增加。
 //! The toggle lives in Settings → Motion as an empty marker file in the config directory: local to
 //! this machine, outside the settings snapshot and sync, applied on the next launch. Off by default

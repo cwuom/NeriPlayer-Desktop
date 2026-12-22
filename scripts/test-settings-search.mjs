@@ -23,7 +23,7 @@ const sectionIds = [...sectionsSource.matchAll(/^\s+\| '(\w+)'$/gm)].map(match =
 assert.ok(sectionIds.length >= 15, 'SettingsSectionId union is parsed')
 
 const template = view.slice(view.indexOf('<template>')) + lyricsPanels.slice(lyricsPanels.indexOf('<template>'))
-const panels = [...template.matchAll(/<div v-show="activeSettingsSection === '(\w+)'" class="settings-section-panel" data-section="(\w+)">/g)]
+const panels = [...template.matchAll(/<div v-if="activeSettingsSection === '(\w+)'" class="settings-section-panel" data-section="(\w+)">/g)]
 assert.ok(panels.length > 0, 'every settings panel carries data-section')
 for (const [, shown, tagged] of panels) {
   assert.equal(shown, tagged, `panel ${shown} is tagged with its own section id`)
@@ -32,6 +32,12 @@ for (const [, shown, tagged] of panels) {
 for (const id of sectionIds) {
   assert.ok(panels.some(panel => panel[1] === id), `section ${id} has a panel`)
 }
+
+// 左栏的分组列出且只列出一遍全部分区，顺序与 SETTINGS_SECTION_IDS 一致
+const navIds = [...sectionsSource.matchAll(/\{ id: '(\w+)', label:/g)].map(match => match[1])
+const orderedIds = [...sectionsSource.match(/SETTINGS_SECTION_IDS: SettingsSectionId\[\] = \[([\s\S]*?)\]/)[1].matchAll(/'(\w+)'/g)].map(match => match[1])
+assert.deepEqual(navIds, orderedIds, 'every section is listed once in the sidebar, in order')
+assert.deepEqual([...navIds].sort(), [...sectionIds].sort())
 
 const indexed = new Set(index.map(entry => `${entry.section}:${entry.title}`))
 const missing = []
@@ -73,19 +79,26 @@ for (const windows of [false, true]) {
 }
 for (const linux of [false, true]) {
   const results = searchSettings('refresh rate', { linux })
-  assert.equal(results.some(result => result.key === 'motion:settings.high_refresh_rate'), linux,
+  assert.equal(results.some(result => result.key === 'performance:settings.high_refresh_rate'), linux,
     'the high refresh rate switch must only appear in search on Linux')
 }
 
 for (const [query, expected] of [
   ['长音', 'lyrics:settings.lyric_emphasis_threshold'],
   ['long note', 'lyrics:settings.lyric_emphasis_threshold'],
+  ['歌词字体', 'lyrics:settings.lyric_font'],
+  ['壁纸', 'appearance:settings.background_image'],
+  ['灰色', 'quality:settings.netease_auto_source_switch'],
+  ['卡顿', 'performance:settings.low_performance_mode'],
+  ['语言', 'general:settings.language'],
+  ['日志', 'performance:settings.log_level'],
+  ['流光', 'now_playing:settings.dynamic_bg'],
   ['滚动', 'desktop_lyrics:desktop_lyrics.max_width'],
   ['max width', 'desktop_lyrics:desktop_lyrics.max_width'],
 ]) {
   const results = searchSettings(query)
   assert.ok(results.some(result => result.key === expected),
-    `lyric preferences must be discoverable with ${query}`)
+    `${expected} must be discoverable with ${query}`)
 }
 
 // Render the child component and exercise the parent's real search-focus function.

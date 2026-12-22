@@ -54,6 +54,7 @@
   }
 
   .setting-card {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 14px;
@@ -61,33 +62,41 @@
     padding: 14px 18px;
     border-radius: var(--radius-lg);
     background: var(--md-surface-container-low);
-    box-shadow: 0 0 0 1px var(--hairline);
+    box-shadow: 1px 0 0 0 var(--hairline), -1px 0 0 0 var(--hairline),
+                var(--row-edge-top, 0 -1px 0 0 var(--hairline)), var(--row-edge-bottom, 0 1px 0 0 var(--hairline));
     margin-bottom: 8px;
     transition: background var(--duration-short), box-shadow var(--duration-short);
 
     &:hover { background: color-mix(in srgb, var(--md-on-surface) 2.5%, var(--md-surface-container-low)); }
   }
 
-  /* 分组列表（Clean）：相邻的设置行合成一个圆角容器，行间是从图标后开始的细分隔线。
-     不改模板，靠相邻兄弟关系识别同一组；缩进的子项（.sub-card）保持独立卡片 */
-  .setting-card:not(.sub-card):has(+ .setting-card:not(.sub-card)) {
+  /* 分组列表（Clean）：相邻的设置行，连同展开出来的下级行（.setting-rows），合成一个圆角容器，
+     行间是从标题处开始的细分隔线。不改模板，靠相邻兄弟关系识别同一组 */
+  .setting-card:has(+ .setting-card),
+  .setting-card:has(+ .setting-rows),
+  .setting-rows:has(+ .setting-card) > .setting-card:last-child,
+  .setting-rows:has(+ .setting-rows) > .setting-card:last-child {
+    --row-edge-bottom: 0 0 transparent;
+
     margin-bottom: 0;
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
-    box-shadow: 1px 0 0 0 var(--hairline), -1px 0 0 0 var(--hairline), 0 -1px 0 0 var(--hairline);
   }
 
-  .setting-card:not(.sub-card) + .setting-card:not(.sub-card) {
-    position: relative;
+  .setting-card + .setting-card,
+  .setting-rows + .setting-card,
+  .setting-card + .setting-rows > .setting-card:first-child,
+  .setting-rows + .setting-rows > .setting-card:first-child {
+    --row-edge-top: 0 0 transparent;
+
     border-top-left-radius: 0;
     border-top-right-radius: 0;
-    box-shadow: 1px 0 0 0 var(--hairline), -1px 0 0 0 var(--hairline), 0 1px 0 0 var(--hairline);
 
     &::before {
       content: '';
       position: absolute;
       top: 0;
-      left: 68px;
+      left: var(--row-text-start, 68px);
       right: 18px;
       height: 1px;
       background: var(--hairline);
@@ -95,9 +104,21 @@
     }
   }
 
-  /* 组中间的行：上下都接着别的行 */
-  .setting-card:not(.sub-card) + .setting-card:not(.sub-card):has(+ .setting-card:not(.sub-card)) {
-    box-shadow: 1px 0 0 0 var(--hairline), -1px 0 0 0 var(--hairline);
+  /* 没有图标的行，文字和分隔线都从左边距开始 */
+  .setting-card:not(:has(> .setting-icon-wrap)) { --row-text-start: 18px; }
+}
+
+/* 字体设置：说明在上，字体选择和预览占满整行 */
+@mixin font-card {
+  .font-setting-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .font-setting-heading {
+    display: flex;
+    align-items: center;
+    gap: 14px;
   }
 }
 
@@ -160,11 +181,14 @@
     &.expanded { transform: rotate(180deg); }
   }
 
-  /* 子级设置卡片 */
-  .sub-card {
-    margin-left: 50px;
-    background: var(--md-surface-container) !important;
-    box-shadow: none !important;
+  /* 下级设置：同一个容器里往里缩，和上级的标题对齐 */
+  .setting-card.sub-card {
+    --row-text-start: var(--row-sub-start, 68px);
+
+    min-height: 58px;
+    padding-left: var(--row-sub-start, 68px);
+
+    > .setting-icon-wrap { display: none; }
   }
 }
 
@@ -261,5 +285,4 @@
     height: 36px;
   }
 
-  .sub-card { margin-left: 20px; }
 }

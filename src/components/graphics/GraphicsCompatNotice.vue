@@ -20,7 +20,7 @@ const body = computed(() => (notice.value === 'shiftKey'
 
 function openSettings() {
   notice.value = null
-  void router.push({ name: 'settings', query: { section: 'motion', focus: 'graphics-mode', at: String(Date.now()) } })
+  void router.push({ name: 'settings', query: { section: 'performance', focus: 'graphics-mode', at: String(Date.now()) } })
 }
 
 // 只有 Windows 后端会留下提示，其他平台读到的总是空

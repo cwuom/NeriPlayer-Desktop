@@ -551,9 +551,9 @@ onMounted(async () => {
         input?.focus()
         input?.select()
       })
-      // 已在探索页 / 首页时直接聚焦页内搜索框，不能重新 push 把 ?q= 冲掉
-      const routeName = router.currentRoute.value.name
-      if ((routeName === 'explore' || routeName === 'home') && !isNowPlayingOpen.value) focusInput()
+      // 页面自己有搜索框（首页、探索页、设置）时直接聚焦，不能重新 push 把 ?q= 冲掉
+      const searchable = ['explore', 'home', 'settings'].includes(String(router.currentRoute.value.name))
+      if (searchable && !isNowPlayingOpen.value) focusInput()
       else void router.push({ name: 'explore' }).then(focusInput)
     },
     toggleShuffle: () => player.toggleShuffle(),
