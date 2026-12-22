@@ -43,6 +43,17 @@ function samplePlaylists() {
   }))
 }
 
+/** 最近打开过的歌单，本地与平台混排 */
+function samplePlaylistUsage() {
+  return [
+    { source: 'local', id: '1' }, { source: 'netease', id: '901', name: '城市夜行', trackCount: 40 },
+    { source: 'local', id: '3' }, { source: 'neteaseAlbum', id: '902', name: 'Ambient Works', trackCount: 11 },
+    { source: 'netease', id: '903', name: '雨天的 Lo-fi，适合一个人慢慢听', trackCount: 43 }, { source: 'local', id: '2' },
+  ].map((playlist, index) => ({
+    ...playlist, coverUrl: sampleCover(index + 1), lastOpenedAt: Date.now() - index * 3_600_000, openCount: 6 - index,
+  }))
+}
+
 function neteaseSongs(count: number) {
   return Array.from({ length: count }, (_, index) => ({
     id: 1000 + index,
@@ -260,7 +271,7 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
     case 'get_playlist_tracks':
       return sampleTracks(18).map(track => ({ ...track, durationMs: track.duration_ms, coverUrl: track.cover_url, audioUrl: track.url }))
     case 'get_playlist_usage_stats':
-      return {}
+      return samplePlaylistUsage()
     case 'load_user_data_snapshot':
       return null
     case 'get_playback_stats_overview':

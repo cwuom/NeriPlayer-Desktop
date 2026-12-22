@@ -26,7 +26,7 @@ async function volumeSlider(component, className) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText)(name => { assert.equal(name, 'vue'); return vue }, exports)
   const player = vue.reactive({ volume: 0.5, setVolume(value) { this.volume = value } })
-  const bindings = { player }
+  const bindings = { player, t: key => key }
   if (component === 'MiniPlayer') {
     const script = ts.createSourceFile(`${component}.ts`, descriptor.scriptSetup.content, ts.ScriptTarget.ES2022, true)
     const percent = script.statements.filter(ts.isVariableStatement)
@@ -48,7 +48,7 @@ async function test(name, run) {
   catch (error) { failures++; console.error(`failed: ${name}: ${error.message}`) }
 }
 
-for (const [component, className] of [['NowPlaying', 'volume-slider'], ['MiniPlayer', 'mp-volume-slider']]) {
+for (const [component, className, orientation] of [['NowPlaying', 'volume-slider', 'vertical'], ['MiniPlayer', 'mp-volume-slider', 'horizontal']]) {
   await test(`${component} keeps native range increases aligned with louder playback`, async () => {
     const slider = await volumeSlider(component, className)
     for (const [volume, nativeStep, expected] of [[0.5, 1, 0.51], [0.5, -1, 0.49], [0, 1, 0.01], [1, -1, 0.99]]) {
@@ -60,7 +60,7 @@ for (const [component, className] of [['NowPlaying', 'volume-slider'], ['MiniPla
     }
   })
 
-  await test(`${component} places maximum volume above mute after styling`, async () => {
+  await test(`${component} puts louder where a ${orientation} control should have it`, async () => {
     const slider = await volumeSlider(component, className)
     const style = slider.descriptor.styles[0]
     // 样式可经 src 引用外部文件（NowPlaying 的样式在 now-playing/NowPlaying.scss）
@@ -77,6 +77,11 @@ for (const [component, className] of [['NowPlaying', 'volume-slider'], ['MiniPla
       if (rule.selector !== `.${className}`) return
       rule.walkDecls('transform', declaration => { transform = declaration.value })
     })
+    // 播放条上的音量条是横的：不旋转，右端就是最大音量
+    if (orientation === 'horizontal') {
+      assert.equal(transform, 'none', 'a horizontal range already grows to the right')
+      return
+    }
     const rotation = /^rotate\(([-+\d.]+)(deg|rad|turn)\)$/.exec(transform)
     assert.ok(rotation, 'the horizontal range must rotate into a vertical control')
     const radians = Number(rotation[1]) * ({ deg: Math.PI / 180, rad: 1, turn: Math.PI * 2 })[rotation[2]]

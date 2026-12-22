@@ -36,6 +36,7 @@ import CacheLocationSetting from '@/components/settings/CacheLocationSetting.vue
 import GraphicsModeSetting from '@/components/graphics/GraphicsModeSetting.vue'
 import HighRefreshRateSetting from '@/components/graphics/HighRefreshRateSetting.vue'
 import LibraryTabOrderSetting from '@/components/library/LibraryTabOrderSetting.vue'
+import HomeLayoutSetting from '@/components/settings/appearance/HomeLayoutSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
 import PlayHistorySyncSettings from '@/components/settings/accounts/PlayHistorySyncSettings.vue'
 import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
@@ -345,6 +346,7 @@ for (const dialog of [
           <button v-for="o in defaultScreenOptions" :key="o.value" class="m3-chip" :class="{ active: defaultScreen === o.value }" @click="defaultScreen = o.value">{{ o.label }}</button>
         </div>
       </div>
+      <HomeLayoutSetting />
       <LibraryTabOrderSetting />
       <div class="setting-card">
         <div class="setting-icon-wrap"><span class="material-symbols-rounded">tab_inactive</span></div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildYoutubeHomeSections, homeFeedItemToTrack, youtubeHomeItemKind,
+  buildYoutubeHomeSections, filterYoutubeHomeKinds, homeFeedItemToTrack, youtubeHomeItemKind,
   type HomeFeedItem, type HomeFeedShelf, type YoutubeHomeItemKind,
 } from '@/modules/youtube/youtubeHomeLayout'
 
@@ -142,5 +142,20 @@ describe('buildYoutubeHomeSections', () => {
   it('returns no sections for an empty feed', () => {
     expect(buildYoutubeHomeSections([])).toEqual([])
     expect(buildYoutubeHomeSections([shelf('Empty', [])])).toEqual([])
+  })
+
+  it('hides unwanted kinds and drops shelves left with nothing', () => {
+    const sections = buildYoutubeHomeSections([
+      shelf('Listen again', [song('a1')]),
+      shelf('Mixed', [card('MPREb1', ALBUM), card('VL1')]),
+      shelf('Artists', [card('UC1', ARTIST)]),
+    ])
+    const kept = (kinds: string[]) => filterYoutubeHomeKinds(sections, kinds).map(section => section.title)
+
+    expect(kept(['track', 'playlist', 'album', 'artist'])).toEqual(sections.map(section => section.title))
+    expect(kept(['album'])).toEqual(['Mixed'])
+    expect(kept(['track'])).toEqual(['Listen again'])
+    expect(kept([])).toEqual([])
+    expect(filterYoutubeHomeKinds(sections, ['album'])[0].playlists.map(playlist => playlist.id)).toEqual(['MPREb1'])
   })
 })

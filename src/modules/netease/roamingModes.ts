@@ -27,6 +27,7 @@ const SCENE_IDS = {
 } as const
 
 export const ROAMING_SCENE_GROUPS = ['scene', 'mood', 'genre', 'language'] as const
+export const ROAMING_GROUPS: readonly RoamingGroup[] = ['mode', ...ROAMING_SCENE_GROUPS]
 
 export const ROAMING_MODES: readonly RoamingMode[] = [
   ...STRATEGY_IDS.map(id => ({ id, group: 'mode' as const, mode: id, subMode: null })),
@@ -43,13 +44,6 @@ export function roamingModeById(id: string): RoamingMode | null {
 export function roamingModesOf(group: RoamingGroup): RoamingMode[] {
   return ROAMING_MODES.filter(mode => mode.group === group)
 }
-
-export const DEFAULT_ROAMING_MODE = MODES_BY_ID.get('DEFAULT')!
-
-/** 首页卡片上直接露出的模式，其余的进「全部场景」里选 */
-export const FEATURED_ROAMING_MODES: readonly RoamingMode[] = [
-  'DEFAULT', 'FAMILIAR', 'EXPLORE', 'NIGHT_EMO', 'RELAX', 'FOCUS', 'SLEEP_HELP', 'EXERCISE', 'CURE', 'RAINY',
-].map(id => MODES_BY_ID.get(id)!)
 
 export function roamingModeTitleKey(mode: RoamingMode): string {
   return `roaming.modes.${mode.id}`

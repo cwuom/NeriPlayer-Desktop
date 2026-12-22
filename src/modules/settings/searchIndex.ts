@@ -21,6 +21,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'accounts', title: 'settings.play_history_sync_netease', desc: 'settings.play_history_sync_netease_desc', keywords: ['NetEase', '网易云', 'scrobble', '听歌排行'] },
   { section: 'accounts', title: 'settings.play_history_sync_bili', desc: 'settings.play_history_sync_bili_desc', keywords: ['Bilibili', 'B站', '哔哩哔哩', '观看历史', 'history'] },
   { section: 'general', title: 'settings.default_screen' },
+  { section: 'general', title: 'settings.home_layout', desc: 'settings.home_layout_desc', keywords: ['首页', '栏目', '分区', '排序', '隐藏', '每日推荐', '漫游', '榜单', 'home', 'section', 'order', 'hide', 'ホーム'] },
   { section: 'general', title: 'settings.library_tab_order', desc: 'settings.library_tab_order_desc', keywords: ['媒体库', '标签', '排序', '顺序', '默认打开', 'library', 'tab', 'order', 'reorder', 'sort'] },
   { section: 'general', title: 'settings.close_to_tray', desc: 'settings.close_to_tray_desc' },
   { section: 'general', title: 'settings.lightweight_mode', desc: 'settings.lightweight_mode_desc', keywords: ['WebView', '轻量', '内存', '托盘', 'memory', 'tray'] },

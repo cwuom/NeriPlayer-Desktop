@@ -52,7 +52,7 @@ assert.match(declarations(exact('html.has-custom-bg #app .mp-volume-popover'))['
 const enhanced = rulesMatching(selector => selector.startsWith('html.has-custom-bg.enhanced-blur #app :is('))
 assert.equal(enhanced.length, 1)
 for (const target of [
-  '.quick-tile', '.nav-item.active', '.nav-item:hover', '.stats-card', '.stats-hero', '.spotlight', '.tracks-panel',
+  '.home-track:hover', '.roaming-dial', '.sidebar-playlist:hover', '.nav-item.active', '.nav-item:hover', '.stats-card', '.stats-hero', '.spotlight', '.tracks-panel',
   // 探索页、音乐库、详情页顶栏里的半透明控件也要有玻璃
   '.platform-tabs', '.kind-chip', '.search-bar', '.tab-bar', '.tab-search', '.local-category-chip', '.playlist-item:hover',
   '.back-btn', '.header-search', '.segmented', '.custom-select-trigger',

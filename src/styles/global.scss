@@ -38,13 +38,20 @@
   --clean-accent-soft: rgb(65, 60, 86);
   --clean-sidebar: rgb(13, 12, 17);
 
-  /* Clean 圆角：比 M3 更柔和统一，桌面端控件密度更高所以比 Android 小一档 */
-  --radius-xs: 6px;
-  --radius-sm: 10px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
+  /* 圆角：桌面端控件密、离得近，圆角收得比 Android 小得多；封面是唱片封套，几乎直角 */
+  --radius-xs: 3px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
   --radius-full: 9999px;
+  --radius-cover: 4px;
+
+  /* 桌面密度：列表行、按钮和指针的统一尺寸。
+     指针是整个界面的标记：侧栏当前页、漫游刻度、进度和音量都用同一根竖线指出「在这里」 */
+  --row-height: 44px;
+  --control-height: 30px;
+  --needle-width: 3px;
 
   /* 排版：--text-scale 由「文字大小」设置驱动，只放大文字不改布局；
      小字号整体上调半档到一档，CJK 在 Windows 上 11–12px 偏小难读 */
@@ -91,7 +98,7 @@
   --duration-extra-long: 700ms;
 
   /* 迷你播放器高度：MiniPlayer 与内容区 padding 共用，改动只需一处 */
-  --mini-player-height: 76px;
+  --mini-player-height: 64px;
 
   /* 顶栏高度：TitleBar / 内容区 / NowPlaying 顶部安全区共用。
      内容区铺到窗口顶边，页面自己的吸顶栏（返回、搜索）就落在这一行，与窗口按钮同一中线；
@@ -100,7 +107,8 @@
   --titlebar-height: 56px;
   /* 顶栏右侧被自绘窗口按钮占用的宽度（macOS 红绿灯在左侧侧栏上方，不占内容区） */
   --window-controls-width: 136px;
-  --sidebar-width: 228px;
+  /* 侧栏宽度可以拖动，拖出来的值由 SideNav 写在 html 的 --sidebar-user-width 上 */
+  --sidebar-width: var(--sidebar-user-width, 228px);
 
   --font-family-default: 'MiSans', 'Inter', -apple-system, BlinkMacSystemFont,
     'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
@@ -408,7 +416,7 @@ input[type='checkbox']:not(:where(.m3-switch input, .audiofx-toggle input, .debu
   }
 }
 
-/* 滑块（Clean）：细轨道 + 白色圆形拇指；已填充部分由 --slider-fill（0–100%）驱动，未设置时只显示轨道 */
+/* 滑块：细轨道 + 竖直指针；已填充部分由 --slider-fill（0–100%）驱动，未设置时只显示轨道 */
 input[type='range'].m3-slider {
   appearance: none;
   -webkit-appearance: none;
@@ -427,23 +435,24 @@ input[type='range'].m3-slider {
   &::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 18px;
-    height: 18px;
-    margin-top: -7px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.22);
-    transition: transform var(--duration-short) var(--ease-standard);
+    width: 5px;
+    height: 16px;
+    margin-top: -6px;
+    border-radius: 2px;
+    background: var(--md-on-surface);
+    /* 指针两侧留一圈底色，和轨道分得开 */
+    box-shadow: 0 0 0 2px var(--slider-gap, var(--clean-dialog-surface));
+    transition: transform var(--duration-short) var(--ease-standard), background var(--duration-short) var(--ease-standard);
   }
 
-  &:hover::-webkit-slider-thumb { transform: scale(1.08); }
-  &:active::-webkit-slider-thumb { transform: scale(0.94); }
-  &:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 40%, transparent), 0 2px 6px rgb(0 0 0 / 0.22); }
+  &:hover::-webkit-slider-thumb { transform: scaleY(1.15); }
+  &:active::-webkit-slider-thumb { background: var(--md-primary); }
+  &:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 45%, transparent); }
   &:disabled { opacity: 0.45; cursor: default; }
 
   &::-moz-range-track { height: 4px; border-radius: 9999px; background: var(--slider-track); }
   &::-moz-range-progress { height: 4px; border-radius: 9999px; background: var(--md-primary); }
-  &::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgb(0 0 0 / 0.22); }
+  &::-moz-range-thumb { width: 5px; height: 16px; border: 0; border-radius: 2px; background: var(--md-on-surface); }
 }
 
 /* 自定义背景图：#app 内的 surface 系变量换成半透明，背景图从页面、侧栏和卡片下透出来。
@@ -482,8 +491,8 @@ html.has-custom-bg .mini-player {
 /* 进阶高级模糊（Android enhanced_advanced_blur）：透出背景的卡片、输入框和半透明高亮都加实时玻璃模糊，文字压在图上也清楚 */
 html.has-custom-bg.enhanced-blur #app :is(
   .setting-card, .settings-nav-group, .home-search, .search-bar, .search-box,
-  .quick-tile, .feed-song:hover, .feed-pages button, .header-action:hover, .shelf-nav, .section-state,
-  .nav-item:hover, .nav-item.active,
+  .home-track:hover, .roaming-dial, .home-action, .header-action:hover, .section-state,
+  .nav-item:hover, .nav-item.active, .sidebar-playlist:hover, .sidebar-playlist.active,
   .stats-card, .stats-hero, .spotlight, .tracks-panel,
   /* 探索 */
   .platform-tabs, .kind-chip, .tag-chip:hover, .link-example, .link-notice, .result-item:hover,
@@ -497,11 +506,6 @@ html.has-custom-bg.enhanced-blur #app :is(
 ) {
   -webkit-backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
   backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
-}
-
-/* 侧栏选中项原本是实色 secondary-container，压在背景图上像一块补丁；改成半透明玻璃 */
-html.has-custom-bg #app .nav-item.active {
-  background: color-mix(in srgb, var(--md-secondary-container) 58%, transparent);
 }
 
 /* 吸顶栏、顶部拖动条与滚动条列：iOS 式渐隐顶栏。

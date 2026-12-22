@@ -170,11 +170,11 @@ useEscapeClose(() => props.open, close)
 
 // 默认按钮与 actions 插槽里的按钮共用一套样式；插槽内容不带本组件的 scoped 属性，要经 :slotted 匹配
 @mixin dialog-button {
-  min-width: 84px;
-  height: 36px;
-  padding: 0 18px;
-  border-radius: var(--radius-full);
-  font-size: var(--fs-14);
+  min-width: 76px;
+  height: 32px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-13);
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;

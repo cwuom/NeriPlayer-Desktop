@@ -1,0 +1,95 @@
+// 首页各栏目共用的标题行：标题、「更多」和翻页按钮。列表和货架长得不同，但标题行必须对齐成一条线
+
+@mixin header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--control-height);
+  margin-bottom: 8px;
+}
+
+@mixin title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(15px * var(--text-scale));
+  font-weight: 650;
+  letter-spacing: var(--tracking-title);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--md-on-surface);
+}
+
+@mixin more {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 2px 0 8px;
+  margin-left: 4px;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-12);
+  color: var(--md-on-surface-variant);
+  transition: background var(--duration-short), color var(--duration-short);
+
+  .material-symbols-rounded { font-size: 16px; }
+  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
+  &:active { background: var(--state-pressed); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -1px; }
+}
+
+@mixin pager {
+  display: flex;
+  flex-shrink: 0;
+  margin-left: auto;
+
+  button {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-sm);
+    color: var(--md-on-surface-variant);
+    transition: background var(--duration-short), color var(--duration-short), opacity var(--duration-short);
+
+    .material-symbols-rounded { font-size: 20px; }
+    &:hover:not(:disabled) { background: var(--state-hover); color: var(--md-on-surface); }
+    &:active:not(:disabled) { background: var(--state-pressed); }
+    &:disabled { opacity: 0.3; cursor: default; }
+    &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+  }
+}
+
+@mixin failure {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 48px;
+  font-size: var(--fs-13);
+  color: var(--md-error);
+}
+
+@mixin action {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-12);
+  color: var(--md-on-surface);
+  background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+  transition: background var(--duration-short);
+  &:hover { background: color-mix(in srgb, var(--md-on-surface) 13%, transparent); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+}
+
+/* 注册成长度才能做过渡 */
+@property --edge-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --edge-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
+
+/// 横向滚动的行：装不下的一侧淡出，看得出那边还有
+@mixin edge-fade {
+  mask-image: linear-gradient(90deg, transparent, #000 var(--edge-fade-start), #000 calc(100% - var(--edge-fade-end)), transparent);
+  transition: --edge-fade-start 200ms var(--ease-standard), --edge-fade-end 200ms var(--ease-standard);
+
+  &.fade-start { --edge-fade-start: 40px; }
+  &.fade-end { --edge-fade-end: 56px; }
+}

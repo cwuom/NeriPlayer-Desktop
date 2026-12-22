@@ -154,7 +154,6 @@
       "src/views/DownloadsView.vue": 1,
       "src/views/ExploreView.vue": 1,
       "src/views/FavoritePlaylistView.vue": 1,
-      "src/views/HomeView.vue": 2,
       "src/views/LibraryView.vue": 7,
       "src/views/LocalFilesView.vue": 1,
       "src/views/LocalPlaylistView.vue": 5,
