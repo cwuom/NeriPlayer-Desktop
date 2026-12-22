@@ -484,7 +484,9 @@ defineExpose({
   position: relative;
   display: grid;
   place-items: center;
-  flex: 0 0 50px;
+  /* 要写 width：只写 flex-basis 时，WebKit 算按钮的内容宽度不会按 50px 算封面，歌名因此被截短 */
+  flex: none;
+  width: 50px;
   height: 50px;
   overflow: hidden;
   border-radius: 13px;
