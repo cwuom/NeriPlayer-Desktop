@@ -10,6 +10,7 @@ import { detectPlatform } from './utils/platform'
 import { installHostBackgroundSync } from './integrations/hostBackground'
 import { preloadedUserData, preloadUserData } from './modules/persistence/userData'
 import { adoptPageReload } from './modules/persistence/pageReload'
+import { hasPageWork } from './modules/persistence/pageWork'
 import { removeLegacyCacheBuckets } from './modules/persistence/persistentCache'
 import { installNativeContextMenuPolicy } from './integrations/nativeContextMenu'
 import { installZoomGuard } from './integrations/zoomGuard'
@@ -17,6 +18,7 @@ import { installDragClickGuard } from './integrations/dragClickGuard'
 import { installMacTrafficLightAlignment } from './integrations/macTrafficLights'
 import { installRangeFill } from './integrations/rangeFill'
 import { installRenderRecovery } from './integrations/renderRecovery'
+import { installBrokenPageRecovery } from './integrations/brokenPageRecovery'
 import { installClipboardPasteGuard } from './integrations/clipboardPaste'
 import { bootMainWindow, describeBootError, renderBootFailure } from './integrations/mainWindowBoot'
 import { useSettingsStore } from './stores/settings'
@@ -119,6 +121,7 @@ async function mountMainWindow() {
   }
 
   const app = createApp(App)
+  installBrokenPageRecovery(app, { isBusy: hasPageWork, log: message => crashLog.error(message) })
   const pinia = createPinia()
   app.use(pinia)
   app.use(router)
