@@ -647,6 +647,7 @@ where
 
 /// 输出回调独占的处理状态，建流时一次分配，回调里只复用
 pub(super) struct OutputChain {
+    vocals: VocalMixer,
     stretcher: PitchShifter,
     effects: EffectsProcessor,
     dsp: DspProcessor,
@@ -664,6 +665,7 @@ impl OutputChain {
     pub(super) fn new(shared: &PlaybackShared) -> Self {
         let channels = shared.channels.max(1);
         Self {
+            vocals: shared.effects.karaoke.mixer(&shared.vocals),
             stretcher: PitchShifter::new(
                 channels,
                 shared.sample_rate,
@@ -757,6 +759,7 @@ fn skip_frames(shared: &PlaybackShared, chain: &mut OutputChain, frames: usize) 
         if popped == 0 {
             break;
         }
+        chain.vocals.skip(popped);
         skipped += popped;
         left -= popped.min(left);
     }
@@ -802,6 +805,7 @@ fn render_music<T>(
     T: SizedSample + FromSample<f32>,
 {
     let OutputChain {
+        vocals,
         stretcher,
         effects,
         dsp,
@@ -841,7 +845,11 @@ fn render_music<T>(
     );
     *applied_gain = Some(target_gain);
     let mut frame_offset = 0usize;
-    let mut pull = |target: &mut [f32]| shared.ring.pop_frames(target, channels);
+    let mut pull = |target: &mut [f32]| {
+        let frames = shared.ring.pop_frames(target, channels);
+        vocals.process(&mut target[..frames * channels], channels);
+        frames
+    };
     let mut rendered_frames = 0usize;
     let mut media_frames = 0.0f64;
     let mut silent_frames = 0usize;

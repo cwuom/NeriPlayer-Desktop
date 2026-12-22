@@ -1,3 +1,4 @@
+use super::neural_cmd::{ALIGNMENT_CACHE_DIR, MODEL_DIR};
 use crate::settings::media_cache::{
     self, ExistingCacheAction, MediaCacheLocation, RelocationReport,
 };
@@ -165,6 +166,15 @@ pub async fn get_storage_usage(
     if let Some(path) = playback_cache.as_ref() {
         classified_cache_paths.push(path.clone());
     }
+    // 逐字对齐的结果和歌词缓存一起显示、一起清
+    let alignments = app_cache_dir
+        .as_ref()
+        .map(|dir| dir.join(ALIGNMENT_CACHE_DIR));
+    let alignment_files = alignments
+        .as_deref()
+        .map(|path| stats_for_path(path, &[]))
+        .unwrap_or_default();
+    classified_cache_paths.extend(alignments);
 
     // 数据库内的缓存与下载索引按估算字节归属到各自条目，剩余部分才计入用户数据库
     let user_database = neri_library::db::database_files(
@@ -222,7 +232,11 @@ pub async fn get_storage_usage(
             },
             StorageUsageItem {
                 cache_kind: Some("lyrics".into()),
-                ..database_item("lyrics_cache", lyrics_bytes, lyrics_records)
+                ..database_item(
+                    "lyrics_cache",
+                    lyrics_bytes.saturating_add(alignment_files.size_bytes),
+                    lyrics_records.saturating_add(alignment_files.file_count),
+                )
             },
             other_cache,
         ],
@@ -251,7 +265,8 @@ pub async fn get_storage_usage(
 
     let local_covers = app_data_dir.as_ref().map(|dir| dir.join("local-covers"));
     let custom_background = app_data_dir.as_ref().map(|dir| dir.join("background"));
-    let known_data = known_data_paths(
+    let neural_models = app_data_dir.as_ref().map(|dir| dir.join(MODEL_DIR));
+    let mut known_data = known_data_paths(
         &image_cache,
         &download_staging,
         &shared_media,
@@ -261,11 +276,13 @@ pub async fn get_storage_usage(
         custom_background.as_deref(),
         &user_database,
     );
+    known_data.extend(neural_models.clone());
     sections.push(StorageUsageSection {
         id: "app_data".into(),
         items: vec![
             usage_item("local_covers", local_covers.as_deref(), None),
             usage_item("custom_background", custom_background.as_deref(), None),
+            usage_item("neural_models", neural_models.as_deref(), None),
             aggregate_item("webview_data", &webview_data, None),
             // 已归属到缓存与下载索引的页面不再重复计入用户数据库，合计才不会双算
             StorageUsageItem {
@@ -350,6 +367,13 @@ pub async fn clear_storage_cache(
     }
     if options.platform_list {
         targets.extend(platform_list);
+    }
+    if options.lyrics_cache {
+        targets.extend(
+            app_cache_dir
+                .as_ref()
+                .map(|dir| dir.join(ALIGNMENT_CACHE_DIR)),
+        );
     }
 
     let mut result = StorageClearResult {

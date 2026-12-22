@@ -5,7 +5,7 @@
 use neri_player_desktop::auth;
 use neri_player_desktop::commands::discover::recommend_cmd;
 use neri_player_desktop::commands::{
-    auth_cmd, player_cmd, settings_cmd, sync_cmd, tray_cmd, update_cmd,
+    auth_cmd, neural_cmd, player_cmd, settings_cmd, sync_cmd, tray_cmd, update_cmd,
 };
 use neri_player_desktop::state::AppState;
 use std::time::Duration;
@@ -103,6 +103,7 @@ fn main() {
         .manage(AppState::new())
         .manage(neri_player_desktop::lan::LanService::default())
         .manage(update_cmd::UpdaterState::default())
+        .manage(neural_cmd::NeuralState::default())
         .manage(recommend_cmd::BiliDetailLoads::default())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -136,10 +137,11 @@ fn main() {
                 log::info!(target: "linux-graphics", "WebKitGTK {version:?}: skia compositor {decision:?}");
             }
 
-            // 安装包把 FFmpeg 放在资源目录的 ffmpeg/ 下，各平台、各包格式的位置由 Tauri 给出
+            // 安装包把 FFmpeg 和推理运行库放在资源目录的 ffmpeg/、neural/ 下，各平台、各包格式的位置由 Tauri 给出
             match app.path().resource_dir() {
                 Ok(resources) => {
                     neri_playback::ffmpeg::set_bundled_directory(resources.join("ffmpeg"));
+                    neri_neural::runtime::set_bundled_directory(resources.join("neural"));
                 }
                 Err(error) => log::warn!(
                     target: "audio-decoder",

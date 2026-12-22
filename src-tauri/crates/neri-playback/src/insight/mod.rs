@@ -124,7 +124,10 @@ fn analyze(
 }
 
 /// 取前两个声道；单声道复制成两份
-fn next_pair(samples: &mut dyn Iterator<Item = f32>, channels: usize) -> Option<(f32, f32)> {
+pub(crate) fn next_pair(
+    samples: &mut dyn Iterator<Item = f32>,
+    channels: usize,
+) -> Option<(f32, f32)> {
     let left = samples.next()?;
     if channels == 1 {
         return Some((left, left));

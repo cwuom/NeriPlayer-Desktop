@@ -2,8 +2,7 @@
 //! 结论只存在本机，请求失败不落库，下次播放再问
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +10,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, Transaction};
 use tauri::{AppHandle, State};
 
-use crate::settings::media_cache;
+use crate::commands::player_cmd::{playing, wait_for_audio, MAX_SONG_MS};
 use crate::state::{AppState, TrackInfo};
 use neri_common::error::{AppError, AppResult};
 use neri_library::db::user_db;
@@ -21,10 +20,6 @@ use neri_model::insight::{InsightSource, TrackMood};
 use neri_platform::api::netease::client::NeteaseClient;
 use neri_platform::api::netease::encyclopedia::SongDuration;
 
-/// 再长就不是一首歌，而是播客、有声书或串烧，不必等它缓存完
-const MAX_SONG_MS: u64 = 900_000;
-/// 在线歌曲要等整首缓存完才能分析，隔这么久看一次
-const CACHE_POLL: Duration = Duration::from_secs(4);
 /// 补查旧歌时两次请求之间的间隔
 const BACKFILL_INTERVAL: Duration = Duration::from_millis(350);
 const MAX_BACKFILL_BATCH: usize = 20;
@@ -185,73 +180,6 @@ pub async fn lookup_track_mood(track: TrackInfo, state: State<'_, AppState>) -> 
     .map_err(|error| AppError::Other(error.to_string()))?
 }
 
-/// 正在播放的音频来自哪里
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum CurrentAudio {
-    File(PathBuf),
-    /// 边播边写的缓存条目
-    Entry(String),
-}
-
-struct Playing {
-    audio: CurrentAudio,
-    /// 这份音频属于哪一次播放请求
-    generation: u64,
-    duration_ms: u64,
-}
-
-async fn playing(state: &AppState) -> AppResult<Option<Playing>> {
-    let player = Arc::clone(&state.player);
-    let generation = Arc::clone(&state.playback_generation);
-    tokio::task::spawn_blocking(move || {
-        let player = player.lock();
-        let file = player.current_path.as_deref().map(Path::new);
-        let audio = match (&player.current_cache_entry, file) {
-            (Some(entry), _) => CurrentAudio::Entry(entry.clone()),
-            (None, Some(path)) if path.is_file() => CurrentAudio::File(path.to_path_buf()),
-            _ => return None,
-        };
-        Some(Playing {
-            audio,
-            // 换歌先登记代际再装载音频，所以持锁读到的代际不会比音频旧
-            generation: generation.load(Ordering::Acquire),
-            duration_ms: player.duration_ms,
-        })
-    })
-    .await
-    .map_err(|error| AppError::Other(error.to_string()))
-}
-
-/// 等正在播放的音频整首可读。切歌或停止后再看最后一眼：播到结尾时缓存往往刚好写完
-async fn wait_for_audio(
-    audio: CurrentAudio,
-    cache_root: Option<PathBuf>,
-    state: &AppState,
-) -> AppResult<Option<PathBuf>> {
-    let entry = match &audio {
-        CurrentAudio::File(path) => return Ok(Some(path.clone())),
-        CurrentAudio::Entry(entry) => entry.clone(),
-    };
-    let Some(root) = cache_root else {
-        return Ok(None);
-    };
-    loop {
-        let replaced = playing(state)
-            .await?
-            .is_none_or(|playing| playing.audio != audio);
-        let (root, entry) = (root.clone(), entry.clone());
-        let published = tokio::task::spawn_blocking(move || {
-            neri_playback::remote::published_audio(&root, &entry)
-        })
-        .await
-        .map_err(|error| AppError::Other(error.to_string()))?;
-        if published.is_some() || replaced {
-            return Ok(published);
-        }
-        tokio::time::sleep(CACHE_POLL).await;
-    }
-}
-
 /// 分析正在播放的这首歌；`lyrics` 是逐行歌词原文。在线歌曲会一直等到整首缓存完成。
 /// `request_generation` 是这首歌的播放代际：等歌词期间可能已经换歌，不能把别的音频记到它名下
 #[tauri::command]
@@ -284,9 +212,7 @@ pub async fn analyze_track_mood(
     if !insight::needs_local_analysis(known.as_ref(), playing_ms) {
         return Ok(false);
     }
-    let cache_root =
-        media_cache::media_cache_root(&app).map(|root| root.join(media_cache::PLAYBACK_AUDIO_DIR));
-    let Some(path) = wait_for_audio(current.audio, cache_root, &state).await? else {
+    let Some(path) = wait_for_audio(current.audio, &app, &state).await? else {
         return Ok(false);
     };
 

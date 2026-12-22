@@ -522,6 +522,11 @@ impl PlayerEngine {
         let _ = self.cmd_tx.send(AudioCmd::SetSpeed(self.speed));
     }
 
+    /// 卡拉 OK 的总控，整个进程只有一份
+    pub fn karaoke(&self) -> Arc<neri_neural::karaoke::Karaoke> {
+        Arc::clone(&self.effects.karaoke)
+    }
+
     pub fn set_pitch(&self, pitch: f32) {
         self.effects.update(|settings| {
             settings.pitch_centi = (pitch.clamp(0.25, 2.0) * 100.0).round() as i32;

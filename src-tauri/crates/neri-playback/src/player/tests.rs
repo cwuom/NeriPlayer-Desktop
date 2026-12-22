@@ -269,6 +269,7 @@ fn local_file_release_waits_for_decoder_before_file_operations() {
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
+        vocals: neri_neural::karaoke::Karaoke::new_shared().open_stream(48_000, 1, 1),
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
@@ -370,6 +371,7 @@ fn local_file_release_does_not_wait_for_a_remote_worker() {
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
+        vocals: neri_neural::karaoke::Karaoke::new_shared().open_stream(48_000, 1, 1),
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
@@ -636,6 +638,7 @@ fn android_alignment_committed_decode_worker_survives_the_next_seek_generation()
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
+        vocals: neri_neural::karaoke::Karaoke::new_shared().open_stream(48_000, 1, 1),
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
@@ -948,7 +951,11 @@ fn known_duration_clamps_seek() {
     assert_eq!(clamp_position(20_000, 0), 20_000);
 }
 
-fn render_test_shared(channels: usize, capacity_samples: usize) -> Arc<super::PlaybackShared> {
+pub(super) fn render_test_shared(
+    channels: usize,
+    capacity_samples: usize,
+) -> Arc<super::PlaybackShared> {
+    let effects = crate::effects::EffectsControl::new_shared();
     Arc::new(super::PlaybackShared {
         ring: Arc::new(crate::buffered::PcmRing::new(capacity_samples)),
         channels,
@@ -967,7 +974,8 @@ fn render_test_shared(channels: usize, capacity_samples: usize) -> Arc<super::Pl
         device_lost: std::sync::atomic::AtomicBool::new(false),
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
-        effects: crate::effects::EffectsControl::new_shared(),
+        vocals: effects.karaoke.open_stream(48_000, channels, channels),
+        effects,
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     })

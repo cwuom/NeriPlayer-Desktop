@@ -10,6 +10,7 @@ build = "build.rs"
 [dependencies]
 neri-common.workspace = true
 neri-model.workspace = true
+neri-neural.workspace = true
 neri-platform.workspace = true
 aes.workspace = true
 cbc.workspace = true

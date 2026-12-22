@@ -30,9 +30,11 @@ use crate::remote::{
 };
 use crate::stretch::PitchShifter;
 use neri_common::error::{AppError, AppResult};
+use neri_neural::karaoke::{VocalMixer, VocalStream};
 
 // 按职责拆分的子模块，通过 `use super::*` 共享本模块的类型与常量
 mod control_loop;
+mod decode_worker;
 mod engine;
 mod exclusive_format;
 mod loudness;
@@ -47,6 +49,7 @@ mod transition;
 #[cfg(target_os = "windows")]
 mod wasapi_exclusive;
 use control_loop::*;
+use decode_worker::*;
 pub use exclusive_format::{
     exclusive_output_requested, set_exclusive_output, EXCLUSIVE_OUTPUT_SUPPORTED,
 };
@@ -411,6 +414,8 @@ struct PlaybackShared {
     /// 变速和音调采样已从 ring 取出、还没送到设备的帧数，判断播完时要算上
     stretch_buffered: AtomicUsize,
     effects: Arc<EffectsControl>,
+    /// 这个会话分离出来的人声
+    vocals: Arc<VocalStream>,
     /// 这首歌的响度统计：解码线程写，输出回调读；同一首歌重建会话时沿用
     loudness: Arc<TrackLoudness>,
     /// 从暂停恢复后，输出回调要丢掉暂停前记下的增益：暂停时设备不再回调，
@@ -443,6 +448,22 @@ impl PlaybackShared {
 
     fn soft_recover_frames(&self) -> usize {
         duration_to_frames(EFFECTS_RECOVER_TARGET, self.sample_rate).max(1)
+    }
+
+    /// 解码线程没事可做时等一会儿：暂停时输出回调不消费，播放时每 10ms 只腾出 10ms 的空间，
+    /// 2ms 忙眠一秒唤醒 500 次纯耗电。condvar 有界等待，resume/stop 会 notify 立即唤醒；
+    /// ring 有 4 秒容量，这点解码延迟不可能造成欠载
+    fn wait_for_room(&self) {
+        let wait = if self.paused.load(Ordering::Acquire) {
+            DECODE_PAUSED_WAIT
+        } else {
+            DECODE_FULL_WAIT
+        };
+        if let Ok(guard) = self.wake_lock.lock() {
+            let _ = self.wake.wait_timeout(guard, wait);
+        } else {
+            thread::sleep(DECODE_IDLE_SLEEP);
+        }
     }
 
     fn update_buffering_state(&self) {
@@ -586,7 +607,7 @@ impl FileReleaseRequest {
 impl PlaybackSession {
     fn play(&self) -> Result<(), String> {
         self.shared.resume();
-        // 唤醒可能在暂停态长睡的解码线程（见 spawn_decode_worker 的暂停等待）
+        // 唤醒可能在暂停态长睡的解码线程（见 PlaybackShared::wait_for_room）
         self.shared.wake.notify_all();
         self.stream.play()
     }
