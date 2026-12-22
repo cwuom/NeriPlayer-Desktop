@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 每日推荐：底色取自今天第一首的封面，右边一叠封面，指针移上来会摊开，点哪张从哪首开始
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import PlayPauseGlyph from '@/components/player/PlayPauseGlyph.vue'
@@ -38,23 +38,35 @@ function toggle() {
   else if (songs.value.length) emit('play', songs.value, 0)
 }
 
-// 封面跟着指针轻轻偏一点，前后几张偏的幅度不同，叠出远近
+// 封面跟着指针轻轻偏一点，前后几张偏的幅度不同，叠出远近。
+// 每帧向目标靠近一截；用 transition 的话指针每动一下都会从头起步再回弹，封面一直抖
+const FOLLOW = 0.16
 const cardRef = ref<HTMLElement | null>(null)
-function lean(event: PointerEvent) {
-  const card = cardRef.value
-  if (!card) return
-  const rect = card.getBoundingClientRect()
-  card.style.setProperty('--lean-x', ((event.clientX - rect.left) / rect.width - 0.5).toFixed(3))
-  card.style.setProperty('--lean-y', ((event.clientY - rect.top) / rect.height - 0.5).toFixed(3))
+const lean = { x: 0, y: 0, targetX: 0, targetY: 0, frame: 0 }
+
+function follow() {
+  lean.x += (lean.targetX - lean.x) * FOLLOW
+  lean.y += (lean.targetY - lean.y) * FOLLOW
+  const arrived = Math.abs(lean.targetX - lean.x) + Math.abs(lean.targetY - lean.y) < 0.004
+  if (arrived) Object.assign(lean, { x: lean.targetX, y: lean.targetY })
+  cardRef.value?.style.setProperty('--lean-x', lean.x.toFixed(4))
+  cardRef.value?.style.setProperty('--lean-y', lean.y.toFixed(4))
+  lean.frame = arrived ? 0 : requestAnimationFrame(follow)
 }
-function settle() {
-  cardRef.value?.style.setProperty('--lean-x', '0')
-  cardRef.value?.style.setProperty('--lean-y', '0')
+function leanTo(x: number, y: number) {
+  Object.assign(lean, { targetX: x, targetY: y })
+  if (!lean.frame) lean.frame = requestAnimationFrame(follow)
 }
+function onPointerMove(event: PointerEvent) {
+  if (event.pointerType === 'touch' || !cardRef.value || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const rect = cardRef.value.getBoundingClientRect()
+  leanTo((event.clientX - rect.left) / rect.width - 0.5, (event.clientY - rect.top) / rect.height - 0.5)
+}
+onBeforeUnmount(() => cancelAnimationFrame(lean.frame))
 </script>
 
 <template>
-  <section ref="cardRef" class="feature-card daily-card" :aria-label="title" @pointermove="lean" @pointerleave="settle">
+  <section ref="cardRef" class="feature-card daily-card" :aria-label="title" @pointermove="onPointerMove" @pointerleave="leanTo(0, 0)">
     <Transition name="daily-backdrop">
       <span v-if="fan[0]?.coverUrl" :key="fan[0].coverUrl" class="daily-backdrop" aria-hidden="true">
         <BilibiliCoverImage :src="fan[0].coverUrl" :thumbnail="[120, 120]" />
@@ -95,8 +107,10 @@ function settle() {
         @click="emit('play', songs, index)"
         @contextmenu="emit('songMenu', $event, songs, index)"
       >
-        <span class="material-symbols-rounded" aria-hidden="true">music_note</span>
-        <BilibiliCoverImage v-if="song.coverUrl" :src="song.coverUrl" />
+        <span class="fan-face">
+          <span class="material-symbols-rounded" aria-hidden="true">music_note</span>
+          <BilibiliCoverImage v-if="song.coverUrl" :src="song.coverUrl" />
+        </span>
       </button>
     </div>
   </section>
@@ -187,33 +201,39 @@ function settle() {
   top: 8px;
   left: 10px;
   z-index: calc(3 - var(--n));
-  display: grid;
-  place-items: center;
   width: 132px;
   height: 132px;
-  overflow: hidden;
   border-radius: 16px;
-  background: oklch(0.5 0.04 280);
-  box-shadow: 0 10px 28px rgb(0 0 0 / 0.32);
-  color: rgb(255 255 255 / 0.5);
   /* --s 是摊开的程度：平时 0，指针进来 1 */
   --s: 0;
   transform:
-    translate(
-      calc(var(--n) * (40px + var(--s) * 12px) + var(--lean-x, 0) * (14px - var(--n) * 4px)),
-      calc(var(--n) * -1px + var(--lean-y, 0) * (10px - var(--n) * 3px))
-    )
+    translate(calc(var(--n) * (40px + var(--s) * 12px)), calc(var(--n) * -1px))
     rotate(calc(-5deg + var(--n) * (6deg + var(--s) * 2deg) - var(--s) * 2deg))
     scale(calc(1 - var(--n) * (0.08 - var(--s) * 0.03)));
-  transition: transform 460ms var(--spring-pop), box-shadow 240ms ease-out;
+  transition: transform 460ms var(--spring-pop);
 
   .daily-card:hover &, .daily-fan:focus-within & { --s: 1; }
+  &:hover .fan-face { box-shadow: 0 16px 40px rgb(0 0 0 / 0.42); translate: 0 -6px; }
+  &:active .fan-face { scale: 0.96; }
+  &:focus-visible { outline-color: #fff; }
+}
+
+/* 抬起和跟随指针只动这一层，它不接收指针；按钮留在原地，封面不会从指针底下跑开又弹回来 */
+.fan-face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: inherit;
+  background: oklch(0.5 0.04 280);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.32);
+  color: rgb(255 255 255 / 0.5);
+  pointer-events: none;
+  transform: translate(calc(var(--lean-x, 0) * (14px - var(--n) * 4px)), calc(var(--lean-y, 0) * (10px - var(--n) * 3px)));
+  transition: translate 320ms var(--spring-pop), scale 220ms var(--spring-pop), box-shadow 240ms ease-out;
 
   :deep(img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  &:hover { box-shadow: 0 16px 40px rgb(0 0 0 / 0.42); translate: 0 -6px; }
-  &:active { scale: 0.96; }
-  &:focus-visible { outline-color: #fff; }
-  transition: transform 460ms var(--spring-pop), translate 320ms var(--spring-pop), scale 220ms var(--spring-pop), box-shadow 240ms ease-out;
 }
 
 @container (max-width: 460px) {

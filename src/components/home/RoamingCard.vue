@@ -312,7 +312,7 @@ function centerActive() {
   color: #fff;
   transition: background 180ms ease-out, color 180ms ease-out, transform 300ms var(--spring-pop);
 
-  &:hover { background: rgb(255 255 255 / 0.28); transform: translateY(-1px); }
+  &:hover { background: rgb(255 255 255 / 0.28); }
   &:active { transform: scale(0.94); }
   &[aria-checked='true'] { background: #fff; color: #1b1722; }
   &:focus-visible { outline-color: #fff; }

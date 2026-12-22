@@ -67,6 +67,29 @@ describe('daily card', () => {
     expect(events).toEqual(['play', 'more'])
   })
 
+  it('leans smoothly towards the pointer and settles back when it leaves', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    await show({ songs })
+    const card = document.querySelector<HTMLElement>('.daily-card')!
+    card.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 200 }) as DOMRect
+    const leanAfter = (ms: number) => {
+      vi.advanceTimersByTime(ms)
+      return Number(card.style.getPropertyValue('--lean-x'))
+    }
+    card.dispatchEvent(new PointerEvent('pointermove', { clientX: 400, clientY: 100, bubbles: true }))
+    const first = leanAfter(20)
+    expect(first).toBeGreaterThan(0)
+    expect(first).toBeLessThan(0.2)
+    const next = leanAfter(60)
+    expect(next).toBeGreaterThan(first)
+    expect(leanAfter(1500)).toBe(0.5)
+    card.dispatchEvent(new PointerEvent('pointerleave'))
+    expect(leanAfter(1500)).toBe(0)
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
   it('only offers a retry when there is nothing to play', async () => {
     const { buttons } = await show({ error: 'offline' })
     buttons.forEach(button => button.click())
