@@ -28,6 +28,7 @@ import NowPlayingNeteasePlaylist from './NowPlayingNeteasePlaylist.vue'
 import NowPlayingRoaming from '../roaming/NowPlayingRoaming.vue'
 import NowPlayingTrackDetail from './NowPlayingTrackDetail.vue'
 import NowPlayingDislikeArtists from './sheet/NowPlayingDislikeArtists.vue'
+import NowPlayingPlaybackStats from './sheet/NowPlayingPlaybackStats.vue'
 import { platformLabel } from './nowPlayingHelpers'
 import { useNowPlayingSheetContext } from './sheetContext'
 import { useCurrentTrackDownload } from './useCurrentTrackDownload'
@@ -289,6 +290,13 @@ async function switchQuality(key: string) {
               <span class="material-symbols-rounded">menu_book</span>
               <div class="np-more-list-info">
                 <span class="np-more-list-headline">{{ t('player.encyclopedia') }}</span>
+              </div>
+              <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
+            </button>
+            <button class="np-more-list-item" @click="goToSubView('playback-stats')">
+              <span class="material-symbols-rounded">bar_chart</span>
+              <div class="np-more-list-info">
+                <span class="np-more-list-headline">{{ t('stats.title') }}</span>
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
             </button>
@@ -707,6 +715,11 @@ async function switchQuality(key: string) {
         <!-- 子视图：私人漫游，与首页卡片的「全部场景」是同一个面板 -->
         <template v-else-if="moreSheetView === 'roaming'">
           <NowPlayingRoaming />
+        </template>
+
+        <!-- 子视图：这首歌的播放统计 -->
+        <template v-else-if="moreSheetView === 'playback-stats'">
+          <NowPlayingPlaybackStats />
         </template>
 
         <template v-else-if="moreSheetView === 'netease-playlist'">

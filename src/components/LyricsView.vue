@@ -52,7 +52,12 @@ const emit = defineEmits<{ seek: [timeMs: number] }>()
 /** 歌词分享弹窗：右键菜单打开，勾选要导出的句子 */
 const shareOpen = ref(false)
 const shareLineIndex = ref(-1)
-const shareLines = computed(() => props.lyrics.map((line, index) => ({ index, text: displayText(line) })))
+const shareLines = computed(() => props.lyrics.map((line, index) => ({
+  index,
+  text: displayText(line),
+  translation: visibleLyricTranslation(line),
+  roman: line.roman?.trim() || (line.words ?? []).map(word => (word as RichPlayerLyricWord).romanWord?.trim()).filter(Boolean).join(' '),
+})))
 
 const hostRef = ref<HTMLDivElement>()
 const isLayoutReady = ref(false)

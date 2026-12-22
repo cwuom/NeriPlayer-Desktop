@@ -1334,7 +1334,8 @@
     "mood_spectrum": "Mood distribution: {summary}",
     "mood_tags": "Genres and tags",
     "mood_other": "Other",
-    "mood_tracks": "Most played: {mood}"
+    "mood_tracks": "Most played: {mood}",
+    "mood_source": "Source: {source}"
   },
   "mood": {
     "happy": "Happy",
@@ -2317,7 +2318,9 @@
     "select_all": "Select all",
     "clear_selection": "Clear",
     "selected_count": "Selected {count} lines · poster {visual}/{max} rows",
-    "line_limit_hint": "The poster fits {max} rows; uncheck earlier lines to add more",
+    "line_limit_hint": "A poster fits up to {max} lines. Deselect some to generate one; copying has no limit",
+    "copy_parts": "Copy",
+    "copy_part_text": "Original",
     "copy_selected": "Copy selected text",
     "generate_poster": "Create poster",
     "poster_generating": "Creating poster…",

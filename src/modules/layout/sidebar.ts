@@ -8,6 +8,7 @@ export const SIDEBAR_DEFAULT_WIDTH = 228
 
 const STORAGE_KEY = 'sidebar-collapsed'
 const WIDTH_STORAGE_KEY = 'sidebar-width'
+const PLAYLISTS_FOLDED_STORAGE_KEY = 'sidebar-playlists-folded'
 
 export function clampSidebarWidth(width: number): number {
   if (!Number.isFinite(width)) return SIDEBAR_DEFAULT_WIDTH
@@ -31,18 +32,35 @@ export function writeSidebarWidth(width: number, storage: Pick<Storage, 'setItem
   }
 }
 
-export function readSidebarCollapsed(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): boolean {
+function readFlag(key: string, storage: Pick<Storage, 'getItem'> | undefined): boolean {
   try {
-    return storage?.getItem(STORAGE_KEY) === '1'
+    return storage?.getItem(key) === '1'
   } catch {
     return false
   }
 }
 
-export function writeSidebarCollapsed(collapsed: boolean, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage): void {
+function writeFlag(key: string, on: boolean, storage: Pick<Storage, 'setItem'> | undefined): void {
   try {
-    storage?.setItem(STORAGE_KEY, collapsed ? '1' : '0')
+    storage?.setItem(key, on ? '1' : '0')
   } catch {
     // 隐私模式等存储不可用时只影响偏好记忆，不影响折叠本身
   }
+}
+
+export function readSidebarCollapsed(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): boolean {
+  return readFlag(STORAGE_KEY, storage)
+}
+
+export function writeSidebarCollapsed(collapsed: boolean, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage): void {
+  writeFlag(STORAGE_KEY, collapsed, storage)
+}
+
+/** 侧栏里「歌单」这一组是否折叠 */
+export function readPlaylistsFolded(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): boolean {
+  return readFlag(PLAYLISTS_FOLDED_STORAGE_KEY, storage)
+}
+
+export function writePlaylistsFolded(folded: boolean, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage): void {
+  writeFlag(PLAYLISTS_FOLDED_STORAGE_KEY, folded, storage)
 }

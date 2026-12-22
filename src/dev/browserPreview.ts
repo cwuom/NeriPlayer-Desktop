@@ -289,6 +289,8 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return null
     case 'get_playback_stats_overview':
       return playbackStatsOverview()
+    case 'get_track_playback_stat':
+      return playbackStatsOverview().find(summary => summary.period === 'all')?.items[0] ?? null
     case 'get_track_moods':
       return sampleTrackMoods(Array.isArray(args?.identityKeys) ? args.identityKeys : [])
     case 'backfill_track_moods':

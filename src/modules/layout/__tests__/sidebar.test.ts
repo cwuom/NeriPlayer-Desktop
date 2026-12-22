@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  clampSidebarWidth, readSidebarCollapsed, readSidebarWidth, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-  writeSidebarCollapsed, writeSidebarWidth,
+  clampSidebarWidth, readPlaylistsFolded, readSidebarCollapsed, readSidebarWidth, SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, writePlaylistsFolded, writeSidebarCollapsed, writeSidebarWidth,
 } from '@/modules/layout/sidebar'
 
 function memory() {
@@ -22,6 +22,14 @@ describe('sidebar collapse preference', () => {
     writeSidebarCollapsed(true, storage)
     expect(readSidebarCollapsed(storage)).toBe(true)
     writeSidebarCollapsed(false, storage)
+    expect(readSidebarCollapsed(storage)).toBe(false)
+  })
+
+  it('remembers folded playlists separately from the sidebar itself', () => {
+    const storage = memory()
+    expect(readPlaylistsFolded(storage)).toBe(false)
+    writePlaylistsFolded(true, storage)
+    expect(readPlaylistsFolded(storage)).toBe(true)
     expect(readSidebarCollapsed(storage)).toBe(false)
   })
 

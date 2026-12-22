@@ -213,6 +213,16 @@ pub async fn get_playback_stats_overview(
     .collect())
 }
 
+/// 一首歌的累计统计（对齐 Android 播放页「更多」里的播放统计）；没听过时返回 null
+#[tauri::command]
+pub async fn get_track_playback_stat(
+    track: crate::state::TrackInfo,
+    state: State<'_, AppState>,
+) -> AppResult<Option<neri_model::sync::models::SyncTrackStat>> {
+    let identity_key = manager::playback_stats_identity_key_pub(&track);
+    Ok(state.stats.lock().track_total(&identity_key).cloned())
+}
+
 #[tauri::command]
 pub async fn clear_playback_stats(state: State<'_, AppState>) -> AppResult<()> {
     let mut store = state.stats.lock();

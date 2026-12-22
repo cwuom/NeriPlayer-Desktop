@@ -1334,7 +1334,8 @@
     "mood_spectrum": "情緒分布：{summary}",
     "mood_tags": "曲風與標籤",
     "mood_other": "其他",
-    "mood_tracks": "{mood}裡聽得最多的歌"
+    "mood_tracks": "{mood}裡聽得最多的歌",
+    "mood_source": "來源：{source}"
   },
   "mood": {
     "happy": "歡快",
@@ -2317,7 +2318,9 @@
     "select_all": "全選",
     "clear_selection": "清除",
     "selected_count": "已選 {count} 句 · 海報 {visual}/{max} 行",
-    "line_limit_hint": "海報最多排 {max} 行，需先取消前面的句子才能繼續勾選",
+    "line_limit_hint": "海報最多排 {max} 行，減少幾句才能產生；複製不受限制",
+    "copy_parts": "複製內容",
+    "copy_part_text": "原文",
     "copy_selected": "複製所選文字",
     "generate_poster": "產生海報",
     "poster_generating": "正在產生海報…",

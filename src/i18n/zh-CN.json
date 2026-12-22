@@ -1334,7 +1334,8 @@
     "mood_spectrum": "情绪分布：{summary}",
     "mood_tags": "曲风与标签",
     "mood_other": "其他",
-    "mood_tracks": "{mood}里听得最多的歌"
+    "mood_tracks": "{mood}里听得最多的歌",
+    "mood_source": "来源：{source}"
   },
   "mood": {
     "happy": "欢快",
@@ -2317,7 +2318,9 @@
     "select_all": "全选",
     "clear_selection": "清空",
     "selected_count": "已选 {count} 句 · 海报 {visual}/{max} 行",
-    "line_limit_hint": "海报最多排 {max} 行，取消前面的句子才能继续勾选",
+    "line_limit_hint": "海报最多排 {max} 行，减少几句才能生成；复制不受限制",
+    "copy_parts": "复制内容",
+    "copy_part_text": "原文",
     "copy_selected": "复制所选文本",
     "generate_poster": "生成海报",
     "poster_generating": "正在生成海报…",

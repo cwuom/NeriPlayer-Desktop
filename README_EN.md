@@ -204,8 +204,8 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   into any order or hidden (from the top right of Home, or Settings → Home & content). NetEase/Bilibili/YouTube
   Music search, and search history that can be cleared or turned off.
   International mode supports YouTube Music home shelves for signed-in accounts.
-- **Sidebar**: all your local playlists stay one click away. Drag the right edge to resize it,
-  double-click to reset, or collapse it to icons.
+- **Sidebar**: all your local playlists stay one click away, and the group stays folded if you fold it.
+  Drag the right edge to resize it, double-click to reset, or collapse it to icons.
 - **NetEase recommendations and Private Radio**: with a NetEase login the home page lists the daily
   recommendations; "More" shows the reasons and past days. The Private Radio card on Home keeps playing the
   strategy, scene, mood, genre, or language you pick and refills the queue before it runs out; it can also be switched or stopped
@@ -226,9 +226,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   local/embedded lyrics, and per-source/per-track offsets.
   Manually match lyrics from NetEase, QQ Music, Kugou, LRCLIB, and AMLL TTML.
   Applying lyrics from a different source in Now Playing restores that source's configured default offset.
-- **Lyric share poster**: right-click a lyric line, choose "Select lyrics", tick the lines, then either copy
-  the selected text or render a poster drawn locally: blurred cover background, brand mark, lyric block and
-  an info bar with the cover thumbnail. Layout counts wrapped visual lines (up to 24); the canvas is 1080
+- **Lyric copying and share poster**: right-click a lyric line, choose "Select lyrics" and tick any number of lines, then
+  copy the original, translation and/or romanization, or render a poster drawn locally: blurred cover background, brand mark, lyric block and
+  an info bar with the cover thumbnail. The poster counts wrapped visual lines (up to 24); the canvas is 1080
   wide and grows between 1080 and 2400. Lyric text and the rendered image stay on this machine, and export
   is a PNG file or a clipboard image.
 - **Bilibili CC subtitles**: signed-in accounts can display video captions in Now Playing and desktop lyrics,
@@ -263,7 +263,7 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   Artist - Song for each video, with the choice saved on this device when playback starts. Edit, preview,
   or sync multiple skip ranges identified by `bvid + cid`. Automatic skipping pauses during Listen Together.
 - **Backups and stats**: playlist JSON import/export, full configuration import/export, recent-play management,
-  play counts and listening time, and GitHub/WebDAV metadata sync.
+  play counts and listening time (More in Now Playing shows those of the current song), and GitHub/WebDAV metadata sync.
 - **Music mood** combines NetEase labels, on-device audio analysis and available lyrics in Chinese, English, Japanese and Korean.
   When lyrics are missing, the title without bracketed notes provides a weak clue.
   Listening stats show the mood distribution, genre tags, and the most played songs of each mood.

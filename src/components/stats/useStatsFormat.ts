@@ -27,6 +27,7 @@ export function useStatsFormat() {
   const integerFormat = computed(() => new Intl.NumberFormat(safeLocale()))
   const percentFormat = computed(() => new Intl.NumberFormat(safeLocale(), { style: 'percent', maximumFractionDigits: 1 }))
   const dateFormat = computed(() => new Intl.DateTimeFormat(safeLocale(), { dateStyle: 'medium' }))
+  const dateTimeFormat = computed(() => new Intl.DateTimeFormat(safeLocale(), { dateStyle: 'medium', timeStyle: 'short' }))
 
   function number(value: number): string {
     return integerFormat.value.format(Math.max(0, Math.round(value || 0)))
@@ -65,5 +66,9 @@ export function useStatsFormat() {
     return ms > 0 ? dateFormat.value.format(ms) : ''
   }
 
-  return { number, percent, duration, durationParts, plays, date }
+  function dateTime(ms: number): string {
+    return ms > 0 ? dateTimeFormat.value.format(ms) : ''
+  }
+
+  return { number, percent, duration, durationParts, plays, date, dateTime }
 }

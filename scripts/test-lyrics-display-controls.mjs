@@ -568,6 +568,7 @@ await test('select-lines menu action opens the share dialog on the right-clicked
     assert.equal(r.share.props.open, true)
     assert.equal(r.share.props.initialIndex, 1)
     assert.deepEqual(r.share.props.lines.map(line => line.index), [0, 1, 2])
+    assert.deepEqual(Object.keys(r.share.props.lines[0]).sort(), ['index', 'roman', 'text', 'translation'])
     assert.deepEqual(r.clipboardWrites, [], 'opening the picker must not touch the clipboard')
     assert.deepEqual(r.seekEvents, [], 'opening the picker must not seek')
     assert.equal(r.menu.props.open, false, 'the lyric menu closes after the action')
