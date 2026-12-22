@@ -1,0 +1,25 @@
+/* 播放页里浮在歌词和流光上的面板：底色固定深色，不跟随浅色主题。
+   面板里会放设置页、歌单页共用的组件，它们按主题变量取色，浅色主题下就成了深底黑字、浅底白字；
+   所以底色和这一组深色变量必须一起给，不要单独写 background: var(--np-panel) */
+@mixin panel {
+  background: var(--np-panel);
+  color: rgb(255 255 255 / 0.9);
+  color-scheme: dark;
+
+  --md-primary: var(--np-accent);
+  --md-on-primary: #1b1b1f;
+  --md-error: #ffb4ab;
+  --md-on-surface: #f2f2f5;
+  --md-on-surface-variant: #b6b6be;
+  --md-surface: #27272c;
+  --md-surface-container-lowest: #1f1f23;
+  --md-surface-container-low: #2d2d32;
+  --md-surface-container: #333338;
+  --md-surface-container-high: #3b3b41;
+  --md-surface-container-highest: #45454c;
+  --md-outline: #8a8a93;
+  --md-outline-variant: #4a4a52;
+  --hairline: rgb(255 255 255 / 0.1);
+  --state-hover: rgb(255 255 255 / 0.08);
+  --state-pressed: rgb(255 255 255 / 0.13);
+}

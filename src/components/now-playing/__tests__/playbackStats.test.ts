@@ -73,6 +73,17 @@ describe('NowPlayingPlaybackStats', () => {
     expect(text()).not.toContain('999')
   })
 
+  it('shows the numbers and the mood in one step, without flashing a loading text', async () => {
+    let answerMood!: (value: unknown) => void
+    mocks.fetchTrackMoods.mockImplementationOnce(() => new Promise(resolve => { answerMood = resolve }))
+    const text = await mount()
+    expect(text()).not.toContain('12')
+    expect(text()).not.toContain(en.common.loading)
+    answerMood({ 'key-a': mood })
+    await settle()
+    expect(text()).toMatch(/12.*Calm 70%/)
+  })
+
   it('says so when the song has no record, and lets a failed read be retried', async () => {
     mocks.stats.trackTotal.mockResolvedValueOnce(null)
     const text = await mount()

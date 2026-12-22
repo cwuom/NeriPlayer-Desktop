@@ -419,7 +419,6 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
 .track-time-ago {
   font-size: var(--fs-11);
   color: var(--md-on-surface-variant);
-  opacity: 0.5;
   flex-shrink: 0;
   min-width: 60px;
   text-align: right;
