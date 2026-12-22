@@ -4,8 +4,8 @@ import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import {
-  clampSidebarWidth, readSidebarCollapsed, readSidebarWidth, SIDEBAR_AUTO_RAIL_WIDTH, SIDEBAR_DEFAULT_WIDTH,
-  SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, writeSidebarCollapsed, writeSidebarWidth,
+  clampSidebarWidth, readPlaylistsFolded, readSidebarCollapsed, readSidebarWidth, SIDEBAR_AUTO_RAIL_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, writePlaylistsFolded, writeSidebarCollapsed, writeSidebarWidth,
 } from '@/modules/layout/sidebar'
 import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 import SidebarPlaylists from './sidebar/SidebarPlaylists.vue'
@@ -54,8 +54,9 @@ function isActive(item: NavItem): boolean {
   return ((route.meta.section as string) ?? name) === item.match
 }
 
-/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐 */
-const glideKey = computed(() => `${route.path}|${playlistCurrent.value}`)
+/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐。
+ *  启动时路由还没解析，路径先是 `/`，解析成首页后路径不变、只有名字变，所以名字也要算进来 */
+const glideKey = computed(() => `${String(route.name ?? '')}|${route.path}|${playlistCurrent.value}`)
 
 const userCollapsed = ref(readSidebarCollapsed())
 const viewportWidth = ref(window.innerWidth)
@@ -74,6 +75,12 @@ watchEffect(() => {
 function toggleCollapsed() {
   userCollapsed.value = !userCollapsed.value
   writeSidebarCollapsed(userCollapsed.value)
+}
+
+const playlistsFolded = ref(readPlaylistsFolded())
+function togglePlaylists() {
+  playlistsFolded.value = !playlistsFolded.value
+  writePlaylistsFolded(playlistsFolded.value)
 }
 
 // 拖动侧栏右边缘调宽度；内容区、播放条都跟着同一个变量走
@@ -156,8 +163,25 @@ function go(item: NavItem) {
       </ul>
 
       <div class="nav-divider" aria-hidden="true" />
-      <div v-if="!collapsed" class="nav-section-title">{{ t('nav.section_playlists') }}</div>
-      <SidebarPlaylists v-model:current="playlistCurrent" :collapsed="collapsed" @listed="ensureRovingTabStop(scrollRef)" />
+      <button
+        type="button"
+        class="nav-section-title"
+        data-rove
+        :class="{ folded: playlistsFolded }"
+        :title="collapsed ? t('nav.section_playlists') : undefined"
+        :aria-label="t('nav.section_playlists')"
+        :aria-expanded="!playlistsFolded"
+        @click="togglePlaylists"
+      >
+        <span v-if="!collapsed">{{ t('nav.section_playlists') }}</span>
+        <span class="material-symbols-rounded" aria-hidden="true">expand_more</span>
+      </button>
+      <SidebarPlaylists
+        v-model:current="playlistCurrent"
+        :collapsed="collapsed"
+        :folded="playlistsFolded"
+        @listed="ensureRovingTabStop(scrollRef)"
+      />
     </div>
 
     <ul class="nav-group nav-footer" role="list">
@@ -252,13 +276,33 @@ function go(item: NavItem) {
 .nav-footer { padding-top: 8px; }
 
 .nav-section-title {
-  margin: 0 12px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 26px;
+  margin: -4px 0 2px;
+  padding: 0 8px 0 12px;
+  border-radius: 8px;
   font-size: var(--fs-11);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--md-on-surface-variant);
-  opacity: 0.8;
   white-space: nowrap;
+  cursor: pointer;
+  transition: color 180ms ease-out;
+
+  .material-symbols-rounded {
+    font-size: 18px;
+    opacity: 0.7;
+    transition: transform 220ms var(--ease-standard);
+  }
+
+  &.folded .material-symbols-rounded { transform: rotate(-90deg); }
+  &:hover { color: var(--md-on-surface); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+
+  .collapsed & { justify-content: center; padding: 0; }
 }
 
 .nav-divider {
@@ -356,6 +400,6 @@ function go(item: NavItem) {
 :global(html.sidebar-resizing #app) { cursor: col-resize; }
 
 @media (prefers-reduced-motion: reduce) {
-  .side-nav, .nav-item, .nav-label { transition: none; }
+  .side-nav, .nav-item, .nav-label, .nav-section-title .material-symbols-rounded { transition: none; }
 }
 </style>

@@ -8,7 +8,7 @@ import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
 import { useLocalPlaylistsStore } from '@/stores/localPlaylists'
 
-defineProps<{ collapsed: boolean }>()
+const props = defineProps<{ collapsed: boolean; folded: boolean }>()
 /** 列表里的歌单变了，并且已经画到页面上 */
 const emit = defineEmits<{ listed: [] }>()
 /** 当前页就是列表里的某个歌单；此时上面的「音乐库」不再点亮，「你在这里」只标一处 */
@@ -30,45 +30,64 @@ const playlists = computed(() => {
     }
   })
 })
-watch(playlists, () => emit('listed'), { flush: 'post' })
+watch([playlists, () => props.folded], () => emit('listed'), { flush: 'post' })
 
 const currentId = computed(() => playlists.value.find(item => item.path === route.path)?.id ?? '')
-watch(currentId, id => { current.value = id !== '' }, { immediate: true })
+// 折叠后歌单行看不见，改由「音乐库」表示当前位置
+watch(() => currentId.value !== '' && !props.folded, here => { current.value = here }, { immediate: true })
 
 onMounted(() => void local.start())
 </script>
 
 <template>
-  <ul v-if="playlists.length" class="sidebar-playlists" role="list" :aria-label="t('nav.section_playlists')">
-    <li v-for="item in playlists" :key="item.id">
-      <a
-        class="sidebar-playlist"
-        data-rove
-        data-glide
-        :data-glide-active="item.id === currentId ? '' : undefined"
-        :class="{ active: item.id === currentId }"
-        :href="item.path"
-        :title="item.name"
-        :aria-current="item.id === currentId ? 'page' : undefined"
-        @click.prevent="router.push(item.target)"
-        @contextmenu="menuRef?.open($event, { route: item.target })"
-      >
-        <span class="playlist-cover">
-          <span class="material-symbols-rounded" aria-hidden="true">queue_music</span>
-          <BilibiliCoverImage v-if="item.coverUrl" :src="item.coverUrl" loading="lazy" />
-        </span>
-        <span v-if="!collapsed" class="playlist-name">{{ item.name }}</span>
-      </a>
-    </li>
-  </ul>
-  <button v-else-if="local.failed && !collapsed" type="button" class="sidebar-retry" @click="local.load()">
-    <span class="material-symbols-rounded" aria-hidden="true">refresh</span>{{ t('nav.playlists_failed') }}
-  </button>
-  <p v-else-if="!local.loading && !collapsed" class="sidebar-empty">{{ t('nav.playlists_empty') }}</p>
+  <Transition name="playlists" @after-leave="emit('listed')">
+    <div v-if="!folded">
+      <ul v-if="playlists.length" class="sidebar-playlists" role="list" :aria-label="t('nav.section_playlists')">
+        <li v-for="item in playlists" :key="item.id">
+          <a
+            class="sidebar-playlist"
+            data-rove
+            data-glide
+            :data-glide-active="item.id === currentId ? '' : undefined"
+            :class="{ active: item.id === currentId }"
+            :href="item.path"
+            :title="item.name"
+            :aria-current="item.id === currentId ? 'page' : undefined"
+            @click.prevent="router.push(item.target)"
+            @contextmenu="menuRef?.open($event, { route: item.target })"
+          >
+            <span class="playlist-cover">
+              <span class="material-symbols-rounded" aria-hidden="true">queue_music</span>
+              <BilibiliCoverImage v-if="item.coverUrl" :src="item.coverUrl" loading="lazy" />
+            </span>
+            <span v-if="!collapsed" class="playlist-name">{{ item.name }}</span>
+          </a>
+        </li>
+      </ul>
+      <button v-else-if="local.failed && !collapsed" type="button" class="sidebar-retry" @click="local.load()">
+        <span class="material-symbols-rounded" aria-hidden="true">refresh</span>{{ t('nav.playlists_failed') }}
+      </button>
+      <p v-else-if="!local.loading && !collapsed" class="sidebar-empty">{{ t('nav.playlists_empty') }}</p>
+    </div>
+  </Transition>
   <CollectionContextMenu ref="menuRef" />
 </template>
 
 <style scoped lang="scss">
+/* 这一组下面没有别的内容，自上而下揭开、收起即可，不用逐帧改高度。
+   不能用位移：选中底色在展开的同时量行的位置，会量偏 */
+.playlists-enter-active { transition: opacity 180ms ease-out, clip-path 260ms var(--ease-standard); }
+.playlists-leave-active { transition: opacity 160ms ease-out, clip-path 180ms var(--ease-standard); pointer-events: none; }
+.playlists-enter-from,
+.playlists-leave-to { opacity: 0; clip-path: inset(0 0 100% 0); }
+.playlists-enter-to,
+.playlists-leave-from { clip-path: inset(0); }
+
+@media (prefers-reduced-motion: reduce) {
+  .playlists-enter-active,
+  .playlists-leave-active { transition: none; }
+}
+
 .sidebar-playlists {
   list-style: none;
   display: flex;
