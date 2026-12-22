@@ -50,7 +50,7 @@ modules:
       - ar -x neri-player.deb
       - mkdir deb-root && tar -xf data.tar.* -C deb-root
       - install -Dm755 deb-root/usr/bin/neri-player-desktop /app/bin/neri-player-desktop
-      # Tauri 在 Linux 上按 <exe>/../lib/<productName> 查找资源（随包的 FFmpeg 在这里）
+      # Tauri 在 Linux 上按 <exe>/../lib/<productName> 查找资源（随包的 FFmpeg 和推理运行库在这里）
       - if [ -d deb-root/usr/lib/NeriPlayer ]; then mkdir -p /app/lib && cp -a deb-root/usr/lib/NeriPlayer /app/lib/; fi
       # Flatpak 只导出以应用 ID 命名的 desktop 文件与图标
       - install -Dm644 deb-root/usr/share/applications/*.desktop /app/share/applications/moe.ouom.neriplayer.desktop.desktop

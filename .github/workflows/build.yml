@@ -349,3 +349,69 @@ jobs:
           NERI_REQUIRE_FFMPEG: '1'
         run: |
           cargo test --locked --target ${{ matrix.target }} -p neri-playback --lib -- ffmpeg:: decoder::
+
+  neural:
+    name: Neural runtime
+    uses: ./.github/workflows/neural.yml
+
+  # 用随包分发的那份推理运行库跑已发布的模型：库加载不上，或者某个处理器上的内核算错都会失败
+  inference:
+    name: Inference (${{ matrix.target }})
+    needs: neural
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-2025
+            target: x86_64-pc-windows-msvc
+            native_target: windows-x86_64
+          - platform: macos-15
+            target: aarch64-apple-darwin
+            native_target: macos-aarch64
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            native_target: linux-x86_64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/linux/install-build-deps.sh
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@eac0f66a48bc4b70a10b9acd4c4e930f835d95ff # 1.95.0
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          workspaces: src-tauri -> target
+          shared-key: test-${{ matrix.target }}
+
+      - name: Download neural runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: neural-${{ matrix.native_target }}
+          path: .cache/neural-build/${{ matrix.native_target }}
+
+      - name: Check Linux glibc floor
+        if: runner.os == 'Linux'
+        run: bash scripts/linux/check-glibc.sh --max 2.35 .cache/neural-build/${{ matrix.native_target }}
+
+      - name: Fetch published models
+        run: node scripts/neural/fetch-models.mjs .cache/neural-models
+
+      - name: Test the models against the bundled runtime
+        working-directory: src-tauri
+        shell: bash
+        env:
+          NERI_NEURAL_DIR: ${{ github.workspace }}/.cache/neural-build/${{ matrix.native_target }}
+          NERI_NEURAL_MODELS: ${{ github.workspace }}/.cache/neural-models
+        run: |
+          cargo test --locked --target ${{ matrix.target }} -p neri-neural --test real_models -- --ignored --nocapture
+          cargo test --locked --target ${{ matrix.target }} -p neri-playback --lib -- --ignored accompaniment_stays_in_the_accompaniment
