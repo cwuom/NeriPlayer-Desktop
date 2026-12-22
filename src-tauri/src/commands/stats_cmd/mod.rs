@@ -90,7 +90,7 @@ async fn record_local_playlist_plays(device_id: String, playlist_ids: Vec<i64>, 
         let _guard = neri_library::library::playlist::lock_io();
         let day_start_at = stats::day_start_at(played_at);
         neri_library::db::user_db()?.write(|transaction| {
-            neri_library::sync::storage::update_archive_extensions(transaction, |extensions| {
+            neri_library::sync::storage::update_usage_extensions(transaction, |extensions| {
                 for &playlist_id in &playlist_ids {
                     neri_library::sync::merge::record_local_playlist_play(
                         extensions,
@@ -100,7 +100,6 @@ async fn record_local_playlist_plays(device_id: String, playlist_ids: Vec<i64>, 
                         played_at,
                     );
                 }
-                Ok(())
             })
         })?;
         neri_library::library::playlist::mark_io_changed();

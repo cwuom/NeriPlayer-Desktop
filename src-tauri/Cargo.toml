@@ -223,6 +223,32 @@ objc2-foundation = { workspace = true, features = ["NSDate", "NSRunLoop"] }
 name = "macos_traffic_lights"
 harness = false
 
+# 开发版也要能正常听歌、打开大歌单：重采样、输出、读库和 JSON 解析不优化会慢几十倍，
+# 解码线程占满一个核心、声音断续
+[profile.dev.package.neri-playback]
+opt-level = 3
+
+[profile.dev.package.neri-library]
+opt-level = 1
+
+[profile.dev.package.neri-model]
+opt-level = 1
+
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.dev.package.serde_core]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 2
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
 [profile.dev.package.symphonia]
 opt-level = 2
 

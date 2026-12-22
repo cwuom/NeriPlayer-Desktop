@@ -28,9 +28,9 @@ pub async fn scan_music_directory(
 #[tauri::command]
 pub async fn get_playlist_usage_stats() -> AppResult<Value> {
     tokio::task::spawn_blocking(|| {
-        let metadata = neri_library::db::user_db()?
-            .read(neri_library::sync::storage::load_archive_metadata)?;
-        playlist_usage_stats_value(&metadata.extensions)
+        let usage = neri_library::db::user_db()?
+            .read(neri_library::sync::storage::load_usage_extensions)?;
+        playlist_usage_stats_value(&usage)
     })
     .await
     .map_err(|error| AppError::Other(error.to_string()))?
@@ -322,49 +322,27 @@ fn reorder_store_playlists(store: &mut PlaylistStore, ordered_ids: &[i64], now: 
 }
 
 #[tauri::command]
-pub async fn get_playlist_tracks(id: PlaylistId) -> AppResult<Vec<TrackInfo>> {
+pub async fn get_playlist_tracks(
+    id: PlaylistId,
+    without_lyrics: Option<bool>,
+) -> AppResult<tauri::ipc::Response> {
     let id = id.into_i64()?;
     let started = Instant::now();
     log::info!(target: "playlist-io", "tracks begin playlist_id={}", id);
-    let queued_at = Instant::now();
-    let tracks = tokio::task::spawn_blocking(move || {
-        let worker_started = Instant::now();
-        log::info!(
-            target: "playlist-io",
-            "tracks worker started playlist_id={}, queued_ms={}",
-            id,
-            queued_at.elapsed().as_millis(),
-        );
-        let stored = playlist::load_playlist_tracks(id)?
-            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        let mut seen = std::collections::HashSet::new();
-        let tracks: Vec<TrackInfo> = stored
-            .into_iter()
-            .filter(|track| !track.id.is_empty() && seen.insert(playlist_track_key(track)))
-            .map(|mut track| {
-                track.playlist_key = Some(playlist_track_key(&track));
-                track
-            })
-            .collect();
-        log::info!(
-            target: "playlist-io",
-            "tracks worker finished playlist_id={}, count={}, worker_ms={}",
-            id,
-            tracks.len(),
-            worker_started.elapsed().as_millis(),
-        );
-        Ok::<Vec<TrackInfo>, AppError>(tracks)
+    let (count, json) = tokio::task::spawn_blocking(move || {
+        playlist::playlist_tracks_json(id, without_lyrics.unwrap_or(false))
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))??;
     log::info!(
         target: "playlist-io",
-        "tracks end playlist_id={}, count={}, elapsed_ms={}",
+        "tracks end playlist_id={}, count={}, bytes={}, elapsed_ms={}",
         id,
-        tracks.len(),
+        count,
+        json.len(),
         started.elapsed().as_millis(),
     );
-    Ok(tracks)
+    Ok(tauri::ipc::Response::new(json))
 }
 
 #[tauri::command]
@@ -570,11 +548,10 @@ pub async fn record_playlist_open(
         let _guard = neri_library::library::playlist::lock_io();
         let mut changed = false;
         neri_library::db::user_db()?.write(|transaction| {
-            neri_library::sync::storage::update_archive_extensions(transaction, |extensions| {
+            neri_library::sync::storage::update_usage_extensions(transaction, |extensions| {
                 changed = neri_library::sync::merge::record_playlist_open(
                     extensions, &usage, &device_id, now,
                 );
-                Ok(())
             })
         })?;
         if changed {

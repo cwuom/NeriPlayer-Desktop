@@ -157,7 +157,7 @@
       "src/views/FavoritePlaylistView.vue": 1,
       "src/views/LibraryView.vue": 7,
       "src/views/LocalFilesView.vue": 1,
-      "src/views/LocalPlaylistView.vue": 5,
+      "src/views/LocalPlaylistView.vue": 3,
       "src/views/NeteaseArtistView.vue": 3,
       "src/views/NeteasePlaylistView.vue": 2,
       "src/views/SettingsView.vue": 13,
