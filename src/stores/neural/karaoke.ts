@@ -1,0 +1,127 @@
+// 卡拉 OK：开关只在本次运行有效，避免下次打开应用时人声莫名消失；响度、模型和性能模式存在设置里
+import { defineStore } from 'pinia'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { useSettingsStore } from '@/stores/settings'
+import {
+  configureKaraoke, getKaraokeStatus, isOriginalMix, KARAOKE_PRESETS, karaokePresetOf, normalizeKaraokeSettings,
+  setKaraokeLevels, type KaraokePresetId, type KaraokeSettings, type KaraokeStatus,
+} from '@/modules/neural/karaoke'
+import { createLogger } from '@/utils/logger'
+import { summarizeLogError } from '@/utils/logSanitizer'
+import { useNeuralModelsStore } from './models'
+
+const log = createLogger('karaoke')
+const STATUS_POLL_MS = 1_000
+
+export const useKaraokeStore = defineStore('karaoke', () => {
+  const settings = useSettingsStore()
+  const models = useNeuralModelsStore()
+  const enabled = ref(false)
+  const status = shallowRef<KaraokeStatus | null>(null)
+  let touched = false
+  let watchers = 0
+  let pollTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** 选中的模型没装时后端会用另一个，所以装了任意一个就能用 */
+  const ready = computed(() => models.isInstalled('vocalStandard') || models.isInstalled('vocalUltra'))
+  const supported = computed(() => models.support?.available ?? false)
+  const preset = computed(() => karaokePresetOf(settings.karaoke))
+  /** 真的需要分离：两路都是原始响度时不占处理器 */
+  const separating = computed(() => enabled.value && !isOriginalMix(settings.karaoke))
+
+  function report(what: string) {
+    return (error: unknown) => log.warn(`${what}:`, summarizeLogError(error))
+  }
+
+  let configuring = 0
+  async function configure() {
+    const request = ++configuring
+    const { tier, mode } = settings.karaoke
+    const next = await configureKaraoke({ enabled: separating.value, tier, mode })
+    if (request === configuring) status.value = next
+  }
+
+  // 拖动滑块一秒几十次：上一次还没返回时只记住最新的
+  let sending = false
+  let pending = false
+  async function sendLevels() {
+    pending = true
+    if (sending) return
+    sending = true
+    try {
+      while (pending) {
+        pending = false
+        await setKaraokeLevels(settings.karaoke)
+      }
+    } catch (error) {
+      report('levels not applied')(error)
+    } finally {
+      sending = false
+    }
+  }
+
+  watch(() => [settings.karaoke.vocalLevel, settings.karaoke.accompanimentLevel] as const, () => {
+    if (enabled.value) void sendLevels()
+  })
+  watch(() => [separating.value, settings.karaoke.tier, settings.karaoke.mode] as const, ([active], [wasActive]) => {
+    if (active || wasActive) void configure().catch(report('not configured'))
+  })
+
+  function setEnabled(next: boolean) {
+    touched = true
+    if (enabled.value === next) return
+    // 先送响度再打开，免得一开始用的是上次留下的响度
+    if (next) void sendLevels()
+    enabled.value = next
+  }
+
+  function update(change: Partial<KaraokeSettings>) {
+    settings.karaoke = normalizeKaraokeSettings({ ...settings.karaoke, ...change })
+  }
+
+  function applyPreset(id: KaraokePresetId) {
+    const { vocalLevel, accompanimentLevel } = KARAOKE_PRESETS.find(entry => entry.id === id) ?? KARAOKE_PRESETS[0]
+    update({ vocalLevel, accompanimentLevel })
+  }
+
+  async function poll() {
+    if (pollTimer !== null) clearTimeout(pollTimer)
+    pollTimer = null
+    if (separating.value) {
+      try {
+        const next = await getKaraokeStatus()
+        if (separating.value) status.value = next
+      } catch (error) {
+        report('status unavailable')(error)
+      }
+    }
+    if (watchers > 0 && pollTimer === null) pollTimer = setTimeout(() => void poll(), STATUS_POLL_MS)
+  }
+
+  /** 面板打开期间每秒刷新状态；返回的函数在面板关闭时调用 */
+  function watchStatus(): () => void {
+    watchers++
+    if (watchers === 1) void poll()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      watchers--
+      if (watchers > 0 || pollTimer === null) return
+      clearTimeout(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  // 轻量模式会重建页面而后端照常运行，开着的要接着显示为开
+  void getKaraokeStatus().then((current) => {
+    if (touched || current.phase === 'off') return
+    status.value = current
+    enabled.value = true
+  }).catch(report('status unavailable'))
+
+  return {
+    enabled, status, ready, supported, preset, separating,
+    setEnabled, update, applyPreset, watchStatus,
+  }
+})

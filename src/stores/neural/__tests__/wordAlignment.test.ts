@@ -1,0 +1,228 @@
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
+import { reactive, shallowReactive } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LyricLine, TrackInfo } from '@/types/track'
+import type { AlignOutcome, AlignProgress } from '@/modules/neural/wordAlignment'
+import { flushPromises } from '../../__tests__/storeTestUtils'
+import { useWordAlignmentStore } from '../wordAlignment'
+
+interface Request {
+  lines: LyricLine[]
+  generation: number
+  lyricOffsetMs: number
+  recalibrate: boolean
+}
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  stubs: {} as Record<'player' | 'settings' | 'lyrics' | 'offsets' | 'models', unknown>,
+}))
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: mocks.invoke,
+  Channel: class { constructor(public onmessage: (value: unknown) => void) {} },
+}))
+vi.mock('@/utils/logger', () => ({
+  createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }),
+}))
+vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.stubs.player }))
+vi.mock('@/stores/settings', () => ({ useSettingsStore: () => mocks.stubs.settings }))
+vi.mock('@/stores/currentLyrics', () => ({ useCurrentLyricsStore: () => mocks.stubs.lyrics }))
+vi.mock('@/stores/lyricOffset', () => ({ useLyricOffsetStore: () => mocks.stubs.offsets }))
+vi.mock('../models', () => ({ useNeuralModelsStore: () => mocks.stubs.models }))
+vi.mock('@/modules/lyrics/lyricsRequest', () => ({
+  hasWordTimedLyrics: (lines: LyricLine[]) => lines.some(line => line.words.length > 1),
+}))
+vi.mock('@/modules/playback/playbackRequest', () => ({ loadedPlaybackTrackKey: (track: TrackInfo) => `key:${track.id}` }))
+
+const line = (text: string, words = 0): LyricLine => ({
+  startMs: 0, durationMs: 1000, text, words: Array.from({ length: words }, () => ({ startMs: 0, durationMs: 1, text: 'x' })),
+})
+const song = (id: string) => ({ id, title: id, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '' }) as TrackInfo
+
+const plain = [line('one'), line('two')]
+const native = [line('one', 2), line('two', 2)]
+const timed = [line('one', 3), line('two', 3)]
+
+function setup() {
+  const player = shallowReactive({
+    currentTrack: song('a') as TrackInfo | null,
+    hasPlaybackSession: true,
+    isLoadingAudio: false,
+    loadedPlaybackTrackKey: 'key:a' as string | null,
+    generation: 1,
+    loadedPlaybackGeneration: () => player.generation,
+  })
+  const settings = reactive({ lyricWordAlignmentEnabled: true })
+  const lyrics = shallowReactive({
+    sourceLines: plain, inUse: true, loading: false,
+    applyWordTimes: vi.fn<(source: LyricLine[], lines: LyricLine[] | null) => void>(),
+  })
+  const offsets = reactive({
+    user: 0, getUserOffsetMs: (_track: TrackInfo) => offsets.user, effectiveOffsetMs: () => 250 + offsets.user,
+  })
+  const models = reactive({ installed: true, isInstalled: () => models.installed, refresh: vi.fn() })
+  Object.assign(mocks.stubs, { player, settings, lyrics, offsets, models })
+  return { player, settings, lyrics, offsets, models }
+}
+
+let pinia: Pinia
+const runs: Array<{ request: Request, report: (progress: AlignProgress) => void, finish: (outcome: AlignOutcome) => void }> = []
+const count = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).length
+const settle = () => vi.advanceTimersByTimeAsync(300)
+const aligned: AlignOutcome = { status: 'aligned', lines: timed, trustedLines: 2, totalLines: 2 }
+
+describe('word alignment store', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    pinia = createPinia()
+    setActivePinia(pinia)
+    runs.length = 0
+    mocks.invoke.mockReset()
+    mocks.invoke.mockImplementation((command: string, args: { request: Request, onProgress: { onmessage: (value: AlignProgress) => void } }) =>
+      command === 'align_lyrics'
+        ? new Promise(finish => { runs.push({ request: args.request, report: args.onProgress.onmessage, finish }) })
+        : Promise.resolve())
+  })
+  afterEach(() => {
+    disposePinia(pinia)
+    vi.useRealTimers()
+  })
+
+  it('listens once the song is loaded and shows the result over the lyrics', async () => {
+    const { player, lyrics } = setup()
+    player.isLoadingAudio = true
+    const store = useWordAlignmentStore()
+    await settle()
+    expect(runs).toHaveLength(0)
+    player.isLoadingAudio = false
+    await settle()
+    expect(runs[0].request).toMatchObject({ generation: 1, lyricOffsetMs: 250, recalibrate: false })
+
+    runs[0].report({ stage: 'waitingForAudio' })
+    expect(store.state).toEqual({ kind: 'waiting' })
+    runs[0].report({ stage: 'listening', progress: 0.5 })
+    expect(store.state).toEqual({ kind: 'listening', progress: 0.5 })
+    runs[0].finish(aligned)
+    await flushPromises()
+    expect(lyrics.applyWordTimes).toHaveBeenCalledWith(plain, timed)
+    expect(store.state).toEqual({ kind: 'aligned', trustedLines: 2, totalLines: 2, recalibrated: false })
+    expect(count('stop_lyric_alignment')).toBe(0)
+  })
+
+  it('does nothing without a model, a visible lyric view, a session or lyrics', async () => {
+    const { player, settings, lyrics, models } = setup()
+    models.installed = false
+    useWordAlignmentStore()
+    await settle()
+    models.installed = true
+    lyrics.inUse = false
+    await settle()
+    lyrics.inUse = true
+    lyrics.sourceLines = []
+    await settle()
+    lyrics.sourceLines = plain
+    // 删掉正在播放的歌：选中了下一首，引擎里还是原来那首
+    player.currentTrack = song('b')
+    await settle()
+    player.currentTrack = song('a')
+    settings.lyricWordAlignmentEnabled = false
+    await settle()
+    expect(runs).toHaveLength(0)
+  })
+
+  it('stops when the song changes and drops the late answer', async () => {
+    const { player, lyrics } = setup()
+    const store = useWordAlignmentStore()
+    await settle()
+    player.isLoadingAudio = true
+    await flushPromises()
+    expect(count('stop_lyric_alignment')).toBe(1)
+    runs[0].report({ stage: 'listening', progress: 0.9 })
+    runs[0].finish(aligned)
+    await flushPromises()
+    expect(lyrics.applyWordTimes).not.toHaveBeenCalled()
+    expect(store.state).toEqual({ kind: 'idle' })
+  })
+
+  it('starts once when songs are skipped quickly', async () => {
+    const { lyrics } = setup()
+    useWordAlignmentStore()
+    for (let index = 0; index < 5; index++) {
+      lyrics.sourceLines = [line(`${index}`)]
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await settle()
+    expect(runs).toHaveLength(1)
+    expect(runs[0].request.lines[0].text).toBe('4')
+  })
+
+  it('recalibrates lyrics that have their own word times and puts them back', async () => {
+    const { lyrics } = setup()
+    lyrics.sourceLines = native
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].finish({ status: 'nativeTimes' })
+    await flushPromises()
+    expect(store.state).toEqual({ kind: 'nativeTimes' })
+
+    store.recalibrate()
+    expect(runs[1].request.recalibrate).toBe(true)
+    runs[1].finish(aligned)
+    await flushPromises()
+    expect(store.state).toMatchObject({ kind: 'aligned', recalibrated: true })
+
+    store.restore()
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(native, null)
+    expect(count('restore_lyric_times')).toBe(1)
+    expect(store.state).toEqual({ kind: 'nativeTimes' })
+  })
+
+  it('drops the stored result when the offset changes over the original lyrics', async () => {
+    const { player, offsets } = setup()
+    useWordAlignmentStore()
+    await settle()
+    offsets.user = 500
+    await flushPromises()
+    expect(count('forget_lyric_alignment')).toBe(1)
+    // 正在听的那次用的是旧偏移，重来
+    expect(runs).toHaveLength(2)
+    expect(runs[1].request.lyricOffsetMs).toBe(750)
+
+    // 已经换上对齐结果：偏移是在它上面整体移动
+    runs[1].finish(aligned)
+    await flushPromises()
+    offsets.user = 0
+    await flushPromises()
+    expect(count('forget_lyric_alignment')).toBe(1)
+
+    // 换歌带来的偏移变化不算调整
+    offsets.user = 100
+    player.currentTrack = song('b')
+    await flushPromises()
+    expect(count('forget_lyric_alignment')).toBe(1)
+  })
+
+  it('takes the word times off when turned off', async () => {
+    const { settings, lyrics } = setup()
+    useWordAlignmentStore()
+    await settle()
+    runs[0].finish(aligned)
+    await flushPromises()
+    settings.lyricWordAlignmentEnabled = false
+    await flushPromises()
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(plain, null)
+  })
+
+  it('reports a failed call and asks again whether the model is there', async () => {
+    const { models, lyrics } = setup()
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].finish({ status: 'notInstalled' })
+    await flushPromises()
+    expect(models.refresh).toHaveBeenCalled()
+    mocks.invoke.mockRejectedValueOnce(new Error('ipc'))
+    lyrics.sourceLines = [line('three')]
+    await settle()
+    expect(store.state).toEqual({ kind: 'modelFailed' })
+  })
+})

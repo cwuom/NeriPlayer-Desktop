@@ -2,6 +2,7 @@
 // 让界面能在浏览器里完整渲染，便于做 UI 调整和多尺寸检查。生产构建不会引入本文件。
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { sampleCover } from './previewCovers'
+import { respondNeural } from './previewNeural'
 import { respondPlayer } from './previewPlayer'
 
 const SAMPLE_TITLES = [
@@ -241,6 +242,8 @@ function heartbeatSongs(args?: Record<string, unknown>) {
 function respond(cmd: string, args?: Record<string, unknown>): unknown {
   const player = respondPlayer(cmd, args)
   if (player !== undefined) return player
+  const neural = respondNeural(cmd, args)
+  if (neural !== undefined) return neural
   switch (cmd) {
     case 'check_auth_status':
       return previewAuthStatus()

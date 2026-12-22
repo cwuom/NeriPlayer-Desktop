@@ -42,6 +42,7 @@ import {
 } from '@/stores/settings'
 import SettingReveal from './content/SettingReveal.vue'
 import FontFamilyControl from './FontFamilyControl.vue'
+import WordAlignmentSetting from './neural/WordAlignmentSetting.vue'
 import { CUSTOM_FONT, lyricOffsetSettings, type LyricsSettings } from './useLyricsSettings'
 import type { SettingsSectionId } from './useSettingsSections'
 
@@ -163,6 +164,8 @@ const {
     </div>
     <label class="m3-switch"><input type="checkbox" v-model="preferWordTimedLyrics" /><span class="track"><span class="thumb"><span v-if="preferWordTimedLyrics" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
   </div>
+
+  <WordAlignmentSetting />
 
   <BiliSubtitleSettings variant="settings" :show-offset="false" />
 

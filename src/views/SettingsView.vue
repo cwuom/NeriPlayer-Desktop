@@ -42,6 +42,7 @@ import PlayHistorySyncSettings from '@/components/settings/accounts/PlayHistoryS
 import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
+import KaraokeSetting from '@/components/settings/neural/KaraokeSetting.vue'
 import SettingsSidebar from '@/components/settings/SettingsSidebar.vue'
 import LyricsSettingsPanels from '@/components/settings/LyricsSettingsPanels.vue'
 import SettingsDialogs from '@/components/settings/SettingsDialogs.vue'
@@ -926,6 +927,7 @@ for (const dialog of [
               </div>
               <label class="m3-switch"><input type="checkbox" v-model="multichannelDrc" /><span class="track"><span class="thumb"><span v-if="multichannelDrc" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
             </div>
+            <KaraokeSetting />
           </div>
 
           <!-- 音效 -->
