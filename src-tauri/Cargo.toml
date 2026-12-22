@@ -30,6 +30,7 @@ neri-listentogether = { path = "crates/neri-listentogether" }
 neri-lanltw = { path = "crates/neri-lanltw" }
 neri-dnssd = { path = "crates/neri-dnssd" }
 neri-update = { path = "crates/neri-update", default-features = false }
+neri-neural = { path = "crates/neri-neural" }
 
 # 第三方依赖：版本集中声明，成员 crate 只引用需要的部分
 tauri = "2"
@@ -105,7 +106,8 @@ tauri-plugin-single-instance = "2"
 auto-launch = "0.6"
 # macOS 取当前用户 uid，向 launchd 查登录项是否被系统禁用
 libc = "0.2"
-# Linux 建托盘前探测 AppIndicator 库能否打开；与 libappindicator-sys 用同一版本，加载方式完全一致
+# Linux 建托盘前探测 AppIndicator 库能否打开；与 libappindicator-sys 用同一版本，加载方式完全一致。
+# 设备端推理的运行库也用它按需加载
 libloading = "0.7"
 # Linux 监听 WebKitGTK web 进程退出；必须与 tauri（wry）用的 webkit2gtk 同版本，拿到的 WebView 类型才对得上
 webkit2gtk = { version = "2", features = ["v2_20"] }
@@ -141,6 +143,7 @@ neri-common.workspace = true
 neri-model.workspace = true
 neri-platform.workspace = true
 neri-playback.workspace = true
+neri-neural.workspace = true
 neri-library.workspace = true
 neri-listentogether.workspace = true
 neri-lanltw.workspace = true
@@ -227,6 +230,10 @@ harness = false
 # 开发版也要能正常听歌、打开大歌单：重采样、输出、读库和 JSON 解析不优化会慢几十倍，
 # 解码线程占满一个核心、声音断续
 [profile.dev.package.neri-playback]
+opt-level = 3
+
+# 人声分离的混音在音频回调里逐帧跑，歌词对齐要处理整首歌
+[profile.dev.package.neri-neural]
 opt-level = 3
 
 [profile.dev.package.neri-library]
