@@ -334,6 +334,31 @@ describe('likedSongs store', () => {
       expect(liked.isTrackLiked(biliPart(200))).toBe(false)
     })
 
+    it('does not bring back a song that was unliked before the reply to its like', async () => {
+      let rows: Array<Record<string, unknown>> = []
+      const liked = await withFavorites([])
+      router.set('get_playlist_tracks', () => rows.map(row => ({ ...row })))
+      await liked.start()
+      const reply = deferred<unknown>()
+      router.on('add_to_playlist', () => {
+        rows = [storedRow('bilibili:170001:200', { album: 'Bilibili|200|BV1abc', playlist_key: 'p200' })]
+        mocks.listeners.get('playlists-changed')!()
+        return reply.promise
+      })
+      router.set('remove_from_playlist', () => {
+        rows = []
+        mocks.listeners.get('playlists-changed')!()
+      })
+
+      await toggle(liked, biliPart(200))
+      await toggle(liked, biliPart(200))
+      expect(liked.isTrackLiked(biliPart(200))).toBe(false)
+      reply.resolve(undefined)
+      await flushPromises(60)
+
+      expect(liked.isTrackLiked(biliPart(200))).toBe(false)
+    })
+
     it('decides from the latest read when a change arrived during the previous one', async () => {
       const liked = await withFavorites([])
       await liked.start()

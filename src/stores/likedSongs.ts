@@ -118,7 +118,8 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     return queuedLoad
   }
 
-  /** 一直在听变化通知，并且最后一次通知之后读过，就不用再读 */
+  /** 一直在听变化通知，并且最后一次通知之后读过，就不用再读。
+   *  红心显示的也是这份内容，点下去是收藏还是取消，要和用户看到的一致 */
   const isCurrent = () => !!unlistenPlaylistsChanged && loadedChanges === changes
 
   async function ensureLikedPlaylist() {
@@ -177,12 +178,13 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
         const playlistId = await ensureLikedPlaylist()
         const before = changes
         await invoke('add_to_playlist', { playlistId, track: toBackendTrack(track) })
-        // 先亮起红心；分 P 的歌单键由后端生成，要重读才有。变化通知已经引发重读时等它就行，
-        // 重读甚至可能比写入的回执更早完成，这时列表里已经是带键的那条，不能再叠一条没有键的
-        if (!findLikedTrack(track, false, identity?.video, cid)) {
+        // 变化通知引发的重读已经读完，列表就是最新的：回执晚到也不能再往里加，
+        // 否则会多出一条没有歌单键的，或者把这期间已经取消的收藏又点亮
+        if (changes === before || loadedChanges !== changes) {
+          // 先亮起红心；分 P 的歌单键由后端生成，要重读才有
           likedTracks.value = [{ ...track, playlistKey: undefined }, ...likedTracks.value]
+          await (changes === before ? reloadAfterChange() : queuedLoad ?? loadPromise ?? loadLikedPlaylist())
         }
-        await (changes === before ? reloadAfterChange() : queuedLoad ?? loadPromise)
       } else if (likedPlaylistId.value !== null) {
         const trackId = existing.playlistKey || (!isBiliVideoSkipTrack(existing) ? existing.id : '')
         if (!trackId) return false
