@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { readSidebarCollapsed, writeSidebarCollapsed } from '@/modules/layout/sidebar'
+import {
+  clampSidebarWidth, readSidebarCollapsed, readSidebarWidth, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+  writeSidebarCollapsed, writeSidebarWidth,
+} from '@/modules/layout/sidebar'
 
 function memory() {
   const values = new Map<string, string>()
@@ -29,5 +32,23 @@ describe('sidebar collapse preference', () => {
     }
     expect(readSidebarCollapsed(broken)).toBe(false)
     expect(() => writeSidebarCollapsed(true, broken)).not.toThrow()
+  })
+})
+
+describe('sidebar width preference', () => {
+  it('round-trips a dragged width and keeps it inside the usable range', () => {
+    const storage = memory()
+    expect(readSidebarWidth(storage)).toBe(SIDEBAR_DEFAULT_WIDTH)
+    writeSidebarWidth(260.4, storage)
+    expect(readSidebarWidth(storage)).toBe(260)
+    writeSidebarWidth(9999, storage)
+    expect(readSidebarWidth(storage)).toBe(SIDEBAR_MAX_WIDTH)
+    expect(clampSidebarWidth(10)).toBe(SIDEBAR_MIN_WIDTH)
+  })
+
+  it('falls back to the default for damaged or unavailable storage', () => {
+    expect(readSidebarWidth({ getItem: () => 'wide' })).toBe(SIDEBAR_DEFAULT_WIDTH)
+    expect(readSidebarWidth({ getItem: () => { throw new Error('denied') } })).toBe(SIDEBAR_DEFAULT_WIDTH)
+    expect(() => writeSidebarWidth(200, { setItem: () => { throw new Error('denied') } })).not.toThrow()
   })
 })

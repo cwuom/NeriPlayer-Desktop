@@ -203,3 +203,14 @@ export function buildYoutubeHomeSections(shelves: HomeFeedShelf[]): YoutubeHomeS
   })
   return sections
 }
+
+const cardKind = (card: YoutubeHomeCard): YoutubeHomeItemKind => card.cardType ?? 'playlist'
+
+/** 去掉用户不看的内容类型，货架因此空了就整个不显示（对齐 Android InternationalHomeLayout.visibleFeedKinds） */
+export function filterYoutubeHomeKinds(sections: YoutubeHomeSection[], visibleKinds: readonly string[]): YoutubeHomeSection[] {
+  return sections.flatMap((section) => {
+    if (section.kind === 'songs') return visibleKinds.includes('track') ? [section] : []
+    const playlists = section.playlists.filter(card => visibleKinds.includes(cardKind(card)))
+    return playlists.length ? [{ ...section, playlists }] : []
+  })
+}

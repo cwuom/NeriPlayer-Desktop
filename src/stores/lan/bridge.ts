@@ -175,9 +175,9 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
         if (lanTrack) ctx.editQueue({ type: 'INSERT', placement: 'next', tracks: [lanTrack] })
       })
     },
-    addEnd(track) {
+    addEnd(track, stillWanted = () => true) {
       const current = session
-      void lanTrackFor(track, () => current === session).then(lanTrack => {
+      void lanTrackFor(track, () => current === session && stillWanted()).then(lanTrack => {
         if (lanTrack) ctx.editQueue({ type: 'INSERT', placement: 'end', tracks: [lanTrack] })
       })
     },

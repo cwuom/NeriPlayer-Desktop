@@ -11,8 +11,9 @@ export interface LocalQueueActions {
   previous(commandSource?: PlaybackCommandSource): Promise<void>
   addToQueueNext(track: TrackInfo): void
   addToQueueEnd(track: TrackInfo): void
-  playAll(tracks: TrackInfo[], requestedTrackId?: string, requestedPlaylistKey?: string, localPlaylistId?: string): void
-  shufflePlay(tracks: TrackInfo[], localPlaylistId?: string): void
+  /** 返回 false 表示没有开播、队列没动；房间接管时只表示请求已经交出去 */
+  playAll(tracks: TrackInfo[], requestedTrackId?: string, requestedPlaylistKey?: string, localPlaylistId?: string): boolean
+  shufflePlay(tracks: TrackInfo[], localPlaylistId?: string): boolean
   playQueueItem(index: number, commandSource?: PlaybackCommandSource): Promise<void>
   moveQueueItem(fromIndex: number, toIndex: number, expectedQueue?: readonly TrackInfo[]): boolean
   removeFromQueue(index: number): void
@@ -73,11 +74,19 @@ export function createLanRouting(local: LocalQueueActions, modes: ModeState) {
     previous: (...args: Parameters<LocalQueueActions['previous']>) =>
       route(lan => settled(() => lan.previous()), () => local.previous(...args)),
     addToQueueNext: (track: TrackInfo) => route(lan => lan.addNext(track), () => local.addToQueueNext(track)),
-    addToQueueEnd: (track: TrackInfo) => route(lan => lan.addEnd(track), () => local.addToQueueEnd(track)),
-    playAll: (...args: Parameters<LocalQueueActions['playAll']>) =>
-      route(lan => lan.playQueue(args[0], playAllIndex(args[0], args[1], args[2])), () => local.playAll(...args)),
-    shufflePlay: (...args: Parameters<LocalQueueActions['shufflePlay']>) =>
-      route(lan => { if (args[0].length) lan.playQueue(shuffled(args[0]), 0) }, () => local.shufflePlay(...args)),
+    addToQueueEnd: (...args: Parameters<LanTakeoverHandlers['addEnd']>) =>
+      route(lan => lan.addEnd(...args), () => local.addToQueueEnd(args[0])),
+    playAll: (...args: Parameters<LocalQueueActions['playAll']>) => route(
+      lan => { lan.playQueue(args[0], playAllIndex(args[0], args[1], args[2])); return true },
+      () => local.playAll(...args),
+    ),
+    shufflePlay: (...args: Parameters<LocalQueueActions['shufflePlay']>) => route(
+      lan => {
+        if (args[0].length) lan.playQueue(shuffled(args[0]), 0)
+        return args[0].length > 0
+      },
+      () => local.shufflePlay(...args),
+    ),
     playQueueItem: (...args: Parameters<LocalQueueActions['playQueueItem']>) =>
       route(lan => settled(() => lan.playQueueItem(args[0])), () => local.playQueueItem(...args)),
     moveQueueItem: (...args: Parameters<LocalQueueActions['moveQueueItem']>) =>

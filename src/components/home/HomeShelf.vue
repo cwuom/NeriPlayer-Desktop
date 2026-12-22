@@ -1,154 +1,108 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onUpdated, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { shelfEdges, watchShelfRow } from '@/modules/layout/shelfEdges'
+import { useScrollRow } from '@/composables/useScrollRow'
+import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 
-// 首页横向货架：标题行 + 可横向滚动的卡片行。桌面端悬停时显示左右翻页按钮，
-// 滚轮的纵向增量在可横向滚动时也转成横向，宽窄屏都保持同一套卡片尺寸，不再因列数变化丢内容
+// 首页横向货架：标题行 + 可横向滚动的卡片行。宽窄屏都保持同一套卡片尺寸，不会因列数变化丢内容；
+// 翻页按钮只在装不下时出现，键盘用左右方向键在卡片之间移动
 defineProps<{
   title: string
-  icon?: string
   /** 「查看全部」按钮文案；为空时不显示 */
   moreLabel?: string
-  /** 卡片宽度：cover（方形封面卡）或 wide（横向小卡） */
-  variant?: 'cover' | 'wide'
+  /** 还没有内容、正在加载时显示占位卡片 */
+  loading?: boolean
+  errorText?: string
 }>()
 
-const emit = defineEmits<{ more: [] }>()
+const emit = defineEmits<{ more: []; retry: [] }>()
+const PLACEHOLDERS = 8
 const { t } = useI18n()
 const rowRef = ref<HTMLElement | null>(null)
-const canPrev = ref(false)
-const canNext = ref(false)
-let stopWatching: (() => void) | null = null
-
-function updateEdges() {
-  const row = rowRef.value
-  if (!row) return
-  const edges = shelfEdges(row)
-  canPrev.value = edges.canPrev
-  canNext.value = edges.canNext
-}
-
-function page(direction: 1 | -1) {
-  const row = rowRef.value
-  if (!row) return
-  row.scrollBy({ left: direction * row.clientWidth * 0.85, behavior: 'smooth' })
-}
-
-onMounted(() => {
-  void nextTick(updateEdges)
-  // 行尺寸变化和卡片增删都要重算：后者只改 scrollWidth，ResizeObserver 不会触发
-  if (rowRef.value) stopWatching = watchShelfRow(rowRef.value, updateEdges)
-})
-onBeforeUnmount(() => stopWatching?.())
+const { canPrev, canNext, updateEdges, page } = useScrollRow(rowRef)
+// 卡片从插槽进来，换了一批时只有这里知道
+onUpdated(() => ensureRovingTabStop(rowRef.value))
 </script>
 
 <template>
-  <section class="home-shelf" :class="`home-shelf--${variant ?? 'cover'}`">
+  <section class="home-shelf" :aria-label="title">
     <header class="shelf-header">
-      <h2 class="shelf-title">
-        <slot name="icon"><span v-if="icon" class="material-symbols-rounded shelf-icon" aria-hidden="true">{{ icon }}</span></slot>
-        <span>{{ title }}</span>
-      </h2>
-      <div class="shelf-actions">
-        <button v-if="moreLabel" type="button" class="shelf-more" @click="emit('more')">{{ moreLabel }}</button>
-        <button type="button" class="shelf-nav" :disabled="!canPrev" :aria-label="t('home.previous_page')" @click="page(-1)">
-          <span class="material-symbols-rounded">chevron_left</span>
-        </button>
-        <button type="button" class="shelf-nav" :disabled="!canNext" :aria-label="t('home.next_page')" @click="page(1)">
-          <span class="material-symbols-rounded">chevron_right</span>
-        </button>
-      </div>
+      <h2 class="shelf-title">{{ title }}</h2>
+      <button v-if="moreLabel" type="button" class="shelf-more" @click="emit('more')">
+        {{ moreLabel }}<span class="material-symbols-rounded" aria-hidden="true">chevron_right</span>
+      </button>
+      <Transition name="shelf-nav">
+        <div v-if="canPrev || canNext" class="shelf-nav">
+          <button type="button" :disabled="!canPrev" :aria-label="t('home.previous_page')" @click="page(-1)">
+            <span class="material-symbols-rounded">chevron_left</span>
+          </button>
+          <button type="button" :disabled="!canNext" :aria-label="t('home.next_page')" @click="page(1)">
+            <span class="material-symbols-rounded">chevron_right</span>
+          </button>
+        </div>
+      </Transition>
     </header>
-    <div ref="rowRef" class="shelf-row" @scroll.passive="updateEdges">
+    <div v-if="errorText" class="shelf-error" role="status">
+      <span>{{ errorText }}</span>
+      <button type="button" class="home-action" @click="emit('retry')">{{ t('player.retry') }}</button>
+    </div>
+    <div v-show="loading" class="shelf-row shelf-loading" role="status" :aria-label="t('player.loading')">
+      <span v-for="index in PLACEHOLDERS" :key="index" :style="{ '--card': index }" />
+    </div>
+    <div
+      v-show="!loading"
+      ref="rowRef"
+      class="shelf-row"
+      :class="{ 'fade-start': canPrev, 'fade-end': canNext }"
+      @scroll.passive="updateEdges"
+      @focusin="syncRovingTabStop"
+      @keydown="moveRovingFocus($event, { axis: 'horizontal' })"
+    >
       <slot />
     </div>
   </section>
 </template>
 
 <style scoped lang="scss">
-.home-shelf {
-  margin-bottom: 36px;
-  --shelf-item-width: clamp(148px, 15cqi, 196px);
+@use './homeSection.scss' as section;
 
-  &--wide { --shelf-item-width: clamp(240px, 26cqi, 320px); }
-}
+.shelf-header { @include section.header; }
+.shelf-title { @include section.title; }
+.shelf-more { @include section.more; }
+.shelf-nav { @include section.pager; }
 
-.shelf-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
+.shelf-nav-enter-active, .shelf-nav-leave-active { transition: opacity 160ms var(--ease-standard); }
+.shelf-nav-enter-from, .shelf-nav-leave-to { opacity: 0; }
 
-.shelf-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: calc(19px * var(--text-scale));
-  font-weight: 700;
-  letter-spacing: var(--tracking-title);
-  color: var(--md-on-surface);
+.shelf-error { @include section.failure; }
+.home-action { @include section.action; }
 
-  > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-}
-
-.shelf-icon {
-  font-size: 20px;
-  color: var(--md-on-surface-variant);
-}
-
-.shelf-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.shelf-more {
-  height: 30px;
-  padding: 0 12px;
-  margin-right: 4px;
-  border-radius: var(--radius-full);
-  font-size: var(--fs-13);
-  font-weight: 600;
-  color: var(--md-on-surface-variant);
-  transition: background var(--duration-short), color var(--duration-short);
-
-  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
-}
-
-.shelf-nav {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-full);
-  color: var(--md-on-surface-variant);
-  background: var(--md-surface-container-low);
-  box-shadow: var(--shadow-1);
-  transition: background var(--duration-short), color var(--duration-short), opacity var(--duration-short);
-
-  .material-symbols-rounded { font-size: 20px; }
-  &:hover:not(:disabled) { background: var(--md-surface-container-high); color: var(--md-on-surface); }
-  &:disabled { opacity: 0.35; cursor: default; box-shadow: none; }
+.shelf-loading {
+  overflow: hidden;
+  span {
+    aspect-ratio: 1;
+    margin-bottom: 40px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--md-on-surface) 7%, transparent);
+    opacity: calc(1.05 - var(--card) * 0.12);
+  }
 }
 
 .shelf-row {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: var(--shelf-item-width);
-  gap: 18px;
+  grid-auto-columns: clamp(140px, 14cqi, 184px);
+  gap: 20px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
-  scroll-padding-inline: 2px;
-  /* 卡片悬停上浮和阴影需要留出空间，不被滚动容器裁掉 */
-  padding: 4px 2px 10px;
-  margin: -4px -2px -10px;
+  scroll-padding-inline: 24px;
+  /* 封面悬停时会上浮并投下阴影，四周留出位置，不被滚动容器裁掉 */
+  padding: 10px 24px 34px;
+  margin: -10px -24px -34px;
   scrollbar-width: none;
+
+  @include section.edge-fade;
 
   &::-webkit-scrollbar { display: none; }
   > :deep(*) { scroll-snap-align: start; }

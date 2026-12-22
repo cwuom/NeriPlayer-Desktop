@@ -64,8 +64,9 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     return Number.isFinite(id) ? id : null
   }
 
+  /** 只用来判断收没收藏，不带歌词：几百首歌的歌词有好几 MB，每次歌单变化都会重读 */
   async function readLikedTracks(id: number) {
-    const tracks = await invoke<Array<{ id: string; album: string; source?: string; sync_payload?: TrackInfo['syncPayload']; playlist_key?: string }>>('get_playlist_tracks', { id })
+    const tracks = await invoke<Array<{ id: string; album: string; source?: string; sync_payload?: TrackInfo['syncPayload']; playlist_key?: string }>>('get_playlist_tracks', { id, withoutLyrics: true })
     likedTracks.value = tracks.map(track => ({
       id: track.id, album: track.album, source: track.source,
       syncPayload: track.sync_payload, playlistKey: track.playlist_key,

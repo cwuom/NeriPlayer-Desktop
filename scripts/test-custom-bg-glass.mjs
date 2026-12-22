@@ -1,7 +1,7 @@
 // 回归：自定义背景图模式下的玻璃效果
 // 1. 切页不能做整页透明度过渡：祖先 opacity < 1 会让玻璃在过渡期间采不到背景图，结束时才闪现
 // 2. 吸顶栏停在顶部时透明，正文滚到下面才淡入玻璃（data-scrolled 由 scrolledState 维护）
-// 3. 音量浮层等半透明浮层始终带玻璃；首页、统计页、侧栏高亮纳入进阶模糊
+// 3. 首页、统计页、侧栏高亮纳入进阶模糊
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -47,12 +47,10 @@ for (const scrolled of [
 assert.equal(declarations(exact('html.has-custom-bg #app'))['--topbar-blur'], 'var(--glass-blur, 36px)')
 assert.match(declarations(exact('#app :is(.content, .detail-view)::-webkit-scrollbar-track'))['margin-top'], /--titlebar-height/)
 
-assert.match(declarations(exact('html.has-custom-bg #app .mp-volume-popover'))['backdrop-filter'] ?? '', /blur\(/, 'volume popover keeps glass without enhanced blur')
-
 const enhanced = rulesMatching(selector => selector.startsWith('html.has-custom-bg.enhanced-blur #app :is('))
 assert.equal(enhanced.length, 1)
 for (const target of [
-  '.quick-tile', '.nav-item.active', '.nav-item:hover', '.stats-card', '.stats-hero', '.spotlight', '.tracks-panel',
+  '.home-card-panel', '.header-action:hover', '.side-nav .glide-pill', '.stats-card', '.stats-hero', '.spotlight', '.tracks-panel',
   // 探索页、音乐库、详情页顶栏里的半透明控件也要有玻璃
   '.platform-tabs', '.kind-chip', '.search-bar', '.tab-bar', '.tab-search', '.local-category-chip', '.playlist-item:hover',
   '.back-btn', '.header-search', '.segmented', '.custom-select-trigger',

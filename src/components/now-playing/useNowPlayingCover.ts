@@ -29,6 +29,17 @@ function createDefaultExtractedColors(): ShaderColors {
 
 const PALETTE_COVER_DECODE_SIZE = 320
 
+// 取色要解码封面再排序十万个像素，而播放页每次打开都会重新挂载；
+// 记住最近几张的结果，同一首歌再打开时直接用，背景也不会先闪一下默认配色
+const PALETTE_CACHE_SIZE = 8
+const paletteCache = new Map<string, PaletteResult>()
+
+function rememberPalette(url: string, palette: PaletteResult) {
+  paletteCache.delete(url)
+  paletteCache.set(url, palette)
+  if (paletteCache.size > PALETTE_CACHE_SIZE) paletteCache.delete(paletteCache.keys().next().value!)
+}
+
 /** 详情封面的解析、失败重试与取色；背景着色器与 AccentBackdrop 都读这里的调色板 */
 export function useNowPlayingCover() {
   const player = usePlayerStore()
@@ -45,9 +56,21 @@ export function useNowPlayingCover() {
     extractedColors.value = createDefaultExtractedColors()
   }
 
+  function applyPalette(palette: PaletteResult) {
+    paletteResult.value = palette
+    extractedColors.value = palette.shaderColors.map(
+      (c) => [c[0] / 255, c[1] / 255, c[2] / 255, 1]
+    ) as ShaderColors
+  }
+
   // 使用 Android 同尺寸封面采样，避免小图把细节压成单色
   function extractColorsFromCover(url: string): Promise<boolean> {
     const requestToken = ++paletteRequestToken
+    const remembered = paletteCache.get(url)
+    if (remembered) {
+      applyPalette(remembered)
+      return Promise.resolve(true)
+    }
     return new Promise((resolve) => {
       const img = new Image()
       if (!url.startsWith('data:') && !url.startsWith('blob:')) {
@@ -70,10 +93,8 @@ export function useNowPlayingCover() {
           const imageData = ctx.getImageData(0, 0, size, size)
 
           const palette = extractPalette(imageData, 16)
-          paletteResult.value = palette
-          extractedColors.value = palette.shaderColors.map(
-            (c) => [c[0] / 255, c[1] / 255, c[2] / 255, 1]
-          ) as ShaderColors
+          rememberPalette(url, palette)
+          applyPalette(palette)
           resolve(true)
         } catch (error) {
           if (requestToken === paletteRequestToken) resetExtractedPalette()

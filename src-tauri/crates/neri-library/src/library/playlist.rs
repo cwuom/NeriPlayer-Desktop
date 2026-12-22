@@ -633,13 +633,52 @@ fn list_summaries_from(connection: &Connection) -> AppResult<Vec<PlaylistSummary
 
 /// 单个歌单的成员；歌单不存在时返回 None
 pub fn load_playlist_tracks(playlist_id: i64) -> AppResult<Option<Vec<TrackInfo>>> {
-    db::user_db()?.read(|connection| load_playlist_tracks_from(connection, playlist_id))
+    // 占着连接时只把原文读出来，几百首歌的 JSON 放到外面解析，不挡住别的读写
+    db::user_db()?
+        .read(|connection| load_member_payloads(connection, playlist_id))?
+        .map(|payloads| {
+            payloads
+                .iter()
+                .map(|payload| parse_member(payload))
+                .collect()
+        })
+        .transpose()
 }
 
-fn load_playlist_tracks_from(
+/// 给界面的歌单内容：去掉重复成员、补上歌单内的键，直接转成 JSON 文本。
+/// 只用来认歌的地方不需要歌词，去掉后内容小一个数量级
+pub fn playlist_tracks_json(playlist_id: i64, without_lyrics: bool) -> AppResult<(usize, String)> {
+    let stored = load_playlist_tracks(playlist_id)?
+        .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+    let tracks = displayed_tracks(stored, without_lyrics);
+    Ok((tracks.len(), serde_json::to_string(&tracks)?))
+}
+
+fn displayed_tracks(stored: Vec<TrackInfo>, without_lyrics: bool) -> Vec<TrackInfo> {
+    let mut seen = HashSet::new();
+    stored
+        .into_iter()
+        .filter_map(|mut track| {
+            let key = crate::sync::manager::playlist_track_identity_key_pub(&track);
+            if track.id.is_empty() || !seen.insert(key.clone()) {
+                return None;
+            }
+            track.playlist_key = Some(key);
+            if let Some(song) = track.sync_payload.as_mut().filter(|_| without_lyrics) {
+                song.matched_lyric = None;
+                song.matched_translated_lyric = None;
+                song.original_lyric = None;
+                song.original_translated_lyric = None;
+            }
+            Some(track)
+        })
+        .collect()
+}
+
+fn load_member_payloads(
     connection: &Connection,
     playlist_id: i64,
-) -> AppResult<Option<Vec<TrackInfo>>> {
+) -> AppResult<Option<Vec<String>>> {
     let exists = connection
         .query_row(
             "SELECT 1 FROM local_playlist WHERE playlist_id = ?1",
@@ -658,11 +697,7 @@ fn load_playlist_tracks_from(
     let payloads = statement
         .query_map([playlist_id], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    payloads
-        .iter()
-        .map(|payload| parse_member(payload))
-        .collect::<AppResult<_>>()
-        .map(Some)
+    Ok(Some(payloads))
 }
 
 /// 全部歌单成员（按歌单展示顺序拼接），可选按来源过滤
@@ -879,6 +914,31 @@ mod tests {
     }
 
     #[test]
+    fn displayed_tracks_drop_duplicates_and_optionally_lyrics() {
+        let mut liked = track("netease:1", "");
+        liked.sync_payload = Some(crate::sync::models::SyncSong {
+            id: "1".into(),
+            matched_lyric: Some("[00:01]词".into()),
+            original_translated_lyric: Some("[00:01]译".into()),
+            audio_id: Some("BV1".into()),
+            ..Default::default()
+        });
+        let stored = || vec![liked.clone(), liked.clone(), track("", "")];
+
+        let full = displayed_tracks(stored(), false);
+        assert_eq!(full.len(), 1);
+        assert!(full[0].playlist_key.is_some());
+        let song = full[0].sync_payload.as_ref().unwrap();
+        assert_eq!(song.matched_lyric.as_deref(), Some("[00:01]词"));
+
+        let slim = displayed_tracks(stored(), true);
+        assert_eq!(slim[0].playlist_key, full[0].playlist_key);
+        let song = slim[0].sync_payload.as_ref().unwrap();
+        assert!(song.matched_lyric.is_none() && song.original_translated_lyric.is_none());
+        assert_eq!(song.audio_id.as_deref(), Some("BV1"));
+    }
+
+    #[test]
     fn removed_playlists_cascade_their_members() {
         let database = UserDatabase::open_in_memory().unwrap();
         let mut store = PlaylistStore::default();
@@ -932,14 +992,14 @@ mod tests {
         let first = store.playlists[0].id;
         assert_eq!(
             database
-                .read(|connection| load_playlist_tracks_from(connection, first))
+                .read(|connection| load_member_payloads(connection, first))
                 .unwrap()
                 .unwrap()
                 .len(),
             1
         );
         assert!(database
-            .read(|connection| load_playlist_tracks_from(connection, 404))
+            .read(|connection| load_member_payloads(connection, 404))
             .unwrap()
             .is_none());
     }

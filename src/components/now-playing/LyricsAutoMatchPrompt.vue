@@ -82,8 +82,7 @@ function dismiss() {
   padding: 12px 8px 12px 14px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 16px;
-  background: rgba(20, 20, 24, 0.62);
-  backdrop-filter: blur(18px) saturate(1.2);
+  background: var(--np-panel);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
   color: rgba(255, 255, 255, 0.88);
 }

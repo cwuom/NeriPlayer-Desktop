@@ -5,12 +5,12 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   usePlayerStore,
   type TrackInfo,
-  normalizeTrack,
   displayAlbum,
   tracePlaybackUi,
 } from '@/stores/player'
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
 import { useDownloadStore } from '@/stores/download'
+import { useLocalPlaylistsStore } from '@/stores/localPlaylists'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useToastStore } from '@/stores/toast'
 import { useI18n } from 'vue-i18n'
@@ -46,10 +46,15 @@ const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
 const downloadStore = useDownloadStore()
 const toast = useToastStore()
 const { t } = useI18n()
+const localPlaylists = useLocalPlaylistsStore()
+const playlist = computed(() => localPlaylists.playlists.find(item => item.id === String(route.params.id)))
+const playlistName = computed(() => playlist.value
+  ? localPlaylistDisplayName(playlist.value, { favorites: t('library.liked_songs'), localFiles: t('library.local_files') })
+  : '')
+const isFavorites = computed(() => !!playlist.value && isFavoritesPlaylist(playlist.value))
 
 const isLoading = ref(true)
 const error = ref<string | null>(null)
-const playlistName = ref('')
 const searchQuery = ref('')
 const selectionMode = ref(false)
 const selectedIds = ref<Set<string>>(new Set())
@@ -61,7 +66,6 @@ const dragLandingTrackKey = ref<string | null>(null)
 const dragUnderGlassKeys = ref<Set<string>>(new Set())
 const dragGlassActive = ref(false)
 const isPersistingTrackOrder = ref(false)
-const isFavorites = ref(false)
 const neteaseSync = ref<InstanceType<typeof LocalPlaylistNeteaseSync> | null>(null)
 const neteaseSyncBusy = ref(false)
 const dragPointerId = ref<number | null>(null)
@@ -231,50 +235,33 @@ async function loadDetail(options: { silent?: boolean } = {}) {
 
   const loadStarted = performance.now()
   const silent = options.silent === true
+  // 打开时先显示上次的内容；静默刷新时不用，免得刚删掉的歌又冒出来
+  if (!silent) tracks.value = [...localPlaylists.rememberedTracks(id) ?? tracks.value]
   log.info('playlist load begin:', {
     playlistId: id,
     silent,
+    shown: tracks.value.length,
     loadingAudio: player.isLoadingAudio,
     currentTrackId: player.currentTrack?.id || '',
   })
-  // 收藏切换触发的静默刷新不闪 loading，避免列表跳动
-  if (!silent || tracks.value.length === 0) {
-    isLoading.value = true
-  }
+  // 已有内容时原地换新，不闪 loading、列表不跳
+  isLoading.value = tracks.value.length === 0
   error.value = null
 
   try {
-    const listStarted = performance.now()
-    const playlists = await invoke<{ id: string; name: string }[]>('get_home_local_playlists')
-    log.info('playlist list returned:', {
-      playlistId: id,
-      count: playlists.length,
-      elapsedMs: Math.round(performance.now() - listStarted),
-      loadingAudio: player.isLoadingAudio,
-    })
-    const pl = playlists.find(p => p.id === id)
-    isFavorites.value = !!pl && isFavoritesPlaylist(pl)
-    playlistName.value = pl
-      ? localPlaylistDisplayName(pl, { favorites: t('library.liked_songs'), localFiles: t('library.local_files') })
-      : ''
-
-    const tracksStarted = performance.now()
-    const trackList = await invoke<unknown[]>('get_playlist_tracks', { id })
-    log.info('playlist tracks returned:', {
-      playlistId: id,
-      count: trackList.length,
-      elapsedMs: Math.round(performance.now() - tracksStarted),
-      loadingAudio: player.isLoadingAudio,
-    })
-    tracks.value = trackList.map(normalizeTrack)
+    const [trackList] = await Promise.all([
+      localPlaylists.loadTracks(id),
+      localPlaylists.playlists.length > 0 ? undefined : localPlaylists.load(),
+    ])
+    tracks.value = [...trackList]
     // 静默刷新不重复预取，减少 IO；也不算一次打开
     if (!silent) {
       player.prefetchPlaybackTracks(tracks.value)
-      if (pl) {
+      if (playlist.value) {
         recordPlaylistOpen({
           source: 'local',
           id,
-          name: pl.name,
+          name: playlist.value.name,
           coverUrl: tracks.value.find(track => track.coverUrl)?.coverUrl,
           trackCount: tracks.value.length,
         })

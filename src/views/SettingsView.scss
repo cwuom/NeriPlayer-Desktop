@@ -26,7 +26,7 @@
   margin: 0 auto;
 }
 
-:deep(.setting-card.search-highlight) {
+:deep(.search-highlight) {
   animation: settings-search-flash 1.6s var(--ease-standard);
 }
 
@@ -53,7 +53,9 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding-right: 4px;
+  /* 卡片的描边和搜索定位的高亮框画在卡片外沿，四周留出来，否则会被滚动区裁掉 */
+  margin: -4px -4px 0;
+  padding: 4px 4px 32px;
 
   scrollbar-width: none;
   &::-webkit-scrollbar { display: none; }
@@ -290,16 +292,7 @@
 
   .m3-slider { flex: 1 1 120px; width: auto; min-width: 80px; }
 }
-.font-setting-card {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 14px;
-}
-.font-setting-heading {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
+@include primitives.font-card;
 @include primitives.card-text;
 
 /* 整行可点的设置项（自定义代理、DoH）：用按钮保留键盘焦点与读屏语义，外观同普通设置行 */
@@ -521,7 +514,8 @@
   /* 窄屏下整页滚动，内部滚动容器退化为普通块 */
   .settings-content-scroll {
     overflow: visible;
-    padding-right: 0;
+    margin: 0;
+    padding: 0;
   }
 
   .settings-content-header {
@@ -586,9 +580,3 @@
   text-align: center;
   color: var(--md-on-surface);
 }
-
-/* 页面级标题与右侧页头重复，隐藏；页面内的分区由普通 .section-label 承担（对齐 Android 设置分组） */
-.section-label--page { display: none; }
-
-/* 分区标题之间的组不再额外加卡片间距，标题自身的上边距负责分隔 */
-.section-label--page + .settings-section-intro { margin-top: 0; }

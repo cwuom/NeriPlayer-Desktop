@@ -11,6 +11,7 @@ import { normalizeTextScale, TEXT_SCALE_DEFAULT } from '@/modules/settings/textS
 import { BACKGROUND_TINT_DEFAULT, BACKGROUND_TINT_STRENGTH_DEFAULT, clampTintStrength, normalizeBackgroundTint } from '@/utils/theme/cleanScheme'
 import { normalizeInsightSource, type InsightSource } from '@/modules/insight/musicMood'
 import { normalizeLibraryTabOrder, type LibraryTabKey } from '@/modules/library/libraryTabOrder'
+import { defaultHomeLayout, normalizeHomeLayout, type HomeLayout } from '@/modules/home/homeLayout'
 
 const log = createLogger('settings')
 
@@ -45,6 +46,8 @@ export interface AppSettings {
   defaultScreen: string
   /** 媒体库顶部标签的自定义顺序，空数组表示跟随默认顺序（对齐 Android library_tab_order） */
   libraryTabOrder: LibraryTabKey[]
+  /** 首页栏目的顺序与隐藏（对齐 Android home_*_order / home_*_hidden） */
+  homeLayout: HomeLayout
   /** 关闭主窗口时收进托盘继续播放；关掉后关闭即退出 */
   closeToTray: boolean
   lightweightMode: boolean
@@ -249,6 +252,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   locale: detectLocale(),
   defaultScreen: 'home',
   libraryTabOrder: [],
+  homeLayout: defaultHomeLayout(),
   closeToTray: true,
   lightweightMode: false,
   autostartToTray: true,
@@ -379,6 +383,7 @@ const LEGACY_KEYS: Partial<Record<SettingKey, string>> = {
   lyricFontFamily: 'lyric_font_family',
   defaultScreen: 'default_screen',
   libraryTabOrder: 'library_tab_order',
+  homeLayout: 'home_layout',
   showCoverBadge: 'cover_badge',
   showNowPlayingTitle: 'np_title',
   showToolbarDock: 'np_toolbar',
@@ -561,6 +566,7 @@ function normalizeSnapshot(input: unknown): AppSettings {
   if (!['home', 'explore', 'library'].includes(result.defaultScreen)) result.defaultScreen = DEFAULT_SETTINGS.defaultScreen
   // 上面的通用数组分支只收数字数组，这里单独规整；同时换掉与默认值共用的数组引用
   result.libraryTabOrder = normalizeLibraryTabOrder(source.libraryTabOrder)
+  result.homeLayout = normalizeHomeLayout(source.homeLayout)
   if (!['default', 'modified', 'title', 'artist', 'album', 'duration'].includes(result.localLibrarySortBy)) result.localLibrarySortBy = DEFAULT_SETTINGS.localLibrarySortBy
   if (!['zh-CN', 'zh-TW', 'en', 'ja'].includes(result.locale)) result.locale = DEFAULT_SETTINGS.locale
   if (!['off', 'error', 'warn', 'info', 'debug', 'trace'].includes(result.logLevel)) result.logLevel = DEFAULT_SETTINGS.logLevel
@@ -738,6 +744,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const locale = ref(initial.locale)
   const defaultScreen = ref(initial.defaultScreen)
   const libraryTabOrder = ref<LibraryTabKey[]>(initial.libraryTabOrder)
+  const homeLayout = ref<HomeLayout>(initial.homeLayout)
   const closeToTray = ref(initial.closeToTray)
   const lightweightMode = ref(initial.lightweightMode)
   const autostartToTray = ref(initial.autostartToTray)
@@ -860,7 +867,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const globalShortcutsEnabled = ref(initial.globalShortcutsEnabled)
 
   const settingRefs: SettingRefs = {
-    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, defaultScreen, libraryTabOrder, closeToTray, lightweightMode, autostartToTray, showCoverBadge,
+    darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, defaultScreen, libraryTabOrder, homeLayout, closeToTray, lightweightMode, autostartToTray, showCoverBadge,
     showNowPlayingTitle, showToolbarDock, showQualitySwitch, showAudioCodec,
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
@@ -1001,7 +1008,7 @@ export const useSettingsStore = defineStore('settings', () => {
   return {
     isHydrated, hydrate, snapshot, applySnapshot, persistNow, savedSnapshot,
     darkMode, themeColor, uiScale, textScale, backgroundTint, backgroundTintStrength, appFontFamily, lyricFontFamily, locale, coverStyle,
-    defaultScreen, libraryTabOrder, closeToTray, lightweightMode, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
+    defaultScreen, libraryTabOrder, homeLayout, closeToTray, lightweightMode, autostartToTray, showCoverBadge, showNowPlayingTitle, showToolbarDock,
     showQualitySwitch, showAudioCodec, showAudioSpec, lyricFontScale, lyricTranslationScale,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn, fadeInDuration, fadeOutDuration,

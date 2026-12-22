@@ -48,8 +48,18 @@ export function localPlaylistDisplayName(
   return playlist.name
 }
 
-export function isEmptyLocalFilesPlaylist(playlist: { id: number; name: string; track_count: number }): boolean {
+export function isEmptyLocalFilesPlaylist(playlist: PlaylistIdentity & { track_count: number }): boolean {
   return playlist.track_count === 0 && isLocalFilesPlaylist(playlist)
+}
+
+/** 「我喜欢的音乐」置顶，「本地音乐」置底，其余沿用数据库中的自定义顺序；空的本地音乐歌单不显示 */
+export function orderLocalPlaylists<T extends PlaylistIdentity & { track_count: number }>(playlists: readonly T[]): T[] {
+  const shown = playlists.filter(playlist => !isEmptyLocalFilesPlaylist(playlist))
+  return [
+    ...shown.filter(isFavoritesPlaylist),
+    ...shown.filter(playlist => !isSystemPlaylist(playlist)),
+    ...shown.filter(playlist => !isFavoritesPlaylist(playlist) && isLocalFilesPlaylist(playlist)),
+  ]
 }
 
 /** 提交给后端的自定义顺序：系统歌单固定首尾，不参与排序 */

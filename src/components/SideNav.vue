@@ -3,7 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
-import { readSidebarCollapsed, SIDEBAR_AUTO_RAIL_WIDTH, writeSidebarCollapsed } from '@/modules/layout/sidebar'
+import {
+  clampSidebarWidth, readSidebarCollapsed, readSidebarWidth, SIDEBAR_AUTO_RAIL_WIDTH, SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, writeSidebarCollapsed, writeSidebarWidth,
+} from '@/modules/layout/sidebar'
+import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
+import SidebarPlaylists from './sidebar/SidebarPlaylists.vue'
+import GlidePill from './ui/GlidePill.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -38,12 +44,18 @@ const footerItems = computed<NavItem[]>(() => {
 
 // 「我的」分组下的页面同时属于音乐库板块：命中具体子页时只点亮子页，音乐库入口不再重复高亮
 const mineNames = new Set(mineItems.map(item => item.match))
+const playlistCurrent = ref(false)
+const scrollRef = ref<HTMLElement | null>(null)
 function isActive(item: NavItem): boolean {
+  if (playlistCurrent.value) return false
   const name = String(route.name ?? '')
   if (mineNames.has(item.match)) return name === item.match
   if (mineNames.has(name)) return false
   return ((route.meta.section as string) ?? name) === item.match
 }
+
+/** 当前项的底色跟着它走；歌单晚一步加载出来时也要重新对齐 */
+const glideKey = computed(() => `${route.path}|${playlistCurrent.value}`)
 
 const userCollapsed = ref(readSidebarCollapsed())
 const viewportWidth = ref(window.innerWidth)
@@ -64,6 +76,36 @@ function toggleCollapsed() {
   writeSidebarCollapsed(userCollapsed.value)
 }
 
+// 拖动侧栏右边缘调宽度；内容区、播放条都跟着同一个变量走
+const WIDTH_STEP = 12
+const width = ref(readSidebarWidth())
+const resizing = ref(false)
+watchEffect(() => {
+  document.documentElement.style.setProperty('--sidebar-user-width', `${width.value}px`)
+})
+watchEffect(() => {
+  document.documentElement.classList.toggle('sidebar-resizing', resizing.value)
+})
+
+function startResize(event: PointerEvent) {
+  resizing.value = true
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+function resize(event: PointerEvent) {
+  // 侧栏贴着窗口左边，指针的横坐标就是宽度
+  if (resizing.value) width.value = clampSidebarWidth(event.clientX)
+}
+function finishResize() {
+  if (!resizing.value) return
+  resizing.value = false
+  writeSidebarWidth(width.value)
+}
+function setWidth(next: number) {
+  width.value = clampSidebarWidth(next)
+  writeSidebarWidth(width.value)
+}
+onBeforeUnmount(() => { resizing.value = false })
+
 function go(item: NavItem) {
   if (route.path !== item.path) void router.push(item.path)
 }
@@ -71,11 +113,16 @@ function go(item: NavItem) {
 
 <template>
   <nav class="side-nav" :class="{ collapsed }" :aria-label="t('nav.home')">
-    <div class="nav-scroll">
+    <div ref="scrollRef" class="nav-scroll" @focusin="syncRovingTabStop" @keydown="moveRovingFocus($event, { axis: 'vertical' })">
+      <GlidePill />
+      <GlidePill :follow="glideKey" />
       <ul class="nav-group" role="list">
         <li v-for="item in primaryItems" :key="item.path">
           <a
             class="nav-item"
+            data-rove
+            data-glide
+            :data-glide-active="isActive(item) ? '' : undefined"
             :class="{ active: isActive(item) }"
             :href="item.path"
             :title="collapsed ? t(item.key) : undefined"
@@ -88,12 +135,14 @@ function go(item: NavItem) {
         </li>
       </ul>
 
-      <div class="nav-section-title" aria-hidden="true">{{ t('nav.section_mine') }}</div>
       <div class="nav-divider" aria-hidden="true" />
       <ul class="nav-group" role="list">
         <li v-for="item in mineItems" :key="item.path">
           <a
             class="nav-item"
+            data-rove
+            data-glide
+            :data-glide-active="isActive(item) ? '' : undefined"
             :class="{ active: isActive(item) }"
             :href="item.path"
             :title="collapsed ? t(item.key) : undefined"
@@ -105,12 +154,20 @@ function go(item: NavItem) {
           </a>
         </li>
       </ul>
+
+      <div class="nav-divider" aria-hidden="true" />
+      <div v-if="!collapsed" class="nav-section-title">{{ t('nav.section_playlists') }}</div>
+      <SidebarPlaylists v-model:current="playlistCurrent" :collapsed="collapsed" @listed="ensureRovingTabStop(scrollRef)" />
     </div>
 
     <ul class="nav-group nav-footer" role="list">
+      <GlidePill />
+      <GlidePill :follow="glideKey" />
       <li v-for="item in footerItems" :key="item.path">
         <a
           class="nav-item"
+          data-glide
+          :data-glide-active="isActive(item) ? '' : undefined"
           :class="{ active: isActive(item) }"
           :href="item.path"
           :title="collapsed ? t(item.key) : undefined"
@@ -124,6 +181,7 @@ function go(item: NavItem) {
       <li v-if="!autoRail">
         <button
           class="nav-item nav-toggle"
+          data-glide
           type="button"
           :title="t(collapsed ? 'nav.expand_sidebar' : 'nav.collapse_sidebar')"
           :aria-label="t(collapsed ? 'nav.expand_sidebar' : 'nav.collapse_sidebar')"
@@ -135,29 +193,48 @@ function go(item: NavItem) {
         </button>
       </li>
     </ul>
+
+    <div
+      v-if="!collapsed"
+      class="nav-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      tabindex="0"
+      :aria-label="t('nav.resize_sidebar')"
+      :aria-valuenow="width"
+      :aria-valuemin="SIDEBAR_MIN_WIDTH"
+      :aria-valuemax="SIDEBAR_MAX_WIDTH"
+      @pointerdown.prevent="startResize"
+      @pointermove="resize"
+      @pointerup="finishResize"
+      @pointercancel="finishResize"
+      @dblclick="setWidth(SIDEBAR_DEFAULT_WIDTH)"
+      @keydown.left.stop.prevent="setWidth(width - WIDTH_STEP)"
+      @keydown.right.stop.prevent="setWidth(width + WIDTH_STEP)"
+    />
   </nav>
 </template>
 
 <style scoped lang="scss">
 .side-nav {
+  --glide-radius: 12px;
   width: var(--sidebar-width, 228px);
   height: 100%;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
   /* 侧栏从窗口顶边开始，顶栏品牌与窗口按钮叠在它上面 */
-  padding: calc(var(--titlebar-height, 36px) + 10px) 12px 12px;
+  padding: calc(var(--titlebar-height, 36px) + 4px) 10px 10px;
   background: var(--clean-sidebar, var(--md-surface-container));
   border-right: 1px solid var(--hairline);
-  transition: width 260ms var(--ease-emphasized), padding 260ms var(--ease-emphasized);
-  overflow: hidden;
-
-  &.collapsed { padding-left: 10px; padding-right: 10px; }
+  transition: width 260ms var(--ease-emphasized);
 }
 
 .nav-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
+  padding-bottom: 12px;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
@@ -165,40 +242,32 @@ function go(item: NavItem) {
 }
 
 .nav-group {
+  position: relative;
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.nav-footer {
-  padding-top: 10px;
-  border-top: 1px solid var(--hairline);
-}
+.nav-footer { padding-top: 8px; }
 
 .nav-section-title {
-  margin: 18px 12px 6px;
+  margin: 0 12px 6px;
   font-size: var(--fs-11);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--md-on-surface-variant);
+  opacity: 0.8;
   white-space: nowrap;
-  overflow: hidden;
-  transition: opacity 160ms var(--ease-standard);
-
-  .collapsed & { opacity: 0; height: 0; margin: 0; }
 }
 
-/* 折叠后用分隔线代替分组标题，保持分组关系 */
 .nav-divider {
-  display: none;
   height: 1px;
-  margin: 10px 8px;
+  margin: 12px;
   background: var(--hairline);
-
-  .collapsed & { display: block; }
 }
 
+/* 底色由 GlidePill 画，这里只管文字和图标 */
 .nav-item {
   position: relative;
   display: flex;
@@ -207,36 +276,27 @@ function go(item: NavItem) {
   width: 100%;
   height: 38px;
   padding: 0 12px;
-  border-radius: var(--radius-sm);
+  border-radius: 12px;
   color: var(--md-on-surface-variant);
-  font-size: var(--fs-14);
-  font-weight: 500;
+  font-size: calc(13.5px * var(--text-scale));
+  font-weight: 550;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--duration-short) var(--ease-standard),
-              color var(--duration-short) var(--ease-standard),
-              padding 260ms var(--ease-emphasized);
+  transition: color 180ms ease-out;
 
   .collapsed & {
     justify-content: center;
     gap: 0;
+    height: 42px;
     padding: 0;
   }
 
-  &:hover {
-    background: var(--state-hover);
-    color: var(--md-on-surface);
-  }
-
-  &:active { background: var(--state-pressed); }
-
+  &:hover { color: var(--md-on-surface); }
+  &:active .nav-icon { transform: scale(0.86); }
   &.active {
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
-    font-weight: 600;
-
-    .nav-icon { color: var(--md-primary); }
+    color: var(--md-primary);
+    font-weight: 650;
   }
 
   &:focus-visible {
@@ -246,9 +306,11 @@ function go(item: NavItem) {
 }
 
 .nav-icon {
-  font-size: 22px;
+  font-size: 20px;
   flex-shrink: 0;
-  transition: color var(--duration-short) var(--ease-standard);
+  transition: transform 280ms var(--spring-pop);
+
+  .collapsed & { font-size: 23px; }
 }
 
 .nav-label {
@@ -263,6 +325,35 @@ function go(item: NavItem) {
     pointer-events: none;
   }
 }
+
+.nav-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  z-index: 3;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0 2px 0 3px;
+    background: var(--md-primary);
+    opacity: 0;
+    transition: opacity var(--duration-short) var(--ease-standard) 80ms;
+  }
+
+  &:hover::after,
+  &:focus-visible::after { opacity: 0.6; }
+}
+
+/* 拖动时宽度要跟手，不能走展开收起的过渡 */
+:global(html.sidebar-resizing .side-nav),
+:global(html.sidebar-resizing .mini-player) { transition: none; }
+:global(html.sidebar-resizing #app) { cursor: col-resize; }
 
 @media (prefers-reduced-motion: reduce) {
   .side-nav, .nav-item, .nav-label { transition: none; }

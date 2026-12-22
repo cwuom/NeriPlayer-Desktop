@@ -66,6 +66,10 @@ const libraryTabOrder = {}
 new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/library/libraryTabOrder.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText)(libraryTabOrder)
+const homeLayout = {}
+new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/home/homeLayout.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText)(homeLayout)
 const musicMood = {}
 new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/insight/musicMood.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -88,6 +92,7 @@ new Function('require', 'exports', compiled)(name => {
   if (name === '@/modules/settings/textScale') return textScale
   if (name === '@/utils/theme/cleanScheme') return cleanScheme
   if (name === '@/modules/library/libraryTabOrder') return libraryTabOrder
+  if (name === '@/modules/home/homeLayout') return homeLayout
   if (name === '@/modules/insight/musicMood') return musicMood
   throw new Error(`Unexpected settings dependency: ${name}`)
 }, exports)

@@ -242,6 +242,9 @@ impl AndroidTypedSettings {
             }
         }
         self.apply_youtube_content_preferences(settings);
+        settings
+            .home_layout
+            .apply_android(&self.booleans, &self.strings);
     }
 
     /// Android 选「自动」、关掉过滤时直接删键，导入自身备份也是整份替换、缺键回到默认；
@@ -568,9 +571,52 @@ pub(super) fn map_android_sync_preferences(
         })
 }
 
+/// 备份里的偏好怎么落到这台机器上
+pub(super) enum ImportedSettings {
+    /// 桌面端备份带着全部设置，整份换掉
+    Full(Box<AppSettings>),
+    /// Android 备份只有两端含义相同的几项，其余保留桌面现有的
+    Android(AndroidTypedSettings),
+}
+
+/// 算出导入后的设置。`current` 必须在设置写锁内读出：从选文件到输完密码、确认要等很久，
+/// 提前读的那份会把这期间保存的设置（例如首页布局）盖回去
+pub(super) fn apply_imported_settings(
+    current: AppSettings,
+    imported: ImportedSettings,
+    language: Option<&ConfigLanguage>,
+    listen_together: Option<&ConfigListenTogether>,
+) -> AppSettings {
+    let mut settings = match imported {
+        // 缓存目录是本机路径，导入别处的配置不应把缓存指到这台机器上可能不存在的位置
+        ImportedSettings::Full(full) => AppSettings {
+            media_cache_dir: current.media_cache_dir,
+            ..*full
+        },
+        ImportedSettings::Android(android) => {
+            let mut settings = current;
+            android.apply_to(&mut settings);
+            settings
+        }
+    };
+    if let Some(language) = language.filter(|language| !language.code.is_empty()) {
+        settings.locale = language.code.clone();
+    }
+    if let Some(listen_together) = listen_together {
+        if !listen_together.server_url.is_empty() {
+            settings.lt_server_url = listen_together.server_url.clone();
+        }
+        settings.lt_nickname = listen_together.nickname.clone();
+        settings.lt_allow_member_control = listen_together.allow_member_control;
+        settings.lt_auto_pause_on_member_change = listen_together.auto_pause_on_member_change;
+        settings.lt_share_audio_links = listen_together.share_audio_links;
+    }
+    settings
+}
+
 /// 归一化后的待导入配置（PC 与 Android 两种来源共用）
 struct ImportedConfig {
-    settings: AppSettings,
+    settings: ImportedSettings,
     listen_together: Option<ConfigListenTogether>,
     language: Option<ConfigLanguage>,
     auth: Option<ImportedAuth>,
@@ -641,7 +687,7 @@ fn parse_pc_config(root: Value) -> AppResult<ImportedConfig> {
         return Err(AppError::Other("CONFIG_FILE_UNSUPPORTED".into()));
     }
     Ok(ImportedConfig {
-        settings: payload.settings,
+        settings: ImportedSettings::Full(Box::new(payload.settings)),
         listen_together: payload.listen_together,
         language: payload.language,
         auth: payload.auth.map(|state| ImportedAuth {
@@ -665,21 +711,18 @@ fn deserialize_android_config(root: Value) -> AppResult<AndroidConfigFile> {
     Ok(payload)
 }
 
-/// 解析 Android 端导出的配置备份，偏好叠加到桌面当前设置上
-fn parse_android_config(app: &AppHandle, payload: AndroidConfigFile) -> AppResult<ImportedConfig> {
-    let mut settings = store::load_settings(app)?.settings;
-    payload.settings.apply_to(&mut settings);
-
+/// 解析 Android 端导出的配置备份
+fn parse_android_config(payload: AndroidConfigFile) -> ImportedConfig {
     let auth = map_android_auth(&payload);
-    Ok(ImportedConfig {
-        settings,
+    ImportedConfig {
+        settings: ImportedSettings::Android(payload.settings),
         listen_together: map_android_listen_together(payload.listen_together),
         language: map_android_language(payload.language),
         auth,
         github_sync: map_android_github(payload.git_hub_sync),
         webdav_sync: map_android_webdav(payload.web_dav_sync),
         sync_preferences: map_android_sync_preferences(payload.sync_preferences),
-    })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -837,7 +880,7 @@ pub async fn import_config(
                 "platform": "android",
             }));
         }
-        parse_android_config(&app, payload)?
+        parse_android_config(payload)
     } else {
         parse_pc_config(root)?
     };
@@ -859,28 +902,15 @@ pub async fn import_config(
         ))
     })?;
     let imported_listen_together = imported.listen_together;
-    let imported_language = imported.language;
-    let mut settings = imported.settings;
-    if let Some(language) = imported_language
-        .as_ref()
-        .filter(|language| !language.code.is_empty())
-    {
-        settings.locale = language.code.clone();
-    }
-    if let Some(listen_together) = imported_listen_together.as_ref() {
-        if !listen_together.server_url.is_empty() {
-            settings.lt_server_url = listen_together.server_url.clone();
-        }
-        settings.lt_nickname = listen_together.nickname.clone();
-        settings.lt_allow_member_control = listen_together.allow_member_control;
-        settings.lt_auto_pause_on_member_change = listen_together.auto_pause_on_member_change;
-        settings.lt_share_audio_links = listen_together.share_audio_links;
-    }
     let settings = {
         let _write = crate::settings::media_cache::settings_write_lock();
-        // 缓存目录是本机路径，导入别处的配置不应把缓存指到这台机器上可能不存在的位置
-        settings.media_cache_dir = store::load_settings(&app)?.settings.media_cache_dir;
-        store::save_settings(&app, settings)?
+        let merged = apply_imported_settings(
+            store::load_settings(&app)?.settings,
+            imported.settings,
+            imported.language.as_ref(),
+            imported_listen_together.as_ref(),
+        );
+        store::save_settings(&app, merged)?
     };
     state.apply_network_route(crate::commands::settings_cmd::network_route(&settings));
 

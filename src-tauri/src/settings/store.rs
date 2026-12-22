@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 use tauri::AppHandle;
 
+use super::home_layout::{lenient_home_layout, HomeLayout};
 use neri_common::error::{AppError, AppResult};
 use neri_common::fsutil::JsonStore;
 use neri_platform::api::network::{parse_doh_endpoint, ProxyEndpoint};
@@ -100,6 +101,9 @@ pub struct AppSettings {
     /// 媒体库顶部标签的自定义顺序，空数组表示跟随默认顺序（对齐 Android library_tab_order）
     #[serde(deserialize_with = "lenient_string_vec")]
     pub library_tab_order: Vec<String>,
+    /// 首页栏目的顺序与隐藏；栏目有哪些由前端定，这里只负责原样存取
+    #[serde(deserialize_with = "lenient_home_layout")]
+    pub home_layout: HomeLayout,
     /// 关闭主窗口时收进托盘继续播放；关掉后关闭即退出
     pub close_to_tray: bool,
     /// 收进托盘后释放主窗口的 WebView
@@ -430,6 +434,7 @@ impl Default for AppSettings {
             locale: "zh-CN".into(),
             default_screen: "home".into(),
             library_tab_order: Vec::new(),
+            home_layout: HomeLayout::default(),
             close_to_tray: true,
             lightweight_mode: false,
             autostart_to_tray: true,

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use super::models::{
@@ -14,6 +14,16 @@ use neri_common::error::AppResult;
 
 pub(crate) const LEGACY_IMPORT_KEY: &str = "legacy_import.sync_metadata";
 const ARCHIVE_METADATA_KEY: &str = "sync.archive_metadata";
+/// 归档文档里存着全部歌词改动，常有十几 MB；打开歌单、算一次播放只动几 KB 的计数，
+/// 为此整份重写会占住数据库很久。计数先单独放这里，下次整份重写时并回归档文档
+const ARCHIVE_USAGE_KEY: &str = "sync.archive_usage";
+/// 记录打开和播放次数时读写的扩展段
+const USAGE_EXTENSIONS: [&str; 4] = [
+    "playlistUsageStats",
+    "playlistUsageDeletions",
+    "localPlaylistPlaybackStats",
+    "localPlaylistPlaybackBuckets",
+];
 const RECENT_PLAY_HISTORY_KEY: &str = "sync.recent_play_history";
 const WEBDAV_LEASE_TARGETS_KEY: &str = "sync.webdav_finite_lease_targets";
 const LEGACY_METADATA_FILE: &str = "sync-android-metadata.json";
@@ -45,14 +55,65 @@ pub(crate) struct RecentPlayHistory {
     pub recent_play_deletions: Vec<SyncRecentPlayDeletion>,
 }
 
+type Extensions = serde_json::Map<String, serde_json::Value>;
+
 pub fn load_archive_metadata(connection: &Connection) -> AppResult<ArchiveMetadata> {
-    Ok(db::meta::get_document(connection, ARCHIVE_METADATA_KEY)?.unwrap_or_default())
+    let mut metadata: ArchiveMetadata =
+        db::meta::get_document(connection, ARCHIVE_METADATA_KEY)?.unwrap_or_default();
+    if let Some(usage) = db::meta::get_document::<Extensions>(connection, ARCHIVE_USAGE_KEY)? {
+        metadata.extensions.extend(usage);
+    }
+    Ok(metadata)
+}
+
+fn write_archive_metadata(connection: &Connection, metadata: &ArchiveMetadata) -> AppResult<()> {
+    db::meta::set_document(connection, ARCHIVE_METADATA_KEY, metadata)?;
+    db::meta::remove_document(connection, ARCHIVE_USAGE_KEY)
+}
+
+/// 只读打开和播放次数，不解析整份归档文档
+pub fn load_usage_extensions(connection: &Connection) -> AppResult<Extensions> {
+    if let Some(usage) = db::meta::get_document(connection, ARCHIVE_USAGE_KEY)? {
+        return Ok(usage);
+    }
+    let columns = USAGE_EXTENSIONS.map(|name| format!("value_json -> '$.extensions.{name}'"));
+    let sections = connection
+        .query_row(
+            &format!(
+                "SELECT {} FROM sync_metadata WHERE key = ?1",
+                columns.join(", ")
+            ),
+            [ARCHIVE_METADATA_KEY],
+            |row| {
+                (0..USAGE_EXTENSIONS.len())
+                    .map(|index| row.get::<_, Option<String>>(index))
+                    .collect::<Result<Vec<_>, _>>()
+            },
+        )
+        .optional()?
+        .unwrap_or_default();
+    let mut usage = Extensions::new();
+    for (name, section) in USAGE_EXTENSIONS.into_iter().zip(sections) {
+        if let Some(section) = section {
+            usage.insert(name.into(), serde_json::from_str(&section)?);
+        }
+    }
+    Ok(usage)
+}
+
+/// 只改打开和播放次数，归档文档本身不动
+pub fn update_usage_extensions(
+    connection: &Connection,
+    update: impl FnOnce(&mut Extensions),
+) -> AppResult<()> {
+    let mut usage = load_usage_extensions(connection)?;
+    update(&mut usage);
+    db::meta::set_document(connection, ARCHIVE_USAGE_KEY, &usage)
 }
 
 pub(crate) fn save_archive_metadata(connection: &Connection, data: &SyncData) -> AppResult<()> {
-    db::meta::set_document(
+    write_archive_metadata(
         connection,
-        ARCHIVE_METADATA_KEY,
         &ArchiveMetadata {
             extensions: data.extensions.clone(),
             playback_stats: data.playback_stats.clone(),
@@ -65,11 +126,11 @@ pub(crate) fn save_archive_metadata(connection: &Connection, data: &SyncData) ->
 /// 只改扩展段，统计与清空时间原样保留
 pub fn update_archive_extensions(
     connection: &Connection,
-    update: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> AppResult<()>,
+    update: impl FnOnce(&mut Extensions) -> AppResult<()>,
 ) -> AppResult<()> {
     let mut metadata = load_archive_metadata(connection)?;
     update(&mut metadata.extensions)?;
-    db::meta::set_document(connection, ARCHIVE_METADATA_KEY, &metadata)
+    write_archive_metadata(connection, &metadata)
 }
 
 pub(crate) fn load_recent_play_history(connection: &Connection) -> AppResult<RecentPlayHistory> {
@@ -260,6 +321,62 @@ mod tests {
                 assert_eq!(base.len(), 1);
                 assert!(base["1"].contains(&data.playlists[0].songs[0].identity().stable_key()));
                 assert!(load_base_snapshot(connection, "webdav-b")?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn usage_counts_are_kept_beside_the_archive_until_it_is_rewritten() {
+        fn stored(connection: &Connection, key: &str) -> Option<serde_json::Value> {
+            db::meta::get_document(connection, key).unwrap()
+        }
+        let database = UserDatabase::open_in_memory().unwrap();
+        database
+            .write(|transaction| {
+                assert!(load_usage_extensions(transaction)?.is_empty());
+                update_archive_extensions(transaction, |extensions| {
+                    extensions.insert("lyricOverrides".into(), serde_json::json!(["词"]));
+                    extensions.insert(
+                        "playlistUsageStats".into(),
+                        serde_json::json!([{"id": i64::MAX, "openCount": 1}]),
+                    );
+                    Ok(())
+                })
+            })
+            .unwrap();
+        database
+            .write(|transaction| {
+                // 第一次从归档文档里取出来，大整数不能走样
+                let usage = load_usage_extensions(transaction)?;
+                assert_eq!(usage.len(), 1);
+                assert_eq!(usage["playlistUsageStats"][0]["id"], i64::MAX);
+
+                update_usage_extensions(transaction, |usage| {
+                    usage["playlistUsageStats"][0]["openCount"] = 2.into();
+                })?;
+                let archive = stored(transaction, ARCHIVE_METADATA_KEY).unwrap();
+                assert_eq!(
+                    archive["extensions"]["playlistUsageStats"][0]["openCount"],
+                    1
+                );
+
+                let merged = load_archive_metadata(transaction)?.extensions;
+                assert_eq!(merged["playlistUsageStats"][0]["openCount"], 2);
+                assert_eq!(merged["lyricOverrides"][0], "词");
+                Ok(())
+            })
+            .unwrap();
+        database
+            .write(|transaction| {
+                // 整份重写时并回去，旁边那份不再需要
+                update_archive_extensions(transaction, |_| Ok(()))?;
+                assert!(stored(transaction, ARCHIVE_USAGE_KEY).is_none());
+                let archive = stored(transaction, ARCHIVE_METADATA_KEY).unwrap();
+                assert_eq!(
+                    archive["extensions"]["playlistUsageStats"][0]["openCount"],
+                    2
+                );
                 Ok(())
             })
             .unwrap();

@@ -54,6 +54,19 @@ describe('useNeteaseHomeList', () => {
     expect(list.ids()).toEqual(['netease:1', 'netease:2'])
   })
 
+  it.each([
+    ['the account changed', (list: ReturnType<typeof setup>) => list.start()],
+    ['the page was opened signed out', async (list: ReturnType<typeof setup>) => list.reset()],
+  ])('does not show the home page content once %s', async (_reason, before) => {
+    const list = setup('daily_recommend', { songs: [{ id: 'netease:9' } as TrackInfo], playlists: [] })
+    await before(list)
+    const loaded = list.start()
+    expect(list.ids()).toEqual([])
+    expect(list.loading.value).toBe(true)
+    await loaded
+    expect(list.ids()).toEqual(['netease:1', 'netease:2'])
+  })
+
   it('switches days, keeps loaded days and only asks for a day once', async () => {
     const list = setup()
     await list.start()

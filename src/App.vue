@@ -59,16 +59,13 @@ import { applyTextScale } from '@/modules/settings/textScale'
 import { installHistoryNavigation } from '@/integrations/historyNavigation'
 import { installScrolledState } from '@/integrations/scrolledState'
 import { getTrackCoverUrl } from '@/utils/trackCover'
+import { muteToggledVolume } from '@/utils/volume'
 import { applyDynamicColorFromCover, applyDynamicColorFromSeed, clearDynamicColor, resolveSystemAccentSeed } from '@/utils/colorExtractor'
 import { createLogger } from '@/utils/logger'
 import { hasVisiblePlaybackSession } from '@/modules/playback/playbackRequest'
 import { useUpcomingLyricsPrefetch } from '@/composables/useUpcomingLyricsPrefetch'
-
-type CoverSnapshot = {
-  rect: { left: number; top: number; width: number; height: number }
-  borderRadius: string
-  src: string
-}
+import { CoverFlight, type CoverSnapshot } from '@/modules/layout/coverFlight'
+import { keepPagePosition, slidePageIn, slidePageOut } from '@/modules/layout/pageSlide'
 
 // 根类 platform-mac / platform-windows / platform-linux 驱动平台样式分支（如 macOS 更高的
 // --titlebar-height，红绿灯垂直居中）；窗口在 mount 后才显示，不会闪
@@ -107,8 +104,6 @@ const lightweightMode = useLightweightMode({
   syncDeadlines: () => autoSyncTimers.deadlines(),
   playHistoryNeedsPage,
 })
-// 静音前的音量，取消静音时还原
-let volumeBeforeMute = 0.5
 let uninstallShortcuts: (() => void) | null = null
 let uninstallGlobalMouseShortcuts: (() => void) | null = null
 let uninstallHistoryNavigation: (() => void) | null = null
@@ -119,11 +114,6 @@ const contentRef = ref<HTMLElement | null>(null)
 const miniPlayerRef = ref<InstanceType<typeof MiniPlayer> | null>(null)
 const miniPlayerPanelsRef = ref<InstanceType<typeof MiniPlayerPanels> | null>(null)
 const nowPlayingRef = ref<InstanceType<typeof NowPlaying> | null>(null)
-const playerTransitionPulse = ref(0)
-const flipOverlay = ref<CoverSnapshot | null>(null)
-const flipOverlayStyle = ref<Record<string, string> | null>(null)
-const flipTransitionMode = ref<'opening' | 'closing' | null>(null)
-const isFlipAnimating = ref(false)
 const nowPlayingMotionState = ref<'opening' | 'closing' | null>(null)
 // NVIDIA + WebKitGTK：整页滑入/滑出会重绘巨大图层并闪烁，改为瞬时切换
 // NVIDIA + WebKitGTK: sliding the full-screen layer repaints a huge area and
@@ -137,35 +127,36 @@ const hasMiniPlayer = computed(() => hasVisiblePlaybackSession(
   player.hasPlaybackSession,
   player.currentTrack?.id,
 ))
-const transitionTrackKey = computed(() => player.currentTrack?.id || 'empty')
-const hideMiniCoverForFlip = computed(() => isFlipAnimating.value)
 const isNowPlayingMotionActive = computed(() => nowPlayingMotionState.value !== null)
+// 播放页完全盖住之后，下面的页面才停止渲染、不再接受焦点。两件事都要重算整页样式，
+// 放在滑入动画开始的那一刻做，动画起步会顿一下
+const isPageCovered = computed(() => isNowPlayingOpen.value && !isNowPlayingMotionActive.value)
 const skipMiniEnter = ref(false)
 const miniTransitionName = computed(() => skipMiniEnter.value ? 'mini-none' : 'mini-enter')
-let flipAnimationFrame = 0
-let flipCleanupTimer: ReturnType<typeof setTimeout> | null = null
 let nowPlayingMotionTimer: ReturnType<typeof setTimeout> | null = null
+// 封面在播放条和播放页之间飞；连点时下一段从飞到一半的位置接着走
+let coverFlight: CoverFlight | null = null
 
-function cancelFlipAnimation() {
-  if (flipAnimationFrame) {
-    cancelAnimationFrame(flipAnimationFrame)
-    flipAnimationFrame = 0
-  }
-  if (flipCleanupTimer) {
-    clearTimeout(flipCleanupTimer)
-    flipCleanupTimer = null
-  }
+/** 在改完开合状态之后调用：落点要等这次刷新才挂载 */
+function flyCover(
+  from: CoverSnapshot | null | undefined,
+  source: HTMLElement | null | undefined,
+  landing: () => HTMLElement | null | undefined,
+) {
+  const start = coverFlight && !coverFlight.finished ? coverFlight.snapshot() : from
+  coverFlight?.dispose()
+  const flight = coverFlight = CoverFlight.launch(start ?? null)
+  if (!flight) return
+  // 离场的那一边还会显示一会儿，封面已经飞走了，不能留一张在原地。那边随后就卸载，不用还原
+  if (source) source.dataset.coverLanding = ''
+  void nextTick(() => {
+    const target = landing()
+    if (target) void flight.land(target)
+    else flight.dispose()
+  })
 }
 
-function resetFlipState() {
-  cancelFlipAnimation()
-  isFlipAnimating.value = false
-  flipTransitionMode.value = null
-  flipOverlay.value = null
-  flipOverlayStyle.value = null
-}
-
-function scheduleNowPlayingMotionCleanup(delay = nvidiaCompat.value ? 0 : 520) {
+function scheduleNowPlayingMotionCleanup(delay = nvidiaCompat.value ? 0 : 620) {
   if (nowPlayingMotionTimer) {
     clearTimeout(nowPlayingMotionTimer)
   }
@@ -177,12 +168,13 @@ function scheduleNowPlayingMotionCleanup(delay = nvidiaCompat.value ? 0 : 520) {
 
 async function openNowPlaying() {
   if (!hasMiniPlayer.value) return
-  // 动画进行中允许打断，避免连点卡住
-  resetFlipState()
+  const from = miniPlayerRef.value?.getCoverSnapshot()
+  const source = miniPlayerRef.value?.coverElement()
+  keepPagePosition()
   nowPlayingMotionState.value = 'opening'
   scheduleNowPlayingMotionCleanup()
-  playerTransitionPulse.value = Date.now()
   isNowPlayingOpen.value = true
+  flyCover(from, source, () => nowPlayingRef.value?.coverElement())
 }
 
 // 播放页里的组件挂载失败后，外层 <transition> 之后的每次更新都会因为它没有渲染结果而抛错，
@@ -210,18 +202,19 @@ onErrorCaptured((error, instance) => {
 
 async function closeNowPlaying() {
   if (!isNowPlayingOpen.value && nowPlayingMotionState.value !== 'opening') return
-  const from = nowPlayingRef.value?.getCoverSnapshot?.() as CoverSnapshot | null
+  const from = nowPlayingRef.value?.getCoverSnapshot()
+  const source = nowPlayingRef.value?.coverElement()
   if (from?.src && player.currentTrack?.id) {
     lastCoverSnapshot.value = {
       trackId: player.currentTrack.id,
       src: from.src,
     }
   }
-  resetFlipState()
   nowPlayingMotionState.value = 'closing'
   scheduleNowPlayingMotionCleanup()
   skipMiniEnter.value = true
   isNowPlayingOpen.value = false
+  flyCover(from, source, () => miniPlayerRef.value?.coverElement())
   await nextTick()
   requestAnimationFrame(() => { skipMiniEnter.value = false })
 }
@@ -533,14 +526,7 @@ onMounted(async () => {
     adjustVolume: (delta) => {
       void player.setVolume(Math.max(0, Math.min(1, player.volume + delta)))
     },
-    toggleMute: () => {
-      if (player.volume > 0) {
-        volumeBeforeMute = player.volume
-        void player.setVolume(0)
-      } else {
-        void player.setVolume(volumeBeforeMute || 0.5)
-      }
-    },
+    toggleMute: () => void player.setVolume(muteToggledVolume(player.volume)),
     toggleNowPlaying: () => {
       if (isNowPlayingOpen.value) void closeNowPlaying()
       else if (player.hasPlaybackSession) openNowPlaying()
@@ -556,9 +542,9 @@ onMounted(async () => {
         input?.focus()
         input?.select()
       })
-      // 已在探索页 / 首页时直接聚焦页内搜索框，不能重新 push 把 ?q= 冲掉
-      const routeName = router.currentRoute.value.name
-      if ((routeName === 'explore' || routeName === 'home') && !isNowPlayingOpen.value) focusInput()
+      // 页面自己有搜索框（首页、探索页、设置）时直接聚焦，不能重新 push 把 ?q= 冲掉
+      const searchable = ['explore', 'home', 'settings'].includes(String(router.currentRoute.value.name))
+      if (searchable && !isNowPlayingOpen.value) focusInput()
       else void router.push({ name: 'explore' }).then(focusInput)
     },
     toggleShuffle: () => player.toggleShuffle(),
@@ -575,7 +561,7 @@ onMounted(async () => {
     },
     // 覆盖所有实际存在的弹层根类，弹层打开时不响应全局播放快捷键（UI-002）
     isOverlayOpen: () => document.querySelector(
-      '.m3-dialog-overlay, .dialog-overlay, .context-menu-overlay, .atp-overlay, .lt-overlay, .queue-overlay, .comments-overlay, .notif-overlay, .debug-dialog-overlay',
+      '.m3-dialog-overlay, .dialog-overlay, .context-menu-overlay, .atp-overlay, .lt-overlay, .queue-overlay, .comments-overlay, .home-panel-overlay, .debug-dialog-overlay',
     ) !== null,
   }
   uninstallShortcuts = installGlobalShortcuts(
@@ -698,7 +684,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', handleBeforeUnload)
   window.removeEventListener('pagehide', handleBeforeUnload)
   window.removeEventListener('focus', handleWindowFocus)
-  resetFlipState()
+  coverFlight?.dispose()
   if (nowPlayingMotionTimer) clearTimeout(nowPlayingMotionTimer)
   autoSyncTimers.dispose()
   likedSongs.stop()
@@ -725,12 +711,12 @@ onUnmounted(() => {
       :opacity="settingsStore.backgroundImageAlpha"
       :dim="settingsStore.backgroundImageDim"
     />
-    <SideNav class="app-side-nav" :inert="isNowPlayingOpen || undefined" />
+    <SideNav class="app-side-nav" :class="{ covered: isPageCovered }" :inert="isPageCovered || undefined" />
     <main
       ref="contentRef"
       class="content"
-      :class="{ 'has-mini-player': hasMiniPlayer }"
-      :inert="isNowPlayingOpen || undefined"
+      :class="{ 'has-mini-player': hasMiniPlayer, covered: isPageCovered }"
+      :inert="isPageCovered || undefined"
     >
       <!-- 顶栏这一行的窗口拖动区：吸附在滚动区顶部，页面的吸顶栏会盖在它上面并自带拖动区 -->
       <div class="content-drag-strip" data-tauri-drag-region aria-hidden="true" />
@@ -754,9 +740,7 @@ onUnmounted(() => {
       <MiniPlayer
         v-if="hasMiniPlayer && !isNowPlayingOpen"
         ref="miniPlayerRef"
-        :cover-hidden-by-flip="hideMiniCoverForFlip"
         :cover-fallback-src="miniCoverFallbackSrc"
-        :key="`mini:${transitionTrackKey}:${playerTransitionPulse}`"
         @expand="openNowPlaying()"
         @toggle-queue="miniPlayerPanelsRef?.toggleQueue()"
         @toggle-listen-together="miniPlayerPanelsRef?.toggleListenTogether()"
@@ -770,7 +754,7 @@ onUnmounted(() => {
     />
 
     <!-- NowPlaying 全屏覆盖 -->
-    <transition :key="nowPlayingBoundaryKey" name="slide-up">
+    <transition :key="nowPlayingBoundaryKey" :css="false" @enter="slidePageIn" @leave="slidePageOut">
       <NowPlaying
         v-if="isNowPlayingOpen"
         ref="nowPlayingRef"
@@ -793,20 +777,6 @@ onUnmounted(() => {
       @collapse="closeNowPlaying()"
       @toggle-more="nowPlayingRef?.toggleMore?.()"
     />
-
-    <Transition name="flip-cover-fade">
-      <div
-        v-if="flipOverlay && flipOverlayStyle"
-        class="flip-cover-overlay"
-        :class="{
-          'flip-cover-overlay--opening': flipTransitionMode === 'opening',
-          'flip-cover-overlay--closing': flipTransitionMode === 'closing',
-        }"
-        :style="flipOverlayStyle"
-      >
-        <img :src="flipOverlay.src" class="flip-cover-img" referrerpolicy="no-referrer" />
-      </div>
-    </Transition>
 
     <M3Dialog
       :open="linuxNoticeOpen"
@@ -840,6 +810,10 @@ onUnmounted(() => {
   position: relative;
   z-index: 2;
 }
+
+/* 被播放页盖住时不渲染：里面的动画、模糊都不再占 CPU，滚动位置保留 */
+.app-side-nav.covered,
+.content.covered { content-visibility: hidden; }
 
 .content {
   flex: 1;
@@ -894,7 +868,8 @@ onUnmounted(() => {
 
   &.np-underlay-scrim--visible {
     opacity: 1;
-    transition-duration: 320ms;
+    /* 播放页要等第一帧画完才起步，遮罩晚一点跟上，不会先黑一下 */
+    transition: opacity 360ms ease-in-out 80ms;
   }
 }
 
@@ -913,49 +888,6 @@ onUnmounted(() => {
 }
 .mini-enter-leave-to {
   transform: translateY(100%);
-  opacity: 0;
-}
-
-.flip-cover-overlay {
-  position: fixed;
-  z-index: 350;
-  overflow: hidden;
-  pointer-events: none;
-  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.36);
-  transition:
-    left 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease;
-}
-
-.flip-cover-overlay--opening {
-  box-shadow: none;
-  transition:
-    left 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 120ms ease;
-}
-
-.flip-cover-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.flip-cover-fade-enter-active,
-.flip-cover-fade-leave-active {
-  transition: opacity 160ms ease;
-}
-
-.flip-cover-fade-enter-from,
-.flip-cover-fade-leave-to {
   opacity: 0;
 }
 </style>

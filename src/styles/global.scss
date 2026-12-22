@@ -1,3 +1,5 @@
+@use 'sass:list';
+
 /* Clean 主题令牌：中性表面 + 强调色（运行时由 utils/cleanScheme.ts 按强调色与背景偏色重算，
    这里是首帧兜底值，对应默认紫色强调色的深色方案） */
 :root {
@@ -46,6 +48,10 @@
   --radius-xl: 24px;
   --radius-full: 9999px;
 
+  /* 桌面密度：首页歌曲行与标题行里的按钮 */
+  --row-height: 56px;
+  --control-height: 32px;
+
   /* 排版：--text-scale 由「文字大小」设置驱动，只放大文字不改布局；
      小字号整体上调半档到一档，CJK 在 Windows 上 11–12px 偏小难读 */
   --text-scale: 1;
@@ -85,6 +91,14 @@
   --ease-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
   --ease-emphasized-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
 
+  /* 弹簧曲线：soft 不过冲，给位移和展开；pop 略微过冲，给图标、按钮这类小件。
+     只能用 cubic-bezier：WebKit 不把 linear() 曲线的动画交给合成器，页面一忙动画就整段停住 */
+  --spring-soft: cubic-bezier(0.28, 0.5, 0.08, 1);
+  --spring-pop: cubic-bezier(0.43, 1.53, 0.04, 0.96);
+  /* 播放页里浮在歌词和流光上的面板：不透明的深色，带一点封面主题色。
+     半透明加背景模糊在 WebKit 上盖不住发光的歌词，字会从面板里透出来 */
+  --np-panel: color-mix(in oklab, var(--md-primary, #d0bcff) 10%, #27272c);
+
   --duration-short: 150ms;
   --duration-medium: 300ms;
   --duration-long: 500ms;
@@ -100,7 +114,8 @@
   --titlebar-height: 56px;
   /* 顶栏右侧被自绘窗口按钮占用的宽度（macOS 红绿灯在左侧侧栏上方，不占内容区） */
   --window-controls-width: 136px;
-  --sidebar-width: 228px;
+  /* 侧栏宽度可以拖动，拖出来的值由 SideNav 写在 html 的 --sidebar-user-width 上 */
+  --sidebar-width: var(--sidebar-user-width, 228px);
 
   --font-family-default: 'MiSans', 'Inter', -apple-system, BlinkMacSystemFont,
     'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
@@ -218,30 +233,35 @@ select,
   border-width: 2px;
 }
 
-/* 路由页面过渡：M3 Emphasized。
+/* 路由页面过渡：旧页面很快淡出，新页面带一点上移浮出来。
    吸顶栏（返回、搜索）占着窗口顶栏这一行，整页位移/缩放会让它跟着下沉再弹回、红绿灯旁边一跳一跳；
    所以整页只做透明度，位移只给吸顶栏之后的正文。没有吸顶栏的页面仍整页上滑 */
 .fade-enter-active,
 .fade-enter-active :is(.home-topbar, .detail-header) ~ * {
-  transition: opacity var(--duration-medium) var(--ease-decelerate),
-              transform var(--duration-medium) var(--ease-decelerate);
+  transition: opacity 260ms ease-out, transform 460ms var(--spring-soft);
 }
 .fade-leave-active {
-  transition: opacity 100ms var(--ease-accelerate);
+  transition: opacity 90ms ease-in;
 }
 .fade-enter-from { opacity: 0; }
 .fade-enter-from :is(.home-topbar, .detail-header) ~ *,
-.fade-enter-from:not(:has(.home-topbar, .detail-header)) { transform: translateY(8px); }
+.fade-enter-from:not(:has(.home-topbar, .detail-header)) { transform: translateY(14px); }
 .fade-leave-to { opacity: 0; }
 
-/* NowPlaying 覆盖层过渡：仅向上位移，禁止缩放 */
-.slide-up-enter-active {
-  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+/* 封面飞行（modules/layout/coverFlight）：副本盖在最上层，途中真正的封面先藏起来 */
+.cover-flight {
+  position: fixed;
+  z-index: 350;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+  box-shadow: 0 20px 56px rgb(0 0 0 / 0.3);
+
+  img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; will-change: opacity; }
 }
-.slide-up-leave-active {
-  transition: transform 400ms var(--ease-emphasized-accel);
-}
-.slide-up-enter-from { transform: translateY(100%); }
+[data-cover-landing] { transition: none !important; }
+[data-cover-landing=''] { opacity: 0 !important; }
+
 /* NVIDIA + WebKitGTK：整页 opacity/transform 会提升为合成层并触发重绘闪烁，
    切页改为瞬时切换；其他平台保留 M3 过渡。 */
 /* NVIDIA + WebKitGTK: a full-page opacity/transform promotes the page to a
@@ -259,20 +279,9 @@ html.nvidia-compat .fade-leave-to {
   transform: none;
 }
 
-/* NVIDIA + WebKitGTK：播放页整页滑入/滑出同样是大图层重绘，改为瞬时切换。 */
-/* NVIDIA + WebKitGTK: the full-screen now-playing slide is another large-layer
-   repaint, so switch instantly. */
-html.nvidia-compat .slide-up-enter-active,
-html.nvidia-compat .slide-up-leave-active {
-  transition: none;
-}
-html.nvidia-compat .slide-up-enter-from,
-html.nvidia-compat .slide-up-leave-to {
-  transform: none;
-}
-
-/* 压暗遮罩也是一层全屏 opacity 动画，NVIDIA 下同样改为瞬时切换。 */
-/* The dimming scrim is another full-screen opacity animation; make it instant too. */
+/* 压暗遮罩也是一层全屏 opacity 动画，NVIDIA 下同样改为瞬时切换；播放页的滑入滑出见 modules/layout/pageSlide。 */
+/* The dimming scrim is another full-screen opacity animation; make it instant too. The now-playing
+   slide is handled in modules/layout/pageSlide. */
 html.nvidia-compat .np-underlay-scrim {
   transition: none;
 }
@@ -286,9 +295,6 @@ html.nvidia-compat .np-background-enter-from {
 html.nvidia-compat .hyper-bg {
   transition: none !important;
 }
-.slide-up-leave-to { transform: translateY(100%); }
-.slide-up-enter-to,
-.slide-up-leave-from { transform: translateY(0); }
 
 /* 按钮重置 */
 button {
@@ -482,8 +488,7 @@ html.has-custom-bg .mini-player {
 /* 进阶高级模糊（Android enhanced_advanced_blur）：透出背景的卡片、输入框和半透明高亮都加实时玻璃模糊，文字压在图上也清楚 */
 html.has-custom-bg.enhanced-blur #app :is(
   .setting-card, .settings-nav-group, .home-search, .search-bar, .search-box,
-  .quick-tile, .feed-song:hover, .feed-pages button, .header-action:hover, .shelf-nav, .section-state,
-  .nav-item:hover, .nav-item.active,
+  .home-card-panel, .home-action, .header-action:hover, .section-state, .side-nav .glide-pill,
   .stats-card, .stats-hero, .spotlight, .tracks-panel,
   /* 探索 */
   .platform-tabs, .kind-chip, .tag-chip:hover, .link-example, .link-notice, .result-item:hover,
@@ -497,11 +502,6 @@ html.has-custom-bg.enhanced-blur #app :is(
 ) {
   -webkit-backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
   backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
-}
-
-/* 侧栏选中项原本是实色 secondary-container，压在背景图上像一块补丁；改成半透明玻璃 */
-html.has-custom-bg #app .nav-item.active {
-  background: color-mix(in srgb, var(--md-secondary-container) 58%, transparent);
 }
 
 /* 吸顶栏、顶部拖动条与滚动条列：iOS 式渐隐顶栏。
@@ -553,13 +553,6 @@ html.has-custom-bg #app {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   #app { --topbar-tint: var(--md-surface); }
   html.has-custom-bg #app { --topbar-tint: var(--bg-solid-container-low); }
-}
-
-/* 浮层（音量条等）：surface 变量在背景图模式下是半透明的，浮层没有模糊就看不清；不论是否开启进阶模糊都给玻璃 */
-html.has-custom-bg #app .mp-volume-popover {
-  background: color-mix(in srgb, var(--bg-solid-container-high) 72%, transparent);
-  -webkit-backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
-  backdrop-filter: blur(var(--glass-blur, 36px)) saturate(1.4);
 }
 
 /* 切页：页面里的玻璃靠 backdrop-filter 采样背景图，而祖先 opacity < 1 会让整页自成背景采样边界，
@@ -674,24 +667,41 @@ html.theme-ripple-active.theme-ripple-css::view-transition-new(root) {
 }
 
 /* 主题切换平滑过渡（非 ripple 路径）
-   CSS 变量本身无法 transition，改为让消费变量的属性过渡：
-   theme.ts / themeColor.ts 在改 --md-* 变量或深浅色类之前给 html 加
-   .theme-switching，350ms 后移除（JS 侧共享计时器防连点叠加）。
-   取舍：!important 会在 350ms 窗口内覆盖元素既有的 transition 声明，
-   属性列表只含颜色类属性、不含 transform/opacity——已在跑的位移/淡入
-   动画（CSS animation、View Transition）不受影响；窗口内新触发的
-   transform/opacity transition 会瞬时完成，主题切换瞬间几乎不会与
-   路由/列表动画并发，可接受。
-   :not(.theme-ripple-active) 保证与 ripple 的 transition:none 互斥，
-   圆形扩散期间圆外区域不会提前变色。 */
+   theme.ts / themeColor.ts 在改 --md-* 变量或深浅色类之前给 html 加 .theme-switching，
+   350ms 后移除（JS 侧共享计时器防连点叠加）。
+   配色变量注册成 <color> 后可以在根元素上直接过渡，用到它们的元素跟着逐帧变色，
+   元素自己的 transition 不受影响——开了封面取色时每次切歌都会换主题，
+   那一刻切歌、封面飞行这些动效都要照常播放。
+   :not(.theme-ripple-active) 保证与 ripple 的 transition:none 互斥，圆形扩散期间圆外区域不会提前变色。 */
+$theme-colors: (
+  '--clean-accent-soft', '--clean-sidebar', '--md-background', '--md-error', '--md-error-container',
+  '--md-inverse-on-surface', '--md-inverse-primary', '--md-inverse-surface', '--md-on-error', '--md-on-error-container',
+  '--md-on-primary', '--md-on-primary-container', '--md-on-secondary', '--md-on-secondary-container',
+  '--md-on-surface', '--md-on-surface-variant', '--md-on-tertiary', '--md-on-tertiary-container',
+  '--md-outline', '--md-outline-variant', '--md-primary', '--md-primary-container', '--md-secondary', '--md-secondary-container',
+  '--md-surface', '--md-surface-bright', '--md-surface-container', '--md-surface-container-high',
+  '--md-surface-container-highest', '--md-surface-container-low', '--md-surface-container-lowest',
+  '--md-surface-dim', '--md-surface-variant', '--md-tertiary', '--md-tertiary-container',
+);
+$theme-transition: ();
+@each $token in $theme-colors {
+  @property #{$token} { syntax: '<color>'; inherits: true; initial-value: transparent; }
+  $theme-transition: list.append($theme-transition, #{$token} 320ms ease, comma);
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  html.theme-switching:not(.theme-ripple-active),
-  html.theme-switching:not(.theme-ripple-active) *,
-  html.theme-switching:not(.theme-ripple-active) *::before,
-  html.theme-switching:not(.theme-ripple-active) *::after {
-    transition: background-color .3s ease, color .3s ease,
-                border-color .3s ease, fill .3s ease, stroke .3s ease,
-                box-shadow .3s ease !important;
+  html.theme-switching:not(.theme-ripple-active) { transition: $theme-transition; }
+
+  /* 旧 WebView 不能过渡注册变量，仍由各元素过渡颜色；窗口内新触发的位移、淡入会瞬时完成 */
+  @supports not (transition-timing-function: linear(0, 1)) {
+    html.theme-switching:not(.theme-ripple-active),
+    html.theme-switching:not(.theme-ripple-active) *,
+    html.theme-switching:not(.theme-ripple-active) *::before,
+    html.theme-switching:not(.theme-ripple-active) *::after {
+      transition: background-color .3s ease, color .3s ease,
+                  border-color .3s ease, fill .3s ease, stroke .3s ease,
+                  box-shadow .3s ease !important;
+    }
   }
 }
 

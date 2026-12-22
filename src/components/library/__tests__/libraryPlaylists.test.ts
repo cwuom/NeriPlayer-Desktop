@@ -3,11 +3,10 @@ import {
   deletablePlaylistIds,
   isProtectedPlaylist,
   movePlaylist,
-  orderLibraryPlaylists,
   playlistDragKey,
   type LocalPlaylistSummary,
 } from '@/components/library/libraryPlaylists'
-import { SYSTEM_FAVORITES_PLAYLIST_ID, SYSTEM_LOCAL_FILES_PLAYLIST_ID } from '@/modules/library/localPlaylists'
+import { orderLocalPlaylists, SYSTEM_FAVORITES_PLAYLIST_ID, SYSTEM_LOCAL_FILES_PLAYLIST_ID } from '@/modules/library/localPlaylists'
 
 function playlist(id: number, name = `List ${id}`, trackCount = 1): LocalPlaylistSummary {
   return { id, name, track_count: trackCount, modified_at: 0, cover_url: null }
@@ -29,19 +28,19 @@ describe('isProtectedPlaylist / playlistDragKey', () => {
   })
 })
 
-describe('orderLibraryPlaylists', () => {
+describe('orderLocalPlaylists', () => {
   it('pins liked songs first and local files last while keeping the stored order in between', () => {
-    expect(ids(orderLibraryPlaylists([playlist(3), localFiles, playlist(1), liked, playlist(2)])))
+    expect(ids(orderLocalPlaylists([playlist(3), localFiles, playlist(1), liked, playlist(2)])))
       .toEqual([SYSTEM_FAVORITES_PLAYLIST_ID, 3, 1, 2, SYSTEM_LOCAL_FILES_PLAYLIST_ID])
   })
 
   it('hides an empty local files playlist', () => {
-    expect(ids(orderLibraryPlaylists([playlist(1), { ...localFiles, track_count: 0 }]))).toEqual([1])
+    expect(ids(orderLocalPlaylists([playlist(1), { ...localFiles, track_count: 0 }]))).toEqual([1])
   })
 
   it('does not mutate the input', () => {
     const raw = [playlist(2), liked]
-    orderLibraryPlaylists(raw)
+    orderLocalPlaylists(raw)
     expect(ids(raw)).toEqual([2, SYSTEM_FAVORITES_PLAYLIST_ID])
   })
 })

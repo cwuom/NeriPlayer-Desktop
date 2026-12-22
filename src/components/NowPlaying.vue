@@ -3,6 +3,7 @@ import { ref, computed, watch, onBeforeUnmount, onMounted, onUnmounted } from 'v
 import { usePlayerStore } from '@/stores/player'
 import type { LyricLine, TrackInfo } from '@/types/track'
 import { displayAlbum } from '@/modules/library/albumDisplay'
+import { snapshotCover, type CoverSnapshot } from '@/modules/layout/coverFlight'
 import { useLikedSongsStore } from '@/stores/likedSongs'
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
 import { COVER_BLUR_PX_PER_UNIT, useSettingsStore } from '@/stores/settings'
@@ -385,31 +386,12 @@ function handleOpenQueue() {
   showQueue.value = true
 }
 
-type CoverSnapshot = {
-  rect: { left: number; top: number; width: number; height: number }
-  borderRadius: string
-  src: string
-}
+/** 唱片在转，取它的包围盒会比圆盘大一圈；取不转的外层 */
+const coverElement = () => (settings.coverStyle === 'card' ? cardCoverRef.value : coverWrapRef.value) ?? null
 
 function getCoverSnapshot(): CoverSnapshot | null {
-  const src = coverUrl.value
-  if (!src) return null
-  // 唱片在转，取它的包围盒会比圆盘大一圈；取不转的外层
-  const targetEl = settings.coverStyle === 'card'
-    ? cardCoverRef.value
-    : coverWrapRef.value
-  if (!targetEl) return null
-  const rect = targetEl.getBoundingClientRect()
-  return {
-    rect: {
-      left: rect.left,
-      top: rect.top,
-      width: rect.width,
-      height: rect.height,
-    },
-    borderRadius: getComputedStyle(targetEl).borderRadius,
-    src,
-  }
+  const snapshot = snapshotCover(coverElement())
+  return snapshot && coverUrl.value ? { ...snapshot, src: coverUrl.value } : null
 }
 
 // 封面加载错误时重置
@@ -484,6 +466,7 @@ defineExpose({
   toggleMore() {
     if (player.hasPlaybackSession) showMoreSheet.value = !showMoreSheet.value
   },
+  coverElement,
   getCoverSnapshot,
 })
 

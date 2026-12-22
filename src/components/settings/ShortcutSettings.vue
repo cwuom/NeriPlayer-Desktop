@@ -191,7 +191,7 @@ onBeforeUnmount(stopRecording)
       <div v-for="action in SHORTCUT_ACTIONS" :key="action.id" class="shortcut-row" role="row">
         <span class="shortcut-action" role="cell">
           <span class="material-symbols-rounded">{{ action.icon }}</span>
-          {{ actionLabel(action.id) }}
+          <span class="shortcut-name">{{ actionLabel(action.id) }}</span>
         </span>
 
         <span role="cell">

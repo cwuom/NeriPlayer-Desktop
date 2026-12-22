@@ -1,48 +1,39 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useLanStore } from '@/stores/lan'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import EditableRangeValue from './ui/EditableRangeValue.vue'
-import { wheelAdjustedVolume } from '@/utils/volume'
-import { useHoverPopover } from '@/composables/useHoverPopover'
+import { muteToggledVolume, wheelAdjustedVolume } from '@/utils/volume'
 import { useProgressBarFill } from '@/composables/useProgressBarFill'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { formatTimeMs as formatTime } from '@/utils/timeFormat'
-import { useEscapeClose } from '@/composables/useEscapeClose'
 import { useShuffleModeButton } from '@/composables/useShuffleModeButton'
+import { snapshotCover, type CoverSnapshot } from '@/modules/layout/coverFlight'
+import { useLikedSongsStore } from '@/stores/likedSongs'
+import PlayPauseGlyph from './player/PlayPauseGlyph.vue'
 import ShuffleModeIcon from './player/ShuffleModeIcon.vue'
 import { useToastStore } from '@/stores/toast'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 
-type CoverSnapshot = {
-  rect: { left: number; top: number; width: number; height: number }
-  borderRadius: string
-  src: string
-}
-
-// 切歌时整个组件会重建，要跨切歌保留的面板和菜单放在 MiniPlayerPanels 里
+// 面板和菜单放在 MiniPlayerPanels 里
 const emit = defineEmits<{
   expand: []
   toggleQueue: []
   toggleListenTogether: []
   openTrackMenu: [event: MouseEvent]
 }>()
-const props = withDefaults(defineProps<{
-  coverHiddenByFlip?: boolean
-  coverFallbackSrc?: string
-}>(), {
-  coverHiddenByFlip: false,
-  coverFallbackSrc: '',
-})
+const props = withDefaults(defineProps<{ coverFallbackSrc?: string }>(), { coverFallbackSrc: '' })
 const player = usePlayerStore()
 const shuffleMode = useShuffleModeButton()
 const lt = useListenTogetherStore()
 const lan = useLanStore()
 const { t } = useI18n()
 const toast = useToastStore()
+const likedSongs = useLikedSongsStore()
+const isFavorite = computed(() => likedSongs.isTrackLiked(player.currentTrack, true))
 
 async function toggleDesktopLyrics() {
   try {
@@ -53,20 +44,10 @@ async function toggleDesktopLyrics() {
   }
 }
 
-const showVolumeSlider = ref(false)
-const volumeWrapRef = ref<HTMLDivElement>()
-const volumeHover = useHoverPopover(volumeWrapRef, {
-  isOpen: () => showVolumeSlider.value,
-  open: () => { showVolumeSlider.value = true },
-  close: () => { showVolumeSlider.value = false },
-})
-function toggleVolumeSlider() {
-  showVolumeSlider.value = !showVolumeSlider.value
-}
-
 // 进度条拖拽
 const isDraggingProgress = ref(false)
 const dragRatio = ref(0)
+let dragPointerId: number | null = null
 const progressTrackRef = ref<HTMLDivElement>()
 
 // 悬浮时间提示
@@ -105,6 +86,7 @@ const showTooltip = computed(() =>
 function onProgressPointerDown(e: PointerEvent) {
   e.stopPropagation()
   isDraggingProgress.value = true
+  dragPointerId = e.pointerId
   const el = progressTrackRef.value!
   el.setPointerCapture(e.pointerId)
   updateDragRatio(e)
@@ -120,8 +102,14 @@ function onProgressPointerUp(e: PointerEvent) {
   if (!isDraggingProgress.value) return
   updateDragRatio(e)
   player.seekTo(dragRatio.value * player.durationMs)
+  endProgressDrag()
+}
+
+function endProgressDrag() {
   isDraggingProgress.value = false
-  progressTrackRef.value?.releasePointerCapture(e.pointerId)
+  const el = progressTrackRef.value
+  if (dragPointerId !== null && el?.hasPointerCapture(dragPointerId)) el.releasePointerCapture(dragPointerId)
+  dragPointerId = null
 }
 
 function onProgressMouseEnter() {
@@ -158,22 +146,7 @@ function onVolumeWheel(event: WheelEvent) {
   if (next !== player.volume) void player.setVolume(next)
 }
 
-function handleMiniPlayerPointerDown(e: PointerEvent) {
-  if (!showVolumeSlider.value) return
-  const target = e.target as Node | null
-  if (target && volumeWrapRef.value?.contains(target)) return
-  showVolumeSlider.value = false
-}
-
-onMounted(() => {
-  document.addEventListener('pointerdown', handleMiniPlayerPointerDown, true)
-})
-
-onUnmounted(() => {
-  document.removeEventListener('pointerdown', handleMiniPlayerPointerDown, true)
-})
-
-useEscapeClose(() => showVolumeSlider.value, () => { showVolumeSlider.value = false })
+const toggleMute = () => void player.setVolume(muteToggledVolume(player.volume))
 
 /** 当前播放时间（ms），拖拽时用拖拽位置 */
 const currentTimeMs = computed(() =>
@@ -201,35 +174,36 @@ const displayCoverUrl = computed(() => {
 })
 const coverRef = ref<HTMLDivElement>()
 
-function getCoverSnapshot(): CoverSnapshot | null {
-  const el = coverRef.value
-  const src = displayCoverUrl.value
-  if (!el || !src) return null
-  const rect = el.getBoundingClientRect()
-  return {
-    rect: {
-      left: rect.left,
-      top: rect.top,
-      width: rect.width,
-      height: rect.height,
-    },
-    borderRadius: getComputedStyle(el).borderRadius,
-    src,
-  }
-}
+// 切歌时歌名和封面往切的方向走：下一首从右边进来，上一首从左边进来
+const SETTLE_MS = 420
+const direction = ref<'next' | 'prev'>('next')
+const settling = ref(false)
+let settleTimer: ReturnType<typeof setTimeout> | null = null
+watch([miniTrackKey, () => player.queueIndex], ([key, index], [previousKey, previousIndex]) => {
+  if (index !== previousIndex) direction.value = index < previousIndex ? 'prev' : 'next'
+  if (key === previousKey) return
+  // 拖到一半换了歌：这个位置是给上一首选的，松手时不能拿去跳新歌
+  endProgressDrag()
+  // 进度从上一首的位置滑回开头，不是一闪归零
+  settling.value = true
+  if (settleTimer) clearTimeout(settleTimer)
+  settleTimer = setTimeout(() => { settling.value = false }, SETTLE_MS)
+}, { flush: 'pre' })
+onBeforeUnmount(() => { if (settleTimer) clearTimeout(settleTimer) })
 
 defineExpose({
-  getCoverSnapshot,
+  coverElement: () => coverRef.value ?? null,
+  getCoverSnapshot: (): CoverSnapshot | null => snapshotCover(coverRef.value ?? null),
 })
 </script>
 
 <template>
   <div class="mini-player">
-    <!-- 顶部进度条（通栏） -->
+    <!-- 进度贴着上沿，平时是一条细线，指针靠近才变粗并出现圆点 -->
     <div
       ref="progressTrackRef"
       class="progress-track"
-      :class="{ dragging: isDraggingProgress, hovering: isHoveringProgress }"
+      :class="{ dragging: isDraggingProgress, hovering: isHoveringProgress, settling }"
       @pointerdown="onProgressPointerDown"
       @pointermove="onProgressPointerMove"
       @pointerup="onProgressPointerUp"
@@ -238,44 +212,50 @@ defineExpose({
       @mouseleave="onProgressMouseLeave"
       @click.stop
     >
-      <div ref="progressFillRef" class="progress-fill" />
+      <div class="progress-rail"><div ref="progressFillRef" class="progress-fill" /></div>
       <div ref="progressThumbRef" class="progress-thumb-track"><span class="progress-thumb" /></div>
-      <!-- 悬浮时间提示 -->
-      <div
-        v-if="showTooltip"
-        class="progress-tooltip"
-        :style="{ left: `${hoverX}px` }"
-      >{{ hoverTimeFormatted }}</div>
+      <Transition name="progress-tooltip">
+        <div v-if="showTooltip" class="progress-tooltip" :style="{ left: `${hoverX}px` }">{{ hoverTimeFormatted }}</div>
+      </Transition>
     </div>
 
-    <!-- 三栏主体 -->
     <div class="mp-body">
       <!-- 左：封面 + 歌曲信息 -->
-      <div class="mp-left" @click="emit('expand')" @contextmenu="emit('openTrackMenu', $event)">
-        <div ref="coverRef" class="mp-cover" :class="{ playing: player.isPlaying, 'mp-cover-hidden': props.coverHiddenByFlip }">
-          <BilibiliCoverImage
-            v-if="displayCoverUrl"
-            :src="displayCoverUrl"
-            class="mp-cover-img"
-          >
-            <span class="material-symbols-rounded filled" style="font-size: 20px; opacity: 0.6">music_note</span>
-          </BilibiliCoverImage>
-          <span
-            v-else
-            class="material-symbols-rounded filled"
-            style="font-size: 20px; opacity: 0.6"
-          >music_note</span>
-        </div>
-        <div class="mp-info">
-          <transition name="mp-meta-swap" mode="out-in">
-            <div :key="miniTrackKey" class="mp-meta">
-              <div class="mp-title">{{ player.currentTrack?.title || t('player.not_playing') }}</div>
-              <div class="mp-artist">{{ player.currentTrack?.artist || '' }}</div>
-              <!-- 始终占位，避免切歌时时长行出现/消失导致上下跳动 -->
-              <div class="mp-time">{{ player.durationMs > 0 ? `${currentTimeFormatted} / ${durationFormatted}` : '\u00a0' }}</div>
-            </div>
-          </transition>
-        </div>
+      <div class="mp-left">
+        <button
+          type="button"
+          class="mp-now"
+          :title="t('tray.open_now_playing')"
+          :aria-label="t('tray.open_now_playing')"
+          @click="emit('expand')"
+          @contextmenu="emit('openTrackMenu', $event)"
+        >
+          <span ref="coverRef" class="mp-cover">
+            <span class="material-symbols-rounded filled mp-cover-empty" aria-hidden="true">music_note</span>
+            <Transition :name="`mp-cover-${direction}`">
+              <BilibiliCoverImage v-if="displayCoverUrl" :key="displayCoverUrl" :src="displayCoverUrl" class="mp-cover-img" />
+            </Transition>
+            <span class="mp-cover-expand" aria-hidden="true"><span class="material-symbols-rounded">keyboard_arrow_up</span></span>
+          </span>
+          <span class="mp-info">
+            <Transition :name="`mp-meta-${direction}`">
+              <span :key="miniTrackKey" class="mp-meta">
+                <span class="mp-title">{{ player.currentTrack?.title || t('player.not_playing') }}</span>
+                <span v-if="player.currentTrack?.artist" class="mp-artist">{{ player.currentTrack.artist }}</span>
+              </span>
+            </Transition>
+          </span>
+        </button>
+        <button
+          class="mp-tool-btn mp-like"
+          :class="{ liked: isFavorite }"
+          :title="t('library.liked_songs')"
+          :aria-label="t('library.liked_songs')"
+          :aria-pressed="isFavorite"
+          @click="likedSongs.requestToggleTrack(player.currentTrack)"
+        >
+          <span class="material-symbols-rounded" :class="{ filled: isFavorite }">favorite</span>
+        </button>
       </div>
 
       <!-- 中：播放控制 -->
@@ -295,30 +275,21 @@ defineExpose({
             :playing="player.isPlaying"
           />
         </button>
-        <button class="mp-ctrl-btn" :title="t('tray.previous')" :aria-label="t('tray.previous')" @click="player.previous()">
+        <button class="mp-ctrl-btn previous" :title="t('tray.previous')" :aria-label="t('tray.previous')" @click="player.previous()">
           <span class="material-symbols-rounded filled">skip_previous</span>
         </button>
         <button
           class="mp-play-btn"
+          :class="{ loading: player.isLoadingAudioSlow }"
           :title="player.isPlaying ? t('tray.pause') : t('tray.play')"
           :aria-label="player.isPlaying ? t('tray.pause') : t('tray.play')"
           :disabled="player.isLoadingAudio"
           @click="player.togglePlayPause()"
         >
-          <transition name="mp-icon">
-            <span
-              v-if="player.isLoadingAudioSlow"
-              class="material-symbols-rounded mp-icon-abs spinning"
-              key="loading"
-            >progress_activity</span>
-            <span
-              v-else
-              class="material-symbols-rounded mp-icon-abs filled"
-              :key="player.isPlaying ? 'p' : 'r'"
-            >{{ player.isPlaying ? 'pause' : 'play_arrow' }}</span>
-          </transition>
+          <PlayPauseGlyph :playing="player.isPlaying" />
+          <svg class="mp-play-ring" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22.5" pathLength="100" /></svg>
         </button>
-        <button class="mp-ctrl-btn" :title="t('tray.next')" :aria-label="t('tray.next')" @click="player.next()">
+        <button class="mp-ctrl-btn next" :title="t('tray.next')" :aria-label="t('tray.next')" @click="player.next()">
           <span class="material-symbols-rounded filled">skip_next</span>
         </button>
         <button
@@ -332,10 +303,42 @@ defineExpose({
         </button>
       </div>
 
-      <!-- 右：桌面歌词 + 音量 + 一起听 + 队列 + 展开 -->
+      <!-- 右：时间、音量与工具 -->
       <div class="mp-right">
+        <span class="mp-time">{{ player.durationMs > 0 ? `${currentTimeFormatted} / ${durationFormatted}` : '' }}</span>
+        <div class="mp-volume" @wheel.prevent="onVolumeWheel">
+          <span class="mp-volume-drawer">
+            <EditableRangeValue
+              :model-value="player.volume"
+              class="mp-volume-label"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              :input-scale="100"
+              :input-width="40"
+              :display-value="String(volumePercent)"
+              :aria-label="t('player.volume')"
+              @update:model-value="player.setVolume($event)"
+            />
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              :value="player.volume"
+              class="mp-volume-slider"
+              :aria-label="t('player.volume')"
+              :style="{ '--volume': `${volumePercent}%` }"
+              @input="player.setVolume(parseFloat(($event.target as HTMLInputElement).value))"
+            />
+          </span>
+          <!-- 移上来就会抽出音量条，不设 title，免得提示盖住它 -->
+          <button class="mp-tool-btn" :aria-label="t('shortcuts.mute')" @click="toggleMute">
+            <span class="material-symbols-rounded">{{ volumeIcon }}</span>
+          </button>
+        </div>
         <button
-          class="mp-tool-btn"
+          class="mp-tool-btn mp-tool-lyrics"
           :class="{ active: desktopLyricsOpen }"
           :title="t('player.desktop_lyrics')"
           :aria-label="t('player.desktop_lyrics')"
@@ -344,52 +347,8 @@ defineExpose({
         >
           <span class="material-symbols-rounded" :class="{ filled: desktopLyricsOpen }">lyrics</span>
         </button>
-        <div
-          ref="volumeWrapRef"
-          class="mp-volume-wrap"
-          @pointerenter="volumeHover.pointerEnter"
-          @pointerleave="volumeHover.pointerLeave"
-        >
-          <button
-            class="mp-tool-btn"
-            :class="{ active: showVolumeSlider }"
-            :aria-label="t('player.volume')"
-            :aria-expanded="showVolumeSlider"
-            @click="volumeHover.click(toggleVolumeSlider)"
-            @wheel.prevent="onVolumeWheel"
-          >
-            <span class="material-symbols-rounded">{{ volumeIcon }}</span>
-          </button>
-          <Transition name="mp-popover">
-            <div v-if="showVolumeSlider" class="mp-volume-popover">
-              <input
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                :value="player.volume"
-                class="mp-volume-slider"
-                :style="{ background: `linear-gradient(to right, var(--md-primary) ${volumePercent}%, var(--md-surface-container-highest) ${volumePercent}%)` }"
-                @input="player.setVolume(parseFloat(($event.target as HTMLInputElement).value))"
-              />
-              <EditableRangeValue
-                :model-value="player.volume"
-                class="mp-volume-label"
-                :min="0"
-                :max="1"
-                :step="0.01"
-                :input-scale="100"
-                :input-width="32"
-                :display-value="`${volumePercent}%`"
-                input-suffix="%"
-                :aria-label="t('player.volume')"
-                @update:model-value="player.setVolume($event)"
-              />
-            </div>
-          </Transition>
-        </div>
         <button
-          class="mp-tool-btn"
+          class="mp-tool-btn mp-tool-together"
           :class="{ active: lt.isConnected || lan.active }"
           :title="t('listen_together.title')"
           :aria-label="t('listen_together.title')"
@@ -397,15 +356,10 @@ defineExpose({
         >
           <span class="material-symbols-rounded">{{ lt.isConnected || lan.active ? 'radar' : 'group' }}</span>
         </button>
-        <button
-          class="mp-tool-btn"
-          :title="t('player.queue')"
-          :aria-label="t('player.queue')"
-          @click="emit('toggleQueue')"
-        >
+        <button class="mp-tool-btn" :title="t('player.queue')" :aria-label="t('player.queue')" @click="emit('toggleQueue')">
           <span class="material-symbols-rounded">queue_music</span>
         </button>
-        <button class="mp-tool-btn" :title="t('tray.open_now_playing')" :aria-label="t('tray.open_now_playing')" @click="emit('expand')">
+        <button class="mp-tool-btn mp-tool-expand" :title="t('tray.open_now_playing')" :aria-label="t('tray.open_now_playing')" @click="emit('expand')">
           <span class="material-symbols-rounded">keyboard_arrow_up</span>
         </button>
       </div>
@@ -419,411 +373,355 @@ defineExpose({
   bottom: 0;
   left: var(--sidebar-width, 228px);
   right: 0;
+  z-index: 100;
   height: var(--mini-player-height, 76px);
-  background: var(--md-surface-container-low);
+  background: var(--md-surface-container-lowest);
   box-shadow: 0 -1px 0 var(--hairline);
   container-type: inline-size;
-  z-index: 100;
-  backdrop-filter: blur(18px) saturate(1.04);
-  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, backdrop-filter 320ms ease,
-              left 260ms var(--ease-emphasized);
+  transition: left 260ms var(--ease-emphasized);
 }
 
-/* 顶部进度条（通栏）：静置时降低强调，悬浮/拖拽时恢复全亮 */
+/* ---------- 进度 ---------- */
 .progress-track {
-  height: 5px;
-  background: color-mix(in srgb, var(--md-surface-container-highest) 60%, transparent);
-  position: relative;
+  position: absolute;
+  inset: -7px 0 auto;
+  z-index: 2;
+  height: 16px;
   cursor: pointer;
   touch-action: none;
-  transition: background 200ms ease;
-
-  &.hovering,
-  &.dragging {
-    background: var(--md-surface-container-highest);
-  }
-
-  // 扩大点击区域
-  &::before {
-    content: '';
-    position: absolute;
-    top: -8px;
-    left: 0;
-    right: 0;
-    bottom: -6px;
-  }
 }
 
-/* 进度逐帧变化：填充用 scaleX、圆点用 translateX，只走合成层，不触发布局 */
+/* 线从 3px 长到 6px 用 scaleY，上沿不动，往下长进播放条里 */
+.progress-rail {
+  position: absolute;
+  inset: 6px 0 auto;
+  height: 6px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--md-on-surface) 9%, transparent);
+  transform: scaleY(0.5);
+  transform-origin: top;
+  transition: transform 220ms var(--spring-soft);
+
+  .hovering &, .dragging & { transform: none; }
+}
+
 .progress-fill {
   position: absolute;
   inset: 0;
-  /* 静置时降低已播放段亮度，避免通栏主题色过于扎眼 */
-  background: color-mix(in srgb, var(--md-primary) 60%, transparent);
+  background: var(--md-primary);
   transform: scaleX(0);
   transform-origin: left center;
-  transition: background 200ms ease;
-  pointer-events: none;
-
-  // 交互时需要清晰：恢复全亮
-  .progress-track.hovering &,
-  .progress-track.dragging & {
-    background: var(--md-primary);
-  }
 }
 
-.progress-thumb-track {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
+.progress-thumb-track { position: absolute; inset: 0; pointer-events: none; }
 
-// 圆点保持实心，避免进度条透过圆点
 .progress-thumb {
   position: absolute;
+  top: 9px;
   left: 0;
-  top: 50%;
-  width: 10px;
-  height: 10px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: var(--md-primary);
-  box-shadow: 0 0 4px rgba(0,0,0,0.15);
-  transform: translate(-50%, -50%);
-  transition: transform 150ms var(--ease-standard);
+  box-shadow: 0 0 0 3px var(--md-surface-container-lowest), 0 2px 8px rgb(0 0 0 / 0.24);
+  transform: translate(-50%, -50%) scale(0);
+  transition: transform 260ms var(--spring-pop);
 
-  .progress-track.hovering &,
-  .progress-track.dragging & {
-    transform: translate(-50%, -50%) scale(1.3);
-  }
+  .hovering & { transform: translate(-50%, -50%); }
+  .dragging & { transform: translate(-50%, -50%) scale(1.15); }
 }
 
-/* 时间提示 tooltip */
+.settling .progress-fill,
+.settling .progress-thumb-track { transition: transform 420ms var(--spring-soft); }
+
 .progress-tooltip {
   position: absolute;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%);
-  background: var(--md-inverse-surface, #313033);
-  color: var(--md-inverse-on-surface, #F4EFF4);
+  bottom: calc(100% + 2px);
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: var(--md-inverse-surface);
+  color: var(--md-inverse-on-surface);
   font-size: var(--fs-11);
-  font-weight: 500;
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
-  padding: 3px 8px;
-  border-radius: 6px;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.2);
-  animation: tooltip-fade-in 100ms var(--ease-decelerate);
+  box-shadow: var(--shadow-2);
+  transform: translateX(-50%);
+  transform-origin: 50% 100%;
 }
+.progress-tooltip-enter-active { transition: opacity 120ms ease-out, transform 240ms var(--spring-pop); }
+.progress-tooltip-leave-active { transition: opacity 100ms ease-in; }
+.progress-tooltip-enter-from { opacity: 0; transform: translateX(-50%) translateY(6px) scale(0.9); }
+.progress-tooltip-leave-to { opacity: 0; }
 
-@keyframes tooltip-fade-in {
-  from { opacity: 0; transform: translateX(-50%) translateY(4px); }
-  to { opacity: 1; transform: translateX(-50%) translateY(0); }
-}
-
-/* 三栏主体 */
+/* ---------- 三栏：两侧等宽，播放键始终在正中 ---------- */
 .mp-body {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  padding: 0 16px;
-  height: 71px; // 76 - 5px 进度条
-  gap: 16px;
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  gap: 20px;
+  height: 100%;
+  padding: 3px 16px 0;
 }
 
-/* 左：封面 + 信息 */
-.mp-left {
+.mp-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
+
+.mp-now {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex: 1;
+  gap: 14px;
   min-width: 0;
-  cursor: pointer;
-  padding: 4px;
-  border-radius: var(--radius-md);
-  transition: background 150ms, transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  max-width: 100%;
+  padding: 0 6px 0 0;
+  border-radius: 14px;
+  text-align: left;
 
-  &:hover { background: var(--state-hover); }
+  &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 3px; }
 }
 
 .mp-cover {
-  width: 48px;
-  height: 48px;
-  border-radius: var(--radius-sm);
-  background: var(--md-surface-variant);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: border-radius 500ms var(--ease-standard), transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
-  overflow: hidden;
-
-  &.playing { border-radius: var(--radius-md); }
-  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--hairline);
-}
-
-.mp-cover-hidden {
-  opacity: 0;
-}
-
-.mp-cover-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: inherit;
-}
-
-.mp-info {
-  flex: 1;
-  min-width: 0;
   position: relative;
-  /* 固定三行信息高度，切歌时不上下弹 */
-  min-height: 48px;
-  transition: opacity 220ms ease;
-}
-
-.mp-meta {
-  min-width: 0;
-  min-height: 48px;
-}
-
-.mp-title {
-  font-size: var(--fs-14);
-  font-weight: 600;
-  line-height: 1.45;
+  display: grid;
+  place-items: center;
+  /* 要写 width：只写 flex-basis 时，WebKit 算按钮的内容宽度不会按 50px 算封面，歌名因此被截短 */
+  flex: none;
+  width: 50px;
+  height: 50px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  border-radius: 13px;
+  background: var(--md-surface-container-highest);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.14);
+  transition: transform 320ms var(--spring-pop), box-shadow 220ms ease-out;
+
+  .mp-now:hover & { transform: scale(1.05); box-shadow: 0 6px 18px rgb(0 0 0 / 0.2); }
+  .mp-now:active & { transform: scale(0.97); }
 }
 
-.mp-artist {
-  font-size: var(--fs-12);
+.mp-cover-empty { font-size: 20px; color: var(--md-on-surface-variant); opacity: 0.6; }
+
+.mp-cover-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+.mp-cover-expand {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.36);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+
+  .material-symbols-rounded { font-size: 28px; transform: translateY(8px); transition: transform 280ms var(--spring-pop); }
+  .mp-now:hover &, .mp-now:focus-visible & { opacity: 1; .material-symbols-rounded { transform: none; } }
+}
+
+/* 新旧两首叠在同一格里交错，行高不变，切歌时不上下跳 */
+.mp-info { display: grid; min-width: 0; }
+.mp-meta { grid-area: 1 / 1; display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; min-height: 44px; }
+
+.mp-title,
+.mp-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mp-title { font-size: calc(14.5px * var(--text-scale)); font-weight: 650; letter-spacing: var(--tracking-title); line-height: 1.45; }
+.mp-artist { font-size: var(--fs-12); line-height: 1.45; color: var(--md-on-surface-variant); }
+
+.mp-like {
+  opacity: 0.75;
+  .material-symbols-rounded { transition: transform 420ms var(--spring-pop); }
+  &.liked { opacity: 1; color: var(--md-error); .material-symbols-rounded { animation: mp-like 460ms var(--spring-pop); } }
+}
+@keyframes mp-like { from { transform: scale(0.4); } to { transform: none; } }
+
+/* ---------- 播放控制 ---------- */
+.mp-center { display: flex; align-items: center; gap: 6px; }
+
+.mp-ctrl-btn,
+.mp-tool-btn {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
   color: var(--md-on-surface-variant);
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  transition: color 150ms ease-out, background 150ms ease-out, transform 260ms var(--spring-pop);
 
-.mp-time {
-  font-family: var(--font-mono);
-  font-size: var(--fs-11);
-  color: var(--md-on-surface-variant);
-  opacity: 0.7;
-  line-height: 1.45;
-  font-variant-numeric: tabular-nums;
-  margin-top: 1px;
-  min-height: 1.45em;
-}
-
-/* 中：播放控制 */
-.mp-center {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
+  &:active { transform: scale(0.88); transition-duration: 150ms, 150ms, 90ms; }
+  &.active { color: var(--md-primary); }
 }
 
 .mp-ctrl-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-full);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--md-on-surface-variant);
-  transition: color 150ms, background 150ms;
-
-  .material-symbols-rounded { font-size: 24px; }
-
-  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
-  &:active { transform: scale(0.9); }
-  &.active { color: var(--md-primary); }
-
-  &.small {
-    width: 32px;
-    height: 32px;
-    .material-symbols-rounded { font-size: 20px; }
-  }
-}
-
-.mp-play-btn {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-full);
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0 4px;
-  transition: transform 150ms, box-shadow 150ms;
-  overflow: hidden;
-  position: relative;
-
-  .material-symbols-rounded { font-size: 26px; }
-
-  &:hover { transform: scale(1.06); box-shadow: 0 2px 12px rgba(0,0,0,0.2); }
-  &:active { transform: scale(0.92); }
-  &:disabled { opacity: 0.5; }
-}
-
-// 绝对定位图标，新旧同时存在，消除 out-in 空白间隙
-.mp-icon-abs {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* 右：工具按钮 */
-.mp-right {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  color: var(--md-on-surface);
+  .material-symbols-rounded { font-size: 27px; transition: transform 300ms var(--spring-pop); }
+  &.small { width: 34px; height: 34px; color: var(--md-on-surface-variant); .material-symbols-rounded { font-size: 20px; } }
+  &.small.active { color: var(--md-primary); }
+  /* 按下时往切歌的方向顶一下 */
+  &.next:active .material-symbols-rounded { transform: translateX(3px); }
+  &.previous:active .material-symbols-rounded { transform: translateX(-3px); }
 }
 
 .mp-tool-btn {
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-full);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--md-on-surface-variant);
-  transition: color 150ms, background 150ms;
-
-  .material-symbols-rounded { font-size: 20px; }
-
-  &:hover { background: var(--state-hover); color: var(--md-on-surface); }
-  &:active { transform: scale(0.9); }
-  &.active { color: var(--md-primary); }
+  .material-symbols-rounded { font-size: 20px; transition: transform 300ms var(--spring-pop); }
 }
 
-/* 窄窗口：先收起次要按钮，保证歌曲信息与主控件不被挤压 */
-@container (max-width: 680px) {
-  .mp-ctrl-btn.small,
-  .mp-right > .mp-tool-btn:first-child,
-  .mp-right > .mp-tool-btn:nth-last-child(3) { display: none; }
-  .mp-body { gap: 8px; padding: 0 10px; }
-}
+.mp-tool-expand:hover .material-symbols-rounded { transform: translateY(-2px); }
 
-@container (max-width: 520px) {
-  .mp-time { display: none; }
-  .mp-right > .mp-tool-btn:last-child { display: none; }
-}
-
-/* 音量弹窗 */
-.mp-volume-wrap {
+.mp-play-btn {
   position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 46px;
+  height: 46px;
+  margin: 0 6px;
+  border-radius: 50%;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  font-size: 25px;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--md-primary) 32%, transparent);
+  transition: transform 300ms var(--spring-pop), box-shadow 220ms ease-out;
+
+  &:hover:not(:disabled) { transform: scale(1.07); box-shadow: 0 6px 20px color-mix(in srgb, var(--md-primary) 44%, transparent); }
+  &:active:not(:disabled) { transform: scale(0.92); transition-duration: 90ms, 90ms; }
+  &:disabled { cursor: default; }
+  &:focus-visible { outline-offset: 5px; }
 }
 
-.mp-volume-popover {
+/* 加载时按钮不变淡，外面转一圈细环 */
+.mp-play-ring {
   position: absolute;
-  bottom: 44px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--md-surface-container-high);
-  border-radius: 12px;
-  box-sizing: border-box;
-  width: 56px;
-  min-width: 56px;
-  max-width: 56px;
-  padding: 14px 10px;
-  box-shadow: 0 4px 24px rgba(0,0,0,0.25);
-  border: 1px solid var(--hairline);
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-/* 音量弹层进出场过渡（保留 translateX(-50%) 居中，只叠加纵向位移与缩放） */
-.mp-popover-enter-from,
-.mp-popover-leave-to {
+  inset: -5px;
+  fill: none;
+  stroke: var(--md-primary);
+  stroke-width: 2.5;
+  stroke-linecap: round;
   opacity: 0;
-  transform: translateX(-50%) translateY(8px) scale(0.96);
+  transition: opacity 200ms ease-out;
+  pointer-events: none;
+
+  circle { stroke-dasharray: 26 74; }
+  .loading & { opacity: 1; animation: mp-ring 900ms linear infinite; }
+}
+@keyframes mp-ring { to { transform: rotate(360deg); } }
+
+/* ---------- 右侧 ---------- */
+.mp-right { display: flex; align-items: center; justify-content: flex-end; gap: 2px; min-width: 0; }
+
+.mp-time {
+  margin-right: 8px;
+  overflow: hidden;
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--md-on-surface-variant);
+  transition: opacity 140ms ease-out;
+  /* 音量条往左抽出时盖过这里，先让开 */
+  .mp-right:has(.mp-volume:is(:hover, :focus-within)) & { opacity: 0; }
 }
 
-.mp-popover-enter-active,
-.mp-popover-leave-active {
-  transition: opacity 140ms var(--ease-decelerate), transform 140ms var(--ease-decelerate);
+/* 音量条平时收在图标里，指针移上来往左抽出，右边的按钮不会被挤动。
+   抽屉的宽度就是里面几段之和：左边留白、数字、间隔、滑轨，滑到头时圆点也完整露出来 */
+.mp-volume {
+  --volume-inset: 16px;
+  --volume-label: 28px;
+  --volume-gap: 12px;
+  --volume-track: 96px;
+  display: flex;
+  align-items: center;
+  border-radius: 18px;
+  transition: background 180ms ease-out;
+
+  /* 点数字直接输入时，输入框和确认键要占更宽 */
+  &:has(.editing) { --volume-label: 68px; --volume-track: 72px; }
 }
 
-.mp-volume-slider {
-  // 竖排滑条不能用 writing-mode（WebKitGTK 圆点错位且拖不动），
-  // 用原生横向滑条整体旋转：几何/命中计算保持原生，视觉为竖向。
-  // value = volume：rotate(-90deg) 使 min 在下，即静音在下、最大音量在上
-  appearance: none;
-  width: 100px;
-  height: 4px;
-  transform: rotate(-90deg);
-  margin: 48px 0;
-  background: var(--md-surface-container-highest);
-  border-radius: 2px;
-  outline: none;
-  cursor: pointer;
+.mp-volume-drawer {
+  display: flex;
+  align-items: center;
+  /* 内容靠右贴着图标，抽出时从右往左露出来，不跟着变形 */
+  justify-content: flex-end;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: width 320ms var(--spring-soft), opacity 160ms ease-out;
+}
 
-  &::-webkit-slider-thumb {
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--md-primary);
-    cursor: pointer;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+.mp-volume:is(:hover, :has(:focus-visible), :has(:active)) {
+  background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
+  .mp-volume-drawer {
+    width: calc(var(--volume-inset) + var(--volume-label) + var(--volume-gap) + var(--volume-track) + 6px);
+    opacity: 1;
   }
+  .mp-tool-btn { background: transparent; color: var(--md-on-surface); }
 }
 
 .mp-volume-label {
-  width: 38px;
-  font-size: var(--fs-11);
-  font-weight: 500;
-  color: var(--md-on-surface-variant);
-  margin-top: 8px;
+  flex: 0 0 var(--volume-label);
+  margin-right: var(--volume-gap);
+  font-size: var(--fs-12);
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
-  text-align: center;
-  white-space: nowrap;
+  text-align: right;
+  color: var(--md-on-surface-variant);
 }
 
-.spinning {
-  animation: spin 1s linear infinite;
+.mp-volume-slider {
+  flex: 0 0 var(--volume-track);
+  width: var(--volume-track);
+  height: 24px;
+  margin: 0 6px 0 0;
+  appearance: none;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+
+  &::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--md-primary) var(--volume, 0%), color-mix(in srgb, var(--md-on-surface) 14%, transparent) var(--volume, 0%));
+  }
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -4px;
+    border-radius: 50%;
+    background: var(--md-primary);
+    transition: transform 220ms var(--spring-pop);
+  }
+  &:hover::-webkit-slider-thumb { transform: scale(1.15); }
+  &:active::-webkit-slider-thumb { transform: scale(1.35); }
 }
 
-@keyframes spin { to { transform: rotate(360deg); } }
-
-/* 图标切换动画 */
-.mp-icon-enter-active {
-  transition: transform 150ms var(--ease-decelerate), opacity 100ms var(--ease-decelerate);
+/* 窄窗口：先收起次要按钮，保证歌曲信息与主控件不被挤压；音量条也缩短，不碰到播放控制 */
+@container (max-width: 980px) {
+  .mp-volume { --volume-inset: 14px; --volume-label: 0px; --volume-gap: 0px; --volume-track: 62px; }
+  .mp-volume-label { display: none; }
 }
-.mp-icon-leave-active {
-  transition: transform 80ms var(--ease-accelerate), opacity 60ms var(--ease-accelerate);
+@container (max-width: 860px) {
+  .mp-time, .mp-tool-expand { display: none; }
 }
-.mp-icon-enter-from { transform: scale(0.5); opacity: 0; }
-.mp-icon-leave-to { transform: scale(0.5); opacity: 0; }
-
-.mp-cover-swap-enter-active,
-.mp-cover-swap-leave-active {
-  transition: opacity 220ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+@container (max-width: 800px) {
+  .mp-tool-lyrics, .mp-tool-together { display: none; }
 }
-.mp-cover-swap-enter-from,
-.mp-cover-swap-leave-to {
-  opacity: 0;
-  transform: scale(0.92);
+@container (max-width: 680px) {
+  .mp-ctrl-btn.small, .mp-like { display: none; }
+  .mp-body { gap: 10px; padding: 3px 12px 0; }
 }
 
-.mp-meta-swap-enter-active,
-.mp-meta-swap-leave-active {
-  transition: opacity 180ms ease;
-}
-.mp-meta-swap-enter-from {
-  opacity: 0;
-}
-.mp-meta-swap-leave-to {
-  opacity: 0;
-}
+/* ---------- 切歌 ---------- */
+.mp-meta-next-enter-active, .mp-meta-prev-enter-active { transition: opacity 240ms ease-out 90ms, transform 420ms var(--spring-soft) 70ms; }
+.mp-meta-next-leave-active, .mp-meta-prev-leave-active { transition: opacity 90ms ease-in, transform 140ms ease-in; }
+.mp-meta-next-enter-from, .mp-meta-prev-leave-to { opacity: 0; transform: translateX(18px); }
+.mp-meta-next-leave-to, .mp-meta-prev-enter-from { opacity: 0; transform: translateX(-18px); }
 
+.mp-cover-next-enter-active, .mp-cover-prev-enter-active,
+.mp-cover-next-leave-active, .mp-cover-prev-leave-active { transition: transform 420ms var(--spring-soft); }
+.mp-cover-next-enter-from, .mp-cover-prev-leave-to { transform: translateX(100%); }
+.mp-cover-next-leave-to, .mp-cover-prev-enter-from { transform: translateX(-100%); }
 </style>

@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, nextTick, reactive, toRefs } from 'vue'
 import { roamingModeById } from '@/modules/netease/roamingModes'
+import { ROAMING_HANDOFF_TIMEOUT_MS } from '@/modules/netease/roamingStation'
 import type { TrackInfo } from '@/types/track'
 import { flushPromises } from './storeTestUtils'
 
@@ -41,6 +42,7 @@ function createPlayer() {
       state.queue = [...songs]
       state.queueEpoch++
       state.currentTrack = songs[0]
+      return true
     },
     addToQueueEnd: (song: TrackInfo) => { state.queue.push(song) },
     restoreQueue(...ids: string[]) {
@@ -113,6 +115,31 @@ describe('roaming store', () => {
     expect(store.activeMode).toBeNull()
     expect(mocks.player.queue).toHaveLength(started ? 6 : 0)
     expect(mocks.player.heartbeatEnabled).toBe(true)
+  })
+
+  it.each([
+    ['takes over', false, 'DEFAULT'],
+    ['stays off once heartbeat mode is on', true, undefined],
+  ])('%s when the room plays its songs after the time limit', async (_name, heartbeat, expected) => {
+    vi.useFakeTimers()
+    try {
+      const playAll = mocks.player.playAll
+      let sent: TrackInfo[] = []
+      mocks.player.playAll = songs => { sent = songs; return true }
+      const store = useRoamingStore()
+      store.start(roamingModeById('DEFAULT')!)
+      await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
+      expect(store.activeMode).toBeNull()
+      expect(mocks.toasts).toEqual(['roaming.failed_not_played'])
+
+      mocks.player.heartbeatEnabled = heartbeat
+      await vi.advanceTimersByTimeAsync(0)
+      playAll(sent)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.activeMode?.id).toBe(expected)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('ends when the NetEase account changes but not for other platforms', async () => {

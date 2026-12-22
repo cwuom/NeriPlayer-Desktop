@@ -1330,3 +1330,61 @@ fn android_empty_sections_do_not_clobber_existing_config() {
     assert!(map_android_sync_preferences(config.sync_preferences.clone()).is_none());
     assert!(map_android_auth(&config).is_none());
 }
+
+/// 从选文件到输完密码、确认的这段时间里，设置可能又保存过（例如改了首页布局）
+fn settings_saved_while_importing() -> AppSettings {
+    let mut current = AppSettings {
+        media_cache_dir: "/music-cache".into(),
+        theme_color: "green".into(),
+        ..AppSettings::default()
+    };
+    current.home_layout.hidden = vec!["mine:recent".into()];
+    current
+}
+
+#[test]
+fn importing_an_android_config_keeps_settings_saved_meanwhile() {
+    let android = super::AndroidTypedSettings {
+        booleans: [("bypass_proxy".into(), true)].into_iter().collect(),
+        ..Default::default()
+    };
+    let current = settings_saved_while_importing();
+    let merged = super::apply_imported_settings(
+        current.clone(),
+        super::ImportedSettings::Android(android),
+        Some(&super::ConfigLanguage { code: "ja".into() }),
+        Some(&super::ConfigListenTogether {
+            nickname: "neri".into(),
+            ..Default::default()
+        }),
+    );
+
+    assert!(merged.bypass_proxy);
+    assert_eq!(merged.home_layout, current.home_layout);
+    assert_eq!(merged.theme_color, "green");
+    assert_eq!(merged.media_cache_dir, "/music-cache");
+    assert_eq!(merged.locale, "ja");
+    assert_eq!(merged.lt_nickname, "neri");
+    // 备份里没有服务器地址时沿用本机的
+    assert_eq!(merged.lt_server_url, current.lt_server_url);
+}
+
+#[test]
+fn importing_a_desktop_config_replaces_everything_but_the_cache_folder() {
+    let imported = AppSettings {
+        media_cache_dir: "/elsewhere".into(),
+        theme_color: "blue".into(),
+        ..AppSettings::default()
+    };
+    let merged = super::apply_imported_settings(
+        settings_saved_while_importing(),
+        super::ImportedSettings::Full(Box::new(imported.clone())),
+        None,
+        None,
+    );
+
+    assert_eq!(merged.theme_color, "blue");
+    assert_eq!(merged.home_layout, imported.home_layout);
+    assert_eq!(merged.locale, imported.locale);
+    assert_eq!(merged.media_cache_dir, "/music-cache");
+}

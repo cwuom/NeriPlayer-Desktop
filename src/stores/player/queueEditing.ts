@@ -244,13 +244,21 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     },
   }
 
-  /** @param localPlaylistId 从本地歌单开始播放时传入，用于歌单播放统计 */
+  /** 一起听里不能控制播放、不能放本地文件时先拦下并提示，队列原样保留；等换完队列再拦，队列就和房间对不上了 */
+  function rejectsQueueStart(track: TrackInfo): boolean {
+    return blockedByListenTogether('local') || blocksLocalSongInRoom(track, 'local')
+  }
+
+  /**
+   * @param localPlaylistId 从本地歌单开始播放时传入，用于歌单播放统计
+   * @returns 有没有换成这批歌；false 表示队列没动
+   */
   function playAll(
     tracks: TrackInfo[],
     requestedTrackId?: string,
     requestedPlaylistKey?: string,
     localPlaylistId?: string,
-  ) {
+  ): boolean {
     const startIndex = resolvePlaybackQueueStartIndex(
       tracks,
       requestedTrackId,
@@ -262,8 +270,9 @@ export function createQueueEditing(ctx: QueueEditingContext) {
         undefined,
         `tracks=${tracks.length}, requestedId=${requestedTrackId || '-'}, requestedKey=${requestedPlaylistKey || '-'}`,
       )
-      return
+      return false
     }
+    if (rejectsQueueStart(tracks[startIndex])) return false
     tracePlaybackUi(
       'queue_start_resolved',
       tracks[startIndex],
@@ -283,17 +292,19 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       shuffleBag.value = []
     }
     void play(queue.value[startIndex], 'local', 0, false, true, startIndex, true)
+    return true
   }
 
-  // 洗牌后替换队列并播放
-  function shufflePlay(tracks: TrackInfo[], localPlaylistId?: string) {
-    if (tracks.length === 0) return
-    setLocalPlaylistSource(tracks, localPlaylistId)
+  /** 洗牌后替换队列并播放；返回值同 playAll */
+  function shufflePlay(tracks: TrackInfo[], localPlaylistId?: string): boolean {
+    if (tracks.length === 0) return false
     const shuffled = [...tracks]
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
     }
+    if (rejectsQueueStart(shuffled[0])) return false
+    setLocalPlaylistSource(tracks, localPlaylistId)
     queue.value = shuffled
     queueEpoch.value++
     queueIndex.value = 0
@@ -305,6 +316,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       shuffleBag.value = []
     }
     void play(shuffled[0], 'local', 0, false, true, 0, true)
+    return true
   }
 
   async function playQueueItem(index: number, commandSource: PlaybackCommandSource = 'local') {
