@@ -195,7 +195,9 @@ function formatTotalDuration(ms: number): string {
 }
 
 function detailCacheKey(id: number): string | null {
-  return props.isAlbum ? playlistDetailCacheKey('netease-album', id) : neteasePlaylistCacheKey(id, auth.netease)
+  return props.isAlbum
+    ? playlistDetailCacheKey('netease-album', id)
+    : neteasePlaylistCacheKey(id, auth.netease, auth.statusConfirmed)
 }
 
 async function loadDetail() {

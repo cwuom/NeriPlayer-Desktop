@@ -174,14 +174,17 @@ describe('lan adoption', () => {
   it('counts a room queue as replaced only when a different list took over', () => {
     const state = core()
     const { adoptLanPlayback } = createLanAdoption(state, hooks())
-    const adopt = (...ids: string[]) => {
-      adoptLanPlayback({ tracks: ids.map(id => track(id)), index: 0, playing: false, repeat: 'off', shuffle: false, generation: null })
+    const adopt = (ids: string[], replaced = false) => {
+      adoptLanPlayback({ tracks: ids.map(id => track(id)), index: 0, playing: false, repeat: 'off', shuffle: false, generation: null, replaced })
       return state.queueEpoch.value
     }
-    expect(adopt('a', 'b', 'c')).toBe(0)
-    expect(adopt('c', 'a', 'b', 'd')).toBe(0)
-    expect(adopt('a')).toBe(0)
-    expect(adopt('x', 'y')).toBe(1)
+    expect(adopt(['a', 'b', 'c'])).toBe(0)
+    expect(adopt(['c', 'a', 'b', 'd'])).toBe(0)
+    expect(adopt(['a'])).toBe(0)
+    expect(adopt(['x', 'y'])).toBe(1)
+    // 本机点了同一批歌、或其中几首重新播放：对比看不出来，按请求算
+    expect(adopt(['x', 'y'], true)).toBe(2)
+    expect(adopt(['y'], true)).toBe(3)
   })
 
   it('keeps the running clock for the same playing track and only swaps the entry', () => {

@@ -36,7 +36,7 @@ afterEach(() => {
 describe('daily recommend card', () => {
   it('says the refresh failed and offers a retry while the old songs stay playable', () => {
     const { subtitle, pills } = show({ songs, error: 'offline' })
-    expect(subtitle).not.toContain('home.daily_card_subtitle')
+    expect(subtitle).toBe('home.recommend_load_failed')
     pills.forEach(pill => pill.click())
     expect(events).toEqual(['play', 'retry'])
   })

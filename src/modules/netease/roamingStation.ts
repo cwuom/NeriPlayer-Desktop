@@ -58,7 +58,7 @@ interface Session {
   songIds: Set<string>
   /** 这个场景的歌进队列时的队列编号，变了就说明队列已经不归它 */
   queueEpoch: number
-  /** 已经要求加进队列、还没在队列里看到的歌：局域网房间要等主控确认，也可能被拒绝 */
+  /** 已经要求加进队列、还没在队列里看到的歌：局域网房间要等主控确认，也可能被拒绝或者很晚才答应 */
   unconfirmed: Set<string>
 }
 
@@ -73,6 +73,9 @@ type OpenResult =
   /** 用户在这期间改播别的，或者换了账号 */
   | { kind: 'superseded' }
   | { kind: 'failed'; failure: RoamingFailure; error?: unknown }
+
+/** taken 换上了这批歌；lost 换上的是别的歌单；timeout 一直没动静 */
+type Handoff = 'taken' | 'lost' | 'timeout'
 
 const IDLE: RoamingState = { mode: null, starting: false }
 
@@ -209,37 +212,42 @@ export class RoamingStation {
       return { kind: 'superseded' }
     }
     this.port.play(songs)
-    if (!await this.waitForHandoff(session, run, queueAtRequest.epoch)) return { kind: 'failed', failure: 'not_played' }
-    if (run === this.run) this.port.turnOffHeartbeat()
+    const handoff = await this.waitForHandoff(session, run, queueAtRequest.epoch)
+    if (handoff === 'timeout') return { kind: 'failed', failure: 'not_played' }
+    if (handoff === 'lost' || run !== this.run) return { kind: 'superseded' }
+    this.port.turnOffHeartbeat()
     return { kind: 'opened' }
   }
 
   /** 平时换队列是立刻生效的；局域网房间里要等主控把新队列发回来 */
-  private waitForHandoff(session: Session, run: number, epochBefore: number): Promise<boolean> {
-    if (this.takeQueue(session, epochBefore)) return Promise.resolve(true)
+  private waitForHandoff(session: Session, run: number, epochBefore: number): Promise<Handoff> {
+    const immediate = this.takeQueue(session, epochBefore)
+    if (immediate) return Promise.resolve(immediate)
     return new Promise(resolve => {
-      const finish = (done: boolean) => {
+      const finish = (handoff: Handoff) => {
         clearTimeout(timer)
         this.handoffWaiter = null
-        resolve(done)
+        resolve(handoff)
       }
-      const timer = setTimeout(() => finish(false), ROAMING_HANDOFF_TIMEOUT_MS)
+      const timer = setTimeout(() => finish('timeout'), ROAMING_HANDOFF_TIMEOUT_MS)
       this.handoffWaiter = () => {
-        if (run !== this.run || this.takeQueue(session, epochBefore)) finish(true)
+        const handoff = run === this.run ? this.takeQueue(session, epochBefore) : 'lost'
+        if (handoff) finish(handoff)
       }
     })
   }
 
   /**
-   * 队列真的换成这批歌时记下它的编号。只看有没有这批歌不够：换队列前的旧队列里可能本来就有其中几首，
-   * 所以还要编号变了，或者队列里只有这批歌
+   * 队列编号变了才算换过；换上的正好是这批歌就归电台，记下编号。多了或少了歌的是别的歌单：
+   * 等待期间用户又点了别的，或者房间里别人换的，里面有几首相同也不能接管。还没换过返回 null
    */
-  private takeQueue(session: Session, epochBefore: number): boolean {
+  private takeQueue(session: Session, epochBefore: number): 'taken' | 'lost' | null {
     const { ids, epoch } = this.queueSnapshot()
-    const own = ids.filter(id => session.songIds.has(id)).length
-    if (own === 0 || (epoch === epochBefore && own < ids.length)) return false
+    if (epoch === epochBefore) return null
+    const queued = new Set(ids)
+    if (queued.size !== session.songIds.size || !ids.every(id => session.songIds.has(id))) return 'lost'
     session.queueEpoch = epoch
-    return true
+    return 'taken'
   }
 
   private async refill(session: Session, currentId: string): Promise<void> {
@@ -249,7 +257,7 @@ export class RoamingStation {
     const added = await this.collectNewSongs(session, run, new Set(queueAtRequest.ids)).catch((): TrackInfo[] => [])
     const queueKept = run === this.run && this.queueKept(queueAtRequest)
     // 这批歌是给发请求时的队列取的。取歌期间队列变了就作废，也不算放过，之后还能再取到
-    if (!queueKept) for (const song of added) session.songIds.delete(song.id)
+    if (!queueKept) this.forget(session, added)
     if (run !== this.run) return
     // 退出或换了账号时这批是上一个账号的推荐，交给 check 停下电台
     const accepted = this.port.accountKey() !== session.account || this.appendRefill(session, added, queueKept)
@@ -270,14 +278,21 @@ export class RoamingStation {
     return !sameIds(this.port.queueIds(), before)
   }
 
+  /** 进了队列就算放过，哪怕之前等太久已经当作被拒绝：用户随后删掉它，也不会再加回来 */
   private confirmQueued(session: Session): void {
     if (session.unconfirmed.size === 0) return
-    for (const id of this.port.queueIds()) session.unconfirmed.delete(id)
+    for (const id of this.port.queueIds()) if (session.unconfirmed.delete(id)) session.songIds.add(id)
   }
 
-  /** 等了这么久还没进队列就是被主控拒绝了，不算放过，之后还能再取到；真的晚到了也会被队列里的那份挡住 */
+  /** 等了这么久还没进队列，先当作被主控拒绝。标记留着，主控晚些答应时还认得出来 */
   private forgetRejected(session: Session, songs: readonly TrackInfo[]): void {
-    for (const { id } of songs) if (session.unconfirmed.delete(id)) session.songIds.delete(id)
+    this.forget(session, songs.filter(song => session.unconfirmed.has(song.id)))
+  }
+
+  /** 不算放过，之后还能再取到；已经在队列里的除外 */
+  private forget(session: Session, songs: readonly TrackInfo[]): void {
+    const queued = new Set(this.port.queueIds())
+    for (const { id } of songs) if (!queued.has(id)) session.songIds.delete(id)
   }
 
   /** 队列还是放电台时的那个就归电台，不看里面有多少是电台的歌；全部删光则没有可接着放的了 */

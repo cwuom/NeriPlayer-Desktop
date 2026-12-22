@@ -286,6 +286,26 @@ describe('RoamingStation', () => {
     expect(player.queue).toHaveLength(6)
   })
 
+  it.each([
+    ['only shares a song with it', [1, 'x', 'y']],
+    ['holds all of its songs and more', [1, 2, 3, 'x']],
+    ['is a part of it', [1, 2]],
+  ])('leaves alone a list started while waiting for the room when it %s', async (_reason, list) => {
+    player.detached = true
+    void station.start(NIGHT)
+    await settle()
+    player.replace(...list.map(song))
+    await settle()
+    expect(state()).toEqual(IDLE)
+    expect(player.queueIds()).toEqual(ids(...list))
+    expect(requested).toHaveLength(1)
+    expect(player.heartbeatOff).toBe(0)
+
+    // 是用户换了别的，不是没播成，不用提示
+    await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
+    expect(failures).toEqual([])
+  })
+
   it('reports a start the player never picks up', async () => {
     player.detached = true
     void station.start(NIGHT)
@@ -338,6 +358,28 @@ describe('RoamingStation', () => {
     player.remove(...ids(8))
     await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
     expect(station.session()!.songIds).toEqual(ids(1, 2, 3, 4, 5, 6, 7, 8, 9))
+  })
+
+  it('remembers songs the room host accepted after it had given up on them', async () => {
+    const batches = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [], [], [], [], [7, 8, 9, 10]]
+    nextBatch = () => (batches.shift() ?? []).map(song)
+    await startNight()
+    player.detached = true
+    player.moveTo(3)
+    await settle()
+    await vi.advanceTimersByTimeAsync(ROAMING_HANDOFF_TIMEOUT_MS)
+    expect(station.session()!.songIds).toEqual(ids(1, 2, 3, 4, 5, 6))
+
+    player.detached = false
+    player.append([song(7), song(8), song(9)])
+    expect(station.session()!.songIds).toEqual(ids(1, 2, 3, 4, 5, 6, 7, 8, 9))
+    // 用户删掉其中一首，下一批里又有它，也不再加回来
+    player.remove(...ids(8))
+    player.moveTo(6)
+    await settle()
+    player.moveTo(7)
+    await settle()
+    expect(player.queueIds()).toEqual(ids(1, 2, 3, 4, 5, 6, 7, 9, 10))
   })
 
   it('returns to the running scene when a new one fails to start', async () => {
