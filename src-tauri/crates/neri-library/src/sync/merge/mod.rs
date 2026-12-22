@@ -14,6 +14,10 @@ mod recent;
 mod songs;
 mod stats;
 use dislikes::converge_dislikes;
+pub use dislikes::{
+    disliked_artists, mark_disliked_artist, record_disliked_artist_outcome,
+    unmark_disliked_artists, DislikeEntry,
+};
 pub use equality::has_data_changed;
 use extensions::*;
 pub use extensions::{record_local_playlist_play, record_playlist_open};

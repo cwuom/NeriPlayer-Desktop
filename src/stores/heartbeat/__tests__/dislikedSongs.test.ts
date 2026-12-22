@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
-import { DISLIKED_SONGS_LIMIT, decodeDislikedKeys, useDislikedSongsStore } from '@/stores/dislikedSongs'
+import { DISLIKED_SONGS_LIMIT, decodeDislikedKeys, useDislikedSongsStore } from '@/stores/heartbeat/dislikedSongs'
 
 vi.mock('@/utils/logger', () => ({
   createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }),

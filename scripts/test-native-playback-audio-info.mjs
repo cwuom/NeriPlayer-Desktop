@@ -190,7 +190,10 @@ async function runtime(options = {}) {
     '@/modules/playback/heartbeat': heartbeat,
     '@/modules/library/neteaseHome': { parseNeteaseSong: () => null },
     '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: false } }) },
-    '@/stores/dislikedSongs': { useDislikedSongsStore: () => ({ keys: [], snapshot: () => new Set() }) },
+    '@/modules/library/artistNavigation': { neteaseArtistsOfSong: () => [], neteaseNameOnlyArtistsOfSong: () => [] },
+    '@/modules/netease/dislikedArtists': { dislikeArtistKeys: () => new Set(), filterDislikedArtists: () => ({ accepted: [], rejected: [], released: new Map() }) },
+    '@/stores/heartbeat/dislikedArtists': { useDislikedArtistsStore: () => ({ entries: [], recordOutcome: async () => [] }) },
+    '@/stores/heartbeat/dislikedSongs': { useDislikedSongsStore: () => ({ keys: [], snapshot: () => new Set() }) },
     '@/modules/audioEffects/eqPresets': eqPresets,
   }
   // 切片按别名引用其它 store，指向同一组替身

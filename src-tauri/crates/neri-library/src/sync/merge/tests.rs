@@ -2286,6 +2286,150 @@ fn dislike_order_follows_android_utf16_comparison() {
     assert_eq!(dislike_keys(&merged), ["😀", "！"]);
 }
 
+/// 手机上已有歌曲、歌手条目和墓碑的名单
+fn phone_dislikes() -> serde_json::Map<String, serde_json::Value> {
+    dislike_extensions(
+        serde_json::json!([
+            {"key":"artist:逃跑计划","kind":"ARTIST","suppressCount":2,"suppressUsed":0,"blockUntilMs":null,"permanent":false,"createdAtMs":1,"updatedAtMs":10,"title":"逃跑计划","subtitle":null},
+            {"key":"netease:2","kind":"SONG","suppressCount":4,"suppressUsed":2,"blockUntilMs":900,"permanent":false,"createdAtMs":2,"updatedAtMs":3,"title":"夜空中最亮的星","subtitle":null},
+        ]),
+        serde_json::json!([
+            {"key":"netease-artist:7","kind":"ARTIST","deletedAt":500},
+            {"key":"netease:3","kind":"SONG","deletedAt":5},
+        ]),
+    )
+}
+
+#[test]
+fn marking_an_artist_on_desktop_keeps_phone_entries_and_beats_newer_tombstones() {
+    let phone = phone_dislikes();
+    let mut desktop = phone.clone();
+    // 手机时钟更快，墓碑时刻比本机现在还晚
+    assert!(mark_disliked_artist(&mut desktop, " netease-artist:7 ", " Beta ", 100).unwrap());
+    assert!(!mark_disliked_artist(&mut desktop, "netease-artist:7", "Beta", 101).unwrap());
+    assert_eq!(
+        desktop["dislikeEntries"],
+        serde_json::json!([
+            phone["dislikeEntries"][0],
+            {"key":"netease-artist:7","kind":"ARTIST","suppressCount":null,"suppressUsed":0,"blockUntilMs":null,"permanent":true,"createdAtMs":100,"updatedAtMs":501,"title":"Beta","subtitle":null},
+            phone["dislikeEntries"][1],
+        ])
+    );
+    assert_eq!(
+        desktop["dislikeDeletions"],
+        serde_json::json!([phone["dislikeDeletions"][1]])
+    );
+    // 与没变过的手机名单合并后，标记仍在，两个方向结果相同
+    let merged = merge_extensions(&desktop, &phone);
+    assert_eq!(merged, merge_extensions(&phone, &desktop));
+    assert_eq!(merged["dislikeEntries"], desktop["dislikeEntries"]);
+    assert_eq!(
+        disliked_artists(&merged)
+            .iter()
+            .map(|entry| serde_json::to_value(entry).unwrap()["key"].clone())
+            .collect::<Vec<_>>(),
+        ["artist:逃跑计划", "netease-artist:7"]
+    );
+    assert!(mark_disliked_artist(&mut desktop, " ", "Beta", 1).is_err());
+}
+
+#[tokio::test]
+async fn a_desktop_artist_mark_survives_the_archive_unchanged() {
+    let mut extensions = phone_dislikes();
+    mark_disliked_artist(&mut extensions, "netease-artist:7", "Beta", 100).unwrap();
+    unmark_disliked_artists(&mut extensions, &["artist:逃跑计划".into()], 100).unwrap();
+    let data = SyncData {
+        extensions,
+        ..Default::default()
+    };
+    let restored = archive_round_trip(&data).await;
+    assert_eq!(
+        dislike_keys(&restored.extensions),
+        ["netease-artist:7", "netease:2"]
+    );
+    for section in ["dislikeEntries", "dislikeDeletions"] {
+        assert_eq!(restored.extensions[section], data.extensions[section]);
+    }
+}
+
+#[test]
+fn unmarking_an_artist_does_not_come_back_from_the_phone() {
+    let phone = phone_dislikes();
+    let mut desktop = phone.clone();
+    let keys = ["artist:逃跑计划".to_string(), "netease:2".to_string()];
+    // 本机时钟落后时，墓碑也要比条目的修改时间新
+    assert!(unmark_disliked_artists(&mut desktop, &keys, 4).unwrap());
+    assert!(!unmark_disliked_artists(&mut desktop, &keys, 5).unwrap());
+    let merged = merge_extensions(&desktop, &phone);
+    // 同名的歌曲键不受影响
+    assert_eq!(dislike_keys(&merged), ["netease:2"]);
+    assert!(merged["dislikeDeletions"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!({"key":"artist:逃跑计划","kind":"ARTIST","deletedAt":11})));
+}
+
+#[test]
+fn skips_are_counted_per_batch_until_the_artist_is_released_once() {
+    let mut extensions = phone_dislikes();
+    let current = |extensions: &serde_json::Map<String, serde_json::Value>| {
+        disliked_artists(extensions).remove(0)
+    };
+    let used = |extensions: &serde_json::Map<String, serde_json::Value>| {
+        extensions["dislikeEntries"][0]["suppressUsed"].clone()
+    };
+    for expected in [1, 2] {
+        let entry = current(&extensions);
+        let (changed, announced) = record_disliked_artist_outcome(
+            &mut extensions,
+            &[entry.clone(), entry.clone()],
+            &[],
+            20,
+        )
+        .unwrap();
+        assert!(changed && announced.is_empty());
+        assert_eq!(used(&extensions), expected);
+    }
+    // 次数用完后不再计次，第一次放行提示一次
+    let entry = current(&extensions);
+    let rejected = std::slice::from_ref(&entry);
+    assert!(
+        !record_disliked_artist_outcome(&mut extensions, rejected, &[], 20)
+            .unwrap()
+            .0
+    );
+    let (_, announced) =
+        record_disliked_artist_outcome(&mut extensions, &[], rejected, 20).unwrap();
+    assert_eq!(announced.len(), 1);
+    assert_eq!(used(&extensions), 3);
+    assert_eq!(extensions["dislikeEntries"][0]["updatedAtMs"], 10);
+    let (changed, announced) =
+        record_disliked_artist_outcome(&mut extensions, &[], rejected, 20).unwrap();
+    assert!(!changed && announced.is_empty());
+
+    // 判定之后手机改了处理方式，旧结果不能算到新规则头上
+    let mut edited = phone_dislikes();
+    let stale = current(&edited);
+    edited["dislikeEntries"][0]["updatedAtMs"] = 11.into();
+    assert!(
+        !record_disliked_artist_outcome(&mut edited, &[stale], &[], 20)
+            .unwrap()
+            .0
+    );
+}
+
+#[test]
+fn unreadable_dislike_lists_are_never_overwritten_by_local_edits() {
+    let broken = serde_json::json!([
+        {"key":"netease-artist:7","kind":"ARTIST","permanent":true},
+        {"key":"netease-artist:8","kind":"ARTIST","suppressCount":"many"},
+    ]);
+    let mut extensions = dislike_extensions(broken.clone(), serde_json::json!([]));
+    assert_eq!(disliked_artists(&extensions).len(), 1);
+    assert!(mark_disliked_artist(&mut extensions, "artist:a", "A", 1).is_err());
+    assert_eq!(extensions["dislikeEntries"], broken);
+}
+
 #[test]
 fn unreadable_dislike_lists_are_left_for_the_archive_to_reject() {
     let broken = serde_json::json!([{"key":"1","kind":"SONG","suppressUsed":"x"}]);

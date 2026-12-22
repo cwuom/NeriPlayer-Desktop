@@ -25,8 +25,8 @@ export function decodeDislikedKeys(raw: string | null): string[] {
 }
 
 /**
- * 心动模式「不喜欢」名单。网易云没有对应接口可以同步，
- * 和 Android 一样只存在本机；心动推荐命中名单的歌不会进队列
+ * 心动模式「不喜欢」的歌。网易云没有对应接口，名单只存在本机，不进同步归档
+ * （歌手名单会同步，见 dislikedArtists）；心动推荐命中名单的歌不会进队列
  */
 export const useDislikedSongsStore = defineStore('dislikedSongs', () => {
   const keys = ref<string[]>(decodeDislikedKeys(localStorage.getItem(STORAGE_KEY)))

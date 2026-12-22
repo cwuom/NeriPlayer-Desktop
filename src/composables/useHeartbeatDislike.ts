@@ -1,6 +1,6 @@
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
-import { useDislikedSongsStore } from '@/stores/dislikedSongs'
+import { useDislikedSongsStore } from '@/stores/heartbeat/dislikedSongs'
 import { useToastStore } from '@/stores/toast'
 import { heartbeatSongId } from '@/modules/playback/heartbeat'
 import type { TrackInfo } from '@/types/track'

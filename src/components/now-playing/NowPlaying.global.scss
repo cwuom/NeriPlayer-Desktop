@@ -146,6 +146,12 @@
   &:hover { background: rgba(255,255,255,0.08); }
 }
 
+// 列表项里标记前后互换的文字与勾选图标
+.np-more-swap-enter-active,
+.np-more-swap-leave-active { transition: opacity 120ms var(--ease-standard); }
+.np-more-swap-enter-from,
+.np-more-swap-leave-to { opacity: 0; }
+
 .np-more-list-check {
   margin-left: auto;
   font-size: 20px;
@@ -166,7 +172,9 @@
   color: rgba(255,255,255,0.88);
   cursor: pointer;
   border-radius: 16px;
-  transition: background 0.18s, transform 0.18s cubic-bezier(0.2, 0, 0, 1);
+  transition: background 0.18s, opacity 0.18s, transform 0.18s cubic-bezier(0.2, 0, 0, 1);
+
+  &[aria-busy='true'] { opacity: 0.6; cursor: default; }
 
   &:hover {
     background: rgba(255,255,255,0.09);
@@ -193,7 +201,7 @@
     justify-content: center;
     border-radius: 13px;
     background: rgba(255,255,255,0.08);
-    transition: background 0.18s, color 0.18s;
+    transition: background 0.18s, color 0.18s, font-variation-settings 0.18s;
   }
 }
 
@@ -303,7 +311,7 @@
     border-radius: 0;
     background: none;
     color: rgb(255 255 255 / 0.72);
-    transition: color 150ms ease-out;
+    transition: color 150ms ease-out, font-variation-settings 180ms ease-out;
   }
   > .np-more-list-item:hover > .material-symbols-rounded:first-child,
   .np-more-list-item:hover .np-more-stepper-main > .material-symbols-rounded:first-child { background: none; color: #fff; }
