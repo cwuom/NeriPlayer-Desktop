@@ -67,6 +67,7 @@ pub(super) fn spawn_decode_worker(
                 expected_generation,
             );
             drop(finished);
+            worker.serve_tail(|| stop_reason().is_some());
         })
         .map_err(|error| format!("Could not start decoder worker: {error}"))
 }
@@ -217,14 +218,33 @@ impl<'a> DecodeWorker<'a> {
 
     fn step(&mut self) -> Step {
         if !self.vocals.engaged() && self.vocals.wanted() {
-            // 放到一半才打开时，输出缓冲里还没播的也要算上，从当前位置就能分出人声
-            self.shared.ring.copy_unread(&mut self.batch);
-            self.vocals.engage(self.frames_pushed, &self.batch);
+            self.engage();
         }
         if self.vocals.engaged() {
             self.step_ahead()
         } else {
             self.step_direct()
+        }
+    }
+
+    /// 放到一半才打开时，输出缓冲里还没播的也要算上，从当前位置就能分出人声
+    fn engage(&mut self) {
+        self.shared.ring.copy_unread(&mut self.batch);
+        self.vocals.engage(self.frames_pushed, &self.batch);
+    }
+
+    /// 整首都进了输出缓冲、还没放完时（比如正好暂停在结尾）打开卡拉 OK，剩下的几秒也要分离
+    fn serve_tail(&mut self, stopped: impl Fn() -> bool) {
+        // 文件和网络连接不用再占着
+        self.decoder = None;
+        self.ahead = None;
+        while !self.vocals.engaged() && self.shared.ring.readable_samples() > 0 && !stopped() {
+            if self.vocals.wanted() {
+                self.engage();
+                self.vocals.finish();
+            } else {
+                self.shared.wait_for_room();
+            }
         }
     }
 
@@ -365,6 +385,7 @@ mod tests {
     use super::*;
     use crate::pcm::PcmSeekError;
     use neri_neural::assets::{vocal_model, VocalTier};
+    use neri_neural::karaoke::Blocked;
 
     const RATE: u32 = 48_000;
 
@@ -511,6 +532,26 @@ mod tests {
         });
         assert!(played == song);
         assert!(switches > 20);
+    }
+
+    #[test]
+    fn switching_on_after_the_whole_song_is_decoded_still_reaches_the_engine() {
+        // 0.4 秒：装得进半秒的输出缓冲，解码早就结束了；又比计算要让出的 0.3 秒长
+        let song = ramp(RATE as usize * 2 / 5);
+        let playback = Playback::of(song.clone(), |_| {});
+        let mut switched = false;
+        let played = playback.run(|shared, frame| {
+            if frame == 0 && !shared.finished.load(Ordering::Acquire) {
+                return false;
+            }
+            if frame > 0 && !switched {
+                switched = true;
+                enable(shared, true, Path::new("missing.pte"));
+            }
+            // 推理线程拿到了剩下的声音，才会去载入这个不存在的模型
+            !switched || shared.effects.karaoke.status().blocked == Some(Blocked::LoadFailed)
+        });
+        assert!(played == song);
     }
 
     #[test]
