@@ -4,6 +4,7 @@
 
 mod audio_copy;
 mod karaoke;
+mod metered;
 mod word_alignment;
 pub use karaoke::*;
 pub use word_alignment::*;

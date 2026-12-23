@@ -34,7 +34,7 @@ describe('word alignment commands', () => {
 describe('word alignment status', () => {
   it('has a text in the locales for every state', () => {
     const states: WordAlignmentState[] = [
-      ...(['idle', 'waiting', 'nativeTimes', 'noMatch', 'unsupportedLyrics', 'audioFailed', 'modelFailed'] as const).map(kind => ({ kind })),
+      ...(['idle', 'waiting', 'metered', 'nativeTimes', 'noMatch', 'unsupportedLyrics', 'audioFailed', 'modelFailed'] as const).map(kind => ({ kind })),
       { kind: 'listening', progress: 0.456 },
       { kind: 'aligned', trustedLines: 3, totalLines: 4, recalibrated: false },
       { kind: 'aligned', trustedLines: 3, totalLines: 4, recalibrated: true },

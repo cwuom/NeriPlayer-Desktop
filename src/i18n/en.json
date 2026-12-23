@@ -2687,10 +2687,11 @@
   },
   "word_alignment": {
     "title": "Sync lyrics word by word",
-    "summary": "Listens to the song on this device and times the words of lyrics that only have line times. Songs that are not cached use a little extra data",
-    "desc": "Listens to the song on this device and times the words of lyrics that only have line times. The first use downloads a model ({size}); songs that are not cached use a little extra data",
+    "summary": "Listens to the song on this device and times the words of lyrics that only have line times. Songs that are not cached are heard from an extra low-quality copy, except on metered connections",
+    "desc": "Listens to the song on this device and times the words of lyrics that only have line times. The first use downloads a model ({size}); songs that are not cached are heard from an extra low-quality copy, except on metered connections",
     "ready": "Songs without word timing are handled as they play",
     "waiting": "Starts once the song has loaded",
+    "metered": "On a metered connection. Starts once the song is cached",
     "listening": "Listening to this song {percent}%",
     "done": "{trusted} of {total} lines matched",
     "native": "These lyrics already have word timing",

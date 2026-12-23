@@ -1,6 +1,7 @@
 //! 歌词逐字对齐：在后台听一遍正在播放的歌，给只有整行时间的歌词补上逐字时间
 //!
 //! 整首已经可读就直接听；还在边下边播时，听界面另外给的低音质地址，取不到再等缓存完整。
+//! 电脑在省流时不另取，只等缓存。
 //! 同一时刻只处理正在播放的这一首，换歌、换歌词或关掉页面时停下
 
 use std::future::Future;
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use neri_neural::align::{
     AlignError, AlignFiles, Alignment, AlignmentStore, LyricLine, RecalibratedLyrics,
@@ -21,7 +22,7 @@ use tauri::{AppHandle, Manager, State};
 use tempfile::TempPath;
 use tokio::sync::{watch, Notify};
 
-use super::{audio_copy, blocking, model_directory, NeuralState};
+use super::{audio_copy, blocking, metered, model_directory, NeuralState};
 use crate::commands::player_cmd::{
     media_client, playing, wait_for_audio, CurrentAudio, MAX_SONG_MS,
 };
@@ -35,6 +36,8 @@ pub(crate) const RECALIBRATED_FILE: &str = "recalibrated_lyrics.json";
 const MAX_LINES: usize = 2_000;
 /// 另取一份时最多试几个地址
 const MAX_COPY_URLS: usize = 4;
+/// 省流时隔这么久再看一次，换回普通网络就接着另取
+const METERED_RECHECK: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct AlignmentRun {
@@ -212,6 +215,8 @@ pub struct AlignRequest {
 pub enum AlignProgress {
     /// 还没有整首可读的音频；界面此时可以给出低音质地址
     WaitingForAudio,
+    /// 同上，但电脑在省流，只等播放缓存
+    WaitingForCache,
     /// 0 到 1
     Listening(f32),
 }
@@ -352,6 +357,24 @@ pub async fn align_lyrics(
 
 type Heard = Result<Option<Alignment>, AlignError>;
 
+/// 不省流时才返回，返回前请界面给出低音质地址
+async fn ask_for_copy(
+    is_metered: impl AsyncFn() -> bool,
+    recheck: Duration,
+    on_progress: &Channel<AlignProgress>,
+) {
+    let mut told = false;
+    while is_metered().await {
+        if !told {
+            told = true;
+            log::info!(target: "lyric-align", "metered network, waiting for the playback cache");
+            let _ = on_progress.send(AlignProgress::WaitingForCache);
+        }
+        tokio::time::sleep(recheck).await;
+    }
+    let _ = on_progress.send(AlignProgress::WaitingForAudio);
+}
+
 struct Listening<'a> {
     files: AlignFiles,
     lines: &'a [LyricLine],
@@ -368,8 +391,11 @@ impl Listening<'_> {
         ready: impl Future<Output = AppResult<Option<PathBuf>>>,
         copy: impl Future<Output = TempPath>,
     ) -> AppResult<Heard> {
-        let _ = self.on_progress.send(AlignProgress::WaitingForAudio);
         let mut ready = pin!(ready);
+        let copy = async {
+            ask_for_copy(metered::is_metered, METERED_RECHECK, &self.on_progress).await;
+            copy.await
+        };
         let copy = tokio::select! {
             biased;
             () = self.run.stopped.notified() => return Ok(Err(AlignError::Cancelled)),
@@ -501,7 +527,7 @@ mod tests {
     async fn stopping_before_the_wait_begins_is_not_missed() {
         let run = AlignmentRun::default();
         run.stop();
-        tokio::time::timeout(std::time::Duration::from_secs(1), run.stopped.notified())
+        tokio::time::timeout(Duration::from_secs(1), run.stopped.notified())
             .await
             .expect("the stop was remembered");
     }
@@ -556,9 +582,33 @@ mod tests {
         });
         // 端口 0 连不上，立刻失败
         state.offer(7, vec!["http://127.0.0.1:0/".into(); 2]);
-        let waited = tokio::time::timeout(std::time::Duration::from_millis(500), copy).await;
+        let waited = tokio::time::timeout(Duration::from_millis(500), copy).await;
         assert!(waited.is_err());
         assert_eq!(tried.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_only_asked_for_off_metered_networks() {
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let channel = Channel::new({
+            let stages = Arc::clone(&stages);
+            move |body| {
+                stages.lock().push(body.deserialize::<serde_json::Value>()?);
+                Ok(())
+            }
+        });
+        let checks = AtomicU64::new(0);
+        // 前两次在省流，第三次换回了普通网络
+        let is_metered = async || checks.fetch_add(1, Ordering::Relaxed) < 2;
+        ask_for_copy(is_metered, Duration::from_millis(1), &channel).await;
+        assert_eq!(checks.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            *stages.lock(),
+            [
+                serde_json::json!({ "stage": "waitingForCache" }),
+                serde_json::json!({ "stage": "waitingForAudio" }),
+            ]
+        );
     }
 
     #[test]

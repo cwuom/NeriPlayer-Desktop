@@ -237,7 +237,8 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   presets such as accompaniment only. Two models (Ultra by default, or Standard) and four performance modes; when the
   computer cannot keep up, a lighter model or the original sound takes over.
 - **Automatic word timing**: works for Chinese, English, Japanese, and other lyrics, runs in the background while the song
-  plays, and keeps results on this computer. Songs that are not cached yet are heard from a separate low-quality copy.
+  plays, and keeps results on this computer. Songs that are not cached yet are heard from a separate low-quality copy,
+  except on metered or Low Data Mode connections.
   Lyrics that already have word timing can be recalibrated or restored.
 - **Lyric copying and share poster**: right-click a lyric line, choose "Select lyrics" and tick any number of lines, then
   copy the original, translation and/or romanization, or render a poster drawn locally: blurred cover background, brand mark, lyric block and

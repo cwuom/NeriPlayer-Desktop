@@ -134,6 +134,21 @@ describe('word alignment store', () => {
     expect(mocks.lowestQualityUrls).toHaveBeenCalledTimes(1)
   })
 
+  it('waits for the playback cache on a metered network', async () => {
+    setup()
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].report({ stage: 'waitingForCache' })
+    expect(store.state).toEqual({ kind: 'metered' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.lowestQualityUrls).not.toHaveBeenCalled()
+
+    // 换回了普通网络
+    runs[0].report({ stage: 'waitingForAudio' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(count('offer_alignment_audio')).toBe(1)
+  })
+
   it('needs no copy when the song is ready, was skipped or has no low quality', async () => {
     const { player, lyrics } = setup()
     useWordAlignmentStore()

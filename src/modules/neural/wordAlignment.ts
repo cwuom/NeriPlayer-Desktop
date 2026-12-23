@@ -6,11 +6,12 @@ export type AlignOutcome =
   | { status: 'aligned', lines: LyricLine[], trustedLines: number, totalLines: number }
   | { status: 'nativeTimes' | 'noMatch' | 'unsupportedLyrics' | 'audioFailed' | 'notInstalled' | 'modelFailed' | 'stopped' }
 
-export type AlignProgress = { stage: 'waitingForAudio' } | { stage: 'listening', progress: number }
+/** `waitingForCache` 是电脑在省流，不要给低音质地址 */
+export type AlignProgress = { stage: 'waitingForAudio' | 'waitingForCache' } | { stage: 'listening', progress: number }
 
 /** 这首歌对到哪一步；`idle` 是还没开始 */
 export type WordAlignmentState =
-  | { kind: 'idle' | 'waiting' | 'nativeTimes' | 'noMatch' | 'unsupportedLyrics' | 'audioFailed' | 'modelFailed' }
+  | { kind: 'idle' | 'waiting' | 'metered' | 'nativeTimes' | 'noMatch' | 'unsupportedLyrics' | 'audioFailed' | 'modelFailed' }
   | { kind: 'listening', progress: number }
   | { kind: 'aligned', trustedLines: number, totalLines: number, recalibrated: boolean }
 
@@ -72,6 +73,7 @@ export interface StatusText {
 const PLAIN_TEXT_KEYS: Record<Exclude<WordAlignmentState['kind'], 'listening' | 'aligned'>, string> = {
   idle: 'word_alignment.ready',
   waiting: 'word_alignment.waiting',
+  metered: 'word_alignment.metered',
   nativeTimes: 'word_alignment.native',
   noMatch: 'word_alignment.no_match',
   unsupportedLyrics: 'word_alignment.language',

@@ -82,6 +82,10 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
       state.value = { kind: 'listening', progress: progress.progress }
       return
     }
+    if (progress.stage === 'waitingForCache') {
+      state.value = { kind: 'metered' }
+      return
+    }
     state.value = { kind: 'waiting' }
     const request = run
     // 每次只给一回：另取的那份读不了时会再等一次，这时只能等缓存完整
