@@ -41,6 +41,11 @@ impl AlignmentRun {
         self.cancelled.store(true, Ordering::Release);
         self.stopped.notify_one();
     }
+
+    /// 结果还能用。文件要被改写或删除时，播放器也会直接设 `cancelled`
+    fn is_wanted(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire) && !self.outdated.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Default)]
@@ -78,7 +83,7 @@ impl AlignmentState {
             let is_current = current
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, &run));
-            if is_current && !run.outdated.load(Ordering::Acquire) {
+            if is_current && run.is_wanted() {
                 save();
             }
         })
@@ -295,7 +300,7 @@ pub async fn align_lyrics(
             })
             .await?;
     }
-    if run.cancelled.load(Ordering::Acquire) {
+    if !run.is_wanted() {
         return Ok(AlignOutcome::Stopped);
     }
     Ok(aligned(&stored, &lines))

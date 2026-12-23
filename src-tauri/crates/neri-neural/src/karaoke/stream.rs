@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// 开着卡拉 OK 时提前解码到离播放位置这么远：要装得下一个完整窗口（最长 7.7 秒），
 /// 窗口算完前手上还得有几秒现成的人声
-const LOOKAHEAD: Duration = Duration::from_secs(16);
+pub(super) const LOOKAHEAD: Duration = Duration::from_secs(16);
 /// 人声时间线的容量，比 [`LOOKAHEAD`] 多留一些余量
 const TIMELINE: Duration = Duration::from_secs(20);
 /// 起播前最多等这么久；还没有人声就先放原声，算好后再接上

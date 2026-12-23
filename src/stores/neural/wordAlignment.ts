@@ -88,6 +88,8 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
         void models.refresh()
         break
       default:
+        // 同一首歌换了音源时，上一份音频对出来的时间可能还叠着
+        lyrics.applyWordTimes(source, null)
         state.value = { kind: outcome.status }
     }
   }

@@ -216,6 +216,16 @@ describe('word alignment store', () => {
     expect(runs[2].request).toMatchObject({ recalibrate: true, lyricOffsetMs: 750 })
   })
 
+  it('drops the earlier word times when another source of the song does not match', async () => {
+    const { lyrics } = setup()
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].finish({ status: 'noMatch' })
+    await flushPromises()
+    expect(store.state).toEqual({ kind: 'noMatch' })
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(lyrics.sourceLines, null)
+  })
+
   it('takes the word times off when turned off', async () => {
     const { settings, lyrics } = setup()
     useWordAlignmentStore()

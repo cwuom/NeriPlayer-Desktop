@@ -70,12 +70,12 @@ impl ModelPackage {
 
 #[derive(Default)]
 pub struct NeuralState {
-    /// 正在下载的模型，值是取消标志
+    /// 正在下载、导入或删除的模型，值是取消标志
     installs: Mutex<HashMap<ModelPackage, Arc<AtomicBool>>>,
     alignment: AlignmentState,
 }
 
-/// 下载期间占住位置，结束或中途丢弃时放开
+/// 下载、导入、删除期间占住位置，结束或中途丢弃时放开
 struct InstallSlot<'a> {
     state: &'a NeuralState,
     package: ModelPackage,
@@ -291,6 +291,9 @@ pub async fn remove_neural_model(
     state: State<'_, AppState>,
     neural: State<'_, NeuralState>,
 ) -> AppResult<()> {
+    let Some(_slot) = neural.begin_install(package) else {
+        return Err(AppError::Other("the model is being installed".into()));
+    };
     if package == ModelPackage::LyricAlignment {
         neural.alignment.stop();
     } else {

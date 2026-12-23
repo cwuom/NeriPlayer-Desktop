@@ -5,7 +5,7 @@
 
 use super::resample::{Decimator, Upsampler};
 use super::separator::{window_frames, Separator};
-use super::stream::{frames_in, RateLayout, VocalStream};
+use super::stream::{frames_in, RateLayout, VocalStream, LOOKAHEAD};
 use super::tuner::{Tuner, Tuning, Verdict};
 use super::{Blocked, Karaoke, Report, Setup};
 use crate::assets::{VocalModel, VocalTier};
@@ -21,6 +21,8 @@ const DISABLED_UNLOAD: Duration = Duration::from_secs(5);
 const TAKEOVER_FADE: Duration = Duration::from_millis(50);
 /// 还不知道算一个窗口要多久时，按这个估计从播放位置往后让多少
 const ASSUMED_COMPUTE: Duration = Duration::from_millis(300);
+/// 重新挑窗口时，窗口结尾离提前解码的尽头至少留这么远
+const LOOKAHEAD_MARGIN: Duration = Duration::from_secs(1);
 
 /// 一个会话算到了哪里
 struct Lane {
@@ -291,10 +293,14 @@ impl Engine {
                 continue;
             };
             let size = WindowSize::new(window_frames(model, layout.model_rate), tuning.overlap);
+            // 偶尔一次特别慢（比如电脑睡眠）也不能让太多：窗口会落到提前解码的范围以外，再也等不到
+            let longest = frames_in(LOOKAHEAD.saturating_sub(LOOKAHEAD_MARGIN), stream.rate())
+                .saturating_sub(size.window * layout.ratio);
             let lead = frames_in(
                 self.karaoke.expected_compute().unwrap_or(ASSUMED_COMPUTE),
                 stream.rate(),
-            );
+            )
+            .min(longest);
             let lane = self.lane(stream, model.tier, layout);
             if let Some(window) = lane.plan(stream, size, lead as u64) {
                 return Some(Job {
@@ -556,6 +562,32 @@ mod tests {
         assert_eq!(lane.plan(&stream, SIZE, 100), None);
         assert!(!stream.is_complete());
         assert_eq!(lane.plan(&stream, SIZE, 0), None, "不会再回头");
+    }
+
+    #[test]
+    fn one_very_slow_window_does_not_stop_the_rest() {
+        let karaoke = Karaoke::new_shared();
+        for tier in [VocalTier::Standard, VocalTier::Ultra] {
+            let stream = karaoke.open_stream(48_000, 2, 2);
+            let mut feed = karaoke.feed(&stream);
+            feed.engage(0, &[]);
+            feed.push(&vec![0.1; feed.room() * 2]);
+            let mut taken = Vec::new();
+            feed.take(&mut taken, 48_000);
+            stream.set_played(48_000);
+            feed.push(&vec![0.1; feed.room() * 2]);
+            karaoke
+                .compute_us
+                .store(3_600_000_000, std::sync::atomic::Ordering::Relaxed);
+            let setup = Setup {
+                revision: 1,
+                tier,
+                mode: crate::karaoke::PerformanceMode::Auto,
+                installed: vec![(tier, PathBuf::new())],
+            };
+            let job = Engine::new(Arc::clone(&karaoke)).plan(&setup, &[stream]);
+            assert!(job.is_some_and(|job| job.window.from > 48_000), "{tier:?}");
+        }
     }
 
     #[test]
