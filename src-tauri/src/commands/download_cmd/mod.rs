@@ -1357,27 +1357,34 @@ async fn perform_download(
     metadata.metadata_embedding_state = Some(
         if !settings.download_auto_fill_metadata {
             "USER_DISABLED"
-        } else if !metadata::supports_audio_tags(&file_path) {
-            "UNSUPPORTED_CONTAINER"
         } else {
             let audio = file_path.clone();
             let tag_metadata = embeddable_metadata(&metadata);
             let standardized = settings.download_embed_lyrics;
+            let cancelled = cancel_flag.clone();
             let prepared = tokio::task::spawn_blocking(move || {
-                metadata::prepare_audio_tags(&audio, &tag_metadata, standardized)
+                if !metadata::supports_audio_tags(&audio) {
+                    return Ok(None);
+                }
+                stop_if_cancelled(&cancelled)?;
+                metadata::prepare_audio_tags(&audio, &tag_metadata, standardized).map(Some)
             })
             .await
             .map_err(|error| AppError::Metadata(error.to_string()))??;
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err(AppError::Other("Download cancelled".into()));
             }
-            let (audio, cancelled) = (file_path.clone(), cancel_flag.clone());
-            tokio::task::spawn_blocking(move || {
-                metadata::replace_audio(prepared, &audio, || stop_if_cancelled(&cancelled))
-            })
-            .await
-            .map_err(|error| AppError::Metadata(error.to_string()))??;
-            "EMBEDDED_VERIFIED"
+            if let Some(prepared) = prepared {
+                let (audio, cancelled) = (file_path.clone(), cancel_flag.clone());
+                tokio::task::spawn_blocking(move || {
+                    metadata::replace_audio(prepared, &audio, || stop_if_cancelled(&cancelled))
+                })
+                .await
+                .map_err(|error| AppError::Metadata(error.to_string()))??;
+                "EMBEDDED_VERIFIED"
+            } else {
+                "UNSUPPORTED_CONTAINER"
+            }
         }
         .into(),
     );

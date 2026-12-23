@@ -242,10 +242,10 @@ describe('lan store', () => {
     expect(mocks.calls.some(([command]) => command === 'get_subsonic_audio_source')).toBe(true)
   })
 
-  it('asks the server when the downloaded copy cannot be read, and keeps the copy as a last resort', async () => {
+  it('asks the server only when the downloaded copy itself cannot be opened', async () => {
     const song = { ...(mocks.player!.currentTrack as object), id: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', source: 'subsonic' }
-    Object.assign(mocks.player!, { currentTrack: song, queue: [song], downloadedTrackForPlayback: () => ({ filePath: '/unplugged/song.flac' }) })
-    mocks.failures.set('get_local_audio_info', 'No such file or directory')
+    Object.assign(mocks.player!, { currentTrack: song, queue: [song], downloadedTrackForPlayback: () => ({ filePath: '/drive/song.webm' }) })
+    mocks.failures.set('get_local_audio_info', 'IO error: No such file or directory (os error 2)')
     const url = 'https://neri-server.invalid/v1/11111111-1111-4111-8111-111111111111/stream/QWJD'
     mocks.answers.set('get_subsonic_audio_source', { url, details: { suffix: 'flac' } })
     const lan = useLanStore()
@@ -261,8 +261,9 @@ describe('lan store', () => {
 
     expect(await publishedFor(61)).toEqual({ kind: 'url', url })
 
-    mocks.failures.set('get_subsonic_audio_source', 'API error: subsonic:offline')
-    expect(await publishedFor(62)).toEqual({ kind: 'file', path: '/unplugged/song.flac' })
+    // 能播但认不出格式的文件照样用
+    mocks.failures.set('get_local_audio_info', 'Metadata error: No format could be determined from the provided file')
+    expect(await publishedFor(62)).toEqual({ kind: 'file', path: '/drive/song.webm' })
   })
 
   it('creates a shuffled room in the order this device was going to play', async () => {

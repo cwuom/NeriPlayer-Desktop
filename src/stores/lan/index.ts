@@ -44,8 +44,9 @@ async function hostQueue(queue: readonly TrackInfo[], queueIndex: number, curren
   return mapped
 }
 
-function isReadableAudio(path: string): Promise<boolean> {
-  return invoke('get_local_audio_info', { path }).then(() => true, () => false)
+/** 有的格式能播但探测不了，只有文件本身打不开才算读不了 */
+function isReadableFile(path: string): Promise<boolean> {
+  return invoke('get_local_audio_info', { path }).then(() => true, error => !String(error).startsWith('IO error'))
 }
 
 /**
@@ -54,14 +55,8 @@ function isReadableAudio(path: string): Promise<boolean> {
  */
 async function serverSongSource(song: TrackInfo): Promise<LanPublishedSource> {
   const downloaded = usePlayerStore().downloadedTrackForPlayback(song)?.filePath
-  if (downloaded && await isReadableAudio(downloaded)) return { kind: 'file', path: downloaded }
-  try {
-    return { kind: 'url', url: (await fetchServerAudioSource(song.id)).url }
-  } catch (error) {
-    // 有的格式探测不了但能播，服务器也取不到时仍试一次下载的文件
-    if (downloaded) return { kind: 'file', path: downloaded }
-    throw error
-  }
+  if (downloaded && await isReadableFile(downloaded)) return { kind: 'file', path: downloaded }
+  return { kind: 'url', url: (await fetchServerAudioSource(song.id)).url }
 }
 
 /** 主控为房间准备音源：本地文件交路径，在线曲目解析出完整直链交给后端中继 */

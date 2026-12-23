@@ -58,6 +58,8 @@ const bitrateOf = (source: ResolvedPlaybackSource) => source.audioInfo?.bitrateK
 /** 能整个下载、也解得了的地址，去掉候选里音质高的和带画面的 */
 function lowQualityOnly(result: ResolvedPlaybackSource): string[] {
   if (result.isPreview) return []
+  // 音乐服务器给的是原文件，没登记码率时可能是很大的无损文件；其他来源要的就是最低档，不用再确认
+  if (result.source === 'subsonic' && !bitrateOf(result)) return []
   const candidates = [...new Set([result.url, ...result.candidateUrls])]
     .map((url, index) => ({ url, candidate: selectPlaybackCandidate(result, index) }))
     .filter(({ url, candidate }) => isDirectStreamUrl(url) && candidate.streamType !== 'hls'

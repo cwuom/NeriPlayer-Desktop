@@ -52,16 +52,19 @@ describe('lowest quality addresses', () => {
   it('takes the original of a server song only when that is small already', async () => {
     const track = song('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', { source: 'subsonic' })
     const url = 'https://neri-server.invalid/v1/11111111-1111-4111-8111-111111111111/stream/QWJD'
-    const original = (bitrateKbps: number) => ({
+    const original = (bitrateKbps?: number) => ({
       url, details: { suffix: 'mp3', mimeType: 'audio/mpeg', codecLabel: 'MP3', bitrateKbps, durationMs: 180_000, size: 4_000 },
     })
     invoke.mockResolvedValue(original(128))
     expect(recordingId(track, { source: 'subsonic' })).toBe(track.id)
     expect(await lowestQualityUrls(track, { source: 'subsonic' }, settings)).toEqual([url])
 
-    playbackUrlResolver.clear()
-    invoke.mockResolvedValue(original(1411))
-    expect(await lowestQualityUrls(track, { source: 'subsonic' }, settings)).toEqual([])
+    // 没登记码率的也可能是无损文件
+    for (const bitrate of [1411, undefined]) {
+      playbackUrlResolver.clear()
+      invoke.mockResolvedValue(original(bitrate))
+      expect(await lowestQualityUrls(track, { source: 'subsonic' }, settings)).toEqual([])
+    }
   })
 
   it('follows a NetEase song to the Bilibili video that plays instead', async () => {

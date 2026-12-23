@@ -4,7 +4,7 @@
 
 ## 来源与完整性 / Provenance and Integrity
 
-原生成环境记录为 FFmpeg `n9.0.2-22-g46d8f462ee`，BtbN win64 gpl-shared 构建，libavcodec 63.1.102。两份 AC-3 素材由 FFmpeg 9.0.2（Homebrew，libavcodec 63.1.102）生成。脚本使用 `-bitexact` 和元数据清理参数；重新生成时仍需匹配构建及编码器依赖，并核对哈希，不能仅凭 FFmpeg 版本号推定输出完全相同。
+原生成环境记录为 FFmpeg `n9.0.2-22-g46d8f462ee`，BtbN win64 gpl-shared 构建，libavcodec 63.1.102。两份 AC-3 素材和 MKA 素材由 FFmpeg 9.0.2（Homebrew，libavcodec 63.1.102）生成。脚本使用 `-bitexact` 和元数据清理参数；重新生成时仍需匹配构建及编码器依赖，并核对哈希，不能仅凭 FFmpeg 版本号推定输出完全相同。
 
 | 文件 | 字节数 | SHA-256 | 用途 |
 | --- | ---: | --- | --- |
@@ -12,6 +12,7 @@
 | ac3-mono-0.2s.ac3 | 1792 | 6ffc699135c27c94113e48dabca2f2ae53801750f453a858cf1ed0bc6bcecf32 | 与下一项首尾相接，验证中途换声道 |
 | ac3-stereo-0.3s.ac3 | 3840 | 052afb266ec98c9451adb861001d0e9a6d76299dc2ca51e109739f4acfcdb170 | 同上 |
 | eac3-5.1-center.mp4 | 13218 | c8dce07c84a82a9ae9d9ac368cb69ffe7f892e83683db68a12d670a923199cfd | 只有中置声道的 E-AC-3 5.1 分片 MP4，验证下混不丢对白 |
+| flac-mono-1s.mka | 21533 | e39b947ac929180291f010265e7bd430cf623dae2fab44faddabd511076842e8 | 能播但标签库会认成 AAC 的 Matroska，验证下载校验 |
 | flac-s16-stereo-0.5s.flac | 25992 | 6bf8679becedc38f3a113eaa1b09cf066dbe69735025247fc32b31da31349984 | 无损逐样本比对、精确 seek |
 | mp3-stereo-1s.mp3 | 17155 | c192bb8cb3379378819f53e46d9ceee4a16953efe056d585313dcd3231d82b82 | LAME 头里的延迟与填充裁剪 |
 | opus-stereo-1s.webm | 12376 | a15d7a346cbcb658dc6ec47dbcecd8e1c425f8a0d3f84f2fceecb36f321e03ce | WebM/Opus（YouTube 251 的封装）与 pre-skip |
@@ -19,7 +20,7 @@
 
 ## 重新生成 / Regeneration
 
-从仓库根目录运行以下命令，脚本会覆盖本目录的八份素材并打印字节数和 SHA-256：
+从仓库根目录运行以下命令，脚本会覆盖本目录的九份素材并打印字节数和 SHA-256：
 
 ```powershell
 pwsh src-tauri/crates/neri-playback/src/fixtures/ffmpeg/generate.ps1
