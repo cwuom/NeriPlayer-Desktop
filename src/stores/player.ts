@@ -332,7 +332,7 @@ export const usePlayerStore = defineStore('player', () => {
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
   } = createTrackEditing(currentTrack, queue)
   const { loadPlaybackSource, replayWithQuality } = createPlaybackSourceLoader({
-    currentTrack, positionMs, isPlaying, play, pause,
+    currentTrack, positionMs, isPlaying, isLoadingAudio, queueSelectionNeedsPlayback, play, switchQualityOnResume,
     playError, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, audioFileMutations,
     setLoadedFromDownloadPath: path => { _currentLoadedFromDownloadPath = path },
     resetUrlResolveTime: () => { lastUrlResolveTime = 0 },
@@ -988,9 +988,14 @@ export const usePlayerStore = defineStore('player', () => {
       void play(track, commandSource, targetMs, true)
       return
     }
+    renewStreamOnResume(track, targetMs)
+  }
+
+  /** 暂停中要换新地址：后端留着旧会话不动，用户继续时从 targetMs 重新装载 */
+  function renewStreamOnResume(track: TrackInfo, targetMs: number) {
     _needsReload = true
     _reloadNeedsFreshUrl = true
-    // 这条地址不能用了，一起听的听众这时来要链接也不能给它，连同解析缓存里的一起作废
+    // 旧地址失效或音质不对，一起听的听众这时来要链接也不能给它，连同解析缓存里的一起作废
     playbackUrlResolver.invalidate(track, playbackSourceSettings())
     currentStreamUrl.value = null
     setResolvedStreamUrls([])
@@ -998,6 +1003,15 @@ export const usePlayerStore = defineStore('player', () => {
     seekGuardUntil = 0
     setRenderedPosition(targetMs)
     savePlayerState()
+  }
+
+  function switchQualityOnResume(track: TrackInfo) {
+    // 局域网房间的音源由房间准备
+    if (lanTakeover()) return
+    renewStreamOnResume(track, positionMs.value)
+    // 旧音质的参数不再适用，只留可选的音质；没有实际音质时界面显示刚选的那一档
+    if (audioInfo.value) audioInfo.value = { source: audioInfo.value.source, qualityOptions: audioInfo.value.qualityOptions }
+    isPlayingFromCache.value = false
   }
 
   async function togglePlayPause(commandSource: PlaybackCommandSource = 'local') {
@@ -1227,6 +1241,14 @@ export const usePlayerStore = defineStore('player', () => {
       return
     }
 
+    // 跳转途中暂停着换了音质：继续时从目标位置重新装载，旧会话跳没跳成都不再影响显示的位置
+    const failureMatters = () => !_reloadNeedsFreshUrl && isPlaybackSeekCompletionCurrent(
+      requestGeneration,
+      playbackRequestToken,
+      seekSeq,
+      lastSeekCommand.value.seq,
+    )
+
     // Fire-and-forget：不阻塞 UI，后端异步执行 seek。失败后的重新解析、回滚都在下面的回调里，完成前不能释放页面
     void runPageWork(() => invoke('seek', { positionMs: safePosMs, requestGeneration }).then(() => {
       if (!isPlaybackSeekCompletionCurrent(
@@ -1243,12 +1265,7 @@ export const usePlayerStore = defineStore('player', () => {
       // 长时间停留后跳转，之前的下一首预取可能已过期：跳转成功后重新预热（对齐 Android STATE_READY 重新预取）
       maybePrefetchNext()
     }).catch((e) => {
-      if (!isPlaybackSeekCompletionCurrent(
-        requestGeneration,
-        playbackRequestToken,
-        seekSeq,
-        lastSeekCommand.value.seq,
-      )) return
+      if (!failureMatters()) return
       // 远端对目标区间返回 403（googlevideo 直链对远跳 range 的风控）：
       // 直链本身已不可用于该偏移，唯一出路是重新解析 URL 并从目标位置起播
       // （对齐 Android YouTubeSeekRefreshPolicy 的 seek 前刷新语义）
@@ -1270,12 +1287,7 @@ export const usePlayerStore = defineStore('player', () => {
         position_ms?: number
         duration_ms?: number
       }>('get_player_state').then((state) => {
-        if (!isPlaybackSeekCompletionCurrent(
-          requestGeneration,
-          playbackRequestToken,
-          seekSeq,
-          lastSeekCommand.value.seq,
-        )) return
+        if (!failureMatters()) return
         if (typeof state?.position_ms === 'number') {
           setRenderedPosition(state.position_ms, state.duration_ms)
         }
@@ -1717,8 +1729,10 @@ export const usePlayerStore = defineStore('player', () => {
       token: () => playbackRequestToken,
       loadedToken: () => loadedPlaybackRequestToken,
       needsReload: () => _needsReload,
+      needsFreshUrl: () => _reloadNeedsFreshUrl,
       source: () => ({ downloadPath: _currentLoadedFromDownloadPath, resolvedAt: lastUrlResolveTime }),
       markNeedsReload: () => { _needsReload = true },
+      markNeedsFreshUrl: () => { _reloadNeedsFreshUrl = true },
       adopt: (generation, source) => {
         playbackRequestToken = generation
         loadedPlaybackRequestToken = generation

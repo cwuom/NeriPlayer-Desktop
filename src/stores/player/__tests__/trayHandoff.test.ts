@@ -13,7 +13,7 @@ function track(id: string, extra: Partial<TrackInfo> = {}): TrackInfo {
 }
 
 function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
-  const request = { token: 7, loadedToken: 7, needsReload: false, downloadPath: null as string | null, resolvedAt: 0 }
+  const request = { token: 7, loadedToken: 7, needsReload: false, needsFreshUrl: false, downloadPath: null as string | null, resolvedAt: 0 }
   let localSource: TrayPlaybackState['localPlaylistSource'] = null
   const ctx = {
     settings: { biliSponsorBlockEnabled: false },
@@ -46,8 +46,10 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
       token: () => request.token,
       loadedToken: () => request.loadedToken,
       needsReload: () => request.needsReload,
+      needsFreshUrl: () => request.needsFreshUrl,
       source: () => ({ downloadPath: request.downloadPath, resolvedAt: request.resolvedAt }),
       markNeedsReload: () => { request.needsReload = true },
+      markNeedsFreshUrl: () => { request.needsFreshUrl = true },
       adopt: (generation: number, source: { downloadPath: string | null; resolvedAt: number }) => {
         Object.assign(request, { token: generation, loadedToken: generation, needsReload: false, ...source })
       },
@@ -106,6 +108,16 @@ describe('tray hand-off snapshot', () => {
     const { handoff, request } = setup()
     request.needsReload = true
     expect(handoff.trayPlaybackState().generation).toBeNull()
+  })
+
+  it('remembers that the paused song needs a new address, but not for the song that replaced it', () => {
+    const { ctx, handoff, request } = setup()
+    expect(handoff.trayPlaybackState().needsFreshUrl).toBe(false)
+    Object.assign(request, { needsReload: true, needsFreshUrl: true })
+    ctx.isPlaying.value = false
+    expect(handoff.trayPlaybackState().needsFreshUrl).toBe(true)
+    ctx.queueSelectionNeedsPlayback.value = true
+    expect(handoff.trayPlaybackState().needsFreshUrl).toBe(false)
   })
 
   it('does not hand the removed song over as the paused one that replaced it', () => {
