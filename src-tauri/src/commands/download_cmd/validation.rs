@@ -9,7 +9,7 @@ use neri_library::downloads::{has_download_size_mismatch, DownloadedTrack};
 use tauri::AppHandle;
 
 use super::publish::{recover_interrupted, STAGING_PREFIX};
-use super::reservation::part_path_of;
+use super::reservation::{part_path_of, NameLock};
 use super::sidecars::remove_download_sidecars;
 use super::{
     default_downloads_dir, manifest_lock, read_manifest, write_manifest, DownloadManifestValidation,
@@ -42,6 +42,8 @@ pub(super) fn sweep_stale_download_markers(dirs: impl IntoIterator<Item = PathBu
         if !seen.insert(dir.clone()) {
             continue;
         }
+        // 查完时效到删除之间，别的下载可能清掉旧标记、换上同名的新标记
+        let _names = NameLock::acquire(&dir);
         // 半截文件只写在 .tmp 里；下载目录可能就是 ~/Downloads，
         // 那里的 .part 是浏览器、yt-dlp 等没下完的文件，不能碰
         for (folder, extension) in [(dir.join(".tmp"), "part"), (dir, "reserve")] {

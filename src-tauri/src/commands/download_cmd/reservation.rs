@@ -85,9 +85,15 @@ impl Reservation {
             .open(&path)?;
         // 从这里起出错也会随丢弃删掉标记
         let mut reservation = Self { path, marker };
-        // 有的网络盘不支持加锁：标记照样有效，只是退出后要等定期清扫
-        if let Err(error) = reservation.marker.try_lock() {
-            log::debug!(target: "download", "reservation marker is not locked: {error}");
+        // 加锁之后才写内容：别的进程只清理有内容、又加得上锁的标记
+        match reservation.marker.try_lock() {
+            Ok(()) => {}
+            // 别的进程正在看它，没有锁就守不住这个名字，让给它
+            Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::AlreadyExists.into()),
+            // 有的网络盘不支持加锁：标记照样有效，只是退出后要等定期清扫
+            Err(TryLockError::Error(error)) => {
+                log::debug!(target: "download", "reservation marker is not locked: {error}");
+            }
         }
         reservation.marker.write_all(MARKER)?;
         reservation.marker.sync_all()?;
@@ -194,6 +200,26 @@ mod tests {
             assert!(!NameLock::acquire(root.path()).clear_abandoned(&mine));
             assert_eq!(std::fs::read(&mine).unwrap(), content);
             assert!(part.exists());
+        }
+    }
+
+    /// 回归：没锁上也照样占用的话，别的进程随后会把它当成没人要的清掉
+    #[test]
+    fn a_name_is_given_up_when_its_marker_cannot_be_locked() {
+        let root = download_folder();
+        for index in 0..100 {
+            let path = root.path().join(format!("{index}.flac.reserve"));
+            std::thread::scope(|scope| {
+                // 标记一出现就锁住它
+                let other = scope.spawn(|| loop {
+                    if let Ok(file) = OpenOptions::new().write(true).open(&path) {
+                        return file.try_lock().is_ok().then_some(file);
+                    }
+                });
+                let reservation = Reservation::create(path.clone());
+                let taken_by_other = other.join().unwrap().is_some();
+                assert_ne!(reservation.is_ok(), taken_by_other, "both hold the name");
+            });
         }
     }
 
