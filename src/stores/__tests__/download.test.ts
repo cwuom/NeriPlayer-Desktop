@@ -700,6 +700,37 @@ describe('download store', () => {
       expect(store.isDownloaded('netease:1')).toBe(false)
     })
 
+    // 回归：换文件的那一刻点删除，会因为旧文件正被占用而报错
+    it.each([
+      ['after the swap', '/dl/netease_1.mp3', '/dl/netease_1.mp3'],
+      ['when the swap was cancelled', null, '/dl/netease_1.flac'],
+    ])('waits for a running file swap and deletes what is there %s', async (_name, swappedTo, deleted) => {
+      manifest = [manifestRow('netease:1')]
+      router.on('delete_download', () => { manifest = [] })
+      router.on('cancel_download', () => true)
+      const swapped = deferred<string | null>()
+      router.on('replace_download', () => swapped.promise)
+      const store = useDownloadStore()
+      await store.loadDownloads()
+      await store.redownloadTrack(track('netease:1'))
+      await flushPromises()
+      emit('netease:1', 'start')
+      emit('netease:1', 'replacing')
+      await flushPromises()
+
+      const deleting = store.deleteDownload('netease:1')
+      await flushPromises()
+      expect(router.callsOf('delete_download')).toEqual([])
+      expect(mocks.releasedFiles).toEqual(['/dl/netease_1.flac'])
+
+      if (swappedTo) manifest = [manifestRow('netease:1', swappedTo)]
+      swapped.resolve(swappedTo)
+      await deleting
+      expect(router.callsOf('delete_download')).toHaveLength(1)
+      expect(mocks.releasedFiles).toEqual(['/dl/netease_1.flac', deleted])
+      expect(store.isDownloaded('netease:1')).toBe(false)
+    })
+
     it('confirms a successful delete', async () => {
       manifest = [manifestRow('netease:1')]
       router.on('delete_download', () => undefined)

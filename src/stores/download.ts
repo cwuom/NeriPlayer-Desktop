@@ -112,6 +112,8 @@ export const useDownloadStore = defineStore('download', () => {
 
   // resolving 阶段的请求 token 集合，后端尚无任务时先在前端取消（DL-7）
   const resolvingCancelled = new Set<string>()
+  /** 正在换文件的曲目；换完、撤下或失败后移除 */
+  const replacing = new Map<string, Promise<void>>()
   let resolvingTokenSequence = 0
   const resolvingRequestTokens = new Map<string, string>()
 
@@ -158,7 +160,7 @@ export const useDownloadStore = defineStore('download', () => {
         ) return
 
         if (status === 'replacing') {
-          if (current?.status !== 'cancelling') void runPageWork(() => replaceDownloadedFile(trackId))
+          if (current?.status !== 'cancelling') void runPageWork(() => startReplacing(trackId))
           return
         }
         if (status === 'queued' || status === 'processing') {
@@ -674,6 +676,8 @@ export const useDownloadStore = defineStore('download', () => {
     try {
       // 正在重新下载的话先停下，否则删掉之后它下完又会冒出来
       if (isDownloading(trackId)) await cancelDownload(trackId)
+      // 正在换文件的等它换完或撤下，再删当时留在那里的那一份
+      await replacing.get(trackId)
       const target = getDownloadedTrack(trackId)
       const player = usePlayerStore()
       const remove = async () => {
@@ -697,6 +701,14 @@ export const useDownloadStore = defineStore('download', () => {
   /** 旧文件留到新文件全部备好才由后端换掉，失败或取消都不影响它 */
   async function redownloadTrack(track: TrackInfo) {
     queueDownload(track, true)
+  }
+
+  function startReplacing(trackId: string): Promise<void> {
+    const work = replaceDownloadedFile(trackId).finally(() => {
+      if (replacing.get(trackId) === work) replacing.delete(trackId)
+    })
+    replacing.set(trackId, work)
+    return work
   }
 
   /** 新文件已备好：先放开可能正在播的旧文件，换完再从新文件接着播。成败由后端的进度事件报告 */
