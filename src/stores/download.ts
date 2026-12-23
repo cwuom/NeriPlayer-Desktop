@@ -66,6 +66,9 @@ export interface ActiveDownloadTask {
   speedBytesPerSecond?: number
 }
 
+/** 记在本机的未完成任务；重新下载的歌本来就在清单里，要单独标出来 */
+type PendingDownload = TrackInfo & { redownload?: true }
+
 type DownloadOutcome = 'completed' | 'failed' | 'cancelled' | 'existing'
 interface DownloadBatch {
   outcomes: Map<string, DownloadOutcome>
@@ -75,6 +78,8 @@ interface DownloadBatch {
 interface DownloadAttempt {
   batch: DownloadBatch
   queueId: string
+  /** 重新下载：新文件全部备好后才换掉旧文件，失败时旧文件不变 */
+  replaceExisting: boolean
   backendSubmitted: boolean
   cancellationStatus?: ActiveDownloadTask['status']
   outcome?: DownloadOutcome
@@ -151,6 +156,10 @@ export const useDownloadStore = defineStore('download', () => {
           && ['queued', 'start', 'downloading', 'processing'].includes(status)
         ) return
 
+        if (status === 'replacing') {
+          if (current?.status !== 'cancelling') void runPageWork(() => replaceDownloadedFile(trackId))
+          return
+        }
         if (status === 'queued' || status === 'processing') {
           setTaskStatus(trackId, status)
         } else if (status === 'start') {
@@ -318,14 +327,7 @@ export const useDownloadStore = defineStore('download', () => {
     const finished = batch
     const revision = batchRevision
     completionCheck = (async () => {
-      let refresh = loadDownloads({ silent: true })
-      // 后续刷新可能持有更晚的清单，汇总需等它提交后再选择最后下载文件
-      while (true) {
-        await refresh
-        const latest = latestDownloadsLoad
-        if (!latest || latest === refresh) break
-        refresh = latest
-      }
+      await loadLatestDownloads()
       // 刷新期间追加或重试的任务仍属于当前批次，等待它们全部结束后再汇总
       if (batch !== finished || batchRevision !== revision || !queue.isIdle || launching.size > 0) return
       batch = null
@@ -388,6 +390,17 @@ export const useDownloadStore = defineStore('download', () => {
     return loading
   }
 
+  /** 刷新清单；期间别处又触发了更晚的刷新时，等那一次提交后才返回 */
+  async function loadLatestDownloads() {
+    let refresh = loadDownloads({ silent: true })
+    while (true) {
+      await refresh
+      const latest = latestDownloadsLoad
+      if (!latest || latest === refresh) return
+      refresh = latest
+    }
+  }
+
   async function refreshDownloads(generation: number, options: { silent?: boolean }, startedDuringDownload: boolean) {
     try {
       const result = await invoke<DownloadValidationResult>('validate_downloads')
@@ -433,6 +446,7 @@ export const useDownloadStore = defineStore('download', () => {
       .filter(task => PENDING_DOWNLOAD_STATUSES.has(task.status))
       .map(task => requestedTracks.get(task.trackId))
       .filter((track): track is TrackInfo => !!track)
+      .map((track): PendingDownload => isDownloaded(track.id) ? { ...track, redownload: true } : track)
     const ids = pending.map(track => track.id).join('\n')
     if (ids === savedPendingIds) return
     savedPendingIds = ids
@@ -456,10 +470,11 @@ export const useDownloadStore = defineStore('download', () => {
     await initEvents()
     await loadDownloads()
     let resumed = 0
-    for (const track of pending as TrackInfo[]) {
-      if (!track || typeof track.id !== 'string' || !track.id) continue
-      if (isDownloaded(track.id) || isDownloading(track.id)) continue
-      void downloadTrack(track)
+    for (const entry of pending as Array<PendingDownload | null>) {
+      if (!entry || typeof entry.id !== 'string' || !entry.id) continue
+      const { redownload, ...track } = entry
+      if ((isDownloaded(track.id) && !redownload) || isDownloading(track.id)) continue
+      queueDownload(track, !!redownload)
       resumed++
     }
     savePendingDownloads()
@@ -482,7 +497,10 @@ export const useDownloadStore = defineStore('download', () => {
       setTaskTerminalStatus(track.id, 'already_exists')
       return
     }
+    queueDownload(track, false)
+  }
 
+  function queueDownload(track: TrackInfo, replaceExisting: boolean) {
     if (isDownloading(track.id)) {
       return // 正在下载中
     }
@@ -508,7 +526,9 @@ export const useDownloadStore = defineStore('download', () => {
     track = { ...track, coverUrl: getDownloadCoverUrl(track) }
     batch ??= { outcomes: new Map(), usedDefaultDir: false }
     batch.outcomes.delete(track.id)
-    const attempt: DownloadAttempt = { batch, queueId: `${track.id}:${++attemptSequence}`, backendSubmitted: false }
+    const attempt: DownloadAttempt = {
+      batch, queueId: `${track.id}:${++attemptSequence}`, replaceExisting, backendSubmitted: false,
+    }
     attempts.set(track.id, attempt)
     batchRevision++
     clearTerminalCleanup(track.id)
@@ -584,6 +604,7 @@ export const useDownloadStore = defineStore('download', () => {
         source,
         downloadDir: useSettingsStore().downloadDir || null,
         nameTemplate: useSettingsStore().downloadNameTemplate || null,
+        replaceExisting: attempt.replaceExisting,
       })
 
       // 取消可能与启动命令并发发生，命令返回后再消费一次 token，
@@ -660,12 +681,31 @@ export const useDownloadStore = defineStore('download', () => {
     }
   }
 
+  /** 旧文件留到新文件全部备好才由后端换掉，失败或取消都不影响它 */
   async function redownloadTrack(track: TrackInfo) {
-    if (isDownloading(track.id)) return
-    await runPageWork(async () => {
-      if (isDownloaded(track.id)) await deleteDownload(track.id, { silent: true })
-      await downloadTrack(track)
-    })
+    queueDownload(track, true)
+  }
+
+  /** 新文件已备好：先放开可能正在播的旧文件，换完再从新文件接着播。成败由后端的进度事件报告 */
+  async function replaceDownloadedFile(trackId: string) {
+    const player = usePlayerStore()
+    const previous = getDownloadedTrack(trackId)?.filePath
+    let requested = false
+    const replace = async () => {
+      requested = true
+      if (!await invoke<boolean>('replace_download', { trackId }) || !previous) return
+      // 换了格式，文件名也会变，恢复播放前要先拿到新位置
+      await loadLatestDownloads()
+      if (getDownloadedTrack(trackId)?.filePath !== previous) player.handleDownloadedFileRemoved(trackId, previous)
+    }
+    try {
+      if (previous) await player.withReleasedAudioFile(previous, replace)
+      else await replace()
+    } catch (error) {
+      log.error('Release the downloaded file failed:', error)
+      // 没能放开也要答复后端：文件没被占用时照样能换，被占用时后端会保留旧文件并报错
+      if (!requested) await replace().catch(failure => log.error('Replace the downloaded file failed:', failure))
+    }
   }
 
   function isDownloaded(trackId: string): boolean {
@@ -779,7 +819,7 @@ export const useDownloadStore = defineStore('download', () => {
 
   function retryDownload(trackId: string) {
     const track = requestedTracks.get(trackId)
-    if (track && !isDownloading(trackId)) void downloadTrack(track)
+    if (track) queueDownload(track, isDownloaded(trackId))
   }
 
   function clearFinishedTasks() {

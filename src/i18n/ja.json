@@ -520,7 +520,7 @@
     "resumed_pending": "前回未完了だった {count} 件のダウンロードを再開しました",
     "integrity_mismatch": "ダウンロードファイル {count} 件のサイズが記録と一致しません。再ダウンロードしてください",
     "redownload": "再ダウンロード",
-    "redownload_desc": "ローカルファイルを削除して再ダウンロード",
+    "redownload_desc": "再ダウンロードし、完了後にローカルファイルを置き換え",
     "download_desc": "曲をローカルに保存",
     "using_local_file": "ローカル保存ファイルを使用中",
     "active_tasks": "進行中のタスク ({count})",

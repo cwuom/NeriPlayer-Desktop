@@ -8,9 +8,10 @@ use neri_common::error::AppResult;
 use neri_library::downloads::{has_download_size_mismatch, DownloadedTrack};
 use tauri::AppHandle;
 
+use super::publish::STAGING_PREFIX;
+use super::sidecars::remove_download_sidecars;
 use super::{
-    default_downloads_dir, manifest_lock, read_manifest, remove_download_sidecars, write_manifest,
-    DownloadManifestValidation,
+    default_downloads_dir, manifest_lock, read_manifest, write_manifest, DownloadManifestValidation,
 };
 
 fn marker_is_stale(path: &Path, stale_after: Duration) -> bool {
@@ -56,6 +57,20 @@ pub(super) fn sweep_stale_download_markers(dirs: impl IntoIterator<Item = PathBu
             };
             for entry in entries.flatten() {
                 let path = entry.path();
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    // 崩溃时没来得及放进下载目录的一整份备料
+                    if extension == "part"
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(STAGING_PREFIX)
+                        && marker_is_stale(&path, STALE_AFTER)
+                        && std::fs::remove_dir_all(&path).is_ok()
+                    {
+                        removed += 1;
+                    }
+                    continue;
+                }
                 if path.extension().and_then(|ext| ext.to_str()) != Some(extension)
                     || !path.is_file()
                 {
@@ -110,7 +125,7 @@ fn check_tracks(manifest: Vec<DownloadedTrack>) -> DownloadManifestValidation {
     for (index, track) in manifest.into_iter().enumerate() {
         let path = Path::new(&track.file_path);
         if deleted.contains(&index) {
-            // 主音频已丢失时，也顺手清理同名歌词/封面 sidecar，避免残留。
+            // 主音频已丢失时，也顺手清理它自己写的歌词/封面 sidecar，避免残留。
             // 音频路径本身不删：确认之后它若又出现，就是用户的文件
             remove_download_sidecars(path);
             removed_count += 1;
@@ -213,12 +228,16 @@ mod tests {
 
     fn age(path: &Path) {
         let old = std::time::SystemTime::now() - Duration::from_secs(7_200);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+        let mut options = std::fs::OpenOptions::new();
+        // Unix 只能以只读方式打开目录；Windows 打开目录要带 FILE_FLAG_BACKUP_SEMANTICS
+        if cfg!(unix) && path.is_dir() {
+            options.read(true);
+        } else {
+            options.write(true);
+        }
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0200_0000);
+        options.open(path).unwrap().set_modified(old).unwrap();
     }
 
     /// 回归：下载盘没挂载时整张下载列表被清空，重新挂载也找不回来
@@ -251,10 +270,13 @@ mod tests {
         let deleted = root.path().join("Gone.mp3");
         let present = root.path().join("Here.mp3");
         std::fs::write(&present, b"audio").unwrap();
-        let gone_lyrics = root.path().join("Gone.lrc");
-        let kept_lyrics = root.path().join("Here.lrc");
-        std::fs::write(&gone_lyrics, b"lyrics").unwrap();
-        std::fs::write(&kept_lyrics, b"lyrics").unwrap();
+        let gone_lyrics = root.path().join("Gone.mp3.lrc");
+        let kept_lyrics = root.path().join("Here.mp3.lrc");
+        // 和用户自己放的分不清，留着
+        let unclear_lyrics = root.path().join("Gone.lrc");
+        for path in [&gone_lyrics, &kept_lyrics, &unclear_lyrics] {
+            std::fs::write(path, b"lyrics").unwrap();
+        }
 
         let validation = check_tracks(vec![track(&deleted), track(&present)]);
 
@@ -262,6 +284,7 @@ mod tests {
         assert_eq!(kept(&validation), [present]);
         assert!(!gone_lyrics.exists());
         assert!(kept_lyrics.exists());
+        assert!(unclear_lyrics.exists());
     }
 
     /// 读不到不等于不存在：软链接指向的盘不在、没有权限时记录都要留着
@@ -326,6 +349,32 @@ mod tests {
         assert!(active_reserve.exists());
         assert!(active_part.exists());
         assert!(audio.exists());
+    }
+
+    /// 崩溃留下的备料整份清掉；正在备的和放不回去的旧文件不能碰
+    #[test]
+    fn stale_staging_folders_are_swept_but_active_ones_and_replaced_files_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let temporary = root.path().join(".tmp");
+        let [stale, active, replaced] = [
+            format!("{STAGING_PREFIX}old"),
+            format!("{STAGING_PREFIX}new"),
+            "neri-replaced-old".to_owned(),
+        ]
+        .map(|name| temporary.join(name));
+        for folder in [&stale, &active, &replaced] {
+            std::fs::create_dir_all(folder.join("Lyrics")).unwrap();
+            std::fs::write(folder.join("Song.mp3"), b"audio").unwrap();
+        }
+        for folder in [&stale, &replaced] {
+            age(folder);
+        }
+
+        assert_eq!(sweep_stale_download_markers([root.path().to_path_buf()]), 1);
+
+        assert!(!stale.exists());
+        assert!(active.join("Song.mp3").is_file());
+        assert!(replaced.join("Song.mp3").is_file());
     }
 
     /// 回归：下载目录设成 ~/Downloads 时，浏览器暂停的下载会被当成自己的残留删掉
