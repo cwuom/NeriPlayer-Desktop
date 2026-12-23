@@ -334,8 +334,8 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 #### 3. 修改下载、本地音乐或标签
 
 1. 查看 `src/modules/download/`、`src/stores/download.ts` 与
-   `commands/download_cmd/`（`mod.rs`、`catalog.rs`、`recovery.rs`、`validation.rs`、`artwork.rs`），以及 `neri-library` 的
-   `download_metadata.rs`、`downloads.rs`。
+   `commands/download_cmd/`（`mod.rs`、`publish.rs`、`sidecars.rs`、`handover.rs`、`catalog.rs`、`recovery.rs`、
+   `validation.rs`、`artwork.rs`），以及 `neri-library` 的 `download_metadata.rs`、`downloads.rs`。
 2. 修改扫描和标签时检查 `commands/local_files_cmd.rs`，以及 `neri-library` 的 `library/local_index.rs`
    与 `library/local_file_tags.rs`，区分索引、歌单记录和真实文件。
 3. 保留任务取消、恢复、sidecar 与清单一致性；使用测试文件验证失败 / 取消不会破坏原文件。

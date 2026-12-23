@@ -293,6 +293,7 @@ fn commands() -> Handler {
         download_cmd::delete_download,
         download_cmd::cancel_download,
         download_cmd::cancel_all_downloads,
+        download_cmd::handover::replace_download,
         download_cmd::set_download_dir,
         download_cmd::get_default_download_dir,
         download_cmd::reveal_file,

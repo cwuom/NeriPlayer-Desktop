@@ -520,7 +520,7 @@
     "resumed_pending": "Resumed {count} unfinished download(s)",
     "integrity_mismatch": "{count} downloaded file(s) differ from the manifest size; redownload them",
     "redownload": "Redownload",
-    "redownload_desc": "Delete the local file and download again",
+    "redownload_desc": "Download again and replace the local file when done",
     "download_desc": "Save this track locally",
     "using_local_file": "Using the local downloaded file",
     "active_tasks": "Active Tasks ({count})",

@@ -520,7 +520,7 @@
     "resumed_pending": "已继续 {count} 个上次未完成的下载",
     "integrity_mismatch": "检测到 {count} 个下载文件大小与清单不一致，请重新下载",
     "redownload": "重新下载",
-    "redownload_desc": "删除本地文件并重新下载",
+    "redownload_desc": "重新下载，完成后替换本地文件",
     "download_desc": "保存歌曲到本地",
     "using_local_file": "正在使用本地下载文件",
     "active_tasks": "进行中任务 ({count})",
