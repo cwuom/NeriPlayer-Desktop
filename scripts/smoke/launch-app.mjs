@@ -109,7 +109,7 @@ export async function smokeTest(command, args, { env, dataDir, timings }) {
       problems.push('a second launch kept running next to the first one')
       second.child.kill('SIGKILL')
     } else if (second.code !== 0) problems.push(`a second launch ${second.exit} instead of handing over`)
-    else if (!first.exit && !await waitFor(() => first.exit || newLog().includes(REOPENED_MESSAGE), timings.second)) {
+    else if (!first.exit && !await waitFor(() => first.exit || newLog().includes(REOPENED_MESSAGE), timings.heard)) {
       problems.push('the running app never heard about the second launch')
     }
     if (first.exit && !problems.length) problems.push(`the app ${first.exit} when it was opened again`)
@@ -136,7 +136,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const problems = await smokeTest(resolve(command), args, {
     ...isolatedEnvironment(process.platform, home),
     // 首次启动要建 WebView 的数据目录，CI 机器上又没有显卡，留足时间
-    timings: { ready: 120_000, settle: 10_000, second: 30_000 },
+    timings: { ready: 120_000, settle: 10_000, second: 30_000, heard: 30_000 },
   })
   rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
   for (const problem of problems) console.error(`::error title=App smoke test::${problem.split('\n')[0]}`)

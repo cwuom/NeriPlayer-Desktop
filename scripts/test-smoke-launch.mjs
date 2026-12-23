@@ -1,6 +1,7 @@
 // 用假的应用检验 scripts/smoke/launch-app.mjs：该通过的通过，各种打不开的情形都要报出来
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -74,7 +75,13 @@ try {
     const problems = await smokeTest(process.execPath, [app, behaviour, dataDir], {
       env: process.env,
       dataDir,
-      timings: { ready: behaviour === 'silent' ? 2_000 : 15_000, settle: behaviour === 'fails' ? 4_000 : 1_500, second: ['twice', 'deaf'].includes(behaviour) ? 1_500 : 15_000 },
+      // 只有等着某件事不发生时才用短的限时，其余留足，机器忙时启动一个 node 也要几秒
+      timings: {
+        ready: behaviour === 'silent' ? 2_000 : 15_000,
+        settle: behaviour === 'fails' ? 4_000 : 1_500,
+        second: behaviour === 'twice' ? 1_500 : 15_000,
+        heard: behaviour === 'deaf' ? 1_500 : 15_000,
+      },
     })
     if (expected) assert.match(problems.join('\n'), expected, behaviour)
     else assert.deepEqual(problems, [], behaviour)
@@ -82,5 +89,55 @@ try {
 } finally {
   console.error = quiet
   rmSync(root, { recursive: true, force: true })
+}
+// launch-linux.sh 的依赖检查：和脚本里一样开着 set -euo pipefail，用假的 dpkg 等命令跑真实的函数
+function checkDependencies({ registered, declared = ['libc6', 'libgtk-3-0'], needed = ['libc.so.6'] }) {
+  const script = readFileSync(process.env.NERI_LAUNCH_LINUX ?? new URL('./smoke/launch-linux.sh', import.meta.url), 'utf8')
+  const functions = script.match(/^\w+\(\) \{\n[\s\S]*?^\}$/gm).filter(text => !text.startsWith('launch()'))
+  const program = `
+set -euo pipefail
+package=neri
+dpkg() {
+  if [[ "$1" == -L ]]; then printf '%s\n' "$PROGRAM" /usr/lib/neri/libbundled.so.1; return; fi
+  shift
+  local path status=0
+  for path in "$@"; do
+    if [[ " $REGISTERED " == *" $path "* ]]; then echo "libc6:amd64: $path"; else status=1; fi
+  done
+  return "$status"
+}
+apt-cache() { printf '  Depends: %s\n' $DECLARED; }
+objdump() { printf '  NEEDED               %s\n' $NEEDED; }
+ldconfig() { printf '\tlibc.so.6 (libc6,x86-64) => /lib/x/libc.so.6\n'; seq 200000; }
+realpath() { echo "/usr$1"; }
+${functions.join('\n')}
+check_declared_dependencies
+echo checked`
+  return spawnSync('bash', ['-c', program], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, PROGRAM: app, REGISTERED: registered.join(' '), DECLARED: declared.join(' '), NEEDED: needed.join(' ') },
+  })
+}
+if (process.platform !== 'win32') {
+  mkdirSync(root, { recursive: true })
+  writeFileSync(app, '')
+  try {
+    for (const path of ['/lib/x/libc.so.6', '/usr/lib/x/libc.so.6']) {
+      const result = checkDependencies({ registered: [path], needed: ['libc.so.6', 'libbundled.so.1'] })
+      assert.equal(result.status, 0, `dpkg only knows ${path}: ${result.stderr}`)
+      assert.equal(result.stdout, 'checked\n')
+    }
+    for (const [name, options] of Object.entries({
+      'an undeclared package': { registered: ['/lib/x/libc.so.6'], declared: ['libgtk-3-0'] },
+      'a library no package owns': { registered: [] },
+      'a library that is not installed': { registered: [], needed: ['libmissing.so.1'] },
+    })) {
+      const result = checkDependencies(options)
+      assert.equal(result.status, 1, name)
+      assert.match(result.stderr, /Undeclared dependency/, name)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 }
 console.log('smoke launch tests passed')
