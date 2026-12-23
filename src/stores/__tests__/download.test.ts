@@ -598,6 +598,24 @@ describe('download store', () => {
       expect(store.getDownloadedTrack('netease:1')?.fileSize).toBe(2048)
     })
 
+    // 回归：进行中的任务被改成“已下载”后又能再排一次，旧任务的位置永远不释放，后面的一直排队
+    it('keeps one running task when the same track is requested again', async () => {
+      mocks.settings!.downloadParallelism = 1
+      const store = await redownload()
+      emit('netease:1', 'start')
+
+      await store.downloadTrack(track('netease:1'))
+      expect(status(store, 'netease:1')).toBe('downloading')
+      await store.redownloadTrack(track('netease:1'))
+      await store.downloadTrack(track('netease:2'))
+      await flushPromises()
+      expect(downloadCalls()).toEqual(['netease:1'])
+
+      emit('netease:1', 'complete')
+      await flushPromises()
+      expect(downloadCalls()).toEqual(['netease:1', 'netease:2'])
+    })
+
     it('goes back to the old file when it could not be replaced', async () => {
       const store = await redownload()
       router.on('replace_download', () => null)
@@ -723,6 +741,24 @@ describe('download store', () => {
 
       expect(router.callsOf('download_track').map(call => call.args)).toMatchObject([{ trackId: 'netease:1', replaceExisting: true }])
       expect(router.callsOf('download_track')[0].args).not.toHaveProperty('replacesDownloadedAt')
+    })
+
+    // 回归：清单晚于入队加载时，普通下载被记成重新下载，重启后会换掉已有的文件
+    it('does not turn a plain download into a redownload when the list loads later', async () => {
+      holdResolution('netease:1')
+      const store = useDownloadStore()
+      await store.downloadTrack(track('netease:1'))
+      manifest = [manifestRow('netease:1')]
+      await store.loadDownloads()
+      holdResolution('netease:2')
+      await store.downloadTrack(track('netease:2'))
+      await flushPromises()
+
+      setActivePinia(createPinia())
+      expect(await useDownloadStore().resumePendingDownloads()).toBe(1)
+      await flushPromises()
+
+      expect(router.callsOf('download_track').map(call => call.args?.trackId)).toEqual(['netease:2'])
     })
 
     it('does not repeat a redownload that had already replaced the old file', async () => {

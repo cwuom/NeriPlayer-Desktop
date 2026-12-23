@@ -36,12 +36,21 @@ fn temporary_dir(downloads: &Path, prefix: &str) -> io::Result<TempDir> {
         .tempdir_in(temporary)
 }
 
-/// 同一个目录下的同一个文件名；目录的写法可以不同
+/// 是不是磁盘上的同一个文件。目录的写法可以不同；Windows 和默认的 macOS 盘不分大小写，
+/// `Song.lrc` 和 `song.lrc` 也是同一个
 pub(super) fn is_same_entry(left: &Path, right: &Path) -> bool {
     let directory = |path: &Path| path.parent().and_then(|parent| parent.canonicalize().ok());
+    // 已有的文件会解析成磁盘上真正的名字。链接会解析到别处，只按名字比较
+    let on_disk = |path: &Path| {
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        (!metadata.is_symlink())
+            .then(|| path.canonicalize().ok())
+            .flatten()
+    };
     left == right
-        || (left.file_name() == right.file_name()
-            && directory(left).is_some_and(|parent| Some(parent) == directory(right)))
+        || (directory(left).is_some_and(|parent| Some(parent) == directory(right))
+            && (left.file_name() == right.file_name()
+                || on_disk(left).is_some_and(|file| Some(file) == on_disk(right))))
 }
 
 /// 用来认出文件在这期间有没有被改过或换掉；改名和硬链接都不会改变它
@@ -262,11 +271,11 @@ impl Publication {
         };
         let backup = self.backup_dir()?.join(index.to_string());
         back_up(target, &backup).map_err(held)?;
-        self.outdated.swap_remove(own);
+        let (original, _) = self.outdated.swap_remove(own);
         let placed = relocate(staged, target);
         // 没换成而旧文件还在原处就不用还原，它被占用时也还原不了
         if placed.is_ok() || !path_exists_including_broken_symlink(target) {
-            self.replaced.push((target.to_path_buf(), backup));
+            self.replaced.push((original, backup));
         }
         placed.map_err(held)
     }
@@ -469,6 +478,7 @@ mod tests {
     impl Prepared {
         fn new(root: &Path, name: &str, version: &str, cover: &str) -> Self {
             let staging = staging_dir(root).unwrap();
+            let stem = Path::new(name).file_stem().unwrap().to_str().unwrap();
             let write = |path: PathBuf, text: String| {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, text).unwrap();
@@ -478,15 +488,21 @@ mod tests {
             let lyrics = staging.path().join("Lyrics");
             let metadata = metadata::DownloadMetadata {
                 stable_key: Some(KEY.into()),
-                lyric_path: write(lyrics.join("Song.lrc"), format!("{version} lyrics")),
+                lyric_path: write(
+                    lyrics.join(format!("{stem}.lrc")),
+                    format!("{version} lyrics"),
+                ),
                 original_lyric: Some(format!("{version} lyrics")),
                 translated_lyric_path: write(
-                    lyrics.join("Song_trans.lrc"),
+                    lyrics.join(format!("{stem}_trans.lrc")),
                     format!("{version} translation"),
                 ),
                 original_translated_lyric: Some(format!("{version} translation")),
                 cover_path: write(
-                    staging.path().join("Covers").join(cover_name(cover)),
+                    staging
+                        .path()
+                        .join("Covers")
+                        .join(cover_name(cover).replacen("Song", stem, 1)),
                     format!("{version} cover"),
                 ),
                 ..Default::default()
@@ -571,6 +587,40 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("database is locked"));
             assert_eq!(contents(root.path()), before);
+        }
+    }
+
+    /// 回归：不分大小写的盘上，标题只改了大小写又换了格式时，新歌词因为“已存在”被跳过，
+    /// 随后旧歌词又被清掉，两份都没了
+    #[test]
+    fn a_title_that_only_changed_its_case_is_still_the_same_file() {
+        for name in ["song.flac", "song.mp3"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut manifest = downloaded(root.path(), "Song.mp3");
+            let before = contents(root.path());
+            Prepared::new(root.path(), name, "new", "jpg")
+                .commit(&mut manifest.clone(), |_| {
+                    Err(AppError::Other("database is locked".into()))
+                })
+                .unwrap_err();
+            assert_eq!(contents(root.path()), before);
+
+            Prepared::new(root.path(), name, "new", "jpg")
+                .commit(&mut manifest, |_| Ok(()))
+                .unwrap();
+            let read = |path: PathBuf| std::fs::read(root.path().join(path)).unwrap();
+            assert_eq!(read(name.into()), b"new audio");
+            assert_eq!(read(Path::new("Lyrics").join("song.lrc")), b"new lyrics");
+            assert_eq!(
+                read(Path::new("Lyrics").join("song_trans.lrc")),
+                b"new translation"
+            );
+            let record = metadata::read_metadata(&root.path().join(name)).unwrap();
+            assert_eq!(
+                std::fs::read(record.cover_path.unwrap()).unwrap(),
+                b"new cover"
+            );
+            assert_eq!(contents(root.path()).len(), 5);
         }
     }
 

@@ -2370,10 +2370,9 @@ mod tests {
             reservation: None,
             previous: Some(&previous),
         };
-        for ext in ["mp3", "flac"] {
-            let (path, reserve) =
-                reserve_download_path(dir.path(), "Song", ext, replacing).unwrap();
-            assert_eq!(path, dir.path().join(format!("Song.{ext}")));
+        for (name, ext) in [("Song", "mp3"), ("Song", "flac"), ("song", "mp3")] {
+            let (path, reserve) = reserve_download_path(dir.path(), name, ext, replacing).unwrap();
+            assert_eq!(path, dir.path().join(format!("{name}.{ext}")));
             std::fs::remove_file(reserve).unwrap();
         }
         let (other, reserve) =

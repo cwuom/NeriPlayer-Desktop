@@ -490,7 +490,8 @@ export const useDownloadStore = defineStore('download', () => {
    * 下载曲目：先解析音频 URL（按来源分支），再调用后端下载
    */
   async function downloadTrack(track: TrackInfo) {
-    if (isDownloaded(track.id)) {
+    // 重新下载期间旧记录还在，这时不能把进行中的任务改成“已下载”
+    if (isDownloaded(track.id) && !isDownloading(track.id)) {
       downloading.value = new Map(downloading.value.set(track.id, {
         trackId: track.id, title: track.title, artist: track.artist,
         source: getDownloadedTrack(track.id)?.source || '', coverUrl: track.coverUrl,

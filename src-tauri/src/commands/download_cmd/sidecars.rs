@@ -37,9 +37,9 @@ pub(super) fn has_ambiguous_legacy_sidecar(audio_path: &Path, ignored: Option<&P
     entries.flatten().any(|entry| {
         let path = entry.path();
         path != audio_path
-            && !ignored.is_some_and(|ignored| super::publish::is_same_entry(ignored, &path))
-            && path.is_file()
             && path.file_stem() == Some(stem)
+            && path.is_file()
+            && !ignored.is_some_and(|ignored| super::publish::is_same_entry(ignored, &path))
             && path
                 .extension()
                 .and_then(|ext| ext.to_str())
