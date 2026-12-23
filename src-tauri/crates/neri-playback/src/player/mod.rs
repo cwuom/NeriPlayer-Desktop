@@ -83,6 +83,8 @@ const REBUFFER_TARGET: Duration = Duration::from_millis(1_500);
 // 音效/倍速切换后的短恢复目标：避免 underrun 后卡 1.5s
 const EFFECTS_RECOVER_TARGET: Duration = Duration::from_millis(120);
 const PCM_CAPACITY: Duration = Duration::from_secs(4);
+/// 新会话不再等人声以后，到真正接过声音要用的时间
+const HANDOVER: Duration = Duration::from_millis(300);
 const DECODE_IDLE_SLEEP: Duration = Duration::from_millis(2);
 const DECODE_FULL_WAIT: Duration = Duration::from_millis(10);
 const DECODE_PAUSED_WAIT: Duration = Duration::from_millis(20);
@@ -272,6 +274,18 @@ impl PlayTransition {
     fn overlaps_previous(&self) -> bool {
         matches!(self, Self::Crossfade { fade_out_ms, .. } if *fade_out_ms > 0)
     }
+
+    /// 新会话最迟多久以后出声，`left` 是上一个会话还能放多久；它已经没有声音时不急，为空。
+    /// 交叉淡化要用上一首剩下的声音淡出，一刻也不能等
+    fn sounds_within(&self, left: Duration) -> Option<Duration> {
+        (!left.is_zero()).then(|| {
+            if self.overlaps_previous() {
+                Duration::ZERO
+            } else {
+                left.saturating_sub(HANDOVER)
+            }
+        })
+    }
 }
 
 enum AudioCmd {
@@ -453,6 +467,15 @@ impl PlaybackShared {
 
     fn buffered_frames(&self) -> usize {
         self.ring.readable_samples() / self.channels.max(1)
+    }
+
+    /// 不再解码的话还能放多久；暂停着或者已经放完时为零
+    fn audible_left(&self) -> Duration {
+        if self.paused.load(Ordering::Acquire) {
+            return Duration::ZERO;
+        }
+        let seconds = self.buffered_frames() as f32 / self.sample_rate.max(1) as f32;
+        Duration::from_secs_f32(seconds / self.speed.load().max(0.1))
     }
 
     fn rebuffer_frames(&self) -> usize {

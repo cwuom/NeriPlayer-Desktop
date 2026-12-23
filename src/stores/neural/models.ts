@@ -124,8 +124,9 @@ export const useNeuralModelsStore = defineStore('neuralModels', () => {
       const outcome = await importNeuralModels(paths)
       if (outcome.status !== 'installed') return outcome
       await refresh()
-      // 认得出的文件都存下了，但是一组也没凑齐
-      return installedCount() > before ? outcome : { status: 'failed', reason: 'unrecognized' }
+      // 认得出的文件都存下了，但是一组也没凑齐，或者这一组还缺几个
+      const isComplete = isInstalled(modelPackage) || (installedCount() > before && !hasLeftovers(modelPackage))
+      return isComplete ? outcome : { status: 'failed', reason: 'unrecognized' }
     })
   }
 

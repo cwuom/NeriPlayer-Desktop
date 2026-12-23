@@ -33,8 +33,12 @@ pub(crate) async fn playing(state: &AppState) -> AppResult<Option<Playing>> {
     tokio::task::spawn_blocking(move || {
         let player = player.lock();
         let file = player.current_path.as_deref().map(Path::new);
-        // 换歌先登记代际再装载音频，所以持锁读到的代际不会比音频旧
+        // 换歌先登记代际再装载音频，所以持锁读到的代际不会比音频旧；
+        // 离开一起听的房间也会登记，引擎里留着的还是房间那首
         let generation = generation.load(Ordering::Acquire);
+        if player.loaded_generation() != Some(generation) {
+            return None;
+        }
         let audio = match (&player.current_cache_entry, file) {
             (Some(entry), _) => CurrentAudio::Entry(entry.clone()),
             (None, Some(path)) if path.is_file() => CurrentAudio::File(path.to_path_buf()),

@@ -117,6 +117,28 @@ describe('neural models store', () => {
     expect(store.installOf('lyricAlignment').phase).toBe('idle')
   })
 
+  it('is not content with another model when this one is still incomplete', async () => {
+    const store = useNeuralModelsStore()
+    await flushPromises()
+    mocks.open.mockResolvedValue(['/vocals.pte', '/a.pte'])
+    const mixed = store.importFrom('lyricAlignment', 't')
+    await flushPromises()
+    installed.add('vocalStandard')
+    partial.add('lyricAlignment')
+    finish({ status: 'installed' })
+    expect(await mixed).toBe(false)
+    expect(store.isInstalled('vocalStandard')).toBe(true)
+    expect(store.installOf('lyricAlignment')).toEqual({ phase: 'failed', reason: 'unrecognized' })
+
+    partial.clear()
+    const other = store.importFrom('lyricAlignment', 't')
+    await flushPromises()
+    installed.add('vocalUltra')
+    finish({ status: 'installed' })
+    await other
+    expect(store.installOf('lyricAlignment').phase).toBe('idle')
+  })
+
   it('tells whether a model is really gone', async () => {
     installed.add('vocalUltra')
     const store = useNeuralModelsStore()

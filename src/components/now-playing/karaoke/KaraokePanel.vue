@@ -20,10 +20,13 @@ const showEngine = ref(false)
 onUnmounted(karaoke.watchStatus())
 
 const percent = (value: number) => `${Math.round(value * 100)}%`
-const statusText = computed(() => t(karaokeStatusKey(karaoke.enabled, settings.karaoke, karaoke.status), {
-  vocals: percent(settings.karaoke.vocalLevel),
-  accompaniment: percent(settings.karaoke.accompanimentLevel),
-}))
+const statusText = computed(() => karaoke.supported
+  ? t(karaokeStatusKey(karaoke.enabled, settings.karaoke, karaoke.status), {
+      vocals: percent(settings.karaoke.vocalLevel),
+      accompaniment: percent(settings.karaoke.accompanimentLevel),
+    })
+  // 面板开着时才发现运行库载入不了
+  : t('neural_model.unavailable'))
 const levels: { key: keyof KaraokeLevels, icon: string, label: string }[] = [
   { key: 'vocalLevel', icon: 'record_voice_over', label: 'karaoke.vocals' },
   { key: 'accompanimentLevel', icon: 'music_note', label: 'karaoke.accompaniment' },
@@ -40,7 +43,7 @@ const fill = (value: number) => ({ '--slider-fill': `${value / KARAOKE_LEVEL_MAX
         <span class="karaoke-status" aria-live="polite">{{ statusText }}</span>
       </div>
       <label class="m3-switch karaoke-switch">
-        <input type="checkbox" :checked="karaoke.enabled" :disabled="!karaoke.ready && !karaoke.enabled" :aria-label="t('karaoke.title')"
+        <input type="checkbox" :checked="karaoke.enabled" :disabled="!(karaoke.ready && karaoke.supported) && !karaoke.enabled" :aria-label="t('karaoke.title')"
           @change="karaoke.setEnabled(($event.target as HTMLInputElement).checked)" />
         <span class="track"><span class="thumb"></span></span>
       </label>

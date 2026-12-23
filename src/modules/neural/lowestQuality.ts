@@ -3,7 +3,7 @@ import type { TrackInfo } from '@/types/track'
 import type { BiliVideoSkipTarget } from '@/modules/playback/biliVideoSkip'
 import {
   canonicalizePlaybackTrack, getPlaybackSourceKind, isDirectStreamUrl, resolvePlaybackResult, selectPlaybackCandidate,
-  type PlaybackAudioSource, type PlaybackSourceKind, type PlaybackSourceSettings, type ResolvedPlaybackSource,
+  undecodableCodec, type PlaybackAudioSource, type PlaybackSourceKind, type PlaybackSourceSettings, type ResolvedPlaybackSource,
 } from '@/modules/playback/playbackSource'
 
 const LOWEST_QUALITY: Record<PlaybackSourceKind, string> = {
@@ -12,6 +12,8 @@ const LOWEST_QUALITY: Record<PlaybackSourceKind, string> = {
 /** 候选地址里混着高音质的，码率不超过这么多，或者和最低的那个差不多才要 */
 const LOW_BITRATE_KBPS = 100
 const SIMILAR_BITRATE = 1.25
+/** 各平台的最低音质都不超过这么多。只有更高的说明没有低音质，或者是带画面的视频，不值得再下一份 */
+const HIGHEST_BITRATE_KBPS = 200
 
 export interface PlayingRecording {
   /** 实际放的是哪个平台的音频，换源以后和歌曲自己的平台不同 */
@@ -50,13 +52,14 @@ export interface LowestQualityOptions {
 
 const bitrateOf = (source: ResolvedPlaybackSource) => source.audioInfo?.bitrateKbps ?? 0
 
-/** 能整个下载的地址，去掉候选里音质高的 */
+/** 能整个下载、也解得了的地址，去掉候选里音质高的 */
 function lowQualityOnly(result: ResolvedPlaybackSource): string[] {
   if (result.isPreview) return []
   const candidates = [...new Set([result.url, ...result.candidateUrls])]
     .map((url, index) => ({ url, candidate: selectPlaybackCandidate(result, index) }))
-    .filter(({ url, candidate }) => isDirectStreamUrl(url) && candidate.streamType !== 'hls')
+    .filter(({ url, candidate }) => isDirectStreamUrl(url) && candidate.streamType !== 'hls' && !undecodableCodec(candidate.codec))
     .map(({ url, candidate }) => ({ url, bitrate: bitrateOf(candidate) }))
+    .filter(({ bitrate }) => bitrate <= HIGHEST_BITRATE_KBPS)
   const lowest = Math.min(...candidates.map(({ bitrate }) => bitrate).filter(bitrate => bitrate > 0))
   // 都不知道码率时，最低的是 Infinity，全都要
   const limit = Math.max(LOW_BITRATE_KBPS, lowest * SIMILAR_BITRATE)

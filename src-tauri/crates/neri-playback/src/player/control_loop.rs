@@ -334,7 +334,10 @@ fn audio_control_loop(
                         previous.stop();
                     }
                 }
-                let crossfading = current.is_some() && transition.overlaps_previous();
+                let sound_by = current
+                    .as_ref()
+                    .and_then(|previous| transition.sounds_within(previous.shared.audible_left()))
+                    .map(|within| command_started + within);
                 let prepared = (|| {
                     if prepare_cancel.load(Ordering::Acquire) {
                         return Err("Timed out waiting for decoded audio".into());
@@ -356,7 +359,7 @@ fn audio_control_loop(
                         output,
                         Arc::clone(&prepare_cancel),
                         &loopback_tx,
-                        crossfading,
+                        sound_by,
                     )
                 })();
                 if prepared
@@ -727,7 +730,7 @@ fn audio_control_loop(
                             output,
                             Arc::new(AtomicBool::new(false)),
                             &loopback_tx,
-                            false,
+                            None,
                         )
                     })();
                     if prepared

@@ -130,7 +130,11 @@ impl AlignmentRun {
             if urls.as_ref().is_some_and(Vec::is_empty) {
                 return None;
             }
-            for url in urls.iter().flatten() {
+            for (tried, url) in urls.iter().flatten().enumerate() {
+                // 上一个可能就是换了网络才断的
+                if tried > 0 && meter.is_metered().await {
+                    break;
+                }
                 let client = client(url);
                 let fetched = tokio::select! {
                     fetched = audio_copy::fetch(&client, url, &mut budget) => fetched,
@@ -809,6 +813,16 @@ mod tests {
         let copying = copy_at(pace, vec![addresses, Some(Vec::new())], is_metered).await;
         assert!(copying.copy.is_none());
         assert_eq!(copying.tried, 1, "后面的地址也不试");
+    }
+
+    #[tokio::test]
+    async fn a_connection_lost_to_a_metered_network_is_not_replaced() {
+        let answers = Mutex::new([false, false, true].map(Some).into_iter());
+        let is_metered = async || answers.lock().next().unwrap_or(Some(false));
+        let addresses = Some(vec![UNREACHABLE.to_owned(); 3]);
+        let copying = copy_with(vec![addresses, Some(Vec::new())], is_metered).await;
+        assert!(copying.copy.is_none());
+        assert_eq!(copying.tried, 1);
     }
 
     fn song(recording: Option<&str>, offset_source: &str) -> SongIdentity {

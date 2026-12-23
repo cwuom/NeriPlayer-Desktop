@@ -46,11 +46,15 @@ function offsetChange(now: SongOffset | null, before: SongOffset | null): 'adjus
 interface Job {
   source: LyricLine[]
   recalibrate: boolean
+  /** 正在听的是哪次播放；还没开始时为空 */
+  generation: number | null
 }
 
 /** 只补了翻译、音译的还是同一份歌词 */
 function sameTimeline(a: LyricLine[], b: LyricLine[]): boolean {
-  return a.length === b.length && a.every((line, i) => line.startMs === b[i].startMs && line.text === b[i].text)
+  const timeline = ({ startMs, text, words }: LyricLine) =>
+    JSON.stringify([startMs, text, words.map(word => [word.startMs, word.durationMs, word.text])])
+  return a.length === b.length && a.every((line, i) => timeline(line) === timeline(b[i]))
 }
 
 export const useWordAlignmentStore = defineStore('wordAlignment', () => {
@@ -189,13 +193,13 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     const { source, recalibrate } = next
     cancel(true)
     const request = run
-    job = next
+    const track = player.currentTrack
+    const generation = player.loadedPlaybackGeneration()
+    job = { ...next, generation }
     unfinished = true
     running = true
     copyAsked = false
     dropped = null
-    const track = player.currentTrack
-    const generation = player.loadedPlaybackGeneration()
     const song = identityOf(track)
     // 认不出是哪份录音时，重新装载过就当作另一份
     dropTimesOfAnotherRecording(source, song.recording ?? `${generation}`)
@@ -207,7 +211,10 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
         lyricOffsetMs: offsets.effectiveOffsetMs(track),
         recalibrate,
       }, progress => { if (request === run) showProgress(progress, generation) })
-      if (request === run) finish(source, outcome)
+      if (request !== run) return
+      // 听的时候补上了翻译：结果已经存下，换到新的这份上不用再听
+      if (outcome.status === 'aligned' && job && job.source !== source) return void start(job)
+      finish(job?.source ?? source, outcome)
     } catch (error) {
       warn('alignment failed')(error)
       if (request === run) showOriginal(source, { kind: 'modelFailed' })
@@ -218,11 +225,15 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
 
   watch(target, (source) => {
     const interrupted = unfinished ? job : null
+    const goesOn = !!source && !!interrupted && sameTimeline(interrupted.source, source)
+    if (goesOn && running && interrupted.generation === player.loadedPlaybackGeneration()) {
+      job = { ...interrupted, source }
+      return
+    }
     cancel()
     state.value = IDLE
     if (!source) return
-    const recalibrate = !!interrupted?.recalibrate && sameTimeline(interrupted.source, source)
-    const next: Job = { source, recalibrate }
+    const next: Job = { source, recalibrate: goesOn && interrupted.recalibrate, generation: null }
     job = next
     unfinished = true
     startTimer = setTimeout(() => void start(next), START_DELAY_MS)
@@ -232,7 +243,7 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
 
   /** 歌词自带逐字时间时，换成按歌声听出来的 */
   function recalibrate() {
-    if (target.value) void start({ source: target.value, recalibrate: true })
+    if (target.value) void start({ source: target.value, recalibrate: true, generation: null })
   }
 
   /** 换回歌词自带的逐字时间 */

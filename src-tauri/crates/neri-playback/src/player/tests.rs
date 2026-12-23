@@ -705,6 +705,25 @@ fn only_a_fading_song_overlaps_the_next_one() {
     assert!(crossfade(500).overlaps_previous());
     assert!(!crossfade(0).overlaps_previous());
     assert!(!super::PlayTransition::Replace.overlaps_previous());
+
+    // 上一首自然放完或暂停以后没有声音可以淡出，按平常起播
+    let left = Duration::from_secs(2);
+    assert_eq!(crossfade(500).sounds_within(Duration::ZERO), None);
+    assert_eq!(crossfade(500).sounds_within(left), Some(Duration::ZERO));
+    let replace = super::PlayTransition::Replace;
+    assert_eq!(replace.sounds_within(Duration::ZERO), None);
+    assert_eq!(replace.sounds_within(left), Some(left - super::HANDOVER));
+}
+
+#[test]
+fn what_is_left_to_hear_depends_on_the_speed_and_the_pause() {
+    let shared = gated_shared(48_000);
+    shared.paused.store(false, Ordering::Release);
+    assert_eq!(shared.audible_left(), Duration::from_secs(1));
+    shared.speed.store(2.0);
+    assert_eq!(shared.audible_left(), Duration::from_millis(500));
+    shared.paused.store(true, Ordering::Release);
+    assert_eq!(shared.audible_left(), Duration::ZERO);
 }
 
 #[test]

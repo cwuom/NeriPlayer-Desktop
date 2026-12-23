@@ -7,7 +7,7 @@ use super::timeline::Timeline;
 use super::Karaoke;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// 开着卡拉 OK 时提前解码到离播放位置这么远：要装得下一个完整窗口（最长 7.7 秒），
@@ -66,8 +66,8 @@ pub struct VocalStream {
     needed: AtomicU64,
     /// 人声一直算到了歌曲结尾
     complete: AtomicBool,
-    /// 起播前不等人声
-    starts_at_once: AtomicBool,
+    /// 最迟这时候起播，不管有没有人声
+    start_by: OnceLock<Instant>,
 }
 
 impl VocalStream {
@@ -91,13 +91,13 @@ impl VocalStream {
             engaged: AtomicBool::new(false),
             needed: AtomicU64::new(u64::MAX),
             complete: AtomicBool::new(false),
-            starts_at_once: AtomicBool::new(false),
+            start_by: OnceLock::new(),
         }
     }
 
-    /// 与上一首交叉淡化时不能等：上一首剩下的声音只够淡出，这一首开头也几乎听不见
-    pub fn start_at_once(&self) {
-        self.starts_at_once.store(true, Ordering::Release);
+    /// 上一个会话还在出声时用：等人声不能等到它的声音放完，否则中间会断一下
+    pub fn start_by(&self, deadline: Instant) {
+        let _ = self.start_by.set(deadline);
     }
 
     pub(super) fn layout(&self) -> Option<RateLayout> {
@@ -311,7 +311,7 @@ impl VocalFeed {
             return false;
         };
         stream.played() == 0
-            && !stream.starts_at_once.load(Ordering::Acquire)
+            && stream.start_by.get().is_none_or(|by| Instant::now() < *by)
             && !stream.is_complete()
             && self.wanted()
             && stream.reserve_seconds() < START_RESERVE.as_secs_f32()
@@ -430,12 +430,15 @@ mod tests {
     }
 
     #[test]
-    fn a_crossfade_does_not_wait_for_the_vocals() {
+    fn the_vocals_are_not_waited_for_past_the_deadline() {
         let mut feed = feed(2);
         feed.karaoke.pretend_running();
         feed.engage(0, &[]);
         assert!(feed.holds_start());
-        feed.stream.start_at_once();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        feed.stream.start_by(deadline);
+        assert!(feed.holds_start());
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         assert!(!feed.holds_start());
     }
 }

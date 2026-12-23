@@ -181,8 +181,7 @@ describe('word alignment store', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(mocks.lowestQualityUrls).not.toHaveBeenCalled()
 
-    player.currentTrack = song('b')
-    player.loadedPlaybackTrackKey = 'key:b'
+    Object.assign(player, { currentTrack: song('b'), loadedPlaybackTrackKey: 'key:b', generation: 2 })
     lyrics.sourceLines = [...plain]
     await settle()
     runs[1].report({ stage: 'needsCopy' })
@@ -191,8 +190,7 @@ describe('word alignment store', () => {
     await vi.advanceTimersByTimeAsync(1000)
     const { isWanted } = mocks.lowestQualityUrls.mock.lastCall![3]
     expect(isWanted()).toBe(true)
-    player.currentTrack = song('c')
-    player.loadedPlaybackTrackKey = 'key:c'
+    Object.assign(player, { currentTrack: song('c'), loadedPlaybackTrackKey: 'key:c', generation: 3 })
     lyrics.sourceLines = [...plain]
     await settle()
     expect(isWanted()).toBe(false)
@@ -412,7 +410,7 @@ describe('word alignment store', () => {
     expect(runs).toHaveLength(0)
   })
 
-  it('goes on recalibrating when only the translation arrives', async () => {
+  it('goes on listening when only the translation arrives, and puts the result on the new lines', async () => {
     const { lyrics } = setup()
     lyrics.sourceLines = native
     const store = useWordAlignmentStore()
@@ -420,10 +418,50 @@ describe('word alignment store', () => {
     runs[0].finish({ status: 'nativeTimes' })
     await flushPromises()
     store.recalibrate()
-    lyrics.sourceLines = native.map(entry => ({ ...entry, translation: 't' }))
+    runs[1].report({ stage: 'listening', progress: 0.5 })
+    const translated = native.map(entry => ({ ...entry, translation: 't' }))
+    lyrics.sourceLines = translated
     await settle()
-    expect(runs[2].request).toMatchObject({ recalibrate: true, lines: lyrics.sourceLines })
-    lyrics.sourceLines = [line('three', 2)]
+    expect(runs).toHaveLength(2)
+    expect(count('stop_lyric_alignment')).toBe(0)
+    expect(store.state).toEqual({ kind: 'listening', progress: 0.5 })
+
+    runs[1].finish(aligned)
+    await flushPromises()
+    expect(runs[2].request).toMatchObject({ recalibrate: true, lines: translated })
+    runs[2].finish(aligned)
+    await flushPromises()
+    expect(runs).toHaveLength(3)
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(translated, timed)
+    expect(store.state.kind).toBe('aligned')
+  })
+
+  it('does not listen again for a translation when the lyrics do not match', async () => {
+    const { lyrics } = setup()
+    const store = useWordAlignmentStore()
+    await settle()
+    lyrics.sourceLines = plain.map(entry => ({ ...entry, translation: 't' }))
+    await flushPromises()
+    runs[0].finish({ status: 'noMatch' })
+    await settle()
+    expect(runs).toHaveLength(1)
+    expect(store.state).toEqual({ kind: 'noMatch' })
+  })
+
+  it('starts over when the song was loaded again or the words were edited', async () => {
+    const { player, lyrics } = setup()
+    lyrics.sourceLines = native
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].finish({ status: 'nativeTimes' })
+    await flushPromises()
+    store.recalibrate()
+    player.generation = 2
+    lyrics.sourceLines = native.map(entry => ({ ...entry }))
+    await settle()
+    expect(runs[2].request).toMatchObject({ recalibrate: true, generation: 2 })
+    // 手动改过逐字时间的是另一份歌词，不能又被换掉
+    lyrics.sourceLines = native.map(entry => ({ ...entry, words: entry.words.map(word => ({ ...word, startMs: 5 })) }))
     await settle()
     expect(runs[3].request.recalibrate).toBe(false)
   })

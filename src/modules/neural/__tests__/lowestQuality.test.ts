@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrackInfo } from '@/types/track'
 import { lowestQualityUrls, recordingId } from '../lowestQuality'
-import { playbackUrlResolver, type PlaybackSourceSettings } from '@/modules/playback/playbackSource'
+import { playbackUrlResolver, setDecodableCodecs, type PlaybackSourceSettings } from '@/modules/playback/playbackSource'
 
 const invoke = vi.hoisted(() => vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>())
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
@@ -18,6 +18,7 @@ const netease = { url: 'https://m7.music.126.net/low.mp3', bitrate: 128_000, for
 describe('lowest quality addresses', () => {
   beforeEach(() => {
     playbackUrlResolver.clear()
+    setDecodableCodecs(['opus'])
     invoke.mockReset()
   })
 
@@ -71,6 +72,22 @@ describe('lowest quality addresses', () => {
     })
     expect(await lowestQualityUrls(song('bilibili:BV1xx411c7mE:43'), { source: 'bilibili', biliVideo: { bvid: 'BV1xx411c7mE', cid: 43 } }, settings))
       .toEqual(['https://upos.bilivideo.com/lowest'])
+  })
+
+  it('leaves out what cannot be decoded', async () => {
+    const stream = (url: string, bitrate: number, mime_type: string) => ({ url: `https://r.googlevideo.com/${url}`, stream_type: 'direct', bitrate, mime_type })
+    invoke.mockResolvedValue([
+      stream('opus', 48_000, 'audio/webm; codecs="opus"'), stream('aac', 128_000, 'audio/mp4; codecs="mp4a.40.2"'),
+    ])
+    setDecodableCodecs([])
+    expect(await lowestQualityUrls(song('youtube:v'), { source: 'youtube' }, settings)).toEqual(['https://r.googlevideo.com/aac'])
+  })
+
+  it('has nothing to offer when there is only a high quality', async () => {
+    invoke.mockResolvedValue({ ...netease, bitrate: 320_000, level: 'exhigh' })
+    expect(await lowestQualityUrls(song('netease:1'), { source: 'netease' }, settings)).toEqual([])
+    invoke.mockResolvedValue({ ...netease, bitrate: 0 })
+    expect(await lowestQualityUrls(song('netease:2'), { source: 'netease' }, settings)).toEqual([netease.url])
   })
 
   it('tells a song without a low quality from one that could not be looked up', async () => {
