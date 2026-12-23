@@ -461,6 +461,8 @@ mod tests {
         }
         assert_eq!(karaoke.status().blocked, Some(Blocked::LoadFailed));
         assert!(!feed.holds_start(), "用不了就不能拖住起播");
+        // 没有会话可算，改了设置也不会马上再试、再失败一次
+        drop((feed, stream));
         karaoke.configure(|setup| setup.mode = PerformanceMode::Balanced);
         assert!(karaoke.is_running());
     }
