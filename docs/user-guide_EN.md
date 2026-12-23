@@ -149,10 +149,12 @@ Settings → About, rather than only `1.0.0` or the package filename.
   selected until you restart.
 - **Download management**: individual and batch downloads, 1–8 concurrent tasks (default 6),
   separate quality settings, directories and filename templates, cancellation, retry, redownload,
-  file location, and startup recovery.
+  file location, and startup recovery. The old file stays playable during a redownload and is replaced
+  only when the new one is ready; a failed or cancelled redownload leaves it unchanged.
 - **Download metadata**: optional completion and read-back verification of tags, artwork, lyrics,
   translations, and romanization. Standardized lyric embedding has its own setting.
   Lyrics go in `Lyrics/`, artwork in `Covers/`, and source references in `.npmeta.json` beside the audio.
+  Existing files with the same name are never overwritten.
 - **Comments**: NetEase and Bilibili comment browsing, reply threads, copying, and signed-in posting,
   replies, and likes. An uncertain request result keeps the draft without automatic resubmission.
 - **Bilibili parts and skip ranges**: choose a starting part to queue the entire video. From Now Playing,
@@ -298,6 +300,15 @@ check live performances, covers, and edited versions manually.
   Information absent from the source is not invented.
 - Startup restores unfinished tasks and resolves/downloads them again.
   Cancellation and retry do not provide byte-range resume.
+- A redownload prepares the audio, tags, lyrics, and artwork in `.tmp` inside the download folder, then replaces
+  the old download in one step, so the disk needs room for both copies. If the old file is playing, playback pauses
+  briefly and continues from the same position. If another program holds the old file and it cannot be replaced,
+  the task fails and the old download is kept. If the app is interrupted during the replacement, the old download is
+  restored at the next launch. Deleting a track that is being redownloaded cancels the redownload first.
+- A file already in `Lyrics/` or `Covers/` that no download wrote is kept; the downloaded lyrics still go into the
+  metadata and tags. Deleting or redownloading only touches lyrics and artwork known to come from that download.
+  Lyrics you edited, and `Title.lrc` or `Title.jpg` that older versions left beside the audio, stay in place;
+  delete them yourself if you no longer need them.
 - Playlist JSON migrates playlists; full configuration exports migrate settings and authorization.
   Neither includes complete audio files or a full database backup.
 - Configuration import accepts Android plaintext and password-encrypted backups. Android imports warn that some settings may not transfer before applying supported settings and any included login state. Android-only features and device paths may not transfer.

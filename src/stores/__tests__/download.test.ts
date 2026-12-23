@@ -36,6 +36,8 @@ const mocks = vi.hoisted(() => ({
   settings: null as SettingsStub | null,
   removedFiles: [] as Array<[string, string | undefined]>,
   releasedFiles: [] as string[],
+  releaseError: null as Error | null,
+  onResume: null as null | (() => void),
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -69,7 +71,9 @@ vi.mock('@/stores/player', () => ({
   usePlayerStore: () => ({
     async withReleasedAudioFile(path: string, action: () => Promise<void>) {
       mocks.releasedFiles.push(path)
+      if (mocks.releaseError) throw mocks.releaseError
       await action()
+      mocks.onResume?.()
     },
     handleDownloadedFileRemoved(trackId: string, path?: string) {
       mocks.removedFiles.push([trackId, path])
@@ -137,6 +141,8 @@ describe('download store', () => {
     mocks.toasts = []
     mocks.removedFiles = []
     mocks.releasedFiles = []
+    mocks.releaseError = null
+    mocks.onResume = null
     mocks.settings = reactive<SettingsStub>({
       downloadParallelism: 6,
       downloadFollowPlaybackQuality: true,
@@ -183,7 +189,7 @@ describe('download store', () => {
         url: 'https://cdn/netease:1', streamType: 'direct', expectedContentLength: 100, expectedContentMd5: undefined,
         youtubeVideoId: null, youtubeQuality: null, trackId: 'netease:1', title: 'title netease:1', artist: 'artist',
         album: 'album', durationMs: 180_000, coverUrl: 'https://p1.music.126.net/c.jpg', source: 'netease',
-        downloadDir: '/dl', nameTemplate: '%title%',
+        downloadDir: '/dl', nameTemplate: '%title%', replaceExisting: false,
       })
       expect(status(store, 'netease:1')).toBe('resolving')
     })
@@ -515,9 +521,8 @@ describe('download store', () => {
       expect(router.callsOf('validate_downloads')).toHaveLength(2)
     })
 
-    it('marks an already downloaded track and redownloads it after deleting the file', async () => {
+    it('marks an already downloaded track and redownloads it without deleting the file', async () => {
       manifest = [manifestRow('netease:1')]
-      router.on('delete_download', () => { manifest = [] })
       const store = useDownloadStore()
       await store.loadDownloads()
 
@@ -527,36 +532,141 @@ describe('download store', () => {
 
       await store.redownloadTrack(track('netease:1'))
       await flushPromises()
-      expect(mocks.releasedFiles).toEqual(['/dl/netease_1.flac'])
-      expect(mocks.removedFiles).toEqual([['netease:1', '/dl/netease_1.flac']])
-      expect(downloadCalls()).toEqual(['netease:1'])
+      expect(router.callsOf('download_track')[0].args).toMatchObject({ trackId: 'netease:1', replaceExisting: true })
+      expect(router.callsOf('delete_download')).toEqual([])
+      expect(mocks.releasedFiles).toEqual([])
+      expect(store.isDownloaded('netease:1')).toBe(true)
       expect(mocks.toasts).toEqual([])
     })
+  })
 
-    it('keeps the downloaded server song when the server cannot provide it again', async () => {
-      const id = 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD'
-      manifest = [manifestRow(id)]
-      router.on('check_subsonic_download', () => { throw new Error('API error: subsonic:forbidden') })
+  describe('redownloading', () => {
+    const OLD = '/dl/netease_1.flac'
+
+    async function redownload() {
+      manifest = [manifestRow('netease:1')]
+      router.on('delete_download', () => { manifest = [] })
       const store = useDownloadStore()
       await store.loadDownloads()
+      await store.redownloadTrack(track('netease:1'))
+      await flushPromises()
+      return store
+    }
 
-      await store.redownloadTrack(track(id))
+    // 回归：重新下载会先删旧文件，之后任何一步失败，用户就没有离线文件了
+    it.each([
+      ['the source cannot be resolved', 'error', () => { mocks.resolve = async () => { throw new Error('offline') } }, () => {}],
+      ['the backend rejects the download', 'error', () => { router.set('download_track', () => { throw new Error('HTTP 403') }) }, () => {}],
+      ['the transfer breaks', 'error', () => {}, () => emit('netease:1', 'error', { message: 'connection lost' })],
+      ['the backend cancelled it', 'cancelled', () => {}, () => emit('netease:1', 'cancelled')],
+    ])('keeps the old file when %s', async (_reason, expected, before, after) => {
+      before()
+      const store = await redownload()
+      after()
       await flushPromises()
 
+      expect(status(store, 'netease:1')).toBe(expected)
       expect(router.callsOf('delete_download')).toEqual([])
-      expect(downloadCalls()).toEqual([])
-      expect(store.isDownloaded(id)).toBe(true)
-      expect(mocks.toasts).toEqual([{ text: 'server.error_forbidden', type: 'error' }])
-
-      router.on('check_subsonic_download', () => undefined)
-      router.on('delete_download', () => { manifest = [] })
-      // 连点两次也只下载一次，后一次不能把刚开始的下载当成旧文件删掉
-      await Promise.all([store.redownloadTrack(track(id)), store.redownloadTrack(track(id))])
-      await flushPromises()
-      expect(router.callsOf('delete_download')).toHaveLength(1)
-      expect(downloadCalls()).toEqual([id])
+      expect(mocks.releasedFiles).toEqual([])
+      expect(store.getDownloadedTrack('netease:1')?.filePath).toBe(OLD)
     })
 
+    it('replaces the old file again when a failed redownload is retried', async () => {
+      const store = await redownload()
+      emit('netease:1', 'error', { message: 'HTTP 403' })
+      store.retryDownload('netease:1')
+      await flushPromises()
+
+      expect(router.callsOf('download_track').map(call => call.args?.replaceExisting)).toEqual([true, true])
+    })
+
+    it.each([
+      ['the same name', OLD, []],
+      ['another format', '/dl/netease_1.mp3', [['netease:1', OLD]]],
+    ])('releases the old file only for the swap and resumes from the new one with %s', async (_name, path, removed) => {
+      const store = await redownload()
+      // 清单刷新失败也不能再去开已经换掉的旧文件
+      router.set('validate_downloads', () => { throw new Error('database is locked') })
+      emit('netease:1', 'processing')
+      expect(mocks.releasedFiles).toEqual([])
+      const swapped = deferred<string>()
+      router.on('replace_download', () => swapped.promise)
+      let resumedFrom: string | undefined
+      mocks.onResume = () => { resumedFrom = store.getDownloadedTrack('netease:1')?.filePath }
+
+      emit('netease:1', 'replacing')
+      await flushPromises()
+      expect(mocks.releasedFiles).toEqual([OLD])
+      expect(resumedFrom).toBeUndefined()
+
+      swapped.resolve(path)
+      await flushPromises()
+      expect(resumedFrom).toBe(path)
+      expect(mocks.removedFiles).toEqual(removed)
+
+      manifest = [{ ...manifestRow('netease:1', path), file_size: 2048 }]
+      router.set('validate_downloads', () => ({ tracks: manifest }))
+      emit('netease:1', 'complete')
+      await flushPromises()
+      expect(store.getDownloadedTrack('netease:1')?.fileSize).toBe(2048)
+    })
+
+    // 回归：进行中的任务被改成“已下载”后又能再排一次，旧任务的位置永远不释放，后面的一直排队
+    it('keeps one running task when the same track is requested again', async () => {
+      mocks.settings!.downloadParallelism = 1
+      const store = await redownload()
+      emit('netease:1', 'start')
+
+      await store.downloadTrack(track('netease:1'))
+      expect(status(store, 'netease:1')).toBe('downloading')
+      await store.redownloadTrack(track('netease:1'))
+      await store.downloadTrack(track('netease:2'))
+      await flushPromises()
+      expect(downloadCalls()).toEqual(['netease:1'])
+
+      emit('netease:1', 'complete')
+      await flushPromises()
+      expect(downloadCalls()).toEqual(['netease:1', 'netease:2'])
+    })
+
+    it('goes back to the old file when it could not be replaced', async () => {
+      const store = await redownload()
+      router.on('replace_download', () => null)
+      emit('netease:1', 'replacing')
+      emit('netease:1', 'error', { message: 'in use' })
+      await flushPromises()
+
+      expect(mocks.removedFiles).toEqual([])
+      expect(status(store, 'netease:1')).toBe('error')
+      expect(store.getDownloadedTrack('netease:1')?.filePath).toBe(OLD)
+    })
+
+    it('answers the backend once even when the old file cannot be released', async () => {
+      await redownload()
+      router.on('replace_download', () => OLD)
+      mocks.releaseError = new Error('release failed')
+      emit('netease:1', 'replacing')
+      await flushPromises()
+
+      expect(router.callsOf('replace_download').map(call => call.args)).toEqual([{ trackId: 'netease:1' }])
+    })
+
+    it('does not interrupt playback for a download that is being cancelled', async () => {
+      const store = await redownload()
+      const cancelling = deferred<boolean>()
+      router.on('cancel_download', () => cancelling.promise)
+      emit('netease:1', 'processing')
+      void store.cancelDownload('netease:1')
+      emit('netease:1', 'replacing')
+      await flushPromises()
+
+      expect(mocks.releasedFiles).toEqual([])
+      expect(router.callsOf('replace_download')).toEqual([])
+      cancelling.resolve(true)
+    })
+  })
+
+  describe('deleting', () => {
     it('reloads and rethrows when deleting fails', async () => {
       manifest = [manifestRow('netease:1')]
       router.on('delete_download', () => { throw new Error('in use') })
@@ -567,6 +677,27 @@ describe('download store', () => {
 
       expect(store.isDownloaded('netease:1')).toBe(true)
       expect(router.callsOf('validate_downloads')).toHaveLength(2)
+    })
+
+    // 回归：重新下载期间删除，下完之后又冒出来
+    it('stops the redownload of a track that is being deleted', async () => {
+      manifest = [manifestRow('netease:1')]
+      router.on('delete_download', () => { manifest = [] })
+      router.on('cancel_download', () => true)
+      const store = useDownloadStore()
+      await store.loadDownloads()
+      await store.redownloadTrack(track('netease:1'))
+      await flushPromises()
+      emit('netease:1', 'start')
+
+      await store.deleteDownload('netease:1')
+      emit('netease:1', 'cancelled')
+      await flushPromises()
+
+      expect(router.calls.map(call => call.command).filter(command => /cancel|delete/.test(command)))
+        .toEqual(['cancel_download', 'delete_download'])
+      expect(status(store, 'netease:1')).toBe('cancelled')
+      expect(store.isDownloaded('netease:1')).toBe(false)
     })
 
     it('confirms a successful delete', async () => {
@@ -606,6 +737,69 @@ describe('download store', () => {
 
       expect(downloadCalls()).toEqual(['netease:2'])
       expect(mocks.toasts.map(toast => toast.text)).toEqual(['download.resumed_pending:{"count":1}'])
+    })
+
+    it('continues an interrupted redownload although the old file is still there', async () => {
+      manifest = [manifestRow('netease:1')]
+      holdResolution('netease:1')
+      const store = useDownloadStore()
+      await store.loadDownloads()
+      await store.redownloadTrack(track('netease:1'))
+      await flushPromises()
+
+      setActivePinia(createPinia())
+      const restarted = useDownloadStore()
+      expect(await restarted.resumePendingDownloads()).toBe(1)
+      await flushPromises()
+
+      expect(router.callsOf('download_track').map(call => call.args)).toMatchObject([{ trackId: 'netease:1', replaceExisting: true }])
+      expect(router.callsOf('download_track')[0].args).not.toHaveProperty('replacesDownloadedAt')
+    })
+
+    // 回归：启动时没读到清单，重新下载被当成普通下载恢复，后端回“已下载”，任务就悄悄没了
+    it('continues an interrupted redownload when the list could not be loaded', async () => {
+      storage.setItem(PENDING_KEY, JSON.stringify([{ ...track('netease:1'), replacesDownloadedAt: 1 }]))
+      manifest = [manifestRow('netease:1')]
+      router.set('validate_downloads', () => { throw new Error('database is locked') })
+      expect(await useDownloadStore().resumePendingDownloads()).toBe(1)
+      await flushPromises()
+      const resumed = { trackId: 'netease:1', replaceExisting: true }
+      expect(router.callsOf('download_track').map(call => call.args)).toMatchObject([resumed])
+
+      // 没下完又重启一次，这回清单读到了
+      router.set('validate_downloads', () => ({ tracks: manifest }))
+      setActivePinia(createPinia())
+      expect(await useDownloadStore().resumePendingDownloads()).toBe(1)
+      await flushPromises()
+      expect(router.callsOf('download_track').map(call => call.args)).toMatchObject([resumed, resumed])
+    })
+
+    // 回归：清单晚于入队加载时，普通下载被记成重新下载，重启后会换掉已有的文件
+    it('does not turn a plain download into a redownload when the list loads later', async () => {
+      holdResolution('netease:1')
+      const store = useDownloadStore()
+      await store.downloadTrack(track('netease:1'))
+      manifest = [manifestRow('netease:1')]
+      await store.loadDownloads()
+      holdResolution('netease:2')
+      await store.downloadTrack(track('netease:2'))
+      await flushPromises()
+
+      setActivePinia(createPinia())
+      expect(await useDownloadStore().resumePendingDownloads()).toBe(1)
+      await flushPromises()
+
+      expect(router.callsOf('download_track').map(call => call.args?.trackId)).toEqual(['netease:2'])
+    })
+
+    it('does not repeat a redownload that had already replaced the old file', async () => {
+      storage.setItem(PENDING_KEY, JSON.stringify([{ ...track('netease:1'), replacesDownloadedAt: 1 }]))
+      manifest = [{ ...manifestRow('netease:1'), downloaded_at: 2 }]
+      const store = useDownloadStore()
+
+      expect(await store.resumePendingDownloads()).toBe(0)
+      expect(downloadCalls()).toEqual([])
+      expect(storage.getItem(PENDING_KEY)).toBeNull()
     })
 
     it('ignores a corrupt pending list', async () => {

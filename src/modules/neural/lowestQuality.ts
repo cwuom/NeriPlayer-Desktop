@@ -3,7 +3,8 @@ import type { TrackInfo } from '@/types/track'
 import type { BiliVideoSkipTarget } from '@/modules/playback/biliVideoSkip'
 import {
   canonicalizePlaybackTrack, getPlaybackSourceKind, isDirectStreamUrl, resolvePlaybackResult, selectPlaybackCandidate,
-  undecodableCodec, type PlaybackAudioSource, type PlaybackSourceKind, type PlaybackSourceSettings, type ResolvedPlaybackSource,
+  undecodableCodec, type PlaybackAudioSource, type PlaybackResolution, type PlaybackSourceKind, type PlaybackSourceSettings,
+  type ResolvedPlaybackSource,
 } from '@/modules/playback/playbackSource'
 
 const LOWEST_QUALITY: Record<PlaybackSourceKind, string> = {
@@ -69,6 +70,11 @@ function lowQualityOnly(result: ResolvedPlaybackSource): string[] {
   return candidates.filter(({ bitrate }) => bitrate <= limit).map(({ url }) => url)
 }
 
+/** 要登录，或者平台明确不给：过一会儿再试也一样 */
+function isRefused(result: PlaybackResolution): boolean {
+  return result.type === 'requires_login' || (result.type === 'failure' && result.failureKind === 'definitive')
+}
+
 /** 按顺序试的地址。只有试听片段、分段流或一起听转来的直链时为空；这次没解析出来、过一会儿也许可以时是 null */
 export async function lowestQualityUrls(
   track: TrackInfo,
@@ -85,6 +91,5 @@ export async function lowestQualityUrls(
     shouldContinue: retained => retained || isWanted(),
   })
   if (result.type === 'success') return lowQualityOnly(result)
-  const isRefused = result.type === 'requires_login' || (result.type === 'failure' && result.failureKind === 'definitive')
-  return isRefused ? [] : null
+  return isRefused(result) ? [] : null
 }

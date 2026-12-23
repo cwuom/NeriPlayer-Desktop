@@ -23,6 +23,7 @@ import { useIncrementalList } from '@/composables/useIncrementalList'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import CustomSelect from '@/components/ui/CustomSelect.vue'
 import { displayAlbum } from '@/modules/library/albumDisplay'
+import { serverErrorCode, serverErrorMessageKey } from '@/modules/server/errors'
 
 const log = createLogger('downloads-view')
 
@@ -239,8 +240,9 @@ function activeDownloadProgressText(task: ActiveDownloadTask) {
     return activeDownloadStatusText(task.status)
   }
   if (task.status === 'error') {
-    return task.message
-      ? `${activeDownloadStatusText(task.status)} · ${task.message}`
+    const reason = serverErrorCode(task.message) ? t(serverErrorMessageKey(task.message)) : task.message
+    return reason
+      ? `${activeDownloadStatusText(task.status)} · ${reason}`
       : activeDownloadStatusText(task.status)
   }
 

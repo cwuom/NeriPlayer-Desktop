@@ -7,7 +7,6 @@ use neri_model::server_song::ServerResourceKind;
 use neri_model::ServerSongRef;
 use neri_platform::api::subsonic::audio::AudioDetails;
 use neri_platform::api::subsonic::library::{BrowseRequest, ServerPage};
-use neri_platform::api::subsonic::resource;
 use neri_platform::api::subsonic::{
     AccountStore, Credentials, FailureKind, ServerProfile, SubsonicResult,
 };
@@ -159,17 +158,6 @@ pub async fn get_subsonic_audio_source(
         }),
         details,
     })
-}
-
-/// 重新下载会先删掉旧文件，删之前用它确认服务器还肯给原文件
-#[tauri::command]
-pub async fn check_subsonic_download(
-    track_id: String,
-    state: State<'_, AppState>,
-) -> AppResult<()> {
-    let url = song_ref(&track_id)?.resource_url(ServerResourceKind::Download);
-    let client = super::player_cmd::media_client(&state, &url);
-    resource::probe(&client, &url).await
 }
 
 /// 服务器登记的原文件扩展名；刚解析过音源时直接用缓存，读不到就由调用方按内容判断

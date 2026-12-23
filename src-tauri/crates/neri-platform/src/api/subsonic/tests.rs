@@ -669,45 +669,6 @@ async fn documents_are_never_accepted_as_media() {
     }
 }
 
-/// 重新下载前的确认：查得到资料不算，要真的拿到原文件的内容
-#[tokio::test]
-async fn a_download_is_only_confirmed_by_its_first_byte() {
-    let refused: [(fn() -> Reply, FailureKind); 3] = [
-        (|| Reply::failed(50), FailureKind::Forbidden),
-        (
-            || Reply::new("200 OK", "audio/flac", ""),
-            FailureKind::NotFound,
-        ),
-        (
-            || Reply::new("416 Range Not Satisfiable", "text/plain", "x"),
-            FailureKind::NotFound,
-        ),
-    ];
-    let probe = |reply: fn() -> Reply| async move {
-        let (base, requests) = server(move |_| reply()).await;
-        let credentials = account(&base);
-        let url = ServerSongRef::new(&credentials.profile.id, "s")
-            .resource_url(ServerResourceKind::Download);
-        let result = resource::probe_from(&store_with(&credentials), &http(), &url).await;
-        let head = requests.lock()[0].clone();
-        assert!(head.starts_with("GET /music/rest/download.view?"));
-        assert!(head.to_ascii_lowercase().contains("range: bytes=0-0"));
-        result
-    };
-    for (reply, kind) in refused {
-        assert_eq!(probe(reply).await.unwrap_err().kind, kind);
-    }
-    // 不认 Range 的服务器会直接给整个文件
-    for status in ["206 Partial Content", "200 OK"] {
-        let reply: fn() -> Reply = if status.starts_with("206") {
-            || Reply::new("206 Partial Content", "audio/flac", "f")
-        } else {
-            || Reply::new("200 OK", "audio/flac", "fLaC")
-        };
-        probe(reply).await.unwrap();
-    }
-}
-
 #[tokio::test]
 async fn an_unsatisfiable_range_is_left_to_the_caller() {
     let (base, _) = server(|_| {

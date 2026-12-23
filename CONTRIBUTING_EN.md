@@ -374,8 +374,9 @@ reuse `neri_common::fsutil` and existing atomic replacement procedures for file 
 
 #### 3. Modify downloads, local music, or tags
 
-1. Inspect `src/modules/download/`, `src/stores/download.ts`, `commands/download_cmd/` (`mod.rs`, `catalog.rs`,
-   `recovery.rs`, `validation.rs`, `artwork.rs`), and `download_metadata.rs` / `downloads.rs` in `neri-library`.
+1. Inspect `src/modules/download/`, `src/stores/download.ts`, `commands/download_cmd/` (`mod.rs`, `publish.rs`,
+   `sidecars.rs`, `handover.rs`, `catalog.rs`, `recovery.rs`, `validation.rs`, `artwork.rs`), and
+   `download_metadata.rs` / `downloads.rs` in `neri-library`.
 2. For scans and tags, inspect `commands/local_files_cmd.rs` plus `library/local_index.rs`
    and `library/local_file_tags.rs` in `neri-library`. Distinguish indexes, playlist entries, and actual files.
 3. Preserve cancellation, recovery, sidecars, and catalog consistency.
