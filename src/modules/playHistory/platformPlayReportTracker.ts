@@ -21,6 +21,8 @@ export interface PlatformPlayFinished<T> {
   song: T
   positionMs: number
   listenedMs: number
+  /** 从这次收听开始到现在经过的时间，含暂停；用来推算开始时刻 */
+  sinceStartMs: number
   completed: boolean
 }
 
@@ -45,6 +47,7 @@ export class PlatformPlayReportTracker<T> {
   private playing = false
   private segmentStartMs: number | null = null
   private segmentStartPositionMs: number | null = null
+  private sessionStartMs: number | null = null
   private listenedMs = 0
   private listenedAtLastHeartbeatMs = 0
   private lastPositionMs: number | null = null
@@ -121,7 +124,10 @@ export class PlatformPlayReportTracker<T> {
 
   /** 轻量模式重建页面后，补上释放前与释放期间这首歌的收听 */
   addListened(ms: number): void {
-    if (this.song !== null && ms > 0) this.listenedMs += ms
+    if (this.song === null || ms <= 0) return
+    this.listenedMs += ms
+    // 这段收听发生在页面重建之前，开始时刻要跟着往前推
+    this.sessionStartMs = (this.sessionStartMs ?? this.now()) - ms
   }
 
   // 只有真正听过大半首才算单曲循环，切歌时残留的上一首进度不会被当成播完
@@ -141,10 +147,12 @@ export class PlatformPlayReportTracker<T> {
   private finishSession(completed: boolean, positionMs = this.lastPositionMs): PlatformPlayFinished<T> | null {
     this.collectSegment()
     if (this.song === null || this.listenedMs <= 0) return null
-    return { kind: 'finished', song: this.song, positionMs: positionMs ?? 0, listenedMs: this.listenedMs, completed }
+    const sinceStartMs = Math.max(this.listenedMs, this.now() - (this.sessionStartMs ?? this.now()))
+    return { kind: 'finished', song: this.song, positionMs: positionMs ?? 0, listenedMs: this.listenedMs, sinceStartMs, completed }
   }
 
   private resetSession(): void {
+    this.sessionStartMs = null
     this.listenedMs = 0
     this.listenedAtLastHeartbeatMs = 0
     this.lastPositionMs = null
@@ -155,6 +163,7 @@ export class PlatformPlayReportTracker<T> {
   private startSegment(): void {
     if (this.song === null || !this.playing || this.segmentStartMs !== null) return
     this.segmentStartMs = this.now()
+    this.sessionStartMs ??= this.segmentStartMs
     this.segmentStartPositionMs = this.lastPositionMs
   }
 

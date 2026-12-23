@@ -4,6 +4,7 @@ import * as vue from 'vue'
 import * as pinia from 'pinia'
 import ts from 'typescript'
 import { loadAudioEffectsModel, loadListeningTuning } from './audio-effects-model-loader.mjs'
+import { loadServerModules } from './server-module-loader.mjs'
 
 const audioEffectsModel = await loadAudioEffectsModel()
 const listeningTuning = await loadListeningTuning()
@@ -68,7 +69,7 @@ const metadataText = await readFile(new URL('modules/playback/playbackAudioInfo.
 const noEvents = { listen: async () => () => {} }
 const trackModelText = await readFile(new URL('modules/playback/trackModel.ts', root), 'utf8')
 const localInfoText = await readFile(new URL('modules/playback/localAudioInfo.ts', root), 'utf8')
-const failure = await load(await readFile(new URL('modules/playback/playbackFailure.ts', root), 'utf8'))
+const failure = await load(await readFile(new URL('modules/playback/playbackFailure.ts', root), 'utf8'), loadServerModules())
 const longForm = await load(await readFile(new URL('modules/playback/longFormProgress.ts', root), 'utf8'))
 const heartbeat = await load(await readFile(new URL('modules/playback/heartbeat.ts', root), 'utf8'))
 const biliVideoSkip = await load(await readFile(new URL('modules/playback/biliVideoSkip.ts', root), 'utf8'))
@@ -111,7 +112,9 @@ async function runtime(options = {}) {
     return undefined
   }
   const core = { invoke }
+  const serverModules = loadServerModules(core)
   const playback = await load(sourceText, {
+    ...serverModules,
     '@tauri-apps/api/core': core,
     './streamTrust': { trustedInboundStreamUrls: () => [] },
     '@/modules/playback/biliVideoSkip': biliVideoSkip,
@@ -148,6 +151,7 @@ async function runtime(options = {}) {
     './listenTogether': { useListenTogetherStore: () => options.listenTogether ?? { isConnected: false } },
     './biliVideoSkip': { useBiliVideoSkipStore: () => ({ rules: options.biliRules ?? [] }) },
     '@/i18n': { default: { global: { t: key => key } } },
+    ...serverModules,
     '@/modules/playback/playbackSource': playback,
     '@/modules/playback/biliVideoSkip': biliVideoSkip,
     '@/modules/playback/playbackFailure': failure,

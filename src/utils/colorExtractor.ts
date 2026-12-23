@@ -12,7 +12,7 @@ import {
   resolveCoverImage,
   peekCoverImage,
   normalizeProxiedCoverUrl,
-  normalizeCoverUrlForDisplay,
+  coverImageUrl,
 } from '@/utils/bilibiliCover'
 import { applyAccent, clearDynamicThemeColor, beginSmoothThemeTransition } from '@/utils/themeColor'
 import { accentFromSeed, type RGB } from '@/utils/theme/cleanScheme'
@@ -123,7 +123,7 @@ export async function applyDynamicColorFromCover(rawUrl: string, isDark: boolean
   const started = performance.now()
 
   const proxiedUrl = normalizeProxiedCoverUrl(rawUrl)
-  const displayUrl = proxiedUrl || normalizeCoverUrlForDisplay(rawUrl)
+  const displayUrl = coverImageUrl(rawUrl)
   if (!displayUrl) {
     log.warn('无可用封面 URL，跳过动态取色')
     return false

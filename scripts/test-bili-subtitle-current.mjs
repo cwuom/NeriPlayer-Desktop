@@ -4,6 +4,7 @@ import ts from 'typescript'
 import * as vue from 'vue'
 import * as pinia from 'pinia'
 import { loadModule, subtitle, format, deferred, flush } from './bili-subtitle-test-loader.mjs'
+import { loadServerModules } from './server-module-loader.mjs'
 
 const plain = text => [{ startMs: 1000, durationMs: 2000, text, words: [] }]
 const cc = (language = 'zh-CN') => ({ source: 'bilibili_cc', lines: [{ ...plain(language)[0], translation: `${language} translation` }], track: { language, label: language } })
@@ -90,6 +91,7 @@ async function runtime() {
       fetchNeteaseRomanization: async (...args) => { calls.roman.push(args); return null },
     },
     '@/modules/lyrics/lyricsSupplement': secondary,
+    ...loadServerModules(),
     '@/modules/playback/playbackSource': { getPlaybackSourceKind: track => track.source ?? track.id.split(':')[0] },
     '@/modules/playback/playbackRequest': { playbackSessionTrackKey: (has, key, id) => has ? key || id : 'empty' },
     '@/utils/logger': { createLogger: () => ({ warn() {}, error() {} }) }, '@/utils/logSanitizer': { summarizeLogError: String },

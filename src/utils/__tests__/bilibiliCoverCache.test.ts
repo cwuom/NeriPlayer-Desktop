@@ -239,7 +239,7 @@ describe('BilibiliCoverImage component contract', () => {
       new URL('../../components/BilibiliCoverImage.vue', import.meta.url),
       'utf8',
     )
-    expect(componentSource).toMatch(/resolvedSrc\.value = cachedSrc \|\| normalizedSrc/)
+    expect(componentSource).toMatch(/resolvedSrc\.value = peekCoverImage\(src \|\| ''\) \|\| coverImageUrl\(src \|\| ''\)/)
     expect(componentSource).not.toMatch(/void loadCover\(proxiedUrl, false\)/)
     expect(componentSource).toMatch(/const forceRefresh = renderRetryCount > 0/)
     expect(componentSource).toMatch(/void loadCover\(proxiedUrl, forceRefresh\)/)

@@ -32,7 +32,7 @@ describe('useLibraryTabs', () => {
     settings.libraryTabOrder = ['youtube_music', 'favorite']
     const { tabs } = useLibraryTabs()
     expect(tabs.value.map(tab => tab.key)).toEqual([
-      'youtube_music', 'favorite', 'local', 'downloads', 'netease', 'bilibili',
+      'youtube_music', 'favorite', 'local', 'my_music', 'downloads', 'netease', 'bilibili',
     ])
     expect(tabs.value[1]).toMatchObject({ label: 'library.tab_favorites', icon: 'favorite' })
   })

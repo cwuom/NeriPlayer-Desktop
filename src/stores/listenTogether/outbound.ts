@@ -6,6 +6,7 @@ import i18n from '@/i18n'
 import { createLogger } from '@/utils/logger'
 import {
   desktopRepeatToWire,
+  isShareableChannel,
   type ConnectionState,
   type ListenTogetherControlResponse,
   type ListenTogetherEvent,
@@ -443,7 +444,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
     const player = usePlayerStore()
     const references = queueReferences(state.queue)
     const shareable = player.queue.map(track => ({ track, wire: trackInfoToLtTrack(track) }))
-      .filter(({ wire }) => wire.channelId !== 'local' && wire.channelId !== 'qqMusic')
+      .filter(({ wire }) => isShareableChannel(wire.channelId))
     const sameSequence = shareable.length === state.queue.length
       && shareable.every(({ wire }, index) => wire.stableKey === state.queue[index].stableKey)
     for (const [index, { track, wire }] of shareable.entries()) {
@@ -540,7 +541,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
     // 暂停期间可能已收到下一首的房态，迟到的结束通知只属于原曲目
     if (!finishedTrackId || player.currentTrack?.id !== finishedTrackId) return
     const finishedLtTrack = player.currentTrack ? trackInfoToLtTrack(player.currentTrack) : null
-    if (!finishedLtTrack || finishedLtTrack.channelId === 'local' || finishedLtTrack.channelId === 'qqMusic') return
+    if (!finishedLtTrack || !isShareableChannel(finishedLtTrack.channelId)) return
     sendEvent({
       type: 'TRACK_FINISHED',
       finishedTrackStableKey: finishedLtTrack.stableKey,

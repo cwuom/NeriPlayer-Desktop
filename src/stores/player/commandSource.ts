@@ -2,10 +2,17 @@ import { ref, type Ref } from 'vue'
 import i18n from '@/i18n'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useToastStore } from '@/stores/toast'
+import { isServerTrack } from '@/modules/server/serverSong'
 import type { TrackInfo } from '@/types/track'
 import type { PlaybackCommandSource } from './types'
 
 let _remoteSyncGuardUntil = 0
+
+/** 只有本机能播的歌该给的提示；其它成员也能播的返回 null */
+function unsharedTrackNotice(track: TrackInfo): string | null {
+  if (isServerTrack(track)) return 'server.listen_together_unsupported'
+  return track.source === 'local' || track.id.startsWith('local:') ? 'listen_together.local_playback_blocked' : null
+}
 
 /** 播放命令的来源记录：一起听据此区分用户操作与房间同步，并在房间内拦截本地控制 */
 export function createCommandSource(currentTrack: Ref<TrackInfo | null>) {
@@ -41,13 +48,13 @@ export function createCommandSource(currentTrack: Ref<TrackInfo | null>) {
     return commandSource === 'remote_sync' ? 'remote_sync' : 'local_safety'
   }
 
-  /** 一起听期间不能切到本地文件：其它成员没法播放它（对齐 Android shouldBlockLocalSongSwitch） */
+  /** 一起听期间不能切到本地文件和自建服务器的歌：其它成员没法播放（对齐 Android shouldBlockLocalSongSwitch） */
   function blocksLocalSongInRoom(track: TrackInfo, commandSource: PlaybackCommandSource): boolean {
     if (commandSource !== 'local' || !useListenTogetherStore().roomId) return false
-    if (track.source !== 'local' && !track.id.startsWith('local:')) return false
+    const notice = unsharedTrackNotice(track)
     // 重新加载当前这首（例如继续播放时需要重载）不是切歌
-    if (track.id === currentTrack.value?.id) return false
-    useToastStore().error(i18n.global.t('listen_together.local_playback_blocked'))
+    if (!notice || track.id === currentTrack.value?.id) return false
+    useToastStore().error(i18n.global.t(notice))
     return true
   }
 

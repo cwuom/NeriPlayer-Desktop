@@ -33,6 +33,7 @@ import { lyricSourceOf, rememberLyricSource } from '@/modules/lyrics/lyricSource
 import { kugouSecondaryLyricNeeds, mergeKugouSecondaryLyrics, supplementKugouLyrics } from '@/modules/lyrics/lyricsSupplement'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 import { playbackSessionTrackKey } from '@/modules/playback/playbackRequest'
+import { SERVER_SOURCE } from '@/modules/server/serverSong'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
@@ -99,9 +100,15 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     }
   }
 
+  /** 字幕和服务器自带的歌词原样显示，不拿在线匹配的结果改写（对齐 Android） */
+  function keepsOwnLyrics(track: TrackInfo): boolean {
+    const source = lyricSourceOf(track)
+    return source === 'bilibili_cc' || source === SERVER_SOURCE
+  }
+
   /** 缺逐字时间轴时后台换上 AMLL TTML / 酷狗的逐字版本；期间歌词被编辑或换歌就作废 */
   function upgradeWordTimed(track: TrackInfo, id: number) {
-    if (lyricSourceOf(track) === 'bilibili_cc') return
+    if (keepsOwnLyrics(track)) return
     const baseline = lines.value
     if (!settings.preferWordTimedLyrics || !getPlaybackSourceKind(track) || hasWordTimedLyrics(baseline)) return
     if (resolveStoredLyricStateFromPayload(track.syncPayload).kind !== 'absent') return
@@ -135,7 +142,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   function backfillSecondaryLyrics(requestedTrack: TrackInfo, id: number) {
     const track = player.currentTrack
     if (!track || id !== request || !sameSong(track, requestedTrack)) return
-    if (lyricSourceOf(track) === 'bilibili_cc') return
+    if (keepsOwnLyrics(track)) return
     if (normalizeLyricSource(lyricSourceOf(track)) === 'kugou') {
       const needs = kugouSecondaryLyricNeeds(lines.value, track.syncPayload, lyricSourceOf(track))
       if (!needs.translation && !needs.romanization) return
@@ -248,7 +255,9 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         return
       }
 
-      if (cached?.length) {
+      // 服务器上的歌词随时可能更新：先显示缓存，再向服务器核对
+      const serverCopy = !!cached?.length && cachedSource === SERVER_SOURCE
+      if (cached?.length && !serverCopy) {
         autoMatched.value = isGuessedLyricSource(lyricSourceOf(track))
         if (!preferredSource) upgradeWordTimed(track, id)
         backfillSecondaryLyrics(track, id)
@@ -260,6 +269,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       const fetched = await loadLyricsSingleFlight(track, () =>
         fetchAutomaticLyrics(track, getPlaybackSourceKind(track), preferWordTimed), 'baseline', { preferWordTimed })
       if (id !== request) return
+      // 服务器暂时连不上时后端会改用在线匹配，已有的服务器歌词比它可靠
+      if (serverCopy && fetched.source !== SERVER_SOURCE) return
       rememberLyricSource(track, fetched.source)
       rememberAutoSearchTitle(track.id, fetched.searchTitle ?? null)
       lines.value = fetched.lines

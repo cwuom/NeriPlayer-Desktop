@@ -25,6 +25,7 @@ export interface StorageCacheClearOptions {
   downloadStaging: boolean
   sharedMedia: boolean
   platformList: boolean
+  serverBrowse: boolean
   lyricsCache: boolean
 }
 

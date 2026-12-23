@@ -331,6 +331,38 @@ describe('currentLyrics store', () => {
     expect(store.loading).toBe(false)
   })
 
+  it('shows cached server lyrics first and then checks the server for changes', async () => {
+    const song = track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD')
+    rememberLyricSource(song, 'subsonic')
+    mocks.cached = [() => lines('old copy')]
+    const pending = deferred<Fetched>()
+    mocks.automatic = () => pending.promise
+    playing(song)
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    expect(texts(store)).toEqual(['old copy'])
+
+    pending.resolve({ lines: lines('edited on the server'), source: 'subsonic' })
+    await flushPromises()
+    expect(texts(store)).toEqual(['edited on the server'])
+  })
+
+  it('keeps cached server lyrics when only an online guess is available', async () => {
+    const song = track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD')
+    rememberLyricSource(song, 'subsonic')
+    mocks.cached = [() => lines('from the server')]
+    mocks.automatic = async () => ({ lines: lines('a guess'), source: 'lrclib' })
+    playing(song)
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+
+    expect(texts(store)).toEqual(['from the server'])
+    expect(lyricSourceOf(song)).toBe('subsonic')
+    expect(mocks.saved).toEqual([])
+  })
+
   it('marks only automatically searched lyrics for the user to confirm', async () => {
     playing(track('bilibili:BV1', { source: 'bilibili', title: '【洛天依】《夜航星》翻唱' }))
     const store = useCurrentLyricsStore()

@@ -11,6 +11,8 @@ import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { createLogger } from '@/utils/logger'
+import { fetchServerAudioSource } from '@/modules/server/audioSource'
+import { isServerTrack } from '@/modules/server/serverSong'
 import type { TrackInfo } from '@/types/track'
 import { createLanPlayerBridge } from './bridge'
 import { inPlaybackOrder, isLocalFile, REPEAT_TO_WIRE, toLanQueue, toLanTrack, type LanQueueMapping } from './tracks'
@@ -46,6 +48,7 @@ async function hostQueue(queue: readonly TrackInfo[], queueIndex: number, curren
 async function publishableSource(known: TrackInfo | null): Promise<LanPublishedSource | null> {
   if (!known) return null
   if (isLocalFile(known)) return { kind: 'file', path: known.audioUrl }
+  if (isServerTrack(known)) return { kind: 'url', url: (await fetchServerAudioSource(known.id)).url }
   const urls = await usePlayerStore().resolveShareableStreamUrls(known)
   const url = urls[0]?.split('#')[0]
   return url ? { kind: 'url', url } : null

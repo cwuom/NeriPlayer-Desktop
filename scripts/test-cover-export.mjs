@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { inlineServerImports } from './server-module-loader.mjs'
 
 // 封面取字节已抽到 src/utils/imageTransfer.ts（歌词海报共用），这里仍按声明逐个抠出来跑
 const utilSource = await readFile(new URL('../src/utils/imageTransfer.ts', import.meta.url), 'utf8')
@@ -14,7 +15,7 @@ for (const name of ['readImageBytes', 'imageExtension']) {
   assert.ok(functions.includes(`function ${name}`), `missing cover export declaration: ${name}`)
 }
 const cacheSource = await readFile(new URL('../src/utils/bilibiliCoverCache.ts', import.meta.url), 'utf8')
-const compiledCache = ts.transpileModule(cacheSource, {
+const compiledCache = ts.transpileModule(inlineServerImports(cacheSource), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
 }).outputText
 const { normalizeProxiedCoverUrl } = await import(`data:text/javascript;base64,${Buffer.from(compiledCache).toString('base64')}`)

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useLanStore, isValidLanNickname, normalizeLanAddress } from '@/stores/lan'
 import { usePlayerStore } from '@/stores/player'
 import { LAN_NICKNAME_MAX_LENGTH } from '@/stores/lan/types'
+import { coverImageUrl } from '@/utils/bilibiliCover'
 import LanRadar from './LanRadar.vue'
 
 const { t } = useI18n()
@@ -64,7 +65,7 @@ onUnmounted(() => { void lan.setDiscovery(false) })
 
     <section class="lan-create" :class="{ disabled: !currentTrack }">
       <div class="lan-create-cover">
-        <img v-if="currentTrack?.coverUrl" :src="currentTrack.coverUrl" alt="" loading="lazy" />
+        <img v-if="currentTrack?.coverUrl" :src="coverImageUrl(currentTrack.coverUrl)" alt="" loading="lazy" />
         <span v-else class="material-symbols-rounded">music_note</span>
       </div>
       <div class="lan-create-text">

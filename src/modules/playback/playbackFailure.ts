@@ -1,3 +1,4 @@
+import { serverErrorMessageKey } from '@/modules/server/errors'
 import type { PlaybackResolution } from './playbackSource'
 
 /** 取流失败的原因（对齐 Android 播放失败提示的几类文案） */
@@ -8,6 +9,7 @@ export type PlaybackFailureReason =
   | 'url_error'
   | 'requires_login'
   | 'po_token_unavailable'
+  | 'server_error'
 
 /**
  * 一轮解析失败的类别，决定之后还值不值得重试（对齐 Android SongUrlFailureKind）：
@@ -43,6 +45,8 @@ const FAILURE_MESSAGE_KEYS: Record<PlaybackFailureReason, string> = {
   requires_login: 'player.playback_login_required',
   // 实际按错误信息里的短码挑文案，见 playbackFailureMessageKey
   po_token_unavailable: PO_TOKEN_UNAVAILABLE_KEYS.timeout,
+  // 同上，按后端给出的失败类别挑文案
+  server_error: 'server.error_unknown',
 }
 
 /** YouTube 取流只差 GVS PO token 时的短码：empty 是铸不出来，timeout 是没等到 */
@@ -55,6 +59,7 @@ export function playbackFailureMessageKey(reason: PlaybackFailureReason, message
   if (reason === 'po_token_unavailable') {
     return PO_TOKEN_UNAVAILABLE_KEYS[poTokenUnavailableCode(message) ?? 'timeout']
   }
+  if (reason === 'server_error') return serverErrorMessageKey(message)
   return FAILURE_MESSAGE_KEYS[reason]
 }
 

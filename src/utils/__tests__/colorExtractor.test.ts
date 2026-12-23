@@ -28,6 +28,7 @@ vi.mock('@/utils/bilibiliCover', async () => {
     ...coverMocks,
     normalizeProxiedCoverUrl: actual.normalizeProxiedCoverUrl,
     normalizeCoverUrlForDisplay: actual.normalizeCoverUrlForDisplay,
+    coverImageUrl: actual.coverImageUrl,
   }
 })
 // 取色算法由 paletteExtractor.test.ts 覆盖，这里固定种子色以便精确断言令牌生成

@@ -36,6 +36,7 @@ const clearOptions = reactive<StorageCacheClearOptions>({
   downloadStaging: false,
   sharedMedia: false,
   platformList: false,
+  serverBrowse: false,
   lyricsCache: false,
 })
 
@@ -58,6 +59,7 @@ function openClearDialog() {
   clearOptions.downloadStaging = false
   clearOptions.sharedMedia = false
   clearOptions.platformList = false
+  clearOptions.serverBrowse = false
   clearOptions.lyricsCache = false
   showClearDialog.value = true
 }
@@ -209,6 +211,18 @@ function cacheOptionDescription(kind: string) {
           <span v-if="clearOptions.platformList" class="material-symbols-rounded">check</span>
         </span>
         <span class="storage-check-copy"><strong>{{ cacheOptionTitle('platform_list_cache') }}</strong><small>{{ cacheOptionDescription('platform_list_cache') }}</small></span>
+      </button>
+      <button
+        class="storage-check-row"
+        type="button"
+        role="checkbox"
+        :aria-checked="clearOptions.serverBrowse"
+        @click="toggleCacheOption('serverBrowse')"
+      >
+        <span class="storage-checkbox" :class="{ checked: clearOptions.serverBrowse }" aria-hidden="true">
+          <span v-if="clearOptions.serverBrowse" class="material-symbols-rounded">check</span>
+        </span>
+        <span class="storage-check-copy"><strong>{{ cacheOptionTitle('server_browse_cache') }}</strong><small>{{ cacheOptionDescription('server_browse_cache') }}</small></span>
       </button>
       <button
         class="storage-check-row"

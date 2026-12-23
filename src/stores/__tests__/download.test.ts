@@ -184,6 +184,13 @@ describe('download store', () => {
       expect(status(store, 'netease:1')).toBe('resolving')
     })
 
+    it('hands a server song over under its own source even when the track does not say so', async () => {
+      const store = useDownloadStore()
+      await store.downloadTrack(track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD'))
+      await flushPromises()
+      expect(router.callsOf('download_track')[0].args).toMatchObject({ source: 'subsonic', trackId: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD' })
+    })
+
     it('uses the dedicated download quality when not following playback', async () => {
       mocks.settings!.downloadFollowPlaybackQuality = false
       const seen: Array<Record<string, unknown>> = []

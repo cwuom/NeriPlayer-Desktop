@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 import * as pinia from 'pinia'
 import * as vue from 'vue'
+import { loadServerModules } from './server-module-loader.mjs'
 
 async function loadModule(path, resolve = name => { throw new Error(`Unexpected dependency: ${name}`) }) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
@@ -26,7 +27,7 @@ const userData = {
   persistUserData: async (command, args) => { persisted.push([command, JSON.parse(JSON.stringify(args))]) },
 }
 const biliVideoSkip = await loadModule('../src/modules/playback/biliVideoSkip.ts')
-const coverCache = await loadModule('../src/utils/bilibiliCoverCache.ts')
+const coverCache = await loadModule('../src/utils/bilibiliCoverCache.ts', name => loadServerModules()[name])
 const json = await loadModule('../src/utils/json.ts')
 const decimalId = await loadModule('../src/utils/compat/decimalId.ts')
 const logger = { createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }) }

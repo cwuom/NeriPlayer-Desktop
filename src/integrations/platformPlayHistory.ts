@@ -6,6 +6,7 @@ import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import type { TrackInfo } from '@/types/track'
 import { biliSubtitleHints } from '@/modules/lyrics/biliSubtitle'
+import { scrobbleServerSong } from '@/modules/server/api'
 import {
   PlatformPlayHistoryReporter,
   platformPlayHistoryTarget,
@@ -18,8 +19,9 @@ import {
 } from '@/modules/playHistory/platformPlayHistoryReporter'
 
 export const playHistoryPort: PlatformPlayHistoryPort = {
-  beginSession: platform => invoke<number | null>('begin_play_history_session', { platform }),
-  endSession: (platform, session) => invoke('end_play_history_session', { platform, session }),
+  // 服务器曲目自带配置编号，换账号等于换一套曲目，不需要后端会话来区分
+  beginSession: async platform => platform === 'server' ? 0 : invoke<number | null>('begin_play_history_session', { platform }),
+  endSession: async (platform, session) => platform === 'server' ? undefined : invoke('end_play_history_session', { platform, session }),
   scrobbleNetease: (request, session) => invoke<boolean>('scrobble_netease_play', { ...request, session }),
   resolveBiliTarget: track => resolveBiliPlayHistoryTarget(
     track,
@@ -27,6 +29,7 @@ export const playHistoryPort: PlatformPlayHistoryPort = {
   ),
   reportBiliProgress: (target, playedSec, session) =>
     invoke<boolean>('report_bili_play_heartbeat', { target, playedSec, session }),
+  scrobbleServer: scrobbleServerSong,
 }
 
 export interface PlayHistoryPlayerSource {
@@ -82,7 +85,11 @@ export function installPlatformPlayHistorySync(resumeListenedMs = 0): () => void
   const player = usePlayerStore()
   const stop = watchPlatformPlayHistory(
     {
-      flags: () => ({ netease: settings.neteasePlayHistorySyncEnabled, bili: settings.biliPlayHistorySyncEnabled }),
+      flags: () => ({
+        netease: settings.neteasePlayHistorySyncEnabled,
+        bili: settings.biliPlayHistorySyncEnabled,
+        server: settings.serverPlayHistorySyncEnabled,
+      }),
       player: () => playHistoryPlayerState(player),
       accountChanges: listener => subscribePlayHistoryAccountChanges(listener),
       trackEnds: listener => watch(

@@ -32,6 +32,9 @@ const biliQualities = [
   { key: 'dolby', label: 'settings.q_dolby' },
 ]
 
+// 服务器歌曲总是播原文件，只用来显示，不能切换
+const serverQualities = [{ key: 'raw', label: 'server.quality_original' }]
+
 export type QualityOption = (typeof neteaseQualities)[number]
 
 /** 各平台当前音质设置所在的字段 */
@@ -47,6 +50,7 @@ export function qualityOptionsForSource(source: string): QualityOption[] {
   if (source === 'qq') return qqQualities
   if (source === 'bilibili') return biliQualities
   if (source === 'youtube') return youtubeQualities
+  if (source === 'subsonic') return serverQualities
   return []
 }
 

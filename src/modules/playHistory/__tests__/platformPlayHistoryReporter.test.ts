@@ -10,7 +10,7 @@ import {
   directBiliPlayHistoryTarget,
   platformPlayHistoryTarget,
   resolveBiliPlayHistoryTarget,
-  shouldScrobbleNetease,
+  shouldScrobble,
   watchPlatformPlayHistory,
   type BiliPlayHistoryTarget,
   type NeteaseScrobbleRequest,
@@ -28,6 +28,7 @@ class FakePort implements PlatformPlayHistoryPort {
   /** 每条上报带的会话号，按发出顺序 */
   reportSessions: number[] = []
   biliResolutions = 0
+  serverScrobbles: Array<[string, number]> = []
   resolveGate: Promise<void> | null = null
   scrobbleGate: Promise<void> | null = null
   signedIn = true
@@ -60,8 +61,13 @@ class FakePort implements PlatformPlayHistoryPort {
     this.biliReports.push([target, playedSec])
     this.reportSessions.push(session)
   }
+
+  async scrobbleServer(trackId: string, startedAtMs: number) {
+    this.serverScrobbles.push([trackId, startedAtMs])
+  }
 }
 
+const WALL_CLOCK_MS = 1_700_000_000_000
 let elapsed = 0
 let port: FakePort
 const songKey = (track: TrackInfo) => `${track.source}:${track.id}`
@@ -71,8 +77,9 @@ function reporter(flags: Partial<PlayHistorySyncFlags>) {
     port,
     songKey,
     newTracker: () => new PlatformPlayReportTracker<TrackInfo>({ songKey, durationMs: track => track.durationMs, now: () => elapsed }),
+    now: () => WALL_CLOCK_MS + elapsed,
   })
-  created.updateFlags({ netease: false, bili: false, ...flags })
+  created.updateFlags({ netease: false, bili: false, server: false, ...flags })
   return created
 }
 
@@ -94,8 +101,15 @@ function bili(durationMs = 240_000): TrackInfo {
   }
 }
 
+function serverSong(name: string, durationMs = 240_000): TrackInfo {
+  return {
+    id: `subsonic:v1:0d9e3c7a-4c52-4c07-9b7e-0a4f6a0f7a11:${name}`, title: name, artist: 'a', album: 'Server', durationMs,
+    coverUrl: '', audioUrl: '', source: 'subsonic',
+  }
+}
+
 function finishedEvent(song: TrackInfo, listenedMs: number, completed: boolean): PlatformPlayFinished<TrackInfo> {
-  return { kind: 'finished', song, positionMs: listenedMs, listenedMs, completed }
+  return { kind: 'finished', song, positionMs: listenedMs, listenedMs, sinceStartMs: listenedMs, completed }
 }
 
 const deferred = () => {
@@ -121,6 +135,36 @@ describe('PlatformPlayHistoryReporter', () => {
     await target.idle()
 
     expect(scrobbled()).toEqual([[1, 95]])
+  })
+
+  it('a server song is reported to its server with the moment it started playing', async () => {
+    const target = reporter({ netease: true, server: true })
+    elapsed = 5_000
+    play(target, serverSong('first'), 20_000)
+    target.onPlayerState(serverSong('first'), false, 20_000)
+    // 暂停的时间不算收听，但开始时刻不能跟着往后移
+    elapsed += 60_000
+    target.onPlayerState(serverSong('first'), true, 20_000)
+    elapsed += 15_000
+    target.onPlayerState(serverSong('first'), true, 35_000)
+    target.onPlayerState(serverSong('second'), true, 0)
+    elapsed += 10_000
+    target.onPlayerState(serverSong('second'), true, 10_000)
+    target.onPlayerState(netease(1), true, 0)
+    await target.idle()
+
+    expect(port.serverScrobbles).toEqual([[serverSong('first').id, WALL_CLOCK_MS + 5_000]])
+    expect(port.scrobbles).toEqual([])
+  })
+
+  it('server songs are not reported while their switch is off', async () => {
+    const target = reporter({ netease: true })
+    play(target, serverSong('first'), 95_000)
+    target.onPlayerState(serverSong('second'), true, 0)
+    await target.idle()
+
+    expect(port.serverScrobbles).toEqual([])
+    expect(target.listenedMs()).toBeNull()
   })
 
   it('netease scrobble carries the song duration and whether it played to the end', async () => {
@@ -197,7 +241,7 @@ describe('PlatformPlayHistoryReporter', () => {
     play(target, netease(1), 60_000)
     target.onPlayerState(null, false, 0)
 
-    target.updateFlags({ netease: false, bili: true })
+    target.updateFlags({ netease: false, bili: true, server: false })
     target.close()
     gate.resolve()
     await target.idle()
@@ -212,7 +256,7 @@ describe('PlatformPlayHistoryReporter', () => {
     const target = reporter({ netease: true, bili: true })
     play(target, bili(), 20_000)
 
-    target.updateFlags({ netease: true, bili: false })
+    target.updateFlags({ netease: true, bili: false, server: false })
     gate.resolve()
     await target.idle()
 
@@ -230,8 +274,8 @@ describe('PlatformPlayHistoryReporter', () => {
     play(target, netease(1), 60_000)
     target.onPlayerState(null, false, 0)
 
-    target.updateFlags({ netease: false, bili: true })
-    target.updateFlags({ netease: true, bili: true })
+    target.updateFlags({ netease: false, bili: true, server: false })
+    target.updateFlags({ netease: true, bili: true, server: false })
     gate.resolve()
     await target.idle()
     expect(port.scrobbles).toEqual([])
@@ -296,7 +340,7 @@ describe('PlatformPlayHistoryReporter', () => {
     play(target, bili(), 20_000)
 
     target.close()
-    target.updateFlags({ netease: false, bili: true })
+    target.updateFlags({ netease: false, bili: true, server: false })
     gate.resolve()
     await target.idle()
 
@@ -368,8 +412,8 @@ describe('PlatformPlayHistoryReporter', () => {
     target.onPlayerState(netease(2), true, 0)
     await target.idle()
 
-    target.updateFlags({ netease: false, bili: false })
-    target.updateFlags({ netease: true, bili: false })
+    target.updateFlags({ netease: false, bili: false, server: false })
+    target.updateFlags({ netease: true, bili: false, server: false })
     play(target, netease(3), 40_000)
     target.onPlayerState(null, false, 0)
     await target.idle()
@@ -409,7 +453,7 @@ describe('PlatformPlayHistoryReporter', () => {
     const before = reporter({ bili: true })
     play(before, netease(1), 40_000)
     // 网易云同步中途才开启，它的计时线从开启时算起
-    before.updateFlags({ netease: true, bili: true })
+    before.updateFlags({ netease: true, bili: true, server: false })
     before.onPlayerState(netease(1), true, 40_000)
     elapsed += 1_000
     before.onPlayerState(netease(1), true, 41_000)
@@ -436,7 +480,7 @@ describe('PlatformPlayHistoryReporter', () => {
     const target = reporter({ bili: true })
     play(target, netease(1), 90_000)
 
-    target.updateFlags({ netease: true, bili: true })
+    target.updateFlags({ netease: true, bili: true, server: false })
     target.onPlayerState(netease(1), true, 90_000)
     elapsed += 5_000
     target.onPlayerState(netease(1), true, 95_000)
@@ -512,10 +556,10 @@ describe('PlatformPlayHistoryReporter', () => {
   it('netease policy accepts a finished short song only when half of it was heard', () => {
     const shortSong = netease(1, 40_000)
 
-    expect(shouldScrobbleNetease(finishedEvent(shortSong, 20_000, true))).toBe(true)
-    expect(shouldScrobbleNetease(finishedEvent(shortSong, 19_000, true))).toBe(false)
-    expect(shouldScrobbleNetease(finishedEvent(shortSong, 25_000, false))).toBe(false)
-    expect(shouldScrobbleNetease({ kind: 'heartbeat', song: shortSong, positionMs: 0, listenedMs: 60_000 })).toBe(false)
+    expect(shouldScrobble(finishedEvent(shortSong, 20_000, true))).toBe(true)
+    expect(shouldScrobble(finishedEvent(shortSong, 19_000, true))).toBe(false)
+    expect(shouldScrobble(finishedEvent(shortSong, 25_000, false))).toBe(false)
+    expect(shouldScrobble({ kind: 'heartbeat', song: shortSong, positionMs: 0, listenedMs: 60_000 })).toBe(false)
   })
 
   it('platform target follows the song source rather than the audio fallback', () => {
@@ -556,7 +600,7 @@ describe('watchPlatformPlayHistory', () => {
   })
 
   it('only follows the player while a switch is on and drops pending reports when both turn off', async () => {
-    const flags = reactive<PlayHistorySyncFlags>({ netease: false, bili: false })
+    const flags = reactive<PlayHistorySyncFlags>({ netease: false, bili: false, server: false })
     const player = reactive<{ track: TrackInfo | null; playing: boolean; positionMs: number }>({ track: null, playing: false, positionMs: 0 })
     const created: PlatformPlayHistoryReporter[] = []
     const stop = watchPlatformPlayHistory(
@@ -602,7 +646,7 @@ describe('watchPlatformPlayHistory', () => {
   })
 
   it('an account change restarts timing from the current song position', async () => {
-    const flags = reactive<PlayHistorySyncFlags>({ netease: true, bili: false })
+    const flags = reactive<PlayHistorySyncFlags>({ netease: true, bili: false, server: false })
     const player = reactive<{ track: TrackInfo | null; playing: boolean; positionMs: number }>({ track: netease(1), playing: true, positionMs: 0 })
     const created: PlatformPlayHistoryReporter[] = []
     let notify: ((platform: PlayHistoryPlatform) => void) | null = null

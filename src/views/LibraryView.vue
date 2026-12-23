@@ -39,6 +39,8 @@ import { biliLibraryCategoryOf, biliPlaylistKindOf, type BiliLibraryCategory } f
 import type { PlaylistInfo } from '@/stores/recommend'
 import { platformPlaylistFavoriteTarget } from '@/modules/library/playlistFavorite'
 import { usePlatformPlaylistSync } from '@/components/library/usePlatformPlaylistSync'
+import ServerLibraryPane from '@/components/server/ServerLibraryPane.vue'
+import { useServerStore } from '@/stores/server'
 import { useBiliWatchLaterEntry } from '@/components/library/useBiliWatchLaterEntry'
 
 const router = useRouter()
@@ -59,6 +61,7 @@ const libraryIpc = {
 }
 
 const { tabs, neteaseCategory, activeTab, tabQuery } = useLibraryTabs()
+const servers = useServerStore()
 
 // 本地歌单：列表、多选与拖拽排序
 const playlistListRef = ref<HTMLElement | null>(null)
@@ -153,6 +156,7 @@ const tabSearchModel = computed({
 const tabSearchHint = computed(() =>
   isLocalArtistSearch.value ? t('library.local_artist_search_hint')
   : activeTab.value === 'local' && localCategory.value === 'files' ? t('library.local_scan_search')
+  : activeTab.value === 'my_music' ? t(`server.search_${servers.libraryCategory === 'favorites' ? 'songs' : servers.libraryCategory}_hint`)
   : activeTab.value === 'downloads' ? t('library.download_search_hint')
   : t('library.tab_search_hint'),
 )
@@ -759,6 +763,8 @@ onUnmounted(() => {
     </div>
 
     <!-- Tab: 下载 -->
+    <ServerLibraryPane v-else-if="activeTab === 'my_music'" key="tab-servers" :search-query="tabQuery" />
+
     <DownloadsView v-else-if="activeTab === 'downloads'" key="tab-downloads" embedded :search-query="tabQuery" />
 
     <!-- Tab: 网易云-歌单 -->

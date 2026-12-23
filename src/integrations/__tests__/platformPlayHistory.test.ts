@@ -71,7 +71,7 @@ describe('playHistoryPlayerState', () => {
     const player = reactive<PlayHistoryPlayerSource>({ currentTrack: song(1), isPlaying: true, isLoadingAudio: false, positionMs: 0 })
     const created: PlatformPlayHistoryReporter[] = []
     const stop = watchPlatformPlayHistory(
-      { flags: () => ({ netease: true, bili: false }), player: () => playHistoryPlayerState(player) },
+      { flags: () => ({ netease: true, bili: false, server: false }), player: () => playHistoryPlayerState(player) },
       () => {
         const reporter = new PlatformPlayHistoryReporter({
           port: {
@@ -80,6 +80,7 @@ describe('playHistoryPlayerState', () => {
             scrobbleNetease: async request => { scrobbles.push(request) },
             resolveBiliTarget: async () => null,
             reportBiliProgress: async () => undefined,
+            scrobbleServer: async () => undefined,
           },
           songKey: track => track.id,
           newTracker: () => new PlatformPlayReportTracker<TrackInfo>({ songKey: track => track.id, durationMs: track => track.durationMs, now: () => elapsed }),
@@ -109,6 +110,20 @@ describe('playHistoryPlayerState', () => {
 })
 
 describe('playHistoryPort', () => {
+  it('reports server songs without opening a platform session', async () => {
+    invokeMock.mockReset()
+    invokeMock.mockResolvedValue(undefined)
+
+    expect(await playHistoryPort.beginSession('server')).toBe(0)
+    await playHistoryPort.endSession('server', 0)
+    expect(invokeMock).not.toHaveBeenCalled()
+
+    await playHistoryPort.scrobbleServer('subsonic:v1:id:c29uZw', 1_700_000_000_000)
+    expect(invokeMock).toHaveBeenCalledWith('scrobble_subsonic_song', {
+      trackId: 'subsonic:v1:id:c29uZw', startedAtMs: 1_700_000_000_000, submission: true,
+    })
+  })
+
   it('resolves a Bilibili part with the same song-name hints as playback', async () => {
     invokeMock.mockResolvedValueOnce({ aid: null, bvid: 'BV1xx411c7mD', cid: 22 })
     const track = {

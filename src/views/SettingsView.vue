@@ -39,6 +39,7 @@ import LibraryTabOrderSetting from '@/components/library/LibraryTabOrderSetting.
 import HomeLayoutSetting from '@/components/settings/appearance/HomeLayoutSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
 import PlayHistorySyncSettings from '@/components/settings/accounts/PlayHistorySyncSettings.vue'
+import ServerAccountSettings from '@/components/settings/accounts/ServerAccountSettings.vue'
 import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
@@ -1008,6 +1009,7 @@ for (const dialog of [
                 @click="cookieLoginPlatform = account.key; showCookieLogin = true"
               >{{ t('settings.cookie_login') }}</button>
             </div>
+            <ServerAccountSettings />
             <PlayHistorySyncSettings />
           </div>
 

@@ -33,15 +33,20 @@ export function fromWireModes(queue?: { repeatMode?: number, shuffleEnabled?: bo
   }
 }
 
+async function sharedAudioId(track: TrackInfo, mapped: ListenTogetherTrack): Promise<string> {
+  if (mapped.channelId === 'local') return sha256Hex(`local:${track.id}`)
+  if (mapped.channelId === 'subsonic') return sha256Hex(mapped.audioId)
+  return mapped.audioId
+}
+
 /**
- * 本机曲目 -> 房间曲目：去掉直链和本地路径。本地曲目的标识换成摘要，
- * 文件路径只留在主控本机（与 Android 只共享媒体描述符一致）
+ * 本机曲目 -> 房间曲目：去掉直链和本地路径。本地曲目和服务器歌曲的标识换成摘要，
+ * 文件路径、服务器配置编号只留在主控本机（与 Android 只共享媒体描述符一致）
  */
 export async function toLanTrack(track: TrackInfo): Promise<ListenTogetherTrack | null> {
   const mapped = trackInfoToLtTrack(track)
   if (!LAN_CHANNELS.has(mapped.channelId)) return null
-  const local = mapped.channelId === 'local'
-  const audioId = local ? await sha256Hex(`local:${track.id}`) : mapped.audioId
+  const audioId = await sharedAudioId(track, mapped)
   if (!audioId || audioId.length > 256) return null
   return {
     stableKey: buildStableKey(mapped.channelId, audioId, mapped.subAudioId, mapped.playlistContextId),
@@ -53,7 +58,7 @@ export async function toLanTrack(track: TrackInfo): Promise<ListenTogetherTrack 
     artist: clip(mapped.artist),
     album: mapped.album ? clip(mapped.album) : undefined,
     durationMs: Math.max(0, Math.round(mapped.durationMs || 0)),
-    coverUrl: local ? undefined : mapped.coverUrl,
+    coverUrl: isPrivateChannel(mapped.channelId) ? undefined : mapped.coverUrl,
   }
 }
 

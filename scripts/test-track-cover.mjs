@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { inlineServerImports } from './server-module-loader.mjs'
 
 const sourceUrl = new URL('../src/utils/trackCover.ts', import.meta.url)
-const source = await readFile(sourceUrl, 'utf8')
+const source = inlineServerImports(await readFile(sourceUrl, 'utf8'))
 const compiled = ts.transpileModule(source, {
   compilerOptions: {
     module: ts.ModuleKind.ES2022,

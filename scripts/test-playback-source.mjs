@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { inlineServerImports } from './server-module-loader.mjs'
 
 // 取流失败的重试间隔（250ms × 次数）在这里立即执行，只记录请求的等待时长
 const retryDelays = []
@@ -21,9 +22,9 @@ function transpileUrl(source) {
   return `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`
 }
 const streamTrustUrl = transpileUrl(await readFile(new URL('../src/modules/playback/streamTrust.ts', import.meta.url), 'utf8'))
-const failureUrl = transpileUrl(await readFile(new URL('../src/modules/playback/playbackFailure.ts', import.meta.url), 'utf8'))
+const failureUrl = transpileUrl(inlineServerImports(await readFile(new URL('../src/modules/playback/playbackFailure.ts', import.meta.url), 'utf8')))
 const sourceUrl = new URL('../src/modules/playback/playbackSource.ts', import.meta.url)
-const source = (await readFile(sourceUrl, 'utf8')).replace(
+const source = inlineServerImports(await readFile(sourceUrl, 'utf8'), mockModuleUrl).replace(
   "from '@tauri-apps/api/core'",
   `from '${mockModuleUrl}'`,
 ).replace("from './streamTrust'", `from '${streamTrustUrl}'`)

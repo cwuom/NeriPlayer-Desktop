@@ -495,6 +495,8 @@ export const useDownloadStore = defineStore('download', () => {
         ? 'bilibili'
         : track.id.startsWith('youtube:')
           ? 'youtube'
+        : track.id.startsWith('subsonic:')
+          ? 'subsonic'
           : 'local'
 
     if (source === 'local') {

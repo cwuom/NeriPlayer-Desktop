@@ -7,7 +7,7 @@
 // 存储与同步的仍是 delta，双端数据一致。
 //
 // 默认偏移按「当前显示的歌词实际来自哪里」选：网易云曲目显示的是 AMLL TTML 逐字歌词时用
-// TTML 的默认。其余情况（来源未知、YouTube 原生歌词、本地歌词文件、手动编辑）与 Android
+// TTML 的默认。其余情况（来源未知、YouTube 原生歌词、服务器歌词、本地歌词文件、手动编辑）与 Android
 // resolveLyricDefaultOffsetMs 一样：QQ 曲目用 QQ 默认，其它一律用网易云默认。
 
 export const LYRIC_OFFSET_SOURCES = ['netease', 'qq', 'kugou', 'lrclib', 'amll_ttml', 'bilibili_cc'] as const
@@ -66,6 +66,7 @@ export function normalizeLyricSource(value: unknown): LyricOffsetSource | 'none'
     case 'youtube':
     case 'local':
     case 'localedit':
+    case 'subsonic':
       return 'none'
     default:
       return null

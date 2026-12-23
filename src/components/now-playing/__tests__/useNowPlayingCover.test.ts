@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.player }))
 vi.mock('@/utils/bilibiliCover', () => ({
-  normalizeCoverUrlForDisplay: (url: string) => url,
+  coverImageUrl: (url: string) => url,
   normalizeProxiedCoverUrl: (url: string) => url,
   peekCoverImage: mocks.peek,
   resolveCoverImage: mocks.resolve,

@@ -6,7 +6,7 @@ import { toHttpsImageUrl } from '@/utils/trackCover'
 
 interface ArtistSearchRoute {
   name: 'explore'
-  query: { q: string; platform: 'netease'; kind: 'artists' }
+  query: { q: string; platform: 'netease' | 'server'; kind: 'artists' }
 }
 
 function payloadText(payload: Record<string, unknown> | undefined, ...keys: string[]): string {
@@ -18,9 +18,12 @@ function payloadText(payload: Record<string, unknown> | undefined, ...keys: stri
 }
 
 export function artistSearchRoute(track: TrackInfo, sourceArtist?: string): ArtistSearchRoute | null {
-  if (!getPlaybackSourceKind(track)) return null
+  const source = getPlaybackSourceKind(track)
+  if (!source) return null
   const artist = track.artist.trim()
   if (!artist) return null
+  // 服务器歌曲只带歌手名，不带歌手 ID，按名字到服务器上找
+  if (source === 'subsonic') return { name: 'explore', query: { q: artist, platform: 'server', kind: 'artists' } }
   const customArtist = payloadText(track.syncPayload, 'customArtist', 'custom_artist')
   const originalArtist = payloadText(track.syncPayload, 'originalArtist', 'original_artist', 'artist')
   const customArtistChanged = customArtist === artist && customArtist !== originalArtist

@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { inlineServerImports, loadServerModules } from './server-module-loader.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -37,7 +38,7 @@ async function loadMapperModule() {
     compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
   }).outputText
   const streamTrustUrl = `data:text/javascript;base64,${Buffer.from(streamTrustCompiled).toString('base64')}`
-  const compiled = ts.transpileModule(mapperSource.replace(
+  const compiled = ts.transpileModule(inlineServerImports(mapperSource).replace(
     "from './protocol'", `from '${protocolUrl}'`,
   ).replace("from './queue'", `from '${queueUrl}'`)
     .replace("from './streamQuality'", `from '${streamQualityUrl}'`)
@@ -117,7 +118,8 @@ async function loadArtistNavigationModule() {
     '@tauri-apps/api/core': { invoke: async () => { throw new Error('artist mapping does not request network data') } },
     '@/modules/playback/playbackSource': evaluate(`${remoteKinds.getText(parsed)}\n${functions}`),
     '@/modules/playback/biliVideoSkip': evaluate(await readFile(path.join(root, 'src/modules/playback/biliVideoSkip.ts'), 'utf8')),
-    '@/utils/trackCover': evaluate(await readFile(path.join(root, 'src/utils/trackCover.ts'), 'utf8')),
+    '@/utils/trackCover': evaluate(await readFile(path.join(root, 'src/utils/trackCover.ts'), 'utf8'), loadServerModules()),
+    ...loadServerModules(),
   })
 }
 const { artistSearchRoute, artistNavigationTargetKey } = await loadArtistNavigationModule()
@@ -397,6 +399,25 @@ assert.equal(isTrustedInboundStreamUrl('https://music.126.net.evil.test/a', 'net
       coverUrl: '', audioUrl: '/tmp/private.mp3',
     },
   ], 1)
+  assert.deepEqual(queue.map(t => t.stableKey), ['netease:ok'])
+  assert.equal(resolvedIndex, -1)
+}
+
+// 自建服务器的歌别人放不了，云端房间不收；映射结果里也不能带服务器地址
+{
+  const song = {
+    id: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', title: 'Server', artist: 'Artist', album: '', durationMs: 1,
+    coverUrl: 'https://nas.test/rest/getCoverArt.view?id=1&size=600', audioUrl: '', source: 'subsonic',
+    syncPayload: { mediaUri: 'neri-server://11111111-1111-4111-8111-111111111111/song/QWJD' },
+  }
+  const mapped = trackInfoToLtTrack(song)
+  assert.equal(mapped.channelId, 'subsonic')
+  assert.equal(mapped.audioId, 'v1:11111111-1111-4111-8111-111111111111:QWJD')
+  assert.equal(mapped.coverUrl, undefined)
+  assert.equal(mapped.mediaUri, undefined)
+  const { queue, resolvedIndex } = toShareableQueueSnapshot([
+    { ...song, id: 'netease:ok', source: 'netease', syncPayload: undefined }, song,
+  ], 1, false, null, true)
   assert.deepEqual(queue.map(t => t.stableKey), ['netease:ok'])
   assert.equal(resolvedIndex, -1)
 }

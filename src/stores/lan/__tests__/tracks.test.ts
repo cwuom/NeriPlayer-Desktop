@@ -35,6 +35,16 @@ describe('lan track mapping', () => {
     expect(mapped?.coverUrl).toBeUndefined()
   })
 
+  it('shares a server song without revealing the server or its account', async () => {
+    const mapped = await toLanTrack(track({
+      id: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', source: 'subsonic', coverUrl: 'https://nas.test/rest/getCoverArt.view?id=1#neri-cover=v1:x',
+      syncPayload: { channelId: 'subsonic', mediaUri: 'neri-server://11111111-1111-4111-8111-111111111111/song/QWJD' },
+    }))
+    expect(mapped?.channelId).toBe('subsonic')
+    expect(mapped?.audioId).toMatch(/^[0-9a-f]{64}$/)
+    expect(JSON.stringify(mapped)).not.toMatch(/nas\.test|11111111|QWJD|neri-server/)
+  })
+
   it('rejects sources Android rooms cannot play', async () => {
     expect(await toLanTrack(track({ id: 'qq:003a', source: 'qq' as TrackInfo['source'] }))).toBeNull()
   })

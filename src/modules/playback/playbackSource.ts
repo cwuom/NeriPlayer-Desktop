@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/types/track'
+import { fetchServerAudioSource } from '@/modules/server/audioSource'
+import { isTransientServerError, serverErrorCode } from '@/modules/server/errors'
 import type { ResolvedBiliVideoTarget } from './biliVideoSkip'
 import { trustedInboundStreamUrls } from './streamTrust'
 import {
@@ -13,7 +15,7 @@ import {
   type PlaybackFailureReason,
 } from './playbackFailure'
 
-export type PlaybackSourceKind = 'netease' | 'qq' | 'bilibili' | 'youtube'
+export type PlaybackSourceKind = 'netease' | 'qq' | 'bilibili' | 'youtube' | 'subsonic'
 export type PlaybackAudioSource = PlaybackSourceKind | 'local'
 
 export interface PlaybackSourceSettings {
@@ -117,6 +119,7 @@ const REMOTE_SOURCE_KINDS: PlaybackSourceKind[] = [
   'qq',
   'bilibili',
   'youtube',
+  'subsonic',
 ]
 
 const NETEASE_QUALITY_FALLBACK_ORDER = [
@@ -149,6 +152,9 @@ export function youtubeQualityFromBitrate(bitrate?: number | null): string | und
   if (kbps >= 96) return 'medium'
   return 'low'
 }
+
+/** 服务器歌曲只有原文件，没有音质档位 */
+const SERVER_QUALITY = 'raw'
 
 const RESOLUTION_TTL_MS = 90_000
 const YOUTUBE_RESOLUTION_TTL_MS = 8 * 60_000
@@ -508,7 +514,9 @@ export async function resolveDownloadSource(track: TrackInfo, settings: Playback
   if (result.isPreview) throw new Error('Preview audio cannot be saved as a full download')
   const candidates = uniqueUrls([result.url, ...result.candidateUrls])
     .map((_, index) => selectPlaybackCandidate(result, index))
-  const playable = candidates.find(candidate => !undownloadableCodec(candidate.codec ?? candidate.audioInfo?.codecLabel))
+  // 服务器只有原文件一种音质，没有别的可换；后端也能用 FFmpeg 校验它
+  const rejected = getPlaybackSourceKind(track) === 'subsonic' ? undecodableCodec : undownloadableCodec
+  const playable = candidates.find(candidate => !rejected(candidate.codec ?? candidate.audioInfo?.codecLabel))
   if (!playable) throw new Error('No downloadable stream has a supported audio codec')
   return playable
 }
@@ -562,6 +570,7 @@ function settingsWithQualityOverride(
   if (kind === 'netease') return { ...settings, neteaseQuality: qualityOverride }
   if (kind === 'qq') return { ...settings, qqMusicQuality: qualityOverride }
   if (kind === 'bilibili') return { ...settings, biliQuality: qualityOverride }
+  if (kind === 'subsonic') return settings
   return { ...settings, youtubeQuality: qualityOverride }
 }
 
@@ -611,6 +620,9 @@ function stablePlaybackCacheKey(
   }
   if (kind === 'youtube') {
     return `ytmusic-${trackValue(track, kind)}-${normalizedQuality}`
+  }
+  if (kind === 'subsonic') {
+    return `subsonic-${trackValue(track, kind)}-${normalizedQuality}`
   }
 
   const cid = bilibiliCid(track)
@@ -722,6 +734,7 @@ function qualityForSource(
   if (source === 'netease') return settings.neteaseQuality
   if (source === 'qq') return settings.qqMusicQuality
   if (source === 'bilibili') return settings.biliQuality
+  if (source === 'subsonic') return SERVER_QUALITY
   return settings.youtubeQuality
 }
 
@@ -1172,6 +1185,39 @@ function resolveYoutube(
     })
 }
 
+/** 后端用 null 表示服务器没给 */
+function given<T>(value: T | null): T | undefined {
+  return value ?? undefined
+}
+
+/** 地址是后端认得的占位地址，签名在发送时才补上；下载按最新的格式信息取 */
+async function resolveServerSong(
+  track: TrackInfo,
+  settings: PlaybackSourceSettings,
+  options: PlaybackResolveOptions,
+): Promise<ResolvedPlaybackSource | null> {
+  const { url, details } = await fetchServerAudioSource(`subsonic:${trackValue(track, 'subsonic')}`, options.preferM4a)
+  ensurePlaybackResolutionActive(options)
+  const mimeType = given(details.mimeType)
+  const codec = given(details.codecLabel)
+  const audioInfo: PlaybackAudioInfo = {
+    ...createAudioInfo('subsonic', SERVER_QUALITY, codec, mimeType, given(details.bitrateKbps)),
+    sampleRateHz: given(details.sampleRateHz),
+    bitDepth: given(details.bitDepth),
+    channelCount: given(details.channelCount),
+    specLabel: undefined,
+  }
+  return createSuccess(track, 'subsonic', settings, {
+    url,
+    durationMs: given(details.durationMs),
+    mimeType,
+    codec,
+    format: given(details.suffix),
+    bitrate: audioInfo.bitrateKbps,
+    audioInfo,
+  })
+}
+
 type YoutubeQualityTier = 'low' | 'medium' | 'high' | 'very_high'
 
 /** 与 Android YouTubeMusicPlaybackQuality.fromSetting 一致 */
@@ -1402,6 +1448,10 @@ function classifyPlaybackError(error: unknown): PlaybackResolution {
     const definitive = BILI_DEFINITIVE_UNAVAILABLE_CODE.test(message)
     return { type: 'failure', reason: 'video_info_unavailable', message, retryable: !definitive }
   }
+  const serverCode = serverErrorCode(message)
+  if (serverCode) {
+    return { type: 'failure', reason: 'server_error', message, retryable: isTransientServerError(serverCode) }
+  }
   // YouTube 只差 GVS PO token：单独提示，免得用户以为是网络或歌曲的问题；令牌可能稍后铸好，照常重试
   if (poTokenUnavailableCode(message)) return { type: 'failure', reason: 'po_token_unavailable', message, retryable: true }
   return { type: 'failure', reason: 'url_error', message, retryable: true }
@@ -1431,5 +1481,11 @@ const PLAYBACK_SOURCE_ADAPTERS: PlaybackSourceAdapter[] = [
     matches: track => getPlaybackSourceKind(track) === 'youtube',
     qualityKey: settings => settings.youtubeQuality,
     resolve: resolveYoutube,
+  },
+  {
+    kind: 'subsonic',
+    matches: track => getPlaybackSourceKind(track) === 'subsonic',
+    qualityKey: () => SERVER_QUALITY,
+    resolve: resolveServerSong,
   },
 ]

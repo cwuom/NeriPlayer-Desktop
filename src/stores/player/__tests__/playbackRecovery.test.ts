@@ -147,6 +147,13 @@ function onlineTrack(id: string): TrackInfo {
   }
 }
 
+function serverTrack(id: string): TrackInfo {
+  return {
+    id: `subsonic:v1:11111111-1111-4111-8111-111111111111:${id}`, title: id, artist: 'artist', album: '',
+    durationMs: TRACK_MS, coverUrl: '', audioUrl: '', source: 'subsonic',
+  }
+}
+
 let engine: Engine
 let ticker: ReturnType<typeof setInterval>
 let player: ReturnType<typeof import('@/stores/player').usePlayerStore>
@@ -774,6 +781,33 @@ describe('a cleared queue', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     expect(player.currentTrack).toBeTruthy()
     expect(player.queueIndex).toBeGreaterThanOrEqual(0)
+  })
+})
+
+describe('a music server that cannot be reached', () => {
+  it('stays on the song instead of skipping through the queue, and plays it once the server is back', async () => {
+    engine.broken.add(stream('a'))
+    await player.playAll([serverTrack('a'), serverTrack('b')])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(player.currentTrack?.title).toBe('a')
+    expect(player.isPlaying).toBe(false)
+    expect(engine.loads).not.toContain(stream('b'))
+
+    engine.broken.clear()
+    engine.loads = []
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(titles(engine.loads)).toEqual(['a'])
+    expect(player.isPlaying).toBe(true)
+  })
+
+  it('stops after its retries when the stream opens but stays silent', async () => {
+    engine.silent.add(stream('a'))
+    await player.playAll([serverTrack('a'), serverTrack('b')])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(titles(engine.loads)).toEqual(['a', 'a', 'a'])
+    expect(player.currentTrack?.title).toBe('a')
+    expect(player.isPlaying).toBe(false)
   })
 })
 

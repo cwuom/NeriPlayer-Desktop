@@ -32,26 +32,28 @@ const BILI_QUALITY_I18N: Record<string, string> = {
   dolby: '多声道（E-AC-3）',
 }
 
+/** 能切换音质的平台 */
+const SWITCHABLE_QUALITY_I18N: Partial<Record<string, Record<string, string>>> = {
+  netease: NETEASE_QUALITY_I18N,
+  qq: QQ_QUALITY_I18N,
+  youtube: YOUTUBE_QUALITY_I18N,
+  bilibili: BILI_QUALITY_I18N,
+}
+const QUALITY_I18N: typeof SWITCHABLE_QUALITY_I18N = {
+  ...SWITCHABLE_QUALITY_I18N,
+  // 服务器歌曲总是播原文件，没有可切换的档位
+  subsonic: { raw: '原始' },
+}
+
 export function qualityLabelFromKey(source?: string | null, key?: string | null): string | undefined {
   if (!key) return undefined
   const k = key.trim().toLowerCase()
   if (!k) return undefined
-  const map =
-    source === 'netease' ? NETEASE_QUALITY_I18N
-    : source === 'qq' ? QQ_QUALITY_I18N
-    : source === 'youtube' ? YOUTUBE_QUALITY_I18N
-    : source === 'bilibili' ? BILI_QUALITY_I18N
-    : null
-  return map?.[k] ?? key
+  return QUALITY_I18N[source ?? '']?.[k] ?? key
 }
 
 export function qualityOptionsFromSource(source?: string | null): Array<{ key: string; label: string }> | undefined {
-  const map =
-    source === 'netease' ? NETEASE_QUALITY_I18N
-    : source === 'qq' ? QQ_QUALITY_I18N
-    : source === 'youtube' ? YOUTUBE_QUALITY_I18N
-    : source === 'bilibili' ? BILI_QUALITY_I18N
-    : null
+  const map = SWITCHABLE_QUALITY_I18N[source ?? '']
   if (!map) return undefined
   return Object.entries(map).map(([key, label]) => ({ key, label }))
 }

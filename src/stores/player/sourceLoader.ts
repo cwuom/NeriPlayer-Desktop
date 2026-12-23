@@ -14,6 +14,7 @@ import {
   selectPlaybackCandidate,
   type PlaybackCacheReadCandidate,
   type PlaybackResolution,
+  type PlaybackSourceKind,
   type PlaybackSourceSettings,
   type ResolvedPlaybackSource,
 } from '@/modules/playback/playbackSource'
@@ -34,6 +35,7 @@ import {
   type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
+import { isTransientServerError, serverErrorCode } from '@/modules/server/errors'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import { getTrackCoverUrl } from '@/utils/trackCover'
@@ -446,6 +448,9 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
           dur = await playResolvedSource(result)
         } catch (firstError) {
           if (!isCurrent()) return null
+          // 账号、权限、文件不存在这类失败，马上再取一次地址也不会变
+          const serverError = serverErrorCode(firstError)
+          if (serverError && !isTransientServerError(serverError)) throw firstError
           playbackUrlResolver.invalidate(track, playbackSourceSettings())
           const refreshed = await resolvePlaybackUrl(
             track,
@@ -596,7 +601,7 @@ export async function playRemoteUrl(
         requestGeneration,
       })
     } catch (streamError) {
-      if (!isCurrentRequest()) throw streamError
+      if (!isCurrentRequest() || serverErrorCode(streamError)) throw streamError
       log.warn(
         'streaming playback failed, falling back to temp-file playback:',
         summarizeLogError(streamError),
@@ -629,7 +634,8 @@ export async function playRemoteUrl(
       requestGeneration,
     })
   } catch (streamError) {
-    if (!isCurrentRequest()) throw streamError
+    // 服务器已经明确答复了失败，换成整文件下载只会再失败一次
+    if (!isCurrentRequest() || serverErrorCode(streamError)) throw streamError
     log.warn(
       'streaming playback failed, falling back to temp-file playback:',
       summarizeLogError(streamError),
@@ -650,7 +656,7 @@ export async function playRemoteUrl(
 
 interface CachedRemoteAudioResult {
   durationMs: number
-  source: 'netease' | 'qq' | 'bilibili' | 'youtube'
+  source: PlaybackSourceKind
   qualityKey: string
 }
 

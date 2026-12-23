@@ -43,6 +43,11 @@ describe('playbackFailureMessageKey', () => {
     expect(playbackFailureMessageKey('no_permission')).toBe('player.playback_no_permission')
     expect(playbackFailureMessageKey('requires_login', poTokenError('empty'))).toBe('player.playback_login_required')
   })
+
+  it('names what the music server answered', () => {
+    expect(playbackFailureMessageKey('server_error', 'API error: subsonic:auth')).toBe('server.error_auth')
+    expect(playbackFailureMessageKey('server_error')).toBe('server.error_unknown')
+  })
 })
 
 describe('retrySongUrlResolution', () => {

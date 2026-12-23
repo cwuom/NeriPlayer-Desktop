@@ -17,7 +17,7 @@ import {
   openDesktopLyricsWindow,
 } from '@/modules/desktopLyrics/bridge'
 import { getTrackCoverUrl } from '@/utils/trackCover'
-import { normalizeCoverUrlForDisplay, normalizeProxiedCoverUrl, peekCoverImage, resolveCoverImage } from '@/utils/bilibiliCover'
+import { coverImageUrl, normalizeProxiedCoverUrl, peekCoverImage, resolveCoverImage } from '@/utils/bilibiliCover'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
@@ -72,7 +72,7 @@ function currentLocale(): string {
 
 function displayCover(raw: string, resolved = peekCoverImage(raw)): string {
   if (!raw) return ''
-  return resolved && resolved.length <= MAX_TRAY_COVER_URL_CHARS ? resolved : normalizeCoverUrlForDisplay(raw)
+  return resolved && resolved.length <= MAX_TRAY_COVER_URL_CHARS ? resolved : coverImageUrl(raw)
 }
 
 export function installTrayBridge(options: TrayBridgeOptions): () => void {
