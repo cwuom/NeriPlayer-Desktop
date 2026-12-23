@@ -104,6 +104,8 @@ export const useDownloadStore = defineStore('download', () => {
   let batchRevision = 0
   let attemptSequence = 0
   let downloadsLoadGeneration = 0
+  /** 曲目删除时最新的一次清单读取；它和更早的可能读在删除之前，晚返回也不能把曲目带回来 */
+  const deletedDuringLoad = new Map<string, number>()
   let latestDownloadsLoad: Promise<void> | null = null
   watch(() => settings.downloadParallelism, () => queue.refresh())
   // 没下完的任务记在本机，重启后接着下（对齐 Android GlobalDownloadManager 恢复下载任务）
@@ -112,8 +114,6 @@ export const useDownloadStore = defineStore('download', () => {
 
   // resolving 阶段的请求 token 集合，后端尚无任务时先在前端取消（DL-7）
   const resolvingCancelled = new Set<string>()
-  /** 正在换文件的曲目；换完、撤下或失败后移除 */
-  const replacing = new Map<string, Promise<void>>()
   let resolvingTokenSequence = 0
   const resolvingRequestTokens = new Map<string, string>()
 
@@ -160,7 +160,7 @@ export const useDownloadStore = defineStore('download', () => {
         ) return
 
         if (status === 'replacing') {
-          if (current?.status !== 'cancelling') void runPageWork(() => startReplacing(trackId))
+          if (current?.status !== 'cancelling') void runPageWork(() => replaceDownloadedFile(trackId))
           return
         }
         if (status === 'queued' || status === 'processing') {
@@ -404,8 +404,8 @@ export const useDownloadStore = defineStore('download', () => {
     try {
       const result = await invoke<DownloadValidationResult>('validate_downloads')
       if (generation !== downloadsLoadGeneration) return
-      const raw = result.tracks || []
-      downloads.value = (raw || []).map((t) => ({
+      const raw = (result.tracks || []).filter(t => generation > (deletedDuringLoad.get(t.id) ?? 0))
+      downloads.value = raw.map((t) => ({
         id: t.id,
         title: t.title,
         artist: t.artist,
@@ -676,12 +676,13 @@ export const useDownloadStore = defineStore('download', () => {
     try {
       // 正在重新下载的话先停下，否则删掉之后它下完又会冒出来
       if (isDownloading(trackId)) await cancelDownload(trackId)
-      // 正在换文件的等它换完或撤下，再删当时留在那里的那一份
-      await replacing.get(trackId)
-      const target = getDownloadedTrack(trackId)
       const player = usePlayerStore()
+      // 正在换文件的等它换完或撤下，再删当时留在那里的那一份
+      await player.audioFileOperationFinished(getDownloadedTrack(trackId)?.filePath)
+      const target = getDownloadedTrack(trackId)
       const remove = async () => {
         await invoke('delete_download', { trackId })
+        deletedDuringLoad.set(trackId, downloadsLoadGeneration)
         downloads.value = downloads.value.filter(t => t.id !== trackId)
         player.handleDownloadedFileRemoved(trackId, target?.filePath)
       }
@@ -701,14 +702,6 @@ export const useDownloadStore = defineStore('download', () => {
   /** 旧文件留到新文件全部备好才由后端换掉，失败或取消都不影响它 */
   async function redownloadTrack(track: TrackInfo) {
     queueDownload(track, true)
-  }
-
-  function startReplacing(trackId: string): Promise<void> {
-    const work = replaceDownloadedFile(trackId).finally(() => {
-      if (replacing.get(trackId) === work) replacing.delete(trackId)
-    })
-    replacing.set(trackId, work)
-    return work
   }
 
   /** 新文件已备好：先放开可能正在播的旧文件，换完再从新文件接着播。成败由后端的进度事件报告 */

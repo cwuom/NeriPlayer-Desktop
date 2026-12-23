@@ -37,7 +37,8 @@ const mocks = vi.hoisted(() => ({
   removedFiles: [] as Array<[string, string | undefined]>,
   releasedFiles: [] as string[],
   releaseError: null as Error | null,
-  onResume: null as null | (() => void),
+  onResume: null as null | (() => void | Promise<void>),
+  fileOperations: new Map<string, Promise<void>>(),
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -72,8 +73,16 @@ vi.mock('@/stores/player', () => ({
     async withReleasedAudioFile(path: string, action: () => Promise<void>) {
       mocks.releasedFiles.push(path)
       if (mocks.releaseError) throw mocks.releaseError
-      await action()
-      mocks.onResume?.()
+      if (mocks.fileOperations.has(path)) throw new Error('already in progress')
+      const operation = action()
+      const finished = operation.then(() => {}, () => {}).finally(() => { mocks.fileOperations.delete(path) })
+      mocks.fileOperations.set(path, finished)
+      await operation
+      await finished
+      await mocks.onResume?.()
+    },
+    async audioFileOperationFinished(path?: string) {
+      await mocks.fileOperations.get(path ?? '')
     },
     handleDownloadedFileRemoved(trackId: string, path?: string) {
       mocks.removedFiles.push([trackId, path])
@@ -143,6 +152,7 @@ describe('download store', () => {
     mocks.releasedFiles = []
     mocks.releaseError = null
     mocks.onResume = null
+    mocks.fileOperations.clear()
     mocks.settings = reactive<SettingsStub>({
       downloadParallelism: 6,
       downloadFollowPlaybackQuality: true,
@@ -729,6 +739,47 @@ describe('download store', () => {
       expect(router.callsOf('delete_download')).toHaveLength(1)
       expect(mocks.releasedFiles).toEqual(['/dl/netease_1.flac', deleted])
       expect(store.isDownloaded('netease:1')).toBe(false)
+    })
+
+    // 换完后恢复播放可能要重新联网取流，不能拖住删除，更不能拖住批量删除后面的歌
+    it('does not wait for playback to resume after the swap', async () => {
+      manifest = [manifestRow('netease:1')]
+      router.on('delete_download', () => { manifest = [] })
+      router.on('cancel_download', () => true)
+      router.on('replace_download', () => '/dl/netease_1.flac')
+      mocks.onResume = () => new Promise(() => {})
+      const store = useDownloadStore()
+      await store.loadDownloads()
+      await store.redownloadTrack(track('netease:1'))
+      await flushPromises()
+      emit('netease:1', 'start')
+      emit('netease:1', 'replacing')
+      await flushPromises()
+
+      void store.deleteDownload('netease:1')
+      await flushPromises()
+      expect(router.callsOf('delete_download')).toHaveLength(1)
+    })
+
+    it('does not bring a deleted track back with a list that was read before', async () => {
+      manifest = [manifestRow('netease:1'), manifestRow('netease:2')]
+      router.on('delete_download', () => { manifest = manifest.slice(1) })
+      const store = useDownloadStore()
+      await store.loadDownloads()
+      const before = manifest
+      const late = deferred<unknown>()
+      router.set('validate_downloads', () => late.promise)
+      const loading = store.loadDownloads()
+
+      await store.deleteDownload('netease:1')
+      late.resolve({ tracks: before })
+      await loading
+      expect(store.downloads.map(item => item.id)).toEqual(['netease:2'])
+
+      // 之后重新下载的照常出现
+      router.set('validate_downloads', () => ({ tracks: before }))
+      await store.loadDownloads()
+      expect(store.isDownloaded('netease:1')).toBe(true)
     })
 
     it('confirms a successful delete', async () => {

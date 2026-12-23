@@ -20,7 +20,7 @@ function declaration(name) {
   return found.getText(parsed)
 }
 const compiled = ts.transpileModule([
-  declaration('audioFilePathKey'), declaration('withReleasedAudioFile'), declaration('handleDownloadedFileRemoved'),
+  declaration('audioFilePathKey'), declaration('withReleasedAudioFile'), declaration('audioFileOperationFinished'), declaration('handleDownloadedFileRemoved'),
   declaration('pause'), declaration('seekTo'), declaration('resume'), declaration('togglePlayPause'),
   declaration('currentAudioFileMutation'),
   declaration('downloadedTrackForPlayback'),
@@ -46,7 +46,7 @@ function runtime({ playing = true, releaseError = false, switching = false, lan 
   const queue = ref([{ ...currentTrack.value }])
   const isPlaying = ref(playing), isLoadingAudio = ref(switching), isPlayingFromDownload = ref(true)
   const positionMs = ref(43000), audioInfo = ref({ format: 'FLAC' }), hasPlaybackSession = ref(true)
-  const release = deferred(), calls = [], playRequests = [], mutations = new Map()
+  const release = deferred(), playbackGate = {}, calls = [], playRequests = [], mutations = new Map()
   const context = {
     lanTakeover: () => lan,
     currentTrack, queue, isPlaying, isLoadingAudio, isPlayingFromDownload, positionMs, audioInfo, hasPlaybackSession,
@@ -64,14 +64,15 @@ function runtime({ playing = true, releaseError = false, switching = false, lan 
     invoke: async command => { calls.push(command); if (command === 'release_audio_file') { await release.promise; if (releaseError) throw new Error('release failed'); return true } },
     play: async (...args) => {
       playRequests.push(args)
+      await playbackGate.promise
       const [track, , pos] = args
       calls.push({ resume: track.id, pos, url: track.audioUrl })
       isPlaying.value = true
     },
   }
   const globals = `let playbackRequestToken = 7, loadedPlaybackRequestToken = ${switching ? 6 : 7}, _currentLoadedFromDownloadPath = "C:/Music/song.flac", _interpIsPlaying = true, _needsReload = false, lastUrlResolveTime = 99; let deferredPlaybackSeek = null, pendingSeek = null, seekGuardUntil = 0;`
-  const methods = new Function(...Object.keys(context), `${globals}\n${compiled}\nreturn {withReleasedAudioFile, handleDownloadedFileRemoved, pause, seekTo, resume, togglePlayPause, blockedPlay, isInterpolating: () => _interpIsPlaying, interrupt: () => { playbackRequestToken++; currentTrack.value = {id:'netease:2'} }};`)(...Object.values(context))
-  return { ...methods, ...context, release, calls, playRequests }
+  const methods = new Function(...Object.keys(context), `${globals}\n${compiled}\nreturn {withReleasedAudioFile, audioFileOperationFinished, handleDownloadedFileRemoved, pause, seekTo, resume, togglePlayPause, blockedPlay, isInterpolating: () => _interpIsPlaying, interrupt: () => { playbackRequestToken++; currentTrack.value = {id:'netease:2'} }};`)(...Object.values(context))
+  return { ...methods, ...context, release, calls, playRequests, playbackGate }
 }
 
 {
@@ -86,6 +87,21 @@ function runtime({ playing = true, releaseError = false, switching = false, lan 
   assert.equal(r.queue.value[0].audioUrl, '')
   assert.deepEqual(r.calls.at(-1), { resume: 'netease:1', pos: 43000, url: '' })
   assert.equal(r.audioFileMutations.size, 0)
+}
+{
+  // 等文件操作做完的一方不等之后的恢复播放：恢复可能要重新联网取流
+  const r = runtime(); let finished = false
+  const resuming = deferred()
+  r.playbackGate.promise = resuming.promise
+  const operation = r.withReleasedAudioFile(path, async () => {})
+  const waiting = r.audioFileOperationFinished(path).then(() => { finished = true })
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  assert.equal(finished, false, 'must wait while the file is being changed')
+  r.release.resolve(); await waiting
+  assert.equal(r.playRequests.length, 1)
+  assert.equal(r.audioFileMutations.size, 0)
+  resuming.resolve(); await operation
+  await r.audioFileOperationFinished(path)
 }
 {
   // 局域网房间接管时恢复播放会变成在房间里重新点这首：只释放文件，不碰本地播放
