@@ -33,7 +33,7 @@ pub(crate) use current_audio::{playing, wait_for_audio, CurrentAudio, MAX_SONG_M
 pub use play::*;
 pub use queue::*;
 use stream::*;
-pub(crate) use stream::{media_client, playback_referer};
+pub(crate) use stream::{media_client, new_temp_audio, playback_referer};
 // AppState 的测试要核对直链标签与各平台通道的 target 一致
 #[cfg(test)]
 pub(crate) use stream::media_route;

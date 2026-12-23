@@ -15,6 +15,7 @@ interface Request {
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  lowestQualityUrls: vi.fn(),
   stubs: {} as Record<'player' | 'settings' | 'lyrics' | 'offsets' | 'models', unknown>,
 }))
 vi.mock('@tauri-apps/api/core', () => ({
@@ -32,6 +33,7 @@ vi.mock('../models', () => ({ useNeuralModelsStore: () => mocks.stubs.models }))
 vi.mock('@/modules/lyrics/lyricsRequest', () => ({
   hasWordTimedLyrics: (lines: LyricLine[]) => lines.some(line => line.words.length > 1),
 }))
+vi.mock('@/modules/neural/lowestQuality', () => ({ lowestQualityUrls: mocks.lowestQualityUrls }))
 vi.mock('@/modules/playback/playbackRequest', () => ({ loadedPlaybackTrackKey: (track: TrackInfo) => `key:${track.id}` }))
 
 const line = (text: string, words = 0): LyricLine => ({
@@ -51,6 +53,9 @@ function setup() {
     loadedPlaybackTrackKey: 'key:a' as string | null,
     generation: 1,
     loadedPlaybackGeneration: () => player.generation,
+    audioInfo: { source: 'netease' },
+    currentBiliVideoSkipTarget: null,
+    playbackSourceSettings: () => ({ neteaseQuality: 'hires' }),
   })
   const settings = reactive({ lyricWordAlignmentEnabled: true })
   const lyrics = shallowReactive({
@@ -77,6 +82,7 @@ describe('word alignment store', () => {
     pinia = createPinia()
     setActivePinia(pinia)
     runs.length = 0
+    mocks.lowestQualityUrls.mockReset().mockResolvedValue(['https://low/a'])
     mocks.invoke.mockReset()
     mocks.invoke.mockImplementation((command: string, args: { request: Request, onProgress: { onmessage: (value: AlignProgress) => void } }) =>
       command === 'align_lyrics'
@@ -107,6 +113,56 @@ describe('word alignment store', () => {
     expect(lyrics.applyWordTimes).toHaveBeenCalledWith(plain, timed)
     expect(store.state).toEqual({ kind: 'aligned', trustedLines: 2, totalLines: 2, recalibrated: false })
     expect(count('stop_lyric_alignment')).toBe(0)
+  })
+
+  it('offers a low quality copy once while the song is still loading', async () => {
+    const { player } = setup()
+    useWordAlignmentStore()
+    await settle()
+    runs[0].report({ stage: 'waitingForAudio' })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(mocks.lowestQualityUrls).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.lowestQualityUrls).toHaveBeenCalledWith(
+      player.currentTrack, { source: 'netease', biliVideo: null }, { neteaseQuality: 'hires' },
+    )
+    expect(mocks.invoke).toHaveBeenCalledWith('offer_alignment_audio', { generation: 1, urls: ['https://low/a'] })
+
+    runs[0].report({ stage: 'listening', progress: 0.1 })
+    runs[0].report({ stage: 'waitingForAudio' })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocks.lowestQualityUrls).toHaveBeenCalledTimes(1)
+  })
+
+  it('needs no copy when the song is ready, was skipped or has no low quality', async () => {
+    const { player, lyrics } = setup()
+    useWordAlignmentStore()
+    await settle()
+    runs[0].report({ stage: 'waitingForAudio' })
+    runs[0].report({ stage: 'listening', progress: 0.1 })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.lowestQualityUrls).not.toHaveBeenCalled()
+
+    player.currentTrack = song('b')
+    player.loadedPlaybackTrackKey = 'key:b'
+    lyrics.sourceLines = [...plain]
+    await settle()
+    runs[1].report({ stage: 'waitingForAudio' })
+    let found: (urls: string[]) => void = () => {}
+    mocks.lowestQualityUrls.mockReturnValueOnce(new Promise(resolve => { found = resolve }))
+    await vi.advanceTimersByTimeAsync(1000)
+    player.currentTrack = song('c')
+    player.loadedPlaybackTrackKey = 'key:c'
+    lyrics.sourceLines = [...plain]
+    await settle()
+    found(['https://low/b'])
+    await flushPromises()
+
+    mocks.lowestQualityUrls.mockResolvedValueOnce([])
+    runs[2].report({ stage: 'waitingForAudio' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.lowestQualityUrls).toHaveBeenCalledTimes(2)
+    expect(count('offer_alignment_audio')).toBe(0)
   })
 
   it('does nothing without a model, a visible lyric view, a session or lyrics', async () => {

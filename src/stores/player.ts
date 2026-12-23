@@ -1745,7 +1745,7 @@ export const usePlayerStore = defineStore('player', () => {
     flushPlayerState, flushForTray, stateForReload, trayPlaybackState, needsPageForPlayback,
     toggleRepeatMode, toggleShuffle, cyclePlayMode, applyListenTogetherPlaybackMode,
     playMode, setVolume, setSpeed, setPitch, setListenTogetherSyncPlaybackRate, getCurrentStreamUrl, getCurrentStreamUrls,
-    resolveShareableStreamUrls,
+    resolveShareableStreamUrls, playbackSourceSettings,
     localPlaylistIdFor,
     setLoudnessGain, setEqualizer, setEqualizerPreset, resetAudioEffects,
     applyPersistedSettings, decoderCapabilities,

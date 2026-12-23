@@ -374,6 +374,7 @@ fn commands() -> Handler {
         neural_cmd::set_karaoke_levels,
         neural_cmd::get_karaoke_status,
         neural_cmd::align_lyrics,
+        neural_cmd::offer_alignment_audio,
         neural_cmd::stop_lyric_alignment,
         neural_cmd::restore_lyric_times,
         neural_cmd::forget_lyric_alignment,

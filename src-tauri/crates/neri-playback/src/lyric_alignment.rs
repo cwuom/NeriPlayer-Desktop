@@ -68,7 +68,8 @@ pub fn spawn_file_alignment(
         .name("lyric-alignment".into())
         .spawn(move || {
             neri_neural::priority::lower_current_thread();
-            neri_neural::priority::prefer_efficiency(true);
+            // 整首只要一两秒的计算，放到能效核心上要慢两三倍，也省不了多少电
+            neri_neural::priority::prefer_efficiency(false);
             done(align_file(&source, &files, &lines, &stop, &mut progress));
         })
         .map_err(|error| error.to_string())?;

@@ -64,7 +64,7 @@ pub(super) fn signed_googlevideo_total(raw: &str) -> Option<u64> {
 }
 
 /// `bytes S-E/T` → (S, E, T)
-pub(super) fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let (range, total) = value.trim().strip_prefix("bytes ")?.split_once('/')?;
     let (start, end) = range.split_once('-')?;
     let (start, end, total) = (

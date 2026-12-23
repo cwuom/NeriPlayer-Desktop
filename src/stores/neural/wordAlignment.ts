@@ -1,4 +1,4 @@
-// 自动对齐逐字歌词：有界面在显示歌词、整首歌加载好以后，请后端听一遍，把结果叠到当前歌词上。
+// 自动对齐逐字歌词：有界面在显示歌词时，请后端听一遍正在播放的歌，把结果叠到当前歌词上。
 // 换歌、换歌词、没有界面显示歌词或关掉功能时停下
 import { defineStore } from 'pinia'
 import { computed, shallowRef, watch } from 'vue'
@@ -7,9 +7,10 @@ import { useSettingsStore } from '@/stores/settings'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
 import { hasWordTimedLyrics } from '@/modules/lyrics/lyricsRequest'
+import { lowestQualityUrls } from '@/modules/neural/lowestQuality'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import {
-  alignLyrics, forgetLyricAlignment, restoreLyricTimes, stopLyricAlignment,
+  alignLyrics, forgetLyricAlignment, offerAlignmentAudio, restoreLyricTimes, stopLyricAlignment,
   type AlignOutcome, type AlignProgress, type WordAlignmentState,
 } from '@/modules/neural/wordAlignment'
 import type { LyricLine } from '@/types/track'
@@ -21,6 +22,8 @@ const log = createLogger('lyric-align')
 
 /** 快速切歌、歌词接连补全时不必每次都开工 */
 const START_DELAY_MS = 300
+/** 歌还没缓存完时先等一会再另取低音质：很快切走的歌不用取，播放器也能先缓冲好开头 */
+const COPY_DELAY_MS = 1000
 
 const IDLE: WordAlignmentState = { kind: 'idle' }
 
@@ -35,6 +38,7 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   let running = false
   let recalibrating = false
   let startTimer: ReturnType<typeof setTimeout> | null = null
+  let copyTimer: ReturnType<typeof setTimeout> | null = null
 
   const enabled = computed(() => settings.lyricWordAlignmentEnabled && models.isInstalled('lyricAlignment'))
 
@@ -57,16 +61,33 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     run++
     if (startTimer !== null) clearTimeout(startTimer)
     startTimer = null
+    if (copyTimer !== null) clearTimeout(copyTimer)
+    copyTimer = null
     if (!running) return
     running = false
     if (restarting) return
     void stopLyricAlignment().catch(warn('alignment not stopped'))
   }
 
-  function showProgress(progress: AlignProgress) {
-    state.value = progress.stage === 'listening'
-      ? { kind: 'listening', progress: progress.progress }
-      : { kind: 'waiting' }
+  async function offerCopy(request: number, generation: number) {
+    const track = player.currentTrack
+    if (request !== run || state.value.kind !== 'waiting' || !track) return
+    const playing = { source: player.audioInfo?.source, biliVideo: player.currentBiliVideoSkipTarget }
+    const urls = await lowestQualityUrls(track, playing, player.playbackSourceSettings())
+    if (request === run && urls.length) await offerAlignmentAudio(generation, urls)
+  }
+
+  function showProgress(progress: AlignProgress, generation: number) {
+    if (progress.stage === 'listening') {
+      state.value = { kind: 'listening', progress: progress.progress }
+      return
+    }
+    state.value = { kind: 'waiting' }
+    const request = run
+    // 每次只给一回：另取的那份读不了时会再等一次，这时只能等缓存完整
+    copyTimer ??= setTimeout(() => {
+      void offerCopy(request, generation).catch(warn('low quality copy not found'))
+    }, COPY_DELAY_MS)
   }
 
   function finish(source: LyricLine[], outcome: AlignOutcome) {
@@ -99,13 +120,14 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     const request = run
     running = true
     recalibrating = recalibrate
+    const generation = player.loadedPlaybackGeneration()
     try {
       const outcome = await alignLyrics({
         lines: source,
-        generation: player.loadedPlaybackGeneration(),
+        generation,
         lyricOffsetMs: offsets.effectiveOffsetMs(player.currentTrack),
         recalibrate,
-      }, progress => { if (request === run) showProgress(progress) })
+      }, progress => { if (request === run) showProgress(progress, generation) })
       if (request === run) finish(source, outcome)
     } catch (error) {
       warn('alignment failed')(error)

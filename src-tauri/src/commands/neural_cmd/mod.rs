@@ -2,6 +2,7 @@
 //!
 //! 模型放在应用数据目录，由用户主动下载；推理运行库随安装包分发
 
+mod audio_copy;
 mod karaoke;
 mod word_alignment;
 pub use karaoke::*;

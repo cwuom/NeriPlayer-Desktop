@@ -85,6 +85,8 @@ export function respondNeural(cmd: string, args: Record<string, unknown> = {}): 
       return karaokeStatus()
     case 'align_lyrics':
       return align(args.request as AlignRequest, args.onProgress as Channel<AlignProgress>)
+    case 'offer_alignment_audio':
+      return null
     case 'stop_lyric_alignment':
       alignment++
       return null

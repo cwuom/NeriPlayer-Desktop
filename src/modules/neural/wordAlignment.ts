@@ -44,6 +44,11 @@ export function alignLyrics(request: AlignRequest, onProgress: (progress: AlignP
   })
 }
 
+/** 歌还没缓存完时，另给同一份录音的低音质地址，按顺序试 */
+export function offerAlignmentAudio(generation: number, urls: string[]) {
+  return invoke<void>('offer_alignment_audio', { generation, urls })
+}
+
 export function stopLyricAlignment() {
   return invoke<void>('stop_lyric_alignment')
 }
