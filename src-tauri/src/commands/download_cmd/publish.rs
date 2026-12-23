@@ -369,7 +369,10 @@ fn withdraw(root: &Path, directory: &Path, journal: &Journal) -> bool {
             Some(old) if current == Some(old) => Ok(()),
             Some(_) if current.is_none() || current == Some(*placed) => relocate(&backup, &target),
             Some(_) => Err(io::Error::other("changed after the interruption")),
-            None if current == Some(*placed) => retry_while_held(|| std::fs::remove_file(&target)),
+            // 动手之前这里没有文件，空的就是刚占住名字、还没换成真正内容的那个
+            None if current.is_some_and(|file| file == *placed || file.len == 0) => {
+                retry_while_held(|| std::fs::remove_file(&target))
+            }
             None => Ok(()),
         };
         if let Err(error) = result {
@@ -777,6 +780,31 @@ mod tests {
                 b"old audio"
             );
         }
+    }
+
+    /// 回归：不支持硬链接的盘上，刚占住名字就中断会留下空文件，之后的下载会被它挤成 "(2)"，
+    /// 歌词则一直被当成用户的而写不进去
+    #[test]
+    fn names_claimed_right_before_an_interruption_are_released() {
+        let root = tempfile::tempdir().unwrap();
+        let mut prepared = Prepared::new(root.path(), "Song.mp3", "new", "jpg");
+        let publication = publish(
+            &prepared.staging.path().join("Song.mp3"),
+            &prepared.track,
+            &mut prepared.metadata,
+            None,
+        )
+        .unwrap();
+        std::mem::forget(publication);
+        drop(prepared.staging);
+        for name in [Path::new("Song.mp3"), &Path::new("Lyrics").join("Song.lrc")] {
+            let claimed = root.path().join(name);
+            std::fs::remove_file(&claimed).unwrap();
+            std::fs::File::create_new(&claimed).unwrap();
+        }
+
+        recover_interrupted(root.path(), &[]);
+        assert!(contents(root.path()).is_empty());
     }
 
     /// 清单已经写好才中断：新下载是完整的，只清理备份
