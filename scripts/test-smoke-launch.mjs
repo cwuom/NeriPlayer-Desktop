@@ -30,9 +30,16 @@ const root = mkdtempSync(join(tmpdir(), 'neri-smoke-test-'))
 const app = join(root, 'app.mjs')
 // 第一个实例写日志后一直运行，第二个发现锁文件就告诉它一声再退出；行为由参数决定
 writeFileSync(app, `
+import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const [behaviour, data] = process.argv.slice(2)
+if (behaviour === 'wrapped') {
+  // 和 AppImage 一样：自己只是启动器，真正的应用是子进程，接着用同一条输出管道
+  const inner = spawn(process.execPath, [process.argv[1], 'works', data], { stdio: 'inherit' })
+  appendFileSync(join(data, 'inner.pids'), inner.pid + '\\n')
+  process.exit(await new Promise(done => inner.on('exit', done)) ?? 1)
+}
 const logs = join(data, 'NeriPlayer', 'logs')
 const lock = join(data, 'lock')
 const log = join(logs, 'neri-player.log')
@@ -53,6 +60,7 @@ setInterval(() => {}, 1000)
 
 const expectations = {
   works: null,
+  wrapped: null,
   exits: /exited with 3 before its interface loaded/,
   silent: /was not ready/,
   broken: /failed to load/,
@@ -62,6 +70,15 @@ const expectations = {
   twice: /second launch kept running/,
   crashes: /crash report/,
 }
+/** 留下的进程占着输出管道，检查脚本就退不出来，CI 会一直等到超时 */
+async function waitUntilGone(pids) {
+  const isRunning = (pid) => { try { return process.kill(pid, 0) } catch { return false } }
+  for (let i = 0; i < 100 && pids.some(isRunning); i++) await new Promise(done => setTimeout(done, 100))
+  const left = pids.filter(isRunning)
+  for (const pid of left) process.kill(pid, 'SIGKILL')
+  assert.deepEqual(left, [], 'the app is still running after the check')
+}
+
 const quiet = console.error
 console.error = () => {}
 try {
@@ -70,7 +87,7 @@ try {
     // 上次运行留下的日志和崩溃报告不能影响这次的结论
     const logs = join(dataDir, 'NeriPlayer', 'logs')
     mkdirSync(join(logs, 'crashes'), { recursive: true })
-    writeFileSync(join(logs, 'earlier.log'), `x ${behaviour === 'works' ? FAILED_MESSAGE : `${READY_MESSAGE}\nx ${REOPENED_MESSAGE}`}\n`)
+    writeFileSync(join(logs, 'earlier.log'), `x ${!expected ? FAILED_MESSAGE : `${READY_MESSAGE}\nx ${REOPENED_MESSAGE}`}\n`)
     writeFileSync(join(logs, 'crashes', 'earlier.txt'), 'panic')
     const problems = await smokeTest(process.execPath, [app, behaviour, dataDir], {
       env: process.env,
@@ -85,6 +102,11 @@ try {
     })
     if (expected) assert.match(problems.join('\n'), expected, behaviour)
     else assert.deepEqual(problems, [], behaviour)
+    if (behaviour === 'wrapped' && process.platform !== 'win32') {
+      const inner = readFileSync(join(dataDir, 'inner.pids'), 'utf8').trim().split('\n').map(Number)
+      assert.equal(inner.length, 2)
+      await waitUntilGone(inner)
+    }
   }))
 } finally {
   console.error = quiet
