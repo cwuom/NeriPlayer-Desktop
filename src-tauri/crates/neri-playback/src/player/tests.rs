@@ -686,14 +686,9 @@ fn surround_downmix_keeps_center_dialogue_and_never_clips() {
 #[test]
 fn a_stream_that_will_be_cached_names_its_entry() {
     let directory = tempfile::tempdir().unwrap();
-    let cache = crate::remote::RemoteAudioCache::new(
-        directory.path().to_path_buf(),
-        "song",
-        0,
-        None,
-        0,
-    )
-    .unwrap();
+    let cache =
+        crate::remote::RemoteAudioCache::new(directory.path().to_path_buf(), "song", 0, None, 0)
+            .unwrap();
     let buffer = crate::growing::GrowingAudioBuffer::new();
     let source = AudioSource::growing(buffer.reader(), 0);
     assert_eq!(source.cache_entry_id(), None);
