@@ -741,13 +741,17 @@ describe('download store', () => {
       expect(store.isDownloaded('netease:1')).toBe(false)
     })
 
-    // 换完后恢复播放可能要重新联网取流，不能拖住删除，更不能拖住批量删除后面的歌
+    // 换完后恢复播放可能要重新联网取流，不能拖住删除
     it('does not wait for playback to resume after the swap', async () => {
       manifest = [manifestRow('netease:1')]
       router.on('delete_download', () => { manifest = [] })
       router.on('cancel_download', () => true)
       router.on('replace_download', () => '/dl/netease_1.flac')
-      mocks.onResume = () => new Promise(() => {})
+      const resuming = deferred<void>()
+      mocks.onResume = () => {
+        mocks.onResume = null
+        return resuming.promise
+      }
       const store = useDownloadStore()
       await store.loadDownloads()
       await store.redownloadTrack(track('netease:1'))
@@ -756,9 +760,12 @@ describe('download store', () => {
       emit('netease:1', 'replacing')
       await flushPromises()
 
-      void store.deleteDownload('netease:1')
-      await flushPromises()
+      expect(mocks.onResume).toBeNull()
+
+      await store.deleteDownload('netease:1')
       expect(router.callsOf('delete_download')).toHaveLength(1)
+      expect(store.isDownloaded('netease:1')).toBe(false)
+      resuming.resolve()
     })
 
     it('does not bring a deleted track back with a list that was read before', async () => {
