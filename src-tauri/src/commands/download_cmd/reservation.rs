@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug)]
 pub(super) struct Reservation {
     path: PathBuf,
-    marker: Option<File>,
+    /// 关闭时放锁
+    marker: File,
 }
 
 impl Reservation {
@@ -22,16 +23,11 @@ impl Reservation {
             .create_new(true)
             .open(&path)?;
         // 从这里起出错也会随丢弃删掉标记
-        let reservation = Self {
-            path,
-            marker: Some(marker),
-        };
-        if let Some(marker) = &reservation.marker {
-            marker.sync_all()?;
-            // 有的网络盘不支持加锁：标记照样有效，只是退出后要等定期清扫
-            if let Err(error) = marker.try_lock() {
-                log::debug!(target: "download", "reservation marker is not locked: {error}");
-            }
+        let reservation = Self { path, marker };
+        reservation.marker.sync_all()?;
+        // 有的网络盘不支持加锁：标记照样有效，只是退出后要等定期清扫
+        if let Err(error) = reservation.marker.try_lock() {
+            log::debug!(target: "download", "reservation marker is not locked: {error}");
         }
         Ok(reservation)
     }
@@ -43,8 +39,8 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        // Windows 上文件还开着时，删掉后名字仍会占用到关闭为止
-        self.marker = None;
+        // 删掉之后 `marker` 才关闭。先放锁的话，别的下载会当它没有主人，占住同一个名字，
+        // 新标记又在这里被删掉
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -64,11 +60,11 @@ pub(super) fn clear_abandoned(marker: &Path) -> bool {
     if !is_marker {
         return false;
     }
-    let unowned = OpenOptions::new()
-        .write(true)
-        .open(marker)
-        .is_ok_and(|file| file.try_lock().is_ok());
-    if !unowned {
+    let Ok(file) = OpenOptions::new().write(true).open(marker) else {
+        return false;
+    };
+    // 锁拿到清完为止，不让别的进程同时来清
+    if file.try_lock().is_err() {
         return false;
     }
     let part_cleared = part_path_of(marker).is_none_or(|part| removed(&part));
@@ -100,6 +96,29 @@ mod tests {
         assert!(path.exists(), "没占到的一方不能删掉别人的标记");
         drop(reservation);
         assert!(!path.exists());
+    }
+
+    /// 回归：先放锁再删的话，中间别的下载会把标记当成没人要的，占住同一个名字后又被这里删掉
+    #[test]
+    fn a_marker_is_never_left_unlocked_while_it_is_released() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..100 {
+            let path = root.path().join(format!("{index}.flac.reserve"));
+            let reservation = Reservation::create(path.clone()).unwrap();
+            std::thread::scope(|scope| {
+                let watcher = scope.spawn(|| {
+                    while let Ok(file) = OpenOptions::new().write(true).open(&path) {
+                        if file.try_lock().is_ok() {
+                            return std::fs::symlink_metadata(&path).is_ok();
+                        }
+                    }
+                    false
+                });
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                drop(reservation);
+                assert!(!watcher.join().unwrap(), "unlocked but still there");
+            });
+        }
     }
 
     #[test]
