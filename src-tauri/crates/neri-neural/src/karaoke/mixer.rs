@@ -120,7 +120,7 @@ impl VocalMixer {
         let reserve = self.stream.timeline.reserve_from(first) as f32 / self.stream.rate() as f32;
         let enough = if self.stream.is_complete() {
             // 歌曲快放完时手上自然越来越少，不算断流
-            self.stream.timeline.reserve_from(first) >= last - first || self.wet.target > 0.0
+            self.stream.timeline.reserve_from(first) >= last - first
         } else if self.wet.target > 0.0 {
             reserve >= LEAVE_RESERVE_SECONDS
         } else {
@@ -131,6 +131,7 @@ impl VocalMixer {
 
     fn mix(&mut self, first: u64, samples: &mut [f32], channels: usize) {
         let timeline = self.stream.timeline.reader();
+        let mono_source = self.stream.is_mono_source();
         for (offset, frame) in samples.chunks_exact_mut(channels).enumerate() {
             let wet = self.wet.next(self.step);
             let vocals = self.vocals.next(self.step);
@@ -143,8 +144,15 @@ impl VocalMixer {
                 .unwrap_or([0.0; 2]);
             let original = dry + (accompaniment - dry) * wet;
             let voiced = (vocals - accompaniment) * wet;
+            let middle = (voice[0] + voice[1]) * 0.5;
             match frame {
-                [mono] => *mono = original * *mono + voiced * (voice[0] + voice[1]) * 0.5,
+                [mono] => *mono = original * *mono + voiced * middle,
+                // 同一份声音铺到了所有声道，环绕声道里也有人声
+                same if mono_source => {
+                    for sample in same {
+                        *sample = original * *sample + voiced * middle;
+                    }
+                }
                 [left, right, others @ ..] => {
                     *left = original * *left + voiced * voice[0];
                     *right = original * *right + voiced * voice[1];
@@ -276,6 +284,38 @@ mod tests {
             let out = play(&mut bench, 0.4, 480);
             assert!(out.iter().all(|value| value.abs() < 1e-6));
         }
+    }
+
+    #[test]
+    fn a_gap_before_the_ending_plays_the_original_instead_of_silence() {
+        let mut bench = bench();
+        bench.karaoke.set_gains(1.0, 0.0);
+        let vocals = vec![0.4; RATE as usize * 2];
+        bench.stream.timeline.publish(0, &vocals, 0, 0);
+        play(&mut bench, 0.4, 480);
+        // 中间跳过了一段，结尾算好了
+        bench.stream.timeline.publish(96_000, &vocals, 0, 480);
+        bench.stream.set_complete(true);
+        for _ in 0..20 {
+            play(&mut bench, 0.4, 480);
+        }
+        let out = play(&mut bench, 0.4, 480);
+        assert!(out.iter().all(|value| (value - 0.4).abs() < 1e-6));
+    }
+
+    #[test]
+    fn mono_songs_lose_their_vocals_on_every_channel() {
+        let karaoke = Karaoke::new_shared();
+        karaoke.pretend_running();
+        karaoke.set_gains(0.0, 1.0);
+        let stream = Arc::new(VocalStream::new(RATE, 6, 1));
+        VocalFeed::new(Arc::clone(&karaoke), Arc::clone(&stream)).engage(0, &[]);
+        stream
+            .timeline
+            .publish(0, &vec![0.3; RATE as usize * 2], 0, 0);
+        let mut samples = [0.5; 6 * 8];
+        VocalMixer::new(karaoke, stream).process(&mut samples, 6);
+        assert!(samples.iter().all(|value| (value - 0.2).abs() < 1e-6));
     }
 
     #[test]

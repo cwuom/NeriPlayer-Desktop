@@ -202,6 +202,20 @@ describe('word alignment store', () => {
     expect(count('forget_lyric_alignment')).toBe(1)
   })
 
+  it('keeps recalibrating when the offset changes meanwhile', async () => {
+    const { lyrics, offsets } = setup()
+    lyrics.sourceLines = native
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].finish({ status: 'nativeTimes' })
+    await flushPromises()
+    store.recalibrate()
+    offsets.user = 500
+    await flushPromises()
+    expect(runs).toHaveLength(3)
+    expect(runs[2].request).toMatchObject({ recalibrate: true, lyricOffsetMs: 750 })
+  })
+
   it('takes the word times off when turned off', async () => {
     const { settings, lyrics } = setup()
     useWordAlignmentStore()

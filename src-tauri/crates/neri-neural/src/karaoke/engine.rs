@@ -99,8 +99,9 @@ impl Lane {
             return None;
         }
         if available == 0 {
+            // 跟不上而跳过了结尾时，手上的人声到不了曲终
             self.done = true;
-            stream.set_complete(true);
+            stream.set_complete(stream.timeline.range().1 >= end);
             return None;
         }
         Some(Window {
@@ -181,6 +182,8 @@ struct Job {
     tuning: Tuning,
     size: WindowSize,
     window: Window,
+    /// 跟不上时还有更轻的模型可换
+    can_go_lighter: bool,
     revision: u64,
 }
 
@@ -280,6 +283,7 @@ impl Engine {
         }
         self.lanes.retain(|lane| lane.stream.strong_count() > 0);
         let (model, path) = setup.model(self.lighter)?;
+        let can_go_lighter = !self.lighter && setup.has_lighter_than(model);
         let tuning = self.tuner.tuning();
         // 最近建立的会话优先：换歌时新歌等着起播，旧歌手上还有几秒现成的
         for stream in streams.iter().rev().filter(|stream| stream.is_engaged()) {
@@ -301,6 +305,7 @@ impl Engine {
                     tuning,
                     size,
                     window,
+                    can_go_lighter,
                     revision: setup.revision,
                 });
             }
@@ -338,7 +343,10 @@ impl Engine {
         crate::priority::prefer_efficiency(job.tuning.background);
         self.load(job)?;
         let started = Instant::now();
-        self.fill_window(job);
+        if !self.fill_window(job) {
+            // 载入模型期间播放越过了窗口开头，重新挑一个
+            return Ok(());
+        }
         let Some(loaded) = self.loaded.as_mut() else {
             return Err("the model was not loaded".into());
         };
@@ -393,16 +401,22 @@ impl Engine {
         Ok(())
     }
 
-    fn fill_window(&mut self, job: &Job) {
+    /// 返回 false 表示窗口开头的声音已经丢掉了
+    fn fill_window(&mut self, job: &Job) -> bool {
         let ratio = job.layout.ratio;
         self.window.resize(job.size.window * 2, 0.0);
         if ratio == 1 {
-            job.stream.copy_window(job.window.from, &mut self.window);
-            return;
+            return job
+                .stream
+                .copy_window(job.window.from, &mut self.window)
+                .is_some();
         }
         self.source.resize(self.window.len() * ratio, 0.0);
-        job.stream.copy_window(job.window.from, &mut self.source);
-        Decimator::new(ratio).process(&self.source, &mut self.window);
+        let copied = job.stream.copy_window(job.window.from, &mut self.source);
+        if copied.is_some() {
+            Decimator::new(ratio).process(&self.source, &mut self.window);
+        }
+        copied.is_some()
     }
 
     fn measure(&mut self, job: &Job, elapsed: Duration) {
@@ -428,7 +442,7 @@ impl Engine {
                 "separation runs at {speed:.1}x, switching to {:?}",
                 self.tuner.tuning()
             ),
-            Verdict::TooSlow if !self.lighter => {
+            Verdict::TooSlow if job.can_go_lighter => {
                 log::info!(target: "karaoke", "separation runs at {speed:.1}x, using a lighter model");
                 self.lighter = true;
                 self.tuner = Tuner::new(super::PerformanceMode::Auto, self.cores);
@@ -527,6 +541,48 @@ mod tests {
             350,
             "还赶得上就不动"
         );
+    }
+
+    #[test]
+    fn skipping_the_ending_is_not_reported_as_finished() {
+        let (stream, feed, mut lane) = lane_for(48_000);
+        feed.push(&[0.1; 150 * 2]);
+        let window = lane.plan(&stream, SIZE, 0).unwrap();
+        let mut vocals = vec![0.1; SIZE.window * 2];
+        lane.accept(&stream, window, SIZE.step, &mut vocals, &mut Vec::new());
+        feed.finish();
+        // 剩下的 70 帧来不及算了
+        stream.set_played(60);
+        assert_eq!(lane.plan(&stream, SIZE, 100), None);
+        assert!(!stream.is_complete());
+        assert_eq!(lane.plan(&stream, SIZE, 0), None, "不会再回头");
+    }
+
+    #[test]
+    fn a_window_played_while_the_model_loaded_is_dropped() {
+        let (stream, feed, mut lane) = lane_for(48_000);
+        feed.push(&[0.1; 300 * 2]);
+        let window = lane.plan(&stream, SIZE, 0).unwrap();
+        let mut engine = Engine::new(Karaoke::new_shared());
+        let job = Job {
+            stream: Arc::clone(&stream),
+            layout: lane.layout,
+            model: crate::assets::vocal_model(VocalTier::Standard),
+            path: PathBuf::new(),
+            tuning: engine.tuner.tuning(),
+            size: SIZE,
+            window,
+            can_go_lighter: false,
+            revision: 0,
+        };
+        assert!(engine.fill_window(&job));
+        let mut taken = Vec::new();
+        feed.take(&mut taken, 100);
+        stream.set_played(50);
+        feed.take(&mut taken, 100);
+        assert!(!engine.fill_window(&job));
+        // 下一次从还没播的地方重新开始
+        assert_eq!(lane.plan(&stream, SIZE, 20).unwrap().from, 70);
     }
 
     #[test]

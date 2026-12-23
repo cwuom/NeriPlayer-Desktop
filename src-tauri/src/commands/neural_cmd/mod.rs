@@ -263,18 +263,24 @@ pub async fn import_neural_models(
     paths: Vec<PathBuf>,
     app: AppHandle,
     state: State<'_, AppState>,
+    neural: State<'_, NeuralState>,
 ) -> AppResult<InstallOutcome> {
+    // 正在下载的那一组也在写同名的临时文件，不能同时导入
+    let slots: Vec<_> = ModelPackage::ALL
+        .into_iter()
+        .filter_map(|package| neural.begin_install(package))
+        .collect();
+    let known: Vec<ModelFile> = slots
+        .iter()
+        .flat_map(|slot| slot.package.files().iter().copied())
+        .collect();
     let directory = model_directory(&app)?;
     let target = directory.clone();
-    let result = blocking(move || {
-        let known: Vec<ModelFile> = ModelPackage::ALL
-            .into_iter()
-            .flat_map(|package| package.files().iter().copied())
-            .collect();
-        assets::import(&paths, &known, &target).map(|_| ())
-    })
-    .await?;
+    let result = blocking(move || assets::import(&paths, &known, &target).map(|_| ())).await?;
     refresh_vocal_models(&state, directory).await?;
+    if result == Err(InstallFailure::Unrecognized) && slots.len() < ModelPackage::ALL.len() {
+        return Ok(InstallOutcome::Busy);
+    }
     Ok(result.into())
 }
 

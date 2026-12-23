@@ -31,6 +31,8 @@ const MAX_LINES: usize = 2_000;
 #[derive(Default)]
 struct AlignmentRun {
     cancelled: Arc<AtomicBool>,
+    /// 用户中途调了偏移，按旧偏移算的结果不能存
+    outdated: AtomicBool,
     stopped: Notify,
 }
 
@@ -43,7 +45,7 @@ impl AlignmentRun {
 
 #[derive(Default)]
 pub(super) struct AlignmentState {
-    current: Mutex<Option<Arc<AlignmentRun>>>,
+    current: Arc<Mutex<Option<Arc<AlignmentRun>>>>,
     recalibrated: OnceLock<Arc<RecalibratedLyrics>>,
 }
 
@@ -60,6 +62,33 @@ impl AlignmentState {
     pub(super) fn stop(&self) {
         if let Some(run) = self.current.lock().take() {
             run.stop();
+        }
+    }
+
+    /// 这一次还作数时执行 `save`。停下、换新的一次、偏移作废都要拿同一把锁，
+    /// 所以它们返回以后不会再有旧结果写进来
+    async fn save_if_current(
+        &self,
+        run: &Arc<AlignmentRun>,
+        save: impl FnOnce() + Send + 'static,
+    ) -> AppResult<()> {
+        let (current, run) = (Arc::clone(&self.current), Arc::clone(run));
+        blocking(move || {
+            let current = current.lock();
+            let is_current = current
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &run));
+            if is_current && !run.outdated.load(Ordering::Acquire) {
+                save();
+            }
+        })
+        .await
+    }
+
+    /// 正在算的结果不要再存
+    fn outdate(&self) {
+        if let Some(run) = self.current.lock().as_ref() {
+            run.outdated.store(true, Ordering::Release);
         }
     }
 
@@ -83,11 +112,16 @@ fn alignment_store(app: &AppHandle) -> AppResult<AlignmentStore> {
     Ok(AlignmentStore::new(directory.join(ALIGNMENT_CACHE_DIR)))
 }
 
-/// 同一段录音得到同样的值；本地文件改过内容就算另一段
+/// 同一段录音得到同样的值；本地文件改过内容就算另一段。
+/// 在线歌曲第一次边下边播，以后放缓存好的文件，两种情况要对得上
 fn recording_key(audio: &CurrentAudio) -> String {
-    match audio {
-        CurrentAudio::Entry(entry) => format!("cache:{entry}"),
-        CurrentAudio::File(path) => format!("file:{}:{}", path.display(), file_stamp(path)),
+    let path = match audio {
+        CurrentAudio::Entry(entry) => return format!("cache:{entry}"),
+        CurrentAudio::File(path) => path,
+    };
+    match neri_playback::remote::published_entry_id(path) {
+        Some(entry) => format!("cache:{entry}"),
+        None => format!("file:{}:{}", path.display(), file_stamp(path)),
     }
 }
 
@@ -243,12 +277,26 @@ pub async fn align_lyrics(
                 lyric_offset_ms: request.lyric_offset_ms,
             };
             let (store, lines, saved) = (Arc::clone(&store), Arc::clone(&lines), stored.clone());
-            blocking(move || store.write(&key, &lines, &saved)).await?;
+            neural
+                .alignment
+                .save_if_current(&run, move || store.write(&key, &lines, &saved))
+                .await?;
             stored
         }
     };
     if native && request.recalibrate {
-        remember(recalibrated, &lines, true).await?;
+        let lines = Arc::clone(&lines);
+        neural
+            .alignment
+            .save_if_current(&run, move || {
+                if let Err(error) = recalibrated.set(&lines, true) {
+                    log::warn!(target: "lyric-align", "recalibration was not remembered: {error}");
+                }
+            })
+            .await?;
+    }
+    if run.cancelled.load(Ordering::Acquire) {
+        return Ok(AlignOutcome::Stopped);
     }
     Ok(aligned(&stored, &lines))
 }
@@ -297,17 +345,6 @@ async fn listen_to(
     Ok(result)
 }
 
-async fn remember(
-    recalibrated: Arc<RecalibratedLyrics>,
-    lines: &Arc<Vec<LyricLine>>,
-    enabled: bool,
-) -> AppResult<()> {
-    let lines = Arc::clone(lines);
-    blocking(move || recalibrated.set(&lines, enabled))
-        .await?
-        .map_err(|error| AppError::Other(error.to_string()))
-}
-
 /// 换歌、换歌词、关掉页面或关掉功能时调用
 #[tauri::command]
 pub fn stop_lyric_alignment(neural: State<'_, NeuralState>) {
@@ -322,12 +359,10 @@ pub async fn restore_lyric_times(
     neural: State<'_, NeuralState>,
 ) -> AppResult<()> {
     neural.alignment.stop();
-    remember(
-        neural.alignment.recalibrated(&app)?,
-        &Arc::new(lines),
-        false,
-    )
-    .await
+    let recalibrated = neural.alignment.recalibrated(&app)?;
+    blocking(move || recalibrated.set(&lines, false))
+        .await?
+        .map_err(|error| AppError::Other(error.to_string()))
 }
 
 /// 显示原来的歌词时用户调了偏移，存下的结果是按旧偏移换上的，不能再用
@@ -337,7 +372,9 @@ pub async fn forget_lyric_alignment(
     generation: u64,
     app: AppHandle,
     state: State<'_, AppState>,
+    neural: State<'_, NeuralState>,
 ) -> AppResult<()> {
+    neural.alignment.outdate();
     let Some(current) = playing(&state)
         .await?
         .filter(|current| current.generation == generation)
@@ -370,6 +407,45 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), run.stopped.notified())
             .await
             .expect("the stop was remembered");
+    }
+
+    #[tokio::test]
+    async fn only_the_current_run_may_save_its_result() {
+        let state = AlignmentState::default();
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let save = |name: &'static str| {
+            let saved = Arc::clone(&saved);
+            move || saved.lock().push(name)
+        };
+        let first = state.begin();
+        state.save_if_current(&first, save("first")).await.unwrap();
+        let second = state.begin();
+        state
+            .save_if_current(&first, save("replaced"))
+            .await
+            .unwrap();
+        state.outdate();
+        state
+            .save_if_current(&second, save("outdated"))
+            .await
+            .unwrap();
+        let third = state.begin();
+        state.stop();
+        state
+            .save_if_current(&third, save("stopped"))
+            .await
+            .unwrap();
+        assert_eq!(*saved.lock(), ["first"]);
+    }
+
+    #[test]
+    fn a_streamed_song_and_its_cached_file_are_the_same_recording() {
+        let (entry, content) = ("ab".repeat(32), "cd".repeat(32));
+        let cached = std::path::PathBuf::from(format!("/cache/ab/{entry}.Xy12.{content}.audio"));
+        assert_eq!(
+            recording_key(&CurrentAudio::File(cached)),
+            recording_key(&CurrentAudio::Entry(entry))
+        );
     }
 
     #[test]

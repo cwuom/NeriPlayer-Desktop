@@ -431,6 +431,18 @@ pub fn published_audio(root: &Path, entry_id: &str) -> Option<PathBuf> {
     RemoteAudioCache::for_entry(root.to_path_buf(), entry_id.to_string(), 0).published_entry()
 }
 
+/// [`published_audio`] 的反向：路径是已发布的缓存音频时，返回它的条目标识
+pub fn published_entry_id(path: &Path) -> Option<&str> {
+    let is_digest =
+        |part: &str| part.len() == 64 && part.bytes().all(|value| value.is_ascii_hexdigit());
+    let mut parts = path.file_name()?.to_str()?.split('.');
+    let entry = parts.next()?;
+    (is_digest(entry)
+        && parts.next_back() == Some("audio")
+        && parts.next_back().is_some_and(is_digest))
+    .then_some(entry)
+}
+
 fn create_cache_staging(directory: &Path, digest: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
     let staging_file = tempfile::Builder::new()

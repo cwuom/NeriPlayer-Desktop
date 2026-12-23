@@ -33,6 +33,7 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   const state = shallowRef<WordAlignmentState>(IDLE)
   let run = 0
   let running = false
+  let recalibrating = false
   let startTimer: ReturnType<typeof setTimeout> | null = null
 
   const enabled = computed(() => settings.lyricWordAlignmentEnabled && models.isInstalled('lyricAlignment'))
@@ -95,6 +96,7 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     cancel(true)
     const request = run
     running = true
+    recalibrating = recalibrate
     try {
       const outcome = await alignLyrics({
         lines: source,
@@ -141,9 +143,11 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   }, ([id, offset], [previousId, previousOffset]) => {
     const source = lyrics.sourceLines
     if (!id || id !== previousId || offset === previousOffset || !source.length || state.value.kind === 'aligned') return
+    // 正在算的那一次用的是旧偏移，即使等的时候刚好算完也要重来
+    const restart = running
     void forgetLyricAlignment(source, player.loadedPlaybackGeneration())
       .catch(warn('stored alignment not dropped'))
-      .then(() => { if (running && target.value === source) void start(source, false) })
+      .then(() => { if ((restart || running) && target.value === source) void start(source, recalibrating) })
   })
 
   return { state, enabled, hasLyrics, recalibrate, restore }

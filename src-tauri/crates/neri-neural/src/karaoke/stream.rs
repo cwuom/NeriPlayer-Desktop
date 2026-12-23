@@ -1,7 +1,7 @@
 //! 一个播放会话交给人声分离的声音，以及分离好的人声
 //!
 //! 解码线程经 [`VocalFeed`] 送声音，推理线程取窗口、写时间线，输出回调经 `VocalMixer` 混音。
-//! 只有解码线程与推理线程会碰 `input` 这把锁。
+//! `input` 这把锁只有解码的两个线程（提前解码、送进输出缓冲）与推理线程会碰，输出回调不碰。
 
 use super::timeline::Timeline;
 use super::Karaoke;
@@ -53,6 +53,8 @@ pub struct VocalStream {
     rate: u32,
     channels: usize,
     layout: Option<RateLayout>,
+    /// 单声道的歌：输出的每个声道都是同一份声音
+    mono_source: bool,
     input: Mutex<Input>,
     pub(super) timeline: Timeline,
     /// 输出回调已经取走的帧数
@@ -62,7 +64,7 @@ pub struct VocalStream {
     engaged: AtomicBool,
     /// 推理线程在等输入到达的帧号
     needed: AtomicU64,
-    /// 后面不会再有人声了：歌曲已经算到结尾
+    /// 人声一直算到了歌曲结尾
     complete: AtomicBool,
 }
 
@@ -74,6 +76,7 @@ impl VocalStream {
             rate,
             channels: channels.max(1),
             layout,
+            mono_source: source_channels == 1,
             input: Mutex::new(Input {
                 samples: VecDeque::new(),
                 start: 0,
@@ -91,6 +94,10 @@ impl VocalStream {
 
     pub(super) fn layout(&self) -> Option<RateLayout> {
         self.layout
+    }
+
+    pub(super) fn is_mono_source(&self) -> bool {
+        self.mono_source
     }
 
     pub(super) fn rate(&self) -> u32 {
@@ -141,17 +148,13 @@ impl VocalStream {
         (input.start, end, input.ended)
     }
 
-    /// 从 `from` 起取一个窗口的立体声填满 `out`，缺的部分是静音；返回有声音的帧数
-    pub(super) fn copy_window(&self, from: u64, out: &mut [f32]) -> usize {
+    /// 从 `from` 起取一个窗口的立体声填满 `out`，后面不够的部分是静音；返回有声音的帧数。
+    /// 开头已经播过、丢掉了的返回 None
+    pub(super) fn copy_window(&self, from: u64, out: &mut [f32]) -> Option<usize> {
         out.fill(0.0);
         let input = self.input();
         let available = input.samples.len() / self.channels;
-        let Some(skip) = from
-            .checked_sub(input.start)
-            .and_then(|skip| usize::try_from(skip).ok())
-        else {
-            return 0;
-        };
+        let skip = usize::try_from(from.checked_sub(input.start)?).ok()?;
         let frames = available.saturating_sub(skip).min(out.len() / 2);
         let from_sample = skip.min(available) * self.channels;
         let mut source = input
@@ -169,7 +172,7 @@ impl VocalStream {
                 source.next();
             }
         }
-        frames
+        Some(frames)
     }
 }
 
@@ -177,7 +180,8 @@ pub(super) fn frames_in(duration: Duration, rate: u32) -> usize {
     (duration.as_secs_f64() * f64::from(rate)) as usize
 }
 
-/// 解码线程这一端：需要人声时，解码出来的声音先排在这里，一份给推理线程，一份按顺序交给输出缓冲
+/// 解码线程这一端：需要人声时，解码出来的声音先排在这里，一份给推理线程，一份按顺序交给输出缓冲。
+/// 同一个会话可以有两个：一个只管往里送，另一个只管接管、取出和放开
 pub struct VocalFeed {
     karaoke: Arc<Karaoke>,
     stream: Arc<VocalStream>,
@@ -280,6 +284,11 @@ impl VocalFeed {
         count
     }
 
+    /// 提前解码不了，这次就不分离了
+    pub fn give_up(&self) {
+        self.karaoke.give_up();
+    }
+
     /// 还没交给输出缓冲的帧数
     pub fn queued_frames(&self) -> usize {
         let input = self.stream.input();
@@ -358,11 +367,11 @@ mod tests {
         assert_eq!(out, [4.0, -4.0]);
         assert_eq!(feed.stream.input_range(), (9, 12, false));
         let mut window = [0.5; 8];
-        assert_eq!(feed.stream.copy_window(10, &mut window), 2);
+        assert_eq!(feed.stream.copy_window(10, &mut window), Some(2));
         assert_eq!(window, [3.0, -3.0, 4.0, -4.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(
             feed.stream.copy_window(3, &mut window),
-            0,
+            None,
             "已经丢掉的取不到"
         );
     }
@@ -372,11 +381,11 @@ mod tests {
         let mut mono = feed(1);
         mono.engage(2, &[0.25, 0.5]);
         let mut window = [0.0; 4];
-        assert_eq!(mono.stream.copy_window(0, &mut window), 2);
+        assert_eq!(mono.stream.copy_window(0, &mut window), Some(2));
         assert_eq!(window, [0.25, 0.25, 0.5, 0.5]);
         let mut wide = feed(4);
         wide.engage(1, &[0.1, 0.2, 9.0, 9.0]);
-        assert_eq!(wide.stream.copy_window(0, &mut window), 1);
+        assert_eq!(wide.stream.copy_window(0, &mut window), Some(1));
         assert_eq!(window, [0.1, 0.2, 0.0, 0.0]);
     }
 

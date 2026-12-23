@@ -1,6 +1,6 @@
 //! 卡拉 OK：播放时把人声从歌曲里分离出来，人声和伴奏分别调响度
 //!
-//! 三个线程各管一段：解码线程经 [`VocalFeed`] 提前送入声音，推理线程算出人声，
+//! 几个线程各管一段：解码线程经 [`VocalFeed`] 提前送入声音，推理线程算出人声，
 //! 输出回调经 [`VocalMixer`] 按当前响度重新混合。混音放在最后一步，拖动响度立刻听得到，
 //! 不用等几秒的输出缓冲放完；人声没算好时放原声，不会断。
 
@@ -107,6 +107,12 @@ impl Setup {
             .or_else(|| find(self.tier))
             .or_else(|| self.installed.first())?;
         Some((vocal_model(*tier), path))
+    }
+
+    /// 装着比 `model` 更轻的模型
+    fn has_lighter_than(&self, model: &VocalModel) -> bool {
+        self.model(true)
+            .is_some_and(|(lighter, _)| lighter.memory_mb < model.memory_mb)
     }
 }
 
@@ -349,6 +355,11 @@ impl Karaoke {
         }
     }
 
+    /// 没法继续工作，回到原声；改动设置后再试
+    fn give_up(&self) {
+        self.fail(&mut self.lock(), Blocked::LoadFailed);
+    }
+
     fn block(&self, reason: Blocked, revision: u64) {
         let mut state = self.lock();
         // 失败的是改设置之前的那次，新的设置还没试过
@@ -400,6 +411,21 @@ mod tests {
         assert_eq!(karaoke.gains(), (MAX_GAIN, 0.0));
         karaoke.set_gains(f32::NAN, 0.5);
         assert_eq!(karaoke.gains(), (MAX_GAIN, 0.5));
+    }
+
+    #[test]
+    fn a_lighter_model_exists_only_when_it_is_installed() {
+        let setup = |tiers: &[VocalTier]| Setup {
+            revision: 0,
+            tier: VocalTier::Ultra,
+            mode: PerformanceMode::Auto,
+            installed: tiers.iter().map(|tier| (*tier, PathBuf::new())).collect(),
+        };
+        let [standard, ultra] = [VocalTier::Standard, VocalTier::Ultra].map(vocal_model);
+        let both = setup(&[VocalTier::Standard, VocalTier::Ultra]);
+        assert!(both.has_lighter_than(ultra));
+        assert!(!both.has_lighter_than(standard));
+        assert!(!setup(&[VocalTier::Ultra]).has_lighter_than(ultra));
     }
 
     #[test]

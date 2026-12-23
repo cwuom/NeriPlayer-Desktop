@@ -94,6 +94,28 @@ describe('karaoke store', () => {
     release()
   })
 
+  it('switching quickly ends with the last choice even when the backend is slow', async () => {
+    const store = useKaraokeStore()
+    await flushPromises()
+    const answers: (() => void)[] = []
+    mocks.invoke.mockImplementation((command: string) => command === 'configure_karaoke'
+      ? new Promise((resolve, reject) => {
+        answers.push(() => answers.length === 1 ? reject(new Error('busy')) : resolve({ ...backend, phase: 'off' }))
+      })
+      : Promise.resolve(undefined))
+    for (const on of [true, false, true, false]) {
+      store.setEnabled(on)
+      await flushPromises()
+    }
+    expect(calls('configure_karaoke')).toHaveLength(1)
+    answers[0]()
+    await flushPromises()
+    answers[1]()
+    await flushPromises()
+    expect(calls('configure_karaoke').map(({ options }) => options.enabled)).toEqual([true, false])
+    expect(store.status?.phase).toBe('off')
+  })
+
   it('shows as on again after the page is rebuilt, unless the user was faster', async () => {
     backend = { ...backend, phase: 'active' }
     const store = useKaraokeStore()

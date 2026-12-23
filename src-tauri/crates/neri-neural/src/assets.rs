@@ -38,6 +38,12 @@ impl ModelFile {
         std::fs::metadata(self.path_in(directory))
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == self.size)
     }
+
+    /// 连内容一起核对：文件后来损坏时，重新安装要能换掉它
+    fn is_intact(&self, directory: &Path) -> bool {
+        self.is_installed(directory)
+            && hash_file(&self.path_in(directory)).is_ok_and(|digest| digest == self.sha256)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -163,7 +169,7 @@ pub async fn download(
     std::fs::create_dir_all(directory)?;
     let missing: Vec<_> = files
         .iter()
-        .filter(|file| !file.is_installed(directory))
+        .filter(|file| !file.is_intact(directory))
         .collect();
     let total = missing.iter().map(|file| file.size).sum();
     let mut done = 0;
@@ -326,7 +332,7 @@ pub fn import(
         let Some(file) = candidates.into_iter().find(|file| file.sha256 == digest) else {
             continue;
         };
-        if !file.is_installed(directory) {
+        if !file.is_intact(directory) {
             let partial = partial_path(file, directory);
             let mut copy = Partial::create(&partial)?;
             let mut input = File::open(source)?;
@@ -420,6 +426,19 @@ mod tests {
         assert!(!partial.exists() && !HELLO.is_installed(directory.path()));
         std::fs::write(&partial, b"longer than expected").unwrap();
         assert_eq!(Partial::resume(&partial, HELLO.size).unwrap().len, 0);
+    }
+
+    #[test]
+    fn importing_again_replaces_a_damaged_model_of_the_same_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let picked = directory.path().join("picked.bin");
+        std::fs::write(&picked, b"hello").unwrap();
+        let target = directory.path().join("models");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(HELLO.path_in(&target), b"jello").unwrap();
+        assert!(HELLO.is_installed(&target) && !HELLO.is_intact(&target));
+        assert_eq!(import(&[picked], &[HELLO], &target), Ok(1));
+        assert!(HELLO.is_intact(&target));
     }
 
     #[test]

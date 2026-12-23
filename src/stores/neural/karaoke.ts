@@ -33,38 +33,34 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     return (error: unknown) => log.warn(`${what}:`, summarizeLogError(error))
   }
 
-  let configuring = 0
-  async function configure() {
-    const request = ++configuring
-    const { tier, mode } = settings.karaoke
-    const next = await configureKaraoke({ enabled: separating.value, tier, mode })
-    if (request === configuring) status.value = next
-  }
-
-  // 拖动滑块一秒几十次：上一次还没返回时只记住最新的
-  let sending = false
-  let pending = false
-  async function sendLevels() {
-    pending = true
-    if (sending) return
-    sending = true
-    try {
+  /** 上一次还没返回时只记下还要再来一次，结束后按最新的设置补上：不会乱序，拖动滑块时也不会堆积 */
+  function latestOnly(what: string, send: (outdated: () => boolean) => Promise<void>) {
+    let sending = false
+    let pending = false
+    return async () => {
+      pending = true
+      if (sending) return
+      sending = true
       while (pending) {
         pending = false
-        await setKaraokeLevels(settings.karaoke)
+        await send(() => pending).catch(report(what))
       }
-    } catch (error) {
-      report('levels not applied')(error)
-    } finally {
       sending = false
     }
   }
+
+  const configure = latestOnly('not configured', async (outdated) => {
+    const { tier, mode } = settings.karaoke
+    const next = await configureKaraoke({ enabled: separating.value, tier, mode })
+    if (!outdated()) status.value = next
+  })
+  const sendLevels = latestOnly('levels not applied', () => setKaraokeLevels(settings.karaoke))
 
   watch(() => [settings.karaoke.vocalLevel, settings.karaoke.accompanimentLevel] as const, () => {
     if (enabled.value) void sendLevels()
   })
   watch(() => [separating.value, settings.karaoke.tier, settings.karaoke.mode] as const, ([active], [wasActive]) => {
-    if (active || wasActive) void configure().catch(report('not configured'))
+    if (active || wasActive) void configure()
   })
 
   function setEnabled(next: boolean) {

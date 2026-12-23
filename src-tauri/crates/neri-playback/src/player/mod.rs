@@ -466,6 +466,23 @@ impl PlaybackShared {
         }
     }
 
+    /// 等一会儿，`stop` 立起来就马上返回；叫停的一方随后要调用 [`Self::wake_waiters`]
+    fn rest_unless(&self, stop: &AtomicBool, limit: Duration) {
+        match self.wake_lock.lock() {
+            Ok(guard) if !stop.load(Ordering::Acquire) => {
+                let _ = self.wake.wait_timeout(guard, limit);
+            }
+            Ok(_) => {}
+            Err(_) => thread::sleep(DECODE_IDLE_SLEEP),
+        }
+    }
+
+    /// 拿到锁再叫醒：对方要么还没查标志，要么已经睡着，不会错过
+    fn wake_waiters(&self) {
+        drop(self.wake_lock.lock());
+        self.wake.notify_all();
+    }
+
     fn update_buffering_state(&self) {
         if !self.buffering.load(Ordering::Acquire) {
             return;
