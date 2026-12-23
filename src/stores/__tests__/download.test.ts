@@ -572,9 +572,11 @@ describe('download store', () => {
       ['another format', '/dl/netease_1.mp3', [['netease:1', OLD]]],
     ])('releases the old file only for the swap and resumes from the new one with %s', async (_name, path, removed) => {
       const store = await redownload()
+      // 清单刷新失败也不能再去开已经换掉的旧文件
+      router.set('validate_downloads', () => { throw new Error('database is locked') })
       emit('netease:1', 'processing')
       expect(mocks.releasedFiles).toEqual([])
-      const swapped = deferred<boolean>()
+      const swapped = deferred<string>()
       router.on('replace_download', () => swapped.promise)
       let resumedFrom: string | undefined
       mocks.onResume = () => { resumedFrom = store.getDownloadedTrack('netease:1')?.filePath }
@@ -584,18 +586,21 @@ describe('download store', () => {
       expect(mocks.releasedFiles).toEqual([OLD])
       expect(resumedFrom).toBeUndefined()
 
-      manifest = [{ ...manifestRow('netease:1', path), file_size: 2048 }]
-      swapped.resolve(true)
-      emit('netease:1', 'complete')
+      swapped.resolve(path)
       await flushPromises()
       expect(resumedFrom).toBe(path)
       expect(mocks.removedFiles).toEqual(removed)
+
+      manifest = [{ ...manifestRow('netease:1', path), file_size: 2048 }]
+      router.set('validate_downloads', () => ({ tracks: manifest }))
+      emit('netease:1', 'complete')
+      await flushPromises()
       expect(store.getDownloadedTrack('netease:1')?.fileSize).toBe(2048)
     })
 
     it('goes back to the old file when it could not be replaced', async () => {
       const store = await redownload()
-      router.on('replace_download', () => false)
+      router.on('replace_download', () => null)
       emit('netease:1', 'replacing')
       emit('netease:1', 'error', { message: 'in use' })
       await flushPromises()
@@ -607,7 +612,7 @@ describe('download store', () => {
 
     it('answers the backend once even when the old file cannot be released', async () => {
       await redownload()
-      router.on('replace_download', () => true)
+      router.on('replace_download', () => OLD)
       mocks.releaseError = new Error('release failed')
       emit('netease:1', 'replacing')
       await flushPromises()
@@ -641,6 +646,27 @@ describe('download store', () => {
 
       expect(store.isDownloaded('netease:1')).toBe(true)
       expect(router.callsOf('validate_downloads')).toHaveLength(2)
+    })
+
+    // 回归：重新下载期间删除，下完之后又冒出来
+    it('stops the redownload of a track that is being deleted', async () => {
+      manifest = [manifestRow('netease:1')]
+      router.on('delete_download', () => { manifest = [] })
+      router.on('cancel_download', () => true)
+      const store = useDownloadStore()
+      await store.loadDownloads()
+      await store.redownloadTrack(track('netease:1'))
+      await flushPromises()
+      emit('netease:1', 'start')
+
+      await store.deleteDownload('netease:1')
+      emit('netease:1', 'cancelled')
+      await flushPromises()
+
+      expect(router.calls.map(call => call.command).filter(command => /cancel|delete/.test(command)))
+        .toEqual(['cancel_download', 'delete_download'])
+      expect(status(store, 'netease:1')).toBe('cancelled')
+      expect(store.isDownloaded('netease:1')).toBe(false)
     })
 
     it('confirms a successful delete', async () => {
@@ -696,6 +722,17 @@ describe('download store', () => {
       await flushPromises()
 
       expect(router.callsOf('download_track').map(call => call.args)).toMatchObject([{ trackId: 'netease:1', replaceExisting: true }])
+      expect(router.callsOf('download_track')[0].args).not.toHaveProperty('replacesDownloadedAt')
+    })
+
+    it('does not repeat a redownload that had already replaced the old file', async () => {
+      storage.setItem(PENDING_KEY, JSON.stringify([{ ...track('netease:1'), replacesDownloadedAt: 1 }]))
+      manifest = [{ ...manifestRow('netease:1'), downloaded_at: 2 }]
+      const store = useDownloadStore()
+
+      expect(await store.resumePendingDownloads()).toBe(0)
+      expect(downloadCalls()).toEqual([])
+      expect(storage.getItem(PENDING_KEY)).toBeNull()
     })
 
     it('ignores a corrupt pending list', async () => {

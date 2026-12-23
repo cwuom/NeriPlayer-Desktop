@@ -14,8 +14,8 @@ use tokio::sync::oneshot;
 /// 文件没被占用就能成功，被占用则换不掉，旧文件不变
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// 换完后回给界面的结果，丢弃它就是没换成
-pub(super) type Released = oneshot::Sender<bool>;
+/// 换完后把新文件的位置回给界面，丢弃它就是没换成
+pub(super) type Released = oneshot::Sender<String>;
 
 static WAITING: Mutex<Option<HashMap<String, oneshot::Sender<Released>>>> = Mutex::new(None);
 
@@ -50,21 +50,21 @@ async fn wait_within(
     tokio::time::timeout(timeout, receiver).await.ok()?.ok()
 }
 
-/// 界面已经放开旧文件，可以换了；等换完才返回，返回是否换成。失败原因走下载进度事件
+/// 界面已经放开旧文件，可以换了；等换完才返回新文件的位置，没换成返回空。失败原因走下载进度事件
 #[tauri::command]
-pub async fn replace_download(track_id: String) -> AppResult<bool> {
+pub async fn replace_download(track_id: String) -> AppResult<Option<String>> {
     let waiting = WAITING
         .lock()
         .as_mut()
         .and_then(|waiting| waiting.remove(&track_id));
     let Some(waiting) = waiting else {
-        return Ok(false);
+        return Ok(None);
     };
     let (released, replaced) = oneshot::channel();
     if waiting.send(released).is_err() {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(replaced.await.unwrap_or(false))
+    Ok(replaced.await.ok())
 }
 
 #[cfg(test)]
@@ -85,11 +85,12 @@ mod tests {
                 .unwrap();
                 tokio::task::yield_now().await;
                 swapped.store(true, std::sync::atomic::Ordering::Release);
-                released.send(true).unwrap();
+                released.send("/dl/Song.flac".into()).unwrap();
             })
         };
         ready.await.unwrap();
-        assert!(replace_download("handover:done".into()).await.unwrap());
+        let path = replace_download("handover:done".into()).await.unwrap();
+        assert_eq!(path.as_deref(), Some("/dl/Song.flac"));
         assert!(swapped.load(std::sync::atomic::Ordering::Acquire));
         swap.await.unwrap();
     }
@@ -105,7 +106,8 @@ mod tests {
             drop(released);
         });
         ready.await.unwrap();
-        assert!(!replace_download("handover:failed".into()).await.unwrap());
+        let path = replace_download("handover:failed".into()).await.unwrap();
+        assert_eq!(path, None);
         swap.await.unwrap();
     }
 
@@ -114,7 +116,8 @@ mod tests {
     async fn a_silent_page_does_not_hold_the_download_and_a_late_answer_is_ignored() {
         let released = wait_within("handover:silent", Duration::from_millis(10), || {}).await;
         assert!(released.is_none());
-        assert!(!replace_download("handover:silent".into()).await.unwrap());
+        let path = replace_download("handover:silent".into()).await.unwrap();
+        assert_eq!(path, None);
     }
 
     #[tokio::test]
@@ -123,6 +126,7 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(10), waiting)
             .await
             .is_err());
-        assert!(!replace_download("handover:cancelled".into()).await.unwrap());
+        let path = replace_download("handover:cancelled".into()).await.unwrap();
+        assert_eq!(path, None);
     }
 }

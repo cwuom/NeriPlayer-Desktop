@@ -259,7 +259,8 @@ check live performances, covers, and edited versions manually.
 - A redownload prepares the audio, tags, lyrics, and artwork in `.tmp` inside the download folder, then replaces
   the old download in one step, so the disk needs room for both copies. If the old file is playing, playback pauses
   briefly and continues from the same position. If another program holds the old file and it cannot be replaced,
-  the task fails and the old download is kept.
+  the task fails and the old download is kept. If the app is interrupted during the replacement, the old download is
+  restored at the next launch. Deleting a track that is being redownloaded cancels the redownload first.
 - A file already in `Lyrics/` or `Covers/` that no download wrote is kept; the downloaded lyrics still go into the
   metadata and tags. Deleting or redownloading only touches lyrics and artwork known to come from that download.
   Lyrics you edited, and `Title.lrc` or `Title.jpg` that older versions left beside the audio, stay in place;

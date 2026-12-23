@@ -1041,6 +1041,10 @@ async fn perform_download(
     std::fs::create_dir_all(dir.join(".tmp"))?;
     // 每次下载开始顺带清扫目标目录的崩溃遗留 .part 和 .reserve: validate 的 sweep
     // 集合拿不到前端配置的自定义目录, 自定义目录首次下载即崩溃会残留标记（DL-9）
+    {
+        let _manifest_guard = manifest_lock();
+        publish::recover_interrupted(&dir, &read_manifest(&app)?);
+    }
     let swept = sweep_stale_download_markers(std::iter::once(dir.clone()));
     if swept > 0 {
         log::info!(target: "download", "swept {} stale download markers in target dir", swept);
@@ -1419,7 +1423,7 @@ async fn perform_download(
         )
     })?;
     if let Some(released) = released {
-        let _ = released.send(true);
+        let _ = released.send(track.file_path.clone());
     }
     let file_size = track.file_size;
 

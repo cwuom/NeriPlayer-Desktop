@@ -8,7 +8,7 @@ use neri_common::error::AppResult;
 use neri_library::downloads::{has_download_size_mismatch, DownloadedTrack};
 use tauri::AppHandle;
 
-use super::publish::STAGING_PREFIX;
+use super::publish::{recover_interrupted, STAGING_PREFIX};
 use super::sidecars::remove_download_sidecars;
 use super::{
     default_downloads_dir, manifest_lock, read_manifest, write_manifest, DownloadManifestValidation,
@@ -101,6 +101,12 @@ pub(super) fn validate_manifest_files(app: &AppHandle) -> AppResult<DownloadMani
         .collect();
     if let Ok(default_dir) = default_downloads_dir(app) {
         sweep_dirs.push(default_dir);
+    }
+    sweep_dirs.sort();
+    sweep_dirs.dedup();
+    // 要赶在检查文件之前：旧文件可能正躺在备份里，当成被删掉就连记录也没了
+    for directory in &sweep_dirs {
+        recover_interrupted(directory, &manifest);
     }
     let swept = sweep_stale_download_markers(sweep_dirs);
     if swept > 0 {

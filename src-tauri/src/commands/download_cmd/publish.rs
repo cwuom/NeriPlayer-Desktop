@@ -1,14 +1,17 @@
 //! 下载先在下载目录的 `.tmp` 里备齐音频、标签、歌词和封面，全部完成才一次放到用户看得到的位置
 //!
 //! 重新下载也走这里：旧文件留到新文件放好、下载清单写完才删。中途失败时已经放好的撤掉，
-//! 被换下的旧文件回到原处。不是这首下载自己写的同名文件一律不覆盖
+//! 被换下的旧文件回到原处；进程中途没了，下次校验清单时按留下的记录撤销。
+//! 不是这首下载自己写的同名文件一律不覆盖
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use neri_common::error::{AppError, AppResult};
-use neri_common::fsutil::retry_while_held;
+use neri_common::fsutil::{atomic_write, retry_while_held};
 use neri_library::downloads::DownloadedTrack;
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use super::sidecars::own_sidecars;
@@ -19,6 +22,7 @@ pub(super) const STAGING_PREFIX: &str = "neri-download-";
 
 /// 被换下的旧文件暂存在这里。放不回去时它是唯一一份，清扫时不能碰
 const BACKUP_PREFIX: &str = "neri-replaced-";
+const JOURNAL: &str = "journal.json";
 
 pub(super) fn staging_dir(downloads: &Path) -> AppResult<TempDir> {
     Ok(temporary_dir(downloads, STAGING_PREFIX)?)
@@ -40,8 +44,37 @@ pub(super) fn is_same_entry(left: &Path, right: &Path) -> bool {
             && directory(left).is_some_and(|parent| Some(parent) == directory(right)))
 }
 
+/// 用来认出文件在这期间有没有被改过或换掉；改名和硬链接都不会改变它
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Fingerprint {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl Fingerprint {
+    /// 不存在或不是文件时为空
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        (!metadata.is_dir()).then_some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
+}
+
+/// 动手之前写下要放哪些文件。被换下的旧文件以序号为名存在同一个目录里
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    id: String,
+    /// 清单里已经是这个时间，说明那次下载已经完成
+    downloaded_at: u64,
+    /// （相对下载目录的位置，新文件）
+    files: Vec<(String, Fingerprint)>,
+}
+
 /// 把备好的下载放进下载目录并写入清单，清单里的旧记录一起换掉；失败时文件和清单都和之前一样。
-/// `staged` 是备好的音频，`track.file_path` 是它的最终位置，`metadata` 里的附属文件路径还指着备料目录
+/// `staged` 是备好的音频，`track.file_path` 是它的最终位置，`metadata` 里的附属文件路径还指着备料目录。
+/// 调用时要持有清单锁
 pub(super) fn commit(
     manifest: &mut Vec<DownloadedTrack>,
     staged: &Path,
@@ -53,12 +86,7 @@ pub(super) fn commit(
         .iter()
         .find(|item| item.id == track.id)
         .map(|item| PathBuf::from(&item.file_path));
-    let publication = publish(
-        staged,
-        Path::new(&track.file_path),
-        metadata,
-        previous.as_deref(),
-    )?;
+    let publication = publish(staged, track, metadata, previous.as_deref())?;
     // 标签会改变容器大小，清单必须记录最终音频而不是网络传输长度
     track.file_size = std::fs::metadata(&track.file_path)?.len();
     manifest.retain(|item| item.id != track.id);
@@ -70,11 +98,12 @@ pub(super) fn commit(
 
 fn publish(
     staged: &Path,
-    target: &Path,
+    track: &DownloadedTrack,
     metadata: &mut metadata::DownloadMetadata,
     previous: Option<&Path>,
 ) -> AppResult<Publication> {
     let invalid_name = || AppError::Metadata("下载文件名无效".into());
+    let target = Path::new(&track.file_path);
     let root = target.parent().ok_or_else(invalid_name)?;
     let target_metadata = metadata::metadata_path(target).ok_or_else(invalid_name)?;
     let staged_metadata = metadata::metadata_path(staged).ok_or_else(invalid_name)?;
@@ -84,12 +113,16 @@ fn publish(
         own.push(previous.to_path_buf());
         own.extend(own_sidecars(previous));
     }
-    // 音频已经不在、只剩元数据文件的旧下载，它写过的附属文件也可以换掉
-    if is_file_or_link(&target_metadata) {
+    // 音频已经不在、只剩元数据文件的旧下载：是同一首歌，它写过的附属文件也可以换掉；
+    // 是另一首同名的歌，只有这份没有音频可配的元数据让出位置
+    let leftover = metadata::read_metadata(target).and_then(|record| record.stable_key);
+    if leftover.is_some() && leftover == metadata.stable_key {
         own.extend(own_sidecars(target));
     }
-    let mut publication = Publication::new(root, own);
+    own.push(target_metadata.clone());
+    let mut publication = Publication::new(root, own)?;
 
+    let mut files = Vec::new();
     for (reference, directory) in [
         (&mut metadata.lyric_path, "Lyrics"),
         (&mut metadata.translated_lyric_path, "Lyrics"),
@@ -102,35 +135,45 @@ fn publish(
         let folder = root.join(directory);
         std::fs::create_dir_all(&folder)?;
         let destination = folder.join(sidecar.file_name().ok_or_else(invalid_name)?);
-        match publication.place(&sidecar, &destination) {
-            Ok(()) => *reference = Some(destination.to_string_lossy().into_owned()),
-            // 用户自己的同名文件留着，也不记到这首下载名下；下载到的歌词仍在元数据和标签里
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                log::info!(
-                    target: "download",
-                    "kept an existing file instead of the downloaded sidecar: {}",
-                    destination.display()
-                );
-            }
-            Err(error) => return Err(error.into()),
+        // 用户自己的同名文件留着，也不记到这首下载名下；下载到的歌词仍在元数据和标签里
+        if publication.is_taken(&destination) {
+            log_kept(&destination);
+            continue;
         }
+        *reference = Some(destination.to_string_lossy().into_owned());
+        files.push((sidecar, destination));
     }
     metadata.write(staged)?;
-    publication.place(&staged_metadata, &target_metadata)?;
-    publication
-        .place(staged, target)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => AppError::Other("下载文件名在传输期间发生冲突".into()),
-            _ => AppError::Io(error),
-        })?;
+    let sidecars = files.len();
+    files.push((staged_metadata, target_metadata));
+    files.push((staged.to_path_buf(), target.to_path_buf()));
+
+    publication.write_journal(track, &files)?;
+    for (index, (from, to)) in files.iter().enumerate() {
+        match publication.place(index, from, to) {
+            Ok(()) => {}
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            // 刚刚才出现的同名文件。元数据里记了它也不要紧，内容对不上就不会当成下载的
+            Err(_) if index < sidecars => log_kept(to),
+            Err(_) => return Err(AppError::Other("下载文件名在传输期间发生冲突".into())),
+        }
+    }
     Ok(publication)
+}
+
+fn log_kept(path: &Path) {
+    log::info!(
+        target: "download",
+        "kept an existing file instead of the downloaded sidecar: {}",
+        path.display()
+    );
 }
 
 /// 正在放置的一批文件。没走到 `finish` 就被丢弃时全部撤销
 struct Publication {
     root: PathBuf,
     /// 旧下载自己的、还没被换掉的文件
-    outdated: Vec<PathBuf>,
+    outdated: Vec<(PathBuf, Fingerprint)>,
     placed: Vec<PathBuf>,
     /// （位置，旧文件的备份）
     replaced: Vec<(PathBuf, PathBuf)>,
@@ -138,41 +181,88 @@ struct Publication {
 }
 
 impl Publication {
-    fn new(root: &Path, previous: Vec<PathBuf>) -> Self {
-        let mut outdated: Vec<PathBuf> = Vec::new();
+    fn new(root: &Path, previous: Vec<PathBuf>) -> io::Result<Self> {
+        let mut outdated: Vec<(PathBuf, Fingerprint)> = Vec::new();
         for path in previous {
-            if is_file_or_link(&path) && !outdated.iter().any(|known| is_same_entry(known, &path)) {
-                outdated.push(path);
+            if outdated
+                .iter()
+                .any(|(known, _)| is_same_entry(known, &path))
+            {
+                continue;
+            }
+            if let Some(fingerprint) = Fingerprint::of(&path) {
+                outdated.push((path, fingerprint));
             }
         }
-        Self {
+        Ok(Self {
             root: root.to_path_buf(),
             outdated,
             placed: Vec::new(),
             replaced: Vec::new(),
-            backup: None,
-        }
+            backup: Some(temporary_dir(root, BACKUP_PREFIX)?),
+        })
+    }
+
+    /// 旧下载自己的文件在 `outdated` 里的位置；确认归属之后又被改过或换掉的不算
+    fn own(&self, target: &Path) -> Option<usize> {
+        self.outdated.iter().position(|(path, fingerprint)| {
+            is_same_entry(path, target) && Fingerprint::of(path) == Some(*fingerprint)
+        })
+    }
+
+    fn is_taken(&self, target: &Path) -> bool {
+        path_exists_including_broken_symlink(target) && self.own(target).is_none()
+    }
+
+    fn backup_dir(&self) -> io::Result<&Path> {
+        self.backup
+            .as_ref()
+            .map(TempDir::path)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    fn write_journal(
+        &self,
+        track: &DownloadedTrack,
+        files: &[(PathBuf, PathBuf)],
+    ) -> AppResult<()> {
+        let files = files
+            .iter()
+            .map(|(staged, target)| {
+                let name = target.strip_prefix(&self.root).ok()?.to_str()?;
+                Some((name.to_owned(), Fingerprint::of(staged)?))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| AppError::Metadata("下载文件名无效".into()))?;
+        let journal = Journal {
+            id: track.id.clone(),
+            downloaded_at: track.downloaded_at,
+            files,
+        };
+        atomic_write(
+            self.backup_dir()?.join(JOURNAL),
+            &serde_json::to_vec(&journal)?,
+        )?;
+        Ok(())
     }
 
     /// 只有旧下载自己的文件会被换掉，其余已经存在的报 `AlreadyExists`
-    fn place(&mut self, staged: &Path, target: &Path) -> io::Result<()> {
-        let Some(index) = self
-            .outdated
-            .iter()
-            .position(|path| is_same_entry(path, target))
-        else {
+    fn place(&mut self, index: usize, staged: &Path, target: &Path) -> io::Result<()> {
+        let Some(own) = self.own(target) else {
             move_without_overwriting(staged, target)?;
             self.placed.push(target.to_path_buf());
             return Ok(());
         };
         let held = |error: io::Error| {
-            io::Error::new(
-                error.kind(),
-                format!("旧文件暂时不能替换，已保留: {}: {error}", target.display()),
-            )
+            // 不能沿用 AlreadyExists，那表示这个文件不归这首下载
+            io::Error::other(format!(
+                "旧文件暂时不能替换，已保留: {}: {error}",
+                target.display()
+            ))
         };
-        let backup = self.back_up(target).map_err(held)?;
-        self.outdated.swap_remove(index);
+        let backup = self.backup_dir()?.join(index.to_string());
+        back_up(target, &backup).map_err(held)?;
+        self.outdated.swap_remove(own);
         let placed = relocate(staged, target);
         // 没换成而旧文件还在原处就不用还原，它被占用时也还原不了
         if placed.is_ok() || !path_exists_including_broken_symlink(target) {
@@ -181,25 +271,15 @@ impl Publication {
         placed.map_err(held)
     }
 
-    /// 先给旧文件留一份硬链接再原位替换，这样任何时刻断电，原来的位置上都有一份完整的文件；
-    /// 不支持硬链接的盘（exFAT、部分网络盘）只能先把它移开
-    fn back_up(&mut self, path: &Path) -> io::Result<PathBuf> {
-        let directory = match &mut self.backup {
-            Some(directory) => directory,
-            empty => empty.insert(temporary_dir(&self.root, BACKUP_PREFIX)?),
-        };
-        let backup = directory.path().join(self.replaced.len().to_string());
-        if std::fs::hard_link(path, &backup).is_err() {
-            relocate(path, &backup)?;
-        }
-        Ok(backup)
-    }
-
     /// 清单已经写好，删掉旧下载剩下的文件。这时失败只会多留下旧文件，新下载不受影响
     fn finish(mut self) {
         self.placed.clear();
         self.replaced.clear();
-        for path in std::mem::take(&mut self.outdated) {
+        for (path, fingerprint) in std::mem::take(&mut self.outdated) {
+            // 写清单期间用户又改了这个文件，它就不再是下载的那份
+            if Fingerprint::of(&path) != Some(fingerprint) {
+                continue;
+            }
             if let Err(error) = retry_while_held(|| std::fs::remove_file(&path)) {
                 log::warn!(target: "download", "could not remove the replaced download {}: {error}", path.display());
             }
@@ -221,22 +301,96 @@ impl Drop for Publication {
                 log::error!(target: "download", "could not restore {}: {error}", target.display());
             }
         }
+        // 备份和记录都留着，下次校验清单时再放回去
         if let Some(directory) = self.backup.take().filter(|_| stranded) {
             log::error!(target: "download", "replaced files retained at {}", directory.keep().display());
         }
     }
 }
 
-/// 硬链接遇到同名文件会直接失败，不会像改名那样覆盖它；不支持硬链接的盘退回先检查再改名。
-/// 备料目录里剩下的那个名字随目录一起删
-fn move_without_overwriting(from: &Path, to: &Path) -> io::Result<()> {
-    match std::fs::hard_link(from, to) {
-        Ok(()) => Ok(()),
-        Err(_) if path_exists_including_broken_symlink(to) => {
-            Err(io::ErrorKind::AlreadyExists.into())
+/// 上次放到一半进程就没了的下载：清单还没写就撤销并放回旧文件，写完了只清理备份。
+/// 调用时要持有清单锁，这样本进程不会有正在放置的下载
+pub(super) fn recover_interrupted(root: &Path, manifest: &[DownloadedTrack]) {
+    let Ok(entries) = std::fs::read_dir(root.join(".tmp")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(BACKUP_PREFIX)
+        {
+            continue;
         }
-        Err(_) => relocate(from, to),
+        let directory = entry.path();
+        let journal = std::fs::read(directory.join(JOURNAL))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Journal>(&bytes).ok());
+        let Some(journal) = journal else {
+            // 还没写记录就中断，里面是空的；万一不空就删不掉，正好留着
+            let _ = std::fs::remove_dir(&directory);
+            continue;
+        };
+        let finished = manifest
+            .iter()
+            .any(|track| track.id == journal.id && track.downloaded_at == journal.downloaded_at);
+        if finished || withdraw(root, &directory, &journal) {
+            log::info!(target: "download", "recovered an interrupted download: finished={finished}");
+            let _ = std::fs::remove_dir_all(&directory);
+        }
     }
+}
+
+/// 撤销一次中断的放置，全部处理完返回 true。中断之后又被用户改过的文件不动，它的备份也留着
+fn withdraw(root: &Path, directory: &Path, journal: &Journal) -> bool {
+    let mut complete = true;
+    for (index, (name, placed)) in journal.files.iter().enumerate() {
+        let name = Path::new(name);
+        // 记录在下载目录里，别的程序也能写；只认目录里面的位置
+        if !name
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return false;
+        }
+        let target = root.join(name);
+        let backup = directory.join(index.to_string());
+        let current = Fingerprint::of(&target);
+        let result = match Fingerprint::of(&backup) {
+            Some(old) if current == Some(old) => Ok(()),
+            Some(_) if current.is_none() || current == Some(*placed) => relocate(&backup, &target),
+            Some(_) => Err(io::Error::other("changed after the interruption")),
+            None if current == Some(*placed) => retry_while_held(|| std::fs::remove_file(&target)),
+            None => Ok(()),
+        };
+        if let Err(error) = result {
+            complete = false;
+            log::warn!(target: "download", "could not undo an interrupted download at {}: {error}", target.display());
+        }
+    }
+    complete
+}
+
+/// 先给旧文件留一份硬链接再原位替换，这样任何时刻断电，原来的位置上都有一份完整的文件；
+/// 不支持硬链接的盘（exFAT、部分网络盘）只能先把它移开
+fn back_up(path: &Path, backup: &Path) -> io::Result<()> {
+    std::fs::hard_link(path, backup).or_else(|_| relocate(path, backup))
+}
+
+/// 硬链接遇到同名文件会直接失败，不会像改名那样覆盖它。备料目录里剩下的那个名字随目录一起删
+fn move_without_overwriting(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to).or_else(|_| claim_and_move(from, to))
+}
+
+/// 不支持硬链接的盘先独占创建一个空文件占住名字，名字已经有人用时这一步就会失败，再把它换成真正的内容
+fn claim_and_move(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    relocate(from, to).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
 }
 
 /// 改名，目标已存在就换掉它；失败时目标不变。`Lyrics/`、`Covers/` 可能是指向别的盘的链接，
@@ -251,14 +405,14 @@ fn relocate(from: &Path, to: &Path) -> io::Result<()> {
 fn copy_across(from: &Path, to: &Path) -> io::Result<()> {
     let copied = tempfile::NamedTempFile::new_in(to.parent().unwrap_or(Path::new(".")))?;
     std::fs::copy(from, copied.path())?;
+    // 中断后靠修改时间认出这是下载放的文件
+    copied
+        .as_file()
+        .set_modified(std::fs::metadata(from)?.modified()?)?;
     copied.persist(to)?;
     // 剩下的这份在临时目录里，随目录一起删；是旧文件的话马上会被换掉
     let _ = std::fs::remove_file(from);
     Ok(())
-}
-
-fn is_file_or_link(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_dir())
 }
 
 #[cfg(test)]
@@ -492,7 +646,139 @@ mod tests {
         assert_eq!(files[&Path::new("Lyrics").join("Song.lrc")], b"new lyrics");
     }
 
-    /// 重新下载换了目录：旧目录里的文件在新文件写好后删掉
+    /// 回归：另一首同名的歌只剩元数据和附属文件时，新下载会把它的歌词和封面当成自己的旧文件清掉
+    #[test]
+    fn leftovers_of_another_song_with_the_same_name_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut other = Prepared::new(root.path(), "Song.mp3", "other", "jpg");
+        other.metadata.stable_key = Some("7|album|".into());
+        other.track.id = "netease:7".into();
+        other.commit(&mut Vec::new(), |_| Ok(())).unwrap();
+        std::fs::remove_file(root.path().join("Song.mp3")).unwrap();
+
+        // 封面名带着身份摘要，这里按另一首歌的身份放
+        let cover = root.path().join("Covers").join(cover_name("jpg"));
+        let foreign_cover =
+            cover.with_file_name(format!("Song-{}.jpg", metadata::cover_suffix("7|album|")));
+        std::fs::rename(&cover, &foreign_cover).unwrap();
+        let record = root.path().join("Song.mp3.npmeta.json");
+        let mut left: metadata::DownloadMetadata =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        left.cover_path = Some(foreign_cover.to_string_lossy().into_owned());
+        std::fs::write(&record, serde_json::to_vec(&left).unwrap()).unwrap();
+
+        Prepared::new(root.path(), "Song.mp3", "new", "png")
+            .commit(&mut Vec::new(), |_| Ok(()))
+            .unwrap();
+        let files = contents(root.path());
+        assert_eq!(files[Path::new("Song.mp3")], b"new audio");
+        assert_eq!(std::fs::read(foreign_cover).unwrap(), b"other cover");
+        assert_eq!(
+            files[&Path::new("Lyrics").join("Song.lrc")],
+            b"other lyrics"
+        );
+        let metadata = metadata::read_metadata(&root.path().join("Song.mp3")).unwrap();
+        assert_eq!(metadata.stable_key.as_deref(), Some(KEY));
+        assert_eq!(metadata.lyric_path, None);
+    }
+
+    /// 放到一半进程就没了：清单还是旧的，下次校验时整份退回旧下载
+    #[test]
+    fn an_interrupted_redownload_is_undone_before_the_manifest_is_checked() {
+        for name in ["Song.flac", "Song.mp3"] {
+            let root = tempfile::tempdir().unwrap();
+            let manifest = downloaded(root.path(), "Song.mp3");
+            let before = contents(root.path());
+            let interrupt = || {
+                let mut prepared = Prepared::new(root.path(), name, "new", "png");
+                prepared.track.downloaded_at = 2;
+                let publication = publish(
+                    &prepared.staging.path().join(name),
+                    &prepared.track,
+                    &mut prepared.metadata,
+                    Some(&root.path().join("Song.mp3")),
+                )
+                .unwrap();
+                let backup = publication.backup_dir().unwrap().to_path_buf();
+                std::mem::forget(publication);
+                backup
+            };
+
+            interrupt();
+            assert_eq!(std::fs::read(root.path().join(name)).unwrap(), b"new audio");
+            recover_interrupted(root.path(), &manifest);
+            assert_eq!(contents(root.path()), before);
+
+            // 不支持硬链接的盘上，旧文件移开了、新文件还没放上
+            interrupt();
+            std::fs::remove_file(root.path().join(name)).unwrap();
+            recover_interrupted(root.path(), &manifest);
+            assert_eq!(contents(root.path()), before);
+
+            // 中断之后用户改了歌词：保留他的，旧歌词的备份也留着
+            let backup = interrupt();
+            let lyrics = root.path().join("Lyrics").join("Song.lrc");
+            std::fs::write(&lyrics, b"edited after the crash").unwrap();
+            recover_interrupted(root.path(), &manifest);
+            assert_eq!(std::fs::read(&lyrics).unwrap(), b"edited after the crash");
+            assert_eq!(std::fs::read(backup.join("0")).unwrap(), b"old lyrics");
+            assert_eq!(
+                std::fs::read(root.path().join("Song.mp3")).unwrap(),
+                b"old audio"
+            );
+        }
+    }
+
+    /// 清单已经写好才中断：新下载是完整的，只清理备份
+    #[test]
+    fn an_interruption_after_the_manifest_was_saved_keeps_the_new_files() {
+        let root = tempfile::tempdir().unwrap();
+        downloaded(root.path(), "Song.mp3");
+        let mut prepared = Prepared::new(root.path(), "Song.mp3", "new", "png");
+        prepared.track.downloaded_at = 2;
+        let publication = publish(
+            &prepared.staging.path().join("Song.mp3"),
+            &prepared.track,
+            &mut prepared.metadata,
+            Some(&root.path().join("Song.mp3")),
+        )
+        .unwrap();
+        std::mem::forget(publication);
+        drop(prepared.staging);
+
+        recover_interrupted(root.path(), &[prepared.track]);
+        assert_eq!(
+            std::fs::read(root.path().join("Song.mp3")).unwrap(),
+            b"new audio"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.path().join(".tmp")).unwrap().count(),
+            0
+        );
+    }
+
+    /// 记录放在下载目录里，别的程序也能写，不能让它指到目录外面去
+    #[test]
+    fn a_journal_cannot_reach_outside_the_download_folder() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("Music");
+        let outside = outer.path().join("private.txt");
+        std::fs::write(&outside, b"mine").unwrap();
+        let backup = root.join(".tmp").join(format!("{BACKUP_PREFIX}forged"));
+        std::fs::create_dir_all(&backup).unwrap();
+        for name in ["../private.txt", outside.to_str().unwrap()] {
+            let journal = Journal {
+                id: "netease:42".into(),
+                downloaded_at: 1,
+                files: vec![(name.into(), Fingerprint::of(&outside).unwrap())],
+            };
+            std::fs::write(backup.join(JOURNAL), serde_json::to_vec(&journal).unwrap()).unwrap();
+            recover_interrupted(&root, &[]);
+            assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
+        }
+    }
+
+    /// 重新下载换了目录：旧目录里的文件在新文件写好后删掉，期间用户改过的留下
     #[test]
     fn a_redownload_into_another_folder_cleans_up_the_old_one() {
         let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -502,6 +788,37 @@ mod tests {
             .unwrap();
         assert!(contents(old.path()).is_empty());
         assert_eq!(contents(new.path()).len(), 5);
+
+        let lyrics = new.path().join("Lyrics").join("Song.lrc");
+        Prepared::new(old.path(), "Song.mp3", "newer", "jpg")
+            .commit(&mut manifest, |_| {
+                std::fs::write(&lyrics, b"edited while saving").unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            contents(new.path()).into_values().collect::<Vec<_>>(),
+            [b"edited while saving"]
+        );
+    }
+
+    /// 不支持硬链接的盘上也不能覆盖同名文件，包括检查之后才出现的
+    #[test]
+    fn a_disk_without_hard_links_never_overwrites_either() {
+        let root = tempfile::tempdir().unwrap();
+        let [from, to] = ["from", "to"].map(|name| root.path().join(name));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"mine").unwrap();
+        let error = claim_and_move(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&to).unwrap(), b"mine");
+
+        std::fs::remove_file(&to).unwrap();
+        claim_and_move(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+        claim_and_move(&from, &root.path().join("other")).unwrap_err();
+        assert_eq!(contents(root.path()).len(), 1);
     }
 
     /// 旧文件正被别的程序占用时换不掉：报错，但旧下载原样可用，放开后能换成
