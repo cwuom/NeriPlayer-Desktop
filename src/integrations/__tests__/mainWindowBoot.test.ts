@@ -37,15 +37,18 @@ describe('bootMainWindow', () => {
   })
 
   it('reports the start as ready after the window is shown, even when mounting failed', async () => {
-    for (const mount of [async () => {}, async () => { throw new Error('mount failed') }]) {
-      const calls: string[] = []
+    for (const [mounted, mount] of [
+      [true, async () => {}],
+      [false, async () => { throw new Error('mount failed') }],
+    ] as const) {
+      const calls: unknown[] = []
       await bootMainWindow({
         mount,
         show: async () => { calls.push('show') },
         onFailure: () => { calls.push('failure') },
-        ready: async () => { calls.push('ready') },
+        ready: async (interfaceMounted) => { calls.push(interfaceMounted) },
       })
-      expect(calls.slice(-2)).toEqual(['show', 'ready'])
+      expect(calls.slice(-2)).toEqual(['show', mounted])
     }
   })
 

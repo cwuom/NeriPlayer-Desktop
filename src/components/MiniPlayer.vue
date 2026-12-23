@@ -623,6 +623,9 @@ defineExpose({
   /* 音量条往左抽出时盖过这里，先让开。条件必须和下面音量条展开的一致：
      换成 :focus-within 的话，鼠标拖过滑块后焦点还在滑块上，指针移开后时间就再也不出来 */
   .mp-right:has(.mp-volume:hover, .mp-volume :focus-visible, .mp-volume :active) & { opacity: 0; }
+  @supports not selector(:has(a)) {
+    .mp-right:hover & { opacity: 0; }
+  }
 }
 
 /* 音量条平时收在图标里，指针移上来往左抽出，右边的按钮不会被挤动。
@@ -652,7 +655,7 @@ defineExpose({
   transition: width 320ms var(--spring-soft), opacity 160ms ease-out;
 }
 
-.mp-volume:is(:hover, :has(:focus-visible), :has(:active)) {
+.mp-volume:hover, .mp-volume:has(:focus-visible), .mp-volume:has(:active) {
   background: color-mix(in srgb, var(--md-on-surface) 6%, transparent);
   .mp-volume-drawer {
     width: calc(var(--volume-inset) + var(--volume-label) + var(--volume-gap) + var(--volume-track) + 6px);

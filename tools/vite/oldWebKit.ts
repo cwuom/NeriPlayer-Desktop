@@ -88,7 +88,7 @@ export function approximateColorMix(value: string): string | null {
 
 // Vite 的类型声明里就有 postcss，从配置项推出插件类型，不单独引入依赖
 type PostcssOptions = Exclude<NonNullable<NonNullable<UserConfig['css']>['postcss']>, string>
-type PostcssPlugin = Extract<NonNullable<PostcssOptions['plugins']>[number], { postcssPlugin: string }>
+export type PostcssPlugin = Extract<NonNullable<PostcssOptions['plugins']>[number], { postcssPlugin: string }>
 
 /**
  * Safari 16.2 之前没有 color-mix()，用到它的底色、描边和文字颜色会整条失效。

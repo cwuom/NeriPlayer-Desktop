@@ -38,7 +38,8 @@ pub struct SystemSink {
 /// Returns `None` when the binary is missing, the server does not answer or the
 /// command fails, which callers treat as "no sound server, use ALSA".
 fn pactl(args: &[&str]) -> Option<String> {
-    let mut command = Command::new(PACTL);
+    // Inside an AppImage the bundled libraries would be loaded by the system `pactl` too.
+    let mut command = neri_common::appimage::system_command(PACTL);
     command.args(args).env("LC_ALL", "C").env("LANG", "C");
     output_within(command, PACTL_TIMEOUT)
 }

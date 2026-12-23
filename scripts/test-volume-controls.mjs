@@ -111,7 +111,7 @@ await test('MiniPlayer hides the time exactly while the volume drawer is out', a
   }
   const hidden = states(rule => /\.mp-time$/.test(rule.selector) && rule.nodes.some(node => node.prop === 'opacity' && node.value === '0'))
   assert.deepEqual(hidden, [':active', ':focus-visible', ':hover'])
-  assert.deepEqual(states(rule => /^\.mp-volume:is\(.*\)$/.test(rule.selector)), hidden)
+  assert.deepEqual(states(rule => /^\.mp-volume:\S+(,\s*\.mp-volume:\S+)*$/.test(rule.selector)), hidden)
 })
 
 await test('MiniPlayer fills the track from mute to the current volume', async () => {

@@ -1542,6 +1542,7 @@
     "autostart_to_tray_desc": "When launched at sign-in, wait in the system tray without opening the window; opening it yourself still shows the window",
     "autostart_failed": "Couldn't change launch at startup",
     "autostart_blocked": "Your system didn't allow launch at startup. Allow NeriPlayer in your system's login items or startup apps settings",
+    "autostart_misplaced": "Move NeriPlayer to the Applications folder first, then turn on launch at startup",
     "cover_badge": "Cover Source Badge",
     "cover_badge_desc": "Show platform badge on cover art",
     "np_title": "Now Playing Title",

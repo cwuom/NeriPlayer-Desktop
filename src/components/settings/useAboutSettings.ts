@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openExternalUrl as openInBrowser } from '@/modules/links/openExternalUrl'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useSettingsStore } from '@/stores/settings'
 import { usePlayerStore } from '@/stores/player'
@@ -78,7 +78,7 @@ export function useAboutSettings(ipc: SettingsIpc, toggleSection: (key: string) 
 
   async function openExternalUrl(url: string) {
     try {
-      await openUrl(url)
+      await openInBrowser(url)
     } catch (error) {
       log.error('Failed to open external URL', error)
       toast.error(t('settings.open_external_link_failed'))

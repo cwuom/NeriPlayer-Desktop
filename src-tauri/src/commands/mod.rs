@@ -4,6 +4,7 @@ pub mod debug_cmd;
 pub mod desktop_lyrics_cmd;
 pub mod discover;
 pub mod download_cmd;
+pub mod external_cmd;
 pub mod image_cmd;
 pub mod lan_cmd;
 pub mod library_cmd;

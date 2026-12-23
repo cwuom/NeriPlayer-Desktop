@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { preprocessCSS, resolveConfig } from 'vite'
 import { describe, expect, it } from 'vitest'
 import { approximateColorMix, BUILD_TARGET, rejectLookbehind } from '../../../tools/vite/oldWebKit'
+import { approximateOklch, expandIs } from '../../../tools/vite/oldWebKitCss'
 
 // 直接读磁盘：用 ?raw 导入的话，覆盖率会把源码文本当成模块本身来统计
 const root = new URL('../../', import.meta.url)
@@ -75,5 +76,54 @@ describe('color-mix fallback', () => {
   it('leaves forms it cannot read to the browser', () => {
     expect(approximateColorMix('color-mix(in srgb, red, blue)')).toBeNull()
     expect(approximateColorMix('color-mix(in srgb, red 10%')).toBeNull()
+  })
+})
+
+// 新写法在旧引擎上会让整条规则失效：补出来的替代写法只在不支持时生效，支持的引擎看到的样式不变
+describe('style fallbacks for old WebKit', () => {
+  const compiled = async (source: string) =>
+    (await preprocessCSS(source, 'sample.css', await appConfig)).code.replace(/\s+/g, ' ').trim()
+
+  it('spells out inset, which WebKit before 14.1 ignores', async () => {
+    const css = await compiled('.a { inset: -7px 0 auto } .b { inset: calc(1px + 2px) 4px !important }')
+    expect(css).not.toMatch(/[{; ]inset:/)
+    expect(css).toMatch(/\.a \{ top: -7px; right: 0; bottom: auto; left: 0 \}/)
+    expect(css).toMatch(/top: calc\(1px \+ 2px\) !important; right: 4px !important; bottom: calc\(1px \+ 2px\) !important; left: 4px !important/)
+  })
+
+  it('keeps square covers from collapsing without aspect-ratio', async () => {
+    const css = await compiled('.cover { aspect-ratio: 16 / 9; position: relative }')
+    expect(css).toMatch(/^\.cover \{ aspect-ratio: 16 \/ 9; position: relative \}/)
+    expect(css).toMatch(/@supports not \(aspect-ratio: 1\) ?\{.*\.cover::before ?\{[^}]*padding-top: 56\.25%/)
+  })
+
+  it('undoes the fallback where the ratio is reset', async () => {
+    const css = await compiled('.single .image { aspect-ratio: auto }')
+    expect(css).toMatch(/\.single \.image::before ?\{ ?display: none/)
+  })
+
+  it('gives container and viewport units a window based size', async () => {
+    const css = await compiled('.a { width: clamp(156px, 20cqi, 232px); max-height: calc(100dvh - 16px) }')
+    expect(css).toMatch(/@supports not \(width: 1cqi\) ?\{ ?\.a ?\{ ?width: clamp\(156px, 20vw, 232px\) ?\}/)
+    expect(css).toMatch(/@supports not \(height: 1dvh\) ?\{ ?\.a ?\{ ?max-height: calc\(100vh - 16px\) ?\}/)
+  })
+
+  it('separates hover from selectors that would invalidate it', async () => {
+    const css = await compiled('.a:hover, .a:focus-visible, .a:has(b) { color: red }')
+    expect(css).toMatch(/^\.a:hover \{ color: red \} ?\.a:focus-visible, ?\.a:has\(b\) \{ color: red \}$/)
+  })
+
+  it('expands :is() only when that cannot change the cascade', () => {
+    expect(expandIs('#app :is(.a, .b) ~ *')).toEqual(['#app .a ~ *', '#app .b ~ *'])
+    expect(expandIs(':is(.a, .b) :is(.c, .d)')).toEqual(['.a .c', '.a .d', '.b .c', '.b .d'])
+    expect(expandIs('.x :is(.a, .b > i)')).toEqual(['.x :is(.a, .b > i)'])
+    expect(expandIs('.x :is(.a, i)')).toEqual(['.x :is(.a, i)'])
+    expect(expandIs('.x:is(button):hover')).toEqual(['.x:is(button):hover'])
+  })
+
+  it('approximates oklch with the same hue', () => {
+    expect(approximateOklch('oklch(0.42 0.06 280)')).toBe('hsla(calc(280 - 25), 21%, 34%, 1)')
+    expect(approximateOklch('linear-gradient(oklch(0.7 0.17 var(--h) / 0.8), transparent)'))
+      .toBe('linear-gradient(hsla(calc(var(--h) - 25), 60%, 57%, 0.8), transparent)')
   })
 })

@@ -454,8 +454,7 @@ pub async fn open_media_cache_dir(app: AppHandle) -> AppResult<()> {
     let root = media_cache::media_cache_root(&app)
         .ok_or_else(|| AppError::Other("cache directory unavailable".into()))?;
     fs::create_dir_all(&root)?;
-    tauri_plugin_opener::open_path(&root, None::<&str>)
-        .map_err(|error| AppError::Other(format!("open failed: {error}")))
+    super::external_cmd::open_directory(&root)
 }
 
 async fn change_media_cache_dir(

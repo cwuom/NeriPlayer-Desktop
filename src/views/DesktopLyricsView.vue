@@ -321,7 +321,16 @@ onUnmounted(() => {
   transition: opacity 0.18s ease;
 }
 
-.dl-unlock.visible { opacity: 1; }
+/* 报给后端的可点区域比按钮大一圈（见 reportHitRegion），这一圈也要点得到，否则点了既不解锁也不穿透 */
+.dl-unlock::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+/* 有的 Linux 桌面读不到光标位置，后端没法告诉页面光标移进来了：移到按钮上时自己显示 */
+.dl-unlock.visible,
+.dl-unlock:hover { opacity: 1; }
 
 .dl-resize { position: absolute; z-index: 2; }
 .dl-resize-n, .dl-resize-s { left: 12px; right: 12px; height: 6px; cursor: ns-resize; }

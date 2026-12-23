@@ -62,6 +62,14 @@ impl Drop for DownloadArtifacts {
     }
 }
 
+/// 阻塞线程上的重试不会随下载任务一起停：取消后再改名，会把刚清理掉的文件又放回来
+fn stop_if_cancelled(cancelled: &AtomicBool) -> std::io::Result<()> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
 fn register_download_task(
     registry: &parking_lot::Mutex<
         std::collections::HashMap<String, crate::state::DownloadTaskControl>,
@@ -852,9 +860,8 @@ pub(crate) fn edit_download_metadata(
     })();
     if let Err(error) = result {
         if let Some(backup) = backup {
-            backup.persist(audio).map_err(|restore| {
-                AppError::Other(format!("{error}; 音频回滚失败: {}", restore.error))
-            })?;
+            metadata::replace_audio(backup, audio, || Ok(()))
+                .map_err(|restore| AppError::Other(format!("{error}; 音频回滚失败: {restore}")))?;
             if let Some(contents) = previous_sidecar {
                 neri_common::fsutil::atomic_write(&sidecar, contents).map_err(|restore| {
                     AppError::Other(format!("{error}; 元信息回滚失败: {restore}"))
@@ -1509,13 +1516,24 @@ async fn perform_download(
         return Err(AppError::Other("下载文件名在传输期间发生冲突".into()));
     }
     // 目标文件尚未存在，rename 只提交完整的 .part，不覆盖其它曲目的成品
-    if let Err(error) = std::fs::rename(&part_path, &file_path) {
+    // 取消时这里直接被丢弃，改名却可能已经完成，要先登记好由谁清理
+    artifacts.uncommitted_audio = Some(file_path.clone());
+    let (from, to, cancelled) = (part_path.clone(), file_path.clone(), cancel_flag.clone());
+    let committed = tokio::task::spawn_blocking(move || {
+        neri_common::fsutil::retry_while_held(|| {
+            stop_if_cancelled(&cancelled)?;
+            std::fs::rename(&from, &to)
+        })
+    })
+    .await
+    .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+    if let Err(error) = committed {
+        artifacts.uncommitted_audio = None;
         let _ = tokio::fs::remove_file(&part_path).await;
         let _ = tokio::fs::remove_file(&reserve_path).await;
         return Err(AppError::Io(error));
     }
     artifacts.part = None;
-    artifacts.uncommitted_audio = Some(file_path.clone());
     let _ = tokio::fs::remove_file(&reserve_path).await;
 
     if cancel_flag.load(Ordering::Relaxed) {
@@ -1584,9 +1602,12 @@ async fn perform_download(
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err(AppError::Other("Download cancelled".into()));
             }
-            prepared
-                .persist(&file_path)
-                .map_err(|error| AppError::Io(error.error))?;
+            let (audio, cancelled) = (file_path.clone(), cancel_flag.clone());
+            tokio::task::spawn_blocking(move || {
+                metadata::replace_audio(prepared, &audio, || stop_if_cancelled(&cancelled))
+            })
+            .await
+            .map_err(|error| AppError::Metadata(error.to_string()))??;
             "EMBEDDED_VERIFIED"
         } else {
             "USER_DISABLED"

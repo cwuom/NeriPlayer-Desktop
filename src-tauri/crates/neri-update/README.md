@@ -24,8 +24,8 @@
 
 ### 替换策略
 
-- Windows（NSIS，安装在 `%LOCALAPPDATA%`）：占用中的 exe/dll 先改名为 `*.neri-old` 让位，新文件改名到位；任一步失败按相反顺序还原。
-- macOS：在 `.app` 旁拼出完整的新包再整体换名，新包与发布包逐字节一致，ad-hoc 签名保持有效。
+- Windows（NSIS，安装在 `%LOCALAPPDATA%`）：占用中的 exe/dll 先改名为 `*.neri-old` 让位，新文件改名到位；任一步失败按相反顺序还原。换位前先写下 `.neri-update-pending`，主程序排在最后换；中途断电时下次启动据此还原（或补完），不会带着半新半旧的文件运行。被杀毒软件短暂占用的文件会等它放手再换。
+- macOS：在 `.app` 旁拼出完整的新包再整体换名，新包与发布包逐字节一致，ad-hoc 签名保持有效。清单校验通过后去掉新包的隔离标记，否则新主程序和旧包里带标记的动态库放在一起，系统可能拒绝加载。
 - Linux AppImage：同目录写好新文件后 rename 覆盖。
 - MSI、deb/rpm、Flatpak、从 DMG 或随机化路径运行时不做原地更新，界面引导到发布页。
 
@@ -63,8 +63,8 @@ Each platform gets one full-content blob (`*.update`, one zstd frame per file) a
 
 ### Swap strategy
 
-- Windows (NSIS, installed under `%LOCALAPPDATA%`): in-use exe/dll files are renamed to `*.neri-old`, then new files are renamed into place; any failure restores everything in reverse order.
-- macOS: a complete new bundle is assembled next to the `.app` and swapped in by rename. It is byte-identical to the released bundle, so the ad-hoc signature stays valid.
+- Windows (NSIS, installed under `%LOCALAPPDATA%`): in-use exe/dll files are renamed to `*.neri-old`, then new files are renamed into place; any failure restores everything in reverse order. The plan is written to `.neri-update-pending` first and the main executable is swapped last, so after a power cut the next launch rolls the update back (or finishes it) instead of running a mix of old and new files. Files briefly held by antivirus software are retried.
+- macOS: a complete new bundle is assembled next to the `.app` and swapped in by rename. It is byte-identical to the released bundle, so the ad-hoc signature stays valid. Once the manifest check passes, the quarantine mark is removed from the new bundle; otherwise macOS may refuse to load libraries that still carry it next to the new executable.
 - Linux AppImage: the new file is written in the same directory and renamed over the old one.
 - MSI, deb/rpm, Flatpak, and apps running from a DMG or a translocated path are not updated in place; the UI points to the releases page.
 

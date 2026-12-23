@@ -11,7 +11,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 use tauri_plugin_global_shortcut::Shortcut;
 
-use super::{is_available, QUITTING};
+use super::{is_available, quit};
 use crate::commands::{desktop_lyrics_cmd, stats_cmd, user_data_cmd};
 use crate::startup::{main_window, MAIN_WINDOW_REVEAL_TIMEOUT};
 use crate::state::AppState;
@@ -345,12 +345,12 @@ async fn engine_state(state: &AppState) -> Option<EngineState> {
 }
 
 pub fn active() -> bool {
-    SESSION.lock().is_some() && !QUITTING.load(Ordering::Acquire)
+    SESSION.lock().is_some() && !quit::in_progress()
 }
 
-/// 没有窗口时 Tauri 会自动退出。托盘退出的落盘流程完成后会显式调用 app.exit(0)。
+/// 没有窗口时 Tauri 会自动退出。退出的落盘流程完成后会显式结束进程。
 pub fn prevent_implicit_exit() -> bool {
-    SESSION.lock().is_some() || QUITTING.load(Ordering::Acquire)
+    SESSION.lock().is_some() || quit::in_progress()
 }
 
 /// 恢复期间显式打开窗口优先于开机自启时的静默设置。
@@ -364,7 +364,7 @@ pub fn stays_in_tray() -> Option<bool> {
 fn can_release(app: &AppHandle, window: &WebviewWindow) -> bool {
     // 落盘期间用户可能已经点过托盘，普通最小化、托盘不可用和正在退出也不释放。
     is_available()
-        && !QUITTING.load(Ordering::Acquire)
+        && !quit::in_progress()
         && !window.is_visible().unwrap_or(true)
         && app
             .get_webview_window(desktop_lyrics_cmd::WINDOW_LABEL)
@@ -482,7 +482,7 @@ fn rebuild(app: &AppHandle) {
     let epoch = RESTORE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
     // WebView2 不能在托盘事件回调中同步创建。
     tauri::async_runtime::spawn_blocking(move || {
-        if QUITTING.load(Ordering::Acquire) {
+        if quit::in_progress() {
             return;
         }
         let window = match main_window::build(&app) {
@@ -616,9 +616,22 @@ pub fn quit_if_unloaded(app: &AppHandle) -> bool {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         session.flush_before_exit(&app).await;
-        app.exit(0);
+        quit::finish(&app);
     });
     true
+}
+
+/// 原生端持有会话时当场写完再返回，最多等 `timeout`
+pub fn flush_now(app: &AppHandle, timeout: Duration) {
+    let Some(session) = SESSION.lock().take() else {
+        return;
+    };
+    let finished = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(timeout, session.flush_before_exit(app)).await
+    });
+    if finished.is_err() {
+        log::warn!(target: "tray", "playback state did not finish flushing in time");
+    }
 }
 
 impl Session {

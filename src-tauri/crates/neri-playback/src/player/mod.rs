@@ -33,6 +33,7 @@ use neri_common::error::{AppError, AppResult};
 
 // 按职责拆分的子模块，通过 `use super::*` 共享本模块的类型与常量
 mod control_loop;
+mod device_changes;
 mod engine;
 mod exclusive_format;
 mod loudness;
@@ -47,6 +48,7 @@ mod transition;
 #[cfg(target_os = "windows")]
 mod wasapi_exclusive;
 use control_loop::*;
+use device_changes::OutputDeviceWatch;
 pub use exclusive_format::{
     exclusive_output_requested, set_exclusive_output, EXCLUSIVE_OUTPUT_SUPPORTED,
 };
@@ -89,8 +91,8 @@ const SEEK_SUPERSEDED: &str = "Seek request superseded";
 // request_seek 里递增代际与发送命令之间只隔几条语句，正常几微秒内可达；
 // 宽限只兜发送线程被调度延迟的极端情况，超时则回滚旧位置，绝不悬空
 const SEEK_ADOPT_GRACE: Duration = Duration::from_millis(200);
-const OUTPUT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const OUTPUT_DEVICE_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(15);
+/// 没有命令时控制线程多久醒一次
+const CONTROL_IDLE_WAIT: Duration = Duration::from_secs(2);
 /// 回调一次最多经变速器处理的帧数；更大的设备缓冲按这个大小分块
 const RENDER_CHUNK_FRAMES: usize = 4096;
 /// 字节跳转后最多丢掉这么长的分片开头；超过说明落点不对，宁可不丢
@@ -545,6 +547,16 @@ impl OutputDeviceProfile {
             .find(|device| device.name().is_ok_and(|candidate| candidate == name))
             .ok_or_else(|| "Selected audio output device is unavailable".to_string())?;
         Self::from_device(device, false)
+    }
+
+    /// AirPods 切进通话模式、用户在「音频 MIDI 设置」里改采样率后，设备还是同一个，格式已经变了。
+    /// 每次开流前重新问一次，免得之后一直按旧格式输出。Windows 改了格式会让流失效，走设备重建
+    #[cfg(target_os = "macos")]
+    fn refresh_format(&mut self) {
+        if let Ok(supported) = self.device.default_output_config() {
+            self.sample_format = supported.sample_format();
+            self.config = supported.into();
+        }
     }
 
     fn from_device(device: Device, follows_default: bool) -> Result<Self, String> {

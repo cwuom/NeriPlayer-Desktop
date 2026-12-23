@@ -955,10 +955,17 @@ mod tests {
         let runtime = Runtime::new(IndexFile::default());
         *runtime.watcher.lock() = notify::recommended_watcher(sender).ok();
         watch_each_directory(&runtime, root.path());
+        // 列目录本身会报告「打开」，与 on_fs_event 一样不算变化
+        let next_change = |deadline: Instant| loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event: notify::Event = events.recv_timeout(left).ok()?.unwrap();
+            if !matches!(event.kind, notify::EventKind::Access(_)) {
+                return Some(event);
+            }
+        };
         let wait_for = |name: &str| {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while let Ok(event) = events.recv_timeout(deadline - Instant::now()) {
-                let event: notify::Event = event.unwrap();
+            while let Some(event) = next_change(deadline) {
                 if let Some(path) = event.paths.iter().find(|path| path.ends_with(name)) {
                     return Some((is_new_directory(&event.kind, path), path.clone()));
                 }
@@ -968,10 +975,7 @@ mod tests {
 
         std::fs::write(outside.path().join("outside.mp3"), b"x").unwrap();
         std::fs::write(root.path().join("Artist/Album/a.mp3"), b"x").unwrap();
-        let first = events
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .unwrap();
+        let first = next_change(Instant::now() + Duration::from_secs(5)).unwrap();
         assert!(
             first.paths[0].ends_with("Artist/Album/a.mp3"),
             "the file behind the link was written first and must not be reported: {first:?}"

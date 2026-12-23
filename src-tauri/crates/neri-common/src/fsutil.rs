@@ -28,6 +28,17 @@ const RENAME_RETRY_DELAYS: [Duration; 5] = [
     Duration::from_millis(160),
 ];
 
+/// 给几十上百 MB 的成品文件用：杀毒软件整个扫完才放手，总共等到约 2.3 秒
+const LARGE_FILE_RETRY_DELAYS: [Duration; 7] = [
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+    Duration::from_millis(320),
+    Duration::from_millis(640),
+    Duration::from_millis(1_000),
+];
+
 /// 杀毒、索引和同步盘会短暂打开刚写完的文件，Windows 上这时替换会报拒绝访问或共享冲突
 fn is_file_briefly_held(error: &std::io::Error) -> bool {
     const ERROR_ACCESS_DENIED: i32 = 5;
@@ -53,6 +64,11 @@ fn retry_while(
         }
     }
     operation()
+}
+
+/// 提交刚写好的大文件（改名、替换）：被别的程序短暂占用时等它放手再试。会睡眠，别在主线程上调用
+pub fn retry_while_held(operation: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    retry_while(is_file_briefly_held, &LARGE_FILE_RETRY_DELAYS, operation)
 }
 
 fn write_temp_then_rename(path: &Path, contents: &[u8], mode: Option<u32>) -> std::io::Result<()> {

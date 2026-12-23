@@ -10,9 +10,11 @@
 | --- | --- |
 | `error` | 统一错误 `AppError` / `AppResult`，实现 `Serialize`，命令层可直接返回给前端 |
 | `fsutil` | 同目录临时文件 + rename 的原子写入、私有权限写入、损坏文件隔离。本地数据落盘都走这里 |
+| `machine_id` | 本机标识（macOS IOKit、Windows 注册表、Linux machine-id），凭据加密的密钥由它派生 |
 | `security` | 凭据存储（登录 Cookie、GitHub Token、WebDAV 密码）。Release 为应用侧加密文件，Debug 为随机路径明文文件；旧 Keychain 凭据首次读取时迁移 |
 | `config_backup` | 配置备份的加密编解码（PBKDF2 + AES-256-GCM），格式与 Android 端一致 |
 | `sync_failure` | 同步失败分类；`Display` 是前端按代码本地化的稳定字符串 |
+| `appimage` | AppImage 的运行环境：启动系统程序前去掉包内的库路径，忽略从别的 AppImage 继承来的变量 |
 | `events` | `EventSink`：领域 crate 向宿主投递事件的出口，宿主实现见 `src-tauri/src/events.rs` |
 
 约束：
@@ -33,9 +35,11 @@ Shared infrastructure. Depends on no project crate and not on Tauri.
 | --- | --- |
 | `error` | Unified `AppError` / `AppResult`; implements `Serialize` so commands can return it to the frontend |
 | `fsutil` | Atomic writes (same-directory temp file + rename), private-permission writes, quarantine of corrupt files. All local persistence goes through it |
+| `machine_id` | Machine identity (IOKit on macOS, registry on Windows, machine-id on Linux); credential encryption keys derive from it |
 | `security` | Credential storage (login cookies, GitHub token, WebDAV password). Release uses app-side encrypted files, Debug uses plaintext files at a random path; legacy Keychain entries migrate on first read |
 | `config_backup` | Encrypted config backup codec (PBKDF2 + AES-256-GCM), compatible with Android |
 | `sync_failure` | Sync failure classification; `Display` yields stable codes the frontend localizes |
+| `appimage` | AppImage environment: strips the bundled library paths before starting system programs, and ignores variables inherited from another AppImage |
 | `events` | `EventSink`, the outlet domain crates use to emit host events; the Tauri implementation is `src-tauri/src/events.rs` |
 
 Constraints:

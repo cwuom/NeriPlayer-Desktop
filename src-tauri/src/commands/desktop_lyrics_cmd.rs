@@ -37,6 +37,8 @@ const DEFAULT_HEIGHT: f64 = 180.0;
 const DEFAULT_BOTTOM_MARGIN: f64 = 72.0;
 /// 锁定时检测光标的间隔
 const LOCK_POLL: Duration = Duration::from_millis(80);
+/// 读不到光标位置的桌面上，锁定后解锁按钮先显示这么久
+const UNLOCK_HINT: Duration = Duration::from_secs(4);
 /// 拖动、缩放停下这么久后才把位置告诉主窗口保存
 const BOUNDS_SETTLE: Duration = Duration::from_millis(400);
 
@@ -631,9 +633,7 @@ pub async fn set_desktop_lyrics_lock(
     let Some(lyrics) = app.get_webview_window(WINDOW_LABEL) else {
         return Ok(());
     };
-    lyrics
-        .set_ignore_cursor_events(locked)
-        .map_err(|error| AppError::Other(error.to_string()))?;
+    apply_click_through(&lyrics, locked)?;
     let _ = app.emit_to(
         WINDOW_LABEL,
         LOCK_EVENT,
@@ -646,7 +646,125 @@ pub async fn set_desktop_lyrics_lock(
     Ok(())
 }
 
+/// 锁定时让点击落到后面的窗口。Windows 和 macOS 只能整窗穿透，光标到了解锁按钮上再由轮询临时取消
+#[cfg(not(target_os = "linux"))]
+fn apply_click_through(window: &WebviewWindow, locked: bool) -> AppResult<()> {
+    window
+        .set_ignore_cursor_events(locked)
+        .map_err(|error| AppError::Other(error.to_string()))
+}
+
+/// Linux 上直接把可点区域设成解锁按钮那一块，不用知道光标在哪：Wayland 不告诉应用光标的全局位置，
+/// 经 XWayland 运行时光标停在别的窗口上也读不到。不走 `set_ignore_cursor_events`：窗口还没显示过时
+/// tao 会因为没有 GDK 窗口而 panic，带着锁定状态重新打开歌词就会让整个应用退出（tao#1409）
+#[cfg(target_os = "linux")]
+fn apply_click_through(window: &WebviewWindow, _locked: bool) -> AppResult<()> {
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            // 到了主线程再读一次：加解锁和按钮移动几乎同时发生时，以最后的状态为准
+            let (locked, button) = {
+                let state = snapshot().lock();
+                (state.lock.locked, state.lock.hit_region)
+            };
+            linux_input_region::apply(&target, locked, button);
+        })
+        .map_err(|error| AppError::Other(error.to_string()))
+}
+
+#[cfg(target_os = "linux")]
+mod linux_input_region {
+    use gtk::cairo::{RectangleInt, Region};
+    use gtk::prelude::*;
+    use tauri::WebviewWindow;
+
+    use super::HitRegion;
+
+    /// 只在 GTK 主线程上调用。设在 GTK 控件上，窗口还没显示时由 GTK 记住，显示时生效
+    pub(super) fn apply(window: &WebviewWindow, locked: bool, button: Option<HitRegion>) {
+        let Ok(gtk_window) = window.gtk_window() else {
+            return;
+        };
+        if !locked {
+            gtk_window.input_shape_combine_region(None);
+            return;
+        }
+        // 页面坐标从 WebView 左上角算起，可点区域从窗口左上角算起，Wayland 的客户端边框会让两者错开
+        let origin = window
+            .default_vbox()
+            .map(|content| content.allocation())
+            .map_or((0, 0), |area| (area.x().max(0), area.y().max(0)));
+        let region = Region::create_rectangle(&clickable(button, origin));
+        gtk_window.input_shape_combine_region(Some(&region));
+    }
+
+    /// 页面还没报告按钮位置时也不能留空：空区域在一些合成器上等于没有设置，整个窗口都会挡住点击
+    fn clickable(button: Option<HitRegion>, origin: (i32, i32)) -> RectangleInt {
+        button.map_or_else(
+            || RectangleInt::new(0, 0, 1, 1),
+            |button| {
+                RectangleInt::new(
+                    origin.0 + button.x.floor() as i32,
+                    origin.1 + button.y.floor() as i32,
+                    button.width.ceil().max(1.0) as i32,
+                    button.height.ceil().max(1.0) as i32,
+                )
+            },
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_the_unlock_button_stays_clickable() {
+            let button = HitRegion {
+                x: 300.4,
+                y: 0.0,
+                width: 44.0,
+                height: 43.2,
+            };
+            let area = clickable(Some(button), (10, 6));
+            assert_eq!(
+                (area.x(), area.y(), area.width(), area.height()),
+                (310, 6, 44, 44)
+            );
+            let unknown = clickable(None, (10, 6));
+            assert_eq!((unknown.width(), unknown.height()), (1, 1));
+        }
+    }
+}
+
+/// 光标的全局位置读得到才能据此显示解锁按钮。Wayland 上读不到，经 XWayland 运行时
+/// 光标离开本应用的窗口后读到的是旧位置
+fn cursor_position_known() -> bool {
+    !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none()
+}
+
+/// 读不到光标时没法在光标移进歌词时才显示解锁按钮：刚锁定时先亮出来，让人知道它在哪，
+/// 之后光标移到按钮上才显示（见歌词页的样式）
+async fn reveal_unlock_button(app: AppHandle, generation: u64) {
+    for inside in [true, false] {
+        let _ = app.emit_to(
+            WINDOW_LABEL,
+            HOVER_EVENT,
+            serde_json::json!({ "inside": inside }),
+        );
+        if inside {
+            tokio::time::sleep(UNLOCK_HINT).await;
+        }
+        let state = snapshot().lock();
+        if !state.lock.locked || state.lock.generation != generation {
+            break;
+        }
+    }
+}
+
 async fn poll_locked_cursor(app: AppHandle, generation: u64) {
+    if !cursor_position_known() {
+        return reveal_unlock_button(app, generation).await;
+    }
     let mut inside = false;
     let mut passthrough = true;
     let mut was_pressed = primary_button_pressed();
@@ -686,7 +804,8 @@ async fn poll_locked_cursor(app: AppHandle, generation: u64) {
         let scale = scale.max(0.1);
         let on_button =
             now_inside && region.is_some_and(|region| region.contains(x / scale, y / scale));
-        if on_button == passthrough {
+        // Linux 上可点区域已经只剩按钮，不用跟着光标切换
+        if on_button == passthrough && !cfg!(target_os = "linux") {
             passthrough = !on_button;
             let _ = window.set_ignore_cursor_events(passthrough);
         }
@@ -731,7 +850,15 @@ pub fn desktop_lyrics_hit_region(
     if region.is_some_and(|region| !region.valid()) {
         return Err(AppError::Other("Invalid desktop lyrics hit region".into()));
     }
-    snapshot().lock().lock.hit_region = region;
+    let locked = {
+        let mut state = snapshot().lock();
+        state.lock.hit_region = region;
+        state.lock.locked
+    };
+    // 按钮随窗口大小移动，可点区域跟着更新
+    if cfg!(target_os = "linux") && locked {
+        apply_click_through(&window, locked)?;
+    }
     Ok(())
 }
 

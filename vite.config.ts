@@ -1,7 +1,8 @@
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
-import { BUILD_TARGET, colorMixFallback, rejectLookbehind } from './tools/vite/oldWebKit'
+import { BUILD_TARGET, rejectLookbehind } from './tools/vite/oldWebKit'
+import { oldWebKitCss } from './tools/vite/oldWebKitCss'
 
 const amllCoreSrc = resolve(__dirname, 'vendor/applemusic-like-lyrics/packages/core/src')
 
@@ -26,7 +27,7 @@ function revalidateOptimizedDeps(): Plugin {
 
 export default defineConfig({
   plugins: [vue(), revalidateOptimizedDeps(), rejectLookbehind()],
-  css: { postcss: { plugins: [colorMixFallback] } },
+  css: { postcss: { plugins: oldWebKitCss } },
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),

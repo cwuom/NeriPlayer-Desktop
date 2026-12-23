@@ -3,7 +3,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openExternalUrl } from '@/modules/links/openExternalUrl'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { useToastStore } from '@/stores/toast'
 import type { CollectionMenuTarget } from '@/utils/collectionLinks'
@@ -77,7 +77,7 @@ async function handleClick(item: ContextMenuActionItem) {
     else if (item.id === 'copy-link' && target.webUrl) {
       await writeClipboardText(target.webUrl)
       toast.success(t('player.copied'))
-    } else if (item.id === 'open-browser' && target.webUrl) await openUrl(target.webUrl)
+    } else if (item.id === 'open-browser' && target.webUrl) await openExternalUrl(target.webUrl)
     else if (item.id === 'favorite') await toggleFavorite()
   } catch (error) {
     log.warn('collection menu action failed:', error)

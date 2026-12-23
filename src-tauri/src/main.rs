@@ -12,6 +12,8 @@ use std::time::Duration;
 use tauri::Manager;
 
 fn main() {
+    // 改环境变量要在起任何线程之前
+    neri_common::appimage::forget_foreign_environment();
     // 崩溃收集必须最早安装：之后任何线程 panic 都会把现场落盘
     neri_player_desktop::logging::install_panic_hook(env!("CARGO_PKG_VERSION"));
     // 主线程 panic（setup 失败等）会让进程直接退出，落盘后再弹出可见的说明
@@ -76,10 +78,13 @@ fn main() {
             }
             // 主窗口可能还没建好、这里显示不了：先记下，开机自启就不再留在托盘
             neri_player_desktop::startup::autostart::request_window();
+            // 安装包的冒烟测试（scripts/smoke/launch-app.mjs）按这句判断有没有交给已有的实例
+            log::info!(target: "startup", "opened again, showing the window");
             tray_cmd::show_main_window(app);
         }));
     }
-    if cfg!(target_os = "linux") {
+    // Windows 的单实例保护用系统互斥量，不会同时放行两个
+    if cfg!(not(windows)) {
         builder = builder.plugin(neri_player_desktop::startup::instance_lock_plugin());
     }
     builder
@@ -115,6 +120,10 @@ fn main() {
             if let Some(note) = &runtime_install_note {
                 log::info!(target: "webview", "{note}");
             }
+            #[cfg(target_os = "macos")]
+            tray_cmd::quit::macos::install(&handle);
+            let files_match = update_cmd::recover_interrupted_update();
+            neri_player_desktop::startup::autostart::refresh_moved_entry(&handle);
             // 主窗口在这里建（配置里 create: false）：WebView2 建不起来时先自救，不让 Tauri 直接 panic。
             // 下面用到主窗口的都要排在它后面
             neri_player_desktop::startup::main_window::create(app);
@@ -138,6 +147,11 @@ fn main() {
 
             // 安装包把 FFmpeg 放在资源目录的 ffmpeg/ 下，各平台、各包格式的位置由 Tauri 给出
             match app.path().resource_dir() {
+                // 几个动态库可能一半新一半旧，加载了会崩；没有它只是少数格式放不了，下次启动会再还原
+                Ok(_) if !files_match => log::error!(
+                    target: "audio-decoder",
+                    "the last update could not be rolled back, not loading the bundled FFmpeg",
+                ),
                 Ok(resources) => {
                     neri_playback::ffmpeg::set_bundled_directory(resources.join("ffmpeg"));
                 }

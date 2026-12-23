@@ -46,7 +46,7 @@ function menuRuntime(native, { nativeError = false, browserError = false } = {})
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     'vue-router': { useRouter: () => ({ push: async () => {} }) },
     '@tauri-apps/api/core': { invoke: async () => {} },
-    '@tauri-apps/plugin-opener': { openUrl: async () => {} },
+    '@/modules/links/openExternalUrl': { openExternalUrl: async () => {} },
     '@/stores/player': { usePlayerStore: () => ({ addToQueueNext() {}, addToQueueEnd() {} }) },
     '@/stores/toast': { useToastStore: () => ({
       success: message => messages.push(['success', message]),

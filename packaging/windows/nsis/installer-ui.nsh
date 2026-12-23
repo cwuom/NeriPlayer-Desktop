@@ -522,5 +522,6 @@ Function un.RemoveUpdateLeftovers
     FileClose $R0
   ${EndIf}
   Delete "$INSTDIR\.neri-update-asides"
+  Delete "$INSTDIR\.neri-update-pending"
   RMDir /r "$INSTDIR\ffmpeg"
 FunctionEnd

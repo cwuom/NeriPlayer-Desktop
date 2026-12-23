@@ -683,34 +683,33 @@ pub(super) fn pcm_error_means_missing(errno: i32) -> bool {
     matches!(errno, libc::ENODEV | libc::ENOENT | libc::ENXIO)
 }
 
-/// 在独立线程里定期枚举输出设备，把结果交给控制线程
+/// 在独立线程里枚举输出设备，把结果交给控制线程；何时枚举见 [`device_changes`]
 ///
 /// Windows 上一次枚举要 250–300 ms。放在控制线程里时，这段时间到达的
 /// 播放、seek、暂停命令都得排队等它。控制线程断开后，监视线程随之退出
 pub(super) fn spawn_output_device_watch(
     commands: mpsc::Sender<AudioCmd>,
     playback_generation: Arc<AtomicU64>,
-) -> Option<mpsc::Sender<bool>> {
-    let (activity_tx, activity_rx) = mpsc::channel();
+) -> Option<OutputDeviceWatch> {
+    let (watch, events) = OutputDeviceWatch::new();
+    let mut schedule = watch.schedule();
     let spawned = thread::Builder::new()
         .name("audio-device-watch".into())
         .spawn(move || {
             let mut last_error: Option<String> = None;
-            let mut active = false;
-            let mut went_inactive = false;
             #[cfg(target_os = "linux")]
             let mut sink_watch = SoundServerSinkWatch::default();
-            while wait_for_output_device_poll(&activity_rx, &mut active, &mut went_inactive) {
+            while schedule.wait(&events) {
                 // 先于 pactl 查询读取：查询期间发起的新播放请求算作更新，观察结果不作用于它
                 let observed_playback_generation = playback_generation.load(Ordering::Acquire);
                 // 暂停过（哪怕很快又恢复）就丢掉基线，暂停期间拔掉的设备不算恢复后刚拔出
                 #[cfg(target_os = "linux")]
-                if std::mem::take(&mut went_inactive) {
+                if std::mem::take(&mut schedule.went_inactive) {
                     sink_watch.reset();
                 }
                 #[cfg(target_os = "linux")]
                 let sound_server_sink_removed = sink_watch.observe(
-                    active,
+                    schedule.playing,
                     crate::system_sinks::default_sink,
                     crate::system_sinks::sink_names,
                 );
@@ -746,38 +745,10 @@ pub(super) fn spawn_output_device_watch(
             }
         });
     match spawned {
-        Ok(_) => Some(activity_tx),
+        Ok(_) => Some(watch),
         Err(error) => {
             log::error!(target: "cpal-output", "could not start the output device watcher: {error}");
             None
-        }
-    }
-}
-
-/// `went_inactive` 记下等待期间是否收到过“停止播放”，暂停后很快恢复时不会单独轮询一次
-pub(super) fn wait_for_output_device_poll(
-    receiver: &mpsc::Receiver<bool>,
-    active: &mut bool,
-    went_inactive: &mut bool,
-) -> bool {
-    loop {
-        let interval = if *active {
-            OUTPUT_DEVICE_POLL_INTERVAL
-        } else {
-            OUTPUT_DEVICE_IDLE_POLL_INTERVAL
-        };
-        match receiver.recv_timeout(interval) {
-            Ok(next_active) => {
-                *went_inactive |= !next_active;
-                let started_playing = next_active && !*active;
-                *active = next_active;
-                // 状态变化直接唤醒，不需要另设空闲 tick；恢复播放时立即检查设备
-                if started_playing {
-                    return true;
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => return true,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
         }
     }
 }
