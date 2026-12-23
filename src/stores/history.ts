@@ -17,6 +17,7 @@ import {
 } from '@/modules/playback/biliVideoParts'
 import { normalizeCoverUrlForDisplay } from '@/utils/bilibiliCoverCache'
 import { int64ToDecimal } from '@/utils/compat/decimalId'
+import { serverMediaUriOf } from '@/modules/server/serverSong'
 import { asArray, asRecord, asString, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 
@@ -545,6 +546,10 @@ export const useHistoryStore = defineStore('history', () => {
       const mediaUri = String(deletion.mediaUri ?? '') || null
       const expectedKey = JSON.stringify([songId, album, mediaUri])
       if (!isCurrent()) return []
+      // 服务器歌曲的编号是 64 位整数，经过 JSON 会丢精度，专辑名也可能在服务器上改过，只认完整引用
+      if (mediaUri?.startsWith('neri-server://')) {
+        return candidates.filter(candidate => serverMediaUriOf(candidate) === mediaUri)
+      }
 
       // 沿原候选顺序逐步建立索引，B 站分 P 需要继续收集同一同步身份的其它旧 ID
       while (nextCandidate < candidates.length) {

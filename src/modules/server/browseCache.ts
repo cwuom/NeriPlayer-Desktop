@@ -46,6 +46,8 @@ const memory = new Map<string, Snapshot>()
 const pending = new Map<string, PendingLoad>()
 /** 当前有效的配置版本；账号移除或改密后，晚到的结果不能再写回缓存 */
 let revisions = new Map<string, number>()
+/** 每清理一次加一，清理之前开始的读取据此不再写回 */
+let generation = 0
 
 export function emptyServerPage(): ServerPage {
   return { albums: [], artists: [], songs: [], hasMore: false }
@@ -72,8 +74,11 @@ export function retainServerSnapshots(profiles: readonly ServerProfile[]) {
   }
 }
 
+/** 用户清理了缓存：正在进行的读取照常给出结果，但不再写回 */
 export function clearServerSnapshots() {
+  generation++
   memory.clear()
+  pending.clear()
 }
 
 function remember(key: string, snapshot: Snapshot) {
@@ -97,8 +102,9 @@ async function snapshotOf(profile: ServerProfile, source: PageSource): Promise<S
     return cached
   }
   if (!source.stored) return null
+  const startedIn = generation
   const stored = await getCachedValue<Snapshot>('server_browse', key, STORED.maxAgeMs)
-  if (!stored?.page || !isCurrent(profile)) return null
+  if (!stored?.page || !isCurrent(profile) || startedIn !== generation) return null
   if (!memory.has(key)) remember(key, stored)
   return stored
 }
@@ -106,9 +112,10 @@ async function snapshotOf(profile: ServerProfile, source: PageSource): Promise<S
 function start(profile: ServerProfile, source: PageSource): PendingLoad {
   const key = cacheKey(profile, source.key)
   const listeners = new Set<(page: ServerPage) => void>()
+  const startedIn = generation
   const promise = source.fetch(page => listeners.forEach(listener => listener(page)))
     .then((page) => {
-      if (isCurrent(profile)) {
+      if (isCurrent(profile) && startedIn === generation) {
         const snapshot = { page, savedAtMs: Date.now() }
         remember(key, snapshot)
         if (source.stored) void setCachedValue('server_browse', key, snapshot, STORED)

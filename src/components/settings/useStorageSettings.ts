@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { invalidateBiliSubtitleCache } from '@/modules/lyrics/biliSubtitleLoader'
+import { clearServerSnapshots } from '@/modules/server/browseCache'
 import {
   clearBrowserCache,
   mergeBrowserCacheUsage,
@@ -74,6 +75,7 @@ export function useStorageSettings(ipc: SettingsIpc) {
       const result = await ipc.clearStorageCache(options, downloadDir.value || null)
       clearBrowserCache(options)
       if (options.lyricsCache) invalidateBiliSubtitleCache()
+      if (options.serverBrowse) clearServerSnapshots()
       const mb = ((result.clearedBytes || 0) / 1024 / 1024).toFixed(1)
       if (result.failedCount > 0) {
         toast.show(t('settings.storage_cache_partial', { mb, count: result.failedCount }), 'info')

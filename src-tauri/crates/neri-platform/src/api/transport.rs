@@ -242,6 +242,21 @@ impl FallbackHttp {
             .map(|(response, _)| response)
     }
 
+    /// 与 [`Self::send`] 相同，但换通道前先问 `still_valid`，理由见 [`Self::send_once_if`]
+    pub async fn send_if(
+        &self,
+        build: impl Fn(&Client) -> RequestBuilder,
+        still_valid: impl Fn() -> bool,
+    ) -> Result<Response, reqwest::Error> {
+        self.send_routed(
+            &build,
+            |error| is_transport_failure(error) && still_valid(),
+            &mut false,
+        )
+        .await
+        .map(|(response, _)| response)
+    }
+
     /// 发送非幂等写请求；只在连接建立阶段失败时换代理重试一次
     ///
     /// 读超时发生在请求体已送达服务端之后，此时重发会造成重复提交
@@ -849,6 +864,27 @@ mod tests {
             assert_eq!(result.is_ok(), still_valid);
             assert_eq!(checks.load(Ordering::SeqCst), 1);
             assert_eq!(attempt.load(Ordering::SeqCst), 1 + usize::from(still_valid));
+        }
+        assert_eq!(live_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_guarded_read_falls_back_only_while_its_identity_is_still_valid() {
+        let (dead, _reservation) = dead_address();
+        let (live_url, live_hits) = mock_server("200 OK").await;
+        let transport = FallbackHttp::with_fallback(&client(), &client(), "test");
+        for still_valid in [false, true] {
+            let attempt = AtomicUsize::new(0);
+            let result = transport
+                .send_if(
+                    |client| match attempt.fetch_add(1, Ordering::SeqCst) {
+                        0 => client.get(&dead),
+                        _ => client.get(&live_url),
+                    },
+                    || still_valid,
+                )
+                .await;
+            assert_eq!(result.is_ok(), still_valid);
         }
         assert_eq!(live_hits.load(Ordering::SeqCst), 1);
     }

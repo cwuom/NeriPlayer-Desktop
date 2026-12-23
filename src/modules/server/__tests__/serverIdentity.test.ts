@@ -3,7 +3,7 @@ import { artistSearchRoute } from '@/modules/library/artistTrackNavigation'
 import type { TrackInfo } from '@/types/track'
 import { isTransientServerError, SERVER_ERROR_CODES, serverErrorCode, serverErrorMessageKey } from '../errors'
 import { serverAlbumRoute, serverArtistRoute } from '../routes'
-import { isServerTrack, serverProfileIdOf } from '../serverSong'
+import { isServerTrack, serverMediaUriOf, serverProfileIdOf } from '../serverSong'
 import en from '@/i18n/en.json'
 import ja from '@/i18n/ja.json'
 import zhCN from '@/i18n/zh-CN.json'
@@ -15,6 +15,7 @@ describe('server errors', () => {
   it('reads the code from backend messages and falls back for anything else', () => {
     expect(serverErrorCode(new Error('API error: subsonic:auth'))).toBe('auth')
     expect(serverErrorCode('API error: subsonic:config_changed')).toBe('config_changed')
+    expect(serverErrorCode('API error: subsonic:rate_limit retry_after_ms=5000')).toBe('rate_limit')
     expect(serverErrorCode('subsonic:made_up')).toBeNull()
     expect(serverErrorCode(null)).toBeNull()
     expect(serverErrorMessageKey(new Error('boom'))).toBe('server.error_unknown')
@@ -40,6 +41,8 @@ describe('server song identity', () => {
     expect(isServerTrack({ id })).toBe(true)
     expect(isServerTrack({ id: 'local', source: 'subsonic' })).toBe(true)
     expect(isServerTrack({ id: 'netease:1' })).toBe(false)
+    expect(serverMediaUriOf({ id })).toBe(`neri-server://${PROFILE}/song/QWJD`)
+    expect(serverMediaUriOf({ id: 'netease:1' })).toBeNull()
     expect(serverProfileIdOf({ id: 'subsonic:v2:x:y' })).toBeNull()
     expect(serverProfileIdOf(null)).toBeNull()
   })

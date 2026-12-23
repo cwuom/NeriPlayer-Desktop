@@ -49,6 +49,7 @@ const exports = await loadModule('../src/stores/history.ts', name => {
   if (name === '@/utils/json') return json
   if (name === '@/utils/compat/decimalId') return decimalId
   if (name === '@/utils/logger') return logger
+  if (name === '@/modules/server/serverSong') return loadServerModules()[name]
   throw new Error(`Unexpected history dependency: ${name}`)
 })
 

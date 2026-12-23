@@ -115,6 +115,23 @@ describe('server browse cache', () => {
     expect(await cachedServerCatalog({ ...profile, revision: 2 }, 'albums')).toBeNull()
   })
 
+  it('does not bring a catalog back after the user cleared the cache', async () => {
+    mocks.browse = async () => page(['old'])
+    await loadServerCatalog(profile, 'albums')
+    const pending = deferred<ServerPage>()
+    mocks.browse = () => pending.promise
+    const loading = loadServerCatalog(profile, 'albums', { force: true })
+    await flushPromises()
+
+    mocks.stored.clear()
+    clearServerSnapshots()
+    pending.resolve(page(['late']))
+
+    expect(ids(await loading)).toEqual(['late'])
+    expect(mocks.stored.size).toBe(0)
+    expect(await cachedServerCatalog(profile, 'albums')).toBeNull()
+  })
+
   it('keeps search pages out of the database but stores details', async () => {
     mocks.browse = async () => page(['a'])
     await loadServerPage(profile, { kind: 'searchAlbums', query: 'x', offset: 0, size: 30 })

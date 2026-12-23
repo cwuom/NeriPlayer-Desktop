@@ -98,6 +98,7 @@ async function runtime(options = {}) {
     '@/utils/logger': { createLogger: () => ({ error() {}, warn() {} }) },
     '@/modules/persistence/pageWork': { runPageWork: work => work() },
     '@/utils/trackCover': trackCover,
+    ...loadServerModules(),
     '@/modules/playback/playbackSource': { resolveDownloadSource: async (item, quality) => {
       resolved.push({ item, quality })
       return options.resolve ? options.resolve(item) : stream

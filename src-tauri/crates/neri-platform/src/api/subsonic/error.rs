@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use neri_common::error::AppError;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::StatusCode;
@@ -139,10 +141,24 @@ impl std::fmt::Display for SubsonicError {
 
 impl std::error::Error for SubsonicError {}
 
+const RETRY_AFTER_FIELD: &str = " retry_after_ms=";
+
 impl From<SubsonicError> for AppError {
     fn from(error: SubsonicError) -> Self {
-        AppError::Api(error.to_string())
+        AppError::Api(match error.retry_after_ms {
+            Some(wait) => format!("{error}{RETRY_AFTER_FIELD}{wait}"),
+            None => error.to_string(),
+        })
     }
+}
+
+/// 从转成 [`AppError`] 的失败里取回类别词和服务器要求的等待时间；不是服务器失败时返回 None
+pub(super) fn parse_message(message: &str) -> Option<(&str, Option<Duration>)> {
+    let rest = message.strip_prefix("subsonic:")?;
+    Some(match rest.split_once(RETRY_AFTER_FIELD) {
+        Some((code, wait)) => (code, wait.parse().ok().map(Duration::from_millis)),
+        None => (rest, None),
+    })
 }
 
 /// reqwest 不公开 TLS 错误类型，只能看原因链里的文字
@@ -200,6 +216,25 @@ mod tests {
             Some(0)
         );
         assert_eq!(retry_after_ms("soon", 0), None);
+    }
+
+    #[test]
+    fn the_requested_wait_survives_the_conversion_to_an_app_error() {
+        use super::super::resource::{is_failure, is_transient_failure, requested_wait};
+        let headers = HeaderMap::from_iter([(RETRY_AFTER, "5".parse().unwrap())]);
+        let limited: AppError = SubsonicError::http(StatusCode::TOO_MANY_REQUESTS, &headers).into();
+        assert_eq!(
+            limited.to_string(),
+            "API error: subsonic:rate_limit retry_after_ms=5000"
+        );
+        assert!(is_failure(&limited) && is_transient_failure(&limited));
+        assert_eq!(requested_wait(&limited), Some(Duration::from_secs(5)));
+
+        let refused: AppError = SubsonicError::from(FailureKind::Forbidden).into();
+        assert_eq!(refused.to_string(), "API error: subsonic:forbidden");
+        assert!(!is_transient_failure(&refused));
+        assert_eq!(requested_wait(&refused), None);
+        assert_eq!(requested_wait(&AppError::Api("HTTP 429".into())), None);
     }
 
     #[test]

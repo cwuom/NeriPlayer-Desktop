@@ -176,6 +176,24 @@ describe('history store', () => {
       expect(replaced?.args).toMatchObject({ history: { entries: [{ playedAt: 500, resumePositionMs: 1200 }, { playedAt: 50 }] } })
     })
 
+    it('matches a server song deleted on another device by its full reference', async () => {
+      const song = 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD'
+      mocks.preloaded = snapshot([
+        { track: { id: song, album: 'Renamed' }, playedAt: 10 },
+        { track: { id: song.replace('QWJD', 'qwjd') }, playedAt: 10 },
+      ])
+      const history = useHistoryStore()
+      // 编号超出 JS 能精确表示的整数，专辑名也和本机不同
+      const deletion = {
+        songId: Number('-4611686018427387905'), album: 'Original', deletedAt: 200,
+        mediaUri: 'neri-server://11111111-1111-4111-8111-111111111111/song/QWJD',
+      }
+
+      await expect(history.applySyncPayload({ entries: [], deletions: [deletion] })).resolves.toBe('applied')
+
+      expect(history.deletions.map(item => [item.track.id, item.deletedAt])).toEqual([[song, 200]])
+    })
+
     it('defers when the user changed history after the snapshot was taken', async () => {
       mocks.preloaded = snapshot([{ track: { id: 'netease:1' }, playedAt: 10 }])
       const history = useHistoryStore()

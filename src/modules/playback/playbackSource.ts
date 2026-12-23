@@ -1212,6 +1212,7 @@ async function resolveServerSong(
     durationMs: given(details.durationMs),
     mimeType,
     codec,
+    expectedContentLength: options.preferM4a ? given(details.size) : undefined,
     format: given(details.suffix),
     bitrate: audioInfo.bitrateKbps,
     audioInfo,

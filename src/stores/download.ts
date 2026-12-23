@@ -10,6 +10,9 @@ import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { getDownloadCoverUrl } from '@/utils/trackCover'
 import { resolveDownloadSource } from '@/modules/playback/playbackSource'
+import { fetchServerAudioSource } from '@/modules/server/audioSource'
+import { serverErrorMessageKey } from '@/modules/server/errors'
+import { isServerTrack } from '@/modules/server/serverSong'
 import { DownloadQueue } from '@/modules/download/downloadQueue'
 import { consumeResolvingCancellation } from '@/modules/download/downloadCancellation'
 
@@ -662,10 +665,28 @@ export const useDownloadStore = defineStore('download', () => {
     }
   }
 
+  /** 服务器连不上、账号已移除时旧文件可能是唯一能听的一份，确认还取得到才让调用方删它 */
+  async function canFetchAgain(track: TrackInfo): Promise<boolean> {
+    if (!isServerTrack(track)) return true
+    try {
+      await fetchServerAudioSource(track.id, true)
+      return true
+    } catch (error) {
+      log.warn('Redownload skipped, the server cannot provide the song:', error)
+      useToastStore().error(i18n.global.t(serverErrorMessageKey(error)))
+      return false
+    }
+  }
+
   async function redownloadTrack(track: TrackInfo) {
     if (isDownloading(track.id)) return
     await runPageWork(async () => {
-      if (isDownloaded(track.id)) await deleteDownload(track.id, { silent: true })
+      if (isDownloaded(track.id)) {
+        if (!await canFetchAgain(track)) return
+        // 等服务器回复期间可能又点了一次，那一次已经在下载了
+        if (isDownloading(track.id)) return
+        await deleteDownload(track.id, { silent: true })
+      }
       await downloadTrack(track)
     })
   }

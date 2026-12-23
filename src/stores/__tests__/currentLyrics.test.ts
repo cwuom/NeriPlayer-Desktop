@@ -348,6 +348,30 @@ describe('currentLyrics store', () => {
     expect(texts(store)).toEqual(['edited on the server'])
   })
 
+  it('reads the lyrics saved with a downloaded server song while the server is unreachable', async () => {
+    const song = track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', { audioUrl: '' })
+    player.downloadedTrackForPlayback = () => ({ filePath: '/dl/song.flac' })
+    router.on('load_local_lyrics', () => [{ start_ms: 0, duration_ms: 1000, text: 'saved with the download', words: [] }])
+    mocks.automatic = async () => { throw new Error('API error: subsonic:network') }
+    playing(song)
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+
+    expect(texts(store)).toEqual(['saved with the download'])
+    expect(router.callsOf('load_local_lyrics')[0].args).toEqual({ audioPath: '/dl/song.flac' })
+
+    // 下载删掉后回到服务器的歌词，不能一直停在旧缓存上
+    mocks.cached = [() => lines('old copy')]
+    mocks.automatic = async () => ({ lines: lines('from the server'), source: 'subsonic' })
+    player.downloadedTrackForPlayback = () => null
+    player.currentTrack = null
+    await flushPromises()
+    playing(song)
+    await flushPromises()
+    expect(texts(store)).toEqual(['from the server'])
+  })
+
   it('keeps cached server lyrics when only an online guess is available', async () => {
     const song = track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD')
     rememberLyricSource(song, 'subsonic')

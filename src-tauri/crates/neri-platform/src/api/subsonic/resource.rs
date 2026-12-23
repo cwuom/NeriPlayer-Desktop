@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use neri_common::error::{AppError, AppResult};
 use neri_model::server_song::ServerResourceKind;
@@ -20,7 +21,7 @@ use url::Url;
 use super::accounts::{AccountStore, Credentials};
 use super::client::{error_code, read_limited, signed_url, CLIENT_NAME};
 use super::cover::{CoverReference, COVER_SIZE};
-use super::error::{FailureKind, SubsonicError, SubsonicResult};
+use super::error::{parse_message, FailureKind, SubsonicError, SubsonicResult};
 use super::profile::ServerProfile;
 
 const ERROR_BODY_BYTES: usize = 64 * 1024;
@@ -140,6 +141,9 @@ pub fn is_transient_failure(error: &AppError) -> bool {
     let AppError::Api(message) = error else {
         return false;
     };
+    let Some((code, _)) = parse_message(message) else {
+        return false;
+    };
     [
         FailureKind::Network,
         FailureKind::Timeout,
@@ -147,7 +151,15 @@ pub fn is_transient_failure(error: &AppError) -> bool {
         FailureKind::RateLimited,
     ]
     .iter()
-    .any(|kind| message.strip_prefix("subsonic:") == Some(kind.code()))
+    .any(|kind| kind.code() == code)
+}
+
+/// 服务器要求多久之后再来（Retry-After）
+pub fn requested_wait(error: &AppError) -> Option<Duration> {
+    match error {
+        AppError::Api(message) => parse_message(message)?.1,
+        _ => None,
+    }
 }
 
 /// 可以留到下次比对的响应地址：本应用签过名的去掉用户名、令牌和盐，其它平台的原样返回

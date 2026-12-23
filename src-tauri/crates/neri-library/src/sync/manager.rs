@@ -2185,6 +2185,41 @@ mod tests {
         );
     }
 
+    /// 回归：编号经过网页端会丢精度，删除记录因此对不上存档里的那首，下次同步又冒出来
+    #[test]
+    fn a_server_song_deleted_from_history_stays_deleted_after_its_id_lost_precision() {
+        const PROFILE: &str = "0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11";
+        let mut played = track(&format!("subsonic:v1:{PROFILE}:QWJDZA"), 7);
+        played.source = TrackSource::Subsonic;
+        let exact = track_to_sync_song(&played);
+        let rounded = (exact.id.parse::<i64>().unwrap() as f64) as i64;
+        assert_ne!(rounded.to_string(), exact.id);
+        played.sync_payload = Some(SyncSong {
+            id: rounded.to_string(),
+            ..exact.clone()
+        });
+
+        let deletions = history_deletions_to_sync(
+            &[SyncHistoryDeletion {
+                track: played.clone(),
+                deleted_at: 500,
+            }],
+            "desktop",
+        );
+        assert_eq!(deletions[0].song_id, exact.id);
+        let membership = track_to_playlist_song_deletion_pub(17, &played, "desktop".into());
+        assert!(membership.matches_song("17", &exact));
+
+        let archived = SyncRecentPlay {
+            song_id: exact.id.clone(),
+            song: exact,
+            played_at: 400,
+            device_id: "android".into(),
+            resume_position_ms: 0,
+        };
+        assert!(crate::sync::merge::merge_recent_plays(&[archived], &[], &deletions).is_empty());
+    }
+
     #[test]
     fn bilibili_resolved_album_uses_exact_bvid_and_cid_for_sync_identity() {
         let mut resolved = track("bilibili:12529502280002", 0);

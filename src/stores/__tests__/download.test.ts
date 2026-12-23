@@ -527,6 +527,30 @@ describe('download store', () => {
       expect(mocks.toasts).toEqual([])
     })
 
+    it('keeps the downloaded server song when the server cannot provide it again', async () => {
+      const id = 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD'
+      manifest = [manifestRow(id)]
+      router.on('get_subsonic_audio_source', () => { throw new Error('API error: subsonic:unavailable') })
+      const store = useDownloadStore()
+      await store.loadDownloads()
+
+      await store.redownloadTrack(track(id))
+      await flushPromises()
+
+      expect(router.callsOf('delete_download')).toEqual([])
+      expect(downloadCalls()).toEqual([])
+      expect(store.isDownloaded(id)).toBe(true)
+      expect(mocks.toasts).toEqual([{ text: 'server.error_unavailable', type: 'error' }])
+
+      router.on('get_subsonic_audio_source', () => ({ url: 'https://neri-server.invalid/x', details: {} }))
+      router.on('delete_download', () => { manifest = [] })
+      // 连点两次也只下载一次，后一次不能把刚开始的下载当成旧文件删掉
+      await Promise.all([store.redownloadTrack(track(id)), store.redownloadTrack(track(id))])
+      await flushPromises()
+      expect(router.callsOf('delete_download')).toHaveLength(1)
+      expect(downloadCalls()).toEqual([id])
+    })
+
     it('reloads and rethrows when deleting fails', async () => {
       manifest = [manifestRow('netease:1')]
       router.on('delete_download', () => { throw new Error('in use') })

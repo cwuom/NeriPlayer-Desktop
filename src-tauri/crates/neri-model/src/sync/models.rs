@@ -713,6 +713,10 @@ impl SyncSong {
 
     pub fn normalized_for_sync(&self) -> Self {
         let mut normalized = self.clone();
+        // 服务器歌曲的编号是 64 位整数，经过网页端的 JSON 会丢精度；能从引用算出来，就不信存下来的
+        if let Some(server) = self.server_song() {
+            normalized.id = server.numeric_id().to_string();
+        }
         normalized.sync_membership_tokens =
             normalize_sync_causal_tokens(&self.sync_membership_tokens);
         // 歌词空值与空文本是不同的可恢复状态，不能裁剪原文或尾部换行

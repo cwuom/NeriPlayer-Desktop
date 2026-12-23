@@ -7,6 +7,7 @@ import { useToastStore } from '@/stores/toast'
 import M3Input from '@/components/ui/M3Input.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
+import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { isServerCover } from '@/utils/cover/serverCover'
 import { createLogger } from '@/utils/logger'
@@ -156,29 +157,6 @@ onMounted(() => {
   void loadPlaylists()
 })
 
-function inferSource(track: TrackInfo) {
-  if (track.id.startsWith('netease:')) return 'netease'
-  if (track.id.startsWith('qq:')) return 'qq'
-  if (track.id.startsWith('bilibili:')) return 'bilibili'
-  if (track.id.startsWith('youtube:')) return 'youtube'
-  return 'local'
-}
-
-function toBackendTrack(track: TrackInfo) {
-  return {
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album || '',
-    duration_ms: track.durationMs || 0,
-    source: inferSource(track),
-    url: track.audioUrl || '',
-    cover_url: track.coverUrl || null,
-    added_at: Math.max(0, Math.round(track.addedAt || 0)),
-    sync_payload: track.syncPayload ?? null,
-    playlist_key: track.playlistKey ?? null,
-  }
-}
 </script>
 
 <template>

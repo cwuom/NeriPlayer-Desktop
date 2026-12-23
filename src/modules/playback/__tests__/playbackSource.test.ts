@@ -156,7 +156,7 @@ describe('music server songs', () => {
     url: 'https://neri-server.invalid/v1/11111111-1111-4111-8111-111111111111/stream/QWJD',
     details: {
       suffix: 'flac', mimeType: 'audio/flac', codecLabel: 'FLAC', bitrateKbps: 1411, sampleRateHz: 96_000,
-      bitDepth: 24, channelCount: 2, durationMs: 200_000,
+      bitDepth: 24, channelCount: 2, durationMs: 200_000, size: 4_000,
     },
   }
   const requests = () => invokeMock.mock.calls.filter(([command]) => command === 'get_subsonic_audio_source')
@@ -171,6 +171,8 @@ describe('music server songs', () => {
       cacheKey: 'subsonic-v1:11111111-1111-4111-8111-111111111111:QWJD-raw',
       audioInfo: { sampleRateHz: 96_000, bitDepth: 24, channelCount: 2, bitrateKbps: 1411 },
     })
+    // 曲库登记的大小可能过期，播放不能拿它判断缓存完整
+    expect(result).not.toHaveProperty('expectedContentLength', 4_000)
     // 歌曲编号区分大小写，必须原样交给后端
     expect(requests()[0][1]).toMatchObject({ trackId: song().id })
   })
@@ -188,7 +190,7 @@ describe('music server songs', () => {
     setDecodableCodecs([])
     await expect(resolveDownloadSource(song(), settings)).rejects.toThrow('supported audio codec')
     setDecodableCodecs(['opus'])
-    await expect(resolveDownloadSource(song(), settings)).resolves.toMatchObject({ url })
+    await expect(resolveDownloadSource(song(), settings)).resolves.toMatchObject({ url, expectedContentLength: 4_000 })
     setDecodableCodecs([])
   })
 

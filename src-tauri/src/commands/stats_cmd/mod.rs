@@ -117,14 +117,15 @@ async fn record_local_playlist_plays(device_id: String, playlist_ids: Vec<i64>, 
 fn to_session(input: &PlaybackSessionInput) -> PlaybackSession {
     let track = &input.track;
     // 对齐 Android：本地歌曲在统计里记下文件位置，统计页才能直接播放
-    // 服务器歌曲带上完整引用，Android 才能从统计页找回是哪台服务器的哪首歌
+    // 服务器歌曲带上完整引用和同一个数字编号，Android 才能从统计页找回是哪台服务器的哪首歌
+    let server = neri_model::ServerSongRef::from_track_id(&track.id);
     let media_uri = match track.source {
         TrackSource::Local => Some(track.url.clone()).filter(|url| !url.trim().is_empty()),
-        _ => neri_model::ServerSongRef::from_track_id(&track.id).map(|song| song.media_uri()),
+        _ => server.as_ref().map(|song| song.media_uri()),
     };
     PlaybackSession {
         identity_key: manager::playback_stats_identity_key_pub(track),
-        id: track.id.clone(),
+        id: server.map_or_else(|| track.id.clone(), |song| song.numeric_id().to_string()),
         name: track.title.clone(),
         artist: track.artist.clone(),
         album: track.album.clone(),
@@ -459,10 +460,13 @@ mod tests {
             "playCountIncrement": 1,
         });
         let input: PlaybackSessionInput = serde_json::from_value(payload).unwrap();
+        let session = to_session(&input);
         assert_eq!(
-            to_session(&input).media_uri,
+            session.media_uri,
             Some(format!("neri-server://{PROFILE}/song/QWJD"))
         );
+        let song = neri_model::ServerSongRef::from_track_id(&input.track.id).unwrap();
+        assert_eq!(session.id.parse(), Ok(song.numeric_id()));
     }
 
     /// 回归：前端曾直接上送 camelCase TrackInfo，反序列化失败被前端

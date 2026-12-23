@@ -232,6 +232,7 @@ Works with Navidrome and other servers that implement the Subsonic 1.16.1 / Open
   are reused for 24 hours; playlists and favorites are read again after 1 minute. You can also refresh by hand, and a failed
   refresh keeps what is already there. Clear the cache from storage management in Settings.
 - **Lyrics**: the server's lyrics come first, then an online match by title, artist, and duration. Matches are never written back.
+  Downloaded songs read the lyrics saved with the file first, so they stay available while the server is unreachable.
 - **When the server is unreachable**: playback stops on the current song and says why instead of skipping through the queue.
   Press play once the server is back to continue.
 - **Play reporting**: off by default. Turn it on in Settings → Accounts to count your listening on the server.

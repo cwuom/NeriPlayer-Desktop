@@ -162,7 +162,10 @@ trackMenu.handleClick({ id: 'add-to-playlist', label: 'Add to playlist' })
 assert.equal(playlistDialogOpen.value, true)
 
 const writes = []
-const { addToPlaylist } = evaluate(declarations(addScript, ['targetTracks', 'addToPlaylist', 'toBackendTrack', 'inferSource']), {
+const payloadSource = await readFile(new URL('src/modules/lyrics/syncTrackPayload.ts', root), 'utf8')
+const { toBackendTrack } = evaluate(declarations(payloadSource, ['toBackendTrack', 'inferTrackSource']), { exports: {} }, ['toBackendTrack'])
+const { addToPlaylist } = evaluate(declarations(addScript, ['targetTracks', 'addToPlaylist']), {
+  toBackendTrack,
   props: { track: playlistTarget.value }, isSubmitting: ref(false),
   invoke: async (command, args) => writes.push({ command, args }),
   toast: { success() {}, error: message => assert.fail(message) },

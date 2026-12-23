@@ -107,15 +107,18 @@ impl SubsonicClient {
                 error.http_status,
             );
         }
-        let stale = self
-            .store
-            .as_ref()
-            .is_some_and(|store| !store.is_current(&self.credentials.profile));
-        if stale {
+        if !self.is_current() {
             log::info!(target: "subsonic", "{method} discarded: the account changed while it was in flight");
             return Err(FailureKind::AccountUnavailable.into());
         }
         result
+    }
+
+    /// 账号没有被移除或改过；还没保存的账号没有这个问题
+    fn is_current(&self) -> bool {
+        self.store
+            .as_ref()
+            .is_none_or(|store| store.is_current(&self.credentials.profile))
     }
 
     async fn exchange(
@@ -126,10 +129,11 @@ impl SubsonicClient {
     ) -> SubsonicResult<Object> {
         let url = signed_url(&self.credentials, method, parameters)?;
         let build = |client: &reqwest::Client| client.get(url.clone());
+        // 等第一条通道失败的这段时间里账号可能已经移除，不能再用旧凭据补发
         let response = if write {
-            self.http.send_once(build).await
+            self.http.send_once_if(build, || self.is_current()).await
         } else {
-            self.http.send(build).await
+            self.http.send_if(build, || self.is_current()).await
         }
         .map_err(|error| SubsonicError::transport(&error))?;
         if !response.status().is_success() {

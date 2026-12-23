@@ -64,7 +64,7 @@ export interface ServerAudioDetails {
   sampleRateHz: number | null
   bitDepth: number | null
   channelCount: number | null
-  /** 服务器登记的大小，文件换过而曲库没重扫时会对不上，只作展示 */
+  /** 服务器登记的大小，文件换过而曲库没重扫时会对不上；下载只在响应没有报长度时用它核对 */
   size: number | null
   suffix: string | null
   durationMs: number | null

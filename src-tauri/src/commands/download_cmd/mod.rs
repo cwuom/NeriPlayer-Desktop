@@ -379,6 +379,16 @@ async fn fetch_original_download_lyrics(
     }
 }
 
+/// 自建服务器上的歌可以没有封面：没取到就不要求嵌入，原文件自带的封面保持不变
+fn embeddable_metadata(metadata: &metadata::DownloadMetadata) -> metadata::DownloadMetadata {
+    let mut embeddable = metadata.clone();
+    let from_server = |url: &str| resource::is_server_resource(url);
+    if metadata.cover_path.is_none() && metadata.cover_url.as_deref().is_some_and(from_server) {
+        embeddable.cover_url = None;
+    }
+    embeddable
+}
+
 async fn write_download_sidecars(
     app: &AppHandle,
     client: &reqwest::Client,
@@ -608,6 +618,9 @@ fn download_semaphore() -> &'static tokio::sync::Semaphore {
     SEM.get_or_init(|| tokio::sync::Semaphore::new(8))
 }
 
+/// 服务器限流时愿意原地等的最长时间
+const MAX_REQUESTED_WAIT: Duration = Duration::from_secs(60);
+
 fn should_retry_plain_download(error: &AppError) -> bool {
     match error {
         error if resource::is_transient_failure(error) => true,
@@ -640,9 +653,15 @@ where
         match recovery::cancellable(cancel, download(source.clone())).await {
             Ok(result) => return Ok(result),
             Err(error) if attempt < 2 && should_retry_plain_download(&error) => {
-                log::warn!(target: "download", "transient download failure, retry {}: {}", attempt + 1, error);
+                let requested = resource::requested_wait(&error).unwrap_or_default();
+                // 等待期间占着一个下载名额，要等太久就先报失败，由用户决定什么时候再下
+                if requested > MAX_REQUESTED_WAIT {
+                    return Err(error);
+                }
+                let wait = delay_unit.saturating_mul(1 << attempt).max(requested);
+                log::warn!(target: "download", "transient download failure, retry {} in {wait:?}: {}", attempt + 1, error);
                 recovery::cancellable(cancel, async {
-                    tokio::time::sleep(delay_unit.saturating_mul(1 << attempt)).await;
+                    tokio::time::sleep(wait).await;
                     Ok(())
                 })
                 .await?;
@@ -1417,11 +1436,11 @@ async fn perform_download(
     };
     let validation_path = part_path.clone();
     let validation_cancel = cancel_flag.clone();
-    let source_length = if stream_type == YtStreamType::Direct {
-        expected_content_length
-    } else {
-        None
-    };
+    // 自建服务器给的是曲库登记的大小，文件改过而曲库还没重新扫描时是旧的；响应自己报了长度就以响应为准
+    let registered_length_only = ServerSongRef::from_track_id(&track_id).is_some();
+    let source_length = expected_content_length.filter(|_| {
+        stream_type == YtStreamType::Direct && !(registered_length_only && total_bytes.is_some())
+    });
     let validation = tokio::task::spawn_blocking(move || {
         validate_download_audio(
             &validation_path,
@@ -1570,7 +1589,7 @@ async fn perform_download(
             "UNSUPPORTED_CONTAINER"
         } else {
             let audio = file_path.clone();
-            let tag_metadata = metadata.clone();
+            let tag_metadata = embeddable_metadata(&metadata);
             let standardized = settings.download_embed_lyrics;
             let prepared = tokio::task::spawn_blocking(move || {
                 metadata::prepare_audio_tags(&audio, &tag_metadata, standardized)
@@ -1987,6 +2006,62 @@ mod tests {
             .await;
         assert!(result.is_err());
         assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn rate_limited_downloads_wait_as_long_as_the_server_asks_unless_it_is_too_long() {
+        let source = recovery::Source {
+            url: "fixture:rate-limit".into(),
+            stream_type: YtStreamType::Direct,
+            content_length: None,
+            content_md5: None,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        for (requested_ms, attempts, waited_ms) in [(60, 3, 120), (3_600_000, 1, 0)] {
+            let made = std::sync::atomic::AtomicUsize::new(0);
+            let started = Instant::now();
+            let result: AppResult<()> =
+                retry_plain_download(source.clone(), &cancel, Duration::ZERO, |_| async {
+                    made.fetch_add(1, Ordering::Relaxed);
+                    Err(AppError::Api(format!(
+                        "subsonic:rate_limit retry_after_ms={requested_ms}"
+                    )))
+                })
+                .await;
+            assert!(result.is_err());
+            assert_eq!(made.load(Ordering::Relaxed), attempts);
+            assert!(started.elapsed() >= Duration::from_millis(waited_ms));
+            assert!(started.elapsed() < Duration::from_secs(30));
+        }
+    }
+
+    /// 回归：服务器没有这张封面时，已经下好的原文件曾因为“封面尚未获取”被整个删掉
+    #[test]
+    fn a_missing_server_cover_does_not_block_tagging_the_downloaded_file() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = root.path().join("Song.flac");
+        let flac: &[u8] = include_bytes!(
+            "../../../crates/neri-playback/src/fixtures/ffmpeg/flac-s16-stereo-0.5s.flac"
+        );
+        std::fs::write(&audio, flac).unwrap();
+        let with_cover = |url: &str| metadata::DownloadMetadata {
+            stable_key: Some("1|subsonic|".into()),
+            name: Some("Song".into()),
+            cover_url: Some(url.into()),
+            ..Default::default()
+        };
+        let server = with_cover(&format!(
+            "https://nas.test/rest/getCoverArt.view?id=al-1&size=600#neri-cover=v1:{}",
+            "0".repeat(64)
+        ));
+        assert!(metadata::prepare_audio_tags(&audio, &server, false).is_err());
+        assert!(metadata::prepare_audio_tags(&audio, &embeddable_metadata(&server), false).is_ok());
+
+        // 其它平台的封面照旧必须取到
+        let platform = with_cover("https://cdn.test/cover.jpg");
+        assert!(
+            metadata::prepare_audio_tags(&audio, &embeddable_metadata(&platform), false).is_err()
+        );
     }
 
     #[test]

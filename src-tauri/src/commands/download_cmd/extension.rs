@@ -17,8 +17,9 @@ pub(super) fn audio_extension(path: &Path, registered: Option<&str>) -> Option<&
             .find(|known| known.eq_ignore_ascii_case(suffix))
     });
     match detected_extension(path) {
-        // 两者都是 Matroska，文件头相同
+        // 容器相同，文件头分不出来
         Some("webm") if registered == Some("mka") => registered,
+        Some("m4a") if registered == Some("m4b") => registered,
         Some(detected) => Some(detected),
         None => registered,
     }
@@ -184,6 +185,8 @@ mod tests {
             (b"\x7f\xfe\x80\x01".as_slice(), Some("dts"), Some("dts")),
             (matroska, Some("mka"), Some("mka")),
             (matroska, Some("webm"), Some("webm")),
+            (b"\0\0\0\x1cftypM4B ".as_slice(), Some("m4b"), Some("m4b")),
+            (b"\0\0\0\x1cftypM4A ".as_slice(), Some("mp3"), Some("m4a")),
             // 登记错了以内容为准
             (b"fLaC".as_slice(), Some("mp3"), Some("flac")),
             // 其他平台没有登记的扩展名；不是音频的一律不采用
