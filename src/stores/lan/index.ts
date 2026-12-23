@@ -44,15 +44,26 @@ async function hostQueue(queue: readonly TrackInfo[], queueIndex: number, curren
   return mapped
 }
 
+function isReadableAudio(path: string): Promise<boolean> {
+  return invoke('get_local_audio_info', { path }).then(() => true, () => false)
+}
+
 /** 主控为房间准备音源：本地文件交路径，在线曲目解析出完整直链交给后端中继 */
 async function publishableSource(known: TrackInfo | null): Promise<LanPublishedSource | null> {
   if (!known) return null
   if (isLocalFile(known)) return { kind: 'file', path: known.audioUrl }
   if (isServerTrack(known)) {
-    // 与本机播放一致：下载过就用下载的文件，服务器断开时房间照样能听
+    // 与本机播放一致：下载过就用下载的文件，服务器断开时房间照样能听；
+    // 移动硬盘没接上时清单仍留着记录，文件读不了就改向服务器取
     const downloaded = usePlayerStore().downloadedTrackForPlayback(known)?.filePath
-    if (downloaded) return { kind: 'file', path: downloaded }
-    return { kind: 'url', url: (await fetchServerAudioSource(known.id)).url }
+    if (downloaded && await isReadableAudio(downloaded)) return { kind: 'file', path: downloaded }
+    try {
+      return { kind: 'url', url: (await fetchServerAudioSource(known.id)).url }
+    } catch (error) {
+      // 有的格式探测不了但能播，服务器也取不到时仍试一次下载的文件
+      if (downloaded) return { kind: 'file', path: downloaded }
+      throw error
+    }
   }
   const urls = await usePlayerStore().resolveShareableStreamUrls(known)
   const url = urls[0]?.split('#')[0]

@@ -228,6 +228,17 @@ fn accounts_survive_reload_and_guard_concurrent_edits() {
         reloaded.update(renamed.clone(), 0).unwrap_err().kind,
         FailureKind::ConfigChanged
     );
+    assert_eq!(
+        reloaded
+            .credentials_at(&original.profile.id, 0)
+            .unwrap_err()
+            .kind,
+        FailureKind::ConfigChanged
+    );
+    assert_eq!(
+        reloaded.credentials_at(&original.profile.id, 1).unwrap(),
+        renamed
+    );
     let mut moved = renamed.clone();
     moved.profile.base_url = "https://other.example.com/".into();
     assert_eq!(

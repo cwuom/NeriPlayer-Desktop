@@ -162,6 +162,19 @@ impl AccountStore {
         })
     }
 
+    /// 修改账号用：窗口打开后账号又被改过时直接拒绝，不拿它去登录
+    pub fn credentials_at(
+        &self,
+        profile_id: &str,
+        expected_revision: u64,
+    ) -> SubsonicResult<Credentials> {
+        let credentials = self.credentials(profile_id)?;
+        if credentials.profile.revision != expected_revision {
+            return Err(FailureKind::ConfigChanged.into());
+        }
+        Ok(credentials)
+    }
+
     /// 封面地址里只有账号指纹；同一账号重复添加时用最后一份
     pub fn cover_credentials(&self, cover: &CoverReference) -> SubsonicResult<Credentials> {
         self.with_accounts(|accounts| {

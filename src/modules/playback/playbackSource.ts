@@ -506,8 +506,17 @@ export async function resolvePlaybackSource(
   return result.type === 'success' ? result : null
 }
 
-export async function resolveDownloadSource(track: TrackInfo, settings: PlaybackSourceSettings): Promise<ResolvedPlaybackSource> {
-  const result = await resolvePlaybackResult(track, settings, { forceRefresh: true, allowFallback: false, preferM4a: true })
+/** `isWanted` 返回 false 后不再重试：限流时一次等待可以很长，取消了的下载不该继续占用请求额度 */
+export async function resolveDownloadSource(
+  track: TrackInfo,
+  settings: PlaybackSourceSettings,
+  isWanted: () => boolean = () => true,
+): Promise<ResolvedPlaybackSource> {
+  const result = await resolvePlaybackResult(track, settings, {
+    forceRefresh: true, allowFallback: false, preferM4a: true,
+    // 播放器也在等同一个结果时不能停
+    shouldContinue: retained => retained || isWanted(),
+  })
   if (result.type !== 'success') {
     throw new Error('message' in result ? result.message || 'No downloadable stream' : 'No downloadable stream')
   }

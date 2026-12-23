@@ -178,8 +178,11 @@ export class PlatformPlayReportTracker<T> {
     const start = this.segmentStartMs
     if (start === null) return
     this.segmentStartMs = null
-    // 一个进度都没收到就没有在播的证据（可能一直卡在缓冲），这段等待不算收听
-    if (this.lastPositionMs === null) return
+    // 一个进度都没收到就没有在播的证据（可能一直卡在缓冲），这段等待不算收听，也不算已经开始
+    if (this.lastPositionMs === null) {
+      if (this.listenedMs === 0) this.sessionStartMs = null
+      return
+    }
     const elapsed = this.now() - start
     // 会话第一段没有起点进度，按从 0 开始估算推进量的上限，首个进度到达前空等的时间同样不算
     const startPosition = this.segmentStartPositionMs ?? 0

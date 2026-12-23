@@ -190,6 +190,24 @@ describe('music server songs', () => {
     expect(requests()).toHaveLength(1)
   })
 
+  it('stops asking a rate limiting server once the download was cancelled', async () => {
+    vi.useFakeTimers()
+    try {
+      invokeMock.mockRejectedValue('API error: subsonic:rate_limited retry_after_ms=12000')
+      let wanted = true
+      const rejected = expect(resolveDownloadSource(song(), settings, () => wanted)).rejects.toThrow('rate_limited')
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(requests()).toHaveLength(2)
+
+      wanted = false
+      await vi.advanceTimersByTimeAsync(60_000)
+      await rejected
+      expect(requests()).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('downloads an original file that only FFmpeg can decode, unless this machine lacks it', async () => {
     const url = answer.url.replace('/stream/', '/download/')
     invokeMock.mockResolvedValue({ url, details: { ...answer.details, suffix: 'opus', mimeType: 'audio/ogg', codecLabel: 'OPUS' } })

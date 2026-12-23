@@ -86,7 +86,8 @@ pub async fn update_subsonic_server(
     expected_revision: u64,
     state: State<'_, AppState>,
 ) -> AppResult<ServerProfile> {
-    let current = with_accounts(move |accounts| accounts.credentials(&id)).await?;
+    let current =
+        with_accounts(move |accounts| accounts.credentials_at(&id, expected_revision)).await?;
     let saved = current.profile;
     let credentials = Credentials {
         profile: saved.revised(&label)?,

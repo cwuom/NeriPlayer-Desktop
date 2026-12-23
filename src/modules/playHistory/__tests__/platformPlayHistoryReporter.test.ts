@@ -157,6 +157,20 @@ describe('PlatformPlayHistoryReporter', () => {
     expect(port.scrobbles).toEqual([])
   })
 
+  it('switching to a server song that loads slowly does not count the loading as its start', async () => {
+    const target = reporter({ server: true })
+    play(target, netease(1), 5_000)
+    // 上一首还在播时切歌，新歌先处于加载状态，20 秒后才出声
+    target.onPlayerState(serverSong('slow'), false, 0)
+    elapsed += 20_000
+    const startedAt = WALL_CLOCK_MS + elapsed
+    play(target, serverSong('slow'), 35_000)
+    target.onPlayerState(netease(2), true, 0)
+    await target.idle()
+
+    expect(port.serverScrobbles).toEqual([[serverSong('slow').id, startedAt]])
+  })
+
   it('server songs are not reported while their switch is off', async () => {
     const target = reporter({ netease: true })
     play(target, serverSong('first'), 95_000)

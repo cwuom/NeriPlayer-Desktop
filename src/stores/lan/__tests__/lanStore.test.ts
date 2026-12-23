@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   toasts: [] as string[],
   failures: new Map<string, unknown>(),
+  answers: new Map<string, unknown>(),
   discoveryGate: null as Promise<void> | null,
   takeover: null as Record<string, (...args: unknown[]) => void> | null,
   player: null as Record<string, unknown> | null,
@@ -18,7 +19,7 @@ vi.mock('@tauri-apps/api/core', () => ({
     mocks.calls.push([command, args])
     if (command === 'lan_discovery' && mocks.discoveryGate) await mocks.discoveryGate
     if (mocks.failures.has(command)) throw mocks.failures.get(command)
-    return command === 'lan_state' ? { ...EMPTY_LAN_STATE } : undefined
+    return command === 'lan_state' ? { ...EMPTY_LAN_STATE } : mocks.answers.get(command)
   },
   convertFileSrc: (path: string) => `asset://${path}`,
 }))
@@ -67,6 +68,7 @@ describe('lan store', () => {
     mocks.toasts.length = 0
     mocks.listeners.clear()
     mocks.failures.clear()
+    mocks.answers.clear()
     mocks.takeover = null
     mocks.player = reactive({
       volume: 1, queue: [] as unknown[], queueIndex: 0, repeatMode: 'off', shuffleEnabled: false, isPlaying: false,
@@ -238,6 +240,29 @@ describe('lan store', () => {
     downloaded = undefined
     await askSource(62)
     expect(mocks.calls.some(([command]) => command === 'get_subsonic_audio_source')).toBe(true)
+  })
+
+  it('asks the server when the downloaded copy cannot be read, and keeps the copy as a last resort', async () => {
+    const song = { ...(mocks.player!.currentTrack as object), id: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', source: 'subsonic' }
+    Object.assign(mocks.player!, { currentTrack: song, queue: [song], downloadedTrackForPlayback: () => ({ filePath: '/unplugged/song.flac' }) })
+    mocks.failures.set('get_local_audio_info', 'No such file or directory')
+    const url = 'https://neri-server.invalid/v1/11111111-1111-4111-8111-111111111111/stream/QWJD'
+    mocks.answers.set('get_subsonic_audio_source', { url, details: { suffix: 'flac' } })
+    const lan = useLanStore()
+    await lan.init()
+    await lan.host('Desk')
+    const { tracks } = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as { tracks: Array<{ stableKey: string }> }
+    emit(roomState({ hosting: true }))
+    const publishedFor = async (request: number) => {
+      mocks.listeners.get('lan:host_source')!({ payload: { request, generation: 5, track: { stableKey: tracks[0].stableKey, channelId: 'subsonic' } } })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      return mocks.calls.find(([command, args]) => command === 'lan_publish_source' && args?.request === request)?.[1]?.source
+    }
+
+    expect(await publishedFor(61)).toEqual({ kind: 'url', url })
+
+    mocks.failures.set('get_subsonic_audio_source', 'API error: subsonic:offline')
+    expect(await publishedFor(62)).toEqual({ kind: 'file', path: '/unplugged/song.flac' })
   })
 
   it('creates a shuffled room in the order this device was going to play', async () => {
