@@ -65,9 +65,20 @@ impl Drop for DownloadArtifacts {
 /// 阻塞线程上的重试不会随下载任务一起停：取消后再改名，会把刚清理掉的文件又放回来
 fn stop_if_cancelled(cancelled: &AtomicBool) -> std::io::Result<()> {
     if cancelled.load(Ordering::Acquire) {
-        return Err(std::io::ErrorKind::Interrupted.into());
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Download cancelled",
+        ));
     }
     Ok(())
+}
+
+/// 下载以错误结束时，是用户取消的还是真的失败。取消后先冒出来的可能是别的错误（占用、断网），以取消标志为准
+fn ended_by_cancellation(cancelled: &AtomicBool, message: &str) -> bool {
+    let message = message.to_lowercase();
+    cancelled.load(Ordering::Acquire)
+        || message.contains("cancelled")
+        || message.contains("canceled")
 }
 
 fn register_download_task(
@@ -1767,9 +1778,7 @@ pub async fn download_track(
 
             if let Err(err) = result {
                 let message = err.to_string();
-                if message.to_lowercase().contains("cancelled")
-                    || message.to_lowercase().contains("canceled")
-                {
+                if ended_by_cancellation(&task_cancel_flag, &message) {
                     emit_download_progress(
                         &app_handle,
                         &task_track_id,
@@ -2222,6 +2231,19 @@ mod tests {
         assert!(!part.exists());
         assert!(!reservation.exists());
         assert_eq!(std::fs::read(other).unwrap(), b"keep");
+    }
+
+    /// 回归：取消撞上改名或写标签时，前端收到的是失败，还算进了批量下载的失败数
+    #[test]
+    fn a_download_cancelled_while_committing_is_not_reported_as_failed() {
+        let (running, cancelled) = (AtomicBool::new(false), AtomicBool::new(true));
+        assert!(stop_if_cancelled(&running).is_ok());
+        let stopped = AppError::Io(stop_if_cancelled(&cancelled).unwrap_err()).to_string();
+        assert!(ended_by_cancellation(&running, &stopped), "{stopped}");
+
+        let held = AppError::Io(std::io::ErrorKind::PermissionDenied.into()).to_string();
+        assert!(ended_by_cancellation(&cancelled, &held));
+        assert!(!ended_by_cancellation(&running, &held));
     }
 
     #[test]
