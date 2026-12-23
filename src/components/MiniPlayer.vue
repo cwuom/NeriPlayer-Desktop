@@ -9,7 +9,7 @@ import EditableRangeValue from './ui/EditableRangeValue.vue'
 import { blurAfterDrag, muteToggledVolume, wheelAdjustedVolume } from '@/utils/volume'
 import { useProgressBarFill } from '@/composables/useProgressBarFill'
 import { getTrackCoverUrl } from '@/utils/trackCover'
-import { formatTimeMs as formatTime } from '@/utils/timeFormat'
+import { formatTimeMs as formatTime, nextSecondMs } from '@/utils/timeFormat'
 import { useShuffleModeButton } from '@/composables/useShuffleModeButton'
 import { snapshotCover, type CoverSnapshot } from '@/modules/layout/coverFlight'
 import { useLikedSongsStore } from '@/stores/likedSongs'
@@ -63,12 +63,17 @@ const progressThumbRef = ref<HTMLDivElement>()
 
 // 进度逐帧变化，直接写样式：放进模板绑定会让整个迷你播放器每帧重渲染；
 // 只在移动满一个物理像素时才写，见 useProgressBarFill
-useProgressBarFill({
+const progressBar = useProgressBarFill({
   track: progressTrackRef,
   fill: progressFillRef,
   thumb: progressThumbRef,
   progress: () => displayProgress.value,
 })
+// 本组件只有进度条和时间随播放变化，播放时钟可以睡到其中一个该变的时刻
+onBeforeUnmount(player.addPositionView(positionMs => Math.min(
+  progressBar.nextChangeMs(positionMs, player.durationMs),
+  nextSecondMs(positionMs),
+)))
 
 /** 悬浮位置对应的时间（ms） */
 const hoverTimeMs = computed(() => {

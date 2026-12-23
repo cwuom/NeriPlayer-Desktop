@@ -1,5 +1,7 @@
 // 歌单/专辑/歌手等详情页共享样式（Clean）：全宽吸顶导航 + 大封面 Hero + 安静的曲目行。
 // 列宽、Hero 排布都按容器宽度响应，侧栏展开/折叠或窗口变窄时自动切换
+@use './equalizer-bars' as *;
+
 .detail-view {
   /* 迷你播放器间距由 .content.has-mini-player 负责, 这里再叠大额 padding 会在滚到底时露出大片留白 */
   --detail-gutter: clamp(18px, 3.2vw, 44px);
@@ -335,31 +337,7 @@
 }
 
 // 音频律动均衡器动画（替代静态 equalizer 图标）
-.equalizer-bars {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 2px;
-  width: 18px;
-  height: 18px;
-
-  .bar {
-    width: 3px;
-    border-radius: 1.5px;
-    background: var(--md-primary);
-    animation: eq-bounce 0.8s ease-in-out infinite alternate;
-
-    &:nth-child(1) { height: 30%; animation-delay: 0s; }
-    &:nth-child(2) { height: 60%; animation-delay: 0.2s; }
-    &:nth-child(3) { height: 45%; animation-delay: 0.4s; }
-  }
-}
-
-@keyframes eq-bounce {
-  0%   { height: 20%; }
-  50%  { height: 90%; }
-  100% { height: 30%; }
-}
+.equalizer-bars { @include equalizer-bars(18px); }
 
 .track-cover {
   width: 44px;

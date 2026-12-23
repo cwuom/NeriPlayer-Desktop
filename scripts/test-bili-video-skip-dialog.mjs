@@ -37,13 +37,14 @@ const deferred = () => {
 async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await vue.nextTick() } }
 
 function mount({ load = async () => [part(11), part(22)], save, saved = [], currentTrack = track(), storage = new Map(), storageFails = false } = {}) {
-  const calls = [], updates = [], notices = [], seeks = []
+  const calls = [], updates = [], notices = [], seeks = [], positionViews = new Set()
   const player = vue.reactive({
     currentTrack, currentBiliVideoSkipTarget: currentTrack ? { bvid: 'BV1fixture', cid: 11 } : null,
     interpolatedPositionMs: 12_999, positionMs: 12_999, durationMs: 60_000,
     isPlaying: true, isLoadingAudio: false,
     seekTo: async value => { seeks.push(value) },
     togglePlayPause: async () => { player.isPlaying = !player.isPlaying },
+    addPositionView: view => { positionViews.add(view); return () => positionViews.delete(view) },
   })
   const lt = vue.reactive({ localControlRestriction: null })
   const store = vue.reactive({
@@ -80,7 +81,7 @@ function mount({ load = async () => [part(11), part(22)], save, saved = [], curr
   const input = vue.reactive({ open: true, track: track(), 'onUpdate:open': value => updates.push(value) })
   const app = renderer.createApp({ setup: () => () => vue.h(component, input) })
   app.mount({ children: [] })
-  return { bindings, input, store, player, lt, calls, updates, notices, seeks, storage, stop: () => app.unmount() }
+  return { bindings, input, store, player, lt, calls, updates, notices, seeks, storage, positionViews, stop: () => app.unmount() }
 }
 let total = 0, failed = 0
 async function test(name, run) {
@@ -101,6 +102,18 @@ await test('opening selects the explicit part and adding merges touching interva
     r.bindings.close()
     assert.deepEqual(r.updates, [false]); assert.equal(r.calls.length, 0)
   } finally { r.stop() }
+})
+
+await test('the playback position is followed frame by frame only while the dialog is open', async () => {
+  const r = mount()
+  await flush()
+  assert.deepEqual([...r.positionViews].map(nextChange => nextChange(1234)), [1234])
+  r.input.open = false; await flush()
+  assert.equal(r.positionViews.size, 0)
+  r.input.open = true; await flush()
+  assert.equal(r.positionViews.size, 1)
+  r.stop()
+  assert.equal(r.positionViews.size, 0)
 })
 
 await test('invalid formats and durations keep the input for correction', async () => {

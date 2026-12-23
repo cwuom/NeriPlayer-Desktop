@@ -1,0 +1,40 @@
+// 曲目行里「正在播放」的三根律动条，用法：<div class="equalizer-bars"><span class="bar"/>×3</div>
+//
+// 看上去是胶囊的高度在 20% ~ 90% 之间变化，实际动的是 transform：.bar 是占满高度的胶囊形裁切框，
+// 里面等大的胶囊上下平移，露出来的部分正好是那个高度的胶囊。直接改 height 会让整页每帧重新排版，
+// 而这几根条在歌单页和播放队列里会一直动。
+@mixin equalizer-bars($size) {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  width: $size;
+  height: $size;
+
+  .bar {
+    width: 3px;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 1.5px;
+
+    &::before {
+      content: '';
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--md-primary);
+      animation: eq-bounce 0.8s ease-in-out infinite alternate;
+    }
+
+    // 起步前（等 animation-delay）停在各自的高度：30%、60%、45%
+    &:nth-child(1)::before { transform: translateY(70%); animation-delay: 0s; }
+    &:nth-child(2)::before { transform: translateY(40%); animation-delay: 0.2s; }
+    &:nth-child(3)::before { transform: translateY(55%); animation-delay: 0.4s; }
+  }
+}
+
+@keyframes eq-bounce {
+  0%   { transform: translateY(80%); }
+  50%  { transform: translateY(10%); }
+  100% { transform: translateY(70%); }
+}
