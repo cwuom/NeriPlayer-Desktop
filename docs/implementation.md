@@ -40,6 +40,7 @@ graph TD
     playback --> platform
     playback --> model
     playback --> common
+    platform --> model
     platform --> common
     lt --> common
     lan --> dnssd[neri-dnssd]
@@ -48,8 +49,8 @@ graph TD
 | crate | 职责 | 可依赖的项目 crate |
 | --- | --- | --- |
 | [`neri-common`](../src-tauri/crates/neri-common/README.md) | 错误类型、原子写入、凭据存储、配置备份编解码、同步失败分类、事件出口 | — |
-| [`neri-model`](../src-tauri/crates/neri-model/README.md) | 曲目模型、云同步 JSON / ProtoBuf 模型、B 站跳过规则 | — |
-| [`neri-platform`](../src-tauri/crates/neri-platform/README.md) | 网易云、QQ 音乐、Bilibili、YouTube、LRCLIB 客户端，登录态与 Cookie Jar | common |
+| [`neri-model`](../src-tauri/crates/neri-model/README.md) | 曲目模型、自建服务器歌曲引用、云同步 JSON / ProtoBuf 模型、B 站跳过规则 | — |
+| [`neri-platform`](../src-tauri/crates/neri-platform/README.md) | 网易云、QQ 音乐、Bilibili、YouTube、LRCLIB、Subsonic（Navidrome）客户端，登录态与 Cookie Jar | common、model |
 | [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | 播放引擎、解码、远程拉流缓存、HLS、原生 DSP、队列、媒体会话 | common、model、platform |
 | [`neri-library`](../src-tauri/crates/neri-library/README.md) | SQLite 用户库、本地曲库、歌词、统计、下载元数据、云同步 | common、model、platform、playback |
 | [`neri-listentogether`](../src-tauri/crates/neri-listentogether/README.md) | 一起听协议、会话与 WebSocket 客户端 | common |
@@ -124,6 +125,10 @@ graph TD
 - **同步合并**（`neri-library::sync`）：三路合并（本地、远端、上次同步基线），不能改成最后写入者胜。
 - **播放引擎锁**：命令层触碰 `PlayerEngine` 锁时必须走 `run_player_blocking`，不能在异步命令里直接持锁。
 - **凭据存储**（`neri-common::security`）：按 `cfg(debug_assertions)` 切换实现，debug 与 release 都要检查。
+- **自建服务器的签名**（`neri-platform::api::subsonic`）：签名只在 `resource::get` 和 `SubsonicClient` 发请求时补上。
+  其余地方只传 `neri-server.invalid` 占位地址和带账号指纹的封面地址，新的请求入口也要走 `resource::get`，不能自己拼地址。
+  歌曲引用（`neri-model::ServerSongRef`）与封面指纹要和 Android 逐字节一致，编号区分大小写。
+- **自建服务器的封面**：界面经 `neri-cover` 自定义协议（`commands/image_cmd/server_cover.rs`）取图，由后端签名并缓存。
 
 ## 前端（`src/`）
 

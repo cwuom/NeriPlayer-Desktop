@@ -6,7 +6,7 @@ Details, limits, and troubleshooting for every feature. If you are new here, sta
 
 - [Installation and updates](#installation-and-updates)
 - [Features in detail](#features-in-detail) · [Default shortcuts](#default-shortcuts)
-- [What each source can do](#what-each-source-can-do)
+- [What each source can do](#what-each-source-can-do) · [Connecting a music server](#connecting-a-music-server)
 - [Playback, data, and backups](#playback-data-and-backups)
 - [Listen Together server](#listen-together-server)
 - [GitHub sync](#github-sync) · [WebDAV sync](#webdav-sync)
@@ -209,7 +209,39 @@ Text fields and active controls take priority over the relevant keys.
 | Bilibili | Login, search, discovery, favorites, creators, DASH audio with MP4 fallback, video parts, downloads, skip ranges, CC subtitles, comments | Primarily audio playback from videos; content/account permissions affect streams. CC subtitles require login and available video tracks; music lyrics can also be matched externally |
 | YouTube Music | Login, home, search, playlists and artists, multiple stream clients, downloads, lyrics | Depends on connectivity, region, sessions, and client availability; compatibility logic does not bypass platform restrictions |
 | QQ Music | Backend search, streaming within guest API availability, downloads, lyrics/metadata matching | Depends on guest API and content availability |
+| Music servers (Navidrome and others) | Browse and search albums, songs, and artists; view server playlists and favorites; explore several servers at once; original-file playback and downloads; server lyrics; optional play reporting | Needs your own server. Server playlists are read-only, and cloud Listen Together rooms do not support server songs |
 | Local audio | Multi-folder scans, direct playback, playlist and artist management, tags and lyrics | Paths must exist on the current device; formats depend on available decoders |
+
+### Connecting a music server
+
+Works with Navidrome and other servers that implement the Subsonic 1.16.1 / OpenSubsonic API.
+
+1. In Settings → Accounts → Music servers, choose Add music server and enter the address, username, and password.
+   The server is saved only after the connection check passes. Use the base address, such as
+   `https://music.example.com:4533/navidrome/`; ports and subpaths are fine, but leave out `/app/` and `/rest/`.
+2. Open Library → Music servers to browse or search albums, songs, artists, playlists, and favorites. Opening an artist
+   shows their albums. Playlists include your own and those shared with you; Favorites are the songs starred on the server.
+3. Explore → Music servers searches several servers at once, lists recently added, recently played, and frequently played
+   albums, or plays a random batch of songs.
+4. Server songs behave like any other: favorite them, queue them, add them to your own playlists, or download them.
+   Downloads keep the original file and still play offline or after you remove the server.
+
+**Good to know**
+
+- **Catalog cache**: the first visit reads the full catalog, and searches then run on this computer. Albums, songs, and artists
+  are reused for 24 hours; playlists and favorites are read again after 1 minute. You can also refresh by hand, and a failed
+  refresh keeps what is already there. Clear the cache from storage management in Settings.
+- **Lyrics**: the server's lyrics come first, then an online match by title, artist, and duration. Matches are never written back.
+- **When the server is unreachable**: playback stops on the current song and says why instead of skipping through the queue.
+  Press play once the server is back to continue.
+- **Play reporting**: off by default. Turn it on in Settings → Accounts to count your listening on the server.
+- **Editing**: only the name and password can change. For a different address or username, add another server; songs already in
+  your playlists are not moved.
+- **Cloud sync**: playlists sync the IDs and details of server songs, but not the server configuration or password.
+  Each device creates its own ID when you add a server, so these songs show up on another device but cannot play there directly.
+- **Security**: passwords are stored on this computer like other platform credentials. Playlists, logs, and sync data never
+  contain passwords or signed addresses. `http://` connections are not encrypted; use HTTPS outside your own network.
+- **Listen Together**: cloud rooms do not support server songs. In LAN rooms the host fetches the song and passes it on, so they work.
 
 ## Playback, data, and backups
 
@@ -228,7 +260,7 @@ validation commands, see the [contribution guide](../CONTRIBUTING_EN.md).
 
 ### Search and data sources
 
-Explore has NetEase, Bilibili, and YouTube Music categories.
+Explore has NetEase, Bilibili, and YouTube Music categories, plus Music servers once you add one.
 Rust platform APIs and the lyrics manager retrieve playback URLs, quality details, artwork, and lyrics.
 QQ Music, Kugou, LRCLIB, and AMLL TTML also participate in lyric matching.
 External matches depend on the recording version, artist, and duration;
@@ -461,9 +493,10 @@ do not attach full configuration exports or databases.
   This local-storage boundary does not prevent network requests or session sharing when you use online features.
 - When you enable GitHub/WebDAV sync, metadata is written to your configured remote target.
   Audio, downloaded files, platform cookies, and playback tokens are not uploaded to the maintainers.
+- Music server addresses, usernames, and passwords stay on this computer; cloud sync and configuration exports leave them out.
 - Playback history and stats are not written back to third-party platforms by default. Only after you turn on
   listening history sync in Settings → Accounts are song / video IDs, listening time and playback progress sent to
-  NetEase Cloud Music or Bilibili under your account.
+  NetEase Cloud Music or Bilibili under your account, or song IDs and listening times to your own music server.
   Login, search, playback, comments, and other requests are still processed by the respective platforms.
 - Music mood recognition is on by default. With NetEase Cloud Music as the source, song IDs are sent to NetEase
   to look up labels; on-device analysis makes no online lookup.
