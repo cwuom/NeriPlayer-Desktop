@@ -27,6 +27,21 @@ const COPY_DELAY_MS = 1000
 
 const IDLE: WordAlignmentState = { kind: 'idle' }
 
+interface SongOffset {
+  id: string
+  effective: number
+  /** 只给这首歌调的那部分 */
+  user: number
+  /** 另一部分是哪个歌词来源的默认偏移 */
+  defaultFrom: string | null
+}
+
+/** 用户调了这首歌的偏移，或者它用着的那个来源的默认偏移。刚认出歌词来自哪里时偏移也会变，那不是调整 */
+function isOffsetAdjusted(now: SongOffset | null, before: SongOffset | null): boolean {
+  if (!now || now.id !== before?.id || now.effective === before.effective) return false
+  return now.user !== before.user || now.defaultFrom === before.defaultFrom
+}
+
 export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   const player = usePlayerStore()
   const settings = useSettingsStore()
@@ -163,14 +178,22 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     void restoreLyricTimes(source).catch(warn('original times not restored'))
   }
 
+  function currentOffset(): SongOffset | null {
+    const track = player.currentTrack
+    if (!track) return null
+    return {
+      id: track.id,
+      effective: offsets.effectiveOffsetMs(track),
+      user: offsets.getUserOffsetMs(track),
+      defaultFrom: offsets.offsetSourceFor(track),
+    }
+  }
+
   // 换上对齐结果以后再调偏移，是在它的基础上整体移动；显示着原来的歌词时调的是原来的时间，
   // 按旧偏移存下的结果就不能再用了
-  watch(() => {
-    const track = player.currentTrack
-    return [track?.id, track ? offsets.getUserOffsetMs(track) : 0] as const
-  }, ([id, offset], [previousId, previousOffset]) => {
+  watch(currentOffset, (offset, previous) => {
     const source = lyrics.sourceLines
-    if (!id || id !== previousId || offset === previousOffset || !source.length || state.value.kind === 'aligned') return
+    if (!isOffsetAdjusted(offset, previous) || !source.length || state.value.kind === 'aligned') return
     // 正在算的那一次用的是旧偏移，即使等的时候刚好算完也要重来
     const restart = running
     void forgetLyricAlignment(source, player.loadedPlaybackGeneration())

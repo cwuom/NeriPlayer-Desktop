@@ -63,7 +63,9 @@ function setup() {
     applyWordTimes: vi.fn<(source: LyricLine[], lines: LyricLine[] | null) => void>(),
   })
   const offsets = reactive({
-    user: 0, getUserOffsetMs: (_track: TrackInfo) => offsets.user, effectiveOffsetMs: () => 250 + offsets.user,
+    user: 0, defaults: { netease: 250, lrclib: 0 } as Record<string, number>, source: 'netease',
+    getUserOffsetMs: (_track: TrackInfo) => offsets.user, offsetSourceFor: () => offsets.source,
+    effectiveOffsetMs: () => offsets.defaults[offsets.source] + offsets.user,
   })
   const models = reactive({ installed: true, isInstalled: () => models.installed, refresh: vi.fn() })
   Object.assign(mocks.stubs, { player, settings, lyrics, offsets, models })
@@ -271,6 +273,34 @@ describe('word alignment store', () => {
     player.currentTrack = song('b')
     await flushPromises()
     expect(count('forget_lyric_alignment')).toBe(1)
+  })
+
+  it('starts over when the default offset of the lyric source changes meanwhile', async () => {
+    const { offsets } = setup()
+    useWordAlignmentStore()
+    await settle()
+    runs[0].report({ stage: 'waitingForAudio' })
+    offsets.defaults.netease = 400
+    await flushPromises()
+    expect(count('forget_lyric_alignment')).toBe(1)
+    expect(runs).toHaveLength(2)
+    expect(runs[1].request.lyricOffsetMs).toBe(400)
+
+    // 别的来源的默认和这首歌无关；调过的歌改默认时，单曲偏移会反向补上，实际没变
+    offsets.defaults.lrclib = 100
+    await flushPromises()
+    Object.assign(offsets, { user: -200, defaults: { ...offsets.defaults, netease: 600 } })
+    await flushPromises()
+    expect(runs).toHaveLength(2)
+  })
+
+  it('keeps the stored result when only the lyric source becomes known', async () => {
+    const { offsets } = setup()
+    useWordAlignmentStore()
+    await settle()
+    offsets.source = 'lrclib'
+    await flushPromises()
+    expect(count('forget_lyric_alignment')).toBe(0)
   })
 
   it('keeps recalibrating when the offset changes meanwhile', async () => {
