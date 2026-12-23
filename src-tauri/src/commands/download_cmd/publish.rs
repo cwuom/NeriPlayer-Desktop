@@ -307,16 +307,17 @@ impl Drop for Publication {
             let current = Fingerprint::of(path);
             current.is_some() && current != placed
         };
+        let mut stranded = false;
         for (path, placed) in self.placed.drain(..) {
             if edited(&path, placed) {
                 log_kept(&path);
                 continue;
             }
             if let Err(error) = retry_while_held(|| std::fs::remove_file(&path)) {
+                stranded = true;
                 log::error!(target: "download", "could not withdraw {}: {error}", path.display());
             }
         }
-        let mut stranded = false;
         for (target, placed, backup) in self.replaced.drain(..) {
             if edited(&target, placed) {
                 stranded = true;
@@ -328,7 +329,7 @@ impl Drop for Publication {
                 log::error!(target: "download", "could not restore {}: {error}", target.display());
             }
         }
-        // 备份和记录都留着，下次校验清单时再放回去
+        // 备份和记录都留着，下次校验清单时接着撤销
         if let Some(directory) = self.backup.take().filter(|_| stranded) {
             // 不能写进日志的参数里：日志关掉时参数不会求值，备份就跟着删了
             let directory = directory.keep();
@@ -392,6 +393,12 @@ fn withdraw(root: &Path, directory: &Path, journal: &Journal) -> bool {
             return false;
         }
         let target = root.join(name);
+        // 目录外面的不碰：下载目录可能和别人共用，`Lyrics` 能被换成指向别处的链接
+        if leads_outside(root, &target) {
+            complete = false;
+            log::warn!(target: "download", "not undoing an interrupted download through a link: {}", target.display());
+            continue;
+        }
         let backup = directory.join(index.to_string());
         let current = Fingerprint::of(&target);
         let result = match Fingerprint::of(&backup) {
@@ -410,6 +417,16 @@ fn withdraw(root: &Path, directory: &Path, journal: &Journal) -> bool {
         }
     }
     complete
+}
+
+/// 所在的目录是链接，实际在 `root` 外面
+fn leads_outside(root: &Path, target: &Path) -> bool {
+    let resolve = |path: &Path| path.canonicalize().ok();
+    match (resolve(root), target.parent().and_then(resolve)) {
+        (Some(root), Some(folder)) => !folder.starts_with(root),
+        // 目录不存在，后面的操作自己会失败
+        _ => false,
+    }
 }
 
 /// 先给旧文件留一份硬链接再原位替换，这样任何时刻断电，原来的位置上都有一份完整的文件；
@@ -559,6 +576,27 @@ mod tests {
         }
     }
 
+    /// 让 `file` 暂时删不掉也移不进 `folder`，放开后恢复：Windows 上占住文件，其余系统锁住文件夹
+    #[cfg(windows)]
+    fn stick(file: &Path, _folder: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).share_mode(1).open(file).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn stick(_file: &Path, folder: &Path) -> impl Drop {
+        use std::os::unix::fs::PermissionsExt;
+        struct Locked(PathBuf);
+        impl Drop for Locked {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        Locked(folder.to_path_buf())
+    }
+
     fn downloaded(root: &Path, name: &str) -> Vec<DownloadedTrack> {
         let mut manifest = Vec::new();
         Prepared::new(root, name, "old", "jpg")
@@ -648,6 +686,28 @@ mod tests {
         assert!(contents(&root.path().join(".tmp"))
             .values()
             .any(|content| content == b"old lyrics"));
+    }
+
+    /// 回归：撤销时新文件暂时删不掉，恢复记录却跟着清掉了，它就一直占着名字
+    #[test]
+    fn a_file_that_could_not_be_withdrawn_is_removed_later() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manifest = downloaded(root.path(), "Song.mp3");
+        let before = contents(root.path());
+        let cover = root.path().join("Covers").join(cover_name("png"));
+        let mut stuck = None;
+        Prepared::new(root.path(), "Song.mp3", "new", "png")
+            .commit(&mut manifest.clone(), |_| {
+                stuck = Some(stick(&cover, cover.parent().unwrap()));
+                Err(AppError::Other("database is locked".into()))
+            })
+            .unwrap_err();
+        drop(stuck);
+        assert!(cover.exists());
+
+        manifest[0].downloaded_at = 2;
+        assert!(recover_interrupted(root.path(), &manifest).is_empty());
+        assert_eq!(contents(root.path()), before);
     }
 
     /// 回归：不分大小写的盘上，标题只改了大小写又换了格式时，新歌词因为“已存在”被跳过，
@@ -886,24 +946,9 @@ mod tests {
         drop(prepared);
         std::fs::remove_file(&audio).unwrap();
 
-        #[cfg(windows)]
-        let held = {
-            use std::os::windows::fs::OpenOptionsExt;
-            let mut options = std::fs::OpenOptions::new();
-            options.read(true).share_mode(1).open(&backup).unwrap()
-        };
-        #[cfg(unix)]
-        let lock = |mode| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        #[cfg(unix)]
-        lock(0o500);
+        let stuck = stick(&backup, root.path());
         let waiting = recover_interrupted(root.path(), &manifest);
-        #[cfg(unix)]
-        lock(0o700);
-        #[cfg(windows)]
-        drop(held);
+        drop(stuck);
         assert_eq!(waiting, HashSet::from([manifest[0].id.clone()]));
         assert!(!audio.exists() && backup.exists());
 
@@ -958,6 +1003,37 @@ mod tests {
             recover_interrupted(&root, &[]);
             assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
         }
+    }
+
+    /// 回归：共用下载目录的人能把 `Lyrics` 换成指向别处的链接，恢复时就会删改到目录外面
+    #[cfg(unix)]
+    #[test]
+    fn a_journal_cannot_follow_links_out_of_the_download_folder() {
+        let (root, private) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mine = private.path().join("mine.txt");
+        std::fs::write(&mine, b"mine").unwrap();
+        std::os::unix::fs::symlink(private.path(), root.path().join("Lyrics")).unwrap();
+        let backup = root
+            .path()
+            .join(".tmp")
+            .join(format!("{BACKUP_PREFIX}forged"));
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("1"), b"planted").unwrap();
+        let placed = Fingerprint::of(&mine).unwrap();
+        let journal = Journal {
+            id: "netease:42".into(),
+            downloaded_at: 1,
+            files: vec![
+                ("Lyrics/mine.txt".into(), placed),
+                ("Lyrics/planted.txt".into(), placed),
+            ],
+        };
+        std::fs::write(backup.join(JOURNAL), serde_json::to_vec(&journal).unwrap()).unwrap();
+        recover_interrupted(root.path(), &[]);
+        assert_eq!(
+            contents(private.path()),
+            BTreeMap::from([(PathBuf::from("mine.txt"), b"mine".to_vec())])
+        );
     }
 
     /// 重新下载换了目录：旧目录里的文件在新文件写好后删掉，期间用户改过的留下
