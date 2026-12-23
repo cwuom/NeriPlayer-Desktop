@@ -1136,7 +1136,8 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
               </div>
             </Transition>
           </div>
-          <div v-if="karaoke.supported" class="speed-wrap">
+          <!-- 面板开着时才发现运行库载入不了，留着让人看到原因 -->
+          <div v-if="karaoke.supported || showKaraokePanel" class="speed-wrap">
             <button
               class="tool-btn tool-btn--feedback"
               :class="{ active: showKaraokePanel || karaoke.enabled }"

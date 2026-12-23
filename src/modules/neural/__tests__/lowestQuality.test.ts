@@ -86,6 +86,9 @@ describe('lowest quality addresses', () => {
   it('has nothing to offer when there is only a high quality', async () => {
     invoke.mockResolvedValue({ ...netease, bitrate: 320_000, level: 'exhigh' })
     expect(await lowestQualityUrls(song('netease:1'), { source: 'netease' }, settings)).toEqual([])
+    invoke.mockResolvedValue({ url: 'https://upos.bilivideo.com/video.mp4', bandwidth: 0, mime_type: 'video/mp4', quality_key: 'low' })
+    const playing = { source: 'bilibili' as const, biliVideo: { bvid: 'BV1xx411c7mD', cid: 42 } }
+    expect(await lowestQualityUrls(song('bilibili:BV1xx411c7mD:42'), playing, settings)).toEqual([])
     invoke.mockResolvedValue({ ...netease, bitrate: 0 })
     expect(await lowestQualityUrls(song('netease:2'), { source: 'netease' }, settings)).toEqual([netease.url])
   })

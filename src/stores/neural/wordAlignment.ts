@@ -72,6 +72,8 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   let job: Job | null = null
   /** 它还没做完：等着开始、正在算，或者等着重来 */
   let unfinished = false
+  /** 换音质时要重新装载，被打断的那一次；装好以后还是这份歌词就接着做 */
+  let suspended: Job | null = null
   let copyAsked = false
   /** 已经请后端丢掉的是哪份结果；重新开始以前不用再丢 */
   let dropped: { source: LyricLine[], song: string, done: Promise<void> } | null = null
@@ -224,7 +226,7 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   }
 
   watch(target, (source) => {
-    const interrupted = unfinished ? job : null
+    const interrupted = unfinished ? job : suspended
     const goesOn = !!source && !!interrupted && sameTimeline(interrupted.source, source)
     if (goesOn && running && interrupted.generation === player.loadedPlaybackGeneration()) {
       job = { ...interrupted, source }
@@ -232,6 +234,7 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     }
     cancel()
     state.value = IDLE
+    suspended = source ? null : interrupted
     if (!source) return
     const next: Job = { source, recalibrate: goesOn && interrupted.recalibrate, generation: null }
     job = next

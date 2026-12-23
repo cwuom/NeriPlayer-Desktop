@@ -448,6 +448,29 @@ describe('word alignment store', () => {
     expect(store.state).toEqual({ kind: 'noMatch' })
   })
 
+  it('goes on recalibrating after the quality changed, but not for another song', async () => {
+    const { player, lyrics } = setup()
+    lyrics.sourceLines = native
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].finish({ status: 'nativeTimes' })
+    await flushPromises()
+    store.recalibrate()
+    const reload = async (generation: number, lines: LyricLine[]) => {
+      player.isLoadingAudio = true
+      await flushPromises()
+      Object.assign(player, { isLoadingAudio: false, generation })
+      lyrics.sourceLines = lines
+      await settle()
+    }
+    await reload(2, native)
+    expect(runs[2].request).toMatchObject({ recalibrate: true, generation: 2 })
+    await reload(3, [line('three', 2)])
+    expect(runs[3].request.recalibrate).toBe(false)
+    await reload(4, native)
+    expect(runs[4].request.recalibrate).toBe(false)
+  })
+
   it('starts over when the song was loaded again or the words were edited', async () => {
     const { player, lyrics } = setup()
     lyrics.sourceLines = native
