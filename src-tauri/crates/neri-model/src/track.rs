@@ -41,6 +41,8 @@ pub enum TrackSource {
     Qq,
     Bilibili,
     Youtube,
+    /// 用户自己的 Navidrome / OpenSubsonic 服务器
+    Subsonic,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

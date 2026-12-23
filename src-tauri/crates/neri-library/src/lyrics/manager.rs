@@ -343,7 +343,7 @@ impl LyricsManager {
     }
 
     /// 对齐 Android loadDurationMatchedExternalLyrics：按平台顺序串行匹配，取第一个可用结果
-    async fn fetch_matched_external(
+    pub(super) async fn fetch_matched_external(
         &self,
         title: &str,
         artist: &str,
@@ -376,7 +376,7 @@ impl LyricsManager {
             if let Some(found) = select_automatic_match(&request, matches) {
                 log::info!(
                     target: "lyrics",
-                    "using matched {:?} lyrics for YouTube track: delta={:?}ms, lines={}",
+                    "using matched {:?} lyrics: delta={:?}ms, lines={}",
                     source,
                     found.duration_delta_ms,
                     found.lines.len()

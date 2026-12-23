@@ -123,9 +123,12 @@ pub async fn fetch_qq_song_lyrics(
         .await
 }
 
-/// 在线取到的歌词去掉制作信息、歌名歌手标题行；用户自己的本地歌词文件原样保留
-fn sanitize_fetched(fetched: FetchedLyrics, title: &str, artist: &str) -> FetchedLyrics {
-    if fetched.source == Some(LyricSource::Local) {
+/// 在线取到的歌词去掉制作信息、歌名歌手标题行；用户自己的歌词文件（本地或自建服务器上）原样保留
+pub(crate) fn sanitize_fetched(fetched: FetchedLyrics, title: &str, artist: &str) -> FetchedLyrics {
+    if matches!(
+        fetched.source,
+        Some(LyricSource::Local | LyricSource::Subsonic)
+    ) {
         return fetched;
     }
     FetchedLyrics {

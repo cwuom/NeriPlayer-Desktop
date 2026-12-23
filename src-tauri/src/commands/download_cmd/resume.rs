@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::subsonic::resource::{self, public_location};
 use parking_lot::Mutex;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
 use reqwest::StatusCode;
@@ -228,7 +229,8 @@ impl DirectStart {
 
     /// 跟随跳转后实际给出内容的地址，留给下一次续传核对
     pub fn served_from(&self) -> Option<String> {
-        self.response().map(|response| response.url().to_string())
+        self.response()
+            .map(|response| public_location(response.url()))
     }
 }
 
@@ -246,23 +248,22 @@ pub(super) async fn start_direct(
             recovery::request(client, url, referer, user_agent).await?,
         ));
     };
-    let mut request = client
-        .get(url)
-        .header("Referer", referer)
-        .header("User-Agent", user_agent)
-        .header(RANGE, format!("bytes={offset}-"))
-        .header(ACCEPT_ENCODING, "identity");
-    if let Some(etag) = checkpoint
+    let etag = checkpoint
         .etag
         .as_deref()
-        .filter(|etag| is_strong_etag(etag))
-    {
-        request = request.header(IF_RANGE, etag.trim());
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| AppError::Network(error.without_url()))?;
+        .filter(|etag| is_strong_etag(etag));
+    let response = resource::get(client, url, |request| {
+        let request = request
+            .header("Referer", referer)
+            .header("User-Agent", user_agent)
+            .header(RANGE, format!("bytes={offset}-"))
+            .header(ACCEPT_ENCODING, "identity");
+        match etag {
+            Some(etag) => request.header(IF_RANGE, etag.trim()),
+            None => request,
+        }
+    })
+    .await?;
     let content_range = response
         .headers()
         .get(CONTENT_RANGE)
@@ -273,7 +274,7 @@ pub(super) async fn start_direct(
     let same_target = checkpoint
         .served_from
         .as_deref()
-        .is_some_and(|recorded| same_resource(recorded, response.url().as_str()));
+        .is_some_and(|recorded| same_resource(recorded, &public_location(response.url())));
     match response.status() {
         StatusCode::PARTIAL_CONTENT => {
             if let Some((start, end, total)) = content_range

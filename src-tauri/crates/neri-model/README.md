@@ -9,6 +9,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `track` | `TrackInfo` / `TrackSource` / `RepeatMode`：命令层与前端之间的曲目结构（camelCase JSON） |
+| `server_song` | `ServerSongRef`：自建服务器歌曲的引用，负责曲目 ID、媒体 URI、数值 ID 与占位地址之间的换算，与 Android 逐字节一致 |
 | `sync::models` | 云同步 JSON 模型（歌单、收藏、最近播放、统计、删除墓碑） |
 | `sync::proto_models` | 同步数据的 ProtoBuf 编码 |
 | `bili_video_skip` | B 站视频跳过规则 |
@@ -30,6 +31,7 @@ Data models shared across layers. No I/O.
 | Module | Responsibility |
 | --- | --- |
 | `track` | `TrackInfo` / `TrackSource` / `RepeatMode`, the track shape exchanged with the frontend (camelCase JSON) |
+| `server_song` | `ServerSongRef`: references to songs on self-hosted servers, converting between track IDs, media URIs, numeric IDs, and placeholder addresses; byte-identical with Android |
 | `sync::models` | Cloud sync JSON models (playlists, favorites, recent plays, stats, deletion tombstones) |
 | `sync::proto_models` | ProtoBuf encoding of sync data |
 | `bili_video_skip` | Bilibili video skip rules |

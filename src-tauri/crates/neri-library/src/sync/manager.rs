@@ -8,7 +8,7 @@ use super::serializer;
 use super::state_store::{SyncStateStore, CAUSAL_COUNTER_KEY, DEVICE_ID_KEY};
 use crate::library::playlist::{self, Playlist, PlaylistStore};
 use neri_common::error::{AppError, AppResult};
-use neri_model::{TrackInfo, TrackSource};
+use neri_model::{ServerSongRef, TrackInfo, TrackSource};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -725,6 +725,16 @@ struct SyncPlatformIdentity {
 }
 
 fn sync_platform_identity(track: &TrackInfo) -> SyncPlatformIdentity {
+    if let Some(server) = ServerSongRef::from_track_id(&track.id) {
+        return SyncPlatformIdentity {
+            id: server.numeric_id().to_string(),
+            media_uri: Some(server.media_uri()),
+            channel_id: Some(ServerSongRef::CHANNEL.into()),
+            audio_id: Some(server.audio_id()),
+            sub_audio_id: None,
+        };
+    }
+
     if let Some(nid) = track.id.strip_prefix("netease:") {
         return SyncPlatformIdentity {
             id: nid.to_string(),
@@ -841,7 +851,9 @@ fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
     let is_qq = channel == "qq";
     let is_netease = channel == "netease" || (!song.id.is_empty() && song.media_uri.is_empty());
 
-    let (full_id, source) = if is_youtube {
+    let (full_id, source) = if let Some(server) = song.server_song() {
+        (server.track_id(), TrackSource::Subsonic)
+    } else if is_youtube {
         // ytmusic://video/{videoId}?playlistId=... -> 提取 videoId
         let video_id = audio_id
             .or_else(|| song.media_uri.strip_prefix("ytmusic://video/"))
@@ -2136,6 +2148,40 @@ mod tests {
         assert_eq!(
             playlist_track_identity_key_pub(&imported),
             playlist_track_identity_key_pub(&fresh)
+        );
+    }
+
+    /// 与 Android 互通：编号区分大小写，任何一步转成小写都会变成另一首歌
+    #[test]
+    fn server_songs_survive_a_sync_round_trip_with_their_exact_reference() {
+        const PROFILE: &str = "0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11";
+        let mut original = track(&format!("subsonic:v1:{PROFILE}:QWJDZA"), 7);
+        original.source = TrackSource::Subsonic;
+
+        let song = track_to_sync_song(&original);
+        assert_eq!(song.channel_id.as_deref(), Some("subsonic"));
+        assert_eq!(
+            song.audio_id.as_deref(),
+            Some(&*format!("v1:{PROFILE}:QWJDZA"))
+        );
+        assert_eq!(
+            song.media_uri,
+            format!("neri-server://{PROFILE}/song/QWJDZA")
+        );
+        assert!(song.id.parse::<i64>().unwrap() < 0);
+
+        let restored = sync_song_to_track(&song);
+        assert_eq!(restored.id, original.id);
+        assert_eq!(restored.source, TrackSource::Subsonic);
+        assert!(restored.url.is_empty());
+        assert_eq!(
+            playlist_track_identity_key_pub(&restored),
+            playlist_track_identity_key_pub(&original)
+        );
+        let other = track(&format!("subsonic:v1:{PROFILE}:qwjdza"), 7);
+        assert_ne!(
+            playlist_track_identity_key_pub(&other),
+            playlist_track_identity_key_pub(&original)
         );
     }
 

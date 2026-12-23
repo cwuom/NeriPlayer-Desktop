@@ -23,18 +23,8 @@ pub fn audio_mime(content_type: Option<&str>) -> String {
         .to_string()
 }
 
-/// 打开上游并返回其音频类型，正文在后台写入 spool；打开失败时直接返回错误
-pub async fn open_relay(
-    client: reqwest::Client,
-    url: &str,
-    headers: Vec<(String, String)>,
-    spool: Arc<Spool>,
-) -> Result<String, String> {
-    let mut request = client.get(url).header("Accept-Encoding", "identity");
-    for (name, value) in headers {
-        request = request.header(name, value);
-    }
-    let response = request.send().await.map_err(|error| error.to_string())?;
+/// 接手已打开的上游并返回其音频类型，正文在后台写入 spool；上游拒绝时直接返回错误
+pub async fn open_relay(response: reqwest::Response, spool: Arc<Spool>) -> Result<String, String> {
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }

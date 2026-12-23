@@ -220,6 +220,8 @@ pub struct AppSettings {
     pub netease_play_history_sync_enabled: bool,
     /// 播放进度计入 B 站观看历史（对齐 Android bili_play_history_sync_enabled），默认关
     pub bili_play_history_sync_enabled: bool,
+    /// 收听计入自建音乐服务器的播放记录，默认关
+    pub server_play_history_sync_enabled: bool,
     pub bypass_proxy: bool,
     /// 自定义代理（`http://` 或 `socks5://` 加主机和端口），空串为关闭（Android network_proxy_endpoint）
     pub network_proxy_endpoint: String,
@@ -513,6 +515,7 @@ impl Default for AppSettings {
             netease_local_source_fallback: false,
             netease_play_history_sync_enabled: false,
             bili_play_history_sync_enabled: false,
+            server_play_history_sync_enabled: false,
             bypass_proxy: true,
             network_proxy_endpoint: String::new(),
             network_doh_endpoint: String::new(),
@@ -1778,15 +1781,18 @@ mod tests {
         let old: AppSettings = serde_json::from_str("{}").expect("old settings");
         assert!(!old.netease_play_history_sync_enabled);
         assert!(!old.bili_play_history_sync_enabled);
+        assert!(!old.server_play_history_sync_enabled);
 
         let settings: AppSettings = serde_json::from_value(serde_json::json!({
             "neteasePlayHistorySyncEnabled": true,
             "biliPlayHistorySyncEnabled": true,
+            "serverPlayHistorySyncEnabled": true,
         }))
         .expect("play history settings");
         let json = serde_json::to_value(settings.normalized()).expect("settings");
         assert_eq!(json["neteasePlayHistorySyncEnabled"], true);
         assert_eq!(json["biliPlayHistorySyncEnabled"], true);
+        assert_eq!(json["serverPlayHistorySyncEnabled"], true);
     }
 
     #[test]

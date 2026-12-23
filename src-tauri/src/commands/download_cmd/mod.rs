@@ -3,6 +3,9 @@ use crate::state::AppState;
 use futures_util::StreamExt;
 use neri_common::error::{AppError, AppResult};
 use neri_library::lyrics::manager::LyricsManager;
+use neri_library::lyrics::parser::LyricLine;
+use neri_model::ServerSongRef;
+use neri_platform::api::subsonic::resource;
 use neri_platform::api::transport::FallbackHttp;
 use neri_platform::api::youtube::client::YtStreamType;
 use serde::{Deserialize, Serialize};
@@ -457,6 +460,7 @@ async fn fetch_original_download_lyrics(
 }
 
 async fn write_download_sidecars(
+    app: &AppHandle,
     client: &reqwest::Client,
     file_path: &std::path::Path,
     track: &DownloadedTrack,
@@ -480,9 +484,10 @@ async fn write_download_sidecars(
             .as_deref()
             .filter(|url| !url.trim().is_empty())
         {
-            Some(url) => match artwork::fetch_cover(client, url).await {
+            Some(url) => match artwork::fetch_cover(&cover_client(app, client, url), url).await {
                 Ok(cover) => Ok(Some(cover)),
-                Err(error) if !require_cover => {
+                // 自建服务器上的歌本来就可能没有封面，不能因此丢掉已经下好的音频
+                Err(error) if !require_cover || resource::is_failure(&error) => {
                     log::warn!(target: "download", "optional download cover failed: {error}");
                     Ok(None)
                 }
@@ -500,6 +505,8 @@ async fn write_download_sidecars(
         let original_bundle = fetch_original_download_lyrics(client, track).await;
         let lyrics = if let Some((original, _, _)) = &original_bundle {
             neri_library::lyrics::parser::parse_auto(original)
+        } else if ServerSongRef::from_track_id(&track.id).is_some() {
+            server_download_lyrics(app, track).await
         } else {
             tokio::time::timeout(
                 Duration::from_secs(60),
@@ -559,6 +566,37 @@ async fn write_download_sidecars(
         metadata.cover_path = Some(cover_path.to_string_lossy().to_string());
     }
     Ok(())
+}
+
+/// 自建服务器的封面要用它自己的通路取，不管音频来自哪里
+fn cover_client(app: &AppHandle, media: &reqwest::Client, url: &str) -> reqwest::Client {
+    if resource::is_server_resource(url) {
+        super::player_cmd::media_client(&app.state::<AppState>(), url)
+    } else {
+        media.clone()
+    }
+}
+
+async fn server_download_lyrics(app: &AppHandle, track: &DownloadedTrack) -> Vec<LyricLine> {
+    let state = app.state::<AppState>();
+    let query = super::subsonic_cmd::LyricsQuery {
+        track_id: &track.id,
+        title: &track.title,
+        artist: &track.artist,
+        album: &track.album,
+        duration_ms: track.duration_ms,
+        prefer_word_timed: true,
+    };
+    let fetched = tokio::time::timeout(
+        Duration::from_secs(60),
+        super::subsonic_cmd::server_lyrics(&state, query),
+    )
+    .await;
+    fetched
+        .ok()
+        .and_then(Result::ok)
+        .map(|fetched| fetched.lines)
+        .unwrap_or_default()
 }
 
 /// 获取下载目录，不存在则创建
@@ -652,6 +690,7 @@ fn download_semaphore() -> &'static tokio::sync::Semaphore {
 
 fn should_retry_plain_download(error: &AppError) -> bool {
     match error {
+        error if resource::is_transient_failure(error) => true,
         AppError::Api(message) => message
             .strip_prefix("HTTP ")
             .and_then(|status| status.split_ascii_whitespace().next())
@@ -1582,6 +1621,7 @@ async fn perform_download(
     metadata.write(&file_path)?;
     let settings = crate::settings::store::load_settings(&app)?.settings;
     if let Err(e) = write_download_sidecars(
+        &app,
         &client,
         &file_path,
         &track,
@@ -1601,7 +1641,11 @@ async fn perform_download(
     }
 
     metadata.metadata_embedding_state = Some(
-        if settings.download_auto_fill_metadata {
+        if !settings.download_auto_fill_metadata {
+            "USER_DISABLED"
+        } else if !metadata::supports_audio_tags(&file_path) {
+            "UNSUPPORTED_CONTAINER"
+        } else {
             let audio = file_path.clone();
             let tag_metadata = metadata.clone();
             let standardized = settings.download_embed_lyrics;
@@ -1620,8 +1664,6 @@ async fn perform_download(
             .await
             .map_err(|error| AppError::Metadata(error.to_string()))??;
             "EMBEDDED_VERIFIED"
-        } else {
-            "USER_DISABLED"
         }
         .into(),
     );

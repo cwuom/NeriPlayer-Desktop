@@ -289,17 +289,14 @@ async fn fetch_range_once(
     // 防止固定 15s 在慢链路上"块越大越必超时"
     let request_timeout = request_timeout_for(requested_len, inner.throughput_bps());
     let request = async {
-        let mut response = redirect::shared()
-            .send(&inner.url, RedirectRoute::Reuse, |url| {
-                inner
-                    .client
-                    .get(url)
-                    .header(REFERER, inner.referer.as_str())
-                    .header(USER_AGENT, playback_user_agent(&inner.url))
-                    .header(RANGE, format!("bytes={}-{}", start, end))
-                    .timeout(request_timeout)
-            })
-            .await?;
+        let mut response = send_range(
+            &inner.client,
+            &inner.url,
+            &inner.referer,
+            (start, end),
+            request_timeout,
+        )
+        .await?;
         let status = response.status();
         let content_range = response
             .headers()
@@ -333,12 +330,16 @@ async fn fetch_range_once(
                 }
             }
         }
-        Ok::<_, reqwest::Error>((status, content_range, received, interrupted))
+        Ok::<_, RequestFailure>((status, content_range, received, interrupted))
     };
     tokio::pin!(request);
-    let failed = |error: reqwest::Error| {
+    let failed = |error: RequestFailure| {
         let elapsed_ms = request_started.elapsed().as_millis() as u64;
-        let kind = classify_reqwest_error(&error);
+        let kind = error.io_kind();
+        if kind == io::ErrorKind::PermissionDenied {
+            // 登录失效或文件不在了，后续预取同样会失败
+            inner.remote_forbidden.store(true, Ordering::Release);
+        }
         // 超时/中断说明链路吞吐撑不起当前块：向下修正估计，
         // 让下一个块（含折半重试）自动缩小
         if matches!(
@@ -378,10 +379,10 @@ async fn fetch_range_once(
     let (status, content_range, received, interrupted) = result;
     let received_len = received.as_ref().map_or(0, |block| block.data.len());
     let interrupted = match interrupted {
-        Some(error) if received_len == 0 => return Err(failed(error)),
+        Some(error) if received_len == 0 => return Err(failed(error.into())),
         Some(error) => {
             // 记一次失败样本并照常打日志，已收到的前缀仍按 206 校验后入缓存
-            let error = failed(error);
+            let error = failed(error.into());
             log::warn!(
                 target: "remote-range",
                 "keeping interrupted prefix generation={}, start={}, bytes={}, kind={:?}",
@@ -651,7 +652,7 @@ pub(super) fn can_return_partial_read(err: &io::Error) -> bool {
 
 /// reqwest 错误分类：超时（含 body 读取被 per-request 超时打断的
 /// "error decoding response body"）与传输中断映射为可重试 kind
-fn classify_reqwest_error(error: &reqwest::Error) -> io::ErrorKind {
+pub(super) fn classify_reqwest_error(error: &reqwest::Error) -> io::ErrorKind {
     if error.is_timeout() {
         io::ErrorKind::TimedOut
     } else if error.is_connect() || error.is_body() || error.is_decode() || error.is_request() {

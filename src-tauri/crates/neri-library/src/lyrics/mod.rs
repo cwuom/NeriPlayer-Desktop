@@ -5,6 +5,7 @@ pub mod manager;
 pub mod matcher;
 pub mod parser;
 pub mod sanitize;
+mod server;
 mod ttml;
 
 use parser::LyricLine;
@@ -21,6 +22,8 @@ pub enum LyricSource {
     Youtube,
     AmllTtml,
     Kugou,
+    /// 自建服务器自带的歌词
+    Subsonic,
 }
 
 /// 一次歌词获取的结果；没找到时来源为空、没有歌词行

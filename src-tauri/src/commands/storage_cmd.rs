@@ -57,6 +57,7 @@ pub struct StorageCacheClearOptions {
     pub download_staging: bool,
     pub shared_media: bool,
     pub platform_list: bool,
+    pub server_browse: bool,
     pub lyrics_cache: bool,
 }
 
@@ -68,6 +69,7 @@ impl Default for StorageCacheClearOptions {
             download_staging: false,
             shared_media: false,
             platform_list: false,
+            server_browse: false,
             lyrics_cache: false,
         }
     }
@@ -185,6 +187,9 @@ pub async fn get_storage_usage(
     let (detail_bytes, detail_records) = attribute(database_usage(|connection| {
         neri_library::db::cache::usage(connection, neri_library::db::cache::PLATFORM_DETAIL_BUCKET)
     }));
+    let (server_bytes, server_records) = attribute(database_usage(|connection| {
+        neri_library::db::cache::usage(connection, neri_library::db::cache::SERVER_BROWSE_BUCKET)
+    }));
     let (lyrics_bytes, lyrics_records) = attribute(database_usage(|connection| {
         neri_library::db::cache::usage(connection, neri_library::db::cache::LYRICS_BUCKET)
     }));
@@ -219,6 +224,10 @@ pub async fn get_storage_usage(
                 size_bytes: platform_list_files.size_bytes.saturating_add(detail_bytes),
                 record_count: Some(detail_records),
                 ..platform_list_files
+            },
+            StorageUsageItem {
+                cache_kind: Some("server_browse".into()),
+                ..database_item("server_browse_cache", server_bytes, server_records)
             },
             StorageUsageItem {
                 cache_kind: Some("lyrics".into()),
@@ -388,6 +397,9 @@ pub async fn clear_storage_cache(
     let mut buckets = Vec::new();
     if options.platform_list {
         buckets.push(neri_library::db::cache::PLATFORM_DETAIL_BUCKET);
+    }
+    if options.server_browse {
+        buckets.push(neri_library::db::cache::SERVER_BROWSE_BUCKET);
     }
     if options.lyrics_cache {
         buckets.push(neri_library::db::cache::LYRICS_BUCKET);

@@ -1,6 +1,10 @@
 //! 播放器状态查询、媒体元数据与播放队列命令
 
+use neri_platform::api::subsonic::cover::CoverReference;
+use tauri::Manager;
+
 use super::*;
+use crate::commands::image_cmd;
 
 #[tauri::command]
 pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerStateDto> {
@@ -25,7 +29,7 @@ pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerSta
 /// 前端切歌时推送当前曲目元数据到 AppState 镜像, 供 ticker 更新系统媒体会话（PB-01）
 #[tauri::command]
 pub async fn update_media_metadata(
-    state: State<'_, AppState>,
+    app: AppHandle,
     id: String,
     title: String,
     artist: String,
@@ -33,14 +37,34 @@ pub async fn update_media_metadata(
     cover_url: Option<String>,
     duration_ms: u64,
 ) -> AppResult<()> {
-    *state.media_metadata.lock() = Some(crate::state::MediaMetadataMirror {
+    // 自建服务器的封面要签名才能取，系统读不了；先不带封面，取到本地后再补上
+    let server_cover = cover_url
+        .clone()
+        .filter(|url| CoverReference::is_marked(url));
+    let metadata = crate::state::MediaMetadataMirror {
         id,
         title,
         artist,
         album,
-        cover_url,
+        cover_url: cover_url.filter(|_| server_cover.is_none()),
         duration_ms,
-    });
+    };
+    *app.state::<AppState>().media_metadata.lock() = Some(metadata.clone());
+    if let Some(reference) = server_cover {
+        tauri::async_runtime::spawn(async move {
+            let Some(file) = image_cmd::server_cover::local_file(&app, &reference).await else {
+                return;
+            };
+            let state = app.state::<AppState>();
+            let mut current = state.media_metadata.lock();
+            if current.as_ref() == Some(&metadata) {
+                *current = Some(crate::state::MediaMetadataMirror {
+                    cover_url: Some(file.to_string_lossy().into_owned()),
+                    ..metadata
+                });
+            }
+        });
+    }
     Ok(())
 }
 

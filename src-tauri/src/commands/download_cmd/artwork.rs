@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{ImageEncoder, ImageFormat};
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::subsonic::resource;
 use reqwest::header::{ACCEPT, REFERER, USER_AGENT};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -149,18 +150,24 @@ async fn fetch_http_image(
     client: &reqwest::Client,
     url: &Url,
 ) -> Result<Vec<u8>, (AppError, bool)> {
-    let mut response = client
-        .get(url.clone())
-        .header(REFERER, crate::commands::image_cmd::cover_referer(url))
-        .header(USER_AGENT, COVER_USER_AGENT)
-        .header(
-            ACCEPT,
-            "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.1",
-        )
-        .timeout(COVER_TIMEOUT)
-        .send()
-        .await
-        .map_err(network_error)?;
+    let mut response = resource::get(client, url.as_str(), |request| {
+        request
+            .header(REFERER, crate::commands::image_cmd::cover_referer(url))
+            .header(USER_AGENT, COVER_USER_AGENT)
+            .header(
+                ACCEPT,
+                "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.1",
+            )
+            .timeout(COVER_TIMEOUT)
+    })
+    .await
+    .map_err(|error| match error {
+        AppError::Network(error) => network_error(error),
+        error => {
+            let retryable = resource::is_transient_failure(&error);
+            (error, retryable)
+        }
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err((

@@ -66,18 +66,19 @@ impl RemoteAudioSource {
             // 状态码或 Range 不受支持则直接交给调用方走兜底
             let range_probe = async {
                 match probe_range_head(&client, &url, &referer, initial_block, true).await {
-                    Err(AppError::Network(error)) if error.is_connect() || error.is_timeout() => {
+                    Err(ProbeFailure::Request(failure)) if failure.is_connection_failure() => {
                         log::warn!(
                             target: "remote-audio",
                             "range probe transport failure host={}, elapsed_ms={}, retrying: {}",
                             host,
                             probe_started.elapsed().as_millis(),
-                            error.without_url(),
+                            summarize_remote_error(&failure),
                         );
                         probe_range_head(&client, &url, &referer, initial_block, true).await
                     }
                     result => result,
                 }
+                .map_err(ProbeFailure::into_app_error)
             };
             tokio::pin!(range_probe);
             tokio::select! {
@@ -125,6 +126,9 @@ impl RemoteAudioSource {
                     probe_started.elapsed().as_millis(),
                     summarize_remote_error(&range_error),
                 );
+                if neri_platform::api::subsonic::resource::is_failure(&range_error) {
+                    return Err(range_error);
+                }
                 return Err(AppError::Audio(
                     "Remote source does not support seekable HTTP Range".into(),
                 ));

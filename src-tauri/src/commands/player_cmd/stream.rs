@@ -1,5 +1,7 @@
 //! 取流请求头与下载：整段下载、临时文件与边下边播
 
+use neri_platform::api::subsonic::resource;
+
 use super::*;
 
 /// B 站音频流：bilivideo CDN 与 `*.mountaintoys.cn` 边缘节点（对齐 Android BiliStreamUrls）
@@ -65,7 +67,10 @@ pub(crate) fn media_route(url: &str) -> Option<&'static str> {
 
 /// 取流、下载用的客户端：沿用解析这条直链的平台 API 实际走通的路由
 pub(crate) fn media_client(state: &AppState, url: &str) -> reqwest::Client {
-    state.media_http(media_route(url))
+    match resource::route(url) {
+        Some(server) => state.server_http(server),
+        None => state.media_http(media_route(url)),
+    }
 }
 
 // 通用桌面 Chrome UA (非 YouTube 直链使用)
@@ -92,13 +97,12 @@ pub(super) async fn download_url_bytes(
     let start = std::time::Instant::now();
     ensure_playback_request(state, request_generation)?;
     let download = async {
-        let resp = media_client(state, url)
-            .get(url)
-            .header("Referer", playback_referer(url))
-            .header("User-Agent", playback_user_agent(url))
-            .send()
-            .await
-            .map_err(AppError::Network)?;
+        let resp = resource::get(&media_client(state, url), url, |request| {
+            request
+                .header("Referer", playback_referer(url))
+                .header("User-Agent", playback_user_agent(url))
+        })
+        .await?;
 
         if !resp.status().is_success() {
             return Err(AppError::Api(format!(
@@ -107,7 +111,10 @@ pub(super) async fn download_url_bytes(
             )));
         }
 
-        let bytes = resp.bytes().await.map_err(AppError::Network)?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|error| AppError::Network(error.without_url()))?;
         if bytes.is_empty() {
             return Err(AppError::Audio("Empty audio data received".into()));
         }
@@ -240,20 +247,20 @@ pub(super) async fn start_streaming_download(
         host,
         cache.is_some(),
     );
-    let request = media_client(state, url)
-        .get(url)
-        .header("Referer", playback_referer(url))
-        .header("User-Agent", playback_user_agent(url))
-        .send();
+    let client = media_client(state, url);
+    let request = resource::get(&client, url, |request| {
+        request
+            .header("Referer", playback_referer(url))
+            .header("User-Agent", playback_user_agent(url))
+    });
     tokio::pin!(request);
     let resp = tokio::select! {
-        result = &mut request => result.map_err(|error| {
+        result = &mut request => result.inspect_err(|error| {
             log::error!(
                 target: tag,
                 "HTTP send error: {}",
-                summarize_playback_error(&error),
+                summarize_playback_error(error),
             );
-            AppError::Network(error)
         })?,
         () = wait_for_playback_superseded(
             &state.playback_generation,
@@ -388,7 +395,7 @@ pub(super) async fn start_streaming_download(
                         "body stream error: {}",
                         summarize_playback_error(&e),
                     );
-                    writer.fail(e.to_string());
+                    writer.fail(e.without_url().to_string());
                     return;
                 }
             }

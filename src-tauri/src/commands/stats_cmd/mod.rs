@@ -117,8 +117,11 @@ async fn record_local_playlist_plays(device_id: String, playlist_ids: Vec<i64>, 
 fn to_session(input: &PlaybackSessionInput) -> PlaybackSession {
     let track = &input.track;
     // 对齐 Android：本地歌曲在统计里记下文件位置，统计页才能直接播放
-    let media_uri = (track.source == TrackSource::Local && !track.url.trim().is_empty())
-        .then(|| track.url.clone());
+    // 服务器歌曲带上完整引用，Android 才能从统计页找回是哪台服务器的哪首歌
+    let media_uri = match track.source {
+        TrackSource::Local => Some(track.url.clone()).filter(|url| !url.trim().is_empty()),
+        _ => neri_model::ServerSongRef::from_track_id(&track.id).map(|song| song.media_uri()),
+    };
     PlaybackSession {
         identity_key: manager::playback_stats_identity_key_pub(track),
         id: track.id.clone(),
@@ -258,6 +261,7 @@ fn stat_to_track(
             "qq" => TrackSource::Qq,
             "bilibili" => TrackSource::Bilibili,
             "youtube" => TrackSource::Youtube,
+            "subsonic" => TrackSource::Subsonic,
             "local" => TrackSource::Local,
             _ => return None,
         };
@@ -434,6 +438,30 @@ mod tests {
         assert_eq!(
             to_session(&input).media_uri.as_deref(),
             Some("D:\\Music\\song.flac")
+        );
+    }
+
+    #[test]
+    fn server_session_keeps_the_reference_android_needs_to_replay_it() {
+        const PROFILE: &str = "0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11";
+        let payload = serde_json::json!({
+            "track": {
+                "id": format!("subsonic:v1:{PROFILE}:QWJD"),
+                "title": "Song",
+                "artist": "Artist",
+                "album": "",
+                "duration_ms": 180_000,
+                "cover_url": null,
+                "url": "",
+                "source": "subsonic",
+            },
+            "listenedMs": 30_000,
+            "playCountIncrement": 1,
+        });
+        let input: PlaybackSessionInput = serde_json::from_value(payload).unwrap();
+        assert_eq!(
+            to_session(&input).media_uri,
+            Some(format!("neri-server://{PROFILE}/song/QWJD"))
         );
     }
 

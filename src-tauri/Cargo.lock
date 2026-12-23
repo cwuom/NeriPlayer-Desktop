@@ -3259,12 +3259,14 @@ dependencies = [
 name = "neri-model"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "prost",
  "serde",
  "serde_json",
  "sha2",
  "url",
  "urlencoding",
+ "uuid",
 ]
 
 [[package]]
@@ -3286,6 +3288,7 @@ dependencies = [
  "log",
  "md-5",
  "neri-common",
+ "neri-model",
  "parking_lot",
  "rand",
  "regex",

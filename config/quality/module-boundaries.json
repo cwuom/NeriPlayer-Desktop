@@ -18,7 +18,8 @@
       },
       "neri-platform": {
         "allowed": [
-          "neri-common"
+          "neri-common",
+          "neri-model"
         ]
       },
       "neri-playback": {

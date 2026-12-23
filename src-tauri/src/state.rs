@@ -6,6 +6,8 @@ use tokio::task::JoinHandle;
 
 use neri_listentogether::session::LtSession;
 use neri_platform::api::network::{self, NetworkRoute};
+use neri_platform::api::subsonic::resource::ServerRoute;
+use neri_platform::api::subsonic::{AccountStore, Credentials, SubsonicClient, SubsonicResult};
 use neri_platform::auth::state::AuthState;
 use neri_playback::player::PlayerEngine;
 use neri_playback::queue::PlayQueue;
@@ -27,6 +29,7 @@ const HTTP_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30
 /// API 连接协商到 HTTP/2 时用 PING 保活；取流连接只走 HTTP/1.1，只有 TCP keepalive
 const HTTP_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const HTTP_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_SERVER_REDIRECTS: usize = 5;
 
 fn api_client_builder(jar: Arc<reqwest::cookie::Jar>) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
@@ -68,6 +71,34 @@ fn sync_client_builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
 }
 
+/// 自建音乐服务器专用：不带平台 Cookie，跳转时不把上一跳地址写进 Referer（查询参数里有签名）
+///
+/// 接口、取流和封面共用一个连接池；只走 HTTP/1.1 的理由与 [`build_http1_client`] 相同
+fn build_server_http(direct: bool) -> Result<reqwest::Client, reqwest::Error> {
+    let builder = reqwest::Client::builder()
+        .user_agent(concat!("NeriPlayer-Desktop/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .read_timeout(HTTP_READ_TIMEOUT)
+        .pool_idle_timeout(HTTP_POOL_IDLE_TIMEOUT)
+        .tcp_keepalive(HTTP_KEEPALIVE_INTERVAL)
+        .http1_only()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            // 从 HTTPS 跳回 HTTP 会让签名以明文经过网络
+            let downgraded = attempt.url().scheme() == "http"
+                && attempt
+                    .previous()
+                    .last()
+                    .is_some_and(|previous| previous.scheme() == "https");
+            if downgraded || attempt.previous().len() > MAX_SERVER_REDIRECTS {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }));
+    network::configure(builder, direct).build()
+}
+
 fn build_sync_http(direct: bool) -> Result<reqwest::Client, reqwest::Error> {
     network::configure(sync_client_builder(), direct).build()
 }
@@ -91,6 +122,10 @@ struct ClientSet {
     /// 登出或换号前发出的响应晚到时会把登录 Cookie 写回共享 Jar，游客请求不能把它们带出去
     guest_api: [reqwest::Client; 2],
     guest_http1: [reqwest::Client; 2],
+    /// 自建音乐服务器
+    server: [reqwest::Client; 2],
+    /// 这组客户端里直连的那一个的下标
+    direct_index: usize,
 }
 
 impl ClientSet {
@@ -109,7 +144,19 @@ impl ClientSet {
             hls: pair(&build_hls_http)?,
             guest_api: pair(&|direct| build_api_client(guest_jar.clone(), direct))?,
             guest_http1: pair(&|direct| build_http1_client(guest_jar.clone(), direct))?,
+            server: pair(&build_server_http)?,
+            direct_index: usize::from(!direct),
         })
+    }
+
+    /// 局域网里的服务器先直连：代理多半到不了，HTTP 代理还会把连不上报成 502，不会触发换路
+    fn server_pair(&self, route: ServerRoute) -> [&reqwest::Client; 2] {
+        let first = if route.local_network {
+            self.direct_index
+        } else {
+            0
+        };
+        [&self.server[first], &self.server[1 - first]]
     }
 }
 
@@ -203,6 +250,18 @@ impl HttpClients {
         .with_http1_retry(&clients.guest_http1[0], &clients.guest_http1[1])
     }
 
+    fn server_transport(&self, route: ServerRoute) -> neri_platform::api::transport::FallbackHttp {
+        let clients = self.clients.read();
+        let [primary, fallback] = clients.server_pair(route);
+        neri_platform::api::transport::FallbackHttp::with_fallback(primary, fallback, route.key)
+    }
+
+    fn server_http(&self, route: ServerRoute) -> reqwest::Client {
+        let clients = self.clients.read();
+        let fallback = neri_platform::api::transport::prefers_fallback_route(route.key);
+        clients.server_pair(route)[usize::from(fallback)].clone()
+    }
+
     fn media_http(&self, route: Option<&str>) -> reqwest::Client {
         // 持读锁再查记忆：与 publish 互斥，选出的客户端与记忆属于同一套代理设置
         let clients = self.clients.read();
@@ -218,7 +277,7 @@ pub struct DownloadTaskControl {
 
 /// 全局应用状态，通过 tauri::State 注入
 /// 媒体会话元数据镜像（前端切歌时推送，供 ticker 更新 SMTC/MPRIS，PB-01）
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct MediaMetadataMirror {
     pub id: String,
     pub title: String,
@@ -400,6 +459,26 @@ impl AppState {
         neri_platform::api::lrclib::LrcLibClient::with_transport(self.transport("lrclib"))
     }
 
+    /// 某台自建服务器的接口客户端；账号不存在时返回带类别的错误
+    pub fn subsonic(&self, profile_id: &str) -> SubsonicResult<SubsonicClient> {
+        let store = AccountStore::shared();
+        let credentials = store.credentials(profile_id)?;
+        Ok(self
+            .subsonic_with(credentials)
+            .with_store(Arc::clone(store)))
+    }
+
+    /// 用还没保存的账号信息建客户端，供添加和修改时验证
+    pub fn subsonic_with(&self, credentials: Credentials) -> SubsonicClient {
+        let route = ServerRoute::of(&credentials.profile);
+        SubsonicClient::new(self.net.server_transport(route), credentials)
+    }
+
+    /// 向自建服务器取媒体和封面用的客户端，沿用接口实际走通的路由
+    pub fn server_http(&self, route: ServerRoute) -> reqwest::Client {
+        self.net.server_http(route)
+    }
+
     /// 获取当前 HTTP Client 的克隆（O(1)，reqwest::Client 内部是 Arc）
     pub fn http(&self) -> reqwest::Client {
         self.net.clients.read().api[0].clone()
@@ -412,6 +491,7 @@ mod tests {
     use std::sync::Arc;
 
     use neri_platform::api::network;
+    use neri_platform::api::subsonic::resource::ServerRoute;
     use neri_platform::api::transport::{forget_routes, prefers_fallback_route, FallbackHttp};
     use parking_lot::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -559,6 +639,53 @@ mod tests {
             ]
         );
         assert_eq!(fallback_lines.lock().len(), 2);
+    }
+
+    /// 代理到不了家里的服务器，HTTP 代理还会把连不上报成 502，不会触发换路
+    #[tokio::test]
+    async fn servers_on_the_local_network_are_reached_without_the_proxy_first() {
+        let _routes = ROUTE_MEMORY.lock().await;
+        forget_routes();
+        let (primary, primary_lines) = recording_proxy().await;
+        let (direct, direct_lines) = recording_proxy().await;
+        let clients = clients();
+        {
+            let mut set = clients.clients.write();
+            set.server = [through(primary), through(direct)];
+            set.direct_index = 1;
+        }
+        for (local_network, host) in [(true, "nas.lan"), (false, "music.test")] {
+            let route = ServerRoute {
+                key: "state-server-route",
+                local_network,
+            };
+            clients
+                .server_transport(route)
+                .send(|client| client.get(format!("http://{host}/api")))
+                .await
+                .unwrap();
+            clients
+                .server_http(route)
+                .get(format!("http://{host}/media"))
+                .send()
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            *direct_lines.lock(),
+            [
+                "GET http://nas.lan/api HTTP/1.1",
+                "GET http://nas.lan/media HTTP/1.1"
+            ]
+        );
+        assert_eq!(
+            *primary_lines.lock(),
+            [
+                "GET http://music.test/api HTTP/1.1",
+                "GET http://music.test/media HTTP/1.1"
+            ]
+        );
+        forget_routes();
     }
 
     /// 读完请求头就断开的代理：请求级失败，与出口无关

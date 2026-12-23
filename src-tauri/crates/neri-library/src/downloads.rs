@@ -89,7 +89,7 @@ pub fn validate_download_audio(
 ) -> AppResult<u64> {
     use lofty::file::AudioFile;
     use md5::{Digest, Md5};
-    use neri_playback::pcm::PcmSource;
+    use neri_playback::decoder::DecoderBackend;
     use std::io::Read;
 
     let before = std::fs::metadata(path)?.len();
@@ -129,16 +129,23 @@ pub fn validate_download_audio(
     let tagged = lofty::probe::Probe::open(path)
         .map_err(|error| AppError::Audio(format!("Downloaded audio is unreadable: {error}")))?
         .guess_file_type()?
-        .read()
-        .map_err(|error| AppError::Audio(format!("Downloaded audio is unreadable: {error}")))?;
-    let mut decoder =
-        neri_playback::remote::SymphoniaAudioDecoder::new_file(path).map_err(AppError::Audio)?;
+        .read();
+    let mut decoder = neri_playback::player::open_file_decoder(path).map_err(AppError::Audio)?;
     if decoder.next().is_none() {
         return Err(AppError::Audio(
             "Downloaded file contains no decodable audio".into(),
         ));
     }
-    let header_duration_ms = tagged.properties().duration().as_millis() as u64;
+    let header_duration_ms = match tagged {
+        Ok(tagged) => tagged.properties().duration().as_millis() as u64,
+        // 自建服务器上可能有 DSD、WMA 这类标签库不认识的原文件，能用 FFmpeg 解码就算完整
+        Err(_) if decoder.backend() == DecoderBackend::Ffmpeg => 0,
+        Err(error) => {
+            return Err(AppError::Audio(format!(
+                "Downloaded audio is unreadable: {error}"
+            )))
+        }
+    };
     // 分片 MP4 的头部时长可能为零，先用播放解码器信息，再按实际音频包时间轴确认
     let actual_duration_ms = if header_duration_ms > 0 {
         header_duration_ms

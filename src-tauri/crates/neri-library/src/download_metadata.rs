@@ -62,6 +62,7 @@ impl DownloadMetadata {
             "qq" => TrackSource::Qq,
             "bilibili" => TrackSource::Bilibili,
             "youtube" => TrackSource::Youtube,
+            "subsonic" => TrackSource::Subsonic,
             _ => TrackSource::Local,
         };
         let info = TrackInfo {
@@ -424,6 +425,14 @@ pub fn replace_audio(
     })
 }
 
+/// 标签库认得这个容器才写标签；自建服务器的 DSD、WMA 原文件自带标签，原样保留
+pub fn supports_audio_tags(audio: &Path) -> bool {
+    Probe::open(audio)
+        .ok()
+        .and_then(|probe| probe.guess_file_type().ok())
+        .is_some_and(|probe| probe.file_type().is_some())
+}
+
 pub fn prepare_audio_tags(
     audio: &Path,
     metadata: &DownloadMetadata,
@@ -637,6 +646,19 @@ mod tests {
             original_romanized_lyric: Some("[00:01.00]ni hao".into()),
             ..DownloadMetadata::default()
         }
+    }
+
+    #[test]
+    fn only_containers_the_tag_library_knows_get_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let known = root.path().join("Song.aac");
+        fixture(&known);
+        assert!(supports_audio_tags(&known));
+
+        let unknown = root.path().join("Song.dsf");
+        std::fs::write(&unknown, b"DSD \x1c\0\0\0\0\0\0\0").unwrap();
+        assert!(!supports_audio_tags(&unknown));
+        assert!(!supports_audio_tags(&root.path().join("missing.flac")));
     }
 
     #[test]
