@@ -307,6 +307,8 @@ async fn browsing_maps_albums_songs_and_artists() {
                   "artistImageUrl": "https://img.example.com/a.jpg" },
                 { "id": "ar2", "name": "Signed",
                   "artistImageUrl": "https://img.example.com/a.jpg?token=x" },
+                { "id": "ar3", "name": "Plain",
+                  "artistImageUrl": "http://img.example.com/a.jpg" },
             ]},
             { "name": "B", "artist": [{ "id": "ar1", "name": "Again" }] },
         ]}})),
@@ -370,12 +372,14 @@ async fn browsing_maps_albums_songs_and_artists() {
         .await
         .unwrap()
         .artists;
-    assert_eq!(artists.len(), 2);
+    assert_eq!(artists.len(), 3);
     assert_eq!(
         artists[0].cover_url.as_deref(),
         Some("https://img.example.com/a.jpg")
     );
     assert_eq!(artists[1].cover_url, None);
+    // 界面放不出 http 图片，留空才轮得到歌曲封面
+    assert_eq!(artists[2].cover_url, None);
 
     let requests = requests.lock();
     assert!(requests[0].contains("type=newest&offset=30&size=1"));

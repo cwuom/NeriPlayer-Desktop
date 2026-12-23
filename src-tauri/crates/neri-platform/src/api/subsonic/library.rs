@@ -467,10 +467,11 @@ fn artist(profile: &ServerProfile, row: &Object) -> ServerArtist {
     }
 }
 
-/// 服务器转来的公开歌手图；带账号、片段或凭据参数的一律不要
+/// 服务器转来的公开歌手图；带账号、片段或凭据参数的一律不要。
+/// 界面的安全策略不放行 http 图片，留空才能换成这位歌手的歌曲封面
 fn public_image(raw: &str) -> Option<String> {
     let url = Url::parse(raw.trim()).ok()?;
-    let safe = matches!(url.scheme(), "http" | "https")
+    let safe = url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.fragment().is_none()

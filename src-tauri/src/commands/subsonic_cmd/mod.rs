@@ -154,6 +154,13 @@ pub async fn get_subsonic_audio_source(
     })
 }
 
+/// 服务器登记的原文件扩展名；刚解析过音源时直接用缓存，读不到就由调用方按内容判断
+pub(super) async fn registered_suffix(state: &AppState, track_id: &str) -> Option<String> {
+    let song = ServerSongRef::from_track_id(track_id)?;
+    let client = state.subsonic(&song.profile_id).ok()?;
+    client.audio_details(&song, false).await.ok()?.suffix
+}
+
 /// 播放记录：开始播放时 `submission` 为 false，听够之后带开始时间再报一次
 #[tauri::command]
 pub async fn scrobble_subsonic_song(
