@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import type { TrackInfo } from '@/types/track'
 import type { UserDataSnapshot } from '@/modules/persistence/userData'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
@@ -290,6 +290,23 @@ describe('lyricOffset store', () => {
       settings.cloudMusicOffset = 1600
       await flushPromises()
       expect(offsets.offsets).toEqual({ 'netease:1': 100 })
+    })
+
+    it('shows watchers of an adjusted song no change while it is rebased', async () => {
+      const store = useLyricOffsetStore()
+      await hydrate()
+      const [adjusted, plain] = [track('netease:1'), track('netease:2')]
+      store.setUserOffsetMs(adjusted, 300, 'netease')
+      await flushPromises()
+      const seen: number[][] = []
+      const stop = watch(
+        () => [store.effectiveOffsetMs(adjusted), store.effectiveOffsetMs(plain)],
+        value => { seen.push(value) },
+      )
+      settings.cloudMusicOffset = 1200
+      await flushPromises()
+      stop()
+      expect(seen).toEqual([[1300, 1200]])
     })
 
     it('replaces the whole table in the database after a rebase', async () => {

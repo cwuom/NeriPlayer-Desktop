@@ -16,6 +16,7 @@ import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } 
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge } from '@/integrations/tray'
 import { installTrackMoodRecognition } from '@/integrations/trackMood'
+import { useWordAlignmentStore } from '@/stores/neural/wordAlignment'
 import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
 import { closeHidesToTray, quitApp } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
@@ -510,6 +511,8 @@ onMounted(async () => {
     trayPlayHistoryResumeMs(trayRestore, player.loadedPlaybackTrackKey),
   )
   uninstallTrackMood = installTrackMoodRecognition()
+  // 自己跟着当前歌词和播放状态走，没有界面显示歌词时什么都不做
+  useWordAlignmentStore()
   if (isTauri()) player.initEvents()
   // 启动后稍等再检查更新，不和首屏加载、恢复播放抢网络；从托盘重建页面不是新的启动
   if (isTauri() && !trayRestore) updateCheckTimer = setTimeout(() => void useUpdateStore().checkOnLaunch(), 8_000)

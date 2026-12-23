@@ -54,6 +54,8 @@ const childFiles = {
   appearance: ['settings/appearance/ThemeAppearanceSettings', 'settings/appearance/AppIconSetting'],
   storage: ['settings/CacheLocationSetting'],
   performance: ['graphics/GraphicsModeSetting', 'graphics/HighRefreshRateSetting'],
+  audio: ['settings/neural/KaraokeSetting'],
+  lyrics: ['settings/neural/WordAlignmentSetting'],
 }
 const rendered = new Set()
 panels.forEach((panel, i) => {

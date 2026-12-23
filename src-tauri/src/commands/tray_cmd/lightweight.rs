@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 use tauri_plugin_global_shortcut::Shortcut;
 
 use super::{is_available, quit};
-use crate::commands::{desktop_lyrics_cmd, stats_cmd, user_data_cmd};
+use crate::commands::{desktop_lyrics_cmd, neural_cmd, stats_cmd, user_data_cmd};
 use crate::startup::{main_window, MAIN_WINDOW_REVEAL_TIMEOUT};
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
@@ -413,6 +413,7 @@ pub fn release_main_window(
         SESSION.lock().take();
         return Err(AppError::Other(error.to_string()));
     }
+    neural_cmd::stop_alignment(&app);
     super::release_hidden_popup(&app);
     log::info!(target: "tray", "released the main window");
     Ok(true)

@@ -139,6 +139,8 @@ pub struct EffectsControl {
     pitch_centi: AtomicI32,
     vinyl_effect_enabled: AtomicBool,
     pub dsp: Arc<crate::dsp::DspControl>,
+    /// 卡拉 OK：人声与伴奏分开调
+    pub karaoke: Arc<neri_neural::karaoke::Karaoke>,
     loudness_gain_mb: AtomicI32,
     eq_enabled: AtomicBool,
     eq_band_levels_mb: [AtomicI32; EQ_BANDS],
@@ -154,6 +156,7 @@ impl EffectsControl {
             pitch_centi: AtomicI32::new(100),
             vinyl_effect_enabled: AtomicBool::new(false),
             dsp: crate::dsp::DspControl::new_shared(),
+            karaoke: neri_neural::karaoke::Karaoke::new_shared(),
             loudness_gain_mb: AtomicI32::new(0),
             eq_enabled: AtomicBool::new(false),
             eq_band_levels_mb: std::array::from_fn(|_| AtomicI32::new(0)),

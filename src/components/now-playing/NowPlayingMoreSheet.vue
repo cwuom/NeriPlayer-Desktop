@@ -8,6 +8,7 @@ import { useToastStore } from '@/stores/toast'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useAuthStore } from '@/stores/auth'
 import { useRoamingStore } from '@/stores/roaming'
+import { useKaraokeStore } from '@/stores/neural/karaoke'
 import { AUDIO_EFFECT_PRESETS } from '@/modules/audioEffects/model'
 import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
 import { formatLyricOffsetMs, LYRIC_OFFSET_STEP_MS } from '@/modules/lyrics/lyricOffset'
@@ -27,6 +28,8 @@ import NowPlayingFontScaleView from './NowPlayingFontScaleView.vue'
 import NowPlayingNeteasePlaylist from './NowPlayingNeteasePlaylist.vue'
 import NowPlayingRoaming from '../roaming/NowPlayingRoaming.vue'
 import NowPlayingTrackDetail from './NowPlayingTrackDetail.vue'
+import KaraokePanel from './karaoke/KaraokePanel.vue'
+import WordAlignmentToggle from './karaoke/WordAlignmentToggle.vue'
 import NowPlayingDislikeArtists from './sheet/NowPlayingDislikeArtists.vue'
 import NowPlayingPlaybackStats from './sheet/NowPlayingPlaybackStats.vue'
 import { platformLabel } from './nowPlayingHelpers'
@@ -49,6 +52,7 @@ const toast = useToastStore()
 const currentLyrics = useCurrentLyricsStore()
 const auth = useAuthStore()
 const roaming = useRoamingStore()
+const karaoke = useKaraokeStore()
 const { collecting: neteaseCollecting, currentSong: neteaseCollectSong } = useNeteasePlaylistCollection()
 const { canDislike, dislikeLabel, toggleDislike, isDisliked } = useHeartbeatDislike()
 const { t } = useI18n()
@@ -353,6 +357,13 @@ async function switchQuality(key: string) {
               </div>
               <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
             </button>
+            <button v-if="karaoke.supported" class="np-more-list-item" :class="{ active: karaoke.enabled }" :title="t('karaoke.desc')" @click="goToSubView('karaoke')">
+              <span class="material-symbols-rounded">mic_external_on</span>
+              <div class="np-more-list-info">
+                <span class="np-more-list-headline">{{ t('karaoke.title') }}</span>
+              </div>
+              <span class="material-symbols-rounded np-more-chevron">chevron_right</span>
+            </button>
           </div>
 
           <!-- 歌词 -->
@@ -407,6 +418,7 @@ async function switchQuality(key: string) {
                 </button>
               </div>
             </div>
+            <WordAlignmentToggle />
             <button class="np-more-list-item" :class="{ active: desktopLyricsOpen }" @click="toggleDesktopLyrics">
               <span class="material-symbols-rounded">picture_in_picture_alt</span>
               <div class="np-more-list-info">
@@ -545,6 +557,16 @@ async function switchQuality(key: string) {
             <h4 class="np-more-title">{{ t('player.audio_effects') }}</h4>
           </div>
           <AudioEffectsPanel class="np-more-effects" @details="openAudioEffectsSettings" />
+        </template>
+
+        <template v-else-if="moreSheetView === 'karaoke'">
+          <div class="np-more-sub-header">
+            <button class="np-more-back" :aria-label="t('common.back')" @click="goBackToMain()">
+              <span class="material-symbols-rounded">arrow_back</span>
+            </button>
+            <h4 class="np-more-title">{{ t('karaoke.title') }}</h4>
+          </div>
+          <KaraokePanel class="np-more-effects" />
         </template>
 
         <!-- 子视图：获取歌曲信息 -->

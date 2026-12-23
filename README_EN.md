@@ -150,6 +150,7 @@ Click the cover at the bottom to open the player: the cover on one side, large l
 <img src="docs/images/readme/player-en.webp" width="100%" alt="The player: cover and controls on the left; on the right the current line lights up from left to right, with a translation below" />
 
 - **Lyrics find themselves** in NetEase, QQ Music, Kugou, LRCLIB, and AMLL. Pick another match or edit them if they are wrong
+- **Lyrics with only line timing** can light up word by word too: turn on automatic timing and your computer listens to the song and times each word
 - **Click a line** to play from there
 - **Make a poster**: right-click the lyrics, choose some lines, and save or copy a picture with the cover
 - **Out of step?** Shift the timing for one source or one song
@@ -187,6 +188,7 @@ Pick a preset and hear the change at once, shape the equalizer yourself, or past
 <img src="docs/images/readme/sound-en.webp" width="100%" alt="The effects page with preset cards such as original, pop, vocal boost, bass boost, warm, live, night, and hi-fi headphones" />
 
 - **Playback does not go through the browser engine**: native code decodes and plays the audio, however busy the interface is
+- **Karaoke** separates vocals from the music as you listen, each with its own volume, for any song. The model runs on your computer; the first use downloads about 104 MB
 - **Exclusive output** on Windows bypasses the system mixer and plays each song at its own sample rate, falling back to the normal mode when the device refuses
 - **Speed and pitch** are separate; songs can fade into each other, and loudness normalization evens out the volume
 - **Changing devices** is fine: unplug headphones or switch speakers and playback continues on the new device
@@ -285,6 +287,7 @@ Next on the list are fuller QQ Music support, resumable downloads, and testing o
 - [netease-cloud-music](https://github.com/chaunsin/netease-cloud-music), [bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect), and [ejs](https://github.com/yt-dlp/ejs): references for the platform APIs
 - [LRCLIB](https://lrclib.net): open lyrics service
 - [FFmpeg](https://ffmpeg.org/): additional audio formats
+- [ExecuTorch](https://github.com/pytorch/executorch): on-device inference for karaoke and word timing
 
 The project is released under [GPL-3.0-or-later](./LICENSE). You may use, change, and share it; modified versions you share must follow the same license.
 

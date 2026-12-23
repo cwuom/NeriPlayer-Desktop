@@ -1340,7 +1340,7 @@ function ffmpegCodec(codec?: string): string | undefined {
 }
 
 /** 需要 FFmpeg 而当前解不了的编码 */
-function undecodableCodec(codec?: string): boolean {
+export function undecodableCodec(codec?: string): boolean {
   const name = ffmpegCodec(codec)
   return !!name && !decodableCodecs.has(name)
 }

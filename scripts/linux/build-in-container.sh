@@ -8,7 +8,8 @@
 #   NERI_BUNDLES      打包格式，默认 deb,rpm,appimage
 #   NERI_GLIBC_MAX    允许的最高 GLIBC 符号版本，默认 2.35
 # 产物：src-tauri/target/linux-glibc-2.35/x86_64-unknown-linux-gnu/release/bundle/
-# 若 .cache/ffmpeg-build/linux-x86_64/ 已放好 FFmpeg（见 CONTRIBUTING），会一并打包。
+# 若 .cache/ffmpeg-build/linux-x86_64/ 已放好 FFmpeg、.cache/neural-build/linux-x86_64/ 已放好推理运行库
+# （见 CONTRIBUTING），会一并打包。
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -69,18 +70,25 @@ tty_args=()
     # 托盘库连同依赖打进 AppImage，与包里自带的 GLib 配套（#129）
     node scripts/linux/appimage-config.mjs "$NERI_TARGET"
     config_args=(--config .cache/linux/tauri.appimage.json)
-    ffmpeg_dir=".cache/ffmpeg-build/linux-x86_64"
-    if compgen -G "$ffmpeg_dir/*.so.*" >/dev/null; then
-      node scripts/ffmpeg/bundle-config.mjs linux-x86_64
-      config_args+=(--config "$ffmpeg_dir/tauri.bundle.json")
-    else
-      echo "warning: $ffmpeg_dir not found, building without bundled FFmpeg" >&2
+    components=()
+    native_dirs=()
+    for component in ffmpeg neural; do
+      native_dir=".cache/$component-build/linux-x86_64"
+      if [[ -f "$native_dir/BUILDINFO.txt" ]]; then
+        components+=("$component")
+        native_dirs+=("$native_dir")
+      else
+        echo "warning: $native_dir not found, building without bundled $component" >&2
+      fi
+    done
+    if (( ${#components[@]} > 0 )); then
+      node scripts/native/bundle-config.mjs linux-x86_64 "${components[@]}"
+      config_args+=(--config .cache/native-bundle/linux-x86_64.json)
     fi
 
     pnpm tauri build --ci --target "$NERI_TARGET" --bundles "$NERI_BUNDLES" "${config_args[@]}" "$@" -- --locked
 
-    check_paths=("$CARGO_TARGET_DIR/$NERI_TARGET/release/neri-player-desktop")
-    compgen -G "$ffmpeg_dir/*.so.*" >/dev/null && check_paths+=("$ffmpeg_dir")
+    check_paths=("$CARGO_TARGET_DIR/$NERI_TARGET/release/neri-player-desktop" "${native_dirs[@]}")
     bash scripts/linux/check-glibc.sh --max "$NERI_GLIBC_MAX" "${check_paths[@]}"
     shopt -s nullglob
     for app_image in "$CARGO_TARGET_DIR/$NERI_TARGET/release/bundle/appimage/"*.AppImage; do

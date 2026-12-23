@@ -21,10 +21,14 @@
           "neri-common"
         ]
       },
+      "neri-neural": {
+        "allowed": []
+      },
       "neri-playback": {
         "allowed": [
           "neri-common",
           "neri-model",
+          "neri-neural",
           "neri-platform"
         ]
       },

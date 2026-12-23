@@ -334,6 +334,10 @@ fn audio_control_loop(
                         previous.stop();
                     }
                 }
+                let sound_by = current
+                    .as_ref()
+                    .and_then(|previous| transition.sounds_within(previous.shared.audible_left()))
+                    .map(|within| command_started + within);
                 let prepared = (|| {
                     if prepare_cancel.load(Ordering::Acquire) {
                         return Err("Timed out waiting for decoded audio".into());
@@ -355,6 +359,7 @@ fn audio_control_loop(
                         output,
                         Arc::clone(&prepare_cancel),
                         &loopback_tx,
+                        sound_by,
                     )
                 })();
                 if prepared
@@ -588,6 +593,7 @@ fn audio_control_loop(
             }
             AudioCmd::SetSpeed(next_speed) => {
                 speed = next_speed.clamp(0.1, 4.0);
+                effects.karaoke.set_playback_speed(speed);
                 // 输出端的变速器在下一跳（约 15 ms 内）就按新倍速、保持音调地播放，
                 // ring 里的内容与倍速无关，不用停下会话重新解码
                 if let Some(session) = &current {
@@ -724,6 +730,7 @@ fn audio_control_loop(
                             output,
                             Arc::new(AtomicBool::new(false)),
                             &loopback_tx,
+                            None,
                         )
                     })();
                     if prepared
