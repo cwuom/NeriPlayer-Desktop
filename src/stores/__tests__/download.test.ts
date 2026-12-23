@@ -743,6 +743,24 @@ describe('download store', () => {
       expect(router.callsOf('download_track')[0].args).not.toHaveProperty('replacesDownloadedAt')
     })
 
+    // 回归：启动时没读到清单，重新下载被当成普通下载恢复，后端回“已下载”，任务就悄悄没了
+    it('continues an interrupted redownload when the list could not be loaded', async () => {
+      storage.setItem(PENDING_KEY, JSON.stringify([{ ...track('netease:1'), replacesDownloadedAt: 1 }]))
+      manifest = [manifestRow('netease:1')]
+      router.set('validate_downloads', () => { throw new Error('database is locked') })
+      expect(await useDownloadStore().resumePendingDownloads()).toBe(1)
+      await flushPromises()
+      const resumed = { trackId: 'netease:1', replaceExisting: true }
+      expect(router.callsOf('download_track').map(call => call.args)).toMatchObject([resumed])
+
+      // 没下完又重启一次，这回清单读到了
+      router.set('validate_downloads', () => ({ tracks: manifest }))
+      setActivePinia(createPinia())
+      expect(await useDownloadStore().resumePendingDownloads()).toBe(1)
+      await flushPromises()
+      expect(router.callsOf('download_track').map(call => call.args)).toMatchObject([resumed, resumed])
+    })
+
     // 回归：清单晚于入队加载时，普通下载被记成重新下载，重启后会换掉已有的文件
     it('does not turn a plain download into a redownload when the list loads later', async () => {
       holdResolution('netease:1')

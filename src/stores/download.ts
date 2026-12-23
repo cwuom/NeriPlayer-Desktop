@@ -476,7 +476,8 @@ export const useDownloadStore = defineStore('download', () => {
       const saved = getDownloadedTrack(track.id)
       // 清单里不是要换掉的那一次，说明退出前已经下完，只是没来得及从这里划掉
       if ((saved && saved.downloadedAt !== replacesDownloadedAt) || isDownloading(track.id)) continue
-      queueDownload(track, !!saved)
+      // 这次可能没读到清单，要换掉哪一次以存下来的为准
+      queueDownload(track, !!saved || replacesDownloadedAt !== undefined, replacesDownloadedAt)
       resumed++
     }
     savePendingDownloads()
@@ -503,7 +504,11 @@ export const useDownloadStore = defineStore('download', () => {
     queueDownload(track, false)
   }
 
-  function queueDownload(track: TrackInfo, replaceExisting: boolean) {
+  function queueDownload(
+    track: TrackInfo,
+    replaceExisting: boolean,
+    replacesDownloadedAt = replaceExisting ? getDownloadedTrack(track.id)?.downloadedAt : undefined,
+  ) {
     if (isDownloading(track.id)) {
       return // 正在下载中
     }
@@ -531,7 +536,7 @@ export const useDownloadStore = defineStore('download', () => {
     batch.outcomes.delete(track.id)
     const attempt: DownloadAttempt = {
       batch, queueId: `${track.id}:${++attemptSequence}`, backendSubmitted: false, replaceExisting,
-      replacesDownloadedAt: replaceExisting ? getDownloadedTrack(track.id)?.downloadedAt : undefined,
+      replacesDownloadedAt,
     }
     attempts.set(track.id, attempt)
     batchRevision++
