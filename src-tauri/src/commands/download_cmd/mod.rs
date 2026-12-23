@@ -18,6 +18,7 @@ use tokio::io::AsyncWriteExt;
 
 mod extension;
 mod parallel_range;
+pub(crate) use parallel_range::parse_content_range;
 mod recovery;
 mod resume;
 mod validation;

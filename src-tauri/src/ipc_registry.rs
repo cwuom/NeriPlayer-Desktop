@@ -11,7 +11,7 @@ use tauri::Wry;
 use crate::commands::discover::{comment_cmd, explore_cmd, recommend_cmd, search_cmd};
 use crate::commands::{
     auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, external_cmd, image_cmd,
-    lan_cmd, library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd,
+    lan_cmd, library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd, neural_cmd,
     play_history_cmd, playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd, storage_cmd,
     subsonic_cmd, sync_cmd, tray_cmd, update_cmd, user_data_cmd,
 };
@@ -375,6 +375,19 @@ fn commands() -> Handler {
         tray_cmd::lightweight::release_main_window,
         tray_cmd::page_visibility::recover_page_rendering,
         tray_cmd::page_visibility::reveal_main_window,
+        neural_cmd::get_neural_support,
+        neural_cmd::install_neural_model,
+        neural_cmd::cancel_neural_install,
+        neural_cmd::import_neural_models,
+        neural_cmd::remove_neural_model,
+        neural_cmd::configure_karaoke,
+        neural_cmd::set_karaoke_levels,
+        neural_cmd::get_karaoke_status,
+        neural_cmd::align_lyrics,
+        neural_cmd::offer_alignment_audio,
+        neural_cmd::stop_lyric_alignment,
+        neural_cmd::restore_lyric_times,
+        neural_cmd::forget_lyric_alignment,
         update_cmd::update_check,
         update_cmd::update_download,
         update_cmd::update_cancel,

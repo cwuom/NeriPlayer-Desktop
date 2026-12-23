@@ -111,6 +111,14 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Native audio and effects**: output devices, channel balance, 0.1x–4x speed, 0.25x–2x independent pitch,
   vinyl mode, loudness normalization, graphic/parametric EQ, AutoEQ, tone and spatial processing,
   user presets, and per-device memory.
+- **Karaoke**: opened from the Now Playing toolbar or the More menu, with 0–150% levels for vocals and accompaniment and
+  presets such as accompaniment only. Two models (Ultra by default, or Standard) and four performance modes; when the
+  computer cannot keep up, a lighter model or the original sound takes over. Models download on demand and audio never
+  leaves this computer; see the [inference notes](../src-tauri/crates/neri-neural/README.md) for builds and model sources.
+- **Automatic word timing**: works for Chinese, English, Japanese, and other lyrics, runs in the background while the song
+  plays, and keeps results on this computer. Songs that are not cached yet are heard from a separate low-quality copy,
+  except on metered or Low Data Mode connections (when the system cannot tell, the connection counts as unmetered).
+  Lyrics that already have word timing can be recalibrated or restored.
 - **Lyrics display and matching**: line/word sync, translations, romanization, fonts and sizes, lyric blur,
   local/embedded lyrics, and per-source/per-track offsets.
   Manually match lyrics from NetEase, QQ Music, Kugou, LRCLIB, and AMLL TTML.
@@ -404,8 +412,8 @@ Sync does not transfer audio files or automatically repair local paths on anothe
   output and media-key behavior also depend on the OS and device.
 - **Download recovery**: unfinished tasks download again without byte-range resume.
   Metadata processing failures can also leave an already-transferred task marked as failed.
-- **Lyric matching**: word timing, translations, and phonetics depend on source data.
-  Complete timing or translations cannot be generated when the corresponding content is absent.
+- **Lyric matching**: translations and phonetics depend on source data, and so does line timing in most cases.
+  Automatic word timing only adds timing to lyrics you already have; it does not transcribe them.
 - **Clipboard images**: copying the poster relies on the system bitmap clipboard, available on Windows and
   macOS. Wayland sessions have no standard bitmap clipboard protocol, so the copy may fail there; save the
   PNG file instead.

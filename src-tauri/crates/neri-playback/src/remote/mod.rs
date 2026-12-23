@@ -32,7 +32,7 @@ mod request;
 mod seek_index;
 mod source;
 use cache::*;
-pub use cache::{prune_remote_audio_cache, published_audio};
+pub use cache::{prune_remote_audio_cache, published_audio, published_entry_id};
 pub use decoder::{SourceAudioInfo, SymphoniaAudioDecoder};
 use fetch::*;
 use prefetch::*;

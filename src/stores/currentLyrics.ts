@@ -52,7 +52,10 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   const subtitle = shallowRef<BiliSubtitleLyrics | null>(null)
   /** 当前歌词是按歌名自动搜来的（含缓存的自动结果），而不是同步、本地、编辑或字幕；界面据此请用户核对 */
   const autoMatched = ref(false)
+  /** 按歌声算出的逐字时间，叠在 source 这份歌词上；歌词一换就不再适用，也不写进歌词缓存 */
+  const wordTimed = shallowRef<{ source: LyricLine[], lines: LyricLine[] } | null>(null)
   let consumers = 0
+  const inUse = ref(false)
   let request = 0
   /** 已经按哪首歌、哪套歌词设置取过；没有界面时换歌只清空，下次 acquire 再取 */
   let loadedKey: string | null = null
@@ -321,12 +324,14 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   /** 界面开始显示歌词；返回的函数在界面关闭时调用 */
   function acquire(): () => void {
     consumers++
+    inUse.value = true
     if (loadedKey !== loadKey()) void load()
     let released = false
     return () => {
       if (released) return
       released = true
       consumers = Math.max(0, consumers - 1)
+      inUse.value = consumers > 0
     }
   }
 
@@ -340,6 +345,19 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     autoMatched.value = false
   }
 
-  const displayLines = computed(() => subtitle.value ? lines.value : filterLyricCreditMetadataLines(lines.value, player.currentTrack))
-  return { lines: displayLines, loading, subtitle, autoMatched, acquire, replace }
+  /** 去掉制作信息的歌词。补上时长这类曲目变化不影响内容时，沿用同一个数组 */
+  const sourceLines = computed<LyricLine[]>((previous) => {
+    const next = subtitle.value ? lines.value : filterLyricCreditMetadataLines(lines.value, player.currentTrack)
+    const same = previous?.length === next.length && next.every((line, index) => line === previous[index])
+    return same ? previous : next
+  })
+  const displayLines = computed(() =>
+    wordTimed.value?.source === sourceLines.value ? wordTimed.value.lines : sourceLines.value)
+
+  /** 给 `source` 换上逐字时间；传 null 换回原来的 */
+  function applyWordTimes(source: LyricLine[], timed: LyricLine[] | null) {
+    wordTimed.value = timed ? { source, lines: timed } : null
+  }
+
+  return { lines: displayLines, sourceLines, loading, subtitle, autoMatched, inUse, acquire, replace, applyWordTimes }
 })

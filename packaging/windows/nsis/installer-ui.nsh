@@ -478,7 +478,7 @@ Function un.DonePageCreate
   nsDialogs::Show
 FunctionEnd
 
-; 应用内增量更新留下的让位文件与暂存目录；ffmpeg 目录整个属于本应用，更新可能往里加过新文件
+; 应用内增量更新留下的让位文件与暂存目录；ffmpeg、neural 目录整个属于本应用，更新可能往里加过新文件
 Function un.RemoveUpdateLeftovers
   RMDir /r "$INSTDIR\.neri-update"
   ; 让位文件只删更新器记录过的（.neri-update-asides，相对安装目录一行一个），不按文件名猜；
@@ -524,4 +524,5 @@ Function un.RemoveUpdateLeftovers
   Delete "$INSTDIR\.neri-update-asides"
   Delete "$INSTDIR\.neri-update-pending"
   RMDir /r "$INSTDIR\ffmpeg"
+  RMDir /r "$INSTDIR\neural"
 FunctionEnd

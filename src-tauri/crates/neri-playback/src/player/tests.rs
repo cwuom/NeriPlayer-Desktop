@@ -221,6 +221,7 @@ fn local_file_release_waits_for_decoder_before_file_operations() {
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
+        vocals: neri_neural::karaoke::Karaoke::new_shared().open_stream(48_000, 1, 1),
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
@@ -322,6 +323,7 @@ fn local_file_release_does_not_wait_for_a_remote_worker() {
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
+        vocals: neri_neural::karaoke::Karaoke::new_shared().open_stream(48_000, 1, 1),
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
@@ -588,6 +590,7 @@ fn android_alignment_committed_decode_worker_survives_the_next_seek_generation()
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
         effects: crate::effects::EffectsControl::new_shared(),
+        vocals: neri_neural::karaoke::Karaoke::new_shared().open_stream(48_000, 1, 1),
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     });
@@ -678,6 +681,49 @@ fn surround_downmix_keeps_center_dialogue_and_never_clips() {
         super::Downmix::new(6, 6).is_none(),
         "输出声道够多时直接映射"
     );
+}
+
+#[test]
+fn a_stream_that_will_be_cached_names_its_entry() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache =
+        crate::remote::RemoteAudioCache::new(directory.path().to_path_buf(), "song", 0, None, 0)
+            .unwrap();
+    let buffer = crate::growing::GrowingAudioBuffer::new();
+    let source = AudioSource::growing(buffer.reader(), 0);
+    assert_eq!(source.cache_entry_id(), None);
+    buffer.will_be_cached_as(&cache);
+    assert_eq!(source.cache_entry_id().as_deref(), Some(cache.entry_id()));
+}
+
+#[test]
+fn only_a_fading_song_overlaps_the_next_one() {
+    let crossfade = |fade_out_ms| super::PlayTransition::Crossfade {
+        fade_out_ms,
+        fade_in_ms: 500,
+    };
+    assert!(crossfade(500).overlaps_previous());
+    assert!(!crossfade(0).overlaps_previous());
+    assert!(!super::PlayTransition::Replace.overlaps_previous());
+
+    // 上一首自然放完或暂停以后没有声音可以淡出，按平常起播
+    let left = Duration::from_secs(2);
+    assert_eq!(crossfade(500).sounds_within(Duration::ZERO), None);
+    assert_eq!(crossfade(500).sounds_within(left), Some(Duration::ZERO));
+    let replace = super::PlayTransition::Replace;
+    assert_eq!(replace.sounds_within(Duration::ZERO), None);
+    assert_eq!(replace.sounds_within(left), Some(left - super::HANDOVER));
+}
+
+#[test]
+fn what_is_left_to_hear_depends_on_the_speed_and_the_pause() {
+    let shared = gated_shared(48_000);
+    shared.paused.store(false, Ordering::Release);
+    assert_eq!(shared.audible_left(), Duration::from_secs(1));
+    shared.speed.store(2.0);
+    assert_eq!(shared.audible_left(), Duration::from_millis(500));
+    shared.paused.store(true, Ordering::Release);
+    assert_eq!(shared.audible_left(), Duration::ZERO);
 }
 
 #[test]
@@ -900,7 +946,11 @@ fn known_duration_clamps_seek() {
     assert_eq!(clamp_position(20_000, 0), 20_000);
 }
 
-fn render_test_shared(channels: usize, capacity_samples: usize) -> Arc<super::PlaybackShared> {
+pub(super) fn render_test_shared(
+    channels: usize,
+    capacity_samples: usize,
+) -> Arc<super::PlaybackShared> {
+    let effects = crate::effects::EffectsControl::new_shared();
     Arc::new(super::PlaybackShared {
         ring: Arc::new(crate::buffered::PcmRing::new(capacity_samples)),
         channels,
@@ -919,7 +969,8 @@ fn render_test_shared(channels: usize, capacity_samples: usize) -> Arc<super::Pl
         device_lost: std::sync::atomic::AtomicBool::new(false),
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: std::sync::atomic::AtomicUsize::new(0),
-        effects: crate::effects::EffectsControl::new_shared(),
+        vocals: effects.karaoke.open_stream(48_000, channels, channels),
+        effects,
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     })
@@ -1980,8 +2031,11 @@ fn remote_cache_entry_follows_the_committed_session() {
         .complete_start(started, 8, "__remote__".into())
         .unwrap();
     assert_eq!(player.current_cache_entry.as_deref(), Some("ab12"));
+    assert!(!player.plays_growing_stream());
     player.stop();
     assert!(player.current_cache_entry.is_none());
+    player.current_path = Some(super::GROWING_PATH.into());
+    assert!(player.plays_growing_stream());
 }
 
 #[test]

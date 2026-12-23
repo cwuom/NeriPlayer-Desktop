@@ -10,7 +10,7 @@ export type PlaybackSource = 'netease' | 'qq' | 'bilibili' | 'youtube' | 'subson
 export type MoreSheetView =
   | 'main' | 'offset' | 'fontsize' | 'effects' | 'search' | 'editinfo'
   | 'quality' | 'lyrics-editor' | 'lyrics-fill' | 'track-detail' | 'bili-subtitles' | 'encyclopedia'
-  | 'netease-playlist' | 'dislike-artists' | 'playback-stats' | 'roaming'
+  | 'netease-playlist' | 'dislike-artists' | 'playback-stats' | 'roaming' | 'karaoke'
 
 export type InfoSearchPlatform = 'netease' | 'bilibili' | 'youtube' | 'qq'
 

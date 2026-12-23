@@ -1,0 +1,22 @@
+/* 设备端功能共用的小按钮。--neural-* 由外层给出，不给时按设置页的主题色 */
+.neural-action {
+  min-height: 30px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--neural-fill, var(--md-surface-container-high));
+  color: var(--neural-fg, var(--md-on-surface));
+  font-size: var(--fs-12);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: opacity 0.15s;
+
+  &:hover { opacity: 0.85; }
+  &:focus-visible { outline: 2px solid var(--neural-accent, var(--md-primary)); outline-offset: 2px; }
+}
+
+.neural-action--primary {
+  background: var(--neural-accent, var(--md-primary));
+  color: var(--neural-on-accent, var(--md-on-primary));
+}

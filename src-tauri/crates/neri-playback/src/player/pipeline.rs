@@ -123,6 +123,7 @@ pub(super) fn switch_output_device_in_place(
         &candidate,
         Arc::clone(&cancel),
         loopback_tx,
+        None,
     )
     .and_then(|next| {
         if cancel.load(Ordering::Acquire) {
@@ -212,6 +213,7 @@ fn restore_released_session(
         profile,
         Arc::new(AtomicBool::new(false)),
         loopback_tx,
+        None,
     )
     .and_then(|next| {
         if paused {
@@ -287,6 +289,7 @@ pub(super) fn rebuild_session_in_place(
             output,
             Arc::new(AtomicBool::new(false)),
             loopback_tx,
+            None,
         )
     };
     let prepared = build().or_else(|error| {
@@ -378,6 +381,7 @@ pub(super) fn rebuild_after_failed_seek(
             output,
             Arc::new(AtomicBool::new(false)),
             loopback_tx,
+            None,
         )
     })();
     restore_dsp_output_identity(effects, output_profile);
@@ -423,6 +427,7 @@ pub(super) fn prepare_session(
     output: &OutputDeviceProfile,
     prepare_cancel: Arc<AtomicBool>,
     loopback_tx: &mpsc::Sender<AudioCmd>,
+    sound_by: Option<Instant>,
 ) -> Result<PlaybackSession, String> {
     let prepare_started = Instant::now();
     ensure_preparation_current(
@@ -552,10 +557,16 @@ pub(super) fn prepare_session(
         device_lost: AtomicBool::new(false),
         first_frame_ns: Arc::new(AtomicU64::new(0)),
         stretch_buffered: AtomicUsize::new(0),
+        vocals: effects
+            .karaoke
+            .open_stream(sample_rate, channels, usize::from(decoder.channels())),
         effects,
         loudness,
         gain_reset: AtomicBool::new(false),
     });
+    if let Some(deadline) = sound_by {
+        shared.vocals.start_by(deadline);
+    }
     // 越早开始，起播前等到整首估计的机会越大；音量均衡关着时不花这份 CPU
     if normalize && shared.loudness.begin_scan() {
         spawn_loudness_scan(
@@ -738,98 +749,4 @@ pub(super) fn discard_until_target(
         discarded += 1;
     }
     lead_ms
-}
-
-/// 解码线程退出时标记解码结束，解码器崩溃（panic）也不例外：
-/// 漏标的话缓冲放完后会一直等数据，界面显示播放中却没有声音，也不会切到下一首
-struct DecodeFinished(Arc<PlaybackShared>);
-
-impl Drop for DecodeFinished {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            log::error!(target: "cpal-output", "decode worker panicked, ending the stream here");
-        }
-        self.0.finish();
-    }
-}
-
-pub(super) fn spawn_decode_worker(
-    source: Box<dyn PcmSource>,
-    shared: Arc<PlaybackShared>,
-    shared_level: Arc<Mutex<SharedAudioLevel>>,
-    playback_generation: Arc<AtomicU64>,
-    expected_generation: u64,
-    read_cancellation: RemoteReadCancellation,
-) -> Result<JoinHandle<()>, String> {
-    thread::Builder::new()
-        .name("audio-decode".into())
-        .spawn(move || {
-            let finished = DecodeFinished(Arc::clone(&shared));
-            let mut converter = FrameResampler::new(source);
-            let mut frame = vec![0.0; shared.channels];
-            let mut analyzer = AudioAnalyzer::new();
-            analyzer.configure(shared.sample_rate, ANALYSIS_FRAME_SIZE);
-            let mut analysis = Vec::with_capacity(ANALYSIS_FRAME_SIZE);
-            let mut loudness = LoudnessMeter::new(Arc::clone(&shared.loudness));
-            let measured_channels = loudness_channels(converter.source_channels(), shared.channels);
-
-            let mut frames_pushed = 0u64;
-            let mut exit_reason = "source_eof";
-            while !shared.cancelled.load(Ordering::Acquire)
-                && playback_generation.load(Ordering::Acquire) == expected_generation
-                && !read_cancellation.is_cancelled()
-            {
-                if shared.ring.writable_samples() < shared.channels {
-                    // ring 满了就等：暂停时输出回调不消费，播放时每 10ms 只腾出 10ms 的空间，
-                    // 2ms 忙眠一秒唤醒 500 次纯耗电。condvar 有界等待，resume/stop 会 notify 立即唤醒；
-                    // ring 有 4 秒容量，这点解码延迟不可能造成欠载
-                    let wait = if shared.paused.load(Ordering::Acquire) {
-                        DECODE_PAUSED_WAIT
-                    } else {
-                        DECODE_FULL_WAIT
-                    };
-                    if let Ok(guard) = shared.wake_lock.lock() {
-                        let _ = shared.wake.wait_timeout(guard, wait);
-                    } else {
-                        thread::sleep(DECODE_IDLE_SLEEP);
-                    }
-                    continue;
-                }
-                if !converter.next_frame(shared.sample_rate, &mut frame) {
-                    exit_reason = "decoder_exhausted";
-                    loudness.flush();
-                    break;
-                }
-                if !shared.ring.try_push_frame(&frame) {
-                    thread::yield_now();
-                    continue;
-                }
-                frames_pushed = frames_pushed.saturating_add(1);
-                loudness.observe(&frame[..measured_channels]);
-
-                analysis.push(frame[0]);
-                if analysis.len() >= ANALYSIS_FRAME_SIZE {
-                    let result = analyzer.analyze_frame(&analysis);
-                    SharedAudioLevel::try_update(&shared_level, result.level, result.beat_impulse);
-                    analysis.clear();
-                }
-                shared.update_buffering_state();
-            }
-            if shared.cancelled.load(Ordering::Acquire) {
-                exit_reason = "cancelled";
-            } else if playback_generation.load(Ordering::Acquire) != expected_generation {
-                exit_reason = "generation_changed";
-            } else if read_cancellation.is_cancelled() {
-                exit_reason = "operation_superseded";
-            }
-            log::info!(
-                target: "cpal-output",
-                "decode worker exit reason={}, frames={}, generation={}",
-                exit_reason,
-                frames_pushed,
-                expected_generation,
-            );
-            drop(finished);
-        })
-        .map_err(|error| format!("Could not start decoder worker: {error}"))
 }

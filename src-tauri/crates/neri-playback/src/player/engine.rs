@@ -146,6 +146,11 @@ impl PlayerEngine {
         Ok(result.duration_ms)
     }
 
+    /// 放的是没有整首文件、也不写进缓存条目的流
+    pub fn plays_growing_stream(&self) -> bool {
+        self.current_path.as_deref() == Some(GROWING_PATH)
+    }
+
     pub fn playback_audio_info(&self, request_generation: u64) -> Option<SourceAudioInfo> {
         if self.loaded_generation == Some(request_generation)
             && self.playback_generation.load(Ordering::Acquire) == request_generation
@@ -260,7 +265,7 @@ impl PlayerEngine {
             start_position_ms,
             PlayTransition::Replace,
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 
@@ -520,6 +525,11 @@ impl PlayerEngine {
         self.speed = speed.clamp(0.1, 4.0);
         // 倍速在输出端实时生效，不需要重建会话
         let _ = self.cmd_tx.send(AudioCmd::SetSpeed(self.speed));
+    }
+
+    /// 卡拉 OK 的总控，整个进程只有一份
+    pub fn karaoke(&self) -> Arc<neri_neural::karaoke::Karaoke> {
+        Arc::clone(&self.effects.karaoke)
     }
 
     pub fn set_pitch(&self, pitch: f32) {
@@ -835,7 +845,7 @@ impl PlayerEngine {
                 fade_in_ms,
             },
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 
@@ -913,7 +923,7 @@ impl PlayerEngine {
             start_position_ms,
             PlayTransition::Replace,
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 
@@ -989,7 +999,7 @@ impl PlayerEngine {
                 fade_in_ms,
             },
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 

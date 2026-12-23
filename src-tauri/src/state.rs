@@ -290,6 +290,8 @@ pub struct MediaMetadataMirror {
 pub struct AppState {
     pub player: Arc<Mutex<PlayerEngine>>,
     pub playback_generation: Arc<AtomicU64>,
+    /// 与播放引擎用的是同一份，调响度、查状态不用等播放器的锁
+    pub karaoke: Arc<neri_neural::karaoke::Karaoke>,
     pub queue: Mutex<PlayQueue>,
     /// 当前代理与 DoH 设置下的 HTTP 客户端
     net: HttpClients,
@@ -323,10 +325,10 @@ impl AppState {
     pub fn new() -> Self {
         let jar = Arc::new(reqwest::cookie::Jar::default());
         let playback_generation = Arc::new(AtomicU64::new(0));
+        let player = PlayerEngine::with_playback_generation(playback_generation.clone());
         Self {
-            player: Arc::new(Mutex::new(PlayerEngine::with_playback_generation(
-                playback_generation.clone(),
-            ))),
+            karaoke: player.karaoke(),
+            player: Arc::new(Mutex::new(player)),
             playback_generation,
             queue: Mutex::new(PlayQueue::new()),
             // 初始首选客户端直连，备用客户端走系统代理

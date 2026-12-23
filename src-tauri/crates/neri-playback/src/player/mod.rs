@@ -30,9 +30,11 @@ use crate::remote::{
 };
 use crate::stretch::PitchShifter;
 use neri_common::error::{AppError, AppResult};
+use neri_neural::karaoke::{VocalMixer, VocalStream};
 
 // 按职责拆分的子模块，通过 `use super::*` 共享本模块的类型与常量
 mod control_loop;
+mod decode_worker;
 mod device_changes;
 mod engine;
 mod exclusive_format;
@@ -48,6 +50,7 @@ mod transition;
 #[cfg(target_os = "windows")]
 mod wasapi_exclusive;
 use control_loop::*;
+use decode_worker::*;
 use device_changes::OutputDeviceWatch;
 pub use exclusive_format::{
     exclusive_output_requested, set_exclusive_output, EXCLUSIVE_OUTPUT_SUPPORTED,
@@ -59,6 +62,7 @@ pub use output::{active_output_format, OutputFormatInfo};
 use output_device::*;
 pub use output_device::{list_audio_output_devices, AudioOutputDevice, OutputDeviceChangeRequest};
 use pipeline::*;
+pub(crate) use resample::Downmix;
 use resample::*;
 use transition::*;
 pub use transition::{receive_fade_result, wait_for_play_result, wait_for_seek_result};
@@ -70,6 +74,8 @@ const REMOTE_PREPARE_TIMEOUT: Duration = Duration::from_secs(12);
 const REMOTE_SEEK_TIMEOUT: Duration = Duration::from_secs(45);
 // 取消之后留给音频线程回包的时间
 const CANCEL_REPLY_GRACE: Duration = Duration::from_millis(500);
+/// 增长缓冲没有路径，`current_path` 记成这个
+const GROWING_PATH: &str = "__growing__";
 const LOCAL_PREBUFFER: Duration = Duration::from_millis(80);
 const GROWING_PREBUFFER: Duration = Duration::from_millis(800);
 const REMOTE_PREBUFFER: Duration = Duration::from_millis(400);
@@ -77,6 +83,8 @@ const REBUFFER_TARGET: Duration = Duration::from_millis(1_500);
 // 音效/倍速切换后的短恢复目标：避免 underrun 后卡 1.5s
 const EFFECTS_RECOVER_TARGET: Duration = Duration::from_millis(120);
 const PCM_CAPACITY: Duration = Duration::from_secs(4);
+/// 新会话不再等人声以后，到真正接过声音要用的时间
+const HANDOVER: Duration = Duration::from_millis(300);
 const DECODE_IDLE_SLEEP: Duration = Duration::from_millis(2);
 const DECODE_FULL_WAIT: Duration = Duration::from_millis(10);
 const DECODE_PAUSED_WAIT: Duration = Duration::from_millis(20);
@@ -153,11 +161,12 @@ impl AudioSource {
         Self::Growing(reader, hint, lifetime)
     }
 
-    /// 远程流边播边读写的磁盘缓存条目：换缓存目录时不能搬走或删掉它的文件
+    /// 边播边读写、或者放完一遍就写好的磁盘缓存条目：换缓存目录时不能搬走或删掉它的文件
     fn cache_entry_id(&self) -> Option<String> {
         match self {
             Self::Remote(reader, _) => reader.cache_entry_id(),
-            Self::Bytes(..) | Self::File(..) | Self::Growing(..) => None,
+            Self::Growing(reader, ..) => reader.cache_entry_id(),
+            Self::Bytes(..) | Self::File(..) => None,
         }
     }
 
@@ -258,6 +267,25 @@ fn sniff_file(path: &Path) -> Option<decoder::SniffedCodec> {
 enum PlayTransition {
     Replace,
     Crossfade { fade_out_ms: u32, fade_in_ms: u32 },
+}
+
+impl PlayTransition {
+    /// 上一首还在淡出，两首会同时出声；只淡入新歌时上一首已经停了
+    fn overlaps_previous(&self) -> bool {
+        matches!(self, Self::Crossfade { fade_out_ms, .. } if *fade_out_ms > 0)
+    }
+
+    /// 新会话最迟多久以后出声，`left` 是上一个会话还能放多久；它已经没有声音时不急，为空。
+    /// 交叉淡化要用上一首剩下的声音淡出，一刻也不能等
+    fn sounds_within(&self, left: Duration) -> Option<Duration> {
+        (!left.is_zero()).then(|| {
+            if self.overlaps_previous() {
+                Duration::ZERO
+            } else {
+                left.saturating_sub(HANDOVER)
+            }
+        })
+    }
 }
 
 enum AudioCmd {
@@ -413,6 +441,8 @@ struct PlaybackShared {
     /// 变速和音调采样已从 ring 取出、还没送到设备的帧数，判断播完时要算上
     stretch_buffered: AtomicUsize,
     effects: Arc<EffectsControl>,
+    /// 这个会话分离出来的人声
+    vocals: Arc<VocalStream>,
     /// 这首歌的响度统计：解码线程写，输出回调读；同一首歌重建会话时沿用
     loudness: Arc<TrackLoudness>,
     /// 从暂停恢复后，输出回调要丢掉暂停前记下的增益：暂停时设备不再回调，
@@ -439,12 +469,54 @@ impl PlaybackShared {
         self.ring.readable_samples() / self.channels.max(1)
     }
 
+    /// 不再解码的话还能放多久；暂停着或者已经放完时为零
+    fn audible_left(&self) -> Duration {
+        if self.paused.load(Ordering::Acquire) {
+            return Duration::ZERO;
+        }
+        let seconds = self.buffered_frames() as f32 / self.sample_rate.max(1) as f32;
+        Duration::from_secs_f32(seconds / self.speed.load().max(0.1))
+    }
+
     fn rebuffer_frames(&self) -> usize {
         duration_to_frames(REBUFFER_TARGET, self.sample_rate)
     }
 
     fn soft_recover_frames(&self) -> usize {
         duration_to_frames(EFFECTS_RECOVER_TARGET, self.sample_rate).max(1)
+    }
+
+    /// 解码线程没事可做时等一会儿：暂停时输出回调不消费，播放时每 10ms 只腾出 10ms 的空间，
+    /// 2ms 忙眠一秒唤醒 500 次纯耗电。condvar 有界等待，resume/stop 会 notify 立即唤醒；
+    /// ring 有 4 秒容量，这点解码延迟不可能造成欠载
+    fn wait_for_room(&self) {
+        let wait = if self.paused.load(Ordering::Acquire) {
+            DECODE_PAUSED_WAIT
+        } else {
+            DECODE_FULL_WAIT
+        };
+        if let Ok(guard) = self.wake_lock.lock() {
+            let _ = self.wake.wait_timeout(guard, wait);
+        } else {
+            thread::sleep(DECODE_IDLE_SLEEP);
+        }
+    }
+
+    /// 等一会儿，`stop` 立起来就马上返回；叫停的一方随后要调用 [`Self::wake_waiters`]
+    fn rest_unless(&self, stop: &AtomicBool, limit: Duration) {
+        match self.wake_lock.lock() {
+            Ok(guard) if !stop.load(Ordering::Acquire) => {
+                let _ = self.wake.wait_timeout(guard, limit);
+            }
+            Ok(_) => {}
+            Err(_) => thread::sleep(DECODE_IDLE_SLEEP),
+        }
+    }
+
+    /// 拿到锁再叫醒：对方要么还没查标志，要么已经睡着，不会错过
+    fn wake_waiters(&self) {
+        drop(self.wake_lock.lock());
+        self.wake.notify_all();
     }
 
     fn update_buffering_state(&self) {
@@ -598,7 +670,7 @@ impl FileReleaseRequest {
 impl PlaybackSession {
     fn play(&self) -> Result<(), String> {
         self.shared.resume();
-        // 唤醒可能在暂停态长睡的解码线程（见 spawn_decode_worker 的暂停等待）
+        // 唤醒可能在暂停态长睡的解码线程（见 PlaybackShared::wait_for_room）
         self.shared.wake.notify_all();
         self.stream.play()
     }

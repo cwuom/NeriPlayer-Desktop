@@ -152,6 +152,7 @@
 <img src="docs/images/readme/player-zh.webp" width="100%" alt="播放页：左边是封面和播放按钮，右边歌词正唱到“原文与译文一同亮起”，字从左到右点亮，下面一行是英文翻译" />
 
 - **歌词自动找**：从网易云音乐、QQ 音乐、酷狗、LRCLIB 和 AMLL 里选。选错了可以手动换，也能自己改
+- **只有整句时间的歌词也能逐字亮**：打开自动对齐，电脑会听一遍歌，对出每个字的时间
 - **点哪一句，就从哪一句开始放**
 - **做成海报**：右键歌词选几句，生成一张带封面的图，保存或者直接复制
 - **对不上就挪一下**：每个来源、每首歌都能单独调时间
@@ -189,6 +190,7 @@ Mac 上还可以把歌词放进菜单栏。
 <img src="docs/images/readme/sound-zh.webp" width="100%" alt="音效与倍速设置页：原声、流行、人声增强、低音增强、温暖、现场、夜间、高保真耳机等预设卡片" />
 
 - **播放不经过浏览器**：声音由原生代码解码和输出，界面再忙也不影响出声
+- **卡拉 OK**：把人声和伴奏实时分开，各自调音量，哪首歌都能拿来唱。模型在你的电脑上运行，第一次用要先下载，约 104 MB
 - **独占输出**：Windows 上可以绕开系统混音，按歌曲原本的采样率播放。设备不支持时会自动退回普通模式
 - **倍速和音调分开调**，歌与歌之间可以淡入淡出，音量忽大忽小可以打开响度均衡
 - **换设备不断**：插拔耳机、切换音箱时，会接着在新设备上播放
@@ -287,6 +289,7 @@ pnpm tauri dev
 - [netease-cloud-music](https://github.com/chaunsin/netease-cloud-music)、[bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)、[ejs](https://github.com/yt-dlp/ejs)：平台接口的参考资料
 - [LRCLIB](https://lrclib.net)：开放歌词服务
 - [FFmpeg](https://ffmpeg.org/)：扩展音频解码与解封装
+- [ExecuTorch](https://github.com/pytorch/executorch)：卡拉 OK 与逐字对齐的本机推理
 
 项目以 [GPL-3.0-or-later](./LICENSE) 发布，可以自由使用、修改和分发，分发修改版时也要遵守同样的许可。
 
