@@ -105,24 +105,29 @@ pub(super) fn validate_manifest_files(app: &AppHandle) -> AppResult<DownloadMani
     sweep_dirs.sort();
     sweep_dirs.dedup();
     // 要赶在检查文件之前：旧文件可能正躺在备份里，当成被删掉就连记录也没了
-    for directory in &sweep_dirs {
-        recover_interrupted(directory, &manifest);
-    }
+    let waiting = sweep_dirs
+        .iter()
+        .flat_map(|directory| recover_interrupted(directory, &manifest))
+        .collect();
     let swept = sweep_stale_download_markers(sweep_dirs);
     if swept > 0 {
         log::info!(target: "download", "swept {} stale download markers", swept);
     }
 
-    let validation = check_tracks(manifest);
+    let validation = check_tracks(manifest, &waiting);
     if validation.removed_count > 0 {
         write_manifest(app, &validation.tracks)?;
     }
     Ok(validation)
 }
 
-/// 去掉文件已被删除的记录，其余原样保留
-fn check_tracks(manifest: Vec<DownloadedTrack>) -> DownloadManifestValidation {
-    let deleted = deleted_tracks(&manifest);
+/// 去掉文件已被删除的记录，其余原样保留。`waiting` 里的曲目还有备份等着放回去，不算删除
+fn check_tracks(
+    manifest: Vec<DownloadedTrack>,
+    waiting: &HashSet<String>,
+) -> DownloadManifestValidation {
+    let mut deleted = deleted_tracks(&manifest);
+    deleted.retain(|index| !waiting.contains(&manifest[*index].id));
     let mut tracks = Vec::with_capacity(manifest.len());
     let mut removed_count = 0_usize;
     let mut integrity_mismatch_count = 0_usize;
@@ -263,7 +268,10 @@ mod tests {
             present,
         ];
 
-        let validation = check_tracks(paths.iter().map(|path| track(path)).collect());
+        let validation = check_tracks(
+            paths.iter().map(|path| track(path)).collect(),
+            &HashSet::new(),
+        );
 
         assert_eq!(validation.removed_count, 0);
         assert_eq!(kept(&validation), paths);
@@ -284,7 +292,14 @@ mod tests {
             std::fs::write(path, b"lyrics").unwrap();
         }
 
-        let validation = check_tracks(vec![track(&deleted), track(&present)]);
+        // 旧音频还在备份里等着放回去的不算删除
+        let waiting = HashSet::from([track(&deleted).id]);
+        let validation = check_tracks(vec![track(&deleted), track(&present)], &waiting);
+        assert_eq!(validation.removed_count, 0);
+        assert_eq!(kept(&validation), [deleted.clone(), present.clone()]);
+        assert!(gone_lyrics.exists());
+
+        let validation = check_tracks(vec![track(&deleted), track(&present)], &HashSet::new());
 
         assert_eq!(validation.removed_count, 1);
         assert_eq!(kept(&validation), [present]);
@@ -309,7 +324,10 @@ mod tests {
         std::fs::write(&hidden, b"audio").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-        let validation = check_tracks(vec![track(&present), track(&linked), track(&hidden)]);
+        let validation = check_tracks(
+            vec![track(&present), track(&linked), track(&hidden)],
+            &HashSet::new(),
+        );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(validation.removed_count, 0);

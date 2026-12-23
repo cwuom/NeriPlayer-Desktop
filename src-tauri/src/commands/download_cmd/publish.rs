@@ -4,6 +4,7 @@
 //! 被换下的旧文件回到原处；进程中途没了，下次校验清单时按留下的记录撤销。
 //! 不是这首下载自己写的同名文件一律不覆盖
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -183,9 +184,10 @@ struct Publication {
     root: PathBuf,
     /// 旧下载自己的、还没被换掉的文件
     outdated: Vec<(PathBuf, Fingerprint)>,
-    placed: Vec<PathBuf>,
-    /// （位置，旧文件的备份）
-    replaced: Vec<(PathBuf, PathBuf)>,
+    /// 原来没有文件的位置，和刚放上去的文件
+    placed: Vec<(PathBuf, Option<Fingerprint>)>,
+    /// （位置，刚换上去的文件，旧文件的备份）
+    replaced: Vec<(PathBuf, Option<Fingerprint>, PathBuf)>,
     backup: Option<TempDir>,
 }
 
@@ -259,7 +261,8 @@ impl Publication {
     fn place(&mut self, index: usize, staged: &Path, target: &Path) -> io::Result<()> {
         let Some(own) = self.own(target) else {
             move_without_overwriting(staged, target)?;
-            self.placed.push(target.to_path_buf());
+            self.placed
+                .push((target.to_path_buf(), Fingerprint::of(target)));
             return Ok(());
         };
         let held = |error: io::Error| {
@@ -275,7 +278,8 @@ impl Publication {
         let placed = relocate(staged, target);
         // 没换成而旧文件还在原处就不用还原，它被占用时也还原不了
         if placed.is_ok() || !path_exists_including_broken_symlink(target) {
-            self.replaced.push((original, backup));
+            self.replaced
+                .push((original, Fingerprint::of(target), backup));
         }
         placed.map_err(held)
     }
@@ -298,13 +302,27 @@ impl Publication {
 
 impl Drop for Publication {
     fn drop(&mut self) {
-        for path in self.placed.drain(..) {
+        // 清单可能等了一会儿才写失败，这期间被用户改过的文件不再是下载放的那份，留着
+        let edited = |path: &Path, placed: Option<Fingerprint>| {
+            let current = Fingerprint::of(path);
+            current.is_some() && current != placed
+        };
+        for (path, placed) in self.placed.drain(..) {
+            if edited(&path, placed) {
+                log_kept(&path);
+                continue;
+            }
             if let Err(error) = retry_while_held(|| std::fs::remove_file(&path)) {
                 log::error!(target: "download", "could not withdraw {}: {error}", path.display());
             }
         }
         let mut stranded = false;
-        for (target, backup) in self.replaced.drain(..) {
+        for (target, placed, backup) in self.replaced.drain(..) {
+            if edited(&target, placed) {
+                stranded = true;
+                log_kept(&target);
+                continue;
+            }
             if let Err(error) = relocate(&backup, &target) {
                 stranded = true;
                 log::error!(target: "download", "could not restore {}: {error}", target.display());
@@ -312,16 +330,20 @@ impl Drop for Publication {
         }
         // 备份和记录都留着，下次校验清单时再放回去
         if let Some(directory) = self.backup.take().filter(|_| stranded) {
-            log::error!(target: "download", "replaced files retained at {}", directory.keep().display());
+            // 不能写进日志的参数里：日志关掉时参数不会求值，备份就跟着删了
+            let directory = directory.keep();
+            log::error!(target: "download", "replaced files retained at {}", directory.display());
         }
     }
 }
 
 /// 上次放到一半进程就没了的下载：清单还没写就撤销并放回旧文件，写完了只清理备份。
-/// 调用时要持有清单锁，这样本进程不会有正在放置的下载
-pub(super) fn recover_interrupted(root: &Path, manifest: &[DownloadedTrack]) {
+/// 调用时要持有清单锁，这样本进程不会有正在放置的下载。
+/// 返回旧音频还在备份里、这次没能放回去的曲目，它们的记录不能当成文件已删除清掉
+pub(super) fn recover_interrupted(root: &Path, manifest: &[DownloadedTrack]) -> HashSet<String> {
+    let mut waiting = HashSet::new();
     let Ok(entries) = std::fs::read_dir(root.join(".tmp")) else {
-        return;
+        return waiting;
     };
     for entry in entries.flatten() {
         if !entry
@@ -346,8 +368,15 @@ pub(super) fn recover_interrupted(root: &Path, manifest: &[DownloadedTrack]) {
         if finished || withdraw(root, &directory, &journal) {
             log::info!(target: "download", "recovered an interrupted download: finished={finished}");
             let _ = std::fs::remove_dir_all(&directory);
+            continue;
+        }
+        // 音频总是最后一个放
+        let audio = journal.files.len().saturating_sub(1).to_string();
+        if Fingerprint::of(&directory.join(audio)).is_some() {
+            waiting.insert(journal.id);
         }
     }
+    waiting
 }
 
 /// 撤销一次中断的放置，全部处理完返回 true。中断之后又被用户改过的文件不动，它的备份也留着
@@ -593,6 +622,34 @@ mod tests {
         }
     }
 
+    /// 回归：清单可能要等一会儿才写得进去，这期间用户改过的文件在撤销时被删掉或盖掉
+    #[test]
+    fn files_edited_before_the_manifest_failed_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manifest = downloaded(root.path(), "Song.mp3");
+        let mut expected = contents(root.path());
+        let lyrics = Path::new("Lyrics").join("Song.lrc");
+        let cover = Path::new("Covers").join(cover_name("png"));
+        Prepared::new(root.path(), "Song.mp3", "new", "png")
+            .commit(&mut manifest, |_| {
+                for path in [&lyrics, &cover] {
+                    std::fs::write(root.path().join(path), b"edited by the user").unwrap();
+                }
+                Err(AppError::Other("database is locked".into()))
+            })
+            .unwrap_err();
+
+        let mut files = contents(root.path());
+        files.retain(|path, _| !path.starts_with(".tmp"));
+        for path in [lyrics, cover] {
+            expected.insert(path, b"edited by the user".to_vec());
+        }
+        assert_eq!(files, expected);
+        assert!(contents(&root.path().join(".tmp"))
+            .values()
+            .any(|content| content == b"old lyrics"));
+    }
+
     /// 回归：不分大小写的盘上，标题只改了大小写又换了格式时，新歌词因为“已存在”被跳过，
     /// 随后旧歌词又被清掉，两份都没了
     #[test]
@@ -805,6 +862,53 @@ mod tests {
 
         recover_interrupted(root.path(), &[]);
         assert!(contents(root.path()).is_empty());
+    }
+
+    /// 回归：旧音频暂时放不回去时，它的记录被当成文件已删除清掉，之后放回来也不在列表里
+    #[test]
+    fn a_track_whose_audio_could_not_be_put_back_yet_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = downloaded(root.path(), "Song.mp3");
+        let before = contents(root.path());
+        let mut prepared = Prepared::new(root.path(), "Song.mp3", "new", "png");
+        prepared.track.downloaded_at = 2;
+        let audio = root.path().join("Song.mp3");
+        let publication = publish(
+            &prepared.staging.path().join("Song.mp3"),
+            &prepared.track,
+            &mut prepared.metadata,
+            Some(&audio),
+        )
+        .unwrap();
+        let (_, _, backup) = publication.replaced.last().unwrap().clone();
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old audio");
+        std::mem::forget(publication);
+        drop(prepared);
+        std::fs::remove_file(&audio).unwrap();
+
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).share_mode(1).open(&backup).unwrap()
+        };
+        #[cfg(unix)]
+        let lock = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        #[cfg(unix)]
+        lock(0o500);
+        let waiting = recover_interrupted(root.path(), &manifest);
+        #[cfg(unix)]
+        lock(0o700);
+        #[cfg(windows)]
+        drop(held);
+        assert_eq!(waiting, HashSet::from([manifest[0].id.clone()]));
+        assert!(!audio.exists() && backup.exists());
+
+        assert!(recover_interrupted(root.path(), &manifest).is_empty());
+        assert_eq!(contents(root.path()), before);
     }
 
     /// 清单已经写好才中断：新下载是完整的，只清理备份
