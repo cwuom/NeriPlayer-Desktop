@@ -45,7 +45,9 @@ export const useNeuralModelsStore = defineStore('neuralModels', () => {
     return modelOf(modelPackage)?.installed ?? false
   }
 
-  const installedCount = () => support.value?.models.filter(model => model.installed).length ?? 0
+  function installedCount(): number {
+    return (support.value?.models ?? []).filter(model => model.installed).length
+  }
 
   /** 上次没下完，留着接着下的部分还占着空间 */
   function hasLeftovers(modelPackage: ModelPackage): boolean {

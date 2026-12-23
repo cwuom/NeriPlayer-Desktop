@@ -688,7 +688,7 @@ fn a_stream_that_will_be_cached_names_its_entry() {
     let directory = tempfile::tempdir().unwrap();
     let cache = crate::remote::RemoteAudioCache::new(
         directory.path().to_path_buf(),
-        "song".into(),
+        "song",
         0,
         None,
         0,
