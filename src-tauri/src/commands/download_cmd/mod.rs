@@ -28,7 +28,7 @@ mod sidecars;
 mod validation;
 
 use extension::{audio_extension, ext_from_content_type};
-use reservation::Reservation;
+use reservation::{NameLock, Reservation};
 use sidecars::{has_ambiguous_legacy_sidecar, remove_download_artifacts_strict};
 use validation::{sweep_stale_download_markers, validate_manifest_files};
 
@@ -719,6 +719,7 @@ fn reserve_download_path(
 ) -> AppResult<(PathBuf, Reservation)> {
     static LOCK: std::sync::OnceLock<parking_lot::Mutex<()>> = std::sync::OnceLock::new();
     let _guard = LOCK.get_or_init(|| parking_lot::Mutex::new(())).lock();
+    let names = NameLock::acquire(dir);
     let mut file_path = dir.join(format!("{base_name}.{ext}"));
     let mut collision_suffix = 2_u32;
     loop {
@@ -738,7 +739,7 @@ fn reserve_download_path(
                             .map(std::path::Path::new)
                             .and_then(std::path::Path::file_stem)
                             == file_path.file_stem()
-                        && !reservation::clear_abandoned(&candidate)
+                        && !names.clear_abandoned(&candidate)
                 })
             })
         {
@@ -2335,7 +2336,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join(".tmp").join("Song.flac.part");
         std::fs::create_dir(part.parent().unwrap()).unwrap();
-        std::fs::write(dir.path().join("Song.flac.reserve"), b"").unwrap();
+        std::fs::write(dir.path().join("Song.flac.reserve"), reservation::MARKER).unwrap();
         std::fs::write(&part, b"half").unwrap();
 
         let (path, reserve) =
@@ -2352,6 +2353,27 @@ mod tests {
             reserve_download_path(dir.path(), "Song", "mp3", OwnFiles::default()).unwrap();
         assert_eq!(other, dir.path().join("Song (2).mp3"));
         drop(reserve);
+    }
+
+    /// 回归：共用下载目录时，占名字和清理要排队。否则一方锁住的是另一方已经删掉的旧标记，
+    /// 再按路径删，删掉的却是新标记和正在写的文件
+    #[test]
+    fn a_name_is_only_taken_while_no_other_process_is_taking_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".tmp")).unwrap();
+        let abandoned = dir.path().join("Song.flac.reserve");
+        std::fs::write(&abandoned, reservation::MARKER).unwrap();
+        let other = NameLock::acquire(dir.path());
+        std::thread::scope(|scope| {
+            let taking = scope
+                .spawn(|| reserve_download_path(dir.path(), "Song", "mp3", OwnFiles::default()));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(abandoned.exists() && !dir.path().join("Song.mp3.reserve").exists());
+            drop(other);
+            let (path, reserve) = taking.join().unwrap().unwrap();
+            assert_eq!(path, dir.path().join("Song.mp3"));
+            assert!(reserve.path().exists() && !abandoned.exists());
+        });
     }
 
     /// 重新下载时旧文件还在原处：它不算碰撞，换了格式也还叫原来的名字；别人的同名文件照样要避开
