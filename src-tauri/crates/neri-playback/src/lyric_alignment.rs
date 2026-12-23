@@ -10,10 +10,16 @@ use neri_neural::align::{
 };
 
 use crate::decoder::AudioDecoder;
+use crate::insight::next_pair;
+use crate::player::Downmix;
 
 struct DecodedSong {
     decoder: Box<dyn AudioDecoder>,
     channels: usize,
+    /// 多声道时用；人声多半在中置，不能只取前两个声道
+    downmix: Option<Downmix>,
+    /// 多声道的一帧
+    frame: Vec<f32>,
     rate: u32,
     frames: u64,
     expected_ms: u64,
@@ -21,14 +27,34 @@ struct DecodedSong {
 
 impl DecodedSong {
     fn open(path: &Path, expected_ms: u64) -> Result<Self, String> {
-        let decoder = crate::player::open_file_decoder(path)?;
-        Ok(Self {
-            channels: usize::from(decoder.channels()).max(1),
+        Ok(Self::new(
+            crate::player::open_file_decoder(path)?,
+            expected_ms,
+        ))
+    }
+
+    fn new(decoder: Box<dyn AudioDecoder>, expected_ms: u64) -> Self {
+        let channels = usize::from(decoder.channels()).max(1);
+        Self {
+            channels,
+            downmix: Downmix::new(channels, 1),
+            frame: vec![0.0; channels],
             rate: decoder.sample_rate(),
             decoder,
             frames: 0,
             expected_ms,
-        })
+        }
+    }
+
+    fn next_sample(&mut self) -> Option<f32> {
+        let Some(downmix) = &self.downmix else {
+            return next_pair(&mut self.decoder, self.channels)
+                .map(|(left, right)| (left + right) * 0.5);
+        };
+        for sample in &mut self.frame {
+            *sample = self.decoder.next()?;
+        }
+        Some(downmix.sample(&self.frame, 0))
     }
 }
 
@@ -46,11 +72,10 @@ impl SongAudio for DecodedSong {
     fn read(&mut self, mono: &mut [f32]) -> Result<usize, String> {
         let mut count = 0;
         for sample in mono.iter_mut() {
-            let Some((left, right)) = crate::insight::next_pair(&mut self.decoder, self.channels)
-            else {
+            let Some(next) = self.next_sample() else {
                 break;
             };
-            *sample = (left + right) * 0.5;
+            *sample = next;
             count += 1;
         }
         self.frames += count as u64;
@@ -113,7 +138,7 @@ fn align_song(
 mod tests {
     use super::*;
 
-    fn wav(path: &Path, channels: u16, frames: &[[i16; 2]]) {
+    fn wav<const N: usize>(path: &Path, channels: u16, frames: &[[i16; N]]) {
         let block = channels * 2;
         let data = frames.len() as u32 * u32::from(block);
         let mut bytes = Vec::new();
@@ -150,6 +175,17 @@ mod tests {
         assert!(mono.iter().all(|sample| (sample - 0.125).abs() < 1e-3));
         assert_eq!(song.read(&mut mono).unwrap(), 1_000);
         assert_eq!(song.read(&mut mono).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_voice_in_the_center_channel_is_heard() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("song.wav");
+        wav(&path, 6, &[[0, 0, 16_384, 0, 0, 0]; 4_000]);
+        let mut song = DecodedSong::open(&path, 500).unwrap();
+        let mut mono = vec![0.0; 5_000];
+        assert_eq!(song.read(&mut mono).unwrap(), 4_000);
+        assert!(mono[..4_000].iter().all(|sample| *sample > 0.1));
     }
 
     #[test]

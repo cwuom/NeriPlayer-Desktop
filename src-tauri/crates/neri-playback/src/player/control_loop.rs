@@ -334,8 +334,7 @@ fn audio_control_loop(
                         previous.stop();
                     }
                 }
-                let crossfading =
-                    current.is_some() && matches!(transition, PlayTransition::Crossfade { .. });
+                let crossfading = current.is_some() && transition.overlaps_previous();
                 let prepared = (|| {
                     if prepare_cancel.load(Ordering::Acquire) {
                         return Err("Timed out waiting for decoded audio".into());

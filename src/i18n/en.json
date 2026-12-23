@@ -1792,7 +1792,7 @@
     "storage_desc_download_staging": "Temporary files from unfinished downloads",
     "storage_desc_shared_media": "Temporary media generated for sharing",
     "storage_desc_platform_list_cache": "Playlist details and recommendation cache",
-    "storage_desc_lyrics_cache": "Parsed online lyrics; fetched again after clearing",
+    "storage_desc_lyrics_cache": "Parsed online lyrics and automatic word timing; fetched again after clearing",
     "storage_desc_other_cache": "Other regenerable cache",
     "storage_desc_downloaded_music": "Saved audio and sidecar files",
     "storage_desc_downloaded_lyrics": "Downloaded lyric files",
@@ -2685,7 +2685,7 @@
     "failed_corrupted": "The downloaded file is incomplete or damaged. Please download it again.",
     "failed_storage": "Not enough storage, or the file could not be written. Free up space and try again.",
     "failed_unrecognized": "The chosen files are not usable models, or some are still missing.",
-    "unavailable": "This build does not include the inference runtime, so this feature is unavailable"
+    "unavailable": "The inference runtime is missing or could not be loaded, so this feature is unavailable"
   },
   "word_alignment": {
     "title": "Sync lyrics word by word",

@@ -123,13 +123,14 @@ impl AlignmentStore {
     }
 }
 
-/// 文字和行时间一样、自带的逐字时间不同的，是另一份歌词
+/// 文字和行时间一样、自带的逐字时间或分词不同的，是另一份歌词
 fn timed_words_fingerprint(lines: &[LyricLine]) -> String {
     let mut digest = Sha256::new();
     digest.update(super::lyric_fingerprint(lines));
     for word in lines.iter().flat_map(|line| &line.words) {
         digest.update(word.start_ms.to_le_bytes());
         digest.update(word.duration_ms.to_le_bytes());
+        digest.update((word.text.len() as u64).to_le_bytes());
     }
     hex::encode(&digest.finalize()[..16])
 }
@@ -296,5 +297,19 @@ mod tests {
         lyrics.set(&with_word_at(0), true).unwrap();
         assert!(lyrics.contains(&with_word_at(0)));
         assert!(!lyrics.contains(&with_word_at(300)));
+
+        let split_as = |first: &str, second: &str| {
+            let mut lines = timed(&[(0, "你好吗")]);
+            lines[0].words = [(0, first), (500, second)]
+                .map(|(start_ms, text)| LyricWord {
+                    start_ms,
+                    duration_ms: 500,
+                    text: text.into(),
+                })
+                .into();
+            lines
+        };
+        lyrics.set(&split_as("你", "好吗"), true).unwrap();
+        assert!(!lyrics.contains(&split_as("你好", "吗")));
     }
 }

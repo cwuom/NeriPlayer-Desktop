@@ -45,6 +45,8 @@ export const useNeuralModelsStore = defineStore('neuralModels', () => {
     return modelOf(modelPackage)?.installed ?? false
   }
 
+  const installedCount = () => support.value?.models.filter(model => model.installed).length ?? 0
+
   /** 上次没下完，留着接着下的部分还占着空间 */
   function hasLeftovers(modelPackage: ModelPackage): boolean {
     const model = modelOf(modelPackage)
@@ -115,7 +117,14 @@ export const useNeuralModelsStore = defineStore('neuralModels', () => {
     const paths = typeof picked === 'string' ? [picked] : picked
     if (!paths?.length) return false
     setInstall(modelPackage, { phase: 'importing' })
-    return run(modelPackage, () => importNeuralModels(paths))
+    return run(modelPackage, async () => {
+      const before = installedCount()
+      const outcome = await importNeuralModels(paths)
+      if (outcome.status !== 'installed') return outcome
+      await refresh()
+      // 认得出的文件都存下了，但是一组也没凑齐
+      return installedCount() > before ? outcome : { status: 'failed', reason: 'unrecognized' }
+    })
   }
 
   /** 返回删掉没有 */

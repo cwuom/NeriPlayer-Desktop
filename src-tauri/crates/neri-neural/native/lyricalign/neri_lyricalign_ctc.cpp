@@ -96,9 +96,11 @@ StateChain buildChain(const Lyrics& lyrics, const LineRules& rules, int foreignV
                 chain.add(symbol, symbol != previous, unit);
                 previous = symbol;
                 if (beforeAsides >= 0 && !lyrics.aside(unit)) {
-                    if (beforeAsides == beforeLine && !rules.hints.empty()) {
-                        // 行首的垫词没唱，这一行就从这个符号开始。在垫词前的空白里等，进来时才知道离歌词写的时间多远
-                        chain.detours.push_back({beforeLine + 1, chain.size() - 1, kSkippedAsideCost, line});
+                    if (beforeAsides == beforeLine) {
+                        // 行首的垫词没唱，这一行就从这个符号开始。在垫词前的空白里等：等多久都不算停顿，
+                        // 进来时才知道离歌词写的时间多远
+                        const int entrance = rules.hints.empty() ? -1 : line;
+                        chain.detours.push_back({beforeLine + 1, chain.size() - 1, kSkippedAsideCost, entrance});
                     } else {
                         landAfterAsides(beforeAsides);
                     }

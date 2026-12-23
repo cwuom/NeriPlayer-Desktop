@@ -1792,7 +1792,7 @@
     "storage_desc_download_staging": "未完了ダウンロードの一時ファイル",
     "storage_desc_shared_media": "共有時に生成された一時メディア",
     "storage_desc_platform_list_cache": "プレイリスト詳細とおすすめのキャッシュ",
-    "storage_desc_lyrics_cache": "解析済みのオンライン歌詞。削除後は再取得します",
+    "storage_desc_lyrics_cache": "解析済みのオンライン歌詞と自動調整の結果。削除後は再取得します",
     "storage_desc_other_cache": "その他の再生成可能なキャッシュ",
     "storage_desc_downloaded_music": "保存された音声と付属ファイル",
     "storage_desc_downloaded_lyrics": "ダウンロード済み歌詞ファイル",
@@ -2685,7 +2685,7 @@
     "failed_corrupted": "ダウンロードしたファイルが不完全か破損しています。もう一度ダウンロードしてください。",
     "failed_storage": "空き容量が足りないか、ファイルを書き込めませんでした。容量を確保して再試行してください。",
     "failed_unrecognized": "選択したファイルは使用できるモデルではないか、まだ足りないファイルがあります。",
-    "unavailable": "このパッケージには推論ランタイムが含まれていないため、この機能は使えません"
+    "unavailable": "推論ランタイムが見つからないか読み込めないため、この機能は使えません"
   },
   "word_alignment": {
     "title": "歌詞を単語ごとに自動同期",

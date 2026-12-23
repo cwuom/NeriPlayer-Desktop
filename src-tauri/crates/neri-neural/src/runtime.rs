@@ -71,8 +71,11 @@ fn set_bundled(bundled: Bundled) {
     }
 }
 
-/// 这个安装包有没有带运行库；只看文件在不在，不加载
-pub fn is_bundled() -> bool {
+/// 这个安装包有没有带运行库，不会为此加载；加载过一次而且失败了，也算没有
+pub fn is_usable() -> bool {
+    if let Some(loaded) = RUNTIME.get() {
+        return loaded.is_ok();
+    }
     candidate_directories(BUNDLED.get())
         .iter()
         .any(|directory| directory.join(LIBRARY_NAME).is_file())

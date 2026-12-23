@@ -53,11 +53,14 @@ const bitrateOf = (source: ResolvedPlaybackSource) => source.audioInfo?.bitrateK
 /** 能整个下载的地址，去掉候选里音质高的 */
 function lowQualityOnly(result: ResolvedPlaybackSource): string[] {
   if (result.isPreview) return []
-  const limit = Math.max(LOW_BITRATE_KBPS, bitrateOf(result) * SIMILAR_BITRATE)
-  return [...new Set([result.url, ...result.candidateUrls])].filter((url, index) => {
-    const candidate = selectPlaybackCandidate(result, index)
-    return isDirectStreamUrl(url) && candidate.streamType !== 'hls' && bitrateOf(candidate) <= limit
-  })
+  const candidates = [...new Set([result.url, ...result.candidateUrls])]
+    .map((url, index) => ({ url, candidate: selectPlaybackCandidate(result, index) }))
+    .filter(({ url, candidate }) => isDirectStreamUrl(url) && candidate.streamType !== 'hls')
+    .map(({ url, candidate }) => ({ url, bitrate: bitrateOf(candidate) }))
+  const lowest = Math.min(...candidates.map(({ bitrate }) => bitrate).filter(bitrate => bitrate > 0))
+  // 都不知道码率时，最低的是 Infinity，全都要
+  const limit = Math.max(LOW_BITRATE_KBPS, lowest * SIMILAR_BITRATE)
+  return candidates.filter(({ bitrate }) => bitrate <= limit).map(({ url }) => url)
 }
 
 /** 按顺序试的地址。只有试听片段、分段流或一起听转来的直链时为空；这次没解析出来、过一会儿也许可以时是 null */

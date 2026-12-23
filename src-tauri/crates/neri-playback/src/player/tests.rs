@@ -684,6 +684,35 @@ fn surround_downmix_keeps_center_dialogue_and_never_clips() {
 }
 
 #[test]
+fn a_stream_that_will_be_cached_names_its_entry() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = crate::remote::RemoteAudioCache::new(
+        directory.path().to_path_buf(),
+        "song".into(),
+        0,
+        None,
+        0,
+    )
+    .unwrap();
+    let buffer = crate::growing::GrowingAudioBuffer::new();
+    let source = AudioSource::growing(buffer.reader(), 0);
+    assert_eq!(source.cache_entry_id(), None);
+    buffer.will_be_cached_as(&cache);
+    assert_eq!(source.cache_entry_id().as_deref(), Some(cache.entry_id()));
+}
+
+#[test]
+fn only_a_fading_song_overlaps_the_next_one() {
+    let crossfade = |fade_out_ms| super::PlayTransition::Crossfade {
+        fade_out_ms,
+        fade_in_ms: 500,
+    };
+    assert!(crossfade(500).overlaps_previous());
+    assert!(!crossfade(0).overlaps_previous());
+    assert!(!super::PlayTransition::Replace.overlaps_previous());
+}
+
+#[test]
 fn channel_conversion_handles_mono_and_downmix() {
     assert_eq!(channel_sample(&[0.25], 1, 2), 0.25);
     assert!((channel_sample(&[0.25, 0.75], 0, 1) - 0.5).abs() < f32::EPSILON);

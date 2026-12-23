@@ -45,12 +45,15 @@ const COPY_ATTEMPTS: u32 = 3;
 struct CopyPace {
     /// 省流时隔这么久再看一次，换回普通网络就接着取
     metered: Duration,
+    /// 正在下载时隔这么久看一次是不是换到了计费网络
+    fetching: Duration,
     /// 没取到，隔这么久再来一次
     failed: Duration,
 }
 
 const COPY_PACE: CopyPace = CopyPace {
     metered: Duration::from_secs(15),
+    fetching: Duration::from_secs(2),
     failed: Duration::from_secs(30),
 };
 
@@ -128,7 +131,12 @@ impl AlignmentRun {
                 return None;
             }
             for url in urls.iter().flatten() {
-                match audio_copy::fetch(&client(url), url, &mut budget).await {
+                let client = client(url);
+                let fetched = tokio::select! {
+                    fetched = audio_copy::fetch(&client, url, &mut budget) => fetched,
+                    () = meter.until_metered(pace.fetching) => break,
+                };
+                match fetched {
                     Ok(path) => return Some(path),
                     Err(error) => {
                         log::info!(target: "lyric-align", "low quality copy not fetched: {error}");
@@ -161,6 +169,14 @@ impl AlignmentState {
 
     pub(super) fn stop(&self) {
         if let Some(run) = self.current.lock().take() {
+            run.stop();
+        }
+    }
+
+    /// 只停正在听 `generation` 这首歌的那一次
+    fn stop_song(&self, generation: u64) {
+        let mut current = self.current.lock();
+        if let Some(run) = current.take_if(|run| run.generation == generation) {
             run.stop();
         }
     }
@@ -596,7 +612,7 @@ pub async fn forget_lyric_alignment(
     state: State<'_, AppState>,
     neural: State<'_, NeuralState>,
 ) -> AppResult<()> {
-    neural.alignment.stop();
+    neural.alignment.stop_song(generation);
     let Some(current) = playing(&state)
         .await?
         .filter(|current| current.generation == generation)
@@ -626,6 +642,16 @@ mod tests {
         assert!(!second.cancelled.load(Ordering::Acquire));
         state.stop();
         assert!(second.cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn forgetting_another_song_does_not_stop_this_one() {
+        let state = AlignmentState::default();
+        let run = state.begin(2);
+        state.stop_song(1);
+        assert!(!run.cancelled.load(Ordering::Acquire));
+        state.stop_song(2);
+        assert!(run.cancelled.load(Ordering::Acquire));
     }
 
     #[tokio::test]
@@ -680,6 +706,7 @@ mod tests {
     const UNREACHABLE: &str = "http://127.0.0.1:0/";
     const FAST: CopyPace = CopyPace {
         metered: Duration::from_millis(1),
+        fetching: Duration::from_secs(5),
         failed: Duration::from_millis(1),
     };
 
@@ -691,6 +718,14 @@ mod tests {
 
     /// 每次请界面找地址时用 `answers` 里的下一个答复
     async fn copy_with(
+        answers: Vec<CopyUrls>,
+        is_metered: impl AsyncFn() -> Option<bool>,
+    ) -> Copying {
+        copy_at(FAST, answers, is_metered).await
+    }
+
+    async fn copy_at(
+        pace: CopyPace,
         answers: Vec<CopyUrls>,
         is_metered: impl AsyncFn() -> Option<bool>,
     ) -> Copying {
@@ -714,7 +749,7 @@ mod tests {
             tried.fetch_add(1, Ordering::Relaxed);
             reqwest::Client::builder().no_proxy().build().unwrap()
         };
-        let copy = run.copy(is_metered, FAST, client, &channel);
+        let copy = run.copy(is_metered, pace, client, &channel);
         let copy = tokio::time::timeout(Duration::from_secs(20), copy)
             .await
             .expect("the copy gave up");
@@ -756,6 +791,24 @@ mod tests {
             "省流时拿到的地址不能用"
         );
         assert_eq!(copying.tried, 0);
+    }
+
+    #[tokio::test]
+    async fn a_download_stops_when_the_network_becomes_metered() {
+        // 连得上却一直不回话的服务器
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", silent.local_addr().unwrap());
+        let answers = [false, false, false, true].map(Some);
+        let answers = Mutex::new(answers.into_iter());
+        let is_metered = async || answers.lock().next().unwrap_or(Some(false));
+        let pace = CopyPace {
+            fetching: Duration::from_millis(1),
+            ..FAST
+        };
+        let addresses = Some(vec![address; 2]);
+        let copying = copy_at(pace, vec![addresses, Some(Vec::new())], is_metered).await;
+        assert!(copying.copy.is_none());
+        assert_eq!(copying.tried, 1, "后面的地址也不试");
     }
 
     fn song(recording: Option<&str>, offset_source: &str) -> SongIdentity {

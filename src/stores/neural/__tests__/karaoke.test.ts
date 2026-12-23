@@ -40,6 +40,19 @@ describe('karaoke store', () => {
     vi.useRealTimers()
   })
 
+  it('looks whether the feature still works after a model could not be loaded', async () => {
+    const store = useKaraokeStore()
+    await flushPromises()
+    store.setEnabled(true)
+    await flushPromises()
+    expect(calls('get_neural_support')).toHaveLength(1)
+    backend = { ...backend, phase: 'blocked', blocked: 'loadFailed' }
+    const release = store.watchStatus()
+    await vi.advanceTimersByTimeAsync(3_000)
+    release()
+    expect(calls('get_neural_support')).toHaveLength(2)
+  })
+
   it('stays off at start and sends the levels before turning on', async () => {
     const store = useKaraokeStore()
     await flushPromises()

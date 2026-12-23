@@ -39,6 +39,16 @@ impl<F: AsyncFn() -> Option<bool>> Meter<F> {
         self.metered = (self.ask)().await.unwrap_or(self.metered);
         self.metered
     }
+
+    /// 每隔 `every` 看一次，换到计费网络时返回
+    pub(super) async fn until_metered(&mut self, every: Duration) {
+        loop {
+            tokio::time::sleep(every).await;
+            if self.is_metered().await {
+                return;
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

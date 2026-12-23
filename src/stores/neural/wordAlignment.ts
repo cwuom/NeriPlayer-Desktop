@@ -5,6 +5,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
+import { useLanStore } from '@/stores/lan'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
 import { hasWordTimedLyrics } from '@/modules/lyrics/lyricsRequest'
 import { lowestQualityUrls, recordingId } from '@/modules/neural/lowestQuality'
@@ -47,11 +48,17 @@ interface Job {
   recalibrate: boolean
 }
 
+/** 只补了翻译、音译的还是同一份歌词 */
+function sameTimeline(a: LyricLine[], b: LyricLine[]): boolean {
+  return a.length === b.length && a.every((line, i) => line.startMs === b[i].startMs && line.text === b[i].text)
+}
+
 export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   const player = usePlayerStore()
   const settings = useSettingsStore()
   const lyrics = useCurrentLyricsStore()
   const offsets = useLyricOffsetStore()
+  const lan = useLanStore()
   const models = useNeuralModelsStore()
   const state = shallowRef<WordAlignmentState>(IDLE)
   let run = 0
@@ -62,6 +69,8 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   /** 它还没做完：等着开始、正在算，或者等着重来 */
   let unfinished = false
   let copyAsked = false
+  /** 已经请后端丢掉的是哪份结果；重新开始以前不用再丢 */
+  let dropped: { source: LyricLine[], song: string, done: Promise<void> } | null = null
   /** 叠在歌词上的时间是听哪份录音得来的 */
   let heard: string | null = null
   let startTimer: ReturnType<typeof setTimeout> | null = null
@@ -85,6 +94,8 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   }
 
   function playing() {
+    // 局域网房间里放的不是本机解析的，这两项还是进房间以前那首的
+    if (lan.active) return {}
     return { source: player.audioInfo?.source, biliVideo: player.currentBiliVideoSkipTarget }
   }
 
@@ -149,17 +160,23 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
         }
         break
       case 'stopped':
-        state.value = IDLE
+        showOriginal(source, IDLE)
         break
       case 'notInstalled':
-        state.value = IDLE
+      case 'modelFailed':
+        showOriginal(source, outcome.status === 'notInstalled' ? IDLE : { kind: outcome.status })
+        // 也可能是推理运行库坏了，那样整个功能都用不了
         void models.refresh()
         break
       default:
-        // 同一首歌换了音源时，上一份音频对出来的时间可能还叠着
-        lyrics.applyWordTimes(source, null)
-        state.value = { kind: outcome.status }
+        showOriginal(source, { kind: outcome.status })
     }
+  }
+
+  /** 没有结果。同一首歌重新装载过时，上一次对出来的时间可能还叠着 */
+  function showOriginal(source: LyricLine[], next: WordAlignmentState) {
+    lyrics.applyWordTimes(source, null)
+    state.value = next
   }
 
   /** 只换音质时时间照样对得上，换了音源就不能再叠着上一份的 */
@@ -176,10 +193,12 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     unfinished = true
     running = true
     copyAsked = false
+    dropped = null
     const track = player.currentTrack
     const generation = player.loadedPlaybackGeneration()
     const song = identityOf(track)
-    dropTimesOfAnotherRecording(source, song.recording ?? `${player.audioInfo?.source}:${track?.id}`)
+    // 认不出是哪份录音时，重新装载过就当作另一份
+    dropTimesOfAnotherRecording(source, song.recording ?? `${generation}`)
     try {
       const outcome = await alignLyrics({
         lines: source,
@@ -191,17 +210,19 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
       if (request === run) finish(source, outcome)
     } catch (error) {
       warn('alignment failed')(error)
-      if (request === run) state.value = { kind: 'modelFailed' }
+      if (request === run) showOriginal(source, { kind: 'modelFailed' })
     } finally {
       if (request === run) running = unfinished = false
     }
   }
 
   watch(target, (source) => {
+    const interrupted = unfinished ? job : null
     cancel()
     state.value = IDLE
     if (!source) return
-    const next: Job = { source, recalibrate: false }
+    const recalibrate = !!interrupted?.recalibrate && sameTimeline(interrupted.source, source)
+    const next: Job = { source, recalibrate }
     job = next
     unfinished = true
     startTimer = setTimeout(() => void start(next), START_DELAY_MS)
@@ -234,6 +255,19 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     }
   }
 
+  /** 存下的结果是按旧偏移换上的。拖动滑块时偏移会连着变，只有第一下需要丢 */
+  function dropStored(source: LyricLine[]): Promise<void> {
+    const song = identityOf(player.currentTrack)
+    const key = `${song.recording} ${song.offsetSource}`
+    if (dropped?.source === source && dropped.song === key) return dropped.done
+    const done = forgetLyricAlignment(source, song, player.loadedPlaybackGeneration()).catch((error: unknown) => {
+      dropped = null
+      warn('stored alignment not dropped')(error)
+    })
+    dropped = { source, song: key, done }
+    return done
+  }
+
   // 换上对齐结果以后再调偏移，是在它的基础上整体移动；显示着原来的歌词时调的是原来的时间，
   // 按旧偏移存下的结果就不能再用了
   watch(currentOffset, (offset, previous) => {
@@ -253,9 +287,9 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     job = again
     unfinished = again !== null
     const request = run
-    void forgetLyricAlignment(source, identityOf(player.currentTrack), player.loadedPlaybackGeneration())
-      .catch(warn('stored alignment not dropped'))
-      .then(() => { if (request === run && again) void start(again) })
+    void dropStored(source).then(() => {
+      if (request === run && again) startTimer = setTimeout(() => void start(again), START_DELAY_MS)
+    })
   })
 
   return { state, enabled, hasLyrics, recalibrate, restore }

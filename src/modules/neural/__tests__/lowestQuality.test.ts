@@ -64,6 +64,13 @@ describe('lowest quality addresses', () => {
     const playing = { source: 'bilibili' as const, biliVideo: { bvid: 'BV1xx411c7mD', cid: 42 } }
     expect(await lowestQualityUrls(song('bilibili:BV1xx411c7mD:42'), playing, settings))
       .toEqual(['https://upos.bilivideo.com/low', 'https://upos.bilivideo.com/low-backup'])
+
+    // 没有标准的低音质时，平台可能把高的放在前面
+    invoke.mockResolvedValue({
+      ...stream('high', 192_000), quality_key: 'high', candidates: [stream('high', 192_000), stream('lowest', 59_000)],
+    })
+    expect(await lowestQualityUrls(song('bilibili:BV1xx411c7mE:43'), { source: 'bilibili', biliVideo: { bvid: 'BV1xx411c7mE', cid: 43 } }, settings))
+      .toEqual(['https://upos.bilivideo.com/lowest'])
   })
 
   it('tells a song without a low quality from one that could not be looked up', async () => {

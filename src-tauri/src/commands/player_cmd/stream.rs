@@ -322,6 +322,9 @@ pub(super) async fn start_streaming_download(
         }
         _ => None,
     };
+    if let (Some(cache), Some(_)) = (&cache, &cache_file) {
+        buffer.will_be_cached_as(cache);
+    }
 
     tauri::async_runtime::spawn(async move {
         let mut downloaded: usize = 0;

@@ -376,8 +376,8 @@ Sync does not transfer audio files or automatically repair local paths on anothe
   output and media-key behavior also depend on the OS and device.
 - **Download recovery**: unfinished tasks download again without byte-range resume.
   Metadata processing failures can also leave an already-transferred task marked as failed.
-- **Lyric matching**: translations, phonetics, and line timing depend on source data.
-  Automatic word timing only adds the timing of each word; it does not transcribe lyrics.
+- **Lyric matching**: translations and phonetics depend on source data, and so does line timing in most cases.
+  Automatic word timing only adds timing to lyrics you already have; it does not transcribe them.
 - **Clipboard images**: copying the poster relies on the system bitmap clipboard, available on Windows and
   macOS. Wayland sessions have no standard bitmap clipboard protocol, so the copy may fail there; save the
   PNG file instead.

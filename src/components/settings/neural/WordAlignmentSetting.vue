@@ -16,7 +16,7 @@ const { settings, installed, hasLeftovers, supported, description, installing, s
       <div class="setting-title">{{ t('word_alignment.title') }}</div>
       <div class="setting-desc">{{ supported ? description : t('neural_model.unavailable') }}</div>
       <!-- 关着的时候也能删掉模型和没下完的部分 -->
-      <ExpandReveal :show="supported && (installed || installing || hasLeftovers)">
+      <ExpandReveal :show="installed || hasLeftovers || (supported && installing)">
         <ModelInstall class="word-alignment-model" model-package="lyricAlignment"
           :after-remove="() => { settings.lyricWordAlignmentEnabled = false }" />
       </ExpandReveal>

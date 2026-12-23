@@ -1792,7 +1792,7 @@
     "storage_desc_download_staging": "未完成下載的暫存檔案",
     "storage_desc_shared_media": "分享時產生的暫存媒體",
     "storage_desc_platform_list_cache": "平台播放清單詳情和推薦快取",
-    "storage_desc_lyrics_cache": "已解析的線上歌詞，清除後重新取得",
+    "storage_desc_lyrics_cache": "已解析的線上歌詞和自動對齊的結果，清除後重新取得",
     "storage_desc_other_cache": "其他可重新產生的快取",
     "storage_desc_downloaded_music": "已儲存的音訊及附屬檔案",
     "storage_desc_downloaded_lyrics": "已下載歌詞檔案",
@@ -2685,7 +2685,7 @@
     "failed_corrupted": "下載到的檔案不完整或已損毀，請重新下載。",
     "failed_storage": "儲存空間不足或檔案寫入失敗，請清理空間後重試。",
     "failed_unrecognized": "選中的檔案不是可用的模型，或者還不齊全。",
-    "unavailable": "這個安裝包沒有附帶推論執行庫，無法使用這項功能"
+    "unavailable": "推論執行庫缺失或無法載入，無法使用這項功能"
   },
   "word_alignment": {
     "title": "自動對齊逐字歌詞",

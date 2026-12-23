@@ -152,7 +152,7 @@ pub async fn get_neural_support(
             let stored = assets::stored_bytes(package.files(), &directory);
             (package.is_installed(&directory), stored)
         });
-        (neri_neural::runtime::is_bundled(), installed)
+        (neri_neural::runtime::is_usable(), installed)
     })
     .await?;
     let installs = neural.installs.lock();

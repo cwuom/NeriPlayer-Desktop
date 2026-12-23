@@ -297,7 +297,7 @@ impl Karaoke {
             KaraokePhase::Idle
         } else if buffered_seconds > 0.0 {
             KaraokePhase::Active
-        } else if report.is_some_and(|report| report.speed < 1.0) {
+        } else if report.is_some_and(|report| report.speed < self.playback_speed()) {
             KaraokePhase::CatchingUp
         } else {
             KaraokePhase::Preparing

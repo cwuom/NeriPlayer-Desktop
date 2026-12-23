@@ -12,6 +12,8 @@ use std::sync::LazyLock;
 const MIN_SUNG_LINES: usize = 2;
 /// 超过这个数多半不是歌词；配上最长的音频，原生层也还算得下
 const MAX_SYMBOLS: usize = 10_000;
+/// 整份歌词的字节数上限，查读音之前先挡住写坏的歌词。翻译写成单独的行时也算在内，正常的歌用不到十分之一
+const MAX_TEXT_BYTES: usize = 200_000;
 /// 写坏的时间可以大到放不进 i32，原生层相减时还会溢出；一天以后的都当成一天
 const LATEST_LINE_MS: i64 = 24 * 60 * 60 * 1_000;
 /// 按粤语读得出的字，至少要有按普通话读得出的这么多；表里没有粤语时几乎都读不出
@@ -55,6 +57,15 @@ struct ReadLine {
 impl Plan {
     /// 没有模型读得出来的歌词时返回 None
     pub(super) fn new(entries: &[LyricLine], pronouncer: &dyn Pronouncer) -> Option<Self> {
+        let length: usize = entries
+            .iter()
+            .map(|line| {
+                line.text.len() + line.words.iter().map(|word| word.text.len()).sum::<usize>()
+            })
+            .sum();
+        if length > MAX_TEXT_BYTES {
+            return None;
+        }
         let timed = has_real_line_times(entries);
         let sung = LineRoles::of(entries, timed).sung;
         let counts: Vec<_> = sung
@@ -420,6 +431,15 @@ mod tests {
                 ))
             })
             .collect()
+    }
+
+    #[test]
+    fn endless_lyrics_are_refused_before_they_are_read() {
+        let letters = Letters::default();
+        let endless = "啊".repeat(MAX_TEXT_BYTES / 3);
+        let entries = timed(&[(1_000, "你好"), (2_000, &endless), (3_000, "再见")]);
+        assert!(Plan::new(&entries, &letters).is_none());
+        assert!(letters.0.borrow().is_empty());
     }
 
     #[test]

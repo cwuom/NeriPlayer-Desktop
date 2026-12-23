@@ -669,6 +669,31 @@ bool silentAsidesDoNotHurtTheirLine() {
     return true;
 }
 
+/** 前奏很长，第一行开头的垫词又没唱：垫词和第一个唱出来的字一起亮，不能落在前奏里 */
+bool silentOpeningAsidesStayOutOfTheIntro() {
+    FakeSong song(20.0);
+    song.addLine(10.0, 0);
+    song.addLine(14.0, 1);
+    Lyrics& lyrics = song.lyrics;
+    lyrics.symbols.insert(lyrics.symbols.begin(), {7, 9});
+    for (int& end : lyrics.unitEnds) {
+        end += 2;
+    }
+    lyrics.unitEnds.insert(lyrics.unitEnds.begin(), {1, 2});
+    for (int& end : lyrics.lineEnds) {
+        end += 2;
+    }
+    lyrics.asides.assign(lyrics.units(), 0);
+    lyrics.asides[0] = lyrics.asides[1] = 1;
+    for (const auto& starts : {std::vector<int>(), song.lineStarts}) {
+        const SongTiming timing = timeSong(song.scores(), lyrics, starts);
+        CHECK(timing.trusted == std::vector<uint8_t>(2, 1));
+        CHECK(std::abs(timing.startMs[2] - song.onsets[0]) <= 20);
+        CHECK(timing.startMs[0] == timing.startMs[2] && timing.startMs[1] == timing.startMs[2]);
+    }
+    return true;
+}
+
 bool lyricsLongerThanAudioFail() {
     FakeSong song(0.5);
     for (int line = 0; line < 20; ++line) {
@@ -1410,6 +1435,7 @@ int main() {
         {"oneNoteCannotVouchForTwoSymbols", oneNoteCannotVouchForTwoSymbols},
         {"audibleAsidesAreTimed", audibleAsidesAreTimed},
         {"silentAsidesDoNotHurtTheirLine", silentAsidesDoNotHurtTheirLine},
+        {"silentOpeningAsidesStayOutOfTheIntro", silentOpeningAsidesStayOutOfTheIntro},
         {"lyricsLongerThanAudioFail", lyricsLongerThanAudioFail},
         {"unsungLinesAreSkipped", unsungLinesAreSkipped},
         {"unsungLineMayEndWithAnAside", unsungLineMayEndWithAnAside},

@@ -1792,7 +1792,7 @@
     "storage_desc_download_staging": "未完成下载的临时文件",
     "storage_desc_shared_media": "分享生成的临时媒体",
     "storage_desc_platform_list_cache": "平台歌单详情和推荐缓存",
-    "storage_desc_lyrics_cache": "已解析的在线歌词，清除后重新获取",
+    "storage_desc_lyrics_cache": "已解析的在线歌词和自动对齐的结果，清除后重新获取",
     "storage_desc_other_cache": "其他可重新生成缓存",
     "storage_desc_downloaded_music": "已保存的音频及附属文件",
     "storage_desc_downloaded_lyrics": "已下载的歌词文件",
@@ -2685,7 +2685,7 @@
     "failed_corrupted": "下载到的文件不完整或已损坏，请重新下载。",
     "failed_storage": "存储空间不足或文件写入失败，请清理空间后重试。",
     "failed_unrecognized": "选中的文件不是可用的模型，或者还不全。",
-    "unavailable": "这个安装包没有带推理运行库，用不了这项功能"
+    "unavailable": "推理运行库缺失或无法载入，用不了这项功能"
   },
   "word_alignment": {
     "title": "自动对齐逐字歌词",

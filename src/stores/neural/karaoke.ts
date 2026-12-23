@@ -63,6 +63,9 @@ export const useKaraokeStore = defineStore('karaoke', () => {
     if (active || wasActive) void configure()
   })
 
+  // 也可能是推理运行库坏了，那样整个功能都用不了
+  watch(() => status.value?.blocked, (blocked) => { if (blocked === 'loadFailed') void models.refresh() })
+
   function setEnabled(next: boolean) {
     touched = true
     if (enabled.value === next) return

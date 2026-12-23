@@ -24,6 +24,8 @@ const models = useNeuralModelsStore()
 const install = computed(() => models.installOf(props.modelPackage))
 const info = computed(() => models.modelOf(props.modelPackage))
 const size = computed(() => formatStorageSize(info.value?.sizeBytes ?? 0))
+/** 没有运行库时装了也用不了，只留下删除 */
+const usable = computed(() => models.support?.available ?? false)
 const hasLeftovers = computed(() => models.hasLeftovers(props.modelPackage))
 
 const text = computed(() => {
@@ -75,10 +77,12 @@ function remove() {
       <template v-else-if="install.phase !== 'importing'">
         <button v-if="info?.installed && !hideInstalled" type="button" class="neural-action" @click="remove">{{ t('neural_model.delete') }}</button>
         <template v-else-if="!info?.installed">
-          <button type="button" class="neural-action neural-action--primary" @click="download">
-            {{ install.phase === 'failed' ? t('neural_model.retry') : t('neural_model.download', { size }) }}
-          </button>
-          <button type="button" class="neural-action" @click="importFiles">{{ t('neural_model.import') }}</button>
+          <template v-if="usable">
+            <button type="button" class="neural-action neural-action--primary" @click="download">
+              {{ install.phase === 'failed' ? t('neural_model.retry') : t('neural_model.download', { size }) }}
+            </button>
+            <button type="button" class="neural-action" @click="importFiles">{{ t('neural_model.import') }}</button>
+          </template>
           <button v-if="hasLeftovers" type="button" class="neural-action" @click="remove">{{ t('neural_model.delete_partial') }}</button>
         </template>
       </template>

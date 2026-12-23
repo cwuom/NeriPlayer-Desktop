@@ -87,9 +87,9 @@ fn separate(models: &Path, song: Vec<f32>, rate: u32, gains: (f32, f32)) -> Vec<
         }
         let status = karaoke.status();
         assert_eq!(status.blocked, None, "the vocals cannot be separated");
-        if feed.holds_start()
-            || (played + rate as usize * 2 < total && status.buffered_seconds < 1.0)
-        {
+        // 结尾不到一秒时要全部算完；留一帧的余地给换算成秒时的误差
+        let left = (total - played).saturating_sub(1) as f32 / rate as f32;
+        if feed.holds_start() || status.buffered_seconds < left.min(1.0) - 1e-3 {
             std::thread::sleep(Duration::from_millis(1));
             continue;
         }

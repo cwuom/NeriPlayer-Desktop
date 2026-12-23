@@ -99,6 +99,24 @@ describe('neural models store', () => {
     expect(store.installOf('lyricAlignment')).toEqual({ phase: 'failed', reason: 'unrecognized' })
   })
 
+  it('says so when the picked files are only a part of the model', async () => {
+    const store = useNeuralModelsStore()
+    await flushPromises()
+    mocks.open.mockResolvedValue(['/a.pte'])
+    const part = store.importFrom('lyricAlignment', 't')
+    await flushPromises()
+    finish({ status: 'installed' })
+    expect(await part).toBe(false)
+    expect(store.installOf('lyricAlignment')).toEqual({ phase: 'failed', reason: 'unrecognized' })
+
+    const rest = store.importFrom('lyricAlignment', 't')
+    await flushPromises()
+    installed.add('lyricAlignment')
+    finish({ status: 'installed' })
+    expect(await rest).toBe(true)
+    expect(store.installOf('lyricAlignment').phase).toBe('idle')
+  })
+
   it('tells whether a model is really gone', async () => {
     installed.add('vocalUltra')
     const store = useNeuralModelsStore()

@@ -62,6 +62,7 @@ pub use output::{active_output_format, OutputFormatInfo};
 use output_device::*;
 pub use output_device::{list_audio_output_devices, AudioOutputDevice, OutputDeviceChangeRequest};
 use pipeline::*;
+pub(crate) use resample::Downmix;
 use resample::*;
 use transition::*;
 pub use transition::{receive_fade_result, wait_for_play_result, wait_for_seek_result};
@@ -158,11 +159,12 @@ impl AudioSource {
         Self::Growing(reader, hint, lifetime)
     }
 
-    /// 远程流边播边读写的磁盘缓存条目：换缓存目录时不能搬走或删掉它的文件
+    /// 边播边读写、或者放完一遍就写好的磁盘缓存条目：换缓存目录时不能搬走或删掉它的文件
     fn cache_entry_id(&self) -> Option<String> {
         match self {
             Self::Remote(reader, _) => reader.cache_entry_id(),
-            Self::Bytes(..) | Self::File(..) | Self::Growing(..) => None,
+            Self::Growing(reader, ..) => reader.cache_entry_id(),
+            Self::Bytes(..) | Self::File(..) => None,
         }
     }
 
@@ -263,6 +265,13 @@ fn sniff_file(path: &Path) -> Option<decoder::SniffedCodec> {
 enum PlayTransition {
     Replace,
     Crossfade { fade_out_ms: u32, fade_in_ms: u32 },
+}
+
+impl PlayTransition {
+    /// 上一首还在淡出，两首会同时出声；只淡入新歌时上一首已经停了
+    fn overlaps_previous(&self) -> bool {
+        matches!(self, Self::Crossfade { fade_out_ms, .. } if *fade_out_ms > 0)
+    }
 }
 
 enum AudioCmd {

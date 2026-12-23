@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   lowestQualityUrls: vi.fn(),
   recordingId: vi.fn(),
-  stubs: {} as Record<'player' | 'settings' | 'lyrics' | 'offsets' | 'models', unknown>,
+  stubs: {} as Record<'player' | 'settings' | 'lyrics' | 'offsets' | 'models' | 'lan', unknown>,
 }))
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: mocks.invoke,
@@ -30,6 +30,7 @@ vi.mock('@/utils/logger', () => ({
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.stubs.player }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => mocks.stubs.settings }))
 vi.mock('@/stores/currentLyrics', () => ({ useCurrentLyricsStore: () => mocks.stubs.lyrics }))
+vi.mock('@/stores/lan', () => ({ useLanStore: () => mocks.stubs.lan }))
 vi.mock('@/stores/lyricOffset', () => ({ useLyricOffsetStore: () => mocks.stubs.offsets }))
 vi.mock('../models', () => ({ useNeuralModelsStore: () => mocks.stubs.models }))
 vi.mock('@/modules/lyrics/lyricsRequest', () => ({
@@ -72,8 +73,9 @@ function setup() {
     effectiveOffsetMs: () => offsets.defaults[offsets.source] + offsets.user,
   })
   const models = reactive({ installed: true, support: { available: true }, isInstalled: () => models.installed, refresh: vi.fn() })
-  Object.assign(mocks.stubs, { player, settings, lyrics, offsets, models })
-  return { player, settings, lyrics, offsets, models }
+  const lan = reactive({ active: false })
+  Object.assign(mocks.stubs, { player, settings, lyrics, offsets, models, lan })
+  return { player, settings, lyrics, offsets, models, lan }
 }
 
 let pinia: Pinia
@@ -305,6 +307,7 @@ describe('word alignment store', () => {
     offsets.user = 500
     await flushPromises()
     expect(count('forget_lyric_alignment')).toBe(1)
+    await settle()
     // 正在听的那次用的是旧偏移，重来
     expect(runs).toHaveLength(2)
     expect(runs[1].request.lyricOffsetMs).toBe(750)
@@ -329,7 +332,7 @@ describe('word alignment store', () => {
     await settle()
     runs[0].report({ stage: 'needsCopy' })
     offsets.defaults.netease = 400
-    await flushPromises()
+    await settle()
     expect(count('forget_lyric_alignment')).toBe(1)
     expect(runs).toHaveLength(2)
     expect(runs[1].request.lyricOffsetMs).toBe(400)
@@ -338,7 +341,7 @@ describe('word alignment store', () => {
     offsets.defaults.lrclib = 100
     await flushPromises()
     Object.assign(offsets, { user: -200, defaults: { ...offsets.defaults, netease: 600 } })
-    await flushPromises()
+    await settle()
     expect(runs).toHaveLength(2)
   })
 
@@ -369,23 +372,90 @@ describe('word alignment store', () => {
     await settle()
     expect(runs).toHaveLength(0)
     forgotten[0]()
-    await flushPromises()
+    await settle()
     expect(runs).toHaveLength(1)
 
     for (const user of [200, 300]) {
       offsets.user = user
       await flushPromises()
     }
+    // 拖动时只丢一次
+    expect(forgotten).toHaveLength(2)
     // 按旧偏移算的结果这时才到
     runs[0].finish(aligned)
-    forgotten[1]()
-    await flushPromises()
+    await settle()
     expect(lyrics.applyWordTimes).not.toHaveBeenCalled()
     expect(runs).toHaveLength(1)
-    forgotten[2]()
-    await flushPromises()
+    forgotten[1]()
+    await settle()
     expect(runs).toHaveLength(2)
     expect(runs[1].request.lyricOffsetMs).toBe(550)
+  })
+
+  it('drops a stored result once while the offset is dragged with the feature off', async () => {
+    const { settings, offsets, lyrics } = setup()
+    settings.lyricWordAlignmentEnabled = false
+    useWordAlignmentStore()
+    for (const user of [100, 200, 300]) {
+      offsets.user = user
+      await flushPromises()
+    }
+    expect(count('forget_lyric_alignment')).toBe(1)
+    // 另一份歌词另有结果；没丢成的下次还要丢
+    lyrics.sourceLines = native
+    mocks.invoke.mockRejectedValueOnce(new Error('ipc'))
+    offsets.user = 400
+    await flushPromises()
+    offsets.user = 500
+    await flushPromises()
+    expect(count('forget_lyric_alignment')).toBe(3)
+    expect(runs).toHaveLength(0)
+  })
+
+  it('goes on recalibrating when only the translation arrives', async () => {
+    const { lyrics } = setup()
+    lyrics.sourceLines = native
+    const store = useWordAlignmentStore()
+    await settle()
+    runs[0].finish({ status: 'nativeTimes' })
+    await flushPromises()
+    store.recalibrate()
+    lyrics.sourceLines = native.map(entry => ({ ...entry, translation: 't' }))
+    await settle()
+    expect(runs[2].request).toMatchObject({ recalibrate: true, lines: lyrics.sourceLines })
+    lyrics.sourceLines = [line('three', 2)]
+    await settle()
+    expect(runs[3].request.recalibrate).toBe(false)
+  })
+
+  it('does not take the audio of an earlier song for the one a room plays', async () => {
+    const { lan } = setup()
+    lan.active = true
+    useWordAlignmentStore()
+    await settle()
+    expect(mocks.recordingId).toHaveBeenLastCalledWith(expect.anything(), {})
+    runs[0].report({ stage: 'needsCopy' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.lowestQualityUrls.mock.calls[0][1]).toEqual({})
+  })
+
+  it.each([
+    ['stopped', (run: number) => runs[run].finish({ status: 'stopped' })],
+    ['still listening', () => {}],
+  ])('takes the times of an unknown recording off once it is loaded again: %s', async (_name, end) => {
+    const { player, lyrics } = setup()
+    mocks.recordingId.mockReturnValue(null)
+    useWordAlignmentStore()
+    await settle()
+    runs[0].finish(aligned)
+    await flushPromises()
+    player.isLoadingAudio = true
+    await flushPromises()
+    Object.assign(player, { isLoadingAudio: false, generation: 2 })
+    await settle()
+    end(1)
+    await flushPromises()
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(plain, null)
   })
 
   it('keeps recalibrating when the offset changes meanwhile', async () => {
@@ -397,7 +467,7 @@ describe('word alignment store', () => {
     await flushPromises()
     store.recalibrate()
     offsets.user = 500
-    await flushPromises()
+    await settle()
     expect(runs).toHaveLength(3)
     expect(runs[2].request).toMatchObject({ recalibrate: true, lyricOffsetMs: 750 })
   })
@@ -434,5 +504,6 @@ describe('word alignment store', () => {
     lyrics.sourceLines = [line('three')]
     await settle()
     expect(store.state).toEqual({ kind: 'modelFailed' })
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(lyrics.sourceLines, null)
   })
 })
