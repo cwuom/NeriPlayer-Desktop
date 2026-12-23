@@ -413,6 +413,12 @@ jobs:
           ')"
           [[ "$macho_minimum" == '${{ matrix.deployment_target }}' ]]
 
+      # 从镜像里复制出来再启动，与用户拖进「应用程序」后的情形一致
+      - name: Launch installed macOS app
+        if: matrix.os == 'macos'
+        shell: bash
+        run: bash scripts/smoke/launch-dmg.sh src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+
       - name: Stage macOS artifact
         if: matrix.os == 'macos'
         shell: bash
@@ -470,6 +476,12 @@ jobs:
         if: matrix.os == 'windows'
         shell: bash
         run: node scripts/windows/check-runtime-deps.mjs "$RUNNER_TEMP/neri-install"
+
+      # 实际启动一次装好的应用：界面能加载、之后不退出、再次打开时让位给已有实例
+      - name: Launch installed Windows app
+        if: matrix.os == 'windows'
+        shell: bash
+        run: node scripts/smoke/launch-app.mjs "$RUNNER_TEMP/neri-install/neri-player-desktop.exe"
 
       - name: Check Linux glibc floor
         if: matrix.os == 'linux'
@@ -535,6 +547,14 @@ jobs:
               "$destination/$(basename "$app_image_path").tar.gz" \
               "$(basename "$app_image_path")"
           done
+
+      # deb 按自己声明的依赖装上，和 AppImage 各实际启动一次
+      - name: Launch installed Linux packages
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          bundle_root="src-tauri/target/${{ matrix.target }}/release/bundle"
+          bash scripts/smoke/launch-linux.sh "$bundle_root"/deb/*.deb "$bundle_root"/appimage/*.AppImage
 
       - name: Package Linux update tree
         if: matrix.os == 'linux'

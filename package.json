@@ -34,6 +34,7 @@
     "crap": "pnpm unit:coverage && python3 -B tools/quality/crap_report.py",
     "test:debug-log-viewer": "node scripts/test-debug-log-viewer.mjs",
     "test:cover-export": "node scripts/test-cover-export.mjs",
+    "test:smoke-launch": "node scripts/test-smoke-launch.mjs",
     "test:tray-popup": "node scripts/test-tray-popup.mjs",
     "test:title-bar-window-state": "node scripts/test-title-bar-window-state.mjs",
     "test:collection-menus": "node scripts/test-collection-menus.mjs",
