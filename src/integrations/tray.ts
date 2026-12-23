@@ -51,8 +51,8 @@ export interface TrayBridgeOptions {
   onShow: () => void
   /** 页面释放期间按下、由原生端补发的全局快捷键；pressedAt 为按下时的 Unix 毫秒 */
   onShortcut: (action: ShortcutActionId, pressedAt: number) => void
-  /** 退出前的落盘（播放状态、统计） */
-  flushBeforeQuit: () => Promise<unknown>
+  /** 托盘「退出」：先落盘再结束进程 */
+  quit: () => Promise<void>
 }
 
 function readTheme() {
@@ -73,16 +73,6 @@ function currentLocale(): string {
 function displayCover(raw: string, resolved = peekCoverImage(raw)): string {
   if (!raw) return ''
   return resolved && resolved.length <= MAX_TRAY_COVER_URL_CHARS ? resolved : normalizeCoverUrlForDisplay(raw)
-}
-
-/** 退出：先落盘再让后端结束进程（托盘「退出」与关闭即退出共用） */
-export async function quitApp(flush: () => Promise<unknown>): Promise<void> {
-  try {
-    await flush()
-  } catch (error) {
-    log.warn('flush before quit failed:', summarizeLogError(error))
-  }
-  await invoke('quit_app')
 }
 
 export function installTrayBridge(options: TrayBridgeOptions): () => void {
@@ -227,7 +217,7 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
       if (isMacPlatform) settings.showMenuBarLyrics = !settings.showMenuBarLyrics
     }),
     listen('tray:quit', () => {
-      void quitApp(options.flushBeforeQuit).catch(error => {
+      void options.quit().catch(error => {
         log.warn('quit failed:', summarizeLogError(error))
       })
     }),

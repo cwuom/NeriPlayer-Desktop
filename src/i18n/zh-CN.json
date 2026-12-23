@@ -1542,6 +1542,7 @@
     "autostart_to_tray_desc": "开机自启时不弹出主窗口，在托盘里待命；手动打开时照常显示",
     "autostart_failed": "无法更改开机自动启动",
     "autostart_blocked": "系统没有允许开机自动启动，请在系统的登录项或启动应用设置里允许 NeriPlayer",
+    "autostart_misplaced": "请先把 NeriPlayer 拖进「应用程序」文件夹，再打开开机自动启动",
     "cover_badge": "封面来源标识",
     "cover_badge_desc": "在封面上显示来源平台角标",
     "np_title": "播放页标题",

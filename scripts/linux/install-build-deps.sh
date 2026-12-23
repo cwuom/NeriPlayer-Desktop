@@ -17,6 +17,10 @@ packages=(
   # 托盘：运行时 dlopen。libappindicator-sys 优先找 Ayatana；AppImage 由 scripts/linux/appimage-config.mjs
   # 把它连同依赖的 libdbusmenu 一起打进包，与包里自带的 GLib 配套（#129）
   libayatana-appindicator3-dev
+  # 输入法：GTK 的输入法模块按 ABI 与版本加载，AppImage 自带 GTK，用不上系统里的那份；
+  # 装上后 linuxdeploy 的 gtk 插件会连同 immodules.cache 一起打包，搜索框才能用 IBus / Fcitx5 打中文
+  ibus-gtk3
+  fcitx5-frontend-gtk3
   # cpal、alsa crate
   libasound2-dev
   # 渲染线程的实时调度申请、keyring Secret Service 都走 libdbus

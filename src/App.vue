@@ -14,11 +14,11 @@ import { detectPlatform } from '@/utils/platform'
 import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
-import { installTrayBridge, quitApp } from '@/integrations/tray'
+import { installTrayBridge } from '@/integrations/tray'
 import { installTrackMoodRecognition } from '@/integrations/trackMood'
 import { useWordAlignmentStore } from '@/stores/neural/wordAlignment'
 import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
-import { closeHidesToTray } from '@/integrations/closeBehavior'
+import { closeHidesToTray, quitApp } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
 import { finishPageReload, savePageReload } from '@/modules/persistence/pageReload'
 import { preloadedUserData } from '@/modules/persistence/userData'
@@ -584,7 +584,7 @@ onMounted(async () => {
     onShortcut: (action, pressedAt) => {
       if (!pressReachedPageShortcuts(pressedAt)) runShortcutAction(action, shortcutActions)
     },
-    flushBeforeQuit: flushBeforeExit,
+    quit: () => quitApp(flushBeforeExit),
   })
   try {
     unlistenCloseRequested = await getCurrentWindow().onCloseRequested(handleCloseRequested)

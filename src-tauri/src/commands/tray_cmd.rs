@@ -12,9 +12,9 @@
 mod host;
 pub mod lightweight;
 pub mod page_visibility;
+pub mod quit;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -26,6 +26,7 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent, Wry,
 };
 
+pub use self::quit::request_quit;
 use crate::taskbar_thumbbar::{self, ThumbbarState};
 use crate::webview_args::MainBrowserArgs;
 use neri_common::error::{AppError, AppResult};
@@ -43,8 +44,6 @@ const POPUP_TEXT_SCALE_RANGE: (f64, f64) = (1.0, 3.0);
 const POPUP_CONTENT_HEIGHT_RANGE: (f64, f64) = (120.0, 640.0);
 /// 面板开着时再点托盘图标：失焦隐藏先于点击事件到达，这段时间内的点击不再重新打开
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
-/// 主窗口没在这段时间内落盘完成就直接退出，避免页面卡死时退不掉
-const QUIT_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const TOOLTIP_MAX_CHARS: usize = 100;
 const MENU_TRACK_MAX_CHARS: usize = 40;
 const MENU_BAR_LYRIC_MAX_CHARS: usize = 25;
@@ -57,10 +56,8 @@ const OPEN_NOW_PLAYING_EVENT: &str = "tray:open-now-playing";
 const TOGGLE_DESKTOP_LYRICS_EVENT: &str = "tray:toggle-desktop-lyrics";
 #[cfg(target_os = "macos")]
 const TOGGLE_MENU_BAR_LYRICS_EVENT: &str = "tray:toggle-menu-bar-lyrics";
-const QUIT_EVENT: &str = "tray:quit";
 
 static TRAY: Mutex<Option<TrayRuntime>> = Mutex::new(None);
-static QUITTING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -700,28 +697,6 @@ fn handle_action(app: &AppHandle, action: &str) {
     }
 }
 
-/// 退出前让主窗口把播放状态、统计落盘，主窗口完成后调用 quit_app；超时则直接退出
-pub fn request_quit(app: &AppHandle) {
-    if QUITTING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    hide_popup(app);
-    let flushing_in_rust = lightweight::quit_if_unloaded(app);
-    if !flushing_in_rust
-        && (app.get_webview_window("main").is_none()
-            || app.emit_to("main", QUIT_EVENT, ()).is_err())
-    {
-        app.exit(0);
-        return;
-    }
-    let app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(QUIT_FLUSH_TIMEOUT);
-        log::warn!(target: "tray", "playback state did not finish flushing in time, exiting anyway");
-        app.exit(0);
-    });
-}
-
 fn hide_popup(app: &AppHandle) {
     if let Some(runtime) = TRAY.lock().as_mut() {
         // 页面未就绪时也取消待弹出的请求，避免恢复主窗口后面板才弹出
@@ -753,6 +728,21 @@ fn release_hidden_popup(app: &AppHandle) {
     if !pending_open && !window.is_visible().unwrap_or(true) {
         let _ = window.destroy();
     }
+}
+
+/// 面板的 WebView 没了：关掉这个空壳，下次右键托盘时重建
+#[cfg(windows)]
+pub fn discard_popup(app: &AppHandle, label: &str) {
+    if label != POPUP_LABEL {
+        return;
+    }
+    let Some(window) = app.get_webview_window(POPUP_LABEL) else {
+        return;
+    };
+    // 这里在 WebView 自己的事件回调里，等它返回再销毁
+    tauri::async_runtime::spawn(async move {
+        let _ = window.destroy();
+    });
 }
 
 fn toggle_popup(app: &AppHandle, anchor: PhysicalPosition<f64>) {
@@ -899,6 +889,8 @@ fn ensure_popup(app: &AppHandle) {
             }
         };
         disable_window_transitions(&window);
+        #[cfg(windows)]
+        crate::startup::webview_watch::install(&app, &window);
         let event_app = app.clone();
         window.on_window_event(move |event| match event {
             WindowEvent::Focused(false) => hide_popup(&event_app),
@@ -1123,8 +1115,7 @@ pub fn tray_popup_action(app: AppHandle, window: WebviewWindow, action: String) 
 #[tauri::command]
 pub fn quit_app(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
     require_window(&window, "main")?;
-    QUITTING.store(true, Ordering::Release);
-    app.exit(0);
+    quit::finish(&app);
     Ok(())
 }
 

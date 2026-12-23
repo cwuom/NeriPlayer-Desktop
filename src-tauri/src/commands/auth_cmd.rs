@@ -64,6 +64,17 @@ fn login_window_label(operation: AuthOperation) -> String {
 // 每 800ms 调用 Tauri 内置 cookies_for_url() 读取 Cookie（含 HttpOnly）
 // 检测到 sentinel cookie 后关闭窗口，保存 cookie
 
+/// 登录页的渲染进程崩了就地重新加载，不让用户对着一个空白的登录窗口
+fn watch_login_page(app: &AppHandle, window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    crate::startup::webview_watch::install(app, window);
+    #[cfg(target_os = "linux")]
+    crate::startup::webkit_watch::install(app, window);
+    // macOS 上 Tauri 自己会重新加载
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (app, window);
+}
+
 fn track_login_window_close<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
 ) -> Arc<AtomicBool> {
@@ -1726,6 +1737,7 @@ pub async fn login_netease(app: AppHandle, state: State<'_, AppState>) -> AppRes
     .main_browser_args(&app)
     .build()
     .map_err(|e| AppError::Other(format!("Failed to create login window: {}", e)))?;
+    watch_login_page(&app, &window);
     let close_requested = track_login_window_close(&window);
     drop(window);
 
@@ -1813,6 +1825,7 @@ pub async fn login_bilibili(app: AppHandle, state: State<'_, AppState>) -> AppRe
     .main_browser_args(&app)
     .build()
     .map_err(|e| AppError::Other(format!("Failed to create login window: {}", e)))?;
+    watch_login_page(&app, &window);
     let close_requested = track_login_window_close(&window);
     drop(window);
 
@@ -1921,6 +1934,7 @@ pub async fn login_youtube(app: AppHandle, state: State<'_, AppState>) -> AppRes
     .main_browser_args(&app)
     .build()
     .map_err(|e| AppError::Other(format!("Failed to create login window: {}", e)))?;
+    watch_login_page(&app, &window);
     let close_requested = track_login_window_close(&window);
     drop(window);
 

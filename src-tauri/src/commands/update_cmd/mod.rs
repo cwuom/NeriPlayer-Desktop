@@ -167,17 +167,23 @@ async fn prepare_session(manifest: ReleaseManifest) -> Result<Session, Option<Un
         .clone();
     // 逐个文件算 SHA-256，AppImage 有上百 MB，放到阻塞线程里
     tokio::task::spawn_blocking(move || {
+        // 上次更新没还原干净时先还原：拿新旧混着的文件去比，已经换新的会被当成不用再装
+        if let InstallLayout::Directory { root } = &layout {
+            if !apply::recover_interrupted(root) {
+                return Err(Some(UnsupportedReason::Unknown));
+            }
+        }
         let plan = build_plan(&release, &FsLocalState { layout: &layout });
-        Session {
+        Ok(Session {
             version: manifest.version,
             layout,
             release,
             plan,
             staged: false,
-        }
+        })
     })
     .await
-    .map_err(|_| Some(UnsupportedReason::Unknown))
+    .map_err(|_| Some(UnsupportedReason::Unknown))?
 }
 
 /// 清除 busy 标记；下载无论成功、失败还是取消都要放行下一次
@@ -289,7 +295,7 @@ pub async fn update_install(app: AppHandle, state: State<'_, UpdaterState>) -> C
 
     record_installed_version(&version);
     log::info!(target: "update", "update {version} installed, restarting");
-    app.request_restart();
+    super::tray_cmd::quit::request_restart(&app);
     Ok(())
 }
 
@@ -301,6 +307,22 @@ fn restore_after_failed_install(slot: &mut Option<Session>, mut session: Session
         session.staged = false;
         *slot = Some(session);
     }
+}
+
+/// 上次更新换文件换到一半就断电或被结束时，先还原成完整的一份。要在单实例检查之后、
+/// 加载安装目录里的动态库之前调用。只有 Windows 是逐个文件替换。
+/// 返回安装目录里的文件是不是同一个版本的
+pub fn recover_interrupted_update() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    exe.canonicalize()
+        .unwrap_or(exe)
+        .parent()
+        .is_none_or(apply::recover_interrupted)
 }
 
 /// 启动时清理上次更新让位出来的旧文件

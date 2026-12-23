@@ -105,15 +105,32 @@ impl std::fmt::Display for FfmpegError {
 impl std::error::Error for FfmpegError {}
 
 static RUNTIME: OnceLock<Result<FfmpegRuntime, String>> = OnceLock::new();
-static BUNDLED_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+static BUNDLED: OnceLock<Bundled> = OnceLock::new();
+
+/// 应用告诉加载器的随附动态库位置
+enum Bundled {
+    Directory(PathBuf),
+    /// 随附的文件不完整或新旧混杂，不能加载
+    Disabled,
+}
 
 /// 安装包里随附动态库的目录（应用资源目录下的 `ffmpeg/`），要在第一次加载前设置
 ///
 /// 各平台、各种包格式的资源目录不同（Linux 的 deb、rpm、AppImage 各不一样），
 /// 由应用按 Tauri 给出的资源目录告诉这里，不在加载器里猜。
 pub fn set_bundled_directory(directory: PathBuf) {
-    if BUNDLED_DIRECTORY.set(directory).is_err() {
-        log::warn!(target: "audio-decoder", "FFmpeg bundled directory was already set");
+    set_bundled(Bundled::Directory(directory));
+}
+
+/// 不加载随附的动态库，可执行文件旁边的也不找，要在第一次加载前调用。
+/// 环境变量指定的目录和系统里的 FFmpeg 不受影响，都没有时退回内置解码器
+pub fn disable_bundled() {
+    set_bundled(Bundled::Disabled);
+}
+
+fn set_bundled(bundled: Bundled) {
+    if BUNDLED.set(bundled).is_err() {
+        log::warn!(target: "audio-decoder", "the bundled FFmpeg location was already set");
     }
 }
 
@@ -121,7 +138,7 @@ pub fn set_bundled_directory(directory: PathBuf) {
 pub fn runtime() -> Result<&'static FfmpegRuntime, FfmpegError> {
     RUNTIME
         .get_or_init(|| {
-            let result = load_first(&candidate_directories(), load_directory);
+            let result = load_first(&candidate_directories(BUNDLED.get()), load_directory);
             match &result {
                 Ok(runtime) => log::info!(
                     target: "audio-decoder",
@@ -143,29 +160,37 @@ pub fn runtime() -> Result<&'static FfmpegRuntime, FfmpegError> {
 }
 
 /// 按优先级给出动态库可能所在的目录
-fn candidate_directories() -> Vec<PathBuf> {
+fn candidate_directories(bundled: Option<&Bundled>) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     if let Some(directory) = std::env::var_os(FFMPEG_DIR_ENV) {
         directories.push(PathBuf::from(directory));
     }
-    if let Some(directory) = BUNDLED_DIRECTORY.get() {
+    if let Some(Bundled::Directory(directory)) = bundled {
         directories.push(directory.clone());
     }
-    if let Some(executable_dir) = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-    {
-        directories.push(executable_dir.join("ffmpeg"));
-        directories.push(executable_dir.clone());
-        if cfg!(target_os = "macos") {
-            // 安装包把动态库放进 Frameworks，签名应用时一并签名
-            directories.push(executable_dir.join("../Frameworks"));
-        }
+    if !matches!(bundled, Some(Bundled::Disabled)) {
+        directories.extend(directories_next_to_the_executable());
     }
     if cfg!(debug_assertions) {
         directories.extend(development_directories());
     }
     directories.extend(system_directories());
+    directories
+}
+
+/// 安装包放动态库的位置；Windows 的资源目录就是可执行文件所在目录，与 [`set_bundled_directory`] 给出的相同
+fn directories_next_to_the_executable() -> Vec<PathBuf> {
+    let Some(executable_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+    else {
+        return Vec::new();
+    };
+    let mut directories = vec![executable_dir.join("ffmpeg"), executable_dir.clone()];
+    if cfg!(target_os = "macos") {
+        // 安装包把动态库放进 Frameworks，签名应用时一并签名
+        directories.push(executable_dir.join("../Frameworks"));
+    }
     directories
 }
 
@@ -724,7 +749,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn homebrew_directories_are_searched_after_the_bundled_ones() {
-        let directories = super::candidate_directories();
+        let directories = super::candidate_directories(None);
         let homebrew = directories
             .iter()
             .position(|directory| directory == std::path::Path::new("/opt/homebrew/opt/ffmpeg/lib"))
@@ -742,9 +767,9 @@ mod tests {
     #[test]
     fn the_bundled_directory_is_searched_right_after_the_override() {
         let bundled = std::env::temp_dir().join("neri-ffmpeg-bundled-test-missing");
-        super::set_bundled_directory(bundled.clone());
+        let location = super::Bundled::Directory(bundled.clone());
 
-        let directories = super::candidate_directories();
+        let directories = super::candidate_directories(Some(&location));
 
         let overrides = usize::from(std::env::var_os(super::FFMPEG_DIR_ENV).is_some());
         assert_eq!(
@@ -753,6 +778,19 @@ mod tests {
                 .position(|directory| *directory == bundled),
             Some(overrides)
         );
+    }
+
+    #[test]
+    fn a_disabled_bundle_is_not_found_next_to_the_executable_either() {
+        let executable = std::env::current_exe().unwrap();
+        let installed = executable.parent().unwrap();
+        let searches_the_installation = |bundled| {
+            super::candidate_directories(bundled)
+                .iter()
+                .any(|directory| directory.starts_with(installed))
+        };
+        assert!(searches_the_installation(None));
+        assert!(!searches_the_installation(Some(&super::Bundled::Disabled)));
     }
 
     #[test]

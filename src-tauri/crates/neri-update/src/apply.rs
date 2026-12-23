@@ -3,6 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::codec::sha256_file;
+use crate::disk;
 use crate::error::{IoContext, UpdateError, UpdateResult};
 use crate::layout::{join_relative, InstallLayout};
 use crate::plan::{staged_path, FileAction, Source, UpdatePlan};
@@ -13,6 +14,9 @@ const VERSION_MARKER: &str = ".version";
 /// 记录更新器实际创建过的让位文件（相对安装根目录，一行一个）。清理只认这份记录，
 /// 不按文件名猜，免得删掉用户自己恰好叫 `*.neri-old` 的文件；NSIS 卸载程序也读它
 pub const ASIDE_JOURNAL: &str = ".neri-update-asides";
+/// 换位期间才有的计划，每行 `目标<TAB>让位名`，新增的文件没有让位名。启动时它还在，说明上次
+/// 换到一半断电或被结束，据此补完或还原，不带着半新半旧的文件往下运行
+const PENDING_MARKER: &str = ".neri-update-pending";
 
 /// 暂存目录只服务一个目标版本；版本变了就清空，避免旧版本的残留文件越积越多
 pub fn prepare_staging(staging: &Path, version: &str) -> UpdateResult<()> {
@@ -41,6 +45,8 @@ pub fn apply(layout: &InstallLayout, plan: &UpdatePlan, staging: &Path) -> Updat
 /// 启动时清理上次更新让位出来的旧文件；正在运行的旧进程已经退出，这时才删得掉
 pub fn cleanup_leftovers(layout: &InstallLayout) {
     match layout {
+        // 没能还原的更新还要用让位文件，不能清
+        InstallLayout::Directory { root } if root.join(PENDING_MARKER).exists() => {}
         InstallLayout::Directory { root } => remove_journaled_asides(root),
         InstallLayout::MacBundle { bundle } => {
             for suffix in [".neri-old", ".neri-new"] {
@@ -64,15 +70,11 @@ fn remove_journaled_asides(root: &Path) {
     };
     let mut remaining = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let relative = Path::new(line);
         // 记录被改坏时也只在安装目录内动手
-        if !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
+        let Some(aside) = inside(root, line) else {
             continue;
-        }
-        match std::fs::remove_file(root.join(relative)) {
+        };
+        match std::fs::remove_file(aside) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -132,7 +134,7 @@ fn aside_path(target: &Path) -> UpdateResult<PathBuf> {
         } else {
             with_suffix(target, &format!("{ASIDE_SUFFIX}.{index}"))
         };
-        if std::fs::symlink_metadata(&candidate).is_err() {
+        if !disk::exists(&candidate).at(&candidate)? {
             return Ok(candidate);
         }
     }
@@ -142,69 +144,206 @@ fn aside_path(target: &Path) -> UpdateResult<PathBuf> {
     )))
 }
 
+/// 一个要换的文件，路径都在安装目录内
 struct Swap {
     target: PathBuf,
+    /// 旧文件让位后的名字；原来没有这个文件时为 None
     aside: Option<PathBuf>,
-    placed: bool,
+}
+
+impl Swap {
+    fn placed(&self) -> std::io::Result<bool> {
+        Ok(disk::exists(&self.target)?
+            && match &self.aside {
+                Some(aside) => disk::exists(aside)?,
+                None => true,
+            })
+    }
 }
 
 /// Windows 不能覆盖正在运行的 exe 和已加载的 dll，但允许改名：旧文件先改名让位，
 /// 新文件再改名到正式位置，两步都是同盘 rename
 fn apply_directory(root: &Path, plan: &UpdatePlan, staging: &Path) -> UpdateResult<()> {
-    let mut swaps: Vec<Swap> = Vec::new();
-    for action in plan.changed() {
-        let target = join_relative(root, &action.entry.path);
-        if let Err(error) = swap_in(&target, action, staging, &mut swaps) {
-            rollback(&swaps);
+    if !recover_interrupted(root) {
+        return Err(UpdateError::Other(
+            "a previous update could not be rolled back".into(),
+        ));
+    }
+    // 可执行文件放在最后换：中途断电时留下的仍是旧程序，它还能启动并把其余文件还原
+    let mut actions: Vec<&FileAction> = plan.changed().collect();
+    actions.sort_by_key(|action| is_executable(&action.entry.path));
+    let swaps = actions
+        .iter()
+        .map(|action| {
+            let target = join_relative(root, &action.entry.path);
+            // 有一个查不出来就整个放弃，这时还什么都没动
+            let aside = if disk::exists(&target).at(&target)? {
+                Some(aside_path(&target)?)
+            } else {
+                None
+            };
+            Ok(Swap { target, aside })
+        })
+        .collect::<UpdateResult<Vec<_>>>()?;
+
+    let marker = root.join(PENDING_MARKER);
+    disk::write_synced(&marker, pending_lines(root, &swaps).as_bytes()).at(&marker)?;
+    for (swap, action) in swaps.iter().zip(actions) {
+        if let Err(error) = swap_in(swap, action, staging) {
+            // 没还原干净就留着计划，下次启动接着还原
+            if roll_back(&swaps) {
+                remove_marker(&marker);
+            }
             return Err(error);
         }
     }
-    // 新文件已全部就位；记录写不进去只影响以后清理旧文件，不能为此回滚
-    if let Err(error) = record_asides(root, &swaps) {
+    finish(root, &swaps);
+    Ok(())
+}
+
+fn is_executable(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+}
+
+fn pending_lines(root: &Path, swaps: &[Swap]) -> String {
+    let relative = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    swaps
+        .iter()
+        .map(|swap| {
+            let aside = swap.aside.as_deref().map(relative).unwrap_or_default();
+            format!("{}\t{aside}\n", relative(&swap.target))
+        })
+        .collect()
+}
+
+/// 计划被改坏、指向安装目录外时整份作废
+fn parse_pending(root: &Path, text: &str) -> Option<Vec<Swap>> {
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (target, aside) = line.split_once('\t')?;
+            let aside = match aside {
+                "" => None,
+                aside => Some(inside(root, aside)?),
+            };
+            Some(Swap {
+                target: inside(root, target)?,
+                aside,
+            })
+        })
+        .collect()
+}
+
+fn inside(root: &Path, relative: &str) -> Option<PathBuf> {
+    let relative = Path::new(relative);
+    let valid = !relative.as_os_str().is_empty()
+        && relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    valid.then(|| root.join(relative))
+}
+
+/// 上次更新换到一半就断电或被结束时收尾：全部换完的补上记录，否则还原成旧版本。
+/// 要在加载安装目录里的动态库之前、并且确认没有另一个实例时调用。返回是否已经没有未收尾的更新
+pub fn recover_interrupted(root: &Path) -> bool {
+    let marker = root.join(PENDING_MARKER);
+    let text = match std::fs::read_to_string(&marker) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            log::error!(target: "update", "read {}: {error}", marker.display());
+            return false;
+        }
+    };
+    let Some(swaps) = parse_pending(root, &text) else {
+        log::error!(target: "update", "interrupted update has an unreadable plan, leaving files as they are");
+        remove_marker(&marker);
+        return true;
+    };
+    let all_placed = swaps
+        .iter()
+        .try_fold(true, |placed, swap| Ok(placed && swap.placed()?));
+    match all_placed {
+        Ok(true) => {
+            log::warn!(target: "update", "the last update was interrupted after all files were in place");
+            finish(root, &swaps);
+            return true;
+        }
+        Ok(false) => {}
+        // 说不准换到了哪一步就先不动，下次启动再看
+        Err::<bool, std::io::Error>(error) => {
+            log::error!(target: "update", "could not tell how far the last update got: {error}");
+            return false;
+        }
+    }
+    log::warn!(target: "update", "the last update was interrupted, restoring the previous version");
+    let restored = roll_back(&swaps);
+    if restored {
+        remove_marker(&marker);
+    }
+    restored
+}
+
+/// 新文件已全部就位；记录写不进去只影响以后清理旧文件，不能为此回滚
+fn finish(root: &Path, swaps: &[Swap]) {
+    if let Err(error) = record_asides(root, swaps) {
         log::warn!(target: "update", "record set-aside files: {error}");
     }
-    Ok(())
+    remove_marker(&root.join(PENDING_MARKER));
 }
 
-fn swap_in(
-    target: &Path,
-    action: &FileAction,
-    staging: &Path,
-    swaps: &mut Vec<Swap>,
-) -> UpdateResult<()> {
-    if let Some(parent) = target.parent() {
+fn remove_marker(marker: &Path) {
+    if let Err(error) = disk::remove_file(marker) {
+        log::warn!(target: "update", "remove {}: {error}", marker.display());
+    }
+}
+
+/// 旧文件让位到新文件就位之间，正式位置是空的；换的是主程序时断在这里，就没有程序能来收尾了。
+/// 所以两次改名紧挨着做：新文件被占用时先把旧文件放回去再等，空档不会跟着重试变长
+fn swap_in(swap: &Swap, action: &FileAction, staging: &Path) -> UpdateResult<()> {
+    if let Some(parent) = swap.target.parent() {
         std::fs::create_dir_all(parent).at(parent)?;
     }
-    let aside = if std::fs::symlink_metadata(target).is_ok() {
-        let aside = aside_path(target)?;
-        std::fs::rename(target, &aside).at(target)?;
-        Some(aside)
-    } else {
-        None
-    };
-    swaps.push(Swap {
-        target: target.to_path_buf(),
-        aside,
-        placed: false,
-    });
-    place(target, action, staging)?;
-    if let Some(last) = swaps.last_mut() {
-        last.placed = true;
-    }
-    Ok(())
+    disk::retry_while_held(|| {
+        let Some(aside) = &swap.aside else {
+            return place(&swap.target, action, staging);
+        };
+        std::fs::rename(&swap.target, aside).at(&swap.target)?;
+        place(&swap.target, action, staging).inspect_err(|_| {
+            // 放不回去时由整体回滚再试
+            let _ = std::fs::rename(aside, &swap.target);
+        })
+    })
 }
 
-fn rollback(swaps: &[Swap]) {
+/// 按磁盘上的现状还原：让位文件还在就换回去，新增的文件删掉，没动过的不碰。
+/// 返回是否全部还原
+fn roll_back(swaps: &[Swap]) -> bool {
+    let mut restored = true;
     for swap in swaps.iter().rev() {
-        if swap.placed {
-            let _ = std::fs::remove_file(&swap.target);
-        }
-        if let Some(aside) = &swap.aside {
-            if let Err(error) = std::fs::rename(aside, &swap.target) {
-                log::error!(target: "update", "rollback {}: {error}", swap.target.display());
-            }
+        let result = match &swap.aside {
+            Some(aside) => match disk::exists(aside) {
+                Ok(true) => {
+                    disk::remove_file(&swap.target).and_then(|()| disk::rename(aside, &swap.target))
+                }
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            },
+            None => disk::remove_file(&swap.target),
+        };
+        if let Err(error) = result {
+            log::error!(target: "update", "rollback {}: {error}", swap.target.display());
+            restored = false;
         }
     }
+    restored
 }
 
 /// 把一个变化的文件放到 `dest`：暂存文件改名过去，或按清单建符号链接
@@ -333,6 +472,11 @@ fn build_bundle(
             _ => place(&dest, action, staging)?,
         }
     }
+    // 不影响新包本身的内容，做不到就照旧交给系统判断
+    #[cfg(target_os = "macos")]
+    if let Err(error) = disk::release_from_quarantine(fresh) {
+        log::warn!(target: "update", "could not release the new bundle from quarantine: {error}");
+    }
     Ok(())
 }
 
@@ -348,7 +492,11 @@ fn apply_single(path: &Path, plan: &UpdatePlan, staging: &Path) -> UpdateResult<
     let staged = staged_path(staging, &action.entry.path);
     set_mode(&staged, Some(action.entry.mode.unwrap_or(0o755)))?;
     // Linux 上 rename 覆盖正在运行的 AppImage 是安全的：旧进程持有的是旧 inode
-    std::fs::rename(&staged, path).at(path)
+    std::fs::rename(&staged, path).at(path)?;
+    if let Some(parent) = path.parent() {
+        disk::sync_directory(parent);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -483,6 +631,183 @@ mod tests {
         assert_eq!(std::fs::read(root.path().join("a.exe")).unwrap(), b"old-a");
         assert_eq!(std::fs::read(root.path().join("b.dll")).unwrap(), b"old-b");
         assert!(!root.path().join("a.exe.neri-old").exists());
+    }
+
+    /// 装着 app.exe、a.dll 的目录，和一份替换两者并新增 b.dll 的更新
+    fn installed_with_staged_update(root: &Path) -> (InstallLayout, PathBuf, UpdatePlan) {
+        std::fs::write(root.join("app.exe"), b"old-app").unwrap();
+        std::fs::write(root.join("a.dll"), b"old-a").unwrap();
+        let layout = InstallLayout::Directory {
+            root: root.to_path_buf(),
+        };
+        let staging = layout.staging_dir();
+        prepare_staging(&staging, "1.1.0").unwrap();
+        stage_file(&staging, "app.exe", b"new-app");
+        stage_file(&staging, "a.dll", b"new-a");
+        stage_file(&staging, "b.dll", b"new-b");
+        let plan = UpdatePlan {
+            actions: vec![
+                action("app.exe", b"new-app", Source::Full),
+                action("a.dll", b"new-a", Source::Full),
+                action("b.dll", b"new-b", Source::Full),
+            ],
+        };
+        (layout, staging, plan)
+    }
+
+    fn read(root: &Path, name: &str) -> Option<String> {
+        std::fs::read_to_string(root.join(name)).ok()
+    }
+
+    #[test]
+    fn an_update_cut_off_before_the_executable_is_rolled_back_on_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (layout, staging, plan) = installed_with_staged_update(root);
+        // 可执行文件的新内容缺失，换到最后一步才失败：说明它确实排在最后
+        std::fs::remove_file(staged_path(&staging, "app.exe")).unwrap();
+        assert!(apply(&layout, &plan, &staging).is_err());
+        assert_eq!(read(root, "a.dll").as_deref(), Some("old-a"));
+        assert!(!root.join("b.dll").exists());
+        assert!(!root.join(PENDING_MARKER).exists());
+
+        // 断电：a.dll 换好了，b.dll 换好了，app.exe 还没动
+        std::fs::write(
+            root.join(PENDING_MARKER),
+            "a.dll\ta.dll.neri-old\nb.dll\t\napp.exe\tapp.exe.neri-old\n",
+        )
+        .unwrap();
+        std::fs::rename(root.join("a.dll"), root.join("a.dll.neri-old")).unwrap();
+        std::fs::write(root.join("a.dll"), b"new-a").unwrap();
+        std::fs::write(root.join("b.dll"), b"new-b").unwrap();
+        // 还没收尾时不能把旧文件当残留清掉
+        cleanup_leftovers(&layout);
+        assert!(root.join("a.dll.neri-old").exists());
+
+        assert!(recover_interrupted(root));
+        assert_eq!(read(root, "app.exe").as_deref(), Some("old-app"));
+        assert_eq!(read(root, "a.dll").as_deref(), Some("old-a"));
+        assert!(!root.join("b.dll").exists());
+        assert!(!root.join("a.dll.neri-old").exists());
+        assert!(!root.join(PENDING_MARKER).exists());
+    }
+
+    #[test]
+    fn an_update_cut_off_while_a_file_was_moved_away_gets_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.dll.neri-old"), b"old-a").unwrap();
+        std::fs::write(root.join(PENDING_MARKER), "a.dll\ta.dll.neri-old\n").unwrap();
+        assert!(recover_interrupted(root));
+        assert_eq!(read(root, "a.dll").as_deref(), Some("old-a"));
+    }
+
+    /// 杀毒软件正扫着新的主程序时，旧的主程序要留在原位：这时断电，下次才打得开
+    #[cfg(windows)]
+    #[test]
+    fn the_old_executable_stays_in_place_while_the_new_one_is_held() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (layout, staging, plan) = installed_with_staged_update(root);
+        let scanning = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(staged_path(&staging, "app.exe"))
+            .unwrap();
+        let executable = root.join("app.exe");
+        let update = std::thread::spawn(move || apply(&layout, &plan, &staging));
+        let samples = (0..60)
+            .filter(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                executable.exists()
+            })
+            .count();
+        assert!(samples > 45, "在原位的次数只有 {samples}/60");
+        drop(scanning);
+        update.join().unwrap().unwrap();
+        assert_eq!(read(root, "app.exe").as_deref(), Some("new-app"));
+        assert_eq!(read(root, "app.exe.neri-old").as_deref(), Some("old-app"));
+    }
+
+    /// 权限不足等原因查不出文件在不在：不能当成不存在，否则旧文件会在回滚时被删掉
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_changed_when_an_installed_file_cannot_be_inspected() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (layout, staging, mut plan) = installed_with_staged_update(root);
+        let locked = root.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("c.dll"), b"old-c").unwrap();
+        stage_file(&staging, "locked/c.dll", b"new-c");
+        plan.actions
+            .push(action("locked/c.dll", b"new-c", Source::Full));
+        let permissions = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&locked, permissions(0o000)).unwrap();
+        // root 不受权限限制，测不出来
+        let readable = std::fs::symlink_metadata(locked.join("c.dll")).is_ok();
+        let result = apply(&layout, &plan, &staging);
+
+        std::fs::write(
+            root.join(PENDING_MARKER),
+            "locked/c.dll\tlocked/c.dll.neri-old\n",
+        )
+        .unwrap();
+        let recovered = recover_interrupted(root);
+        std::fs::set_permissions(&locked, permissions(0o755)).unwrap();
+        if readable {
+            return;
+        }
+        assert!(result.is_err());
+        assert!(!recovered, "没查清楚就不能当成已经还原");
+        assert!(root.join(PENDING_MARKER).exists());
+        assert_eq!(read(root, "app.exe").as_deref(), Some("old-app"));
+        assert_eq!(read(root, "a.dll").as_deref(), Some("old-a"));
+        assert_eq!(read(root, "locked/c.dll").as_deref(), Some("old-c"));
+    }
+
+    #[test]
+    fn an_update_cut_off_after_every_file_was_placed_is_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (layout, staging, plan) = installed_with_staged_update(root);
+        apply(&layout, &plan, &staging).unwrap();
+        assert!(!root.join(PENDING_MARKER).exists());
+
+        // 断电发生在写让位记录之前
+        std::fs::remove_file(root.join(ASIDE_JOURNAL)).unwrap();
+        std::fs::write(
+            root.join(PENDING_MARKER),
+            "a.dll\ta.dll.neri-old\nb.dll\t\napp.exe\tapp.exe.neri-old\n",
+        )
+        .unwrap();
+        assert!(recover_interrupted(root));
+        assert_eq!(read(root, "app.exe").as_deref(), Some("new-app"));
+        assert_eq!(read(root, "b.dll").as_deref(), Some("new-b"));
+        cleanup_leftovers(&layout);
+        assert!(!root.join("app.exe.neri-old").exists());
+        assert!(!root.join("a.dll.neri-old").exists());
+        assert!(!root.join(PENDING_MARKER).exists());
+    }
+
+    #[test]
+    fn a_damaged_plan_never_touches_files_outside_the_install() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("app");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(outer.path().join("victim"), b"keep").unwrap();
+        for plan in ["../victim\t\n", "no separator\n", "\ta.dll\n"] {
+            std::fs::write(root.join(PENDING_MARKER), plan).unwrap();
+            assert!(recover_interrupted(&root));
+            assert!(!root.join(PENDING_MARKER).exists());
+        }
+        assert!(outer.path().join("victim").exists());
+        assert!(recover_interrupted(&root), "nothing pending is fine");
     }
 
     #[test]

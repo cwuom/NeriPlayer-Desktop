@@ -306,7 +306,7 @@ function bridgeRuntime(url, mac = false) {
       assert.ok(request, `cover request must exist for ${source}`)
       request.resolve(value)
     },
-    start() { stop = exports.installTrayBridge({ openNowPlaying() {}, flushBeforeQuit: async () => {} }) },
+    start() { stop = exports.installTrayBridge({ openNowPlaying() {}, quit: async () => {} }) },
     async flush() {
       for (let i = 0; i < 8; i++) await vue.nextTick()
       for (const timer of [...timers]) { timers.delete(timer); timer() }

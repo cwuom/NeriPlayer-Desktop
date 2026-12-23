@@ -40,11 +40,15 @@ souvlaki.workspace = true
 # 「正在播放」的封面
 block2.workspace = true
 objc2.workspace = true
+objc2-core-audio.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSImage"] }
 objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
+windows-notifications.workspace = true
+# implement 宏展开后直接引用 windows_core
+windows-core.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal.workspace = true

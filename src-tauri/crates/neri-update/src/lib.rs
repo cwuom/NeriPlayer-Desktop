@@ -8,6 +8,7 @@ pub mod apply;
 #[cfg(feature = "client")]
 pub mod client;
 pub mod codec;
+mod disk;
 pub mod error;
 pub mod layout;
 pub mod manifest;

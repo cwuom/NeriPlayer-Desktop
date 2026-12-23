@@ -39,6 +39,9 @@ export function normalizeCoverUrlForDisplay(rawUrl: string): string {
   return trimmed
 }
 
+/** macOS 10.15 自带的 WebKit 不认 WebP，封面会全部空白；replaceChildren 与 WebP 都是 Safari 14 加入的 */
+const THUMBNAIL_FORMAT = typeof Element === 'undefined' || 'replaceChildren' in Element.prototype ? 'webp' : 'jpg'
+
 /**
  * B 站图床按显示尺寸取缩略图：拼上 @{w}w_{h}h_1c.webp，替换已有的 @ 处理参数并保留 query 与 hash；
  * 其它来源原样返回（对齐 Android buildBiliThumbnailUrl）
@@ -60,7 +63,7 @@ export function buildBiliThumbnailUrl(rawUrl: string, width: number, height: num
   const path = normalized.slice(0, pathEnd)
   const operationStart = path.lastIndexOf('@')
   const source = operationStart > path.lastIndexOf('/') ? path.slice(0, operationStart) : path
-  return `${source}@${w}w_${h}h_1c.webp${normalized.slice(pathEnd)}`
+  return `${source}@${w}w_${h}h_1c.${THUMBNAIL_FORMAT}${normalized.slice(pathEnd)}`
 }
 
 export function normalizeBilibiliCoverUrl(rawUrl: string): string {

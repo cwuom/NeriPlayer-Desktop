@@ -56,6 +56,10 @@ enum Command {
 
 /// 事件等待超时：超时只是回头检查命令，不代表出错
 const EVENT_WAIT_MS: u32 = 200;
+/// 播放中接连这么多次等不到设备事件（约 1.2 秒，远超任何设备周期），就去问设备还在不在
+const MISSED_EVENTS_BEFORE_CHECK: u32 = 6;
+/// 设备说自己没事却一直不要数据，再等到这么多次（约 5 秒）按流已失效处理
+const MISSED_EVENTS_BEFORE_GIVING_UP: u32 = 25;
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 已独占设备、协商好格式，但还没交来渲染回调的流；丢弃即归还设备
@@ -190,6 +194,7 @@ impl Drop for ComGuard {
 }
 
 struct Opened {
+    device: IMMDevice,
     client: IAudioClient,
     render_client: IAudioRenderClient,
     event: EventHandle,
@@ -251,6 +256,7 @@ fn run(
     let mut wake_stats = ExclusiveWakeStats::default();
     let mut last_wake: Option<Instant> = None;
     let mut running = false;
+    let mut missed_events = 0u32;
     loop {
         let command = if running {
             commands.try_recv().ok()
@@ -271,6 +277,7 @@ fn run(
                     break;
                 }
                 running = true;
+                missed_events = 0;
                 // 暂停期间没有事件，恢复后的第一次唤醒不和暂停前比
                 last_wake = None;
             }
@@ -287,8 +294,32 @@ fn run(
             continue;
         }
         if unsafe { WaitForSingleObject(opened.event.0, EVENT_WAIT_MS) } != WAIT_OBJECT_0 {
+            missed_events += 1;
+            // 有些驱动在设备拔掉以后不再发事件，也不会让任何调用报错：不主动问就会一直静音等下去
+            if missed_events.is_multiple_of(MISSED_EVENTS_BEFORE_CHECK) {
+                if let Err(error) = unsafe { opened.client.GetCurrentPadding() } {
+                    report_stream_error(&mut on_error, "GetCurrentPadding", &error);
+                    break;
+                }
+                // 按拔出处理：先暂停，不能换到扬声器上接着放
+                if !still_active(&opened.device) {
+                    on_error(ExclusiveStreamError {
+                        message: "exclusive output device is no longer active".into(),
+                        device_removed: true,
+                    });
+                    break;
+                }
+            }
+            if missed_events >= MISSED_EVENTS_BEFORE_GIVING_UP {
+                on_error(ExclusiveStreamError {
+                    message: "exclusive output device stopped asking for audio".into(),
+                    device_removed: false,
+                });
+                break;
+            }
             continue;
         }
+        missed_events = 0;
         let now = Instant::now();
         if let Some(previous) = last_wake.replace(now) {
             let gap_us = now.duration_since(previous).as_micros();
@@ -338,6 +369,14 @@ fn log_wake_stats(reason: &str, stats: &mut ExclusiveWakeStats, period_us: u64) 
         stats.max_gap_us,
         period_us
     );
+}
+
+/// 问不出来时当作还在
+fn still_active(device: &IMMDevice) -> bool {
+    let mut state = DEVICE_STATE_ACTIVE.0;
+    // SAFETY: 指针在调用期间有效。这一版绑定把 HRESULT 标成了 DEVICE_STATE，0 就是成功
+    let result = unsafe { device.GetState(&mut state) };
+    result.0 != 0 || state == DEVICE_STATE_ACTIVE.0
 }
 
 fn report_stream_error<E: FnMut(ExclusiveStreamError)>(
@@ -468,6 +507,7 @@ unsafe fn initialize(
         .GetService::<IAudioRenderClient>()
         .map_err(|error| format!("GetService(IAudioRenderClient) failed: {error}"))?;
     Ok(Opened {
+        device: device.clone(),
         client,
         render_client,
         event,

@@ -3,7 +3,8 @@
 //! Windows 上界面跑在 WebView2 里。部分显卡驱动（旧版、精简系统上装不全的驱动，反馈里多是 AMD）
 //! 会让 Chromium 的 GPU 进程起不来，浏览器进程随之退出；主窗口要等界面挂载完才显示，用户看到的就是
 //! 双击没反应。这类机器关掉硬件加速、改用软件渲染就能正常用，所以：
-//! - 运行中 WebView2 报告浏览器进程退出、GPU 进程反复崩溃时，切到兼容渲染模式并重启；
+//! - 界面出来前 WebView2 报告浏览器进程退出、GPU 进程反复崩溃时，切到兼容渲染模式并重启；
+//! - 界面出来以后浏览器进程才没的，所有窗口都不会再有反应，按原来的渲染方式重启；
 //! - 进程直接崩溃或被结束、来不及处理时，下次启动看到接连没走到就绪，也切过去；
 //! - 切换后提示用户，用户随时可以在设置里改回自动。
 //!
@@ -32,6 +33,8 @@ pub const COMPATIBILITY_BROWSER_ARGS: [&str; 2] = ["--disable-gpu", "--disable-g
 /// 不会无限重载，长时间开着的播放器隔很久崩一次也总能恢复，不会用完一辈子的次数后留下空白窗口
 const MAX_RUNTIME_RELOADS: usize = 3;
 const RUNTIME_RELOAD_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// 界面就绪后用了这么久才出的事，才算与启动无关
+const SETTLED_AFTER: Duration = Duration::from_secs(60);
 
 /// WebView 的渲染方式
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,6 +328,8 @@ pub enum WebviewReaction {
     Ignore,
     /// 重新加载页面：渲染进程没了，页面已经是空白
     Reload,
+    /// 按原来的渲染方式重启：浏览器进程没了，重新加载救不回来
+    Restart,
     /// 切到兼容渲染模式并重启
     Recover,
     /// 已经没有可退的了：说明原因后退出
@@ -379,8 +384,9 @@ pub fn react_to_webview_failure(
     };
     match failure {
         // 浏览器进程没了，WebView 不会自己恢复；GPU 不可用时 Chromium 走的就是这条路。
-        // 界面出来以后再退出，多半是注销关机或有人结束了 msedgewebview2.exe，不能据此改渲染方式
-        WebviewFailure::BrowserExited if ready => WebviewReaction::Ignore,
+        // 界面出来以后再退出，多半是有人结束了 msedgewebview2.exe，不能据此改渲染方式，但窗口和
+        // 托盘面板都已经不会动，连退出都点不到，只能重启。注销关机时也会走到这里，由调用方排除
+        WebviewFailure::BrowserExited if ready => WebviewReaction::Restart,
         WebviewFailure::BrowserExited => recover_or_give_up,
         // Chromium 会重启 GPU 进程，偶尔一次不用管；界面出来前接连崩溃说明驱动有问题
         WebviewFailure::GpuExited => {
@@ -420,6 +426,7 @@ struct Session {
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 static READY: AtomicBool = AtomicBool::new(false);
+static READY_AT: OnceLock<Instant> = OnceLock::new();
 /// 本进程用的渲染方式，启动后不再变。另存一份给崩溃报告读，出错的线程可能正拿着 SESSION 的锁
 static ACTIVE_MODE: OnceLock<(GraphicsMode, ModeOrigin)> = OnceLock::new();
 
@@ -524,6 +531,7 @@ pub fn mark_ready() {
     if READY.swap(true, Ordering::AcqRel) {
         return;
     }
+    let _ = READY_AT.set(Instant::now());
     with_session(|session| {
         session.state.on_ready();
         persist(session);
@@ -560,6 +568,25 @@ pub fn cancel_profile_reset() {
 
 pub fn is_ready() -> bool {
     READY.load(Ordering::Acquire)
+}
+
+/// 界面已经稳定用了一阵，而且不久前没有因为 WebView 失败重启过。不满足时浏览器进程又没了，
+/// 说明这样重启解决不了，要当成没走到就绪处理，否则会一遍遍重启
+pub fn is_settled() -> bool {
+    let up_for_a_while = READY_AT
+        .get()
+        .is_some_and(|ready_at| ready_at.elapsed() >= SETTLED_AFTER);
+    up_for_a_while
+        && with_session(|session| !failed_recently(session.state.last_failure.as_ref(), now_ms()))
+            .unwrap_or(true)
+}
+
+fn failed_recently(last_failure: Option<&StartFailure>, now_ms: i64) -> bool {
+    let window = i64::try_from(RUNTIME_RELOAD_WINDOW.as_millis()).unwrap_or(i64::MAX);
+    last_failure.is_some_and(|failure| {
+        failure.kind == FailureKind::WebviewProcessFailed
+            && (0..window).contains(&now_ms.saturating_sub(failure.at_ms))
+    })
 }
 
 /// 记下失败原因，供下次启动判断与诊断报告使用。崩溃路径上调用：拿不到锁就放弃，不能卡住
@@ -605,13 +632,7 @@ pub fn prepare_recovery(detail: &str, wait_for_exit: Vec<u32>) -> bool {
         session.state.pending_start = None;
         session.state.failed_starts = 0;
         session.state.wait_for_exit = wait_for_exit;
-        session.state.last_failure = Some(StartFailure {
-            kind: FailureKind::WebviewProcessFailed,
-            detail: detail.chars().take(2_000).collect(),
-            at_ms: now_ms(),
-            version: session.version.clone(),
-            graphics_mode: session.mode,
-        });
+        session.state.last_failure = Some(webview_process_failure(session, detail));
         if persist(session) {
             true
         } else {
@@ -620,6 +641,33 @@ pub fn prepare_recovery(detail: &str, wait_for_exit: Vec<u32>) -> bool {
         }
     })
     .unwrap_or(false)
+}
+
+/// 按原来的渲染方式重启之前调用：记下原因，和新进程启动前要等的旧进程。
+/// 写不进文件时返回 false：新进程不知道刚重启过，再出错又会重启，停不下来
+pub fn prepare_restart(detail: &str, wait_for_exit: Vec<u32>) -> bool {
+    with_session(|session| {
+        let previous = session.state.clone();
+        session.state.wait_for_exit = wait_for_exit;
+        session.state.last_failure = Some(webview_process_failure(session, detail));
+        if persist(session) {
+            true
+        } else {
+            session.state = previous;
+            false
+        }
+    })
+    .unwrap_or(false)
+}
+
+fn webview_process_failure(session: &Session, detail: &str) -> StartFailure {
+    StartFailure {
+        kind: FailureKind::WebviewProcessFailed,
+        detail: detail.chars().take(2_000).collect(),
+        at_ms: now_ms(),
+        version: session.version.clone(),
+        graphics_mode: session.mode,
+    }
 }
 
 /// 前端读一次就清掉的提示
@@ -1246,9 +1294,9 @@ mod tests {
         );
     }
 
-    /// 界面已经出来后浏览器进程退出：注销、关机或手动结束进程都会这样，不能改渲染方式，也不弹窗
+    /// 界面已经出来后浏览器进程退出（#157）：所有窗口都不会再动，要重启，但不能改渲染方式，也不弹窗
     #[test]
-    fn a_browser_process_exit_after_the_interface_showed_changes_nothing() {
+    fn a_browser_process_exit_after_the_interface_showed_restarts_in_the_same_mode() {
         let mut health = WebviewHealth::default();
         for can_recover in [true, false] {
             assert_eq!(
@@ -1258,9 +1306,31 @@ mod tests {
                     true,
                     can_recover
                 ),
-                WebviewReaction::Ignore
+                WebviewReaction::Restart
             );
         }
+    }
+
+    #[test]
+    fn only_a_recent_webview_failure_counts_against_another_restart() {
+        let failure = |kind, at_ms| StartFailure {
+            kind,
+            detail: String::new(),
+            at_ms,
+            version: "1".into(),
+            graphics_mode: GraphicsMode::Auto,
+        };
+        let now = 100_000_000;
+        let recent = failure(FailureKind::WebviewProcessFailed, now - 60_000);
+        assert!(failed_recently(Some(&recent), now));
+        let long_ago = failure(FailureKind::WebviewProcessFailed, now - 11 * 60_000);
+        assert!(!failed_recently(Some(&long_ago), now));
+        // 系统时钟往回拨过、别的原因的失败都不算
+        let future = failure(FailureKind::WebviewProcessFailed, now + 60_000);
+        assert!(!failed_recently(Some(&future), now));
+        let unfinished = failure(FailureKind::UnfinishedStart, now - 1_000);
+        assert!(!failed_recently(Some(&unfinished), now));
+        assert!(!failed_recently(None, now));
     }
 
     #[test]

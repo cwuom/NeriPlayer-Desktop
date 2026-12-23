@@ -404,6 +404,26 @@ fn read_cover_picture(path: &Path) -> AppResult<Picture> {
     Ok(picture)
 }
 
+/// 用写好标签的副本替换原音频。副本刚写完，杀毒软件可能还在扫，等它放手再换；失败时原音频不变。
+/// 每次动手前先问 `proceed`，它报错就停下。会睡眠，别在主线程上调用
+pub fn replace_audio(
+    prepared: tempfile::NamedTempFile,
+    audio: &Path,
+    proceed: impl Fn() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut pending = Some(prepared);
+    neri_common::fsutil::retry_while_held(|| {
+        proceed()?;
+        let Some(file) = pending.take() else {
+            return Ok(());
+        };
+        file.persist(audio).map(drop).map_err(|error| {
+            pending = Some(error.file);
+            error.error
+        })
+    })
+}
+
 pub fn prepare_audio_tags(
     audio: &Path,
     metadata: &DownloadMetadata,

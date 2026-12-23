@@ -19,8 +19,10 @@ export interface TrayRequestAccess {
   token: () => number
   loadedToken: () => number
   needsReload: () => boolean
+  needsFreshUrl: () => boolean
   source: () => LoadedPlaybackSource
   markNeedsReload: () => void
+  markNeedsFreshUrl: () => void
   /** 接回原引擎：之后的位置、曲终和 seek 都沿用原请求代次 */
   adopt: (generation: number, source: LoadedPlaybackSource) => void
   /** 接不回引擎：作废旧页面的请求并停声 */
@@ -79,6 +81,7 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
       trackKey: track && playbackTrackKey(track),
       detachedTrack: detachedTrack(),
       generation: loaded && !replacementSelected ? request.token() : null,
+      needsFreshUrl: request.needsFreshUrl() && !replacementSelected,
       positionMs: replacementSelected ? ctx.selectedTrackPosition() : ctx.currentRenderedPosition(),
       repeatMode: ctx.repeatMode.value,
       shuffleEnabled: ctx.shuffleEnabled.value,
@@ -157,6 +160,7 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
     const generation = saved.generation
     if (generation === null || generation !== restore.loadedGeneration) {
       ctx.setRenderedPosition(saved.positionMs)
+      if (saved.needsFreshUrl) request.markNeedsFreshUrl()
       return false
     }
     adoptEngine(track, generation, restore)

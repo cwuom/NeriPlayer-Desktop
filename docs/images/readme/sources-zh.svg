@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 580" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Segoe UI', sans-serif">
+<style>.flow{stroke-dasharray:2 34;animation:flow 1.3s linear infinite}@keyframes flow{to{stroke-dashoffset:-36}}@media (prefers-reduced-motion:reduce){*{animation:none!important}.move{display:none}}</style>
+<defs><radialGradient id="glow" cx="50%" cy="38%" r="70%"><stop offset="0" stop-color="#7a63c9" stop-opacity=".34"/><stop offset="1" stop-color="#14141c" stop-opacity="0"/></radialGradient></defs>
+<rect width="1600" height="580" rx="40" fill="#14141c"/>
+<rect width="1600" height="580" rx="40" fill="url(#glow)"/>
+<rect x="900" y="50" width="640" height="472" rx="32" fill="#24242e"/>
+<text x="940" y="112" font-size="34" fill="#f2f2f7" font-weight="600">同一个播放队列</text>
+<path d="M560 112 C 740 112, 740 276, 920 276" fill="none" stroke="#f28b8b" stroke-width="5" stroke-opacity="0.4"/>
+<path class="flow" d="M560 112 C 740 112, 740 276, 920 276" fill="none" stroke="#f28b8b" stroke-width="7" stroke-linecap="round"/>
+<rect x="60" y="70" width="500" height="84" rx="24" fill="#2c2c38"/>
+<circle cx="108" cy="112" r="13" fill="#f28b8b"/>
+<text x="146" y="124" font-size="34" fill="#f2f2f7" >网易云音乐</text>
+<rect x="920" y="240" width="600" height="72" rx="20" fill="#33333f"/>
+<rect x="920" y="240" width="10" height="72" rx="5" fill="#f28b8b"/>
+<text x="958" y="286" font-size="26" fill="#a3a3b3" >2</text>
+<text x="1000" y="287" font-size="32" fill="#f2f2f7" >星轨</text>
+<text x="1496" y="285" font-size="22" fill="#f28b8b" text-anchor="end">网易云音乐</text>
+<path d="M560 228 C 740 228, 740 364, 920 364" fill="none" stroke="#7cc8f5" stroke-width="5" stroke-opacity="0.4"/>
+<path class="flow" d="M560 228 C 740 228, 740 364, 920 364" fill="none" stroke="#7cc8f5" stroke-width="7" stroke-linecap="round"/>
+<rect x="60" y="186" width="500" height="84" rx="24" fill="#2c2c38"/>
+<circle cx="108" cy="228" r="13" fill="#7cc8f5"/>
+<text x="146" y="240" font-size="34" fill="#f2f2f7" >哔哩哔哩</text>
+<rect x="920" y="328" width="600" height="72" rx="20" fill="#33333f"/>
+<rect x="920" y="328" width="10" height="72" rx="5" fill="#7cc8f5"/>
+<text x="958" y="374" font-size="26" fill="#a3a3b3" >3</text>
+<text x="1000" y="375" font-size="32" fill="#f2f2f7" >白昼航线</text>
+<text x="1496" y="373" font-size="22" fill="#7cc8f5" text-anchor="end">哔哩哔哩</text>
+<path d="M560 344 C 740 344, 740 188, 920 188" fill="none" stroke="#f5b066" stroke-width="5" stroke-opacity="0.4"/>
+<path class="flow" d="M560 344 C 740 344, 740 188, 920 188" fill="none" stroke="#f5b066" stroke-width="7" stroke-linecap="round"/>
+<rect x="60" y="302" width="500" height="84" rx="24" fill="#2c2c38"/>
+<circle cx="108" cy="344" r="13" fill="#f5b066"/>
+<text x="146" y="356" font-size="34" fill="#f2f2f7" >YouTube Music</text>
+<rect x="920" y="152" width="600" height="72" rx="20" fill="#33333f"/>
+<rect x="920" y="152" width="10" height="72" rx="5" fill="#f5b066"/>
+<text x="958" y="198" font-size="26" fill="#a3a3b3" >1</text>
+<text x="1000" y="199" font-size="32" fill="#f2f2f7" >Paper Planets</text>
+<text x="1496" y="197" font-size="22" fill="#f5b066" text-anchor="end">YouTube Music</text>
+<path d="M560 460 C 740 460, 740 452, 920 452" fill="none" stroke="#86d9a8" stroke-width="5" stroke-opacity="0.4"/>
+<path class="flow" d="M560 460 C 740 460, 740 452, 920 452" fill="none" stroke="#86d9a8" stroke-width="7" stroke-linecap="round"/>
+<rect x="60" y="418" width="500" height="84" rx="24" fill="#2c2c38"/>
+<circle cx="108" cy="460" r="13" fill="#86d9a8"/>
+<text x="146" y="472" font-size="34" fill="#f2f2f7" >电脑里的文件</text>
+<rect x="920" y="416" width="600" height="72" rx="20" fill="#33333f"/>
+<rect x="920" y="416" width="10" height="72" rx="5" fill="#86d9a8"/>
+<text x="958" y="462" font-size="26" fill="#a3a3b3" >4</text>
+<text x="1000" y="463" font-size="32" fill="#f2f2f7" >雨后电台</text>
+<text x="1496" y="461" font-size="22" fill="#86d9a8" text-anchor="end">电脑里的文件</text>
+<text x="60" y="552" font-size="20" fill="#7d7d8c" >示意图，歌名取自演示曲</text>
+</svg>

@@ -44,18 +44,36 @@ struct Runtime {
 }
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
-static BUNDLED_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+static BUNDLED: OnceLock<Bundled> = OnceLock::new();
+
+/// 应用告诉加载器的随附运行库位置
+#[derive(PartialEq)]
+enum Bundled {
+    Directory(PathBuf),
+    /// 随附的文件不完整或新旧混杂，不能加载
+    Disabled,
+}
 
 /// 安装包里随附运行库的目录（应用资源目录下的 `neural/`），要在第一次载入模型前设置
 pub fn set_bundled_directory(directory: PathBuf) {
-    if BUNDLED_DIRECTORY.set(directory).is_err() {
+    set_bundled(Bundled::Directory(directory));
+}
+
+/// 不加载随附的运行库，可执行文件旁边的也不找，要在第一次载入模型前调用；
+/// 环境变量指定的目录不受影响
+pub fn disable_bundled() {
+    set_bundled(Bundled::Disabled);
+}
+
+fn set_bundled(bundled: Bundled) {
+    if BUNDLED.set(bundled).is_err() {
         log::warn!(target: "neural", "runtime directory was already set");
     }
 }
 
 /// 这个安装包有没有带运行库；只看文件在不在，不加载
 pub fn is_bundled() -> bool {
-    candidate_directories()
+    candidate_directories(BUNDLED.get())
         .iter()
         .any(|directory| directory.join(LIBRARY_NAME).is_file())
 }
@@ -68,7 +86,7 @@ pub fn ensure_available() -> Result<(), String> {
 fn runtime() -> Result<&'static Runtime, String> {
     RUNTIME
         .get_or_init(|| {
-            let result = load_first(&candidate_directories());
+            let result = load_first(&candidate_directories(BUNDLED.get()));
             if let Err(reason) = &result {
                 log::warn!(target: "neural", "inference runtime is unavailable: {reason}");
             }
@@ -128,12 +146,15 @@ unsafe fn symbol<T: Copy>(library: &libloading::Library, name: &[u8]) -> Result<
         .map_err(|error| error.to_string())
 }
 
-fn candidate_directories() -> Vec<PathBuf> {
+fn candidate_directories(bundled: Option<&Bundled>) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     directories.extend(std::env::var_os(NEURAL_DIR_ENV).map(PathBuf::from));
-    directories.extend(BUNDLED_DIRECTORY.get().cloned());
+    if let Some(Bundled::Directory(directory)) = bundled {
+        directories.push(directory.clone());
+    }
     if let Some(executable_dir) = std::env::current_exe()
         .ok()
+        .filter(|_| bundled != Some(&Bundled::Disabled))
         .and_then(|path| path.parent().map(Path::to_path_buf))
     {
         directories.push(executable_dir.join("neural"));
@@ -257,6 +278,21 @@ mod tests {
             error.contains(&directory.path().display().to_string()),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_disabled_bundle_is_not_looked_for_next_to_the_executable() {
+        let executable = std::env::current_exe().unwrap();
+        let beside = executable.parent().unwrap();
+        let given = PathBuf::from("/resources/neural");
+        let found = |bundled: Option<&Bundled>| {
+            candidate_directories(bundled)
+                .iter()
+                .any(|directory| directory.starts_with(beside) || *directory == given)
+        };
+        assert!(found(None));
+        assert!(found(Some(&Bundled::Directory(given.clone()))));
+        assert!(!found(Some(&Bundled::Disabled)));
     }
 
     #[test]

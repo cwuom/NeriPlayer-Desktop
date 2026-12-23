@@ -29,7 +29,9 @@ Use recoverable copies of your data for development and testing.
 Use the documents according to their purpose:
 
 - [README_EN.md](README_EN.md) / [README.md](README.md)
-  - Project scope, capabilities, installation, sync, and privacy for users and new contributors.
+  - For users: what the app does, how to install it, and where to start. `draw.py` and `compose.py` in `docs/images/readme/` produce the pictures.
+- [docs/user-guide_EN.md](docs/user-guide_EN.md) / [docs/user-guide.md](docs/user-guide.md)
+  - For users: details and limits of every feature, sync, privacy, and what to do when the app does not open.
 - [CONTRIBUTING_EN.md](CONTRIBUTING_EN.md) / [CONTRIBUTING.md](CONTRIBUTING.md)
   - Development environment, modules, extension paths, validation, and contribution requirements.
 - [src-tauri/crates/neri-neural/README.md](src-tauri/crates/neri-neural/README.md)
@@ -116,10 +118,14 @@ Protect these flows when making changes:
 - **Platform APIs**: preserve platform-specific requests, signatures, authentication, and client selection.
   Mock tests do not establish real login, search, or stream availability.
 - **Old system WebKit**: on macOS the interface runs in the system WebKit, which on 10.15 is only Safari 13.
-  `tools/vite/oldWebKit.ts` handles syntax and `color-mix` at build time, and `public/webkit-compat.js` fills in missing APIs.
+  `tools/vite/oldWebKit.ts` handles syntax and `color-mix` at build time, `tools/vite/oldWebKitCss.ts` adds older equivalents for newer CSS, and `public/webkit-compat.js` fills in missing APIs.
   `webviewSyntax.test.ts` rejects newer APIs used directly in the sources; add a replacement under `src/utils/compat/` instead.
 - **Lyrics and UI**: preserve matches, translation / romanization, word timing, offsets, seeking,
   and window lifecycles. Reuse menu, shortcut, animation, cover-cache, and event cleanup patterns.
+- **Rendering cost**: interface that keeps running during playback must not trigger layout on every frame.
+  Looping animations change only `transform` and `opacity` (`styleContracts.test.ts` checks this). Interface that shows the playback
+  position alongside the mini player registers its next change through the player's `addPositionView`, so the clock wakes only then
+  (`src/stores/player/positionFrames.ts`); interface that never registers still updates every frame when shown on its own.
 - **Audio and system integration**: preserve decoder fallback, output devices, DSP parameters,
   and realtime callback constraints. Tray, media keys, desktop lyrics, multiple windows,
   and IME input need native validation.
@@ -615,6 +621,9 @@ Current workflow boundaries:
   FFmpeg decoder checks on Windows x64, macOS arm64, and Linux x64.
 - **Artifacts / `artifacts.yml`**: main / master pushes or manual dispatch. Produces four-target test packages,
   retaining installers for 3 days and metadata for 14 days, without publishing a GitHub Release.
+- **Launch smoke test / `scripts/smoke/`**: Artifacts and Release install and start every freshly built package once. It passes when
+  the interface becomes ready, the app stays alive, a second launch hands over to the first window, and no crash report appears.
+  The scripts only run in CI and never touch an app installed on your computer.
 - **FFmpeg / `ffmpeg.yml`**: manual or reusable workflow producing four `ffmpeg-<target>` artifacts.
 - **Neural runtime / `neural.yml`**: the same for four `neural-<target>` artifacts.
 - **Release / `release.yml`**: `v*` tags or manual `target_ref`, building and inspecting packages independently.
@@ -623,7 +632,7 @@ Current workflow boundaries:
 
 Gate rules and baselines are described in [tools/quality/README_EN.md](tools/quality/README_EN.md); the maintainability metrics can be reproduced with `python3 -B tools/quality/maintainability.py --run`.
 CI and Artifacts ignore documentation-only, license, and template changes; missing runs do not mean checks passed.
-Workflow package inspection does not replace native acceptance after installation.
+The smoke test only shows that a package starts; it does not replace native acceptance after installation.
 
 ---
 

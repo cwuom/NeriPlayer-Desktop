@@ -282,6 +282,33 @@ jobs:
             bash scripts/linux/check-appimage-tray.sh "$app_image"
           done
 
+      # deb 按自己声明的依赖装上，和 AppImage 各实际启动一次
+      - name: Launch installed Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bundle_root="src-tauri/target/${{ matrix.target }}/release/bundle"
+          bash scripts/smoke/launch-linux.sh "$bundle_root"/deb/*.deb "$bundle_root"/appimage/*.AppImage
+
+      # 从镜像里复制出来再启动，与用户拖进「应用程序」后的情形一致
+      - name: Launch installed macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash scripts/smoke/launch-dmg.sh src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+
+      # 静默安装后实际启动一次：界面能加载、之后不退出、再次打开时让位给已有实例
+      - name: Launch installed Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "No NSIS installer was generated" }
+          $installDir = Join-Path $env:RUNNER_TEMP "neri-install"
+          $process = Start-Process $setup.FullName -ArgumentList '/S', '/NS', "/D=$installDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Silent install failed with exit code $($process.ExitCode)" }
+          node scripts/smoke/launch-app.mjs (Join-Path $installDir 'neri-player-desktop.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Stage artifacts
         shell: bash
         run: |

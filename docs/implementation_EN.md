@@ -96,6 +96,8 @@ The NetEase comment token also needs a WebView; only the command layer uses it, 
 | `app_lifecycle.rs` | Run events: close to tray, flush cookies before exit, traffic-light reset |
 | `commands/tray_cmd/host.rs` | Whether the Linux desktop currently has a tray; without one, closing the window quits instead of hiding where it cannot be brought back |
 | `commands/tray_cmd/page_visibility.rs` | WebView2 visibility of the main page: pause rendering in the tray or while minimized, resume when the window is shown |
+| `commands/tray_cmd/quit.rs` | One path for every way of quitting (tray, ⌘Q, macOS logout and shutdown, restart after an update): flush to disk first, waiting at most 3 seconds. Windows does not wait for the page when the session ends, so only the progress that lightweight mode keeps on the native side is written then |
+| `commands/external_cmd.rs` | Opens web pages in the system browser (allowlisted https sites only) and folders in the file manager |
 | `commands/` | `#[tauri::command]` entry points by domain. They convert arguments, fetch state, and map errors; business logic stays in crates |
 | `state.rs` | The single `.manage()`d `AppState`: playback engine, queue, rebuildable HTTP client, cookie jar, login state, Listen Together session, download registry |
 | `auth/cookies.rs` | Credential persistence and migration from the legacy plaintext store |
@@ -107,6 +109,23 @@ The NetEase comment token also needs a WebView; only the command layer uses it, 
 embeds the application manifest into Windows link targets. The native DSP and the FFmpeg shim are compiled by
 the `build.rs` of `neri-playback`, and the vocal separation and word timing C++ by the `build.rs` of `neri-neural`.
 The inference runtime is built separately and only loaded at run time.
+
+### System APIs
+
+Each platform difference lives in one module that calls the system API directly instead of parsing the output of external commands. Modules expose the same functions on every platform, so callers need no platform branches.
+
+| Need | Module | macOS | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| Machine identity | `neri-common::machine_id` | IOKit | registry | `machine-id` file |
+| Default output device changes | `neri-playback::player::device_changes` | CoreAudio property listeners | `IMMNotificationClient` | polling |
+| Starting system programs | `neri-common::appimage` | — | — | strips the library paths added by the AppImage |
+| Flushing before exit | `commands/tray_cmd/quit.rs` | `applicationShouldTerminate:` | exit event | exit event |
+| Explaining a failed start | `startup.rs` | `CFUserNotification` | system message box | GTK dialog |
+| Click-through desktop lyrics | `commands/desktop_lyrics_cmd.rs` | window attribute | window attribute | GTK input region |
+| Replacing files in use | `neri-common::fsutil`, `neri-update::disk` | rename | retry until the other program lets go | rename |
+| System media panel | `neri-playback::media_session` | Now Playing | SMTC | MPRIS |
+
+Put a new platform difference into the matching module and add tests. All three platforms must compile; CI checks the Windows and Linux branches with its four-target job.
 
 ### Fragile areas
 

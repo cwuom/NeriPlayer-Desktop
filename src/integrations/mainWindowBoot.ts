@@ -7,9 +7,10 @@ export interface MainWindowBoot {
   onFailure: (error: unknown) => void | Promise<void>
   /**
    * 页面已经画出来（正常界面或错误说明）：告诉后端这次启动成功。后端据此判断上次启动有没有卡在
-   * WebView 里，接连卡住会改用兼容渲染。挂载出错不算渲染故障，同样要报
+   * WebView 里，接连卡住会改用兼容渲染。挂载出错不算渲染故障，同样要报，但要说明界面没挂上：
+   * 这样的页面接不了手，托盘里的播放仍由后端管着
    */
-  ready?: () => Promise<void>
+  ready?: (mounted: boolean) => Promise<void>
   /**
    * 界面正常挂上后询问这次要不要留在托盘（开机自启的静默启动）。挂载出错时不问，照常显示错误说明；
    * 问不到按要显示处理
@@ -31,7 +32,7 @@ export async function bootMainWindow({ mount, show, onFailure, ready, stayInTray
   }
   const hidden = mounted && stayInTray ? await stayInTray().catch(() => false) : false
   if (!hidden) await show().catch(() => {})
-  await ready?.().catch(() => {})
+  await ready?.(mounted).catch(() => {})
 }
 
 export function describeBootError(error: unknown): string {

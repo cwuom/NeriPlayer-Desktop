@@ -128,7 +128,7 @@ def collect_static(root: Path, result: Result) -> None:
     result.put("frontend.regression_scripts", sum(name.startswith("test:") for name in package.get("scripts", {})))
 
     docs = ["README.md", "README_EN.md", "CONTRIBUTING.md", "CONTRIBUTING_EN.md", "docs/implementation.md",
-            "docs/implementation_EN.md", "SECURITY.md", "tools/quality/README.md", "tools/quality/README_EN.md"]
+            "docs/implementation_EN.md", "docs/user-guide.md", "docs/user-guide_EN.md", "SECURITY.md", "tools/quality/README.md", "tools/quality/README_EN.md"]
     result.put("docs.present", sum((root / doc).is_file() for doc in docs), f"/{len(docs)}")
     templates = [".github/ISSUE_TEMPLATE/bug-report.yml", ".github/ISSUE_TEMPLATE/feature-request.yml",
                  ".github/ISSUE_TEMPLATE/config.yml", ".github/PULL_REQUEST_TEMPLATE.md",

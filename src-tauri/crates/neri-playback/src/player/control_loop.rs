@@ -188,14 +188,14 @@ fn audio_control_loop(
             .is_some_and(|session| !session.shared.paused.load(Ordering::Acquire));
         if output_in_use != output_was_in_use {
             if let Some(watch) = &output_watch {
-                let _ = watch.send(output_in_use);
+                watch.set_playing(output_in_use);
             }
             output_was_in_use = output_in_use;
         }
         let idle_wait = if reporter.has_pending_probes() {
             metrics::PROBE_POLL_INTERVAL
         } else {
-            OUTPUT_DEVICE_POLL_INTERVAL
+            CONTROL_IDLE_WAIT
         };
         let command = match deferred.pop_front() {
             Some(command) => Some(command),
@@ -254,19 +254,22 @@ fn audio_control_loop(
                 ) else {
                     continue;
                 };
-                // 兜底：流错误回调没报（或还没报）设备丢失时，从枚举结果判断正在用的设备已经没了。
-                // 独占流不走这里：被自己独占的设备可能枚举不到，真拔出时独占流会报端点失效
-                if !current
-                    .as_ref()
-                    .is_some_and(PlaybackSession::holds_output_exclusively)
-                    && output_device_removed(
-                        output_profile
-                            .profile
-                            .as_ref()
-                            .map(|profile| profile.name.as_str()),
-                        &available,
-                    )
-                {
+                // 兜底：流错误回调没报（或还没报）设备丢失时，从枚举结果判断正在用的设备已经没了
+                if output_device_removed(
+                    output_profile
+                        .profile
+                        .as_ref()
+                        .map(|profile| profile.name.as_str()),
+                    &available,
+                ) {
+                    // 被自己独占的设备可能枚举不到，说不准是不是拔了。真拔出时独占流会报端点失效，
+                    // 由那边先暂停再换设备；这里抢先换过去，声音会接着从扬声器放出来
+                    if current.as_ref().is_some_and(|session| {
+                        session.holds_output_exclusively()
+                            && !session.shared.paused.load(Ordering::Acquire)
+                    }) {
+                        continue;
+                    }
                     pause_for_removed_output(
                         current.as_ref(),
                         &transition_generation,
@@ -426,7 +429,7 @@ fn audio_control_loop(
                         .and_then(PlaybackSession::live_output_format),
                 );
                 if let Some(watch) = &output_watch {
-                    let _ = watch.send(true);
+                    watch.set_playing(true);
                 }
                 output_was_in_use = true;
                 log::info!(

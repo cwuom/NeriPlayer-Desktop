@@ -319,6 +319,11 @@
   flex-shrink: 0;
   transition: filter 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
   overflow: visible;
+
+  // 旧版 WebKit 靠内边距撑高，父级没有确定的高度，百分比高度要改按定位取
+  @supports not (aspect-ratio: 1) {
+    > .cover-card, > .cover-disc { position: absolute; top: 0; left: 0; }
+  }
 }
 
 .cover-wrap--card {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openExternalUrl } from '@/modules/links/openExternalUrl'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
 import { useUpdateStore } from '@/stores/update'
 import { isIncremental, progressPercent, RELEASES_URL, savedPercent } from '@/modules/update/updateModel'
@@ -74,7 +74,7 @@ function close() {
 
 async function open(url: string | null | undefined) {
   try {
-    await openUrl(url || RELEASES_URL)
+    await openExternalUrl(url || RELEASES_URL)
   } catch (error) {
     log.warn('open release page failed', error)
   }

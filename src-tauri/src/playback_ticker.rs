@@ -22,6 +22,8 @@ const TICK: Duration = Duration::from_millis(200);
 const COOKIE_SYNC_TICKS: u32 = 300;
 /// 约 15s 结算一次托盘里的收听，与页面在时的落盘间隔一致
 const TRAY_CHECKPOINT_TICKS: u32 = 75;
+/// 暂停时位置不再变，隔约 1s 才重发一次：每次都发会一直唤醒页面，完全不发则刚重建的页面收不到位置
+const UNCHANGED_POSITION_TICKS: u32 = 5;
 /// 在锁外等音频线程回答"是否已经播完"的上限
 const FINISHED_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -164,6 +166,39 @@ struct PlaybackSnapshot {
     shared_level: std::sync::Arc<std::sync::Mutex<SharedAudioLevel>>,
 }
 
+/// 发给页面的播放位置
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PositionReport {
+    playing: bool,
+    position_ms: u64,
+    duration_ms: u64,
+    generation: u64,
+    ended_transition: Option<u64>,
+}
+
+/// 有变化时立即报告，没有变化时放慢
+#[derive(Default)]
+struct PositionReports {
+    last: Option<PositionReport>,
+    unchanged_ticks: u32,
+}
+
+impl PositionReports {
+    fn due(&mut self, report: PositionReport) -> bool {
+        if self.last != Some(report) {
+            self.last = Some(report);
+            self.unchanged_ticks = 0;
+            return true;
+        }
+        self.unchanged_ticks += 1;
+        if self.unchanged_ticks < UNCHANGED_POSITION_TICKS {
+            return false;
+        }
+        self.unchanged_ticks = 0;
+        true
+    }
+}
+
 struct Ticker {
     app: AppHandle,
     media: MediaSync,
@@ -171,6 +206,7 @@ struct Ticker {
     last_output_format: Option<OutputFormatInfo>,
     /// 上次报告的断流（加载代次、过渡代次），同一次断流只通知一次
     last_stalled: Option<(Option<u64>, u64)>,
+    position_reports: PositionReports,
 }
 
 impl Ticker {
@@ -181,6 +217,7 @@ impl Ticker {
             ticks: 0,
             last_output_format: None,
             last_stalled: None,
+            position_reports: PositionReports::default(),
         }
     }
 
@@ -314,11 +351,21 @@ impl Ticker {
         }
     }
 
-    fn emit_position(&self, snapshot: &PlaybackSnapshot) {
+    fn emit_position(&mut self, snapshot: &PlaybackSnapshot) {
         // 重建的页面已在监听位置、但还没收到排队的托盘操作时，位置快照里的曲终会抢先切歌，
         // 之前按下的「下一首」就会多跳一首。曲终通知本身也在队列里，这里等交接完再发
         let held = snapshot.ended_transition.is_some() && tray_cmd::lightweight::active();
-        if !held && (snapshot.playing || snapshot.position_ms > 0) {
+        let report = PositionReport {
+            playing: snapshot.playing,
+            position_ms: snapshot.position_ms,
+            duration_ms: snapshot.duration_ms,
+            generation: snapshot.generation,
+            ended_transition: snapshot.ended_transition,
+        };
+        if !held
+            && (snapshot.playing || snapshot.position_ms > 0)
+            && self.position_reports.due(report)
+        {
             let _ = self.app.emit(
                 "player:position",
                 json!({
@@ -451,6 +498,37 @@ mod tests {
         let pace = Duration::from_millis(50);
         assert!(wait_for_actions(&actions, started + pace).is_empty());
         assert!(started.elapsed() >= pace);
+    }
+
+    #[test]
+    fn a_paused_position_is_repeated_slowly_and_changes_go_out_at_once() {
+        let mut reports = PositionReports::default();
+        let paused = PositionReport {
+            playing: false,
+            position_ms: 42_000,
+            duration_ms: 180_000,
+            generation: 7,
+            ended_transition: None,
+        };
+        let sent = (0..=UNCHANGED_POSITION_TICKS * 2)
+            .filter(|_| reports.due(paused))
+            .count();
+        assert_eq!(
+            sent, 3,
+            "开头一次，之后每 {UNCHANGED_POSITION_TICKS} 次一次"
+        );
+
+        let sought = PositionReport {
+            position_ms: 90_000,
+            ..paused
+        };
+        assert!(reports.due(sought), "暂停时拖动进度");
+        assert!(!reports.due(sought));
+        let ended = PositionReport {
+            ended_transition: Some(3),
+            ..sought
+        };
+        assert!(reports.due(ended), "曲终");
     }
 
     #[test]

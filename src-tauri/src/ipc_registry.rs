@@ -10,8 +10,8 @@ use tauri::Wry;
 
 use crate::commands::discover::{comment_cmd, explore_cmd, recommend_cmd, search_cmd};
 use crate::commands::{
-    auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, image_cmd, lan_cmd,
-    library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd, neural_cmd,
+    auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, external_cmd, image_cmd,
+    lan_cmd, library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd, neural_cmd,
     play_history_cmd, playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd, storage_cmd,
     sync_cmd, tray_cmd, update_cmd, user_data_cmd,
 };
@@ -165,6 +165,7 @@ fn commands() -> Handler {
         comment_cmd::get_comment_replies,
         comment_cmd::send_comment,
         comment_cmd::set_comment_liked,
+        external_cmd::open_external_url,
         image_cmd::fetch_bilibili_cover,
         lyrics_cmd::parse_lrc_content,
         lyrics_cmd::load_lyrics_file,

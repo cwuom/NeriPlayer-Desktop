@@ -27,6 +27,18 @@ export function snapProgressToPixels(progress: number, trackWidth: number, pixel
 }
 
 /**
+ * 进度条下一次移动一个物理像素时的播放位置（毫秒）。
+ * 轨道宽度或时长未知时返回当前位置：说不准，下一帧就要重新算
+ */
+export function nextPixelPositionMs(positionMs: number, durationMs: number, trackWidth: number, pixelRatio: number): number {
+  const pixels = trackWidth * (pixelRatio > 0 ? pixelRatio : 1)
+  if (!(pixels > 0) || !Number.isFinite(pixels) || !(durationMs > 0)) return positionMs
+  // 与 snapProgressToPixels 相同的四舍五入：走到两个像素的中点时跳到下一个
+  const nextPixel = Math.round((positionMs / durationMs) * pixels) + 0.5
+  return (nextPixel / pixels) * durationMs
+}
+
+/**
  * 返回写样式的函数：对齐后的进度和目标元素都没变时什么都不写。
  * 元素换了（重新挂载）时即使进度相同也要写，新元素上还没有样式
  */
@@ -52,7 +64,7 @@ export function createProgressBarWriter() {
   }
 }
 
-/** 组件里用：跟踪轨道宽度，进度变化时按像素对齐后写到填充段与拖动点 */
+/** 组件里用：跟踪轨道宽度，进度变化时按像素对齐后写到填充段与拖动点；返回值用来问下一次移动在哪个位置 */
 export function useProgressBarFill(options: {
   track: Ref<HTMLElement | undefined>
   fill: Ref<HTMLElement | undefined>
@@ -60,6 +72,7 @@ export function useProgressBarFill(options: {
   progress: () => number
 }) {
   const trackWidth = ref(0)
+  const pixelRatio = () => (typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1)
   const write = createProgressBarWriter()
   let observer: ResizeObserver | null = null
 
@@ -83,9 +96,14 @@ export function useProgressBarFill(options: {
     write(
       options.progress(),
       trackWidth.value,
-      typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1,
+      pixelRatio(),
       options.fill.value,
       options.thumb.value,
     )
   }, { flush: 'post' })
+
+  return {
+    nextChangeMs: (positionMs: number, durationMs: number) =>
+      nextPixelPositionMs(positionMs, durationMs, trackWidth.value, pixelRatio()),
+  }
 }

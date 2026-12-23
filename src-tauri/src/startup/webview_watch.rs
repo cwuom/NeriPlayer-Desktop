@@ -2,6 +2,8 @@
 //! 不会画出来；以前要等用户放弃，现在当场切到兼容渲染模式重启，或者说明原因后退出。
 //! 怎么处理由 `webview_failure` 决定，这里只订阅事件、在出事的 WebView 上执行
 
+use std::time::Duration;
+
 use tauri::{AppHandle, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2ProcessFailedEventArgs, ICoreWebView2ProcessFailedEventArgs2,
@@ -14,11 +16,15 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{CoTaskMemPWSTR, ProcessFailedEventHandler};
 use windows_core::Interface;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
 
 use super::guard::{self, WebviewFailure, WebviewReaction};
 use super::webview_failure::{self, FailureContext};
 
-/// 主窗口与桌面歌词等辅助窗口都装上；只有主窗口的失败会切兼容渲染或退出
+/// 注销关机时系统会先结束浏览器进程，等这么久再看是不是在关机。期间本进程多半已经被结束
+const SESSION_END_GRACE: Duration = Duration::from_secs(2);
+
+/// 主窗口与桌面歌词、托盘面板等辅助窗口都装上；只有主窗口的失败会重启、切兼容渲染或退出
 pub fn install(app: &AppHandle, window: &WebviewWindow) {
     let handle = app.clone();
     let label = window.label().to_string();
@@ -120,7 +126,12 @@ fn on_process_failed(
     let ready = context.ready;
     webview_failure::pause_if_page_lost(app, label, failure, reaction);
     match reaction {
-        WebviewReaction::Ignore => {}
+        // 托盘面板的浏览器进程没了：关掉它，下次右键时重建
+        WebviewReaction::Ignore => {
+            if failure == WebviewFailure::BrowserExited {
+                crate::commands::tray_cmd::discard_popup(app, label);
+            }
+        }
         WebviewReaction::Reload => {
             if let Some(core) = sender {
                 // SAFETY: 回调在 UI 线程上，sender 就是出事的那个 WebView
@@ -129,18 +140,51 @@ fn on_process_failed(
                 }
             }
         }
-        WebviewReaction::Recover => {
-            let wait_for = vec![std::process::id(), browser_pid];
-            if guard::prepare_recovery(&detail, wait_for) {
-                log::warn!(
-                    target: "webview",
-                    "switching to compatibility rendering (hardware acceleration off) and restarting"
-                );
-                app.request_restart();
-            } else {
-                webview_failure::give_up(app, &detail, ready);
-            }
+        // 界面出来之前就失败：不会是注销关机，当场处理
+        reaction if !ready => replace_process(app, reaction, &detail, browser_pid, ready),
+        reaction => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(SESSION_END_GRACE);
+                if session_ending() {
+                    log::info!(target: "webview", "Windows is ending the session, leaving the app as it is");
+                    return;
+                }
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    replace_process(&handle, reaction, &detail, browser_pid, ready);
+                });
+            });
         }
-        WebviewReaction::GiveUp => webview_failure::give_up(app, &detail, ready),
+    }
+}
+
+fn session_ending() -> bool {
+    // SAFETY: 只读一项系统状态
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
+/// 换一个新进程，或者说明原因后退出
+fn replace_process(
+    app: &AppHandle,
+    reaction: WebviewReaction,
+    detail: &str,
+    browser_pid: u32,
+    ready: bool,
+) {
+    let wait_for = vec![std::process::id(), browser_pid];
+    match reaction {
+        WebviewReaction::Restart if guard::prepare_restart(detail, wait_for.clone()) => {
+            log::warn!(target: "webview", "restarting because the WebView2 browser process is gone");
+            app.request_restart();
+        }
+        WebviewReaction::Recover if guard::prepare_recovery(detail, wait_for) => {
+            log::warn!(
+                target: "webview",
+                "switching to compatibility rendering (hardware acceleration off) and restarting"
+            );
+            app.request_restart();
+        }
+        _ => webview_failure::give_up(app, detail, ready),
     }
 }

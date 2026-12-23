@@ -3,6 +3,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlaybackResolution } from '@/modules/playback/playbackSource'
+import type { TrayPlaybackState } from '@/modules/playback/playerState'
 import type { TrackInfo } from '@/types/track'
 
 const TRACK_MS = 20_000
@@ -39,10 +40,13 @@ class Engine {
   forbidden = new Set<string>()
   /** 能打开但一直没有数据的地址 */
   silent = new Set<string>()
+  /** 是否每首歌都有完整缓存 */
+  cached = false
   loads: string[] = []
   commands: string[] = []
   playing = false
   seekDelayMs = 0
+  seekFails = false
   loadDelayMs = 0
   startPositions: number[] = []
   private current = 0
@@ -52,6 +56,11 @@ class Engine {
   private position = 0
   private since = 0
   private transition = 0
+
+  private start(generation: unknown, position: unknown, progresses = true) {
+    Object.assign(this, { loaded: generation, playing: true, ended: false, progresses, position: position ?? 0, since: Date.now() })
+    this.transition++
+  }
 
   private positionMs() {
     const elapsed = this.playing && this.progresses ? Date.now() - this.since : 0
@@ -72,12 +81,16 @@ class Engine {
         this.startPositions.push(args.startPositionMs as number ?? 0)
         if (this.loadDelayMs) await new Promise(resolve => setTimeout(resolve, this.loadDelayMs))
         if (this.broken.has(address)) throw new Error('cannot open')
-        Object.assign(this, {
-          loaded: args.requestGeneration, playing: true, ended: false, progresses: !this.silent.has(address),
-          position: args.startPositionMs ?? 0, since: Date.now(),
-        })
-        this.transition++
+        this.start(args.requestGeneration, args.startPositionMs, !this.silent.has(address))
         return TRACK_MS
+      }
+      case 'play_cached_audio_candidates': {
+        if (!this.cached) return null
+        const request = args.request as { requestGeneration: number; startPositionMs: number }
+        this.loads.push('cache')
+        this.startPositions.push(request.startPositionMs)
+        this.start(request.requestGeneration, request.startPositionMs)
+        return { source: 'netease', qualityKey: 'exhigh', durationMs: TRACK_MS }
       }
       case 'pause':
       case 'resume':
@@ -85,15 +98,18 @@ class Engine {
         this.since = Date.now()
         this.playing = command === 'resume'
         return null
+      case 'get_player_state':
+        return { is_playing: this.playing, position_ms: this.positionMs(), duration_ms: TRACK_MS }
       case 'seek': {
         const refused = this.forbidden.has(this.loads[this.loads.length - 1])
         await new Promise(resolve => setTimeout(resolve, this.seekDelayMs))
         if (refused) throw new Error('remote range request forbidden')
+        if (this.seekFails) throw new Error('seek timed out')
         Object.assign(this, { position: args.positionMs, since: Date.now() })
         return null
       }
       case 'has_cached_audio':
-        return false
+        return this.cached
       default:
         return null
     }
@@ -135,8 +151,8 @@ let engine: Engine
 let ticker: ReturnType<typeof setInterval>
 let player: ReturnType<typeof import('@/stores/player').usePlayerStore>
 
-/** 失败与重试计数是模块级状态，每个用例都重新加载模块 */
-async function openPlayer() {
+/** 失败与重试计数是模块级状态，每个用例都重新加载模块；给了 saved 就是从托盘重建的页面 */
+async function openPlayer(saved?: TrayPlaybackState) {
   vi.resetModules()
   host.listeners.clear()
   setActivePinia(createPinia())
@@ -147,6 +163,14 @@ async function openPlayer() {
   }))
   const { useSettingsStore } = await import('@/stores/settings')
   useSettingsStore().crossfadeNext = false
+  if (saved) {
+    const userData = await import('@/modules/persistence/userData')
+    vi.spyOn(userData, 'preloadedUserData').mockReturnValue({
+      playbackState: JSON.parse(localStorage.getItem('neri:player-state') ?? 'null'),
+      trayRestore: { snapshot: { playback: saved }, loadedGeneration: null, positionMs: 0, durationMs: 0, isPlaying: false, ended: false },
+      history: { recent: [] }, lyricOffsets: {}, migrated: { playbackState: true, history: true, lyricOffsets: true },
+    } as never)
+  }
   const { usePlayerStore } = await import('@/stores/player')
   player = usePlayerStore()
   player.initEvents()
@@ -470,6 +494,193 @@ describe('seeking while paused', () => {
     await player.resume()
     await vi.advanceTimersByTimeAsync(1_000)
     expect(engine.loads).toEqual([stream('a'), stream('b')])
+  })
+})
+
+describe('switching the audio quality', () => {
+  const heard = () => engine.commands.filter(command => /^(play_|crossfade_|resume)/.test(command))
+
+  beforeEach(async () => {
+    await player.playAll([onlineTrack('a'), onlineTrack('b')])
+    await vi.advanceTimersByTimeAsync(6_000)
+  })
+
+  it('makes no sound while paused, and resumes from the same position with a new address', async () => {
+    await player.pause()
+    const pausedAt = player.positionMs
+    expect(pausedAt).toBeGreaterThan(5_000)
+    engine.commands = []
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(heard()).toEqual([])
+    expect(engine.playing).toBe(false)
+    expect(player.isPlaying).toBe(false)
+    expect(player.isLoadingAudio).toBe(false)
+    expect(player.positionMs).toBe(pausedAt)
+
+    const { playbackUrlResolver } = await import('@/modules/playback/playbackSource')
+    vi.mocked(playbackUrlResolver.resolve).mockClear()
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(true)
+    // 继续的不能是后端还装着的旧音质
+    expect(engine.loads).toEqual([stream('a'), stream('a')])
+    expect(engine.startPositions[1]).toBe(pausedAt)
+    expect(vi.mocked(playbackUrlResolver.resolve)).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'a' }), expect.anything(), expect.objectContaining({ forceRefresh: true }),
+    )
+  })
+
+  it('starts from where the paused song was dragged to after the switch', async () => {
+    await player.pause()
+    await player.replayWithQuality()
+    await player.seekTo(12_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(engine.loads).toHaveLength(1)
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.startPositions).toEqual([0, 12_000])
+  })
+
+  it.each([
+    ['keeps the dragged position when that seek fails after the switch', true, 12_000],
+    ['still goes back to the real position when a seek fails without a switch', false, 6_000],
+  ])('%s', async (_, switches, expected) => {
+    await player.pause()
+    engine.seekDelayMs = 1_000
+    engine.seekFails = true
+    await player.seekTo(12_000)
+    if (switches) await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.positionMs).toBe(expected)
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.startPositions).toEqual(switches ? [0, 12_000] : [0])
+  })
+
+  // 缓存按新选的音质建键，不会放回旧音质；取流刚失败过（例如断网），有缓存就先播
+  it('may play the cached copy of the new quality once fetching it has failed', async () => {
+    player.removeFromQueue(1)
+    await player.pause()
+    await player.replayWithQuality()
+    engine.broken.add(stream('a'))
+    engine.cached = true
+    engine.loads = []
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(false)
+    expect(engine.loads).not.toContain('cache')
+    await player.resume()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads.at(-1)).toBe('cache')
+    expect(player.isPlaying).toBe(true)
+  })
+
+  it('drops the parameters of the old stream but keeps the qualities on offer', async () => {
+    const qualityOptions = [{ key: 'high', label: 'high' }, { key: 'low', label: 'low' }]
+    await player.pause()
+    player.audioInfo = { source: 'netease', qualityKey: 'high', qualityLabel: 'high', bitrate: 320, codec: 'flac', qualityOptions }
+    player.isPlayingFromCache = true
+    await player.replayWithQuality()
+    expect(player.audioInfo).toEqual({ source: 'netease', qualityOptions })
+    expect(player.isPlayingFromCache).toBe(false)
+  })
+
+  it('ignores the actual quality of the old cached copy when it is looked up too late', async () => {
+    const memory = await import('@/modules/playback/playedQualityMemory')
+    let found!: (played: { qualityKey: string; bitrateKbps: number }) => void
+    vi.spyOn(memory, 'recallPlayedQuality').mockReturnValue(new Promise(resolve => { found = resolve }))
+    engine.cached = true
+    await player.next()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.isPlayingFromCache).toBe(true)
+    await player.pause()
+    await player.replayWithQuality()
+    found({ qualityKey: 'standard', bitrateKbps: 128 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(player.audioInfo?.qualityKey).toBeUndefined()
+    expect(player.audioInfo?.bitrate).toBeUndefined()
+  })
+
+  it('shows the actual quality of a cached copy that keeps playing', async () => {
+    const memory = await import('@/modules/playback/playedQualityMemory')
+    vi.spyOn(memory, 'recallPlayedQuality').mockResolvedValue({ qualityKey: 'standard', bitrateKbps: 128 })
+    engine.cached = true
+    await player.next()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(player.audioInfo).toMatchObject({ qualityKey: 'standard', bitrate: 128 })
+  })
+
+  it.each([
+    ['skips the cached copy after the page was rebuilt from the tray', true, stream('a')],
+    ['still uses the cached copy after a rebuild without a switch', false, 'cache'],
+  ])('%s', async (_, switches, expected) => {
+    await player.pause()
+    const pausedAt = player.positionMs
+    if (switches) await player.replayWithQuality()
+    const saved = { ...player.trayPlaybackState(), generation: null }
+    await player.flushPlayerState()
+    await openPlayer(saved)
+    expect(player.currentTrack?.title).toBe('a')
+    engine.cached = true
+    engine.loads = []
+    engine.startPositions = []
+    await player.togglePlayPause()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([expected])
+    expect(engine.startPositions).toEqual([pausedAt])
+  })
+
+  it('makes no sound for a room member without control', async () => {
+    await player.pause()
+    const { useListenTogetherStore } = await import('@/stores/listenTogether')
+    const room = useListenTogetherStore()
+    room.roomId = 'ABC234'
+    room.role = 'listener'
+    room.$patch({ roomState: { roomStatus: 'controller_offline' } })
+    engine.commands = []
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(heard()).toEqual([])
+    expect(engine.playing).toBe(false)
+  })
+
+  it('leaves the paused song loaded when the selected one has not played yet', async () => {
+    await player.pause()
+    const pausedAt = player.positionMs
+    player.removeFromQueue(0)
+    expect(player.currentTrack?.title).toBe('b')
+    engine.commands = []
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(heard()).toEqual([])
+    expect(player.positionMs).toBe(pausedAt)
+  })
+
+  it('keeps playing a song that left the queue instead of jumping into the next one', async () => {
+    player.removeFromQueue(0)
+    expect(player.currentTrack?.title).toBe('b')
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.loads).toEqual([stream('a')])
+    expect(engine.playing).toBe(true)
+    expect(player.isPlaying).toBe(true)
+    expect(player.positionMs).toBeGreaterThan(6_000)
+
+    // 轮到下一首时从头播
+    await vi.advanceTimersByTimeAsync(TRACK_MS)
+    expect(engine.loads).toEqual([stream('a'), stream('b')])
+    expect(engine.startPositions).toEqual([0, 0])
+  })
+
+  it('switches right away while playing', async () => {
+    await player.replayWithQuality()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(player.isPlaying).toBe(true)
+    expect(engine.playing).toBe(true)
+    expect(engine.loads).toEqual([stream('a'), stream('a')])
+    expect(engine.startPositions[1]).toBeGreaterThan(5_000)
+    expect(player.positionMs).toBeGreaterThan(6_000)
   })
 })
 

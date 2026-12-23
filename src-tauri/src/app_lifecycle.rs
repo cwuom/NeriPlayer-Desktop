@@ -19,10 +19,12 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             if code == Some(tauri::RESTART_EXIT_CODE) {
                 crate::startup::autostart::before_restart(app);
             }
-            // 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
-            // Set-Cookie 轮换令牌若不落盘，下次启动会重放旧令牌导致偶发掉登录（AU-05）
-            let state = app.state::<AppState>();
-            auth_cmd::persist_rotated_cookies(app, state.inner());
+            save_rotated_cookies(app);
+        }
+        // Windows 注销、关机由系统结束进程，没有 ExitRequested，也来不及等页面
+        RunEvent::Exit => {
+            tray_cmd::quit::flush_before_forced_exit(app);
+            save_rotated_cookies(app)
         }
         RunEvent::WindowEvent { label, event, .. } if label == "main" => {
             handle_main_window_event(app, event)
@@ -32,6 +34,16 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         RunEvent::Reopen { .. } => tray_cmd::show_main_window(app),
         _ => {}
     }
+}
+
+/// 退出前 flush 一次轮转 Cookie：60s 定时器之外，退出前最后一窗口的
+/// Set-Cookie 轮换令牌若不落盘，下次启动会重放旧令牌导致偶发掉登录（AU-05）
+fn save_rotated_cookies(app: &AppHandle) {
+    static SAVED: std::sync::Once = std::sync::Once::new();
+    SAVED.call_once(|| {
+        let state = app.state::<AppState>();
+        auth_cmd::persist_rotated_cookies(app, state.inner());
+    });
 }
 
 fn handle_main_window_event(app: &AppHandle, event: WindowEvent) {
