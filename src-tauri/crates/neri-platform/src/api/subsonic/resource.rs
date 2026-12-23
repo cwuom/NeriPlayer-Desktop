@@ -13,7 +13,7 @@ use neri_model::server_song::ServerResourceKind;
 use neri_model::ServerSongRef;
 use parking_lot::Mutex;
 use regex::Regex;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, REFERER};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, RANGE, REFERER};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 use url::Url;
@@ -25,6 +25,7 @@ use super::error::{parse_message, FailureKind, SubsonicError, SubsonicResult};
 use super::profile::ServerProfile;
 
 const ERROR_BODY_BYTES: usize = 64 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// 用户名、令牌和盐；每次请求都不同，也不能留在任何记录里
 const SIGNATURE_PARAMETERS: [&str; 3] = ["u", "t", "s"];
 
@@ -64,6 +65,33 @@ pub fn route(url: &str) -> Option<ServerRoute> {
     }
     let (credentials, ..) = resolve(AccountStore::shared(), url).ok()?;
     Some(ServerRoute::of(&credentials.profile))
+}
+
+/// 确认服务器真的给得出这份媒体：资料查得到，不代表有下载权限，文件也可能已经移走
+pub async fn probe(client: &Client, url: &str) -> AppResult<()> {
+    Ok(probe_from(AccountStore::shared(), client, url).await?)
+}
+
+pub(super) async fn probe_from(
+    store: &AccountStore,
+    client: &Client,
+    url: &str,
+) -> SubsonicResult<()> {
+    let first_byte = async {
+        let mut response = get_from(store, client, url, |request| {
+            request.header(RANGE, "bytes=0-0")
+        })
+        .await?;
+        let chunk = response.chunk().await;
+        let chunk = chunk.map_err(|error| SubsonicError::transport(&error))?;
+        match chunk {
+            Some(bytes) if response.status().is_success() && !bytes.is_empty() => Ok(()),
+            _ => Err(FailureKind::NotFound.into()),
+        }
+    };
+    tokio::time::timeout(PROBE_TIMEOUT, first_byte)
+        .await
+        .unwrap_or_else(|_| Err(FailureKind::Timeout.into()))
 }
 
 type Signature = (Credentials, &'static str, Vec<(&'static str, String)>);

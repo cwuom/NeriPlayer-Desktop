@@ -232,14 +232,17 @@ Works with Navidrome and other servers that implement the Subsonic 1.16.1 / Open
   are reused for 24 hours; playlists and favorites are read again after 1 minute. You can also refresh by hand, and a failed
   refresh keeps what is already there. Clear the cache from storage management in Settings.
 - **Lyrics**: the server's lyrics come first, then an online match by title, artist, and duration. Matches are never written back.
+  If you picked a default lyric source in Settings, that source is tried before the server.
   Downloaded songs read the lyrics saved with the file first, so they stay available while the server is unreachable.
 - **When the server is unreachable**: playback stops on the current song and says why instead of skipping through the queue.
   Press play once the server is back to continue.
 - **Play reporting**: off by default. Turn it on in Settings → Accounts to count your listening on the server.
 - **Editing**: only the name and password can change. For a different address or username, add another server; songs already in
   your playlists are not moved.
-- **Cloud sync**: playlists sync the IDs and details of server songs, but not the server configuration or password.
+- **Cloud sync**: playlists sync the IDs and details of server songs, but not the server configuration, username, or password.
   Each device creates its own ID when you add a server, so these songs show up on another device but cannot play there directly.
+  Covers sync as server addresses: they contain the server's domain or IP and an account fingerprint, but no username, password,
+  or signature. Another device shows them once you add the same address and username there.
 - **Security**: passwords are stored on this computer like other platform credentials. Playlists, logs, and sync data never
   contain passwords or signed addresses. `http://` connections are not encrypted; use HTTPS outside your own network.
 - **Listen Together**: cloud rooms do not support server songs. In LAN rooms the host fetches the song and passes it on, so they work.
@@ -494,7 +497,9 @@ do not attach full configuration exports or databases.
   This local-storage boundary does not prevent network requests or session sharing when you use online features.
 - When you enable GitHub/WebDAV sync, metadata is written to your configured remote target.
   Audio, downloaded files, platform cookies, and playback tokens are not uploaded to the maintainers.
-- Music server addresses, usernames, and passwords stay on this computer; cloud sync and configuration exports leave them out.
+- Music server configurations, usernames, and passwords stay on this computer; cloud sync and configuration exports leave them out.
+  With cloud sync on, cover addresses of server songs are written to your remote target. They contain the server's domain or IP,
+  but no password or signature.
 - Playback history and stats are not written back to third-party platforms by default. Only after you turn on
   listening history sync in Settings → Accounts are song / video IDs, listening time and playback progress sent to
   NetEase Cloud Music or Bilibili under your account, or song IDs and listening times to your own music server.

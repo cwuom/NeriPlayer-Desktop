@@ -177,6 +177,12 @@ describe('music server songs', () => {
     expect(requests()[0][1]).toMatchObject({ trackId: song().id })
   })
 
+  it('keeps the bitrate of high resolution PCM in kbps', async () => {
+    invokeMock.mockResolvedValue({ ...answer, details: { ...answer.details, bitrateKbps: 18_432 } })
+    const result = await new PlaybackUrlResolver(async () => {}).resolve(song(), settings)
+    expect(result).toMatchObject({ bitrate: 18_432, audioInfo: { bitrateKbps: 18_432 } })
+  })
+
   it('does not repeat a request the server has clearly refused', async () => {
     invokeMock.mockRejectedValue('API error: subsonic:forbidden')
     const result = await new PlaybackUrlResolver(async () => {}).resolve(song(), settings)

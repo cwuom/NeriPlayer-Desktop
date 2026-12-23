@@ -416,8 +416,8 @@ async fn write_download_sidecars(
         {
             Some(url) => match artwork::fetch_cover(&cover_client(app, client, url), url).await {
                 Ok(cover) => Ok(Some(cover)),
-                // 自建服务器上的歌本来就可能没有封面，不能因此丢掉已经下好的音频
-                Err(error) if !require_cover || resource::is_failure(&error) => {
+                // 自建服务器上的歌本来就可能没有封面，给的也可能是空的或坏的，不能因此丢掉已经下好的音频
+                Err(error) if !require_cover || resource::is_server_resource(url) => {
                     log::warn!(target: "download", "optional download cover failed: {error}");
                     Ok(None)
                 }

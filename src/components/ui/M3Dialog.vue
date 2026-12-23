@@ -14,11 +14,14 @@ const props = withDefaults(defineProps<{
   cancelText?: string
   confirmDisabled?: boolean
   confirmDanger?: boolean
+  /** 已经提交、不能反悔的操作还没完成：取消、点遮罩和 Esc 都不关窗口 */
+  busy?: boolean
 }>(), {
   confirmText: '',
   cancelText: '',
   confirmDisabled: false,
   confirmDanger: false,
+  busy: false,
 })
 
 // 使用 i18n 作为默认文本的 fallback
@@ -35,6 +38,7 @@ const overlayRef = ref<HTMLDivElement>()
 const panelRef = ref<HTMLDivElement>()
 
 function close() {
+  if (props.busy) return
   emit('update:open', false)
   emit('cancel')
 }
@@ -86,7 +90,13 @@ const { keepTabInside } = useDialogFocus(() => props.open, panelRef)
           <div class="dialog-actions">
             <!-- 多步骤流程（如应用更新）按状态换一组按钮；默认仍是取消 + 确认 -->
             <slot name="actions" :close="close">
-              <button type="button" class="m3-btn tonal" @click="close">{{ displayCancelText }}</button>
+              <button
+                type="button"
+                class="m3-btn tonal"
+                :class="{ disabled: busy }"
+                :aria-disabled="busy || undefined"
+                @click="close"
+              >{{ displayCancelText }}</button>
               <button
                 type="button"
                 class="m3-btn filled"

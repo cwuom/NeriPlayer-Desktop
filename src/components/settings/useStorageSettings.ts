@@ -72,6 +72,8 @@ export function useStorageSettings(ipc: SettingsIpc) {
   async function clearStorageCache(options: StorageCacheClearOptions) {
     storageClearing.value = true
     try {
+      // 清理前后各作废一次：之前开始的读取不再写回，清理期间读到的旧快照也不留在内存里
+      if (options.serverBrowse) clearServerSnapshots()
       const result = await ipc.clearStorageCache(options, downloadDir.value || null)
       clearBrowserCache(options)
       if (options.lyricsCache) invalidateBiliSubtitleCache()

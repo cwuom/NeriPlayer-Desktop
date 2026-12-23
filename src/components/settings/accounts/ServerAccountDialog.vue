@@ -72,6 +72,7 @@ async function save() {
     :title="t(profile ? 'server.edit' : 'server.add')"
     :confirm-text="t(saving ? 'server.connecting' : profile ? 'server.save' : 'server.connect')"
     :confirm-disabled="!canSave"
+    :busy="saving"
     @confirm="save"
   >
     <div class="server-form">

@@ -173,6 +173,16 @@ mod tests {
         }
     }
 
+    /// 下载时保留的扩展名，加进本地音乐库时也要认得
+    #[test]
+    fn an_audiobook_kept_as_m4b_is_still_found_by_the_library() {
+        for name in ["Book.m4b", "Book.M4B", "Song.m4a"] {
+            assert!(neri_library::library::scanner::is_audio_path(Path::new(
+                name
+            )));
+        }
+    }
+
     #[test]
     fn original_files_keep_the_registered_extension_when_the_content_does_not_tell() {
         let root = tempfile::tempdir().unwrap();

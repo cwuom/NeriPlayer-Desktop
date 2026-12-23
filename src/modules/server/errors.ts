@@ -18,6 +18,11 @@ export function isTransientServerError(code: ServerErrorCode | null): boolean {
   return !!code && TRANSIENT_CODES.has(code)
 }
 
+/** 服务器限流时要求等待的时长（Retry-After），后端附在类别后面；没有要求时为 0 */
+export function serverRetryAfterMs(message: string): number {
+  return Number(/\bsubsonic:[a-z_]+ retry_after_ms=(\d+)/.exec(message)?.[1] ?? 0)
+}
+
 export function serverErrorMessageKey(error: unknown): string {
   return `server.error_${serverErrorCode(error) ?? 'unknown'}`
 }

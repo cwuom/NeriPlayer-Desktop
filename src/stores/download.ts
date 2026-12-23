@@ -10,7 +10,7 @@ import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { getDownloadCoverUrl } from '@/utils/trackCover'
 import { resolveDownloadSource } from '@/modules/playback/playbackSource'
-import { fetchServerAudioSource } from '@/modules/server/audioSource'
+import { checkServerDownload } from '@/modules/server/audioSource'
 import { serverErrorMessageKey } from '@/modules/server/errors'
 import { isServerTrack } from '@/modules/server/serverSong'
 import { DownloadQueue } from '@/modules/download/downloadQueue'
@@ -669,7 +669,7 @@ export const useDownloadStore = defineStore('download', () => {
   async function canFetchAgain(track: TrackInfo): Promise<boolean> {
     if (!isServerTrack(track)) return true
     try {
-      await fetchServerAudioSource(track.id, true)
+      await checkServerDownload(track.id)
       return true
     } catch (error) {
       log.warn('Redownload skipped, the server cannot provide the song:', error)

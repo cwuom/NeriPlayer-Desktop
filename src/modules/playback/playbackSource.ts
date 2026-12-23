@@ -1201,7 +1201,9 @@ async function resolveServerSong(
   const mimeType = given(details.mimeType)
   const codec = given(details.codecLabel)
   const audioInfo: PlaybackAudioInfo = {
-    ...createAudioInfo('subsonic', SERVER_QUALITY, codec, mimeType, given(details.bitrateKbps)),
+    ...createAudioInfo('subsonic', SERVER_QUALITY, codec, mimeType),
+    // 单位已经明确是 kbps；高采样率 PCM 会超过一万，不能再按数值大小猜单位
+    bitrateKbps: details.bitrateKbps || undefined,
     sampleRateHz: given(details.sampleRateHz),
     bitDepth: given(details.bitDepth),
     channelCount: given(details.channelCount),

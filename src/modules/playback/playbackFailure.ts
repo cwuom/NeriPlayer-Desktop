@@ -1,4 +1,4 @@
-import { serverErrorMessageKey } from '@/modules/server/errors'
+import { serverErrorMessageKey, serverRetryAfterMs } from '@/modules/server/errors'
 import type { PlaybackResolution } from './playbackSource'
 
 /** 取流失败的原因（对齐 Android 播放失败提示的几类文案） */
@@ -133,8 +133,10 @@ export async function retrySongUrlResolution(
     const result = await attempt()
     // 预算按最后一轮的失败类别收紧：先瞬时失败、再答复无地址时，不再按瞬时失败继续试
     if (attemptIndex >= Math.min(retryCount, playbackFailureRetryLimit(result)) || !shouldContinue()) return result
-    if (now() >= retryUntil) return result
-    await delay(retryDelayMs * (attemptIndex + 1))
+    // 服务器要求等的时间也算进预算；等不起就先报失败，提前再试只会继续被拒
+    const requestedMs = result.type === 'failure' ? serverRetryAfterMs(result.message) : 0
+    if (now() + requestedMs >= retryUntil) return result
+    await delay(Math.max(retryDelayMs * (attemptIndex + 1), requestedMs))
     if (!shouldContinue()) return result
   }
 }

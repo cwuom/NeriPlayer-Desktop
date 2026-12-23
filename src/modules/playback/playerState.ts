@@ -47,6 +47,8 @@ export interface TrayWindowSnapshot {
   statsSettledAtMs: number
   /** 平台听歌记录在释放前已累计的收听时长 */
   playHistoryListenedMs: number | null
+  /** 这次收听开始的时刻（Unix 毫秒），含之后的暂停 */
+  playHistoryStartedAtMs?: number | null
   /** 自动同步没到期的延时任务，重建后接着计时 */
   syncDeadlines: AutoSyncDeadlines
   /** 开启记住长音频进度时的当前曲目，原生端退出前据此写续播位置 */

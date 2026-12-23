@@ -48,7 +48,12 @@ async function hostQueue(queue: readonly TrackInfo[], queueIndex: number, curren
 async function publishableSource(known: TrackInfo | null): Promise<LanPublishedSource | null> {
   if (!known) return null
   if (isLocalFile(known)) return { kind: 'file', path: known.audioUrl }
-  if (isServerTrack(known)) return { kind: 'url', url: (await fetchServerAudioSource(known.id)).url }
+  if (isServerTrack(known)) {
+    // 与本机播放一致：下载过就用下载的文件，服务器断开时房间照样能听
+    const downloaded = usePlayerStore().downloadedTrackForPlayback(known)?.filePath
+    if (downloaded) return { kind: 'file', path: downloaded }
+    return { kind: 'url', url: (await fetchServerAudioSource(known.id)).url }
+  }
   const urls = await usePlayerStore().resolveShareableStreamUrls(known)
   const url = urls[0]?.split('#')[0]
   return url ? { kind: 'url', url } : null

@@ -443,6 +443,29 @@ describe('PlatformPlayHistoryReporter', () => {
     expect(scrobbled()).toEqual([[1, 40]])
   })
 
+  it('keeps the start time across a released page even when playback was paused', async () => {
+    const before = reporter({ server: true })
+    const startedAt = WALL_CLOCK_MS + elapsed
+    play(before, serverSong('first'), 40_000)
+    before.onPlayerState(serverSong('first'), false, 40_000)
+    const [listened, started] = [before.listenedMs(), before.startedAtMs()]
+    expect([listened, started]).toEqual([40_000, startedAt])
+    before.close()
+    expect(before.startedAtMs()).toBeNull()
+
+    // 在托盘里停了十分钟才接着放
+    elapsed += 600_000
+    const after = reporter({ server: true })
+    after.onPlayerState(serverSong('first'), true, 40_000)
+    after.resumeListening(listened!, started)
+    elapsed += 20_000
+    after.onPlayerState(serverSong('first'), true, 60_000)
+    after.onPlayerState(serverSong('second'), true, 0)
+    await after.idle()
+
+    expect(port.serverScrobbles).toEqual([[serverSong('first').id, startedAt]])
+  })
+
   it('has nothing to hand over while every platform is off', () => {
     const target = reporter({})
     target.resumeListening(60_000)

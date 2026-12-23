@@ -387,6 +387,42 @@ describe('currentLyrics store', () => {
     expect(mocks.saved).toEqual([])
   })
 
+  it('asks the server again when the cache only holds an online match', async () => {
+    const song = track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD')
+    rememberLyricSource(song, 'lrclib')
+    mocks.cached = [() => lines('matched while offline')]
+    mocks.automatic = async () => ({ lines: lines('another match'), source: 'lrclib' })
+    playing(song)
+    const store = useCurrentLyricsStore()
+    const release = store.acquire()
+    await flushPromises()
+    // 服务器仍然没有歌词：留着原来那份，也照样请用户核对
+    expect(texts(store)).toEqual(['matched while offline'])
+    expect(store.autoMatched).toBe(true)
+    release()
+
+    const reload = async (automatic: () => Promise<Fetched>) => {
+      mocks.cached = [() => lines('matched while offline')]
+      mocks.automatic = automatic
+      player.currentTrack = null
+      await flushPromises()
+      playing(song)
+      const done = store.acquire()
+      await flushPromises()
+      return done
+    }
+    // 完全断网时没有任何回答，结果也一样
+    const releaseOffline = await reload(async () => { throw new Error('API error: subsonic:network') })
+    expect(texts(store)).toEqual(['matched while offline'])
+    expect(store.autoMatched).toBe(true)
+    releaseOffline()
+
+    await reload(async () => ({ lines: lines('from the server'), source: 'subsonic' }))
+    expect(texts(store)).toEqual(['from the server'])
+    expect(store.autoMatched).toBe(false)
+    expect(lyricSourceOf(song)).toBe('subsonic')
+  })
+
   it('marks only automatically searched lyrics for the user to confirm', async () => {
     playing(track('bilibili:BV1', { source: 'bilibili', title: '【洛天依】《夜航星》翻唱' }))
     const store = useCurrentLyricsStore()

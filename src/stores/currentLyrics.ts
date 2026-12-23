@@ -257,22 +257,27 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         return
       }
 
-      // 服务器上的歌词随时可能更新：先显示缓存，再向服务器核对
-      const serverCopy = !!cached?.length && (cachedSource === SERVER_SOURCE || cachedSource === 'local')
-      if (cached?.length && !serverCopy) {
+      const keepCached = () => {
         autoMatched.value = isGuessedLyricSource(lyricSourceOf(track))
         if (!preferredSource) upgradeWordTimed(track, id)
         backfillSecondaryLyrics(track, id)
-        return
       }
+      // 服务器上的歌词随时可能更新，缓存里在线匹配到的也可能只是当时连不上服务器：先显示缓存，再向服务器核对
+      const recheck = !!cached?.length && isServerTrack(track)
+      if (cached?.length && !recheck) return keepCached()
 
       // 自动取词随逐词偏好变化（YouTube 曲目的跨平台匹配、B 站先取 AMLL），偏好写进在途请求的键
       const preferWordTimed = settings.preferWordTimedLyrics
       const fetched = await loadLyricsSingleFlight(track, () =>
         fetchAutomaticLyrics(track, getPlaybackSourceKind(track), preferWordTimed), 'baseline', { preferWordTimed })
+        .catch((error) => {
+          if (!recheck) throw error
+          log.warn('server lyrics not checked:', summarizeLogError(error))
+          return null
+        })
       if (id !== request) return
-      // 服务器暂时连不上时后端会改用在线匹配，已有的服务器歌词比它可靠
-      if (serverCopy && fetched.source !== SERVER_SOURCE) return
+      // 服务器没有歌词或暂时连不上时后端会改用在线匹配，不比已有的这份可靠
+      if (!fetched || (recheck && fetched.source !== SERVER_SOURCE)) return keepCached()
       rememberLyricSource(track, fetched.source)
       rememberAutoSearchTitle(track.id, fetched.searchTitle ?? null)
       lines.value = fetched.lines

@@ -122,12 +122,19 @@ export class PlatformPlayReportTracker<T> {
     return this.listenedMs
   }
 
-  /** 轻量模式重建页面后，补上释放前与释放期间这首歌的收听 */
-  addListened(ms: number): void {
+  /** 从这次收听开始到现在经过的时间，含暂停；还没开始听时为 0 */
+  sinceStart(): number {
+    return this.sessionStartMs === null ? 0 : this.now() - this.sessionStartMs
+  }
+
+  /**
+   * 轻量模式重建页面后，补上释放前与释放期间这首歌的收听。
+   * `sinceStartMs` 是这次收听开始到现在经过的时间；只知道时长时按中间没有暂停推算
+   */
+  addListened(ms: number, sinceStartMs = 0): void {
     if (this.song === null || ms <= 0) return
     this.listenedMs += ms
-    // 这段收听发生在页面重建之前，开始时刻要跟着往前推
-    this.sessionStartMs = (this.sessionStartMs ?? this.now()) - ms
+    this.sessionStartMs = Math.min((this.sessionStartMs ?? this.now()) - ms, this.now() - sinceStartMs)
   }
 
   // 只有真正听过大半首才算单曲循环，切歌时残留的上一首进度不会被当成播完
@@ -147,7 +154,7 @@ export class PlatformPlayReportTracker<T> {
   private finishSession(completed: boolean, positionMs = this.lastPositionMs): PlatformPlayFinished<T> | null {
     this.collectSegment()
     if (this.song === null || this.listenedMs <= 0) return null
-    const sinceStartMs = Math.max(this.listenedMs, this.now() - (this.sessionStartMs ?? this.now()))
+    const sinceStartMs = Math.max(this.listenedMs, this.sinceStart())
     return { kind: 'finished', song: this.song, positionMs: positionMs ?? 0, listenedMs: this.listenedMs, sinceStartMs, completed }
   }
 

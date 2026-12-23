@@ -9,6 +9,7 @@ use url::Url;
 
 use super::accounts::{AccountStore, Credentials};
 use super::error::{FailureKind, SubsonicError, SubsonicResult};
+use super::profile::ServerProfile;
 use crate::api::transport::FallbackHttp;
 
 const PROTOCOL_VERSION: &str = "1.16.1";
@@ -27,8 +28,8 @@ pub(super) type Object = Map<String, Value>;
 pub struct SubsonicClient {
     http: FallbackHttp,
     credentials: Credentials,
-    /// 有它时，请求期间账号被修改或移除就丢弃结果
-    store: Option<Arc<AccountStore>>,
+    /// 有它时，请求期间这份配置被修改或移除就丢弃结果
+    guard: Option<(Arc<AccountStore>, ServerProfile)>,
     timeout: Duration,
 }
 
@@ -37,13 +38,19 @@ impl SubsonicClient {
         Self {
             http,
             credentials,
-            store: None,
+            guard: None,
             timeout: CALL_TIMEOUT,
         }
     }
 
-    pub fn with_store(mut self, store: Arc<AccountStore>) -> Self {
-        self.store = Some(store);
+    pub fn with_store(self, store: Arc<AccountStore>) -> Self {
+        let profile = self.credentials.profile.clone();
+        self.with_guard(store, profile)
+    }
+
+    /// 修改账号时用新的信息验证，要盯住的却是还存着的那一份
+    pub fn with_guard(mut self, store: Arc<AccountStore>, saved: ServerProfile) -> Self {
+        self.guard = Some((store, saved));
         self
     }
 
@@ -116,9 +123,9 @@ impl SubsonicClient {
 
     /// 账号没有被移除或改过；还没保存的账号没有这个问题
     fn is_current(&self) -> bool {
-        self.store
+        self.guard
             .as_ref()
-            .is_none_or(|store| store.is_current(&self.credentials.profile))
+            .is_none_or(|(store, profile)| store.is_current(profile))
     }
 
     async fn exchange(

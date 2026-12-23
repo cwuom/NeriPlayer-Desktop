@@ -68,6 +68,20 @@ describe('retrySongUrlResolution', () => {
     expect(await attemptsFor('Network error: connection reset', 200)).toBe(SONG_URL_RETRY_COUNT + 1)
   })
 
+  it('waits as long as the server asks, and gives up when that is beyond the budget', async () => {
+    const waits: number[] = []
+    let clock = 0
+    const limited = (retryAfterMs: number) => retrySongUrlResolution(async () => ({
+      type: 'failure', reason: 'server_error', message: `API error: subsonic:rate_limit retry_after_ms=${retryAfterMs}`, retryable: true,
+    }), { delay: async (ms) => { waits.push(ms); clock += ms }, now: () => clock })
+
+    await limited(10_000)
+    expect(waits).toEqual([10_000, 10_000, 10_000, 10_000, 10_000])
+    waits.length = 0
+    await limited(SONG_URL_RETRY_BUDGET_MS)
+    expect(waits).toEqual([])
+  })
+
   it('starts no new attempt once the retry budget is spent', async () => {
     expect(await attemptsFor('Network error: timed out', SONG_URL_RETRY_BUDGET_MS)).toBe(1)
     expect(await attemptsFor('Network error: timed out', SONG_URL_RETRY_BUDGET_MS / 2)).toBe(2)

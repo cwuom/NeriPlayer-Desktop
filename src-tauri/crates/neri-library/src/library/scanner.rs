@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
 
 const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma", "webm", "eac3",
+    "mp3", "flac", "ogg", "wav", "m4a", "m4b", "aac", "opus", "wma", "webm", "eac3",
 ];
 // 含 gif：下载封面 sidecar 可能按 content-type 落成 .gif（ext_from_image_content_type），
 // 否则重扫时封面索引不认 gif 导致封面丢失（SC-10）

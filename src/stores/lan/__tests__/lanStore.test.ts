@@ -217,6 +217,29 @@ describe('lan store', () => {
     expect(published).toMatchObject({ request: 51, source: { kind: 'url', url: 'https://cdn/a.mp3' } })
   })
 
+  it('shares the downloaded copy of a server song and only then asks the server', async () => {
+    const song = { ...(mocks.player!.currentTrack as object), id: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', source: 'subsonic' }
+    let downloaded: { filePath: string } | undefined = { filePath: '/dl/song.flac' }
+    Object.assign(mocks.player!, { currentTrack: song, queue: [song], downloadedTrackForPlayback: () => downloaded })
+    const lan = useLanStore()
+    await lan.init()
+    await lan.host('Desk')
+    const { tracks } = mocks.calls.find(([command]) => command === 'lan_host')![1]!.request as { tracks: Array<{ stableKey: string }> }
+    emit(roomState({ hosting: true }))
+    const askSource = async (request: number) => {
+      mocks.listeners.get('lan:host_source')!({ payload: { request, generation: 5, track: { stableKey: tracks[0].stableKey, channelId: 'subsonic' } } })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+
+    await askSource(61)
+    expect(mocks.calls.find(([command]) => command === 'lan_publish_source')?.[1]).toMatchObject({ request: 61, source: { kind: 'file', path: '/dl/song.flac' } })
+    expect(mocks.calls.some(([command]) => command === 'get_subsonic_audio_source')).toBe(false)
+
+    downloaded = undefined
+    await askSource(62)
+    expect(mocks.calls.some(([command]) => command === 'get_subsonic_audio_source')).toBe(true)
+  })
+
   it('creates a shuffled room in the order this device was going to play', async () => {
     const tracks = ['1', '2', '3'].map(id => ({ ...(mocks.player!.currentTrack as object), id: `netease:${id}`, title: id }))
     Object.assign(mocks.player!, {

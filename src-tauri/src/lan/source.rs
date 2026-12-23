@@ -62,7 +62,7 @@ fn file_mime(path: &Path) -> &'static str {
     {
         Some("mp3") => "audio/mpeg",
         Some("flac") => "audio/flac",
-        Some("m4a" | "mp4" | "aac" | "alac") => "audio/mp4",
+        Some("m4a" | "m4b" | "mp4" | "aac" | "alac") => "audio/mp4",
         Some("ogg" | "opus" | "oga") => "audio/ogg",
         Some("wav") => "audio/wav",
         _ => "application/octet-stream",

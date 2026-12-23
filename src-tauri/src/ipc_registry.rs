@@ -367,6 +367,7 @@ fn commands() -> Handler {
         subsonic_cmd::remove_subsonic_server,
         subsonic_cmd::browse_subsonic_server,
         subsonic_cmd::get_subsonic_audio_source,
+        subsonic_cmd::check_subsonic_download,
         subsonic_cmd::fetch_subsonic_lyrics,
         subsonic_cmd::scrobble_subsonic_song,
         tray_cmd::quit_app,

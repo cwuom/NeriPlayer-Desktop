@@ -159,8 +159,12 @@ class Lane {
     return this.song && (platformPlayHistoryTarget(this.song)?.platform ?? null)
   }
 
-  resume(listenedMs: number): void {
-    this.tracker.addListened(listenedMs)
+  sinceStartMs(): number {
+    return this.tracker.sinceStart()
+  }
+
+  resume(listenedMs: number, sinceStartMs: number): void {
+    this.tracker.addListened(listenedMs, sinceStartMs)
   }
 }
 
@@ -248,10 +252,16 @@ export class PlatformPlayHistoryReporter {
     return platform ? this.lanes[platform].listenedMs() : null
   }
 
-  /** 页面重建后接回当前这首在释放前和释放期间的收听，曲终时照常判断是否上报 */
-  resumeListening(listenedMs: number): void {
+  /** 当前这首开始收听的时刻（Unix 毫秒），与 listenedMs 一起暂存：中途暂停过就不能由时长倒推 */
+  startedAtMs(): number | null {
     const platform = this.reportingPlatform()
-    if (platform) this.lanes[platform].resume(listenedMs)
+    return platform ? this.now() - this.lanes[platform].sinceStartMs() : null
+  }
+
+  /** 页面重建后接回当前这首在释放前和释放期间的收听，曲终时照常判断是否上报 */
+  resumeListening(listenedMs: number, startedAtMs?: number | null): void {
+    const platform = this.reportingPlatform()
+    if (platform) this.lanes[platform].resume(listenedMs, startedAtMs ? this.now() - startedAtMs : 0)
   }
 
   private reportingPlatform(): Platform | null {
