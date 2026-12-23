@@ -15,6 +15,7 @@ export function useLibraryTabMeta() {
     switch (key) {
       case 'local': return { key, label: t('library.tab_local'), icon: 'folder_open' }
       case 'favorite': return { key, label: t('library.tab_favorites'), icon: 'favorite' }
+      case 'my_music': return { key, label: t('server.title'), icon: 'dns' }
       case 'downloads': return { key, label: t('library.tab_downloads'), icon: 'download' }
       // 网易云歌单与专辑合成一个板块，内部再分类（对齐 Android
       // LibraryTab.NETEASEALBUM.asVisibleLibraryTab() == NETEASE）

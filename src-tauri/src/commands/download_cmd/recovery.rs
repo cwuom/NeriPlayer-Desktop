@@ -6,6 +6,7 @@ use std::sync::{
 use std::time::Duration;
 
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::subsonic::resource;
 use neri_platform::api::youtube::client::{YtAudioStream, YtStreamType};
 
 #[derive(Clone, Debug)]
@@ -95,13 +96,12 @@ pub(super) async fn request(
     referer: &str,
     user_agent: &str,
 ) -> AppResult<reqwest::Response> {
-    let response = client
-        .get(url)
-        .header("Referer", referer)
-        .header("User-Agent", user_agent)
-        .send()
-        .await
-        .map_err(|error| AppError::Network(error.without_url()))?;
+    let response = resource::get(client, url, |request| {
+        request
+            .header("Referer", referer)
+            .header("User-Agent", user_agent)
+    })
+    .await?;
     if !response.status().is_success() {
         return Err(AppError::Api(format!("HTTP {}", response.status())));
     }

@@ -11,6 +11,8 @@ import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { createLogger } from '@/utils/logger'
+import { fetchServerAudioSource } from '@/modules/server/audioSource'
+import { isServerTrack } from '@/modules/server/serverSong'
 import type { TrackInfo } from '@/types/track'
 import { createLanPlayerBridge } from './bridge'
 import { inPlaybackOrder, isLocalFile, REPEAT_TO_WIRE, toLanQueue, toLanTrack, type LanQueueMapping } from './tracks'
@@ -42,10 +44,26 @@ async function hostQueue(queue: readonly TrackInfo[], queueIndex: number, curren
   return mapped
 }
 
+/** 有的格式能播但探测不了，只有文件本身打不开才算读不了 */
+function isReadableFile(path: string): Promise<boolean> {
+  return invoke('get_local_audio_info', { path }).then(() => true, error => !String(error).startsWith('IO error'))
+}
+
+/**
+ * 与本机播放一致：下载过就用下载的文件，服务器断开时房间照样能听；
+ * 移动硬盘没接上时清单仍留着记录，文件读不了就改向服务器取
+ */
+async function serverSongSource(song: TrackInfo): Promise<LanPublishedSource> {
+  const downloaded = usePlayerStore().downloadedTrackForPlayback(song)?.filePath
+  if (downloaded && await isReadableFile(downloaded)) return { kind: 'file', path: downloaded }
+  return { kind: 'url', url: (await fetchServerAudioSource(song.id)).url }
+}
+
 /** 主控为房间准备音源：本地文件交路径，在线曲目解析出完整直链交给后端中继 */
 async function publishableSource(known: TrackInfo | null): Promise<LanPublishedSource | null> {
   if (!known) return null
   if (isLocalFile(known)) return { kind: 'file', path: known.audioUrl }
+  if (isServerTrack(known)) return serverSongSource(known)
   const urls = await usePlayerStore().resolveShareableStreamUrls(known)
   const url = urls[0]?.split('#')[0]
   return url ? { kind: 'url', url } : null

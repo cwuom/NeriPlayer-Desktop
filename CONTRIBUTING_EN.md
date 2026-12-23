@@ -12,7 +12,8 @@ Use recoverable copies of your data for development and testing.
 
 - NeriPlayer Desktop is a desktop audio player built with **Tauri 2, Vue 3, and Rust**,
   targeting Windows, macOS, and Linux.
-- Online integrations include NetEase Cloud Music, QQ Music, Bilibili, and YouTube Music.
+- Online integrations include NetEase Cloud Music, QQ Music, Bilibili, YouTube Music, and users' own
+  Navidrome / OpenSubsonic servers.
   Account, search, stream resolution, and metadata capabilities differ between sources.
 - The Rust backend handles audio and native operations; the Vue WebView handles UI and state orchestration.
   Browser previews cannot replace desktop runtime validation.
@@ -355,6 +356,9 @@ reuse `neri_common::fsutil` and existing atomic replacement procedures for file 
 3. Update frontend source models, search state, routes, login, covers, lyrics, downloads, and statistics identity.
 4. Add parser / signature regressions and separately record real platform request validation.
    Do not commit account credentials or signed URLs.
+5. For self-hosted servers (`api/subsonic/` in `neri-platform`), playback, downloads, and covers are signed and sent through
+   `resource::get`, and song references and cover fingerprints must match Android byte for byte. The interface lives in
+   `src/modules/server/`, `src/stores/server/`, and `src/components/server/`.
 
 #### 2. Modify playback, queues, or audio effects
 

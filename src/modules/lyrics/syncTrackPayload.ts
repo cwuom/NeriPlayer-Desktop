@@ -15,6 +15,7 @@ function inferTrackSource(trackId: string, source?: string | null): string {
   if (trackId.startsWith('qq:')) return 'qq'
   if (trackId.startsWith('bilibili:')) return 'bilibili'
   if (trackId.startsWith('youtube:')) return 'youtube'
+  if (trackId.startsWith('subsonic:')) return 'subsonic'
   return 'local'
 }
 

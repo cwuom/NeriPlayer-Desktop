@@ -28,6 +28,7 @@ mod decoder;
 mod fetch;
 mod prefetch;
 mod probe;
+mod request;
 mod seek_index;
 mod source;
 use cache::*;
@@ -37,6 +38,7 @@ use fetch::*;
 use prefetch::*;
 pub use probe::prewarm;
 use probe::*;
+use request::*;
 use seek_index::*;
 
 const REMOTE_INITIAL_BLOCK_BYTES: u64 = 128 * 1024;

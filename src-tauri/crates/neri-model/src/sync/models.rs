@@ -3,6 +3,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::server_song::ServerSongRef;
+
 pub const LEGACY_SYNC_METADATA_VERSION: i32 = 0;
 pub const CURRENT_SYNC_METADATA_VERSION: i32 = 1;
 
@@ -627,6 +629,14 @@ pub struct SyncSong {
 impl SyncSong {
     /// 歌曲唯一标识（与 Android SongIdentity 对齐）
     pub fn identity(&self) -> SongIdentity {
+        if let Some(server) = self.server_song() {
+            return SongIdentity {
+                id: server.numeric_id().to_string(),
+                album: ServerSongRef::CHANNEL.to_string(),
+                media_uri: server.media_uri(),
+            };
+        }
+
         if let Some(video_id) = extract_youtube_music_video_id(&self.media_uri) {
             return SongIdentity {
                 id: stable_sync_identity_id(&video_id).to_string(),
@@ -680,6 +690,17 @@ impl SyncSong {
         }
     }
 
+    /// 自建服务器歌曲的完整引用；媒体地址和音频 ID 任一可用即可（对齐 Android SyncSong.identity）
+    pub fn server_song(&self) -> Option<ServerSongRef> {
+        ServerSongRef::from_media_uri(&self.media_uri).or_else(|| {
+            let channel = trimmed_text(self.channel_id.as_deref())?;
+            if !channel.eq_ignore_ascii_case(ServerSongRef::CHANNEL) {
+                return None;
+            }
+            ServerSongRef::from_audio_id(trimmed_text(self.audio_id.as_deref())?)
+        })
+    }
+
     pub fn identity_keys(&self) -> Vec<String> {
         let primary = self.identity().stable_key();
         let raw = self.raw_identity().stable_key();
@@ -692,6 +713,10 @@ impl SyncSong {
 
     pub fn normalized_for_sync(&self) -> Self {
         let mut normalized = self.clone();
+        // 服务器歌曲的编号是 64 位整数，经过网页端的 JSON 会丢精度；能从引用算出来，就不信存下来的
+        if let Some(server) = self.server_song() {
+            normalized.id = server.numeric_id().to_string();
+        }
         normalized.sync_membership_tokens =
             normalize_sync_causal_tokens(&self.sync_membership_tokens);
         // 歌词空值与空文本是不同的可恢复状态，不能裁剪原文或尾部换行

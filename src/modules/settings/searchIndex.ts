@@ -17,9 +17,12 @@ export interface SettingsSearchEntry {
 
 export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'accounts', title: 'settings.accounts', desc: 'settings.accounts_desc', keywords: ['NetEase', '网易云', 'Bilibili', 'B站', '哔哩哔哩', 'YouTube', 'login', '登录', 'Cookie'] },
+  { section: 'accounts', title: 'server.title', desc: 'server.settings_desc', keywords: ['Navidrome', 'Subsonic', 'OpenSubsonic', 'NAS', '自建', '服务器', 'server', 'サーバー'], focus: 'server.add' },
+  { section: 'accounts', title: 'server.add', desc: 'server.address_help', keywords: ['Navidrome', 'Subsonic', 'NAS', '自建'] },
   { section: 'accounts', title: 'settings.play_history_sync_title', desc: 'settings.play_history_sync_desc', keywords: ['scrobble', '听歌排行', '最近播放', '历史记录', 'history'], focus: 'settings.play_history_sync_netease' },
   { section: 'accounts', title: 'settings.play_history_sync_netease', desc: 'settings.play_history_sync_netease_desc', keywords: ['NetEase', '网易云', 'scrobble', '听歌排行'] },
   { section: 'accounts', title: 'settings.play_history_sync_bili', desc: 'settings.play_history_sync_bili_desc', keywords: ['Bilibili', 'B站', '哔哩哔哩', '观看历史', 'history'] },
+  { section: 'accounts', title: 'settings.play_history_sync_server', desc: 'settings.play_history_sync_server_desc', keywords: ['Navidrome', 'Subsonic', 'scrobble', '听歌排行', '最近播放'] },
   { section: 'general', title: 'settings.default_screen', keywords: ['启动', '打开', 'startup', 'launch'] },
   { section: 'home', title: 'settings.home_layout', desc: 'settings.home_layout_desc', keywords: ['首页', '栏目', '分区', '排序', '隐藏', '每日推荐', '漫游', '榜单', 'home', 'section', 'order', 'hide', 'ホーム'] },
   { section: 'home', title: 'settings.library_tab_order', desc: 'settings.library_tab_order_desc', keywords: ['媒体库', '标签', '排序', '顺序', '默认打开', 'library', 'tab', 'order', 'reorder', 'sort'] },

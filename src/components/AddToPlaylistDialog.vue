@@ -7,7 +7,9 @@ import { useToastStore } from '@/stores/toast'
 import M3Input from '@/components/ui/M3Input.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
+import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { isServerCover } from '@/utils/cover/serverCover'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 
@@ -36,8 +38,9 @@ interface PlaylistInfo {
 }
 
 /// B 站图床带防盗链，必须走后端代理组件；其余来源直接 img
-function isBilibiliCover(url: string | null): boolean {
-  return !!url && /hdslb\.com/.test(url)
+/// B 站图床要带 Referer，音乐服务器要由后端签名：两种都不能直接交给 <img>
+function needsCoverProxy(url: string | null): boolean {
+  return !!url && (/hdslb\.com/.test(url) || isServerCover(url))
 }
 
 /// 加载失败的封面回退到图标，避免破图占位
@@ -154,29 +157,6 @@ onMounted(() => {
   void loadPlaylists()
 })
 
-function inferSource(track: TrackInfo) {
-  if (track.id.startsWith('netease:')) return 'netease'
-  if (track.id.startsWith('qq:')) return 'qq'
-  if (track.id.startsWith('bilibili:')) return 'bilibili'
-  if (track.id.startsWith('youtube:')) return 'youtube'
-  return 'local'
-}
-
-function toBackendTrack(track: TrackInfo) {
-  return {
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album || '',
-    duration_ms: track.durationMs || 0,
-    source: inferSource(track),
-    url: track.audioUrl || '',
-    cover_url: track.coverUrl || null,
-    added_at: Math.max(0, Math.round(track.addedAt || 0)),
-    sync_payload: track.syncPayload ?? null,
-    playlist_key: track.playlistKey ?? null,
-  }
-}
 </script>
 
 <template>
@@ -236,7 +216,7 @@ function toBackendTrack(track: TrackInfo) {
             >
               <div class="atp-item-icon" :class="{ 'has-cover': coverFor(pl) }">
                 <BilibiliCoverImage
-                  v-if="coverFor(pl) && isBilibiliCover(pl.cover_url)"
+                  v-if="coverFor(pl) && needsCoverProxy(pl.cover_url)"
                   :src="pl.cover_url!"
                   class="atp-item-cover"
                 >

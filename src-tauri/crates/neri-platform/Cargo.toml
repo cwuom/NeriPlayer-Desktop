@@ -1,6 +1,6 @@
 [package]
 name = "neri-platform"
-description = "网易云、QQ 音乐、Bilibili、YouTube 与 LRCLIB 接口客户端及登录态模型"
+description = "网易云、QQ 音乐、Bilibili、YouTube、LRCLIB 与 Navidrome / OpenSubsonic 接口客户端及登录态模型"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 neri-common.workspace = true
+neri-model.workspace = true
 aes.workspace = true
 base64.workspace = true
 cbc.workspace = true

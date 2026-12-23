@@ -1313,11 +1313,19 @@ impl Session {
             }
             super::PublishedSource::File { .. } => state.http(),
         };
+        // 自建服务器的封面要用它自己的客户端取，其余沿用音源的
+        let cover_client = cover_url
+            .as_deref()
+            .filter(|url| neri_platform::api::subsonic::resource::is_server_resource(url))
+            .map_or_else(
+                || upstream.clone(),
+                |url| crate::commands::player_cmd::media_client(&state, url),
+            );
         let spool_dir = self.cache_dir.join("relay");
         let tx = self.tx.clone();
         let track = self.source_track.clone();
         self.source_task = Some(tokio::spawn(async move {
-            let result = source::publish(&media, upstream.clone(), source, &spool_dir).await;
+            let result = source::publish(&media, upstream, source, &spool_dir).await;
             let media_id = result
                 .as_ref()
                 .ok()
@@ -1331,7 +1339,7 @@ impl Session {
                 return;
             };
             if let Some((resource, extras)) =
-                source::publish_presentation(&media, upstream, &track, cover_url).await
+                source::publish_presentation(&media, cover_client, &track, cover_url).await
             {
                 let _ = tx.send(Input::PresentationPublished {
                     media_id,

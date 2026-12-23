@@ -1,0 +1,175 @@
+<script setup lang="ts">
+// 服务器歌曲列表：音乐库、探索页、专辑和歌单详情共用，行内操作与其它平台的歌单一致
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
+import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
+import TrackContextMenu from '@/components/TrackContextMenu.vue'
+import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
+import TrackListHeader from '@/components/library/TrackListHeader.vue'
+import { useTrackActivation } from '@/composables/useTrackActivation'
+import { useTrackSelection } from '@/composables/useTrackSelection'
+import { useDownloadStore } from '@/stores/download'
+import { usePlayerStore, type TrackInfo } from '@/stores/player'
+import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
+import { useRenderWindow } from './useRenderWindow'
+
+const props = defineProps<{
+  tracks: TrackInfo[]
+  /** 播放时排进队列的完整列表；详情页里搜索只用来定位，不把队列缩成搜索结果 */
+  queue?: TrackInfo[]
+  /** 换成另一份列表时改变；同一份列表刷新时保持不变 */
+  resetKey?: string
+  /** 隐藏专辑列（专辑详情里每行都一样） */
+  hideAlbum?: boolean
+}>()
+
+const { t } = useI18n()
+const player = usePlayerStore()
+const downloads = useDownloadStore()
+const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
+
+const all = computed(() => props.tracks)
+const queue = computed(() => props.queue ?? props.tracks)
+const { visibleItems, hasMore, sentinel, ensureIndex } = useRenderWindow(() => props.tracks, () => props.resetKey)
+const {
+  selectionMode, selectedIds, selectedItems, visibleSelectedCount, allVisibleSelected,
+  enterSelectionMode, leaveSelectionMode, toggleSelected, toggleSelectAllVisible, invertSelectionVisible, pruneSelection,
+} = useTrackSelection(queue, all)
+
+watch(() => props.resetKey, leaveSelectionMode)
+watch(queue, () => { if (selectionMode.value) pruneSelection() })
+
+const menuRef = ref<InstanceType<typeof TrackContextMenu> | null>(null)
+const playlistDialogOpen = ref(false)
+const playlistTracks = ref<TrackInfo[]>([])
+
+function play(track: TrackInfo) {
+  if (selectionMode.value) toggleSelected(track.id)
+  else player.playAll(queue.value, track.id)
+}
+
+function openMenu(event: MouseEvent, track: TrackInfo) {
+  if (selectionMode.value) {
+    event.preventDefault()
+    toggleSelected(track.id)
+  } else menuRef.value?.open(event, track)
+}
+
+function takeSelected(): TrackInfo[] {
+  const tracks = [...selectedItems.value]
+  leaveSelectionMode()
+  return tracks
+}
+
+function playSelected() {
+  const tracks = takeSelected()
+  if (tracks.length) player.playAll(tracks)
+}
+
+function queueSelected() {
+  for (const track of takeSelected()) player.addToQueueEnd(track)
+}
+
+function addSelectedToPlaylist() {
+  playlistTracks.value = takeSelected()
+  playlistDialogOpen.value = playlistTracks.value.length > 0
+}
+
+function downloadSelected() {
+  for (const track of takeSelected()) void downloads.downloadTrack(track)
+}
+
+/** 确保这首歌的行已经渲染，供「定位到当前播放」使用 */
+function ensureRendered(trackId: string): boolean {
+  return ensureIndex(props.tracks.findIndex(track => track.id === trackId))
+}
+
+defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, ensureRendered })
+</script>
+
+<template>
+  <div class="server-songs">
+    <TrackSelectionToolbar
+      v-if="selectionMode"
+      class="server-selection"
+      :selected-count="selectedItems.length"
+      :visible-selected-count="visibleSelectedCount"
+      :all-visible-selected="allVisibleSelected"
+      @select-all="toggleSelectAllVisible"
+      @invert-selection="invertSelectionVisible"
+      @play="playSelected"
+      @queue="queueSelected"
+      @playlist="addSelectedToPlaylist"
+      @download="downloadSelected"
+      @exit="leaveSelectionMode"
+    />
+    <TrackListHeader :album="!hideAlbum" more />
+    <div class="track-list">
+      <div
+        v-for="(track, index) in visibleItems"
+        :key="track.id"
+        class="track-item"
+        :class="{ active: player.currentTrack?.id === track.id, selected: selectionMode && selectedIds.has(track.id), 'selection-mode': selectionMode }"
+        :data-track-key="track.id"
+        role="button"
+        tabindex="0"
+        @click="onTrackClick($event, () => play(track), selectionMode)"
+        @dblclick="onTrackDoubleClick($event, () => play(track), selectionMode)"
+        @keydown.enter.self="play(track)"
+        @pointerenter="player.prefetchIntent(track)"
+        @focusin="player.prefetchIntent(track)"
+        @contextmenu="openMenu($event, track)"
+      >
+        <span v-if="selectionMode" class="track-select" aria-hidden="true">
+          <span class="material-symbols-rounded filled">{{ selectedIds.has(track.id) ? 'check_circle' : 'radio_button_unchecked' }}</span>
+        </span>
+        <div v-else class="track-index">
+          <div v-if="player.currentTrack?.id === track.id && player.isPlaying" class="equalizer-bars">
+            <span class="bar" /><span class="bar" /><span class="bar" />
+          </div>
+          <span v-else class="index-num">{{ index + 1 }}</span>
+        </div>
+        <div class="track-cover">
+          <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy">
+            <span class="material-symbols-rounded filled">music_note</span>
+          </BilibiliCoverImage>
+          <span v-else class="material-symbols-rounded filled">music_note</span>
+        </div>
+        <div class="track-info">
+          <div class="track-title">{{ track.title }}</div>
+          <div class="track-meta">{{ track.artist }}<span v-if="track.album && !hideAlbum" class="track-meta-album"> · {{ track.album }}</span></div>
+        </div>
+        <div v-if="!hideAlbum" class="track-album">{{ track.album }}</div>
+        <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
+        <button
+          v-if="!selectionMode"
+          type="button"
+          class="track-more"
+          :aria-label="t('home.more')"
+          @click.stop="menuRef?.open($event, track)"
+        >
+          <span class="material-symbols-rounded">more_vert</span>
+        </button>
+      </div>
+    </div>
+    <div v-if="hasMore" ref="sentinel" class="server-sentinel" aria-hidden="true" />
+    <TrackContextMenu ref="menuRef" selectable @play="play" @select="enterSelectionMode($event)" />
+    <AddToPlaylistDialog v-model:open="playlistDialogOpen" :tracks="playlistTracks" />
+  </div>
+</template>
+
+<style scoped lang="scss">
+@use '@/styles/detail-view.scss' as *;
+
+.server-sentinel { height: 1px; }
+
+.track-item:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+
+/* 选到列表深处时操作仍够得着；详情页有自己的吸顶栏，由那里把位置往下推 */
+.server-selection {
+  position: sticky;
+  top: var(--server-selection-top, 4px);
+  z-index: 6;
+}
+</style>

@@ -1,8 +1,10 @@
+import { isServerCover } from './cover/serverCover'
+
 /// 网易云等接口常返回 http:// 封面，CSP 只放行 https 图片，不升级就整片加载失败。
-/// Windows 上本地文件经 convertFileSrc 变成 http://asset.localhost，不能动
+/// Windows 上本地文件经 convertFileSrc 变成 http://asset.localhost，不能动；音乐服务器可以只有 http
 export function toHttpsImageUrl(value: string): string {
   if (value.startsWith('//')) return `https:${value}`
-  if (/^http:\/\/asset\.localhost\//i.test(value)) return value
+  if (/^http:\/\/asset\.localhost\//i.test(value) || isServerCover(value)) return value
   return value.replace(/^http:\/\//i, 'https://')
 }
 

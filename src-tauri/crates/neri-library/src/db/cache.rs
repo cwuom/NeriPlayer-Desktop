@@ -9,6 +9,8 @@ use neri_common::error::{AppError, AppResult};
 
 /// 歌单、专辑与创作者详情
 pub const PLATFORM_DETAIL_BUCKET: &str = "platform_detail";
+/// 音乐服务器的专辑、歌曲、歌手目录与歌单快照
+pub const SERVER_BROWSE_BUCKET: &str = "server_browse";
 /// 解析后的歌词行
 pub const LYRICS_BUCKET: &str = "lyrics";
 /// 音频缓存按首选音质建键；这里记下该键实际播放的音质，缓存命中时据此展示
@@ -16,6 +18,7 @@ pub const PLAYBACK_QUALITY_BUCKET: &str = "playback_quality";
 
 const ALLOWED_BUCKETS: &[&str] = &[
     PLATFORM_DETAIL_BUCKET,
+    SERVER_BROWSE_BUCKET,
     LYRICS_BUCKET,
     PLAYBACK_QUALITY_BUCKET,
 ];
@@ -100,6 +103,16 @@ pub fn remove(transaction: &Transaction<'_>, bucket: &str, key: &str) -> AppResu
     transaction.execute(
         "DELETE FROM cache_entry WHERE bucket = ?1 AND cache_key = ?2",
         params![bucket, key],
+    )?;
+    Ok(())
+}
+
+/// 删除键以 `prefix` 开头的条目，例如移除账号时清掉它的全部快照
+pub fn remove_prefix(transaction: &Transaction<'_>, bucket: &str, prefix: &str) -> AppResult<()> {
+    transaction.execute(
+        "DELETE FROM cache_entry
+         WHERE bucket = ?1 AND substr(cache_key, 1, length(?2)) = ?2",
+        params![bucket, prefix],
     )?;
     Ok(())
 }
@@ -203,6 +216,47 @@ mod tests {
                     "expired entries miss"
                 );
                 assert_eq!(usage(connection, LYRICS_BUCKET)?.1, 2);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_prefix_removes_only_its_own_entries() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let policy = CachePolicy {
+            max_entries: 10,
+            ..POLICY
+        };
+        let keys = ["a_1:albums", "a_1:songs", "a_10:albums", "aX1:albums"];
+        database
+            .write(|transaction| {
+                for key in keys {
+                    put(transaction, SERVER_BROWSE_BUCKET, key, &json!(1), policy, 1)?;
+                }
+                put(
+                    transaction,
+                    LYRICS_BUCKET,
+                    "a_1:albums",
+                    &json!(1),
+                    policy,
+                    1,
+                )?;
+                remove_prefix(transaction, SERVER_BROWSE_BUCKET, "a_1:")
+            })
+            .unwrap();
+        database
+            .read(|connection| {
+                let left: Vec<_> = keys
+                    .into_iter()
+                    .filter(|key| {
+                        get(connection, SERVER_BROWSE_BUCKET, key, 1_000, 1)
+                            .unwrap()
+                            .is_some()
+                    })
+                    .collect();
+                assert_eq!(left, ["a_10:albums", "aX1:albums"]);
+                assert_eq!(usage(connection, LYRICS_BUCKET)?.1, 1);
                 Ok(())
             })
             .unwrap();

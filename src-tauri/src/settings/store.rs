@@ -32,9 +32,10 @@ const TEXT_SCALE_STEP: i32 = 5;
 const BACKGROUND_TINT_DEFAULT: &str = "accent";
 const BACKGROUND_TINT_STRENGTH_DEFAULT: i32 = 12;
 /// 媒体库标签的持久化标识，与前端 src/modules/library/libraryTabOrder.ts 的 LIBRARY_TAB_KEYS 一致
-const LIBRARY_TAB_KEYS: [&str; 6] = [
+const LIBRARY_TAB_KEYS: [&str; 7] = [
     "local",
     "favorite",
+    "my_music",
     "downloads",
     "netease",
     "bilibili",
@@ -220,6 +221,8 @@ pub struct AppSettings {
     pub netease_play_history_sync_enabled: bool,
     /// 播放进度计入 B 站观看历史（对齐 Android bili_play_history_sync_enabled），默认关
     pub bili_play_history_sync_enabled: bool,
+    /// 收听计入自建音乐服务器的播放记录，默认关
+    pub server_play_history_sync_enabled: bool,
     pub bypass_proxy: bool,
     /// 自定义代理（`http://` 或 `socks5://` 加主机和端口），空串为关闭（Android network_proxy_endpoint）
     pub network_proxy_endpoint: String,
@@ -518,6 +521,7 @@ impl Default for AppSettings {
             netease_local_source_fallback: false,
             netease_play_history_sync_enabled: false,
             bili_play_history_sync_enabled: false,
+            server_play_history_sync_enabled: false,
             bypass_proxy: true,
             network_proxy_endpoint: String::new(),
             network_doh_endpoint: String::new(),
@@ -936,7 +940,7 @@ fn normalize_font_family(value: &str) -> String {
         .collect()
 }
 
-/// 只留认得的标签并去重；不认得的（如 Android 的 my_music）丢掉，前端按默认顺序补齐其余标签
+/// 只留认得的标签并去重；不认得的（别的版本新增的）丢掉，前端按默认顺序补齐其余标签
 fn normalize_library_tab_order(order: &[String]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for key in order.iter().map(|key| key.trim()) {
@@ -1039,17 +1043,20 @@ mod tests {
         assert!(defaults.library_tab_order.is_empty());
 
         let mut settings: super::AppSettings = serde_json::from_value(serde_json::json!({
-            "libraryTabOrder": [" favorite ", "my_music", "bilibili", "favorite", 7, null],
+            "libraryTabOrder": ["my_music", " favorite ", "unknown_tab", "bilibili", "favorite", 7, null],
             "defaultScreen": "library"
         }))
         .unwrap();
         settings.normalize();
-        assert_eq!(settings.library_tab_order, vec!["favorite", "bilibili"]);
+        assert_eq!(
+            settings.library_tab_order,
+            vec!["my_music", "favorite", "bilibili"]
+        );
 
         let serialized = serde_json::to_value(&settings).unwrap();
         assert_eq!(
             serialized["libraryTabOrder"],
-            serde_json::json!(["favorite", "bilibili"])
+            serde_json::json!(["my_music", "favorite", "bilibili"])
         );
         let reloaded: super::AppSettings = serde_json::from_value(serialized).unwrap();
         assert_eq!(reloaded, settings);
@@ -1790,15 +1797,18 @@ mod tests {
         let old: AppSettings = serde_json::from_str("{}").expect("old settings");
         assert!(!old.netease_play_history_sync_enabled);
         assert!(!old.bili_play_history_sync_enabled);
+        assert!(!old.server_play_history_sync_enabled);
 
         let settings: AppSettings = serde_json::from_value(serde_json::json!({
             "neteasePlayHistorySyncEnabled": true,
             "biliPlayHistorySyncEnabled": true,
+            "serverPlayHistorySyncEnabled": true,
         }))
         .expect("play history settings");
         let json = serde_json::to_value(settings.normalized()).expect("settings");
         assert_eq!(json["neteasePlayHistorySyncEnabled"], true);
         assert_eq!(json["biliPlayHistorySyncEnabled"], true);
+        assert_eq!(json["serverPlayHistorySyncEnabled"], true);
     }
 
     #[test]

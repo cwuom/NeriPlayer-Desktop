@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { inlineServerImports } from './server-module-loader.mjs'
 
 async function loadModule(path, dependencies = {}) {
-  let source = await readFile(new URL(path, import.meta.url), 'utf8')
+  let source = inlineServerImports(await readFile(new URL(path, import.meta.url), 'utf8'))
   for (const [name, url] of Object.entries(dependencies)) {
     source = source.replace(`from '${name}'`, `from ${JSON.stringify(url)}`)
   }

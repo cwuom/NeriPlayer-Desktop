@@ -57,6 +57,7 @@ export function useLyricOffsetControls() {
     }
     const raw = (lyricSourceOf(player.currentTrack) ?? '').toLowerCase().replace(/[^a-z]/g, '')
     if (raw === 'youtube') return t('player.source_youtube')
+    if (raw === 'subsonic') return t('player.source_server')
     if (raw === 'local') return t('player.lyric_source_local')
     if (raw === 'localedit') return t('player.lyric_source_edited')
     return ''

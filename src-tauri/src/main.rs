@@ -69,7 +69,10 @@ fn main() {
     // 重复发号 token 造成跨设备同步静默数据损坏，playlists/stats 等
     // 落盘文件也会互相覆盖。二次启动改为聚焦已有窗口
     let single_instance = neri_player_desktop::startup::single_instance_supported();
-    let mut builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default().register_asynchronous_uri_scheme_protocol(
+        neri_player_desktop::commands::image_cmd::server_cover::SCHEME,
+        neri_player_desktop::commands::image_cmd::server_cover::serve,
+    );
     if single_instance {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // 已经在运行时系统登录又拉起一次（macOS 登录时恢复上次打开的应用），不去打扰

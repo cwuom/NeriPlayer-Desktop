@@ -13,6 +13,9 @@ use url::Url;
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
 use neri_platform::api::network::{self, RouteScoped};
+use neri_platform::api::subsonic::cover::CoverReference;
+
+pub mod server_cover;
 
 const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 const IMAGE_CACHE_DIRECTORY: &str = "image_cache";
@@ -56,6 +59,9 @@ pub async fn fetch_bilibili_cover(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<String> {
+    if CoverReference::is_marked(&url) {
+        return server_cover::data_url(&app, &url, force_refresh == Some(true)).await;
+    }
     let cover_url = normalize_cover_url(&url)?;
     let cover_host = cover_url.host_str().unwrap_or("unknown").to_string();
     let cache_setup_started = Instant::now();
@@ -312,6 +318,14 @@ impl CoverDiskCache {
                 None
             }
         }
+    }
+
+    /// 已缓存图片的本地路径，供只能读文件的系统媒体会话使用
+    fn ready_file(&self) -> Option<PathBuf> {
+        let marker = std::fs::read_to_string(&self.ready_path).ok()?;
+        let marker = parse_cover_cache_marker(marker.trim())?;
+        self.resolve_marker_file(&marker.file_name)
+            .filter(|path| path.is_file())
     }
 
     /// 图片本身有问题才算失败；磁盘满、目录只读时只是没缓存上，封面照样能显示

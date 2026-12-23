@@ -8,6 +8,7 @@ use neri_lanltw::model::{LanFileResource, LanSharedPresentation, LanStreamResour
 use neri_lanltw::net::media_server::{LanMediaServer, MediaBody};
 use neri_lanltw::net::relay;
 use neri_lanltw::net::spool::Spool;
+use neri_platform::api::subsonic::resource;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -61,7 +62,7 @@ fn file_mime(path: &Path) -> &'static str {
     {
         Some("mp3") => "audio/mpeg",
         Some("flac") => "audio/flac",
-        Some("m4a" | "mp4" | "aac" | "alac") => "audio/mp4",
+        Some("m4a" | "m4b" | "mp4" | "aac" | "alac") => "audio/mp4",
         Some("ogg" | "opus" | "oga") => "audio/ogg",
         Some("wav") => "audio/wav",
         _ => "application/octet-stream",
@@ -132,11 +133,17 @@ async fn publish_url(
         .await
         .map_err(|_| "LOCAL_STORAGE".to_string())?;
     let spool = Arc::new(Spool::new(spool_dir.join(format!("{id}.audio"))));
-    let headers = crate::commands::player_cmd::upstream_headers(url)
-        .into_iter()
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect();
-    let mime = relay::open_relay(upstream, url, headers, Arc::clone(&spool))
+    let response = resource::get(&upstream, url, |request| {
+        crate::commands::player_cmd::upstream_headers(url)
+            .into_iter()
+            .fold(request, |request, (name, value)| {
+                request.header(name, value)
+            })
+            .header("Accept-Encoding", "identity")
+    })
+    .await
+    .map_err(|_| "SOURCE".to_string())?;
+    let mime = relay::open_relay(response, Arc::clone(&spool))
         .await
         .map_err(|_| "SOURCE".to_string())?;
     media.publish(&id, &mime, MediaBody::Spool(Arc::clone(&spool)));
@@ -187,11 +194,11 @@ fn file_resource(media: &LanMediaServer, bytes: Vec<u8>, mime: &str) -> LanFileR
     resource
 }
 
-async fn fetch_limited(
-    request: reqwest::RequestBuilder,
+async fn read_limited(
+    response: reqwest::Response,
     limit: usize,
 ) -> Option<(Vec<u8>, Option<String>)> {
-    let response = request.send().await.ok()?.error_for_status().ok()?;
+    let response = response.error_for_status().ok()?;
     let mime = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -211,7 +218,7 @@ async fn fetch_limited(
 /// 主控把名称和封面共享给成员；封面取不到时仍发布文字信息
 pub(crate) async fn publish_presentation(
     media: &LanMediaServer,
-    upstream: reqwest::Client,
+    cover_client: reqwest::Client,
     track: &LanTrack,
     cover_url: Option<String>,
 ) -> Option<(LanFileResource, Vec<String>)> {
@@ -225,7 +232,11 @@ pub(crate) async fn publish_presentation(
     if let Some(url) =
         cover_url.filter(|url| url.starts_with("http://") || url.starts_with("https://"))
     {
-        if let Some((bytes, mime)) = fetch_limited(upstream.get(&url), MAX_COVER_BYTES).await {
+        let cover = async {
+            let response = resource::get(&cover_client, &url, |request| request).await;
+            read_limited(response.ok()?, MAX_COVER_BYTES).await
+        };
+        if let Some((bytes, mime)) = cover.await {
             let mime = mime
                 .filter(|mime| mime.starts_with("image/"))
                 .unwrap_or_else(|| "image/jpeg".into());
@@ -269,8 +280,11 @@ async fn fetch_file(
     resource: &LanFileResource,
     limit: usize,
 ) -> Option<Vec<u8>> {
-    let (bytes, _) =
-        fetch_limited(media_request(client, endpoint, &resource.media_id), limit).await?;
+    let response = media_request(client, endpoint, &resource.media_id)
+        .send()
+        .await
+        .ok()?;
+    let (bytes, _) = read_limited(response, limit).await?;
     (bytes.len() as i64 == resource.byte_length && hex(&Sha256::digest(&bytes)) == resource.sha256)
         .then_some(bytes)
 }

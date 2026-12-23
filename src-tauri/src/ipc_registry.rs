@@ -13,7 +13,7 @@ use crate::commands::{
     auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, external_cmd, image_cmd,
     lan_cmd, library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mouse_cmd, neural_cmd,
     play_history_cmd, playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd, storage_cmd,
-    sync_cmd, tray_cmd, update_cmd, user_data_cmd,
+    subsonic_cmd, sync_cmd, tray_cmd, update_cmd, user_data_cmd,
 };
 
 type Handler = Box<dyn Fn(Invoke<Wry>) -> bool + Send + Sync + 'static>;
@@ -362,6 +362,14 @@ fn commands() -> Handler {
         tray_cmd::get_tray_popup_state,
         tray_cmd::tray_popup_ready,
         tray_cmd::tray_popup_action,
+        subsonic_cmd::list_subsonic_servers,
+        subsonic_cmd::add_subsonic_server,
+        subsonic_cmd::update_subsonic_server,
+        subsonic_cmd::remove_subsonic_server,
+        subsonic_cmd::browse_subsonic_server,
+        subsonic_cmd::get_subsonic_audio_source,
+        subsonic_cmd::fetch_subsonic_lyrics,
+        subsonic_cmd::scrobble_subsonic_song,
         tray_cmd::quit_app,
         tray_cmd::tray_available,
         tray_cmd::lightweight::release_main_window,

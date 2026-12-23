@@ -74,6 +74,7 @@ describe('lightweight tray mode', () => {
     mode = scope.run(() => useLightweightMode({
       view: () => ({ route: '/library', nowPlaying: false }),
       playHistoryListenedMs: () => playHistory.listenedMs,
+      playHistoryStartedAtMs: () => null,
       syncDeadlines: () => ({ historyBatch: 1_234 }),
       playHistoryNeedsPage: () => playHistoryPage.needed,
     }))!

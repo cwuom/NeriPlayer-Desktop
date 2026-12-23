@@ -181,7 +181,7 @@ describe('listening statistics and reloads with the real stores', () => {
     const stats = usePlaybackStatsStore()
     scope = effectScope()
     const mode = scope.run(() => useLightweightMode({
-      view: () => ({ route: '/', nowPlaying: false }), playHistoryListenedMs: () => null,
+      view: () => ({ route: '/', nowPlaying: false }), playHistoryListenedMs: () => null, playHistoryStartedAtMs: () => null,
       syncDeadlines: () => ({}), playHistoryNeedsPage: () => false,
     }))!
     stats.attach(preloadedUserData()?.trayRestore)

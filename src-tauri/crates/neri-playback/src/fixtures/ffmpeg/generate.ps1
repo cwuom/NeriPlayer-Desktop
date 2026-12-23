@@ -21,6 +21,8 @@ Encode (@("-i", "pcm-s16-stereo-0.5s.wav", "-c:a", "flac") + $exact + @("flac-s1
 Encode (@("-f", "lavfi", "-i", "${stereo48}:duration=1", "-c:a", "libopus", "-b:a", "64k") + $exact + @("opus-stereo-1s.webm"))
 Encode (@("-f", "lavfi", "-i", "${stereo44}:duration=1", "-c:a", "libmp3lame", "-b:a", "128k") + $exact + @("mp3-stereo-1s.mp3"))
 Encode (@("-f", "lavfi", "-i", "${stereo44}:duration=1", "-c:a", "aac", "-b:a", "128k") + $exact + @("aac-stereo-1s.m4a"))
+# 标签库会把它的内容认成 AAC
+Encode (@("-f", "lavfi", "-i", "aevalsrc=exprs=0.4*sin(2*PI*440*t):sample_rate=16000:duration=1", "-c:a", "flac") + $exact + @("flac-mono-1s.mka"))
 # 测试把这两份首尾相接，得到中途换声道的码流
 Encode (@("-f", "lavfi", "-i", "aevalsrc=exprs=0.4*sin(2*PI*440*t):sample_rate=48000:duration=0.2", "-c:a", "ac3", "-b:a", "64k") + $exact + @("ac3-mono-0.2s.ac3"))
 Encode (@("-f", "lavfi", "-i", "${stereo48}:duration=0.3", "-c:a", "ac3", "-b:a", "96k") + $exact + @("ac3-stereo-0.3s.ac3"))

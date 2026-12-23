@@ -4,13 +4,14 @@
  * 持久化用的稳定标识，与 Android 的 storageKey 一致（downloads 只有桌面端有）。
  * 数组顺序就是默认顺序。改名会让用户存过的顺序失效，只能新增
  */
-export const LIBRARY_TAB_KEYS = ['local', 'favorite', 'downloads', 'netease', 'bilibili', 'youtube_music'] as const
+export const LIBRARY_TAB_KEYS = ['local', 'favorite', 'my_music', 'downloads', 'netease', 'bilibili', 'youtube_music'] as const
 export type LibraryTabKey = typeof LIBRARY_TAB_KEYS[number]
 
 // 路由 query.tab 沿用旧取值，netease_playlists / netease_albums 都落到网易云标签
 const QUERY_TAB_KEYS: Record<string, LibraryTabKey> = {
   local: 'local',
   favorites: 'favorite',
+  servers: 'my_music',
   downloads: 'downloads',
   netease: 'netease',
   netease_playlists: 'netease',

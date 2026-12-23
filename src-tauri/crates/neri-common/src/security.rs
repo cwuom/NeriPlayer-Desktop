@@ -17,6 +17,8 @@ pub const AUTH_STATE_KEY: &str = "auth-state-v1";
 pub const AUTH_PENDING_KEY: &str = "auth-pending-v1";
 pub const GITHUB_TOKEN_KEY: &str = "github-token-v1";
 pub const WEBDAV_PASSWORD_KEY: &str = "webdav-password-v1";
+/// Navidrome / OpenSubsonic 服务器配置，密码与配置在同一份密文里，不会只写进去一半
+pub const SUBSONIC_ACCOUNTS_KEY: &str = "subsonic-accounts-v1";
 
 /// 从当前构建配置的凭据存储读取秘密值
 ///
@@ -657,7 +659,8 @@ fn delete_keyring_secret(key: &str) -> bool {
 #[cfg(debug_assertions)]
 mod debug_secret_storage {
     use super::{
-        AUTH_PENDING_KEY, AUTH_STATE_KEY, GITHUB_TOKEN_KEY, SERVICE_NAME, WEBDAV_PASSWORD_KEY,
+        AUTH_PENDING_KEY, AUTH_STATE_KEY, GITHUB_TOKEN_KEY, SERVICE_NAME, SUBSONIC_ACCOUNTS_KEY,
+        WEBDAV_PASSWORD_KEY,
     };
     use serde::{Deserialize, Serialize};
     use std::fs;
@@ -670,6 +673,7 @@ mod debug_secret_storage {
     const AUTH_PENDING_STORE_DIRECTORY: &str = "debug-auth-pending";
     const GITHUB_STORE_DIRECTORY: &str = "debug-github-token";
     const WEBDAV_STORE_DIRECTORY: &str = "debug-webdav-password";
+    const SUBSONIC_STORE_DIRECTORY: &str = "debug-subsonic-accounts";
     const LOCATION_FILE: &str = "location.json";
     static STORE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -757,6 +761,7 @@ mod debug_secret_storage {
             AUTH_PENDING_KEY => AUTH_PENDING_STORE_DIRECTORY,
             GITHUB_TOKEN_KEY => GITHUB_STORE_DIRECTORY,
             WEBDAV_PASSWORD_KEY => WEBDAV_STORE_DIRECTORY,
+            SUBSONIC_ACCOUNTS_KEY => SUBSONIC_STORE_DIRECTORY,
             _ => return None,
         };
         dirs_next::cache_dir().map(|path| path.join(SERVICE_NAME).join(directory))

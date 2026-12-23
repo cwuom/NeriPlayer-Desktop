@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import * as pinia from 'pinia'
 import ts from 'typescript'
+import { loadServerModules } from './server-module-loader.mjs'
 
 let sequence = 0
 async function load(source, dependencies = {}) {
@@ -39,7 +40,7 @@ const root = new URL('../src/', import.meta.url)
 const source = await readFile(new URL('stores/download.ts', root), 'utf8')
 const queue = await load(await readFile(new URL('modules/download/downloadQueue.ts', root), 'utf8'))
 const cancellation = await load(await readFile(new URL('modules/download/downloadCancellation.ts', root), 'utf8'))
-const trackCover = await load(await readFile(new URL('utils/trackCover.ts', root), 'utf8'))
+const trackCover = await load(await readFile(new URL('utils/trackCover.ts', root), 'utf8'), loadServerModules())
 const deferred = () => {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -97,6 +98,7 @@ async function runtime(options = {}) {
     '@/utils/logger': { createLogger: () => ({ error() {}, warn() {} }) },
     '@/modules/persistence/pageWork': { runPageWork: work => work() },
     '@/utils/trackCover': trackCover,
+    ...loadServerModules(),
     '@/modules/playback/playbackSource': { resolveDownloadSource: async (item, quality) => {
       resolved.push({ item, quality })
       return options.resolve ? options.resolve(item) : stream

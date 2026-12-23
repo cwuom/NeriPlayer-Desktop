@@ -65,6 +65,7 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
       case 'qq': return t('player.source_qq')
       case 'bilibili': return t('player.source_bilibili')
       case 'youtube': return t('player.source_youtube')
+      case 'subsonic': return t('player.source_server')
       case 'local': return t('player.source_local')
       default: return source || '—'
     }

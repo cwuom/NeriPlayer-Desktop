@@ -6,6 +6,7 @@ import {
 
 export {
   buildBiliThumbnailUrl,
+  coverImageUrl,
   normalizeBilibiliCoverUrl,
   normalizeCoverUrlForDisplay,
   normalizeProxiedCoverUrl,

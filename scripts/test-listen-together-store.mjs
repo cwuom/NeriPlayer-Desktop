@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import ts from 'typescript'
+import { loadServerModules } from './server-module-loader.mjs'
 
 const sourceRoot = new URL('../src/stores/listenTogether/', import.meta.url)
 const indexSource = await readFile(new URL('index.ts', sourceRoot), 'utf8')
@@ -298,6 +299,7 @@ async function harness(options = {}) {
     '@/utils/compat/uuid': { randomUuid: () => crypto.randomUUID() },
     '@/modules/playback/playbackQueue': playbackQueue,
     '@/modules/playback/streamTrust': await loadHelper(new URL('../../modules/playback/streamTrust.ts', sourceRoot)),
+    ...loadServerModules(),
     ...helperDependencies,
     timers, storage: { getItem: () => '11111111-1111-4111-8111-111111111111', setItem() {} },
   }
@@ -1066,6 +1068,7 @@ async function sharedNeteaseFallback(h, tracks = [wireTrack(1)]) {
   const sourceCommands = []
   const source = await readFile(new URL('../../modules/playback/playbackSource.ts', sourceRoot), 'utf8')
   const { PlaybackUrlResolver } = await loadSource(source, {
+    ...loadServerModules(),
     '@tauri-apps/api/core': { invoke: async (command, args) => {
       sourceCommands.push({ command, args })
       if (command === 'get_netease_song_url') {

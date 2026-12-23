@@ -2,7 +2,7 @@ import { ref, watch } from 'vue'
 import { usePlayerStore } from '@/stores/player'
 import { extractPalette, type PaletteResult } from '@/utils/paletteExtractor'
 import {
-  normalizeCoverUrlForDisplay,
+  coverImageUrl,
   normalizeProxiedCoverUrl,
   peekCoverImage,
   resolveCoverImage,
@@ -132,7 +132,7 @@ export function useNowPlayingCover() {
       coverLoadError.value = false
 
       const proxiedUrl = normalizeProxiedCoverUrl(rawUrl)
-      const normalizedUrl = proxiedUrl || normalizeCoverUrlForDisplay(rawUrl)
+      const normalizedUrl = coverImageUrl(rawUrl)
       log.info('cover resolve begin:', {
         trackId: player.currentTrack?.id,
         rawSource: coverSourceLabel(rawUrl),
@@ -235,7 +235,7 @@ export function useNowPlayingCover() {
     resetExtractedPalette()
     const expectedTrackId = track.id
     const expectedRawUrl = rawUrl
-    const fallbackUrl = normalizeCoverUrlForDisplay(rawUrl)
+    const fallbackUrl = coverImageUrl(rawUrl)
     const isStale = () => player.currentTrack?.id !== expectedTrackId
       || getTrackCoverUrl(player.currentTrack, 'detail') !== expectedRawUrl
     coverLoadError.value = false

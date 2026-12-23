@@ -190,6 +190,9 @@ pub struct WindowSnapshot {
     /// 释放时平台听歌记录已累计的收听时长，重建后交还上报器
     #[serde(default)]
     play_history_listened_ms: Option<f64>,
+    /// 这次收听开始的时刻（Unix 毫秒），原样交还；暂停的时间不在上面的时长里，不能由它倒推
+    #[serde(default)]
+    play_history_started_at_ms: Option<f64>,
     /// 开启“记住长音频进度”时的当前曲目，直接从托盘退出时在这里更新续播位置
     #[serde(default)]
     long_form_track: Option<Value>,

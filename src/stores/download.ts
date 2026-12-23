@@ -521,6 +521,8 @@ export const useDownloadStore = defineStore('download', () => {
         ? 'bilibili'
         : track.id.startsWith('youtube:')
           ? 'youtube'
+        : track.id.startsWith('subsonic:')
+          ? 'subsonic'
           : 'local'
 
     if (source === 'local') {
@@ -581,7 +583,7 @@ export const useDownloadStore = defineStore('download', () => {
         biliQuality: follow ? settings.biliQuality : settings.downloadBiliQuality,
         youtubeQuality,
         youtubePlaybackSource: settings.youtubePlaybackSource,
-      })
+      }, () => !resolvingCancelled.has(requestToken))
 
       // 解析期间被取消则不再启动后端下载（DL-7）
       if (consumeResolvingCancellation(resolvingCancelled, requestToken)) {

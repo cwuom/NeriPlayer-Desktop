@@ -243,7 +243,7 @@ export const usePlayerStore = defineStore('player', () => {
   } = createQueueNavigation({
     ...core, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
     rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove, savePlayerState,
-    currentRenderedPosition, isCurrentRequest, playbackStartupWatchdog,
+    currentRenderedPosition, renewStreamOnResume, isCurrentRequest, playbackStartupWatchdog,
   })
   const {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,

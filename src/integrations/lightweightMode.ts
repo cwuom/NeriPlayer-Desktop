@@ -34,6 +34,7 @@ export interface LightweightModeSources {
   view: () => ViewState
   /** 平台听歌记录当前这首已累计的收听，没有开启同步时为 null */
   playHistoryListenedMs: () => number | null
+  playHistoryStartedAtMs: () => number | null
   /** 自动同步没到期的延时任务。页面释放后计时器随之消失，交给原生端带到重建的页面 */
   syncDeadlines: () => AutoSyncDeadlines
   /** B 站听歌记录的进度心跳只在页面里发送 */
@@ -87,6 +88,7 @@ function windowSnapshot(sources: LightweightModeSources, msUntilPlayCount: numbe
     msUntilPlayCount,
     statsSettledAtMs: Date.now(),
     playHistoryListenedMs: sources.playHistoryListenedMs(),
+    playHistoryStartedAtMs: sources.playHistoryStartedAtMs(),
     syncDeadlines: sources.syncDeadlines(),
     longFormTrack: useSettingsStore().rememberLongFormProgress ? player.currentTrack : null,
     stagedUpdate: useUpdateStore().stagedForTray(),

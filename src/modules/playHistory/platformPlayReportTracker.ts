@@ -21,6 +21,8 @@ export interface PlatformPlayFinished<T> {
   song: T
   positionMs: number
   listenedMs: number
+  /** 从这次收听开始到现在经过的时间，含暂停；用来推算开始时刻 */
+  sinceStartMs: number
   completed: boolean
 }
 
@@ -45,6 +47,7 @@ export class PlatformPlayReportTracker<T> {
   private playing = false
   private segmentStartMs: number | null = null
   private segmentStartPositionMs: number | null = null
+  private sessionStartMs: number | null = null
   private listenedMs = 0
   private listenedAtLastHeartbeatMs = 0
   private lastPositionMs: number | null = null
@@ -119,9 +122,19 @@ export class PlatformPlayReportTracker<T> {
     return this.listenedMs
   }
 
-  /** 轻量模式重建页面后，补上释放前与释放期间这首歌的收听 */
-  addListened(ms: number): void {
-    if (this.song !== null && ms > 0) this.listenedMs += ms
+  /** 从这次收听开始到现在经过的时间，含暂停；还没开始听时为 0 */
+  sinceStart(): number {
+    return this.sessionStartMs === null ? 0 : this.now() - this.sessionStartMs
+  }
+
+  /**
+   * 轻量模式重建页面后，补上释放前与释放期间这首歌的收听。
+   * `sinceStartMs` 是这次收听开始到现在经过的时间；只知道时长时按中间没有暂停推算
+   */
+  addListened(ms: number, sinceStartMs = 0): void {
+    if (this.song === null || ms <= 0) return
+    this.listenedMs += ms
+    this.sessionStartMs = Math.min((this.sessionStartMs ?? this.now()) - ms, this.now() - sinceStartMs)
   }
 
   // 只有真正听过大半首才算单曲循环，切歌时残留的上一首进度不会被当成播完
@@ -141,10 +154,12 @@ export class PlatformPlayReportTracker<T> {
   private finishSession(completed: boolean, positionMs = this.lastPositionMs): PlatformPlayFinished<T> | null {
     this.collectSegment()
     if (this.song === null || this.listenedMs <= 0) return null
-    return { kind: 'finished', song: this.song, positionMs: positionMs ?? 0, listenedMs: this.listenedMs, completed }
+    const sinceStartMs = Math.max(this.listenedMs, this.sinceStart())
+    return { kind: 'finished', song: this.song, positionMs: positionMs ?? 0, listenedMs: this.listenedMs, sinceStartMs, completed }
   }
 
   private resetSession(): void {
+    this.sessionStartMs = null
     this.listenedMs = 0
     this.listenedAtLastHeartbeatMs = 0
     this.lastPositionMs = null
@@ -155,6 +170,7 @@ export class PlatformPlayReportTracker<T> {
   private startSegment(): void {
     if (this.song === null || !this.playing || this.segmentStartMs !== null) return
     this.segmentStartMs = this.now()
+    this.sessionStartMs ??= this.segmentStartMs
     this.segmentStartPositionMs = this.lastPositionMs
   }
 
@@ -162,8 +178,11 @@ export class PlatformPlayReportTracker<T> {
     const start = this.segmentStartMs
     if (start === null) return
     this.segmentStartMs = null
-    // 一个进度都没收到就没有在播的证据（可能一直卡在缓冲），这段等待不算收听
-    if (this.lastPositionMs === null) return
+    // 一个进度都没收到就没有在播的证据（可能一直卡在缓冲），这段等待不算收听，也不算已经开始
+    if (this.lastPositionMs === null) {
+      if (this.listenedMs === 0) this.sessionStartMs = null
+      return
+    }
     const elapsed = this.now() - start
     // 会话第一段没有起点进度，按从 0 开始估算推进量的上限，首个进度到达前空等的时间同样不算
     const startPosition = this.segmentStartPositionMs ?? 0

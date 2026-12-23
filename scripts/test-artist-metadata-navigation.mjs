@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import * as pinia from 'pinia'
 import ts from 'typescript'
+import { loadServerModules } from './server-module-loader.mjs'
 import * as vue from 'vue'
 
 const source = await readFile(new URL('../src/components/NowPlaying.vue', import.meta.url), 'utf8')
@@ -52,7 +53,7 @@ function loadModule(source, dependencies = {}) {
   return exports
 }
 const videoSkip = loadModule(await readFile(new URL('../src/modules/playback/biliVideoSkip.ts', import.meta.url), 'utf8'))
-const covers = loadModule(await readFile(new URL('../src/utils/trackCover.ts', import.meta.url), 'utf8'))
+const covers = loadModule(await readFile(new URL('../src/utils/trackCover.ts', import.meta.url), 'utf8'), loadServerModules())
 const navigationSource = await readFile(new URL('../src/modules/library/artistTrackNavigation.ts', import.meta.url), 'utf8')
 const artistNavigation = loadModule(await readFile(new URL('../src/modules/library/artistNavigation.ts', import.meta.url), 'utf8'))
 const playbackSource = await readFile(new URL('../src/modules/playback/playbackSource.ts', import.meta.url), 'utf8')
@@ -95,6 +96,7 @@ function artistPage(track, options = {}) {
       '@/modules/playback/biliVideoSkip': videoSkip,
       '@/modules/playback/playbackSource': playbackIdentity,
       '@/utils/trackCover': covers,
+      ...loadServerModules(),
     }),
     player: { currentTrack: track },
     artistLinksLoading: { value: false },

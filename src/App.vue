@@ -17,7 +17,9 @@ import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge } from '@/integrations/tray'
 import { installTrackMoodRecognition } from '@/integrations/trackMood'
 import { useWordAlignmentStore } from '@/stores/neural/wordAlignment'
-import { installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage } from '@/integrations/platformPlayHistory'
+import {
+  installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage, playHistoryStartedAtMs,
+} from '@/integrations/platformPlayHistory'
 import { closeHidesToTray, quitApp } from '@/integrations/closeBehavior'
 import { useLightweightMode } from '@/integrations/lightweightMode'
 import { finishPageReload, savePageReload } from '@/modules/persistence/pageReload'
@@ -102,6 +104,7 @@ autoSyncTimers.restore(trayRestore?.snapshot.syncDeadlines)
 const lightweightMode = useLightweightMode({
   view: () => ({ route: route.fullPath, nowPlaying: isNowPlayingOpen.value }),
   playHistoryListenedMs,
+  playHistoryStartedAtMs,
   syncDeadlines: () => autoSyncTimers.deadlines(),
   playHistoryNeedsPage,
 })
@@ -509,6 +512,7 @@ onMounted(async () => {
   finishPageReload()
   uninstallPlayHistorySync = installPlatformPlayHistorySync(
     trayPlayHistoryResumeMs(trayRestore, player.loadedPlaybackTrackKey),
+    trayRestore?.snapshot.playHistoryStartedAtMs,
   )
   uninstallTrackMood = installTrackMoodRecognition()
   // 自己跟着当前歌词和播放状态走，没有界面显示歌词时什么都不做

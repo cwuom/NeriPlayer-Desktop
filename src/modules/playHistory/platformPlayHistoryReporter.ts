@@ -11,6 +11,7 @@ import type { TrackInfo } from '@/types/track'
 import { biliSubtitleTarget } from '@/modules/lyrics/biliSubtitle'
 import { resolveCommentTarget } from '@/modules/playback/commentTarget'
 import { resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
+import { isServerTrack } from '@/modules/server/serverSong'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { summarizeLogError } from '@/utils/logSanitizer'
@@ -18,15 +19,12 @@ import { PlatformPlayReportTracker, type PlatformPlayReportEvent } from './platf
 
 const log = createLogger('playHistorySync')
 
-const NETEASE_SCROBBLE_MIN_LISTEN_MS = 30_000
+const SCROBBLE_MIN_LISTEN_MS = 30_000
 const BILI_TARGET_CACHE_SIZE = 32
 const REPORT_QUEUE_CAPACITY = 64
-const PLATFORMS = ['netease', 'bili'] as const
+const PLATFORMS = ['netease', 'bili', 'server'] as const
 
-export interface PlayHistorySyncFlags {
-  netease: boolean
-  bili: boolean
-}
+export type PlayHistorySyncFlags = Record<PlayHistoryPlatform, boolean>
 
 /** 观看历史按 aid + cid 记到具体分 P 上；有 bvid 时优先用 bvid */
 export interface BiliPlayHistoryTarget {
@@ -51,16 +49,22 @@ export interface PlatformPlayHistoryPort {
   scrobbleNetease(request: NeteaseScrobbleRequest, session: number): Promise<unknown>
   resolveBiliTarget(track: TrackInfo): Promise<BiliPlayHistoryTarget | null>
   reportBiliProgress(target: BiliPlayHistoryTarget, playedSec: number, session: number): Promise<unknown>
+  /** 记到歌曲所属的那台服务器上；曲目 ID 自带配置编号，不会记到别的账号 */
+  scrobbleServer(trackId: string, startedAtMs: number): Promise<unknown>
 }
 
-export type PlayHistoryPlatform = 'netease' | 'bili'
+export type PlayHistoryPlatform = typeof PLATFORMS[number]
 type Platform = PlayHistoryPlatform
 type ReportEvent = PlatformPlayReportEvent<TrackInfo>
 
-export type PlatformPlayHistoryTarget = { platform: 'netease'; songId: number } | { platform: 'bili' }
+export type PlatformPlayHistoryTarget =
+  | { platform: 'netease'; songId: number }
+  | { platform: 'bili' }
+  | { platform: 'server'; trackId: string }
 
 /** 复用评论来源的平台判定：网易云歌曲即使音频回退到其他来源，也只记到网易云这首歌上 */
 export function platformPlayHistoryTarget(track: TrackInfo): PlatformPlayHistoryTarget | null {
+  if (isServerTrack(track)) return { platform: 'server', trackId: track.id }
   const source = resolveCommentTarget(track)
   if (source?.platform === 'netease') {
     const songId = Number(source.target)
@@ -70,12 +74,12 @@ export function platformPlayHistoryTarget(track: TrackInfo): PlatformPlayHistory
 }
 
 /**
- * 网易云只认一次像样的收听：至少听 30 秒；短歌播完且听过一半也算，
+ * 网易云和自建服务器只认一次像样的收听：至少听 30 秒；短歌播完且听过一半也算，
  * 来回切歌产生的几秒试听不上报，避免污染听歌排行
  */
-export function shouldScrobbleNetease(event: ReportEvent): boolean {
+export function shouldScrobble(event: ReportEvent): event is Extract<ReportEvent, { kind: 'finished' }> {
   if (event.kind !== 'finished') return false
-  if (event.listenedMs >= NETEASE_SCROBBLE_MIN_LISTEN_MS) return true
+  if (event.listenedMs >= SCROBBLE_MIN_LISTEN_MS) return true
   const durationMs = event.song.durationMs
   return event.completed && durationMs > 0 && event.listenedMs * 2 >= durationMs
 }
@@ -155,8 +159,12 @@ class Lane {
     return this.song && (platformPlayHistoryTarget(this.song)?.platform ?? null)
   }
 
-  resume(listenedMs: number): void {
-    this.tracker.addListened(listenedMs)
+  sinceStartMs(): number {
+    return this.tracker.sinceStart()
+  }
+
+  resume(listenedMs: number, sinceStartMs: number): void {
+    this.tracker.addListened(listenedMs, sinceStartMs)
   }
 }
 
@@ -164,6 +172,8 @@ export interface PlatformPlayHistoryReporterOptions {
   port: PlatformPlayHistoryPort
   songKey: (track: TrackInfo) => string
   newTracker?: () => PlatformPlayReportTracker<TrackInfo>
+  /** 系统时间，服务器按它记录收听的开始时刻 */
+  now?: () => number
 }
 
 type SessionId = Promise<number | null>
@@ -178,12 +188,13 @@ interface ReportJob {
 }
 
 const NO_SESSION: SessionId = Promise.resolve(null)
+const ALL_OFF: PlayHistorySyncFlags = { netease: false, bili: false, server: false }
 
 export class PlatformPlayHistoryReporter {
-  private flags: PlayHistorySyncFlags = { netease: false, bili: false }
+  private flags: PlayHistorySyncFlags = { ...ALL_OFF }
   private readonly lanes: Record<Platform, Lane>
-  private readonly generations: Record<Platform, number> = { netease: 0, bili: 0 }
-  private readonly sessions: Record<Platform, SessionId | null> = { netease: null, bili: null }
+  private readonly generations: Record<Platform, number> = { netease: 0, bili: 0, server: 0 }
+  private readonly sessions: Record<Platform, SessionId | null> = { netease: null, bili: null, server: null }
   private queue: ReportJob[] = []
   private draining = false
   private drained: Promise<void> = Promise.resolve()
@@ -193,13 +204,15 @@ export class PlatformPlayHistoryReporter {
   private readonly port: PlatformPlayHistoryPort
   private readonly songKey: (track: TrackInfo) => string
   private readonly newTracker: () => PlatformPlayReportTracker<TrackInfo>
+  private readonly now: () => number
 
   constructor(options: PlatformPlayHistoryReporterOptions) {
+    this.now = options.now ?? Date.now
     this.port = options.port
     this.songKey = options.songKey
     this.newTracker = options.newTracker
       ?? (() => new PlatformPlayReportTracker<TrackInfo>({ songKey: this.songKey, durationMs: track => track.durationMs || 0 }))
-    this.lanes = { netease: this.newLane(), bili: this.newLane() }
+    this.lanes = { netease: this.newLane(), bili: this.newLane(), server: this.newLane() }
   }
 
   /**
@@ -223,9 +236,11 @@ export class PlatformPlayHistoryReporter {
     if (this.closed) return
     const netease = this.flags.netease ? this.lanes.netease.feed(song, playing, positionMs) : []
     const bili = this.flags.bili ? this.lanes.bili.feed(song, playing, positionMs) : []
-    // 每条计时线只处理自己平台的歌曲，两个平台都开启时同一首歌不会重复上报
+    const server = this.flags.server ? this.lanes.server.feed(song, playing, positionMs) : []
+    // 每条计时线只处理自己平台的歌曲，几个平台都开启时同一首歌不会重复上报
     netease.forEach(event => this.dispatchNetease(event))
     bili.forEach(event => this.dispatchBili(event))
+    server.forEach(event => this.dispatchServer(event))
   }
 
   /**
@@ -237,10 +252,16 @@ export class PlatformPlayHistoryReporter {
     return platform ? this.lanes[platform].listenedMs() : null
   }
 
-  /** 页面重建后接回当前这首在释放前和释放期间的收听，曲终时照常判断是否上报 */
-  resumeListening(listenedMs: number): void {
+  /** 当前这首开始收听的时刻（Unix 毫秒），与 listenedMs 一起暂存：中途暂停过就不能由时长倒推 */
+  startedAtMs(): number | null {
     const platform = this.reportingPlatform()
-    if (platform) this.lanes[platform].resume(listenedMs)
+    return platform ? this.now() - this.lanes[platform].sinceStartMs() : null
+  }
+
+  /** 页面重建后接回当前这首在释放前和释放期间的收听，曲终时照常判断是否上报 */
+  resumeListening(listenedMs: number, startedAtMs?: number | null): void {
+    const platform = this.reportingPlatform()
+    if (platform) this.lanes[platform].resume(listenedMs, startedAtMs ? this.now() - startedAtMs : 0)
   }
 
   private reportingPlatform(): Platform | null {
@@ -250,7 +271,7 @@ export class PlatformPlayHistoryReporter {
 
   /** 开关全部关闭时调用：正在等待的请求和排队中的请求都直接放弃（对齐 Android 取消消费者协程） */
   close(): void {
-    this.updateFlags({ netease: false, bili: false })
+    this.updateFlags(ALL_OFF)
     this.closed = true
     this.queue = []
   }
@@ -297,16 +318,27 @@ export class PlatformPlayHistoryReporter {
 
   private dispatchNetease(event: ReportEvent): void {
     const target = platformPlayHistoryTarget(event.song)
-    if (target?.platform !== 'netease' || !shouldScrobbleNetease(event)) return
+    if (target?.platform !== 'netease' || !shouldScrobble(event)) return
     const request: NeteaseScrobbleRequest = {
       songId: target.songId,
       listenedSec: Math.floor(event.listenedMs / 1000),
       durationSec: Math.floor(Math.max(0, event.song.durationMs || 0) / 1000),
-      completed: event.kind === 'finished' && event.completed,
+      completed: event.completed,
     }
     this.report('netease', async (isCurrent, session) => {
       const id = await this.openSession(session, isCurrent)
       if (id !== null) await this.port.scrobbleNetease(request, id)
+    })
+  }
+
+  private dispatchServer(event: ReportEvent): void {
+    const target = platformPlayHistoryTarget(event.song)
+    if (target?.platform !== 'server' || !shouldScrobble(event)) return
+    // 服务器的播放记录按开始时间排，报上去的是开始收听的时刻，不是现在
+    const startedAtMs = Math.round(this.now() - event.sinceStartMs)
+    this.report('server', async (isCurrent, session) => {
+      const id = await this.openSession(session, isCurrent)
+      if (id !== null) await this.port.scrobbleServer(target.trackId, startedAtMs)
     })
   }
 
@@ -375,7 +407,7 @@ export interface PlayHistorySyncSources {
 }
 
 /**
- * 以观察者身份订阅播放状态；两个开关都关闭时不跟踪播放状态，也不产生任何请求。
+ * 以观察者身份订阅播放状态；开关全部关闭时不跟踪播放状态，也不产生任何请求。
  * 返回值停止订阅并放弃还没发出的上报
  */
 export function watchPlatformPlayHistory(
@@ -406,14 +438,15 @@ export function watchPlatformPlayHistory(
     reporter?.onPlayerState(state.track, state.playing, positionMs)
   })
   const stopFlags = watch(
-    () => [sources.flags().netease, sources.flags().bili] as const,
-    ([netease, bili]) => {
-      if (!netease && !bili) {
+    () => PLATFORMS.map(platform => sources.flags()[platform]),
+    () => {
+      const flags = sources.flags()
+      if (!PLATFORMS.some(platform => flags[platform])) {
         stopActive()
         return
       }
       reporter ??= createReporter()
-      reporter.updateFlags({ netease, bili })
+      reporter.updateFlags(flags)
       // 刚开启的平台立即拿到当前播放状态，与 Android 切换开关后重新订阅一致
       feed()
       stopPlayer ??= watch(() => {

@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   toasts: [] as Array<{ text: string; type: string; options?: unknown }>,
   resolve: null as null | ((track: TrackInfo, settings: Record<string, unknown>) => Promise<Partial<ResolvedPlaybackSource>>),
+  isWanted: null as null | (() => boolean),
   settings: null as SettingsStub | null,
   removedFiles: [] as Array<[string, string | undefined]>,
   releasedFiles: [] as string[],
@@ -80,7 +81,10 @@ vi.mock('@/stores/player', () => ({
   }),
 }))
 vi.mock('@/modules/playback/playbackSource', () => ({
-  resolveDownloadSource: (track: TrackInfo, settings: Record<string, unknown>) => mocks.resolve!(track, settings),
+  resolveDownloadSource: (track: TrackInfo, settings: Record<string, unknown>, isWanted: () => boolean) => {
+    mocks.isWanted = isWanted
+    return mocks.resolve!(track, settings)
+  },
 }))
 
 const PENDING_KEY = 'neri:pending-downloads'
@@ -188,6 +192,13 @@ describe('download store', () => {
         downloadDir: '/dl', nameTemplate: '%title%', replaceExisting: false,
       })
       expect(status(store, 'netease:1')).toBe('resolving')
+    })
+
+    it('hands a server song over under its own source even when the track does not say so', async () => {
+      const store = useDownloadStore()
+      await store.downloadTrack(track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD'))
+      await flushPromises()
+      expect(router.callsOf('download_track')[0].args).toMatchObject({ source: 'subsonic', trackId: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD' })
     })
 
     it('uses the dedicated download quality when not following playback', async () => {
@@ -390,7 +401,9 @@ describe('download store', () => {
       await store.downloadTrack(track('netease:1'))
       await flushPromises()
 
+      expect(mocks.isWanted!()).toBe(true)
       expect(await store.cancelDownload('netease:1')).toBe(true)
+      expect(mocks.isWanted!()).toBe(false)
       resolving.resolve({ url: 'https://cdn/1' })
       await flushPromises()
 

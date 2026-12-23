@@ -15,9 +15,9 @@ const empty = { source: null, lines: [] }
 
 const biliTrack = { id: 'bilibili:BV1', title: '【洛天依】《歌名》原创PV', artist: 'UP', durationMs: 200_000 }
 
-const LYRIC_COMMANDS = new Set(['fetch_lyrics', 'fetch_word_timed_lyrics', 'fetch_qq_song_lyrics'])
+const LYRIC_COMMANDS = new Set(['fetch_lyrics', 'fetch_word_timed_lyrics', 'fetch_qq_song_lyrics', 'fetch_subsonic_lyrics'])
 
-// 其它模块（如日志转发）也会调用 invoke，这里只模拟并断言两条取词命令
+// 其它模块（如日志转发）也会调用 invoke，这里只模拟并断言取词命令
 function respond(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
   invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (!LYRIC_COMMANDS.has(command)) return undefined
@@ -105,6 +105,18 @@ describe('fetchAutomaticLyrics', () => {
     respond({ fetch_lyrics: () => lineLevel })
     await fetchAutomaticLyrics({ ...biliTrack, id: 'bilibili:BV-unpublished' }, 'bilibili', false)
     expect(autoSearchTitleOf('bilibili:BV-unpublished')).toBeNull()
+  })
+
+  it('asks the music server for its own lyrics and leaves matching to the backend', async () => {
+    respond({ fetch_subsonic_lyrics: () => ({ ...lineLevel, source: 'subsonic' }) })
+    const track = { id: 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', title: '《歌名》', artist: 'A', durationMs: 1234.6 }
+
+    const result = await fetchAutomaticLyrics(track, 'subsonic', true)
+
+    expect(result).toMatchObject({ source: 'subsonic', searchTitle: null })
+    expect(lyricCalls()).toEqual([['fetch_subsonic_lyrics', {
+      trackId: track.id, title: '《歌名》', artist: 'A', album: null, durationMs: 1235, preferWordTimed: true,
+    }]])
   })
 
   it('keeps the platform title for tracks fetched by NetEase id', async () => {

@@ -39,6 +39,7 @@ import LibraryTabOrderSetting from '@/components/library/LibraryTabOrderSetting.
 import HomeLayoutSetting from '@/components/settings/appearance/HomeLayoutSetting.vue'
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
 import PlayHistorySyncSettings from '@/components/settings/accounts/PlayHistorySyncSettings.vue'
+import ServerAccountSettings from '@/components/settings/accounts/ServerAccountSettings.vue'
 import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
@@ -68,6 +69,7 @@ import { appIconUrl } from '@/modules/settings/appIcon'
 import { uiScaleSupported, uiScaleError, uiScaleMax } from '@/modules/settings/uiScale'
 import { normalizeInsightSource } from '@/modules/insight/musicMood'
 import { applyNetworkEndpoints } from '@/modules/settings/networkRoute'
+import { persistUserData } from '@/modules/persistence/userData'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 
 const { t, locale } = useI18n()
@@ -113,7 +115,8 @@ const settingsIpc: SettingsIpc = {
   getDefaultDownloadDir: () => invoke<string>('get_default_download_dir'),
   setDownloadDir: path => invoke<string>('set_download_dir', { path }),
   getStorageUsage: dir => invoke('get_storage_usage', { downloadDir: dir }),
-  clearStorageCache: (options, dir) => invoke('clear_storage_cache', { options, downloadDir: dir }),
+  // 与缓存写入同一个队列：清理之前已经排队的写入先落库，不会在清理之后又冒出来
+  clearStorageCache: (options, dir) => persistUserData('clear_storage_cache', { options, downloadDir: dir }),
   probePlatformConnectivity: platform => invoke<boolean>('probe_platform_connectivity', { platform }),
   importBackgroundImage: source => invoke<string>('import_background_image', { source }),
   clearBackgroundImages: () => invoke('clear_background_images'),
@@ -1010,6 +1013,7 @@ for (const dialog of [
                 @click="cookieLoginPlatform = account.key; showCookieLogin = true"
               >{{ t('settings.cookie_login') }}</button>
             </div>
+            <ServerAccountSettings />
             <PlayHistorySyncSettings />
           </div>
 

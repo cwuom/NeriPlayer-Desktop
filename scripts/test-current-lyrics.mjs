@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 import { subtitle } from './bili-subtitle-test-loader.mjs'
+import { loadServerModules } from './server-module-loader.mjs'
 
 async function loadModule(path, dependencies) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
@@ -157,6 +158,7 @@ const { useCurrentLyricsStore } = await loadModule('../src/stores/currentLyrics.
     lyricSourceOf: track => sources.get(track.id) ?? null,
     rememberLyricSource: (track, source) => { if (source) sources.set(track.id, source); else sources.delete(track.id) },
   },
+  ...loadServerModules(),
   '@/modules/playback/playbackSource': { getPlaybackSourceKind: track => track.id.split(':')[0] },
   '@/modules/playback/playbackRequest': {
     playbackSessionTrackKey: (has, playlistKey, id) => (has && id ? playlistKey || id : 'empty'),

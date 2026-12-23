@@ -3,6 +3,9 @@ use crate::state::AppState;
 use futures_util::StreamExt;
 use neri_common::error::{AppError, AppResult};
 use neri_library::lyrics::manager::LyricsManager;
+use neri_library::lyrics::parser::LyricLine;
+use neri_model::ServerSongRef;
+use neri_platform::api::subsonic::resource;
 use neri_platform::api::transport::FallbackHttp;
 use neri_platform::api::youtube::client::YtStreamType;
 use serde::{Deserialize, Serialize};
@@ -13,6 +16,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
+mod extension;
 pub(crate) mod handover;
 mod parallel_range;
 mod publish;
@@ -22,6 +26,7 @@ mod resume;
 mod sidecars;
 mod validation;
 
+use extension::{audio_extension, ext_from_content_type};
 use sidecars::{has_ambiguous_legacy_sidecar, remove_download_artifacts_strict};
 use validation::{sweep_stale_download_markers, validate_manifest_files};
 
@@ -321,88 +326,6 @@ fn collapse_empty_name_separators(s: &str) -> String {
         .trim()
         .to_string()
 }
-/// 按文件头认出下载下来的音频容器，返回对应扩展名；认不出返回 None
-///
-/// CDN 的 Content-Type 不可靠：网易云把 FLAC 标成 audio/mpeg，按它命名会把 FLAC 存成 .mp3。
-fn downloaded_audio_extension(path: &std::path::Path) -> Option<&'static str> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut head = [0u8; 64];
-    let read = file.read(&mut head).ok()?;
-    let mut head = &head[..read];
-    let mut skipped = [0u8; 64];
-    // ID3v2 标签后面才是真正的音频：MP3 常见，FLAC 前面偶尔也带
-    if head.len() >= 10 && &head[..3] == b"ID3" {
-        let size = head[6..10]
-            .iter()
-            .fold(0u64, |size, byte| (size << 7) | u64::from(byte & 0x7f));
-        let footer = if head[5] & 0x10 != 0 { 10 } else { 0 };
-        file.seek(SeekFrom::Start(10 + size + footer)).ok()?;
-        let read = file.read(&mut skipped).ok()?;
-        head = &skipped[..read];
-        if head.len() >= 4 && &head[..4] == b"fLaC" {
-            return Some("flac");
-        }
-        // HLS 抽出的 AAC 前面也带 ID3（时间戳）；ADTS 同步字也满足 MP3 的掩码，要先判
-        if head.len() >= 2 && head[0] == 0xff && head[1] & 0xf6 == 0xf0 {
-            return Some("aac");
-        }
-        return (head.len() >= 2 && head[0] == 0xff && head[1] & 0xe0 == 0xe0).then_some("mp3");
-    }
-    let starts = |magic: &[u8]| head.len() >= magic.len() && &head[..magic.len()] == magic;
-    let at = |offset: usize, magic: &[u8]| {
-        head.len() >= offset + magic.len() && &head[offset..offset + magic.len()] == magic
-    };
-    if starts(b"fLaC") {
-        Some("flac")
-    } else if at(4, b"ftyp") {
-        Some("m4a")
-    } else if starts(b"OggS") {
-        Some(if head.windows(8).any(|window| window == b"OpusHead") {
-            "opus"
-        } else {
-            "ogg"
-        })
-    } else if starts(b"RIFF") && at(8, b"WAVE") {
-        Some("wav")
-    } else if starts(b"FORM") && (at(8, b"AIFF") || at(8, b"AIFC")) {
-        Some("aiff")
-    } else if starts(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        Some("webm")
-    } else if starts(b"MAC ") {
-        Some("ape")
-    } else if starts(b"wvpk") {
-        Some("wv")
-    } else if starts(b"DSD ") {
-        Some("dsf")
-    } else if starts(b"FRM8") {
-        Some("dff")
-    } else if head.len() >= 2 && head[0] == 0xff && head[1] & 0xf6 == 0xf0 {
-        // ADTS（AAC）：12 位同步字、layer 固定为 0
-        Some("aac")
-    } else if head.len() >= 2 && head[0] == 0xff && head[1] & 0xe0 == 0xe0 {
-        Some("mp3")
-    } else {
-        None
-    }
-}
-
-fn ext_from_content_type(content_type: &str) -> &str {
-    if content_type.contains("mp4") || content_type.contains("m4a") || content_type.contains("aac")
-    {
-        "m4a"
-    } else if content_type.contains("ogg") || content_type.contains("opus") {
-        "ogg"
-    } else if content_type.contains("webm") {
-        "webm"
-    } else if content_type.contains("flac") {
-        "flac"
-    } else if content_type.contains("wav") {
-        "wav"
-    } else {
-        "mp3"
-    }
-}
 
 fn extract_netease_id(track_id: &str) -> Option<u64> {
     track_id
@@ -459,7 +382,18 @@ async fn fetch_original_download_lyrics(
     }
 }
 
+/// 自建服务器上的歌可以没有封面：没取到就不要求嵌入，原文件自带的封面保持不变
+fn embeddable_metadata(metadata: &metadata::DownloadMetadata) -> metadata::DownloadMetadata {
+    let mut embeddable = metadata.clone();
+    let from_server = |url: &str| resource::is_server_resource(url);
+    if metadata.cover_path.is_none() && metadata.cover_url.as_deref().is_some_and(from_server) {
+        embeddable.cover_url = None;
+    }
+    embeddable
+}
+
 async fn write_download_sidecars(
+    app: &AppHandle,
     client: &reqwest::Client,
     file_path: &std::path::Path,
     track: &DownloadedTrack,
@@ -483,9 +417,10 @@ async fn write_download_sidecars(
             .as_deref()
             .filter(|url| !url.trim().is_empty())
         {
-            Some(url) => match artwork::fetch_cover(client, url).await {
+            Some(url) => match artwork::fetch_cover(&cover_client(app, client, url), url).await {
                 Ok(cover) => Ok(Some(cover)),
-                Err(error) if !require_cover => {
+                // 自建服务器上的歌本来就可能没有封面，给的也可能是空的或坏的，不能因此丢掉已经下好的音频
+                Err(error) if !require_cover || resource::is_server_resource(url) => {
                     log::warn!(target: "download", "optional download cover failed: {error}");
                     Ok(None)
                 }
@@ -503,6 +438,8 @@ async fn write_download_sidecars(
         let original_bundle = fetch_original_download_lyrics(client, track).await;
         let lyrics = if let Some((original, _, _)) = &original_bundle {
             neri_library::lyrics::parser::parse_auto(original)
+        } else if ServerSongRef::from_track_id(&track.id).is_some() {
+            server_download_lyrics(app, track).await
         } else {
             tokio::time::timeout(
                 Duration::from_secs(60),
@@ -562,6 +499,37 @@ async fn write_download_sidecars(
         metadata.cover_path = Some(cover_path.to_string_lossy().to_string());
     }
     Ok(())
+}
+
+/// 自建服务器的封面要用它自己的通路取，不管音频来自哪里
+fn cover_client(app: &AppHandle, media: &reqwest::Client, url: &str) -> reqwest::Client {
+    if resource::is_server_resource(url) {
+        super::player_cmd::media_client(&app.state::<AppState>(), url)
+    } else {
+        media.clone()
+    }
+}
+
+async fn server_download_lyrics(app: &AppHandle, track: &DownloadedTrack) -> Vec<LyricLine> {
+    let state = app.state::<AppState>();
+    let query = super::subsonic_cmd::LyricsQuery {
+        track_id: &track.id,
+        title: &track.title,
+        artist: &track.artist,
+        album: &track.album,
+        duration_ms: track.duration_ms,
+        prefer_word_timed: true,
+    };
+    let fetched = tokio::time::timeout(
+        Duration::from_secs(60),
+        super::subsonic_cmd::server_lyrics(&state, query),
+    )
+    .await;
+    fetched
+        .ok()
+        .and_then(Result::ok)
+        .map(|fetched| fetched.lines)
+        .unwrap_or_default()
 }
 
 /// 获取下载目录，不存在则创建
@@ -653,8 +621,12 @@ fn download_semaphore() -> &'static tokio::sync::Semaphore {
     SEM.get_or_init(|| tokio::sync::Semaphore::new(8))
 }
 
+/// 服务器限流时愿意原地等的最长时间
+const MAX_REQUESTED_WAIT: Duration = Duration::from_secs(60);
+
 fn should_retry_plain_download(error: &AppError) -> bool {
     match error {
+        error if resource::is_transient_failure(error) => true,
         AppError::Api(message) => message
             .strip_prefix("HTTP ")
             .and_then(|status| status.split_ascii_whitespace().next())
@@ -684,9 +656,15 @@ where
         match recovery::cancellable(cancel, download(source.clone())).await {
             Ok(result) => return Ok(result),
             Err(error) if attempt < 2 && should_retry_plain_download(&error) => {
-                log::warn!(target: "download", "transient download failure, retry {}: {}", attempt + 1, error);
+                let requested = resource::requested_wait(&error).unwrap_or_default();
+                // 等待期间占着一个下载名额，要等太久就先报失败，由用户决定什么时候再下
+                if requested > MAX_REQUESTED_WAIT {
+                    return Err(error);
+                }
+                let wait = delay_unit.saturating_mul(1 << attempt).max(requested);
+                log::warn!(target: "download", "transient download failure, retry {} in {wait:?}: {}", attempt + 1, error);
                 recovery::cancellable(cancel, async {
-                    tokio::time::sleep(delay_unit.saturating_mul(1 << attempt)).await;
+                    tokio::time::sleep(wait).await;
                     Ok(())
                 })
                 .await?;
@@ -1027,6 +1005,9 @@ async fn perform_download(
     } else {
         ext_from_content_type(&content_type)
     };
+    // 音源刚解析过，这时读还在缓存里；等下载完再问，服务器可能已经断开
+    let registered_suffix =
+        super::subsonic_cmd::registered_suffix(&app.state::<AppState>(), &track_id).await;
 
     // 构造文件名：使用模板
     let base_name = render_download_filename(
@@ -1244,11 +1225,11 @@ async fn perform_download(
     };
     let validation_path = part_path.clone();
     let validation_cancel = cancel_flag.clone();
-    let source_length = if stream_type == YtStreamType::Direct {
-        expected_content_length
-    } else {
-        None
-    };
+    // 自建服务器给的是曲库登记的大小，文件改过而曲库还没重新扫描时是旧的；响应自己报了长度就以响应为准
+    let registered_length_only = ServerSongRef::from_track_id(&track_id).is_some();
+    let source_length = expected_content_length.filter(|_| {
+        stream_type == YtStreamType::Direct && !(registered_length_only && total_bytes.is_some())
+    });
     let validation = tokio::task::spawn_blocking(move || {
         validate_download_audio(
             &validation_path,
@@ -1278,7 +1259,7 @@ async fn perform_download(
     let detected_ext = if stream_type == YtStreamType::Hls {
         neri_playback::hls::detect_hls_audio_extension(&part_path).map(Some)
     } else {
-        Ok(downloaded_audio_extension(&part_path))
+        Ok(audio_extension(&part_path, registered_suffix.as_deref()))
     };
     let final_target = detected_ext.and_then(|actual_ext| match actual_ext {
         Some(actual_ext) if actual_ext != ext => {
@@ -1354,6 +1335,7 @@ async fn perform_download(
     let mut metadata = metadata::DownloadMetadata::for_track(&track);
     let settings = crate::settings::store::load_settings(&app)?.settings;
     if let Err(e) = write_download_sidecars(
+        &app,
         &client,
         &file_path,
         &track,
@@ -1373,27 +1355,36 @@ async fn perform_download(
     }
 
     metadata.metadata_embedding_state = Some(
-        if settings.download_auto_fill_metadata {
+        if !settings.download_auto_fill_metadata {
+            "USER_DISABLED"
+        } else {
             let audio = file_path.clone();
-            let tag_metadata = metadata.clone();
+            let tag_metadata = embeddable_metadata(&metadata);
             let standardized = settings.download_embed_lyrics;
+            let cancelled = cancel_flag.clone();
             let prepared = tokio::task::spawn_blocking(move || {
-                metadata::prepare_audio_tags(&audio, &tag_metadata, standardized)
+                if !metadata::supports_audio_tags(&audio) {
+                    return Ok(None);
+                }
+                stop_if_cancelled(&cancelled)?;
+                metadata::prepare_audio_tags(&audio, &tag_metadata, standardized).map(Some)
             })
             .await
             .map_err(|error| AppError::Metadata(error.to_string()))??;
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err(AppError::Other("Download cancelled".into()));
             }
-            let (audio, cancelled) = (file_path.clone(), cancel_flag.clone());
-            tokio::task::spawn_blocking(move || {
-                metadata::replace_audio(prepared, &audio, || stop_if_cancelled(&cancelled))
-            })
-            .await
-            .map_err(|error| AppError::Metadata(error.to_string()))??;
-            "EMBEDDED_VERIFIED"
-        } else {
-            "USER_DISABLED"
+            if let Some(prepared) = prepared {
+                let (audio, cancelled) = (file_path.clone(), cancel_flag.clone());
+                tokio::task::spawn_blocking(move || {
+                    metadata::replace_audio(prepared, &audio, || stop_if_cancelled(&cancelled))
+                })
+                .await
+                .map_err(|error| AppError::Metadata(error.to_string()))??;
+                "EMBEDDED_VERIFIED"
+            } else {
+                "UNSUPPORTED_CONTAINER"
+            }
         }
         .into(),
     );
@@ -1819,6 +1810,62 @@ mod tests {
         assert_eq!(attempts.load(Ordering::Relaxed), 1);
     }
 
+    #[tokio::test]
+    async fn rate_limited_downloads_wait_as_long_as_the_server_asks_unless_it_is_too_long() {
+        let source = recovery::Source {
+            url: "fixture:rate-limit".into(),
+            stream_type: YtStreamType::Direct,
+            content_length: None,
+            content_md5: None,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        for (requested_ms, attempts, waited_ms) in [(60, 3, 120), (3_600_000, 1, 0)] {
+            let made = std::sync::atomic::AtomicUsize::new(0);
+            let started = Instant::now();
+            let result: AppResult<()> =
+                retry_plain_download(source.clone(), &cancel, Duration::ZERO, |_| async {
+                    made.fetch_add(1, Ordering::Relaxed);
+                    Err(AppError::Api(format!(
+                        "subsonic:rate_limit retry_after_ms={requested_ms}"
+                    )))
+                })
+                .await;
+            assert!(result.is_err());
+            assert_eq!(made.load(Ordering::Relaxed), attempts);
+            assert!(started.elapsed() >= Duration::from_millis(waited_ms));
+            assert!(started.elapsed() < Duration::from_secs(30));
+        }
+    }
+
+    /// 回归：服务器没有这张封面时，已经下好的原文件曾因为“封面尚未获取”被整个删掉
+    #[test]
+    fn a_missing_server_cover_does_not_block_tagging_the_downloaded_file() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = root.path().join("Song.flac");
+        let flac: &[u8] = include_bytes!(
+            "../../../crates/neri-playback/src/fixtures/ffmpeg/flac-s16-stereo-0.5s.flac"
+        );
+        std::fs::write(&audio, flac).unwrap();
+        let with_cover = |url: &str| metadata::DownloadMetadata {
+            stable_key: Some("1|subsonic|".into()),
+            name: Some("Song".into()),
+            cover_url: Some(url.into()),
+            ..Default::default()
+        };
+        let server = with_cover(&format!(
+            "https://nas.test/rest/getCoverArt.view?id=al-1&size=600#neri-cover=v1:{}",
+            "0".repeat(64)
+        ));
+        assert!(metadata::prepare_audio_tags(&audio, &server, false).is_err());
+        assert!(metadata::prepare_audio_tags(&audio, &embeddable_metadata(&server), false).is_ok());
+
+        // 其它平台的封面照旧必须取到
+        let platform = with_cover("https://cdn.test/cover.jpg");
+        assert!(
+            metadata::prepare_audio_tags(&audio, &embeddable_metadata(&platform), false).is_err()
+        );
+    }
+
     #[test]
     fn android_artifact_cleanup_removes_only_this_download_and_cross_container_names_are_unique() {
         let root = tempfile::tempdir().unwrap();
@@ -2074,67 +2121,6 @@ mod tests {
         assert!(!staged.exists());
         assert_eq!(std::fs::read(&existing).unwrap(), b"old");
         assert_eq!(std::fs::read(&lyrics).unwrap(), b"mine");
-    }
-
-    /// 回归：网易云把 FLAC 标成 audio/mpeg，按 Content-Type 命名会把 FLAC 存成 .mp3
-    #[test]
-    fn downloads_are_named_by_their_content_not_the_content_type() {
-        let root = tempfile::tempdir().unwrap();
-        let flac: &[u8] = include_bytes!(
-            "../../../crates/neri-playback/src/fixtures/ffmpeg/flac-s16-stereo-0.5s.flac"
-        );
-        let mut tagged_flac = b"ID3\x04\x00\x00\x00\x00\x00\x0a".to_vec();
-        tagged_flac.extend([0u8; 10]);
-        tagged_flac.extend_from_slice(flac);
-        let adts: &[u8] =
-            include_bytes!("../../../crates/neri-playback/src/fixtures/hls-silence.aac");
-        let mut tagged_adts = b"ID3\x04\x00\x00\x00\x00\x00\x0a".to_vec();
-        tagged_adts.extend([0u8; 10]);
-        tagged_adts.extend_from_slice(adts);
-        let mut ogg_opus = b"OggS\x00\x02".to_vec();
-        ogg_opus.extend([0u8; 22]);
-        ogg_opus.extend_from_slice(b"OpusHead\x01\x02");
-        let cases: [(&str, &[u8], Option<&str>); 10] = [
-            ("flac", flac, Some("flac")),
-            ("id3-flac", &tagged_flac, Some("flac")),
-            ("id3-adts", &tagged_adts, Some("aac")),
-            (
-                "mp3",
-                include_bytes!(
-                    "../../../crates/neri-playback/src/fixtures/ffmpeg/mp3-stereo-1s.mp3"
-                ),
-                Some("mp3"),
-            ),
-            (
-                "m4a",
-                include_bytes!(
-                    "../../../crates/neri-playback/src/fixtures/ffmpeg/aac-stereo-1s.m4a"
-                ),
-                Some("m4a"),
-            ),
-            (
-                "webm",
-                include_bytes!(
-                    "../../../crates/neri-playback/src/fixtures/ffmpeg/opus-stereo-1s.webm"
-                ),
-                Some("webm"),
-            ),
-            (
-                "wav",
-                include_bytes!(
-                    "../../../crates/neri-playback/src/fixtures/ffmpeg/pcm-s16-stereo-0.5s.wav"
-                ),
-                Some("wav"),
-            ),
-            ("adts", adts, Some("aac")),
-            ("ogg-opus", &ogg_opus, Some("opus")),
-            ("html", b"<html>Access denied</html>", None),
-        ];
-        for (name, bytes, expected) in cases {
-            let path = root.path().join(format!("{name}.mp3.part"));
-            std::fs::write(&path, bytes).unwrap();
-            assert_eq!(downloaded_audio_extension(&path), expected, "{name}");
-        }
     }
 
     /// 非法字符、控制字符替换为下划线，键盘可见字符原样保留

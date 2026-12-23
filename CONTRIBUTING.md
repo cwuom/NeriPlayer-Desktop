@@ -12,7 +12,7 @@
 
 - NeriPlayer Desktop 是基于 **Tauri 2、Vue 3 与 Rust** 的桌面音频播放器，
   面向 Windows、macOS 和 Linux。
-- 在线内容接入网易云音乐、QQ 音乐、Bilibili 与 YouTube Music，
+- 在线内容接入网易云音乐、QQ 音乐、Bilibili、YouTube Music，以及用户自建的 Navidrome / OpenSubsonic 服务器，
   各来源的账号、搜索、取流和元数据能力并不完全相同。
 - Rust 原生后端负责音频和系统操作，Vue WebView 负责界面与状态编排；
   浏览器预览不能替代桌面运行验证。
@@ -320,6 +320,8 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 2. 明确新来源承担搜索、元数据补全还是实际播放，保留原始曲目身份与最终播放来源的区别。
 3. 同步前端来源模型、搜索状态、路由、登录、封面、歌词、下载和统计身份。
 4. 添加解析 / 签名回归，并单独记录真实平台请求验证；不要提交账号凭据或签名 URL。
+5. 自建服务器（`neri-platform` 的 `api/subsonic/`）的播放、下载和封面都经 `resource::get` 签名后发出，
+   歌曲引用与封面指纹要与 Android 逐字节一致；界面代码在 `src/modules/server/`、`src/stores/server/` 与 `src/components/server/`。
 
 #### 2. 修改播放、队列或音效
 

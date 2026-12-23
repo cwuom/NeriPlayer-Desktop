@@ -8,7 +8,7 @@ use super::serializer;
 use super::state_store::{SyncStateStore, CAUSAL_COUNTER_KEY, DEVICE_ID_KEY};
 use crate::library::playlist::{self, Playlist, PlaylistStore};
 use neri_common::error::{AppError, AppResult};
-use neri_model::{TrackInfo, TrackSource};
+use neri_model::{ServerSongRef, TrackInfo, TrackSource};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -725,6 +725,16 @@ struct SyncPlatformIdentity {
 }
 
 fn sync_platform_identity(track: &TrackInfo) -> SyncPlatformIdentity {
+    if let Some(server) = ServerSongRef::from_track_id(&track.id) {
+        return SyncPlatformIdentity {
+            id: server.numeric_id().to_string(),
+            media_uri: Some(server.media_uri()),
+            channel_id: Some(ServerSongRef::CHANNEL.into()),
+            audio_id: Some(server.audio_id()),
+            sub_audio_id: None,
+        };
+    }
+
     if let Some(nid) = track.id.strip_prefix("netease:") {
         return SyncPlatformIdentity {
             id: nid.to_string(),
@@ -841,7 +851,9 @@ fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
     let is_qq = channel == "qq";
     let is_netease = channel == "netease" || (!song.id.is_empty() && song.media_uri.is_empty());
 
-    let (full_id, source) = if is_youtube {
+    let (full_id, source) = if let Some(server) = song.server_song() {
+        (server.track_id(), TrackSource::Subsonic)
+    } else if is_youtube {
         // ytmusic://video/{videoId}?playlistId=... -> 提取 videoId
         let video_id = audio_id
             .or_else(|| song.media_uri.strip_prefix("ytmusic://video/"))
@@ -2137,6 +2149,75 @@ mod tests {
             playlist_track_identity_key_pub(&imported),
             playlist_track_identity_key_pub(&fresh)
         );
+    }
+
+    /// 与 Android 互通：编号区分大小写，任何一步转成小写都会变成另一首歌
+    #[test]
+    fn server_songs_survive_a_sync_round_trip_with_their_exact_reference() {
+        const PROFILE: &str = "0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11";
+        let mut original = track(&format!("subsonic:v1:{PROFILE}:QWJDZA"), 7);
+        original.source = TrackSource::Subsonic;
+
+        let song = track_to_sync_song(&original);
+        assert_eq!(song.channel_id.as_deref(), Some("subsonic"));
+        assert_eq!(
+            song.audio_id.as_deref(),
+            Some(&*format!("v1:{PROFILE}:QWJDZA"))
+        );
+        assert_eq!(
+            song.media_uri,
+            format!("neri-server://{PROFILE}/song/QWJDZA")
+        );
+        assert!(song.id.parse::<i64>().unwrap() < 0);
+
+        let restored = sync_song_to_track(&song);
+        assert_eq!(restored.id, original.id);
+        assert_eq!(restored.source, TrackSource::Subsonic);
+        assert!(restored.url.is_empty());
+        assert_eq!(
+            playlist_track_identity_key_pub(&restored),
+            playlist_track_identity_key_pub(&original)
+        );
+        let other = track(&format!("subsonic:v1:{PROFILE}:qwjdza"), 7);
+        assert_ne!(
+            playlist_track_identity_key_pub(&other),
+            playlist_track_identity_key_pub(&original)
+        );
+    }
+
+    /// 回归：编号经过网页端会丢精度，删除记录因此对不上存档里的那首，下次同步又冒出来
+    #[test]
+    fn a_server_song_deleted_from_history_stays_deleted_after_its_id_lost_precision() {
+        const PROFILE: &str = "0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11";
+        let mut played = track(&format!("subsonic:v1:{PROFILE}:QWJDZA"), 7);
+        played.source = TrackSource::Subsonic;
+        let exact = track_to_sync_song(&played);
+        let rounded = (exact.id.parse::<i64>().unwrap() as f64) as i64;
+        assert_ne!(rounded.to_string(), exact.id);
+        played.sync_payload = Some(SyncSong {
+            id: rounded.to_string(),
+            ..exact.clone()
+        });
+
+        let deletions = history_deletions_to_sync(
+            &[SyncHistoryDeletion {
+                track: played.clone(),
+                deleted_at: 500,
+            }],
+            "desktop",
+        );
+        assert_eq!(deletions[0].song_id, exact.id);
+        let membership = track_to_playlist_song_deletion_pub(17, &played, "desktop".into());
+        assert!(membership.matches_song("17", &exact));
+
+        let archived = SyncRecentPlay {
+            song_id: exact.id.clone(),
+            song: exact,
+            played_at: 400,
+            device_id: "android".into(),
+            resume_position_ms: 0,
+        };
+        assert!(crate::sync::merge::merge_recent_plays(&[archived], &[], &deletions).is_empty());
     }
 
     #[test]

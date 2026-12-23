@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { inlineServerImports } from './server-module-loader.mjs'
 
-const source = await readFile(new URL('../src/modules/playback/playbackFailure.ts', import.meta.url), 'utf8')
+const source = inlineServerImports(await readFile(new URL('../src/modules/playback/playbackFailure.ts', import.meta.url), 'utf8'))
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
 }).outputText

@@ -1,0 +1,133 @@
+// 音乐库与探索页里服务器内容共用的筛选条、状态提示，尺寸与同页其它来源一致
+@mixin controls {
+  .server-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+
+  .server-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 240px;
+    min-height: 32px;
+    padding: 0 14px 0 11px;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--md-surface-container-high);
+    color: var(--md-on-surface);
+    font-family: inherit;
+    font-size: var(--fs-13);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background var(--duration-short), color var(--duration-short);
+
+    > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .material-symbols-rounded { flex-shrink: 0; font-size: 17px; }
+    &:hover:not(.active) { background: color-mix(in srgb, var(--md-on-surface) 6%, var(--md-surface-container-high)); }
+    &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+
+    &.active {
+      background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-container-low));
+      color: var(--md-on-primary-container);
+      box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--md-primary) 60%, transparent);
+      font-weight: 600;
+    }
+  }
+
+  .server-bar-spacer { flex: 1; }
+
+  .server-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--md-on-surface-variant);
+    cursor: pointer;
+    transition: background var(--duration-short), color var(--duration-short);
+
+    .material-symbols-rounded { font-size: 20px; }
+    &:hover:not(:disabled) { background: var(--state-hover); color: var(--md-on-surface); }
+    &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+    &:disabled { opacity: 0.5; cursor: default; }
+  }
+
+  .server-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 0 16px 0 12px;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--md-surface-container-high);
+    color: var(--md-on-surface);
+    font-family: inherit;
+    font-size: var(--fs-13);
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--duration-short), filter var(--duration-short);
+
+    .material-symbols-rounded { font-size: 19px; }
+    &:hover:not(:disabled) { background: color-mix(in srgb, var(--md-on-surface) 6%, var(--md-surface-container-high)); }
+    &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+    &:disabled { opacity: 0.45; cursor: default; }
+
+    &.primary {
+      background: var(--md-primary);
+      color: var(--md-on-primary);
+
+      &:hover:not(:disabled) { background: var(--md-primary); filter: brightness(1.06); }
+    }
+  }
+}
+
+@mixin states {
+  .server-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 56px 24px;
+    color: var(--md-on-surface-variant);
+    text-align: center;
+
+    > .material-symbols-rounded { margin-bottom: 8px; font-size: 40px; opacity: 0.45; }
+    .server-pill-btn { margin-top: 12px; padding: 0 18px; }
+  }
+
+  .server-state-title { margin: 0; font-size: var(--fs-15); font-weight: 600; }
+  .server-state-hint { max-width: 46ch; margin: 0; font-size: var(--fs-13); line-height: 1.5; }
+
+  .server-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    margin-bottom: 12px;
+    font-size: var(--fs-13);
+    color: var(--md-on-surface-variant);
+
+    > .material-symbols-rounded { font-size: 18px; }
+    &.failed { color: var(--md-error); }
+    .server-pill-btn { min-height: 28px; padding: 0 12px; font-size: var(--fs-12); }
+  }
+
+  .server-spin { animation: server-spin 1s linear infinite; }
+
+  @keyframes server-spin { to { transform: rotate(360deg); } }
+
+  @media (prefers-reduced-motion: reduce) {
+    .server-spin { animation-duration: 2.4s; }
+  }
+}

@@ -118,6 +118,7 @@ You do not need to come back here for updates: check for them in Settings → Ab
 | Play the music already on your computer | Open Library → Local → Local Files and add your music folders. No sign-in needed |
 | Play NetEase Cloud Music or Bilibili | Sign in under Settings → Accounts. Your playlists and favorites appear in Library; search for anything else in Explore |
 | Play YouTube Music | Turn on the YouTube international mode in Settings → Home & content. Your network must reach YouTube |
+| Play music from your own server | Add Navidrome or another OpenSubsonic-compatible server under Settings → Accounts, then open Library → Music servers |
 | Bring a playlist from elsewhere | In Library → Local → Playlists, choose Import M3U |
 | Share playlists with your phone | Connect both to the same GitHub repository or WebDAV target in Backup & Sync |
 | Keep listening with the window closed | That is the default: the window goes to the tray and the music plays on |
@@ -133,6 +134,7 @@ The songs you want are often scattered over several apps. In NeriPlayer, one son
 - **Find**: search by platform in Explore, or paste a link someone sent you
 - **Queue**: put a song next, or drag songs into the order you want
 - **Mix**: your own playlists can hold platform songs and local files side by side
+- **Bring your own server**: connect Navidrome and browse it by album, song, or artist. Playback and downloads use the original files
 - **Fall back**: when a NetEase song cannot play in full, the app can look for the same song on your computer first, then on Bilibili. Both can be turned on or off
 
 ### Something to play as soon as you open it

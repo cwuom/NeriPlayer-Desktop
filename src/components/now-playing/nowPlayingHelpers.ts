@@ -7,6 +7,7 @@ export function playbackSourceOfTrackId(id: string): PlaybackSource {
   if (id.startsWith('qq:')) return 'qq'
   if (id.startsWith('bilibili:')) return 'bilibili'
   if (id.startsWith('youtube:')) return 'youtube'
+  if (id.startsWith('subsonic:')) return 'subsonic'
   return 'local'
 }
 
@@ -17,6 +18,7 @@ export function playbackSourceLabelFor(track: Pick<TrackInfo, 'id' | 'audioUrl'>
   if (id.startsWith('qq:')) return t('player.source_qq')
   if (id.startsWith('bilibili:')) return t('player.source_bilibili')
   if (id.startsWith('youtube:')) return t('player.source_youtube')
+  if (id.startsWith('subsonic:')) return t('player.source_server')
   if (id.startsWith('local:') || track?.audioUrl?.startsWith('file:')) return t('player.source_local')
   return ''
 }
@@ -26,6 +28,7 @@ export function playbackSourceIconFor(id: string): string {
   if (id.startsWith('qq:')) return 'music_note'
   if (id.startsWith('bilibili:')) return 'smart_display'
   if (id.startsWith('youtube:')) return 'play_circle'
+  if (id.startsWith('subsonic:')) return 'dns'
   return 'folder'
 }
 
@@ -35,6 +38,7 @@ export function platformLabel(source: string | null | undefined, t: Translate): 
     case 'qq': return t('player.source_qq')
     case 'bilibili': return t('player.source_bilibili')
     case 'youtube': return t('player.source_youtube')
+    case 'subsonic': return t('player.source_server')
     case 'lrclib': return 'LRCLIB'
     case 'local': return t('player.source_local')
     default: return source || ''
@@ -42,7 +46,7 @@ export function platformLabel(source: string | null | undefined, t: Translate): 
 }
 
 export function isRemotePlaybackSource(source: string) {
-  return source === 'netease' || source === 'qq' || source === 'bilibili' || source === 'youtube'
+  return source === 'netease' || source === 'qq' || source === 'bilibili' || source === 'youtube' || source === 'subsonic'
 }
 
 /** 主歌手名 (展示用, 多歌手取第一个) */

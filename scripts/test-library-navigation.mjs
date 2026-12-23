@@ -83,7 +83,7 @@ async function test(name, run) {
 
 await test('every library tab exposes Recent plays after statistics and navigates within the library section', async () => {
   // 资料库标签按 key 识别（顺序可在设置里调整），与 src/modules/library/libraryTabOrder.ts 一致
-  for (const tab of ['local', 'favorite', 'downloads', 'netease', 'bilibili', 'youtube_music']) {
+  for (const tab of ['local', 'favorite', 'my_music', 'downloads', 'netease', 'bilibili', 'youtube_music']) {
     const page = await mountHeader('zh-CN', tab)
     try {
       const buttons = page.buttons()

@@ -140,12 +140,36 @@ pub(super) async fn probe_range_len(
     referer: &str,
     initial_block_bytes: u64,
 ) -> AppResult<(u64, Vec<u8>)> {
-    let head = probe_range_head(client, url, referer, initial_block_bytes, false).await?;
+    let head = probe_range_head(client, url, referer, initial_block_bytes, false)
+        .await
+        .map_err(ProbeFailure::into_app_error)?;
     Ok((head.total_len, head.data))
 }
 
 /// 首包收到这么多、并且文件头已经完整，就可以开始解码；同一响应剩下的部分在后台接着收
 const PROBE_EARLY_RETURN_BYTES: usize = 32 * 1024;
+
+#[derive(Debug)]
+pub(super) enum ProbeFailure {
+    Request(RequestFailure),
+    /// 有响应，但不能按区间读
+    Unsupported(String),
+}
+
+impl From<RequestFailure> for ProbeFailure {
+    fn from(failure: RequestFailure) -> Self {
+        Self::Request(failure)
+    }
+}
+
+impl ProbeFailure {
+    pub(super) fn into_app_error(self) -> AppError {
+        match self {
+            Self::Request(failure) => failure.into_app_error(),
+            Self::Unsupported(reason) => AppError::Audio(reason),
+        }
+    }
+}
 
 pub(super) struct ProbeHead {
     pub(super) total_len: u64,
@@ -173,22 +197,13 @@ pub(super) async fn probe_range_head(
     referer: &str,
     initial_block_bytes: u64,
     allow_early: bool,
-) -> AppResult<ProbeHead> {
+) -> Result<ProbeHead, ProbeFailure> {
     let range_end = initial_block_bytes.max(1).saturating_sub(1);
-    let mut response = redirect::shared()
-        .send(url, RedirectRoute::Reuse, |target| {
-            client
-                .get(target)
-                .header(REFERER, referer)
-                .header(USER_AGENT, playback_user_agent(url))
-                .header(RANGE, format!("bytes=0-{}", range_end))
-                .timeout(REMOTE_PROBE_TIMEOUT)
-        })
-        .await
-        .map_err(AppError::Network)?;
+    let mut response =
+        send_range(client, url, referer, (0, range_end), REMOTE_PROBE_TIMEOUT).await?;
 
     if response.status() != StatusCode::PARTIAL_CONTENT {
-        return Err(AppError::Audio(format!(
+        return Err(ProbeFailure::Unsupported(format!(
             "Remote source does not support HTTP Range: {}",
             response.status()
         )));
@@ -199,10 +214,12 @@ pub(super) async fn probe_range_head(
         .get(CONTENT_RANGE)
         .and_then(parse_content_range)
         .ok_or_else(|| {
-            AppError::Audio("Remote Range response did not include a valid byte range".into())
+            ProbeFailure::Unsupported(
+                "Remote Range response did not include a valid byte range".into(),
+            )
         })?;
     if content_range.start != 0 || content_range.end > range_end {
-        return Err(AppError::Audio(format!(
+        return Err(ProbeFailure::Unsupported(format!(
             "unexpected Content-Range {}-{}/{} for request 0-{range_end}",
             content_range.start, content_range.end, content_range.total,
         )));
@@ -210,7 +227,7 @@ pub(super) async fn probe_range_head(
     let expected_len = (content_range.end - content_range.start).saturating_add(1) as usize;
     let mut data = Vec::with_capacity(expected_len);
     while data.len() < expected_len {
-        let Some(chunk) = response.chunk().await.map_err(AppError::Network)? else {
+        let Some(chunk) = response.chunk().await.map_err(RequestFailure::Transport)? else {
             break;
         };
         data.extend_from_slice(&chunk);
@@ -227,7 +244,7 @@ pub(super) async fn probe_range_head(
         }
     }
     validate_http_range_data(content_range, 0, range_end, &data)
-        .map_err(|err| AppError::Audio(err.to_string()))?;
+        .map_err(|err| ProbeFailure::Unsupported(err.to_string()))?;
 
     Ok(ProbeHead {
         total_len: content_range.total,

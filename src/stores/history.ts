@@ -17,6 +17,7 @@ import {
 } from '@/modules/playback/biliVideoParts'
 import { normalizeCoverUrlForDisplay } from '@/utils/bilibiliCoverCache'
 import { int64ToDecimal } from '@/utils/compat/decimalId'
+import { serverMediaUriOf } from '@/modules/server/serverSong'
 import { asArray, asRecord, asString, dig } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
 
@@ -145,6 +146,7 @@ function inferSource(track: TrackInfo): string {
   if (track.id.startsWith('qq:')) return 'qq'
   if (track.id.startsWith('bilibili:')) return 'bilibili'
   if (track.id.startsWith('youtube:')) return 'youtube'
+  if (track.id.startsWith('subsonic:')) return 'subsonic'
   return 'local'
 }
 
@@ -536,6 +538,12 @@ export const useHistoryStore = defineStore('history', () => {
   function createDeletionTrackMatcher(candidates: TrackInfo[]) {
     const identities = new Map<string, Awaited<ReturnType<typeof syncIdentity>>>()
     const matches = new Map<string, TrackInfo[]>()
+    // 清空历史会留下成千条删除记录，逐条扫一遍候选会卡住界面
+    const serverSongs = new Map<string, TrackInfo[]>()
+    for (const candidate of candidates) {
+      const uri = serverMediaUriOf(candidate)
+      if (uri) serverSongs.set(uri, [...serverSongs.get(uri) ?? [], candidate])
+    }
     let nextCandidate = 0
 
     return async (deletion: BackendHistoryDeletion, isCurrent: () => boolean): Promise<TrackInfo[]> => {
@@ -544,6 +552,10 @@ export const useHistoryStore = defineStore('history', () => {
       const mediaUri = String(deletion.mediaUri ?? '') || null
       const expectedKey = JSON.stringify([songId, album, mediaUri])
       if (!isCurrent()) return []
+      // 服务器歌曲的编号是 64 位整数，经过 JSON 会丢精度，专辑名也可能在服务器上改过，只认完整引用
+      if (mediaUri?.startsWith('neri-server://')) {
+        return serverSongs.get(mediaUri) ?? []
+      }
 
       // 沿原候选顺序逐步建立索引，B 站分 P 需要继续收集同一同步身份的其它旧 ID
       while (nextCandidate < candidates.length) {

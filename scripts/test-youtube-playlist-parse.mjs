@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { inlineServerImports } from './server-module-loader.mjs'
 
 async function compileTs(relativePath) {
   const sourceUrl = new URL(relativePath, import.meta.url)
-  const source = await readFile(sourceUrl, 'utf8')
+  const source = inlineServerImports(await readFile(sourceUrl, 'utf8'))
   return ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.ES2022,

@@ -5,6 +5,7 @@ import { useLanStore } from '@/stores/lan'
 import { usePlayerStore } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { LAN_NUDGE_LIMIT_MS, type LanMember, type LanPermissions } from '@/stores/lan/types'
+import { coverImageUrl } from '@/utils/bilibiliCover'
 import LanMemberRow from './LanMemberRow.vue'
 
 const { t } = useI18n()
@@ -116,7 +117,7 @@ async function copyAddress() {
 
     <section class="lan-now">
       <div class="lan-now-cover" :class="{ playing }">
-        <img v-if="track?.coverUrl" :src="track.coverUrl" alt="" />
+        <img v-if="track?.coverUrl" :src="coverImageUrl(track.coverUrl)" alt="" />
         <span v-else class="material-symbols-rounded">album</span>
       </div>
       <div class="lan-now-text">

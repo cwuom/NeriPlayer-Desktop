@@ -33,6 +33,7 @@ import { lyricSourceOf, rememberLyricSource } from '@/modules/lyrics/lyricSource
 import { kugouSecondaryLyricNeeds, mergeKugouSecondaryLyrics, supplementKugouLyrics } from '@/modules/lyrics/lyricsSupplement'
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 import { playbackSessionTrackKey } from '@/modules/playback/playbackRequest'
+import { SERVER_SOURCE, isServerTrack } from '@/modules/server/serverSong'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
@@ -65,9 +66,9 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     void saveCachedLyrics(track, value).catch(error => log.warn('lyrics not cached:', summarizeLogError(error)))
   }
 
-  /** Use playback's matching download before the queue URL when looking for Bilibili sidecars. */
+  /** Use playback's matching download before the queue URL when looking for Bilibili and server sidecars. */
   function localAudioPath(track: TrackInfo | null | undefined): string | null {
-    if (!track || !biliSubtitleTarget(track)) return null
+    if (!track || !(biliSubtitleTarget(track) || isServerTrack(track))) return null
     const path = player.downloadedTrackForPlayback(track)?.filePath || track.audioUrl
     return path && !/^https?:\/\//i.test(path) ? path : null
   }
@@ -102,9 +103,15 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     }
   }
 
+  /** 字幕和服务器自带的歌词原样显示，不拿在线匹配的结果改写（对齐 Android） */
+  function keepsOwnLyrics(track: TrackInfo): boolean {
+    const source = lyricSourceOf(track)
+    return source === 'bilibili_cc' || source === SERVER_SOURCE
+  }
+
   /** 缺逐字时间轴时后台换上 AMLL TTML / 酷狗的逐字版本；期间歌词被编辑或换歌就作废 */
   function upgradeWordTimed(track: TrackInfo, id: number) {
-    if (lyricSourceOf(track) === 'bilibili_cc') return
+    if (keepsOwnLyrics(track)) return
     const baseline = lines.value
     if (!settings.preferWordTimedLyrics || !getPlaybackSourceKind(track) || hasWordTimedLyrics(baseline)) return
     if (resolveStoredLyricStateFromPayload(track.syncPayload).kind !== 'absent') return
@@ -138,7 +145,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   function backfillSecondaryLyrics(requestedTrack: TrackInfo, id: number) {
     const track = player.currentTrack
     if (!track || id !== request || !sameSong(track, requestedTrack)) return
-    if (lyricSourceOf(track) === 'bilibili_cc') return
+    if (keepsOwnLyrics(track)) return
     if (normalizeLyricSource(lyricSourceOf(track)) === 'kugou') {
       const needs = kugouSecondaryLyricNeeds(lines.value, track.syncPayload, lyricSourceOf(track))
       if (!needs.translation && !needs.romanization) return
@@ -208,6 +215,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       if (cachedSource === 'localedit') return
 
       // Downloaded Bilibili tracks can have edited sidecars; read them before online subtitles.
+      // Downloaded server tracks must keep their lyrics while the server is unreachable.
       const audioPath = localAudioPath(track)
       if (audioPath) {
         const local = mapBackendLyrics(await invoke<unknown>('load_local_lyrics', { audioPath }).catch(() => []))
@@ -218,7 +226,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
           return
         }
       }
-      if (cachedSource === 'local') return
+      // 服务器歌曲的下载删掉后，记着的 local 不再有文件可读，下面照常向服务器核对
+      if (cachedSource === 'local' && !isServerTrack(track)) return
 
       // 设了默认歌词源时先按它匹配（Android tryGetPreferredLyricSourceResult），缓存已是该来源就直接用
       const preferredSource = preferredLyricMatchSource(getPlaybackSourceKind(track), settings.defaultLyricSource)
@@ -251,18 +260,27 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         return
       }
 
-      if (cached?.length) {
+      const keepCached = () => {
         autoMatched.value = isGuessedLyricSource(lyricSourceOf(track))
         if (!preferredSource) upgradeWordTimed(track, id)
         backfillSecondaryLyrics(track, id)
-        return
       }
+      // 服务器上的歌词随时可能更新，缓存里在线匹配到的也可能只是当时连不上服务器：先显示缓存，再向服务器核对
+      const recheck = !!cached?.length && isServerTrack(track)
+      if (cached?.length && !recheck) return keepCached()
 
       // 自动取词随逐词偏好变化（YouTube 曲目的跨平台匹配、B 站先取 AMLL），偏好写进在途请求的键
       const preferWordTimed = settings.preferWordTimedLyrics
       const fetched = await loadLyricsSingleFlight(track, () =>
         fetchAutomaticLyrics(track, getPlaybackSourceKind(track), preferWordTimed), 'baseline', { preferWordTimed })
+        .catch((error) => {
+          if (!recheck) throw error
+          log.warn('server lyrics not checked:', summarizeLogError(error))
+          return null
+        })
       if (id !== request) return
+      // 服务器没有歌词或暂时连不上时后端会改用在线匹配，不比已有的这份可靠
+      if (!fetched || (recheck && fetched.source !== SERVER_SOURCE)) return keepCached()
       rememberLyricSource(track, fetched.source)
       rememberAutoSearchTitle(track.id, fetched.searchTitle ?? null)
       lines.value = fetched.lines

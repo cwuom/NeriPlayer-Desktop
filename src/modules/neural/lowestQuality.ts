@@ -9,6 +9,8 @@ import {
 
 const LOWEST_QUALITY: Record<PlaybackSourceKind, string> = {
   netease: 'standard', qq: 'standard', bilibili: 'low', youtube: 'low',
+  // 自建服务器只取原文件，没有别的音质；原文件码率本来就低时才会用上
+  subsonic: 'raw',
 }
 /** 候选地址里混着高音质的，码率不超过这么多，或者和最低的那个差不多才要 */
 const LOW_BITRATE_KBPS = 100
@@ -56,6 +58,8 @@ const bitrateOf = (source: ResolvedPlaybackSource) => source.audioInfo?.bitrateK
 /** 能整个下载、也解得了的地址，去掉候选里音质高的和带画面的 */
 function lowQualityOnly(result: ResolvedPlaybackSource): string[] {
   if (result.isPreview) return []
+  // 音乐服务器给的是原文件，没登记码率时可能是很大的无损文件；其他来源要的就是最低档，不用再确认
+  if (result.source === 'subsonic' && !bitrateOf(result)) return []
   const candidates = [...new Set([result.url, ...result.candidateUrls])]
     .map((url, index) => ({ url, candidate: selectPlaybackCandidate(result, index) }))
     .filter(({ url, candidate }) => isDirectStreamUrl(url) && candidate.streamType !== 'hls'

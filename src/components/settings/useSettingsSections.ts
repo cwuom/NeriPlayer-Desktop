@@ -27,6 +27,7 @@ const SETTINGS_UI_STATE_KEY = 'neri:settings-ui-state'
 /** 路由 `focus` 参数对应的设置项标题文案键：兼容渲染提示里的「打开设置」直接定位到那一项 */
 const ROUTE_FOCUS_TITLES: Record<string, string> = {
   'graphics-mode': 'settings.graphics_compat_mode',
+  'music-servers': 'server.add',
 }
 export const SETTINGS_SECTION_IDS: SettingsSectionId[] = [
   'accounts', 'backup', 'listen_together', 'general', 'home', 'shortcuts',

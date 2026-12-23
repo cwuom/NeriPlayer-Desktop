@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import { compileStyleAsync, compileTemplate, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
+import { loadServerModules } from './server-module-loader.mjs'
 
 const source = await readFile(new URL('../src/views/TrayPopupView.vue', import.meta.url), 'utf8')
 const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
@@ -228,12 +229,13 @@ await test('theme overrides keep tray opacity on the backdrop image', async () =
   assert.doesNotMatch(result.code, /html\.(?:light|dark)-theme\s*\{/)
 })
 
+const serverModules = loadServerModules()
 async function loadCommonJs(path) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
   const exports = {}
-  new Function('exports', ts.transpileModule(source, {
+  new Function('require', 'exports', ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText)(exports)
+  }).outputText)(name => serverModules[name], exports)
   return exports
 }
 

@@ -15,6 +15,9 @@ import { useRecommendStore, type HomeFeedItem, type PlaylistInfo } from '@/store
 import { useSettingsStore } from '@/stores/settings'
 import { useSearchHistoryStore } from '@/stores/searchHistory'
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
+import { useServerStore } from '@/stores/server'
+import ServerExplorePane from '@/components/server/ServerExplorePane.vue'
+import { SERVER_SEARCH_KINDS } from '@/modules/server/types'
 import { invoke } from '@tauri-apps/api/core'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
@@ -45,8 +48,11 @@ const isFocused = ref(false)
 // 平台 Tab
 // 探索页不含 QQ 音乐（QQ 的搜索/播放/账号能力仍保留在其它模块）
 // 「链接」页对齐 Android LINK_RECOGNITION：粘贴分享链接直接识别出歌曲、歌单或歌手
-type PlatformTab = 'netease' | 'bilibili' | 'youtube' | 'link'
-const PLATFORM_KEYS: PlatformTab[] = ['netease', 'bilibili', 'youtube', 'link']
+// 「音乐服务器」页有自己的分类、分页和错误处理，整块交给 ServerExplorePane
+type PlatformTab = 'netease' | 'bilibili' | 'youtube' | 'server' | 'link'
+const PLATFORM_KEYS: PlatformTab[] = ['netease', 'bilibili', 'youtube', 'server', 'link']
+const servers = useServerStore()
+void servers.ensureLoaded()
 // 国际化开启时 YouTube Music 为高优先级来源: tab 提前且作为默认平台
 const ytmFirst = settings.internationalizationEnabled
 const initialPlatform = PLATFORM_KEYS.includes(String(route.query.platform) as PlatformTab)
@@ -63,20 +69,21 @@ const platformTabs = computed(() => {
   if (settings.internationalizationEnabled) {
     tabs.unshift(...tabs.splice(2, 1))
   }
+  if (servers.hasServers) tabs.push({ key: 'server', label: t('server.title'), symbol: 'dns' })
   tabs.push({ key: 'link', label: t('explore.tab_link'), symbol: 'link' })
   return tabs
 })
 
 // 每个平台记住自己上次选的分类，切回来不用重选
-const searchKinds = ref<Record<Exclude<PlatformTab, 'link'>, ExploreKind>>({ netease: 'songs', bilibili: 'songs', youtube: 'songs' })
-const activeKind = computed<ExploreKind>(() => activeTab.value === 'link' ? 'songs' : searchKinds.value[activeTab.value])
-const kindOptions = computed(() => activeTab.value === 'link' ? [] : exploreKindsFor(activeTab.value, settings.youtubeHideMusicVideos))
+const searchKinds = ref<Record<Exclude<PlatformTab, 'link' | 'server'>, ExploreKind>>({ netease: 'songs', bilibili: 'songs', youtube: 'songs' })
+const activeKind = computed<ExploreKind>(() => activeTab.value === 'link' || activeTab.value === 'server' ? 'songs' : searchKinds.value[activeTab.value])
+const kindOptions = computed(() => activeTab.value === 'link' || activeTab.value === 'server' ? [] : exploreKindsFor(activeTab.value, settings.youtubeHideMusicVideos))
 const KIND_ICONS: Record<ExploreKind, string> = {
   songs: 'music_note', playlists: 'queue_music', artists: 'person', videos: 'smart_display', creators: 'account_circle',
   albums: 'album', featured_playlists: 'queue_music', community_playlists: 'queue_music',
 }
 function selectKind(kind: ExploreKind) {
-  if (activeTab.value === 'link' || searchKinds.value[activeTab.value] === kind) return
+  if (activeTab.value === 'link' || activeTab.value === 'server' || searchKinds.value[activeTab.value] === kind) return
   searchKinds.value = { ...searchKinds.value, [activeTab.value]: kind }
 }
 const searchPlaceholder = computed(() => activeTab.value === 'link' ? t('explore.link_placeholder') : t('explore.search_placeholder'))
@@ -219,6 +226,7 @@ const isSearching = computed(() => !!searchQuery.value.trim())
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 function runSearch() {
+  if (activeTab.value === 'server') return
   void searchStore.search(activeTab.value, activeKind.value, searchQuery.value)
 }
 watch(searchQuery, (q) => {
@@ -281,7 +289,7 @@ watch(loadMoreSentinel, (element) => {
   loadMoreObserver?.disconnect()
   if (!element) return
   loadMoreObserver = new IntersectionObserver((entries) => {
-    if (entries.some(entry => entry.isIntersecting)) {
+    if (entries.some(entry => entry.isIntersecting) && activeTab.value !== 'server') {
       void searchStore.loadMore(activeTab.value, activeKind.value, searchQuery.value)
     }
   }, { rootMargin: '400px 0px' })
@@ -388,14 +396,29 @@ watch(() => route.query.platform, (platform) => {
   }
 })
 
+// 最后一台服务器移除后标签随之消失，退回默认平台
+watch(() => servers.loaded && !servers.hasServers, (none) => {
+  if (none && activeTab.value === 'server') activeTab.value = ytmFirst ? 'youtube' : 'netease'
+}, { immediate: true })
+
 // 播放页「找不到这位创作者」时带 kind=creators/artists 跳来，直接落在对应分类
-watch(() => route.query.kind, (kind) => {
+watch(() => [route.query.platform, route.query.kind], ([, kind]) => {
   if (route.name !== 'explore' || typeof kind !== 'string' || activeTab.value === 'link') return
+  if (activeTab.value === 'server') {
+    servers.exploreKind = SERVER_SEARCH_KINDS.find(item => item === kind) ?? servers.exploreKind
+    // 按名字找歌手时不受上次选的服务器限制，否则可能搜不到
+    servers.exploreProfileId = null
+    return
+  }
   if (kindOptions.value.includes(kind as ExploreKind)) selectKind(kind as ExploreKind)
 }, { immediate: true })
 
 // 切换平台 Tab 时，如果有搜索关键词则重新搜索
 watch(activeTab, (tab) => {
+  if (tab === 'server') {
+    searchStore.clear()
+    return
+  }
   if (searchQuery.value.trim()) {
     runSearch()
     return
@@ -460,6 +483,7 @@ function platformLabel(source?: string) {
     case 'qq': return t('player.source_qq')
     case 'bilibili': return t('player.source_bilibili')
     case 'youtube': return t('player.source_youtube')
+    case 'subsonic': return t('player.source_server')
     case 'local': return t('player.source_local')
     default: return source || ''
   }
@@ -576,7 +600,8 @@ onMounted(() => {
     </div>
 
     <!-- 加载状态 -->
-    <div v-if="searchStore.isSearching" class="loading-state">
+    <ServerExplorePane v-if="activeTab === 'server'" :query="searchQuery" />
+    <div v-else-if="searchStore.isSearching" class="loading-state">
       <span class="material-symbols-rounded spinning">progress_activity</span>
     </div>
 

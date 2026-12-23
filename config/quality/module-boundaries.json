@@ -18,7 +18,8 @@
       },
       "neri-platform": {
         "allowed": [
-          "neri-common"
+          "neri-common",
+          "neri-model"
         ]
       },
       "neri-neural": {
@@ -164,7 +165,7 @@
       "src/views/LocalPlaylistView.vue": 3,
       "src/views/NeteaseArtistView.vue": 3,
       "src/views/NeteasePlaylistView.vue": 2,
-      "src/views/SettingsView.vue": 13,
+      "src/views/SettingsView.vue": 12,
       "src/views/TrayPopupView.vue": 3,
       "src/views/YouTubeArtistView.vue": 2,
       "src/views/YouTubePlaylistView.vue": 1

@@ -3,6 +3,8 @@ import type { TrackInfo } from '@/types/track'
 import {
   PlaybackUrlResolver,
   reportRejectedPlaybackStream,
+  resolveDownloadSource,
+  setDecodableCodecs,
   type PlaybackSourceSettings,
 } from '@/modules/playback/playbackSource'
 
@@ -145,5 +147,81 @@ describe('Bilibili playback requests', () => {
   it('a BV track sends its own id and leaves the avid empty', async () => {
     expect(await requestOf(biliTrack({ id: 'bilibili:BV1uVRiBXETe', album: 'Bilibili|22|BV1xx411c7mD' })))
       .toEqual({ bvid: 'BV1uVRiBXETe', avid: null, cid: 22, hints: { title: 'Custom name', legacyId: true } })
+  })
+})
+
+describe('music server songs', () => {
+  const song = () => track('subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', 'subsonic')
+  const answer = {
+    url: 'https://neri-server.invalid/v1/11111111-1111-4111-8111-111111111111/stream/QWJD',
+    details: {
+      suffix: 'flac', mimeType: 'audio/flac', codecLabel: 'FLAC', bitrateKbps: 1411, sampleRateHz: 96_000,
+      bitDepth: 24, channelCount: 2, durationMs: 200_000, size: 4_000,
+    },
+  }
+  const requests = () => invokeMock.mock.calls.filter(([command]) => command === 'get_subsonic_audio_source')
+
+  beforeEach(() => { invokeMock.mockReset() })
+
+  it('plays the original file and reports its real format', async () => {
+    invokeMock.mockResolvedValue(answer)
+    const result = await new PlaybackUrlResolver(async () => {}).resolve(song(), settings)
+    expect(result).toMatchObject({
+      type: 'success', source: 'subsonic', url: answer.url, durationMs: 200_000, format: 'flac',
+      cacheKey: 'subsonic-v1:11111111-1111-4111-8111-111111111111:QWJD-raw',
+      audioInfo: { sampleRateHz: 96_000, bitDepth: 24, channelCount: 2, bitrateKbps: 1411 },
+    })
+    // 曲库登记的大小可能过期，播放不能拿它判断缓存完整
+    expect(result).not.toHaveProperty('expectedContentLength', 4_000)
+    // 歌曲编号区分大小写，必须原样交给后端
+    expect(requests()[0][1]).toMatchObject({ trackId: song().id })
+  })
+
+  it('keeps the bitrate of high resolution PCM in kbps', async () => {
+    invokeMock.mockResolvedValue({ ...answer, details: { ...answer.details, bitrateKbps: 18_432 } })
+    const result = await new PlaybackUrlResolver(async () => {}).resolve(song(), settings)
+    expect(result).toMatchObject({ bitrate: 18_432, audioInfo: { bitrateKbps: 18_432 } })
+  })
+
+  it('does not repeat a request the server has clearly refused', async () => {
+    invokeMock.mockRejectedValue('API error: subsonic:forbidden')
+    const result = await new PlaybackUrlResolver(async () => {}).resolve(song(), settings)
+    expect(result).toMatchObject({ type: 'failure', reason: 'server_error', retryable: false })
+    expect(requests()).toHaveLength(1)
+  })
+
+  it('stops asking a rate limiting server once the download was cancelled', async () => {
+    vi.useFakeTimers()
+    try {
+      invokeMock.mockRejectedValue('API error: subsonic:rate_limited retry_after_ms=12000')
+      let wanted = true
+      const rejected = expect(resolveDownloadSource(song(), settings, () => wanted)).rejects.toThrow('rate_limited')
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(requests()).toHaveLength(2)
+
+      wanted = false
+      await vi.advanceTimersByTimeAsync(60_000)
+      await rejected
+      expect(requests()).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('downloads an original file that only FFmpeg can decode, unless this machine lacks it', async () => {
+    const url = answer.url.replace('/stream/', '/download/')
+    invokeMock.mockResolvedValue({ url, details: { ...answer.details, suffix: 'opus', mimeType: 'audio/ogg', codecLabel: 'OPUS' } })
+    setDecodableCodecs([])
+    await expect(resolveDownloadSource(song(), settings)).rejects.toThrow('supported audio codec')
+    setDecodableCodecs(['opus'])
+    await expect(resolveDownloadSource(song(), settings)).resolves.toMatchObject({ url, expectedContentLength: 4_000 })
+    setDecodableCodecs([])
+  })
+
+  it('tries again while the server is only unreachable', async () => {
+    invokeMock.mockRejectedValueOnce('API error: subsonic:timeout').mockResolvedValue(answer)
+    const result = await new PlaybackUrlResolver(async () => {}).resolve(song(), settings)
+    expect(result.type).toBe('success')
+    expect(requests()).toHaveLength(2)
   })
 })

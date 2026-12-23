@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { invalidateBiliSubtitleCache } from '@/modules/lyrics/biliSubtitleLoader'
+import { clearServerSnapshots } from '@/modules/server/browseCache'
 import {
   clearBrowserCache,
   mergeBrowserCacheUsage,
@@ -71,9 +72,12 @@ export function useStorageSettings(ipc: SettingsIpc) {
   async function clearStorageCache(options: StorageCacheClearOptions) {
     storageClearing.value = true
     try {
+      // 清理前后各作废一次：之前开始的读取不再写回，清理期间读到的旧快照也不留在内存里
+      if (options.serverBrowse) clearServerSnapshots()
       const result = await ipc.clearStorageCache(options, downloadDir.value || null)
       clearBrowserCache(options)
       if (options.lyricsCache) invalidateBiliSubtitleCache()
+      if (options.serverBrowse) clearServerSnapshots()
       const mb = ((result.clearedBytes || 0) / 1024 / 1024).toFixed(1)
       if (result.failedCount > 0) {
         toast.show(t('settings.storage_cache_partial', { mb, count: result.failedCount }), 'info')

@@ -9,7 +9,7 @@ import { hasUserDataBackend, persistUserData } from './userData'
 
 const log = createLogger('cache')
 
-export type CacheBucket = 'platform_detail' | 'lyrics' | 'playback_quality'
+export type CacheBucket = 'platform_detail' | 'server_browse' | 'lyrics' | 'playback_quality'
 
 export interface CacheOptions {
   maxAgeMs: number

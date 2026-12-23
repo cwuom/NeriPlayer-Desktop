@@ -62,6 +62,7 @@ impl DownloadMetadata {
             "qq" => TrackSource::Qq,
             "bilibili" => TrackSource::Bilibili,
             "youtube" => TrackSource::Youtube,
+            "subsonic" => TrackSource::Subsonic,
             _ => TrackSource::Local,
         };
         let info = TrackInfo {
@@ -424,6 +425,16 @@ pub fn replace_audio(
     })
 }
 
+/// 标签库读得了这个文件才写标签。自建服务器的 DSD、WMA 原文件自带标签，原样保留；
+/// MKA 等被认错格式的也一样，能播就不该因为写不了标签而丢掉
+pub fn supports_audio_tags(audio: &Path) -> bool {
+    Probe::open(audio)
+        .ok()
+        .and_then(|probe| probe.guess_file_type().ok())
+        .filter(|probe| probe.file_type().is_some())
+        .is_some_and(|probe| probe.read().is_ok())
+}
+
 pub fn prepare_audio_tags(
     audio: &Path,
     metadata: &DownloadMetadata,
@@ -637,6 +648,28 @@ mod tests {
             original_romanized_lyric: Some("[00:01.00]ni hao".into()),
             ..DownloadMetadata::default()
         }
+    }
+
+    #[test]
+    fn only_containers_the_tag_library_knows_get_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let known = root.path().join("Song.aac");
+        fixture(&known);
+        assert!(supports_audio_tags(&known));
+
+        let unknown = root.path().join("Song.dsf");
+        std::fs::write(&unknown, b"DSD \x1c\0\0\0\0\0\0\0").unwrap();
+        assert!(!supports_audio_tags(&unknown));
+        assert!(!supports_audio_tags(&root.path().join("missing.flac")));
+
+        // 回归：会被认成 AAC 的 MKA，读标签时才报错，整首下载因此失败
+        let misread = root.path().join("Song.mka");
+        let mka = include_bytes!("../../neri-playback/src/fixtures/ffmpeg/flac-mono-1s.mka");
+        std::fs::write(&misread, mka).unwrap();
+        let guessed = Probe::open(&misread).unwrap().guess_file_type().unwrap();
+        assert!(guessed.file_type().is_some());
+        assert!(prepare_audio_tags(&misread, &DownloadMetadata::default(), false).is_err());
+        assert!(!supports_audio_tags(&misread));
     }
 
     #[test]

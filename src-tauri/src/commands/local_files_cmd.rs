@@ -88,6 +88,8 @@ fn read_local_audio_info(path: &Path) -> AppResult<LocalAudioInfo> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(AppError::Metadata("音频路径不是文件".into()));
     }
+    // 文件打不开和认不出格式要分得开：局域网一起听据此决定用不用下载的文件
+    std::fs::File::open(path)?;
     // 容器不能确定具体编码时只返回格式，避免把 MP4 中的 ALAC 当成 AAC
     let audio = Probe::open(path)
         .map_err(|error| AppError::Metadata(error.to_string()))?
@@ -301,6 +303,31 @@ mod tests {
             read_local_audio_info(directory.path()),
             Err(AppError::Metadata(_))
         ));
+    }
+
+    /// 局域网一起听靠这个区别决定用下载的文件，还是改向服务器取
+    #[test]
+    fn a_file_that_cannot_be_opened_differs_from_one_of_an_unknown_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("song.webm");
+        std::fs::write(&path, b"unknown format").unwrap();
+        assert!(matches!(
+            read_local_audio_info(&path),
+            Err(AppError::Metadata(_))
+        ));
+
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).share_mode(0).open(&path).unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert!(matches!(read_local_audio_info(&path), Err(AppError::Io(_))));
     }
 
     #[test]

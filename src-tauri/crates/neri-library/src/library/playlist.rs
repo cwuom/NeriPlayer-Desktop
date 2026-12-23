@@ -899,6 +899,7 @@ pub(crate) fn source_key(source: &TrackSource) -> &'static str {
         TrackSource::Qq => "qq",
         TrackSource::Bilibili => "bilibili",
         TrackSource::Youtube => "youtube",
+        TrackSource::Subsonic => "subsonic",
     }
 }
 

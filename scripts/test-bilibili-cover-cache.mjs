@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { inlineServerImports } from './server-module-loader.mjs'
 
 const sourceUrl = new URL('../src/utils/bilibiliCoverCache.ts', import.meta.url)
-const source = await readFile(sourceUrl, 'utf8')
+const source = inlineServerImports(await readFile(sourceUrl, 'utf8'))
 const compiled = ts.transpileModule(source, {
   compilerOptions: {
     module: ts.ModuleKind.ES2022,
@@ -253,7 +254,7 @@ await run('defers backend proxy work until a rendered image fails', async () => 
     new URL('../src/components/BilibiliCoverImage.vue', import.meta.url),
     'utf8',
   )
-  assert.match(componentSource, /resolvedSrc\.value = cachedSrc \|\| normalizedSrc/)
+  assert.match(componentSource, /resolvedSrc\.value = peekCoverImage\(src \|\| ''\) \|\| coverImageUrl\(src \|\| ''\)/)
   assert.doesNotMatch(componentSource, /void loadCover\(proxiedUrl, false\)/)
   assert.match(componentSource, /const forceRefresh = renderRetryCount > 0/)
   assert.match(componentSource, /void loadCover\(proxiedUrl, forceRefresh\)/)

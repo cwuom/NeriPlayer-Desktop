@@ -50,6 +50,7 @@ panels.forEach((panel, i) => {
 // 拆成子组件的设置项同样要能搜到；反过来，索引里的标题也必须在某个分区的模板里真实存在，
 // 否则搜得到却定位不到
 const childFiles = {
+  accounts: ['settings/accounts/ServerAccountSettings'],
   home: ['settings/appearance/HomeLayoutSetting', 'library/LibraryTabOrderSetting', 'settings/content/YouTubeContentSettings'],
   appearance: ['settings/appearance/ThemeAppearanceSettings', 'settings/appearance/AppIconSetting'],
   storage: ['settings/CacheLocationSetting'],
@@ -219,7 +220,8 @@ const historyCompiled = ts.transpileModule(historyScript.content, {
 const historyDependencies = {
   vue, pinia: { storeToRefs: vue.toRefs }, 'vue-i18n': { useI18n: () => ({ t: key => key }) },
   '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: true }, bilibili: { loggedIn: true } }) },
-  '@/stores/settings': { useSettingsStore: () => vue.reactive({ neteasePlayHistorySyncEnabled: false, biliPlayHistorySyncEnabled: false }) },
+  '@/stores/server': { useServerStore: () => ({ hasServers: true }) },
+  '@/stores/settings': { useSettingsStore: () => vue.reactive({ neteasePlayHistorySyncEnabled: false, biliPlayHistorySyncEnabled: false, serverPlayHistorySyncEnabled: false }) },
 }
 const historyComponent = new Function('require', 'exports', `${historyCompiled}\nreturn component`)(name => {
   assert.ok(name in historyDependencies, name); return historyDependencies[name]
@@ -230,7 +232,7 @@ const focusAccounts = new Function('settingsContentRef', 'audioEffectsSettingsRe
   { value: null }, key => key, (callback, delay) => accountsTimers.push({ callback, delay }),
 )
 const historyEntries = index.filter(entry => entry.section === 'accounts' && entry.title.startsWith('settings.play_history_sync'))
-assert.equal(historyEntries.length, 3, 'the group heading and both platform switches are searchable')
+assert.equal(historyEntries.length, 4, 'the group heading and every sync switch are searchable')
 const historyApp = renderer.createApp(historyComponent)
 historyApp.mount(accountsRoot)
 try {

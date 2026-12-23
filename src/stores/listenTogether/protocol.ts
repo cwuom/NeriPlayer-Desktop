@@ -10,7 +10,18 @@ export const LtChannels = {
   BILIBILI: 'bilibili',
   YOUTUBE_MUSIC: 'youtubeMusic',
   LOCAL: 'local',
+  // 自建服务器：只有局域网房间会用到，云端房间不收
+  SUBSONIC: 'subsonic',
 } as const
+
+/** 云端房间的其他成员放不了的来源：本地文件、自建服务器，以及 Android 没有的 QQ 音乐 */
+const UNSHAREABLE_CHANNELS: ReadonlySet<string> = new Set([
+  LtChannels.QQ_MUSIC, LtChannels.LOCAL, LtChannels.SUBSONIC,
+])
+
+export function isShareableChannel(channelId: string): boolean {
+  return !UNSHAREABLE_CHANNELS.has(channelId)
+}
 
 /** ExoPlayer-aligned repeat integers used on the wire */
 export const LtRepeatMode = {

@@ -44,6 +44,7 @@ graph TD
     playback --> platform
     playback --> model
     playback --> common
+    platform --> model
     platform --> common
     lt --> common
     lan --> dnssd[neri-dnssd]
@@ -52,8 +53,8 @@ graph TD
 | Crate | Responsibility | May depend on |
 | --- | --- | --- |
 | [`neri-common`](../src-tauri/crates/neri-common/README.md) | Errors, atomic writes, credential storage, config backup codec, sync failure classification, event outlet | — |
-| [`neri-model`](../src-tauri/crates/neri-model/README.md) | Track model, cloud sync JSON / ProtoBuf models, Bilibili skip rules | — |
-| [`neri-platform`](../src-tauri/crates/neri-platform/README.md) | NetEase, QQ Music, Bilibili, YouTube, LRCLIB clients; login state and cookie jar | common |
+| [`neri-model`](../src-tauri/crates/neri-model/README.md) | Track model, self-hosted server song references, cloud sync JSON / ProtoBuf models, Bilibili skip rules | — |
+| [`neri-platform`](../src-tauri/crates/neri-platform/README.md) | NetEase, QQ Music, Bilibili, YouTube, LRCLIB, and Subsonic (Navidrome) clients; login state and cookie jar | common, model |
 | [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | Playback engine, decoding, remote stream cache, HLS, native DSP, queue, media session | common, model, platform, neural |
 | [`neri-neural`](../src-tauri/crates/neri-neural/README.md) | Loading the on-device inference runtime, model downloads and checks, vocal separation for karaoke, word timing for lyrics | — |
 | [`neri-library`](../src-tauri/crates/neri-library/README.md) | SQLite user database, local library, lyrics, statistics, download metadata, cloud sync | common, model, platform, playback |
@@ -139,6 +140,12 @@ Put a new platform difference into the matching module and add tests. All three 
   never hold it inside an async command.
 - **Credential storage** (`neri-common::security`) switches implementation on `cfg(debug_assertions)`;
   check both debug and release.
+- **Self-hosted server signatures** (`neri-platform::api::subsonic`): requests are signed only inside `resource::get` and
+  `SubsonicClient`. Everything else passes `neri-server.invalid` placeholder addresses and cover addresses carrying an account
+  fingerprint, so any new request path must go through `resource::get` instead of building addresses itself. Song references
+  (`neri-model::ServerSongRef`) and cover fingerprints match Android byte for byte, and song IDs are case-sensitive.
+- **Self-hosted server covers** load through the `neri-cover` custom protocol (`commands/image_cmd/server_cover.rs`),
+  which signs and caches them in the backend.
 
 ## Frontend (`src/`)
 

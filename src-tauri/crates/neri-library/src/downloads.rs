@@ -89,7 +89,7 @@ pub fn validate_download_audio(
 ) -> AppResult<u64> {
     use lofty::file::AudioFile;
     use md5::{Digest, Md5};
-    use neri_playback::pcm::PcmSource;
+    use neri_playback::decoder::DecoderBackend;
     use std::io::Read;
 
     let before = std::fs::metadata(path)?.len();
@@ -129,16 +129,26 @@ pub fn validate_download_audio(
     let tagged = lofty::probe::Probe::open(path)
         .map_err(|error| AppError::Audio(format!("Downloaded audio is unreadable: {error}")))?
         .guess_file_type()?
-        .read()
-        .map_err(|error| AppError::Audio(format!("Downloaded audio is unreadable: {error}")))?;
-    let mut decoder =
-        neri_playback::remote::SymphoniaAudioDecoder::new_file(path).map_err(AppError::Audio)?;
+        .read();
+    let mut decoder = neri_playback::player::open_file_decoder(path).map_err(AppError::Audio)?;
     if decoder.next().is_none() {
         return Err(AppError::Audio(
             "Downloaded file contains no decodable audio".into(),
         ));
     }
-    let header_duration_ms = tagged.properties().duration().as_millis() as u64;
+    let header_duration_ms = match tagged {
+        Ok(tagged) => tagged.properties().duration().as_millis() as u64,
+        // 自建服务器上可能有 DSD、WMA 这类标签库不认识的原文件，能用 FFmpeg 解码就算完整；
+        Err(_) if decoder.backend() == DecoderBackend::Ffmpeg => 0,
+        // 其余能播的（如 MKA）数实际的音频包：文件只剩前半截时，头里写的仍是完整时长。
+        // 没有时长可比的当成坏文件
+        Err(_) if expected_duration_ms > 0 => scan_download_duration(path, cancelled)?,
+        Err(error) => {
+            return Err(AppError::Audio(format!(
+                "Downloaded audio is unreadable: {error}"
+            )))
+        }
+    };
     // 分片 MP4 的头部时长可能为零，先用播放解码器信息，再按实际音频包时间轴确认
     let actual_duration_ms = if header_duration_ms > 0 {
         header_duration_ms
@@ -219,6 +229,40 @@ mod tests {
         let bytes = include_bytes!("../../neri-playback/src/fixtures/hls-silence.aac");
         std::fs::write(&path, bytes).unwrap();
         assert!(validate_download_audio(&path, None, None, 0, &AtomicBool::new(true)).is_err());
+    }
+
+    /// 把文件头里的时长（毫秒，f64 或 f32）改成 10 秒，相当于 10 秒的文件只剩第 1 秒
+    fn long_mka(bytes: &[u8]) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        let at = bytes
+            .windows(3)
+            .position(|window| window == [0x44, 0x89, 0x88])
+            .expect("Matroska Duration (f64)");
+        bytes[at + 3..at + 11].copy_from_slice(&10_000f64.to_be_bytes());
+        bytes
+    }
+
+    /// 回归：标签库不认识 Matroska，还会把里面的内容认成 AAC。能播的 MKA 曾因此永远下载失败
+    #[test]
+    fn a_playable_file_the_tag_library_cannot_read_is_checked_by_its_decoded_duration() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("audio.part");
+        let bytes = include_bytes!("../../neri-playback/src/fixtures/ffmpeg/flac-mono-1s.mka");
+        std::fs::write(&path, bytes).unwrap();
+        let probe = lofty::probe::Probe::open(&path).unwrap();
+        assert!(probe.guess_file_type().unwrap().read().is_err());
+
+        let validate = |duration| {
+            validate_download_audio(&path, None, None, duration, &AtomicBool::new(false))
+        };
+        assert_eq!(validate(1_000).unwrap(), 1_000);
+
+        // 只剩前一小段时，文件头里写的仍是完整的时长
+        std::fs::write(&path, long_mka(bytes)).unwrap();
+        assert!(validate(10_000).is_err());
+        std::fs::write(&path, bytes).unwrap();
+        assert!(validate(20_000).is_err());
+        assert!(validate(0).is_err(), "没有时长可比，不能当成完整的文件");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! 开始播放的命令：本地文件、缓存音频、URL 直链/流式/HLS 与回退
 
+use neri_platform::api::subsonic::resource;
+
 use super::*;
 
 #[tauri::command]
@@ -308,20 +310,19 @@ pub async fn play_url(
     let referer = playback_referer(&url);
 
     let start = std::time::Instant::now();
-    let resp = media_client(&state, &url)
-        .get(&url)
-        .header("Referer", referer)
-        .header("User-Agent", playback_user_agent(&url))
-        .send()
-        .await
-        .map_err(|e| {
-            log::error!(
-                target: "play_url",
-                "HTTP send error: {}",
-                summarize_playback_error(&e),
-            );
-            AppError::Network(e)
-        })?;
+    let resp = resource::get(&media_client(&state, &url), &url, |request| {
+        request
+            .header("Referer", referer)
+            .header("User-Agent", playback_user_agent(&url))
+    })
+    .await
+    .inspect_err(|error| {
+        log::error!(
+            target: "play_url",
+            "HTTP send error: {}",
+            summarize_playback_error(error),
+        );
+    })?;
 
     let status = resp.status();
     log::info!(target: "play_url", "HTTP status: {}", status);
@@ -339,7 +340,7 @@ pub async fn play_url(
             "body read error: {}",
             summarize_playback_error(&e),
         );
-        AppError::Network(e)
+        AppError::Network(e.without_url())
     })?;
 
     log::info!(
@@ -597,6 +598,10 @@ pub async fn play_url_streaming(
                 remote_open_started.elapsed().as_millis(),
                 summarize_playback_error(&err),
             );
+            // 自建服务器已经给出确切原因（登录失效、文件不在了），整首重下只会再失败一次
+            if resource::is_failure(&err) {
+                return Err(err);
+            }
         }
     }
 

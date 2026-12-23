@@ -17,13 +17,13 @@ describe('libraryTabDisplayOrder', () => {
 
   it('puts saved tabs first and appends the rest in default order', () => {
     expect(libraryTabDisplayOrder(['favorite', 'bilibili', 'unknown', 'favorite', ' local '])).toEqual([
-      'favorite', 'bilibili', 'local', 'downloads', 'netease', 'youtube_music',
+      'favorite', 'bilibili', 'local', 'my_music', 'downloads', 'netease', 'youtube_music',
     ])
   })
 
   it('ignores tabs other platforms know but the desktop has no page for', () => {
-    // Android 的 my_music、qqmusic 没有对应页面，混在里面不影响其余标签
-    expect(libraryTabDisplayOrder(['my_music', 'youtube_music', 'qqmusic'])[0]).toBe('youtube_music')
+    // Android 的 qqmusic 没有对应页面，混在里面不影响其余标签
+    expect(libraryTabDisplayOrder(['qqmusic', 'my_music', 'youtube_music']).slice(0, 2)).toEqual(['my_music', 'youtube_music'])
   })
 })
 
@@ -46,10 +46,10 @@ describe('normalizeLibraryTabOrder', () => {
 describe('moveLibraryTab', () => {
   it('moves a tab to the requested display position', () => {
     expect(moveLibraryTab([], 'favorite', 0)).toEqual([
-      'favorite', 'local', 'downloads', 'netease', 'bilibili', 'youtube_music',
+      'favorite', 'local', 'my_music', 'downloads', 'netease', 'bilibili', 'youtube_music',
     ])
-    expect(moveLibraryTab(['favorite'], 'local', 5)).toEqual([
-      'favorite', 'downloads', 'netease', 'bilibili', 'youtube_music', 'local',
+    expect(moveLibraryTab(['favorite'], 'local', 6)).toEqual([
+      'favorite', 'my_music', 'downloads', 'netease', 'bilibili', 'youtube_music', 'local',
     ])
   })
 
@@ -68,13 +68,13 @@ describe('dropLibraryTab', () => {
   it('inserts before or after the drop target', () => {
     expect(dropLibraryTab([], 'bilibili', 'local', 'before')?.slice(0, 2)).toEqual(['bilibili', 'local'])
     expect(dropLibraryTab([], 'local', 'netease', 'after')).toEqual([
-      'favorite', 'downloads', 'netease', 'local', 'bilibili', 'youtube_music',
+      'favorite', 'my_music', 'downloads', 'netease', 'local', 'bilibili', 'youtube_music',
     ])
   })
 
   it('ignores drops onto itself or no-op positions', () => {
     expect(dropLibraryTab([], 'local', 'local', 'after')).toBeNull()
-    expect(dropLibraryTab([], 'favorite', 'downloads', 'before')).toBeNull()
+    expect(dropLibraryTab([], 'favorite', 'my_music', 'before')).toBeNull()
   })
 })
 
@@ -84,6 +84,7 @@ describe('library tab keys', () => {
     expect(libraryTabFromQuery('netease_albums')).toBe('netease')
     expect(libraryTabFromQuery('netease_playlists')).toBe('netease')
     expect(libraryTabFromQuery('bilibili_favorites')).toBe('bilibili')
+    expect(libraryTabFromQuery('servers')).toBe('my_music')
     expect(libraryTabFromQuery('youtube_playlists')).toBe('youtube_music')
     expect(libraryTabFromQuery('toString')).toBeNull()
     expect(libraryTabFromQuery(['local'])).toBeNull()
@@ -92,6 +93,8 @@ describe('library tab keys', () => {
   it('uses unique storage keys so saved orders cannot collide', () => {
     expect(new Set(LIBRARY_TAB_KEYS).size).toBe(LIBRARY_TAB_KEYS.length)
     expect(LIBRARY_TAB_KEYS.every(isLibraryTabKey)).toBe(true)
-    expect(isLibraryTabKey('my_music')).toBe(false)
+    // 与 Android 的 storageKey 一致，同步过来的顺序才认得
+    expect(isLibraryTabKey('my_music')).toBe(true)
+    expect(isLibraryTabKey('qqmusic')).toBe(false)
   })
 })

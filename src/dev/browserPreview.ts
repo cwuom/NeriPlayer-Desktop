@@ -4,6 +4,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { sampleCover } from './previewCovers'
 import { respondNeural } from './previewNeural'
 import { respondPlayer } from './previewPlayer'
+import { respondServer } from './previewServer'
 
 const SAMPLE_TITLES = [
   '夜に駆ける', 'Blue Hour', '晴天', 'Lemon', 'Wonderwall', '稻香', 'Clair de Lune', 'Shape of You',
@@ -240,8 +241,8 @@ function heartbeatSongs(args?: Record<string, unknown>) {
 }
 
 function respond(cmd: string, args?: Record<string, unknown>): unknown {
-  const player = respondPlayer(cmd, args)
-  if (player !== undefined) return player
+  const handled = respondPlayer(cmd, args) ?? respondServer(cmd, args)
+  if (handled !== undefined) return handled
   const neural = respondNeural(cmd, args)
   if (neural !== undefined) return neural
   switch (cmd) {

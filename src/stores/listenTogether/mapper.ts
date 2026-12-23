@@ -3,7 +3,8 @@
  * stableKey 生成规则与安卓端一致
  */
 import type { TrackInfo } from '@/stores/player'
-import { LtChannels, type ListenTogetherTrack } from './protocol'
+import { isServerTrack } from '@/modules/server/serverSong'
+import { isShareableChannel, LtChannels, type ListenTogetherTrack } from './protocol'
 import { setLtQueueReference } from './queue'
 import { orderLtStreamUrlsForPreference } from './streamQuality'
 import { trustedInboundStreamUrls } from '@/modules/playback/streamTrust'
@@ -104,7 +105,10 @@ export function trackInfoToLtTrack(
   let playlistContextId: string | undefined
   let mediaUri: string | undefined
 
-  if (track.id.startsWith('netease:') || payloadChannel === LtChannels.NETEASE) {
+  if (isServerTrack(track) || payloadChannel === LtChannels.SUBSONIC) {
+    channelId = LtChannels.SUBSONIC
+    audioId = payloadAudioId || track.id.replace(/^subsonic:/, '')
+  } else if (track.id.startsWith('netease:') || payloadChannel === LtChannels.NETEASE) {
     channelId = LtChannels.NETEASE
     audioId = payloadAudioId || track.id.replace(/^netease:/i, '')
   } else if (track.id.startsWith('qq:') || payloadChannel === LtChannels.QQ_MUSIC) {
@@ -149,7 +153,7 @@ export function trackInfoToLtTrack(
     mediaUri = sanitizeOutboundMediaUri(payloadMediaUri)
   }
 
-  if (!mediaUri && payloadMediaUri) {
+  if (!mediaUri && payloadMediaUri && channelId !== LtChannels.SUBSONIC) {
     mediaUri = sanitizeOutboundMediaUri(payloadMediaUri)
   }
 
@@ -169,7 +173,8 @@ export function trackInfoToLtTrack(
     artist: track.artist,
     album: track.album || undefined,
     durationMs: track.durationMs,
-    coverUrl: track.coverUrl || undefined,
+    // 服务器封面地址带着用户自己的服务器地址，不能发给别人
+    coverUrl: channelId === LtChannels.SUBSONIC ? undefined : track.coverUrl || undefined,
   }
   if (track.playlistKey) {
     try {
@@ -313,8 +318,8 @@ export function toShareableQueueSnapshot(
     // QQ Music 没有 Android 对应频道，不能让 Android 把它改写成 netease
     // 后再参与 currentIndex/stableKey 仲裁；跨端房间统一排除这类曲目
     if (
-      ltTrack.channelId === LtChannels.QQ_MUSIC
-      || (!includeLocal && ltTrack.channelId === LtChannels.LOCAL)
+      !isShareableChannel(ltTrack.channelId)
+      && !(includeLocal && ltTrack.channelId === LtChannels.LOCAL)
     ) {
       continue
     }

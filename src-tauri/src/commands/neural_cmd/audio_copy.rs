@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use neri_common::error::{AppError, AppResult};
+use neri_platform::api::subsonic::resource;
 use reqwest::header::{CONTENT_RANGE, RANGE};
 use reqwest::StatusCode;
 use tempfile::TempPath;
@@ -44,25 +45,28 @@ async fn copy_to(
     let mut file = tokio::fs::File::create(path).await?;
     let mut written = 0;
     loop {
-        let mut request = client.get(url).header(
-            RANGE,
-            format!("bytes={written}-{}", written + RANGE_BYTES - 1),
-        );
-        for (name, value) in upstream_headers(url) {
-            request = request.header(name, value);
-        }
-        let mut response = before_stall(request.send()).await?;
+        let range = format!("bytes={written}-{}", written + RANGE_BYTES - 1);
+        // 自建服务器的地址只是引用，发送时才签名
+        let request = resource::get(client, url, |request| {
+            upstream_headers(url)
+                .into_iter()
+                .fold(request.header(RANGE, range), |request, (name, value)| {
+                    request.header(name, value)
+                })
+        });
+        let mut response = before_stall(request).await?;
         let total = expected_total(&response, written)?;
         if total.is_some_and(|total| total - written > *budget) {
             return Err(too_large());
         }
         let before = written;
-        while let Some(chunk) = before_stall(response.chunk()).await? {
+        while let Some(chunk) = before_stall(next_chunk(&mut response)).await? {
+            let chunk = chunk.as_ref();
             written += chunk.len() as u64;
             *budget = budget
                 .checked_sub(chunk.len() as u64)
                 .ok_or_else(too_large)?;
-            file.write_all(&chunk).await?;
+            file.write_all(chunk).await?;
         }
         match total {
             Some(total) if written < total && written > before => {}
@@ -106,13 +110,17 @@ fn too_large() -> AppError {
 }
 
 /// 地址带着签名，不能出现在错误里
-async fn before_stall<T>(
-    step: impl std::future::Future<Output = reqwest::Result<T>>,
-) -> AppResult<T> {
-    match tokio::time::timeout(STALL_TIMEOUT, step).await {
-        Ok(result) => result.map_err(|error| AppError::Network(error.without_url())),
-        Err(_) => Err(AppError::Audio("no data arrived in time".into())),
-    }
+async fn next_chunk(response: &mut reqwest::Response) -> AppResult<Option<impl AsRef<[u8]>>> {
+    response
+        .chunk()
+        .await
+        .map_err(|error| AppError::Network(error.without_url()))
+}
+
+async fn before_stall<T>(step: impl std::future::Future<Output = AppResult<T>>) -> AppResult<T> {
+    tokio::time::timeout(STALL_TIMEOUT, step)
+        .await
+        .unwrap_or_else(|_| Err(AppError::Audio("no data arrived in time".into())))
 }
 
 #[cfg(test)]
