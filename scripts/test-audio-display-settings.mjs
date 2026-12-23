@@ -82,6 +82,10 @@ const shortcutBindings = {}
 new Function('require', 'exports', ts.transpileModule(await readFile(new URL('../src/modules/shortcuts/bindings.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText)(() => shortcutPlatform, shortcutBindings)
+const karaoke = {}
+new Function('require', 'exports', ts.transpileModule(await readFile(new URL('../src/modules/neural/karaoke.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText)(() => bridge, karaoke)
 const exports = {}
 new Function('require', 'exports', compiled)(name => {
   if (name === 'pinia') return pinia
@@ -99,6 +103,7 @@ new Function('require', 'exports', compiled)(name => {
   if (name === '@/modules/library/libraryTabOrder') return libraryTabOrder
   if (name === '@/modules/home/homeLayout') return homeLayout
   if (name === '@/modules/insight/musicMood') return musicMood
+  if (name === '@/modules/neural/karaoke') return karaoke
   throw new Error(`Unexpected settings dependency: ${name}`)
 }, exports)
 

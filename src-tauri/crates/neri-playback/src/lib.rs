@@ -8,6 +8,7 @@ pub mod ffmpeg;
 pub mod growing;
 pub mod hls;
 pub mod insight;
+pub mod lyric_alignment;
 pub mod media_session;
 pub mod metrics;
 pub mod pcm;

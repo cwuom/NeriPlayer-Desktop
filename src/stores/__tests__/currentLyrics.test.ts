@@ -454,4 +454,33 @@ describe('currentLyrics store', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(3)
     expect(texts(store)).toEqual(['auto netease:3'])
   })
+
+  it('lays word times over the lyrics they were made for, and never caches them', async () => {
+    playing(track('netease:1'))
+    const store = useCurrentLyricsStore()
+    expect(store.inUse).toBe(false)
+    const release = store.acquire()
+    expect(store.inUse).toBe(true)
+    await flushPromises()
+
+    const source = store.sourceLines
+    store.applyWordTimes(source, lines('timed'))
+    expect(texts(store)).toEqual(['timed'])
+    expect(store.sourceLines).toBe(source)
+    // 起播后才补上的时长不算换了歌词
+    player.currentTrack = { ...player.currentTrack!, durationMs: 200_000 }
+    await flushPromises()
+    expect(store.sourceLines).toBe(source)
+    expect(texts(store)).toEqual(['timed'])
+
+    store.applyWordTimes(source, null)
+    expect(texts(store)).toEqual(['auto netease:1'])
+    store.applyWordTimes(source, lines('timed'))
+    playing(track('netease:2'))
+    await flushPromises()
+    expect(texts(store)).toEqual(['auto netease:2'])
+    expect(mocks.saved.map(([, saved]) => saved)).toEqual([['auto netease:1'], ['auto netease:2']])
+    release()
+    expect(store.inUse).toBe(false)
+  })
 })

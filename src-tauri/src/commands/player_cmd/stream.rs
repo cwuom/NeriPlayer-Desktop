@@ -176,14 +176,23 @@ pub(super) async fn download_url_to_temp_audio(
     Ok(path.to_string_lossy().to_string())
 }
 
-fn write_temp_audio(data: &[u8]) -> AppResult<PathBuf> {
+fn temp_audio_file() -> AppResult<tempfile::NamedTempFile> {
     // 创建新临时文件前顺带回收上次会话遗留的同前缀孤儿文件
     sweep_orphaned_temp_audio();
-    let mut file = tempfile::Builder::new()
+    tempfile::Builder::new()
         .prefix("neri-playback-")
         .suffix(".audio")
         .tempfile()
-        .map_err(|e| AppError::Other(e.to_string()))?;
+        .map_err(|e| AppError::Other(e.to_string()))
+}
+
+/// 只在一次后台任务里用的空文件，释放时删除；异常退出留下的由下一次创建时回收
+pub(crate) fn new_temp_audio() -> AppResult<tempfile::TempPath> {
+    temp_audio_file().map(tempfile::NamedTempFile::into_temp_path)
+}
+
+fn write_temp_audio(data: &[u8]) -> AppResult<PathBuf> {
+    let mut file = temp_audio_file()?;
     file.write_all(data)
         .map_err(|e| AppError::Other(e.to_string()))?;
     let (_file, path) = file
@@ -313,6 +322,9 @@ pub(super) async fn start_streaming_download(
         }
         _ => None,
     };
+    if let (Some(cache), Some(_)) = (&cache, &cache_file) {
+        buffer.will_be_cached_as(cache);
+    }
 
     tauri::async_runtime::spawn(async move {
         let mut downloaded: usize = 0;

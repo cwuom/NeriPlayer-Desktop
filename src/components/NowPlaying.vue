@@ -24,6 +24,7 @@ import {
 } from '@/modules/lyrics/lyricsFormat'
 import { withUpdatedUserOffsetPayload } from '@/modules/lyrics/lyricOffset'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
+import { useKaraokeStore } from '@/stores/neural/karaoke'
 import { isEditableTarget, isMacPlatform } from '@/modules/shortcuts/platform'
 import { persistTrackSyncPayload, recordLyricOverride } from '@/modules/lyrics/syncTrackPayload'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
@@ -42,6 +43,7 @@ import EditableRangeValue from './ui/EditableRangeValue.vue'
 import CoverPreview from './now-playing/CoverPreview.vue'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import AudioEffectsPanel from './AudioEffectsPanel.vue'
+import KaraokePanel from './now-playing/karaoke/KaraokePanel.vue'
 import ContextMenu from './ui/ContextMenu.vue'
 import NowPlayingMoreSheet from './now-playing/NowPlayingMoreSheet.vue'
 import LyricsAutoMatchPrompt from './now-playing/LyricsAutoMatchPrompt.vue'
@@ -101,6 +103,8 @@ onBeforeUnmount(() => addToPlaylistAbort.abort())
 const showBiliVideoSkip = ref(false)
 const biliVideoSkipTrack = ref<TrackInfo | null>(null)
 const showAudioFxPanel = ref(false)
+const showKaraokePanel = ref(false)
+const karaoke = useKaraokeStore()
 const showComments = ref(false)
 const commentTarget = computed(() => resolveCommentTarget(player.currentTrack))
 const showSleepMenu = ref(false)
@@ -108,7 +112,7 @@ const volumeWrapRef = ref<HTMLDivElement>()
 const volumeHover = useHoverPopover(volumeWrapRef, {
   isOpen: () => showVolumeSlider.value,
   // 队列、睡眠定时、音效面板开着时不靠悬停把它们挤掉，仍可点按钮切换
-  canOpen: () => !showQueue.value && !showSleepMenu.value && !showAudioFxPanel.value && !showAddToPlaylist.value,
+  canOpen: () => !showQueue.value && !showSleepMenu.value && !showAudioFxPanel.value && !showKaraokePanel.value && !showAddToPlaylist.value,
   open: () => { closeToolbarPopovers('volume'); showVolumeSlider.value = true },
   close: () => { showVolumeSlider.value = false },
 })
@@ -202,7 +206,8 @@ function storedOrDisplayed(
 // 歌词编辑器（对齐 Android LyricsEditorSheet）三轨的初始文本
 function editableLyricsOfCurrentTrack(): EditableLyrics {
   const payload = player.currentTrack?.syncPayload
-  const lines = displayLyrics.value
+  // 编辑的是歌词本身，不把按歌声算出的逐字时间存进去
+  const lines = currentLyrics.sourceLines
   return {
     original: storedOrDisplayed(resolveStoredLyricStateFromPayload(payload), lines, toEditableLyricsText),
     translation: storedOrDisplayed(
@@ -316,22 +321,25 @@ const controlsPulseClass = computed(() => (
 const isVisualBeatActive = computed(() => isTrackSwitchAnimating.value)
 const cardCoverRef = ref<HTMLDivElement>()
 
-function closeToolbarPopovers(except?: 'queue' | 'sleep' | 'volume' | 'audiofx' | 'add') {
+function closeToolbarPopovers(except?: 'queue' | 'sleep' | 'volume' | 'audiofx' | 'karaoke' | 'add') {
   if (except !== 'queue') showQueue.value = false
   if (except !== 'sleep') showSleepMenu.value = false
   if (except !== 'volume') showVolumeSlider.value = false
   if (except !== 'audiofx') showAudioFxPanel.value = false
+  if (except !== 'karaoke') showKaraokePanel.value = false
   if (except !== 'add') showAddToPlaylist.value = false
 }
 
-function toggleToolbarPanel(panel: 'sleep' | 'volume' | 'audiofx' | 'add') {
+function toggleToolbarPanel(panel: 'sleep' | 'volume' | 'audiofx' | 'karaoke' | 'add') {
   const nextOpen = panel === 'sleep'
     ? !showSleepMenu.value
     : panel === 'volume'
       ? !showVolumeSlider.value
       : panel === 'audiofx'
         ? !showAudioFxPanel.value
-        : !showAddToPlaylist.value
+        : panel === 'karaoke'
+          ? !showKaraokePanel.value
+          : !showAddToPlaylist.value
 
   closeToolbarPopovers(nextOpen ? panel : undefined)
 
@@ -339,6 +347,7 @@ function toggleToolbarPanel(panel: 'sleep' | 'volume' | 'audiofx' | 'add') {
   if (panel === 'sleep') showSleepMenu.value = true
   else if (panel === 'volume') showVolumeSlider.value = true
   else if (panel === 'audiofx') showAudioFxPanel.value = true
+  else if (panel === 'karaoke') showKaraokePanel.value = true
   else openAddToPlaylist()
 }
 
@@ -444,7 +453,7 @@ function handleEscapeLayered(event: KeyboardEvent) {
     event.preventDefault()
     return
   }
-  if (showQueue.value || showSleepMenu.value || showVolumeSlider.value || showAudioFxPanel.value) {
+  if (showQueue.value || showSleepMenu.value || showVolumeSlider.value || showAudioFxPanel.value || showKaraokePanel.value) {
     closeToolbarPopovers()
     event.preventDefault()
   }
@@ -1124,6 +1133,29 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
                 :aria-label="t('player.audio_effects')"
               >
                 <AudioEffectsPanel @details="openAudioEffectsSettings" />
+              </div>
+            </Transition>
+          </div>
+          <!-- 面板开着时才发现运行库载入不了，留着让人看到原因 -->
+          <div v-if="karaoke.supported || showKaraokePanel" class="speed-wrap">
+            <button
+              class="tool-btn tool-btn--feedback"
+              :class="{ active: showKaraokePanel || karaoke.enabled }"
+              :title="t('karaoke.title')"
+              :aria-label="t('karaoke.title')"
+              :aria-expanded="showKaraokePanel"
+              @click="triggerControlFeedbackPulse(); toggleToolbarPanel('karaoke')"
+            >
+              <span class="material-symbols-rounded">mic_external_on</span>
+            </button>
+            <Transition name="np-popover">
+              <div
+                v-if="showKaraokePanel"
+                class="audiofx-popover np-floating-popover np-floating-popover--audiofx"
+                role="group"
+                :aria-label="t('karaoke.title')"
+              >
+                <KaraokePanel />
               </div>
             </Transition>
           </div>

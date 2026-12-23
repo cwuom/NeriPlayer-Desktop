@@ -40,13 +40,13 @@ pub(super) struct FrameResampler {
 ///
 /// 旧做法只取前两个声道：5.1 的中置（对白）、环绕和低频全部丢失。
 /// 这里按 ITU-R BS.775 取系数（低频不计入），再整体缩放到每路输出系数和不超过 1。
-pub(super) struct Downmix {
+pub(crate) struct Downmix {
     /// 按输出声道排列，每路一组源声道系数
     weights: Vec<f32>,
 }
 
 impl Downmix {
-    pub(super) fn new(source_channels: usize, output_channels: usize) -> Option<Self> {
+    pub(crate) fn new(source_channels: usize, output_channels: usize) -> Option<Self> {
         if source_channels <= output_channels.max(2) || !(1..=2).contains(&output_channels) {
             return None;
         }
@@ -113,7 +113,7 @@ impl Downmix {
         Some(Self { weights })
     }
 
-    pub(super) fn sample(&self, frame: &[f32], output_channel: usize) -> f32 {
+    pub(crate) fn sample(&self, frame: &[f32], output_channel: usize) -> f32 {
         let source_channels = frame.len();
         self.weights
             .chunks(source_channels)

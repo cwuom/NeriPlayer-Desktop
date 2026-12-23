@@ -16,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 pub(crate) mod handover;
 mod parallel_range;
 mod publish;
+pub(crate) use parallel_range::parse_content_range;
 mod recovery;
 mod resume;
 mod sidecars;

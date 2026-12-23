@@ -22,7 +22,7 @@ use super::{
     adaptive_block_bytes, cache_duration_is_suspicious, can_return_partial_read,
     claim_next_prefetch_block, ewma_bps_after_failure, ewma_bps_after_success, format_cache_marker,
     halved_fetch_len, is_fragmented_mp4_url, needs_prefetch, parse_cache_marker,
-    parse_content_range, prefetch_lane_count, prefetch_window, published_audio,
+    parse_content_range, prefetch_lane_count, prefetch_window, published_audio, published_entry_id,
     ranges_cover_source, release_prefetch_start, remember_validated_audio_cache,
     replenish_prefetch_window, request_timeout_for, reuse_validated_audio_cache,
     splice_skip_retryable, throughput_sample_bps, CacheMarker, CachedRange, CachedSegment,
@@ -2771,6 +2771,11 @@ fn published_entry_check_needs_no_validation_or_staging() {
     assert_eq!(
         published_audio(root.path(), published.entry_id()),
         Some(audio.clone())
+    );
+    assert_eq!(published_entry_id(&audio), Some(published.entry_id()));
+    assert_eq!(
+        published_entry_id(std::path::Path::new("/music/song.audio")),
+        None
     );
     std::fs::write(&audio, &wav[..wav.len() / 2]).unwrap();
     assert!(!probe().has_published_entry());

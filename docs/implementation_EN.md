@@ -30,6 +30,7 @@ Third-party versions are declared once in `[workspace.dependencies]` and members
 graph TD
     app[neri-player-desktop<br/>app shell] --> library[neri-library]
     app --> playback[neri-playback]
+    app --> neural[neri-neural]
     app --> platform[neri-platform]
     app --> lt[neri-listentogether]
     app --> lan[neri-lanltw]
@@ -39,6 +40,7 @@ graph TD
     library --> platform
     library --> model
     library --> common
+    playback --> neural
     playback --> platform
     playback --> model
     playback --> common
@@ -52,7 +54,8 @@ graph TD
 | [`neri-common`](../src-tauri/crates/neri-common/README.md) | Errors, atomic writes, credential storage, config backup codec, sync failure classification, event outlet | — |
 | [`neri-model`](../src-tauri/crates/neri-model/README.md) | Track model, cloud sync JSON / ProtoBuf models, Bilibili skip rules | — |
 | [`neri-platform`](../src-tauri/crates/neri-platform/README.md) | NetEase, QQ Music, Bilibili, YouTube, LRCLIB clients; login state and cookie jar | common |
-| [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | Playback engine, decoding, remote stream cache, HLS, native DSP, queue, media session | common, model, platform |
+| [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | Playback engine, decoding, remote stream cache, HLS, native DSP, queue, media session | common, model, platform, neural |
+| [`neri-neural`](../src-tauri/crates/neri-neural/README.md) | Loading the on-device inference runtime, model downloads and checks, vocal separation for karaoke, word timing for lyrics | — |
 | [`neri-library`](../src-tauri/crates/neri-library/README.md) | SQLite user database, local library, lyrics, statistics, download metadata, cloud sync | common, model, platform, playback |
 | [`neri-listentogether`](../src-tauri/crates/neri-listentogether/README.md) | Listen Together protocol, session, and WebSocket client | common |
 | [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | LAN Listen Together protocol, room state machine, transport, and room discovery | dnssd |
@@ -104,7 +107,8 @@ The NetEase comment token also needs a WebView; only the command layer uses it, 
 
 `build.rs` injects `BUILD_UUID`, `BUILD_TIMESTAMP`, and `BUILD_VERSION` (`<git-short-hash>.<MMddHHmm>`) and
 embeds the application manifest into Windows link targets. The native DSP and the FFmpeg shim are compiled by
-the `build.rs` of `neri-playback`.
+the `build.rs` of `neri-playback`, and the vocal separation and word timing C++ by the `build.rs` of `neri-neural`.
+The inference runtime is built separately and only loaded at run time.
 
 ### System APIs
 

@@ -1169,6 +1169,9 @@ pub async fn start_hls_stream(
         flag: None,
     };
     let playlist = load_playlist(&http, &manifest_url, &cancel).await?;
+    if let Some(cache) = cache.as_ref().filter(|_| playlist.end_list) {
+        buffer.will_be_cached_as(cache);
+    }
     tokio::spawn(async move {
         if let Err(error) = transfer(&http, &manifest_url, playlist, &cancel, cache).await {
             if cancel.cancelled() {

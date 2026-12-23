@@ -1,8 +1,8 @@
-use crate::remote::RemoteReadCancellation;
+use crate::remote::{RemoteAudioCache, RemoteReadCancellation};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Condvar, Mutex,
+    Arc, Condvar, Mutex, OnceLock,
 };
 use std::time::{Duration, Instant};
 use symphonia::core::io::MediaSource;
@@ -19,6 +19,8 @@ struct GrowingAudioInner {
     aborted: AtomicBool,
     /// 正在读这块缓冲的播放源个数
     sources: AtomicUsize,
+    /// 整首下完以后会写进哪个磁盘缓存条目
+    cache_entry: OnceLock<String>,
 }
 
 struct GrowingAudioState {
@@ -64,8 +66,14 @@ impl GrowingAudioBuffer {
                 cv: Condvar::new(),
                 aborted: AtomicBool::new(false),
                 sources: AtomicUsize::new(0),
+                cache_entry: OnceLock::new(),
             }),
         }
+    }
+
+    /// 下完会写进缓存时调用；直播和没开缓存的不会
+    pub fn will_be_cached_as(&self, cache: &RemoteAudioCache) {
+        let _ = self.inner.cache_entry.set(cache.entry_id().to_owned());
     }
 
     pub fn reader(&self) -> GrowingAudioReader {
@@ -199,6 +207,10 @@ impl GrowingAudioBuffer {
 }
 
 impl GrowingAudioReader {
+    pub fn cache_entry_id(&self) -> Option<String> {
+        self.inner.cache_entry.get().cloned()
+    }
+
     /// 播放源开始读这块缓冲；同一缓冲可以先后交给多个源（seek 重建、局域网重新装载）
     pub fn attach_source(&self) {
         self.inner.sources.fetch_add(1, Ordering::AcqRel);

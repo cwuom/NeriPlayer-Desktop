@@ -64,6 +64,21 @@ impl PcmRing {
         true
     }
 
+    /// 复制还没取走的样本，不影响读取；只能由生产者调用
+    ///
+    /// 复制期间消费者可能又取走一些，得到的仍是从调用那一刻的读位置到写位置的内容
+    pub fn copy_unread(&self, out: &mut Vec<f32>) {
+        out.clear();
+        let read = self.read_position.load(Ordering::Acquire);
+        let write = self.write_position.load(Ordering::Relaxed);
+        let unread = write.wrapping_sub(read).min(self.capacity);
+        out.extend((0..unread).map(|offset| {
+            let index = read.wrapping_add(offset) % self.capacity;
+            // SAFETY: 槽位只有生产者会改写，而调用者就是生产者
+            unsafe { *self.samples[index].get() }
+        }));
+    }
+
     /// 一次取出尽可能多的整帧填进 `out`（交错），返回帧数
     ///
     /// 只发布一次读位置，设备回调里批量取比逐帧取少很多原子操作
@@ -144,6 +159,21 @@ mod tests {
         assert_eq!(ring.pop_frames(&mut wrapped, 2), 3, "输出缓冲按整帧截断");
         assert_eq!(&wrapped[..6], &[5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
         assert_eq!(ring.pop_frames(&mut wrapped, 2), 0);
+    }
+
+    #[test]
+    fn unread_samples_can_be_copied_without_consuming_them() {
+        let ring = PcmRing::new(4);
+        for value in 0..5 {
+            assert!(ring.try_push_frame(&[value as f32, value as f32 + 0.5]));
+            let mut copied = vec![9.0];
+            ring.copy_unread(&mut copied);
+            assert_eq!(copied, [value as f32, value as f32 + 0.5]);
+            assert!(ring.try_pop_frame(&mut [0.0; 2]));
+        }
+        let mut copied = vec![9.0];
+        ring.copy_unread(&mut copied);
+        assert!(copied.is_empty());
     }
 
     #[test]

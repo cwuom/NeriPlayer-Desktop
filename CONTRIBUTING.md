@@ -34,6 +34,8 @@
   - 面向用户，说明每项功能的细节、限制、同步与隐私，以及打不开时的排查方法。
 - [CONTRIBUTING.md](CONTRIBUTING.md) / [CONTRIBUTING_EN.md](CONTRIBUTING_EN.md)
   - 面向开发者，说明环境、模块、扩展方式、验证和提交要求。
+- [src-tauri/crates/neri-neural/README.md](src-tauri/crates/neri-neural/README.md)
+  - 卡拉 OK 与逐字对齐的推理运行库：构建、加载、打包与真模型测试。
 - [src-tauri/crates/neri-playback/native/ffmpeg/README.md](src-tauri/crates/neri-playback/native/ffmpeg/README.md)
   - 说明共享库准备、运行时加载、安装包配置、解码测试与分发许可。
 - [src-tauri/crates/neri-playback/native/dsp/README.md](src-tauri/crates/neri-playback/native/dsp/README.md)
@@ -182,27 +184,29 @@ rustup component add clippy rustfmt
 pnpm tauri build -- --locked
 ```
 
-该命令构建原生应用和安装包，**不会自动下载或打包 FFmpeg 共享库**。
+该命令构建原生应用和安装包，**不会自动下载或打包 FFmpeg 共享库与推理运行库**。
 构建 C++ 垫片只需要仓库头文件；实际 FFmpeg 解码依赖运行时的匹配共享库。
 缺库时会尝试 Symphonia 回退，不能据此保证全部格式可播放。
+缺推理运行库时，卡拉 OK 与自动对齐逐字歌词的入口不显示，其他功能照常。
 
-分发完整解码包时：
+分发完整功能的安装包时：
 
 1. 按 [FFmpeg 构建说明](src-tauri/crates/neri-playback/native/ffmpeg/README.md)构建共享库，
    或从本仓库可信工作流取得匹配的 `ffmpeg-<目标>` artifact。
 2. 将四个共享库、`LICENSE.txt` 与 `BUILDINFO.txt` 放入 `.cache/ffmpeg-build/<目标>/`。
    不混合不同架构或来源的库。
+   推理运行库同样处理：`scripts/neural/build-runtime.sh` 构建，或取 `neural-<目标>` artifact，放入 `.cache/neural-build/<目标>/`。
 3. 生成资源配置并传给 Tauri。Windows x64 示例：
 
    ```powershell
-   node scripts/ffmpeg/bundle-config.mjs windows-x86_64
-   pnpm tauri build --config .cache/ffmpeg-build/windows-x86_64/tauri.bundle.json -- --locked
+   node scripts/native/bundle-config.mjs windows-x86_64
+   pnpm tauri build --config .cache/native-bundle/windows-x86_64.json -- --locked
    ```
 
-配置生成器会核对 `BUILDINFO.txt` 与库文件哈希。`NERI_FFMPEG_DIR` 只控制运行时查找，
-不会把文件加入安装包。完整 Linux / macOS 命令见 FFmpeg 文档。
+配置生成器会核对 `BUILDINFO.txt` 与库文件哈希；只有其中一个组件时在目标后面写上 `ffmpeg` 或 `neural`。
+`NERI_FFMPEG_DIR`、`NERI_NEURAL_DIR` 只控制运行时查找，不会把文件加入安装包。完整 Linux / macOS 命令见 FFmpeg 文档。
 
-| 平台 | Rust 目标 | FFmpeg 目标 | Release 产物 |
+| 平台 | Rust 目标 | 动态库目标 | Release 产物 |
 | --- | --- | --- | --- |
 | Windows x64 | `x86_64-pc-windows-msvc` | `windows-x86_64` | NSIS `.exe` |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `macos-aarch64` | `.dmg`，最低系统配置 11.0 |
@@ -215,7 +219,7 @@ Linux 本地生成 `.AppImage`，工作流上传时压为 `.tar.gz`。
 
 Linux 产物会把 glibc 符号版本钉在构建机上：滚动发行版本机编出的包在 Debian / Ubuntu LTS 上会报
 `GLIBC_2.xx not found`。Release 与 Artifacts 工作流在 `ubuntu:22.04` 容器里构建，下限固定为 glibc 2.35，
-并用 `scripts/linux/check-glibc.sh` 校验主程序与随包 FFmpeg，用 `scripts/linux/check-appimage-tray.sh` 确认 AppImage 里的托盘库及其依赖都从包内加载。要把本地测试包发给别人时，用 Docker 或
+并用 `scripts/linux/check-glibc.sh` 校验主程序与随包动态库，用 `scripts/linux/check-appimage-tray.sh` 确认 AppImage 里的托盘库及其依赖都从包内加载。要把本地测试包发给别人时，用 Docker 或
 Podman 运行 `scripts/linux/build-in-container.sh`，产物在 `src-tauri/target/linux-glibc-2.35/`，结束时会打印所需的最高 GLIBC 版本。
 
 Flatpak 是可选渠道：`packaging/flatpak/` 把 `.deb` 重新打包进固定的 GNOME 51 运行时（WebKitGTK 版本随之固定），
@@ -259,12 +263,13 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 - `src-tauri/crates/`（领域 crate，均不依赖 Tauri，依赖方向见 [实现概览](docs/implementation.md)）
   - `neri-playback`：CPAL 输出、Symphonia / FFmpeg 解码、Range / HLS、缓冲、队列、DSP、变速与媒体会话；
     `native/ffmpeg/`、`native/dsp/` 的 C++17 代码由该 crate 的 `build.rs` 编译。
+  - `neri-neural`：设备端推理（卡拉 OK 人声分离、歌词逐字对齐）、模型下载与缓存；`native/` 的 C++ 与 Android 端共用。
   - `neri-platform`：平台请求、授权、元数据与 Cookie Jar；不在前端复制平台签名或凭据逻辑。
   - `neri-library`：数据库、本地扫描与标签、歌单、歌词解析 / 匹配、统计、下载元数据与云同步。
   - `neri-listentogether`：一起听协议、会话与 WebSocket；前端部分在 `src/stores/listenTogether/`。
   - `neri-common`、`neri-model`：错误、原子写入、凭据存储、配置备份编解码与共享数据模型。
 - `scripts/`、`tools/quality/`、`.github/workflows/`
-  - 前端回归、开发启动、FFmpeg 构建、跨端辅助检查、质量门禁与 CI / 发布。
+  - 前端回归、开发启动、FFmpeg 与推理运行库构建、跨端辅助检查、质量门禁与 CI / 发布。
 
 新增 IPC 时，需要实现 `commands/` 入口（业务逻辑放进对应 crate）、在 `ipc_registry.rs` 的 `generate_handler!` 注册，
 并同步前端命令、参数和返回类型；新的 `invoke()` 放在 stores / modules，不放进组件和页面。JavaScript 参数与 Rust / serde 命名保持一致。
@@ -506,7 +511,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --workspace
 | 音效 | `pnpm test:audio-effects-model`、`pnpm test:audio-effects-store`、`pnpm test:audio-effects-ui` |
 | 同步与分 P 规则 | `pnpm test:sync-protocol-upgrade`、`pnpm test:history-sync`、`pnpm test:bili-video-skip` |
 | 一起听 | `pnpm test:listen-together-protocol`、`pnpm test:listen-together-queue`、`pnpm test:listen-together-reconnect` |
-| 原生界面与打包配置 | `pnpm test:tray-popup`、`pnpm test:title-bar-window-state`、`pnpm test:ffmpeg-bundle` |
+| 原生界面与打包配置 | `pnpm test:tray-popup`、`pnpm test:title-bar-window-state`、`pnpm test:native-bundle` |
 
 完整清单以 `package.json` 为准。Rust 可以按 crate 和模块过滤：
 
@@ -516,7 +521,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked -p neri-listentogether
 cargo test --manifest-path src-tauri/Cargo.toml --locked -p neri-library --lib library::local_file_tags::tests
 ```
 
-FFmpeg 配置测试使用模拟库；实际解码测试还需匹配共享库。
+动态库打包配置测试使用模拟库；实际解码测试还需匹配共享库。
 未设置 `NERI_REQUIRE_FFMPEG=1` 时，部分测试缺库会跳过。
 按 [FFmpeg 文档](src-tauri/crates/neri-playback/native/ffmpeg/README.md)设置 `NERI_FFMPEG_DIR` 和该变量后运行解码测试，
 再单独验证安装包内资源与安装后播放。
@@ -546,12 +551,13 @@ node -p "typeof require('node:zlib').zstdDecompressSync"
 - **CI / `build.yml`**：main / master 推送、PR 或手动触发，运行前端类型检查、ESLint、回归脚本与 Vitest
   （含覆盖率摘要）和构建；质量门禁（模块边界、IPC 契约及其自测）；Linux 上的 rustfmt 与 debug / release
   Clippy、完整 workspace 测试与 Rust 覆盖率（`cargo llvm-cov`）；四目标 Rust locked check 与部分测试；
-  以及 Windows x64、macOS arm64、Linux x64 随包 FFmpeg 解码检查。
+  以及 Windows x64、macOS arm64、Linux x64 上随包 FFmpeg 的解码检查和推理运行库的真模型检查。
 - **Artifacts / `artifacts.yml`**：main / master 推送或手动触发，生成四目标测试包；
   安装包保留 3 天、构建元数据保留 14 天，不发布 GitHub Release。
 - **启动冒烟测试 / `scripts/smoke/`**：Artifacts 和 Release 都会把刚打好的安装包装上并启动一次，
   等到界面就绪、保持运行、第二次启动交给已有窗口且没有崩溃报告才算通过。脚本只在 CI 里运行，不会动本机安装的应用。
 - **FFmpeg / `ffmpeg.yml`**：手动或被其他工作流调用，生成四份 `ffmpeg-<目标>` artifact。
+- **Neural runtime / `neural.yml`**：同上，生成四份 `neural-<目标>` artifact。
 - **Release / `release.yml`**：`v*` 标签或手动指定 `target_ref`，独立构建并检查安装包。
   手动路径生成构建版本标签；标签触发且标签含连字符时标记 prerelease。
   Release 附 FFmpeg 源码、构建脚本、macOS 安装说明与 `SHA256SUMS.txt`。

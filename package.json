@@ -152,7 +152,7 @@
     "test:youtube-home-feed": "node scripts/test-youtube-home-feed.mjs",
     "test:cloud-playlists": "node scripts/test-cloud-playlists.mjs",
     "test:lyric-offset-store": "node scripts/test-lyric-offset-store.mjs",
-    "test:ffmpeg-bundle": "node scripts/test-ffmpeg-bundle.mjs",
+    "test:native-bundle": "node scripts/test-native-bundle.mjs",
     "test:linux-appimage-config": "node scripts/test-linux-appimage-config.mjs",
     "test:release-tools": "node scripts/test-release-tools.mjs",
     "test:windows-runtime-deps": "node scripts/test-windows-runtime-deps.mjs",
