@@ -63,21 +63,28 @@ export interface StatusText {
   params?: Record<string, string | number>
 }
 
+/** 不带数字的状态各对应一句话 */
+const PLAIN_TEXT_KEYS: Record<Exclude<WordAlignmentState['kind'], 'listening' | 'aligned'>, string> = {
+  idle: 'word_alignment.ready',
+  waiting: 'word_alignment.waiting',
+  nativeTimes: 'word_alignment.native',
+  noMatch: 'word_alignment.no_match',
+  unsupportedLyrics: 'word_alignment.language',
+  audioFailed: 'word_alignment.failed',
+  modelFailed: 'word_alignment.model_failed',
+}
+
 /** 开关下面的一行说明；`hasLyrics` 为假时先说明没有歌词 */
 export function wordAlignmentText(state: WordAlignmentState, hasLyrics: boolean): StatusText {
   if (!hasLyrics) return { key: 'word_alignment.no_lyrics' }
-  switch (state.kind) {
-    case 'waiting': return { key: 'word_alignment.waiting' }
-    case 'listening': return { key: 'word_alignment.listening', params: { percent: Math.round(state.progress * 100) } }
-    case 'aligned': return {
+  if (state.kind === 'listening') {
+    return { key: 'word_alignment.listening', params: { percent: Math.round(state.progress * 100) } }
+  }
+  if (state.kind === 'aligned') {
+    return {
       key: state.recalibrated ? 'word_alignment.recalibrated' : 'word_alignment.done',
       params: { trusted: state.trustedLines, total: state.totalLines },
     }
-    case 'nativeTimes': return { key: 'word_alignment.native' }
-    case 'noMatch': return { key: 'word_alignment.no_match' }
-    case 'unsupportedLyrics': return { key: 'word_alignment.language' }
-    case 'audioFailed': return { key: 'word_alignment.failed' }
-    case 'modelFailed': return { key: 'word_alignment.model_failed' }
-    default: return { key: 'word_alignment.ready' }
   }
+  return { key: PLAIN_TEXT_KEYS[state.kind] }
 }
