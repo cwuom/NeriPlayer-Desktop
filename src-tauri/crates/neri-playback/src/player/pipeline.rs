@@ -123,6 +123,7 @@ pub(super) fn switch_output_device_in_place(
         &candidate,
         Arc::clone(&cancel),
         loopback_tx,
+        false,
     )
     .and_then(|next| {
         if cancel.load(Ordering::Acquire) {
@@ -212,6 +213,7 @@ fn restore_released_session(
         profile,
         Arc::new(AtomicBool::new(false)),
         loopback_tx,
+        false,
     )
     .and_then(|next| {
         if paused {
@@ -287,6 +289,7 @@ pub(super) fn rebuild_session_in_place(
             output,
             Arc::new(AtomicBool::new(false)),
             loopback_tx,
+            false,
         )
     };
     let prepared = build().or_else(|error| {
@@ -378,6 +381,7 @@ pub(super) fn rebuild_after_failed_seek(
             output,
             Arc::new(AtomicBool::new(false)),
             loopback_tx,
+            false,
         )
     })();
     restore_dsp_output_identity(effects, output_profile);
@@ -423,6 +427,7 @@ pub(super) fn prepare_session(
     output: &OutputDeviceProfile,
     prepare_cancel: Arc<AtomicBool>,
     loopback_tx: &mpsc::Sender<AudioCmd>,
+    crossfading: bool,
 ) -> Result<PlaybackSession, String> {
     let prepare_started = Instant::now();
     ensure_preparation_current(
@@ -559,6 +564,9 @@ pub(super) fn prepare_session(
         loudness,
         gain_reset: AtomicBool::new(false),
     });
+    if crossfading {
+        shared.vocals.start_at_once();
+    }
     // 越早开始，起播前等到整首估计的机会越大；音量均衡关着时不花这份 CPU
     if normalize && shared.loudness.begin_scan() {
         spawn_loudness_scan(

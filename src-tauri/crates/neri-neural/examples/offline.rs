@@ -7,7 +7,7 @@
 //!
 //! 输入是立体声 32 位浮点，可以用 `ffmpeg -i 歌曲 -ac 2 -f f32le 输入.f32` 转换
 
-use neri_neural::align::{listen, AlignFiles, LyricLine, SongAudio};
+use neri_neural::align::{listen, AlignFiles, LyricLine, ReadableLyrics, SongAudio};
 use neri_neural::assets::{vocal_model, VocalTier};
 use neri_neural::karaoke::Karaoke;
 use std::path::Path;
@@ -86,6 +86,7 @@ fn separate(models: &Path, song: Vec<f32>, rate: u32, gains: (f32, f32)) -> Vec<
             feed.finish();
         }
         let status = karaoke.status();
+        assert_eq!(status.blocked, None, "the vocals cannot be separated");
         if feed.holds_start()
             || (played + rate as usize * 2 < total && status.buffered_seconds < 1.0)
         {
@@ -136,10 +137,11 @@ fn align(models: &Path, song: Vec<f32>, rate: u32, lyrics: &str) {
     let lyrics = std::fs::read(lyrics).expect("the lyrics are readable");
     let lines: Vec<LyricLine> = serde_json::from_slice(&lyrics).expect("lyric lines");
     let started = Instant::now();
+    let lyrics = ReadableLyrics::new(&files, &lines).expect("the lyrics can be read aloud");
     let mut audio = Mono { song, rate, at: 0 };
     let heard = listen(
         &files,
-        &lines,
+        lyrics,
         &mut audio,
         &AtomicBool::new(false),
         &mut |_| {},

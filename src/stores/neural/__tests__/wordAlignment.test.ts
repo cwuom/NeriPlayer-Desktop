@@ -8,6 +8,7 @@ import { useWordAlignmentStore } from '../wordAlignment'
 
 interface Request {
   lines: LyricLine[]
+  song: { recording: string | null, offsetSource: string | null }
   generation: number
   lyricOffsetMs: number
   recalibrate: boolean
@@ -16,6 +17,7 @@ interface Request {
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   lowestQualityUrls: vi.fn(),
+  recordingId: vi.fn(),
   stubs: {} as Record<'player' | 'settings' | 'lyrics' | 'offsets' | 'models', unknown>,
 }))
 vi.mock('@tauri-apps/api/core', () => ({
@@ -33,7 +35,9 @@ vi.mock('../models', () => ({ useNeuralModelsStore: () => mocks.stubs.models }))
 vi.mock('@/modules/lyrics/lyricsRequest', () => ({
   hasWordTimedLyrics: (lines: LyricLine[]) => lines.some(line => line.words.length > 1),
 }))
-vi.mock('@/modules/neural/lowestQuality', () => ({ lowestQualityUrls: mocks.lowestQualityUrls }))
+vi.mock('@/modules/neural/lowestQuality', () => ({
+  lowestQualityUrls: mocks.lowestQualityUrls, recordingId: mocks.recordingId,
+}))
 vi.mock('@/modules/playback/playbackRequest', () => ({ loadedPlaybackTrackKey: (track: TrackInfo) => `key:${track.id}` }))
 
 const line = (text: string, words = 0): LyricLine => ({
@@ -67,13 +71,14 @@ function setup() {
     getUserOffsetMs: (_track: TrackInfo) => offsets.user, offsetSourceFor: () => offsets.source,
     effectiveOffsetMs: () => offsets.defaults[offsets.source] + offsets.user,
   })
-  const models = reactive({ installed: true, isInstalled: () => models.installed, refresh: vi.fn() })
+  const models = reactive({ installed: true, support: { available: true }, isInstalled: () => models.installed, refresh: vi.fn() })
   Object.assign(mocks.stubs, { player, settings, lyrics, offsets, models })
   return { player, settings, lyrics, offsets, models }
 }
 
 let pinia: Pinia
 const runs: Array<{ request: Request, report: (progress: AlignProgress) => void, finish: (outcome: AlignOutcome) => void }> = []
+const offers = () => mocks.invoke.mock.calls.filter(([name]) => name === 'offer_alignment_audio').map(([, args]) => args)
 const count = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).length
 const settle = () => vi.advanceTimersByTimeAsync(300)
 const aligned: AlignOutcome = { status: 'aligned', lines: timed, trustedLines: 2, totalLines: 2 }
@@ -85,6 +90,7 @@ describe('word alignment store', () => {
     setActivePinia(pinia)
     runs.length = 0
     mocks.lowestQualityUrls.mockReset().mockResolvedValue(['https://low/a'])
+    mocks.recordingId.mockReset().mockImplementation((track: TrackInfo) => `netease:${track.id}`)
     mocks.invoke.mockReset()
     mocks.invoke.mockImplementation((command: string, args: { request: Request, onProgress: { onmessage: (value: AlignProgress) => void } }) =>
       command === 'align_lyrics'
@@ -104,9 +110,11 @@ describe('word alignment store', () => {
     expect(runs).toHaveLength(0)
     player.isLoadingAudio = false
     await settle()
-    expect(runs[0].request).toMatchObject({ generation: 1, lyricOffsetMs: 250, recalibrate: false })
+    expect(runs[0].request).toMatchObject({
+      song: { recording: 'netease:a', offsetSource: 'netease' }, generation: 1, lyricOffsetMs: 250, recalibrate: false,
+    })
 
-    runs[0].report({ stage: 'waitingForAudio' })
+    runs[0].report({ stage: 'waitingForCache' })
     expect(store.state).toEqual({ kind: 'waiting' })
     runs[0].report({ stage: 'listening', progress: 0.5 })
     expect(store.state).toEqual({ kind: 'listening', progress: 0.5 })
@@ -117,45 +125,56 @@ describe('word alignment store', () => {
     expect(count('stop_lyric_alignment')).toBe(0)
   })
 
-  it('offers a low quality copy once while the song is still loading', async () => {
+  it('answers every request for a low quality copy, with fresh addresses from the second on', async () => {
     const { player } = setup()
-    useWordAlignmentStore()
+    const store = useWordAlignmentStore()
     await settle()
-    runs[0].report({ stage: 'waitingForAudio' })
+    runs[0].report({ stage: 'needsCopy' })
+    expect(store.state).toEqual({ kind: 'waiting' })
     await vi.advanceTimersByTimeAsync(999)
     expect(mocks.lowestQualityUrls).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(mocks.lowestQualityUrls).toHaveBeenCalledWith(
       player.currentTrack, { source: 'netease', biliVideo: null }, { neteaseQuality: 'hires' },
+      { refresh: false, isWanted: expect.any(Function) },
     )
-    expect(mocks.invoke).toHaveBeenCalledWith('offer_alignment_audio', { generation: 1, urls: ['https://low/a'] })
+    expect(offers()).toEqual([{ generation: 1, urls: ['https://low/a'] }])
 
-    runs[0].report({ stage: 'listening', progress: 0.1 })
-    runs[0].report({ stage: 'waitingForAudio' })
+    // 地址取不到；再找一次时没查出来也要说一声，后端才知道该不该再等
+    mocks.lowestQualityUrls.mockRejectedValueOnce(new Error('offline'))
+    runs[0].report({ stage: 'needsCopy' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.lowestQualityUrls.mock.lastCall?.[3]).toMatchObject({ refresh: true })
+    expect(offers()).toHaveLength(2)
+    expect(offers()[1]).toEqual({ generation: 1, urls: null })
+
+    runs[0].report({ stage: 'waitingForCache' })
     await vi.advanceTimersByTimeAsync(5000)
-    expect(mocks.lowestQualityUrls).toHaveBeenCalledTimes(1)
+    expect(mocks.lowestQualityUrls).toHaveBeenCalledTimes(2)
   })
 
   it('waits for the playback cache on a metered network', async () => {
     setup()
     const store = useWordAlignmentStore()
     await settle()
-    runs[0].report({ stage: 'waitingForCache' })
+    // 刚要去找地址，网络换成了计费的
+    runs[0].report({ stage: 'needsCopy' })
+    runs[0].report({ stage: 'metered' })
     expect(store.state).toEqual({ kind: 'metered' })
     await vi.advanceTimersByTimeAsync(60_000)
     expect(mocks.lowestQualityUrls).not.toHaveBeenCalled()
 
     // 换回了普通网络
-    runs[0].report({ stage: 'waitingForAudio' })
+    runs[0].report({ stage: 'needsCopy' })
     await vi.advanceTimersByTimeAsync(1000)
-    expect(count('offer_alignment_audio')).toBe(1)
+    expect(offers()).toHaveLength(1)
   })
 
-  it('needs no copy when the song is ready, was skipped or has no low quality', async () => {
+  it('looks for no copy once the song is ready, and drops the answer of a skipped song', async () => {
     const { player, lyrics } = setup()
     useWordAlignmentStore()
     await settle()
-    runs[0].report({ stage: 'waitingForAudio' })
+    runs[0].report({ stage: 'needsCopy' })
     runs[0].report({ stage: 'listening', progress: 0.1 })
     await vi.advanceTimersByTimeAsync(1000)
     expect(mocks.lowestQualityUrls).not.toHaveBeenCalled()
@@ -164,22 +183,48 @@ describe('word alignment store', () => {
     player.loadedPlaybackTrackKey = 'key:b'
     lyrics.sourceLines = [...plain]
     await settle()
-    runs[1].report({ stage: 'waitingForAudio' })
+    runs[1].report({ stage: 'needsCopy' })
     let found: (urls: string[]) => void = () => {}
     mocks.lowestQualityUrls.mockReturnValueOnce(new Promise(resolve => { found = resolve }))
     await vi.advanceTimersByTimeAsync(1000)
+    const { isWanted } = mocks.lowestQualityUrls.mock.lastCall![3]
+    expect(isWanted()).toBe(true)
     player.currentTrack = song('c')
     player.loadedPlaybackTrackKey = 'key:c'
     lyrics.sourceLines = [...plain]
     await settle()
+    expect(isWanted()).toBe(false)
     found(['https://low/b'])
     await flushPromises()
+    expect(offers()).toHaveLength(0)
+  })
 
-    mocks.lowestQualityUrls.mockResolvedValueOnce([])
-    runs[2].report({ stage: 'waitingForAudio' })
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(mocks.lowestQualityUrls).toHaveBeenCalledTimes(2)
-    expect(count('offer_alignment_audio')).toBe(0)
+  it('takes the word times off when another recording of the song plays, not when only the quality changes', async () => {
+    const { player, lyrics } = setup()
+    useWordAlignmentStore()
+    const reload = async () => {
+      player.isLoadingAudio = true
+      await flushPromises()
+      player.isLoadingAudio = false
+      await settle()
+    }
+    await settle()
+    runs[0].finish(aligned)
+    await flushPromises()
+    await reload()
+    expect(runs).toHaveLength(2)
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(plain, timed)
+
+    mocks.recordingId.mockReturnValue('bilibili:BV1:2')
+    await reload()
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(plain, null)
+    // 本地文件认不出是哪份录音
+    runs[2].finish(aligned)
+    await flushPromises()
+    mocks.recordingId.mockReturnValue(null)
+    player.audioInfo = { source: 'local' }
+    await reload()
+    expect(lyrics.applyWordTimes).toHaveBeenLastCalledWith(plain, null)
   })
 
   it('does nothing without a model, a visible lyric view, a session or lyrics', async () => {
@@ -188,6 +233,9 @@ describe('word alignment store', () => {
     useWordAlignmentStore()
     await settle()
     models.installed = true
+    models.support = { available: false }
+    await settle()
+    models.support = { available: true }
     lyrics.inUse = false
     await settle()
     lyrics.inUse = true
@@ -279,7 +327,7 @@ describe('word alignment store', () => {
     const { offsets } = setup()
     useWordAlignmentStore()
     await settle()
-    runs[0].report({ stage: 'waitingForAudio' })
+    runs[0].report({ stage: 'needsCopy' })
     offsets.defaults.netease = 400
     await flushPromises()
     expect(count('forget_lyric_alignment')).toBe(1)
@@ -294,13 +342,50 @@ describe('word alignment store', () => {
     expect(runs).toHaveLength(2)
   })
 
-  it('keeps the stored result when only the lyric source becomes known', async () => {
+  it('looks again, dropping nothing, when the lyrics turn out to come from another source', async () => {
     const { offsets } = setup()
     useWordAlignmentStore()
     await settle()
+    runs[0].finish(aligned)
+    await flushPromises()
     offsets.source = 'lrclib'
     await flushPromises()
     expect(count('forget_lyric_alignment')).toBe(0)
+    expect(runs).toHaveLength(2)
+    expect(runs[1].request).toMatchObject({ song: { offsetSource: 'lrclib' }, lyricOffsetMs: 0 })
+  })
+
+  it('starts once after several offset changes in a row, even before the first start', async () => {
+    const { offsets, lyrics } = setup()
+    useWordAlignmentStore()
+    const forgotten: Array<() => void> = []
+    const align = mocks.invoke.getMockImplementation()!
+    mocks.invoke.mockImplementation((command: string, args: never) => command === 'forget_lyric_alignment'
+      ? new Promise<void>(resolve => { forgotten.push(resolve) })
+      : align(command, args))
+    offsets.user = 100
+    await flushPromises()
+    // 旧结果还没丢掉，不能先开始
+    await settle()
+    expect(runs).toHaveLength(0)
+    forgotten[0]()
+    await flushPromises()
+    expect(runs).toHaveLength(1)
+
+    for (const user of [200, 300]) {
+      offsets.user = user
+      await flushPromises()
+    }
+    // 按旧偏移算的结果这时才到
+    runs[0].finish(aligned)
+    forgotten[1]()
+    await flushPromises()
+    expect(lyrics.applyWordTimes).not.toHaveBeenCalled()
+    expect(runs).toHaveLength(1)
+    forgotten[2]()
+    await flushPromises()
+    expect(runs).toHaveLength(2)
+    expect(runs[1].request.lyricOffsetMs).toBe(550)
   })
 
   it('keeps recalibrating when the offset changes meanwhile', async () => {

@@ -66,6 +66,8 @@ pub struct VocalStream {
     needed: AtomicU64,
     /// 人声一直算到了歌曲结尾
     complete: AtomicBool,
+    /// 起播前不等人声
+    starts_at_once: AtomicBool,
 }
 
 impl VocalStream {
@@ -89,7 +91,13 @@ impl VocalStream {
             engaged: AtomicBool::new(false),
             needed: AtomicU64::new(u64::MAX),
             complete: AtomicBool::new(false),
+            starts_at_once: AtomicBool::new(false),
         }
+    }
+
+    /// 与上一首交叉淡化时不能等：上一首剩下的声音只够淡出，这一首开头也几乎听不见
+    pub fn start_at_once(&self) {
+        self.starts_at_once.store(true, Ordering::Release);
     }
 
     pub(super) fn layout(&self) -> Option<RateLayout> {
@@ -303,6 +311,7 @@ impl VocalFeed {
             return false;
         };
         stream.played() == 0
+            && !stream.starts_at_once.load(Ordering::Acquire)
             && !stream.is_complete()
             && self.wanted()
             && stream.reserve_seconds() < START_RESERVE.as_secs_f32()
@@ -417,6 +426,16 @@ mod tests {
     fn nothing_is_held_when_karaoke_is_off() {
         let mut feed = feed(2);
         feed.engage(0, &[]);
+        assert!(!feed.holds_start());
+    }
+
+    #[test]
+    fn a_crossfade_does_not_wait_for_the_vocals() {
+        let mut feed = feed(2);
+        feed.karaoke.pretend_running();
+        feed.engage(0, &[]);
+        assert!(feed.holds_start());
+        feed.stream.start_at_once();
         assert!(!feed.holds_start());
     }
 }

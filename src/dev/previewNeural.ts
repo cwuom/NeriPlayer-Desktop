@@ -14,6 +14,7 @@ const STEP_MS = 150
 const STEPS = 20
 
 const installed = new Set<ModelPackage>()
+const leftovers = new Map<ModelPackage, number>()
 const cancelled = new Set<ModelPackage>()
 let karaoke = { enabled: false, tier: 'ultra' as VocalTier, mode: 'auto' as KaraokeMode, since: 0 }
 let alignment = 0
@@ -25,6 +26,7 @@ function support(): NeuralSupport {
     available: localStorage.getItem('preview:neural') !== 'unavailable',
     models: (Object.keys(MODELS) as ModelPackage[]).map(name => ({
       package: name, installed: installed.has(name), downloading: false, ...MODELS[name],
+      storedBytes: installed.has(name) ? MODELS[name].sizeBytes : leftovers.get(name) ?? 0,
     })),
   }
 }
@@ -35,7 +37,9 @@ async function install(name: ModelPackage, onProgress: Channel<InstallProgress>)
   for (let step = 1; step <= STEPS; step++) {
     await wait(STEP_MS)
     if (cancelled.has(name)) return { status: 'failed', reason: 'cancelled' }
-    onProgress.onmessage({ doneBytes: totalBytes * step / STEPS, totalBytes })
+    const doneBytes = totalBytes * step / STEPS
+    leftovers.set(name, doneBytes)
+    onProgress.onmessage({ doneBytes, totalBytes })
   }
   installed.add(name)
   return { status: 'installed' }
@@ -55,7 +59,7 @@ function karaokeStatus(): KaraokeStatus {
 async function align({ lines, recalibrate }: AlignRequest, onProgress: Channel<AlignProgress>): Promise<AlignOutcome> {
   const run = ++alignment
   if (!recalibrate && lines.some(line => line.words.length > 1)) return { status: 'nativeTimes' }
-  onProgress.onmessage({ stage: 'waitingForAudio' })
+  onProgress.onmessage({ stage: 'needsCopy' })
   for (let step = 0; step <= STEPS; step++) {
     await wait(STEP_MS)
     if (run !== alignment) return { status: 'stopped' }
@@ -77,6 +81,7 @@ export function respondNeural(cmd: string, args: Record<string, unknown> = {}): 
       return null
     case 'remove_neural_model':
       installed.delete(name)
+      leftovers.delete(name)
       return null
     case 'configure_karaoke':
       karaoke = { ...args.options as Omit<typeof karaoke, 'since'>, since: performance.now() }

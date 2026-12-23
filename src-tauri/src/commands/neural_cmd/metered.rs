@@ -1,6 +1,6 @@
 //! 电脑现在是不是在省流：系统里标了按流量计费、开了低数据模式，或者连着手机热点
 //!
-//! 只用来决定要不要在后台多下东西，查不到时当作不省流
+//! 只用来决定要不要在后台多下东西
 
 use std::time::Duration;
 
@@ -9,14 +9,35 @@ use super::blocking;
 /// 系统服务没有回应时最多等这么久
 const TIMEOUT: Duration = Duration::from_secs(1);
 
-pub(super) async fn is_metered() -> bool {
+/// 查不到时为空
+pub(super) async fn is_metered() -> Option<bool> {
     match tokio::time::timeout(TIMEOUT, blocking(system::is_metered)).await {
-        Ok(Ok(Ok(metered))) => metered,
+        Ok(Ok(Ok(metered))) => Some(metered),
         Ok(Ok(Err(error))) => {
             log::debug!(target: "network", "network cost unknown: {error}");
-            false
+            None
         }
-        Ok(Err(_)) | Err(_) => false,
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
+
+/// 反复查同一台电脑。这次查不到就沿用上次的答案，一次都没查到过时当作不省流
+pub(super) struct Meter<F> {
+    ask: F,
+    metered: bool,
+}
+
+impl<F: AsyncFn() -> Option<bool>> Meter<F> {
+    pub(super) fn new(ask: F) -> Self {
+        Self {
+            ask,
+            metered: false,
+        }
+    }
+
+    pub(super) async fn is_metered(&mut self) -> bool {
+        self.metered = (self.ask)().await.unwrap_or(self.metered);
+        self.metered
     }
 }
 
@@ -109,6 +130,15 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unknown_answer_keeps_the_last_known_one() {
+        let answers = std::sync::Mutex::new(vec![None, Some(false), None, Some(true), None]);
+        let mut meter = Meter::new(async || answers.lock().unwrap().pop().unwrap());
+        for expected in [false, true, true, false, false] {
+            assert_eq!(meter.is_metered().await, expected);
+        }
+    }
 
     #[tokio::test]
     async fn the_system_answers_in_time() {

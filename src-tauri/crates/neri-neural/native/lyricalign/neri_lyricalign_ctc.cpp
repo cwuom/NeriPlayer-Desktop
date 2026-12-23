@@ -208,6 +208,11 @@ public:
         std::fill(bufferA_.begin(), bufferA_.end(), kImpossible);
         loadEmission(0);
         std::copy(emission_.begin(), emission_.begin() + 3, totals());
+        // 第一帧就在唱第一行时，也要算离歌词写的时间多远
+        if (!chain_.entrances.empty()) {
+            const auto& first = chain_.entrances.front();
+            totals()[first.state] -= first.hint.cost(firstFrame_);
+        }
     }
 
     std::vector<float> save() { return {totals(), totals() + states_}; }

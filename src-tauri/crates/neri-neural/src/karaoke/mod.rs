@@ -167,6 +167,8 @@ pub struct Karaoke {
     accompaniment_gain: AtomicU32,
     /// 算一个窗口要多久，微秒；0 表示还没算过
     compute_us: AtomicU64,
+    /// 倍速播放时，同样的时间里要用掉更多人声
+    playback_speed: AtomicU32,
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -178,6 +180,7 @@ impl Karaoke {
             vocal_gain: AtomicU32::new(0.0f32.to_bits()),
             accompaniment_gain: AtomicU32::new(1.0f32.to_bits()),
             compute_us: AtomicU64::new(0),
+            playback_speed: AtomicU32::new(1.0f32.to_bits()),
             state: Mutex::new(State {
                 setup: KaraokeSetup::default(),
                 revision: 0,
@@ -247,6 +250,18 @@ impl Karaoke {
                 slot.store(value.clamp(0.0, MAX_GAIN).to_bits(), Ordering::Release);
             }
         }
+    }
+
+    /// 播放倍速；提前量和够不够快都按它算
+    pub fn set_playback_speed(&self, speed: f32) {
+        if speed.is_finite() && speed > 0.0 {
+            self.playback_speed
+                .store(speed.to_bits(), Ordering::Release);
+        }
+    }
+
+    fn playback_speed(&self) -> f32 {
+        f32::from_bits(self.playback_speed.load(Ordering::Acquire))
     }
 
     pub fn gains(&self) -> (f32, f32) {

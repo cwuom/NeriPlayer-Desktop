@@ -7,13 +7,13 @@ import { useSettingsStore } from '@/stores/settings'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
 import { hasWordTimedLyrics } from '@/modules/lyrics/lyricsRequest'
-import { lowestQualityUrls } from '@/modules/neural/lowestQuality'
+import { lowestQualityUrls, recordingId } from '@/modules/neural/lowestQuality'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import {
   alignLyrics, forgetLyricAlignment, offerAlignmentAudio, restoreLyricTimes, stopLyricAlignment,
-  type AlignOutcome, type AlignProgress, type WordAlignmentState,
+  type AlignOutcome, type AlignProgress, type SongIdentity, type WordAlignmentState,
 } from '@/modules/neural/wordAlignment'
-import type { LyricLine } from '@/types/track'
+import type { LyricLine, TrackInfo } from '@/types/track'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import { useNeuralModelsStore } from './models'
@@ -36,10 +36,15 @@ interface SongOffset {
   defaultFrom: string | null
 }
 
-/** 用户调了这首歌的偏移，或者它用着的那个来源的默认偏移。刚认出歌词来自哪里时偏移也会变，那不是调整 */
-function isOffsetAdjusted(now: SongOffset | null, before: SongOffset | null): boolean {
-  if (!now || now.id !== before?.id || now.effective === before.effective) return false
-  return now.user !== before.user || now.defaultFrom === before.defaultFrom
+/** 用户调了这首歌的偏移，或者它用着的那个来源的默认偏移；`source` 是歌词换了来源，默认偏移跟着变，那不是调整 */
+function offsetChange(now: SongOffset | null, before: SongOffset | null): 'adjusted' | 'source' | null {
+  if (!now || now.id !== before?.id || now.effective === before.effective) return null
+  return now.user !== before.user || now.defaultFrom === before.defaultFrom ? 'adjusted' : 'source'
+}
+
+interface Job {
+  source: LyricLine[]
+  recalibrate: boolean
 }
 
 export const useWordAlignmentStore = defineStore('wordAlignment', () => {
@@ -50,12 +55,20 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   const models = useNeuralModelsStore()
   const state = shallowRef<WordAlignmentState>(IDLE)
   let run = 0
+  /** 后端还没答复 */
   let running = false
-  let recalibrating = false
+  /** 这份歌词最近的一次 */
+  let job: Job | null = null
+  /** 它还没做完：等着开始、正在算，或者等着重来 */
+  let unfinished = false
+  let copyAsked = false
+  /** 叠在歌词上的时间是听哪份录音得来的 */
+  let heard: string | null = null
   let startTimer: ReturnType<typeof setTimeout> | null = null
   let copyTimer: ReturnType<typeof setTimeout> | null = null
 
-  const enabled = computed(() => settings.lyricWordAlignmentEnabled && models.isInstalled('lyricAlignment'))
+  const enabled = computed(() => settings.lyricWordAlignmentEnabled
+    && !!models.support?.available && models.isInstalled('lyricAlignment'))
 
   /** 现在可以对齐的歌词；删掉正在播放的歌后队列会先选中下一首，引擎里放的仍是原来那首 */
   const target = computed<LyricLine[] | null>(() => {
@@ -71,9 +84,21 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     return (error: unknown) => log.warn(`${what}:`, summarizeLogError(error))
   }
 
+  function playing() {
+    return { source: player.audioInfo?.source, biliVideo: player.currentBiliVideoSkipTarget }
+  }
+
+  function identityOf(track: TrackInfo | null): SongIdentity {
+    return track
+      ? { recording: recordingId(track, playing()), offsetSource: offsets.offsetSourceFor(track) }
+      : { recording: null, offsetSource: null }
+  }
+
   /** 接着就开始新的一次时后端会自己停下上一次，再发停止反而可能停错 */
   function cancel(restarting = false) {
     run++
+    job = null
+    unfinished = false
     if (startTimer !== null) clearTimeout(startTimer)
     startTimer = null
     if (copyTimer !== null) clearTimeout(copyTimer)
@@ -86,10 +111,16 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
 
   async function offerCopy(request: number, generation: number) {
     const track = player.currentTrack
-    if (request !== run || state.value.kind !== 'waiting' || !track) return
-    const playing = { source: player.audioInfo?.source, biliVideo: player.currentBiliVideoSkipTarget }
-    const urls = await lowestQualityUrls(track, playing, player.playbackSourceSettings())
-    if (request === run && urls.length) await offerAlignmentAudio(generation, urls)
+    const isWanted = () => request === run && state.value.kind === 'waiting'
+    if (!isWanted() || !track) return
+    const refresh = copyAsked
+    copyAsked = true
+    const urls = await lowestQualityUrls(track, playing(), player.playbackSourceSettings(), { refresh, isWanted })
+      .catch((error: unknown) => {
+        warn('low quality copy not found')(error)
+        return null
+      })
+    if (isWanted()) await offerAlignmentAudio(generation, urls)
   }
 
   function showProgress(progress: AlignProgress, generation: number) {
@@ -97,15 +128,12 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
       state.value = { kind: 'listening', progress: progress.progress }
       return
     }
-    if (progress.stage === 'waitingForCache') {
-      state.value = { kind: 'metered' }
-      return
-    }
-    state.value = { kind: 'waiting' }
+    state.value = { kind: progress.stage === 'metered' ? 'metered' : 'waiting' }
+    if (progress.stage !== 'needsCopy') return
     const request = run
-    // 每次只给一回：另取的那份读不了时会再等一次，这时只能等缓存完整
-    copyTimer ??= setTimeout(() => {
-      void offerCopy(request, generation).catch(warn('low quality copy not found'))
+    if (copyTimer !== null) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      void offerCopy(request, generation).catch(warn('low quality copy not offered'))
     }, COPY_DELAY_MS)
   }
 
@@ -134,17 +162,30 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
     }
   }
 
-  async function start(source: LyricLine[], recalibrate: boolean) {
+  /** 只换音质时时间照样对得上，换了音源就不能再叠着上一份的 */
+  function dropTimesOfAnotherRecording(source: LyricLine[], recording: string) {
+    if (heard !== null && heard !== recording) lyrics.applyWordTimes(source, null)
+    heard = recording
+  }
+
+  async function start(next: Job) {
+    const { source, recalibrate } = next
     cancel(true)
     const request = run
+    job = next
+    unfinished = true
     running = true
-    recalibrating = recalibrate
+    copyAsked = false
+    const track = player.currentTrack
     const generation = player.loadedPlaybackGeneration()
+    const song = identityOf(track)
+    dropTimesOfAnotherRecording(source, song.recording ?? `${player.audioInfo?.source}:${track?.id}`)
     try {
       const outcome = await alignLyrics({
         lines: source,
+        song,
         generation,
-        lyricOffsetMs: offsets.effectiveOffsetMs(player.currentTrack),
+        lyricOffsetMs: offsets.effectiveOffsetMs(track),
         recalibrate,
       }, progress => { if (request === run) showProgress(progress, generation) })
       if (request === run) finish(source, outcome)
@@ -152,21 +193,25 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
       warn('alignment failed')(error)
       if (request === run) state.value = { kind: 'modelFailed' }
     } finally {
-      if (request === run) running = false
+      if (request === run) running = unfinished = false
     }
   }
 
   watch(target, (source) => {
     cancel()
     state.value = IDLE
-    if (source) startTimer = setTimeout(() => void start(source, false), START_DELAY_MS)
+    if (!source) return
+    const next: Job = { source, recalibrate: false }
+    job = next
+    unfinished = true
+    startTimer = setTimeout(() => void start(next), START_DELAY_MS)
   }, { immediate: true })
 
   watch(enabled, (on) => { if (!on) lyrics.applyWordTimes(lyrics.sourceLines, null) })
 
   /** 歌词自带逐字时间时，换成按歌声听出来的 */
   function recalibrate() {
-    if (target.value) void start(target.value, true)
+    if (target.value) void start({ source: target.value, recalibrate: true })
   }
 
   /** 换回歌词自带的逐字时间 */
@@ -193,12 +238,24 @@ export const useWordAlignmentStore = defineStore('wordAlignment', () => {
   // 按旧偏移存下的结果就不能再用了
   watch(currentOffset, (offset, previous) => {
     const source = lyrics.sourceLines
-    if (!isOffsetAdjusted(offset, previous) || !source.length || state.value.kind === 'aligned') return
-    // 正在算的那一次用的是旧偏移，即使等的时候刚好算完也要重来
-    const restart = running
-    void forgetLyricAlignment(source, player.loadedPlaybackGeneration())
+    const change = offsetChange(offset, previous)
+    if (!change || !source.length) return
+    const latest = job
+    if (change === 'source') {
+      // 结果里记着换上时的偏移，另一个来源的不能接着用
+      if (latest) void start(latest)
+      return
+    }
+    if (state.value.kind === 'aligned') return
+    // 正在算的那一次用的是旧偏移，从现在起不作数；连着调几下只在最后一次以后重来
+    const again = unfinished ? latest : null
+    cancel(true)
+    job = again
+    unfinished = again !== null
+    const request = run
+    void forgetLyricAlignment(source, identityOf(player.currentTrack), player.loadedPlaybackGeneration())
       .catch(warn('stored alignment not dropped'))
-      .then(() => { if ((restart || running) && target.value === source) void start(source, recalibrating) })
+      .then(() => { if (request === run && again) void start(again) })
   })
 
   return { state, enabled, hasLyrics, recalibrate, restore }

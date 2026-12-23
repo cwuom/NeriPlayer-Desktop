@@ -26,7 +26,7 @@ describe('karaoke store', () => {
     mocks.invoke.mockImplementation(async (command: string) => {
       switch (command) {
         case 'get_neural_support': return {
-          available: true, models: [{ package: 'vocalStandard', installed: true, downloading: false, sizeBytes: 1, memoryMb: 115 }],
+          available: true, models: [{ package: 'vocalStandard', installed: true, downloading: false, sizeBytes: 1, storedBytes: 1, memoryMb: 115 }],
         }
         case 'configure_karaoke': return { ...backend, phase: 'preparing' }
         case 'get_karaoke_status': return backend

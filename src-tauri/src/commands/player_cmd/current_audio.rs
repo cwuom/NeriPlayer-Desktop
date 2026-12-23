@@ -15,6 +15,9 @@ pub(crate) enum CurrentAudio {
     File(PathBuf),
     /// 边播边写的缓存条目
     Entry(String),
+    /// 分段流，或者不支持分段请求、从头边下边播的地址：放完也没有整首可读的文件。
+    /// 值是播放代际，长度未知的（直播）不算
+    Stream(u64),
 }
 
 pub(crate) struct Playing {
@@ -30,15 +33,19 @@ pub(crate) async fn playing(state: &AppState) -> AppResult<Option<Playing>> {
     tokio::task::spawn_blocking(move || {
         let player = player.lock();
         let file = player.current_path.as_deref().map(Path::new);
+        // 换歌先登记代际再装载音频，所以持锁读到的代际不会比音频旧
+        let generation = generation.load(Ordering::Acquire);
         let audio = match (&player.current_cache_entry, file) {
             (Some(entry), _) => CurrentAudio::Entry(entry.clone()),
             (None, Some(path)) if path.is_file() => CurrentAudio::File(path.to_path_buf()),
+            _ if player.plays_growing_stream() && player.duration_ms > 0 => {
+                CurrentAudio::Stream(generation)
+            }
             _ => return None,
         };
         Some(Playing {
             audio,
-            // 换歌先登记代际再装载音频，所以持锁读到的代际不会比音频旧
-            generation: generation.load(Ordering::Acquire),
+            generation,
             duration_ms: player.duration_ms,
         })
     })
@@ -46,7 +53,8 @@ pub(crate) async fn playing(state: &AppState) -> AppResult<Option<Playing>> {
     .map_err(|error| AppError::Other(error.to_string()))
 }
 
-/// 等正在播放的音频整首可读。切歌或停止后再看最后一眼：播到结尾时缓存往往刚好写完
+/// 等正在播放的音频整首可读。切歌或停止后再看最后一眼：播到结尾时缓存往往刚好写完。
+/// 分段流等不到，只会等到不放它了
 pub(crate) async fn wait_for_audio(
     audio: CurrentAudio,
     app: &AppHandle,
@@ -54,7 +62,8 @@ pub(crate) async fn wait_for_audio(
 ) -> AppResult<Option<PathBuf>> {
     let entry = match &audio {
         CurrentAudio::File(path) => return Ok(Some(path.clone())),
-        CurrentAudio::Entry(entry) => entry.clone(),
+        CurrentAudio::Entry(entry) => Some(entry.clone()),
+        CurrentAudio::Stream(_) => None,
     };
     let Some(root) =
         media_cache::media_cache_root(app).map(|root| root.join(media_cache::PLAYBACK_AUDIO_DIR))
@@ -67,7 +76,7 @@ pub(crate) async fn wait_for_audio(
             .is_none_or(|playing| playing.audio != audio);
         let (root, entry) = (root.clone(), entry.clone());
         let published = tokio::task::spawn_blocking(move || {
-            neri_playback::remote::published_audio(&root, &entry)
+            neri_playback::remote::published_audio(&root, &entry?)
         })
         .await
         .map_err(|error| AppError::Other(error.to_string()))?;

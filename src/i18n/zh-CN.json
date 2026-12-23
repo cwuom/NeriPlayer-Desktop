@@ -2675,6 +2675,7 @@
     "import": "从文件导入",
     "import_title": "选择模型文件",
     "delete": "删除模型",
+    "delete_partial": "删除没下完的部分",
     "connecting": "正在连接 GitHub",
     "downloading": "正在下载模型 {done} / {total}",
     "importing": "正在校验并导入选中的文件",

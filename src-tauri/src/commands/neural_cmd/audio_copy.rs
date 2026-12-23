@@ -15,23 +15,32 @@ use tokio::io::AsyncWriteExt;
 use crate::commands::download_cmd::parse_content_range;
 use crate::commands::player_cmd::{new_temp_audio, upstream_headers};
 
-/// 最低音质的 15 分钟歌曲也只有十几 MB，超过这个数说明给的不是低音质
-const MAX_BYTES: u64 = 40 * 1024 * 1024;
+/// 给一首歌最多下这么多，试几个地址都算在内。最低音质的 15 分钟歌曲也只有十几 MB
+pub(super) const MAX_BYTES: u64 = 40 * 1024 * 1024;
 /// YouTube 会给整文件的请求限速，所以分段取
 const RANGE_BYTES: u64 = 2 * 1024 * 1024;
 /// 这么久都收不到新数据就放弃
 const STALL_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// 返回的文件在 `TempPath` 释放时删除
-pub(super) async fn fetch(client: &reqwest::Client, url: &str) -> AppResult<TempPath> {
+/// 返回的文件在 `TempPath` 释放时删除；下了多少从 `budget` 里扣，失败的也算
+pub(super) async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    budget: &mut u64,
+) -> AppResult<TempPath> {
     let path = tokio::task::spawn_blocking(new_temp_audio)
         .await
         .map_err(|error| AppError::Other(error.to_string()))??;
-    copy_to(&path, client, url).await?;
+    copy_to(&path, client, url, budget).await?;
     Ok(path)
 }
 
-async fn copy_to(path: &Path, client: &reqwest::Client, url: &str) -> AppResult<()> {
+async fn copy_to(
+    path: &Path,
+    client: &reqwest::Client,
+    url: &str,
+    budget: &mut u64,
+) -> AppResult<()> {
     let mut file = tokio::fs::File::create(path).await?;
     let mut written = 0;
     loop {
@@ -44,12 +53,15 @@ async fn copy_to(path: &Path, client: &reqwest::Client, url: &str) -> AppResult<
         }
         let mut response = before_stall(request.send()).await?;
         let total = expected_total(&response, written)?;
+        if total.is_some_and(|total| total - written > *budget) {
+            return Err(too_large());
+        }
         let before = written;
         while let Some(chunk) = before_stall(response.chunk()).await? {
             written += chunk.len() as u64;
-            if written > MAX_BYTES {
-                return Err(too_large());
-            }
+            *budget = budget
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(too_large)?;
             file.write_all(&chunk).await?;
         }
         match total {
@@ -76,11 +88,10 @@ fn expected_total(response: &reqwest::Response, written: u64) -> AppResult<Optio
         .and_then(parse_content_range);
     match range {
         Some((start, _, total))
-            if response.status() == StatusCode::PARTIAL_CONTENT && start == written =>
+            if response.status() == StatusCode::PARTIAL_CONTENT
+                && start == written
+                && total >= written =>
         {
-            if total > MAX_BYTES {
-                return Err(too_large());
-            }
             Ok(Some(total))
         }
         _ => Err(AppError::Api(format!(
@@ -179,7 +190,9 @@ mod tests {
         let content = song(RANGE_BYTES * 2 + 7);
         let served = content.clone();
         let server = serve(move |start, end| part(&served, start, end)).await;
-        let copy = fetch(&client(), &server.url).await.unwrap();
+        let copy = fetch(&client(), &server.url, &mut MAX_BYTES.clone())
+            .await
+            .unwrap();
         assert!(std::fs::read(&copy).unwrap() == content);
         assert_eq!(server.ranges.lock().unwrap().len(), 3);
         let path = copy.to_path_buf();
@@ -192,7 +205,9 @@ mod tests {
         let content = song(5_000);
         let served = content.clone();
         let server = serve(move |_, _| response("200 OK", "", &served)).await;
-        let copy = fetch(&client(), &server.url).await.unwrap();
+        let copy = fetch(&client(), &server.url, &mut MAX_BYTES.clone())
+            .await
+            .unwrap();
         assert!(std::fs::read(&copy).unwrap() == content);
     }
 
@@ -203,8 +218,27 @@ mod tests {
             response("206 Partial Content", &range, b"")
         })
         .await;
-        assert!(fetch(&client(), &server.url).await.is_err());
+        assert!(fetch(&client(), &server.url, &mut MAX_BYTES.clone())
+            .await
+            .is_err());
         assert_eq!(server.ranges.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn every_address_tried_for_a_song_uses_the_same_allowance() {
+        let content = song(5_000);
+        let served = content.clone();
+        let server = serve(move |start, end| part(&served, start, end)).await;
+        let mut budget = 12_000;
+        for left in [7_000, 2_000] {
+            fetch(&client(), &server.url, &mut budget).await.unwrap();
+            assert_eq!(budget, left);
+        }
+        assert!(fetch(&client(), &server.url, &mut budget).await.is_err());
+        assert_eq!(budget, 2_000, "知道放不下时不下载");
+
+        let whole = serve(move |_, _| response("200 OK", "", &content)).await;
+        assert!(fetch(&client(), &whole.url, &mut budget).await.is_err());
     }
 
     #[tokio::test]
@@ -214,7 +248,9 @@ mod tests {
             response("206 Partial Content", &range, b"")
         })
         .await;
-        assert!(fetch(&client(), &server.url).await.is_err());
+        assert!(fetch(&client(), &server.url, &mut MAX_BYTES.clone())
+            .await
+            .is_err());
         assert_eq!(server.ranges.lock().unwrap().len(), 1);
     }
 
@@ -230,12 +266,16 @@ mod tests {
         })
         .await;
         for server in [&refused, &shifted] {
-            assert!(fetch(&client(), &server.url).await.is_err());
+            assert!(fetch(&client(), &server.url, &mut MAX_BYTES.clone())
+                .await
+                .is_err());
         }
         let url = refused.url.clone();
         drop(refused);
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let error = fetch(&client(), &url).await.unwrap_err();
+        let error = fetch(&client(), &url, &mut MAX_BYTES.clone())
+            .await
+            .unwrap_err();
         assert!(!error.to_string().contains("/song"), "{error}");
     }
 }

@@ -2675,6 +2675,7 @@
     "import": "ファイルから読み込む",
     "import_title": "モデルファイルを選択",
     "delete": "モデルを削除",
+    "delete_partial": "ダウンロード途中のファイルを削除",
     "connecting": "GitHub に接続しています",
     "downloading": "モデルをダウンロード中 {done} / {total}",
     "importing": "選択したファイルを確認して読み込んでいます",

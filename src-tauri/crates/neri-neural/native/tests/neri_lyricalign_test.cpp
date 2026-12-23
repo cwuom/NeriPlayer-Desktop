@@ -157,21 +157,25 @@ bool loudnessDoesNotMatter() {
 bool brokenSamplesAreSilence() {
     const std::vector<float> input = noise(2 * kSampleRate);
     for (const int rate : {kSampleRate, 48000}) {
-        std::vector<std::vector<float>> windows;
-        for (const float broken : {0.0f, std::nanf(""), INFINITY, -INFINITY}) {
-            std::vector<float> samples(input);
-            samples[100] = broken;
-            MelRecorder recorder(rate);
-            recorder.push(samples.data(), static_cast<int>(samples.size()));
-            recorder.finish();
-            windows.emplace_back(static_cast<std::size_t>(kMelBands) * kWindowMelFrames);
-            recorder.window(0, windows.back().data());
-        }
-        // 坏的样本只影响它旁边的几帧
-        for (std::size_t i = 0; i < windows[0].size(); ++i) {
-            const bool near = i % kWindowMelFrames < kContextMelFrames + 5;
-            CHECK(std::isfinite(windows[1][i]) && windows[1][i] == windows[2][i] && windows[1][i] == windows[3][i]);
-            CHECK(near || std::fabs(windows[1][i] - windows[0][i]) < 5e-3f);
+        // 最后一个要到收尾时才从重采样器里出来
+        for (const std::size_t position : {std::size_t{100}, input.size() - 1}) {
+            std::vector<std::vector<float>> windows;
+            for (const float broken : {0.0f, std::nanf(""), INFINITY, -INFINITY}) {
+                std::vector<float> samples(input);
+                samples[position] = broken;
+                MelRecorder recorder(rate);
+                recorder.push(samples.data(), static_cast<int>(samples.size()));
+                recorder.finish();
+                windows.emplace_back(static_cast<std::size_t>(kMelBands) * kWindowMelFrames);
+                recorder.window(0, windows.back().data());
+            }
+            // 坏的样本只影响它旁边的几帧
+            const int brokenFrame = kContextMelFrames + static_cast<int>(position * 100 / rate);
+            for (std::size_t i = 0; i < windows[0].size(); ++i) {
+                const bool near = std::abs(static_cast<int>(i % kWindowMelFrames) - brokenFrame) <= 5;
+                CHECK(std::isfinite(windows[1][i]) && windows[1][i] == windows[2][i] && windows[1][i] == windows[3][i]);
+                CHECK(near || std::fabs(windows[1][i] - windows[0][i]) < 5e-3f);
+            }
         }
     }
     return true;
@@ -751,6 +755,26 @@ bool lineTimeSettlesATie() {
     return true;
 }
 
+/** 音频的第一帧就有一模一样的词，照样是歌词写的时间说了算 */
+bool lineTimeCountsFromTheFirstFrame() {
+    FakeSong song(2.07);
+    song.sing(3, 0.0);
+    // 第二遍听着还有点像别的字，只看声音时选第一遍
+    const int written = 2 * kScoreFramesPerSecond;
+    song.sing(3, 2.0);
+    for (int frame = written; frame < written + 3; ++frame) {
+        song.at(frame, 5) = 9.1f;
+    }
+    const FrameScores scores = song.scores();
+    const Lyrics word{{3}, {1}, {1}, {}};
+    std::vector<Span> spans(1);
+    CHECK(alignLines(scores, word, 0, scores.frames, {}, spans));
+    CHECK(spans[0].first == 0);
+    CHECK(alignLines(scores, word, 0, scores.frames, {false, {{written, written}}}, spans));
+    CHECK(spans[0].first == written);
+    return true;
+}
+
 /** 行首的垫词没唱：同样的词连唱两遍时，仍然是歌词写的时间说了算 */
 bool lineTimeSettlesATieBehindSilentAsides() {
     constexpr int kAsides = 3;
@@ -1266,6 +1290,9 @@ bool bracketedKanaTellsHowKanjiAreRead() {
     CHECK(read(u"木(ハ") == Symbols({ku, {}, ha}));
     CHECK(read(u"木()") == Symbols({ku, {}, {}}));
     CHECK(table.read(u"好(ハ)", {1, 2, 3, 4}, Language::kMandarin) == Symbols({{7, 8}, {}, {}, {}}));
+    // 很长的一串汉字不能每种长度都试一遍，那要好几分钟
+    const Symbols endless = read(std::u16string(20000, u'木') + u"(は)");
+    CHECK(endless[19998] == wa && endless[19999] == ha);
     return true;
 }
 
@@ -1388,6 +1415,7 @@ int main() {
         {"unsungLineMayEndWithAnAside", unsungLineMayEndWithAnAside},
         {"wrongLineTimeDoesNotOutweighTheVoice", wrongLineTimeDoesNotOutweighTheVoice},
         {"lineTimeSettlesATie", lineTimeSettlesATie},
+        {"lineTimeCountsFromTheFirstFrame", lineTimeCountsFromTheFirstFrame},
         {"lineTimeSettlesATieBehindSilentAsides", lineTimeSettlesATieBehindSilentAsides},
         {"malformedLyricsAreRejected", malformedLyricsAreRejected},
         {"aMistakeOfOneListenerIsNotTrusted", aMistakeOfOneListenerIsNotTrusted},

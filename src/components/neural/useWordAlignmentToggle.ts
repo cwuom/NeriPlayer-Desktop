@@ -10,6 +10,7 @@ export function useWordAlignmentToggle() {
   const settings = useSettingsStore()
   const models = useNeuralModelsStore()
   const installed = computed(() => models.isInstalled('lyricAlignment'))
+  const hasLeftovers = computed(() => models.hasLeftovers('lyricAlignment'))
   const supported = computed(() => models.support?.available ?? false)
   /** 打开就会下载，没装时把大小说清楚 */
   const description = computed(() => installed.value
@@ -25,5 +26,5 @@ export function useWordAlignmentToggle() {
     if (!enabled && models.isBusy('lyricAlignment')) models.cancel('lyricAlignment')
   }
 
-  return { settings, installed, supported, description, installing, setEnabled }
+  return { settings, installed, hasLeftovers, supported, description, installing, setEnabled }
 }

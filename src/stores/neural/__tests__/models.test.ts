@@ -13,6 +13,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: mocks.open }))
 
 const installed = new Set<ModelPackage>()
 const downloading = new Set<ModelPackage>()
+const partial = new Set<ModelPackage>()
 let finish: (outcome: InstallOutcome) => void
 let report: (progress: InstallProgress) => void
 
@@ -24,6 +25,7 @@ describe('neural models store', () => {
     setActivePinia(createPinia())
     installed.clear()
     downloading.clear()
+    partial.clear()
     mocks.open.mockReset()
     mocks.invoke.mockReset()
     mocks.invoke.mockImplementation((command: string, args?: { onProgress: { onmessage: typeof report } }) => {
@@ -32,6 +34,7 @@ describe('neural models store', () => {
           available: true,
           models: (['vocalStandard', 'vocalUltra', 'lyricAlignment'] as const).map(name => ({
             package: name, installed: installed.has(name), downloading: downloading.has(name), sizeBytes: 10, memoryMb: null,
+            storedBytes: installed.has(name) ? 10 : partial.has(name) ? 4 : 0,
           })),
         })
       }
@@ -106,6 +109,24 @@ describe('neural models store', () => {
     mocks.invoke.mockRejectedValueOnce(new Error('in use'))
     await store.remove('vocalUltra')
     expect(store.installOf('vocalUltra')).toEqual({ phase: 'failed', reason: 'storage' })
+  })
+
+  it('offers to delete what an unfinished download left behind', async () => {
+    const store = useNeuralModelsStore()
+    await flushPromises()
+    expect(store.hasLeftovers('vocalStandard')).toBe(false)
+    const done = store.install('vocalStandard')
+    partial.add('vocalStandard')
+    finish({ status: 'failed', reason: 'network' })
+    await done
+    expect(store.hasLeftovers('vocalStandard')).toBe(true)
+    partial.clear()
+    await store.remove('vocalStandard')
+    expect(store.hasLeftovers('vocalStandard')).toBe(false)
+    expect(store.installOf('vocalStandard').phase).toBe('idle')
+    installed.add('vocalStandard')
+    await store.refresh()
+    expect(store.hasLeftovers('vocalStandard')).toBe(false)
   })
 
   it('waits for a download started before the page was rebuilt', async () => {

@@ -21,6 +21,8 @@ const MAX_RECALIBRATED: usize = 2_000;
 pub struct StoredAlignment {
     pub alignment: Alignment,
     pub lyric_offset_ms: i64,
+    /// 对齐时放的那份音频有多长，0 表示不知道
+    pub duration_ms: u64,
 }
 
 /// 放在缓存目录里，一首歌几 KB；太多时先删最久没用过的
@@ -48,7 +50,13 @@ impl AlignmentStore {
         self.directory.join(key).with_extension(EXTENSION)
     }
 
-    pub fn read(&self, recording: &str, lines: &[LyricLine]) -> Option<StoredAlignment> {
+    /// 平台可能给同一首歌换了一份音频，长度变了就不再用
+    pub fn read(
+        &self,
+        recording: &str,
+        lines: &[LyricLine],
+        duration_ms: u64,
+    ) -> Option<StoredAlignment> {
         let path = self.path_of(recording, &super::lyric_fingerprint(lines));
         let stored: StoredAlignment = serde_json::from_slice(&std::fs::read(&path).ok()?)
             .ok()
@@ -58,6 +66,9 @@ impl AlignmentStore {
                 let _ = std::fs::remove_file(&path);
                 None
             })?;
+        if !super::same_length(stored.duration_ms, duration_ms) {
+            return None;
+        }
         // 按最近使用的时间清理
         let _ = std::fs::File::options()
             .append(true)
@@ -112,6 +123,17 @@ impl AlignmentStore {
     }
 }
 
+/// 文字和行时间一样、自带的逐字时间不同的，是另一份歌词
+fn timed_words_fingerprint(lines: &[LyricLine]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(super::lyric_fingerprint(lines));
+    for word in lines.iter().flat_map(|line| &line.words) {
+        digest.update(word.start_ms.to_le_bytes());
+        digest.update(word.duration_ms.to_le_bytes());
+    }
+    hex::encode(&digest.finalize()[..16])
+}
+
 /// 用户选了「按歌声重新校准」的歌词，按内容记，认不出是哪首歌
 ///
 /// 是用户的选择，不能放在缓存里。太多时先忘掉最早的
@@ -134,7 +156,7 @@ impl RecalibratedLyrics {
     }
 
     pub fn contains(&self, lines: &[LyricLine]) -> bool {
-        let fingerprint = super::lyric_fingerprint(lines);
+        let fingerprint = timed_words_fingerprint(lines);
         self.fingerprints
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -142,7 +164,7 @@ impl RecalibratedLyrics {
     }
 
     pub fn set(&self, lines: &[LyricLine], recalibrated: bool) -> std::io::Result<()> {
-        let fingerprint = super::lyric_fingerprint(lines);
+        let fingerprint = timed_words_fingerprint(lines);
         let mut fingerprints = self
             .fingerprints
             .lock()
@@ -169,7 +191,7 @@ fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::super::testing::timed;
-    use super::super::AlignedLine;
+    use super::super::{AlignedLine, LyricWord};
     use super::*;
 
     fn stored(offset: i64) -> StoredAlignment {
@@ -186,6 +208,7 @@ mod tests {
                 timed: true,
             },
             lyric_offset_ms: offset,
+            duration_ms: 200_000,
         }
     }
 
@@ -194,16 +217,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = AlignmentStore::new(directory.path().join("alignments"));
         let lines = timed(&[(0, "你好"), (3_100, "再见")]);
-        assert_eq!(store.read("song", &lines), None);
+        assert_eq!(store.read("song", &lines, 200_000), None);
         store.write("song", &lines, &stored(1_000));
-        assert_eq!(store.read("song", &lines), Some(stored(1_000)));
-        assert_eq!(store.read("other", &lines), None);
+        assert_eq!(store.read("song", &lines, 200_000), Some(stored(1_000)));
+        assert_eq!(store.read("other", &lines, 200_000), None);
         assert_eq!(
-            store.read("song", &timed(&[(0, "你好"), (3_200, "再见")])),
+            store.read("song", &timed(&[(0, "你好"), (3_200, "再见")]), 200_000),
             None
         );
+        assert_eq!(store.read("song", &lines, 205_000), None, "换了一份音频");
+        assert_eq!(store.read("song", &lines, 0), Some(stored(1_000)));
         store.forget("song", &lines);
-        assert_eq!(store.read("song", &lines), None);
+        assert_eq!(store.read("song", &lines, 200_000), None);
     }
 
     #[test]
@@ -214,7 +239,7 @@ mod tests {
         let mut broken = stored(0);
         broken.alignment.lines[0].unit_ends = vec![1, 9];
         store.write("song", &lines, &broken);
-        assert_eq!(store.read("song", &lines), None);
+        assert_eq!(store.read("song", &lines, 200_000), None);
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
@@ -235,8 +260,11 @@ mod tests {
             }
         }
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 9);
-        assert!(store.read("0", &lines).is_none() && store.read("1", &lines).is_none());
-        assert!(store.read("9", &lines).is_some());
+        assert!(
+            store.read("0", &lines, 200_000).is_none()
+                && store.read("1", &lines, 200_000).is_none()
+        );
+        assert!(store.read("9", &lines, 200_000).is_some());
     }
 
     #[test]
@@ -250,5 +278,23 @@ mod tests {
         assert!(RecalibratedLyrics::open(path.clone()).contains(&lines));
         lyrics.set(&lines, false).unwrap();
         assert!(!RecalibratedLyrics::open(path).contains(&lines));
+    }
+
+    #[test]
+    fn recalibrating_one_set_of_word_times_leaves_another_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let lyrics = RecalibratedLyrics::open(directory.path().join("recalibrated.json"));
+        let with_word_at = |start_ms| {
+            let mut lines = timed(&[(0, "你好")]);
+            lines[0].words = vec![LyricWord {
+                start_ms,
+                duration_ms: 500,
+                text: "你好".into(),
+            }];
+            lines
+        };
+        lyrics.set(&with_word_at(0), true).unwrap();
+        assert!(lyrics.contains(&with_word_at(0)));
+        assert!(!lyrics.contains(&with_word_at(300)));
     }
 }

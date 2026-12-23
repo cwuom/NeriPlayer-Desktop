@@ -29,7 +29,7 @@ mod stream;
 pub use cache::*;
 pub use control::*;
 pub use crossfade::*;
-pub(crate) use current_audio::{playing, wait_for_audio, CurrentAudio, MAX_SONG_MS};
+pub(crate) use current_audio::{playing, wait_for_audio, CurrentAudio, Playing, MAX_SONG_MS};
 pub use play::*;
 pub use queue::*;
 use stream::*;

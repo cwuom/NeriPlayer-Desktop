@@ -22,6 +22,8 @@ constexpr float kUnknownKanjiCost = 30.0f;
 constexpr float kCostScale = 8.0f;
 /** 注音里一个汉字最多这么多拍：承(うけたまわ)。再长就是唱出来的词 */
 constexpr int kMaxBeatsPerKanji = 5;
+/** 一个注音最多管着这么多汉字；没有这么长的词，不设上限时很长的一串汉字要试很久 */
+constexpr std::size_t kMaxGlossedKanji = 32;
 /** 同一拍连着这么多次是垫词：夏(ラララ)。母(はは) 还是注音 */
 constexpr int kHummedBeats = 3;
 
@@ -548,7 +550,7 @@ std::size_t PronunciationTable::countGlossedKanji(
     if (beatCount > run.size() * kMaxBeatsPerKanji || isHummed(gloss, beats)) {
         return 0;
     }
-    for (std::size_t length = run.size(); length > 0; --length) {
+    for (std::size_t length = std::min(run.size(), kMaxGlossedKanji); length > 0; --length) {
         std::vector<uint8_t> usual;
         for (const Reading& reading : splitKanji(run.substr(run.size() - length), after.data(), static_cast<int>(after.size()))) {
             usual.insert(usual.end(), reading.kana.begin(), reading.kana.end());

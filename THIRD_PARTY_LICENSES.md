@@ -22,7 +22,7 @@ NeriPlayer Desktop 按根目录的 [GPL-3.0-or-later 许可证](LICENSE) 发布�
   - 许可：LGPL-2.1-or-later，以每个头文件的声明为准；共享库未启用 GPL / nonfree 组件，Release 附对应源码与构建脚本
 - [ExecuTorch](https://github.com/pytorch/executorch) 核心与 [XNNPACK](https://github.com/google/XNNPACK) 后端
   - 位置：源码由 [`scripts/neural/build-runtime.sh`](scripts/neural/build-runtime.sh) 按固定提交下载，不进仓库；编译出的推理运行库只随安装包分发
-  - 许可：BSD-3-Clause；一并编入的 cpuinfo、pthreadpool、FXdiv、FP16、FlatBuffers（Apple Silicon 版另含 KleidiAI）的许可证全文在安装包的 `neural/LICENSE.txt`
+  - 许可：BSD-3-Clause；一并编入的 cpuinfo、pthreadpool、FXdiv、FP16、FlatBuffers（Apple Silicon 版另含 KleidiAI，Windows 版另含 MinGW-w64 运行库与 winpthreads）的许可证全文在安装包的 `neural/LICENSE.txt`
 - [NeriPlayer Android](https://github.com/cwuom/NeriPlayer) 的人声分离与歌词对齐
   - 位置：[`src-tauri/crates/neri-neural/native/`](src-tauri/crates/neri-neural/README.md)；模型在应用内按需从上游 Release 下载，不随安装包分发
   - 许可：GPL-3.0
@@ -63,7 +63,7 @@ license notices, and the notices shipped with the component prevail. Use `cargo 
   - License: LGPL-2.1-or-later per each header's notice; the shared libraries are built without GPL / nonfree components, and Releases attach the corresponding sources and build scripts
 - [ExecuTorch](https://github.com/pytorch/executorch) core with the [XNNPACK](https://github.com/google/XNNPACK) backend
   - Location: sources are downloaded at pinned commits by [`scripts/neural/build-runtime.sh`](scripts/neural/build-runtime.sh) and are not in this repository; the compiled inference runtime ships only in installers
-  - License: BSD-3-Clause; the full license texts of cpuinfo, pthreadpool, FXdiv, FP16, and FlatBuffers (plus KleidiAI on Apple Silicon) are in `neural/LICENSE.txt` of the installed app
+  - License: BSD-3-Clause; the full license texts of cpuinfo, pthreadpool, FXdiv, FP16, and FlatBuffers (plus KleidiAI on Apple Silicon, and the MinGW-w64 runtime and winpthreads on Windows) are in `neural/LICENSE.txt` of the installed app
 - Vocal separation and lyric alignment from [NeriPlayer Android](https://github.com/cwuom/NeriPlayer)
   - Location: [`src-tauri/crates/neri-neural/native/`](src-tauri/crates/neri-neural/README.md); the models are downloaded on demand from the upstream Releases and do not ship in installers
   - License: GPL-3.0

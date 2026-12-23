@@ -13,20 +13,21 @@ vi.mock('@tauri-apps/api/core', () => ({
 const line: LyricLine = {
   startMs: 1000.4, durationMs: 2000.6, text: '歌', words: [{ startMs: 1000.5, durationMs: NaN, text: '歌' }], translation: 'song',
 }
+const song = { recording: 'netease:1', offsetSource: 'netease' }
 const whole = { ...line, startMs: 1000, durationMs: 2001, words: [{ startMs: 1001, durationMs: 0, text: '歌' }] }
 
 describe('word alignment commands', () => {
   beforeEach(() => { mocks.invoke.mockReset().mockResolvedValue({ status: 'stopped' }) })
 
   it('sends whole milliseconds, as the backend stores integers', async () => {
-    await alignLyrics({ lines: [line], generation: 7, lyricOffsetMs: -120.5, recalibrate: false }, () => {})
+    await alignLyrics({ lines: [line], song, generation: 7, lyricOffsetMs: -120.5, recalibrate: false }, () => {})
     expect(mocks.invoke.mock.calls[0]).toMatchObject(['align_lyrics', {
-      request: { lines: [whole], generation: 7, lyricOffsetMs: -120, recalibrate: false },
+      request: { lines: [whole], song, generation: 7, lyricOffsetMs: -120, recalibrate: false },
     }])
     await restoreLyricTimes([line])
     expect(mocks.invoke).toHaveBeenLastCalledWith('restore_lyric_times', { lines: [whole] })
-    await forgetLyricAlignment([line], 7)
-    expect(mocks.invoke).toHaveBeenLastCalledWith('forget_lyric_alignment', { lines: [whole], generation: 7 })
+    await forgetLyricAlignment([line], song, 7)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('forget_lyric_alignment', { lines: [whole], song, generation: 7 })
     expect(line.startMs).toBe(1000.4)
   })
 })

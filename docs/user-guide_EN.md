@@ -117,7 +117,7 @@ Settings → About, rather than only `1.0.0` or the package filename.
   leaves this computer; see the [inference notes](../src-tauri/crates/neri-neural/README.md) for builds and model sources.
 - **Automatic word timing**: works for Chinese, English, Japanese, and other lyrics, runs in the background while the song
   plays, and keeps results on this computer. Songs that are not cached yet are heard from a separate low-quality copy,
-  except on metered or Low Data Mode connections.
+  except on metered or Low Data Mode connections (when the system cannot tell, the connection counts as unmetered).
   Lyrics that already have word timing can be recalibrated or restored.
 - **Lyrics display and matching**: line/word sync, translations, romanization, fonts and sizes, lyric blur,
   local/embedded lyrics, and per-source/per-track offsets.

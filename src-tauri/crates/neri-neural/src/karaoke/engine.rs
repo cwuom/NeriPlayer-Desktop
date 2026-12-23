@@ -195,8 +195,8 @@ pub(super) struct Engine {
     tuner: Tuner,
     /// 设置变过几次；变了就重新从用户选的模型和参数开始
     revision: Option<u64>,
-    /// 选中的模型跟不上，暂时用较轻的
-    lighter: bool,
+    /// 播放到这个倍速时选中的模型跟不上，暂时用较轻的；倍速降下来再试一次
+    too_slow_at: Option<f32>,
     loaded: Option<Loaded>,
     lanes: Vec<Lane>,
     source: Vec<f32>,
@@ -212,7 +212,7 @@ impl Engine {
             cores,
             tuner: Tuner::new(super::PerformanceMode::Auto, cores, false),
             revision: None,
-            lighter: false,
+            too_slow_at: None,
             loaded: None,
             lanes: Vec::new(),
             source: Vec::new(),
@@ -278,17 +278,20 @@ impl Engine {
     }
 
     fn plan(&mut self, setup: &Setup, streams: &[Arc<VocalStream>]) -> Option<Job> {
-        if self.revision != Some(setup.revision) {
+        let playback_speed = self.karaoke.playback_speed();
+        let eased = self.too_slow_at.is_some_and(|speed| playback_speed < speed);
+        if eased || self.revision != Some(setup.revision) {
             self.revision = Some(setup.revision);
-            self.lighter = false;
+            self.too_slow_at = None;
             let heavy = setup
                 .model(false)
                 .is_some_and(|(model, _)| model.tier == VocalTier::Ultra);
             self.tuner = Tuner::new(setup.mode, self.cores, heavy);
         }
         self.lanes.retain(|lane| lane.stream.strong_count() > 0);
-        let (model, path) = setup.model(self.lighter)?;
-        let can_go_lighter = !self.lighter && setup.has_lighter_than(model);
+        let lighter = self.too_slow_at.is_some();
+        let (model, path) = setup.model(lighter)?;
+        let can_go_lighter = !lighter && setup.has_lighter_than(model);
         let tuning = self.tuner.tuning();
         // 最近建立的会话优先：换歌时新歌等着起播，旧歌手上还有几秒现成的
         for stream in streams.iter().rev().filter(|stream| stream.is_engaged()) {
@@ -299,11 +302,8 @@ impl Engine {
             // 偶尔一次特别慢（比如电脑睡眠）也不能让太多：窗口会落到提前解码的范围以外，再也等不到
             let longest = frames_in(LOOKAHEAD.saturating_sub(LOOKAHEAD_MARGIN), stream.rate())
                 .saturating_sub(size.window * layout.ratio);
-            let lead = frames_in(
-                self.karaoke.expected_compute().unwrap_or(ASSUMED_COMPUTE),
-                stream.rate(),
-            )
-            .min(longest);
+            let compute = self.karaoke.expected_compute().unwrap_or(ASSUMED_COMPUTE);
+            let lead = frames_in(compute.mul_f32(playback_speed), stream.rate()).min(longest);
             let lane = self.lane(stream, model.tier, layout);
             if let Some(window) = lane.plan(stream, size, lead as u64) {
                 return Some(Job {
@@ -436,7 +436,7 @@ impl Engine {
                 tier: job.model.tier,
                 threads: job.tuning.threads,
                 speed,
-                lighter: self.lighter,
+                lighter: self.too_slow_at.is_some(),
             },
             elapsed,
         );
@@ -444,7 +444,8 @@ impl Engine {
             // 结尾的窗口大半是静音，快慢不作数
             return;
         }
-        match self.tuner.observe(speed) {
+        let playback_speed = self.karaoke.playback_speed();
+        match self.tuner.observe(speed / playback_speed) {
             Verdict::Keep => {}
             Verdict::Changed => log::info!(
                 target: "karaoke",
@@ -453,7 +454,7 @@ impl Engine {
             ),
             Verdict::TooSlow if job.can_go_lighter => {
                 log::info!(target: "karaoke", "separation runs at {speed:.1}x, using a lighter model");
-                self.lighter = true;
+                self.too_slow_at = Some(playback_speed);
                 self.tuner = Tuner::new(super::PerformanceMode::Auto, self.cores, false);
             }
             Verdict::TooSlow => {}
@@ -465,6 +466,7 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::karaoke::VocalFeed;
+    use std::sync::atomic::Ordering;
 
     const SIZE: WindowSize = WindowSize {
         window: 100,
@@ -591,6 +593,53 @@ mod tests {
             let job = Engine::new(Arc::clone(&karaoke)).plan(&setup, &[stream]);
             assert!(job.is_some_and(|job| job.window.from > 48_000), "{tier:?}");
         }
+    }
+
+    #[test]
+    fn faster_playback_needs_a_faster_model_and_a_longer_lead() {
+        let karaoke = Karaoke::new_shared();
+        let stream = karaoke.open_stream(48_000, 2, 2);
+        let mut feed = karaoke.feed(&stream);
+        feed.engage(0, &[]);
+        feed.push(&vec![0.1; feed.room() * 2]);
+        let setup = Setup {
+            revision: 1,
+            tier: VocalTier::Ultra,
+            mode: crate::karaoke::PerformanceMode::Auto,
+            installed: [VocalTier::Standard, VocalTier::Ultra]
+                .map(|tier| (tier, PathBuf::new()))
+                .to_vec(),
+        };
+        let mut engine = Engine::new(Arc::clone(&karaoke));
+        // 每个窗口都是 2.5 倍实时
+        let mut separate_two = |playback_speed| {
+            karaoke.set_playback_speed(playback_speed);
+            let streams = [Arc::clone(&stream)];
+            let job = engine.plan(&setup, &streams).unwrap();
+            let audio = job.size.step as f32 / job.layout.model_rate as f32;
+            for _ in 0..2 {
+                engine.measure(&job, Duration::from_secs_f32(audio / 2.5));
+            }
+            job.model.tier
+        };
+        assert_eq!(separate_two(1.0), VocalTier::Ultra);
+        assert_eq!(separate_two(2.0), VocalTier::Ultra, "从这里开始跟不上");
+        assert_eq!(separate_two(2.0), VocalTier::Standard);
+        assert_eq!(separate_two(1.0), VocalTier::Ultra, "倍速降下来再试一次");
+
+        let mut start_of = |playback_speed| {
+            karaoke.compute_us.store(500_000, Ordering::Relaxed);
+            karaoke.set_playback_speed(playback_speed);
+            engine.lanes.clear();
+            let streams = [Arc::clone(&stream)];
+            engine.plan(&setup, &streams).unwrap().window.from
+        };
+        const PLAYED: u64 = 480_000;
+        feed.take(&mut Vec::new(), PLAYED as usize);
+        stream.set_played(PLAYED);
+        feed.push(&vec![0.1; feed.room() * 2]);
+        assert_eq!(start_of(1.0), PLAYED + 24_000);
+        assert_eq!(start_of(2.0), PLAYED + 48_000);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, Transaction};
 use tauri::{AppHandle, State};
 
-use crate::commands::player_cmd::{playing, wait_for_audio, MAX_SONG_MS};
+use crate::commands::player_cmd::{playing, wait_for_audio, CurrentAudio, MAX_SONG_MS};
 use crate::state::{AppState, TrackInfo};
 use neri_common::error::{AppError, AppResult};
 use neri_library::db::user_db;
@@ -200,6 +200,9 @@ pub async fn analyze_track_mood(
     else {
         return Ok(false);
     };
+    if matches!(current.audio, CurrentAudio::Stream(_)) {
+        return Ok(false);
+    }
     let playing_ms = if current.duration_ms > 0 {
         current.duration_ms
     } else {

@@ -24,6 +24,7 @@ const models = useNeuralModelsStore()
 const install = computed(() => models.installOf(props.modelPackage))
 const info = computed(() => models.modelOf(props.modelPackage))
 const size = computed(() => formatStorageSize(info.value?.sizeBytes ?? 0))
+const hasLeftovers = computed(() => models.hasLeftovers(props.modelPackage))
 
 const text = computed(() => {
   const state = install.value
@@ -78,6 +79,7 @@ function remove() {
             {{ install.phase === 'failed' ? t('neural_model.retry') : t('neural_model.download', { size }) }}
           </button>
           <button type="button" class="neural-action" @click="importFiles">{{ t('neural_model.import') }}</button>
+          <button v-if="hasLeftovers" type="button" class="neural-action" @click="remove">{{ t('neural_model.delete_partial') }}</button>
         </template>
       </template>
     </div>

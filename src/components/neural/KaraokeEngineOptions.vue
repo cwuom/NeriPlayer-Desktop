@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 卡拉 OK 的性能模式和模型，播放页面板与设置页共用
-import { computed } from 'vue'
+import { computed, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
 import { useKaraokeStore } from '@/stores/neural/karaoke'
@@ -14,6 +14,7 @@ const { t } = useI18n()
 const settings = useSettingsStore()
 const karaoke = useKaraokeStore()
 const models = useNeuralModelsStore()
+onUnmounted(karaoke.watchStatus())
 
 const stats = computed(() => {
   const status = karaoke.status

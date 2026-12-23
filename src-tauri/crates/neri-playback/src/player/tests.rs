@@ -1988,8 +1988,11 @@ fn remote_cache_entry_follows_the_committed_session() {
         .complete_start(started, 8, "__remote__".into())
         .unwrap();
     assert_eq!(player.current_cache_entry.as_deref(), Some("ab12"));
+    assert!(!player.plays_growing_stream());
     player.stop();
     assert!(player.current_cache_entry.is_none());
+    player.current_path = Some(super::GROWING_PATH.into());
+    assert!(player.plays_growing_stream());
 }
 
 #[test]

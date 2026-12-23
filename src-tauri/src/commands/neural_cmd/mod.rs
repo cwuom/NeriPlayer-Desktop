@@ -126,6 +126,8 @@ pub struct ModelInfo {
     installed: bool,
     downloading: bool,
     size_bytes: u64,
+    /// 已经占用的空间；没装好时是上次没下完的部分
+    stored_bytes: u64,
     /// 运行时大约占用的内存
     memory_mb: Option<u32>,
 }
@@ -146,7 +148,10 @@ pub async fn get_neural_support(
 ) -> AppResult<NeuralSupport> {
     let directory = model_directory(&app)?;
     let (available, installed) = blocking(move || {
-        let installed = ModelPackage::ALL.map(|package| package.is_installed(&directory));
+        let installed = ModelPackage::ALL.map(|package| {
+            let stored = assets::stored_bytes(package.files(), &directory);
+            (package.is_installed(&directory), stored)
+        });
         (neri_neural::runtime::is_bundled(), installed)
     })
     .await?;
@@ -154,11 +159,12 @@ pub async fn get_neural_support(
     let models = ModelPackage::ALL
         .into_iter()
         .zip(installed)
-        .map(|(package, installed)| ModelInfo {
+        .map(|(package, (installed, stored_bytes))| ModelInfo {
             package,
             installed,
             downloading: installs.contains_key(&package),
             size_bytes: package.size(),
+            stored_bytes,
             memory_mb: package.memory_mb(),
         })
         .collect();
@@ -306,7 +312,13 @@ pub async fn remove_neural_model(
         });
     }
     let directory = model_directory(&app)?;
-    let removed = blocking(move || remove_when_released(package.files(), &directory)).await?;
+    let removed = blocking({
+        let directory = directory.clone();
+        move || remove_when_released(package.files(), &directory)
+    })
+    .await?;
+    // 没删掉的文件还能用，推理线程那边也要接着能用
+    refresh_vocal_models(&state, directory).await?;
     removed.map_err(|error| AppError::Other(error.to_string()))
 }
 

@@ -146,6 +146,11 @@ impl PlayerEngine {
         Ok(result.duration_ms)
     }
 
+    /// 放的是没有整首文件、也不写进缓存条目的流
+    pub fn plays_growing_stream(&self) -> bool {
+        self.current_path.as_deref() == Some(GROWING_PATH)
+    }
+
     pub fn playback_audio_info(&self, request_generation: u64) -> Option<SourceAudioInfo> {
         if self.loaded_generation == Some(request_generation)
             && self.playback_generation.load(Ordering::Acquire) == request_generation
@@ -260,7 +265,7 @@ impl PlayerEngine {
             start_position_ms,
             PlayTransition::Replace,
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 
@@ -840,7 +845,7 @@ impl PlayerEngine {
                 fade_in_ms,
             },
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 
@@ -918,7 +923,7 @@ impl PlayerEngine {
             start_position_ms,
             PlayTransition::Replace,
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 
@@ -994,7 +999,7 @@ impl PlayerEngine {
                 fade_in_ms,
             },
             generation,
-            "__growing__".into(),
+            GROWING_PATH.into(),
         )
     }
 

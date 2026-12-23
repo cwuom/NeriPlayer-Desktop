@@ -1,7 +1,7 @@
 //! 歌词逐字对齐：在后台听一遍正在播放的歌，给只有整行时间的歌词补上逐字时间
 //!
 //! 整首已经可读就直接听；还在边下边播时，听界面另外给的低音质地址，取不到再等缓存完整。
-//! 电脑在省流时不另取，只等缓存。
+//! 电脑在省流时不另取，只等缓存。歌词读不出来的歌，在找音频之前就认出来。
 //! 同一时刻只处理正在播放的这一首，换歌、换歌词或关掉页面时停下
 
 use std::future::Future;
@@ -12,8 +12,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use neri_neural::align::{
-    AlignError, AlignFiles, Alignment, AlignmentStore, LyricLine, RecalibratedLyrics,
-    StoredAlignment,
+    AlignError, AlignFiles, Alignment, AlignmentStore, LyricLine, ReadableLyrics,
+    RecalibratedLyrics, StoredAlignment,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -22,9 +22,10 @@ use tauri::{AppHandle, Manager, State};
 use tempfile::TempPath;
 use tokio::sync::{watch, Notify};
 
-use super::{audio_copy, blocking, metered, model_directory, NeuralState};
+use super::metered::{self, Meter};
+use super::{audio_copy, blocking, model_directory, NeuralState};
 use crate::commands::player_cmd::{
-    media_client, playing, wait_for_audio, CurrentAudio, MAX_SONG_MS,
+    media_client, playing, wait_for_audio, CurrentAudio, Playing, MAX_SONG_MS,
 };
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
@@ -36,19 +37,33 @@ pub(crate) const RECALIBRATED_FILE: &str = "recalibrated_lyrics.json";
 const MAX_LINES: usize = 2_000;
 /// 另取一份时最多试几个地址
 const MAX_COPY_URLS: usize = 4;
-/// 省流时隔这么久再看一次，换回普通网络就接着另取
-const METERED_RECHECK: Duration = Duration::from_secs(15);
+/// 一首歌最多取几次。地址会过期，每次都请界面重新找
+const COPY_ATTEMPTS: u32 = 3;
+
+/// 另取一份时隔多久再试
+#[derive(Clone, Copy)]
+struct CopyPace {
+    /// 省流时隔这么久再看一次，换回普通网络就接着取
+    metered: Duration,
+    /// 没取到，隔这么久再来一次
+    failed: Duration,
+}
+
+const COPY_PACE: CopyPace = CopyPace {
+    metered: Duration::from_secs(15),
+    failed: Duration::from_secs(30),
+};
+
+/// 界面找到的低音质地址，按顺序试。空的表示这首歌没有，`None` 表示这次没查到
+type CopyUrls = Option<Vec<String>>;
 
 #[derive(Default)]
 struct AlignmentRun {
     /// 这首歌的播放代际
     generation: u64,
     cancelled: Arc<AtomicBool>,
-    /// 用户中途调了偏移，按旧偏移算的结果不能存
-    outdated: AtomicBool,
     stopped: Notify,
-    /// 界面给的低音质地址，按顺序试
-    copy_urls: watch::Sender<Vec<String>>,
+    copy_urls: watch::Sender<CopyUrls>,
 }
 
 impl AlignmentRun {
@@ -59,26 +74,69 @@ impl AlignmentRun {
 
     /// 结果还能用。文件要被改写或删除时，播放器也会直接设 `cancelled`
     fn is_wanted(&self) -> bool {
-        !self.cancelled.load(Ordering::Acquire) && !self.outdated.load(Ordering::Acquire)
+        !self.cancelled.load(Ordering::Acquire)
     }
 
-    /// 另取的那份音频。界面没给地址或者都取不到时一直等下去，由播放缓存那边先完成
-    async fn copy(&self, client: impl Fn(&str) -> reqwest::Client) -> TempPath {
+    /// 不省流时请界面找低音质地址，等它答复
+    async fn ask_for_urls<F: AsyncFn() -> Option<bool>>(
+        &self,
+        meter: &mut Meter<F>,
+        recheck: Duration,
+        on_progress: &Channel<AlignProgress>,
+    ) -> CopyUrls {
         let mut offered = self.copy_urls.subscribe();
         loop {
+            if meter.is_metered().await {
+                log::info!(target: "lyric-align", "metered network, waiting for the playback cache");
+                let _ = on_progress.send(AlignProgress::Metered);
+                loop {
+                    tokio::time::sleep(recheck).await;
+                    if !meter.is_metered().await {
+                        break;
+                    }
+                }
+            }
+            offered.mark_unchanged();
+            let _ = on_progress.send(AlignProgress::NeedsCopy);
+            offered.changed().await.ok()?;
             let urls = offered.borrow_and_update().clone();
-            for url in &urls {
-                match audio_copy::fetch(&client(url), url).await {
-                    Ok(path) => return path,
+            // 找地址的工夫可能换了网络
+            if !meter.is_metered().await {
+                return urls;
+            }
+        }
+    }
+
+    /// 另取的那份音频；这首歌没有低音质，或者几次都取不到时为空
+    async fn copy(
+        &self,
+        is_metered: impl AsyncFn() -> Option<bool>,
+        pace: CopyPace,
+        client: impl Fn(&str) -> reqwest::Client,
+        on_progress: &Channel<AlignProgress>,
+    ) -> Option<TempPath> {
+        let mut meter = Meter::new(is_metered);
+        let mut budget = audio_copy::MAX_BYTES;
+        for attempt in 0..COPY_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(pace.failed).await;
+            }
+            let urls = self
+                .ask_for_urls(&mut meter, pace.metered, on_progress)
+                .await;
+            if urls.as_ref().is_some_and(Vec::is_empty) {
+                return None;
+            }
+            for url in urls.iter().flatten() {
+                match audio_copy::fetch(&client(url), url, &mut budget).await {
+                    Ok(path) => return Some(path),
                     Err(error) => {
                         log::info!(target: "lyric-align", "low quality copy not fetched: {error}");
                     }
                 }
             }
-            if offered.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
         }
+        None
     }
 }
 
@@ -107,7 +165,7 @@ impl AlignmentState {
         }
     }
 
-    /// 这一次还作数时执行 `save`。停下、换新的一次、偏移作废都要拿同一把锁，
+    /// 这一次还作数时执行 `save`。停下、换新的一次都要拿同一把锁，
     /// 所以它们返回以后不会再有旧结果写进来
     async fn save_if_current(
         &self,
@@ -128,19 +186,14 @@ impl AlignmentState {
     }
 
     /// 只有等着听 `generation` 这首歌的那一次才收
-    fn offer(&self, generation: u64, mut urls: Vec<String>) {
-        urls.truncate(MAX_COPY_URLS);
+    fn offer(&self, generation: u64, mut urls: CopyUrls) {
+        if let Some(urls) = &mut urls {
+            urls.truncate(MAX_COPY_URLS);
+        }
         if let Some(run) = self.current.lock().as_ref() {
             if run.generation == generation {
                 run.copy_urls.send_replace(urls);
             }
-        }
-    }
-
-    /// 正在算的结果不要再存
-    fn outdate(&self) {
-        if let Some(run) = self.current.lock().as_ref() {
-            run.outdated.store(true, Ordering::Release);
         }
     }
 
@@ -164,17 +217,44 @@ fn alignment_store(app: &AppHandle) -> AppResult<AlignmentStore> {
     Ok(AlignmentStore::new(directory.join(ALIGNMENT_CACHE_DIR)))
 }
 
-/// 同一段录音得到同样的值；本地文件改过内容就算另一段。
-/// 在线歌曲第一次边下边播，以后放缓存好的文件，两种情况要对得上
-fn recording_key(audio: &CurrentAudio) -> String {
-    let path = match audio {
-        CurrentAudio::Entry(entry) => return format!("cache:{entry}"),
-        CurrentAudio::File(path) => path,
-    };
-    match neri_playback::remote::published_entry_id(path) {
-        Some(entry) => format!("cache:{entry}"),
-        None => format!("file:{}:{}", path.display(), file_stamp(path)),
+/// 界面知道的、用来认出以前结果的信息
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongIdentity {
+    /// 哪个平台的哪份录音，与音质无关；认不出时为空
+    recording: Option<String>,
+    /// 歌词偏移里，默认的那部分来自哪个歌词来源
+    offset_source: Option<String>,
+}
+
+impl SongIdentity {
+    /// 同一段录音得到同样的值；本地文件改过内容就算另一段，认不出时为空，不能存。
+    /// 在线歌曲第一次边下边播，以后放缓存好的文件，还可能换音质，几种情况要对得上。
+    /// 结果里记着第一次换上时的偏移，歌词换了来源，默认偏移也跟着变，要分开存
+    fn key(&self, audio: &CurrentAudio) -> Option<String> {
+        let entry = match audio {
+            CurrentAudio::Entry(entry) => Some(entry.clone()),
+            CurrentAudio::Stream(_) => None,
+            CurrentAudio::File(path) => match neri_playback::remote::published_entry_id(path) {
+                Some(entry) => Some(entry.to_owned()),
+                None => return Some(self.with_offset(&file_key(path))),
+            },
+        };
+        let recording = match &self.recording {
+            Some(recording) => format!("song:{recording}"),
+            None => format!("cache:{}", entry?),
+        };
+        Some(self.with_offset(&recording))
     }
+
+    fn with_offset(&self, recording: &str) -> String {
+        let source = self.offset_source.as_deref().unwrap_or_default();
+        format!("{recording}\n{source}")
+    }
+}
+
+fn file_key(path: &Path) -> String {
+    format!("file:{}:{}", path.display(), file_stamp(path))
 }
 
 fn file_stamp(path: &Path) -> String {
@@ -201,6 +281,7 @@ fn has_word_times(lines: &[LyricLine]) -> bool {
 pub struct AlignRequest {
     /// 界面上显示的歌词，制作信息已经去掉
     lines: Vec<LyricLine>,
+    song: SongIdentity,
     /// 这首歌的播放代际：取歌词期间可能已经换歌，不能拿别的音频来对
     generation: u64,
     /// 这首歌现在的歌词偏移，大于零表示歌词提前
@@ -213,10 +294,12 @@ pub struct AlignRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "stage", content = "progress", rename_all = "camelCase")]
 pub enum AlignProgress {
-    /// 还没有整首可读的音频；界面此时可以给出低音质地址
-    WaitingForAudio,
-    /// 同上，但电脑在省流，只等播放缓存
+    /// 还没有整首可读的音频，请界面找一次低音质地址
+    NeedsCopy,
+    /// 只能等播放的那份缓存完
     WaitingForCache,
+    /// 同上，因为电脑在省流
+    Metered,
     /// 0 到 1
     Listening(f32),
 }
@@ -296,31 +379,41 @@ pub async fn align_lyrics(
     }
 
     let store = Arc::new(alignment_store(&app)?);
-    let audio = current.audio.clone();
+    let (audio, duration_ms) = (current.audio.clone(), current.duration_ms);
     let directory = model_directory(&app)?;
-    let (key, known, files) = blocking({
+    let (key, prepared) = blocking({
         let (store, lines) = (Arc::clone(&store), Arc::clone(&lines));
         move || {
-            let key = recording_key(&audio);
-            let known = store.read(&key, &lines);
-            (key, known, AlignFiles::installed(&directory))
+            let key = request.song.key(&audio);
+            let known = key
+                .as_ref()
+                .and_then(|key| store.read(key, &lines, duration_ms));
+            let prepared = match known {
+                Some(stored) => Ok(Prepared::Known(stored)),
+                None => prepare(&directory, &lines),
+            };
+            (key, prepared)
         }
     })
     .await?;
-    let stored = match known {
-        Some(stored) => stored,
-        None => {
-            let Some(files) = files else {
-                return Ok(AlignOutcome::NotInstalled);
-            };
+    let stored = match prepared {
+        Err(outcome) => return Ok(outcome),
+        Ok(Prepared::Known(stored)) => stored,
+        Ok(Prepared::Listen(files, lyrics)) => {
             let listening = Listening {
                 files,
-                lines: &lines,
+                lyrics,
+                playing: &current,
                 run: &run,
-                on_progress,
+                on_progress: on_progress.clone(),
             };
-            let ready = wait_for_audio(current.audio, &app, &state);
-            let copy = run.copy(|url| media_client(&state, url));
+            let ready = wait_for_audio(current.audio.clone(), &app, &state);
+            let copy = run.copy(
+                metered::is_metered,
+                COPY_PACE,
+                |url| media_client(&state, url),
+                &on_progress,
+            );
             let alignment = match listening.hear(ready, copy).await? {
                 Ok(Some(alignment)) => alignment,
                 Ok(None) => return Ok(AlignOutcome::NoMatch),
@@ -329,12 +422,15 @@ pub async fn align_lyrics(
             let stored = StoredAlignment {
                 alignment,
                 lyric_offset_ms: request.lyric_offset_ms,
+                duration_ms,
             };
-            let (store, lines, saved) = (Arc::clone(&store), Arc::clone(&lines), stored.clone());
-            neural
-                .alignment
-                .save_if_current(&run, move || store.write(&key, &lines, &saved))
-                .await?;
+            if let Some(key) = key {
+                let (lines, saved) = (Arc::clone(&lines), stored.clone());
+                neural
+                    .alignment
+                    .save_if_current(&run, move || store.write(&key, &lines, &saved))
+                    .await?;
+            }
             stored
         }
     };
@@ -355,29 +451,25 @@ pub async fn align_lyrics(
     Ok(aligned(&stored, &lines))
 }
 
-type Heard = Result<Option<Alignment>, AlignError>;
-
-/// 不省流时才返回，返回前请界面给出低音质地址
-async fn ask_for_copy(
-    is_metered: impl AsyncFn() -> bool,
-    recheck: Duration,
-    on_progress: &Channel<AlignProgress>,
-) {
-    let mut told = false;
-    while is_metered().await {
-        if !told {
-            told = true;
-            log::info!(target: "lyric-align", "metered network, waiting for the playback cache");
-            let _ = on_progress.send(AlignProgress::WaitingForCache);
-        }
-        tokio::time::sleep(recheck).await;
-    }
-    let _ = on_progress.send(AlignProgress::WaitingForAudio);
+enum Prepared {
+    Known(StoredAlignment),
+    Listen(AlignFiles, ReadableLyrics),
 }
+
+/// 模型、运行库和歌词都没问题才值得去找音频
+fn prepare(directory: &Path, lines: &[LyricLine]) -> Result<Prepared, AlignOutcome> {
+    let files = AlignFiles::installed(directory).ok_or(AlignOutcome::NotInstalled)?;
+    neri_neural::runtime::ensure_available().map_err(|_| AlignOutcome::ModelFailed)?;
+    let lyrics = ReadableLyrics::new(&files, lines)?;
+    Ok(Prepared::Listen(files, lyrics))
+}
+
+type Heard = Result<Option<Alignment>, AlignError>;
 
 struct Listening<'a> {
     files: AlignFiles,
-    lines: &'a [LyricLine],
+    lyrics: ReadableLyrics,
+    playing: &'a Playing,
     run: &'a AlignmentRun,
     on_progress: Channel<AlignProgress>,
 }
@@ -385,29 +477,30 @@ struct Listening<'a> {
 impl Listening<'_> {
     /// 播放的那份和另取的那份，哪份先整首可读就听哪份
     ///
-    /// `ready` 给出 `None` 表示已经不放这首歌了
+    /// `ready` 给出 `None` 表示已经不放这首歌了，`copy` 给出 `None` 表示取不到
     async fn hear(
         &self,
         ready: impl Future<Output = AppResult<Option<PathBuf>>>,
-        copy: impl Future<Output = TempPath>,
+        copy: impl Future<Output = Option<TempPath>>,
     ) -> AppResult<Heard> {
         let mut ready = pin!(ready);
-        let copy = async {
-            ask_for_copy(metered::is_metered, METERED_RECHECK, &self.on_progress).await;
-            copy.await
-        };
         let copy = tokio::select! {
             biased;
             () = self.run.stopped.notified() => return Ok(Err(AlignError::Cancelled)),
             path = &mut ready => return self.hear_playing(path?).await,
             copy = copy => copy,
         };
-        match self.hear_file(&copy).await? {
-            // 另取的这份读不了，正在播放的那份完整以后也许能读
-            Err(AlignError::Audio) => drop(copy),
-            heard => return Ok(heard),
+        if let Some(copy) = copy {
+            match self.hear_file(&copy, self.playing.duration_ms).await? {
+                // 另取的这份读不了，或者不是同一段录音，正在播放的那份完整以后也许能读
+                Err(AlignError::Audio) => {}
+                heard => return Ok(heard),
+            }
         }
-        let _ = self.on_progress.send(AlignProgress::WaitingForAudio);
+        if matches!(self.playing.audio, CurrentAudio::Stream(_)) {
+            return Ok(Err(AlignError::Audio));
+        }
+        let _ = self.on_progress.send(AlignProgress::WaitingForCache);
         tokio::select! {
             () = self.run.stopped.notified() => Ok(Err(AlignError::Cancelled)),
             path = ready => self.hear_playing(path?).await,
@@ -416,20 +509,21 @@ impl Listening<'_> {
 
     async fn hear_playing(&self, path: Option<PathBuf>) -> AppResult<Heard> {
         match path {
-            Some(path) => self.hear_file(&path).await,
+            Some(path) => self.hear_file(&path, 0).await,
             None => Ok(Err(AlignError::Cancelled)),
         }
     }
 
-    async fn hear_file(&self, path: &Path) -> AppResult<Heard> {
+    async fn hear_file(&self, path: &Path, expected_ms: u64) -> AppResult<Heard> {
         let started = std::time::Instant::now();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let on_progress = self.on_progress.clone();
         let mut reported = 0;
         neri_playback::lyric_alignment::spawn_file_alignment(
             path,
+            expected_ms,
             self.files.clone(),
-            self.lines.to_vec(),
+            self.lyrics.clone(),
             Arc::clone(&self.run.cancelled),
             move |progress| {
                 // 一首歌只要一两秒，百分之五报一次就够了
@@ -461,9 +555,9 @@ impl Listening<'_> {
     }
 }
 
-/// 歌还没缓存完时，界面另外解析出同一份录音的低音质地址交过来
+/// 界面答复 [`AlignProgress::NeedsCopy`]：同一份录音的低音质地址
 #[tauri::command]
-pub fn offer_alignment_audio(generation: u64, urls: Vec<String>, neural: State<'_, NeuralState>) {
+pub fn offer_alignment_audio(generation: u64, urls: CopyUrls, neural: State<'_, NeuralState>) {
     neural.alignment.offer(generation, urls);
 }
 
@@ -487,16 +581,22 @@ pub async fn restore_lyric_times(
         .map_err(|error| AppError::Other(error.to_string()))
 }
 
-/// 显示原来的歌词时用户调了偏移，存下的结果是按旧偏移换上的，不能再用
+/// 主窗口释放后没有界面在等结果
+pub(crate) fn stop_alignment(app: &AppHandle) {
+    app.state::<NeuralState>().alignment.stop();
+}
+
+/// 显示原来的歌词时用户调了偏移，存下的和正在算的都是按旧偏移换上的，不能再用
 #[tauri::command]
 pub async fn forget_lyric_alignment(
     lines: Vec<LyricLine>,
+    song: SongIdentity,
     generation: u64,
     app: AppHandle,
     state: State<'_, AppState>,
     neural: State<'_, NeuralState>,
 ) -> AppResult<()> {
-    neural.alignment.outdate();
+    neural.alignment.stop();
     let Some(current) = playing(&state)
         .await?
         .filter(|current| current.generation == generation)
@@ -504,7 +604,12 @@ pub async fn forget_lyric_alignment(
         return Ok(());
     };
     let store = alignment_store(&app)?;
-    blocking(move || store.forget(&recording_key(&current.audio), &lines)).await
+    blocking(move || {
+        if let Some(key) = song.key(&current.audio) {
+            store.forget(&key, &lines);
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -547,13 +652,12 @@ mod tests {
             .save_if_current(&first, save("replaced"))
             .await
             .unwrap();
-        state.outdate();
-        state
-            .save_if_current(&second, save("outdated"))
-            .await
-            .unwrap();
         let third = state.begin(1);
         state.stop();
+        state
+            .save_if_current(&second, save("replaced"))
+            .await
+            .unwrap();
         state
             .save_if_current(&third, save("stopped"))
             .await
@@ -565,59 +669,135 @@ mod tests {
     async fn only_addresses_for_the_same_song_are_tried() {
         let state = AlignmentState::default();
         let run = state.begin(7);
-        state.offer(6, vec!["http://another.invalid/".into()]);
-        assert!(run.copy_urls.borrow().is_empty());
-        state.offer(7, vec!["http://a.invalid/".into(); MAX_COPY_URLS + 3]);
-        assert_eq!(run.copy_urls.borrow().len(), MAX_COPY_URLS);
+        state.offer(6, Some(vec!["http://another.invalid/".into()]));
+        assert!(run.copy_urls.borrow().is_none());
+        state.offer(7, Some(vec!["http://a.invalid/".into(); MAX_COPY_URLS + 3]));
+        let offered = run.copy_urls.borrow().clone();
+        assert_eq!(offered.unwrap().len(), MAX_COPY_URLS);
     }
 
-    #[tokio::test]
-    async fn addresses_that_fail_leave_the_wait_to_the_playback_cache() {
-        let state = AlignmentState::default();
+    /// 端口 0 连不上，立刻失败
+    const UNREACHABLE: &str = "http://127.0.0.1:0/";
+    const FAST: CopyPace = CopyPace {
+        metered: Duration::from_millis(1),
+        failed: Duration::from_millis(1),
+    };
+
+    struct Copying {
+        stages: Vec<serde_json::Value>,
+        tried: u64,
+        copy: Option<TempPath>,
+    }
+
+    /// 每次请界面找地址时用 `answers` 里的下一个答复
+    async fn copy_with(
+        answers: Vec<CopyUrls>,
+        is_metered: impl AsyncFn() -> Option<bool>,
+    ) -> Copying {
+        let state = Arc::new(AlignmentState::default());
         let run = state.begin(7);
-        let tried = AtomicU64::new(0);
-        let copy = run.copy(|_| {
-            tried.fetch_add(1, Ordering::Relaxed);
-            reqwest::Client::builder().no_proxy().build().unwrap()
-        });
-        // 端口 0 连不上，立刻失败
-        state.offer(7, vec!["http://127.0.0.1:0/".into(); 2]);
-        let waited = tokio::time::timeout(Duration::from_millis(500), copy).await;
-        assert!(waited.is_err());
-        assert_eq!(tried.load(Ordering::Relaxed), 2);
-    }
-
-    #[tokio::test]
-    async fn a_copy_is_only_asked_for_off_metered_networks() {
         let stages = Arc::new(Mutex::new(Vec::new()));
+        let answers = Mutex::new(answers.into_iter());
         let channel = Channel::new({
             let stages = Arc::clone(&stages);
             move |body| {
-                stages.lock().push(body.deserialize::<serde_json::Value>()?);
+                let stage = body.deserialize::<serde_json::Value>()?;
+                if stage["stage"] == "needsCopy" {
+                    state.offer(7, answers.lock().next().expect("asked too often"));
+                }
+                stages.lock().push(stage["stage"].clone());
                 Ok(())
             }
         });
-        let checks = AtomicU64::new(0);
-        // 前两次在省流，第三次换回了普通网络
-        let is_metered = async || checks.fetch_add(1, Ordering::Relaxed) < 2;
-        ask_for_copy(is_metered, Duration::from_millis(1), &channel).await;
-        assert_eq!(checks.load(Ordering::Relaxed), 3);
+        let tried = AtomicU64::new(0);
+        let client = |_: &str| {
+            tried.fetch_add(1, Ordering::Relaxed);
+            reqwest::Client::builder().no_proxy().build().unwrap()
+        };
+        let copy = run.copy(is_metered, FAST, client, &channel);
+        let copy = tokio::time::timeout(Duration::from_secs(20), copy)
+            .await
+            .expect("the copy gave up");
+        let stages = stages.lock().clone();
+        Copying {
+            stages,
+            tried: tried.into_inner(),
+            copy,
+        }
+    }
+
+    #[tokio::test]
+    async fn addresses_that_fail_are_looked_up_again_a_few_times() {
+        let two = || Some(vec![UNREACHABLE.to_owned(); 2]);
+        let copying = copy_with(vec![two(), None, two()], async || Some(false)).await;
+        assert!(copying.copy.is_none());
+        assert_eq!(copying.stages, ["needsCopy"; 3]);
+        assert_eq!(copying.tried, 4);
+    }
+
+    #[tokio::test]
+    async fn a_song_without_a_low_quality_is_not_asked_for_again() {
+        let copying = copy_with(vec![Some(Vec::new())], async || None).await;
+        assert!(copying.copy.is_none());
+        assert_eq!(copying.stages, ["needsCopy"]);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_fetched_on_metered_networks() {
+        // 开始时在省流；换回普通网络后请界面找地址，找到时又在省流
+        let answers = [true, true, false, true, false, false].map(Some);
+        let answers = Mutex::new(answers.into_iter());
+        let is_metered = async || answers.lock().next().unwrap();
+        let addresses = Some(vec![UNREACHABLE.to_owned()]);
+        let copying = copy_with(vec![addresses, Some(Vec::new())], is_metered).await;
         assert_eq!(
-            *stages.lock(),
-            [
-                serde_json::json!({ "stage": "waitingForCache" }),
-                serde_json::json!({ "stage": "waitingForAudio" }),
-            ]
+            copying.stages,
+            ["metered", "needsCopy", "needsCopy"],
+            "省流时拿到的地址不能用"
         );
+        assert_eq!(copying.tried, 0);
+    }
+
+    fn song(recording: Option<&str>, offset_source: &str) -> SongIdentity {
+        SongIdentity {
+            recording: recording.map(str::to_owned),
+            offset_source: Some(offset_source.to_owned()),
+        }
     }
 
     #[test]
     fn a_streamed_song_and_its_cached_file_are_the_same_recording() {
         let (entry, content) = ("ab".repeat(32), "cd".repeat(32));
-        let cached = std::path::PathBuf::from(format!("/cache/ab/{entry}.Xy12.{content}.audio"));
+        let cached = PathBuf::from(format!("/cache/ab/{entry}.Xy12.{content}.audio"));
+        let unknown = song(None, "netease");
         assert_eq!(
-            recording_key(&CurrentAudio::File(cached)),
-            recording_key(&CurrentAudio::Entry(entry))
+            unknown.key(&CurrentAudio::File(cached.clone())),
+            unknown.key(&CurrentAudio::Entry(entry.clone()))
+        );
+        assert_ne!(
+            unknown.key(&CurrentAudio::Entry(entry.clone())),
+            unknown.key(&CurrentAudio::Entry("other".into()))
+        );
+        assert_eq!(unknown.key(&CurrentAudio::Stream(1)), None);
+
+        // 认得出是哪份录音时，换音质、放分段流都用同一个结果
+        let known = song(Some("netease:1"), "netease");
+        let key = known.key(&CurrentAudio::Entry(entry));
+        for audio in [
+            CurrentAudio::File(cached),
+            CurrentAudio::Entry("another quality".into()),
+            CurrentAudio::Stream(1),
+        ] {
+            assert_eq!(known.key(&audio), key);
+        }
+    }
+
+    #[test]
+    fn lyrics_with_another_default_offset_are_kept_apart() {
+        let audio = CurrentAudio::Stream(1);
+        assert_ne!(
+            song(Some("netease:1"), "netease").key(&audio),
+            song(Some("netease:1"), "lrclib").key(&audio)
         );
     }
 
@@ -625,15 +805,19 @@ mod tests {
     fn an_edited_file_is_another_recording() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("song.flac");
+        let key = || song(Some("netease:1"), "").key(&CurrentAudio::File(path.clone()));
         std::fs::write(&path, b"one").unwrap();
-        let before = recording_key(&CurrentAudio::File(path.clone()));
-        assert_eq!(before, recording_key(&CurrentAudio::File(path.clone())));
+        let before = key();
+        assert_eq!(before, key());
         std::fs::write(&path, b"longer").unwrap();
-        assert_ne!(before, recording_key(&CurrentAudio::File(path)));
-        assert_ne!(
-            recording_key(&CurrentAudio::Entry("a".into())),
-            recording_key(&CurrentAudio::Entry("b".into()))
-        );
+        assert_ne!(before, key());
+    }
+
+    #[test]
+    fn songs_that_cannot_be_heard_are_not_looked_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = prepare(directory.path(), &[LyricLine::default()]);
+        assert_eq!(missing.err(), Some(AlignOutcome::NotInstalled));
     }
 
     #[test]
@@ -656,8 +840,8 @@ mod tests {
             serde_json::json!({ "stage": "listening", "progress": 0.5 })
         );
         assert_eq!(
-            serde_json::to_value(AlignProgress::WaitingForAudio).unwrap(),
-            serde_json::json!({ "stage": "waitingForAudio" })
+            serde_json::to_value(AlignProgress::NeedsCopy).unwrap(),
+            serde_json::json!({ "stage": "needsCopy" })
         );
     }
 }

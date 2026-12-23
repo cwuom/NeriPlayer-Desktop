@@ -231,12 +231,9 @@ pub async fn get_storage_usage(
                 ..platform_list_files
             },
             StorageUsageItem {
-                cache_kind: Some("lyrics".into()),
-                ..database_item(
-                    "lyrics_cache",
-                    lyrics_bytes.saturating_add(alignment_files.size_bytes),
-                    lyrics_records.saturating_add(alignment_files.file_count),
-                )
+                size_bytes: lyrics_bytes.saturating_add(alignment_files.size_bytes),
+                record_count: Some(lyrics_records),
+                ..stats_item("lyrics_cache", alignment_files, None, Some("lyrics"))
             },
             other_cache,
         ],

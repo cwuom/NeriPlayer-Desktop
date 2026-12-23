@@ -13,6 +13,8 @@ export interface ModelInfo {
   installed: boolean
   downloading: boolean
   sizeBytes: number
+  /** 已经占用的空间；没装好时是上次没下完的部分 */
+  storedBytes: number
   /** 运行时大约占用的内存 */
   memoryMb: number | null
 }

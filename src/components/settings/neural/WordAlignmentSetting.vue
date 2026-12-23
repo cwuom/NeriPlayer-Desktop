@@ -6,7 +6,7 @@ import ExpandReveal from '@/components/neural/ExpandReveal.vue'
 import ModelInstall from '@/components/neural/ModelInstall.vue'
 
 const { t } = useI18n()
-const { settings, installed, supported, description, installing, setEnabled } = useWordAlignmentToggle()
+const { settings, installed, hasLeftovers, supported, description, installing, setEnabled } = useWordAlignmentToggle()
 </script>
 
 <template>
@@ -15,8 +15,8 @@ const { settings, installed, supported, description, installing, setEnabled } = 
     <div class="setting-info">
       <div class="setting-title">{{ t('word_alignment.title') }}</div>
       <div class="setting-desc">{{ supported ? description : t('neural_model.unavailable') }}</div>
-      <!-- 关着的时候也能删掉模型、从文件导入 -->
-      <ExpandReveal :show="supported && (installed || installing)">
+      <!-- 关着的时候也能删掉模型和没下完的部分 -->
+      <ExpandReveal :show="supported && (installed || installing || hasLeftovers)">
         <ModelInstall class="word-alignment-model" model-package="lyricAlignment"
           :after-remove="() => { settings.lyricWordAlignmentEnabled = false }" />
       </ExpandReveal>

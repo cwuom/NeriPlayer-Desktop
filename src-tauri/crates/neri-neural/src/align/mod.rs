@@ -9,7 +9,7 @@ mod plan;
 mod store;
 mod text;
 
-pub use engine::{listen, AlignError, AlignFiles, HeardSong, SongAudio};
+pub use engine::{listen, AlignError, AlignFiles, HeardSong, ReadableLyrics, SongAudio};
 pub use store::{AlignmentStore, RecalibratedLyrics, StoredAlignment};
 
 use serde::{Deserialize, Serialize};
@@ -134,6 +134,13 @@ impl Alignment {
                 })
         })
     }
+}
+
+/// 两份音频的长度像不像同一段录音，单位毫秒；0 表示不知道，不能据此排除
+pub fn same_length(left_ms: u64, right_ms: u64) -> bool {
+    /// 编码器各自补的静音、按整秒记的时长都在这以内，另一个版本多半不止
+    const TOLERANCE_MS: u64 = 2_000;
+    left_ms == 0 || right_ms == 0 || left_ms.abs_diff(right_ms) <= TOLERANCE_MS
 }
 
 /// 同样的文字和行时间得到同样的值

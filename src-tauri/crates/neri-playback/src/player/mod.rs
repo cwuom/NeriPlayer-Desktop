@@ -73,6 +73,8 @@ const REMOTE_PREPARE_TIMEOUT: Duration = Duration::from_secs(12);
 const REMOTE_SEEK_TIMEOUT: Duration = Duration::from_secs(45);
 // 取消之后留给音频线程回包的时间
 const CANCEL_REPLY_GRACE: Duration = Duration::from_millis(500);
+/// 增长缓冲没有路径，`current_path` 记成这个
+const GROWING_PATH: &str = "__growing__";
 const LOCAL_PREBUFFER: Duration = Duration::from_millis(80);
 const GROWING_PREBUFFER: Duration = Duration::from_millis(800);
 const REMOTE_PREBUFFER: Duration = Duration::from_millis(400);

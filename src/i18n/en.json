@@ -2675,6 +2675,7 @@
     "import": "Import from files",
     "import_title": "Choose model files",
     "delete": "Delete model",
+    "delete_partial": "Delete partial download",
     "connecting": "Connecting to GitHub",
     "downloading": "Downloading model {done} / {total}",
     "importing": "Checking and importing the selected files",

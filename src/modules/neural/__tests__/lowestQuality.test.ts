@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrackInfo } from '@/types/track'
-import { lowestQualityUrls } from '../lowestQuality'
+import { lowestQualityUrls, recordingId } from '../lowestQuality'
 import { playbackUrlResolver, type PlaybackSourceSettings } from '@/modules/playback/playbackSource'
 
 const invoke = vi.hoisted(() => vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>())
@@ -53,5 +53,50 @@ describe('lowest quality addresses', () => {
     const playing = { source: 'bilibili' as const, biliVideo: { bvid: 'BV1xx411c7mD', cid: 42 } }
     expect(await lowestQualityUrls(song('netease:1'), playing, settings)).toEqual(['https://upos.bilivideo.com/low.m4s'])
     expect(invoke).toHaveBeenCalledWith('get_bili_audio_url', expect.objectContaining({ bvid: 'BV1xx411c7mD', cid: 42, quality: 'low' }))
+  })
+
+  it('leaves out candidates of a higher quality', async () => {
+    const stream = (url: string, bandwidth: number, codecs = 'mp4a.40.2') => ({ url: `https://upos.bilivideo.com/${url}`, bandwidth, codecs })
+    invoke.mockResolvedValue({
+      ...stream('low', 67_000), quality_key: 'low',
+      candidates: [stream('low', 67_000), stream('low-backup', 67_000), stream('high', 192_000), stream('hires', 1_411_000, 'flac')],
+    })
+    const playing = { source: 'bilibili' as const, biliVideo: { bvid: 'BV1xx411c7mD', cid: 42 } }
+    expect(await lowestQualityUrls(song('bilibili:BV1xx411c7mD:42'), playing, settings))
+      .toEqual(['https://upos.bilivideo.com/low', 'https://upos.bilivideo.com/low-backup'])
+  })
+
+  it('tells a song without a low quality from one that could not be looked up', async () => {
+    const lookUp = () => lowestQualityUrls(song('netease:1'), { source: 'netease' }, settings)
+    invoke.mockResolvedValue({ url: null, bitrate: 0, format: '', unavailable_reason: 'no_permission' })
+    expect(await lookUp()).toEqual([])
+    invoke.mockResolvedValue({ url: null, bitrate: 0, format: '', unavailable_reason: 'requires_login' })
+    expect(await lookUp()).toEqual([])
+    invoke.mockRejectedValue(new Error('network error'))
+    expect(await lowestQualityUrls(song('netease:1'), { source: 'netease' }, settings, { isWanted: () => false })).toBeNull()
+  })
+
+  it('resolves again when the addresses it gave did not work', async () => {
+    invoke.mockResolvedValue(netease)
+    const lookUp = (refresh: boolean) => lowestQualityUrls(song('netease:1'), { source: 'netease' }, settings, { refresh })
+    await lookUp(false)
+    await lookUp(false)
+    expect(invoke).toHaveBeenCalledTimes(1)
+    await lookUp(true)
+    expect(invoke).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('recording identity', () => {
+  it('names the recording that plays, not the song asked for', () => {
+    const biliVideo = { bvid: 'BV1xx411c7mD', cid: 42 }
+    expect(recordingId(song('netease:1'), { source: 'netease' })).toBe('netease:1')
+    expect(recordingId(song('1', { source: 'netease' }), { source: 'netease' })).toBe('netease:1')
+    expect(recordingId(song('netease:1'), { source: 'bilibili', biliVideo })).toBe('bilibili:BV1xx411c7mD:42')
+    expect(recordingId(song('bilibili:BV1xx411c7mD'), { source: 'bilibili', biliVideo })).toBe('bilibili:BV1xx411c7mD:42')
+    // 多个分 P 的视频，不知道放的是哪一个
+    expect(recordingId(song('bilibili:BV1xx411c7mD'), { source: 'bilibili' })).toBeNull()
+    expect(recordingId(song('netease:1'), { source: 'local' })).toBeNull()
+    expect(recordingId(song('netease:1'), {})).toBeNull()
   })
 })

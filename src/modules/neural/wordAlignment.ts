@@ -6,8 +6,8 @@ export type AlignOutcome =
   | { status: 'aligned', lines: LyricLine[], trustedLines: number, totalLines: number }
   | { status: 'nativeTimes' | 'noMatch' | 'unsupportedLyrics' | 'audioFailed' | 'notInstalled' | 'modelFailed' | 'stopped' }
 
-/** `waitingForCache` 是电脑在省流，不要给低音质地址 */
-export type AlignProgress = { stage: 'waitingForAudio' | 'waitingForCache' } | { stage: 'listening', progress: number }
+/** `needsCopy` 时要答复一次低音质地址；`metered` 是电脑在省流，和 `waitingForCache` 一样只等播放的那份 */
+export type AlignProgress = { stage: 'needsCopy' | 'waitingForCache' | 'metered' } | { stage: 'listening', progress: number }
 
 /** 这首歌对到哪一步；`idle` 是还没开始 */
 export type WordAlignmentState =
@@ -15,8 +15,17 @@ export type WordAlignmentState =
   | { kind: 'listening', progress: number }
   | { kind: 'aligned', trustedLines: number, totalLines: number, recalibrated: boolean }
 
+/** 用来认出以前的结果 */
+export interface SongIdentity {
+  /** 哪份录音，与音质无关；认不出时为空，后端按缓存的文件认 */
+  recording: string | null
+  /** 默认偏移来自哪个歌词来源；各个来源的时间不一样，结果分开存 */
+  offsetSource: string | null
+}
+
 export interface AlignRequest {
   lines: LyricLine[]
+  song: SongIdentity
   /** 这首歌的播放代际，后端据此认出中途换歌 */
   generation: number
   /** 有效歌词偏移，大于零表示歌词提前 */
@@ -45,8 +54,8 @@ export function alignLyrics(request: AlignRequest, onProgress: (progress: AlignP
   })
 }
 
-/** 歌还没缓存完时，另给同一份录音的低音质地址，按顺序试 */
-export function offerAlignmentAudio(generation: number, urls: string[]) {
+/** 同一份录音的低音质地址，按顺序试。空的表示这首歌没有，null 表示这次没查到 */
+export function offerAlignmentAudio(generation: number, urls: string[] | null) {
   return invoke<void>('offer_alignment_audio', { generation, urls })
 }
 
@@ -59,9 +68,9 @@ export function restoreLyricTimes(lines: LyricLine[]) {
   return invoke<void>('restore_lyric_times', { lines: backendLines(lines) })
 }
 
-/** 显示原来的歌词时调过偏移，丢掉按旧偏移存下的结果 */
-export function forgetLyricAlignment(lines: LyricLine[], generation: number) {
-  return invoke<void>('forget_lyric_alignment', { lines: backendLines(lines), generation })
+/** 显示原来的歌词时调过偏移，停下正在算的，并丢掉按旧偏移存下的结果 */
+export function forgetLyricAlignment(lines: LyricLine[], song: SongIdentity, generation: number) {
+  return invoke<void>('forget_lyric_alignment', { lines: backendLines(lines), song, generation })
 }
 
 export interface StatusText {

@@ -7,6 +7,7 @@ use crate::native::{PronunciationTable, SongSession, MEL_WINDOW_LEN, SCORE_FRAME
 use crate::runtime::Model;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// 模型每一刻输出的读音符号数（包括空白），后面还有一个数说的是有没有人在唱
 const SYMBOLS: usize = 127;
@@ -64,21 +65,32 @@ impl AlignFiles {
     }
 }
 
+/// 读得出来的歌词。先确认这一步，读不出来就不必去找音频
+#[derive(Clone)]
+pub struct ReadableLyrics(Arc<Plan>);
+
+impl ReadableLyrics {
+    pub fn new(files: &AlignFiles, lines: &[LyricLine]) -> Result<Self, AlignError> {
+        Plan::new(lines, &files.pronunciation()?)
+            .map(|plan| Self(Arc::new(plan)))
+            .ok_or(AlignError::UnsupportedLyrics)
+    }
+}
+
 /// 听完的一首歌，只剩下每一刻在唱什么音
 pub struct HeardSong {
     session: SongSession,
-    plan: Plan,
+    lyrics: ReadableLyrics,
 }
 
-/// 先确认歌词读得出来，再听歌；随时可以取消。`progress` 收到 0 到 1 的进度
+/// 听一遍歌；随时可以取消。`progress` 收到 0 到 1 的进度
 pub fn listen(
     files: &AlignFiles,
-    lines: &[LyricLine],
+    lyrics: ReadableLyrics,
     audio: &mut dyn SongAudio,
     cancelled: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<HeardSong, AlignError> {
-    let plan = Plan::new(lines, &files.pronunciation()?).ok_or(AlignError::UnsupportedLyrics)?;
     let mut session = SongSession::new(audio.sample_rate()).ok_or(AlignError::Audio)?;
     let stopped = || cancelled.load(Ordering::Acquire);
     let limit = MAX_SECONDS * audio.sample_rate() as usize;
@@ -119,7 +131,7 @@ pub fn listen(
             progress(DECODING_SHARE + (1.0 - DECODING_SHARE) * done / total);
         }
     }
-    Ok(HeardSong { session, plan })
+    Ok(HeardSong { session, lyrics })
 }
 
 fn open_model(path: &Path) -> Result<Model, AlignError> {
@@ -162,8 +174,9 @@ impl HeardSong {
             let timing = self.session.align(&plan.lyrics())?;
             Some((plan.to_alignment(&timing), likelihood(&timing.confidence)))
         };
-        let mandarin = read(&self.plan);
-        let cantonese = self.plan.cantonese.as_deref().and_then(read);
+        let plan = &self.lyrics.0;
+        let mandarin = read(plan);
+        let cantonese = plan.cantonese.as_deref().and_then(read);
         likelier(mandarin, cantonese)
     }
 }

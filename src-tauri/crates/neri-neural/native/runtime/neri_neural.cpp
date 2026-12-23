@@ -109,7 +109,7 @@ std::string load(NeriNeuralModel& model, const char* path, uint32_t threads) {
         if (model.pool == nullptr) return "cannot start the inference threads";
     }
 
-    auto program = Program::load(&model.file);
+    auto program = Program::load(&model.file, Program::Verification::InternalConsistency);
     if (!program.ok()) return "not a usable model file, error " + std::to_string(static_cast<int>(program.error()));
     model.program = std::make_unique<Program>(std::move(*program));
 

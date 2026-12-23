@@ -362,6 +362,16 @@ fn hash_file(path: &Path) -> io::Result<String> {
     Ok(hex::encode(digest.finalize()))
 }
 
+/// 这些文件现在占多少空间，没下完的部分也算
+pub fn stored_bytes(files: &[ModelFile], directory: &Path) -> u64 {
+    files
+        .iter()
+        .flat_map(|file| [file.path_in(directory), partial_path(file, directory)])
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
 /// 连同没下完的部分一起删掉
 pub fn remove(files: &[ModelFile], directory: &Path) -> io::Result<()> {
     for file in files {

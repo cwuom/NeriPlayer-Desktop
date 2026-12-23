@@ -73,6 +73,7 @@ impl Separator {
         stereo: &mut [f32],
         valid_frames: usize,
     ) -> Result<(), String> {
+        silence_invalid(stereo);
         let gain = loudness_gain(&stereo[..valid_frames * 2]) * self.spectrum_scale;
         self.codec.analyze(stereo, gain, self.model.input());
         let vocals = self.model.run()?;
@@ -82,6 +83,13 @@ impl Separator {
         } else {
             Err("the model produced invalid samples".into())
         }
+    }
+}
+
+/// 解码器给出的浮点声音里偶尔有坏的样本，一个就会毁掉整个窗口
+fn silence_invalid(samples: &mut [f32]) {
+    for sample in samples.iter_mut().filter(|sample| !sample.is_finite()) {
+        *sample = 0.0;
     }
 }
 
@@ -116,6 +124,14 @@ mod tests {
                 assert_eq!(codec.spectrum_len(), (4 * spec.bins * spec.frames) as usize);
             }
         }
+    }
+
+    #[test]
+    fn a_broken_sample_does_not_ruin_the_window() {
+        let mut samples = [0.1, f32::NAN, f32::INFINITY, -0.1];
+        silence_invalid(&mut samples);
+        assert_eq!(samples, [0.1, 0.0, 0.0, -0.1]);
+        assert!(loudness_gain(&samples).is_finite());
     }
 
     #[test]

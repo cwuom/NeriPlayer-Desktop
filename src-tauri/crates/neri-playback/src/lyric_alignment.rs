@@ -5,7 +5,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::thread;
 
-use neri_neural::align::{listen, AlignError, AlignFiles, Alignment, LyricLine, SongAudio};
+use neri_neural::align::{
+    listen, same_length, AlignError, AlignFiles, Alignment, ReadableLyrics, SongAudio,
+};
 
 use crate::decoder::AudioDecoder;
 
@@ -13,15 +15,19 @@ struct DecodedSong {
     decoder: Box<dyn AudioDecoder>,
     channels: usize,
     rate: u32,
+    frames: u64,
+    expected_ms: u64,
 }
 
 impl DecodedSong {
-    fn open(path: &Path) -> Result<Self, String> {
+    fn open(path: &Path, expected_ms: u64) -> Result<Self, String> {
         let decoder = crate::player::open_file_decoder(path)?;
         Ok(Self {
             channels: usize::from(decoder.channels()).max(1),
             rate: decoder.sample_rate(),
             decoder,
+            frames: 0,
+            expected_ms,
         })
     }
 }
@@ -47,17 +53,27 @@ impl SongAudio for DecodedSong {
             *sample = (left + right) * 0.5;
             count += 1;
         }
+        self.frames += count as u64;
+        let heard_ms = self.frames * 1_000 / u64::from(self.rate.max(1));
+        if count == 0 && !same_length(heard_ms, self.expected_ms) {
+            return Err(format!(
+                "{heard_ms} ms long instead of {} ms",
+                self.expected_ms
+            ));
+        }
         Ok(count)
     }
 }
 
 /// 在独立线程上听完一个本地文件并与歌词对齐，结束后把结果交给 `done`；对不上时是 `Ok(None)`。
 ///
+/// `expected_ms` 不为 0 时，长度对不上的文件按读不了处理：那不是同一段录音，或者没有下完。
 /// 删除或改写文件前会先停下它，与响度扫描相同；线程起不来时返回错误，`done` 不会被调用
 pub fn spawn_file_alignment(
     path: &Path,
+    expected_ms: u64,
     files: AlignFiles,
-    lines: Vec<LyricLine>,
+    lyrics: ReadableLyrics,
     cancel: Arc<AtomicBool>,
     mut progress: impl FnMut(f32) + Send + 'static,
     done: impl FnOnce(Result<Option<Alignment>, AlignError>) + Send + 'static,
@@ -70,25 +86,26 @@ pub fn spawn_file_alignment(
             neri_neural::priority::lower_current_thread();
             // 整首只要一两秒的计算，放到能效核心上要慢两三倍，也省不了多少电
             neri_neural::priority::prefer_efficiency(false);
-            done(align_file(&source, &files, &lines, &stop, &mut progress));
+            let song = DecodedSong::open(&source, expected_ms);
+            done(align_song(song, &files, lyrics, &stop, &mut progress));
         })
         .map_err(|error| error.to_string())?;
     crate::player::register_file_scan(&path.to_string_lossy(), cancel, handle);
     Ok(())
 }
 
-fn align_file(
-    path: &Path,
+fn align_song(
+    song: Result<DecodedSong, String>,
     files: &AlignFiles,
-    lines: &[LyricLine],
+    lyrics: ReadableLyrics,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Option<Alignment>, AlignError> {
-    let mut song = DecodedSong::open(path).map_err(|error| {
+    let mut song = song.map_err(|error| {
         log::warn!(target: "lyric-align", "song could not be opened: {error}");
         AlignError::Audio
     })?;
-    let heard = listen(files, lines, &mut song, cancel, progress)?;
+    let heard = listen(files, lyrics, &mut song, cancel, progress)?;
     Ok(heard.align().filter(Alignment::usable))
 }
 
@@ -125,7 +142,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("song.wav");
         wav(&path, 2, &[[8_192, 0]; 4_000]);
-        let mut song = DecodedSong::open(&path).unwrap();
+        let mut song = DecodedSong::open(&path, 500).unwrap();
         assert_eq!(song.sample_rate(), 8_000);
         assert_eq!(song.expected_frames(), 4_000);
         let mut mono = vec![0.0; 3_000];
@@ -137,6 +154,22 @@ mod tests {
 
     #[test]
     fn an_unreadable_song_is_reported() {
-        assert!(DecodedSong::open(Path::new("/nowhere/song.flac")).is_err());
+        assert!(DecodedSong::open(Path::new("/nowhere/song.flac"), 0).is_err());
+    }
+
+    #[test]
+    fn a_file_of_another_length_is_another_recording() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("song.wav");
+        wav(&path, 1, &[[0, 0]; 4_000]);
+        let read_to_end = |expected_ms| {
+            let mut song = DecodedSong::open(&path, expected_ms).unwrap();
+            let mut mono = vec![0.0; 3_000];
+            while song.read(&mut mono)? > 0 {}
+            Ok::<_, String>(())
+        };
+        assert!(read_to_end(0).is_ok());
+        assert!(read_to_end(2_400).is_ok());
+        assert!(read_to_end(2_600).is_err());
     }
 }

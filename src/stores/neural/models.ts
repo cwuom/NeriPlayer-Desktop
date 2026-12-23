@@ -45,6 +45,12 @@ export const useNeuralModelsStore = defineStore('neuralModels', () => {
     return modelOf(modelPackage)?.installed ?? false
   }
 
+  /** 上次没下完，留着接着下的部分还占着空间 */
+  function hasLeftovers(modelPackage: ModelPackage): boolean {
+    const model = modelOf(modelPackage)
+    return !!model && !model.installed && model.storedBytes > 0
+  }
+
   function isBusy(modelPackage: ModelPackage): boolean {
     const { phase } = installOf(modelPackage)
     return phase === 'downloading' || phase === 'importing'
@@ -116,6 +122,7 @@ export const useNeuralModelsStore = defineStore('neuralModels', () => {
   async function remove(modelPackage: ModelPackage): Promise<boolean> {
     try {
       await removeNeuralModel(modelPackage)
+      setInstall(modelPackage, IDLE)
     } catch (error) {
       log.warn('model not removed:', summarizeLogError(error))
       setInstall(modelPackage, { phase: 'failed', reason: 'storage' })
@@ -126,5 +133,5 @@ export const useNeuralModelsStore = defineStore('neuralModels', () => {
 
   void refresh()
 
-  return { support, installOf, modelOf, isInstalled, isBusy, refresh, install, cancel, importFrom, remove }
+  return { support, installOf, modelOf, isInstalled, hasLeftovers, isBusy, refresh, install, cancel, importFrom, remove }
 })

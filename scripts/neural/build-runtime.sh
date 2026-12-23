@@ -44,10 +44,16 @@ cmake_flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release)
 case "$target" in
   linux-x86_64)
     library=libneri_neural.so
+    if [[ "$(uname -m)" != x86_64 ]]; then
+      echo "linux-x86_64 has to be built on an x86_64 machine" >&2
+      exit 2
+    fi
     ;;
   windows-x86_64)
     library=neri_neural.dll
     cross_prefix="${CROSS_PREFIX:-x86_64-w64-mingw32-}"
+    toolchain="$(cd "$(dirname "$(command -v "${cross_prefix}clang")")/.." && pwd)"
+    mingw_licenses="$toolchain/x86_64-w64-mingw32/share/mingw32"
     cmake_flags+=(
       -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64
       -DCMAKE_C_COMPILER="${cross_prefix}clang" -DCMAKE_CXX_COMPILER="${cross_prefix}clang++"
@@ -140,6 +146,13 @@ licenses=(
 # 只有 Arm 上才会用到，由 XNNPACK 的 CMake 按固定校验值下载
 if [[ -d "$build/kleidiai-source" ]]; then
   licenses+=("KleidiAI|$build/kleidiai-source/LICENSES/Apache-2.0.txt")
+fi
+# 静态链接的工具链运行库
+if [[ "$target" == windows-* ]]; then
+  licenses+=(
+    "MinGW-w64 runtime|$mingw_licenses/COPYING.MinGW-w64-runtime.txt"
+    "winpthreads|$mingw_licenses/COPYING.winpthreads.txt"
+  )
 fi
 {
   echo "neri_neural links the following components statically."

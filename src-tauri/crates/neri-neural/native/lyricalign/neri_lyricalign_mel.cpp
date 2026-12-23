@@ -29,6 +29,11 @@ double melOf(double hz) {
     return 2595.0 * std::log10(1.0 + hz / 700.0);
 }
 
+/** 解码器给出的浮点声音里偶尔有坏的样本，一个就会毁掉整首的响度 */
+void silenceInvalid(std::vector<float>& samples) {
+    std::replace_if(samples.begin(), samples.end(), [](float sample) { return !std::isfinite(sample); }, 0.0f);
+}
+
 uint16_t packPower(float power) {
     const float steps = (std::log(power) - kLowestLogPower) / kLogPowerStep + 0.5f;
     return static_cast<uint16_t>(std::clamp(steps, 0.0f, 65535.0f));
@@ -65,8 +70,7 @@ MelRecorder::MelRecorder(int sourceRate)
 void MelRecorder::push(const float* mono, int count) {
     resampled_.clear();
     resampler_.push(mono, count, resampled_);
-    // 解码器给出的浮点声音里偶尔有坏的样本，一个就会毁掉整首的响度
-    std::replace_if(resampled_.begin(), resampled_.end(), [](float sample) { return !std::isfinite(sample); }, 0.0f);
+    silenceInvalid(resampled_);
     samples_ += static_cast<int64_t>(resampled_.size());
     absorb(resampled_.data(), resampled_.size());
 }
@@ -74,6 +78,7 @@ void MelRecorder::push(const float* mono, int count) {
 void MelRecorder::finish() {
     resampled_.clear();
     resampler_.flush(resampled_);
+    silenceInvalid(resampled_);
     samples_ += static_cast<int64_t>(resampled_.size());
     // 再补一段静音，让最后几帧也凑满一个窗
     resampled_.resize(resampled_.size() + kWindow + kHop, 0.0f);
