@@ -49,8 +49,9 @@ impl ModelFile {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VocalTier {
-    #[default]
     Standard,
+    /// 电脑的性能一般够用，默认用分离得最干净的
+    #[default]
     Ultra,
 }
 

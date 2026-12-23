@@ -15,7 +15,7 @@ const STEPS = 20
 
 const installed = new Set<ModelPackage>()
 const cancelled = new Set<ModelPackage>()
-let karaoke = { enabled: false, tier: 'standard' as VocalTier, mode: 'auto' as KaraokeMode, since: 0 }
+let karaoke = { enabled: false, tier: 'ultra' as VocalTier, mode: 'auto' as KaraokeMode, since: 0 }
 let alignment = 0
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

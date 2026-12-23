@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PerformanceMode {
-    /// 从最省的一档起步，实测跟不上再加线程，必要时换较轻的模型
+    /// 按实测速度增减线程，够快就尽量少占，必要时换较轻的模型
     #[default]
     Auto,
     Efficient,
@@ -57,15 +57,20 @@ pub(super) enum Verdict {
 }
 
 impl Tuner {
-    pub(super) fn new(mode: PerformanceMode, cores: usize) -> Self {
-        Self {
+    /// `heavy`：模型很重，单线程多半赶不上播放。先用足线程，有富余再退，免得开头一直放原唱
+    pub(super) fn new(mode: PerformanceMode, cores: usize, heavy: bool) -> Self {
+        let mut tuner = Self {
             mode,
             // 至少留一个核心给解码、界面和音频输出
             max_threads: cores.saturating_sub(1).clamp(1, MAX_THREADS),
             level: 0,
             slow: 0,
             relaxed: 0,
+        };
+        if heavy {
+            tuner.level = tuner.levels().len() - 1;
         }
+        tuner
     }
 
     fn levels(&self) -> Vec<Tuning> {
@@ -153,7 +158,7 @@ mod tests {
 
     #[test]
     fn auto_starts_with_one_thread_and_adds_them_when_slow() {
-        let mut tuner = Tuner::new(PerformanceMode::Auto, 8);
+        let mut tuner = Tuner::new(PerformanceMode::Auto, 8, false);
         assert_eq!(tuner.tuning().threads, 1);
         assert_eq!(tuner.observe(1.2), Verdict::Keep, "偶尔慢一次不算");
         assert_eq!(tuner.observe(1.2), Verdict::Changed);
@@ -167,8 +172,31 @@ mod tests {
     }
 
     #[test]
+    fn a_heavy_model_starts_with_every_thread_and_gives_them_back() {
+        let mut tuner = Tuner::new(PerformanceMode::Auto, 8, true);
+        assert_eq!(tuner.tuning().threads, 4);
+        // 折算到一个线程还有 4 倍，一路退到底
+        for (speed, threads) in [(16.0, 2), (8.0, 1)] {
+            for _ in 1..RELAXED_WINDOWS {
+                assert_eq!(tuner.observe(speed), Verdict::Keep);
+            }
+            assert_eq!(tuner.observe(speed), Verdict::Changed);
+            assert_eq!(tuner.tuning().threads, threads);
+        }
+        let mut tuner = Tuner::new(PerformanceMode::Auto, 8, true);
+        tuner.observe(1.0);
+        assert_eq!(tuner.observe(1.0), Verdict::TooSlow, "已经用足了线程");
+        assert_eq!(
+            Tuner::new(PerformanceMode::Efficient, 8, true)
+                .tuning()
+                .threads,
+            1
+        );
+    }
+
+    #[test]
     fn auto_gives_threads_back_only_with_enough_margin() {
-        let mut tuner = Tuner::new(PerformanceMode::Auto, 8);
+        let mut tuner = Tuner::new(PerformanceMode::Auto, 8, false);
         tuner.observe(1.0);
         tuner.observe(1.0);
         for _ in 0..RELAXED_WINDOWS * 2 {
@@ -183,19 +211,24 @@ mod tests {
 
     #[test]
     fn small_machines_never_use_every_core() {
-        let mut tuner = Tuner::new(PerformanceMode::Auto, 2);
+        let mut tuner = Tuner::new(PerformanceMode::Auto, 2, false);
         assert_eq!(tuner.tuning().threads, 1);
         tuner.observe(1.0);
         assert_eq!(tuner.observe(1.0), Verdict::Changed, "还能减少重叠");
         assert_eq!(tuner.tuning().threads, 1);
         tuner.observe(1.0);
         assert_eq!(tuner.observe(1.0), Verdict::TooSlow);
-        assert_eq!(Tuner::new(PerformanceMode::Quality, 1).tuning().threads, 1);
+        assert_eq!(
+            Tuner::new(PerformanceMode::Quality, 1, false)
+                .tuning()
+                .threads,
+            1
+        );
     }
 
     #[test]
     fn chosen_modes_stay_as_they_are() {
-        let mut tuner = Tuner::new(PerformanceMode::Efficient, 8);
+        let mut tuner = Tuner::new(PerformanceMode::Efficient, 8, false);
         let before = tuner.tuning();
         assert!(before.background);
         for _ in 0..10 {

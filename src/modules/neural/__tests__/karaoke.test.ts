@@ -9,12 +9,12 @@ const status = (change: Partial<KaraokeStatus>): KaraokeStatus => ({
 
 describe('karaoke settings', () => {
   it('starts with the vocals muted and falls back field by field', () => {
-    const initial = { vocalLevel: 0, accompanimentLevel: 1, tier: 'standard', mode: 'auto' }
+    const initial = { vocalLevel: 0, accompanimentLevel: 1, tier: 'ultra', mode: 'auto' }
     for (const value of [null, undefined, 'x', []]) expect(normalizeKaraokeSettings(value)).toEqual(initial)
     expect(normalizeKaraokeSettings({ vocalLevel: 9, accompanimentLevel: -1, tier: 'huge', mode: 'quality' }))
-      .toEqual({ vocalLevel: 1.5, accompanimentLevel: 0, tier: 'standard', mode: 'quality' })
-    expect(normalizeKaraokeSettings({ vocalLevel: NaN, accompanimentLevel: '1', tier: 'ultra', mode: 1 }))
-      .toEqual({ ...initial, tier: 'ultra' })
+      .toEqual({ vocalLevel: 1.5, accompanimentLevel: 0, tier: 'ultra', mode: 'quality' })
+    expect(normalizeKaraokeSettings({ vocalLevel: NaN, accompanimentLevel: '1', tier: 'standard', mode: 1 }))
+      .toEqual({ ...initial, tier: 'standard' })
   })
 
   it('keeps levels on the slider grid so presets can be recognised', () => {
@@ -41,6 +41,7 @@ describe('karaoke status line', () => {
   it('explains why the original is playing', () => {
     expect(karaokeStatusKey(true, mix, status({ phase: 'preparing' }))).toBe('karaoke.status_preparing')
     expect(karaokeStatusKey(true, mix, status({ phase: 'catchingUp' }))).toBe('karaoke.status_catching_up')
+    expect(karaokeStatusKey(true, mix, status({ phase: 'catchingUp', tier: 'ultra' }))).toBe('karaoke.status_try_standard')
     expect(karaokeStatusKey(true, mix, status({ phase: 'blocked', blocked: 'notInstalled' }))).toBe('karaoke.blocked_not_installed')
     expect(karaokeStatusKey(true, mix, status({ phase: 'blocked', blocked: 'format' }))).toBe('karaoke.blocked_format')
     expect(karaokeStatusKey(true, mix, status({ phase: 'blocked', blocked: 'loadFailed' }))).toBe('karaoke.blocked_load_failed')

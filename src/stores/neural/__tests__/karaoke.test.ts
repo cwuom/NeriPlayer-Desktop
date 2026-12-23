@@ -54,7 +54,7 @@ describe('karaoke store', () => {
     const order = mocks.invoke.mock.calls.map(([name]) => name).filter(name => /levels|configure/.test(name))
     expect(order).toEqual(['set_karaoke_levels', 'configure_karaoke'])
     expect(calls('set_karaoke_levels')).toEqual([{ vocals: 0.3, accompaniment: 1 }])
-    expect(calls('configure_karaoke')).toEqual([{ options: { enabled: true, tier: 'standard', mode: 'auto' } }])
+    expect(calls('configure_karaoke')).toEqual([{ options: { enabled: true, tier: 'ultra', mode: 'auto' } }])
     expect(store.status?.phase).toBe('preparing')
   })
 

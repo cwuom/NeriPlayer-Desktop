@@ -210,7 +210,7 @@ impl Engine {
         Self {
             karaoke,
             cores,
-            tuner: Tuner::new(super::PerformanceMode::Auto, cores),
+            tuner: Tuner::new(super::PerformanceMode::Auto, cores, false),
             revision: None,
             lighter: false,
             loaded: None,
@@ -281,7 +281,10 @@ impl Engine {
         if self.revision != Some(setup.revision) {
             self.revision = Some(setup.revision);
             self.lighter = false;
-            self.tuner = Tuner::new(setup.mode, self.cores);
+            let heavy = setup
+                .model(false)
+                .is_some_and(|(model, _)| model.tier == VocalTier::Ultra);
+            self.tuner = Tuner::new(setup.mode, self.cores, heavy);
         }
         self.lanes.retain(|lane| lane.stream.strong_count() > 0);
         let (model, path) = setup.model(self.lighter)?;
@@ -451,7 +454,7 @@ impl Engine {
             Verdict::TooSlow if job.can_go_lighter => {
                 log::info!(target: "karaoke", "separation runs at {speed:.1}x, using a lighter model");
                 self.lighter = true;
-                self.tuner = Tuner::new(super::PerformanceMode::Auto, self.cores);
+                self.tuner = Tuner::new(super::PerformanceMode::Auto, self.cores, false);
             }
             Verdict::TooSlow => {}
         }

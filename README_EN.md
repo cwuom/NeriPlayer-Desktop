@@ -233,9 +233,9 @@ A plain `pnpm tauri build` does not automatically download or bundle FFmpeg shar
   local/embedded lyrics, and per-source/per-track offsets.
   Manually match lyrics from NetEase, QQ Music, Kugou, LRCLIB, and AMLL TTML.
   Applying lyrics from a different source in Now Playing restores that source's configured default offset.
-- **Karaoke**: opened from the Now Playing toolbar or the More menu, with 0–200% levels for vocals and accompaniment and
-  presets such as accompaniment only. Two models and four performance modes; when the computer cannot keep up, a lighter
-  model or the original sound takes over.
+- **Karaoke**: opened from the Now Playing toolbar or the More menu, with 0–150% levels for vocals and accompaniment and
+  presets such as accompaniment only. Two models (Ultra by default, or Standard) and four performance modes; when the
+  computer cannot keep up, a lighter model or the original sound takes over.
 - **Automatic word timing**: works for Chinese, English, Japanese, and other lyrics once the song is fully cached, runs in the
   background, and keeps results on this computer. Lyrics that already have word timing can be recalibrated or restored.
 - **Lyric copying and share poster**: right-click a lyric line, choose "Select lyrics" and tick any number of lines, then

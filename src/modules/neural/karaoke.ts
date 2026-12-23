@@ -8,6 +8,8 @@ export const KARAOKE_LEVEL_STEP = 0.01
 
 export const VOCAL_TIERS = ['standard', 'ultra'] as const
 export type VocalTier = typeof VOCAL_TIERS[number]
+/** 电脑的性能一般够用，默认用分离得最干净的 */
+const DEFAULT_TIER: VocalTier = 'ultra'
 
 export const KARAOKE_MODES = ['auto', 'efficient', 'balanced', 'quality'] as const
 export type KaraokeMode = typeof KARAOKE_MODES[number]
@@ -40,7 +42,7 @@ export function normalizeKaraokeSettings(value: unknown): KaraokeSettings {
   return {
     vocalLevel: level(source.vocalLevel, 0),
     accompanimentLevel: level(source.accompanimentLevel, KARAOKE_LEVEL_UNITY),
-    tier: VOCAL_TIERS.includes(source.tier as VocalTier) ? source.tier as VocalTier : 'standard',
+    tier: VOCAL_TIERS.includes(source.tier as VocalTier) ? source.tier as VocalTier : DEFAULT_TIER,
     mode: KARAOKE_MODES.includes(source.mode as KaraokeMode) ? source.mode as KaraokeMode : 'auto',
   }
 }
@@ -73,15 +75,18 @@ export interface KaraokeStatus {
   memoryMb: number | null
 }
 
+const BLOCKED_KEYS: Record<string, string> = {
+  notInstalled: 'karaoke.blocked_not_installed', format: 'karaoke.blocked_format',
+}
+
 /** 开关下面那行状态对应的文案键 */
 export function karaokeStatusKey(enabled: boolean, levels: KaraokeLevels, status: KaraokeStatus | null): string {
   if (!enabled) return 'karaoke.status_off'
   if (isOriginalMix(levels)) return 'karaoke.status_original'
   switch (status?.phase) {
-    case 'blocked': return `karaoke.blocked_${status.blocked === 'notInstalled'
-      ? 'not_installed' : status.blocked === 'format' ? 'format' : 'load_failed'}`
+    case 'blocked': return BLOCKED_KEYS[status.blocked ?? ''] ?? 'karaoke.blocked_load_failed'
     case 'preparing': return 'karaoke.status_preparing'
-    case 'catchingUp': return 'karaoke.status_catching_up'
+    case 'catchingUp': return status.tier === 'ultra' ? 'karaoke.status_try_standard' : 'karaoke.status_catching_up'
     default: return 'karaoke.status_mix'
   }
 }

@@ -18,7 +18,7 @@
 
 实时回调里不加锁、不分配内存。两个功能都没开时不加载运行库；卡拉 OK 空闲 45 秒或关闭 5 秒后释放模型。
 
-模型在应用内按需下载，也可以从文件导入，来自 [NeriPlayer](https://github.com/cwuom/NeriPlayer) 的 Release：`vocal-separation-v4`（`nvs-m-v1.pte` 标准、`nvs-p-v5.pte` 超清）和 `lyric-alignment-v3`（两个声学模型加一份发音表）。文件名、大小和 SHA-256 只在 `src/assets.rs` 里维护。
+模型在应用内按需下载，也可以从文件导入，来自 [NeriPlayer](https://github.com/cwuom/NeriPlayer) 的 Release：`vocal-separation-v4`（`nvs-m-v1.pte` 标准、`nvs-p-v5.pte` 极致，默认）和 `lyric-alignment-v3`（两个声学模型加一份发音表）。文件名、大小和 SHA-256 只在 `src/assets.rs` 里维护。
 
 ### 构建运行库
 
@@ -59,7 +59,7 @@ The runtime is a trimmed ExecuTorch + XNNPACK that only contains the operators t
 
 The real-time callback takes no locks and allocates nothing. The runtime is not loaded while both features are off, and karaoke releases its model after 45 idle seconds or 5 seconds after being turned off.
 
-Models are downloaded on demand in the app, or imported from files. They come from the [NeriPlayer](https://github.com/cwuom/NeriPlayer) Releases `vocal-separation-v4` (`nvs-m-v1.pte` standard, `nvs-p-v5.pte` ultra) and `lyric-alignment-v3` (two acoustic models and a pronunciation table). File names, sizes and SHA-256 values are kept only in `src/assets.rs`.
+Models are downloaded on demand in the app, or imported from files. They come from the [NeriPlayer](https://github.com/cwuom/NeriPlayer) Releases `vocal-separation-v4` (`nvs-m-v1.pte` standard, `nvs-p-v5.pte` ultra, the default) and `lyric-alignment-v3` (two acoustic models and a pronunciation table). File names, sizes and SHA-256 values are kept only in `src/assets.rs`.
 
 ### Building the runtime
 
