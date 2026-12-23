@@ -55,10 +55,13 @@ export function interfaceState(log) {
 }
 
 const HAS_PROCESS_GROUPS = process.platform !== 'win32'
+/** 启动过、还没清理的应用 */
+const running = new Set()
 
 function launch(command, args, env) {
   const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: HAS_PROCESS_GROUPS })
   const state = { child, output: '', exit: null }
+  running.add(state)
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { state.output += data })
   child.on('error', (error) => { state.exit = `could not start: ${error.message}` })
   child.on('exit', (code, signal) => { state.exit ??= `exited with ${signal ?? code}`; state.code = code })
@@ -83,6 +86,17 @@ async function stop(app) {
   // 还有进程占着管道时，node 会一直等下去
   app.child.stdout.destroy()
   app.child.stderr.destroy()
+  running.delete(app)
+}
+
+/** 应用在自己的进程组里，收不到终端的 Ctrl-C，检查被中断时要替它转达 */
+function stopAppsWhenInterrupted() {
+  for (const [name, exitCode] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.once(name, () => {
+      for (const app of running) signal(app, 'SIGKILL')
+      process.exit(exitCode)
+    })
+  }
 }
 
 async function waitFor(condition, timeoutMs) {
@@ -127,13 +141,14 @@ export async function smokeTest(command, args, { env, dataDir, timings }) {
     else if (interfaceState(newLog()) !== 'ready') problems.push('the interface failed after it had loaded')
 
     const second = launch(command, args, env)
-    if (!await waitFor(() => second.exit, timings.second)) {
-      problems.push('a second launch kept running next to the first one')
-    } else if (second.code !== 0) problems.push(`a second launch ${second.exit} instead of handing over`)
+    const handedOver = await waitFor(() => second.exit, timings.second)
+    // 退出后马上清理，拖久了它的进程组号可能已经归别的程序
+    await stop(second)
+    if (!handedOver) problems.push('a second launch kept running next to the first one')
+    else if (second.code !== 0) problems.push(`a second launch ${second.exit} instead of handing over`)
     else if (!first.exit && !await waitFor(() => first.exit || newLog().includes(REOPENED_MESSAGE), timings.heard)) {
       problems.push('the running app never heard about the second launch')
     }
-    await stop(second)
     if (first.exit && !problems.length) problems.push(`the app ${first.exit} when it was opened again`)
     problems.push(...crashReports(logDir)
       .filter(path => !earlierCrashes.includes(path))
@@ -153,6 +168,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error('usage: CI=true node scripts/smoke/launch-app.mjs <executable> [arguments...]')
     process.exit(2)
   }
+  stopAppsWhenInterrupted()
   const home = mkdtempSync(join(tmpdir(), 'neri-smoke-'))
   const problems = await smokeTest(resolve(command), args, {
     ...isolatedEnvironment(process.platform, home),
