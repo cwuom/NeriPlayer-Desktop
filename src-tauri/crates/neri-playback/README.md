@@ -9,6 +9,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `player` | `PlayerEngine`：cpal 输出、控制循环、交叉淡化与无缝切换；渲染线程优先级（Windows MMCSS、Linux 实时调度） |
+| `player::device_changes` | 默认输出设备的变化：macOS CoreAudio 与 Windows `IMMNotificationClient` 由系统通知，通知不可用时和 Linux 上退回定时查询 |
 | `remote` | 远程拉流：分段并发预取、磁盘缓存、seek 索引、`SymphoniaAudioDecoder` |
 | `hls` | HLS 播放列表与分片（含加密分片） |
 | `decoder` / `ffmpeg` | symphonia 解码，以及运行时加载 FFmpeg 的兜底解码 |
@@ -38,6 +39,7 @@ Playback engine. Depends on `neri-common`, `neri-model`, and `neri-platform` (st
 | Module | Responsibility |
 | --- | --- |
 | `player` | `PlayerEngine`: cpal output, control loop, crossfade and gapless transitions; render thread priority (Windows MMCSS, Linux realtime scheduling) |
+| `player::device_changes` | Default output device changes: notified by the system through CoreAudio on macOS and `IMMNotificationClient` on Windows; polled on Linux and whenever notifications are unavailable |
 | `remote` | Remote streaming: concurrent ranged prefetch, disk cache, seek index, `SymphoniaAudioDecoder` |
 | `hls` | HLS playlists and segments (including encrypted segments) |
 | `decoder` / `ffmpeg` | symphonia decoding and the runtime-loaded FFmpeg fallback |

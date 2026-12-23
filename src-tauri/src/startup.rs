@@ -80,7 +80,8 @@ pub fn single_instance_supported() -> bool {
 #[derive(Debug)]
 pub struct AlreadyRunning;
 
-/// 会话总线只认得同一条总线上的实例，总线不可用或另开的登录会话要靠数据目录的锁挡住。
+/// 会话总线只认得同一条总线上的实例，总线不可用或另开的登录会话要靠数据目录的锁挡住；
+/// macOS 上两个实例同时启动时，插件会先后删掉重建同一个套接字，两边都以为自己是唯一的。
 /// 注册在单实例插件之后：同一条总线上的已有实例由它唤到前台，轮不到这里退出
 pub fn instance_lock_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("instance-lock")
@@ -399,8 +400,35 @@ fn show_failure_dialog(message: String) {
     dialog.close();
 }
 
+/// 由系统的通知服务显示，不依赖本进程的窗口和事件循环，启动到哪一步出错都能弹
 #[cfg(target_os = "macos")]
-fn show_failure_dialog(_message: String) {}
+fn show_failure_dialog(message: String) {
+    use objc2_core_foundation::{kCFUserNotificationStopAlertLevel, CFString, CFUserNotification};
+
+    let (title, message) = (
+        CFString::from_static_str("NeriPlayer"),
+        CFString::from_str(&message),
+    );
+    // SAFETY: 字符串在调用期间有效；不关心用户按了哪个按钮，结果指针允许为空；没有超时，等用户关掉
+    let status = unsafe {
+        CFUserNotification::display_alert(
+            0.0,
+            kCFUserNotificationStopAlertLevel,
+            None,
+            None,
+            None,
+            Some(&title),
+            Some(&message),
+            None,
+            None,
+            None,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        log::warn!(target: "startup", "the failure dialog could not be shown: {status}");
+    }
+}
 
 #[cfg(test)]
 mod tests {

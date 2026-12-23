@@ -84,6 +84,8 @@ function openNotifications() {
   height: var(--titlebar-height, 48px);
   /* 超宽窗口里正文居中限宽，玻璃底仍铺满整行，搜索框和正文左缘对齐 */
   --topbar-inset: calc(var(--home-gutter) + 50cqi - 50%);
+  /* 旧版 WebKit 没有容器单位：按正文没有限宽处理 */
+  @supports not (width: 1cqi) { --topbar-inset: var(--home-gutter); }
   margin: calc(-1 * var(--titlebar-height, 48px)) calc(-1 * var(--topbar-inset)) 0;
   padding: 0 max(var(--topbar-inset), calc(var(--home-gutter) + var(--window-controls-width, 0px))) 0 var(--topbar-inset);
   /* 渐隐玻璃底由 global.scss 统一绘制 */

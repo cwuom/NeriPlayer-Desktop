@@ -69,7 +69,7 @@ thiserror = "2"
 parking_lot = "0.12"
 walkdir = "2"
 # 本地音乐文件夹监视：系统原生事件，无轮询
-notify = "6.1"
+notify = "8.2"
 urlencoding = "2"
 regex = "1"
 # 歌词匹配的文本规整：与 Android 一样先繁转简、再做 NFKC
@@ -126,6 +126,12 @@ zbus = "5"
 x11rb = "0.13"
 # WASAPI 独占输出；与 cpal 用的是同一版本，不会引入第二份 windows crate
 windows = { version = "0.54", features = ["Win32_Media_Audio", "Win32_Foundation", "Win32_Devices_Properties", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
+# 输出设备变化通知要实现 COM 接口，0.54 的 implement 宏得另外引入一套；0.62 与 webview2-com 用的是同一份
+windows-notifications = { package = "windows", version = "0.62", features = ["Win32_Media_Audio", "Win32_Foundation", "Win32_Devices_Properties", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+# 输出设备变化通知；与 cpal 0.16 用的是同一份
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+# 读主板标识、启动失败时的系统对话框；objc2-core-audio 依赖的就是它
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFString", "CFUserNotification", "CFDate", "CFURL"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSToolbar", "NSWindow", "NSView", "NSControl", "NSButton"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSNotification", "NSOperation", "NSString", "block2"] }
@@ -210,6 +216,7 @@ gtk.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 libc.workspace = true
+objc2-core-foundation.workspace = true
 # 换程序坞图标要用 NSApplication 与 NSImage
 objc2-app-kit = { workspace = true, features = ["NSApplication", "NSImage"] }
 objc2-foundation = { workspace = true, features = ["NSData"] }

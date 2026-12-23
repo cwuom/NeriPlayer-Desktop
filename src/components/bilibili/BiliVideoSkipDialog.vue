@@ -124,6 +124,10 @@ const canControlPlayback = computed(() => matchesPlayback.value && !player.isLoa
 const playbackPosition = computed(() => Math.max(0, Math.round(
   Number.isFinite(player.interpolatedPositionMs) ? player.interpolatedPositionMs : player.positionMs || 0,
 )))
+// 起止点和微调都取当前位置，打开时要逐帧更新，不能跟着迷你播放器睡
+watch(() => props.open, (open, _previous, onCleanup) => {
+  if (open) onCleanup(player.addPositionView(positionMs => positionMs))
+}, { immediate: true })
 
 function explicitTargetFor(track: TrackInfo): BiliVideoSkipTarget | null {
   return resolveBiliVideoSkipTarget(track)

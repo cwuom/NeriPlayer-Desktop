@@ -9,6 +9,7 @@ function createPlayer() {
   return reactive({
     currentTrack: track('a'), queue: [track('a'), track('b')], queueIndex: 0, durationMs: 100_000, interpolatedProgress: 0,
     volume: 0.5, repeatMode: 'off', isPlaying: true, isLoadingAudio: false, isLoadingAudioSlow: false, seekTo: vi.fn(),
+    addPositionView: vi.fn(() => () => {}),
   })
 }
 
@@ -19,7 +20,7 @@ vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({}) }
 vi.mock('@/stores/lan', () => ({ useLanStore: () => ({}) }))
 vi.mock('@/stores/likedSongs', () => ({ useLikedSongsStore: () => ({ isTrackLiked: () => false }) }))
 vi.mock('@/stores/toast', () => ({ useToastStore: () => ({}) }))
-vi.mock('@/composables/useProgressBarFill', () => ({ useProgressBarFill: () => {} }))
+vi.mock('@/composables/useProgressBarFill', () => ({ useProgressBarFill: () => ({ nextChangeMs: () => Infinity }) }))
 vi.mock('@/composables/useShuffleModeButton', async () => {
   const { ref } = await import('vue')
   return { useShuffleModeButton: () => ({ mode: ref('off'), label: ref(''), badge: ref(''), searching: ref(false), cycle() {} }) }

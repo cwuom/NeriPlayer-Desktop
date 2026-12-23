@@ -437,6 +437,8 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 </template>
 
 <style scoped lang="scss">
+@use '@/styles/equalizer-bars' as *;
+
 .queue-overlay {
   position: fixed;
   inset: 0;
@@ -620,31 +622,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
   color: var(--md-primary);
 }
 
-.equalizer-bars {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 2px;
-  width: 16px;
-  height: 16px;
-
-  .bar {
-    width: 3px;
-    border-radius: 1.5px;
-    background: var(--md-primary);
-    animation: eq-bounce 0.8s ease-in-out infinite alternate;
-
-    &:nth-child(1) { height: 30%; animation-delay: 0s; }
-    &:nth-child(2) { height: 60%; animation-delay: 0.2s; }
-    &:nth-child(3) { height: 45%; animation-delay: 0.4s; }
-  }
-}
-
-@keyframes eq-bounce {
-  0%   { height: 20%; }
-  50%  { height: 90%; }
-  100% { height: 30%; }
-}
+.equalizer-bars { @include equalizer-bars(16px); }
 
 .qi-cover {
   width: 38px;

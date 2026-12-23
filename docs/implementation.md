@@ -87,6 +87,8 @@ graph TD
 | `app_lifecycle.rs` | 运行期事件：关闭收进托盘、退出前落盘 Cookie、红绿灯复位 |
 | `commands/tray_cmd/host.rs` | Linux 桌面当前有没有托盘可用；没有时关闭窗口直接退出，不收进找不回来的托盘 |
 | `commands/tray_cmd/page_visibility.rs` | 主窗口页面的 WebView2 可见性：收进托盘、最小化时暂停渲染，显示窗口时恢复 |
+| `commands/tray_cmd/quit.rs` | 所有退出途径（托盘、⌘Q、macOS 注销关机、更新后重启）汇到一处：先落盘再退出，最多等 3 秒。Windows 注销关机时系统不等页面，只补写轻量模式记在原生端的进度 |
+| `commands/external_cmd.rs` | 用系统浏览器打开网页（只放行白名单里的 https 站点）、用文件管理器打开目录 |
 | `commands/` | 按业务划分的 `#[tauri::command]` 入口，只做参数转换、状态获取与错误映射，业务逻辑放在 crate 中 |
 | `state.rs` | 唯一被 `.manage()` 的 `AppState`：播放引擎、队列、可重建的 HTTP 客户端、Cookie Jar、登录态、一起听会话、下载登记 |
 | `auth/cookies.rs` | 登录凭据持久化与旧版明文 store 迁移 |
@@ -96,6 +98,23 @@ graph TD
 
 `build.rs` 注入 `BUILD_UUID`、`BUILD_TIMESTAMP` 与 `BUILD_VERSION`（`<git短哈希>.<MMddHHmm>`），
 并为 Windows 链接目标嵌入应用清单。原生 DSP 与 FFmpeg 垫片由 `neri-playback` 的 `build.rs` 编译。
+
+### 系统接口
+
+平台差异各有一个模块，优先直接调用系统接口，不解析外部命令的输出。模块对外给出同一套函数，调用的地方不用再分平台。
+
+| 需要什么 | 模块 | macOS | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| 本机标识 | `neri-common::machine_id` | IOKit | 注册表 | `machine-id` 文件 |
+| 默认输出设备变化 | `neri-playback::player::device_changes` | CoreAudio 属性监听 | `IMMNotificationClient` | 定时查询 |
+| 启动系统程序 | `neri-common::appimage` | — | — | 去掉 AppImage 带来的库路径 |
+| 退出前落盘 | `commands/tray_cmd/quit.rs` | `applicationShouldTerminate:` | 退出事件 | 退出事件 |
+| 界面起不来时的说明 | `startup.rs` | `CFUserNotification` | 系统对话框 | GTK 对话框 |
+| 桌面歌词的鼠标穿透 | `commands/desktop_lyrics_cmd.rs` | 窗口属性 | 窗口属性 | GTK 输入区域 |
+| 替换正在使用的文件 | `neri-common::fsutil`、`neri-update::disk` | 改名替换 | 等占用者放手再换 | 改名替换 |
+| 系统媒体面板 | `neri-playback::media_session` | 正在播放 | SMTC | MPRIS |
+
+加一处平台差异时放进对应模块并补测试；三个平台都要能编译，Windows 与 Linux 的分支由 CI 的四目标检查覆盖。
 
 ### 容易出错的地方
 

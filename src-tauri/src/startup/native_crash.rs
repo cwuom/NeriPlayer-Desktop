@@ -119,16 +119,18 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::OnceLock;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, EXCEPTION_ACCESS_VIOLATION};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, LocalFree, EXCEPTION_ACCESS_VIOLATION, HANDLE,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::{
         SetUnhandledExceptionFilter, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
     };
     use windows_sys::Win32::System::LibraryLoader::{
-        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateThread, GetCurrentThreadId, GetThreadDescription, OpenThread, WaitForSingleObject,
+        CreateThread, GetCurrentThreadId, OpenThread, WaitForSingleObject,
         THREAD_QUERY_LIMITED_INFORMATION,
     };
 
@@ -254,8 +256,37 @@ mod imp {
         }
     }
 
+    type GetThreadDescriptionFn = unsafe extern "system" fn(HANDLE, *mut *mut u16) -> i32;
+
+    /// Windows 10 1607（LTSB 2016、Server 2016）的 kernel32 没有导出这个函数，只在 KernelBase 里有。
+    /// 静态导入会让整个程序在这些系统上启动不了，所以运行时再找
+    fn get_thread_description() -> Option<GetThreadDescriptionFn> {
+        [
+            windows_sys::w!("kernel32.dll"),
+            windows_sys::w!("kernelbase.dll"),
+        ]
+        .into_iter()
+        .find_map(|module| {
+            // SAFETY: 模块名是以 NUL 结尾的常量；两个模块在进程里一直加载着
+            let address = unsafe {
+                let module = GetModuleHandleW(module);
+                if module.is_null() {
+                    return None;
+                }
+                GetProcAddress(module, c"GetThreadDescription".as_ptr().cast())
+            }?;
+            // SAFETY: 导出函数的签名与 GetThreadDescriptionFn 一致
+            Some(unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, GetThreadDescriptionFn>(
+                    address,
+                )
+            })
+        })
+    }
+
     /// Rust 用 SetThreadDescription 给线程起的名字，比如 ffmpeg-preload、cpal-playback-control
     fn thread_description(thread_id: u32) -> Option<String> {
+        let get_thread_description = get_thread_description()?;
         // SAFETY: 句柄与系统分配的字符串只在本函数里用，最后释放
         unsafe {
             let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread_id);
@@ -263,7 +294,7 @@ mod imp {
                 return None;
             }
             let mut text = std::ptr::null_mut();
-            let result = GetThreadDescription(thread, &mut text);
+            let result = get_thread_description(thread, &mut text);
             CloseHandle(thread);
             if result < 0 || text.is_null() {
                 return None;

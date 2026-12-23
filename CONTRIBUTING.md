@@ -29,7 +29,9 @@
 维护文档时建议按用途拆开看：
 
 - [README.md](README.md) / [README_EN.md](README_EN.md)
-  - 面向用户和新贡献者，说明项目定位、能力边界、安装、同步与隐私。
+  - 面向用户，说明能做什么、怎么安装、怎么开始用。配图由 `docs/images/readme/` 里的 `draw.py` 和 `compose.py` 生成。
+- [docs/user-guide.md](docs/user-guide.md) / [docs/user-guide_EN.md](docs/user-guide_EN.md)
+  - 面向用户，说明每项功能的细节、限制、同步与隐私，以及打不开时的排查方法。
 - [CONTRIBUTING.md](CONTRIBUTING.md) / [CONTRIBUTING_EN.md](CONTRIBUTING_EN.md)
   - 面向开发者，说明环境、模块、扩展方式、验证和提交要求。
 - [src-tauri/crates/neri-playback/native/ffmpeg/README.md](src-tauri/crates/neri-playback/native/ffmpeg/README.md)
@@ -109,10 +111,13 @@ rustup component add clippy rustfmt
 - **平台 API**：保留各平台请求、签名、认证与客户端选择语义。
   mock 测试不能证明真实平台登录、搜索或取流可用。
 - **旧系统的 WebKit**：macOS 的界面由系统 WebKit 渲染，10.15 只有 Safari 13。语法和 `color-mix` 由
-  `tools/vite/oldWebKit.ts` 在构建时处理，缺少的接口由 `public/webkit-compat.js` 补上；
+  `tools/vite/oldWebKit.ts` 在构建时处理，样式里较新的写法由 `tools/vite/oldWebKitCss.ts` 补上旧写法，缺少的接口由 `public/webkit-compat.js` 补上；
   `webviewSyntax.test.ts` 会拦下源码里直接使用的较新接口，需要时在 `src/utils/compat/` 提供替代。
 - **歌词与界面**：保护匹配结果、翻译 / 罗马字、逐字时间、偏移、点击跳转和窗口生命周期。
   复用已有菜单、快捷键、动画、封面缓存和事件清理方式。
+- **界面开销**：播放时会一直运行的界面不能每帧触发排版。循环动画只改 `transform` 和 `opacity`（`styleContracts.test.ts` 会检查）；
+  会和迷你播放器同时出现、又要显示播放位置的界面，用播放器的 `addPositionView` 登记下一次变化的位置，
+  时钟只在那时醒来（`src/stores/player/positionFrames.ts`）；没有登记的界面单独出现时仍逐帧更新。
 - **音频与系统集成**：保留解码回退、输出设备、DSP 参数和实时回调约束。
   托盘、媒体键、桌面歌词、多窗口与 IME 输入需要原生环境验收。
 - **同步与一起听**：保留 ProtoBuf 字段号、三路合并、因果 token、删除记录、远端并发保护、
@@ -544,6 +549,8 @@ node -p "typeof require('node:zlib').zstdDecompressSync"
   以及 Windows x64、macOS arm64、Linux x64 随包 FFmpeg 解码检查。
 - **Artifacts / `artifacts.yml`**：main / master 推送或手动触发，生成四目标测试包；
   安装包保留 3 天、构建元数据保留 14 天，不发布 GitHub Release。
+- **启动冒烟测试 / `scripts/smoke/`**：Artifacts 和 Release 都会把刚打好的安装包装上并启动一次，
+  等到界面就绪、保持运行、第二次启动交给已有窗口且没有崩溃报告才算通过。脚本只在 CI 里运行，不会动本机安装的应用。
 - **FFmpeg / `ffmpeg.yml`**：手动或被其他工作流调用，生成四份 `ffmpeg-<目标>` artifact。
 - **Release / `release.yml`**：`v*` 标签或手动指定 `target_ref`，独立构建并检查安装包。
   手动路径生成构建版本标签；标签触发且标签含连字符时标记 prerelease。
@@ -551,7 +558,7 @@ node -p "typeof require('node:zlib').zstdDecompressSync"
 
 门禁规则与基线说明见 [tools/quality/README.md](tools/quality/README.md)，可维护性度量可用 `python3 -B tools/quality/maintainability.py --run` 复现。
 CI 和 Artifacts 对纯文档、许可证和模板变更设有路径忽略；没有运行记录不等于检查通过。
-工作流检查包内容不替代安装后的原生验收。
+冒烟测试只证明安装包能启动，不替代安装后的原生验收。
 
 ---
 

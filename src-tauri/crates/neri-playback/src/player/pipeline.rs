@@ -331,6 +331,10 @@ pub(super) fn ensure_output_profile(
             _ => OutputDeviceProfile::open_default()?,
         });
     }
+    #[cfg(target_os = "macos")]
+    if let Some(profile) = output_profile.profile.as_mut() {
+        profile.refresh_format();
+    }
     output_profile
         .profile
         .as_ref()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createProgressBarWriter, snapProgressToPixels } from '../useProgressBarFill'
+import { createProgressBarWriter, nextPixelPositionMs, snapProgressToPixels } from '../useProgressBarFill'
 
 const element = () => ({ style: { transform: '' } })
 
@@ -65,5 +65,25 @@ describe('createProgressBarWriter', () => {
     expect(fill.style.transform).toBe('scaleX(0.1)')
     expect(write(1, 500, 1, fill, null)).toBe(true)
     expect(fill.style.transform).toBe('scaleX(1)')
+  })
+})
+
+describe('nextPixelPositionMs', () => {
+  it('names the position where the snapped bar moves next', () => {
+    const durationMs = 180_000
+    for (const [width, ratio] of [[1000, 1], [1002, 1.25], [1440, 2]]) {
+      const shown = (positionMs: number) => snapProgressToPixels(positionMs / durationMs, width, ratio)
+      for (const positionMs of [0, 40, 12_345, 90_000, 179_000]) {
+        const next = nextPixelPositionMs(positionMs, durationMs, width, ratio)
+        expect(next).toBeGreaterThanOrEqual(positionMs)
+        expect(shown(next - 0.01)).toBe(shown(positionMs))
+        expect(shown(next + 0.01)).toBeGreaterThan(shown(positionMs))
+      }
+    }
+  })
+
+  it('asks for the next frame while the track width or the duration is unknown', () => {
+    expect(nextPixelPositionMs(5000, 180_000, 0, 2)).toBe(5000)
+    expect(nextPixelPositionMs(5000, 0, 1000, 2)).toBe(5000)
   })
 })

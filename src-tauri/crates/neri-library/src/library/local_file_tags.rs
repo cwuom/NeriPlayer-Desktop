@@ -155,7 +155,7 @@ pub fn edit_tags(
         file.persist(&sidecar)
             .map_err(|error| AppError::Other(error.error.to_string()))?;
     }
-    if let Err(error) = prepared.persist(&audio) {
+    if let Err(error) = crate::download_metadata::replace_audio(prepared, &audio, || Ok(())) {
         if let Some(bytes) = old_sidecar {
             neri_common::fsutil::atomic_write(&sidecar, bytes).map_err(|restore_error| {
                 AppError::Other(format!(
@@ -163,7 +163,7 @@ pub fn edit_tags(
                 ))
             })?;
         }
-        return Err(AppError::Other(error.error.to_string()));
+        return Err(AppError::Other(error.to_string()));
     }
     Ok(())
 }

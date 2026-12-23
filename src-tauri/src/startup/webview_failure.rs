@@ -28,6 +28,8 @@ static DEAD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 pub struct FailureContext {
     pub main: bool,
     pub ready: bool,
+    /// 就绪后已经稳定用了一阵，见 [`guard::is_settled`]
+    pub settled: bool,
     pub can_recover: bool,
 }
 
@@ -38,6 +40,7 @@ impl FailureContext {
         Self {
             main,
             ready: !main || guard::is_ready(),
+            settled: !main || guard::is_settled(),
             can_recover: main && guard::can_recover(),
         }
     }
@@ -54,6 +57,8 @@ fn react_at(
     context: FailureContext,
     now: Instant,
 ) -> WebviewReaction {
+    // 界面刚出来浏览器进程就没了，或者刚为此重启过又没了：和起不来一样，重启同一套配置没有用
+    let ready = context.ready && (context.settled || failure != WebviewFailure::BrowserExited);
     let reaction = {
         let mut health = HEALTH
             .lock()
@@ -61,7 +66,7 @@ fn react_at(
         guard::react_to_webview_failure(
             health.entry(label.to_string()).or_default(),
             failure,
-            context.ready,
+            ready,
             context.can_recover,
             now,
         )
@@ -71,7 +76,9 @@ fn react_at(
     } else {
         // 辅助窗口失败不能让整个应用退出或重启
         match reaction {
-            WebviewReaction::Recover | WebviewReaction::GiveUp => WebviewReaction::Ignore,
+            WebviewReaction::Restart | WebviewReaction::Recover | WebviewReaction::GiveUp => {
+                WebviewReaction::Ignore
+            }
             other => other,
         }
     };
@@ -188,6 +195,7 @@ mod tests {
         FailureContext {
             main: true,
             ready,
+            settled: ready,
             can_recover: false,
         }
     }
@@ -195,6 +203,7 @@ mod tests {
     const AUXILIARY: FailureContext = FailureContext {
         main: false,
         ready: true,
+        settled: true,
         can_recover: false,
     };
 
@@ -243,6 +252,7 @@ mod tests {
         let starting = FailureContext {
             main: false,
             ready: false,
+            settled: false,
             can_recover: true,
         };
         assert_eq!(
@@ -276,6 +286,38 @@ mod tests {
                 now
             ),
             WebviewReaction::GiveUp
+        );
+    }
+
+    #[test]
+    fn a_lost_browser_process_restarts_only_an_app_that_was_running_fine() {
+        let label = "test-main-browser";
+        let now = Instant::now();
+        let exited = WebviewFailure::BrowserExited;
+        assert_eq!(
+            react_at(label, exited, main_window(true), now),
+            WebviewReaction::Restart
+        );
+        let just_up = FailureContext {
+            settled: false,
+            ..main_window(true)
+        };
+        assert_eq!(
+            react_at(label, exited, just_up, now),
+            WebviewReaction::GiveUp
+        );
+        let recoverable = FailureContext {
+            can_recover: true,
+            ..just_up
+        };
+        assert_eq!(
+            react_at(label, exited, recoverable, now),
+            WebviewReaction::Recover
+        );
+        // 渲染进程退出不受影响，照常重新加载
+        assert_eq!(
+            react_at(label, WebviewFailure::RendererExited, just_up, now),
+            WebviewReaction::Reload
         );
     }
 

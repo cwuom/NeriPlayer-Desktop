@@ -985,9 +985,13 @@ pub fn get_linux_graphics_compat() -> LinuxGraphicsCompat {
 #[tauri::command]
 pub fn startup_ready(app: AppHandle, failed: Option<bool>) {
     startup::guard::mark_ready();
-    if failed != Some(true) {
-        tray_cmd::lightweight::ready(&app);
+    // 安装包的冒烟测试（scripts/smoke/launch-app.mjs）按这两句判断界面有没有起来
+    if failed == Some(true) {
+        log::error!(target: "startup", "interface failed to load");
+        return;
     }
+    log::info!(target: "startup", "interface ready");
+    tray_cmd::lightweight::ready(&app);
 }
 
 /// 只有开机静默启动或轻量模式在后台接管队列时，才需要把新页面留在托盘。
@@ -1040,7 +1044,7 @@ pub fn set_graphics_mode(
     startup::guard::set_saved_mode(mode);
     log::info!(target: "startup", "graphics mode set to {mode:?} by the user (restart now: {restart})");
     if restart {
-        app.request_restart();
+        super::tray_cmd::quit::request_restart(&app);
     }
     startup::guard::status()
 }
@@ -1067,7 +1071,7 @@ pub fn set_high_refresh_enabled(
     crate::linux_high_refresh::set_saved_enabled(enabled)?;
     log::info!(target: "startup", "high refresh rate set to {enabled} by the user (restart now: {restart})");
     if restart {
-        app.request_restart();
+        super::tray_cmd::quit::request_restart(&app);
     }
     Ok(crate::linux_high_refresh::status())
 }

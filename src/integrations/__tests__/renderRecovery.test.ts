@@ -5,6 +5,7 @@ import { installRenderRecovery } from '@/integrations/renderRecovery'
 let frames: Map<number, FrameRequestCallback>
 let recover: ReturnType<typeof vi.fn<() => Promise<unknown>>>
 let warn: ReturnType<typeof vi.fn<(message: string) => void>>
+let reloadPage: ReturnType<typeof vi.fn<(stillBroken: () => boolean) => void>>
 let release: () => void
 
 function renderFrame() {
@@ -33,7 +34,8 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', (handle: number) => frames.delete(handle))
   recover = vi.fn(async () => undefined)
   warn = vi.fn()
-  release = installRenderRecovery({ recover, warn })
+  reloadPage = vi.fn()
+  release = installRenderRecovery({ recover, reloadPage, warn })
 })
 
 afterEach(() => {
@@ -103,6 +105,45 @@ describe('installRenderRecovery', () => {
     press()
     vi.advanceTimersByTime(750)
     expect(recover).toHaveBeenCalledTimes(2)
+  })
+
+  it('reloads a page that stays frozen while the user keeps clicking', () => {
+    press()
+    vi.advanceTimersByTime(5_000)
+    press()
+    vi.advanceTimersByTime(7_000)
+    expect(reloadPage).not.toHaveBeenCalled()
+    press()
+    expect(reloadPage).toHaveBeenCalledTimes(1)
+    // 重新加载在等别的操作时，接着点不重复请求
+    press()
+    expect(reloadPage).toHaveBeenCalledTimes(1)
+    // 等的时候自己好了，就不用再重新加载
+    const stillBroken = reloadPage.mock.calls[0][0]
+    expect(stillBroken()).toBe(true)
+    renderFrame()
+    expect(stillBroken()).toBe(false)
+  })
+
+  it('does not reload a slow page that needs seconds for a frame', () => {
+    press()
+    vi.advanceTimersByTime(8_000)
+    renderFrame()
+    vi.advanceTimersByTime(20_000)
+    press()
+    vi.advanceTimersByTime(8_000)
+    press()
+    expect(reloadPage).not.toHaveBeenCalled()
+  })
+
+  it('does not count the time a window was put away', () => {
+    press()
+    vi.advanceTimersByTime(750)
+    setHidden(true)
+    vi.advanceTimersByTime(60_000)
+    setHidden(false)
+    press()
+    expect(reloadPage).not.toHaveBeenCalled()
   })
 
   it('stops watching once released', () => {

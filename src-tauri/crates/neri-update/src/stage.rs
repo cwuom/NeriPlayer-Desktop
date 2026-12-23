@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
 
 use crate::codec::{apply_patch, decompress_full, sha256_file, sha256_hex};
+use crate::disk;
 use crate::error::{IoContext, UpdateError, UpdateResult};
 use crate::layout::InstallLayout;
 use crate::manifest::{BlobRef, PlatformRelease};
@@ -122,9 +123,9 @@ fn write_staged(path: &Path, content: &[u8], mode: Option<u32>) -> UpdateResult<
     let mut partial = path.as_os_str().to_owned();
     partial.push(".neri-partial");
     let partial = std::path::PathBuf::from(partial);
-    std::fs::write(&partial, content).at(&partial)?;
+    disk::write_synced(&partial, content).at(&partial)?;
     set_mode(&partial, mode)?;
-    std::fs::rename(&partial, path).at(path)
+    disk::rename(&partial, path).at(path)
 }
 
 #[cfg(unix)]

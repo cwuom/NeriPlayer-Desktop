@@ -19,6 +19,7 @@ import { installMacTrafficLightAlignment } from './integrations/macTrafficLights
 import { installRangeFill } from './integrations/rangeFill'
 import { installRenderRecovery } from './integrations/renderRecovery'
 import { installBrokenPageRecovery } from './integrations/brokenPageRecovery'
+import { createPageReloader } from './integrations/pageReloader'
 import { installClipboardPasteGuard } from './integrations/clipboardPaste'
 import { bootMainWindow, describeBootError, renderBootFailure } from './integrations/mainWindowBoot'
 import { useSettingsStore } from './stores/settings'
@@ -65,12 +66,14 @@ async function mountWindow() {
       const root = document.getElementById('app')
       if (root) renderBootFailure(root, error)
     },
-    ready: () => (isTauri() ? invoke('startup_ready') : Promise.resolve()),
+    ready: mounted => (isTauri() ? invoke('startup_ready', { failed: !mounted }) : Promise.resolve()),
     stayInTray: () => (isTauri() ? invoke<boolean>('startup_stays_in_tray') : Promise.resolve(false)),
   })
 }
 
 async function mountMainWindow() {
+  // 读数据和加载界面代码互不依赖，同时进行；它自己处理失败，不会抛错
+  const userData = preloadUserData()
   const { default: App } = await import('./App.vue')
   const router = createRouter({
     history: createWebHistory(),
@@ -115,13 +118,14 @@ async function mountMainWindow() {
   })
 
   // 播放队列、历史与歌词偏移在 store 创建前取回，恢复仍是同步的，不会与首个操作竞争
-  if (await preloadUserData()) {
+  if (await userData) {
     removeLegacyCacheBuckets()
     await adoptPageReload()
   }
 
   const app = createApp(App)
-  installBrokenPageRecovery(app, { isBusy: hasPageWork, log: message => crashLog.error(message) })
+  const reloadPage = createPageReloader({ isBusy: hasPageWork, log: message => crashLog.error(message) })
+  installBrokenPageRecovery(app, { reloadPage, log: message => crashLog.error(message) })
   const pinia = createPinia()
   app.use(pinia)
   app.use(router)
@@ -139,6 +143,7 @@ async function mountMainWindow() {
   if (isTauri()) {
     installRenderRecovery({
       recover: () => invoke('recover_page_rendering'),
+      reloadPage,
       warn: message => createLogger('window').warn(message),
     })
   }

@@ -39,6 +39,7 @@ import { createHeartbeat } from './player/heartbeat'
 import { createAudioLevel, createProgressDisplay, createSlowLoadingFlag } from './player/playbackIndicators'
 import { createPauseGuard } from './player/pauseGuard'
 import { createPlayerPersistence } from './player/persistence'
+import { createPositionFrames, easePosition, POSITION_SETTLED_MS } from './player/positionFrames'
 import { createPlaybackPrefetch } from './player/prefetch'
 import { createQueueEditing, createShuffleOrder } from './player/queueEditing'
 import { publishMediaMetadata } from './player/mediaMetadata'
@@ -76,11 +77,10 @@ let _interpIsPlaying = false    // 当前播放状态快照
 let _interpDurationMs = 0       // 当前时长快照
 let _interpLoopStarted = false  // rAF 循环是否已启动
 let _interpLastTickTime = 0     // 上一帧 tick 的 performance.now()
+const _interpFrames = createPositionFrames() // 决定下一次 tick 是下一帧还是睡到画面会变时
 // 播放中后端位置与渲染值的偏差在此范围内只做平滑追赶，不硬跳；
 // 硬跳的毫秒数在短歌上对应的像素位移更大，会让进度条明显一顿一顿
 const POSITION_HARD_RESYNC_MS = 1500
-// 平滑追赶的时间常数：偏差约按 e^(-t/τ) 收敛
-const POSITION_SLEW_TAU_MS = 300
 const SEEK_EVENT_GUARD_MS = 900
 const SEEK_SETTLE_TIMEOUT_MS = 4500
 const SEEK_BACKWARD_TOLERANCE_MS = 600
@@ -369,7 +369,10 @@ export const usePlayerStore = defineStore('player', () => {
       durationMs.value = nextDurationMs
     }
 
+    _catchUpRenderedPosition()
     const renderedMs = clampPlaybackPosition(_interpRenderedMs)
+    // 偏差大到要追赶、停住或硬跳时不能接着睡
+    if (Math.abs(safePositionMs - renderedMs) > POSITION_SETTLED_MS) _interpFrames.wake()
     // 后端位置比渲染值回退超过 30s 视为时钟跳变（睡眠唤醒后 performance.now 大跳
     // 把渲染值冲到曲末），此时必须强制重锚而非忽略，否则进度永久卡死
     const isClockJump = _interpIsPlaying && !forceRendered
@@ -396,7 +399,7 @@ export const usePlayerStore = defineStore('player', () => {
       interpolatedPositionMs.value = safePositionMs
     }
     // 播放中位置事件到达即确保插值循环在跑（停表后的兜底重启点）
-    if (_interpIsPlaying) _startInterpolationLoop()
+    if (_interpIsPlaying && !_interpLoopStarted) _startInterpolationLoop()
   }
 
   function clampPlaybackPosition(position: number, durationOverride?: number): number {
@@ -420,6 +423,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function currentRenderedPosition(): number {
+    _wakeInterpolation()
     return clampPlaybackPosition(_interpRenderedMs || interpolatedPositionMs.value || positionMs.value)
   }
 
@@ -435,6 +439,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function setRenderedPosition(position: number, durationOverride?: number): number {
+    _wakeInterpolation()
     const safePositionMs = clampPlaybackPosition(position, durationOverride)
     positionMs.value = safePositionMs
     _interpAnchorMs = safePositionMs
@@ -518,11 +523,32 @@ export const usePlayerStore = defineStore('player', () => {
     return _interpIsPlaying && !pendingSeek
   }
 
-  /** 按需启动 rAF 插值循环：暂停且无待确认 seek 时自动停表，状态恢复时重启 */
+  /** 循环睡着时渲染位置停在上一次 tick；读它之前先推进到现在 */
+  function _catchUpRenderedPosition(): void {
+    if (!_interpFrames.sleeping()) return
+    const now = performance.now()
+    if (_interpIsPlaying) {
+      const sleptMs = (now - _interpLastTickTime) * _interpSpeed
+      _interpRenderedMs = Math.min(_interpRenderedMs + sleptMs, Math.max(_interpRenderedMs, _interpDurationMs))
+    }
+    _interpLastTickTime = now
+  }
+
+  /** 改写渲染位置、锚点或速度之前调用：结清睡着的这段时间，并在下一帧重新安排 */
+  function _wakeInterpolation(): void {
+    _catchUpRenderedPosition()
+    _interpFrames.wake()
+  }
+
+  /** 按需启动插值循环：暂停且无待确认 seek 时自动停表，状态恢复时重启；睡着时立即唤醒 */
   function _startInterpolationLoop() {
-    if (_interpLoopStarted) return
+    if (_interpLoopStarted) {
+      _wakeInterpolation()
+      return
+    }
     _interpLoopStarted = true
     _interpLastTickTime = 0
+    let slept = false
 
     function tick() {
       // 空闲（未播放且无 pendingSeek）时渲染一次最终位置后停表，避免常驻逐帧唤醒
@@ -531,7 +557,6 @@ export const usePlayerStore = defineStore('player', () => {
         _interpLoopStarted = false
         return
       }
-      requestAnimationFrame(tick)
 
       const now = performance.now()
       const dt = _interpLastTickTime ? now - _interpLastTickTime : 0
@@ -543,22 +568,20 @@ export const usePlayerStore = defineStore('player', () => {
         _interpRenderedMs = pendingSeek.targetMs
         _interpAnchorMs = pendingSeek.targetMs
         _interpAnchorTime = now
+        requestAnimationFrame(tick)
         return
       }
 
       const predicted = _interpAnchorMs + (now - _interpAnchorTime) * _interpSpeed
       const clamped = Math.max(0, Math.min(predicted, _interpDurationMs))
 
-      // 按自然速度推进，同时把与后端预测值的偏差按指数平滑收敛：
-      // 落后时略快、超前时略慢（超前太多则停住等后端追上），从不往回拉
-      // 先扣除本帧自然推进量，避免后台恢复时把同一段经过时间重复算进校正
-      const naturalStep = dt * _interpSpeed
-      const error = clamped - (_interpRenderedMs + naturalStep)
-      const correction = error * Math.min(1, dt / POSITION_SLEW_TAU_MS)
-      const step = Math.max(0, naturalStep + correction)
-      _interpRenderedMs = Math.min(_interpRenderedMs + step, Math.max(_interpRenderedMs, _interpDurationMs))
+      const eased = easePosition(_interpRenderedMs, clamped, dt, _interpSpeed, slept)
+      _interpRenderedMs = Math.min(eased.positionMs, Math.max(_interpRenderedMs, _interpDurationMs))
 
       interpolatedPositionMs.value = Math.round(_interpRenderedMs)
+      if (eased.settled) _interpFrames.next(tick, _interpRenderedMs, _interpSpeed)
+      else requestAnimationFrame(tick)
+      slept = _interpFrames.sleeping()
     }
 
     requestAnimationFrame(tick)
@@ -856,6 +879,7 @@ export const usePlayerStore = defineStore('player', () => {
       )
 
       // 重置插值状态
+      _wakeInterpolation()
       _interpAnchorMs = startMs
       _interpAnchorTime = performance.now()
       _interpRenderedMs = startMs
@@ -1735,7 +1759,7 @@ export const usePlayerStore = defineStore('player', () => {
     listeningTuning, setListeningTuning, resetListeningTuning,
     updateAudioEffectsSound, setAudioEffectsPreset, resetAudioEffectsSection, saveAudioEffectsPreset,
     deleteAudioEffectsPreset, exportAudioEffectsPreset, importAudioEffectsPreset, importAutoEq, refreshAudioEffectsStats,
-    progress, interpolatedPositionMs, interpolatedProgress, livePositionMs, isPlaybackClockAdvancing, effectivePlaybackSpeed,
+    progress, interpolatedPositionMs, interpolatedProgress, addPositionView: _interpFrames.addView, livePositionMs, isPlaybackClockAdvancing, effectivePlaybackSpeed,
     currentTimeFormatted, durationFormatted,
     initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
     // 入房前交给后端对齐代际基线（见 lan_cmd）

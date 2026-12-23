@@ -62,6 +62,25 @@ impl Drop for DownloadArtifacts {
     }
 }
 
+/// 阻塞线程上的重试不会随下载任务一起停：取消后再改名，会把刚清理掉的文件又放回来
+fn stop_if_cancelled(cancelled: &AtomicBool) -> std::io::Result<()> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Download cancelled",
+        ));
+    }
+    Ok(())
+}
+
+/// 下载以错误结束时，是用户取消的还是真的失败。取消后先冒出来的可能是别的错误（占用、断网），以取消标志为准
+fn ended_by_cancellation(cancelled: &AtomicBool, message: &str) -> bool {
+    let message = message.to_lowercase();
+    cancelled.load(Ordering::Acquire)
+        || message.contains("cancelled")
+        || message.contains("canceled")
+}
+
 fn register_download_task(
     registry: &parking_lot::Mutex<
         std::collections::HashMap<String, crate::state::DownloadTaskControl>,
@@ -852,9 +871,8 @@ pub(crate) fn edit_download_metadata(
     })();
     if let Err(error) = result {
         if let Some(backup) = backup {
-            backup.persist(audio).map_err(|restore| {
-                AppError::Other(format!("{error}; 音频回滚失败: {}", restore.error))
-            })?;
+            metadata::replace_audio(backup, audio, || Ok(()))
+                .map_err(|restore| AppError::Other(format!("{error}; 音频回滚失败: {restore}")))?;
             if let Some(contents) = previous_sidecar {
                 neri_common::fsutil::atomic_write(&sidecar, contents).map_err(|restore| {
                     AppError::Other(format!("{error}; 元信息回滚失败: {restore}"))
@@ -1509,13 +1527,24 @@ async fn perform_download(
         return Err(AppError::Other("下载文件名在传输期间发生冲突".into()));
     }
     // 目标文件尚未存在，rename 只提交完整的 .part，不覆盖其它曲目的成品
-    if let Err(error) = std::fs::rename(&part_path, &file_path) {
+    // 取消时这里直接被丢弃，改名却可能已经完成，要先登记好由谁清理
+    artifacts.uncommitted_audio = Some(file_path.clone());
+    let (from, to, cancelled) = (part_path.clone(), file_path.clone(), cancel_flag.clone());
+    let committed = tokio::task::spawn_blocking(move || {
+        neri_common::fsutil::retry_while_held(|| {
+            stop_if_cancelled(&cancelled)?;
+            std::fs::rename(&from, &to)
+        })
+    })
+    .await
+    .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+    if let Err(error) = committed {
+        artifacts.uncommitted_audio = None;
         let _ = tokio::fs::remove_file(&part_path).await;
         let _ = tokio::fs::remove_file(&reserve_path).await;
         return Err(AppError::Io(error));
     }
     artifacts.part = None;
-    artifacts.uncommitted_audio = Some(file_path.clone());
     let _ = tokio::fs::remove_file(&reserve_path).await;
 
     if cancel_flag.load(Ordering::Relaxed) {
@@ -1584,9 +1613,12 @@ async fn perform_download(
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err(AppError::Other("Download cancelled".into()));
             }
-            prepared
-                .persist(&file_path)
-                .map_err(|error| AppError::Io(error.error))?;
+            let (audio, cancelled) = (file_path.clone(), cancel_flag.clone());
+            tokio::task::spawn_blocking(move || {
+                metadata::replace_audio(prepared, &audio, || stop_if_cancelled(&cancelled))
+            })
+            .await
+            .map_err(|error| AppError::Metadata(error.to_string()))??;
             "EMBEDDED_VERIFIED"
         } else {
             "USER_DISABLED"
@@ -1746,9 +1778,7 @@ pub async fn download_track(
 
             if let Err(err) = result {
                 let message = err.to_string();
-                if message.to_lowercase().contains("cancelled")
-                    || message.to_lowercase().contains("canceled")
-                {
+                if ended_by_cancellation(&task_cancel_flag, &message) {
                     emit_download_progress(
                         &app_handle,
                         &task_track_id,
@@ -2201,6 +2231,19 @@ mod tests {
         assert!(!part.exists());
         assert!(!reservation.exists());
         assert_eq!(std::fs::read(other).unwrap(), b"keep");
+    }
+
+    /// 回归：取消撞上改名或写标签时，前端收到的是失败，还算进了批量下载的失败数
+    #[test]
+    fn a_download_cancelled_while_committing_is_not_reported_as_failed() {
+        let (running, cancelled) = (AtomicBool::new(false), AtomicBool::new(true));
+        assert!(stop_if_cancelled(&running).is_ok());
+        let stopped = AppError::Io(stop_if_cancelled(&cancelled).unwrap_err()).to_string();
+        assert!(ended_by_cancellation(&running, &stopped), "{stopped}");
+
+        let held = AppError::Io(std::io::ErrorKind::PermissionDenied.into()).to_string();
+        assert!(ended_by_cancellation(&cancelled, &held));
+        assert!(!ended_by_cancellation(&running, &held));
     }
 
     #[test]

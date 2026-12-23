@@ -64,6 +64,8 @@ fn on_terminated(
         WebviewReaction::Ignore => {}
         // 重新加载会拉起新的 web 进程，页面从保存的状态恢复
         WebviewReaction::Reload => view.reload(),
+        // WebKitGTK 没有单独的浏览器进程，不会走到这里
+        WebviewReaction::Restart => {}
         WebviewReaction::Recover => {
             if guard::prepare_recovery(&detail, vec![std::process::id()]) {
                 log::warn!(target: "webview", "switching to software rendering and restarting");

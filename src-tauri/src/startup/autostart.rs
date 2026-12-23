@@ -3,7 +3,7 @@
 //! 也不该替那台电脑开机自启。系统拉起时带上 [`LAUNCH_ARG`]，据此决定这次启动要不要弹出主窗口
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -164,6 +164,11 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> AppResult<AutostartStatus>
             "autostart is not available in this package".into(),
         ));
     }
+    if enabled && runs_from_temporary_place(&std::env::current_exe()?) {
+        return Err(AppError::Other(
+            "move the app to the Applications folder before enabling autostart".into(),
+        ));
+    }
     let launcher = launcher(app)?;
     let result = if enabled {
         launcher.enable()
@@ -182,6 +187,127 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) -> AppResult<AutostartStatus>
     }
     log::info!(target: "startup", "autostart {}", if enabled { "enabled" } else { "disabled" });
     status(app)
+}
+
+/// 从下载目录直接打开时系统会把应用放到随机的临时位置运行（App Translocation），从安装镜像里打开时
+/// 推出镜像后就没了，登记这样的路径下次登录打不开
+fn runs_from_temporary_place(exe: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && (exe.starts_with("/Volumes") && !writable(exe)
+            || exe
+                .components()
+                .any(|part| part.as_os_str() == "AppTranslocation"))
+}
+
+/// 应用装在外置硬盘上也在 /Volumes 下，只有安装镜像是只读的
+fn writable(exe: &Path) -> bool {
+    exe.parent()
+        .and_then(|dir| tempfile::Builder::new().tempfile_in(dir).ok())
+        .is_some()
+}
+
+/// 开着自启时把应用挪了地方（从下载目录拖进「应用程序」、AppImage 换了文件夹），登记的还是原来的位置，
+/// 下次登录就打不开。启动时发现登记的程序已经不在了就改成现在的位置；还在的不动，那可能是另一份安装
+pub fn refresh_moved_entry(app: &AppHandle) {
+    if cfg!(windows) || !supported() {
+        return;
+    }
+    let Some(entry) = entry_file(app) else { return };
+    let Ok(content) = std::fs::read_to_string(&entry) else {
+        return;
+    };
+    let Some(registered) = registered_program(&content) else {
+        return;
+    };
+    let moved = !registered.exists()
+        && std::env::current_exe().is_ok_and(|exe| !runs_from_temporary_place(&exe));
+    if !moved {
+        return;
+    }
+    let updated = if cfg!(target_os = "macos") {
+        launcher(app).and_then(|launcher| {
+            launcher
+                .enable()
+                .map_err(|error| AppError::Other(error.to_string()))
+        })
+    } else {
+        // 重新登记会把整个文件重写一遍，桌面环境里关掉自启时加上的标记也就没了，等于又替用户打开
+        executable_path(app).and_then(|program| {
+            let entry_content = with_program(&content, &program);
+            Ok(neri_common::fsutil::atomic_write(&entry, entry_content)?)
+        })
+    };
+    match updated {
+        Ok(()) => {
+            log::info!(target: "startup", "autostart entry now points to where the app is")
+        }
+        Err(error) => {
+            log::warn!(target: "startup", "could not update the autostart entry: {error}")
+        }
+    }
+}
+
+/// desktop 文件里 `Exec=` 的程序换成 `program`，参数和其余各行原样保留
+fn with_program(entry: &str, program: &str) -> String {
+    let mut updated: String = entry
+        .lines()
+        .map(|line| {
+            let Some(exec) = line.trim().strip_prefix("Exec=") else {
+                return format!("{line}\n");
+            };
+            let arguments = match exec.strip_prefix('"') {
+                Some(quoted) => quoted.split_once('"').map(|(_, rest)| rest.trim_start()),
+                None => exec.split_once(' ').map(|(_, rest)| rest),
+            }
+            .unwrap_or_default();
+            // 与 auto-launch 的写法一致；带空格的路径要加引号才认得出来
+            let program = if program.contains(' ') {
+                format!("\"{program}\"")
+            } else {
+                program.to_string()
+            };
+            format!("Exec={program} {arguments}").trim_end().to_string() + "\n"
+        })
+        .collect();
+    if !entry.ends_with('\n') {
+        updated.pop();
+    }
+    updated
+}
+
+fn entry_file(app: &AppHandle) -> Option<PathBuf> {
+    let name = entry_name(app);
+    if cfg!(target_os = "macos") {
+        let home = app.path().home_dir().ok()?;
+        Some(home.join(format!("Library/LaunchAgents/{name}.plist")))
+    } else {
+        Some(
+            app.path()
+                .config_dir()
+                .ok()?
+                .join(format!("autostart/{name}.desktop")),
+        )
+    }
+}
+
+/// 登记的程序路径：plist 的 `ProgramArguments` 第一项，或 desktop 文件 `Exec=` 的第一段。
+/// 有转义的路径不去还原，当作认不出来
+fn registered_program(entry: &str) -> Option<PathBuf> {
+    let program = if let Some(exec) = entry
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Exec="))
+    {
+        match exec.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next()?,
+            None => exec.split(' ').next()?,
+        }
+    } else {
+        let arguments = entry.split("<key>ProgramArguments</key>").nth(1)?;
+        let first = arguments.split("<string>").nth(1)?;
+        first.split("</string>").next()?
+    };
+    let escaped = program.contains(['&', '\\', '%']);
+    (program.starts_with('/') && !escaped).then(|| PathBuf::from(program))
 }
 
 /// Flatpak 里写到的是沙箱内的 ~/.config/autostart，系统不会去读，要走 Background 门户，暂不提供
@@ -357,6 +483,66 @@ mod tests {
         assert!(!restart_marker_fresh("not a time", now));
         // 时钟往回拨时仍算新标记
         assert!(restart_marker_fresh(&(now + 5_000).to_string(), now));
+    }
+
+    #[test]
+    fn moving_the_app_keeps_autostart_switched_off_where_the_desktop_did_so() {
+        let entry = "[Desktop Entry]\nExec=/old/NeriPlayer.AppImage --autostart\nHidden=true\n\
+                     X-GNOME-Autostart-enabled=false";
+        let moved = with_program(entry, "/new place/NeriPlayer.AppImage");
+        assert_eq!(
+            moved,
+            "[Desktop Entry]\nExec=\"/new place/NeriPlayer.AppImage\" --autostart\nHidden=true\n\
+             X-GNOME-Autostart-enabled=false"
+        );
+        assert_eq!(
+            registered_program(&moved),
+            Some(PathBuf::from("/new place/NeriPlayer.AppImage"))
+        );
+        // 再挪回没有空格的位置，引号去掉，参数还在
+        assert_eq!(
+            with_program(&moved, "/opt/NeriPlayer.AppImage"),
+            entry.replace("/old/", "/opt/")
+        );
+    }
+
+    #[test]
+    fn the_registered_program_is_read_back_from_the_system_entry() {
+        let plist = "<dict>\n  <key>Label</key>\n  <string>moe.ouom.neriplayer.desktop</string>\n\
+                     <key>ProgramArguments</key>\n  <array><string>/Applications/NeriPlayer.app/Contents/MacOS/neri-player-desktop</string>\n\
+                     <string>--autostart</string></array>\n</dict>";
+        assert_eq!(
+            registered_program(plist),
+            Some(PathBuf::from(
+                "/Applications/NeriPlayer.app/Contents/MacOS/neri-player-desktop"
+            ))
+        );
+        let desktop = |exec: &str| format!("[Desktop Entry]\nType=Application\nExec={exec}\n");
+        assert_eq!(
+            registered_program(&desktop("/opt/NeriPlayer.AppImage --autostart")),
+            Some(PathBuf::from("/opt/NeriPlayer.AppImage"))
+        );
+        assert_eq!(
+            registered_program(&desktop("\"/home/me/My Apps/Neri.AppImage\" --autostart")),
+            Some(PathBuf::from("/home/me/My Apps/Neri.AppImage"))
+        );
+        // 认不出的写法不去动它
+        assert_eq!(registered_program(&desktop("neri --autostart")), None);
+        assert_eq!(registered_program(&desktop("\"/opt/a\\\\b\" -x")), None);
+        assert_eq!(registered_program("<dict></dict>"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn temporary_places_are_not_registered() {
+        let translocated = "/private/var/folders/ab/cd/X/AppTranslocation/0A1B/d/NeriPlayer.app/Contents/MacOS/neri-player-desktop";
+        assert!(runs_from_temporary_place(Path::new(translocated)));
+        assert!(runs_from_temporary_place(Path::new(
+            "/Volumes/NeriPlayer/NeriPlayer.app/Contents/MacOS/neri-player-desktop"
+        )));
+        assert!(!runs_from_temporary_place(Path::new(
+            "/Applications/NeriPlayer.app/Contents/MacOS/neri-player-desktop"
+        )));
     }
 
     #[test]

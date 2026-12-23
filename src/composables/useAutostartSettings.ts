@@ -39,7 +39,8 @@ export function useAutostartSettings() {
       log.error('Failed to change autostart:', error)
       // 可能只写成了一半（比如 Windows 写了 Run 项却没写成任务管理器的启用记录），重新问一次系统
       status.value = await getAutostartStatus().catch(() => current)
-      toast.error(t('settings.autostart_failed'))
+      const misplaced = String(error).includes('Applications folder')
+      toast.error(t(misplaced ? 'settings.autostart_misplaced' : 'settings.autostart_failed'))
     } finally {
       autostartBusy.value = false
     }
