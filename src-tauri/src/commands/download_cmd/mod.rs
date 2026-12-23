@@ -22,11 +22,13 @@ mod parallel_range;
 mod publish;
 pub(crate) use parallel_range::parse_content_range;
 mod recovery;
+mod reservation;
 mod resume;
 mod sidecars;
 mod validation;
 
 use extension::{audio_extension, ext_from_content_type};
+use reservation::Reservation;
 use sidecars::{has_ambiguous_legacy_sidecar, remove_download_artifacts_strict};
 use validation::{sweep_stale_download_markers, validate_manifest_files};
 
@@ -53,7 +55,8 @@ const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct DownloadArtifacts {
     part: Option<PathBuf>,
-    reservations: Vec<PathBuf>,
+    /// 半截文件删掉之后才放开文件名
+    reservations: Vec<Reservation>,
     /// 备好音频、标签、歌词和封面的目录，没放进下载目录就随它一起删掉
     staging: Option<tempfile::TempDir>,
 }
@@ -63,9 +66,6 @@ impl Drop for DownloadArtifacts {
         // 取消会直接丢弃 transfer future，清理不能依赖下一次网络回调
         if let Some(part) = &self.part {
             let _ = std::fs::remove_file(part);
-        }
-        for reservation in &self.reservations {
-            let _ = std::fs::remove_file(reservation);
         }
     }
 }
@@ -716,7 +716,7 @@ fn reserve_download_path(
     base_name: &str,
     ext: &str,
     own: OwnFiles<'_>,
-) -> AppResult<(PathBuf, PathBuf)> {
+) -> AppResult<(PathBuf, Reservation)> {
     static LOCK: std::sync::OnceLock<parking_lot::Mutex<()>> = std::sync::OnceLock::new();
     let _guard = LOCK.get_or_init(|| parking_lot::Mutex::new(())).lock();
     let mut file_path = dir.join(format!("{base_name}.{ext}"));
@@ -738,6 +738,7 @@ fn reserve_download_path(
                             .map(std::path::Path::new)
                             .and_then(std::path::Path::file_stem)
                             == file_path.file_stem()
+                        && !reservation::clear_abandoned(&candidate)
                 })
             })
         {
@@ -751,19 +752,8 @@ fn reserve_download_path(
         let Some(candidate_reserve) = reserve_path_for(&file_path) else {
             return Err(AppError::Other("无法为下载文件创建保留标记".into()));
         };
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate_reserve)
-        {
-            Ok(marker) => {
-                if let Err(error) = marker.sync_all() {
-                    drop(marker);
-                    let _ = std::fs::remove_file(&candidate_reserve);
-                    return Err(AppError::Io(error));
-                }
-                return Ok((file_path, candidate_reserve));
-            }
+        match Reservation::create(candidate_reserve) {
+            Ok(reservation) => return Ok((file_path, reservation)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 file_path = dir.join(format!("{base_name} ({collision_suffix}).{ext}"));
                 collision_suffix += 1;
@@ -1039,9 +1029,10 @@ async fn perform_download(
         reservation: None,
         previous: previous.as_deref(),
     };
-    let (mut target_path, reserve_path) = reserve_download_path(&dir, &base_name, ext, own_files)?;
+    let (mut target_path, reservation) = reserve_download_path(&dir, &base_name, ext, own_files)?;
+    let reserve_path = reservation.path().to_path_buf();
     let mut artifacts = DownloadArtifacts {
-        reservations: vec![reserve_path.clone()],
+        reservations: vec![reservation],
         part: None,
         staging: None,
     };
@@ -1058,16 +1049,9 @@ async fn perform_download(
     let mut file = if stream_type == YtStreamType::Hls {
         None
     } else {
-        match resume::open_part(&resume, &part_path, offset).await {
-            Ok(file) => {
-                artifacts.part = Some(part_path.clone());
-                Some(file)
-            }
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&reserve_path).await;
-                return Err(error);
-            }
-        }
+        let file = resume::open_part(&resume, &part_path, offset).await?;
+        artifacts.part = Some(part_path.clone());
+        Some(file)
     };
 
     let mut stream = resp
@@ -1246,7 +1230,6 @@ async fn perform_download(
         Ok(duration) => duration,
         Err(error) => {
             let _ = tokio::fs::remove_file(&part_path).await;
-            let _ = tokio::fs::remove_file(&reserve_path).await;
             return Err(error);
         }
     };
@@ -1909,8 +1892,8 @@ mod tests {
             assert!(!lyrics.join(format!("Song{suffix}")).exists(), "{suffix}");
         }
         assert!(unrelated.exists());
-        std::fs::remove_file(reservation).unwrap();
-        std::fs::remove_file(other_reservation).unwrap();
+        drop(reservation);
+        drop(other_reservation);
     }
 
     #[tokio::test]
@@ -2064,10 +2047,9 @@ mod tests {
                         .create_new(true)
                         .open(&part)
                         .unwrap();
-                    std::fs::write(&reservation, b"").unwrap();
                     let artifacts = DownloadArtifacts {
                         part: Some(part),
-                        reservations: vec![reservation],
+                        reservations: vec![Reservation::create(reservation).unwrap()],
                         staging: None,
                     };
                     let _: () = std::future::pending().await;
@@ -2301,11 +2283,11 @@ mod tests {
         let (second, second_reserve) =
             reserve_download_path(&dir, "Song", "m4a", OwnFiles::default()).unwrap();
         assert_eq!(first, dir.join("Song.m4a"));
-        assert_eq!(first_reserve, dir.join("Song.m4a.reserve"));
+        assert_eq!(first_reserve.path(), dir.join("Song.m4a.reserve"));
         assert_eq!(second, dir.join("Song (2).m4a"));
-        assert_eq!(second_reserve, dir.join("Song (2).m4a.reserve"));
-        assert!(first_reserve.is_file());
-        assert!(second_reserve.is_file());
+        assert_eq!(second_reserve.path(), dir.join("Song (2).m4a.reserve"));
+        assert!(first_reserve.path().is_file());
+        assert!(second_reserve.path().is_file());
 
         #[cfg(unix)]
         {
@@ -2332,18 +2314,44 @@ mod tests {
         let (_, mp3_reserve) =
             reserve_download_path(dir.path(), "Song", "mp3", OwnFiles::default()).unwrap();
         let (flac, flac_reserve) =
-            reserve_download_path(dir.path(), "Song", "flac", own(&mp3_reserve)).unwrap();
+            reserve_download_path(dir.path(), "Song", "flac", own(mp3_reserve.path())).unwrap();
         assert_eq!(flac, dir.path().join("Song.flac"));
-        assert_eq!(flac_reserve, dir.path().join("Song.flac.reserve"));
+        assert_eq!(flac_reserve.path(), dir.path().join("Song.flac.reserve"));
 
         // 别的任务的保留照样算碰撞
-        let (other, _) =
+        let (other, _other_reserve) =
             reserve_download_path(dir.path(), "Tune", "mp3", OwnFiles::default()).unwrap();
         assert_eq!(other, dir.path().join("Tune.mp3"));
         let (_, reserve) =
             reserve_download_path(dir.path(), "Tune (2)", "mp3", OwnFiles::default()).unwrap();
-        let (moved, _) = reserve_download_path(dir.path(), "Tune", "flac", own(&reserve)).unwrap();
+        let (moved, _) =
+            reserve_download_path(dir.path(), "Tune", "flac", own(reserve.path())).unwrap();
         assert_eq!(moved, dir.path().join("Tune (2).flac"));
+    }
+
+    /// 回归：下载途中退出，一小时内重开续传时，留下的标记被当成别的下载，文件名多出 "(2)"
+    #[tokio::test]
+    async fn a_download_interrupted_by_quitting_gets_its_name_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join(".tmp").join("Song.flac.part");
+        std::fs::create_dir(part.parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join("Song.flac.reserve"), b"").unwrap();
+        std::fs::write(&part, b"half").unwrap();
+
+        let (path, reserve) =
+            reserve_download_path(dir.path(), "Song", "flac", OwnFiles::default()).unwrap();
+        assert_eq!(path, dir.path().join("Song.flac"));
+        // 上次的半截文件不能挡住这次的
+        resume::open_part(&resume::ResumeSlot::default(), &part, 0)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 0);
+
+        // 还在下载的照样避开
+        let (other, _) =
+            reserve_download_path(dir.path(), "Song", "mp3", OwnFiles::default()).unwrap();
+        assert_eq!(other, dir.path().join("Song (2).mp3"));
+        drop(reserve);
     }
 
     /// 重新下载时旧文件还在原处：它不算碰撞，换了格式也还叫原来的名字；别人的同名文件照样要避开
@@ -2359,12 +2367,12 @@ mod tests {
         for (name, ext) in [("Song", "mp3"), ("Song", "flac"), ("song", "mp3")] {
             let (path, reserve) = reserve_download_path(dir.path(), name, ext, replacing).unwrap();
             assert_eq!(path, dir.path().join(format!("{name}.{ext}")));
-            std::fs::remove_file(reserve).unwrap();
+            drop(reserve);
         }
         let (other, reserve) =
             reserve_download_path(dir.path(), "Song", "flac", OwnFiles::default()).unwrap();
         assert_eq!(other, dir.path().join("Song (2).flac"));
-        std::fs::remove_file(reserve).unwrap();
+        drop(reserve);
 
         std::fs::write(dir.path().join("Song.wav"), b"another song").unwrap();
         let (moved, _) = reserve_download_path(dir.path(), "Song", "flac", replacing).unwrap();

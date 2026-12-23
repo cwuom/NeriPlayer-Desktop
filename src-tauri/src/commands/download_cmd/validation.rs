@@ -9,6 +9,7 @@ use neri_library::downloads::{has_download_size_mismatch, DownloadedTrack};
 use tauri::AppHandle;
 
 use super::publish::{recover_interrupted, STAGING_PREFIX};
+use super::reservation::part_path_of;
 use super::sidecars::remove_download_sidecars;
 use super::{
     default_downloads_dir, manifest_lock, read_manifest, write_manifest, DownloadManifestValidation,
@@ -23,17 +24,9 @@ fn marker_is_stale(path: &Path, stale_after: Duration) -> bool {
 }
 
 fn reserve_has_fresh_part(reserve_path: &Path, stale_after: Duration) -> bool {
-    let Some(file_name) = reserve_path.file_name().and_then(|name| name.to_str()) else {
+    let Some(part_path) = part_path_of(reserve_path) else {
         return false;
     };
-    let Some(audio_name) = file_name.strip_suffix(".reserve") else {
-        return false;
-    };
-    let part_path = reserve_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(".tmp")
-        .join(format!("{audio_name}.part"));
     part_path.is_file() && !marker_is_stale(&part_path, stale_after)
 }
 
