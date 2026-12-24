@@ -104,6 +104,8 @@ export const useDownloadStore = defineStore('download', () => {
   let batchRevision = 0
   let attemptSequence = 0
   let downloadsLoadGeneration = 0
+  /** 曲目删除时最新的一次清单读取；它和更早的可能读在删除之前，晚返回也不能把曲目带回来 */
+  const deletedDuringLoad = new Map<string, number>()
   let latestDownloadsLoad: Promise<void> | null = null
   watch(() => settings.downloadParallelism, () => queue.refresh())
   // 没下完的任务记在本机，重启后接着下（对齐 Android GlobalDownloadManager 恢复下载任务）
@@ -402,8 +404,8 @@ export const useDownloadStore = defineStore('download', () => {
     try {
       const result = await invoke<DownloadValidationResult>('validate_downloads')
       if (generation !== downloadsLoadGeneration) return
-      const raw = result.tracks || []
-      downloads.value = (raw || []).map((t) => ({
+      const raw = (result.tracks || []).filter(t => generation > (deletedDuringLoad.get(t.id) ?? 0))
+      downloads.value = raw.map((t) => ({
         id: t.id,
         title: t.title,
         artist: t.artist,
@@ -674,10 +676,13 @@ export const useDownloadStore = defineStore('download', () => {
     try {
       // 正在重新下载的话先停下，否则删掉之后它下完又会冒出来
       if (isDownloading(trackId)) await cancelDownload(trackId)
-      const target = getDownloadedTrack(trackId)
       const player = usePlayerStore()
+      // 正在换文件的等它换完或撤下，再删当时留在那里的那一份
+      await player.audioFileOperationFinished(getDownloadedTrack(trackId)?.filePath)
+      const target = getDownloadedTrack(trackId)
       const remove = async () => {
         await invoke('delete_download', { trackId })
+        deletedDuringLoad.set(trackId, downloadsLoadGeneration)
         downloads.value = downloads.value.filter(t => t.id !== trackId)
         player.handleDownloadedFileRemoved(trackId, target?.filePath)
       }

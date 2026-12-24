@@ -91,6 +91,7 @@ async function runtime(options = {}) {
         if (options.release) await options.release.promise
         return operation()
       },
+      audioFileOperationFinished: async () => {},
       handleDownloadedFileRemoved: (trackId, path) => invoked.push({ command: 'fileRemoved', args: { trackId, path } }),
     }) },
     './toast': { useToastStore: () => Object.fromEntries(['show', 'error', 'success'].map(method => [method, (...args) => messages.push({ method, args })])) },

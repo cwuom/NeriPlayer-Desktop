@@ -1631,6 +1631,11 @@ export const usePlayerStore = defineStore('player', () => {
     await applyNativeAudioEffects()
   }
 
+  /** 等正在改这个文件的操作做完；之后恢复播放可能要重新联网取流，不等 */
+  async function audioFileOperationFinished(filePath?: string): Promise<void> {
+    await audioFileMutations.get(audioFilePathKey(filePath))?.finished
+  }
+
   async function withReleasedAudioFile<T>(filePath: string, operation: () => Promise<T>): Promise<T> {
     const key = audioFilePathKey(filePath)
     if (audioFileMutations.has(key)) throw new Error('An operation on this audio file is already in progress')
@@ -1791,6 +1796,6 @@ export const usePlayerStore = defineStore('player', () => {
     playAll, shufflePlay, playQueueItem, addToQueueNext, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
     prefetchPlaybackTracks, prefetchIntent, upcomingTrack: () => nextPrefetchTracks()[0] ?? null,
     updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
-    handleDownloadedFileRemoved, withReleasedAudioFile, replayWithQuality, downloadedTrackForPlayback,
+    handleDownloadedFileRemoved, withReleasedAudioFile, audioFileOperationFinished, replayWithQuality, downloadedTrackForPlayback,
   }
 })
