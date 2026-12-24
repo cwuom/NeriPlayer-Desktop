@@ -18,6 +18,8 @@ const host = vi.hoisted(() => ({
   moved: undefined as (() => void) | undefined,
   beforeInner: undefined as (() => Promise<void> | void) | undefined,
   beforeOuter: undefined as (() => Promise<void> | void) | undefined,
+  afterMinimizedCheck: undefined as (() => void) | undefined,
+  watchable: true,
 }))
 
 vi.mock('@/modules/shortcuts/platform', () => ({
@@ -45,11 +47,19 @@ vi.mock('@tauri-apps/api/window', () => ({
     scaleFactor: async () => 1,
     isMaximized: async () => false,
     isFullscreen: async () => false,
-    isMinimized: async () => host.minimized,
+    isMinimized: async () => {
+      const minimized = host.minimized
+      host.afterMinimizedCheck?.()
+      return minimized
+    },
     setMinSize: async (size: Size) => { host.minimums.push({ ...size }) },
     setSize: async (size: Size) => { host.resized.push({ ...size }) },
     setPosition: async () => {},
-    onMoved: async (handler: () => void) => { host.moved = handler; return () => { host.moved = undefined } },
+    onMoved: async (handler: () => void) => {
+      if (!host.watchable) throw new Error('listen failed')
+      host.moved = handler
+      return () => { host.moved = undefined }
+    },
     onScaleChanged: async () => () => {},
   }),
 }))
@@ -60,7 +70,7 @@ async function start(uiScale: number) {
   const { installUiScale, uiScaleError, uiScaleMax } = await import('../uiScale')
   const settings = reactive({ uiScale })
   stop = await installUiScale(settings)
-  expect(uiScaleError.value).toBe(false)
+  expect(uiScaleError.value).toBe(!host.watchable)
   return { settings, uiScaleMax }
 }
 
@@ -74,8 +84,9 @@ beforeEach(() => {
   vi.resetModules()
   vi.useFakeTimers()
   Object.assign(host, {
-    windows: true, minimized: false, work: { width: 1920, height: 1040 },
+    windows: true, minimized: false, inner: { width: 1296, height: 800 }, work: { width: 1920, height: 1040 },
     zooms: [], minimums: [], resized: [], moved: undefined, beforeInner: undefined, beforeOuter: undefined,
+    afterMinimizedCheck: undefined, watchable: true,
   })
 })
 afterEach(() => {
@@ -112,6 +123,25 @@ it.each([
   expect(host.resized).toEqual([])
 })
 
+it('applies the saved scale when a window minimized at startup is restored right away', async () => {
+  host.minimized = true
+  host.afterMinimizedCheck = () => {
+    host.afterMinimizedCheck = undefined
+    host.minimized = false
+    host.moved?.()
+  }
+  await start(150)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(host.zooms).toEqual([1.5])
+  expect(host.minimums).toEqual([{ width: 1080, height: 810 }])
+})
+
+it('applies the saved scale but reports the failure when window changes cannot be watched', async () => {
+  host.watchable = false
+  await start(150)
+  expect(host.zooms).toEqual([1.5])
+})
+
 it('applies a scale chosen while minimized once the window is restored', async () => {
   const { settings } = await start(100)
   host.minimized = true
@@ -125,6 +155,15 @@ it('applies a scale chosen while minimized once the window is restored', async (
   await windowMoved()
   expect(host.zooms).toEqual([1, 1.25])
   expect(settings.uiScale).toBe(125)
+})
+
+it('ignores a window that reports no size', async () => {
+  await start(150)
+  const minimums = host.minimums.length
+  host.inner = { width: 0, height: 0 }
+  await windowMoved()
+  expect(host.zooms).toEqual([1.5])
+  expect(host.minimums).toHaveLength(minimums)
 })
 
 it('keeps the scale while the display cannot be read, but still follows the user', async () => {

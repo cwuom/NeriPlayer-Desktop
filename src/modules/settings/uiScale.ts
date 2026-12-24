@@ -159,16 +159,20 @@ export async function installUiScale(settings: { uiScale: number }): Promise<Wat
     }, 150)
   }
 
-  await apply(settings.uiScale, false)
-  const stop = watch(() => settings.uiScale, value => { void apply(value, true) })
+  // 先监听再首次计算：窗口若在这期间从最小化还原，靠 Moved 事件补算，不能错过
+  let watchFailed = false
   try {
     // 换屏 / DPI 变化时只重算最小尺寸与可用上限；userChanged=false 时绝不改窗口尺寸和位置
     unlisten.push(await appWindow.onMoved(scheduleRefresh))
     unlisten.push(await appWindow.onScaleChanged(scheduleRefresh))
   } catch (error) {
-    uiScaleError.value = true
+    watchFailed = true
     log.warn('Could not watch UI scaling constraints:', error)
   }
+  await apply(settings.uiScale, false)
+  // 首次计算成功会清掉错误标记，监听失败要在它之后再标
+  if (watchFailed) uiScaleError.value = true
+  const stop = watch(() => settings.uiScale, value => { void apply(value, true) })
   return () => {
     active = false
     if (refreshTimer) clearTimeout(refreshTimer)
