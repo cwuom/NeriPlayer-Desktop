@@ -841,6 +841,28 @@ async fn moods_written_by_android_are_read_and_republished_unchanged() {
     let mut edited = remote.data.clone();
     edited.playback_stats[1].moods = edited.playback_stats[0].moods.clone();
     assert!(crate::sync::merge::has_data_changed(&remote.data, &edited));
-    let patch = uploads(&expanded(&edited, remote.remote.as_ref()), &remote);
+    let edition = expanded(&edited, remote.remote.as_ref());
+    let patch = uploads(&edition, &remote);
+    assert!(!patch.is_empty());
     assert!(patch.iter().sum::<usize>() < 1024, "{patch:?}");
+    let reread = reload(&edition).await.unwrap();
+    assert_eq!(
+        json!(reread.data.playback_stats),
+        json!(edited.playback_stats)
+    );
+
+    // 只是来源的先后不同，不算有改动
+    let mut reordered = remote.data.clone();
+    reordered
+        .playback_stats
+        .iter_mut()
+        .for_each(|stat| stat.moods.reverse());
+    assert_ne!(
+        json!(reordered.playback_stats),
+        json!(remote.data.playback_stats)
+    );
+    assert!(!crate::sync::merge::has_data_changed(
+        &remote.data,
+        &reordered
+    ));
 }

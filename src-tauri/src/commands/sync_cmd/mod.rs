@@ -296,14 +296,14 @@ fn apply_merged_stats(
     );
     neri_library::stats::save_checked(&store)?;
     drop(store);
-    learn_synced_moods(app, &merged.playback_stats);
+    learn_synced_moods(app, merged);
     Ok(())
 }
 
 /// 记下其他设备认出来的情绪。统计已经写好了，没记成不影响它，下次同步再记
-fn learn_synced_moods(app: &AppHandle, stats: &[neri_library::sync::models::SyncTrackStat]) {
+fn learn_synced_moods(app: &AppHandle, merged: &SyncData) {
     let learned = neri_library::db::user_db()
-        .and_then(|database| neri_library::insight::learn_moods(database, stats));
+        .and_then(|database| neri_library::insight::learn_moods(database, merged));
     match learned {
         Ok(true) => {
             let _ = app.emit("track-moods-changed", ());

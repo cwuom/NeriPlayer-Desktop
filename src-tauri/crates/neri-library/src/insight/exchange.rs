@@ -1,13 +1,16 @@
 //! 情绪跟着收听统计同步：带上这台设备认出来的，记下其他设备认出来的（对齐 Android TrackMoodExchange）。
 //! 这里只搬运库里的原文，不解码：这一版不认识的情绪也要完整地留住
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection};
 
+use super::platform_subject;
+use crate::sync::manager::sync_song_to_track_pub;
 use crate::sync::merge::{mood_lessons, normalize_moods};
 use neri_common::error::AppResult;
-use neri_model::sync::models::{SyncTrackMood, SyncTrackStat};
+use neri_model::insight::InsightSource;
+use neri_model::sync::models::{SyncData, SyncTrackMood, SyncTrackStat};
 
 /// 这台设备认出来的情绪，按统计身份键取用
 pub(crate) fn known_moods(
@@ -22,17 +25,20 @@ pub(crate) fn known_moods(
 }
 
 /// 记下同步来的情绪，返回有没有新的
-pub fn learn_moods(database: &crate::db::UserDatabase, stats: &[SyncTrackStat]) -> AppResult<bool> {
-    // 多数时候没有新的，不必为此开写事务
-    if database
-        .read(|connection| pending(connection, stats))?
-        .is_empty()
-    {
+pub fn learn_moods(database: &crate::db::UserDatabase, merged: &SyncData) -> AppResult<bool> {
+    let stats = &merged.playback_stats;
+    // 多数时候没有新的，不必为此翻找歌曲、开写事务
+    let mut offered = database.read(|connection| pending(connection, stats))?;
+    let matches = current_matches(merged, &offered);
+    let fits = |key: &str, mood: &SyncTrackMood| fits_match(matches.get(key), mood);
+    offered.retain(|(key, mood)| fits(key, mood));
+    if offered.is_empty() {
         return Ok(false);
     }
     let now = chrono::Utc::now().timestamp_millis();
     database.write(|transaction| {
-        let lessons = pending(transaction, stats)?;
+        let mut lessons = pending(transaction, stats)?;
+        lessons.retain(|(key, mood)| fits(key, mood));
         // 已有的行保留录音时长和写入时间，空答案的有效期不能因此延长
         let mut upsert = transaction.prepare_cached(
             "INSERT INTO track_insight
@@ -55,6 +61,48 @@ pub fn learn_moods(database: &crate::db::UserDatabase, stats: &[SyncTrackStat]) 
         }
         Ok(!lessons.is_empty())
     })
+}
+
+/// 待写入的平台情绪所属的歌，现在各自对应哪首网易云歌曲。
+///
+/// 歌词匹配和情绪各自合并，归档里可能是新匹配配着旧匹配的情绪；本机还没问过这首歌时，
+/// 只有歌曲自己带着的匹配能认出来。同一首歌可能在几个歌单里，都算
+fn current_matches(
+    merged: &SyncData,
+    offered: &[(&str, SyncTrackMood)],
+) -> HashMap<String, HashSet<u64>> {
+    let mut matches: HashMap<String, HashSet<u64>> = offered
+        .iter()
+        .filter(|(_, mood)| is_platform(mood))
+        .map(|(key, _)| (key.to_string(), HashSet::new()))
+        .collect();
+    if matches.is_empty() {
+        return matches;
+    }
+    let songs = (merged.playlists.iter().flat_map(|list| &list.songs))
+        .chain(merged.recent_plays.iter().map(|play| &play.song));
+    for song in songs {
+        if let Some(found) = matches.get_mut(&song.identity().stable_key()) {
+            found.extend(platform_subject(&sync_song_to_track_pub(song)).map(|it| it.song_id));
+        }
+    }
+    matches
+}
+
+/// 不知道现在的匹配时无从核对，照收；下次播放发现对不上会重新询问
+fn fits_match(current: Option<&HashSet<u64>>, mood: &SyncTrackMood) -> bool {
+    let Some(current) = current.filter(|found| is_platform(mood) && !found.is_empty()) else {
+        return true;
+    };
+    let subject = mood
+        .subject
+        .as_deref()
+        .and_then(|id| id.trim().parse().ok());
+    subject.is_some_and(|id: u64| current.contains(&id))
+}
+
+fn is_platform(mood: &SyncTrackMood) -> bool {
+    mood.source == InsightSource::Netease.key()
 }
 
 /// 要写入的每一条。换过匹配、或者已经更新的那一行不动，哪怕它还没有答案
@@ -111,7 +159,15 @@ mod tests {
     use super::*;
     use crate::db::UserDatabase;
     use crate::insight::{find, save_matched_lookup, InsightRecord, PlatformSubject};
-    use neri_model::insight::InsightSource;
+    use neri_model::sync::models::{SyncPlaylist, SyncSong};
+
+    fn learn(database: &UserDatabase, stats: &[SyncTrackStat]) -> bool {
+        let merged = SyncData {
+            playback_stats: stats.to_vec(),
+            ..Default::default()
+        };
+        learn_moods(database, &merged).unwrap()
+    }
 
     fn mood(source: &str, moods: &str, subject: Option<&str>) -> SyncTrackMood {
         SyncTrackMood {
@@ -146,12 +202,12 @@ mod tests {
             stat("a", vec![local.clone(), platform.clone()]),
             stat("b", vec![]),
         ];
-        assert!(learn_moods(&database, &stats).unwrap());
+        assert!(learn(&database, &stats));
         assert_eq!(
             known(&database),
             HashMap::from([("a".to_string(), vec![local, platform])])
         );
-        assert!(!learn_moods(&database, &stats).unwrap());
+        assert!(!learn(&database, &stats));
     }
 
     #[test]
@@ -172,7 +228,7 @@ mod tests {
             .unwrap();
         assert!(known(&database).is_empty());
         let offered = [stat("a", vec![mood("netease", "happy,1000", Some("9"))])];
-        assert!(learn_moods(&database, &offered).unwrap());
+        assert!(learn(&database, &offered));
         let filled = database
             .read(|connection| find(connection, "a", source))
             .unwrap()
@@ -186,7 +242,7 @@ mod tests {
     fn the_mood_of_a_former_match_does_not_come_back() {
         let database = UserDatabase::open_in_memory().unwrap();
         let former = [stat("a", vec![mood("netease", "sad,1000", Some("9"))])];
-        assert!(learn_moods(&database, &former).unwrap());
+        assert!(learn(&database, &former));
         let other = PlatformSubject {
             song_id: 7,
             direct: false,
@@ -197,10 +253,63 @@ mod tests {
                 save_matched_lookup(transaction, "a", &other, 180_000, old.as_ref(), None)
             })
             .unwrap();
-        assert!(!learn_moods(&database, &former).unwrap());
+        assert!(!learn(&database, &former));
         assert!(known(&database).is_empty());
         let current = [stat("a", vec![mood("netease", "happy,1000", Some("7"))])];
-        assert!(learn_moods(&database, &current).unwrap());
+        assert!(learn(&database, &current));
+    }
+
+    /// 本机从没问过这首歌，归档里却是新匹配配着旧匹配的情绪
+    #[test]
+    fn a_device_without_an_answer_only_takes_the_mood_of_the_current_match() {
+        let matched = |song: &str| SyncSong {
+            id: "123".into(),
+            channel_id: Some("qq".into()),
+            audio_id: Some("001".into()),
+            matched_lyric_source: Some("CLOUD_MUSIC".into()),
+            matched_song_id: Some(song.into()),
+            ..Default::default()
+        };
+        let direct = SyncSong {
+            id: "9".into(),
+            channel_id: Some("netease".into()),
+            audio_id: Some("9".into()),
+            ..matched("7")
+        };
+        let learned = |song: SyncSong, moods: Vec<SyncTrackMood>| {
+            let database = UserDatabase::open_in_memory().unwrap();
+            let merged = SyncData {
+                playback_stats: vec![stat(&song.identity().stable_key(), moods)],
+                playlists: vec![SyncPlaylist {
+                    id: "7".into(),
+                    name: "歌单".into(),
+                    songs: vec![song],
+                    created_at: 1,
+                    modified_at: 1,
+                    is_deleted: false,
+                    song_order_version: 0,
+                }],
+                ..Default::default()
+            };
+            let changed = learn_moods(&database, &merged).unwrap();
+            let kept: Vec<_> = known(&database).into_values().flatten().collect();
+            assert_eq!(changed, !kept.is_empty());
+            kept
+        };
+        let platform = mood("netease", "sad,1000", Some("9"));
+        let local = mood("local", "calm,1000", None);
+        assert!(learned(matched("7"), vec![platform.clone()]).is_empty());
+        // 本地分析听的是录音本身，与匹配无关
+        assert_eq!(
+            learned(matched("7"), vec![local.clone(), platform.clone()]),
+            [local]
+        );
+        for song in [matched("9"), direct] {
+            assert_eq!(
+                learned(song, vec![platform.clone()]),
+                std::slice::from_ref(&platform)
+            );
+        }
     }
 
     #[test]
@@ -221,6 +330,6 @@ mod tests {
             })
             .unwrap();
         let offered = [stat("a", vec![mood("local", "sad,1000", None)])];
-        assert!(!learn_moods(&database, &offered).unwrap());
+        assert!(!learn(&database, &offered));
     }
 }

@@ -1116,7 +1116,11 @@ mod tests {
             ..Default::default()
         });
         stats[0].play_count = 4;
-        stats[0].moods = vec![crate::sync::models::SyncTrackMood::default()];
+        stats[0].moods = vec![crate::sync::models::SyncTrackMood {
+            source: "local".into(),
+            moods: "happy,1000".into(),
+            ..Default::default()
+        }];
 
         store.apply_merged(&stats, &buckets, cleared_at, "desktop");
 
