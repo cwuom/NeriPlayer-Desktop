@@ -384,7 +384,6 @@ defineExpose({
   background: var(--md-surface-container-lowest);
   box-shadow: 0 -1px 0 var(--hairline);
   container-type: inline-size;
-  transition: left 260ms var(--ease-emphasized);
 }
 
 /* ---------- 进度 ---------- */
