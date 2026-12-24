@@ -85,7 +85,8 @@ onMounted(() => void local.start())
 
 @media (prefers-reduced-motion: reduce) {
   .playlists-enter-active,
-  .playlists-leave-active { transition: none; }
+  .playlists-leave-active,
+  .sidebar-playlist { transition: none; }
 }
 
 .sidebar-playlists {
@@ -105,7 +106,7 @@ onMounted(() => void local.start())
   color: var(--md-on-surface-variant);
   font-size: var(--fs-13);
   font-weight: 500;
-  transition: color 180ms ease-out;
+  transition: color 180ms ease-out, padding 260ms var(--ease-emphasized);
 
   &:hover { color: var(--md-on-surface); .playlist-cover { transform: scale(1.06); } }
   &:active .playlist-cover { transform: scale(0.94); }
@@ -153,6 +154,7 @@ onMounted(() => void local.start())
   &:hover { background: var(--state-hover); color: var(--md-on-surface); }
 }
 
-:global(html.sidebar-collapsed .sidebar-playlist) { justify-content: center; height: 48px; padding: 0; }
+/* 封面居中：57px = 侧栏左右内边距 20 + 边框 1 + 封面 36，写法同 SideNav 的图标 */
+:global(html.sidebar-collapsed .sidebar-playlist) { height: 48px; padding: 0 calc((var(--sidebar-width) - 57px) / 2); }
 :global(html.sidebar-collapsed .sidebar-playlist .playlist-cover) { flex-basis: 36px; height: 36px; }
 </style>

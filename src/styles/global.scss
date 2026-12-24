@@ -117,7 +117,8 @@
   /* 顶栏右侧被自绘窗口按钮占用的宽度（macOS 红绿灯在左侧侧栏上方，不占内容区） */
   --window-controls-width: 136px;
   /* 侧栏宽度可以拖动，拖出来的值由 SideNav 写在 html 的 --sidebar-user-width 上 */
-  --sidebar-width: var(--sidebar-user-width, 228px);
+  --sidebar-expanded-width: var(--sidebar-user-width, 228px);
+  --sidebar-rail-width: max(68px, var(--traffic-light-safe-width, 0px));
 
   --font-family-default: 'MiSans', 'Inter', -apple-system, BlinkMacSystemFont,
     'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
@@ -130,9 +131,16 @@
   --font-hand: 'Caveat Variable', var(--font-family);
 }
 
-html.sidebar-collapsed {
-  --sidebar-width: max(68px, var(--traffic-light-safe-width, 0px));
-}
+/* 当前侧栏宽度只写给用到它的小块元素：写在 html 上会被全文档继承，收放一次就要重算所有节点的样式。
+   内容区节点最多，直接改外边距，不让变量传进页面 */
+.side-nav,
+.mini-player,
+.toast-container { --sidebar-width: var(--sidebar-expanded-width); }
+html.sidebar-collapsed .side-nav,
+html.sidebar-collapsed .mini-player,
+html.sidebar-collapsed .toast-container { --sidebar-width: var(--sidebar-rail-width); }
+.app-layout > .content { margin-left: var(--sidebar-expanded-width); }
+html.sidebar-collapsed .app-layout > .content { margin-left: var(--sidebar-rail-width); }
 
 /* macOS：更高的标题栏承载垂直居中的红绿灯（trafficLightPosition 20/20） */
 html.platform-mac {

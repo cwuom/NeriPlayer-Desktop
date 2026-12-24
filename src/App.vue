@@ -46,6 +46,7 @@ import MiniPlayer from '@/components/MiniPlayer.vue'
 import MiniPlayerPanels from '@/components/player/MiniPlayerPanels.vue'
 import NowPlaying from '@/components/NowPlaying.vue'
 import SideNav from '@/components/SideNav.vue'
+import { animateSidebarShift } from '@/modules/layout/sidebarMotion'
 import AppToast from '@/components/AppToast.vue'
 import BiliVideoPartsDialog from '@/components/bilibili/BiliVideoPartsDialog.vue'
 import UpdateDialog from '@/components/UpdateDialog.vue'
@@ -407,6 +408,16 @@ function restoreContentScroll() {
   contentRef.value?.scrollTo({ top: pendingScrollTop, left: 0 })
 }
 
+// 侧栏收放或改宽度：布局已经切到新宽度，这里补上过渡。NVIDIA 兼容模式不动画整页，直接到位
+function onSidebarShift(nav: HTMLElement, from: number) {
+  const content = contentRef.value
+  if (!content) return
+  animateSidebarShift(
+    { from, to: content.offsetLeft, nav, content, miniPlayer: miniPlayerRef.value?.$el as HTMLElement | undefined },
+    nvidiaCompat.value || window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  )
+}
+
 // 动态取色：跟随封面主题色。解析当前深浅色，供令牌生成使用
 function resolveDynamicIsDark(): boolean {
   const mode = settingsStore.darkMode
@@ -718,7 +729,7 @@ onUnmounted(() => {
       :opacity="settingsStore.backgroundImageAlpha"
       :dim="settingsStore.backgroundImageDim"
     />
-    <SideNav class="app-side-nav" :class="{ covered: isPageCovered }" :inert="isPageCovered || undefined" />
+    <SideNav class="app-side-nav" :class="{ covered: isPageCovered }" :inert="isPageCovered || undefined" @shift="onSidebarShift" />
     <main
       ref="contentRef"
       class="content"
@@ -814,7 +825,6 @@ onUnmounted(() => {
 }
 
 .app-side-nav {
-  position: relative;
   z-index: 2;
 }
 
@@ -825,6 +835,7 @@ onUnmounted(() => {
 .content {
   flex: 1;
   min-width: 0;
+  /* 侧栏是绝对定位的，让出它宽度的 margin-left 在 global.scss 里随收放切换 */
   /* 内容区也铺到窗口顶边：顶栏这一行留给页面自己的吸顶栏（返回、搜索），
      没有吸顶栏的页面由 padding 让出这一行，再由 .content-drag-strip 提供拖动窗口的区域 */
   padding-top: var(--titlebar-height, 36px);

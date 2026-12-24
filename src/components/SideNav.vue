@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
@@ -10,6 +10,11 @@ import {
 import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 import SidebarPlaylists from './sidebar/SidebarPlaylists.vue'
 import GlidePill from './ui/GlidePill.vue'
+
+const emit = defineEmits<{
+  /** 布局已切到新宽度；from 是切换前画面上的宽度，过渡由 App 连同内容区、底栏一起播放 */
+  shift: [nav: HTMLElement, from: number]
+}>()
 
 const router = useRouter()
 const route = useRoute()
@@ -68,10 +73,6 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 const autoRail = computed(() => viewportWidth.value < SIDEBAR_AUTO_RAIL_WIDTH)
 const collapsed = computed(() => autoRail.value || userCollapsed.value)
 
-watchEffect(() => {
-  document.documentElement.classList.toggle('sidebar-collapsed', collapsed.value)
-})
-
 function toggleCollapsed() {
   userCollapsed.value = !userCollapsed.value
   writeSidebarCollapsed(userCollapsed.value)
@@ -87,9 +88,23 @@ function togglePlaylists() {
 const WIDTH_STEP = 12
 const width = ref(readSidebarWidth())
 const resizing = ref(false)
-watchEffect(() => {
-  document.documentElement.style.setProperty('--sidebar-user-width', `${width.value}px`)
-})
+const navRef = ref<HTMLElement | null>(null)
+function applyLayout() {
+  const root = document.documentElement
+  root.classList.toggle('sidebar-collapsed', collapsed.value)
+  // 写 html 的行内变量会让全文档重算样式，收放时宽度没变就不碰
+  const value = `${width.value}px`
+  if (root.style.getPropertyValue('--sidebar-user-width') !== value) root.style.setProperty('--sidebar-user-width', value)
+}
+applyLayout()
+// post：侧栏自己的类名已更新，与 html 上的改动合并成一次布局
+watch([collapsed, width], () => {
+  const nav = navRef.value
+  const from = nav?.offsetWidth ?? 0
+  applyLayout()
+  // 拖动时宽度要跟手，不能走过渡
+  if (nav && !resizing.value) emit('shift', nav, from)
+}, { flush: 'post' })
 watchEffect(() => {
   document.documentElement.classList.toggle('sidebar-resizing', resizing.value)
 })
@@ -119,7 +134,7 @@ function go(item: NavItem) {
 </script>
 
 <template>
-  <nav class="side-nav" :class="{ collapsed }" :aria-label="t('nav.home')">
+  <nav ref="navRef" class="side-nav" :class="{ collapsed }" :aria-label="t('nav.home')">
     <div ref="scrollRef" class="nav-scroll" @focusin="syncRovingTabStop" @keydown="moveRovingFocus($event, { axis: 'vertical' })">
       <GlidePill />
       <GlidePill :follow="glideKey" />
@@ -242,16 +257,19 @@ function go(item: NavItem) {
 <style scoped lang="scss">
 .side-nav {
   --glide-radius: 12px;
+  /* 脱离文档流：内容区用外边距让位，侧栏的宽度动画不会带着整页逐帧重排。
+     宽度过渡由 modules/layout/sidebarMotion 播放，与内容区的平移同步 */
+  position: absolute;
+  top: 0;
+  left: 0;
   width: var(--sidebar-width, 228px);
   height: 100%;
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
   /* 侧栏从窗口顶边开始，顶栏品牌与窗口按钮叠在它上面 */
   padding: calc(var(--titlebar-height, 36px) + 4px) 10px 10px;
   background: var(--clean-sidebar, var(--md-surface-container));
   border-right: 1px solid var(--hairline);
-  transition: width 260ms var(--ease-emphasized);
 }
 
 .nav-scroll {
@@ -327,13 +345,13 @@ function go(item: NavItem) {
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 180ms ease-out;
+  transition: color 180ms ease-out, padding 260ms var(--ease-emphasized);
 
   .collapsed & {
-    justify-content: center;
-    gap: 0;
     height: 42px;
-    padding: 0;
+    /* 图标居中：44px = 侧栏左右内边距 20 + 边框 1 + 图标 23。
+       用内边距而不是 justify-content，图标直接移过去，不会先跳到旧宽度的中间 */
+    padding: 0 calc((var(--sidebar-width) - 44px) / 2);
   }
 
   &:hover { color: var(--md-on-surface); }
@@ -364,7 +382,6 @@ function go(item: NavItem) {
   transition: opacity 180ms var(--ease-standard);
 
   .collapsed & {
-    max-width: 0;
     opacity: 0;
     pointer-events: none;
   }
@@ -394,12 +411,9 @@ function go(item: NavItem) {
   &:focus-visible::after { opacity: 0.6; }
 }
 
-/* 拖动时宽度要跟手，不能走展开收起的过渡 */
-:global(html.sidebar-resizing .side-nav),
-:global(html.sidebar-resizing .mini-player) { transition: none; }
 :global(html.sidebar-resizing #app) { cursor: col-resize; }
 
 @media (prefers-reduced-motion: reduce) {
-  .side-nav, .nav-item, .nav-label, .nav-section-title .material-symbols-rounded { transition: none; }
+  .nav-item, .nav-label, .nav-section-title .material-symbols-rounded { transition: none; }
 }
 </style>
