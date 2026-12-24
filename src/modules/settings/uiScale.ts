@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { currentMonitor, getCurrentWindow, LogicalSize, PhysicalPosition } from '@tauri-apps/api/window'
 import { normalizeUiScale, UI_SCALE_DEFAULT, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP } from './uiScaleRange'
-import { isMacPlatform } from '@/modules/shortcuts/platform'
+import { isMacPlatform, isWindowsPlatform } from '@/modules/shortcuts/platform'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('ui-scale')
@@ -64,17 +64,37 @@ export async function installUiScale(settings: { uiScale: number }): Promise<Wat
     }
   }
 
+  /**
+   * 读取窗口与所在屏幕的尺寸，读到的不是正常显示时的尺寸就返回 null。
+   * Windows 上无边框窗口最小化后内框是 144×20 而不是 0。各项又是分几次 IPC 读的，窗口恰好在中间还原时，
+   * 会拿最小化的内框去减还原后的外框，把边框算成几百像素，缩放上限随之掉到 35% 左右。
+   * 所以读之前和之后都要确认没有最小化；还原时必有 Moved 事件，到时会重新计算
+   */
+  async function readGeometry() {
+    const isMinimized = async () => isWindowsPlatform && await appWindow.isMinimized()
+    if (await isMinimized()) return null
+    const [inner, outer, dpi, monitor, maximized, fullscreen] = await Promise.all([
+      appWindow.innerSize(), appWindow.outerSize(), appWindow.scaleFactor(), currentMonitor(), appWindow.isMaximized(), appWindow.isFullscreen(),
+    ])
+    if (await isMinimized()) return null
+    if (inner.width <= 0 || inner.height <= 0 || dpi <= 0) return null
+    // 屏幕休眠或切换的瞬间，系统可能给不出屏幕信息，工作区是 0×0
+    const workArea = monitor && monitor.workArea.size.width > 0 && monitor.workArea.size.height > 0 ? monitor.workArea : null
+    return { inner, outer, dpi, workArea, maximized, fullscreen }
+  }
+
   function apply(value: number, userChanged: boolean): Promise<void> {
     pending = pending.then(async () => {
       if (!active) return
-      const [inner, outer, dpi, monitor, maximized, fullscreen] = await Promise.all([
-        appWindow.innerSize(), appWindow.outerSize(), appWindow.scaleFactor(), currentMonitor(), appWindow.isMaximized(), appWindow.isFullscreen(),
-      ])
-      if (!active || inner.width <= 0 || inner.height <= 0 || dpi <= 0) return
+      const geometry = await readGeometry()
+      if (!active || !geometry) return
+      const { inner, outer, dpi, workArea, maximized, fullscreen } = geometry
+      // 不知道屏幕多大就算不出上限，已经生效的缩放保持不变
+      if (!workArea && hasAppliedScale && !userChanged) return
       const frameWidth = Math.max(0, outer.width - inner.width)
       const frameHeight = Math.max(0, outer.height - inner.height)
-      const availableWidth = monitor ? (monitor.workArea.size.width - frameWidth) / dpi : inner.width / dpi
-      const availableHeight = monitor ? (monitor.workArea.size.height - frameHeight) / dpi : inner.height / dpi
+      const availableWidth = workArea ? (workArea.size.width - frameWidth) / dpi : inner.width / dpi
+      const availableHeight = workArea ? (workArea.size.height - frameHeight) / dpi : inner.height / dpi
       titlebarInset = isMacPlatform && !fullscreen ? MAC_TITLEBAR_HEIGHT : 0
       uiScaleMax.value = Math.max(UI_SCALE_DEFAULT, uiScaleLimitForSize(availableWidth, availableHeight, titlebarInset))
       // 100% 永远可用：小屏靠响应式布局适配，不再强行缩小整个界面
@@ -93,13 +113,13 @@ export async function installUiScale(settings: { uiScale: number }): Promise<Wat
       if (userChanged && !maximized && !fullscreen && (Math.abs(width - inner.width / dpi) >= 1 || Math.abs(height - inner.height / dpi) >= 1)) {
         await appWindow.setSize(new LogicalSize(width, height))
         if (!active) return
-        if (monitor) {
+        if (workArea) {
           const position = await appWindow.outerPosition()
           if (!active) return
-          const left = monitor.workArea.position.x
-          const top = monitor.workArea.position.y
-          const x = Math.max(left, Math.min(position.x, left + monitor.workArea.size.width - width * dpi - frameWidth))
-          const y = Math.max(top, Math.min(position.y, top + monitor.workArea.size.height - height * dpi - frameHeight))
+          const left = workArea.position.x
+          const top = workArea.position.y
+          const x = Math.max(left, Math.min(position.x, left + workArea.size.width - width * dpi - frameWidth))
+          const y = Math.max(top, Math.min(position.y, top + workArea.size.height - height * dpi - frameHeight))
           if (x !== position.x || y !== position.y) await appWindow.setPosition(new PhysicalPosition(x, y))
           if (!active) return
         }
@@ -139,16 +159,20 @@ export async function installUiScale(settings: { uiScale: number }): Promise<Wat
     }, 150)
   }
 
-  await apply(settings.uiScale, false)
-  const stop = watch(() => settings.uiScale, value => { void apply(value, true) })
+  // 先监听再首次计算：窗口若在这期间从最小化还原，靠 Moved 事件补算，不能错过
+  let watchFailed = false
   try {
     // 换屏 / DPI 变化时只重算最小尺寸与可用上限；userChanged=false 时绝不改窗口尺寸和位置
     unlisten.push(await appWindow.onMoved(scheduleRefresh))
     unlisten.push(await appWindow.onScaleChanged(scheduleRefresh))
   } catch (error) {
-    uiScaleError.value = true
+    watchFailed = true
     log.warn('Could not watch UI scaling constraints:', error)
   }
+  await apply(settings.uiScale, false)
+  // 首次计算成功会清掉错误标记，监听失败要在它之后再标
+  if (watchFailed) uiScaleError.value = true
+  const stop = watch(() => settings.uiScale, value => { void apply(value, true) })
   return () => {
     active = false
     if (refreshTimer) clearTimeout(refreshTimer)
