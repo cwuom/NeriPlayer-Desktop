@@ -1,4 +1,5 @@
-// 逐曲音乐情绪：播放时识别，统计页读取。结论只存在本机，不随云同步
+// 逐曲音乐情绪：播放时识别，统计页读取。结论跟着收听统计同步
+import { listen } from '@tauri-apps/api/event'
 import { defineStore } from 'pinia'
 import { shallowRef, watch } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
@@ -103,6 +104,10 @@ export const useTrackMoodsStore = defineStore('trackMoods', () => {
       attempt('local', async () => analyzeTrackMood(track, await loadLyrics(), generation)),
     ])
   }
+
+  // 同步带来了其他设备认出的情绪。歌没变时统计刷新不会重读情绪，要单独通知
+  void listen('track-moods-changed', () => void reload())
+    .catch(error => log.warn('listen track-moods-changed failed:', summarizeLogError(error)))
 
   return { moods, show, hide, reload, recognize }
 })

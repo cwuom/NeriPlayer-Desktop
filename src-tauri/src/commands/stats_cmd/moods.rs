@@ -1,5 +1,5 @@
 //! 音乐情绪命令：播放时向网易云询问并分析正在播放的音频，统计页读取合成后的结论。
-//! 结论只存在本机，请求失败不落库，下次播放再问
+//! 结论跟着收听统计同步，请求失败不落库，下次播放再问
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;

@@ -1665,7 +1665,7 @@
     "bili_sponsor_block": "BilibiliSponsorBlock 自动跳过",
     "bili_sponsor_block_desc": "查询当前视频的公开片段，自动跳过片头、片尾、赞助、填充和非音乐内容。只向第三方服务 bsbsb.top 发送 BV 号的哈希前缀，不上传账号或播放记录；一起听期间不跳过",
     "track_mood": "音乐情绪识别",
-    "track_mood_desc": "识别歌曲的多种情绪与标签，显示在播放统计里；结论只保存在本机",
+    "track_mood_desc": "识别歌曲的多种情绪与标签，显示在播放统计里；结论随播放统计一起同步",
     "track_insight_source": "情绪来源",
     "track_insight_source_netease": "网易云音乐",
     "track_insight_source_netease_desc": "以平台标注为主，用本地分析补充和修正；未收录的歌曲只用本地分析。打开播放统计时会给还没识别过的网易云歌曲补查",

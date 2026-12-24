@@ -1051,6 +1051,30 @@ pub struct SyncTrackStat {
     pub counter_base_play_count: i32,
     #[serde(default)]
     pub counter_shards: Vec<SyncPlaybackCounterShard>,
+    /// 各来源认出的情绪，对齐 Android ProtoNumber(17)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moods: Vec<SyncTrackMood>,
+}
+
+/// 一首歌在某个来源下的情绪，跟着它的收听统计一起同步（对齐 Android SyncTrackMood）
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTrackMood {
+    #[serde(default)]
+    pub source: String,
+    /// 情绪与占比，和本地记录用同一种紧凑文本；不认识的情绪也要原样带着
+    #[serde(default)]
+    pub moods: String,
+    /// 换行分隔的原文标签
+    #[serde(default)]
+    pub tags: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<i32>,
+    /// 平台结论取自哪首曲目，本地分析为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub revision: i32,
 }
 
 /// 播放计数分片

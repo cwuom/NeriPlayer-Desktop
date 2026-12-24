@@ -1,16 +1,20 @@
 //! 逐曲音乐情绪（对齐 Android `data/stats/insight`）：平台标签与本地分析各存一行，
-//! 读取时合成一份结论。结论只留在本机，不进同步存档；同步来的播放统计按身份键对上它
+//! 读取时合成一份结论。结论跟着收听统计一起同步，按身份键对上
 
+mod exchange;
 mod fusion;
 mod netease;
 mod store;
 
+pub(crate) use exchange::known_moods;
+pub use exchange::learn_moods;
 pub use netease::{mood_of, platform_subject, PlatformSubject};
 pub use store::{find, read_moods, save, save_matched_lookup, InsightRecord};
 
 use neri_model::insight::InsightSource;
 
-/// 算法或标签规则变化后加一，旧版本的结论会重新得出；与 Android 的版本号各自独立演进。
+/// 算法或标签规则变化后加一，旧版本的结论会重新得出。
+/// 结论会同步，同一个版本号在 Android 和 iOS 上必须指同一套规则，要改就一起改。
 ///
 /// 本地第 6 版修正了半速误判和明亮音色的效价，网易云第 2 版扩充了标签词表
 pub const fn revision(source: InsightSource) -> i64 {

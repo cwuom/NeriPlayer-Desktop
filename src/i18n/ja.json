@@ -1665,7 +1665,7 @@
     "bili_sponsor_block": "BilibiliSponsorBlock 自動スキップ",
     "bili_sponsor_block_desc": "現在の動画の公開セグメントを取得し、イントロ、アウトロ、スポンサー、つなぎ、音楽以外の部分を自動でスキップします。サードパーティーサービス bsbsb.top には BV 番号のハッシュ接頭辞だけを送信し、アカウント情報や再生履歴は送信しません。一緒に聴く中はスキップしません",
     "track_mood": "音楽のムード認識",
-    "track_mood_desc": "曲ごとの複数のムードとタグを認識し、再生統計に表示します。結果はこのデバイスにのみ保存されます",
+    "track_mood_desc": "曲ごとの複数のムードとタグを認識し、再生統計に表示します。結果は再生統計と一緒に同期されます",
     "track_insight_source": "ムードの情報源",
     "track_insight_source_netease": "NetEase Cloud Music",
     "track_insight_source_netease_desc": "プラットフォームのラベルを基に、デバイス上の解析で補完・補正します。ラベルのない曲はデバイス上の解析のみを使います。再生統計を開くと、未認識の NetEase の曲を照会します",

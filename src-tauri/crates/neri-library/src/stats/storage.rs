@@ -310,6 +310,7 @@ fn stat_from_row(row: &Row<'_>, offset: usize) -> AppResult<SyncTrackStat> {
         counter_shards: serde_json::from_str(&provenance).map_err(|error| {
             AppError::Other(format!("Stored playback stat shards are invalid: {error}"))
         })?,
+        moods: Vec::new(),
     })
 }
 

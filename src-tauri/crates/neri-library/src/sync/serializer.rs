@@ -920,6 +920,29 @@ fn track_stat_to_proto(s: &SyncTrackStat) -> ProtoSyncTrackStat {
             .iter()
             .map(counter_shard_to_proto)
             .collect(),
+        moods: s.moods.iter().map(track_mood_to_proto).collect(),
+    }
+}
+
+fn track_mood_to_proto(mood: &SyncTrackMood) -> ProtoSyncTrackMood {
+    ProtoSyncTrackMood {
+        source: mood.source.clone(),
+        moods: mood.moods.clone(),
+        tags: mood.tags.clone(),
+        bpm: mood.bpm,
+        subject: mood.subject.clone(),
+        revision: mood.revision,
+    }
+}
+
+fn proto_to_track_mood(mood: &ProtoSyncTrackMood) -> SyncTrackMood {
+    SyncTrackMood {
+        source: mood.source.clone(),
+        moods: mood.moods.clone(),
+        tags: mood.tags.clone(),
+        bpm: mood.bpm,
+        subject: mood.subject.clone(),
+        revision: mood.revision,
     }
 }
 
@@ -945,6 +968,7 @@ fn proto_to_track_stat(p: &ProtoSyncTrackStat) -> SyncTrackStat {
             .iter()
             .map(proto_to_counter_shard)
             .collect(),
+        moods: p.moods.iter().map(proto_to_track_mood).collect(),
     }
 }
 

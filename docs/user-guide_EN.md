@@ -166,7 +166,8 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Music mood** combines NetEase labels, on-device audio analysis and available lyrics in Chinese, English, Japanese and Korean.
   When lyrics are missing, the title without bracketed notes provides a weak clue.
   Listening stats show the mood distribution, genre tags, and the most played songs of each mood.
-  You can switch to on-device analysis only or turn it off. Results stay on the device, and each device recognizes songs itself.
+  You can switch to on-device analysis only or turn it off. With cloud sync on, results travel with the listening stats,
+  so other devices do not have to recognize the same songs again.
 - **Listen Together**: create/join rooms, invitations, playback and queue sync, member controls,
   reconnection, repeat/shuffle modes, custom servers, and configurable session playback URL sharing.
   LAN Listen Together works without a server: it interoperates with Android (protocol v9),
@@ -355,7 +356,7 @@ Current sync targets:
 - Favorite playlists and artists stored as favorite records
 - Playlist last-opened times, open counts, and deletion records
 - Recent plays, deletion records, and long-form resume information
-- Play counts, listening time, daily stat buckets, and clearing markers
+- Play counts, listening time, daily stat buckets, and clearing markers, plus the mood, tags, and tempo of each song
 - Bilibili skip ranges identified by `bvid + cid`, including clearing markers
 
 ### Technical details
@@ -374,6 +375,8 @@ Current sync targets:
   a dialog asks you to confirm that every device has been updated. Sync continues only after that
   and rewrites the whole remote as V5; nothing is merged or uploaded before you confirm.
   Update every client and keep backups before migration.
+- **Mood sync**: once an archive contains song moods, older desktop versions without support for them report an error and stop syncing.
+  Their local data is not affected, and syncing resumes after an update.
 - **Security boundary**: remote archives are not end-to-end encrypted.
   Audio, downloaded files, platform cookies, and playback tokens are not uploaded.
   Local paths, output devices, and similar configuration must be prepared separately on another device.

@@ -429,6 +429,10 @@ impl StatsStore {
         let merged = crate::sync::merge::three_way_merge(&current, &incoming, 0, &HashMap::new());
         self.cleared_at = merged.playback_stats_cleared_at;
         self.stats = merged.playback_stats;
+        // 情绪以 track_insight 表为准，同步时再带上，统计里不留第二份
+        for stat in &mut self.stats {
+            stat.moods = Vec::new();
+        }
         self.buckets = merged.playback_stat_buckets;
         self.track_shards = self
             .stats
@@ -666,6 +670,7 @@ fn bucket_to_stat(bucket: &SyncPlaybackStatBucket) -> SyncTrackStat {
         counter_base_listen_ms: 0,
         counter_base_play_count: 0,
         counter_shards: Vec::new(),
+        moods: Vec::new(),
     }
 }
 
@@ -1111,10 +1116,12 @@ mod tests {
             ..Default::default()
         });
         stats[0].play_count = 4;
+        stats[0].moods = vec![crate::sync::models::SyncTrackMood::default()];
 
         store.apply_merged(&stats, &buckets, cleared_at, "desktop");
 
         assert_eq!(store.stats[0].play_count, 4);
+        assert!(store.stats[0].moods.is_empty());
         // 只留本机分片，否则下轮上传会把他机增量重复累加
         let shards = &store.track_shards["k"];
         assert_eq!(shards.len(), 1);

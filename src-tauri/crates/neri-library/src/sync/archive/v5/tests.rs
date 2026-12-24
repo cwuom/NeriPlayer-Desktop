@@ -1,6 +1,6 @@
 use super::super::{envelope, load, prepare, publishable, v4, MANIFEST_FILE, MAX_METADATA_BYTES};
 use super::*;
-use crate::sync::models::{SyncPlaylist, SyncRecentPlay, SyncSong, SyncTrackStat};
+use crate::sync::models::{SyncPlaylist, SyncRecentPlay, SyncSong, SyncTrackMood, SyncTrackStat};
 use serde_json::json;
 
 const HOUR_MS: i64 = 3_600_000;
@@ -794,4 +794,53 @@ async fn a_large_change_writes_a_new_base() {
     assert!(value.main.patch.root.is_none());
     assert_ne!(value.main.base, manifest_of(&remote).main.base);
     assert_library(&reload(&rewritten).await.unwrap(), &data);
+}
+
+/// Android 写出的情绪原样读回，没有改动时一个字节也不重新上传
+#[tokio::test]
+async fn moods_written_by_android_are_read_and_republished_unchanged() {
+    let (_, remote) = fixture("v5-android-moods").await;
+    let local = SyncTrackMood {
+        source: "local".into(),
+        moods: "sad,700;calm,300".into(),
+        bpm: Some(90),
+        revision: 6,
+        ..Default::default()
+    };
+    let netease = SyncTrackMood {
+        source: "netease".into(),
+        moods: "happy,1000".into(),
+        tags: "流行\n电子".into(),
+        bpm: Some(120),
+        subject: Some("9".into()),
+        revision: 2,
+    };
+    let stats = &remote.data.playback_stats;
+    assert_eq!(stats.len(), 600);
+    let found: Vec<_> = stats
+        .iter()
+        .filter(|stat| !stat.moods.is_empty())
+        .map(|stat| (stat.identity_key.as_str(), stat.moods.clone()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("track-100", vec![local, netease.clone()]),
+            ("track-699", vec![netease]),
+        ]
+    );
+
+    let republished = expanded(&remote.data, remote.remote.as_ref());
+    assert!(uploads(&republished, &remote).is_empty());
+    // 合并也不能改动它，否则两台设备会轮流上传
+    let merged =
+        crate::sync::merge::three_way_merge(&remote.data, &remote.data, 0, &HashMap::new());
+    assert!(!crate::sync::merge::has_data_changed(&remote.data, &merged));
+
+    // 只换一首歌的情绪，只上传一个很小的补丁
+    let mut edited = remote.data.clone();
+    edited.playback_stats[1].moods = edited.playback_stats[0].moods.clone();
+    assert!(crate::sync::merge::has_data_changed(&remote.data, &edited));
+    let patch = uploads(&expanded(&edited, remote.remote.as_ref()), &remote);
+    assert!(patch.iter().sum::<usize>() < 1024, "{patch:?}");
 }

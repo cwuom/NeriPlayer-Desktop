@@ -1665,7 +1665,7 @@
     "bili_sponsor_block": "BilibiliSponsorBlock 自動跳過",
     "bili_sponsor_block_desc": "查詢目前影片的公開片段，自動跳過片頭、片尾、贊助、填充和非音樂內容。只向第三方服務 bsbsb.top 傳送 BV 號的雜湊前綴，不上傳帳號或播放紀錄；一起聽期間不跳過",
     "track_mood": "音樂情緒識別",
-    "track_mood_desc": "識別歌曲的多種情緒與標籤，顯示在播放統計裡；結論只保存在本機",
+    "track_mood_desc": "識別歌曲的多種情緒與標籤，顯示在播放統計裡；結論隨播放統計一起同步",
     "track_insight_source": "情緒來源",
     "track_insight_source_netease": "網易雲音樂",
     "track_insight_source_netease_desc": "以平台標註為主，用本機分析補充和修正；未收錄的歌曲只用本機分析。開啟播放統計時會為還沒識別過的網易雲歌曲補查",

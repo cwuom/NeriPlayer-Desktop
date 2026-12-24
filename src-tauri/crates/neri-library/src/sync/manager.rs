@@ -253,12 +253,15 @@ pub fn build_local_sync_data(
     let hostname = whoami::fallible::hostname().unwrap_or_else(|_| "Desktop".into());
 
     // 歌单、删除墓碑、收藏与同步元数据来自同一次读取，不能读到前后不一致的库
-    let (store, favorites, stored, metadata) = crate::db::user_db()?.read(|connection| {
+    let (store, favorites, stored, metadata, moods) = crate::db::user_db()?.read(|connection| {
         Ok((
             PlaylistStore::load_from(connection)?,
             crate::library::favorites::load_from(connection, true)?,
             super::storage::load_recent_play_history(connection)?,
             super::storage::load_archive_metadata(connection)?,
+            stats
+                .as_ref()
+                .map(|_| crate::insight::known_moods(connection)),
         ))
     })?;
     let mut recent_plays = history_entries
@@ -271,7 +274,15 @@ pub fn build_local_sync_data(
         merge::merge_recent_play_deletions(&recent_play_deletions, &stored.recent_play_deletions);
     recent_plays =
         merge::merge_recent_plays(&recent_plays, &stored.recent_plays, &recent_play_deletions);
-    let stats = stats.unwrap_or_default();
+    let mut stats = stats.unwrap_or_default();
+    match moods {
+        Some(Ok(moods)) => attach_moods(&mut stats.stats, moods),
+        // 情绪读不出来时照样同步统计
+        Some(Err(error)) => {
+            log::warn!(target: "sync", "moods found on this device are left out: {error}")
+        }
+        None => {}
+    }
     let cleared_at = stats.cleared_at.max(metadata.playback_stats_cleared_at);
     let buckets =
         merge::merge_stat_buckets(&stats.buckets, &metadata.playback_stat_buckets, cleared_at);
@@ -294,6 +305,14 @@ pub fn build_local_sync_data(
         playlist_song_deletions: local_playlist_song_deletions(&store),
         extensions: metadata.extensions,
     })
+}
+
+fn attach_moods(stats: &mut [SyncTrackStat], mut moods: HashMap<String, Vec<SyncTrackMood>>) {
+    for stat in stats {
+        if let Some(own) = moods.remove(&stat.identity_key) {
+            stat.moods = own;
+        }
+    }
 }
 
 /// 前端历史转成同步条目

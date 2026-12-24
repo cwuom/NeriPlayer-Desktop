@@ -108,11 +108,18 @@ pub fn save_matched_lookup(
     if let Some(record) = answer {
         save(transaction, identity_key, source, record)?;
     } else if known.is_some_and(|old| old.conflicts_with(subject, duration_ms)) {
-        // 旧录音已不适用，新录音还没核实，不能写空答案阻止下次重查
-        transaction.execute(
-            "DELETE FROM track_insight WHERE identity_key = ?1 AND source = ?2",
-            params![identity_key, source.key()],
-        )?;
+        // 旧录音已不适用，新录音还没核实。留一行记着现在对应的曲目：其他设备上旧匹配的情绪
+        // 同步过来时，靠它认出说的不是这首；写入时间记为 0，下次照样重查
+        let unasked = InsightRecord {
+            moods: Vec::new(),
+            tags: Vec::new(),
+            bpm: None,
+            subject: Some(subject.song_id.to_string()),
+            audio_ms: known.and_then(|old| old.audio_ms),
+            revision: super::revision(source),
+            updated_at: 0,
+        };
+        save(transaction, identity_key, source, &unasked)?;
     } else {
         return Ok(false);
     }
@@ -268,11 +275,18 @@ mod tests {
                     find(tx, "a", source)?.as_ref(),
                     &other,
                     269_000,
-                    6
+                    crate::insight::EMPTY_ANSWER_TTL_MS + 1
                 ));
                 save(tx, "a", source, &old)?;
                 assert!(check(&same, 270_501)?);
-                assert_eq!(find(tx, "a", source)?, None);
+                let unasked = find(tx, "a", source)?.unwrap();
+                assert!(!unasked.has_content());
+                assert!(crate::insight::needs_platform_lookup(
+                    Some(&unasked),
+                    &same,
+                    270_501,
+                    crate::insight::EMPTY_ANSWER_TTL_MS + 1
+                ));
                 Ok(())
             })
             .unwrap();

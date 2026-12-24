@@ -5,10 +5,16 @@ import type { TrackInfo } from '@/types/track'
 import { flushPromises } from './storeTestUtils'
 import { useTrackMoodsStore } from '../trackMoods'
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listeners: new Map<string, () => void>() }))
 const settings = reactive({ trackMoodEnabled: true, trackInsightSource: 'netease' })
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (event: string, handler: () => void) => {
+    mocks.listeners.set(event, handler)
+    return () => mocks.listeners.delete(event)
+  },
+}))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => settings }))
 
 const happy = { moods: [{ mood: 'happy', weight: 1 }], tags: [], bpm: null, source: 'netease', supplement: null }
@@ -60,6 +66,21 @@ describe('track moods store', () => {
     store.show(['a'])
     await flushPromises()
     expect(calls('backfill_track_moods')).toHaveLength(2)
+  })
+
+  it('reads the moods again when a sync brings new ones for the same songs', async () => {
+    settings.trackInsightSource = 'local'
+    const store = useTrackMoodsStore()
+    mocks.invoke.mockResolvedValue({})
+    store.show(['a'])
+    await flushPromises()
+    expect(store.moods).toEqual({})
+
+    mocks.invoke.mockResolvedValue({ a: happy })
+    mocks.listeners.get('track-moods-changed')?.()
+    await flushPromises()
+    expect(store.moods).toEqual({ a: happy })
+    store.hide()
   })
 
   it('stops the previous visit and waits for its last batch before starting over', async () => {
