@@ -12,8 +12,8 @@ import SidebarPlaylists from './sidebar/SidebarPlaylists.vue'
 import GlidePill from './ui/GlidePill.vue'
 
 const emit = defineEmits<{
-  /** 布局已切到新宽度；from 是切换前画面上的宽度，过渡由 App 连同内容区、底栏一起播放 */
-  shift: [nav: HTMLElement, from: number]
+  /** 布局已切到新宽度；from 是切换前画面上的宽度，过渡由 App 连同内容区、底栏一起播放。instant 时直接到位 */
+  shift: [nav: HTMLElement, from: number, instant: boolean]
 }>()
 
 const router = useRouter()
@@ -102,8 +102,8 @@ watch([collapsed, width], () => {
   const nav = navRef.value
   const from = nav?.offsetWidth ?? 0
   applyLayout()
-  // 拖动时宽度要跟手，不能走过渡
-  if (nav && !resizing.value) emit('shift', nav, from)
+  // 拖动时宽度要跟手，不走过渡；但仍要通知，上一段没播完的动画才会取消，不会盖住拖出来的宽度
+  if (nav) emit('shift', nav, from, resizing.value)
 }, { flush: 'post' })
 watchEffect(() => {
   document.documentElement.classList.toggle('sidebar-resizing', resizing.value)

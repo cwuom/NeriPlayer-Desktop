@@ -63,6 +63,15 @@ describe('sidebar shift', () => {
     expect(content.animate.mock.calls[1][0][0]).toEqual({ transform: 'translateX(-108px)' })
   })
 
+  it('drops the running motion when a drag takes over', () => {
+    const nav = target(), content = target()
+    animateSidebarShift({ from: 68, to: 228, nav: nav.el, content: content.el })
+    animateSidebarShift({ from: 150, to: 240, nav: nav.el, content: content.el }, true)
+    nextFrame()
+    nextFrame()
+    expect([...nav.animations, ...content.animations].map(animation => animation.state)).toEqual(['idle', 'idle'])
+  })
+
   it('jumps to the new layout when motion is off, nothing moved, or Web Animations are missing', () => {
     const nav = target(), content = target()
     animateSidebarShift({ from: 228, to: 68, nav: nav.el, content: content.el }, true)

@@ -409,12 +409,12 @@ function restoreContentScroll() {
 }
 
 // 侧栏收放或改宽度：布局已经切到新宽度，这里补上过渡。NVIDIA 兼容模式不动画整页，直接到位
-function onSidebarShift(nav: HTMLElement, from: number) {
+function onSidebarShift(nav: HTMLElement, from: number, instant: boolean) {
   const content = contentRef.value
   if (!content) return
   animateSidebarShift(
     { from, to: content.offsetLeft, nav, content, miniPlayer: miniPlayerRef.value?.$el as HTMLElement | undefined },
-    nvidiaCompat.value || window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    instant || nvidiaCompat.value || window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   )
 }
 
