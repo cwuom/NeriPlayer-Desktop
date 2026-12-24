@@ -79,7 +79,10 @@ fn current_matches(
     if matches.is_empty() {
         return matches;
     }
-    let songs = (merged.playlists.iter().flat_map(|list| &list.songs))
+    let playlists = merged.playlists.iter().filter(|list| !list.is_deleted);
+    let favorites = (merged.favorite_playlists.iter()).filter(|list| !list.is_deleted);
+    let songs = (playlists.flat_map(|list| &list.songs))
+        .chain(favorites.flat_map(|list| &list.songs))
         .chain(merged.recent_plays.iter().map(|play| &play.song));
     for song in songs {
         if let Some(found) = matches.get_mut(&song.identity().stable_key()) {
@@ -159,7 +162,8 @@ mod tests {
     use super::*;
     use crate::db::UserDatabase;
     use crate::insight::{find, save_matched_lookup, InsightRecord, PlatformSubject};
-    use neri_model::sync::models::{SyncPlaylist, SyncSong};
+    use neri_model::sync::models::SyncSong;
+    use serde_json::json;
 
     fn learn(database: &UserDatabase, stats: &[SyncTrackStat]) -> bool {
         let merged = SyncData {
@@ -276,29 +280,24 @@ mod tests {
             audio_id: Some("9".into()),
             ..matched("7")
         };
-        let learned = |song: SyncSong, moods: Vec<SyncTrackMood>| {
+        let learned_from = |place: &str, song: &SyncSong, moods: Vec<SyncTrackMood>| {
             let database = UserDatabase::open_in_memory().unwrap();
-            let merged = SyncData {
-                playback_stats: vec![stat(&song.identity().stable_key(), moods)],
-                playlists: vec![SyncPlaylist {
-                    id: "7".into(),
-                    name: "歌单".into(),
-                    songs: vec![song],
-                    created_at: 1,
-                    modified_at: 1,
-                    is_deleted: false,
-                    song_order_version: 0,
-                }],
-                ..Default::default()
-            };
+            let entry = json!({ "id": 7, "name": "歌单", "songs": [song], "song": song });
+            let mut merged: SyncData = serde_json::from_value(json!({ place: [entry] })).unwrap();
+            merged.playback_stats = vec![stat(&song.identity().stable_key(), moods)];
             let changed = learn_moods(&database, &merged).unwrap();
             let kept: Vec<_> = known(&database).into_values().flatten().collect();
             assert_eq!(changed, !kept.is_empty());
             kept
         };
+        let learned = |song: SyncSong, moods| learned_from("playlists", &song, moods);
         let platform = mood("netease", "sad,1000", Some("9"));
         let local = mood("local", "calm,1000", None);
-        assert!(learned(matched("7"), vec![platform.clone()]).is_empty());
+        for place in ["playlists", "favoritePlaylists", "recentPlays"] {
+            let kept = |song: &str| learned_from(place, &matched(song), vec![platform.clone()]);
+            assert!(kept("7").is_empty(), "{place}");
+            assert_eq!(kept("9").len(), 1, "{place}");
+        }
         // 本地分析听的是录音本身，与匹配无关
         assert_eq!(
             learned(matched("7"), vec![local.clone(), platform.clone()]),
