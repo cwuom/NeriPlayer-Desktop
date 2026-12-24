@@ -1665,7 +1665,7 @@
     "bili_sponsor_block": "BilibiliSponsorBlock Auto Skip",
     "bili_sponsor_block_desc": "Query public segments for the current video and automatically skip intros, outros, sponsorships, filler, and non-music content. Only a hash prefix of the BV ID is sent to the third-party service bsbsb.top; no account data or playback history is uploaded. Skipping is paused during Listen Together",
     "track_mood": "Music mood",
-    "track_mood_desc": "Recognises the moods and tags of each song and shows them in listening stats; results stay on this device",
+    "track_mood_desc": "Recognises the moods and tags of each song and shows them in listening stats; results sync together with the stats",
     "track_insight_source": "Mood source",
     "track_insight_source_netease": "NetEase Cloud Music",
     "track_insight_source_netease_desc": "Starts from platform labels, then adds to and corrects them with on-device analysis; songs without labels rely on on-device analysis. Opening listening stats looks up NetEase songs that have not been recognised yet",

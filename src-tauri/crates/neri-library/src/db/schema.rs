@@ -271,7 +271,7 @@ ALTER TABLE playback_stat_bucket ADD COLUMN recorded_local_date TEXT;
 ALTER TABLE playback_stat_bucket ADD COLUMN hourly_totals_json TEXT NOT NULL DEFAULT '[]';
 "#;
 
-// 逐曲音乐情绪（对齐 Android track_insight）：两个来源各存一行，读取时合成；不进同步存档。
+// 逐曲音乐情绪（对齐 Android track_insight）：两个来源各存一行，读取时合成；同步时跟着收听统计走。
 // 有行就表示问过，moods 与 tags 为空表示该来源确认没有
 const V5: &str = r#"
 CREATE TABLE track_insight (

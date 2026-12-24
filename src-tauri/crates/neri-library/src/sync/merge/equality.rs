@@ -211,6 +211,7 @@ fn same_stats(left: &[SyncTrackStat], right: &[SyncTrackStat]) -> bool {
             && a.counter_base_play_count == b.counter_base_play_count
             && merge_counter_shards(&a.counter_shards, &[])
                 == merge_counter_shards(&b.counter_shards, &[])
+            && normalize_moods(&a.moods) == normalize_moods(&b.moods)
     })
 }
 

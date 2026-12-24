@@ -142,6 +142,7 @@ fn normalize_stat_after_clear(stat: &SyncTrackStat, cleared_at: i64) -> Option<S
         cleared_at,
     )?;
     let mut normalized = stat.clone();
+    normalized.moods = normalize_moods(&stat.moods);
     normalized.total_listen_ms = normalized.total_listen_ms.max(0);
     normalized.play_count = normalized.play_count.max(0);
     normalized.counter_shards = shards;
@@ -322,6 +323,7 @@ pub(crate) fn merge_playback_stats(
             merged.counter_base_listen_ms = counters.base_listen_ms;
             merged.counter_base_play_count = counters.base_play_count;
             merged.counter_shards = counters.shards;
+            merged.moods = merge_moods(&existing.moods, &stat.moods);
             grouped.insert(stat.identity_key.clone(), merged);
         } else {
             grouped.insert(stat.identity_key.clone(), stat);

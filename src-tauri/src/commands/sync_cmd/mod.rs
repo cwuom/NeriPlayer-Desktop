@@ -294,7 +294,23 @@ fn apply_merged_stats(
         merged.playback_stats_cleared_at,
         &device_id,
     );
-    neri_library::stats::save_checked(&store)
+    neri_library::stats::save_checked(&store)?;
+    drop(store);
+    learn_synced_moods(app, merged);
+    Ok(())
+}
+
+/// 记下其他设备认出来的情绪。统计已经写好了，没记成不影响它，下次同步再记
+fn learn_synced_moods(app: &AppHandle, merged: &SyncData) {
+    let learned = neri_library::db::user_db()
+        .and_then(|database| neri_library::insight::learn_moods(database, merged));
+    match learned {
+        Ok(true) => {
+            let _ = app.emit("track-moods-changed", ());
+        }
+        Ok(false) => {}
+        Err(error) => log::warn!(target: "sync", "synced moods not stored: {error}"),
+    }
 }
 
 /// 执行 GitHub 同步

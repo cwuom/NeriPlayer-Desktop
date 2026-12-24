@@ -9,6 +9,7 @@ mod equality;
 mod extensions;
 mod favorites;
 mod lyrics;
+mod moods;
 mod playlists;
 mod recent;
 mod songs;
@@ -26,6 +27,8 @@ pub use lyrics::{converge_lyrics, record_lyric_override};
 pub(super) use lyrics::{
     legacy_lyric_candidate, lyric_state_key, strip_container_lyrics, LyricStateKey,
 };
+use moods::merge_moods;
+pub(crate) use moods::{mood_lessons, normalize_moods};
 use playlists::*;
 use recent::*;
 use songs::*;

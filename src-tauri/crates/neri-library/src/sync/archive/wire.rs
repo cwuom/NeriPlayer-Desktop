@@ -306,6 +306,15 @@ fn schema(context: &str) -> AppResult<Schema> {
             ("counterBaseListenMs", Int),
             ("counterBasePlayCount", Int),
             ("counterShards", List("shard")),
+            ("moods", List("mood")),
+        ],
+        "mood" => &[
+            ("source", Text),
+            ("moods", Text),
+            ("tags", Text),
+            ("bpm", OptionalInt),
+            ("subject", OptionalText),
+            ("revision", Int),
         ],
         "bucket" => &[
             ("dayStartAt", Int),
@@ -423,6 +432,7 @@ fn narrow_integer(context: &str, name: &str) -> bool {
             | ("stat" | "bucket", "playCount" | "counterBasePlayCount")
             | ("shard", "playCount")
             | ("hour", "localHour")
+            | ("mood", "bpm" | "revision")
             | ("usage", "trackCount" | "openCount")
             | ("dislike", "suppressCount" | "suppressUsed")
     )

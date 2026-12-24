@@ -4,7 +4,7 @@
 
 ## 来源 / Provenance
 
-测试向量来自 Android NeriPlayer 提交 `3e1abcb7` 的 `modules/sync/src/test/resources/sync/archive/{v3-frozen,v4-frozen}`，对应 Android 测试 `SyncArchiveVersionMigrationTest`。`v4-dislikes` 由 Android 提交 `6eb9ed1c` 的 `SyncArchiveRepository.prepare` 与 `SyncDataSerializer.serialize` 生成。`v5-android` 和 `v5-android-patched` 由 Android `feat/sync-v5` 分支的 `SyncArchiveV5InteropTest` 生成。
+测试向量来自 Android NeriPlayer 提交 `3e1abcb7` 的 `modules/sync/src/test/resources/sync/archive/{v3-frozen,v4-frozen}`，对应 Android 测试 `SyncArchiveVersionMigrationTest`。`v4-dislikes` 由 Android 提交 `6eb9ed1c` 的 `SyncArchiveRepository.prepare` 与 `SyncDataSerializer.serialize` 生成。`v5-android` 和 `v5-android-patched` 由 Android `feat/sync-v5` 分支的 `SyncArchiveV5InteropTest` 生成。`v5-android-moods` 由 Android `feat/sync-song-moods` 分支的 `SyncTrackMoodArchiveTest` 生成。
 
 | 目录 | 内容与用途 |
 | --- | --- |
@@ -13,6 +13,7 @@
 | [v4-dislikes](./v4-dislikes/) | 带「不喜欢」名单的 V4 归档与同一份数据的旧版单文件备份，验证清单头内名单的读取、合并与回写 |
 | [v5-android](./v5-android/) | V5 manifest 和对象：30 首歌的歌词、最近播放、播放统计和两条旧歌词候选，验证基线、正文池引用与不可变的旧歌词来源 |
 | [v5-android-patched](./v5-android-patched/) | 在 `v5-android` 之上删歌、加歌、改名后再次发布，验证相对基线的补丁和追加的正文组 |
+| [v5-android-moods](./v5-android-moods/) | 600 首歌的播放统计，其中两首带情绪（`SyncTrackStat` 17 号字段），验证情绪原样读回与回写 |
 
 前两组向量包含同一曲目的两份历史歌词、正文池、列式数字编码和不同历史日桶元数据。它们不是由桌面端编码器自行生成的往返测试数据，应保留来源版本和文件内容。
 
