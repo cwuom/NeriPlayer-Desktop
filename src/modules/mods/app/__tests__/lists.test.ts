@@ -23,6 +23,16 @@ describe('queues arranged by a mod', () => {
   it('adds each new song once', () => {
     expect(ids(newSongs([song('a')], [song('a'), song('b'), song('b'), song('c')]))).toEqual(['b', 'c'])
   })
+  it('tells the parts of a video apart, which may share one id', () => {
+    const part = (cid: string) => song('bilibili:1', { title: cid, album: cid && `Bilibili|${cid}` })
+    const own = [part('11'), part('22')]
+    expect([placeOf(own, part('22')), placeOf(own, part('33'))]).toEqual([1, -1])
+    expect(keepingOwn(own, [part('22'), part('11')])).toEqual([own[1], own[0]])
+    expect(keepingOwn(own, [part('22')])[0]).toBe(own[1])
+    expect(newSongs(own, [part('22'), part('33'), part('33')]).map(({ title }) => title)).toEqual(['33'])
+    // 整个视频放起来以后才查出是哪一集
+    expect([placeOf([part('11')], part('')), newSongs([part('11')], [part('')])]).toEqual([0, []])
+  })
 })
 
 describe('downloads', () => {

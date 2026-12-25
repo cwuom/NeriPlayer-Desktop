@@ -84,6 +84,29 @@ describe('what mods do to the playlists', () => {
     })
   })
 
+  it('touches only the part of a video it was given', async () => {
+    const part = (cid: string) => ({
+      ...record('bilibili:170001', `第 ${cid} 集`), album: cid ? `Bilibili|${cid}|BV17x411w7KC` : 'Bilibili', source: 'bilibili', playlist_key: `k${cid}`,
+      sync_payload: { channelId: 'bilibili', audioId: '170001', ...(cid ? { subAudioId: cid } : {}) },
+    })
+    const listed = [part('11'), part('22'), part('')]
+    tracks = [record('netease:1', '一'), ...listed]
+    const whole = normalizeTrack(part(''))
+    // 从同步来的播放历史放起的，编号里没有是哪一集，和整个视频的一样
+    const playing = { ...normalizeTrack(part('22')), id: whole.id }
+    const [givenPart, givenWhole] = [shareSong(playing), shareSong(whole)]
+    expect([givenPart.partId, givenWhole.partId]).toEqual(['22', undefined])
+    await run('library.remove', { id: '5', songs: [givenPart] })
+    await run('library.reorder', { id: '5', songs: [givenPart] })
+    expect(sent('remove_tracks_from_playlist')).toEqual([{ playlistId: 5, trackIds: ['k22'] }])
+    expect(sent('reorder_playlist_tracks')[0].orderedKeys).toEqual(['k22', 'netease:1', 'k11', 'k'])
+    // 放过以后播放器在这首歌上记下了是哪一集，模组手里的仍是整个视频
+    whole.album = 'Bilibili|11|BV17x411w7KC'
+    whole.syncPayload = { ...whole.syncPayload, subAudioId: '11' }
+    await run('library.remove', { id: '5', songs: [givenWhole] })
+    expect(sent('remove_tracks_from_playlist')[1]).toEqual({ playlistId: 5, trackIds: ['k'] })
+  })
+
   it('asks before a removed favorite is also removed from the account', async () => {
     const removing = run('library.remove', { id: '-1001', songs: [given(own)] })
     await vi.waitFor(() => expect(askedQuestion.value?.message).toContain('mods.removal_note 平台'))

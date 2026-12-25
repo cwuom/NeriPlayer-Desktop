@@ -14,9 +14,9 @@ import { useLikedSongsStore } from '@/stores/likedSongs'
 import type { LocalPlaylistRecord } from '@/stores/localPlaylists'
 import type { TrackInfo } from '@/types/track'
 import { useModsStore } from '../index'
-import { shareSongs } from '../songs'
+import { listedKeyOf, shareSongs } from '../songs'
 import { agreeToDeletePlaylist, agreeToRemove } from './consent'
-import { foundSongs, note, pickedSong } from './context'
+import { foundKeys, foundSongs, note, pickedSong } from './context'
 
 const MAX_NEW_TITLE = 100
 const MAX_TITLE = 200
@@ -75,8 +75,8 @@ async function add(input: ModInput, ask: ModAsk): Promise<number> {
 
 async function remove(input: ModInput, ask: ModAsk): Promise<null> {
   const playlist = await playlistOf(input)
-  const ids = new Set((await foundSongs(ask, input)).map(({ id }) => id))
-  const removed = (await tracksOf(playlist)).filter(({ id }) => ids.has(id))
+  const wanted = await foundKeys(ask, input)
+  const removed = (await tracksOf(playlist)).filter(track => wanted.has(listedKeyOf(track)))
   if (isFavoritesPlaylist(playlist)) await agreeToUnlike(ask, removed)
   const trackIds = removed.map(keyOf)
   if (trackIds.length) await invoke('remove_tracks_from_playlist', { playlistId: playlist.id, trackIds })
@@ -94,9 +94,10 @@ async function rename(input: ModInput): Promise<string> {
 /** 给出的歌按给的顺序排在最前面，没提到的跟在后面，顺序不变 */
 async function reorder(input: ModInput, ask: ModAsk): Promise<null> {
   const playlist = await playlistOf(input)
-  const wanted = [...new Set((await foundSongs(ask, input)).map(({ id }) => id))]
+  const wanted = await foundKeys(ask, input)
   const tracks = await tracksOf(playlist)
-  const first = wanted.flatMap(id => tracks.filter(track => track.id === id))
+  const listed = tracks.map(listedKeyOf)
+  const first = [...wanted].flatMap(key => tracks.filter((_, index) => listed[index] === key))
   if (!first.length) throw new ModFailure('none of these songs are in the playlist')
   const moved = new Set(first)
   await invoke('reorder_playlist_tracks', {

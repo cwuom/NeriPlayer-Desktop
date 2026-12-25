@@ -5,7 +5,7 @@ import { emitHook } from '@/modules/mods/hooks'
 import { usePlayerStore } from '@/stores/player'
 import { shareSong } from '../../songs'
 import { watchFinished } from '../finishedSongs'
-import { afterQuiet, whileWanted } from '../follow'
+import { afterQuiet, playingEntry, whileWanted } from '../follow'
 import { watchPlayer } from '../gates'
 import { limitReport, playerState } from '../player'
 
@@ -13,7 +13,7 @@ const QUEUE_QUIET_MS = 300
 
 function tellTracks(): void {
   const player = usePlayerStore()
-  watch(() => player.currentTrack?.id, (_, before) => {
+  watch(playingEntry, (_, before) => {
     // 打开应用时恢复的上一首还没有开始放，不为它启动模组
     if (!before && !player.isPlaying && !player.isLoadingAudio) return
     emitHook('player.track', () => playerState(0))

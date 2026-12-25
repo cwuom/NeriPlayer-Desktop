@@ -9,11 +9,11 @@ export const playableSongs = (tracks: TrackInfo[]): TrackInfo[] =>
 
 /** 点了放不了的歌说出原因，别的从它开始放，放不了的都不进队列 */
 export function playOrExplain(
-  tracks: TrackInfo[], track: TrackInfo, explain: (reason: string) => void, play: (songs: TrackInfo[], startId: string) => void,
+  tracks: TrackInfo[], track: TrackInfo, explain: (reason: string) => void, play: (songs: TrackInfo[], startId: string, startKey?: string) => void,
 ): void {
   const reason = disabledReason(track)
   if (reason) explain(reason)
-  else play(playableSongs(tracks), track.id)
+  else play(playableSongs(tracks), track.id, track.playlistKey)
 }
 
 const TONES = new Map([

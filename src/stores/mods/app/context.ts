@@ -8,7 +8,7 @@ import type { InstalledMod } from '@/modules/mods/types'
 import { normalizeTrack } from '@/modules/playback/trackModel'
 import { usePlayerStore } from '@/stores/player'
 import type { TrackInfo } from '@/types/track'
-import { findSongs } from '../songs'
+import { findSongs, wantedKeyOf } from '../songs'
 import { useModsStore } from '../index'
 
 export function askingMod({ modId }: Pick<ModAsk, 'modId'>): InstalledMod {
@@ -34,13 +34,21 @@ function checked(values: readonly unknown[], limit: number): readonly unknown[] 
   return values
 }
 
-/** 认得出来的那些，一首都没有时抛出 */
-export async function foundSongs(ask: ModAsk, input: ModInput): Promise<TrackInfo[]> {
-  const songs = await findSongs(askingMod(ask), checked(needList(input, 'songs'), MAX_SONGS), everySong)
-  const found = songs.filter((song): song is TrackInfo => !!song)
+/** 认得出来的那些和它们在歌单里的键，一首都没有时抛出 */
+async function recognized(ask: ModAsk, input: ModInput): Promise<{ song: TrackInfo, key: string }[]> {
+  const values = checked(needList(input, 'songs'), MAX_SONGS)
+  const songs = await findSongs(askingMod(ask), values, everySong)
+  const found = songs.flatMap((song, index) => (song ? [{ song, key: wantedKeyOf(values[index], song) }] : []))
   if (!found.length) throw new ModFailure(UNKNOWN_SONG)
   return found
 }
+
+export const foundSongs = async (ask: ModAsk, input: ModInput): Promise<TrackInfo[]> =>
+  (await recognized(ask, input)).map(({ song }) => song)
+
+/** 要在歌单里找的是哪几首，和 `listedKeyOf` 比 */
+export const foundKeys = async (ask: ModAsk, input: ModInput): Promise<Set<string>> =>
+  new Set((await recognized(ask, input)).map(({ key }) => key))
 
 /** 结果要和给的一一对应的，有一首认不出来就算失败 */
 export async function pickedSongs(ask: ModAsk, input: ModInput, limit: number): Promise<TrackInfo[]> {

@@ -79,7 +79,8 @@ async function nextChosenByMod(song: TrackInfo, next: TrackInfo | null): Promise
     if (!found) throw new Error('unknown song')
     return found
   })
-  return chosen && ![song.id, next?.id].includes(chosen.id) ? chosen : null
+  const planned = next ? [song, next] : [song]
+  return chosen && placeOf(planned, chosen) < 0 ? chosen : null
 }
 
 /** 提前问，等到这首放完才问会让两首歌之间断开 */

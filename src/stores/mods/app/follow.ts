@@ -75,8 +75,14 @@ export function onceStarted(source: () => string, ms: number, act: (still: () =>
   watch(playing, check)
 }
 
+/** 正在放的是哪一首。从播放历史放起的多集视频，每一集的编号都一样，只有歌单里的键不同 */
+export function playingEntry(): string | null {
+  const { currentTrack: song } = usePlayerStore()
+  return song && `${song.id}|${song.playlistKey ?? ''}`
+}
+
 /** 换歌，或者重新放了一个队列。放的还是同一首时，后面排的已经换了，也要重新问 */
-export const startedSong = (): string => `${usePlayerStore().currentTrack?.id}|${usePlayerStore().queueEpoch}`
+export const startedSong = (): string => `${playingEntry()}|${usePlayerStore().queueEpoch}`
 
 type Target = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
 

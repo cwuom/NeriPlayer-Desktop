@@ -205,6 +205,20 @@ const keyOf = (song: Fields | ModSong): string => {
   return `${textOf(source)}|${textOf(id)}|${textOf(partId) ?? ''}`
 }
 
+const isBiliSong = ({ id }: TrackInfo): boolean => id.startsWith('bilibili:')
+
+/**
+ * 歌单里的一首是哪一首。多集视频的编号在歌单里带着是哪一集，从播放历史放起的不带，
+ * 直接比编号会对不上，或者对到整个视频上，要照模组看到的来认
+ */
+export const listedKeyOf = (track: TrackInfo): string => (isBiliSong(track) ? keyOf(identityOf(track)) : track.id)
+
+/**
+ * 模组交来的 `value` 指的是歌单里的哪一首，和 `listedKeyOf` 对得上。
+ * 哪一集要看它写的：整个视频放过以后，播放器会把查出来的那一集记在 `track` 上
+ */
+export const wantedKeyOf = (value: unknown, track: TrackInfo): string => (isBiliSong(track) ? keyOf(fieldsOf(value)) : track.id)
+
 /**
  * 把模组交回来的歌对应到应用里真正的那一首
  *

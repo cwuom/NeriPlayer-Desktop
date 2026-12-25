@@ -91,6 +91,18 @@ describe('everything mods can do with the app', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 
+  it('tells when the next part of a video starts, although both share one id', async () => {
+    // 播放历史里的多集视频就是这样
+    await install('player.track')
+    await play('bilibili:1', 'bilibili:1')
+    player.queue.forEach((track, index) => Object.assign(track, { playlistKey: `k${index}`, title: `第 ${index + 1} 集` }))
+    await nextTick()
+    const before = told('player.track').length
+    Object.assign(player, { currentTrack: player.queue[1], queueIndex: 1 })
+    await nextTick()
+    expect(told('player.track').slice(before)).toMatchObject([{ song: { title: '第 2 集' } }])
+  })
+
   it('tells only what was asked for, and nothing after it was stopped', async () => {
     await install('player.track', 'volume.changed')
     await play('a', 'b')

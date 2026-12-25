@@ -109,7 +109,9 @@ describe('songs that cannot play', () => {
     playOrExplain(list, list[1], explain, play)
     expect([explain.mock.calls, play.mock.calls]).toEqual([[['地区限制']], []])
     playOrExplain(list, song, explain, play)
-    expect(play.mock.calls).toEqual([[[song], 'mod:1']])
+    expect(play.mock.calls).toEqual([[[song], 'mod:1', undefined]])
+    playOrExplain(list, { ...song, playlistKey: 'k1' }, explain, play)
+    expect(play.mock.calls[1].slice(1)).toEqual(['mod:1', 'k1'])
     expect([toneColor('danger'), toneColor('nonsense'), toneColor(undefined)]).toEqual(['var(--md-error)', 'var(--md-on-surface-variant)', 'var(--md-on-surface-variant)'])
   })
 
