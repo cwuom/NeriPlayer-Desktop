@@ -7,6 +7,7 @@ Details, limits, and troubleshooting for every feature. If you are new here, sta
 - [Installation and updates](#installation-and-updates)
 - [Features in detail](#features-in-detail) · [Default shortcuts](#default-shortcuts)
 - [What each source can do](#what-each-source-can-do) · [Connecting a music server](#connecting-a-music-server)
+- [Mods](#mods) · [What differs from the phone](#what-differs-from-the-phone)
 - [Playback, data, and backups](#playback-data-and-backups)
 - [Listen Together server](#listen-together-server)
 - [GitHub sync](#github-sync) · [WebDAV sync](#webdav-sync)
@@ -176,6 +177,7 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Appearance and languages**: Simplified Chinese, Traditional Chinese, English, and Japanese;
   light/dark themes, cover colors, custom/fluid backgrounds, interface/lyric fonts,
   interface scaling, nine selectable app icons, and settings search.
+- **Mods**: install a `.zip` or `.js` from a file or a link. Mods made for the phone work unchanged, see [Mods](#mods).
 - **Desktop integration and diagnostics**: tray, close to tray, single instance, system media sessions,
   media keys, in-app/global shortcuts, macOS menu bar lyrics, recent logs, and diagnostic reports.
 
@@ -221,6 +223,7 @@ Text fields and active controls take priority over the relevant keys.
 | YouTube Music | Login, home, search, playlists and artists, multiple stream clients, downloads, lyrics | Depends on connectivity, region, sessions, and client availability; compatibility logic does not bypass platform restrictions |
 | QQ Music | Backend search, streaming within guest API availability, downloads, lyrics/metadata matching | Depends on guest API and content availability |
 | Music servers (Navidrome and others) | Browse and search albums, songs, and artists; view server playlists and favorites; explore several servers at once; original-file playback and downloads; server lyrics; optional play reporting | Needs your own server. Server playlists are read-only, and cloud Listen Together rooms do not support server songs |
+| Sources from mods | Up to each mod: search, playlists, albums, artists, sign-in, likes, and quality levels of its own. Custom source scripts for LX Music work too | The app ships and recommends no sources. After a mod is uninstalled its songs stay in your playlists but cannot play. Cloud Listen Together rooms do not support them |
 | Local audio | Multi-folder scans, direct playback, playlist and artist management, tags and lyrics | Paths must exist on the current device; formats depend on available decoders |
 
 ### Connecting a music server
@@ -257,6 +260,51 @@ Works with Navidrome and other servers that implement the Subsonic 1.16.1 / Open
 - **Security**: passwords are stored on this computer like other platform credentials. Playlists, logs, and sync data never
   contain passwords or signed addresses. `http://` connections are not encrypted; use HTTPS outside your own network.
 - **Listen Together**: cloud rooms do not support server songs. In LAN rooms the host fetches the song and passes it on, so they work.
+
+## Mods
+
+A mod is one `.zip` or `.js` file. It can add a music source, change backgrounds and icons, add visual effects, rewrite lyrics or app texts,
+bring a page of its own, or even replace the whole home page. Find them under Settings → Mods.
+The interface is the same as on the phone, so mods made for the phone install on a computer unchanged.
+
+**Bundled mods**
+
+They come with the app. LX Music sources and Festivals are on by default, the others are off:
+
+- **LX Music sources**: open its page to import custom source scripts for LX Music from a file or a link. The app ships no source scripts and recommends none
+- **Festivals**: icons and the greeting change on festivals. Ordinary days look as usual. To keep the look of one festival all year, choose it under Always show
+- **Snowfall, Aurora**, and others: an effect or a different background for the player page, with amount, color, and so on to adjust
+
+**Installing a mod someone else wrote**
+
+1. Choose From a file or From a link, or drag the file onto Settings → Mods. Links must start with `https://`.
+2. The dialog lists every permission it asks for, every website it can reach and, for a ZIP, the files inside. Go through them and turn off what you do not want to give.
+3. Click Install. You can change permissions, disable, or uninstall the mod on its page at any time. Uninstalling also deletes its saved data, settings, and sign-in.
+   Songs from it stay in your playlists but can no longer play.
+
+If an update asks for more permissions, it waits for your answer first.
+While you use a mod and it needs a permission that is off, the app asks whether to allow it. After refusing twice you can also choose "Don't ask again";
+to be asked again, open the mod's page and click "Ask again".
+
+**How to judge a mod**
+
+- A mod that only changes the look does not need network access. If it asks for it, find out why
+- "Can reach any website" means it can send whatever it receives anywhere. LX scripts all need this by design, so import only those you trust
+- Mods never see your sign-in details for NetEase Cloud Music, Bilibili, and other platforms, and cannot read files on your computer. Their code runs in a separate process
+  that can neither open files nor use the network; everything they need goes through checks in the app.
+  See the [security notes](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/security_EN.md) for details
+- When you sign in to an account inside a mod, what you type into its form is given to it. Do this only for authors you trust
+
+A mod that fails three times within a short while is turned off, and the app tells you why. Its settings and data are kept, and you can turn it on again on its page.
+
+### What differs from the phone
+
+- **Abilities a computer lacks**: vibration, gestures, audio processing (`neri.audio.effects`), and opening ports. `neri.has()` reports them as missing, and a well-written mod skips that part
+- **No m3u8 playback**: when a source returns such an address, the app says it cannot play it. Other formats work as usual
+- **No editor and no activity list**: write mods in the editor you like and install the same file again after saving. Data, settings, and permission choices are kept. The output of `console.log` is in the logs on the mod's page
+- **Each device on its own**: installed mods, their settings, and their sign-ins do not travel with cloud sync. Mod songs in your playlists do, and play on every device that has the same mod
+
+To write your own, see the [developer docs](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/README_EN.md) in the Android repository. They apply to both.
 
 ## Playback, data, and backups
 
@@ -526,6 +574,8 @@ do not attach full configuration exports or databases.
   listening history sync in Settings → Accounts are song / video IDs, listening time and playback progress sent to
   NetEase Cloud Music or Bilibili under your account, or song IDs and listening times to your own music server.
   Login, search, playback, comments, and other requests are still processed by the respective platforms.
+- You decide which websites a mod can reach and what it can see, when installing it and later on its page. A mod with network access can send away what it sees.
+  Mod data, settings, and the mod's own sign-in stay on this computer; cloud sync and configuration exports leave them out. Platform credentials are never given to mods.
 - Music mood recognition is on by default. With NetEase Cloud Music as the source, song IDs are sent to NetEase
   to look up labels; on-device analysis makes no online lookup.
 - Listen Together exchanges session information with the configured server and room members.
