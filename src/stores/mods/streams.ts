@@ -4,7 +4,7 @@ import { callMod, reportToMod } from '@/modules/mods/api'
 import { EXPIRED, toModFailure } from '@/modules/mods/failure'
 import { firstHookAnswer, hasHook } from '@/modules/mods/hooks'
 import { fieldsOf, isFields } from '@/modules/mods/read'
-import { modSongRefOf } from '@/modules/mods/songRef'
+import { isModTrack, modSongRefOf } from '@/modules/mods/songRef'
 import { readRefusal, signInExpired } from '@/modules/mods/source/answers'
 import { modSongCacheKey } from '@/modules/mods/source/cacheKey'
 import {
@@ -176,14 +176,20 @@ const choice = new QualityChoice()
 /** 房间里大家听的要一样，由不得一台机器上的模组 */
 const isShared = (): boolean => useListenTogetherStore().isInSession || !!lanTakeover()
 
+/** 模组的歌用的是它自己那一档，不一定是应用设置里的 */
+const settingsNow = (track: TrackInfo, settings: PlaybackSourceSettings): PlaybackSourceSettings => (
+  isModTrack(track) ? { ...settings, modQuality: settings.modQuality ?? qualityFor(track, settings.neteaseQuality, false) } : settings
+)
+
 async function chooseQuality(track: TrackInfo, settings: PlaybackSourceSettings): Promise<void> {
   choice.forget()
   const source = modSourceOf(track)
   // 电脑里的文件和自建服务器上的歌只有一种音质，没有什么可选
   if (!hasHook('playback.quality') || isShared() || source === 'local' || source === 'server') return
-  const question = { song: shareSong(track), quality: usualQuality(source, settings).id, network: network() }
-  choice.keep(track.id, source, settings, await firstHookAnswer('playback.quality', question, (_, answer) =>
-    readQuality(isFields(answer) ? answer.quality : answer)))
+  const [now, levels] = [settingsNow(track, settings), levelsFor(track)]
+  const question = { song: shareSong(track), quality: usualQuality(source, now, levels).id, network: network() }
+  choice.keep(track.id, source, now, await firstHookAnswer('playback.quality', question, (_, answer) =>
+    readQuality(isFields(answer) ? answer.quality : answer)), levels)
 }
 
 function limited(track: TrackInfo, limit: PlaybackLimit): Promise<ModLimitAnswer | null> {
@@ -219,7 +225,7 @@ export const modAudioPort: ModAudioPort = {
   replace: (track, quality, unavailable) => within(replacement(track, quality, unavailable), REPLACE_MS),
   revision,
   chooseQuality,
-  chosenSettings: (track, settings) => (hasHook('playback.quality') ? choice.apply(track.id, settings) : settings),
+  chosenSettings: (track, settings) => (hasHook('playback.quality') ? choice.apply(track.id, settings, settingsNow(track, settings)) : settings),
   forgetQuality: () => choice.forget(),
   limited,
   recover,

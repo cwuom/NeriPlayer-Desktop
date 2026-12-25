@@ -9,7 +9,9 @@ const recorded = vi.hoisted(() => [] as string[])
 const shown = vi.hoisted(() => [] as string[])
 vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => true }))
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, args: unknown[] = []) => [key, ...args].join(' ') } } }))
-vi.mock('@/stores/history', () => ({ useHistoryStore: () => ({ record: ({ title }: TrackInfo) => recorded.push(title) }) }))
+vi.mock('@/stores/history', () => ({ useHistoryStore: () => ({
+  record: ({ title }: TrackInfo) => recorded.push(title), recordLate: ({ title }: TrackInfo, at: number) => recorded.push(`${title} ${at}`),
+}) }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({ isInSession: false }) }))
 vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ show: (text: string) => shown.push(text) }) }))
 
@@ -59,6 +61,15 @@ describe('questions at the doors of the player', () => {
     await vi.waitFor(() => expect(asked()).toHaveLength(1))
     await Promise.resolve()
     expect([recorded, shown]).toEqual([[], []])
+  })
+
+  it('date a play from its start, not from the answer of the mod', async () => {
+    install('history.record')
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    recordHistory(song)
+    now.mockReturnValue(9_000)
+    await vi.waitFor(() => expect(recorded).toEqual(['歌 1000']))
+    now.mockRestore()
   })
 
   it('tell the user why a download did not start', async () => {

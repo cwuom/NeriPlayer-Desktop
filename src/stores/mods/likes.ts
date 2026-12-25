@@ -7,7 +7,7 @@ import { knownFailure } from '@/modules/mods/manage/failureText'
 import { fieldsOf } from '@/modules/mods/read'
 import { modSongRefOf, modTrackId } from '@/modules/mods/songRef'
 import { ledgerText, readLedger } from '@/modules/mods/source/likeLedger'
-import { LikeSync, LIKES_OFF, type LikeBook, type LikePlatform, type ModFavorites } from '@/modules/mods/source/likeSync'
+import { LikeSync, LIKES_OFF, NO_FAVORITES, type LikeBook, type LikePlatform, type ModFavorites } from '@/modules/mods/source/likeSync'
 import { offers, syncs } from '@/modules/mods/source/syncs'
 import type { InstalledMod } from '@/modules/mods/types'
 import { normalizeTrack } from '@/modules/playback/trackModel'
@@ -52,10 +52,10 @@ function favoritesOf(modId: string): ModFavorites<TrackInfo> {
   }
   return {
     async current() {
-      if (!liked.isReady) await liked.loadLikedPlaylist()
+      if (!liked.isLoaded) await liked.loadLikedPlaylist()
       const [id, source] = [liked.likedPlaylistId, liked.likedTracks]
       // 没有读成时也是空的，当成一首都没有的话，账号里喜欢的歌会全被取消
-      if (id === null) return null
+      if (id === null) return liked.isLoaded ? NO_FAVORITES : null
       if (read?.source === source) return read.songs
       try {
         const tracks = ownSongs(modId, source).size ? await invoke<unknown[]>('get_playlist_tracks', { id }) : []

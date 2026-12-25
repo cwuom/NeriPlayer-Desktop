@@ -345,14 +345,30 @@ export const useHistoryStore = defineStore('history', () => {
 
   /** 记一次播放；已记住的续播位置保留（对齐 Android record 只合并曲目信息） */
   function record(track: TrackInfo) {
+    insertPlay(track, Date.now(), () => 0)
+  }
+
+  /** 过了一会儿才决定要记的播放，排在它真正的时间上。那以后又放过或者删掉过这首歌就不记了 */
+  function recordLate(track: TrackInfo, playedAt: number) {
+    const key = historyEntryKey(track)
+    const newer = entries.value.some(entry => entry.playedAt > playedAt && historyEntryKey(entry.track) === key)
+      || deletions.value.some(deletion => deletion.deletedAt >= playedAt && historyEntryKey(deletion.track) === key)
+    if (newer) return
+    insertPlay(track, playedAt, () => {
+      const place = entries.value.findIndex(entry => entry.playedAt <= playedAt)
+      return place < 0 ? entries.value.length : place
+    })
+  }
+
+  /** `placeOf` 在去掉这首歌原来那一条以后才问 */
+  function insertPlay(track: TrackInfo, playedAt: number, placeOf: () => number) {
     markLocalMutation()
-    const playedAt = Date.now()
     const key = historyEntryKey(track)
     const idx = entries.value.findIndex(entry => historyEntryKey(entry.track) === key)
     const resumePositionMs = idx >= 0 ? entries.value[idx].resumePositionMs : undefined
     if (idx >= 0) entries.value.splice(idx, 1)
     deletions.value = deletions.value.filter(deletion => historyEntryKey(deletion.track) !== key)
-    entries.value.unshift({ track, playedAt, resumePositionMs })
+    entries.value.splice(placeOf(), 0, { track, playedAt, resumePositionMs })
     persist('record_play_history', { track, playedAt })
     emitHistoryChanged('record')
   }
@@ -594,6 +610,7 @@ export const useHistoryStore = defineStore('history', () => {
     deletions,
     restoreBiliMetadata,
     record,
+    recordLate,
     rememberedPosition,
     updateResumePosition,
     remove,

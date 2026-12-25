@@ -17,7 +17,7 @@ const song = (id: string): TrackInfo => ({
 })
 const player = reactive({ currentTrack: null as TrackInfo | null, isPlaying: false, positionMs: 0 })
 const liked = reactive({
-  isReady: true, likedPlaylistId: 1 as number | null, likedTracks: [] as { id: string }[],
+  isLoaded: true, likedPlaylistId: 1 as number | null, likedTracks: [] as { id: string }[],
   loadLikedPlaylist: async () => true,
   isTrackLiked: (track: TrackInfo) => liked.likedTracks.some(({ id }) => id === track.id),
   async toggleTrack(track: TrackInfo) {
@@ -55,7 +55,7 @@ describe('what is shared with a platform account', () => {
     invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown>) => answer(command, args))
     theirs = new Set()
     Object.assign(player, { currentTrack: null, isPlaying: false, positionMs: 0 })
-    Object.assign(liked, { likedPlaylistId: 1, likedTracks: [] })
+    Object.assign(liked, { isLoaded: true, likedPlaylistId: 1, likedTracks: [] })
     return () => vi.useRealTimers()
   })
 
@@ -118,9 +118,21 @@ describe('what is shared with a platform account', () => {
     invoke.mockImplementation(async (command: string, args: Record<string, unknown>) =>
       command === 'mod_likes' ? '{"account":"0\\n","shared":["1","2"]}' : answer(command, args))
     useModsStore().mods = [modWith(['likes'])]
-    liked.likedPlaylistId = null
+    Object.assign(liked, { isLoaded: false, likedPlaylistId: null })
     const stop = installModAccountSync()
     await vi.advanceTimersByTimeAsync(5_000)
+    expect(calls('source.like')).toEqual([])
+    stop()
+  })
+
+  it('brings in a like of the platform when nothing was a favorite yet', async () => {
+    useModsStore().mods = [modWith(['likes'])]
+    liked.likedPlaylistId = null
+    theirs = new Set(['1'])
+    const stop = installModAccountSync()
+    player.currentTrack = song('1')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(liked.likedTracks.map(({ id }) => id)).toEqual([song('1').id])
     expect(calls('source.like')).toEqual([])
     stop()
   })

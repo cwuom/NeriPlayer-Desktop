@@ -34,9 +34,10 @@ export async function askBeforePlay(track: TrackInfo): Promise<void> {
 
 /** 记进收听历史。模组可以不让记，不用告诉用户 */
 export function recordHistory(track: TrackInfo): void {
-  const record = () => useHistoryStore().record(originalOf(track))
-  if (!hasHook('history.record')) return record()
-  void refusing('history.record', track).then(mod => { if (!mod) record() })
+  if (!hasHook('history.record')) return useHistoryStore().record(originalOf(track))
+  // 等模组回答的时候可能已经换了歌，记的是开始放的时间
+  const playedAt = Date.now()
+  void refusing('history.record', track).then(mod => { if (!mod) useHistoryStore().recordLate(originalOf(track), playedAt) })
 }
 
 /** 能不能下载。不能时已经告诉用户了 */

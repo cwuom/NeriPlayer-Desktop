@@ -163,6 +163,25 @@ describe('playing through mods', () => {
     expect(await modAudioPort.recover(netease('1'), 'playback', 3)).toBeNull()
   })
 
+  it('lets a hook choose another level than the one picked for a mod', async () => {
+    const levels = [{ id: 'standard', title: '省流', detail: null, like: null }, { id: 'master', title: '母带', detail: null, like: 'hires' }]
+    const picked = (quality: string) => connect(source({ qualities: ['standard', 'master'], levels }, { quality }), hooked(['playback.quality']))
+    await picked('master')
+    const chosen = async (quality: string | null) => {
+      answer = method => (method === 'playback.quality' ? quality : null)
+      await modAudioPort.chooseQuality(own(), settings)
+      return modAudioPort.chosenSettings(own(), settings).modQuality
+    }
+    expect(await chosen('standard')).toBe('standard')
+    expect(asked().at(-1)?.input.quality).toBe('hires')
+    // 没有这一档时用最接近的，选的和现在一样就是没有改
+    expect([await chosen('lossless'), await chosen('hires'), await chosen(null)]).toEqual(['standard', undefined, undefined])
+    await chosen('standard')
+    // 用户自己给这个音源换了一档，听用户的
+    await picked('standard')
+    expect(modAudioPort.chosenSettings(own(), settings).modQuality).toBeUndefined()
+  })
+
   it('forgets addresses when a mod changes', async () => {
     await connect(source())
     const before = modAudioPort.revision()

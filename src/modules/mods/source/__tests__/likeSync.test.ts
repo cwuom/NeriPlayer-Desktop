@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { ModFailure } from '../../failure'
 import { emptyLedger, ledgerText, readLedger, type LikeLedger } from '../likeLedger'
-import { LikeSync, LIKES_OFF } from '../likeSync'
+import { LikeSync, LIKES_OFF, NO_FAVORITES } from '../likeSync'
 
 /** 两边各自的样子，和手机端的 LikeSyncTest 是同一组情况 */
 const fresh = () => ({
-  mine: new Map<string, string>() as Map<string, string> | null,
+  mine: new Map<string, string>() as ReadonlyMap<string, string> | null,
   theirs: new Set<string>(),
   writes: [] as string[],
   told: [] as string[],
@@ -245,6 +245,29 @@ describe('favorites that follow a platform account', () => {
     await sync.push()
     expect(await sync.check()).toBe(false)
     expect(world.writes).toEqual([])
+  })
+
+  it('takes the likes of the account before anything was ever a favorite', async () => {
+    world.mine = NO_FAVORITES
+    world.theirs = new Set(['1'])
+    expect(await sync.check()).toBe(true)
+    await sync.push()
+    await look('1')
+    expect([mine(), world.writes]).toEqual([['1'], []])
+    await sync.push()
+    expect(world.writes).toEqual([])
+  })
+
+  it('never unlikes everything because the library was lost', async () => {
+    world.ledger = { ...shared('1', '2'), failed: new Map([['3', true]]) }
+    world.theirs = new Set(['1', '2', '3'])
+    world.mine = NO_FAVORITES
+    await sync.push()
+    expect([world.writes, world.ledger]).toEqual([[], emptyLedger('a')])
+    // 之后收藏了第一首歌，也不能把以前的当成取消了
+    set('9')
+    await sync.push()
+    expect(world.writes).toEqual(['9:true'])
   })
 
   it('starts over for another account and for a damaged record', () => {

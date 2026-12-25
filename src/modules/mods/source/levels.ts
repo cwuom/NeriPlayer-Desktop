@@ -64,6 +64,10 @@ export function levelsOf(source: ModSourceSpec | null | undefined): ModLevel[] {
 /** 模组自己起过名字。没有起过的照旧跟着应用的音质设置走，界面上也不多出选项 */
 export const hasNamedLevels = (levels: readonly ModLevel[]): boolean => levels.some(level => level.title)
 
+/** `key` 这一档最接近的通用档位 */
+export const commonOf = (levels: readonly ModLevel[], key: string): CommonQuality =>
+  levels.find(level => level.key === key)?.like ?? wantedOf(key)
+
 /** 同样接近的有好几档时，通用的那一档优先，其次是最省流量的 */
 function indexFor(levels: readonly ModLevel[], key: string): number {
   const exact = levels.findIndex(level => level.key === key)
@@ -83,7 +87,7 @@ export function levelCandidates(levels: readonly ModLevel[], key: string): ModLe
 
 /** 除了 `key` 以外还可能拿到过的档位，先往下排，再往上排。用来找已经缓存好的 */
 export function otherLevelKeys(levels: readonly ModLevel[], key: string): string[] {
-  const wanted = levels.find(level => level.key === key)?.like ?? wantedOf(key)
+  const wanted = commonOf(levels, key)
   const known = [...levels, ...QUALITIES.map(commonLevel)].sort((a, b) => a.like.rank - b.like.rank)
   const below = known.filter(level => level.like.rank <= wanted.rank).reverse()
   const above = known.filter(level => level.like.rank > wanted.rank)

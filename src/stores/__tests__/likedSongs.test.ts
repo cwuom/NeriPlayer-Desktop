@@ -126,6 +126,7 @@ describe('likedSongs store', () => {
 
       expect(await liked.loadLikedPlaylist()).toBe(true)
       expect(liked.likedPlaylistId).toBeNull()
+      expect(liked.isLoaded).toBe(true)
       expect(liked.isTrackLiked(track('netease:1'))).toBe(false)
     })
 
@@ -134,7 +135,7 @@ describe('likedSongs store', () => {
       const liked = useLikedSongsStore()
 
       expect(await liked.loadLikedPlaylist()).toBe(false)
-      expect(liked.isReady).toBe(true)
+      expect([liked.isReady, liked.isLoaded]).toEqual([true, false])
       expect(liked.isLoading).toBe(false)
     })
 

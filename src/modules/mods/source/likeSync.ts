@@ -1,6 +1,6 @@
 // 一个平台账号和应用收藏的双向同步。没告诉成时应用里的收藏不受影响
 import { EXPIRED, ModFailure, toModFailure } from '../failure'
-import { changesOf, compared, done, missed, type LikeChange, type LikeLedger } from './likeLedger'
+import { changesOf, compared, done, emptyLedger, missed, type LikeChange, type LikeLedger } from './likeLedger'
 
 /** 开关关掉了或者退出了登录，剩下的不用再送 */
 export const LIKES_OFF = 'likes-off'
@@ -12,6 +12,8 @@ const MAX_MISSES = 3
 /** 一次说这么多首都不喜欢了，更像是模组出了错 */
 const MAX_REMOVED = 20
 const STOPPED = 'mod is not running'
+/** 连收藏歌单都还没有，第一次收藏时才会建 */
+export const NO_FAVORITES: ReadonlyMap<string, never> = new Map<string, never>()
 
 export interface LikePlatform<Song> {
   like(song: Song, liked: boolean): Promise<void>
@@ -26,7 +28,7 @@ export interface LikePlatform<Song> {
 
 /** 应用里的「我喜欢的音乐」中属于这个平台的歌，按歌曲编号 */
 export interface ModFavorites<Song> {
-  /** 读不出来时是 null，不能当成一首都没有。没有变化时给的是同一份 */
+  /** 读不出来时是 null，不能当成一首都没有；还没有收藏歌单时是 `NO_FAVORITES`。没有变化时给的是同一份 */
   current(): Promise<ReadonlyMap<string, Song> | null>
   add(songs: readonly Song[]): Promise<void>
   remove(songs: readonly Song[]): Promise<void>
@@ -58,7 +60,19 @@ export class LikeSync<Song> {
   /** 记录读不出来时先不同步，下次再读。当成没有记录的话，早就喜欢了的歌会全部重新送一遍 */
   private async ready(): Promise<LikeLedger | null> {
     if (!this.loaded) await this.quietly(async () => { this.loaded = await this.book.read() })
+    await this.forgetLost()
     return this.loaded
+  }
+
+  /**
+   * 收藏歌单建了就删不掉。以前对上过歌现在却没有歌单，是资料库丢了或者换了一个，要从头对起，
+   * 不然账号里喜欢的歌会被当成用户自己取消的，一首首全部取消
+   */
+  private async forgetLost(): Promise<void> {
+    const { loaded } = this
+    if (!loaded || !(loaded.shared.size || loaded.failed.size) || await this.favorites.current() !== NO_FAVORITES) return
+    this.loaded = emptyLedger(loaded.account)
+    await this.record()
   }
 
   /** 把用户改了的告诉平台 */
