@@ -31,6 +31,14 @@ const same = (left: Qualities, right: Qualities): boolean => SETTINGS.every(sett
 /** 开始放一首歌时选好，断线重连用的也是它。用户在这期间自己换了音质，就听用户的 */
 export class QualityChoice {
   private choice: { trackId: string, chosen: Qualities, settings: Qualities } | null = null
+  private asking = 0
+
+  /** 开始问这一首。返回的函数说问到的还算不算数：问的时候可能已经换了歌，或者用户自己换了音质 */
+  begin(): () => boolean {
+    this.forget()
+    const mine = this.asking
+    return () => mine === this.asking
+  }
 
   /** 选了和设置里一样的档位就是没有改，用户选的如果是更细的档位，照旧用它 */
   keep(trackId: string, source: string, settings: Qualities, answer: CommonQuality | null, levels: readonly ModLevel[] = []): void {
@@ -40,6 +48,7 @@ export class QualityChoice {
   }
 
   forget(): void {
+    this.asking++
     this.choice = null
   }
 

@@ -93,6 +93,27 @@ describe('what is shared with a platform account', () => {
     stop()
   })
 
+  it('leaves the favorites alone when it was turned off before the platform answered', async () => {
+    let reply = () => {}
+    const waiting = new Promise<void>((resolve) => { reply = resolve })
+    invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+      if (command === 'mod_likes') return '{"account":"0\\n","shared":["1"]}'
+      if (args?.method === 'source.liked') await waiting
+      return answer(command, args)
+    })
+    useModsStore().mods = [modWith(['likes'])]
+    liked.likedTracks = [song('1')]
+    const stop = installModAccountSync()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls('source.liked')).toHaveLength(1)
+    useModsStore().mods = [modWith([])]
+    await nextTick()
+    reply()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(liked.likedTracks).toHaveLength(1)
+    stop()
+  })
+
   it('says once why the platform refused', async () => {
     const { useToastStore } = await import('@/stores/toast')
     const show = vi.spyOn(useToastStore(), 'show')

@@ -182,14 +182,14 @@ const settingsNow = (track: TrackInfo, settings: PlaybackSourceSettings): Playba
 )
 
 async function chooseQuality(track: TrackInfo, settings: PlaybackSourceSettings): Promise<void> {
-  choice.forget()
+  const still = choice.begin()
   const source = modSourceOf(track)
   // 电脑里的文件和自建服务器上的歌只有一种音质，没有什么可选
   if (!hasHook('playback.quality') || isShared() || source === 'local' || source === 'server') return
   const [now, levels] = [settingsNow(track, settings), levelsFor(track)]
   const question = { song: shareSong(track), quality: usualQuality(source, now, levels).id, network: network() }
-  choice.keep(track.id, source, now, await firstHookAnswer('playback.quality', question, (_, answer) =>
-    readQuality(isFields(answer) ? answer.quality : answer)), levels)
+  const chosen = await firstHookAnswer('playback.quality', question, (_, answer) => readQuality(isFields(answer) ? answer.quality : answer))
+  if (still()) choice.keep(track.id, source, now, chosen, levels)
 }
 
 function limited(track: TrackInfo, limit: PlaybackLimit): Promise<ModLimitAnswer | null> {

@@ -52,10 +52,26 @@ export class LikeSync<Song> {
   /** 上次核对以后刚写过的。平台的列表可能还没跟上，这时它说没有不能信，不然刚收藏的会被删掉 */
   private written = new Set<string>()
   private readonly seen = new Set<string>()
+  /** 已经告诉平台、还没写进记录的 */
+  private unsaved = false
+  private stopped = false
 
   constructor(
     private readonly platform: LikePlatform<Song>, private readonly favorites: ModFavorites<Song>, private readonly book: LikeBook,
   ) {}
+
+  /**
+   * 关掉了开关，或者换了账号。告诉过平台的马上记下来，还在路上的回答不再算数：
+   * 那是以前的账号说的，拿来改收藏会删错歌
+   */
+  stop(): void {
+    if (this.unsaved) void this.record()
+    this.stopped = true
+  }
+
+  private goingOn(): void {
+    if (this.stopped) throw new ModFailure('syncing likes is off', LIKES_OFF)
+  }
 
   /** 记录读不出来时先不同步，下次再读。当成没有记录的话，早就喜欢了的歌会全部重新送一遍 */
   private async ready(): Promise<LikeLedger | null> {
@@ -84,13 +100,13 @@ export class LikeSync<Song> {
     const round: Round = { failure: null, misses: 0 }
     for (const change of changes) if (!await this.send(change, round)) break
     await this.record()
-    if (round.failure) this.platform.tell(round.failure)
+    if (round.failure && !this.stopped) this.platform.tell(round.failure)
   }
 
   /** 返回 false 时剩下的先不送 */
   private async send(change: LikeChange, round: Round): Promise<boolean> {
     const current = await this.favorites.current()
-    if (!current) return false
+    if (!current || this.stopped) return false
     // 前面的还在路上时，用户可能又改了主意
     if (current.has(change.id) !== change.liked) return true
     const error = await this.attempt(change, current.get(change.id))
@@ -106,6 +122,7 @@ export class LikeSync<Song> {
       return toModFailure(error)
     }
     this.loaded = done(this.loaded!, change)
+    this.unsaved = true
     this.resting.delete(change.id)
     this.written.add(change.id)
     return null
@@ -116,6 +133,7 @@ export class LikeSync<Song> {
     if (change.told) round.failure ??= error
     if (concernsEverySong(error)) return false
     this.loaded = missed(this.loaded!, change)
+    this.unsaved = true
     this.resting.set(change.id, change.liked)
     return ++round.misses < MAX_MISSES
   }
@@ -166,6 +184,7 @@ export class LikeSync<Song> {
 
   private async ask(songs: ReadonlyMap<string, Song>, into: Map<string, boolean>): Promise<void> {
     const answers = await this.platform.liked([...songs.values()])
+    this.goingOn()
     // 数量对不上就不知道哪个是哪首的
     if (answers.length !== songs.size) throw new ModFailure('liked must return one answer for every song')
     let index = 0
@@ -180,10 +199,16 @@ export class LikeSync<Song> {
     const local = await this.favorites.current()
     if (!local) return
     const news = compared(this.loaded!, answers, local)
-    const pick = (ids: readonly string[]): Song[] => ids.flatMap(id => songs.get(id) ?? [])
+    const change = async (ids: readonly string[], work: (songs: readonly Song[]) => Promise<void>): Promise<void> => {
+      for (const song of ids.flatMap(id => songs.get(id) ?? [])) {
+        // 一首首改的时候也可能停下
+        this.goingOn()
+        await work([song])
+      }
+    }
     const removing = this.believed(news.remove)
-    if (news.add.length) await this.favorites.add(pick(news.add))
-    if (removing.length) await this.favorites.remove(pick(removing))
+    await change(news.add, added => this.favorites.add(added))
+    await change(removing, gone => this.favorites.remove(gone))
     const now = await this.favorites.current()
     if (!now) return
     const shared = new Set([...news.ledger.shared, ...news.add.filter(id => now.has(id))])
@@ -201,6 +226,8 @@ export class LikeSync<Song> {
 
   /** 空间满了记不下来时，这次打开期间仍然照内存里的来，下次有变化再写 */
   private async record(): Promise<void> {
+    if (this.stopped) return
+    this.unsaved = false
     try {
       await this.book.write(this.loaded!)
     } catch (error) {

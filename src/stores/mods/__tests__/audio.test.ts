@@ -175,6 +175,30 @@ describe('playing through mods', () => {
     expect(await modAudioPort.recover(netease('1'), 'playback', 3)).toBeNull()
   })
 
+  it('does not let a late answer about the last song undo the choice for this one', async () => {
+    await connect(hooked(['playback.quality']))
+    const replies = new Map<string, (quality: string | null) => void>()
+    router.set('mod_call', async (args) => {
+      const { song } = JSON.parse(String(args?.input)) as { song: { id: string } }
+      return JSON.stringify(await new Promise((resolve) => { replies.set(song.id, resolve) }))
+    })
+    const qualityOf = (id: string) => modAudioPort.chosenSettings(netease(id), settings).neteaseQuality
+    const [first, second] = [modAudioPort.chooseQuality(netease('1'), settings), modAudioPort.chooseQuality(netease('2'), settings)]
+    await vi.waitFor(() => expect(replies.size).toBe(2))
+    replies.get('2')!('lossless')
+    await second
+    replies.get('1')!('hires')
+    await first
+    expect([qualityOf('2'), qualityOf('1')]).toEqual(['lossless', 'exhigh'])
+    // 还没答完用户就自己换了音质
+    const third = modAudioPort.chooseQuality(netease('3'), settings)
+    await vi.waitFor(() => expect(replies.size).toBe(3))
+    modAudioPort.forgetQuality()
+    replies.get('3')!('hires')
+    await third
+    expect(qualityOf('3')).toBe('exhigh')
+  })
+
   it('lets a hook choose another level than the one picked for a mod', async () => {
     const levels = [{ id: 'standard', title: '省流', detail: null, like: null }, { id: 'master', title: '母带', detail: null, like: 'hires' }]
     const picked = (quality: string) => connect(source({ qualities: ['standard', 'master'], levels }, { quality }), hooked(['playback.quality']))

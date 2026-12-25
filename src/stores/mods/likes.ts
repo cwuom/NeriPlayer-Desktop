@@ -147,7 +147,10 @@ function follow(account: Account): void {
     }, { immediate: true })
     onScopeDispose(() => clearTimeout(settling))
   }
-  onScopeDispose(() => { stopped = true })
+  onScopeDispose(() => {
+    stopped = true
+    sync.stop()
+  })
 }
 
 /** 没有哪个音源打开开关时不读收藏，也不跟播放。集合里的每一项各跑各的，去掉的才停下 */

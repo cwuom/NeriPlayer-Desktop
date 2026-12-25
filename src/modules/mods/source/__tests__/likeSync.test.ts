@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModFailure } from '../../failure'
 import { emptyLedger, ledgerText, readLedger, type LikeLedger } from '../likeLedger'
 import { LikeSync, LIKES_OFF, NO_FAVORITES } from '../likeSync'
@@ -15,6 +15,8 @@ const fresh = () => ({
   silent: false,
   full: false,
   unreadable: false,
+  /** 平台要过多久才回答 */
+  slow: null as Promise<void> | null,
   ledger: emptyLedger('a') as LikeLedger,
 })
 let world = fresh()
@@ -22,6 +24,7 @@ let world = fresh()
 const start = () => new LikeSync<string>({
   async like(id, liked) {
     world.writes.push(`${id}:${liked}`)
+    await world.slow
     const failure = world.broken(id)
     if (failure) throw failure
     if (liked) world.theirs.add(id)
@@ -29,6 +32,7 @@ const start = () => new LikeSync<string>({
   },
   async liked(ids) {
     world.asked += ids.length
+    await world.slow
     return world.silent ? [] : ids.map(id => (id === 'unsure' ? null : world.theirs.has(id)))
   },
   bare: id => id,
@@ -268,6 +272,66 @@ describe('favorites that follow a platform account', () => {
     set('9')
     await sync.push()
     expect(world.writes).toEqual(['9:true'])
+  })
+
+  /** 平台还没回答时停下，然后它才回答 */
+  async function stopDuring(work: () => Promise<unknown>) {
+    let answer = () => {}
+    world.slow = new Promise((resolve) => { answer = resolve })
+    const done = work()
+    await vi.waitFor(() => expect(world.asked + world.writes.length).toBeGreaterThan(0))
+    sync.stop()
+    answer()
+    await done
+  }
+
+  it('ignores an answer that comes after it was stopped', async () => {
+    // 换了账号以后，原来那个账号说没有喜欢的，不能从收藏里删掉
+    world.ledger = shared('1')
+    set('1')
+    await stopDuring(() => sync.check())
+    expect([mine(), world.ledger]).toEqual([['1'], shared('1')])
+    ;[sync, world] = [start(), fresh()]
+    world.theirs = new Set(['2'])
+    await stopDuring(() => look('2'))
+    expect([mine(), world.ledger]).toEqual([[], shared()])
+  })
+
+  it('asks nothing more after it was stopped', async () => {
+    const ids = numbers(250)
+    world.ledger = shared(...ids)
+    set(...ids)
+    await stopDuring(() => sync.check())
+    expect([world.asked, mine().length, world.ledger]).toEqual([100, 250, shared(...ids)])
+  })
+
+  it('stops between two songs it was changing', async () => {
+    world.ledger = shared('1', '2')
+    set('1', '2')
+    const take = sync['favorites'].remove
+    sync['favorites'].remove = async (songs) => { await take(songs); sync.stop() }
+    await sync.check()
+    sync['favorites'].remove = take
+    expect([mine(), world.ledger]).toEqual([['2'], shared('1', '2')])
+  })
+
+  it('neither sends nor records anything after it was stopped while sending', async () => {
+    set('1', '2')
+    await stopDuring(() => sync.push())
+    expect([world.writes, world.ledger]).toEqual([['1:true'], shared()])
+  })
+
+  it('keeps what the platform was already told, and sends nothing more', async () => {
+    set('1', '2', '3')
+    const usual = world.broken
+    world.broken = (id) => {
+      if (id === '2') sync.stop()
+      return id === '2' ? new ModFailure('mod is not running') : usual(id)
+    }
+    await sync.push()
+    expect(world.writes).toEqual(['1:true', '2:true'])
+    expect(world.ledger).toEqual(shared('1'))
+    expect(world.told).toEqual([])
   })
 
   it('starts over for another account and for a damaged record', () => {
