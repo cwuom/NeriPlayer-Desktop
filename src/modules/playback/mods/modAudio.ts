@@ -26,7 +26,8 @@ export interface ModAudioPort {
   describeQuality(track: TrackInfo, key: string): Pick<PlaybackAudioInfo, 'sourceName' | 'qualityLabel' | 'qualityOptions'> | null
   /** 能不能换掉平台给的音源。`unavailable` 说明平台自己放不了 */
   canReplace(track: TrackInfo, unavailable: boolean): boolean
-  replace(track: TrackInfo, quality: string, unavailable: boolean): Promise<ModStream | null>
+  /** 要哪一档看这首歌所在的平台，不一定是网易云那一项 */
+  replace(track: TrackInfo, settings: PlaybackSourceSettings, unavailable: boolean): Promise<ModStream | null>
   /** 模组装上、停用、换了账号之后会变，原来取到的地址不再算数 */
   revision(): string
   /** 开始放一首歌以前问一次用什么音质，一直用到下一首 */
@@ -163,9 +164,9 @@ export const modRevisionFor = (track: TrackInfo): string =>
   port && (track.id.startsWith('mod:') || port.canReplace(track, true)) ? port.revision() : ''
 
 /** 出错和没有找到一样，平台自己的结果照常用 */
-async function replacement(track: TrackInfo, quality: string, unavailable: boolean): Promise<ResolvedPlaybackSource | null> {
+async function replacement(track: TrackInfo, settings: PlaybackSourceSettings, unavailable: boolean): Promise<ResolvedPlaybackSource | null> {
   if (!port?.canReplace(track, unavailable)) return null
-  const stream = await port.replace(track, quality, unavailable).catch(() => null)
+  const stream = await port.replace(track, settings, unavailable).catch(() => null)
   return stream && modPlaybackSource(stream)
 }
 
@@ -184,7 +185,7 @@ export function modRescue(track: TrackInfo, { settings, whole, isActive }: ModRe
   let asked: Promise<ResolvedPlaybackSource | null> | null = null
   return () => {
     if (!isActive()) return Promise.resolve(null)
-    asked ??= replacement(track, settings.neteaseQuality, true).then(found => (whole && found?.isPreview ? null : found))
+    asked ??= replacement(track, settings, true).then(found => (whole && found?.isPreview ? null : found))
     return asked
   }
 }
@@ -194,7 +195,7 @@ export async function withModReplacement(
   track: TrackInfo, options: ModRescue & { rescue: () => Promise<ResolvedPlaybackSource | null> },
   platform: () => Promise<PlaybackResolution>,
 ): Promise<PlaybackResolution> {
-  const first = options.first === false ? null : await replacement(track, options.settings.neteaseQuality, false)
+  const first = options.first === false ? null : await replacement(track, options.settings, false)
   if (first && !(options.whole && first.isPreview)) return first
   const result = await platform()
   if (result.type !== 'failure' && result.type !== 'requires_login') return result

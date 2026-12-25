@@ -123,11 +123,23 @@ describe('playing through mods', () => {
     await connect(hooked(['playback.resolve']), script('always'))
     answer = method => (method === 'playback.resolve' ? 'https://cdn.example/hook.mp3' : 'https://cdn.example/lx.mp3')
     expect([modAudioPort.canReplace({ ...netease('1'), id: 'youtube:abcdefg', source: 'youtube' }, false), modAudioPort.canReplace(own(), false)]).toEqual([true, false])
-    const found = await modAudioPort.replace(netease('11'), 'exhigh', false)
+    const found = await modAudioPort.replace(netease('11'), settings, false)
     expect(found).toMatchObject({ modId: 'com.example.hook', cacheKey: 'mod-replace-com.example.hook-netease-11-exhigh' })
     answer = method => (method === 'playback.resolve' ? null : 'https://cdn.example/lx.mp3')
-    expect(await modAudioPort.replace(netease('12'), 'hires', false)).toMatchObject({ modId: 'lx.one', quality: 'exhigh' })
+    expect(await modAudioPort.replace(netease('12'), { ...settings, neteaseQuality: 'hires' }, false)).toMatchObject({ modId: 'lx.one', quality: 'exhigh' })
     expect(asked().at(-1)).toMatchObject({ method: 'lx.request', input: { source: 'wy', action: 'musicUrl', info: { type: '320k', musicInfo: { songmid: 12 } } } })
+  })
+
+  it('asks a hook for the quality the user set for that platform', async () => {
+    await connect(hooked(['playback.resolve']))
+    const wanted = { neteaseQuality: 'standard', qqMusicQuality: 'lossless', biliQuality: 'hires', youtubeQuality: 'very_high' }
+    const of = (source: string, id: string) => ({ ...netease('1'), id: `${source}:${id}`, source })
+    for (const track of [netease('1'), of('qq', '003aAYrm3GE0Ac'), of('bilibili', '170001'), of('youtube', 'dQw4w9WgXcQ')]) {
+      await modAudioPort.replace(track, wanted, false)
+      await modAudioPort.replace(track, wanted, true)
+    }
+    expect(asked().map(({ input }) => [input.quality, input.reason])).toEqual(
+      ['standard', 'lossless', 'hires', 'high'].flatMap(quality => [[quality, 'play'], [quality, 'unavailable']]))
   })
 
   it('lets a fallback script help only when the platform failed', async () => {
@@ -135,7 +147,7 @@ describe('playing through mods', () => {
     expect([modAudioPort.canReplace(netease('1'), false), modAudioPort.canReplace(netease('1'), true)]).toEqual([false, true])
     expect(modAudioPort.canReplace({ ...netease('1'), id: 'bilibili:1', source: 'bilibili' }, true)).toBe(false)
     answer = () => null
-    expect(await modAudioPort.replace(netease('21'), 'exhigh', true)).toBeNull()
+    expect(await modAudioPort.replace(netease('21'), settings, true)).toBeNull()
   })
 
   it('plays songs found through a script only with a script', async () => {

@@ -179,7 +179,7 @@ describe('replacing the source of a platform song', () => {
     port.canReplace.mockReturnValue(true)
     port.replace.mockResolvedValue(stream())
     expect(await resolver().resolve(netease, settings, { retryCount: 0 })).toMatchObject({ source: 'mod', cacheKey: 'mod-key' })
-    expect(port.replace).toHaveBeenCalledWith(netease, 'exhigh', false)
+    expect(port.replace).toHaveBeenCalledWith(netease, settings, false)
     expect(invoke).not.toHaveBeenCalled()
   })
 
@@ -190,7 +190,7 @@ describe('replacing the source of a platform song', () => {
     const result = await resolver().resolve(netease, settings, { retryCount: 0 })
     expect(result.type).toBe('failure')
     expect(port.replace).toHaveBeenCalledTimes(1)
-    expect(port.replace).toHaveBeenCalledWith(netease, 'exhigh', true)
+    expect(port.replace).toHaveBeenCalledWith(netease, settings, true)
   })
 })
 

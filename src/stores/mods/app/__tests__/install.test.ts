@@ -26,7 +26,10 @@ const player = reactive({
 })
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({ isInSession: false, roomId: null }) }))
-const liked = reactive({ isReady: false, likedPlaylistId: 7, likedTracks: [] as TrackInfo[], loadLikedPlaylist: async () => { liked.isReady = true } })
+const liked = reactive({
+  isLoaded: false, readable: true, likedPlaylistId: 7 as number | null, likedTracks: [] as TrackInfo[],
+  loadLikedPlaylist: async () => { liked.isLoaded = liked.readable },
+})
 vi.mock('@/stores/likedSongs', () => ({ useLikedSongsStore: () => liked }))
 const lyrics = reactive({ lines: [] as object[], loading: false, acquire: () => () => {} })
 vi.mock('@/stores/currentLyrics', () => ({ useCurrentLyricsStore: () => lyrics }))
@@ -60,7 +63,7 @@ describe('everything mods can do with the app', () => {
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
     Object.assign(player, start())
     position = 0
-    Object.assign(liked, { isReady: false, likedTracks: [] })
+    Object.assign(liked, { isLoaded: false, readable: true, likedPlaylistId: 7, likedTracks: [] })
     ;[player.addToQueueNext, player.addToQueueEnd, player.rearrangeQueue].forEach(mock => mock.mockReset())
     answers.clear()
     invoke.mockReset().mockImplementation(async (command: string, args: { method: string, input: string }) => {
@@ -286,6 +289,23 @@ describe('everything mods can do with the app', () => {
     liked.likedTracks = [song('b')]
     await vi.advanceTimersByTimeAsync(2_000)
     expect(told('library.favorite').at(-1)).toMatchObject({ song: { title: 'a' }, favorite: false })
+  })
+
+  it('tells about the very first favorite, but does not take unreadable favorites for none', async () => {
+    liked.likedPlaylistId = null
+    await install('library.favorite')
+    await vi.advanceTimersByTimeAsync(10)
+    Object.assign(liked, { likedPlaylistId: 7, likedTracks: [song('a')] })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(told('library.favorite')).toMatchObject([{ song: { title: 'a' }, favorite: true }])
+    await install()
+    Object.assign(liked, { isLoaded: false, readable: false, likedPlaylistId: null, likedTracks: [] })
+    await install('library.favorite')
+    await vi.advanceTimersByTimeAsync(10)
+    // 后来读成了，里面的是早就收藏的
+    Object.assign(liked, { readable: true, likedPlaylistId: 7, likedTracks: [song('a'), song('b')] })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(told('library.favorite')).toHaveLength(1)
   })
 
   it('answers operations until it is stopped', async () => {

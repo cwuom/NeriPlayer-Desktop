@@ -24,7 +24,10 @@ function tellChanges(): void {
 /** 只留要告诉模组的那几样，几百首歌的歌词有好几 MB */
 const light = (raw: unknown): TrackInfo => ({ ...normalizeTrack(raw), syncPayload: undefined })
 
-/** 应用只记着收藏的编号，歌名要另外读一次。从读出来的那一刻比起，读出来的那一次不算收藏 */
+/**
+ * 应用只记着收藏的编号，歌名要另外读一次。从读出来的那一刻比起，读出来的那一次不算收藏。
+ * 读成了却还没有收藏歌单，说明一首都没有收藏过，也从那一刻比起
+ */
 function tellFavorites(): void {
   const liked = useLikedSongsStore()
   const begin = rounds()
@@ -32,8 +35,11 @@ function tellFavorites(): void {
 
   async function look(): Promise<void> {
     const current = begin()
-    if (!liked.isReady) await liked.loadLikedPlaylist()
-    if (!liked.likedPlaylistId) return
+    if (!liked.isLoaded) await liked.loadLikedPlaylist()
+    if (!liked.likedPlaylistId) {
+      if (liked.isLoaded && current()) before ??= []
+      return
+    }
     const now = (await invoke<unknown[]>('get_playlist_tracks', { id: liked.likedPlaylistId })).map(light)
     if (!current()) return
     const changes = before ? favoriteChanges(before, now) : []

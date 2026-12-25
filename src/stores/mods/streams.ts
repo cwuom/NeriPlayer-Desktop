@@ -9,7 +9,7 @@ import { readRefusal, signInExpired } from '@/modules/mods/source/answers'
 import { modSongCacheKey } from '@/modules/mods/source/cacheKey'
 import {
   commonLevel, hasNamedLevels, levelCandidates, levelOptions, levelsOf, otherLevelKeys, preferredQuality,
-  type ModLevel,
+  type CommonQuality, type ModLevel,
 } from '@/modules/mods/source/levels'
 import { QualityChoice, readQuality, usualQuality } from '@/modules/mods/source/qualityChoice'
 import { steppingDown } from '@/modules/mods/source/stepDown'
@@ -136,9 +136,8 @@ const identityOf = (track: TrackInfo): string => {
   return `${source}-${id}${partId ? `-${partId}` : ''}`
 }
 
-function askHooks(track: TrackInfo, quality: string, unavailable: boolean): Promise<ModStream | null> {
+function askHooks(track: TrackInfo, wanted: CommonQuality, unavailable: boolean): Promise<ModStream | null> {
   if (!hasHook('playback.resolve')) return Promise.resolve(null)
-  const wanted = preferredQuality(quality)
   const question = { song: shareSong(track), quality: wanted.id, reason: unavailable ? 'unavailable' : 'play' }
   return firstHookAnswer('playback.resolve', question, (mod, answer) => readStream(mod, answer, {
     wanted: commonLevel(wanted), cacheKey: key => `mod-replace-${mod.manifest.id}-${identityOf(track)}-${key}`,
@@ -152,10 +151,11 @@ function within<T>(work: Promise<T>, limitMs: number): Promise<T | null> {
   })
 }
 
-async function replacement(track: TrackInfo, quality: string, unavailable: boolean): Promise<ModStream | null> {
-  const found = await askHooks(track, quality, unavailable)
-  if (found || modSourceOf(track) !== 'netease') return found
-  return replaceWithLx(track, preferredQuality(quality), unavailable)
+async function replacement(track: TrackInfo, settings: PlaybackSourceSettings, unavailable: boolean): Promise<ModStream | null> {
+  const source = modSourceOf(track)
+  const wanted = usualQuality(source, settings)
+  const found = await askHooks(track, wanted, unavailable)
+  return found || source !== 'netease' ? found : replaceWithLx(track, wanted, unavailable)
 }
 
 /** 会影响取到什么地址的那几项变了，原来取到的就不再算数 */
@@ -222,7 +222,7 @@ export const modAudioPort: ModAudioPort = {
   otherQualities: (track, quality) => otherLevelKeys(levelsFor(track), quality),
   describeQuality,
   canReplace,
-  replace: (track, quality, unavailable) => within(replacement(track, quality, unavailable), REPLACE_MS),
+  replace: (track, settings, unavailable) => within(replacement(track, settings, unavailable), REPLACE_MS),
   revision,
   chooseQuality,
   chosenSettings: (track, settings) => (hasHook('playback.quality') ? choice.apply(track.id, settings, settingsNow(track, settings)) : settings),
