@@ -22,6 +22,7 @@
 - 日志、调试报告或崩溃报告中的敏感信息
 - 云同步与一起听链路中的鉴权、直链暴露与数据完整性
 - 本地文件写入、路径处理与更新流程
+- 模组绕过权限：读到应用的登录信息、访问没有申请的域名或局域网、逃出隔离进程、冒充应用的权限询问
 
 第三方音乐平台自身的问题请联系对应平台；Android 端问题请提交到
 [主仓库](https://github.com/cwuom/NeriPlayer)。
@@ -50,6 +51,7 @@ Please **do not** disclose security issues in public issues, discussions, or pul
 - Sensitive data in logs, debug reports, or crash reports
 - Authentication, direct-link exposure, and data integrity in cloud sync and Listen Together
 - Local file writes, path handling, and update flows
+- Mods bypassing their permissions: reading the app's sign-ins, reaching hosts or a local network they did not declare, escaping the isolated process, or imitating the app's permission questions
 
 Issues in third-party music platforms belong to those platforms; Android app issues belong in the
 [main repository](https://github.com/cwuom/NeriPlayer).

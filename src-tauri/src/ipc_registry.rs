@@ -390,6 +390,7 @@ fn commands() -> Handler {
         mod_cmd::mod_set_busy,
         mod_cmd::mod_answer,
         mod_cmd::mod_mark_media,
+        mod_cmd::mod_open_page,
         mod_cmd::mod_inspect,
         mod_cmd::mod_discard,
         mod_cmd::mod_install,

@@ -23,7 +23,6 @@ md-5.workspace = true
 neri-common.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
-regex.workspace = true
 reqwest.workspace = true
 rquickjs = { workspace = true, features = ["std", "loader", "allocator"] }
 rsa.workspace = true

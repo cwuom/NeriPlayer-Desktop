@@ -32,6 +32,7 @@ graph TD
     app --> platform[neri-platform]
     app --> lt[neri-listentogether]
     app --> lan[neri-lanltw]
+    app --> mods[neri-mod]
     app --> model[neri-model]
     app --> common[neri-common]
     library --> playback
@@ -46,18 +47,20 @@ graph TD
     platform --> common
     lt --> common
     lan --> dnssd[neri-dnssd]
+    mods --> common
 ```
 
 | crate | 职责 | 可依赖的项目 crate |
 | --- | --- | --- |
 | [`neri-common`](../src-tauri/crates/neri-common/README.md) | 错误类型、原子写入、凭据存储、配置备份编解码、同步失败分类、事件出口 | — |
-| [`neri-model`](../src-tauri/crates/neri-model/README.md) | 曲目模型、自建服务器歌曲引用、云同步 JSON / ProtoBuf 模型、B 站跳过规则 | — |
+| [`neri-model`](../src-tauri/crates/neri-model/README.md) | 曲目模型、自建服务器和模组歌曲引用、云同步 JSON / ProtoBuf 模型、B 站跳过规则 | — |
 | [`neri-platform`](../src-tauri/crates/neri-platform/README.md) | 网易云、QQ 音乐、Bilibili、YouTube、LRCLIB、Subsonic（Navidrome）客户端，登录态与 Cookie Jar | common、model |
 | [`neri-playback`](../src-tauri/crates/neri-playback/README.md) | 播放引擎、解码、远程拉流缓存、HLS、原生 DSP、队列、媒体会话 | common、model、platform、neural |
 | [`neri-neural`](../src-tauri/crates/neri-neural/README.md) | 设备端推理运行库的加载、模型下载与校验、卡拉 OK 人声分离、歌词逐字对齐 | — |
 | [`neri-library`](../src-tauri/crates/neri-library/README.md) | SQLite 用户库、本地曲库、歌词、统计、下载元数据、云同步 | common、model、platform、playback |
 | [`neri-listentogether`](../src-tauri/crates/neri-listentogether/README.md) | 一起听协议、会话与 WebSocket 客户端 | common |
 | [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | 局域网一起听协议、房间状态机、传输与房间发现 | dnssd |
+| [`neri-mod`](../src-tauri/crates/neri-mod/README.md) | 模组：脚本引擎、隔离进程、安装包、权限核对与联网，与 Android 端同一套接口 | common |
 | [`neri-dnssd`](../src-tauri/crates/neri-dnssd/README.md) | macOS 系统 DNS-SD（mDNSResponder）注册与浏览封装 | — |
 
 ### 依赖规则
@@ -75,6 +78,7 @@ graph TD
 | 向前端投递事件（一起听连接、本地曲库扫描进度） | `neri_common::events::EventSink` | `src-tauri/src/events.rs` |
 | YouTube 取流的代理策略与 PoToken 铸造（隐藏 WebView） | `neri_platform::api::youtube::host::YouTubeHost` | `src-tauri/src/platform_webview/` |
 | 同步设备 ID 与因果计数器的持久化 | `neri_library::sync::state_store::SyncStateStore` | `src-tauri/src/sync_state.rs`（`sync-state.json`） |
+| 模组请求的执行、账号会话的保存、带代理设置的联网 | `neri_mod::{ModHost, Vault, HttpClients}` | `src-tauri/src/mods/` |
 | 远程拉流使用的 tokio 运行时 | `neri_playback::runtime::install` | `src-tauri/src/main.rs` 启动时注入 Tauri 运行时 |
 
 网易云评论令牌同样依赖 WebView，但只被命令层使用，整体放在 `src-tauri/src/platform_webview/`。
@@ -97,6 +101,7 @@ graph TD
 | `state.rs` | 唯一被 `.manage()` 的 `AppState`：播放引擎、队列、可重建的 HTTP 客户端、Cookie Jar、登录态、一起听会话、下载登记 |
 | `auth/cookies.rs` | 登录凭据持久化与旧版明文 store 迁移 |
 | `settings/` | 设置的读取、校验与持久化 |
+| `mods/` | 把 `neri-mod` 接到应用上：转交界面执行的请求、模组歌曲和封面的取流关口、登录网页、包里的图片 |
 | `logging/` | 统一日志、有界内存缓冲与崩溃报告 |
 | `events.rs`、`platform_webview/`、`sync_state.rs` | 上节的宿主能力实现 |
 
@@ -132,7 +137,25 @@ graph TD
 - **自建服务器的签名**（`neri-platform::api::subsonic`）：签名只在 `resource::get` 和 `SubsonicClient` 发请求时补上。
   其余地方只传 `neri-server.invalid` 占位地址和带账号指纹的封面地址，新的请求入口也要走 `resource::get`，不能自己拼地址。
   歌曲引用（`neri-model::ServerSongRef`）与封面指纹要和 Android 逐字节一致，编号区分大小写。
+- **模组的歌曲和封面**：地址以 `#neri-mod=<模组编号>` 结尾，由后端按这个模组的权限和域名去取（`neri-platform::api::mod_media`）。
+  新的取流入口要走 `mod_media::get`，不能把去掉标记的地址交给普通客户端。歌曲引用（`neri-model::ModSongRef`）与 Android 逐字节一致。
 - **自建服务器的封面**：界面经 `neri-cover` 自定义协议（`commands/image_cmd/server_cover.rs`）取图，由后端签名并缓存。
+
+### 模组
+
+一个模组的请求要走过四处，每一处只做一件事：
+
+```text
+隔离进程里的脚本 → neri-mod 核对权限和次数 → src/mods/bridge.rs 转给界面 → 前端 registerModOperations 登记的函数
+```
+
+- **隔离进程**是同一个可执行文件加 `--neri-mod-sandbox` 参数，`main()` 在初始化任何东西之前先看这个参数。
+  它启动后自己放弃打开文件、联网和启动程序的能力（macOS 用沙箱规则，Linux 用 seccomp，Windows 用进程缓解策略）。
+- **能在后端做完的**（联网、私有数据、设置、账号）不经过界面；其余的按 `broker/table.rs` 核对以后，以 `mod-request` 事件交给主窗口。
+  权限询问也是这样送过去的，窗口看不见时不问，按拒绝处理。
+- **前端**：`modules/mods/` 是类型、IPC 封装和纯逻辑，`stores/mods/` 执行请求并维护状态，`components/mods/` 画页面、弹窗和设置。
+  模组给的都是数据，界面由应用自己画，它们的文字只当纯文字显示。
+- **没有装模组时**只有三个事件监听：没有子进程，播放和列表也不多走一步。新的接入点先用 `hasHook` 之类的判断挡在前面。
 
 ## 前端（`src/`）
 

@@ -2216,6 +2216,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mod_songs_survive_a_sync_round_trip_with_their_exact_reference() {
+        let reference = "com.example.my_mod:5q2MIC8gMT8mOnt9";
+        let mut original = track(&format!("mod:v1:{reference}"), 7);
+        original.source = TrackSource::Mod;
+
+        let song = track_to_sync_song(&original);
+        assert_eq!(song.channel_id.as_deref(), Some("mod"));
+        assert_eq!(song.audio_id.as_deref(), Some(&*format!("v1:{reference}")));
+        assert_eq!(
+            song.media_uri,
+            "neri-mod://com.example.my_mod/song/5q2MIC8gMT8mOnt9"
+        );
+        assert!(song.id.parse::<i64>().unwrap() < 0);
+
+        let restored = sync_song_to_track(&song);
+        assert_eq!(restored.id, original.id);
+        assert_eq!(restored.source, TrackSource::Mod);
+        assert_eq!(
+            playlist_track_identity_key_pub(&restored),
+            playlist_track_identity_key_pub(&original)
+        );
+    }
+
     /// 回归：编号经过网页端会丢精度，删除记录因此对不上存档里的那首，下次同步又冒出来
     #[test]
     fn a_server_song_deleted_from_history_stays_deleted_after_its_id_lost_precision() {

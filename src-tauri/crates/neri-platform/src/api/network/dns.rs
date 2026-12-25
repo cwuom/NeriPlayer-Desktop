@@ -503,6 +503,29 @@ pub(super) mod tests {
         }
     }
 
+    fn refuse_all(_: IpAddr) -> Result<(), super::BoxError> {
+        Err("refused".into())
+    }
+
+    #[tokio::test]
+    async fn every_address_is_screened_before_a_connection_except_the_proxy_itself() {
+        let dns = Arc::new(NetworkResolver::new(
+            CachingDns::new(Arc::new(CountingDns::default())),
+            None,
+            None,
+        ));
+        let resolver =
+            super::ScreenedResolver::new(Some(dns), Some("Proxy.Example"), false, refuse_all);
+        let name = |host: &str| Name::from_str(host).unwrap();
+        assert!(resolver.resolve(name("song.example")).await.is_err());
+        let proxy: Vec<_> = resolver
+            .resolve(name("proxy.example"))
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(proxy[0].ip(), ADDRESS);
+    }
+
     fn manual_clock() -> (
         Arc<AtomicU64>,
         impl Fn() -> Duration + Send + Sync + 'static,

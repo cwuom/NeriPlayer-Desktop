@@ -57,6 +57,9 @@ export const refuseMod = (id: number, refusal: { message: string, code: string |
 export const markModMedia = (modId: string, urls: string[], headers: Record<string, string>) =>
   run(invoke<string[]>('mod_mark_media', { modId, urls, headers }))
 
+/** 在系统浏览器里打开 http 或 https 网页。先把完整地址给用户看，他同意了才能调用 */
+export const openModPage = (url: string) => run(invoke<void>('mod_open_page', { url }))
+
 export type ModOrigin = { type: 'path' | 'url' | 'text', value: string }
 
 /** 清单写错时抛出的说明里带着是哪一种 */

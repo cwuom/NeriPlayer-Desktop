@@ -61,7 +61,7 @@ impl ModView {
 }
 
 fn views(mods: &Mods) -> Vec<ModView> {
-    mods.all().iter().map(|known| ModView::of(known)).collect()
+    mods.all().iter().map(ModView::of).collect()
 }
 
 /// 界面装好监听以后先调用它，返回全部模组。`language` 是界面语言标签

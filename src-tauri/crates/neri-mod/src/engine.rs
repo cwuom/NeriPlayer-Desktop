@@ -412,14 +412,18 @@ fn describe<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> String {
 /// 按脚本的规则转成文字。不成对的代理项写成问号，和 Android 一样
 fn text_of(value: &Value) -> Result<String, Error> {
     let context = value.ctx().as_raw().as_ptr();
-    let mut length = std::mem::MaybeUninit::uninit();
-    // SAFETY: 值属于这个上下文，内容在还回去之前有效
+    let mut length = 0_usize;
+    // SAFETY: 值属于这个上下文，内容在还回去之前有效；C 的 size_t 和 usize 一样宽
     unsafe {
-        let start = qjs::JS_ToCStringLen(context, length.as_mut_ptr(), value.as_raw());
+        let start = qjs::JS_ToCStringLen(
+            context,
+            std::ptr::from_mut(&mut length).cast(),
+            value.as_raw(),
+        );
         if start.is_null() {
             return Err(Error::Exception);
         }
-        let bytes = std::slice::from_raw_parts(start.cast::<u8>(), length.assume_init() as usize);
+        let bytes = std::slice::from_raw_parts(start.cast::<u8>(), length);
         let text = match std::str::from_utf8(bytes) {
             Ok(text) => text.to_owned(),
             Err(_) => without_surrogates(bytes),

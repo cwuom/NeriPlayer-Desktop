@@ -3276,7 +3276,6 @@ dependencies = [
  "neri-common",
  "parking_lot",
  "rand",
- "regex",
  "reqwest 0.12.28",
  "rquickjs",
  "rsa",

@@ -5,7 +5,10 @@ use neri_mod::CallError;
 use neri_platform::api::mod_media;
 use serde::Deserialize;
 
+use url::Url;
+
 use super::{mods, parsed, system, ModResult};
+use crate::commands::external_cmd::open_web_page;
 
 /// 界面做不到时的说明，脚本里读到的就是它
 #[derive(Deserialize)]
@@ -84,6 +87,22 @@ pub fn mod_answer(id: u64, value: Option<String>, refusal: Option<Refusal>) -> M
     Ok(())
 }
 
+const MAX_ADDRESS_CHARS: usize = 2048;
+
+/// 在系统浏览器里打开模组给的网页。界面已经把完整地址给用户看过，他点了打开才会走到这里
+#[tauri::command]
+pub fn mod_open_page(url: String) -> ModResult<()> {
+    let page = web_page(&url).ok_or_else(|| CallError::new("only web pages can be opened"))?;
+    open_web_page(&page).map_err(|error| CallError::new(error.to_string()))
+}
+
+fn web_page(address: &str) -> Option<Url> {
+    let url = Url::parse(address).ok()?;
+    let plain = url.username().is_empty() && url.password().is_none();
+    let web = matches!(url.scheme(), "http" | "https") && url.has_host();
+    (address.len() <= MAX_ADDRESS_CHARS && web && plain).then_some(url)
+}
+
 /// 模组给出的歌曲文件和封面地址，只留下它能访问的，写上归它管和要带的请求头。
 /// 播放、下载和显示时按这个标记走它自己的联网范围
 #[tauri::command]
@@ -97,4 +116,25 @@ pub fn mod_mark_media(
     Ok(allowed
         .map(|url| mod_media::mark(url, &mod_id, &headers))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_web_pages_are_opened() {
+        assert!(web_page("https://a.example/x?y=1").is_some());
+        assert!(web_page("http://192.168.1.2/").is_some());
+        for address in [
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "https://user:secret@a.example/",
+            "a.example",
+        ] {
+            assert!(web_page(address).is_none(), "{address}");
+        }
+        let long = format!("https://a.example/{}", "x".repeat(MAX_ADDRESS_CHARS));
+        assert!(web_page(&long).is_none());
+    }
 }
