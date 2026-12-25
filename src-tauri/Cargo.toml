@@ -31,6 +31,7 @@ neri-lanltw = { path = "crates/neri-lanltw" }
 neri-dnssd = { path = "crates/neri-dnssd" }
 neri-update = { path = "crates/neri-update", default-features = false }
 neri-neural = { path = "crates/neri-neural" }
+neri-mod = { path = "crates/neri-mod" }
 
 # 第三方依赖：版本集中声明，成员 crate 只引用需要的部分
 tauri = "2"
@@ -56,6 +57,8 @@ aes = "0.8"
 aes-gcm = "0.10"
 pbkdf2 = "0.12"
 cbc = "0.1"
+# 模组脚本可用的 CTR 模式；锁文件里已有同版本
+ctr = "0.9"
 ecb = "0.1"
 rsa = "0.9"
 sha1 = "0.10"
@@ -84,6 +87,8 @@ dirs-next = "2"
 encoding_rs = "0.8"
 prost = "0.13"
 flate2 = "1"
+# 模组安装包；只用 deflate，和 flate2 是同一份实现
+zip = { version = "8", default-features = false, features = ["deflate-flate2"] }
 zstd = "0.13"
 # 更新清单的 Ed25519 签名；锁文件里已有同版本
 ring = "0.17"

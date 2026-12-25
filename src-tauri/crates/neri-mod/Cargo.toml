@@ -1,0 +1,45 @@
+[package]
+name = "neri-mod"
+description = "模组系统：脚本引擎、隔离进程、安装包、权限与联网"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes.workspace = true
+aes-gcm.workspace = true
+base64.workspace = true
+cbc = { workspace = true, features = ["alloc"] }
+chrono.workspace = true
+ctr.workspace = true
+ecb.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+hex.workspace = true
+hmac.workspace = true
+log.workspace = true
+md-5.workspace = true
+neri-common.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rquickjs = { workspace = true, features = ["std", "loader", "allocator"] }
+rsa.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha1.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true
+zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
