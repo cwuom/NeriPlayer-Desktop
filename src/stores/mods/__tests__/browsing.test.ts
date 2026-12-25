@@ -8,6 +8,7 @@ import { createInvokeRouter } from '@/stores/__tests__/storeTestUtils'
 
 const mocks = vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
+  vi.stubGlobal('navigator', { language: 'zh-CN' })
   return { router: null as ReturnType<typeof createInvokeRouter> | null }
 })
 vi.mock('@tauri-apps/api/core', () => ({

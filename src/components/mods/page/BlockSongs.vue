@@ -6,7 +6,9 @@ import { useScrollRow } from '@/composables/useScrollRow'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import type { SongsBlock } from '@/modules/mods/page/model'
 import { MAX_PAGED_SONGS } from '@/modules/mods/page/tree'
+import { disabledReason, playOrExplain } from '@/modules/mods/source/playable'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
+import { useToastStore } from '@/stores/toast'
 import { formatTrackDuration } from '@/utils/timeFormat'
 import PageMore from './PageMore.vue'
 import PagePictureView from './PagePictureView.vue'
@@ -27,15 +29,14 @@ const { canPrev, canNext, updateEdges, page: turn } = useScrollRow(rowRef)
 
 /** 脚本写了点击就交给它，没写时从这一首开始放这一组 */
 function play(track: TrackInfo, index: number) {
-  const { action } = props.block
+  const { action, items } = props.block
   if (action) page.act(action, index)
-  else player.playAll([...props.block.items], track.id)
+  else playOrExplain([...items], track, reason => useToastStore().show(reason, 'info'), player.playAll)
 }
 function openMenu(event: MouseEvent, track: TrackInfo, index: number) {
   songMenu.value = { event, track, play: () => play(track, index) }
 }
 const isCurrent = (track: TrackInfo) => player.currentTrack?.id === track.id
-const reasonOf = (track: TrackInfo) => track.modInfo?.disabled ?? ''
 </script>
 
 <template>
@@ -51,11 +52,11 @@ const reasonOf = (track: TrackInfo) => track.modInfo?.disabled ?? ''
         v-for="(track, index) in visibleItems"
         :key="`${track.id}/${index}`"
         class="song"
-        :class="{ active: isCurrent(track), disabled: reasonOf(track) }"
+        :class="{ active: isCurrent(track), disabled: disabledReason(track) }"
         role="button"
         tabindex="0"
-        :title="reasonOf(track) || undefined"
-        :aria-disabled="!!reasonOf(track) || undefined"
+        :title="disabledReason(track) || undefined"
+        :aria-disabled="!!disabledReason(track) || undefined"
         @click="onTrackClick($event, () => play(track, index))"
         @dblclick="onTrackDoubleClick($event, () => play(track, index))"
         @keydown.enter.self="play(track, index)"

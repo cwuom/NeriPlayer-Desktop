@@ -27,7 +27,7 @@ vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
 const room = { isInSession: false }
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => room }))
 const release = vi.fn()
-const lyrics = { loading: false, lines: [{ startMs: 1_000, text: '第一句', words: [] }], acquire: () => release }
+const lyrics = { pending: false, lines: [{ startMs: 1_000, text: '第一句', words: [] }], acquire: () => release }
 vi.mock('@/stores/currentLyrics', () => ({ useCurrentLyricsStore: () => lyrics }))
 
 const { useModsStore } = await import('../../index')
@@ -68,6 +68,19 @@ describe('what mods do to the player', () => {
     player.currentTrack = song('1')
     expect(await run('player.lyrics')).toEqual({ lyric: '[00:01.000]第一句', translated: null, romanized: null })
     expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('waits for lyrics that are still being looked up', async () => {
+    vi.useFakeTimers()
+    const { lines } = lyrics
+    Object.assign(lyrics, { pending: true, lines: [] })
+    player.currentTrack = song('1')
+    const answer = run('player.lyrics')
+    await vi.advanceTimersByTimeAsync(300)
+    Object.assign(lyrics, { pending: false, lines })
+    await vi.advanceTimersByTimeAsync(100)
+    vi.useRealTimers()
+    expect(await answer).toMatchObject({ lyric: '[00:01.000]第一句' })
   })
 
   it('presses the buttons without waiting for them', async () => {

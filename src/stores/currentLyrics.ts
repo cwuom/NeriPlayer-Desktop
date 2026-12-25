@@ -51,6 +51,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   const settings = useSettingsStore()
   const lines = shallowRef<LyricLine[]>([])
   const loading = ref(false)
+  /** 正在取词，比 `loading` 早：查缓存的时候界面还不用显示在加载 */
+  const pending = ref(false)
   const subtitle = shallowRef<BiliSubtitleLyrics | null>(null)
   /** 当前歌词是按歌名自动搜来的（含缓存的自动结果），而不是同步、本地、编辑或字幕；界面据此请用户核对 */
   const autoMatched = ref(false)
@@ -186,6 +188,15 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   /** Replace old lyrics immediately, then apply saved/local, preferred, CC and music fallbacks in order. */
   async function load() {
     const id = ++request
+    pending.value = true
+    try {
+      await loadLines(id)
+    } finally {
+      if (id === request) pending.value = false
+    }
+  }
+
+  async function loadLines(id: number) {
     loadedKey = loadKey()
     const track = player.hasPlaybackSession ? player.currentTrack : null
     // 换曲瞬间立即撤下旧词：旧词挂着时歌词视图会把归零的进度当成大幅回跳
@@ -314,6 +325,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     subtitle.value = null
     autoMatched.value = false
     loading.value = false
+    pending.value = false
   })
 
   // 起播时未知的时长补齐后，才有条件可靠地匹配其他平台
@@ -344,20 +356,22 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     request++
     loadedKey = loadKey()
     loading.value = false
+    pending.value = false
     lines.value = next
     subtitle.value = null
     autoMatched.value = false
   }
 
-  watch(lines, async (source) => {
+  /** 等模组回答的时候先留着它上次改的；没有模组要改了就换回原来的 */
+  watch([lines, () => modLyrics()?.changers() ?? ''], async ([source, changers], _, onCleanup) => {
+    let wanted = true
+    onCleanup(() => { wanted = false })
     const track = player.currentTrack
-    const mods = modLyrics()
-    if (!track || !source.length || !mods?.changes()) return
-    const changed = await mods.change(track, source).catch(error => {
+    const changed = track && source.length && changers ? await modLyrics()?.change(track, source).catch(error => {
       log.warn('lyrics not changed by mods:', summarizeLogError(error))
       return null
-    })
-    if (changed && lines.value === source) modded.value = { source, lines: changed }
+    }) : null
+    if (wanted) modded.value = changed ? { source, lines: changed } : null
   })
 
   /** 去掉制作信息的歌词。补上时长这类曲目变化不影响内容时，沿用同一个数组 */
@@ -375,5 +389,5 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     wordTimed.value = timed ? { source, lines: timed } : null
   }
 
-  return { lines: displayLines, sourceLines, loading, subtitle, autoMatched, inUse, acquire, replace, applyWordTimes }
+  return { lines: displayLines, sourceLines, loading, pending, subtitle, autoMatched, inUse, acquire, replace, applyWordTimes }
 })

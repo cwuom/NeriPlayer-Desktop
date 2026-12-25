@@ -2,12 +2,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { lyricTexts } from '@/modules/mods/app/lyrics'
 import { callMod, reportToMod } from '@/modules/mods/api'
-import { foldHook, hasHook } from '@/modules/mods/hooks'
+import { foldHook } from '@/modules/mods/hooks'
 import { fieldsOf, isFields, textOf } from '@/modules/mods/read'
 import { mapBackendLyrics, mergeParsedLyricsWithRomanization, mergeParsedLyricsWithTranslations } from '@/modules/lyrics/lyricsFormat'
 import type { FetchedLyrics } from '@/modules/lyrics/lyricsFetch'
 import type { ModLyricsPort } from '@/modules/lyrics/modLyrics'
 import type { LyricLine, TrackInfo } from '@/types/track'
+import { answeringOf } from './app/follow'
 import { describeSong, shareSong } from './songs'
 import { sourceFor } from './streams'
 
@@ -78,5 +79,5 @@ function carryOver(lines: readonly LyricLine[], next: LyricLine[]): LyricLine[] 
 export const modLyricsPort: ModLyricsPort = {
   fetch: track => fetchModLyrics(track as TrackInfo),
   change: (track, lines) => changeLyrics(track as TrackInfo, lines),
-  changes: () => hasHook('lyrics.load'),
+  changers: () => answeringOf('lyrics.load'),
 }

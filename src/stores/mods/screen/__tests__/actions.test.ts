@@ -5,6 +5,7 @@ import type { ModAction } from '@/modules/mods/source/answers'
 
 const invoke = vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
+  vi.stubGlobal('navigator', { language: 'zh-CN' })
   return vi.fn()
 })
 vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => true }))

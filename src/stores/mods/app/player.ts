@@ -68,7 +68,7 @@ async function currentLyrics() {
   const release = lyrics.acquire()
   try {
     const deadline = Date.now() + LYRICS_WAIT_MS
-    while (lyrics.loading && !lyrics.lines.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
+    while (lyrics.pending && !lyrics.lines.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
     return lyricTexts(lyrics.lines)
   } finally {
     release()

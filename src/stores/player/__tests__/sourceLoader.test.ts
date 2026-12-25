@@ -296,6 +296,31 @@ describe('with a mod', () => {
     expect(opened()).toEqual([])
   })
 
+  it('asks about a preview that only turns up after asking for the address again', async () => {
+    // YouTube 的歌也可能由模组换上一段试听
+    const youtube = track('youtube:abc')
+    const preview = (url: string) => found(url, { source: 'mod', isPreview: true })
+    const whole = found('https://a.test/1', { source: 'youtube' })
+    opens['https://a.test/1'] = refuse('decode')
+    port.limited.mockClear().mockResolvedValue('stop')
+    resolve.mockResolvedValueOnce(whole).mockResolvedValueOnce(preview('https://a.test/2'))
+    await expect(load(youtube)).rejects.toMatchObject({ details: { decision: 'stop' } })
+    const addresses = () => [...new Set(opened().map(([, url]) => url))]
+    expect(addresses()).toEqual(['https://a.test/1'])
+    // 改用 HLS 才变成试听的也要问
+    opens['https://a.test/2'] = refuse('decode')
+    mocks.invoke.mockClear()
+    resolve.mockResolvedValueOnce(whole).mockResolvedValueOnce(found('https://a.test/2', { source: 'youtube' })).mockResolvedValueOnce(preview('https://a.test/hls'))
+    await expect(load(youtube)).rejects.toMatchObject({ details: { decision: 'stop' } })
+    expect(addresses()).toEqual(['https://a.test/1', 'https://a.test/2'])
+    // 一开始就是试听、已经答应放的，不再问一遍
+    port.limited.mockClear().mockResolvedValue('play')
+    const clip = (url: string) => found(url, { isPreview: true })
+    resolve.mockResolvedValueOnce(clip('https://a.test/1')).mockResolvedValueOnce(clip('https://a.test/3'))
+    expect(await load(netease)).toMatchObject({ playingPreviewClip: true })
+    expect(port.limited).toHaveBeenCalledTimes(1)
+  })
+
   it('loads the song again with a new address when the mod says so', async () => {
     port.recover.mockResolvedValueOnce('retry')
     resolve.mockResolvedValueOnce({ type: 'failure', message: 'x', retryable: false })

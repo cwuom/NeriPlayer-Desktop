@@ -93,7 +93,7 @@ async function runtime() {
     },
     '@/modules/lyrics/lyricsSupplement': secondary,
     ...loadServerModules(),
-    ...loadSourceModules(['@/modules/lyrics/modLyrics', '@/modules/mods/songRef']),
+    ...loadSourceModules(['@/modules/lyrics/modLyrics', '@/modules/mods/songRef'], { vue }),
     '@/modules/playback/playbackSource': { getPlaybackSourceKind: track => track.source ?? track.id.split(':')[0] },
     '@/modules/playback/playbackRequest': { playbackSessionTrackKey: (has, key, id) => has ? key || id : 'empty' },
     '@/utils/logger': { createLogger: () => ({ warn() {}, error() {} }) }, '@/utils/logSanitizer': { summarizeLogError: String },

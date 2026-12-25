@@ -27,6 +27,13 @@ const cover = (value: unknown): string | null => {
 
 const songsIn = (answer: unknown): TrackInfo[] => normalizeHomeSection(answer, 'songs', MOST).songs
 
+/** 后面几批没取到时后端照样给出已有的。少了的歌会被模组当成删掉的，所以不能当完整的给 */
+async function playlistSongs(id: string): Promise<TrackInfo[]> {
+  const answer = await invoke<unknown>('get_netease_playlist_detail', { playlistId: numberId(id, 'a playlist') })
+  if (dig(answer, '_neriTracksIncomplete') === true) throw new ModFailure(`${NAME} did not send every song of the playlist, try again later`)
+  return songsIn(answer)
+}
+
 /** 接口把自己建的和收藏的放在一起 */
 async function listed(saved: boolean): Promise<unknown[]> {
   const answer = await invoke<unknown>('get_user_playlists', { platform: 'netease' })
@@ -111,7 +118,7 @@ export const neteaseAccount: PlatformAccount = {
   name: () => i18n.global.t('settings.netease_account'),
   signedIn: () => useAuthStore().netease.loggedIn,
   playlists: async () => (await listed(false)).map(asOwn),
-  songs: async id => songsIn(await invoke<unknown>('get_netease_playlist_detail', { playlistId: numberId(id, 'a playlist') })),
+  songs: playlistSongs,
   search: async query => (await invoke<unknown[]>('search', { query, platform: 'netease' })).map(normalizeTrack),
   collections: { playlists: async () => (await listed(true)).map(asSaved), albums: savedAlbums, recommended },
   tracks: { daily: async () => songsIn(await invoke<unknown>('get_recommended_songs')), cloud: cloudSongs },

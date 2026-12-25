@@ -7,6 +7,15 @@ export const disabledReason = (track: TrackInfo): string | null => track.modInfo
 export const playableSongs = (tracks: TrackInfo[]): TrackInfo[] =>
   (tracks.some(disabledReason) ? tracks.filter(track => !disabledReason(track)) : tracks)
 
+/** 点了放不了的歌说出原因，别的从它开始放，放不了的都不进队列 */
+export function playOrExplain(
+  tracks: TrackInfo[], track: TrackInfo, explain: (reason: string) => void, play: (songs: TrackInfo[], startId: string) => void,
+): void {
+  const reason = disabledReason(track)
+  if (reason) explain(reason)
+  else play(playableSongs(tracks), track.id)
+}
+
 const TONES = new Map([
   ['primary', '--md-primary'], ['info', '--md-primary'], ['secondary', '--md-secondary'], ['success', '--md-secondary'],
   ['tertiary', '--md-tertiary'], ['warning', '--md-tertiary'], ['error', '--md-error'], ['danger', '--md-error'],

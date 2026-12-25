@@ -515,8 +515,7 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
       token,
     )
     if (!isCurrent()) return null
-    if (isPreviewClip(resolved)) await askAboutPreview(track, resolved)
-    if (!isCurrent()) return null
+    if (!await mayPlay(start.request, resolved)) return null
     const played = await playWithRefresh(start, resolved)
     if (!played || !isCurrent()) return null
     rememberActualQuality(start.qualityMemoryKey, played.source)
@@ -546,6 +545,12 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
     return resolution
   }
 
+  /** 只有一段试听时先问模组，它不让放就抛出。`before` 是同一首歌刚放失败的那份，也是试听的话已经问过了 */
+  async function mayPlay({ track, isCurrent }: PlaybackSourceRequest, source: ResolvedPlaybackSource, before?: ResolvedPlaybackSource): Promise<boolean> {
+    if (isPreviewClip(source) && !(before && isPreviewClip(before))) await askAboutPreview(track, source)
+    return isCurrent()
+  }
+
   /** 放不出来时重新取一次地址 */
   async function playWithRefresh({ request, settings }: RemoteStart, resolved: ResolvedPlaybackSource): Promise<PlayedSource | null> {
     const { track, isCurrent } = request
@@ -560,7 +565,7 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
       // 换来的音源放不出来就先看平台自己的
       const refreshed = await resolvePlaybackUrl(track, { forceRefresh: true, purpose: 'refresh', modsFirst: resolved.source !== 'mod' })
       if (refreshed.type !== 'success') throw firstError
-      return playRefreshed(request, refreshed)
+      return await mayPlay(request, refreshed, resolved) ? playRefreshed(request, refreshed) : null
     }
   }
 
@@ -574,7 +579,7 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
       if (getPlaybackSourceKind(track) !== 'youtube' || refreshed.streamType === 'hls') throw refreshError
       const hls = await resolvePlaybackUrl(track, { forceRefresh: true, purpose: 'refresh', avoidDirect: true })
       if (hls.type !== 'success') throw refreshError
-      return playResolvedSource(request, hls)
+      return await mayPlay(request, hls, refreshed) ? playResolvedSource(request, hls) : null
     }
   }
 

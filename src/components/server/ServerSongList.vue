@@ -10,7 +10,7 @@ import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import ModBadges from '@/components/mods/source/ModBadges.vue'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useTrackSelection } from '@/composables/useTrackSelection'
-import { disabledReason, playableSongs } from '@/modules/mods/source/playable'
+import { disabledReason, playableSongs, playOrExplain } from '@/modules/mods/source/playable'
 import { useDownloadStore } from '@/stores/download'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
@@ -53,9 +53,7 @@ const playlistTracks = ref<TrackInfo[]>([])
 
 function play(track: TrackInfo) {
   if (selectionMode.value) return toggleSelected(track.id)
-  const reason = disabledReason(track)
-  if (reason) useToastStore().show(reason, 'info')
-  else player.playAll(playableSongs(queue.value), track.id)
+  playOrExplain(queue.value, track, reason => useToastStore().show(reason, 'info'), player.playAll)
 }
 
 const removeItem = () => (props.removable ? [createContextMenuItem(t('mods.removal_confirm'), { id: 'remove', icon: 'playlist_remove' })] : [])

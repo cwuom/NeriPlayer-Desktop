@@ -86,6 +86,9 @@ describe('platform accounts', () => {
     expect(titles(await run('platform.tracks', { platform: 'netease', what: 'daily' }))).toEqual(['歌41'])
     expect(titles(await run('platform.songs', { platform: 'netease', id: '2' }))).toEqual(['歌11', '歌12'])
     await expect(run('platform.songs', { platform: 'netease', id: '012' })).rejects.toThrow('012 is not a playlist')
+    // 后面几批没取到，少了的歌不能当成被删掉的
+    answers.get_netease_playlist_detail = { code: 200, playlist: { tracks: [songJson(11)] }, _neriTracksIncomplete: true }
+    await expect(run('platform.songs', { platform: 'netease', id: '2' })).rejects.toThrow('did not send every song')
     answers['get_user_playlists netease'] = { code: 301 }
     await expect(run('platform.playlists', { platform: 'netease' })).rejects.toThrow('sent no list of playlists')
   })

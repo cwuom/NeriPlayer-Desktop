@@ -32,7 +32,7 @@ let wordTimedResult = { source: 'amll_ttml', lines: timed }
 let fetchLyricsResult = () => ({ source: 'netease', lines: plain })
 const fetchModule = await loadModule('../src/modules/lyrics/lyricsFetch.ts', {
   ...loadServerModules(),
-  ...loadSourceModules(['@/modules/mods/lx/platforms', '@/modules/mods/songRef', './modLyrics'], {}, '@/modules/lyrics/lyricsFetch'),
+  ...loadSourceModules(['@/modules/mods/lx/platforms', '@/modules/mods/songRef', './modLyrics'], { vue: { shallowRef: value => ({ value }) } }, '@/modules/lyrics/lyricsFetch'),
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     invocations.push([command, args])
     if (command === 'fetch_word_timed_lyrics') return wordTimedResult

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { modOf } from '@/modules/mods/__tests__/fixtures'
 import type { ModSourceSpec } from '@/modules/mods/types'
 import { isServerCover } from '@/utils/cover/serverCover'
@@ -11,7 +11,7 @@ import { modFavoriteInput, modFavoriteTarget } from '../favorites'
 import { commonLevel, QUALITIES } from '../levels'
 import { linkOwners, plainUrl, urlInText } from '../links'
 import { contentOwnerOf, isSignedIn, loginStateOf, offers, sourceNameOf } from '../offers'
-import { disabledReason, playableSongs, toneColor } from '../playable'
+import { disabledReason, playableSongs, playOrExplain, toneColor } from '../playable'
 import { QualityChoice, readQuality, usualQuality } from '../qualityChoice'
 import { steppingDown } from '../stepDown'
 import { NoAddress, PlaylistOnly } from '../stream'
@@ -105,6 +105,11 @@ describe('songs that cannot play', () => {
     expect(playableSongs(list)).toEqual([song])
     const fine = [song]
     expect(playableSongs(fine)).toBe(fine)
+    const [explain, play] = [vi.fn(), vi.fn()]
+    playOrExplain(list, list[1], explain, play)
+    expect([explain.mock.calls, play.mock.calls]).toEqual([[['地区限制']], []])
+    playOrExplain(list, song, explain, play)
+    expect(play.mock.calls).toEqual([[[song], 'mod:1']])
     expect([toneColor('danger'), toneColor('nonsense'), toneColor(undefined)]).toEqual(['var(--md-error)', 'var(--md-on-surface-variant)', 'var(--md-on-surface-variant)'])
   })
 
