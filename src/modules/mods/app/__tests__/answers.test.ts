@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { TrackInfo } from '@/types/track'
 import { editedText, isRefusal, listIn, rearranged, wordsOf } from '../answers'
-import { originalOf, relabeled } from '../labels'
+import { keepAsWritten, originalOf, relabeled } from '../labels'
 
 const items = ['a', 'b', 'c']
 const shown = [{ id: '1', source: 'netease' }, { id: '1', source: 'bilibili', partId: '2' }, { id: '3', source: 'netease' }]
@@ -58,6 +58,27 @@ describe('labels a mod changed', () => {
     // 别处另外改过的名字不能顶掉
     expect(originalOf({ ...track, title: 'By the user' }).title).toBe('By the user')
     expect(relabeled(again, { title: 'Old', artist: 'A' })).toEqual(track)
-    expect(originalOf(again).title).toBe('New')
+  })
+
+  it('are known for every copy of the song, however differently each one was changed', () => {
+    const base = { ...track, id: 'netease:2' }
+    const playing = relabeled(base, { title: 'While playing' })
+    const listed = relabeled(base, { title: 'In a list' })
+    expect([playing, listed].map(copy => originalOf(copy).title)).toEqual(['Old', 'Old'])
+    // 正在放的那份改回去了，列表里的还是模组改的
+    relabeled(playing, { title: 'Old' })
+    expect([playing, listed].map(copy => originalOf(copy).title)).toEqual(['Old', 'Old'])
+  })
+
+  it('belong to the user once the user wrote them', () => {
+    const base = { ...track, id: 'netease:3' }
+    const changed = relabeled(base, { title: 'New' })
+    const other = relabeled(base, { title: 'Other' })
+    keepAsWritten(changed)
+    expect(originalOf(changed)).toBe(changed)
+    expect(originalOf(other).title).toBe('Old')
+    const never = { ...track, id: 'netease:4' }
+    keepAsWritten(never)
+    expect(originalOf(never)).toBe(never)
   })
 })

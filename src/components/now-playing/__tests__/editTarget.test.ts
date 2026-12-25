@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
+import { withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
+import { relabeled } from '@/modules/mods/app/labels'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
+import type { TrackInfo } from '@/types/track'
 import type { NowPlayingSheetContext } from '../types'
 import { useLyricsEditing } from '../useLyricsEditing'
 import { useTrackInfoEditing } from '../useTrackInfoEditing'
@@ -29,7 +32,7 @@ vi.mock('@/modules/lyrics/lyricsFetch', () => ({
 }))
 vi.mock('@/modules/lyrics/lyricSource', () => ({ rememberLyricSource: vi.fn() }))
 vi.mock('@/modules/lyrics/syncTrackPayload', () => ({
-  persistTrackSyncPayload: vi.fn(), withUpdatedCustomInfoPayload: () => ({}),
+  persistTrackSyncPayload: vi.fn(), withUpdatedCustomInfoPayload: vi.fn(() => ({})),
 }))
 vi.mock('@/modules/persistence/pageWork', () => ({ runPageWork: (work: () => unknown) => work() }))
 vi.mock('@/utils/logger', () => ({
@@ -75,6 +78,21 @@ describe('song info editor', () => {
     await editor.saveEditInfo()
     expect(mocks.player.updateCurrentTrackInfo).toHaveBeenCalledWith(expect.objectContaining({ title: 'new title' }))
     expect(goBackToMain).toHaveBeenCalledOnce()
+  })
+
+  it('remembers the own name of a song as the original, not the one a mod shows', async () => {
+    const own = { id: 'labels', title: 'own', artist: '', coverUrl: '' } as TrackInfo
+    mocks.player.currentTrack = relabeled(own, { title: 'by a mod' })
+    const editor = useTrackInfoEditing(context())
+    editor.openEditInfo()
+    editor.editArtist.value = 'someone'
+    await editor.saveEditInfo()
+    const original = { title: 'own', artist: '', coverUrl: '' }
+    expect(withUpdatedCustomInfoPayload).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ artist: 'someone' }), original)
+    editor.openInfoSearch()
+    editor.applySearchResult({ id: 'netease:1', title: 'found', artist: 'artist' })
+    await editor.confirmApplySearchResult()
+    expect(withUpdatedCustomInfoPayload).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ title: 'found' }), original)
   })
 
   it('writes nothing onto the song that started playing meanwhile, and keeps the form', async () => {

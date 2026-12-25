@@ -52,15 +52,29 @@ const asOwn = (playlist: unknown): OwnPlaylist => ({
 
 const asSaved = (playlist: unknown): ShelfItem => ({ ...asOwn(playlist), creator: textOf(dig(playlist, 'creator', 'nickname')) })
 
+const asAlbum = (album: unknown): ShelfItem => ({
+  id: textOf(dig(album, 'id')),
+  title: textOf(dig(album, 'name')),
+  creator: asArray(dig(album, 'artists')).map(artist => textOf(dig(artist, 'name'))).join(' / '),
+  songCount: Number(dig(album, 'size')) || 0,
+  coverUrl: cover(dig(album, 'picUrl')),
+})
+
+const ALBUMS_PER_PAGE = 50
+
+/** 接口一次只给一页。翻页途中列表变了，同一张专辑可能来两次 */
 async function savedAlbums(): Promise<ShelfItem[]> {
-  const answer = await invoke<unknown>('get_user_stared_albums', {})
-  return asArray(dig(answer, 'data')).map(album => ({
-    id: textOf(dig(album, 'id')),
-    title: textOf(dig(album, 'name')),
-    creator: asArray(dig(album, 'artists')).map(artist => textOf(dig(artist, 'name'))).join(' / '),
-    songCount: Number(dig(album, 'size')) || 0,
-    coverUrl: cover(dig(album, 'picUrl')),
-  }))
+  const albums = new Map<string, ShelfItem>()
+  for (let offset = 0; ;) {
+    const answer = await invoke<unknown>('get_user_stared_albums', { offset, limit: ALBUMS_PER_PAGE })
+    const page = dig(answer, 'data')
+    if (!Array.isArray(page)) throw new ModFailure(`${NAME} sent no list of albums`)
+    const before = albums.size
+    page.map(asAlbum).forEach(album => albums.set(album.id, album))
+    if (dig(answer, 'hasMore') !== true) return [...albums.values()]
+    if (albums.size === before) throw new ModFailure(`${NAME} did not send every album, try again later`)
+    offset += page.length
+  }
 }
 
 async function recommended(): Promise<ShelfItem[]> {

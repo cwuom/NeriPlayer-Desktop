@@ -55,7 +55,8 @@ describe('platform accounts', () => {
       get_user_stared_albums: { data: [{ id: 61, name: '专辑', artists: [{ name: '甲' }, { name: '乙' }], size: 10 }] },
     }
     invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
-      const answer = answers[args.platform ? `${command} ${String(args.platform)}` : command]
+      const given = answers[args.platform ? `${command} ${String(args.platform)}` : command]
+      const answer: unknown = typeof given === 'function' ? given() : given
       if (answer instanceof Error) throw answer
       return answer
     })
@@ -79,9 +80,19 @@ describe('platform accounts', () => {
       { id: '2', title: '自建', songCount: 3, liked: false, coverUrl: null },
     ])
     const shelf = (what: string) => run('platform.collections', { platform: 'netease', what })
+    const savedAlbumPages = async (pages: number[][]) => {
+      const left = pages.map((ids, index) => ({ data: ids.map(id => ({ id, name: `专辑${id}` })), hasMore: index < pages.length - 1 }))
+      answers.get_user_stared_albums = () => left.shift()
+      return (await shelf('albums') as { id: string }[]).map(({ id }) => id)
+    }
     expect(await shelf('playlists')).toMatchObject([{ kind: 'playlist', id: '3', creator: '某人', editable: false }])
     expect(await shelf('albums')).toMatchObject([{ kind: 'album', id: '61', creator: '甲 / 乙', songCount: 10 }])
     expect(await shelf('recommended')).toMatchObject([{ kind: 'playlist', id: '51', title: '推荐' }])
+    expect(await savedAlbumPages([[61, 62], [62, 63], [64]])).toEqual(['61', '62', '63', '64'])
+    expect(invoke.mock.calls.filter(([command]) => command === 'get_user_stared_albums').slice(-3).map(([, args]) => args.offset)).toEqual([0, 2, 4])
+    await expect(savedAlbumPages([[61, 62], [61, 62], [63]])).rejects.toThrow('did not send every album')
+    answers.get_user_stared_albums = { code: 301 }
+    await expect(shelf('albums')).rejects.toThrow('sent no list of albums')
     await expect(shelf('artists')).rejects.toThrow('netease has no artists to list, use one of playlists, albums, recommended')
     expect(titles(await run('platform.tracks', { platform: 'netease', what: 'daily' }))).toEqual(['歌41'])
     expect(titles(await run('platform.songs', { platform: 'netease', id: '2' }))).toEqual(['歌11', '歌12'])

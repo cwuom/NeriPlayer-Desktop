@@ -9,6 +9,7 @@ import { toEditableLyricsText, toEditableTranslationText } from '@/modules/lyric
 import { fetchLyrics, fetchQqSongLyrics } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
 import { persistTrackSyncPayload, withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
+import { originalOf } from '@/modules/mods/app/labels'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import type { LyricLine, TrackInfo } from '@/types/track'
@@ -22,6 +23,12 @@ import {
 import type { InfoSearchPlatform, InfoSearchResult, NowPlayingSheetContext } from './types'
 
 const log = createLogger('now-playing')
+
+/** 第一次改以前的样子，供 original* 回退。模组改过的名字只是给人看的，不能记成原来的 */
+function infoBeforeEdit(track: TrackInfo) {
+  const { title, artist, coverUrl } = originalOf(track)
+  return { title: title || '', artist: artist || '', coverUrl: coverUrl || '' }
+}
 
 /** 「获取歌曲信息」搜索并按字段回填，以及手工「编辑歌曲信息」 */
 export function useTrackInfoEditing(context: NowPlayingSheetContext) {
@@ -136,12 +143,6 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     const track = player.currentTrack
     const switches = trackSwitches.value
     if (!result || !track || editTargetChanged()) return
-    // 首次覆盖前的原始展示信息, 供 original* 回退
-    const original = {
-      title: track.title || '',
-      artist: track.artist || '',
-      coverUrl: track.coverUrl || '',
-    }
     const patch: Record<string, string> = {}
     if (applyInfoFields.value.title) patch.title = result.title || track.title || ''
     if (applyInfoFields.value.artist) patch.artist = result.artist || track.artist || ''
@@ -156,7 +157,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
           coverUrl: patch.coverUrl,
           matchedSongId: String(result.id || '') || undefined,
         },
-        original,
+        infoBeforeEdit(track),
       )
       player.updateCurrentTrackInfo(patch)
       player.patchCurrentTrackSyncPayload(nextPayload)
@@ -269,11 +270,6 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   async function saveEditInfo() {
     const track = player.currentTrack
     if (!track || editTargetChanged()) return
-    const original = {
-      title: track.title || '',
-      artist: track.artist || '',
-      coverUrl: track.coverUrl || '',
-    }
     // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
     const nextPayload = withUpdatedCustomInfoPayload(
       track.syncPayload,
@@ -282,7 +278,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
         artist: editArtist.value,
         coverUrl: editCoverUrl.value,
       },
-      original,
+      infoBeforeEdit(track),
     )
     player.updateCurrentTrackInfo({
       title: editTitle.value,

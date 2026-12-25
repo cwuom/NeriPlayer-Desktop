@@ -1,4 +1,5 @@
 import type { Ref } from 'vue'
+import { keepAsWritten, sameLabels } from '@/modules/mods/app/labels'
 import type { TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
 
@@ -19,7 +20,9 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
     if (!originalOfCurrentTrack()) {
       originalTrackInfo = { ...currentTrack.value }
     }
-    currentTrack.value = { ...currentTrack.value, ...patch }
+    const next = { ...currentTrack.value, ...patch }
+    if (!sameLabels(next, currentTrack.value)) keepAsWritten(next)
+    currentTrack.value = next
   }
 
   /** 更新当前曲目 syncPayload (合并字段), 并同步到队列中同 id 曲目 */

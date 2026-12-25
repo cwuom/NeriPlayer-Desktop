@@ -412,7 +412,7 @@ const lyricSource = loadModule(await readFile(new URL('../src/modules/lyrics/lyr
 const offset = loadModule(offsetSource)
 // mapBackendLyrics 不再有页面内的包装，直接用 lyricsFormat 的同名导出（已随 ...format 注入）
 const lyricFunctions = ['onLyricMatchPicked', 'commitLyricsToTrack', 'confirmApplySearchResult', 'applySelectedSearchResult',
-  'applySearchResultLyrics', 'isStillCurrentTrack', 'writeLyricsToCurrentTrack',
+  'infoBeforeEdit', 'applySearchResultLyrics', 'isStillCurrentTrack', 'writeLyricsToCurrentTrack',
   'parseLyricsFromSearchResult', 'loadQqSearchResultLyrics', 'lyricSourceForPlatform'].map(name => {
   const declaration = findFunction(name)
   assert.ok(declaration)
@@ -497,7 +497,7 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    runPageWork: work => work(), editTargetChanged: () => false,
+    runPageWork: work => work(), editTargetChanged: () => false, originalOf: track => track,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
     settings: { preferWordTimedLyrics: preferWordTimed }, trackSwitches,
     async fetchQqSongLyrics(args) {

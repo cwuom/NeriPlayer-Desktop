@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ref } from 'vue'
+import { originalOf, relabeled } from '@/modules/mods/app/labels'
 import { createTrackEditing } from '@/stores/player/trackEditing'
 import type { TrackInfo } from '@/types/track'
 
@@ -38,6 +39,17 @@ describe('createTrackEditing', () => {
     restoreOriginalTrackInfo()
     expect(currentTrack.value?.title).toBe('a')
     expect(hasOriginalTrackInfo()).toBe(false)
+  })
+
+  it('lets the user write the very name a mod showed', () => {
+    const shown = relabeled(track('labels'), { title: 'by a mod' })
+    const { currentTrack, updateCurrentTrackInfo } = editing(shown)
+    // 没有动名字的改动不算
+    updateCurrentTrackInfo({ syncPayload: {} })
+    expect(originalOf(currentTrack.value!).title).toBe('labels')
+    currentTrack.value = track('labels')
+    updateCurrentTrackInfo({ title: 'by a mod' })
+    expect(originalOf(currentTrack.value!).title).toBe('by a mod')
   })
 
   it('does not offer or apply the original of a track that is no longer playing', () => {
