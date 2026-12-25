@@ -2,35 +2,24 @@ import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
 import {
-  playbackFailureMessageKey,
-  poTokenUnavailableCode,
   shouldThrottlePlaybackRefresh,
   type PlaybackFailure,
+  type PlaybackFailureDetails,
 } from '@/modules/playback/playbackFailure'
+import { playbackFailureText } from '@/modules/playback/mods/failureText'
+import { failureAction as failureButton } from '@/stores/mods/app/gates'
 import {
   resolvePlaybackFailureAdvanceAction, shouldRestartOnPrevious, type PlaybackStartupWatchdog,
 } from '@/modules/playback/playbackPolicy'
-import { serverErrorCode } from '@/modules/server/errors'
 import { isServerTrack } from '@/modules/server/serverSong'
 import { createLogger } from '@/utils/logger'
-import { summarizeLogError } from '@/utils/logSanitizer'
 import type { TrackInfo } from '@/types/track'
 import type { PlaybackCommandSource, PlaybackControl, PlayerCoreState, PlayFunction, SeekControl } from './types'
 
 const log = createLogger('player')
 
-// 取流失败按原因给出与 Android 一致的提示；其他错误（解码、设备）保留原始信息
-function playbackFailureText(reason: PlaybackFailure['reason'] | null, message: string): string {
-  const t = i18n.global.t
-  // 解析成功、开始读流才失败的服务器歌曲没有 reason，类别在错误信息里
-  if (!reason && serverErrorCode(message)) return t(playbackFailureMessageKey('server_error', message))
-  if (!reason) return t('player.play_failed', { msg: message })
-  if (reason === 'url_error') return t('player.playback_url_error', { msg: summarizeLogError(message) })
-  if (reason === 'po_token_unavailable') {
-    return t(playbackFailureMessageKey(reason, message), { code: poTokenUnavailableCode(message) ?? 'timeout' })
-  }
-  return t(playbackFailureMessageKey(reason, message))
-}
+const translate = (key: string, params: unknown[] | Record<string, unknown> = {}): string =>
+  Array.isArray(params) ? i18n.global.t(key, params) : i18n.global.t(key, params)
 
 // 连续失败熔断
 let consecutivePlayFailures = 0
@@ -180,22 +169,46 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     failureReason: PlaybackFailure['reason'] | null,
     message: string,
     commandSource: PlaybackCommandSource,
+    { action, decision, quiet }: PlaybackFailureDetails = {},
   ) {
     const toast = useToastStore()
-    toast.error(playbackFailureText(failureReason, message))
+    if (!quiet) toast.error(playbackFailureText(failureReason, message, translate), failureButton(action))
 
     const track = currentTrack.value
-    if (track && isServerTrack(track)) {
+    if (track && isServerTrack(track) && !decision) {
       await holdServerTrack(track, positionMs.value, internalFollowUpSource(commandSource))
       return
     }
 
-    // 连续失败熔断 + 自动 skip；需要登录的曲目只跳过不计失败，但整队列都跳过一轮后停下
-    const loginSkip = failureReason === 'requires_login'
-    if (loginSkip) consecutiveLoginSkips++
-    else consecutivePlayFailures++
-    const loginSkipsExhausted = loginSkip && consecutiveLoginSkips >= Math.max(1, queue.value.length)
-    const failureAction = resolvePlaybackFailureAdvanceAction({
+    const givenUp = countFailure(failureReason)
+    const failureAction = givenUp || decision === 'stop' ? 'stop' : afterFailure()
+    if (failureAction === 'stop') {
+      if (consecutivePlayFailures >= MAX_CONSECUTIVE_FAILURES) {
+        toast.error(i18n.global.t('player.too_many_failures', '连续播放失败过多，已停止'))
+      }
+      // 停在这首时上一首的后端会话只是静音、仍算播放中，不暂停的话系统媒体控件会一直显示播放
+      await pause(internalFollowUpSource(commandSource))
+      return
+    }
+    _isAutoSkipping = true
+    try {
+      await next(failureAction === 'wrap', internalFollowUpSource(commandSource))
+    } finally {
+      _isAutoSkipping = false
+    }
+  }
+
+  /** 连续失败熔断；需要登录的曲目只跳过不计失败，但整队列都跳过一轮后停下 */
+  function countFailure(reason: PlaybackFailure['reason'] | null): boolean {
+    if (reason === 'requires_login' || reason === 'mod_sign_in') {
+      return ++consecutiveLoginSkips >= Math.max(1, queue.value.length)
+    }
+    return ++consecutivePlayFailures >= MAX_CONSECUTIVE_FAILURES
+  }
+
+  /** 放不了的这首之后往哪走 */
+  function afterFailure() {
+    return resolvePlaybackFailureAdvanceAction({
       currentIndex: queueIndex.value,
       queueSize: queue.value.length,
       repeatAll: repeatMode.value === 'all',
@@ -203,24 +216,6 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       shuffleFutureSize: shuffleFuture.value.length,
       shuffleBagSize: shuffleBag.value.length,
     })
-    if (
-      consecutivePlayFailures < MAX_CONSECUTIVE_FAILURES
-      && !loginSkipsExhausted
-      && failureAction !== 'stop'
-    ) {
-      _isAutoSkipping = true
-      try {
-        await next(failureAction === 'wrap', internalFollowUpSource(commandSource))
-      } finally {
-        _isAutoSkipping = false
-      }
-    } else {
-      if (consecutivePlayFailures >= MAX_CONSECUTIVE_FAILURES) {
-        toast.error(i18n.global.t('player.too_many_failures', '连续播放失败过多，已停止'))
-      }
-      // 停在这首时上一首的后端会话只是静音、仍算播放中，不暂停的话系统媒体控件会一直显示播放
-      await pause(internalFollowUpSource(commandSource))
-    }
   }
 
   /** 曲中断流：后端发 stalled 而非 track-ended，从断流位置重试当前曲，超限再跳（PB-02） */

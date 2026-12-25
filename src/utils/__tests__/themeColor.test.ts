@@ -6,6 +6,7 @@ import {
   applyThemeColor,
   applyThemeColorVisual,
   setBackgroundTint,
+  setThemeOverride,
   beginSmoothThemeTransition,
   cancelSmoothThemeTransition,
   clearDynamicThemeColor,
@@ -14,7 +15,7 @@ import {
   switchThemeColorWithRipple,
   type ThemeColorScheme,
 } from '@/utils/themeColor'
-import { buildCleanScheme, contrastRatio, parseRgb, rgb } from '@/utils/theme/cleanScheme'
+import { accentFromSeed, buildCleanScheme, contrastRatio, parseRgb, rgb } from '@/utils/theme/cleanScheme'
 import { installMemoryStorage, type MemoryStorage } from './memoryStorage'
 
 // 是否启用 View Transition 在模块加载时按平台决定，happy-dom 的 navigator 随宿主变化；
@@ -328,5 +329,30 @@ describe('switchThemeColorWithRipple', () => {
     expect(animate).not.toHaveBeenCalled()
     expect(root().classList.contains('theme-ripple-active')).toBe(false)
     expect(cssVar('--md-primary')).toBe(primary('rose', 'dark'))
+  })
+})
+
+describe('theme colour of a mod', () => {
+  const seed: [number, number, number] = [0, 128, 255]
+  const shown = () => cssVar('--md-seed')
+  const text = (color: readonly number[]) => color.join(', ')
+  afterEach(() => setThemeOverride(null))
+
+  it('covers the colour of the user and gives it back', () => {
+    applyAccent([200, 100, 50], true)
+    setThemeOverride({ seed, followCover: false })
+    expect(shown()).toBe(text(accentFromSeed(seed, true)))
+    applyAccent([10, 20, 30], false, true)
+    expect(shown()).toBe(text(accentFromSeed(seed, false)))
+    setThemeOverride(null)
+    expect(shown()).toBe('10, 20, 30')
+  })
+
+  it('leaves the colour of the cover alone when it is asked to', () => {
+    setThemeOverride({ seed, followCover: true })
+    applyAccent([10, 20, 30], false, true)
+    expect(shown()).toBe('10, 20, 30')
+    applyAccent([10, 20, 30], false)
+    expect(shown()).toBe(text(accentFromSeed(seed, false)))
   })
 })

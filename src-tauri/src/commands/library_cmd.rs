@@ -6,6 +6,7 @@ use neri_library::library::{
     playlist_member, scanner,
 };
 use neri_library::sync::manager;
+use neri_model::mod_song::ModSongRef;
 use neri_model::sync::models::SyncCausalToken;
 use neri_model::sync::models::SyncFavoritePlaylist;
 use serde::{Deserialize, Serialize};
@@ -1100,6 +1101,23 @@ pub async fn list_favorite_playlists() -> AppResult<Vec<FavoritePlaylistWithTrac
         .collect())
 }
 
+/// 模组音源的歌单、专辑和歌手也存在收藏里，来源写着归哪个模组，与 Android 的 `SavedSource` 一致
+fn mod_favorite(source: &str, browse_id: &str) -> Option<ModSongRef> {
+    const MAX_ID_CHARS: usize = 512;
+    let mod_id = ["mod-playlist:", "mod-album:", "mod-artist:"]
+        .iter()
+        .find_map(|prefix| source.strip_prefix(prefix))?;
+    if browse_id.chars().count() > MAX_ID_CHARS {
+        return None;
+    }
+    let target = ModSongRef {
+        mod_id: mod_id.to_owned(),
+        song_id: browse_id.to_owned(),
+    };
+    // 模组编号写错、内容编号空着的都还原不出来
+    ModSongRef::from_audio_id(&target.audio_id())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistFavoriteInput {
@@ -1145,7 +1163,12 @@ impl ArtistFavoriteInput {
                 self.id = if id == 0 { 1 } else { id }.to_string();
                 self.browse_id = Some(browse_id.to_string());
             }
-            _ => return Err(AppError::Other("Unsupported artist source".into())),
+            source => {
+                let browse_id = self.browse_id.as_deref().unwrap_or_default();
+                let target = mod_favorite(source, browse_id)
+                    .ok_or_else(|| AppError::Other("Unsupported artist source".into()))?;
+                self.id = target.numeric_id().to_string();
+            }
         }
         self.track_count = self.track_count.max(0);
         Ok(self)
@@ -1154,7 +1177,12 @@ impl ArtistFavoriteInput {
     fn matches(&self, favorite: &SyncFavoritePlaylist) -> bool {
         favorite.source == self.source
             && (favorite.id == self.id
-                || (self.source == "youtubeMusicArtist" && favorite.browse_id == self.browse_id))
+                || (self.finds_by_browse_id() && favorite.browse_id == self.browse_id))
+    }
+
+    /// 数字编号由平台自己的编号算出来，认同一项以原来的编号为准
+    fn finds_by_browse_id(&self) -> bool {
+        self.source == "youtubeMusicArtist" || self.source.starts_with("mod-")
     }
 
     fn into_favorite(self, now: i64) -> SyncFavoritePlaylist {
@@ -1943,6 +1971,39 @@ mod artist_tests {
             i64::from_be_bytes(Sha256::digest(b"UCdemoCreator")[..8].try_into().unwrap());
         assert_eq!(normalized.id, expected.to_string());
         assert!(artist("0").normalized().is_err());
+    }
+
+    #[test]
+    fn mod_favorites_use_the_id_android_computes() {
+        let input = |source: &str, browse_id: Option<&str>| {
+            let mut input = artist("");
+            input.source = source.into();
+            input.browse_id = browse_id.map(String::from);
+            input
+        };
+        for source in [
+            "mod-playlist:com.example.a",
+            "mod-album:com.example.a",
+            "mod-artist:com.example.a",
+        ] {
+            let saved = input(source, Some("x")).normalized().unwrap();
+            assert_eq!(saved.id, "-7929072905583768619");
+            let mut favorite = saved.clone().into_favorite(1);
+            favorite.id = "1".into();
+            assert!(saved.matches(&favorite));
+            favorite.browse_id = Some("y".into());
+            assert!(!saved.matches(&favorite));
+        }
+        let long = "x".repeat(513);
+        for (source, browse_id) in [
+            ("mod-playlist:com.example.a", None),
+            ("mod-playlist:com.example.a", Some("")),
+            ("mod-playlist:com.example.a", Some(long.as_str())),
+            ("mod-playlist:", Some("x")),
+            ("mod-song:com.example.a", Some("x")),
+        ] {
+            assert!(input(source, browse_id).normalized().is_err());
+        }
     }
 
     #[test]

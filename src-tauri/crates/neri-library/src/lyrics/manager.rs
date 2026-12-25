@@ -1743,6 +1743,8 @@ mod tests {
             album_mid: None,
             singer_mid: None,
             duration_ms: 255_000,
+            song_id: None,
+            media_mid: None,
         }
     }
 

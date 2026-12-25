@@ -7,51 +7,15 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
-import { inlineServerImports, loadServerModules } from './server-module-loader.mjs'
+import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules, sourceUrls } from './source-module-loader.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 async function loadMapperModule() {
-  const protocolPath = path.join(root, 'src/stores/listenTogether/protocol.ts')
-  const mapperPath = path.join(root, 'src/stores/listenTogether/mapper.ts')
-  const protocolSource = await readFile(protocolPath, 'utf8')
-  const mapperSource = await readFile(mapperPath, 'utf8')
-
-  const protocolCompiled = ts.transpileModule(protocolSource, {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText
-  const protocolUrl = `data:text/javascript;base64,${Buffer.from(protocolCompiled).toString('base64')}`
-  const queueSource = await readFile(path.join(root, 'src/stores/listenTogether/queue.ts'), 'utf8')
-  const queueCompiled = ts.transpileModule(queueSource, {
-    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const queueUrl = `data:text/javascript;base64,${Buffer.from(queueCompiled).toString('base64')}`
-  const streamQualitySource = await readFile(path.join(root, 'src/stores/listenTogether/streamQuality.ts'), 'utf8')
-  const streamQualityCompiled = ts.transpileModule(streamQualitySource.replace("from './protocol'", `from '${protocolUrl}'`), {
-    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const streamQualityUrl = `data:text/javascript;base64,${Buffer.from(streamQualityCompiled).toString('base64')}`
-  const streamTrustCompiled = ts.transpileModule(await readFile(path.join(root, 'src/modules/playback/streamTrust.ts'), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const streamTrustUrl = `data:text/javascript;base64,${Buffer.from(streamTrustCompiled).toString('base64')}`
-  const compiled = ts.transpileModule(inlineServerImports(mapperSource).replace(
-    "from './protocol'", `from '${protocolUrl}'`,
-  ).replace("from './queue'", `from '${queueUrl}'`)
-    .replace("from './streamQuality'", `from '${streamQualityUrl}'`)
-    .replace("from '@/modules/playback/streamTrust'", `from '${streamTrustUrl}'`), {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText
-  const moduleUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`
-  return {
-    ...await import(moduleUrl), ...await import(queueUrl), ...await import(streamQualityUrl), ...await import(streamTrustUrl),
-  }
+  const { urlOf } = sourceUrls()
+  const names = ['stores/listenTogether/mapper', 'stores/listenTogether/queue', 'stores/listenTogether/streamQuality', 'modules/playback/streamTrust']
+  return Object.assign({}, ...await Promise.all(names.map(name => import(urlOf(`@/${name}`)))))
 }
 
 async function loadProtocolModule() {
@@ -120,6 +84,7 @@ async function loadArtistNavigationModule() {
     '@/modules/playback/biliVideoSkip': evaluate(await readFile(path.join(root, 'src/modules/playback/biliVideoSkip.ts'), 'utf8')),
     '@/utils/trackCover': evaluate(await readFile(path.join(root, 'src/utils/trackCover.ts'), 'utf8'), loadServerModules()),
     ...loadServerModules(),
+    ...loadSourceModules(['@/modules/mods/lx/platforms', '@/modules/mods/songRef']),
   })
 }
 const { artistSearchRoute, artistNavigationTargetKey } = await loadArtistNavigationModule()

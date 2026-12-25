@@ -299,8 +299,12 @@ A mod that fails three times within a short while is turned off, and the app tel
 
 ### What differs from the phone
 
-- **Abilities a computer lacks**: vibration, gestures, audio processing (`neri.audio.effects`), and opening ports. `neri.has()` reports them as missing, and a well-written mod skips that part
+- **Abilities a computer lacks**: vibration, gestures, audio processing, scripts that listen to the sound as it plays, and opening ports. `neri.has()` reports them as missing, and a well-written mod skips that part
 - **No m3u8 playback**: when a source returns such an address, the app says it cannot play it. Other formats work as usual
+- **Effects on the player page**: they are not drawn while the dynamic background is turned off in Settings, or on Linux with an NVIDIA card. Effects that follow the spectrum use an estimate from loudness and beat, which is coarser than on the phone
+- **Where things are**: buttons that need a swipe or a long press on the phone are in the right-click menu. When a mod shares a text, it goes to the clipboard
+- **Platform playlists**: a mod can add songs to NetEase playlists and like songs there. It cannot create platform playlists, remove songs from ordinary ones, or change anything on Bilibili or YouTube; it is told so when it tries
+- **Listen Together**: songs from mods cannot be shared in cloud rooms, and LAN rooms skip them
 - **No editor and no activity list**: write mods in the editor you like and install the same file again after saving. Data, settings, and permission choices are kept. The output of `console.log` is in the logs on the mod's page
 - **Each device on its own**: installed mods, their settings, and their sign-ins do not travel with cloud sync. Mod songs in your playlists do, and play on every device that has the same mod
 

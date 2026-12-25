@@ -1,9 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { hasHook } from '@/modules/mods/hooks'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('explore-search')
+
+/** 有模组要改搜索时才用得到，没有模组的人不必装载 */
+const modLists = () => import('@/stores/mods/app/lists')
 
 export type ExplorePlatform = 'netease' | 'bilibili' | 'youtube' | 'link'
 export type ExploreKind =
@@ -75,6 +79,8 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
   let page = 1
   let cursor: string | undefined
   let context = ''
+  /** 真正拿去搜的文字，模组可以改。界面上和续页核对用的仍是用户输入的 */
+  let asked = ''
   // 只有最近一次请求能写回：慢的旧关键词、旧平台或旧分类响应直接丢弃
   let requestSeq = 0
 
@@ -116,8 +122,22 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     if (requestId === requestSeq) items.value = [item]
   }
 
+  async function fetchPage(platform: ExplorePlatform, kind: ExploreKind, query: string, position: { page: number, cursor?: string }) {
+    const result = await invoke<ExplorePage>('explore_search', { platform, kind, query: asked, ...position })
+    const songs = result.items.filter((item): item is ExploreSong => item.kind === 'song')
+    if (!hasHook('search.results') || songs.length < result.items.length) return result
+    const { searchedSongs } = await modLists()
+    return { ...result, items: [...await searchedSongs(platform, query, songs)] }
+  }
+
   async function searchFirstPage(platform: ExplorePlatform, kind: ExploreKind, query: string, requestId: number) {
-    const result = await invoke<ExplorePage>('explore_search', { platform, kind, query, page: 1 })
+    asked = query
+    if (hasHook('search.query')) {
+      const text = await (await modLists()).searchedText(platform, query)
+      if (requestId !== requestSeq) return
+      asked = text
+    }
+    const result = await fetchPage(platform, kind, query, { page: 1 })
     if (requestId !== requestSeq) return
     items.value = result.items
     hasMore.value = result.has_more
@@ -150,9 +170,7 @@ export const useExploreSearchStore = defineStore('exploreSearch', () => {
     platform: ExplorePlatform, kind: ExploreKind, query: string, requestId: number, emptyPages: number,
   ) {
     for (;;) {
-      const result = await invoke<ExplorePage>('explore_search', {
-        platform, kind, query, page: page + 1, ...(cursor ? { cursor } : {}),
-      })
+      const result = await fetchPage(platform, kind, query, { page: page + 1, ...(cursor ? { cursor } : {}) })
       if (requestId !== requestSeq) return
       page += 1
       cursor = result.cursor

@@ -1,4 +1,4 @@
-import { isServerCover, serverCoverDisplayUrl } from './cover/serverCover'
+import { isBackendCover, serverCoverDisplayUrl } from './cover/serverCover'
 
 const BILIBILI_IMAGE_DOMAINS = ['hdslb.com', 'biliimg.com'] as const
 const PROXIED_COVER_IMAGE_DOMAINS = [
@@ -78,7 +78,7 @@ export function normalizeBilibiliCoverUrl(rawUrl: string): string {
 /** 交给后端代取的封面地址；音乐服务器的封面要保留账号标记，也不能把 http 升成 https */
 export function normalizeProxiedCoverUrl(rawUrl: string): string {
   const trimmed = normalizeCoverUrlForDisplay(rawUrl)
-  return !trimmed || isServerCover(trimmed) ? trimmed : platformCoverUrl(trimmed)
+  return !trimmed || isBackendCover(trimmed) ? trimmed : platformCoverUrl(trimmed)
 }
 
 function platformCoverUrl(address: string): string {
@@ -97,7 +97,7 @@ function platformCoverUrl(address: string): string {
 
 /** <img> 能直接加载的地址：音乐服务器走 neri-cover 协议，其余平台用原图床地址 */
 export function coverImageUrl(rawUrl: string): string {
-  return isServerCover(rawUrl)
+  return isBackendCover(rawUrl)
     ? serverCoverDisplayUrl(rawUrl)
     : normalizeProxiedCoverUrl(rawUrl) || normalizeCoverUrlForDisplay(rawUrl)
 }

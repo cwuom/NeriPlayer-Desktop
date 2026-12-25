@@ -9,6 +9,7 @@ export type SettingsSectionId =
   | 'general'
   | 'home'
   | 'shortcuts'
+  | 'mods'
   | 'appearance'
   | 'now_playing'
   | 'lyrics'
@@ -30,7 +31,7 @@ const ROUTE_FOCUS_TITLES: Record<string, string> = {
   'music-servers': 'server.add',
 }
 export const SETTINGS_SECTION_IDS: SettingsSectionId[] = [
-  'accounts', 'backup', 'listen_together', 'general', 'home', 'shortcuts',
+  'accounts', 'backup', 'listen_together', 'general', 'home', 'shortcuts', 'mods',
   'appearance', 'now_playing', 'lyrics', 'desktop_lyrics', 'playback', 'quality', 'audio', 'audio_effects',
   'downloads', 'storage', 'network', 'performance', 'about',
 ]
@@ -138,6 +139,7 @@ export function useSettingsSections() {
         { id: 'general', label: t('settings.general'), description: t('settings.nav_general_desc'), icon: 'settings' },
         { id: 'home', label: t('settings.home_section'), description: t('settings.nav_home_desc'), icon: 'home' },
         { id: 'shortcuts', label: t('shortcuts.title'), description: t('settings.nav_shortcuts_desc'), icon: 'keyboard' },
+        { id: 'mods', label: t('mods.page_title'), description: t('mods.page_desc'), icon: 'extension' },
       ],
     },
     {
@@ -217,7 +219,8 @@ export function useSettingsSections() {
     selectSettingsSection(section)
   }
 
-  watch(() => [route.query.section, route.query.focus], applyRouteSection)
+  // `mod` 要打开哪个模组的详情，由模组那一页自己读
+  watch(() => [route.query.section, route.query.focus, route.query.mod], applyRouteSection)
 
   return {
     expandedSections,

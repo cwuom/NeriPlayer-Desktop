@@ -67,6 +67,7 @@ export function normalizeLyricSource(value: unknown): LyricOffsetSource | 'none'
     case 'local':
     case 'localedit':
     case 'subsonic':
+    case 'mod':
       return 'none'
     default:
       return null

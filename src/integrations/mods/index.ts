@@ -7,6 +7,7 @@ import { answerMod, refuseMod } from '@/modules/mods/api'
 import { toModFailure } from '@/modules/mods/failure'
 import { runModOperation } from '@/modules/mods/host'
 import { useModsStore } from '@/stores/mods'
+import { installModAccountSync } from '@/stores/mods/accountSync'
 import { installModApp } from '@/stores/mods/app'
 import { installModLook } from '@/stores/mods/look'
 import { installModMusic } from '@/stores/mods/music'
@@ -39,7 +40,7 @@ async function answer({ id, modId, modName, operation, input }: ModRequest): Pro
 export async function installMods(): Promise<() => void> {
   if (!isTauri() && !import.meta.env.DEV) return () => {}
   const mods = useModsStore()
-  const stops: UnlistenFn[] = [installModScreen(), installModLook(), installModMusic(), installModApp()]
+  const stops: UnlistenFn[] = [installModScreen(), installModLook(), installModMusic(), installModApp(), installModAccountSync()]
   stops.push(...await Promise.all([
     listen<ModRequest>('mod-request', ({ payload }) => {
       answer(payload).catch(error => log.warn(`${payload.operation} was not answered:`, error))

@@ -102,7 +102,7 @@ async function mountMainWindow() {
       { path: '/server/:profileId/artist/:id', name: 'server-artist', meta: { section: 'library' }, component: () => import('./views/server/ServerArtistView.vue') },
       { path: '/library/favorite/:id', name: 'favorite-playlist', meta: { section: 'library' }, component: () => import('./views/FavoritePlaylistView.vue') },
       { path: '/mod/:modId/page/:page', name: 'mod-page', meta: { section: 'explore' }, component: () => import('./views/mods/ModPageView.vue') },
-      { path: '/mod/:modId/:kind(playlist|album|artist)/:id', name: 'mod-collection', meta: { section: 'explore' }, component: () => import('./views/mods/ModCollectionView.vue') },
+      { path: '/mod/:modId/:kind(playlist|album|artist|section)/:id', name: 'mod-collection', meta: { section: 'explore' }, component: () => import('./views/mods/ModCollectionView.vue') },
       { path: '/debug', name: 'debug', meta: { section: 'debug' }, component: () => import('./views/DebugView.vue') },
     ],
   })

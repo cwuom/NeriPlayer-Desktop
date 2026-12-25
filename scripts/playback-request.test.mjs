@@ -134,12 +134,12 @@ assert.match(
 )
 assert.match(
   playerStoreSource,
-  /const refreshed = await resolvePlaybackUrl\(\s*track,\s*true,\s*\)/,
+  /const refreshed = await resolvePlaybackUrl\(track, \{ forceRefresh: true, purpose: 'refresh', modsFirst: [^,}]+ \}\)/,
   'a failed playback retry must refresh the URL without silently changing quality',
 )
 assert.doesNotMatch(
   playerStoreSource,
-  /const refreshed = await resolvePlaybackUrl\(\s*track,\s*true,\s*getPlaybackSourceKind\(track\) === 'youtube'/,
+  /const refreshed = await resolvePlaybackUrl\([^)]*(?:youtube|quality|avoidDirect)/i,
   'a failed YouTube retry must preserve the user-selected quality',
 )
 

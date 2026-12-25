@@ -5,6 +5,12 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import type { LocalPlaylistRecord } from '@/stores/localPlaylists'
 
 const local = vi.hoisted(() => ({ store: null as unknown as { playlists: LocalPlaylistRecord[] } }))
+const look = vi.hoisted(() => ({ store: null as unknown as { appearance: { icons: Record<string, unknown> } } }))
+vi.mock('@/stores/mods/look', async () => {
+  const { reactive } = await import('vue')
+  look.store = reactive({ appearance: { icons: {} } })
+  return { useModLookStore: () => look.store }
+})
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => ({ devModeEnabled: false }) }))
 vi.mock('@/stores/localPlaylists', async () => {
@@ -68,6 +74,21 @@ describe('side navigation playlists', () => {
     expect(rows().map(row => row.title)).toEqual(['library.liked_songs', 'Road trip'])
     await open(1)
     expect(router.currentRoute.value.path).toBe('/local-playlist/5')
+  })
+
+  it('draws the icons of a mod until it is turned off', async () => {
+    const layer = (path: string) => ({ path, color: null, stroke: null, alpha: 1, evenOdd: false, x: 0, y: 0, rotate: 0, scale: 1 })
+    const drawn = () => [...document.querySelectorAll('.side-nav svg path')].map(path => path.getAttribute('d'))
+    expect(document.querySelectorAll('.nav-footer .material-symbols-rounded')).toHaveLength(2)
+    look.store.appearance = {
+      icons: { 'nav.home': { layers: [layer('M0 0')], selected: [layer('M1 1')] }, 'nav.settings': { layers: [layer('M2 2')], selected: null } },
+    }
+    await nextTick()
+    expect(drawn()).toEqual(['M1 1', 'M2 2'])
+    look.store.appearance = { icons: {} }
+    await nextTick()
+    expect(drawn()).toEqual([])
+    expect(document.querySelector('.nav-group .nav-icon')!.textContent).toBe('home')
   })
 
   it('moves the highlight once the start page is resolved, although its path is the same', async () => {

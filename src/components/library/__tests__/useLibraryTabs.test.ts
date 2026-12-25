@@ -1,15 +1,20 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, reactive, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LibraryTabKey } from '@/modules/library/libraryTabOrder'
+import { modOf } from '@/modules/mods/__tests__/fixtures'
+import type { ModSourceSpec } from '@/modules/mods/types'
 
 const route = reactive<{ query: Record<string, unknown> }>({ query: {} })
 const settings = reactive<{ libraryTabOrder: LibraryTabKey[] }>({ libraryTabOrder: [] })
 
 vi.mock('vue-router', () => ({ useRoute: () => route }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => settings }))
 
 const { useLibraryTabs: createLibraryTabs } = await import('../useLibraryTabs')
+const { useModsStore } = await import('@/stores/mods')
 
 let scope: EffectScope | null = null
 function useLibraryTabs() {
@@ -18,6 +23,7 @@ function useLibraryTabs() {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
   route.query = {}
   settings.libraryTabOrder = []
 })
@@ -78,5 +84,36 @@ describe('useLibraryTabs', () => {
     tabQuery.value = 'mix'
     activeTab.value = 'local'
     expect(tabQuery.value).toBe('jay')
+  })
+
+  it('puts the tabs of mods last and leaves one whose mod is gone', async () => {
+    vi.useFakeTimers()
+    const mods = useModsStore()
+    route.query = { tab: 'mod:com.example.a' }
+    const { tabs, activeTab, modTab } = useLibraryTabs()
+    expect([activeTab.value, modTab.value]).toEqual(['local', null])
+
+    const source: ModSourceSpec = { name: '示例', icon: null, qualities: [], methods: ['playlists'], levels: [], kinds: [], tags: [], linkHosts: [], login: null }
+    mods.mods = [modOf({ id: 'com.example.a', allowed: ['source'], contributions: { source } })]
+    mods.ready = true
+    await nextTick()
+    expect(tabs.value.at(-1)).toMatchObject({ key: 'mod:com.example.a', label: '示例' })
+    expect([activeTab.value, modTab.value?.title]).toEqual(['mod:com.example.a', '示例'])
+
+    // 重新启动只离开一会儿，用户还看着它
+    const running = mods.mods
+    mods.mods = []
+    await nextTick()
+    vi.advanceTimersByTime(1_000)
+    mods.mods = running
+    await nextTick()
+    vi.advanceTimersByTime(5_000)
+    expect(activeTab.value).toBe('mod:com.example.a')
+
+    mods.mods = []
+    await nextTick()
+    vi.advanceTimersByTime(2_000)
+    expect(activeTab.value).toBe('local')
+    vi.useRealTimers()
   })
 })

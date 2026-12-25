@@ -74,6 +74,15 @@ describe('finding the song a mod means', () => {
     expect(unknown).toBeNull()
   })
 
+  it('takes no title-less song, no made-up number, and an odd part for the whole video', async () => {
+    expect(await findSongs(mod, [
+      { id: '42', source: 'netease', title: ' ' }, { id: 'x42', source: 'netease', title: '编的' }, { source: 'netease', title: '没有编号' },
+      { id: 'BV1xx411c7mD', source: 'bilibili', partId: 'p2', title: '视频', coverUrl: 'https://a.example/1.jpg' },
+    ])).toEqual([null, null, null, expect.objectContaining({
+      id: 'bilibili:BV1xx411c7mD', album: 'Bilibili', coverUrl: 'https://a.example/1.jpg#neri-mod=com.example.test',
+    })])
+  })
+
   it('looks through the queue only when something is missing', async () => {
     let looked = 0
     const queued = track({ id: 'local:/music/queued.flac', source: 'local' })

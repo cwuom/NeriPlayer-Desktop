@@ -45,6 +45,25 @@ async fn a_mod_keeps_its_data_and_switch_across_restarts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_likes_are_already_shared_is_kept_beside_the_mod() {
+    let world = World::new();
+    let id = world.install(MENU, COUNTER).await;
+    assert_eq!(world.mods.likes(&id).await.unwrap(), None);
+    let book = r#"{"account":"a","shared":["1"]}"#;
+    let kept = world.mods.keep_likes(&id, raw(&json!({"shared": ["1"]})));
+    kept.await.unwrap();
+    assert_eq!(
+        world.mods.likes(&id).await.unwrap().as_deref(),
+        Some(r#"{"shared":["1"]}"#)
+    );
+
+    world.mods.uninstall(&id).await.unwrap();
+    let late = serde_json::value::RawValue::from_string(book.to_owned()).unwrap();
+    world.mods.keep_likes(&id, late).await.unwrap();
+    assert!(!world.directory.path().join(&id).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn updates_keep_grants_and_only_ask_for_new_ones() {
     let world = World::new();
     let id = world.install(MENU, COUNTER).await;

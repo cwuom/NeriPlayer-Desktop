@@ -1,6 +1,8 @@
 <script setup lang="ts">
 // 模组给的矢量图标，24×24 画布。没写颜色的图层跟随文字颜色
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
+import { modColorToCss } from '@/modules/mods/look/colors'
+import { glyphName, loadGlyphs } from '@/modules/mods/page/glyphs'
 import type { ModIcon } from '@/modules/mods/types'
 
 const props = withDefaults(defineProps<{ icon: ModIcon, selected?: boolean, size?: number }>(), {
@@ -8,9 +10,17 @@ const props = withDefaults(defineProps<{ icon: ModIcon, selected?: boolean, size
   size: 24,
 })
 
-const COLOR = /^#[0-9a-f]{6}$/i
-const layers = computed(() => (props.selected && props.icon.selected || props.icon.layers).map(layer => {
-  const color = layer.color && COLOR.test(layer.color) ? layer.color : 'currentColor'
+/** 写的是应用自带图标的名字时要先去查，查不到就画拼图 */
+const drawn = shallowRef<ModIcon>({ layers: [] })
+watch(() => props.icon, async icon => {
+  const name = glyphName(icon)
+  if (!name) { drawn.value = icon; return }
+  const find = await loadGlyphs()
+  if (props.icon === icon) drawn.value = find(name) ?? find('Extension') ?? { layers: [] }
+}, { immediate: true })
+
+const layers = computed(() => (props.selected && drawn.value.selected || drawn.value.layers).map(layer => {
+  const color = (layer.color && modColorToCss(layer.color)) || 'currentColor'
   return {
     d: layer.path,
     fill: layer.stroke == null ? color : 'none',

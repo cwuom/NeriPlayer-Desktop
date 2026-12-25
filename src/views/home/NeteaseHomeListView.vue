@@ -224,6 +224,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
           <TrackSelectionToolbar
             v-if="selectionMode"
             :selected-count="selectedItems.length"
+            :tracks="selectedItems"
             :visible-selected-count="visibleSelectedCount"
             :all-visible-selected="allVisibleSelected"
             @select-all="toggleSelectAllVisible"

@@ -88,6 +88,25 @@ impl Mods {
         Ok(())
     }
 
+    /// 界面记下的收藏同步账本，内容只有界面看得懂
+    pub async fn likes(&self, mod_id: &str) -> Result<Option<String>, CallError> {
+        let id = mod_id.to_owned();
+        self.offload(move |mods| mods.store.read_text(&id, ModFile::Likes))
+            .await
+    }
+
+    pub async fn keep_likes(&self, mod_id: &str, book: Box<RawValue>) -> Result<(), CallError> {
+        let id = mod_id.to_owned();
+        self.offload(move |mods| {
+            // 刚卸载的不能再留下文件夹
+            match mods.registry.find(&id) {
+                Some(_) => mods.store.write_data(&id, ModFile::Likes, &book),
+                None => Ok(()),
+            }
+        })
+        .await
+    }
+
     /// 模组用 `neri.storage` 存下的内容，占多大
     pub async fn storage_size(&self, mod_id: &str) -> Result<usize, CallError> {
         let id = mod_id.to_owned();

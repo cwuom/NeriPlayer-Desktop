@@ -43,6 +43,8 @@ const QUALITY_I18N: typeof SWITCHABLE_QUALITY_I18N = {
   ...SWITCHABLE_QUALITY_I18N,
   // 服务器歌曲总是播原文件，没有可切换的档位
   subsonic: { raw: '原始' },
+  // 模组有自己的档位时由播放层报告；这里只翻译四个通用的
+  mod: NETEASE_QUALITY_I18N,
 }
 
 export function qualityLabelFromKey(source?: string | null, key?: string | null): string | undefined {
@@ -72,6 +74,8 @@ export function resolvedPlaybackAudioInfo(result: ResolvedPlaybackSource): Audio
     codec: result.audioInfo?.codecLabel ?? result.codec,
     format: result.format || result.audioInfo?.mimeType,
     source: result.source,
+    sourceName: result.audioInfo?.sourceName,
+    limit: result.limit ?? (result.isPreview ? { kind: 'preview', reason: null, message: null, preview: null } : undefined),
     qualityKey: qKey,
     qualityLabel: paperLabel,
     qualityOptions: result.audioInfo?.qualityOptions

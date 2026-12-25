@@ -773,6 +773,17 @@ impl NeteaseClient {
         limit: u32,
         offset: u32,
     ) -> AppResult<Vec<NeteaseSearchResult>> {
+        let found = self.search_page(keyword, limit, offset).await?;
+        found.ok_or_else(|| AppError::Api("No search results".into()))
+    }
+
+    /// 翻到头或者没有搜到时是 `None`
+    pub async fn search_page(
+        &self,
+        keyword: &str,
+        limit: u32,
+        offset: u32,
+    ) -> AppResult<Option<Vec<NeteaseSearchResult>>> {
         let params = json!({
             "s": keyword,
             "type": "1",
@@ -780,12 +791,9 @@ impl NeteaseClient {
             "offset": offset.to_string(),
             "total": "true"
         });
-
         let body = self.search_with_fallback(&params).await?;
-        if body["result"]["songs"].is_null() {
-            return Err(AppError::Api("No search results".into()));
-        }
-        Ok(parse_search_songs(&body))
+        let found = !body["result"]["songs"].is_null();
+        Ok(found.then(|| parse_search_songs(&body)))
     }
 
     /// 与 Android 使用同一 EAPI 取流入口

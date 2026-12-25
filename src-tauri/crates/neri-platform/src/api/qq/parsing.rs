@@ -122,6 +122,14 @@ pub(super) fn parse_musicu_songs(
             album.and_then(|album| clean_string(album, "name")),
             item.get("interval"),
         )
+        .map(|song| QqSearchResult {
+            song_id: item.get("id").and_then(Value::as_u64).filter(|id| *id > 0),
+            media_mid: item
+                .get("file")
+                .and_then(Value::as_object)
+                .and_then(|file| clean_string(file, "media_mid")),
+            ..song
+        })
     })
 }
 
@@ -147,6 +155,14 @@ pub(super) fn parse_legacy_songs(
             clean_string(item, "albumname"),
             item.get("interval"),
         )
+        .map(|song| QqSearchResult {
+            song_id: item
+                .get("songid")
+                .and_then(Value::as_u64)
+                .filter(|id| *id > 0),
+            media_mid: clean_string(item, "strMediaMid"),
+            ..song
+        })
     })
 }
 
@@ -206,6 +222,8 @@ fn song(
             .iter()
             .find_map(|singer| clean_string(singer, "mid")),
         duration_ms: interval_seconds(interval).saturating_mul(1000),
+        song_id: None,
+        media_mid: None,
     })
 }
 
@@ -441,7 +459,7 @@ mod tests {
         let songs = parse_musicu_songs(&object(
             r#"{"code":0,"req":{"code":0,"data":{"body":{"item_song":[
                 {"mid":"mid-1","name":"<em>Signal</em>","singer":[{"name":"A","mid":""},{"name":"B &amp; C","mid":"singer-b"}],
-                 "album":{"mid":"alb","name":"Album"},"interval":185},
+                 "album":{"mid":"alb","name":"Album"},"interval":185,"id":97773,"file":{"media_mid":"file-1"}},
                 {"mid":"mid-2","title":"Title Only","singer":null,"album":null,"interval":-5}
             ]}}}}"#,
         ))
@@ -457,15 +475,23 @@ mod tests {
         assert_eq!(songs[1].song_name, "Title Only");
         assert!(songs[1].artists.is_empty());
         assert_eq!(songs[1].duration_ms, 0);
+        assert_eq!(songs[0].song_id, Some(97773));
+        assert_eq!(songs[0].media_mid.as_deref(), Some("file-1"));
+        assert_eq!(
+            (songs[1].song_id, songs[1].media_mid.as_deref()),
+            (None, None)
+        );
 
         let legacy = parse_legacy_songs(&object(
-            r#"{"code":0,"data":{"song":{"list":[{"songmid":"mid-1","songname":"Signal","singer":[{"name":"A","mid":"sa"}],"albummid":"alb","albumname":"Album","interval":"59"}]}}}"#,
+            r#"{"code":0,"data":{"song":{"list":[{"songmid":"mid-1","songname":"Signal","singer":[{"name":"A","mid":"sa"}],"albummid":"alb","albumname":"Album","interval":"59","songid":5,"strMediaMid":"file-5"}]}}}"#,
         ))
         .unwrap();
         assert_eq!(legacy[0].artists, ["A"]);
         assert_eq!(legacy[0].singer_mid.as_deref(), Some("sa"));
         assert_eq!(legacy[0].album_name, "Album");
         assert_eq!(legacy[0].duration_ms, 59_000);
+        assert_eq!(legacy[0].song_id, Some(5));
+        assert_eq!(legacy[0].media_mid.as_deref(), Some("file-5"));
     }
 
     fn answer(songs: Vec<QqSearchResult>) -> SearchBackend<'static> {
@@ -493,6 +519,8 @@ mod tests {
             album_mid: None,
             singer_mid: None,
             duration_ms: 0,
+            song_id: None,
+            media_mid: None,
         }
     }
 

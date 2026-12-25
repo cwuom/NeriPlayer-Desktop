@@ -369,6 +369,27 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     return true
   }
 
+  /**
+   * 模组排好的队列，或者往后面补了几首。队列还和 `expected` 一样才换，正在放的那首接着放。
+   * 队列编号不变：还是用户放的那一个列表
+   */
+  function rearrangeQueue(expected: readonly TrackInfo[], arranged: readonly TrackInfo[]): boolean {
+    const keyOf = (track: TrackInfo) => `${track.id}|${track.playlistKey ?? ''}`
+    const current = currentTrack.value
+    const index = current ? arranged.findIndex(track => keyOf(track) === keyOf(current)) : -1
+    const unchanged = expected.length === queue.value.length
+      && expected.every((track, place) => keyOf(track) === keyOf(queue.value[place]))
+    if (index < 0 || !unchanged || queueSelectionNeedsPlayback.value) return false
+    queue.value = [...arranged]
+    queueIndex.value = index
+    shuffleHistory.value = []
+    shuffleFuture.value = []
+    if (shuffleEnabled.value) rebuildShuffleBag()
+    savePlayerState()
+    maybePrefetchNext()
+    return true
+  }
+
   // 从队列移除指定索引
   function removeFromQueue(index: number) {
     if (index < 0 || index >= queue.value.length) return
@@ -418,7 +439,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
   return {
     queueDisplayIndices, queueDisplayCurrentIndex, createTrackCommit,
     toggleRepeatMode, playMode, cyclePlayMode, applyListenTogetherPlaybackMode, localPlaylistIdFor,
-    localPlaylistSourceAccess, playAll, shufflePlay, playQueueItem, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
+    localPlaylistSourceAccess, playAll, shufflePlay, playQueueItem, addToQueueEnd, moveQueueItem, rearrangeQueue, removeFromQueue, clearQueue,
   }
 }
 

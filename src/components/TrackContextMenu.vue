@@ -4,8 +4,8 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import BiliVideoSkipDialog from '@/components/bilibili/BiliVideoSkipDialog.vue'
 import { resolveBiliVideoSkipBvid } from '@/modules/playback/biliVideoSkip'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
@@ -168,11 +168,12 @@ defineExpose({ open, openAt, close })
 </script>
 
 <template>
-  <ContextMenu
+  <ModContextMenu
     v-model:open="menu.open"
     :x="menu.x"
     :y="menu.y"
     :items="items"
+    :track="menu.track"
     @click="handleClick"
   />
   <AddToPlaylistDialog v-model:open="playlistDialogOpen" :track="playlistTarget" />

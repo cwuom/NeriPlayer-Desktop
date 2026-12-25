@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
 import { createApp, h, type App } from 'vue'
 import { createInvokeRouter, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
@@ -12,6 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: Record<string, unknown>) => mocks.router!.invoke(command, args),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 vi.mock('@/utils/logger', () => ({
   createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }),
 }))
@@ -45,7 +47,7 @@ describe('AddToPlaylistDialog', () => {
       track('local:/a.mp3', 'local'),
     ]
     app = createApp(() => h(AddToPlaylistDialog, { open: true, tracks }))
-    app.mount(document.body.appendChild(document.createElement('div')))
+    app.use(createPinia()).mount(document.body.appendChild(document.createElement('div')))
     await flushPromises()
 
     const row = [...document.querySelectorAll<HTMLElement>('.atp-dialog button, .atp-dialog [role="button"], .atp-dialog .atp-item')]

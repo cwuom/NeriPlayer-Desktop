@@ -323,6 +323,8 @@ const { useLikedSongsStore } = evaluate(await readFile(new URL('src/stores/liked
   '@/stores/biliVideoParts': { useBiliVideoPartsStore },
   '@/utils/logger': { createLogger: () => ({ error: (...args) => warnings.push(args), warn: (...args) => warnings.push(args) }) },
   '@/modules/persistence/pageWork': { runPageWork: work => work() },
+  // 没有模组改过歌名
+  '@/modules/mods/app/labels': { originalOf: track => track },
 })
 const liked = useLikedSongsStore()
 await liked.loadLikedPlaylist()

@@ -4,13 +4,17 @@ import type { InstalledMod } from './types'
 
 const LOCAL_NAME = /(^|\.)(localhost|local)$/
 
+/** 本机、内网和组播的地址段：第一段从几到几，第二段从几到几 */
+const LOCAL_V4 = [
+  [0, 0, 0, 255], [10, 10, 0, 255], [127, 127, 0, 255], [224, 239, 0, 255], [255, 255, 0, 255],
+  [169, 169, 254, 254], [192, 192, 168, 168], [172, 172, 16, 31], [100, 100, 64, 127],
+] as const
+
 function localV4(host: string): boolean {
-  const parts = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)
+  const parts = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host)
   if (!parts) return false
   const [first, second] = [Number(parts[1]), Number(parts[2])]
-  return first === 0 || first === 10 || first === 127 || first >= 224 && first < 240 || first === 255
-    || first === 169 && second === 254 || first === 192 && second === 168
-    || first === 172 && second >= 16 && second < 32 || first === 100 && second >= 64 && second < 128
+  return LOCAL_V4.some(([low, high, from, to]) => first >= low && first <= high && second >= from && second <= to)
 }
 
 function localV6(host: string): boolean {
@@ -21,7 +25,8 @@ function localV6(host: string): boolean {
 
 const isLocalHost = (host: string): boolean => LOCAL_NAME.test(host) || localV4(host) || localV6(host)
 
-function matches(rule: string, host: string, port: string): boolean {
+/** 联网名单和链接名单里的一条管不管这个网站 */
+export function ruleCovers(rule: string, host: string, port: string): boolean {
   if (rule === '*') return true
   const pattern = /^(.*?)(?::(\d+))?$/.exec(rule.trim().toLowerCase())
   if (!pattern || pattern[2] && pattern[2] !== port) return false
@@ -41,7 +46,7 @@ export function modMayVisit(mod: InstalledMod, address: string): boolean {
   const host = url.hostname.toLowerCase().replace(/\.$/, '')
   const port = url.port || (url.protocol === 'https:' ? '443' : '80')
   if (isLocalHost(host) && !mod.allowed.includes('network.lan')) return false
-  return [...mod.manifest.networkHosts, ...mod.serverHosts].some(rule => matches(rule, host, port))
+  return [...mod.manifest.networkHosts, ...mod.serverHosts].some(rule => ruleCovers(rule, host, port))
 }
 
 const OWNER_MARK = '#neri-mod='

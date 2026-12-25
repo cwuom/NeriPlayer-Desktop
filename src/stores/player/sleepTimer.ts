@@ -6,6 +6,8 @@ export function createSleepTimer(pause: PlaybackControl) {
   const sleepTimerEndMs = ref(0) // 0 = 未启用
   const sleepTimerMode = ref<'countdown' | 'end_of_track' | 'end_of_queue' | null>(null)
   const sleepTimerNowMs = ref(Date.now())
+  /** 倒计时一开始定的多久，其他几种是 0 */
+  const sleepTimerTotalMs = ref(0)
   let _sleepTimerInterval: ReturnType<typeof setInterval> | null = null
 
   /** 剩余睡眠时间（秒） */
@@ -21,6 +23,7 @@ export function createSleepTimer(pause: PlaybackControl) {
     sleepTimerMode.value = 'countdown'
     sleepTimerNowMs.value = now
     sleepTimerEndMs.value = now + minutes * 60 * 1000
+    sleepTimerTotalMs.value = minutes * 60 * 1000
     _sleepTimerInterval = setInterval(() => {
       const now = Date.now()
       sleepTimerNowMs.value = now
@@ -50,11 +53,12 @@ export function createSleepTimer(pause: PlaybackControl) {
     }
     sleepTimerMode.value = null
     sleepTimerEndMs.value = 0
+    sleepTimerTotalMs.value = 0
     sleepTimerNowMs.value = Date.now()
   }
 
   return {
-    sleepTimerMode, sleepRemainingSeconds,
+    sleepTimerMode, sleepTimerTotalMs, sleepRemainingSeconds,
     startSleepTimer, startSleepTimerEndOfTrack, startSleepTimerEndOfQueue, cancelSleepTimer,
   }
 }

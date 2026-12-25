@@ -1,12 +1,9 @@
 import { defineStore } from 'pinia'
 import { ref, shallowReactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { useHistoryStore } from './history'
-import { useToastStore } from './toast'
 import { normalizePlaybackSpeed, normalizePlaybackPitch, useSettingsStore } from './settings'
 import { useListenTogetherStore } from './listenTogether'
 import { useBiliVideoSkipStore } from './biliVideoSkip'
-import i18n from '@/i18n'
 import {
   getPlaybackSourceKind, isDirectStreamUrl, isRemotePlaybackTrack, playbackUrlResolver,
 } from '@/modules/playback/playbackSource'
@@ -47,6 +44,7 @@ import { createQueueNavigation } from './player/queueNavigation'
 import { createSleepTimer } from './player/sleepTimer'
 import {
   audioFilePathKey, claimPlaybackRequest, createPlaybackSourceLoader, downloadedTrackForPlayback, type AudioFileMutation,
+  showPlaybackNotice,
 } from './player/sourceLoader'
 import { createStreamShare } from './player/streamShare'
 import { tracePlaybackUi } from './player/trace'
@@ -54,6 +52,8 @@ import { lanTakeover } from './player/lanTakeover'
 import { createLanAdoption, createLanRouting, effectivePlaybackRate } from './player/lanRouting'
 import { createTrackEditing } from './player/trackEditing'
 import { sendPause, sendResume } from './player/transport'
+import { askBeforePlay, recordHistory, reportCompleted, reportFailed } from './mods/app/gates'
+import { hasHook } from '@/modules/mods/hooks'
 import { createTrayHandoff } from './player/trayHandoff'
 import type { PendingSeekState, PlaybackCommandSource, PlayerCoreState, SeekCommandSnapshot, SeekOptions } from './player/types'
 
@@ -172,7 +172,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   // 睡眠定时器
   const {
-    sleepTimerMode, sleepRemainingSeconds,
+    sleepTimerMode, sleepTimerTotalMs, sleepRemainingSeconds,
     startSleepTimer, startSleepTimerEndOfTrack, startSleepTimerEndOfQueue, cancelSleepTimer,
   } = createSleepTimer(pause)
 
@@ -250,7 +250,7 @@ export const usePlayerStore = defineStore('player', () => {
     toggleRepeatMode: toggleRepeatModeLocal, playMode, cyclePlayMode: cyclePlayModeLocal,
     applyListenTogetherPlaybackMode, localPlaylistIdFor, localPlaylistSourceAccess,
     playAll: replaceQueueAndPlay, shufflePlay: shuffleQueueAndPlay, playQueueItem: playQueueItemLocal,
-    addToQueueEnd: appendToQueue, moveQueueItem: moveQueueItemLocal,
+    addToQueueEnd: appendToQueue, moveQueueItem: moveQueueItemLocal, rearrangeQueue,
     removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
   } = createQueueEditing({
     ...core, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
@@ -329,7 +329,7 @@ export const usePlayerStore = defineStore('player', () => {
     })
   }
   const {
-    updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
+    updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
   } = createTrackEditing(currentTrack, queue)
   const { loadPlaybackSource, replayWithQuality } = createPlaybackSourceLoader({
     currentTrack, positionMs, isPlaying, isLoadingAudio, queueSelectionNeedsPlayback, play, switchQualityOnResume,
@@ -804,13 +804,18 @@ export const usePlayerStore = defineStore('player', () => {
 
     try {
       if (token !== playbackRequestToken) return
+      // 模组可以不让放。跟着房间放的、断流后接着放的不问
+      if (hasHook('player.beforePlay') && commandSource !== 'remote_sync' && !forceResolve) {
+        await askBeforePlay(track)
+        if (token !== playbackRequestToken) return
+      }
 
       const loaded = await loadPlaybackSource({
         track, token, forceResolve, hadPlaybackSessionBeforeRequest, requestStarted,
         transitionFadeOutMs, transitionFadeInMs, currentLoadStartPlan, markLoadStartApplied, isCurrent,
       })
       if (!loaded) return
-      const { dur, playedFromPlaybackCache, playingPreviewClip } = loaded
+      const { dur, playedFromPlaybackCache } = loaded
 
       commitTrack()
       durationMs.value = dur || track.durationMs
@@ -890,9 +895,7 @@ export const usePlayerStore = defineStore('player', () => {
 
       // 重置连续失败计数
       resetPlaybackFailures(track)
-      if (playingPreviewClip) {
-        useToastStore().show(i18n.global.t('player.playback_preview_only'), 'info')
-      }
+      showPlaybackNotice(loaded)
       // 记录 URL 解析时间（用于过期检测）
       if (playedFromPlaybackCache) {
         lastUrlResolveTime = 0
@@ -905,10 +908,7 @@ export const usePlayerStore = defineStore('player', () => {
 
       // 记录播放历史
       // 跟随房间的远端同步不记历史；用户操作和自动推进都记
-      if (commandSource !== 'remote_sync') {
-        const history = useHistoryStore()
-        history.record(track)
-      }
+      if (commandSource !== 'remote_sync') recordHistory(track)
 
       // 持久化状态 + 预热下一首
       savePlayerState()
@@ -964,7 +964,9 @@ export const usePlayerStore = defineStore('player', () => {
       }
       isLoadingAudio.value = false
 
-      await handlePlaybackFailure(e instanceof PlaybackFailure ? e.reason : null, msg, commandSource)
+      reportFailed(track, e, msg)
+      await handlePlaybackFailure(
+        e instanceof PlaybackFailure ? e.reason : null, msg, commandSource, e instanceof PlaybackFailure ? e.details : undefined)
     }
   }
 
@@ -1328,6 +1330,7 @@ export const usePlayerStore = defineStore('player', () => {
     // 播完即清掉记住的位置
     const finishedTrack = currentTrack.value
     if (finishedTrack) persistLongFormProgress(finishedTrack, Math.max(finishedTrack.durationMs || 0, durationMs.value))
+    reportCompleted(finishedTrack, durationMs.value)
 
     // 一起听会话激活时听众不本地推进: 暂停并上报 TRACK_FINISHED, 由房主/服务端决定切歌,
     // 避免因流时长差异先于房主播完而反向拖动整个房间（LB-02/LT-08）。
@@ -1772,7 +1775,7 @@ export const usePlayerStore = defineStore('player', () => {
     audioLevel, beatImpulse, audioInfo, isPlayingFromDownload, isPlayingFromCache,
     lastCommandSource, lastCommandSequence, lastSeekCommand, isRemoteSyncGuardActive, nativeTrackEndCount, nativeTrackEndPositionMs,
     playbackSpeed, playbackPitch, vinylEffectEnabled, effectivePlaybackPitch, setVinylEffect, setAudioExclusiveMode,
-    currentStreamUrl, sleepTimerMode, sleepRemainingSeconds,
+    currentStreamUrl, sleepTimerMode, sleepTimerTotalMs, sleepRemainingSeconds,
     loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands, hasActiveEffects,
     audioEffects, audioEffectsProfile, audioEffectsOutputDevice, updateAudioEffects, updateAudioEffectsProfile,
     listeningTuning, setListeningTuning, resetListeningTuning,
@@ -1793,9 +1796,9 @@ export const usePlayerStore = defineStore('player', () => {
     setLoudnessGain, setEqualizer, setEqualizerPreset, resetAudioEffects,
     applyPersistedSettings, decoderCapabilities,
     startSleepTimer, startSleepTimerEndOfTrack, startSleepTimerEndOfQueue, cancelSleepTimer,
-    playAll, shufflePlay, playQueueItem, addToQueueNext, addToQueueEnd, moveQueueItem, removeFromQueue, clearQueue,
+    playAll, shufflePlay, playQueueItem, addToQueueNext, addToQueueEnd, moveQueueItem, rearrangeQueue, removeFromQueue, clearQueue,
     prefetchPlaybackTracks, prefetchIntent, upcomingTrack: () => nextPrefetchTracks()[0] ?? null,
-    updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo,
+    updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
     handleDownloadedFileRemoved, withReleasedAudioFile, audioFileOperationFinished, replayWithQuality, downloadedTrackForPlayback,
   }
 })

@@ -2,11 +2,22 @@
 import { invoke } from '@tauri-apps/api/core'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
 import type { TrackInfo } from '@/types/track'
-import type { InsightSource, TrackMood } from './musicMood'
+import type { InsightSource, MusicMood, TrackMood } from './musicMood'
 
 /** 没有结论的歌不在返回结果里 */
 export function fetchTrackMoods(identityKeys: string[], source: InsightSource) {
   return invoke<Record<string, TrackMood>>('get_track_moods', { identityKeys, source })
+}
+
+/** 一首歌的节拍、情绪和标签，交给模组用。`energy` 0 沉静 1 亢奋，`brightness` 0 低落 1 明快 */
+export interface SongAnalysis {
+  bpm: number | null
+  moods: { name: MusicMood, share: number, energy: number, brightness: number }[]
+  tags: string[]
+}
+
+export function fetchSongAnalysis(track: TrackInfo, source: InsightSource) {
+  return invoke<SongAnalysis | null>('get_song_analysis', { track: toBackendTrack(track), source })
 }
 
 /** 向网易云询问标签，新增内容或清空旧结论时通知统计页刷新 */

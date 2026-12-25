@@ -5,12 +5,13 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { normalizeTrack, usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useDownloadStore } from '@/stores/download'
+import { useShownPlaylist } from '@/stores/mods/app/lists'
 import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import { useTrackSelection } from '@/composables/useTrackSelection'
@@ -85,7 +86,11 @@ function saveDetailCache(cacheKey: string, snapshot: BiliFolderSnapshot = {}) {
   })
 }
 
-const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, trackSearchTokens))
+/** 模组整理过的样子。编号前面的种类和手机上一样 */
+const shownTracks = useShownPlaylist(() => ({
+  source: 'bilibili', id: `${String(route.query.kind || 'favorite')}-${String(route.params.mediaId)}`, title: folderName.value,
+}), () => tracks.value)
+const filteredTracks = computed(() => filterAndRank(searchQuery.value, shownTracks.value, trackSearchTokens))
 
 // 大列表分块渲染（WebKitGTK 上千行一次性渲染会卡顿）
 const { visibleItems: visibleTracks, onScroll: onTrackListScroll, ensureIndex: ensureTrackIndex } =
@@ -102,7 +107,7 @@ const {
   toggleSelected,
   toggleSelectAllVisible,
   invertSelectionVisible,
-} = useTrackSelection(tracks, filteredTracks)
+} = useTrackSelection(shownTracks, filteredTracks)
 
 // 定位到当前播放
 const viewRef = ref<HTMLElement | null>(null)
@@ -382,13 +387,13 @@ onUnmounted(() => {
 })
 
 function playAll() {
-  if (tracks.value.length === 0) return
-  player.playAll(tracks.value)
+  if (shownTracks.value.length === 0) return
+  player.playAll(shownTracks.value)
 }
 
 function shufflePlay() {
-  if (tracks.value.length === 0) return
-  player.shufflePlay(tracks.value)
+  if (shownTracks.value.length === 0) return
+  player.shufflePlay(shownTracks.value)
 }
 
 const biliParts = useBiliVideoPartsStore()
@@ -399,7 +404,7 @@ function playTrack(track: TrackInfo) {
     return
   }
   // 搜索只用来定位歌曲：点击后仍按完整列表排队，从这首开始播放，不把队列缩成搜索结果
-  void biliParts.request(track, () => player.playAll(tracks.value, track.id))
+  void biliParts.request(track, () => player.playAll(shownTracks.value, track.id))
 }
 
 function playSelected() {
@@ -628,6 +633,7 @@ onMounted(() => {
         <TrackSelectionToolbar
           v-if="selectionMode"
           :selected-count="selectedTracks.length"
+          :tracks="selectedTracks"
           :visible-selected-count="visibleSelectedCount"
           :all-visible-selected="allVisibleSelected"
           @select-all="toggleSelectAllVisible"
@@ -696,11 +702,12 @@ onMounted(() => {
       @click="locateCurrentTrack"
     />
 
-    <ContextMenu
+    <ModContextMenu
       :open="trackMenu.show"
       :x="trackMenu.x"
       :y="trackMenu.y"
       :items="trackMenuItems"
+      :track="trackMenu.track"
       @update:open="trackMenu.show = $event"
       @click="handleTrackMenuClick"
     />

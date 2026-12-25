@@ -242,6 +242,11 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'now_playing', title: 'settings.audio_channels', desc: 'settings.audio_channels_desc' },
   { section: 'now_playing', title: 'settings.audio_sample_rate', desc: 'settings.audio_sample_rate_desc' },
   { section: 'now_playing', title: 'settings.audio_bit_depth', desc: 'settings.audio_bit_depth_desc' },
+  { section: 'mods', title: 'mods.install_file', desc: 'mods.install_file_desc', keywords: ['插件', '扩展', '脚本', '洛雪', 'mod', 'plugin', 'extension', 'zip', 'プラグイン'] },
+  { section: 'mods', title: 'mods.install_url', desc: 'mods.install_url_desc', keywords: ['插件', '扩展', '洛雪', '音源', 'mod', 'plugin', 'https'] },
+  { section: 'mods', title: 'mods.create_paste', desc: 'mods.install_text_desc', keywords: ['脚本', '代码', 'script', 'code', 'mod'] },
+  { section: 'mods', title: 'mods.disable_all', desc: 'mods.disable_all_desc', keywords: ['插件', '停用', '关闭', 'mod', 'plugin', 'disable'] },
+  { section: 'mods', title: 'mods.documentation', desc: 'mods.documentation_desc', keywords: ['开发', '文档', 'docs', 'API', 'mod'] },
   { section: 'shortcuts', title: 'shortcuts.global_enable', desc: 'shortcuts.global_enable_desc', keywords: ['hotkey', '热键', 'keyboard', '键盘'] },
   ...['toggle_play', 'previous', 'next', 'seek_back', 'seek_forward', 'volume_up', 'volume_down', 'mute', 'shuffle', 'repeat', 'like', 'desktop_lyrics', 'now_playing', 'search', 'show_window']
     .map(id => ({ section: 'shortcuts', title: `shortcuts.${id}`, keywords: ['shortcut', '快捷键'] })),

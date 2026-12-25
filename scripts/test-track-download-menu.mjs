@@ -53,7 +53,7 @@ await test('batch download snapshots songs and exits multi-select before enqueue
   const { downloadSelected } = evaluate(declarations(local, [
     'trackSelectionKey', 'selectedTracks', 'leaveSelectionMode', 'downloadSelected',
   ]), {
-    tracks, computed, selectionMode, selectedIds,
+    shownTracks: tracks, computed, selectionMode, selectedIds,
     cancelTrackDrag: () => { dragCancelled = true },
     downloadStore: { downloadTrack: track => {
       assert.equal(selectionMode.value, false, 'selection must exit before download is queued')

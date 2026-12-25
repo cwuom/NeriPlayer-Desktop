@@ -4,6 +4,7 @@
  */
 import type { TrackInfo } from '@/stores/player'
 import { isServerTrack } from '@/modules/server/serverSong'
+import { isModTrack, MOD_SOURCE } from '@/modules/mods/songRef'
 import { isShareableChannel, LtChannels, type ListenTogetherTrack } from './protocol'
 import { setLtQueueReference } from './queue'
 import { orderLtStreamUrlsForPreference } from './streamQuality'
@@ -105,7 +106,10 @@ export function trackInfoToLtTrack(
   let playlistContextId: string | undefined
   let mediaUri: string | undefined
 
-  if (isServerTrack(track) || payloadChannel === LtChannels.SUBSONIC) {
+  if (isModTrack(track)) {
+    channelId = LtChannels.MOD
+    audioId = track.id.slice(MOD_SOURCE.length + 1)
+  } else if (isServerTrack(track) || payloadChannel === LtChannels.SUBSONIC) {
     channelId = LtChannels.SUBSONIC
     audioId = payloadAudioId || track.id.replace(/^subsonic:/, '')
   } else if (track.id.startsWith('netease:') || payloadChannel === LtChannels.NETEASE) {
@@ -153,7 +157,8 @@ export function trackInfoToLtTrack(
     mediaUri = sanitizeOutboundMediaUri(payloadMediaUri)
   }
 
-  if (!mediaUri && payloadMediaUri && channelId !== LtChannels.SUBSONIC) {
+  const ownedElsewhere = channelId === LtChannels.SUBSONIC || channelId === LtChannels.MOD
+  if (!mediaUri && payloadMediaUri && !ownedElsewhere) {
     mediaUri = sanitizeOutboundMediaUri(payloadMediaUri)
   }
 
@@ -173,8 +178,8 @@ export function trackInfoToLtTrack(
     artist: track.artist,
     album: track.album || undefined,
     durationMs: track.durationMs,
-    // 服务器封面地址带着用户自己的服务器地址，不能发给别人
-    coverUrl: channelId === LtChannels.SUBSONIC ? undefined : track.coverUrl || undefined,
+    // 服务器封面地址带着用户自己的服务器地址，不能发给别人；模组的封面别人也打不开
+    coverUrl: ownedElsewhere ? undefined : track.coverUrl || undefined,
   }
   if (track.playlistKey) {
     try {

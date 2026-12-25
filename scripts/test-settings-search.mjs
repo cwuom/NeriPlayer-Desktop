@@ -57,7 +57,10 @@ const childFiles = {
   performance: ['graphics/GraphicsModeSetting', 'graphics/HighRefreshRateSetting'],
   audio: ['settings/neural/KaraokeSetting'],
   lyrics: ['settings/neural/WordAlignmentSetting'],
+  mods: ['mods/manage/ModList'],
 }
+// 模组页的一行是 ModCard，标题从属性传进去
+const childTitle = /(?:class="setting-title"[^>]*>\s*\{\{ |<ModCard [^>]*?:title=")t\('([\w.]+)'\)/g
 const rendered = new Set()
 panels.forEach((panel, i) => {
   const body = template.slice(panel.index, panels[i + 1]?.index ?? template.length)
@@ -66,7 +69,7 @@ panels.forEach((panel, i) => {
 for (const [section, files] of Object.entries(childFiles)) {
   for (const file of files) {
     const source = await read(`../src/components/${file}.vue`)
-    const titles = [...source.matchAll(/class="setting-title"[^>]*>\s*\{\{ t\('([\w.]+)'\) \}\}/g)].map(match => match[1])
+    const titles = [...source.matchAll(childTitle)].map(match => match[1])
     assert.ok(titles.length > 0, `${file} renders setting titles`)
     for (const title of titles) {
       rendered.add(`${section}:${title}`)

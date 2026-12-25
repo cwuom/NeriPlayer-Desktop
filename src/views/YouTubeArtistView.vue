@@ -11,6 +11,7 @@ import { useSettingsStore } from '@/stores/settings'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
+import { youtubeCollection } from '@/modules/mods/app/collections'
 import { collectionWebUrl } from '@/utils/collectionLinks'
 import { useArtistFavorite } from '@/modules/library/favoriteArtistState'
 import { parseYouTubeArtistDetail, parseYouTubeArtistItems, youtubeArtistItemTrack, type YouTubeArtistDetail, type YouTubeArtistItem, type YouTubeArtistSection } from '@/modules/library/youtubeArtistDetail'
@@ -217,6 +218,9 @@ function openCollectionMenu(event: MouseEvent, section: YouTubeArtistSection, it
   collectionMenuRef.value?.open(event, {
     route: target,
     webUrl: collectionWebUrl('youtube', item.kind === 'artist' ? 'artist' : item.kind === 'album' ? 'album' : 'playlist', item.browseId),
+    subject: item.kind === 'artist'
+      ? { platform: 'youtube', kind: 'artist', id: item.browseId, title: item.title, coverUrl: item.coverUrl }
+      : youtubeCollection(item.browseId, undefined, { title: item.title, coverUrl: item.coverUrl, creator: item.artist }),
   })
 }
 async function toggleFollow() { try { await toggle() } catch (cause) { toast.error(String(cause)) } }

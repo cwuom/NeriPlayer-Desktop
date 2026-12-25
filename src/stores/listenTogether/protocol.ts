@@ -12,11 +12,13 @@ export const LtChannels = {
   LOCAL: 'local',
   // 自建服务器：只有局域网房间会用到，云端房间不收
   SUBSONIC: 'subsonic',
+  // 模组音源的歌：别人没有装同一个模组就放不了，不进房间
+  MOD: 'mod',
 } as const
 
-/** 云端房间的其他成员放不了的来源：本地文件、自建服务器，以及 Android 没有的 QQ 音乐 */
+/** 云端房间的其他成员放不了的来源：本地文件、自建服务器、模组，以及 Android 没有的 QQ 音乐 */
 const UNSHAREABLE_CHANNELS: ReadonlySet<string> = new Set([
-  LtChannels.QQ_MUSIC, LtChannels.LOCAL, LtChannels.SUBSONIC,
+  LtChannels.QQ_MUSIC, LtChannels.LOCAL, LtChannels.SUBSONIC, LtChannels.MOD,
 ])
 
 export function isShareableChannel(channelId: string): boolean {

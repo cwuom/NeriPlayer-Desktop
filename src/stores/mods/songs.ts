@@ -1,5 +1,6 @@
 // 歌曲在应用与模组之间的格式。这是公开契约，和手机端一样：字段只增不改名。
 // 本地路径、服务器地址和带凭据的链接不会交给模组
+import { digest } from '@/modules/mods/digest'
 import { trackInfoToLtTrack } from '@/stores/listenTogether/mapper'
 import { LtChannels } from '@/stores/listenTogether/protocol'
 import { displayAlbum } from '@/modules/library/albumDisplay'
@@ -32,19 +33,6 @@ const MAX_REASON_CHARS = 200
 const MAX_DURATION_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_KNOWN = 5_000
 
-/** 只用来在这台设备上认出同一首歌，编号里看不出文件在哪里 */
-function digest(text: string): string {
-  const parts = [0x9e3779b9, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f]
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index)
-    for (let part = 0; part < parts.length; part++) {
-      parts[part] = Math.imul(parts[part] ^ code, 0x01000193 + part * 0x3d4d51c2 | 1)
-      parts[part] ^= parts[part] >>> 15
-    }
-  }
-  return parts.map(part => (part >>> 0).toString(16).padStart(8, '0')).join('')
-}
-
 const PLATFORM_SOURCES: Record<string, string> = {
   [LtChannels.NETEASE]: 'netease',
   [LtChannels.BILIBILI]: 'bilibili',
@@ -63,7 +51,8 @@ function identityOf(track: TrackInfo): Pick<ModSong, 'id' | 'source' | 'partId'>
 
 export const modSourceOf = (track: TrackInfo): string => identityOf(track).source
 
-const publicCover = (url: string): string | null =>
+/** 不带服务器地址和本地路径的封面，其他的是 null */
+export const publicCover = (url: string): string | null =>
   /^https?:\/\//.test(url) && !isServerCover(url) && !/^https?:\/\/asset\.localhost/.test(url) ? url.split('#')[0] : null
 
 export function describeSong(track: TrackInfo): ModSong {
@@ -182,6 +171,15 @@ function platformCover(value: unknown, platforms = Object.values(PLATFORMS)): st
 /** 给应用里已有的歌换封面，内置平台的图片和自己联网名单里的地址都可以 */
 export const usableCover = (mod: InstalledMod, url: unknown): string => platformCover(url) || modPicture(mod, url)
 
+/** 多个分集的视频，哪一集写在专辑里 */
+function biliPart(song: Fields): string {
+  const part = textOf(song.partId) ?? ''
+  return /^\d{1,18}$/.test(part) ? part : ''
+}
+
+const platformAlbum = (source: string, part: string, song: Fields): string =>
+  (source === 'bilibili' ? ['Bilibili', part].filter(Boolean).join('|') : albumTitleOf(song))
+
 /** 内置平台的歌只要编号就能重新得到，自己存过编号的模组下次启动还能用。其他来源认不出来 */
 function platformSong(mod: InstalledMod, song: Fields): TrackInfo | null {
   const source = textOf(song.source) ?? ''
@@ -189,12 +187,12 @@ function platformSong(mod: InstalledMod, song: Fields): TrackInfo | null {
   const id = textOf(song.id) ?? ''
   const title = clippedText(song.title, MAX_TEXT)
   if (!platform?.id.test(id) || !title.trim()) return null
-  const part = source === 'bilibili' && /^\d{1,18}$/.test(textOf(song.partId) ?? '') ? textOf(song.partId) : null
+  const part = source === 'bilibili' ? biliPart(song) : ''
   return {
-    id: `${source}:${id}${part ? `:${part}` : ''}`,
+    id: [source, id, part].filter(Boolean).join(':'),
     title,
     artist: artistTextOf(song),
-    album: source === 'bilibili' ? `Bilibili${part ? `|${part}` : ''}` : albumTitleOf(song),
+    album: platformAlbum(source, part, song),
     durationMs: durationOf(song),
     coverUrl: platformCover(song.coverUrl, [platform]) || modPicture(mod, song.coverUrl),
     audioUrl: '',

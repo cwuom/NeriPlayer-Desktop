@@ -19,11 +19,21 @@ extern "C" {
     static MPMediaItemPropertyArtwork: &'static NSString;
 }
 
-/// 当前曲目的序号。系统的 nowPlayingInfo 只能整份读出、改完再整份写回，
-/// 会话线程与封面线程都要拿着这把锁改，否则会互相覆盖
-static CURRENT_TRACK: Mutex<u64> = Mutex::new(0);
+/// 正在展示的曲目
+struct CurrentTrack {
+    number: u64,
+    /// 已经摆上去的封面是从哪里读的
+    shown_cover: Option<String>,
+}
 
-fn current_track() -> MutexGuard<'static, u64> {
+/// 系统的 nowPlayingInfo 只能整份读出、改完再整份写回，
+/// 会话线程与封面线程都要拿着这把锁改，否则会互相覆盖
+static CURRENT_TRACK: Mutex<CurrentTrack> = Mutex::new(CurrentTrack {
+    number: 0,
+    shown_cover: None,
+});
+
+fn current_track() -> MutexGuard<'static, CurrentTrack> {
     CURRENT_TRACK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -33,13 +43,24 @@ pub(super) fn update(write: impl FnOnce()) {
     autoreleasepool(|_| write());
 }
 
-/// 换歌：先写文字信息，封面读好后再补上；读取期间又换了歌就作废
+/// 换歌：先写文字信息，封面读好后再补上；读取期间又换了歌就作废。
+/// 只换了字、封面还是那一张时原样留着，不重新读取也不会闪一下
 pub(super) fn change_track(cover_url: Option<String>, write: impl FnOnce()) {
     let track = {
         let mut current = current_track();
-        *current += 1;
-        autoreleasepool(|_| write());
-        *current
+        let same_cover = cover_url.is_some() && current.shown_cover == cover_url;
+        let kept = autoreleasepool(|_| {
+            let kept = same_cover.then(published_artwork).flatten();
+            write();
+            // SAFETY: 持锁期间没有别的线程在改 nowPlayingInfo
+            kept.map(|artwork| unsafe { publish_artwork(&artwork) })
+        });
+        if kept.is_some() {
+            return;
+        }
+        current.number += 1;
+        current.shown_cover = None;
+        current.number
     };
     let Some(cover_url) = cover_url else { return };
     let spawned = std::thread::Builder::new()
@@ -52,7 +73,7 @@ pub(super) fn change_track(cover_url: Option<String>, write: impl FnOnce()) {
 
 fn load_artwork(cover_url: &str, track: u64) {
     // 连续切歌时排在后面才轮到的不必再去读
-    if *current_track() != track {
+    if current_track().number != track {
         return;
     }
     let image = NSURL::URLWithString(&NSString::from_str(cover_url))
@@ -61,10 +82,11 @@ fn load_artwork(cover_url: &str, track: u64) {
         log::warn!(target: LOG_TARGET, "the cover could not be read");
         return;
     };
-    let current = current_track();
-    if *current == track {
+    let mut current = current_track();
+    if current.number == track {
         // SAFETY: 持锁期间没有别的线程在改 nowPlayingInfo
         unsafe { publish_artwork(&artwork) };
+        current.shown_cover = Some(cover_url.to_string());
     }
 }
 
@@ -78,6 +100,15 @@ fn artwork_for(image: Retained<NSImage>) -> Option<Retained<AnyObject>> {
     unsafe {
         let artwork: Allocated<AnyObject> = msg_send![class!(MPMediaItemArtwork), alloc];
         msg_send![artwork, initWithBoundsSize: size, requestHandler: &*handler]
+    }
+}
+
+fn published_artwork() -> Option<Retained<AnyObject>> {
+    // SAFETY: 两个方法都没有参数，nowPlayingInfo 可空，取出的封面由 Retained 持有
+    unsafe {
+        let center: Retained<AnyObject> = msg_send![class!(MPNowPlayingInfoCenter), defaultCenter];
+        let published: Option<Retained<AnyObject>> = msg_send![&center, nowPlayingInfo];
+        msg_send![&*published?, objectForKey: MPMediaItemPropertyArtwork]
     }
 }
 

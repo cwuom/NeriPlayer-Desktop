@@ -4,6 +4,7 @@
  */
 import { invoke } from '@tauri-apps/api/core'
 import { persistUserData } from '@/modules/persistence/userData'
+import { originalOf } from '@/modules/mods/app/labels'
 import type { TrackInfo } from '@/types/track'
 import { createLogger } from '@/utils/logger'
 
@@ -16,10 +17,13 @@ function inferTrackSource(trackId: string, source?: string | null): string {
   if (trackId.startsWith('bilibili:')) return 'bilibili'
   if (trackId.startsWith('youtube:')) return 'youtube'
   if (trackId.startsWith('subsonic:')) return 'subsonic'
+  if (trackId.startsWith('mod:')) return 'mod'
   return 'local'
 }
 
-export function toBackendTrack(track: TrackInfo) {
+export function toBackendTrack(shown: TrackInfo) {
+  // 模组改过的歌名只用来显示
+  const track = originalOf(shown)
   return {
     id: track.id,
     title: track.title,

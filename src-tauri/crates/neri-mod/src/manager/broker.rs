@@ -95,6 +95,11 @@ struct PathInput {
 }
 
 #[derive(Deserialize)]
+struct PortInput {
+    port: u16,
+}
+
+#[derive(Deserialize)]
 struct WishInput {
     #[serde(default, alias = "key")]
     id: String,
@@ -117,6 +122,7 @@ fn own_permission(operation: &str) -> Option<Option<Permission>> {
         "ui.vibrate" => Some(Permission::Vibrate),
         "ui.progress" | "ui.progress.update" => Some(Permission::Dialog),
         "audio.set" => Some(Permission::AudioEffects),
+        "server.address" | "server.push" => Some(Permission::Server),
         "assets.text"
         | "assets.bytes"
         | "permissions.state"
@@ -397,6 +403,11 @@ impl Mods {
             "audio.state" => Ok(json(&json!({
                 "active": false, "reason": "unavailable", "cpu": 0, "reduction": 0, "nodes": [],
             }))),
+            // 电脑上不替模组开端口，没有人连着
+            "server.address" => Ok(json(&json!({
+                "port": read::<PortInput>(&input)?.port, "open": false, "local": null, "lan": null, "problem": "failed",
+            }))),
+            "server.push" => Ok(json(&0)),
             "ui.progress" => self.progress(installed, input, caller).await,
             "ui.progress.update" => self.update_progress(installed, input).await,
             "permissions.state" | "permissions.request" | "settings.request" => {

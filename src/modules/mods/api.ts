@@ -87,6 +87,11 @@ export const askModAgain = (modId: string, key: string) => run(invoke<void>('mod
 export const setLxMode = (mode: LxMode) => run(invoke<void>('mod_set_lx_mode', { mode }))
 export const setModQuality = (modId: string, download: boolean, level: string | null) =>
   run(invoke<void>('mod_set_quality', { modId, download, level }))
+/** 收藏（`likes`）和播放记录（`plays`）要不要告诉这个平台 */
+export const setModSynced = (modId: string, sync: string, on: boolean) => run(invoke<void>('mod_set_synced', { modId, sync, on }))
+/** 收藏同步到哪里了，内容只有界面看得懂 */
+export const readModLikes = (modId: string) => run(invoke<string | null>('mod_likes', { modId }))
+export const keepModLikes = (modId: string, book: string) => run(invoke<void>('mod_keep_likes', { modId, book }))
 export const chooseModHome = (modId: string | null) => run(invoke<void>('mod_choose_home', { modId }))
 export const modHaltsSeen = () => run(invoke<void>('mod_halts_seen'))
 

@@ -3,6 +3,7 @@ import i18n from '@/i18n'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useToastStore } from '@/stores/toast'
 import { isServerTrack } from '@/modules/server/serverSong'
+import { isModTrack } from '@/modules/mods/songRef'
 import type { TrackInfo } from '@/types/track'
 import type { PlaybackCommandSource } from './types'
 
@@ -11,6 +12,7 @@ let _remoteSyncGuardUntil = 0
 /** 只有本机能播的歌该给的提示；其它成员也能播的返回 null */
 function unsharedTrackNotice(track: TrackInfo): string | null {
   if (isServerTrack(track)) return 'server.listen_together_unsupported'
+  if (isModTrack(track)) return 'listen_together.mod_playback_blocked'
   return track.source === 'local' || track.id.startsWith('local:') ? 'listen_together.local_playback_blocked' : null
 }
 

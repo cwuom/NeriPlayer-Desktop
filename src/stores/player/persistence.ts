@@ -1,3 +1,4 @@
+import { originalOf, originalsOf } from '@/modules/mods/app/labels'
 import { useHistoryStore } from '@/stores/history'
 import { useSettingsStore } from '@/stores/settings'
 import {
@@ -66,9 +67,9 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
       positionMs: selectedTrackPosition(), repeat: repeatMode.value, shuffle: shuffleEnabled.value,
     }
     const persistedQueue = buildPersistedPlaybackQueue(
-      session.tracks,
+      originalsOf(session.tracks),
       session.index,
-      session.current,
+      session.current && originalOf(session.current),
       compact,
     )
     const state: PersistedPlayerState = {

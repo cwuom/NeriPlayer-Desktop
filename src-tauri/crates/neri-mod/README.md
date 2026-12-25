@@ -28,6 +28,22 @@ NeriPlayer 桌面端的模组系统。与 Android 端使用同一套接口和同
 | `HttpClients` | 带代理和 DNS 设置的 HTTP 客户端；连接前用 `refuse_local` 核对解析出来的地址 |
 | `run_sandbox` | 可执行文件带 `SANDBOX_ARGUMENT` 启动时，`main` 的第一件事就是调用它 |
 
+### 接口上和手机不一样的地方
+
+`manager/boot.rs` 的 `ABSENT` 列出电脑上没有的能力，`neri.has()` 照着它回答：震动、手势、`audio.effects` 的全部环节、`audio.listen`、`server` 和 `power.changed`。其余的差别：
+
+| 接口 | 电脑上 |
+| --- | --- |
+| `ui.share` | 放进剪贴板 |
+| `ui.show` | 封面、歌词和队列都是打开播放页 |
+| `network.changed` | 只分 `wifi` 和 `offline` |
+| `output.changed`、`notification.text` 的 `output` | 按输出设备的名字猜，猜不出来是 `other` |
+| `audio.analysis` | 没有高潮的位置，`climaxes` 总是空的 |
+| `server.push`、`server.address` | 不报错，回答没有人在听、端口没有开 |
+| 着色器的 `spectrum`、`waveform` | 按响度和节拍估算 |
+| `playback.resolve` 和音源给的 m3u8 地址 | 放不了，提示用户 |
+| `platform.create`、从普通的平台歌单里 `remove`、写 Bilibili 和 YouTube、`collections` 的 `artists` | 报错并写明原因 |
+
 ### 约束
 
 - 权限只在 `broker` 里判断。新增一个请求要写进 `broker/table.rs`，没写的一律当作不认识。
@@ -67,6 +83,22 @@ what differs on a computer is described in the [user guide](../../../docs/user-g
 | `Vault` | Stores account sessions. A session is only ever given to the mod that signed in |
 | `HttpClients` | HTTP clients with the proxy and DNS settings applied; resolved addresses are checked with `refuse_local` before connecting |
 | `run_sandbox` | Must be the first thing `main` calls when the executable is started with `SANDBOX_ARGUMENT` |
+
+### Where the interface differs from the phone
+
+`ABSENT` in `manager/boot.rs` lists the abilities a computer lacks, and `neri.has()` answers from it: vibration, gestures, every node of `audio.effects`, `audio.listen`, `server`, and `power.changed`. The other differences:
+
+| Interface | On a computer |
+| --- | --- |
+| `ui.share` | Goes to the clipboard |
+| `ui.show` | Cover, lyrics, and queue all open the player page |
+| `network.changed` | Only `wifi` and `offline` |
+| `output.changed`, and `output` in `notification.text` | Guessed from the name of the output device, `other` when unsure |
+| `audio.analysis` | No climax positions, `climaxes` is always empty |
+| `server.push`, `server.address` | Do not fail; they answer that nobody listens and no port is open |
+| `spectrum` and `waveform` in shaders | Estimated from loudness and beat |
+| m3u8 addresses from `playback.resolve` or a source | Cannot be played, and the user is told |
+| `platform.create`, `remove` on ordinary platform playlists, any write to Bilibili or YouTube, `artists` in `collections` | Fail with a message that says why |
 
 ### Constraints
 

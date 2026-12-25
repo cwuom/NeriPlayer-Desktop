@@ -5,7 +5,7 @@ import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useI18n } from 'vue-i18n'
 import { useIncrementalList } from '@/composables/useIncrementalList'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 import { resolveQueueEntryIndex } from '@/modules/playback/playbackQueue'
@@ -425,11 +425,12 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
       </div>
     </div>
 
-    <ContextMenu
+    <ModContextMenu
       v-model:open="queueContextMenuOpen"
       :x="queueContextMenuPosition.x"
       :y="queueContextMenuPosition.y"
       :items="queueContextMenuItems"
+      :track="queueContextMenuTrack"
       @click="handleQueueContextMenuClick"
       @close="closeQueueContextMenu"
     />

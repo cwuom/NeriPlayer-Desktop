@@ -2,13 +2,18 @@ import { computed, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { searchMatches } from '@/modules/search/textMatcher'
 import {
+  ARTIST_FAVORITE_SOURCES,
   filterFavoriteArtists,
   isArtistFavoriteSource,
   parseFavoritePlaylists,
+  type ArtistFavoriteShelf,
   type ArtistFavoriteSource,
   type FavoritePlaylist,
 } from '@/modules/library/favoriteArtists'
+import { modFavoriteTarget } from '@/modules/mods/source/favorites'
+import { sourceNameOf } from '@/modules/mods/source/offers'
 import { useAuthStore } from '@/stores/auth'
+import { useModsStore } from '@/stores/mods'
 import { useToastStore } from '@/stores/toast'
 import { createLogger } from '@/utils/logger'
 
@@ -40,12 +45,16 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
 
   // 收藏分类: 歌单 / 歌手 / 热点 (对齐 Android FavoritePlaylistList 的二级分类)
   const favoriteCategory = ref<FavoriteCategory>('playlists')
-  const favoriteArtistSource = ref<ArtistFavoriteSource>('neteaseArtist')
+  const favoriteArtistSource = ref<ArtistFavoriteShelf>('neteaseArtist')
   const importingArtists = ref(false)
   const favoriteRenderCount = ref(100)
   const playlistFavorites = computed(() =>
     favoritePlaylists.value.filter((fpl) => !isArtistFavoriteSource(fpl.source)),
   )
+  /** 收藏过模组音源的歌手才多出这一类，正看着它时不会忽然消失 */
+  const favoriteArtistSources = computed<ArtistFavoriteShelf[]>(() =>
+    (favoriteArtistSource.value === 'mod' || filterFavoriteArtists(favoritePlaylists.value, 'mod').length
+      ? [...ARTIST_FAVORITE_SOURCES, 'mod'] : [...ARTIST_FAVORITE_SOURCES]))
   const artistFavorites = computed(() =>
     filterFavoriteArtists(favoritePlaylists.value, favoriteArtistSource.value),
   )
@@ -66,6 +75,7 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
       case 'bilibili': return t('player.source_bilibili')
       case 'youtube': return t('player.source_youtube')
       case 'subsonic': return t('player.source_server')
+      case 'mod': return t('mods.source')
       case 'local': return t('player.source_local')
       default: return source || '—'
     }
@@ -84,7 +94,23 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
     }
   }
 
+  /** 模组没说有几首时只写来源 */
+  function favoriteMeta(favorite: FavoritePlaylist): string {
+    const label = modFavoriteLabel(favorite) ?? favoriteSourceLabel(favorite.source)
+    const counted = favorite.trackCount > 0 || !modFavoriteTarget(favorite)
+    return counted ? `${t('player.track_count', { count: favorite.trackCount })} · ${label}` : label
+  }
+
+  function modFavoriteLabel(favorite: FavoritePlaylist): string | null {
+    const target = modFavoriteTarget(favorite)
+    if (!target) return null
+    const mod = useModsStore().find(target.modId)
+    const name = mod ? sourceNameOf(mod) : t('mods.source')
+    return target.kind === 'album' ? `${name} · ${t('library.albums')}` : name
+  }
+
   function favoriteArtistPlatformLabel(source: string): string {
+    if (source.startsWith('mod')) return t('mods.source')
     return source === 'neteaseArtist' ? t('player.source_netease')
       : source === 'biliArtist' ? t('player.source_bilibili') : 'YouTube'
   }
@@ -108,6 +134,7 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
   async function importFollowedArtists() {
     if (importingArtists.value) return
     const source = favoriteArtistSource.value
+    if (source === 'mod') return
     const loggedIn = source === 'neteaseArtist' ? auth.netease.loggedIn : auth.youtube.loggedIn
     if (!loggedIn) {
       toast.show(t('library.artist_import_login'), 'info')
@@ -134,7 +161,9 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
     artistFavorites,
     filteredFavoritePlaylists,
     visibleFavoritePlaylists,
-    favoriteSourceLabel,
+    favoriteArtistSources,
+    favoriteMeta,
+    modFavoriteLabel,
     favoriteArtistPlatformLabel,
     loadFavorites,
     cancelPendingFavoritesLoad,

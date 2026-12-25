@@ -193,6 +193,7 @@ function tailLoopRuntime({ repeat = 'one' } = {}) {
     queue: ref([currentTrack.value, { id: 'netease:next' }]), queueIndex: ref(0), nextQueueOffset: ref(1),
     repeatMode: ref(repeat), shuffleEnabled: ref(false), sleepTimerMode: ref(null),
     persistLongFormProgress() {}, cancelSleepTimer() {},
+    reportCompleted() {},
     next: async () => { calls.push('next') }, pause: async () => { calls.push('pause') },
     seekTo: async () => { calls.push('seek') }, log: { warn: () => {} },
   }

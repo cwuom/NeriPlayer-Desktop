@@ -140,14 +140,12 @@ function normalizeTrack(value: unknown): TrackInfo {
   }
 }
 
+const ID_SOURCES = ['netease', 'qq', 'bilibili', 'youtube', 'subsonic', 'mod']
+
 function inferSource(track: TrackInfo): string {
   if (track.source) return track.source
-  if (track.id.startsWith('netease:')) return 'netease'
-  if (track.id.startsWith('qq:')) return 'qq'
-  if (track.id.startsWith('bilibili:')) return 'bilibili'
-  if (track.id.startsWith('youtube:')) return 'youtube'
-  if (track.id.startsWith('subsonic:')) return 'subsonic'
-  return 'local'
+  const [prefix] = track.id.split(':', 1)
+  return track.id.includes(':') && ID_SOURCES.includes(prefix) ? prefix : 'local'
 }
 
 function isLocalTrack(track: TrackInfo): boolean {

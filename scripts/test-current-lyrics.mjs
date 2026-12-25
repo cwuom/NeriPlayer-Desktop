@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 import { subtitle } from './bili-subtitle-test-loader.mjs'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 async function loadModule(path, dependencies) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
@@ -43,7 +44,8 @@ const vue = {
   ref: value => ({ value }),
   shallowRef: value => ({ value }),
   computed: getter => ({ get value() { return getter() } }),
-  watch: (source, callback) => {
+  watch: (watched, callback) => {
+    const source = typeof watched === 'function' ? watched : () => watched.value
     watchers.push({ source, callback, last: source() })
     return () => {}
   },
@@ -159,6 +161,7 @@ const { useCurrentLyricsStore } = await loadModule('../src/stores/currentLyrics.
     rememberLyricSource: (track, source) => { if (source) sources.set(track.id, source); else sources.delete(track.id) },
   },
   ...loadServerModules(),
+  ...loadSourceModules(['@/modules/lyrics/modLyrics', '@/modules/mods/songRef']),
   '@/modules/playback/playbackSource': { getPlaybackSourceKind: track => track.id.split(':')[0] },
   '@/modules/playback/playbackRequest': {
     playbackSessionTrackKey: (has, playlistKey, id) => (has && id ? playlistKey || id : 'empty'),

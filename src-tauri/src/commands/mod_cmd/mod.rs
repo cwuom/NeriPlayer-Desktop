@@ -3,6 +3,7 @@
 //! 和模组来回的内容一律是 JSON 文字，中间不拆开重写：对象里键的先后和很大的数字都不会变
 
 mod calls;
+mod lx;
 mod scripts;
 mod sign_in;
 
@@ -14,6 +15,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 pub use calls::*;
+pub use lx::*;
 pub use scripts::*;
 pub use sign_in::*;
 
@@ -122,6 +124,24 @@ pub fn mod_set_lx_mode(mode: LxMode) -> ModResult<()> {
 pub fn mod_set_quality(mod_id: String, download: bool, level: Option<String>) -> ModResult<()> {
     mods()?.set_quality(&mod_id, download, level);
     Ok(())
+}
+
+/// 收藏（`likes`）和播放记录（`plays`）要不要告诉这个平台
+#[tauri::command]
+pub fn mod_set_synced(mod_id: String, sync: String, on: bool) -> ModResult<()> {
+    mods()?.set_synced(&mod_id, &sync, on);
+    Ok(())
+}
+
+/// 收藏同步到哪里了，还没有同步过时是 null
+#[tauri::command]
+pub async fn mod_likes(mod_id: String) -> ModResult<Option<String>> {
+    mods()?.likes(&mod_id).await
+}
+
+#[tauri::command]
+pub async fn mod_keep_likes(mod_id: String, book: String) -> ModResult<()> {
+    mods()?.keep_likes(&mod_id, parsed(book)?).await
 }
 
 /// 首页交给哪个模组，空着是要回应用自己的首页

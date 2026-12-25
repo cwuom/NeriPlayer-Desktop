@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import * as pinia from 'pinia'
 import ts from 'typescript'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 import * as vue from 'vue'
 
 const source = await readFile(new URL('../src/components/NowPlaying.vue', import.meta.url), 'utf8')
@@ -97,6 +98,7 @@ function artistPage(track, options = {}) {
       '@/modules/playback/playbackSource': playbackIdentity,
       '@/utils/trackCover': covers,
       ...loadServerModules(),
+      ...loadSourceModules(['@/modules/mods/lx/platforms', '@/modules/mods/songRef']),
     }),
     player: { currentTrack: track },
     artistLinksLoading: { value: false },
@@ -458,6 +460,7 @@ async function lyricActions(fields, {
   const sync = loadModule(syncSource, {
     '@tauri-apps/api/core': { invoke }, '@/utils/logger': { createLogger: () => log },
     '@/modules/persistence/userData': userData,
+    ...loadSourceModules(['@/modules/mods/app/labels']),
   })
   const match = loadModule(matchSource, { '@tauri-apps/api/core': { invoke }, './lyricsFormat': format, './lyricSearchTitle': searchTitle })
   const settings = {

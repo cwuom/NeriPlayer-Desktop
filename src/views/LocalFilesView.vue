@@ -290,7 +290,7 @@ onMounted(() => {
       <p v-if="library.playlistIndexError" class="scan-message">{{ t('library.local_scan_index_failed') }}</p>
       <p class="scan-summary">{{ t('library.local_scan_summary', { visible: filteredTracks.length, total: tracks.length, existing: existingIds.size, duplicates: duplicateIds.size }) }}</p>
       <TrackSelectionToolbar
-        :selected-count="selectedItems.length" :visible-selected-count="visibleSelectedCount"
+        :selected-count="selectedItems.length" :tracks="selectedItems" :visible-selected-count="visibleSelectedCount"
         :all-visible-selected="allVisibleSelected" :show-download="false"
         @select-all="toggleSelectAllVisible" @invert-selection="invertSelectionVisible" @exit="leaveSelectionMode"
         @play="playSelected" @queue="queueSelected" @playlist="importSelected"

@@ -29,6 +29,8 @@ pub(crate) enum ModFile {
     Settings,
     /// 模组用 `neri.storage` 存下的内容
     Data,
+    /// 应用的收藏和平台账号已经对上了哪些
+    Likes,
 }
 
 impl ModFile {
@@ -36,6 +38,7 @@ impl ModFile {
         match self {
             Self::Settings => "settings.json",
             Self::Data => "data.json",
+            Self::Likes => "likes.json",
         }
     }
 }
@@ -184,6 +187,15 @@ impl ModStore {
     /// 没有这个文件或者内容坏了时是默认值
     pub(crate) fn read_data<T: DeserializeOwned + Default>(&self, id: &str, file: ModFile) -> T {
         read_json(&self.folder(id).join(file.name()))
+    }
+
+    /// 没有这个文件时是 `None`，读不出来是失败：两种情况不能混在一起
+    pub(crate) fn read_text(&self, id: &str, file: ModFile) -> Result<Option<String>, CallError> {
+        match std::fs::read_to_string(self.folder(id).join(file.name())) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(crate) fn write_data(

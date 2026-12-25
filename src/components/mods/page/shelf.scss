@@ -1,0 +1,15 @@
+// 横着滚的一排。左右伸到页面边上，滚的时候不会在内容中间断开
+@mixin row {
+  display: grid;
+  grid-auto-flow: column;
+  margin-inline: calc(-1 * var(--page-inset, 0px));
+  padding-inline: var(--page-inset, 0px);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--page-inset, 0px);
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar { display: none; }
+  > * { scroll-snap-align: start; }
+}

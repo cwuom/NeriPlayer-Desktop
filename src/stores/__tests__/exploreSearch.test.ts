@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   EXPLORE_KINDS, exploreKindsFor, useExploreSearchStore, nextPageStep, type ExploreItem, type ExploreSong,
 } from '@/stores/exploreSearch'
+import { modOf } from '@/modules/mods/__tests__/fixtures'
+import { setHookSubscribers } from '@/modules/mods/hooks'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args?: Record<string, unknown>) => mocks.router!.invoke(command, args),
 }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 vi.mock('@/utils/logger', () => ({
   createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }),
 }))
@@ -422,5 +425,26 @@ describe('exploreSearch store', () => {
       expect(store.isLoadingMore).toBe(false)
       expect(store.error).toBeNull()
     })
+  })
+})
+
+describe('searching with a mod', () => {
+  it('searches for the words the mod wrote and shows the songs in its order', async () => {
+    setActivePinia(createPinia())
+    const invoke = createInvokeRouter()
+    mocks.router = invoke
+    setHookSubscribers(() => [modOf({ allowed: ['search.modify'], contributions: { hooks: ['search.query', 'search.results'] } as never })])
+    invoke.on('explore_search', () => page([song('netease:1'), song('netease:2')], false))
+    invoke.on('mod_call', (args) => {
+      if (args?.method === 'search.query') return JSON.stringify({ query: '改过的词' })
+      const { query, items } = JSON.parse(args?.input as string) as { query: string, items: unknown[] }
+      expect(query).toBe('原来的词')
+      return JSON.stringify({ items: items.reverse() })
+    })
+    const store = useExploreSearchStore()
+    await store.search('netease', 'songs', '原来的词')
+    setHookSubscribers(() => [])
+    expect(invoke.callsOf('explore_search')[0].args).toMatchObject({ query: '改过的词' })
+    expect(ids(store.items)).toEqual(['netease:2', 'netease:1'])
   })
 })

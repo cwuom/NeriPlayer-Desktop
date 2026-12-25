@@ -1,3 +1,4 @@
+import type { PlaybackLimit } from './playbackFailure'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { PlaybackAudioSource } from './playbackSource'
@@ -8,9 +9,13 @@ export interface AudioInfo {
   codec?: string    // e.g. "MP3", "FLAC", "AAC", "Opus"
   format?: string   // 原始格式标识
   source?: PlaybackAudioSource
+  /** 模组的名字。内置平台的歌也可能由模组换了音源 */
+  sourceName?: string
   qualityKey?: string
   qualityLabel?: string
-  qualityOptions?: Array<{ key: string; label: string }>
+  qualityOptions?: Array<{ key: string; label: string; detail?: string }>
+  /** 只能试听，或者被限制的原因 */
+  limit?: PlaybackLimit
   mimeType?: string
   sampleRateHz?: number
   bitDepth?: number

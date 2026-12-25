@@ -16,6 +16,7 @@ vi.mock('@/i18n', async () => ({ default: { global: { locale: (await import('vue
 vi.mock('@/stores/mods/screen', () => ({ installModScreen: () => () => { mocks.stopped.push('screen') } }))
 vi.mock('@/stores/mods/look', () => ({ installModLook: () => () => {} }))
 vi.mock('@/stores/mods/music', () => ({ installModMusic: () => () => {} }))
+vi.mock('@/stores/mods/accountSync', () => ({ installModAccountSync: () => () => {} }))
 vi.mock('@/stores/mods/app', () => ({ installModApp: () => () => {} }))
 
 const { installMods } = await import('@/integrations/mods')

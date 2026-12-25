@@ -1,3 +1,5 @@
+import { lxSongRefOf } from '@/modules/mods/lx/platforms'
+import { modSongRefOf } from '@/modules/mods/songRef'
 import { invoke } from '@tauri-apps/api/core'
 import type { TrackInfo } from '@/types/track'
 import { isBiliVideoSkipTrack, resolveBiliVideoSkipBvid } from '@/modules/playback/biliVideoSkip'
@@ -6,7 +8,7 @@ import { toHttpsImageUrl } from '@/utils/trackCover'
 
 interface ArtistSearchRoute {
   name: 'explore'
-  query: { q: string; platform: 'netease' | 'server'; kind: 'artists' }
+  query: { q: string; platform: 'netease' | 'server' | `mod:${string}`; kind: 'artists' }
 }
 
 function payloadText(payload: Record<string, unknown> | undefined, ...keys: string[]): string {
@@ -17,6 +19,14 @@ function payloadText(payload: Record<string, unknown> | undefined, ...keys: stri
   return ''
 }
 
+/** 到这首歌自己的音源里找。洛雪的歌要到它所在的平台上找 */
+function modArtistRoute(track: TrackInfo, artist: string): ArtistSearchRoute | null {
+  const ref = modSongRefOf(track)
+  if (!ref) return null
+  const lx = lxSongRefOf(track)
+  return { name: 'explore', query: { q: artist, platform: `mod:${ref.modId}${lx ? `/${lx.platform}` : ''}`, kind: 'artists' } }
+}
+
 export function artistSearchRoute(track: TrackInfo, sourceArtist?: string): ArtistSearchRoute | null {
   const source = getPlaybackSourceKind(track)
   if (!source) return null
@@ -24,6 +34,7 @@ export function artistSearchRoute(track: TrackInfo, sourceArtist?: string): Arti
   if (!artist) return null
   // 服务器歌曲只带歌手名，不带歌手 ID，按名字到服务器上找
   if (source === 'subsonic') return { name: 'explore', query: { q: artist, platform: 'server', kind: 'artists' } }
+  if (source === 'mod') return modArtistRoute(track, artist)
   const customArtist = payloadText(track.syncPayload, 'customArtist', 'custom_artist')
   const originalArtist = payloadText(track.syncPayload, 'originalArtist', 'original_artist', 'artist')
   const customArtistChanged = customArtist === artist && customArtist !== originalArtist

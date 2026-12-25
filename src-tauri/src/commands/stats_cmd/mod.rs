@@ -5,8 +5,10 @@ use parking_lot::Mutex;
 use tauri::{AppHandle, State};
 
 use crate::state::{AppState, TrackSource};
-use neri_common::error::AppResult;
-use neri_library::stats::{self, PlaybackSession, PlaybackStatsSummary, StatsPeriod};
+use neri_common::error::{AppError, AppResult};
+use neri_library::stats::{
+    self, PlaybackHistory, PlaybackSession, PlaybackStatsSummary, StatsPeriod,
+};
 use neri_library::sync::manager;
 
 pub mod moods;
@@ -230,6 +232,22 @@ pub async fn get_track_playback_stat(
 ) -> AppResult<Option<neri_model::sync::models::SyncTrackStat>> {
     let identity_key = manager::playback_stats_identity_key_pub(&track);
     Ok(state.stats.lock().track_total(&identity_key).cloned())
+}
+
+/// 模组读收听记录用：头尾两天都算在内，写成 `2026-12-23`，空着表示不限
+#[tauri::command]
+pub async fn query_playback_history(
+    from_day: Option<String>,
+    to_day: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<PlaybackHistory> {
+    let (from, to) = (parse_day(from_day)?, parse_day(to_day)?);
+    Ok(state.stats.lock().history(from, to))
+}
+
+fn parse_day(text: Option<String>) -> AppResult<Option<chrono::NaiveDate>> {
+    let day = text.map(|text| text.parse()).transpose();
+    day.map_err(|error| AppError::Other(format!("invalid day: {error}")))
 }
 
 #[tauri::command]

@@ -220,3 +220,13 @@ async fn abilities_a_computer_lacks_are_reported_as_missing() {
     let said = world.run(&[], code).await;
     assert_eq!(said, "=[false,false,false,true,true]");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_listens_to_a_port_the_computer_never_opens() {
+    let world = World::new();
+    let code = "neri.server.listen({ port: 8790, routes: { 'GET /': () => ({ text: 'hi' }) } }); \
+                const { open, local } = await neri.server.address(); \
+                return [open, local, await neri.server.push('player', { playing: true }), neri.has('server')]";
+    let said = world.run(&["server"], code).await;
+    assert_eq!(said, "=[false,null,0,false]");
+}

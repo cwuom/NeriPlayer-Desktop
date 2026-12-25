@@ -5,11 +5,14 @@ import { listen } from '@tauri-apps/api/event'
 import { usePlayerStore, type TrackInfo } from './player'
 import { useSettingsStore } from './settings'
 import { useToastStore } from './toast'
+import { downloadTags, mayDownload, reportDownloaded } from './mods/app/gates'
 import i18n from '@/i18n'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { getDownloadCoverUrl } from '@/utils/trackCover'
+import { modFailureText, PlaybackFailure } from '@/modules/playback/playbackFailure'
 import { resolveDownloadSource } from '@/modules/playback/playbackSource'
+import { originalOf } from '@/modules/mods/app/labels'
 import { DownloadQueue } from '@/modules/download/downloadQueue'
 import { consumeResolvingCancellation } from '@/modules/download/downloadCancellation'
 
@@ -207,8 +210,10 @@ export const useDownloadStore = defineStore('download', () => {
           clearTerminalCleanup(trackId)
           downloading.value.delete(trackId)
           downloading.value = new Map(downloading.value)
+          const finished = requestedTracks.get(trackId)
           requestedTracks.delete(trackId)
           speedSamples.delete(trackId)
+          if (finished) reportDownloaded(finished)
           finishAttempt(trackId, 'completed')
           void loadDownloads({ silent: true })
         } else if (status === 'error') {
@@ -525,6 +530,8 @@ export const useDownloadStore = defineStore('download', () => {
           ? 'youtube'
         : track.id.startsWith('subsonic:')
           ? 'subsonic'
+        : track.id.startsWith('mod:')
+          ? 'mod'
           : 'local'
 
     if (source === 'local') {
@@ -554,6 +561,13 @@ export const useDownloadStore = defineStore('download', () => {
     queue.enqueue(attempt.queueId, () => { void startDownload(track, source, attempt) })
   }
 
+  /** 还没交给后端就不下了 */
+  function dropAttempt(trackId: string, requestToken: string, attempt: DownloadAttempt) {
+    if (resolvingRequestTokens.get(trackId) === requestToken) resolvingRequestTokens.delete(trackId)
+    if (attempts.get(trackId) === attempt) setTaskTerminalStatus(trackId, 'cancelled')
+    finishAttempt(trackId, 'cancelled', attempt)
+  }
+
   async function startDownload(track: TrackInfo, source: string, attempt: DownloadAttempt) {
     launching.add(attempt)
     const requestToken = `${track.id}:${++resolvingTokenSequence}`
@@ -571,12 +585,9 @@ export const useDownloadStore = defineStore('download', () => {
 
     try {
       await initEvents()
-      if (consumeResolvingCancellation(resolvingCancelled, requestToken)) {
-        if (resolvingRequestTokens.get(track.id) === requestToken) resolvingRequestTokens.delete(track.id)
-        if (attempts.get(track.id) === attempt) setTaskTerminalStatus(track.id, 'cancelled')
-        finishAttempt(track.id, 'cancelled', attempt)
-        return
-      }
+      // 模组可以不让下载，提示已经说了是谁，这里和用户自己取消一样收尾
+      const allowed = await mayDownload(track)
+      if (consumeResolvingCancellation(resolvingCancelled, requestToken) || !allowed) return dropAttempt(track.id, requestToken, attempt)
       const follow = settings.downloadFollowPlaybackQuality
       const youtubeQuality = follow ? settings.youtubeQuality : settings.downloadYoutubeQuality
       const resolved = await resolveDownloadSource(track, {
@@ -585,17 +596,13 @@ export const useDownloadStore = defineStore('download', () => {
         biliQuality: follow ? settings.biliQuality : settings.downloadBiliQuality,
         youtubeQuality,
         youtubePlaybackSource: settings.youtubePlaybackSource,
+        // 模组里可以给下载单独选一档
+        ...(source === 'mod' && !follow ? { downloading: true } : {}),
       }, () => !resolvingCancelled.has(requestToken))
+      const tags = await downloadTags(originalOf(track))
 
       // 解析期间被取消则不再启动后端下载（DL-7）
-      if (consumeResolvingCancellation(resolvingCancelled, requestToken)) {
-        if (resolvingRequestTokens.get(track.id) === requestToken) {
-          resolvingRequestTokens.delete(track.id)
-        }
-        if (attempts.get(track.id) === attempt) setTaskTerminalStatus(track.id, 'cancelled')
-        finishAttempt(track.id, 'cancelled', attempt)
-        return
-      }
+      if (consumeResolvingCancellation(resolvingCancelled, requestToken)) return dropAttempt(track.id, requestToken, attempt)
 
       // 确定来源
       attempt.backendSubmitted = true
@@ -607,8 +614,8 @@ export const useDownloadStore = defineStore('download', () => {
         youtubeVideoId: source === 'youtube' ? track.id.slice('youtube:'.length) : null,
         youtubeQuality: source === 'youtube' ? youtubeQuality : null,
         trackId: track.id,
-        title: track.title,
-        artist: track.artist,
+        title: tags.title,
+        artist: tags.artist,
         album: source === 'bilibili' && resolved.biliVideoSkipTarget
           ? `Bilibili|${resolved.biliVideoSkipTarget.cid}|${resolved.biliVideoSkipTarget.bvid}`
           : track.album || '',
@@ -649,7 +656,8 @@ export const useDownloadStore = defineStore('download', () => {
       }
       resolvingCancelled.delete(requestToken)
       const errorMessage = typeof e === 'object' && e !== null && 'message' in e ? e.message : undefined
-      const msg = typeof e === 'string' ? e : (typeof errorMessage === 'string' && errorMessage) || String(e)
+      const told = e instanceof PlaybackFailure ? modFailureText(e.reason, e.message, (key, params) => i18n.global.t(key, params ?? [])) : null
+      const msg = told ?? (typeof e === 'string' ? e : (typeof errorMessage === 'string' && errorMessage) || String(e))
       const lowerMsg = msg.toLowerCase()
       if (attempts.get(track.id) !== attempt) {
         finishAttempt(track.id, 'cancelled', attempt)

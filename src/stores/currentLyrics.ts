@@ -34,6 +34,8 @@ import { kugouSecondaryLyricNeeds, mergeKugouSecondaryLyrics, supplementKugouLyr
 import { getPlaybackSourceKind } from '@/modules/playback/playbackSource'
 import { playbackSessionTrackKey } from '@/modules/playback/playbackRequest'
 import { SERVER_SOURCE, isServerTrack } from '@/modules/server/serverSong'
+import { modLyrics } from '@/modules/lyrics/modLyrics'
+import { MOD_SOURCE } from '@/modules/mods/songRef'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
@@ -54,6 +56,8 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   const autoMatched = ref(false)
   /** 按歌声算出的逐字时间，叠在 source 这份歌词上；歌词一换就不再适用，也不写进歌词缓存 */
   const wordTimed = shallowRef<{ source: LyricLine[], lines: LyricLine[] } | null>(null)
+  /** 模组改过的歌词，叠在 source 这份上，同样不写进缓存 */
+  const modded = shallowRef<{ source: LyricLine[], lines: LyricLine[] } | null>(null)
   let consumers = 0
   const inUse = ref(false)
   let request = 0
@@ -103,10 +107,10 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     }
   }
 
-  /** 字幕和服务器自带的歌词原样显示，不拿在线匹配的结果改写（对齐 Android） */
+  /** 字幕、服务器和模组自带的歌词原样显示，不拿在线匹配的结果改写（对齐 Android） */
   function keepsOwnLyrics(track: TrackInfo): boolean {
     const source = lyricSourceOf(track)
-    return source === 'bilibili_cc' || source === SERVER_SOURCE
+    return source === 'bilibili_cc' || source === SERVER_SOURCE || source === MOD_SOURCE
   }
 
   /** 缺逐字时间轴时后台换上 AMLL TTML / 酷狗的逐字版本；期间歌词被编辑或换歌就作废 */
@@ -345,9 +349,21 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     autoMatched.value = false
   }
 
+  watch(lines, async (source) => {
+    const track = player.currentTrack
+    const mods = modLyrics()
+    if (!track || !source.length || !mods?.changes()) return
+    const changed = await mods.change(track, source).catch(error => {
+      log.warn('lyrics not changed by mods:', summarizeLogError(error))
+      return null
+    })
+    if (changed && lines.value === source) modded.value = { source, lines: changed }
+  })
+
   /** 去掉制作信息的歌词。补上时长这类曲目变化不影响内容时，沿用同一个数组 */
   const sourceLines = computed<LyricLine[]>((previous) => {
-    const next = subtitle.value ? lines.value : filterLyricCreditMetadataLines(lines.value, player.currentTrack)
+    const shown = modded.value?.source === lines.value ? modded.value.lines : lines.value
+    const next = subtitle.value ? shown : filterLyricCreditMetadataLines(shown, player.currentTrack)
     const same = previous?.length === next.length && next.every((line, index) => line === previous[index])
     return same ? previous : next
   })

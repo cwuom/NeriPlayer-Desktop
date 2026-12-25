@@ -1,0 +1,25 @@
+// 滚过去以后停在顶栏下面的一条。滚动以后才画玻璃底，和顶栏连成一片
+@mixin bar {
+  position: sticky;
+  top: var(--page-sticky-top, 0px);
+  // 压过顶栏往下渐隐的那一段，不然上半截会被它盖住
+  z-index: 12;
+  margin-inline: calc(-1 * var(--page-inset, 0px));
+  padding: 6px var(--page-inset, 0px);
+  background: var(--page-sticky-ground, transparent);
+
+  &::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: -1;
+    background: var(--topbar-tint);
+    -webkit-backdrop-filter: blur(var(--topbar-blur)) saturate(1.4);
+    backdrop-filter: blur(var(--topbar-blur)) saturate(1.4);
+    opacity: 0;
+    transition: opacity 220ms var(--ease-standard);
+  }
+}

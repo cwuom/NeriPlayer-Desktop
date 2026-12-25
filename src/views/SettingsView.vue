@@ -40,6 +40,10 @@ import HomeLayoutSetting from '@/components/settings/appearance/HomeLayoutSettin
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
 import PlayHistorySyncSettings from '@/components/settings/accounts/PlayHistorySyncSettings.vue'
 import ServerAccountSettings from '@/components/settings/accounts/ServerAccountSettings.vue'
+import ModAccountRows from '@/components/mods/login/ModAccountRows.vue'
+import ModHomeOwner from '@/components/mods/manage/ModHomeOwner.vue'
+import ModQualityRows from '@/components/mods/manage/ModQualityRows.vue'
+import ModSettingsSection from '@/components/mods/manage/ModSettingsSection.vue'
 import YouTubeContentSettings from '@/components/settings/content/YouTubeContentSettings.vue'
 import FontFamilyControl from '@/components/settings/FontFamilyControl.vue'
 import AudioEffectsSettings from '@/components/settings/AudioEffectsSettings.vue'
@@ -323,8 +327,10 @@ for (const dialog of [
 
           <!-- 首页与内容 -->
           <div v-if="activeSettingsSection === 'home'" class="settings-section-panel" data-section="home">
-            <div class="section-label">{{ t('settings.group_home') }}</div>
-            <HomeLayoutSetting />
+            <ModHomeOwner with-settings>
+              <div class="section-label">{{ t('settings.group_home') }}</div>
+              <HomeLayoutSetting />
+            </ModHomeOwner>
             <LibraryTabOrderSetting />
 
             <div class="section-label">{{ t('settings.group_content') }}</div>
@@ -359,6 +365,11 @@ for (const dialog of [
           <!-- 快捷键 -->
           <div v-if="activeSettingsSection === 'shortcuts'" class="settings-section-panel" data-section="shortcuts">
             <ShortcutSettings />
+          </div>
+
+          <!-- 模组 -->
+          <div v-if="activeSettingsSection === 'mods'" class="settings-section-panel" data-section="mods">
+            <ModSettingsSection />
           </div>
 
           <!-- 外观 -->
@@ -833,6 +844,7 @@ for (const dialog of [
                 </div>
               </div>
             </div>
+            <ModQualityRows />
 
             <div class="section-label">{{ t('settings.group_playback_source') }}</div>
             <div class="setting-card setting-card--select">
@@ -1014,6 +1026,7 @@ for (const dialog of [
               >{{ t('settings.cookie_login') }}</button>
             </div>
             <ServerAccountSettings />
+            <ModAccountRows />
             <PlayHistorySyncSettings />
           </div>
 
@@ -1366,6 +1379,7 @@ for (const dialog of [
                 <div class="setting-info"><div class="setting-title">{{ t('settings.bili_quality') }}</div></div>
                 <CustomSelect v-model="downloadBiliQuality" :options="biliQualityOptions" :label="t('settings.bili_quality')" />
               </div>
+              <ModQualityRows download />
             </SettingReveal>
             <div class="setting-card" style="cursor: pointer" @click="openDownloadTemplateDialog">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">text_fields</span></div>

@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import CollectionContextMenu from '@/components/CollectionContextMenu.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
+import { localPlaylist } from '@/modules/mods/app/collections'
 import { useLocalPlaylistsStore } from '@/stores/localPlaylists'
 
 const props = defineProps<{ collapsed: boolean; folded: boolean }>()
@@ -26,7 +27,7 @@ const playlists = computed(() => {
     const target = { name: 'local-playlist', params: { id: playlist.id } }
     return {
       id: playlist.id, name: localPlaylistDisplayName(playlist, labels), coverUrl: playlist.cover_url ?? '',
-      target, path: router.resolve(target).path,
+      target, path: router.resolve(target).path, playlist,
     }
   })
 })
@@ -54,7 +55,7 @@ onMounted(() => void local.start())
             :title="item.name"
             :aria-current="item.id === currentId ? 'page' : undefined"
             @click.prevent="router.push(item.target)"
-            @contextmenu="menuRef?.open($event, { route: item.target })"
+            @contextmenu="menuRef?.open($event, { route: item.target, subject: localPlaylist(item.playlist, item.name) })"
           >
             <span class="playlist-cover">
               <span class="material-symbols-rounded" aria-hidden="true">queue_music</span>

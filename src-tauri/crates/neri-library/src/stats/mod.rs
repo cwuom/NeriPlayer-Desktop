@@ -17,8 +17,10 @@ use crate::sync::models::{
     SyncData, SyncPlaybackCounterShard, SyncPlaybackStatBucket, SyncTrackStat,
 };
 
+mod history;
 mod hours;
 mod storage;
+pub use history::{HistoryRow, PlaybackHistory};
 pub(crate) use storage::{import_legacy_json, LEGACY_IMPORT_KEY};
 
 /// 一次收听增量上报，由前端 PlaybackStatsTracker 产出
@@ -544,22 +546,22 @@ impl StatsStore {
             total_listen_ms: items.iter().map(|stat| stat.total_listen_ms).sum(),
             track_count: items.len(),
             items,
-            hour_listen_ms: self.hour_listen_ms(period_start_at(period, now_ms)),
+            hour_listen_ms: {
+                let start = period_start_at(period, now_ms).unwrap_or(i64::MIN);
+                self.hours_where(|hour_start_at| hour_start_at >= start)
+            },
         }
     }
 
     /// 按本地小时汇总小时数据；小时起点是绝对时刻，跨时区同步来的记录也能按区间筛选
-    fn hour_listen_ms(&self, start: Option<i64>) -> Vec<i64> {
+    fn hours_where(&self, wanted: impl Fn(i64) -> bool) -> Vec<i64> {
         let mut hours = vec![0_i64; 24];
         for bucket in &self.buckets {
             for hour in &bucket.hourly_totals {
                 let Ok(slot) = usize::try_from(hour.local_hour) else {
                     continue;
                 };
-                if slot < hours.len()
-                    && hour.total_listen_ms > 0
-                    && start.is_none_or(|start| hour.hour_start_at >= start)
-                {
+                if slot < hours.len() && hour.total_listen_ms > 0 && wanted(hour.hour_start_at) {
                     hours[slot] = hours[slot].saturating_add(hour.total_listen_ms);
                 }
             }

@@ -37,7 +37,7 @@ export const useRoamingStore = defineStore('roaming', () => {
   let pendingRestore: RoamingSession | null = preloadedUserData()?.trayRestore?.snapshot.playback.roaming ?? null
   const restoredQueueEpoch = player.queueEpoch
 
-  const port: RoamingPlayerPort = {
+  const port = {
     queueIds: () => player.queue.map(track => track.id),
     queueEpoch: () => player.queueEpoch,
     currentId: () => player.currentTrack?.id ?? null,
@@ -46,10 +46,10 @@ export const useRoamingStore = defineStore('roaming', () => {
       return current < 0 ? null : player.queueDisplayIndices.length - 1 - current
     },
     accountKey: () => auth.netease.loggedIn ? String(accountRevision.value) : null,
-    play: songs => player.playAll(songs),
-    append: (songs, stillWanted) => songs.forEach(song => player.addToQueueEnd(song, stillWanted)),
+    play: (songs: TrackInfo[]) => player.playAll(songs),
+    append: (songs: TrackInfo[], stillWanted: () => boolean) => songs.forEach(song => player.addToQueueEnd(song, stillWanted)),
     turnOffHeartbeat: () => { if (player.heartbeatEnabled) player.setHeartbeatEnabled(false, { restoreQueue: false }) },
-  }
+  } satisfies RoamingPlayerPort
 
   function failureText(failure: RoamingFailure, error: unknown): string {
     if (failure === 'empty') return t('roaming.failed_empty')

@@ -5,8 +5,8 @@ const STORAGE_KEY = 'neri:lyrics:auto-match-confirmed'
 const MAX_CONFIRMED = 500
 // 本次运行里已确认或关掉的曲目。放在模块里：正在播放页收起时整个组件会卸载
 const handledThisRun = reactive(new Set<string>())
-// 音频旁的歌词文件、YouTube 视频自带的歌词、服务器自己的歌词、字幕、用户编辑都不是按歌名猜的
-const NON_GUESSED_SOURCES = new Set(['local', 'localedit', 'youtube', 'bilibilicc', 'subsonic'])
+// 音频旁的歌词文件、YouTube 视频自带的歌词、服务器和模组自己的歌词、字幕、用户编辑都不是按歌名猜的
+const NON_GUESSED_SOURCES = new Set(['local', 'localedit', 'youtube', 'bilibilicc', 'subsonic', 'mod'])
 // 自动取词实际搜到歌词所用的歌名（只记从标题里提取出来的那种）；正在播放与预取共用
 const MAX_SEARCH_TITLES = 200
 const searchTitles = new Map<string, string>()

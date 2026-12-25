@@ -10,6 +10,7 @@ import { FAVORITES_PLAYLIST_NAMES, isFavoritesPlaylist } from '@/modules/library
 import { resolveBiliPartCid, resolveBiliVideoReference } from '@/modules/playback/biliVideoParts'
 import { isBiliVideoSkipTrack } from '@/modules/playback/biliVideoSkip'
 import { useBiliVideoPartsStore, type BiliCollectionIdentity } from '@/stores/biliVideoParts'
+import { originalOf } from '@/modules/mods/app/labels'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 
@@ -45,10 +46,12 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     if (trackId.startsWith('bilibili:')) return 'bilibili'
     if (trackId.startsWith('youtube:')) return 'youtube'
     if (trackId.startsWith('subsonic:')) return 'subsonic'
+    if (trackId.startsWith('mod:')) return 'mod'
     return 'local'
   }
 
-  function toBackendTrack(track: TrackInfo) {
+  function toBackendTrack(shown: TrackInfo) {
+    const track = originalOf(shown)
     return {
       id: track.id,
       title: track.title,
@@ -257,11 +260,13 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
 
   return {
     likedPlaylistId,
+    likedTracks,
     isLoading,
     isReady,
     loadLikedPlaylist,
     isTrackLiked,
     requestToggleTrack,
+    toggleTrack,
     start,
     stop,
   }

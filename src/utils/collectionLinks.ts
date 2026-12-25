@@ -1,10 +1,23 @@
 // 歌单、专辑、歌手在各平台网页上的地址，供「复制链接」「在浏览器中打开」使用
 import type { RouteLocationRaw } from 'vue-router'
 
+/** 交给模组看的歌单、专辑或歌手，`platform` 是平台名或者模组的编号 */
+export interface MenuCollection {
+  platform: string
+  kind: CollectionKind
+  id: string
+  title: string
+  coverUrl?: string | null
+  creator?: string
+  songCount?: number
+}
+
 export interface CollectionMenuTarget {
   route: RouteLocationRaw
   /** 平台网页地址；没有时链接相关的项不可用 */
   webUrl?: string
+  /** 是哪个平台的哪一个，有它模组才能在菜单里加操作。能收藏的歌单不用写 */
+  subject?: MenuCollection
 }
 
 export type CollectionPlatform = 'netease' | 'bilibili' | 'youtube'

@@ -5,11 +5,15 @@ import {
   isArtistFavoriteSource,
   type FavoritePlaylist,
 } from '@/modules/library/favoriteArtists'
+import { targetRoute } from '@/modules/mods/source/collections'
+import { modFavoriteTarget } from '@/modules/mods/source/favorites'
 import { biliArchiveKind, biliPlaylistRoute, parseBiliPlaylistReference } from '@/modules/library/biliPlaylistReference'
 
 /// 对齐 Android LibraryScreen: 按 source 跳平台详情页懒加载曲目,
 /// 无法定位平台页时才退回同步曲目快照的本地详情
 export function favoriteRoute(fpl: FavoritePlaylist): RouteLocationRaw | null {
+  const modTarget = modFavoriteTarget(fpl)
+  if (modTarget) return targetRoute(modTarget)
   if (isArtistFavoriteSource(fpl.source)) {
     return favoriteArtistRoute(fpl)
   }

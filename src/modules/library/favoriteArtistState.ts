@@ -1,10 +1,12 @@
 import { onUnmounted, ref, watch, type ComputedRef } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { parseFavoritePlaylists, type ArtistFavoriteSource } from './favoriteArtists'
+import type { ModFavoriteSource } from '@/modules/mods/source/favorites'
+import { favoriteKey, parseFavoritePlaylists, type ArtistFavoriteSource } from './favoriteArtists'
 
 export interface ArtistFavoriteInput {
-  source: ArtistFavoriteSource
+  /** 模组音源的歌单、专辑和歌手也存成同一种收藏 */
+  source: ArtistFavoriteSource | ModFavoriteSource
   id: string
   name: string
   coverUrl: string
@@ -12,6 +14,8 @@ export interface ArtistFavoriteInput {
   browseId?: string
   subtitle?: string
 }
+
+const keyOf = ({ source, id, browseId = '' }: ArtistFavoriteInput) => favoriteKey({ source, id, browseId })
 
 export function useArtistFavorite(artist: ComputedRef<ArtistFavoriteInput>) {
   const following = ref(false)
@@ -22,11 +26,10 @@ export function useArtistFavorite(artist: ComputedRef<ArtistFavoriteInput>) {
 
   async function refresh() {
     const request = ++version
-    const current = artist.value
+    const current = keyOf(artist.value)
     const favorites = parseFavoritePlaylists(await invoke('list_favorite_playlists'))
     if (unmounted || request !== version) return
-    following.value = favorites.some(favorite => favorite.source === current.source &&
-      (current.source === 'youtubeMusicArtist' ? favorite.browseId === current.browseId : favorite.id === current.id))
+    following.value = favorites.some(favorite => favoriteKey(favorite) === current)
   }
 
   async function toggle() {

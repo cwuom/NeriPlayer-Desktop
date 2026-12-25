@@ -12,6 +12,23 @@ function editing(current: TrackInfo) {
   return { currentTrack, ...createTrackEditing(currentTrack, ref([])) }
 }
 
+describe('relabelTracks', () => {
+  it('changes the queue and the playing song, and touches nothing when nothing changed', () => {
+    const queue = ref([track('a'), track('b')])
+    const currentTrack = ref<TrackInfo | null>(track('a'))
+    const { relabelTracks } = createTrackEditing(currentTrack, queue)
+    const [before, playing] = [queue.value, currentTrack.value]
+    relabelTracks(same => same)
+    expect([queue.value, currentTrack.value]).toEqual([before, playing])
+    expect(queue.value).toBe(before)
+    relabelTracks(one => (one.id === 'a' ? { ...one, title: 'A' } : one))
+    expect([queue.value.map(({ title }) => title), currentTrack.value?.title]).toEqual([['A', 'b'], 'A'])
+    currentTrack.value = null
+    relabelTracks(one => ({ ...one, title: 'x' }))
+    expect(queue.value.map(({ title }) => title)).toEqual(['x', 'x'])
+  })
+})
+
 describe('createTrackEditing', () => {
   it('restores the info from before the first edit of the same track', () => {
     const { currentTrack, updateCurrentTrackInfo, restoreOriginalTrackInfo, hasOriginalTrackInfo } = editing(track('a'))

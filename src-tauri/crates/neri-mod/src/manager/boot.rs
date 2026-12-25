@@ -29,6 +29,9 @@ const LX_RUNTIME: &[(&str, &str)] = scripts!["core.js", "web.js", "lx.js"];
 const ABSENT: &[&str] = &[
     "ui.vibrate",
     "gesture",
+    "server",
+    "power.changed",
+    "audio.listen",
     "audio.chain",
     "audio.gain",
     "audio.peak",

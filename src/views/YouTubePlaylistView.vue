@@ -4,6 +4,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useDownloadStore } from '@/stores/download'
+import { useShownPlaylist } from '@/stores/mods/app/lists'
 import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
 import { useDelayedFlag } from '@/composables/useDelayedFlag'
@@ -11,7 +12,7 @@ import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import { useTrackSelection } from '@/composables/useTrackSelection'
@@ -69,7 +70,11 @@ const searchQuery = ref('')
 // 全量曲目用于缓存和收藏，列表只显示内容偏好允许的那部分（对齐 Android forDisplay）
 const loadedTracks = ref<TrackInfo[]>([])
 const contentLabels = ref<Record<string, YouTubeContentLabel>>({})
-const tracks = computed(() => visibleYouTubeTracks(loadedTracks.value, contentLabels.value, settings))
+const allowedTracks = computed(() => visibleYouTubeTracks(loadedTracks.value, contentLabels.value, settings))
+/** 模组整理过的样子，没有模组要整理时就是原来那一份 */
+const tracks = useShownPlaylist(
+  () => ({ source: 'youtube', id: String(route.params.browseId || ''), title: playlistName.value }), () => allowedTracks.value,
+)
 
 function applyDetailCache(cache: YouTubePlaylistCacheValue) {
   playlistName.value = cache.playlistName
@@ -85,7 +90,7 @@ function applyDetailCache(cache: YouTubePlaylistCacheValue) {
 // 收藏歌单（对齐 Android：完整加载后才能收藏，曲目快照一起存下）
 // 后端分页中断时只拿到前几页，这种结果不能当收藏快照；缓存只在完整加载时写入，可视为完整
 const detailIncomplete = ref(false)
-const filteredEmpty = computed(() => !detailIncomplete.value && loadedTracks.value.length > 0 && tracks.value.length === 0)
+const filteredEmpty = computed(() => !detailIncomplete.value && loadedTracks.value.length > 0 && allowedTracks.value.length === 0)
 const favoriteReady = computed(() => !error.value && !detailIncomplete.value && !!playlistName.value)
 const {
   isFavorite: isFavoritePlaylist,
@@ -494,6 +499,7 @@ onMounted(() => {
         <TrackSelectionToolbar
           v-if="selectionMode"
           :selected-count="selectedTracks.length"
+          :tracks="selectedTracks"
           :visible-selected-count="visibleSelectedCount"
           :all-visible-selected="allVisibleSelected"
           @select-all="toggleSelectAllVisible"
@@ -549,11 +555,12 @@ onMounted(() => {
       @click="locateCurrentTrack"
     />
 
-    <ContextMenu
+    <ModContextMenu
       :open="trackMenu.show"
       :x="trackMenu.x"
       :y="trackMenu.y"
       :items="trackMenuItems"
+      :track="trackMenu.track"
       @update:open="trackMenu.show = $event"
       @click="handleTrackMenuClick"
     />

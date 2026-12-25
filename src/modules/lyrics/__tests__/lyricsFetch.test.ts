@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
-const { fetchAutomaticLyrics, fetchQqSongLyrics } = await import('@/modules/lyrics/lyricsFetch')
+const { fetchAutomaticLyrics, fetchLyricsArgsFor, fetchQqSongLyrics, preferredLyricMatchSource } = await import('@/modules/lyrics/lyricsFetch')
+const { lxTrackId } = await import('@/modules/mods/lx/platforms')
+const { modTrackId } = await import('@/modules/mods/songRef')
+const { setModLyrics } = await import('@/modules/lyrics/modLyrics')
 const { autoSearchTitleOf } = await import('@/modules/lyrics/autoLyricConfirm')
 
 const lineLevel = { source: 'lrclib', lines: [{ start_ms: 0, duration_ms: 3000, text: '歌词' }] }
@@ -127,6 +130,56 @@ describe('fetchAutomaticLyrics', () => {
 
     expect(titles).toEqual(['《歌名》'])
     expect(result).toEqual({ source: null, lines: [], searchTitle: null })
+  })
+})
+
+describe('what the lyrics are looked up by', () => {
+  const argsOf = (id: string) => fetchLyricsArgsFor({ id, title: 't', artist: 'a', durationMs: 1_999 })
+
+  it('is the id of the platform when there is one', () => {
+    expect(argsOf('netease:12')).toMatchObject({ neteaseId: 12, qqSongMid: null, youtubeVideoId: null, durationSecs: 1 })
+    expect([argsOf('netease:x').neteaseId, argsOf('netease:0').neteaseId]).toEqual([null, null])
+    expect([argsOf('qq:mid').qqSongMid, argsOf('qq:').qqSongMid]).toEqual(['mid', null])
+    expect([argsOf('youtube:v').youtubeVideoId, argsOf('youtube:').youtubeVideoId]).toEqual(['v', null])
+    expect(fetchLyricsArgsFor({ id: 'local:1', title: 't', artist: 'a', durationMs: 0, album: 'b', audioUrl: '/a' }))
+      .toMatchObject({ album: 'b', audioPath: '/a', durationSecs: 0, qqSongMid: null })
+  })
+
+  it('also knows the songs found for a script', () => {
+    expect(argsOf(lxTrackId({ platform: 'tx', id: { songmid: '0039MnYb' } })!).qqSongMid).toBe('0039MnYb')
+    expect(argsOf(lxTrackId({ platform: 'wy', id: { songmid: '31' } })!).qqSongMid).toBeNull()
+  })
+})
+
+describe('preferredLyricMatchSource', () => {
+  it('leaves songs alone whose lyrics are known already', () => {
+    expect(preferredLyricMatchSource('youtube', 'automatic')).toBeNull()
+    expect(preferredLyricMatchSource(null, 'cloud_music')).toBeNull()
+    expect(preferredLyricMatchSource('mod', 'cloud_music')).toBeNull()
+    expect(preferredLyricMatchSource('netease', 'cloud_music')).toBeNull()
+    expect(preferredLyricMatchSource('qq', 'qq_music')).toBeNull()
+  })
+
+  it('tries the chosen source for the rest', () => {
+    expect(preferredLyricMatchSource('youtube', 'cloud_music')).toBe('netease')
+    expect(preferredLyricMatchSource('netease', 'qq_music')).toBe('qq')
+    expect(preferredLyricMatchSource('qq', 'lrclib')).toBe('lrclib')
+  })
+})
+
+describe('songs of a mod', () => {
+  const song = { id: modTrackId('com.example.music', 's1')!, title: '歌名', artist: 'a', durationMs: 1_000 }
+
+  it('get the lyrics of the mod, or are searched by title', async () => {
+    const own = { source: 'mod', lines: [] }
+    const fetch = vi.fn(async () => own as never)
+    setModLyrics({ fetch } as never)
+    respond({ fetch_lyrics: () => lineLevel })
+    expect(await fetchAutomaticLyrics(song, 'mod', false)).toMatchObject({ source: 'mod', searchTitle: null })
+    fetch.mockResolvedValue(null as never)
+    expect((await fetchAutomaticLyrics(song, 'mod', false)).source).toBe('lrclib')
+    setModLyrics(null)
+    expect((await fetchAutomaticLyrics(song, 'mod', false)).source).toBe('lrclib')
   })
 })
 
