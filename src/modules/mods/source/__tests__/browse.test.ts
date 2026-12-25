@@ -137,8 +137,22 @@ describe('the quality a mod chooses', () => {
   })
 
   it('maps the steps of the other platforms', () => {
-    expect(['youtube', 'bilibili', 'netease'].map(from => usualQuality(from, { ...settings, youtubeQuality: 'low', biliQuality: 'dolby' }).id))
-      .toEqual(['standard', 'hires', 'high'])
+    expect(['youtube', 'bilibili', 'netease', 'qq'].map(from => usualQuality(from, { ...settings, youtubeQuality: 'low', biliQuality: 'dolby' }).id))
+      .toEqual(['standard', 'hires', 'high', 'standard'])
+    expect(['high', 'lossless'].map(qqMusicQuality => usualQuality('qq', { ...settings, qqMusicQuality }).id)).toEqual(['high', 'lossless'])
+  })
+
+  it('reaches the setting QQ Music really uses', () => {
+    const choice = new QualityChoice()
+    const lossless = { ...settings, qqMusicQuality: 'lossless' }
+    const chosen = (id: string) => {
+      choice.keep('qq:1', 'qq', lossless, readQuality(id))
+      return choice.apply('qq:1', lossless).qqMusicQuality
+    }
+    expect(['standard', 'high', 'lossless', 'hires'].map(chosen)).toEqual(['standard', 'high', 'lossless', 'lossless'])
+    // 用户自己换了 QQ 音乐的音质，听用户的
+    choice.keep('qq:1', 'qq', lossless, readQuality('standard'))
+    expect(choice.apply('qq:1', { ...lossless, qqMusicQuality: 'high' }).qqMusicQuality).toBe('high')
   })
 })
 

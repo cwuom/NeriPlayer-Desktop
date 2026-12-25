@@ -132,9 +132,13 @@ describe('what mods ask the screen for', () => {
     modProgresses.value[0].cancel()
     await expect(cancelled).resolves.toBe(true)
     const over = new AbortController()
-    void ask('ui.progress', { handle: 'b', title: '整理' }, over.signal)
+    const closed = ask('ui.progress', { handle: 'b', title: '整理' }, over.signal)
     await vi.waitFor(() => expect(modProgresses.value).toHaveLength(1))
     over.abort()
+    expect(modProgresses.value).toEqual([])
+    // 不结束的话，后端来的这次请求就一直占着
+    await expect(closed).resolves.toBe(false)
+    await expect(ask('ui.progress', { handle: 'c', title: '整理' }, over.signal)).resolves.toBe(false)
     expect(modProgresses.value).toEqual([])
   })
 

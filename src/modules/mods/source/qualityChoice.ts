@@ -2,25 +2,29 @@
 import type { PlaybackSourceSettings } from '@/modules/playback/playbackSource'
 import { findQuality, preferredQuality, type CommonQuality } from './levels'
 
-type Qualities = Pick<PlaybackSourceSettings, 'neteaseQuality' | 'biliQuality' | 'youtubeQuality'>
+type Qualities = Pick<PlaybackSourceSettings, 'neteaseQuality' | 'qqMusicQuality' | 'biliQuality' | 'youtubeQuality'>
 
 const PLATFORM_LEVELS: Record<string, string> = { low: 'standard', medium: 'exhigh', high: 'exhigh', very_high: 'exhigh', dolby: 'hires' }
 
-/** 照设置会用的音质。模组只认识四个通用档位，另外两个平台的换成最接近的 */
+/** 有自己一套档位的平台各看哪一项设置，其他的都跟着网易云那一项 */
+const OWN_SETTING: Record<string, keyof Qualities> = { youtube: 'youtubeQuality', bilibili: 'biliQuality', qq: 'qqMusicQuality' }
+
+/** 照设置会用的音质。模组只认识四个通用档位，别的平台的换成最接近的 */
 export function usualQuality(source: string, settings: Qualities): CommonQuality {
-  if (source === 'youtube') return preferredQuality(PLATFORM_LEVELS[settings.youtubeQuality] ?? settings.youtubeQuality)
-  if (source === 'bilibili') return preferredQuality(PLATFORM_LEVELS[settings.biliQuality] ?? settings.biliQuality)
-  return preferredQuality(settings.neteaseQuality)
+  const own = OWN_SETTING[source]
+  if (!own) return preferredQuality(settings.neteaseQuality)
+  return preferredQuality(PLATFORM_LEVELS[settings[own]] ?? settings[own])
 }
 
+/** QQ 音乐最高只到无损 */
 function qualitiesOf({ key }: CommonQuality): Qualities {
-  if (key === 'standard') return { neteaseQuality: key, youtubeQuality: 'low', biliQuality: 'low' }
-  if (key === 'exhigh') return { neteaseQuality: key, youtubeQuality: 'high', biliQuality: 'high' }
-  return { neteaseQuality: key, youtubeQuality: 'very_high', biliQuality: key }
+  if (key === 'standard') return { neteaseQuality: key, qqMusicQuality: key, youtubeQuality: 'low', biliQuality: 'low' }
+  if (key === 'exhigh') return { neteaseQuality: key, qqMusicQuality: 'high', youtubeQuality: 'high', biliQuality: 'high' }
+  return { neteaseQuality: key, qqMusicQuality: 'lossless', youtubeQuality: 'very_high', biliQuality: key }
 }
 
-const same = (left: Qualities, right: Qualities): boolean => left.neteaseQuality === right.neteaseQuality
-  && left.biliQuality === right.biliQuality && left.youtubeQuality === right.youtubeQuality
+const SETTINGS = ['neteaseQuality', 'qqMusicQuality', 'biliQuality', 'youtubeQuality'] as const
+const same = (left: Qualities, right: Qualities): boolean => SETTINGS.every(setting => left[setting] === right[setting])
 
 /** 开始放一首歌时选好，断线重连用的也是它。用户在这期间自己换了音质，就听用户的 */
 export class QualityChoice {

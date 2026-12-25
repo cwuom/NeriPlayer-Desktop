@@ -82,8 +82,8 @@ function closeProgress(progress: OpenProgress): void {
   modProgresses.value = modProgresses.value.filter(open => open !== progress)
 }
 
-/** 回答了就是用户点了取消；模组自己关掉时 `signal` 中断 */
-async function showProgress(input: ModInput, ask: ModAsk): Promise<true> {
+/** 用户点了取消是 true。模组自己关掉时 `signal` 中断，也要有个结果，不然这次请求一直留着 */
+async function showProgress(input: ModInput, ask: ModAsk): Promise<boolean> {
   const mod = modFor(ask)
   const { modId, signal } = ask
   const progress = readProgress(input, await hostFor(mod))
@@ -91,11 +91,12 @@ async function showProgress(input: ModInput, ask: ModAsk): Promise<true> {
     const missed = early.get(modId)
     const handle = handleOf(input)
     early.delete(modId)
-    if (signal.aborted) return
+    if (signal.aborted) return resolve(false)
+    const finish = (cancelled: boolean) => { closeProgress(open); resolve(cancelled) }
     const step = missed && handleOf(missed) === handle ? readStep(progress.first, missed) : progress.first
-    const open: OpenProgress = { modId, mod, progress, step, handle, cancel: () => { closeProgress(open); resolve(true) } }
+    const open: OpenProgress = { modId, mod, progress, step, handle, cancel: () => finish(true) }
     modProgresses.value = [...modProgresses.value.filter(one => one.modId !== modId), open]
-    signal.addEventListener('abort', () => closeProgress(open), { once: true })
+    signal.addEventListener('abort', () => finish(false), { once: true })
   })
 }
 

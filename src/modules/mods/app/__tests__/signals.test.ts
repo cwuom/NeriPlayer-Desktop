@@ -33,11 +33,12 @@ describe('what a mod is told about the player', () => {
   })
 
   it('maps the quality of each platform to the common ones', () => {
-    const quality = (source: 'netease' | 'youtube' | 'bilibili' | 'local' | 'subsonic', qualityKey?: string) =>
+    const quality = (source: 'netease' | 'qq' | 'youtube' | 'bilibili' | 'local' | 'subsonic', qualityKey?: string) =>
       qualityReport({ source, qualityKey }, null).quality
     expect(quality('netease', 'jymaster')).toBe('hires')
     expect(quality('youtube', 'very_high')).toBe('high')
     expect(quality('bilibili', 'low')).toBe('standard')
+    expect(['standard', 'high', 'lossless'].map(key => quality('qq', key))).toEqual(['standard', 'high', 'lossless'])
     expect([quality('local', 'raw'), quality('subsonic', 'raw'), quality('netease')]).toEqual([null, null, null])
   })
 

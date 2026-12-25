@@ -40,7 +40,8 @@ function modLevelOf(spec: ModSourceSpec, qualityKey: string) {
 function levelOf({ source, qualityKey }: AudioInfo, spec: ModSourceSpec | null | undefined) {
   if (!qualityKey || source === 'local' || source === 'subsonic') return { quality: null, level: null }
   if (spec) return modLevelOf(spec, qualityKey)
-  return { quality: usualQuality(source ?? '', { neteaseQuality: qualityKey, biliQuality: qualityKey, youtubeQuality: qualityKey }).id, level: null }
+  const settings = { neteaseQuality: qualityKey, qqMusicQuality: qualityKey, biliQuality: qualityKey, youtubeQuality: qualityKey }
+  return { quality: usualQuality(source ?? '', settings).id, level: null }
 }
 
 export const qualityReport = (info: AudioInfo, spec: ModSourceSpec | null | undefined) => ({
