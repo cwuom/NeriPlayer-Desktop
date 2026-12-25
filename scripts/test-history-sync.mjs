@@ -5,6 +5,7 @@ import ts from 'typescript'
 import * as pinia from 'pinia'
 import * as vue from 'vue'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 async function loadModule(path, resolve = name => { throw new Error(`Unexpected dependency: ${name}`) }) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
@@ -50,6 +51,7 @@ const exports = await loadModule('../src/stores/history.ts', name => {
   if (name === '@/utils/compat/decimalId') return decimalId
   if (name === '@/utils/logger') return logger
   if (name === '@/modules/server/serverSong') return loadServerModules()[name]
+  if (name === '@/modules/mods/songRef') return loadSourceModules([name])[name]
   throw new Error(`Unexpected history dependency: ${name}`)
 })
 

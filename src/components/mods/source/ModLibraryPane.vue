@@ -104,7 +104,7 @@ function toggleRadio() {
         <span v-else class="mod-account">{{ entry.account ?? entry.name }}</span>
         <button v-if="canRoam" type="button" class="server-chip" :class="{ active: roaming !== 'off' }" :aria-pressed="roaming !== 'off'" @click="toggleRadio">
           <span class="material-symbols-rounded" :class="{ 'server-spin': roaming === 'starting' }">{{ roaming === 'starting' ? 'progress_activity' : 'radio' }}</span>
-          <span>{{ t('player.radio') }}</span>
+          <span>{{ t('explore.radio') }}</span>
         </button>
         <span class="server-bar-spacer" />
         <button v-if="canCreate" type="button" class="server-icon-btn" :title="t('library.create_playlist')" :aria-label="t('library.create_playlist')" @click="creating = true">

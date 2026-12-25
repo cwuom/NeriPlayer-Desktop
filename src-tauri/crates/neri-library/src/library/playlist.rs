@@ -23,6 +23,7 @@ const NEXT_ID_KEY: &str = "local_playlist.next_id";
 const SONG_DELETIONS_HASH_KEY: &str = "local_playlist.song_deletions_hash";
 pub(crate) const LEGACY_IMPORT_KEY: &str = "legacy_import.playlists";
 pub(crate) const SYSTEM_IDS_KEY: &str = "migration.local_playlist_system_ids";
+pub(crate) const SYNCED_SOURCES_KEY: &str = "migration.local_playlist_synced_sources";
 const LEGACY_FILE: &str = "playlists.json";
 
 static PLAYLIST_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -868,6 +869,60 @@ pub(crate) fn adopt_system_playlist_ids_once(
     Ok(Vec::new())
 }
 
+/// 一次性把旧版存成本地歌曲的模组和服务器歌曲换回本来的来源
+///
+/// 新版同步时已经另加过一份的，去掉旧的那份：两份是同一次收藏，删掉一份，同步后另一份也会消失。
+/// 这里只是整理，有歌读不出来时跳过，不能让整个资料库打不开
+pub(crate) fn recognize_synced_tracks_once(
+    transaction: &Transaction<'_>,
+    _directory: &Path,
+) -> AppResult<Vec<PathBuf>> {
+    let mut store = match PlaylistStore::load_from(transaction) {
+        Ok(store) => store,
+        Err(error) => {
+            log::warn!(target: "playlist-io", "歌单读不出来, 跳过认回来源: {error}");
+            return Ok(Vec::new());
+        }
+    };
+    let recognized: usize = store
+        .playlists
+        .iter_mut()
+        .map(|playlist| recognize_synced_tracks(&mut playlist.tracks))
+        .sum();
+    if recognized > 0 {
+        store.save_into(transaction)?;
+        log::info!(target: "playlist-io", "存成本地歌曲的模组和服务器歌曲已认回来源: {recognized}");
+    }
+    Ok(Vec::new())
+}
+
+fn recognize_synced_tracks(tracks: &mut Vec<TrackInfo>) -> usize {
+    use crate::sync::manager::{playlist_track_identity_key_pub, recognize_synced_track};
+    if !tracks
+        .iter()
+        .any(|track| recognize_synced_track(track).is_some())
+    {
+        return 0;
+    }
+    let mut known: HashSet<String> = tracks
+        .iter()
+        .filter(|track| track.source != TrackSource::Local)
+        .map(playlist_track_identity_key_pub)
+        .collect();
+    let mut recognized = 0;
+    let stored = std::mem::take(tracks);
+    tracks.extend(stored.into_iter().filter_map(|track| {
+        let Some(found) = recognize_synced_track(&track) else {
+            return Some(track);
+        };
+        recognized += 1;
+        known
+            .insert(playlist_track_identity_key_pub(&found))
+            .then_some(found)
+    }));
+    recognized
+}
+
 pub(super) fn parse_member(payload: &str) -> AppResult<TrackInfo> {
     serde_json::from_str(payload)
         .map_err(|error| AppError::Other(format!("Stored playlist member is invalid: {error}")))
@@ -1238,6 +1293,116 @@ mod tests {
             adopt_system_playlist_ids_once
         )
         .unwrap());
+    }
+
+    /// 回归：旧版把同步来的模组歌曲存成本地歌曲，更新后同一首歌有两行，删掉一行另一行也没了
+    #[test]
+    fn synced_songs_stored_as_local_files_get_their_source_back_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = UserDatabase::open_in_memory().unwrap();
+        let synced = |id: &str, source: TrackSource| {
+            let known = TrackInfo {
+                source,
+                ..track(id, "")
+            };
+            let song = crate::sync::manager::track_to_sync_song(&known);
+            crate::sync::manager::sync_song_to_track_pub(&song)
+        };
+        let as_local = |song: &TrackInfo| TrackInfo {
+            id: song.sync_payload.as_ref().unwrap().id.clone(),
+            source: TrackSource::Local,
+            playlist_key: Some("1|mod|".into()),
+            ..song.clone()
+        };
+        let doubled = synced("mod:v1:com.example.radio:U29uZw", TrackSource::Mod);
+        let alone = synced("mod:v1:com.example.radio:T3RoZXI", TrackSource::Mod);
+        let server = synced(
+            "subsonic:v1:0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11:QWJDZA",
+            TrackSource::Subsonic,
+        );
+        let local_file = TrackInfo {
+            source: TrackSource::Local,
+            ..track("local:song", "")
+        };
+        let mut store = PlaylistStore::default();
+        store.create("Mix".into());
+        store.playlists[0].tracks = vec![
+            as_local(&doubled),
+            doubled.clone(),
+            local_file,
+            as_local(&alone),
+            as_local(&server),
+        ];
+        store.create("Untouched".into());
+        store.playlists[1].tracks = vec![track("netease:1", ""), track("netease:1", "")];
+        store.save_with(&database).unwrap();
+
+        let run = || {
+            db::legacy::run_once(
+                &database,
+                directory.path(),
+                SYNCED_SOURCES_KEY,
+                recognize_synced_tracks_once,
+            )
+            .unwrap()
+        };
+        assert!(run());
+        let migrated = database.read(PlaylistStore::load_from).unwrap();
+        let ids = |position: usize| -> Vec<&str> {
+            migrated.playlists[position]
+                .tracks
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(0), [&doubled.id, "local:song", &alone.id, &server.id]);
+        assert_eq!(ids(1), ["netease:1", "netease:1"]);
+        assert_eq!(migrated.playlists[0].tracks[2].source, TrackSource::Mod);
+        assert_eq!(
+            migrated.playlists[0].tracks[3].source,
+            TrackSource::Subsonic
+        );
+        let keys: Vec<String> = database
+            .read(|connection| {
+                Ok(connection
+                    .prepare("SELECT identity_key FROM playlist_member WHERE source = 'mod'")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?)
+            })
+            .unwrap();
+        assert!(keys.iter().all(|key| key.contains("|mod|neri-mod://")));
+        assert_eq!(keys.len(), 2);
+        assert!(!run());
+    }
+
+    #[test]
+    fn a_song_that_cannot_be_read_does_not_keep_the_library_from_opening() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = UserDatabase::open_in_memory().unwrap();
+        let mut store = PlaylistStore::default();
+        store.create("Mix".into());
+        store.playlists[0].tracks = vec![track("netease:1", "")];
+        store.save_with(&database).unwrap();
+        database
+            .write(|transaction| {
+                Ok(transaction.execute(
+                    "UPDATE playlist_member SET member_payload_json = '{\"source\":\"later\"}'",
+                    [],
+                )?)
+            })
+            .unwrap();
+
+        db::legacy::run_once(
+            &database,
+            directory.path(),
+            SYNCED_SOURCES_KEY,
+            recognize_synced_tracks_once,
+        )
+        .unwrap();
+        assert_eq!(
+            database.read(list_summaries_from).unwrap()[0].track_count,
+            1
+        );
     }
 
     #[test]
