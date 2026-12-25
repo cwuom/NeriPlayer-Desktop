@@ -3,6 +3,10 @@
 //! 走整份读写的话，每点一次红心都要把所有歌单连同歌词重新打包一遍，收藏几百首时要等一两秒，
 //! 期间别的读取全在排队。写完把 `members_hash` 清零：内容摘要不再可信，
 //! 下次整份保存会把这个歌单重写一遍，不会误判成没有变化。
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::playlist::{
@@ -11,11 +15,14 @@ use super::playlist::{
 };
 use crate::db::{self, UserDatabase};
 use crate::sync::manager::{
-    are_different_video_parts, playlist_track_identity_key_pub, tracks_to_sync_songs_pub,
+    are_different_video_parts, playlist_track_identity_key_pub, recognize_synced_track,
+    track_to_sync_song, tracks_to_sync_songs_pub,
 };
-use crate::sync::models::SyncPlaylistSongDeletion;
+use crate::sync::models::{normalize_sync_causal_tokens, SyncPlaylistSongDeletion};
 use neri_common::error::{AppError, AppResult};
-use neri_model::TrackInfo;
+use neri_model::{TrackInfo, TrackSource};
+
+pub(crate) const SYNCED_SOURCES_KEY: &str = "migration.local_playlist_synced_sources";
 
 struct StoredMember {
     playlist_id: i64,
@@ -153,10 +160,7 @@ fn remove_member_in(
         .collect();
     database.write(|transaction| {
         for member in &members {
-            transaction.execute(
-                "DELETE FROM playlist_member WHERE playlist_id = ?1 AND display_position = ?2",
-                [playlist_id, member.position],
-            )?;
+            delete_member(transaction, member)?;
         }
         let mut deletions = load_song_deletions(transaction)?;
         record_song_deletions(&mut deletions, [deletion]);
@@ -193,14 +197,7 @@ fn update_members_in(
     }
     database.write(|transaction| {
         for member in &members {
-            let payload = serde_json::to_string(&member.track)?;
-            insert_member(
-                transaction,
-                member.playlist_id,
-                member.position,
-                &member.track,
-                &payload,
-            )?;
+            write_member(transaction, member)?;
         }
         // 按歌单排好序取出，同一个歌单只刷新一次
         let mut previous = None;
@@ -212,6 +209,101 @@ fn update_members_in(
         Ok(())
     })?;
     Ok(members.len())
+}
+
+/// 一次性把旧版存成本地歌曲的模组和服务器歌曲换回本来的来源
+///
+/// 新版同步时已经另加过一份的，只留那一份：两份是同一首歌，删掉一份，同步后另一份也会消失。
+/// 这里只是整理，不算用户改过歌单；读不出来的行原样留着，不能让整个资料库打不开
+pub(crate) fn recognize_synced_tracks_once(
+    transaction: &Transaction<'_>,
+    _directory: &Path,
+) -> AppResult<Vec<PathBuf>> {
+    let mut members = readable_members(transaction, "source IN ('local', 'mod', 'subsonic')")?;
+    let mut kept: HashMap<(i64, String), usize> = members
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| member.track.source != TrackSource::Local)
+        .map(|(index, member)| (song_in_playlist(member, &member.track), index))
+        .collect();
+    let (mut changed, mut doubled) = (BTreeSet::new(), Vec::new());
+    for index in 0..members.len() {
+        let Some(found) = recognize_synced_track(&members[index].track) else {
+            continue;
+        };
+        match kept.entry(song_in_playlist(&members[index], &found)) {
+            Entry::Occupied(other) => {
+                let other = *other.get();
+                join_membership(&mut members[other].track, &found);
+                changed.insert(other);
+                doubled.push(index);
+            }
+            Entry::Vacant(free) => {
+                free.insert(index);
+                members[index].track = found;
+                changed.insert(index);
+            }
+        }
+    }
+    for index in &changed {
+        write_member(transaction, &members[*index])?;
+    }
+    for index in &doubled {
+        delete_member(transaction, &members[*index])?;
+    }
+    let playlists: BTreeSet<i64> = changed
+        .iter()
+        .map(|index| members[*index].playlist_id)
+        .collect();
+    for playlist_id in playlists {
+        let modified_at = transaction.query_row(
+            "SELECT modified_at FROM local_playlist WHERE playlist_id = ?1",
+            [playlist_id],
+            |row| row.get(0),
+        )?;
+        refresh_playlist_row(transaction, playlist_id, modified_at)?;
+    }
+    if !changed.is_empty() {
+        log::info!(
+            target: "playlist-io",
+            "存成本地歌曲的模组和服务器歌曲已认回来源: kept={}, doubled={}",
+            changed.len(),
+            doubled.len(),
+        );
+    }
+    Ok(Vec::new())
+}
+
+fn song_in_playlist(member: &StoredMember, track: &TrackInfo) -> (i64, String) {
+    (member.playlist_id, playlist_track_identity_key_pub(track))
+}
+
+/// 两行各是一次加入：少留一个令牌，删掉这首歌后，云端没删到的那次加入会让它回来
+fn join_membership(kept: &mut TrackInfo, dropped: &TrackInfo) {
+    let mut song = track_to_sync_song(kept);
+    song.sync_membership_tokens
+        .extend(track_to_sync_song(dropped).sync_membership_tokens);
+    song.sync_membership_tokens = normalize_sync_causal_tokens(&song.sync_membership_tokens);
+    kept.sync_payload = Some(song);
+}
+
+fn write_member(transaction: &Transaction<'_>, member: &StoredMember) -> AppResult<()> {
+    let payload = serde_json::to_string(&member.track)?;
+    insert_member(
+        transaction,
+        member.playlist_id,
+        member.position,
+        &member.track,
+        &payload,
+    )
+}
+
+fn delete_member(transaction: &Transaction<'_>, member: &StoredMember) -> AppResult<()> {
+    transaction.execute(
+        "DELETE FROM playlist_member WHERE playlist_id = ?1 AND display_position = ?2",
+        [member.playlist_id, member.position],
+    )?;
+    Ok(())
 }
 
 fn has_key(track: &TrackInfo, key: &str) -> bool {
@@ -247,20 +339,48 @@ fn members_where(
     condition: &str,
     values: &[&dyn rusqlite::ToSql],
 ) -> AppResult<Vec<StoredMember>> {
+    let mut members = Vec::new();
+    each_member(connection, condition, values, |member| {
+        members.push(member?);
+        Ok(())
+    })?;
+    Ok(members)
+}
+
+/// 跳过读不出来的行
+fn readable_members(connection: &Connection, condition: &str) -> AppResult<Vec<StoredMember>> {
+    let mut members = Vec::new();
+    each_member(connection, condition, &[], |member| {
+        match member {
+            Ok(member) => members.push(member),
+            Err(error) => log::warn!(target: "playlist-io", "跳过读不出来的歌: {error}"),
+        }
+        Ok(())
+    })?;
+    Ok(members)
+}
+
+fn each_member(
+    connection: &Connection,
+    condition: &str,
+    values: &[&dyn rusqlite::ToSql],
+    mut visit: impl FnMut(AppResult<StoredMember>) -> AppResult<()>,
+) -> AppResult<()> {
     let mut statement = connection.prepare_cached(&format!(
         "SELECT playlist_id, display_position, member_payload_json FROM playlist_member
          WHERE {condition} ORDER BY playlist_id, display_position"
     ))?;
     let mut rows = statement.query(values)?;
-    let mut members = Vec::new();
     while let Some(row) = rows.next()? {
-        members.push(StoredMember {
-            playlist_id: row.get(0)?,
-            position: row.get(1)?,
-            track: parse_member(&row.get::<_, String>(2)?)?,
-        });
+        let (playlist_id, position) = (row.get(0)?, row.get(1)?);
+        let track = parse_member(&row.get::<_, String>(2)?);
+        visit(track.map(|track| StoredMember {
+            playlist_id,
+            position,
+            track,
+        }))?;
     }
-    Ok(members)
+    Ok(())
 }
 
 /// 列表页直接读这一行：曲目数按不重复的歌算，封面取第一张非空的，与 `summarize_tracks` 相同

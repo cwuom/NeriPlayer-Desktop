@@ -29,8 +29,8 @@ const IMPORTERS: &[(&str, LegacyImporter)] = &[
     ),
     // 不读文件：新增一种能同步的来源时要换一个标记名，让旧版存成本地歌曲的那些再认一遍
     (
-        crate::library::playlist::SYNCED_SOURCES_KEY,
-        crate::library::playlist::recognize_synced_tracks_once,
+        crate::library::playlist_member::SYNCED_SOURCES_KEY,
+        crate::library::playlist_member::recognize_synced_tracks_once,
     ),
     (
         crate::library::favorites::LEGACY_IMPORT_KEY,
