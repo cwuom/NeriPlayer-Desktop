@@ -32,15 +32,15 @@ mod macos {
         fn sandbox_free_error(error: *mut c_char);
     }
 
-    const NAMED: u64 = 1;
-    /// `kSBXProfilePureComputation`：只剩已经打开的描述符
-    const PURE_COMPUTATION: &CStr = c"pure-computation";
+    /// 只剩已经打开的描述符。系统自带的 `pure-computation` 本来就是这个意思，
+    /// 但 macOS 27 套用它时会直接杀掉进程
+    const NOTHING: &CStr = c"(version 1)(deny default)";
 
     pub(super) fn apply() {
         let mut error = ptr::null_mut();
         // SAFETY: 参数都是有效的指针，出错时的说明由系统分配，按要求还回去
         unsafe {
-            if sandbox_init(PURE_COMPUTATION.as_ptr(), NAMED, &mut error) != 0 && !error.is_null() {
+            if sandbox_init(NOTHING.as_ptr(), 0, &mut error) != 0 && !error.is_null() {
                 sandbox_free_error(error);
             }
         }

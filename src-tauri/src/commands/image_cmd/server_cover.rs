@@ -1,4 +1,4 @@
-//! 自建服务器的封面：地址要签名才能取，WebView 和系统媒体会话都不能直接加载
+//! 自建服务器和模组的封面：前者要签名，后者要按模组的联网范围来，WebView 和系统媒体会话都不能直接加载
 //!
 //! 界面经 `neri-cover://localhost/<编码后的封面引用>` 显示，媒体会话用缓存里的本地文件
 
@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use futures_util::StreamExt;
+use neri_platform::api::mod_media;
 use neri_platform::api::subsonic::cover::CoverReference;
 use neri_platform::api::subsonic::{resource, FailureKind};
 use tauri::http::{header, Request, Response, StatusCode};
@@ -50,11 +51,17 @@ pub fn serve(
     });
 }
 
+/// 要由应用代取的封面，不管引用是否还有效
+pub(crate) fn is_reference(url: &str) -> bool {
+    CoverReference::is_marked(url) || mod_media::is_cover(url)
+}
+
 fn requested_reference(path: &str) -> Option<String> {
     let reference = urlencoding::decode(path.strip_prefix('/')?)
         .ok()?
         .into_owned();
-    CoverReference::parse(&reference).map(|_| reference)
+    let known = mod_media::is_cover(&reference) || CoverReference::parse(&reference).is_some();
+    known.then_some(reference)
 }
 
 fn image_response(cover: CachedCover) -> Response<Vec<u8>> {
@@ -147,6 +154,8 @@ async fn download(app: &AppHandle, reference: &str) -> AppResult<Vec<u8>> {
     let state = app.state::<AppState>();
     let client = match resource::route(reference) {
         Some(route) => state.server_http(route),
+        // 模组的走它自己的联网范围，这个客户端用不上
+        None if mod_media::is_cover(reference) => state.media_http(None),
         None => return Err(failure(FailureKind::AccountUnavailable)),
     };
     let response = resource::get(&client, reference, |request| {
@@ -184,7 +193,11 @@ mod tests {
         );
         let path = format!("/{}", urlencoding::encode(&marked));
         assert_eq!(requested_reference(&path).as_deref(), Some(marked.as_str()));
+        let from_mod = "https://img.example/a.jpg#neri-mod=com.example";
+        let path = format!("/{}", urlencoding::encode(from_mod));
+        assert_eq!(requested_reference(&path).as_deref(), Some(from_mod));
         for raw in [
+            "file:///etc/hosts#neri-mod=com.example",
             "http://nas:4533/x/rest/getCoverArt.view?id=al-1&size=600",
             "http://nas:4533/admin#neri-cover=v1:abc",
             "file:///etc/hosts",

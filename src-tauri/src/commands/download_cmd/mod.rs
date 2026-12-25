@@ -382,11 +382,16 @@ async fn fetch_original_download_lyrics(
     }
 }
 
-/// 自建服务器上的歌可以没有封面：没取到就不要求嵌入，原文件自带的封面保持不变
+/// 自建服务器和模组的歌本来就可能没有封面，给的也可能是空的或坏的
+fn is_optional_cover(url: &str) -> bool {
+    resource::is_server_resource(url) || neri_platform::api::mod_media::is_cover(url)
+}
+
+/// 可以没有的封面没取到就不要求嵌入，原文件自带的封面保持不变
 fn embeddable_metadata(metadata: &metadata::DownloadMetadata) -> metadata::DownloadMetadata {
     let mut embeddable = metadata.clone();
-    let from_server = |url: &str| resource::is_server_resource(url);
-    if metadata.cover_path.is_none() && metadata.cover_url.as_deref().is_some_and(from_server) {
+    if metadata.cover_path.is_none() && metadata.cover_url.as_deref().is_some_and(is_optional_cover)
+    {
         embeddable.cover_url = None;
     }
     embeddable
@@ -419,8 +424,8 @@ async fn write_download_sidecars(
         {
             Some(url) => match artwork::fetch_cover(&cover_client(app, client, url), url).await {
                 Ok(cover) => Ok(Some(cover)),
-                // 自建服务器上的歌本来就可能没有封面，给的也可能是空的或坏的，不能因此丢掉已经下好的音频
-                Err(error) if !require_cover || resource::is_server_resource(url) => {
+                // 不能因为封面丢掉已经下好的音频
+                Err(error) if !require_cover || is_optional_cover(url) => {
                     log::warn!(target: "download", "optional download cover failed: {error}");
                     Ok(None)
                 }

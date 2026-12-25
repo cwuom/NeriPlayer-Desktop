@@ -10,6 +10,7 @@ mod settings;
 mod tasks;
 #[cfg(test)]
 mod tests;
+mod web_login;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ pub use install::Preview;
 pub use logs::LogLine;
 use logs::{Faults, Logs};
 use tasks::Tasks;
+pub use web_login::WebLogin;
 
 use crate::broker::{Attention, Questions};
 use crate::engine::Failure;

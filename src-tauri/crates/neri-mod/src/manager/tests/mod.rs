@@ -131,7 +131,7 @@ impl World {
     pub(super) async fn reopen(&mut self) {
         self.mods.registry.save().unwrap();
         self.mods = open(self.directory.path(), &self.app, &self.vault, "zh");
-        self.mods.load().await;
+        self.mods.load("zh").await;
     }
 
     /// 装一个脚本，答应它要的全部权限

@@ -91,7 +91,7 @@ async fn documented_examples_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bundled_mods_run() {
     let world = World::new();
-    world.mods.load().await;
+    world.mods.load("zh").await;
     let mut problems = Vec::new();
     for id in bundled::ids() {
         world.mods.set_enabled(id, true).await;

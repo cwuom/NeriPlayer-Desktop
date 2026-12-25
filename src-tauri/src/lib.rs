@@ -23,6 +23,8 @@ pub mod linux_webkit_compositor;
 pub mod logging;
 /// macOS 红绿灯在 AppKit 重新布局后复位到配置位置
 pub mod macos_traffic_lights;
+/// 模组：隔离运行的脚本和它们能做的事
+pub mod mods;
 /// 全局鼠标快捷键：Windows 低级鼠标钩子
 pub mod mouse_hook;
 pub mod platform_webview;

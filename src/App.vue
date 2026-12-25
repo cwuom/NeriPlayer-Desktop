@@ -16,6 +16,7 @@ import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } 
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge } from '@/integrations/tray'
 import { installTrackMoodRecognition } from '@/integrations/trackMood'
+import { installMods } from '@/integrations/mods'
 import { useWordAlignmentStore } from '@/stores/neural/wordAlignment'
 import {
   installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage, playHistoryStartedAtMs,
@@ -48,6 +49,7 @@ import NowPlaying from '@/components/NowPlaying.vue'
 import SideNav from '@/components/SideNav.vue'
 import { animateSidebarShift } from '@/modules/layout/sidebarMotion'
 import AppToast from '@/components/AppToast.vue'
+import ModOverlays from '@/components/mods/ModOverlays.vue'
 import BiliVideoPartsDialog from '@/components/bilibili/BiliVideoPartsDialog.vue'
 import UpdateDialog from '@/components/UpdateDialog.vue'
 import SyncUpgradeDialog from '@/components/SyncUpgradeDialog.vue'
@@ -115,6 +117,7 @@ let uninstallHistoryNavigation: (() => void) | null = null
 let uninstallScrolledState: (() => void) | null = null
 let stopSystemShortcuts: (() => void) | null = null
 let uninstallDesktopLyrics: (() => void) | null = null
+let uninstallMods: Promise<() => void> | null = null
 const contentRef = ref<HTMLElement | null>(null)
 const miniPlayerRef = ref<InstanceType<typeof MiniPlayer> | null>(null)
 const miniPlayerPanelsRef = ref<InstanceType<typeof MiniPlayerPanels> | null>(null)
@@ -526,6 +529,7 @@ onMounted(async () => {
     trayRestore?.snapshot.playHistoryStartedAtMs,
   )
   uninstallTrackMood = installTrackMoodRecognition()
+  uninstallMods = installMods()
   // 自己跟着当前歌词和播放状态走，没有界面显示歌词时什么都不做
   useWordAlignmentStore()
   if (isTauri()) player.initEvents()
@@ -685,6 +689,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (updateCheckTimer) clearTimeout(updateCheckTimer)
+  void uninstallMods?.then(stop => stop())
   uninstallDesktopLyrics?.()
   uninstallDesktopLyrics = null
   void player.flushPlayerState()
@@ -806,6 +811,7 @@ onUnmounted(() => {
       @confirm="linuxNoticeOpen = false"
     >{{ t('settings.linux_notice_body') }}</M3Dialog>
 
+    <ModOverlays />
     <AppToast />
     <BiliVideoPartsDialog />
     <UpdateDialog />

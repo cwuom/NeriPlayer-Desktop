@@ -19,7 +19,7 @@ pub use words::Words;
 const MAX_FILES: usize = 512;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// 全部解开以后
-const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 /// 能直接 import 的数据和文字最多这么大，再大的用 `neri.assets` 读
 pub(crate) const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// 一个汉字三个字节

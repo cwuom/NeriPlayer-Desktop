@@ -3427,6 +3427,7 @@ dependencies = [
  "neri-lanltw",
  "neri-library",
  "neri-listentogether",
+ "neri-mod",
  "neri-model",
  "neri-neural",
  "neri-platform",

@@ -64,8 +64,10 @@ impl Mods {
         read(&ModPackage::of_script(script))
     }
 
-    /// 只读一份索引，自带模组换成这个版本的，再启动刚换过内容、还没说自己有什么的
-    pub async fn load(self: &Arc<Self>) {
+    /// 只读一份索引，自带模组换成这个版本的，再启动刚换过内容、还没说自己有什么的。
+    /// `language` 是界面语言标签，上次也是它时清单不用重读
+    pub async fn load(self: &Arc<Self>, language: &str) {
+        language.clone_into(&mut self.language.write());
         let loaded = self
             .offload(|mods| {
                 mods.registry.load();

@@ -8,7 +8,7 @@ use super::serializer;
 use super::state_store::{SyncStateStore, CAUSAL_COUNTER_KEY, DEVICE_ID_KEY};
 use crate::library::playlist::{self, Playlist, PlaylistStore};
 use neri_common::error::{AppError, AppResult};
-use neri_model::{ServerSongRef, TrackInfo, TrackSource};
+use neri_model::{ModSongRef, ServerSongRef, TrackInfo, TrackSource};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -754,6 +754,16 @@ fn sync_platform_identity(track: &TrackInfo) -> SyncPlatformIdentity {
         };
     }
 
+    if let Some(song) = ModSongRef::from_track_id(&track.id) {
+        return SyncPlatformIdentity {
+            id: song.numeric_id().to_string(),
+            media_uri: Some(song.media_uri()),
+            channel_id: Some(ModSongRef::CHANNEL.into()),
+            audio_id: Some(song.audio_id()),
+            sub_audio_id: None,
+        };
+    }
+
     if let Some(nid) = track.id.strip_prefix("netease:") {
         return SyncPlatformIdentity {
             id: nid.to_string(),
@@ -872,6 +882,8 @@ fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
 
     let (full_id, source) = if let Some(server) = song.server_song() {
         (server.track_id(), TrackSource::Subsonic)
+    } else if let Some(song) = song.mod_song() {
+        (song.track_id(), TrackSource::Mod)
     } else if is_youtube {
         // ytmusic://video/{videoId}?playlistId=... -> 提取 videoId
         let video_id = audio_id

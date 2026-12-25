@@ -1,5 +1,6 @@
 //! 发出一个 Range 请求：自建服务器的占位地址在发送时签名，其它直链复用已知的跳转目标
 
+use neri_platform::api::mod_media::{self, MediaError};
 use neri_platform::api::subsonic::{resource, FailureKind, SubsonicError};
 
 use super::*;
@@ -9,6 +10,17 @@ pub(super) enum RequestFailure {
     Transport(reqwest::Error),
     /// 自建服务器给出了带类别的失败，类别要一路带到界面
     Server(SubsonicError),
+    /// 模组给的地址跳到了它不能访问的地方，再试也一样
+    Refused(String),
+}
+
+impl From<MediaError> for RequestFailure {
+    fn from(error: MediaError) -> Self {
+        match error {
+            MediaError::Transport(error) => Self::Transport(error),
+            MediaError::Refused(message) => Self::Refused(message),
+        }
+    }
 }
 
 impl From<reqwest::Error> for RequestFailure {
@@ -22,6 +34,7 @@ impl std::fmt::Display for RequestFailure {
         match self {
             Self::Transport(error) => error.fmt(formatter),
             Self::Server(error) => error.fmt(formatter),
+            Self::Refused(message) => message.fmt(formatter),
         }
     }
 }
@@ -31,6 +44,7 @@ impl RequestFailure {
     pub(super) fn io_kind(&self) -> io::ErrorKind {
         match self {
             Self::Transport(error) => classify_reqwest_error(error),
+            Self::Refused(_) => io::ErrorKind::PermissionDenied,
             Self::Server(error) => match error.kind {
                 FailureKind::Timeout => io::ErrorKind::TimedOut,
                 FailureKind::Network | FailureKind::Server | FailureKind::RateLimited => {
@@ -45,6 +59,7 @@ impl RequestFailure {
     pub(super) fn is_connection_failure(&self) -> bool {
         match self {
             Self::Transport(error) => error.is_connect() || error.is_timeout(),
+            Self::Refused(_) => false,
             Self::Server(error) => {
                 matches!(error.kind, FailureKind::Network | FailureKind::Timeout)
             }
@@ -55,6 +70,7 @@ impl RequestFailure {
         match self {
             Self::Transport(error) => AppError::Network(error),
             Self::Server(error) => error.into(),
+            Self::Refused(message) => AppError::Api(message),
         }
     }
 }
@@ -73,6 +89,9 @@ pub(super) async fn send_range(
             .header(RANGE, format!("bytes={start}-{end}"))
             .timeout(timeout)
     };
+    if mod_media::owner(url).is_some() {
+        return Ok(mod_media::get(url, decorate).await?);
+    }
     if resource::is_server_resource(url) {
         return resource::get_server(client, url, decorate)
             .await

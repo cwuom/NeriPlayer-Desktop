@@ -119,13 +119,18 @@ fn to_session(input: &PlaybackSessionInput) -> PlaybackSession {
     // 对齐 Android：本地歌曲在统计里记下文件位置，统计页才能直接播放
     // 服务器歌曲带上完整引用和同一个数字编号，Android 才能从统计页找回是哪台服务器的哪首歌
     let server = neri_model::ServerSongRef::from_track_id(&track.id);
+    let from_mod = neri_model::ModSongRef::from_track_id(&track.id);
     let media_uri = match track.source {
         TrackSource::Local => Some(track.url.clone()).filter(|url| !url.trim().is_empty()),
+        TrackSource::Mod => from_mod.as_ref().map(|song| song.media_uri()),
         _ => server.as_ref().map(|song| song.media_uri()),
     };
     PlaybackSession {
         identity_key: manager::playback_stats_identity_key_pub(track),
-        id: server.map_or_else(|| track.id.clone(), |song| song.numeric_id().to_string()),
+        id: server
+            .map(|song| song.numeric_id())
+            .or_else(|| from_mod.map(|song| song.numeric_id()))
+            .map_or_else(|| track.id.clone(), |id| id.to_string()),
         name: track.title.clone(),
         artist: track.artist.clone(),
         album: track.album.clone(),
@@ -263,6 +268,7 @@ fn stat_to_track(
             "bilibili" => TrackSource::Bilibili,
             "youtube" => TrackSource::Youtube,
             "subsonic" => TrackSource::Subsonic,
+            "mod" => TrackSource::Mod,
             "local" => TrackSource::Local,
             _ => return None,
         };

@@ -17,9 +17,9 @@ mod transforms;
 pub use broker::Wish;
 pub use engine::Failure;
 pub use manager::{
-    Environment, HostRequest, LogLine, ModHost, Mods, Preview, QrCode, QrState, Vault,
+    Environment, HostRequest, LogLine, ModHost, Mods, Preview, QrCode, QrState, Vault, WebLogin,
 };
 pub use net::{refuse_local, HttpClients, LocalAddressRefused};
-pub use runtime::{codes, json, CallError, Caller, Json, Place};
+pub use runtime::{codes, json, CallError, Caller, Json, Pending, Place};
 pub use sandbox::{run_sandbox, ProcessLauncher, SANDBOX_ARGUMENT};
 pub use store::{InstalledMod, LxMode, ModAccountCard, ModHalt, LX_HOST};

@@ -15,9 +15,10 @@ use reqwest::{Client, Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use address::is_local_host;
+pub(crate) use address::is_local_host;
 pub use address::{refuse_local, LocalAddressRefused};
 
+use crate::manager::Mods;
 use crate::manifest::{NetworkRule, Permission};
 use crate::runtime::json::{json, read};
 use crate::runtime::{codes, CallError, Json};
@@ -96,6 +97,27 @@ impl NetworkScope {
             return Err(local_denied(host));
         }
         Ok(())
+    }
+}
+
+impl Mods {
+    /// 应用替模组去取歌曲文件和封面以前核对一次，返回它能不能访问局域网。
+    /// 模组给的地址在收下时核对过，这里只看跳转（`moved`）过去的主机；
+    /// 模组已经卸载时，存下来的封面仍然可以从公网取
+    pub fn admits(&self, mod_id: &str, url: &Url, moved: bool) -> Result<bool, CallError> {
+        let scope = self.find(mod_id).map(|known| NetworkScope::of(&known));
+        let local_allowed = scope.as_ref().is_some_and(|scope| scope.local_allowed);
+        let checked = match &scope {
+            Some(scope) if moved => scope.require(url),
+            _ if !local_allowed && url.host().is_some_and(|host| is_local_host(&host)) => {
+                Err(local_denied(url.host_str().unwrap_or_default()))
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = &checked {
+            self.report(mod_id, 'w', &format!("media was not loaded: {error}"));
+        }
+        checked.map(|()| local_allowed)
     }
 }
 

@@ -15,7 +15,7 @@ use url::Url;
 
 use super::proxy::SystemProxyHosts;
 
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub(super) type LookupFuture = Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, BoxError>> + Send>>;
 
 const DNS_MESSAGE: &str = "application/dns-message";
@@ -399,6 +399,69 @@ impl Resolve for NetworkResolver {
         Box::pin(async move {
             let addresses = cache.lookup(&host).await?;
             Ok(Box::new(addresses.into_iter().map(|ip| SocketAddr::new(ip, 0))) as Addrs)
+        })
+    }
+}
+
+/// 核对解析出来的每个地址，返回不能连的原因
+pub type AddressScreen = fn(IpAddr) -> Result<(), BoxError>;
+
+/// 连接以前先核对地址。代理自己的地址常常就在本机，不归它管
+pub(super) struct ScreenedResolver {
+    /// 没有开 DNS over HTTPS 时为空，走系统 DNS
+    resolver: Option<Arc<NetworkResolver>>,
+    proxy_host: Option<String>,
+    system_proxy_hosts: Option<Arc<SystemProxyHosts>>,
+    screen: AddressScreen,
+}
+
+impl ScreenedResolver {
+    /// `follows_system` 说明这条路由跟随系统代理
+    pub(super) fn new(
+        resolver: Option<Arc<NetworkResolver>>,
+        proxy_host: Option<&str>,
+        follows_system: bool,
+        screen: AddressScreen,
+    ) -> Self {
+        // reqwest 在 build 时才读系统代理，这里自己记一份
+        let system_proxy_hosts: Option<Arc<SystemProxyHosts>> = follows_system.then(Arc::default);
+        if let Some(hosts) = &system_proxy_hosts {
+            hosts.record();
+        }
+        Self {
+            resolver,
+            proxy_host: proxy_host.map(str::to_ascii_lowercase),
+            system_proxy_hosts,
+            screen,
+        }
+    }
+
+    fn is_proxy(&self, host: &str) -> bool {
+        let recorded = self.system_proxy_hosts.as_ref();
+        self.proxy_host.as_deref() == Some(host)
+            || recorded.is_some_and(|hosts| hosts.contains(host))
+    }
+}
+
+impl Resolve for ScreenedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().trim_end_matches('.').to_ascii_lowercase();
+        let screen = (!self.is_proxy(&host)).then_some(self.screen);
+        let resolving = self
+            .resolver
+            .as_ref()
+            .map(|resolver| resolver.resolve(name));
+        Box::pin(async move {
+            let addresses: Vec<SocketAddr> = match resolving {
+                Some(resolving) => resolving.await?.collect(),
+                None => tokio::net::lookup_host((host.as_str(), 0)).await?.collect(),
+            };
+            if let Some(screen) = screen {
+                for address in &addresses {
+                    screen(address.ip())?;
+                }
+            }
+            Ok(Box::new(addresses.into_iter()) as Addrs)
         })
     }
 }

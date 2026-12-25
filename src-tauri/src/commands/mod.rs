@@ -11,6 +11,7 @@ pub mod library_cmd;
 pub mod listen_together_cmd;
 pub mod local_files_cmd;
 pub mod lyrics_cmd;
+pub mod mod_cmd;
 pub mod mouse_cmd;
 pub mod neural_cmd;
 pub mod play_history_cmd;

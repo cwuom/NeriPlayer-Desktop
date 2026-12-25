@@ -26,7 +26,7 @@ fn script(header: &str, body: &str) -> ModPackage {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mod_keeps_its_data_and_switch_across_restarts() {
     let mut world = World::new();
-    world.mods.load().await;
+    world.mods.load("zh").await;
     let id = world.install(MENU, COUNTER).await;
     world.tap(&id, "count").await.unwrap();
     world.reopen().await;
@@ -108,7 +108,7 @@ async fn repeated_faults_halt_the_mod_and_turning_it_on_again_forgives() {
 #[tokio::test(flavor = "multi_thread")]
 async fn outsiders_cannot_take_the_place_of_a_bundled_mod() {
     let world = World::new();
-    world.mods.load().await;
+    world.mods.load("zh").await;
     let imposter = script("@id neri.lx\n@name LX", "");
     assert!(world.mods.inspect(&imposter).is_err());
     assert!(world.mods.uninstall(bundled::FESTIVAL).await.is_err());
@@ -119,7 +119,7 @@ async fn outsiders_cannot_take_the_place_of_a_bundled_mod() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bundled_mods_follow_the_language_and_keep_the_users_choice() {
     let mut world = World::new();
-    world.mods.load().await;
+    world.mods.load("zh").await;
     let chinese = world.mods.find(bundled::FESTIVAL).unwrap().manifest.name;
     world.mods.set_enabled(bundled::FESTIVAL, false).await;
     world.mods.set_language("en").await;

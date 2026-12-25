@@ -43,6 +43,8 @@ pub enum TrackSource {
     Youtube,
     /// 用户自己的 Navidrome / OpenSubsonic 服务器
     Subsonic,
+    /// 模组提供的音源，是哪一个模组写在曲目 ID 里
+    Mod,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
