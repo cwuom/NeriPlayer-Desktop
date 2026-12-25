@@ -400,12 +400,12 @@ impl SyncData {
         normalized.playlist_song_deletions = normalized
             .playlist_song_deletions
             .iter()
-            .map(|deletion| {
-                let mut normalized = deletion.clone();
-                normalized.removed_membership_tokens =
-                    normalize_sync_causal_tokens(&deletion.removed_membership_tokens);
-                normalized
-            })
+            .map(SyncPlaylistSongDeletion::normalized_for_sync)
+            .collect();
+        normalized.recent_play_deletions = normalized
+            .recent_play_deletions
+            .iter()
+            .map(SyncRecentPlayDeletion::normalized_for_sync)
             .collect();
         normalized
     }
@@ -631,19 +631,11 @@ impl SyncSong {
     /// 歌曲唯一标识（与 Android SongIdentity 对齐）
     pub fn identity(&self) -> SongIdentity {
         if let Some(server) = self.server_song() {
-            return SongIdentity {
-                id: server.numeric_id().to_string(),
-                album: ServerSongRef::CHANNEL.to_string(),
-                media_uri: server.media_uri(),
-            };
+            return SongIdentity::from(&server);
         }
 
         if let Some(song) = self.mod_song() {
-            return SongIdentity {
-                id: song.numeric_id().to_string(),
-                album: ModSongRef::CHANNEL.to_string(),
-                media_uri: song.media_uri(),
-            };
+            return SongIdentity::from(&song);
         }
 
         if let Some(video_id) = extract_youtube_music_video_id(&self.media_uri) {
@@ -733,9 +725,10 @@ impl SyncSong {
 
     pub fn normalized_for_sync(&self) -> Self {
         let mut normalized = self.clone();
-        // 服务器歌曲的编号是 64 位整数，经过网页端的 JSON 会丢精度；能从引用算出来，就不信存下来的
-        if let Some(server) = self.server_song() {
-            normalized.id = server.numeric_id().to_string();
+        // 服务器和模组歌曲的编号是 64 位整数，经过网页端的 JSON 会丢精度；能从媒体地址算出来，就不信存下来的。
+        // 没有媒体地址的不改：它的删除记录也没有地址，只能按原来的编号对上
+        if let Some(identity) = SongIdentity::from_media_uri(&self.media_uri) {
+            normalized.id = identity.id;
         }
         normalized.sync_membership_tokens =
             normalize_sync_causal_tokens(&self.sync_membership_tokens);
@@ -837,6 +830,38 @@ impl SongIdentity {
     pub fn stable_key(&self) -> String {
         format!("{}|{}|{}", self.id, self.album, self.media_uri)
     }
+
+    /// 服务器和模组歌曲的媒体地址就是完整引用，已经说明是哪首歌
+    fn from_media_uri(media_uri: &str) -> Option<Self> {
+        ServerSongRef::from_media_uri(media_uri)
+            .map(|song| Self::from(&song))
+            .or_else(|| ModSongRef::from_media_uri(media_uri).map(|song| Self::from(&song)))
+    }
+
+    /// 编号可能丢过精度，旧版还把专辑名写在这里；有完整引用的一律按引用重算
+    fn canonical(self) -> Self {
+        Self::from_media_uri(&self.media_uri).unwrap_or(self)
+    }
+}
+
+impl From<&ServerSongRef> for SongIdentity {
+    fn from(song: &ServerSongRef) -> Self {
+        Self {
+            id: song.numeric_id().to_string(),
+            album: ServerSongRef::CHANNEL.to_string(),
+            media_uri: song.media_uri(),
+        }
+    }
+}
+
+impl From<&ModSongRef> for SongIdentity {
+    fn from(song: &ModSongRef) -> Self {
+        Self {
+            id: song.numeric_id().to_string(),
+            album: ModSongRef::CHANNEL.to_string(),
+            media_uri: song.media_uri(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -887,6 +912,17 @@ impl SyncRecentPlayDeletion {
             id: self.song_id.clone(),
             album: self.album.clone(),
             media_uri: self.media_uri.clone(),
+        }
+        .canonical()
+    }
+
+    pub fn normalized_for_sync(&self) -> Self {
+        let identity = self.identity();
+        Self {
+            song_id: identity.id,
+            album: identity.album,
+            media_uri: identity.media_uri,
+            ..self.clone()
         }
     }
 
@@ -1339,13 +1375,30 @@ pub struct SyncPlaylistSongDeletion {
 }
 
 impl SyncPlaylistSongDeletion {
-    pub fn song_identity_key(&self) -> String {
-        let song_identity = SongIdentity {
+    fn song_identity(&self) -> SongIdentity {
+        SongIdentity {
             id: self.song_id.clone(),
             album: self.album.clone(),
             media_uri: self.media_uri.clone().unwrap_or_default(),
-        };
-        song_identity.stable_key()
+        }
+        .canonical()
+    }
+
+    pub fn song_identity_key(&self) -> String {
+        self.song_identity().stable_key()
+    }
+
+    pub fn normalized_for_sync(&self) -> Self {
+        let identity = self.song_identity();
+        Self {
+            song_id: identity.id,
+            album: identity.album,
+            media_uri: Some(identity.media_uri).filter(|uri| !uri.is_empty()),
+            removed_membership_tokens: normalize_sync_causal_tokens(
+                &self.removed_membership_tokens,
+            ),
+            ..self.clone()
+        }
     }
 
     pub fn identity(&self) -> String {
@@ -1715,6 +1768,95 @@ mod legacy_json_tests {
         );
         assert_eq!(normalize_history_update_mode("BATCHED"), "every_10_minutes");
         assert_eq!(normalize_history_update_mode("unknown"), "immediate");
+    }
+
+    /// 各端写的编号和专辑名不同，同一首歌的删除记录也要能对上、合到一起
+    #[test]
+    fn deletions_of_mod_and_server_songs_are_matched_by_their_full_reference() {
+        for (uri, album) in [
+            ("neri-mod://com.example.radio/song/U29uZw", "mod"),
+            (
+                "neri-server://0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11/song/QWJDZA",
+                "subsonic",
+            ),
+        ] {
+            let song = SyncSong {
+                media_uri: uri.into(),
+                album: "Album".into(),
+                ..Default::default()
+            }
+            .normalized_for_sync();
+            let rounded = (song.id.parse::<i64>().unwrap() as f64) as i64;
+            let written = SyncPlaylistSongDeletion {
+                playlist_id: "17".into(),
+                song_id: rounded.to_string(),
+                album: "Another name".into(),
+                media_uri: Some(uri.into()),
+                ..Default::default()
+            };
+            assert!(written.matches_song("17", &song), "{uri}");
+            assert!(!written.matches_song("18", &song), "{uri}");
+            let sent = written.normalized_for_sync();
+            assert_eq!((&sent.song_id, sent.album.as_str()), (&song.id, album));
+            assert_eq!(sent.media_uri.as_deref(), Some(uri));
+            assert_eq!(sent.identity(), written.identity());
+
+            let played = SyncRecentPlayDeletion {
+                song_id: rounded.to_string(),
+                album: "Another name".into(),
+                media_uri: uri.into(),
+                deleted_at: 5,
+                device_id: "phone".into(),
+            };
+            assert_eq!(played.identity(), song.identity());
+            let sent = played.normalized_for_sync();
+            assert_eq!((&sent.song_id, sent.album.as_str()), (&song.id, album));
+            assert_eq!((sent.deleted_at, sent.device_id.as_str()), (5, "phone"));
+        }
+    }
+
+    /// 只有音频编号、没有媒体地址的旧记录：两边都只剩原来的编号和专辑名能对上
+    #[test]
+    fn a_deletion_without_a_reference_still_finds_the_song_it_was_written_for() {
+        for (channel, audio) in [
+            ("mod", "v1:com.example.radio:U29uZw"),
+            ("subsonic", "v1:0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11:QWJDZA"),
+        ] {
+            let song = SyncSong {
+                id: "-659128220487525600".into(),
+                album: "Album".into(),
+                channel_id: Some(channel.into()),
+                audio_id: Some(audio.into()),
+                ..Default::default()
+            };
+            assert_ne!(song.identity().id, song.id, "{channel}");
+            let deletion = SyncPlaylistSongDeletion {
+                playlist_id: "17".into(),
+                song_id: song.id.clone(),
+                album: song.album.clone(),
+                ..Default::default()
+            }
+            .normalized_for_sync();
+            let song = song.normalized_for_sync();
+            assert!(deletion.matches_song("17", &song), "{channel}");
+        }
+    }
+
+    #[test]
+    fn other_deletions_keep_their_own_words_when_normalized() {
+        let deletion = SyncPlaylistSongDeletion {
+            playlist_id: "17".into(),
+            song_id: "42".into(),
+            album: "Album".into(),
+            media_uri: Some(String::new()),
+            ..Default::default()
+        }
+        .normalized_for_sync();
+        assert_eq!(
+            (deletion.song_id.as_str(), deletion.album.as_str()),
+            ("42", "Album")
+        );
+        assert_eq!(deletion.media_uri, None);
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub fn import_all(database: &UserDatabase, directory: &Path) -> AppResult<()> {
     for (key, importer) in IMPORTERS {
         run_once(database, directory, key, *importer)?;
     }
-    Ok(())
+    crate::library::playlist_member::recognize_synced_tracks_once(database)
 }
 
 /// 执行一次性导入；返回本次是否真的执行了导入

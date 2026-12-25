@@ -196,8 +196,10 @@ describe('history store', () => {
       expect(replaced?.args).toMatchObject({ history: { entries: [{ playedAt: 500, resumePositionMs: 1200 }, { playedAt: 50 }] } })
     })
 
-    it('matches a server song deleted on another device by its full reference', async () => {
-      const song = 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD'
+    it.each([
+      ['server', 'subsonic:v1:11111111-1111-4111-8111-111111111111:QWJD', 'neri-server://11111111-1111-4111-8111-111111111111/song/QWJD'],
+      ['mod', 'mod:v1:com.example.radio:QWJD', 'neri-mod://com.example.radio/song/QWJD'],
+    ])('matches a %s song deleted on another device by its full reference', async (_, song, mediaUri) => {
       mocks.preloaded = snapshot([
         { track: { id: song, album: 'Renamed' }, playedAt: 10 },
         { track: { id: song.replace('QWJD', 'qwjd') }, playedAt: 10 },
@@ -205,8 +207,7 @@ describe('history store', () => {
       const history = useHistoryStore()
       // 编号超出 JS 能精确表示的整数，专辑名也和本机不同
       const deletion = {
-        songId: Number('-4611686018427387905'), album: 'Original', deletedAt: 200,
-        mediaUri: 'neri-server://11111111-1111-4111-8111-111111111111/song/QWJD',
+        songId: Number('-4611686018427387905'), album: 'Original', deletedAt: 200, mediaUri,
       }
 
       await expect(history.applySyncPayload({ entries: [], deletions: [deletion] })).resolves.toBe('applied')

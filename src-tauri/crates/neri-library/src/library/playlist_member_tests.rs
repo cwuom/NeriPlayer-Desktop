@@ -377,3 +377,160 @@ fn editing_songs_without_their_own_payload_keeps_them_apart() {
     assert_eq!(row(&database, FAVORITES).0, 4);
     assert_summary_is_current(&database);
 }
+
+const MOD_SONG: &str = "mod:v1:com.example.radio:U29uZw";
+const OTHER_MOD_SONG: &str = "mod:v1:com.example.radio:T3RoZXI";
+const SERVER_SONG: &str = "subsonic:v1:0f5a9f0e-3c52-4f0b-9a36-0b6c1b6f0c11:QWJDZA";
+
+fn synced(id: &str, membership: i64) -> TrackInfo {
+    let mut song = track(id, "");
+    song.source = if id.starts_with("mod:") {
+        TrackSource::Mod
+    } else {
+        TrackSource::Subsonic
+    };
+    attach_sync_membership_token_pub(&mut song, token(membership));
+    song
+}
+
+/// 不认识这类来源的旧版存下的样子：来源是本地，编号是纯数字，键和现在算的不同
+fn stored_by_an_older_release(id: &str, membership: i64) -> TrackInfo {
+    let song = synced(id, membership);
+    TrackInfo {
+        id: song.sync_payload.as_ref().unwrap().id.clone(),
+        source: TrackSource::Local,
+        playlist_key: Some(format!("{membership}|old|")),
+        ..song
+    }
+}
+
+fn library_of(tracks: Vec<TrackInfo>) -> UserDatabase {
+    let database = library();
+    let mut store = load(&database);
+    store.playlists[0].tracks = tracks;
+    store.playlists[0].modified_at = 42;
+    save(&database, &store);
+    database
+}
+
+/// 返回以后还要不要再认一遍
+fn recognize_once(database: &UserDatabase) -> bool {
+    recognize_synced_tracks_once(database).unwrap();
+    !database
+        .read(|connection| db::meta::is_flag_set(connection, SYNCED_SOURCES_KEY))
+        .unwrap()
+}
+
+/// 回归：旧版把同步来的模组歌曲存成本地歌曲，更新后同一首歌有两行，删掉一行另一行也没了
+#[test]
+fn synced_songs_stored_as_local_files_get_their_source_back_once() {
+    let local_file = TrackInfo {
+        source: TrackSource::Local,
+        ..track("local:song", "")
+    };
+    let renamed = TrackInfo {
+        title: "Renamed".into(),
+        ..stored_by_an_older_release(OTHER_MOD_SONG, 2)
+    };
+    let database = library_of(vec![
+        stored_by_an_older_release(MOD_SONG, 1),
+        synced(MOD_SONG, 1),
+        local_file,
+        renamed,
+        stored_by_an_older_release(SERVER_SONG, 3),
+    ]);
+    let untouched = row(&database, load(&database).playlists[1].id);
+
+    assert!(!recognize_once(&database));
+
+    let store = load(&database);
+    assert_eq!(
+        ids(&store, 0),
+        [MOD_SONG, "local:song", OTHER_MOD_SONG, SERVER_SONG]
+    );
+    let tracks = &store.playlists[0].tracks;
+    assert_eq!(tracks[2].source, TrackSource::Mod);
+    assert_eq!(tracks[2].title, "Renamed");
+    assert_eq!(tracks[3].source, TrackSource::Subsonic);
+    // 整理不算用户改过歌单，否则同步会拿它盖掉别的设备刚改的
+    assert_eq!(row(&database, FAVORITES).2, 42);
+    assert_eq!(row(&database, store.playlists[1].id), untouched);
+    assert_summary_is_current(&database);
+
+    assert!(remove_member_in(&database, FAVORITES, OTHER_MOD_SONG, deletion).unwrap());
+    assert_eq!(
+        ids(&load(&database), 0),
+        [MOD_SONG, "local:song", SERVER_SONG]
+    );
+}
+
+/// 旧的那份记着手机上的收藏，新的那份是在这台电脑上重新收藏的：删掉以后哪一次都不能留在云端
+#[test]
+fn copies_of_one_song_keep_every_time_it_was_added() {
+    let database = library_of(vec![
+        stored_by_an_older_release(MOD_SONG, 1),
+        synced(MOD_SONG, 2),
+        stored_by_an_older_release(OTHER_MOD_SONG, 3),
+        stored_by_an_older_release(OTHER_MOD_SONG, 4),
+    ]);
+
+    assert!(!recognize_once(&database));
+
+    assert_eq!(ids(&load(&database), 0), [MOD_SONG, OTHER_MOD_SONG]);
+    assert_summary_is_current(&database);
+    for (id, tokens) in [
+        (MOD_SONG, [token(1), token(2)]),
+        (OTHER_MOD_SONG, [token(3), token(4)]),
+    ] {
+        remove_member_in(&database, FAVORITES, id, deletion).unwrap();
+        let deletions = load(&database).playlist_song_deletions;
+        let written = deletions.last().unwrap();
+        assert_eq!(written.removed_membership_tokens, tokens, "{id}");
+    }
+}
+
+/// 一首歌读不出来时，资料库照样打开，其余的歌照样认回来；那一行原样留着，读得出来以后再认
+#[test]
+fn a_song_that_cannot_be_read_is_left_as_it_is_and_tried_again() {
+    let skipped = stored_by_an_older_release(MOD_SONG, 1);
+    let database = library_of(vec![
+        skipped.clone(),
+        stored_by_an_older_release(OTHER_MOD_SONG, 2),
+    ]);
+    let unreadable = r#"{"source":"later"}"#;
+    let payloads = |database: &UserDatabase| -> Vec<(String, String)> {
+        database
+            .read(|connection| {
+                Ok(connection
+                    .prepare(
+                        "SELECT track_id, member_payload_json FROM playlist_member
+                         WHERE playlist_id = ?1 ORDER BY display_position",
+                    )?
+                    .query_map([FAVORITES], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?)
+            })
+            .unwrap()
+    };
+    let store_payload = |payload: &str| {
+        database
+            .write(|transaction| {
+                Ok(transaction.execute(
+                    "UPDATE playlist_member SET member_payload_json = ?1 WHERE track_id = ?2",
+                    [payload, &skipped.id],
+                )?)
+            })
+            .unwrap()
+    };
+    assert_eq!(store_payload(unreadable), 1);
+
+    assert!(recognize_once(&database));
+
+    let stored = payloads(&database);
+    assert_eq!(stored[0], (skipped.id.clone(), unreadable.to_string()));
+    assert_eq!(stored[1].0, OTHER_MOD_SONG);
+    assert!(parse_member(&stored[1].1).is_ok());
+
+    store_payload(&serde_json::to_string(&skipped).unwrap());
+    assert!(!recognize_once(&database));
+    assert_eq!(ids(&load(&database), 0), [MOD_SONG, OTHER_MOD_SONG]);
+}
