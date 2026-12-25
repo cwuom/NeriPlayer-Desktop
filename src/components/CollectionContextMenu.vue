@@ -4,7 +4,8 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { openExternalUrl } from '@/modules/links/openExternalUrl'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
+import { collectionSubject } from '@/stores/mods/app/menu'
 import { useToastStore } from '@/stores/toast'
 import type { CollectionMenuTarget } from '@/utils/collectionLinks'
 import { createContextMenuItem, type ContextMenuActionItem } from '@/utils/contextMenu'
@@ -27,6 +28,8 @@ const menu = ref<{ open: boolean; x: number; y: number; target: CollectionMenuTa
 // 收藏状态要查一次才知道；查询期间该项不可点，菜单换了目标后旧结果丢弃
 const favorite = ref<{ target: PlaylistFavoriteTarget; saved: boolean | null } | null>(null)
 let favoriteRequest = 0
+
+const subject = computed(() => collectionSubject(menu.value.target?.subject, favorite.value?.target))
 
 const items = computed(() => {
   const webUrl = menu.value.target?.webUrl
@@ -89,5 +92,5 @@ defineExpose({ open })
 </script>
 
 <template>
-  <ContextMenu v-model:open="menu.open" :x="menu.x" :y="menu.y" :items="items" @click="handleClick" />
+  <ModContextMenu v-model:open="menu.open" :x="menu.x" :y="menu.y" :items="items" :subject="subject" @click="handleClick" />
 </template>

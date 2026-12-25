@@ -6,10 +6,11 @@ import type { TrackInfo } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import M3Input from '@/components/ui/M3Input.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
+import ModAddTargets from '@/components/mods/source/ModAddTargets.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
 import { useEscapeClose } from '@/composables/useEscapeClose'
-import { isServerCover } from '@/utils/cover/serverCover'
+import { isBackendCover } from '@/utils/cover/serverCover'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 
@@ -40,7 +41,7 @@ interface PlaylistInfo {
 /// B 站图床带防盗链，必须走后端代理组件；其余来源直接 img
 /// B 站图床要带 Referer，音乐服务器要由后端签名：两种都不能直接交给 <img>
 function needsCoverProxy(url: string | null): boolean {
-  return !!url && (/hdslb\.com/.test(url) || isServerCover(url))
+  return !!url && (/hdslb\.com/.test(url) || isBackendCover(url))
 }
 
 /// 加载失败的封面回退到图标，避免破图占位
@@ -203,6 +204,8 @@ onMounted(() => {
               <span class="material-symbols-rounded">check</span>
             </button>
           </div>
+
+          <ModAddTargets :tracks="targetTracks()" @done="close" />
 
           <!-- 歌单列表 -->
           <TransitionGroup v-if="playlists.length > 0" tag="div" name="atp-list" class="atp-list" appear>

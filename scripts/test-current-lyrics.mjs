@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 import { subtitle } from './bili-subtitle-test-loader.mjs'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 async function loadModule(path, dependencies) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
@@ -34,17 +35,21 @@ const watchers = []
 function trigger() {
   for (const watcher of watchers) {
     const next = watcher.source()
-    if (next === watcher.last) continue
+    if (watcher.many ? next.every((value, index) => value === watcher.last[index]) : next === watcher.last) continue
+    const { last } = watcher
     watcher.last = next
-    watcher.callback(next)
+    watcher.callback(next, last, () => {})
   }
 }
 const vue = {
   ref: value => ({ value }),
   shallowRef: value => ({ value }),
   computed: getter => ({ get value() { return getter() } }),
-  watch: (source, callback) => {
-    watchers.push({ source, callback, last: source() })
+  watch: (watched, callback) => {
+    const read = one => (typeof one === 'function' ? one() : one.value)
+    const many = Array.isArray(watched)
+    const source = () => (many ? watched.map(read) : read(watched))
+    watchers.push({ source, many, callback, last: source() })
     return () => {}
   },
 }
@@ -159,6 +164,7 @@ const { useCurrentLyricsStore } = await loadModule('../src/stores/currentLyrics.
     rememberLyricSource: (track, source) => { if (source) sources.set(track.id, source); else sources.delete(track.id) },
   },
   ...loadServerModules(),
+  ...loadSourceModules(['@/modules/lyrics/modLyrics', '@/modules/mods/songRef'], { vue }),
   '@/modules/playback/playbackSource': { getPlaybackSourceKind: track => track.id.split(':')[0] },
   '@/modules/playback/playbackRequest': {
     playbackSessionTrackKey: (has, playlistKey, id) => (has && id ? playlistKey || id : 'empty'),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 服务器歌曲列表：音乐库、探索页、专辑和歌单详情共用，行内操作与其它平台的歌单一致
+// 服务器和模组音源的歌曲列表：音乐库、探索页、专辑和歌单详情共用，行内操作与其它平台的歌单一致
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
@@ -7,10 +7,14 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
+import ModBadges from '@/components/mods/source/ModBadges.vue'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useTrackSelection } from '@/composables/useTrackSelection'
+import { disabledReason, playableSongs, playOrExplain } from '@/modules/mods/source/playable'
 import { useDownloadStore } from '@/stores/download'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
+import { useToastStore } from '@/stores/toast'
+import { createContextMenuItem } from '@/utils/contextMenu'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { useRenderWindow } from './useRenderWindow'
 
@@ -22,7 +26,10 @@ const props = defineProps<{
   resetKey?: string
   /** 隐藏专辑列（专辑详情里每行都一样） */
   hideAlbum?: boolean
+  /** 能把歌移出这个歌单，点了以后发出 remove */
+  removable?: boolean
 }>()
+const emit = defineEmits<{ remove: [tracks: TrackInfo[]] }>()
 
 const { t } = useI18n()
 const player = usePlayerStore()
@@ -45,9 +52,14 @@ const playlistDialogOpen = ref(false)
 const playlistTracks = ref<TrackInfo[]>([])
 
 function play(track: TrackInfo) {
-  if (selectionMode.value) toggleSelected(track.id)
-  else player.playAll(queue.value, track.id)
+  if (selectionMode.value) return toggleSelected(track.id)
+  playOrExplain(queue.value, track, reason => useToastStore().show(reason, 'info'), player.playAll)
 }
+
+const removeItem = () => (props.removable ? [createContextMenuItem(t('mods.removal_confirm'), { id: 'remove', icon: 'playlist_remove' })] : [])
+
+/** 用户确认以后才移出，选好的歌先留着，取消了还能接着选 */
+const removeSelected = () => emit('remove', [...selectedItems.value])
 
 function openMenu(event: MouseEvent, track: TrackInfo) {
   if (selectionMode.value) {
@@ -63,7 +75,7 @@ function takeSelected(): TrackInfo[] {
 }
 
 function playSelected() {
-  const tracks = takeSelected()
+  const tracks = playableSongs(takeSelected())
   if (tracks.length) player.playAll(tracks)
 }
 
@@ -85,7 +97,7 @@ function ensureRendered(trackId: string): boolean {
   return ensureIndex(props.tracks.findIndex(track => track.id === trackId))
 }
 
-defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, ensureRendered })
+defineExpose({ enterSelectionMode: () => enterSelectionMode(), leaveSelectionMode, selectionMode, ensureRendered })
 </script>
 
 <template>
@@ -94,6 +106,7 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, en
       v-if="selectionMode"
       class="server-selection"
       :selected-count="selectedItems.length"
+      :tracks="selectedItems"
       :visible-selected-count="visibleSelectedCount"
       :all-visible-selected="allVisibleSelected"
       @select-all="toggleSelectAllVisible"
@@ -102,6 +115,9 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, en
       @queue="queueSelected"
       @playlist="addSelectedToPlaylist"
       @download="downloadSelected"
+      :show-delete="removable"
+      :delete-label="t('mods.removal_confirm')"
+      @delete="removeSelected"
       @exit="leaveSelectionMode"
     />
     <TrackListHeader :album="!hideAlbum" more />
@@ -110,7 +126,7 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, en
         v-for="(track, index) in visibleItems"
         :key="track.id"
         class="track-item"
-        :class="{ active: player.currentTrack?.id === track.id, selected: selectionMode && selectedIds.has(track.id), 'selection-mode': selectionMode }"
+        :class="{ active: player.currentTrack?.id === track.id, selected: selectionMode && selectedIds.has(track.id), 'selection-mode': selectionMode, disabled: disabledReason(track) }"
         :data-track-key="track.id"
         role="button"
         tabindex="0"
@@ -137,7 +153,9 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, en
           <span v-else class="material-symbols-rounded filled">music_note</span>
         </div>
         <div class="track-info">
-          <div class="track-title">{{ track.title }}</div>
+          <div class="track-title">
+            {{ track.title }}<ModBadges v-if="track.modInfo?.badges" :badges="track.modInfo.badges" />
+          </div>
           <div class="track-meta">{{ track.artist }}<span v-if="track.album && !hideAlbum" class="track-meta-album"> · {{ track.album }}</span></div>
         </div>
         <div v-if="!hideAlbum" class="track-album">{{ track.album }}</div>
@@ -154,7 +172,14 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, en
       </div>
     </div>
     <div v-if="hasMore" ref="sentinel" class="server-sentinel" aria-hidden="true" />
-    <TrackContextMenu ref="menuRef" selectable @play="play" @select="enterSelectionMode($event)" />
+    <TrackContextMenu
+      ref="menuRef"
+      selectable
+      :extra-items="removeItem"
+      @play="play"
+      @select="enterSelectionMode($event)"
+      @action="(id, track) => id === 'remove' && emit('remove', [track])"
+    />
     <AddToPlaylistDialog v-model:open="playlistDialogOpen" :tracks="playlistTracks" />
   </div>
 </template>
@@ -163,6 +188,9 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), selectionMode, en
 @use '@/styles/detail-view.scss' as *;
 
 .server-sentinel { height: 1px; }
+
+/* 模组说放不了的歌 */
+.track-item.disabled > :not(.track-more) { opacity: 0.45; }
 
 .track-item:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 

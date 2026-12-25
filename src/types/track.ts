@@ -14,7 +14,19 @@ export interface TrackInfo {
   fileModifiedMs?: number
   syncPayload?: Record<string, unknown>
   playlistKey?: string
+  /** 只有模组音源的歌才有，见 stores/mods/songs.ts */
+  modInfo?: ModSongInfo
 }
+
+/** 模组给的附加内容：能打开的歌手和专辑、小标签，以及放不了的原因 */
+export interface ModSongInfo {
+  artists?: { id: string, name: string }[]
+  albumId?: string
+  badges?: ModBadge[]
+  disabled?: string
+}
+
+export interface ModBadge { text: string, tone?: string }
 
 export interface LyricWord {
   startMs: number

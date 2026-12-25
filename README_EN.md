@@ -231,6 +231,17 @@ Both light and dark, with a theme color that follows the cover or one you choose
 
 <img src="docs/images/readme/themes-en.webp" width="100%" alt="Left: the home page in light mode. Right: a playlist in dark mode with the current song highlighted" />
 
+### Mods: add something of your own
+
+Let snow fall on the player page, change the icons for a festival, replace the home page with one of your own, or plug in a music source you wrote. Mods do all of this. A mod is one `.zip` or `.js` file: install it, turn it on, done. **Mods made for the phone work on a computer unchanged.**
+
+- **Eleven are built in**: snowfall, aurora, starry sky, falling petals, fireworks, sky lanterns, and Festivals, which changes the icons on festival days. Amount and color are adjustable
+- **LX Music source scripts work**: import them from a file or a link. The app ships and recommends none
+- **You decide what they may do**: every website and every permission is listed before installation, and you can turn off what you do not want to give. Mods run in a separate process that has no network or file access of its own, and they never see your sign-in details
+- **Unused mods cost nothing**: with no mod at work, that process does not exist
+
+To install one someone else wrote, open Settings → Mods, pick a file, paste a link, or drag the file in, look through the permissions, and click Install. The [user guide](./docs/user-guide_EN.md#mods) explains how to use mods and what differs from the phone; to write one, see the [developer docs](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/README_EN.md).
+
 ### And also
 
 - **Heartbeat mode** keeps recommending songs after the current one, and you can block artists you do not like
@@ -251,6 +262,9 @@ That depends on your own account. NeriPlayer provides no music itself and no way
 
 **Do I have to sign in?**<br>
 No. Music on your computer plays without an account. Without signing in, NetEase Cloud Music and Bilibili may limit search, playlists, and playback.
+
+**Are mods from other people safe?**<br>
+A mod never sees your sign-in details for NetEase Cloud Music, Bilibili, or YouTube Music, cannot read the files on your computer, and needs your consent for every permission. A mod with network access can still send away what you let it see, so install only those you trust and turn off permissions it does not need. [How to judge a mod](./docs/user-guide_EN.md#mods)
 
 **Where do my account and listening history go?**<br>
 By default they stay on your computer, and the app has no advertising, analytics, or crash-reporting SDK. With sync on, playlists and stats go only to your own GitHub repository or WebDAV target. See [privacy and data](./docs/user-guide_EN.md#privacy-and-data).
@@ -278,6 +292,7 @@ pnpm tauri dev
 ```
 
 - **Build it and contribute**: [contribution guide](./CONTRIBUTING_EN.md), [implementation overview](./docs/implementation_EN.md)
+- **Write mods**: [developer docs](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/README_EN.md), the same as for the phone
 - **Host your own Listen Together server**: [deployment](./docs/user-guide_EN.md#listen-together-server)
 
 Next on the list are fuller QQ Music support, resumable downloads, and testing on more systems and desktop environments. Issues and pull requests are welcome; please follow the [code of conduct](./CODE_OF_CONDUCT.md).

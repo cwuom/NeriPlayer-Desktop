@@ -8,6 +8,7 @@ import {
 } from '@/modules/bilibili/biliMusicHome'
 import { buildHomeBlocks, type HomeSectionShape } from '@/modules/home/homeBlocks'
 import { visibleHomeSections } from '@/modules/home/homeLayout'
+import { youtubeCollection } from '@/modules/mods/app/collections'
 import { biliPlaylistKindOf } from '@/modules/library/biliLibraryPlaylists'
 import {
   NETEASE_HOME_SECTIONS, homeSectionMoreRoute, isHomeSectionHidden, type HomeSectionState,
@@ -23,6 +24,8 @@ import { useContinuePlaylistsStore } from '@/stores/continuePlaylists'
 import { useHistoryStore } from '@/stores/history'
 import { useHomeFeedStore } from '@/stores/homeFeed'
 import { useLibraryStore } from '@/stores/library'
+import { useArrangedHome, type HomeGroup } from '@/stores/mods/app/homeOrder'
+import { useModPlacesStore } from '@/stores/mods/places'
 import { useRecommendStore } from '@/stores/recommend'
 import { useSettingsStore } from '@/stores/settings'
 import type { TrackInfo } from '@/types/track'
@@ -62,10 +65,14 @@ const hasContent = (state: HomeSectionState) => state.songs.length > 0 || state.
 const isPending = (state: HomeSectionState) => state.loading || Boolean(state.error)
 
 function youtubeCardTarget(card: YoutubeHomeCard): CollectionMenuTarget {
-  if (card.cardType !== 'artist') return platformPlaylistTarget('youtube', card.id)
+  if (card.cardType !== 'artist') {
+    const subject = youtubeCollection(String(card.id), undefined, { title: card.name, coverUrl: card.coverUrl, creator: card.subtitle })
+    return { ...platformPlaylistTarget('youtube', card.id), subject }
+  }
   return {
     route: { name: 'youtube-artist', params: { browseId: card.id }, query: { name: card.name, cover: card.coverUrl, subtitle: card.subtitle ?? '' } },
     webUrl: collectionWebUrl('youtube', 'artist', card.id),
+    subject: { platform: 'youtube', kind: 'artist', id: String(card.id), title: card.name, coverUrl: card.coverUrl },
   }
 }
 
@@ -85,6 +92,7 @@ export function useHomeSections(biliMusic: ReturnType<typeof createBiliMusicHome
   const history = useHistoryStore()
   const library = useLibraryStore()
   const recentPlaylists = useContinuePlaylistsStore()
+  const modPlaces = useModPlacesStore()
   const { t, locale } = useI18n()
   const today = useToday(locale)
   const international = computed(() => settings.internationalizationEnabled)
@@ -195,13 +203,35 @@ export function useHomeSections(biliMusic: ReturnType<typeof createBiliMusicHome
     return youtube ? youtubeView(youtube) : ownSections[id]?.() ?? null
   }
 
-  const views = computed(() => {
+  /** 交给模组整理的只有平台的推荐，分组的名字和手机上一样 */
+  function groupOf({ id, title, state, cards }: HomeSectionView): HomeGroup<HomeCardItem> {
+    const [source, section] = NETEASE_BY_KEY.has(id) ? ['netease' as const, id]
+      : id.startsWith('bili_music_') ? ['bilibili' as const, id.slice('bili_'.length)]
+        : ownSections[id] ? ['' as const, ''] : ['youtube' as const, title]
+    return { id, source, section, songs: state.songs, cards }
+  }
+
+  const plainViews = computed(() => {
     const ids = [...NETEASE_BY_KEY.keys(), ...Object.keys(ownSections), ...youtubeSections.value.map(section => section.key)]
     return new Map(ids.flatMap((id) => {
       const section = resolveView(id)
       return section ? [[id, section] as const] : []
     }))
   })
+  const arranged = useArrangedHome(() => [...plainViews.value.values()].map(groupOf))
+
+  /** 模组把一组全拿掉时，连标题一起不显示。榜单要留着，才能切到别的榜 */
+  function arrangedView(view: HomeSectionView): HomeSectionView | null {
+    const group = groupOf(view)
+    const shown = arranged.value(group)
+    if (shown === group) return view
+    if (view.id !== BILI_MUSIC_RANK_SECTION.key && !shown.songs.length && !shown.cards.length) return null
+    return { ...view, state: { ...view.state, songs: [...shown.songs] }, cards: [...shown.cards] }
+  }
+  const views = computed(() => new Map([...plainViews.value].flatMap(([id, view]) => {
+    const shown = arrangedView(view)
+    return shown ? [[id, shown] as const] : []
+  })))
 
   /** 哪些栏目画成歌曲列表：歌单类的栏目加载时还没有卡片，不能靠内容判断 */
   function shapeOf(id: string): HomeSectionShape {
@@ -220,6 +250,7 @@ export function useHomeSections(biliMusic: ReturnType<typeof createBiliMusicHome
     international.value ? 'international' : 'domestic',
     shapeOf,
     major => major === 'feed' ? youtubeFeed.value.map(section => section.key) : null,
+    modPlaces.arrange,
   ))
 
   return { blocks, views, youtubeSections }

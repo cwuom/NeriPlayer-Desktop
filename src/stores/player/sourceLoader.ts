@@ -1,10 +1,11 @@
 import type { Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { useDownloadStore } from '@/stores/download'
+import { useDownloadStore, type DownloadedTrack } from '@/stores/download'
 import { MAX_MEDIA_CACHE_SIZE_MB, MIN_MEDIA_CACHE_SIZE_MB, useSettingsStore } from '@/stores/settings'
 import {
   getPlaybackSourceKind,
   isRemotePlaybackTrack,
+  modCacheFallbacks,
   normalizeBitrateKbps,
   playbackCacheReadCandidates,
   playbackCacheWriteOptions,
@@ -13,12 +14,16 @@ import {
   resolvePlaybackResult,
   selectPlaybackCandidate,
   type PlaybackCacheReadCandidate,
+  type PlaybackCacheWriteOptions,
   type PlaybackResolution,
+  type PlaybackResolveOptions,
   type PlaybackSourceKind,
   type PlaybackSourceSettings,
   type ResolvedPlaybackSource,
 } from '@/modules/playback/playbackSource'
 import { isForbiddenStreamError, keepForbiddenStreamError, PlaybackFailure } from '@/modules/playback/playbackFailure'
+import { modAudio, modsGoFirst, rejectModStream, type ModUrlReason } from '@/modules/playback/mods/modAudio'
+import { askAboutPreview, chooseTrackQuality, isDecided, recoverWithMods, type PlaybackNotice } from '@/modules/playback/mods/modDecisions'
 import { playbackPrefetchManager } from '@/modules/playback/playbackPrefetch'
 import { recallPlayedQuality, rememberPlayedQuality } from '@/modules/playback/playedQualityMemory'
 import { shouldResolvePlaybackSourceInParallel, type PlaybackLoadStart } from '@/modules/playback/playbackRequest'
@@ -42,6 +47,9 @@ import { getTrackCoverUrl } from '@/utils/trackCover'
 import type { TrackInfo } from '@/types/track'
 import { tracePlaybackUi } from './trace'
 import type { PlayFunction } from './types'
+import i18n from '@/i18n'
+import { useToastStore } from '@/stores/toast'
+import { failureAction } from '@/stores/mods/app/gates'
 
 const log = createLogger('player')
 
@@ -137,6 +145,8 @@ export interface LoadedPlaybackSource {
   dur: number
   playedFromPlaybackCache: boolean
   playingPreviewClip: boolean
+  /** 模组随地址说的话，代替应用自己的试听提示 */
+  notice?: PlaybackNotice
 }
 
 export interface PlaybackSourceLoaderContext {
@@ -163,11 +173,98 @@ export interface PlaybackSourceLoaderContext {
   resetDecodedAudioInfo: () => void
   readLocalAudioInfo: (path: string, requestGeneration: number) => void
   applyResolvedBiliVideoSkipTarget: (track: TrackInfo, target: ResolvedBiliVideoTarget, requestGeneration: number) => void
-  takePrefetchedPlaybackUrl: (track: TrackInfo) => ResolvedPlaybackSource | null
+  takePrefetchedPlaybackUrl: (track: TrackInfo, settings: PlaybackSourceSettings) => ResolvedPlaybackSource | null
   playbackSourceSettings: () => PlaybackSourceSettings
   hasCompleteCachedAudio: (candidates: readonly PlaybackCacheReadCandidate[]) => Promise<boolean>
   /** 解析请求带上当前播放代际，后端据此丢弃过期请求 */
   currentRequestGeneration: () => number
+}
+
+/** 直链（一起听）也标记 isPreview 以免进缓存，不能据此提示试听 */
+const isPreviewClip = ({ source, isPreview, cacheKey }: ResolvedPlaybackSource): boolean =>
+  (source === 'netease' || source === 'mod') && isPreview === true && !cacheKey.endsWith('|direct')
+
+/** 在线装载一首歌时先定下来的几件事 */
+interface RemoteStart {
+  request: PlaybackSourceRequest
+  purpose: ModUrlReason
+  settings: PlaybackSourceSettings
+  /** 实际播放的音质按它记下来 */
+  qualityMemoryKey: string
+  cacheCandidates: PlaybackCacheReadCandidate[]
+  /** 在线的都放不了时，存着的哪些还能用 */
+  spareCandidates: () => PlaybackCacheReadCandidate[]
+}
+
+interface PlayedSource {
+  dur: number
+  /** 真正放出来的那个候选 */
+  source: ResolvedPlaybackSource
+}
+
+const msSince = (started: number): number => Math.round(performance.now() - started)
+
+const failedResolution = (error: unknown): PlaybackResolution => ({
+  type: 'failure',
+  message: error instanceof Error ? error.message : String(error),
+  retryable: true,
+})
+
+function remoteStart(request: PlaybackSourceRequest, purpose: ModUrlReason, settings: PlaybackSourceSettings): RemoteStart {
+  const { track, forceResolve } = request
+  const stored = playbackCacheReadCandidates(track, settings)
+  // 用户让模组先来的，存着的是平台自己的那份，等模组和平台都放不了再用
+  const modsFirst = modsGoFirst(track)
+  return {
+    request, purpose, settings,
+    qualityMemoryKey: stored[0]?.cacheKey ?? '',
+    cacheCandidates: forceResolve || modsFirst ? [] : stored,
+    spareCandidates: () => (modsFirst ? stored : modCacheFallbacks(track, settings)),
+  }
+}
+
+function rememberActualQuality(memoryKey: string, { isPreview, source, audioInfo, ...played }: ResolvedPlaybackSource): void {
+  if (isPreview || source === 'local') return
+  const known: Partial<NonNullable<ResolvedPlaybackSource['audioInfo']>> = audioInfo ?? {}
+  rememberPlayedQuality(memoryKey, {
+    qualityKey: known.qualityKey ?? played.qualityKey,
+    codecLabel: known.codecLabel ?? played.codec,
+    bitrateKbps: known.bitrateKbps ?? normalizeBitrateKbps(played.bitrate),
+    mimeType: known.mimeType,
+  })
+}
+
+/** 用后端打开一个候选地址；本机上的那份当文件打开 */
+function openCandidate(
+  { track, token, transitionFadeOutMs, transitionFadeInMs, isCurrent }: PlaybackSourceRequest, startPlan: PlaybackLoadStartPlan,
+  address: string, selected: ResolvedPlaybackSource, cacheWrite: PlaybackCacheWriteOptions,
+): Promise<number> {
+  const durationHintMs = selected.durationMs || track.durationMs
+  if (selected.source === 'local') {
+    return playDownloadedFile(
+      address, durationHintMs, startPlan.useCrossfade, transitionFadeOutMs, transitionFadeInMs, token, startPlan.positionMs,
+    )
+  }
+  return playRemoteUrl(
+    address,
+    durationHintMs,
+    startPlan.useCrossfade,
+    transitionFadeOutMs,
+    transitionFadeInMs,
+    token,
+    isCurrent,
+    startPlan.positionMs,
+    cacheWrite.cacheKey,
+    cacheWrite.expectedContentLength,
+    cacheWrite.expectedContentMd5,
+    selected.streamType,
+  )
+}
+
+function resolutionError(resolution: Exclude<PlaybackResolution, ResolvedPlaybackSource>): Error {
+  if (resolution.type === 'requires_login') return new PlaybackFailure('requires_login', resolution.message || 'Playback requires login')
+  if (resolution.type === 'waiting_for_authoritative_stream') return new Error('Waiting for authoritative playback stream')
+  return new PlaybackFailure(resolution.reason ?? 'url_error', resolution.message, resolution.failureKind, resolution.details)
 }
 
 /**
@@ -183,338 +280,367 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
     playbackSourceSettings, hasCompleteCachedAudio, currentRequestGeneration,
   } = ctx
 
-  async function resolvePlaybackUrl(
-    track: TrackInfo,
-    forceRefresh = false,
-    qualityOverride?: string,
-    avoidDirect = false,
-  ): Promise<PlaybackResolution> {
-    return resolvePlaybackResult(track, playbackSourceSettings(), {
-      forceRefresh,
-      qualityOverride,
-      avoidDirect,
+  // 换音质重播时地址本来就没有坏，不能告诉模组是坏了
+  let switchingQuality = false
+
+  /** 模组可以给正在放的这首歌另选音质 */
+  const settingsFor = (track: TrackInfo): PlaybackSourceSettings => {
+    const settings = playbackSourceSettings()
+    return modAudio()?.chosenSettings(track, settings) ?? settings
+  }
+
+  async function resolvePlaybackUrl(track: TrackInfo, options: PlaybackResolveOptions): Promise<PlaybackResolution> {
+    return resolvePlaybackResult(track, settingsFor(track), {
+      ...options,
       requestGeneration: currentRequestGeneration(),
     })
   }
 
+  /** 没有模组过问时只装载一次，和原来一样 */
   async function loadPlaybackSource(request: PlaybackSourceRequest): Promise<LoadedPlaybackSource | null> {
-    const {
-      track, token, forceResolve, hadPlaybackSessionBeforeRequest, requestStarted,
-      transitionFadeOutMs, transitionFadeInMs, isCurrent, currentLoadStartPlan, markLoadStartApplied,
-    } = request
-    let dur = 0
-    let playedFromDownloadedFile = false
-    let playedFromPlaybackCache = false
-    let playingPreviewClip = false
+    const { track, isCurrent } = request
+    if (!isRemotePlaybackTrack(track)) return loadSource(request, 'play')
+    if (!request.forceResolve) await chooseTrackQuality(track, playbackSourceSettings())
+    if (!isCurrent()) return null
+    const purpose = request.forceResolve && !switchingQuality ? 'refresh' : 'play'
+    return recoverWithMods(track, isCurrent, again => (
+      again ? loadSource({ ...request, forceResolve: true }, 'refresh') : loadSource(request, purpose)
+    ))
+  }
+
+  async function loadSource(request: PlaybackSourceRequest, purpose: ModUrlReason): Promise<LoadedPlaybackSource | null> {
+    const { track, isCurrent } = request
     playError.value = null
     audioInfo.value = null
     resetDecodedAudioInfo()
     isPlayingFromDownload.value = false
     isPlayingFromCache.value = false
 
+    if (!isRemotePlaybackTrack(track)) return startLocalFile(request)
     const downloaded = downloadedTrackForPlayback(track)
-    if (downloaded?.filePath && !audioFileMutations.has(audioFilePathKey(downloaded.filePath)) && isRemotePlaybackTrack(track)) {
-      try {
-        const startPlan = currentLoadStartPlan()
-        dur = await playDownloadedFile(
-          downloaded.filePath,
-          downloaded.durationMs || track.durationMs,
-          startPlan.useCrossfade,
-          transitionFadeOutMs,
-          transitionFadeInMs,
-          token,
-          startPlan.positionMs,
-        )
-        if (!isCurrent()) return null
-        if (isBiliVideoSkipTrack(track)) {
-          const downloadedTarget = resolveBiliVideoSkipTarget({ ...track, album: downloaded.album, syncPayload: undefined })
-          if (downloadedTarget) applyResolvedBiliVideoSkipTarget(track, downloadedTarget, token)
-        }
-        markLoadStartApplied(startPlan)
-        playedFromDownloadedFile = true
-        setLoadedFromDownloadPath(downloaded.filePath)
-        isPlayingFromDownload.value = true
-      } catch (e) {
-        if (!isCurrent()) return null
-        log.warn('downloaded file unavailable, falling back to online source:', e)
-        setLoadedFromDownloadPath(null)
-        isPlayingFromDownload.value = false
-      }
+    if (downloaded?.filePath && !audioFileMutations.has(audioFilePathKey(downloaded.filePath))) {
+      const started = await startDownloadedFile(request, downloaded)
+      if (started || !isCurrent()) return started
     }
+    return startRemote(request, purpose)
+  }
 
-    if (playedFromDownloadedFile) {
-      if (downloaded?.filePath) readLocalAudioInfo(downloaded.filePath, token)
-      resetUrlResolveTime()
-    } else if (isRemotePlaybackTrack(track)) {
-      setLoadedFromDownloadPath(null)
-      isPlayingFromDownload.value = false
-      // 进入在线解析前默认非缓存; 命中缓存时会再置 true
-      isPlayingFromCache.value = false
-      // 强制重新解析（切换音质、断流恢复）不读缓存、不用预取结果，否则会重播刚要替换掉的那份
-      const prefetchedResolution = forceResolve ? null : takePrefetchedPlaybackUrl(track)
-      const qualityMemoryKey = playbackCacheReadCandidates(track, playbackSourceSettings())[0]?.cacheKey ?? ''
-      const cacheCandidates = forceResolve ? [] : playbackCacheReadCandidates(track, playbackSourceSettings())
-      const hasCompleteCache = await hasCompleteCachedAudio(cacheCandidates)
-      if (!isCurrent()) return null
-      const resolveInParallel = shouldResolvePlaybackSourceInParallel(
-        hadPlaybackSessionBeforeRequest,
-        !!prefetchedResolution,
-        hasCompleteCache,
+  async function startDownloadedFile(
+    request: PlaybackSourceRequest, downloaded: DownloadedTrack,
+  ): Promise<LoadedPlaybackSource | null> {
+    const { track, token, isCurrent } = request
+    let dur: number
+    try {
+      const startPlan = request.currentLoadStartPlan()
+      dur = await playDownloadedFile(
+        downloaded.filePath,
+        downloaded.durationMs || track.durationMs,
+        startPlan.useCrossfade,
+        request.transitionFadeOutMs,
+        request.transitionFadeInMs,
+        token,
+        startPlan.positionMs,
       )
-      const coldResolution = resolveInParallel
-        ? resolvePlaybackUrl(track, forceResolve).catch((error): PlaybackResolution => ({
-            type: 'failure',
-            message: error instanceof Error ? error.message : String(error),
-            retryable: true,
-          }))
-        : null
+      if (!isCurrent()) return null
+      if (isBiliVideoSkipTrack(track)) {
+        const downloadedTarget = resolveBiliVideoSkipTarget({ ...track, album: downloaded.album, syncPayload: undefined })
+        if (downloadedTarget) applyResolvedBiliVideoSkipTarget(track, downloadedTarget, token)
+      }
+      request.markLoadStartApplied(startPlan)
+    } catch (e) {
+      if (isCurrent()) log.warn('downloaded file unavailable, falling back to online source:', e)
+      return null
+    }
+    setLoadedFromDownloadPath(downloaded.filePath)
+    isPlayingFromDownload.value = true
+    readLocalAudioInfo(downloaded.filePath, token)
+    resetUrlResolveTime()
+    return { dur, playedFromPlaybackCache: false, playingPreviewClip: false }
+  }
+
+  async function startLocalFile(request: PlaybackSourceRequest): Promise<LoadedPlaybackSource | null> {
+    const { track, token } = request
+    setLoadedFromDownloadPath(null)
+    const startPlan = request.currentLoadStartPlan()
+    tracePlaybackUi(
+      'backend_file_start',
+      track,
+      `startMs=${startPlan.positionMs}, crossfade=${startPlan.useCrossfade}`,
+      token,
+    )
+    const dur = await playDownloadedFile(
+      track.audioUrl,
+      track.durationMs,
+      startPlan.useCrossfade,
+      request.transitionFadeOutMs,
+      request.transitionFadeInMs,
+      token,
+      startPlan.positionMs,
+    )
+    if (!request.isCurrent()) return null
+    request.markLoadStartApplied(startPlan)
+    readLocalAudioInfo(track.audioUrl, token)
+    return { dur, playedFromPlaybackCache: false, playingPreviewClip: false }
+  }
+
+  /** 完整磁盘缓存 → 在线解析；都放不了时才用存着的另一份 */
+  async function startRemote(request: PlaybackSourceRequest, purpose: ModUrlReason): Promise<LoadedPlaybackSource | null> {
+    const { track, forceResolve, isCurrent } = request
+    setLoadedFromDownloadPath(null)
+    // 强制重新解析（切换音质、断流恢复）不读缓存、不用预取结果，否则会重播刚要替换掉的那份
+    const settings = settingsFor(track)
+    const prefetched = forceResolve ? null : takePrefetchedPlaybackUrl(track, settings)
+    const start = remoteStart(request, purpose, settings)
+    const hasCompleteCache = await hasCompleteCachedAudio(start.cacheCandidates)
+    if (!isCurrent()) return null
+    const coldResolution = resolveAhead(start, !!prefetched, hasCompleteCache)
+    const cached = await startFromCache(start, start.cacheCandidates)
+    if (cached || !isCurrent()) return cached
+    try {
+      return await startOnline(start, prefetched, coldResolution)
+    } catch (error) {
+      if (!isCurrent()) return null
+      return startFromSpareCache(start, error)
+    }
+  }
+
+  /** 冷启动时查缓存和取地址同时进行 */
+  function resolveAhead(start: RemoteStart, prefetched: boolean, hasCompleteCache: boolean): Promise<PlaybackResolution> | null {
+    const { track, token, hadPlaybackSessionBeforeRequest } = start.request
+    const resolveInParallel = shouldResolvePlaybackSourceInParallel(hadPlaybackSessionBeforeRequest, prefetched, hasCompleteCache)
+    const resolution = resolveInParallel ? resolveFirstUrl(start).catch(failedResolution) : null
+    tracePlaybackUi(
+      'remote_pipeline_start',
+      track,
+      `cacheCandidates=${start.cacheCandidates.length}, prefetched=${prefetched}, parallelResolve=${resolveInParallel}`,
+      token,
+    )
+    return resolution
+  }
+
+  /** 没有别的可放时交出原来的错误 */
+  async function startFromSpareCache(start: RemoteStart, error: unknown): Promise<LoadedPlaybackSource> {
+    const spare = isDecided(error) ? [] : start.spareCandidates()
+    const loaded = spare.length ? await startFromCache(start, spare) : null
+    if (!loaded) throw error
+    return loaded
+  }
+
+  async function startFromCache(
+    { request, qualityMemoryKey }: RemoteStart, candidates: PlaybackCacheReadCandidate[],
+  ): Promise<LoadedPlaybackSource | null> {
+    const { track, token, requestStarted, isCurrent } = request
+    try {
+      const startPlan = request.currentLoadStartPlan()
+      const cacheLookupStarted = performance.now()
       tracePlaybackUi(
-        'remote_pipeline_start',
+        'cache_lookup_start',
         track,
-        `cacheCandidates=${cacheCandidates.length}, prefetched=${!!prefetchedResolution}, parallelResolve=${resolveInParallel}`,
+        `candidates=${candidates.length}, startMs=${startPlan.positionMs}, elapsedMs=${msSince(requestStarted)}`,
         token,
       )
-      try {
-        const startPlan = currentLoadStartPlan()
-        const cacheLookupStarted = performance.now()
+      const cached = await playCachedRemoteAudioCandidates(
+        candidates,
+        track.durationMs,
+        startPlan.useCrossfade,
+        request.transitionFadeOutMs,
+        request.transitionFadeInMs,
+        token,
+        startPlan.positionMs,
+      )
+      if (!isCurrent()) return null
+      if (!cached) {
         tracePlaybackUi(
-          'cache_lookup_start',
+          'cache_lookup_miss',
           track,
-          `candidates=${cacheCandidates.length}, startMs=${startPlan.positionMs}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
+          `lookupMs=${msSince(cacheLookupStarted)}, elapsedMs=${msSince(requestStarted)}`,
           token,
         )
-        const cached = await playCachedRemoteAudioCandidates(
-          cacheCandidates,
-          track.durationMs,
-          startPlan.useCrossfade,
-          transitionFadeOutMs,
-          transitionFadeInMs,
-          token,
-          startPlan.positionMs,
-        )
-        if (!isCurrent()) return null
-        if (cached) {
-          markLoadStartApplied(startPlan)
-          dur = cached.durationMs
-          playedFromPlaybackCache = true
-          isPlayingFromCache.value = true
-          audioInfo.value = {
-            source: cached.source,
-            qualityKey: cached.qualityKey,
-            // 缓存命中也要展示纸面音质名 (最高/极高…), 不能只塞 raw key
-            qualityLabel: qualityLabelFromKey(cached.source, cached.qualityKey),
-            qualityOptions: qualityOptionsFromSource(cached.source),
-          }
-          // 缓存键是首选音质，实际写入的可能是降级流：换成记录下来的实际音质
-          void recallPlayedQuality(qualityMemoryKey).then((played) => {
-            // 查到之前可能已经暂停换了音质，这份缓存的参数就不再适用
-            if (!played?.qualityKey || !isCurrent() || !isPlayingFromCache.value || !audioInfo.value) return
-            audioInfo.value = {
-              ...audioInfo.value,
-              qualityKey: played.qualityKey,
-              qualityLabel: qualityLabelFromKey(cached.source, played.qualityKey),
-              codec: audioInfo.value.codec ?? played.codecLabel,
-              bitrate: audioInfo.value.bitrate ?? played.bitrateKbps,
-              mimeType: audioInfo.value.mimeType ?? played.mimeType,
-            }
-          })
-          tracePlaybackUi(
-            'cache_lookup_hit',
-            track,
-            `quality=${cached.qualityKey}, durationMs=${cached.durationMs}, lookupMs=${Math.round(performance.now() - cacheLookupStarted)}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
-            token,
-          )
-        } else {
-          tracePlaybackUi(
-            'cache_lookup_miss',
-            track,
-            `lookupMs=${Math.round(performance.now() - cacheLookupStarted)}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
-            token,
-          )
-        }
+        return null
+      }
+      request.markLoadStartApplied(startPlan)
+      describeCachedAudio(track, cached, qualityMemoryKey, isCurrent)
+      tracePlaybackUi(
+        'cache_lookup_hit',
+        track,
+        `quality=${cached.qualityKey}, durationMs=${cached.durationMs}, lookupMs=${msSince(cacheLookupStarted)}, elapsedMs=${msSince(requestStarted)}`,
+        token,
+      )
+      return { dur: cached.durationMs, playedFromPlaybackCache: true, playingPreviewClip: false }
+    } catch (error) {
+      if (isCurrent()) log.warn('persistent cache unavailable, resolving online source:', error)
+      return null
+    }
+  }
+
+  function describeCachedAudio(
+    track: TrackInfo, cached: CachedRemoteAudioResult, qualityMemoryKey: string, isCurrent: () => boolean,
+  ): void {
+    isPlayingFromCache.value = true
+    audioInfo.value = {
+      source: cached.source,
+      qualityKey: cached.qualityKey,
+      // 缓存命中也要展示纸面音质名 (最高/极高…), 不能只塞 raw key
+      qualityLabel: qualityLabelFromKey(cached.source, cached.qualityKey),
+      qualityOptions: qualityOptionsFromSource(cached.source),
+      ...modAudio()?.describeQuality(track, cached.qualityKey),
+    }
+    // 缓存键是首选音质，实际写入的可能是降级流：换成记录下来的实际音质
+    void recallPlayedQuality(qualityMemoryKey).then((played) => {
+      // 查到之前可能已经暂停换了音质，这份缓存的参数就不再适用
+      if (!played?.qualityKey || !isCurrent() || !isPlayingFromCache.value || !audioInfo.value) return
+      audioInfo.value = {
+        ...audioInfo.value,
+        qualityKey: played.qualityKey,
+        qualityLabel: qualityLabelFromKey(cached.source, played.qualityKey),
+        codec: audioInfo.value.codec ?? played.codecLabel,
+        bitrate: audioInfo.value.bitrate ?? played.bitrateKbps,
+        mimeType: audioInfo.value.mimeType ?? played.mimeType,
+      }
+    })
+  }
+
+  const resolveFirstUrl = ({ request, purpose }: RemoteStart): Promise<PlaybackResolution> =>
+    resolvePlaybackUrl(request.track, { forceRefresh: request.forceResolve, purpose })
+
+  async function startOnline(
+    start: RemoteStart, prefetched: ResolvedPlaybackSource | null, coldResolution: Promise<PlaybackResolution> | null,
+  ): Promise<LoadedPlaybackSource | null> {
+    const { track, token, requestStarted, isCurrent } = start.request
+    const resolved = prefetched ?? await waitForUrl(start, coldResolution)
+    tracePlaybackUi(
+      'source_resolved',
+      track,
+      `quality=${resolved.qualityKey}, candidates=${resolved.candidateUrls?.length ?? 0}, elapsedMs=${msSince(requestStarted)}`,
+      token,
+    )
+    if (!isCurrent()) return null
+    if (!await mayPlay(start.request, resolved)) return null
+    const played = await playWithRefresh(start, resolved)
+    if (!played || !isCurrent()) return null
+    rememberActualQuality(start.qualityMemoryKey, played.source)
+    audioInfo.value = resolvedPlaybackAudioInfo(played.source)
+    return {
+      dur: played.dur, playedFromPlaybackCache: false, playingPreviewClip: isPreviewClip(played.source), notice: played.source.notice,
+    }
+  }
+
+  async function waitForUrl(start: RemoteStart, coldResolution: Promise<PlaybackResolution> | null): Promise<ResolvedPlaybackSource> {
+    const { track, token, requestStarted } = start.request
+    const resolveStarted = performance.now()
+    tracePlaybackUi(
+      'source_resolve_wait',
+      track,
+      `parallel=${!!coldResolution}, elapsedMs=${msSince(requestStarted)}`,
+      token,
+    )
+    const resolution = await (coldResolution ?? resolveFirstUrl(start))
+    tracePlaybackUi(
+      'source_resolve_returned',
+      track,
+      `type=${resolution.type}, resolveMs=${msSince(resolveStarted)}, elapsedMs=${msSince(requestStarted)}`,
+      token,
+    )
+    if (resolution.type !== 'success') throw resolutionError(resolution)
+    return resolution
+  }
+
+  /** 只有一段试听时先问模组，它不让放就抛出。`before` 是同一首歌刚放失败的那份，也是试听的话已经问过了 */
+  async function mayPlay({ track, isCurrent }: PlaybackSourceRequest, source: ResolvedPlaybackSource, before?: ResolvedPlaybackSource): Promise<boolean> {
+    if (isPreviewClip(source) && !(before && isPreviewClip(before))) await askAboutPreview(track, source)
+    return isCurrent()
+  }
+
+  /** 放不出来时重新取一次地址 */
+  async function playWithRefresh({ request, settings }: RemoteStart, resolved: ResolvedPlaybackSource): Promise<PlayedSource | null> {
+    const { track, isCurrent } = request
+    try {
+      return await playResolvedSource(request, resolved)
+    } catch (firstError) {
+      if (!isCurrent()) return null
+      // 账号、权限、文件不存在这类失败，马上再取一次地址也不会变
+      const serverError = serverErrorCode(firstError)
+      if (serverError && !isTransientServerError(serverError)) throw firstError
+      playbackUrlResolver.invalidate(track, settings)
+      // 换来的音源放不出来就先看平台自己的
+      const refreshed = await resolvePlaybackUrl(track, { forceRefresh: true, purpose: 'refresh', modsFirst: resolved.source !== 'mod' })
+      if (refreshed.type !== 'success') throw firstError
+      return await mayPlay(request, refreshed, resolved) ? playRefreshed(request, refreshed) : null
+    }
+  }
+
+  /** YouTube 的直链换过一次还是不行时改用 HLS */
+  async function playRefreshed(request: PlaybackSourceRequest, refreshed: ResolvedPlaybackSource): Promise<PlayedSource | null> {
+    const { track, isCurrent } = request
+    try {
+      return await playResolvedSource(request, refreshed)
+    } catch (refreshError) {
+      if (!isCurrent()) return null
+      if (getPlaybackSourceKind(track) !== 'youtube' || refreshed.streamType === 'hls') throw refreshError
+      const hls = await resolvePlaybackUrl(track, { forceRefresh: true, purpose: 'refresh', avoidDirect: true })
+      if (hls.type !== 'success') throw refreshError
+      return await mayPlay(request, hls, refreshed) ? playResolvedSource(request, hls) : null
+    }
+  }
+
+  /** 依次试每个候选地址 */
+  async function playResolvedSource(request: PlaybackSourceRequest, resolved: ResolvedPlaybackSource): Promise<PlayedSource | null> {
+    const { track, token, requestStarted } = request
+    let lastError: unknown = null
+    const candidates = [resolved.url, ...resolved.candidateUrls]
+      .filter((url, index, values) => values.indexOf(url) === index)
+    for (const [candidateIndex, candidateUrl] of candidates.entries()) {
+      if (!request.isCurrent()) return null
+      const candidateStarted = performance.now()
+      try {
+        return await playCandidate(request, resolved, candidates, candidateIndex)
       } catch (error) {
-        if (!isCurrent()) return null
-        log.warn('persistent cache unavailable, resolving online source:', error)
-      }
-
-      if (!playedFromPlaybackCache) {
-        let result = prefetchedResolution
-        if (!result) {
-          const resolveStarted = performance.now()
-          tracePlaybackUi(
-            'source_resolve_wait',
-            track,
-            `parallel=${!!coldResolution}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
-            token,
-          )
-          const resolution = await (coldResolution ?? resolvePlaybackUrl(track, forceResolve))
-          tracePlaybackUi(
-            'source_resolve_returned',
-            track,
-            `type=${resolution.type}, resolveMs=${Math.round(performance.now() - resolveStarted)}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
-            token,
-          )
-          if (resolution.type !== 'success') {
-            if (resolution.type === 'requires_login') {
-              throw new PlaybackFailure('requires_login', resolution.message || 'Playback requires login')
-            }
-            if (resolution.type === 'waiting_for_authoritative_stream') {
-              throw new Error('Waiting for authoritative playback stream')
-            }
-            throw new PlaybackFailure(resolution.reason ?? 'url_error', resolution.message)
-          }
-          result = resolution
-        }
+        lastError = error
+        // 被远端拒绝的直链在随后的强制解析里交回后端，作废它的令牌
+        if (isForbiddenStreamError(error)) reportRejectedPlaybackStream(track, candidateUrl)
+        if (resolved.source === 'mod') rejectModStream(track, candidateUrl, error)
         tracePlaybackUi(
-          'source_resolved',
+          'backend_stream_failed',
           track,
-          `quality=${result.qualityKey}, candidates=${result.candidateUrls?.length ?? 0}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
+          `candidate=${candidateIndex}, candidateMs=${msSince(candidateStarted)}, elapsedMs=${msSince(requestStarted)}, error=${summarizeLogError(error)}`,
           token,
         )
-        if (!isCurrent()) return null
-
-        const playResolvedSource = async (resolved: ResolvedPlaybackSource) => {
-          let lastError: unknown = null
-          const candidates = [resolved.url, ...resolved.candidateUrls]
-            .filter((url, index, values) => values.indexOf(url) === index)
-          for (const [candidateIndex, candidateUrl] of candidates.entries()) {
-            if (!isCurrent()) return 0
-            const candidateStarted = performance.now()
-            try {
-              const cacheWrite = playbackCacheWriteOptions(resolved, candidateIndex)
-              const selected = selectPlaybackCandidate(resolved, candidateIndex)
-              const startPlan = currentLoadStartPlan()
-              tracePlaybackUi(
-                'backend_stream_start',
-                track,
-                `candidate=${candidateIndex}, startMs=${startPlan.positionMs}, crossfade=${startPlan.useCrossfade}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
-                token,
-              )
-              const duration = selected.source === 'local' ? await playDownloadedFile(
-                candidateUrl,
-                selected.durationMs || track.durationMs,
-                startPlan.useCrossfade,
-                transitionFadeOutMs,
-                transitionFadeInMs,
-                token,
-                startPlan.positionMs,
-              ) : await playRemoteUrl(
-                candidateUrl,
-                selected.durationMs || track.durationMs,
-                startPlan.useCrossfade,
-                transitionFadeOutMs,
-                transitionFadeInMs,
-                token,
-                isCurrent,
-                startPlan.positionMs,
-                cacheWrite.cacheKey,
-                cacheWrite.expectedContentLength,
-                cacheWrite.expectedContentMd5,
-                selected.streamType,
-              )
-              if (isCurrent()) {
-                currentStreamUrl.value = resolved.source === 'local' ? null : candidateUrl
-                setResolvedStreamUrls(resolved.source === 'local' ? [] : candidates.slice(candidateIndex))
-                rememberStreamQualities(resolved)
-                result = selectPlaybackCandidate(resolved, candidateIndex)
-                if (selected.biliVideoSkipTarget) applyResolvedBiliVideoSkipTarget(track, selected.biliVideoSkipTarget, token)
-              }
-              markLoadStartApplied(startPlan)
-              tracePlaybackUi(
-                'backend_stream_ready',
-                track,
-                `candidate=${candidateIndex}, durationMs=${duration}, candidateMs=${Math.round(performance.now() - candidateStarted)}, elapsedMs=${Math.round(performance.now() - requestStarted)}`,
-                token,
-              )
-              return duration
-            } catch (error) {
-              lastError = error
-              // 被远端拒绝的直链在随后的强制解析里交回后端，作废它的令牌
-              if (isForbiddenStreamError(error)) reportRejectedPlaybackStream(track, candidateUrl)
-              tracePlaybackUi(
-                'backend_stream_failed',
-                track,
-                `candidate=${candidateIndex}, candidateMs=${Math.round(performance.now() - candidateStarted)}, elapsedMs=${Math.round(performance.now() - requestStarted)}, error=${summarizeLogError(error)}`,
-                token,
-              )
-            }
-          }
-          throw lastError instanceof Error
-            ? lastError
-            : new Error(String(lastError || 'All playback candidates failed'))
-        }
-
-        try {
-          dur = await playResolvedSource(result)
-        } catch (firstError) {
-          if (!isCurrent()) return null
-          // 账号、权限、文件不存在这类失败，马上再取一次地址也不会变
-          const serverError = serverErrorCode(firstError)
-          if (serverError && !isTransientServerError(serverError)) throw firstError
-          playbackUrlResolver.invalidate(track, playbackSourceSettings())
-          const refreshed = await resolvePlaybackUrl(
-            track,
-            true,
-          )
-          if (refreshed.type !== 'success') throw firstError
-          result = refreshed
-          try {
-            dur = await playResolvedSource(result)
-          } catch (refreshError) {
-            if (!isCurrent()) return null
-            if (getPlaybackSourceKind(track) !== 'youtube' || result.streamType === 'hls') throw refreshError
-            const hls = await resolvePlaybackUrl(track, true, undefined, true)
-            if (hls.type !== 'success') throw refreshError
-            result = hls
-            dur = await playResolvedSource(result)
-          }
-        }
-        if (!isCurrent()) return null
-        // 直链（一起听）也标记 isPreview 以免进缓存，不能据此提示试听
-        playingPreviewClip = result.source === 'netease' && result.isPreview === true && !result.cacheKey.endsWith('|direct')
-        if (!result.isPreview && result.source !== 'local') {
-          rememberPlayedQuality(qualityMemoryKey, {
-            qualityKey: result.audioInfo?.qualityKey ?? result.qualityKey,
-            codecLabel: result.audioInfo?.codecLabel ?? result.codec,
-            bitrateKbps: result.audioInfo?.bitrateKbps ?? normalizeBitrateKbps(result.bitrate),
-            mimeType: result.audioInfo?.mimeType,
-          })
-        }
-        audioInfo.value = resolvedPlaybackAudioInfo(result)
       }
-    } else {
-      setLoadedFromDownloadPath(null)
-      isPlayingFromDownload.value = false
-      isPlayingFromCache.value = false
-      // 本地文件
-      const startPlan = currentLoadStartPlan()
-      tracePlaybackUi(
-        'backend_file_start',
-        track,
-        `startMs=${startPlan.positionMs}, crossfade=${startPlan.useCrossfade}`,
-        token,
-      )
-      if (startPlan.useCrossfade) {
-        dur = await invoke<number>('crossfade_file', {
-          path: track.audioUrl,
-          durationHintMs: track.durationMs,
-          fadeOutMs: transitionFadeOutMs, fadeInMs: transitionFadeInMs,
-          requestGeneration: token,
-        })
-      } else {
-        dur = await invoke<number>('play_file', {
-          path: track.audioUrl,
-          durationHintMs: track.durationMs,
-          startPositionMs: startPlan.positionMs,
-          requestGeneration: token,
-        })
-      }
-      if (!isCurrent()) return null
-      markLoadStartApplied(startPlan)
-      readLocalAudioInfo(track.audioUrl, token)
     }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(String(lastError || 'All playback candidates failed'))
+  }
 
-    return { dur, playedFromPlaybackCache, playingPreviewClip }
+  async function playCandidate(
+    request: PlaybackSourceRequest, resolved: ResolvedPlaybackSource, candidates: string[], candidateIndex: number,
+  ): Promise<PlayedSource> {
+    const { track, token, requestStarted } = request
+    const candidateStarted = performance.now()
+    const selected = selectPlaybackCandidate(resolved, candidateIndex)
+    const startPlan = request.currentLoadStartPlan()
+    tracePlaybackUi(
+      'backend_stream_start',
+      track,
+      `candidate=${candidateIndex}, startMs=${startPlan.positionMs}, crossfade=${startPlan.useCrossfade}, elapsedMs=${msSince(requestStarted)}`,
+      token,
+    )
+    const dur = await openCandidate(request, startPlan, candidates[candidateIndex], selected, playbackCacheWriteOptions(resolved, candidateIndex))
+    if (request.isCurrent()) {
+      const reachable = resolved.source === 'local' ? [] : candidates.slice(candidateIndex)
+      currentStreamUrl.value = reachable[0] ?? null
+      setResolvedStreamUrls(reachable)
+      rememberStreamQualities(resolved)
+      if (selected.biliVideoSkipTarget) applyResolvedBiliVideoSkipTarget(track, selected.biliVideoSkipTarget, token)
+    }
+    request.markLoadStartApplied(startPlan)
+    tracePlaybackUi(
+      'backend_stream_ready',
+      track,
+      `candidate=${candidateIndex}, durationMs=${dur}, candidateMs=${msSince(candidateStarted)}, elapsedMs=${msSince(requestStarted)}`,
+      token,
+    )
+    return { dur, source: selected }
   }
 
   // 用指定音质重新播放当前曲目（保持进度）；暂停中不出声，继续时才换
@@ -522,6 +648,8 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
     const track = currentTrack.value
     if (!track) return
     const pos = positionMs.value
+    // 用户自己换了音质，模组先前选的就不算了
+    modAudio()?.forgetQuality()
     const sourceSettings = playbackSourceSettings()
     playbackPrefetchManager.clearForTrack(track, sourceSettings)
     playbackUrlResolver.invalidate(track, sourceSettings)
@@ -535,7 +663,12 @@ export function createPlaybackSourceLoader(ctx: PlaybackSourceLoaderContext) {
     }
     resetUrlResolveTime()
     // 换音质只影响本机，一起听里没有控制权时也允许
-    await play(track, 'local_safety', pos, true)
+    switchingQuality = true
+    try {
+      await play(track, 'local_safety', pos, true)
+    } finally {
+      switchingQuality = false
+    }
     if (playError.value) {
       throw new Error(playError.value)
     }
@@ -691,4 +824,10 @@ function playbackCacheLimitBytes(): number {
     Math.max(MIN_MEDIA_CACHE_SIZE_MB, settings.maxCacheSize),
   )
   return Math.round(cacheSizeMb * 1024 * 1024)
+}
+
+/** 只有试听时说一声。模组写了自己的说明和按钮时用它的 */
+export function showPlaybackNotice({ playingPreviewClip, notice }: { playingPreviewClip: boolean, notice?: PlaybackNotice }): void {
+  if (!playingPreviewClip && !notice?.text) return
+  useToastStore().show(notice?.text ?? i18n.global.t('player.playback_preview_only'), 'info', failureAction(notice?.action))
 }

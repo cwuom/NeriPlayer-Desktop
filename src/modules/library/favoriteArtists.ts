@@ -19,13 +19,21 @@ export interface FavoritePlaylist {
   subtitle: string
 }
 
-export function isArtistFavoriteSource(source: string): source is ArtistFavoriteSource {
-  return ARTIST_FAVORITE_SOURCES.some(value => value === source)
+const MOD_ARTIST = 'mod-artist:'
+/** 歌手收藏的分类：三个平台各一类，模组音源的合成一类 */
+export type ArtistFavoriteShelf = ArtistFavoriteSource | 'mod'
+
+export function isArtistFavoriteSource(source: string): boolean {
+  return source.startsWith(MOD_ARTIST) || ARTIST_FAVORITE_SOURCES.some(value => value === source)
 }
 
+const onShelf = (source: string, shelf: ArtistFavoriteShelf): boolean =>
+  (shelf === 'mod' ? source.startsWith(MOD_ARTIST) : source === shelf)
+
 export function favoriteKey(favorite: Pick<FavoritePlaylist, 'source' | 'id' | 'browseId'>): string {
-  // YouTube 的 Long 哈希可能超出 JS 整数精度，页面身份优先使用原始 browseId
-  return `${favorite.source}:${favorite.source === 'youtubeMusicArtist' && favorite.browseId ? favorite.browseId : favorite.id}`
+  // YouTube 和模组的 Long 哈希可能超出 JS 整数精度，页面身份优先使用原始 browseId
+  const hashed = favorite.source === 'youtubeMusicArtist' || favorite.source.startsWith('mod-')
+  return `${favorite.source}:${hashed && favorite.browseId ? favorite.browseId : favorite.id}`
 }
 
 export function parseFavoritePlaylists(raw: unknown): FavoritePlaylist[] {
@@ -47,8 +55,8 @@ export function parseFavoritePlaylists(raw: unknown): FavoritePlaylist[] {
   })).filter(value => !value.isDeleted).sort((a, b) => b.sortOrder - a.sortOrder)
 }
 
-export function filterFavoriteArtists(favorites: FavoritePlaylist[], source: ArtistFavoriteSource, query = ''): FavoritePlaylist[] {
-  return filterAndRank(query, favorites.filter(favorite => favorite.source === source), favorite =>
+export function filterFavoriteArtists(favorites: FavoritePlaylist[], source: ArtistFavoriteShelf, query = ''): FavoritePlaylist[] {
+  return filterAndRank(query, favorites.filter(favorite => onShelf(favorite.source, source)), favorite =>
     [searchValue(favorite.name, 0), searchValue(favorite.subtitle, 6)])
 }
 

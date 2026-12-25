@@ -1,6 +1,8 @@
 import type { RouteLocationRaw } from 'vue-router'
+import { serverArtist, serverCollection } from '@/modules/mods/app/collections'
 import { serverAlbumRoute, serverArtistRoute } from '@/modules/server/routes'
 import type { ServerAlbum, ServerArtist } from '@/modules/server/types'
+import type { MenuCollection } from '@/utils/collectionLinks'
 
 /** 专辑、歌单、歌手共用的卡片 */
 export interface ServerCard {
@@ -11,6 +13,7 @@ export interface ServerCard {
   icon: string
   round: boolean
   route: RouteLocationRaw
+  subject: MenuCollection
 }
 
 type Translate = (key: string, params: Record<string, unknown>, plural?: number) => string
@@ -26,6 +29,7 @@ export function albumCard(album: ServerAlbum, t: Translate): ServerCard {
     icon: album.playlist ? 'queue_music' : 'album',
     round: false,
     route: serverAlbumRoute(album),
+    subject: serverCollection(album),
   }
 }
 
@@ -40,5 +44,6 @@ export function artistCard(artist: ServerArtist, t: Translate, artwork?: Record<
     icon: 'person',
     round: true,
     route: serverArtistRoute(artist, coverUrl),
+    subject: serverArtist(artist),
   }
 }

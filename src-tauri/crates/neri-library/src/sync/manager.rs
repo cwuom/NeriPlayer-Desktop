@@ -8,7 +8,7 @@ use super::serializer;
 use super::state_store::{SyncStateStore, CAUSAL_COUNTER_KEY, DEVICE_ID_KEY};
 use crate::library::playlist::{self, Playlist, PlaylistStore};
 use neri_common::error::{AppError, AppResult};
-use neri_model::{ServerSongRef, TrackInfo, TrackSource};
+use neri_model::{ModSongRef, ServerSongRef, TrackInfo, TrackSource};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -754,6 +754,16 @@ fn sync_platform_identity(track: &TrackInfo) -> SyncPlatformIdentity {
         };
     }
 
+    if let Some(song) = ModSongRef::from_track_id(&track.id) {
+        return SyncPlatformIdentity {
+            id: song.numeric_id().to_string(),
+            media_uri: Some(song.media_uri()),
+            channel_id: Some(ModSongRef::CHANNEL.into()),
+            audio_id: Some(song.audio_id()),
+            sub_audio_id: None,
+        };
+    }
+
     if let Some(nid) = track.id.strip_prefix("netease:") {
         return SyncPlatformIdentity {
             id: nid.to_string(),
@@ -872,6 +882,8 @@ fn sync_song_to_track(song: &SyncSong) -> TrackInfo {
 
     let (full_id, source) = if let Some(server) = song.server_song() {
         (server.track_id(), TrackSource::Subsonic)
+    } else if let Some(song) = song.mod_song() {
+        (song.track_id(), TrackSource::Mod)
     } else if is_youtube {
         // ytmusic://video/{videoId}?playlistId=... -> 提取 videoId
         let video_id = audio_id
@@ -2200,6 +2212,30 @@ mod tests {
         let other = track(&format!("subsonic:v1:{PROFILE}:qwjdza"), 7);
         assert_ne!(
             playlist_track_identity_key_pub(&other),
+            playlist_track_identity_key_pub(&original)
+        );
+    }
+
+    #[test]
+    fn mod_songs_survive_a_sync_round_trip_with_their_exact_reference() {
+        let reference = "com.example.my_mod:5q2MIC8gMT8mOnt9";
+        let mut original = track(&format!("mod:v1:{reference}"), 7);
+        original.source = TrackSource::Mod;
+
+        let song = track_to_sync_song(&original);
+        assert_eq!(song.channel_id.as_deref(), Some("mod"));
+        assert_eq!(song.audio_id.as_deref(), Some(&*format!("v1:{reference}")));
+        assert_eq!(
+            song.media_uri,
+            "neri-mod://com.example.my_mod/song/5q2MIC8gMT8mOnt9"
+        );
+        assert!(song.id.parse::<i64>().unwrap() < 0);
+
+        let restored = sync_song_to_track(&song);
+        assert_eq!(restored.id, original.id);
+        assert_eq!(restored.source, TrackSource::Mod);
+        assert_eq!(
+            playlist_track_identity_key_pub(&restored),
             playlist_track_identity_key_pub(&original)
         );
     }

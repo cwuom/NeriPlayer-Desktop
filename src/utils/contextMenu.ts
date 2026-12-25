@@ -4,6 +4,8 @@ export interface ContextMenuItemOptions {
   disabled?: boolean
   danger?: boolean
   shortcut?: string
+  /** 写在名字下面的一行小字 */
+  note?: string
 }
 
 export interface ContextMenuActionItem extends ContextMenuItemOptions {

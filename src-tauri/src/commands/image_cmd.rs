@@ -13,7 +13,6 @@ use url::Url;
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
 use neri_platform::api::network::{self, RouteScoped};
-use neri_platform::api::subsonic::cover::CoverReference;
 
 pub mod server_cover;
 
@@ -59,7 +58,7 @@ pub async fn fetch_bilibili_cover(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<String> {
-    if CoverReference::is_marked(&url) {
+    if server_cover::is_reference(&url) {
         return server_cover::data_url(&app, &url, force_refresh == Some(true)).await;
     }
     let cover_url = normalize_cover_url(&url)?;

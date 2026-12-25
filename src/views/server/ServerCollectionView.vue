@@ -11,6 +11,7 @@ import { useServerDetail } from '@/components/server/useServerDetail'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { serverArtistSearchRoute } from '@/modules/server/routes'
 import { filterAndRank, trackSearchTokens } from '@/modules/search/textMatcher'
+import { useShownPlaylist } from '@/stores/mods/app/lists'
 import { usePlayerStore } from '@/stores/player'
 
 defineOptions({ name: 'ServerCollectionView' })
@@ -28,7 +29,10 @@ const { page, title, coverUrl, fallbackArtist, ready, loading, error, load } = u
 )
 
 const search = ref('')
-const tracks = computed(() => page.value.songs)
+/** 模组整理过的样子，没有模组要整理时就是原来那一份 */
+const tracks = useShownPlaylist(
+  () => ({ source: 'server', id: `${String(route.params.profileId)}/${String(route.params.id)}`, title: title.value }), () => page.value.songs,
+)
 const filtered = computed(() => filterAndRank(search.value, tracks.value, trackSearchTokens))
 const artist = computed(() => page.value.albums[0]?.artist || fallbackArtist.value)
 const totalDuration = computed(() => {

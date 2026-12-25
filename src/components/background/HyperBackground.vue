@@ -24,7 +24,10 @@ const props = withDefaults(defineProps<{
   /** Suspended while a full-screen overlay covers the canvas in low performance mode:
    * the picture stays on its last frame and continues once the overlay closes */
   suspended?: boolean
+  /** 流动得多快，1 是原来的速度 */
+  speed?: number
 }>(), {
+  speed: 1,
   playing: true,
   lowPerformance: false,
   suspended: false,
@@ -388,7 +391,7 @@ function render(nowMs = performance.now()) {
     if (raw >= 1) transitioning = false
   }
 
-  shaderTime += dt
+  shaderTime += dt * props.speed
   gl.uniform2f(uResolution, w, h)
   gl.uniform1f(uTime, shaderTime)
 

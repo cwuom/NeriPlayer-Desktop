@@ -10,7 +10,7 @@ import { useI18n } from 'vue-i18n'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import { useTrackSelection } from '@/composables/useTrackSelection'
@@ -293,6 +293,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       <TrackSelectionToolbar
         v-if="selectionMode"
         :selected-count="selectedTracks.length"
+        :tracks="selectedTracks"
         :visible-selected-count="visibleSelectedCount"
         :all-visible-selected="allVisibleSelected"
         @select-all="toggleSelectAllVisible"
@@ -365,11 +366,12 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       @click="locateCurrentTrack"
     />
 
-    <ContextMenu
+    <ModContextMenu
       :open="trackMenu.show"
       :x="trackMenu.x"
       :y="trackMenu.y"
       :items="trackMenuItems"
+      :track="trackMenu.track"
       @update:open="trackMenu.show = $event"
       @click="handleTrackMenuClick"
     />

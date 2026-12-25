@@ -3,6 +3,7 @@
 import { detectPlatform } from '@/utils/platform'
 import { runThemeCrossfade } from '@/utils/theme/crossfade'
 import {
+  accentFromSeed,
   BACKGROUND_TINT_DEFAULT,
   BACKGROUND_TINT_STRENGTH_DEFAULT,
   buildCleanScheme,
@@ -42,7 +43,11 @@ const DEFAULT_THEME_COLOR = 'purple'
 
 let tintConfig: TintConfig = { tint: BACKGROUND_TINT_DEFAULT, strength: BACKGROUND_TINT_STRENGTH_DEFAULT }
 // 最近一次应用的强调色：背景偏色变化时据此原地重算，不必知道强调色来自预设还是动态取色
-let currentAccent: { accent: RGB; dark: boolean } | null = null
+let currentAccent: { accent: RGB; dark: boolean; fromCover: boolean } | null = null
+
+/** 模组换上的主题色。`followCover` 时，正在按封面取色就仍用封面的颜色 */
+export interface ThemeOverride { seed: RGB; followCover: boolean }
+let themeOverride: ThemeOverride | null = null
 
 // 非 ripple 路径的平滑过渡计时器：连点时重置，防止过渡类被上一次的定时器提前摘除
 let smoothTransitionTimer: number | undefined
@@ -83,14 +88,29 @@ export function getSwatchColor(key: string, dark = false): string {
   return rgb(dark ? scheme.dark : scheme.light)
 }
 
-/** 把强调色与当前背景偏色展开为整套令牌写到 :root 行内样式 */
-export function applyAccent(accent: RGB, dark: boolean) {
+function shownAccent(accent: RGB, dark: boolean, fromCover: boolean): RGB {
+  if (!themeOverride || (themeOverride.followCover && fromCover)) return accent
+  return accentFromSeed(themeOverride.seed, dark)
+}
+
+/** 把强调色与当前背景偏色展开为整套令牌写到 :root 行内样式。`fromCover` 表示颜色取自正在播放的封面 */
+export function applyAccent(accent: RGB, dark: boolean, fromCover = false) {
   const root = document.documentElement.style
-  for (const [prop, value] of Object.entries(buildCleanScheme(accent, dark, tintConfig))) {
+  const shown = shownAccent(accent, dark, fromCover)
+  for (const [prop, value] of Object.entries(buildCleanScheme(shown, dark, tintConfig))) {
     root.setProperty(prop, value)
   }
-  root.setProperty('--md-seed', `${accent[0]}, ${accent[1]}, ${accent[2]}`)
-  currentAccent = { accent, dark }
+  root.setProperty('--md-seed', `${shown[0]}, ${shown[1]}, ${shown[2]}`)
+  currentAccent = { accent, dark, fromCover }
+}
+
+/** 换上或撤掉模组的主题色，用户自己选的颜色一直记着 */
+export function setThemeOverride(next: ThemeOverride | null) {
+  if (JSON.stringify(next) === JSON.stringify(themeOverride)) return
+  themeOverride = next
+  if (!currentAccent) return
+  beginSmoothThemeTransition()
+  applyAccent(currentAccent.accent, currentAccent.dark, currentAccent.fromCover)
 }
 
 export function getBackgroundTint(): TintConfig {
@@ -107,7 +127,7 @@ export function setBackgroundTint(config: { tint: unknown; strength: unknown }, 
   tintConfig = next
   if (!currentAccent) return
   if (animate) beginSmoothThemeTransition()
-  applyAccent(currentAccent.accent, currentAccent.dark)
+  applyAccent(currentAccent.accent, currentAccent.dark, currentAccent.fromCover)
 }
 
 /**

@@ -1,4 +1,4 @@
-import type { TrackInfo } from '@/types/track'
+import type { ModSongInfo, TrackInfo } from '@/types/track'
 import { canonicalizePlaybackTrack } from './playbackSource'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 
@@ -22,6 +22,7 @@ interface RawTrack {
   sync_payload?: Record<string, unknown>
   playlistKey?: string
   playlist_key?: string
+  modInfo?: ModSongInfo
 }
 
 /**
@@ -36,7 +37,7 @@ export function normalizeTrack(value: unknown): TrackInfo {
     cover_url: raw.cover_url,
     syncPayload,
   })
-  return canonicalizePlaybackTrack({
+  const track = canonicalizePlaybackTrack({
     id: raw.id ?? '',
     title: raw.title ?? '',
     artist: raw.artist ?? '',
@@ -49,4 +50,5 @@ export function normalizeTrack(value: unknown): TrackInfo {
     syncPayload,
     playlistKey: raw.playlistKey ?? raw.playlist_key,
   })
+  return raw.modInfo ? { ...track, modInfo: raw.modInfo } : track
 }

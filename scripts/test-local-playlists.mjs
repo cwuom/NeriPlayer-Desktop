@@ -87,6 +87,7 @@ const local = await readPlaylistHandlers('LocalPlaylistView', [
   'playTrack', 'playAll', 'shufflePlay', 'playSelected', 'addToQueueNext', 'addToQueueEnd', 'addSelectedToQueueEnd',
 ], {
   ...bindings,
+  shownTracks: tracks,
   filteredTracks: tracks,
   selectedTracks: { value: [parent] },
   route: { params: { id: '13' } },

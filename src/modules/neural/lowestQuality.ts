@@ -11,6 +11,7 @@ const LOWEST_QUALITY: Record<PlaybackSourceKind, string> = {
   netease: 'standard', qq: 'standard', bilibili: 'low', youtube: 'low',
   // 自建服务器只取原文件，没有别的音质；原文件码率本来就低时才会用上
   subsonic: 'raw',
+  mod: 'standard',
 }
 /** 候选地址里混着高音质的，码率不超过这么多，或者和最低的那个差不多才要 */
 const LOW_BITRATE_KBPS = 100

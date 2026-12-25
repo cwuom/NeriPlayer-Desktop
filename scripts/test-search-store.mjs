@@ -24,6 +24,8 @@ new Function('require', 'exports', compiled)(name => {
   if (name === 'vue') return vue
   if (name === '@tauri-apps/api/core') return { invoke }
   if (name === '@/utils/logger') return { createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }) }
+  // 没有模组改搜索
+  if (name === '@/modules/mods/hooks') return { hasHook: () => false }
   throw new Error(`Unexpected explore search dependency: ${name}`)
 }, exports)
 

@@ -3,9 +3,11 @@
 
 pub mod bili_video_skip;
 pub mod insight;
+pub mod mod_song;
 pub mod server_song;
 pub mod sync;
 pub mod track;
 
+pub use mod_song::ModSongRef;
 pub use server_song::ServerSongRef;
 pub use track::{RepeatMode, TrackInfo, TrackSource};

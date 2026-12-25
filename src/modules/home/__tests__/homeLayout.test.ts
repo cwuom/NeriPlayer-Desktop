@@ -97,6 +97,13 @@ describe('home blocks', () => {
     ])
   })
 
+  it('lets a mod put the big sections in another order', () => {
+    const plain = buildHomeBlocks(layout(), 'domestic', () => 'shelf').map(block => block.key)
+    const turned = buildHomeBlocks(layout(), 'domestic', () => 'shelf', undefined, majors => majors.filter(id => id === 'library')).map(block => block.key)
+    expect(turned.length).toBeGreaterThan(0)
+    expect(turned).toEqual(plain.slice(-turned.length))
+  })
+
   it('uses the sections the feed actually returned', () => {
     const blocks = buildHomeBlocks(layout({ hidden: ['library', 'youtube_daily'] }), 'international', shapeOf,
       major => major === 'feed' ? ['shelf-a', 'personalized'] : null)

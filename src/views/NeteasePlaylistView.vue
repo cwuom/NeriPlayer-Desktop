@@ -5,13 +5,14 @@ import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useAuthStore } from '@/stores/auth'
 import { useDownloadStore } from '@/stores/download'
+import { useShownPlaylist } from '@/stores/mods/app/lists'
 import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import ExpandableText from '@/components/ui/ExpandableText.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
@@ -142,7 +143,11 @@ const {
   () => tracks.value,
 )
 
-const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, trackSearchTokens))
+/** 模组整理过的样子，没有模组要整理时就是原来那一份。云盘不是歌单，不交给模组 */
+const shownTracks = props.isCloud ? tracks : useShownPlaylist(() => ({
+  source: 'netease', id: `${props.isAlbum ? 'album-' : ''}${String(route.params.id)}`, title: playlistName.value,
+}), () => tracks.value)
+const filteredTracks = computed(() => filterAndRank(searchQuery.value, shownTracks.value, trackSearchTokens))
 
 // 大歌单分块渲染（网易云歌单可达上千行，一次性渲染在 WebKitGTK 上卡顿）
 const { visibleItems: visibleTracks, onScroll: onTrackListScroll, ensureIndex: ensureTrackIndex } =
@@ -159,7 +164,7 @@ const {
   toggleSelected,
   toggleSelectAllVisible,
   invertSelectionVisible,
-} = useTrackSelection(tracks, filteredTracks)
+} = useTrackSelection(shownTracks, filteredTracks)
 
 // 总时长
 const totalDuration = computed(() => {
@@ -293,13 +298,13 @@ function recordOpen(id: number) {
 }
 
 function playAll() {
-  if (tracks.value.length === 0 || !canPlayWholeList.value) return
-  player.playAll(tracks.value)
+  if (shownTracks.value.length === 0 || !canPlayWholeList.value) return
+  player.playAll(shownTracks.value)
 }
 
 function shufflePlay() {
-  if (tracks.value.length === 0 || !canPlayWholeList.value) return
-  player.shufflePlay(tracks.value)
+  if (shownTracks.value.length === 0 || !canPlayWholeList.value) return
+  player.shufflePlay(shownTracks.value)
 }
 
 function playTrack(track: TrackInfo) {
@@ -309,7 +314,7 @@ function playTrack(track: TrackInfo) {
   }
   // 搜索只用来定位歌曲：点击后仍按完整列表排队，从这首开始播放，不把队列缩成搜索结果
   if (!canPlayWholeList.value) return
-  player.playAll(tracks.value, track.id)
+  player.playAll(shownTracks.value, track.id)
 }
 
 function playSelected() {
@@ -592,6 +597,7 @@ onMounted(() => {
         <TrackSelectionToolbar
           v-if="selectionMode"
           :selected-count="selectedTracks.length"
+          :tracks="selectedTracks"
           :visible-selected-count="visibleSelectedCount"
           :all-visible-selected="allVisibleSelected"
           @select-all="toggleSelectAllVisible"
@@ -651,11 +657,12 @@ onMounted(() => {
       @click="locateCurrentTrack"
     />
 
-    <ContextMenu
+    <ModContextMenu
       :open="trackMenu.show"
       :x="trackMenu.x"
       :y="trackMenu.y"
       :items="trackMenuItems"
+      :track="trackMenu.track"
       @update:open="trackMenu.show = $event"
       @click="handleTrackMenuClick"
     />

@@ -42,7 +42,7 @@ if (createsOwnStackingContext) {
 }
 
 // 首页吸顶栏同理：切页淡入时页面 opacity < 1 自成层叠上下文，层级不高于拖动条就会整段被盖住，结束时闪现
-const home = await read('src/views/HomeView.vue')
+const home = await read('src/components/home/HomeFeed.vue')
 const homeView = ruleBody(home, '.home-view')
 assert.match(homeView, /^\s*position:\s*relative;/m, '.home-view must be positioned for z-index to apply')
 assert.ok(zIndexOf(homeView, '.home-view') > stripLayer, '.home-view must sit above .content-drag-strip while fading in')

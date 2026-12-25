@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 async function plainModule(file) {
   const source = await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8')
@@ -27,17 +28,21 @@ async function functions(file, names, context) {
 const { collectionWebUrl } = await plainModule('utils/collectionLinks.ts')
 assert.equal(collectionWebUrl('youtube', 'album', 'MPREb_demo'), '', 'an album browseId is not a web playlistId')
 const bili = await plainModule('modules/library/biliPlaylistReference.ts')
+// 右键菜单里模组能看到的那一项，用的是真的模块
+const collections = Object.assign({}, ...Object.values(loadSourceModules([
+  '@/modules/mods/app/collections', '@/modules/mods/source/collections', '@/modules/mods/source/favorites',
+])))
 const routed = [], menus = [], played = []
 const event = { type: 'contextmenu' }
 const router = { push: route => routed.push(route) }
 const collectionMenuRef = { value: { open: (event, target) => menus.push(target) } }
 const favoriteLinks = await functions('components/library/favoriteLinks.ts', ['favoriteRoute', 'favoriteWebUrl', 'biliPlaylistWebUrl'], {
-  collectionWebUrl, ...bili,
+  collectionWebUrl, ...bili, ...collections,
   isArtistFavoriteSource: source => ['neteaseArtist', 'biliArtist', 'youtubeMusicArtist'].includes(source),
   favoriteArtistRoute: favorite => ({ name: 'fixture-artist', params: { id: favorite.browseId || favorite.id } }),
 })
 const library = await functions('views/LibraryView.vue', ['openFavorite', 'openFavoriteMenu'], {
-  router, collectionMenuRef, ...favoriteLinks,
+  router, collectionMenuRef, ...favoriteLinks, ...collections,
   toast: { show() { assert.fail('valid favorite routes must not produce an error') } }, t: key => key,
 })
 for (const favorite of [
@@ -57,6 +62,17 @@ assert.equal(menus[2].webUrl, 'https://music.youtube.com/playlist?list=PLdemo')
 assert.equal(menus[4].webUrl, 'https://space.bilibili.com/567/lists/456?type=season')
 assert.equal(menus[6].webUrl, 'https://music.youtube.com/channel/UCdemo')
 assert.equal(menus[7].webUrl, undefined, 'local fallback collections do not invent external URLs')
+assert.deepEqual(menus.slice(0, 8).map(({ subject }) => subject && `${subject.platform} ${subject.kind} ${subject.id}`), [
+  'netease playlist 123', 'netease album 234', 'youtube playlist PLdemo', 'bilibili playlist 345',
+  'bilibili playlist season:456', 'netease artist 678', 'youtube artist UCdemo', undefined,
+], 'mods are told which collection the menu is about')
+
+const modAlbum = { source: 'mod-album:com.example.a', id: '-1', browseId: 'x', name: '辑', subtitle: '林间', coverUrl: '', trackCount: 9 }
+library.openFavorite(modAlbum)
+library.openFavoriteMenu(event, modAlbum)
+assert.deepEqual(routed.at(-1).params, { modId: 'com.example.a', kind: 'album', id: 'x' }, 'collections of a mod open its own page')
+assert.deepEqual(menus.at(-1).route, routed.at(-1))
+assert.deepEqual([menus.at(-1).webUrl, menus.at(-1).subject.platform], [undefined, 'com.example.a'])
 
 const resolvedAlbum = { source: 'youtubeMusic', id: 'album-hash', browseId: 'MPREb_demo', playlistId: 'OLAK5uy_demo' }
 library.openFavorite(resolvedAlbum)
@@ -65,7 +81,7 @@ assert.deepEqual(menus.at(-1).route, routed.at(-1), 'resolved albums keep the br
 assert.equal(menus.at(-1).webUrl, 'https://music.youtube.com/playlist?list=OLAK5uy_demo', 'resolved album links use the available playlist identity')
 
 const artist = await functions('views/YouTubeArtistView.vue', ['collectionRoute', 'openItem', 'openCollectionMenu'], {
-  router, collectionMenuRef, collectionWebUrl,
+  router, collectionMenuRef, collectionWebUrl, ...collections,
   playSection: (section, item) => played.push(item),
   openTrackMenu: (event, section, item) => played.push(item),
 })
@@ -82,7 +98,7 @@ assert.deepEqual(played, [video, video], 'videos use track operations instead of
 
 const { homeFeedItemToTrack, youtubeHomeItemKind } = await plainModule('modules/youtube/youtubeHomeLayout.ts')
 const shelf = await functions('views/ExploreView.vue', ['youtubeShelfTarget', 'openYoutubeShelfMenu', 'goToYoutubeShelfItem'], {
-  router, collectionMenuRef, collectionWebUrl, homeFeedItemToTrack, youtubeHomeItemKind,
+  router, collectionMenuRef, collectionWebUrl, homeFeedItemToTrack, youtubeHomeItemKind, ...collections,
   trackMenuRef: { value: { open: (event, track) => played.push(track) } },
   player: { play: track => played.push(track) },
 })
@@ -98,8 +114,8 @@ shelf.openYoutubeShelfMenu(event, shelfArtist, 'Shelf')
 assert.equal(routed.at(-1).name, 'youtube-artist', 'artist shelf cards open the artist page')
 assert.deepEqual(menus.at(-1).route, routed.at(-1), 'artist shelf clicks and menus share their destination')
 assert.equal(menus.at(-1).webUrl, 'https://music.youtube.com/channel/UCdemo')
-const exploreResults = await functions('views/ExploreView.vue', ['collectionName', 'collectionRoute', 'openCollection', 'openResultMenu'], {
-  router, collectionMenuRef, collectionWebUrl, ...bili, biliPlaylistWebUrl: favoriteLinks.biliPlaylistWebUrl,
+const exploreResults = await functions('views/ExploreView.vue', ['collectionName', 'collectionRoute', 'openCollection', 'exploreCollection', 'openResultMenu'], {
+  router, collectionMenuRef, collectionWebUrl, ...bili, ...collections, biliPlaylistWebUrl: favoriteLinks.biliPlaylistWebUrl,
   t: (key, values) => `${key}:${values?.id}`,
   songToTrack: item => item, trackMenuRef: { value: { open: () => assert.fail('collections use the collection menu') } },
 })

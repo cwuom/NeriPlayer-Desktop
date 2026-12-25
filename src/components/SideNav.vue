@@ -10,6 +10,7 @@ import {
 import { ensureRovingTabStop, moveRovingFocus, syncRovingTabStop } from '@/modules/layout/rovingFocus'
 import SidebarPlaylists from './sidebar/SidebarPlaylists.vue'
 import GlidePill from './ui/GlidePill.vue'
+import ModSlotIcon from './mods/look/ModSlotIcon.vue'
 
 const emit = defineEmits<{
   /** 布局已切到新宽度；from 是切换前画面上的宽度，过渡由 App 连同内容区、底栏一起播放。instant 时直接到位 */
@@ -151,7 +152,9 @@ function go(item: NavItem) {
             :aria-current="isActive(item) ? 'page' : undefined"
             @click.prevent="go(item)"
           >
-            <span class="material-symbols-rounded nav-icon" :class="{ filled: isActive(item) }">{{ item.icon }}</span>
+            <ModSlotIcon class="nav-icon" :place="item.key" :selected="isActive(item)">
+              <span class="material-symbols-rounded nav-icon" :class="{ filled: isActive(item) }">{{ item.icon }}</span>
+            </ModSlotIcon>
             <span class="nav-label">{{ t(item.key) }}</span>
           </a>
         </li>
@@ -213,7 +216,9 @@ function go(item: NavItem) {
           :aria-current="isActive(item) ? 'page' : undefined"
           @click.prevent="go(item)"
         >
-          <span class="material-symbols-rounded nav-icon" :class="{ filled: isActive(item) }">{{ item.icon }}</span>
+          <ModSlotIcon class="nav-icon" :place="item.key" :selected="isActive(item)">
+            <span class="material-symbols-rounded nav-icon" :class="{ filled: isActive(item) }">{{ item.icon }}</span>
+          </ModSlotIcon>
           <span class="nav-label">{{ t(item.key) }}</span>
         </a>
       </li>

@@ -40,5 +40,5 @@
     "src/utils/themeColor.ts",
     "src/utils/timeFormat.ts"
   ],
-  "unscoped_failure_baseline": 534
+  "unscoped_failure_baseline": 518
 }

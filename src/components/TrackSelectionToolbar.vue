@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import ModSelectionMenu from '@/components/mods/app/ModSelectionMenu.vue'
+import type { TrackInfo } from '@/types/track'
 
 withDefaults(defineProps<{
   selectedCount: number
+  /** 选中的歌，交给模组加的操作 */
+  tracks?: readonly TrackInfo[]
   visibleSelectedCount: number
   allVisibleSelected: boolean
   showPlay?: boolean
@@ -16,6 +20,7 @@ withDefaults(defineProps<{
   /** 删除按钮的提示文字；歌单内是「移除」而不是删除文件 */
   deleteLabel?: string
 }>(), {
+  tracks: () => [],
   showPlay: true,
   showQueue: true,
   showPlaylist: true,
@@ -76,6 +81,7 @@ const { t } = useI18n()
       <button v-if="showDelete" class="selection-btn danger" type="button" :disabled="selectedCount === 0" :title="deleteLabel || t('common.delete_selected')" @click="emit('delete')">
         <span class="material-symbols-rounded">delete</span>
       </button>
+      <ModSelectionMenu v-if="tracks.length" :tracks="tracks" />
       <button class="selection-btn ghost" type="button" :title="t('common.exit_selection')" @click="emit('exit')">
         <span class="material-symbols-rounded">close</span>
       </button>

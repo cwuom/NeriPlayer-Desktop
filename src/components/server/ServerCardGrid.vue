@@ -10,6 +10,8 @@ const props = defineProps<{
   cards: readonly ServerCard[]
   /** 换成另一份列表时改变；同一份列表刷新时保持不变 */
   resetKey?: string
+  /** 排成一行，左右滚动 */
+  row?: boolean
 }>()
 
 const router = useRouter()
@@ -19,7 +21,7 @@ const { visibleItems, hasMore, sentinel } = useRenderWindow(() => props.cards, (
 
 <template>
   <div class="server-cards">
-    <div class="server-grid">
+    <div class="server-grid" :class="{ row }">
       <button
         v-for="card in visibleItems"
         :key="card.key"
@@ -27,7 +29,7 @@ const { visibleItems, hasMore, sentinel } = useRenderWindow(() => props.cards, (
         class="server-card"
         :title="card.name"
         @click="router.push(card.route)"
-        @contextmenu="menuRef?.open($event, { route: card.route })"
+        @contextmenu="menuRef?.open($event, { route: card.route, subject: card.subject })"
       >
         <span class="server-card-cover" :class="{ round: card.round }">
           <BilibiliCoverImage v-if="card.coverUrl" :src="card.coverUrl" loading="lazy">
@@ -50,6 +52,16 @@ const { visibleItems, hasMore, sentinel } = useRenderWindow(() => props.cards, (
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   gap: 20px 16px;
   padding-bottom: 12px;
+
+  &.row {
+    display: flex;
+    overflow-x: auto;
+    /* 卡片的外边距是负的，留出最左边那张悬停和焦点框的位置 */
+    margin: -4px;
+    padding: 4px 4px 12px;
+
+    > .server-card { flex: 0 0 156px; }
+  }
 }
 
 .server-card {

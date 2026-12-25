@@ -57,6 +57,7 @@ let activeToken = 0
 let isActive = false
 // 缓存最近一次种子色，供深浅色瞬时切换时同步重算令牌，避免被预设主题色覆盖
 let lastSeed: RGB | null = null
+let isSeedFromCover = false
 
 /** 动态取色是否正在覆盖全局主题色 */
 export function isDynamicColorActive(): boolean {
@@ -70,7 +71,7 @@ export function isDynamicColorActive(): boolean {
  */
 export function reapplyDynamicColorForTheme(isDark: boolean): boolean {
   if (!isActive || !lastSeed) return false
-  applyAccent(accentFromSeed(lastSeed, isDark), isDark)
+  applyAccent(accentFromSeed(lastSeed, isDark), isDark, isSeedFromCover)
   return true
 }
 
@@ -109,6 +110,7 @@ export function applyDynamicColorFromSeed(seed: RGB, isDark: boolean): boolean {
   beginSmoothThemeTransition()
   applyAccent(accent, isDark)
   lastSeed = seed
+  isSeedFromCover = false
   isActive = true
   log.info('动态取色已应用（种子模式）:', { seed, isDark, accent })
   return true
@@ -154,8 +156,9 @@ export async function applyDynamicColorFromCover(rawUrl: string, isDark: boolean
   const accent = accentFromSeed(seed, isDark)
   // 换封面驱动的取色变化同样要平滑过渡，不能整屏瞬间跳色
   beginSmoothThemeTransition()
-  applyAccent(accent, isDark)
+  applyAccent(accent, isDark, true)
   lastSeed = seed
+  isSeedFromCover = true
   isActive = true
 
   log.info('动态取色已应用:', {

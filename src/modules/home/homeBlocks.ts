@@ -23,14 +23,18 @@ export function packHomeRows(sections: readonly string[], shapeOf: (id: string) 
   return blocks
 }
 
-/** expand 给出内容由服务端决定的大栏目（YouTube 信息流）里的实际栏目，其余用固定的小栏目 */
+/**
+ * expand 给出内容由服务端决定的大栏目（YouTube 信息流）里的实际栏目，其余用固定的小栏目；
+ * arrange 是模组给大栏目另排的先后
+ */
 export function buildHomeBlocks(
   layout: HomeLayout,
   mode: HomeLayoutMode,
   shapeOf: (id: string) => HomeSectionShape,
   expand: (major: string) => readonly string[] | null = () => null,
+  arrange: (majors: string[]) => string[] = majors => majors,
 ): HomeBlock[] {
-  return visibleHomeSections(layout, mode).flatMap((major) => {
+  return arrange(visibleHomeSections(layout, mode)).flatMap((major) => {
     const group = homeChildGroup(major)
     return packHomeRows(expand(major) ?? (group ? visibleHomeSections(layout, group) : [major]), shapeOf)
   })

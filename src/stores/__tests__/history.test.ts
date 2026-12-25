@@ -127,6 +127,26 @@ describe('history store', () => {
       expect(mocks.persisted.map(call => call.command)).toEqual(['record_play_history', 'record_play_history'])
     })
 
+    it('puts a play that was decided late at the time it happened', () => {
+      mocks.preloaded = snapshot(
+        [{ track: { id: 'netease:1' }, playedAt: 300 }, { track: { id: 'netease:2' }, playedAt: 200, resumePositionMs: 7 }, { track: { id: 'netease:3' }, playedAt: 100 }],
+        [{ track: { id: 'netease:4' }, deletedAt: 250 }],
+      )
+      const history = useHistoryStore()
+      history.recordLate(track('netease:3'), 250)
+      expect(history.entries.map(({ track: { id }, playedAt }) => [id, playedAt])).toEqual([['netease:1', 300], ['netease:3', 250], ['netease:2', 200]])
+      history.recordLate(track('netease:5'), 50)
+      expect(ids(history.entries)).toEqual(['netease:1', 'netease:3', 'netease:2', 'netease:5'])
+      const saved = mocks.persisted.length
+      // 后来又放过、或者刚删掉的，不能被早先那一次盖掉
+      history.recordLate(track('netease:1'), 250)
+      history.recordLate(track('netease:4'), 240)
+      expect(ids(history.entries)).toEqual(['netease:1', 'netease:3', 'netease:2', 'netease:5'])
+      expect([history.entries[0].playedAt, history.deletions.length, mocks.persisted.length]).toEqual([300, 1, saved])
+      history.recordLate(track('netease:4'), 260)
+      expect([ids(history.entries)[1], history.deletions]).toEqual(['netease:4', []])
+    })
+
     it('keeps local files out of the sync snapshot', () => {
       mocks.preloaded = snapshot([
         { track: { id: 'local:/music/a.flac' }, playedAt: 3 },

@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import * as pinia from 'pinia'
 import ts from 'typescript'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 import * as vue from 'vue'
 
 const source = await readFile(new URL('../src/components/NowPlaying.vue', import.meta.url), 'utf8')
@@ -97,6 +98,7 @@ function artistPage(track, options = {}) {
       '@/modules/playback/playbackSource': playbackIdentity,
       '@/utils/trackCover': covers,
       ...loadServerModules(),
+      ...loadSourceModules(['@/modules/mods/lx/platforms', '@/modules/mods/songRef']),
     }),
     player: { currentTrack: track },
     artistLinksLoading: { value: false },
@@ -410,7 +412,7 @@ const lyricSource = loadModule(await readFile(new URL('../src/modules/lyrics/lyr
 const offset = loadModule(offsetSource)
 // mapBackendLyrics 不再有页面内的包装，直接用 lyricsFormat 的同名导出（已随 ...format 注入）
 const lyricFunctions = ['onLyricMatchPicked', 'commitLyricsToTrack', 'confirmApplySearchResult', 'applySelectedSearchResult',
-  'applySearchResultLyrics', 'isStillCurrentTrack', 'writeLyricsToCurrentTrack',
+  'infoBeforeEdit', 'applySearchResultLyrics', 'isStillCurrentTrack', 'writeLyricsToCurrentTrack',
   'parseLyricsFromSearchResult', 'loadQqSearchResultLyrics', 'lyricSourceForPlatform'].map(name => {
   const declaration = findFunction(name)
   assert.ok(declaration)
@@ -458,6 +460,7 @@ async function lyricActions(fields, {
   const sync = loadModule(syncSource, {
     '@tauri-apps/api/core': { invoke }, '@/utils/logger': { createLogger: () => log },
     '@/modules/persistence/userData': userData,
+    ...loadSourceModules(['@/modules/mods/app/labels']),
   })
   const match = loadModule(matchSource, { '@tauri-apps/api/core': { invoke }, './lyricsFormat': format, './lyricSearchTitle': searchTitle })
   const settings = {
@@ -494,7 +497,7 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    runPageWork: work => work(), editTargetChanged: () => false,
+    runPageWork: work => work(), editTargetChanged: () => false, originalOf: track => track,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
     settings: { preferWordTimedLyrics: preferWordTimed }, trackSwitches,
     async fetchQqSongLyrics(args) {

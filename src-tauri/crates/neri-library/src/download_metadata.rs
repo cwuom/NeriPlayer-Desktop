@@ -63,6 +63,7 @@ impl DownloadMetadata {
             "bilibili" => TrackSource::Bilibili,
             "youtube" => TrackSource::Youtube,
             "subsonic" => TrackSource::Subsonic,
+            "mod" => TrackSource::Mod,
             _ => TrackSource::Local,
         };
         let info = TrackInfo {

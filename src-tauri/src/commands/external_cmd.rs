@@ -19,8 +19,13 @@ const WEB_HOSTS: [&str; 6] = [
 pub async fn open_external_url(url: String) -> AppResult<()> {
     let parsed = allowed_url(&url)
         .ok_or_else(|| AppError::Other("this address may not be opened".into()))?;
-    open(OsStr::new(parsed.as_str()), || {
-        tauri_plugin_opener::open_url(parsed.as_str(), None::<&str>)
+    open_web_page(&parsed)
+}
+
+/// 地址由调用的地方核对
+pub fn open_web_page(url: &url::Url) -> AppResult<()> {
+    open(OsStr::new(url.as_str()), || {
+        tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
     })
 }
 

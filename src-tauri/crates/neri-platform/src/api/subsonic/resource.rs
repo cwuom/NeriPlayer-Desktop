@@ -18,6 +18,8 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::Value;
 use url::Url;
 
+use crate::api::mod_media;
+
 use super::accounts::{AccountStore, Credentials};
 use super::client::{error_code, read_limited, signed_url, CLIENT_NAME};
 use super::cover::{CoverReference, COVER_SIZE};
@@ -111,8 +113,11 @@ pub(super) fn outgoing<'a>(store: &AccountStore, url: &'a str) -> SubsonicResult
 pub async fn get(
     client: &Client,
     url: &str,
-    decorate: impl FnOnce(RequestBuilder) -> RequestBuilder,
+    decorate: impl Fn(RequestBuilder) -> RequestBuilder,
 ) -> AppResult<Response> {
+    if mod_media::owner(url).is_some() {
+        return Ok(mod_media::get(url, decorate).await?);
+    }
     if !is_server_resource(url) {
         return decorate(client.get(url))
             .send()

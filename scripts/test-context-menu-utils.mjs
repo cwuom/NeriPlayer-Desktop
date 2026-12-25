@@ -58,6 +58,7 @@ function menuRuntime(native, { nativeError = false, browserError = false } = {})
       downloadFromMenu: async () => {},
     }) },
     '@/utils/contextMenu': contextMenu,
+    '@/stores/mods/app/menu': { collectionSubject: () => null },
     '@/modules/playback/biliVideoSkip': biliVideoSkip,
     '@/modules/library/localTrack': localTrack,
     '@/utils/clipboard': clipboard,

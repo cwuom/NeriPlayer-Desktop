@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import ts from 'typescript'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const sourceRoot = new URL('../src/stores/listenTogether/', import.meta.url)
 const indexSource = await readFile(new URL('index.ts', sourceRoot), 'utf8')
@@ -1067,6 +1068,7 @@ async function sharedNeteaseFallback(h, tracks = [wireTrack(1)]) {
     youtubeQuality: 'high', neteaseAutoSourceSwitch: true }
   const sourceCommands = []
   const source = await readFile(new URL('../../modules/playback/playbackSource.ts', sourceRoot), 'utf8')
+  const failure = await loadHelper(new URL('../../modules/playback/playbackFailure.ts', sourceRoot))
   const { PlaybackUrlResolver } = await loadSource(source, {
     ...loadServerModules(),
     '@tauri-apps/api/core': { invoke: async (command, args) => {
@@ -1083,7 +1085,11 @@ async function sharedNeteaseFallback(h, tracks = [wireTrack(1)]) {
         candidates: [], bvid: 'BVfallback', cid: 12 }
     } },
     './streamTrust': await loadHelper(new URL('../../modules/playback/streamTrust.ts', sourceRoot)),
-    './playbackFailure': await loadHelper(new URL('../../modules/playback/playbackFailure.ts', sourceRoot)),
+    './playbackFailure': failure,
+    ...loadSourceModules(['./mods/modAudio', '@/modules/mods/source/cacheKey', '@/modules/mods/songRef'], {
+      '@tauri-apps/api/core': { invoke: command => assert.fail(`unexpected mod request: ${command}`) },
+      '@/modules/playback/playbackFailure': failure,
+    }, '@/modules/playback/playbackSource'),
   })
   const resolver = new PlaybackUrlResolver()
   const play = h.player.play

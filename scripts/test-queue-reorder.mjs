@@ -61,6 +61,8 @@ function fixture({
     lastCommandSource, lastCommandSequence, lastSeekCommand,
     shuffleEnabled: ref(shuffle), repeatMode: ref('all'), volume: ref(0.6), durationMs: ref(180000),
     buildPersistedPlaybackQueue,
+    // 没有模组改过歌名
+    originalsOf: tracks => tracks, originalOf: track => track,
     useSettingsStore: () => ({ keepProgress: true, keepPlaybackMode: true }),
     lanTakeover: () => lanGuestSession && { persistedSession: () => lanGuestSession },
     currentRenderedPosition: () => positionMs.value,

@@ -56,6 +56,11 @@
       },
       "neri-update": {
         "allowed": []
+      },
+      "neri-mod": {
+        "allowed": [
+          "neri-common"
+        ]
       }
     }
   },

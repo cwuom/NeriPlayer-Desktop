@@ -23,6 +23,8 @@ const emit = defineEmits<{
   click: [item: ContextMenuActionItem]
 }>()
 
+defineSlots<{ icon?: (props: { item: ContextMenuActionItem }) => unknown }>()
+
 const menuRef = ref<HTMLElement | null>(null)
 const menuPosition = ref<ContextMenuPosition>({ x: 0, y: 0 })
 const isPositioned = ref(false)
@@ -49,6 +51,10 @@ function itemLabel(item: ContextMenuItem) {
 
 function itemIcon(item: ContextMenuItem) {
   return isActionItem(item) ? item.icon : undefined
+}
+
+function itemNote(item: ContextMenuItem) {
+  return isActionItem(item) ? item.note : undefined
 }
 
 function itemShortcut(item: ContextMenuItem) {
@@ -262,8 +268,11 @@ onBeforeUnmount(() => {
                 class="context-menu-item__icon material-symbols-rounded"
                 :class="{ empty: !itemIcon(item) }"
                 aria-hidden="true"
-              >{{ itemIcon(item) }}</span>
-              <span class="context-menu-item__label">{{ itemLabel(item) }}</span>
+              ><slot name="icon" :item="item">{{ itemIcon(item) }}</slot></span>
+              <span class="context-menu-item__label">
+                {{ itemLabel(item) }}
+                <span v-if="itemNote(item)" class="context-menu-item__note">{{ itemNote(item) }}</span>
+              </span>
               <span v-if="itemShortcut(item)" class="context-menu-item__shortcut">
                 {{ itemShortcut(item) }}
               </span>
@@ -377,6 +386,17 @@ onBeforeUnmount(() => {
 .context-menu-item__label {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.context-menu-item__note {
+  display: block;
+  overflow: hidden;
+  color: var(--md-on-surface-variant);
+  font-size: var(--fs-12);
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .context-menu-item__shortcut {

@@ -1,9 +1,10 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { reactive } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import type { LyricLine, TrackInfo } from '@/types/track'
 import { lyricSourceOf, rememberLyricSource } from '@/modules/lyrics/lyricSource'
 import { autoSearchTitleOf } from '@/modules/lyrics/autoLyricConfirm'
+import { setModLyrics } from '@/modules/lyrics/modLyrics'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { createInvokeRouter, deferred, flushPromises } from './storeTestUtils'
 
@@ -162,6 +163,63 @@ describe('currentLyrics store', () => {
       ['baseline', { preferWordTimed: false }],
       ['baseline', { preferWordTimed: true }],
     ])
+  })
+
+  it('is pending from the moment it is asked, before the cache answers', async () => {
+    playing(track('netease:1'))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    expect([store.pending, store.loading]).toEqual([true, false])
+    await flushPromises()
+    expect([store.pending, texts(store)]).toEqual([false, ['auto netease:1']])
+
+    // 用户自己换上的歌词不用再等
+    playing(track('netease:2'))
+    await nextTick()
+    expect(store.pending).toBe(true)
+    store.replace(lines('mine'))
+    await flushPromises()
+    expect([store.pending, texts(store)]).toEqual([false, ['mine']])
+  })
+
+  it('follows the mods that change lyrics while a song plays', async () => {
+    const changers = ref('')
+    let mark = '!'
+    const change = vi.fn(async (_: unknown, source: readonly LyricLine[]) => source.map(item => ({ ...item, text: item.text + mark })))
+    setModLyrics({ fetch: async () => null, change, changers: () => changers.value })
+    playing(track('netease:1'))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    expect(texts(store)).toEqual(['auto netease:1'])
+    expect(change).not.toHaveBeenCalled()
+
+    // 歌词取好以后才打开模组
+    changers.value = 'a/1/1'
+    await flushPromises()
+    expect(texts(store)).toEqual(['auto netease:1!'])
+
+    // 改了设置要重新问，答不上来就用原来的
+    mark = '?'
+    changers.value = 'a/1/2'
+    await flushPromises()
+    expect(texts(store)).toEqual(['auto netease:1?'])
+    change.mockRejectedValueOnce(new Error('broken'))
+    changers.value = 'a/1/3'
+    await flushPromises()
+    expect(texts(store)).toEqual(['auto netease:1'])
+
+    // 还没答完就关掉了，晚到的回答不算
+    const late = deferred<LyricLine[]>()
+    change.mockReturnValueOnce(late.promise)
+    changers.value = 'a/1/4'
+    await flushPromises()
+    changers.value = ''
+    await flushPromises()
+    late.resolve(lines('late'))
+    await flushPromises()
+    expect(texts(store)).toEqual(['auto netease:1'])
+    setModLyrics(null)
   })
 
   it('stays empty without a playback session', async () => {

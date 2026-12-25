@@ -4,6 +4,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { sampleCover } from './previewCovers'
 import { respondNeural } from './previewNeural'
 import { respondPlayer } from './previewPlayer'
+import { respondMods } from './previewMods'
 import { respondServer } from './previewServer'
 
 const SAMPLE_TITLES = [
@@ -122,6 +123,22 @@ const STAT_PERIOD_SIZES = { day: 4, week: 9, month: 15, year: 21, all: 24 } as c
 const STAT_PERIOD_SCALE = { day: 0.08, week: 0.22, month: 0.45, year: 0.8, all: 1 } as const
 
 // 统计页预览：按时间范围从同一批曲目里截取，范围越大曲目越多、时长越长
+/** 最近一个月里每天听了几首，封面用真的地址，模组的页面才画得出来 */
+function playbackHistory() {
+  const row = (track: ReturnType<typeof sampleTracks>[number], playCount: number, lastPlayedAt: number) => ({
+    identityKey: track.id, name: track.title, artist: track.artist, album: track.album, albumId: '', coverUrl: track.cover_url,
+    totalListenMs: playCount * 200_000, playCount, lastPlayedAt, firstPlayedAt: lastPlayedAt - playCount * 86_400_000,
+  })
+  const today = new Date().setHours(0, 0, 0, 0)
+  const tracks = sampleTracks(16)
+  return {
+    stats: tracks.map((track, index) => row(track, 40 - index * 2, Date.now() - index * (index > 11 ? 8 : 1) * 86_400_000)),
+    days: Array.from({ length: 30 }, (_, day) => tracks.slice(day % 5, day % 5 + 4 + day % 4)
+      .map((track, index) => ({ ...row(track, 1 + (index + day) % 3, today - day * 86_400_000 + (9 + index) * 3_600_000), dayStartAt: today - day * 86_400_000 }))).flat(),
+    hourListenMs: Array.from({ length: 24 }, (_, hour) => Math.max(0, Math.round(Math.sin((hour - 6) / 24 * Math.PI * 2 - 1) * 9e6 + 6e6))),
+  }
+}
+
 function playbackStatsOverview() {
   const now = Date.now()
   return (Object.keys(STAT_PERIOD_SIZES) as Array<keyof typeof STAT_PERIOD_SIZES>).map((period) => {
@@ -241,7 +258,7 @@ function heartbeatSongs(args?: Record<string, unknown>) {
 }
 
 function respond(cmd: string, args?: Record<string, unknown>): unknown {
-  const handled = respondPlayer(cmd, args) ?? respondServer(cmd, args)
+  const handled = respondPlayer(cmd, args) ?? respondServer(cmd, args) ?? respondMods(cmd, args)
   if (handled !== undefined) return handled
   const neural = respondNeural(cmd, args)
   if (neural !== undefined) return neural
@@ -295,8 +312,12 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return null
     case 'get_playback_stats_overview':
       return playbackStatsOverview()
+    case 'query_playback_history':
+      return playbackHistory()
     case 'get_track_playback_stat':
       return playbackStatsOverview().find(summary => summary.period === 'all')?.items[0] ?? null
+    case 'get_song_analysis':
+      return null
     case 'get_track_moods':
       return sampleTrackMoods(Array.isArray(args?.identityKeys) ? args.identityKeys : [])
     case 'backfill_track_moods':

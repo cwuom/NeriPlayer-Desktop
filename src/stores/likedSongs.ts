@@ -10,6 +10,7 @@ import { FAVORITES_PLAYLIST_NAMES, isFavoritesPlaylist } from '@/modules/library
 import { resolveBiliPartCid, resolveBiliVideoReference } from '@/modules/playback/biliVideoParts'
 import { isBiliVideoSkipTrack } from '@/modules/playback/biliVideoSkip'
 import { useBiliVideoPartsStore, type BiliCollectionIdentity } from '@/stores/biliVideoParts'
+import { originalOf } from '@/modules/mods/app/labels'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 
@@ -30,6 +31,8 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
   const likedTracks = ref<LikedTrack[]>([])
   const isLoading = ref(false)
   const isReady = ref(false)
+  /** 最近一次读成了。读成了又没有收藏歌单，说明用户还没收藏过歌 */
+  const isLoaded = ref(false)
 
   let loadPromise: Promise<boolean> | null = null
   let queuedLoad: Promise<boolean> | null = null
@@ -45,10 +48,12 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     if (trackId.startsWith('bilibili:')) return 'bilibili'
     if (trackId.startsWith('youtube:')) return 'youtube'
     if (trackId.startsWith('subsonic:')) return 'subsonic'
+    if (trackId.startsWith('mod:')) return 'mod'
     return 'local'
   }
 
-  function toBackendTrack(track: TrackInfo) {
+  function toBackendTrack(shown: TrackInfo) {
+    const track = originalOf(shown)
     return {
       id: track.id,
       title: track.title,
@@ -96,9 +101,11 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
           await readLikedTracks(liked.id)
         }
         loadedChanges = readChanges
+        isLoaded.value = true
         return true
       } catch (e) {
         log.error('loadLikedPlaylist:', e)
+        isLoaded.value = false
         return false
       } finally {
         isReady.value = true
@@ -257,11 +264,14 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
 
   return {
     likedPlaylistId,
+    likedTracks,
     isLoading,
     isReady,
+    isLoaded,
     loadLikedPlaylist,
     isTrackLiked,
     requestToggleTrack,
+    toggleTrack,
     start,
     stop,
   }

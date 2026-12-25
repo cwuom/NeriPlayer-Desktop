@@ -8,7 +8,7 @@ import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import {
   createContextMenuItem,
   createContextMenuSeparator,
@@ -130,6 +130,12 @@ const downloadedDesc = computed(() => {
   return t('download.downloaded_desc', { count: filteredDownloads.value.length })
 })
 
+/** 菜单说的是哪首下载好的歌，正在下载的还没有 */
+const downloadMenuTrack = computed(() => {
+  const target = downloadContextMenuTarget.value
+  return target?.kind === 'downloaded' ? { ...target.track, coverUrl: target.track.coverUrl ?? '', audioUrl: '' } : null
+})
+
 const downloadContextMenuItems = computed<readonly ContextMenuItem[]>(() => {
   const target = downloadContextMenuTarget.value
   if (!target) return []
@@ -204,6 +210,7 @@ function sourceLabel(source?: string): string {
     case 'bilibili': return t('player.source_bilibili')
     case 'youtube': return t('player.source_youtube')
     case 'subsonic': return t('player.source_server')
+    case 'mod': return t('mods.source')
     case 'local': return t('player.source_local')
     default: return source || '—'
   }
@@ -617,11 +624,12 @@ function progressWidth(task: ActiveDownloadTask) {
       </div>
     </section>
 
-    <ContextMenu
+    <ModContextMenu
       v-model:open="downloadContextMenuOpen"
       :x="downloadContextMenuPosition.x"
       :y="downloadContextMenuPosition.y"
       :items="downloadContextMenuItems"
+      :track="downloadMenuTrack"
       @click="handleDownloadContextMenuClick"
       @close="closeDownloadContextMenu"
     />

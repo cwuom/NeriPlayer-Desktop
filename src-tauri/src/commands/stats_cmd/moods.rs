@@ -16,7 +16,7 @@ use neri_common::error::{AppError, AppResult};
 use neri_library::db::user_db;
 use neri_library::insight::{self, InsightRecord, PlatformSubject};
 use neri_library::sync::manager::playback_stats_identity_key_pub;
-use neri_model::insight::{InsightSource, TrackMood};
+use neri_model::insight::{InsightSource, MoodShare, TrackMood};
 use neri_platform::api::netease::client::NeteaseClient;
 use neri_platform::api::netease::encyclopedia::SongDuration;
 
@@ -269,6 +269,50 @@ pub async fn get_track_moods(
     read_db(move |connection| insight::read_moods(connection, &identity_keys, source)).await
 }
 
+/// 一种情绪在这首歌里的占比，以及它有多亢奋、多明快
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct MoodPart {
+    pub name: &'static str,
+    pub share: f32,
+    pub energy: f32,
+    pub brightness: f32,
+}
+
+/// 交给模组的分析结果，字段名是和 Android 端一致的公开约定
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct SongAnalysis {
+    pub bpm: Option<u32>,
+    pub moods: Vec<MoodPart>,
+    pub tags: Vec<String>,
+}
+
+impl From<TrackMood> for SongAnalysis {
+    fn from(mood: TrackMood) -> Self {
+        let part = |share: &MoodShare| MoodPart {
+            name: share.mood.key(),
+            share: share.weight,
+            energy: share.mood.arousal(),
+            brightness: share.mood.valence(),
+        };
+        Self {
+            bpm: mood.bpm,
+            moods: mood.moods.iter().map(part).collect(),
+            tags: mood.tags,
+        }
+    }
+}
+
+/// 一首歌的分析结果，还没有结论时为空
+#[tauri::command]
+pub async fn get_song_analysis(
+    track: TrackInfo,
+    source: InsightSource,
+) -> AppResult<Option<SongAnalysis>> {
+    let key = playback_stats_identity_key_pub(&track);
+    let moods = read_db(move |connection| insight::read_moods(connection, &[key], source)).await?;
+    Ok(moods.into_values().next().map(SongAnalysis::from))
+}
+
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MoodBackfill {
@@ -370,6 +414,25 @@ pub async fn backfill_track_moods(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mods_read_moods_under_the_names_android_uses() {
+        let mood = TrackMood {
+            moods: vec![MoodShare {
+                mood: neri_model::insight::MusicMood::Happy,
+                weight: 0.6,
+            }],
+            tags: vec!["民谣".into()],
+            bpm: Some(92),
+            source: InsightSource::Local,
+            supplement: None,
+        };
+        // 和 Android 一样写成最短的小数，不带单精度转出来的尾巴
+        assert_eq!(
+            serde_json::to_string(&SongAnalysis::from(mood)).unwrap(),
+            r#"{"bpm":92,"moods":[{"name":"happy","share":0.6,"energy":0.62,"brightness":0.8}],"tags":["民谣"]}"#
+        );
+    }
 
     #[test]
     fn empty_answers_refresh_stats_only_when_replacing_moods_or_tags() {

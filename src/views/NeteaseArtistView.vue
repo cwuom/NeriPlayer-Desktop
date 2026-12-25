@@ -222,6 +222,7 @@ function openAlbumMenu(event: MouseEvent, album: ArtistAlbum) {
   collectionMenuRef.value?.open(event, {
     route: { name: 'netease-album', params: { id: String(album.id) } },
     webUrl: collectionWebUrl('netease', 'album', album.id),
+    subject: { platform: 'netease', kind: 'album', id: String(album.id), title: album.name, coverUrl: album.coverUrl, songCount: album.size },
   })
 }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 async function loadModule(path, dependencies) {
   const source = await readFile(new URL(path, import.meta.url), 'utf8')
@@ -31,6 +32,7 @@ let wordTimedResult = { source: 'amll_ttml', lines: timed }
 let fetchLyricsResult = () => ({ source: 'netease', lines: plain })
 const fetchModule = await loadModule('../src/modules/lyrics/lyricsFetch.ts', {
   ...loadServerModules(),
+  ...loadSourceModules(['@/modules/mods/lx/platforms', '@/modules/mods/songRef', './modLyrics'], { vue: { shallowRef: value => ({ value }) } }, '@/modules/lyrics/lyricsFetch'),
   '@tauri-apps/api/core': { invoke: async (command, args) => {
     invocations.push([command, args])
     if (command === 'fetch_word_timed_lyrics') return wordTimedResult

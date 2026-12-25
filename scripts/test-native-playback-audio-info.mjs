@@ -5,6 +5,7 @@ import * as pinia from 'pinia'
 import ts from 'typescript'
 import { loadAudioEffectsModel, loadListeningTuning } from './audio-effects-model-loader.mjs'
 import { loadServerModules } from './server-module-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const audioEffectsModel = await loadAudioEffectsModel()
 const listeningTuning = await loadListeningTuning()
@@ -113,8 +114,15 @@ async function runtime(options = {}) {
   }
   const core = { invoke }
   const serverModules = loadServerModules(core)
+  // 没有装模组时的样子：都是真的模块，只是谁也没有接上
+  const modModules = loadSourceModules([
+    './mods/modAudio', '@/modules/playback/mods/modAudio', '@/modules/playback/mods/modDecisions',
+    '@/modules/playback/mods/failureText',
+    '@/modules/mods/source/cacheKey', '@/modules/mods/songRef', '@/modules/mods/hooks', '@/modules/mods/app/labels',
+  ], { '@tauri-apps/api/core': core, '@/modules/playback/playbackFailure': failure }, '@/modules/playback/playbackSource')
   const playback = await load(sourceText, {
     ...serverModules,
+    ...modModules,
     '@tauri-apps/api/core': core,
     './streamTrust': { trustedInboundStreamUrls: () => [] },
     '@/modules/playback/biliVideoSkip': biliVideoSkip,
@@ -152,6 +160,7 @@ async function runtime(options = {}) {
     './biliVideoSkip': { useBiliVideoSkipStore: () => ({ rules: options.biliRules ?? [] }) },
     '@/i18n': { default: { global: { t: key => key } } },
     ...serverModules,
+    ...modModules,
     '@/modules/playback/playbackSource': playback,
     '@/modules/playback/biliVideoSkip': biliVideoSkip,
     '@/modules/playback/playbackFailure': failure,
@@ -205,6 +214,7 @@ async function runtime(options = {}) {
   for (const name of ['history', 'toast', 'settings', 'download', 'listenTogether']) {
     dependencies[`@/stores/${name}`] = dependencies[`./${name}`]
   }
+  Object.assign(dependencies, loadSourceModules(['@/stores/mods/app/gates', './mods/app/gates'], dependencies, '@/stores/player'))
   dependencies['@/modules/playback/audioQualityLabels'] = await load(qualityLabelsText, { './playbackSource': playback })
   // trace 被其它切片引用，先加载；切片之间用 ./name，player.ts 用 ./player/name
   for (const name of ['trace', ...Object.keys(playerModuleSources).filter(name => name !== 'trace')]) {

@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { SETTINGS_SEARCH_INDEX } from '@/modules/settings/searchIndex'
 import { isLinuxPlatform, isMacPlatform, isWindowsPlatform } from '@/modules/shortcuts/platform'
 import { filterAndRank, searchValue } from '@/modules/search/textMatcher'
+import { useModManageStore } from '@/stores/mods/manage'
 import { SETTINGS_SECTION_IDS, type SettingsSectionId, type SettingsSections } from './useSettingsSections'
 
 // ---------- 设置搜索（对齐 Android 设置页搜索框）----------
@@ -24,6 +25,8 @@ export function useSettingsSearch(sections: SettingsSections) {
     expandedSections, activeSettingsSection, settingsContentRef, settingsNavGroups,
     persistSettingsUiState, restoreSettingsScrollPosition, selectSettingsSection, requestedSettingsItem,
   } = sections
+
+  const manage = useModManageStore()
 
   const settingsQuery = ref('')
   let pendingSearchFocus: { section: SettingsSectionId; title: string } | null = null
@@ -68,8 +71,9 @@ export function useSettingsSearch(sections: SettingsSections) {
     revealSettingsItem(result.section, result.focusTitle ?? result.title)
   }
 
-  /** 「关于」里的构建信息平时收着，跳过去之前先展开 */
+  /** 「关于」里的构建信息平时收着，跳过去之前先展开；模组开着详情时先回到列表 */
   function expandCollapsedGroups(section: SettingsSectionId) {
+    if (section === 'mods') manage.openedId = null
     if (section !== 'about') return
     expandedSections.value = new Set([...expandedSections.value, section])
     persistSettingsUiState()

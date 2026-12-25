@@ -1,5 +1,7 @@
 pub mod bilibili;
+pub mod kugou;
 pub mod lrclib;
+pub mod mod_media;
 pub mod netease;
 pub mod network;
 pub mod qq;

@@ -1,5 +1,7 @@
 import type { Ref } from 'vue'
+import { keepAsWritten, sameLabels } from '@/modules/mods/app/labels'
 import type { TrackInfo } from '@/types/track'
+import { publishMediaMetadata } from './mediaMetadata'
 
 /** 编辑当前曲目信息，保留编辑前的副本以便还原 */
 export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: Ref<TrackInfo[]>) {
@@ -18,7 +20,9 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
     if (!originalOfCurrentTrack()) {
       originalTrackInfo = { ...currentTrack.value }
     }
-    currentTrack.value = { ...currentTrack.value, ...patch }
+    const next = { ...currentTrack.value, ...patch }
+    if (!sameLabels(next, currentTrack.value)) keepAsWritten(next)
+    currentTrack.value = next
   }
 
   /** 更新当前曲目 syncPayload (合并字段), 并同步到队列中同 id 曲目 */
@@ -46,5 +50,21 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
     return originalOfCurrentTrack() !== null
   }
 
-  return { updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo }
+  /** 模组改了显示的歌名、歌手和封面，或者要改回来。`change` 没改时返回传进去的那一首 */
+  function relabelTracks(change: (track: TrackInfo) => TrackInfo) {
+    let changed = false
+    const next = queue.value.map((track) => {
+      const relabeled = change(track)
+      if (relabeled !== track) changed = true
+      return relabeled
+    })
+    if (changed) queue.value = next
+    const track = currentTrack.value
+    const shown = track && change(track)
+    if (!shown || shown === track) return
+    currentTrack.value = shown
+    publishMediaMetadata(shown)
+  }
+
+  return { relabelTracks, updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo }
 }

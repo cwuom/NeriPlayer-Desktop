@@ -22,6 +22,10 @@ function toggleQueue() {
   if (showQueue.value) showLtPanel.value = false
 }
 
+function openQueue() {
+  if (player.hasPlaybackSession && !showQueue.value) toggleQueue()
+}
+
 function toggleListenTogether() {
   showLtPanel.value = !showLtPanel.value
   if (showLtPanel.value) showQueue.value = false
@@ -35,7 +39,7 @@ function openTrackMenu(event: MouseEvent) {
   if (player.currentTrack) trackMenuRef.value?.open(event, player.currentTrack)
 }
 
-defineExpose({ toggleQueue, toggleListenTogether, openTrackMenu })
+defineExpose({ toggleQueue, openQueue, toggleListenTogether, openTrackMenu })
 </script>
 
 <template>

@@ -16,6 +16,7 @@ import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } 
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
 import { installTrayBridge } from '@/integrations/tray'
 import { installTrackMoodRecognition } from '@/integrations/trackMood'
+import { installMods } from '@/integrations/mods'
 import { useWordAlignmentStore } from '@/stores/neural/wordAlignment'
 import {
   installPlatformPlayHistorySync, playHistoryListenedMs, playHistoryNeedsPage, playHistoryStartedAtMs,
@@ -48,6 +49,9 @@ import NowPlaying from '@/components/NowPlaying.vue'
 import SideNav from '@/components/SideNav.vue'
 import { animateSidebarShift } from '@/modules/layout/sidebarMotion'
 import AppToast from '@/components/AppToast.vue'
+import ModOverlays from '@/components/mods/ModOverlays.vue'
+import ModBarButtons from '@/components/mods/places/ModBarButtons.vue'
+import type { PlayerPage } from '@/stores/mods/screen/navigation'
 import BiliVideoPartsDialog from '@/components/bilibili/BiliVideoPartsDialog.vue'
 import UpdateDialog from '@/components/UpdateDialog.vue'
 import SyncUpgradeDialog from '@/components/SyncUpgradeDialog.vue'
@@ -115,6 +119,7 @@ let uninstallHistoryNavigation: (() => void) | null = null
 let uninstallScrolledState: (() => void) | null = null
 let stopSystemShortcuts: (() => void) | null = null
 let uninstallDesktopLyrics: (() => void) | null = null
+let uninstallMods: Promise<() => void> | null = null
 const contentRef = ref<HTMLElement | null>(null)
 const miniPlayerRef = ref<InstanceType<typeof MiniPlayer> | null>(null)
 const miniPlayerPanelsRef = ref<InstanceType<typeof MiniPlayerPanels> | null>(null)
@@ -222,6 +227,12 @@ async function closeNowPlaying() {
   flyCover(from, source, () => miniPlayerRef.value?.coverElement())
   await nextTick()
   requestAnimationFrame(() => { skipMiniEnter.value = false })
+}
+
+/** 模组要看播放页的某一处。封面和歌词在同一页里；播放页没开时，队列用迷你播放器的那一个 */
+async function showPlayerPage(page: PlayerPage) {
+  if (page === 'queue') (isNowPlayingOpen.value ? nowPlayingRef : miniPlayerPanelsRef).value?.openQueue()
+  else if (!isNowPlayingOpen.value) await openNowPlaying()
 }
 
 const miniCoverFallbackSrc = computed(() => {
@@ -526,6 +537,7 @@ onMounted(async () => {
     trayRestore?.snapshot.playHistoryStartedAtMs,
   )
   uninstallTrackMood = installTrackMoodRecognition()
+  uninstallMods = installMods()
   // 自己跟着当前歌词和播放状态走，没有界面显示歌词时什么都不做
   useWordAlignmentStore()
   if (isTauri()) player.initEvents()
@@ -685,6 +697,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (updateCheckTimer) clearTimeout(updateCheckTimer)
+  void uninstallMods?.then(stop => stop())
   uninstallDesktopLyrics?.()
   uninstallDesktopLyrics = null
   void player.flushPlayerState()
@@ -794,7 +807,9 @@ onUnmounted(() => {
       :transition-state="nowPlayingMotionState"
       @collapse="closeNowPlaying()"
       @toggle-more="nowPlayingRef?.toggleMore?.()"
-    />
+    >
+      <template #actions><ModBarButtons place="player.top" /></template>
+    </TitleBar>
 
     <M3Dialog
       :open="linuxNoticeOpen"
@@ -806,6 +821,7 @@ onUnmounted(() => {
       @confirm="linuxNoticeOpen = false"
     >{{ t('settings.linux_notice_body') }}</M3Dialog>
 
+    <ModOverlays @show-player="showPlayerPage" @leave-player="closeNowPlaying()" />
     <AppToast />
     <BiliVideoPartsDialog />
     <UpdateDialog />

@@ -17,6 +17,7 @@ const blank = vi.hoisted(() => () => ({ default: { render: () => null } }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('vue-router', () => ({ useRoute: () => mocks.route, useRouter: () => ({ push: vi.fn(), back: vi.fn() }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => ({ currentTrack: null }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('@/stores/download', () => ({
@@ -54,7 +55,7 @@ vi.mock('@/components/LocateTrackFab.vue', blank)
 vi.mock('@/components/TrackContextMenu.vue', blank)
 vi.mock('@/components/TrackSelectionToolbar.vue', blank)
 vi.mock('@/components/library/TrackListHeader.vue', blank)
-vi.mock('@/components/ui/ContextMenu.vue', blank)
+vi.mock('@/components/mods/app/ModContextMenu.vue', blank)
 vi.mock('@/components/ui/ExpandableText.vue', blank)
 
 let app: App | null = null

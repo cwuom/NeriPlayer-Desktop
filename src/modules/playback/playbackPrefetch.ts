@@ -99,6 +99,7 @@ export class PlaybackPrefetchManager {
     const run = () => resolver.resolve(track, settings, {
       requestGeneration,
       retryCount: PLAYBACK_PREFETCH_RETRY_COUNT,
+      purpose: 'next',
       shouldContinue: foreground => foreground
         ? !autoSource || this.currentDemandKey === cacheKey
         : this.jobs.get(cacheKey)?.token === token,

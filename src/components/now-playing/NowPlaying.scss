@@ -123,6 +123,13 @@
   animation: np-glow-breathe 620ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* 模组的动效：一层衬在内容后面，一层盖在内容上面，都点不到 */
+.np-mod-backdrop { z-index: 1; }
+.np-mod-overlay { z-index: 3; }
+
+/* 顶栏里模组的按钮和应用自己的同色 */
+.np-header { --mod-bar-ink: rgba(255, 255, 255, 0.92); }
+
 /* 打开/关闭时内容不做 settle 位移或缩放，只跟随外壳上滑 */
 .np-shell--opening .np-header,
 .np-shell--opening .np-body,
@@ -343,6 +350,13 @@
 
 .cover-wrap--beat-active {
   animation: np-cover-beat-unison 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 模组画出了封面，或者正在移动封面，原来的那张就藏起来 */
+.cover-wrap--mod-drawn .cover-card-img,
+.cover-wrap--mod-drawn .cover-img,
+.cover-wrap--mod-moving .cover-card {
+  visibility: hidden;
 }
 
 /* Card 模式（圆角矩形，对齐 Android） */

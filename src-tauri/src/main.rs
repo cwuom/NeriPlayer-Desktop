@@ -12,6 +12,11 @@ use std::time::Duration;
 use tauri::Manager;
 
 fn main() {
+    // 被自己启动来运行模组的那个进程只做这一件事，应用的其余部分一概不初始化
+    if std::env::args().nth(1).as_deref() == Some(neri_mod::SANDBOX_ARGUMENT) {
+        neri_mod::run_sandbox();
+        return;
+    }
     // 改环境变量要在起任何线程之前
     neri_common::appimage::forget_foreign_environment();
     // 崩溃收集必须最早安装：之后任何线程 panic 都会把现场落盘
@@ -72,6 +77,10 @@ fn main() {
     let mut builder = tauri::Builder::default().register_asynchronous_uri_scheme_protocol(
         neri_player_desktop::commands::image_cmd::server_cover::SCHEME,
         neri_player_desktop::commands::image_cmd::server_cover::serve,
+    );
+    builder = builder.register_asynchronous_uri_scheme_protocol(
+        neri_player_desktop::mods::pictures::SCHEME,
+        neri_player_desktop::mods::pictures::serve,
     );
     if single_instance {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -149,6 +158,8 @@ fn main() {
                     "resource directory unavailable, looking for FFmpeg next to the executable only: {error}",
                 ),
             }
+            // 页面一打开就会来问有哪些模组
+            neri_player_desktop::mods::start(&handle);
             // 主窗口在这里建（配置里 create: false）：WebView2 建不起来时先自救，不让 Tauri 直接 panic。
             // 下面用到主窗口的都要排在它后面
             neri_player_desktop::startup::main_window::create(app);

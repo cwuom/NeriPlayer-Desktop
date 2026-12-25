@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import ts from 'typescript'
-import { inlineServerImports } from './server-module-loader.mjs'
+import { sourceUrls } from './source-module-loader.mjs'
 
 // 取流失败的重试间隔（250ms × 次数）在这里立即执行，只记录请求的等待时长
 const retryDelays = []
@@ -15,27 +15,10 @@ const mockModule = Buffer.from(`
   export const invoke = (command, args) => globalThis.__playbackInvoke(command, args)
 `).toString('base64')
 const mockModuleUrl = `data:text/javascript;base64,${mockModule}`
-function transpileUrl(source) {
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  return `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`
-}
-const streamTrustUrl = transpileUrl(await readFile(new URL('../src/modules/playback/streamTrust.ts', import.meta.url), 'utf8'))
-const failureUrl = transpileUrl(inlineServerImports(await readFile(new URL('../src/modules/playback/playbackFailure.ts', import.meta.url), 'utf8')))
-const sourceUrl = new URL('../src/modules/playback/playbackSource.ts', import.meta.url)
-const source = inlineServerImports(await readFile(sourceUrl, 'utf8'), mockModuleUrl).replace(
-  "from '@tauri-apps/api/core'",
-  `from '${mockModuleUrl}'`,
-).replace("from './streamTrust'", `from '${streamTrustUrl}'`)
-  .replace("from './playbackFailure'", `from '${failureUrl}'`)
-const compiled = ts.transpileModule(source, {
-  compilerOptions: {
-    module: ts.ModuleKind.ES2022,
-    target: ts.ScriptTarget.ES2022,
-  },
-}).outputText
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`
+// 被测模块和它引用的都是真的，只有后端是假的；同一个模块只有一个地址，两边认得出同一种错误
+const { urlOf } = sourceUrls({ '@tauri-apps/api/core': mockModuleUrl })
+const moduleUrl = urlOf('@/modules/playback/playbackSource')
+const failureUrl = urlOf('@/modules/playback/playbackFailure')
 const {
   canonicalizePlaybackTrack,
   PlaybackUrlResolver,
@@ -322,7 +305,7 @@ await run('resolving a local Bilibili page keeps its aid identity after normaliz
   }
   visit(parsed)
   assert.ok(apply)
-  const policy = await import(transpileUrl(await readFile(new URL('../src/modules/playback/biliVideoSkip.ts', import.meta.url), 'utf8')))
+  const policy = await import(urlOf('@/modules/playback/biliVideoSkip'))
   const compiledApply = ts.transpileModule(apply.getText(parsed), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const context = { ...policy, currentTrack: { value: page }, currentBiliVideoSkipTarget: { value: null },
     biliVideoSkipTracker: { reset() {} }, useListenTogetherStore: () => ({ roomId: null }), savePlayerState() {},

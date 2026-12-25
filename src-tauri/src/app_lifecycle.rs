@@ -68,6 +68,9 @@ fn handle_main_window_event(app: &AppHandle, event: WindowEvent) {
         | WindowEvent::ThemeChanged(_)
         | WindowEvent::Focused(false) => reapply_traffic_lights(app),
         WindowEvent::Destroyed => {
+            if let Some(service) = crate::mods::service() {
+                service.bridge.disconnect();
+            }
             // 轻量模式主动释放的窗口之后还会重建
             if tray_cmd::lightweight::destroyed(app) {
                 return;

@@ -148,8 +148,8 @@ export function createPlaybackPrefetch(ctx: PlayerCoreState) {
     )
   }
 
-  function takePrefetchedPlaybackUrl(track: TrackInfo): ResolvedPlaybackSource | null {
-    return playbackPrefetchManager.take(track, playbackSourceSettings())
+  function takePrefetchedPlaybackUrl(track: TrackInfo, settings = playbackSourceSettings()): ResolvedPlaybackSource | null {
+    return playbackPrefetchManager.take(track, settings)
   }
 
   /** 是否已有完整的磁盘缓存（只查标记与长度，不做完整校验） */

@@ -6,6 +6,8 @@ import { useRouter } from 'vue-router'
 import HomeLayoutEditor from './HomeLayoutEditor.vue'
 import HomeNotifications from './HomeNotifications.vue'
 import HomePanel from './HomePanel.vue'
+import ModSlotIcon from '@/components/mods/look/ModSlotIcon.vue'
+import ModBarButtons from '@/components/mods/places/ModBarButtons.vue'
 import { comboLabelParts, effectiveShortcuts } from '@/modules/shortcuts/bindings'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -46,6 +48,7 @@ function openNotifications() {
 
 <template>
   <header class="home-topbar" data-tauri-drag-region>
+    <ModSlotIcon class="home-decoration" place="home.title" aria-hidden="true" />
     <form class="home-search" role="search" @submit.prevent="submitSearch">
       <span class="material-symbols-rounded home-search-icon" aria-hidden="true">search</span>
       <input v-model="query" type="search" :placeholder="t('explore.search_placeholder')" :aria-label="t('explore.search_placeholder')" data-shortcut-search />
@@ -55,6 +58,7 @@ function openNotifications() {
       </button>
     </form>
     <div class="topbar-actions">
+      <ModBarButtons place="home.top" />
       <button class="header-action" :aria-label="t('home.refresh')" :title="t('home.refresh')" :disabled="refreshing" @click="emit('refresh')">
         <span class="material-symbols-rounded" :class="{ spinning: refreshing }">refresh</span>
       </button>
@@ -90,6 +94,8 @@ function openNotifications() {
   padding: 0 max(var(--topbar-inset), calc(var(--home-gutter) + var(--window-controls-width, 0px))) 0 var(--topbar-inset);
   /* 渐隐玻璃底由 global.scss 统一绘制 */
 }
+
+.home-decoration { flex: none; font-size: 24px; }
 
 .home-search {
   position: relative;

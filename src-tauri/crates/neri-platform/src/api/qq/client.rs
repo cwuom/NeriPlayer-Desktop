@@ -46,6 +46,11 @@ pub struct QqSearchResult {
     pub album_mid: Option<String>,
     pub singer_mid: Option<String>,
     pub duration_ms: u64,
+    /// 数字编号和文件编号，洛雪音源的脚本要用
+    #[serde(default)]
+    pub song_id: Option<u64>,
+    #[serde(default)]
+    pub media_mid: Option<String>,
 }
 
 impl QqSearchResult {

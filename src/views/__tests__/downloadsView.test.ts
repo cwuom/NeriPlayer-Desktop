@@ -13,6 +13,7 @@ const store = reactive({
   isDownloading: () => false,
 })
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, args?: { count?: number }) => (args?.count === undefined ? key : `${key}:${args.count}`),
@@ -24,7 +25,7 @@ vi.mock('@/stores/player', () => ({ usePlayerStore: () => ({ currentTrack: null 
 vi.mock('@/stores/toast', () => ({ useToastStore: () => ({}) }))
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => ({ downloadParallelism: 3 }) }))
 vi.mock('@/components/BilibiliCoverImage.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/ui/ContextMenu.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/mods/app/ModContextMenu.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/components/ui/CustomSelect.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/components/ui/M3Dialog.vue', () => ({ default: { render: () => null } }))
 

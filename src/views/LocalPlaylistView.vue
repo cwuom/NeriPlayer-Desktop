@@ -11,6 +11,7 @@ import {
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
 import { useDownloadStore } from '@/stores/download'
 import { useLocalPlaylistsStore } from '@/stores/localPlaylists'
+import { modsArrangePlaylists, useShownPlaylist } from '@/stores/mods/app/lists'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useToastStore } from '@/stores/toast'
 import { useI18n } from 'vue-i18n'
@@ -20,7 +21,7 @@ import M3Dialog from '@/components/ui/M3Dialog.vue'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
-import ContextMenu from '@/components/ui/ContextMenu.vue'
+import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocalPlaylistNeteaseSync from '@/components/library/LocalPlaylistNeteaseSync.vue'
@@ -151,7 +152,10 @@ function scheduleDragGlassActivation() {
   })
 }
 
-const filteredTracks = computed(() => filterAndRank(searchQuery.value, tracks.value, track =>
+/** 模组整理过的样子，只用来显示和播放。删除和排序改的始终是歌单自己那一份 */
+const shownTracks = useShownPlaylist(() => ({ source: 'local', id: String(route.params.id), title: playlistName.value }), () => tracks.value)
+
+const filteredTracks = computed(() => filterAndRank(searchQuery.value, shownTracks.value, track =>
   trackSearchTokens({ ...track, album: displayAlbum(track.album || '') })))
 
 // 大歌单窗口渲染：首屏只画一批，滚动触底再扩，避免 800+ DOM 卡死
@@ -207,7 +211,7 @@ const { fabVisible: locateFabVisible, locate: locateCurrentTrack } = useLocateCu
   },
 })
 
-const selectedTracks = computed(() => tracks.value.filter(t => selectedIds.value.has(trackSelectionKey(t))))
+const selectedTracks = computed(() => shownTracks.value.filter(t => selectedIds.value.has(trackSelectionKey(t))))
 const selectedCount = computed(() => selectedIds.value.size)
 // 选择操作仍基于完整过滤结果，不限于当前窗口
 const visibleSelectedCount = computed(() => filteredTracks.value.filter(t => selectedIds.value.has(trackSelectionKey(t))).length)
@@ -490,7 +494,7 @@ function invertSelectionVisible() {
 }
 
 function onTrackDragPointerDown(e: PointerEvent, track: TrackInfo) {
-  if (!selectionMode.value || isPersistingTrackOrder.value) return
+  if (!selectionMode.value || isPersistingTrackOrder.value || modsArrangePlaylists()) return
   if (e.pointerType === 'mouse' && e.button !== 0) return
   e.preventDefault()
   clearDragLandingState()
@@ -775,13 +779,13 @@ function downloadSelected() {
 }
 
 function playAll() {
-  if (tracks.value.length === 0) return
-  player.playAll(tracks.value.map(track => ({ ...track })), undefined, undefined, String(route.params.id))
+  if (shownTracks.value.length === 0) return
+  player.playAll(shownTracks.value.map(track => ({ ...track })), undefined, undefined, String(route.params.id))
 }
 
 function shufflePlay() {
-  if (tracks.value.length === 0) return
-  player.shufflePlay(tracks.value.map(track => ({ ...track })), String(route.params.id))
+  if (shownTracks.value.length === 0) return
+  player.shufflePlay(shownTracks.value.map(track => ({ ...track })), String(route.params.id))
 }
 
 function playTrack(track: TrackInfo) {
@@ -796,7 +800,7 @@ function playTrack(track: TrackInfo) {
   }
   const playlistId = String(route.params.id)
   // 搜索只用来定位歌曲：点击后仍按完整列表排队，从这首开始播放，不把队列缩成搜索结果
-  const playlistTracks = tracks.value
+  const playlistTracks = shownTracks.value
   // 播放器会给队列条目补 CID，保留原歌单里的合集身份
   void biliParts.request(
     track,
@@ -934,6 +938,7 @@ onUnmounted(() => {
           v-if="selectionMode"
           class="sticky-selection-toolbar"
           :selected-count="selectedCount"
+          :tracks="selectedTracks"
           :visible-selected-count="visibleSelectedCount"
           :all-visible-selected="allVisibleSelected"
           show-delete
@@ -1011,7 +1016,7 @@ onUnmounted(() => {
             v-if="selectionMode"
             class="track-drag-handle material-symbols-rounded"
             type="button"
-            :disabled="isPersistingTrackOrder"
+            :disabled="isPersistingTrackOrder || modsArrangePlaylists()"
             :title="t('common.drag_to_reorder')"
             @pointerdown.stop="onTrackDragPointerDown($event, track)"
             @click.stop
@@ -1032,11 +1037,12 @@ onUnmounted(() => {
       @click="locateCurrentTrack"
     />
 
-    <ContextMenu
+    <ModContextMenu
       :open="trackMenu.show"
       :x="trackMenu.x"
       :y="trackMenu.y"
       :items="trackMenuItems"
+      :track="trackMenu.track"
       @update:open="trackMenu.show = $event"
       @click="handleTrackMenuClick"
     />

@@ -1,6 +1,5 @@
 //! 播放器状态查询、媒体元数据与播放队列命令
 
-use neri_platform::api::subsonic::cover::CoverReference;
 use tauri::Manager;
 
 use super::*;
@@ -37,10 +36,10 @@ pub async fn update_media_metadata(
     cover_url: Option<String>,
     duration_ms: u64,
 ) -> AppResult<()> {
-    // 自建服务器的封面要签名才能取，系统读不了；先不带封面，取到本地后再补上
+    // 自建服务器和模组的封面要由应用取，系统读不了；先不带封面，取到本地后再补上
     let server_cover = cover_url
         .clone()
-        .filter(|url| CoverReference::is_marked(url));
+        .filter(|url| image_cmd::server_cover::is_reference(url));
     let metadata = crate::state::MediaMetadataMirror {
         id,
         title,

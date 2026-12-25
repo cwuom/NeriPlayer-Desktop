@@ -3,6 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::mod_song::ModSongRef;
 use crate::server_song::ServerSongRef;
 
 pub const LEGACY_SYNC_METADATA_VERSION: i32 = 0;
@@ -637,6 +638,14 @@ impl SyncSong {
             };
         }
 
+        if let Some(song) = self.mod_song() {
+            return SongIdentity {
+                id: song.numeric_id().to_string(),
+                album: ModSongRef::CHANNEL.to_string(),
+                media_uri: song.media_uri(),
+            };
+        }
+
         if let Some(video_id) = extract_youtube_music_video_id(&self.media_uri) {
             return SongIdentity {
                 id: stable_sync_identity_id(&video_id).to_string(),
@@ -698,6 +707,17 @@ impl SyncSong {
                 return None;
             }
             ServerSongRef::from_audio_id(trimmed_text(self.audio_id.as_deref())?)
+        })
+    }
+
+    /// 模组音源的歌（对齐 Android SyncSong.modIdentity）
+    pub fn mod_song(&self) -> Option<ModSongRef> {
+        ModSongRef::from_media_uri(&self.media_uri).or_else(|| {
+            let channel = trimmed_text(self.channel_id.as_deref())?;
+            if channel != ModSongRef::CHANNEL {
+                return None;
+            }
+            ModSongRef::from_audio_id(trimmed_text(self.audio_id.as_deref())?)
         })
     }
 

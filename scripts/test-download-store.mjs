@@ -98,6 +98,10 @@ async function runtime(options = {}) {
     '@/i18n': { default: { global: { t: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key } } },
     '@/utils/logger': { createLogger: () => ({ error() {}, warn() {} }) },
     '@/modules/persistence/pageWork': { runPageWork: work => work() },
+    // 没有装模组
+    '@/modules/mods/app/labels': { originalOf: track => track },
+    './mods/app/gates': { mayDownload: async () => true, downloadTags: async track => track, reportDownloaded() {} },
+    '@/modules/playback/playbackFailure': { modFailureText: () => null, PlaybackFailure: class PlaybackFailure extends Error {} },
     '@/utils/trackCover': trackCover,
     ...loadServerModules(),
     '@/modules/playback/playbackSource': { resolveDownloadSource: async (item, quality) => {

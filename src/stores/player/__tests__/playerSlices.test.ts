@@ -102,8 +102,37 @@ describe('createQueueEditing', () => {
       blockedByListenTogether: () => room.blocked ?? false, blocksLocalSongInRoom: () => room.blocksLocal ?? false,
       rebuildShuffleBag() {}, shiftShuffleIndicesForRemove() {}, toggleShuffle: async () => {},
     } as unknown as QueueEditingContext
-    return { ...createQueueEditing(context), queue: context.queue, queueEpoch }
+    return { ...createQueueEditing(context), queue: context.queue, queueEpoch, context }
   }
+
+  it('takes the order of a mod only while the queue is still the one it was asked about', () => {
+    const { rearrangeQueue, queue, queueEpoch, context } = editing()
+    const [a, b, c] = queue.value
+    context.queueIndex.value = 0
+    context.shuffleHistory.value = [2]
+    expect(rearrangeQueue([a, b, c], [c, a, track('d')])).toBe(true)
+    expect([queue.value.map(({ id }) => id), context.queueIndex.value, context.shuffleHistory.value]).toEqual([['c', 'a', 'd'], 1, []])
+    // 还是用户放的那一个列表
+    expect(queueEpoch.value).toBe(0)
+    expect(rearrangeQueue([a, b, c], [a])).toBe(false)
+    // 没有正在放的那首
+    expect(rearrangeQueue(queue.value, [b, c])).toBe(false)
+    context.currentTrack.value = null
+    expect(rearrangeQueue(queue.value, [a])).toBe(false)
+    context.currentTrack.value = a
+    context.queueSelectionNeedsPlayback.value = true
+    expect(rearrangeQueue(queue.value, [a])).toBe(false)
+    expect(queue.value).toHaveLength(3)
+  })
+
+  it('draws the shuffle order again for an arranged queue', () => {
+    const { rearrangeQueue, queue, context } = editing()
+    context.shuffleEnabled.value = true
+    const rebuild = vi.spyOn(context, 'rebuildShuffleBag')
+    expect(createQueueEditing(context).rearrangeQueue(queue.value, [...queue.value].reverse())).toBe(true)
+    expect(rebuild).toHaveBeenCalledOnce()
+    expect(rearrangeQueue([...queue.value], queue.value)).toBe(true)
+  })
 
   it('gives the queue a new number only when a whole list takes over', () => {
     const { playAll, shufflePlay, clearQueue, addToQueueEnd, moveQueueItem, removeFromQueue, queue, queueEpoch } = editing()

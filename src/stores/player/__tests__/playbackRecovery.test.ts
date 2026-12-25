@@ -823,3 +823,45 @@ describe('a song removed while it plays', () => {
     expect(savedState().positionMs).toBe(0)
   })
 })
+
+describe('songs the player may not play', () => {
+  const answer = async (resolution: (track: TrackInfo) => PlaybackResolution | null) => {
+    const { playbackUrlResolver } = await import('@/modules/playback/playbackSource')
+    vi.spyOn(playbackUrlResolver, 'resolve').mockImplementation(async (track): Promise<PlaybackResolution> => resolution(track) ?? {
+      type: 'success', url: stream(track.title), candidateUrls: [], cacheKey: track.id, source: 'netease', qualityKey: 'exhigh',
+    })
+  }
+
+  it('goes on to the first one that needs no sign-in', async () => {
+    await answer(track => (track.title === 'c' ? null : { type: 'requires_login' }))
+    await player.playAll(['a', 'b', 'c'].map(onlineTrack))
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(titles(engine.loads)).toEqual(['c'])
+    expect(player.isPlaying).toBe(true)
+  })
+
+  it('stops after one round when the whole queue needs a sign-in', async () => {
+    await answer(() => ({ type: 'requires_login' }))
+    await player.playAll(['a', 'b', 'c'].map(onlineTrack))
+    player.repeatMode = 'all'
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(engine.loads).toEqual([])
+    expect(player.isPlaying).toBe(false)
+  })
+
+  it('does what the mod of the song said', async () => {
+    const told = (decision: 'skip' | 'stop'): PlaybackResolution =>
+      ({ type: 'failure', message: 'no', retryable: false, reason: 'mod_refused', details: { decision, quiet: decision === 'skip' } })
+    await answer(track => ({ a: told('skip'), c: told('stop') })[track.title] ?? null)
+    await player.playAll(['a', 'b', 'c', 'd'].map(onlineTrack))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(titles(engine.loads)).toEqual(['b'])
+
+    await vi.advanceTimersByTimeAsync(TRACK_MS + 5_000)
+    expect(titles(engine.loads)).toEqual(['b'])
+    expect(player.currentTrack?.title).toBe('c')
+    expect(player.isPlaying).toBe(false)
+  })
+})

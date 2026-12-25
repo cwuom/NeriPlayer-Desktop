@@ -7,7 +7,7 @@ import {
   peekCoverImage,
   resolveCoverImage,
 } from '@/utils/bilibiliCover'
-import { isServerCover } from '@/utils/cover/serverCover'
+import { isBackendCover } from '@/utils/cover/serverCover'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
@@ -85,7 +85,7 @@ function handleError(event: Event) {
   const image = event.currentTarget as HTMLImageElement
   const failedSrc = image.getAttribute('src') || image.src
   // 音乐服务器的封面本来就是后端取的，失败后换个方式再取一遍也不会成功
-  const proxiedUrl = isServerCover(source.value) ? '' : normalizeProxiedCoverUrl(source.value)
+  const proxiedUrl = isBackendCover(source.value) ? '' : normalizeProxiedCoverUrl(source.value)
   if (failedSrc !== resolvedSrc.value) return
 
   log.warn('image failed:', {

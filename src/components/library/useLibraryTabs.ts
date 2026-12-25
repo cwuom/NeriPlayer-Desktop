@@ -1,10 +1,18 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useSettingsStore } from '@/stores/settings'
 import { libraryTabDisplayOrder, libraryTabFromQuery, type LibraryTabKey } from '@/modules/library/libraryTabOrder'
+import type { ModIcon } from '@/modules/mods/types'
+import { useModsStore } from '@/stores/mods'
+import { findTab, libraryTabs, type ModTabKey } from '@/stores/mods/sources'
 
-export interface LibraryTab { label: string; key: LibraryTabKey; icon?: string; brandIcon?: string }
+/** 模组音源和模组页面的标签排在应用自己的后面 */
+export type LibraryTabId = LibraryTabKey | ModTabKey
+export interface LibraryTab<Key extends string = LibraryTabKey> { label: string; key: Key; icon?: string; brandIcon?: string; modIcon?: ModIcon }
+
+/** 重新启动的模组很快就会回来，停用了的等这么久再离开它的标签 */
+const GONE_MS = 2_000
 
 export type NeteaseCategory = 'playlists' | 'albums'
 
@@ -32,14 +40,19 @@ export function useLibraryTabs() {
   const settings = useSettingsStore()
   const tabMeta = useLibraryTabMeta()
 
-  const tabs = computed<LibraryTab[]>(() => libraryTabDisplayOrder(settings.libraryTabOrder).map(tabMeta))
+  const mods = useModsStore()
+  const modTabs = computed(libraryTabs)
+  const tabs = computed<LibraryTab<LibraryTabId>[]>(() => [
+    ...libraryTabDisplayOrder(settings.libraryTabOrder).map(tabMeta),
+    ...modTabs.value.map(({ key, title, icon }) => ({ key, label: title, icon: 'extension', modIcon: icon ?? undefined })),
+  ])
   const neteaseCategory = ref<NeteaseCategory>('playlists')
   if (route.query.tab === 'netease_albums') neteaseCategory.value = 'albums'
 
   // 还没选过标签时停在排序后的第一个：设置稍后读入或改了顺序，也跟着换到新的第一个
   // （对齐 Android libraryTabPageOf）；选过之后按标签记住，顺序再变也不跳走
-  const pickedTab = ref<LibraryTabKey | null>(libraryTabFromQuery(route.query.tab))
-  const activeTab = computed<LibraryTabKey>({
+  const pickedTab = ref<LibraryTabId | null>(libraryTabFromQuery(route.query.tab))
+  const activeTab = computed<LibraryTabId>({
     get: () => pickedTab.value ?? tabs.value[0].key,
     set: (key) => { pickedTab.value = key },
   })
@@ -53,16 +66,31 @@ export function useLibraryTabs() {
     else if (tab === 'netease_playlists') neteaseCategory.value = 'playlists'
   })
 
+  const modTab = computed(() => modTabs.value.find(tab => tab.key === activeTab.value) ?? null)
+  // 刚打开应用时模组可能还没读好，等它出现再跳过去
+  watch([() => route.query.tab, modTabs], ([wanted, now], old) => {
+    if (typeof wanted !== 'string' || !wanted.startsWith('mod:')) return
+    const found = wanted !== old[0] || !findTab(old[1] ?? [], wanted) ? findTab(now, wanted) : null
+    if (found) pickedTab.value = found.tab.key
+  }, { immediate: true })
+
+  let leaving: ReturnType<typeof setTimeout> | undefined
+  watch(() => mods.ready && activeTab.value.startsWith('mod:') && !modTab.value, (gone) => {
+    clearTimeout(leaving)
+    if (gone) leaving = setTimeout(() => { pickedTab.value = null }, GONE_MS)
+  })
+  onScopeDispose(() => clearTimeout(leaving))
+
   // 每个 tab 的搜索（对齐 Android 各库页顶部的搜索栏）
   //
   // 按 tab 分别保存关键词，切回来时不会丢；本地页的歌手分类复用同一个
   // 搜索框实例（位置、尺寸不变，避免布局跳动），但绑定到歌手专用的
   // 关键词（要同时匹配歌手与其名下曲目）
-  const tabQueries = ref<Partial<Record<LibraryTabKey, string>>>({})
+  const tabQueries = ref<Partial<Record<LibraryTabId, string>>>({})
   const tabQuery = computed({
     get: () => tabQueries.value[activeTab.value] ?? '',
     set: (value: string) => { tabQueries.value = { ...tabQueries.value, [activeTab.value]: value } },
   })
 
-  return { tabs, neteaseCategory, activeTab, tabQuery }
+  return { tabs, neteaseCategory, activeTab, tabQuery, modTab }
 }

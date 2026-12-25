@@ -50,7 +50,7 @@ async fn copy_to(
         let request = resource::get(client, url, |request| {
             upstream_headers(url)
                 .into_iter()
-                .fold(request.header(RANGE, range), |request, (name, value)| {
+                .fold(request.header(RANGE, &range), |request, (name, value)| {
                     request.header(name, value)
                 })
         });

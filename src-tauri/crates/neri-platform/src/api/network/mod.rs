@@ -14,10 +14,10 @@ use parking_lot::{Mutex, RwLock};
 use reqwest::ClientBuilder;
 use url::Url;
 
-pub use dns::{parse_doh_endpoint, DnsProvider, DNS_PROVIDERS};
+pub use dns::{parse_doh_endpoint, AddressScreen, BoxError, DnsProvider, DNS_PROVIDERS};
 pub use proxy::{ProxyEndpoint, ProxyKind};
 
-use dns::{CachingDns, DnsLookup, DohLookup, NetworkResolver};
+use dns::{CachingDns, DnsLookup, DohLookup, NetworkResolver, ScreenedResolver};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkRoute {
@@ -110,6 +110,20 @@ impl Installed {
         resolver.record_system_proxy_hosts();
         builder.dns_resolver(resolver.clone())
     }
+
+    fn configure_screened(
+        &self,
+        builder: ClientBuilder,
+        direct: bool,
+        screen: AddressScreen,
+    ) -> ClientBuilder {
+        let proxy = self.proxy.as_ref().filter(|_| !direct);
+        let host = proxy.map(ProxyEndpoint::host);
+        let follows_system = !direct && proxy.is_none_or(|proxy| proxy.reqwest_proxy().is_err());
+        let resolver = self.resolvers[usize::from(direct)].clone();
+        let resolver = ScreenedResolver::new(resolver, host, follows_system, screen);
+        apply_proxy(builder, self.proxy.as_ref(), direct).dns_resolver(Arc::new(resolver))
+    }
 }
 
 static INSTALLED: LazyLock<RwLock<Arc<Installed>>> = LazyLock::new(RwLock::default);
@@ -126,6 +140,16 @@ pub fn install(route: &NetworkRoute) {
 pub fn configure(builder: ClientBuilder, direct: bool) -> ClientBuilder {
     let installed = INSTALLED.read().clone();
     installed.configure(builder, direct)
+}
+
+/// 同 [`configure`]，连接以前由 `screen` 核对解析出来的每个地址。走代理时目标域名由代理解析，核对不到
+pub fn configure_screened(
+    builder: ClientBuilder,
+    direct: bool,
+    screen: AddressScreen,
+) -> ClientBuilder {
+    let installed = INSTALLED.read().clone();
+    installed.configure_screened(builder, direct, screen)
 }
 
 pub fn generation() -> u64 {

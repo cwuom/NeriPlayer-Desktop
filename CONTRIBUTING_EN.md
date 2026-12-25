@@ -13,7 +13,7 @@ Use recoverable copies of your data for development and testing.
 - NeriPlayer Desktop is a desktop audio player built with **Tauri 2, Vue 3, and Rust**,
   targeting Windows, macOS, and Linux.
 - Online integrations include NetEase Cloud Music, QQ Music, Bilibili, YouTube Music, and users' own
-  Navidrome / OpenSubsonic servers.
+  Navidrome / OpenSubsonic servers. Any other source comes from mods that users install themselves.
   Account, search, stream resolution, and metadata capabilities differ between sources.
 - The Rust backend handles audio and native operations; the Vue WebView handles UI and state orchestration.
   Browser previews cannot replace desktop runtime validation.
@@ -41,6 +41,8 @@ Use the documents according to their purpose:
   - Shared libraries, runtime loading, bundle configuration, decoder testing, and distribution licensing.
 - [src-tauri/crates/neri-playback/native/dsp/README.md](src-tauri/crates/neri-playback/native/dsp/README.md)
   - Android DSP provenance, desktop bridging, parameter compatibility, and native tests.
+- [src-tauri/crates/neri-mod/README.md](src-tauri/crates/neri-mod/README.md)
+  - Internals and constraints of the mod system. The docs for mod authors are in the Android repository under [docs/mod](https://github.com/cwuom/NeriPlayer/tree/master/docs/mod).
 - [src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md](src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md)
   - Sync archive fixtures and their validation scope.
 - [.github/workflows/](.github/workflows/), [PR template](.github/PULL_REQUEST_TEMPLATE.md)
@@ -347,11 +349,13 @@ reuse `neri_common::fsutil` and existing atomic replacement procedures for file 
 
 ### Extension Paths
 
-#### 1. Add a platform or search source
+#### 1. Modify a platform or search source
+
+The app itself takes no new platforms; write a mod for a new source. This section covers the ones already integrated.
 
 1. Inspect existing requests and stream entry points in `api/` and `auth/` of `neri-platform`,
    `commands/discover/search_cmd.rs`, `commands/discover/explore_cmd.rs`, and `commands/settings_cmd.rs`.
-2. Decide whether the source provides search, metadata completion, or playback;
+2. Be clear whether the change concerns search, metadata completion, or playback;
    retain the distinction between original track identity and the resolved playback source.
 3. Update frontend source models, search state, routes, login, covers, lyrics, downloads, and statistics identity.
 4. Add parser / signature regressions and separately record real platform request validation.
@@ -451,6 +455,17 @@ authenticated video requests and desktop window rendering still require native v
    Avoid unnecessary expansion of Tauri permissions.
 3. Check the main window, tray popup, desktop lyrics, media keys, and exit paths in the actual WebView runtime.
    Clearly record tested and untested platforms when changing platform branches.
+
+#### 9. Modify the mod system
+
+1. The Android repository defines the interface: the same mod must run on both. The runtime scripts in `neri-mod/assets/` are copied from there
+   verbatim, and new interfaces are settled on Android first. Record the Android commit you compared against.
+2. A new request needs its permission and budget in `broker/table.rs` of `neri-mod`, and a function registered with `registerModOperations` in the front end.
+   Add abilities a computer lacks to the list of absent features handed to the runtime, so that `neri.has()` answers truthfully instead of the call failing.
+3. Treat everything from the isolated process, and every list and address a mod returns, as untrusted input with limits on count and length.
+   Show text from mods as plain text only.
+4. People without mods must not pay for them: in playback, track changes, and lists, check for a subscriber first.
+5. Run `cargo test -p neri-mod` and `cargo test --test mod_sandbox`; the latter starts the isolated process with the real executable.
 
 ---
 

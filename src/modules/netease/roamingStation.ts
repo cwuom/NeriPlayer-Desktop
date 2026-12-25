@@ -15,8 +15,11 @@ export const ROAMING_HANDOFF_TIMEOUT_MS = 10_000
 /** 提示没播成之后，主控又在这段时间里答应了，电台照样接上；再晚就不认了 */
 export const ROAMING_LATE_HANDOFF_MS = 60_000
 
+/** 电台放的是什么。网易云漫游是一个场景，模组的电台是它自己的音源 */
+export interface StationMode { id: string }
+
 /** 电台对播放器的全部依赖，便于在测试里替换 */
-export interface RoamingPlayerPort {
+export interface RoamingPlayerPort<Mode extends StationMode = RoamingMode> {
   /** 当前队列的歌曲 id，按队列原顺序 */
   queueIds: () => string[]
   /** 队列的编号，队列被整个换掉时会变，手动增删歌曲不变 */
@@ -24,8 +27,8 @@ export interface RoamingPlayerPort {
   currentId: () => string | null
   /** 按实际播放顺序，当前歌后面还剩几首；当前歌不在队列里时为 null */
   remaining: () => number | null
-  /** 当前网易云账号的标识，退出或换号后会变；未登录为 null */
-  accountKey: () => string | null
+  /** 这个场景用的账号的标识，退出或换号后会变；未登录为 null */
+  accountKey: (mode: Mode) => string | null
   /** 返回 false 表示播放器没接、队列没动（例如一起听里不能控制播放），原因由播放器自己提示 */
   play: (songs: TrackInfo[]) => boolean
   /** 加歌可能是异步的，真正加进去之前要再问一次 stillWanted */
@@ -35,8 +38,8 @@ export interface RoamingPlayerPort {
 }
 
 /** mode 为 null 表示电台没在播；starting 只在开播取第一批歌期间为 true */
-export interface RoamingState {
-  mode: RoamingMode | null
+export interface RoamingState<Mode extends StationMode = RoamingMode> {
+  mode: Mode | null
   starting: boolean
 }
 
@@ -48,15 +51,15 @@ export interface RoamingSession {
 
 export type RoamingFailure = 'start_failed' | 'empty' | 'not_played'
 
-export interface RoamingCallbacks {
-  fetchBatch: (mode: RoamingMode) => Promise<TrackInfo[]>
-  onState: (state: RoamingState) => void
+export interface RoamingCallbacks<Mode extends StationMode = RoamingMode> {
+  fetchBatch: (mode: Mode) => Promise<TrackInfo[]>
+  onState: (state: RoamingState<Mode>) => void
   onFailure: (failure: RoamingFailure, error: unknown) => void
 }
 
 /** 一次选定的场景，连同它放进队列的歌 */
-interface Session {
-  mode: RoamingMode
+interface Session<Mode extends StationMode> {
+  mode: Mode
   account: string | null
   /** 放过的歌，给新一批去重 */
   songIds: Set<string>
@@ -73,8 +76,8 @@ interface QueueSnapshot {
 }
 
 /** 等主控确认超时的那次开播，主控可能只是答复得慢 */
-interface LateHandoff {
-  session: Session
+interface LateHandoff<Mode extends StationMode> {
+  session: Session<Mode>
   epochBefore: number
   expiresAt: number
 }
@@ -88,15 +91,15 @@ type OpenResult =
 /** taken 换上了这批歌；lost 换上的是别的歌单；timeout 一直没动静 */
 type Handoff = 'taken' | 'lost' | 'timeout'
 
-const IDLE: RoamingState = { mode: null, starting: false }
+const IDLE = { mode: null, starting: false }
 
 function sameIds(first: readonly string[], second: readonly string[]): boolean {
   return first.length === second.length && first.every((id, index) => id === second[index])
 }
 
-export class RoamingStation {
+export class RoamingStation<Mode extends StationMode = RoamingMode> {
   /** 歌已经进了队列、正在补歌的场景；新场景真正开播之前一直是旧的那个 */
-  private playing: Session | null = null
+  private playing: Session<Mode> | null = null
   /** 每次开播、结束 +1，作废上一轮还在途的请求 */
   private run = 0
   private starting = false
@@ -104,14 +107,14 @@ export class RoamingStation {
   /** 补歌失败后同一首歌上不再重试，等切到下一首再试，免得弱网下连续打接口 */
   private refillBlockedAt: string | null = null
   private handoffWaiter: (() => void) | null = null
-  private late: LateHandoff | null = null
+  private late: LateHandoff<Mode> | null = null
 
   constructor(
-    private readonly port: RoamingPlayerPort,
-    private readonly callbacks: RoamingCallbacks,
+    private readonly port: RoamingPlayerPort<Mode>,
+    private readonly callbacks: RoamingCallbacks<Mode>,
   ) {}
 
-  async start(mode: RoamingMode): Promise<void> {
+  async start(mode: Mode): Promise<void> {
     const run = this.beginRun()
     const previous = this.playing
     const next = this.newSession(mode)
@@ -134,7 +137,7 @@ export class RoamingStation {
   }
 
   /** 接回页面释放、重新加载前还在放的场景；队列期间有没有被换掉由调用方核对，一首它的歌都没有时什么都不做 */
-  restore(mode: RoamingMode, songIds: readonly string[]): void {
+  restore(mode: Mode, songIds: readonly string[]): void {
     const session = this.newSession(mode, songIds)
     if (this.playing || this.starting || !this.port.queueIds().some(id => session.songIds.has(id))) return
     this.playing = session
@@ -175,10 +178,10 @@ export class RoamingStation {
     return remaining !== null && remaining <= ROAMING_REFILL_THRESHOLD
   }
 
-  private newSession(mode: RoamingMode, songIds: readonly string[] = []): Session {
+  private newSession(mode: Mode, songIds: readonly string[] = []): Session<Mode> {
     return {
       mode,
-      account: this.port.accountKey(),
+      account: this.port.accountKey(mode),
       songIds: new Set(songIds),
       queueEpoch: this.port.queueEpoch(),
       unconfirmed: new Set(),
@@ -211,7 +214,7 @@ export class RoamingStation {
   }
 
   /** 取第一批歌并交给播放器，等队列真的换成这批歌才算开播 */
-  private async open(session: Session, run: number): Promise<OpenResult> {
+  private async open(session: Session<Mode>, run: number): Promise<OpenResult> {
     const queueAtRequest = this.queueSnapshot()
     let songs: TrackInfo[]
     try {
@@ -222,7 +225,7 @@ export class RoamingStation {
     }
     if (run !== this.run) return { kind: 'superseded' }
     if (songs.length === 0) return { kind: 'failed', failure: 'empty' }
-    if (!this.queueKept(queueAtRequest) || this.port.accountKey() !== session.account) {
+    if (!this.queueKept(queueAtRequest) || this.port.accountKey(session.mode) !== session.account) {
       return { kind: 'superseded' }
     }
     return this.port.play(songs)
@@ -231,7 +234,7 @@ export class RoamingStation {
   }
 
   /** 等队列换成这批歌；超时先算没放成，记下来以便主控晚到时接上 */
-  private async finishHandoff(session: Session, run: number, epochBefore: number): Promise<OpenResult> {
+  private async finishHandoff(session: Session<Mode>, run: number, epochBefore: number): Promise<OpenResult> {
     const handoff = await this.waitForHandoff(session, run, epochBefore)
     if (handoff === 'timeout') {
       this.late = { session, epochBefore, expiresAt: Date.now() + ROAMING_LATE_HANDOFF_MS }
@@ -250,7 +253,7 @@ export class RoamingStation {
     const late = this.late
     if (!late) return
     const { session, epochBefore, expiresAt } = late
-    if (Date.now() > expiresAt || this.port.accountKey() !== session.account) {
+    if (Date.now() > expiresAt || this.port.accountKey(session.mode) !== session.account) {
       this.late = null
       return
     }
@@ -264,7 +267,7 @@ export class RoamingStation {
   }
 
   /** 平时换队列是立刻生效的；局域网房间里要等主控把新队列发回来 */
-  private waitForHandoff(session: Session, run: number, epochBefore: number): Promise<Handoff> {
+  private waitForHandoff(session: Session<Mode>, run: number, epochBefore: number): Promise<Handoff> {
     const immediate = this.takeQueue(session, epochBefore)
     if (immediate) return Promise.resolve(immediate)
     return new Promise(resolve => {
@@ -285,7 +288,7 @@ export class RoamingStation {
    * 队列编号变了才算换过；换上的正好是这批歌就归电台，记下编号。多了或少了歌的是别的歌单：
    * 等待期间用户又点了别的，或者房间里别人换的，里面有几首相同也不能接管。还没换过返回 null
    */
-  private takeQueue(session: Session, epochBefore: number): 'taken' | 'lost' | null {
+  private takeQueue(session: Session<Mode>, epochBefore: number): 'taken' | 'lost' | null {
     const { ids, epoch } = this.queueSnapshot()
     if (epoch === epochBefore) return null
     const queued = new Set(ids)
@@ -294,7 +297,7 @@ export class RoamingStation {
     return 'taken'
   }
 
-  private async refill(session: Session, currentId: string): Promise<void> {
+  private async refill(session: Session<Mode>, currentId: string): Promise<void> {
     const run = this.run
     const queueAtRequest = this.queueSnapshot()
     this.refilling = true
@@ -304,14 +307,14 @@ export class RoamingStation {
     if (!queueKept) this.forget(session, added)
     if (run !== this.run) return
     // 退出或换了账号时这批是上一个账号的推荐，交给 check 停下电台
-    const accepted = this.port.accountKey() !== session.account || this.appendRefill(session, added, queueKept)
+    const accepted = this.port.accountKey(session.mode) !== session.account || this.appendRefill(session, added, queueKept)
     if (!accepted) this.refillBlockedAt = currentId
     this.refilling = false
     this.check()
   }
 
   /** 没取到歌，或者加歌没有立刻生效（局域网房间要等主控确认，也可能被拒绝）时返回 false，等下一首再补 */
-  private appendRefill(session: Session, added: TrackInfo[], queueKept: boolean): boolean {
+  private appendRefill(session: Session<Mode>, added: TrackInfo[], queueKept: boolean): boolean {
     if (added.length === 0) return false
     if (!queueKept) return true
     const before = this.port.queueIds()
@@ -324,31 +327,31 @@ export class RoamingStation {
   }
 
   /** 进了队列就算放过，哪怕之前等太久已经当作被拒绝：用户随后删掉它，也不会再加回来 */
-  private confirmQueued(session: Session): void {
+  private confirmQueued(session: Session<Mode>): void {
     if (session.unconfirmed.size === 0) return
     for (const id of this.port.queueIds()) if (session.unconfirmed.delete(id)) session.songIds.add(id)
   }
 
   /** 等了这么久还没进队列，先当作被主控拒绝。标记留着，主控晚些答应时还认得出来 */
-  private forgetRejected(session: Session, songs: readonly TrackInfo[]): void {
+  private forgetRejected(session: Session<Mode>, songs: readonly TrackInfo[]): void {
     this.forget(session, songs.filter(song => session.unconfirmed.has(song.id)))
   }
 
   /** 不算放过，之后还能再取到；已经在队列里的除外 */
-  private forget(session: Session, songs: readonly TrackInfo[]): void {
+  private forget(session: Session<Mode>, songs: readonly TrackInfo[]): void {
     const queued = new Set(this.port.queueIds())
     for (const { id } of songs) if (!queued.has(id)) session.songIds.delete(id)
   }
 
   /** 队列还是放电台时的那个就归电台，不看里面有多少是电台的歌；全部删光则没有可接着放的了 */
-  private isStillPlaying(session: Session): boolean {
+  private isStillPlaying(session: Session<Mode>): boolean {
     return this.port.queueEpoch() === session.queueEpoch
       && this.port.queueIds().length > 0
-      && this.port.accountKey() === session.account
+      && this.port.accountKey(session.mode) === session.account
   }
 
   /** 取歌直到拿到没放过的；试满几轮都没有就返回空 */
-  private async collectNewSongs(session: Session, run: number, queued: ReadonlySet<string> = new Set()): Promise<TrackInfo[]> {
+  private async collectNewSongs(session: Session<Mode>, run: number, queued: ReadonlySet<string> = new Set()): Promise<TrackInfo[]> {
     for (let round = 0; round < ROAMING_MAX_FETCH_ROUNDS && run === this.run; round++) {
       const batch = await this.callbacks.fetchBatch(session.mode)
       const fresh = batch.filter(song => {

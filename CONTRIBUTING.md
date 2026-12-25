@@ -12,8 +12,8 @@
 
 - NeriPlayer Desktop 是基于 **Tauri 2、Vue 3 与 Rust** 的桌面音频播放器，
   面向 Windows、macOS 和 Linux。
-- 在线内容接入网易云音乐、QQ 音乐、Bilibili、YouTube Music，以及用户自建的 Navidrome / OpenSubsonic 服务器，
-  各来源的账号、搜索、取流和元数据能力并不完全相同。
+- 在线内容接入网易云音乐、QQ 音乐、Bilibili、YouTube Music，以及用户自建的 Navidrome / OpenSubsonic 服务器；
+  别的来源由用户自己装的模组提供。各来源的账号、搜索、取流和元数据能力并不完全相同。
 - Rust 原生后端负责音频和系统操作，Vue WebView 负责界面与状态编排；
   浏览器预览不能替代桌面运行验证。
 - 数据默认保存在本地。GitHub / WebDAV 同步是可选能力，
@@ -40,6 +40,8 @@
   - 说明共享库准备、运行时加载、安装包配置、解码测试与分发许可。
 - [src-tauri/crates/neri-playback/native/dsp/README.md](src-tauri/crates/neri-playback/native/dsp/README.md)
   - 说明 Android DSP 来源、桌面桥接、参数兼容与原生测试。
+- [src-tauri/crates/neri-mod/README.md](src-tauri/crates/neri-mod/README.md)
+  - 模组系统的内部结构与约束。写模组的文档在 Android 仓库的 [docs/mod](https://github.com/cwuom/NeriPlayer/tree/master/docs/mod)。
 - [src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md](src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md)
   - 说明同步归档夹具及其验证范围。
 - [.github/workflows/](.github/workflows/)、[PR 模板](.github/PULL_REQUEST_TEMPLATE.md)
@@ -313,11 +315,13 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 
 ### 常见扩展路径 / Extension Paths
 
-#### 1. 新增平台或搜索来源
+#### 1. 修改平台或搜索来源
+
+应用本身不再接入新的平台，新的来源请写成模组。下面说的是已经接入的这些。
 
 1. 先检查 `neri-platform` 的 `api/`、`auth/`，以及 `commands/discover/search_cmd.rs`、
    `commands/discover/explore_cmd.rs` 与 `commands/settings_cmd.rs` 中已有请求和取流入口。
-2. 明确新来源承担搜索、元数据补全还是实际播放，保留原始曲目身份与最终播放来源的区别。
+2. 明确改的是搜索、元数据补全还是实际播放，保留原始曲目身份与最终播放来源的区别。
 3. 同步前端来源模型、搜索状态、路由、登录、封面、歌词、下载和统计身份。
 4. 添加解析 / 签名回归，并单独记录真实平台请求验证；不要提交账号凭据或签名 URL。
 5. 自建服务器（`neri-platform` 的 `api/subsonic/`）的播放、下载和封面都经 `resource::get` 签名后发出，
@@ -399,6 +403,16 @@ Bilibili CC 字幕移植依据 Android PR #575，参考提交 `43cf89ae2e331f80e
 2. 保留单实例、窗口状态、事件清理、IME 输入与全局快捷键边界；不要扩大不必要的 Tauri 权限。
 3. 在实际 WebView 环境检查主窗口、托盘弹窗、桌面歌词、媒体键和退出路径。
    涉及平台分支时，明确记录已验证平台与未验证平台。
+
+#### 9. 修改模组系统
+
+1. 接口以 Android 仓库为准：同一个模组两边都要能跑。`neri-mod/assets/` 里的运行库脚本从那边逐字复制，
+   新接口先在 Android 定下来。记录对照的 Android 提交。
+2. 新增一个请求要在 `neri-mod` 的 `broker/table.rs` 写明权限和次数，再在前端用 `registerModOperations` 登记执行的函数。
+   电脑上做不到的能力加进运行库启动时给的缺席名单，让 `neri.has()` 如实回答，不要让它报错。
+3. 隔离进程发来的内容、模组返回的列表和地址都当作不可信输入，数量和长度都要有上限；模组的文字只当纯文字显示。
+4. 没有装模组的人不能因此变慢：播放、切歌和列表里的接入点先判断有没有模组订阅。
+5. 跑 `cargo test -p neri-mod` 和 `cargo test --test mod_sandbox`，后者用真的可执行文件启动隔离进程。
 
 ---
 
