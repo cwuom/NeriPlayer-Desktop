@@ -5,7 +5,6 @@
 //! 下次整份保存会把这个歌单重写一遍，不会误判成没有变化。
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -22,7 +21,8 @@ use crate::sync::models::{normalize_sync_causal_tokens, SyncPlaylistSongDeletion
 use neri_common::error::{AppError, AppResult};
 use neri_model::{TrackInfo, TrackSource};
 
-pub(crate) const SYNCED_SOURCES_KEY: &str = "migration.local_playlist_synced_sources";
+/// 新增一种能同步的来源时换一个标记名，让旧版存成本地歌曲的那些再认一遍
+const SYNCED_SOURCES_KEY: &str = "migration.local_playlist_synced_sources";
 
 struct StoredMember {
     playlist_id: i64,
@@ -214,12 +214,27 @@ fn update_members_in(
 /// 一次性把旧版存成本地歌曲的模组和服务器歌曲换回本来的来源
 ///
 /// 新版同步时已经另加过一份的，只留那一份：两份是同一首歌，删掉一份，同步后另一份也会消失。
-/// 这里只是整理，不算用户改过歌单；读不出来的行原样留着，不能让整个资料库打不开
-pub(crate) fn recognize_synced_tracks_once(
+/// 这里只是整理，不算用户改过歌单。读不出来的行原样留着，不能让整个资料库打不开，下次启动再试
+pub(crate) fn recognize_synced_tracks_once(database: &UserDatabase) -> AppResult<()> {
+    database.write(|transaction| {
+        if db::meta::is_flag_set(transaction, SYNCED_SOURCES_KEY)? {
+            return Ok(());
+        }
+        let (members, unreadable) =
+            readable_members(transaction, "source IN ('local', 'mod', 'subsonic')")?;
+        recognize_synced_tracks(transaction, members)?;
+        if unreadable == 0 {
+            let now = chrono::Utc::now().timestamp_millis();
+            db::meta::set_i64(transaction, SYNCED_SOURCES_KEY, now)?;
+        }
+        Ok(())
+    })
+}
+
+fn recognize_synced_tracks(
     transaction: &Transaction<'_>,
-    _directory: &Path,
-) -> AppResult<Vec<PathBuf>> {
-    let mut members = readable_members(transaction, "source IN ('local', 'mod', 'subsonic')")?;
+    mut members: Vec<StoredMember>,
+) -> AppResult<()> {
     let mut kept: HashMap<(i64, String), usize> = members
         .iter()
         .enumerate()
@@ -271,7 +286,7 @@ pub(crate) fn recognize_synced_tracks_once(
             doubled.len(),
         );
     }
-    Ok(Vec::new())
+    Ok(())
 }
 
 fn song_in_playlist(member: &StoredMember, track: &TrackInfo) -> (i64, String) {
@@ -347,17 +362,23 @@ fn members_where(
     Ok(members)
 }
 
-/// 跳过读不出来的行
-fn readable_members(connection: &Connection, condition: &str) -> AppResult<Vec<StoredMember>> {
-    let mut members = Vec::new();
+/// 跳过读不出来的行，另外返回跳过了几行
+fn readable_members(
+    connection: &Connection,
+    condition: &str,
+) -> AppResult<(Vec<StoredMember>, usize)> {
+    let (mut members, mut unreadable) = (Vec::new(), 0);
     each_member(connection, condition, &[], |member| {
         match member {
             Ok(member) => members.push(member),
-            Err(error) => log::warn!(target: "playlist-io", "跳过读不出来的歌: {error}"),
+            Err(error) => {
+                unreadable += 1;
+                log::warn!(target: "playlist-io", "跳过读不出来的歌: {error}");
+            }
         }
         Ok(())
     })?;
-    Ok(members)
+    Ok((members, unreadable))
 }
 
 fn each_member(

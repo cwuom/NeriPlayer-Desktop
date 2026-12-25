@@ -413,15 +413,12 @@ fn library_of(tracks: Vec<TrackInfo>) -> UserDatabase {
     database
 }
 
+/// 返回以后还要不要再认一遍
 fn recognize_once(database: &UserDatabase) -> bool {
-    let directory = tempfile::tempdir().unwrap();
-    db::legacy::run_once(
-        database,
-        directory.path(),
-        SYNCED_SOURCES_KEY,
-        recognize_synced_tracks_once,
-    )
-    .unwrap()
+    recognize_synced_tracks_once(database).unwrap();
+    !database
+        .read(|connection| db::meta::is_flag_set(connection, SYNCED_SOURCES_KEY))
+        .unwrap()
 }
 
 /// 回归：旧版把同步来的模组歌曲存成本地歌曲，更新后同一首歌有两行，删掉一行另一行也没了
@@ -444,7 +441,7 @@ fn synced_songs_stored_as_local_files_get_their_source_back_once() {
     ]);
     let untouched = row(&database, load(&database).playlists[1].id);
 
-    assert!(recognize_once(&database));
+    assert!(!recognize_once(&database));
 
     let store = load(&database);
     assert_eq!(
@@ -459,7 +456,6 @@ fn synced_songs_stored_as_local_files_get_their_source_back_once() {
     assert_eq!(row(&database, FAVORITES).2, 42);
     assert_eq!(row(&database, store.playlists[1].id), untouched);
     assert_summary_is_current(&database);
-    assert!(!recognize_once(&database));
 
     assert!(remove_member_in(&database, FAVORITES, OTHER_MOD_SONG, deletion).unwrap());
     assert_eq!(
@@ -478,7 +474,7 @@ fn copies_of_one_song_keep_every_time_it_was_added() {
         stored_by_an_older_release(OTHER_MOD_SONG, 4),
     ]);
 
-    recognize_once(&database);
+    assert!(!recognize_once(&database));
 
     assert_eq!(ids(&load(&database), 0), [MOD_SONG, OTHER_MOD_SONG]);
     assert_summary_is_current(&database);
@@ -493,11 +489,12 @@ fn copies_of_one_song_keep_every_time_it_was_added() {
     }
 }
 
-/// 一首歌读不出来时，资料库照样打开，其余的歌照样认回来，那一行原样留着
+/// 一首歌读不出来时，资料库照样打开，其余的歌照样认回来；那一行原样留着，读得出来以后再认
 #[test]
-fn a_song_that_cannot_be_read_is_left_as_it_is() {
+fn a_song_that_cannot_be_read_is_left_as_it_is_and_tried_again() {
+    let skipped = stored_by_an_older_release(MOD_SONG, 1);
     let database = library_of(vec![
-        synced(MOD_SONG, 1),
+        skipped.clone(),
         stored_by_an_older_release(OTHER_MOD_SONG, 2),
     ]);
     let unreadable = r#"{"source":"later"}"#;
@@ -514,19 +511,26 @@ fn a_song_that_cannot_be_read_is_left_as_it_is() {
             })
             .unwrap()
     };
-    database
-        .write(|transaction| {
-            Ok(transaction.execute(
-                "UPDATE playlist_member SET member_payload_json = ?1 WHERE track_id = ?2",
-                [unreadable, MOD_SONG],
-            )?)
-        })
-        .unwrap();
+    let store_payload = |payload: &str| {
+        database
+            .write(|transaction| {
+                Ok(transaction.execute(
+                    "UPDATE playlist_member SET member_payload_json = ?1 WHERE track_id = ?2",
+                    [payload, &skipped.id],
+                )?)
+            })
+            .unwrap()
+    };
+    assert_eq!(store_payload(unreadable), 1);
 
-    recognize_once(&database);
+    assert!(recognize_once(&database));
 
     let stored = payloads(&database);
-    assert_eq!(stored[0], (MOD_SONG.to_string(), unreadable.to_string()));
+    assert_eq!(stored[0], (skipped.id.clone(), unreadable.to_string()));
     assert_eq!(stored[1].0, OTHER_MOD_SONG);
     assert!(parse_member(&stored[1].1).is_ok());
+
+    store_payload(&serde_json::to_string(&skipped).unwrap());
+    assert!(!recognize_once(&database));
+    assert_eq!(ids(&load(&database), 0), [MOD_SONG, OTHER_MOD_SONG]);
 }
