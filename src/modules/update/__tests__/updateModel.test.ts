@@ -1,4 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import en from '@/i18n/en.json'
+import ja from '@/i18n/ja.json'
+import zhCN from '@/i18n/zh-CN.json'
+import zhTW from '@/i18n/zh-TW.json'
 import {
   AUTO_CHECK_INTERVAL_MS,
   isIncremental,
@@ -7,6 +12,7 @@ import {
   savedPercent,
   shouldAutoCheck,
   shouldPrompt,
+  UPDATE_ERROR_CODES,
   updateErrorCode,
   updateErrorMessage,
   type UpdateCheck,
@@ -31,6 +37,18 @@ describe('update model', () => {
     expect(updateErrorMessage({ code: 'io', message: 'disk full' })).toBe('disk full')
     expect(updateErrorMessage(new Error('x'))).toBe('x')
     expect(updateErrorMessage('plain')).toBe('plain')
+  })
+
+  it('knows every reason the updater can give, and explains each one in every language', () => {
+    const source = readFileSync('src-tauri/crates/neri-update/src/error.rs', 'utf8')
+    const start = source.indexOf('pub fn code(')
+    const body = source.slice(start, source.indexOf('\n    }\n', start))
+    const reported = [...body.matchAll(/"(\w+)"/g)].map(match => match[1])
+    expect(reported).toContain('proxyUnreachable')
+    expect(UPDATE_ERROR_CODES).toEqual(expect.arrayContaining(reported))
+    for (const { update } of [en, ja, zhCN, zhTW]) {
+      expect(Object.keys(update)).toEqual(expect.arrayContaining(UPDATE_ERROR_CODES.map(code => `error_${code}`)))
+    }
   })
 
   it('only advertises incremental updates that save a real share of the download', () => {

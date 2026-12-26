@@ -33,13 +33,16 @@ export interface UpdateProgress {
   total: number
 }
 
-export type UpdateErrorCode =
-  | 'network' | 'signature' | 'manifest' | 'corrupted' | 'permission' | 'io'
-  | 'cancelled' | 'busy' | 'noUpdate' | 'unknown'
+export const UPDATE_ERROR_CODES = [
+  // 电脑没有网络 / 有网络但连不上 GitHub / 开了代理，GitHub 和代理都连不上
+  'offline', 'network', 'proxyUnreachable',
+  // 服务器有回应，但给不了文件 / 请求太频繁 / 系统时间不对，证书验不过
+  'unavailable', 'rateLimited', 'clock',
+  'signature', 'manifest', 'corrupted', 'permission', 'diskFull', 'io',
+  'cancelled', 'busy', 'noUpdate', 'unknown',
+] as const
 
-const ERROR_CODES: readonly UpdateErrorCode[] = [
-  'network', 'signature', 'manifest', 'corrupted', 'permission', 'io', 'cancelled', 'busy', 'noUpdate', 'unknown',
-]
+export type UpdateErrorCode = typeof UPDATE_ERROR_CODES[number]
 
 export const RELEASES_URL = 'https://github.com/cwuom/NeriPlayer-Desktop/releases/latest'
 
@@ -50,7 +53,7 @@ export const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 export function updateErrorCode(error: unknown): UpdateErrorCode {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = (error as { code: unknown }).code
-    if (typeof code === 'string' && (ERROR_CODES as readonly string[]).includes(code)) return code as UpdateErrorCode
+    if (typeof code === 'string' && (UPDATE_ERROR_CODES as readonly string[]).includes(code)) return code as UpdateErrorCode
   }
   return 'unknown'
 }

@@ -73,6 +73,14 @@ tar xzf NeriPlayer_*.AppImage.tar.gz && chmod +x NeriPlayer_*.AppImage
 Windows 安装版、macOS 和 AppImage 可以直接在应用内装好；deb、rpm 请下载新的安装包，Flatpak 用 `flatpak update`。
 更新中途断电或被杀掉，下次启动会先恢复到能用的版本。更新前请保留重要歌单和配置的备份。
 
+有些网络连不上 GitHub。检查或下载更新时遇到这种情况，应用会问你要不要开启「GitHub 代理」，
+也可以在「设置 → 关于」里自己开。它默认关闭，没开启时不会连接任何代理。
+
+- 代理由第三方运营，不是 NeriPlayer 提供的，它们能看到你的 IP 地址和下载的文件。默认依次用 `gh-proxy.com` 和 `gh-proxy.org`，也可以换成自己的 https 地址。
+- 代理只用于应用更新，每次检查都先试 GitHub，连不上才用代理。登录、听歌、同步都不经过它。
+- 代理给的更新同样要通过签名和文件校验，被改动过就不会安装。不过代理可能给出旧的更新信息，让你晚一些才看到新版本。
+- 更新途中关掉代理或换地址，正在用它的检查和下载会马上停下；已经下好的文件会留着，下次不用重下。
+
 ### 抢先试新功能
 
 前往 [Artifacts 工作流](https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/artifacts.yml)，

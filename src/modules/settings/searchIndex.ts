@@ -7,7 +7,7 @@ export interface SettingsSearchEntry {
   desc?: string
   /** 额外检索词（同义词、平台名），不显示 */
   keywords?: string[]
-  /** 标题本身是分组标题、不在设置卡片里时，打开结果定位到这张卡片（文案键） */
+  /** 标题本身是分组标题、不在设置卡片里，或者这一行要打开上级开关才出现时，打开结果定位到这张卡片（文案键） */
   focus?: string
   macOnly?: boolean
   windowsOnly?: boolean
@@ -235,6 +235,8 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'about', title: 'settings.build_time' },
   { section: 'about', title: 'settings.software_update', desc: 'settings.software_update_desc', keywords: ['update', '更新', '升级', '新版本', 'upgrade', 'version', 'アップデート'] },
   { section: 'about', title: 'settings.auto_check_updates', desc: 'settings.auto_check_updates_desc' },
+  { section: 'about', title: 'settings.github_proxy', desc: 'settings.github_proxy_desc', keywords: ['proxy', '代理', '加速', '镜像', '鏡像', 'mirror', 'プロキシ', 'ミラー'] },
+  { section: 'about', title: 'settings.github_proxy_address', focus: 'settings.github_proxy', keywords: ['gh-proxy', 'GitHub', '自定义', '自訂', 'custom', 'カスタム'] },
   { section: 'about', title: 'settings.github', desc: 'settings.github_desc' },
   { section: 'about', title: 'settings.ffmpeg_component' },
   { section: 'now_playing', title: 'settings.audio_bitrate', desc: 'settings.audio_bitrate_desc' },

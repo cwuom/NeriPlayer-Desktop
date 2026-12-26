@@ -2,6 +2,7 @@
 //! 中途失败或取消时已校验的暂存文件保留，下次继续时直接复用
 
 use std::future::Future;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,16 +13,20 @@ use crate::disk;
 use crate::error::{IoContext, UpdateError, UpdateResult};
 use crate::layout::InstallLayout;
 use crate::manifest::{BlobRef, PlatformRelease};
-use crate::plan::{staged_path, Source, UpdatePlan};
+use crate::plan::{staged_path, FileAction, Source, UpdatePlan};
 
-/// 从 blob 里取一段字节。`on_bytes` 每收到一块数据就回报这块的长度
+/// 把下载到的字节解码并核对，返回文件内容
+pub type Accept<'a> = dyn Fn(&[u8]) -> UpdateResult<Vec<u8>> + Sync + 'a;
+
+/// 从 blob 里取一段字节，交给 `accept` 解码核对后返回文件内容；同一段可以从别处取时，
+/// 没通过核对就换一处再取。`on_received` 回报这一段已收到多少字节，从头重取时会变小
 pub trait RangeFetcher {
     fn fetch(
         &self,
         blob: &BlobRef,
-        offset: u64,
-        length: u64,
-        on_bytes: &mut (dyn FnMut(u64) + Send),
+        range: Range<u64>,
+        on_received: &mut (dyn FnMut(u64) + Send),
+        accept: &Accept<'_>,
     ) -> impl Future<Output = UpdateResult<Vec<u8>>> + Send;
 }
 
@@ -66,42 +71,21 @@ pub async fn stage<F: RangeFetcher + Sync>(
             continue;
         }
 
-        let base_downloaded = downloaded;
-        let mut report = |bytes: u64| {
-            downloaded = (downloaded + bytes).min(base_downloaded + length);
+        let mut report = |received: u64| {
+            let downloaded = downloaded + received.min(length);
             on_progress(Progress { downloaded, total });
         };
-        let encoded = fetcher.fetch(blob, offset, length, &mut report).await?;
-        // 下载途中（包括最后一块的进度回调里）按了取消：这个文件不再解码写入
-        if cancel.load(Ordering::Relaxed) {
-            return Err(UpdateError::Cancelled);
-        }
-        if encoded.len() as u64 != length {
-            return Err(UpdateError::Corrupted {
-                path: entry.path.clone(),
-            });
-        }
-        let content = match action.source {
-            Source::Patch { .. } => {
-                let base_path = layout.local_path(&entry.path);
-                let base = std::fs::read(&base_path).at(&base_path)?;
-                apply_patch(&base, &encoded, entry.size)
+        let accept = |encoded: &[u8]| {
+            // 下载途中（包括最后一块的进度回调里）按了取消：这个文件不再解码写入
+            if cancel.load(Ordering::Relaxed) {
+                return Err(UpdateError::Cancelled);
             }
-            _ => decompress_full(&encoded, entry.size),
-        }
-        .map_err(|error| {
-            log::warn!(target: "update", "decode {}: {error}", entry.path);
-            UpdateError::Corrupted {
-                path: entry.path.clone(),
-            }
-        })?;
-        if sha256_hex(&content) != entry.sha256 {
-            return Err(UpdateError::Corrupted {
-                path: entry.path.clone(),
-            });
-        }
+            decode(layout, action, encoded, length)
+        };
+        let range = offset..offset + length;
+        let content = fetcher.fetch(blob, range, &mut report, &accept).await?;
         write_staged(&target, &content, entry.mode)?;
-        downloaded = base_downloaded + length;
+        downloaded += length;
         on_progress(Progress { downloaded, total });
     }
     // 已写好的暂存文件保留给下次复用，但取消了就不能报告暂存完成
@@ -109,6 +93,38 @@ pub async fn stage<F: RangeFetcher + Sync>(
         return Err(UpdateError::Cancelled);
     }
     Ok(())
+}
+
+/// 解出文件内容并核对 SHA-256；取回来的字节可能经过第三方代理，核对通过之前都不可信
+fn decode(
+    layout: &InstallLayout,
+    action: &FileAction,
+    encoded: &[u8],
+    length: u64,
+) -> UpdateResult<Vec<u8>> {
+    let entry = &action.entry;
+    let corrupted = || UpdateError::Corrupted {
+        path: entry.path.clone(),
+    };
+    if encoded.len() as u64 != length {
+        return Err(corrupted());
+    }
+    let content = match action.source {
+        Source::Patch { .. } => {
+            let base_path = layout.local_path(&entry.path);
+            let base = std::fs::read(&base_path).at(&base_path)?;
+            apply_patch(&base, encoded, entry.size)
+        }
+        _ => decompress_full(encoded, entry.size),
+    }
+    .map_err(|error| {
+        log::warn!(target: "update", "decode {}: {error}", entry.path);
+        corrupted()
+    })?;
+    if sha256_hex(&content) != entry.sha256 {
+        return Err(corrupted());
+    }
+    Ok(content)
 }
 
 fn staged_matches(path: &Path, sha256: &str) -> bool {
@@ -157,14 +173,13 @@ pub(crate) mod tests {
         async fn fetch(
             &self,
             blob: &BlobRef,
-            offset: u64,
-            length: u64,
-            on_bytes: &mut (dyn FnMut(u64) + Send),
+            range: Range<u64>,
+            on_received: &mut (dyn FnMut(u64) + Send),
+            accept: &Accept<'_>,
         ) -> UpdateResult<Vec<u8>> {
             let data = &self.0[&blob.url];
-            let slice = data[offset as usize..(offset + length) as usize].to_vec();
-            on_bytes(length);
-            Ok(slice)
+            on_received(range.end - range.start);
+            accept(&data[range.start as usize..range.end as usize])
         }
     }
 

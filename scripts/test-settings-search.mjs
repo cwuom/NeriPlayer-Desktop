@@ -58,6 +58,7 @@ const childFiles = {
   audio: ['settings/neural/KaraokeSetting'],
   lyrics: ['settings/neural/WordAlignmentSetting'],
   mods: ['mods/manage/ModList'],
+  about: ['settings/update/GitHubProxySettings'],
 }
 // 模组页的一行是 ModCard，标题从属性传进去
 const childTitle = /(?:class="setting-title"[^>]*>\s*\{\{ |<ModCard [^>]*?:title=")t\('([\w.]+)'\)/g

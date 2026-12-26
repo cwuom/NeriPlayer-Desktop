@@ -16,7 +16,17 @@
 | `stage` | 下载、解码、校验后写入暂存目录，可断点续用 |
 | `apply` | 原地替换并在失败时回滚；启动时清理让位文件 |
 | `pack` | 发布侧：扫描安装后的文件树，生成 blob、补丁与平台清单 |
-| `client` | HTTP Range 下载（服务器不支持 Range 时退回顺序读取） |
+| `client` | HTTP Range 下载（服务器不支持 Range 时退回顺序读取），连不上、太慢或内容不对时换下一条线路 |
+| `route` | 到 GitHub 的线路：先直连，用户开启后才加上第三方代理；关掉代理时停下正在用它的检查和下载 |
+
+### GitHub 代理
+
+默认关闭，允许哪些代理由界面通过 `update_set_proxies` 告诉后端，后端自己不带任何代理地址。代理是一个 https 前缀，完整的 GitHub 链接接在后面。
+
+- **顺序**：清单每次先问 GitHub，再问代理，因为代理可能缓存着旧的。文件从上次走通的线路开始，然后是直连和其余代理。
+- **什么时候换线路**：后面还有别的线路时，直连 8 秒、代理 12 秒没有回应就换；下载时 20 秒内收不到 128 KB 也换。已经收到的部分接着用。刚走通的线路多等一会儿，20 秒没有回应才换，但同样要看速度；别的线路都不行时，会回到只是慢的那条，慢慢下完。
+- **校验不变**：清单和签名从同一条线路取，签名不对就当这条线路给错了；文件逐个比对清单里的 SHA-256，不符时换线路重取。
+- **挡不住的情况**：代理可以一直给旧的、签名有效的清单，应用会以为已经是最新版本。直连能通时不受影响，因为每次都先问 GitHub。
 
 ### 发布资产
 
@@ -55,7 +65,17 @@ In-app incremental updates. No dependency on Tauri or other project crates; HTTP
 | `stage` | Downloads, decodes and verifies into a staging directory that later runs can reuse |
 | `apply` | Swaps files in place with rollback on failure; cleans up set-aside files at startup |
 | `pack` | Release side: scans the installed tree and writes blobs, patches and the platform manifest |
-| `client` | HTTP Range downloads, falling back to sequential reads when the server ignores Range |
+| `client` | HTTP Range downloads, falling back to sequential reads when the server ignores Range; moves on to the next route when one is unreachable, too slow, or returns wrong content |
+| `route` | Routes to GitHub: direct first, third-party proxies only after the user turned them on; turning them off stops checks and downloads that use them |
+
+### GitHub proxy
+
+Off by default. The interface tells the backend which proxies are allowed through `update_set_proxies`; the backend has no proxy address of its own. A proxy is an https prefix with the full GitHub link after it.
+
+- **Order**: the manifest is always requested from GitHub first and from proxies second, because a proxy may have an old copy cached. Files start with the route that worked last, followed by the direct route and the remaining proxies.
+- **When to move on**: while other routes remain, no answer within 8 seconds (direct) or 12 seconds (proxy), or less than 128 KB in 20 seconds during a download. Data received so far is kept. The route that just worked gets 20 seconds to answer, and its speed is still watched. If no other route works, the download goes back to the one that was merely slow and finishes there.
+- **Same checks**: the manifest and its signature come from the same route, and a bad signature counts as that route giving a wrong answer. Every file is compared with the SHA-256 in the manifest and fetched again from another route if it differs.
+- **What this cannot stop**: a proxy can keep serving an old manifest with a valid signature, so the app believes it is up to date. This does not matter while GitHub can be reached, because GitHub is asked first.
 
 ### Release assets
 
