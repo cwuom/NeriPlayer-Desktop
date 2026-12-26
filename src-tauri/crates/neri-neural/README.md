@@ -4,7 +4,7 @@
 
 ## 中文
 
-设备端推理：卡拉 OK 的实时人声分离，以及按歌声给歌词补逐字时间。算法和模型与 Android 版相同，频谱前后处理、CTC 对齐这些 C++（`native/`）是两端共用的一份，调度、内存和文件由这个 crate 负责。
+设备端推理：卡拉 OK 的实时人声分离，以及按歌声给歌词补逐字时间。算法和模型与 Android 版相同，频谱前后处理、CTC 对齐这些 C++ 是两端共用的一份（`vendor/NeriPlayer-Core/native`，这里的 `native/` 只有给 Rust 用的接口），调度、内存和文件由这个 crate 负责。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -45,7 +45,7 @@ NERI_NEURAL_DIR=$PWD/../.cache/neural-build/<目标> NERI_NEURAL_MODELS=$PWD/../
 
 ## English
 
-On-device inference: real-time vocal separation for karaoke, and word timing for lyrics derived from the singing. The algorithms and models are the same as in the Android app. The C++ in `native/` (spectral pre/post-processing and CTC alignment) is shared by both; scheduling, memory and files live in this crate.
+On-device inference: real-time vocal separation for karaoke, and word timing for lyrics derived from the singing. The algorithms and models are the same as in the Android app. The C++ for spectral pre/post-processing and CTC alignment is shared by both (`vendor/NeriPlayer-Core/native`; `native/` here only has the interface for Rust); scheduling, memory and files live in this crate.
 
 | Module | Responsibility |
 | --- | --- |

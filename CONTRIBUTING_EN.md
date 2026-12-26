@@ -40,11 +40,11 @@ Use the documents according to their purpose:
 - [src-tauri/crates/neri-playback/native/ffmpeg/README.md](src-tauri/crates/neri-playback/native/ffmpeg/README.md)
   - Shared libraries, runtime loading, bundle configuration, decoder testing, and distribution licensing.
 - [src-tauri/crates/neri-playback/native/dsp/README.md](src-tauri/crates/neri-playback/native/dsp/README.md)
-  - Android DSP provenance, desktop bridging, parameter compatibility, and native tests.
+  - The desktop interface of the sound engine, how parameters are used, and native tests.
 - [src-tauri/crates/neri-mod/README.md](src-tauri/crates/neri-mod/README.md)
   - Internals and constraints of the mod system. The docs for mod authors are in the Android repository under [docs/mod](https://github.com/cwuom/NeriPlayer/tree/master/docs/mod).
-- [src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md](src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md)
-  - Sync archive fixtures and their validation scope.
+- [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core) (submodule `vendor/NeriPlayer-Core`)
+  - C++ code, mod scripts, field numbers of sync, and test vectors shared with the phone app.
 - [.github/workflows/](.github/workflows/), [PR template](.github/PULL_REQUEST_TEMPLATE.md)
   - Actual CI, test package, release entry points, and review information.
 - [docs/implementation_EN.md](docs/implementation_EN.md) / [docs/implementation.md](docs/implementation.md)
@@ -145,15 +145,19 @@ Start with nearby tests and add coverage that reproduces the issue. Match valida
 
 ### Quick Start
 
-1. Clone with the submodule:
+1. Clone with the submodules:
 
    ```bash
    git clone --recursive https://github.com/cwuom/NeriPlayer-Desktop.git
    cd NeriPlayer-Desktop
    ```
 
-   For an existing clone without its submodule, run `git submodule update --init --recursive`.
-   Vite references the core source in `vendor/applemusic-like-lyrics` directly; missing files break builds.
+   For an existing clone without its submodules, run `git submodule update --init --recursive`.
+   Vite references the core source in `vendor/applemusic-like-lyrics` directly, and both Rust and the frontend use
+   `vendor/NeriPlayer-Core`; missing files break builds.
+   Changes to `vendor/NeriPlayer-Core` start as a pull request in [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core). After the merge, move the
+   submodule to the new commit on its `main`. `NERI_CORE_DIR` in `.cargo/config.toml` is the one place that holds the path.
+   An environment variable of the same name wins, which lets you try a change before it is merged.
 
 2. Install dependencies with the pinned pnpm version:
 
@@ -284,9 +288,9 @@ The `1.0.0` in package / Cargo metadata is packaging metadata, unrelated to the 
     (events, WebView tokens, sync state).
 - `src-tauri/crates/` (Tauri-free domain crates; see the [implementation overview](docs/implementation_EN.md) for dependency rules)
   - `neri-playback`: CPAL output, Symphonia / FFmpeg decoding, Range / HLS, buffering, queues, DSP, speed, and
-    media sessions; the C++17 code in `native/ffmpeg/` and `native/dsp/` is compiled by this crate's `build.rs`.
+    media sessions; the C++17 code in `native/` and in `native/dsp` of the shared core is compiled by this crate's `build.rs`.
   - `neri-neural`: on-device inference (vocal separation for karaoke, word timing for lyrics), model downloads and caches;
-    the C++ in `native/` is shared with the Android app.
+    the C++ of the algorithms is in `native/` of the shared core.
   - `neri-platform`: platform requests, authentication, metadata, and the cookie jar.
     Do not duplicate platform signatures or credential logic in the frontend.
   - `neri-library`: database, local scans and tags, playlists, lyric parsing / matching, statistics,
@@ -371,7 +375,7 @@ The app itself takes no new platforms; write a mod for a new source. This sectio
 2. Check cancellation, rapid track changes, seek, prefetch, fallback, resume, and audio information together.
    Preserve generation checks and source / client-dependent cache identity.
 3. DSP changes also require `src/modules/audioEffects/`, `processing/dsp.rs` and `processing/dsp_settings.rs` in `neri-playback`,
-   and parameter layouts / provenance in `native/dsp/`. Do not introduce configuration,
+   and the parameter layout in `vendor/NeriPlayer-Core/native/dsp`. Do not introduce configuration,
    lock waits, or heap allocations into realtime audio callbacks.
 4. Beyond logic tests, verify playback, output device switching, and parameter changes in the native app.
    Record the operating system and device environment.
@@ -458,8 +462,8 @@ authenticated video requests and desktop window rendering still require native v
 
 #### 9. Modify the mod system
 
-1. The Android repository defines the interface: the same mod must run on both. The runtime scripts in `neri-mod/assets/` are copied from there
-   verbatim, and new interfaces are settled on Android first. Record the Android commit you compared against.
+1. The same mod must run on both apps. There is one copy of the runtime scripts, in `vendor/NeriPlayer-Core/mod`.
+   Settle a new interface in the shared core first, then move the submodule.
 2. A new request needs its permission and budget in `broker/table.rs` of `neri-mod`, and a function registered with `registerModOperations` in the front end.
    Add abilities a computer lacks to the list of absent features handed to the runtime, so that `neri.has()` answers truthfully instead of the call failing.
 3. Treat everything from the isolated process, and every list and address a mod returns, as untrusted input with limits on count and length.
@@ -665,8 +669,7 @@ The smoke test only shows that a package starts; it does not replace native acce
 - `vendor/applemusic-like-lyrics` is distributed under its own AGPL-3.0 license.
   FFmpeg libraries are built without GPL / nonfree components and distributed under LGPL-2.1-or-later;
   preserve licensing, build information, corresponding source, and build scripts.
-- See [native/dsp](src-tauri/crates/neri-playback/native/dsp/README.md) for Android DSP provenance and its GPL-3.0 text.
-  Desktop DSP does not use the alternative license offered for Android USB paths.
+- `vendor/NeriPlayer-Core` is distributed under GPL-3.0, without the alternative license offered for Android USB paths.
 - Retain copyright and license notices when porting Android or other code;
   identify sources and reference revisions in the commit body. Never commit or publish cookies, tokens,
   passwords, full configuration exports, private libraries, databases, or sensitive logs.
