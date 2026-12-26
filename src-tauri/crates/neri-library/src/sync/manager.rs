@@ -1409,14 +1409,13 @@ pub fn load_base_snapshot(scope: &str) -> AppResult<merge::SyncBase> {
     crate::db::user_db()?.read(|connection| super::storage::load_base_snapshot(connection, scope))
 }
 
-pub(super) fn note_names_to_publish(
+pub(super) fn note_publishing(
     local: &SyncData,
     published: &SyncData,
     scope: &str,
 ) -> AppResult<()> {
-    crate::db::user_db()?.write(|transaction| {
-        super::storage::note_names_to_publish(transaction, local, published, scope)
-    })
+    crate::db::user_db()?
+        .write(|transaction| super::storage::note_publishing(transaction, local, published, scope))
 }
 
 pub(super) fn confirm_published(

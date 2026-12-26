@@ -135,7 +135,12 @@ fn merge_single_playlist(
     deletions: &[SyncPlaylistSongDeletion],
     clear_recorded: bool,
 ) -> SyncPlaylist {
-    let agreed = agree_on_details(local, remote, base.song_details(&local.id));
+    let agreed = agree_on_details(
+        local,
+        remote,
+        base.song_details(&local.id),
+        base.song_details_sent(&local.id),
+    );
     let (local, remote) = agreed
         .as_ref()
         .map_or((local, remote), |(local, remote)| (local, remote));

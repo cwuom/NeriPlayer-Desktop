@@ -530,11 +530,7 @@ fn a_name_that_never_reached_the_remote_does_not_hide_the_same_rename_from_elsew
     first.rename("new", 200);
     let mut base = first.targets[0].0.clone();
     let published = first.data.playlists.clone();
-    assert!(note_names_to_publish(
-        &mut base.records,
-        &published,
-        &published
-    ));
+    assert!(note_publishing(&mut base.records, &published, &published));
 
     first.rename("old", 300);
     let local = &first.data.playlists[0];

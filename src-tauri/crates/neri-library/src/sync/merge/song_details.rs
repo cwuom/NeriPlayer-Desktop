@@ -16,11 +16,13 @@ const VERSION_LIMIT: usize = 5;
 const UNKNOWN: &str = "?";
 
 /// 先让两边的歌曲信息一致，后面不管歌单听哪边、歌曲用哪一份，结果都相同。
-/// 没有记录（更新后第一次同步）或本来就一样时返回 None，仍按原来的规则合并
+/// 没有记录（更新后第一次同步）或本来就一样时返回 None，仍按原来的规则合并。
+/// `publishing` 是上传过、还不知道远端有没有收到的样子
 pub(super) fn agree_on_details(
     local: &SyncPlaylist,
     remote: &SyncPlaylist,
     recorded: Option<&SongDetails>,
+    publishing: Option<&SongDetails>,
 ) -> Option<(SyncPlaylist, SyncPlaylist)> {
     let recorded = recorded?;
     let others = first_copies(&remote.songs);
@@ -31,15 +33,14 @@ pub(super) fn agree_on_details(
         let Some(&other) = others.get(&key).filter(|other| disputed(own, other)) else {
             continue;
         };
+        let theirs = fingerprint(other);
         let versions = recorded.get(&key).map_or(&[][..], Vec::as_slice);
         let order = details_key(own).cmp(&details_key(other));
-        if takes_remote(
-            &fingerprint(own),
-            &fingerprint(other),
-            versions,
-            later,
-            order,
-        ) {
+        // 远端正是本机上传过的样子：那次其实成功了，本机和它不同就是后来又改过，听本机的。
+        // 这里不看歌单时间，别的设备收到以后只要拖动过歌单，时间就会更晚
+        let sent = publishing.and_then(|publishing| publishing.get(&key));
+        let received = sent.is_some_and(|sent| sent.contains(&theirs));
+        if !received && takes_remote(&fingerprint(own), &theirs, versions, later, order) {
             from_remote.insert(key, other);
         } else {
             from_local.insert(key, own);
@@ -107,27 +108,59 @@ pub(super) fn confirm_details(
     local: &[SyncSong],
     published: &[SyncSong],
 ) -> SongDetails {
-    let own = record_details(local, None);
-    let sent = record_details(published, None);
     let mut details = recorded.cloned().unwrap_or_default();
-    let keys: HashSet<String> = details
-        .keys()
-        .chain(own.keys())
-        .chain(sent.keys())
-        .cloned()
-        .collect();
-    for key in keys {
-        let current = if own.get(&key) == sent.get(&key) {
-            own.get(&key).map_or("", |versions| versions[0].as_str())
-        } else if recorded.is_none() {
-            UNKNOWN
-        } else {
-            continue;
+    for (key, shared) in shared_versions(&details, local, published) {
+        let current = match &shared {
+            Some(version) => version,
+            None if recorded.is_none() => UNKNOWN,
+            None => continue,
         };
         let versions = followed_by(details.get(&key), current);
         details.insert(key, versions);
     }
     details
+}
+
+/// 上传前把和上次同步后不一样的歌曲信息记进 `publishing`，返回有没有新记下的
+pub(super) fn note_details(
+    recorded: Option<&SongDetails>,
+    publishing: &mut SongDetails,
+    local: &[SyncSong],
+    published: &[SyncSong],
+) -> bool {
+    let Some(recorded) = recorded else {
+        return false;
+    };
+    let mut noted = false;
+    for (key, shared) in shared_versions(recorded, local, published) {
+        let synced = recorded.get(&key).and_then(|versions| versions.last());
+        let Some(version) = shared.filter(|version| version != synced.map_or("", String::as_str))
+        else {
+            continue;
+        };
+        let versions = followed_by(publishing.get(&key), &version);
+        noted |= publishing.get(&key) != Some(&versions);
+        publishing.insert(key, versions);
+    }
+    noted
+}
+
+/// 每首改过信息的歌在本机和要上传的两份里是不是同一个样子；
+/// 不一样时为 None，要上传的来自远端，本机还没有写回
+fn shared_versions(
+    recorded: &SongDetails,
+    local: &[SyncSong],
+    published: &[SyncSong],
+) -> BTreeMap<String, Option<String>> {
+    let own = record_details(local, None);
+    let sent = record_details(published, None);
+    let keys = recorded.keys().chain(own.keys()).chain(sent.keys());
+    keys.map(|key| {
+        let versions = own.get(key);
+        let version = versions.map_or_else(String::new, |versions| versions[0].clone());
+        (key.clone(), (versions == sent.get(key)).then_some(version))
+    })
+    .collect()
 }
 
 fn followed_by(versions: Option<&Vec<String>>, version: &str) -> Vec<String> {
@@ -320,6 +353,64 @@ mod tests {
         let known = record_details(&copies[1..], None);
         let recorded = record_details(&copies, Some(&known));
         assert_eq!(recorded.values().next().unwrap().last().unwrap(), "");
+    }
+
+    /// 远端是本机上传过的样子时听本机的，歌单时间一样、两个样子又都轮到过也不例外；与 Android 用同一组情形
+    #[test]
+    fn a_value_that_was_sent_never_beats_a_later_edit() {
+        let playlist = |title: &str, modified_at| SyncPlaylist {
+            id: "1".into(),
+            name: "playlist".into(),
+            songs: vec![titled(title)],
+            created_at: 1,
+            modified_at,
+            is_deleted: false,
+            song_order_version: 0,
+        };
+        let mut known = SongDetails::new();
+        for title in ["title", "", "title", ""] {
+            known = record_details(&[titled(title)], Some(&known));
+        }
+        let mut sent = SongDetails::new();
+        let uploaded = [titled("title")];
+        note_details(Some(&known), &mut sent, &uploaded, &uploaded);
+        for own in ["", "zzz"] {
+            for remote_time in [200, 300, 400] {
+                let (own, other) = (playlist(own, 300), playlist("title", remote_time));
+                let agreed = agree_on_details(&own, &other, Some(&known), Some(&sent));
+                let (_, remote) = agreed.unwrap();
+                assert_eq!(remote.songs[0].custom_name, own.songs[0].custom_name);
+            }
+        }
+    }
+
+    /// 与 Android SyncSongDetailsTest 用同一组情形
+    #[test]
+    fn only_new_values_are_noted_before_an_upload() {
+        let other = |title: &str| SyncSong {
+            id: "2".into(),
+            ..titled(title)
+        };
+        let known = record_details(&[titled("before")], None);
+        let key = known.keys().next().unwrap();
+        let mut noted = SongDetails::new();
+        assert!(note_details(
+            Some(&known),
+            &mut noted,
+            &[titled("sent"), other("pending")],
+            &[titled("sent"), other("elsewhere")],
+        ));
+        let sent = fingerprint(&titled("sent"));
+        assert_eq!(noted, BTreeMap::from([(key.clone(), vec![sent.clone()])]));
+        // 再试一次还是同一个歌名，或者改回了上次同步后的样子，记下的都不变
+        for title in ["sent", "before"] {
+            let again = [titled(title)];
+            assert!(!note_details(Some(&known), &mut noted, &again, &again));
+        }
+        let cleared = [titled("")];
+        assert!(note_details(Some(&known), &mut noted, &cleared, &cleared));
+        assert_eq!(noted[key], [sent, String::new()]);
+        assert!(!note_details(None, &mut noted, &cleared, &cleared));
     }
 
     #[test]

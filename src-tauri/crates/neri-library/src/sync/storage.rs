@@ -245,15 +245,15 @@ pub(crate) fn save_base_snapshot(
     save_playlist_records(connection, scope, &records)
 }
 
-/// 上传前先记下要发布的歌单名：远端可能已经收到，本机却没等到结果
-pub(crate) fn note_names_to_publish(
+/// 上传前先记下要发布的歌单名和歌曲信息：远端可能已经收到，本机却没等到结果
+pub(crate) fn note_publishing(
     connection: &Connection,
     local: &SyncData,
     published: &SyncData,
     scope: &str,
 ) -> AppResult<()> {
     let mut records = load_playlist_records(connection, scope)?;
-    if merge::note_names_to_publish(&mut records, &local.playlists, &published.playlists) {
+    if merge::note_publishing(&mut records, &local.playlists, &published.playlists) {
         save_playlist_records(connection, scope, &records)?;
     }
     Ok(())

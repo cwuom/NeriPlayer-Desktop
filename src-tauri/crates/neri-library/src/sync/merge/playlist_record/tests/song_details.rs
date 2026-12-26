@@ -23,6 +23,19 @@ impl Device {
         self.edit_song(id, now, |song| song.custom_name = Some(title.into()));
     }
 
+    /// 上传以后没等到结果，本机什么也没写回；`written` 是远端其实有没有写成
+    fn sync_unanswered(&mut self, cloud: &mut Cloud, written: bool) {
+        let (base, last_sync_time) = &mut self.targets[0];
+        let merged = three_way_merge(&self.data, &cloud.data, *last_sync_time, base);
+        if has_data_changed(&cloud.data, &merged) {
+            note_publishing(&mut base.records, &self.data.playlists, &merged.playlists);
+            if written {
+                cloud.data = merged;
+                cloud.uploads += 1;
+            }
+        }
+    }
+
     fn song(&self, id: &str) -> &SyncSong {
         let mut songs = self.playlist().songs.iter();
         songs.find(|song| song.id == id).unwrap()
@@ -149,6 +162,66 @@ fn a_title_edited_again_after_an_interrupted_sync_survives_a_later_drag() {
     assert_eq!(second.title("1"), Some("final"));
 }
 
+/// 上传其实成功了，本机却没等到结果：之后改回原来的歌名或再换一个，都不能被自己传上去的那个盖掉，
+/// 别的设备收到以后拖动过歌单也一样
+#[test]
+fn a_title_edited_again_after_an_unanswered_upload_survives() {
+    for next in [None, Some("final")] {
+        for dragged in [false, true] {
+            for attempts in [&[true][..], &[true, false], &[false, true]] {
+                let (mut first, mut second, mut cloud) = synced_pair(vec![added("1", 10)]);
+                for (attempt, written) in (0..).zip(attempts) {
+                    first.retitle("1", &format!("draft {attempt}"), 200 + attempt);
+                    first.sync_unanswered(&mut cloud, *written);
+                }
+                first.edit_song("1", 220, |song| song.custom_name = next.map(Into::into));
+                if dragged {
+                    second.sync(&mut cloud, 230);
+                    second.drag_playlists(300);
+                    second.sync(&mut cloud, 310);
+                }
+                settle(&mut first, &mut second, &mut cloud);
+                assert_eq!(second.title("1"), next, "{attempts:?}, dragged: {dragged}");
+            }
+        }
+    }
+}
+
+/// 远端始终没有收到，别的设备又改成了另外的歌名：仍算两边都改过，留歌单时间较晚的
+#[test]
+fn an_upload_that_never_arrived_does_not_hide_an_edit_from_elsewhere() {
+    for (edited_elsewhere, expected) in [(300, "second"), (210, "final")] {
+        let (mut first, mut second, mut cloud) = synced_pair(vec![added("1", 10)]);
+        first.retitle("1", "draft", 200);
+        first.sync_unanswered(&mut cloud, false);
+        first.retitle("1", "final", 220);
+        second.retitle("1", "second", edited_elsewhere);
+        second.sync(&mut cloud, 310);
+        settle(&mut first, &mut second, &mut cloud);
+        assert_eq!(first.title("1"), Some(expected));
+    }
+}
+
+#[test]
+fn a_finished_sync_forgets_what_was_being_uploaded() {
+    let (first, _, mut cloud) = synced_pair(vec![added("1", 10)]);
+    let mut interrupted = first.clone();
+    interrupted.retitle("1", "title", 200);
+    interrupted.sync_unanswered(&mut cloud, false);
+    let sent = |device: &Device| {
+        let base = &device.targets[0].0;
+        base.song_details_sent("7").unwrap().len()
+    };
+    assert_eq!(sent(&interrupted), 1);
+
+    let mut confirmed = interrupted.clone();
+    let local = &confirmed.data.playlists;
+    confirm_published(&mut confirmed.targets[0].0.records, local, local);
+    assert_eq!(sent(&confirmed), 0);
+    interrupted.sync(&mut cloud, 210);
+    assert_eq!(sent(&interrupted), 0);
+}
+
 /// 只在本机有效的封面不会上传，合并后云端没有它，不能当成对方去掉了封面
 #[test]
 fn a_local_only_cover_does_not_count_as_an_edit() {
@@ -244,25 +317,36 @@ fn a_device_without_the_update_on_one_target_settles_with_others_on_two() {
     }
 }
 
-/// 只要有一台设备看着旧歌名改成了新的，旧歌名就不能再回来
+/// 只要有一台设备看着旧歌名改成了新的或去掉了它，旧歌名就不能再回来，上传没等到结果时也一样。
+/// 已知的缺口：一台还没等到结果时，另一台收到后又改了同一首歌，这次改动可能被前一台盖回去，
+/// 因为它分不清远端是没收到，还是收到后又被改过；所以有设备在等结果时，只让它自己改歌名
 #[test]
 fn a_replaced_title_never_comes_back() {
-    for seed in 1..=200 {
+    for seed in 1..=300 {
         let mut sequence = Sequence(seed);
         let (device, _, mut cloud) = synced_pair(vec![added("1", 10), added("2", 5)]);
         let mut devices = vec![device; 2 + sequence.below(2) as usize];
         let mut replaced = HashSet::new();
+        let mut waiting = HashSet::new();
         let mut now = 100;
         for _ in 0..40 {
             now += 10;
             let index = sequence.below(devices.len() as u64) as usize;
             let device = &mut devices[index];
-            match sequence.below(4) {
-                0 => device.sync(&mut cloud, now),
+            match sequence.below(7) {
+                0 => {
+                    device.sync(&mut cloud, now);
+                    waiting.remove(&index);
+                }
                 1 => device.drag_playlists(now),
-                2 => {
-                    replaced.insert(device.title("1").map(str::to_string));
-                    device.retitle("1", &format!("title {now}"), now);
+                2 | 3 if waiting.iter().all(|waiting| *waiting == index) => {
+                    replaced.extend(device.title("1").map(str::to_string));
+                    let title = (sequence.below(4) > 0).then(|| format!("title {now}"));
+                    device.edit_song("1", now, |song| song.custom_name.clone_from(&title));
+                }
+                written @ (4 | 5) => {
+                    device.sync_unanswered(&mut cloud, written == 4);
+                    waiting.insert(index);
                 }
                 _ => device.reorder_songs(&["2", "1"], now),
             }
@@ -274,9 +358,12 @@ fn a_replaced_title_never_comes_back() {
             }
         }
         for device in &devices {
-            let title = device.title("1").map(str::to_string);
-            assert!(!replaced.contains(&title), "seed {seed}: {title:?}");
-            assert_eq!(title.as_deref(), devices[0].title("1"), "seed {seed}");
+            let title = device.title("1");
+            assert!(
+                title.is_none_or(|title| !replaced.contains(title)),
+                "seed {seed}: {title:?}"
+            );
+            assert_eq!(title, devices[0].title("1"), "seed {seed}");
         }
     }
 }
@@ -294,6 +381,8 @@ fn a_title_edited_after_an_interrupted_first_sync_survives_a_later_drag() {
     second.sync(&mut cloud, 220);
     second.retitle("2", "new", 230);
     second.sync(&mut cloud, 240);
+    // 歌单名也来自远端，这时还没有这个歌单的记录
+    cloud.data.playlists[0].name = "renamed elsewhere".into();
     let records = &mut interrupted.targets[0].0.records;
     records.clear();
     confirm_published(records, &interrupted.data.playlists, &cloud.data.playlists);
@@ -304,4 +393,5 @@ fn a_title_edited_after_an_interrupted_first_sync_survives_a_later_drag() {
     settle(&mut interrupted, &mut second, &mut cloud);
     assert_eq!(second.title("1"), Some("final"));
     assert_eq!(second.title("2"), Some("new"));
+    assert_eq!(second.name(), "renamed elsewhere");
 }
