@@ -157,7 +157,7 @@ Start with nearby tests and add coverage that reproduces the issue. Match valida
    `vendor/NeriPlayer-Core`; missing files break builds.
    Changes to `vendor/NeriPlayer-Core` start as a pull request in [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core). After the merge, move the
    submodule to the new commit on its `main`. `NERI_CORE_DIR` in `.cargo/config.toml` is the one place that holds the path.
-   An environment variable of the same name wins, which lets you try a change before it is merged.
+   To try a change before it is merged, check out its branch inside `vendor/NeriPlayer-Core`, and do not commit a pointer to it.
 
 2. Install dependencies with the pinned pnpm version:
 

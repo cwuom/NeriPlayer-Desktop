@@ -28,7 +28,7 @@
     "unit": "vitest run",
     "unit:watch": "vitest",
     "unit:coverage": "vitest run --coverage",
-    "typecheck": "vue-tsc --build && vue-tsc --noEmit -p tsconfig.vitest.json",
+    "typecheck": "node scripts/check-submodules.mjs && vue-tsc --build && vue-tsc --noEmit -p tsconfig.vitest.json",
     "lint": "eslint . --max-warnings 0",
     "quality": "python3 -B tools/quality/module_boundaries.py && python3 -B tools/quality/ipc_contract.py",
     "crap": "pnpm unit:coverage && python3 -B tools/quality/crap_report.py",
