@@ -1071,8 +1071,8 @@ mod tests {
 
     /// Android 写出的 V5 归档，带有两条旧歌词候选
     fn android_v5_files() -> BTreeMap<String, Vec<u8>> {
-        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/sync/archive/fixtures/v5-android");
+        let directory =
+            std::path::Path::new(env!("NERI_CORE_DIR")).join("fixtures/sync/v5-android");
         std::fs::read_dir(directory)
             .unwrap()
             .map(|entry| entry.unwrap())

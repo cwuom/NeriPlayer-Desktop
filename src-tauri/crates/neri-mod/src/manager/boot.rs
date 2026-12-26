@@ -11,7 +11,7 @@ use crate::store::InstalledMod;
 
 macro_rules! scripts {
     ($($file:literal),*) => {
-        &[$((concat!("neri:", $file), include_str!(concat!("../../assets/", $file)))),*]
+        &[$((concat!("neri:", $file), include_str!(concat!(env!("NERI_CORE_DIR"), "/mod/assets/mod/", $file)))),*]
     };
 }
 

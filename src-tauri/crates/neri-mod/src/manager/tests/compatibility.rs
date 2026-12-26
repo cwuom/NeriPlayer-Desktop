@@ -84,7 +84,7 @@ async fn run_all(root: &Path) -> usize {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn documented_examples_run() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/examples");
+    let root = Path::new(env!("NERI_CORE_DIR")).join("mod/examples");
     assert!(run_all(&root).await >= 40);
 }
 

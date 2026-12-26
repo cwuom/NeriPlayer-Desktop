@@ -165,8 +165,8 @@ fn edited_library() -> SyncData {
 }
 
 async fn fixture(name: &str) -> (Vec<u8>, LoadedArchive) {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/sync/archive/fixtures")
+    let directory = Path::new(env!("NERI_CORE_DIR"))
+        .join("fixtures/sync")
         .join(name);
     let content = std::fs::read(directory.join(MANIFEST_FILE)).unwrap();
     let remote = load(&content, |path| {

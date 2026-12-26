@@ -28,8 +28,14 @@ const SCRIPT_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const SNAPSHOT_TTL_MS: u64 = 14 * 24 * 60 * 60 * 1000;
 const SNAPSHOT_VERSION: u32 = 1;
 const SNAPSHOT_LIMIT: usize = 3;
-const LIB: &str = include_str!("assets/yt.solver.lib.min.js");
-const CORE: &str = include_str!("assets/yt.solver.core.min.js");
+const LIB: &str = include_str!(concat!(
+    env!("NERI_CORE_DIR"),
+    "/youtube/assets/youtube/yt.solver.lib.min.js"
+));
+const CORE: &str = include_str!(concat!(
+    env!("NERI_CORE_DIR"),
+    "/youtube/assets/youtube/yt.solver.core.min.js"
+));
 
 struct CachedScript {
     url: String,

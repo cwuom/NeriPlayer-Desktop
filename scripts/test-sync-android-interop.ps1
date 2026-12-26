@@ -45,9 +45,14 @@ if ($ExportFixtures) {
     $previousFixtureEnv = $env:NERI_CODEC_FIXTURE_DIR
     try {
         $env:NERI_CODEC_FIXTURE_DIR = $fixtureOutput
+        # cargo 按当前目录找 .cargo/config.toml，子模块的路径写在里面
+        Push-Location $workspace
         & cargo test --manifest-path (Join-Path $workspace 'src-tauri/Cargo.toml') --locked -p neri-library --lib sync::archive::tests::export_android_interop_fixtures_when_requested -- --exact --nocapture
         if ($LASTEXITCODE -ne 0) { throw 'Desktop fixture export failed' }
-    } finally { $env:NERI_CODEC_FIXTURE_DIR = $previousFixtureEnv }
+    } finally {
+        Pop-Location
+        $env:NERI_CODEC_FIXTURE_DIR = $previousFixtureEnv
+    }
 } else {
     $FixtureRoot = (Resolve-Path -LiteralPath $FixtureRoot).Path
     [IO.Directory]::CreateDirectory($fixtureOutput) | Out-Null

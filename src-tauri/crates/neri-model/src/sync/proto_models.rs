@@ -1,4 +1,4 @@
-// ProtoBuf 消息定义：与 Android 端 SyncDataModels.kt 的 @ProtoNumber 对齐
+// ProtoBuf 消息定义：编号以 vendor/NeriPlayer-Core/protocol/sync_data.proto 为准
 // 用于省流模式 (backup.bin: ProtoBuf + GZIP + Base64)
 
 /// SyncData 根容器

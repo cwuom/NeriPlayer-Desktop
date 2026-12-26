@@ -310,7 +310,7 @@ The project is released under [GPL-3.0-or-later](./LICENSE). You may use, change
 
 - Code released under MIT before 2026-10-07 keeps its [original notice](./LICENSES/MIT.txt)
 - `vendor/applemusic-like-lyrics` is distributed under AGPL-3.0, and the bundled minimal FFmpeg under LGPL-2.1-or-later; see the [FFmpeg notes](./src-tauri/crates/neri-playback/native/ffmpeg/README.md)
-- The ported native DSP follows its GPL-3.0 source; the alternative license of the Android USB code does not apply. See the [DSP notes](./src-tauri/crates/neri-playback/native/dsp/README.md)
+- `vendor/NeriPlayer-Core` holds what the phone app shares and is distributed under GPL-3.0; the alternative license of the Android USB code does not apply. See [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core)
 - Other third-party code is listed in [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) and keeps its own license
 
 <div align="center">

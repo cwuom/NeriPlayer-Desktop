@@ -26,7 +26,7 @@
 
 - 签名与加密方案必须与平台现有实现逐字节一致，改动前先对照 Android 端。
 - `api::subsonic` 的签名只在发请求时补上，返回给上层的模型、错误和日志里不能出现签名地址、token 或密码。
-- `api::youtube::challenge` 在 QuickJS 里执行远端脚本，不要向脚本暴露网络、文件或 IPC 能力。
+- `api::youtube::challenge` 用的求解脚本与手机端共用，在 `vendor/NeriPlayer-Core/youtube`。它在 QuickJS 里执行远端脚本，不要向脚本暴露网络、文件或 IPC 能力。
 
 ```bash
 cargo test -p neri-platform
@@ -56,7 +56,7 @@ Constraints:
 
 - Signing and encryption must match the platforms byte for byte; compare with the Android client before changing them.
 - `api::subsonic` signs only when a request is sent; models, errors, and logs handed to other layers must never contain signed addresses, tokens, or passwords.
-- `api::youtube::challenge` runs remote scripts in QuickJS; never expose network, file, or IPC capabilities to them.
+- The solver scripts of `api::youtube::challenge` are shared with the phone app and live in `vendor/NeriPlayer-Core/youtube`. It runs remote scripts in QuickJS; never expose network, file, or IPC capabilities to them.
 
 ```bash
 cargo test -p neri-platform

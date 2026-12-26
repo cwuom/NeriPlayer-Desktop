@@ -49,7 +49,7 @@ NeriPlayer 桌面端的模组系统。与 Android 端使用同一套接口和同
 - 权限只在 `broker` 里判断。新增一个请求要写进 `broker/table.rs`，没写的一律当作不认识。
 - 隔离进程按已经失守来对待：它发来的每一项都在这一侧重新核对。
 - 来回的内容是原样传递的 JSON 文字，不解析再重写，键的先后不会变；不要打开 `serde_json` 的 `preserve_order`。
-- `assets/` 里的脚本从 Android 仓库逐字复制，不在这里改。`testdata/examples` 是那边文档里的例子，测试会全部跑一遍。
+- 运行库脚本、自带模组和示例与手机端共用，在子模块 [`vendor/NeriPlayer-Core/mod`](https://github.com/cwuom/NeriPlayer-Core/tree/main/mod)，要改先到那边改。测试会把示例全部跑一遍。
 - 没有装模组或者没有模组在用时，不持有进程、线程和连接。
 
 ```bash
@@ -105,7 +105,7 @@ what differs on a computer is described in the [user guide](../../../docs/user-g
 - Permissions are decided in `broker` only. A new request goes into `broker/table.rs`; anything missing there is unknown.
 - The sandbox process is treated as already compromised: everything it sends is checked again on this side.
 - Values cross as unmodified JSON text and are never parsed and rewritten, so key order survives. Do not enable `preserve_order` in `serde_json`.
-- The scripts in `assets/` are copied verbatim from the Android repository; do not edit them here. `testdata/examples` holds the examples from its docs, and the tests run all of them.
+- The runtime scripts, bundled mods and examples are shared with the phone app in the submodule [`vendor/NeriPlayer-Core/mod`](https://github.com/cwuom/NeriPlayer-Core/tree/main/mod); changes start there. The tests run every example.
 - With no mod installed or in use, no process, thread, or connection is held.
 
 ```bash
