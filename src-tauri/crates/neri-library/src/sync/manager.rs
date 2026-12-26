@@ -1419,13 +1419,13 @@ pub(super) fn note_names_to_publish(
     })
 }
 
-pub(super) fn confirm_published_names(
+pub(super) fn confirm_published(
     local: &SyncData,
     published: &SyncData,
     scope: &str,
 ) -> AppResult<()> {
     crate::db::user_db()?.write(|transaction| {
-        super::storage::confirm_published_names(transaction, local, published, scope)
+        super::storage::confirm_published(transaction, local, published, scope)
     })
 }
 

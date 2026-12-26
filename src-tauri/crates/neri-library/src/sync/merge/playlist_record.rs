@@ -21,6 +21,9 @@ pub struct PlaylistRecord {
     earlier_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier_members: Vec<String>,
+    /// 改过信息的歌是什么样子；还没为这个歌单记过时为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    details: Option<SongDetails>,
 }
 
 /// 循环里有几个不同的版本，就要记住几个才认得出来；几台设备同时改同一个歌单很少超过这个数
@@ -106,6 +109,10 @@ impl SyncBase {
         })
     }
 
+    pub(super) fn song_details(&self, playlist_id: &str) -> Option<&SongDetails> {
+        self.records.get(playlist_id)?.details.as_ref()
+    }
+
     /// 同时开着两个同步目标时，本机的改动可能只是刚从另一个目标收到的。几台设备带着不同的改动时，
     /// 会沿着两个目标互相覆盖，每轮都上传。这个目标现在的样子和本机的样子都已经轮到过一次，
     /// 两边时间又相同，说明没有新的改动，这时不能再听本机的，要按固定的规则选
@@ -143,6 +150,7 @@ pub(in crate::sync) fn record_playlists(
                 .unwrap_or_else(|| PlaylistRecord::named(&playlist.name));
             record.rename(&playlist.name);
             record.replace_members(member_fingerprint(&playlist.songs));
+            record.details = Some(record_details(&playlist.songs, record.details.as_ref()));
             (playlist.id.clone(), record)
         })
         .collect()
@@ -165,9 +173,9 @@ pub(in crate::sync) fn note_names_to_publish(
     noted
 }
 
-/// 上传已经生效，本机却可能没有写回（后续步骤出错，或者刚好又有改动）：两边已经一致的名字先记下，
-/// 否则对方随后再改名，下次会被当成两边都改过。歌曲要等写回本机才算数
-pub(in crate::sync) fn confirm_published_names(
+/// 上传已经生效，本机却可能没有写回（后续步骤出错，或者刚好又有改动）：两边已经一致的名字和歌曲信息先记下，
+/// 否则随后再改，下次会被当成两边都改过。歌曲的增减和先后要等写回本机才算数
+pub(in crate::sync) fn confirm_published(
     records: &mut BTreeMap<String, PlaylistRecord>,
     local: &[SyncPlaylist],
     published: &[SyncPlaylist],
@@ -178,6 +186,13 @@ pub(in crate::sync) fn confirm_published_names(
             .or_insert_with(|| PlaylistRecord::named(name))
             .rename(name);
     }
+    let own: HashMap<&str, &SyncPlaylist> = active_playlists(local).collect();
+    for (id, published) in active_playlists(published) {
+        if let (Some(local), Some(record)) = (own.get(id), records.get_mut(id)) {
+            let details = confirm_details(record.details.as_ref(), &local.songs, &published.songs);
+            record.details = Some(details);
+        }
+    }
 }
 
 /// 两边一致的歌单名；名字来自远端时本机还没写回，不算在内
@@ -185,15 +200,17 @@ fn shared_names<'a>(
     local: &'a [SyncPlaylist],
     published: &'a [SyncPlaylist],
 ) -> impl Iterator<Item = (&'a str, &'a str)> {
-    let own_names: HashMap<&str, &str> = active_names(local).collect();
-    active_names(published).filter(move |(id, name)| own_names.get(id) == Some(name))
+    let own: HashMap<&str, &SyncPlaylist> = active_playlists(local).collect();
+    active_playlists(published)
+        .filter(move |(id, playlist)| own.get(id).is_some_and(|own| own.name == playlist.name))
+        .map(|(id, playlist)| (id, playlist.name.as_str()))
 }
 
-fn active_names(playlists: &[SyncPlaylist]) -> impl Iterator<Item = (&str, &str)> {
+fn active_playlists(playlists: &[SyncPlaylist]) -> impl Iterator<Item = (&str, &SyncPlaylist)> {
     playlists
         .iter()
         .filter(|playlist| !playlist.is_deleted)
-        .map(|playlist| (playlist.id.as_str(), playlist.name.as_str()))
+        .map(|playlist| (playlist.id.as_str(), playlist))
 }
 
 fn member_fingerprint(songs: &[SyncSong]) -> String {

@@ -14,6 +14,7 @@ mod playlist_order;
 mod playlist_record;
 mod playlists;
 mod recent;
+mod song_details;
 mod songs;
 mod stats;
 use dislikes::converge_dislikes;
@@ -34,11 +35,10 @@ pub(crate) use moods::{mood_lessons, normalize_moods};
 use playlist_order::*;
 use playlist_record::Changed;
 pub use playlist_record::PlaylistRecord;
-pub(super) use playlist_record::{
-    confirm_published_names, note_names_to_publish, record_playlists,
-};
+pub(super) use playlist_record::{confirm_published, note_names_to_publish, record_playlists};
 use playlists::*;
 use recent::*;
+use song_details::*;
 use songs::*;
 use stats::*;
 // 同步引擎在 sync 内部直接复用的局部合并

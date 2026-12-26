@@ -401,7 +401,7 @@ pub(super) async fn github(
             Ok(version) => {
                 // 远端已经改写，许可到此用完；后面的回读失败也不能留着它再升级一次
                 approval::consume("github", &target)?;
-                manager::confirm_published_names(local, &merged, &scope)?;
+                manager::confirm_published(local, &merged, &scope)?;
                 let committed = api
                     .get_file_at_ref(
                         &config.owner,
@@ -504,7 +504,7 @@ async fn webdav_with_epoch_guard(
                 // 这次回读以及后面的核对、整理或解锁失败，也不能留着它再升级一次
                 if !matches!(&published, Err(error) if webdav_archive::is_conflict(error)) {
                     approval::consume("webdav", &api.target())?;
-                    manager::confirm_published_names(local, &merged, &scope)?;
+                    manager::confirm_published(local, &merged, &scope)?;
                 }
                 published
             };
