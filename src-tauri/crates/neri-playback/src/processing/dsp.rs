@@ -46,6 +46,7 @@ pub fn neutral_params() -> [f32; PARAM_COUNT] {
         (COMPRESSOR_RELEASE_MS, 150.0),
         (COMPRESSOR_KNEE_DB, 6.0),
         (SPEAKER_HIGH_PASS_HZ, 180.0),
+        (SPEAKER_LOUDNESS_SOFT_START, 1.0),
     ] {
         p[index] = value;
     }
