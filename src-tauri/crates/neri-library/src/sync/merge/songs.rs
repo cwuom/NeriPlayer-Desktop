@@ -13,6 +13,7 @@ pub(super) fn merge_songs(
     remote_changed: bool,
     last_sync_time: i64,
     is_favorites: bool,
+    retain_unmatched_legacy: bool,
     base_songs: &HashSet<String>,
     playlist_id: &str,
     deletions: &[SyncPlaylistSongDeletion],
@@ -23,13 +24,17 @@ pub(super) fn merge_songs(
     let remote_has_membership_tokens = has_membership_tokens(remote);
     let prefer_remote_favorites =
         is_favorites && local_is_empty && !remote_is_empty && last_sync_time <= 0;
+    let one_sided = SecondarySongs {
+        retain_unmatched_legacy,
+        prefer_metadata: false,
+    };
 
     let mut merged = if prefer_remote_favorites {
         deduplicate_songs(remote)
     } else if local_is_empty && remote_is_empty {
         Vec::new()
     } else if local_is_empty {
-        if remote_has_membership_tokens {
+        if retain_unmatched_legacy || remote_has_membership_tokens {
             deduplicate_songs(remote)
         } else if local_changed && local_modified_at >= remote_modified_at {
             Vec::new()
@@ -37,7 +42,7 @@ pub(super) fn merge_songs(
             deduplicate_songs(remote)
         }
     } else if remote_is_empty {
-        if local_has_membership_tokens {
+        if retain_unmatched_legacy || local_has_membership_tokens {
             deduplicate_songs(local)
         } else if remote_changed && remote_modified_at > local_modified_at {
             Vec::new()
@@ -45,9 +50,9 @@ pub(super) fn merge_songs(
             deduplicate_songs(local)
         }
     } else if remote_changed && !local_changed {
-        merge_one_sided_change(remote, local, playlist_id, deletions)
+        merge_one_sided_change(remote, local, playlist_id, deletions, one_sided)
     } else if local_changed && !remote_changed {
-        merge_one_sided_change(local, remote, playlist_id, deletions)
+        merge_one_sided_change(local, remote, playlist_id, deletions, one_sided)
     } else if local_changed && local_modified_at > remote_modified_at {
         merge_concurrent_changes(local, remote)
     } else if local_changed && remote_modified_at > local_modified_at {
@@ -98,27 +103,61 @@ pub(super) fn merge_songs_with_deterministic_payload(
     accumulator.into_songs()
 }
 
+/// 和上次同步后的记录比，只有 `edited` 这边动过歌曲或先后：听它的，不管哪边的歌单时间更晚。
+/// 歌名、封面这类信息可能是另一边单独改的，仍看时间（对齐 Android mergeMembershipEdit）
+pub(super) fn merge_member_edit(
+    edited: &SyncPlaylist,
+    unchanged: &SyncPlaylist,
+    deletions: &[SyncPlaylistSongDeletion],
+) -> Vec<SyncSong> {
+    merge_one_sided_change(
+        &edited.songs,
+        &unchanged.songs,
+        &edited.id,
+        deletions,
+        SecondarySongs {
+            retain_unmatched_legacy: false,
+            prefer_metadata: unchanged.modified_at > edited.modified_at,
+        },
+    )
+}
+
+/// 没改过歌单的那一侧怎么并进来
+#[derive(Clone, Copy)]
+struct SecondarySongs {
+    /// 没有成员令牌的歌分不清是对方删掉的还是对方没见过的：留下，再由上次同步的记录判断
+    retain_unmatched_legacy: bool,
+    prefer_metadata: bool,
+}
+
 /// 只有 primary 一侧改过歌单时，成员与顺序以它为准
 ///
-/// 改没改过是拿修改时间和本机上次同步的时间比的：另一台设备先加歌、晚上传，就会被当成没改过。
-/// 带成员令牌的歌被移除时一定留有墓碑，没有墓碑说明 primary 还没见过这首歌，要留下
+/// 改没改过多半是拿修改时间和本机上次同步的时间比的：另一台设备先加歌、晚上传，就会被当成没改过。
+/// 带成员令牌的歌被移除时一定留有墓碑，没有墓碑说明 primary 还没见过这首歌，要留下。
+/// 墓碑记了令牌的，之后按令牌裁决：别的设备另外加的同一首歌还有自己的令牌，不能按时间一起删掉
 fn merge_one_sided_change(
     primary: &[SyncSong],
     secondary: &[SyncSong],
     playlist_id: &str,
     deletions: &[SyncPlaylistSongDeletion],
+    rule: SecondarySongs,
 ) -> Vec<SyncSong> {
-    let deleted_at = latest_song_deletions(playlist_id, deletions);
+    let without_tokens = deletions
+        .iter()
+        .filter(|deletion| deletion.removed_membership_tokens.is_empty());
+    let deleted_at = latest_song_deletions(playlist_id, without_tokens);
     let mut accumulator = SongMergeAccumulator::new(false);
     for song in primary {
         accumulator.add_if_absent(song);
     }
-    for song in secondary {
-        if song.sync_membership_tokens.is_empty() || deleted_since_added(song, &deleted_at) {
-            accumulator.merge_matching_membership_tokens(song);
-        } else {
-            accumulator.add_if_absent(song);
-        }
+    let unique = rule.prefer_metadata.then(|| deduplicate_songs(secondary));
+    for song in unique.as_deref().unwrap_or(secondary) {
+        let retained = rule.retain_unmatched_legacy || !song.sync_membership_tokens.is_empty();
+        accumulator.add(
+            song,
+            retained && !deleted_since_added(song, &deleted_at),
+            rule.prefer_metadata,
+        );
     }
     accumulator.into_songs()
 }
@@ -193,26 +232,26 @@ impl SongMergeAccumulator {
     }
 
     fn add_if_absent(&mut self, song: &SyncSong) {
-        let normalized = song.normalized_for_sync();
-        let matching_indices = self.matching_indices(&normalized);
-        if matching_indices.is_empty() {
-            let slot = self.slots.len();
-            self.index_alias_keys(slot, std::slice::from_ref(&normalized));
-            self.slots.push(Some(SongMergeEntry {
-                aliases: vec![normalized.clone()],
-                song: normalized,
-            }));
-            return;
-        }
-        self.merge_matching_components(&matching_indices, normalized);
+        self.add(song, true, false);
     }
 
-    fn merge_matching_membership_tokens(&mut self, song: &SyncSong) {
+    /// 已有的歌并进去，没有的歌只在 `insert` 时加入；`prefer_metadata` 时歌曲信息用这一首的
+    fn add(&mut self, song: &SyncSong, insert: bool, prefer_metadata: bool) {
         let normalized = song.normalized_for_sync();
         let matching_indices = self.matching_indices(&normalized);
         if !matching_indices.is_empty() {
-            self.merge_matching_components(&matching_indices, normalized);
+            self.merge_matching_components(&matching_indices, normalized, prefer_metadata);
+            return;
         }
+        if !insert {
+            return;
+        }
+        let slot = self.slots.len();
+        self.index_alias_keys(slot, std::slice::from_ref(&normalized));
+        self.slots.push(Some(SongMergeEntry {
+            aliases: vec![normalized.clone()],
+            song: normalized,
+        }));
     }
 
     /// 把一组别名的召回键指向槽位；重复指向无害（查询时去重）
@@ -248,7 +287,12 @@ impl SongMergeAccumulator {
             .collect()
     }
 
-    fn merge_matching_components(&mut self, matching_indices: &[usize], other: SyncSong) {
+    fn merge_matching_components(
+        &mut self,
+        matching_indices: &[usize],
+        other: SyncSong,
+        prefer_metadata: bool,
+    ) {
         let primary_index = matching_indices[0];
         let mut payload_candidates: Vec<SyncSong> = matching_indices
             .iter()
@@ -275,7 +319,8 @@ impl SongMergeAccumulator {
         } else {
             primary_song
         };
-        let mut resolved = resolve_selected_sync_payload(&selected, &payload_candidates);
+        let payload = if prefer_metadata { &other } else { &selected };
+        let mut resolved = resolve_selected_sync_payload(payload, &payload_candidates);
         resolved.added_at = resolve_primary_added_at(selected.added_at, &payload_candidates);
         resolved.sync_metadata_version = CURRENT_SYNC_METADATA_VERSION;
         resolved.sync_membership_tokens = normalize_sync_causal_tokens(

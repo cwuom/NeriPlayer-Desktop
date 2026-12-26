@@ -400,6 +400,7 @@ pub(super) async fn github(
             Ok(version) => {
                 // 远端已经改写，许可到此用完；后面的回读失败也不能留着它再升级一次
                 approval::consume("github", &target)?;
+                manager::confirm_published_names(local, &merged, &scope)?;
                 let committed = api
                     .get_file_at_ref(
                         &config.owner,
@@ -501,6 +502,7 @@ async fn webdav_with_epoch_guard(
                 Ok(published) => {
                     // 远端已经改写，许可到此用完；后面的回读、整理或解锁失败也不能留着它再升级一次
                     approval::consume("webdav", &api.target())?;
+                    manager::confirm_published_names(local, &merged, &scope)?;
                     let loaded = archive::load(&published.content, |path| {
                         let api = &api;
                         let lease = lease.as_ref();
@@ -964,6 +966,10 @@ mod tests {
                     };
                 assert!(error.starts_with(expected), "{error}");
             }
+            // 歌单名也已经发布出去，下次同步不能再当成本机单独改过名
+            let api = WebDavArchiveClient::new(&server.http, &server.config).unwrap();
+            let base = manager::load_base_snapshot(&format!("webdav-{}", api.scope())).unwrap();
+            assert_eq!(base.records.len(), library().playlists.len());
             server.finish().await;
         }
     }

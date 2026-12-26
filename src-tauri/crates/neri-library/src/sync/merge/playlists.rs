@@ -3,12 +3,13 @@
 use super::*;
 
 pub(super) fn merge_playlists(
-    local: &[SyncPlaylist],
-    remote: &[SyncPlaylist],
+    local_data: &SyncData,
+    remote_data: &SyncData,
     last_sync_time: i64,
     base: &SyncBase,
     deletions: &[SyncPlaylistSongDeletion],
 ) -> Vec<SyncPlaylist> {
+    let (local, remote) = (&local_data.playlists, &remote_data.playlists);
     let local_map: HashMap<&str, &SyncPlaylist> = local
         .iter()
         .map(|playlist| (playlist.id.as_str(), playlist))
@@ -38,12 +39,21 @@ pub(super) fn merge_playlists(
                     };
                     apply_deletions_to_playlist(active, deletions)
                 } else {
+                    let clear_recorded = [
+                        (local_playlist, &local_data.playlist_song_deletions),
+                        (remote_playlist, &remote_data.playlist_song_deletions),
+                    ]
+                    .into_iter()
+                    .any(|(playlist, deletions)| {
+                        clear_recorded(playlist, deletions, last_sync_time)
+                    });
                     merge_single_playlist(
                         local_playlist,
                         remote_playlist,
                         last_sync_time,
-                        base.songs.get(id).cloned().unwrap_or_default(),
+                        base,
                         deletions,
+                        clear_recorded,
                     )
                 }
             }
@@ -103,47 +113,132 @@ fn merge_deleted_playlist(local: &SyncPlaylist, remote: &SyncPlaylist) -> SyncPl
     }
 }
 
+/// 清空歌单时留下了删除记录：删了哪些歌听删除记录，清空的人没见过的歌要留下（对齐 Android recordedClears）
+fn clear_recorded(
+    playlist: &SyncPlaylist,
+    deletions: &[SyncPlaylistSongDeletion],
+    last_sync_time: i64,
+) -> bool {
+    playlist.songs.is_empty()
+        && deletions.iter().any(|deletion| {
+            deletion.playlist_id == playlist.id
+                && deletion.deleted_at > last_sync_time
+                && deletion.deleted_at <= playlist.modified_at
+        })
+}
+
 fn merge_single_playlist(
     local: &SyncPlaylist,
     remote: &SyncPlaylist,
     last_sync_time: i64,
-    base_songs: HashSet<String>,
+    base: &SyncBase,
     deletions: &[SyncPlaylistSongDeletion],
+    clear_recorded: bool,
 ) -> SyncPlaylist {
-    let local_changed = local.modified_at > last_sync_time;
-    let remote_changed = remote.modified_at > last_sync_time;
-    // 仅远端单侧改名时取远端；双方都改（或都未改但名字不同）固定 local-wins，
-    // 对齐 Android GitHubSyncManager 的 PLAYLIST_RENAMED_BOTH_SIDES 裁决。
-    // 按 modified_at 较新者裁决会让快钟设备永远赢且双端结果不同，名字乒乓。
-    let name = if local.name == remote.name {
-        local.name.clone()
-    } else if remote_changed && !local_changed {
-        remote.name.clone()
-    } else {
-        local.name.clone()
-    };
-
     SyncPlaylist {
         id: local.id.clone(),
-        name,
-        songs: merge_songs(
-            &local.songs,
-            &remote.songs,
-            local.modified_at,
-            remote.modified_at,
-            local_changed,
-            remote_changed,
+        name: merge_name(local, remote, last_sync_time, base).to_string(),
+        songs: merge_members(
+            local,
+            remote,
             last_sync_time,
-            local.id == "-1001" || remote.id == "-1001",
-            &base_songs,
-            &local.id,
+            base,
             deletions,
+            clear_recorded,
         ),
         created_at: min_positive(local.created_at, remote.created_at),
         modified_at: local.modified_at.max(remote.modified_at),
         is_deleted: false,
         song_order_version: DISPLAY_ORDER_SONG_ORDER_VERSION,
     }
+}
+
+/// 只有一边改过名就听那一边；两边都改过时留本机的，另一台下次同步会认出只有远端改过。
+/// 按修改时间裁决会让快钟设备永远赢，两台设备的结果也可能不同
+fn merge_name<'a>(
+    local: &'a SyncPlaylist,
+    remote: &'a SyncPlaylist,
+    last_sync_time: i64,
+    base: &SyncBase,
+) -> &'a str {
+    let changed = base
+        .name_changes(local, remote)
+        .unwrap_or_else(|| Changed::since(last_sync_time, local, remote));
+    let takes_remote = match changed {
+        Changed { local: true, .. } => {
+            base.names_alternate(local, remote) && remote.name > local.name
+        }
+        Changed { remote: true, .. } => true,
+        // 没有记录、看时间又都没改过：本机的名字早就同步过，多半是对方晚上传的改名。坚持本机的话，
+        // 两台设备会轮流上传；本机时间更晚则是刚从另一个同步目标收到的
+        _ => remote.modified_at >= local.modified_at,
+    };
+    if takes_remote {
+        &remote.name
+    } else {
+        &local.name
+    }
+}
+
+fn merge_members(
+    local: &SyncPlaylist,
+    remote: &SyncPlaylist,
+    last_sync_time: i64,
+    base: &SyncBase,
+    deletions: &[SyncPlaylistSongDeletion],
+    clear_recorded: bool,
+) -> Vec<SyncSong> {
+    let is_favorites = local.id == "-1001" || remote.id == "-1001";
+    // 断开后重新连上同一个目标，本机的收藏歌单是空的：照第一次同步处理，不能当成刚清空
+    let restores_favorites = is_favorites && last_sync_time <= 0 && local.songs.is_empty();
+    let changed = base
+        .member_changes(local, remote)
+        .filter(|_| !restores_favorites);
+    let one_sided = changed.filter(|changed| changed.local != changed.remote && !clear_recorded);
+    if let Some(changed) = one_sided {
+        let merged = if !changed.local {
+            merge_member_edit(remote, local, deletions)
+        } else if base.members_alternate(local, remote) {
+            merge_songs_with_deterministic_payload(&local.songs, &remote.songs)
+        } else {
+            merge_member_edit(local, remote, deletions)
+        };
+        return apply_playlist_song_deletions(&local.id, &merged, deletions);
+    }
+    // 只有一边有、上次同步时却在的歌是被另一边删掉的。清空时留了删除记录就只认这次的删除记录：
+    // 清空的人可能还没收到其他歌。重排会改写加入时间，所以这里不比较时间
+    let deleted_songs: HashSet<String> = if restores_favorites {
+        HashSet::new()
+    } else if clear_recorded {
+        let recent = deletions
+            .iter()
+            .filter(|deletion| deletion.deleted_at > last_sync_time);
+        latest_song_deletions(&local.id, recent)
+            .into_keys()
+            .collect()
+    } else {
+        base.songs.get(&local.id).cloned().unwrap_or_default()
+    };
+    // 没有这份记录时，只有一边有的歌要靠上次同步过的歌曲判断是不是被删掉的；
+    // 从没和这个目标同步过，就分不清空歌单是不是刚被清空，只能看时间
+    let retain_without_record = !base.songs.is_empty()
+        || base.playlist_order.is_some()
+        || (!local.songs.is_empty() && !remote.songs.is_empty());
+    let edited = Changed::since(last_sync_time, local, remote);
+    merge_songs(
+        &local.songs,
+        &remote.songs,
+        local.modified_at,
+        remote.modified_at,
+        edited.local,
+        edited.remote,
+        last_sync_time,
+        is_favorites,
+        clear_recorded || changed.map_or(retain_without_record, |changed| changed.local),
+        &deleted_songs,
+        &local.id,
+        deletions,
+    )
 }
 
 pub(super) fn apply_playlist_song_deletions(
@@ -186,13 +281,13 @@ pub(super) fn apply_playlist_song_deletions(
 }
 
 /// 歌单里每个歌曲身份最后一次被删除的时间
-pub(super) fn latest_song_deletions(
+pub(super) fn latest_song_deletions<'a>(
     playlist_id: &str,
-    deletions: &[SyncPlaylistSongDeletion],
+    deletions: impl IntoIterator<Item = &'a SyncPlaylistSongDeletion>,
 ) -> HashMap<String, i64> {
     let mut latest = HashMap::new();
     for deletion in deletions
-        .iter()
+        .into_iter()
         .filter(|deletion| deletion.playlist_id == playlist_id)
     {
         let time = latest

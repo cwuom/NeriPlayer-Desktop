@@ -11,6 +11,7 @@ mod favorites;
 mod lyrics;
 mod moods;
 mod playlist_order;
+mod playlist_record;
 mod playlists;
 mod recent;
 mod songs;
@@ -31,6 +32,9 @@ pub(super) use lyrics::{
 use moods::merge_moods;
 pub(crate) use moods::{mood_lessons, normalize_moods};
 use playlist_order::*;
+use playlist_record::Changed;
+pub use playlist_record::PlaylistRecord;
+pub(super) use playlist_record::{confirm_published_names, record_playlists};
 use playlists::*;
 use recent::*;
 use songs::*;
@@ -50,6 +54,8 @@ pub struct SyncBase {
     pub songs: HashMap<String, HashSet<String>>,
     /// 歌单的先后；这个目标还没记录过时为 None
     pub playlist_order: Option<Vec<String>>,
+    /// 每个歌单的名字和歌曲，用来认出哪边真的改过；没记录过的歌单不在里面
+    pub records: BTreeMap<String, PlaylistRecord>,
 }
 
 pub fn three_way_merge(
@@ -72,13 +78,7 @@ pub fn three_way_merge(
         &local.playlist_song_deletions,
         &remote.playlist_song_deletions,
     );
-    let playlists = merge_playlists(
-        &local.playlists,
-        &remote.playlists,
-        last_sync_time,
-        base,
-        &playlist_deletions,
-    );
+    let playlists = merge_playlists(&local, &remote, last_sync_time, base, &playlist_deletions);
     let playlist_deletions = prune_playlist_song_deletions(&playlist_deletions, &playlists);
     let favorites = merge_favorite_playlists(&local.favorite_playlists, &remote.favorite_playlists);
     let recent_deletions =
