@@ -1409,6 +1409,26 @@ pub fn load_base_snapshot(scope: &str) -> AppResult<merge::SyncBase> {
     crate::db::user_db()?.read(|connection| super::storage::load_base_snapshot(connection, scope))
 }
 
+pub(super) fn note_names_to_publish(
+    local: &SyncData,
+    published: &SyncData,
+    scope: &str,
+) -> AppResult<()> {
+    crate::db::user_db()?.write(|transaction| {
+        super::storage::note_names_to_publish(transaction, local, published, scope)
+    })
+}
+
+pub(super) fn confirm_published_names(
+    local: &SyncData,
+    published: &SyncData,
+    scope: &str,
+) -> AppResult<()> {
+    crate::db::user_db()?.write(|transaction| {
+        super::storage::confirm_published_names(transaction, local, published, scope)
+    })
+}
+
 /// 读取可选 JSON 文件：不存在表示首次运行，损坏则隔离现场并失败。
 /// 把解析错误当空数据会在下一轮同步中覆盖原文件并扩散错误状态（SY-4）。
 fn read_optional_json<T>(path: &std::path::Path, label: &str) -> AppResult<Option<T>>
@@ -1498,6 +1518,58 @@ mod tests {
         assert_eq!(
             replaced[0].cover_url.as_deref(),
             Some("https://p1.music.126.net/new.jpg")
+        );
+    }
+
+    /// 记录取自合并结果，下次却拿本机歌单库读出来的去比：没有人动过时两者必须一样，
+    /// 否则每个歌单都会被当成本机改过
+    #[test]
+    fn an_untouched_playlist_still_matches_its_record_after_the_local_library() {
+        let song = |id: &str, album: &str, channel: Option<&str>, uri: &str, added_at| SyncSong {
+            id: id.into(),
+            name: "Song".into(),
+            album: album.into(),
+            media_uri: uri.into(),
+            channel_id: channel.map(String::from),
+            added_at,
+            ..Default::default()
+        };
+        let songs = vec![
+            song("5", "Album", None, "", 60),
+            song("4", "Bilibili|7|BV1xx", None, "", 50),
+            song("3", "Bilibili", Some("bilibili"), "", 40),
+            song("0", "Album", None, "ytmusic://video/abc?playlistId=p", 30),
+            SyncSong {
+                audio_id: Some("mid".into()),
+                ..song("2", "Album", Some("qq"), "", 20)
+            },
+            song("1", "netease", Some("netease"), "", 0),
+        ];
+        let playlist = SyncPlaylist {
+            id: "7".into(),
+            name: " 歌单 ".into(),
+            songs,
+            created_at: 7,
+            modified_at: 60,
+            is_deleted: false,
+            song_order_version: DISPLAY_ORDER_SONG_ORDER_VERSION,
+        };
+        let data = SyncData {
+            playlists: vec![playlist],
+            ..Default::default()
+        };
+        let merged = merge::three_way_merge(&data, &data, 0, &Default::default());
+
+        let database = crate::db::UserDatabase::open_in_memory().unwrap();
+        let store = merged_playlist_store(&merged, PlaylistStore::default(), &HashMap::new());
+        database
+            .write(|transaction| store.save_into(transaction))
+            .unwrap();
+        let stored = database.read(PlaylistStore::load_from).unwrap();
+
+        assert_eq!(
+            merge::record_playlists(&local_sync_playlists(&stored), Default::default()),
+            merge::record_playlists(&merged.playlists, Default::default())
         );
     }
 

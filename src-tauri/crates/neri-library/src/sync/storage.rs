@@ -1,12 +1,12 @@
 // 同步本地状态：归档扩展与统计来源、云端最近播放快照、三方合并基线、WebDAV
 // 租约能力，统一落在用户数据库（取代 sync-android-metadata.json 等侧车文件）
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
-use super::merge::SyncBase;
+use super::merge::{self, PlaylistRecord, SyncBase};
 use super::models::{
     SyncData, SyncPlaybackStatBucket, SyncRecentPlay, SyncRecentPlayDeletion, SyncTrackStat,
 };
@@ -29,6 +29,11 @@ const RECENT_PLAY_HISTORY_KEY: &str = "sync.recent_play_history";
 const WEBDAV_LEASE_TARGETS_KEY: &str = "sync.webdav_finite_lease_targets";
 /// 每个同步目标各记一份歌单先后，键后面接目标编号
 const PLAYLIST_ORDER_PREFIX: &str = "sync.playlist_order.";
+/// 每个同步目标各记一份歌单的名字和歌曲指纹，键后面接目标编号
+const PLAYLIST_RECORDS_PREFIX: &str = "sync.playlist_records.";
+/// 放在同步基线里的标记（歌单编号留空）。旧版每次同步都会重写这个目标的全部行，标记没了就说明
+/// 旧版同步过，它不认识的名字和歌曲指纹已经过时。旧版只按歌单编号查这些行，不会用到它
+const PLAYLIST_RECORDS_MARKER: &str = "playlist_records";
 const LEGACY_METADATA_FILE: &str = "sync-android-metadata.json";
 const LEGACY_HISTORY_FILE: &str = "recent-play-history.json";
 const LEGACY_LEASES_FILE: &str = "sync-webdav-finite-leases.json";
@@ -155,11 +160,47 @@ fn playlist_order_key(scope: &str) -> String {
     format!("{PLAYLIST_ORDER_PREFIX}{scope}")
 }
 
-/// 这个同步目标上次同步后的样子，供三方合并判断哪边删了歌、歌单先后有没有被另一个目标改过
+fn playlist_records_key(scope: &str) -> String {
+    format!("{PLAYLIST_RECORDS_PREFIX}{scope}")
+}
+
+fn load_playlist_records(
+    connection: &Connection,
+    scope: &str,
+) -> AppResult<BTreeMap<String, PlaylistRecord>> {
+    let current: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sync_base_snapshot
+         WHERE scope = ?1 AND playlist_id = '' AND song_key = ?2)",
+        [scope, PLAYLIST_RECORDS_MARKER],
+        |row| row.get(0),
+    )?;
+    if !current {
+        return Ok(BTreeMap::new());
+    }
+    let records = db::meta::get_document(connection, &playlist_records_key(scope))?;
+    Ok(records.unwrap_or_default())
+}
+
+fn save_playlist_records(
+    connection: &Connection,
+    scope: &str,
+    records: &BTreeMap<String, PlaylistRecord>,
+) -> AppResult<()> {
+    db::meta::set_document(connection, &playlist_records_key(scope), records)?;
+    connection.execute(
+        "INSERT OR IGNORE INTO sync_base_snapshot (scope, playlist_id, song_key) VALUES (?1, '', ?2)",
+        [scope, PLAYLIST_RECORDS_MARKER],
+    )?;
+    Ok(())
+}
+
+/// 这个同步目标上次同步后的样子，供三方合并判断哪边改过歌单、删了歌，歌单先后有没有被另一个目标改过
 pub(crate) fn load_base_snapshot(connection: &Connection, scope: &str) -> AppResult<SyncBase> {
     let mut songs: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut statement = connection
-        .prepare("SELECT playlist_id, song_key FROM sync_base_snapshot WHERE scope = ?1")?;
+    let mut statement = connection.prepare(
+        "SELECT playlist_id, song_key FROM sync_base_snapshot
+         WHERE scope = ?1 AND playlist_id != ''",
+    )?;
     let mut rows = statement.query([scope])?;
     while let Some(row) = rows.next()? {
         songs.entry(row.get(0)?).or_default().insert(row.get(1)?);
@@ -167,6 +208,7 @@ pub(crate) fn load_base_snapshot(connection: &Connection, scope: &str) -> AppRes
     Ok(SyncBase {
         songs,
         playlist_order: db::meta::get_document(connection, &playlist_order_key(scope))?,
+        records: load_playlist_records(connection, scope)?,
     })
 }
 
@@ -197,7 +239,36 @@ pub(crate) fn save_base_snapshot(
         .map(|playlist| playlist.id.as_str())
         .collect();
     db::meta::set_document(connection, &playlist_order_key(scope), &order)?;
-    replace_base_snapshot(connection, scope, &snapshot)
+    let previous = load_playlist_records(connection, scope)?;
+    let records = merge::record_playlists(&data.playlists, previous);
+    replace_base_snapshot(connection, scope, &snapshot)?;
+    save_playlist_records(connection, scope, &records)
+}
+
+/// 上传前先记下要发布的歌单名：远端可能已经收到，本机却没等到结果
+pub(crate) fn note_names_to_publish(
+    connection: &Connection,
+    local: &SyncData,
+    published: &SyncData,
+    scope: &str,
+) -> AppResult<()> {
+    let mut records = load_playlist_records(connection, scope)?;
+    if merge::note_names_to_publish(&mut records, &local.playlists, &published.playlists) {
+        save_playlist_records(connection, scope, &records)?;
+    }
+    Ok(())
+}
+
+/// 上传成功后先记下两边已经一致的歌单名，后面的步骤可能失败
+pub(crate) fn confirm_published_names(
+    connection: &Connection,
+    local: &SyncData,
+    published: &SyncData,
+    scope: &str,
+) -> AppResult<()> {
+    let mut records = load_playlist_records(connection, scope)?;
+    merge::confirm_published_names(&mut records, &local.playlists, &published.playlists);
+    save_playlist_records(connection, scope, &records)
 }
 
 fn replace_base_snapshot(
@@ -341,12 +412,75 @@ mod tests {
                 assert!(
                     base.songs["1"].contains(&data.playlists[1].songs[0].identity().stable_key())
                 );
+                let records = merge::record_playlists(&data.playlists, Default::default());
+                assert_eq!(base.records, records);
                 let other = load_base_snapshot(connection, "webdav-b")?;
-                assert!(other.songs.is_empty());
+                assert!(other.songs.is_empty() && other.records.is_empty());
                 assert_eq!(other.playlist_order.as_deref(), Some(&[][..]));
                 assert!(load_base_snapshot(connection, "webdav-c")?
                     .playlist_order
                     .is_none());
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn named(name: &str) -> SyncData {
+        SyncData {
+            playlists: vec![SyncPlaylist {
+                id: "7".into(),
+                name: name.into(),
+                songs: Vec::new(),
+                created_at: 7,
+                modified_at: 7,
+                is_deleted: false,
+                song_order_version: 1,
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// 装回旧版同步过，再升级上来
+    #[test]
+    fn records_are_dropped_once_an_older_version_has_synced_the_same_target() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        database
+            .write(|transaction| {
+                for scope in ["github-a", "webdav-b"] {
+                    save_base_snapshot(transaction, &named("old"), scope)?;
+                }
+                let rows = HashMap::from([("7".to_string(), vec!["song".to_string()])]);
+                replace_base_snapshot(transaction, "github-a", &rows)?;
+                let base = load_base_snapshot(transaction, "github-a")?;
+                assert!(base.records.is_empty());
+                assert_eq!(base.songs.len(), 1);
+                assert_eq!(load_playlist_records(transaction, "webdav-b")?.len(), 1);
+
+                save_base_snapshot(transaction, &named("new"), "github-a")?;
+                let records = load_playlist_records(transaction, "github-a")?;
+                let expected = merge::record_playlists(&named("new").playlists, Default::default());
+                assert_eq!(records, expected);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_name_published_without_the_local_write_back_is_confirmed_for_its_target() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        database
+            .write(|transaction| {
+                save_base_snapshot(transaction, &named("old"), "github-a")?;
+                let old = load_playlist_records(transaction, "github-a")?;
+                confirm_published_names(transaction, &named("new"), &named("new"), "github-a")?;
+                let confirmed = load_playlist_records(transaction, "github-a")?;
+                let expected = merge::record_playlists(&named("new").playlists, old);
+                assert_eq!(confirmed, expected);
+
+                // 名字来自远端时本机还没写回，不能当成已经同步
+                confirm_published_names(transaction, &named("new"), &named("theirs"), "github-a")?;
+                assert_eq!(load_playlist_records(transaction, "github-a")?, confirmed);
+                assert!(load_playlist_records(transaction, "webdav-b")?.is_empty());
                 Ok(())
             })
             .unwrap();
