@@ -267,7 +267,7 @@ mod tests {
             favorite_playlists: vec![active],
             ..Default::default()
         };
-        let next = merge::three_way_merge(&local, &remote, 0, &HashMap::new());
+        let next = merge::three_way_merge(&local, &remote, 0, &merge::SyncBase::default());
         assert!(next.favorite_playlists[0].is_deleted);
         database
             .write(|transaction| save_into(transaction, &next.favorite_playlists))

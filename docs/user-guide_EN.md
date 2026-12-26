@@ -428,7 +428,8 @@ Current sync targets:
   The filename remains `neriplayer-sync-v3.manifest`; it does not indicate the protocol version.
   Each lyric text is stored once per archive, and later syncs upload only changed records and new lyrics.
 - **Merge policy**: three-way merging, causal membership records, and deletion markers handle conflicts
-  rather than replacing the whole library with the last write.
+  rather than replacing the whole library with the last write. When playlists were dragged on several devices,
+  the last drag normally decides their order.
 - **Conditional publication**: reads use a fixed commit, and publication checks the branch head.
   Branch conflicts are reported or trigger a new merge rather than force-overwriting another device's commit.
   The GitHub service must support the relevant GraphQL publication endpoints.

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::archive::{
     self,
@@ -6,9 +6,10 @@ use super::archive::{
     LoadedArchive, PreparedArchive, RemoteArchive,
 };
 use super::github_api::{GitHubApiClient, GitHubArchiveProof, GitHubHead};
+use super::merge::{self, SyncBase};
 use super::models::{GitHubSyncConfig, SyncData, WebDavSyncConfig};
 use super::webdav_archive::{self, Lease, RemoteFile, WebDavArchiveClient};
-use super::{manager, merge, serializer};
+use super::{manager, serializer};
 use neri_common::error::{AppError, AppResult};
 
 const RETRIES: usize = 3;
@@ -306,7 +307,7 @@ async fn plan(
     local: &SyncData,
     snapshot: Option<&Snapshot>,
     last_sync_time: i64,
-    base: &HashMap<String, HashSet<String>>,
+    base: &SyncBase,
 ) -> AppResult<Plan> {
     if let Some(snapshot) = snapshot {
         snapshot.require_approval()?;
@@ -1137,7 +1138,7 @@ mod tests {
             (challenge.source_protocol, challenge.target_protocol),
             (4, 5)
         );
-        let error = match plan(&local, Some(&remote), 0, &HashMap::new()).await {
+        let error = match plan(&local, Some(&remote), 0, &SyncBase::default()).await {
             Ok(_) => panic!("an unconfirmed upgrade must stop the sync"),
             Err(error) => error.to_string(),
         };
@@ -1149,11 +1150,11 @@ mod tests {
         approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         // 确认之后旧版设备又写了一次，说明并非每台设备都已更新，要重新确认
         let rewritten = remote_of(&local).await;
-        assert!(plan(&local, Some(&rewritten), 0, &HashMap::new())
+        assert!(plan(&local, Some(&rewritten), 0, &SyncBase::default())
             .await
             .is_err());
         assert!(
-            plan(&local, Some(&remote), 0, &HashMap::new())
+            plan(&local, Some(&remote), 0, &SyncBase::default())
                 .await
                 .is_err(),
             "the confirmation is gone once an older device has written again"
@@ -1161,13 +1162,13 @@ mod tests {
         approval::approve_verified(&challenge, Some(&challenge)).unwrap();
 
         // 内容没有变化也要改写，之后远端已经是 V5，不再询问也不再上传
-        let planned = plan(&remote.data, Some(&remote), 0, &HashMap::new())
+        let planned = plan(&remote.data, Some(&remote), 0, &SyncBase::default())
             .await
             .unwrap();
         let upgraded = snapshot_of(planned.upload.unwrap()).await;
         assert_eq!(upgraded.protocol, 5);
         assert!(upgraded.challenge.is_none());
-        let idle = plan(&planned.merged, Some(&upgraded), 0, &HashMap::new())
+        let idle = plan(&planned.merged, Some(&upgraded), 0, &SyncBase::default())
             .await
             .unwrap();
         assert!(idle.upload.is_none());
@@ -1189,7 +1190,7 @@ mod tests {
     /// 反复同步到不再需要上传；旧元数据的规整要占用头几轮
     async fn settle(mut local: SyncData, mut remote: Snapshot) -> (SyncData, Snapshot) {
         for _ in 0..5 {
-            let planned = plan(&local, Some(&remote), 0, &HashMap::new())
+            let planned = plan(&local, Some(&remote), 0, &SyncBase::default())
                 .await
                 .unwrap();
             local = planned.merged;
@@ -1225,7 +1226,7 @@ mod tests {
         let challenge = remote.challenge.clone().unwrap();
         approval::approve_verified(&challenge, Some(&challenge)).unwrap();
         let local = holding(candidate("2", "只有本机有的旧歌词"));
-        let planned = plan(&local, Some(&remote), 0, &HashMap::new())
+        let planned = plan(&local, Some(&remote), 0, &SyncBase::default())
             .await
             .unwrap();
         let published = snapshot_of(planned.upload.unwrap()).await;
@@ -1265,7 +1266,7 @@ mod tests {
             .unwrap()
             .push(serde_json::json!(kept));
         let candidates = |data: &SyncData| data.extensions[CANDIDATES].as_array().unwrap().len();
-        let idle = plan(&local, Some(&remote), 0, &HashMap::new())
+        let idle = plan(&local, Some(&remote), 0, &SyncBase::default())
             .await
             .unwrap();
         assert!(idle.upload.is_none());
@@ -1273,7 +1274,7 @@ mod tests {
 
         local.playlists[0].name = "改名后的歌单".into();
         local.playlists[0].modified_at += 1;
-        let changed = plan(&local, Some(&remote), 0, &HashMap::new())
+        let changed = plan(&local, Some(&remote), 0, &SyncBase::default())
             .await
             .unwrap();
         assert_eq!(candidates(&changed.merged), 3);

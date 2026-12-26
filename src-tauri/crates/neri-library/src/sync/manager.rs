@@ -1404,8 +1404,8 @@ fn local_playlist_song_deletions(store: &PlaylistStore) -> Vec<SyncPlaylistSongD
         .collect()
 }
 
-/// 加载上次同步后每个歌单的歌曲 stable_key 集合（三方歌曲合并的删除检测基线）
-pub fn load_base_snapshot(scope: &str) -> AppResult<HashMap<String, HashSet<String>>> {
+/// 加载这个同步目标上次同步后的歌单先后和每个歌单里的歌（三方合并的基线）
+pub fn load_base_snapshot(scope: &str) -> AppResult<merge::SyncBase> {
     crate::db::user_db()?.read(|connection| super::storage::load_base_snapshot(connection, scope))
 }
 

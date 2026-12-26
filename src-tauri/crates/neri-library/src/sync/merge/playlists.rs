@@ -1,4 +1,4 @@
-//! 歌单合并：删除墓碑、单歌单三方合并与排序，以及歌单内歌曲删除记录
+//! 歌单合并：删除墓碑与单歌单三方合并，以及歌单内歌曲删除记录
 
 use super::*;
 
@@ -6,7 +6,7 @@ pub(super) fn merge_playlists(
     local: &[SyncPlaylist],
     remote: &[SyncPlaylist],
     last_sync_time: i64,
-    base_snapshot: &HashMap<String, HashSet<String>>,
+    base: &SyncBase,
     deletions: &[SyncPlaylistSongDeletion],
 ) -> Vec<SyncPlaylist> {
     let local_map: HashMap<&str, &SyncPlaylist> = local
@@ -42,7 +42,7 @@ pub(super) fn merge_playlists(
                         local_playlist,
                         remote_playlist,
                         last_sync_time,
-                        base_snapshot.get(id).cloned().unwrap_or_default(),
+                        base.songs.get(id).cloned().unwrap_or_default(),
                         deletions,
                     )
                 }
@@ -52,7 +52,7 @@ pub(super) fn merge_playlists(
         merged.insert(id.to_string(), result);
     }
 
-    order_merged_playlists(&merged, local, remote, last_sync_time)
+    order_merged_playlists(&merged, local, remote, base.playlist_order.as_deref())
         .into_iter()
         .map(|playlist| playlist.normalized_for_display_order())
         .collect()
@@ -144,47 +144,6 @@ fn merge_single_playlist(
         is_deleted: false,
         song_order_version: DISPLAY_ORDER_SONG_ORDER_VERSION,
     }
-}
-
-fn order_merged_playlists(
-    merged: &BTreeMap<String, SyncPlaylist>,
-    local: &[SyncPlaylist],
-    remote: &[SyncPlaylist],
-    last_sync_time: i64,
-) -> Vec<SyncPlaylist> {
-    let local_changed = local
-        .iter()
-        .any(|playlist| playlist.modified_at > last_sync_time);
-    let remote_changed = remote
-        .iter()
-        .any(|playlist| playlist.modified_at > last_sync_time);
-    let (primary, secondary) = if remote_changed && !local_changed {
-        (remote, local)
-    } else {
-        (local, remote)
-    };
-    let mut ordered_ids = Vec::new();
-    let mut seen = HashSet::new();
-    // 与 Android orderMergedPlaylists 的 filterNot(isDeleted) 对齐：
-    // 已删歌单不参与来源顺序，统一由下方兜底循环按 key 序补在末尾，
-    // 否则双端排序结果不同会被误判为数据变更而回声上传
-    for playlist in primary.iter().chain(secondary.iter()) {
-        if playlist.is_deleted {
-            continue;
-        }
-        if merged.contains_key(&playlist.id) && seen.insert(playlist.id.clone()) {
-            ordered_ids.push(playlist.id.clone());
-        }
-    }
-    for id in merged.keys() {
-        if seen.insert(id.clone()) {
-            ordered_ids.push(id.clone());
-        }
-    }
-    ordered_ids
-        .into_iter()
-        .filter_map(|id| merged.get(&id).cloned())
-        .collect()
 }
 
 pub(super) fn apply_playlist_song_deletions(

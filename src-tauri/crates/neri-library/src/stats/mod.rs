@@ -428,7 +428,8 @@ impl StatsStore {
             playback_stats_cleared_at: cleared_at,
             ..Default::default()
         };
-        let merged = crate::sync::merge::three_way_merge(&current, &incoming, 0, &HashMap::new());
+        let merged =
+            crate::sync::merge::three_way_merge(&current, &incoming, 0, &Default::default());
         self.cleared_at = merged.playback_stats_cleared_at;
         self.stats = merged.playback_stats;
         // 情绪以 track_insight 表为准，同步时再带上，统计里不留第二份
@@ -1252,7 +1253,7 @@ mod tests {
                 ..Default::default()
             },
             0,
-            &HashMap::new(),
+            &Default::default(),
         );
         store.apply_merged(
             &merged.playback_stats,

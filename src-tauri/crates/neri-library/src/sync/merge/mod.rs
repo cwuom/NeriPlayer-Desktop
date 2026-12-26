@@ -10,6 +10,7 @@ mod extensions;
 mod favorites;
 mod lyrics;
 mod moods;
+mod playlist_order;
 mod playlists;
 mod recent;
 mod songs;
@@ -29,6 +30,7 @@ pub(super) use lyrics::{
 };
 use moods::merge_moods;
 pub(crate) use moods::{mood_lessons, normalize_moods};
+use playlist_order::*;
 use playlists::*;
 use recent::*;
 use songs::*;
@@ -41,11 +43,20 @@ const MAX_SYNC_LOG: usize = 100;
 #[cfg(test)]
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
+/// 一个同步目标上次成功同步后留下的样子
+#[derive(Debug, Clone, Default)]
+pub struct SyncBase {
+    /// 每个歌单里歌曲的 stable_key，用来认出哪边删了歌
+    pub songs: HashMap<String, HashSet<String>>,
+    /// 歌单的先后；这个目标还没记录过时为 None
+    pub playlist_order: Option<Vec<String>>,
+}
+
 pub fn three_way_merge(
     local: &SyncData,
     remote: &SyncData,
     last_sync_time: i64,
-    base_snapshot: &HashMap<String, HashSet<String>>,
+    base: &SyncBase,
 ) -> SyncData {
     let mut local = local.normalized_for_sync();
     let mut remote = remote.normalized_for_sync();
@@ -65,7 +76,7 @@ pub fn three_way_merge(
         &local.playlists,
         &remote.playlists,
         last_sync_time,
-        base_snapshot,
+        base,
         &playlist_deletions,
     );
     let playlist_deletions = prune_playlist_song_deletions(&playlist_deletions, &playlists);
