@@ -72,6 +72,9 @@
 - **pnpm**：9.15.9，由 `packageManager` 固定。
 - **Rust**：1.95.0，由 `rust-toolchain.toml` 固定，使用 `minimal` profile。
 - **前端**：Vue 3、Vite 6、TypeScript 5，通过项目依赖安装。
+- **依赖更新**：由 Renovate 提出，规则在 `.github/renovate.json5`，三个仓库通用的部分和用法见
+  [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core/blob/main/renovate/README_ZH.md)。
+  新增的依赖如果必须和 Tauri 或 CPAL 用同一版本，在规则里写明。
 - **原生构建**：Tauri 2、C++17 编译器与各平台开发库。
   无需全局安装 Tauri CLI，也不要求为编译安装系统 FFmpeg 开发包。
 
