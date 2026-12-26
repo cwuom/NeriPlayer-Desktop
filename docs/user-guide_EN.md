@@ -77,6 +77,17 @@ For deb and rpm, download the new package; for Flatpak, run `flatpak update`.
 If an update is cut short by a power loss or a killed process, the next start first restores a working version.
 Keep a backup of important playlists and settings before updating.
 
+Some networks cannot reach GitHub. When that happens while checking for or downloading an update, the app asks whether
+to turn on the GitHub proxy. You can also turn it on yourself in Settings → About. It is off by default, and no proxy is contacted while it is off.
+
+- The proxies are run by third parties, not by NeriPlayer. They can see your IP address and the files you download.
+  The app uses `gh-proxy.com`, then `gh-proxy.org`, or your own https address instead.
+- Proxies are only used for app updates, and every check tries GitHub first. Sign-in, music, and sync never go through them.
+- Updates from a proxy have to pass the same signature and file checks, so anything that was changed is not installed.
+  A proxy could still hand out old update information, which would delay when you see a new version.
+- Turning the proxy off or changing its address during an update stops any check or download that uses it.
+  Files that already finished are kept and are not downloaded again.
+
 ### Trying new features early
 
 Open the [Artifacts workflow](https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/artifacts.yml),

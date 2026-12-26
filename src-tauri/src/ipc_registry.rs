@@ -435,6 +435,7 @@ fn commands() -> Handler {
         neural_cmd::stop_lyric_alignment,
         neural_cmd::restore_lyric_times,
         neural_cmd::forget_lyric_alignment,
+        update_cmd::update_set_proxies,
         update_cmd::update_check,
         update_cmd::update_download,
         update_cmd::update_cancel,

@@ -104,7 +104,7 @@ The name and icon are inspired by Kazamata Neri (风又音理), a character from
 - **Windows**: choose More info → Run anyway
 - **macOS**: drag the app into Applications, open it once, then choose Open Anyway in System Settings → Privacy & Security
 
-You do not need to come back here for updates: check for them in Settings → About (deb and rpm installs excepted). Detailed requirements and help for each platform are in the [user guide](./docs/user-guide_EN.md#installation-and-updates).
+You do not need to come back here for updates: check for them in Settings → About (deb and rpm installs excepted). If your network cannot reach GitHub, you can turn on a third-party GitHub proxy there; it is off by default. Detailed requirements and help for each platform are in the [user guide](./docs/user-guide_EN.md#installation-and-updates).
 
 > [!CAUTION]
 > **Photosensitive epilepsy notice for Linux**: the dynamic background of the player **flickers** on Linux when the background or page changes, and no setting can remove this, so it is off by default. If you or someone near you has photosensitive epilepsy or is sensitive to flashing, do **not** turn it on in Settings → Now Playing → Dynamic background; use the blurred cover background instead. The Windows and macOS builds are not affected.

@@ -7,8 +7,10 @@ use neri_update::client::HttpFetcher;
 use neri_update::layout::{self, Environment, InstallLayout, UnsupportedReason};
 use neri_update::manifest::{PlatformRelease, ReleaseManifest};
 use neri_update::plan::{build_plan, FsLocalState, PlanSummary, UpdatePlan};
+use neri_update::route::{GitHubProxy, RouteAccess, RouteRun};
 use neri_update::stage::{stage, Progress};
 use neri_update::{apply, UpdateError};
+use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
@@ -41,7 +43,10 @@ struct Session {
 #[derive(Default)]
 pub struct UpdaterState {
     session: tokio::sync::Mutex<Option<Session>>,
-    cancel: Arc<AtomicBool>,
+    /// 允许用哪些 GitHub 代理；默认一个都不许
+    routes: Arc<RouteAccess>,
+    /// 停下最近一次下载
+    cancel: Mutex<Arc<AtomicBool>>,
     busy: AtomicBool,
 }
 
@@ -94,13 +99,13 @@ impl UpdateCommandError {
 
 type CommandResult<T> = Result<T, UpdateCommandError>;
 
-fn fetcher(cancel: Arc<AtomicBool>) -> CommandResult<HttpFetcher> {
+fn fetcher(run: RouteRun) -> CommandResult<HttpFetcher> {
     let user_agent = format!("NeriPlayer-Desktop/{}", env!("CARGO_PKG_VERSION"));
     // 更新一向跟随系统代理；设了自定义代理时改走它并套用 DoH，对齐 Android 更新也用共享客户端
     let builder = neri_platform::api::network::configure(reqwest::Client::builder(), false);
     Ok(HttpFetcher::new(
         HttpFetcher::default_client(builder, &user_agent)?,
-        cancel,
+        run,
     ))
 }
 
@@ -109,6 +114,24 @@ fn current_layout() -> Result<InstallLayout, UnsupportedReason> {
     // Windows 上 current_exe 可能带 \\?\ 前缀，规范化后与安装目录一致
     let exe = exe.canonicalize().unwrap_or(exe);
     layout::detect(&exe, &Environment::current())
+}
+
+/// 换成界面给出的 GitHub 代理名单，空名单表示关闭。正在经旧代理进行的检查和下载会马上停下
+#[tauri::command]
+pub fn update_set_proxies(
+    state: State<'_, UpdaterState>,
+    proxies: Vec<String>,
+) -> CommandResult<()> {
+    let parsed: Option<Vec<_>> = proxies
+        .iter()
+        .map(|value| GitHubProxy::parse(value))
+        .collect();
+    let valid = parsed.is_some();
+    // 有一个不合规就全部不用，绝不去连用户没选的地址
+    state.routes.allow(parsed.unwrap_or_default());
+    valid
+        .then_some(())
+        .ok_or_else(|| UpdateCommandError::new("unknown", "invalid GitHub proxy address"))
 }
 
 #[tauri::command]
@@ -125,12 +148,10 @@ pub async fn update_check(state: State<'_, UpdaterState>) -> CommandResult<Updat
     let Some(public_key) = public_key() else {
         return Ok(result);
     };
-    let manifest = neri_update::fetch_manifest(
-        &fetcher(Arc::new(AtomicBool::new(false)))?,
-        MANIFEST_URL,
-        public_key,
-    )
-    .await?;
+    let manifest = fetcher(state.routes.start())?
+        .fetch_manifest(MANIFEST_URL, public_key)
+        .await
+        .inspect_err(|error| log::warn!(target: "update", "check failed: {error}"))?;
     if manifest.build_epoch <= current_build_epoch() {
         result.status = CheckStatus::UpToDate;
         *state.session.lock().await = None;
@@ -219,16 +240,22 @@ pub async fn update_download(
             session.plan.clone(),
         )
     };
-    state.cancel.store(false, Ordering::Release);
+    let run = state.routes.start();
+    let cancel = run.cancel_flag();
+    *state.cancel.lock() = cancel.clone();
     let staging = layout.staging_dir();
     apply::prepare_staging(&staging, &version)?;
 
-    let fetcher = fetcher(state.cancel.clone())?;
-    let mut last_emit: Option<Instant> = None;
+    let fetcher = fetcher(run)?;
+    let mut last_emit: Option<(Instant, u64)> = None;
     let mut on_progress = |progress: Progress| {
         let finished = progress.downloaded >= progress.total;
-        if finished || last_emit.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) {
-            last_emit = Some(Instant::now());
+        // 内容不对要重取时进度会退回去，不马上告诉界面就会停在 100%
+        let due = last_emit.is_none_or(|(at, shown)| {
+            progress.downloaded < shown || at.elapsed() >= PROGRESS_INTERVAL
+        });
+        if finished || due {
+            last_emit = Some((Instant::now(), progress.downloaded));
             let _ = app.emit(PROGRESS_EVENT, progress);
         }
     };
@@ -243,7 +270,7 @@ pub async fn update_download(
         &plan,
         &staging,
         &fetcher,
-        &state.cancel,
+        &cancel,
         &mut on_progress,
     )
     .await
@@ -260,7 +287,7 @@ pub async fn update_download(
 
 #[tauri::command]
 pub fn update_cancel(state: State<'_, UpdaterState>) {
-    state.cancel.store(true, Ordering::Release);
+    state.cancel.lock().store(true, Ordering::Release);
 }
 
 #[tauri::command]

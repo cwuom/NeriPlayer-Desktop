@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::error::is_disk_full;
+
 /// 可原地更新的安装形态
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallLayout {
@@ -167,7 +169,8 @@ fn writable(dir: &Path) -> bool {
                 return true;
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return false,
+            // 磁盘满了不等于没有权限：下载时会说明是空间不够，不必让人改去手动安装
+            Err(error) => return is_disk_full(&error),
         }
     }
     false

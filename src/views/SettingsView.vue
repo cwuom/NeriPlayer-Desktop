@@ -40,6 +40,7 @@ import HomeLayoutSetting from '@/components/settings/appearance/HomeLayoutSettin
 import ThemeAppearanceSettings from '@/components/settings/appearance/ThemeAppearanceSettings.vue'
 import PlayHistorySyncSettings from '@/components/settings/accounts/PlayHistorySyncSettings.vue'
 import ServerAccountSettings from '@/components/settings/accounts/ServerAccountSettings.vue'
+import GitHubProxySettings from '@/components/settings/update/GitHubProxySettings.vue'
 import ModAccountRows from '@/components/mods/login/ModAccountRows.vue'
 import ModHomeOwner from '@/components/mods/manage/ModHomeOwner.vue'
 import ModQualityRows from '@/components/mods/manage/ModQualityRows.vue'
@@ -1589,6 +1590,7 @@ for (const dialog of [
               </div>
               <label class="m3-switch"><input type="checkbox" :aria-label="t('settings.auto_check_updates')" :checked="updateStore.autoCheck" @change="updateStore.setAutoCheck(($event.target as HTMLInputElement).checked)" /><span class="track"><span class="thumb"><span v-if="updateStore.autoCheck" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
             </div>
+            <GitHubProxySettings />
 
             <div class="section-label">{{ t('settings.group_links') }}</div>
             <div class="setting-card" style="cursor: pointer" @click="openExternalUrl(PROJECT_REPOSITORY_URL)">

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { openExternalUrl } from '@/modules/links/openExternalUrl'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
+import GitHubProxyNotice from '@/components/settings/update/GitHubProxyNotice.vue'
 import { useUpdateStore } from '@/stores/update'
 import { isIncremental, progressPercent, RELEASES_URL, savedPercent } from '@/modules/update/updateModel'
 import { formatStorageSize } from '@/utils/storage'
@@ -16,7 +17,10 @@ const check = computed(() => update.check)
 const summary = computed(() => check.value?.summary ?? null)
 
 const title = computed(() => {
+  if (update.offerProxy) return t('update.proxy_title')
   switch (update.phase) {
+    case 'checking': return t('update.title_checking')
+    case 'upToDate': return t('update.title_up_to_date')
     case 'downloading': return t('update.title_downloading')
     case 'ready': return t('update.title_ready')
     case 'installing': return t('update.title_installing')
@@ -26,12 +30,24 @@ const title = computed(() => {
 })
 
 const icon = computed(() => {
+  if (update.offerProxy) return 'alt_route'
   switch (update.phase) {
+    case 'upToDate':
     case 'ready': return 'task_alt'
     case 'error': return 'error'
     case 'downloading':
     case 'installing': return 'downloading'
     default: return 'system_update'
+  }
+})
+
+/** 重试之后没有新版本可更新时窗口里的话；有新版本时为空 */
+const statusText = computed(() => {
+  switch (update.phase) {
+    case 'checking': return t('update.status_checking')
+    case 'upToDate': return t('update.status_up_to_date', { version: check.value?.currentVersion ?? '' })
+    case 'disabled': return t('update.status_disabled')
+    default: return ''
   }
 })
 
@@ -91,7 +107,7 @@ function openDownloadPage() {
     :open="update.dialogOpen"
     :title="title"
     :icon="icon"
-    :confirm-danger="update.phase === 'error'"
+    :confirm-danger="update.phase === 'error' && !update.offerProxy"
     @update:open="close"
   >
     <div class="update-body">
@@ -125,7 +141,11 @@ function openDownloadPage() {
 
       <p v-else-if="update.phase === 'ready'" class="lead">{{ t('update.ready_hint') }}</p>
       <p v-else-if="update.phase === 'installing'" class="lead">{{ t('update.installing_hint') }}</p>
-      <p v-else-if="update.phase === 'error'" class="lead error" role="alert">{{ errorText }}</p>
+      <p v-else-if="statusText" class="lead" aria-live="polite">{{ statusText }}</p>
+      <template v-else-if="update.phase === 'error'">
+        <p class="lead error" role="alert">{{ errorText }}</p>
+        <GitHubProxyNotice v-if="update.offerProxy" />
+      </template>
       <template v-else>
         <p v-if="manualReason" class="lead">{{ manualReason }}</p>
         <p v-else-if="sizeText" class="lead">{{ sizeText }}</p>
@@ -147,8 +167,10 @@ function openDownloadPage() {
       <template v-else-if="update.phase === 'error'">
         <button type="button" class="m3-btn tonal" @click="close">{{ t('update.close') }}</button>
         <button v-if="offerManualDownload" type="button" class="m3-btn tonal" @click="openDownloadPage">{{ t('update.open_download_page') }}</button>
-        <button type="button" class="m3-btn filled" @click="update.retry()">{{ t('update.retry') }}</button>
+        <button type="button" class="m3-btn" :class="update.offerProxy ? 'tonal' : 'filled'" @click="update.retry()">{{ t('update.retry') }}</button>
+        <button v-if="update.offerProxy" type="button" class="m3-btn filled" @click="update.enableProxyAndRetry()">{{ t('update.proxy_enable_retry') }}</button>
       </template>
+      <button v-else-if="statusText" type="button" class="m3-btn filled" @click="close">{{ t('update.close') }}</button>
       <template v-else>
         <button type="button" class="m3-btn text skip" @click="update.skipCurrentVersion()">{{ t('update.skip_version') }}</button>
         <button type="button" class="m3-btn tonal" @click="close">{{ t('update.later') }}</button>

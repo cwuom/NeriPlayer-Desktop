@@ -14,6 +14,8 @@ pub mod layout;
 pub mod manifest;
 pub mod pack;
 pub mod plan;
+#[cfg(feature = "client")]
+pub mod route;
 pub mod signing;
 pub mod stage;
 
@@ -26,18 +28,4 @@ pub const SIGNATURE_ASSET: &str = "neri-update.json.sig";
 /// 当前构建对应的清单平台键，例如 `windows-x86_64`、`macos-aarch64`、`linux-x86_64`
 pub fn platform_key() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
-}
-
-/// 取回并校验清单：签名不通过一律当作没有更新信息处理，不解析内容
-#[cfg(feature = "client")]
-pub async fn fetch_manifest(
-    fetcher: &client::HttpFetcher,
-    manifest_url: &str,
-    public_key: &str,
-) -> UpdateResult<manifest::ReleaseManifest> {
-    let bytes = fetcher.fetch_small(manifest_url).await?;
-    let signature = fetcher.fetch_small(&format!("{manifest_url}.sig")).await?;
-    let signature = String::from_utf8(signature).map_err(|_| UpdateError::BadSignature)?;
-    signing::verify(&bytes, &signature, public_key)?;
-    manifest::ReleaseManifest::parse(&bytes)
 }
