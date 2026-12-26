@@ -498,11 +498,13 @@ async fn webdav_with_epoch_guard(
                     .await?;
                 require_unchanged_legacy_file(&api, lease, &remote).await?;
                 manager::note_names_to_publish(local, &merged, &scope)?;
-                api.put_manifest(&prepared, observed, lease).await?;
+                let written = api.put_manifest(&prepared, observed, lease).await?;
                 let published = api.published_manifest(&prepared, lease).await;
+                let replaced =
+                    matches!(&published, Err(error) if webdav_archive::is_conflict(error));
                 // 除非刚写好就被别人覆盖，远端都已经改写，许可到此用完；
                 // 这次回读以及后面的核对、整理或解锁失败，也不能留着它再升级一次
-                if !matches!(&published, Err(error) if webdav_archive::is_conflict(error)) {
+                if published.is_ok() || (written && !replaced) {
                     approval::consume("webdav", &api.target())?;
                     manager::confirm_published(local, &merged, &scope)?;
                 }
@@ -749,6 +751,8 @@ mod tests {
         ReadBackFails,
         /// 清单写好了，回应却在路上变成了错误
         ResponseLost,
+        /// 服务器只是接受了清单，最后没有写成，第一次读回也失败
+        AcceptedButNotWritten,
     }
 
     /// 只有旧版单文件的 WebDAV 目录
@@ -783,7 +787,7 @@ mod tests {
         let (shutdown, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
-            let mut manifest_written = false;
+            let mut manifest_sent = false;
             let mut failed = false;
             loop {
                 let (mut socket, _) = tokio::select! {
@@ -831,6 +835,13 @@ mod tests {
                         Some(body) => ("200 OK", "ETag: W/\"fixture\"\r\n", body.clone()),
                         None => ("404 Not Found", "", Vec::new()),
                     },
+                    "PUT"
+                        if interference == Interference::AcceptedButNotWritten
+                            && !manifest_sent
+                            && path == archive::MANIFEST_FILE =>
+                    {
+                        ("202 Accepted", "", Vec::new())
+                    }
                     "PUT" => {
                         files.insert(path.to_string(), request[end..].to_vec());
                         ("201 Created", "", Vec::new())
@@ -839,13 +850,13 @@ mod tests {
                     "PROPFIND" => ("207 Multi-Status", "", COLLECTION.to_vec()),
                     _ => panic!("unexpected fixture method {method}"),
                 };
-                manifest_written |= method == "PUT" && path == archive::MANIFEST_FILE;
+                manifest_sent |= method == "PUT" && path == archive::MANIFEST_FILE;
                 let failing_method = match interference {
-                    Interference::ReadBackFails => "GET",
+                    Interference::ReadBackFails | Interference::AcceptedButNotWritten => "GET",
                     Interference::ResponseLost => "PUT",
                     _ => "",
                 };
-                let fails = manifest_written
+                let fails = manifest_sent
                     && !failed
                     && method == failing_method
                     && path == archive::MANIFEST_FILE;
@@ -1006,31 +1017,9 @@ mod tests {
     /// 名字已经写到远端、本机却收到错误，之后本机再改回旧名，或者别的设备再改名，都要以后改的为准
     #[tokio::test]
     async fn a_name_published_by_a_sync_that_reported_an_error_counts_as_synced() {
-        let named = |name: &str, modified_at| {
-            let mut data = library();
-            data.playlists[0].name = name.into();
-            data.playlists[0].modified_at = modified_at;
-            data
-        };
         for interference in [Interference::ReadBackFails, Interference::ResponseLost] {
-            let old = archive::prepare(&named("old", 50), None, None).unwrap();
-            let mut files: BTreeMap<_, _> = old.objects.into_iter().collect();
-            files.insert(archive::MANIFEST_FILE.into(), old.content);
-            let mut server = webdav_server(false, interference, files).await;
-            server.config.last_sync_time = 100;
-            let api = WebDavArchiveClient::new(&server.http, &server.config).unwrap();
-            let scope = format!("webdav-{}", api.scope());
-            crate::db::user_db()
-                .unwrap()
-                .write(|transaction| {
-                    crate::sync::storage::save_base_snapshot(transaction, &named("old", 50), &scope)
-                })
-                .unwrap();
-
+            let (server, scope) = server_after_a_failed_rename(interference).await;
             let renamed = named("new", 200);
-            let failed =
-                webdav_with_epoch_guard(&server.http, &server.config, &renamed, || Ok(())).await;
-            assert!(failed.is_err());
             if interference == Interference::ReadBackFails {
                 let base = manager::load_base_snapshot(&scope).unwrap();
                 let elsewhere = named("newest", 250);
@@ -1048,6 +1037,20 @@ mod tests {
             assert_eq!(completed.remote.unwrap().playlists[0].name, "new");
             server.finish().await;
         }
+    }
+
+    /// 服务器回了成功，清单却没有写成：远端还是旧名，不能拿它盖掉本机的新名字
+    #[tokio::test]
+    async fn a_name_that_was_only_accepted_by_the_server_is_uploaded_again() {
+        let (server, _) = server_after_a_failed_rename(Interference::AcceptedButNotWritten).await;
+        let renamed = named("new", 200);
+        let completed = webdav_with_epoch_guard(&server.http, &server.config, &renamed, || Ok(()))
+            .await
+            .unwrap();
+        assert!(completed.uploaded);
+        assert_eq!(completed.remote.unwrap().playlists[0].name, "old");
+        assert_eq!(completed.merged.playlists[0].name, "new");
+        server.finish().await;
     }
 
     #[tokio::test]
@@ -1255,6 +1258,36 @@ mod tests {
             .unwrap();
         assert!(idle.upload.is_none());
         approval::consume("github", &target).unwrap();
+    }
+
+    fn named(name: &str, modified_at: i64) -> SyncData {
+        let mut data = library();
+        data.playlists[0].name = name.into();
+        data.playlists[0].modified_at = modified_at;
+        data
+    }
+
+    /// 两边原来都叫 old，本机在 200 改成 new，上传时服务器出错
+    async fn server_after_a_failed_rename(interference: Interference) -> (LegacyServer, String) {
+        let old = named("old", 50);
+        let prepared = archive::prepare(&old, None, None).unwrap();
+        let mut files: BTreeMap<_, _> = prepared.objects.into_iter().collect();
+        files.insert(archive::MANIFEST_FILE.into(), prepared.content);
+        let mut server = webdav_server(false, interference, files).await;
+        server.config.last_sync_time = 100;
+        let api = WebDavArchiveClient::new(&server.http, &server.config).unwrap();
+        let scope = format!("webdav-{}", api.scope());
+        crate::db::user_db()
+            .unwrap()
+            .write(|transaction| {
+                crate::sync::storage::save_base_snapshot(transaction, &old, &scope)
+            })
+            .unwrap();
+        let renamed = named("new", 200);
+        let failed =
+            webdav_with_epoch_guard(&server.http, &server.config, &renamed, || Ok(())).await;
+        assert!(failed.is_err());
+        (server, scope)
     }
 
     fn library() -> SyncData {
