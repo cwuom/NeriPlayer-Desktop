@@ -1,11 +1,12 @@
 //! 归档的字段表和 prost 模型都是手写的，编号以 NeriPlayer-Core 的 `protocol/sync_data.proto` 为准
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use prost::Message;
 
 use super::wire::{self, Kind};
+use crate::sync::models::{sync_action_from_code, sync_action_to_code};
 use crate::sync::proto_models::*;
 
 struct Field {
@@ -47,9 +48,10 @@ fn compare(
     context: &str,
     message: &str,
     protocol: &BTreeMap<String, Vec<Field>>,
-    seen: &mut BTreeSet<String>,
+    seen: &mut BTreeMap<String, String>,
 ) {
-    if !seen.insert(message.into()) {
+    if let Some(known) = seen.insert(message.into(), context.into()) {
+        assert_eq!(known, context, "{message} is read with two tables");
         return;
     }
     let schema = wire::schema(context).unwrap();
@@ -92,13 +94,24 @@ fn compare(
 #[test]
 fn the_archive_table_has_the_shared_field_numbers() {
     let protocol = protocol();
-    let mut seen = BTreeSet::from(["SyncAction".to_owned()]);
+    let mut seen = BTreeMap::new();
     compare("data", "SyncData", &protocol, &mut seen);
-    assert_eq!(seen, protocol.keys().cloned().collect());
-    let actions = protocol["SyncAction"]
-        .iter()
-        .map(|field| field.name.as_str());
-    assert!(actions.eq(wire::ACTIONS.iter().copied()));
+    seen.insert("SyncAction".into(), String::new());
+    assert!(seen.keys().eq(protocol.keys()));
+}
+
+#[test]
+fn actions_have_the_shared_numbers() {
+    let actions = &protocol()["SyncAction"];
+    assert_eq!(wire::ACTIONS.len(), actions.len());
+    for (index, action) in actions.iter().enumerate() {
+        assert_eq!(
+            (index, wire::ACTIONS[index]),
+            (action.number, action.name.as_str())
+        );
+        assert_eq!(sync_action_to_code(&action.name), action.number as i32);
+        assert_eq!(sync_action_from_code(action.number as i32), action.name);
+    }
 }
 
 /// 只写出一个字段再解码，看模型里变了的是哪一个

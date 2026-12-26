@@ -40,7 +40,7 @@
     "test:collection-menus": "node scripts/test-collection-menus.mjs",
     "test:context-menu-utils": "node scripts/test-context-menu-utils.mjs",
     "dev": "vite",
-    "build": "vue-tsc --build && vite build",
+    "build": "node scripts/check-submodules.mjs && vue-tsc --build && vite build",
     "preview": "vite preview",
     "test:bilibili-cover-cache": "node scripts/test-bilibili-cover-cache.mjs",
     "test:lyrics-request": "node scripts/test-lyrics-request.mjs",

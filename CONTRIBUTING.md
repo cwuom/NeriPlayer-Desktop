@@ -146,7 +146,7 @@ rustup component add clippy rustfmt
    已有克隆缺少子模块时，运行 `git submodule update --init --recursive`。
    Vite 直接引用 `vendor/applemusic-like-lyrics` 的 core 源码，Rust 和前端都引用 `vendor/NeriPlayer-Core`，缺少它们会使构建失败。
    `vendor/NeriPlayer-Core` 里的内容要先在 [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core) 提 PR，合并后再把子模块移到它的 `main` 上的新提交。
-   路径由 `.cargo/config.toml` 的 `NERI_CORE_DIR` 统一给出，环境变量里设了同名的值时以环境变量为准，可以用来试还没合并的改动。
+   路径由 `.cargo/config.toml` 的 `NERI_CORE_DIR` 统一给出。要试还没合并的改动，直接在 `vendor/NeriPlayer-Core` 里检出那个分支，不要提交指向它的指针。
 
 2. 使用固定版本的 pnpm 安装依赖：
 

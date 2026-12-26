@@ -9,8 +9,8 @@ fn main() {
     require_static_crt_on_msvc();
     build_ffmpeg_shim();
     let core = shared_core();
-    build_native_dsp(&core);
-    generate_dsp_params(&core);
+    let params_check = generate_dsp_params(&core);
+    build_native_dsp(&core, &params_check);
 }
 
 /// cc 按 crt-static 决定用 /MT 还是 /MD。/MD 编出的 C++ 会让 exe 依赖系统里的 MSVCP140.dll，
@@ -58,13 +58,14 @@ fn build_ffmpeg_shim() {
 
 /// 音效引擎与手机端共用，源码在 NeriPlayer-Core；这里只有给 Rust 用的 C 接口。
 /// 电脑上不提供模组的效果链（neri_dsp_chain），不编进来
-fn build_native_dsp(core: &Path) {
+fn build_native_dsp(core: &Path, params_check: &Path) {
     println!("cargo:rerun-if-changed=native/dsp");
     let mut build = cc::Build::new();
     build
         .cpp(true)
         .include(core)
         .include(core.join("tests"))
+        .file(params_check)
         .file("native/dsp/neri_dsp_bridge.cpp")
         .file("native/dsp/tests/host_test_bridge.cpp");
     for source in [
@@ -86,13 +87,16 @@ fn build_native_dsp(core: &Path) {
 }
 
 /// 参数按下标平铺成一个数组传给 C++，下标只在头文件里写一次，这里转成 Rust 常量。
-/// 值只有加法、乘法和前面出现过的名字；枚举没写值时比上一项大一
-fn generate_dsp_params(core: &Path) {
+/// 值只有加法、乘法和前面出现过的名字；枚举没写值时比上一项大一。
+/// 返回一份 C++ 文件，里面让编译器逐个核对这里算出来的值
+fn generate_dsp_params(core: &Path) -> PathBuf {
     let header = std::fs::read_to_string(core.join("dsp/neri_dsp_params.h")).expect("params");
     let mut values = HashMap::<&str, usize>::new();
     let mut next = 0;
     let mut output = String::new();
-    for line in header.lines().map(str::trim) {
+    let mut check = String::from("#include \"dsp/neri_dsp_params.h\"\n");
+    for line in header.lines() {
+        let line = line.split("//").next().unwrap_or_default().trim();
         let line = line.strip_prefix("constexpr int ").unwrap_or(line);
         let line = line.trim_end_matches([',', ';']);
         let (name, value) = match line.split_once(" = ") {
@@ -117,6 +121,7 @@ fn generate_dsp_params(core: &Path) {
             constant_name(name)
         )
         .unwrap();
+        writeln!(check, "static_assert(neri::dsp::{name} == {number});").unwrap();
     }
     assert!(
         values.contains_key("kParamCount"),
@@ -124,6 +129,9 @@ fn generate_dsp_params(core: &Path) {
     );
     let target = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     std::fs::write(target.join("dsp_params.rs"), output).expect("write dsp_params.rs");
+    let check_file = target.join("dsp_params_check.cpp");
+    std::fs::write(&check_file, check).expect("write dsp_params_check.cpp");
+    check_file
 }
 
 /// `kGraphicEqGain0` 变成 `GRAPHIC_EQ_GAIN_0`
