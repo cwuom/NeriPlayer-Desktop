@@ -468,13 +468,13 @@ impl WebDavArchiveClient {
         Ok(())
     }
 
-    /// 写入清单，归档从这一刻起生效
+    /// 写入清单，归档从这一刻起生效。返回服务器是否已经写完：202 只表示接受了请求，之后仍可能没写成
     pub async fn put_manifest(
         &self,
         prepared: &PreparedArchive,
         observed: Option<&RemoteFile>,
         lease: Option<&Lease>,
-    ) -> AppResult<()> {
+    ) -> AppResult<bool> {
         let etag = observed.and_then(|file| file.etag.as_deref());
         let opaque = lease.is_none() && etag.is_some_and(opaque_etag);
         let condition = if let Some(etag) = etag.filter(|etag| strong_etag(etag) || opaque) {
@@ -515,7 +515,7 @@ impl WebDavArchiveClient {
         if !status.is_success() {
             return Err(self.write_failure(status, "manifest PUT", lease).await);
         }
-        Ok(())
+        Ok(status != StatusCode::ACCEPTED)
     }
 
     /// 读回刚写入的清单，确认没有被别的写入者覆盖

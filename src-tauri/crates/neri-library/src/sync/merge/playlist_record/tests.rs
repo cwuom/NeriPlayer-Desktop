@@ -521,6 +521,28 @@ fn a_confirmed_name_lets_the_next_rename_from_elsewhere_win() {
     assert_eq!(renamed.name(), "newest");
 }
 
+/// 上传没有成功，本机改回了旧名，别的设备又自己改成同一个名字：以后改的为准
+#[test]
+fn a_name_that_never_reached_the_remote_does_not_hide_the_same_rename_from_elsewhere() {
+    let (mut first, _, _) = synced_pair(vec![added("1", 10)]);
+    first.rename("new", 200);
+    let mut base = first.targets[0].0.clone();
+    let published = first.data.playlists.clone();
+    assert!(note_names_to_publish(
+        &mut base.records,
+        &published,
+        &published
+    ));
+
+    first.rename("old", 300);
+    let local = &first.data.playlists[0];
+    for (renamed_elsewhere, expected) in [(400, "new"), (250, "old")] {
+        let mut remote = published[0].clone();
+        remote.modified_at = renamed_elsewhere;
+        assert_eq!(merge_one(local, &remote, 100, &base).name, expected);
+    }
+}
+
 /// 首次上传时歌曲还没按加入时间排好，写回本机后才排好，不能因此当成本机改过先后
 #[test]
 fn a_record_does_not_depend_on_the_stored_position_of_songs() {

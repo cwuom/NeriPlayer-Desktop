@@ -34,9 +34,13 @@ impl PlaylistRecord {
         }
     }
 
-    /// 上次同步后的名字。上传没等到结果，远端却已经是那个名字，说明它收到了
-    fn synced_name(&self, remote: &str) -> &str {
-        let received = self.publishing.as_deref().filter(|name| *name == remote);
+    /// 上次同步后的名字。上传没等到结果，远端却已经是那个名字，本机之后又改过，说明远端收到过；
+    /// 远端改得更晚，就可能是别的设备自己改成了同一个名字
+    fn synced_name(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> &str {
+        let received = self
+            .publishing
+            .as_ref()
+            .filter(|name| **name == remote.name && local.modified_at > remote.modified_at);
         received.unwrap_or(&self.name)
     }
 
@@ -87,7 +91,7 @@ impl SyncBase {
         local: &SyncPlaylist,
         remote: &SyncPlaylist,
     ) -> Option<Changed> {
-        let synced = self.records.get(&local.id)?.synced_name(&remote.name);
+        let synced = self.records.get(&local.id)?.synced_name(local, remote);
         Some(Changed {
             local: local.name != synced,
             remote: remote.name != synced,
