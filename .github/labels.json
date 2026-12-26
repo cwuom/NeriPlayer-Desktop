@@ -31,6 +31,7 @@
   { "name": "platform: qq", "color": "1aad19", "description": "QQ Music integration" },
   { "name": "platform: bilibili", "color": "fbca04", "description": "Bilibili integration" },
   { "name": "platform: youtube", "color": "b60205", "description": "YouTube Music integration" },
+  { "name": "dependencies", "color": "0366d6", "description": "依赖更新，由 Renovate 或 Dependabot 提交" },
   { "name": "os: windows", "color": "0078d4", "description": "Windows specific" },
   { "name": "os: macos", "color": "999999", "description": "macOS specific" },
   { "name": "os: linux", "color": "f9a825", "description": "Linux specific" },

@@ -1,0 +1,102 @@
+// 时间、数量、审批和分组的通用规则在共用仓库，这里只写和桌面端有关的部分
+// https://github.com/cwuom/NeriPlayer-Core/tree/main/renovate
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["github>cwuom/NeriPlayer-Core//renovate/policy.json5"],
+  // 间接依赖平时不动，需要时在看板里勾选，整体刷新一次锁文件
+  lockFileMaintenance: {enabled: true, dependencyDashboardApproval: true},
+  packageRules: [
+    {
+      description: "只在开发和构建时用到的前端工具，补丁和次版本合成一个 PR",
+      matchManagers: ["npm"],
+      matchDepTypes: ["devDependencies"],
+      separateMinorPatch: false,
+    },
+    {
+      description: "只在开发和构建时用到的前端工具",
+      matchManagers: ["npm"],
+      matchDepTypes: ["devDependencies"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "frontend dev tools",
+    },
+    {
+      description: "Vue 和 Tokio 的次版本影响整个应用，单独审批",
+      matchPackageNames: ["tokio", "vue"],
+      matchUpdateTypes: ["minor"],
+      groupName: null,
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "Tauri 的 crate 和 npm 包要求次版本一致",
+      matchPackageNames: ["/^tauri(-|$)/", "/^@tauri-apps\\//"],
+      groupName: "Tauri",
+      dependencyDashboardApproval: true,
+      prBodyNotes: [
+        "用 `cargo tree -i` 查 wry 依赖的 `webkit2gtk`、`gtk`、`webview2-com`、`windows-core` 版本，`Cargo.toml` 里的这几项要改成一致。",
+        "三个系统上检查：启动、托盘、单实例、轻量模式、桌面歌词窗口。",
+      ],
+    },
+    {
+      description: "必须和 Tauri 或 CPAL 依赖树里的版本一致，跟着它们的 PR 手工改，这里只收补丁",
+      matchPackageNames: ["alsa", "gtk", "libloading", "objc2-core-audio", "webkit2gtk", "webview2-com", "windows", "windows-core"],
+      matchUpdateTypes: ["major", "minor"],
+      enabled: false,
+    },
+    {
+      description: "CPAL 直接决定声音输出",
+      matchPackageNames: ["cpal"],
+      prBodyNotes: [
+        "`Cargo.toml` 里的 `alsa`、`windows` 和 `objc2-core-audio` 要改成 CPAL 依赖的同一版本。",
+        "在真机上检查：设备列表、共享和独占输出、切换和拔掉设备、蓝牙耳机。",
+      ],
+    },
+    {
+      description: "Linux 留在 CPAL 0.15：0.16 换了 ALSA 设备的枚举方式和名字，用户存下的设备会对不上",
+      matchFileNames: ["src-tauri/Cargo.toml"],
+      matchPackageNames: ["cpal"],
+      matchUpdateTypes: ["major", "minor"],
+      enabled: false,
+    },
+    {
+      description: "这些加密库共用同一套 trait，只能一起升",
+      matchPackageNames: ["aes", "aes-gcm", "cbc", "ctr", "ecb", "hmac", "md-5", "pbkdf2", "rand", "rsa", "sha1", "sha2"],
+      matchUpdateTypes: ["major", "minor"],
+      groupName: "RustCrypto",
+      prBodyNotes: ["用上一个正式版的数据确认：登录状态还在，加密的同步归档和配置备份能打开。"],
+    },
+    {
+      description: "读写用户数据和同步归档的库",
+      matchPackageNames: ["keyring", "prost", "rusqlite", "zstd"],
+      prBodyNotes: ["用上一个正式版的数据启动一次，再和手机端互相同步一次。"],
+    },
+    {
+      description: "模组和 YouTube 签名都跑在 QuickJS 里",
+      matchPackageNames: ["rquickjs"],
+      prBodyNotes: ["检查模组的权限和隔离，以及未登录时的 YouTube 播放。"],
+    },
+    {
+      description: "随安装包分发的原生库，由脚本下载源码编译",
+      matchDepNames: ["FFmpeg/FFmpeg", "pytorch/executorch"],
+      groupName: null,
+      dependencyDashboardApproval: true,
+      prBodyNotes: ["不能只改版本号：同一个脚本里的 SHA-256 或提交号也要换，并核对来源。没换时 CI 会在校验这一步失败。"],
+    },
+    {
+      description: "Rust 工具链的版本写在好几个地方",
+      matchPackageNames: ["rust"],
+      groupName: "Rust toolchain",
+      dependencyDashboardApproval: true,
+      prBodyNotes: ["手工补上：工作流里 `dtolnay/rust-toolchain` 的提交号和版本注释，两份 CONTRIBUTING 里的版本。"],
+    },
+    {
+      description: "这个 Action 用分支名当版本，Renovate 认不出来，随 Rust 工具链手工改",
+      matchPackageNames: ["dtolnay/rust-toolchain"],
+      enabled: false,
+    },
+    {
+      description: "Linux 包在 Ubuntu 22.04 上构建，决定了能支持的最低 glibc，系统镜像不自动升",
+      matchPackageNames: ["ubuntu", "docker.io/library/ubuntu"],
+      enabled: false,
+    },
+  ],
+}
