@@ -302,7 +302,7 @@ fn latest_lyric_survives_older_selected_display_metadata_and_registry_stays_mini
     remote.playlists[0].modified_at = 10;
     remote.playlists[0].songs[0].lyric_sync_revision = 3;
     remote.playlists[0].songs[0].matched_lyric = Some("new\n".into());
-    let merged = three_way_merge(&local, &remote, 0, &HashMap::new());
+    let merged = three_way_merge(&local, &remote, 0, &SyncBase::default());
     assert_eq!(
         merged.playlists[0].songs[0].matched_lyric.as_deref(),
         Some("new\n")
@@ -341,7 +341,7 @@ fn registry_text_of_unknown_origin_survives_being_replaced() {
             &with_override(local),
             &with_override(remote),
             0,
-            &HashMap::new(),
+            &SyncBase::default(),
         );
         assert_eq!(
             merged.extensions["lyricOverrides"][0]["matchedLyric"],
@@ -355,7 +355,7 @@ fn registry_text_of_unknown_origin_survives_being_replaced() {
             (kept[0].lyric_sync_edited, kept[0].lyric_sync_revision),
             (None, 0)
         );
-        let again = three_way_merge(&merged, &merged, 0, &HashMap::new());
+        let again = three_way_merge(&merged, &merged, 0, &SyncBase::default());
         assert!(!has_data_changed(&merged, &again));
     }
 
@@ -364,14 +364,14 @@ fn registry_text_of_unknown_origin_survives_being_replaced() {
         &with_override(&legacy),
         &with_override(&legacy),
         0,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
     assert!(candidates(&unchanged).is_empty());
     let replaced = three_way_merge(
         &with_override(&edited),
         &with_override(&edited_lyrics(60, "更新的歌词")),
         0,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
     assert!(candidates(&replaced).is_empty());
 
@@ -642,7 +642,7 @@ fn remote_phone_reorder_keeps_remote_added_at_values_and_order() {
         &sync_data(vec![local]),
         &sync_data(vec![remote]),
         200,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
 
     assert_eq!(
@@ -674,7 +674,7 @@ fn local_desktop_reorder_keeps_local_added_at_values_and_order() {
         &sync_data(vec![local]),
         &sync_data(vec![remote]),
         200,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
 
     assert_eq!(
@@ -706,7 +706,7 @@ fn missing_created_at_does_not_replace_valid_timestamp() {
         &sync_data(vec![local]),
         &sync_data(vec![remote]),
         0,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
 
     assert_eq!(merged.playlists[0].created_at, 100);
@@ -717,12 +717,12 @@ fn merge_preserves_remote_added_at_when_desktop_local_lacks_it() {
     let local_song = song("42", 0);
     let remote_song = song("42", 500);
     let base_key = remote_song.identity().stable_key();
-    let base_snapshot = HashMap::from([("1".to_string(), HashSet::from([base_key]))]);
+    let base = songs_synced_before(&[base_key]);
     let merged = three_way_merge(
         &sync_data(vec![playlist(vec![local_song])]),
         &sync_data(vec![playlist(vec![remote_song])]),
         100,
-        &base_snapshot,
+        &base,
     );
     assert_eq!(merged.playlists[0].songs[0].added_at, 500);
 }
@@ -730,15 +730,12 @@ fn merge_preserves_remote_added_at_when_desktop_local_lacks_it() {
 #[test]
 fn local_deleted_song_is_not_resurrected_from_remote() {
     let deleted_song = song("42", 500);
-    let base_snapshot = HashMap::from([(
-        "1".to_string(),
-        HashSet::from([deleted_song.identity().stable_key()]),
-    )]);
+    let base = songs_synced_before(&[deleted_song.identity().stable_key()]);
     let merged = three_way_merge(
         &sync_data(vec![playlist(Vec::new())]),
         &sync_data(vec![playlist(vec![deleted_song])]),
         100,
-        &base_snapshot,
+        &base,
     );
     assert!(merged.playlists[0].songs.is_empty());
 }
@@ -746,15 +743,12 @@ fn local_deleted_song_is_not_resurrected_from_remote() {
 #[test]
 fn remote_deleted_song_is_not_resurrected_from_local() {
     let deleted_song = song("42", 500);
-    let base_snapshot = HashMap::from([(
-        "1".to_string(),
-        HashSet::from([deleted_song.identity().stable_key()]),
-    )]);
+    let base = songs_synced_before(&[deleted_song.identity().stable_key()]);
     let merged = three_way_merge(
         &sync_data(vec![playlist(vec![deleted_song])]),
         &sync_data(vec![playlist(Vec::new())]),
         100,
-        &base_snapshot,
+        &base,
     );
     assert!(merged.playlists[0].songs.is_empty());
 }
@@ -769,7 +763,7 @@ fn playlist_deletion_tombstone_is_preserved() {
         &sync_data(vec![active]),
         &sync_data(vec![deleted]),
         100,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
     assert!(merged.playlists[0].is_deleted);
     assert!(merged.playlists[0].songs.is_empty());
@@ -804,7 +798,7 @@ fn a_desktop_lyric_edit_after_the_phone_edit_wins_the_merge() {
             &sync_data(vec![playlist(vec![local.clone()])]),
             &sync_data(vec![playlist(vec![remote.clone()])]),
             0,
-            &HashMap::new(),
+            &SyncBase::default(),
         );
         assert_eq!(
             merged.playlists[0].songs[0].matched_lyric.as_deref(),
@@ -825,7 +819,7 @@ fn a_playlist_edited_after_its_deletion_survives_the_merge() {
             &sync_data(vec![local.clone()]),
             &sync_data(vec![remote.clone()]),
             50,
-            &HashMap::new(),
+            &SyncBase::default(),
         );
         assert!(
             !merged.playlists[0].is_deleted,
@@ -838,7 +832,7 @@ fn a_playlist_edited_after_its_deletion_survives_the_merge() {
         &sync_data(vec![tombstone]),
         &sync_data(vec![edited]),
         50,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
     assert!(
         merged.playlists[0].is_deleted,
@@ -859,7 +853,7 @@ fn playlist_song_deletion_is_applied() {
     };
     let mut local = sync_data(vec![playlist(vec![target])]);
     local.playlist_song_deletions = vec![deletion];
-    let merged = three_way_merge(&local, &SyncData::default(), 0, &HashMap::new());
+    let merged = three_way_merge(&local, &SyncData::default(), 0, &SyncBase::default());
     assert!(merged.playlists[0].songs.is_empty());
 }
 
@@ -1033,7 +1027,7 @@ fn remote_only_change_uses_remote_membership_and_payload() {
 
 struct SimulatedDevice {
     data: SyncData,
-    base: HashMap<String, HashSet<String>>,
+    base: SyncBase,
     last_sync_time: i64,
 }
 
@@ -1041,7 +1035,7 @@ impl SimulatedDevice {
     fn new(songs: Vec<SyncSong>) -> Self {
         Self {
             data: sync_data(vec![playlist(songs)]),
-            base: HashMap::new(),
+            base: SyncBase::default(),
             last_sync_time: 0,
         }
     }
@@ -1050,7 +1044,7 @@ impl SimulatedDevice {
     fn sync(&mut self, cloud: &mut SyncData, now: i64) {
         self.data = three_way_merge(&self.data, cloud, self.last_sync_time, &self.base);
         *cloud = self.data.clone();
-        self.base = self
+        self.base.songs = self
             .data
             .playlists
             .iter()
@@ -1745,17 +1739,41 @@ fn bucket_from_clear_stat(stat: &SyncTrackStat) -> SyncPlaybackStatBucket {
     }
 }
 
+/// 换过顺序必须上传，否则拖动传不到其他设备；系统歌单各端自己固定位置，已删歌单没有位置
 #[test]
-fn playlist_reordering_alone_is_not_a_data_change() {
-    let first = playlist(vec![song("1", 10)]);
-    let second = SyncPlaylist {
-        id: "2".into(),
-        ..playlist(vec![song("2", 20)])
+fn only_an_order_the_user_can_see_is_a_data_change() {
+    let named = |id: &str, is_deleted: bool| SyncPlaylist {
+        id: id.into(),
+        is_deleted,
+        ..playlist(Vec::new())
     };
-    let remote = sync_data(vec![first.clone(), second.clone()]);
-    let reordered = sync_data(vec![second, first]);
+    let remote = sync_data(vec![
+        named("-1001", false),
+        named("1", false),
+        named("2", false),
+        named("3", true),
+        named("4", true),
+    ]);
+    let with_order =
+        |order: [usize; 5]| sync_data(order.map(|index| remote.playlists[index].clone()).to_vec());
 
-    assert!(!has_data_changed(&remote, &reordered));
+    assert!(has_data_changed(&remote, &with_order([0, 2, 1, 3, 4])));
+    assert!(!has_data_changed(&remote, &with_order([4, 1, 3, 2, 0])));
+}
+
+/// 远端留着较早的删除时间，两次删除之间的编辑就会让歌单重新出现
+#[test]
+fn a_later_deletion_time_is_uploaded() {
+    let mut deleted = playlist(Vec::new());
+    deleted.is_deleted = true;
+    let remote = sync_data(vec![deleted.clone()]);
+    deleted.modified_at += 100;
+    let local = sync_data(vec![deleted]);
+
+    let merged = three_way_merge(&local, &remote, 0, &SyncBase::default());
+    assert!(has_data_changed(&remote, &merged));
+    let again = three_way_merge(&remote, &merged, 0, &SyncBase::default());
+    assert!(!has_data_changed(&merged, &again));
 }
 
 #[test]
@@ -1810,10 +1828,10 @@ fn archive_merge_preserves_old_buckets_and_all_stats() {
         stat_bucket(MILLIS_PER_DAY, "old"),
         stat_bucket(1000 * MILLIS_PER_DAY, "new"),
     ];
-    let merged = three_way_merge(&local, &SyncData::default(), 0, &HashMap::new());
+    let merged = three_way_merge(&local, &SyncData::default(), 0, &SyncBase::default());
     assert_eq!(merged.playback_stats.len(), 2010);
     assert_eq!(merged.playback_stat_buckets.len(), 2);
-    let again = three_way_merge(&merged, &merged, 0, &HashMap::new());
+    let again = three_way_merge(&merged, &merged, 0, &SyncBase::default());
     assert_eq!(again.playback_stats.len(), 2010);
     assert_eq!(again.playback_stat_buckets.len(), 2);
 }
@@ -1946,7 +1964,7 @@ fn playlist_rename_conflict_prefers_local_when_both_sides_changed() {
         &sync_data(vec![local]),
         &sync_data(vec![remote]),
         200,
-        &HashMap::new(),
+        &SyncBase::default(),
     );
 
     assert_eq!(merged.playlists[0].name, "Local name");
@@ -1963,7 +1981,7 @@ fn deleted_playlists_are_appended_after_active_ones_in_merge_order() {
     let local = sync_data(vec![tombstone.clone(), active.clone()]);
     let remote = sync_data(vec![tombstone, active]);
 
-    let merged = three_way_merge(&local, &remote, 200, &HashMap::new());
+    let merged = three_way_merge(&local, &remote, 200, &SyncBase::default());
 
     assert_eq!(
         merged
@@ -1981,6 +1999,14 @@ fn stat_bucket(day_start_at: i64, identity_key: &str) -> SyncPlaybackStatBucket 
         identity_key: identity_key.into(),
         play_count: 1,
         last_played_at: day_start_at,
+        ..Default::default()
+    }
+}
+
+/// 上次同步后歌单 "1" 里有这些歌
+fn songs_synced_before(keys: &[String]) -> SyncBase {
+    SyncBase {
+        songs: HashMap::from([("1".to_string(), keys.iter().cloned().collect())]),
         ..Default::default()
     }
 }
@@ -2500,7 +2526,7 @@ fn counted_extensions(device: &str) -> SyncData {
 #[tokio::test]
 async fn merging_an_archive_with_itself_is_not_a_data_change() {
     let remote = archive_round_trip(&counted_extensions("desktop")).await;
-    let merged = three_way_merge(&remote, &remote, 0, &Default::default());
+    let merged = three_way_merge(&remote, &remote, 0, &SyncBase::default());
     assert!(!has_data_changed(&remote, &merged));
 
     // 归档按数值排列，与 Android 的输出一致
@@ -2552,7 +2578,7 @@ async fn real_counter_changes_in_extensions_are_data_changes() {
         assert!(has_data_changed(&remote, &changed), "{section} removal");
     }
 
-    let mut local = three_way_merge(&remote, &remote, 0, &Default::default());
+    let mut local = three_way_merge(&remote, &remote, 0, &SyncBase::default());
     assert!(record_local_playlist_play(
         &mut local.extensions,
         9,
@@ -2560,7 +2586,7 @@ async fn real_counter_changes_in_extensions_are_data_changes() {
         "desktop",
         9 * MILLIS_PER_DAY + 30
     ));
-    let merged = three_way_merge(&local, &remote, 0, &Default::default());
+    let merged = three_way_merge(&local, &remote, 0, &SyncBase::default());
     assert!(has_data_changed(&remote, &merged));
 }
 
@@ -2576,7 +2602,7 @@ async fn two_devices_syncing_in_turn_stop_uploading() {
     let mut uploads = Vec::new();
     for _ in 0..3 {
         for local in [&mut second, &mut first] {
-            *local = three_way_merge(local, &remote, 0, &Default::default());
+            *local = three_way_merge(local, &remote, 0, &SyncBase::default());
             let changed = has_data_changed(&remote, local);
             if changed {
                 remote = archive_round_trip(local).await;

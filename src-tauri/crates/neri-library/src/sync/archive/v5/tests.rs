@@ -834,7 +834,7 @@ async fn moods_written_by_android_are_read_and_republished_unchanged() {
     assert!(uploads(&republished, &remote).is_empty());
     // 合并也不能改动它，否则两台设备会轮流上传
     let merged =
-        crate::sync::merge::three_way_merge(&remote.data, &remote.data, 0, &HashMap::new());
+        crate::sync::merge::three_way_merge(&remote.data, &remote.data, 0, &Default::default());
     assert!(!crate::sync::merge::has_data_changed(&remote.data, &merged));
 
     // 只换一首歌的情绪，只上传一个很小的补丁

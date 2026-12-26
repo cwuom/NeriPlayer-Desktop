@@ -24,6 +24,9 @@ where
 pub fn has_data_changed(remote: &SyncData, merged: &SyncData) -> bool {
     let remote = remote.normalized_for_sync();
     let merged = merged.normalized_for_sync();
+    if visible_order(&remote.playlists) != visible_order(&merged.playlists) {
+        return true;
+    }
     match pairs_by_key(&remote.playlists, &merged.playlists, |playlist| {
         playlist.id.clone()
     }) {
@@ -117,11 +120,13 @@ pub fn has_data_changed(remote: &SyncData, merged: &SyncData) -> bool {
 }
 
 fn same_playlist(left: &SyncPlaylist, right: &SyncPlaylist) -> bool {
-    // 对齐 Android SyncDataChangeDetector: 仅比较内容, 不比较 created_at/modified_at
+    // 对齐 Android SyncPlaylistChangeDetector: 仅比较内容, 活歌单不比较 created_at/modified_at
     // 时间戳单调增长, 若纳入比较会把"仅时间戳变化"误判为改动, 导致同步回流/回声上传
     left.id == right.id
         && left.name == right.name
         && left.is_deleted == right.is_deleted
+        // 删除时间决定歌单能否被别的设备带回来，远端留着旧时间，更早的编辑就会让已删的歌单重新出现
+        && (!left.is_deleted || left.modified_at == right.modified_at)
         && left.song_order_version == right.song_order_version
         && left.songs.len() == right.songs.len()
         && left

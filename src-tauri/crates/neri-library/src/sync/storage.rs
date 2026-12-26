@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
+use super::merge::SyncBase;
 use super::models::{
     SyncData, SyncPlaybackStatBucket, SyncRecentPlay, SyncRecentPlayDeletion, SyncTrackStat,
 };
@@ -26,6 +27,8 @@ const USAGE_EXTENSIONS: [&str; 4] = [
 ];
 const RECENT_PLAY_HISTORY_KEY: &str = "sync.recent_play_history";
 const WEBDAV_LEASE_TARGETS_KEY: &str = "sync.webdav_finite_lease_targets";
+/// 每个同步目标各记一份歌单先后，键后面接目标编号
+const PLAYLIST_ORDER_PREFIX: &str = "sync.playlist_order.";
 const LEGACY_METADATA_FILE: &str = "sync-android-metadata.json";
 const LEGACY_HISTORY_FILE: &str = "recent-play-history.json";
 const LEGACY_LEASES_FILE: &str = "sync-webdav-finite-leases.json";
@@ -148,19 +151,23 @@ pub(crate) fn save_recent_play_history(connection: &Connection, data: &SyncData)
     )
 }
 
-/// 上次同步后每个歌单的歌曲 stable_key 集合，供三方合并做删除检测
-pub(crate) fn load_base_snapshot(
-    connection: &Connection,
-    scope: &str,
-) -> AppResult<HashMap<String, HashSet<String>>> {
-    let mut snapshot: HashMap<String, HashSet<String>> = HashMap::new();
+fn playlist_order_key(scope: &str) -> String {
+    format!("{PLAYLIST_ORDER_PREFIX}{scope}")
+}
+
+/// 这个同步目标上次同步后的样子，供三方合并判断哪边删了歌、歌单先后有没有被另一个目标改过
+pub(crate) fn load_base_snapshot(connection: &Connection, scope: &str) -> AppResult<SyncBase> {
+    let mut songs: HashMap<String, HashSet<String>> = HashMap::new();
     let mut statement = connection
         .prepare("SELECT playlist_id, song_key FROM sync_base_snapshot WHERE scope = ?1")?;
     let mut rows = statement.query([scope])?;
     while let Some(row) = rows.next()? {
-        snapshot.entry(row.get(0)?).or_default().insert(row.get(1)?);
+        songs.entry(row.get(0)?).or_default().insert(row.get(1)?);
     }
-    Ok(snapshot)
+    Ok(SyncBase {
+        songs,
+        playlist_order: db::meta::get_document(connection, &playlist_order_key(scope))?,
+    })
 }
 
 pub(crate) fn save_base_snapshot(
@@ -183,6 +190,13 @@ pub(crate) fn save_base_snapshot(
             )
         })
         .collect();
+    let order: Vec<&str> = data
+        .playlists
+        .iter()
+        .filter(|playlist| !playlist.is_deleted)
+        .map(|playlist| playlist.id.as_str())
+        .collect();
+    db::meta::set_document(connection, &playlist_order_key(scope), &order)?;
     replace_base_snapshot(connection, scope, &snapshot)
 }
 
@@ -289,6 +303,7 @@ mod tests {
             song_order_version: 0,
         };
         data.playlists = vec![
+            playlist("3", false, Vec::new()),
             playlist(
                 "1",
                 false,
@@ -318,9 +333,20 @@ mod tests {
                 );
                 assert_eq!(metadata.playback_stats_cleared_at, 42);
                 let base = load_base_snapshot(connection, "github-a")?;
-                assert_eq!(base.len(), 1);
-                assert!(base["1"].contains(&data.playlists[0].songs[0].identity().stable_key()));
-                assert!(load_base_snapshot(connection, "webdav-b")?.is_empty());
+                assert_eq!(base.songs.len(), 1);
+                assert_eq!(
+                    base.playlist_order.as_deref(),
+                    Some(&["3", "1"].map(String::from)[..])
+                );
+                assert!(
+                    base.songs["1"].contains(&data.playlists[1].songs[0].identity().stable_key())
+                );
+                let other = load_base_snapshot(connection, "webdav-b")?;
+                assert!(other.songs.is_empty());
+                assert_eq!(other.playlist_order.as_deref(), Some(&[][..]));
+                assert!(load_base_snapshot(connection, "webdav-c")?
+                    .playlist_order
+                    .is_none());
                 Ok(())
             })
             .unwrap();
@@ -425,8 +451,9 @@ mod tests {
                 let history = load_recent_play_history(connection)?;
                 assert_eq!(history.recent_plays[0].resume_position_ms, 99);
                 assert!(load_lease_targets(connection)?.contains("https://dav/a"));
-                assert!(load_base_snapshot(connection, "github-owner-repo")?["1"]
-                    .contains("9|netease|"));
+                let base = load_base_snapshot(connection, "github-owner-repo")?;
+                assert!(base.songs["1"].contains("9|netease|"));
+                assert!(base.playlist_order.is_none());
                 Ok(())
             })
             .unwrap();
