@@ -50,7 +50,6 @@ reviews:
     - "!**/*.woff2"
     - "!pnpm-lock.yaml"
     - "!src-tauri/Cargo.lock"
-    - "!src-tauri/crates/neri-platform/src/api/youtube/assets/*.min.js"
     - "!**/*.md"
     - "!.github/ISSUE_TEMPLATE/**"
 
@@ -81,7 +80,8 @@ reviews:
         data loss in sync/merge and atomic file writes, secret handling, and
         cross-platform cfg branches (including cfg(debug_assertions)).
         Crates under src-tauri/crates must stay free of Tauri dependencies.
-        ProtoBuf field tags in neri-model must stay aligned with Android.
+        ProtoBuf field tags in neri-model must match protocol/sync_data.proto in
+        vendor/NeriPlayer-Core.
         Do not comment on style, naming, formatting, optional refactors, or
         hypothetical edge cases without a reproducible execution path.
     - path: "src/**/*.{ts,vue}"

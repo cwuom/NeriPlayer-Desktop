@@ -9,7 +9,7 @@ const asIcon = (path: string): ModIcon => ({ layers: [{ path, alpha: 1, x: 0, y:
 let known: Promise<GlyphLookup> | null = null
 
 async function read(): Promise<GlyphLookup> {
-  const { default: glyphs } = await import('./glyphs.json') as { default: Glyph[] }
+  const { default: glyphs } = await import('@neri-core/mod/assets/mod/glyphs.json') as { default: Glyph[] }
   const outlines = new Map(glyphs.map(glyph => [glyph.key, glyph.outline]))
   return name => {
     const path = outlines.get(name)

@@ -152,7 +152,7 @@ pub(super) fn field(output: &mut Vec<u8>, key: u64, body: &[u8]) {
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Int,
     OptionalInt,
     Bool,
@@ -164,9 +164,10 @@ enum Kind {
     List(&'static str),
 }
 use Kind::*;
-type Schema = &'static [(&'static str, Kind)];
+pub(super) type Schema = &'static [(&'static str, Kind)];
 
-fn schema(context: &str) -> AppResult<Schema> {
+/// 字段的编号就是它在表里的位置加一，与 NeriPlayer-Core 的 `protocol/sync_data.proto` 一致
+pub(super) fn schema(context: &str) -> AppResult<Schema> {
     Ok(match context {
         "data" => &[
             ("version", Text),
@@ -413,7 +414,7 @@ fn schema(context: &str) -> AppResult<Schema> {
     })
 }
 
-const ACTIONS: &[&str] = &[
+pub(super) const ACTIONS: &[&str] = &[
     "CREATE_PLAYLIST",
     "DELETE_PLAYLIST",
     "RENAME_PLAYLIST",
@@ -423,7 +424,7 @@ const ACTIONS: &[&str] = &[
     "PLAY_SONG",
 ];
 
-fn narrow_integer(context: &str, name: &str) -> bool {
+pub(super) fn narrow_integer(context: &str, name: &str) -> bool {
     matches!(
         (context, name),
         ("playlist", "songOrderVersion")

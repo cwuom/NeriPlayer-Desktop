@@ -1,4 +1,4 @@
-//! 随应用附带的模组，和 Android 端是同一份脚本
+//! 随应用附带的模组，和手机端是同一份脚本，在 NeriPlayer-Core
 
 /// 洛雪脚本的总开关，自己不运行代码
 pub const LX_HOST: &str = "neri.lx";
@@ -10,7 +10,7 @@ pub(crate) const RESERVED_PREFIX: &str = "neri.";
 macro_rules! bundled {
     ($($id:literal => $file:literal),* $(,)?) => {
         const SCRIPTS: &[(&str, &str)] = &[
-            $(($id, include_str!(concat!("../../assets/bundled/", $file)))),*
+            $(($id, include_str!(concat!(env!("NERI_CORE_DIR"), "/mod/assets/mod/bundled/", $file)))),*
         ];
     };
 }

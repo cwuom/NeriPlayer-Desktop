@@ -2,6 +2,8 @@ pub mod approval;
 mod cache;
 mod compact;
 #[cfg(test)]
+mod field_numbers;
+#[cfg(test)]
 pub(super) mod v4;
 mod v5;
 mod wire;
@@ -1883,8 +1885,8 @@ mod tests {
     #[tokio::test]
     async fn android_frozen_v3_and_v4_archives_preserve_both_historical_variants() {
         for version in ["v3-frozen", "v4-frozen"] {
-            let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/sync/archive/fixtures")
+            let directory = std::path::Path::new(env!("NERI_CORE_DIR"))
+                .join("fixtures/sync")
                 .join(version);
             let manifest = std::fs::read(directory.join(MANIFEST_FILE)).unwrap();
             let restored = load(&manifest, |path| {
@@ -1934,8 +1936,8 @@ mod tests {
     #[tokio::test]
     async fn android_records_keep_their_bytes_after_passing_through_the_models() {
         async fn android_records(version: &str) -> Vec<u8> {
-            let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/sync/archive/fixtures")
+            let directory = std::path::Path::new(env!("NERI_CORE_DIR"))
+                .join("fixtures/sync")
                 .join(version);
             let content = std::fs::read(directory.join(MANIFEST_FILE)).unwrap();
             let manifest = read_v4_manifest(&envelope(&content).unwrap().1).unwrap();
@@ -2015,8 +2017,8 @@ mod tests {
     /// 夹具由 Android 编码器生成：名单放在清单头里，等于默认值的字段不会写出
     #[tokio::test]
     async fn android_dislike_lists_survive_reading_and_republishing() {
-        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/sync/archive/fixtures/v4-dislikes");
+        let directory =
+            std::path::Path::new(env!("NERI_CORE_DIR")).join("fixtures/sync/v4-dislikes");
         let entries = serde_json::json!([
             {"key":"artist:逃跑计划","kind":"ARTIST","suppressCount":null,"suppressUsed":0,"blockUntilMs":null,"permanent":true,"createdAtMs":1_764_000_000_000_i64,"updatedAtMs":1_764_000_000_500_i64,"title":"逃跑计划","subtitle":"歌手"},
             {"key":"netease:1","kind":"SONG","suppressCount":0,"suppressUsed":0,"blockUntilMs":null,"permanent":false,"createdAtMs":1_764_000_001_000_i64,"updatedAtMs":1_764_000_001_000_i64,"title":null,"subtitle":null},

@@ -20,7 +20,7 @@
 | `media_session` | 系统媒体会话：Windows SMTC 与 macOS 正在播放经 souvlaki，Linux MPRIS 自己实现（`mpris/`） |
 | `runtime` | 宿主注入的 tokio 运行时；未注入时（单元测试）惰性创建独立运行时 |
 
-`build.rs` 用 `cc` 编译 `native/dsp`（C++17 DSP 引擎）和 `native/ffmpeg`（FFmpeg 运行时加载垫片，只依赖仓库内固定版本的头文件）。
+`build.rs` 用 `cc` 编译 `vendor/NeriPlayer-Core/native/dsp`（与手机端共用的 C++17 DSP 引擎）、`native/dsp`（给 Rust 用的 C 接口）和 `native/ffmpeg`（FFmpeg 运行时加载垫片，只依赖仓库内固定版本的头文件）。
 
 约束：
 
@@ -50,7 +50,7 @@ Playback engine. Depends on `neri-common`, `neri-model`, and `neri-platform` (st
 | `media_session` | System media session: Windows SMTC and macOS Now Playing through souvlaki, Linux MPRIS implemented here (`mpris/`) |
 | `runtime` | Host-injected tokio runtime; falls back to a private runtime when none is installed (unit tests) |
 
-`build.rs` compiles `native/dsp` (C++17 DSP engine) and `native/ffmpeg` (runtime FFmpeg loader shim that only needs the pinned headers in the repository) with `cc`.
+`build.rs` compiles `vendor/NeriPlayer-Core/native/dsp` (the C++17 DSP engine shared with the phone app), `native/dsp` (its C interface for Rust), and `native/ffmpeg` (runtime FFmpeg loader shim that only needs the pinned headers in the repository) with `cc`.
 
 Constraints:
 

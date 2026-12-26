@@ -20,6 +20,7 @@
     "noFallthroughCasesInSwitch": true,
     "paths": {
       "@/*": ["./src/*"],
+      "@neri-core/*": ["./vendor/NeriPlayer-Core/*"],
       "@amll-core/*": ["./vendor/applemusic-like-lyrics/packages/core/src/*"],
       "#interfaces": ["./vendor/applemusic-like-lyrics/packages/core/src/interfaces.ts"],
       "#utils/*": ["./vendor/applemusic-like-lyrics/packages/core/src/utils/*"],

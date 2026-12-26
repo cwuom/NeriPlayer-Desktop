@@ -310,7 +310,7 @@ pnpm tauri dev
 
 - 2026-10-07 之前以 MIT 发布的代码保留[原声明](./LICENSES/MIT.txt)
 - `vendor/applemusic-like-lyrics` 按 AGPL-3.0 分发；随包的精简 FFmpeg 按 LGPL-2.1-or-later 分发，见 [FFmpeg 说明](./src-tauri/crates/neri-playback/native/ffmpeg/README.md)
-- 移植的原生 DSP 遵循其 GPL-3.0 来源许可，不适用 Android USB 部分的替代授权，见 [DSP 说明](./src-tauri/crates/neri-playback/native/dsp/README.md)
+- `vendor/NeriPlayer-Core` 是与手机端共用的实现，按 GPL-3.0 分发，不适用 Android USB 部分的替代授权，见 [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core)
 - 其他第三方代码见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)，各自保留原许可
 
 <div align="center">

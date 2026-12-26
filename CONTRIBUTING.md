@@ -39,11 +39,11 @@
 - [src-tauri/crates/neri-playback/native/ffmpeg/README.md](src-tauri/crates/neri-playback/native/ffmpeg/README.md)
   - 说明共享库准备、运行时加载、安装包配置、解码测试与分发许可。
 - [src-tauri/crates/neri-playback/native/dsp/README.md](src-tauri/crates/neri-playback/native/dsp/README.md)
-  - 说明 Android DSP 来源、桌面桥接、参数兼容与原生测试。
+  - 说明音效引擎的桌面接口、参数用法与原生测试。
 - [src-tauri/crates/neri-mod/README.md](src-tauri/crates/neri-mod/README.md)
   - 模组系统的内部结构与约束。写模组的文档在 Android 仓库的 [docs/mod](https://github.com/cwuom/NeriPlayer/tree/master/docs/mod)。
-- [src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md](src-tauri/crates/neri-library/src/sync/archive/fixtures/README.md)
-  - 说明同步归档夹具及其验证范围。
+- [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core)（子模块 `vendor/NeriPlayer-Core`）
+  - 与手机端共用的 C++ 实现、模组脚本、同步字段编号和测试样本。
 - [.github/workflows/](.github/workflows/)、[PR 模板](.github/PULL_REQUEST_TEMPLATE.md)
   - 说明实际 CI、测试包、发布入口和审查所需信息。
 - [docs/implementation.md](docs/implementation.md) / [docs/implementation_EN.md](docs/implementation_EN.md)
@@ -144,7 +144,9 @@ rustup component add clippy rustfmt
    ```
 
    已有克隆缺少子模块时，运行 `git submodule update --init --recursive`。
-   Vite 直接引用 `vendor/applemusic-like-lyrics` 的 core 源码，缺少它会使构建失败。
+   Vite 直接引用 `vendor/applemusic-like-lyrics` 的 core 源码，Rust 和前端都引用 `vendor/NeriPlayer-Core`，缺少它们会使构建失败。
+   `vendor/NeriPlayer-Core` 里的内容要先在 [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core) 提 PR，合并后再把子模块移到它的 `main` 上的新提交。
+   路径由 `.cargo/config.toml` 的 `NERI_CORE_DIR` 统一给出。要试还没合并的改动，直接在 `vendor/NeriPlayer-Core` 里检出那个分支，不要提交指向它的指针。
 
 2. 使用固定版本的 pnpm 安装依赖：
 
@@ -264,8 +266,8 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
   - `events.rs`、`platform_webview/`、`sync_state.rs`：为领域 crate 注入的宿主能力（事件、WebView 令牌、同步状态）。
 - `src-tauri/crates/`（领域 crate，均不依赖 Tauri，依赖方向见 [实现概览](docs/implementation.md)）
   - `neri-playback`：CPAL 输出、Symphonia / FFmpeg 解码、Range / HLS、缓冲、队列、DSP、变速与媒体会话；
-    `native/ffmpeg/`、`native/dsp/` 的 C++17 代码由该 crate 的 `build.rs` 编译。
-  - `neri-neural`：设备端推理（卡拉 OK 人声分离、歌词逐字对齐）、模型下载与缓存；`native/` 的 C++ 与 Android 端共用。
+    `native/` 和共用仓库 `native/dsp` 的 C++17 代码由该 crate 的 `build.rs` 编译。
+  - `neri-neural`：设备端推理（卡拉 OK 人声分离、歌词逐字对齐）、模型下载与缓存；算法的 C++ 在共用仓库 `native/`。
   - `neri-platform`：平台请求、授权、元数据与 Cookie Jar；不在前端复制平台签名或凭据逻辑。
   - `neri-library`：数据库、本地扫描与标签、歌单、歌词解析 / 匹配、统计、下载元数据与云同步。
   - `neri-listentogether`：一起听协议、会话与 WebSocket；前端部分在 `src/stores/listenTogether/`。
@@ -334,7 +336,7 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 2. 同时检查取消、快速切歌、seek、预取、失败回退、续播与音频信息更新。
    保留 generation 校验和来源 / 客户端相关缓存身份。
 3. DSP 变更还需检查 `src/modules/audioEffects/`、`neri-playback` 的 `processing/dsp.rs`、`processing/dsp_settings.rs`
-   及 `native/dsp/` 的参数布局和来源说明；不在实时音频回调中引入配置、锁等待或堆分配。
+   及 `vendor/NeriPlayer-Core/native/dsp` 的参数布局；不在实时音频回调中引入配置、锁等待或堆分配。
 4. 逻辑测试外，在原生应用验证实际播放、输出设备切换和参数变化，记录系统与设备环境。
 
 #### 3. 修改下载、本地音乐或标签
@@ -406,8 +408,8 @@ Bilibili CC 字幕移植依据 Android PR #575，参考提交 `43cf89ae2e331f80e
 
 #### 9. 修改模组系统
 
-1. 接口以 Android 仓库为准：同一个模组两边都要能跑。`neri-mod/assets/` 里的运行库脚本从那边逐字复制，
-   新接口先在 Android 定下来。记录对照的 Android 提交。
+1. 同一个模组两边都要能跑。运行库脚本只有一份，在 `vendor/NeriPlayer-Core/mod`，
+   新接口先在共用仓库定下来，再移动子模块。
 2. 新增一个请求要在 `neri-mod` 的 `broker/table.rs` 写明权限和次数，再在前端用 `registerModOperations` 登记执行的函数。
    电脑上做不到的能力加进运行库启动时给的缺席名单，让 `neri.has()` 如实回答，不要让它报错。
 3. 隔离进程发来的内容、模组返回的列表和地址都当作不可信输入，数量和长度都要有上限；模组的文字只当纯文字显示。
@@ -593,8 +595,7 @@ CI 和 Artifacts 对纯文档、许可证和模板变更设有路径忽略；没
 - `vendor/applemusic-like-lyrics` 按自身 AGPL-3.0 许可分发。
   FFmpeg 共享库未启用 GPL / nonfree 组件，按 LGPL-2.1-or-later 分发，
   需要保留许可、构建信息、对应源码和构建脚本。
-- Android DSP 移植来源及 GPL-3.0 文本见 [native/dsp](src-tauri/crates/neri-playback/native/dsp/README.md)；
-  桌面 DSP 不采用 Android USB 路径的替代授权。
+- `vendor/NeriPlayer-Core` 按 GPL-3.0 分发，不采用 Android USB 路径的替代授权。
 - 移植 Android 或其他项目实现时，保留版权和许可声明，在提交正文注明来源及对照版本。
   不提交或公开 Cookie、Token、密码、完整配置导出、私有曲库、数据库或敏感日志。
 

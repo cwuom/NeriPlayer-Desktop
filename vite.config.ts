@@ -31,6 +31,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),
+      '@neri-core': resolve(__dirname, 'vendor/NeriPlayer-Core'),
       '@amll-core': amllCoreSrc,
       '#interfaces': resolve(amllCoreSrc, 'interfaces.ts'),
       '#utils': resolve(amllCoreSrc, 'utils'),

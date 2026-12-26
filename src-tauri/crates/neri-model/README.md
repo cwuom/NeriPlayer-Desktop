@@ -17,7 +17,7 @@
 
 约束：
 
-- `proto_models` 的 `#[prost(tag = ...)]` 与 Android `SyncDataModels.kt` 的 `@ProtoNumber` 手工对齐。改字段号或语义会破坏跨端同步，新增字段只能用未占用的编号。
+- `proto_models` 的 `#[prost(tag = ...)]` 以 `vendor/NeriPlayer-Core/protocol/sync_data.proto` 为准，`neri-library` 的测试会逐项核对。改字段号或语义会破坏跨端同步，新增字段只能用未占用的编号。
 - `TrackInfo` 的 JSON 字段名是 IPC 契约的一部分，改名要同步前端 `src/types/track.ts`。
 
 ```bash
@@ -39,7 +39,7 @@ Data models shared across layers. No I/O.
 
 Constraints:
 
-- `#[prost(tag = ...)]` numbers in `proto_models` are hand-aligned with `@ProtoNumber` in Android `SyncDataModels.kt`. Changing a tag or its meaning breaks cross-device sync; new fields must use unused numbers.
+- `#[prost(tag = ...)]` numbers in `proto_models` follow `vendor/NeriPlayer-Core/protocol/sync_data.proto`, and a test in `neri-library` compares them. Changing a tag or its meaning breaks cross-device sync; new fields must use unused numbers.
 - `TrackInfo` JSON names are part of the IPC contract; renames must be mirrored in `src/types/track.ts`.
 
 ```bash

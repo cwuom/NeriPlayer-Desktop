@@ -1,7 +1,7 @@
 // 浏览器预览里模组页面的内容：一页摆着全部内容块，几个按钮会弹出各种窗口。
-// 内容照着 testdata/examples/block-gallery.js 写，函数换成编号。歌名、人名都是编的
+// 内容照着 共用仓库的 mod/examples/block-gallery.js 写，函数换成编号。歌名、人名都是编的
 import { emit } from '@tauri-apps/api/event'
-import glyphs from '@/modules/mods/page/glyphs.json'
+import glyphs from '@neri-core/mod/assets/mod/glyphs.json'
 import { sampleCover } from './previewCovers'
 
 type Fields = Record<string, unknown>

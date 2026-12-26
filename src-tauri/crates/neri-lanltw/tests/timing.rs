@@ -357,7 +357,12 @@ fn probe(group: i32, index: i32, t0: f64, t1: f64, t2: f64) -> LanMessage {
 fn matches_every_probe_in_the_seeded_beatsync_corpus() {
     let mut estimator = LanNtpEstimator::default();
     let mut digest = Sha256::new();
-    let mut hashes = include_str!("fixtures/ntp-corpus.tsv").lines().skip(1);
+    let mut hashes = include_str!(concat!(
+        env!("NERI_CORE_DIR"),
+        "/fixtures/clock/ntp-corpus.tsv"
+    ))
+    .lines()
+    .skip(1);
     let mut seed = 0x4c414e34u32;
     let mut draw = |bound: u32| {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -406,10 +411,13 @@ fn matches_every_probe_in_the_seeded_beatsync_corpus() {
 #[test]
 fn matches_frozen_beatsync_response_trace() {
     let mut estimator = LanNtpEstimator::default();
-    for (index, row) in include_str!("fixtures/ntp-trace.tsv")
-        .lines()
-        .skip(1)
-        .enumerate()
+    for (index, row) in include_str!(concat!(
+        env!("NERI_CORE_DIR"),
+        "/fixtures/clock/ntp-trace.tsv"
+    ))
+    .lines()
+    .skip(1)
+    .enumerate()
     {
         if row == "reset" {
             estimator.reset();

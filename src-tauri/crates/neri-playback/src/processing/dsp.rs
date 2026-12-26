@@ -7,69 +7,15 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-// 前 104 项对齐 Android c54884d 的 NeriDspParams，之后是桌面扩展；与 C++ neri_dsp_params.h 一致
+/// 参数在数组里的下标，编译时从 NeriPlayer-Core 的 `native/dsp/neri_dsp_params.h` 生成，
+/// 名字是那边的常量名去掉 `k` 再改成大写，例如 `kBassGainDb` 是 `BASS_GAIN_DB`
+#[allow(dead_code)]
 pub(crate) mod params {
-    pub const COUNT: usize = 106;
-    pub const GRAPHIC_BAND_COUNT: usize = 10;
-    pub const PARAMETRIC_BAND_COUNT: usize = 10;
-    pub const PARAMETRIC_BAND_STRIDE: usize = 5;
-    pub const MASTER_ENABLED: usize = 0;
-    pub const QUALITY_MODE: usize = 1;
-    pub const PREAMP_DB: usize = 2;
-    pub const OUTPUT_GAIN_DB: usize = 3;
-    pub const LIMITER_ENABLED: usize = 4;
-    pub const LIMITER_CEILING_DB: usize = 5;
-    pub const LIMITER_RELEASE_MS: usize = 6;
-    pub const DITHER_ENABLED: usize = 7;
-    pub const GRAPHIC_EQ_ENABLED: usize = 8;
-    pub const GRAPHIC_EQ_GAIN_0: usize = 9;
-    pub const PARAMETRIC_EQ_ENABLED: usize = 19;
-    pub const PARAMETRIC_BAND_0: usize = 20;
-    pub const BAND_ENABLED: usize = 0;
-    pub const BAND_TYPE: usize = 1;
-    pub const BAND_FREQUENCY_HZ: usize = 2;
-    pub const BAND_GAIN_DB: usize = 3;
-    pub const BAND_Q: usize = 4;
-    pub const BASS_GAIN_DB: usize = 70;
-    pub const BASS_FREQUENCY_HZ: usize = 71;
-    pub const TREBLE_GAIN_DB: usize = 72;
-    pub const TREBLE_FREQUENCY_HZ: usize = 73;
-    pub const VIRTUAL_BASS_AMOUNT: usize = 74;
-    pub const VIRTUAL_BASS_FREQUENCY_HZ: usize = 75;
-    pub const WARMTH_AMOUNT: usize = 76;
-    pub const EXCITER_AMOUNT: usize = 77;
-    pub const EXCITER_FREQUENCY_HZ: usize = 78;
-    pub const VOCAL_CLARITY_AMOUNT: usize = 79;
-    pub const VOCAL_REMOVAL_AMOUNT: usize = 80;
-    pub const STEREO_WIDTH: usize = 81;
-    pub const MONO_BASS_FREQUENCY_HZ: usize = 82;
-    pub const MONO_MIX: usize = 83;
-    pub const CHANNEL_SWAP: usize = 84;
-    pub const CROSSFEED_AMOUNT: usize = 85;
-    pub const SURROUND_AMOUNT: usize = 86;
-    pub const REVERB_AMOUNT: usize = 87;
-    pub const REVERB_ROOM_SIZE: usize = 88;
-    pub const REVERB_DAMPING: usize = 89;
-    pub const REVERB_PRE_DELAY_MS: usize = 90;
-    pub const COMPRESSOR_ENABLED: usize = 91;
-    pub const COMPRESSOR_THRESHOLD_DB: usize = 92;
-    pub const COMPRESSOR_RATIO: usize = 93;
-    pub const COMPRESSOR_ATTACK_MS: usize = 94;
-    pub const COMPRESSOR_RELEASE_MS: usize = 95;
-    pub const COMPRESSOR_KNEE_DB: usize = 96;
-    pub const COMPRESSOR_MAKEUP_DB: usize = 97;
-    pub const SPEAKER_ENABLED: usize = 98;
-    pub const SPEAKER_HIGH_PASS_HZ: usize = 99;
-    pub const SPEAKER_BASS_HARMONICS: usize = 100;
-    pub const SPEAKER_LOUDNESS: usize = 101;
-    pub const SPEAKER_CLARITY: usize = 102;
-    pub const SPEAKER_STEREO_EXPAND: usize = 103;
-    pub const LOUDNESS_BASS_DB: usize = 104;
-    pub const LOUDNESS_TREBLE_DB: usize = 105;
+    include!(concat!(env!("OUT_DIR"), "/dsp_params.rs"));
 }
 
+pub use params::PARAM_COUNT;
 use params::*;
-pub const PARAM_COUNT: usize = COUNT;
 
 pub struct DspResolution {
     pub params: [f32; PARAM_COUNT],
@@ -100,6 +46,7 @@ pub fn neutral_params() -> [f32; PARAM_COUNT] {
         (COMPRESSOR_RELEASE_MS, 150.0),
         (COMPRESSOR_KNEE_DB, 6.0),
         (SPEAKER_HIGH_PASS_HZ, 180.0),
+        (SPEAKER_LOUDNESS_SOFT_START, 1.0),
     ] {
         p[index] = value;
     }
@@ -628,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn android_host_dsp_regressions_run_through_the_desktop_build() {
+    fn shared_dsp_regressions_run_through_the_desktop_build() {
         assert_eq!(unsafe { neri_desktop_dsp_run_host_tests() }, 0);
     }
 

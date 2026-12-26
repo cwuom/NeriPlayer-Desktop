@@ -25,7 +25,8 @@
 
 - 同步合并是三路合并（本地、远端、上次同步基线），不能改成最后写入者胜。
 - 所有落盘走 `neri_common::fsutil` 的原子写入。
-- `sync/archive/fixtures/` 是 Android 冻结样本，用于验证跨端兼容，不要重新生成。
+- 跨端兼容的测试样本在子模块的 [`vendor/NeriPlayer-Core/fixtures/sync`](https://github.com/cwuom/NeriPlayer-Core/tree/main/fixtures)，不要改动已有的。
+- `sync/archive/wire.rs` 的字段表和 `neri-model` 的 `proto_models` 都是手写的，`field_numbers.rs` 会拿它们和 `vendor/NeriPlayer-Core/protocol/sync_data.proto` 逐项核对。
 
 ```bash
 cargo test -p neri-library
@@ -54,7 +55,8 @@ Constraints:
 
 - Sync merging is three-way (local, remote, last synced base); never replace it with last-write-wins.
 - All persistence goes through the atomic writes in `neri_common::fsutil`.
-- `sync/archive/fixtures/` holds frozen Android samples used for cross-device compatibility; do not regenerate them.
+- The cross-device test vectors are in the submodule, [`vendor/NeriPlayer-Core/fixtures/sync`](https://github.com/cwuom/NeriPlayer-Core/tree/main/fixtures); never change an existing one.
+- The field table in `sync/archive/wire.rs` and `proto_models` in `neri-model` are written by hand. `field_numbers.rs` compares both with `vendor/NeriPlayer-Core/protocol/sync_data.proto`, field by field.
 
 ```bash
 cargo test -p neri-library
