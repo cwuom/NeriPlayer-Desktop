@@ -50,7 +50,6 @@ reviews:
     - "!**/*.woff2"
     - "!pnpm-lock.yaml"
     - "!src-tauri/Cargo.lock"
-    - "!src-tauri/crates/neri-platform/src/api/youtube/assets/*.min.js"
     - "!**/*.md"
     - "!.github/ISSUE_TEMPLATE/**"
 

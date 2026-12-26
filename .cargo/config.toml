@@ -1,3 +1,7 @@
+# 与手机端共用的实现、脚本和测试样本所在的子模块。各 crate 的 build.rs、include_str! 和测试都从这里取路径
+[env]
+NERI_CORE_DIR = { value = "vendor/NeriPlayer-Core", relative = true }
+
 # Windows MSVC：Rust 与 cc 编出的 C/C++ 统一静态链接 VC++ 运行库，C++ 标准库也一起编进 exe。
 # 动态链接时 exe 依赖系统里的 MSVCP140.dll：没装 VC++ 运行库的电脑直接报缺 DLL、打不开，
 # 装了旧版的会在 std::mutex 等处崩溃。UCRT 仍由 tauri-build 改回动态链接，Windows 10 起系统自带。
