@@ -895,6 +895,7 @@ fn local_primary_does_not_clear_remote_lyrics() {
         true,
         100,
         false,
+        true,
         &HashSet::new(),
         "1",
         &[],
@@ -941,6 +942,7 @@ fn legacy_primary_order_keeps_current_rich_metadata() {
         true,
         200,
         false,
+        true,
         &HashSet::new(),
         "1",
         &[],
@@ -975,6 +977,7 @@ fn current_primary_can_intentionally_clear_metadata() {
         true,
         200,
         false,
+        true,
         &HashSet::new(),
         "1",
         &[],
@@ -1011,6 +1014,7 @@ fn remote_only_change_uses_remote_membership_and_payload() {
         false,
         true,
         150,
+        false,
         false,
         &HashSet::new(),
         "1",
@@ -1053,6 +1057,8 @@ impl SimulatedDevice {
                 (playlist.id.clone(), keys.collect())
             })
             .collect();
+        let previous = std::mem::take(&mut self.base.records);
+        self.base.records = record_playlists(&self.data.playlists, previous);
         self.last_sync_time = now;
     }
 
@@ -1172,10 +1178,10 @@ fn a_deletion_uploaded_late_still_removes_the_song_everywhere() {
 }
 
 /// 固定种子的线性同余序列，只为造出覆盖各种身份、令牌和时间组合的数据
-struct Sequence(u64);
+pub(super) struct Sequence(pub(super) u64);
 
 impl Sequence {
-    fn below(&mut self, limit: u64) -> u64 {
+    pub(super) fn below(&mut self, limit: u64) -> u64 {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
         (self.0 >> 33) % limit
     }

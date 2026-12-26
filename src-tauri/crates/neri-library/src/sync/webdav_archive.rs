@@ -414,7 +414,8 @@ impl WebDavArchiveClient {
     ) -> AppResult<RemoteFile> {
         self.put_objects(prepared, observed, verified_paths, lease)
             .await?;
-        self.put_manifest(prepared, observed, lease).await
+        self.put_manifest(prepared, observed, lease).await?;
+        self.published_manifest(prepared, lease).await
     }
 
     /// 上传清单引用的对象；清单写入之前它们不影响其他设备
@@ -473,7 +474,7 @@ impl WebDavArchiveClient {
         prepared: &PreparedArchive,
         observed: Option<&RemoteFile>,
         lease: Option<&Lease>,
-    ) -> AppResult<RemoteFile> {
+    ) -> AppResult<()> {
         let etag = observed.and_then(|file| file.etag.as_deref());
         let opaque = lease.is_none() && etag.is_some_and(opaque_etag);
         let condition = if let Some(etag) = etag.filter(|etag| strong_etag(etag) || opaque) {
@@ -514,6 +515,15 @@ impl WebDavArchiveClient {
         if !status.is_success() {
             return Err(self.write_failure(status, "manifest PUT", lease).await);
         }
+        Ok(())
+    }
+
+    /// 读回刚写入的清单，确认没有被别的写入者覆盖
+    pub async fn published_manifest(
+        &self,
+        prepared: &PreparedArchive,
+        lease: Option<&Lease>,
+    ) -> AppResult<RemoteFile> {
         let published = self
             .get(archive::MANIFEST_FILE, lease, archive::MAX_OBJECT_BYTES)
             .await?
