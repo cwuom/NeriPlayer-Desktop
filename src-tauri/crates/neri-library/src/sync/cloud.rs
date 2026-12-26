@@ -380,6 +380,7 @@ pub(super) async fn github(
             });
         };
         manager::ensure_local_playlist_epoch(epoch)?;
+        manager::note_names_to_publish(local, &merged, &scope)?;
         let verified = snapshot
             .as_ref()
             .map(|snapshot| snapshot.paths.clone())
@@ -496,13 +497,19 @@ async fn webdav_with_epoch_guard(
                 api.put_objects(&prepared, observed, &verified, lease)
                     .await?;
                 require_unchanged_legacy_file(&api, lease, &remote).await?;
-                api.put_manifest(&prepared, observed, lease).await
+                manager::note_names_to_publish(local, &merged, &scope)?;
+                api.put_manifest(&prepared, observed, lease).await?;
+                let published = api.published_manifest(&prepared, lease).await;
+                // 除非刚写好就被别人覆盖，远端都已经改写，许可到此用完；
+                // 这次回读以及后面的核对、整理或解锁失败，也不能留着它再升级一次
+                if !matches!(&published, Err(error) if webdav_archive::is_conflict(error)) {
+                    approval::consume("webdav", &api.target())?;
+                    manager::confirm_published_names(local, &merged, &scope)?;
+                }
+                published
             };
             match publication.await {
                 Ok(published) => {
-                    // 远端已经改写，许可到此用完；后面的回读、整理或解锁失败也不能留着它再升级一次
-                    approval::consume("webdav", &api.target())?;
-                    manager::confirm_published_names(local, &merged, &scope)?;
                     let loaded = archive::load(&published.content, |path| {
                         let api = &api;
                         let lease = lease.as_ref();
@@ -738,6 +745,10 @@ mod tests {
         LegacyDuringUpload,
         /// 新清单刚写好就被删掉，只剩原来的旧文件
         ManifestRemoved,
+        /// 清单写好了，第一次读回却失败
+        ReadBackFails,
+        /// 清单写好了，回应却在路上变成了错误
+        ResponseLost,
     }
 
     /// 只有旧版单文件的 WebDAV 目录
@@ -772,6 +783,8 @@ mod tests {
         let (shutdown, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
+            let mut manifest_written = false;
+            let mut failed = false;
             loop {
                 let (mut socket, _) = tokio::select! {
                     accepted = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()) => {
@@ -826,12 +839,28 @@ mod tests {
                     "PROPFIND" => ("207 Multi-Status", "", COLLECTION.to_vec()),
                     _ => panic!("unexpected fixture method {method}"),
                 };
+                manifest_written |= method == "PUT" && path == archive::MANIFEST_FILE;
+                let failing_method = match interference {
+                    Interference::ReadBackFails => "GET",
+                    Interference::ResponseLost => "PUT",
+                    _ => "",
+                };
+                let fails = manifest_written
+                    && !failed
+                    && method == failing_method
+                    && path == archive::MANIFEST_FILE;
+                failed |= fails;
+                let (status, body) = if fails {
+                    ("502 Bad Gateway", Vec::new())
+                } else {
+                    (status, body)
+                };
                 let rewrites_source = match interference {
                     Interference::LegacyAfterFirstRead => method == "GET" && path == LEGACY_FILE,
                     Interference::LegacyDuringUpload => {
                         method == "PUT" && path != archive::MANIFEST_FILE
                     }
-                    Interference::Never | Interference::ManifestRemoved => false,
+                    _ => false,
                 };
                 // 发布函数自己会先读回一次，之后的核对才发现清单没了
                 if interference == Interference::ManifestRemoved
@@ -970,6 +999,53 @@ mod tests {
             let api = WebDavArchiveClient::new(&server.http, &server.config).unwrap();
             let base = manager::load_base_snapshot(&format!("webdav-{}", api.scope())).unwrap();
             assert_eq!(base.records.len(), library().playlists.len());
+            server.finish().await;
+        }
+    }
+
+    /// 名字已经写到远端、本机却收到错误，之后本机再改回旧名，或者别的设备再改名，都要以后改的为准
+    #[tokio::test]
+    async fn a_name_published_by_a_sync_that_reported_an_error_counts_as_synced() {
+        let named = |name: &str, modified_at| {
+            let mut data = library();
+            data.playlists[0].name = name.into();
+            data.playlists[0].modified_at = modified_at;
+            data
+        };
+        for interference in [Interference::ReadBackFails, Interference::ResponseLost] {
+            let old = archive::prepare(&named("old", 50), None, None).unwrap();
+            let mut files: BTreeMap<_, _> = old.objects.into_iter().collect();
+            files.insert(archive::MANIFEST_FILE.into(), old.content);
+            let mut server = webdav_server(false, interference, files).await;
+            server.config.last_sync_time = 100;
+            let api = WebDavArchiveClient::new(&server.http, &server.config).unwrap();
+            let scope = format!("webdav-{}", api.scope());
+            crate::db::user_db()
+                .unwrap()
+                .write(|transaction| {
+                    crate::sync::storage::save_base_snapshot(transaction, &named("old", 50), &scope)
+                })
+                .unwrap();
+
+            let renamed = named("new", 200);
+            let failed =
+                webdav_with_epoch_guard(&server.http, &server.config, &renamed, || Ok(())).await;
+            assert!(failed.is_err());
+            if interference == Interference::ReadBackFails {
+                let base = manager::load_base_snapshot(&scope).unwrap();
+                let elsewhere = named("newest", 250);
+                let merged = merge::three_way_merge(&renamed, &elsewhere, 100, &base);
+                assert_eq!(merged.playlists[0].name, "newest");
+            }
+
+            let renamed_back = named("old", 300);
+            let completed =
+                webdav_with_epoch_guard(&server.http, &server.config, &renamed_back, || Ok(()))
+                    .await
+                    .unwrap();
+            assert!(completed.uploaded);
+            assert_eq!(completed.merged.playlists[0].name, "old");
+            assert_eq!(completed.remote.unwrap().playlists[0].name, "new");
             server.finish().await;
         }
     }

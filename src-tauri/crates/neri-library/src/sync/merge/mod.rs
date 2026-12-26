@@ -34,7 +34,9 @@ pub(crate) use moods::{mood_lessons, normalize_moods};
 use playlist_order::*;
 use playlist_record::Changed;
 pub use playlist_record::PlaylistRecord;
-pub(super) use playlist_record::{confirm_published_names, record_playlists};
+pub(super) use playlist_record::{
+    confirm_published_names, note_names_to_publish, record_playlists,
+};
 use playlists::*;
 use recent::*;
 use songs::*;

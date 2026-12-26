@@ -14,6 +14,9 @@ pub struct PlaylistRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     members: Option<String>,
     /// 换成现在这样之前的几个名字和歌曲指纹，最近的在最后
+    /// 正要上传的名字，还不知道远端有没有收到
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publishing: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -31,7 +34,14 @@ impl PlaylistRecord {
         }
     }
 
+    /// 上次同步后的名字。上传没等到结果，远端却已经是那个名字，说明它收到了
+    fn synced_name(&self, remote: &str) -> &str {
+        let received = self.publishing.as_deref().filter(|name| *name == remote);
+        received.unwrap_or(&self.name)
+    }
+
     fn rename(&mut self, name: &str) {
+        self.publishing = None;
         if self.name != name {
             let earlier = std::mem::replace(&mut self.name, name.into());
             remember(&mut self.earlier_names, earlier);
@@ -77,10 +87,10 @@ impl SyncBase {
         local: &SyncPlaylist,
         remote: &SyncPlaylist,
     ) -> Option<Changed> {
-        let record = self.records.get(&local.id)?;
+        let synced = self.records.get(&local.id)?.synced_name(&remote.name);
         Some(Changed {
-            local: local.name != record.name,
-            remote: remote.name != record.name,
+            local: local.name != synced,
+            remote: remote.name != synced,
         })
     }
 
@@ -138,6 +148,23 @@ pub(in crate::sync) fn record_playlists(
         .collect()
 }
 
+/// 上传前先记下要发布的名字，返回有没有新记下的。请求可能已经生效、本机却没等到结果，
+/// 这时用户把名字改回去，不能当成本机没改过
+pub(in crate::sync) fn note_names_to_publish(
+    records: &mut BTreeMap<String, PlaylistRecord>,
+    local: &[SyncPlaylist],
+    published: &[SyncPlaylist],
+) -> bool {
+    let mut noted = false;
+    for (id, name) in shared_names(local, published) {
+        if let Some(record) = records.get_mut(id).filter(|record| record.name != name) {
+            record.publishing = Some(name.into());
+            noted = true;
+        }
+    }
+    noted
+}
+
 /// 上传已经生效，本机却可能没有写回（后续步骤出错，或者刚好又有改动）：两边已经一致的名字先记下，
 /// 否则对方随后再改名，下次会被当成两边都改过。歌曲要等写回本机才算数
 pub(in crate::sync) fn confirm_published_names(
@@ -145,15 +172,21 @@ pub(in crate::sync) fn confirm_published_names(
     local: &[SyncPlaylist],
     published: &[SyncPlaylist],
 ) {
-    let own_names: HashMap<&str, &str> = active_names(local).collect();
-    for (id, name) in active_names(published) {
-        if own_names.get(id) == Some(&name) {
-            records
-                .entry(id.into())
-                .or_insert_with(|| PlaylistRecord::named(name))
-                .rename(name);
-        }
+    for (id, name) in shared_names(local, published) {
+        records
+            .entry(id.into())
+            .or_insert_with(|| PlaylistRecord::named(name))
+            .rename(name);
     }
+}
+
+/// 两边一致的歌单名；名字来自远端时本机还没写回，不算在内
+fn shared_names<'a>(
+    local: &'a [SyncPlaylist],
+    published: &'a [SyncPlaylist],
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let own_names: HashMap<&str, &str> = active_names(local).collect();
+    active_names(published).filter(move |(id, name)| own_names.get(id) == Some(name))
 }
 
 fn active_names(playlists: &[SyncPlaylist]) -> impl Iterator<Item = (&str, &str)> {
