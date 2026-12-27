@@ -132,7 +132,7 @@ await regression('editing the absolute offset stores the Android delta', async (
   assert.equal(player.patched.at(-1).userLyricOffsetMs, 200, '同步载荷写的也是 delta')
   store.setEffectiveOffsetMs(song, 1000)
   assert.equal(store.getUserOffsetMs(song), 0, '回到默认即不再单独调整')
-  assert.equal(JSON.parse(storage.get('neri:lyric-offsets') || '{}')['netease:2'], undefined)
+  assert.equal(JSON.parse(storage.get('neri:lyric-offsets'))['netease:2'], 0, '记着归零过，历史里的旧副本才不会又生效')
 })
 
 await regression('changing a default rebases only songs adjusted under that source', async () => {

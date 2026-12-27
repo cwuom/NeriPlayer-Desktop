@@ -149,11 +149,7 @@ function persistOffsets(command: string, args: Record<string, unknown>, map: Rec
 
 function writeStored(map: Record<string, number>) {
   try {
-    const compact: Record<string, number> = {}
-    for (const [key, value] of Object.entries(map)) {
-      if (value !== 0) compact[key] = value
-    }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(compact))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(map))
   } catch (error) {
     log.warn('lyric offsets not saved locally:', error)
   }

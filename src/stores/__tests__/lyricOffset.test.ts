@@ -194,9 +194,12 @@ describe('lyricOffset store', () => {
 
       offsets.setEffectiveOffsetMs(target, 1000)
       expect(offsets.offsets).toEqual({ 'netease:1': 0 })
-      expect(storedOffsets()).toEqual({})
-      // 播放历史里的副本还带着旧偏移
-      expect(offsets.getUserOffsetMs({ ...target, syncPayload: { userLyricOffsetMs: 300 } })).toBe(0)
+      expect(storedOffsets()).toEqual({ 'netease:1': 0 })
+      // 播放历史里的副本还带着旧偏移，重新打开应用后也不能再生效
+      const played = track('netease:1', { syncPayload: { userLyricOffsetMs: 300 } })
+      expect(offsets.getUserOffsetMs(played)).toBe(0)
+      setActivePinia(createPinia())
+      expect(useLyricOffsetStore().getUserOffsetMs(played)).toBe(0)
 
       offsets.setEffectiveOffsetMs(track('netease:2'), 1000)
       expect(offsets.offsets).toEqual({ 'netease:1': 0 })
