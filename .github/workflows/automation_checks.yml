@@ -31,7 +31,9 @@ jobs:
           node-version: 22
 
       - name: Test automation scripts
-        run: node --test .github/scripts/*.test.cjs
+        run: |
+          node --test .github/scripts/*.test.cjs
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 
       - name: Validate Issue forms and labels
         run: ruby .github/scripts/check_issue_forms.rb
