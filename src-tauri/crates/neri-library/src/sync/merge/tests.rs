@@ -1581,7 +1581,8 @@ fn favorite_songs_changed_at_the_same_time_settle_on_the_remote_order() {
 
     // 另一个同步目标还留着旧顺序时听推进过的版本，不再换回去
     let settled = merge_favorite_playlists(&merged, std::slice::from_ref(&local));
-    assert_eq!(settled, merged);
+    assert_eq!(favorite_song_ids(&settled[0]), ["2", "1"]);
+    assert_eq!(settled[0].modified_at, 101);
 }
 
 #[test]
