@@ -134,7 +134,8 @@ pub fn complete_cloud_sync(
 ) -> AppResult<SyncOutcome> {
     let bili_video_skip_rules =
         crate::library::bili_video_skip::rules_from_extensions(&completed.merged.extensions)?;
-    let lyric_offsets = apply_cloud_sync_locally(&completed.merged, &completed.scope, epoch)?;
+    let lyric_offsets =
+        apply_cloud_sync_locally(local, &completed.merged, &completed.scope, epoch)?;
     let previous_playlists = completed
         .remote
         .as_ref()
@@ -191,6 +192,7 @@ pub fn complete_cloud_sync(
 ///
 /// 返回校正后的歌词偏移映射（没有改动时为 None）
 fn apply_cloud_sync_locally(
+    local: &SyncData,
     merged: &SyncData,
     scope: &str,
     epoch: u64,
@@ -198,7 +200,7 @@ fn apply_cloud_sync_locally(
     let _guard = playlist::lock_io();
     ensure_local_playlist_epoch(epoch)?;
     let store = merged_playlist_store(merged, PlaylistStore::load()?, &HashMap::new());
-    let synced_offsets = synced_lyric_offsets(merged);
+    let synced_offsets = synced_lyric_offsets(local, merged);
     let lyric_offsets = crate::db::user_db()?.write(|transaction| {
         super::storage::save_archive_metadata(transaction, merged)?;
         store.save_into(transaction)?;
@@ -211,24 +213,51 @@ fn apply_cloud_sync_locally(
     Ok(lyric_offsets)
 }
 
-/// 合并后各歌单副本里出现过的非 0 逐曲歌词偏移，按桌面曲目 id 汇总
+/// 合并后各歌单副本里出现过的非 0 逐曲歌词偏移，按桌面曲目 id 汇总；别的设备恢复了默认的歌只有一个 0
 ///
 /// 只看本地歌单：Android 改偏移时会写回所有包含该曲的本地歌单，收藏的在线歌单只是快照
-fn synced_lyric_offsets(merged: &SyncData) -> HashMap<String, Vec<i64>> {
+fn synced_lyric_offsets(local: &SyncData, merged: &SyncData) -> HashMap<String, Vec<i64>> {
     let mut offsets: HashMap<String, Vec<i64>> = HashMap::new();
-    let songs = merged
-        .playlists
-        .iter()
-        .filter(|playlist| !playlist.is_deleted)
-        .flat_map(|playlist| playlist.songs.iter())
-        .filter(|song| song.user_lyric_offset_ms != 0);
-    for song in songs {
+    for (_, song) in live_playlist_songs(merged).filter(|(_, song)| song.user_lyric_offset_ms != 0)
+    {
         let values = offsets.entry(sync_song_to_track(song).id).or_default();
         if !values.contains(&song.user_lyric_offset_ms) {
             values.push(song.user_lyric_offset_ms);
         }
     }
+    for song in songs_reset_to_default(local, merged) {
+        offsets
+            .entry(sync_song_to_track(song).id)
+            .or_insert_with(|| vec![0]);
+    }
     offsets
+}
+
+/// 同一个歌单里的这首歌原来有偏移、合并后成了 0，才是别的设备恢复了默认。
+/// 歌单里本来就是 0 的不算：那首歌可能是加进歌单之前在本机调的，只有本机记着
+fn songs_reset_to_default<'a>(local: &SyncData, merged: &'a SyncData) -> Vec<&'a SyncSong> {
+    let adjusted: HashSet<(&str, String)> = live_playlist_songs(local)
+        .filter(|(_, song)| song.user_lyric_offset_ms != 0)
+        .map(|(playlist, song)| (playlist, song.identity().stable_key()))
+        .collect();
+    if adjusted.is_empty() {
+        return Vec::new();
+    }
+    live_playlist_songs(merged)
+        .filter(|(_, song)| song.user_lyric_offset_ms == 0)
+        .filter(|(playlist, song)| adjusted.contains(&(*playlist, song.identity().stable_key())))
+        .map(|(_, song)| song)
+        .collect()
+}
+
+fn live_playlist_songs(data: &SyncData) -> impl Iterator<Item = (&str, &SyncSong)> {
+    data.playlists
+        .iter()
+        .filter(|playlist| !playlist.is_deleted)
+        .flat_map(|playlist| {
+            let id = playlist.id.as_str();
+            playlist.songs.iter().map(move |song| (id, song))
+        })
 }
 
 /// 读取旧版同步侧车里的统计来源（仅供旧版统计导入使用）
@@ -1651,7 +1680,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let offsets = synced_lyric_offsets(&data);
+        let offsets = synced_lyric_offsets(&data, &data);
         assert_eq!(offsets.get("netease:100"), Some(&vec![-200, 300]));
         assert!(
             !offsets.contains_key("netease:101"),
@@ -1660,6 +1689,50 @@ mod tests {
         assert!(
             !offsets.contains_key("netease:102"),
             "deleted playlists do not count"
+        );
+    }
+
+    #[test]
+    fn only_an_offset_that_this_sync_cleared_counts_as_reset() {
+        let song = |id: &str, offset| SyncSong {
+            id: id.into(),
+            name: "Song".into(),
+            user_lyric_offset_ms: offset,
+            ..Default::default()
+        };
+        let data = |playlists: Vec<(&str, Vec<SyncSong>)>| SyncData {
+            playlists: playlists
+                .into_iter()
+                .map(|(id, songs)| crate::sync::models::SyncPlaylist {
+                    id: id.into(),
+                    name: id.into(),
+                    songs,
+                    created_at: 1,
+                    modified_at: 1,
+                    is_deleted: false,
+                    song_order_version: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let local = data(vec![
+            ("1", vec![song("reset", 500), song("kept", 500)]),
+            ("2", vec![song("kept", 500), song("never", 0)]),
+            ("3", vec![song("moved", 500)]),
+            ("4", vec![song("moved", 0)]),
+        ]);
+        let merged = data(vec![
+            ("1", vec![song("reset", 0), song("kept", 0)]),
+            ("2", vec![song("kept", 500), song("never", 0)]),
+            // 有偏移的那一份移出了歌单，剩下的一份本来就是 0
+            ("3", vec![]),
+            ("4", vec![song("moved", 0)]),
+        ]);
+        let expected = [("netease:reset", vec![0]), ("netease:kept", vec![500])]
+            .map(|(id, values)| (id.to_string(), values));
+        assert_eq!(
+            synced_lyric_offsets(&local, &merged),
+            HashMap::from(expected)
         );
     }
 

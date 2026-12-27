@@ -1,7 +1,7 @@
 use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
 use neri_library::library::{
-    favorite_playlist,
+    favorite_playlist, lyric_offsets,
     playlist::{self, PlaylistStore},
     playlist_member, scanner,
 };
@@ -352,7 +352,8 @@ pub async fn get_playlist_tracks(
 
 #[tauri::command]
 pub async fn add_to_playlist(app: AppHandle, playlist_id: i64, track: TrackInfo) -> AppResult<()> {
-    let added = playlist_member::add_member(playlist_id, track, |track, added_at| {
+    let added = playlist_member::add_member(playlist_id, track, |mut track, added_at| {
+        lyric_offsets::forget_reset(std::slice::from_mut(&mut track))?;
         let token =
             manager::next_sync_causal_tokens_pub(&crate::sync_state::TauriSyncState(&app), 1)?
                 .into_iter()
@@ -370,9 +371,10 @@ pub async fn add_to_playlist(app: AppHandle, playlist_id: i64, track: TrackInfo)
 pub async fn add_tracks_to_playlist(
     app: AppHandle,
     playlist_id: i64,
-    tracks: Vec<TrackInfo>,
+    mut tracks: Vec<TrackInfo>,
 ) -> AppResult<usize> {
     let added = PlaylistStore::update(|store| {
+        lyric_offsets::forget_reset(&mut tracks)?;
         let added = insert_tracks(store, playlist_id, tracks, |count| sync_tokens(&app, count))?;
         Ok((added, added > 0))
     })?;
@@ -579,7 +581,9 @@ pub async fn update_playlist_track(
     let track: TrackInfo = serde_json::from_value(track)?;
     let now = chrono::Utc::now().timestamp_millis().max(1) as u64;
     let updated = playlist_member::update_members(playlist_id, &track, now, |existing| {
-        updated_playlist_track(existing, &track, payload.as_ref())
+        let mut updated = updated_playlist_track(existing, &track, payload.as_ref())?;
+        lyric_offsets::forget_reset(std::slice::from_mut(&mut updated))?;
+        Ok(updated)
     })?;
     if updated > 0 {
         let _ = app.emit("playlists-changed", ());
