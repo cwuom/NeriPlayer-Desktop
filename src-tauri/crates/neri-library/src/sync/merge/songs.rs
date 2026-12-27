@@ -477,6 +477,11 @@ pub(super) fn canonical_payload_key(song: &SyncSong) -> Vec<u16> {
             .map_or_else(String::new, |edited| edited.to_string()),
         song.matched_romanized_lyric.clone().unwrap_or_default(),
     ];
+    canonical_key(&values)
+}
+
+/// 每一项写成“长度:内容”再依次连接，各端按同样的文本比较
+pub(super) fn canonical_key(values: &[String]) -> Vec<u16> {
     values
         .iter()
         .flat_map(|value| {

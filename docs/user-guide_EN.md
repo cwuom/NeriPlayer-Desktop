@@ -432,7 +432,8 @@ Current sync targets:
   the last drag normally decides their order.
   A playlist's name and song order follow the device that really changed them, so dragging playlists elsewhere
   later does not undo the change. When two devices renamed the same playlist, the name from the device
-  that synced last is kept.
+  that synced last is kept. Custom song titles, artists, covers and lyric offsets also follow the device
+  that really changed them.
 - **Conditional publication**: reads use a fixed commit, and publication checks the branch head.
   Branch conflicts are reported or trigger a new merge rather than force-overwriting another device's commit.
   The GitHub service must support the relevant GraphQL publication endpoints.

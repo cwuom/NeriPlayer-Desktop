@@ -1,6 +1,8 @@
 use super::super::tests::Sequence;
 use super::*;
 
+mod song_details;
+
 fn song(id: &str, added_at: i64) -> SyncSong {
     SyncSong {
         id: id.into(),
@@ -512,7 +514,7 @@ fn a_confirmed_name_lets_the_next_rename_from_elsewhere_win() {
     let mut uploaded = renamed.clone();
     uploaded.sync(&mut cloud, 210);
     let records = &mut renamed.targets[0].0.records;
-    confirm_published_names(records, &renamed.data.playlists, &cloud.data.playlists);
+    confirm_published(records, &renamed.data.playlists, &cloud.data.playlists);
 
     second.sync(&mut cloud, 220);
     second.rename("newest", 230);
@@ -528,11 +530,7 @@ fn a_name_that_never_reached_the_remote_does_not_hide_the_same_rename_from_elsew
     first.rename("new", 200);
     let mut base = first.targets[0].0.clone();
     let published = first.data.playlists.clone();
-    assert!(note_names_to_publish(
-        &mut base.records,
-        &published,
-        &published
-    ));
+    assert!(note_publishing(&mut base.records, &published, &published));
 
     first.rename("old", 300);
     let local = &first.data.playlists[0];
@@ -646,9 +644,13 @@ fn three_versions_do_not_chase_each_other_through_two_targets() {
     assert!(!has_data_changed(&first.data, &second.data));
 }
 
-fn random_edit(device: &mut Device, sequence: &mut Sequence, now: i64) {
+/// 随机改动的种类，[`SONG_EDITS_TOO`] 还会改歌曲信息
+const PLAYLIST_EDITS: u64 = 6;
+const SONG_EDITS_TOO: u64 = 8;
+
+fn random_edit(device: &mut Device, sequence: &mut Sequence, now: i64, kinds: u64) {
     device.current = ["7", "8"][sequence.below(2) as usize];
-    match sequence.below(6) {
+    match sequence.below(kinds) {
         0 => device.rename(&format!("name {now}"), now),
         1 => device.drag_playlists(now),
         2 | 3 => {
@@ -663,6 +665,14 @@ fn random_edit(device: &mut Device, sequence: &mut Sequence, now: i64) {
             ids.rotate_left(sequence.below(count) as usize);
             let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
             device.reorder_songs(&ids, now);
+        }
+        kind @ (6 | 7) => {
+            let count = device.playlist().songs.len().max(1) as u64;
+            let playlist = device.edit();
+            if let Some(song) = playlist.songs.get_mut(sequence.below(count) as usize) {
+                song.custom_name = (kind == 6).then(|| format!("title {now}"));
+                playlist.modified_at = now;
+            }
         }
         _ if !device.playlist().songs.is_empty() => {
             let playlist = device.edit();
@@ -682,7 +692,7 @@ fn random_edit(device: &mut Device, sequence: &mut Sequence, now: i64) {
 
 /// 随机改动、随机先后同步之后，所有设备必须一致并停止上传；最多一台还是旧版。
 /// 每台设备依次同步全部目标与自动同步一样；也试每轮换一个起点，以及每轮都按同一个打乱的次序
-fn devices_settle_after_random_edits(target_count: usize, with_outdated: bool) {
+fn devices_settle_after_random_edits(target_count: usize, with_outdated: bool, kinds: u64) {
     for seed in 1..=100 {
         let mut sequence = Sequence(seed);
         let (device, _, cloud) = synced_pair(vec![added("1", 10), added("2", 5)]);
@@ -709,7 +719,7 @@ fn devices_settle_after_random_edits(target_count: usize, with_outdated: bool) {
                 let target = sequence.below(target_count as u64) as usize;
                 devices[device].sync_target(target, &mut clouds[target], now);
             } else {
-                random_edit(&mut devices[device], &mut sequence, now);
+                random_edit(&mut devices[device], &mut sequence, now, kinds);
             }
         }
         let mut steps: Vec<usize> = (0..devices.len() * target_count).collect();
@@ -745,15 +755,15 @@ fn devices_settle_after_random_edits(target_count: usize, with_outdated: bool) {
 
 #[test]
 fn devices_sharing_one_target_settle_and_stop_uploading() {
-    devices_settle_after_random_edits(1, false);
+    devices_settle_after_random_edits(1, false, PLAYLIST_EDITS);
 }
 
 #[test]
 fn devices_with_two_targets_settle_and_stop_uploading() {
-    devices_settle_after_random_edits(2, false);
+    devices_settle_after_random_edits(2, false, PLAYLIST_EDITS);
 }
 
 #[test]
 fn one_device_without_the_update_still_settles_with_the_others() {
-    devices_settle_after_random_edits(1, true);
+    devices_settle_after_random_edits(1, true, PLAYLIST_EDITS);
 }

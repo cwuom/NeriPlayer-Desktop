@@ -245,29 +245,29 @@ pub(crate) fn save_base_snapshot(
     save_playlist_records(connection, scope, &records)
 }
 
-/// 上传前先记下要发布的歌单名：远端可能已经收到，本机却没等到结果
-pub(crate) fn note_names_to_publish(
+/// 上传前先记下要发布的歌单名和歌曲信息：远端可能已经收到，本机却没等到结果
+pub(crate) fn note_publishing(
     connection: &Connection,
     local: &SyncData,
     published: &SyncData,
     scope: &str,
 ) -> AppResult<()> {
     let mut records = load_playlist_records(connection, scope)?;
-    if merge::note_names_to_publish(&mut records, &local.playlists, &published.playlists) {
+    if merge::note_publishing(&mut records, &local.playlists, &published.playlists) {
         save_playlist_records(connection, scope, &records)?;
     }
     Ok(())
 }
 
-/// 上传成功后先记下两边已经一致的歌单名，后面的步骤可能失败
-pub(crate) fn confirm_published_names(
+/// 上传成功后先记下两边已经一致的歌单名和歌曲信息，后面的步骤可能失败
+pub(crate) fn confirm_published(
     connection: &Connection,
     local: &SyncData,
     published: &SyncData,
     scope: &str,
 ) -> AppResult<()> {
     let mut records = load_playlist_records(connection, scope)?;
-    merge::confirm_published_names(&mut records, &local.playlists, &published.playlists);
+    merge::confirm_published(&mut records, &local.playlists, &published.playlists);
     save_playlist_records(connection, scope, &records)
 }
 
@@ -472,13 +472,13 @@ mod tests {
             .write(|transaction| {
                 save_base_snapshot(transaction, &named("old"), "github-a")?;
                 let old = load_playlist_records(transaction, "github-a")?;
-                confirm_published_names(transaction, &named("new"), &named("new"), "github-a")?;
+                confirm_published(transaction, &named("new"), &named("new"), "github-a")?;
                 let confirmed = load_playlist_records(transaction, "github-a")?;
                 let expected = merge::record_playlists(&named("new").playlists, old);
                 assert_eq!(confirmed, expected);
 
                 // 名字来自远端时本机还没写回，不能当成已经同步
-                confirm_published_names(transaction, &named("new"), &named("theirs"), "github-a")?;
+                confirm_published(transaction, &named("new"), &named("theirs"), "github-a")?;
                 assert_eq!(load_playlist_records(transaction, "github-a")?, confirmed);
                 assert!(load_playlist_records(transaction, "webdav-b")?.is_empty());
                 Ok(())

@@ -380,7 +380,7 @@ pub(super) async fn github(
             });
         };
         manager::ensure_local_playlist_epoch(epoch)?;
-        manager::note_names_to_publish(local, &merged, &scope)?;
+        manager::note_publishing(local, &merged, &scope)?;
         let verified = snapshot
             .as_ref()
             .map(|snapshot| snapshot.paths.clone())
@@ -401,7 +401,7 @@ pub(super) async fn github(
             Ok(version) => {
                 // 远端已经改写，许可到此用完；后面的回读失败也不能留着它再升级一次
                 approval::consume("github", &target)?;
-                manager::confirm_published_names(local, &merged, &scope)?;
+                manager::confirm_published(local, &merged, &scope)?;
                 let committed = api
                     .get_file_at_ref(
                         &config.owner,
@@ -497,7 +497,7 @@ async fn webdav_with_epoch_guard(
                 api.put_objects(&prepared, observed, &verified, lease)
                     .await?;
                 require_unchanged_legacy_file(&api, lease, &remote).await?;
-                manager::note_names_to_publish(local, &merged, &scope)?;
+                manager::note_publishing(local, &merged, &scope)?;
                 let written = api.put_manifest(&prepared, observed, lease).await?;
                 let published = api.published_manifest(&prepared, lease).await;
                 let replaced =
@@ -506,7 +506,7 @@ async fn webdav_with_epoch_guard(
                 // 这次回读以及后面的核对、整理或解锁失败，也不能留着它再升级一次
                 if published.is_ok() || (written && !replaced) {
                     approval::consume("webdav", &api.target())?;
-                    manager::confirm_published_names(local, &merged, &scope)?;
+                    manager::confirm_published(local, &merged, &scope)?;
                 }
                 published
             };
@@ -1024,7 +1024,7 @@ mod tests {
                 let base = manager::load_base_snapshot(&scope).unwrap();
                 let elsewhere = named("newest", 250);
                 let merged = merge::three_way_merge(&renamed, &elsewhere, 100, &base);
-                assert_eq!(merged.playlists[0].name, "newest");
+                assert_eq!(names(&merged), ["newest"; 2]);
             }
 
             let renamed_back = named("old", 300);
@@ -1033,8 +1033,8 @@ mod tests {
                     .await
                     .unwrap();
             assert!(completed.uploaded);
-            assert_eq!(completed.merged.playlists[0].name, "old");
-            assert_eq!(completed.remote.unwrap().playlists[0].name, "new");
+            assert_eq!(names(&completed.merged), ["old"; 2]);
+            assert_eq!(names(&completed.remote.unwrap()), ["new"; 2]);
             server.finish().await;
         }
     }
@@ -1048,8 +1048,8 @@ mod tests {
             .await
             .unwrap();
         assert!(completed.uploaded);
-        assert_eq!(completed.remote.unwrap().playlists[0].name, "old");
-        assert_eq!(completed.merged.playlists[0].name, "new");
+        assert_eq!(names(&completed.remote.unwrap()), ["old"; 2]);
+        assert_eq!(names(&completed.merged), ["new"; 2]);
         server.finish().await;
     }
 
@@ -1260,11 +1260,28 @@ mod tests {
         approval::consume("github", &target).unwrap();
     }
 
+    /// 歌单和里面那首歌都叫这个名字
     fn named(name: &str, modified_at: i64) -> SyncData {
         let mut data = library();
         data.playlists[0].name = name.into();
+        data.playlists[0].songs = vec![SyncSong {
+            id: "1".into(),
+            name: "song".into(),
+            added_at: 1,
+            custom_name: Some(name.into()),
+            sync_metadata_version: crate::sync::models::CURRENT_SYNC_METADATA_VERSION,
+            ..Default::default()
+        }];
         data.playlists[0].modified_at = modified_at;
         data
+    }
+
+    fn names(data: &SyncData) -> [&str; 2] {
+        let playlist = &data.playlists[0];
+        [
+            &playlist.name,
+            playlist.songs[0].custom_name.as_deref().unwrap(),
+        ]
     }
 
     /// 两边原来都叫 old，本机在 200 改成 new，上传时服务器出错
