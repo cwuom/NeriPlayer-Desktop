@@ -25,8 +25,8 @@ The name and icon are inspired by Kazamata Neri (风又音理), a character from
 </p>
 
 <p>
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases/latest"><img alt="Latest stable release" src="https://img.shields.io/github/v/release/cwuom/NeriPlayer-Desktop?label=stable" /></a>
-  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/cwuom/NeriPlayer-Desktop/total?label=downloads" /></a>
+  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases/latest"><img alt="Latest stable release" src="https://raw.githubusercontent.com/cwuom/NeriPlayer-Desktop/badges/stable-en.svg" /></a>
+  <a href="https://github.com/cwuom/NeriPlayer-Desktop/releases"><img alt="Downloads" src="https://raw.githubusercontent.com/cwuom/NeriPlayer-Desktop/badges/downloads-en.svg" /></a>
   <a href="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml"><img alt="Build status" src="https://github.com/cwuom/NeriPlayer-Desktop/actions/workflows/build.yml/badge.svg" /></a>
   <a href="https://t.me/ouom_pub"><img alt="Telegram channel" src="https://img.shields.io/badge/Telegram-@ouom__pub-26A5E4?logo=telegram&logoColor=white" /></a>
 </p>
