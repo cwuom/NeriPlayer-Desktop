@@ -147,8 +147,7 @@ describe('createTrackEditing', () => {
   it('keeps the edited info after switching to another song and back', () => {
     const player = editingQueue(track('bilibili:1:2'), track('b'))
     const edited = { title: 'mine', artist: 'me', coverUrl: 'cover' }
-    player.updateCurrentTrackInfo(edited)
-    player.patchCurrentTrackSyncPayload({ customName: 'mine' })
+    player.save(edited)
     player.playAt(1)
     player.playAt(0)
     expect(player.currentTrack.value).toMatchObject({ ...edited, syncPayload: { customName: 'mine' } })
@@ -192,6 +191,26 @@ describe('createTrackEditing', () => {
     expect(player.queue.value[0].title).toBe('again')
   })
 
+  it('touches no part when it cannot tell which one is playing', () => {
+    const player = editingQueue(videoPart(11), videoPart(22))
+    const before = player.queue.value
+    player.currentTrack.value = { ...videoPart(33), album: '' }
+    player.save({ title: 'mine' })
+    expect(player.queue.value).toBe(before)
+  })
+
+  it('keeps what each copy of a song remembers when lyrics are saved or one field is restored', () => {
+    const player = editingQueue({ ...track('a', 'favorites:a'), title: 'renamed', syncPayload: { customName: 'renamed', originalName: 'in the playlist' } })
+    player.currentTrack.value = { ...track('a'), title: 'name of the download' }
+    player.save({ artist: 'me' })
+    player.patchCurrentTrackSyncPayload({ ...player.currentTrack.value?.syncPayload, matchedLyric: 'new' })
+    expect(player.queue.value[0].syncPayload).toMatchObject({
+      matchedLyric: 'new', customName: 'renamed', originalName: 'in the playlist', customArtist: 'me',
+    })
+    player.restoreOriginalTrackInfo()
+    expect(player.queue.value[0]).toMatchObject({ title: 'renamed', artist: 'artist', syncPayload: { customName: 'renamed', matchedLyric: 'new' } })
+  })
+
   it('leaves the queue alone when the playing song is not in it', () => {
     const queue = ref([track('b'), track('')])
     const before = queue.value
@@ -210,6 +229,24 @@ describe('createTrackEditing', () => {
       expect(song).toMatchObject({ title: 'by a mod', artist: 'me' })
       expect(originalOf(song)).toMatchObject({ title: 'modded', artist: 'me' })
     }
+  })
+
+  it('remembers the own name in the queue when the user writes the very name a mod shows', () => {
+    const player = editingQueue(relabeled(track('same'), { title: 'by a mod' }))
+    player.currentTrack.value = { ...player.queue.value[0] }
+    player.save({ title: 'by a mod' })
+    expect(player.queue.value[0].syncPayload).toMatchObject({ customName: 'by a mod', originalName: 'same' })
+  })
+
+  it('does not bring an undone edit back with the mod, which also changed another field', async () => {
+    const player = editingQueue(track('two fields'))
+    const corrections = new SongCorrections(async song => ({ ...song, title: 'two fields', artist: 'by a mod' }), player.relabelTracks)
+    player.save({ title: 'mine' })
+    await corrections.correct(player.currentTrack.value!, () => true)
+    player.restoreOriginalTrackInfo()
+    corrections.restore()
+    expect(player.currentTrack.value).toMatchObject({ title: 'two fields', artist: 'artist' })
+    expect(player.queue.value[0]).toMatchObject({ title: 'two fields', artist: 'artist' })
   })
 
   // 模组换上的名字也可能正好就是原来的

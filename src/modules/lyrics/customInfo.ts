@@ -53,18 +53,38 @@ export function withUpdatedCustomInfoPayload(
   return base
 }
 
-export function hasCustomInfo(track: TrackInfo | null | undefined): boolean {
-  return !!track && FIELDS.some(({ label, custom, original }) =>
-    text(track.syncPayload, custom) !== undefined || (!track[label]?.trim() && text(track.syncPayload, original) !== undefined))
+/** 用户改过哪几项 */
+export function customLabels(track: TrackInfo | null | undefined): Label[] {
+  return FIELDS.filter(({ label, custom, original }) => track
+    && (text(track.syncPayload, custom) !== undefined || (!track[label]?.trim() && text(track.syncPayload, original) !== undefined)))
+    .map(({ label }) => label)
 }
 
-/** 改回原来的歌名、歌手和封面要写入的内容。没改过的字段、歌词、偏移和歌曲编号都不动 */
-export function withoutCustomInfo(track: TrackInfo): Partial<TrackInfo> {
+const INFO_KEYS: ReadonlySet<string> = new Set(FIELDS.flatMap(({ custom, original }) => [...custom, ...original]))
+const MATCH_KEYS: ReadonlySet<string> = new Set(['matchedSongId', 'matched_song_id'])
+
+function pick(payload: Payload | null | undefined, wanted: (key: string) => boolean): Payload {
+  return Object.fromEntries(Object.entries(payload ?? {}).filter(([key]) => wanted(key)))
+}
+
+/** 只带歌曲信息的载荷。从播放历史放起的歌，歌词和偏移可能比歌单里的旧，存信息时不能一起写回去 */
+export function customInfoOnly(track: TrackInfo): TrackInfo {
+  return { ...track, syncPayload: pick(track.syncPayload, key => INFO_KEYS.has(key) || MATCH_KEYS.has(key)) }
+}
+
+/** 换上 `payload`，歌曲信息仍用 `own` 里记着的 */
+export function keepingCustomInfo(payload: Payload | undefined, own: Payload | null | undefined): Payload | undefined {
+  const info = pick(own, key => INFO_KEYS.has(key))
+  return payload || Object.keys(info).length ? { ...pick(payload, key => !INFO_KEYS.has(key)), ...info } : undefined
+}
+
+/** 把 `labels` 改回原来的要写入的内容。没改过的字段、歌词、偏移和歌曲编号都不动 */
+export function withoutCustomInfo(track: TrackInfo, labels: readonly Label[]): Partial<TrackInfo> {
   const payload: Payload = { ...track.syncPayload }
   const patch: Partial<TrackInfo> = {}
   for (const { label, custom, original, own } of FIELDS) {
     const before = text(payload, original)
-    if (before === undefined && text(payload, custom) === undefined) continue
+    if (!labels.includes(label) || (before === undefined && text(payload, custom) === undefined)) continue
     // 原来没有歌手或封面的歌，没有原来的值可记；歌名不会是空的
     patch[label] = before ?? text(payload, own) ?? (label === 'title' ? track.title : '')
     // 写成 null 才是有意清空：不带这一项，后端会留着歌单里的旧值

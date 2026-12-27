@@ -501,6 +501,7 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
+    persistInfo: () => sync.persistTrackSyncPayload(customInfo.customInfoOnly(player.currentTrack)),
     runPageWork: work => work(), editTargetChanged: () => false,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
     settings: { preferWordTimedLyrics: preferWordTimed }, trackSwitches,

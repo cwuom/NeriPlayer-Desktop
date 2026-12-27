@@ -8,7 +8,7 @@ import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { toEditableLyricsText, toEditableTranslationText } from '@/modules/lyrics/lyricsFormat'
 import { fetchLyrics, fetchQqSongLyrics } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
-import type { CustomInfo } from '@/modules/lyrics/customInfo'
+import { customInfoOnly, type CustomInfo } from '@/modules/lyrics/customInfo'
 import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
@@ -54,6 +54,10 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
    */
   const trackSwitches = trackSwitchCounter(player)
   const { lockEditTarget, editTargetChanged } = useEditTarget()
+
+  async function persistInfo() {
+    if (player.currentTrack) await persistTrackSyncPayload(customInfoOnly(player.currentTrack))
+  }
 
   /** 搜过之后才显示「无搜索结果」 */
   const infoSearched = ref(false)
@@ -144,7 +148,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (Object.keys(patch).length > 0) {
       // 展示字段与 syncPayload custom* 一起更新, 并写回本地歌单供同步上传 (对齐 Android)
       player.saveCustomTrackInfo({ ...patch, matchedSongId: String(result.id || '') || undefined })
-      await persistTrackSyncPayload(player.currentTrack)
+      await persistInfo()
     }
     const lyricsError = applyInfoFields.value.lyrics ? await applySearchResultLyrics(result, track, switches) : null
     if (lyricsError) toast.error(lyricsError)
@@ -265,7 +269,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (Object.keys(info).length > 0) {
       // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
       player.saveCustomTrackInfo(info)
-      await persistTrackSyncPayload(player.currentTrack)
+      await persistInfo()
     }
     toast.success(t('player.info_applied'))
     goBackToMain()
@@ -274,7 +278,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   async function restoreInfo() {
     if (editTargetChanged()) return
     player.restoreOriginalTrackInfo()
-    await persistTrackSyncPayload(player.currentTrack)
+    await persistInfo()
     toast.success(t('player.info_restored'))
     goBackToMain()
   }

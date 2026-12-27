@@ -74,7 +74,7 @@ describe('song info editor', () => {
     editor.editTitle.value = 'new title'
     await editor.saveEditInfo()
     expect(mocks.player.saveCustomTrackInfo).toHaveBeenCalledWith({ title: 'new title' })
-    expect(persistTrackSyncPayload).toHaveBeenCalledWith(mocks.player.currentTrack)
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith({ ...mocks.player.currentTrack, syncPayload: {} })
     expect(goBackToMain).toHaveBeenCalledOnce()
   })
 
@@ -126,11 +126,13 @@ describe('song info editor', () => {
   })
 
   it('writes the restored info back to the playlists', async () => {
+    // 从旧的播放历史放起来的，歌词可能没有歌单里的新
+    Object.assign(mocks.player.currentTrack!, { syncPayload: { addedAt: 5, matchedLyric: 'old', customName: null, matchedSongId: '1' } })
     const editor = useTrackInfoEditing(context())
     editor.openEditInfo()
     await editor.restoreInfo()
     expect(mocks.player.restoreOriginalTrackInfo).toHaveBeenCalledOnce()
-    expect(persistTrackSyncPayload).toHaveBeenCalledWith(mocks.player.currentTrack)
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith({ ...mocks.player.currentTrack, syncPayload: { customName: null, matchedSongId: '1' } })
     expect(goBackToMain).toHaveBeenCalledOnce()
   })
 
