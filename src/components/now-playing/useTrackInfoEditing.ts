@@ -24,6 +24,10 @@ import type { InfoSearchPlatform, InfoSearchResult, NowPlayingSheetContext } fro
 
 const log = createLogger('now-playing')
 
+type InfoField = keyof CustomInfo
+/** 改了却没能存进歌单的几项。关掉播放页或换歌再回来，再保存一次仍能补上 */
+const unsavedFields = new Map<string, ReadonlySet<InfoField>>()
+
 /** 「获取歌曲信息」搜索并按字段回填，以及手工「编辑歌曲信息」 */
 export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const { ipc, goToSubView, goBackToMain, cacheLyricsForTrack, commitLyricsToTrack } = context
@@ -55,10 +59,18 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const trackSwitches = trackSwitchCounter(player)
   const { lockEditTarget, editTargetChanged } = useEditTarget()
 
-  /** 把刚改的几项写进歌单，返回写成没有 */
-  async function persistInfo(fields: readonly (keyof CustomInfo)[]): Promise<boolean> {
+  /** 把刚改的几项写进歌单，连同上次没写成的，返回写成没有 */
+  async function persistInfo(changed: readonly InfoField[]): Promise<boolean> {
     const track = player.currentTrack
-    return !track || !fields.length || await persistTrackSyncPayload(customInfoOnly(track, fields)) !== null
+    if (!track) return true
+    const song = JSON.stringify([track.id, track.playlistKey])
+    const fields = [...new Set([...changed, ...unsavedFields.get(song) ?? []])]
+    if (!fields.length) return true
+    const saved = await persistTrackSyncPayload(customInfoOnly(track, fields)) !== null
+    // 等的时候可能又有别的写入，只动这一次的几项
+    const others = [...unsavedFields.get(song) ?? []].filter(field => !fields.includes(field))
+    unsavedFields.set(song, new Set(saved ? others : [...others, ...fields]))
+    return saved
   }
 
   function reportSaved(saved: boolean, message: string) {
@@ -157,7 +169,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
       if (result.id) patch.matchedSongId = String(result.id)
       // 展示字段与 syncPayload custom* 一起更新, 并写回本地歌单供同步上传 (对齐 Android)
       player.saveCustomTrackInfo(patch)
-      saved = await persistInfo(Object.keys(patch) as (keyof CustomInfo)[])
+      saved = await persistInfo(Object.keys(patch) as InfoField[])
     }
     const lyricsError = applyInfoFields.value.lyrics ? await applySearchResultLyrics(result, track, switches) : null
     if (lyricsError) toast.error(lyricsError)
@@ -275,7 +287,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (editTitle.value !== openedInfo.title) info.title = editTitle.value
     if (editArtist.value !== openedInfo.artist) info.artist = editArtist.value
     if (editCoverUrl.value !== openedInfo.coverUrl) info.coverUrl = editCoverUrl.value
-    const fields = Object.keys(info) as (keyof CustomInfo)[]
+    const fields = Object.keys(info) as InfoField[]
     // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
     if (fields.length) player.saveCustomTrackInfo(info)
     // 先回主页：等写完再回，会关掉用户这期间打开的别的页面

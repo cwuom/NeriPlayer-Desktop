@@ -154,6 +154,17 @@ describe('song info editor', () => {
       expect(goBackToMain).toHaveBeenCalledOnce()
       expect(mocks.toasts).toEqual(['error:player.info_playlist_save_failed'])
     }
+
+    // 关掉播放页再打开，表单里没有新的改动，也要把没写成的补上；写成以后就不再写
+    vi.mocked(persistTrackSyncPayload).mockClear()
+    const reopened = useTrackInfoEditing(context())
+    for (let i = 0; i < 2; i++) {
+      reopened.openEditInfo()
+      await reopened.saveEditInfo()
+    }
+    expect(persistTrackSyncPayload).toHaveBeenCalledOnce()
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith(expect.objectContaining({ syncPayload: { customName: null } }))
+    expect(mocks.toasts.slice(1)).toEqual(['success:player.info_applied', 'success:player.info_applied'])
   })
 
   it('does not apply a search result found for the previous song', async () => {

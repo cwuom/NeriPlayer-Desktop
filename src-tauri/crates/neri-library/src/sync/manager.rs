@@ -700,10 +700,12 @@ pub fn edited_sync_payload(
     let mut payload: SyncSong = if edited.contains_key("addedAt") {
         serde_json::from_value(edited.clone().into())?
     } else {
-        let mut merged = serde_json::to_value(&membership)?;
+        let before = serde_json::to_value(&membership)?;
+        let mut merged = before.clone();
         for (key, value) in edited.iter().filter(|(key, _)| is_user_edit(key)) {
             merged[key] = value.clone();
         }
+        super::edited_info::keep_own_originals(stored, &before, edited, &mut merged);
         serde_json::from_value(merged)?
     };
     payload.id = membership.id;

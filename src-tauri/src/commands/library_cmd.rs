@@ -5,7 +5,7 @@ use neri_library::library::{
     playlist::{self, PlaylistStore},
     playlist_member, scanner,
 };
-use neri_library::sync::manager;
+use neri_library::sync::{edited_info, manager};
 use neri_model::mod_song::ModSongRef;
 use neri_model::sync::models::SyncCausalToken;
 use neri_model::sync::models::SyncFavoritePlaylist;
@@ -613,22 +613,23 @@ fn updated_playlist_track(
         return Ok(updated);
     };
     let song = manager::edited_sync_payload(existing, payload)?;
-    let partial = !payload.contains_key("addedAt");
-    // 界面没带上的自定义名字和封面仍在载荷里，显示的内容要和它一致
-    let kept = |field: &str, custom: &Option<String>, stored: Option<&String>| {
-        let stored = stored.filter(|_| partial);
-        let value = custom.as_ref().or(stored).cloned();
-        value.filter(|_| !payload.contains_key(field))
-    };
-    if let Some(name) = kept("customName", &song.custom_name, Some(&existing.title)) {
-        updated.title = name;
-    }
-    if let Some(artist) = kept("customArtist", &song.custom_artist, Some(&existing.artist)) {
-        updated.artist = artist;
-    }
-    let cover = existing.cover_url.as_ref();
-    if let Some(cover) = kept("customCoverUrl", &song.custom_cover_url, cover) {
-        updated.cover_url = Some(cover);
+    if payload.contains_key("addedAt") {
+        // 界面没带上的自定义名字和封面仍在载荷里，显示的内容要和它一致
+        let kept = |field: &str, value: &Option<String>| {
+            value.clone().filter(|_| !payload.contains_key(field))
+        };
+        if let Some(name) = kept("customName", &song.custom_name) {
+            updated.title = name;
+        }
+        if let Some(artist) = kept("customArtist", &song.custom_artist) {
+            updated.artist = artist;
+        }
+        if let Some(cover) = kept("customCoverUrl", &song.custom_cover_url) {
+            updated.cover_url = Some(cover);
+        }
+    } else {
+        (updated.title, updated.artist, updated.cover_url) =
+            edited_info::shown_after_edit(existing, payload, track);
     }
     updated.sync_payload = Some(song);
     Ok(updated)

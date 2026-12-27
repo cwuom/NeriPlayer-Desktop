@@ -1182,7 +1182,7 @@
     "info_applied": "Song info applied",
     "edit_track_changed": "The song has changed, so nothing was saved. Reopen this to edit the current song",
     "info_restored": "Original info restored",
-    "info_playlist_save_failed": "Changed here, but it could not be saved to the playlist. Play the song from the playlist again and retry",
+    "info_playlist_save_failed": "Changed here, but it could not be saved to the playlist. Open Edit Song Info and save again",
     "quality_changing": "Switching quality...",
     "not_available": "Not available for this source",
     "source_netease": "NetEase",
