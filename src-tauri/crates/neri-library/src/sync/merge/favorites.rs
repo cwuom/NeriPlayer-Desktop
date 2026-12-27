@@ -71,7 +71,7 @@ fn merge_single_favorite(
             return result;
         }
         let mut result = newer.clone();
-        result.songs = deduplicate_songs(&[left.songs.clone(), right.songs.clone()].concat());
+        result.songs = merge_favorite_songs(&left, &right);
         result.track_count = left
             .track_count
             .max(right.track_count)
@@ -95,16 +95,48 @@ fn merge_single_favorite(
     } else {
         older.cover_url.clone()
     };
-    result.songs = deduplicate_songs(&[left.songs.clone(), right.songs.clone()].concat());
+    result.songs = merge_favorite_songs(&left, &right);
     result.track_count = left
         .track_count
         .max(right.track_count)
         .max(result.songs.len() as i32);
     result.added_time = left.added_time.max(right.added_time);
     result.modified_at = left.modified_at.max(right.modified_at);
+    // 同一版本却有两种先后时推进版本，否则用着两个同步目标的手机会每次换一种顺序
+    if left.modified_at == right.modified_at && orders_differ(&left, &right) {
+        result.modified_at = result.modified_at.saturating_add(1);
+    }
     if result.sort_order == 0 {
         result.sort_order = older.sort_order;
     }
     result.is_deleted = false;
     result
+}
+
+/// 歌的先后听改得更晚的那边；时间相同时跟随远端，避免和本机优先的旧版本轮流上传
+/// （对齐 Android SyncFavoritePlaylistMergePolicy）
+fn merge_favorite_songs(
+    left: &SyncFavoritePlaylist,
+    right: &SyncFavoritePlaylist,
+) -> Vec<SyncSong> {
+    if left.modified_at > right.modified_at {
+        songs_in_order(left, right)
+    } else {
+        songs_in_order(right, left)
+    }
+}
+
+fn songs_in_order(first: &SyncFavoritePlaylist, second: &SyncFavoritePlaylist) -> Vec<SyncSong> {
+    deduplicate_songs(&[first.songs.as_slice(), second.songs.as_slice()].concat())
+}
+
+fn orders_differ(left: &SyncFavoritePlaylist, right: &SyncFavoritePlaylist) -> bool {
+    let keys = |songs: &[SyncSong]| {
+        songs
+            .iter()
+            .map(SyncSong::identity_keys)
+            .collect::<Vec<_>>()
+    };
+    keys(&left.songs) != keys(&right.songs)
+        && keys(&songs_in_order(left, right)) != keys(&songs_in_order(right, left))
 }
