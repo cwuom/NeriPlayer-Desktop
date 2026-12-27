@@ -55,8 +55,15 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const trackSwitches = trackSwitchCounter(player)
   const { lockEditTarget, editTargetChanged } = useEditTarget()
 
-  async function persistInfo() {
-    if (player.currentTrack) await persistTrackSyncPayload(customInfoOnly(player.currentTrack))
+  /** 把刚改的几项写进歌单，返回写成没有 */
+  async function persistInfo(fields: readonly (keyof CustomInfo)[]): Promise<boolean> {
+    const track = player.currentTrack
+    return !track || !fields.length || await persistTrackSyncPayload(customInfoOnly(track, fields)) !== null
+  }
+
+  function reportSaved(saved: boolean, message: string) {
+    if (saved) toast.success(message)
+    else toast.error(t('player.info_playlist_save_failed'))
   }
 
   /** 搜过之后才显示「无搜索结果」 */
@@ -145,14 +152,16 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (applyInfoFields.value.title) patch.title = result.title || track.title || ''
     if (applyInfoFields.value.artist) patch.artist = result.artist || track.artist || ''
     if (applyInfoFields.value.cover) patch.coverUrl = result.cover_url || result.coverUrl || track.coverUrl || ''
+    let saved = true
     if (Object.keys(patch).length > 0) {
+      if (result.id) patch.matchedSongId = String(result.id)
       // 展示字段与 syncPayload custom* 一起更新, 并写回本地歌单供同步上传 (对齐 Android)
-      player.saveCustomTrackInfo({ ...patch, matchedSongId: String(result.id || '') || undefined })
-      await persistInfo()
+      player.saveCustomTrackInfo(patch)
+      saved = await persistInfo(Object.keys(patch) as (keyof CustomInfo)[])
     }
     const lyricsError = applyInfoFields.value.lyrics ? await applySearchResultLyrics(result, track, switches) : null
     if (lyricsError) toast.error(lyricsError)
-    else toast.success(t('player.info_applied'))
+    else reportSaved(saved, t('player.info_applied'))
     infoApplyCandidate.value = null
     goBackToMain()
   }
@@ -266,21 +275,19 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (editTitle.value !== openedInfo.title) info.title = editTitle.value
     if (editArtist.value !== openedInfo.artist) info.artist = editArtist.value
     if (editCoverUrl.value !== openedInfo.coverUrl) info.coverUrl = editCoverUrl.value
-    if (Object.keys(info).length > 0) {
-      // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
-      player.saveCustomTrackInfo(info)
-      await persistInfo()
-    }
-    toast.success(t('player.info_applied'))
+    const fields = Object.keys(info) as (keyof CustomInfo)[]
+    // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
+    if (fields.length) player.saveCustomTrackInfo(info)
+    // 先回主页：等写完再回，会关掉用户这期间打开的别的页面
     goBackToMain()
+    reportSaved(await persistInfo(fields), t('player.info_applied'))
   }
 
   async function restoreInfo() {
     if (editTargetChanged()) return
-    player.restoreOriginalTrackInfo()
-    await persistInfo()
-    toast.success(t('player.info_restored'))
+    const restored = player.restoreOriginalTrackInfo()
     goBackToMain()
+    reportSaved(await persistInfo(restored), t('player.info_restored'))
   }
 
   return {

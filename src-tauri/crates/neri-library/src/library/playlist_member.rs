@@ -15,7 +15,7 @@ use super::playlist::{
 use crate::db::{self, UserDatabase};
 use crate::sync::manager::{
     are_different_video_parts, playlist_track_identity_key_pub, recognize_synced_track,
-    track_to_sync_song, tracks_to_sync_songs_pub,
+    track_to_sync_song, tracks_to_sync_songs_pub, video_part,
 };
 use crate::sync::models::{normalize_sync_causal_tokens, SyncPlaylistSongDeletion};
 use neri_common::error::{AppError, AppResult};
@@ -189,6 +189,11 @@ fn update_members_in(
         has_key(&member.track, &key)
             || (same_id && !are_different_video_parts(&member.track, track))
     });
+    // 不知道放的是哪一个分 P，歌单里又有好几个时，只认说得准的那一行
+    let parts: BTreeSet<_> = members.iter().map(|it| video_part(&it.track)).collect();
+    if video_part(track).is_none() && parts.len() > 1 {
+        members.retain(|member| has_key(&member.track, &key));
+    }
     if members.is_empty() {
         return Ok(0);
     }

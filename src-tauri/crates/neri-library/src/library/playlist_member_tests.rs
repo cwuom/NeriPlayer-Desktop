@@ -276,6 +276,42 @@ fn updating_one_video_part_leaves_the_other_alone() {
     assert_eq!(titles, ["Edited", "Two"]);
 }
 
+/// 还不知道放的是哪一个分 P 时，不能把几个分 P 改成一样的
+#[test]
+fn updating_an_unknown_video_part_leaves_the_known_ones_alone() {
+    let database = library();
+    let part = |album: &str, title: &str| TrackInfo {
+        title: title.into(),
+        album: album.into(),
+        source: TrackSource::Bilibili,
+        ..track("bilibili:170001", "")
+    };
+    let known = [part("Bilibili|1|BV1", "One"), part("Bilibili|2|BV1", "Two")];
+    let edited = part("", "Edited");
+    let update = |tracks: Vec<TrackInfo>| {
+        let mut store = load(&database);
+        store.playlists[0].tracks = tracks;
+        save(&database, &store);
+        let rename = |existing: &TrackInfo| {
+            Ok(TrackInfo {
+                title: "Edited".into(),
+                ..existing.clone()
+            })
+        };
+        update_members_in(&database, None, &edited, 9, rename).unwrap();
+        let tracks = load(&database).playlists[0].tracks.clone();
+        tracks.into_iter().map(|it| it.title).collect::<Vec<_>>()
+    };
+
+    assert_eq!(update(known.to_vec()), ["One", "Two"]);
+    let whole = part("", "Whole");
+    assert_eq!(
+        update([&known[..], &[whole]].concat()),
+        ["One", "Two", "Edited"]
+    );
+    assert_eq!(update(known[..1].to_vec()), ["Edited"]);
+}
+
 #[test]
 fn adding_again_withdraws_only_deletions_without_tokens() {
     let database = library();

@@ -4,7 +4,7 @@ import {
   persistTrackSyncPayload,
   toBackendTrack,
 } from '@/modules/lyrics/syncTrackPayload'
-import { withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
+import { customInfoOnly, withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
@@ -207,6 +207,18 @@ describe('withUpdatedCustomInfoPayload', () => {
   })
 })
 
+describe('customInfoOnly', () => {
+  it('keeps the changed fields and what tells the song apart, nothing else', () => {
+    const syncPayload = {
+      id: 1, subAudioId: '22', addedAt: 5, matchedLyric: 'old', customName: 'X', originalName: 'Song', customArtist: 'old', matchedSongId: 'netease:1',
+    }
+    expect(customInfoOnly(track({ syncPayload }), ['title', 'coverUrl']).syncPayload)
+      .toEqual({ id: 1, subAudioId: '22', customName: 'X', originalName: 'Song', customCoverUrl: null })
+    expect(customInfoOnly(track({ syncPayload }), ['matchedSongId']).syncPayload)
+      .toEqual({ id: 1, subAudioId: '22', matchedSongId: 'netease:1' })
+  })
+})
+
 describe('persistTrackSyncPayload', () => {
   it('skips the IPC call for missing tracks or tracks without an id', async () => {
     expect(await persistTrackSyncPayload(null)).toBe(0)
@@ -244,11 +256,11 @@ describe('persistTrackSyncPayload', () => {
     expect(await persistTrackSyncPayload(track())).toBe(0)
   })
 
-  it('returns zero and logs a warning when the IPC call fails', async () => {
+  it('returns null and logs a warning when the IPC call fails', async () => {
     const failure = new Error('db locked')
     mocks.invoke.mockRejectedValue(failure)
 
-    expect(await persistTrackSyncPayload(track())).toBe(0)
+    expect(await persistTrackSyncPayload(track())).toBeNull()
     expect(mocks.warn).toHaveBeenCalledWith('persistTrackSyncPayload failed:', failure)
   })
 })

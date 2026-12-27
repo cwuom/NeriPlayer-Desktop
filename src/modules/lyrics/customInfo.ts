@@ -1,4 +1,5 @@
 // 用户改过的歌名、歌手和封面。改之前的样子记在同步载荷的 original* 里，跟着歌单和队列走，重启后也还在
+import { originalOf } from '@/modules/mods/app/labels'
 import type { TrackInfo } from '@/types/track'
 
 type Payload = Record<string, unknown>
@@ -60,22 +61,39 @@ export function withUpdatedCustomInfoPayload(
 }
 
 /** 用户改过哪几项 */
-export function customLabels(track: TrackInfo | null | undefined): Label[] {
-  return FIELDS.filter(({ label, custom, original }) => track
-    && (text(track.syncPayload, custom) !== undefined || (!track[label]?.trim() && text(track.syncPayload, original) !== undefined)))
+export function customLabels(shown: TrackInfo | null | undefined): Label[] {
+  if (!shown) return []
+  // 清空的歌名，模组可能又补了一个来显示
+  const track = originalOf(shown)
+  return FIELDS.filter(({ label, custom, original }) =>
+    text(track.syncPayload, custom) !== undefined || (!track[label]?.trim() && text(track.syncPayload, original) !== undefined))
     .map(({ label }) => label)
 }
 
 const INFO_KEYS: ReadonlySet<string> = new Set(FIELDS.flatMap(({ custom, original }) => [...custom, ...original]))
-const MATCH_KEYS: ReadonlySet<string> = new Set(['matchedSongId', 'matched_song_id'])
+
+/** 后端靠它们找到歌单里的那一首，不会写进去 */
+const IDENTITY_KEYS: ReadonlySet<string> = new Set(['id', 'album', 'mediaUri', 'channelId', 'audioId', 'subAudioId'])
 
 function pick(payload: Payload | null | undefined, wanted: (key: string) => boolean): Payload {
   return Object.fromEntries(Object.entries(payload ?? {}).filter(([key]) => wanted(key)))
 }
 
-/** 只带歌曲信息的载荷。从播放历史放起的歌，歌词和偏移可能比歌单里的旧，存信息时不能一起写回去 */
-export function customInfoOnly(track: TrackInfo): TrackInfo {
-  return { ...track, syncPayload: pick(track.syncPayload, key => INFO_KEYS.has(key) || MATCH_KEYS.has(key)) }
+/**
+ * 载荷里只留这次改的 `fields`。从播放历史放起的歌，歌词、偏移和没改的几项都可能比歌单里的旧，
+ * 不能一起写回去。没有自定义值的也带上 null，后端才知道这一项改过
+ */
+export function customInfoOnly(track: TrackInfo, fields: readonly (keyof CustomInfo)[]): TrackInfo {
+  const payload = track.syncPayload
+  const syncPayload = pick(payload, key => IDENTITY_KEYS.has(key))
+  for (const { custom, original } of FIELDS.filter(({ label }) => fields.includes(label))) {
+    syncPayload[custom[0]] = text(payload, custom) ?? null
+    // 没记着原来的就不带，歌单里记着的要留着；null 是还原时有意清空的
+    const before = text(payload, original) ?? payload?.[original[0]]
+    if (before !== undefined) syncPayload[original[0]] = before
+  }
+  if (fields.includes('matchedSongId')) syncPayload.matchedSongId = payload?.matchedSongId
+  return { ...track, syncPayload }
 }
 
 /** 换上 `payload`，歌曲信息仍用 `own` 里记着的 */

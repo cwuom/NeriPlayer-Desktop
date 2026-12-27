@@ -41,12 +41,12 @@ export function toBackendTrack(shown: TrackInfo) {
 
 /**
  * 将 track 写回所有包含该曲的本地歌单 (playlistId 可选限定)
- * 返回更新条数; 0 表示歌单中没有该曲 (仍可只更新内存中的 currentTrack)
+ * 返回更新条数; 0 表示歌单中没有该曲 (仍可只更新内存中的 currentTrack), null 表示没写成
  */
 export async function persistTrackSyncPayload(
   track: TrackInfo | null | undefined,
   playlistId?: number | null,
-): Promise<number> {
+): Promise<number | null> {
   if (!track?.id) return 0
   try {
     const updated = await persistUserData<number>('update_playlist_track', {
@@ -56,7 +56,7 @@ export async function persistTrackSyncPayload(
     return Number(updated) || 0
   } catch (e) {
     log.warn('persistTrackSyncPayload failed:', e)
-    return 0
+    return null
   }
 }
 

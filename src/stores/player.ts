@@ -330,7 +330,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
   const {
     updateCurrentTrackInfo, saveCustomTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
-  } = createTrackEditing(currentTrack, queue)
+  } = createTrackEditing(currentTrack, queue, queueIndex)
   const { loadPlaybackSource, replayWithQuality } = createPlaybackSourceLoader({
     currentTrack, positionMs, isPlaying, isLoadingAudio, queueSelectionNeedsPlayback, play, switchQualityOnResume,
     playError, audioInfo, isPlayingFromDownload, isPlayingFromCache, currentStreamUrl, audioFileMutations,

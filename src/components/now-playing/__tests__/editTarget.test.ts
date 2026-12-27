@@ -63,7 +63,7 @@ beforeEach(() => {
   mocks.player = reactive({
     currentTrack: { id: 'a', title: 'a' },
     saveCustomTrackInfo: vi.fn(),
-    restoreOriginalTrackInfo: vi.fn(),
+    restoreOriginalTrackInfo: vi.fn(() => ['title']),
   })
 })
 
@@ -74,7 +74,7 @@ describe('song info editor', () => {
     editor.editTitle.value = 'new title'
     await editor.saveEditInfo()
     expect(mocks.player.saveCustomTrackInfo).toHaveBeenCalledWith({ title: 'new title' })
-    expect(persistTrackSyncPayload).toHaveBeenCalledWith({ ...mocks.player.currentTrack, syncPayload: {} })
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith({ ...mocks.player.currentTrack, syncPayload: { customName: null } })
     expect(goBackToMain).toHaveBeenCalledOnce()
   })
 
@@ -126,14 +126,34 @@ describe('song info editor', () => {
   })
 
   it('writes the restored info back to the playlists', async () => {
-    // 从旧的播放历史放起来的，歌词可能没有歌单里的新
-    Object.assign(mocks.player.currentTrack!, { syncPayload: { addedAt: 5, matchedLyric: 'old', customName: null, matchedSongId: '1' } })
+    // 从旧的播放历史放起来的，歌词和没还原的几项可能没有歌单里的新
+    Object.assign(mocks.player.currentTrack!, { syncPayload: { addedAt: 5, matchedLyric: 'old', customName: null, originalName: null, customArtist: 'old', matchedSongId: '1' } })
     const editor = useTrackInfoEditing(context())
     editor.openEditInfo()
     await editor.restoreInfo()
     expect(mocks.player.restoreOriginalTrackInfo).toHaveBeenCalledOnce()
-    expect(persistTrackSyncPayload).toHaveBeenCalledWith({ ...mocks.player.currentTrack, syncPayload: { customName: null, matchedSongId: '1' } })
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith({ ...mocks.player.currentTrack, syncPayload: { customName: null, originalName: null } })
     expect(goBackToMain).toHaveBeenCalledOnce()
+  })
+
+  it('leaves the form at once, and tells when a playlist could not be written', async () => {
+    const editor = useTrackInfoEditing(context())
+    for (const act of [
+      () => { editor.editTitle.value = 'new title'; return editor.saveEditInfo() },
+      () => editor.restoreInfo(),
+    ]) {
+      const writing = deferred<null>()
+      vi.mocked(persistTrackSyncPayload).mockReturnValueOnce(writing.promise)
+      goBackToMain.mockClear()
+      mocks.toasts = []
+      editor.openEditInfo()
+      const done = act()
+      expect(goBackToMain).toHaveBeenCalledOnce()
+      writing.resolve(null)
+      await done
+      expect(goBackToMain).toHaveBeenCalledOnce()
+      expect(mocks.toasts).toEqual(['error:player.info_playlist_save_failed'])
+    }
   })
 
   it('does not apply a search result found for the previous song', async () => {

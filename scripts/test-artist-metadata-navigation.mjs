@@ -404,7 +404,7 @@ await test('stale Bilibili owner absence does not report unavailable for the edi
 const format = loadModule(await readFile(new URL('../src/modules/lyrics/lyricsFormat.ts', import.meta.url), 'utf8'))
 const matchSource = await readFile(new URL('../src/modules/lyrics/lyricMatch.ts', import.meta.url), 'utf8')
 const searchTitle = loadModule(await readFile(new URL('../src/modules/lyrics/lyricSearchTitle.ts', import.meta.url), 'utf8'))
-const customInfo = loadModule(await readFile(new URL('../src/modules/lyrics/customInfo.ts', import.meta.url), 'utf8'))
+const customInfo = loadModule(await readFile(new URL('../src/modules/lyrics/customInfo.ts', import.meta.url), 'utf8'), loadSourceModules(['@/modules/mods/app/labels']))
 const syncSource = await readFile(new URL('../src/modules/lyrics/syncTrackPayload.ts', import.meta.url), 'utf8')
 const offsetSource = await readFile(new URL('../src/modules/lyrics/lyricOffset.ts', import.meta.url), 'utf8')
 const offsetStoreSource = await readFile(new URL('../src/stores/lyricOffset.ts', import.meta.url), 'utf8')
@@ -501,7 +501,8 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    persistInfo: () => sync.persistTrackSyncPayload(customInfo.customInfoOnly(player.currentTrack)),
+    persistInfo: async fields => await sync.persistTrackSyncPayload(customInfo.customInfoOnly(player.currentTrack, fields)) !== null,
+    reportSaved: saved => assert.ok(saved),
     runPageWork: work => work(), editTargetChanged: () => false,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
     settings: { preferWordTimedLyrics: preferWordTimed }, trackSwitches,

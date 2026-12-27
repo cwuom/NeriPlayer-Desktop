@@ -18,17 +18,17 @@ function edited(track: TrackInfo, original: TrackInfo, patch: Partial<TrackInfo>
 }
 
 /** 编辑当前曲目信息，以及还原成编辑前的样子 */
-export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: Ref<TrackInfo[]>) {
+export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: Ref<TrackInfo[]>, queueIndex: Readonly<Ref<number>>) {
   /**
    * 队列里和正在播放的是同一首的那些。同步来的分 P 可能共用一个 id，又不一定都知道是哪一集：
-   * 有连哪一集也一样的，就不碰说不准的；分不出是哪一集的，一份也不碰
+   * 有连哪一集也一样的，就不碰说不准的；不知道放的是哪一集、又有好几种可能的，只认正在播放的那一格
    */
   function queuedCopies(track: TrackInfo): Set<TrackInfo> {
     const same = track.id ? queue.value.filter(item => isSameSong(item, track)) : []
+    if (new Set(same.map(resolveBiliVideoSkipCid)).size <= 1) return new Set(same)
     const part = resolveBiliVideoSkipCid(track)
-    const exact = same.filter(item => resolveBiliVideoSkipCid(item) === part)
-    if (exact.length) return new Set(exact)
-    return new Set(new Set(same.map(resolveBiliVideoSkipCid)).size === 1 ? same : [])
+    const playing = queue.value[queueIndex.value]
+    return new Set(same.filter(item => resolveBiliVideoSkipCid(item) === part && (part || item === playing)))
   }
 
   /** 切走再切回来播放的是队列里的那一份，所以两处一起改（#202）。`patchFor` 按每一份自己的内容给出改动 */
@@ -67,9 +67,11 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
     }))
   }
 
+  /** 返回还原了哪几项 */
   function restoreOriginalTrackInfo() {
     const labels = customLabels(currentTrack.value)
-    if (labels.length) changeCurrentTrack(track => withoutCustomInfo(track, labels))
+    if (labels.length) changeCurrentTrack((_, original) => withoutCustomInfo(original, labels))
+    return labels
   }
 
   function hasOriginalTrackInfo() {

@@ -12,15 +12,19 @@ function track(id: string, playlistKey?: string): TrackInfo {
 
 function editing(current: TrackInfo) {
   const currentTrack = ref<TrackInfo | null>(current)
-  return { currentTrack, ...createTrackEditing(currentTrack, ref([])) }
+  return { currentTrack, ...createTrackEditing(currentTrack, ref([]), ref(-1)) }
 }
 
 /** 照播放器的做法换歌：放的是队列里的那一份 */
 function editingQueue(...songs: TrackInfo[]) {
   const queue = ref(songs)
   const currentTrack = ref<TrackInfo | null>(queue.value[0])
-  const editor = createTrackEditing(currentTrack, queue)
-  const playAt = (index: number) => { currentTrack.value = queue.value[index] }
+  const queueIndex = ref(0)
+  const editor = createTrackEditing(currentTrack, queue, queueIndex)
+  const playAt = (index: number) => {
+    queueIndex.value = index
+    currentTrack.value = queue.value[index]
+  }
   return { queue, currentTrack, playAt, save: editor.saveCustomTrackInfo, ...editor }
 }
 
@@ -33,7 +37,7 @@ describe('relabelTracks', () => {
   it('changes the queue and the playing song, and touches nothing when nothing changed', () => {
     const queue = ref([track('a'), track('b')])
     const currentTrack = ref<TrackInfo | null>(track('a'))
-    const { relabelTracks } = createTrackEditing(currentTrack, queue)
+    const { relabelTracks } = createTrackEditing(currentTrack, queue, ref(0))
     const [before, playing] = [queue.value, currentTrack.value]
     relabelTracks(same => same)
     expect([queue.value, currentTrack.value]).toEqual([before, playing])
@@ -199,6 +203,31 @@ describe('createTrackEditing', () => {
     expect(player.queue.value).toBe(before)
   })
 
+  it('changes only the playing entry when the part is unknown and others share the id', () => {
+    const unknown = { ...videoPart(33), album: '' }
+    const player = editingQueue(videoPart(11), videoPart(22), unknown, { ...unknown })
+    player.playAt(0)
+    player.currentTrack.value = { ...unknown }
+    player.save({ title: 'from outside' })
+    expect(player.queue.value.map(({ title }) => title)).toEqual(['P11', 'P22', 'P33', 'P33'])
+    player.playAt(2)
+    player.save({ title: 'mine' })
+    player.save({ artist: 'me' })
+    expect(player.queue.value.map(({ title }) => title)).toEqual(['P11', 'P22', 'mine', 'P33'])
+    expect(player.queue.value[2].artist).toBe('me')
+  })
+
+  it('restores a cleared name although a mod shows one instead', async () => {
+    const player = editingQueue(track('cleared name'))
+    const corrections = new SongCorrections(async song => ({ ...song, title: 'by a mod' }), player.relabelTracks)
+    player.save({ title: '' })
+    await corrections.correct(player.currentTrack.value!, () => true)
+    expect(player.currentTrack.value?.title).toBe('by a mod')
+    expect(player.hasOriginalTrackInfo()).toBe(true)
+    expect(player.restoreOriginalTrackInfo()).toEqual(['title'])
+    expect(player.currentTrack.value?.title).toBe('cleared name')
+  })
+
   it('keeps what each copy of a song remembers when lyrics are saved or one field is restored', () => {
     const player = editingQueue({ ...track('a', 'favorites:a'), title: 'renamed', syncPayload: { customName: 'renamed', originalName: 'in the playlist' } })
     player.currentTrack.value = { ...track('a'), title: 'name of the download' }
@@ -215,7 +244,7 @@ describe('createTrackEditing', () => {
     const queue = ref([track('b'), track('')])
     const before = queue.value
     const currentTrack = ref<TrackInfo | null>(track('a'))
-    const { updateCurrentTrackInfo } = createTrackEditing(currentTrack, queue)
+    const { updateCurrentTrackInfo } = createTrackEditing(currentTrack, queue, ref(0))
     updateCurrentTrackInfo({ title: 'mine' })
     currentTrack.value = track('')
     updateCurrentTrackInfo({ title: 'mine' })
