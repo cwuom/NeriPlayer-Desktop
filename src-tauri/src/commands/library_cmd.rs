@@ -895,6 +895,12 @@ mod tests {
         let updated = updated_playlist_track(&stored, &online(""), Some(&blank)).unwrap();
         assert_eq!(updated.title, "");
 
+        // 还原信息时写成 null，歌单里存着的自定义名字也要清掉
+        let cleared = payload(serde_json::json!({ "customName": null, "originalName": null }));
+        let updated = updated_playlist_track(&stored, &played, Some(&cleared)).unwrap();
+        assert_eq!(updated.title, "Song");
+        assert_eq!(updated.sync_payload.unwrap().custom_name, None);
+
         // 完整载荷里没有自定义名字，就是已经改回原名
         let restored = payload(serde_json::json!({ "id": 1, "name": "Song", "addedAt": 5 }));
         let updated = updated_playlist_track(&stored, &played, Some(&restored)).unwrap();

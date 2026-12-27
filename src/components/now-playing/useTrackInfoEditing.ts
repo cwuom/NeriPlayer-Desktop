@@ -291,9 +291,10 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     goBackToMain()
   }
 
-  function restoreInfo() {
+  async function restoreInfo() {
     if (editTargetChanged()) return
     player.restoreOriginalTrackInfo()
+    await persistTrackSyncPayload(player.currentTrack)
     toast.success(t('player.info_restored'))
     goBackToMain()
   }

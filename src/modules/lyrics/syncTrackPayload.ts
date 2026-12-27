@@ -54,24 +54,25 @@ export function withUpdatedCustomInfoPayload(
 ): Record<string, unknown> {
   const base: Record<string, unknown> = { ...(payload || {}) }
 
+  // 清空的字段不存自定义值，但显示的内容变了，原来的也要记下才能还原
+  if (updates.title !== undefined && base.originalName == null && base.original_name == null && original.title.trim()) {
+    base.originalName = original.title
+  }
   if (updates.title !== undefined && updates.title.trim()) {
-    if (base.originalName == null && base.original_name == null && original.title.trim()) {
-      base.originalName = original.title
-    }
     base.customName = updates.title
     delete base.custom_name
   }
+  if (updates.artist !== undefined && base.originalArtist == null && base.original_artist == null && original.artist.trim()) {
+    base.originalArtist = original.artist
+  }
   if (updates.artist !== undefined && updates.artist.trim()) {
-    if (base.originalArtist == null && base.original_artist == null && original.artist.trim()) {
-      base.originalArtist = original.artist
-    }
     base.customArtist = updates.artist
     delete base.custom_artist
   }
+  if (updates.coverUrl !== undefined && base.originalCoverUrl == null && base.original_cover_url == null && original.coverUrl.trim()) {
+    base.originalCoverUrl = original.coverUrl
+  }
   if (updates.coverUrl !== undefined && updates.coverUrl.trim()) {
-    if (base.originalCoverUrl == null && base.original_cover_url == null && original.coverUrl.trim()) {
-      base.originalCoverUrl = original.coverUrl
-    }
     base.customCoverUrl = updates.coverUrl
     delete base.custom_cover_url
   }

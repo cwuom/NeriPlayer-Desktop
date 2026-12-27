@@ -1,38 +1,44 @@
 import type { Ref } from 'vue'
-import { keepAsWritten, sameLabels } from '@/modules/mods/app/labels'
+import { keepAsWritten, labelsOf, originalOf, relabeled, sameLabels } from '@/modules/mods/app/labels'
 import { isSameSong } from '@/modules/mods/app/sameSong'
+import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
+import { hasCustomInfo, withoutCustomInfo } from '@/modules/lyrics/customInfo'
 import type { TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
 
-/** 编辑当前曲目信息，保留编辑前的副本以便还原 */
-export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: Ref<TrackInfo[]>) {
-  // 每首歌第一次编辑前的副本。换歌后改动仍留在队列里，切回来还要能还原，所以各记各的
-  let originals: TrackInfo[] = []
+/** 改用户动过的几项。其余几项可能是模组改来显示的，仍要认得出原来的样子 */
+function edited(track: TrackInfo, patch: Partial<TrackInfo>): TrackInfo {
+  const shown = { ...track, ...patch }
+  if (sameLabels(shown, track)) return shown
+  const own = { ...originalOf(track), ...patch }
+  keepAsWritten(own)
+  return relabeled(own, labelsOf(shown))
+}
 
-  function originalOfCurrentTrack(): TrackInfo | undefined {
-    const track = currentTrack.value
-    return track ? originals.find(item => (item.playlistKey ?? '') === (track.playlistKey ?? '') && isSameSong(item, track)) : undefined
+/** 编辑当前曲目信息，以及还原成编辑前的样子 */
+export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: Ref<TrackInfo[]>) {
+  /**
+   * 队列里和正在播放的是同一首的那些。同步来的分 P 可能共用一个 id，又不一定都知道是哪一集：
+   * 有连哪一集也一样的，就不碰说不准的
+   */
+  function queuedCopies(track: TrackInfo): Set<TrackInfo> {
+    const same = track.id ? queue.value.filter(item => isSameSong(item, track)) : []
+    const part = resolveBiliVideoSkipCid(track)
+    const exact = same.filter(item => resolveBiliVideoSkipCid(item) === part)
+    return new Set(exact.length ? exact : same)
   }
 
-  /**
-   * 编辑当前曲目，队列里的同一首一起改：切走再切回来播放的是队列里的那一份（#202）。
-   * 同步来的多集视频每一集的 id 都一样，不能把这一集的名字写到别的集上
-   */
-  function patchCurrentTrack(patch: Partial<TrackInfo>) {
+  /** 切走再切回来播放的是队列里的那一份，所以两处一起改（#202） */
+  function changeCurrentTrack(change: (track: TrackInfo) => TrackInfo) {
     const track = currentTrack.value
     if (!track) return
-    currentTrack.value = { ...track, ...patch }
-    if (!track.id || !queue.value.some(item => isSameSong(item, track))) return
-    queue.value = queue.value.map(item => (isSameSong(item, track) ? { ...item, ...patch } : item))
+    const copies = queuedCopies(track)
+    currentTrack.value = change(track)
+    if (copies.size) queue.value = queue.value.map(item => (copies.has(item) ? change(item) : item))
   }
 
   function updateCurrentTrackInfo(patch: Partial<TrackInfo>) {
-    const track = currentTrack.value
-    if (!track) return
-    if (!originalOfCurrentTrack()) originals.push({ ...track })
-    const next = { ...track, ...patch }
-    if (!sameLabels(next, track)) keepAsWritten(next)
-    patchCurrentTrack(patch)
+    changeCurrentTrack(track => edited(track, patch))
   }
 
   /** 更新当前曲目 syncPayload (合并字段), 并同步到队列中的同一首 */
@@ -43,15 +49,11 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
   }
 
   function restoreOriginalTrackInfo() {
-    const original = originalOfCurrentTrack()
-    if (!original) return
-    originals = originals.filter(item => item !== original)
-    const { title, artist, album, coverUrl, syncPayload } = original
-    patchCurrentTrack({ title, artist, album, coverUrl, syncPayload })
+    if (hasOriginalTrackInfo()) changeCurrentTrack(track => edited(track, withoutCustomInfo(track)))
   }
 
   function hasOriginalTrackInfo() {
-    return !!originalOfCurrentTrack()
+    return hasCustomInfo(currentTrack.value)
   }
 
   /** 模组改了显示的歌名、歌手和封面，或者要改回来。`change` 没改时返回传进去的那一首 */

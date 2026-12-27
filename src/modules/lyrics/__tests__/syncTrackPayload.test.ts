@@ -158,14 +158,20 @@ describe('withUpdatedCustomInfoPayload', () => {
     expect(payload).not.toHaveProperty('matched_song_id')
   })
 
-  it('ignores blank updates and leaves existing custom values alone', () => {
+  it('leaves existing custom values alone on blank updates, but remembers what was cleared', () => {
     const payload = withUpdatedCustomInfoPayload(
       { customName: 'Keep', syncMetadataVersion: 1 },
       { title: '   ', artist: '', coverUrl: '\t', matchedSongId: ' ' },
       original,
     )
 
-    expect(payload).toEqual({ customName: 'Keep', syncMetadataVersion: 1 })
+    expect(payload).toEqual({
+      customName: 'Keep',
+      originalName: 'Original',
+      originalArtist: 'Original Artist',
+      originalCoverUrl: 'https://img.example/o.jpg',
+      syncMetadataVersion: 1,
+    })
   })
 
   it('does not record an original value that is blank', () => {

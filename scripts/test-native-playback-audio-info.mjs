@@ -119,7 +119,7 @@ async function runtime(options = {}) {
     './mods/modAudio', '@/modules/playback/mods/modAudio', '@/modules/playback/mods/modDecisions',
     '@/modules/playback/mods/failureText',
     '@/modules/mods/source/cacheKey', '@/modules/mods/songRef', '@/modules/mods/hooks', '@/modules/mods/app/labels',
-    '@/modules/mods/app/sameSong',
+    '@/modules/mods/app/sameSong', '@/modules/lyrics/customInfo',
   ], { '@tauri-apps/api/core': core, '@/modules/playback/playbackFailure': failure }, '@/modules/playback/playbackSource')
   const playback = await load(sourceText, {
     ...serverModules,

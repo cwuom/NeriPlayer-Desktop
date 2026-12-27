@@ -148,6 +148,13 @@ describe('Bilibili playback requests', () => {
     expect(await requestOf(biliTrack({ id: 'bilibili:BV1uVRiBXETe', album: 'Bilibili|22|BV1xx411c7mD' })))
       .toEqual({ bvid: 'BV1uVRiBXETe', avid: null, cid: 22, hints: { title: 'Custom name', legacyId: true } })
   })
+
+  it('a renamed track without a cid is looked up by the name it had before', async () => {
+    const request = await requestOf(biliTrack({
+      id: 'bilibili:BV1uVRiBXETe', syncPayload: { customName: 'Custom name', originalName: 'P2' },
+    }))
+    expect(request.hints).toMatchObject({ title: 'P2' })
+  })
 })
 
 describe('music server songs', () => {

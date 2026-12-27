@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
-import { withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
+import { persistTrackSyncPayload, withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
 import { relabeled } from '@/modules/mods/app/labels'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
@@ -101,7 +101,8 @@ describe('song info editor', () => {
     editor.editTitle.value = 'new title'
     switchTo('b')
     await editor.saveEditInfo()
-    editor.restoreInfo()
+    await editor.restoreInfo()
+    expect(persistTrackSyncPayload).not.toHaveBeenCalled()
     expect(mocks.player.updateCurrentTrackInfo).not.toHaveBeenCalled()
     expect(mocks.player.restoreOriginalTrackInfo).not.toHaveBeenCalled()
     expect(goBackToMain).not.toHaveBeenCalled()
@@ -112,6 +113,15 @@ describe('song info editor', () => {
     editor.openEditInfo()
     await editor.saveEditInfo()
     expect(mocks.player.updateCurrentTrackInfo).toHaveBeenCalledWith(expect.objectContaining({ title: 'b' }))
+  })
+
+  it('writes the restored info back to the playlists', async () => {
+    const editor = useTrackInfoEditing(context())
+    editor.openEditInfo()
+    await editor.restoreInfo()
+    expect(mocks.player.restoreOriginalTrackInfo).toHaveBeenCalledOnce()
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith(mocks.player.currentTrack)
+    expect(goBackToMain).toHaveBeenCalledOnce()
   })
 
   it('does not apply a search result found for the previous song', async () => {
