@@ -12,6 +12,7 @@ import { customInfoOnly, type CustomInfo } from '@/modules/lyrics/customInfo'
 import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
+import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
 import type { LyricLine, TrackInfo } from '@/types/track'
 import { useEditTarget } from './editTarget'
 import {
@@ -63,7 +64,8 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   async function persistInfo(changed: readonly InfoField[]): Promise<boolean> {
     const track = player.currentTrack
     if (!track) return true
-    const song = JSON.stringify([track.id, track.playlistKey])
+    // 同步来的分 P 可能共用一个 id，各记各的
+    const song = JSON.stringify([track.id, track.playlistKey, resolveBiliVideoSkipCid(track)])
     const fields = [...new Set([...changed, ...unsavedFields.get(song) ?? []])]
     if (!fields.length) return true
     const saved = await persistTrackSyncPayload(customInfoOnly(track, fields)) !== null

@@ -167,6 +167,29 @@ describe('song info editor', () => {
     expect(mocks.toasts.slice(1)).toEqual(['success:player.info_applied', 'success:player.info_applied'])
   })
 
+  it('keeps the unsaved fields of two parts of one video apart', async () => {
+    const part = (cid: number) => ({ id: 'bilibili:BV1xx411c7mD', title: `P${cid}`, artist: 'up', source: 'bilibili', album: `Bilibili|${cid}|BV1xx411c7mD` })
+    const sent = () => Object.keys(vi.mocked(persistTrackSyncPayload).mock.lastCall![0]!.syncPayload!)
+    const editor = useTrackInfoEditing(context())
+    mocks.player.currentTrack = part(11)
+    vi.mocked(persistTrackSyncPayload).mockResolvedValueOnce(null)
+    editor.openEditInfo()
+    editor.editTitle.value = 'mine'
+    await editor.saveEditInfo()
+
+    mocks.player.currentTrack = part(22)
+    editor.openEditInfo()
+    editor.editArtist.value = 'me'
+    await editor.saveEditInfo()
+    expect(sent()).toEqual(['customArtist'])
+
+    mocks.player.currentTrack = part(11)
+    editor.openEditInfo()
+    await editor.saveEditInfo()
+    expect(persistTrackSyncPayload).toHaveBeenCalledTimes(3)
+    expect(sent()).toEqual(['customName'])
+  })
+
   it('does not apply a search result found for the previous song', async () => {
     const editor = useTrackInfoEditing(context())
     editor.openInfoSearch()
