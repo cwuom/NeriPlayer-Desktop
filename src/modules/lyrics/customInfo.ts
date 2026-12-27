@@ -16,6 +16,20 @@ function text(payload: Payload | null | undefined, keys: readonly string[]): str
   return keys.map(key => payload?.[key]).find((value): value is string => typeof value === 'string' && !!value.trim())
 }
 
+/** 写入后标记 CURRENT, 与 Android fromSongItem 一致 */
+function markCurrent(payload: Payload): void {
+  const version = Number(payload.syncMetadataVersion ?? payload.sync_metadata_version ?? 0)
+  if (Number.isFinite(version) && version >= 1) return
+  payload.syncMetadataVersion = 1
+  delete payload.sync_metadata_version
+}
+
+/** 第一次改之前的样子。已经有自定义值却没有原来的，说明原来就是空的，现在显示的不是原来的 */
+function remembered(payload: Payload, { custom, original }: typeof FIELDS[number], shown: string | undefined): Payload {
+  if (!shown?.trim() || text(payload, custom) !== undefined || original.some(key => payload[key] != null)) return {}
+  return { [original[0]]: shown }
+}
+
 /**
  * 把匹配/编辑得到的 歌曲名/歌手/封面 写入 syncPayload 的 custom* 字段
  * 首次覆盖时保留 original*, 对齐 Android SongItem customName/customArtist/customCoverUrl
@@ -26,30 +40,22 @@ export function withUpdatedCustomInfoPayload(
   original: Partial<Record<Label, string>>,
 ): Payload {
   const base: Payload = { ...payload }
-  for (const { label, custom, original: before } of FIELDS) {
-    const value = updates[label]
+  for (const field of FIELDS) {
+    const value = updates[field.label]
     if (value === undefined) continue
+    const cleared = !value.trim()
     // 清空的歌名和歌手不存自定义值，但要记下原来的才能还原。清空的封面不记：显示封面时会拿它来补
-    const remembers = !!value.trim() || label !== 'coverUrl'
-    // 已经有自定义值，说明原来就是空的，现在显示的不是原来的
-    if (remembers && text(base, custom) === undefined && before.every(key => base[key] == null) && original[label]?.trim()) {
-      base[before[0]] = original[label]
-    }
-    if (!value.trim()) continue
-    base[custom[0]] = value
-    delete base[custom[1]]
+    if (!cleared || field.label !== 'coverUrl') Object.assign(base, remembered(base, field, original[field.label]))
+    if (cleared) continue
+    base[field.custom[0]] = value
+    delete base[field.custom[1]]
   }
   if (updates.matchedSongId?.trim()) {
     base.matchedSongId = updates.matchedSongId
     delete base.matched_song_id
   }
 
-  // 写入后标记 CURRENT, 与 Android fromSongItem 一致
-  const version = Number(base.syncMetadataVersion ?? base.sync_metadata_version ?? 0)
-  if (!Number.isFinite(version) || version < 1) {
-    base.syncMetadataVersion = 1
-    delete base.sync_metadata_version
-  }
+  markCurrent(base)
   return base
 }
 
