@@ -551,7 +551,7 @@ await test('selecting Kugou after adjusting NetEase lyrics resets to the configu
   assert.equal(offsetStore.offsetSourceFor(player.currentTrack), 'kugou')
   assert.equal(offsetStore.effectiveOffsetMs(player.currentTrack), 150)
   assert.equal(offsetStore.getUserOffsetMs(player.currentTrack), 0)
-  assert.equal(offsetStore.offsets[player.currentTrack.id], undefined)
+  assert.equal(offsetStore.offsets[player.currentTrack.id], 0)
   assert.equal(player.currentTrack.syncPayload.matchedLyricSource, 'KUGOU')
   assert.equal(player.currentTrack.syncPayload.userLyricOffsetMs, 0)
   assert.deepEqual(stored.filter(entry => entry.command === 'set_lyric_offset').map(entry => entry.offsetMs), [-1200, 0])

@@ -112,10 +112,10 @@ describe('lyricOffset store', () => {
   })
 
   describe('loading', () => {
-    it('sanitizes the stored per-track deltas', () => {
+    it('sanitizes the stored per-track deltas but keeps a zero that records a reset', () => {
       storage.setItem(OFFSETS_KEY, JSON.stringify({ 'netease:1': 200, 'netease:2': 0, 'qq:3': '150.4', '': 5, 'x:4': 99_999, 'x:5': 'abc' }))
 
-      expect(useLyricOffsetStore().offsets).toEqual({ 'netease:1': 200, 'qq:3': 150, 'x:4': 30_000 })
+      expect(useLyricOffsetStore().offsets).toEqual({ 'netease:1': 200, 'netease:2': 0, 'qq:3': 150, 'x:4': 30_000 })
     })
 
     it('falls back to an empty table when the stored value is corrupt', () => {
@@ -183,7 +183,7 @@ describe('lyricOffset store', () => {
   })
 
   describe('editing', () => {
-    it('stores the difference from the default and forgets it when it matches the default again', () => {
+    it('stores the difference from the default and a zero when it matches the default again', () => {
       const offsets = useLyricOffsetStore()
       const target = track('netease:1')
 
@@ -193,8 +193,16 @@ describe('lyricOffset store', () => {
       expect(JSON.parse(storage.getItem(META_KEY) ?? '{}')['netease:1']).toMatchObject({ source: 'netease' })
 
       offsets.setEffectiveOffsetMs(target, 1000)
-      expect(offsets.offsets).toEqual({})
-      expect(storedOffsets()).toEqual({})
+      expect(offsets.offsets).toEqual({ 'netease:1': 0 })
+      expect(storedOffsets()).toEqual({ 'netease:1': 0 })
+      // 播放历史里的副本还带着旧偏移，重新打开应用后也不能再生效
+      const played = track('netease:1', { syncPayload: { userLyricOffsetMs: 300 } })
+      expect(offsets.getUserOffsetMs(played)).toBe(0)
+      setActivePinia(createPinia())
+      expect(useLyricOffsetStore().getUserOffsetMs(played)).toBe(0)
+
+      offsets.setEffectiveOffsetMs(track('netease:2'), 1000)
+      expect(offsets.offsets).toEqual({ 'netease:1': 0 })
     })
 
     it('clamps extreme values and ignores tracks without an identity', () => {
@@ -257,8 +265,26 @@ describe('lyricOffset store', () => {
 
       offsets.replaceFromSync({ 'netease:1': 50, 'netease:2': 0 })
 
-      expect(offsets.offsets).toEqual({ 'netease:1': 50 })
+      expect(offsets.offsets).toEqual({ 'netease:1': 50, 'netease:2': 0 })
       expect(storage.getItem(OFFSETS_KEY)).toBeNull()
+    })
+
+    it('follows a reset on another device although the queued copy still carries the old delta', () => {
+      const offsets = useLyricOffsetStore()
+      const queued = track('netease:1', { syncPayload: { userLyricOffsetMs: 500 } })
+      offsets.setUserOffsetMs(queued, 500, 'kugou')
+      expect(offsets.effectiveOffsetMs(queued)).toBe(500)
+
+      offsets.replaceFromSync({ 'netease:1': 0 })
+      expect(offsets.getUserOffsetMs(queued)).toBe(0)
+      expect(offsets.effectiveOffsetMs(queued)).toBe(1000)
+
+      // 之后在别的设备重新调过，不再按这里上次调整时的酷狗歌词算
+      offsets.replaceFromSync({ 'netease:1': 300 })
+      expect(offsets.effectiveOffsetMs(queued)).toBe(1300)
+
+      offsets.setUserOffsetMs(queued, 100)
+      expect(offsets.getUserOffsetMs(queued)).toBe(100)
     })
   })
 
@@ -319,6 +345,19 @@ describe('lyricOffset store', () => {
 
       expect(offsets.offsets).toEqual({ 'netease:1': 300 })
       expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: { 'netease:1': 300 } } }])
+    })
+
+    it('keeps a reset from another device when a default changes', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200, 'netease:2': 0 })
+      const offsets = useLyricOffsetStore()
+      await hydrate()
+
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+
+      const next = { 'netease:1': 300, 'netease:2': 0 }
+      expect(offsets.offsets).toEqual(next)
+      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: next } }])
     })
 
     it('remembers the payload value when a rebase brings a delta to zero', async () => {

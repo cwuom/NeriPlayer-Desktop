@@ -83,7 +83,8 @@ function sanitizeOffsets(parsed: unknown): Record<string, number> {
   const result: Record<string, number> = {}
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     const num = clampLyricOffsetMs(typeof value === 'number' ? value : Number(value))
-    if (key && num !== 0) result[key] = num
+    // 0 是恢复过默认，要留着：播放队列和播放历史里的副本还带着旧偏移
+    if (key && (num !== 0 || value === 0)) result[key] = num
   }
   return result
 }
@@ -148,11 +149,7 @@ function persistOffsets(command: string, args: Record<string, unknown>, map: Rec
 
 function writeStored(map: Record<string, number>) {
   try {
-    const compact: Record<string, number> = {}
-    for (const [key, value] of Object.entries(map)) {
-      if (value !== 0) compact[key] = value
-    }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(compact))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(map))
   } catch (error) {
     log.warn('lyric offsets not saved locally:', error)
   }
@@ -232,9 +229,8 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
 
   function writeLocalOffset(key: string, delta: number) {
     const next = { ...offsets.value }
-    // delta 归零即视为"未调整", 删除键避免本地表膨胀, 也让 rebase 跳过
-    if (delta === 0) delete next[key]
-    else next[key] = delta
+    // 没调过的歌归零不用记，与后端 lyric_offsets::set 一致
+    if (delta !== 0 || key in next) next[key] = delta
     offsets.value = next
     persistOffsets('set_lyric_offset', { trackKey: key, offsetMs: Math.round(delta) }, next)
   }
@@ -291,7 +287,11 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
 
   /** 同步把其它设备胜出的逐曲偏移写进了数据库，换成数据库里的新映射（不再回写） */
   function replaceFromSync(map: Record<string, number>) {
-    offsets.value = sanitizeOffsets(map)
+    const next = sanitizeOffsets(map)
+    offsets.value = next
+    // 恢复了默认的歌和在本机归零一样，不再固定按调整时的来源算
+    const reset = Object.keys(songMeta.value).filter(key => next[key] === 0)
+    if (reset.length) updateMeta((meta) => { for (const key of reset) delete meta[key] })
   }
 
   // 系统默认变化时, 对"来源匹配且已手动调过"的歌曲 rebase, 保持绝对时序不变

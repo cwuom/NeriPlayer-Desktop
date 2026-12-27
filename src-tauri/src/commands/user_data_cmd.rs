@@ -181,16 +181,24 @@ pub async fn replace_play_history(history: play_history::PlayHistory) -> AppResu
 
 #[tauri::command]
 pub async fn set_lyric_offset(track_key: String, offset_ms: i64) -> AppResult<()> {
-    blocking(move |database| {
-        database.write(|transaction| lyric_offsets::set(transaction, &track_key, offset_ms))
-    })
-    .await
+    write_lyric_offsets(move |transaction| lyric_offsets::set(transaction, &track_key, offset_ms))
+        .await
 }
 
 #[tauri::command]
 pub async fn replace_lyric_offsets(offsets: BTreeMap<String, i64>) -> AppResult<()> {
+    write_lyric_offsets(move |transaction| lyric_offsets::replace(transaction, &offsets)).await
+}
+
+/// 与同步共用写入版本：正在进行的同步是按旧值合并的，写回时不能盖掉这次调整
+async fn write_lyric_offsets(
+    write: impl FnOnce(&rusqlite::Transaction<'_>) -> AppResult<()> + Send + 'static,
+) -> AppResult<()> {
     blocking(move |database| {
-        database.write(|transaction| lyric_offsets::replace(transaction, &offsets))
+        let _guard = neri_library::library::playlist::lock_io();
+        database.write(write)?;
+        neri_library::library::playlist::mark_io_changed();
+        Ok(())
     })
     .await
 }
