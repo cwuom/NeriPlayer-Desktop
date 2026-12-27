@@ -36,6 +36,10 @@ describe('trackSwitchCounter', () => {
     expect(switches.value).toBe(0)
     player.currentTrack = part(22)
     expect(switches.value).toBe(1)
+    // 换到还没查出是哪一集的，再查出来
+    player.currentTrack = part()
+    player.currentTrack = part(33)
+    expect(switches.value).toBe(2)
   })
 
   it('keeps counting after the component that first asked for it is unmounted', () => {

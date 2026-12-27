@@ -404,6 +404,7 @@ await test('stale Bilibili owner absence does not report unavailable for the edi
 const format = loadModule(await readFile(new URL('../src/modules/lyrics/lyricsFormat.ts', import.meta.url), 'utf8'))
 const matchSource = await readFile(new URL('../src/modules/lyrics/lyricMatch.ts', import.meta.url), 'utf8')
 const searchTitle = loadModule(await readFile(new URL('../src/modules/lyrics/lyricSearchTitle.ts', import.meta.url), 'utf8'))
+const customInfo = loadModule(await readFile(new URL('../src/modules/lyrics/customInfo.ts', import.meta.url), 'utf8'))
 const syncSource = await readFile(new URL('../src/modules/lyrics/syncTrackPayload.ts', import.meta.url), 'utf8')
 const offsetSource = await readFile(new URL('../src/modules/lyrics/lyricOffset.ts', import.meta.url), 'utf8')
 const offsetStoreSource = await readFile(new URL('../src/stores/lyricOffset.ts', import.meta.url), 'utf8')
@@ -412,7 +413,7 @@ const lyricSource = loadModule(await readFile(new URL('../src/modules/lyrics/lyr
 const offset = loadModule(offsetSource)
 // mapBackendLyrics 不再有页面内的包装，直接用 lyricsFormat 的同名导出（已随 ...format 注入）
 const lyricFunctions = ['onLyricMatchPicked', 'commitLyricsToTrack', 'confirmApplySearchResult', 'applySelectedSearchResult',
-  'infoBeforeEdit', 'applySearchResultLyrics', 'isStillCurrentTrack', 'writeLyricsToCurrentTrack',
+  'applySearchResultLyrics', 'isStillCurrentTrack', 'writeLyricsToCurrentTrack',
   'parseLyricsFromSearchResult', 'loadQqSearchResultLyrics', 'lyricSourceForPlatform'].map(name => {
   const declaration = findFunction(name)
   assert.ok(declaration)
@@ -436,7 +437,10 @@ async function lyricActions(fields, {
       syncPayload: { channelId: 'bilibili', audioId: '123', matchedLyric: '[00:01.00]旧歌词' },
     },
     patchCurrentTrackSyncPayload(payload) { this.currentTrack = { ...this.currentTrack, syncPayload: payload } },
-    updateCurrentTrackInfo(patch) { this.currentTrack = { ...this.currentTrack, ...patch } },
+    saveCustomTrackInfo({ matchedSongId, ...labels }) {
+      const syncPayload = customInfo.withUpdatedCustomInfoPayload(this.currentTrack.syncPayload, { ...labels, matchedSongId }, this.currentTrack)
+      this.currentTrack = { ...this.currentTrack, ...labels, syncPayload }
+    },
   }
   const invoke = async (command, args) => {
     if (command === 'load_user_data_snapshot') {
@@ -497,7 +501,7 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    runPageWork: work => work(), editTargetChanged: () => false, originalOf: track => track,
+    runPageWork: work => work(), editTargetChanged: () => false,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
     settings: { preferWordTimedLyrics: preferWordTimed }, trackSwitches,
     async fetchQqSongLyrics(args) {

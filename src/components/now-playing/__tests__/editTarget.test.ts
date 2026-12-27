@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
-import { persistTrackSyncPayload, withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
-import { relabeled } from '@/modules/mods/app/labels'
+import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
-import type { TrackInfo } from '@/types/track'
 import type { NowPlayingSheetContext } from '../types'
 import { useLyricsEditing } from '../useLyricsEditing'
 import { useTrackInfoEditing } from '../useTrackInfoEditing'
@@ -32,7 +30,7 @@ vi.mock('@/modules/lyrics/lyricsFetch', () => ({
 }))
 vi.mock('@/modules/lyrics/lyricSource', () => ({ rememberLyricSource: vi.fn() }))
 vi.mock('@/modules/lyrics/syncTrackPayload', () => ({
-  persistTrackSyncPayload: vi.fn(), withUpdatedCustomInfoPayload: vi.fn(() => ({})),
+  persistTrackSyncPayload: vi.fn(),
 }))
 vi.mock('@/modules/persistence/pageWork', () => ({ runPageWork: (work: () => unknown) => work() }))
 vi.mock('@/utils/logger', () => ({
@@ -64,8 +62,7 @@ beforeEach(() => {
   mocks.replaced = []
   mocks.player = reactive({
     currentTrack: { id: 'a', title: 'a' },
-    updateCurrentTrackInfo: vi.fn(),
-    patchCurrentTrackSyncPayload: vi.fn(),
+    saveCustomTrackInfo: vi.fn(),
     restoreOriginalTrackInfo: vi.fn(),
   })
 })
@@ -76,23 +73,36 @@ describe('song info editor', () => {
     editor.openEditInfo()
     editor.editTitle.value = 'new title'
     await editor.saveEditInfo()
-    expect(mocks.player.updateCurrentTrackInfo).toHaveBeenCalledWith(expect.objectContaining({ title: 'new title' }))
+    expect(mocks.player.saveCustomTrackInfo).toHaveBeenCalledWith({ title: 'new title' })
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith(mocks.player.currentTrack)
     expect(goBackToMain).toHaveBeenCalledOnce()
   })
 
-  it('remembers the own name of a song as the original, not the one a mod shows', async () => {
-    const own = { id: 'labels', title: 'own', artist: '', coverUrl: '' } as TrackInfo
-    mocks.player.currentTrack = relabeled(own, { title: 'by a mod' })
+  it('saves only the fields the user changed, as the rest may be what a mod shows', async () => {
     const editor = useTrackInfoEditing(context())
     editor.openEditInfo()
     editor.editArtist.value = 'someone'
     await editor.saveEditInfo()
-    const original = { title: 'own', artist: '', coverUrl: '' }
-    expect(withUpdatedCustomInfoPayload).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ artist: 'someone' }), original)
+    expect(mocks.player.saveCustomTrackInfo).toHaveBeenLastCalledWith({ artist: 'someone' })
+    editor.openEditInfo()
+    editor.editTitle.value = ''
+    editor.editCoverUrl.value = 'cover'
+    await editor.saveEditInfo()
+    expect(mocks.player.saveCustomTrackInfo).toHaveBeenLastCalledWith({ title: '', coverUrl: 'cover' })
+    vi.mocked(persistTrackSyncPayload).mockClear()
+    editor.openEditInfo()
+    await editor.saveEditInfo()
+    expect(mocks.player.saveCustomTrackInfo).toHaveBeenCalledTimes(2)
+    expect(persistTrackSyncPayload).not.toHaveBeenCalled()
+  })
+
+  it('saves the chosen fields of a search result with the song it matched', async () => {
+    const editor = useTrackInfoEditing(context())
     editor.openInfoSearch()
     editor.applySearchResult({ id: 'netease:1', title: 'found', artist: 'artist' })
+    editor.applyInfoFields.value = { title: true, artist: false, cover: false, lyrics: false }
     await editor.confirmApplySearchResult()
-    expect(withUpdatedCustomInfoPayload).toHaveBeenLastCalledWith(undefined, expect.objectContaining({ title: 'found' }), original)
+    expect(mocks.player.saveCustomTrackInfo).toHaveBeenCalledWith({ title: 'found', matchedSongId: 'netease:1' })
   })
 
   it('writes nothing onto the song that started playing meanwhile, and keeps the form', async () => {
@@ -103,7 +113,7 @@ describe('song info editor', () => {
     await editor.saveEditInfo()
     await editor.restoreInfo()
     expect(persistTrackSyncPayload).not.toHaveBeenCalled()
-    expect(mocks.player.updateCurrentTrackInfo).not.toHaveBeenCalled()
+    expect(mocks.player.saveCustomTrackInfo).not.toHaveBeenCalled()
     expect(mocks.player.restoreOriginalTrackInfo).not.toHaveBeenCalled()
     expect(goBackToMain).not.toHaveBeenCalled()
     expect(editor.editTitle.value).toBe('new title')
@@ -112,7 +122,7 @@ describe('song info editor', () => {
     // 重新打开就是编辑正在播放的这一首
     editor.openEditInfo()
     await editor.saveEditInfo()
-    expect(mocks.player.updateCurrentTrackInfo).toHaveBeenCalledWith(expect.objectContaining({ title: 'b' }))
+    expect(goBackToMain).toHaveBeenCalledOnce()
   })
 
   it('writes the restored info back to the playlists', async () => {
@@ -130,7 +140,7 @@ describe('song info editor', () => {
     editor.applySearchResult({ id: 'netease:1', title: 'found', artist: 'artist' })
     switchTo('b')
     await editor.confirmApplySearchResult()
-    expect(mocks.player.updateCurrentTrackInfo).not.toHaveBeenCalled()
+    expect(mocks.player.saveCustomTrackInfo).not.toHaveBeenCalled()
     expect(mocks.toasts).toEqual(REFUSED)
   })
 })

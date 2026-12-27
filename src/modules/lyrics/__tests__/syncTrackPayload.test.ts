@@ -3,8 +3,8 @@ import type { TrackInfo } from '@/types/track'
 import {
   persistTrackSyncPayload,
   toBackendTrack,
-  withUpdatedCustomInfoPayload,
 } from '@/modules/lyrics/syncTrackPayload'
+import { withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
@@ -167,9 +167,7 @@ describe('withUpdatedCustomInfoPayload', () => {
 
     expect(payload).toEqual({
       customName: 'Keep',
-      originalName: 'Original',
       originalArtist: 'Original Artist',
-      originalCoverUrl: 'https://img.example/o.jpg',
       syncMetadataVersion: 1,
     })
   })

@@ -22,7 +22,7 @@ export function trackSwitchCounter(player: CurrentTrackHolder): Readonly<Ref<num
     watch(
       [() => player.currentTrack?.id, () => player.currentTrack?.playlistKey, () => resolveBiliVideoSkipCid(player.currentTrack)],
       ([id, key, part], [previousId, previousKey, previousPart]) => {
-        if (id !== previousId || key !== previousKey || (part && previousPart && part !== previousPart)) switches.value++
+        if (id !== previousId || key !== previousKey || (previousPart && part !== previousPart)) switches.value++
       },
       { flush: 'sync' },
     )

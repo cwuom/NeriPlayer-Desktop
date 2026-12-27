@@ -53,8 +53,9 @@ export class SongCorrections {
   private before(song: TrackInfo): TrackInfo {
     const change = this.changed.get(song.id)
     if (!change || sameLabels(song, change.from)) return song
-    // 改过以后用户又编辑了这首歌，就用歌自己的
-    return relabeled(song, sameLabels(song, change.to) ? change.from : labelsOf(originalOf(song)))
+    const own = labelsOf(originalOf(song))
+    // 改过以后用户又编辑了这首歌，就用歌自己的，哪怕写得和模组改的一样
+    return relabeled(song, sameLabels(song, change.to) && !sameLabels(song, own) ? change.from : own)
   }
 
   restore(): void {

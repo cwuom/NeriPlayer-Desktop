@@ -329,7 +329,7 @@ export const usePlayerStore = defineStore('player', () => {
     })
   }
   const {
-    updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
+    updateCurrentTrackInfo, saveCustomTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
   } = createTrackEditing(currentTrack, queue)
   const { loadPlaybackSource, replayWithQuality } = createPlaybackSourceLoader({
     currentTrack, positionMs, isPlaying, isLoadingAudio, queueSelectionNeedsPlayback, play, switchQualityOnResume,
@@ -1798,7 +1798,7 @@ export const usePlayerStore = defineStore('player', () => {
     startSleepTimer, startSleepTimerEndOfTrack, startSleepTimerEndOfQueue, cancelSleepTimer,
     playAll, shufflePlay, playQueueItem, addToQueueNext, addToQueueEnd, moveQueueItem, rearrangeQueue, removeFromQueue, clearQueue,
     prefetchPlaybackTracks, prefetchIntent, upcomingTrack: () => nextPrefetchTracks()[0] ?? null,
-    updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
+    updateCurrentTrackInfo, saveCustomTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
     handleDownloadedFileRemoved, withReleasedAudioFile, audioFileOperationFinished, replayWithQuality, downloadedTrackForPlayback,
   }
 })

@@ -1,15 +1,15 @@
 import type { Ref } from 'vue'
-import { keepAsWritten, labelsOf, originalOf, relabeled, sameLabels } from '@/modules/mods/app/labels'
+import { keepAsWritten, labelsOf, originalOf, relabeled } from '@/modules/mods/app/labels'
 import { isSameSong } from '@/modules/mods/app/sameSong'
 import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
-import { hasCustomInfo, withoutCustomInfo } from '@/modules/lyrics/customInfo'
+import { hasCustomInfo, withoutCustomInfo, withUpdatedCustomInfoPayload, type CustomInfo } from '@/modules/lyrics/customInfo'
 import type { TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
 
 /** 改用户动过的几项。其余几项可能是模组改来显示的，仍要认得出原来的样子 */
 function edited(track: TrackInfo, patch: Partial<TrackInfo>): TrackInfo {
   const shown = { ...track, ...patch }
-  if (sameLabels(shown, track)) return shown
+  if (!('title' in patch || 'artist' in patch || 'coverUrl' in patch)) return shown
   const own = { ...originalOf(track), ...patch }
   keepAsWritten(own)
   return relabeled(own, labelsOf(shown))
@@ -39,6 +39,14 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
 
   function updateCurrentTrackInfo(patch: Partial<TrackInfo>) {
     changeCurrentTrack(track => edited(track, patch))
+  }
+
+  /** 用户改的歌名、歌手和封面，连同改之前的样子记进载荷。队列里那一份可能来自别处，各记各的 */
+  function saveCustomTrackInfo(info: CustomInfo) {
+    const { matchedSongId: _, ...labels } = info
+    changeCurrentTrack(track => edited(track, {
+      ...labels, syncPayload: withUpdatedCustomInfoPayload(track.syncPayload, info, labelsOf(originalOf(track))),
+    }))
   }
 
   /** 更新当前曲目 syncPayload (合并字段), 并同步到队列中的同一首 */
@@ -72,5 +80,5 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
     publishMediaMetadata(shown)
   }
 
-  return { relabelTracks, updateCurrentTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo }
+  return { relabelTracks, updateCurrentTrackInfo, saveCustomTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo }
 }

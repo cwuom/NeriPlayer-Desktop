@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { ref } from 'vue'
-import { withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
 import { SongCorrections } from '@/modules/mods/app/corrections'
 import { originalOf, relabeled } from '@/modules/mods/app/labels'
 import { createTrackEditing } from '@/stores/player/trackEditing'
 import type { TrackInfo } from '@/types/track'
+import { getTrackCoverUrl } from '@/utils/trackCover'
 
 function track(id: string, playlistKey?: string): TrackInfo {
   return { id, playlistKey, title: id, artist: 'artist', album: '', durationMs: 180_000, coverUrl: '', audioUrl: '' }
@@ -15,18 +15,13 @@ function editing(current: TrackInfo) {
   return { currentTrack, ...createTrackEditing(currentTrack, ref([])) }
 }
 
-/** 照播放器的做法换歌：放的是队列里的那一份。`save` 照编辑页的做法保存 */
+/** 照播放器的做法换歌：放的是队列里的那一份 */
 function editingQueue(...songs: TrackInfo[]) {
   const queue = ref(songs)
   const currentTrack = ref<TrackInfo | null>(queue.value[0])
   const editor = createTrackEditing(currentTrack, queue)
   const playAt = (index: number) => { currentTrack.value = queue.value[index] }
-  function save(info: { title?: string, artist?: string, coverUrl?: string }) {
-    const { title, artist, coverUrl, syncPayload } = originalOf(currentTrack.value!)
-    editor.updateCurrentTrackInfo(info)
-    editor.patchCurrentTrackSyncPayload(withUpdatedCustomInfoPayload(syncPayload, info, { title, artist, coverUrl }))
-  }
-  return { queue, currentTrack, playAt, save, ...editor }
+  return { queue, currentTrack, playAt, save: editor.saveCustomTrackInfo, ...editor }
 }
 
 /** 同步来的分 P：每一集的 id 都是整个视频的 */
@@ -89,6 +84,32 @@ describe('createTrackEditing', () => {
     expect(player.currentTrack.value?.title).toBe('renamed')
   })
 
+  it('restores fields that were empty after several edits, and a cleared name', () => {
+    const player = editingQueue({ ...track('a'), artist: '' }, { ...track('b'), artist: '' })
+    player.save({ artist: 'me', coverUrl: 'c1' })
+    player.save({ title: 'x', artist: 'me too', coverUrl: 'c2' })
+    player.restoreOriginalTrackInfo()
+    expect(player.currentTrack.value).toMatchObject({ title: 'a', artist: '', coverUrl: '' })
+    player.playAt(1)
+    player.save({ title: '' })
+    expect(player.hasOriginalTrackInfo()).toBe(true)
+    player.restoreOriginalTrackInfo()
+    expect(player.currentTrack.value?.title).toBe('b')
+  })
+
+  it('does not bring a cleared cover back', () => {
+    const player = editingQueue({ ...track('a'), coverUrl: 'own cover' })
+    player.save({ coverUrl: '' })
+    expect(getTrackCoverUrl(player.currentTrack.value)).toBe('')
+  })
+
+  it('clears only what was edited, so names saved in a playlist stay', () => {
+    const player = editingQueue(track('a'))
+    player.save({ artist: 'me' })
+    player.restoreOriginalTrackInfo()
+    expect(player.currentTrack.value?.syncPayload).toEqual({ customArtist: null, originalArtist: null, syncMetadataVersion: 1 })
+  })
+
   it('keeps lyrics and the offset saved after the edit when the info is restored', () => {
     const player = editingQueue({ ...track('a'), syncPayload: { matchedLyric: 'old', userLyricOffsetMs: 50 } })
     player.save({ title: 'mine' })
@@ -148,11 +169,13 @@ describe('createTrackEditing', () => {
   })
 
   it('can restore when the song was picked outside the queue and comes back from it', () => {
-    const player = editingQueue(track('a', 'favorites:a'))
-    player.currentTrack.value = track('a')
+    const player = editingQueue({ ...track('a', 'favorites:a'), syncPayload: { matchedLyric: 'own' } })
+    player.currentTrack.value = { ...track('a'), title: 'name of the download' }
     player.save({ title: 'mine' })
     player.playAt(0)
-    expect(player.currentTrack.value).toMatchObject({ title: 'mine', playlistKey: 'favorites:a' })
+    expect(player.currentTrack.value).toMatchObject({
+      title: 'mine', playlistKey: 'favorites:a', syncPayload: { matchedLyric: 'own', originalName: 'a' },
+    })
     player.restoreOriginalTrackInfo()
     expect(player.currentTrack.value?.title).toBe('a')
   })
@@ -189,13 +212,14 @@ describe('createTrackEditing', () => {
     }
   })
 
-  it('restores the own name after a mod showed its name again', async () => {
+  // 模组换上的名字也可能正好就是原来的
+  it.each(['by a mod', 'corrected'])('restores the own name after a mod showed "%s" again', async (shown) => {
     const player = editingQueue(track('corrected'))
-    const corrections = new SongCorrections(async song => ({ ...song, title: 'by a mod' }), player.relabelTracks)
+    const corrections = new SongCorrections(async song => ({ ...song, title: shown }), player.relabelTracks)
     await corrections.correct(player.currentTrack.value!, () => true)
     player.save({ title: 'mine' })
     await corrections.correct(player.currentTrack.value!, () => true)
-    expect(player.currentTrack.value?.title).toBe('by a mod')
+    expect(player.currentTrack.value?.title).toBe(shown)
     player.restoreOriginalTrackInfo()
     corrections.restore()
     expect(originalOf(player.queue.value[0]).title).toBe('corrected')

@@ -8,8 +8,8 @@ import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { toEditableLyricsText, toEditableTranslationText } from '@/modules/lyrics/lyricsFormat'
 import { fetchLyrics, fetchQqSongLyrics } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
-import { persistTrackSyncPayload, withUpdatedCustomInfoPayload } from '@/modules/lyrics/syncTrackPayload'
-import { originalOf } from '@/modules/mods/app/labels'
+import type { CustomInfo } from '@/modules/lyrics/customInfo'
+import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import type { LyricLine, TrackInfo } from '@/types/track'
@@ -23,12 +23,6 @@ import {
 import type { InfoSearchPlatform, InfoSearchResult, NowPlayingSheetContext } from './types'
 
 const log = createLogger('now-playing')
-
-/** 第一次改以前的样子，供 original* 回退。模组改过的名字只是给人看的，不能记成原来的 */
-function infoBeforeEdit(track: TrackInfo) {
-  const { title, artist, coverUrl } = originalOf(track)
-  return { title: title || '', artist: artist || '', coverUrl: coverUrl || '' }
-}
 
 /** 「获取歌曲信息」搜索并按字段回填，以及手工「编辑歌曲信息」 */
 export function useTrackInfoEditing(context: NowPlayingSheetContext) {
@@ -143,24 +137,13 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     const track = player.currentTrack
     const switches = trackSwitches.value
     if (!result || !track || editTargetChanged()) return
-    const patch: Record<string, string> = {}
+    const patch: CustomInfo = {}
     if (applyInfoFields.value.title) patch.title = result.title || track.title || ''
     if (applyInfoFields.value.artist) patch.artist = result.artist || track.artist || ''
     if (applyInfoFields.value.cover) patch.coverUrl = result.cover_url || result.coverUrl || track.coverUrl || ''
     if (Object.keys(patch).length > 0) {
       // 展示字段与 syncPayload custom* 一起更新, 并写回本地歌单供同步上传 (对齐 Android)
-      const nextPayload = withUpdatedCustomInfoPayload(
-        track.syncPayload,
-        {
-          title: patch.title,
-          artist: patch.artist,
-          coverUrl: patch.coverUrl,
-          matchedSongId: String(result.id || '') || undefined,
-        },
-        infoBeforeEdit(track),
-      )
-      player.updateCurrentTrackInfo(patch)
-      player.patchCurrentTrackSyncPayload(nextPayload)
+      player.saveCustomTrackInfo({ ...patch, matchedSongId: String(result.id || '') || undefined })
       await persistTrackSyncPayload(player.currentTrack)
     }
     const lyricsError = applyInfoFields.value.lyrics ? await applySearchResultLyrics(result, track, switches) : null
@@ -258,35 +241,32 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const editTitle = ref('')
   const editArtist = ref('')
   const editCoverUrl = ref('')
+  /** 打开表单时显示的内容，用来认出用户改了哪几项 */
+  let openedInfo = { title: '', artist: '', coverUrl: '' }
 
   function openEditInfo() {
     lockEditTarget()
-    editTitle.value = player.currentTrack?.title || ''
-    editArtist.value = player.currentTrack?.artist || ''
-    editCoverUrl.value = player.currentTrack?.coverUrl || ''
+    const { title, artist, coverUrl } = player.currentTrack ?? {}
+    openedInfo = { title: title || '', artist: artist || '', coverUrl: coverUrl || '' }
+    editTitle.value = openedInfo.title
+    editArtist.value = openedInfo.artist
+    editCoverUrl.value = openedInfo.coverUrl
     goToSubView('editinfo')
   }
 
   async function saveEditInfo() {
     const track = player.currentTrack
     if (!track || editTargetChanged()) return
-    // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
-    const nextPayload = withUpdatedCustomInfoPayload(
-      track.syncPayload,
-      {
-        title: editTitle.value,
-        artist: editArtist.value,
-        coverUrl: editCoverUrl.value,
-      },
-      infoBeforeEdit(track),
-    )
-    player.updateCurrentTrackInfo({
-      title: editTitle.value,
-      artist: editArtist.value,
-      coverUrl: editCoverUrl.value,
-    })
-    player.patchCurrentTrackSyncPayload(nextPayload)
-    await persistTrackSyncPayload(player.currentTrack)
+    // 没动过的字段不写：显示的可能是模组改的，写进去就成了用户改的
+    const info: CustomInfo = {}
+    if (editTitle.value !== openedInfo.title) info.title = editTitle.value
+    if (editArtist.value !== openedInfo.artist) info.artist = editArtist.value
+    if (editCoverUrl.value !== openedInfo.coverUrl) info.coverUrl = editCoverUrl.value
+    if (Object.keys(info).length > 0) {
+      // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
+      player.saveCustomTrackInfo(info)
+      await persistTrackSyncPayload(player.currentTrack)
+    }
     toast.success(t('player.info_applied'))
     goBackToMain()
   }
