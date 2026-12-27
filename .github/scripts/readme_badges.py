@@ -7,8 +7,8 @@ import re
 import sys
 
 
-# 只认“年.月.构建号”这种版本标签，别的 Release 不会被当成稳定版
-STABLE_TAG = re.compile(r"NeriPlayer-\d+\.\d+\.\d+")
+# release.yml 手动运行时用 NeriPlayer- 标签，推送 v* 标签时用它本身，别的 Release 不会被当成稳定版
+STABLE_TAG = re.compile(r"(?:NeriPlayer-|v)\d+\.\d+\.\d+")
 
 # 标签文字和它在 11px Verdana 下的宽度
 LABELS = {
@@ -22,7 +22,7 @@ FONT_SIZE = 11
 GLYPH_WIDTHS = {
     **dict.fromkeys("0123456789", 636),
     ".": 364, "-": 454, "N": 748, "P": 603, "M": 843,
-    "a": 601, "e": 596, "i": 274, "k": 592, "l": 274, "r": 427, "y": 592,
+    "a": 601, "e": 596, "i": 274, "k": 592, "l": 274, "r": 427, "v": 592, "y": 592,
 }
 
 SVG = """\
@@ -50,7 +50,8 @@ def latest_stable(releases):
 
 
 def total_downloads(releases):
-    return sum(asset["download_count"] for release in releases for asset in release["assets"])
+    # 有写权限的令牌也会列出草稿，草稿没有公开，不计入
+    return sum(asset["download_count"] for release in releases if not release["draft"] for asset in release["assets"])
 
 
 def short_count(count):

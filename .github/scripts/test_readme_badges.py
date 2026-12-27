@@ -23,7 +23,7 @@ def release(tag, published_at, downloads=(), prerelease=False, draft=False):
 
 RELEASES = [
     release("NeriPlayer-26.12.38000", "2026-12-27T12:00:00Z", [5], prerelease=True),
-    release("NeriPlayer-26.12.39000", None, draft=True),
+    release("NeriPlayer-26.12.39000", None, [9000], draft=True),
     release("models-v1", "2026-12-26T20:00:00Z", [500]),
     release("NeriPlayer-26.12.8333", "2026-12-06T11:18:51Z", [1000, 40]),
     release("NeriPlayer-26.12.36167", "2026-12-25T19:24:15Z", [700]),
@@ -34,11 +34,15 @@ class ReadmeBadgesTest(unittest.TestCase):
     def test_latest_stable_ignores_previews_drafts_and_other_tags(self):
         self.assertEqual("NeriPlayer-26.12.36167", readme_badges.latest_stable(RELEASES))
 
+    def test_latest_stable_accepts_a_pushed_version_tag(self):
+        pushed = [release("v27.1.50", "2027-01-02T00:00:00Z"), release("v27.1.60-beta.1", "2027-01-03T00:00:00Z")]
+        self.assertEqual("v27.1.50", readme_badges.latest_stable(RELEASES + pushed))
+
     def test_missing_stable_release_fails_instead_of_drawing_an_empty_badge(self):
         with self.assertRaises(ValueError):
             readme_badges.latest_stable(RELEASES[:3])
 
-    def test_downloads_count_every_file(self):
+    def test_downloads_count_every_public_file(self):
         self.assertEqual(2245, readme_badges.total_downloads(RELEASES))
 
     def test_short_count(self):
@@ -55,7 +59,7 @@ class ReadmeBadgesTest(unittest.TestCase):
         self.assertEqual(27, readme_badges.text_width("186k"))
 
     def test_every_possible_value_has_known_glyphs(self):
-        self.assertLessEqual(set("NeriPlayer-0123456789.kM"), set(readme_badges.GLYPH_WIDTHS))
+        self.assertLessEqual(set("NeriPlayer-v0123456789.kM"), set(readme_badges.GLYPH_WIDTHS))
 
     def test_main_writes_the_badges_the_readmes_show(self):
         with tempfile.TemporaryDirectory() as directory:
