@@ -74,6 +74,10 @@ module boundaries, protocols, tests, or releases change. Do not describe planned
 - **pnpm**: 9.15.9, pinned by `packageManager`.
 - **Rust**: 1.95.0, pinned by `rust-toolchain.toml` with the `minimal` profile.
 - **Frontend**: Vue 3, Vite 6, and TypeScript 5, installed through project dependencies.
+- **Dependency updates**: proposed by Renovate. The rules are in `.github/renovate.json5`; the part shared by the three
+  repositories and how to use it are described in
+  [NeriPlayer-Core](https://github.com/cwuom/NeriPlayer-Core/blob/main/renovate/README.md).
+  When a new dependency has to stay on the same version as Tauri or CPAL, say so in the rules.
 - **Native build**: Tauri 2, a C++17 compiler, and platform development libraries.
   A global Tauri CLI and system FFmpeg development package are not required for compilation.
 

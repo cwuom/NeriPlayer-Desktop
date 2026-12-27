@@ -17,6 +17,7 @@
 # 不加 --enable-gpl / --enable-nonfree：这些组件都是 FFmpeg 自带的 LGPL 实现。
 set -euo pipefail
 
+# renovate: datasource=github-tags depName=FFmpeg/FFmpeg extractVersion=^n(?<version>\d+(?:\.\d+)+)$
 readonly FFMPEG_VERSION=9.0.2
 # 与 ffmpeg-9.0.2.tar.xz.asc 的发布签名核对过（FFmpeg release signing key FCF986EA15E6E293A5644F10B4322F04D67658D8）
 readonly FFMPEG_SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e

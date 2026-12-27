@@ -3,8 +3,11 @@
 # 执行，产物不会变成 root 所有。
 FROM docker.io/library/ubuntu:22.04
 
+# renovate: datasource=rust-version depName=rust
 ARG RUST_TOOLCHAIN=1.95.0
+# renovate: datasource=node-version depName=node
 ARG NODE_VERSION=20.20.2
+# renovate: datasource=npm depName=pnpm
 ARG PNPM_VERSION=9.15.9
 
 COPY install-build-deps.sh /tmp/install-build-deps.sh

@@ -357,3 +357,8 @@ test('仓库标签清单可直接通过同步校验', async () => {
   const definitions = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'labels.json'), 'utf8'));
   assert.equal(result.created.length, definitions.length);
 });
+
+test('机器人开的 Issue 不参与分诊', async () => {
+  const issue = { number: 12, title: 'Dependency Dashboard', user: { login: 'renovate[bot]', type: 'Bot' } };
+  assert.deepEqual(await applyIssueLabels({ context: { payload: { action: 'opened', issue } }, github: {}, core: {} }), []);
+});

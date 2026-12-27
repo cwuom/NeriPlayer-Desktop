@@ -14,6 +14,7 @@
 #   JOBS             并行编译数
 set -euo pipefail
 
+# renovate: datasource=github-releases depName=pytorch/executorch extractVersion=^v(?<version>.+)$
 readonly EXECUTORCH_VERSION=1.5.1
 # 子模块的版本由这个提交里的记录决定，不需要另外写
 readonly EXECUTORCH_COMMIT=3b60683923245cf472b7323426920e15623ba361
