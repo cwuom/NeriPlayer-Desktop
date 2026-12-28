@@ -5,7 +5,7 @@ use neri_library::library::{
     playlist::{self, PlaylistStore},
     playlist_member, scanner,
 };
-use neri_library::sync::manager;
+use neri_library::sync::{edited_info, manager};
 use neri_model::mod_song::ModSongRef;
 use neri_model::sync::models::SyncCausalToken;
 use neri_model::sync::models::SyncFavoritePlaylist;
@@ -591,7 +591,8 @@ pub async fn update_playlist_track(
     Ok(updated)
 }
 
-/// 编辑不会换歌：id、专辑、加入时间和 playlist_key 保持不变，只覆盖展示字段与 sync_payload
+/// 编辑不会换歌：id、专辑、加入时间和 playlist_key 保持不变，只覆盖展示字段与 sync_payload。
+/// 界面自己拼的载荷（没有 `addedAt`）没提到的名字和封面，照歌单里的留着：正在播放的那一份可能更旧
 fn updated_playlist_track(
     existing: &TrackInfo,
     track: &TrackInfo,
@@ -612,18 +613,23 @@ fn updated_playlist_track(
         return Ok(updated);
     };
     let song = manager::edited_sync_payload(existing, payload)?;
-    // 界面没带上的自定义名字和封面仍在载荷里，显示的内容要和它一致
-    let kept = |field: &str, value: &Option<String>| {
-        value.clone().filter(|_| !payload.contains_key(field))
-    };
-    if let Some(name) = kept("customName", &song.custom_name) {
-        updated.title = name;
-    }
-    if let Some(artist) = kept("customArtist", &song.custom_artist) {
-        updated.artist = artist;
-    }
-    if let Some(cover) = kept("customCoverUrl", &song.custom_cover_url) {
-        updated.cover_url = Some(cover);
+    if payload.contains_key("addedAt") {
+        // 界面没带上的自定义名字和封面仍在载荷里，显示的内容要和它一致
+        let kept = |field: &str, value: &Option<String>| {
+            value.clone().filter(|_| !payload.contains_key(field))
+        };
+        if let Some(name) = kept("customName", &song.custom_name) {
+            updated.title = name;
+        }
+        if let Some(artist) = kept("customArtist", &song.custom_artist) {
+            updated.artist = artist;
+        }
+        if let Some(cover) = kept("customCoverUrl", &song.custom_cover_url) {
+            updated.cover_url = Some(cover);
+        }
+    } else {
+        (updated.title, updated.artist, updated.cover_url) =
+            edited_info::shown_after_edit(existing, payload, track);
     }
     updated.sync_payload = Some(song);
     Ok(updated)
@@ -894,6 +900,24 @@ mod tests {
         let blank = payload(serde_json::json!({ "customName": "Mine" }));
         let updated = updated_playlist_track(&stored, &online(""), Some(&blank)).unwrap();
         assert_eq!(updated.title, "");
+
+        // 还原信息时写成 null，歌单里存着的自定义名字也要清掉
+        let cleared = payload(serde_json::json!({ "customName": null, "originalName": null }));
+        let updated = updated_playlist_track(&stored, &played, Some(&cleared)).unwrap();
+        assert_eq!(updated.title, "Song");
+        assert_eq!(updated.sync_payload.unwrap().custom_name, None);
+
+        // 只改歌手：正在播放的那一份里旧的歌名不能写回来
+        let mut plain = online("Song");
+        plain.sync_payload = None;
+        let artist = payload(serde_json::json!({ "customArtist": "Me" }));
+        let mut played_before = online("Old name");
+        played_before.artist = "Me".into();
+        let updated = updated_playlist_track(&plain, &played_before, Some(&artist)).unwrap();
+        assert_eq!(
+            (updated.title.as_str(), updated.artist.as_str()),
+            ("Song", "Me")
+        );
 
         // 完整载荷里没有自定义名字，就是已经改回原名
         let restored = payload(serde_json::json!({ "id": 1, "name": "Song", "addedAt": 5 }));

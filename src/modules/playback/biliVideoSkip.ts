@@ -252,7 +252,7 @@ export function selectBiliVideoSkipOption<T extends ResolvedBiliVideoTarget & { 
 ): T | undefined {
   const cid = resolveBiliVideoSkipCid(track)
   if (cid) return options.find(option => option.cid === cid)
-  const songName = payloadText(track, 'name') ?? track?.title?.trim()
+  const songName = payloadText(track, 'name', 'originalName', 'original_name') ?? track?.title?.trim()
   return (songName ? options.find(option => option.label?.trim() === songName) : undefined) ?? options[0]
 }
 

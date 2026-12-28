@@ -10,6 +10,8 @@ describe('selectBiliVideoSkipOption', () => {
   it('picks the page named like the song, the original Android name first', () => {
     expect(selectBiliVideoSkipOption(options, track({ title: ' 第二首 ' }))?.cid).toBe(102)
     expect(selectBiliVideoSkipOption(options, track({ syncPayload: { name: '第二首' } }))?.cid).toBe(102)
+    // 用户改过歌名，仍按改之前的找
+    expect(selectBiliVideoSkipOption(options, track({ title: 'mine', syncPayload: { originalName: '第二首' } }))?.cid).toBe(102)
   })
 
   it('falls back to the first page when no page carries the song name', () => {

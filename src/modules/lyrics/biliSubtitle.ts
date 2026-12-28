@@ -55,7 +55,7 @@ export function biliSubtitleHints(track: TrackInfo): { title: string, legacyId: 
     : typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
   const payload = track.syncPayload
   return {
-    title: text(payload?.name) || track.title,
+    title: text(payload?.name) || text(payload?.originalName) || text(payload?.original_name) || track.title,
     legacyId: !text(payload?.audioId) && !text(payload?.audio_id),
   }
 }
