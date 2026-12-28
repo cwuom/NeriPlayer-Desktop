@@ -18,7 +18,13 @@ fn signed_sample(value: f32) -> u8 {
 }
 
 #[tauri::command]
-pub async fn get_live_sound_strips(state: State<'_, AppState>) -> Option<PackedLiveSound> {
+pub async fn get_live_sound_strips(
+    state: State<'_, AppState>,
+) -> AppResult<Option<PackedLiveSound>> {
+    Ok(snapshot(&state))
+}
+
+fn snapshot(state: &AppState) -> Option<PackedLiveSound> {
     let (clock, transition) = {
         let player = state.player.try_lock()?;
         (player.live_audio_clock()?, player.transition_generation())
