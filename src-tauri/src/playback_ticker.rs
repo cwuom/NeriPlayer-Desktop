@@ -162,6 +162,7 @@ struct PlaybackSnapshot {
     duration_ms: u64,
     speed: f32,
     generation: u64,
+    live_sound_generation: Option<u64>,
     ended_transition: Option<u64>,
     shared_level: std::sync::Arc<std::sync::Mutex<SharedAudioLevel>>,
 }
@@ -204,6 +205,7 @@ struct Ticker {
     media: MediaSync,
     ticks: u32,
     last_output_format: Option<OutputFormatInfo>,
+    last_live_sound_generation: Option<u64>,
     /// 上次报告的断流（加载代次、过渡代次），同一次断流只通知一次
     last_stalled: Option<(Option<u64>, u64)>,
     position_reports: PositionReports,
@@ -216,6 +218,7 @@ impl Ticker {
             media: MediaSync::new(media_session),
             ticks: 0,
             last_output_format: None,
+            last_live_sound_generation: None,
             last_stalled: None,
             position_reports: PositionReports::default(),
         }
@@ -247,6 +250,7 @@ impl Ticker {
         let (snapshot, volume) = self.take_snapshot();
         self.media.volume(volume);
         self.emit_output_format();
+        self.emit_live_sound_generation(snapshot.as_ref().and_then(|s| s.live_sound_generation));
         // 托盘更新会等主线程执行，必须在 player 锁外调用
         tray_cmd::sync_playing(&self.app, snapshot.as_ref().is_some_and(|s| s.playing));
         let Some(snapshot) = snapshot else {
@@ -314,6 +318,9 @@ impl Ticker {
                 duration_ms: player.duration_ms,
                 speed: player.speed,
                 generation: player.loaded_generation().unwrap_or(0),
+                live_sound_generation: player
+                    .live_audio_clock()
+                    .map(|clock| clock.live_audio_generation()),
                 ended_transition: player.ended_transition(),
                 shared_level: player.shared_audio_level.clone(),
             });
@@ -348,6 +355,18 @@ impl Ticker {
         if output_format != self.last_output_format {
             let _ = self.app.emit("player:output-format", &output_format);
             self.last_output_format = output_format;
+        }
+    }
+
+    // Independent of output format (which may be unchanged after a rebuild),
+    // position changes and frontend command sequences.
+    fn emit_live_sound_generation(&mut self, generation: Option<u64>) {
+        if generation != self.last_live_sound_generation {
+            let _ = self.app.emit(
+                "player:live-sound-generation",
+                json!({ "generation": generation }),
+            );
+            self.last_live_sound_generation = generation;
         }
     }
 

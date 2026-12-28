@@ -65,6 +65,7 @@ export class ShaderPlayer {
   private intervalMs = FRAME_MS
   private isAwake = true
   private soundRevision: number | undefined
+  private soundGeneration: number | undefined
 
   /** 着色器不能用时抛 ShaderProblem */
   constructor(
@@ -159,7 +160,12 @@ export class ShaderPlayer {
       this.soundRevision = soundRevision
       this.strips.advance(0, null)
     }
-    this.strips.advance(seconds, playing && audioReactive && !this.options.isStill ? liveSound.read(soundRevision) : null)
+    const frame = playing && audioReactive && !this.options.isStill ? liveSound.read(soundRevision) : null
+    if (frame?.generation !== this.soundGeneration) {
+      this.soundGeneration = frame?.generation
+      this.strips.advance(0, null)
+    }
+    this.strips.advance(seconds, frame)
   }
 
   private paint(nowMs: number): void {

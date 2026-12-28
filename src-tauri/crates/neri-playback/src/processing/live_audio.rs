@@ -5,7 +5,7 @@
 //! polling renews a short lease; when polling stops, audio capture stops too.
 
 use crate::metrics;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use symphonia::core::dsp::complex::Complex;
 use symphonia::core::dsp::fft::Fft;
@@ -20,9 +20,22 @@ const MAX_FREQUENCY: f32 = 16_000.0;
 const MIN_DB: f32 = -66.0;
 const MAX_DB: f32 = -6.0;
 static NEXT_TAP_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_SESSION_ID: AtomicU32 = AtomicU32::new(0);
+static NEXT_GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// Each ownership change is one atomic word: owner (upper bits), globally
+/// increasing generation (lower bits). The sequencing counters change on
+/// control transitions, not per audio callback.
+fn owner(state: u64) -> u32 {
+    (state >> 32) as u32
+}
+fn generation(state: u64) -> u64 {
+    state & u64::from(u32::MAX)
+}
 
 #[derive(Clone, Debug)]
 pub struct LiveAudioFrame {
+    pub generation: u64,
     /// Logarithmic frequency bands, low to high, normalized to 0..1.
     pub spectrum: [f32; SPECTRUM_BANDS],
     /// Signed, normalized PCM waveform points, chronological order.
@@ -66,7 +79,7 @@ impl History {
 pub(crate) struct LiveAudioTap {
     id: u64,
     demand_until_ns: AtomicU64,
-    session: AtomicU64,
+    active: AtomicU64,
     revision: AtomicU64,
     history: Mutex<History>,
 }
@@ -76,7 +89,7 @@ impl LiveAudioTap {
         Self {
             id: NEXT_TAP_ID.fetch_add(1, Ordering::Relaxed) + 1,
             demand_until_ns: AtomicU64::new(0),
-            session: AtomicU64::new(0),
+            active: AtomicU64::new(0),
             revision: AtomicU64::new(0),
             history: Mutex::new(History {
                 samples: vec![0.0; MAX_WINDOW].into_boxed_slice(),
@@ -90,34 +103,65 @@ impl LiveAudioTap {
         }
     }
 
-    /// Distinct output chains may briefly share a clock during a rebuild.
-    /// Only the most recently created chain may publish to this history.
-    pub(crate) fn new_session(&self) -> u64 {
-        self.session.fetch_add(1, Ordering::AcqRel) + 1
+    /// Allocate an identity without disturbing any retained output.
+    pub(crate) fn allocate_session() -> u32 {
+        NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    pub(crate) fn invalidate(&self, session: u64) {
-        if self.session.load(Ordering::Acquire) == session {
+    /// Called by the audio-control thread after the stream has started.
+    pub(crate) fn activate(&self, session: u32) {
+        self.change_owner(Some(session), None);
+    }
+
+    pub(crate) fn deactivate(&self, session: u32) {
+        self.change_owner(Some(0), Some(session));
+    }
+
+    fn change_owner(&self, replacement: Option<u32>, expected: Option<u32>) {
+        let mut old = self.active.load(Ordering::Acquire);
+        loop {
+            if expected.is_some_and(|session| session != owner(old)) {
+                return;
+            }
+            let next_owner = replacement.unwrap_or_else(|| owner(old));
+            if replacement.is_some() && next_owner == owner(old) {
+                return;
+            }
+            let next_generation = NEXT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+            let new = (u64::from(next_owner) << 32) | u64::from(next_generation);
+            match self
+                .active
+                .compare_exchange(old, new, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(actual) => old = actual,
+            }
+        }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        generation(self.active.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn invalidate(&self, session: u32) {
+        if owner(self.active.load(Ordering::Acquire)) == session {
             self.revision.fetch_add(1, Ordering::AcqRel);
         }
     }
 
     pub(crate) fn invalidate_current(&self) {
-        self.revision.fetch_add(1, Ordering::AcqRel);
+        self.change_owner(None, None);
     }
 
     pub(crate) fn capture(
         &self,
-        session: u64,
+        session: u32,
         interleaved: &[f32],
         channels: usize,
         sample_rate: u32,
     ) {
-        if interleaved.is_empty()
-            || channels == 0
-            || sample_rate == 0
-            || self.session.load(Ordering::Acquire) != session
-        {
+        let state = self.active.load(Ordering::Acquire);
+        if interleaved.is_empty() || channels == 0 || sample_rate == 0 || owner(state) != session {
             return;
         }
         if self.demand_until_ns.load(Ordering::Relaxed) == 0 {
@@ -133,16 +177,16 @@ impl LiveAudioTap {
             self.invalidate(session);
             return;
         };
-        if self.session.load(Ordering::Acquire) != session {
+        if self.active.load(Ordering::Acquire) != state {
             return;
         }
         let revision = self.revision.load(Ordering::Acquire);
-        if history.session != session
+        if history.session != state
             || history.revision != revision
             || history.sample_rate != sample_rate
             || now.saturating_sub(history.updated_ns) > STALE_NS
         {
-            history.reset(sample_rate, session, revision);
+            history.reset(sample_rate, state, revision);
         }
         // Match Android's mono tap. Use sanitized PCM (including volume/mixing).
         for frame in interleaved.chunks_exact(channels) {
@@ -165,12 +209,15 @@ impl LiveAudioTap {
         let now = metrics::monotonic_ns();
         self.demand_until_ns
             .store(now.saturating_add(LEASE_NS), Ordering::Relaxed);
-        let session = self.session.load(Ordering::Acquire);
+        let state = self.active.load(Ordering::Acquire);
+        if owner(state) == 0 {
+            return None;
+        }
         let revision = self.revision.load(Ordering::Acquire);
 
         let (sample_rate, updated_ns) = {
             let history = self.history.try_lock().ok()?;
-            if history.session != session
+            if history.session != state
                 || history.revision != revision
                 || history.sample_rate == 0
                 || now.saturating_sub(history.updated_ns) > STALE_NS
@@ -186,13 +233,14 @@ impl LiveAudioTap {
             (history.sample_rate, history.updated_ns)
         };
 
-        let frame = analyzer.analyze(sample_rate);
-        if session != self.session.load(Ordering::Acquire)
+        let mut frame = analyzer.analyze(sample_rate);
+        if state != self.active.load(Ordering::Acquire)
             || revision != self.revision.load(Ordering::Acquire)
         {
             return None;
         }
-        Some(analyzer.smooth(frame, (self.id, session, revision), updated_ns))
+        frame.generation = generation(state);
+        Some(analyzer.smooth(frame, (self.id, state, revision), updated_ns))
     }
 }
 
@@ -319,7 +367,11 @@ impl LiveAudioAnalyzer {
             let at = start + i * (length - 1) / (WAVEFORM_POINTS - 1);
             self.samples[at].clamp(-1.0, 1.0)
         });
-        LiveAudioFrame { spectrum, waveform }
+        LiveAudioFrame {
+            generation: 0,
+            spectrum,
+            waveform,
+        }
     }
 }
 
@@ -375,6 +427,7 @@ mod tests {
     fn smoothing_is_time_based_and_resets_on_source_change() {
         let mut analyzer = LiveAudioAnalyzer::default();
         let frame = |height| LiveAudioFrame {
+            generation: 0,
             spectrum: [height; SPECTRUM_BANDS],
             waveform: [0.0; WAVEFORM_POINTS],
         };
@@ -393,12 +446,57 @@ mod tests {
     }
 
     #[test]
+    fn candidate_creation_failure_cancel_and_rollback_do_not_disable_retained_output() {
+        let tap = LiveAudioTap::new();
+        let mut analyzer = LiveAudioAnalyzer::default();
+        let rate = 48_000;
+        let block = vec![0.1; window_size(rate)];
+        let prior = LiveAudioTap::allocate_session();
+        tap.activate(prior);
+        assert!(tap.snapshot(&mut analyzer).is_none());
+        tap.capture(prior, &block, 1, rate);
+        let first = tap.snapshot(&mut analyzer).unwrap().generation;
+        assert_eq!(first, tap.generation());
+
+        // Preparing a candidate allocates but cannot publish or invalidate.
+        let candidate = LiveAudioTap::allocate_session();
+        tap.capture(candidate, &block, 1, rate);
+        tap.invalidate(candidate);
+        tap.deactivate(candidate); // cancellation before start
+        assert_eq!(tap.snapshot(&mut analyzer).unwrap().generation, first);
+
+        tap.deactivate(prior); // switch pauses prior
+        assert!(tap.snapshot(&mut analyzer).is_none());
+        tap.capture(prior, &block, 1, rate); // late paused callback ignored
+        assert!(tap.snapshot(&mut analyzer).is_none());
+        tap.activate(candidate); // successful start
+        tap.capture(candidate, &block, 1, rate);
+        let switched = tap.snapshot(&mut analyzer).unwrap().generation;
+        assert!(switched > first);
+
+        tap.deactivate(candidate); // failed/cancelled switch after start
+        tap.activate(prior); // retained output resumes on rollback
+        tap.capture(candidate, &block, 1, rate); // late candidate ignored
+        assert!(tap.snapshot(&mut analyzer).is_none());
+        tap.capture(prior, &block, 1, rate);
+        let restored = tap.snapshot(&mut analyzer).unwrap().generation;
+        assert!(restored > switched);
+        tap.deactivate(candidate); // discarded chain stopping cannot invalidate prior
+        tap.invalidate(candidate);
+        assert_eq!(tap.snapshot(&mut analyzer).unwrap().generation, restored);
+        let another = LiveAudioTap::new();
+        another.activate(LiveAudioTap::allocate_session());
+        assert!(another.generation() > restored);
+    }
+
+    #[test]
     fn demand_session_change_and_contention_discard_stale_samples() {
         let tap = LiveAudioTap::new();
         let mut analyzer = LiveAudioAnalyzer::default();
         let rate = 48_000;
         let block = vec![0.1; window_size(rate) * 2];
-        let session = tap.new_session();
+        let session = LiveAudioTap::allocate_session();
+        tap.activate(session);
         tap.capture(session, &block, 2, rate);
         assert!(tap.snapshot(&mut analyzer).is_none()); // no capture before demand
         tap.capture(session, &block, 2, rate);
@@ -409,7 +507,8 @@ mod tests {
         assert!(tap.snapshot(&mut analyzer).is_none());
         tap.capture(session, &block, 2, rate);
         assert!(tap.snapshot(&mut analyzer).is_some());
-        let next = tap.new_session();
+        let next = LiveAudioTap::allocate_session();
+        tap.activate(next);
         tap.capture(session, &block, 2, rate);
         assert!(tap.snapshot(&mut analyzer).is_none());
         tap.capture(next, &block, 2, rate);

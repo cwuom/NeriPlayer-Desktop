@@ -659,7 +659,7 @@ pub(super) struct OutputChain {
     applied_gain: Option<f32>,
     /// 写进设备前的最后一道：超出满幅的部分平滑压下，代替硬削波
     limiter: SafetyLimiter,
-    live_audio_session: u64,
+    live_audio_session: u32,
 }
 
 impl OutputChain {
@@ -691,7 +691,7 @@ impl OutputChain {
             clock_remainder_us: 0.0,
             applied_gain: None,
             limiter: SafetyLimiter::new(channels, shared.sample_rate, RENDER_CHUNK_FRAMES),
-            live_audio_session: shared.clock.live_audio.new_session(),
+            live_audio_session: shared.live_audio_session,
         }
     }
 }

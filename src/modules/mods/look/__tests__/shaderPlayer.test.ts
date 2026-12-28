@@ -83,13 +83,18 @@ describe('shader player', () => {
     bands[BANDS - 1] = 189
     waveform[0] = 23
     const read = vi.mocked(liveSound.read)
-    read.mockReturnValue({ bands, waveform })
+    read.mockReturnValue({ generation: 1, bands, waveform })
     try {
       const player = play()
       run(50)
       expect(page.stripPixels[BANDS].slice(-4)).toEqual(new Uint8Array([189, 189, 0, 255]))
       expect(page.stripPixels[POINTS].slice(0, 4)).toEqual(new Uint8Array([23, 0, 0, 255]))
       expect(read).toHaveBeenCalled()
+      // Device recreation can happen without changing the front-end playback command.
+      bands[BANDS - 1] = 7
+      read.mockReturnValue({ generation: 2, bands, waveform })
+      run(50)
+      expect(page.stripPixels[BANDS].slice(-4)).toEqual(new Uint8Array([7, 7, 0, 255]))
       read.mockClear()
       scene.audioReactive = false
       run(100)

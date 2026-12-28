@@ -203,6 +203,7 @@ fn local_file_release_waits_for_decoder_before_file_operations() {
     let mut decoder = make_decoder_for_position(&source, 0, false).unwrap();
     assert!(decoder.next().is_some());
     let shared = Arc::new(super::PlaybackShared {
+        live_audio_session: crate::live_audio::LiveAudioTap::allocate_session(),
         ring: Arc::new(crate::buffered::PcmRing::new(8)),
         channels: 1,
         sample_rate: 48_000,
@@ -305,6 +306,7 @@ fn local_file_release_does_not_wait_for_a_remote_worker() {
     let buffer = crate::growing::GrowingAudioBuffer::new();
     let source = AudioSource::growing(buffer.reader(), 0);
     let shared = Arc::new(super::PlaybackShared {
+        live_audio_session: crate::live_audio::LiveAudioTap::allocate_session(),
         ring: Arc::new(crate::buffered::PcmRing::new(8)),
         channels: 1,
         sample_rate: 48_000,
@@ -572,6 +574,7 @@ fn android_alignment_committed_decode_worker_survives_the_next_seek_generation()
         Some((Arc::clone(&seek), 1)),
     );
     let shared = Arc::new(super::PlaybackShared {
+        live_audio_session: crate::live_audio::LiveAudioTap::allocate_session(),
         ring: Arc::new(crate::buffered::PcmRing::new(8)),
         channels: 1,
         sample_rate: 48_000,
@@ -951,7 +954,8 @@ pub(super) fn render_test_shared(
     capacity_samples: usize,
 ) -> Arc<super::PlaybackShared> {
     let effects = crate::effects::EffectsControl::new_shared();
-    Arc::new(super::PlaybackShared {
+    let shared = Arc::new(super::PlaybackShared {
+        live_audio_session: crate::live_audio::LiveAudioTap::allocate_session(),
         ring: Arc::new(crate::buffered::PcmRing::new(capacity_samples)),
         channels,
         sample_rate: 48_000,
@@ -973,7 +977,9 @@ pub(super) fn render_test_shared(
         effects,
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
-    })
+    });
+    shared.clock.live_audio.activate(shared.live_audio_session);
+    shared
 }
 
 #[test]

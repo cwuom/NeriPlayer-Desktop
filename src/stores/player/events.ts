@@ -2,6 +2,7 @@ import { ref, watch, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { createLogger } from '@/utils/logger'
+import { liveSound } from '@/modules/mods/look/liveSound'
 import { reportRejectedPlaybackStream } from '@/modules/playback/playbackSource'
 import type { TrackInfo } from '@/types/track'
 import { lanTakeover } from './lanTakeover'
@@ -145,6 +146,11 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     listen<{ level: number; beat: number }>('player:audio-level', (e) => {
       audioLevel.value = e.payload.level
       beatImpulse.value = e.payload.beat
+    })
+
+    // 原生输出会话的版本可能变化，而前端播放命令序号不变（设备重建等）。
+    listen<{ generation: number | null }>('player:live-sound-generation', ({ payload }) => {
+      liveSound.observeGeneration(payload.generation)
     })
 
     // 监听播放完成（对齐 Android handleTrackEnded）

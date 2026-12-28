@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref, watch } from 'vue'
+import { liveSound } from '@/modules/mods/look/liveSound'
+
+vi.mock('@/modules/mods/look/liveSound', () => ({ liveSound: { observeGeneration: vi.fn() } }))
 
 type EventHandler = (event: { payload: unknown }) => unknown
 
@@ -76,6 +79,16 @@ async function emitOutputRemoved(requestGeneration: number) {
   await listeners.get('player:output-device-removed')?.({ payload: { requestGeneration } })
   await flushPromises()
 }
+
+describe('player events: live sound generation', () => {
+  it('forwards native output session changes to the shared sound feed immediately', () => {
+    setup({ playing: true, currentRequest: 7 })
+    listeners.get('player:live-sound-generation')?.({ payload: { generation: 13 } })
+    expect(liveSound.observeGeneration).toHaveBeenCalledWith(13)
+    listeners.get('player:live-sound-generation')?.({ payload: { generation: null } })
+    expect(liveSound.observeGeneration).toHaveBeenCalledWith(null)
+  })
+})
 
 describe('player events: output device removed', () => {
   beforeEach(() => {
