@@ -55,6 +55,8 @@ export function momentValues(sizes: UniformSizes, moment: ShaderMoment): Record<
     beat: [moment.beat],
     accent: accent.slice(0, sizes.accent === 3 ? 3 : 4),
     dark: [moment.dark ? 1 : 0],
+    // Desktop 支持真实 PCM 频谱；旧宿主未设置该 uniform，默认值为 0。
+    spectrumLive: [1],
   }
   return Object.fromEntries(Object.entries(offered).filter(([name, value]) => sizes[name] === value.length))
 }

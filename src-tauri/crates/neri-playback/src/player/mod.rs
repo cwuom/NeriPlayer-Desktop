@@ -24,6 +24,7 @@ use crate::metrics::{
     self, CommandStamps, FirstFrameProbe, MetricsReporter, OutputMetrics, StartKind,
 };
 use crate::pcm::PcmSource;
+use crate::processing::live_audio::{LiveAudioAnalyzer, LiveAudioFrame, LiveAudioTap};
 use crate::processing::safety_limiter::SafetyLimiter;
 use crate::remote::{
     RemoteAudioSource, RemoteReadCancellation, SourceAudioInfo, SymphoniaAudioDecoder,
@@ -384,13 +385,21 @@ pub struct PlaybackStarted {
 
 pub struct PlaybackClock {
     position_us: AtomicU64,
+    live_audio: LiveAudioTap,
 }
 
 impl PlaybackClock {
     fn new(position_ms: u64) -> Self {
         Self {
             position_us: AtomicU64::new(position_ms.saturating_mul(1_000)),
+            live_audio: LiveAudioTap::new(),
         }
+    }
+
+    /// Fetch the current rendered audio window, renewing visualization demand.
+    /// Invoke from a consumer thread, outside the player state lock.
+    pub fn live_audio_snapshot(&self, analyzer: &mut LiveAudioAnalyzer) -> Option<LiveAudioFrame> {
+        self.live_audio.snapshot(analyzer)
     }
 
     fn position_ms(&self) -> u64 {
@@ -398,6 +407,7 @@ impl PlaybackClock {
     }
 
     fn store_ms(&self, position_ms: u64) {
+        self.live_audio.invalidate_current();
         self.position_us
             .store(position_ms.saturating_mul(1_000), Ordering::Release);
     }

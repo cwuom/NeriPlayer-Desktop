@@ -1087,6 +1087,42 @@ impl CallbackState {
 }
 
 #[test]
+fn visualization_reads_actual_output_instead_of_decode_ahead() {
+    let shared = render_test_shared(2, 32_768);
+    let mut analyzer = crate::live_audio::LiveAudioAnalyzer::default();
+    let mut callback = CallbackState::new(&shared);
+    let counters = crate::metrics::OutputMetrics::new();
+    // Only the right channel contains a tone; first-channel-only taps miss it.
+    for frame in 0..8_192 {
+        let sample = 0.25 * (std::f32::consts::TAU * 1000.0 * frame as f32 / 48_000.0).sin();
+        assert!(shared.ring.try_push_frame(&[0.0, sample]));
+    }
+    // Queued PCM must not be published before the output consumes it.
+    assert!(shared.clock.live_audio_snapshot(&mut analyzer).is_none());
+
+    let mut output = [0.0; 1024];
+    for _ in 0..12 {
+        callback.render(&shared, &mut output, &counters);
+    }
+    let frame = shared
+        .clock
+        .live_audio_snapshot(&mut analyzer)
+        .expect("rendered PCM");
+    let (peak, value) = frame
+        .spectrum
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .unwrap();
+    assert!((30..40).contains(&peak) && *value > 0.6);
+    assert!(frame.waveform.iter().any(|sample| sample.abs() > 0.05));
+
+    shared.paused.store(true, Ordering::Release);
+    callback.render(&shared, &mut output, &counters);
+    assert!(shared.clock.live_audio_snapshot(&mut analyzer).is_none());
+}
+
+#[test]
 fn render_output_counts_a_mid_buffer_underrun_once() {
     let shared = render_test_shared(2, 64);
     for index in 0..3 {

@@ -285,6 +285,17 @@ impl PlayerEngine {
         )
     }
 
+    /// Audio visualization follows the currently committed playback clock.
+    pub fn live_audio_clock(&self) -> Option<Arc<PlaybackClock>> {
+        if self.is_playing
+            && self.loaded_generation == Some(self.playback_generation.load(Ordering::Acquire))
+        {
+            self.clock.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn position_ms(&self) -> u64 {
         let pos = self
             .clock
@@ -307,6 +318,9 @@ impl PlayerEngine {
             self.transition_generation.fetch_add(1, Ordering::AcqRel);
             let _ = self.cmd_tx.send(AudioCmd::Pause);
             self.is_playing = false;
+            if let Some(clock) = &self.clock {
+                clock.live_audio.invalidate_current();
+            }
         }
     }
 
@@ -426,6 +440,9 @@ impl PlayerEngine {
         let fading_out = self.fade_pause_transition == Some(self.transition_generation());
         if (!self.is_playing || fading_out) && self.current_path.is_some() {
             self.transition_generation.fetch_add(1, Ordering::AcqRel);
+            if let Some(clock) = &self.clock {
+                clock.live_audio.invalidate_current();
+            }
             let _ = self.cmd_tx.send(AudioCmd::Resume);
             self.is_playing = true;
         }
@@ -602,6 +619,9 @@ impl PlayerEngine {
         let seeking_after_end = self.ended_transition().is_some();
         let position_ms = clamp_position(position_ms, self.duration_ms);
         self.advance_transition_for_seek();
+        if let Some(clock) = &self.clock {
+            clock.live_audio.invalidate_current();
+        }
         // 推进代际会打断正在进行的淡出，但暂停仍要生效：先暂停，seek 重建时会沿用暂停态
         if self.fade_pause_transition == Some(self.transition_generation()) {
             let _ = self.cmd_tx.send(AudioCmd::Pause);

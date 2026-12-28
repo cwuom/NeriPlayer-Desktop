@@ -7,7 +7,6 @@ import { translateShader } from '@/modules/mods/look/agsl/translate'
 import type { OwnedEffect } from '@/modules/mods/look/appearance'
 import { CoverPicture } from '@/modules/mods/look/coverPicture'
 import { ShaderPlayer } from '@/modules/mods/look/shaderPlayer'
-import { SPECTRUM, WAVEFORM } from '@/modules/mods/look/sound'
 import { useModLookStore } from '@/stores/mods/look'
 import { useSettingsStore } from '@/stores/settings'
 import { createLogger } from '@/utils/logger'
@@ -59,9 +58,6 @@ function create(element: HTMLCanvasElement): ShaderPlayer | null {
   const shader = translateShader(props.effect.effect.shader)
   gl = element.getContext('webgl', { alpha: true, antialias: false, premultipliedAlpha: true })
   if (!gl) return null
-  if (shader.children.some(child => child === SPECTRUM || child === WAVEFORM)) {
-    look.mention(props.effect.modId, 'spectrum and waveform are estimated from the loudness on computers')
-  }
   return new ShaderPlayer(gl, shader, {
     pixels: props.pixels,
     patience: props.patience,
@@ -69,7 +65,8 @@ function create(element: HTMLCanvasElement): ShaderPlayer | null {
     isStill: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     cover,
     scene: () => ({
-      playing: props.scene.playing, level: props.scene.level(), beat: props.scene.beat(), accent: props.scene.accent,
+      playing: props.scene.playing, audioReactive: props.scene.audioReactive, soundRevision: props.scene.soundRevision,
+      level: props.scene.level(), beat: props.scene.beat(), accent: props.scene.accent,
     }),
     onDrawn: () => show(!cover || cover.isReady),
     onSmooth: () => look.passTrial(props.effect),

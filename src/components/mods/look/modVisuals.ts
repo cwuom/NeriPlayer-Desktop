@@ -8,6 +8,8 @@ import { useSettingsStore } from '@/stores/settings'
 /** 着色器从播放页读到的东西。音量和节拍每一帧都在变，用函数来读，页面不用跟着重新渲染 */
 export interface ModScene {
   playing: boolean
+  audioReactive: boolean
+  soundRevision: number
   /** 被整页的面板挡住了，不用画 */
   suspended: boolean
   coverUrl: string

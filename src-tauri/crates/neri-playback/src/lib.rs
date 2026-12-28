@@ -22,4 +22,4 @@ pub mod runtime;
 #[cfg(target_os = "linux")]
 pub mod system_sinks;
 
-pub use processing::{analyzer, dsp, dsp_settings, effects, stretch};
+pub use processing::{analyzer, dsp, dsp_settings, effects, live_audio, stretch};

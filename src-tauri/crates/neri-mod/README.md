@@ -40,7 +40,7 @@ NeriPlayer 桌面端的模组系统。与 Android 端使用同一套接口和同
 | `output.changed`、`notification.text` 的 `output` | 按输出设备的名字猜，猜不出来是 `other` |
 | `audio.analysis` | 没有高潮的位置，`climaxes` 总是空的 |
 | `server.push`、`server.address` | 不报错，回答没有人在听、端口没有开 |
-| 着色器的 `spectrum`、`waveform` | 按响度和节拍估算 |
+| 着色器的 `spectrum`、`waveform` | 实际播放输出：64 个按对数排列的频带（从左到右由低到高），128 个波形采样。宿主 float `spectrumLive` 为 1 表示支持原生纹理，而非当前非静音。不开放脚本 `audio.listen`。 |
 | `playback.resolve` 和音源给的 m3u8 地址 | 放不了，提示用户 |
 | `platform.create`、从普通的平台歌单里 `remove`、写 Bilibili 和 YouTube、`collections` 的 `artists` | 报错并写明原因 |
 
@@ -96,7 +96,7 @@ what differs on a computer is described in the [user guide](../../../docs/user-g
 | `output.changed`, and `output` in `notification.text` | Guessed from the name of the output device, `other` when unsure |
 | `audio.analysis` | No climax positions, `climaxes` is always empty |
 | `server.push`, `server.address` | Do not fail; they answer that nobody listens and no port is open |
-| `spectrum` and `waveform` in shaders | Estimated from loudness and beat |
+| `spectrum` and `waveform` in shaders | Actual player output: 64 logarithmic frequency bands (low to high from left to right) and 128 waveform points. Host float `spectrumLive` = 1 identifies native texture support, not whether sound is playing. No script-level `audio.listen`. |
 | m3u8 addresses from `playback.resolve` or a source | Cannot be played, and the user is told |
 | `platform.create`, `remove` on ordinary platform playlists, any write to Bilibili or YouTube, `artists` in `collections` | Fail with a message that says why |
 

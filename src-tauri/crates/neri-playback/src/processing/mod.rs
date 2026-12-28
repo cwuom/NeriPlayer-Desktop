@@ -5,5 +5,6 @@ pub mod analyzer;
 pub mod dsp;
 pub mod dsp_settings;
 pub mod effects;
+pub mod live_audio;
 pub(crate) mod safety_limiter;
 pub mod stretch;
