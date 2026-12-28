@@ -1531,6 +1531,74 @@ fn favorite_deletion_ties_win_in_both_merge_directions() {
     }
 }
 
+fn favorite_with_songs(modified_at: i64, songs: &[&str]) -> SyncFavoritePlaylist {
+    SyncFavoritePlaylist {
+        id: "7".into(),
+        name: "Saved".into(),
+        cover_url: String::new(),
+        source: "netease".into(),
+        songs: songs.iter().map(|id| song(id, 10)).collect(),
+        track_count: songs.len() as i32,
+        added_time: 40,
+        modified_at,
+        is_deleted: false,
+        sort_order: 4,
+        browse_id: None,
+        playlist_id: None,
+        subtitle: None,
+    }
+}
+
+fn favorite_song_ids(favorite: &SyncFavoritePlaylist) -> Vec<&str> {
+    favorite.songs.iter().map(|song| song.id.as_str()).collect()
+}
+
+#[test]
+fn favorite_songs_follow_the_side_that_changed_last() {
+    let local = favorite_with_songs(100, &["1", "2", "3"]);
+    let remote = favorite_with_songs(200, &["3", "4", "1"]);
+
+    for (left, right, order) in [
+        (&local, &remote, ["3", "4", "1", "2"]),
+        (&remote, &local, ["3", "4", "1", "2"]),
+    ] {
+        let merged =
+            merge_favorite_playlists(std::slice::from_ref(left), std::slice::from_ref(right));
+        assert_eq!(favorite_song_ids(&merged[0]), order);
+        assert_eq!(merged[0].modified_at, 200);
+    }
+}
+
+#[test]
+fn favorite_songs_changed_at_the_same_time_settle_on_the_remote_order() {
+    let local = favorite_with_songs(100, &["1", "2"]);
+    let remote = favorite_with_songs(100, &["2", "1"]);
+
+    let merged =
+        merge_favorite_playlists(std::slice::from_ref(&local), std::slice::from_ref(&remote));
+    assert_eq!(favorite_song_ids(&merged[0]), ["2", "1"]);
+    assert_eq!(merged[0].modified_at, 101);
+
+    // 另一个同步目标还留着旧顺序时听推进过的版本，不再换回去
+    let settled = merge_favorite_playlists(&merged, std::slice::from_ref(&local));
+    assert_eq!(favorite_song_ids(&settled[0]), ["2", "1"]);
+    assert_eq!(settled[0].modified_at, 101);
+}
+
+#[test]
+fn favorite_songs_in_one_order_keep_their_version() {
+    let local = favorite_with_songs(100, &["1", "2"]);
+    for remote in [
+        favorite_with_songs(100, &["1", "2"]),
+        favorite_with_songs(100, &["1", "2", "3"]),
+        favorite_with_songs(100, &[]),
+    ] {
+        let merged =
+            merge_favorite_playlists(std::slice::from_ref(&local), std::slice::from_ref(&remote));
+        assert_eq!(merged[0].modified_at, 100);
+    }
+}
+
 #[test]
 fn favorite_restore_after_deletion_is_retained() {
     let deleted = SyncFavoritePlaylist {
