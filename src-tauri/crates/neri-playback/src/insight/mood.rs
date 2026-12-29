@@ -1,5 +1,5 @@
 //! 由逐格特征得出情绪：声学线索 → 效价与唤醒度 → 可以并存的多种情绪。
-//! 线索与 Android `MoodCues` 一致：各线索围绕中性点取值，只比较曲内的相对差异，不看母带的绝对响度；
+//! 线索与 Android `MoodCueReader` 一致：各线索围绕中性点取值，只比较曲内的相对差异，不看母带的绝对响度；
 //! 分类与 Android `MoodClassifier` 一致
 
 use std::collections::HashMap;
@@ -41,9 +41,35 @@ pub(super) struct MoodCues {
     pub bpm: Option<u32>,
 }
 
-/// 声音证据不足时返回 None：没有声音、有声时间太短、测量值无效，或者只是恒定的音调与噪声。
-/// 否则歌词或公式里的常数项会凭空给出一种情绪。权重是可解释的经验值，不代表标签概率
+/// 一段音乐量出来的东西，手写规则和 [`super::network`] 都从这里取数
+pub(super) struct MoodMeasures {
+    /// 有声音的格
+    pub cells: Vec<usize>,
+    pub tempo: Tempo,
+    /// 起音强度的九成分位
+    pub attack: f32,
+    /// 频谱质心的中位数和起伏，单位 Hz
+    pub brightness: f32,
+    pub brightness_span: f32,
+    pub harmonicity: f32,
+    /// 曲内强弱落差，单位 dB
+    pub span: f32,
+    /// 低频占比，和每格占用的频带数
+    pub bass: f32,
+    pub width: f32,
+    /// 大三和弦比小三和弦多出多少
+    pub triads: f32,
+}
+
+/// 只用手写规则听整段音乐；权重是可解释的经验值，不代表标签概率
+#[cfg(test)]
 pub(super) fn read_cues(features: &TrackFeatures) -> Option<MoodCues> {
+    judge(&measure(features)?)
+}
+
+/// 声音证据不足时返回 None：没有声音、有声时间太短、测量值无效，或者只是恒定的音调与噪声。
+/// 否则歌词或公式里的常数项会凭空给出一种情绪
+pub(super) fn measure(features: &TrackFeatures) -> Option<MoodMeasures> {
     let cells = active_cells(features)?;
     let level = at_cells(&features.loudness, &cells);
     let centroid = at_cells(&features.centroid, &cells);
@@ -52,19 +78,33 @@ pub(super) fn read_cues(features: &TrackFeatures) -> Option<MoodCues> {
     if !has_musical_variation(&centroid, span, bands.width, &features.mood_onset) {
         return None;
     }
-    let tempo = tempo::estimate(&features.mood_onset, features.onset_rate);
-    let attack = scale(quantile(&features.mood_onset, 0.9), 0.30, 0.30);
+    Some(MoodMeasures {
+        tempo: tempo::estimate(&features.mood_onset, features.onset_rate),
+        attack: quantile(&features.mood_onset, 0.9),
+        brightness: quantile(&centroid, 0.5),
+        brightness_span: quantile(&centroid, 0.9) - quantile(&centroid, 0.1),
+        harmonicity: quantile(&at_cells(&features.harmonicity, &cells), 0.5),
+        span,
+        bass: bands.bass,
+        width: bands.width,
+        triads: tonality::triad_balance(features, &cells),
+        cells,
+    })
+}
+
+pub(super) fn judge(measured: &MoodMeasures) -> Option<MoodCues> {
+    let tempo = &measured.tempo;
+    let attack = scale(measured.attack, 0.30, 0.30);
     let regularity = scale(tempo.clarity, 0.25, 0.25);
     let speed = scale(tempo.bpm, 100.0, 45.0) * (tempo.clarity / 0.25).clamp(0.0, 1.0);
     let density = scale(tempo.onsets_per_second, 4.0, 2.0);
-    let bright = scale(quantile(&centroid, 0.5), 1_800.0, 1_200.0);
-    let harmonicity = quantile(&at_cells(&features.harmonicity, &cells), 0.5);
-    let rough = scale(0.91 - harmonicity, 0.0, 0.06);
-    let bass = scale(bands.bass, 0.30, 0.30);
+    let bright = scale(measured.brightness, 1_800.0, 1_200.0);
+    let rough = scale(0.91 - measured.harmonicity, 0.0, 0.06);
+    let bass = scale(measured.bass, 0.30, 0.30);
     // 只比较曲内的强弱落差和每格占用的频带，不使用母带的绝对响度
-    let width = scale(bands.width, 9.0, 5.0);
-    let compression = scale(6.0 - span, 0.0, 6.0);
-    let mode = scale(tonality::triad_balance(features, &cells), 0.0, 0.05);
+    let width = scale(measured.width, 9.0, 5.0);
+    let compression = scale(6.0 - measured.span, 0.0, 6.0);
+    let mode = scale(measured.triads, 0.0, 0.05);
     // 快速且密集的起音提高唤醒度，不能单凭速度把激烈的小调推向欢快
     let drive = 0.05 * speed + 0.05 * density + 0.04 * regularity + 0.02 * attack;
     let arousal = 0.47 + 0.15 * bright + 0.06 * (width + compression + rough) + 0.04 * bass + drive;
@@ -82,7 +122,7 @@ pub(super) fn read_cues(features: &TrackFeatures) -> Option<MoodCues> {
     Some(MoodCues {
         arousal: arousal.clamp(0.0, 1.0),
         valence: valence.clamp(0.0, 1.0),
-        bpm: reliable_bpm(&tempo),
+        bpm: reliable_bpm(tempo),
     })
 }
 
@@ -165,7 +205,7 @@ fn at_cells(values: &[f32], cells: &[usize]) -> Vec<f32> {
 }
 
 /// 空序列为 NaN，与有限值比较都不成立
-fn mean(values: &[f32]) -> f64 {
+pub(super) fn mean(values: &[f32]) -> f64 {
     values.iter().copied().map(f64::from).sum::<f64>() / values.len() as f64
 }
 
@@ -223,7 +263,7 @@ pub(super) fn classify(cues: &MoodCues, lyrics: &HashMap<MusicMood, f32>) -> Vec
 }
 
 /// 去掉首尾静音后的格范围；数字静音不参与定门槛，有的文件大半是空白
-fn audible_range(features: &TrackFeatures) -> Option<Range<usize>> {
+pub(super) fn audible_range(features: &TrackFeatures) -> Option<Range<usize>> {
     let sounding: Vec<f32> = features
         .loudness
         .iter()

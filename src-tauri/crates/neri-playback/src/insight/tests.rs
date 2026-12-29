@@ -11,7 +11,7 @@ use crate::pcm::{PcmSeekError, PcmSource};
 use crate::remote::SourceAudioInfo;
 
 /// 一个乐段：和弦根音、旋律、编配厚度都由参数给定
-struct Section {
+pub(super) struct Section {
     bars: usize,
     chords: [i32; 4],
     melody: [i32; 8],
@@ -20,7 +20,7 @@ struct Section {
     minor: bool,
 }
 
-const VERSE: Section = Section {
+pub(super) const VERSE: Section = Section {
     bars: 8,
     chords: [0, 9, 5, 7],
     melody: [0, 2, 4, 2, 5, 4, 2, 0],
@@ -28,7 +28,7 @@ const VERSE: Section = Section {
     drums: true,
     minor: false,
 };
-const CHORUS: Section = Section {
+pub(super) const CHORUS: Section = Section {
     bars: 8,
     chords: [5, 7, 4, 9],
     melody: [12, 11, 9, 7, 9, 11, 12, 14],
@@ -38,7 +38,7 @@ const CHORUS: Section = Section {
 };
 
 /// 合成有段落结构的歌曲，只依赖正弦与噪声，结果逐次一致（对齐 Android `SyntheticSong`）
-fn song(bpm: f32, sections: &[&Section]) -> Vec<f32> {
+pub(super) fn song(bpm: f32, sections: &[&Section]) -> Vec<f32> {
     let rate = 22_050.0;
     let beat = 60.0 / bpm;
     let mut noise = StdRng::seed_from_u64(7);
@@ -132,7 +132,7 @@ fn run_with_lyrics(
 }
 
 /// 单声道样本直接提取特征，供测试改写其中的测量值
-fn features_of(samples: &[f32], rate: u32) -> TrackFeatures {
+pub(super) fn features_of(samples: &[f32], rate: u32) -> TrackFeatures {
     let mut extractor = FeatureExtractor::new(rate);
     for chunk in samples.chunks(BLOCK_FRAMES) {
         extractor.push(&mut chunk.to_vec(), &mut vec![0.0; chunk.len()]);
@@ -331,7 +331,19 @@ fn quiet_instrumental_with_changing_notes_still_has_a_mood() {
 
 #[test]
 fn the_title_is_only_a_weak_fallback_when_lyrics_are_missing() {
-    let track = features_of(&song(120.0, &[&VERSE, &CHORUS]), 22_050);
+    // 小调主歌接大调副歌：只凭声音时快乐不会占满，才看得出题目和歌词各推了多少
+    let minor = Section {
+        chords: [0, 8, 5, 7],
+        melody: [0, 3, 2, 0, 0, 3, 2, 0],
+        energy: 0.5,
+        minor: true,
+        ..VERSE
+    };
+    let bright = Section {
+        energy: 0.7,
+        ..CHORUS
+    };
+    let track = features_of(&song(108.0, &[&minor, &bright]), 22_050);
     let read = |title: &str, lyrics: &[String]| conclude(&track, title, lyrics).0;
     let happy = |moods: &[MoodShare]| {
         moods
@@ -439,7 +451,7 @@ fn input_gain_keeps_the_mood_ranking_weights_and_beat() {
 }
 
 #[test]
-fn a_slow_minor_progression_can_lead_with_melancholy_without_lyrics() {
+fn a_slow_minor_progression_leads_with_loneliness_without_lyrics() {
     let quiet = Section {
         bars: 8,
         chords: [0, 8, 5, 7],
@@ -454,7 +466,7 @@ fn a_slow_minor_progression_can_lead_with_melancholy_without_lyrics() {
         ..quiet
     };
     let found = run(song(62.0, &[&quiet, &rising]), 1, 22_050).unwrap();
-    assert_eq!(found.moods[0].mood, MusicMood::Melancholy, "{found:?}");
+    assert_eq!(found.moods[0].mood, MusicMood::Lonely, "{found:?}");
     assert!(found
         .moods
         .iter()

@@ -5,8 +5,10 @@ mod decimate;
 mod features;
 mod lexicon;
 mod mood;
+mod network;
 mod tempo;
 mod tonality;
+mod weights;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,7 +149,7 @@ fn conclude(
     if features.cells() < MIN_CELLS {
         return (Vec::new(), None);
     }
-    let Some(cues) = mood::read_cues(features) else {
+    let Some(cues) = network::read_cues(features) else {
         return (Vec::new(), None);
     };
     // 只有歌词缺失时才借用歌名，括号里的版本说明不参与判断
