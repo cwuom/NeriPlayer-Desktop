@@ -170,7 +170,7 @@ On a Mac, lyrics can also live in the menu bar.
 - **Media keys** work as they are, and the system's media panel shows the cover and progress
 - **Tray**: close the window and the music plays on; change songs and volume from the tray icon
 - **Shortcuts**: Space pauses, arrow keys seek. Turn on global shortcuts to control playback from any program. [Full list](./docs/user-guide_EN.md#default-shortcuts)
-- **Less memory**: with Lightweight Mode, closing to the tray frees the memory used by the interface while the music keeps playing
+- **Less memory**: Lightweight Mode releases the idle interface in the tray. On Linux, the hidden page stays alive during playback and is released after 60 seconds of inactivity to avoid rebuilding it on every track change.
 
 ### The music on your computer: pick a folder and it is sorted
 

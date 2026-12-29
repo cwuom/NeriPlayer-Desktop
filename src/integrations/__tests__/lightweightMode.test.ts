@@ -12,6 +12,7 @@ const settings = reactive({
   persistNow: vi.fn(),
 })
 const player = reactive({
+  isPlaying: false,
   isLoadingAudio: false,
   sleepTimerMode: null,
   pageNeeded: false,
@@ -37,6 +38,11 @@ const playHistoryPage = reactive({ needed: false })
 const biliParts = reactive({ collection: null as object | null })
 const auth = reactive({ loggingIn: null, statusChecked: true })
 
+const platform = vi.hoisted(() => ({ linux: false }))
+vi.mock('@/modules/shortcuts/platform', async importOriginal => ({
+  ...await importOriginal<typeof import('@/modules/shortcuts/platform')>(),
+  get isLinuxPlatform() { return platform.linux },
+}))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }))
 vi.mock('@/modules/persistence/userData', () => ({ preloadedUserData: () => null }))
@@ -59,6 +65,8 @@ describe('lightweight tray mode', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    platform.linux = false
+    player.isPlaying = false
     settings.closeToTray = true
     settings.lightweightMode = true
     settings.persistNow.mockResolvedValue(true)
@@ -134,6 +142,31 @@ describe('lightweight tray mode', () => {
     expect(invoke).toHaveBeenCalledWith('release_main_window', expect.objectContaining({
       snapshot: expect.objectContaining({ route: '/library', playback: { generation: 7, roaming } }),
     }))
+  })
+
+  it('keeps one Linux tray page across track transitions and releases after sustained idle', async () => {
+    platform.linux = true
+    player.isPlaying = true
+    mode.enterTray()
+    await settle()
+    for (let i = 0; i < 8; i++) {
+      await vi.advanceTimersByTimeAsync(180_000)
+      player.isPlaying = false
+      await settle()
+      player.isLoadingAudio = true
+      await settle()
+      player.isLoadingAudio = false
+      player.isPlaying = true
+      await settle()
+    }
+    player.isPlaying = false
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(stats.handOffToTray).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(invoke).toHaveBeenCalledOnce()
+    expect(invoke).toHaveBeenCalledWith('release_main_window', expect.anything())
   })
 
   it('defers release until downloads and playback preparation finish', async () => {
