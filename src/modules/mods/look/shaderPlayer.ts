@@ -9,7 +9,7 @@ import type { TranslatedShader } from './agsl/translate'
 import type { CoverPicture } from './coverPicture'
 import { ModFrameGuard } from './frameGuard'
 import { ShaderPainter } from './glProgram'
-import { liveSound } from './liveSound'
+import { liveSound, type LiveSoundFrame } from './liveSound'
 import { SoundStrips, SPECTRUM, WAVEFORM } from './sound'
 import { momentValues, ShaderClock, uniformValues } from './uniforms'
 
@@ -152,17 +152,23 @@ export class ShaderPlayer {
       && !this.options.cover?.isFading
   }
 
+  private sampleSound(scene: ShaderScene): LiveSoundFrame | null {
+    return scene.playing && scene.audioReactive && !this.options.isStill ? liveSound.read(scene.soundRevision) : null
+  }
+
   private advance(seconds: number): void {
-    const { playing, level, beat, audioReactive, soundRevision } = this.options.scene()
+    const scene = this.options.scene()
+    const { playing, level, beat, soundRevision } = scene
     this.clock.advance(seconds, playing ? limited(level) : 0, playing ? limited(beat) : 0)
     if (!this.strips) return
     if (soundRevision !== this.soundRevision) {
       this.soundRevision = soundRevision
       this.strips.advance(0, null)
     }
-    const frame = playing && audioReactive && !this.options.isStill ? liveSound.read(soundRevision) : null
-    if (frame?.generation !== this.soundGeneration) {
-      this.soundGeneration = frame?.generation
+    const frame = this.sampleSound(scene)
+    const generation = frame?.generation
+    if (generation !== this.soundGeneration) {
+      this.soundGeneration = generation
       this.strips.advance(0, null)
     }
     this.strips.advance(seconds, frame)

@@ -49,9 +49,9 @@ describe('shader player', () => {
   const smooth = vi.fn()
   const slow = vi.fn()
 
-  function play(over: Partial<ShaderPlayerOptions> = {}): ShaderPlayer {
+  function play(over: Partial<ShaderPlayerOptions> = {}, source = SHADER): ShaderPlayer {
     page = fakeGl()
-    const player = new ShaderPlayer(page.gl, translateShader(SHADER), {
+    const player = new ShaderPlayer(page.gl, translateShader(source), {
       pixels: 500, patience: 1, isLowPerformance: false, isStill: false, cover: null,
       scene: () => scene, onDrawn: drawn, onSmooth: smooth, onTooSlow: slow, ...over,
     })
@@ -105,6 +105,36 @@ describe('shader player', () => {
       player.setAwake(false)
       run(100)
       expect(read).not.toHaveBeenCalled()
+    } finally {
+      read.mockReturnValue(null)
+    }
+  })
+
+  it('does not acquire live PCM for shaders without audio textures', () => {
+    play({}, 'uniform float2 resolution; half4 main(float2 p) { return half4(p.x / resolution.x); }')
+    run(100)
+    expect(page.draws.length).toBeGreaterThan(0)
+    expect(liveSound.read).not.toHaveBeenCalled()
+    expect(page.uploads).not.toContain(BANDS)
+    expect(page.uploads).not.toContain(POINTS)
+  })
+
+  it('resets held peaks after seek even if the output generation is unchanged', () => {
+    const bands = new Uint8Array(BANDS).fill(189)
+    const waveform = new Uint8Array(POINTS).fill(128)
+    const read = vi.mocked(liveSound.read)
+    read.mockReturnValue({ generation: 1, bands, waveform })
+    try {
+      play()
+      run(50)
+      expect(page.stripPixels[BANDS].slice(0, 4)).toEqual(new Uint8Array([189, 189, 0, 255]))
+      bands.fill(7)
+      run(50)
+      expect(page.stripPixels[BANDS][1]).toBeGreaterThan(7)
+      scene.soundRevision++
+      run(50)
+      expect(read).toHaveBeenLastCalledWith(scene.soundRevision)
+      expect(page.stripPixels[BANDS].slice(0, 4)).toEqual(new Uint8Array([7, 7, 0, 255]))
     } finally {
       read.mockReturnValue(null)
     }
