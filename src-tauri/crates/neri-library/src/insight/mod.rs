@@ -16,11 +16,11 @@ use neri_model::insight::InsightSource;
 /// 算法或标签规则变化后加一，旧版本的结论会重新得出。
 /// 结论会同步，同一个版本号在 Android 和 iOS 上必须指同一套规则，要改就一起改。
 ///
-/// 本地第 6 版修正了半速误判和明亮音色的效价，网易云第 2 版扩充了标签词表
+/// 本地第 7 版加入了一个小网络，与手写规则各占一半；网易云第 2 版扩充了标签词表
 pub const fn revision(source: InsightSource) -> i64 {
     match source {
         InsightSource::Netease => 2,
-        InsightSource::Local => 6,
+        InsightSource::Local => 7,
     }
 }
 

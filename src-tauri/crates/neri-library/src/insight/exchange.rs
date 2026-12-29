@@ -161,7 +161,7 @@ fn stored_answers(connection: &Connection) -> AppResult<HashMap<String, Vec<Sync
 mod tests {
     use super::*;
     use crate::db::UserDatabase;
-    use crate::insight::{find, save_matched_lookup, InsightRecord, PlatformSubject};
+    use crate::insight::{find, revision, save_matched_lookup, InsightRecord, PlatformSubject};
     use neri_model::sync::models::SyncSong;
     use serde_json::json;
 
@@ -180,7 +180,7 @@ mod tests {
             tags: "流行".into(),
             bpm: Some(120),
             subject: subject.map(str::to_string),
-            revision: if source == "local" { 6 } else { 2 },
+            revision: revision(InsightSource::from_key(source).unwrap()) as i32,
         }
     }
 
@@ -320,7 +320,7 @@ mod tests {
             bpm: None,
             subject: None,
             audio_ms: None,
-            revision: 7,
+            revision: revision(InsightSource::Local) + 1,
             updated_at: 5,
         };
         database

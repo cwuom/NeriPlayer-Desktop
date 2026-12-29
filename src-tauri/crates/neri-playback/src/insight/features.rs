@@ -1,7 +1,7 @@
 //! 流式特征提取：边解码边喂样本，不在内存里保留整首 PCM。
 //! 长窗（约 186 ms）负责音高、响度与音色，短窗（约 46 ms）只负责起音
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use symphonia::core::dsp::complex::Complex;
 use symphonia::core::dsp::fft::Fft;
@@ -63,6 +63,29 @@ pub(super) struct TrackFeatures {
 impl TrackFeatures {
     pub fn cells(&self) -> usize {
         self.loudness.len()
+    }
+
+    /// 取出连续的几格
+    pub fn part(&self, cells: Range<usize>) -> Self {
+        let cut =
+            |values: &[f32], width: usize| values[cells.start * width..cells.end * width].to_vec();
+        let per_cell = self.cell_seconds * self.onset_rate;
+        let onsets = |values: &[f32]| {
+            let at = |cell: usize| ((cell as f32 * per_cell) as usize).min(values.len());
+            values[at(cells.start)..at(cells.end)].to_vec()
+        };
+        Self {
+            cell_seconds: self.cell_seconds,
+            loudness: cut(&self.loudness, 1),
+            bands: cut(&self.bands, BAND_COUNT),
+            fine_chroma: cut(&self.fine_chroma, FINE_CHROMA),
+            centroid: cut(&self.centroid, 1),
+            center: cut(&self.center, 1),
+            harmonicity: cut(&self.harmonicity, 1),
+            onset: onsets(&self.onset),
+            onset_rate: self.onset_rate,
+            mood_onset: onsets(&self.mood_onset),
+        }
     }
 }
 
