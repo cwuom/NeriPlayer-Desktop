@@ -289,6 +289,8 @@ pub struct MediaMetadataMirror {
 
 pub struct AppState {
     pub player: Arc<Mutex<PlayerEngine>>,
+    /// Allocated on the first shader request; never acquired by the audio callback.
+    pub live_analyzer: Mutex<Option<neri_playback::live_audio::LiveAudioAnalyzer>>,
     pub playback_generation: Arc<AtomicU64>,
     /// 与播放引擎用的是同一份，调响度、查状态不用等播放器的锁
     pub karaoke: Arc<neri_neural::karaoke::Karaoke>,
@@ -329,6 +331,7 @@ impl AppState {
         Self {
             karaoke: player.karaoke(),
             player: Arc::new(Mutex::new(player)),
+            live_analyzer: Mutex::new(None),
             playback_generation,
             queue: Mutex::new(PlayQueue::new()),
             // 初始首选客户端直连，备用客户端走系统代理

@@ -24,6 +24,7 @@ use crate::metrics::{
     self, CommandStamps, FirstFrameProbe, MetricsReporter, OutputMetrics, StartKind,
 };
 use crate::pcm::PcmSource;
+use crate::processing::live_audio::{LiveAudioAnalyzer, LiveAudioFrame, LiveAudioTap};
 use crate::processing::safety_limiter::SafetyLimiter;
 use crate::remote::{
     RemoteAudioSource, RemoteReadCancellation, SourceAudioInfo, SymphoniaAudioDecoder,
@@ -384,13 +385,26 @@ pub struct PlaybackStarted {
 
 pub struct PlaybackClock {
     position_us: AtomicU64,
+    live_audio: LiveAudioTap,
 }
 
 impl PlaybackClock {
     fn new(position_ms: u64) -> Self {
         Self {
             position_us: AtomicU64::new(position_ms.saturating_mul(1_000)),
+            live_audio: LiveAudioTap::new(),
         }
+    }
+
+    /// Globally ordered generation of the current output ownership epoch.
+    pub fn live_audio_generation(&self) -> u64 {
+        self.live_audio.generation()
+    }
+
+    /// Fetch the current rendered audio window, renewing visualization demand.
+    /// Invoke from a consumer thread, outside the player state lock.
+    pub fn live_audio_snapshot(&self, analyzer: &mut LiveAudioAnalyzer) -> Option<LiveAudioFrame> {
+        self.live_audio.snapshot(analyzer)
     }
 
     fn position_ms(&self) -> u64 {
@@ -398,6 +412,7 @@ impl PlaybackClock {
     }
 
     fn store_ms(&self, position_ms: u64) {
+        self.live_audio.invalidate_current();
         self.position_us
             .store(position_ms.saturating_mul(1_000), Ordering::Release);
     }
@@ -420,6 +435,7 @@ impl AtomicF32 {
 }
 
 struct PlaybackShared {
+    live_audio_session: u32,
     ring: Arc<PcmRing>,
     channels: usize,
     sample_rate: u32,
@@ -669,14 +685,32 @@ impl FileReleaseRequest {
 
 impl PlaybackSession {
     fn play(&self) -> Result<(), String> {
+        self.start_without_live_audio()?;
+        self.activate_live_audio();
+        Ok(())
+    }
+
+    /// Device switching starts the output before it knows the transaction will
+    /// commit. Do not let that provisional output publish visualization.
+    fn start_without_live_audio(&self) -> Result<(), String> {
         self.shared.resume();
-        // 唤醒可能在暂停态长睡的解码线程（见 PlaybackShared::wait_for_room）
         self.shared.wake.notify_all();
         self.stream.play()
     }
 
+    fn activate_live_audio(&self) {
+        self.shared
+            .clock
+            .live_audio
+            .activate(self.shared.live_audio_session);
+    }
+
     fn pause(&self) {
         self.shared.paused.store(true, Ordering::Release);
+        self.shared
+            .clock
+            .live_audio
+            .deactivate(self.shared.live_audio_session);
         if let Err(error) = self.stream.pause() {
             log::warn!(target: "cpal-output", "pause failed: {error}");
         }
@@ -684,6 +718,10 @@ impl PlaybackSession {
 
     fn stop(&mut self) {
         self.shared.cancelled.store(true, Ordering::Release);
+        self.shared
+            .clock
+            .live_audio
+            .deactivate(self.shared.live_audio_session);
         self.shared.wake.notify_all();
         let _ = self.stream.pause();
         // stop 是会话终态，此后只会读它的 source 重建新会话（seek 回滚也是）。

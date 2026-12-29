@@ -643,6 +643,8 @@ const backgroundColors = computed(() => tunedColors(modLook.tuning, extractedCol
 const readBackgroundLevel = () => readAudioLevel() * modLook.tuning.reactivity
 const readBackgroundBeat = () => readBeatImpulse() * modLook.tuning.reactivity
 const modScene = computed<ModScene>(() => ({
+  audioReactive: settings.audioReactive,
+  soundRevision: player.lastCommandSequence,
   playing: player.isPlaying,
   suspended: frameLoopSuspended.value,
   coverUrl: coverLoadError.value ? '' : coverUrl.value,

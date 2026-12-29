@@ -101,6 +101,7 @@ fn commands() -> Handler {
         player_cmd::crossfade_url_streaming,
         player_cmd::crossfade_file,
         player_cmd::get_player_state,
+        player_cmd::get_live_sound_strips,
         player_cmd::update_media_metadata,
         player_cmd::next_track,
         player_cmd::prev_track,

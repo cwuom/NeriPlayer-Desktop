@@ -9,6 +9,7 @@ import type { TranslatedShader } from './agsl/translate'
 import type { CoverPicture } from './coverPicture'
 import { ModFrameGuard } from './frameGuard'
 import { ShaderPainter } from './glProgram'
+import { liveSound, type LiveSoundFrame } from './liveSound'
 import { SoundStrips, SPECTRUM, WAVEFORM } from './sound'
 import { momentValues, ShaderClock, uniformValues } from './uniforms'
 
@@ -26,6 +27,9 @@ export const IMAGE = 'image'
 
 export interface ShaderScene {
   playing: boolean
+  audioReactive: boolean
+  /** 播放控制命令序号，避免 seek 或切歌时复用旧频谱 */
+  soundRevision: number
   level: number
   beat: number
   accent: readonly number[]
@@ -60,6 +64,8 @@ export class ShaderPlayer {
   private detail: number
   private intervalMs = FRAME_MS
   private isAwake = true
+  private soundRevision: number | undefined
+  private soundGeneration: number | undefined
 
   /** 着色器不能用时抛 ShaderProblem */
   constructor(
@@ -146,10 +152,26 @@ export class ShaderPlayer {
       && !this.options.cover?.isFading
   }
 
+  private sampleSound(scene: ShaderScene): LiveSoundFrame | null {
+    return scene.playing && scene.audioReactive && !this.options.isStill ? liveSound.read(scene.soundRevision) : null
+  }
+
   private advance(seconds: number): void {
-    const { playing, level, beat } = this.options.scene()
+    const scene = this.options.scene()
+    const { playing, level, beat, soundRevision } = scene
     this.clock.advance(seconds, playing ? limited(level) : 0, playing ? limited(beat) : 0)
-    this.strips?.advance(seconds, this.clock.time, this.clock.level, this.clock.beat)
+    if (!this.strips) return
+    if (soundRevision !== this.soundRevision) {
+      this.soundRevision = soundRevision
+      this.strips.advance(0, null)
+    }
+    const frame = this.sampleSound(scene)
+    const generation = frame?.generation
+    if (generation !== this.soundGeneration) {
+      this.soundGeneration = generation
+      this.strips.advance(0, null)
+    }
+    this.strips.advance(seconds, frame)
   }
 
   private paint(nowMs: number): void {

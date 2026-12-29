@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ModFrameGuard } from '../frameGuard'
 import { EffectLedger } from '../ledger'
-import { SoundStrips } from '../sound'
+import { BANDS, POINTS, SoundStrips } from '../sound'
 import { momentValues, ShaderClock, uniformValues } from '../uniforms'
 
 function memory(saved: Record<string, string> = {}, isFull = false) {
@@ -99,6 +99,8 @@ describe('uniforms', () => {
     expect(momentValues({ resolution: 2, time: 1, accent: 3, dark: 1 }, moment))
       .toEqual({ resolution: [30, 20], time: [1], accent: [1, 0.5, 0], dark: [1] })
     expect(momentValues({ accent: 4, time: 2, level: 1, beat: 1 }, moment)).toEqual({ accent: [1, 0.5, 0, 1], level: [0.5], beat: [0.2] })
+    expect(momentValues({ spectrumLive: 1 }, moment)).toEqual({ spectrumLive: [1] })
+    expect(momentValues({ spectrumLive: 2 }, moment)).toEqual({})
   })
 
   it('moves the same way at every frame rate and starts over each hour', () => {
@@ -117,17 +119,27 @@ describe('uniforms', () => {
 })
 
 describe('sound strips', () => {
-  it('rises with the loudness, holds its peaks and comes to rest', () => {
+  it('packs actual bands and waveform, keeps peaks, and is neutral without PCM', () => {
     const strips = new SoundStrips()
-    for (let frame = 0; frame < 30; frame++) strips.advance(1 / 60, frame / 60, 0.8, 0)
-    const loud = strips.spectrum[0]
-    expect(loud).toBeGreaterThan(60)
-    expect(strips.spectrum[0]).toBeGreaterThan(strips.spectrum[63 * 4])
-    strips.advance(0.05, 1, 0, 0)
-    expect(strips.spectrum[1]).toBeGreaterThan(strips.spectrum[0])
-    for (let frame = 0; frame < 300; frame++) strips.advance(1 / 60, 1, 0, 0)
-    expect(strips.spectrum[1]).toBe(0)
-    expect(strips.waveform[0]).toBe(128)
-    expect(strips.waveform[3]).toBe(255)
+    expect([...strips.waveform.slice(0, 4)]).toEqual([128, 0, 0, 255])
+    const bands = new Uint8Array(BANDS)
+    const waveform = new Uint8Array(POINTS).fill(128)
+    bands[0] = 10
+    bands[63] = 210
+    waveform[0] = 255
+    waveform[127] = 0
+    strips.advance(1 / 60, { bands, waveform })
+    expect([...strips.spectrum.slice(0, 4)]).toEqual([10, 10, 0, 255])
+    expect([...strips.spectrum.slice(-4)]).toEqual([210, 210, 0, 255])
+    expect([...strips.waveform.slice(0, 4)]).toEqual([255, 0, 0, 255])
+    expect([...strips.waveform.slice(-4)]).toEqual([0, 0, 0, 255])
+    bands[63] = 0
+    strips.advance(0.05, { bands, waveform })
+    expect(strips.spectrum[63 * 4 + 1]).toBeGreaterThan(strips.spectrum[63 * 4])
+    strips.advance(3, { bands, waveform })
+    expect(strips.spectrum[63 * 4 + 1]).toBe(0)
+    strips.advance(0, null)
+    expect([...strips.spectrum.slice(0, 4)]).toEqual([0, 0, 0, 255])
+    expect([...strips.waveform.slice(0, 4)]).toEqual([128, 0, 0, 255])
   })
 })

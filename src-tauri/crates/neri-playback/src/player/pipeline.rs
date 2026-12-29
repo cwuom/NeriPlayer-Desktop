@@ -132,7 +132,7 @@ pub(super) fn switch_output_device_in_place(
         if paused {
             next.pause();
         } else {
-            next.play()?;
+            next.start_without_live_audio()?;
         }
         ensure_generation(playback_generation, previous.playback_generation)?;
         if cancel.load(Ordering::Acquire) {
@@ -142,6 +142,9 @@ pub(super) fn switch_output_device_in_place(
     });
     match prepared {
         Ok(next) => {
+            if !paused {
+                next.activate_live_audio();
+            }
             if let Some(mut previous) = current.replace(next) {
                 previous.stop();
             }
@@ -538,6 +541,7 @@ pub(super) fn prepare_session(
         .position_us
         .store(start_position_ms.saturating_mul(1_000), Ordering::Release);
     let shared = Arc::new(PlaybackShared {
+        live_audio_session: LiveAudioTap::allocate_session(),
         ring: Arc::new(PcmRing::new(capacity_samples)),
         channels,
         sample_rate,

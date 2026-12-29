@@ -312,7 +312,7 @@ A mod that fails three times within a short while is turned off, and the app tel
 
 - **Abilities a computer lacks**: vibration, gestures, audio processing, scripts that listen to the sound as it plays, and opening ports. `neri.has()` reports them as missing, and a well-written mod skips that part
 - **No m3u8 playback**: when a source returns such an address, the app says it cannot play it. Other formats work as usual
-- **Effects on the player page**: they are not drawn while the dynamic background is turned off in Settings, or on Linux with an NVIDIA card. Effects that follow the spectrum use an estimate from loudness and beat, which is coarser than on the phone
+- **Effects on the player page**: they are not drawn while the dynamic background is turned off in Settings, or on Linux with an NVIDIA card. Spectrum and waveform effects use the player’s own audio output, not the microphone. Pausing or missing samples does not generate artificial motion.
 - **Where things are**: buttons that need a swipe or a long press on the phone are in the right-click menu. When a mod shares a text, it goes to the clipboard
 - **Platform playlists**: a mod can add songs to NetEase playlists and like songs there. It cannot create platform playlists, remove songs from ordinary ones, or change anything on Bilibili or YouTube; it is told so when it tries
 - **Listen Together**: songs from mods cannot be shared in cloud rooms, and LAN rooms skip them

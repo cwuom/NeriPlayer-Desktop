@@ -120,6 +120,7 @@ async function runtime(options = {}) {
     '@/modules/playback/mods/failureText',
     '@/modules/mods/source/cacheKey', '@/modules/mods/songRef', '@/modules/mods/hooks', '@/modules/mods/app/labels',
     '@/modules/mods/app/sameSong', '@/modules/lyrics/customInfo',
+    '@/modules/mods/look/liveSound',
   ], { '@tauri-apps/api/core': core, '@/modules/playback/playbackFailure': failure }, '@/modules/playback/playbackSource')
   const playback = await load(sourceText, {
     ...serverModules,
@@ -236,6 +237,8 @@ await run('real online resolver without decoder parameters gains native IPC prop
   const pending = deferred(), r = await runtime({ metadata: () => pending.promise })
   await r.store.play(track('101'))
   assert.equal(r.store.isPlaying, true, 'metadata must not block playback startup')
+  assert.ok(r.events.has('player:live-sound-generation'), 'player must subscribe to native sound generation changes')
+  assert.ok(!r.calls.some(call => call.command === 'get_live_sound_strips'), 'playback without a visualizer must not request live sound strips')
   assert.equal(r.store.audioInfo.sampleRateHz, undefined, 'the real URL resolver does not invent decoded parameters')
   assert.equal(r.metadata.length, 1, 'successful playback must query the active decoder')
   const generation = r.calls.find(call => call.command === 'play_url_streaming').args.requestGeneration

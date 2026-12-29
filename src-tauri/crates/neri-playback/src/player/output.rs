@@ -337,7 +337,7 @@ pub(super) fn plan_output(profile: &OutputDeviceProfile, source_rate: u32) -> Ou
                         profile.config.channels,
                     ),
                     exclusive: Some(pending),
-                }
+                };
             }
             Err(error) => log::warn!(
                 target: "cpal-output",
@@ -659,6 +659,7 @@ pub(super) struct OutputChain {
     applied_gain: Option<f32>,
     /// 写进设备前的最后一道：超出满幅的部分平滑压下，代替硬削波
     limiter: SafetyLimiter,
+    live_audio_session: u32,
 }
 
 impl OutputChain {
@@ -690,6 +691,7 @@ impl OutputChain {
             clock_remainder_us: 0.0,
             applied_gain: None,
             limiter: SafetyLimiter::new(channels, shared.sample_rate, RENDER_CHUNK_FRAMES),
+            live_audio_session: shared.live_audio_session,
         }
     }
 }
@@ -718,6 +720,7 @@ pub(super) fn render_output<T>(
     if shared.paused.load(Ordering::Acquire) {
         output.fill(silence);
         chain.applied_gain = None;
+        shared.clock.live_audio.invalidate(chain.live_audio_session);
         counters.record_callback(0, 0, false, 0);
         return;
     }
@@ -726,6 +729,7 @@ pub(super) fn render_output<T>(
     let prefix =
         start_gate::silent_prefix_frames(metrics::monotonic_ns(), frames, shared.sample_rate);
     if prefix >= frames {
+        shared.clock.live_audio.invalidate(chain.live_audio_session);
         output.fill(silence);
         counters.record_callback(0, 0, false, 0);
         return;
@@ -733,6 +737,9 @@ pub(super) fn render_output<T>(
     output[..prefix * channels].fill(silence);
     let mut rest = &mut output[prefix * channels..];
     let shift = start_gate::take_shift(rest.len() / channels);
+    if prefix > 0 || shift != 0 {
+        shared.clock.live_audio.invalidate(chain.live_audio_session);
+    }
     if shift > 0 {
         let inserted = usize::try_from(shift).unwrap_or(0) * channels;
         rest[..inserted].fill(silence);
@@ -813,6 +820,7 @@ fn render_music<T>(
         clock_remainder_us,
         applied_gain,
         limiter,
+        live_audio_session,
     } = chain;
     let started_ns = metrics::monotonic_ns();
     let silence = T::from_sample(0.0);
@@ -820,6 +828,7 @@ fn render_music<T>(
         output.fill(silence);
         // 静音期间没有在用的增益，重新出声时从当时的目标增益起步
         *applied_gain = None;
+        shared.clock.live_audio.invalidate(*live_audio_session);
         counters.record_callback(
             0,
             0,
@@ -880,6 +889,12 @@ fn render_music<T>(
             }
         }
         limiter.process(&mut scratch[..filled]);
+        shared.clock.live_audio.capture(
+            *live_audio_session,
+            &scratch[..filled],
+            channels,
+            shared.sample_rate,
+        );
         for (target, value) in chunk[..filled]
             .iter_mut()
             .zip(scratch[..filled].iter().copied())
@@ -899,6 +914,7 @@ fn render_music<T>(
             // 欠载只是数据晚到，同一条流里 ring 的数据始终连续（seek、换歌都会重建流）：
             // 变速器里已经取出的帧和叠加状态照常保留，恢复后接着放
             silent_frames = frames - rendered.frames;
+            shared.clock.live_audio.invalidate(*live_audio_session);
             shared.begin_rebuffering();
             if !draining {
                 start_gate::record_underrun();
