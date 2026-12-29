@@ -380,7 +380,9 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     const unchanged = expected.length === queue.value.length
       && expected.every((track, place) => keyOf(track) === keyOf(queue.value[place]))
     if (index < 0 || !unchanged || queueSelectionNeedsPlayback.value) return false
-    queue.value = [...arranged]
+    // 等模组回答时用户可能刚改过歌曲信息或歌词，以队列里现在的为准
+    const latest = new Map(expected.map((track, place) => [track, queue.value[place]]))
+    queue.value = arranged.map(track => latest.get(track) ?? track)
     queueIndex.value = index
     shuffleHistory.value = []
     shuffleFuture.value = []

@@ -15,6 +15,11 @@ describe('biliSubtitleHints', () => {
       .toEqual({ title: '42', legacyId: false })
   })
 
+  it('looks a renamed song up by the name it had before', () => {
+    expect(biliSubtitleHints(track({ customName: 'mine', originalName: 'P2' })).title).toBe('P2')
+    expect(biliSubtitleHints(track({ customName: 'mine', original_name: 'P2' })).title).toBe('P2')
+  })
+
   it('falls back to the track title and flags the legacy packed id without a usable audio id', () => {
     expect(biliSubtitleHints(track())).toEqual({ title: 'Displayed title', legacyId: true })
     expect(biliSubtitleHints(track({ name: '   ', audioId: '  ', audio_id: Number.NaN })))

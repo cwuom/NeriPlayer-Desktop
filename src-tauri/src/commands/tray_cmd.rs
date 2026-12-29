@@ -32,7 +32,9 @@ use crate::webview_args::MainBrowserArgs;
 use neri_common::error::{AppError, AppResult};
 
 pub const POPUP_LABEL: &str = "tray-popup";
-const TRAY_ID: &str = "main-tray";
+/// 必须是本应用独有的：Linux 上图标文件写在各应用共用的 `$XDG_RUNTIME_DIR/tray-icon`，
+/// 文件名只由这个 id 决定，用 `main-tray` 这类通用名字会和别的 Tauri 应用互相覆盖图标（#205）
+const TRAY_ID: &str = "neri-player-tray";
 /// 自绘面板只在 Windows 上用；其余平台走原生菜单
 const USE_POPUP: bool = cfg!(target_os = "windows");
 /// 面板窗口的 CSS 尺寸，四周含 10px 透明边留给阴影，与 TrayPopupView 的布局对应；

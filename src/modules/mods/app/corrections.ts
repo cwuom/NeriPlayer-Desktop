@@ -22,8 +22,8 @@ function oncePerLook(change: (track: TrackInfo) => TrackInfo): Relabel {
 
 export class SongCorrections {
   private readonly known = new Map<string, { asked: Labels, wanted: Labels }>()
-  /** 这里改过的歌，`from` 是改之前显示的样子，可能是模组在列表里改的 */
-  private readonly changed = new Map<string, { from: Labels, to: Labels }>()
+  /** 这里改过的歌，`from` 是改之前显示的样子，可能是模组在列表里改的。`own` 是当时歌自己的 */
+  private readonly changed = new Map<string, { from: Labels, to: Labels, own: Labels }>()
 
   /** `ask` 拿原来的歌去问，`apply` 把播放器里的歌都换一遍样子 */
   constructor(private readonly ask: (song: TrackInfo) => Promise<TrackInfo>, private readonly apply: (change: Relabel) => void) {}
@@ -45,7 +45,7 @@ export class SongCorrections {
     // 没有要改的就不动，它现在的名字可能是另一个模组在列表里改的
     if (!still() || sameLabels(wanted, original) || sameLabels(wanted, song)) return
     const earlier = this.changed.get(song.id)
-    this.changed.set(song.id, { from: earlier && sameLabels(song, earlier.to) ? earlier.from : labelsOf(song), to: wanted })
+    this.changed.set(song.id, { from: earlier && sameLabels(song, earlier.to) ? earlier.from : labelsOf(song), to: wanted, own: labelsOf(original) })
     this.apply(oncePerLook(track => (track.id === song.id && sameLabels(track, song) ? relabeled(track, wanted) : track)))
   }
 
@@ -53,8 +53,9 @@ export class SongCorrections {
   private before(song: TrackInfo): TrackInfo {
     const change = this.changed.get(song.id)
     if (!change || sameLabels(song, change.from)) return song
-    // 改过以后用户又编辑了这首歌，就用歌自己的
-    return relabeled(song, sameLabels(song, change.to) ? change.from : labelsOf(originalOf(song)))
+    const own = labelsOf(originalOf(song))
+    // 改过以后用户又编辑了这首歌，就用歌自己的，哪怕写得和模组改的一样
+    return relabeled(song, sameLabels(song, change.to) && sameLabels(own, change.own) ? change.from : own)
   }
 
   restore(): void {

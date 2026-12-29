@@ -700,10 +700,12 @@ pub fn edited_sync_payload(
     let mut payload: SyncSong = if edited.contains_key("addedAt") {
         serde_json::from_value(edited.clone().into())?
     } else {
-        let mut merged = serde_json::to_value(&membership)?;
+        let before = serde_json::to_value(&membership)?;
+        let mut merged = before.clone();
         for (key, value) in edited.iter().filter(|(key, _)| is_user_edit(key)) {
             merged[key] = value.clone();
         }
+        super::edited_info::keep_own_originals(stored, &before, edited, &mut merged);
         serde_json::from_value(merged)?
     };
     payload.id = membership.id;
@@ -729,14 +731,15 @@ fn is_user_edit(field: &str) -> bool {
 
 /// 同一个视频的两个不同分 P：同步回来的曲目 id 里没有 cid，只比 id 会当成同一首
 pub fn are_different_video_parts(left: &TrackInfo, right: &TrackInfo) -> bool {
-    let part = |track: &TrackInfo| {
-        let song = track.sync_payload.as_ref();
-        song.and_then(|song| trimmed_text(song.sub_audio_id.as_deref()))
-            .or_else(|| song.and_then(|song| bilibili_cid_from_album(&song.album)))
-            .or_else(|| bilibili_cid_from_album(&track.album))
-            .map(str::to_string)
-    };
-    matches!((part(left), part(right)), (Some(left), Some(right)) if left != right)
+    matches!((video_part(left), video_part(right)), (Some(left), Some(right)) if left != right)
+}
+
+/// B 站视频的哪一个分 P；还不知道时为 None
+pub fn video_part(track: &TrackInfo) -> Option<&str> {
+    let song = track.sync_payload.as_ref();
+    song.and_then(|song| trimmed_text(song.sub_audio_id.as_deref()))
+        .or_else(|| song.and_then(|song| bilibili_cid_from_album(&song.album)))
+        .or_else(|| bilibili_cid_from_album(&track.album))
 }
 
 fn fill_bilibili_sync_metadata(track: &TrackInfo, song: &mut SyncSong) {

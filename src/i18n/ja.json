@@ -1182,6 +1182,7 @@
     "info_applied": "曲情報を適用しました",
     "edit_track_changed": "曲が切り替わったため保存していません。開き直してから編集してください",
     "info_restored": "元の情報に戻しました",
+    "info_playlist_save_failed": "ここでは変更しましたが、プレイリストに保存できませんでした。「曲情報を編集」でもう一度保存してください",
     "quality_changing": "音質を切り替え中...",
     "not_available": "このソースでは利用できません",
     "source_netease": "NetEase",

@@ -736,7 +736,7 @@ function bilibiliAlbumBvid(track: TrackInfo): string {
 /** 缺 cid 时后端核对分 P 用：Android 原始歌名，以及没有 audioId 的旧版打包 id 标记（对齐 Android resolveBiliSong） */
 function bilibiliSongHints(track: TrackInfo): { title: string, legacyId: boolean } {
   return {
-    title: syncPayloadString(track, 'name') ?? track.title,
+    title: syncPayloadString(track, 'name', 'originalName', 'original_name') ?? track.title,
     legacyId: !syncPayloadString(track, 'audioId', 'audio_id'),
   }
 }

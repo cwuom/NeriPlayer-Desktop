@@ -125,6 +125,14 @@ describe('createQueueEditing', () => {
     expect(queue.value).toHaveLength(3)
   })
 
+  it('keeps what the user edited while a mod was arranging the queue', () => {
+    const { rearrangeQueue, queue } = editing()
+    const asked = [...queue.value]
+    queue.value = queue.value.map(item => (item.id === 'a' ? { ...item, title: 'mine' } : item))
+    expect(rearrangeQueue(asked, [asked[2], asked[0], track('d')])).toBe(true)
+    expect(queue.value.map(({ id, title }) => [id, title])).toEqual([['c', 'c'], ['a', 'mine'], ['d', 'd']])
+  })
+
   it('draws the shuffle order again for an arranged queue', () => {
     const { rearrangeQueue, queue, context } = editing()
     context.shuffleEnabled.value = true

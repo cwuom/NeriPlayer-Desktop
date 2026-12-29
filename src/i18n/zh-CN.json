@@ -1182,6 +1182,7 @@
     "info_applied": "已应用歌曲信息",
     "edit_track_changed": "已切换到另一首歌，没有保存。请重新打开后再编辑",
     "info_restored": "已恢复原始信息",
+    "info_playlist_save_failed": "这里已经改好，但没能存进歌单。请在“编辑歌曲信息”里再保存一次",
     "quality_changing": "正在切换音质...",
     "not_available": "当前来源不支持",
     "source_netease": "网易云",

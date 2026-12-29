@@ -5,6 +5,7 @@ pub use neri_model::sync::{models, proto_models};
 
 pub mod archive;
 pub mod cloud;
+pub mod edited_info;
 pub mod github_api;
 pub mod manager;
 pub mod merge;
