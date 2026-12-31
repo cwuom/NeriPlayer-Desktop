@@ -1008,6 +1008,17 @@ describe('songs on the dislike list', () => {
     vi.mocked(Math.random).mockRestore()
   })
 
+  it('are left out once when a selection starts an empty shuffled queue', async () => {
+    await dislike(disliked('a'))
+    while (player.queue.length > 0) player.removeFromQueue(0)
+    player.toggleShuffle()
+    await player.addTracksToQueueNext(tracks('a', 'b', 'c', 'd'))
+    await settled()
+    const heard = [playing()]
+    for (let i = 0; i < 2; i++) { await endOfSong(); heard.push(playing()) }
+    expect(heard).toEqual(['b', 'c', 'd'])
+  })
+
   it('play as usual when the whole queue is on the list or the setting is off', async () => {
     await dislike(disliked('a'), disliked('b'))
     player.playAll(tracks('a', 'b'))
