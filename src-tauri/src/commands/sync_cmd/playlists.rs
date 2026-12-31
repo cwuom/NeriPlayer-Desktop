@@ -130,7 +130,7 @@ pub(super) fn merge_imported_playlists(
         id.is_ok_and(|id| neri_library::sync::manager::is_system_playlist(id, &playlist.name))
     };
     let mut claimed = std::collections::HashSet::new();
-    for playlist in same_id.into_iter().chain(others) {
+    for mut playlist in same_id.into_iter().chain(others) {
         let position = |matches: &dyn Fn(usize) -> bool| {
             (0..playlists.len()).find(|&index| !playlists[index].is_deleted && matches(index))
         };
@@ -143,6 +143,14 @@ pub(super) fn merge_imported_playlists(
                     && !is_system(&playlist)
             })
         });
+        // 备份比较旧时也不能比本机见过的版本或删除记录旧，否则下次同步又会退回去
+        let seen = playlists
+            .iter()
+            .enumerate()
+            .filter(|(at, seen)| Some(*at) == index || seen.id == playlist.id)
+            .map(|(_, seen)| seen.modified_at.saturating_add(1))
+            .max();
+        playlist.modified_at = playlist.modified_at.max(seen.unwrap_or_default());
         match index {
             Some(index) => {
                 claimed.insert(index);
@@ -161,7 +169,7 @@ pub(super) fn merge_imported_playlists(
 }
 
 /// 合并桌面格式导出的歌单：同名歌单保留本地版本，新歌单 ID 与本地冲突时换发新 ID
-fn merge_desktop_playlists(
+pub(super) fn merge_desktop_playlists(
     store: &mut neri_library::library::playlist::PlaylistStore,
     imported: Vec<neri_library::library::playlist::Playlist>,
 ) -> bool {
@@ -181,8 +189,7 @@ fn merge_desktop_playlists(
         {
             playlist.id = store.allocate_id();
         }
-        store.deleted_playlist_ids.retain(|id| *id != playlist.id);
-        store.playlists.push(playlist);
+        store.restore(playlist);
         changed = true;
     }
     if changed {

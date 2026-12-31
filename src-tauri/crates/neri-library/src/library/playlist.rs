@@ -53,6 +53,15 @@ pub struct Playlist {
     pub modified_at: u64,
 }
 
+impl Playlist {
+    /// 用户改过一次。别的设备时钟更快时，同步来的版本可能在未来：版本改小的话，之后的删除会输给云端那份；
+    /// 只保持相等也不够，歌单先后由版本决定，分不出新旧时会退回云端的顺序
+    pub fn touch(&mut self, now: i64) {
+        let next = clamp_u64(self.modified_at).saturating_add(1);
+        self.modified_at = now.max(next) as u64;
+    }
+}
+
 /// 歌单列表摘要：曲目数与封面在写入时预先计算，列表页无需解析成员
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaylistSummary {
@@ -320,10 +329,18 @@ impl PlaylistStore {
         self.deleted_playlist_times.get(&id).copied()
     }
 
-    fn forget_deletion(&mut self, id: i64) {
+    fn forget_deletion(&mut self, id: i64) -> Option<i64> {
         self.deleted_playlist_ids
             .retain(|deleted_id| *deleted_id != id);
-        self.deleted_playlist_times.remove(&id);
+        self.deleted_playlist_times.remove(&id)
+    }
+
+    /// 加入一个可能删除过的歌单。云端还留着删除记录，歌单要比它新，否则下次同步又被删掉
+    pub fn restore(&mut self, mut playlist: Playlist) {
+        if let Some(deleted_at) = self.forget_deletion(playlist.id) {
+            playlist.modified_at = playlist.modified_at.max(deleted_at.max(0) as u64 + 1);
+        }
+        self.playlists.push(playlist);
     }
 
     /// 记下（远端带来的）墓碑；已有墓碑时保留较晚的删除时间
@@ -382,20 +399,17 @@ impl PlaylistStore {
             return (&self.playlists[index], false);
         }
         // 重新出现的系统歌单修改时间比旧墓碑新，同步时会按 Android 规则复活而不是再被删掉
-        self.forget_deletion(id);
-        let playlist = Playlist {
+        self.restore(Playlist {
             id,
             name: name.trim().to_string(),
             tracks: Vec::new(),
             modified_at: chrono::Utc::now().timestamp_millis() as u64,
-        };
-        let index = if id == crate::sync::manager::SYSTEM_FAVORITES_ID {
-            self.playlists.insert(0, playlist);
-            0
-        } else {
-            self.playlists.push(playlist);
-            self.playlists.len() - 1
-        };
+        });
+        let mut index = self.playlists.len() - 1;
+        if id == crate::sync::manager::SYSTEM_FAVORITES_ID {
+            self.playlists.rotate_right(1);
+            index = 0;
+        }
         (&self.playlists[index], true)
     }
 
@@ -1432,6 +1446,18 @@ mod tests {
         assert!(store.delete(id));
         assert!(store.deletion_time(id).unwrap() >= before);
         assert!(!store.delete(id));
+    }
+
+    /// 回归：别的设备时钟更快时，重新建的系统歌单比它的删除记录旧，同步后又被删掉
+    #[test]
+    fn a_system_playlist_created_again_is_newer_than_its_deletion() {
+        let mut store = PlaylistStore::default();
+        let future = chrono::Utc::now().timestamp_millis() + 600_000;
+        store.record_playlist_deletion(crate::sync::manager::SYSTEM_FAVORITES_ID, future);
+        let (playlist, created) =
+            store.ensure_system_playlist(crate::sync::manager::SYSTEM_FAVORITES_ID, "Liked Songs");
+        assert!(created);
+        assert_eq!(playlist.modified_at, future as u64 + 1);
     }
 
     #[test]

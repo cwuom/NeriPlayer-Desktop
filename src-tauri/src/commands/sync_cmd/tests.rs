@@ -1586,3 +1586,45 @@ fn importing_playlists_that_share_a_name_keeps_all_of_them() {
     );
     assert_eq!(summary(&ordinary), [pair("42", 5), pair("-1001", 6)]);
 }
+
+/// 回归：导入旧备份会把歌单版本改小，删除记录比备份新时，恢复的歌单下次同步又被删掉
+#[test]
+fn an_imported_playlist_is_newer_than_every_version_seen_here() {
+    use super::playlists::{merge_desktop_playlists, merge_imported_playlists};
+    use neri_library::library::playlist::{Playlist, PlaylistStore};
+
+    let mut deleted = imported_playlist("12", "", 70);
+    deleted.is_deleted = true;
+    let mut local = vec![
+        imported_playlist("10", "Mix", 50),
+        imported_playlist("11", "Road", 60),
+        deleted,
+    ];
+    merge_imported_playlists(
+        &mut local,
+        vec![
+            imported_playlist("10", "Mix", 5),
+            imported_playlist("21", "Road", 6),
+            imported_playlist("12", "Old", 7),
+            imported_playlist("13", "New", 8),
+        ],
+    );
+    let versions: Vec<_> = local
+        .iter()
+        .filter(|playlist| !playlist.is_deleted)
+        .map(|playlist| (playlist.id.as_str(), playlist.modified_at))
+        .collect();
+    assert_eq!(versions, [("10", 51), ("21", 61), ("12", 71), ("13", 8)]);
+
+    let mut store = PlaylistStore::default();
+    store.record_playlist_deletion(5, 90);
+    let restored = Playlist {
+        id: 5,
+        name: "Old".into(),
+        tracks: Vec::new(),
+        modified_at: 9,
+    };
+    assert!(merge_desktop_playlists(&mut store, vec![restored]));
+    assert_eq!(store.playlists[0].modified_at, 91);
+    assert!(store.deleted_playlist_ids.is_empty());
+}
