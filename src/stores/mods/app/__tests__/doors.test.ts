@@ -12,6 +12,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => true }))
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, args: unknown[] = []) => [key, ...args].join(' ') } } }))
 const player = reactive({
   currentTrack: null as TrackInfo | null, queue: [] as TrackInfo[], queueIndex: 0, queueEpoch: 0, isPlaying: true, isLoadingAudio: false,
+  nextQueueTrack: (): TrackInfo | null => player.queue[player.queueIndex + 1] ?? null,
   relabelTracks: (change: (track: TrackInfo) => TrackInfo) => {
     player.queue = player.queue.map(change)
     player.currentTrack = player.currentTrack && change(player.currentTrack)

@@ -74,14 +74,22 @@ impl Device {
     fn sync_target(&mut self, target: usize, cloud: &mut Cloud, now: i64) {
         let (base, last_sync_time) = &mut self.targets[target];
         let mut merged = three_way_merge(&self.data, &cloud.data, *last_sync_time, base);
+        let mut pending = pending_renames(&self.data, &cloud.data, *last_sync_time, base);
         if self.outdated {
+            pending.clear();
             for playlist in &mut merged.playlists {
                 playlist.name =
                     outdated_name(&self.data, &cloud.data, &playlist.id, *last_sync_time);
             }
         }
-        if has_data_changed(&cloud.data, &merged) {
-            cloud.data = merged.clone();
+        let mut published = merged.clone();
+        for playlist in &mut published.playlists {
+            if let Some(name) = pending.get(&playlist.id) {
+                playlist.name.clone_from(name);
+            }
+        }
+        if has_data_changed(&cloud.data, &published) {
+            cloud.data = published;
             cloud.uploads += 1;
         }
         // 与正式存储一样，没有歌的歌单不会留下记录
@@ -101,7 +109,7 @@ impl Device {
         base.playlist_order = Some(order.collect());
         if !self.outdated {
             let previous = std::mem::take(&mut base.records);
-            base.records = record_playlists(&merged.playlists, previous);
+            base.records = record_playlists(&merged.playlists, &pending, previous);
         }
         *last_sync_time = now;
         self.data = merged;
@@ -155,13 +163,16 @@ impl Device {
     }
 
     fn song_ids(&self) -> Vec<&str> {
-        let songs = self.playlist().songs.iter();
-        songs.map(|song| song.id.as_str()).collect()
+        song_order(self.playlist())
     }
 
     fn name(&self) -> &str {
         &self.playlist().name
     }
+}
+
+fn song_order(playlist: &SyncPlaylist) -> Vec<&str> {
+    playlist.songs.iter().map(|song| song.id.as_str()).collect()
 }
 
 /// 旧版的规则：两边都改过、或看时间都没改过，都用本机的名字
@@ -216,6 +227,12 @@ fn synced_pair(songs: Vec<SyncSong>) -> (Device, Device, Cloud) {
 
 /// 没有人再改动时，两台设备轮流同步几次就该一致，并且不再上传
 fn settle(first: &mut Device, second: &mut Device, cloud: &mut Cloud) {
+    stop_uploading(first, second, cloud);
+    assert!(!has_data_changed(&first.data, &second.data));
+    assert!(!has_data_changed(&first.data, &cloud.data));
+}
+
+fn stop_uploading(first: &mut Device, second: &mut Device, cloud: &mut Cloud) {
     let mut now = 1_000;
     let mut uploads = 0;
     for round in 0..6 {
@@ -228,8 +245,6 @@ fn settle(first: &mut Device, second: &mut Device, cloud: &mut Cloud) {
         }
     }
     assert_eq!(cloud.uploads, uploads, "uploads never stop");
-    assert!(!has_data_changed(&first.data, &second.data));
-    assert!(!has_data_changed(&first.data, &cloud.data));
 }
 
 /// 刚从已发布的旧版升级上来：只知道上次同步过哪些歌
@@ -339,6 +354,26 @@ fn a_song_added_twice_survives_the_removal_of_one_copy() {
 }
 
 /// 还没收到新歌的旧版把歌单清空：它删掉的歌有删除记录，没见过的那首不能跟着消失
+/// 没有令牌的删除记录分不清删的是哪一次加入，带令牌的歌只听令牌的，和 Android 一样留下
+#[test]
+fn a_song_added_again_survives_a_deletion_without_tokens() {
+    for removal_uploaded_first in [true, false] {
+        let songs = vec![added("2", 200), added("1", 10)];
+        let (mut first, mut second, mut cloud) = synced_pair(songs);
+        second.edit().songs.retain(|song| song.id == "1");
+        second.edit().modified_at = 300;
+        second.data.playlist_song_deletions = vec![deletion("2", 300)];
+        first.drag_playlists(400);
+        if removal_uploaded_first {
+            second.sync(&mut cloud, 410);
+        } else {
+            first.sync(&mut cloud, 410);
+        }
+        settle(&mut first, &mut second, &mut cloud);
+        assert_eq!(first.song_ids(), ["2", "1"]);
+    }
+}
+
 #[test]
 fn clearing_a_playlist_elsewhere_keeps_a_song_it_never_had() {
     for recorded in [true, false] {
@@ -364,7 +399,11 @@ fn reordering_a_playlist_that_was_cleared_elsewhere_does_not_bring_songs_back() 
     let (first, _, mut cloud) = synced_pair(vec![song("1", 30), song("2", 20)]);
     let recorded = first.targets[0].0.records.clone();
     // 这几首歌也可能是从另一个同步目标来的，这个目标只记得歌单是空的
-    let on_another_target = record_playlists(&[playlist("7", Vec::new())], Default::default());
+    let on_another_target = record_playlists(
+        &[playlist("7", Vec::new())],
+        &Default::default(),
+        Default::default(),
+    );
     cloud.data.playlists[0].songs.clear();
     cloud.data.playlists[0].modified_at = 210;
     cloud.data.playlist_song_deletions =
@@ -417,19 +456,32 @@ fn a_newer_song_title_and_an_older_song_order_are_both_kept() {
     }
 }
 
+/// 各改了一个名字时谁的都不丢：云端留着先到的，两台设备各留各的，直到有一边再改名
 #[test]
-fn two_new_names_settle_on_the_one_synced_last() {
+fn two_new_names_stay_apart_until_one_side_is_renamed() {
     for recorded in [true, false] {
-        let (mut first, mut second, mut cloud) = synced_pair(Vec::new());
-        first.rename("first", 200);
-        second.rename("second", 300);
-        if !recorded {
-            forget_records(&mut first);
-            forget_records(&mut second);
+        for renamed_again in ["first", "third"] {
+            let (mut first, mut second, mut cloud) = synced_pair(Vec::new());
+            first.rename("first", 200);
+            second.rename("second", 300);
+            if !recorded {
+                forget_records(&mut first);
+                forget_records(&mut second);
+            }
+            second.sync(&mut cloud, 310);
+            stop_uploading(&mut first, &mut second, &mut cloud);
+            assert_eq!([first.name(), second.name()], ["first", "second"]);
+            assert_eq!(cloud.data.playlists[0].name, "second");
+
+            let device = if renamed_again == "third" {
+                &mut first
+            } else {
+                &mut second
+            };
+            device.rename(renamed_again, 2_000);
+            settle(&mut first, &mut second, &mut cloud);
+            assert_eq!(first.name(), renamed_again);
         }
-        second.sync(&mut cloud, 310);
-        settle(&mut first, &mut second, &mut cloud);
-        assert_eq!(second.name(), "first");
     }
 }
 
@@ -492,7 +544,11 @@ fn reconnecting_with_empty_favorites_takes_them_from_the_cloud() {
     let key = favorites.songs[0].identity().stable_key();
     let base = SyncBase {
         songs: HashMap::from([(favorites.id.clone(), HashSet::from([key]))]),
-        records: record_playlists(std::slice::from_ref(&favorites), Default::default()),
+        records: record_playlists(
+            std::slice::from_ref(&favorites),
+            &Default::default(),
+            Default::default(),
+        ),
         ..Default::default()
     };
     let empty = playlist("-1001", Vec::new());
@@ -514,7 +570,12 @@ fn a_confirmed_name_lets_the_next_rename_from_elsewhere_win() {
     let mut uploaded = renamed.clone();
     uploaded.sync(&mut cloud, 210);
     let records = &mut renamed.targets[0].0.records;
-    confirm_published(records, &renamed.data.playlists, &cloud.data.playlists);
+    confirm_published(
+        records,
+        &renamed.data.playlists,
+        &cloud.data.playlists,
+        &Default::default(),
+    );
 
     second.sync(&mut cloud, 220);
     second.rename("newest", 230);
@@ -530,7 +591,12 @@ fn a_name_that_never_reached_the_remote_does_not_hide_the_same_rename_from_elsew
     first.rename("new", 200);
     let mut base = first.targets[0].0.clone();
     let published = first.data.playlists.clone();
-    assert!(note_publishing(&mut base.records, &published, &published));
+    assert!(note_publishing(
+        &mut base.records,
+        &published,
+        &published,
+        &Default::default()
+    ));
 
     first.rename("old", 300);
     let local = &first.data.playlists[0];
@@ -547,7 +613,7 @@ fn a_record_does_not_depend_on_the_stored_position_of_songs() {
     let unsorted = playlist("7", vec![song("1", 10), song("2", 20)]);
     let sorted = unsorted.normalized_for_display_order();
     assert_eq!(sorted.songs[0].id, "2");
-    let record = |playlist| record_playlists(&[playlist], Default::default());
+    let record = |playlist| record_playlists(&[playlist], &Default::default(), Default::default());
     assert_eq!(record(unsorted), record(sorted));
 }
 
@@ -561,8 +627,23 @@ fn synced_pair_with_two_targets() -> (Device, Device, [Cloud; 2]) {
     (first, second, clouds)
 }
 
+/// 等用户处理的改名在各设备上本来就不同，比较时放到一边
+fn without_pending_names(data: &SyncData, devices: &[Device]) -> SyncData {
+    let mut data = data.clone();
+    for playlist in &mut data.playlists {
+        let mut records = devices
+            .iter()
+            .flat_map(|device| &device.targets)
+            .filter_map(|(base, _)| base.records.get(&playlist.id));
+        if records.any(|record| record.remote_name.is_some()) {
+            playlist.name.clear();
+        }
+    }
+    data
+}
+
 /// 甲乙各有一份改动，乙的先只到了第二个目标；之后每台都按固定顺序同步两个目标
-fn settle_after_a_missed_target(change: fn(&mut Device, usize, i64)) -> Device {
+fn settle_after_a_missed_target(change: fn(&mut Device, usize, i64)) -> [Device; 2] {
     let (mut first, mut second, mut clouds) = synced_pair_with_two_targets();
     change(&mut first, 0, 200);
     change(&mut second, 1, 300);
@@ -579,10 +660,16 @@ fn settle_after_a_missed_target(change: fn(&mut Device, usize, i64)) -> Device {
         }
     }
     assert_eq!(clouds[0].uploads + clouds[1].uploads, uploads);
-    assert!(!has_data_changed(&first.data, &second.data));
-    assert!(!has_data_changed(&first.data, &clouds[0].data));
-    assert!(!has_data_changed(&first.data, &clouds[1].data));
-    first
+    let devices = [first, second];
+    let [first, others @ ..] = [
+        &devices[0].data,
+        &devices[1].data,
+        &clouds[0].data,
+        &clouds[1].data,
+    ]
+    .map(|data| without_pending_names(data, &devices));
+    assert!(others.iter().all(|other| !has_data_changed(&first, other)));
+    devices
 }
 
 #[test]
@@ -590,12 +677,16 @@ fn changes_do_not_chase_each_other_through_two_targets() {
     let renamed = settle_after_a_missed_target(|device, index, now| {
         device.rename(["first", "second"][index], now);
     });
-    assert!(["first", "second"].contains(&renamed.name()));
+    assert_eq!(
+        renamed.each_ref().map(Device::name),
+        ["first", "second"],
+        "both names wait for the user"
+    );
 
     let reordered = settle_after_a_missed_target(|device, index, now| {
         device.reorder_songs([&["2", "1"], &["1", "2"]][index], now);
     });
-    assert_eq!(reordered.playlist().songs.len(), 2);
+    assert_eq!(reordered[0].playlist().songs.len(), 2);
 }
 
 /// 第一个目标合并后，歌单时间会变得和第二个目标一样，改回旧名仍是真的改动
@@ -616,6 +707,80 @@ fn renaming_back_reaches_both_targets_after_a_later_drag() {
         first.sync_all(&mut clouds, &mut now);
     }
     assert_eq!([first.name(), second.name()], ["old", "old"]);
+}
+
+/// 两个名字都用过一轮之后再改回其中一个，不能把很早以前的交替当成两个目标在互相覆盖
+#[test]
+fn a_name_used_twice_before_reaches_both_targets_after_a_later_drag() {
+    for renamed_uploaded_first in [true, false] {
+        let (mut first, mut second, mut clouds) = synced_pair_with_two_targets();
+        let mut now = 1_000;
+        for name in ["another", "old"] {
+            first.rename(name, now);
+            for _ in 0..2 {
+                first.sync_all(&mut clouds, &mut now);
+                second.sync_all(&mut clouds, &mut now);
+            }
+        }
+        first.rename("another", 2_000);
+        second.drag_playlists(3_000);
+        now = 4_000;
+        if renamed_uploaded_first {
+            first.sync_all(&mut clouds, &mut now);
+        }
+        for _ in 0..2 {
+            second.sync_all(&mut clouds, &mut now);
+            first.sync_all(&mut clouds, &mut now);
+        }
+        assert_eq!([first.name(), second.name()], ["another", "another"]);
+    }
+}
+
+/// 手机端按同样的文本算指纹，长度数的是 UTF-16
+#[test]
+fn both_apps_order_alternating_songs_by_the_same_fingerprint() {
+    let song = SyncSong {
+        album: "专辑🎵".into(),
+        channel_id: Some("netease".into()),
+        media_uri: "uri".into(),
+        ..song("5", 10)
+    };
+    let text = "5:10:4:专辑🎵7:netease0:3:uri";
+    assert_eq!(
+        shared_member_fingerprint(&[song]),
+        hex::encode(Sha256::digest(text))
+    );
+}
+
+/// 导入的歌加入时间可能都一样，先后只能看谁排在前面：两台设备拿着相反的两份，合并出来也要一样
+#[test]
+fn alternating_song_orders_settle_on_the_same_one_on_every_device() {
+    let ordered = |ids: [&str; 3]| {
+        let songs = ids.map(|id| SyncSong {
+            added_at: 10,
+            ..added(id, id.parse().unwrap())
+        });
+        playlist("7", songs.to_vec())
+    };
+    let (one, other) = (ordered(["1", "2", "3"]), ordered(["3", "1", "2"]));
+    // 两种先后都已经在这个目标上轮到过一次
+    let merged = [(&one, &other), (&other, &one)].map(|(local, remote)| {
+        let records =
+            [remote, local, remote]
+                .into_iter()
+                .fold(Default::default(), |records, playlist| {
+                    record_playlists(std::slice::from_ref(playlist), &Default::default(), records)
+                });
+        let base = SyncBase {
+            records,
+            ..Default::default()
+        };
+        let merged = merge_one(local, remote, 100, &base);
+        let again = merge_one(&merged, &merged, 100, &base);
+        assert_eq!(song_order(&again), song_order(&merged));
+        merged
+    });
+    assert_eq!(song_order(&merged[0]), song_order(&merged[1]));
 }
 
 /// 三个版本，而且两台设备的同步交错在一起
@@ -746,7 +911,10 @@ fn devices_settle_after_random_edits(target_count: usize, with_outdated: bool, k
         assert_eq!(total, uploads, "seed {seed}: uploads never stop");
         for device in &devices[1..] {
             assert!(
-                !has_data_changed(&devices[0].data, &device.data),
+                !has_data_changed(
+                    &without_pending_names(&devices[0].data, &devices),
+                    &without_pending_names(&device.data, &devices)
+                ),
                 "seed {seed}: devices disagree"
             );
         }

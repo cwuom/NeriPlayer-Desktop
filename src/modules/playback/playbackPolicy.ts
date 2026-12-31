@@ -3,31 +3,15 @@ export type PlaybackFailureAdvanceAction = 'next' | 'wrap' | 'stop'
 export function resolvePlaybackFailureAdvanceAction(options: {
   currentIndex: number
   queueSize: number
-  repeatAll: boolean
-  shuffle: boolean
-  shuffleFutureSize: number
-  shuffleBagSize: number
+  /** 按播放顺序后面还有要播的歌 */
+  hasSongAhead: boolean
+  /** 列表循环，而且除了放不了的这首还有别的歌可播 */
+  canWrap: boolean
 }): PlaybackFailureAdvanceAction {
-  const {
-    currentIndex,
-    queueSize,
-    repeatAll,
-    shuffle,
-    shuffleFutureSize,
-    shuffleBagSize,
-  } = options
-
-  if (queueSize <= 0 || currentIndex < 0 || currentIndex >= queueSize) {
-    return 'stop'
-  }
-
-  if (shuffle) {
-    if (shuffleFutureSize > 0 || shuffleBagSize > 0) return 'next'
-    return repeatAll && queueSize > 1 ? 'wrap' : 'stop'
-  }
-
-  if (currentIndex < queueSize - 1) return 'next'
-  return repeatAll && queueSize > 1 ? 'wrap' : 'stop'
+  const { currentIndex, queueSize, hasSongAhead, canWrap } = options
+  if (currentIndex < 0 || currentIndex >= queueSize) return 'stop'
+  if (hasSongAhead) return 'next'
+  return canWrap ? 'wrap' : 'stop'
 }
 
 /** 播放超过该位置后，「上一首」先回到本曲开头（对齐 Android previousImpl） */

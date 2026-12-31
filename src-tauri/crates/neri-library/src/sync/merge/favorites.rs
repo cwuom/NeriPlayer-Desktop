@@ -126,15 +126,21 @@ fn merge_favorite_songs(
     }
 }
 
+/// 收藏是平台歌单的快照，同一首歌整首用前面那份：按载荷版本挑的话，刚刷新到的歌名会被云端的旧信息换回去
 fn songs_in_order(first: &SyncFavoritePlaylist, second: &SyncFavoritePlaylist) -> Vec<SyncSong> {
-    deduplicate_songs(&[first.songs.as_slice(), second.songs.as_slice()].concat())
+    let mut seen = HashSet::new();
+    let songs = first.songs.iter().chain(&second.songs);
+    songs
+        .filter(|song| seen.insert(song.identity().stable_key()))
+        .cloned()
+        .collect()
 }
 
 fn orders_differ(left: &SyncFavoritePlaylist, right: &SyncFavoritePlaylist) -> bool {
     let keys = |songs: &[SyncSong]| {
         songs
             .iter()
-            .map(SyncSong::identity_keys)
+            .map(|song| song.identity().stable_key())
             .collect::<Vec<_>>()
     };
     keys(&left.songs) != keys(&right.songs)

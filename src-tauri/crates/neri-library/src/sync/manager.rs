@@ -8,6 +8,7 @@ use super::serializer;
 use super::state_store::{SyncStateStore, CAUSAL_COUNTER_KEY, DEVICE_ID_KEY};
 use crate::library::playlist::{self, Playlist, PlaylistStore};
 use neri_common::error::{AppError, AppResult};
+use neri_model::sync::local_files::is_local_media_uri;
 use neri_model::{ModSongRef, ServerSongRef, TrackInfo, TrackSource};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -134,8 +135,7 @@ pub fn complete_cloud_sync(
 ) -> AppResult<SyncOutcome> {
     let bili_video_skip_rules =
         crate::library::bili_video_skip::rules_from_extensions(&completed.merged.extensions)?;
-    let lyric_offsets =
-        apply_cloud_sync_locally(local, &completed.merged, &completed.scope, epoch)?;
+    let lyric_offsets = apply_cloud_sync_locally(local, completed, epoch)?;
     let previous_playlists = completed
         .remote
         .as_ref()
@@ -176,6 +176,7 @@ pub fn complete_cloud_sync(
                 .saturating_sub(previous_songs) as i32,
             lyric_offsets,
             bili_video_skip_rules: Some(bili_video_skip_rules),
+            pending_renames: pending_renames(completed),
             ..Default::default()
         },
         &completed.merged,
@@ -187,16 +188,29 @@ pub fn complete_cloud_sync(
     })
 }
 
+fn pending_renames(completed: &super::cloud::Completed) -> Vec<PendingRename> {
+    let pending = &completed.pending_renames;
+    let playlists = completed.merged.playlists.iter();
+    playlists
+        .filter_map(|playlist| {
+            Some(PendingRename {
+                local_name: playlist.name.clone(),
+                remote_name: pending.get(&playlist.id)?.clone(),
+            })
+        })
+        .collect()
+}
+
 /// 把云端合并结果整体落到本地：归档扩展、歌单与收藏、最近播放快照、合并基线和逐曲
 /// 歌词偏移校正在同一个事务里提交，任何一步失败都不会留下只应用了一半的同步结果
 ///
 /// 返回校正后的歌词偏移映射（没有改动时为 None）
 fn apply_cloud_sync_locally(
     local: &SyncData,
-    merged: &SyncData,
-    scope: &str,
+    completed: &super::cloud::Completed,
     epoch: u64,
 ) -> AppResult<Option<std::collections::BTreeMap<String, i64>>> {
+    let (merged, scope) = (&completed.merged, &completed.scope);
     let _guard = playlist::lock_io();
     ensure_local_playlist_epoch(epoch)?;
     let store = merged_playlist_store(merged, PlaylistStore::load()?, &HashMap::new());
@@ -206,7 +220,7 @@ fn apply_cloud_sync_locally(
         store.save_into(transaction)?;
         crate::library::favorites::save_into(transaction, &merged.favorite_playlists)?;
         super::storage::save_recent_play_history(transaction, merged)?;
-        super::storage::save_base_snapshot(transaction, merged, scope)?;
+        super::storage::save_base_snapshot(transaction, merged, &completed.pending_renames, scope)?;
         crate::library::lyric_offsets::reconcile_with_synced(transaction, &synced_offsets)
     })?;
     playlist::mark_io_changed();
@@ -333,7 +347,8 @@ pub fn build_local_sync_data(
         playback_stat_buckets: buckets,
         playlist_song_deletions: local_playlist_song_deletions(&store),
         extensions: metadata.extensions,
-    })
+    }
+    .without_local_files())
 }
 
 fn attach_moods(stats: &mut [SyncTrackStat], mut moods: HashMap<String, Vec<SyncTrackMood>>) {
@@ -559,11 +574,10 @@ pub fn track_to_playlist_song_deletion_pub(
         playlist_id: playlist_id.to_string(),
         song_id: identity.id,
         album: identity.album,
-        media_uri: if identity.media_uri.is_empty() {
-            None
-        } else {
-            Some(identity.media_uri)
-        },
+        // 在线歌曲的载荷里可能记着本机的缓存文件，云端那份没有，留着就对不上
+        media_uri: Some(identity.media_uri).filter(|uri| {
+            !uri.is_empty() && (track.source == TrackSource::Local || !is_local_media_uri(uri))
+        }),
         deleted_at: chrono::Utc::now().timestamp_millis(),
         device_id,
         removed_membership_tokens: song.sync_membership_tokens,
@@ -1140,11 +1154,11 @@ fn resolve_system_id(sp_id: &str, sp_name: &str) -> i64 {
 /// `edit` 返回换了 id 的歌单（新 id → 被它取代的本地 id），本地文件和封面照样从原来那份接过来
 pub fn update_synced_playlists(
     state: &dyn SyncStateStore,
-    edit: impl FnOnce(&mut SyncData) -> HashMap<String, String>,
+    edit: impl FnOnce(&mut SyncData) -> AppResult<HashMap<String, String>>,
 ) -> AppResult<()> {
     let _guard = playlist::lock_io();
     let mut data = build_local_sync_data(state, None, None, None)?;
-    let replaced = edit(&mut data);
+    let replaced = edit(&mut data)?;
     save_synced_playlists_locked(&data, &replaced)
 }
 
@@ -1444,19 +1458,22 @@ pub fn load_base_snapshot(scope: &str) -> AppResult<merge::SyncBase> {
 pub(super) fn note_publishing(
     local: &SyncData,
     published: &SyncData,
+    pending: &merge::PendingRenames,
     scope: &str,
 ) -> AppResult<()> {
-    crate::db::user_db()?
-        .write(|transaction| super::storage::note_publishing(transaction, local, published, scope))
+    crate::db::user_db()?.write(|transaction| {
+        super::storage::note_publishing(transaction, local, published, pending, scope)
+    })
 }
 
 pub(super) fn confirm_published(
     local: &SyncData,
     published: &SyncData,
+    pending: &merge::PendingRenames,
     scope: &str,
 ) -> AppResult<()> {
     crate::db::user_db()?.write(|transaction| {
-        super::storage::confirm_published(transaction, local, published, scope)
+        super::storage::confirm_published(transaction, local, published, pending, scope)
     })
 }
 
@@ -1599,8 +1616,12 @@ mod tests {
         let stored = database.read(PlaylistStore::load_from).unwrap();
 
         assert_eq!(
-            merge::record_playlists(&local_sync_playlists(&stored), Default::default()),
-            merge::record_playlists(&merged.playlists, Default::default())
+            merge::record_playlists(
+                &local_sync_playlists(&stored),
+                &Default::default(),
+                Default::default()
+            ),
+            merge::record_playlists(&merged.playlists, &Default::default(), Default::default())
         );
     }
 

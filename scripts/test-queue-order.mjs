@@ -3,16 +3,17 @@ import { readdir, readFile } from 'node:fs/promises'
 import { computed, ref, toRaw, watch } from 'vue'
 import ts from 'typescript'
 
-// player store 拆成 player.ts 与 player/ 下的切片，拼接全部源码后按名称查找实现
+// player store 拆成 player.ts、player/ 下的切片和「不喜欢」名单那一片，拼接全部源码后按名称查找实现
 const playerDir = new URL('../src/stores/player/', import.meta.url)
-const playerFiles = [new URL('../src/stores/player.ts', import.meta.url),
+const playerFiles = [new URL('../src/stores/player.ts', import.meta.url), new URL('../src/stores/heartbeat/playbackDislikes.ts', import.meta.url),
   ...(await readdir(playerDir)).filter(name => name.endsWith('.ts')).sort().map(name => new URL(name, playerDir))]
 const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')))).join('\n')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
 const names = [
-  'next', 'previous', 'resume', 'reloadCurrentTrack', 'nextPrefetchTracks', 'rebuildShuffleBag', 'pendingReplayIndex',
+  'next', 'previous', 'resume', 'reloadCurrentTrack', 'nextPrefetchTracks', 'upcomingIndices', 'indicesInOrder', 'rebuildShuffleBag',
+  'upcomingShuffled', 'takeShuffled', 'nextShuffled', 'nextInOrder', 'openingIndex', 'pendingReplayIndex',
   'addToQueueNext', 'selectionIsWaiting', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
-  'removeFromQueue', 'moveQueueItem', 'clearQueue', 'playQueueItem', 'rejectsQueueStart', 'playAll', 'shufflePlay', 'applyListenTogetherPlaybackMode',
+  'removeFromQueue', 'selectAfterRemoval', 'moveQueueItem', 'clearQueue', 'playQueueItem', 'rejectsQueueStart', 'playAll', 'shufflePlay', 'replaceQueue', 'applyListenTogetherPlaybackMode',
 ]
 const functions = new Map(), declarations = new Map()
 function visit(node) {
@@ -38,7 +39,7 @@ async function importSource(path) {
   return import('data:text/javascript;base64,' + Buffer.from(output).toString('base64'))
 }
 const { buildQueueDisplayOrder } = await importSource('../src/modules/playback/queueDisplayOrder.ts')
-const { resolvePlaybackQueueStartIndex } = await importSource('../src/modules/playback/playbackQueue.ts')
+const { firstPlayable, lastPlayable, NO_SKIPS, passedOver, resolvePlaybackQueueStartIndex } = await importSource('../src/modules/playback/playbackQueue.ts')
 const { shouldRestartOnPrevious } = await importSource('../src/modules/playback/playbackPolicy.ts')
 const commitTrack = compile(functions.get('commitTrack'))
 const track = (id, title = id) => ({ id, title, artist: 'artist', album: '', durationMs: 180000, source: 'netease' })
@@ -50,7 +51,7 @@ function fixture({ tracks = ['a', 'b', 'c', 'd', 'e'].map(id => track(id)), curr
   const queue = ref(tracks), queueIndex = ref(current), currentTrack = ref(tracks[current] ?? null)
   const shuffleBag = ref([...bag]), shuffleHistory = ref([...history]), shuffleFuture = ref([...future])
   const context = {
-    lanTakeover: () => null,
+    lanTakeover: () => null, firstPlayable, lastPlayable, passedOver, queueSkips: () => NO_SKIPS, recordPassed() {},
     ref, computed, toRaw, buildQueueDisplayOrder, queue, queueEpoch: ref(0), queueIndex, currentTrack,
     shuffleBag, shuffleHistory, shuffleFuture, shuffleEnabled: ref(shuffle), repeatMode: ref('off'),
     queueSelectionNeedsPlayback: ref(false), nextQueueOffset: ref(1),

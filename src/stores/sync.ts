@@ -5,7 +5,7 @@ import { useToastStore } from './toast'
 import { useHistoryStore, type HistorySyncPayload } from './history'
 import { useLyricOffsetStore } from './lyricOffset'
 import { useBiliVideoSkipStore } from './biliVideoSkip'
-import { useDislikedArtistsStore } from './heartbeat/dislikedArtists'
+import { useDislikesStore } from './heartbeat/dislikes'
 import type { BiliVideoSkipRule } from '@/modules/playback/biliVideoSkip'
 import { useSettingsStore } from './settings'
 import { useAuthStore } from './auth'
@@ -114,6 +114,7 @@ interface BackendSyncResult {
   lyricOffsets?: Record<string, number>
   biliVideoSkipRules?: BiliVideoSkipRule[]
   deferred?: boolean
+  pendingRenames?: Array<{ localName: string, remoteName: string }>
 }
 
 /** export_playlists / import_playlists 的返回，取消选择文件时 success 为 false */
@@ -122,6 +123,18 @@ interface BackendPlaylistTransfer {
   count?: number
   imported?: number
   reason?: string
+}
+
+/** 两边都改过名的歌单各留各的名字，手动同步后请用户改其中一个（对齐 Android syncResultText） */
+function announceSynced(result: BackendSyncResult, success: string) {
+  const toast = useToastStore()
+  const pending = result.pendingRenames ?? []
+  if (pending.length === 0) {
+    toast.success(success)
+    return
+  }
+  const { localName: local, remoteName: remote } = pending[0]
+  toast.show(t('settings.sync_rename_pending', { count: pending.length, local, remote }))
 }
 
 function configTransferError(error: unknown, fallback: string): string {
@@ -636,9 +649,7 @@ export const useSyncStore = defineStore('sync', () => {
         songsAdded: result.songs_added ?? result.songsAdded ?? 0,
         songsRemoved: result.songs_removed ?? result.songsRemoved ?? 0,
       }
-      if (!silent) {
-        toast.success(t('settings.github_sync_success'))
-      }
+      if (!silent) announceSynced(result, t('settings.github_sync_success'))
       await loadConfigs()
     } catch (e) {
       if (!isCurrentConfiguration('github', generation)) return
@@ -759,9 +770,7 @@ export const useSyncStore = defineStore('sync', () => {
         songsAdded: result.songs_added ?? result.songsAdded ?? 0,
         songsRemoved: result.songs_removed ?? result.songsRemoved ?? 0,
       }
-      if (!silent) {
-        toast.success(t('settings.webdav_sync_success'))
-      }
+      if (!silent) announceSynced(result, t('settings.webdav_sync_success'))
       await loadConfigs()
     } catch (e) {
       if (!isCurrentConfiguration('webdav', generation)) return
@@ -839,7 +848,7 @@ export const useSyncStore = defineStore('sync', () => {
   function applySyncedLyricOffsets(result: { lyricOffsets?: Record<string, number>; biliVideoSkipRules?: BiliVideoSkipRule[] } | null | undefined) {
     if (result?.lyricOffsets) useLyricOffsetStore().replaceFromSync(result.lyricOffsets)
     if (result?.biliVideoSkipRules) useBiliVideoSkipStore().replaceFromSync(result.biliVideoSkipRules)
-    if (result) void useDislikedArtistsStore().reload()
+    if (result) void useDislikesStore().reload()
   }
 
   /** 记下需要补同步的提供商，不传时取所有已开启自动同步的提供商 */

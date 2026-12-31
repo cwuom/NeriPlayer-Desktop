@@ -28,7 +28,12 @@ impl Device {
         let (base, last_sync_time) = &mut self.targets[0];
         let merged = three_way_merge(&self.data, &cloud.data, *last_sync_time, base);
         if has_data_changed(&cloud.data, &merged) {
-            note_publishing(&mut base.records, &self.data.playlists, &merged.playlists);
+            note_publishing(
+                &mut base.records,
+                &self.data.playlists,
+                &merged.playlists,
+                &Default::default(),
+            );
             if written {
                 cloud.data = merged;
                 cloud.uploads += 1;
@@ -153,7 +158,12 @@ fn a_title_edited_again_after_an_interrupted_sync_survives_a_later_drag() {
     let mut uploaded = interrupted.clone();
     uploaded.sync(&mut cloud, 210);
     let records = &mut interrupted.targets[0].0.records;
-    confirm_published(records, &interrupted.data.playlists, &cloud.data.playlists);
+    confirm_published(
+        records,
+        &interrupted.data.playlists,
+        &cloud.data.playlists,
+        &Default::default(),
+    );
     interrupted.retitle("1", "final", 220);
 
     second.drag_playlists(300);
@@ -216,7 +226,12 @@ fn a_finished_sync_forgets_what_was_being_uploaded() {
 
     let mut confirmed = interrupted.clone();
     let local = &confirmed.data.playlists;
-    confirm_published(&mut confirmed.targets[0].0.records, local, local);
+    confirm_published(
+        &mut confirmed.targets[0].0.records,
+        local,
+        local,
+        &Default::default(),
+    );
     assert_eq!(sent(&confirmed), 0);
     interrupted.sync(&mut cloud, 210);
     assert_eq!(sent(&interrupted), 0);
@@ -253,7 +268,7 @@ fn a_song_written_by_an_old_version_does_not_clear_a_title() {
 
 #[test]
 fn song_edits_do_not_chase_each_other_through_two_targets() {
-    let edited = settle_after_a_missed_target(|device, index, now| {
+    let [edited, _] = settle_after_a_missed_target(|device, index, now| {
         device.retitle("1", ["first", "second"][index], now);
     });
     assert!(["first", "second"].contains(&edited.title("1").unwrap()));
@@ -385,7 +400,12 @@ fn a_title_edited_after_an_interrupted_first_sync_survives_a_later_drag() {
     cloud.data.playlists[0].name = "renamed elsewhere".into();
     let records = &mut interrupted.targets[0].0.records;
     records.clear();
-    confirm_published(records, &interrupted.data.playlists, &cloud.data.playlists);
+    confirm_published(
+        records,
+        &interrupted.data.playlists,
+        &cloud.data.playlists,
+        &Default::default(),
+    );
     interrupted.retitle("1", "final", 250);
 
     second.drag_playlists(300);

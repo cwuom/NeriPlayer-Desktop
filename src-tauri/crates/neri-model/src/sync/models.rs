@@ -716,7 +716,9 @@ impl SyncSong {
     pub fn identity_keys(&self) -> Vec<String> {
         let primary = self.identity().stable_key();
         let raw = self.raw_identity().stable_key();
-        if primary == raw {
+        // 编号是 0 又没有地址时，同一张专辑里的歌都是这一个标识，不能用来认歌
+        let names_a_song = !matches!(self.id.trim(), "" | "0") || !self.media_uri.is_empty();
+        if primary == raw || !names_a_song {
             vec![primary]
         } else {
             vec![primary, raw]
@@ -785,9 +787,14 @@ impl SyncSong {
 }
 
 impl SyncData {
-    /// 上传用的副本：歌单、收藏歌单和最近播放里的歌曲都去掉只在本机有效的封面
+    /// 上传用的副本：歌单、收藏歌单和最近播放里的歌曲，以及收藏歌单自己，都去掉只在本机有效的封面
     pub fn with_shareable_covers(&self) -> Self {
         let mut data = self.clone();
+        for playlist in &mut data.favorite_playlists {
+            if !is_shareable_cover_url(&playlist.cover_url) {
+                playlist.cover_url.clear();
+            }
+        }
         for song in data
             .playlists
             .iter_mut()
@@ -1374,7 +1381,30 @@ pub struct SyncPlaylistSongDeletion {
     pub removed_membership_tokens: Vec<SyncCausalToken>,
 }
 
+/// 撤销加歌的记录用的歌曲编号和专辑，不对应任何真实的歌。Android 会丢掉编号为 0 的记录
+const UNDONE_ADDITION_ID: &str = "-1";
+const UNDONE_ADDITION_ALBUM: &str = "neri-undone-addition";
+
 impl SyncPlaylistSongDeletion {
+    /// 撤销加歌：只收回这几个令牌，不算删过哪首歌，云端早就有的旧副本（没有令牌，按歌曲和时间删）
+    /// 不受影响。各端的旧版本也是先按令牌收回，读到这条记录结果一样
+    pub fn undone_additions(
+        playlist_id: String,
+        tokens: Vec<SyncCausalToken>,
+        deleted_at: i64,
+        device_id: String,
+    ) -> Self {
+        Self {
+            playlist_id,
+            song_id: UNDONE_ADDITION_ID.into(),
+            album: UNDONE_ADDITION_ALBUM.into(),
+            media_uri: None,
+            deleted_at,
+            device_id,
+            removed_membership_tokens: normalize_sync_causal_tokens(&tokens),
+        }
+    }
+
     fn song_identity(&self) -> SongIdentity {
         SongIdentity {
             id: self.song_id.clone(),
@@ -1441,6 +1471,16 @@ pub struct SyncResult {
     /// 同步期间本地数据有变化，这一轮没有写回任何东西，前端应稍后再同步一次
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    /// 两边都改过名、等用户改其中一个的歌单
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_renames: Vec<PendingRename>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRename {
+    pub local_name: String,
+    pub remote_name: String,
 }
 
 /// 同步配置

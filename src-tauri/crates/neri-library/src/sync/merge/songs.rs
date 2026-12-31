@@ -50,9 +50,9 @@ pub(super) fn merge_songs(
             deduplicate_songs(local)
         }
     } else if remote_changed && !local_changed {
-        merge_one_sided_change(remote, local, playlist_id, deletions, one_sided)
+        merge_one_sided_change(remote, local, one_sided)
     } else if local_changed && !remote_changed {
-        merge_one_sided_change(local, remote, playlist_id, deletions, one_sided)
+        merge_one_sided_change(local, remote, one_sided)
     } else if local_changed && local_modified_at > remote_modified_at {
         merge_concurrent_changes(local, remote)
     } else if local_changed && remote_modified_at > local_modified_at {
@@ -105,16 +105,10 @@ pub(super) fn merge_songs_with_deterministic_payload(
 
 /// 和上次同步后的记录比，只有 `edited` 这边动过歌曲或先后：听它的，不管哪边的歌单时间更晚。
 /// 歌名、封面这类信息可能是另一边单独改的，仍看时间（对齐 Android mergeMembershipEdit）
-pub(super) fn merge_member_edit(
-    edited: &SyncPlaylist,
-    unchanged: &SyncPlaylist,
-    deletions: &[SyncPlaylistSongDeletion],
-) -> Vec<SyncSong> {
+pub(super) fn merge_member_edit(edited: &SyncPlaylist, unchanged: &SyncPlaylist) -> Vec<SyncSong> {
     merge_one_sided_change(
         &edited.songs,
         &unchanged.songs,
-        &edited.id,
-        deletions,
         SecondarySongs {
             retain_unmatched_legacy: false,
             prefer_metadata: unchanged.modified_at > edited.modified_at,
@@ -134,18 +128,12 @@ struct SecondarySongs {
 ///
 /// 改没改过多半是拿修改时间和本机上次同步的时间比的：另一台设备先加歌、晚上传，就会被当成没改过。
 /// 带成员令牌的歌被移除时一定留有墓碑，没有墓碑说明 primary 还没见过这首歌，要留下。
-/// 墓碑记了令牌的，之后按令牌裁决：别的设备另外加的同一首歌还有自己的令牌，不能按时间一起删掉
+/// 删没删过由调用方最后统一裁决，这里不看墓碑：没记令牌的墓碑管不到之后带着新令牌加回来的歌
 fn merge_one_sided_change(
     primary: &[SyncSong],
     secondary: &[SyncSong],
-    playlist_id: &str,
-    deletions: &[SyncPlaylistSongDeletion],
     rule: SecondarySongs,
 ) -> Vec<SyncSong> {
-    let without_tokens = deletions
-        .iter()
-        .filter(|deletion| deletion.removed_membership_tokens.is_empty());
-    let deleted_at = latest_song_deletions(playlist_id, without_tokens);
     let mut accumulator = SongMergeAccumulator::new(false);
     for song in primary {
         accumulator.add_if_absent(song);
@@ -153,11 +141,7 @@ fn merge_one_sided_change(
     let unique = rule.prefer_metadata.then(|| deduplicate_songs(secondary));
     for song in unique.as_deref().unwrap_or(secondary) {
         let retained = rule.retain_unmatched_legacy || !song.sync_membership_tokens.is_empty();
-        accumulator.add(
-            song,
-            retained && !deleted_since_added(song, &deleted_at),
-            rule.prefer_metadata,
-        );
+        accumulator.add(song, retained, rule.prefer_metadata);
     }
     accumulator.into_songs()
 }
@@ -684,4 +668,35 @@ fn resolve_primary_added_at(selected: i64, candidates: &[SyncSong]) -> i64 {
         .max()
         .unwrap_or_default()
         .max(0)
+}
+
+/// 本次运行里同步过、云端那份原来没有令牌的歌，在本机的令牌。撤销加歌的提示只留几秒，不用存盘
+static KNOWN_WITHOUT_TOKEN: LazyLock<Mutex<HashSet<SyncCausalToken>>> =
+    LazyLock::new(Mutex::default);
+
+/// 合并后这样的歌只剩本机的令牌，看不出别处早就有：收回令牌会把那一份也删掉
+pub fn remember_untokened(local: &SyncData, remote: &SyncData) {
+    let mut found = Vec::new();
+    for (local, remote) in shared_playlists(&local.playlists, &remote.playlists) {
+        let untokened: Vec<SyncSong> = remote
+            .songs
+            .iter()
+            .filter(|song| song.sync_membership_tokens.is_empty())
+            .cloned()
+            .collect();
+        if untokened.is_empty() {
+            continue;
+        }
+        let untokened = SongLookup::new(&untokened);
+        let shared = local.songs.iter().filter(|song| untokened.contains(song));
+        found.extend(shared.flat_map(|song| song.sync_membership_tokens.iter().cloned()));
+    }
+    if !found.is_empty() {
+        KNOWN_WITHOUT_TOKEN.lock().extend(found);
+    }
+}
+
+/// 云端早就有这首歌，只是没有令牌
+pub fn known_without_token(token: &SyncCausalToken) -> bool {
+    KNOWN_WITHOUT_TOKEN.lock().contains(token)
 }

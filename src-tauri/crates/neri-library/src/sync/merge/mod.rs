@@ -1,5 +1,8 @@
 // 三方合并算法：对齐 Android GitHubSyncManager.performThreeWayMerge
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use parking_lot::Mutex;
 
 use super::models::*;
 
@@ -19,27 +22,32 @@ mod songs;
 mod stats;
 use dislikes::converge_dislikes;
 pub use dislikes::{
-    disliked_artists, mark_disliked_artist, record_disliked_artist_outcome,
-    unmark_disliked_artists, DislikeEntry,
+    dislikes, import_disliked_songs, mark_disliked_artist, mark_disliked_song,
+    record_dislike_outcome, unmark_disliked_artists, unmark_disliked_songs, DislikeEntry,
 };
 pub use equality::has_data_changed;
 use extensions::*;
 pub use extensions::{record_local_playlist_play, record_playlist_open};
 use favorites::*;
-pub use lyrics::{converge_lyrics, record_lyric_override};
+pub use lyrics::{converge_lyrics, record_lyric_override, LyricPart, UntouchedLyrics};
 pub(super) use lyrics::{
     legacy_lyric_candidate, lyric_state_key, strip_container_lyrics, LyricStateKey,
 };
 use moods::merge_moods;
 pub(crate) use moods::{mood_lessons, normalize_moods};
 use playlist_order::*;
-use playlist_record::Changed;
 pub use playlist_record::PlaylistRecord;
-pub(super) use playlist_record::{confirm_published, note_publishing, record_playlists};
+pub(super) use playlist_record::{
+    confirm_published, note_publishing, record_playlists, PendingRenames,
+};
+use playlist_record::{shared_playlists, Changed};
+pub use playlists::deleted_members;
 use playlists::*;
+pub(super) use playlists::{pending_renames, system_names};
 use recent::*;
 use song_details::*;
 use songs::*;
+pub use songs::{known_without_token, remember_untokened};
 use stats::*;
 // 同步引擎在 sync 内部直接复用的局部合并
 pub(super) use recent::{merge_recent_play_deletions, merge_recent_plays};

@@ -119,8 +119,12 @@ Settings → About, rather than only `1.0.0` or the package filename.
   Shuffle shows the actual playback order; switch to the original order to drag tracks into place.
 - **Heartbeat mode**: with a NetEase login the shuffle button gains a heartbeat step that queues NetEase's
   official recommendations after the current song, refills before they run out, and restores the original
-  queue when turned off. Songs and artists can be marked as disliked, and disliked artists are shared with
+  queue when turned off. Songs and artists can be marked as disliked, and the list is shared with
   the Android app through cloud sync; unavailable in Listen Together rooms.
+- **Disliked songs**: Private Radio leaves out songs on the list, playlists and the queue skip them when their turn comes,
+  and Play all and Shuffle do not start with one. A song you pick still plays, marking the current song does not cut it off,
+  a queue made up only of disliked songs plays as usual, and nothing is skipped in Listen Together or LAN rooms.
+  Turn off "Skip Disliked Songs When Playing" in the Playback settings to hear them; heartbeat mode always follows the list.
 - **Native audio and effects**: output devices, channel balance, 0.1x–4x speed, 0.25x–2x independent pitch,
   vinyl mode, loudness normalization, graphic/parametric EQ, AutoEQ, tone and spatial processing,
   user presets, and per-device memory.
@@ -446,8 +450,9 @@ Current sync targets:
   rather than replacing the whole library with the last write. When playlists were dragged on several devices,
   the last drag normally decides their order.
   A playlist's name and song order follow the device that really changed them, so dragging playlists elsewhere
-  later does not undo the change. When two devices renamed the same playlist, the name from the device
-  that synced last is kept. Custom song titles, artists, covers and lyric offsets also follow the device
+  later does not undo the change. When two devices gave the same playlist different names, the cloud keeps
+  the one synced first and each device keeps showing its own; a manual sync points this out, and renaming
+  the playlist on either side settles it. Custom song titles, artists, covers and lyric offsets also follow the device
   that really changed them.
 - **Conditional publication**: reads use a fixed commit, and publication checks the branch head.
   Branch conflicts are reported or trigger a new merge rather than force-overwriting another device's commit.
@@ -462,6 +467,8 @@ Current sync targets:
   Their local data is not affected, and syncing resumes after an update.
 - **Security boundary**: remote archives are not end-to-end encrypted.
   Audio, downloaded files, platform cookies, and playback tokens are not uploaded.
+  Statistics, lyric edits, and removal records of local songs stay on this device, so no file path is uploaded.
+  Paths that older versions wrote into the archive are dropped the next time a change is uploaded.
   Local paths, output devices, and similar configuration must be prepared separately on another device.
 - **Protocol interoperability**: the repository provides frozen Android vectors and a
   [Kotlin interoperability script](../scripts/test-sync-android-interop.ps1).

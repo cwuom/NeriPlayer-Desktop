@@ -143,6 +143,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: 'playback', title: 'settings.track_insight_source', desc: 'settings.track_insight_source_netease_desc', keywords: ['网易云', '本地分析', 'netease', 'on-device'] },
   { section: 'playback', title: 'settings.keep_mode', desc: 'settings.keep_mode_desc' },
   { section: 'playback', title: 'settings.prev_restarts_track', desc: 'settings.prev_restarts_track_desc', keywords: ['上一首', '上一曲', '重播', 'previous', 'restart', 'rewind'] },
+  { section: 'playback', title: 'settings.dislikes_in_playback', desc: 'settings.dislikes_in_playback_desc', keywords: ['不喜欢', '不喜歡', '跳过', '屏蔽', '拉黑', 'dislike', 'skip', 'block'] },
   { section: 'network', title: 'settings.custom_proxy', desc: 'settings.custom_proxy_desc', keywords: ['proxy', 'socks5', 'http', '代理'] },
   { section: 'network', title: 'settings.bypass_proxy', desc: 'settings.bypass_proxy_desc', keywords: ['VPN', '系统代理', 'proxy'] },
   { section: 'network', title: 'settings.dns_over_https', desc: 'settings.dns_over_https_desc', keywords: ['dns', 'doh', 'cloudflare', 'google', 'adguard', 'quad9'] },

@@ -1586,3 +1586,204 @@ fn importing_playlists_that_share_a_name_keeps_all_of_them() {
     );
     assert_eq!(summary(&ordinary), [pair("42", 5), pair("-1001", 6)]);
 }
+
+/// 回归：旧备份里的歌没有成员令牌，导入后删掉一首，云端带令牌的那份下次同步又把它带回来
+#[test]
+fn songs_from_an_old_backup_keep_their_known_memberships() {
+    use super::playlists::merge_imported_playlists;
+    use neri_library::sync::merge::{three_way_merge, SyncBase};
+    use neri_model::sync::models::{SyncCausalToken, SyncData, SyncPlaylistSongDeletion, SyncSong};
+
+    let song = |id: &str, tokens: &[i64]| SyncSong {
+        id: id.into(),
+        album: "netease".into(),
+        added_at: 5,
+        sync_membership_tokens: tokens
+            .iter()
+            .map(|counter| SyncCausalToken {
+                device_id: "phone".into(),
+                counter: *counter,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let playlist = |id: &str, songs| neri_model::sync::models::SyncPlaylist {
+        songs,
+        ..imported_playlist(id, "Mix", 50)
+    };
+    let known = || vec![song("1", &[1]), song("2", &[2])];
+    // 旧版 Android 备份的样子：没有 syncMembershipTokens 这一项
+    let backup: Vec<SyncSong> = serde_json::from_value(serde_json::json!([
+        {"id": 1, "name": "", "artist": "", "album": "netease", "albumId": 0, "durationMs": 1, "coverUrl": null, "addedAt": 5},
+        {"id": 2, "name": "", "artist": "", "album": "netease", "albumId": 0, "durationMs": 1, "coverUrl": null, "addedAt": 4},
+        {"id": 3, "name": "", "artist": "", "album": "netease", "albumId": 0, "durationMs": 1, "coverUrl": null, "addedAt": 3}
+    ]))
+    .unwrap();
+    let mut local = vec![playlist("10", known())];
+    merge_imported_playlists(&mut local, vec![playlist("10", backup.clone())]);
+    let tokens = |songs: &[SyncSong]| -> Vec<Vec<i64>> {
+        songs
+            .iter()
+            .map(|song| {
+                song.sync_membership_tokens
+                    .iter()
+                    .map(|it| it.counter)
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(tokens(&local[0].songs), [vec![1], vec![2], vec![]]);
+
+    // 备份之后删掉又加回来过：现在的令牌也要留着，否则再删时只收回备份里那个旧的
+    let mut readded = vec![playlist("10", vec![song("1", &[7])])];
+    merge_imported_playlists(&mut readded, vec![playlist("10", vec![song("1", &[1])])]);
+    assert_eq!(tokens(&readded[0].songs), [vec![1, 7]]);
+
+    let removed = local[0].songs.remove(0);
+    let edited = SyncData {
+        playlists: local,
+        playlist_song_deletions: vec![SyncPlaylistSongDeletion {
+            playlist_id: "10".into(),
+            song_id: removed.id,
+            album: removed.album,
+            deleted_at: 60,
+            device_id: "desktop".into(),
+            removed_membership_tokens: removed.sync_membership_tokens,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let cloud = SyncData {
+        playlists: vec![playlist("10", known())],
+        ..Default::default()
+    };
+    let merged = three_way_merge(&edited, &cloud, 40, &SyncBase::default());
+    let ids: Vec<_> = merged.playlists[0]
+        .songs
+        .iter()
+        .map(|it| it.id.as_str())
+        .collect();
+    assert_eq!(ids, ["2", "3"]);
+
+    // 按名字取代了另一个歌单时，那些令牌属于别的歌单，不能带过来
+    let mut other = vec![playlist("11", known())];
+    merge_imported_playlists(&mut other, vec![playlist("10", backup)]);
+    assert_eq!(tokens(&other[0].songs), [vec![0_i64; 0], vec![], vec![]]);
+}
+
+/// 回归：备份里的歌后来删过，恢复后本机看得到，下次同步又被那条删除记录删掉
+#[test]
+fn restoring_a_deleted_song_from_a_backup_survives_the_next_sync() {
+    use super::playlists::{members, merge_imported_playlists, renew_deleted_memberships};
+    use neri_library::sync::merge::{three_way_merge, SyncBase};
+    use neri_model::sync::models::{SyncCausalToken, SyncData, SyncPlaylistSongDeletion, SyncSong};
+
+    let token = |device: &str, counter| SyncCausalToken {
+        device_id: device.into(),
+        counter,
+    };
+    let song = |id: &str, tokens| SyncSong {
+        id: id.into(),
+        album: "netease".into(),
+        added_at: 5,
+        sync_membership_tokens: tokens,
+        ..Default::default()
+    };
+    let deletion = |id: &str, tokens| SyncPlaylistSongDeletion {
+        playlist_id: "10".into(),
+        song_id: id.into(),
+        album: "netease".into(),
+        deleted_at: 60,
+        device_id: "phone".into(),
+        removed_membership_tokens: tokens,
+        ..Default::default()
+    };
+    let synced = SyncData {
+        playlists: vec![imported_playlist("10", "Mix", 60)],
+        playlist_song_deletions: vec![
+            deletion("1", vec![token("phone", 1)]),
+            deletion("2", vec![]),
+        ],
+        ..Default::default()
+    };
+    let mut local = synced.clone();
+    // 没删过的 3 一直在，4 是别的设备删的，这边还没同步过来
+    local.playlists[0].songs = vec![song("3", vec![token("phone", 3)])];
+    let backup = neri_model::sync::models::SyncPlaylist {
+        songs: vec![
+            song("1", vec![token("phone", 1)]),
+            song("2", vec![]),
+            song("3", vec![token("phone", 3)]),
+            song("4", vec![token("phone", 4)]),
+        ],
+        ..imported_playlist("10", "Mix", 50)
+    };
+    let before = members(&local.playlists);
+    merge_imported_playlists(&mut local.playlists, vec![backup]);
+    renew_deleted_memberships(&mut local, &before, |count| {
+        Ok((1..=count as i64)
+            .map(|counter| token("desktop", counter))
+            .collect())
+    })
+    .unwrap();
+    let songs = &local.playlists[0].songs;
+    assert_eq!(songs[0].sync_membership_tokens, [token("desktop", 1)]);
+    assert_eq!(songs[1].sync_membership_tokens, [token("desktop", 2)]);
+    // 没删过的歌还是原来那次加入
+    assert_eq!(songs[2].sync_membership_tokens, [token("phone", 3)]);
+    assert_eq!(songs[3].sync_membership_tokens, [token("desktop", 3)]);
+
+    let mut synced = synced;
+    synced.playlists[0].songs = vec![song("3", vec![token("phone", 3)])];
+    let late = deletion("4", vec![token("phone", 4)]);
+    synced.playlist_song_deletions.push(late);
+    let merged = three_way_merge(&local, &synced, 70, &SyncBase::default());
+    let ids: Vec<_> = merged.playlists[0]
+        .songs
+        .iter()
+        .map(|it| it.id.as_str())
+        .collect();
+    assert_eq!(ids, ["1", "2", "3", "4"]);
+}
+
+/// 回归：导入旧备份会把歌单版本改小，删除记录比备份新时，恢复的歌单下次同步又被删掉
+#[test]
+fn an_imported_playlist_is_newer_than_every_version_seen_here() {
+    use super::playlists::{merge_desktop_playlists, merge_imported_playlists};
+    use neri_library::library::playlist::{Playlist, PlaylistStore};
+
+    let mut deleted = imported_playlist("12", "", 70);
+    deleted.is_deleted = true;
+    let mut local = vec![
+        imported_playlist("10", "Mix", 50),
+        imported_playlist("11", "Road", 60),
+        deleted,
+    ];
+    merge_imported_playlists(
+        &mut local,
+        vec![
+            imported_playlist("10", "Mix", 5),
+            imported_playlist("21", "Road", 6),
+            imported_playlist("12", "Old", 7),
+            imported_playlist("13", "New", 8),
+        ],
+    );
+    let versions: Vec<_> = local
+        .iter()
+        .filter(|playlist| !playlist.is_deleted)
+        .map(|playlist| (playlist.id.as_str(), playlist.modified_at))
+        .collect();
+    assert_eq!(versions, [("10", 51), ("21", 61), ("12", 71), ("13", 8)]);
+
+    let mut store = PlaylistStore::default();
+    store.record_playlist_deletion(5, 90);
+    let restored = Playlist {
+        id: 5,
+        name: "Old".into(),
+        tracks: Vec::new(),
+        modified_at: 9,
+    };
+    assert!(merge_desktop_playlists(&mut store, vec![restored]));
+    assert_eq!(store.playlists[0].modified_at, 91);
+    assert!(store.deleted_playlist_ids.is_empty());
+}

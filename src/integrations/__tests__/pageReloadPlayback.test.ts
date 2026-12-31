@@ -90,7 +90,7 @@ class Engine {
       case 'load_user_data_snapshot':
         return {
           playbackState: this.playbackState, history: { entries: [], deletions: [] }, lyricOffsets: {},
-          biliVideoSkipRules: [], migrated: { playbackState: true, history: true, lyricOffsets: true },
+          biliVideoSkipRules: [], migrated: { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true },
         }
       default:
         return null

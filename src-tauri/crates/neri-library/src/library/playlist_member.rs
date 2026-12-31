@@ -119,7 +119,7 @@ fn add_member_in(
         let mut deletions = load_song_deletions(transaction)?;
         clear_song_deletions(&mut deletions, &playlist_id.to_string(), &songs);
         save_song_deletions_into(transaction, &deletions)?;
-        refresh_playlist_row(transaction, playlist_id, added_at)
+        refresh_playlist_row(transaction, playlist_id, Some(added_at))
     })?;
     Ok(true)
 }
@@ -168,7 +168,7 @@ fn remove_member_in(
         refresh_playlist_row(
             transaction,
             playlist_id,
-            chrono::Utc::now().timestamp_millis(),
+            Some(chrono::Utc::now().timestamp_millis()),
         )
     })?;
     Ok(true)
@@ -208,7 +208,7 @@ fn update_members_in(
         let mut previous = None;
         for member in &members {
             if previous.replace(member.playlist_id) != Some(member.playlist_id) {
-                refresh_playlist_row(transaction, member.playlist_id, clamp_u64(now))?;
+                refresh_playlist_row(transaction, member.playlist_id, Some(clamp_u64(now)))?;
             }
         }
         Ok(())
@@ -276,12 +276,7 @@ fn recognize_synced_tracks(
         .map(|index| members[*index].playlist_id)
         .collect();
     for playlist_id in playlists {
-        let modified_at = transaction.query_row(
-            "SELECT modified_at FROM local_playlist WHERE playlist_id = ?1",
-            [playlist_id],
-            |row| row.get(0),
-        )?;
-        refresh_playlist_row(transaction, playlist_id, modified_at)?;
+        refresh_playlist_row(transaction, playlist_id, None)?;
     }
     if !changed.is_empty() {
         log::info!(
@@ -409,11 +404,12 @@ fn each_member(
     Ok(())
 }
 
-/// 列表页直接读这一行：曲目数按不重复的歌算，封面取第一张非空的，与 `summarize_tracks` 相同
+/// 列表页直接读这一行：曲目数按不重复的歌算，封面取第一张非空的，与 `summarize_tracks` 相同。
+/// `edited_at` 是用户改动的时间，规则与 `Playlist::touch` 相同；None 时版本不变
 fn refresh_playlist_row(
     transaction: &Transaction<'_>,
     playlist_id: i64,
-    modified_at: i64,
+    edited_at: Option<i64>,
 ) -> AppResult<()> {
     let mut cover_url = None;
     {
@@ -431,11 +427,12 @@ fn refresh_playlist_row(
         }
     }
     transaction.execute(
-        "UPDATE local_playlist SET modified_at = ?2, cover_url = ?3, members_hash = 0,
+        "UPDATE local_playlist SET cover_url = ?3, members_hash = 0,
+             modified_at = COALESCE(MAX(modified_at + 1, ?2), modified_at),
              track_count = (SELECT COUNT(DISTINCT identity_key) FROM playlist_member
                             WHERE playlist_id = ?1 AND track_id <> '')
          WHERE playlist_id = ?1",
-        params![playlist_id, modified_at, cover_url],
+        params![playlist_id, edited_at, cover_url],
     )?;
     Ok(())
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { TrackInfo } from '@/types/track'
 import {
   persistTrackSyncPayload,
+  recordLyricOverride,
   toBackendTrack,
 } from '@/modules/lyrics/syncTrackPayload'
 import { customInfoOnly, withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
@@ -262,5 +263,24 @@ describe('persistTrackSyncPayload', () => {
 
     expect(await persistTrackSyncPayload(track())).toBeNull()
     expect(mocks.warn).toHaveBeenCalledWith('persistTrackSyncPayload failed:', failure)
+  })
+})
+
+describe('recordLyricOverride', () => {
+  const untouched = { keeps: ['translated'], shown: ['romanized'] } as const
+  const edited = () => track({ syncPayload: { matchedLyric: 'mine', matchedTranslatedLyric: 'old' } })
+
+  it('hands back the lyrics that were recorded in the end', async () => {
+    mocks.invoke.mockResolvedValueOnce({ matchedLyric: 'mine', matchedTranslatedLyric: 'from the phone' })
+    const saved = await recordLyricOverride(edited(), untouched)
+    expect(mocks.invoke).toHaveBeenLastCalledWith('record_lyric_override', { track: toBackendTrack(edited()), untouched })
+    expect(saved.syncPayload).toEqual({ matchedLyric: 'mine', matchedTranslatedLyric: 'from the phone' })
+  })
+
+  it('keeps the edited song when nothing was recorded', async () => {
+    mocks.invoke.mockResolvedValueOnce(null)
+    expect(await recordLyricOverride(edited(), untouched)).toEqual(edited())
+    mocks.invoke.mockRejectedValueOnce(new Error('locked'))
+    expect(await recordLyricOverride(edited(), untouched)).toEqual(edited())
   })
 })

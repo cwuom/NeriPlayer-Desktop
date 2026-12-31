@@ -5,6 +5,7 @@ import { modOf } from '@/modules/mods/__tests__/fixtures'
 import { setHookSubscribers } from '@/modules/mods/hooks'
 import { runModOperation } from '@/modules/mods/host'
 import { PlaybackFailure } from '@/modules/playback/playbackFailure'
+import { fakePlaybackDislikes } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
 
 const invoke = vi.hoisted(() => vi.fn())
@@ -18,10 +19,12 @@ const start = () => ({
   currentTrack: null as TrackInfo | null, queue: [] as TrackInfo[], queueIndex: 0, queueEpoch: 0, isPlaying: false, isLoadingAudio: false,
   positionMs: 0, durationMs: 60_000, repeatMode: 'off', shuffleEnabled: false, playbackSpeed: 1, volume: 0.5, sleepTimerMode: null, sleepTimerTotalMs: 0,
   lastSeekCommand: { seq: 0, positionMs: 0, source: 'local' }, audioEffectsOutputDevice: 'system_default', heartbeatEnabled: false,
-  queueDisplayCurrentIndex: 0, queueDisplayIndices: [] as number[], currentLyrics: [], currentStreamUrl: '', audioInfo: null as unknown, livePositionMs: () => position,
+  currentLyrics: [], currentStreamUrl: '', audioInfo: null as unknown, livePositionMs: () => position,
 })
+const dislikes = fakePlaybackDislikes((): TrackInfo[] => player.queue, (): number => player.queueIndex)
 const player = reactive({
   ...start(),
+  ...dislikes.player,
   addToQueueNext: vi.fn(), addToQueueEnd: vi.fn(), rearrangeQueue: vi.fn(), relabelTracks: vi.fn(),
 })
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
@@ -62,6 +65,8 @@ describe('everything mods can do with the app', () => {
     vi.useFakeTimers()
     vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }))
     Object.assign(player, start())
+    dislikes.disliked.clear()
+    dislikes.settled.length = 0
     position = 0
     Object.assign(liked, { isLoaded: false, readable: true, likedPlaylistId: 7, likedTracks: [] })
     ;[player.addToQueueNext, player.addToQueueEnd, player.rearrangeQueue].forEach(mock => mock.mockReset())
@@ -82,7 +87,7 @@ describe('everything mods can do with the app', () => {
 
   async function play(...ids: string[]) {
     player.queue = ids.map(song)
-    Object.assign(player, { currentTrack: player.queue[0], isPlaying: true, queueEpoch: player.queueEpoch + 1, queueDisplayIndices: ids.map((_, index) => index) })
+    Object.assign(player, { currentTrack: player.queue[0], isPlaying: true, queueEpoch: player.queueEpoch + 1 })
     await nextTick()
     await vi.advanceTimersByTimeAsync(5_000)
   }
@@ -149,12 +154,31 @@ describe('everything mods can do with the app', () => {
     await play('a', 'b', 'c')
     expect(player.addToQueueNext.mock.calls.map(([track]) => (track as TrackInfo).id)).toEqual(['c'])
     expect(invoke.mock.calls.filter(([, args]) => (args as { method?: string })?.method === 'queue.ending')).toEqual([])
-    Object.assign(player, { currentTrack: player.queue[2], queueIndex: 2, queueDisplayCurrentIndex: 2 })
+    Object.assign(player, { currentTrack: player.queue[2], queueIndex: 2 })
     await nextTick()
     await vi.advanceTimersByTimeAsync(5_000)
     expect(invoke.mock.calls.filter(([, args]) => (args as { method?: string })?.method === 'queue.ending')).toHaveLength(1)
     // 已经在队列里的不再加一次
     expect(player.addToQueueEnd).not.toHaveBeenCalled()
+  })
+
+  it('does not take disliked songs from a mod, and asks once more when one is freed', async () => {
+    await install('queue.ending')
+    dislikes.disliked.add('b').add('new').add('other')
+    answers.set('queue.ending', () => ({ songs: [shareSong(song('new'))] }))
+    const asked = () => invoke.mock.calls.filter(([, args]) => (args as { method?: string })?.method === 'queue.ending')
+    // 后面只剩要跳过的歌，就已经是结尾
+    await play('a', 'b')
+    expect(asked()).toHaveLength(1)
+    expect(player.addToQueueEnd).not.toHaveBeenCalled()
+    expect(dislikes.settled).toEqual([['new']])
+    dislikes.disliked.delete('other')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(asked()).toHaveLength(1)
+    dislikes.disliked.delete('new')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(asked()).toHaveLength(2)
+    expect(player.addToQueueEnd.mock.calls.map(([track]) => (track as TrackInfo).id)).toEqual(['new'])
   })
 
   it('leaves the next song alone when the user already decided', async () => {

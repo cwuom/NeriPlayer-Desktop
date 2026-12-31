@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowReactive } from 'vue'
+import { ref, shallowReactive, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizePlaybackSpeed, normalizePlaybackPitch, useSettingsStore } from './settings'
 import { useListenTogetherStore } from './listenTogether'
@@ -29,6 +29,7 @@ import {
   selectBiliVideoSkipOption, type BiliSponsorBlockSegment, type BiliVideoSkipTarget, type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
 import { runPageWork } from '@/modules/persistence/pageWork'
+import { createPlaybackDislikes } from './heartbeat/playbackDislikes'
 import { createAudioEffects } from './player/audioEffects'
 import { createAudioInfoReaders } from './player/audioInfo'
 import { createCommandSource } from './player/commandSource'
@@ -218,15 +219,21 @@ export const usePlayerStore = defineStore('player', () => {
     ...core, currentRenderedPosition, selectedTrackPosition, setRenderedPosition, rebuildShuffleBag,
     markNeedsReload: needsReload => { _needsReload = needsReload },
   })
+  const playbackDislikes = createPlaybackDislikes(core)
+  const {
+    dislikeRevision, blocks: isDisliked, blockedKeys: dislikedKeys, queueSkips, indexAhead, remainingInQueue, settleDislikes, recordQueueEnd,
+  } = playbackDislikes
   const {
     playbackSourceSettings, replacePlaybackDemand, nextPrefetchTracks, maybePrefetchNext,
     prefetchIntent, prefetchPlaybackTracks, takePrefetchedPlaybackUrl, hasCompleteCachedAudio,
-  } = createPlaybackPrefetch(core)
+  } = createPlaybackPrefetch({ ...core, ...playbackDislikes })
   const {
     heartbeatEnabled, heartbeatAvailable, heartbeatSearching, setHeartbeatEnabled, turnOffHeartbeatBeforeShuffle,
     releaseHeartbeatOwnership, forgetHeartbeatTrack, clearHeartbeatInsertedSongs, restoreHeartbeatState,
     heartbeatSession, isHeartbeatInserted,
-  } = createHeartbeat({ ...core, savePlayerState, maybePrefetchNext })
+  } = createHeartbeat({ ...core, ...playbackDislikes, savePlayerState, maybePrefetchNext })
+  // 拦着的歌变了，已经预取的下一首要重新对准
+  watch(dislikeRevision, maybePrefetchNext)
   const {
     currentStreamUrl, setResolvedStreamUrls, rememberStreamQualities,
     getCurrentStreamUrl, getCurrentStreamUrls, resolveShareableStreamUrls,
@@ -242,7 +249,7 @@ export const usePlayerStore = defineStore('player', () => {
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, confirmPlaybackProgress, handlePlaybackFailure,
     recoverStalledPlayback,
   } = createQueueNavigation({
-    ...core, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
+    ...core, ...playbackDislikes, play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
     rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove, savePlayerState,
     currentRenderedPosition, renewStreamOnResume, isCurrentRequest, playbackStartupWatchdog,
   })
@@ -254,7 +261,7 @@ export const usePlayerStore = defineStore('player', () => {
     addToQueueEnd: appendToQueue, moveQueueItem: moveQueueItemLocal, rearrangeQueue,
     removeFromQueue: removeQueueItem, clearQueue: clearQueueItems,
   } = createQueueEditing({
-    ...core, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
+    ...core, ...playbackDislikes, play, pause, savePlayerState, maybePrefetchNext, blockedByListenTogether, blocksLocalSongInRoom,
     rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle: toggleShuffleLocal,
   })
 
@@ -1389,9 +1396,7 @@ export const usePlayerStore = defineStore('player', () => {
     // physical end of the queue with repeat off.
     const hasPendingReplay = !shuffleEnabled.value && pendingReplayIndex() >= 0
     // 与 next(false) 的判断一致：随机播放的未播池耗尽时它会直接返回，不能当作还有下一首
-    const canAdvance = shuffleEnabled.value
-      ? shuffleFuture.value.length > 0 || shuffleBag.value.length > 0
-      : queueIndex.value + nextQueueOffset.value < queue.value.length || hasPendingReplay
+    const canAdvance = indexAhead() >= 0 || hasPendingReplay
     // 播放中清空队列后没有歌可循环，按顺序播放到底处理
     const repeatsQueue = repeatMode.value === 'all' && queue.value.length > 0
     if (sleepTimerMode.value === 'end_of_track') {
@@ -1401,6 +1406,7 @@ export const usePlayerStore = defineStore('player', () => {
     }
     if (sleepTimerMode.value === 'end_of_queue') {
       if (!canAdvance && !repeatsQueue) {
+        recordQueueEnd()
         await pause('local_safety')
         cancelSleepTimer()
         return
@@ -1421,6 +1427,7 @@ export const usePlayerStore = defineStore('player', () => {
         await next(false, 'local_safety')
       } else {
         // 停止播放但保留队列（对齐 Android stopPlaybackPreservingQueue）
+        recordQueueEnd()
         await pause('local_safety')
         if (finishedRequestToken !== playbackRequestToken) return
         // 后端还停在曲尾：只把界面归零的话，再按播放会立刻又播完。
@@ -1838,6 +1845,8 @@ export const usePlayerStore = defineStore('player', () => {
     playAll, shufflePlay, playQueueItem, addToQueueNext, addTracksToQueueNext, addToQueueEnd, moveQueueItem, rearrangeQueue, removeFromQueue,
     clearQueue,
     prefetchPlaybackTracks, prefetchIntent, upcomingTrack: () => nextPrefetchTracks()[0] ?? null,
+    dislikeRevision, isDisliked, dislikedKeys, queueSkips, remainingInQueue, settleDislikes,
+    nextQueueTrack: () => queue.value[indexAhead()] ?? null,
     updateCurrentTrackInfo, saveCustomTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
     handleDownloadedFileRemoved, withReleasedAudioFile, audioFileOperationFinished, replayWithQuality, downloadedTrackForPlayback,
   }

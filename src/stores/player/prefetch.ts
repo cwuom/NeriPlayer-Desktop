@@ -11,12 +11,18 @@ import {
 } from '@/modules/playback/playbackSource'
 import { genericUrlPrefetchTtlMs, playbackPrefetchManager } from '@/modules/playback/playbackPrefetch'
 import { initialPlaybackPrefetchWindow } from '@/modules/playback/playbackRequest'
+import type { QueueSkips } from '@/modules/playback/playbackQueue'
+import type { PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
 import type { TrackInfo } from '@/types/track'
 import type { PlayerCoreState } from './types'
 
 /** 取流地址预热：下一首、悬停意图与列表首屏，当前播放需求始终优先 */
-export function createPlaybackPrefetch(ctx: PlayerCoreState) {
-  const { settings, queue, queueIndex, nextQueueOffset, repeatMode, shuffleEnabled, shuffleBag, shuffleFuture, durationMs, currentTrack } = ctx
+export function createPlaybackPrefetch(
+  ctx: PlayerCoreState & Pick<PlaybackDislikes, 'queueSkips' | 'upcomingShuffled'>,
+) {
+  const {
+    settings, queue, queueIndex, nextQueueOffset, repeatMode, shuffleEnabled, durationMs, currentTrack, queueSkips, upcomingShuffled,
+  } = ctx
 
   // URL 预热
   function playbackSourceSettings(): PlaybackSourceSettings {
@@ -44,42 +50,34 @@ export function createPlaybackPrefetch(ctx: PlayerCoreState) {
     // 单曲循环不会切到下一首，预取只会浪费请求（对齐 Android）
     if (!queue.value.length || repeatMode.value === 'one') return []
 
-    const firstIndex = (() => {
-      if (shuffleEnabled.value) {
-        if (shuffleFuture.value.length > 0) return shuffleFuture.value[shuffleFuture.value.length - 1]
-        if (shuffleBag.value.length > 0) return shuffleBag.value[0]
-        return -1
-      }
-      const nextIndex = queueIndex.value + nextQueueOffset.value
-      if (nextIndex < queue.value.length) return nextIndex
-      return repeatMode.value === 'all' ? 0 : -1
-    })()
-    if (firstIndex < 0) return []
-
-    const tracks: TrackInfo[] = []
+    const upcoming = upcomingIndices(queueSkips())
     // YouTube 只预取后两首（对齐 Android），更多会在 PoToken 队列里挤占当前请求
-    const maxWindow = getPlaybackSourceKindForPrefetch(queue.value[firstIndex]) === 'youtube'
-      ? 2
-      : 1
-    if (shuffleEnabled.value) {
-      return [...shuffleFuture.value].reverse().concat(shuffleBag.value)
-        .slice(0, maxWindow)
-        .map(index => queue.value[index])
-        .filter(track => !!track && isRemotePlaybackTrack(track))
+    const maxWindow = getPlaybackSourceKindForPrefetch(queue.value[upcoming[0]]) === 'youtube' ? 2 : 1
+    return upcoming.slice(0, maxWindow)
+      .map(index => queue.value[index])
+      .filter(track => !!track && isRemotePlaybackTrack(track))
+  }
+
+  /** 顺序播放时后面依次轮到的位置，列表循环时接着从头数；转回当前这首就不再往后看 */
+  function* indicesInOrder(): Generator<number> {
+    const size = queue.value.length
+    const start = queueIndex.value + nextQueueOffset.value
+    const steps = repeatMode.value === 'all' ? size : size - start
+    for (let step = 0; step < steps; step++) {
+      const index = (start + step) % size
+      if (step > 0 && index === queueIndex.value) return
+      yield index
     }
-    let index = firstIndex
-    for (let count = 0; count < maxWindow; count += 1) {
-      const track = queue.value[index]
-      if (track && isRemotePlaybackTrack(track)) tracks.push(track)
-      if (maxWindow === 1) break
-      index += 1
-      if (index >= queue.value.length) {
-        if (repeatMode.value !== 'all') break
-        index = 0
-      }
-      if (index === queueIndex.value) break
+  }
+
+  /** 接下来会依次播到的位置，只取预取用得到的前两个 */
+  function upcomingIndices(skips: QueueSkips): number[] {
+    const upcoming: number[] = []
+    for (const index of shuffleEnabled.value ? upcomingShuffled() : indicesInOrder()) {
+      if (!skips(index)) upcoming.push(index)
+      if (upcoming.length === 2) break
     }
-    return tracks
+    return upcoming
   }
 
   function getPlaybackSourceKindForPrefetch(track?: TrackInfo): string | null {

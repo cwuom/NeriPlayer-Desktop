@@ -1,10 +1,11 @@
 import { computed, toRaw } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useListenTogetherStore } from '@/stores/listenTogether'
-import { resolvePlaybackQueueStartIndex } from '@/modules/playback/playbackQueue'
+import { firstPlayable, lastPlayable, resolvePlaybackQueueStartIndex } from '@/modules/playback/playbackQueue'
 import { buildQueueDisplayOrder } from '@/modules/playback/queueDisplayOrder'
 import type { LocalPlaylistSourceSnapshot } from '@/modules/playback/playerState'
 import { createLogger } from '@/utils/logger'
+import type { PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
 import type { RepeatMode, TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
 import { tracePlaybackUi } from './trace'
@@ -61,7 +62,7 @@ export function createShuffleOrder(ctx: ShuffleState) {
  */
 type PlayMode = 'sequential' | 'repeat_all' | 'repeat_one' | 'shuffle'
 
-export interface QueueEditingContext extends PlayerCoreState {
+export interface QueueEditingContext extends PlayerCoreState, Pick<PlaybackDislikes, 'queueSkips' | 'recordPassed'> {
   play: PlayFunction
   pause: PlaybackControl
   savePlayerState: () => void
@@ -79,6 +80,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     queue, queueEpoch, queueIndex, currentTrack, queueSelectionNeedsPlayback, nextQueueOffset, repeatMode, shuffleEnabled,
     shuffleBag, shuffleHistory, shuffleFuture, play, pause, savePlayerState, maybePrefetchNext,
     blockedByListenTogether, blocksLocalSongInRoom, rebuildShuffleBag, shiftShuffleIndicesForRemove, toggleShuffle,
+    queueSkips, recordPassed,
   } = ctx
 
   const queueDisplayOrder = computed(() => buildQueueDisplayOrder(
@@ -254,7 +256,30 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     return blockedByListenTogether('local') || blocksLocalSongInRoom(track, 'local')
   }
 
+  /** 没有点哪一首、播放整个列表时，从第一首不用跳过的开始 */
+  function openingIndex(tracks: readonly TrackInfo[]): number {
+    if (tracks.length === 0) return -1
+    return Math.max(0, firstPlayable(0, tracks.length, queueSkips(tracks)))
+  }
+
+  /** 换成另一个列表，从 `startIndex` 开始 */
+  function replaceQueue(tracks: TrackInfo[], startIndex: number) {
+    queue.value = tracks
+    queueEpoch.value++
+    queueIndex.value = startIndex
+    shuffleHistory.value = []
+    shuffleFuture.value = []
+    // 队列整体替换后未播放池必须按新队列重建（排除当前索引）；
+    // 否则曲目自然结束/手动 next 走 bag 空 -> 提前 return，自动切歌永久卡死
+    if (shuffleEnabled.value) {
+      rebuildShuffleBag()
+    } else {
+      shuffleBag.value = []
+    }
+  }
+
   /**
+   * @param requestedTrackId 用户点的那一首；不传就是播放整个列表，不从名单里的歌开始
    * @param localPlaylistId 从本地歌单开始播放时传入，用于歌单播放统计
    * @returns 有没有换成这批歌；false 表示队列没动
    */
@@ -264,11 +289,10 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     requestedPlaylistKey?: string,
     localPlaylistId?: string,
   ): boolean {
-    const startIndex = resolvePlaybackQueueStartIndex(
-      tracks,
-      requestedTrackId,
-      requestedPlaylistKey,
-    )
+    const picked = !!(requestedTrackId || requestedPlaylistKey)
+    const startIndex = picked
+      ? resolvePlaybackQueueStartIndex(tracks, requestedTrackId, requestedPlaylistKey)
+      : openingIndex(tracks)
     if (startIndex < 0) {
       tracePlaybackUi(
         'queue_start_rejected',
@@ -283,19 +307,9 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       tracks[startIndex],
       `index=${startIndex}, tracks=${tracks.length}, requestedId=${requestedTrackId || '-'}`,
     )
-    queue.value = [...tracks]
-    queueEpoch.value++
-    queueIndex.value = startIndex
-    shuffleHistory.value = []
-    shuffleFuture.value = []
+    replaceQueue([...tracks], startIndex)
     setLocalPlaylistSource(tracks, localPlaylistId)
-    // 队列整体替换后未播放池必须按新队列重建（排除当前索引）；
-    // 否则曲目自然结束/手动 next 走 bag 空 -> 提前 return，自动切歌永久卡死
-    if (shuffleEnabled.value) {
-      rebuildShuffleBag()
-    } else {
-      shuffleBag.value = []
-    }
+    if (!picked) recordPassed(tracks.slice(0, startIndex), tracks[startIndex])
     void play(queue.value[startIndex], 'local', 0, false, true, startIndex, true)
     return true
   }
@@ -308,19 +322,12 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       const j = Math.floor(Math.random() * (i + 1));
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
     }
-    if (rejectsQueueStart(shuffled[0])) return false
+    const startIndex = openingIndex(shuffled)
+    if (rejectsQueueStart(shuffled[startIndex])) return false
     setLocalPlaylistSource(tracks, localPlaylistId)
-    queue.value = shuffled
-    queueEpoch.value++
-    queueIndex.value = 0
-    shuffleHistory.value = []
-    shuffleFuture.value = []
-    if (shuffleEnabled.value) {
-      rebuildShuffleBag()
-    } else {
-      shuffleBag.value = []
-    }
-    void play(shuffled[0], 'local', 0, false, true, 0, true)
+    replaceQueue(shuffled, startIndex)
+    recordPassed(shuffled.slice(0, startIndex), shuffled[startIndex])
+    void play(shuffled[startIndex], 'local', 0, false, true, startIndex, true)
     return true
   }
 
@@ -397,6 +404,18 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     return true
   }
 
+  /** 当前歌从 `index` 移走后，选中后面第一首要播的；后面没有了就选中前一首，它已经播过 */
+  function selectAfterRemoval(index: number) {
+    const skips = queueSkips()
+    const following = firstPlayable(index, queue.value.length, skips)
+    nextQueueOffset.value = following >= 0 ? 0 : 1
+    queueIndex.value = following >= 0 ? following : lastPlayable(queue.value.length - 1, skips)
+    if (!shuffleEnabled.value) recordPassed(queue.value.slice(index, following < 0 ? undefined : following), null)
+    // 这里只更新选中项，尚未加载替代歌曲，不能提前消费它的待播记录
+    queueSelectionNeedsPlayback.value = true
+    currentTrack.value = queue.value[queueIndex.value]
+  }
+
   // 从队列移除指定索引
   function removeFromQueue(index: number) {
     if (index < 0 || index >= queue.value.length) return
@@ -420,12 +439,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     if (index < queueIndex.value) {
       queueIndex.value--
     } else if (wasCurrentTrack) {
-      // 被删除的是当前曲目，索引保持（指向下一首），但不超界；删的是队尾时选中的是前一首，它已经播过
-      nextQueueOffset.value = index < queue.value.length ? 0 : 1
-      queueIndex.value = Math.min(queueIndex.value, queue.value.length - 1)
-      // 这里只更新选中项，尚未加载替代歌曲，不能提前消费它的待播记录
-      queueSelectionNeedsPlayback.value = true
-      currentTrack.value = queue.value[queueIndex.value]
+      selectAfterRemoval(index)
     }
     savePlayerState()
   }

@@ -17,12 +17,20 @@ use neri_platform::api::bilibili::sponsorblock::{
     BiliSponsorBlockClient, BiliSponsorBlockSegment, BiliSponsorBlockTarget,
 };
 
+/// 旧版只存在本机的「不喜欢」歌曲已并入同步归档
+const DISLIKED_SONGS_IMPORT_KEY: &str = "legacy_import.disliked_songs";
+/// 上次并进来的那份名单，确认旧位置已经清掉之前一直留着
+const IMPORTED_DISLIKES_KEY: &str = "legacy_import.disliked_songs_list";
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LegacyMigrationState {
     pub playback_state: bool,
     pub history: bool,
     pub lyric_offsets: bool,
+    pub disliked_songs: bool,
+    /// 还记着上次并进来的名单，旧位置已经清掉时要再调用一次导入
+    pub disliked_songs_remembered: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,7 +44,7 @@ pub struct UserDataSnapshot {
     pub history: play_history::PlayHistory,
     pub lyric_offsets: BTreeMap<String, i64>,
     pub bili_video_skip_rules: Vec<bili_video_skip::BiliVideoSkipRule>,
-    pub disliked_artists: Vec<merge::DislikeEntry>,
+    pub dislikes: Vec<merge::DislikeEntry>,
     pub migrated: LegacyMigrationState,
 }
 
@@ -49,19 +57,25 @@ fn snapshot_from(database: &UserDatabase) -> AppResult<UserDataSnapshot> {
             history: play_history::load_from(connection)?,
             lyric_offsets: lyric_offsets::load_from(connection)?,
             bili_video_skip_rules: bili_video_skip::load_from(connection)?,
-            disliked_artists: load_disliked_artists(connection)?,
+            dislikes: load_dislikes(connection)?,
             migrated: LegacyMigrationState {
                 playback_state: meta::is_flag_set(connection, playback_queue::LEGACY_IMPORT_KEY)?,
                 history: meta::is_flag_set(connection, play_history::LEGACY_IMPORT_KEY)?,
                 lyric_offsets: meta::is_flag_set(connection, lyric_offsets::LEGACY_IMPORT_KEY)?,
+                disliked_songs: meta::is_flag_set(connection, DISLIKED_SONGS_IMPORT_KEY)?,
+                disliked_songs_remembered: meta::get_document::<Vec<String>>(
+                    connection,
+                    IMPORTED_DISLIKES_KEY,
+                )?
+                .is_some(),
             },
         })
     })
 }
 
-fn load_disliked_artists(connection: &rusqlite::Connection) -> AppResult<Vec<merge::DislikeEntry>> {
+fn load_dislikes(connection: &rusqlite::Connection) -> AppResult<Vec<merge::DislikeEntry>> {
     let metadata = storage::load_archive_metadata(connection)?;
-    Ok(merge::disliked_artists(&metadata.extensions))
+    Ok(merge::dislikes(&metadata.extensions))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -81,18 +95,35 @@ pub async fn load_user_data_snapshot(state: State<'_, AppState>) -> AppResult<Us
 }
 
 /// 导入旧版 localStorage 数据；没有旧数据的数据域同样写入迁移标记，
-/// 之后残留或回滚产生的旧数据都不会再覆盖数据库
+/// 之后残留或回滚产生的旧数据都不会再覆盖数据库。
+/// 「不喜欢」名单是并进来而不是覆盖，退回旧版期间新标的歌下次升级还能并进来
 #[tauri::command]
 pub async fn import_legacy_user_data(
     playback_state: Option<playback_queue::PlaybackStateInput>,
     history: Option<play_history::PlayHistory>,
     lyric_offsets: Option<BTreeMap<String, i64>>,
+    disliked_songs: Option<Vec<String>>,
 ) -> AppResult<UserDataSnapshot> {
     blocking(move |database| {
         import_legacy(database, playback_state, history, lyric_offsets)?;
-        snapshot_from(database)
+        import_dislikes_and_load(database, disliked_songs.as_deref())
     })
     .await
+}
+
+/// 名单没并进来时留在旧位置，下次启动再试。其余数据已经写进数据库，照常交给前端，
+/// 否则这次新增的记录会写回旧位置，下次启动又被当成迁移过的清掉
+fn import_dislikes_and_load(
+    database: &UserDatabase,
+    disliked_songs: Option<&[String]>,
+) -> AppResult<UserDataSnapshot> {
+    let imported = import_legacy_dislikes(database, disliked_songs);
+    let mut snapshot = snapshot_from(database)?;
+    if let Err(error) = imported {
+        log::warn!(target: "sync", "disliked songs were not imported: {error}");
+        snapshot.migrated.disliked_songs = false;
+    }
+    Ok(snapshot)
 }
 
 fn import_legacy(
@@ -123,6 +154,39 @@ fn import_legacy(
         }
         Ok(())
     })
+}
+
+/// 并完就会清掉旧位置，所以之后又出现的名单是退回旧版时新标的。没来得及清掉的那份不能再并一次，
+/// 否则这期间取消的标记会回来；旧版只在末尾追加，跟在它后面的才是新标的
+fn import_legacy_dislikes(database: &UserDatabase, keys: Option<&[String]>) -> AppResult<()> {
+    // 与同步共用写入版本，同步期间并进来的标记不能被旧快照覆盖
+    let _guard = neri_library::library::playlist::lock_io();
+    let changed = database.write(|transaction| {
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut changed = false;
+        if let Some(keys) = keys {
+            let known: Option<Vec<String>> =
+                meta::get_document(transaction, IMPORTED_DISLIKES_KEY)?;
+            let marked = known
+                .and_then(|known| keys.strip_prefix(known.as_slice()))
+                .unwrap_or(keys);
+            if !marked.is_empty() {
+                storage::update_archive_extensions(transaction, |extensions| {
+                    changed = merge::import_disliked_songs(extensions, marked, now)?;
+                    Ok(())
+                })?;
+            }
+            meta::set_document(transaction, IMPORTED_DISLIKES_KEY, keys)?;
+        } else {
+            meta::remove_document(transaction, IMPORTED_DISLIKES_KEY)?;
+        }
+        meta::set_i64(transaction, DISLIKED_SONGS_IMPORT_KEY, now)?;
+        Ok(changed)
+    })?;
+    if changed {
+        neri_library::library::playlist::mark_io_changed();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -276,10 +340,30 @@ pub async fn set_bili_video_skip_rule(
     Ok(rule)
 }
 
-/// 心动模式「不喜欢」名单里的歌手，和 Android 共用同步归档里的同一份名单
+/// 「不喜欢」名单，和 Android 共用同步归档里的同一份
 #[tauri::command]
-pub async fn get_disliked_artists() -> AppResult<Vec<merge::DislikeEntry>> {
-    blocking(|database| database.read(load_disliked_artists)).await
+pub async fn get_dislikes() -> AppResult<Vec<merge::DislikeEntry>> {
+    blocking(|database| database.read(load_dislikes)).await
+}
+
+/// `key` 是曲目 id，歌名和歌手给手机上的名单页显示
+#[tauri::command]
+pub async fn set_song_dislike(
+    app: AppHandle,
+    key: String,
+    title: String,
+    artist: String,
+    disliked: bool,
+) -> AppResult<Vec<merge::DislikeEntry>> {
+    edit_dislikes(app, move |extensions, now| {
+        let changed = if disliked {
+            merge::mark_disliked_song(extensions, &key, &title, &artist, now)?
+        } else {
+            merge::unmark_disliked_songs(extensions, &[key], now)?
+        };
+        Ok((changed, merge::dislikes(extensions)))
+    })
+    .await
 }
 
 /// 标记时只写 `keys` 的第一个；取消时把命中的键一起移除，旧键留着仍会拦下这位歌手的歌
@@ -290,42 +374,42 @@ pub async fn set_artist_dislike(
     name: String,
     disliked: bool,
 ) -> AppResult<Vec<merge::DislikeEntry>> {
-    edit_disliked_artists(app, move |extensions, now| {
+    edit_dislikes(app, move |extensions, now| {
         let changed = if disliked {
             let key = keys.first().map_or("", String::as_str);
             merge::mark_disliked_artist(extensions, key, &name, now)?
         } else {
             merge::unmark_disliked_artists(extensions, &keys, now)?
         };
-        Ok((changed, merge::disliked_artists(extensions)))
+        Ok((changed, merge::dislikes(extensions)))
     })
     .await
 }
 
 #[derive(Debug, Serialize)]
-pub struct ArtistDislikeOutcome {
+pub struct DislikeOutcome {
     pub entries: Vec<merge::DislikeEntry>,
-    /// 次数刚用完、需要提示一次的歌手
+    /// 次数刚用完、需要提示一次的条目
     pub released: Vec<merge::DislikeEntry>,
 }
 
-/// 一批心动推荐进了队列后，给按次数屏蔽的歌手记一次跳过
+/// 名单拦下一批歌、换成别的歌以后，给按次数屏蔽的条目记一次跳过
 #[tauri::command]
-pub async fn record_artist_dislike_outcome(
+pub async fn record_dislike_outcome(
     app: AppHandle,
     rejected: Vec<merge::DislikeEntry>,
     released: Vec<merge::DislikeEntry>,
-) -> AppResult<ArtistDislikeOutcome> {
-    edit_disliked_artists(app, move |extensions, now| {
+) -> AppResult<DislikeOutcome> {
+    edit_dislikes(app, move |extensions, now| {
         let (changed, released) =
-            merge::record_disliked_artist_outcome(extensions, &rejected, &released, now)?;
-        let entries = merge::disliked_artists(extensions);
-        Ok((changed, ArtistDislikeOutcome { entries, released }))
+            merge::record_dislike_outcome(extensions, &rejected, &released, now)?;
+        let entries = merge::dislikes(extensions);
+        Ok((changed, DislikeOutcome { entries, released }))
     })
     .await
 }
 
-async fn edit_disliked_artists<T: Send + 'static>(
+async fn edit_dislikes<T: Send + 'static>(
     app: AppHandle,
     edit: impl FnOnce(&mut Map<String, Value>, i64) -> AppResult<(bool, T)> + Send + 'static,
 ) -> AppResult<T> {
@@ -381,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_lists_disliked_artists_from_the_synced_archive() {
+    fn snapshot_lists_disliked_songs_and_artists_from_the_synced_archive() {
         let database = UserDatabase::open_in_memory().unwrap();
         database
             .write(|transaction| {
@@ -398,9 +482,122 @@ mod tests {
             })
             .unwrap();
         let snapshot = serde_json::to_value(snapshot_from(&database).unwrap()).unwrap();
-        assert_eq!(snapshot["dislikedArtists"].as_array().unwrap().len(), 1);
-        assert_eq!(snapshot["dislikedArtists"][0]["key"], "netease-artist:7");
-        assert_eq!(snapshot["dislikedArtists"][0]["suppressCount"], Value::Null);
+        assert_eq!(snapshot["dislikes"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot["dislikes"][0]["key"], "netease-artist:7");
+        assert_eq!(snapshot["dislikes"][0]["suppressCount"], Value::Null);
+        assert_eq!(snapshot["dislikes"][1]["key"], "netease:1");
+    }
+
+    fn listed_songs(database: &UserDatabase) -> Vec<String> {
+        let snapshot = serde_json::to_value(snapshot_from(database).unwrap()).unwrap();
+        let entries = snapshot["dislikes"].as_array().unwrap();
+        entries
+            .iter()
+            .map(|entry| entry["key"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// 旧版写在 `neri:heartbeat-disliked` 里的样子，从旧到新
+    fn old_list(raw: &str) -> Vec<String> {
+        serde_json::from_str(raw).unwrap()
+    }
+
+    fn unmark(database: &UserDatabase, key: &str) {
+        database
+            .write(|transaction| {
+                storage::update_archive_extensions(transaction, |extensions| {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    merge::unmark_disliked_songs(extensions, &[key.into()], now).map(|_| ())
+                })
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn the_old_local_song_list_moves_into_the_archive_exactly_once() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let old = old_list(r#"["netease:2","netease:1"]"#);
+        assert!(!snapshot_from(&database).unwrap().migrated.disliked_songs);
+        let loaded = import_dislikes_and_load(&database, Some(&old)).unwrap();
+        assert!(loaded.migrated.disliked_songs && loaded.migrated.disliked_songs_remembered);
+        assert_eq!(listed_songs(&database), old);
+
+        // 取消以后，没来得及清掉的旧名单不能让它回来；跟在后面的是退回旧版时新标的
+        unmark(&database, "netease:2");
+        import_dislikes_and_load(&database, Some(&old)).unwrap();
+        assert_eq!(listed_songs(&database), ["netease:1"]);
+        let longer = old_list(r#"["netease:2","netease:1","netease:3"]"#);
+        import_dislikes_and_load(&database, Some(&longer)).unwrap();
+        assert_eq!(listed_songs(&database), ["netease:1", "netease:3"]);
+    }
+
+    /// 回归：升级后又退回旧版，那段时间标的歌在下次升级时没有并进来，旧位置却照样清掉
+    #[test]
+    fn marks_made_after_going_back_to_the_old_version_are_imported_too() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let first = old_list(r#"["netease:1","netease:2"]"#);
+        import_dislikes_and_load(&database, Some(&first)).unwrap();
+        unmark(&database, "netease:1");
+        unmark(&database, "netease:2");
+        // 下次启动时旧位置已经空了
+        let loaded = import_dislikes_and_load(&database, None).unwrap();
+        assert!(loaded.migrated.disliked_songs && !loaded.migrated.disliked_songs_remembered);
+        assert!(listed_songs(&database).is_empty());
+
+        let again = old_list(r#"["netease:1","netease:9"]"#);
+        import_dislikes_and_load(&database, Some(&again)).unwrap();
+        assert_eq!(listed_songs(&database), ["netease:1", "netease:9"]);
+    }
+
+    /// 回归：名单没写进去时整份快照都不给前端，这次新增的播放历史写回了旧位置，下次启动被清掉
+    #[test]
+    fn a_failed_list_import_does_not_hold_back_the_other_data() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let history: play_history::PlayHistory = serde_json::from_value(json!({
+            "entries": [{"track": {"id": "netease:1", "title": "A"}, "playedAt": 5}],
+            "deletions": []
+        }))
+        .unwrap();
+        import_legacy(&database, None, Some(history), None).unwrap();
+        let run = |sql: &str| {
+            database
+                .write(|transaction| Ok(transaction.execute_batch(sql)?))
+                .unwrap()
+        };
+        run("CREATE TRIGGER broken BEFORE INSERT ON sync_metadata
+             WHEN NEW.key LIKE '%disliked%' BEGIN SELECT RAISE(ABORT, 'disk error'); END");
+        let old = old_list(r#"["netease:1"]"#);
+        let loaded = import_dislikes_and_load(&database, Some(&old)).unwrap();
+        assert_eq!(loaded.history.entries.len(), 1);
+        assert!(loaded.migrated.history && !loaded.migrated.disliked_songs);
+        assert!(listed_songs(&database).is_empty());
+
+        run("DROP TRIGGER broken");
+        let loaded = import_dislikes_and_load(&database, Some(&old)).unwrap();
+        assert!(loaded.migrated.disliked_songs);
+        assert_eq!(listed_songs(&database), old);
+    }
+
+    #[test]
+    fn an_unreadable_list_keeps_the_old_marks_for_the_next_start() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let set_entries = |entries: Value| {
+            database
+                .write(|transaction| {
+                    storage::update_archive_extensions(transaction, |extensions| {
+                        extensions.insert("dislikeEntries".into(), entries);
+                        Ok(())
+                    })
+                })
+                .unwrap();
+        };
+        set_entries(json!([{"key": "netease:5", "kind": "SONG", "suppressCount": "many"}]));
+        let old = old_list(r#"["netease:1"]"#);
+        let loaded = import_dislikes_and_load(&database, Some(&old)).unwrap();
+        assert!(!loaded.migrated.disliked_songs);
+        set_entries(json!([]));
+        import_dislikes_and_load(&database, Some(&old)).unwrap();
+        assert_eq!(listed_songs(&database), old);
     }
 
     #[test]

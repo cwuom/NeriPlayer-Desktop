@@ -1,5 +1,5 @@
 // 跟着播放走的几件要问模组的事：队列怎么排，下一首放什么，放完了接着放什么
-import { onScopeDispose, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { listIn } from '@/modules/mods/app/answers'
 import { keepingOwn, newSongs, placeOf } from '@/modules/mods/app/queues'
 import { firstHookAnswer, foldHook } from '@/modules/mods/hooks'
@@ -61,8 +61,8 @@ function arrangeQueues(): void {
 
 /** 随机播放时下一首还没有定下来 */
 function plannedNext(): TrackInfo | null {
-  const { shuffleEnabled, queue, queueIndex } = usePlayerStore()
-  return shuffleEnabled ? null : queue[queueIndex + 1] ?? null
+  const player = usePlayerStore()
+  return player.shuffleEnabled ? null : player.nextQueueTrack()
 }
 
 /** 正在放的这一首，不该由模组挑下一首时是 null */
@@ -98,21 +98,58 @@ function chooseNextSongs(): void {
 /** 队列是大家的，或者用户定了放完就停时，都不替他接着放 */
 function isEnding(): boolean {
   const player = usePlayerStore()
-  return player.queue.length > 0 && player.queueDisplayCurrentIndex === player.queueDisplayIndices.length - 1
-    && player.repeatMode === 'off' && player.sleepTimerMode !== 'end_of_queue' && !queueIsShared()
+  return player.remainingInQueue() === 0 && player.repeatMode === 'off' && player.sleepTimerMode !== 'end_of_queue' && !queueIsShared()
+}
+
+/** 模组答来接着放的歌，却全被「不喜欢」名单拦下了，记着是哪些、哪些条目算过跳过。放到别的歌就重新记 */
+function heldAnswers() {
+  const player = usePlayerStore()
+  let askedAt = ''
+  let held: TrackInfo[] = []
+  let counted = new Set<string>()
+  /** 拦下的歌里有放出来的，同一首歌上也值得再问一次。每次放出来换一个数 */
+  const retries = ref(0)
+  watch(() => player.dislikeRevision, () => {
+    // 还拦着的留下来：这次再问可能正好断网，等它们放出来还能再问
+    const blocked = held.filter(player.isDisliked)
+    if (blocked.length < held.length) retries.value++
+    held = blocked
+  })
+  return {
+    retries,
+    askingAt: (moment: string) => {
+      if (askedAt === moment) return
+      askedAt = moment
+      held = []
+      counted = new Set()
+    },
+    settle: (blocked: TrackInfo[], used: TrackInfo[]) => {
+      if (!used.length) held.push(...blocked)
+      player.settleDislikes(blocked, used, counted)
+    },
+  }
 }
 
 /** 放到最后一首时就问，等放完再问会断开。每次放到结尾只问一次，用户自己加了歌或者打开循环就不用问了 */
 function extendQueue(): void {
   const player = usePlayerStore()
-  onceStarted(() => `${startedSong()}|${player.queue.length}|${player.repeatMode}`, ENDING_SETTLE_MS, async (still) => {
+  const answers = heldAnswers()
+  // 把后面的歌都标成不喜欢，也就放到结尾了
+  const moment = () => `${startedSong()}|${player.queue.length}|${player.repeatMode}|${player.nextQueueTrack() === null}|${answers.retries.value}`
+  onceStarted(moment, ENDING_SETTLE_MS, async (still) => {
     const song = player.currentTrack
     if (!song || !isEnding()) return
+    answers.askingAt(startedSong())
     const more = await firstHookAnswer('queue.ending', { song: shareSong(song), size: player.queue.length }, async (mod, answer) => {
       const found = await songsIn(mod, answer, MAX_MORE)
       return found.length ? found : null
     })
-    if (more && still() && isEnding()) newSongs(player.queue, more).forEach(track => player.addToQueueEnd(track))
+    if (!more || !still() || !isEnding()) return
+    // 和电台补歌一样，不要「不喜欢」名单里的歌，不然接上去也会被跳过，又要再问一次
+    const found = newSongs(player.queue, more)
+    const used = found.filter(track => !player.isDisliked(track))
+    used.forEach(track => player.addToQueueEnd(track))
+    answers.settle(found.filter(player.isDisliked), used)
   })
 }
 

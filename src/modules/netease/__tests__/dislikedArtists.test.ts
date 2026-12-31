@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { neteaseArtistsOfSong, neteaseNameOnlyArtistsOfSong } from '@/modules/library/artistNavigation'
 import {
-  artistIdentityKey, dislikeArtistChoices, dislikeArtistKey, dislikeArtistKeys, filterDislikedArtists, isBlockingAt,
+  artistIdentityKey, dislikeArtistChoices, dislikeArtistKey, dislikeArtistKeys, isBlockingAt,
   type DislikeEntry,
 } from '../dislikedArtists'
 
@@ -68,7 +68,6 @@ describe('collaborations with an artist that has no id', () => {
   it('matches the name-only artist without changing the legacy key Android wrote', () => {
     const keys = dislikeArtistKeys('Alpha / Beta', linked, ['Beta'])
     expect(keys).toEqual(new Set(['netease-artist:7', 'artist:alpha', 'artist:beta', 'alpha']))
-    expect(filterDislikedArtists([{ item: 'collab', artistKeys: keys }], [entry('artist:beta')], 0).accepted).toEqual([])
   })
 
   it('offers the name-only artist as a separate choice under its name key alone', () => {
@@ -98,42 +97,6 @@ describe('isBlockingAt', () => {
     expect(isBlockingAt(entry('a', { suppressCount: 3, suppressUsed: 3 }), 0)).toBe(false)
     expect(isBlockingAt(entry('a', { suppressCount: 3, blockUntilMs: 10_000 }), 1)).toBe(true)
     expect(isBlockingAt(entry('a', { suppressCount: 3, blockUntilMs: 10_000 }), 10_000)).toBe(false)
-  })
-})
-
-describe('filterDislikedArtists', () => {
-  const candidate = (item: string, ...keys: string[]) => ({ item, artistKeys: new Set(keys) })
-
-  it('blocks a collaboration by any of its artists, by id or name', () => {
-    const keys = dislikeArtistKeys('First / Second', [{ id: 22, name: ' Second ' }, { id: 11, name: 'First' }])
-    for (const key of ['netease-artist:11', 'netease-artist:22', 'artist:first', 'artist:second']) {
-      const result = filterDislikedArtists([{ item: 'collab', artistKeys: keys }], [entry(key)], 0)
-      expect(result.accepted).toEqual([])
-    }
-  })
-
-  it('counts a skip once per batch and never against permanent, dated or legacy entries', () => {
-    const counted = entry('artist:a', { suppressCount: 2 })
-    const permanent = entry('artist:b', { permanent: true, suppressCount: 2 })
-    const dated = entry('artist:c', { blockUntilMs: 10 })
-    const result = filterDislikedArtists([
-      candidate('1', 'artist:a'), candidate('2', 'artist:a'), candidate('3', 'artist:c'), candidate('4', 'artist:d'),
-    ], [counted, dated, permanent], 0)
-    expect(result.accepted).toEqual(['4'])
-    expect(result.rejected).toEqual([counted])
-
-    // 合唱同时命中永久和计次条目时，不消耗计次条目的次数
-    expect(filterDislikedArtists([candidate('5', 'artist:a', 'artist:b')], [counted, permanent], 0).rejected).toEqual([])
-  })
-
-  it('reports songs let through by a used-up limit until the release was announced', () => {
-    const used = entry('artist:a', { suppressCount: 2, suppressUsed: 2 })
-    expect(filterDislikedArtists([candidate('1', 'artist:a')], [used], 0).released.get('1')).toBe(used)
-    // 提示过之后记成 count + 1
-    const announced = entry('artist:a', { suppressCount: 2, suppressUsed: 3 })
-    const later = filterDislikedArtists([candidate('1', 'artist:a')], [announced], 0)
-    expect(later.accepted).toEqual(['1'])
-    expect(later.released.size).toBe(0)
   })
 })
 

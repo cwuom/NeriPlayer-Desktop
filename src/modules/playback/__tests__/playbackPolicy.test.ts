@@ -11,45 +11,20 @@ import {
 type AdvanceOptions = Parameters<typeof resolvePlaybackFailureAdvanceAction>[0]
 
 function advance(overrides: Partial<AdvanceOptions>): ReturnType<typeof resolvePlaybackFailureAdvanceAction> {
-  return resolvePlaybackFailureAdvanceAction({
-    currentIndex: 0,
-    queueSize: 3,
-    repeatAll: false,
-    shuffle: false,
-    shuffleFutureSize: 0,
-    shuffleBagSize: 0,
-    ...overrides,
-  })
+  return resolvePlaybackFailureAdvanceAction({ currentIndex: 0, queueSize: 3, hasSongAhead: false, canWrap: false, ...overrides })
 }
 
 describe('resolvePlaybackFailureAdvanceAction', () => {
   it('stops when the queue is empty or the current index is out of range', () => {
-    expect(advance({ queueSize: 0, currentIndex: 0, repeatAll: true })).toBe('stop')
-    expect(advance({ currentIndex: -1, repeatAll: true })).toBe('stop')
-    expect(advance({ currentIndex: 3, queueSize: 3, repeatAll: true })).toBe('stop')
-    expect(advance({ currentIndex: 3, queueSize: 3, shuffle: true, shuffleFutureSize: 2 })).toBe('stop')
+    expect(advance({ queueSize: 0, currentIndex: 0, canWrap: true })).toBe('stop')
+    expect(advance({ currentIndex: -1, canWrap: true })).toBe('stop')
+    expect(advance({ currentIndex: 3, hasSongAhead: true })).toBe('stop')
   })
 
-  it('moves to the next track while sequential playback has tracks left', () => {
-    expect(advance({ currentIndex: 0 })).toBe('next')
-    expect(advance({ currentIndex: 1 })).toBe('next')
-  })
-
-  it('wraps from the last track only when repeat-all is on and the queue has more than one track', () => {
-    expect(advance({ currentIndex: 2, repeatAll: true })).toBe('wrap')
-    expect(advance({ currentIndex: 2, repeatAll: false })).toBe('stop')
-    expect(advance({ currentIndex: 0, queueSize: 1, repeatAll: true })).toBe('stop')
-  })
-
-  it('advances in shuffle mode while either the future list or the bag still has tracks', () => {
-    expect(advance({ shuffle: true, currentIndex: 2, shuffleFutureSize: 1 })).toBe('next')
-    expect(advance({ shuffle: true, currentIndex: 2, shuffleBagSize: 1 })).toBe('next')
-  })
-
-  it('ignores the queue position in shuffle mode once the shuffle bag is exhausted', () => {
-    expect(advance({ shuffle: true, currentIndex: 0 })).toBe('stop')
-    expect(advance({ shuffle: true, currentIndex: 0, repeatAll: true })).toBe('wrap')
-    expect(advance({ shuffle: true, currentIndex: 0, queueSize: 1, repeatAll: true })).toBe('stop')
+  it('goes on to the song ahead, then back to the start, and stops when neither is left', () => {
+    expect(advance({ hasSongAhead: true, canWrap: true })).toBe('next')
+    expect(advance({ canWrap: true })).toBe('wrap')
+    expect(advance({})).toBe('stop')
   })
 })
 

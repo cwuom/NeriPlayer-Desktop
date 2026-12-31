@@ -183,6 +183,7 @@
   "heartbeat_dislike_hero_expired_title": "settings.account_session_expired",
   "heartbeat_dislike_marked": "player.heartbeat_dislike_marked",
   "heartbeat_dislike_released_artist": "player.heartbeat_dislike_artist_released|artist,count,song",
+  "heartbeat_dislike_released_song": "player.heartbeat_dislike_song_released|song,count",
   "heartbeat_dislike_save": "common.save",
   "heartbeat_dislike_select": "download.select",
   "heartbeat_dislike_sort": "download.sort",

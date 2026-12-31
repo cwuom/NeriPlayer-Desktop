@@ -175,7 +175,7 @@ async function openPlayer(saved?: TrayPlaybackState) {
     vi.spyOn(userData, 'preloadedUserData').mockReturnValue({
       playbackState: JSON.parse(localStorage.getItem('neri:player-state') ?? 'null'),
       trayRestore: { snapshot: { playback: saved }, loadedGeneration: null, positionMs: 0, durationMs: 0, isPlaying: false, ended: false },
-      history: { recent: [] }, lyricOffsets: {}, migrated: { playbackState: true, history: true, lyricOffsets: true },
+      history: { recent: [] }, lyricOffsets: {}, migrated: { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true },
     } as never)
   }
   const { usePlayerStore } = await import('@/stores/player')
@@ -934,6 +934,238 @@ describe('songs the player may not play', () => {
     expect(titles(engine.loads)).toEqual(['b'])
     expect(player.currentTrack?.title).toBe('c')
     expect(player.isPlaying).toBe(false)
+  })
+})
+
+describe('songs on the dislike list', () => {
+  type Entry = import('@/modules/netease/dislikedArtists').DislikeEntry
+  const disliked = (id: string, over: Partial<Entry> = {}): Entry => ({
+    key: `netease:${id}`, kind: 'SONG', permanent: true, suppressCount: null, suppressUsed: 0, blockUntilMs: null,
+    createdAtMs: 1, updatedAtMs: 1, title: null, subtitle: null, ...over,
+  })
+  const counted = (id: string, suppressCount: number, suppressUsed = 0) => disliked(id, { permanent: false, suppressCount, suppressUsed })
+  const tracks = (...ids: string[]) => ids.map(onlineTrack)
+  const playing = () => player.currentTrack?.title
+  const settled = () => vi.advanceTimersByTimeAsync(1_000)
+  const endOfSong = () => vi.advanceTimersByTimeAsync(TRACK_MS + 1_000)
+
+  let outcomes: Array<{ rejected: string[], released: string[] }>
+
+  async function dislike(...entries: Entry[]) {
+    const { useDislikesStore } = await import('@/stores/heartbeat/dislikes')
+    useDislikesStore().entries = entries
+    await settled()
+  }
+
+  beforeEach(() => {
+    outcomes = []
+    host.invoke = async (command, args) => {
+      if (command !== 'record_dislike_outcome') return engine.invoke(command, args)
+      const { useDislikesStore } = await import('@/stores/heartbeat/dislikes')
+      const keys = (entries: unknown) => (entries as Entry[]).map(({ key }) => key)
+      outcomes.push({ rejected: keys(args?.rejected), released: keys(args?.released) })
+      return { entries: useDislikesStore().entries, released: [] }
+    }
+  })
+
+  it('are skipped at the end of a song and by both buttons', async () => {
+    await dislike(disliked('b'), disliked('d'))
+    player.playAll(tracks('a', 'b', 'c', 'd', 'e'))
+    await endOfSong()
+    expect(playing()).toBe('c')
+    await player.next()
+    expect(playing()).toBe('e')
+    await player.previous()
+    expect(playing()).toBe('c')
+    expect(titles(engine.loads)).toEqual(['a', 'c', 'e', 'c'])
+    expect(player.queue).toHaveLength(5)
+  })
+
+  it('still play when the user picks them, and are not cut off when marked', async () => {
+    await dislike(disliked('b'))
+    player.playAll(tracks('a', 'b', 'c'), 'netease:b')
+    await settled()
+    expect(playing()).toBe('b')
+    await player.playQueueItem(2)
+    await player.playQueueItem(1)
+    expect(playing()).toBe('b')
+    await dislike(disliked('b'), disliked('a'))
+    expect([playing(), player.isPlaying]).toEqual(['b', true])
+    player.repeatMode = 'one'
+    await endOfSong()
+    expect([playing(), player.isPlaying]).toEqual(['b', true])
+  })
+
+  it('are not what a whole list starts with, shuffled or not', async () => {
+    await dislike(disliked('a'), disliked('b'))
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    expect(playing()).toBe('c')
+    vi.spyOn(Math, 'random').mockReturnValue(0.99)
+    player.shufflePlay(tracks('a', 'b', 'd', 'e'))
+    await settled()
+    expect(playing()).toBe('d')
+    vi.mocked(Math.random).mockRestore()
+  })
+
+  it('are left out once when a selection starts an empty shuffled queue', async () => {
+    await dislike(disliked('a'))
+    while (player.queue.length > 0) player.removeFromQueue(0)
+    player.toggleShuffle()
+    await player.addTracksToQueueNext(tracks('a', 'b', 'c', 'd'))
+    await settled()
+    const heard = [playing()]
+    for (let i = 0; i < 2; i++) { await endOfSong(); heard.push(playing()) }
+    expect(heard).toEqual(['b', 'c', 'd'])
+  })
+
+  it('play as usual when the whole queue is on the list or the setting is off', async () => {
+    await dislike(disliked('a'), disliked('b'))
+    player.playAll(tracks('a', 'b'))
+    await endOfSong()
+    expect(titles(engine.loads)).toEqual(['a', 'b'])
+    const { useSettingsStore } = await import('@/stores/settings')
+    useSettingsStore().dislikeListInPlaybackEnabled = false
+    player.playAll(tracks('c', 'b', 'd'))
+    await endOfSong()
+    expect(playing()).toBe('b')
+  })
+
+  it('end the queue when nothing else is left', async () => {
+    await dislike(disliked('b'), counted('c', 3))
+    player.playAll(tracks('a', 'b', 'c'))
+    player.startSleepTimerEndOfQueue()
+    await endOfSong()
+    expect([playing(), player.isPlaying, player.sleepTimerMode]).toEqual(['a', false, null])
+    // 排在最后的也算轮到过，不然它的次数永远用不完
+    expect(outcomes).toEqual([{ rejected: ['netease:c'], released: [] }])
+    player.repeatMode = 'all'
+    player.playAll(tracks('a', 'b', 'c'))
+    await endOfSong()
+    expect(titles(engine.loads)).toEqual(['a', 'a', 'a'])
+  })
+
+  it('count one skip when passed on the way forward only', async () => {
+    await dislike(counted('b', 2), counted('d', 1, 1))
+    player.playAll(tracks('a', 'b', 'c', 'd'))
+    await settled()
+    expect(outcomes).toEqual([])
+    await player.next()
+    await player.previous()
+    expect(outcomes).toEqual([{ rejected: ['netease:b'], released: [] }])
+    await player.next()
+    await player.next()
+    expect(outcomes.slice(1)).toEqual([{ rejected: ['netease:b'], released: [] }, { rejected: [], released: ['netease:d'] }])
+  })
+
+  it('are skipped in the shuffled order, and going back keeps that order', async () => {
+    await dislike(disliked('b'), disliked('d'))
+    player.playAll(tracks('a', 'b', 'c', 'd', 'e'))
+    await player.toggleShuffle()
+    const heard = [playing()]
+    for (let turn = 0; turn < 2; turn++) {
+      await player.next()
+      heard.push(playing())
+    }
+    expect([...heard].sort()).toEqual(['a', 'c', 'e'])
+    await player.next()
+    expect(playing()).toBe(heard[2])
+    await player.previous()
+    expect(playing()).toBe(heard[1])
+    await player.next()
+    expect(playing()).toBe(heard[2])
+    player.repeatMode = 'all'
+    await player.next()
+    expect(['a', 'c', 'e'].filter(id => id !== heard[2])).toContain(playing())
+  })
+
+  it('are not picked after the current song is removed', async () => {
+    await dislike(counted('b', 2))
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    player.removeFromQueue(0)
+    expect(playing()).toBe('c')
+    await settled()
+    expect(outcomes).toEqual([{ rejected: ['netease:b'], released: [] }])
+    await endOfSong()
+    expect(titles(engine.loads)).toEqual(['a', 'c'])
+  })
+
+  it('are not among the songs still to come', async () => {
+    const untilMs = Date.now() + 60_000
+    await dislike(disliked('b'), disliked('e', { permanent: false, blockUntilMs: untilMs }))
+    expect(player.remainingInQueue()).toBeNull()
+    player.playAll(tracks('a', 'b', 'c', 'd', 'e'))
+    await settled()
+    expect(player.remainingInQueue()).toBe(2)
+    await player.next()
+    expect(player.remainingInQueue()).toBe(1)
+    await player.toggleShuffle()
+    // 随机播放时 a 又成了没播过的
+    expect(player.remainingInQueue()).toBe(2)
+    await player.pause()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(player.remainingInQueue()).toBe(3)
+  })
+
+  it('all count as still to come when there is nothing else', async () => {
+    await dislike(disliked('a'), disliked('b'), disliked('c'))
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    expect(player.remainingInQueue()).toBe(2)
+  })
+
+  it('are announced when their skips are used up and they play again', async () => {
+    const back = { ...counted('b', 2, 2), title: 'b' }
+    await dislike(back)
+    const answer = host.invoke
+    host.invoke = async (command, args) => {
+      const result = await answer(command, args)
+      return command === 'record_dislike_outcome' ? { ...result as object, released: [back] } : result
+    }
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    await player.next()
+    await settled()
+    const { useToastStore } = await import('@/stores/toast')
+    const { default: i18n } = await import('@/i18n')
+    expect(playing()).toBe('b')
+    expect(useToastStore().messages.map(({ text }) => text))
+      .toEqual([i18n.global.t('player.heartbeat_dislike_song_released', { artist: 'artist', count: 2, song: 'b' })])
+  })
+
+  it('are still skipped when counting the skip fails', async () => {
+    await dislike(counted('b', 2))
+    host.invoke = async (command, args) => {
+      if (command === 'record_dislike_outcome') throw new Error('database is locked')
+      return engine.invoke(command, args)
+    }
+    player.playAll(tracks('a', 'b', 'c'))
+    await endOfSong()
+    expect([playing(), player.isPlaying]).toEqual(['c', true])
+    const { useToastStore } = await import('@/stores/toast')
+    expect(useToastStore().messages).toEqual([])
+  })
+
+  it('come back by themselves once their days are over', async () => {
+    await dislike(disliked('b', { permanent: false, blockUntilMs: Date.now() + 60_000 }))
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    expect(player.upcomingTrack()?.title).toBe('c')
+    await vi.advanceTimersByTimeAsync(5_000)
+    await player.pause()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(player.upcomingTrack()?.title).toBe('b')
+  })
+
+  it('are left alone in a queue shared with others', async () => {
+    const { useListenTogetherStore } = await import('@/stores/listenTogether')
+    await dislike(disliked('b'))
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    expect(player.queueSkips()(1)).toBe(true)
+    useListenTogetherStore().roomId = 'room'
+    expect(player.queueSkips()(1)).toBe(false)
   })
 })
 

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::{self, UserDatabase};
 use crate::sync::models::{normalize_sync_causal_tokens, SyncPlaylistSongDeletion, SyncSong};
 use neri_common::error::{AppError, AppResult};
+use neri_model::sync::local_files::is_local_media_uri;
 use neri_model::{TrackInfo, TrackSource};
 
 const MAX_SAFE_PLAYLIST_ID: i64 = (1_i64 << 53) - 1;
@@ -51,6 +52,15 @@ pub struct Playlist {
     pub name: String,
     pub tracks: Vec<TrackInfo>,
     pub modified_at: u64,
+}
+
+impl Playlist {
+    /// 用户改过一次。别的设备时钟更快时，同步来的版本可能在未来：版本改小的话，之后的删除会输给云端那份；
+    /// 只保持相等也不够，歌单先后由版本决定，分不出新旧时会退回云端的顺序
+    pub fn touch(&mut self, now: i64) {
+        let next = clamp_u64(self.modified_at).saturating_add(1);
+        self.modified_at = now.max(next) as u64;
+    }
 }
 
 /// 歌单列表摘要：曲目数与封面在写入时预先计算，列表页无需解析成员
@@ -320,10 +330,18 @@ impl PlaylistStore {
         self.deleted_playlist_times.get(&id).copied()
     }
 
-    fn forget_deletion(&mut self, id: i64) {
+    fn forget_deletion(&mut self, id: i64) -> Option<i64> {
         self.deleted_playlist_ids
             .retain(|deleted_id| *deleted_id != id);
-        self.deleted_playlist_times.remove(&id);
+        self.deleted_playlist_times.remove(&id)
+    }
+
+    /// 加入一个可能删除过的歌单。云端还留着删除记录，歌单要比它新，否则下次同步又被删掉
+    pub fn restore(&mut self, mut playlist: Playlist) {
+        if let Some(deleted_at) = self.forget_deletion(playlist.id) {
+            playlist.modified_at = playlist.modified_at.max(deleted_at.max(0) as u64 + 1);
+        }
+        self.playlists.push(playlist);
     }
 
     /// 记下（远端带来的）墓碑；已有墓碑时保留较晚的删除时间
@@ -382,20 +400,17 @@ impl PlaylistStore {
             return (&self.playlists[index], false);
         }
         // 重新出现的系统歌单修改时间比旧墓碑新，同步时会按 Android 规则复活而不是再被删掉
-        self.forget_deletion(id);
-        let playlist = Playlist {
+        self.restore(Playlist {
             id,
             name: name.trim().to_string(),
             tracks: Vec::new(),
             modified_at: chrono::Utc::now().timestamp_millis() as u64,
-        };
-        let index = if id == crate::sync::manager::SYSTEM_FAVORITES_ID {
-            self.playlists.insert(0, playlist);
-            0
-        } else {
-            self.playlists.push(playlist);
-            self.playlists.len() - 1
-        };
+        });
+        let mut index = self.playlists.len() - 1;
+        if id == crate::sync::manager::SYSTEM_FAVORITES_ID {
+            self.playlists.rotate_right(1);
+            index = 0;
+        }
         (&self.playlists[index], true)
     }
 
@@ -459,10 +474,11 @@ impl PlaylistStore {
             self.deleted_playlist_ids.push(id);
         }
         // 删除时间只在第一次删除时记下，再删一次不会把它往后推。
-        // 歌单可能由时钟偏快的设备改过，删除不能早于最后修改，否则同步时会输给云端那份而复活
-        self.deleted_playlist_times
-            .entry(id)
-            .or_insert_with(|| chrono::Utc::now().timestamp_millis().max(modified_at));
+        // 歌单可能由时钟偏快的设备改过，删除要比最后修改新，否则同步时会输给云端那份而复活
+        self.deleted_playlist_times.entry(id).or_insert_with(|| {
+            let next_version = modified_at.saturating_add(1);
+            chrono::Utc::now().timestamp_millis().max(next_version)
+        });
         true
     }
 
@@ -614,7 +630,14 @@ pub(super) fn record_song_deletions(
             known.legacy = Some(position);
         }
     }
-    for mut deletion in deletions {
+    // 本地文件不参与同步，没有要告诉别的设备的，也不能留下带路径的记录
+    let shared = deletions.into_iter().filter(|deletion| {
+        !deletion
+            .media_uri
+            .as_deref()
+            .is_some_and(is_local_media_uri)
+    });
+    for mut deletion in shared {
         deletion.removed_membership_tokens =
             normalize_sync_causal_tokens(&deletion.removed_membership_tokens);
         let known = index.entry(deletion.identity()).or_default();
@@ -1319,6 +1342,53 @@ mod tests {
             .is_empty());
     }
 
+    /// 回归：移出本地歌曲时把文件的完整路径记进了删除记录，下次同步就上传了
+    /// 回归：在线歌曲的载荷里记着本机的缓存文件，删除时整条记录被当成本地文件丢掉，下次同步歌又回来了
+    #[test]
+    fn removing_an_online_song_with_a_cached_file_is_recorded_without_the_path() {
+        use crate::sync::manager::track_to_playlist_song_deletion_pub;
+        let track: TrackInfo = serde_json::from_value(serde_json::json!({
+            "id": "netease:7", "title": "T", "artist": "A", "album": "Album", "duration_ms": 1000,
+            "cover_url": null, "url": "", "source": "netease",
+            "sync_payload": {
+                "id": 7, "name": "T", "artist": "A", "album": "Album", "albumId": 0, "durationMs": 1000,
+                "coverUrl": null, "mediaUri": "content://media/external/audio/7", "addedAt": 5,
+                "channelId": "netease", "audioId": "7",
+                "syncMembershipTokens": [{"deviceId": "phone", "counter": 3}],
+            },
+        }))
+        .unwrap();
+        let mut store = PlaylistStore::default();
+        store.record_playlist_song_deletion(track_to_playlist_song_deletion_pub(
+            1,
+            &track,
+            "desktop".into(),
+        ));
+        let [deletion] = &store.playlist_song_deletions[..] else {
+            panic!("{:?}", store.playlist_song_deletions);
+        };
+        assert_eq!(deletion.media_uri, None);
+        assert_eq!(deletion.song_id, "7");
+        assert_eq!(deletion.removed_membership_tokens[0].counter, 3);
+    }
+
+    #[test]
+    fn removing_a_local_song_leaves_no_deletion_record() {
+        let mut store = PlaylistStore::default();
+        for path in ["local:/Users/me/Music/a.flac", "local:D:\\Music\\a.flac"] {
+            store.record_playlist_song_deletion(SyncPlaylistSongDeletion {
+                media_uri: Some(path.into()),
+                ..deletion(100, "a", vec![token("desktop", 1)])
+            });
+        }
+        assert!(store.playlist_song_deletions.is_empty());
+        store.record_playlist_song_deletion(SyncPlaylistSongDeletion {
+            media_uri: Some("ytmusic://video/a".into()),
+            ..deletion(100, "a", vec![token("desktop", 1)])
+        });
+        assert_eq!(store.playlist_song_deletions.len(), 1);
+    }
+
     #[test]
     fn causal_deletion_snapshots_union_all_observed_tokens() {
         let mut store = PlaylistStore::default();
@@ -1416,15 +1486,19 @@ mod tests {
         assert_eq!(json(&store.playlist_song_deletions), json(&expected));
     }
 
-    /// 时钟偏快的设备刚改过的歌单，在本机看来修改时间在未来；删除必须不早于它才能在同步时成立
+    /// 时钟偏快的设备刚改过的歌单，在本机看来修改时间在未来；删除要比它新才能在同步时成立。
+    /// 只和它一样新的话，另一台设备按同一个版本排一次序就会让歌单重新出现
     #[test]
-    fn deleting_a_playlist_edited_by_a_fast_clock_is_not_older_than_the_edit() {
+    fn deleting_a_playlist_edited_by_a_fast_clock_is_newer_than_the_edit() {
         let mut store = PlaylistStore::default();
         let id = store.create("Mix".into()).id;
         let future = chrono::Utc::now().timestamp_millis() + 600_000;
         store.playlists[0].modified_at = future as u64;
+        let mut elsewhere = store.playlists[0].clone();
+        elsewhere.touch(1);
         assert!(store.delete(id));
-        assert_eq!(store.deletion_time(id), Some(future));
+        assert_eq!(store.deletion_time(id), Some(future + 1));
+        assert!(store.deletion_time(id) >= Some(elsewhere.modified_at as i64));
 
         let id = store.create("Past".into()).id;
         store.playlists[0].modified_at = 1;
@@ -1432,6 +1506,18 @@ mod tests {
         assert!(store.delete(id));
         assert!(store.deletion_time(id).unwrap() >= before);
         assert!(!store.delete(id));
+    }
+
+    /// 回归：别的设备时钟更快时，重新建的系统歌单比它的删除记录旧，同步后又被删掉
+    #[test]
+    fn a_system_playlist_created_again_is_newer_than_its_deletion() {
+        let mut store = PlaylistStore::default();
+        let future = chrono::Utc::now().timestamp_millis() + 600_000;
+        store.record_playlist_deletion(crate::sync::manager::SYSTEM_FAVORITES_ID, future);
+        let (playlist, created) =
+            store.ensure_system_playlist(crate::sync::manager::SYSTEM_FAVORITES_ID, "Liked Songs");
+        assert!(created);
+        assert_eq!(playlist.modified_at, future as u64 + 1);
     }
 
     #[test]

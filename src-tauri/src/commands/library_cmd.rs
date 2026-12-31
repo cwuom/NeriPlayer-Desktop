@@ -7,6 +7,7 @@ use neri_library::library::{
 };
 use neri_library::sync::{edited_info, manager};
 use neri_model::mod_song::ModSongRef;
+use neri_model::sync::local_files::is_local_media_uri;
 use neri_model::sync::models::SyncCausalToken;
 use neri_model::sync::models::SyncFavoritePlaylist;
 use serde::{Deserialize, Serialize};
@@ -262,7 +263,7 @@ pub async fn rename_playlist(app: AppHandle, id: i64, name: String) -> AppResult
             return Ok((true, false));
         }
         pl.name = name;
-        pl.modified_at = chrono::Utc::now().timestamp_millis() as u64;
+        pl.touch(chrono::Utc::now().timestamp_millis());
         Ok((true, true))
     })?;
     if renamed {
@@ -312,7 +313,7 @@ fn reorder_store_playlists(store: &mut PlaylistStore, ordered_ids: &[i64], now: 
         != original;
     if changed {
         for playlist in &mut ordered {
-            playlist.modified_at = now.max(0) as u64;
+            playlist.touch(now);
         }
     }
     let (local, favorites): (Vec<_>, Vec<_>) = system
@@ -469,7 +470,7 @@ pub(super) fn insert_tracks(
         .find(|p| p.id == playlist_id)
         .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
     pl.tracks.splice(0..0, stamped_tracks);
-    pl.modified_at = newest_added_at as u64;
+    pl.touch(newest_added_at);
     Ok(added)
 }
 
@@ -545,23 +546,40 @@ pub async fn record_playlist_open(
 }
 
 /// 用户改过的歌词记成覆盖记录：不在任何歌单里、只在队列或历史里的歌也能同步出去
-/// （对齐 Android SyncLyricOverrideStore）
+/// （对齐 Android SyncLyricOverrideStore）。返回最后记下的歌词，歌单里也存这一份；不用同步的歌没有
 #[tauri::command]
-pub async fn record_lyric_override(track: TrackInfo) -> AppResult<()> {
+pub async fn record_lyric_override(
+    track: TrackInfo,
+    untouched: neri_library::sync::merge::UntouchedLyrics,
+) -> AppResult<Option<serde_json::Value>> {
     let song = manager::track_to_sync_song(&track);
-    if song.lyric_sync_revision <= 0 {
-        return Ok(());
+    // 覆盖记录只用来同步，本地文件不参与。扫描到的本地歌曲编辑后，载荷里没有路径，要看来源
+    let is_local = track.source == TrackSource::Local || is_local_media_uri(&song.media_uri);
+    if song.lyric_sync_revision <= 0 || is_local {
+        return Ok(None);
     }
     tokio::task::spawn_blocking(move || {
         // 与同步回写共用歌单锁并推进写入版本：进行中的同步会推迟，而不是用旧快照的扩展段覆盖这条记录
         let _guard = neri_library::library::playlist::lock_io();
+        let mut saved = song.clone();
         neri_library::db::user_db()?.write(|transaction| {
             neri_library::sync::storage::update_archive_extensions(transaction, |extensions| {
-                neri_library::sync::merge::record_lyric_override(extensions, &song)
+                use neri_library::sync::merge::record_lyric_override;
+                saved = record_lyric_override(extensions, &song, &untouched)?;
+                Ok(())
             })
         })?;
         neri_library::library::playlist::mark_io_changed();
-        Ok(())
+        Ok(Some(serde_json::json!({
+            "matchedLyric": saved.matched_lyric,
+            "matchedTranslatedLyric": saved.matched_translated_lyric,
+            "matchedRomanizedLyric": saved.matched_romanized_lyric,
+            "originalLyric": saved.original_lyric,
+            "originalTranslatedLyric": saved.original_translated_lyric,
+            "originalRomanizedLyric": saved.original_romanized_lyric,
+            "matchedLyricSource": saved.matched_lyric_source,
+            "lyricSyncRevision": saved.lyric_sync_revision,
+        })))
     })
     .await
     .map_err(|error| AppError::Other(format!("record_lyric_override task failed: {error}")))?
@@ -686,7 +704,7 @@ pub async fn remove_tracks_from_playlist(
         if removed == 0 {
             return Ok((0, false));
         }
-        pl.modified_at = chrono::Utc::now().timestamp_millis() as u64;
+        pl.touch(chrono::Utc::now().timestamp_millis());
         let device_id =
             manager::get_or_create_device_id_pub(&crate::sync_state::TauriSyncState(&app));
         store.record_playlist_song_deletions(removed_tracks.iter().map(|track| {
@@ -725,10 +743,11 @@ pub async fn reorder_playlist_tracks(
             .iter_mut()
             .find(|p| p.id == playlist_id)
             .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        let now = chrono::Utc::now().timestamp_millis();
+        pl.touch(chrono::Utc::now().timestamp_millis());
+        // 加入时间跟着版本走：时钟偏慢时用本机时间，歌会显得比旧删除记录还早，同步时被当成删掉的
+        let newest = pl.modified_at as i64;
         let tracks = std::mem::take(&mut pl.tracks);
-        pl.tracks = reorder_tracks(tracks, &ordered_keys, expected_keys.as_deref(), now)?;
-        pl.modified_at = now as u64;
+        pl.tracks = reorder_tracks(tracks, &ordered_keys, expected_keys.as_deref(), newest)?;
         Ok((pl.tracks.len(), true))
     })?;
 
@@ -1018,6 +1037,25 @@ mod tests {
             .playlists
             .iter()
             .all(|playlist| playlist.modified_at != 900));
+    }
+
+    /// 回归：手机时钟更快时，在本机的改动会把歌单版本改小，拖好的顺序和之后的删除都会被同步撤销
+    #[test]
+    fn edits_on_a_slow_clock_stay_newer_than_the_synced_version() {
+        let phone = chrono::Utc::now().timestamp_millis() as u64 + 600_000;
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![playlist(1, "A"), playlist(2, "B")];
+        store.playlists[0].modified_at = phone;
+
+        let now = chrono::Utc::now().timestamp_millis();
+        assert!(reorder_store_playlists(&mut store, &[2, 1], now));
+        assert_eq!(store.playlists[0].modified_at, now as u64);
+        assert_eq!(store.playlists[1].modified_at, phone + 1);
+
+        let tokens = |count: usize| Ok((0..count).map(|_| SyncCausalToken::default()).collect());
+        let songs = vec![track("a", "A", None)];
+        assert_eq!(insert_tracks(&mut store, 1, songs, tokens).unwrap(), 1);
+        assert_eq!(store.playlists[1].modified_at, phone + 2);
     }
 
     #[test]
