@@ -10,3 +10,32 @@ export function isSameSong(one: TrackInfo, other: TrackInfo): boolean {
 
 /** 用来去重、比对选中的歌，知道是哪一 P 的分开算 */
 export const songPartKey = (track: TrackInfo): string => `${track.id}|${resolveBiliVideoSkipCid(track) ?? ''}`
+
+/**
+ * 选中的歌各自对应队列里的哪个位置，一个位置只给一首。
+ * 队列里没写是哪一 P 的那条能算作任何一 P，所以先给写明了同一 P 的，剩下的再去认它。
+ * `playing` 是正在播放的位置，有几份一样的歌时先认它
+ */
+export function claimQueuedCopies(queue: readonly TrackInfo[], tracks: readonly TrackInfo[], playing = -1): Map<TrackInfo, number> {
+  const places = new Map<string, number[]>()
+  queue.forEach((item, index) => {
+    const same = places.get(item.id) ?? []
+    if (index === playing) same.unshift(index)
+    else same.push(index)
+    places.set(item.id, same)
+  })
+  const taken = new Set<number>()
+  const claims = new Map<TrackInfo, number>()
+  const claim = (matches: (one: TrackInfo, other: TrackInfo) => boolean) => {
+    for (const track of tracks) {
+      const place = claims.has(track) ? undefined
+        : places.get(track.id)?.find(index => !taken.has(index) && matches(queue[index], track))
+      if (place === undefined) continue
+      taken.add(place)
+      claims.set(track, place)
+    }
+  }
+  claim((one, other) => songPartKey(one) === songPartKey(other))
+  claim(isSameSong)
+  return claims
+}

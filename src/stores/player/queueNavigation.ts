@@ -1,7 +1,7 @@
 import { toRaw } from 'vue'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
-import { isSameSong } from '@/modules/bilibili/songPart'
+import { claimQueuedCopies } from '@/modules/bilibili/songPart'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
 import {
   shouldThrottlePlaybackRefresh,
@@ -425,18 +425,6 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     return places[queueIndex.value] + (takesSelection ? 0 : 1)
   }
 
-  /** 队列里和它同一首的第一个位置 */
-  function firstCopyFinder(): (track: TrackInfo) => number | undefined {
-    const places = new Map<string, number[]>()
-    const tracks = toRaw(queue.value)
-    tracks.forEach((item, index) => {
-      const same = places.get(item.id)
-      if (same) same.push(index)
-      else places.set(item.id, [index])
-    })
-    return track => places.get(track.id)?.find(index => isSameSong(tracks[index], track))
-  }
-
   /**
    * 选中的一批歌按给定顺序接在正在播放的后面，已经在队列里的挪过来，正在播放的那首留在原处（对齐 Android insertAll）。
    * 队列最多放 `limit` 首，返回会接着播放的和放不下的各有几首
@@ -444,16 +432,16 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
   function addTracksToQueueNext(tracks: readonly TrackInfo[], limit = Infinity): { added: number, full: number } {
     const beforeSelection = selectionIsWaiting()
     // 正在播的那首被移除后，选中的只是替代它的歌，还没播，也可以挪
-    const playing = queueSelectionNeedsPlayback.value ? undefined : queue.value[queueIndex.value]
-    const firstCopy = firstCopyFinder()
+    const playing = queueSelectionNeedsPlayback.value ? -1 : queueIndex.value
+    const queued = claimQueuedCopies(toRaw(queue.value), tracks, playing)
     let room = limit - queue.value.length
-    const wanted = tracks.filter(track => !playing || !isSameSong(playing, track))
-    const added = wanted.filter(track => firstCopy(track) !== undefined || room-- > 0)
+    const wanted = tracks.filter(track => playing < 0 || queued.get(track) !== playing)
+    const added = wanted.filter(track => queued.has(track) || room-- > 0)
     const result = { added: added.length, full: wanted.length - added.length }
     if (added.length === 0) return result
     pendingReplayTrackId = null
 
-    const moved = new Set(added.flatMap(track => firstCopy(track) ?? []))
+    const moved = new Set(added.flatMap(track => queued.get(track) ?? []))
     const kept: TrackInfo[] = []
     // 队列位置 -> 挪走重复的歌以后的位置
     const places = queue.value.map((item, index) => (moved.has(index) ? kept.length : kept.push(item) - 1))
