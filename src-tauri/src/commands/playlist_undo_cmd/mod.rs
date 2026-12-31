@@ -91,7 +91,7 @@ fn take_back(
     if taken.is_empty() {
         return (0, false);
     }
-    playlist.modified_at = chrono::Utc::now().timestamp_millis() as u64;
+    playlist.touch(chrono::Utc::now().timestamp_millis());
     let removed = before - playlist.tracks.len();
     store.record_playlist_song_deletions(taken);
     (removed, true)
@@ -167,7 +167,12 @@ mod tests {
         playlist.tracks.retain(|track| track.id != "netease:4");
         add(&mut store, &["netease:4"], 20);
 
+        // 手机的时钟更快，同步来的版本在未来，撤销也要比它新
+        let phone = chrono::Utc::now().timestamp_millis() as u64 + 600_000;
+        store.playlists[0].modified_at = phone;
+
         assert_eq!(take_back(&mut store, 1, &marks, "desktop"), (1, true));
+        assert_eq!(store.playlists[0].modified_at, phone + 1);
         assert_eq!(ids(&store), ["netease:4", "netease:3", "netease:1"]);
         let kept = store.playlists[0].tracks[1].sync_payload.as_ref().unwrap();
         assert_eq!(kept.sync_membership_tokens, [token("phone", 7)]);
