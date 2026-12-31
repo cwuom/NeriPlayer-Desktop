@@ -27,6 +27,9 @@ const mocks = vi.hoisted(() => ({
   settings: null as SettingsStub | null,
   player: null as PlayerStub | null,
   preloaded: null as UserDataSnapshot | null,
+  failing: false,
+  payloadFailing: false,
+  hold: null as ((command: string, args: Record<string, unknown>) => Promise<void>) | null,
   persisted: [] as Array<{ command: string; args: Record<string, unknown> }>,
   payloadWrites: [] as Array<Record<string, unknown> | null | undefined>,
 }))
@@ -40,12 +43,17 @@ vi.mock('@/utils/logger', () => ({
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => mocks.settings }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.player }))
 vi.mock('@/modules/lyrics/syncTrackPayload', () => ({
-  persistTrackSyncPayload: async (track: TrackInfo | null) => { mocks.payloadWrites.push(track?.syncPayload) },
+  persistTrackSyncPayload: async (track: TrackInfo | null) => {
+    mocks.payloadWrites.push(track?.syncPayload)
+    return mocks.payloadFailing ? null : 1
+  },
 }))
 vi.mock('@/modules/persistence/userData', () => ({
   LEGACY_LYRIC_OFFSETS_KEY: 'neri.lyric-user-offsets',
   preloadedUserData: () => mocks.preloaded,
   persistUserData: async (command: string, args: Record<string, unknown>) => {
+    if (mocks.failing) throw new Error('disk full')
+    if (mocks.hold) await mocks.hold(command, args)
     mocks.persisted.push({ command, args })
   },
 }))
@@ -101,6 +109,9 @@ describe('lyricOffset store', () => {
     mocks.player = player
     mocks.preloaded = null
     mocks.persisted = []
+    mocks.failing = false
+    mocks.payloadFailing = false
+    mocks.hold = null
     mocks.payloadWrites = []
     setActivePinia(createPinia())
   })
@@ -215,14 +226,32 @@ describe('lyricOffset store', () => {
     })
 
     it('writes the delta into the playing track payload for sync', () => {
-      const current = track('netease:1', { syncPayload: { sync_metadata_version: 0, user_lyric_offset_ms: 9 } })
+      const current = track('netease:1', { syncPayload: { id: '1', sync_metadata_version: 0, user_lyric_offset_ms: 9, addedAt: 5, customName: 'old' } })
       player.currentTrack = current
       const offsets = useLyricOffsetStore()
 
       offsets.setUserOffsetMs(current, 250)
 
-      expect(player.currentTrack?.syncPayload).toEqual({ userLyricOffsetMs: 250, syncMetadataVersion: 1 })
-      expect(mocks.payloadWrites).toEqual([{ userLyricOffsetMs: 250, syncMetadataVersion: 1 }])
+      expect(player.currentTrack?.syncPayload).toEqual({ id: '1', userLyricOffsetMs: 250, syncMetadataVersion: 1, addedAt: 5, customName: 'old' })
+      // 从播放历史放起的歌，别的几项可能比歌单里的旧
+      expect(mocks.payloadWrites).toEqual([{ id: '1', userLyricOffsetMs: 250 }])
+    })
+
+    it('keeps a synced offset reset although it was never adjusted here', () => {
+      mocks.preloaded = snapshot({})
+      const played = track('netease:1', { syncPayload: { userLyricOffsetMs: 500 } })
+      player.currentTrack = { ...played }
+      const offsets = useLyricOffsetStore()
+      offsets.setUserOffsetMs(player.currentTrack, 0)
+
+      // 播放历史里的那一份还带着旧偏移
+      expect(offsets.getUserOffsetMs(played)).toBe(0)
+      // 没有偏移的歌恢复默认，不用记
+      player.currentTrack = track('netease:2')
+      offsets.setUserOffsetMs(player.currentTrack, 0)
+      expect(mocks.persisted).toEqual([{ command: 'set_lyric_offset', args: { trackKey: 'netease:1', offsetMs: 0 } }])
+      offsets.replaceFromSync({ 'netease:1': 300 })
+      expect(offsets.getUserOffsetMs(played)).toBe(300)
     })
 
     it('does not touch the playing track when another track is edited', () => {
@@ -288,6 +317,42 @@ describe('lyricOffset store', () => {
     })
   })
 
+  describe('parts of one Bilibili video', () => {
+    const VIDEO = 'bilibili:170001'
+    /** 同步来的播放历史里，每一集的 id 都是整个视频的 */
+    const part = (cid: number, userLyricOffsetMs = 0) =>
+      track(VIDEO, { source: 'bilibili', album: `Bilibili|${cid}|BV1xx411c7mD`, syncPayload: { userLyricOffsetMs } })
+
+    it('keeps the offset of one part away from the others', () => {
+      const offsets = useLyricOffsetStore()
+      player.currentTrack = part(11)
+      offsets.setUserOffsetMs(player.currentTrack, 300)
+      expect(offsets.getUserOffsetMs(part(22, 500))).toBe(500)
+      offsets.setUserOffsetMs(player.currentTrack, 0)
+
+      expect(offsets.getUserOffsetMs(part(11, 300))).toBe(0)
+      expect(offsets.getUserOffsetMs(part(22, 500))).toBe(500)
+      // 从本地歌单放起来的 id 自己就带着 cid
+      expect(offsets.offsets).toEqual({ [`${VIDEO}:11`]: 0 })
+      expect(offsets.getUserOffsetMs(track(`${VIDEO}:11`, { album: 'Bilibili|11|BV1xx411c7mD' }))).toBe(0)
+    })
+
+    it('reads what an older version kept under the whole video until a part is adjusted', () => {
+      storage.setItem(OFFSETS_KEY, JSON.stringify({ [VIDEO]: 200 }))
+      storage.setItem(META_KEY, JSON.stringify({ [VIDEO]: { source: 'kugou' } }))
+      const offsets = useLyricOffsetStore()
+      expect(offsets.effectiveOffsetMs(part(11))).toBe(200)
+
+      offsets.replaceFromSync({ [VIDEO]: 200, [`${VIDEO}:22`]: 100 })
+      expect(offsets.getUserOffsetMs(part(11))).toBe(0)
+
+      offsets.replaceFromSync({ [VIDEO]: 200 })
+      offsets.setUserOffsetMs(part(11), -50)
+      expect(offsets.offsets).toEqual({ [`${VIDEO}:11`]: -50 })
+      expect(offsets.getUserOffsetMs(part(22))).toBe(0)
+    })
+  })
+
   describe('rebasing when a default changes', () => {
     it('keeps the absolute timing of adjusted tracks from the changed source only', async () => {
       storage.setItem(OFFSETS_KEY, JSON.stringify({ 'netease:1': 200, 'qq:2': 100 }))
@@ -344,7 +409,168 @@ describe('lyricOffset store', () => {
       await flushPromises()
 
       expect(offsets.offsets).toEqual({ 'netease:1': 300 })
-      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: { 'netease:1': 300 } } }])
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 300 } } } }])
+    })
+
+    it('converts from what the database holds after a write failed', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200, 'netease:2': 50 })
+      const offsets = useLyricOffsetStore()
+      await hydrate()
+
+      mocks.failing = true
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      offsets.setUserOffsetMs(track('netease:2'), 70)
+      await flushPromises()
+      expect(offsets.offsets).toEqual({ 'netease:1': 300, 'netease:2': 70 })
+
+      mocks.failing = false
+      settings.cloudMusicOffset = 800
+      await flushPromises()
+      expect(offsets.offsets).toEqual({ 'netease:1': 400, 'netease:2': 170 })
+      expect(mocks.persisted).toEqual([{
+        command: 'rebase_lyric_offsets',
+        args: { changes: { 'netease:1': { from: 200, to: 400 }, 'netease:2': { from: null, to: 170 } } },
+      }])
+
+      settings.cloudMusicOffset = 700
+      await flushPromises()
+      expect(mocks.persisted[1].args).toEqual({ changes: { 'netease:1': { from: 400, to: 500 }, 'netease:2': { from: 170, to: 270 } } })
+    })
+
+    it('follows on from a conversion that is still being written', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      useLyricOffsetStore()
+      await hydrate()
+      settings.cloudMusicOffset = 900
+      await Promise.resolve()
+      settings.cloudMusicOffset = 800
+      await flushPromises()
+      const written = mocks.persisted.map(item => (item.args.changes as Record<string, unknown>)['netease:1'])
+      expect(written.at(-1)).toMatchObject({ to: 400 })
+      expect(written).toEqual(written.length === 1 ? [{ from: 200, to: 400 }] : [{ from: 200, to: 300 }, { from: 300, to: 400 }])
+    })
+
+    /** 把写入卡住，逐个放行或者让它失败 */
+    function holdWrites() {
+      const held: Array<{ command: string; args: Record<string, unknown>; finish: (error?: Error) => Promise<void> }> = []
+      mocks.hold = (command, args) => new Promise<void>((resolve, reject) => {
+        held.push({ command, args, finish: async (error) => { if (error) reject(error); else resolve(); await flushPromises() } })
+      })
+      return held
+    }
+
+    it.each([false, true])('waits for a manual change before converting it (write fails: %s)', async (fails) => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      const offsets = useLyricOffsetStore()
+      await hydrate()
+      const held = holdWrites()
+      offsets.setUserOffsetMs(track('netease:1'), 60)
+      offsets.setUserOffsetMs(track('netease:1'), 70)
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      expect(held.map(write => write.command)).toEqual(['set_lyric_offset', 'set_lyric_offset'])
+      await held[0].finish()
+      expect(held).toHaveLength(2)
+      await held[1].finish(fails ? new Error('disk full') : undefined)
+      expect(held[2]).toMatchObject({ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: fails ? null : 70, to: 170 } } } })
+      await held[2].finish()
+      expect(held).toHaveLength(3)
+    })
+
+    it('does not mistake a manual change for the conversion being written', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      const offsets = useLyricOffsetStore()
+      await hydrate()
+      const held = holdWrites()
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      // 写到一半又调回原来的数，再改一次默认
+      offsets.setUserOffsetMs(track('netease:1'), 200)
+      settings.cloudMusicOffset = 800
+      await flushPromises()
+      await held[1].finish()
+      await held[0].finish()
+      expect(held[2].args).toEqual({ changes: { 'netease:1': { from: 200, to: 300 } } })
+      await held[2].finish()
+      expect(held).toHaveLength(3)
+    })
+
+    it('tries again when more songs were converted during a failed write', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200, 'qq:1': 40 })
+      useLyricOffsetStore()
+      await hydrate()
+      const held = holdWrites()
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      settings.qqMusicOffset = 400
+      await flushPromises()
+      expect(held).toHaveLength(1)
+      await held[0].finish(new Error('disk full'))
+      expect(held[1].args).toEqual({ changes: { 'netease:1': { from: 200, to: 300 }, 'qq:1': { from: 40, to: 140 } } })
+      await held[1].finish(new Error('disk full'))
+      expect(held).toHaveLength(2)
+    })
+
+    describe('when a write failed', () => {
+      beforeEach(() => { vi.useFakeTimers() })
+      afterEach(() => { vi.useRealTimers() })
+      const forced = (to: number) => [{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: null, to } } } }]
+
+      it('tries again on its own, less and less often', async () => {
+        mocks.preloaded = snapshot({ 'netease:1': 200 })
+        const offsets = useLyricOffsetStore()
+        await hydrate()
+        mocks.failing = true
+        offsets.setUserOffsetMs(track('netease:1'), 70)
+        await vi.advanceTimersByTimeAsync(3_000)
+        mocks.failing = false
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(mocks.persisted).toEqual([])
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(mocks.persisted).toEqual(forced(70))
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(mocks.persisted).toHaveLength(1)
+      })
+
+      it('writes the playlists again when only they were not saved', async () => {
+        mocks.preloaded = snapshot({ 'netease:1': 200 })
+        const playing = track('netease:1', { syncPayload: { userLyricOffsetMs: 200 } })
+        player.currentTrack = playing
+        const offsets = useLyricOffsetStore()
+        await hydrate()
+        mocks.payloadFailing = true
+        offsets.setUserOffsetMs(playing, 70)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(mocks.persisted.slice(1)).toEqual(forced(70))
+      })
+
+      it('keeps what is not saved yet when a sync returns other songs', async () => {
+        mocks.preloaded = snapshot({ 'netease:1': 200, 'netease:2': 50 })
+        const offsets = useLyricOffsetStore()
+        await hydrate()
+        mocks.failing = true
+        offsets.setUserOffsetMs(track('netease:1'), 70)
+        await vi.advanceTimersByTimeAsync(0)
+        mocks.failing = false
+        offsets.replaceFromSync({ 'netease:1': 200, 'netease:2': 90 })
+        expect(offsets.offsets).toEqual({ 'netease:1': 70, 'netease:2': 90 })
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(mocks.persisted).toEqual(forced(70))
+      })
+    })
+
+    it('writes a delta that became zero later when the first write failed', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      useLyricOffsetStore()
+      await hydrate()
+      mocks.failing = true
+      settings.cloudMusicOffset = 1200
+      await flushPromises()
+      mocks.failing = false
+      settings.cloudMusicOffset = 1300
+      await flushPromises()
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 0 } } } }])
     })
 
     it('keeps a reset from another device when a default changes', async () => {
@@ -355,23 +581,26 @@ describe('lyricOffset store', () => {
       settings.cloudMusicOffset = 900
       await flushPromises()
 
-      const next = { 'netease:1': 300, 'netease:2': 0 }
-      expect(offsets.offsets).toEqual(next)
-      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: next } }])
+      expect(offsets.offsets).toEqual({ 'netease:1': 300, 'netease:2': 0 })
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 300 } } } }])
     })
 
-    it('remembers the payload value when a rebase brings a delta to zero', async () => {
+    it('keeps a delta that became zero on record, so old copies cannot bring it back', async () => {
+      mocks.preloaded = snapshot({ 'netease:5': 500, 'qq:1': 40 })
       const synced = track('netease:5', { syncPayload: { userLyricOffsetMs: 500 } })
       const offsets = useLyricOffsetStore()
-      offsets.setUserOffsetMs(synced, 500)
       await hydrate()
 
       settings.cloudMusicOffset = 1500
       await flushPromises()
 
-      expect(offsets.offsets).toEqual({})
+      expect(offsets.offsets).toEqual({ 'netease:5': 0, 'qq:1': 40 })
+      // 只送这次换算的，别的歌可能刚被同步改过
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:5': { from: 500, to: 0 } } } }])
       expect(offsets.getUserOffsetMs(synced)).toBe(0)
       expect(offsets.effectiveOffsetMs(synced)).toBe(1500)
+      offsets.replaceFromSync({ 'netease:5': 300 })
+      expect(offsets.getUserOffsetMs(synced)).toBe(300)
     })
   })
 

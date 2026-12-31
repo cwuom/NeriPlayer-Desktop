@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
 import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
+import { createTrackEditing } from '@/stores/player/trackEditing'
+import type { TrackInfo } from '@/types/track'
 import type { NowPlayingSheetContext } from '../types'
 import { useLyricsEditing } from '../useLyricsEditing'
 import { useTrackInfoEditing } from '../useTrackInfoEditing'
@@ -163,7 +165,7 @@ describe('song info editor', () => {
       await reopened.saveEditInfo()
     }
     expect(persistTrackSyncPayload).toHaveBeenCalledOnce()
-    expect(persistTrackSyncPayload).toHaveBeenCalledWith(expect.objectContaining({ syncPayload: { customName: null } }))
+    expect(persistTrackSyncPayload).toHaveBeenCalledWith(expect.objectContaining({ syncPayload: { customName: null, originalName: null } }))
     expect(mocks.toasts.slice(1)).toEqual(['success:player.info_applied', 'success:player.info_applied'])
   })
 
@@ -188,6 +190,65 @@ describe('song info editor', () => {
     await editor.saveEditInfo()
     expect(persistTrackSyncPayload).toHaveBeenCalledTimes(3)
     expect(sent()).toEqual(['customName'])
+  })
+
+  describe('with a song played again from a playlist that missed the edit', () => {
+    const stored = (): TrackInfo => ({
+      id: 'netease:1', playlistKey: 'k', title: 'mine', artist: 'someone', album: '', durationMs: 1, coverUrl: '', audioUrl: '',
+      syncPayload: { customName: 'mine', originalName: 'own' },
+    })
+    const sent = () => vi.mocked(persistTrackSyncPayload).mock.lastCall![0]!
+
+    /** 用真的编辑逻辑，`fail` 里的改动没存进歌单，之后从歌单重新点播 */
+    async function replayedAfter(fail: (editor: ReturnType<typeof useTrackInfoEditing>) => Promise<void>) {
+      const currentTrack = ref<TrackInfo | null>(stored())
+      mocks.player = reactive({ currentTrack, ...createTrackEditing(currentTrack, ref([]), ref(-1)) }) as unknown as typeof mocks.player
+      const editor = useTrackInfoEditing(context())
+      editor.openEditInfo()
+      vi.mocked(persistTrackSyncPayload).mockResolvedValueOnce(null)
+      await fail(editor)
+      currentTrack.value = stored()
+      editor.openEditInfo()
+      return editor
+    }
+
+    it('saves the values that were lost, not the old ones', async () => {
+      const editor = await replayedAfter((form) => { form.editTitle.value = 'newer'; return form.saveEditInfo() })
+      expect(editor.editTitle.value).toBe('newer')
+      editor.editArtist.value = 'me'
+      await editor.saveEditInfo()
+      expect(sent()).toMatchObject({ title: 'newer', artist: 'me', syncPayload: { customName: 'newer', customArtist: 'me' } })
+      expect(mocks.player.currentTrack).toMatchObject({ title: 'newer', artist: 'me' })
+      // 写成以后就不再记着
+      mocks.player.currentTrack = stored()
+      editor.openEditInfo()
+      expect(editor.editTitle.value).toBe('mine')
+    })
+
+    it('restores what was to be restored', async () => {
+      const editor = await replayedAfter(form => form.restoreInfo())
+      expect(editor.editTitle.value).toBe('own')
+      await editor.saveEditInfo()
+      expect(sent()).toMatchObject({ title: 'own', syncPayload: { customName: null, originalName: null } })
+      expect(mocks.player.currentTrack!.title).toBe('own')
+    })
+
+    it('keeps the title when a failed restore is saved again without playing the song anew', async () => {
+      const editor = await replayedAfter(async () => {})
+      vi.mocked(persistTrackSyncPayload).mockReset().mockResolvedValueOnce(null)
+      await editor.restoreInfo()
+      editor.openEditInfo()
+      await editor.saveEditInfo()
+      expect(sent()).toMatchObject({ title: 'own', syncPayload: { customName: null } })
+      expect(mocks.player.currentTrack!.title).toBe('own')
+    })
+
+    it('prefers what is typed now', async () => {
+      const editor = await replayedAfter((form) => { form.editTitle.value = 'newer'; return form.saveEditInfo() })
+      editor.editTitle.value = 'mine'
+      await editor.saveEditInfo()
+      expect(sent()).toMatchObject({ title: 'mine', syncPayload: { customName: 'mine' } })
+    })
   })
 
   it('does not apply a search result found for the previous song', async () => {

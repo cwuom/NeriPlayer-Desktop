@@ -227,24 +227,26 @@ fn apply_cloud_sync_locally(
     Ok(lyric_offsets)
 }
 
-/// 合并后各歌单副本里出现过的非 0 逐曲歌词偏移，按桌面曲目 id 汇总；别的设备恢复了默认的歌只有一个 0
+/// 合并后各歌单副本里出现过的非 0 逐曲歌词偏移，按本机记录的键汇总；别的设备恢复了默认的歌只有一个 0
 ///
 /// 只看本地歌单：Android 改偏移时会写回所有包含该曲的本地歌单，收藏的在线歌单只是快照
 fn synced_lyric_offsets(local: &SyncData, merged: &SyncData) -> HashMap<String, Vec<i64>> {
     let mut offsets: HashMap<String, Vec<i64>> = HashMap::new();
     for (_, song) in live_playlist_songs(merged).filter(|(_, song)| song.user_lyric_offset_ms != 0)
     {
-        let values = offsets.entry(sync_song_to_track(song).id).or_default();
+        let values = offsets.entry(offset_key(song)).or_default();
         if !values.contains(&song.user_lyric_offset_ms) {
             values.push(song.user_lyric_offset_ms);
         }
     }
     for song in songs_reset_to_default(local, merged) {
-        offsets
-            .entry(sync_song_to_track(song).id)
-            .or_insert_with(|| vec![0]);
+        offsets.entry(offset_key(song)).or_insert_with(|| vec![0]);
     }
     offsets
+}
+
+fn offset_key(song: &SyncSong) -> String {
+    crate::library::lyric_offsets::track_key(&sync_song_to_track(song))
 }
 
 /// 同一个歌单里的这首歌原来有偏移、合并后成了 0，才是别的设备恢复了默认。
@@ -685,16 +687,23 @@ fn fill_missing_identity(track: &TrackInfo, song: &mut SyncSong) {
     }
 }
 
-/// 外层曲目显示的可能是用户改过的名字和封面，记着原来的就用原来的
+/// 外层曲目显示的可能是用户改过的名字和封面，记着原来的就用原来的。
+/// 改过歌手或封面又没记着原来的，说明原来就是空的，补上的话还原不回去
 fn fill_missing_display_info(track: &TrackInfo, song: &mut SyncSong) {
     let fill = |value: &mut String, original: &Option<String>, shown: &str| {
         if value.trim().is_empty() {
             *value = original.clone().unwrap_or_else(|| shown.to_string());
         }
     };
+    let unless_custom = |custom: &Option<String>, shown| match trimmed_text(custom.as_deref()) {
+        Some(_) => "",
+        None => shown,
+    };
+    let artist = unless_custom(&song.custom_artist, track.artist.as_str());
     let cover = track.cover_url.as_deref().unwrap_or_default();
+    let cover = unless_custom(&song.custom_cover_url, cover);
     fill(&mut song.name, &song.original_name, &track.title);
-    fill(&mut song.artist, &song.original_artist, &track.artist);
+    fill(&mut song.artist, &song.original_artist, artist);
     fill(&mut song.cover_url, &song.original_cover_url, cover);
     if song.duration_ms <= 0 {
         song.duration_ms = track.duration_ms.try_into().unwrap_or(i64::MAX);
@@ -704,24 +713,21 @@ fn fill_missing_display_info(track: &TrackInfo, song: &mut SyncSong) {
 /// 歌单里的一首歌编辑后的载荷。`edited` 是界面送来的原文
 ///
 /// 编辑不会换歌：身份、令牌和加入时间都以已存的为准。同一首歌在别的歌单里另有一份令牌，
-/// 混用的话移出后同步又会回来；B 站整集也不能变成正在播放的那个分 P。从这里读出去的载荷总有 `addedAt`，按完整内容替换；
-/// 界面自己拼的没有，只取其中编辑的几项，其余沿用已存的
+/// 混用的话移出后同步又会回来；B 站整集也不能变成正在播放的那个分 P。
+/// 正在播放的那一份可能比歌单里的旧，只取其中编辑的几项，其余沿用已存的
 pub fn edited_sync_payload(
     stored: &TrackInfo,
     edited: &serde_json::Map<String, serde_json::Value>,
 ) -> AppResult<SyncSong> {
     let membership = track_to_sync_song(stored);
-    let mut payload: SyncSong = if edited.contains_key("addedAt") {
-        serde_json::from_value(edited.clone().into())?
-    } else {
-        let before = serde_json::to_value(&membership)?;
-        let mut merged = before.clone();
-        for (key, value) in edited.iter().filter(|(key, _)| is_user_edit(key)) {
-            merged[key] = value.clone();
-        }
-        super::edited_info::keep_own_originals(stored, &before, edited, &mut merged);
-        serde_json::from_value(merged)?
-    };
+    let before = serde_json::to_value(&membership)?;
+    let mut merged = before.clone();
+    for (key, value) in edited.iter().filter(|(key, _)| is_user_edit(key)) {
+        merged[key] = value.clone();
+    }
+    super::edited_info::keep_own_originals(stored, &before, edited, &mut merged);
+    super::edited_info::keep_own_original_lyrics(&before, edited, &mut merged);
+    let mut payload: SyncSong = serde_json::from_value(merged)?;
     payload.id = membership.id;
     payload.album = membership.album;
     payload.media_uri = membership.media_uri;
@@ -1717,6 +1723,32 @@ mod tests {
     }
 
     #[test]
+    fn synced_lyric_offsets_tell_the_parts_of_one_video_apart() {
+        let part = |cid: &str, offset| SyncSong {
+            channel_id: Some("bilibili".into()),
+            audio_id: Some("170001".into()),
+            sub_audio_id: Some(cid.into()),
+            user_lyric_offset_ms: offset,
+            ..Default::default()
+        };
+        let data = SyncData {
+            playlists: vec![SyncPlaylist {
+                id: "1".into(),
+                name: "Videos".into(),
+                songs: vec![part("11", 300), part("22", -200)],
+                created_at: 1,
+                modified_at: 1,
+                is_deleted: false,
+                song_order_version: 0,
+            }],
+            ..Default::default()
+        };
+        let expected = [("bilibili:170001:11", 300), ("bilibili:170001:22", -200)]
+            .map(|(key, offset)| (key.to_string(), vec![offset]));
+        assert_eq!(synced_lyric_offsets(&data, &data), HashMap::from(expected));
+    }
+
+    #[test]
     fn only_an_offset_that_this_sync_cleared_counts_as_reset() {
         let song = |id: &str, offset| SyncSong {
             id: id.into(),
@@ -2318,14 +2350,15 @@ mod tests {
         let cleared = edit(serde_json::json!({ "matchedLyric": "" }));
         assert_eq!(cleared.matched_lyric.as_deref(), Some(""));
 
-        // 从别的歌单播放的同一首歌带着那边的令牌；载荷完整时没有的项就是已经去掉的
-        let complete = edit(serde_json::json!({
-            "id": 1, "name": "Song", "addedAt": 3, "syncMembershipTokens": [token(2)],
+        // 从别的歌单播放的同一首歌带着那边的令牌
+        let other = edit(serde_json::json!({
+            "id": 1, "name": "Other", "addedAt": 3, "syncMembershipTokens": [token(2)],
             "legacyAddedAt": 9, "channelId": "bilibili", "audioId": "170001", "subAudioId": "2",
         }));
-        assert_eq!(complete.custom_name, None);
-        assert_eq!(complete.identity(), partial.identity());
-        assert_eq!(complete.sub_audio_id, None);
+        assert_eq!(other.name, "Song");
+        assert_eq!(other.custom_name.as_deref(), Some("Mine"));
+        assert_eq!(other.identity(), partial.identity());
+        assert_eq!(other.sub_audio_id, None);
 
         // YouTube 和一起听的载荷由界面拼出，有编号也不完整
         let online = edit(serde_json::json!({
@@ -2334,7 +2367,7 @@ mod tests {
         assert_eq!((online.id.as_str(), online.name.as_str()), ("1", "Song"));
         assert_eq!(online.custom_artist.as_deref(), Some("Me"));
         assert_eq!(online.matched_lyric.as_deref(), Some("[00:01]词"));
-        for song in [partial, cleared, complete, online] {
+        for song in [partial, cleared, other, online] {
             assert_eq!(song.sync_membership_tokens, [token(1)]);
             assert_eq!(song.legacy_added_at, Some(5));
             assert_eq!(song.sync_metadata_version, CURRENT_SYNC_METADATA_VERSION);

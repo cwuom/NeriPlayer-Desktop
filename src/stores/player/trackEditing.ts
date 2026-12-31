@@ -3,7 +3,7 @@ import { keepAsWritten, labelsOf, originalOf, relabeled } from '@/modules/mods/a
 import { isSameSong } from '@/modules/mods/app/sameSong'
 import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
 import {
-  customLabels, keepingCustomInfo, withoutCustomInfo, withUpdatedCustomInfoPayload, type CustomInfo,
+  clearedLabels, customLabels, keepingCustomInfo, withoutCustomInfo, withUpdatedCustomInfoPayload, type CustomInfo,
 } from '@/modules/lyrics/customInfo'
 import type { TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
@@ -53,7 +53,9 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
   function saveCustomTrackInfo(info: CustomInfo) {
     const { matchedSongId: _, ...labels } = info
     changeCurrentTrack((track, original) => ({
-      ...labels, syncPayload: withUpdatedCustomInfoPayload(track.syncPayload, info, labelsOf(original)),
+      ...labels,
+      ...clearedLabels(track.syncPayload, info, labelsOf(original)),
+      syncPayload: withUpdatedCustomInfoPayload(track.syncPayload, info, labelsOf(original)),
     }))
   }
 
@@ -67,9 +69,8 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
     }))
   }
 
-  /** 返回还原了哪几项 */
-  function restoreOriginalTrackInfo() {
-    const labels = customLabels(currentTrack.value)
+  /** 还原 `labels`，不给就是所有改过的。返回还原了哪几项 */
+  function restoreOriginalTrackInfo(labels = customLabels(currentTrack.value)) {
     if (labels.length) changeCurrentTrack((_, original) => withoutCustomInfo(original, labels))
     return labels
   }

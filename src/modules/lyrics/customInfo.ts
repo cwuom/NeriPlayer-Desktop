@@ -1,5 +1,6 @@
 // 用户改过的歌名、歌手和封面。改之前的样子记在同步载荷的 original* 里，跟着歌单和队列走，重启后也还在
 import { originalOf } from '@/modules/mods/app/labels'
+import type { LyricPart } from '@/modules/lyrics/syncTrackPayload'
 import type { TrackInfo } from '@/types/track'
 
 type Payload = Record<string, unknown>
@@ -12,6 +13,8 @@ const FIELDS = [
   { label: 'artist', custom: ['customArtist', 'custom_artist'], original: ['originalArtist', 'original_artist'], own: ['artist'] },
   { label: 'coverUrl', custom: ['customCoverUrl', 'custom_cover_url'], original: ['originalCoverUrl', 'original_cover_url'], own: ['coverUrl', 'cover_url'] },
 ] as const
+
+export const INFO_LABELS: readonly Label[] = FIELDS.map(({ label }) => label)
 
 function text(payload: Payload | null | undefined, keys: readonly string[]): string | undefined {
   return keys.map(key => payload?.[key]).find((value): value is string => typeof value === 'string' && !!value.trim())
@@ -31,6 +34,16 @@ function remembered(payload: Payload, { custom, original }: typeof FIELDS[number
   return { [original[0]]: shown }
 }
 
+/** 把一项的新值写进载荷，`shown` 是改之前显示的；空白的值就是清空 */
+function writeLabel(payload: Payload, field: typeof FIELDS[number], value: string, shown: string | undefined): void {
+  const cleared = !value.trim()
+  if (!cleared) Object.assign(payload, remembered(payload, field, shown))
+  // 清空的不留自定义值，否则同步以后又会显示出来
+  delete payload[field.custom[1]]
+  if (cleared) delete payload[field.custom[0]]
+  else payload[field.custom[0]] = value
+}
+
 /**
  * 把匹配/编辑得到的 歌曲名/歌手/封面 写入 syncPayload 的 custom* 字段
  * 首次覆盖时保留 original*, 对齐 Android SongItem customName/customArtist/customCoverUrl
@@ -43,13 +56,7 @@ export function withUpdatedCustomInfoPayload(
   const base: Payload = { ...payload }
   for (const field of FIELDS) {
     const value = updates[field.label]
-    if (value === undefined) continue
-    const cleared = !value.trim()
-    // 清空的歌名和歌手不存自定义值，但要记下原来的才能还原。清空的封面不记：显示封面时会拿它来补
-    if (!cleared || field.label !== 'coverUrl') Object.assign(base, remembered(base, field, original[field.label]))
-    if (cleared) continue
-    base[field.custom[0]] = value
-    delete base[field.custom[1]]
+    if (value !== undefined) writeLabel(base, field, value, original[field.label])
   }
   if (updates.matchedSongId?.trim()) {
     base.matchedSongId = updates.matchedSongId
@@ -60,10 +67,25 @@ export function withUpdatedCustomInfoPayload(
   return base
 }
 
+/**
+ * 清空的歌名和歌手显示歌曲自己的，与 Android、同步以后重建的一样。`shown` 是清空之前显示的。
+ * 必须与 Rust `edited_info::shown_after_edit` 一致
+ */
+export function clearedLabels(
+  payload: Payload | null | undefined, info: CustomInfo, shown: Partial<Record<Label, string>>,
+): Partial<Record<Label, string>> {
+  const cleared = FIELDS.filter(({ label }) => label !== 'coverUrl' && info[label]?.trim() === '')
+  return Object.fromEntries(cleared.map(({ label, custom, original, own }) => {
+    // 没有自定义值时显示的就是自己的
+    const unknown = text(payload, custom) === undefined || label === 'title' ? shown[label] : undefined
+    return [label, text(payload, own) ?? text(payload, original) ?? unknown ?? '']
+  }))
+}
+
 /** 用户改过哪几项 */
 export function customLabels(shown: TrackInfo | null | undefined): Label[] {
   if (!shown) return []
-  // 清空的歌名，模组可能又补了一个来显示
+  // 旧版清空的歌名留着空的，模组可能又补了一个来显示
   const track = originalOf(shown)
   return FIELDS.filter(({ label, custom, original }) =>
     text(track.syncPayload, custom) !== undefined || (!track[label]?.trim() && text(track.syncPayload, original) !== undefined))
@@ -80,20 +102,51 @@ function pick(payload: Payload | null | undefined, wanted: (key: string) => bool
 }
 
 /**
- * 载荷里只留这次改的 `fields`。从播放历史放起的歌，歌词、偏移和没改的几项都可能比歌单里的旧，
- * 不能一起写回去。没有自定义值的也带上 null，后端才知道这一项改过
+ * 载荷里只留身份和这次改的 `keys`。从播放历史放起的歌，没改的几项都可能比歌单里的旧，
+ * 不能一起写回去
  */
-export function customInfoOnly(track: TrackInfo, fields: readonly (keyof CustomInfo)[]): TrackInfo {
+export function editedOnly(track: TrackInfo, keys: readonly string[]): TrackInfo & { syncPayload: Payload } {
+  return { ...track, syncPayload: pick(track.syncPayload, key => IDENTITY_KEYS.has(key) || keys.includes(key)) }
+}
+
+const LYRIC_KEYS = ['lyricSyncEdited', 'lyricSyncRevision']
+const LYRIC_PART_KEYS: Record<LyricPart, readonly string[]> = {
+  original: ['matchedLyric', 'originalLyric', 'matchedLyricSource'],
+  translated: ['matchedTranslatedLyric', 'originalTranslatedLyric'],
+  romanized: ['matchedRomanizedLyric', 'originalRomanizedLyric'],
+}
+const LYRIC_PARTS = Object.keys(LYRIC_PART_KEYS) as LyricPart[]
+
+/** 只留这次改的歌词，`keeps` 是没改的部分；一起归零的还有偏移 */
+export function lyricsOnly(track: TrackInfo, keeps: readonly LyricPart[], offset: boolean): TrackInfo {
+  const edited = LYRIC_PARTS.filter(part => !keeps.includes(part))
+  return editedOnly(track, [
+    ...LYRIC_KEYS, ...edited.flatMap(part => LYRIC_PART_KEYS[part]), ...(offset ? ['userLyricOffsetMs'] : []),
+  ])
+}
+
+/** 载荷里记着的原来的值，没记着是 undefined；null 是还原时有意清空的 */
+function recordedOriginal(payload: Payload | null | undefined, original: readonly string[]): unknown {
+  return text(payload, original) ?? payload?.[original[0]]
+}
+
+/**
+ * 载荷里只留这次改的歌曲信息。没有自定义值的也带上 null，后端才知道这一项改过。
+ * `restored` 是其中还原的几项，正在播放的那一份没改过时也要让歌单里的还原
+ */
+export function customInfoOnly(
+  track: TrackInfo, fields: readonly (keyof CustomInfo)[], restored: readonly Label[] = [],
+): TrackInfo {
   const payload = track.syncPayload
-  const syncPayload = pick(payload, key => IDENTITY_KEYS.has(key))
-  for (const { custom, original } of FIELDS.filter(({ label }) => fields.includes(label))) {
-    syncPayload[custom[0]] = text(payload, custom) ?? null
-    // 没记着原来的就不带，歌单里记着的要留着；null 是还原时有意清空的
-    const before = text(payload, original) ?? payload?.[original[0]]
-    if (before !== undefined) syncPayload[original[0]] = before
+  const edited = editedOnly(track, [])
+  for (const { label, custom, original } of FIELDS.filter(field => fields.includes(field.label))) {
+    edited.syncPayload[custom[0]] = text(payload, custom) ?? null
+    // 没记着原来的就不带，歌单里记着的要留着
+    const before = restored.includes(label) ? null : recordedOriginal(payload, original)
+    if (before !== undefined) edited.syncPayload[original[0]] = before
   }
-  if (fields.includes('matchedSongId')) syncPayload.matchedSongId = payload?.matchedSongId
-  return { ...track, syncPayload }
+  if (fields.includes('matchedSongId')) edited.syncPayload.matchedSongId = payload?.matchedSongId
+  return edited
 }
 
 /** 换上 `payload`，歌曲信息仍用 `own` 里记着的 */

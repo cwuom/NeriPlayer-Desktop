@@ -27,6 +27,7 @@ import { withUpdatedUserOffsetPayload } from '@/modules/lyrics/lyricOffset'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useKaraokeStore } from '@/stores/neural/karaoke'
 import { isEditableTarget, isMacPlatform } from '@/modules/shortcuts/platform'
+import { lyricsOnly } from '@/modules/lyrics/customInfo'
 import { persistTrackSyncPayload, recordLyricOverride, type UntouchedLyrics } from '@/modules/lyrics/syncTrackPayload'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
 import HyperBackground from './background/HyperBackground.vue'
@@ -199,7 +200,8 @@ async function commitLyricsToTrack(
   if (resetOffset) lyricOffsetStore.clearLocalUserOffset(track)
   const updatedTrack = player.currentTrack
   if (updatedTrack) {
-    await persistTrackSyncPayload(await recordLyricOverride(updatedTrack, untouched))
+    const saved = await recordLyricOverride(updatedTrack, untouched)
+    await persistTrackSyncPayload(lyricsOnly(saved, untouched.keeps, resetOffset))
   }
 }
 

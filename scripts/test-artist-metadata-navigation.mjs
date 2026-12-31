@@ -424,7 +424,7 @@ const compiledLyrics = ts.transpileModule(lyricFunctions, {
 }).outputText
 async function lyricActions(fields, {
   beforeTrackWrite = async () => {}, searchResult = null, qqLyrics = null, preferWordTimed = false,
-  whileFetching = () => {}, fetchedLyrics = { source: null, lines: [] }, allowToastErrors = false,
+  whileFetching = () => {}, fetchedLyrics = { source: null, lines: [] }, allowToastErrors = false, payload = {},
 } = {}) {
   const stored = []
   const qqRequests = []
@@ -434,7 +434,7 @@ async function lyricActions(fields, {
     currentTrack: {
       id: 'bilibili:123', source: 'bilibili', title: '原歌曲', artist: '原UP主', album: 'Bilibili',
       coverUrl: 'https://i0.hdslb.com/cover.jpg', durationMs: 60000, audioUrl: '',
-      syncPayload: { channelId: 'bilibili', audioId: '123', matchedLyric: '[00:01.00]旧歌词' },
+      syncPayload: { channelId: 'bilibili', audioId: '123', matchedLyric: '[00:01.00]旧歌词', ...payload },
     },
     patchCurrentTrackSyncPayload(payload) { this.currentTrack = { ...this.currentTrack, syncPayload: payload } },
     saveCustomTrackInfo({ matchedSongId, ...labels }) {
@@ -476,7 +476,9 @@ async function lyricActions(fields, {
     pinia, vue,
     '@/stores/settings': { useSettingsStore: () => settings },
     '@/modules/lyrics/lyricOffset': offset,
+    ...loadSourceModules(['@/modules/lyrics/lyricOffsetKey']),
     '@/modules/lyrics/lyricSource': lyricSource,
+    '@/modules/lyrics/customInfo': customInfo,
     '@/modules/lyrics/syncTrackPayload': sync,
     '@/stores/player': { usePlayerStore: () => player },
     '@/modules/persistence/userData': userData,
@@ -492,7 +494,7 @@ async function lyricActions(fields, {
     lines: [{ startMs: 1000, durationMs: 1000, text: '新歌词', words: [] }],
   }
   const dependencies = {
-    ...format, ...sync, ...match, ...offset, ...lyricSource, player, invoke, ipc: ipcFor(invoke), log, lyricOffsetStore: offsetStore,
+    ...format, ...sync, ...customInfo, ...match, ...offset, ...lyricSource, player, invoke, ipc: ipcFor(invoke), log, lyricOffsetStore: offsetStore,
     mapBackendLyricsShared: format.mapBackendLyrics,
     currentLyrics: { replace(lines) { displayedLyrics = lines } },
     cacheLyricsForTrack() {},
@@ -501,7 +503,7 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    persistInfo: async fields => await sync.persistTrackSyncPayload(customInfo.customInfoOnly(player.currentTrack, fields)) !== null,
+    persistInfo: async edits => await sync.persistTrackSyncPayload(customInfo.customInfoOnly(player.currentTrack, Object.keys(edits))) !== null,
     reportSaved: saved => assert.ok(saved),
     runPageWork: work => work(), editTargetChanged: () => false,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },
@@ -569,6 +571,19 @@ await test('selecting Kugou after adjusting NetEase lyrics resets to the configu
   }
 })
 
+await test('saving lyrics or an offset sends nothing else of an old copy to the playlists', async () => {
+  // 从最近播放放起来的旧副本，歌单里的歌名、音译和偏移后来都改过
+  const payload = { addedAt: 5, customName: '旧歌名', originalName: '原歌曲', matchedRomanizedLyric: '旧音译', userLyricOffsetMs: 300, name: '原歌曲' }
+  const { player, offsetStore, stored, confirmApplySearchResult } = await lyricActions({ title: false, artist: true, cover: false, lyrics: true }, { payload })
+  const sent = () => Object.keys(stored.findLast(entry => entry.command === 'update_playlist_track').track.sync_payload).sort()
+  await confirmApplySearchResult()
+  assert.deepEqual(sent(), ['audioId', 'channelId', 'lyricSyncEdited', 'lyricSyncRevision', 'matchedLyric', 'matchedLyricSource', 'matchedTranslatedLyric', 'originalLyric'])
+  assert.equal(stored.find(entry => entry.command === 'record_lyric_override').track.sync_payload.customName, '旧歌名')
+  offsetStore.setUserOffsetMs(player.currentTrack, 100)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(sent(), ['audioId', 'channelId', 'userLyricOffsetMs'])
+})
+
 await test('matching from the same provider keeps its manual offset', async () => {
   const { player, offsetStore, result, onLyricMatchPicked } = await lyricActions({})
   await onLyricMatchPicked(result)
@@ -609,7 +624,7 @@ await test('a pending offset write cannot overwrite the newly selected lyrics', 
   const oldWritePending = new Promise(resolve => { releaseOldWrite = resolve })
   const { player, offsetStore, stored, result, onLyricMatchPicked } = await lyricActions({}, {
     async beforeTrackWrite(track) {
-      if (track.sync_payload.matchedLyricSource !== 'CLOUD_MUSIC' || track.sync_payload.userLyricOffsetMs !== -1200) return
+      if (track.sync_payload.userLyricOffsetMs !== -1200) return
       markOldWriteStarted()
       await oldWritePending
     },
@@ -627,7 +642,7 @@ await test('a pending offset write cannot overwrite the newly selected lyrics', 
   assert.deepEqual(stored.filter(entry => entry.command === 'update_playlist_track').slice(1).map(entry => [
     entry.track.sync_payload.matchedLyricSource,
     entry.track.sync_payload.userLyricOffsetMs,
-  ]), [['CLOUD_MUSIC', -1200], ['KUGOU', 0]])
+  ]), [[undefined, -1200], ['KUGOU', 0]])
 })
 
 await test('a QQ result fetches its lyrics only when applied and keeps the QQ translation', async () => {

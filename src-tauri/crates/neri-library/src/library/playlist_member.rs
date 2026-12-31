@@ -4,10 +4,11 @@
 //! 期间别的读取全在排队。写完把 `members_hash` 清零：内容摘要不再可信，
 //! 下次整份保存会把这个歌单重写一遍，不会误判成没有变化。
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use super::lyric_offsets::{self, OffsetChange};
 use super::playlist::{
     clamp_u64, clear_song_deletions, insert_member, load_song_deletions, lock_io, mark_io_changed,
     parse_member, record_song_deletions, save_song_deletions_into,
@@ -79,6 +80,55 @@ pub fn update_members(
         mark_io_changed();
     }
     Ok(updated)
+}
+
+/// 改了来源的默认偏移：换算逐曲偏移的记录，歌单里和旧记录一样的也跟着换，
+/// 否则下次同步又会拿旧的盖回来（对齐 Android rebaseLyricOffsetsForSource）。返回歌单改了没有。
+/// 要在持有歌单锁时调用
+pub fn rebase_lyric_offsets(
+    transaction: &Transaction<'_>,
+    changes: &BTreeMap<String, OffsetChange>,
+) -> AppResult<bool> {
+    let before = lyric_offsets::load_from(transaction)?;
+    lyric_offsets::rebase(transaction, &before, changes)?;
+    let after = lyric_offsets::load_from(transaction)?;
+    // 只读调过的那几行：没调过的占绝大多数，又带着整份歌词。
+    // 手动调的那次没写进歌单的，歌单里可能还是没调过的样子，这时都要看
+    let mut members = if changes.values().any(|change| change.from.is_none()) {
+        readable_members(transaction, "1")?.0
+    } else {
+        readable_members(
+            transaction,
+            r#"instr(member_payload_json, '"userLyricOffsetMs":') > 0
+               AND instr(member_payload_json, '"userLyricOffsetMs":0') = 0"#,
+        )?
+        .0
+    };
+    let mut playlists = BTreeSet::new();
+    for member in &mut members {
+        let key = lyric_offsets::track_key(&member.track);
+        let [old, new] = [&before, &after].map(|offsets| lyric_offsets::recorded(offsets, &key));
+        let (Some(new), Some(song)) = (new, member.track.sync_payload.as_mut()) else {
+            continue;
+        };
+        // 手动调的那次没记上时，歌单里可能已经是调过的，和记录对不上也要换
+        let is_forced = changes
+            .get(&key)
+            .is_some_and(|change| change.from.is_none());
+        let is_followed = is_forced || old == Some(song.user_lyric_offset_ms);
+        if !is_followed || song.user_lyric_offset_ms == new {
+            continue;
+        }
+        song.user_lyric_offset_ms = new;
+        write_member(transaction, member)?;
+        playlists.insert(member.playlist_id);
+    }
+    for playlist_id in &playlists {
+        // 不是用户改的歌单，时间只比上次的改动晚一点：记成现在的话，
+        // 别的设备刚改、还没同步过来的歌名会被这边整组盖掉
+        refresh_playlist_row(transaction, *playlist_id, Some(0))?;
+    }
+    Ok(!playlists.is_empty())
 }
 
 fn add_member_in(
@@ -189,10 +239,15 @@ fn update_members_in(
         has_key(&member.track, &key)
             || (same_id && !are_different_video_parts(&member.track, track))
     });
-    // 不知道放的是哪一个分 P，歌单里又有好几个时，只认说得准的那一行
+    // 有的行不知道是哪一个分 P：有说得准的那一行就只认它，还有正在播放的那一行
+    let part = video_part(track);
     let parts: BTreeSet<_> = members.iter().map(|it| video_part(&it.track)).collect();
-    if video_part(track).is_none() && parts.len() > 1 {
-        members.retain(|member| has_key(&member.track, &key));
+    if parts.len() > 1 {
+        let playing = track.playlist_key.as_deref().unwrap_or(&key);
+        members.retain(|member| match part {
+            Some(_) => video_part(&member.track) == part || has_key(&member.track, playing),
+            None => has_key(&member.track, &key),
+        });
     }
     if members.is_empty() {
         return Ok(0);

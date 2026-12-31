@@ -599,9 +599,7 @@ pub async fn update_playlist_track(
     let track: TrackInfo = serde_json::from_value(track)?;
     let now = chrono::Utc::now().timestamp_millis().max(1) as u64;
     let updated = playlist_member::update_members(playlist_id, &track, now, |existing| {
-        let mut updated = updated_playlist_track(existing, &track, payload.as_ref())?;
-        lyric_offsets::forget_reset(std::slice::from_mut(&mut updated))?;
-        Ok(updated)
+        updated_playlist_track(existing, &track, payload.as_ref())
     })?;
     if updated > 0 {
         let _ = app.emit("playlists-changed", ());
@@ -610,7 +608,7 @@ pub async fn update_playlist_track(
 }
 
 /// 编辑不会换歌：id、专辑、加入时间和 playlist_key 保持不变，只覆盖展示字段与 sync_payload。
-/// 界面自己拼的载荷（没有 `addedAt`）没提到的名字和封面，照歌单里的留着：正在播放的那一份可能更旧
+/// 载荷没提到的名字和封面，照歌单里的留着：正在播放的那一份可能更旧
 fn updated_playlist_track(
     existing: &TrackInfo,
     track: &TrackInfo,
@@ -630,26 +628,9 @@ fn updated_playlist_track(
     let Some(payload) = payload else {
         return Ok(updated);
     };
-    let song = manager::edited_sync_payload(existing, payload)?;
-    if payload.contains_key("addedAt") {
-        // 界面没带上的自定义名字和封面仍在载荷里，显示的内容要和它一致
-        let kept = |field: &str, value: &Option<String>| {
-            value.clone().filter(|_| !payload.contains_key(field))
-        };
-        if let Some(name) = kept("customName", &song.custom_name) {
-            updated.title = name;
-        }
-        if let Some(artist) = kept("customArtist", &song.custom_artist) {
-            updated.artist = artist;
-        }
-        if let Some(cover) = kept("customCoverUrl", &song.custom_cover_url) {
-            updated.cover_url = Some(cover);
-        }
-    } else {
-        (updated.title, updated.artist, updated.cover_url) =
-            edited_info::shown_after_edit(existing, payload, track);
-    }
-    updated.sync_payload = Some(song);
+    (updated.title, updated.artist, updated.cover_url) =
+        edited_info::shown_after_edit(existing, payload, track);
+    updated.sync_payload = Some(manager::edited_sync_payload(existing, payload)?);
     Ok(updated)
 }
 
@@ -887,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn an_offset_edit_leaves_the_names_the_playlist_shows() {
+    fn an_edit_leaves_the_names_it_does_not_change() {
         let online = |title: &str| TrackInfo {
             title: title.into(),
             source: TrackSource::Netease,
@@ -915,10 +896,11 @@ mod tests {
         let updated = updated_playlist_track(&stored, &online("New"), Some(&rename)).unwrap();
         assert_eq!(updated.title, "New");
 
-        // 在编辑页清空名字：界面仍带着原来的自定义名字，显示的以界面为准
-        let blank = payload(serde_json::json!({ "customName": "Mine" }));
-        let updated = updated_playlist_track(&stored, &online(""), Some(&blank)).unwrap();
-        assert_eq!(updated.title, "");
+        // 在编辑页清空名字就是不要自定义的了，显示歌曲自己的
+        let blank = payload(serde_json::json!({ "customName": null }));
+        let updated = updated_playlist_track(&stored, &online("Old name"), Some(&blank)).unwrap();
+        assert_eq!(updated.title, "Song");
+        assert_eq!(updated.sync_payload.unwrap().custom_name, None);
 
         // 还原信息时写成 null，歌单里存着的自定义名字也要清掉
         let cleared = payload(serde_json::json!({ "customName": null, "originalName": null }));
@@ -938,10 +920,13 @@ mod tests {
             ("Song", "Me")
         );
 
-        // 完整载荷里没有自定义名字，就是已经改回原名
-        let restored = payload(serde_json::json!({ "id": 1, "name": "Song", "addedAt": 5 }));
-        let updated = updated_playlist_track(&stored, &played, Some(&restored)).unwrap();
-        assert_eq!(updated.title, "Song");
+        // 只存歌词：正在播放的那一份里旧的歌名和偏移不能写回来
+        let lyrics = payload(serde_json::json!({ "matchedLyric": "new", "originalLyric": "old" }));
+        let updated = updated_playlist_track(&stored, &online("Old name"), Some(&lyrics)).unwrap();
+        assert_eq!(updated.title, "Mine");
+        let song = updated.sync_payload.unwrap();
+        assert_eq!(song.matched_lyric.as_deref(), Some("new"));
+        assert_eq!(song.custom_name.as_deref(), Some("Mine"));
     }
 
     /// 收藏的是整集，播放时补上了当前分 P 的 cid，曲目 id 不变

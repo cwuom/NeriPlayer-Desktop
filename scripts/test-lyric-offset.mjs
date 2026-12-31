@@ -25,7 +25,6 @@ const {
   rebaseLyricUserOffsetMs,
   shouldRebaseLyricOffset,
   clampLyricOffsetMs,
-  lyricUserOffsetStorageKey,
   readSyncedUserOffsetMs,
   readSyncedLyricSource,
   withUpdatedUserOffsetPayload,
@@ -99,9 +98,6 @@ assert.equal(clampLyricOffsetMs(Number.NaN), 0)
 assert.equal(clampLyricOffsetMs(Number.POSITIVE_INFINITY), 0)
 
 // 存储键: 优先 id, 兜底 playlistKey, 均无则空串
-assert.equal(lyricUserOffsetStorageKey({ id: 'netease:1' }), 'netease:1')
-assert.equal(lyricUserOffsetStorageKey({ id: '', playlistKey: 'k' }), 'k')
-assert.equal(lyricUserOffsetStorageKey(null), '')
 
 // sync-in: 读取 Android 写下的逐曲偏移与歌词来源, 缺失/非法均回退
 assert.equal(readSyncedUserOffsetMs({ syncPayload: { userLyricOffsetMs: 300 } }), 300)

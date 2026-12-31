@@ -36,8 +36,11 @@ globalThis.localStorage = {
   removeItem: key => storage.delete(key),
 }
 
+const biliVideoSkip = await loadModule('../src/modules/playback/biliVideoSkip.ts', {})
 const offsetModule = await loadModule('../src/modules/lyrics/lyricOffset.ts', {})
+const offsetKeys = await loadModule('../src/modules/lyrics/lyricOffsetKey.ts', { '@/modules/playback/biliVideoSkip': biliVideoSkip })
 const sourceModule = await loadModule('../src/modules/lyrics/lyricSource.ts', { vue })
+const customInfo = await loadModule('../src/modules/lyrics/customInfo.ts', { '@/modules/mods/app/labels': { originalOf: song => song } })
 
 async function runtime({ hydrated = true, savedOffsets = null, savedMeta = null } = {}) {
   storage.clear()
@@ -56,7 +59,9 @@ async function runtime({ hydrated = true, savedOffsets = null, savedMeta = null 
     pinia, vue,
     '@/stores/settings': { useSettingsStore: () => settings },
     '@/modules/lyrics/lyricOffset': offsetModule,
+    '@/modules/lyrics/lyricOffsetKey': offsetKeys,
     '@/modules/lyrics/lyricSource': sourceModule,
+    '@/modules/lyrics/customInfo': customInfo,
     '@/modules/lyrics/syncTrackPayload': { persistTrackSyncPayload: async () => {} },
     '@/stores/player': { usePlayerStore: () => player },
     '@/modules/persistence/userData': {
@@ -218,10 +223,10 @@ await regression('a rebase to zero ignores the stale delta left in the sync payl
   player.currentTrack = track('netease:other')
   settings.cloudMusicOffset = 1200
   await vue.nextTick()
-  assert.equal(store.getUserOffsetMs(withPayload), 0, 'rebase 只改本地表，载荷里的旧 200 不能复活')
+  assert.equal(store.getUserOffsetMs(withPayload), 0, 'rebase 不改队列里的载荷，里面的旧 200 不能复活')
   assert.equal(store.effectiveOffsetMs(withPayload), 1200)
-  const resynced = { ...withPayload, syncPayload: { ...withPayload.syncPayload, userLyricOffsetMs: 300 } }
-  assert.equal(store.getUserOffsetMs(resynced), 300, '同步换来别的值时照常采信')
+  store.replaceFromSync({ 'netease:8': 300 })
+  assert.equal(store.getUserOffsetMs(withPayload), 300, '同步换来别的值时照常采信')
 })
 
 await regression('resetting a song that is not playing ignores its synced delta', async () => {

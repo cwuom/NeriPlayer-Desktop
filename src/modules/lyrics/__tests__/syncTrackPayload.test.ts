@@ -5,7 +5,7 @@ import {
   recordLyricOverride,
   toBackendTrack,
 } from '@/modules/lyrics/syncTrackPayload'
-import { customInfoOnly, withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
+import { customInfoOnly, lyricsOnly, withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
@@ -91,6 +91,26 @@ describe('toBackendTrack', () => {
   })
 })
 
+describe('lyricsOnly', () => {
+  const syncPayload = {
+    id: '1', customName: '改过的名字', userLyricOffsetMs: 40, lyricSyncEdited: true, lyricSyncRevision: 5,
+    matchedLyric: 'a', originalLyric: 'A', matchedLyricSource: 'LOCAL_EDIT',
+    matchedTranslatedLyric: 'b', originalTranslatedLyric: null, matchedRomanizedLyric: null,
+  }
+
+  it('leaves out the lyrics that were not edited, which may be older than the playlist copy', () => {
+    const { syncPayload: sent } = lyricsOnly(track({ syncPayload }), ['original', 'romanized'], false)
+    expect(sent).toEqual({
+      id: '1', lyricSyncEdited: true, lyricSyncRevision: 5, matchedTranslatedLyric: 'b', originalTranslatedLyric: null,
+    })
+  })
+
+  it('sends cleared lyrics and the offset that was reset with them', () => {
+    const { customName: _, ...lyrics } = syncPayload
+    expect(lyricsOnly(track({ syncPayload }), [], true).syncPayload).toEqual(lyrics)
+  })
+})
+
 describe('withUpdatedCustomInfoPayload', () => {
   it('records custom values and remembers the originals on the first override', () => {
     const payload = withUpdatedCustomInfoPayload(
@@ -159,18 +179,14 @@ describe('withUpdatedCustomInfoPayload', () => {
     expect(payload).not.toHaveProperty('matched_song_id')
   })
 
-  it('leaves existing custom values alone on blank updates, but remembers what was cleared', () => {
+  it('drops the custom values that were cleared and leaves the own ones of the song', () => {
     const payload = withUpdatedCustomInfoPayload(
-      { customName: 'Keep', syncMetadataVersion: 1 },
+      { name: 'Own', customName: 'Mine', syncMetadataVersion: 1 },
       { title: '   ', artist: '', coverUrl: '\t', matchedSongId: ' ' },
       original,
     )
 
-    expect(payload).toEqual({
-      customName: 'Keep',
-      originalArtist: 'Original Artist',
-      syncMetadataVersion: 1,
-    })
+    expect(payload).toEqual({ name: 'Own', syncMetadataVersion: 1 })
   })
 
   it('does not record an original value that is blank', () => {
