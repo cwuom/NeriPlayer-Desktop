@@ -295,7 +295,7 @@ pnpm tauri dev
 - **写模组**：[模组开发文档](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/README.md)，和手机版通用
 - **自建一起听服务端**：[部署说明](./docs/user-guide.md#一起听服务端部署)
 
-接下来想做的有更完整的 QQ 音乐支持、下载断点续传，以及在更多系统和桌面环境上验证。欢迎提 Issue 和 PR，也请遵守[社区行为准则](./CODE_OF_CONDUCT.md)。
+接下来想做的有更完整的 QQ 音乐支持，以及在更多系统和桌面环境上验证。欢迎提 Issue 和 PR，也请遵守[社区行为准则](./CODE_OF_CONDUCT.md)。
 
 ## 鸣谢与许可
 

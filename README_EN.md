@@ -117,7 +117,7 @@ You do not need to come back here for updates: check for them in Settings → Ab
 | :--- | :--- |
 | Play the music already on your computer | Open Library → Local → Local Files and add your music folders. No sign-in needed |
 | Play NetEase Cloud Music or Bilibili | Sign in under Settings → Accounts. Your playlists and favorites appear in Library; search for anything else in Explore |
-| Play YouTube Music | Turn on the YouTube international mode in Settings → Home & content. Your network must reach YouTube |
+| Play YouTube Music | Turn on YouTube Internationalization in Settings → Home & content. Your network must reach YouTube |
 | Play music from your own server | Add Navidrome or another OpenSubsonic-compatible server under Settings → Accounts, then open Library → Music servers |
 | Bring a playlist from elsewhere | In Library → Local → Playlists, choose Import M3U |
 | Share playlists with your phone | Connect both to the same GitHub repository or WebDAV target in Backup & Sync |
@@ -295,7 +295,7 @@ pnpm tauri dev
 - **Write mods**: [developer docs](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/README_EN.md), the same as for the phone
 - **Host your own Listen Together server**: [deployment](./docs/user-guide_EN.md#listen-together-server)
 
-Next on the list are fuller QQ Music support, resumable downloads, and testing on more systems and desktop environments. Issues and pull requests are welcome; please follow the [code of conduct](./CODE_OF_CONDUCT.md).
+Next on the list are fuller QQ Music support and testing on more systems and desktop environments. Issues and pull requests are welcome; please follow the [code of conduct](./CODE_OF_CONDUCT.md).
 
 ## Thanks and license
 
