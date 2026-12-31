@@ -386,7 +386,9 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
    * 正在播放的歌刚被移除时，选中的就是还没播的下一首，新歌要插到它前面。
    * 随机播放的下一首由 shuffleFuture 决定，不受影响
    */
-  const selectionIsWaiting = () => !shuffleEnabled.value && nextQueueOffset.value === 0
+  function selectionIsWaiting(): boolean {
+    return !shuffleEnabled.value && nextQueueOffset.value === 0
+  }
 
   // Insert directly after the current track ("play next")
   function addToQueueNext(track: TrackInfo) {
