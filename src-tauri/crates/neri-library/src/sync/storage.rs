@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
-use super::merge::{self, PlaylistRecord, SyncBase};
+use super::merge::{self, PendingRenames, PlaylistRecord, SyncBase};
 use super::models::{
     SyncData, SyncPlaybackStatBucket, SyncRecentPlay, SyncRecentPlayDeletion, SyncTrackStat,
 };
@@ -215,6 +215,7 @@ pub(crate) fn load_base_snapshot(connection: &Connection, scope: &str) -> AppRes
 pub(crate) fn save_base_snapshot(
     connection: &Connection,
     data: &SyncData,
+    pending: &PendingRenames,
     scope: &str,
 ) -> AppResult<()> {
     let snapshot: HashMap<String, Vec<String>> = data
@@ -240,7 +241,7 @@ pub(crate) fn save_base_snapshot(
         .collect();
     db::meta::set_document(connection, &playlist_order_key(scope), &order)?;
     let previous = load_playlist_records(connection, scope)?;
-    let records = merge::record_playlists(&data.playlists, previous);
+    let records = merge::record_playlists(&data.playlists, pending, previous);
     replace_base_snapshot(connection, scope, &snapshot)?;
     save_playlist_records(connection, scope, &records)
 }
@@ -250,10 +251,16 @@ pub(crate) fn note_publishing(
     connection: &Connection,
     local: &SyncData,
     published: &SyncData,
+    pending: &PendingRenames,
     scope: &str,
 ) -> AppResult<()> {
     let mut records = load_playlist_records(connection, scope)?;
-    if merge::note_publishing(&mut records, &local.playlists, &published.playlists) {
+    if merge::note_publishing(
+        &mut records,
+        &local.playlists,
+        &published.playlists,
+        pending,
+    ) {
         save_playlist_records(connection, scope, &records)?;
     }
     Ok(())
@@ -264,10 +271,16 @@ pub(crate) fn confirm_published(
     connection: &Connection,
     local: &SyncData,
     published: &SyncData,
+    pending: &PendingRenames,
     scope: &str,
 ) -> AppResult<()> {
     let mut records = load_playlist_records(connection, scope)?;
-    merge::confirm_published(&mut records, &local.playlists, &published.playlists);
+    merge::confirm_published(
+        &mut records,
+        &local.playlists,
+        &published.playlists,
+        pending,
+    );
     save_playlist_records(connection, scope, &records)
 }
 
@@ -390,8 +403,13 @@ mod tests {
             .write(|transaction| {
                 save_archive_metadata(transaction, &data)?;
                 save_recent_play_history(transaction, &data)?;
-                save_base_snapshot(transaction, &data, "github-a")?;
-                save_base_snapshot(transaction, &SyncData::default(), "webdav-b")
+                save_base_snapshot(transaction, &data, &Default::default(), "github-a")?;
+                save_base_snapshot(
+                    transaction,
+                    &SyncData::default(),
+                    &Default::default(),
+                    "webdav-b",
+                )
             })
             .unwrap();
 
@@ -412,7 +430,11 @@ mod tests {
                 assert!(
                     base.songs["1"].contains(&data.playlists[1].songs[0].identity().stable_key())
                 );
-                let records = merge::record_playlists(&data.playlists, Default::default());
+                let records = merge::record_playlists(
+                    &data.playlists,
+                    &Default::default(),
+                    Default::default(),
+                );
                 assert_eq!(base.records, records);
                 let other = load_base_snapshot(connection, "webdav-b")?;
                 assert!(other.songs.is_empty() && other.records.is_empty());
@@ -447,7 +469,7 @@ mod tests {
         database
             .write(|transaction| {
                 for scope in ["github-a", "webdav-b"] {
-                    save_base_snapshot(transaction, &named("old"), scope)?;
+                    save_base_snapshot(transaction, &named("old"), &Default::default(), scope)?;
                 }
                 let rows = HashMap::from([("7".to_string(), vec!["song".to_string()])]);
                 replace_base_snapshot(transaction, "github-a", &rows)?;
@@ -456,9 +478,13 @@ mod tests {
                 assert_eq!(base.songs.len(), 1);
                 assert_eq!(load_playlist_records(transaction, "webdav-b")?.len(), 1);
 
-                save_base_snapshot(transaction, &named("new"), "github-a")?;
+                save_base_snapshot(transaction, &named("new"), &Default::default(), "github-a")?;
                 let records = load_playlist_records(transaction, "github-a")?;
-                let expected = merge::record_playlists(&named("new").playlists, Default::default());
+                let expected = merge::record_playlists(
+                    &named("new").playlists,
+                    &Default::default(),
+                    Default::default(),
+                );
                 assert_eq!(records, expected);
                 Ok(())
             })
@@ -470,15 +496,28 @@ mod tests {
         let database = UserDatabase::open_in_memory().unwrap();
         database
             .write(|transaction| {
-                save_base_snapshot(transaction, &named("old"), "github-a")?;
+                save_base_snapshot(transaction, &named("old"), &Default::default(), "github-a")?;
                 let old = load_playlist_records(transaction, "github-a")?;
-                confirm_published(transaction, &named("new"), &named("new"), "github-a")?;
+                confirm_published(
+                    transaction,
+                    &named("new"),
+                    &named("new"),
+                    &Default::default(),
+                    "github-a",
+                )?;
                 let confirmed = load_playlist_records(transaction, "github-a")?;
-                let expected = merge::record_playlists(&named("new").playlists, old);
+                let expected =
+                    merge::record_playlists(&named("new").playlists, &Default::default(), old);
                 assert_eq!(confirmed, expected);
 
                 // 名字来自远端时本机还没写回，不能当成已经同步
-                confirm_published(transaction, &named("new"), &named("theirs"), "github-a")?;
+                confirm_published(
+                    transaction,
+                    &named("new"),
+                    &named("theirs"),
+                    &Default::default(),
+                    "github-a",
+                )?;
                 assert_eq!(load_playlist_records(transaction, "github-a")?, confirmed);
                 assert!(load_playlist_records(transaction, "webdav-b")?.is_empty());
                 Ok(())

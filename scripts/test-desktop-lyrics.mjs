@@ -121,24 +121,27 @@ const currentLyrics = {
     return () => { if (!released) { released = true; this.consumers-- } }
   },
 }
-const originalInterval = globalThis.setInterval
-const originalClearInterval = globalThis.clearInterval
-globalThis.setInterval = callback => { const id = intervals.size + 1; intervals.set(id, callback); return id }
-globalThis.clearInterval = id => intervals.delete(id)
+const originalTimeout = globalThis.setTimeout
+const originalClearTimeout = globalThis.clearTimeout
+let timerId = 0
+globalThis.setTimeout = callback => { intervals.set(++timerId, callback); return timerId }
+globalThis.clearTimeout = id => intervals.delete(id)
 try {
   const bridgeModule = await loadModule('../src/modules/desktopLyrics/bridge.ts', {
     vue: { ref: value => ({ value }) },
   })
   const { openDesktopLyricsWindow } = bridgeModule
-  const { installDesktopLyricsBridge } = await loadModule('../src/integrations/desktopLyrics.ts', {
-    vue: {
-      watch: (_, callback, options) => {
-        const watcher = { callback, stopped: false }
-        watchers.push(watcher)
-        if (options?.immediate) callback()
-        return () => { watcher.stopped = true }
-      },
+  const vue = {
+    watch: (_, callback, options) => {
+      const watcher = { callback, stopped: false }
+      watchers.push(watcher)
+      if (options?.immediate) callback()
+      return () => { watcher.stopped = true }
     },
+  }
+  const { installDesktopLyricsBridge } = await loadModule('../src/integrations/desktopLyrics.ts', {
+    vue,
+    '@/modules/desktopLyrics/playbackPoll': await loadModule('../src/modules/desktopLyrics/playbackPoll.ts', { vue }),
     '@tauri-apps/api/core': { invoke: async (command, args) => {
       invocations.push([command, args])
       if (command === 'open_desktop_lyrics' && rejectOpen) throw new Error('window creation failed')
@@ -172,7 +175,7 @@ try {
   await openDesktopLyricsWindow()
   await Promise.resolve()
   assert.equal(intervals.size, 1)
-  assert.equal(watchers.length, 2, '歌词和锁定状态各一个')
+  assert.equal(watchers.length, 3, '歌词、锁定状态和播放轮询各一个')
   assert.equal(currentLyrics.consumers, 1, '打开后与正在播放页共用当前歌词')
   const firstFrame = invocations.filter(([command]) => command === 'publish_desktop_lyrics').at(-1)[1].frame
   assert.equal(firstFrame.lines[0].text, '第一行', '发出去的是共用的那份歌词')
@@ -181,19 +184,19 @@ try {
   assert.equal(opened.bounds, null, '第一次打开没有保存的位置，由后端放到屏幕底部居中')
   assert.deepEqual(invocations.find(([command]) => command === 'set_desktop_lyrics_lock')[1].locked, false, '打开后同步锁定状态')
   const frameCount = invocations.filter(([command]) => command === 'publish_desktop_lyrics').length
-  for (const tick of intervals.values()) tick()
+  for (const tick of [...intervals.values()]) tick()
   await Promise.resolve()
   assert.equal(invocations.filter(([command]) => command === 'publish_desktop_lyrics').length, frameCount, '没变化时不发帧：歌词窗口自己插值')
   player.livePositionMs = () => 60_000
-  for (const tick of intervals.values()) tick()
+  for (const tick of [...intervals.values()]) tick()
   await Promise.resolve()
   assert.equal(invocations.filter(([command]) => command === 'publish_desktop_lyrics').length, frameCount + 1, 'seek 后位置对不上锚点，马上发新帧')
   player.livePositionMs = () => 1000
-  for (const tick of intervals.values()) tick()
+  for (const tick of [...intervals.values()]) tick()
   await flushMicrotasks()
   const beforeLocaleChange = invocations.filter(([command]) => command === 'publish_desktop_lyrics').length
   settings.locale = 'zh-TW'
-  for (const tick of intervals.values()) tick()
+  for (const tick of [...intervals.values()]) tick()
   await flushMicrotasks()
   const localizedFrames = invocations.filter(([command]) => command === 'publish_desktop_lyrics')
   assert.equal(localizedFrames.length, beforeLocaleChange + 1, '仅语言变化也会及时发布，不等待锚点刷新')
@@ -238,8 +241,8 @@ try {
   rejectOpen = true
   await assert.rejects(openDesktopLyricsWindow(), /window creation failed/)
   assert.equal(intervals.size, 0, 'failed window creation must clean up the timer')
-  assert.equal(watchers[2].stopped, true)
-  assert.equal(watchers[3].stopped, true)
+  assert.equal(watchers.length, 6)
+  assert.ok(watchers.every(watcher => watcher.stopped), 'failed window creation must stop every watcher')
   dispose()
   assert.equal(releasedListeners, 3, '关闭、工具栏操作、位置三个监听都要释放')
   assert.equal(intervals.size, 0)
@@ -286,8 +289,8 @@ try {
   assert.equal(childExists, false)
   assert.equal(currentLyrics.consumers, 0, '每次打开登记的使用者都要归还')
 } finally {
-  globalThis.setInterval = originalInterval
-  globalThis.clearInterval = originalClearInterval
+  globalThis.setTimeout = originalTimeout
+  globalThis.clearTimeout = originalClearTimeout
 }
 
 const viewSource = await readFile(new URL('../src/views/DesktopLyricsView.vue', import.meta.url), 'utf8')

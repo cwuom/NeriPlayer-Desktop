@@ -54,7 +54,7 @@ const historyApplications = []
 const historyCommits = []
 const lyricOffsetReplacements = []
 const biliSkipReplacements = []
-let dislikedArtistReloads = 0
+let dislikeReloads = 0
 let historyOutcome = 'applied'
 const jsonUtil = {}
 new Function('exports', ts.transpileModule(await readFile(new URL('../src/utils/json.ts', import.meta.url), 'utf8'), {
@@ -79,7 +79,7 @@ const mocks = {
   }) },
   './lyricOffset': { useLyricOffsetStore: () => ({ replaceFromSync: map => lyricOffsetReplacements.push(map) }) },
   './biliVideoSkip': { useBiliVideoSkipStore: () => ({ replaceFromSync: rules => biliSkipReplacements.push(rules) }) },
-  './heartbeat/dislikedArtists': { useDislikedArtistsStore: () => ({ async reload() { dislikedArtistReloads++ } }) },
+  './heartbeat/dislikes': { useDislikesStore: () => ({ async reload() { dislikeReloads++ } }) },
   './settings': { useSettingsStore: () => ({ applySnapshot() {} }) },
   './auth': { useAuthStore: () => ({ async checkStatus() {}, notifyAuthChanged() {} }) },
   '@/i18n': { __esModule: true, default: { global: { t: key => key } }, setLocale() {} },
@@ -855,8 +855,8 @@ await regression('both sync backends refresh Bili skip rules including empty sna
   assert.deepEqual(biliSkipReplacements, [rules, []])
 })
 
-await regression('both sync backends reload the disliked artists marked on other devices', async current => {
-  dislikedArtistReloads = 0
+await regression('both sync backends reload the songs and artists marked on other devices', async current => {
+  dislikeReloads = 0
   const github = delayInvoke('sync_github')
   const first = current.syncGitHub(true)
   github.resolve({ success: true, message: 'Sync complete' })
@@ -865,7 +865,7 @@ await regression('both sync backends reload the disliked artists marked on other
   const second = current.syncWebDav(true)
   webdav.resolve({ success: true, message: 'Sync complete' })
   await second
-  assert.equal(dislikedArtistReloads, 2)
+  assert.equal(dislikeReloads, 2)
 })
 
 console.log(`test-sync-protocol-upgrade: existing approval checks and ${cases - failures.length}/${cases} delayed-response regressions passed`)

@@ -1441,6 +1441,16 @@ pub struct SyncResult {
     /// 同步期间本地数据有变化，这一轮没有写回任何东西，前端应稍后再同步一次
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    /// 两边都改过名、等用户改其中一个的歌单
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_renames: Vec<PendingRename>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRename {
+    pub local_name: String,
+    pub remote_name: String,
 }
 
 /// 同步配置

@@ -55,6 +55,8 @@ async function nextBatch(mod: InstalledMod, seed: TrackInfo | null, recent: read
   return pickRadioSongs(readModSongs(mod, (listIn(answer, 'items') ?? []).slice(0, RADIO_BATCH)))
 }
 
+const FAILURE_TEXTS: Partial<Record<RoamingFailure, string>> = { empty: 'mods.radio_empty', all_disliked: 'mods.radio_all_disliked' }
+
 export const useModRadioStore = defineStore('modRadio', () => {
   const player = usePlayerStore()
   const mods = useModsStore()
@@ -72,10 +74,8 @@ export const useModRadioStore = defineStore('modRadio', () => {
     queueIds: () => player.queue.map(track => track.id),
     queueEpoch: () => player.queueEpoch,
     currentId: () => player.currentTrack?.id ?? null,
-    remaining: () => {
-      const current = player.queueDisplayCurrentIndex
-      return current < 0 ? null : player.queueDisplayIndices.length - 1 - current
-    },
+    remaining: player.remainingInQueue,
+    dislikes: { blocks: player.isDisliked, blockedKeys: player.dislikedKeys, settle: (held, used) => player.settleDislikes(held, used) },
     accountKey,
     play: (songs: TrackInfo[]) => player.playAll(songs),
     append: (songs: TrackInfo[], stillWanted: () => boolean) => songs.forEach(song => player.addToQueueEnd(song, stillWanted)),
@@ -88,7 +88,7 @@ export const useModRadioStore = defineStore('modRadio', () => {
     if (!mod) return
     if (error) reportToMod(mod.manifest.id, 'e', `radio failed: ${error instanceof Error ? error.message : String(error)}`).catch(() => {})
     const name = mod.contributions.source?.name || mod.manifest.name
-    useToastStore().error(i18n.global.t(failure === 'empty' ? 'mods.radio_empty' : 'mods.menu_failed', [name]))
+    useToastStore().error(i18n.global.t(FAILURE_TEXTS[failure] ?? 'mods.menu_failed', [name]))
   }
 
   const station = new RoamingStation<ModRadioMode>(port, {
@@ -123,6 +123,7 @@ export const useModRadioStore = defineStore('modRadio', () => {
 
   watch(() => state.value.mode && {
     queue: port.queueIds(), epoch: port.queueEpoch(), current: port.currentId(), remaining: port.remaining(), account: accountKey(state.value.mode),
+    dislikes: player.dislikeRevision,
   }, () => station.check())
   // 空闲时只看队列有没有整个换掉，局域网主控可能过了时限才换上这批歌
   watch(() => (wanted ? player.queueEpoch : 0), () => station.check())

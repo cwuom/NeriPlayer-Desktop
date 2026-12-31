@@ -7,16 +7,22 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// 两边都改了名、等用户处理的歌单，以及它在远端的名字
+pub(in crate::sync) type PendingRenames = BTreeMap<String, String>;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaylistRecord {
     name: String,
+    /// 等用户处理的改名里远端的那个；两边同名时为 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_name: Option<String>,
     /// 歌曲、先后和加入时间的指纹；上传后本机还没写回过时为 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     members: Option<String>,
     /// 正要上传的名字，还不知道远端有没有收到
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publishing: Option<String>,
-    /// 换成现在这样之前的几个名字和歌曲指纹，最近的在最后
+    /// 换成现在这样之前的几个名字和歌曲指纹，最近的在最后，写成“换掉时歌单的修改时间:内容”
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -33,45 +39,58 @@ pub struct PlaylistRecord {
 const EARLIER_LIMIT: usize = 4;
 
 impl PlaylistRecord {
-    fn named(name: &str) -> Self {
+    fn named(name: &str, remote_name: Option<&String>) -> Self {
         Self {
             name: name.into(),
+            remote_name: remote_name.cloned(),
             ..Default::default()
         }
     }
 
-    /// 上次同步后的名字。上传没等到结果，远端却已经是那个名字，本机之后又改过，说明远端收到过；
-    /// 远端改得更晚，就可能是别的设备自己改成了同一个名字
-    fn synced_name(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> &str {
-        let received = self
-            .publishing
-            .as_ref()
-            .filter(|name| **name == remote.name && local.modified_at > remote.modified_at);
-        received.unwrap_or(&self.name)
+    /// 上次同步后远端的名字
+    fn target(&self) -> &str {
+        self.remote_name.as_ref().unwrap_or(&self.name)
     }
 
-    fn rename(&mut self, name: &str) {
+    /// 上次同步后本机和远端的名字。上传没等到结果，远端却已经是那个名字，本机之后又改过，说明远端收到过；
+    /// 远端改得更晚，就可能是别的设备自己改成了同一个名字
+    fn synced_names(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> [&str; 2] {
+        let received = self
+            .publishing
+            .as_deref()
+            .filter(|name| *name == remote.name && local.modified_at > remote.modified_at);
+        received.map_or([&self.name, self.target()], |name| [name; 2])
+    }
+
+    fn rename(&mut self, name: &str, remote_name: Option<&String>, modified_at: i64) {
         self.publishing = None;
-        if self.name != name {
-            let earlier = std::mem::replace(&mut self.name, name.into());
-            remember(&mut self.earlier_names, earlier);
+        let earlier = self.target().to_string();
+        self.name = name.into();
+        self.remote_name = remote_name.cloned();
+        if self.target() != earlier {
+            remember(&mut self.earlier_names, &earlier, modified_at);
         }
     }
 
-    fn replace_members(&mut self, members: String) {
+    fn replace_members(&mut self, members: String, modified_at: i64) {
         if self.members.as_ref() != Some(&members) {
             if let Some(earlier) = self.members.replace(members) {
-                remember(&mut self.earlier_members, earlier);
+                remember(&mut self.earlier_members, &earlier, modified_at);
             }
         }
     }
 }
 
-fn remember(earlier: &mut Vec<String>, value: String) {
+fn remember(earlier: &mut Vec<String>, value: &str, modified_at: i64) {
     if earlier.len() == EARLIER_LIMIT {
         earlier.remove(0);
     }
-    earlier.push(value);
+    earlier.push(replaced_at(value, modified_at));
+}
+
+/// 拖动歌单会抬高两端时间，不带上时间的话，很早以前的交替会否决用户这次改回旧名
+fn replaced_at(value: &str, modified_at: i64) -> String {
+    format!("{modified_at}:{value}")
 }
 
 /// 本机和远端各自有没有改过
@@ -97,10 +116,10 @@ impl SyncBase {
         local: &SyncPlaylist,
         remote: &SyncPlaylist,
     ) -> Option<Changed> {
-        let synced = self.records.get(&local.id)?.synced_name(local, remote);
+        let [own, other] = self.records.get(&local.id)?.synced_names(local, remote);
         Some(Changed {
-            local: local.name != synced,
-            remote: remote.name != synced,
+            local: local.name != own,
+            remote: remote.name != other,
         })
     }
 
@@ -126,41 +145,63 @@ impl SyncBase {
 
     /// 同时开着两个同步目标时，本机的改动可能只是刚从另一个目标收到的。几台设备带着不同的改动时，
     /// 会沿着两个目标互相覆盖，每轮都上传。这个目标现在的样子和本机的样子都已经轮到过一次，
-    /// 两边时间又相同，说明没有新的改动，这时不能再听本机的，要按固定的规则选
+    /// 并且两次替换都发生在当前这个修改时间下，说明没有新的改动，这时不能再听本机的，要按固定的规则选
     pub(super) fn names_alternate(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> bool {
         self.records.get(&local.id).is_some_and(|record| {
-            local.modified_at == remote.modified_at
-                && record.earlier_names.contains(&record.name)
-                && record.earlier_names.contains(&local.name)
+            alternate(
+                &record.earlier_names,
+                [record.target(), &local.name],
+                local,
+                remote,
+            )
         })
     }
 
-    pub(super) fn members_alternate(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> bool {
-        self.records.get(&local.id).is_some_and(|record| {
-            let earlier = &record.earlier_members;
-            local.modified_at == remote.modified_at
-                && record
-                    .members
-                    .as_ref()
-                    .is_some_and(|current| earlier.contains(current))
-                && earlier.contains(&member_fingerprint(&local.songs))
+    /// 和 [`Self::names_alternate`] 相同，看的是歌单里的歌和先后。返回的两份在每台设备上都是同样的先后：
+    /// 加入时间相同的歌按谁先出现排，各自把本机的放前面就永远合不到一起
+    pub(super) fn alternating_members<'a>(
+        &self,
+        local: &'a SyncPlaylist,
+        remote: &'a SyncPlaylist,
+    ) -> Option<[&'a SyncPlaylist; 2]> {
+        let record = self.records.get(&local.id)?;
+        let here = member_fingerprint(&local.songs);
+        let versions = [record.members.as_deref()?, &here];
+        alternate(&record.earlier_members, versions, local, remote).then(|| {
+            let mut settled = [local, remote];
+            settled.sort_by_cached_key(|playlist| shared_member_fingerprint(&playlist.songs));
+            settled
         })
     }
 }
 
+fn alternate(
+    earlier: &[String],
+    versions: [&str; 2],
+    local: &SyncPlaylist,
+    remote: &SyncPlaylist,
+) -> bool {
+    local.modified_at == remote.modified_at
+        && versions
+            .iter()
+            .all(|version| earlier.contains(&replaced_at(version, local.modified_at)))
+}
+
 pub(in crate::sync) fn record_playlists(
     playlists: &[SyncPlaylist],
+    pending: &PendingRenames,
     mut previous: BTreeMap<String, PlaylistRecord>,
 ) -> BTreeMap<String, PlaylistRecord> {
     playlists
         .iter()
         .filter(|playlist| !playlist.is_deleted)
         .map(|playlist| {
+            let remote_name = pending.get(&playlist.id);
             let mut record = previous
                 .remove(&playlist.id)
-                .unwrap_or_else(|| PlaylistRecord::named(&playlist.name));
-            record.rename(&playlist.name);
-            record.replace_members(member_fingerprint(&playlist.songs));
+                .unwrap_or_else(|| PlaylistRecord::named(&playlist.name, remote_name));
+            record.rename(&playlist.name, remote_name, playlist.modified_at);
+            record.replace_members(member_fingerprint(&playlist.songs), playlist.modified_at);
             record.details = Some(record_details(&playlist.songs, record.details.as_ref()));
             record.publishing_details.clear();
             (playlist.id.clone(), record)
@@ -174,13 +215,15 @@ pub(in crate::sync) fn note_publishing(
     records: &mut BTreeMap<String, PlaylistRecord>,
     local: &[SyncPlaylist],
     published: &[SyncPlaylist],
+    pending: &PendingRenames,
 ) -> bool {
     let mut noted = false;
     for (local, published) in shared_playlists(local, published) {
         let Some(record) = records.get_mut(&local.id) else {
             continue;
         };
-        if local.name == published.name && record.name != published.name {
+        let shares_name = local.name == published.name && !pending.contains_key(&local.id);
+        if shares_name && record.name != published.name {
             record.publishing = Some(published.name.clone());
             noted = true;
         }
@@ -200,14 +243,16 @@ pub(in crate::sync) fn confirm_published(
     records: &mut BTreeMap<String, PlaylistRecord>,
     local: &[SyncPlaylist],
     published: &[SyncPlaylist],
+    pending: &PendingRenames,
 ) {
     for (local, published) in shared_playlists(local, published) {
         // 名字来自远端时本机还没写回，仍记本机的，下次才看得出是远端改过
+        let remote_name = pending.get(&local.id);
         let record = records
             .entry(local.id.clone())
-            .or_insert_with(|| PlaylistRecord::named(&local.name));
-        if local.name == published.name {
-            record.rename(&published.name);
+            .or_insert_with(|| PlaylistRecord::named(&local.name, remote_name));
+        if local.name == published.name && remote_name.is_none() {
+            record.rename(&published.name, None, published.modified_at);
         }
         let details = confirm_details(record.details.as_ref(), &local.songs, &published.songs);
         record.details = Some(details);
@@ -215,8 +260,8 @@ pub(in crate::sync) fn confirm_published(
     }
 }
 
-/// 本机和要上传的两份里都有的歌单
-fn shared_playlists<'a>(
+/// 两份里都有的歌单
+pub(super) fn shared_playlists<'a>(
     local: &'a [SyncPlaylist],
     published: &'a [SyncPlaylist],
 ) -> impl Iterator<Item = (&'a SyncPlaylist, &'a SyncPlaylist)> {
@@ -232,13 +277,37 @@ fn active_playlists(playlists: &[SyncPlaylist]) -> impl Iterator<Item = (&str, &
 }
 
 fn member_fingerprint(songs: &[SyncSong]) -> String {
+    fingerprint(songs, |song| {
+        let key = song.identity().stable_key();
+        format!("{}:{key}{}:", key.len(), song.added_at)
+    })
+}
+
+/// 与 Android SyncPlaylistBaseline.members 逐字节相同，手机和电脑才会选出同一个先后。
+/// 记录里存的仍是 [`member_fingerprint`]，换掉的话更新后的第一次同步会把每个歌单都当成两边改过
+fn shared_member_fingerprint(songs: &[SyncSong]) -> String {
+    fingerprint(songs, |song| {
+        let fields = [
+            Some(song.album.as_str()),
+            song.channel_id.as_deref(),
+            song.audio_id.as_deref(),
+            Some(song.media_uri.as_str()),
+        ]
+        .map(|field| {
+            let text = field.unwrap_or_default();
+            format!("{}:{text}", text.encode_utf16().count())
+        });
+        format!("{}:{}:{}", song.id, song.added_at, fields.concat())
+    })
+}
+
+fn fingerprint(songs: &[SyncSong], describe: impl Fn(&SyncSong) -> String) -> String {
     // 先后由加入时间决定，写回本机时会按它重排
     let mut songs: Vec<&SyncSong> = songs.iter().collect();
     songs.sort_by_key(|song| std::cmp::Reverse(song.added_at));
     let mut digest = Sha256::new();
     for song in songs {
-        let key = song.identity().stable_key();
-        digest.update(format!("{}:{key}{}:", key.len(), song.added_at));
+        digest.update(describe(song));
     }
     hex::encode(digest.finalize())
 }

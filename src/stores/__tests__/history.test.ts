@@ -37,7 +37,7 @@ function snapshot(entries: unknown[], deletions: unknown[] = []): UserDataSnapsh
     playbackState: null,
     history: { entries: entries as UserDataSnapshot['history']['entries'], deletions: deletions as UserDataSnapshot['history']['deletions'] },
     lyricOffsets: {},
-    migrated: { playbackState: true, history: true, lyricOffsets: true },
+    migrated: { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true },
   }
 }
 

@@ -2,14 +2,14 @@ import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
-import { useDislikedArtistsStore } from '@/stores/heartbeat/dislikedArtists'
-import { useDislikedSongsStore } from '@/stores/heartbeat/dislikedSongs'
+import { recordDislikeOutcome } from '@/stores/heartbeat/dislikeOutcome'
+import { useDislikesStore } from '@/stores/heartbeat/dislikes'
+import { inSharedRoom, type PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
 import { useListenTogetherStore } from '@/stores/listenTogether'
-import { lanTakeover } from './lanTakeover'
 import { useToastStore } from '@/stores/toast'
 import { neteaseArtistsOfSong, neteaseNameOnlyArtistsOfSong } from '@/modules/library/artistNavigation'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
-import { dislikeArtistKeys, filterDislikedArtists, type ArtistFilterResult, type DislikeEntry } from '@/modules/netease/dislikedArtists'
+import { filterDisliked, songDislikeKeys, type DislikeFilterResult } from '@/modules/netease/dislikeRules'
 import {
   HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate, type HeartbeatSession,
   heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
@@ -30,8 +30,8 @@ interface HeartbeatBatchResponse {
 
 type PersistedHeartbeatState = HeartbeatSession
 
-interface HeartbeatBatch extends ArtistFilterResult<TrackInfo> {
-  /** 有候选，只是全被歌手名单拦下了：接口是正常的，不算取歌失败 */
+interface HeartbeatBatch extends DislikeFilterResult<TrackInfo> {
+  /** 有候选，只是全被名单拦下了：接口是正常的，不算取歌失败 */
   allBlocked: boolean
 }
 
@@ -50,7 +50,8 @@ export function readPersistedHeartbeatState(raw: string | null): PersistedHeartb
 }
 
 export interface HeartbeatContext extends Pick<PlayerCoreState,
-  'settings' | 'queue' | 'queueIndex' | 'currentTrack' | 'isPlaying' | 'shuffleEnabled'> {
+  'settings' | 'queue' | 'queueIndex' | 'currentTrack' | 'isPlaying' | 'shuffleEnabled'>,
+  Pick<PlaybackDislikes, 'dislikeRevision' | 'queueSkips'> {
   savePlayerState: () => void
   maybePrefetchNext: () => void
 }
@@ -60,7 +61,7 @@ export interface HeartbeatContext extends Pick<PlayerCoreState,
  * 快播完再补；关闭时把插进去的歌删掉，队列回到开启前的样子
  */
 export function createHeartbeat(ctx: HeartbeatContext) {
-  const { settings, queue, queueIndex, currentTrack, isPlaying, savePlayerState, maybePrefetchNext } = ctx
+  const { settings, queue, queueIndex, currentTrack, isPlaying, savePlayerState, maybePrefetchNext, dislikeRevision, queueSkips } = ctx
   const t = i18n.global.t
 
   const heartbeatEnabled = ref(false)
@@ -98,36 +99,31 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     insertedKeys.value = new Set(keys)
   }
 
-  function inRoom(): boolean {
-    return !!useListenTogetherStore().roomId || lanTakeover() !== null
-  }
-
   /** 用户「下一首播放」的歌：补歌插入点要越过它们，播到或换队列后失效 */
   let pinnedNextKeys = new Set<string>()
 
   function shouldFill(): boolean {
-    if (!heartbeatEnabled.value || failureGate.isOpen || inRoom()) return false
+    if (!heartbeatEnabled.value || failureGate.isOpen || inSharedRoom()) return false
     if (!heartbeatAvailable.value) return false
     if (queueIndex.value < 0 || queueIndex.value >= queue.value.length) return false
-    const upcoming = upcomingHeartbeatCount(queue.value, queueIndex.value, insertedKeys.value, pinnedNextKeys)
+    const upcoming = upcomingHeartbeatCount(queue.value, queueIndex.value, insertedKeys.value, queueSkips())
     return upcoming <= HEARTBEAT_REFILL_THRESHOLD
   }
 
   function excludedSongIds(): number[] {
-    const keys = [...queue.value.map(heartbeatKey), ...useDislikedSongsStore().keys]
+    // 按次数屏蔽的歌要取回来才能计次，只有永久屏蔽的不用再要
+    const blocked = useDislikesStore().entries.filter(entry => entry.kind === 'SONG' && entry.permanent)
+    const keys = [...queue.value.map(heartbeatKey), ...blocked.map(entry => entry.key)]
     const ids = keys.map(id => heartbeatSongId({ id })).filter((id): id is number => id !== null)
     return [...new Set(ids)]
   }
 
   function selectBatch(songs: readonly unknown[]): HeartbeatBatch {
-    const dislikedSongs = useDislikedSongsStore().snapshot()
     const candidates = songs.flatMap((raw) => {
       const track = parseNeteaseSong(raw)
-      if (!track || dislikedSongs.has(heartbeatKey(track))) return []
-      const artistKeys = dislikeArtistKeys(track.artist, neteaseArtistsOfSong(raw), neteaseNameOnlyArtistsOfSong(raw))
-      return [{ item: track, artistKeys }]
+      return track ? [{ item: track, keys: songDislikeKeys(track, neteaseArtistsOfSong(raw), neteaseNameOnlyArtistsOfSong(raw)) }] : []
     })
-    const result = filterDislikedArtists(candidates, useDislikedArtistsStore().entries, Date.now())
+    const result = filterDisliked(candidates, useDislikesStore().rules, Date.now())
     return { ...result, allBlocked: candidates.length > 0 && result.accepted.length === 0 }
   }
 
@@ -194,32 +190,6 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   }
 
   /**
-   * 手机上可以给歌手设「跳过 N 次」：一批推荐被采用才算一次跳过，被丢弃的不算。
-   * 次数用完后第一次放行时说一声，免得用户以为屏蔽失效了
-   */
-  async function recordArtistSkips(batch: HeartbeatBatch, added: readonly TrackInfo[]) {
-    const released = new Map<string, { entry: DislikeEntry; track: TrackInfo }>()
-    for (const track of added) {
-      const entry = batch.released.get(track)
-      if (entry && !released.has(entry.key)) released.set(entry.key, { entry, track })
-    }
-    if (batch.rejected.length === 0 && released.size === 0) return
-    try {
-      const announced = await useDislikedArtistsStore()
-        .recordOutcome(batch.rejected, [...released.values()].map(item => item.entry))
-      for (const entry of announced) {
-        const track = released.get(entry.key)?.track
-        if (!track) continue
-        useToastStore().show(t('player.heartbeat_dislike_artist_released', {
-          artist: entry.title?.trim() || track.artist, count: entry.suppressCount, song: track.title,
-        }))
-      }
-    } catch (error) {
-      log.warn('record artist skips failed:', error)
-    }
-  }
-
-  /**
    * 在当前歌后面补一批心动歌。期间开关被切过或用户切走了歌，结果整份丢弃，
    * 切走的情况按新的当前歌再检查一次。拿不到歌按原有顺序继续播，不打断播放
    */
@@ -229,14 +199,14 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     const generation = sessionGeneration
     const revision = trackRevision
     const batch = await fetchFillBatch(anchor, generation, reason === 'enable')
-    if (inRoom()) return
+    if (inSharedRoom()) return
     if (isStaleFill(generation, revision)) {
       log.debug(`heartbeat batch dropped (reason=${reason})`)
       void recheck()
       return
     }
     const added = insertFillBatch(batch.accepted, reason)
-    void recordArtistSkips(batch, added)
+    void recordDislikeOutcome(batch, added)
     if (added.length === 0) noteEmptyFill(reason, batch.allBlocked)
     else void recheck()
   }
@@ -262,7 +232,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
 
   /** 一起听房间里只拦开启，关闭永远放行，否则进房间后就再也关不掉了；界面不可用时不提供心动档，这里只是兜底 */
   function canEnableHeartbeat(): boolean {
-    if (inRoom()) {
+    if (inSharedRoom()) {
       useToastStore().show(t('player.heartbeat_room_cannot_enable'))
       return false
     }
@@ -336,10 +306,10 @@ export function createHeartbeat(ctx: HeartbeatContext) {
 
   /**
    * 冷启动只恢复开关和插入记录，不补歌：开始播放或切歌时再检查。
-   * fromTray：从托盘重建页面不是冷启动，心动会话照旧接回，不看「记住播放模式」
+   * session：从托盘重建页面、撤销清空队列都不是冷启动，心动会话照旧接回，不看「记住播放模式」
    */
-  function restoreHeartbeatState(fromTray: HeartbeatSession | null = null) {
-    const state = fromTray
+  function restoreHeartbeatState(session: HeartbeatSession | null = null) {
+    const state = session
       ?? (settings.keepPlaybackMode ? readPersistedHeartbeatState(localStorage.getItem(STORAGE_KEY)) : null)
     if (!state) return
     const queued = new Set(queue.value.map(heartbeatKey))
@@ -347,6 +317,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     setInsertedKeys(stillQueued(state.insertedKeys))
     pinnedNextKeys = stillQueued(state.pinnedNextKeys)
     heartbeatEnabled.value = state.enabled
+    if (session) persistHeartbeatState()
   }
 
   function isHeartbeatInserted(track: TrackInfo): boolean {
@@ -359,6 +330,10 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     // 播到的「下一首」已经兑现，不再挡在推荐前面
     pinnedNextKeys.delete(id)
     void fillHeartbeatQueue('songChanged')
+  })
+  // 后面的推荐被标成不喜欢后不会再播，剩下的可能不够了
+  watch(dislikeRevision, () => {
+    if (isPlaying.value) void fillHeartbeatQueue('dislikesChanged')
   })
   // 关着「记住播放模式」时不落盘；中途打开要立刻补存一份，否则重启后插进来的推荐就删不掉了
   watch(() => settings.keepPlaybackMode, persistHeartbeatState)

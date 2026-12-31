@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount, onMounted, onUnmounted } from 'vue'
 import { usePlayerStore } from '@/stores/player'
+import { useAudioLevelFeed } from '@/stores/player/playbackIndicators'
 import type { LyricLine, TrackInfo } from '@/types/track'
 import { displayAlbum } from '@/modules/library/albumDisplay'
 import { snapshotCover, type CoverSnapshot } from '@/modules/layout/coverFlight'
@@ -628,6 +629,12 @@ const shouldRenderDynamicBackground = computed(() => shouldShowDynamicBackground
   paletteResult.value,
 ))
 
+const showsHyperBackground = computed(() => !modBackground.value
+  && !settings.coverBlurBg && shouldRenderDynamicBackground.value)
+// 内置背景和模组画面都可能随音乐律动，都没有画时不用后端推电平
+useAudioLevelFeed(() => settings.audioReactive && (showsHyperBackground.value
+  || !!modBackground.value || modLayers.value.length > 0 || !!modVisuals.cover.value))
+
 // 动态主题 CSS 变量（对齐 Android M3 动态配色）
 const dynamicColorVars = computed<DynamicColorVars>(() => {
   if (!player.hasPlaybackSession) return {}
@@ -727,7 +734,7 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
          the rendering changes. -->
     <Transition name="np-background" appear>
       <HyperBackground
-        v-if="!modBackground && !settings.coverBlurBg && shouldRenderDynamicBackground"
+        v-if="showsHyperBackground"
         :playing="player.isPlaying"
         :low-performance="settings.lowPerformanceMode"
         :suspended="frameLoopSuspended"
@@ -751,7 +758,7 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
 
     <!-- 顶栏（融合模式下由 TitleBar 接管） -->
     <header v-if="!props.hideHeader" class="np-header">
-      <button class="np-icon-btn" @click.stop="emit('collapse')">
+      <button class="np-icon-btn" :title="t('explore.collapse')" :aria-label="t('explore.collapse')" @click.stop="emit('collapse')">
         <span class="material-symbols-rounded">keyboard_arrow_down</span>
       </button>
       <div class="np-header-center">
@@ -765,7 +772,7 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
         </transition>
       </div>
       <ModBarButtons v-if="player.hasPlaybackSession" place="player.top" />
-      <button v-if="player.hasPlaybackSession" class="np-icon-btn" @click="showMoreSheet = !showMoreSheet">
+      <button v-if="player.hasPlaybackSession" class="np-icon-btn" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click="showMoreSheet = !showMoreSheet">
         <span class="material-symbols-rounded">more_vert</span>
       </button>
       <span v-else class="np-header-spacer" aria-hidden="true" />

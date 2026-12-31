@@ -231,6 +231,10 @@ objc2-app-kit = { workspace = true, features = ["NSApplication", "NSImage"] }
 objc2-foundation = { workspace = true, features = ["NSData"] }
 block2.workspace = true
 
+[dev-dependencies]
+# 不开窗口的假应用，用来核对 asset 协议真正放行了哪些文件夹
+tauri = { workspace = true, features = ["test"] }
+
 # 红绿灯回归测试要自己建一个 NSWindow
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { workspace = true, features = ["NSGraphics"] }

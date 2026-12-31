@@ -90,7 +90,7 @@ const {
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
   crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-  keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+  keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, dislikeListInPlaybackEnabled, doubleClickPlay,
   dynamicBackground, audioReactive,
   lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
   neteaseQuality, youtubeQuality, biliQuality,
@@ -199,7 +199,7 @@ const {
 const syncSettings = useSyncSettings(openExternalUrl)
 const {
   syncFrequencyOptions, configTransferMode, showGitHubDialog, openGitHubSetup, showWebDavDialog, formatSyncTime,
-  showClearGitHubConfirm,
+  showClearGitHubConfirm, showClearWebDavConfirm,
 } = syncSettings
 
 // 启动时检查登录状态
@@ -759,6 +759,14 @@ for (const dialog of [
               </div>
               <label class="m3-switch"><input type="checkbox" v-model="prevRestartsTrack" :aria-label="t('settings.prev_restarts_track')" /><span class="track"><span class="thumb" /></span></label>
             </div>
+            <div class="setting-card">
+              <div class="setting-icon-wrap"><span class="material-symbols-rounded">thumb_down</span></div>
+              <div class="setting-info">
+                <div class="setting-title">{{ t('settings.dislikes_in_playback') }}</div>
+                <div class="setting-desc">{{ t('settings.dislikes_in_playback_desc') }}</div>
+              </div>
+              <label class="m3-switch"><input type="checkbox" v-model="dislikeListInPlaybackEnabled" :aria-label="t('settings.dislikes_in_playback')" /><span class="track"><span class="thumb" /></span></label>
+            </div>
 
             <div class="section-label">{{ t('settings.group_memory') }}</div>
             <div class="setting-card">
@@ -1057,7 +1065,7 @@ for (const dialog of [
               <!-- 未配置：单行入口 -->
               <div class="setting-card" style="cursor: pointer" @click="openGitHubSetup">
                 <div class="setting-icon-wrap"><span class="material-symbols-rounded">cloud_sync</span></div>
-                <div class="setting-info">
+                <div class="setting-info" role="button" tabindex="0" data-press>
                   <div class="setting-title">{{ t('settings.github_sync') }}</div>
                   <div class="setting-desc">{{ t('settings.github_sync_desc') }}</div>
                 </div>
@@ -1088,7 +1096,7 @@ for (const dialog of [
               <!-- 立即同步 -->
               <div class="setting-card sub-card" style="cursor: pointer" @click="syncStore.syncGitHub()">
                 <div class="setting-icon-wrap"><span class="material-symbols-rounded">cloud_upload</span></div>
-                <div class="setting-info">
+                <div class="setting-info" role="button" tabindex="0" data-press>
                   <div class="setting-title">{{ t('settings.sync_now') }}</div>
                   <div class="setting-desc">
                     <template v-if="syncStore.github.lastSyncTime">{{ t('settings.last_sync', { time: formatSyncTime(syncStore.github.lastSyncTime) }) }}</template>
@@ -1120,7 +1128,7 @@ for (const dialog of [
             <!-- WebDAV 同步 -->
             <div class="setting-card" style="cursor: pointer" @click="syncStore.webdav.configured ? syncStore.syncWebDav() : (showWebDavDialog = true)">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">dns</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.webdav_sync') }}</div>
                 <div class="setting-desc">
                   <template v-if="syncStore.webdav.configured">
@@ -1131,7 +1139,7 @@ for (const dialog of [
                 </div>
               </div>
               <span v-if="syncStore.isSyncing" class="material-symbols-rounded spinning" style="font-size: 20px">progress_activity</span>
-              <button v-else-if="syncStore.webdav.configured" class="sync-disconnect-btn" @click.stop="syncStore.disconnectWebDav()">
+              <button v-else-if="syncStore.webdav.configured" class="sync-disconnect-btn" :title="t('settings.clear_config')" :aria-label="t('settings.clear_config')" @click.stop="showClearWebDavConfirm = true">
                 <span class="material-symbols-rounded" style="font-size: 18px">link_off</span>
               </button>
               <span v-else class="material-symbols-rounded" style="font-size: 20px; opacity: 0.3">chevron_right</span>
@@ -1150,7 +1158,7 @@ for (const dialog of [
             <div class="section-label">{{ t('settings.group_transfer') }}</div>
             <div class="setting-card" style="cursor: pointer" @click="syncStore.exportPlaylists()">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">upload_file</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.export_playlist') }}</div>
                 <div class="setting-desc">{{ t('settings.export_playlist_desc') }}</div>
               </div>
@@ -1158,7 +1166,7 @@ for (const dialog of [
             </div>
             <div class="setting-card" style="cursor: pointer" @click="syncStore.importPlaylists()">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">download</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.import_playlist') }}</div>
                 <div class="setting-desc">{{ t('settings.import_playlist_desc') }}</div>
               </div>
@@ -1166,7 +1174,7 @@ for (const dialog of [
             </div>
             <div class="setting-card" style="cursor: pointer" @click="configTransferMode = 'export'">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">settings_backup_restore</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.export_config') }}</div>
                 <div class="setting-desc">{{ t('settings.export_config_desc') }}</div>
               </div>
@@ -1174,7 +1182,7 @@ for (const dialog of [
             </div>
             <div class="setting-card" style="cursor: pointer" @click="configTransferMode = 'import'">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">restore</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.import_config') }}</div>
                 <div class="setting-desc">{{ t('settings.import_config_desc') }}</div>
               </div>
@@ -1306,6 +1314,8 @@ for (const dialog of [
                 </div>
                 <button
                   class="download-cancel-btn"
+                  :title="t('download.cancel_task')"
+                  :aria-label="t('download.cancel_task')"
                   :disabled="task.status === 'cancelling' || task.status === 'cancelled' || task.status === 'error' || task.status === 'already_exists'"
                   @click="cancelDownload(task.trackId)"
                 >
@@ -1315,7 +1325,7 @@ for (const dialog of [
             </template>
             <div v-else class="setting-card" style="cursor: pointer" @click="goToDownloads">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">folder_open</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.go_to_downloads') }}</div>
                 <div class="setting-desc">{{ completedDownloadCount > 0 ? t('player.track_count', { count: completedDownloadCount }) : t('settings.no_active_downloads') }}</div>
               </div>
@@ -1384,7 +1394,7 @@ for (const dialog of [
             </SettingReveal>
             <div class="setting-card" style="cursor: pointer" @click="openDownloadTemplateDialog">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">text_fields</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.download_format') }}</div>
                 <div class="setting-desc">{{ downloadNameTemplate }}</div>
               </div>
@@ -1433,7 +1443,7 @@ for (const dialog of [
             <CacheLocationSetting />
             <div class="setting-card" style="cursor: pointer" @click="openStorageManagement">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">database</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.storage_usage_title') }}</div>
                 <div class="setting-desc">{{ t('settings.storage_usage_desc') }}</div>
               </div>
@@ -1507,7 +1517,7 @@ for (const dialog of [
             </div>
             <div class="setting-card" style="cursor: pointer" @click="openLogDir">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">folder_open</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.open_log_dir') }}</div>
                 <div class="setting-desc">{{ t('settings.open_log_dir_desc') }}</div>
               </div>
@@ -1522,7 +1532,7 @@ for (const dialog of [
               <div class="setting-icon-wrap accent">
                 <img :src="appIconUrl(appIcon)" alt="NeriPlayer" style="width: 24px; height: 24px; border-radius: 4px;" />
               </div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press :aria-expanded="isExpanded('about')">
                 <div class="setting-title about-wordmark">NeriPlayer <span class="about-wordmark-hand">Desktop</span>{{ devModeEnabled ? ' (dev)' : '' }}</div>
                 <div class="setting-desc mono-build-value">
                   {{ t('settings.version_info', {
@@ -1548,7 +1558,7 @@ for (const dialog of [
                 @click="copyBuildValue(buildInfo.build_uuid, $event)"
               >
                 <div class="setting-icon-wrap"><span class="material-symbols-rounded">fingerprint</span></div>
-                <div class="setting-info">
+                <div class="setting-info" role="button" tabindex="0" data-press>
                   <div class="setting-title">{{ t('settings.build_uuid') }}</div>
                   <div class="setting-desc mono-build-value">{{ buildInfo.build_uuid }}</div>
                 </div>
@@ -1560,7 +1570,7 @@ for (const dialog of [
                 @click="copyBuildValue(buildInfo.build_timestamp, $event)"
               >
                 <div class="setting-icon-wrap"><span class="material-symbols-rounded">schedule</span></div>
-                <div class="setting-info">
+                <div class="setting-info" role="button" tabindex="0" data-press>
                   <div class="setting-title">{{ t('settings.build_time') }}</div>
                   <div class="setting-desc mono-build-value">{{ buildInfo.build_timestamp }}</div>
                 </div>
@@ -1595,7 +1605,7 @@ for (const dialog of [
             <div class="section-label">{{ t('settings.group_links') }}</div>
             <div class="setting-card" style="cursor: pointer" @click="openExternalUrl(PROJECT_REPOSITORY_URL)">
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">code</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.github') }}</div>
                 <div class="setting-desc">{{ t('settings.github_desc') }}</div>
               </div>
@@ -1608,7 +1618,7 @@ for (const dialog of [
               @click="openExternalUrl(FFMPEG_LEGAL_URL)"
             >
               <div class="setting-icon-wrap"><span class="material-symbols-rounded">graphic_eq</span></div>
-              <div class="setting-info">
+              <div class="setting-info" role="button" tabindex="0" data-press>
                 <div class="setting-title">{{ t('settings.ffmpeg_component') }}</div>
                 <div class="setting-desc">{{ ffmpegComponentText }}</div>
               </div>

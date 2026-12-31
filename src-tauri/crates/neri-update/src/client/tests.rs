@@ -1,219 +1,15 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpListener;
 
 use super::*;
-use crate::route::{GitHubProxy, RouteAccess};
 use crate::signing::{generate_keypair, sign};
+use net::{serve, Asked, FakeNet, Reply};
 
-/// 假服务器对一次请求的回应
-#[derive(Clone)]
-enum Reply {
-    /// 按 Range 给出内容
-    Serve(Vec<u8>),
-    /// 不认 Range，总是从头给整个文件
-    Whole(Vec<u8>),
-    /// 不管要哪一段，都拿缓存的这一段来答复
-    Cached(Vec<u8>, Range<usize>),
-    /// 按 Range 给，发了这么多字节就断开
-    Cut(Vec<u8>, usize),
-    /// 按 Range 给，但每隔这么多毫秒只发一个字节
-    Drip(Vec<u8>, u64),
-    /// 等这么久才给回应头，再等这么久才给正文
-    Late(Vec<u8>, Duration),
-    Refuse(&'static str, &'static str, &'static str),
-    /// 收下请求，一直不回应
-    Silent,
-    Hangup,
-}
-
-struct Asked {
-    host: String,
-    path: String,
-    range: Option<Range<usize>>,
-}
-
-/// 直连和各个代理都解析到同一个本机服务，按 Host 决定怎么回应
-struct FakeNet {
-    port: u16,
-    asked: Arc<Mutex<Vec<String>>>,
-}
-
-impl FakeNet {
-    async fn start(answer: impl Fn(&Asked) -> Reply + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let asked = Arc::<Mutex<Vec<String>>>::default();
-        let log = asked.clone();
-        let answer = Arc::new(answer);
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let (log, answer) = (log.clone(), answer.clone());
-                tokio::spawn(async move {
-                    let request = read_request(&mut socket).await;
-                    let range = request.range.as_ref().map_or(String::new(), |range| {
-                        format!(" {}..{}", range.start, range.end)
-                    });
-                    let name = request.path.rsplit('/').next().unwrap();
-                    let line = format!("{} {name}{range}", request.host);
-                    log.lock().unwrap().push(line);
-                    let _ = respond(&mut socket, answer(&request), request.range).await;
-                });
-            }
-        });
-        Self { port, asked }
-    }
-
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
-
-    /// 依次问了哪些主机
-    fn hosts(&self) -> Vec<String> {
-        let host = |line: String| line.split(' ').next().unwrap_or_default().to_string();
-        self.asked().into_iter().map(host).collect()
-    }
-
-    fn url(&self, name: &str) -> String {
-        format!("http://github.com:{}/o/r/{name}", self.port)
-    }
-
-    fn proxy(&self, host: &str) -> GitHubProxy {
-        GitHubProxy::for_test(&format!("http://{host}:{}/", self.port))
-    }
-
-    fn access(&self, hosts: &[&str]) -> Arc<RouteAccess> {
-        let access = Arc::<RouteAccess>::default();
-        access.allow(hosts.iter().map(|host| self.proxy(host)).collect());
-        access
-    }
-
-    fn fetcher(&self, access: &Arc<RouteAccess>) -> HttpFetcher {
-        let address = ([127, 0, 0, 1], self.port).into();
-        let builder = ["github.com", "a.test", "b.test"]
-            .into_iter()
-            .fold(reqwest::Client::builder().no_proxy(), |builder, host| {
-                builder.resolve(host, address)
-            });
-        let client = HttpFetcher::default_client(builder, "NeriPlayer-Test/1").unwrap();
-        HttpFetcher {
-            connected: || true,
-            ..HttpFetcher::new(client, access.start())
-        }
-    }
-}
-
-async fn read_request(socket: &mut TcpStream) -> Asked {
-    let mut head = Vec::new();
-    let mut buffer = [0_u8; 1024];
-    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-        let read = socket.read(&mut buffer).await.unwrap();
-        assert!(read > 0, "request ended early");
-        head.extend_from_slice(&buffer[..read]);
-    }
-    let head = String::from_utf8(head).unwrap();
-    let field = |name: &str| {
-        head.lines().find_map(|line| {
-            let (key, value) = line.split_once(": ")?;
-            key.eq_ignore_ascii_case(name).then(|| value.to_string())
-        })
-    };
-    let range = field("range").map(|value| {
-        let (start, last) = value
-            .strip_prefix("bytes=")
-            .unwrap()
-            .split_once('-')
-            .unwrap();
-        start.parse().unwrap()..last.parse::<usize>().unwrap() + 1
-    });
-    Asked {
-        host: field("host").unwrap().split(':').next().unwrap().into(),
-        path: head.split(' ').nth(1).unwrap().into(),
-        range,
-    }
-}
-
-async fn respond(
-    socket: &mut TcpStream,
-    reply: Reply,
-    range: Option<Range<usize>>,
-) -> std::io::Result<()> {
-    let (content, limit, drip) = match reply {
-        Reply::Hangup => return Ok(()),
-        Reply::Silent => {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            return Ok(());
-        }
-        Reply::Refuse(status, headers, body) => {
-            let head = format!(
-                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            return socket.write_all(head.as_bytes()).await;
-        }
-        Reply::Whole(content) => return serve(socket, "200 OK", "", &content).await,
-        Reply::Late(content, wait) => {
-            tokio::time::sleep(wait).await;
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-                content.len()
-            );
-            socket.write_all(head.as_bytes()).await?;
-            tokio::time::sleep(wait).await;
-            return socket.write_all(&content).await;
-        }
-        Reply::Serve(content) => (content, usize::MAX, None),
-        Reply::Cut(content, limit) => (content, limit, None),
-        Reply::Drip(content, interval) => (content, usize::MAX, Some(interval)),
-        Reply::Cached(content, cached) => {
-            let span = content_range(&cached, content.len());
-            return serve(socket, "206 Partial Content", &span, &content[cached]).await;
-        }
-    };
-    let Some(range) = range else {
-        return serve(socket, "200 OK", "", &content).await;
-    };
-    let span = content_range(&range, content.len());
-    let part = &content[range];
-    if let Some(interval) = drip {
-        let head = format!(
-            "HTTP/1.1 206 Partial Content\r\n{span}Content-Length: {}\r\n\r\n",
-            part.len()
-        );
-        socket.write_all(head.as_bytes()).await?;
-        for byte in part {
-            socket.write_all(&[*byte]).await?;
-            tokio::time::sleep(Duration::from_millis(interval)).await;
-        }
-        return Ok(());
-    }
-    let head = format!(
-        "HTTP/1.1 206 Partial Content\r\n{span}Content-Length: {}\r\nConnection: close\r\n\r\n",
-        part.len()
-    );
-    socket.write_all(head.as_bytes()).await?;
-    socket.write_all(&part[..limit.min(part.len())]).await
-}
-
-fn content_range(range: &Range<usize>, total: usize) -> String {
-    let last = range.end - 1;
-    format!("Content-Range: bytes {}-{last}/{total}\r\n", range.start)
-}
-
-async fn serve(
-    socket: &mut TcpStream,
-    status: &str,
-    headers: &str,
-    body: &[u8],
-) -> std::io::Result<()> {
-    let head = format!(
-        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    socket.write_all(head.as_bytes()).await?;
-    socket.write_all(body).await
-}
+mod net;
+mod patience;
+mod stale;
 
 /// 签好名的清单
 struct Signed {
@@ -223,16 +19,19 @@ struct Signed {
 }
 
 fn signed(version: &str) -> Signed {
-    let (private_key, key) = generate_keypair().unwrap();
+    signed_at(&generate_keypair().unwrap(), version, 1)
+}
+
+fn signed_at((private_key, key): &(String, String), version: &str, build_epoch: u64) -> Signed {
     let manifest = format!(
-        r#"{{"schema":1,"version":"{version}","buildEpoch":1,"releaseTag":"t","releaseUrl":"u","platforms":{{}}}}"#
+        r#"{{"schema":1,"version":"{version}","buildEpoch":{build_epoch},"releaseTag":"t","releaseUrl":"u","platforms":{{}}}}"#
     )
     .into_bytes();
-    let signature = sign(&manifest, &private_key).unwrap().into_bytes();
+    let signature = sign(&manifest, private_key).unwrap().into_bytes();
     Signed {
         manifest,
         signature,
-        key,
+        key: key.clone(),
     }
 }
 
@@ -330,7 +129,7 @@ async fn a_proxy_is_not_contacted_while_github_answers() {
     let net = FakeNet::start(move |asked| served.reply(asked)).await;
     let access = net.access(&["a.test", "b.test"]);
     let manifest = (net.fetcher(&access))
-        .fetch_manifest(&net.url("m.json"), &release.key)
+        .fetch_manifest(&net.url("m.json"), &release.key, 0)
         .await
         .unwrap();
     assert_eq!(manifest.version, "2.0.0");
@@ -342,12 +141,12 @@ async fn without_a_proxy_a_blocked_github_is_reported_and_nobody_else_is_asked()
     let net = FakeNet::start(|_| Reply::Hangup).await;
     let url = net.url("m.json");
     let mut fetcher = net.fetcher(&net.access(&[]));
-    let error = fetcher.fetch_manifest(&url, "").await.unwrap_err();
+    let error = fetcher.fetch_manifest(&url, "", 0).await.unwrap_err();
     assert_eq!(error.code(), "network");
     assert_eq!(net.asked(), ["github.com m.json"]);
 
     fetcher.connected = || false;
-    let error = fetcher.fetch_manifest(&url, "").await.unwrap_err();
+    let error = fetcher.fetch_manifest(&url, "", 0).await.unwrap_err();
     assert_eq!(error.code(), "offline");
 }
 
@@ -365,7 +164,7 @@ async fn a_silent_github_gives_way_to_the_proxies_in_order() {
     let mut fetcher = net.fetcher(&access);
     fetcher.limits.direct_response = Duration::from_millis(100);
     let url = net.url("m.json");
-    let manifest = fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    let manifest = fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     assert_eq!(manifest.version, "2.0.0");
     let expected = [
         "github.com m.json",
@@ -378,7 +177,7 @@ async fn a_silent_github_gives_way_to_the_proxies_in_order() {
     // 再查一次：仍先问 GitHub，代理里从走通过的那个开始
     let mut fetcher = net.fetcher(&access);
     fetcher.limits.direct_response = Duration::from_millis(100);
-    fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     let expected = ["github.com m.json", "b.test m.json", "b.test m.json.sig"];
     assert_eq!(net.asked()[4..], expected);
 }
@@ -399,12 +198,12 @@ async fn a_manifest_a_proxy_changed_is_never_accepted() {
     .await;
     let url = net.url("m.json");
     let fetcher = net.fetcher(&net.access(&["a.test", "b.test"]));
-    let manifest = fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    let manifest = fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     assert_eq!(manifest.version, "2.0.0");
 
     honest.store(false, Ordering::Relaxed);
     let fetcher = net.fetcher(&net.access(&["a.test", "b.test"]));
-    let error = fetcher.fetch_manifest(&url, &release.key).await;
+    let error = fetcher.fetch_manifest(&url, &release.key, 0).await;
     assert_eq!(error.unwrap_err().code(), "signature");
 }
 
@@ -420,7 +219,9 @@ async fn an_old_manifest_with_a_new_signature_is_not_mixed_across_routes() {
     })
     .await;
     let fetcher = net.fetcher(&net.access(&["a.test", "b.test"]));
-    let manifest = fetcher.fetch_manifest(&net.url("m.json"), &new.key).await;
+    let manifest = fetcher
+        .fetch_manifest(&net.url("m.json"), &new.key, 0)
+        .await;
     assert_eq!(manifest.unwrap().version, "2.0.0");
     assert_eq!(net.asked()[3..], ["b.test m.json", "b.test m.json.sig"]);
 }
@@ -435,7 +236,7 @@ async fn turning_the_proxy_off_stops_a_running_check_at_once() {
     let access = net.access(&["a.test", "b.test"]);
     let fetcher = net.fetcher(&access);
     let url = net.url("m.json");
-    let check = tokio::spawn(async move { fetcher.fetch_manifest(&url, "").await });
+    let check = tokio::spawn(async move { fetcher.fetch_manifest(&url, "", 0).await });
     while net.asked().len() < 2 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -536,113 +337,6 @@ async fn damaged_bytes_are_thrown_away_before_another_route_is_used() {
 }
 
 #[tokio::test]
-async fn a_route_that_hardly_moves_is_left_unless_it_is_the_last_one() {
-    let blob = bytes(60);
-    let content = blob.clone();
-    let net = FakeNet::start(move |asked| match asked.host.as_str() {
-        "github.com" => Reply::Drip(content.clone(), 10),
-        _ => Reply::Serve(content.clone()),
-    })
-    .await;
-    let slow = |fetcher: &mut HttpFetcher| {
-        fetcher.limits.pace_window = Duration::from_millis(100);
-        fetcher.limits.pace_bytes = 1000;
-    };
-    let mut fetcher = net.fetcher(&net.access(&["a.test"]));
-    slow(&mut fetcher);
-    let (result, _) = download(&fetcher, net.url("blob"), &blob, 0..60).await;
-    assert_eq!(result.unwrap(), blob);
-    assert_eq!(net.asked().len(), 2);
-
-    // 刚取过清单的线路也一样：小文件给得快，不代表大文件下得动
-    let mut fetcher = net.fetcher(&net.access(&["a.test"]));
-    slow(&mut fetcher);
-    let github = parse_url(&net.url("blob")).unwrap();
-    let direct = &fetcher.run.legs(&github, Purpose::Files)[0];
-    fetcher.run.worked(direct).unwrap();
-    let (result, _) = download(&fetcher, net.url("blob"), &blob, 0..60).await;
-    assert_eq!(result.unwrap(), blob);
-    assert_eq!(net.hosts()[2..], ["github.com", "a.test"]);
-
-    // 没有别的线路时，再慢也等它下完
-    let mut fetcher = net.fetcher(&net.access(&[]));
-    slow(&mut fetcher);
-    let (result, _) = download(&fetcher, net.url("blob"), &blob, 0..60).await;
-    assert_eq!(result.unwrap(), blob);
-}
-
-#[tokio::test]
-async fn a_route_that_worked_before_is_left_when_it_goes_silent() {
-    let blob = bytes(60);
-    let content = blob.clone();
-    let net = FakeNet::start(move |asked| match asked.host.as_str() {
-        "github.com" => Reply::Silent,
-        _ => Reply::Serve(content.clone()),
-    })
-    .await;
-    let mut fetcher = net.fetcher(&net.access(&["a.test"]));
-    fetcher.limits.pace_window = Duration::from_millis(100);
-    let github = parse_url(&net.url("blob")).unwrap();
-    let direct = &fetcher.run.legs(&github, Purpose::Files)[0];
-    fetcher.run.worked(direct).unwrap();
-    let (result, _) = download(&fetcher, net.url("blob"), &blob, 0..60).await;
-    assert_eq!(result.unwrap(), blob);
-    assert_eq!(net.hosts(), ["github.com", "a.test"]);
-}
-
-#[tokio::test]
-async fn a_slow_route_is_used_after_all_when_the_others_do_not_work() {
-    let blob = bytes(60);
-    let content = blob.clone();
-    let net = FakeNet::start(move |asked| match asked.host.as_str() {
-        "github.com" => Reply::Drip(content.clone(), 10),
-        _ => Reply::Refuse("502 Bad Gateway", "", ""),
-    })
-    .await;
-    let mut fetcher = net.fetcher(&net.access(&["a.test"]));
-    fetcher.limits.pace_window = Duration::from_millis(100);
-    fetcher.limits.pace_bytes = 1000;
-    let (result, _) = download(&fetcher, net.url("blob"), &blob, 0..60).await;
-    assert_eq!(result.unwrap(), blob);
-    assert_eq!(net.hosts(), ["github.com", "a.test", "github.com"]);
-}
-
-#[tokio::test]
-async fn a_proxy_that_stalls_does_not_keep_a_slower_but_working_route_waiting() {
-    let blob = bytes(60);
-    let content = blob.clone();
-    let net = FakeNet::start(move |asked| match asked.host.as_str() {
-        "github.com" => Reply::Drip(content.clone(), 10),
-        // 比直连还慢，等它下完要一分多钟
-        _ => Reply::Drip(content.clone(), 1500),
-    })
-    .await;
-    let mut fetcher = net.fetcher(&net.access(&["a.test"]));
-    fetcher.limits.pace_window = Duration::from_millis(100);
-    fetcher.limits.pace_bytes = 1000;
-    let (result, _) = download(&fetcher, net.url("blob"), &blob, 0..60).await;
-    assert_eq!(result.unwrap(), blob);
-    assert_eq!(net.hosts(), ["github.com", "a.test", "github.com"]);
-}
-
-#[tokio::test]
-async fn a_manifest_that_is_already_arriving_is_not_given_up_for_a_proxy() {
-    let release = Arc::new(signed("2.0.0"));
-    let served = release.clone();
-    let net = FakeNet::start(move |asked| match served.reply(asked) {
-        // 回应头和正文各等一会儿，单看都没超时
-        Reply::Serve(content) => Reply::Late(content, Duration::from_millis(300)),
-        other => other,
-    })
-    .await;
-    let mut fetcher = net.fetcher(&net.access(&["a.test"]));
-    fetcher.limits.direct_response = Duration::from_millis(500);
-    let url = net.url("m.json");
-    fetcher.fetch_manifest(&url, &release.key).await.unwrap();
-    assert_eq!(net.hosts(), ["github.com", "github.com"]);
-}
-
-#[tokio::test]
 async fn a_server_without_range_support_still_delivers_the_right_part() {
     let blob = bytes(5000);
     let content = blob.clone();
@@ -671,7 +365,7 @@ async fn refusals_are_told_apart_from_an_unreachable_server() {
     ] {
         let net = FakeNet::start(move |_| Reply::Refuse(status, headers, body)).await;
         let fetcher = net.fetcher(&net.access(&[]));
-        let error = fetcher.fetch_manifest(&net.url("m.json"), "").await;
+        let error = fetcher.fetch_manifest(&net.url("m.json"), "", 0).await;
         assert_eq!(error.unwrap_err().code(), code, "{status} {headers}{body}");
     }
 }

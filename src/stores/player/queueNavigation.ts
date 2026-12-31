@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
@@ -11,8 +12,10 @@ import { failureAction as failureButton } from '@/stores/mods/app/gates'
 import {
   resolvePlaybackFailureAdvanceAction, shouldRestartOnPrevious, type PlaybackStartupWatchdog,
 } from '@/modules/playback/playbackPolicy'
+import { firstPlayable, lastPlayable, passedOver, type QueueSkips } from '@/modules/playback/playbackQueue'
 import { isServerTrack } from '@/modules/server/serverSong'
 import { createLogger } from '@/utils/logger'
+import type { PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
 import type { TrackInfo } from '@/types/track'
 import type { PlaybackCommandSource, PlaybackControl, PlayerCoreState, PlayFunction, SeekControl } from './types'
 
@@ -44,7 +47,8 @@ const MAX_STARTUP_RECOVERY_ATTEMPTS = 2
 const STARTUP_WATCHDOG_REMOTE_MS = 8_000
 const STARTUP_WATCHDOG_YOUTUBE_MS = 12_000
 
-export interface QueueNavigationContext extends PlayerCoreState {
+export interface QueueNavigationContext extends PlayerCoreState,
+  Pick<PlaybackDislikes, 'queueSkips' | 'upcomingShuffled' | 'indexAhead' | 'recordPassed'> {
   play: PlayFunction
   pause: PlaybackControl
   seekTo: SeekControl
@@ -74,6 +78,7 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     play, pause, seekTo, markCommandSource, blockedByListenTogether, internalFollowUpSource,
     rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove, savePlayerState,
     currentRenderedPosition, renewStreamOnResume, isCurrentRequest, playbackStartupWatchdog,
+    queueSkips, upcomingShuffled, indexAhead, recordPassed,
   } = ctx
 
   function schedulePlaybackStartupWatchdog(
@@ -208,13 +213,12 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
 
   /** 放不了的这首之后往哪走 */
   function afterFailure() {
+    const skips = queueSkips()
     return resolvePlaybackFailureAdvanceAction({
       currentIndex: queueIndex.value,
       queueSize: queue.value.length,
-      repeatAll: repeatMode.value === 'all',
-      shuffle: shuffleEnabled.value,
-      shuffleFutureSize: shuffleFuture.value.length,
-      shuffleBagSize: shuffleBag.value.length,
+      hasSongAhead: indexAhead(skips) >= 0,
+      canWrap: repeatMode.value === 'all' && queue.value.some((_, index) => index !== queueIndex.value && !skips(index)),
     })
   }
 
@@ -248,6 +252,41 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     if (pendingReplayTrackId && trackId !== pendingReplayTrackId) pendingReplayTrackId = null
   }
 
+  /** 随机播放切到 `at`（在接下来的顺序里排第几）：前面越过的歌也算轮到过，和当前歌一起进回退历史 */
+  function takeShuffled(upcoming: readonly number[], at: number): number {
+    if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleHistory.value.push(queueIndex.value)
+    shuffleHistory.value.push(...upcoming.slice(0, at))
+    const fromFuture = Math.min(at + 1, shuffleFuture.value.length)
+    shuffleFuture.value.splice(shuffleFuture.value.length - fromFuture)
+    shuffleBag.value.splice(0, at + 1 - fromFuture)
+    return upcoming[at]
+  }
+
+  /** 随机播放的下一首（三栈模型）和越过了哪些；放完了又不回到开头时返回 null */
+  function nextShuffled(wraps: boolean, skips: QueueSkips): { index: number; passed: number[] } | null {
+    // future 栈（previous 回退过的）排在未播放池前面；池子重建时已洗牌，按顺序消费才能与队列和预取一致
+    const upcoming = upcomingShuffled()
+    const at = firstPlayable(0, upcoming.length, place => skips(upcoming[place]))
+    if (at >= 0) return { index: takeShuffled(upcoming, at), passed: upcoming.slice(0, at) }
+    if (!wraps) return null
+    shuffleFuture.value = []
+    rebuildShuffleBag()
+    const reshuffled = upcomingShuffled()
+    const first = firstPlayable(0, reshuffled.length, place => skips(reshuffled[place]))
+    // 队列里能播的只有当前这首：和顺序播放回绕到开头一样重播它
+    if (first < 0) return { index: queueIndex.value, passed: upcoming }
+    return { index: takeShuffled(reshuffled, first), passed: [...upcoming, ...reshuffled.slice(0, first)] }
+  }
+
+  /** 顺序播放的下一首和越过了哪些；到了队尾又不回到开头时返回 null */
+  function nextInOrder(wraps: boolean, skips: QueueSkips): { index: number; passed: number[] } | null {
+    const following = queueIndex.value + nextQueueOffset.value
+    const size = queue.value.length
+    const ahead = firstPlayable(following, size, skips)
+    const index = ahead < 0 && wraps ? firstPlayable(0, size, skips) : ahead
+    return index < 0 ? null : { index, passed: passedOver(following, index, size) }
+  }
+
   /**
    * 用户手动下一首（对齐 Android nextImpl）
    * - 不管 repeat_one，始终推进
@@ -274,46 +313,11 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       }
     }
 
-    let nextIdx: number
-    if (shuffleEnabled.value) {
-      // Shuffle 三栈模型
-      if (shuffleFuture.value.length > 0) {
-        // 优先从 future 栈弹出（previous 回退过的）
-        if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleHistory.value.push(queueIndex.value)
-        nextIdx = shuffleFuture.value.pop()!
-      } else if (shuffleBag.value.length > 0) {
-        // 未播放池在重建时已洗牌，按顺序消费才能与队列和预取一致
-        if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleHistory.value.push(queueIndex.value)
-        nextIdx = shuffleBag.value.shift()!
-      } else {
-        // bag 已空
-        if (force || repeatMode.value === 'all') {
-          rebuildShuffleBag()
-          if (shuffleBag.value.length > 0) {
-            if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleHistory.value.push(queueIndex.value)
-            nextIdx = shuffleBag.value.shift()!
-          } else {
-            // 队列只有当前这首：和顺序播放回绕到开头一样重播它
-            nextIdx = queueIndex.value
-          }
-        } else {
-          return // 顺序播放结束
-        }
-      }
-    } else {
-      const followingIdx = queueIndex.value + nextQueueOffset.value
-      if (followingIdx < queue.value.length) {
-        nextIdx = followingIdx
-      } else {
-        if (force || repeatMode.value === 'all') {
-          nextIdx = 0
-        } else {
-          // 已在末尾，不动
-          return
-        }
-      }
-    }
-    await play(queue.value[nextIdx], commandSource, 0, false, false, nextIdx, true)
+    const wraps = force || repeatMode.value === 'all'
+    const step = shuffleEnabled.value ? nextShuffled(wraps, queueSkips()) : nextInOrder(wraps, queueSkips())
+    if (!step) return
+    recordPassed(step.passed.map(index => queue.value[index]), queue.value[step.index])
+    await play(queue.value[step.index], commandSource, 0, false, false, step.index, true)
   }
 
   /**
@@ -336,11 +340,15 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       return
     }
 
+    const skips = queueSkips()
     if (shuffleEnabled.value) {
-      // Shuffle：从 history 栈回溯
-      if (shuffleHistory.value.length > 0) {
+      // Shuffle：从 history 栈回溯，跳过的歌留在 future 里，再往后切时顺序不变
+      const at = lastPlayable(shuffleHistory.value.length - 1, place => skips(shuffleHistory.value[place]))
+      if (at >= 0) {
         if (!queueSelectionNeedsPlayback.value && queueIndex.value >= 0) shuffleFuture.value.push(queueIndex.value)
-        const prevIdx = shuffleHistory.value.pop()!
+        const [prevIdx, ...passed] = shuffleHistory.value.splice(at)
+        shuffleFuture.value.push(...passed.reverse())
+        recordPassed([], queue.value[prevIdx])
         await play(queue.value[prevIdx], commandSource, 0, false, false, prevIdx, true)
       } else {
         seekTo(0, commandSource) // 无历史，重新开始当前曲目
@@ -349,12 +357,11 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     }
 
     // 非 shuffle 模式
-    if (queueIndex.value > 0) {
-      await play(queue.value[queueIndex.value - 1], commandSource, 0, false, false, queueIndex.value - 1)
-    } else if (repeatMode.value === 'all') {
-      await play(queue.value[queue.value.length - 1], commandSource, 0, false, false, queue.value.length - 1)
-    }
-    // else: 已在开头且非列表循环，不动
+    const before = lastPlayable(queueIndex.value - 1, skips)
+    const prevIdx = before < 0 && repeatMode.value === 'all' ? lastPlayable(queue.value.length - 1, skips) : before
+    if (prevIdx < 0) return // 已在开头且非列表循环，不动
+    recordPassed([], queue.value[prevIdx])
+    await play(queue.value[prevIdx], commandSource, 0, false, false, prevIdx)
   }
 
   async function toggleShuffle() {
@@ -410,8 +417,52 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     savePlayerState()
   }
 
+  /**
+   * 选中的一批歌按给定顺序接在正在播放的后面，已经在队列里的挪过来，正在播放的那首留在原处（对齐 Android insertAll）。
+   * 队列最多放 `limit` 首，返回会接着播放的和放不下的各有几首
+   */
+  function addTracksToQueueNext(tracks: readonly TrackInfo[], limit = Infinity): { added: number, full: number } {
+    // 正在播放的歌刚被移除时，选中的是还没播的下一首，新歌要排到它前面（见 addToQueueNext）
+    const beforeSelection = !shuffleEnabled.value && nextQueueOffset.value === 0
+    const playingId = beforeSelection ? undefined : queue.value[queueIndex.value]?.id
+    const firstCopies = new Map<string, number>()
+    toRaw(queue.value).forEach((item, index) => {
+      if (!firstCopies.has(item.id)) firstCopies.set(item.id, index)
+    })
+    let room = limit - queue.value.length
+    const wanted = tracks.filter(track => track.id !== playingId)
+    const added = wanted.filter(track => firstCopies.has(track.id) || room-- > 0)
+    const result = { added: added.length, full: wanted.length - added.length }
+    if (added.length === 0) return result
+    pendingReplayTrackId = null
+
+    const moved = new Set(added.flatMap(track => firstCopies.get(track.id) ?? []))
+    const kept: TrackInfo[] = []
+    // 队列位置 -> 挪走重复的歌以后的位置
+    const places = queue.value.map((item, index) => (moved.has(index) ? kept.length : kept.push(item) - 1))
+    const at = queueIndex.value < 0 ? 0 : places[queueIndex.value] + (beforeSelection ? 0 : 1)
+    const shifted = (indices: number[]) => indices.filter(index => !moved.has(index))
+      .map(index => (places[index] >= at ? places[index] + added.length : places[index]))
+
+    queue.value = [...kept.slice(0, at), ...added, ...kept.slice(at)]
+    if (beforeSelection) {
+      queueIndex.value = at
+      currentTrack.value = queue.value[at]
+    } else if (queueIndex.value >= 0) {
+      queueIndex.value = at - 1
+    }
+    if (shuffleEnabled.value) {
+      shuffleBag.value = shifted(shuffleBag.value)
+      shuffleHistory.value = shifted(shuffleHistory.value)
+      // 待播栈后进先出，倒着放进去才按给定顺序播放
+      shuffleFuture.value = [...shifted(shuffleFuture.value), ...added.map((_, index) => at + index).reverse()]
+    }
+    savePlayerState()
+    return result
+  }
+
   return {
-    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, discardSupersededReplay,
+    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, addTracksToQueueNext, discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, confirmPlaybackProgress, handlePlaybackFailure,
     recoverStalledPlayback,
   }

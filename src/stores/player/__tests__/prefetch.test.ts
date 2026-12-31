@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
 import { playbackPrefetchManager } from '@/modules/playback/playbackPrefetch'
 import { createPlaybackPrefetch } from '@/stores/player/prefetch'
-import type { PlayerCoreState } from '@/stores/player/types'
 import { deferred, flushPromises, type Deferred } from '@/stores/__tests__/storeTestUtils'
 import type { RepeatMode, TrackInfo } from '@/types/track'
 
@@ -23,7 +22,7 @@ function track(id: number): TrackInfo {
 
 function setup(ids: number[], index = 0) {
   const queue = ref(ids.map(track))
-  const ctx = {
+  const ctx: Parameters<typeof createPlaybackPrefetch>[0] = {
     settings: reactive({
       neteaseQuality: 'exhigh', qqMusicQuality: 'high', biliQuality: 'high', youtubeQuality: 'high',
       youtubePlaybackSource: 'automatic', neteaseAutoSourceSwitch: false, neteaseLocalSourceFallback: false,
@@ -37,14 +36,19 @@ function setup(ids: number[], index = 0) {
     shuffleFuture: ref<number[]>([]),
     durationMs: ref(0),
     currentTrack: ref<TrackInfo | null>(queue.value[index] ?? null),
-  } as unknown as PlayerCoreState
+    queueSkips: () => (place: number) => skippedIds.has(queue.value[place].id),
+    upcomingShuffled: () => [...ctx.shuffleFuture.value].reverse().concat(ctx.shuffleBag.value),
+  } as unknown as Parameters<typeof createPlaybackPrefetch>[0]
   return { ctx, ...createPlaybackPrefetch(ctx) }
 }
 
+/** 切歌时会跳过的歌 */
+const skippedIds = new Set<string>()
 let cacheLookups: Deferred<boolean>[]
 
 beforeEach(() => {
   cacheLookups = []
+  skippedIds.clear()
   mocks.invoke = async (command) => {
     expect(command).toBe('has_cached_audio')
     const lookup = deferred<boolean>()
@@ -94,5 +98,31 @@ describe('maybePrefetchNext', () => {
 
     expect(retarget.mock.calls.map(([tracks]) => tracks)).toEqual([[], []])
     expect(cacheLookups).toHaveLength(1)
+  })
+})
+
+describe('nextPrefetchTracks with songs that will be skipped', () => {
+  const upcoming = ({ nextPrefetchTracks }: ReturnType<typeof setup>) => nextPrefetchTracks().map(item => item.id)
+
+  it('looks past them, around the end only with repeat all', () => {
+    const state = setup([1, 2, 3, 4], 1)
+    skippedIds.add('netease:3')
+    expect(upcoming(state)).toEqual(['netease:4'])
+    skippedIds.add('netease:4')
+    expect(upcoming(state)).toEqual([])
+    state.ctx.repeatMode.value = 'all'
+    expect(upcoming(state)).toEqual(['netease:1'])
+    // 只剩正在放的这首能播时不用预取
+    skippedIds.add('netease:1')
+    expect(upcoming(state)).toEqual([])
+  })
+
+  it('follows the shuffled order', () => {
+    const state = setup([1, 2, 3, 4])
+    state.ctx.shuffleEnabled.value = true
+    state.ctx.shuffleFuture.value = [2]
+    state.ctx.shuffleBag.value = [3, 1]
+    skippedIds.add('netease:3').add('netease:4')
+    expect(upcoming(state)).toEqual(['netease:2'])
   })
 })

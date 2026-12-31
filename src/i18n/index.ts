@@ -1,6 +1,7 @@
 import { createI18n } from 'vue-i18n'
 import zhCN from './zh-CN.json'
 import zhTW from './zh-TW.json'
+import { localeOfSystem } from './systemLocale'
 import en from './en.json'
 import ja from './ja.json'
 
@@ -27,11 +28,7 @@ function detectLocale(): string {
   const stored = localStorage.getItem('locale')
   if (stored) return stored
 
-  const nav = navigator.language || 'zh-CN'
-  if (nav === 'zh-TW' || nav === 'zh-Hant') return 'zh-TW'
-  if (nav.startsWith('zh')) return 'zh-CN'
-  if (nav.startsWith('ja')) return 'ja'
-  return 'en'
+  return localeOfSystem(navigator.language || 'zh-CN')
 }
 
 const messages = {

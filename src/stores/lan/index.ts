@@ -128,7 +128,7 @@ export const useLanStore = defineStore('lan', () => {
     return text === key ? t('lan.errors.UNKNOWN', { code }) : text
   }
 
-  const bridge = createLanPlayerBridge({ state, presentation, hostTracks, request, editQueue, suspend })
+  const bridge = createLanPlayerBridge({ state, presentation, hostTracks, request, editQueue, editQueueInOrder, suspend })
 
   function applyState(next: LanUiState) {
     const wasActive = active.value
@@ -166,6 +166,7 @@ export const useLanStore = defineStore('lan', () => {
     await listen<LanNearbyRoom[]>('lan:nearby', event => { nearby.value = event.payload })
     await listen<LanPresentation | null>('lan:presentation', event => { presentation.value = event.payload })
     await listen<LanHostSourceRequest>('lan:host_source', event => { void resolveHostSource(event.payload) })
+    await listen<boolean>('lan:track_end', event => { if (active.value) void usePlayerStore().stopLanAtTrackEnd(event.payload) })
     try {
       applyState(await invoke<LanUiState>('lan_state'))
     } catch (error) {
@@ -263,9 +264,24 @@ export const useLanStore = defineStore('lan', () => {
     void run('lan_request_playback', { intent, track, positionSeconds })
   }
 
-  function editQueue(edit: LanQueueEdit): boolean {
+  function editQueue(...edits: LanQueueEdit[]): boolean {
     if (!canEditQueue.value) { toast().error(errorText('DENIED')); return false }
-    void run('lan_queue_edit', { edit: { baseRevision: queue.value?.revision ?? 0, ...edit } })
+    const baseRevision = queue.value?.revision ?? 0
+    // 命令在后端并发执行，前一条收下了再交下一条，先后才不会乱
+    void (async () => {
+      for (const edit of edits) {
+        if (!await run('lan_queue_edit', { edit: { baseRevision, ...edit } })) return
+      }
+    })()
+    return true
+  }
+
+  /** 先后有讲究的一批改动，前一条交出去了再交下一条；没有权限或没交出去时返回 false */
+  async function editQueueInOrder(edits: LanQueueEdit[]): Promise<boolean> {
+    if (!canEditQueue.value) { toast().error(errorText('DENIED')); return false }
+    for (const edit of edits) {
+      if (!await run('lan_queue_edit', { edit: { baseRevision: queue.value?.revision ?? 0, ...edit } })) return false
+    }
     return true
   }
 

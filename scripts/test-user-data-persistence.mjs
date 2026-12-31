@@ -77,7 +77,7 @@ function emptySnapshot(migrated) {
   assert.deepEqual(legacy.history, { entries: [{ track: { id: 'netease:1' }, playedAt: 1000 }], deletions: [] })
   assert.deepEqual(legacy.lyricOffsets, { 'netease:1': 251 })
   const nothing = readLegacyUserData(memoryStorage())
-  assert.deepEqual(nothing, { playbackState: null, history: null, lyricOffsets: null })
+  assert.deepEqual(nothing, { playbackState: null, history: null, lyricOffsets: null, dislikedSongs: null })
 }
 
 {
@@ -87,12 +87,13 @@ function emptySnapshot(migrated) {
     'neri:play-history': JSON.stringify([{ track: { id: 'netease:1' }, playedAt: 10 }]),
     'neri:play-history-deletions': '[]',
     'neri.lyric-user-offsets': '{}',
+    'neri:heartbeat-disliked': '["netease:2", 1, " ", "netease:1"]',
   })
-  const migrated = { playbackState: true, history: true, lyricOffsets: true }
+  const migrated = { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true }
   const module = loadModule(async (command, args) => {
     calls.push([command, args])
     if (command === 'load_user_data_snapshot') {
-      return emptySnapshot({ playbackState: false, history: false, lyricOffsets: false })
+      return emptySnapshot({ playbackState: false, history: false, lyricOffsets: false, dislikedSongs: false })
     }
     if (command === 'import_legacy_user_data') return { ...emptySnapshot(migrated), playbackState: args.playbackState }
     throw new Error(`unexpected command ${command}`)
@@ -100,6 +101,8 @@ function emptySnapshot(migrated) {
   assert.equal(await module.preloadUserData(storage), true)
   assert.deepEqual(calls.map(([command]) => command), ['load_user_data_snapshot', 'import_legacy_user_data'])
   assert.equal(calls[1][1].history.entries[0].track.id, 'netease:1')
+  assert.deepEqual(calls[1][1].dislikedSongs, ['netease:2', 'netease:1'])
+  assert.equal(storage.getItem('neri:heartbeat-disliked'), null, 'the local list goes only after the database has it')
   assert.equal(module.preloadedUserData().playbackState.queueIndex, 0)
   assert.equal(storage.getItem('neri:play-history'), null, 'migrated history keys are removed')
   assert.equal(storage.getItem('neri.lyric-user-offsets'), null)
@@ -112,12 +115,27 @@ function emptySnapshot(migrated) {
   const calls = []
   const module = loadModule(async (command, args) => {
     calls.push([command, args])
-    return emptySnapshot({ playbackState: true, history: true, lyricOffsets: true })
+    return emptySnapshot({ playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true })
   })
   const storage = memoryStorage({ 'neri:play-history': '[]' })
   assert.equal(await module.preloadUserData(storage), true)
   assert.deepEqual(calls.map(([command]) => command), ['load_user_data_snapshot'], 'migrated domains never re-import')
   assert.equal(storage.getItem('neri:play-history'), null, 'stale legacy keys are cleaned up')
+}
+
+{
+  const calls = []
+  const migrated = { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: false }
+  const module = loadModule(async (command, args) => {
+    calls.push([command, args])
+    return emptySnapshot(migrated)
+  })
+  const storage = memoryStorage({ 'neri:heartbeat-disliked': '["netease:1"]' })
+  assert.equal(await module.preloadUserData(storage), true)
+  assert.deepEqual(calls[1], ['import_legacy_user_data', {
+    playbackState: null, history: null, lyricOffsets: null, dislikedSongs: ['netease:1'],
+  }], 'an upgraded database only imports the domain that is new')
+  assert.notEqual(storage.getItem('neri:heartbeat-disliked'), null, 'marks the database did not take stay for the next start')
 }
 
 {

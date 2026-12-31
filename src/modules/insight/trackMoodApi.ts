@@ -30,6 +30,11 @@ export function analyzeTrackMood(track: TrackInfo, lyrics: string[], requestGene
   return invoke<boolean>('analyze_track_mood', { track: toBackendTrack(track), lyrics, requestGeneration })
 }
 
+/** 停下等待中和分析到一半的歌 */
+export function stopMoodAnalysis() {
+  return invoke('stop_mood_analysis')
+}
+
 export interface MoodBackfillBatch {
   asked: number
   updated: number

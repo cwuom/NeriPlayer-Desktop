@@ -1,7 +1,6 @@
 //! 「不喜欢」名单合并：与 Android SyncDislikeMergePolicy 同一套规则
 //!
-//! 桌面端只读写歌手条目，歌曲条目在同步时保留并合并。排序和裁剪也必须与 Android 一致，
-//! 否则两端会反复改写对方的结果
+//! 排序和裁剪也必须与 Android 一致，否则两端会反复改写对方的结果
 
 use std::cmp::Reverse;
 
@@ -129,64 +128,129 @@ impl Deletion {
     }
 }
 
-/// 名单里的歌手条目。读不懂的单条跳过，不影响其余歌手
-pub fn disliked_artists(extensions: &Map<String, Value>) -> Vec<DislikeEntry> {
+/// 名单里的歌曲和歌手条目。读不懂的单条跳过，不影响其余条目
+pub fn dislikes(extensions: &Map<String, Value>) -> Vec<DislikeEntry> {
     extensions
         .get(ENTRIES)
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|entry| DislikeEntry::deserialize(entry).ok())
-        .filter(|entry| entry.kind == KIND_ARTIST && valid_identity(&entry.identity()))
+        .filter(|entry| valid_identity(&entry.identity()))
         .collect()
 }
 
-/// 把一位歌手加进名单（对齐 Android DislikedSongRepository.toggle），默认永久屏蔽。
-/// 返回名单是否有变化
+/// 把一位歌手加进名单。返回名单是否有变化
 pub fn mark_disliked_artist(
     extensions: &mut Map<String, Value>,
     key: &str,
     name: &str,
     now: i64,
 ) -> AppResult<bool> {
-    let identity: Identity = (KIND_ARTIST.into(), key.trim().into());
-    if !valid_identity(&identity) {
-        return Err(AppError::Other("Dislike artist key is empty".into()));
-    }
+    mark(extensions, new_entry(KIND_ARTIST, key, name, "", now))
+}
+
+/// 把一首歌加进名单，歌名和歌手只用来在手机的名单页里显示。返回名单是否有变化
+pub fn mark_disliked_song(
+    extensions: &mut Map<String, Value>,
+    key: &str,
+    title: &str,
+    artist: &str,
+    now: i64,
+) -> AppResult<bool> {
+    mark(extensions, new_entry(KIND_SONG, key, title, artist, now))
+}
+
+/// 旧版只存在本机的歌曲名单并进来，`keys` 从旧到新。旧名单没有歌名，也没有标记时间
+pub fn import_disliked_songs(
+    extensions: &mut Map<String, Value>,
+    keys: &[String],
+    now: i64,
+) -> AppResult<bool> {
     edit(extensions, |entries, deletions| {
-        if entries.iter().any(|entry| entry.identity() == identity) {
-            return false;
+        let mut changed = false;
+        for (age, key) in (0_i64..).zip(keys.iter().rev()) {
+            // 名单超出容量时淘汰最早标记的，先后顺序要留住
+            let entry = new_entry(KIND_SONG, key, "", "", now.saturating_sub(age));
+            changed |= push_mark(entries, deletions, entry);
         }
-        // 墓碑可能来自时钟更快的设备，重新标记要比它新，否则下次同步又会被删掉
-        let revision = deletions
-            .iter()
-            .filter(|deletion| deletion.identity() == identity)
-            .map(|deletion| deletion.deleted_at.saturating_add(1))
-            .fold(now, i64::max);
-        let (kind, key) = identity;
-        entries.push(DislikeEntry {
-            key,
-            kind,
-            permanent: true,
-            created_at_ms: now,
-            updated_at_ms: revision,
-            title: Some(name.trim().to_string()).filter(|name| !name.is_empty()),
-            ..Default::default()
-        });
-        true
+        changed
     })
 }
 
-/// 把歌手移出名单并留下墓碑，否则会从另一台设备复活。返回名单是否有变化
+/// 桌面端新标记的一律永久屏蔽
+fn new_entry(kind: &str, key: &str, title: &str, subtitle: &str, now: i64) -> DislikeEntry {
+    let text = |value: &str| Some(value.trim().to_string()).filter(|value| !value.is_empty());
+    DislikeEntry {
+        key: key.trim().into(),
+        kind: kind.into(),
+        permanent: true,
+        created_at_ms: now,
+        updated_at_ms: now,
+        title: text(title),
+        subtitle: text(subtitle),
+        ..Default::default()
+    }
+}
+
+fn mark(extensions: &mut Map<String, Value>, entry: DislikeEntry) -> AppResult<bool> {
+    if !valid_identity(&entry.identity()) {
+        return Err(AppError::Other("Dislike key is empty".into()));
+    }
+    edit(extensions, |entries, deletions| {
+        push_mark(entries, deletions, entry)
+    })
+}
+
+/// 对齐 Android DislikedSongRepository.toggle，已经在名单里的保持原样
+fn push_mark(
+    entries: &mut Vec<DislikeEntry>,
+    deletions: &[Deletion],
+    mut entry: DislikeEntry,
+) -> bool {
+    let identity = entry.identity();
+    if !valid_identity(&identity) || entries.iter().any(|item| item.identity() == identity) {
+        return false;
+    }
+    // 墓碑可能来自时钟更快的设备，重新标记要比它新，否则下次同步又会被删掉
+    entry.updated_at_ms = deletions
+        .iter()
+        .filter(|deletion| deletion.identity() == identity)
+        .map(|deletion| deletion.deleted_at.saturating_add(1))
+        .fold(entry.updated_at_ms, i64::max);
+    entries.push(entry);
+    true
+}
+
+/// 把歌手移出名单。返回名单是否有变化
 pub fn unmark_disliked_artists(
     extensions: &mut Map<String, Value>,
+    keys: &[String],
+    now: i64,
+) -> AppResult<bool> {
+    unmark(extensions, KIND_ARTIST, keys, now)
+}
+
+/// 把歌曲移出名单。返回名单是否有变化
+pub fn unmark_disliked_songs(
+    extensions: &mut Map<String, Value>,
+    keys: &[String],
+    now: i64,
+) -> AppResult<bool> {
+    unmark(extensions, KIND_SONG, keys, now)
+}
+
+/// 移出名单时留下墓碑，否则会从另一台设备复活
+fn unmark(
+    extensions: &mut Map<String, Value>,
+    kind: &str,
     keys: &[String],
     now: i64,
 ) -> AppResult<bool> {
     edit(extensions, |entries, deletions| {
         let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(entries)
             .into_iter()
-            .partition(|entry| entry.kind == KIND_ARTIST && keys.contains(&entry.key));
+            .partition(|entry| entry.kind == kind && keys.contains(&entry.key));
         *entries = kept;
         let changed = !removed.is_empty();
         deletions.extend(removed.into_iter().map(|entry| Deletion {
@@ -198,10 +262,10 @@ pub fn unmark_disliked_artists(
     })
 }
 
-/// 一批心动推荐被采用后记一次跳过（对齐 Android DislikedSongRepository.recordBatchOutcome）。
+/// 一批歌被采用后记一次跳过（对齐 Android DislikedSongRepository.recordBatchOutcome）。
 /// `rejected` 是这批里拦下过歌的计次条目；`released` 是次数已用完、这次放行了歌的条目，
 /// 已用次数记到上限 + 1 表示提示过。返回需要提示的条目；计次不刷新修改时间
-pub fn record_disliked_artist_outcome(
+pub fn record_dislike_outcome(
     extensions: &mut Map<String, Value>,
     rejected: &[DislikeEntry],
     released: &[DislikeEntry],

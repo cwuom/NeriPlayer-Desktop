@@ -79,6 +79,20 @@ describe('dialog focus', () => {
     expect(focused()).toBe(ok)
   })
 
+  it('keeps Tab inside after the focused control was removed', async () => {
+    mount()
+    await show()
+    element('#field').focus()
+    element('#field').blur()
+    press('Tab')
+    expect(focused()).toBe(element('#field'))
+    open.value = false
+    await nextTick()
+    element('#opener').blur()
+    press('Tab')
+    expect(focused()).toBe(document.body)
+  })
+
   it('leaves focus alone when the content took it or it already moved elsewhere', async () => {
     mount(true)
     await show()

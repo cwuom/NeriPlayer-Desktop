@@ -7,10 +7,12 @@ import type { TrackInfo } from '@/stores/player'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 import { resolveCommentTarget, type CommentTarget } from '@/modules/playback/commentTarget'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import type { ContextMenuActionItem } from '@/utils/contextMenu'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 /// 评论（对齐 Android CommentSheet）：网易云歌曲评论与 B 站视频评论，YouTube / 本地没有评论入口
 const props = defineProps<{ open: boolean; track: TrackInfo | null }>()
@@ -129,6 +131,8 @@ const likeEnabled = computed(() => !busy.value && !sending.value)
 
 const isOpen = () => props.open
 useEscapeClose(isOpen, () => emit('update:open', false))
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(isOpen, panelRef)
 
 // ---------- 加载 ----------
 
@@ -410,7 +414,7 @@ const sendStatusText = computed(() => {
 })
 
 function onDraftKeydown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  if (event.key === 'Enter' && !event.shiftKey && !isImeKey(event)) {
     event.preventDefault()
     void sendComment()
   }
@@ -593,7 +597,7 @@ function enterDelay(index: number): string {
   <Teleport to="body">
     <Transition name="comments-sheet">
       <div v-if="open" class="comments-overlay" @click.self="emit('update:open', false)">
-        <aside class="comments-panel" role="dialog" :aria-label="t('player.comments')">
+        <aside ref="panelRef" class="comments-panel" role="dialog" aria-modal="true" :aria-label="t('player.comments')" tabindex="-1" @keydown.tab="keepTabInside">
           <header class="comments-header">
             <div class="comments-heading">
               <h3>{{ t('player.comments') }}</h3>
@@ -879,13 +883,13 @@ function enterDelay(index: number): string {
               <button class="comments-icon-btn lightbox-close" :aria-label="t('common.close')" @click="preview = null">
                 <span class="material-symbols-rounded">close</span>
               </button>
-              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav prev" @click="stepPreview(-1)">
+              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav prev" :title="t('home.previous_page')" :aria-label="t('home.previous_page')" @click="stepPreview(-1)">
                 <span class="material-symbols-rounded">chevron_left</span>
               </button>
               <Transition name="comments-fade" mode="out-in">
                 <BilibiliCoverImage :key="preview.images[preview.index].url" :src="preview.images[preview.index].url" class="lightbox-image" />
               </Transition>
-              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav next" @click="stepPreview(1)">
+              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav next" :title="t('home.next_page')" :aria-label="t('home.next_page')" @click="stepPreview(1)">
                 <span class="material-symbols-rounded">chevron_right</span>
               </button>
               <span v-if="preview.images.length > 1" class="lightbox-index">{{ preview.index + 1 }} / {{ preview.images.length }}</span>

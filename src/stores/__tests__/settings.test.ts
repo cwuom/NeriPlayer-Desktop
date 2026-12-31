@@ -138,6 +138,11 @@ describe('settings store', () => {
       expect(applied({ prevRestartsTrack: false }).prevRestartsTrack).toBe(false)
     })
 
+    it('skips disliked songs unless it was turned off', () => {
+      expect(applied({}).dislikeListInPlaybackEnabled).toBe(true)
+      expect(applied({ dislikeListInPlaybackEnabled: false }).dislikeListInPlaybackEnabled).toBe(false)
+    })
+
     it('defaults the media cache directory to the system location and trims custom paths', () => {
       expect(applied({}).mediaCacheDir).toBe('')
       expect(applied({ mediaCacheDir: '  D:\\NeriCache  ' }).mediaCacheDir).toBe('D:\\NeriCache')

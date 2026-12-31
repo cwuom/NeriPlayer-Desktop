@@ -184,8 +184,8 @@ fn android_alignment_output_selection_falls_back_and_recovers_after_disconnect()
 
 use super::{
     channel_sample, clamp_position, duration_to_frames, ensure_generation,
-    ensure_preparation_current, make_decoder_for_position, take_latest_seek, wait_for_newer_seek,
-    AudioCmd, AudioSource, GenerationToken, PlaybackClock, SEEK_SUPERSEDED,
+    ensure_preparation_current, make_decoder_for_position, start_decoder_at, take_latest_seek,
+    wait_for_newer_seek, AudioCmd, AudioSource, GenerationToken, PlaybackClock, SEEK_SUPERSEDED,
 };
 use std::collections::VecDeque;
 use std::path::Path;
@@ -560,6 +560,50 @@ fn android_alignment_growing_reader_uses_session_and_disarmed_prepare_cancellati
     session.store(true, Ordering::Release);
     assert!(reader.read(&mut [0; 1]).is_err());
     assert!(!buffer.is_aborted());
+}
+
+/// 两份素材前 0.1 秒没有声音，之后是 1 kHz 正弦波
+#[test]
+fn a_room_counts_positions_from_the_start_of_the_recording() {
+    let sound_starts = |file: &[u8], in_room: bool, position_ms: u64| {
+        let buffer = crate::growing::GrowingAudioBuffer::new();
+        buffer.append(file);
+        buffer.finish();
+        let reader = buffer.reader();
+        let reader = if in_room {
+            reader.counted_from_recording_start()
+        } else {
+            reader
+        };
+        let source = AudioSource::growing(reader, 0);
+        let mut decoder = make_decoder_for_position(&source, 0, false).unwrap();
+        start_decoder_at(&source, decoder.as_mut(), position_ms).unwrap();
+        let channels = usize::from(decoder.channels());
+        decoder.position(|sample| sample.abs() > 0.2).unwrap() / channels
+    };
+    let edit_list = include_bytes!("../fixtures/m4a/aac-onset-edit-list.m4a");
+    let gapless_tag = include_bytes!("../fixtures/m4a/aac-onset-itunsmpb.m4a");
+    let mut unstated = edit_list.to_vec();
+    let name = edit_list.windows(4).position(|name| name == b"edts");
+    unstated[name.unwrap()..][..4].copy_from_slice(b"free");
+    let near = |found: usize, expected: usize| found.abs_diff(expected) <= 8;
+    for (file, lead) in [
+        (edit_list.as_slice(), 1_024),
+        (gapless_tag.as_slice(), 2_112),
+        (unstated.as_slice(), 0),
+    ] {
+        let expected = if lead == 0 { 4_410 + 1_024 } else { 4_410 };
+        let from_start = sound_starts(file, true, 0);
+        assert!(near(from_start, expected), "{lead}: {from_start}");
+        let after_seek = sound_starts(file, true, 50);
+        assert!(near(after_seek, expected - 2_205), "{lead}: {after_seek}");
+
+        // 平时播放的位置不变
+        let alone = sound_starts(file, false, 0);
+        assert!(near(alone, expected + lead), "{lead}: {alone}");
+        let alone = sound_starts(file, false, 50);
+        assert!(near(alone, expected + lead - 2_205), "{lead}: {alone}");
+    }
 }
 
 #[test]
@@ -974,6 +1018,50 @@ pub(super) fn render_test_shared(
         loudness: crate::effects::TrackLoudness::new_shared(),
         gain_reset: std::sync::atomic::AtomicBool::new(false),
     })
+}
+
+/// 缓冲满着时解码线程等了多久；`wake` 在它等的时候运行
+fn waited_for_room(shared: &Arc<super::PlaybackShared>, wake: impl FnOnce()) -> Duration {
+    let waiting = Arc::clone(shared);
+    let (ready, started) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        ready.send(()).unwrap();
+        let since = std::time::Instant::now();
+        waiting.wait_for_room();
+        since.elapsed()
+    });
+    started.recv().unwrap();
+    wake();
+    waiter.join().unwrap()
+}
+
+#[test]
+fn a_paused_decoder_with_a_full_buffer_sleeps_until_it_is_needed() {
+    let shared = render_test_shared(1, 8);
+    while shared.ring.try_push_frame(&[0.5]) {}
+    shared.paused.store(true, Ordering::Release);
+
+    assert!(waited_for_room(&shared, || {}) >= Duration::from_millis(300));
+
+    // 继续和停止随时可能赶在它睡下之前，一次都不能错过
+    for _ in 0..200 {
+        shared.paused.store(true, Ordering::Release);
+        assert!(waited_for_room(&shared, || shared.resume()) < Duration::from_millis(300));
+    }
+    shared.paused.store(true, Ordering::Release);
+    let stopped = waited_for_room(&shared, || {
+        shared.cancelled.store(true, Ordering::Release);
+        shared.wake_waiters();
+    });
+    assert!(stopped < Duration::from_millis(300));
+}
+
+#[test]
+fn a_paused_decoder_keeps_filling_a_buffer_that_is_not_full() {
+    let shared = render_test_shared(1, 8);
+    shared.paused.store(true, Ordering::Release);
+
+    assert!(waited_for_room(&shared, || {}) < Duration::from_millis(300));
 }
 
 #[test]

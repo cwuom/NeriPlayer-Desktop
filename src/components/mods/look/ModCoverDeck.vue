@@ -23,13 +23,18 @@ let size = 0
 let handle = 0
 let previousMs = 0
 
-/** 队列里隔着 `step` 首的封面，随机播放时按打乱以后的顺序 */
-function coverBeside(step: number): string {
+/** 往 `step` 那边切歌会切到的那首的封面，随机播放时按打乱以后的顺序 */
+function coverBeside(step: 1 | -1): string {
   const { queueDisplayIndices: order, queueDisplayCurrentIndex: current, repeatMode, queue } = player
   if (current < 0) return ''
-  const place = repeatMode === 'all' ? (current + step + order.length) % order.length : current + step
-  const track = queue[order[place]]
-  return track ? coverImageUrl(getTrackCoverUrl(track, 'detail')) : ''
+  const skips = player.queueSkips()
+  for (let away = 1; away <= order.length; away++) {
+    const place = current + step * away
+    const index = order[repeatMode === 'all' ? (place + order.length) % order.length : place]
+    if (index === undefined) return ''
+    if (!skips(index)) return coverImageUrl(getTrackCoverUrl(queue[index], 'detail'))
+  }
+  return ''
 }
 const beside = computed(() => (
   props.motion.showsSides ? { previous: coverBeside(-1), next: coverBeside(1) } : { previous: '', next: '' }

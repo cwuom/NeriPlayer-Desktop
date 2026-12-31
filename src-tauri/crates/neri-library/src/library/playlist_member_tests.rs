@@ -382,26 +382,55 @@ fn updating_reaches_the_same_track_in_every_playlist() {
         })
     };
 
+    let edited_at = row(&database, FAVORITES).2 + 60_000;
     assert_eq!(
-        update_members_in(&database, None, &edited, 77, rename).unwrap(),
+        update_members_in(&database, None, &edited, edited_at as u64, rename).unwrap(),
         2
     );
     let store = load(&database);
     assert_eq!(ids(&store, 0), ["netease:1", "netease:2"]);
     assert_eq!(store.playlists[0].tracks[1].title, "Edited");
     assert_eq!(store.playlists[1].tracks[0].title, "Edited");
-    assert_eq!(store.playlists[0].modified_at, 77);
+    assert_eq!(store.playlists[0].modified_at, edited_at as u64);
     assert_summary_is_current(&database);
 
     assert_eq!(
         update_members_in(&database, Some(FAVORITES), &edited, 99, rename).unwrap(),
         1
     );
-    assert_eq!(load(&database).playlists[1].modified_at, 77);
+    assert_eq!(load(&database).playlists[1].modified_at, edited_at as u64);
     let absent = track("netease:404", "");
     assert_eq!(
         update_members_in(&database, None, &absent, 99, rename).unwrap(),
         0
+    );
+}
+
+/// 回归：手机时钟更快时，在本机改一首歌会把歌单版本改小，之后删掉歌单会被同步撤销
+#[test]
+fn edits_on_a_slow_clock_stay_newer_than_the_synced_version() {
+    let database = library();
+    let phone = chrono::Utc::now().timestamp_millis() + 600_000;
+    let mut store = load(&database);
+    store.playlists[0].modified_at = phone as u64;
+    save(&database, &store);
+
+    let song = track("netease:3", "");
+    assert!(add_member_in(&database, FAVORITES, song.clone(), stamp).unwrap());
+    let added = row(&database, FAVORITES).2;
+    let keep = |existing: &TrackInfo| Ok(existing.clone());
+    assert_eq!(
+        update_members_in(&database, None, &song, 5, keep).unwrap(),
+        1
+    );
+    let edited = row(&database, FAVORITES).2;
+    assert!(remove_member_in(&database, FAVORITES, "netease:3", deletion).unwrap());
+    let removed = row(&database, FAVORITES).2;
+
+    assert_eq!(
+        [added, edited, removed],
+        [phone + 1, phone + 2, phone + 3],
+        "every edit is a newer version than the one before"
     );
 }
 

@@ -36,14 +36,14 @@ import { trackInfoToLtTrack, ltTrackToTrackInfo, toShareableQueueSnapshot } from
 import { isQueueReplacement } from '@/modules/playback/playbackQueue'
 import { trustedInboundStreamUrls } from '@/modules/playback/streamTrust'
 import { queueReferences, applyListenTogetherQueueMutation } from './queue'
-import { acceptRoomState, resolveExpectedPosition, resolvePositionSync, resolveSoftSyncRecheckAction, SOFT_SYNC_RECHECK_INTERVAL_MS, updateServerClockOffset } from './playbackSync'
+import { acceptRoomState, resolveExpectedPosition, resolvePositionSync, resolveSoftSyncRecheckAction, SOFT_SYNC_RECHECK_INTERVAL_MS, updateServerClock } from './playbackSync'
 import { isTerminalReconnectError } from './reconnect'
 import { isMemberRequestSatisfied } from './watchdog'
 import { createLogger } from '@/utils/logger'
 import { createLtKeepalive } from './keepalive'
 import { createLtOutbound } from './outbound'
 import { createLtPlayerWatch } from './playerWatch'
-import { createLtSession } from './session'
+import { createLtSession, serverNow } from './session'
 import { randomUuid } from '@/utils/compat/uuid'
 
 const log = createLogger('listen-together')
@@ -102,7 +102,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
 
   // 内部状态
   let _softSyncTimer: ReturnType<typeof setInterval> | null = null
-  let _trackSwitchAt = 0
+  let _trackSwitchAt = -Infinity
   // 正在应答链接请求的曲目，同一首歌的重复请求只应答一次
   const _linkAnswers = new Set<string>()
   // 已处理的转发请求 eventId -> 处理时间，防重复送达二次执行
@@ -122,15 +122,14 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
   const activeBaseUrl = () => _sessionBaseUrl ?? baseUrl.value
 
   /** 时钟偏移按 Android 平滑：单向样本含网络延迟，往返样本取中点，往返超过 30s 的丢弃 */
-  function sampleServerClock(serverNowMs: number | null | undefined, sentAtWallMs?: number, sentAtElapsedMs?: number) {
-    session.serverClockOffsetMs = updateServerClockOffset({
-      previousOffsetMs: session.serverClockOffsetMs,
-      serverNowMs,
-      sentAtWallMs,
-      sentAtElapsedMs,
-      nowWallMs: Date.now(),
-      nowElapsedMs: performance.now(),
-    })
+  function sampleServerClock(serverNowMs: number | null | undefined, sentAtElapsedMs?: number) {
+    session.serverClock = updateServerClock(session.serverClock, { serverNowMs, sentAtElapsedMs, nowElapsedMs: performance.now() })
+  }
+
+  function resetServerClock() {
+    session.serverClock = null
+    session.wallSkewMs = Date.now() - performance.now()
+    session.pingSentElapsed.clear()
   }
 
   // 计算属性
@@ -401,8 +400,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     session.recentOutboundEventIds.clear()
     _handledForwardedEventIds.clear()
     _lastForwardedSequence.clear()
-    session.serverClockOffsetMs = 0
-    session.pingSentElapsed.clear()
+    resetServerClock()
     _sessionBaseUrl = null
     session.lastSocketMessageAt = 0
     session.pingSentAt = 0
@@ -437,6 +435,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     const unlistenConnected = await listen<{ connectionId?: string }>('lt:connected', (event) => {
       if (generation !== session.generation) return
       session.activeWsConnectionId = event.payload.connectionId || null
+      resetServerClock()
       _lastAppliedSharedStreamSignature = null
       const reconnected = session.reconnectAttempt > 0
       connectionState.value = 'connected'
@@ -513,7 +512,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
 
   // 消息处理
   function handleSocketMessage(envelope: ListenTogetherSocketEnvelope) {
-    session.lastSocketMessageAt = Date.now()
+    session.lastSocketMessageAt = performance.now()
     if (envelope.state && envelope.state.roomId !== roomId.value) return
     // 用服务端时间戳更新时钟偏移（每条带 nowMs 的消息都更新并平滑，对齐 Android SocketHealthOwner）
     if (envelope.type !== 'np_pong') sampleServerClock(envelope.nowMs)
@@ -553,7 +552,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
         const sentAt = envelope.t
         const sentAtElapsed = typeof sentAt === 'number' ? session.pingSentElapsed.get(sentAt) : undefined
         if (typeof sentAt === 'number') session.pingSentElapsed.delete(sentAt)
-        sampleServerClock(envelope.nowMs, sentAt, sentAtElapsed)
+        sampleServerClock(envelope.nowMs, sentAtElapsed)
         break
       }
       // 服务端控制应答：Android 用 control_result / ack，event_applied 仅作旧命名兼容
@@ -664,7 +663,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     roomState.value = accepted
     session.lastAppliedRoomVersion = accepted.version
     if (session.pendingMemberRequest
-      && isMemberRequestSatisfied(session.pendingMemberRequest.event, accepted, Date.now() + session.serverClockOffsetMs)) {
+      && isMemberRequestSatisfied(session.pendingMemberRequest.event, accepted, serverNow(session))) {
       session.pendingMemberRequest = null
     }
     if (accepted.settings) liveRoomSettings.value = { ...accepted.settings }
@@ -791,7 +790,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     if (isController.value || !roomSettings.value.shareAudioLinks || currentIndex < 0) return
     // 房主离线时服务端只会回 "controller offline"，没必要发（对齐 Android）
     if (connectionState.value !== 'connected' || (roomState.value?.roomStatus ?? 'active') !== 'active') return
-    const now = Date.now()
+    const now = performance.now()
     if (
       !force
       && _lastRequestedLinkStableKey === track.stableKey
@@ -1044,7 +1043,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     _softSyncTimer = setInterval(() => {
       const player = usePlayerStore()
       const state = roomState.value
-      const expectedPositionMs = state ? resolveExpectedPosition(state, Date.now() + session.serverClockOffsetMs) : 0
+      const expectedPositionMs = state ? resolveExpectedPosition(state, serverNow(session)) : 0
       const currentKey = player.currentTrack ? trackInfoToLtTrack(player.currentTrack).stableKey : null
       const roomKey = state?.track?.stableKey ?? state?.queue[state.currentIndex]?.stableKey
       const action = resolveSoftSyncRecheckAction({
@@ -1098,7 +1097,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
       const playbackContextChanged = previousKey !== effectiveLtTrack.stableKey
         || (!queueUpdate && previousIdentity !== targetIdentity)
       const remoteIsPlaying = state.playback.state === 'playing'
-      const expectedPos = resolveExpectedPosition(state, Date.now() + session.serverClockOffsetMs, expectedPositionMs)
+      const expectedPos = resolveExpectedPosition(state, serverNow(session), expectedPositionMs)
       const remoteTrack = ltTrackToTrackInfo(effectiveLtTrack, preferredStreamQuality(effectiveLtTrack.channelId))
       if (!isController.value && roomSettings.value.shareAudioLinks && !remoteTrack.audioUrl) {
         requestLinkForTrack(effectiveLtTrack, targetIndex)
@@ -1115,7 +1114,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
       _lastAppliedSharedStreamSignature = sharedStreamSignature
       replacePlayerQueue(queue, targetIndex)
       if (playbackContextChanged || streamChanged || forceReload) {
-        _trackSwitchAt = Date.now()
+        _trackSwitchAt = performance.now()
         setSyncRate(null)
         const generation = session.generation
         const applySequence = ++session.playbackApplySequence
@@ -1127,7 +1126,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
           const latest = roomState.value
           const latestKey = latest?.track?.stableKey ?? latest?.queue[latest.currentIndex]?.stableKey
           if (!latest || latestKey !== effectiveLtTrack.stableKey) return
-          const latestPosition = resolveExpectedPosition(latest, Date.now() + session.serverClockOffsetMs)
+          const latestPosition = resolveExpectedPosition(latest, serverNow(session))
           const newerLocalSeek = player.lastSeekCommand.source === 'local'
             && !player.lastSeekCommand.fromPlaybackStart
             && player.lastSeekCommand.seq > seekSequence
@@ -1153,7 +1152,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
           isController: isController.value,
           causeType,
           targetIndexChanged: !queueUpdate && previousIndex !== targetIndex,
-          trackSwitchGracePeriodActive: Date.now() - _trackSwitchAt < 800,
+          trackSwitchGracePeriodActive: performance.now() - _trackSwitchAt < 800,
         })
         setSyncRate(sync.rate)
         if (sync.seekTo !== undefined) void player.seekTo(sync.seekTo, 'remote_sync')

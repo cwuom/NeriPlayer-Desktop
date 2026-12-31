@@ -452,6 +452,9 @@ pub struct LanQueueState {
     pub repeat_mode: i32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub shuffle_enabled: bool,
+    /// 房主一次能收下很多首插入；旧版房主没有这个字段，要一首一首发
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accepts_batch: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

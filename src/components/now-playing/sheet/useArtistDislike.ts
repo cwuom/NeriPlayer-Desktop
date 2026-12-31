@@ -5,7 +5,7 @@ import { useToastStore } from '@/stores/toast'
 import {
   neteaseNameOnlyArtistsOfSong, neteaseSongArtists, neteaseSongOfDetail, type NeteaseArtistLink,
 } from '@/modules/library/artistNavigation'
-import { dislikeArtistChoices, type DislikeArtistChoice } from '@/modules/netease/dislikedArtists'
+import { dislikeArtistChoices, originalArtist, type DislikeArtistChoice } from '@/modules/netease/dislikedArtists'
 import { heartbeatSongId } from '@/modules/playback/heartbeat'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
@@ -16,12 +16,6 @@ const log = createLogger('disliked-artists')
 
 /** 查歌手 id 最多等这么久，超时按名字标记，不让点击一直没有反应 */
 export const ARTIST_LOOKUP_TIMEOUT_MS = 4000
-
-/** 歌手名改过的歌按改之前的名字建键，另一台设备上的同一首歌才认得出来 */
-function originalArtist(track: TrackInfo): string {
-  const original = track.syncPayload?.originalArtist ?? track.syncPayload?.original_artist
-  return typeof original === 'string' && original.trim() ? original : track.artist
-}
 
 /**
  * 「不喜欢这位歌手」入口，出现条件和「不喜欢这首歌」相同。

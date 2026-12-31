@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import type { DislikeEntry } from '@/modules/netease/dislikedArtists'
-import { useDislikedArtistsStore } from '@/stores/heartbeat/dislikedArtists'
+import { useDislikesStore } from '@/stores/heartbeat/dislikes'
 import { createInvokeRouter, deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
 import { ARTIST_LOOKUP_TIMEOUT_MS, useArtistDislike } from '../sheet/useArtistDislike'
@@ -146,7 +146,7 @@ describe('useArtistDislike', () => {
     await dislike.activate(vi.fn())
     expect(mocks.toasts).toEqual(['error:player.heartbeat_dislike_artist_failed'])
     await dislike.activate(vi.fn())
-    expect(useDislikedArtistsStore().entries).toHaveLength(1)
+    expect(useDislikesStore().entries).toHaveLength(1)
   })
 
   it('is unavailable for other sources and without a NetEase login', async () => {

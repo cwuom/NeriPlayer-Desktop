@@ -262,7 +262,7 @@ pub async fn rename_playlist(app: AppHandle, id: i64, name: String) -> AppResult
             return Ok((true, false));
         }
         pl.name = name;
-        pl.modified_at = chrono::Utc::now().timestamp_millis() as u64;
+        pl.touch(chrono::Utc::now().timestamp_millis());
         Ok((true, true))
     })?;
     if renamed {
@@ -312,7 +312,7 @@ fn reorder_store_playlists(store: &mut PlaylistStore, ordered_ids: &[i64], now: 
         != original;
     if changed {
         for playlist in &mut ordered {
-            playlist.modified_at = now.max(0) as u64;
+            playlist.touch(now);
         }
     }
     let (local, favorites): (Vec<_>, Vec<_>) = system
@@ -412,12 +412,12 @@ fn create_with_tracks(
     Ok((id, name, added))
 }
 
-fn sync_tokens(app: &AppHandle, count: usize) -> AppResult<Vec<SyncCausalToken>> {
+pub(super) fn sync_tokens(app: &AppHandle, count: usize) -> AppResult<Vec<SyncCausalToken>> {
     manager::next_sync_causal_tokens_pub(&crate::sync_state::TauriSyncState(app), count)
 }
 
 /// 把歌单里还没有的歌曲按给定顺序放到最前面，返回加入的数量
-fn insert_tracks(
+pub(super) fn insert_tracks(
     store: &mut PlaylistStore,
     playlist_id: i64,
     tracks: Vec<TrackInfo>,
@@ -469,7 +469,7 @@ fn insert_tracks(
         .find(|p| p.id == playlist_id)
         .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
     pl.tracks.splice(0..0, stamped_tracks);
-    pl.modified_at = newest_added_at as u64;
+    pl.touch(newest_added_at);
     Ok(added)
 }
 
@@ -667,7 +667,7 @@ pub async fn remove_tracks_from_playlist(
         if removed == 0 {
             return Ok((0, false));
         }
-        pl.modified_at = chrono::Utc::now().timestamp_millis() as u64;
+        pl.touch(chrono::Utc::now().timestamp_millis());
         let device_id =
             manager::get_or_create_device_id_pub(&crate::sync_state::TauriSyncState(&app));
         store.record_playlist_song_deletions(removed_tracks.iter().map(|track| {
@@ -706,10 +706,11 @@ pub async fn reorder_playlist_tracks(
             .iter_mut()
             .find(|p| p.id == playlist_id)
             .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        let now = chrono::Utc::now().timestamp_millis();
+        pl.touch(chrono::Utc::now().timestamp_millis());
+        // 加入时间跟着版本走：时钟偏慢时用本机时间，歌会显得比旧删除记录还早，同步时被当成删掉的
+        let newest = pl.modified_at as i64;
         let tracks = std::mem::take(&mut pl.tracks);
-        pl.tracks = reorder_tracks(tracks, &ordered_keys, expected_keys.as_deref(), now)?;
-        pl.modified_at = now as u64;
+        pl.tracks = reorder_tracks(tracks, &ordered_keys, expected_keys.as_deref(), newest)?;
         Ok((pl.tracks.len(), true))
     })?;
 
@@ -1002,6 +1003,25 @@ mod tests {
             .playlists
             .iter()
             .all(|playlist| playlist.modified_at != 900));
+    }
+
+    /// 回归：手机时钟更快时，在本机的改动会把歌单版本改小，拖好的顺序和之后的删除都会被同步撤销
+    #[test]
+    fn edits_on_a_slow_clock_stay_newer_than_the_synced_version() {
+        let phone = chrono::Utc::now().timestamp_millis() as u64 + 600_000;
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![playlist(1, "A"), playlist(2, "B")];
+        store.playlists[0].modified_at = phone;
+
+        let now = chrono::Utc::now().timestamp_millis();
+        assert!(reorder_store_playlists(&mut store, &[2, 1], now));
+        assert_eq!(store.playlists[0].modified_at, now as u64);
+        assert_eq!(store.playlists[1].modified_at, phone + 1);
+
+        let tokens = |count: usize| Ok((0..count).map(|_| SyncCausalToken::default()).collect());
+        let songs = vec![track("a", "A", None)];
+        assert_eq!(insert_tracks(&mut store, 1, songs, tokens).unwrap(), 1);
+        assert_eq!(store.playlists[1].modified_at, phone + 2);
     }
 
     #[test]

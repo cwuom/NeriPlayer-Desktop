@@ -6,7 +6,7 @@ use super::archive::{
     LoadedArchive, PreparedArchive, RemoteArchive,
 };
 use super::github_api::{GitHubApiClient, GitHubArchiveProof, GitHubHead};
-use super::merge::{self, SyncBase};
+use super::merge::{self, PendingRenames, SyncBase};
 use super::models::{GitHubSyncConfig, SyncData, WebDavSyncConfig};
 use super::webdav_archive::{self, Lease, RemoteFile, WebDavArchiveClient};
 use super::{manager, serializer};
@@ -55,6 +55,7 @@ impl Snapshot {
 
 pub struct Completed {
     pub merged: SyncData,
+    pub(super) pending_renames: PendingRenames,
     pub remote: Option<SyncData>,
     pub version: String,
     pub scope: String,
@@ -299,7 +300,9 @@ fn drop_stale_approval(backend: &str, target: &str, snapshot: Option<&Snapshot>)
 
 /// 一轮同步的合并结果，以及需要发布时已经编码好的归档
 struct Plan {
+    /// 要写回本机的样子；`pending_renames` 里的歌单留着本机的名字，上传的那份用的是远端的
     merged: SyncData,
+    pending_renames: PendingRenames,
     upload: Option<PreparedArchive>,
 }
 
@@ -315,8 +318,12 @@ async fn plan(
     let merged = snapshot
         .map(|snapshot| merge::three_way_merge(local, &snapshot.data, last_sync_time, base))
         .unwrap_or_else(|| local.normalized_for_sync());
+    let pending_renames = snapshot
+        .map(|snapshot| merge::pending_renames(local, &snapshot.data, last_sync_time, base))
+        .unwrap_or_default();
     // 只在本机有效的封面不上传（对齐 Android），是否有变化也按上传副本判断，免得每轮都重传
     let mut shareable = merged.with_shareable_covers();
+    rename_playlists(&mut shareable, &pending_renames);
     let remote = snapshot.and_then(|snapshot| snapshot.archive.as_ref());
     let published = snapshot.filter(|_| remote.is_some());
     if let Some(snapshot) = published {
@@ -330,6 +337,7 @@ async fn plan(
     if !upload {
         return Ok(Plan {
             merged,
+            pending_renames,
             upload: None,
         });
     }
@@ -347,10 +355,26 @@ async fn plan(
     if published.is_some() {
         archive::replace_legacy_candidates(&mut checked, &merged);
     }
+    let own_names = merged
+        .playlists
+        .iter()
+        .filter(|playlist| pending_renames.contains_key(&playlist.id))
+        .map(|playlist| (playlist.id.clone(), playlist.name.clone()))
+        .collect();
+    rename_playlists(&mut checked, &own_names);
     Ok(Plan {
         merged: checked,
+        pending_renames,
         upload: Some(prepared),
     })
+}
+
+fn rename_playlists(data: &mut SyncData, names: &PendingRenames) {
+    for playlist in &mut data.playlists {
+        if let Some(name) = names.get(&playlist.id) {
+            playlist.name.clone_from(name);
+        }
+    }
 }
 
 pub(super) async fn github(
@@ -368,11 +392,15 @@ pub(super) async fn github(
         drop_stale_approval("github", &target, snapshot.as_ref())?;
         let scope = format!("github-{}", archive::digest(target.as_bytes()));
         let base = manager::load_base_snapshot(&scope)?;
-        let Plan { merged, upload } =
-            plan(local, snapshot.as_ref(), config.last_sync_time, &base).await?;
+        let Plan {
+            merged,
+            pending_renames,
+            upload,
+        } = plan(local, snapshot.as_ref(), config.last_sync_time, &base).await?;
         let Some(prepared) = upload else {
             return Ok(Completed {
                 merged,
+                pending_renames,
                 remote: snapshot.map(|snapshot| snapshot.data),
                 version: head.sha,
                 scope,
@@ -380,7 +408,7 @@ pub(super) async fn github(
             });
         };
         manager::ensure_local_playlist_epoch(epoch)?;
-        manager::note_publishing(local, &merged, &scope)?;
+        manager::note_publishing(local, &merged, &pending_renames, &scope)?;
         let verified = snapshot
             .as_ref()
             .map(|snapshot| snapshot.paths.clone())
@@ -401,7 +429,7 @@ pub(super) async fn github(
             Ok(version) => {
                 // 远端已经改写，许可到此用完；后面的回读失败也不能留着它再升级一次
                 approval::consume("github", &target)?;
-                manager::confirm_published(local, &merged, &scope)?;
+                manager::confirm_published(local, &merged, &pending_renames, &scope)?;
                 let committed = api
                     .get_file_at_ref(
                         &config.owner,
@@ -420,6 +448,7 @@ pub(super) async fn github(
                 // 原闭包已按固定提交验证，新对象由原子发布回执确认，避免再次下载整份归档
                 return Ok(Completed {
                     merged,
+                    pending_renames,
                     remote: snapshot.map(|snapshot| snapshot.data),
                     version,
                     scope,
@@ -468,8 +497,11 @@ async fn webdav_with_epoch_guard(
             drop_stale_approval("webdav", &api.target(), snapshot)?;
             // 拿不到锁的服务器也能迁移旧单文件（对齐 Android）：清单以 If-None-Match: * 只创建不覆盖，
             // 写清单前再核对一次旧文件；旧客户端之后的写入由"所有设备已更新"确认兜底
-            let Plan { merged, upload } =
-                plan(local, snapshot, config.last_sync_time, &base).await?;
+            let Plan {
+                merged,
+                pending_renames,
+                upload,
+            } = plan(local, snapshot, config.last_sync_time, &base).await?;
             let verified = snapshot
                 .map(|snapshot| snapshot.paths.clone())
                 .unwrap_or_default();
@@ -478,6 +510,7 @@ async fn webdav_with_epoch_guard(
                 return Ok((
                     Completed {
                         merged,
+                        pending_renames,
                         remote: remote.snapshot.map(|snapshot| snapshot.data),
                         version: observed.fingerprint.clone(),
                         scope: scope.clone(),
@@ -497,7 +530,7 @@ async fn webdav_with_epoch_guard(
                 api.put_objects(&prepared, observed, &verified, lease)
                     .await?;
                 require_unchanged_legacy_file(&api, lease, &remote).await?;
-                manager::note_publishing(local, &merged, &scope)?;
+                manager::note_publishing(local, &merged, &pending_renames, &scope)?;
                 let written = api.put_manifest(&prepared, observed, lease).await?;
                 let published = api.published_manifest(&prepared, lease).await;
                 let replaced =
@@ -506,7 +539,7 @@ async fn webdav_with_epoch_guard(
                 // 这次回读以及后面的核对、整理或解锁失败，也不能留着它再升级一次
                 if published.is_ok() || (written && !replaced) {
                     approval::consume("webdav", &api.target())?;
-                    manager::confirm_published(local, &merged, &scope)?;
+                    manager::confirm_published(local, &merged, &pending_renames, &scope)?;
                 }
                 published
             };
@@ -551,6 +584,7 @@ async fn webdav_with_epoch_guard(
                     return Ok((
                         Completed {
                             merged,
+                            pending_renames,
                             remote: remote.snapshot.map(|snapshot| snapshot.data),
                             version: published.fingerprint.clone(),
                             scope: scope.clone(),
@@ -1201,6 +1235,35 @@ mod tests {
         }
     }
 
+    /// 两台设备各改了一个名字：云端留着先到的，本机留着自己的，谁都不会悄悄丢掉，等用户改其中一个
+    #[tokio::test]
+    async fn two_new_names_stay_apart_until_one_side_is_renamed() {
+        let synced = SyncBase {
+            records: serde_json::from_value(serde_json::json!({"99": {"name": "old"}})).unwrap(),
+            ..Default::default()
+        };
+        let library = |name: &str, songs| SyncData {
+            playlists: vec![named_playlist(name, songs)],
+            ..Default::default()
+        };
+        let song = SyncSong {
+            id: "1".into(),
+            name: "song".into(),
+            added_at: 6,
+            ..Default::default()
+        };
+        for (here, there) in [("first", "second"), ("second", "first")] {
+            let published = archive::prepare(&library(there, Vec::new()), None, None).unwrap();
+            let remote = snapshot_of(published).await;
+            let local = library(here, vec![song.clone()]);
+            let planned = plan(&local, Some(&remote), 1, &synced).await.unwrap();
+            assert_eq!(planned.merged.playlists[0].name, here);
+            let uploaded = snapshot_of(planned.upload.unwrap()).await;
+            assert_eq!(uploaded.data.playlists[0].name, there);
+            assert_eq!(uploaded.data.playlists[0].songs.len(), 1);
+        }
+    }
+
     /// 更新应用之后，V4 远端也要先确认每台设备都已更新：确认前不合并也不上传，确认后整份改写成 V5
     #[tokio::test]
     async fn a_v4_remote_blocks_sync_until_every_device_is_confirmed() {
@@ -1297,7 +1360,12 @@ mod tests {
         crate::db::user_db()
             .unwrap()
             .write(|transaction| {
-                crate::sync::storage::save_base_snapshot(transaction, &old, &scope)
+                crate::sync::storage::save_base_snapshot(
+                    transaction,
+                    &old,
+                    &Default::default(),
+                    &scope,
+                )
             })
             .unwrap();
         let renamed = named("new", 200);
@@ -1404,9 +1472,10 @@ mod tests {
         assert!(idle.upload.is_none());
         assert_eq!(candidates(&idle.merged), 3);
 
+        let last_sync_time = local.playlists[0].modified_at;
         local.playlists[0].name = "改名后的歌单".into();
         local.playlists[0].modified_at += 1;
-        let changed = plan(&local, Some(&remote), 0, &SyncBase::default())
+        let changed = plan(&local, Some(&remote), last_sync_time, &SyncBase::default())
             .await
             .unwrap();
         assert_eq!(candidates(&changed.merged), 3);

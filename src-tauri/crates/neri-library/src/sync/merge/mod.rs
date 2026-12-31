@@ -19,8 +19,8 @@ mod songs;
 mod stats;
 use dislikes::converge_dislikes;
 pub use dislikes::{
-    disliked_artists, mark_disliked_artist, record_disliked_artist_outcome,
-    unmark_disliked_artists, DislikeEntry,
+    dislikes, import_disliked_songs, mark_disliked_artist, mark_disliked_song,
+    record_dislike_outcome, unmark_disliked_artists, unmark_disliked_songs, DislikeEntry,
 };
 pub use equality::has_data_changed;
 use extensions::*;
@@ -33,9 +33,12 @@ pub(super) use lyrics::{
 use moods::merge_moods;
 pub(crate) use moods::{mood_lessons, normalize_moods};
 use playlist_order::*;
-use playlist_record::Changed;
 pub use playlist_record::PlaylistRecord;
-pub(super) use playlist_record::{confirm_published, note_publishing, record_playlists};
+pub(super) use playlist_record::{
+    confirm_published, note_publishing, record_playlists, PendingRenames,
+};
+use playlist_record::{shared_playlists, Changed};
+pub(super) use playlists::pending_renames;
 use playlists::*;
 use recent::*;
 use song_details::*;

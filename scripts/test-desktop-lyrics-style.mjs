@@ -118,7 +118,7 @@ async function karaokeRuntime(line, boxWidth, padding, align = 'center', options
     onBeforeUnmount() {},
     KARAOKE_REGISTRY: Symbol(), KARAOKE_WAKE: Symbol(),
     hasWordTiming: timeline.hasWordTiming, highlightWidth: timeline.highlightWidth,
-    longLineScrollOffset: timeline.longLineScrollOffset,
+    longLineScrollOffset: timeline.longLineScrollOffset, nextLineChange: timeline.nextLineChange,
     getComputedStyle: () => ({ paddingLeft: `${padding}px`, paddingRight: `${padding}px` }),
   }
   const scope = vue.effectScope()

@@ -13,6 +13,7 @@ function localActions(): LocalQueueActions {
   const resolved = () => vi.fn(() => Promise.resolve())
   return {
     next: resolved(), previous: resolved(), addToQueueNext: vi.fn(), addToQueueEnd: vi.fn(), playAll: vi.fn(() => false),
+    addTracksToQueueNext: vi.fn(() => Promise.resolve(null)),
     shufflePlay: vi.fn(() => false), playQueueItem: resolved(), moveQueueItem: vi.fn(() => false), removeFromQueue: vi.fn(),
     clearQueue: vi.fn(), toggleRepeatMode: resolved(), toggleShuffle: resolved(), cyclePlayMode: resolved(),
   }
@@ -20,7 +21,7 @@ function localActions(): LocalQueueActions {
 
 function lanHandlers() {
   const keys = ['toggle', 'pause', 'suspend', 'resume', 'seek', 'next', 'previous', 'playTrack', 'playQueue', 'playQueueItem',
-    'addNext', 'addEnd', 'move', 'remove', 'clear', 'setMode', 'persistedSession'] as const
+    'addNext', 'addAllNext', 'addEnd', 'move', 'remove', 'clear', 'setMode', 'persistedSession'] as const
   return Object.fromEntries(keys.map(key => [key, vi.fn()])) as unknown as { [K in keyof LanTakeoverHandlers]: ReturnType<typeof vi.fn> }
 }
 
@@ -79,7 +80,8 @@ describe('lan routing', () => {
     await routing.playQueueItem(2)
     expect(routing.moveQueueItem(0, 2)).toBe(true)
     routing.removeFromQueue(1)
-    routing.clearQueue()
+    // 房间的队列清掉后本机恢复不了，不给撤销
+    expect(routing.clearQueue()).toBeNull()
     expect(lan.next).toHaveBeenCalledOnce()
     expect(lan.previous).toHaveBeenCalledOnce()
     expect(lan.addNext).toHaveBeenCalledWith(tracks[0])
@@ -90,6 +92,18 @@ describe('lan routing', () => {
     expect(lan.remove).toHaveBeenCalledWith(1)
     expect(lan.clear).toHaveBeenCalledOnce()
     expect(Object.values(local).every(fn => (fn as ReturnType<typeof vi.fn>).mock.calls.length === 0)).toBe(true)
+  })
+
+  it('hands over a selection without repeats, to the room or to the own queue', async () => {
+    const { local, routing } = setup()
+    const [first, second, again] = [track('a'), track('b'), track('a', { playlistKey: 'x' })]
+    await routing.addTracksToQueueNext([first, second, again])
+    expect(local.addTracksToQueueNext).toHaveBeenCalledWith([first, second])
+    const lan = lanHandlers()
+    setLanTakeover(lan)
+    await routing.addTracksToQueueNext([second, first, second])
+    expect(lan.addAllNext).toHaveBeenCalledWith([second, first])
+    expect(local.addTracksToQueueNext).toHaveBeenCalledOnce()
   })
 
   it('shuffles a copy of the tracks for the room and ignores empty lists', () => {

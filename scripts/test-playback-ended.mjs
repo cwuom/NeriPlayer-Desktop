@@ -3,13 +3,13 @@ import { readdir, readFile } from 'node:fs/promises'
 import { ref } from 'vue'
 import ts from 'typescript'
 
-// player store 拆成 player.ts 与 player/ 下的切片，拼接全部源码后按名称查找实现
+// player store 拆成 player.ts、player/ 下的切片和「不喜欢」名单那一片，拼接全部源码后按名称查找实现
 const playerDir = new URL('../src/stores/player/', import.meta.url)
-const playerFiles = [new URL('../src/stores/player.ts', import.meta.url),
+const playerFiles = [new URL('../src/stores/player.ts', import.meta.url), new URL('../src/stores/heartbeat/playbackDislikes.ts', import.meta.url),
   ...(await readdir(playerDir)).filter(name => name.endsWith('.ts')).sort().map(name => new URL(name, playerDir))]
 const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')))).join('\n')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
-const names = ['pause', 'handleTrackEnded', 'stopLanAtTrackEnd']
+const names = ['pause', 'handleTrackEnded', 'stopLanAtTrackEnd', 'indexAhead', 'upcomingShuffled']
 const functions = new Map()
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) {
@@ -19,6 +19,10 @@ function visit(node) {
 }
 visit(parsed)
 for (const name of names) assert.ok(functions.has(name), `missing playback operation ${name}`)
+const playbackQueue = {}
+new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/playback/playbackQueue.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(playbackQueue)
 const compiled = ts.transpileModule(names.map(name => functions.get(name)).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
@@ -42,6 +46,7 @@ function fixture({
     queueIndex: ref(0), nextQueueOffset: ref(1), shuffleEnabled: ref(shuffle), repeatMode: ref('off'), sleepTimerMode: ref(sleepTimerMode),
     shuffleBag: ref(shuffleBag), shuffleFuture: ref(shuffleFuture),
     pendingReplayIndex: () => pendingReplay,
+    firstPlayable: playbackQueue.firstPlayable, queueSkips: () => playbackQueue.NO_SKIPS, recordQueueEnd() {},
     useListenTogetherStore: () => lt,
     blockedByListenTogether: () => false, currentAudioFileMutation: () => null,
     markCommandSource() {}, freezeRenderedPosition() {}, persistCurrentLongFormProgress() {},
@@ -57,7 +62,7 @@ function fixture({
     let _interpIsPlaying = true, lastTrackEndedId = null, lastTrackEndedTime = 0, lastTrackEndedRequestToken = -1
     ${compiled}
     return {
-      handleTrackEnded,
+      handleTrackEnded, stopLanAtTrackEnd,
       replaceTrack(id) { playbackRequestToken++; currentTrack.value = { id, durationMs: 180000 } },
     }
   `)(...Object.values(context))
@@ -130,6 +135,28 @@ for (const sleepTimerMode of [null, 'end_of_track']) {
     assert.deepEqual(lanCalls, sleepTimerMode ? ['suspend'] : [])
   })
 }
+
+for (const [sleepTimerMode, lastInPlaylist, stops] of [
+  [null, true, false], ['countdown', true, false],
+  ['end_of_track', false, true], ['end_of_track', true, true],
+  ['end_of_queue', false, false], ['end_of_queue', true, true],
+]) {
+  await test(`the end notice of a LAN host stops the timer that waits for it (${sleepTimerMode}, last=${lastInPlaylist})`, async () => {
+    const lanCalls = []
+    const state = fixture({ sleepTimerMode, lan: { suspend: () => lanCalls.push('suspend') } })
+    await state.stopLanAtTrackEnd(lastInPlaylist)
+    assert.deepEqual(lanCalls, stops ? ['suspend'] : [])
+    assert.deepEqual(state.calls, stops ? ['cancelSleepTimer'] : [])
+  })
+}
+
+await test('the own end of a song in a LAN room is not the end of the queue', async () => {
+  const lanCalls = []
+  const state = fixture({ last: true, sleepTimerMode: 'end_of_queue', lan: { suspend: () => lanCalls.push('suspend') } })
+  await state.handleTrackEnded()
+  assert.deepEqual(lanCalls, [])
+  assert.deepEqual(state.calls, [])
+})
 
 await test('a pending replay advances a last track with repeat off', async () => {
   const state = fixture({ inRoom: false, last: true, pendingReplay: 0 })

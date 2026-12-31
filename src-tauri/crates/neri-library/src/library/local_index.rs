@@ -654,6 +654,12 @@ pub fn snapshot() -> LocalLibrarySnapshot {
     snapshot_of(runtime())
 }
 
+pub fn folder_paths() -> Vec<String> {
+    let library = runtime().library.lock();
+    let folders = library.index.folders.iter();
+    folders.map(|folder| folder.path.clone()).collect()
+}
+
 pub fn set_name_template(template: Option<String>) {
     runtime().library.lock().name_template = template.filter(|value| !value.trim().is_empty());
 }

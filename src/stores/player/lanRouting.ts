@@ -2,7 +2,7 @@ import type { Ref } from 'vue'
 import type { RepeatMode, TrackInfo } from '@/types/track'
 import { isQueueReplacement } from '@/modules/playback/playbackQueue'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
-import { lanTakeover, type LanTakeoverHandlers } from './lanTakeover'
+import { lanTakeover, type LanTakeoverHandlers, type QueueBatchResult } from './lanTakeover'
 import type { PlaybackCommandSource, PlayerCoreState } from './types'
 
 /** 本地队列操作：局域网未接管时原样执行 */
@@ -10,6 +10,8 @@ export interface LocalQueueActions {
   next(force?: boolean, commandSource?: PlaybackCommandSource): Promise<void>
   previous(commandSource?: PlaybackCommandSource): Promise<void>
   addToQueueNext(track: TrackInfo): void
+  /** 选中的一批歌接着播放；返回 null 表示没有放进去，原因已经提示过 */
+  addTracksToQueueNext(tracks: TrackInfo[]): Promise<QueueBatchResult | null>
   addToQueueEnd(track: TrackInfo): void
   /** 返回 false 表示没有开播、队列没动；房间接管时只表示请求已经交出去 */
   playAll(tracks: TrackInfo[], requestedTrackId?: string, requestedPlaylistKey?: string, localPlaylistId?: string): boolean
@@ -17,7 +19,7 @@ export interface LocalQueueActions {
   playQueueItem(index: number, commandSource?: PlaybackCommandSource): Promise<void>
   moveQueueItem(fromIndex: number, toIndex: number, expectedQueue?: readonly TrackInfo[]): boolean
   removeFromQueue(index: number): void
-  clearQueue(): void
+  clearQueue(): (() => void) | null
   toggleRepeatMode(): Promise<void>
   toggleShuffle(): Promise<void>
   cyclePlayMode(): Promise<void>
@@ -74,6 +76,11 @@ export function createLanRouting(local: LocalQueueActions, modes: ModeState) {
     previous: (...args: Parameters<LocalQueueActions['previous']>) =>
       route(lan => settled(() => lan.previous()), () => local.previous(...args)),
     addToQueueNext: (track: TrackInfo) => route(lan => lan.addNext(track), () => local.addToQueueNext(track)),
+    addTracksToQueueNext: (tracks: TrackInfo[]) => {
+      const seen = new Set<string>()
+      const songs = tracks.filter(track => !seen.has(track.id) && !!seen.add(track.id))
+      return route(lan => lan.addAllNext(songs), () => local.addTracksToQueueNext(songs))
+    },
     addToQueueEnd: (...args: Parameters<LanTakeoverHandlers['addEnd']>) =>
       route(lan => lan.addEnd(...args), () => local.addToQueueEnd(args[0])),
     playAll: (...args: Parameters<LocalQueueActions['playAll']>) => route(
@@ -92,7 +99,8 @@ export function createLanRouting(local: LocalQueueActions, modes: ModeState) {
     moveQueueItem: (...args: Parameters<LocalQueueActions['moveQueueItem']>) =>
       route(lan => { lan.move(args[0], args[1]); return true }, () => local.moveQueueItem(...args)),
     removeFromQueue: (index: number) => route(lan => lan.remove(index), () => local.removeFromQueue(index)),
-    clearQueue: () => route(lan => lan.clear(), () => local.clearQueue()),
+    // 房间的队列归主持人，本机恢复不了
+    clearQueue: () => route(lan => { lan.clear(); return null }, () => local.clearQueue()),
     toggleRepeatMode: () => route(
       lan => settled(() => lan.setMode(NEXT_REPEAT[modes.repeatMode.value], modes.shuffleEnabled.value)),
       () => local.toggleRepeatMode(),

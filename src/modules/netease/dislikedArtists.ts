@@ -1,6 +1,7 @@
-// 心动模式「不喜欢这位歌手」的歌手 key 与屏蔽判定。名单和 Android 共用同步归档里的同一份，
+// 「不喜欢这位歌手」的歌手 key 与屏蔽判定。名单和 Android 共用同步归档里的同一份，
 // key 的写法必须与 Android SongItem.dislikeArtistKeys 逐字一致，否则两端互相认不出对方的标记
 import type { NeteaseArtistLink } from '@/modules/library/artistNavigation'
+import type { TrackInfo } from '@/types/track'
 
 /** 与后端 sync/merge/dislikes.rs 的 DislikeEntry 同构 */
 export interface DislikeEntry {
@@ -16,8 +17,17 @@ export interface DislikeEntry {
   subtitle: string | null
 }
 
+/** 按网易云歌手编号记的条目，key 以它开头 */
+export const ARTIST_ID_PREFIX = 'netease-artist:'
+
 export function dislikeArtistKey(id: number, name: string): string {
-  return id > 0 ? `netease-artist:${id}` : `artist:${name.trim().toLowerCase()}`
+  return id > 0 ? `${ARTIST_ID_PREFIX}${id}` : `artist:${name.trim().toLowerCase()}`
+}
+
+/** 歌手名改过的歌按改之前的名字建键，另一台设备上的同一首歌才认得出来 */
+export function originalArtist(track: Pick<TrackInfo, 'artist' | 'syncPayload'>): string {
+  const original = track.syncPayload?.originalArtist ?? track.syncPayload?.original_artist
+  return typeof original === 'string' && original.trim() ? original : track.artist
 }
 
 /** 旧版 Android 按整串歌手名建的键：完整歌手列表排序后拼接，没有列表时用展示的歌手名 */
@@ -90,42 +100,4 @@ function countExhausted(entry: DislikeEntry): boolean {
 /** 次数和天数都设了时，任意一项到期就恢复推荐；三项都没有的旧条目一直屏蔽 */
 export function isBlockingAt(entry: DislikeEntry, nowMs: number): boolean {
   return entry.permanent || (!countExhausted(entry) && (entry.blockUntilMs === null || nowMs < entry.blockUntilMs))
-}
-
-export interface ArtistCandidate<T> {
-  item: T
-  artistKeys: ReadonlySet<string>
-}
-
-export interface ArtistFilterResult<T> {
-  accepted: T[]
-  /** 拦下过歌的计次条目：这批推荐真正被采用后才记一次跳过 */
-  rejected: DislikeEntry[]
-  /** 次数已用完、还没提示过的条目和它这次放行的歌 */
-  released: Map<T, DislikeEntry>
-}
-
-/** 按歌手名单过滤一批推荐（对齐 Android OfficialHeartbeatSource.considerCandidate），这里只判定不计次 */
-export function filterDislikedArtists<T>(
-  candidates: readonly ArtistCandidate<T>[],
-  entries: readonly DislikeEntry[],
-  nowMs: number,
-): ArtistFilterResult<T> {
-  // 永久条目优先：同时命中时不消耗计次条目的次数
-  const rules = [...entries].sort((left, right) => Number(right.permanent) - Number(left.permanent))
-  const accepted: T[] = []
-  const rejected = new Set<DislikeEntry>()
-  const released = new Map<T, DislikeEntry>()
-  for (const { item, artistKeys } of candidates) {
-    const matched = rules.filter(entry => artistKeys.has(entry.key))
-    const blocking = matched.find(entry => isBlockingAt(entry, nowMs))
-    if (blocking) {
-      if (!blocking.permanent && blocking.suppressCount !== null) rejected.add(blocking)
-      continue
-    }
-    accepted.push(item)
-    const release = matched.find(entry => entry.suppressCount !== null && entry.suppressUsed === entry.suppressCount)
-    if (release) released.set(item, release)
-  }
-  return { accepted, rejected: [...rejected], released }
 }

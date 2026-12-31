@@ -1,6 +1,8 @@
 import { ref, type Ref } from 'vue'
 import i18n from '@/i18n'
 import { useListenTogetherStore } from '@/stores/listenTogether'
+import { trackInfoToLtTrack } from '@/stores/listenTogether/mapper'
+import { isShareableChannel } from '@/stores/listenTogether/protocol'
 import { useToastStore } from '@/stores/toast'
 import { isServerTrack } from '@/modules/server/serverSong'
 import { isModTrack } from '@/modules/mods/songRef'
@@ -60,12 +62,19 @@ export function createCommandSource(currentTrack: Ref<TrackInfo | null>) {
     return true
   }
 
+  /** 一起听房间收得下的那些歌，不在房间里时原样返回 */
+  function songsForRoom(tracks: TrackInfo[]): TrackInfo[] {
+    if (!useListenTogetherStore().roomId) return tracks
+    return tracks.filter(track => !unsharedTrackNotice(track) && isShareableChannel(trackInfoToLtTrack(track).channelId))
+  }
+
   function isRemoteSyncGuardActive() {
     return Date.now() < _remoteSyncGuardUntil
   }
 
   return {
     lastCommandSource, lastCommandSequence,
-    markCommandSource, blockedByListenTogether, internalFollowUpSource, blocksLocalSongInRoom, isRemoteSyncGuardActive,
+    markCommandSource, blockedByListenTogether, internalFollowUpSource, blocksLocalSongInRoom, songsForRoom,
+    isRemoteSyncGuardActive,
   }
 }

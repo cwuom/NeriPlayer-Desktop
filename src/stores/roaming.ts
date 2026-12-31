@@ -41,10 +41,8 @@ export const useRoamingStore = defineStore('roaming', () => {
     queueIds: () => player.queue.map(track => track.id),
     queueEpoch: () => player.queueEpoch,
     currentId: () => player.currentTrack?.id ?? null,
-    remaining: () => {
-      const current = player.queueDisplayCurrentIndex
-      return current < 0 ? null : player.queueDisplayIndices.length - 1 - current
-    },
+    remaining: player.remainingInQueue,
+    dislikes: { blocks: player.isDisliked, blockedKeys: player.dislikedKeys, settle: (held, used) => player.settleDislikes(held, used) },
     accountKey: () => auth.netease.loggedIn ? String(accountRevision.value) : null,
     play: (songs: TrackInfo[]) => player.playAll(songs),
     append: (songs: TrackInfo[], stillWanted: () => boolean) => songs.forEach(song => player.addToQueueEnd(song, stillWanted)),
@@ -53,6 +51,7 @@ export const useRoamingStore = defineStore('roaming', () => {
 
   function failureText(failure: RoamingFailure, error: unknown): string {
     if (failure === 'empty') return t('roaming.failed_empty')
+    if (failure === 'all_disliked') return t('roaming.failed_all_disliked')
     if (failure === 'not_played') return t('roaming.failed_not_played')
     if (parseNeteaseFailure(error)?.code === LOGIN_REQUIRED_CODE) return t('roaming.failed_login')
     const reason = neteaseFailureText(error)
@@ -91,6 +90,7 @@ export const useRoamingStore = defineStore('roaming', () => {
   // 空闲时只看队列有没有整个换掉，局域网主控可能过了时限才换上这批歌
   watch(() => state.value.mode ? {
     queue: port.queueIds(), epoch: port.queueEpoch(), current: port.currentId(), remaining: port.remaining(), account: port.accountKey(),
+    dislikes: player.dislikeRevision,
   } : `${player.queueEpoch}:${player.queue.length}`, () => station.check())
 
   // 心动和漫游都会自己往队列里加歌，同时开着会混在一起；后开的那个算数

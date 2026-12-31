@@ -230,3 +230,60 @@ async fn nobody_listens_to_a_port_the_computer_never_opens() {
     let said = world.run(&["server"], code).await;
     assert_eq!(said, "=[false,null,0,false]");
 }
+
+/// 上一首已经没人等的调用占满了名额。能停的只有它的联网请求，存东西、改页面停了就丢了
+#[tokio::test(flavor = "multi_thread")]
+async fn only_abandoned_fetches_make_room_and_only_when_full() {
+    let world = World::new();
+    world.app.silent.lock().insert("library.create".to_owned());
+    // 连得上，但是一直不回答
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let body = format!(
+        "const lost = {{ write: 0, fetch: 0 }}
+        neri.hook('search.query', async ({{ query }}) => {{
+          const [kind, writes, fetches] = query.split(' ')
+          for (let i = 0; i < writes; i++) neri.library.create('p' + i).catch(() => lost.write++)
+          for (let i = 0; i < fetches; i++) neri.http.fetch('http://127.0.0.1:{port}/' + i).catch(() => lost.fetch++)
+          if (kind === 'hang') await new Promise(() => {{}})
+          if (kind === 'ask') return {{ query: String(await neri.player.current().then(() => true, () => false)) }}
+          return {{ query: JSON.stringify(lost) }}
+        }})"
+    );
+    let permissions = [
+        "search.modify",
+        "library.write",
+        "player.read",
+        "network.lan",
+        &format!("network 127.0.0.1:{port}"),
+    ];
+    let id = world.install(&header(&permissions), &body).await;
+    let hang = |writes: u32, fetches: u32| {
+        let input = super::raw(&json!({ "query": format!("hang {writes} {fetches}") }));
+        let (mods, id) = (world.mods.clone(), id.clone());
+        async move {
+            let limit = std::time::Duration::from_millis(600);
+            let gone = mods.call(&id, "search.query", &input, limit, false).await;
+            assert!(gone.unwrap_err().is(crate::runtime::codes::TIMEOUT));
+        }
+    };
+    let ask = async |query: &str| {
+        let answer = world.call(&id, "search.query", json!({ "query": query }));
+        answer.await.unwrap()["query"].clone()
+    };
+
+    hang(12, 8).await;
+    assert_eq!(ask("ask 0 0").await, "true");
+    assert_eq!(ask("lost 0 0").await, r#"{"write":0,"fetch":0}"#);
+
+    hang(4, 8).await;
+    assert_eq!(ask("ask 0 0").await, "true");
+    // 停掉的那个随后才告诉脚本
+    for _ in 0..50 {
+        if ask("lost 0 0").await != r#"{"write":0,"fetch":0}"# {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(ask("lost 0 0").await, r#"{"write":0,"fetch":1}"#);
+}

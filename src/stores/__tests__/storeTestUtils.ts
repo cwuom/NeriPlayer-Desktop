@@ -4,6 +4,8 @@
  * store 的竞态保护（序号 / 代际）只有在「旧请求晚于新请求返回」时才会被走到，
  * 所以测试需要手动决定每个 invoke 何时完成
  */
+import { computed, reactive } from 'vue'
+import type { TrackInfo } from '@/types/track'
 
 export interface Deferred<T> {
   promise: Promise<T>
@@ -58,4 +60,23 @@ export function createInvokeRouter() {
   }
 
   return { on, set, invoke, calls, callsOf }
+}
+
+/** 假播放器里和「不喜欢」名单有关的部分：`disliked` 里的歌切歌时会跳过，`settled` 记下算过跳过的是哪些 */
+export function fakePlaybackDislikes(queue: () => TrackInfo[], currentIndex: () => number) {
+  const disliked = reactive(new Set<string>())
+  const settled: string[][] = []
+  const isDisliked = (track: TrackInfo) => disliked.has(track.id)
+  const ahead = () => queue().slice(currentIndex() + 1).filter(track => !isDisliked(track))
+  return {
+    disliked, settled,
+    player: {
+      dislikeRevision: computed(() => [...disliked]),
+      isDisliked,
+      dislikedKeys: () => new Set(disliked),
+      settleDislikes: (held: readonly TrackInfo[]) => { settled.push(held.map(track => track.id)) },
+      remainingInQueue: () => currentIndex() < 0 || !queue().length ? null : ahead().length,
+      nextQueueTrack: () => ahead()[0] ?? null,
+    },
+  }
 }

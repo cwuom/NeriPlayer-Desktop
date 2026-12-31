@@ -181,6 +181,21 @@ pub async fn load_lyrics_file(path: String) -> AppResult<Vec<LyricLine>> {
     Ok(parser::parse_auto(&content))
 }
 
+/// 把整首歌词按播放时的偏移写成逐字 LRC；写不成时原来的同名文件不变
+#[tauri::command]
+pub async fn export_lyrics_lrc(
+    path: String,
+    lines: Vec<LyricLine>,
+    offset_ms: i64,
+) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || {
+        neri_library::lyrics::lrc_export::save_enhanced_lrc(path.as_ref(), &lines, offset_ms)
+    })
+    .await
+    .map_err(|error| neri_common::error::AppError::Other(format!("Export lyrics: {error}")))?
+    .map_err(|error| neri_common::error::AppError::Other(format!("Export lyrics: {error}")))
+}
+
 /// 多源歌词获取
 // Tauri 命令签名由 IPC 契约决定：参数必须平铺，改成结构体会同时改掉前端调用点
 #[allow(clippy::too_many_arguments)]

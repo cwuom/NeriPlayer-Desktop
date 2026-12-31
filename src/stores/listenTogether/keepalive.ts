@@ -22,7 +22,7 @@ import {
   StallDetector,
   WATCHDOG_INTERVAL_MS,
 } from './watchdog'
-import type { LtSession } from './session'
+import { serverNow, type LtSession } from './session'
 
 const log = createLogger('listen-together')
 
@@ -33,6 +33,7 @@ const PAUSED_HEARTBEAT_INTERVAL_MS = 25_000
 const LISTENER_PING_INTERVAL_MS = 20_000
 // ping 发出后这么久仍没收到任何消息就认为连接已断（对齐 Android LISTEN_TOGETHER_SOCKET_RESPONSE_TIMEOUT_MS）
 const SOCKET_RESPONSE_TIMEOUT_MS = 35_000
+const CLOCK_CHANGE_MIN_MS = 1_000
 
 export interface LtKeepaliveContext {
   session: LtSession
@@ -44,7 +45,7 @@ export interface LtKeepaliveContext {
   isController: ComputedRef<boolean>
   roomSettings: ComputedRef<ListenTogetherRoomSettings>
   activeBaseUrl: () => string
-  sampleServerClock: (serverNowMs: number | null | undefined, sentAtWallMs?: number, sentAtElapsedMs?: number) => void
+  sampleServerClock: (serverNowMs: number | null | undefined, sentAtElapsedMs?: number) => void
   commitRoomState: (state: ListenTogetherRoomState, causeType: string, expectedPositionMs?: number, apply?: boolean) => void
   applyRoomStateToPlayer: (state: ListenTogetherRoomState, causeType: string, expectedPositionMs?: number, forceReload?: boolean) => void
   requestLinkForTrack: (track: ListenTogetherTrack, currentIndex: number, force?: boolean) => void
@@ -101,12 +102,13 @@ export function createLtKeepalive(ctx: LtKeepaliveContext) {
    */
   async function runWatchdogTick(generation: number) {
     if (isController.value || connectionState.value !== 'connected' || !roomId.value) return
-    const now = Date.now()
-    const serverNow = now + session.serverClockOffsetMs
+    if (noticeClockChange()) probeConnection()
+    const now = performance.now()
+    const serverNowMs = serverNow(session)
     const state = roomState.value
     let requestPending = false
     if (session.pendingMemberRequest) {
-      const action = pendingMemberRequestAction(session.pendingMemberRequest, state, now, serverNow)
+      const action = pendingMemberRequestAction(session.pendingMemberRequest, state, now, serverNowMs)
       if (action === 'satisfied' || action === 'expired') {
         session.pendingMemberRequest = null
       } else {
@@ -119,7 +121,7 @@ export function createLtKeepalive(ctx: LtKeepaliveContext) {
     }
     // 自己的请求还在等房主处理时不按房态回放，否则会把用户刚做的操作撤回去
     if (state && !requestPending && !hasPendingListenerQueueEvent() && state.roomStatus === 'active') {
-      syncListenerToRoom(state, now, serverNow)
+      syncListenerToRoom(state, now, serverNowMs)
     }
 
     if (!shouldRefreshListenerState(now, session.lastSocketMessageAt, _lastWatchdogRefreshAt, session.stateRepairPending)) return
@@ -139,12 +141,12 @@ export function createLtKeepalive(ctx: LtKeepaliveContext) {
     }
   }
 
-  function syncListenerToRoom(state: ListenTogetherRoomState, now: number, serverNow: number) {
+  function syncListenerToRoom(state: ListenTogetherRoomState, now: number, serverNowMs: number) {
     const player = usePlayerStore()
     const roomKey = roomCurrentStableKey(state) ?? null
     const currentKey = player.currentTrack ? trackInfoToLtTrack(player.currentTrack).stableKey : null
     const roomPlaying = state.playback.state === 'playing'
-    const expectedPositionMs = resolveExpectedPosition(state, serverNow)
+    const expectedPositionMs = resolveExpectedPosition(state, serverNowMs)
     // 房间在播、本地同一首歌却一直在加载：重新加载并强制要一次链接（对齐 Android ListenerStallRecovery）
     const stalled = roomPlaying && !player.isPlaying && player.isLoadingAudio && !!roomKey && currentKey === roomKey
     if (_stallDetector.shouldRecover(stalled, roomKey, now)) {
@@ -225,17 +227,38 @@ export function createLtKeepalive(ctx: LtKeepaliveContext) {
     session.pingSentAt = 0
     _listenerPingTimer = setInterval(() => {
       if (connectionState.value !== 'connected') return
-      // 上一个 ping 发出后还没收到任何消息：35s 内先等着，不加发；超过就当连接已经半开，主动重连
-      if (session.pingSentAt > 0 && session.lastSocketMessageAt <= session.pingSentAt) {
-        if (Date.now() - session.pingSentAt >= SOCKET_RESPONSE_TIMEOUT_MS) handleUnresponsiveSocket()
-        return
-      }
-      const sentAt = Date.now()
-      session.pingSentAt = sentAt
-      session.pingSentElapsed.set(sentAt, performance.now())
-      while (session.pingSentElapsed.size > 8) session.pingSentElapsed.delete(session.pingSentElapsed.keys().next().value!)
-      void invoke('lt_send_ping', { t: sentAt, legacy: session.legacyPing }).catch(() => {})
+      noticeClockChange()
+      probeConnection()
     }, LISTENER_PING_INTERVAL_MS)
+  }
+
+  /**
+   * 睡眠时单调时钟可能停走（macOS、Linux），和系统校时分不出来。
+   * 两种情况都尽快重新测一次，测到之前沿用原来的估计：校时时它仍然是对的，睡眠后只是落后，不会乱跳
+   */
+  function noticeClockChange(): boolean {
+    const skew = Date.now() - performance.now()
+    if (Math.abs(skew - session.wallSkewMs) < CLOCK_CHANGE_MIN_MS) return false
+    session.wallSkewMs = skew
+    if (session.serverClock) session.serverClock = { ...session.serverClock, stale: true }
+    session.pingSentElapsed.clear()
+    // 睡眠期间房间照常往前放，让听众的自检拉一次房态追上
+    session.stateRepairPending = true
+    return true
+  }
+
+  function probeConnection() {
+    const now = performance.now()
+    // 上一个 ping 发出后还没收到任何消息：35s 内先等着，不加发；超过就当连接已经半开，主动重连
+    if (session.pingSentAt > 0 && session.lastSocketMessageAt <= session.pingSentAt) {
+      if (now - session.pingSentAt >= SOCKET_RESPONSE_TIMEOUT_MS) handleUnresponsiveSocket()
+      return
+    }
+    const sentAt = Date.now()
+    session.pingSentAt = now
+    session.pingSentElapsed.set(sentAt, now)
+    while (session.pingSentElapsed.size > 8) session.pingSentElapsed.delete(session.pingSentElapsed.keys().next().value!)
+    void invoke('lt_send_ping', { t: sentAt, legacy: session.legacyPing }).catch(() => {})
   }
 
   function stopListenerPing() {

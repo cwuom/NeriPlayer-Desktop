@@ -98,7 +98,7 @@ async function loadHelper(url) {
 }
 
 // 依赖 Vue、Tauri 与假时钟的 store 切片随每个 harness 和 index.ts 一起加载；其余相对导入仍按纯 helper 共享
-const storeSliceSpecifiers = ['./outbound', './playerWatch', './keepalive']
+const storeSliceSpecifiers = ['./session', './outbound', './playerWatch', './keepalive']
 const storeSliceSources = Object.fromEntries(await Promise.all(storeSliceSpecifiers.map(async specifier =>
   [specifier, await readFile(new URL(`${specifier}.ts`, sourceRoot), 'utf8')])))
 const helperDependencies = {}
@@ -127,6 +127,9 @@ function deferred() {
 
 function fakeTimers() {
   let now = 100_000
+  // 单调时钟和系统时间的起点不同，混着用会差出一大截
+  const bootedAt = 40_000
+  let correction = 0
   let sequence = 0
   const pending = new Map()
   const history = []
@@ -137,7 +140,9 @@ function fakeTimers() {
     return id
   }
   return {
-    Date: { now: () => now },
+    Date: { now: () => now + correction },
+    performance: { now: () => now - bootedAt },
+    correctSystemClock(milliseconds) { correction += milliseconds },
     setTimeout: (callback, delay = 0) => add(callback, delay, false),
     setInterval: (callback, delay = 0) => add(callback, delay, true),
     clearTimeout: id => pending.delete(id),
@@ -304,7 +309,7 @@ async function harness(options = {}) {
     ...helperDependencies,
     timers, storage: { getItem: () => '11111111-1111-4111-8111-111111111111', setItem() {} },
   }
-  const runtimeGlobals = 'const { Date, setTimeout, clearTimeout, setInterval, clearInterval } = __deps.timers; const localStorage = __deps.storage;'
+  const runtimeGlobals = 'const { Date, performance, setTimeout, clearTimeout, setInterval, clearInterval } = __deps.timers; const localStorage = __deps.storage;'
   for (const specifier of storeSliceSpecifiers) {
     dependencies[specifier] = await loadSource(storeSliceSources[specifier], dependencies, runtimeGlobals)
   }
@@ -1924,6 +1929,51 @@ await test('the listener watchdog leaves a synced player alone and corrects a dr
   const seek = h.playback.slice(drifted).find(entry => entry.type === 'seek')
   assert.ok(seek, 'a 10 second drift is corrected without waiting for the host heartbeat')
   assert.ok(Math.abs(seek.positionMs - expectedAt(h)) <= 1_000)
+})
+
+for (const correction of [60_000, -60_000]) {
+  await test(`correcting the system clock by ${correction} ms does not move the song`, async h => {
+    await h.join()
+    await h.message({ type: 'welcome', state: playingRoom(), role: 'listener', nowMs: 100_000 })
+    await h.timers.advance(20_000)
+    const ping = h.commands.find(entry => entry.command === 'lt_send_ping')
+    assert.equal(ping.args.t, 120_000, 'the server still gets the wall clock time')
+    await h.timers.advance(100)
+    await h.message({ type: 'np_pong', t: ping.args.t, nowMs: 120_050 })
+    h.player.positionMs = 29_000
+    h.timers.correctSystemClock(correction)
+    const before = h.playback.length
+    const pings = h.commands.filter(entry => entry.command === 'lt_send_ping').length
+    await h.timers.advance(3_900)
+    assert.deepEqual(h.playback.slice(before), [], 'the listener is where the room is')
+    const next = h.commands.filter(entry => entry.command === 'lt_send_ping').slice(pings)
+    assert.equal(next.length, 1, 'the clock is measured again at once')
+
+    await h.message({ type: 'np_pong', t: next[0].args.t, nowMs: 124_000 })
+    await h.message({ type: 'room_state_updated', state: { ...playingRoom(), version: 2 }, causedBy: { type: 'HEARTBEAT' }, nowMs: 124_000 })
+    h.player.positionMs = 37_000
+    await h.timers.advance(8_000)
+    assert.equal(h.playback.slice(before).find(entry => entry.type === 'seek'), undefined)
+    assert.ok(h.commands.some(entry => entry.command === 'lt_get_room_state'), 'after a sleep the room has moved on')
+  })
+}
+
+await test('a new connection measures the server clock afresh', async h => {
+  await h.join()
+  await h.message({ type: 'welcome', state: playingRoom(), role: 'listener', nowMs: 100_000 })
+  await h.timers.advance(20_000)
+  const { t } = h.commands.find(entry => entry.command === 'lt_send_ping').args
+  await h.timers.advance(100)
+  await h.message({ type: 'np_pong', t, nowMs: 120_550 })
+  h.emit('lt:connected', { connectionId: 'connection-current' })
+  await flush()
+  // 换了一台时钟快 30 秒的服务器实例，房态里的时间戳也按它的时钟
+  const state = playingRoom()
+  h.player.positionMs = 25_000
+  const before = h.playback.length
+  await h.message({ type: 'welcome', role: 'listener', nowMs: 150_000,
+    state: { ...state, version: 2, playback: { ...state.playback, baseTimestampMs: 130_000 } } })
+  assert.equal(h.playback.slice(before).find(entry => entry.type === 'seek'), undefined)
 })
 
 await test('a room that has gone silent is refreshed over HTTP', async h => {

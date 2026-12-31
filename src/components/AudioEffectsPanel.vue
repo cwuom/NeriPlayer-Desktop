@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
+import { useUndoActions } from '@/composables/player/useUndoActions'
 import { AUDIO_EFFECT_PRESETS } from '@/modules/audioEffects/model'
 import CustomSelect from './ui/CustomSelect.vue'
 import EditableRangeValue from './ui/EditableRangeValue.vue'
@@ -9,6 +10,7 @@ import EditableRangeValue from './ui/EditableRangeValue.vue'
 const emit = defineEmits<{ details: [] }>()
 const player = usePlayerStore()
 const { t } = useI18n()
+const { resetEffects } = useUndoActions()
 const SPEED_PRESETS = [0.5, 0.75, 0.95, 1, 1.05, 1.25, 1.5, 2]
 const presetOptions = computed(() => [
   ...AUDIO_EFFECT_PRESETS.filter(preset => preset.id !== 'custom').map(preset => ({ value: preset.id, label: t(`dsp.presets.${preset.id}`) })),
@@ -90,7 +92,7 @@ const fill = (value: number, min: number, max: number) => ({
     </div>
 
     <div class="audiofx-actions">
-      <button type="button" class="audiofx-action audiofx-reset" @click="player.resetAudioEffects()">{{ t('player.reset_effects') }}</button>
+      <button type="button" class="audiofx-action audiofx-reset" @click="resetEffects">{{ t('player.reset_effects') }}</button>
       <button type="button" class="audiofx-action audiofx-details" @click="emit('details')">{{ t('player.audio_effects_details') }}</button>
     </div>
   </div>

@@ -1,0 +1,112 @@
+/** 一次加进房间的很多首歌：房间放得下哪些、分几条交、按什么先后交（对齐 Android LanQueueBatch 与 LanQueueCapacity） */
+import type { ListenTogetherTrack } from '@/stores/listenTogether/protocol'
+import type { LanQueueEdit, LanQueueState } from './types'
+
+export type InsertPlacement = 'next' | 'end'
+
+const MAX_QUEUE_SONGS = 2_000
+const MAX_QUEUE_BYTES = 2 * 1024 * 1024
+/** 每一项除了歌曲本身，还有编号和标点 */
+const ENTRY_BYTES = 40
+/** 消息里歌曲以外的字段 */
+const HEADER_BYTES = 1_024
+/** 旧版主控一次只收一首。交得太多，之后的切歌、点歌都要等它们发完，这么多大约三秒 */
+const OLDER_HOST_SONGS = 100
+
+const encoder = new TextEncoder()
+const byteLength = (value: unknown) => encoder.encode(JSON.stringify(value)).length
+const entrySize = (track: ListenTogetherTrack) => byteLength(track) + ENTRY_BYTES
+
+/**
+ * 房间的队列有首数和字节两个上限，超出时主控整批拒绝，所以先挑出放得下的。
+ * `tracks` 里没有重复的歌，队列里已经有的只是挪动，不占新的位置
+ */
+export function fittingTracks(queue: LanQueueState, tracks: readonly ListenTogetherTrack[]): ListenTogetherTrack[] {
+  const entries = queue.entries ?? []
+  // 队列里原来就重复的歌以第一份为准，倒着放进去让它最后写入
+  const queued = new Map([...entries].reverse().map(entry => [entry.track.stableKey, entry.track]))
+  let places = MAX_QUEUE_SONGS - entries.length
+  let editBytes = MAX_QUEUE_BYTES - HEADER_BYTES
+  let queueBytes = editBytes - byteLength(queue)
+  return tracks.filter(track => {
+    const old = queued.get(track.stableKey)
+    const size = entrySize(track)
+    const growth = size - (old ? entrySize(old) : 0)
+    const place = old ? 0 : 1
+    // 已经满了的房间里，不多占地方的歌仍然能挪
+    if (size > editBytes || growth > Math.max(0, queueBytes) || place > Math.max(0, places)) return false
+    editBytes -= size
+    queueBytes -= growth
+    places -= place
+    return true
+  })
+}
+
+interface Delivery {
+  /** 要交出去的歌，按交的先后 */
+  tracks: ListenTogetherTrack[]
+  placement: InsertPlacement
+  /** 交完以后在该在的位置上的歌 */
+  placed: ListenTogetherTrack[]
+}
+
+/** `wanted` 开头有几首已经按先后排在该在的位置上。夹在中间的是更后面的歌，轮到时会挪走，不影响 */
+function settledSongs(waiting: number[], atEnd: boolean): number {
+  const stranger = waiting.indexOf(-1)
+  const row = atEnd
+    ? waiting.slice(Math.max(0, waiting.lastIndexOf(0)))
+    : waiting.slice(0, stranger < 0 ? waiting.length : stranger)
+  if (row.includes(-1)) return 0
+  return row.reduce((count, index) => index === count ? count + 1 : count, 0)
+}
+
+/**
+ * 旧版主控这一次收哪几首。超过 `OLDER_HOST_SONGS` 首时同一批歌要加几次，
+ * 已经排好的不再动，从它们后面接着加，几次加完和一次加完的先后一样
+ */
+function oneByOne(queue: LanQueueState, wanted: ListenTogetherTrack[], atEnd: boolean): Delivery {
+  const entries = queue.entries ?? []
+  const order = new Map(wanted.map((track, index) => [track.stableKey, index]))
+  // 正在播放的歌后面依次是 wanted 里的第几首，不在里面的是 -1
+  const waiting = entries
+    .slice(entries.findIndex(entry => entry.id === queue.currentId) + 1)
+    .map(entry => order.get(entry.track.stableKey) ?? -1)
+  const inPlace = settledSongs(waiting, atEnd)
+  // 下一首播放时每首都紧跟着正在播放的歌插进去，排好的不够一次的量就从头再交一遍
+  const settled = atEnd || inPlace >= OLDER_HOST_SONGS ? inPlace : 0
+  const appends = atEnd || settled > 0
+  // 旧版主控插不到队列中间，排好的歌后面还有别的歌时只能停在这里，硬插会打乱先后
+  const blocked = !atEnd && appends && waiting.includes(-1)
+  const turn = blocked ? [] : wanted.slice(settled, settled + OLDER_HOST_SONGS)
+  return {
+    // 每首都插在正在播放的歌后面时，倒着交出去才能保持原来的先后
+    tracks: appends ? turn : [...turn].reverse(),
+    placement: appends ? 'end' : 'next',
+    placed: [...wanted.slice(0, settled), ...turn],
+  }
+}
+
+export interface QueueInsertion {
+  edits: LanQueueEdit[]
+  /** 房间收下的歌的标识，正在播放的那首也算 */
+  taken: Set<string>
+}
+
+/** `requested` 都是房间能共享的歌，先后就是想要的播放顺序 */
+export function planInsertion(
+  queue: LanQueueState, requested: readonly ListenTogetherTrack[], placement: InsertPlacement,
+): QueueInsertion {
+  // 正在播放的那首留在原处，不会交出去，所以也不拿来算地方
+  const playing = queue.entries?.find(entry => entry.id === queue.currentId)?.track.stableKey
+  const distinct = [...new Map(requested.map(track => [track.stableKey, track])).values()]
+  const wanted = fittingTracks(queue, distinct.filter(track => track.stableKey !== playing))
+  const delivery = queue.acceptsBatch
+    ? { tracks: wanted, placement, placed: wanted }
+    : oneByOne(queue, wanted, placement === 'end' || !playing)
+  const insert = (tracks: ListenTogetherTrack[]): LanQueueEdit => ({ type: 'INSERT', tracks, placement: delivery.placement })
+
+  const taken = new Set(delivery.placed.map(track => track.stableKey))
+  if (playing) taken.add(playing)
+  if (!delivery.tracks.length) return { edits: [], taken }
+  return { edits: queue.acceptsBatch ? [insert(delivery.tracks)] : delivery.tracks.map(track => insert([track])), taken }
+}

@@ -134,6 +134,13 @@ export function useSyncSettings(openExternalUrl: (url: string) => Promise<void>)
     await syncStore.disconnectGitHub()
   }
 
+  // 清除 WebDAV 配置确认：地址、账号和密码清掉后要重新填
+  const showClearWebDavConfirm = ref(false)
+  async function confirmClearWebDav() {
+    showClearWebDavConfirm.value = false
+    await syncStore.disconnectWebDav()
+  }
+
   return {
     syncFrequencyOptions,
     configTransferMode,
@@ -161,6 +168,8 @@ export function useSyncSettings(openExternalUrl: (url: string) => Promise<void>)
     formatSyncTime: (ms: number) => formatSyncTime(ms, locale.value),
     showClearGitHubConfirm,
     confirmClearGitHub,
+    showClearWebDavConfirm,
+    confirmClearWebDav,
   }
 }
 

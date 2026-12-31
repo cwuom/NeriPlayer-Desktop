@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
 import M3Input from '@/components/ui/M3Input.vue'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { DNS_PROVIDERS } from '@/modules/settings/networkRoute'
 import { isMacPlatform } from '@/modules/shortcuts/platform'
 import { DEFAULT_DOWNLOAD_NAME_TEMPLATE } from '@/stores/settings'
@@ -30,7 +31,7 @@ const {
   showGitHubDialog, githubPhase, githubToken, githubUsername, githubIsValidating, githubRepoMode,
   githubNewRepoName, githubExistingRepo, githubIsSettingRepo, githubValidateToken, githubFinishSetup, openGitHubTokenPage,
   showWebDavDialog, webdavUrl, webdavUsername, webdavPassword, webdavBasePath, webdavConfiguring, configureWebDav,
-  showClearGitHubConfirm, confirmClearGitHub,
+  showClearGitHubConfirm, confirmClearGitHub, showClearWebDavConfirm, confirmClearWebDav,
   configTransferMode, applyImportedConfig,
 } = props.sync
 const { showLogoutConfirm, logoutTargetLabel, confirmLogout, showCookieLogin, cookieLoginPlatform } = props.accounts
@@ -54,6 +55,14 @@ const proxyWebviewHint = isMacPlatform ? 'settings.custom_proxy_webview_macos' :
 const {
   showDownloadTemplateDialog, pendingTemplate, templatePreview, resetDownloadTemplate, applyDownloadTemplate,
 } = props.downloads
+
+// 下面几个 .dialog-card 同时只会开一个，共用一份焦点处理；M3Dialog 自己管
+const cardRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(
+  () => showGitHubDialog.value || showWebDavDialog.value || showLogoutConfirm.value || showClearGitHubConfirm.value
+    || showResetLtIdentityConfirm.value || showDownloadTemplateDialog.value,
+  cardRef,
+)
 </script>
 
 <template>
@@ -61,7 +70,7 @@ const {
   <Teleport to="body">
     <Transition name="settings-dialog">
     <div v-if="showGitHubDialog" class="dialog-overlay" @click.self="showGitHubDialog = false">
-      <div class="dialog-card" style="width: 420px">
+      <div ref="cardRef" class="dialog-card" style="width: 420px" role="dialog" aria-modal="true" :aria-label="t('settings.github_sync_config')" tabindex="-1" @keydown.tab="keepTabInside">
         <h3 class="dialog-title">{{ t('settings.github_sync_config') }}</h3>
 
         <!-- Token 验证 -->
@@ -95,8 +104,8 @@ const {
             <span class="phase-label">{{ t('settings.github_step2') }}</span>
           </div>
           <div class="phase-body">
-            <div class="radio-group">
-              <label class="radio-option" :class="{ active: githubRepoMode === 'create' }" @click="githubRepoMode = 'create'">
+            <div class="radio-group" role="radiogroup" :aria-label="t('settings.github_step2')">
+              <label class="radio-option" role="radio" tabindex="0" data-press :aria-checked="githubRepoMode === 'create'" :class="{ active: githubRepoMode === 'create' }" @click="githubRepoMode = 'create'">
                 <span class="radio-dot" :class="{ checked: githubRepoMode === 'create' }"></span>
                 {{ t('settings.github_create_repo') }}
               </label>
@@ -104,7 +113,7 @@ const {
                 <input v-model="githubNewRepoName" type="text" placeholder="neriplayer-backup" />
               </div>
 
-              <label class="radio-option" :class="{ active: githubRepoMode === 'existing' }" @click="githubRepoMode = 'existing'">
+              <label class="radio-option" role="radio" tabindex="0" data-press :aria-checked="githubRepoMode === 'existing'" :class="{ active: githubRepoMode === 'existing' }" @click="githubRepoMode = 'existing'">
                 <span class="radio-dot" :class="{ checked: githubRepoMode === 'existing' }"></span>
                 {{ t('settings.github_use_existing') }}
               </label>
@@ -137,7 +146,7 @@ const {
   <Teleport to="body">
     <Transition name="settings-dialog">
     <div v-if="showWebDavDialog" class="dialog-overlay" @click.self="showWebDavDialog = false">
-      <div class="dialog-card">
+      <div ref="cardRef" class="dialog-card" role="dialog" aria-modal="true" :aria-label="t('settings.webdav_sync')" tabindex="-1" @keydown.tab="keepTabInside">
         <h3 class="dialog-title">{{ t('settings.webdav_sync') }}</h3>
         <div class="dialog-field">
           <label>{{ t('settings.webdav_server') }}</label>
@@ -172,7 +181,7 @@ const {
   <Teleport to="body">
     <Transition name="settings-dialog">
     <div v-if="showLogoutConfirm" class="dialog-overlay" @click.self="showLogoutConfirm = false">
-      <div class="dialog-card" style="width: 340px">
+      <div ref="cardRef" class="dialog-card" style="width: 340px" role="dialog" aria-modal="true" :aria-label="t('settings.logout_confirm_title')" tabindex="-1" @keydown.tab="keepTabInside">
         <h3 class="dialog-title">{{ t('settings.logout_confirm_title') }}</h3>
         <p class="dialog-desc">{{ t('settings.logout_confirm_msg', { platform: logoutTargetLabel }) }}</p>
         <div class="dialog-actions">
@@ -188,7 +197,7 @@ const {
   <Teleport to="body">
     <Transition name="settings-dialog">
     <div v-if="showClearGitHubConfirm" class="dialog-overlay" @click.self="showClearGitHubConfirm = false">
-      <div class="dialog-card" style="width: 340px">
+      <div ref="cardRef" class="dialog-card" style="width: 340px" role="dialog" aria-modal="true" :aria-label="t('settings.clear_config_title')" tabindex="-1" @keydown.tab="keepTabInside">
         <h3 class="dialog-title">{{ t('settings.clear_config_title') }}</h3>
         <p class="dialog-desc">{{ t('settings.clear_config_msg') }}</p>
         <div class="dialog-actions">
@@ -204,7 +213,7 @@ const {
   <Teleport to="body">
     <Transition name="settings-dialog">
     <div v-if="showResetLtIdentityConfirm" class="dialog-overlay" @click.self="showResetLtIdentityConfirm = false">
-      <div class="dialog-card" style="width: 380px">
+      <div ref="cardRef" class="dialog-card" style="width: 380px" role="dialog" aria-modal="true" :aria-label="t('listen_together.reset_identity_confirm_title')" tabindex="-1" @keydown.tab="keepTabInside">
         <div class="dialog-icon warning">
           <span class="material-symbols-rounded">restart_alt</span>
         </div>
@@ -282,6 +291,16 @@ const {
     </div>
   </M3Dialog>
 
+  <M3Dialog
+    v-model:open="showClearWebDavConfirm"
+    :title="t('settings.clear_config_title')"
+    :confirm-text="t('settings.clear_config_confirm')"
+    confirm-danger
+    @confirm="confirmClearWebDav"
+  >
+    {{ t('settings.clear_config_msg') }}
+  </M3Dialog>
+
   <CookieLoginDialog v-model:open="showCookieLogin" :platform="cookieLoginPlatform" />
   <ConfigTransferDialogs v-model:mode="configTransferMode" @imported="applyImportedConfig" />
 
@@ -289,7 +308,7 @@ const {
   <Teleport to="body">
     <Transition name="settings-dialog">
     <div v-if="showDownloadTemplateDialog" class="dialog-overlay" @click.self="showDownloadTemplateDialog = false">
-      <div class="dialog-card" style="width: 420px">
+      <div ref="cardRef" class="dialog-card" style="width: 420px" role="dialog" aria-modal="true" :aria-label="t('settings.download_format')" tabindex="-1" @keydown.tab="keepTabInside">
         <h3 class="dialog-title">{{ t('settings.download_format') }}</h3>
         <p class="dialog-desc">{{ t('settings.download_format_desc') }}</p>
         <div class="dialog-field">

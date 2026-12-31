@@ -63,7 +63,7 @@ function snapshot(lyricOffsets: Record<string, number>): UserDataSnapshot {
     playbackState: null,
     history: { entries: [], deletions: [] },
     lyricOffsets,
-    migrated: { playbackState: true, history: true, lyricOffsets: true },
+    migrated: { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true },
   }
 }
 

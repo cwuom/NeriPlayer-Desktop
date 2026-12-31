@@ -1,4 +1,5 @@
 import { onActivated, onDeactivated, onMounted, onUnmounted, watch } from 'vue'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 interface OverlayEntry {
   isOpen: () => boolean
@@ -33,7 +34,7 @@ export function useEscapeClose(isOpen: () => boolean, close: () => void): void {
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented || topmostOpen() !== entry) return
+    if (event.key !== 'Escape' || event.defaultPrevented || isImeKey(event) || topmostOpen() !== entry) return
     event.preventDefault()
     close()
   }

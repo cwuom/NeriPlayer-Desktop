@@ -25,8 +25,10 @@ use std::time::Duration;
 
 /// 没有系统通知、正在出声时的轮询间隔
 const POLL_WHILE_PLAYING: Duration = Duration::from_secs(2);
-/// 没在出声，或者有系统通知时的轮询间隔
+/// 没有系统通知、没在出声，或者有通知、正在出声时的轮询间隔
 const POLL_AS_FALLBACK: Duration = Duration::from_secs(15);
+/// 有系统通知、没在出声时几乎不必轮询：恢复播放会立即检查一遍
+const POLL_WHILE_IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WatchEvent {
@@ -93,10 +95,10 @@ impl PollSchedule {
     }
 
     fn interval(&self) -> Duration {
-        if self.playing && !self.notified {
-            POLL_WHILE_PLAYING
-        } else {
-            POLL_AS_FALLBACK
+        match (self.notified, self.playing) {
+            (false, true) => POLL_WHILE_PLAYING,
+            (true, false) => POLL_WHILE_IDLE,
+            _ => POLL_AS_FALLBACK,
         }
     }
 
@@ -202,6 +204,7 @@ mod tests {
         assert_eq!(interval(false, true), POLL_WHILE_PLAYING);
         assert_eq!(interval(false, false), POLL_AS_FALLBACK);
         assert_eq!(interval(true, true), POLL_AS_FALLBACK);
+        assert_eq!(interval(true, false), POLL_WHILE_IDLE);
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]

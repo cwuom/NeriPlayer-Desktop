@@ -53,7 +53,7 @@ function follow(): void {
     if (player.currentTrack) await corrections.correct(player.currentTrack, still)
     // 下一首提前问好，切过去时一开始就是对的
     await wait(SETTLE_MS)
-    const next = still() && player.queue[player.queueIndex + 1]
+    const next = still() && player.nextQueueTrack()
     if (next) await corrections.correct(next, still)
   })
   watch(answering, () => {

@@ -6,11 +6,12 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { watch, type Ref, type WatchStopHandle } from 'vue'
 import i18n from '@/i18n'
 import { usePlayerStore } from '@/stores/player'
-import { setLanTakeover, type LanPersistedSession, type LanTakeoverHandlers } from '@/stores/player/lanTakeover'
+import { setLanTakeover, type LanPersistedSession, type LanTakeoverHandlers, type QueueBatchResult } from '@/stores/player/lanTakeover'
 import { useToastStore } from '@/stores/toast'
 import type { TrackInfo } from '@/types/track'
 import type { ListenTogetherTrack } from '@/stores/listenTogether/protocol'
 import { fromLanTrack, isPrivateChannel, fromWireModes, REPEAT_TO_WIRE, toLanQueue, toLanTrack } from './tracks'
+import { planInsertion, type InsertPlacement } from './queueBatch'
 import type { LanPresentation, LanQueueEdit, LanUiState } from './types'
 
 interface BridgeContext {
@@ -20,6 +21,8 @@ interface BridgeContext {
   request: (intent: string, track: unknown, positionSeconds: number) => void
   /** 没有权限、没发出去时返回 false */
   editQueue: (edit: LanQueueEdit) => boolean
+  /** 逐条按先后发出；没有权限或没发出去时返回 false */
+  editQueueInOrder: (edits: LanQueueEdit[]) => Promise<boolean>
   suspend: () => void
 }
 
@@ -30,6 +33,11 @@ type LocalSession = LanPersistedSession
 interface PendingReplacement {
   baseRevision: number
   trackKeys: string[]
+}
+
+interface Addition {
+  track: TrackInfo
+  stillWanted: () => boolean
 }
 
 const sortedKeys = (tracks: readonly ListenTogetherTrack[]) => tracks.map(track => track.stableKey).sort()
@@ -130,6 +138,56 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     return lanTrack
   }
 
+  async function addOne({ track, stillWanted }: Addition, placement: InsertPlacement, current: number) {
+    const lanTrack = await lanTrackFor(track, () => current === session && stillWanted())
+    if (lanTrack) ctx.editQueue({ type: 'INSERT', placement, tracks: [lanTrack] })
+  }
+
+  /** `additions` 的先后就是想要的播放顺序；没有权限、没发出去或者离开了房间时返回 null */
+  async function insertAll(additions: Addition[], placement: InsertPlacement, current: number): Promise<QueueBatchResult | null> {
+    const mapped = await Promise.all(additions.map(async addition => ({ ...addition, lanTrack: await toLanTrack(addition.track) })))
+    if (current !== session) return null
+    const wanted = mapped.filter(({ stillWanted }) => stillWanted())
+    const sources = new Map<string, TrackInfo>()
+    const shareable = wanted.flatMap(({ track, lanTrack }) => {
+      if (!lanTrack || !reachable(lanTrack)) return []
+      sources.set(lanTrack.stableKey, track)
+      return [lanTrack]
+    })
+    const playing = currentLanTrack()?.stableKey
+    const { edits, taken } = planInsertion(roomQueue() ?? { acceptsBatch: ctx.state.value.hosting }, shareable, placement)
+    // 房间收下后马上可能要放，得先记住文件在哪
+    if (ctx.state.value.hosting) {
+      for (const { stableKey } of edits.flatMap(edit => edit.tracks ?? [])) ctx.hostTracks.set(stableKey, sources.get(stableKey)!)
+    }
+    if (edits.length && !await ctx.editQueueInOrder(edits)) return null
+    return {
+      added: [...sources.keys()].filter(key => key !== playing && taken.has(key)).length,
+      refused: wanted.length - shareable.filter(track => taken.has(track.stableKey)).length,
+    }
+  }
+
+  async function addMany(additions: Addition[], placement: InsertPlacement, current: number) {
+    const result = await insertAll(additions, placement, current)
+    if (result?.refused) useToastStore().error(i18n.global.t('lan.songs_refused', { count: result.refused }))
+  }
+
+  let gathering: { placement: InsertPlacement, additions: Addition[] } | null = null
+
+  /** 多选、电台和模组都是一首一首地加。同一刻加的收成一批，逐首发出去会超过主控每秒收的消息数，连接会被断开 */
+  function gather(addition: Addition, placement: InsertPlacement) {
+    if (gathering?.placement === placement) { gathering.additions.push(addition); return }
+    const batch = gathering = { placement, additions: [addition] }
+    const current = session
+    queueMicrotask(() => {
+      if (gathering === batch) gathering = null
+      const { additions } = batch
+      if (additions.length === 1) void addOne(additions[0], placement, current)
+      // 排在下一首的歌，后加的离正在播放的更近
+      else void addMany(placement === 'next' ? additions.reverse() : additions, placement, current)
+    })
+  }
+
   const handlers: LanTakeoverHandlers = {
     toggle() { ctx.request('TOGGLE', currentLanTrack(), positionSeconds()) },
     pause() { if (ctx.state.value.outputPlaying || ctx.state.value.pendingPlayback) ctx.request('PAUSE', currentLanTrack(), positionSeconds()) },
@@ -169,18 +227,9 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       const entry = entries()[index]
       if (entry) ctx.editQueue({ type: 'SELECT', targetId: entry.id })
     },
-    addNext(track) {
-      const current = session
-      void lanTrackFor(track, () => current === session).then(lanTrack => {
-        if (lanTrack) ctx.editQueue({ type: 'INSERT', placement: 'next', tracks: [lanTrack] })
-      })
-    },
-    addEnd(track, stillWanted = () => true) {
-      const current = session
-      void lanTrackFor(track, () => current === session && stillWanted()).then(lanTrack => {
-        if (lanTrack) ctx.editQueue({ type: 'INSERT', placement: 'end', tracks: [lanTrack] })
-      })
-    },
+    addNext(track) { gather({ track, stillWanted: () => true }, 'next') },
+    addAllNext(tracks) { return insertAll(tracks.map(track => ({ track, stillWanted: () => true })), 'next', session) },
+    addEnd(track, stillWanted = () => true) { gather({ track, stillWanted }, 'end') },
     move(fromIndex, toIndex) {
       const list = entries()
       const target = list[fromIndex]

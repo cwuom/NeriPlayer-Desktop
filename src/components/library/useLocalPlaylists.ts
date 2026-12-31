@@ -44,6 +44,8 @@ export function useLocalPlaylists(options: LocalPlaylistsOptions) {
   const toast = useToastStore()
 
   const playlists = ref<LocalPlaylistSummary[]>([])
+  /** 列表还是空的又没读出来时的错误；已有列表时读失败不打扰 */
+  const playlistsFailure = ref('')
 
   // 多选模式
   const isMultiSelectMode = ref(false)
@@ -152,7 +154,9 @@ export function useLocalPlaylists(options: LocalPlaylistsOptions) {
     try {
       await migrateLegacyPlaylistOrder()
       playlists.value = orderLocalPlaylists(await ipc.listPlaylists())
+      playlistsFailure.value = ''
     } catch (e) {
+      if (playlists.value.length === 0) playlistsFailure.value = String(e)
       log.error('Load playlists failed:', e)
     }
   }
@@ -191,6 +195,7 @@ export function useLocalPlaylists(options: LocalPlaylistsOptions) {
     plDragItemStyle,
     startPlaylistDrag,
     loadPlaylists,
+    playlistsFailure,
   }
 }
 

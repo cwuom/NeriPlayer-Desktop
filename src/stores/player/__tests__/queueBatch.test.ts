@@ -1,0 +1,80 @@
+import { ref } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import type { TrackInfo } from '@/types/track'
+import { createQueueNavigation, type QueueNavigationContext } from '../queueNavigation'
+
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
+vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ show() {}, error() {} }) }))
+vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }))
+
+const track = (id: string, title = id) => ({ id, title }) as TrackInfo
+
+function setup(ids: string, playing: number, { shuffle = false, removed = false } = {}) {
+  const tracks = [...ids].map(id => track(id))
+  const context = {
+    queue: ref(tracks), queueIndex: ref(playing), currentTrack: ref(tracks[playing] ?? null),
+    nextQueueOffset: ref(removed ? 0 : 1), shuffleEnabled: ref(shuffle),
+    shuffleBag: ref([0, 4]), shuffleHistory: ref([1]), shuffleFuture: ref([3]),
+    savePlayerState: vi.fn(),
+  }
+  const { addTracksToQueueNext } = createQueueNavigation(context as unknown as QueueNavigationContext)
+  const add = (chosen: string, limit?: number) => addTracksToQueueNext([...chosen].map(id => track(id)), limit)
+  const order = () => context.queue.value.map(item => item.id).join('')
+  return { ...context, add, order }
+}
+
+describe('playing a selection next', () => {
+  it('puts the songs right after the playing one in their own order', () => {
+    const player = setup('abc', 1)
+    expect(player.add('xyz')).toEqual({ added: 3, full: 0 })
+    expect(player.order()).toBe('abxyzc')
+    expect(player.queueIndex.value).toBe(1)
+    expect(player.savePlayerState).toHaveBeenCalledOnce()
+  })
+
+  it('moves songs that are queued already and leaves the playing one where it is', () => {
+    const player = setup('abcde', 2)
+    expect(player.add('ecxa')).toEqual({ added: 3, full: 0 })
+    expect(player.order()).toBe('bcexad')
+    expect(player.queue.value[player.queueIndex.value].id).toBe('c')
+  })
+
+  it('moves only the first copy of a song that is queued twice', () => {
+    const player = setup('axbx', 0)
+    player.add('x')
+    expect(player.order()).toBe('axbx')
+    player.add('bx')
+    expect(player.order()).toBe('abxx')
+  })
+
+  it('changes nothing when only the playing song was chosen', () => {
+    const player = setup('abc', 1)
+    expect(player.add('b')).toEqual({ added: 0, full: 0 })
+    expect(player.order()).toBe('abc')
+    expect(player.savePlayerState).not.toHaveBeenCalled()
+  })
+
+  it('leaves out new songs a full queue has no room for, queued ones still move', () => {
+    const player = setup('abc', 0)
+    expect(player.add('xcyz', 5)).toEqual({ added: 3, full: 1 })
+    expect(player.order()).toBe('axcyb')
+  })
+
+  it('comes before the waiting song when the playing one was just removed', () => {
+    const player = setup('abc', 1, { removed: true })
+    expect(player.add('xb')).toEqual({ added: 2, full: 0 })
+    expect(player.order()).toBe('axbc')
+    expect(player.queueIndex.value).toBe(1)
+    expect(player.currentTrack.value?.id).toBe('x')
+  })
+
+  it('is played in order with shuffle on, and every other place still means the same song', () => {
+    const player = setup('abcde', 2, { shuffle: true })
+    const songsAt = (places: number[]) => places.map(place => player.queue.value[place].id).join('')
+    player.add('xay')
+    expect(player.order()).toBe('bcxayde')
+    expect(songsAt(player.shuffleFuture.value)).toBe('dyax')
+    expect(songsAt(player.shuffleBag.value)).toBe('e')
+    expect(songsAt(player.shuffleHistory.value)).toBe('b')
+  })
+})

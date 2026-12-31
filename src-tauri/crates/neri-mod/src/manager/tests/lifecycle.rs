@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -213,4 +214,46 @@ async fn syntax_can_be_checked_without_running() {
     assert_eq!(good, None);
     let bad = world.mods.check_syntax(script(MENU, "let = = 1")).await;
     assert!(bad.unwrap().contains("mod.js:"));
+}
+
+/// 排队等着启动的工夫里，它因为反复出错被停用了
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_was_queued_does_not_start_a_mod_that_was_turned_off_meanwhile() {
+    let world = World::new();
+    let id = world.install(MENU, COUNTER).await;
+    world.mods.runtime.stop(&id, "idle").await;
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (begin, begun) = tokio::sync::oneshot::channel();
+    let runtime = world.mods.runtime.clone();
+    let other = tokio::spawn(async move {
+        let change = move || {
+            let _ = begin.send(());
+            Ok(held.recv().is_ok())
+        };
+        runtime.replace("test.other", change).await
+    });
+    begun.await.unwrap();
+    let call = world.tap(&id, "count");
+    tokio::pin!(call);
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut call).await;
+    assert!(early.is_err());
+    for _ in 0..3 {
+        world.mods.on_fault(&id, Failure::Interrupted, "too slow");
+    }
+    release.send(()).unwrap();
+    assert!(other.await.unwrap().unwrap());
+    assert_eq!(call.await.unwrap_err().message, "mod is not running");
+    assert!(!world.mods.is_active(&id));
+}
+
+/// 刚打开又马上关掉，不是脚本的错
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_a_mod_off_before_it_started_is_not_a_fault() {
+    let world = World::new();
+    let id = world.install(MENU, COUNTER).await;
+    world.mods.set_enabled(&id, false).await;
+    world.mods.try_out(&id).await;
+    let known = world.mods.find(&id).unwrap();
+    assert_eq!((known.enabled, known.halt), (false, None));
+    assert!(!world.mods.is_active(&id));
 }

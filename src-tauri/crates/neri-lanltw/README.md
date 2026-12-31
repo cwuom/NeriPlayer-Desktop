@@ -17,6 +17,12 @@ NeriPlayer 局域网一起听 v9 的协议和房间逻辑。宿主注入 `LanClo
 
 按 Android 规则省略 JSON 默认值。HELLO 或 WELCOME 缺少 `protocolVersion` 时按 v2 读取。
 
+成员因为来电等原因没有声音时，用 `AUDIO_SUSPENDED` 拒绝起播。主控不等它，其他设备照常切歌和跳转；它发来 `SYNC` 或按播放后重新算进来，对时完成后自动发的 `SYNC`（intent 为 `CLOCK`）除外。主控自己没有声音时整个房间仍会停下。
+
+主控在队列状态里用 `acceptsBatch` 说明一次 `INSERT` 能带很多首歌，要么全部收下，要么一首都不收（队列最多 2000 首、2 MiB）。没有这个字段的旧版主控只能一首一首地发，两条编辑之间隔 25 毫秒，一次最多 100 首。
+
+歌曲自然播完时，主控在 `LAN_TRACK_FINISHED` 里用 `lastInPlaylist` 说明它是不是队列里的最后一首，只看位置，与循环方式无关。房间引擎随后用 `LAN_TRACK_BOUNDARY` 通知所有设备，“播完当前曲目”和“播完当前歌单”的睡眠定时据此停下。旧版桌面主控不带这个字段，也就没有通知。
+
 ```bash
 cargo test -p neri-lanltw
 ```
@@ -35,6 +41,12 @@ The protocol and room logic for NeriPlayer LAN Listen Together v9. The host supp
 | `net` | WebSocket server/client, session media server (Bearer token + Range), upstream relay, and room discovery (system DNS-SD on macOS via `neri-dnssd`, mdns-sd elsewhere) |
 
 JSON defaults are omitted according to Android rules. A HELLO or WELCOME without `protocolVersion` is decoded as v2.
+
+A member without sound, for example during a call, refuses a start with `AUDIO_SUSPENDED`. The host does not wait for it, and the other devices keep changing tracks and seeking. It counts again after it sends `SYNC` or presses play, except for the `SYNC` sent when its clock becomes ready (intent `CLOCK`). A host without sound still stops the whole room.
+
+The host announces `acceptsBatch` in the queue state when one `INSERT` may carry many songs. It takes all of them or none (a queue holds at most 2000 songs and 2 MiB). Older hosts do not send the field: songs go out one by one, 25 ms apart and at most 100 at a time.
+
+When a song ends by itself, the host sets `lastInPlaylist` in `LAN_TRACK_FINISHED` to say whether it was the last song of the queue. Only the position counts, not the repeat mode. The room engine then tells every device with `LAN_TRACK_BOUNDARY`, which is what stops the "End of current track" and "End of Queue" sleep timers. Older desktop hosts do not send the field, so there is no notice.
 
 ```bash
 cargo test -p neri-lanltw

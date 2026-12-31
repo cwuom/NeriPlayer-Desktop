@@ -4,8 +4,10 @@ import ts from 'typescript'
 import * as pinia from 'pinia'
 import * as vue from 'vue'
 import { loadAudioEffectsModel } from './audio-effects-model-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const audioEffectsModel = await loadAudioEffectsModel()
+const { '@/i18n/systemLocale': systemLocale } = loadSourceModules(['@/i18n/systemLocale'])
 
 const storage = new Map()
 globalThis.localStorage = {
@@ -104,6 +106,7 @@ new Function('require', 'exports', compiled)(name => {
   if (name === '@/modules/home/homeLayout') return homeLayout
   if (name === '@/modules/insight/musicMood') return musicMood
   if (name === '@/modules/neural/karaoke') return karaoke
+  if (name === '@/i18n/systemLocale') return systemLocale
   throw new Error(`Unexpected settings dependency: ${name}`)
 }, exports)
 

@@ -5,8 +5,9 @@ use super::prefetch::{
 };
 use super::tests::forbidden_test_inner;
 use super::{
-    CachedRange, CachedSegment, PrefetchWindow, RemoteAccessMode, RemoteAudioCache,
-    RemoteAudioInner, RemoteAudioSource, RemoteAudioView, RemoteSeekIndex, SeekIndexEntry,
+    published_entry_id, CachedRange, CachedSegment, PrefetchWindow, RemoteAccessMode,
+    RemoteAudioCache, RemoteAudioInner, RemoteAudioSource, RemoteAudioView, RemoteSeekIndex,
+    SeekIndexEntry,
 };
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -530,6 +531,30 @@ fn audio_only_ffmpeg_can_decode_is_published_to_the_cache() {
         assert_eq!(std::fs::read(published).unwrap(), bytes);
         assert!(cache.has_published_entry());
     }
+}
+
+/// 旧版键下的整首音频换到新键下仍能直接播放，旧键不再有内容；新键已有内容时不覆盖
+#[test]
+fn a_complete_entry_moves_to_its_new_key() {
+    let root = tempfile::tempdir().unwrap();
+    let entry = |key: &str| {
+        RemoteAudioCache::new(root.path().to_path_buf(), key, MIB as u64, None, 0).unwrap()
+    };
+    let mp3 = include_bytes!("../fixtures/ffmpeg/mp3-stereo-1s.mp3").as_slice();
+    let flac = include_bytes!("../fixtures/ffmpeg/flac-s16-stereo-0.5s.flac").as_slice();
+
+    assert!(!entry("new").adopt_entry(&entry("shared")).unwrap());
+    entry("shared").publish_complete_bytes(mp3).unwrap();
+    assert!(entry("new").adopt_entry(&entry("shared")).unwrap());
+    assert!(!entry("shared").has_published_entry());
+    let moved = entry("new").ready_path().unwrap();
+    assert_eq!(published_entry_id(&moved), Some(entry("new").entry_id()));
+    assert_eq!(std::fs::read(moved).unwrap(), mp3);
+
+    entry("shared").publish_complete_bytes(flac).unwrap();
+    assert!(!entry("new").adopt_entry(&entry("shared")).unwrap());
+    let kept = entry("new").ready_path().unwrap();
+    assert_eq!(std::fs::read(kept).unwrap(), mp3);
 }
 
 fn open_with_cache(url: String, cache: RemoteAudioCache) -> Result<RemoteAudioSource, String> {

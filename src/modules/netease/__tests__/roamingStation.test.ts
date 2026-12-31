@@ -26,14 +26,23 @@ class FakePlayer implements RoamingPlayerPort {
   refuses = false
   /** 加歌时交过来的确认，局域网房间真正提交前会再问一次 */
   stillWanted: () => boolean = () => true
+  /** 名单里的歌 */
+  disliked = new Set<string>()
+  /** 每次取歌有结果时拦下了哪些、用上了哪些 */
+  settled: Array<{ held: string[], used: string[] }> = []
   onChange: () => void = () => {}
 
   queueIds = () => this.queue.map(track => track.id)
   queueEpoch = () => this.epoch
   currentId = () => this.queue[this.index]?.id ?? null
-  remaining = () => this.index < 0 ? null : this.queue.length - 1 - this.index
+  remaining = () => this.index < 0 ? null : this.queue.slice(this.index + 1).filter(item => !this.disliked.has(item.id)).length
   accountKey = () => this.account
   turnOffHeartbeat = () => { this.heartbeatOff++ }
+  dislikes: RoamingPlayerPort['dislikes'] = {
+    blocks: item => this.disliked.has(item.id),
+    blockedKeys: () => new Set(this.disliked),
+    settle: (held, used) => { this.settled.push({ held: held.map(({ id }) => id), used: used.map(({ id }) => id) }) },
+  }
 
   play = (songs: TrackInfo[]) => {
     if (this.refuses) return false
@@ -58,6 +67,11 @@ class FakePlayer implements RoamingPlayerPort {
 
   remove(...removed: string[]) {
     this.queue = this.queue.filter(track => !removed.includes(track.id))
+    this.onChange()
+  }
+
+  dislike(...values: string[]) {
+    this.disliked = new Set(values)
     this.onChange()
   }
 
@@ -562,5 +576,91 @@ describe('RoamingStation', () => {
     await settle()
     expect(states).toEqual([])
     expect(requested).toEqual([])
+  })
+
+  describe('with a dislike list', () => {
+    const batches = (...values: number[][]) => {
+      let round = 0
+      nextBatch = () => (values[round++] ?? values.at(-1)!).map(song)
+    }
+
+    it('leaves disliked songs out and can take them once they are freed', async () => {
+      player.dislike(...ids(2, 3))
+      batches([1, 2, 3], [2, 4, 5], [3, 6, 7])
+      await startNight()
+      expect(player.queueIds()).toEqual(ids(1, 4, 5, 6, 7))
+      expect(player.settled).toEqual([
+        { held: ids(2, 3), used: ids(1) }, { held: ids(2), used: ids(4, 5) }, { held: ids(3), used: ids(6, 7) },
+      ])
+      player.disliked = new Set()
+      player.moveTo(2)
+      await settle()
+      expect(player.queueIds()).toEqual(ids(1, 4, 5, 6, 7, 3))
+    })
+
+    it('says so when everything is disliked, and stops asking a source that repeats itself', async () => {
+      player.dislike(...ids(1, 2))
+      batches([1, 2], [2, 1])
+      await startNight()
+      expect(requested).toHaveLength(2)
+      expect(failures).toEqual(['all_disliked'])
+      expect(state()).toEqual(IDLE)
+      expect(player.settled).toEqual([{ held: ids(1, 2), used: [] }])
+    })
+
+    it('counts only the songs that will play when it decides to refill', async () => {
+      batches([1, 2, 3, 4, 5], [6, 7])
+      await startNight()
+      expect(requested).toHaveLength(1)
+      player.dislike(...ids(4, 5))
+      await settle()
+      expect(player.queueIds()).toEqual(ids(1, 2, 3, 4, 5, 6, 7))
+    })
+
+    it('tries again on the same song only after one of the held songs is freed', async () => {
+      batches([1], [2, 3])
+      player.dislike(...ids(2, 3, 9))
+      await startNight()
+      expect(failures).toEqual(['all_disliked'])
+      const asked = requested.length
+      player.dislike(...ids(2, 3))
+      await settle()
+      expect(requested).toHaveLength(asked)
+      player.dislike(...ids(2))
+      await settle()
+      expect(player.queueIds()).toEqual(ids(1, 3))
+    })
+
+    it('tries again after any entry is freed when the last request failed', async () => {
+      player.dislike(...ids(9))
+      batches([1, 2, 3, 4], [5, 6])
+      await startNight()
+      const working = nextBatch
+      nextBatch = () => { throw new Error('offline') }
+      player.moveTo(3)
+      await settle()
+      nextBatch = working
+      player.onChange()
+      await settle()
+      expect(player.queueIds()).toEqual(ids(1, 2, 3, 4))
+      player.dislike()
+      await settle()
+      expect(player.queueIds()).toEqual(ids(1, 2, 3, 4, 5, 6))
+    })
+
+    it('does not count skips for a batch that came back too late', async () => {
+      batches([1, 2, 3, 4], [5, 6])
+      await startNight()
+      player.settled = []
+      player.dislike(...ids(5))
+      let open = () => {}
+      gate = new Promise(resolve => { open = resolve })
+      player.moveTo(2)
+      player.remove(...ids(1))
+      player.replace(song(90))
+      open()
+      await settle()
+      expect(player.settled).toEqual([])
+    })
   })
 })

@@ -35,7 +35,7 @@ const mocks = {
   './history': { useHistoryStore: () => ({}) },
   './lyricOffset': { useLyricOffsetStore: () => ({}) },
   './biliVideoSkip': { useBiliVideoSkipStore: () => ({}) },
-  './heartbeat/dislikedArtists': { useDislikedArtistsStore: () => ({}) },
+  './heartbeat/dislikes': { useDislikesStore: () => ({}) },
   './settings': { useSettingsStore: () => ({ snapshot: () => ({ locale: 'en' }), applySnapshot: value => applied.push(value) }) },
   './auth': { useAuthStore: () => ({ checkStatus: async options => { accountChecks.push(options); accountChanges.push('check') }, notifyAuthChanged: platform => accountChanges.push(platform) }) },
   '@/i18n': { __esModule: true, default: { global: { t: key => key } }, setLocale() {} },

@@ -4,6 +4,8 @@
 mod error;
 pub mod json;
 mod session;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -29,6 +31,7 @@ use crate::sandbox::{Launcher, Sandbox, SandboxEvents};
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const REAP_INTERVAL: Duration = Duration::from_secs(30);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const FETCH: &str = "http.fetch";
 
 pub type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -391,7 +394,8 @@ impl Runtime {
 
     fn request(&self, host: Arc<dyn RuntimeHost>, session: Arc<Session>, request: Request) {
         let id = request.id;
-        let (caller, cancelled) = match session.begin_request(id, request.call) {
+        let online = request.operation == FETCH;
+        let (caller, cancelled) = match session.begin_request(id, request.call, online) {
             Ok(begun) => begun,
             Err(error) => return session.settle_request(id, Err(error)),
         };
@@ -441,17 +445,18 @@ impl Runtime {
             )
         };
         drop(checks);
-        for session in sessions.values() {
-            session.close(&CallError::new("mod sandbox died"));
-        }
         // 只记正在执行代码的。几个同时在运行时说不清是谁，这次就都不记
-        let [suspect] = suspects else {
-            return;
+        let culprit = match suspects {
+            [suspect] => sessions.values().find(|session| session.number == *suspect),
+            _ => None,
         };
-        let culprit = sessions.values().find(|session| session.number == *suspect);
+        // 先记账再告诉等着的人：谁一收到失败就再调用它，也得先看到它已经被停用
         if let (Some(culprit), Some(host)) = (culprit, self.host.upgrade()) {
             let message = "the script process crashed while this mod was running";
             host.on_fault(&culprit.mod_id, Failure::Crashed, message);
+        }
+        for session in sessions.values() {
+            session.close(&CallError::new("mod sandbox died"));
         }
     }
 }

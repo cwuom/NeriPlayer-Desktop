@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import { NO_SKIPS } from '@/modules/playback/playbackQueue'
 import { createPauseGuard } from '@/stores/player/pauseGuard'
 import { createQueueEditing, createShuffleOrder, type QueueEditingContext } from '@/stores/player/queueEditing'
 import { createSleepTimer } from '@/stores/player/sleepTimer'
@@ -101,6 +102,7 @@ describe('createQueueEditing', () => {
       play: async () => {}, pause: async () => {}, savePlayerState() {}, maybePrefetchNext() {},
       blockedByListenTogether: () => room.blocked ?? false, blocksLocalSongInRoom: () => room.blocksLocal ?? false,
       rebuildShuffleBag() {}, shiftShuffleIndicesForRemove() {}, toggleShuffle: async () => {},
+      queueSkips: () => NO_SKIPS, recordPassed() {},
     } as unknown as QueueEditingContext
     return { ...createQueueEditing(context), queue: context.queue, queueEpoch, context }
   }
@@ -158,6 +160,36 @@ describe('createQueueEditing', () => {
     expect(queueEpoch.value).toBe(2)
     clearQueue()
     expect(queueEpoch.value).toBe(3)
+  })
+
+  it('brings a cleared queue back with its place and shuffle order', () => {
+    const { clearQueue, addToQueueEnd, queue, queueEpoch, context } = editing()
+    Object.assign(context.shuffleEnabled, { value: true })
+    context.shuffleHistory.value = [2]
+    context.shuffleBag.value = [1]
+    const undo = clearQueue()
+    // 清空后又加了一首，恢复时留在后面
+    addToQueueEnd(track('d'))
+    undo()
+    expect(queue.value.map(item => item.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect([context.queueIndex.value, context.shuffleHistory.value, context.shuffleBag.value]).toEqual([0, [2], [1, 3]])
+    expect(queueEpoch.value).toBe(2)
+  })
+
+  it('leaves a list started after clearing alone', () => {
+    const { clearQueue, playAll, queue } = editing()
+    const undo = clearQueue()
+    playAll([track('x')])
+    undo()
+    expect(queue.value.map(item => item.id)).toEqual(['x'])
+  })
+
+  it('stands on the song that plays now when it changed after clearing', () => {
+    const { clearQueue, context } = editing()
+    const undo = clearQueue()
+    context.currentTrack.value = track('c')
+    undo()
+    expect(context.queueIndex.value).toBe(2)
   })
 
   it.each([{ blocked: true }, { blocksLocal: true }])('keeps the queue when the room does not let it start: %o', room => {
