@@ -68,6 +68,13 @@ describe('playing a selection next', () => {
     expect(player.currentTrack.value?.id).toBe('x')
   })
 
+  it('goes to the beginning when no song is selected', () => {
+    const player = setup('abc', -1)
+    expect(player.add('xc')).toEqual({ added: 2, full: 0 })
+    expect(player.order()).toBe('xcab')
+    expect(player.queueIndex.value).toBe(-1)
+  })
+
   it('is played in order with shuffle on, and every other place still means the same song', () => {
     const player = setup('abcde', 2, { shuffle: true })
     const songsAt = (places: number[]) => places.map(place => player.queue.value[place].id).join('')

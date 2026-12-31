@@ -382,6 +382,14 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     return queue.value.findIndex(item => item.id === pendingReplayTrackId)
   }
 
+  /**
+   * 正在播放的歌刚被移除时，选中的就是还没播的下一首，新歌要插到它前面。
+   * 随机播放的下一首由 shuffleFuture 决定，不受影响
+   */
+  function selectionIsWaiting(): boolean {
+    return !shuffleEnabled.value && nextQueueOffset.value === 0
+  }
+
   // Insert directly after the current track ("play next")
   function addToQueueNext(track: TrackInfo) {
     const existing = queue.value.findIndex(t => t.id === track.id)
@@ -401,9 +409,8 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       queue.value.splice(existing, 1)
       if (existing < queueIndex.value) queueIndex.value--
     }
-    // 正在播放的歌刚被移除时，选中的就是待播的下一首：新歌要插到它前面并改为选中，否则先播的还是它。
-    // 随机播放的下一首由 shuffleFuture 决定，不受影响
-    const beforeSelection = !shuffleEnabled.value && nextQueueOffset.value === 0
+    // 插到待播的那首前面还要改为选中，否则先播的还是它
+    const beforeSelection = selectionIsWaiting()
     const idx = beforeSelection ? queueIndex.value : queueIndex.value + 1
     queue.value.splice(idx, 0, track)
     if (beforeSelection) currentTrack.value = queue.value[idx]
@@ -411,13 +418,18 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     savePlayerState()
   }
 
+  /** 一批歌插在哪：选中的那首后面，它还没播时在它前面，什么都没选中时在开头。`places` 是各首挪动以后的位置 */
+  function batchPlace(places: number[], beforeSelection: boolean): number {
+    if (queueIndex.value < 0) return 0
+    return places[queueIndex.value] + (beforeSelection ? 0 : 1)
+  }
+
   /**
    * 选中的一批歌按给定顺序接在正在播放的后面，已经在队列里的挪过来，正在播放的那首留在原处（对齐 Android insertAll）。
    * 队列最多放 `limit` 首，返回会接着播放的和放不下的各有几首
    */
   function addTracksToQueueNext(tracks: readonly TrackInfo[], limit = Infinity): { added: number, full: number } {
-    // 正在播放的歌刚被移除时，选中的是还没播的下一首，新歌要排到它前面（见 addToQueueNext）
-    const beforeSelection = !shuffleEnabled.value && nextQueueOffset.value === 0
+    const beforeSelection = selectionIsWaiting()
     const playingId = beforeSelection ? undefined : queue.value[queueIndex.value]?.id
     const firstCopies = new Map<string, number>()
     toRaw(queue.value).forEach((item, index) => {
@@ -434,7 +446,7 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     const kept: TrackInfo[] = []
     // 队列位置 -> 挪走重复的歌以后的位置
     const places = queue.value.map((item, index) => (moved.has(index) ? kept.length : kept.push(item) - 1))
-    const at = queueIndex.value < 0 ? 0 : places[queueIndex.value] + (beforeSelection ? 0 : 1)
+    const at = batchPlace(places, beforeSelection)
     const shifted = (indices: number[]) => indices.filter(index => !moved.has(index))
       .map(index => (places[index] >= at ? places[index] + added.length : places[index]))
 
