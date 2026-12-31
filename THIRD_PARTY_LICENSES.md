@@ -32,7 +32,7 @@ NeriPlayer Desktop 按根目录的 [GPL-3.0-or-later 许可证](LICENSE) 发布�
 | --- | --- | --- |
 | Inter | `public/fonts/Inter-Variable.woff2` | SIL Open Font License 1.1 |
 | Material Symbols Rounded | `public/fonts/MaterialSymbolsRounded.woff2` | Apache-2.0 |
-| MiSans | `public/fonts/MiSans-*.woff2`、`public/fonts/misans-normal/` | 小米 MiSans 字体知识产权许可协议，以官方协议为准 |
+| MiSans | `public/fonts/misans-*/` | 小米 MiSans 字体知识产权许可协议，以官方协议为准 |
 | Fraunces、Geist Mono、Caveat | npm 包 `@fontsource-variable/*` | SIL Open Font License 1.1 |
 
 ## English
@@ -66,5 +66,5 @@ license notices, and the notices shipped with the component prevail. Use `cargo 
 | --- | --- | --- |
 | Inter | `public/fonts/Inter-Variable.woff2` | SIL Open Font License 1.1 |
 | Material Symbols Rounded | `public/fonts/MaterialSymbolsRounded.woff2` | Apache-2.0 |
-| MiSans | `public/fonts/MiSans-*.woff2`, `public/fonts/misans-normal/` | Xiaomi MiSans font license; the official agreement prevails |
+| MiSans | `public/fonts/misans-*/` | Xiaomi MiSans font license; the official agreement prevails |
 | Fraunces, Geist Mono, Caveat | npm packages `@fontsource-variable/*` | SIL Open Font License 1.1 |

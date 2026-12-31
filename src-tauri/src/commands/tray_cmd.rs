@@ -46,6 +46,8 @@ const POPUP_TEXT_SCALE_RANGE: (f64, f64) = (1.0, 3.0);
 const POPUP_CONTENT_HEIGHT_RANGE: (f64, f64) = (120.0, 640.0);
 /// 面板开着时再点托盘图标：失焦隐藏先于点击事件到达，这段时间内的点击不再重新打开
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
+/// 面板自己是一个网页进程，占几十 MB。这么久没用就释放，光标移到托盘图标上时再建
+const POPUP_IDLE: Duration = Duration::from_secs(60);
 const TOOLTIP_MAX_CHARS: usize = 100;
 const MENU_TRACK_MAX_CHARS: usize = 40;
 const MENU_BAR_LYRIC_MAX_CHARS: usize = 25;
@@ -228,6 +230,8 @@ struct TrayRuntime {
     popup_anchor: Option<PhysicalPosition<f64>>,
     popup_metrics: PopupMetrics,
     popup_hidden_at: Option<Instant>,
+    /// 最近一次建好、收起或光标移到托盘图标上，从这时起算闲置
+    popup_used_at: Option<Instant>,
     sent_state: Option<TrayPopupState>,
     sent_labels: Option<MenuLabels>,
     sent_tooltip: Option<String>,
@@ -574,11 +578,10 @@ pub fn setup(app: &tauri::App) -> Result<(), String> {
 }
 
 fn build(app: &tauri::App) -> tauri::Result<()> {
-    let handle = app.handle().clone();
     let native = if USE_POPUP {
         None
     } else {
-        Some(build_native_menu(&handle)?)
+        Some(build_native_menu(app.handle())?)
     };
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -604,10 +607,6 @@ fn build(app: &tauri::App) -> tauri::Result<()> {
         menu: native.map(|(_, items)| items),
         ..Default::default()
     });
-    if USE_POPUP {
-        // 提前加载页面和字体，让快速移入后立即右键也能复用窗口
-        ensure_popup(&handle);
-    }
     Ok(())
 }
 
@@ -631,6 +630,7 @@ fn handle_icon_event(app: &AppHandle, event: TrayIconEvent) {
             TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. }
         )
     {
+        mark_popup_used();
         ensure_popup(app);
         return;
     }
@@ -712,8 +712,49 @@ fn hide_popup(app: &AppHandle) {
         if let Some(runtime) = TRAY.lock().as_mut() {
             runtime.popup_hidden_at = Some(Instant::now());
         }
+        mark_popup_used();
     }
     release_hidden_popup(app);
+}
+
+fn mark_popup_used() {
+    if let Some(runtime) = TRAY.lock().as_mut() {
+        runtime.popup_used_at = Some(Instant::now());
+    }
+}
+
+/// 还要等多久才能释放面板；正显示着或等着弹出时从头等起
+fn popup_idle_left(in_use: bool, idle: Duration) -> Duration {
+    if in_use {
+        POPUP_IDLE
+    } else {
+        POPUP_IDLE.saturating_sub(idle)
+    }
+}
+
+/// 面板建好以后守着它，闲置够久就释放。窗口已经由别处关掉时结束
+async fn release_idle_popup(app: AppHandle) {
+    let mut left = POPUP_IDLE;
+    loop {
+        tokio::time::sleep(left).await;
+        let Some(window) = app.get_webview_window(POPUP_LABEL) else {
+            return;
+        };
+        let (pending, idle) = {
+            let guard = TRAY.lock();
+            let Some(runtime) = guard.as_ref() else {
+                return;
+            };
+            let idle = runtime.popup_used_at.map_or(POPUP_IDLE, |at| at.elapsed());
+            (runtime.popup_anchor.is_some(), idle)
+        };
+        left = popup_idle_left(pending || window.is_visible().unwrap_or(true), idle);
+        if left.is_zero() {
+            log::debug!(target: "tray", "tray popup released after being idle");
+            let _ = window.destroy();
+            return;
+        }
+    }
 }
 
 fn release_hidden_popup(app: &AppHandle) {
@@ -906,6 +947,8 @@ fn ensure_popup(app: &AppHandle) {
             }
             _ => {}
         });
+        mark_popup_used();
+        release_idle_popup(app).await;
     });
 }
 
@@ -1130,6 +1173,18 @@ pub fn tray_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_popup_is_released_only_after_a_minute_without_use() {
+        assert_eq!(popup_idle_left(false, Duration::ZERO), POPUP_IDLE);
+        assert_eq!(
+            popup_idle_left(false, Duration::from_secs(45)),
+            Duration::from_secs(15)
+        );
+        assert!(popup_idle_left(false, POPUP_IDLE + Duration::from_secs(1)).is_zero());
+        // 开着不放的面板不管多久都不能收走
+        assert_eq!(popup_idle_left(true, POPUP_IDLE * 10), POPUP_IDLE);
+    }
 
     fn runtime_with(track: Option<TrayTrack>, is_playing: bool) -> TrayRuntime {
         TrayRuntime {
