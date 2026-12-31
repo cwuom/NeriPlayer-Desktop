@@ -107,7 +107,10 @@ export function createQueueEditing(ctx: QueueEditingContext) {
           : resolvePlaybackQueueStartIndex(queue.value, track.id, track.playlistKey)
       if (shuffleEnabled.value && !shuffleNavigation) {
         if (nextQueueIndex !== previousQueueIndex || queueSelectionNeedsPlayback.value) {
-          shuffleBag.value = shuffleBag.value.filter(index => index !== nextQueueIndex)
+          // 直接点了待播的那首也算播过，否则下一首又是它
+          const isUnplayed = (index: number) => index !== nextQueueIndex
+          shuffleBag.value = shuffleBag.value.filter(isUnplayed)
+          shuffleFuture.value = shuffleFuture.value.filter(isUnplayed)
         }
         if (previousQueueIndex >= 0 && nextQueueIndex !== previousQueueIndex && !queueSelectionNeedsPlayback.value) {
           shuffleHistory.value.push(previousQueueIndex)

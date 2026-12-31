@@ -47,6 +47,12 @@ describe('playing a selection next', () => {
     expect(player.order()).toBe('abxx')
   })
 
+  it('leaves the playing copy alone when the same song is queued before it as well', () => {
+    const player = setup('bab', 2)
+    expect(player.add('b')).toEqual({ added: 0, full: 0 })
+    expect(player.order()).toBe('bab')
+  })
+
   it('changes nothing when only the playing song was chosen', () => {
     const player = setup('abc', 1)
     expect(player.add('b')).toEqual({ added: 0, full: 0 })
@@ -112,6 +118,22 @@ describe('playing a selection next', () => {
       player.queue.value = [part(1), track('a'), part(2)]
       expect(player.addTracks([part(3), part(2)])).toEqual({ added: 2, full: 0 })
       expect(titles(player)).toEqual(['part 1', 'part 3', 'part 2', 'a'])
+    })
+
+    it('share an entry that does not say which part it is only once', () => {
+      const player = setup('ab', 0)
+      player.queue.value = [track('a'), part(), part(2)]
+      expect(player.addTracks([part(1), part(2)], 3)).toEqual({ added: 2, full: 0 })
+      expect(titles(player)).toEqual(['a', 'part 1', 'part 2'])
+
+      player.queue.value = [track('a'), part()]
+      expect(player.addTracks([part(1), part(2)], 2)).toEqual({ added: 1, full: 1 })
+      expect(titles(player)).toEqual(['a', 'part 1'])
+
+      // 正在播的没写是哪一 P，也只能当成其中一首
+      player.queue.value = [part(), track('a')]
+      expect(player.addTracks([part(1), part(2)])).toEqual({ added: 1, full: 0 })
+      expect(titles(player)).toEqual(['part undefined', 'part 2', 'a'])
     })
 
     it('stay the same song when one side does not say which part it is', () => {
