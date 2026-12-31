@@ -292,7 +292,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (!playAllLocal(tracks)) return false
     if (shuffleEnabled.value) {
       shuffleBag.value = []
-      shuffleFuture.value = tracks.map((_, index) => index).slice(1).reverse()
+      shuffleFuture.value = tracks.map((_, index) => index).slice(queueIndex.value + 1).reverse()
     }
     return true
   }
