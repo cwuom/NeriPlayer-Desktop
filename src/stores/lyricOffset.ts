@@ -53,9 +53,7 @@ interface SongOffsetMeta {
   /// 调整时用的是哪个来源的默认。调过的歌固定按它算有效偏移，歌词来源后来变了（换成
   /// AMLL 逐字歌词、缓存过期改用别的源）也不跳；改这个来源的默认时据此 rebase
   source: SongSource
-  /** 本机最后写进同步载荷的 delta；rebase 只改记录和歌单，队列和播放历史的载荷里留的还是它 */
-  payload?: number
-  /** rebase 把 delta 归零、本地记录被删时，载荷里那份旧 delta；读到它时按 0 算 */
+  /** 没在播放的歌归零、又没有本地记录时，载荷里那份旧 delta；读到它时按 0 算 */
   zeroedPayload?: number
 }
 
@@ -119,7 +117,7 @@ function readSongMeta(): Record<string, SongOffsetMeta> {
     for (const [key, value] of Object.entries(parsed)) {
       const meta = value as Partial<SongOffsetMeta> | null
       if (!meta || !isSource(meta.source)) continue
-      result[key] = { source: meta.source, payload: finite(meta.payload), zeroedPayload: finite(meta.zeroedPayload) }
+      result[key] = { source: meta.source, zeroedPayload: finite(meta.zeroedPayload) }
     }
     return result
   } catch {
@@ -133,11 +131,6 @@ function writeSongMeta(map: Record<string, SongOffsetMeta>) {
   } catch (error) {
     log.warn('lyric offset metadata not saved:', error)
   }
-}
-
-/** 后端按整数毫秒存储，clamp 之后的值可能带小数 */
-function roundedOffsets(map: Record<string, number>): Record<string, number> {
-  return Object.fromEntries(Object.entries(map).map(([key, value]) => [key, Math.round(value)]))
 }
 
 function persistOffsets(command: string, args: Record<string, unknown>, map: Record<string, number>) {
@@ -225,7 +218,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     const recorded = recordedLyricOffsetKey(offsets.value, key)
     if (recorded) return offsets.value[recorded]
     const synced = clampLyricOffsetMs(readSyncedUserOffsetMs(track))
-    // rebase 归零后载荷里还是旧 delta；载荷被同步换成别的值时再采信
+    // 归零后载荷里还是旧 delta；载荷被同步换成别的值时再采信
     return key && synced === metaOf(key)?.zeroedPayload ? 0 : synced
   }
 
@@ -279,7 +272,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     }
     updateMeta((meta) => {
       if (delta !== 0) {
-        meta[key] = { source: source ?? 'none', payload: sameTrack ? delta : metaOf(key)?.payload }
+        meta[key] = { source: source ?? 'none' }
       } else if (sameTrack) {
         forgetMeta(meta, key)
       } else {
@@ -313,34 +306,20 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   function rebaseSource(source: LyricOffsetSource, prevDefault: number, newDefault: number) {
     if (prevDefault === newDefault) return
     const next = { ...offsets.value }
-    const zeroed: Array<[string, number]> = []
-    let changed = false
+    const changes: Record<string, { from: number; to: number }> = {}
     for (const key of Object.keys(next)) {
       const recorded = metaOf(key)?.source ?? inferredSongSource(key)
       const songSource = recorded === 'none' ? inferredSongSource(key) : recorded
       const delta = next[key]
       if (!shouldRebaseLyricOffset(songSource === 'none' ? null : songSource, source, delta)) continue
-      const rebased = clampLyricOffsetMs(rebaseLyricUserOffsetMs(delta, prevDefault, newDefault))
-      if (rebased === 0) {
-        delete next[key]
-        // 不知道本机写过什么时，载荷里的值就是同步/上次调整留下的那个 delta
-        zeroed.push([key, metaOf(key)?.payload ?? delta])
-      } else {
-        next[key] = rebased
-      }
-      changed = true
+      // 换算成 0 也要记着：播放队列和播放历史里的副本还带着旧偏移
+      next[key] = clampLyricOffsetMs(rebaseLyricUserOffsetMs(delta, prevDefault, newDefault))
+      changes[key] = { from: Math.round(delta), to: next[key] }
     }
-    if (changed) {
-      offsets.value = next
-      persistOffsets('replace_lyric_offsets', { offsets: roundedOffsets(next) }, next)
-    }
-    if (zeroed.length) {
-      updateMeta((meta) => {
-        for (const [key, payload] of zeroed) {
-          meta[key] = { ...(metaOf(key) ?? { source: inferredSongSource(key) }), zeroedPayload: payload }
-        }
-      })
-    }
+    if (!Object.keys(changes).length) return
+    offsets.value = next
+    // 只送换算过的，这里的其余几首可能比数据库里的旧
+    persistOffsets('rebase_lyric_offsets', { changes }, next)
   }
 
   // 读入磁盘设置（hydration）时只更新基线；之后用户改默认才 rebase。

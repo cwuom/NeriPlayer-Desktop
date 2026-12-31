@@ -232,12 +232,12 @@ pub async fn set_lyric_offset(track_key: String, offset_ms: i64) -> AppResult<()
 }
 
 #[tauri::command]
-pub async fn replace_lyric_offsets(
+pub async fn rebase_lyric_offsets(
     app: AppHandle,
-    offsets: BTreeMap<String, i64>,
+    changes: BTreeMap<String, lyric_offsets::OffsetChange>,
 ) -> AppResult<()> {
     let playlists_changed = write_lyric_offsets(move |transaction| {
-        playlist_member::rebase_lyric_offsets(transaction, &offsets)
+        playlist_member::rebase_lyric_offsets(transaction, &changes)
     })
     .await?;
     if playlists_changed {

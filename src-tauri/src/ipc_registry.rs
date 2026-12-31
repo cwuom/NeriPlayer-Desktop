@@ -356,7 +356,7 @@ fn commands() -> Handler {
         user_data_cmd::clear_play_history,
         user_data_cmd::replace_play_history,
         user_data_cmd::set_lyric_offset,
-        user_data_cmd::replace_lyric_offsets,
+        user_data_cmd::rebase_lyric_offsets,
         user_data_cmd::get_bili_video_skip_rules,
         user_data_cmd::get_bili_video_skip_targets,
         user_data_cmd::get_bili_sponsor_segments,

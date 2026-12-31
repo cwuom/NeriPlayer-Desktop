@@ -223,10 +223,10 @@ await regression('a rebase to zero ignores the stale delta left in the sync payl
   player.currentTrack = track('netease:other')
   settings.cloudMusicOffset = 1200
   await vue.nextTick()
-  assert.equal(store.getUserOffsetMs(withPayload), 0, 'rebase 只改本地表，载荷里的旧 200 不能复活')
+  assert.equal(store.getUserOffsetMs(withPayload), 0, 'rebase 不改队列里的载荷，里面的旧 200 不能复活')
   assert.equal(store.effectiveOffsetMs(withPayload), 1200)
-  const resynced = { ...withPayload, syncPayload: { ...withPayload.syncPayload, userLyricOffsetMs: 300 } }
-  assert.equal(store.getUserOffsetMs(resynced), 300, '同步换来别的值时照常采信')
+  store.replaceFromSync({ 'netease:8': 300 })
+  assert.equal(store.getUserOffsetMs(withPayload), 300, '同步换来别的值时照常采信')
 })
 
 await regression('resetting a song that is not playing ignores its synced delta', async () => {

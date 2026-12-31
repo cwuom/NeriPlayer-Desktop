@@ -80,7 +80,7 @@ describe('createTrackEditing', () => {
     expect(player.currentTrack.value).toMatchObject({ title: 'a', artist: '' })
     player.playAt(1)
     player.save({ artist: '' })
-    expect(player.currentTrack.value?.artist).toBe('')
+    expect(player.currentTrack.value?.artist).toBe('artist')
     player.restoreOriginalTrackInfo()
     expect(player.currentTrack.value).toMatchObject({ title: 'own', artist: 'artist', coverUrl: 'own cover' })
     expect(player.currentTrack.value?.syncPayload).not.toHaveProperty('custom_name')
@@ -89,17 +89,22 @@ describe('createTrackEditing', () => {
     expect(player.currentTrack.value?.title).toBe('renamed')
   })
 
-  it('restores fields that were empty after several edits, and a cleared name', () => {
-    const player = editingQueue({ ...track('a'), artist: '' }, { ...track('b'), artist: '' })
+  it('restores fields that were empty after several edits', () => {
+    const player = editingQueue({ ...track('a'), artist: '' })
     player.save({ artist: 'me', coverUrl: 'c1' })
     player.save({ title: 'x', artist: 'me too', coverUrl: 'c2' })
     player.restoreOriginalTrackInfo()
     expect(player.currentTrack.value).toMatchObject({ title: 'a', artist: '', coverUrl: '' })
-    player.playAt(1)
-    player.save({ title: '' })
+    player.save({ artist: 'me' })
+    player.save({ artist: '' })
+    expect(player.currentTrack.value?.artist).toBe('')
+  })
+
+  it('restores a name that an older version left empty', () => {
+    const player = editingQueue({ ...track('a'), title: '', syncPayload: { originalName: 'own' } })
     expect(player.hasOriginalTrackInfo()).toBe(true)
     player.restoreOriginalTrackInfo()
-    expect(player.currentTrack.value?.title).toBe('b')
+    expect(player.currentTrack.value?.title).toBe('own')
   })
 
   it('does not bring a cleared cover back', () => {
@@ -120,22 +125,20 @@ describe('createTrackEditing', () => {
     expect(player.currentTrack.value?.coverUrl).toBe('own cover')
   })
 
-  it('drops a name the user had set when it is cleared', () => {
-    const own = { name: 'own', artist: 'singer' }
-    const player = editingQueue(
-      { ...track('a'), title: 'mine', artist: 'me', syncPayload: { ...own, customName: 'mine', custom_artist: 'me', originalName: 'first', originalArtist: 'band' } },
-      // 手机上改过名的歌可能没记着原来的
-      { ...track('b'), title: 'mine', artist: 'me', syncPayload: { ...own, custom_name: 'mine', customArtist: 'me' } },
-    )
-    for (const [index, before] of [['first', 'band'], ['own', 'singer']].entries()) {
-      if (index) player.playAt(index)
-      player.save({ title: '', artist: '' })
+  it.each([
+    ['a name set here', { customName: 'mine', custom_artist: 'me', originalName: 'own', originalArtist: 'singer' }],
+    ['a name set on the phone', { name: 'own', artist: 'singer', custom_name: 'mine', customArtist: 'me' }],
+    // 同步以后显示的是歌曲自己的，不是记着的原来的
+    ['a song that was renamed since', { name: 'own', artist: 'singer', customName: 'mine', customArtist: 'me', originalName: 'first', originalArtist: 'band' }],
+  ])('shows the own name of the song once %s is cleared', (_, syncPayload) => {
+    const player = editingQueue({ ...track('a'), title: 'mine', artist: 'me', syncPayload })
+    player.save({ title: '', artist: ' ' })
+    for (const song of [player.currentTrack.value!, player.queue.value[0]]) {
+      expect(song).toMatchObject({ title: 'own', artist: 'singer' })
       // 留着的话，同步以后又会显示出来
-      expect(customInfoOnly(player.currentTrack.value!, ['title', 'artist']).syncPayload)
-        .toEqual({ customName: null, originalName: before[0], customArtist: null, originalArtist: before[1] })
-      player.restoreOriginalTrackInfo()
-      expect(player.currentTrack.value).toMatchObject({ title: before[0], artist: before[1] })
+      expect(customInfoOnly(song, ['title', 'artist']).syncPayload).toMatchObject({ customName: null, customArtist: null })
     }
+    expect(player.hasOriginalTrackInfo()).toBe(false)
   })
 
   it('clears only what was edited, so names saved in a playlist stay', () => {
@@ -248,10 +251,9 @@ describe('createTrackEditing', () => {
     expect(player.queue.value[2].artist).toBe('me')
   })
 
-  it('restores a cleared name although a mod shows one instead', async () => {
-    const player = editingQueue(track('cleared name'))
+  it('restores a name an older version left empty although a mod shows one instead', async () => {
+    const player = editingQueue({ ...track('a'), title: '', syncPayload: { originalName: 'cleared name' } })
     const corrections = new SongCorrections(async song => ({ ...song, title: 'by a mod' }), player.relabelTracks)
-    player.save({ title: '' })
     await corrections.correct(player.currentTrack.value!, () => true)
     expect(player.currentTrack.value?.title).toBe('by a mod')
     expect(player.hasOriginalTrackInfo()).toBe(true)

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{params, Connection, Transaction};
+use serde::Deserialize;
 
 use crate::sync::manager::video_part;
 use neri_common::error::AppResult;
@@ -79,7 +80,28 @@ fn record(transaction: &Transaction<'_>, track_key: &str, offset_ms: i64) -> App
     Ok(())
 }
 
-/// 默认偏移变化后整体 rebase 时使用；0 是恢复过默认，也要留着
+/// 默认偏移变化后一首歌的换算，`to` 是按 `from` 算出来的
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct OffsetChange {
+    pub from: i64,
+    pub to: i64,
+}
+
+/// 写入换算过的几首。记录已经不是 `from` 的，是同步刚换过而界面还不知道，不能盖掉
+pub(super) fn rebase(
+    transaction: &Transaction<'_>,
+    stored: &BTreeMap<String, i64>,
+    changes: &BTreeMap<String, OffsetChange>,
+) -> AppResult<()> {
+    for (key, change) in changes {
+        if stored.get(key) == Some(&change.from) {
+            record(transaction, key, change.to)?;
+        }
+    }
+    Ok(())
+}
+
+/// 导入旧版的记录；0 是恢复过默认，也要留着
 pub fn replace(transaction: &Transaction<'_>, offsets: &BTreeMap<String, i64>) -> AppResult<()> {
     transaction.execute("DELETE FROM lyric_offset", [])?;
     for (key, offset) in offsets.iter().filter(|(key, _)| !key.is_empty()) {

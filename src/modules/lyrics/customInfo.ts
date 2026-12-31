@@ -36,13 +36,8 @@ function remembered(payload: Payload, { custom, original }: typeof FIELDS[number
 /** 把一项的新值写进载荷，`shown` 是改之前显示的；空白的值就是清空 */
 function writeLabel(payload: Payload, field: typeof FIELDS[number], value: string, shown: string | undefined): void {
   const cleared = !value.trim()
-  // 清空的歌名和歌手不存自定义值，但要记下原来的才能还原。清空的封面不记：显示封面时会拿它来补
-  if (!cleared || field.label !== 'coverUrl') Object.assign(payload, remembered(payload, field, shown))
-  // 清空的不留自定义值，否则同步以后又会显示出来。没记着原来的歌名和歌手，就记歌曲自己的
-  if (cleared && field.label !== 'coverUrl' && text(payload, field.custom) && !text(payload, field.original)) {
-    const own = text(payload, field.own)
-    if (own) payload[field.original[0]] = own
-  }
+  if (!cleared) Object.assign(payload, remembered(payload, field, shown))
+  // 清空的不留自定义值，否则同步以后又会显示出来
   delete payload[field.custom[1]]
   if (cleared) delete payload[field.custom[0]]
   else payload[field.custom[0]] = value
@@ -71,10 +66,25 @@ export function withUpdatedCustomInfoPayload(
   return base
 }
 
+/**
+ * 清空的歌名和歌手显示歌曲自己的，与 Android、同步以后重建的一样。`shown` 是清空之前显示的。
+ * 必须与 Rust `edited_info::shown_after_edit` 一致
+ */
+export function clearedLabels(
+  payload: Payload | null | undefined, info: CustomInfo, shown: Partial<Record<Label, string>>,
+): Partial<Record<Label, string>> {
+  const cleared = FIELDS.filter(({ label }) => label !== 'coverUrl' && info[label]?.trim() === '')
+  return Object.fromEntries(cleared.map(({ label, custom, original, own }) => {
+    // 没有自定义值时显示的就是自己的
+    const unknown = text(payload, custom) === undefined || label === 'title' ? shown[label] : undefined
+    return [label, text(payload, own) ?? text(payload, original) ?? unknown ?? '']
+  }))
+}
+
 /** 用户改过哪几项 */
 export function customLabels(shown: TrackInfo | null | undefined): Label[] {
   if (!shown) return []
-  // 清空的歌名，模组可能又补了一个来显示
+  // 旧版清空的歌名留着空的，模组可能又补了一个来显示
   const track = originalOf(shown)
   return FIELDS.filter(({ label, custom, original }) =>
     text(track.syncPayload, custom) !== undefined || (!track[label]?.trim() && text(track.syncPayload, original) !== undefined))

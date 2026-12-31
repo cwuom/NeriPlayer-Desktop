@@ -398,7 +398,7 @@ describe('lyricOffset store', () => {
       await flushPromises()
 
       expect(offsets.offsets).toEqual({ 'netease:1': 300 })
-      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: { 'netease:1': 300 } } }])
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 300 } } } }])
     })
 
     it('keeps a reset from another device when a default changes', async () => {
@@ -409,23 +409,26 @@ describe('lyricOffset store', () => {
       settings.cloudMusicOffset = 900
       await flushPromises()
 
-      const next = { 'netease:1': 300, 'netease:2': 0 }
-      expect(offsets.offsets).toEqual(next)
-      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: next } }])
+      expect(offsets.offsets).toEqual({ 'netease:1': 300, 'netease:2': 0 })
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 300 } } } }])
     })
 
-    it('remembers the payload value when a rebase brings a delta to zero', async () => {
+    it('keeps a delta that became zero on record, so old copies cannot bring it back', async () => {
+      mocks.preloaded = snapshot({ 'netease:5': 500, 'qq:1': 40 })
       const synced = track('netease:5', { syncPayload: { userLyricOffsetMs: 500 } })
       const offsets = useLyricOffsetStore()
-      offsets.setUserOffsetMs(synced, 500)
       await hydrate()
 
       settings.cloudMusicOffset = 1500
       await flushPromises()
 
-      expect(offsets.offsets).toEqual({})
+      expect(offsets.offsets).toEqual({ 'netease:5': 0, 'qq:1': 40 })
+      // 只送这次换算的，别的歌可能刚被同步改过
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:5': { from: 500, to: 0 } } } }])
       expect(offsets.getUserOffsetMs(synced)).toBe(0)
       expect(offsets.effectiveOffsetMs(synced)).toBe(1500)
+      offsets.replaceFromSync({ 'netease:5': 300 })
+      expect(offsets.getUserOffsetMs(synced)).toBe(300)
     })
   })
 
