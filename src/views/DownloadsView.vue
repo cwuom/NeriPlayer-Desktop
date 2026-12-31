@@ -593,7 +593,7 @@ function progressWidth(task: ActiveDownloadTask) {
             <div class="play-overlay"><span class="material-symbols-rounded">play_arrow</span></div>
           </div>
 
-          <div class="track-info">
+          <div class="track-info" role="button" tabindex="0" data-press>
             <div class="track-title">{{ track.title }}</div>
             <div class="track-meta">{{ track.artist || '—' }}<template v-if="displayAlbum(track.album)"> · {{ displayAlbum(track.album) }}</template></div>
           </div>

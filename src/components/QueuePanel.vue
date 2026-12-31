@@ -386,7 +386,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
-          <div class="qi-info">
+          <div class="qi-info" role="button" tabindex="0" data-press>
             <div class="qi-title">
               <span
                 v-if="player.isHeartbeatInserted(entry.track)"

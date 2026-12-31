@@ -180,9 +180,9 @@ onMounted(() => {
           </div>
 
           <!-- 快速新建 -->
-          <div class="atp-create" @click="toggleCreateInput">
+          <div class="atp-create" role="button" tabindex="0" data-press :aria-expanded="showCreateInput" @click="toggleCreateInput">
             <div class="atp-create-icon">
-              <span class="material-symbols-rounded">add</span>
+              <span class="material-symbols-rounded" aria-hidden="true">add</span>
             </div>
             <span class="atp-create-label">{{ t('library.create_playlist') }}</span>
           </div>
@@ -236,7 +236,7 @@ onMounted(() => {
                 />
                 <span v-else class="material-symbols-rounded filled" style="font-size: 20px">queue_music</span>
               </div>
-              <div class="atp-item-info">
+              <div class="atp-item-info" role="button" tabindex="0" data-press>
                 <div class="atp-item-name">{{ localPlaylistDisplayName(pl, systemPlaylistLabels()) }}</div>
                 <div class="atp-item-count">{{ t('library.track_count', { count: pl.track_count }) }}</div>
               </div>

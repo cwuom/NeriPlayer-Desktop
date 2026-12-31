@@ -93,6 +93,7 @@
     "test:download-file-actions": "node scripts/test-download-file-actions.mjs",
     "test:album-display": "node scripts/test-album-display.mjs",
     "test:local-playlists": "node scripts/test-local-playlists.mjs",
+    "test:clickable-rows": "node scripts/test-clickable-rows.mjs",
     "test:library-navigation": "node scripts/test-library-navigation.mjs",
     "test:search-store": "node scripts/test-search-store.mjs",
     "test:escape-close": "node scripts/test-escape-close.mjs",

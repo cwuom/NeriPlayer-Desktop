@@ -329,7 +329,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
-          <div class="track-info">
+          <div class="track-info" role="button" tabindex="0" data-press>
             <div class="track-title">{{ entry.track.title || t('stats.unknown_track') }}</div>
             <div class="track-meta">{{ entry.track.artist }}<span v-if="displayAlbum(entry.track.album)" class="track-meta-album">{{ entry.track.artist ? ' · ' : '' }}{{ displayAlbum(entry.track.album) }}</span></div>
           </div>

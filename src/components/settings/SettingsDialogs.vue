@@ -95,8 +95,8 @@ const {
             <span class="phase-label">{{ t('settings.github_step2') }}</span>
           </div>
           <div class="phase-body">
-            <div class="radio-group">
-              <label class="radio-option" :class="{ active: githubRepoMode === 'create' }" @click="githubRepoMode = 'create'">
+            <div class="radio-group" role="radiogroup" :aria-label="t('settings.github_step2')">
+              <label class="radio-option" role="radio" tabindex="0" data-press :aria-checked="githubRepoMode === 'create'" :class="{ active: githubRepoMode === 'create' }" @click="githubRepoMode = 'create'">
                 <span class="radio-dot" :class="{ checked: githubRepoMode === 'create' }"></span>
                 {{ t('settings.github_create_repo') }}
               </label>
@@ -104,7 +104,7 @@ const {
                 <input v-model="githubNewRepoName" type="text" placeholder="neriplayer-backup" />
               </div>
 
-              <label class="radio-option" :class="{ active: githubRepoMode === 'existing' }" @click="githubRepoMode = 'existing'">
+              <label class="radio-option" role="radio" tabindex="0" data-press :aria-checked="githubRepoMode === 'existing'" :class="{ active: githubRepoMode === 'existing' }" @click="githubRepoMode = 'existing'">
                 <span class="radio-dot" :class="{ checked: githubRepoMode === 'existing' }"></span>
                 {{ t('settings.github_use_existing') }}
               </label>

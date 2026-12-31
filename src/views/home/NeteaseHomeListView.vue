@@ -260,7 +260,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
                 <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy" />
                 <span v-else class="material-symbols-rounded filled">music_note</span>
               </div>
-              <div class="track-info">
+              <div class="track-info" role="button" tabindex="0" data-press>
                 <div class="track-title">{{ track.title }}</div>
                 <div class="track-meta">
                   <span v-if="content.reasons[track.id]" class="track-reason">{{ content.reasons[track.id] }}</span>{{ track.artist }}<span v-if="track.album" class="track-meta-album"> · {{ track.album }}</span>
