@@ -669,3 +669,34 @@ fn resolve_primary_added_at(selected: i64, candidates: &[SyncSong]) -> i64 {
         .unwrap_or_default()
         .max(0)
 }
+
+/// 本次运行里同步过、云端那份原来没有令牌的歌，在本机的令牌。撤销加歌的提示只留几秒，不用存盘
+static KNOWN_WITHOUT_TOKEN: LazyLock<Mutex<HashSet<SyncCausalToken>>> =
+    LazyLock::new(Mutex::default);
+
+/// 合并后这样的歌只剩本机的令牌，看不出别处早就有：收回令牌会把那一份也删掉
+pub fn remember_untokened(local: &SyncData, remote: &SyncData) {
+    let mut found = Vec::new();
+    for (local, remote) in shared_playlists(&local.playlists, &remote.playlists) {
+        let untokened: Vec<SyncSong> = remote
+            .songs
+            .iter()
+            .filter(|song| song.sync_membership_tokens.is_empty())
+            .cloned()
+            .collect();
+        if untokened.is_empty() {
+            continue;
+        }
+        let untokened = SongLookup::new(&untokened);
+        let shared = local.songs.iter().filter(|song| untokened.contains(song));
+        found.extend(shared.flat_map(|song| song.sync_membership_tokens.iter().cloned()));
+    }
+    if !found.is_empty() {
+        KNOWN_WITHOUT_TOKEN.lock().extend(found);
+    }
+}
+
+/// 云端早就有这首歌，只是没有令牌
+pub fn known_without_token(token: &SyncCausalToken) -> bool {
+    KNOWN_WITHOUT_TOKEN.lock().contains(token)
+}

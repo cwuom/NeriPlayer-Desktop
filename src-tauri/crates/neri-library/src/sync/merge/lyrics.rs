@@ -172,6 +172,7 @@ fn holds_legacy_state(song: &SyncSong) -> bool {
 fn newer_than_stored(
     extensions: &serde_json::Map<String, serde_json::Value>,
     song: &SyncSong,
+    keeps_romanized: bool,
 ) -> SyncSong {
     let mut song = normalize_lyric_state(song);
     let key = song.identity().stable_key();
@@ -181,22 +182,32 @@ fn newer_than_stored(
         .into_iter()
         .flatten()
         .filter_map(|value| serde_json::from_value::<SyncSong>(value.clone()).ok())
-        .filter(|stored| {
-            stored.identity().stable_key() == key
-                && lyric_payload_key(stored) != lyric_payload_key(&song)
-        })
-        .map(|stored| stored.lyric_sync_revision.saturating_add(1))
-        .max();
-    song.lyric_sync_revision = song.lyric_sync_revision.max(stored.unwrap_or_default());
+        .filter(|stored| stored.identity().stable_key() == key)
+        .max_by_key(|stored| stored.lyric_sync_revision);
+    let Some(stored) = stored else {
+        return song;
+    };
+    // 用户没改音译，播放中的那份又可能还没收到别的设备加的，用存着的
+    if keeps_romanized && stored.lyric_sync_edited != Some(false) {
+        song.matched_romanized_lyric = stored.matched_romanized_lyric.clone();
+        song.original_romanized_lyric = stored.original_romanized_lyric.clone();
+    }
+    if lyric_payload_key(&stored) != lyric_payload_key(&song) {
+        song.lyric_sync_revision = song
+            .lyric_sync_revision
+            .max(stored.lyric_sync_revision.saturating_add(1));
+    }
     song
 }
 
-/// 把一首歌当前的歌词状态并入覆盖记录，修订号更高才替换（对齐 Android SyncLyricOverrideStore）
+/// 把一首歌当前的歌词状态并入覆盖记录，修订号更高才替换（对齐 Android SyncLyricOverrideStore）。
+/// `keeps_romanized` 表示这次编辑没有动音译
 pub fn record_lyric_override(
     extensions: &mut serde_json::Map<String, serde_json::Value>,
     song: &SyncSong,
+    keeps_romanized: bool,
 ) -> neri_common::error::AppResult<()> {
-    let song = newer_than_stored(extensions, song);
+    let song = newer_than_stored(extensions, song, keeps_romanized);
     let mut data = SyncData {
         extensions: std::mem::take(extensions),
         playlists: vec![SyncPlaylist {

@@ -8,6 +8,7 @@ use super::serializer;
 use super::state_store::{SyncStateStore, CAUSAL_COUNTER_KEY, DEVICE_ID_KEY};
 use crate::library::playlist::{self, Playlist, PlaylistStore};
 use neri_common::error::{AppError, AppResult};
+use neri_model::sync::local_files::is_local_media_uri;
 use neri_model::{ModSongRef, ServerSongRef, TrackInfo, TrackSource};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -575,11 +576,10 @@ pub fn track_to_playlist_song_deletion_pub(
         playlist_id: playlist_id.to_string(),
         song_id: identity.id,
         album: identity.album,
-        media_uri: if identity.media_uri.is_empty() {
-            None
-        } else {
-            Some(identity.media_uri)
-        },
+        // 在线歌曲的载荷里可能记着本机的缓存文件，云端那份没有，留着就对不上
+        media_uri: Some(identity.media_uri).filter(|uri| {
+            !uri.is_empty() && (track.source == TrackSource::Local || !is_local_media_uri(uri))
+        }),
         deleted_at: chrono::Utc::now().timestamp_millis(),
         device_id,
         removed_membership_tokens: song.sync_membership_tokens,

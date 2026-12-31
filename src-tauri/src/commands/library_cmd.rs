@@ -548,10 +548,14 @@ pub async fn record_playlist_open(
 /// 用户改过的歌词记成覆盖记录：不在任何歌单里、只在队列或历史里的歌也能同步出去
 /// （对齐 Android SyncLyricOverrideStore）
 #[tauri::command]
-pub async fn record_lyric_override(track: TrackInfo) -> AppResult<()> {
+pub async fn record_lyric_override(
+    track: TrackInfo,
+    keeps_romanized: Option<bool>,
+) -> AppResult<()> {
     let song = manager::track_to_sync_song(&track);
-    // 覆盖记录只用来同步，本地文件不参与
-    if song.lyric_sync_revision <= 0 || is_local_media_uri(&song.media_uri) {
+    // 覆盖记录只用来同步，本地文件不参与。扫描到的本地歌曲编辑后，载荷里没有路径，要看来源
+    let is_local = track.source == TrackSource::Local || is_local_media_uri(&song.media_uri);
+    if song.lyric_sync_revision <= 0 || is_local {
         return Ok(());
     }
     tokio::task::spawn_blocking(move || {
@@ -559,7 +563,11 @@ pub async fn record_lyric_override(track: TrackInfo) -> AppResult<()> {
         let _guard = neri_library::library::playlist::lock_io();
         neri_library::db::user_db()?.write(|transaction| {
             neri_library::sync::storage::update_archive_extensions(transaction, |extensions| {
-                neri_library::sync::merge::record_lyric_override(extensions, &song)
+                neri_library::sync::merge::record_lyric_override(
+                    extensions,
+                    &song,
+                    keeps_romanized.unwrap_or_default(),
+                )
             })
         })?;
         neri_library::library::playlist::mark_io_changed();

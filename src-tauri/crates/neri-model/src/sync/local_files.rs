@@ -2,7 +2,9 @@
 
 use serde_json::Value;
 
-use super::models::{is_shareable_cover_url, trimmed_text, SyncData, SyncSong};
+use super::models::{
+    is_shareable_cover_url, trimmed_text, SyncData, SyncPlaylistSongDeletion, SyncSong,
+};
 
 const LOCAL_SCHEMES: [&str; 4] = ["local:", "file:", "content:", "android.resource:"];
 
@@ -34,11 +36,35 @@ fn keep_online_song(song: &mut SyncSong) -> bool {
         return true;
     }
     song.media_uri.clear();
-    is_online_channel(song.channel_id.as_deref()) || song.album.starts_with("Bilibili")
+    is_online(
+        song.channel_id.as_deref(),
+        &song.album,
+        has_number(&song.id),
+    )
 }
 
-fn is_online_channel(channel: Option<&str>) -> bool {
-    trimmed_text(channel).is_some_and(|channel| !channel.eq_ignore_ascii_case("local"))
+/// 很早的版本没有记来源，专辑名以平台名开头、又有歌曲编号的是在线歌曲（与 `normalized_channel_id` 一致）
+fn is_online(channel: Option<&str>, album: &str, has_number: bool) -> bool {
+    if let Some(channel) = trimmed_text(channel) {
+        return !channel.eq_ignore_ascii_case("local");
+    }
+    let album = album.to_ascii_lowercase();
+    has_number && (album.starts_with("netease") || album.starts_with("bilibili"))
+}
+
+/// 本机文件的编号是 0
+fn has_number(id: &str) -> bool {
+    !matches!(id.trim(), "" | "0")
+}
+
+/// 有编号的是在线歌曲，旧版把它在本机的缓存文件也写进了记录：去掉路径留下记录，
+/// 整条丢掉的话删过的歌会从云端回来
+fn keep_online_deletion(deletion: &mut SyncPlaylistSongDeletion) -> bool {
+    if !is_local(&deletion.media_uri) {
+        return true;
+    }
+    deletion.media_uri = None;
+    has_number(&deletion.song_id)
 }
 
 /// 扩展段里按歌曲存的记录（歌词覆盖、旧歌词候选），字段名与 `SyncSong` 相同
@@ -47,7 +73,24 @@ fn keep_online_record(record: &mut Value) -> bool {
         return true;
     }
     record["mediaUri"] = Value::String(String::new());
-    is_online_channel(record["channelId"].as_str())
+    is_online(
+        record["channelId"].as_str(),
+        record["album"].as_str().unwrap_or_default(),
+        record_has_number(record),
+    )
+}
+
+fn record_has_number(record: &Value) -> bool {
+    match &record["id"] {
+        Value::String(id) => has_number(id),
+        id => id.as_i64().is_some_and(|id| id != 0),
+    }
+}
+
+/// 旧版给扫描到的本地歌曲存过歌词，却没写是哪一首，几首这样的歌会互相盖掉
+fn names_a_song(record: &Value) -> bool {
+    let has_text = |name: &str| trimmed_text(record[name].as_str()).is_some();
+    record_has_number(record) || has_text("mediaUri") || has_text("audioId")
 }
 
 fn keep_shareable_cover(cover: &mut Option<String>) {
@@ -55,6 +98,20 @@ fn keep_shareable_cover(cover: &mut Option<String>) {
 }
 
 impl SyncData {
+    /// 有没有歌曲记录写着本机文件的地址。发布会沿用旧归档里没改过的内容，有的话要整份重写
+    pub fn mentions_local_files(&self) -> bool {
+        let songs = self.playlists.iter().flat_map(|playlist| &playlist.songs);
+        let favorites = self.favorite_playlists.iter();
+        let mut songs = songs
+            .chain(favorites.flat_map(|playlist| &playlist.songs))
+            .chain(self.recent_plays.iter().map(|play| &play.song));
+        let records = self.extensions.values().filter_map(Value::as_array);
+        songs.any(|song| is_local_media_uri(&song.media_uri))
+            || records
+                .flatten()
+                .any(|record| record["mediaUri"].as_str().is_some_and(is_local_media_uri))
+    }
+
     /// 去掉只说明本机文件的记录。读到的归档也要这样处理：旧版写进去的路径不算改动，
     /// 不会让两个版本轮流上传，等下次真的有改动时就不再写回去
     pub fn without_local_files(mut self) -> Self {
@@ -63,13 +120,16 @@ impl SyncData {
         }
         for playlist in &mut self.favorite_playlists {
             playlist.songs.retain_mut(keep_online_song);
+            if is_local_media_uri(&playlist.cover_url) {
+                playlist.cover_url.clear();
+            }
         }
         self.recent_plays
             .retain_mut(|play| keep_online_song(&mut play.song));
         self.recent_play_deletions
             .retain(|deletion| !is_local_media_uri(&deletion.media_uri));
         self.playlist_song_deletions
-            .retain(|deletion| !is_local(&deletion.media_uri));
+            .retain_mut(keep_online_deletion);
         self.playback_stats.retain_mut(|stat| {
             keep_shareable_cover(&mut stat.cover_url);
             !describes_local_file(&stat.identity_key, &stat.media_uri)
@@ -78,9 +138,12 @@ impl SyncData {
             keep_shareable_cover(&mut bucket.cover_url);
             !describes_local_file(&bucket.identity_key, &bucket.media_uri)
         });
-        for section in self.extensions.values_mut() {
+        for (name, section) in &mut self.extensions {
             if let Some(records) = section.as_array_mut() {
                 records.retain_mut(keep_online_record);
+                if name == "lyricOverrides" {
+                    records.retain(names_a_song);
+                }
             }
         }
         self
@@ -182,5 +245,67 @@ mod tests {
                 2
             );
         }
+    }
+
+    /// 旧格式的在线歌曲没有记来源，旧版又把本机的缓存文件写进了记录：只去掉路径，不能当成本地文件删掉
+    #[test]
+    fn online_songs_of_older_versions_only_lose_their_path() {
+        let path = "content://media/external/audio/1";
+        let song = |id: i64, album: &str| {
+            json!({
+                "id": id, "name": "", "artist": "", "album": album, "albumId": 0, "durationMs": 1,
+                "coverUrl": "", "mediaUri": path, "addedAt": 1,
+            })
+        };
+        let songs = json!([
+            song(1, "netease"),
+            song(2, "Bilibili|33"),
+            song(3, "Mix"),
+            song(0, "NetEase Hits")
+        ]);
+        let deletion = |id: i64| json!({"playlistId": 1, "songId": id, "album": "Mix", "mediaUri": path, "deletedAt": 5});
+        let data: SyncData = serde_json::from_value(json!({
+            "playlists": [{"id": 1, "name": "Mix", "songs": songs}],
+            "favoritePlaylists": [{"id": 2, "songs": [], "coverUrl": "/Users/me/cover.jpg"}],
+            "playlistSongDeletions": [deletion(0), deletion(7)],
+            "lyricOverrides": songs,
+        }))
+        .unwrap();
+        assert!(data.mentions_local_files());
+        let shared = data.without_local_files();
+        assert!(!shared.mentions_local_files());
+        let kept: Vec<_> = shared.playlists[0]
+            .songs
+            .iter()
+            .map(|song| &song.id)
+            .collect();
+        assert_eq!(kept, ["1", "2"]);
+        assert_eq!(
+            shared.extensions["lyricOverrides"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(shared.playlist_song_deletions.len(), 1);
+        assert_eq!(shared.playlist_song_deletions[0].media_uri, None);
+        assert_eq!(shared.favorite_playlists[0].cover_url, "");
+    }
+
+    #[test]
+    fn only_lyrics_without_a_song_are_dropped() {
+        let nameless =
+            json!({"id": 0, "mediaUri": "", "matchedLyric": "la", "lyricSyncRevision": 3});
+        let named = json!({"id": 5, "matchedLyric": "la", "lyricSyncRevision": 3});
+        let data: SyncData = serde_json::from_value(json!({
+            "lyricOverrides": [nameless, named], "dislikedSongs": [{"key": "netease:1"}],
+        }))
+        .unwrap();
+        let shared = data.without_local_files();
+        assert_eq!(shared.extensions["lyricOverrides"], json!([named]));
+        assert_eq!(
+            shared.extensions["dislikedSongs"],
+            json!([{"key": "netease:1"}])
+        );
     }
 }

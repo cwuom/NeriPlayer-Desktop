@@ -144,6 +144,22 @@ describe('createQueueEditing', () => {
     expect(rearrangeQueue([...queue.value], queue.value)).toBe(true)
   })
 
+  it('does not play a waiting song twice when it was started directly', () => {
+    const { createTrackCommit, queue, context } = editing()
+    context.shuffleEnabled.value = true
+    context.queueIndex.value = 1
+    context.currentTrack.value = queue.value[1]
+    // 正在播的那首被移除后插进来的一批歌：选中的就是待播的第一首
+    context.queueSelectionNeedsPlayback.value = true
+    context.shuffleFuture.value = [2, 1]
+    createTrackCommit(queue.value[1], 1, false)()
+    expect(context.shuffleFuture.value).toEqual([2])
+
+    // 随机切歌自己已经取走了要播的那首，不会再动这里
+    createTrackCommit(queue.value[2], 2, true)()
+    expect(context.shuffleFuture.value).toEqual([2])
+  })
+
   it('gives the queue a new number only when a whole list takes over', () => {
     const { playAll, shufflePlay, clearQueue, addToQueueEnd, moveQueueItem, removeFromQueue, queue, queueEpoch } = editing()
     addToQueueEnd(track('d'))

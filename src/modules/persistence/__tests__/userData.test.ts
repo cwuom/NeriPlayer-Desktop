@@ -30,6 +30,15 @@ it('keeps the name of a damaged database through the import that every new datab
   expect(preloadedUserData()).toMatchObject({ damagedDatabase: 'neri_user_data.db.corrupt-1', migrated: { history: true } })
 })
 
+it('keeps the page to restore when old marks are imported again', async () => {
+  const trayRestore = { snapshot: { route: '/library' } }
+  answers.set('load_user_data_snapshot', { ...snapshot(true), migrated: { ...snapshot(true).migrated, dislikedSongsRemembered: true }, trayRestore })
+  answers.set('import_legacy_user_data', snapshot(true))
+  await preloadUserData(new MemoryStorage())
+  expect(imports).toHaveLength(1)
+  expect(preloadedUserData()).toMatchObject({ trayRestore })
+})
+
 it('has nothing to say about a healthy database', async () => {
   answers.set('load_user_data_snapshot', snapshot(true))
   await preloadUserData(new MemoryStorage())

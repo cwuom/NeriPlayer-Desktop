@@ -785,9 +785,14 @@ impl SyncSong {
 }
 
 impl SyncData {
-    /// 上传用的副本：歌单、收藏歌单和最近播放里的歌曲都去掉只在本机有效的封面
+    /// 上传用的副本：歌单、收藏歌单和最近播放里的歌曲，以及收藏歌单自己，都去掉只在本机有效的封面
     pub fn with_shareable_covers(&self) -> Self {
         let mut data = self.clone();
+        for playlist in &mut data.favorite_playlists {
+            if !is_shareable_cover_url(&playlist.cover_url) {
+                playlist.cover_url.clear();
+            }
+        }
         for song in data
             .playlists
             .iter_mut()
@@ -1346,10 +1351,6 @@ pub struct SyncPlaybackStatBucket {
     pub hourly_totals: Vec<SyncPlaybackHourTotal>,
 }
 
-/// 撤销加歌留下的删除记录用这个时间：只收回记下的那几个令牌，不算删过这首歌，
-/// 云端早就有的旧副本（没有令牌，只能比时间）不受影响。Android 会丢掉时间为 0 的记录，所以是 1
-pub const UNDONE_ADDITION_AT: i64 = 1;
-
 /// 歌单内歌曲删除记录
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1378,7 +1379,30 @@ pub struct SyncPlaylistSongDeletion {
     pub removed_membership_tokens: Vec<SyncCausalToken>,
 }
 
+/// 撤销加歌的记录用的歌曲编号和专辑，不对应任何真实的歌。Android 会丢掉编号为 0 的记录
+const UNDONE_ADDITION_ID: &str = "-1";
+const UNDONE_ADDITION_ALBUM: &str = "neri-undone-addition";
+
 impl SyncPlaylistSongDeletion {
+    /// 撤销加歌：只收回这几个令牌，不算删过哪首歌，云端早就有的旧副本（没有令牌，按歌曲和时间删）
+    /// 不受影响。各端的旧版本也是先按令牌收回，读到这条记录结果一样
+    pub fn undone_additions(
+        playlist_id: String,
+        tokens: Vec<SyncCausalToken>,
+        deleted_at: i64,
+        device_id: String,
+    ) -> Self {
+        Self {
+            playlist_id,
+            song_id: UNDONE_ADDITION_ID.into(),
+            album: UNDONE_ADDITION_ALBUM.into(),
+            media_uri: None,
+            deleted_at,
+            device_id,
+            removed_membership_tokens: normalize_sync_causal_tokens(&tokens),
+        }
+    }
+
     fn song_identity(&self) -> SongIdentity {
         SongIdentity {
             id: self.song_id.clone(),
