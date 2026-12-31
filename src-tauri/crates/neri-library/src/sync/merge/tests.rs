@@ -1586,6 +1586,25 @@ fn favorite_songs_changed_at_the_same_time_settle_on_the_remote_order() {
     assert_eq!(settled[0].modified_at, 101);
 }
 
+/// 刷新平台歌单得到的歌没有同步过的载荷，仍要整首换掉云端的旧信息（对齐 Android 按身份留第一份）
+#[test]
+fn a_refreshed_favorite_song_replaces_the_synced_copy() {
+    let mut synced = favorite_with_songs(100, &["1"]);
+    synced.songs[0].name = "old title".into();
+    synced.songs[0].sync_metadata_version = CURRENT_SYNC_METADATA_VERSION;
+    let mut refreshed = favorite_with_songs(200, &["1"]);
+    refreshed.songs[0].name = "new title".into();
+    refreshed.songs[0].sync_metadata_version = LEGACY_SYNC_METADATA_VERSION;
+
+    for (left, right) in [(&synced, &refreshed), (&refreshed, &synced)] {
+        let merged =
+            merge_favorite_playlists(std::slice::from_ref(left), std::slice::from_ref(right));
+        assert_eq!(payloads(&merged[0].songs), payloads(&refreshed.songs));
+        let again = merge_favorite_playlists(&merged, &merged);
+        assert_eq!(payloads(&again), payloads(&merged));
+    }
+}
+
 #[test]
 fn favorite_songs_in_one_order_keep_their_version() {
     let local = favorite_with_songs(100, &["1", "2"]);
