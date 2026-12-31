@@ -115,7 +115,7 @@ pub fn rebase_lyric_offsets(
     }
     let now = chrono::Utc::now().timestamp_millis();
     for playlist_id in &playlists {
-        refresh_playlist_row(transaction, *playlist_id, now)?;
+        refresh_playlist_row(transaction, *playlist_id, Some(now))?;
     }
     Ok(!playlists.is_empty())
 }
