@@ -231,6 +231,15 @@ pub(in crate::sync) fn pending_renames(
         .collect()
 }
 
+/// 系统歌单在云端的名字。各端按自己的语言或旧数据起名，上传时沿用云端的，
+/// 否则两台设备会轮流把它改成自己的
+pub(in crate::sync) fn system_names(local: &SyncData, remote: &SyncData) -> PendingRenames {
+    shared_playlists(&local.playlists, &remote.playlists)
+        .filter(|(local, remote)| is_system(local) && !remote.name.trim().is_empty())
+        .map(|(local, remote)| (local.id.clone(), remote.name.clone()))
+        .collect()
+}
+
 fn merge_members(
     local: &SyncPlaylist,
     remote: &SyncPlaylist,

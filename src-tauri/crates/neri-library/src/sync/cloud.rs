@@ -300,7 +300,7 @@ fn drop_stale_approval(backend: &str, target: &str, snapshot: Option<&Snapshot>)
 
 /// 一轮同步的合并结果，以及需要发布时已经编码好的归档
 struct Plan {
-    /// 要写回本机的样子；`pending_renames` 里的歌单留着本机的名字，上传的那份用的是远端的
+    /// 要写回本机的样子；系统歌单和 `pending_renames` 里的歌单留着本机的名字，上传的那份用的是远端的
     merged: SyncData,
     pending_renames: PendingRenames,
     upload: Option<PreparedArchive>,
@@ -321,9 +321,13 @@ async fn plan(
     let pending_renames = snapshot
         .map(|snapshot| merge::pending_renames(local, &snapshot.data, last_sync_time, base))
         .unwrap_or_default();
+    let mut cloud_names = snapshot
+        .map(|snapshot| merge::system_names(local, &snapshot.data))
+        .unwrap_or_default();
+    cloud_names.extend(pending_renames.clone());
     // 只在本机有效的封面不上传（对齐 Android），是否有变化也按上传副本判断，免得每轮都重传
     let mut shareable = merged.with_shareable_covers();
-    rename_playlists(&mut shareable, &pending_renames);
+    rename_playlists(&mut shareable, &cloud_names);
     let remote = snapshot.and_then(|snapshot| snapshot.archive.as_ref());
     let published = snapshot.filter(|_| remote.is_some());
     if let Some(snapshot) = published {
@@ -358,7 +362,7 @@ async fn plan(
     let own_names = merged
         .playlists
         .iter()
-        .filter(|playlist| pending_renames.contains_key(&playlist.id))
+        .filter(|playlist| cloud_names.contains_key(&playlist.id))
         .map(|playlist| (playlist.id.clone(), playlist.name.clone()))
         .collect();
     rename_playlists(&mut checked, &own_names);
@@ -1261,6 +1265,51 @@ mod tests {
             let uploaded = snapshot_of(planned.upload.unwrap()).await;
             assert_eq!(uploaded.data.playlists[0].name, there);
             assert_eq!(uploaded.data.playlists[0].songs.len(), 1);
+        }
+    }
+
+    /// 回归：系统歌单在两台设备上叫不同的名字，每台都要把它改回自己的，没有改动也一直轮流上传
+    #[tokio::test]
+    async fn a_system_playlist_keeps_its_cloud_name_and_its_own_name_here() {
+        let song = SyncSong {
+            id: "1".into(),
+            name: "song".into(),
+            added_at: 6,
+            sync_metadata_version: 1,
+            ..Default::default()
+        };
+        let library = |name: &str, songs| SyncData {
+            playlists: vec![SyncPlaylist {
+                id: "-1001".into(),
+                song_order_version: 1,
+                ..named_playlist(name, songs)
+            }],
+            ..Default::default()
+        };
+        let base = SyncBase::default();
+        for (here, there) in [
+            ("我喜欢的音乐", "Liked Songs"),
+            ("Liked Songs", "我喜欢的音乐"),
+        ] {
+            let published = archive::prepare(&library(there, vec![song.clone()]), None, None);
+            let remote = snapshot_of(published.unwrap()).await;
+            let same = plan(&library(here, vec![song.clone()]), Some(&remote), 9, &base)
+                .await
+                .unwrap();
+            assert!(same.upload.is_none(), "a different name is not a change");
+            assert_eq!(same.merged.playlists[0].name, here);
+            assert!(same.pending_renames.is_empty());
+
+            let mut second = song.clone();
+            second.id = "2".into();
+            second.added_at = 10;
+            let mut local = library(here, vec![second, song.clone()]);
+            local.playlists[0].modified_at = 10;
+            let planned = plan(&local, Some(&remote), 9, &base).await.unwrap();
+            assert_eq!(planned.merged.playlists[0].name, here);
+            let uploaded = snapshot_of(planned.upload.unwrap()).await;
+            assert_eq!(uploaded.data.playlists[0].name, there);
+            assert_eq!(uploaded.data.playlists[0].songs.len(), 2);
         }
     }
 
