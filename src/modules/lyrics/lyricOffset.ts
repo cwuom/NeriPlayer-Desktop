@@ -119,16 +119,6 @@ export function clampLyricOffsetMs(value: number): number {
   return Math.min(MAX_LYRIC_OFFSET_MS, Math.max(MIN_LYRIC_OFFSET_MS, rounded))
 }
 
-// 逐曲偏移的稳定键: 优先曲目 id(如 netease:123, 同步回来的曲目也会重建成同一 id), 兜底 playlistKey
-export function lyricUserOffsetStorageKey(
-  track: { id?: string | null; playlistKey?: string | null } | null | undefined,
-): string {
-  if (!track) return ''
-  const id = (track.id ?? '').trim()
-  if (id) return id
-  return (track.playlistKey ?? '').trim()
-}
-
 // 读取同步载荷里 Android 写下的逐曲偏移(delta); 缺失或非法则 0
 // 兼容 camelCase / snake_case 两种字段名
 export function readSyncedUserOffsetMs(

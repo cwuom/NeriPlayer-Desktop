@@ -581,9 +581,7 @@ pub async fn update_playlist_track(
     let track: TrackInfo = serde_json::from_value(track)?;
     let now = chrono::Utc::now().timestamp_millis().max(1) as u64;
     let updated = playlist_member::update_members(playlist_id, &track, now, |existing| {
-        let mut updated = updated_playlist_track(existing, &track, payload.as_ref())?;
-        lyric_offsets::forget_reset(std::slice::from_mut(&mut updated))?;
-        Ok(updated)
+        updated_playlist_track(existing, &track, payload.as_ref())
     })?;
     if updated > 0 {
         let _ = app.emit("playlists-changed", ());

@@ -306,6 +306,42 @@ describe('lyricOffset store', () => {
     })
   })
 
+  describe('parts of one Bilibili video', () => {
+    const VIDEO = 'bilibili:170001'
+    /** 同步来的播放历史里，每一集的 id 都是整个视频的 */
+    const part = (cid: number, userLyricOffsetMs = 0) =>
+      track(VIDEO, { source: 'bilibili', album: `Bilibili|${cid}|BV1xx411c7mD`, syncPayload: { userLyricOffsetMs } })
+
+    it('keeps the offset of one part away from the others', () => {
+      const offsets = useLyricOffsetStore()
+      player.currentTrack = part(11)
+      offsets.setUserOffsetMs(player.currentTrack, 300)
+      expect(offsets.getUserOffsetMs(part(22, 500))).toBe(500)
+      offsets.setUserOffsetMs(player.currentTrack, 0)
+
+      expect(offsets.getUserOffsetMs(part(11, 300))).toBe(0)
+      expect(offsets.getUserOffsetMs(part(22, 500))).toBe(500)
+      // 从本地歌单放起来的 id 自己就带着 cid
+      expect(offsets.offsets).toEqual({ [`${VIDEO}:11`]: 0 })
+      expect(offsets.getUserOffsetMs(track(`${VIDEO}:11`, { album: 'Bilibili|11|BV1xx411c7mD' }))).toBe(0)
+    })
+
+    it('reads what an older version kept under the whole video until a part is adjusted', () => {
+      storage.setItem(OFFSETS_KEY, JSON.stringify({ [VIDEO]: 200 }))
+      storage.setItem(META_KEY, JSON.stringify({ [VIDEO]: { source: 'kugou' } }))
+      const offsets = useLyricOffsetStore()
+      expect(offsets.effectiveOffsetMs(part(11))).toBe(200)
+
+      offsets.replaceFromSync({ [VIDEO]: 200, [`${VIDEO}:22`]: 100 })
+      expect(offsets.getUserOffsetMs(part(11))).toBe(0)
+
+      offsets.replaceFromSync({ [VIDEO]: 200 })
+      offsets.setUserOffsetMs(part(11), -50)
+      expect(offsets.offsets).toEqual({ [`${VIDEO}:11`]: -50 })
+      expect(offsets.getUserOffsetMs(part(22))).toBe(0)
+    })
+  })
+
   describe('rebasing when a default changes', () => {
     it('keeps the absolute timing of adjusted tracks from the changed source only', async () => {
       storage.setItem(OFFSETS_KEY, JSON.stringify({ 'netease:1': 200, 'qq:2': 100 }))

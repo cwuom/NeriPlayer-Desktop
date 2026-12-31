@@ -10,7 +10,6 @@ import { useSettingsStore } from '@/stores/settings'
 import {
   clampLyricOffsetMs,
   LYRIC_OFFSET_SOURCES,
-  lyricUserOffsetStorageKey,
   normalizeLyricSource,
   readSyncedLyricSource,
   readSyncedUserOffsetMs,
@@ -21,6 +20,9 @@ import {
   withUpdatedUserOffsetPayload,
   type LyricOffsetSource,
 } from '@/modules/lyrics/lyricOffset'
+import {
+  hasOtherParts, lyricUserOffsetStorageKey, recordedLyricOffsetKey, wholeVideoOffsetKey,
+} from '@/modules/lyrics/lyricOffsetKey'
 import { editedOnly } from '@/modules/lyrics/customInfo'
 import { lyricSourceOf } from '@/modules/lyrics/lyricSource'
 import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
@@ -39,7 +41,7 @@ const LEGACY_SOURCES_STORAGE_KEY = 'neri:lyric-offset-sources'
 const log = createLogger('lyric-offset')
 
 type OffsetTrack =
-  | (Partial<Pick<TrackInfo, 'id' | 'title' | 'artist' | 'durationMs' | 'source' | 'playlistKey'>> & {
+  | (Partial<Pick<TrackInfo, 'id' | 'album' | 'title' | 'artist' | 'durationMs' | 'source' | 'playlistKey'>> & {
       syncPayload?: Record<string, unknown> | null
     })
   | null
@@ -174,6 +176,16 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     writeSongMeta(next)
   }
 
+  /** 分 P 没有自己的记录时，用旧版记在整个视频名下的 */
+  function metaOf(key: string): SongOffsetMeta | undefined {
+    return songMeta.value[key] ?? songMeta.value[wholeVideoOffsetKey(key)]
+  }
+
+  function forgetMeta(meta: Record<string, SongOffsetMeta>, key: string) {
+    delete meta[key]
+    if (!hasOtherParts(offsets.value, key)) delete meta[wholeVideoOffsetKey(key)]
+  }
+
   /** 正在显示的歌词来自哪个来源；不知道时按播放来源 */
   function lyricOffsetSourceFor(track: OffsetTrack): LyricOffsetSource | null {
     return resolveLyricOffsetSource(lyricSourceOf(track), playbackSourceOf(track))
@@ -184,7 +196,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   function offsetSourceFor(track: OffsetTrack): LyricOffsetSource | null {
     const key = lyricUserOffsetStorageKey(track)
     if (key && getUserOffsetMs(track) !== 0) {
-      const source = songMeta.value[key]?.source ?? inferredSongSource(key)
+      const source = metaOf(key)?.source ?? inferredSongSource(key)
       // 旧版按「无默认（0）」记下的歌：同步出去的 delta 在 Android 上叠的是网易云/QQ 默认，这里跟着算
       if (source !== 'none') return source
     }
@@ -195,7 +207,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   /// 和 Android 一样按网易云默认算，但歌词并不一定来自网易云
   function offsetSourceIsGuessed(track: OffsetTrack): boolean {
     const key = lyricUserOffsetStorageKey(track)
-    const recorded = key && getUserOffsetMs(track) !== 0 ? songMeta.value[key]?.source : undefined
+    const recorded = key && getUserOffsetMs(track) !== 0 ? metaOf(key)?.source : undefined
     if (recorded && recorded !== 'none') return false
     const shown = normalizeLyricSource(lyricSourceOf(track))
     if (shown && shown !== 'none') return false
@@ -210,19 +222,18 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   // 逐曲用户偏移(delta): 本地覆盖优先, 其次同步载荷里的 Android 值, 否则 0
   function getUserOffsetMs(track: OffsetTrack): number {
     const key = lyricUserOffsetStorageKey(track)
-    if (key && Object.prototype.hasOwnProperty.call(offsets.value, key)) {
-      return offsets.value[key]
-    }
+    const recorded = recordedLyricOffsetKey(offsets.value, key)
+    if (recorded) return offsets.value[recorded]
     const synced = clampLyricOffsetMs(readSyncedUserOffsetMs(track))
     // rebase 归零后载荷里还是旧 delta；载荷被同步换成别的值时再采信
-    return key && synced === songMeta.value[key]?.zeroedPayload ? 0 : synced
+    return key && synced === metaOf(key)?.zeroedPayload ? 0 : synced
   }
 
   function shouldResetOffsetForMatch(track: OffsetTrack, nextSource: SongSource): boolean {
     if (getUserOffsetMs(track) === 0) return false
     const previousSource = normalizeLyricSource(lyricSourceOf(track) ?? readSyncedLyricSource(track?.syncPayload))
       ?? lyricOffsetSourceFor(track)
-    const calibratedSource = songMeta.value[lyricUserOffsetStorageKey(track)]?.source
+    const calibratedSource = metaOf(lyricUserOffsetStorageKey(track))?.source
     if (previousSource !== nextSource) return true
     // 只有明确记录的校准来源才能判定现有调整属于其他平台
     return calibratedSource !== undefined && calibratedSource !== 'none' && calibratedSource !== nextSource
@@ -231,7 +242,9 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   function writeLocalOffset(key: string, delta: number, hadOffset: boolean) {
     const next = { ...offsets.value }
     // 没有偏移的歌归零不用记；偏移是同步来的要记，播放历史里的副本还带着它
-    if (delta === 0 && !hadOffset && !(key in next)) return
+    if (delta === 0 && !hadOffset && !recordedLyricOffsetKey(next, key)) return
+    // 整个视频名下的那一条由这一集接手，与后端 lyric_offsets::set 一致
+    if (!hasOtherParts(next, key)) delete next[wholeVideoOffsetKey(key)]
     next[key] = delta
     offsets.value = next
     persistOffsets('set_lyric_offset', { trackKey: key, offsetMs: Math.round(delta) }, next)
@@ -242,7 +255,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     const key = lyricUserOffsetStorageKey(track)
     if (!key) return
     writeLocalOffset(key, 0, getUserOffsetMs(track) !== 0)
-    updateMeta(meta => { delete meta[key] })
+    updateMeta(meta => { forgetMeta(meta, key) })
   }
 
   function setUserOffsetMs(
@@ -257,8 +270,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     // 写回 syncPayload.userLyricOffsetMs, 对齐 Android SongItem 字段, 供同步上传
     const player = usePlayerStore()
     const current = player.currentTrack
-    const sameTrack = current
-      && (lyricUserOffsetStorageKey(current) === key || (!!track?.id && current.id === track.id))
+    const sameTrack = current && lyricUserOffsetStorageKey(current) === key
     // 没在播放的歌，歌单里的那一份不会改，记成 0 的话同步又会换成它
     writeLocalOffset(key, delta, !!sameTrack && getUserOffsetMs(track) !== 0)
     if (sameTrack && current) {
@@ -267,9 +279,9 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     }
     updateMeta((meta) => {
       if (delta !== 0) {
-        meta[key] = { source: source ?? 'none', payload: sameTrack ? delta : meta[key]?.payload }
+        meta[key] = { source: source ?? 'none', payload: sameTrack ? delta : metaOf(key)?.payload }
       } else if (sameTrack) {
-        delete meta[key]
+        forgetMeta(meta, key)
       } else {
         // 只有当前曲目的载荷会被改写，别的歌载荷里还留着旧 delta
         meta[key] = { source: source ?? 'none', zeroedPayload: clampLyricOffsetMs(readSyncedUserOffsetMs(track)) }
@@ -293,8 +305,8 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     const next = sanitizeOffsets(map)
     offsets.value = next
     // 恢复了默认的歌和在本机归零一样，不再固定按调整时的来源算
-    const reset = Object.keys(songMeta.value).filter(key => next[key] === 0)
-    if (reset.length) updateMeta((meta) => { for (const key of reset) delete meta[key] })
+    const reset = Object.keys(next).filter(key => next[key] === 0 && metaOf(key))
+    if (reset.length) updateMeta((meta) => { for (const key of reset) forgetMeta(meta, key) })
   }
 
   // 系统默认变化时, 对"来源匹配且已手动调过"的歌曲 rebase, 保持绝对时序不变
@@ -304,7 +316,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     const zeroed: Array<[string, number]> = []
     let changed = false
     for (const key of Object.keys(next)) {
-      const recorded = songMeta.value[key]?.source ?? inferredSongSource(key)
+      const recorded = metaOf(key)?.source ?? inferredSongSource(key)
       const songSource = recorded === 'none' ? inferredSongSource(key) : recorded
       const delta = next[key]
       if (!shouldRebaseLyricOffset(songSource === 'none' ? null : songSource, source, delta)) continue
@@ -312,7 +324,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
       if (rebased === 0) {
         delete next[key]
         // 不知道本机写过什么时，载荷里的值就是同步/上次调整留下的那个 delta
-        zeroed.push([key, songMeta.value[key]?.payload ?? delta])
+        zeroed.push([key, metaOf(key)?.payload ?? delta])
       } else {
         next[key] = rebased
       }
@@ -325,7 +337,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     if (zeroed.length) {
       updateMeta((meta) => {
         for (const [key, payload] of zeroed) {
-          meta[key] = { ...(meta[key] ?? { source: inferredSongSource(key) }), zeroedPayload: payload }
+          meta[key] = { ...(metaOf(key) ?? { source: inferredSongSource(key) }), zeroedPayload: payload }
         }
       })
     }

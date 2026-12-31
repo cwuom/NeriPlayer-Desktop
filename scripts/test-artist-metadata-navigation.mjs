@@ -476,6 +476,7 @@ async function lyricActions(fields, {
     pinia, vue,
     '@/stores/settings': { useSettingsStore: () => settings },
     '@/modules/lyrics/lyricOffset': offset,
+    ...loadSourceModules(['@/modules/lyrics/lyricOffsetKey']),
     '@/modules/lyrics/lyricSource': lyricSource,
     '@/modules/lyrics/customInfo': customInfo,
     '@/modules/lyrics/syncTrackPayload': sync,

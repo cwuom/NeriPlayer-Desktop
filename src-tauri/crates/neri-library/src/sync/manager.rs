@@ -213,24 +213,26 @@ fn apply_cloud_sync_locally(
     Ok(lyric_offsets)
 }
 
-/// 合并后各歌单副本里出现过的非 0 逐曲歌词偏移，按桌面曲目 id 汇总；别的设备恢复了默认的歌只有一个 0
+/// 合并后各歌单副本里出现过的非 0 逐曲歌词偏移，按本机记录的键汇总；别的设备恢复了默认的歌只有一个 0
 ///
 /// 只看本地歌单：Android 改偏移时会写回所有包含该曲的本地歌单，收藏的在线歌单只是快照
 fn synced_lyric_offsets(local: &SyncData, merged: &SyncData) -> HashMap<String, Vec<i64>> {
     let mut offsets: HashMap<String, Vec<i64>> = HashMap::new();
     for (_, song) in live_playlist_songs(merged).filter(|(_, song)| song.user_lyric_offset_ms != 0)
     {
-        let values = offsets.entry(sync_song_to_track(song).id).or_default();
+        let values = offsets.entry(offset_key(song)).or_default();
         if !values.contains(&song.user_lyric_offset_ms) {
             values.push(song.user_lyric_offset_ms);
         }
     }
     for song in songs_reset_to_default(local, merged) {
-        offsets
-            .entry(sync_song_to_track(song).id)
-            .or_insert_with(|| vec![0]);
+        offsets.entry(offset_key(song)).or_insert_with(|| vec![0]);
     }
     offsets
+}
+
+fn offset_key(song: &SyncSong) -> String {
+    crate::library::lyric_offsets::track_key(&sync_song_to_track(song))
 }
 
 /// 同一个歌单里的这首歌原来有偏移、合并后成了 0，才是别的设备恢复了默认。
@@ -1697,6 +1699,32 @@ mod tests {
             !offsets.contains_key("netease:102"),
             "deleted playlists do not count"
         );
+    }
+
+    #[test]
+    fn synced_lyric_offsets_tell_the_parts_of_one_video_apart() {
+        let part = |cid: &str, offset| SyncSong {
+            channel_id: Some("bilibili".into()),
+            audio_id: Some("170001".into()),
+            sub_audio_id: Some(cid.into()),
+            user_lyric_offset_ms: offset,
+            ..Default::default()
+        };
+        let data = SyncData {
+            playlists: vec![SyncPlaylist {
+                id: "1".into(),
+                name: "Videos".into(),
+                songs: vec![part("11", 300), part("22", -200)],
+                created_at: 1,
+                modified_at: 1,
+                is_deleted: false,
+                song_order_version: 0,
+            }],
+            ..Default::default()
+        };
+        let expected = [("bilibili:170001:11", 300), ("bilibili:170001:22", -200)]
+            .map(|(key, offset)| (key.to_string(), vec![offset]));
+        assert_eq!(synced_lyric_offsets(&data, &data), HashMap::from(expected));
     }
 
     #[test]

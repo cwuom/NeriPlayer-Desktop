@@ -36,7 +36,9 @@ globalThis.localStorage = {
   removeItem: key => storage.delete(key),
 }
 
+const biliVideoSkip = await loadModule('../src/modules/playback/biliVideoSkip.ts', {})
 const offsetModule = await loadModule('../src/modules/lyrics/lyricOffset.ts', {})
+const offsetKeys = await loadModule('../src/modules/lyrics/lyricOffsetKey.ts', { '@/modules/playback/biliVideoSkip': biliVideoSkip })
 const sourceModule = await loadModule('../src/modules/lyrics/lyricSource.ts', { vue })
 const customInfo = await loadModule('../src/modules/lyrics/customInfo.ts', { '@/modules/mods/app/labels': { originalOf: song => song } })
 
@@ -57,6 +59,7 @@ async function runtime({ hydrated = true, savedOffsets = null, savedMeta = null 
     pinia, vue,
     '@/stores/settings': { useSettingsStore: () => settings },
     '@/modules/lyrics/lyricOffset': offsetModule,
+    '@/modules/lyrics/lyricOffsetKey': offsetKeys,
     '@/modules/lyrics/lyricSource': sourceModule,
     '@/modules/lyrics/customInfo': customInfo,
     '@/modules/lyrics/syncTrackPayload': { persistTrackSyncPayload: async () => {} },
