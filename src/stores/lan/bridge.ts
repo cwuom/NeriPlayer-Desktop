@@ -22,7 +22,7 @@ interface BridgeContext {
   /** 没有权限、没发出去时返回 false */
   editQueue: (edit: LanQueueEdit) => boolean
   /** 逐条按先后发出；没有权限或没发出去时返回 false */
-  editQueueInOrder: (edits: LanQueueEdit[]) => Promise<boolean>
+  editQueueInOrder: (edits: LanQueueEdit[], sameRoom: () => boolean) => Promise<boolean>
   suspend: () => void
 }
 
@@ -167,7 +167,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     if (ctx.state.value.hosting) {
       for (const { stableKey } of edits.flatMap(edit => edit.tracks ?? [])) ctx.hostTracks.set(stableKey, sources.get(stableKey)!)
     }
-    if (edits.length && !await ctx.editQueueInOrder(edits)) return null
+    if (edits.length && !await ctx.editQueueInOrder(edits, () => current === session)) return null
     return {
       added: [...sources.keys()].filter(key => key !== playing && taken.has(key)).length,
       refused: wanted.length - shareable.filter(track => taken.has(track.stableKey)).length,
