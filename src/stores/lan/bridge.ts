@@ -12,7 +12,7 @@ import type { TrackInfo } from '@/types/track'
 import type { ListenTogetherTrack } from '@/stores/listenTogether/protocol'
 import { fromLanTrack, isPrivateChannel, fromWireModes, REPEAT_TO_WIRE, toLanQueue, toLanTrack } from './tracks'
 import { planInsertion, type InsertPlacement } from './queueBatch'
-import type { LanPresentation, LanQueueEdit, LanUiState } from './types'
+import type { LanPresentation, LanQueueEdit, LanQueueState, LanUiState } from './types'
 
 interface BridgeContext {
   state: Ref<LanUiState>
@@ -143,6 +143,13 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     if (lanTrack) ctx.editQueue({ type: 'INSERT', placement, tracks: [lanTrack] })
   }
 
+  /** 播放状态和队列快照分开送到。还没收到快照时先当作队列里只有房间正在放的那首，加歌时才不会挪动它 */
+  function queueToExtend(): LanQueueState {
+    const playing = playingTrack()
+    const entries = playing ? [{ id: playing.stableKey, track: playing }] : []
+    return roomQueue() ?? { acceptsBatch: ctx.state.value.hosting, entries, currentId: playing?.stableKey }
+  }
+
   /** `additions` 的先后就是想要的播放顺序；没有权限、没发出去或者离开了房间时返回 null */
   async function insertAll(additions: Addition[], placement: InsertPlacement, current: number): Promise<QueueBatchResult | null> {
     const mapped = await Promise.all(additions.map(async addition => ({ ...addition, lanTrack: await toLanTrack(addition.track) })))
@@ -155,7 +162,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       return [lanTrack]
     })
     const playing = currentLanTrack()?.stableKey
-    const { edits, taken } = planInsertion(roomQueue() ?? { acceptsBatch: ctx.state.value.hosting }, shareable, placement)
+    const { edits, taken } = planInsertion(queueToExtend(), shareable, placement)
     // 房间收下后马上可能要放，得先记住文件在哪
     if (ctx.state.value.hosting) {
       for (const { stableKey } of edits.flatMap(edit => edit.tracks ?? [])) ctx.hostTracks.set(stableKey, sources.get(stableKey)!)
