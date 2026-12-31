@@ -488,7 +488,7 @@ function progressWidth(task: ActiveDownloadTask) {
           @contextmenu.prevent.stop="handleActiveTaskContextMenu($event, task)"
         >
           <div class="task-icon cover-box">
-            <BilibiliCoverImage :src="task.coverUrl" :alt="task.title">
+            <BilibiliCoverImage :src="task.coverUrl" :thumbnail="[88, 88]" :alt="task.title">
               <span class="material-symbols-rounded">{{ statusIcon(task) }}</span>
             </BilibiliCoverImage>
           </div>
@@ -586,7 +586,7 @@ function progressWidth(task: ActiveDownloadTask) {
           </button>
 
           <div class="cover-box">
-            <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy">
+            <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" :thumbnail="[104, 104]" loading="lazy">
               <span class="material-symbols-rounded filled">music_note</span>
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>

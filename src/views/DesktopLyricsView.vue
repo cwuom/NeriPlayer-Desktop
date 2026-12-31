@@ -183,6 +183,7 @@ onUnmounted(() => {
         :first-index="frame.firstIndex"
         :clock="clock"
         :playing="frame.isPlaying && frame.clockRunning !== false"
+        :rate="frame.rate"
         :clock-key="`${frame.positionMs}|${frame.offsetMs}`"
         :style="style"
         :accent="frame.accent || null"

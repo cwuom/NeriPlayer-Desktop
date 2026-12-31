@@ -324,7 +324,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
             <span v-else class="index-num">{{ index + 1 }}</span>
           </div>
           <div class="track-cover">
-            <BilibiliCoverImage v-if="entry.track.coverUrl" :src="entry.track.coverUrl" loading="lazy">
+            <BilibiliCoverImage v-if="entry.track.coverUrl" :src="entry.track.coverUrl" :thumbnail="[88, 88]" loading="lazy">
               <span class="material-symbols-rounded filled">music_note</span>
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>

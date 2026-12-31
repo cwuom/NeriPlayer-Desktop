@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import { originalOf, originalsOf } from '@/modules/mods/app/labels'
 import { useHistoryStore } from '@/stores/history'
 import { useSettingsStore } from '@/stores/settings'
@@ -67,7 +68,8 @@ export function createPlayerPersistence(ctx: PlayerPersistenceContext) {
       positionMs: selectedTrackPosition(), repeat: repeatMode.value, shuffle: shuffleEnabled.value,
     }
     const persistedQueue = buildPersistedPlaybackQueue(
-      originalsOf(session.tracks),
+      // 队列是深层响应式的，序列化时逐字段经过代理，几千首歌会让界面停顿
+      originalsOf(toRaw(session.tracks).map(track => toRaw(track))),
       session.index,
       session.current && originalOf(session.current),
       compact,

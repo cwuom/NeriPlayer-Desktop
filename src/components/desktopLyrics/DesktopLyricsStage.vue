@@ -19,13 +19,21 @@ const props = withDefaults(defineProps<{
   placeholder: string
   /** 暂停时 clock 不再前进，舞台收尾后停表；不传视为一直播放（设置页预览） */
   playing?: boolean
+  /** clock 走一秒，歌词走几秒：睡到下一次变化时按它换算 */
+  rate?: number
   /** clock 的锚点（进度、偏移）变化时随之变化，暂停中跳转也能重画 */
   clockKey?: string | number
   // 布尔属性不传时 Vue 按 false 处理，必须写明默认值
-}>(), { playing: true })
+}>(), { playing: true, rate: 1 })
 
 // 换行过渡和新行测量都在这段时间内完成
 const IDLE_GRACE_MS = 600
+// 不到两帧就不值得睡
+const MIN_SLEEP_MS = 34
+// 预览的时钟会自己绕回开头，睡太久会漏掉
+const MAX_SLEEP_MS = 250
+// 略早于变化时刻醒来，赶上原本该显示它的那一帧
+const WAKE_EARLY_MS = 4
 
 const active = ref(-1)
 const container = ref<HTMLElement | null>(null)
@@ -40,6 +48,7 @@ provide(KARAOKE_REGISTRY, (handle: KaraokeHandle) => {
 })
 provide(KARAOKE_WAKE, wake)
 let frame = 0
+let sleepTimer: ReturnType<typeof setTimeout> | null = null
 let idleDeadline = 0
 let mounted = false
 
@@ -88,20 +97,35 @@ function fitHeight() {
 }
 
 function tick(now: number) {
+  frame = 0
   const time = props.clock()
   const index = activeLineIndex(props.lines, time)
-  if (index !== active.value) active.value = index
-  for (const handle of handles) handle.update(time)
-  if (!props.playing && now >= idleDeadline) {
-    frame = 0
+  let nextChange = props.lines[index + 1]?.startMs ?? Number.POSITIVE_INFINITY
+  if (index !== active.value) {
+    active.value = index
+    // 换行后的新内容要等渲染完才知道多宽，先逐帧
+    nextChange = time
+  }
+  for (const handle of handles) nextChange = Math.min(nextChange, handle.update(time))
+  if (!props.playing) {
+    if (now < idleDeadline) frame = requestAnimationFrame(tick)
     return
   }
-  frame = requestAnimationFrame(tick)
+  const rate = props.rate > 0 ? props.rate : 1
+  const sleepMs = Math.min((nextChange - time) / rate - WAKE_EARLY_MS, MAX_SLEEP_MS)
+  if (sleepMs >= MIN_SLEEP_MS) sleepTimer = setTimeout(requestTick, sleepMs)
+  else frame = requestAnimationFrame(tick)
+}
+
+function requestTick() {
+  if (sleepTimer !== null) clearTimeout(sleepTimer)
+  sleepTimer = null
+  if (mounted && !frame) frame = requestAnimationFrame(tick)
 }
 
 function wake() {
   idleDeadline = performance.now() + IDLE_GRACE_MS
-  if (mounted && !frame) frame = requestAnimationFrame(tick)
+  requestTick()
 }
 
 watch(() => props.lines, () => { active.value = activeLineIndex(props.lines, props.clock()) })
@@ -125,6 +149,8 @@ onBeforeUnmount(() => {
   mounted = false
   cancelAnimationFrame(frame)
   frame = 0
+  if (sleepTimer !== null) clearTimeout(sleepTimer)
+  sleepTimer = null
   observer?.disconnect()
 })
 </script>
