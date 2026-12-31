@@ -71,3 +71,6 @@ export function isSameSong(one: TrackInfo, other: TrackInfo): boolean {
   const parts = [resolveBiliVideoSkipCid(one), resolveBiliVideoSkipCid(other)]
   return parts[0] === parts[1] || parts.includes(null)
 }
+
+/** 用来去重、比对选中的歌，知道是哪一 P 的分开算 */
+export const songPartKey = (track: TrackInfo): string => `${track.id}|${resolveBiliVideoSkipCid(track) ?? ''}`
