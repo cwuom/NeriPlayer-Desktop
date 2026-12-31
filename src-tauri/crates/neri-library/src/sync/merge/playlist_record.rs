@@ -143,12 +143,20 @@ impl SyncBase {
         })
     }
 
-    pub(super) fn members_alternate(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> bool {
-        self.records.get(&local.id).is_some_and(|record| {
-            record.members.as_ref().is_some_and(|current| {
-                let here = member_fingerprint(&local.songs);
-                alternate(&record.earlier_members, [current, &here], local, remote)
-            })
+    /// 和 [`Self::names_alternate`] 相同，看的是歌单里的歌和先后。返回的两份在每台设备上都是同样的先后：
+    /// 加入时间相同的歌按谁先出现排，各自把本机的放前面就永远合不到一起
+    pub(super) fn alternating_members<'a>(
+        &self,
+        local: &'a SyncPlaylist,
+        remote: &'a SyncPlaylist,
+    ) -> Option<[&'a SyncPlaylist; 2]> {
+        let record = self.records.get(&local.id)?;
+        let here = member_fingerprint(&local.songs);
+        let versions = [record.members.as_deref()?, &here];
+        alternate(&record.earlier_members, versions, local, remote).then(|| {
+            let mut settled = [local, remote];
+            settled.sort_by_cached_key(|playlist| shared_member_fingerprint(&playlist.songs));
+            settled
         })
     }
 }
@@ -249,13 +257,37 @@ fn active_playlists(playlists: &[SyncPlaylist]) -> impl Iterator<Item = (&str, &
 }
 
 fn member_fingerprint(songs: &[SyncSong]) -> String {
+    fingerprint(songs, |song| {
+        let key = song.identity().stable_key();
+        format!("{}:{key}{}:", key.len(), song.added_at)
+    })
+}
+
+/// 与 Android SyncPlaylistBaseline.members 逐字节相同，手机和电脑才会选出同一个先后。
+/// 记录里存的仍是 [`member_fingerprint`]，换掉的话更新后的第一次同步会把每个歌单都当成两边改过
+fn shared_member_fingerprint(songs: &[SyncSong]) -> String {
+    fingerprint(songs, |song| {
+        let fields = [
+            Some(song.album.as_str()),
+            song.channel_id.as_deref(),
+            song.audio_id.as_deref(),
+            Some(song.media_uri.as_str()),
+        ]
+        .map(|field| {
+            let text = field.unwrap_or_default();
+            format!("{}:{text}", text.encode_utf16().count())
+        });
+        format!("{}:{}:{}", song.id, song.added_at, fields.concat())
+    })
+}
+
+fn fingerprint(songs: &[SyncSong], describe: impl Fn(&SyncSong) -> String) -> String {
     // 先后由加入时间决定，写回本机时会按它重排
     let mut songs: Vec<&SyncSong> = songs.iter().collect();
     songs.sort_by_key(|song| std::cmp::Reverse(song.added_at));
     let mut digest = Sha256::new();
     for song in songs {
-        let key = song.identity().stable_key();
-        digest.update(format!("{}:{key}{}:", key.len(), song.added_at));
+        digest.update(describe(song));
     }
     hex::encode(digest.finalize())
 }

@@ -155,13 +155,16 @@ impl Device {
     }
 
     fn song_ids(&self) -> Vec<&str> {
-        let songs = self.playlist().songs.iter();
-        songs.map(|song| song.id.as_str()).collect()
+        song_order(self.playlist())
     }
 
     fn name(&self) -> &str {
         &self.playlist().name
     }
+}
+
+fn song_order(playlist: &SyncPlaylist) -> Vec<&str> {
+    playlist.songs.iter().map(|song| song.id.as_str()).collect()
 }
 
 /// 旧版的规则：两边都改过、或看时间都没改过，都用本机的名字
@@ -664,6 +667,52 @@ fn a_name_used_twice_before_reaches_both_targets_after_a_later_drag() {
         }
         assert_eq!([first.name(), second.name()], ["another", "another"]);
     }
+}
+
+/// 手机端按同样的文本算指纹，长度数的是 UTF-16
+#[test]
+fn both_apps_order_alternating_songs_by_the_same_fingerprint() {
+    let song = SyncSong {
+        album: "专辑🎵".into(),
+        channel_id: Some("netease".into()),
+        media_uri: "uri".into(),
+        ..song("5", 10)
+    };
+    let text = "5:10:4:专辑🎵7:netease0:3:uri";
+    assert_eq!(
+        shared_member_fingerprint(&[song]),
+        hex::encode(Sha256::digest(text))
+    );
+}
+
+/// 导入的歌加入时间可能都一样，先后只能看谁排在前面：两台设备拿着相反的两份，合并出来也要一样
+#[test]
+fn alternating_song_orders_settle_on_the_same_one_on_every_device() {
+    let ordered = |ids: [&str; 3]| {
+        let songs = ids.map(|id| SyncSong {
+            added_at: 10,
+            ..added(id, id.parse().unwrap())
+        });
+        playlist("7", songs.to_vec())
+    };
+    let (one, other) = (ordered(["1", "2", "3"]), ordered(["3", "1", "2"]));
+    // 两种先后都已经在这个目标上轮到过一次
+    let merged = [(&one, &other), (&other, &one)].map(|(local, remote)| {
+        let records = [remote, local, remote]
+            .into_iter()
+            .fold(Default::default(), |records, playlist| {
+                record_playlists(std::slice::from_ref(playlist), records)
+            });
+        let base = SyncBase {
+            records,
+            ..Default::default()
+        };
+        let merged = merge_one(local, remote, 100, &base);
+        let again = merge_one(&merged, &merged, 100, &base);
+        assert_eq!(song_order(&again), song_order(&merged));
+        merged
+    });
+    assert_eq!(song_order(&merged[0]), song_order(&merged[1]));
 }
 
 /// 三个版本，而且两台设备的同步交错在一起

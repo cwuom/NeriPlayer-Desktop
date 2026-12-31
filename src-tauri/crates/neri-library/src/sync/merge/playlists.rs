@@ -207,8 +207,8 @@ fn merge_members(
     if let Some(changed) = one_sided {
         let merged = if !changed.local {
             merge_member_edit(remote, local)
-        } else if base.members_alternate(local, remote) {
-            merge_songs_with_deterministic_payload(&local.songs, &remote.songs)
+        } else if let Some([first, second]) = base.alternating_members(local, remote) {
+            merge_songs_with_deterministic_payload(&first.songs, &second.songs)
         } else {
             merge_member_edit(local, remote)
         };
