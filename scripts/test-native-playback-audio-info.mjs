@@ -68,11 +68,12 @@ const display = await load(await readFile(new URL('modules/playback/audioQuality
 const metadataText = await readFile(new URL('modules/playback/playbackAudioInfo.ts', root), 'utf8')
 // 播放音频信息模块还导出输出格式订阅；这些用例不涉及，给个不触发的桩
 const noEvents = { listen: async () => () => {} }
+const playbackDislikesText = await readFile(new URL('stores/heartbeat/playbackDislikes.ts', root), 'utf8')
 const trackModelText = await readFile(new URL('modules/playback/trackModel.ts', root), 'utf8')
 const localInfoText = await readFile(new URL('modules/playback/localAudioInfo.ts', root), 'utf8')
 const failure = await load(await readFile(new URL('modules/playback/playbackFailure.ts', root), 'utf8'), loadServerModules())
 const longForm = await load(await readFile(new URL('modules/playback/longFormProgress.ts', root), 'utf8'))
-const heartbeat = await load(await readFile(new URL('modules/playback/heartbeat.ts', root), 'utf8'))
+const heartbeat = await load(await readFile(new URL('modules/playback/heartbeat.ts', root), 'utf8'), { './playbackQueue': queue })
 const biliVideoSkip = await load(await readFile(new URL('modules/playback/biliVideoSkip.ts', root), 'utf8'))
 const ltProtocol = await load(await readFile(new URL('stores/listenTogether/protocol.ts', root), 'utf8'))
 const streamQuality = await load(await readFile(new URL('stores/listenTogether/streamQuality.ts', root), 'utf8'), { './protocol': ltProtocol })
@@ -149,6 +150,7 @@ async function runtime(options = {}) {
     vue, pinia, '@tauri-apps/api/core': core,
     '@tauri-apps/api/event': { listen: async (name, callback) => { events.set(name, callback); return () => events.delete(name) } },
     './lanTakeover': { lanTakeover: () => null, setLanTakeover() {} },
+    '@/stores/player/lanTakeover': { lanTakeover: () => null },
     './player/lanTakeover': { lanTakeover: () => null, setLanTakeover() {} },
     './history': { useHistoryStore: () => options.history ?? { record: () => {}, rememberedPosition: () => 0, updateResumePosition() {} } },
     './toast': { useToastStore: () => ({ error: message => options.toasts?.push(message) }) },
@@ -206,8 +208,12 @@ async function runtime(options = {}) {
     '@/modules/library/neteaseHome': { parseNeteaseSong: () => null },
     '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: false } }) },
     '@/modules/library/artistNavigation': { neteaseArtistsOfSong: () => [], neteaseNameOnlyArtistsOfSong: () => [] },
-    '@/modules/netease/dislikeRules': { songDislikeKeys: () => ({}), filterDisliked: () => ({ accepted: [], rejected: [], released: new Map() }) },
-    '@/stores/heartbeat/dislikes': { useDislikesStore: () => ({ entries: [], recordOutcome: async () => [] }) },
+    '@/modules/netease/dislikeRules': {
+      DislikeRules: class { isEmpty = true; nextDeadline = () => null; blockedKeys = () => new Set() },
+      entryKey: String, songDislikeKeys: () => ({}), filterDisliked: () => ({ accepted: [], rejected: [], released: new Map() }),
+    },
+    '@/stores/heartbeat/dislikes': { useDislikesStore: () => ({ entries: [] }) },
+    '@/stores/heartbeat/dislikeOutcome': { recordDislikeOutcome: async () => {} },
     '@/modules/audioEffects/eqPresets': eqPresets,
   }
   // 切片按别名引用其它 store，指向同一组替身
@@ -216,6 +222,7 @@ async function runtime(options = {}) {
   }
   Object.assign(dependencies, loadSourceModules(['@/stores/mods/app/gates', './mods/app/gates'], dependencies, '@/stores/player'))
   dependencies['@/modules/playback/audioQualityLabels'] = await load(qualityLabelsText, { './playbackSource': playback })
+  dependencies['@/stores/heartbeat/playbackDislikes'] = dependencies['./heartbeat/playbackDislikes'] = await load(playbackDislikesText, dependencies)
   // trace 被其它切片引用，先加载；切片之间用 ./name，player.ts 用 ./player/name
   for (const name of ['trace', ...Object.keys(playerModuleSources).filter(name => name !== 'trace')]) {
     dependencies[`./player/${name}`] = dependencies[`./${name}`] = await load(playerModuleSources[name], dependencies)

@@ -92,6 +92,8 @@ export interface AppSettings {
   keepPlaybackMode: boolean
   /** 播放超过 3 秒时「上一首」先回到本曲开头；关掉后总是直接切到上一首 */
   prevRestartsTrack: boolean
+  /** 播放时跳过「不喜欢」名单里的歌；心动模式总是按名单来，不看这里 */
+  dislikeListInPlaybackEnabled: boolean
   doubleClickPlay: boolean
   localLibrarySortBy: LocalLibrarySortBy
   localLibrarySortDescending: boolean
@@ -296,6 +298,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   biliSponsorBlockEnabled: false,
   keepPlaybackMode: true,
   prevRestartsTrack: true,
+  dislikeListInPlaybackEnabled: true,
   doubleClickPlay: false,
   localLibrarySortBy: 'default',
   localLibrarySortDescending: false,
@@ -795,6 +798,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const biliSponsorBlockEnabled = ref(initial.biliSponsorBlockEnabled)
   const keepPlaybackMode = ref(initial.keepPlaybackMode)
   const prevRestartsTrack = ref(initial.prevRestartsTrack)
+  const dislikeListInPlaybackEnabled = ref(initial.dislikeListInPlaybackEnabled)
   const doubleClickPlay = ref(initial.doubleClickPlay)
   const localLibrarySortBy = ref<LocalLibrarySortBy>(initial.localLibrarySortBy)
   const localLibrarySortDescending = ref(initial.localLibrarySortDescending)
@@ -892,7 +896,7 @@ export const useSettingsStore = defineStore('settings', () => {
     showAudioSpec, lyricFontScale, lyricTranslationScale, crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn,
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     fadeInDuration, fadeOutDuration, crossfadeNext, crossfadeInDuration,
-    crossfadeOutDuration, keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack,
+    crossfadeOutDuration, keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, dislikeListInPlaybackEnabled,
     doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation,
     showRomanization, lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs, cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset,
@@ -1033,7 +1037,7 @@ export const useSettingsStore = defineStore('settings', () => {
     showAudioBitrate, showAudioFormat, showAudioChannels, showAudioSampleRate, showAudioBitDepth,
     crossfade, normalizeVolume, multichannelDrc, volumeBalance, fadeIn, fadeInDuration, fadeOutDuration,
     crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-    keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+    keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, dislikeListInPlaybackEnabled, doubleClickPlay,
     localLibrarySortBy, localLibrarySortDescending, showTranslation, showRomanization,
     lyricBlur, lyricBlurAmount, lyricEmphasisThresholdMs,
     cloudMusicOffset, qqMusicOffset, kugouOffset, lrclibOffset, amllTtmlOffset,

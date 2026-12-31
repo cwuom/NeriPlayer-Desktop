@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { createHeartbeat, readPersistedHeartbeatState, type HeartbeatContext } from '@/stores/player/heartbeat'
 import type { DislikeEntry } from '@/modules/netease/dislikedArtists'
@@ -62,10 +62,14 @@ function setup(queueIds = ['netease:1', 'netease:2', 'netease:3'], index = 0) {
     shuffleEnabled: ref(false),
     savePlayerState: vi.fn(),
     maybePrefetchNext: vi.fn(),
+    dislikeRevision: computed(() => ({ rules: useDislikesStore().rules, expirations: 0 })),
+    queueSkips: () => (skipped: number) => skippedIds.has(queue.value[skipped].id),
   }
   return { ...ctx, ...createHeartbeat(ctx) }
 }
 
+/** 切歌时会跳过的歌 */
+let skippedIds: Set<string>
 let requests: Array<Record<string, unknown> | undefined>
 
 beforeEach(() => {
@@ -75,6 +79,7 @@ beforeEach(() => {
   mocks.auth = reactive({ netease: { loggedIn: true } })
   mocks.room = reactive({ roomId: null })
   requests = []
+  skippedIds = new Set()
   mocks.invoke = async (_command, args) => {
     requests.push(args)
     return { status: 'ok', songs: [song(10), song(11)] }
@@ -390,6 +395,21 @@ describe('createHeartbeat', () => {
     first.resolve({ status: 'ok', songs: [song(10)] })
     await flushPromises()
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:30', 'netease:2', 'netease:3'])
+  })
+
+  it('refills when recommendations still ahead will be skipped after all', async () => {
+    const state = setup()
+    mocks.invoke = async () => ({ status: 'ok', songs: [song(10), song(11), song(12), song(13), song(14)] })
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    mocks.invoke = async () => ({ status: 'ok', songs: [song(20)] })
+    state.isPlaying.value = true
+    await flushPromises()
+    expect(ids(state.queue.value)).not.toContain('netease:20')
+    skippedIds = new Set(['netease:13', 'netease:14'])
+    useDislikesStore().entries = [songEntry('netease:13'), songEntry('netease:14')]
+    await flushPromises()
+    expect(ids(state.queue.value)).toContain('netease:20')
   })
 
   it('stops owning a recommendation the user removed from the queue', async () => {

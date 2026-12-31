@@ -365,7 +365,7 @@ pub struct DislikeOutcome {
     pub released: Vec<merge::DislikeEntry>,
 }
 
-/// 一批心动推荐进了队列后，给按次数屏蔽的条目记一次跳过
+/// 名单拦下一批歌、换成别的歌以后，给按次数屏蔽的条目记一次跳过
 #[tauri::command]
 pub async fn record_dislike_outcome(
     app: AppHandle,

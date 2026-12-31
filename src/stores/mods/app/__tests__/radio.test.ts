@@ -5,6 +5,7 @@ import { modOf } from '@/modules/mods/__tests__/fixtures'
 import { modTrackId } from '@/modules/mods/songRef'
 import type { InstalledMod } from '@/modules/mods/types'
 import { normalizeTrack } from '@/modules/playback/trackModel'
+import { fakePlaybackDislikes } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
 
 const invoke = vi.hoisted(() => vi.fn())
@@ -12,16 +13,17 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => true }))
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, args: unknown[] = []) => [key, ...args].join(' ') } } }))
 const failures: string[] = []
 vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ error: (text: string) => failures.push(text) }) }))
-const start = () => ({ queue: [] as TrackInfo[], queueEpoch: 0, currentTrack: null as TrackInfo | null, queueDisplayCurrentIndex: 0, queueDisplayIndices: [] as number[], heartbeatEnabled: false })
+const start = () => ({ queue: [] as TrackInfo[], queueEpoch: 0, currentTrack: null as TrackInfo | null, queueIndex: 0, heartbeatEnabled: false })
+const dislikes = fakePlaybackDislikes((): TrackInfo[] => player.queue, (): number => player.queueIndex)
 const player = reactive({
   ...start(),
+  ...dislikes.player,
   playAll: (songs: TrackInfo[]) => {
-    Object.assign(player, { queue: songs, queueEpoch: player.queueEpoch + 1, currentTrack: songs[0], queueDisplayCurrentIndex: 0, queueDisplayIndices: songs.map((_, index) => index) })
+    Object.assign(player, { queue: songs, queueEpoch: player.queueEpoch + 1, currentTrack: songs[0], queueIndex: 0 })
     return true
   },
   addToQueueEnd: (song: TrackInfo) => {
     player.queue = [...player.queue, song]
-    player.queueDisplayIndices = player.queue.map((_, index) => index)
   },
   setHeartbeatEnabled: vi.fn(() => { player.heartbeatEnabled = false }),
 })

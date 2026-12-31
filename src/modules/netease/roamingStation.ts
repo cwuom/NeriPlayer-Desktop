@@ -18,6 +18,15 @@ export const ROAMING_LATE_HANDOFF_MS = 60_000
 /** 电台放的是什么。网易云漫游是一个场景，模组的电台是它自己的音源 */
 export interface StationMode { id: string }
 
+/** 「不喜欢」名单对电台的作用：拦下的歌不进队列，也不算放过，放出来以后还能再取到 */
+export interface RoamingDislikes {
+  blocks: (song: TrackInfo) => boolean
+  /** 正拦着的条目 */
+  blockedKeys: () => ReadonlySet<string>
+  /** 一次取歌有了结果：`held` 被拦下，`used` 进了队列。作废的不用调用 */
+  settle: (held: readonly TrackInfo[], used: readonly TrackInfo[]) => void
+}
+
 /** 电台对播放器的全部依赖，便于在测试里替换 */
 export interface RoamingPlayerPort<Mode extends StationMode = RoamingMode> {
   /** 当前队列的歌曲 id，按队列原顺序 */
@@ -25,7 +34,7 @@ export interface RoamingPlayerPort<Mode extends StationMode = RoamingMode> {
   /** 队列的编号，队列被整个换掉时会变，手动增删歌曲不变 */
   queueEpoch: () => number
   currentId: () => string | null
-  /** 按实际播放顺序，当前歌后面还剩几首；当前歌不在队列里时为 null */
+  /** 按实际播放顺序，当前歌后面还会放几首，切歌时会跳过的不算；当前歌不在队列里时为 null */
   remaining: () => number | null
   /** 这个场景用的账号的标识，退出或换号后会变；未登录为 null */
   accountKey: (mode: Mode) => string | null
@@ -33,6 +42,7 @@ export interface RoamingPlayerPort<Mode extends StationMode = RoamingMode> {
   play: (songs: TrackInfo[]) => boolean
   /** 加歌可能是异步的，真正加进去之前要再问一次 stillWanted */
   append: (songs: TrackInfo[], stillWanted: () => boolean) => void
+  dislikes: RoamingDislikes
   /** 心动模式会往当前歌后面插自己的歌，和电台抢同一个队列；电台的歌真的进了队列才关 */
   turnOffHeartbeat: () => void
 }
@@ -49,7 +59,8 @@ export interface RoamingSession {
   songIds: string[]
 }
 
-export type RoamingFailure = 'start_failed' | 'empty' | 'not_played'
+/** all_disliked：取到的歌都被「不喜欢」名单拦下了 */
+export type RoamingFailure = 'start_failed' | 'empty' | 'all_disliked' | 'not_played'
 
 export interface RoamingCallbacks<Mode extends StationMode = RoamingMode> {
   fetchBatch: (mode: Mode) => Promise<TrackInfo[]>
@@ -67,6 +78,19 @@ interface Session<Mode extends StationMode> {
   queueEpoch: number
   /** 已经要求加进队列、还没在队列里看到的歌：局域网房间要等主控确认，也可能被拒绝或者很晚才答应 */
   unconfirmed: Set<string>
+  /** 补歌失败后同一首歌上不再重试，等切到下一首或名单里有放出来的再试，免得弱网下连续打接口 */
+  refillBlockedAt: string | null
+  /** 上次补歌取到、却全被名单拦下的歌。其中有放出来的，同一首歌上也值得再试一次，不然只剩一首时再也补不上 */
+  held: readonly TrackInfo[]
+  /** 上次补歌没有取成（例如断网）时名单拦着哪些。不知道本来会取到什么，所以放出来任何一条都值得马上再试 */
+  blockedAtFailure: ReadonlySet<string> | null
+}
+
+/** 取到的一批没放过的歌 */
+interface NewSongs {
+  songs: TrackInfo[]
+  /** 被名单拦下的 */
+  held: TrackInfo[]
 }
 
 /** 发请求时的队列，歌取回来后用它判断队列有没有变过 */
@@ -97,6 +121,10 @@ function sameIds(first: readonly string[], second: readonly string[]): boolean {
   return first.length === second.length && first.every((id, index) => id === second[index])
 }
 
+function sameSet(first: ReadonlySet<string>, second: ReadonlySet<string>): boolean {
+  return first.size === second.size && [...first].every(id => second.has(id))
+}
+
 export class RoamingStation<Mode extends StationMode = RoamingMode> {
   /** 歌已经进了队列、正在补歌的场景；新场景真正开播之前一直是旧的那个 */
   private playing: Session<Mode> | null = null
@@ -104,8 +132,6 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
   private run = 0
   private starting = false
   private refilling = false
-  /** 补歌失败后同一首歌上不再重试，等切到下一首再试，免得弱网下连续打接口 */
-  private refillBlockedAt: string | null = null
   private handoffWaiter: (() => void) | null = null
   private late: LateHandoff<Mode> | null = null
 
@@ -126,6 +152,8 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
     // 新场景没开起来时，旧场景的歌多半还在放，接着给它补歌，别让它放完就停
     const current = result.kind === 'opened' ? next : previous && this.isStillPlaying(previous) ? previous : null
     this.playing = current
+    // 换场景没换成又接回来时，断网的可以马上再试；被名单拦下的再取还是那些，不能再算一次跳过
+    if (current && current.held.length === 0) current.refillBlockedAt = null
     this.callbacks.onState({ mode: current?.mode ?? null, starting: false })
     if (result.kind === 'failed') this.callbacks.onFailure(result.failure, result.error)
     this.check()
@@ -167,10 +195,18 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
       return
     }
     const currentId = this.port.currentId()
-    if (this.refillBlockedAt !== currentId) this.refillBlockedAt = null
-    if (currentId !== null && !this.refilling && this.refillBlockedAt === null && this.isRunningLow()) {
+    if (session.refillBlockedAt !== currentId || this.hasFreed(session)) session.refillBlockedAt = null
+    if (currentId !== null && !this.refilling && session.refillBlockedAt === null && this.isRunningLow()) {
       void this.refill(session, currentId)
     }
+  }
+
+  /** 上次补歌以后，名单里有没有放出来的 */
+  private hasFreed({ held, blockedAtFailure }: Session<Mode>): boolean {
+    if (held.some(song => !this.port.dislikes.blocks(song))) return true
+    if (!blockedAtFailure) return false
+    const blocked = this.port.dislikes.blockedKeys()
+    return [...blockedAtFailure].some(key => !blocked.has(key))
   }
 
   private isRunningLow(): boolean {
@@ -185,6 +221,9 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
       songIds: new Set(songIds),
       queueEpoch: this.port.queueEpoch(),
       unconfirmed: new Set(),
+      refillBlockedAt: null,
+      held: [],
+      blockedAtFailure: null,
     }
   }
 
@@ -199,7 +238,6 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
 
   private beginRun(): number {
     this.refilling = false
-    this.refillBlockedAt = null
     this.starting = false
     this.late = null
     const run = ++this.run
@@ -216,21 +254,25 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
   /** 取第一批歌并交给播放器，等队列真的换成这批歌才算开播 */
   private async open(session: Session<Mode>, run: number): Promise<OpenResult> {
     const queueAtRequest = this.queueSnapshot()
-    let songs: TrackInfo[]
+    let batch: NewSongs
     try {
       // 拿到第一批就开播，不等队列凑满：后面的歌边放边补
-      songs = await this.collectNewSongs(session, run)
+      batch = await this.collectNewSongs(session, run)
     } catch (error) {
       return { kind: 'failed', failure: 'start_failed', error }
     }
     if (run !== this.run) return { kind: 'superseded' }
-    if (songs.length === 0) return { kind: 'failed', failure: 'empty' }
     if (!this.queueKept(queueAtRequest) || this.port.accountKey(session.mode) !== session.account) {
       return { kind: 'superseded' }
     }
-    return this.port.play(songs)
-      ? this.finishHandoff(session, run, queueAtRequest.epoch)
-      : { kind: 'superseded' }
+    if (batch.songs.length === 0) {
+      this.port.dislikes.settle(batch.held, [])
+      return { kind: 'failed', failure: batch.held.length > 0 ? 'all_disliked' : 'empty' }
+    }
+    if (!this.port.play(batch.songs)) return { kind: 'superseded' }
+    const result = await this.finishHandoff(session, run, queueAtRequest.epoch)
+    if (result.kind === 'opened') this.port.dislikes.settle(batch.held, batch.songs)
+    return result
   }
 
   /** 等队列换成这批歌；超时先算没放成，记下来以便主控晚到时接上 */
@@ -300,30 +342,44 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
   private async refill(session: Session<Mode>, currentId: string): Promise<void> {
     const run = this.run
     const queueAtRequest = this.queueSnapshot()
+    const blockedAtRequest = this.port.dislikes.blockedKeys()
     this.refilling = true
-    const added = await this.collectNewSongs(session, run, new Set(queueAtRequest.ids)).catch((): TrackInfo[] => [])
+    const added = await this.collectNewSongs(session, run, new Set(queueAtRequest.ids)).catch(() => null)
     const queueKept = run === this.run && this.queueKept(queueAtRequest)
     // 这批歌是给发请求时的队列取的。取歌期间队列变了就作废，也不算放过，之后还能再取到
-    if (!queueKept) this.forget(session, added)
+    if (added && !queueKept) this.forget(session, added.songs)
     if (run !== this.run) return
     // 退出或换了账号时这批是上一个账号的推荐，交给 check 停下电台
     const accepted = this.port.accountKey(session.mode) !== session.account || this.appendRefill(session, added, queueKept)
-    if (!accepted) this.refillBlockedAt = currentId
+    if (!accepted) {
+      session.refillBlockedAt = currentId
+      session.held = added && queueKept ? added.held : []
+      session.blockedAtFailure = added ? null : blockedAtRequest
+      // 放完这首就没有了，说一声是名单拦的，不然看着像电台自己停了
+      if (session.held.length > 0 && this.port.remaining() === 0) this.callbacks.onFailure('all_disliked', undefined)
+    }
     this.refilling = false
     this.check()
   }
 
   /** 没取到歌，或者加歌没有立刻生效（局域网房间要等主控确认，也可能被拒绝）时返回 false，等下一首再补 */
-  private appendRefill(session: Session<Mode>, added: TrackInfo[], queueKept: boolean): boolean {
-    if (added.length === 0) return false
+  private appendRefill(session: Session<Mode>, added: NewSongs | null, queueKept: boolean): boolean {
+    if (!added || added.songs.length + added.held.length === 0) return false
     if (!queueKept) return true
+    const { songs, held } = added
+    if (songs.length === 0) {
+      this.port.dislikes.settle(held, [])
+      return false
+    }
     const before = this.port.queueIds()
     const run = this.run
-    this.port.append(added, () => run === this.run && this.isStillPlaying(session))
-    for (const song of added) session.unconfirmed.add(song.id)
+    this.port.append(songs, () => run === this.run && this.isStillPlaying(session))
+    for (const song of songs) session.unconfirmed.add(song.id)
     this.confirmQueued(session)
-    if (session.unconfirmed.size > 0) setTimeout(() => this.forgetRejected(session, added), ROAMING_HANDOFF_TIMEOUT_MS)
-    return !sameIds(this.port.queueIds(), before)
+    if (session.unconfirmed.size > 0) setTimeout(() => this.forgetRejected(session, songs), ROAMING_HANDOFF_TIMEOUT_MS)
+    if (sameIds(this.port.queueIds(), before)) return false
+    this.port.dislikes.settle(held, songs)
+    return true
   }
 
   /** 进了队列就算放过，哪怕之前等太久已经当作被拒绝：用户随后删掉它，也不会再加回来 */
@@ -350,17 +406,28 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
       && this.port.accountKey(session.mode) === session.account
   }
 
-  /** 取歌直到拿到没放过的；试满几轮都没有就返回空 */
-  private async collectNewSongs(session: Session<Mode>, run: number, queued: ReadonlySet<string> = new Set()): Promise<TrackInfo[]> {
+  /** 取歌直到拿到没放过、也不在名单里的；试满几轮都没有就只带回被拦下的 */
+  private async collectNewSongs(session: Session<Mode>, run: number, queued: ReadonlySet<string> = new Set()): Promise<NewSongs> {
+    const held = new Map<string, TrackInfo>()
+    let lastHeld: ReadonlySet<string> = new Set()
     for (let round = 0; round < ROAMING_MAX_FETCH_ROUNDS && run === this.run; round++) {
-      const batch = await this.callbacks.fetchBatch(session.mode)
-      const fresh = batch.filter(song => {
-        if (session.songIds.has(song.id)) return false
+      const songs: TrackInfo[] = []
+      const heldNow = new Set<string>()
+      for (const song of await this.callbacks.fetchBatch(session.mode)) {
+        if (session.songIds.has(song.id)) continue
+        if (!queued.has(song.id) && this.port.dislikes.blocks(song)) {
+          held.set(song.id, song)
+          heldNow.add(song.id)
+          continue
+        }
         session.songIds.add(song.id)
-        return !queued.has(song.id)
-      })
-      if (fresh.length > 0) return fresh
+        if (!queued.has(song.id)) songs.push(song)
+      }
+      // 没放过的又和上一次一样，都被名单拦着：有的音源每次都给同一批，再取也没有别的
+      const givesTheSame = heldNow.size > 0 && sameSet(heldNow, lastHeld)
+      if (songs.length > 0 || givesTheSame) return { songs, held: [...held.values()] }
+      lastHeld = heldNow
     }
-    return []
+    return { songs: [], held: [...held.values()] }
   }
 }

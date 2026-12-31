@@ -90,7 +90,7 @@ const {
   normalizeVolume, multichannelDrc, volumeBalance, audioOutputDevice, audioExclusiveMode,
   fadeIn, fadeInDuration, fadeOutDuration,
   crossfadeNext, crossfadeInDuration, crossfadeOutDuration,
-  keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, doubleClickPlay,
+  keepProgress, rememberLongFormProgress, trackMoodEnabled, trackInsightSource, biliSponsorBlockEnabled, keepPlaybackMode, prevRestartsTrack, dislikeListInPlaybackEnabled, doubleClickPlay,
   dynamicBackground, audioReactive,
   lowPerformanceMode, coverBlurBg, coverBlurAmount, coverBlurDarken,
   neteaseQuality, youtubeQuality, biliQuality,
@@ -758,6 +758,14 @@ for (const dialog of [
                 <div class="setting-desc">{{ t('settings.prev_restarts_track_desc') }}</div>
               </div>
               <label class="m3-switch"><input type="checkbox" v-model="prevRestartsTrack" :aria-label="t('settings.prev_restarts_track')" /><span class="track"><span class="thumb" /></span></label>
+            </div>
+            <div class="setting-card">
+              <div class="setting-icon-wrap"><span class="material-symbols-rounded">thumb_down</span></div>
+              <div class="setting-info">
+                <div class="setting-title">{{ t('settings.dislikes_in_playback') }}</div>
+                <div class="setting-desc">{{ t('settings.dislikes_in_playback_desc') }}</div>
+              </div>
+              <label class="m3-switch"><input type="checkbox" v-model="dislikeListInPlaybackEnabled" :aria-label="t('settings.dislikes_in_playback')" /><span class="track"><span class="thumb" /></span></label>
             </div>
 
             <div class="section-label">{{ t('settings.group_memory') }}</div>

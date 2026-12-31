@@ -9,7 +9,9 @@ function entry(key: string, overrides: Partial<DislikeEntry> = {}): DislikeEntry
   }
 }
 
-const candidate = (item: string, song: string, ...artists: string[]) => ({ item, keys: { song, artists: new Set(artists) } })
+const candidate = (item: string, song: string, ...artists: string[]) => ({
+  item, keys: { song, artists: new Set(artists), unnumbered: new Set<string>() },
+})
 const filter = (candidates: Array<ReturnType<typeof candidate>>, entries: DislikeEntry[]) =>
   filterDisliked(candidates, new DislikeRules(entries), 0)
 
@@ -25,6 +27,24 @@ describe('dislike rules', () => {
   it('matches the artist without an id in a collaboration', () => {
     const keys = songDislikeKeys({ id: 'netease:1', artist: 'Alpha / Beta' }, [{ id: 7, name: 'Alpha' }], ['Beta'])
     expect(new DislikeRules([entry('artist:beta')]).blocking(keys, 0)?.key).toBe('artist:beta')
+  })
+
+  it('finds an artist saved by number in a queue song that only knows the names', () => {
+    const rules = new DislikeRules([entry('netease-artist:7', { title: 'Beta' })])
+    const blocks = (id: string, artist: string, over = {}) => !!rules.blocking(songDislikeKeys({ id, artist, ...over }), 0)
+    expect(blocks('netease:1', 'Alpha / BETA')).toBe(true)
+    expect(blocks('netease:1', 'Alpha/Beta')).toBe(false)
+    // 别的平台上的同名歌手不一定是同一位
+    expect(blocks('bilibili:1', 'Beta')).toBe(false)
+    expect(blocks('netease:1', 'renamed', { syncPayload: { originalArtist: 'Beta' } })).toBe(true)
+    // 编号对不上，就是同名的另一位
+    expect(rules.blocking(songDislikeKeys({ id: 'netease:1', artist: 'Beta' }, [{ id: 8, name: 'Beta' }]), 0)).toBeUndefined()
+  })
+
+  it('knows when the next dated entry runs out and which entries still block', () => {
+    const rules = new DislikeRules([entry('netease:1', { blockUntilMs: 50 }), entry('netease:2', { blockUntilMs: 20 }), entry('netease:3', { permanent: true })])
+    expect([rules.nextDeadline(0), rules.nextDeadline(20), rules.nextDeadline(50)]).toEqual([20, 50, null])
+    expect([...rules.blockedKeys(30)]).toEqual(['SONG|netease:1', 'SONG|netease:3'])
   })
 
   it('keeps songs and artists apart even when the keys are the same', () => {

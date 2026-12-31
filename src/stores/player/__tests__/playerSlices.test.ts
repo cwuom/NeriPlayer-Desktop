@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import { NO_SKIPS } from '@/modules/playback/playbackQueue'
 import { createPauseGuard } from '@/stores/player/pauseGuard'
 import { createQueueEditing, createShuffleOrder, type QueueEditingContext } from '@/stores/player/queueEditing'
 import { createSleepTimer } from '@/stores/player/sleepTimer'
@@ -101,6 +102,7 @@ describe('createQueueEditing', () => {
       play: async () => {}, pause: async () => {}, savePlayerState() {}, maybePrefetchNext() {},
       blockedByListenTogether: () => room.blocked ?? false, blocksLocalSongInRoom: () => room.blocksLocal ?? false,
       rebuildShuffleBag() {}, shiftShuffleIndicesForRemove() {}, toggleShuffle: async () => {},
+      queueSkips: () => NO_SKIPS, recordPassed() {},
     } as unknown as QueueEditingContext
     return { ...createQueueEditing(context), queue: context.queue, queueEpoch, context }
   }

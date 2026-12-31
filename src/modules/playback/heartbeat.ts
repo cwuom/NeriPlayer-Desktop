@@ -1,6 +1,7 @@
 // 网易云心动模式的纯计算部分（对齐 Android playback/logic 的 heartbeat 包）：
 // 往哪插、插哪些、关闭时删哪些，以及随机键三档的切换顺序
 import type { TrackInfo } from '@/types/track'
+import { NO_SKIPS, type QueueSkips } from './playbackQueue'
 
 /** 心动会话：是否开启、插进队列的歌。冷启动按「记住播放模式」落盘，轻量模式重建页面时原样接回 */
 export interface HeartbeatSession {
@@ -33,38 +34,39 @@ export function heartbeatSongId(track: Pick<TrackInfo, 'id'> | null | undefined)
 const NO_KEYS: ReadonlySet<string> = new Set()
 
 /**
- * 当前歌之后的插入点和还没播的心动歌数量。插入点越过紧跟着的心动歌和用户「下一首播放」，
+ * 当前歌之后的插入点。越过紧跟着的心动歌和用户「下一首播放」，
  * 也越过被拖到后面去的心动歌：新一批始终接在所有未播心动歌之后，用户点的下一首不会被挤后
  */
-function upcomingRun(
+function insertionPoint(
   queue: readonly TrackInfo[],
   currentIndex: number,
   inserted: ReadonlySet<string>,
   pinned: ReadonlySet<string>,
-): { end: number; heartbeat: number } {
+): number {
   const owned = (index: number) => {
     const key = heartbeatKey(queue[index])
     return inserted.has(key) || pinned.has(key)
   }
   let end = currentIndex + 1
   while (end < queue.length && owned(end)) end++
-  let heartbeat = 0
-  for (let index = currentIndex + 1; index < queue.length; index++) {
-    if (!inserted.has(heartbeatKey(queue[index]))) continue
-    heartbeat++
-    end = Math.max(end, index + 1)
+  for (let index = end; index < queue.length; index++) {
+    if (inserted.has(heartbeatKey(queue[index]))) end = index + 1
   }
-  return { end, heartbeat }
+  return end
 }
 
-/** 当前歌后面还没播的心动歌数量（越过用户「下一首播放」的歌） */
+/** 当前歌后面还会播到几首心动歌，中间隔着用户「下一首播放」的歌也算，切歌时会跳过的不算 */
 export function upcomingHeartbeatCount(
   queue: readonly TrackInfo[],
   currentIndex: number,
   inserted: ReadonlySet<string>,
-  pinned: ReadonlySet<string> = NO_KEYS,
+  skips: QueueSkips = NO_SKIPS,
 ): number {
-  return upcomingRun(queue, currentIndex, inserted, pinned).heartbeat
+  let count = 0
+  for (let index = currentIndex + 1; index < queue.length; index++) {
+    if (inserted.has(heartbeatKey(queue[index])) && !skips(index)) count++
+  }
+  return count
 }
 
 export interface HeartbeatInsertion {
@@ -93,7 +95,7 @@ export function planHeartbeatInsertion(
     return true
   })
   if (added.length === 0) return null
-  const insertAt = upcomingRun(queue, currentIndex, inserted, pinned).end
+  const insertAt = insertionPoint(queue, currentIndex, inserted, pinned)
   const next = [...queue]
   next.splice(insertAt, 0, ...added)
   return { queue: next, added, insertAt }

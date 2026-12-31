@@ -44,7 +44,7 @@ describe('heartbeat queue plan', () => {
     const withNext = ['a', 'next', 'h1', 'c'].map(track)
     const inserted = new Set(['h1'])
     const pinned = new Set(['next'])
-    expect(upcomingHeartbeatCount(withNext, 0, inserted, pinned)).toBe(1)
+    expect(upcomingHeartbeatCount(withNext, 0, inserted)).toBe(1)
     const plan = planHeartbeatInsertion(withNext, 0, inserted, [track('h2')], pinned)
     expect(ids(plan!.queue)).toEqual(['a', 'next', 'h1', 'h2', 'c'])
   })

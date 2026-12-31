@@ -190,7 +190,7 @@ function tailLoopRuntime({ repeat = 'one' } = {}) {
     pendingReplayIndex: () => -1,
     useListenTogetherStore: () => ({ roomId: null }),
     useBiliVideoSkipStore: () => ({ rules: [{ bvid: 'BVtest', cid: 101, intervals: [{ startMs: 1000, endMs: 1800000 }], modifiedAt: 100, isDeleted: false }] }),
-    queue: ref([currentTrack.value, { id: 'netease:next' }]), queueIndex: ref(0), nextQueueOffset: ref(1),
+    queue: ref([currentTrack.value, { id: 'netease:next' }]), indexAhead: () => 1, recordQueueEnd() {},
     repeatMode: ref(repeat), shuffleEnabled: ref(false), sleepTimerMode: ref(null),
     persistLongFormProgress() {}, cancelSleepTimer() {},
     reportCompleted() {},

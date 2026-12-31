@@ -157,6 +157,8 @@ pub struct AppSettings {
     pub keep_playback_mode: bool,
     /// 播放超过 3 秒时「上一首」先回到本曲开头；旧配置没有该字段时保持这一行为
     pub prev_restarts_track: bool,
+    /// 播放时跳过「不喜欢」名单里的歌（对齐 Android dislike_list_in_playback_enabled）
+    pub dislike_list_in_playback_enabled: bool,
     pub double_click_play: bool,
     pub local_library_sort_by: String,
     pub local_library_sort_descending: bool,
@@ -479,6 +481,7 @@ impl Default for AppSettings {
             bili_sponsor_block_enabled: false,
             keep_playback_mode: true,
             prev_restarts_track: true,
+            dislike_list_in_playback_enabled: true,
             double_click_play: false,
             local_library_sort_by: "default".into(),
             local_library_sort_descending: false,
@@ -2082,9 +2085,10 @@ mod tests {
         let old: AppSettings = serde_json::from_str("{}").expect("old settings");
         assert!(old.prev_restarts_track, "旧配置保持超过 3 秒回到开头");
         assert!(AppSettings::default().prev_restarts_track);
+        assert!(old.dislike_list_in_playback_enabled, "旧配置也默认跳过");
 
         let config: Config = serde_json::from_value(serde_json::json!({
-            "settings": { "prevRestartsTrack": false, "keepPlaybackMode": false },
+            "settings": { "prevRestartsTrack": false, "keepPlaybackMode": false, "dislikeListInPlaybackEnabled": false },
         }))
         .expect("config with previous preference");
         let settings = config.settings.normalized();
@@ -2092,6 +2096,7 @@ mod tests {
         assert!(!settings.keep_playback_mode);
         let exported = serde_json::to_value(Config { settings }).expect("exported config");
         assert_eq!(exported["settings"]["prevRestartsTrack"], false);
+        assert_eq!(exported["settings"]["dislikeListInPlaybackEnabled"], false);
         let imported: Config = serde_json::from_value(exported.clone()).expect("imported config");
         assert!(!imported.settings.prev_restarts_track);
         assert_eq!(

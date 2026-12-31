@@ -120,6 +120,10 @@ Settings → About, rather than only `1.0.0` or the package filename.
   official recommendations after the current song, refills before they run out, and restores the original
   queue when turned off. Songs and artists can be marked as disliked, and the list is shared with
   the Android app through cloud sync; unavailable in Listen Together rooms.
+- **Disliked songs**: Private Radio leaves out songs on the list, playlists and the queue skip them when their turn comes,
+  and Play all and Shuffle do not start with one. A song you pick still plays, marking the current song does not cut it off,
+  a queue made up only of disliked songs plays as usual, and nothing is skipped in Listen Together or LAN rooms.
+  Turn off "Skip Disliked Songs When Playing" in the Playback settings to hear them; heartbeat mode always follows the list.
 - **Native audio and effects**: output devices, channel balance, 0.1x–4x speed, 0.25x–2x independent pitch,
   vinyl mode, loudness normalization, graphic/parametric EQ, AutoEQ, tone and spatial processing,
   user presets, and per-device memory.

@@ -1,10 +1,10 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, nextTick, reactive, toRefs } from 'vue'
+import { nextTick, reactive, toRefs } from 'vue'
 import { roamingModeById } from '@/modules/netease/roamingModes'
 import { ROAMING_HANDOFF_TIMEOUT_MS } from '@/modules/netease/roamingStation'
 import type { TrackInfo } from '@/types/track'
-import { flushPromises } from './storeTestUtils'
+import { fakePlaybackDislikes, flushPromises } from './storeTestUtils'
 
 const mocks = vi.hoisted(() => ({
   invoke: null as null | ((command: string, args?: Record<string, unknown>) => Promise<unknown>),
@@ -36,8 +36,7 @@ function createPlayer() {
   const state = reactive({ queue: [] as TrackInfo[], queueEpoch: 0, currentTrack: null as TrackInfo | null, heartbeatEnabled: false })
   return reactive({
     ...toRefs(state),
-    queueDisplayIndices: computed(() => state.queue.map((_, index) => index)),
-    queueDisplayCurrentIndex: computed(() => state.queue.findIndex(item => item.id === state.currentTrack?.id)),
+    ...fakePlaybackDislikes(() => state.queue, () => state.queue.findIndex(item => item.id === state.currentTrack?.id)).player,
     playAll(songs: TrackInfo[]) {
       state.queue = [...songs]
       state.queueEpoch++

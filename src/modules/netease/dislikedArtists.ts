@@ -1,6 +1,7 @@
 // 「不喜欢这位歌手」的歌手 key 与屏蔽判定。名单和 Android 共用同步归档里的同一份，
 // key 的写法必须与 Android SongItem.dislikeArtistKeys 逐字一致，否则两端互相认不出对方的标记
 import type { NeteaseArtistLink } from '@/modules/library/artistNavigation'
+import type { TrackInfo } from '@/types/track'
 
 /** 与后端 sync/merge/dislikes.rs 的 DislikeEntry 同构 */
 export interface DislikeEntry {
@@ -16,8 +17,17 @@ export interface DislikeEntry {
   subtitle: string | null
 }
 
+/** 按网易云歌手编号记的条目，key 以它开头 */
+export const ARTIST_ID_PREFIX = 'netease-artist:'
+
 export function dislikeArtistKey(id: number, name: string): string {
-  return id > 0 ? `netease-artist:${id}` : `artist:${name.trim().toLowerCase()}`
+  return id > 0 ? `${ARTIST_ID_PREFIX}${id}` : `artist:${name.trim().toLowerCase()}`
+}
+
+/** 歌手名改过的歌按改之前的名字建键，另一台设备上的同一首歌才认得出来 */
+export function originalArtist(track: Pick<TrackInfo, 'artist' | 'syncPayload'>): string {
+  const original = track.syncPayload?.originalArtist ?? track.syncPayload?.original_artist
+  return typeof original === 'string' && original.trim() ? original : track.artist
 }
 
 /** 旧版 Android 按整串歌手名建的键：完整歌手列表排序后拼接，没有列表时用展示的歌手名 */

@@ -3,13 +3,13 @@ import { readdir, readFile } from 'node:fs/promises'
 import { ref } from 'vue'
 import ts from 'typescript'
 
-// player store 拆成 player.ts 与 player/ 下的切片，拼接全部源码后按名称查找实现
+// player store 拆成 player.ts、player/ 下的切片和「不喜欢」名单那一片，拼接全部源码后按名称查找实现
 const playerDir = new URL('../src/stores/player/', import.meta.url)
-const playerFiles = [new URL('../src/stores/player.ts', import.meta.url),
+const playerFiles = [new URL('../src/stores/player.ts', import.meta.url), new URL('../src/stores/heartbeat/playbackDislikes.ts', import.meta.url),
   ...(await readdir(playerDir)).filter(name => name.endsWith('.ts')).sort().map(name => new URL(name, playerDir))]
 const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')))).join('\n')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
-const names = ['pause', 'handleTrackEnded', 'stopLanAtTrackEnd']
+const names = ['pause', 'handleTrackEnded', 'stopLanAtTrackEnd', 'indexAhead', 'upcomingShuffled']
 const functions = new Map()
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) {
@@ -19,6 +19,10 @@ function visit(node) {
 }
 visit(parsed)
 for (const name of names) assert.ok(functions.has(name), `missing playback operation ${name}`)
+const playbackQueue = {}
+new Function('exports', ts.transpileModule(await readFile(new URL('../src/modules/playback/playbackQueue.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(playbackQueue)
 const compiled = ts.transpileModule(names.map(name => functions.get(name)).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
@@ -42,6 +46,7 @@ function fixture({
     queueIndex: ref(0), nextQueueOffset: ref(1), shuffleEnabled: ref(shuffle), repeatMode: ref('off'), sleepTimerMode: ref(sleepTimerMode),
     shuffleBag: ref(shuffleBag), shuffleFuture: ref(shuffleFuture),
     pendingReplayIndex: () => pendingReplay,
+    firstPlayable: playbackQueue.firstPlayable, queueSkips: () => playbackQueue.NO_SKIPS, recordQueueEnd() {},
     useListenTogetherStore: () => lt,
     blockedByListenTogether: () => false, currentAudioFileMutation: () => null,
     markCommandSource() {}, freezeRenderedPosition() {}, persistCurrentLongFormProgress() {},

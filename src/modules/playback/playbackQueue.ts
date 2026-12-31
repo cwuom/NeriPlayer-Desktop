@@ -61,3 +61,26 @@ export function resolveQueueEntryIndex<T extends PlaybackQueueTrackIdentity>(
   })
   return best
 }
+
+/** 切歌时要不要跳过队列里的这个位置 */
+export type QueueSkips = (index: number) => boolean
+
+export const NO_SKIPS: QueueSkips = () => false
+
+/** 从 from 往后数第一个不用跳过的位置，没有就是 -1 */
+export function firstPlayable(from: number, queueSize: number, skips: QueueSkips): number {
+  for (let index = Math.max(0, from); index < queueSize; index++) if (!skips(index)) return index
+  return -1
+}
+
+/** 从 from 往前数第一个不用跳过的位置，没有就是 -1 */
+export function lastPlayable(from: number, skips: QueueSkips): number {
+  for (let index = from; index >= 0; index--) if (!skips(index)) return index
+  return -1
+}
+
+/** 从 from 往后走到 to 越过了哪些位置，to 在前面就是绕过了队尾 */
+export function passedOver(from: number, to: number, queueSize: number): number[] {
+  const range = (start: number, end: number) => Array.from({ length: Math.max(0, end - start) }, (_, offset) => start + offset)
+  return to >= from ? range(from, to) : [...range(from, queueSize), ...range(0, to)]
+}

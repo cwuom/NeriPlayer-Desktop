@@ -1,56 +1,94 @@
 // 「不喜欢」名单对一首歌的判定（对齐 Android DislikeRuleIndex 与 DislikeScreening）
 import type { NeteaseArtistLink } from '@/modules/library/artistNavigation'
-import { heartbeatKey } from '@/modules/playback/heartbeat'
+import { heartbeatKey, heartbeatSongId } from '@/modules/playback/heartbeat'
 import type { TrackInfo } from '@/types/track'
-import { dislikeArtistKeys, isBlockingAt, type DislikeEntry } from './dislikedArtists'
+import { ARTIST_ID_PREFIX, dislikeArtistKey, dislikeArtistKeys, isBlockingAt, originalArtist, type DislikeEntry } from './dislikedArtists'
 
 /** 一首歌会被名单里的哪些 key 拦下 */
 export interface SongDislikeKeys {
   song: string
   artists: ReadonlySet<string>
+  /** 没有歌手编号的网易云歌曲，用这些名字键去对按编号记的条目 */
+  unnumbered: ReadonlySet<string>
 }
 
 export function songDislikeKeys(
-  track: Pick<TrackInfo, 'id' | 'artist'>, artists: readonly NeteaseArtistLink[], nameOnly: readonly string[] = [],
+  track: Pick<TrackInfo, 'id' | 'artist' | 'syncPayload'>, artists: readonly NeteaseArtistLink[] = [], nameOnly: readonly string[] = [],
 ): SongDislikeKeys {
-  return { song: heartbeatKey(track), artists: dislikeArtistKeys(track.artist, artists, nameOnly) }
+  const artist = originalArtist(track)
+  // 几位歌手之间是带空格的斜杠，AC/DC 这样的名字不拆开，免得对上名叫 DC 的另一位
+  const names = artists.length || heartbeatSongId(track) === null ? [] : artist.split(' / ').filter(name => name.trim())
+  return {
+    song: heartbeatKey(track),
+    artists: dislikeArtistKeys(artist, artists, nameOnly),
+    unnumbered: new Set(names.map(name => dislikeArtistKey(0, name))),
+  }
+}
+
+/** 歌曲和歌手的 key 可能一样，要连类型一起认 */
+export function entryKey({ kind, key }: Pick<DislikeEntry, 'kind' | 'key'>): string {
+  return `${kind}|${key}`
 }
 
 type RankedEntry = [rank: number, entry: DislikeEntry]
 
-function indexByKey(entries: readonly RankedEntry[], kind: DislikeEntry['kind']): Map<string, RankedEntry[]> {
+function indexBy(entries: readonly RankedEntry[], keyOf: (entry: DislikeEntry) => string | null): Map<string, RankedEntry[]> {
   const index = new Map<string, RankedEntry[]>()
   for (const ranked of entries) {
-    const { key, kind: entryKind } = ranked[1]
-    if (entryKind === kind) index.set(key, [...index.get(key) ?? [], ranked])
+    const key = keyOf(ranked[1])
+    if (key !== null) index.set(key, [...index.get(key) ?? [], ranked])
   }
   return index
+}
+
+/** 按编号记的歌手另有一个名字键，用标记时的名字算出 */
+function numberedArtistNameKey({ kind, key, title }: DislikeEntry): string | null {
+  return kind === 'ARTIST' && key.startsWith(ARTIST_ID_PREFIX) && title?.trim() ? dislikeArtistKey(0, title) : null
 }
 
 /** 名单可以有上千条，队列也可以有上万首，逐条比对会卡住界面，所以先按 key 建好索引 */
 export class DislikeRules {
   private readonly songs: Map<string, RankedEntry[]>
   private readonly artists: Map<string, RankedEntry[]>
+  private readonly numberedArtists: Map<string, RankedEntry[]>
+  private readonly deadlines: number[]
+  readonly isEmpty: boolean
 
-  constructor(entries: readonly DislikeEntry[]) {
+  constructor(private readonly entries: readonly DislikeEntry[]) {
     // 永久条目优先：同时命中时不消耗计次条目的次数
     const ranked = [...entries]
       .sort((left, right) => Number(right.permanent) - Number(left.permanent))
       .map((entry, rank): RankedEntry => [rank, entry])
-    this.songs = indexByKey(ranked, 'SONG')
-    this.artists = indexByKey(ranked, 'ARTIST')
+    this.songs = indexBy(ranked, entry => entry.kind === 'SONG' ? entry.key : null)
+    this.artists = indexBy(ranked, entry => entry.kind === 'ARTIST' ? entry.key : null)
+    this.numberedArtists = indexBy(ranked, numberedArtistNameKey)
+    this.deadlines = entries.flatMap(entry => entry.blockUntilMs ?? [])
+    this.isEmpty = entries.length === 0
   }
 
   /** 说的是这首歌或者它某位歌手的条目，不管还生不生效 */
   matching(keys: SongDislikeKeys): DislikeEntry[] {
     const found = [...this.songs.get(keys.song) ?? []]
     if (this.artists.size > 0) for (const key of keys.artists) found.push(...this.artists.get(key) ?? [])
+    if (this.numberedArtists.size > 0) for (const key of keys.unnumbered) found.push(...this.numberedArtists.get(key) ?? [])
     return found.sort(([left], [right]) => left - right).map(([, entry]) => entry)
   }
 
   /** 正拦着这首歌的那一条 */
   blocking(keys: SongDislikeKeys, nowMs: number): DislikeEntry | undefined {
     return this.matching(keys).find(entry => isBlockingAt(entry, nowMs))
+  }
+
+  /** 这一刻正拦着歌的条目 */
+  blockedKeys(nowMs: number): ReadonlySet<string> {
+    return new Set(this.entries.filter(entry => isBlockingAt(entry, nowMs)).map(entryKey))
+  }
+
+  /** 之后最早有条目按天数到期的时刻，在那之前判定都不会变；没有就是 null */
+  nextDeadline(nowMs: number): number | null {
+    let next: number | null = null
+    for (const deadline of this.deadlines) if (deadline > nowMs && (next === null || deadline < next)) next = deadline
+    return next
   }
 }
 
