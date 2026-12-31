@@ -4,7 +4,7 @@ import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import { recordDislikeOutcome } from '@/stores/heartbeat/dislikeOutcome'
 import { useDislikesStore } from '@/stores/heartbeat/dislikes'
-import { inSharedRoom, type PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
+import { countExpirations, inSharedRoom, type PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useToastStore } from '@/stores/toast'
 import { neteaseArtistsOfSong, neteaseNameOnlyArtistsOfSong } from '@/modules/library/artistNavigation'
@@ -338,10 +338,13 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   // 后面的推荐被标成不喜欢后不会再播，剩下的可能不够了；取消标记后，之前全被拦下的推荐又能用了。
   // 补歌自己也会记一次跳过，拦的还是那几个、或者只是次数刚用完，都不再补，否则会接着把别的次数也用掉。
   // 推荐总是按整份名单筛，不看「播放时也跳过」的开关
-  const markedKeys = () => useDislikesStore().rules.blockedKeys(Date.now())
-  watch([dislikeRevision, markedKeys], (_, [, before]) => {
-    const now = markedKeys(), used = new Set(useDislikesStore().entries.filter(countExhausted).map(entryKey))
-    const changed = [...now].some(key => !before.has(key)) || [...before].some(key => !now.has(key) && !used.has(key))
+  const expirations = countExpirations(() => useDislikesStore().rules)
+  const markedKeys = () => [expirations.value, useDislikesStore().rules.blockedKeys(Date.now())] as const
+  // 打开「播放时也跳过」以后，队列里剩下能播的可能不够了
+  const isSkipping = () => settings.dislikeListInPlaybackEnabled
+  watch([dislikeRevision, markedKeys, isSkipping], ([, , skips], [, [, before], skipped]) => {
+    const now = markedKeys()[1], used = new Set(useDislikesStore().entries.filter(countExhausted).map(entryKey))
+    const changed = skips !== skipped || [...now].some(key => !before.has(key)) || [...before].some(key => !now.has(key) && !used.has(key))
     if (!changed) return
     marksRevision++
     if (isPlaying.value) void fillHeartbeatQueue('dislikesChanged')

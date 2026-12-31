@@ -546,28 +546,40 @@ pub async fn record_playlist_open(
 }
 
 /// 用户改过的歌词记成覆盖记录：不在任何歌单里、只在队列或历史里的歌也能同步出去
-/// （对齐 Android SyncLyricOverrideStore）
+/// （对齐 Android SyncLyricOverrideStore）。返回最后记下的歌词，歌单里也存这一份；不用同步的歌没有
 #[tauri::command]
 pub async fn record_lyric_override(
     track: TrackInfo,
-    keeps: Vec<neri_library::sync::merge::LyricPart>,
-) -> AppResult<()> {
+    untouched: neri_library::sync::merge::UntouchedLyrics,
+) -> AppResult<Option<serde_json::Value>> {
     let song = manager::track_to_sync_song(&track);
     // 覆盖记录只用来同步，本地文件不参与。扫描到的本地歌曲编辑后，载荷里没有路径，要看来源
     let is_local = track.source == TrackSource::Local || is_local_media_uri(&song.media_uri);
     if song.lyric_sync_revision <= 0 || is_local {
-        return Ok(());
+        return Ok(None);
     }
     tokio::task::spawn_blocking(move || {
         // 与同步回写共用歌单锁并推进写入版本：进行中的同步会推迟，而不是用旧快照的扩展段覆盖这条记录
         let _guard = neri_library::library::playlist::lock_io();
+        let mut saved = song.clone();
         neri_library::db::user_db()?.write(|transaction| {
             neri_library::sync::storage::update_archive_extensions(transaction, |extensions| {
-                neri_library::sync::merge::record_lyric_override(extensions, &song, &keeps)
+                use neri_library::sync::merge::record_lyric_override;
+                saved = record_lyric_override(extensions, &song, &untouched)?;
+                Ok(())
             })
         })?;
         neri_library::library::playlist::mark_io_changed();
-        Ok(())
+        Ok(Some(serde_json::json!({
+            "matchedLyric": saved.matched_lyric,
+            "matchedTranslatedLyric": saved.matched_translated_lyric,
+            "matchedRomanizedLyric": saved.matched_romanized_lyric,
+            "originalLyric": saved.original_lyric,
+            "originalTranslatedLyric": saved.original_translated_lyric,
+            "originalRomanizedLyric": saved.original_romanized_lyric,
+            "matchedLyricSource": saved.matched_lyric_source,
+            "lyricSyncRevision": saved.lyric_sync_revision,
+        })))
     })
     .await
     .map_err(|error| AppError::Other(format!("record_lyric_override task failed: {error}")))?

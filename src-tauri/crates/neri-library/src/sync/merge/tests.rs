@@ -376,7 +376,7 @@ fn registry_text_of_unknown_origin_survives_being_replaced() {
     assert!(candidates(&replaced).is_empty());
 
     let mut extensions = with_override(&legacy).extensions;
-    record_lyric_override(&mut extensions, &edited, &[]).unwrap();
+    record_lyric_override(&mut extensions, &edited, &UntouchedLyrics::default()).unwrap();
     assert_eq!(extensions[CANDIDATES].as_array().unwrap().len(), 1);
 }
 
@@ -783,7 +783,12 @@ fn edited_lyrics(revision: i64, text: &str) -> SyncSong {
 fn a_recorded_lyric_edit_is_newer_than_every_edit_known_here() {
     let mut extensions = serde_json::Map::new();
     let mut record = |revision, text| {
-        record_lyric_override(&mut extensions, &edited_lyrics(revision, text), &[]).unwrap();
+        record_lyric_override(
+            &mut extensions,
+            &edited_lyrics(revision, text),
+            &UntouchedLyrics::default(),
+        )
+        .unwrap();
         let stored = extensions["lyricOverrides"].as_array().unwrap();
         assert_eq!(stored.len(), 1);
         let revision = stored[0]["lyricSyncRevision"].as_i64().unwrap();
@@ -797,7 +802,12 @@ fn a_recorded_lyric_edit_is_newer_than_every_edit_known_here() {
     assert_eq!(record(1_000, "desk"), ("desk".into(), 1_601), "not an edit");
     assert_eq!(record(2_000, "later"), ("later".into(), 2_000));
 
-    record_lyric_override(&mut extensions, &edited_lyrics(1_000, "desk"), &[]).unwrap();
+    record_lyric_override(
+        &mut extensions,
+        &edited_lyrics(1_000, "desk"),
+        &UntouchedLyrics::default(),
+    )
+    .unwrap();
     let local = SyncData {
         extensions,
         ..sync_data(vec![playlist(vec![edited_lyrics(1_000, "desk")])])
@@ -818,11 +828,19 @@ fn editing_only_the_words_keeps_the_romanized_lyric_from_another_device() {
         ..edited_lyrics(1_600, "phone")
     };
     let mut extensions = serde_json::Map::new();
-    record_lyric_override(&mut extensions, &with_romanized("romaji"), &[]).unwrap();
+    record_lyric_override(
+        &mut extensions,
+        &with_romanized("romaji"),
+        &UntouchedLyrics::default(),
+    )
+    .unwrap();
     record_lyric_override(
         &mut extensions,
         &edited_lyrics(1_000, "desk"),
-        &[LyricPart::Romanized],
+        &UntouchedLyrics {
+            keeps: vec![LyricPart::Romanized],
+            shown: Vec::new(),
+        },
     )
     .unwrap();
     let stored = extensions["lyricOverrides"][0].clone();
@@ -831,36 +849,86 @@ fn editing_only_the_words_keeps_the_romanized_lyric_from_another_device() {
     assert_eq!(stored["lyricSyncRevision"], 1_601);
 
     // 有意清空音译照样清空
-    record_lyric_override(&mut extensions, &edited_lyrics(1_000, "desk"), &[]).unwrap();
+    record_lyric_override(
+        &mut extensions,
+        &edited_lyrics(1_000, "desk"),
+        &UntouchedLyrics::default(),
+    )
+    .unwrap();
     assert!(extensions["lyricOverrides"][0]["matchedRomanizedLyric"].is_null());
 }
 
 /// 回归：桌面放着旧歌词时手机改了原文或翻译，在桌面只改另一项，会把手机改的盖回旧的
 #[test]
 fn an_edit_leaves_the_parts_it_did_not_touch_to_the_newest_version() {
-    let lyrics = |revision, words: &str, translated: &str| SyncSong {
-        matched_translated_lyric: Some(translated.into()),
-        ..edited_lyrics(revision, words)
+    let lyrics = |revision, words: Option<&str>, translated: Option<&str>| SyncSong {
+        matched_translated_lyric: translated.map(Into::into),
+        matched_lyric: words.map(Into::into),
+        ..edited_lyrics(revision, "")
     };
-    for (edit, keeps, expected) in [
+    let keeps = |part| UntouchedLyrics {
+        keeps: vec![part],
+        shown: Vec::new(),
+    };
+    let shown = |part| UntouchedLyrics {
+        keeps: Vec::new(),
+        shown: vec![part],
+    };
+    let phone = lyrics(1_600, Some("phone words"), Some("phone translation"));
+    let phone_words = lyrics(1_600, Some("phone words"), None);
+    let old_words = lyrics(1_000, Some("old words"), Some("desk translation"));
+    let desk = lyrics(1_000, Some("desk"), Some("old translation"));
+    for (stored, edit, untouched, expected) in [
         (
-            lyrics(1_000, "desk", "old translation"),
-            LyricPart::Translated,
-            ["desk", "phone translation"],
+            &phone,
+            &desk,
+            keeps(LyricPart::Translated),
+            [Some("desk"), Some("phone translation")],
         ),
         (
-            lyrics(1_000, "old words", "desk translation"),
-            LyricPart::Original,
-            ["phone words", "desk translation"],
+            &phone,
+            &old_words,
+            keeps(LyricPart::Original),
+            [Some("phone words"), Some("desk translation")],
+        ),
+        // 手机上清空了的不会从播放中的旧副本里回来，只是显示出来的则一起存
+        (
+            &phone_words,
+            &desk,
+            keeps(LyricPart::Translated),
+            [Some("desk"), None],
+        ),
+        (
+            &phone_words,
+            &desk,
+            shown(LyricPart::Translated),
+            [Some("desk"), Some("old translation")],
+        ),
+        (
+            &phone,
+            &desk,
+            shown(LyricPart::Translated),
+            [Some("desk"), Some("phone translation")],
         ),
     ] {
         let mut extensions = serde_json::Map::new();
-        let phone = lyrics(1_600, "phone words", "phone translation");
-        record_lyric_override(&mut extensions, &phone, &[]).unwrap();
-        record_lyric_override(&mut extensions, &edit, &[keeps]).unwrap();
+        record_lyric_override(&mut extensions, stored, &UntouchedLyrics::default()).unwrap();
+        let saved = record_lyric_override(&mut extensions, edit, &untouched).unwrap();
         let stored = &extensions["lyricOverrides"][0];
-        let saved = [&stored["matchedLyric"], &stored["matchedTranslatedLyric"]];
-        assert_eq!(saved, expected);
+        assert_eq!(
+            [
+                stored["matchedLyric"].as_str(),
+                stored["matchedTranslatedLyric"].as_str()
+            ],
+            expected
+        );
+        assert_eq!(
+            [
+                saved.matched_lyric.as_deref(),
+                saved.matched_translated_lyric.as_deref()
+            ],
+            expected
+        );
         assert_eq!(stored["lyricSyncRevision"], 1_601);
     }
 }

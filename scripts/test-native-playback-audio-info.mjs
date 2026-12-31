@@ -217,7 +217,7 @@ async function runtime(options = {}) {
       DislikeRules: class { isEmpty = true; nextDeadline = () => null; blockedKeys = () => new Set() },
       entryKey: String, songDislikeKeys: () => ({}), filterDisliked: () => ({ accepted: [], rejected: [], released: new Map() }),
     },
-    '@/stores/heartbeat/dislikes': { useDislikesStore: () => ({ entries: [], rules: { blockedKeys: () => new Set() } }) },
+    '@/stores/heartbeat/dislikes': { useDislikesStore: () => ({ entries: [], rules: { blockedKeys: () => new Set(), nextDeadline: () => null } }) },
     '@/stores/heartbeat/dislikeOutcome': { recordDislikeOutcome: async () => {} },
     '@/modules/audioEffects/eqPresets': eqPresets,
   }

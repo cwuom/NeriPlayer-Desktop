@@ -63,13 +63,22 @@ export async function persistTrackSyncPayload(
 /** 歌词里可以单独改的部分 */
 export type LyricPart = 'original' | 'translated' | 'romanized'
 
+/** 这次没有改的部分：播放中的那份可能还没收到别的设备改的，不能拿它盖回去 */
+export interface UntouchedLyrics {
+  /** 播放中的那份里存着的 */
+  keeps: readonly LyricPart[]
+  /** 只是取来显示、还没存过的，别处没有更新的就跟着这次一起存 */
+  shown: readonly LyricPart[]
+}
+
 /** 歌词编辑另记一份覆盖记录：不在任何歌单里的歌也能同步出去（对齐 Android SyncLyricOverrideStore）。
- *  `keeps` 是这次没有改的部分：播放中的那份可能还没收到别的设备改的，不能拿它盖回去 */
-export async function recordLyricOverride(track: TrackInfo | null | undefined, keeps: readonly LyricPart[]): Promise<void> {
-  if (!track?.id) return
+ *  返回的曲目带着最后记下的歌词，歌单里也要存这一份 */
+export async function recordLyricOverride(track: TrackInfo, untouched: UntouchedLyrics): Promise<TrackInfo> {
   try {
-    await invoke('record_lyric_override', { track: toBackendTrack(track), keeps })
+    const saved = await invoke<Record<string, unknown> | null>('record_lyric_override', { track: toBackendTrack(track), untouched })
+    return saved ? { ...track, syncPayload: { ...track.syncPayload, ...saved } } : track
   } catch (e) {
     log.warn('recordLyricOverride failed:', e)
+    return track
   }
 }

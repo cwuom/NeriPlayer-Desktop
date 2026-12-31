@@ -180,6 +180,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// 很早的歌编号是 0，只有音频编号，去掉缓存路径以后不能都算成同一首
+    #[test]
+    fn online_songs_without_a_number_stay_apart_after_their_paths_are_gone() {
+        let song = |audio: &str| SyncSong {
+            id: "0".into(),
+            album: "NetEase".into(),
+            audio_id: Some(audio.into()),
+            media_uri: format!("/cache/{audio}.mp3"),
+            ..Default::default()
+        };
+        let mut songs = [song("11"), song("22")];
+        assert!(songs.iter_mut().all(keep_online_song));
+        let [one, other] = songs.map(|song| song.identity_keys());
+        assert!(!one.iter().any(|key| other.contains(key)));
+    }
+
     #[test]
     fn paths_and_local_track_ids_are_recognized_on_every_platform() {
         for local in [

@@ -1,6 +1,7 @@
 //! 歌单 JSON 导入导出（兼容 Android BackupData）
 
 use super::*;
+use std::collections::{BTreeSet, HashSet};
 
 /// 导出播放列表为 JSON（Android BackupData 兼容格式）
 #[tauri::command]
@@ -96,18 +97,34 @@ fn import_sync_playlists(
 ) -> AppResult<()> {
     let state = crate::sync_state::TauriSyncState(app);
     neri_library::sync::manager::update_synced_playlists(&state, |data| {
+        let before = members(&data.playlists);
         let replaced = merge_imported_playlists(&mut data.playlists, imported);
-        renew_deleted_memberships(data, |count| {
+        renew_deleted_memberships(data, &before, |count| {
             neri_library::sync::manager::next_sync_causal_tokens_pub(&state, count)
         })?;
         Ok(replaced)
     })
 }
 
+type Member = (String, String);
+
+/// 每个歌单里有哪些歌
+pub(super) fn members(playlists: &[neri_model::sync::models::SyncPlaylist]) -> HashSet<Member> {
+    playlists
+        .iter()
+        .filter(|playlist| !playlist.is_deleted)
+        .flat_map(|playlist| {
+            let songs = playlist.songs.iter();
+            songs.map(|song| (playlist.id.clone(), song.identity().stable_key()))
+        })
+        .collect()
+}
+
 /// 备份里的歌后来删过：删除记录还在，照原来的标识写回，下次同步又会被它删掉。
-/// 用户要的是恢复，当成重新加了一次
+/// 用户要的是恢复，当成重新加了一次。导入 `before` 时本机没有的歌也算：删除记录可能还在云端没同步过来
 pub(super) fn renew_deleted_memberships(
     data: &mut neri_model::sync::models::SyncData,
+    before: &HashSet<Member>,
     allocate: impl FnOnce(usize) -> AppResult<Vec<neri_model::sync::models::SyncCausalToken>>,
 ) -> AppResult<()> {
     let deletions = &data.playlist_song_deletions;
@@ -119,6 +136,14 @@ pub(super) fn renew_deleted_memberships(
                 &playlist.songs,
                 deletions,
             );
+            let restored = playlist.songs.iter().enumerate().filter(|(_, song)| {
+                !song.sync_membership_tokens.is_empty()
+                    && !before.contains(&(playlist.id.clone(), song.identity().stable_key()))
+            });
+            let songs: BTreeSet<usize> = songs
+                .into_iter()
+                .chain(restored.map(|(index, _)| index))
+                .collect();
             deleted.extend(songs.into_iter().map(|song| (at, song)));
         }
     }
@@ -287,6 +312,8 @@ pub async fn import_playlists(app: AppHandle) -> AppResult<Value> {
                     let changed = merge_desktop_playlists(store, imported);
                     Ok(((), changed))
                 })?;
+                // 恢复的歌单以前可能删过几首
+                import_sync_playlists(&app, Vec::new())?;
             } else {
                 // 可能是 SyncPlaylist 数组（无外层包装）
                 let sync_playlists: Vec<SyncPlaylist> = serde_json::from_value(parsed)

@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { DislikeRules, entryKey, filterDisliked, songDislikeKeys } from '@/modules/netease/dislikeRules'
 import { firstPlayable, NO_SKIPS, type QueueSkips } from '@/modules/playback/playbackQueue'
 import { recordDislikeOutcome } from '@/stores/heartbeat/dislikeOutcome'
@@ -11,6 +11,20 @@ import type { TrackInfo } from '@/types/track'
 const NOTHING = new DislikeRules([])
 /** setTimeout 装不下更长的等待，到时再接着等 */
 const LONGEST_WAIT_MS = 2 ** 31 - 1
+
+/** 按天数屏蔽的到期时名单本身不会变，要自己等着。每到期一次加一 */
+export function countExpirations(rules: () => DislikeRules): Readonly<Ref<number>> {
+  const expirations = ref(0)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  watch([rules, expirations], () => {
+    clearTimeout(timer)
+    const now = Date.now()
+    const deadline = rules().nextDeadline(now)
+    if (deadline !== null) timer = setTimeout(() => { expirations.value++ }, Math.min(deadline - now, LONGEST_WAIT_MS))
+  }, { immediate: true, flush: 'sync' })
+  onScopeDispose(() => clearTimeout(timer))
+  return expirations
+}
 
 /** 和别人一起听时队列是大家的，不能按一个人的名单跳 */
 export function inSharedRoom(): boolean {
@@ -28,16 +42,7 @@ export function createPlaybackDislikes({
     const dislikes = useDislikesStore()
     return settings.dislikeListInPlaybackEnabled && dislikes.entries.length > 0 ? dislikes.rules : NOTHING
   })
-  // 按天数屏蔽的到期时名单本身不会变，要自己等着
-  const expirations = ref(0)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  watch([rules, expirations], () => {
-    clearTimeout(timer)
-    const now = Date.now()
-    const deadline = rules.value.nextDeadline(now)
-    if (deadline !== null) timer = setTimeout(() => { expirations.value++ }, Math.min(deadline - now, LONGEST_WAIT_MS))
-  }, { immediate: true, flush: 'sync' })
-  onScopeDispose(() => clearTimeout(timer))
+  const expirations = countExpirations(() => rules.value)
 
   /** 拦着的歌可能变了，之前算好的下一首和剩余数量要重新算 */
   const dislikeRevision = computed(() => ({ rules: rules.value, expirations: expirations.value }))
