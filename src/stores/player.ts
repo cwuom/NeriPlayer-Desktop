@@ -298,12 +298,14 @@ export const usePlayerStore = defineStore('player', () => {
     if (blockedByListenTogether('local')) return null
     const songs = songsForRoom(tracks)
     const refused = tracks.length - songs.length
+    const limit = useListenTogetherStore().roomId ? MAX_SHAREABLE_QUEUE_SIZE : undefined
     if (nothingToPlay() && songs.length > 0) {
-      return playAllLocal(songs) ? { added: songs.length, refused } : null
+      const started = songs.slice(0, limit)
+      return playAllLocal(started) ? { added: started.length, refused: tracks.length - started.length } : null
     }
     for (const track of songs) releaseHeartbeatOwnership(track, { playNext: true })
     const selected = currentTrack.value
-    const { added, full } = insertTracksNext(songs, useListenTogetherStore().roomId ? MAX_SHAREABLE_QUEUE_SIZE : undefined)
+    const { added, full } = insertTracksNext(songs, limit)
     if (currentTrack.value !== selected) showUnplayedSelection()
     return { added, refused: refused + full }
   }

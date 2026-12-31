@@ -1,7 +1,7 @@
 import { ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { disabledReason, playableSongs } from '@/modules/mods/source/playable'
-import { songPartKey } from '@/modules/playback/songPart'
+import { songPartKey } from '@/modules/bilibili/songPart'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { useLikedSongsStore } from '@/stores/likedSongs'
 import { usePlayerStore } from '@/stores/player'
