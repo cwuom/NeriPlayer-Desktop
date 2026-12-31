@@ -25,6 +25,31 @@ fn is_restored(edited: &Map<String, Value>, (custom, original): (&str, &str)) ->
     is_null(edited, custom) && is_null(edited, original)
 }
 
+const LYRICS: [(&str, &str); 3] = [
+    ("matchedLyric", "originalLyric"),
+    ("matchedTranslatedLyric", "originalTranslatedLyric"),
+    ("matchedRomanizedLyric", "originalRomanizedLyric"),
+];
+
+/// 换了歌词以后，`merged` 里原来的歌词也以歌单里那一行自己的为准；它没有时才用正在播放的那一份记着的
+/// （对齐 Android withUpdatedLyricsPreservingOriginal）
+pub(super) fn keep_own_original_lyrics(
+    before: &Value,
+    edited: &Map<String, Value>,
+    merged: &mut Value,
+) {
+    let edited_before = before["lyricSyncEdited"] == true;
+    for (matched, original) in LYRICS {
+        if !edited.contains_key(matched) {
+            continue;
+        }
+        let first = text(before.get(matched)).filter(|_| !edited_before);
+        if let Some(own) = text(before.get(original)).or(first) {
+            merged[original] = own.into();
+        }
+    }
+}
+
 /// `merged` 是合并了 `edited` 的载荷，把里面原来的歌名、歌手和封面换成 `stored` 自己的
 pub(super) fn keep_own_originals(
     stored: &TrackInfo,
@@ -208,6 +233,46 @@ mod tests {
             (cleared.title.as_str(), original_name(&cleared)),
             ("", Some("Song"))
         );
+    }
+
+    #[test]
+    fn each_playlist_remembers_the_lyrics_it_had_first() {
+        let new = json!({
+            "matchedLyric": "new", "matchedTranslatedLyric": "", "matchedLyricSource": "QQ_MUSIC",
+            "originalLyric": "of the playing copy", "lyricSyncEdited": true, "lyricSyncRevision": 9,
+        });
+        let edited = |payload: Value| {
+            let stored = track("Mine", "A", payload);
+            let updated = edit(&stored, &track("Old", "B", Value::Null), new.clone());
+            assert_eq!(updated.title, "Mine");
+            updated.sync_payload.unwrap()
+        };
+        let song = edited(json!({
+            "id": 1, "name": "Song", "customName": "Mine", "userLyricOffsetMs": 300,
+            "matchedLyric": "first", "matchedRomanizedLyric": "roman",
+        }));
+        assert_eq!(song.matched_lyric.as_deref(), Some("new"));
+        assert_eq!(song.matched_translated_lyric.as_deref(), Some(""));
+        assert_eq!(song.original_lyric.as_deref(), Some("first"));
+        assert_eq!(song.matched_romanized_lyric.as_deref(), Some("roman"));
+        assert_eq!(song.custom_name.as_deref(), Some("Mine"));
+        assert_eq!(
+            (song.user_lyric_offset_ms, song.lyric_sync_revision),
+            (300, 9)
+        );
+
+        let song = edited(json!({ "matchedLyric": "second", "originalLyric": "first" }));
+        assert_eq!(song.original_lyric.as_deref(), Some("first"));
+        // 已经改过又没记下原来的，存着的也不是原来的，和 Android 一样用正在播放的那一份记着的
+        for payload in [
+            Value::Null,
+            json!({ "matchedLyric": "mine", "lyricSyncEdited": true }),
+        ] {
+            assert_eq!(
+                edited(payload).original_lyric.as_deref(),
+                Some("of the playing copy")
+            );
+        }
     }
 
     #[test]
