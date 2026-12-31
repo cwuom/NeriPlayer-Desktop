@@ -15,6 +15,7 @@
 | `config_backup` | 配置备份的加密编解码（PBKDF2 + AES-256-GCM），格式与 Android 端一致 |
 | `sync_failure` | 同步失败分类；`Display` 是前端按代码本地化的稳定字符串 |
 | `appimage` | AppImage 的运行环境：启动系统程序前去掉包内的库路径，忽略从别的 AppImage 继承来的变量 |
+| `flatpak` | 是否在 Flatpak 沙箱里运行，以及应用 ID |
 | `events` | `EventSink`：领域 crate 向宿主投递事件的出口，宿主实现见 `src-tauri/src/events.rs` |
 
 约束：
@@ -40,6 +41,7 @@ Shared infrastructure. Depends on no project crate and not on Tauri.
 | `config_backup` | Encrypted config backup codec (PBKDF2 + AES-256-GCM), compatible with Android |
 | `sync_failure` | Sync failure classification; `Display` yields stable codes the frontend localizes |
 | `appimage` | AppImage environment: strips the bundled library paths before starting system programs, and ignores variables inherited from another AppImage |
+| `flatpak` | Whether the app runs inside a Flatpak sandbox, and its app ID |
 | `events` | `EventSink`, the outlet domain crates use to emit host events; the Tauri implementation is `src-tauri/src/events.rs` |
 
 Constraints:
