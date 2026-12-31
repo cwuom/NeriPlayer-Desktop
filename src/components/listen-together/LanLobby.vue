@@ -128,7 +128,7 @@ onUnmounted(() => { void lan.setDiscovery(false) })
           :aria-invalid="manualInvalid"
           @keydown.enter="isImeKey($event) || joinManual()"
         />
-        <button class="lt-btn" :disabled="!manualTarget || nicknameInvalid || busy" @click="joinManual">
+        <button class="lt-btn" :disabled="!manualTarget || nicknameInvalid || busy" :title="t('listen_together.join_room')" :aria-label="t('listen_together.join_room')" @click="joinManual">
           <span class="material-symbols-rounded">arrow_forward</span>
         </button>
       </div>

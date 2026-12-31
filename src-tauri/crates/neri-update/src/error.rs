@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// 更新流程的错误。`code()` 给前端做本地化，`Display` 只用于日志
 #[derive(Debug, thiserror::Error)]
@@ -14,9 +15,13 @@ pub enum UpdateError {
     /// 连不上 GitHub
     #[error("network error: {0}")]
     Network(String),
-    /// 连得上，但几乎下不动
-    #[error("too slow: {0}")]
-    TooSlow(String),
+    /// 没有断，只是等不及：几乎下不动时 `needs` 是照当时的速度还要多久，
+    /// 迟迟没有回应、不认 Range 时说不准，是 `None`
+    #[error("too slow: {reason}")]
+    TooSlow {
+        reason: String,
+        needs: Option<Duration>,
+    },
     /// GitHub 和开启的代理都没能取到
     #[error("neither GitHub nor a proxy could be used: {0}")]
     ProxyUnreachable(String),
@@ -61,7 +66,7 @@ impl UpdateError {
             Self::Io { source, .. } if is_disk_full(source) => "diskFull",
             Self::Io { .. } => "io",
             Self::Offline => "offline",
-            Self::Network(_) | Self::TooSlow(_) => "network",
+            Self::Network(_) | Self::TooSlow { .. } => "network",
             Self::ProxyUnreachable(_) => "proxyUnreachable",
             Self::Unavailable(_) => "unavailable",
             Self::RateLimited(_) => "rateLimited",
@@ -77,7 +82,10 @@ impl UpdateError {
     /// 没得到完整的答复：换一条线路也许就通了
     #[cfg(feature = "client")]
     pub(crate) fn is_unreachable(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::TooSlow(_) | Self::Clock(_))
+        matches!(
+            self,
+            Self::Network(_) | Self::TooSlow { .. } | Self::Clock(_)
+        )
     }
 
     /// 对方有答复，但给的不是我们要的文件

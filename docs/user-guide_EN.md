@@ -71,7 +71,7 @@ Release workflow artifact and is still experimental. If the interface does not o
 
 ### Updates
 
-Check for updates in Settings → About. The app prefers small incremental packages and verifies files before installing them;
+Check for updates in Settings → About. The app prefers small incremental packages, falls back to the full files when it cannot get those, and verifies files before installing them;
 Automatic update checks are off by default. The Windows installer version, macOS, and the AppImage update inside the app.
 For deb and rpm, download the new package; for Flatpak, run `flatpak update`.
 If an update is cut short by a power loss or a killed process, the next start first restores a working version.
@@ -84,7 +84,8 @@ to turn on the GitHub proxy. You can also turn it on yourself in Settings → Ab
   The app uses `gh-proxy.com`, then `gh-proxy.org`, or your own https address instead.
 - Proxies are only used for app updates, and every check tries GitHub first. Sign-in, music, and sync never go through them.
 - Updates from a proxy have to pass the same signature and file checks, so anything that was changed is not installed.
-  A proxy could still hand out old update information, which would delay when you see a new version.
+  A proxy could still hand out old update information. When it reports nothing new, the app also asks the other routes you allowed;
+  if all of them are out of date, you see the new version later.
 - Turning the proxy off or changing its address during an update stops any check or download that uses it.
   Files that already finished are kept and are not downloaded again.
 
@@ -178,7 +179,8 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Music mood** combines NetEase labels, on-device audio analysis and available lyrics in Chinese, English, Japanese and Korean.
   When lyrics are missing, the title without bracketed notes provides a weak clue.
   Listening stats show the mood distribution, genre tags, and the most played songs of each mood.
-  You can switch to on-device analysis only or turn it off. With cloud sync on, results travel with the listening stats,
+  You can switch to on-device analysis only or turn it off; turning it off stops a running analysis at once.
+  On-device analysis handles one song at a time and yields the processor to other programs. With cloud sync on, results travel with the listening stats,
   so other devices do not have to recognize the same songs again.
 - **Listen Together**: create/join rooms, invitations, playback and queue sync, member controls,
   reconnection, repeat/shuffle modes, custom servers, and configurable session playback URL sharing.
@@ -217,6 +219,8 @@ Record, clear, or restore bindings in Settings → Shortcuts; conflicts and regi
 | `L` / `D` | Like/unlike; toggle desktop lyrics |
 | `Mod + P` / `Mod + F` | Expand Now Playing; search |
 | `Esc` | Close dialogs, panels, or Now Playing in order |
+
+When `Tab` has moved to a row such as a song, playlist or setting, `Enter` or `Space` acts like a click on it; `Space` does not control playback then.
 
 Global shortcuts are disabled by default. Once enabled, `Mod + Alt + P` controls playback,
 `Mod + Alt + ←/→` changes tracks, `Mod + Alt + ↑/↓` changes volume,

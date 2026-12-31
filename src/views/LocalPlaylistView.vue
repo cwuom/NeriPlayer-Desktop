@@ -870,7 +870,7 @@ onUnmounted(() => {
 <template>
   <div ref="detailViewRef" class="detail-view" @scroll.passive="onDetailScroll">
     <header class="detail-header" data-tauri-drag-region>
-      <button class="back-btn" @click="router.back()">
+      <button class="back-btn" :title="t('common.back')" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
       <div class="header-search" v-if="!isLoading && tracks.length > 0">
@@ -989,7 +989,7 @@ onUnmounted(() => {
           @focusin="prefetchTrack(track)"
           @contextmenu.prevent.stop="openTrackContextMenu($event, track, index)"
         >
-          <button v-if="selectionMode" class="track-select" @click.stop="onTrackClick($event, () => toggleSelected(trackSelectionKey(track)), true)">
+          <button v-if="selectionMode" class="track-select" :title="t('download.select')" :aria-label="t('download.select')" :aria-pressed="selectedIds.has(trackSelectionKey(track))" @click.stop="onTrackClick($event, () => toggleSelected(trackSelectionKey(track)), true)">
             <span class="material-symbols-rounded filled">{{ selectedIds.has(trackSelectionKey(track)) ? 'check_circle' : 'radio_button_unchecked' }}</span>
           </button>
           <div v-else class="track-index">
@@ -997,12 +997,12 @@ onUnmounted(() => {
             <span v-else class="index-num">{{ index + 1 }}</span>
           </div>
           <div class="track-cover">
-            <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy">
+            <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" :thumbnail="[88, 88]" loading="lazy">
               <span class="material-symbols-rounded filled">music_note</span>
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
-          <div class="track-info">
+          <div class="track-info" role="button" tabindex="0" data-press>
             <div class="track-title">{{ track.title }}</div>
             <div class="track-meta">{{ track.artist }}<span v-if="displayAlbum(track.album)" class="track-meta-album"> · {{ displayAlbum(track.album) }}</span></div>
           </div>
@@ -1022,7 +1022,7 @@ onUnmounted(() => {
             @click.stop
           >drag_handle</button>
           <div v-else class="track-duration">{{ formatDuration(track.durationMs) }}</div>
-          <button v-if="!selectionMode" class="track-more" @click.stop="openTrackMenu($event, track, index)">
+          <button v-if="!selectionMode" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, track, index)">
             <span class="material-symbols-rounded">more_vert</span>
           </button>
         </div>

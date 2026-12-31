@@ -12,7 +12,7 @@ use crate::codec::{apply_patch, decompress_full, sha256_file, sha256_hex};
 use crate::disk;
 use crate::error::{IoContext, UpdateError, UpdateResult};
 use crate::layout::InstallLayout;
-use crate::manifest::{BlobRef, PlatformRelease};
+use crate::manifest::{BlobRef, FileEntry, PlatformRelease};
 use crate::plan::{staged_path, FileAction, Source, UpdatePlan};
 
 /// 把下载到的字节解码并核对，返回文件内容
@@ -46,47 +46,35 @@ pub async fn stage<F: RangeFetcher + Sync>(
     cancel: &AtomicBool,
     on_progress: &mut (dyn FnMut(Progress) + Send),
 ) -> UpdateResult<()> {
-    let total = plan.summary().download_bytes;
-    let mut downloaded = 0u64;
     std::fs::create_dir_all(staging).at(staging)?;
-
+    let mut download = Download {
+        layout,
+        release,
+        fetcher,
+        cancel,
+        on_progress,
+        downloaded: 0,
+        total: plan.summary().download_bytes,
+        missing_patches: Vec::new(),
+    };
     for action in plan.changed() {
         if cancel.load(Ordering::Relaxed) {
             return Err(UpdateError::Cancelled);
         }
         let entry = &action.entry;
-        let (blob, offset, length) = match action.source {
+        let planned = match action.source {
             Source::Unchanged | Source::Link => continue,
-            Source::Full => (&release.blob, entry.offset, entry.length),
-            Source::Patch {
-                set,
-                offset,
-                length,
-            } => (&release.patches[set].blob, offset, length),
+            Source::Full => entry.length,
+            Source::Patch { length, .. } => length,
         };
         let target = staged_path(staging, &entry.path);
         if staged_matches(&target, &entry.sha256) {
-            downloaded += length;
-            on_progress(Progress { downloaded, total });
+            download.finish(planned);
             continue;
         }
-
-        let mut report = |received: u64| {
-            let downloaded = downloaded + received.min(length);
-            on_progress(Progress { downloaded, total });
-        };
-        let accept = |encoded: &[u8]| {
-            // 下载途中（包括最后一块的进度回调里）按了取消：这个文件不再解码写入
-            if cancel.load(Ordering::Relaxed) {
-                return Err(UpdateError::Cancelled);
-            }
-            decode(layout, action, encoded, length)
-        };
-        let range = offset..offset + length;
-        let content = fetcher.fetch(blob, range, &mut report, &accept).await?;
+        let (content, length) = download.fetch(action, planned).await?;
         write_staged(&target, &content, entry.mode)?;
-        downloaded += length;
-        on_progress(Progress { downloaded, total });
+        download.finish(length);
     }
     // 已写好的暂存文件保留给下次复用，但取消了就不能报告暂存完成
     if cancel.load(Ordering::Relaxed) {
@@ -95,27 +83,107 @@ pub async fn stage<F: RangeFetcher + Sync>(
     Ok(())
 }
 
+struct Download<'a, F> {
+    layout: &'a InstallLayout,
+    release: &'a PlatformRelease,
+    fetcher: &'a F,
+    cancel: &'a AtomicBool,
+    on_progress: &'a mut (dyn FnMut(Progress) + Send),
+    downloaded: u64,
+    total: u64,
+    /// 取不到的补丁包（`PlatformRelease::patches` 的下标），里面别的补丁也不再去要
+    missing_patches: Vec<usize>,
+}
+
+impl<F: RangeFetcher + Sync> Download<'_, F> {
+    /// 取一个文件，返回内容和下载的字节数。补丁哪条线路都给不了时，改用同一份清单里的完整文件
+    async fn fetch(&mut self, action: &FileAction, planned: u64) -> UpdateResult<(Vec<u8>, u64)> {
+        let entry = &action.entry;
+        if let Source::Patch { set, offset, .. } = action.source {
+            if !self.missing_patches.contains(&set) {
+                let blob = &self.release.patches[set].blob;
+                let patched = self.fetch_part(action, blob, offset..offset + planned, true);
+                match patched.await {
+                    Err(error) if full_file_may_help(&error) => {
+                        log::warn!(target: "update", "no patch for {}, using the full file: {error}", entry.path);
+                        self.missing_patches.push(set);
+                    }
+                    patched => return Ok((patched?, planned)),
+                }
+            }
+            self.total += entry.length - planned;
+        }
+        let range = entry.offset..entry.offset + entry.length;
+        let blob = &self.release.blob;
+        let content = self.fetch_part(action, blob, range, false).await?;
+        Ok((content, entry.length))
+    }
+
+    async fn fetch_part(
+        &mut self,
+        action: &FileAction,
+        blob: &BlobRef,
+        range: Range<u64>,
+        patch: bool,
+    ) -> UpdateResult<Vec<u8>> {
+        let length = range.end - range.start;
+        let (before, total) = (self.downloaded, self.total);
+        let mut report = |received: u64| {
+            let downloaded = before + received.min(length);
+            (self.on_progress)(Progress { downloaded, total });
+        };
+        let (layout, cancel) = (self.layout, self.cancel);
+        let accept = |encoded: &[u8]| {
+            // 下载途中（包括最后一块的进度回调里）按了取消：这个文件不再解码写入
+            if cancel.load(Ordering::Relaxed) {
+                return Err(UpdateError::Cancelled);
+            }
+            decode(layout, &action.entry, encoded, length, patch)
+        };
+        (self.fetcher)
+            .fetch(blob, range, &mut report, &accept)
+            .await
+    }
+
+    fn finish(&mut self, length: u64) {
+        self.downloaded += length;
+        let (downloaded, total) = (self.downloaded, self.total);
+        (self.on_progress)(Progress { downloaded, total });
+    }
+}
+
+/// 换成完整文件有没有用：没联网、时钟不对、被取消、磁盘写不了时没用；
+/// 只有直连又断了线，说明不是补丁的问题
+fn full_file_may_help(error: &UpdateError) -> bool {
+    matches!(
+        error,
+        UpdateError::Unavailable(_)
+            | UpdateError::RateLimited(_)
+            | UpdateError::ProxyUnreachable(_)
+            | UpdateError::Corrupted { .. }
+    )
+}
+
 /// 解出文件内容并核对 SHA-256；取回来的字节可能经过第三方代理，核对通过之前都不可信
 fn decode(
     layout: &InstallLayout,
-    action: &FileAction,
+    entry: &FileEntry,
     encoded: &[u8],
     length: u64,
+    patch: bool,
 ) -> UpdateResult<Vec<u8>> {
-    let entry = &action.entry;
     let corrupted = || UpdateError::Corrupted {
         path: entry.path.clone(),
     };
     if encoded.len() as u64 != length {
         return Err(corrupted());
     }
-    let content = match action.source {
-        Source::Patch { .. } => {
-            let base_path = layout.local_path(&entry.path);
-            let base = std::fs::read(&base_path).at(&base_path)?;
-            apply_patch(&base, encoded, entry.size)
-        }
-        _ => decompress_full(encoded, entry.size),
+    let content = if patch {
+        let base_path = layout.local_path(&entry.path);
+        let base = std::fs::read(&base_path).at(&base_path)?;
+        apply_patch(&base, encoded, entry.size)
+    } else {
+        decompress_full(encoded, entry.size)
     }
     .map_err(|error| {
         log::warn!(target: "update", "decode {}: {error}", entry.path);
@@ -159,224 +227,4 @@ pub(crate) fn set_mode(_path: &Path, _mode: Option<u32>) -> UpdateResult<()> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::codec::{compress_full, make_patch};
-    use crate::manifest::{FileEntry, PatchEntry, PatchSet};
-    use crate::plan::{build_plan, FsLocalState};
-    use std::collections::HashMap;
-
-    /// 内存里的 blob 表，按 URL 取数据
-    pub(crate) struct MemoryFetcher(pub HashMap<String, Vec<u8>>);
-
-    impl RangeFetcher for MemoryFetcher {
-        async fn fetch(
-            &self,
-            blob: &BlobRef,
-            range: Range<u64>,
-            on_received: &mut (dyn FnMut(u64) + Send),
-            accept: &Accept<'_>,
-        ) -> UpdateResult<Vec<u8>> {
-            let data = &self.0[&blob.url];
-            on_received(range.end - range.start);
-            accept(&data[range.start as usize..range.end as usize])
-        }
-    }
-
-    pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
-        // 测试里的 future 不会真正挂起，手动轮询一次即可，省得为单测引入运行时
-        let waker = std::task::Waker::noop();
-        let mut context = std::task::Context::from_waker(waker);
-        let mut future = std::pin::pin!(future);
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(value) => value,
-            std::task::Poll::Pending => panic!("test future unexpectedly pending"),
-        }
-    }
-
-    fn entry(path: &str, content: &[u8], offset: u64, length: u64) -> FileEntry {
-        FileEntry {
-            path: path.into(),
-            size: content.len() as u64,
-            sha256: sha256_hex(content),
-            mode: Some(0o755),
-            link: None,
-            offset,
-            length,
-        }
-    }
-
-    #[test]
-    fn stages_patched_and_full_files_and_resumes() {
-        let install = tempfile::tempdir().unwrap();
-        let old_exe = vec![7u8; 50_000];
-        let mut new_exe = old_exe.clone();
-        new_exe[100..110].copy_from_slice(b"new-binary");
-        std::fs::write(install.path().join("app.exe"), &old_exe).unwrap();
-
-        let new_dll = b"fresh dll".to_vec();
-        let exe_full = compress_full(&new_exe).unwrap();
-        let dll_full = compress_full(&new_dll).unwrap();
-        let mut blob = exe_full.clone();
-        blob.extend_from_slice(&dll_full);
-        let patch = make_patch(&old_exe, &new_exe).unwrap();
-
-        let release = PlatformRelease {
-            blob: BlobRef {
-                url: "full".into(),
-                size: blob.len() as u64,
-                sha256: sha256_hex(&blob),
-            },
-            files: vec![
-                entry("app.exe", &new_exe, 0, exe_full.len() as u64),
-                entry(
-                    "ffmpeg/new.dll",
-                    &new_dll,
-                    exe_full.len() as u64,
-                    dll_full.len() as u64,
-                ),
-            ],
-            patches: vec![PatchSet {
-                from_version: "1.0.0".into(),
-                blob: BlobRef {
-                    url: "patch".into(),
-                    size: patch.len() as u64,
-                    sha256: sha256_hex(&patch),
-                },
-                entries: vec![PatchEntry {
-                    path: "app.exe".into(),
-                    base_sha256: sha256_hex(&old_exe),
-                    offset: 0,
-                    length: patch.len() as u64,
-                }],
-            }],
-        };
-        let layout = InstallLayout::Directory {
-            root: install.path().to_path_buf(),
-        };
-        let plan = build_plan(&release, &FsLocalState { layout: &layout });
-        let fetcher = MemoryFetcher(HashMap::from([
-            ("full".into(), blob),
-            ("patch".into(), patch),
-        ]));
-        let staging = layout.staging_dir();
-        let cancel = AtomicBool::new(false);
-
-        let mut seen = Vec::new();
-        block_on(stage(
-            &layout,
-            &release,
-            &plan,
-            &staging,
-            &fetcher,
-            &cancel,
-            &mut |p| seen.push(p),
-        ))
-        .unwrap();
-        assert_eq!(std::fs::read(staging.join("app.exe")).unwrap(), new_exe);
-        assert_eq!(
-            std::fs::read(staging.join("ffmpeg").join("new.dll")).unwrap(),
-            new_dll
-        );
-        let total = plan.summary().download_bytes;
-        assert_eq!(
-            seen.last(),
-            Some(&Progress {
-                downloaded: total,
-                total
-            })
-        );
-
-        // 再跑一次：暂存文件已校验通过，不再请求网络
-        let empty = MemoryFetcher(HashMap::new());
-        block_on(stage(
-            &layout,
-            &release,
-            &plan,
-            &staging,
-            &empty,
-            &cancel,
-            &mut |_| {},
-        ))
-        .unwrap();
-
-        cancel.store(true, Ordering::Relaxed);
-        let result = block_on(stage(
-            &layout,
-            &release,
-            &plan,
-            &staging,
-            &empty,
-            &cancel,
-            &mut |_| {},
-        ));
-        assert!(matches!(result, Err(UpdateError::Cancelled)));
-    }
-
-    #[test]
-    fn cancelling_during_the_last_download_is_not_reported_as_success() {
-        let install = tempfile::tempdir().unwrap();
-        let content = b"only file".to_vec();
-        let frame = compress_full(&content).unwrap();
-        let release = PlatformRelease {
-            blob: BlobRef {
-                url: "full".into(),
-                size: frame.len() as u64,
-                sha256: sha256_hex(&frame),
-            },
-            files: vec![entry("app.exe", &content, 0, frame.len() as u64)],
-            patches: vec![],
-        };
-        let layout = InstallLayout::Directory {
-            root: install.path().to_path_buf(),
-        };
-        let plan = build_plan(&release, &FsLocalState { layout: &layout });
-        let fetcher = MemoryFetcher(HashMap::from([("full".into(), frame)]));
-        let cancel = AtomicBool::new(false);
-        // 用户在最后一块数据的进度回调期间按下取消
-        let result = block_on(stage(
-            &layout,
-            &release,
-            &plan,
-            &layout.staging_dir(),
-            &fetcher,
-            &cancel,
-            &mut |_| cancel.store(true, Ordering::Relaxed),
-        ));
-        assert!(matches!(result, Err(UpdateError::Cancelled)));
-        assert!(!layout.staging_dir().join("app.exe").exists());
-    }
-
-    #[test]
-    fn rejects_content_that_does_not_match_the_manifest() {
-        let install = tempfile::tempdir().unwrap();
-        let frame = compress_full(b"tampered").unwrap();
-        let mut file = entry("app.exe", b"expected", 0, frame.len() as u64);
-        file.size = 8;
-        let release = PlatformRelease {
-            blob: BlobRef {
-                url: "full".into(),
-                size: frame.len() as u64,
-                sha256: sha256_hex(&frame),
-            },
-            files: vec![file],
-            patches: vec![],
-        };
-        let layout = InstallLayout::Directory {
-            root: install.path().to_path_buf(),
-        };
-        let plan = build_plan(&release, &FsLocalState { layout: &layout });
-        let fetcher = MemoryFetcher(HashMap::from([("full".into(), frame)]));
-        let result = block_on(stage(
-            &layout,
-            &release,
-            &plan,
-            &layout.staging_dir(),
-            &fetcher,
-            &AtomicBool::new(false),
-            &mut |_| {},
-        ));
-        assert!(matches!(result, Err(UpdateError::Corrupted { .. })));
-        assert!(!layout.staging_dir().join("app.exe").exists());
-    }
-}
+pub(crate) mod tests;
