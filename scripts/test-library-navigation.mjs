@@ -136,6 +136,8 @@ await test('every custom button in the library answers both Enter and Space like
   visit(parse(source).descriptor.template.ast)
   assert.ok(buttons.length >= 5, 'the library keeps its custom button rows')
   for (const button of buttons) {
+    // 这一类由 integrations/rowKeys.ts 统一处理两个键
+    if (button.props.some(prop => prop.name === 'data-press')) continue
     const keys = button.props.filter(prop => prop.type === 7 && prop.name === 'on' && prop.arg?.content === 'keydown')
       .map(prop => prop.modifiers.map(modifier => modifier.content ?? modifier).join('.'))
     const line = button.loc.start.line

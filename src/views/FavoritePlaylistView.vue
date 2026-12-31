@@ -156,7 +156,7 @@ onMounted(load)
 <template>
   <div ref="viewRef" class="detail-view" @scroll="onTrackListScroll">
     <div class="detail-header" data-tauri-drag-region>
-      <button class="back-btn" @click="router.back()">
+      <button class="back-btn" :title="t('common.back')" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
       <div class="header-title">{{ name || t('library.tab_favorites') }}</div>
@@ -223,7 +223,7 @@ onMounted(load)
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
-          <div class="track-info">
+          <div class="track-info" role="button" tabindex="0" data-press>
             <div class="track-title">{{ track.title }}</div>
             <div class="track-meta">{{ track.artist }}</div>
           </div>

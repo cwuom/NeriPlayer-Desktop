@@ -15,6 +15,7 @@ import { removeLegacyCacheBuckets } from './modules/persistence/persistentCache'
 import { installNativeContextMenuPolicy } from './integrations/nativeContextMenu'
 import { installZoomGuard } from './integrations/zoomGuard'
 import { installDragClickGuard } from './integrations/dragClickGuard'
+import { installRowKeys } from './integrations/rowKeys'
 import { installMacTrafficLightAlignment } from './integrations/macTrafficLights'
 import { installRangeFill } from './integrations/rangeFill'
 import { installRenderRecovery } from './integrations/renderRecovery'
@@ -37,6 +38,7 @@ setViewTransitionSupported(detectPlatform() !== 'linux')
 installNativeContextMenuPolicy()
 installZoomGuard()
 installDragClickGuard()
+installRowKeys()
 
 const windowKind = new URLSearchParams(window.location.search).get('window')
 

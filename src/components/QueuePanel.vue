@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useI18n } from 'vue-i18n'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useIncrementalList } from '@/composables/useIncrementalList'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
@@ -30,6 +31,8 @@ function handleEscKeydown(event: KeyboardEvent) {
   event.preventDefault()
   emit('close')
 }
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => true, panelRef)
 onMounted(() => document.addEventListener('keydown', handleEscKeydown))
 onUnmounted(() => {
   document.removeEventListener('keydown', handleEscKeydown)
@@ -340,7 +343,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 
 <template>
   <div class="queue-overlay" @click.self="emit('close')">
-    <div class="queue-panel">
+    <div ref="panelRef" class="queue-panel" role="dialog" aria-modal="true" :aria-label="t('player.queue')" tabindex="-1" @keydown.tab="keepTabInside">
       <header class="queue-header">
         <h3>{{ t('player.queue') }}</h3>
         <span class="queue-count">{{ player.queue.length }}</span>
@@ -357,7 +360,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
         <button v-if="player.queue.length > 0" class="queue-clear" @click="clearQueue">
           {{ t('player.clear_queue') }}
         </button>
-        <button class="queue-close" @click="emit('close')">
+        <button class="queue-close" :title="t('common.close')" :aria-label="t('common.close')" @click="emit('close')">
           <span class="material-symbols-rounded">close</span>
         </button>
       </header>
@@ -405,7 +408,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
-          <div class="qi-info">
+          <div class="qi-info" role="button" tabindex="0" data-press>
             <div class="qi-title">
               <span
                 v-if="player.isHeartbeatInserted(entry.track)"
@@ -434,10 +437,10 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
           >
             <span class="material-symbols-rounded">drag_handle</span>
           </button>
-          <button class="qi-more" :title="t('player.more_options')" @click.stop="openQueueContextMenu($event, entry.queueIndex)">
+          <button class="qi-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openQueueContextMenu($event, entry.queueIndex)">
             <span class="material-symbols-rounded">more_vert</span>
           </button>
-          <button class="qi-remove" @click.stop="removeFromQueue(entry.queueIndex)">
+          <button class="qi-remove" :title="t('server.remove')" :aria-label="t('server.remove')" @click.stop="removeFromQueue(entry.queueIndex)">
             <span class="material-symbols-rounded">close</span>
           </button>
         </div>

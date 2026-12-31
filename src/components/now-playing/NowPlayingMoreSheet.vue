@@ -41,6 +41,7 @@ import { useSheetResize } from './sheet/useSheetResize'
 import { useTrackInfoEditing } from './useTrackInfoEditing'
 import { useTrackNavigation } from './useTrackNavigation'
 import { useArtistDislike } from './sheet/useArtistDislike'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 import { useNeteasePlaylistCollection } from '@/composables/useNeteaseSyncPlaylists'
 
@@ -68,6 +69,7 @@ const PERSISTENT_SHEET_VIEWS = new Set(['lyrics-fill', 'search', 'editinfo', 'ly
 const sheetPersistent = computed(() => PERSISTENT_SHEET_VIEWS.has(moreSheetView.value))
 const sheetNudge = ref(false)
 const sheetRef = ref<HTMLElement | null>(null)
+const { keepTabInside } = useDialogFocus(() => player.hasPlaybackSession && showMoreSheet.value, sheetRef)
 
 // 整个面板是同一个滚动容器：从主菜单底部点进较长的子视图时，不能停在主菜单的滚动位置
 function scrollSheetToTop() {
@@ -225,11 +227,14 @@ async function switchQuality(key: string) {
         ref="sheetRef"
         class="np-more-sheet"
         role="dialog"
+        aria-modal="true"
         :aria-label="t('player.more_options')"
+        tabindex="-1"
         :class="{ 'np-more-sheet--nudge': sheetNudge, 'np-more-sheet--menu': settledView === 'main', 'np-more-sheet--wide': PERSISTENT_SHEET_VIEWS.has(settledView) }"
         @click.stop
         @pointerdown.capture="onSheetTouched"
         @keydown.capture="onSheetTouched"
+        @keydown.tab="keepTabInside"
         @animationend.self="sheetNudge = false"
       >
         <button
@@ -498,7 +503,7 @@ async function switchQuality(key: string) {
         <!-- 子视图：歌词偏移（显示与编辑的都是实际生效的偏移） -->
         <template v-else-if="moreSheetView === 'offset'">
           <div class="np-more-sub-header">
-            <button class="np-more-back" @click="goBackToMain()">
+            <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="goBackToMain()">
               <span class="material-symbols-rounded">arrow_back</span>
             </button>
             <h4 class="np-more-title">{{ t('player.lyric_offset') }}</h4>
@@ -551,7 +556,7 @@ async function switchQuality(key: string) {
         <!-- 子视图：音频效果，与工具栏的音效弹层是同一个面板 -->
         <template v-else-if="moreSheetView === 'effects'">
           <div class="np-more-sub-header">
-            <button class="np-more-back" @click="goBackToMain()">
+            <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="goBackToMain()">
               <span class="material-symbols-rounded">arrow_back</span>
             </button>
             <h4 class="np-more-title">{{ t('player.audio_effects') }}</h4>
@@ -572,7 +577,7 @@ async function switchQuality(key: string) {
         <!-- 子视图：获取歌曲信息 -->
         <template v-else-if="moreSheetView === 'search'">
           <div class="np-more-sub-header">
-            <button class="np-more-back" @click="goBackToMain()">
+            <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="goBackToMain()">
               <span class="material-symbols-rounded">arrow_back</span>
             </button>
             <h4 class="np-more-title">{{ t('player.get_info') }}</h4>
@@ -584,7 +589,7 @@ async function switchQuality(key: string) {
               :placeholder="t('player.search_song')"
               @keydown.enter="doSearch"
             />
-            <button class="np-more-search-btn" @click="doSearch" :disabled="isSearching">
+            <button class="np-more-search-btn" :title="t('nav.search')" :aria-label="t('nav.search')" @click="doSearch" :disabled="isSearching">
               <span class="material-symbols-rounded">search</span>
             </button>
           </div>
@@ -679,7 +684,7 @@ async function switchQuality(key: string) {
         <!-- 子视图：编辑歌曲信息 -->
         <template v-else-if="moreSheetView === 'editinfo'">
           <div class="np-more-sub-header">
-            <button class="np-more-back" @click="goBackToMain()">
+            <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="goBackToMain()">
               <span class="material-symbols-rounded">arrow_back</span>
             </button>
             <h4 class="np-more-title">{{ t('player.edit_info') }}</h4>
@@ -752,7 +757,7 @@ async function switchQuality(key: string) {
         <!-- 子视图：音质切换 -->
         <template v-else-if="moreSheetView === 'quality'">
           <div class="np-more-sub-header">
-            <button class="np-more-back" @click="goBackToMain()">
+            <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="goBackToMain()">
               <span class="material-symbols-rounded">arrow_back</span>
             </button>
             <h4 class="np-more-title">{{ t('player.quality_switch') }}</h4>
@@ -781,7 +786,7 @@ async function switchQuality(key: string) {
         <!-- 子视图：歌词编辑器（对齐 Android LyricsEditorSheet） -->
         <template v-else-if="moreSheetView === 'lyrics-editor'">
           <div class="np-more-sub-header">
-            <button class="np-more-back" @click="leaveLyricsEditor()">
+            <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="leaveLyricsEditor()">
               <span class="material-symbols-rounded">arrow_back</span>
             </button>
             <h4 class="np-more-title">{{ t('player.lyrics_editor') }}</h4>
@@ -848,7 +853,7 @@ async function switchQuality(key: string) {
         <!-- 子视图：歌词匹配（对齐 Android 歌词编辑器「匹配」；从菜单进来时直接应用） -->
         <template v-else-if="moreSheetView === 'lyrics-fill'">
           <div class="np-more-sub-header">
-            <button class="np-more-back" @click="leaveLyricMatch()">
+            <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="leaveLyricMatch()">
               <span class="material-symbols-rounded">arrow_back</span>
             </button>
             <h4 class="np-more-title">{{ t(lyricMatchTarget === 'editor' ? 'player.lyrics_match' : 'player.lyrics_fill') }}</h4>

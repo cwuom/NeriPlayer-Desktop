@@ -607,7 +607,7 @@ onMounted(() => {
         @blur="isFocused = false"
         @keydown.enter="rememberSearch"
       />
-      <button v-if="searchQuery" class="clear-btn" @click="searchQuery = ''; searchStore.clear()">
+      <button v-if="searchQuery" class="clear-btn" :title="t('common.clear')" :aria-label="t('common.clear')" @click="searchQuery = ''; searchStore.clear()">
         <span class="material-symbols-rounded" style="font-size: 20px">close</span>
       </button>
     </div>
@@ -694,8 +694,8 @@ onMounted(() => {
           :class="{ playing: item.kind === 'song' && player.currentTrack?.id === item.id }"
           role="button"
           tabindex="0"
+          data-press
           @click="openResult(item)"
-          @keydown.enter="openResult(item)"
           @contextmenu="openResultMenu($event, item)"
         >
           <div class="result-cover" :class="{ round: item.kind === 'artist' }">
@@ -767,6 +767,7 @@ onMounted(() => {
             v-for="pl in qualityPlaylists"
             :key="pl.id"
             class="playlist-card"
+            role="button" tabindex="0" data-press
             @click="goToPlaylist(pl)"
             @contextmenu="collectionMenuRef?.open($event, { route: { name: 'netease-playlist', params: { id: pl.id } }, webUrl: collectionWebUrl('netease', 'playlist', pl.id) }, platformPlaylistFavoriteTarget('netease', pl))"
           >
@@ -819,7 +820,7 @@ onMounted(() => {
               </div>
             </div>
             <div class="discovery-row">
-              <div v-for="item in shelf.items" :key="item.id" class="discovery-card video" @click="playDiscoveryItem(item)" @contextmenu="trackMenuRef?.open($event, discoveryTrack(item))">
+              <div v-for="item in shelf.items" :key="item.id" class="discovery-card video" role="button" tabindex="0" data-press @click="playDiscoveryItem(item)" @contextmenu="trackMenuRef?.open($event, discoveryTrack(item))">
                 <div class="discovery-cover wide">
                   <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" :thumbnail="[336, 189]" loading="lazy">
                     <span class="material-symbols-rounded filled">movie</span>
@@ -842,7 +843,7 @@ onMounted(() => {
               <h2 class="section-title">{{ shelf.title }}</h2>
             </div>
             <div class="discovery-row">
-              <div v-for="item in shelf.items.slice(0, 10)" :key="item.browseId || item.videoId || item.title" class="discovery-card" @click="goToYoutubeShelfItem(item, shelf.title)" @contextmenu="openYoutubeShelfMenu($event, item, shelf.title)">
+              <div v-for="item in shelf.items.slice(0, 10)" :key="item.browseId || item.videoId || item.title" class="discovery-card" role="button" tabindex="0" data-press @click="goToYoutubeShelfItem(item, shelf.title)" @contextmenu="openYoutubeShelfMenu($event, item, shelf.title)">
                 <div class="discovery-cover">
                   <BilibiliCoverImage v-if="item.coverUrl" :src="item.coverUrl" loading="lazy">
                     <span class="material-symbols-rounded filled">music_note</span>
@@ -868,7 +869,7 @@ onMounted(() => {
               </div>
             </div>
             <div class="discovery-row">
-              <div v-for="item in shelf.items" :key="item.id" class="discovery-card" @click="playDiscoveryItem(item)" @contextmenu="trackMenuRef?.open($event, discoveryTrack(item))">
+              <div v-for="item in shelf.items" :key="item.id" class="discovery-card" role="button" tabindex="0" data-press @click="playDiscoveryItem(item)" @contextmenu="trackMenuRef?.open($event, discoveryTrack(item))">
                 <div class="discovery-cover">
                   <BilibiliCoverImage v-if="item.cover_url" :src="item.cover_url" loading="lazy">
                     <span class="material-symbols-rounded filled">music_note</span>

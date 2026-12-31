@@ -16,6 +16,7 @@ import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import {
   createContextMenuItem,
@@ -33,6 +34,8 @@ const { t, locale } = useI18n()
 const searchQuery = ref('')
 const showClearConfirm = ref(false)
 useEscapeClose(() => showClearConfirm.value, () => { showClearConfirm.value = false })
+const clearDialogRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => showClearConfirm.value, clearDialogRef)
 const trackMenu = ref<{ show: boolean; x: number; y: number; track: TrackInfo | null }>({
   show: false, x: 0, y: 0, track: null,
 })
@@ -257,7 +260,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
 <template>
   <div ref="viewRef" class="detail-view" @scroll.passive="onViewScroll">
     <header class="detail-header" data-tauri-drag-region>
-      <button class="back-btn" @click="router.back()">
+      <button class="back-btn" :title="t('common.back')" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
       <h2 class="header-title">{{ t('home.recent_play') }}</h2>
@@ -278,14 +281,14 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
           <span class="material-symbols-rounded filled">play_arrow</span>
           {{ t('player.play_all') }}
         </button>
-        <button class="action-btn" @click="shufflePlay">
+        <button class="action-btn" :title="t('player.shuffle_play')" :aria-label="t('player.shuffle_play')" @click="shufflePlay">
           <span class="material-symbols-rounded">shuffle</span>
         </button>
         <button class="action-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
           <span class="material-symbols-rounded">checklist</span>
         </button>
         <div style="flex:1" />
-        <button class="action-btn danger" @click="showClearConfirm = true">
+        <button class="action-btn danger" :title="t('recent.clear_history')" :aria-label="t('recent.clear_history')" @click="showClearConfirm = true">
           <span class="material-symbols-rounded">delete_sweep</span>
         </button>
       </div>
@@ -316,7 +319,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
           @click="playEntry(index)"
           @contextmenu.prevent.stop="openTrackContextMenu($event, entry.track)"
         >
-          <button v-if="selectionMode" class="track-select" @click.stop="toggleSelected(historyEntryKey(entry.track))">
+          <button v-if="selectionMode" class="track-select" :title="t('download.select')" :aria-label="t('download.select')" :aria-pressed="selectedIds.has(historyEntryKey(entry.track))" @click.stop="toggleSelected(historyEntryKey(entry.track))">
             <span class="material-symbols-rounded filled">{{ selectedIds.has(historyEntryKey(entry.track)) ? 'check_circle' : 'radio_button_unchecked' }}</span>
           </button>
           <div v-else class="track-index">
@@ -329,17 +332,17 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
-          <div class="track-info">
+          <div class="track-info" role="button" tabindex="0" data-press>
             <div class="track-title">{{ entry.track.title || t('stats.unknown_track') }}</div>
             <div class="track-meta">{{ entry.track.artist }}<span v-if="displayAlbum(entry.track.album)" class="track-meta-album">{{ entry.track.artist ? ' · ' : '' }}{{ displayAlbum(entry.track.album) }}</span></div>
           </div>
           <div class="track-album">{{ displayAlbum(entry.track.album) }}</div>
           <div class="track-time-ago">{{ formatRelativeTime(entry.playedAt) }}</div>
           <div class="track-duration">{{ formatDuration(entry.track.durationMs) }}</div>
-          <button v-if="!selectionMode" class="track-more" @click.stop="openTrackMenu($event, entry.track)">
+          <button v-if="!selectionMode" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, entry.track)">
             <span class="material-symbols-rounded">more_vert</span>
           </button>
-          <button v-if="!selectionMode" class="track-remove" @click.stop="history.remove(historyEntryKey(entry.track))">
+          <button v-if="!selectionMode" class="track-remove" :title="t('server.remove')" :aria-label="t('server.remove')" @click.stop="history.remove(historyEntryKey(entry.track))">
             <span class="material-symbols-rounded">close</span>
           </button>
         </div>
@@ -349,7 +352,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
     <!-- 清空确认对话框 -->
     <Teleport to="body">
       <div v-if="showClearConfirm" class="dialog-overlay" @click="showClearConfirm = false">
-        <div class="dialog-card" @click.stop>
+        <div ref="clearDialogRef" class="dialog-card" role="dialog" aria-modal="true" :aria-label="t('recent.clear_history')" tabindex="-1" @click.stop @keydown.tab="keepTabInside">
           <h3>{{ t('recent.clear_history') }}</h3>
           <p>{{ t('recent.clear_confirm_msg') }}</p>
           <div class="dialog-actions">

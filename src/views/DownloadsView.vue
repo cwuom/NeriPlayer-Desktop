@@ -542,7 +542,7 @@ function progressWidth(task: ActiveDownloadTask) {
           <div v-if="!embedded" class="search-box">
             <span class="material-symbols-rounded">search</span>
             <input v-model="searchQuery" :placeholder="t('download.search_placeholder')" />
-            <button v-if="searchQuery" @click="searchQuery = ''">
+            <button v-if="searchQuery" :title="t('common.clear')" :aria-label="t('common.clear')" @click="searchQuery = ''">
               <span class="material-symbols-rounded">close</span>
             </button>
           </div>
@@ -581,7 +581,7 @@ function progressWidth(task: ActiveDownloadTask) {
           @dblclick="onTrackDoubleClick($event, () => playDownloadedTrack(track), selectionMode)"
           @contextmenu.prevent.stop="handleDownloadedRowContextMenu($event, track)"
         >
-          <button v-if="selectionMode" class="select-dot" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
+          <button v-if="selectionMode" class="select-dot" :title="t('download.select')" :aria-label="t('download.select')" :aria-pressed="selectedIds.has(track.id)" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
             <span class="material-symbols-rounded filled">{{ selectedIds.has(track.id) ? 'check_circle' : 'radio_button_unchecked' }}</span>
           </button>
 
@@ -593,7 +593,7 @@ function progressWidth(task: ActiveDownloadTask) {
             <div class="play-overlay"><span class="material-symbols-rounded">play_arrow</span></div>
           </div>
 
-          <div class="track-info">
+          <div class="track-info" role="button" tabindex="0" data-press>
             <div class="track-title">{{ track.title }}</div>
             <div class="track-meta">{{ track.artist || '—' }}<template v-if="displayAlbum(track.album)"> · {{ displayAlbum(track.album) }}</template></div>
           </div>

@@ -220,6 +220,8 @@ Record, clear, or restore bindings in Settings → Shortcuts; conflicts and regi
 | `Mod + P` / `Mod + F` | Expand Now Playing; search |
 | `Esc` | Close dialogs, panels, or Now Playing in order |
 
+When `Tab` has moved to a row such as a song, playlist or setting, `Enter` or `Space` acts like a click on it; `Space` does not control playback then.
+
 Global shortcuts are disabled by default. Once enabled, `Mod + Alt + P` controls playback,
 `Mod + Alt + ←/→` changes tracks, `Mod + Alt + ↑/↓` changes volume,
 `Mod + Alt + L` toggles like, `Mod + Alt + D` toggles desktop lyrics,
