@@ -346,7 +346,8 @@ pub fn build_local_sync_data(
         playback_stat_buckets: buckets,
         playlist_song_deletions: local_playlist_song_deletions(&store),
         extensions: metadata.extensions,
-    })
+    }
+    .without_local_files())
 }
 
 fn attach_moods(stats: &mut [SyncTrackStat], mut moods: HashMap<String, Vec<SyncTrackMood>>) {

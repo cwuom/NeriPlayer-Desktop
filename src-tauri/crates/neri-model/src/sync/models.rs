@@ -1346,6 +1346,10 @@ pub struct SyncPlaybackStatBucket {
     pub hourly_totals: Vec<SyncPlaybackHourTotal>,
 }
 
+/// 撤销加歌留下的删除记录用这个时间：只收回记下的那几个令牌，不算删过这首歌，
+/// 云端早就有的旧副本（没有令牌，只能比时间）不受影响。Android 会丢掉时间为 0 的记录，所以是 1
+pub const UNDONE_ADDITION_AT: i64 = 1;
+
 /// 歌单内歌曲删除记录
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]

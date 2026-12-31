@@ -154,7 +154,9 @@ pub(super) fn merge_imported_playlists(
         match index {
             Some(index) => {
                 claimed.insert(index);
-                if playlists[index].id != playlist.id {
+                if playlists[index].id == playlist.id {
+                    inherit_memberships(&mut playlist, &playlists[index]);
+                } else {
                     replaced.insert(playlist.id.clone(), playlists[index].id.clone());
                 }
                 playlists[index] = playlist;
@@ -166,6 +168,27 @@ pub(super) fn merge_imported_playlists(
         }
     }
     replaced
+}
+
+/// 旧备份没有成员令牌。同一个歌单里还是那首歌就沿用原来的，
+/// 否则导入后删掉它，删除记录对不上云端那次加入，下次同步又会回来
+fn inherit_memberships(
+    imported: &mut neri_model::sync::models::SyncPlaylist,
+    known: &neri_model::sync::models::SyncPlaylist,
+) {
+    let mut tokens = std::collections::HashMap::<String, Vec<_>>::new();
+    for song in &known.songs {
+        tokens
+            .entry(song.identity().stable_key())
+            .or_default()
+            .extend_from_slice(&song.sync_membership_tokens);
+    }
+    for song in &mut imported.songs {
+        if song.sync_membership_tokens.is_empty() {
+            let known = tokens.get(&song.identity().stable_key()).cloned();
+            song.sync_membership_tokens = known.unwrap_or_default();
+        }
+    }
 }
 
 /// 合并桌面格式导出的歌单：同名歌单保留本地版本，新歌单 ID 与本地冲突时换发新 ID

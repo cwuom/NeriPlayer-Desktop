@@ -467,6 +467,8 @@ Current sync targets:
   Their local data is not affected, and syncing resumes after an update.
 - **Security boundary**: remote archives are not end-to-end encrypted.
   Audio, downloaded files, platform cookies, and playback tokens are not uploaded.
+  Statistics, lyric edits, and removal records of local songs stay on this device, so no file path is uploaded.
+  Paths that older versions wrote into the archive are dropped the next time a change is uploaded.
   Local paths, output devices, and similar configuration must be prepared separately on another device.
 - **Protocol interoperability**: the repository provides frozen Android vectors and a
   [Kotlin interoperability script](../scripts/test-sync-android-interop.ps1).

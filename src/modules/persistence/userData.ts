@@ -30,7 +30,14 @@ export interface UserDataSnapshot {
   lyricOffsets: Record<string, number>
   biliVideoSkipRules?: BiliVideoSkipRule[]
   dislikes?: DislikeEntry[]
-  migrated: { playbackState: boolean; history: boolean; lyricOffsets: boolean; dislikedSongs: boolean }
+  migrated: {
+    playbackState: boolean
+    history: boolean
+    lyricOffsets: boolean
+    dislikedSongs: boolean
+    /** 数据库还记着上次并进来的名单，旧位置清掉以后要再导入一次让它忘掉 */
+    dislikedSongsRemembered?: boolean
+  }
 }
 
 export interface LegacyUserData {
@@ -141,8 +148,31 @@ export function readLegacyUserData(storage: StorageLike): LegacyUserData {
   }
 }
 
-function needsLegacyImport(migrated: UserDataSnapshot['migrated']): boolean {
-  return !migrated.playbackState || !migrated.history || !migrated.lyricOffsets || !migrated.dislikedSongs
+function otherDataMigrated(migrated: UserDataSnapshot['migrated']): boolean {
+  return migrated.playbackState && migrated.history && migrated.lyricOffsets
+}
+
+function needsLegacyImport({ migrated }: UserDataSnapshot, legacy: LegacyUserData): boolean {
+  return !otherDataMigrated(migrated) || !migrated.dislikedSongs
+    || !!migrated.dislikedSongsRemembered || legacy.dislikedSongs !== null
+}
+
+/** 迁移过的数据域不再读旧位置。「不喜欢」名单例外：退回旧版时新标的歌还会写在那里 */
+async function importLegacyUserData(loaded: UserDataSnapshot, legacy: LegacyUserData): Promise<UserDataSnapshot> {
+  const { migrated } = loaded
+  try {
+    return await invoke<UserDataSnapshot>('import_legacy_user_data', {
+      playbackState: migrated.playbackState ? null : legacy.playbackState,
+      history: migrated.history ? null : legacy.history,
+      lyricOffsets: migrated.lyricOffsets ? null : legacy.lyricOffsets,
+      dislikedSongs: legacy.dislikedSongs,
+    })
+  } catch (error) {
+    if (!otherDataMigrated(migrated)) throw error
+    // 其余数据已经读出来了，只有名单留在旧位置等下次启动
+    log.warn('disliked songs were not imported:', error)
+    return { ...loaded, migrated: { ...migrated, dislikedSongs: false } }
+  }
 }
 
 /**
@@ -153,16 +183,9 @@ export async function preloadUserData(storage: StorageLike | undefined = globalT
   try {
     let loaded = await invoke<UserDataSnapshot>('load_user_data_snapshot')
     const { damagedDatabase } = loaded
-    if (storage && needsLegacyImport(loaded.migrated)) {
-      const legacy = readLegacyUserData(storage)
-      loaded = await invoke<UserDataSnapshot>('import_legacy_user_data', {
-        playbackState: loaded.migrated.playbackState ? null : legacy.playbackState,
-        history: loaded.migrated.history ? null : legacy.history,
-        lyricOffsets: loaded.migrated.lyricOffsets ? null : legacy.lyricOffsets,
-        dislikedSongs: loaded.migrated.dislikedSongs ? null : legacy.dislikedSongs,
-      })
-    }
     if (storage) {
+      const legacy = readLegacyUserData(storage)
+      if (needsLegacyImport(loaded, legacy)) loaded = await importLegacyUserData(loaded, legacy)
       // 设置迁移可能还要读取旧播放器快照里的音量，它在第一次成功写库后再删除
       if (loaded.migrated.history) {
         storage.removeItem(LEGACY_HISTORY_KEY)
