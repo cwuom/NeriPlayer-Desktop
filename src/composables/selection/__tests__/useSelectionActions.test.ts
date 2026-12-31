@@ -64,6 +64,14 @@ describe('actions on selected songs', () => {
     expect(page.leave).toHaveBeenCalledOnce()
   })
 
+  it('stays when another part of the same video was chosen while waiting', async () => {
+    const part = (cid: number) => ({ ...track('bilibili:7'), source: 'bilibili', album: `Bilibili|${cid}|BV1` }) as TrackInfo
+    const page = setup(part(1))
+    mocks.next = () => { page.selected.value = [part(2)]; return Promise.resolve({ added: 1, refused: 0 }) }
+    await page.playSelectedNext()
+    expect(page.leave).not.toHaveBeenCalled()
+  })
+
   it('keeps the selection when nothing was queued', async () => {
     const page = setup(track('a', 'no licence'))
     await page.playSelectedNext()

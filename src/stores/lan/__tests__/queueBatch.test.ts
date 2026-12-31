@@ -183,3 +183,30 @@ describe('adding many songs to a room', () => {
     expect(afterPlaying(olderHost(short, edits))).toEqual(order)
   })
 })
+
+describe('an older host whose queue has songs twice', () => {
+  const insert = (queued: number[], chosen: number[], placement: InsertPlacement) => {
+    const queue = olderRoom(queued)
+    const { edits, taken } = planInsertion(queue, chosen.map(id => song(id)), placement)
+    return { queue: afterPlaying(olderHost(queue, edits)), taken: chosen.filter(id => taken.has(`netease:${id}`)) }
+  }
+
+  it('leaves no second copy between the chosen songs', () => {
+    expect(insert([0, 1, 2, 2], [1, 3, 2, 4], 'end').queue).toEqual([2, 1, 3, 2, 4])
+    expect(insert([0, 1, 2, 2], [1, 2, 3], 'next').queue).toEqual([1, 2, 3, 2])
+  })
+
+  it('never reports a song as added that is not where it belongs', () => {
+    for (let seed = 1; seed <= 3_000; seed++) {
+      let state = seed
+      const pick = (limit: number) => { state = (state * 48_271) % 2_147_483_647; return state % limit }
+      const queued = [0, ...Array.from({ length: pick(8) }, () => 1 + pick(5))]
+      const chosen = [...new Set(Array.from({ length: 1 + pick(5) }, () => 1 + pick(7)))]
+      for (const placement of ['next', 'end'] as const) {
+        const { queue, taken } = insert(queued, chosen, placement)
+        const row = placement === 'next' ? queue.slice(0, taken.length) : queue.slice(queue.length - taken.length)
+        expect(row, `${placement} ${queued} + ${chosen}`).toEqual(taken)
+      }
+    }
+  })
+})
