@@ -2688,6 +2688,7 @@
     "cloud_active_desc": "You can't use a cloud room and a local room at the same time. Leave the cloud room first.",
     "lan_active_title": "A local room is active",
     "lan_active_desc": "You can't use a cloud room and a local room at the same time. Leave the local room first.",
+    "songs_refused": "{count} song couldn't be added to the room | {count} songs couldn't be added to the room",
     "errors": {
       "UNKNOWN": "Local listening hit an error ({code})",
       "DENIED": "The host hasn't allowed this",

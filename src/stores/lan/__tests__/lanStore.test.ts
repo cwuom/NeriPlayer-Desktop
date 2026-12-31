@@ -30,7 +30,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }))
-vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, params?: Record<string, unknown>) => (params?.code ? `unknown:${params.code}` : key.endsWith('NOPE') ? key : `t:${key}`) } } }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, params?: Record<string, unknown>) => (params?.code ? `unknown:${params.code}` : key.endsWith('NOPE') ? key : `t:${key}${params?.count ? `:${params.count}` : ''}`) } } }))
 vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ error: (text: string) => mocks.toasts.push(text), show: (text: string) => mocks.toasts.push(text) }) }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({ nickname: 'Desk' }) }))
 vi.mock('@/stores/player/lanTakeover', () => ({ setLanTakeover: (next: Record<string, (...args: unknown[]) => void> | null) => { mocks.takeover = next } }))
@@ -373,6 +373,63 @@ describe('lan store', () => {
     expect((toggled.track as { stableKey: string }).stableKey).toBe('netease:2')
   })
 
+  describe('many songs added at once', () => {
+    const online = (id: number) => ({ id: `netease:${id}`, title: `${id}`, artist: 'A', album: '', durationMs: 1000, coverUrl: '', audioUrl: '', source: 'netease' })
+    const songs = (count: number) => Array.from({ length: count }, (_, index) => online(100 + index))
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+    const inserted = () => mocks.calls.filter(([command]) => command === 'lan_queue_edit')
+      .map(([, args]) => args!.edit as { type: string, placement: string, tracks: Array<{ audioId: string }> })
+    async function enter(acceptsBatch: boolean, overrides: Partial<LanUiState> = {}) {
+      const lan = useLanStore()
+      await lan.init()
+      const state = roomState(overrides)
+      emit({ ...state, room: { ...state.room!, queue: { ...state.room!.queue!, acceptsBatch } } })
+      return mocks.takeover!
+    }
+
+    it('reach the room in one message with their order', async () => {
+      const takeover = await enter(true)
+      songs(300).forEach(track => takeover.addEnd(track))
+      // 排在下一首的歌是倒着加的
+      songs(3).reverse().forEach(track => takeover.addNext(track))
+      await settle()
+      expect(inserted().map(edit => [edit.type, edit.placement, edit.tracks.length])).toEqual([['INSERT', 'end', 300], ['INSERT', 'next', 3]])
+      expect(inserted()[0].tracks.map(item => item.audioId)).toEqual(songs(300).map(item => item.title))
+      expect(inserted()[1].tracks.map(item => item.audioId)).toEqual(['100', '101', '102'])
+      expect(mocks.toasts).toEqual([])
+    })
+
+    it('go one by one to an older host, and the ones left out are told', async () => {
+      const takeover = await enter(false)
+      songs(130).forEach(track => takeover.addEnd(track))
+      await settle()
+      expect(inserted().map(edit => edit.tracks.map(item => item.audioId))).toEqual(songs(100).map(item => [item.title]))
+      expect(mocks.toasts).toEqual(['t:lan.songs_refused:30'])
+    })
+
+    it('leave out only the songs the room cannot share or nobody wants any more', async () => {
+      const takeover = await enter(true)
+      let wanted = true
+      takeover.addEnd(online(5))
+      takeover.addEnd({ ...online(6), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' })
+      takeover.addEnd({ ...online(7), id: 'qq:1', source: 'qq' })
+      takeover.addEnd(online(8), () => wanted)
+      wanted = false
+      takeover.addEnd(online(9))
+      await settle()
+      expect(inserted().map(edit => edit.tracks.map(item => item.audioId))).toEqual([['5', '9']])
+      expect(mocks.toasts).toEqual(['t:lan.songs_refused:2'])
+    })
+
+    it('are refused once when members may not edit the queue', async () => {
+      const takeover = await enter(false, { room: { ...roomState().room!, permissions: { playPause: true, seek: false, volume: false } } })
+      songs(5).forEach(track => takeover.addEnd(track))
+      await settle()
+      expect(inserted()).toEqual([])
+      expect(mocks.toasts).toEqual(['t:lan.errors.DENIED'])
+    })
+  })
+
   it('maps tracks a member picks and refuses files other devices cannot reach', async () => {
     const lan = useLanStore()
     await lan.init()
@@ -385,7 +442,9 @@ describe('lan store', () => {
     takeover.playTrack(online('9'))
     takeover.addNext(online('9'))
     takeover.addEnd(online('9'))
+    await settle()
     takeover.addEnd({ ...online('x'), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' })
+    await settle()
     takeover.addEnd({ ...online('q'), id: 'qq:1', source: 'qq' })
     await settle()
     takeover.playQueue([{ ...online('x'), id: 'local:/m/x.flac', source: 'local' }, online('7'), online('8')], 2)

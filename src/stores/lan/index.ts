@@ -263,9 +263,15 @@ export const useLanStore = defineStore('lan', () => {
     void run('lan_request_playback', { intent, track, positionSeconds })
   }
 
-  function editQueue(edit: LanQueueEdit): boolean {
+  function editQueue(...edits: LanQueueEdit[]): boolean {
     if (!canEditQueue.value) { toast().error(errorText('DENIED')); return false }
-    void run('lan_queue_edit', { edit: { baseRevision: queue.value?.revision ?? 0, ...edit } })
+    const baseRevision = queue.value?.revision ?? 0
+    // 命令在后端并发执行，前一条收下了再交下一条，先后才不会乱
+    void (async () => {
+      for (const edit of edits) {
+        if (!await run('lan_queue_edit', { edit: { baseRevision, ...edit } })) return
+      }
+    })()
     return true
   }
 

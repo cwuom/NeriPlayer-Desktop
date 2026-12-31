@@ -10,6 +10,7 @@ import {
 } from '@/stores/player'
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
 import { useDownloadStore } from '@/stores/download'
+import { useLanStore } from '@/stores/lan'
 import { useLocalPlaylistsStore } from '@/stores/localPlaylists'
 import { modsArrangePlaylists, useShownPlaylist } from '@/stores/mods/app/lists'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
@@ -45,6 +46,7 @@ const player = usePlayerStore()
 const biliParts = useBiliVideoPartsStore()
 const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
 const downloadStore = useDownloadStore()
+const lan = useLanStore()
 const toast = useToastStore()
 const { t } = useI18n()
 const localPlaylists = useLocalPlaylistsStore()
@@ -769,7 +771,8 @@ function playSelected() {
 
 function addSelectedToQueueEnd() {
   for (const track of selectedTracks.value) player.addToQueueEnd({ ...track })
-  toast.success(t('player.added_to_queue_count', { count: selectedTracks.value.length }))
+  // 房间能收下多少首由房间告诉
+  if (!lan.active) toast.success(t('player.added_to_queue_count', { count: selectedTracks.value.length }))
 }
 
 function downloadSelected() {

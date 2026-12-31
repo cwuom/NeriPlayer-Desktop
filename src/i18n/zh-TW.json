@@ -2688,6 +2688,7 @@
     "cloud_active_desc": "雲端房間與區域網路房間不能同時使用，請先離開雲端房間。",
     "lan_active_title": "區域網路房間進行中",
     "lan_active_desc": "雲端房間與區域網路房間不能同時使用，請先離開區域網路房間。",
+    "songs_refused": "有 {count} 首歌沒能放進房間",
     "errors": {
       "UNKNOWN": "區域網路一起聽發生錯誤（{code}）",
       "DENIED": "主控沒有開放這項操作",

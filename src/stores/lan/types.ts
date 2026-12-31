@@ -46,6 +46,8 @@ export interface LanQueueState {
   currentId?: string | null
   repeatMode?: number
   shuffleEnabled?: boolean
+  /** 主控能一次收下很多首歌；旧版主控没有这一项，只能一首一首地交 */
+  acceptsBatch?: boolean
 }
 
 export interface LanRoom {
