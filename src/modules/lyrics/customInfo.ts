@@ -33,6 +33,21 @@ function remembered(payload: Payload, { custom, original }: typeof FIELDS[number
   return { [original[0]]: shown }
 }
 
+/** 把一项的新值写进载荷，`shown` 是改之前显示的；空白的值就是清空 */
+function writeLabel(payload: Payload, field: typeof FIELDS[number], value: string, shown: string | undefined): void {
+  const cleared = !value.trim()
+  // 清空的歌名和歌手不存自定义值，但要记下原来的才能还原。清空的封面不记：显示封面时会拿它来补
+  if (!cleared || field.label !== 'coverUrl') Object.assign(payload, remembered(payload, field, shown))
+  // 清空的不留自定义值，否则同步以后又会显示出来。没记着原来的歌名和歌手，就记歌曲自己的
+  if (cleared && field.label !== 'coverUrl' && text(payload, field.custom) && !text(payload, field.original)) {
+    const own = text(payload, field.own)
+    if (own) payload[field.original[0]] = own
+  }
+  delete payload[field.custom[1]]
+  if (cleared) delete payload[field.custom[0]]
+  else payload[field.custom[0]] = value
+}
+
 /**
  * 把匹配/编辑得到的 歌曲名/歌手/封面 写入 syncPayload 的 custom* 字段
  * 首次覆盖时保留 original*, 对齐 Android SongItem customName/customArtist/customCoverUrl
@@ -45,18 +60,7 @@ export function withUpdatedCustomInfoPayload(
   const base: Payload = { ...payload }
   for (const field of FIELDS) {
     const value = updates[field.label]
-    if (value === undefined) continue
-    const cleared = !value.trim()
-    // 清空的歌名和歌手不存自定义值，但要记下原来的才能还原。清空的封面不记：显示封面时会拿它来补
-    if (!cleared || field.label !== 'coverUrl') Object.assign(base, remembered(base, field, original[field.label]))
-    // 清空的不留自定义值，否则同步以后又会显示出来。没记着原来的歌名和歌手，就记歌曲自己的
-    if (cleared && field.label !== 'coverUrl' && text(base, field.custom) && !text(base, field.original)) {
-      const own = text(base, field.own)
-      if (own) base[field.original[0]] = own
-    }
-    delete base[field.custom[1]]
-    if (cleared) delete base[field.custom[0]]
-    else base[field.custom[0]] = value
+    if (value !== undefined) writeLabel(base, field, value, original[field.label])
   }
   if (updates.matchedSongId?.trim()) {
     base.matchedSongId = updates.matchedSongId
@@ -107,6 +111,11 @@ export function lyricsOnly(track: TrackInfo, romanized: boolean, offset: boolean
   ])
 }
 
+/** 载荷里记着的原来的值，没记着是 undefined；null 是还原时有意清空的 */
+function recordedOriginal(payload: Payload | null | undefined, original: readonly string[]): unknown {
+  return text(payload, original) ?? payload?.[original[0]]
+}
+
 /**
  * 载荷里只留这次改的歌曲信息。没有自定义值的也带上 null，后端才知道这一项改过。
  * `restored` 是其中还原的几项，正在播放的那一份没改过时也要让歌单里的还原
@@ -118,8 +127,8 @@ export function customInfoOnly(
   const edited = editedOnly(track, [])
   for (const { label, custom, original } of FIELDS.filter(field => fields.includes(field.label))) {
     edited.syncPayload[custom[0]] = text(payload, custom) ?? null
-    // 没记着原来的就不带，歌单里记着的要留着；null 是还原时有意清空的
-    const before = restored.includes(label) ? null : text(payload, original) ?? payload?.[original[0]]
+    // 没记着原来的就不带，歌单里记着的要留着
+    const before = restored.includes(label) ? null : recordedOriginal(payload, original)
     if (before !== undefined) edited.syncPayload[original[0]] = before
   }
   if (fields.includes('matchedSongId')) edited.syncPayload.matchedSongId = payload?.matchedSongId
