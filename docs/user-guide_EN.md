@@ -71,7 +71,7 @@ Release workflow artifact and is still experimental. If the interface does not o
 
 ### Updates
 
-Check for updates in Settings → About. The app prefers small incremental packages and verifies files before installing them;
+Check for updates in Settings → About. The app prefers small incremental packages, falls back to the full files when it cannot get those, and verifies files before installing them;
 Automatic update checks are off by default. The Windows installer version, macOS, and the AppImage update inside the app.
 For deb and rpm, download the new package; for Flatpak, run `flatpak update`.
 If an update is cut short by a power loss or a killed process, the next start first restores a working version.
@@ -84,7 +84,8 @@ to turn on the GitHub proxy. You can also turn it on yourself in Settings → Ab
   The app uses `gh-proxy.com`, then `gh-proxy.org`, or your own https address instead.
 - Proxies are only used for app updates, and every check tries GitHub first. Sign-in, music, and sync never go through them.
 - Updates from a proxy have to pass the same signature and file checks, so anything that was changed is not installed.
-  A proxy could still hand out old update information, which would delay when you see a new version.
+  A proxy could still hand out old update information. When it reports nothing new, the app also asks the other routes you allowed;
+  if all of them are out of date, you see the new version later.
 - Turning the proxy off or changing its address during an update stops any check or download that uses it.
   Files that already finished are kept and are not downloaded again.
 

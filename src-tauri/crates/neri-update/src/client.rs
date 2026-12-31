@@ -2,38 +2,40 @@
 //! 服务器或代理不支持 Range 时退回到读整个响应、跳过前面的字节，结果一样只是更慢。
 //! 一条线路不通、太慢或给的内容不对，就换下一条；下到一半换线路时接着已有的部分取
 
-use std::collections::VecDeque;
 use std::future::Future;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 use reqwest::header::{CONTENT_RANGE, RANGE, RETRY_AFTER};
 use reqwest::{Response, StatusCode, Url};
-use tokio::time::Instant;
 
 use crate::error::{UpdateError, UpdateResult};
 use crate::manifest::{BlobRef, ReleaseManifest, MAX_MANIFEST_BYTES};
 use crate::route::{has_internet_route, Attempts, Leg, Purpose, Route, RouteRun};
 use crate::signing;
 use crate::stage::{Accept, RangeFetcher};
+use pace::Pace;
+
+mod pace;
 
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 /// 判断是不是限流时最多读多少正文、等多久
 const MAX_REASON_BYTES: usize = 4096;
 const REASON_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 后面还有别的线路时最多等多久；最后一条只受客户端自己的连接和读取超时限制
+/// 后面还有别的线路时最多等多久；最后一条和回来再试的只受客户端自己的连接和读取超时限制
 #[derive(Debug, Clone, Copy)]
 struct Limits {
     /// 直连被挡时往往一直没有回应，早点换代理
     direct_response: Duration,
     /// 代理连得上，但常要好几秒才开始返回
     proxy_response: Duration,
-    /// 清单和签名都很小，最后一条线路上也不会无限等
+    /// 清单和签名都很小，不看上面两个时限时也不会无限等
     small_file: Duration,
-    /// 每过一个 `pace_window` 至少要收到 `pace_bytes`：有的代理小文件很快，整包却几乎不动
+    /// 每过一个 `pace_window` 至少要收到 `pace_bytes`：有的代理小文件很快，整包却几乎不动。
+    /// 要先跳过的比 `pace_bytes` 还多时，也先看看别的线路
     pace_window: Duration,
     pace_bytes: u64,
 }
@@ -50,7 +52,7 @@ impl Limits {
     /// 多久没有回应就换下一条线路；`None` 表示一直等
     fn response(&self, leg: &Leg) -> Option<Duration> {
         match leg.route {
-            _ if leg.last => None,
+            _ if leg.last || leg.patient => None,
             // 刚走通过的多等一会儿，等到和「几乎不动」一样久为止
             _ if leg.proven => Some(self.pace_window),
             Route::Direct => Some(self.direct_response),
@@ -91,33 +93,60 @@ impl HttpFetcher {
     }
 
     /// 取回并校验清单：签名不通过一律当作没有更新信息处理，不解析内容。
-    /// 清单和签名从同一条线路取，免得代理缓存的旧清单配上新签名
+    /// 代理可能缓存着旧清单：不比正在运行的 `installed`（构建时间）新时，还要问过别的线路才算数
     pub async fn fetch_manifest(
         &self,
         manifest_url: &str,
         public_key: &str,
+        installed: u64,
     ) -> UpdateResult<ReleaseManifest> {
         let url = parse_url(manifest_url)?;
         let signature_url = parse_url(&format!("{manifest_url}.sig"))?;
         let mut attempts = Attempts::new(&self.run);
-        for leg in self.run.legs(&url, Purpose::Manifest) {
-            let result = async {
-                let bytes = self.fetch_small(&leg, &url).await?;
-                let signature = self.fetch_small(&leg, &signature_url).await?;
-                let signature =
-                    String::from_utf8(signature).map_err(|_| UpdateError::BadSignature)?;
-                signing::verify(&bytes, &signature, public_key)?;
-                ReleaseManifest::parse(&bytes)
-            };
-            match result.await {
+        let mut legs = self.run.legs(&url, Purpose::Manifest);
+        let mut old: Vec<(Leg, ReleaseManifest)> = Vec::new();
+        while let Some(leg) = legs.next() {
+            // 两个代理都说没有新版就信，不再为此久等没有回应的线路
+            if leg.patient && old.len() > 1 {
+                break;
+            }
+            let signed = self.fetch_signed(&leg, &url, &signature_url, public_key);
+            match signed.await {
+                Ok(manifest) if leg.route.is_proxy() && manifest.build_epoch <= installed => {
+                    old.push((leg, manifest));
+                }
                 Ok(manifest) => {
                     self.run.worked(&leg)?;
                     return Ok(manifest);
                 }
-                Err(error) => attempts.record(&leg, error)?,
+                Err(error) => {
+                    legs.come_back(&leg, &error);
+                    attempts.record(&leg, error)?;
+                }
             }
         }
-        Err(attempts.conclude(self.connected))
+        // 一样新时取先问到的那个
+        let newest = (old.into_iter().rev()).max_by_key(|(_, manifest)| manifest.build_epoch);
+        let Some((leg, manifest)) = newest else {
+            return Err(attempts.conclude(self.connected));
+        };
+        self.run.worked(&leg)?;
+        Ok(manifest)
+    }
+
+    /// 清单和签名从同一条线路取，免得代理缓存的旧清单配上新签名
+    async fn fetch_signed(
+        &self,
+        leg: &Leg,
+        url: &Url,
+        signature_url: &Url,
+        public_key: &str,
+    ) -> UpdateResult<ReleaseManifest> {
+        let bytes = self.fetch_small(leg, url).await?;
+        let signature = self.fetch_small(leg, signature_url).await?;
+        let signature = String::from_utf8(signature).map_err(|_| UpdateError::BadSignature)?;
+        signing::verify(&bytes, &signature, public_key)?;
+        ReleaseManifest::parse(&bytes)
     }
 
     /// 取清单或签名这类小文件，超过上限直接放弃
@@ -154,7 +183,7 @@ impl HttpFetcher {
         Err(refusal(url, response).await)
     }
 
-    /// 等一步网络操作，期间可以取消；超过 `limit` 算这条线路不通
+    /// 等一步网络操作，期间可以取消；超过 `limit` 先换别的线路
     async fn within<T>(
         &self,
         limit: Option<Duration>,
@@ -164,7 +193,10 @@ impl HttpFetcher {
         tokio::select! {
             value = step => Ok(value),
             () = until_cancelled(&cancel) => Err(UpdateError::Cancelled),
-            () = elapsed(limit) => Err(UpdateError::Network("no answer in time".into())),
+            () = elapsed(limit) => Err(UpdateError::TooSlow {
+                reason: "no answer in time".into(),
+                needs: None,
+            }),
         }
     }
 
@@ -185,12 +217,21 @@ impl HttpFetcher {
         let response = self.within(self.limits.response(leg), request).await??;
         let whole = response.status() != StatusCode::PARTIAL_CONTENT;
         let mut skip = bytes_to_skip(url, &response, offset)?;
+        if skip > self.limits.pace_bytes && !leg.patient && !leg.last {
+            // 每个文件都要把前面的重下一遍，别的线路也许能直接给这一段
+            return Err(UpdateError::TooSlow {
+                reason: format!("{skip} bytes to skip"),
+                needs: None,
+            });
+        }
 
         let mut stream = response.bytes_stream();
         let mut pace = Pace::new(&self.limits, leg);
         while (body.len() as u64) < length {
             // 服务器迟迟不发下一块时，取消也要立刻生效，不必等到读取超时
-            let next = self.within(None, pace.next(&mut stream)).await??;
+            let missing = length - body.len() as u64;
+            let next = pace.next(&mut stream, skip, missing);
+            let next = self.within(None, next).await??;
             let Some(chunk) = next else {
                 // 给的是整个文件，却不够长：多半是代理的错误页，不能留给下一条线路接着取
                 if whole {
@@ -205,7 +246,7 @@ impl HttpFetcher {
                 data = &data[dropped..];
                 skip -= dropped as u64;
             }
-            let missing = usize::try_from(length).unwrap_or(usize::MAX) - body.len();
+            let missing = usize::try_from(missing).unwrap_or(usize::MAX);
             body.extend_from_slice(&data[..missing.min(data.len())]);
             on_received(body.len() as u64);
         }
@@ -226,10 +267,8 @@ impl RangeFetcher for HttpFetcher {
             .map_err(|_| UpdateError::Other("range too large".into()))?;
         let mut body = Vec::with_capacity(capacity);
         let mut attempts = Attempts::new(&self.run);
-        let mut legs = VecDeque::from(self.run.legs(&url, Purpose::Files));
-        while let Some(mut leg) = legs.pop_front() {
-            // 太慢的会排到最后再来一次，那时才不看速度；还有它排着，别的线路就都不算最后一条
-            leg.last = legs.is_empty() || attempts.tried(&leg);
+        let mut legs = self.run.legs(&url, Purpose::Files);
+        while let Some(leg) = legs.next() {
             loop {
                 let resumed = !body.is_empty();
                 let received = self
@@ -253,58 +292,12 @@ impl RangeFetcher for HttpFetcher {
                     self.run.ensure_wanted()?;
                     continue;
                 }
-                // 只是慢的线路还通着，别的都不行时再回来慢慢下完
-                if matches!(error, UpdateError::TooSlow(_)) {
-                    legs.push_back(leg.clone());
-                }
+                legs.come_back(&leg, &error);
                 attempts.record(&leg, error)?;
                 break;
             }
         }
         Err(attempts.conclude(self.connected))
-    }
-}
-
-/// 后面还有别的线路时，盯着这条线路是不是几乎不动
-struct Pace {
-    window: Option<(Duration, u64)>,
-    ends: Instant,
-    received: u64,
-}
-
-impl Pace {
-    fn new(limits: &Limits, leg: &Leg) -> Self {
-        Self {
-            window: (!leg.last).then_some((limits.pace_window, limits.pace_bytes)),
-            ends: Instant::now() + limits.pace_window,
-            received: 0,
-        }
-    }
-
-    /// 等下一块数据；一个时间窗里收到的太少就放弃这条线路
-    async fn next<T: AsRef<[u8]>>(
-        &mut self,
-        stream: &mut (impl Stream<Item = reqwest::Result<T>> + Unpin),
-    ) -> UpdateResult<Option<T>> {
-        loop {
-            let Some((window, minimum)) = self.window else {
-                return stream.next().await.transpose().map_err(network);
-            };
-            tokio::select! {
-                chunk = stream.next() => {
-                    let chunk = chunk.transpose().map_err(network)?;
-                    self.received += chunk.as_ref().map_or(0, |chunk| chunk.as_ref().len() as u64);
-                    return Ok(chunk);
-                }
-                () = tokio::time::sleep_until(self.ends) => {}
-            }
-            if self.received < minimum {
-                let reason = format!("{} bytes in {window:?}", self.received);
-                return Err(UpdateError::TooSlow(reason));
-            }
-            self.received = 0;
-            self.ends = Instant::now() + window;
-        }
     }
 }
 
