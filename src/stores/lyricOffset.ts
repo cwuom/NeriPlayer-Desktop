@@ -165,12 +165,12 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     retryDelay = Math.min(retryDelay * 2, LONGEST_RETRY_MS)
   }
 
-  async function isWritten(command: 'set_lyric_offset' | 'rebase_lyric_offsets', args: Record<string, unknown>): Promise<boolean> {
+  async function isWritten(writing: Promise<unknown>): Promise<boolean> {
     try {
-      await persistUserData(command, args)
+      await writing
       return true
     } catch (error) {
-      log.error(`${command} failed:`, error)
+      log.error('saving lyric offsets failed:', error)
       return false
     }
   }
@@ -185,7 +185,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     for (;;) {
       const batch = [...unsaved].filter(([key]) => !setting.has(key)).map(([key, change]) => ({ key, change, sent: { ...change } }))
       if (batch.length === 0) break
-      const saved = await isWritten('rebase_lyric_offsets', { changes: Object.fromEntries(batch.map(({ key, sent }) => [key, sent])) })
+      const saved = await isWritten(persistUserData('rebase_lyric_offsets', { changes: Object.fromEntries(batch.map(({ key, sent }) => [key, sent])) }))
       // 写的时候又手动调过、或者同步换过的，已经不是这一条了
       const current = batch.filter(({ key, change }) => unsaved.get(key) === change)
       if (!saved) {
@@ -208,7 +208,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
 
   /** `edited` 是正在播放的那首，歌单里的那一份也要改；两边都写上了才算 */
   async function isEditWritten(trackKey: string, offsetMs: number, edited: TrackInfo | null): Promise<boolean> {
-    const isRecorded = isWritten('set_lyric_offset', { trackKey, offsetMs })
+    const isRecorded = isWritten(persistUserData('set_lyric_offset', { trackKey, offsetMs }))
     if (!edited) return isRecorded
     // 两次写入按发出的先后排队
     const inPlaylists = await persistTrackSyncPayload(edited)
