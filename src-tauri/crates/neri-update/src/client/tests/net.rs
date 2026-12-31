@@ -15,6 +15,8 @@ pub(super) enum Reply {
     Serve(Vec<u8>),
     /// 不认 Range，总是从头给整个文件
     Whole(Vec<u8>),
+    /// 也不认 Range，而且每 10 毫秒只发这么多字节
+    WholeSlowly(Vec<u8>, usize),
     /// 不管要哪一段，都拿缓存的这一段来答复
     Cached(Vec<u8>, Range<usize>),
     /// 按 Range 给，发了这么多字节就断开
@@ -154,6 +156,18 @@ async fn respond(
             return socket.write_all(head.as_bytes()).await;
         }
         Reply::Whole(content) => return serve(socket, "200 OK", "", &content).await,
+        Reply::WholeSlowly(content, step) => {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                content.len()
+            );
+            socket.write_all(head.as_bytes()).await?;
+            for part in content.chunks(step) {
+                socket.write_all(part).await?;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            return Ok(());
+        }
         Reply::Late(content, wait) => {
             tokio::time::sleep(wait).await;
             let head = format!(

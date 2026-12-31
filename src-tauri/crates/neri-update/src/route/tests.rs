@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 const A: &str = "https://a.example/";
@@ -20,7 +22,6 @@ fn access(prefixes: &[&str]) -> Arc<RouteAccess> {
 /// `direct` 或代理主机名；刚走通过的加 `+`，最后一条加 `*`
 fn order(run: &RouteRun, url: &Url, purpose: Purpose) -> Vec<String> {
     run.legs(url, purpose)
-        .iter()
         .map(|leg| {
             format!(
                 "{}{}{}",
@@ -33,8 +34,8 @@ fn order(run: &RouteRun, url: &Url, purpose: Purpose) -> Vec<String> {
 }
 
 fn leg(run: &RouteRun, label: &str) -> Leg {
-    let legs = run.legs(&github(), Purpose::Files);
-    let found = legs.into_iter().find(|leg| leg.route.label() == label);
+    let mut legs = run.legs(&github(), Purpose::Files);
+    let found = legs.find(|leg| leg.route.label() == label);
     found.expect(label)
 }
 
@@ -170,6 +171,7 @@ fn removing_a_proxy_stops_only_the_work_that_may_use_it() {
     let late = Leg {
         route: Route::Proxy(proxy(A)),
         proven: false,
+        patient: false,
         last: false,
     };
     assert!(matches!(first.worked(&late), Err(UpdateError::Cancelled)));
@@ -242,4 +244,39 @@ fn an_answer_from_a_proxy_counts_only_when_it_says_something_about_the_update() 
         ("b.example", UpdateError::RateLimited("429".into())),
     ];
     assert_eq!(conclude(&[A, B], mixed, true), "rateLimited");
+}
+
+#[test]
+fn routes_given_up_too_early_come_back_and_the_fastest_slow_one_comes_first() {
+    let slow = |seconds| UpdateError::TooSlow {
+        reason: String::new(),
+        needs: Some(Duration::from_secs(seconds)),
+    };
+    let silent = || UpdateError::TooSlow {
+        reason: String::new(),
+        needs: None,
+    };
+    let run = access(&[A, B]).start();
+    let mut legs = run.legs(&github(), Purpose::Files);
+    let mut seen = Vec::new();
+    let mut failures = vec![slow(50), silent(), slow(90), slow(70)].into_iter();
+    while let Some(leg) = legs.next() {
+        seen.push((leg.route.label().to_string(), leg.patient, leg.last));
+        let error = failures.next().unwrap_or_else(network);
+        legs.come_back(&leg, &error);
+    }
+    let expected = [
+        ("direct", false, false),
+        ("a.example", false, false),
+        ("b.example", false, false),
+        // 没有回应的先再试一次，慢的还等着，所以仍然看速度
+        ("a.example", true, false),
+        ("direct", false, true),
+        ("a.example", true, true),
+        ("b.example", false, true),
+    ];
+    assert_eq!(
+        seen,
+        expected.map(|(label, patient, last)| (label.to_string(), patient, last))
+    );
 }

@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use reqwest::Url;
 
 use crate::error::{UpdateError, UpdateResult};
+pub(crate) use legs::{Leg, Legs};
+
+mod legs;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitHubProxy {
@@ -75,16 +78,6 @@ impl Route {
     }
 }
 
-/// 要依次尝试的一条线路
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Leg {
-    pub route: Route,
-    /// 刚走通过，迟迟没有回应时多等一会儿。只说明它连得上，下大文件快不快还得看
-    pub proven: bool,
-    /// 没有别的线路可换了，再慢也等它
-    pub last: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     /// 清单每次都先问 GitHub：代理可能缓存着旧的
@@ -102,7 +95,7 @@ pub struct RouteAccess {
 #[derive(Default)]
 struct AccessState {
     proxies: Vec<GitHubProxy>,
-    working: Option<Route>,
+    working: Option<Leg>,
     runs: Vec<Weak<Run>>,
 }
 
@@ -120,7 +113,7 @@ impl RouteAccess {
                 run.cancel.store(true, Ordering::Release);
             }
         }
-        if let Some(Route::Proxy(proxy)) = &state.working {
+        if let Some(Route::Proxy(proxy)) = state.working.as_ref().map(|leg| &leg.route) {
             if !proxies.contains(proxy) {
                 state.working = None;
             }
@@ -168,26 +161,23 @@ impl RouteRun {
         Ok(())
     }
 
-    pub(crate) fn legs(&self, url: &Url, purpose: Purpose) -> Vec<Leg> {
+    pub(crate) fn legs(&self, url: &Url, purpose: Purpose) -> Legs {
         let mut routes = vec![Route::Direct];
         if is_github(url) {
             routes.extend(self.run.proxies.iter().cloned().map(Route::Proxy));
         }
         let working = (self.access.lock().working.clone())
-            .filter(|route| purpose == Purpose::Files || route.is_proxy());
-        let is_working = |route: &Route| working.as_ref() == Some(route);
+            .filter(|leg| purpose == Purpose::Files || leg.route.is_proxy());
+        let is_working = |route: &Route| working.as_ref().is_some_and(|leg| leg.route == *route);
         let fixed = usize::from(purpose == Purpose::Manifest);
         routes[fixed..].sort_by_key(|route| !is_working(route));
-        let last = routes.len() - 1;
-        routes
-            .into_iter()
-            .enumerate()
-            .map(|(index, route)| Leg {
-                proven: is_working(&route),
-                last: index == last,
-                route,
-            })
-            .collect()
+        let patient = purpose == Purpose::Files && working.as_ref().is_some_and(|leg| leg.patient);
+        Legs::new(routes.into_iter().map(|route| Leg {
+            proven: is_working(&route),
+            patient: patient && is_working(&route),
+            last: false,
+            route,
+        }))
     }
 
     /// 这条线路取到了要的东西，记住它。和 [`RouteAccess::allow`] 用同一把锁：代理要是在收尾时
@@ -195,13 +185,17 @@ impl RouteRun {
     pub(crate) fn worked(&self, leg: &Leg) -> UpdateResult<()> {
         let mut state = self.access.lock();
         self.ensure_wanted()?;
-        state.working = Some(leg.route.clone());
+        state.working = Some(leg.clone());
         Ok(())
     }
 
     fn failed(&self, leg: &Leg) {
         let mut state = self.access.lock();
-        if state.working.as_ref() == Some(&leg.route) {
+        if state
+            .working
+            .as_ref()
+            .is_some_and(|working| working.route == leg.route)
+        {
             state.working = None;
         }
     }
@@ -231,10 +225,6 @@ impl<'a> Attempts<'a> {
         self.run.failed(leg);
         self.failures.push((leg.route.clone(), error));
         Ok(())
-    }
-
-    pub fn tried(&self, leg: &Leg) -> bool {
-        self.failures.iter().any(|(route, _)| *route == leg.route)
     }
 
     /// 先看 GitHub 自己的答复，再看代理的；都没有答复才是线路不通
