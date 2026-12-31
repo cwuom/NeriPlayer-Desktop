@@ -36,6 +36,7 @@ vi.mock('@/composables/useNeteaseCloudSongs', () => ({
     failed: ref(false), loading: ref(false), error: ref(null), totalCount: ref(0), usedBytes: ref(0), maxBytes: ref(0),
   }),
 }))
+vi.mock('@/composables/selection/useSelectionActions', () => ({ useSelectionActions: () => ({}) }))
 vi.mock('@/composables/useLocateCurrentTrack', () => ({
   useLocateCurrentTrack: () => ({ fabVisible: ref(false), locate: vi.fn() }),
 }))

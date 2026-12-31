@@ -30,7 +30,7 @@ pub(super) fn finish_decode_worker(
     worker: JoinHandle<()>,
 ) {
     shared.cancelled.store(true, Ordering::Release);
-    shared.wake.notify_all();
+    shared.wake_waiters();
     // 文件操作必须等解码器关闭句柄，远程读仍在后台回收
     if matches!(source, AudioSource::File(_, _)) || worker.is_finished() {
         let _ = worker.join();

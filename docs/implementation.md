@@ -33,6 +33,7 @@ graph TD
     app --> lt[neri-listentogether]
     app --> lan[neri-lanltw]
     app --> mods[neri-mod]
+    app --> update[neri-update]
     app --> model[neri-model]
     app --> common[neri-common]
     library --> playback
@@ -62,6 +63,7 @@ graph TD
 | [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | 局域网一起听协议、房间状态机、传输与房间发现 | dnssd |
 | [`neri-mod`](../src-tauri/crates/neri-mod/README.md) | 模组：脚本引擎、隔离进程、安装包、权限核对与联网，与 Android 端同一套接口 | common |
 | [`neri-dnssd`](../src-tauri/crates/neri-dnssd/README.md) | macOS 系统 DNS-SD（mDNSResponder）注册与浏览封装 | — |
+| [`neri-update`](../src-tauri/crates/neri-update/README.md) | 应用内增量更新：清单、Ed25519 签名、补丁、替换文件、GitHub 与代理线路 | — |
 
 ### 依赖规则
 

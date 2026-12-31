@@ -38,6 +38,25 @@ describe('AddToPlaylistDialog', () => {
     document.body.innerHTML = ''
   })
 
+  it('tells the page only when the songs are really in the playlist', async () => {
+    const tracks = [track('netease:1'), track('netease:2')]
+    const added = vi.fn()
+    mocks.router = createInvokeRouter()
+    mocks.router.on('list_playlists', () => [{ id: 7, name: 'Mix', track_count: 0 }])
+    mocks.router.on('add_tracks_to_playlist', () => { throw new Error('disk') }, () => 2)
+    app = createApp(() => h(AddToPlaylistDialog, { open: true, tracks, onAdded: added }))
+    app.use(createPinia()).mount(document.body.appendChild(document.createElement('div')))
+    await flushPromises()
+    const row = [...document.querySelectorAll<HTMLElement>('.atp-dialog .atp-item')].find(item => item.textContent?.includes('Mix'))!
+    row.click()
+    await flushPromises()
+    document.querySelector<HTMLElement>('.atp-close-btn')!.click()
+    expect(added).not.toHaveBeenCalled()
+    row.click()
+    await flushPromises()
+    expect(added).toHaveBeenCalledExactlyOnceWith(tracks)
+  })
+
   // 存成 local 的歌同步时会被当作只在本机有的文件而跳过
   it('saves every song under its own platform so that sync does not skip it', async () => {
     const tracks = [
@@ -58,5 +77,21 @@ describe('AddToPlaylistDialog', () => {
     const saved = mocks.router!.callsOf('add_tracks_to_playlist')[0].args as { tracks: Array<{ id: string; source: string }> }
     expect(saved.tracks.map(item => item.source)).toEqual(['subsonic', 'subsonic', 'netease', 'local'])
     expect(saved.tracks.map(item => item.id)).toEqual(tracks.map(item => item.id))
+  })
+
+  it('says that the playlists could not be read and loads them after Retry', async () => {
+    mocks.router!.set('list_playlists', () => { throw 'Database error: unable to open database file' },
+      () => [{ id: 7, name: 'Mix', track_count: 0 }])
+    app = createApp(() => h(AddToPlaylistDialog, { open: true, tracks: [track('netease:1')] }))
+    app.use(createPinia()).mount(document.body.appendChild(document.createElement('div')))
+    await flushPromises()
+    const dialog = document.querySelector('.atp-dialog')!
+    expect(dialog.textContent).toContain('library.load_failed_reason')
+    expect(dialog.textContent).not.toContain('library.playlist_empty_title')
+
+    dialog.querySelector<HTMLElement>('.load-failed-retry')!.click()
+    await flushPromises()
+    expect(dialog.querySelector('.load-failed')).toBeNull()
+    expect(dialog.textContent).toContain('Mix')
   })
 })

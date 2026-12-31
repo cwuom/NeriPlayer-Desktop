@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrackInfo } from '@/types/track'
 import {
   PlaybackUrlResolver,
+  playbackCacheReadCandidates,
   reportRejectedPlaybackStream,
   resolveDownloadSource,
   setDecodableCodecs,
@@ -154,6 +155,63 @@ describe('Bilibili playback requests', () => {
       id: 'bilibili:BV1uVRiBXETe', syncPayload: { customName: 'Custom name', originalName: 'P2' },
     }))
     expect(request.hints).toMatchObject({ title: 'P2' })
+  })
+})
+
+describe('cached audio of a Bilibili video with several parts', () => {
+  const key = (overrides: Partial<TrackInfo>) => playbackCacheReadCandidates(biliTrack(overrides), settings)[0].cacheKey
+  const adoptions = () => invokeMock.mock.calls.filter(([command]) => command === 'adopt_cached_audio').map(([, args]) => args)
+
+  async function resolveWith(overrides: Partial<TrackInfo>, singlePart: boolean) {
+    invokeMock.mockReset()
+    invokeMock.mockImplementation(async command => command === 'get_bili_audio_url'
+      ? { url: 'https://audio.example/bili', bandwidth: 192_000, codecs: 'mp4a.40.2', candidates: [], single_part: singlePart }
+      : true)
+    return new PlaybackUrlResolver().resolve(biliTrack(overrides), settings)
+  }
+
+  it('songs without a part number are kept apart by the name that picks the part', () => {
+    expect(key({ title: 'P1' })).not.toBe(key({ title: 'P2' }))
+    expect(key({ title: ' P1 ' })).toBe(key({ title: 'P1' }))
+    // 改过名的歌仍按原来的歌名选分 P
+    expect(key({ title: 'Renamed', syncPayload: { originalName: 'P2' } })).toBe(key({ title: 'P2' }))
+    expect(key({ title: 'P1', syncPayload: { subAudioId: '0' } })).not.toBe(key({ title: 'P2', syncPayload: { subAudioId: '0' } }))
+  })
+
+  it('an old numeric id is kept apart from a video number, because they can mean different videos', () => {
+    const id = 'bilibili:1230002'
+    expect(key({ id })).not.toBe(key({ id, syncPayload: { audioId: '1230002' } }))
+  })
+
+  it('songs with a part number keep their key', () => {
+    expect(key({ album: 'Bilibili|22|BV1xx411c7mD' })).toBe('bili-BV1xx411c7mD-22-high')
+    expect(key({ syncPayload: { subAudioId: '22' } })).toBe('bili-BV1xx411c7mD-22-high')
+  })
+
+  it('the resolved stream is stored under the key that is read later', async () => {
+    const resolved = await resolveWith({ title: 'P2' }, false)
+    expect(resolved).toMatchObject({ type: 'success', cacheKey: key({ title: 'P2' }) })
+  })
+
+  it('a copy from an older version is taken over only when the video has a single part', async () => {
+    await resolveWith({ title: 'P2' }, true)
+    expect(adoptions()).toEqual([{ fromKey: 'bili-BV1xx411c7mD-high', toKey: key({ title: 'P2' }) }])
+    await resolveWith({ title: 'P2' }, false)
+    expect(adoptions()).toEqual([])
+    await resolveWith({ album: 'Bilibili|22|BV1xx411c7mD' }, true)
+    expect(adoptions()).toEqual([])
+    // 数字 id 可能是旧版打包的分 P 编号，不能确定
+    await resolveWith({ id: 'bilibili:1230002' }, true)
+    expect(adoptions()).toEqual([])
+  })
+
+  it('a failed takeover does not stop playback', async () => {
+    invokeMock.mockReset()
+    invokeMock.mockImplementation(async command => {
+      if (command === 'adopt_cached_audio') throw new Error('disk')
+      return { url: 'https://audio.example/bili', bandwidth: 192_000, codecs: 'mp4a.40.2', candidates: [], single_part: true }
+    })
+    expect((await new PlaybackUrlResolver().resolve(biliTrack({}), settings)).type).toBe('success')
   })
 })
 

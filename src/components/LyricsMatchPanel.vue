@@ -14,6 +14,7 @@ import {
   type LyricMatchSource,
 } from '@/modules/lyrics/lyricMatch'
 import { createLogger } from '@/utils/logger'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const props = defineProps<{
   title: string
@@ -148,7 +149,7 @@ onUnmounted(() => { generation++ })
         class="lyric-match-input"
         :placeholder="t('player.lyrics_match_keyword_hint')"
         :aria-label="t('player.lyrics_match_keyword')"
-        @keydown.enter="search"
+        @keydown.enter="isImeKey($event) || search()"
       />
       <button class="lyric-match-search" :disabled="searching || noSource || !keyword.trim()" :title="t('player.search_song')" @click="search">
         <span class="material-symbols-rounded" :class="{ spinning: searching }">{{ searching ? 'progress_activity' : 'search' }}</span>

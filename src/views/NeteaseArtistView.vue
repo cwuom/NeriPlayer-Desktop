@@ -243,7 +243,7 @@ onUnmounted(() => { generation++ })
 <template>
   <div class="detail-view" @scroll.passive="onViewScroll">
     <header class="detail-header" data-tauri-drag-region>
-      <button class="back-btn" @click="router.back()">
+      <button class="back-btn" :title="t('common.back')" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
       <div class="artist-header-title">{{ header?.name || String(route.query.name || '') }}</div>
@@ -361,7 +361,7 @@ onUnmounted(() => { generation++ })
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>
           </div>
-          <div class="track-info">
+          <div class="track-info" role="button" tabindex="0" data-press>
             <div class="track-title">{{ track.title }}</div>
             <div class="track-meta">{{ track.album || track.artist }}</div>
           </div>
@@ -380,9 +380,9 @@ onUnmounted(() => { generation++ })
           class="artist-album-item"
           role="button"
           tabindex="0"
+          data-press
           @click="openAlbum(album)"
           @contextmenu="openAlbumMenu($event, album)"
-          @keydown.enter="openAlbum(album)"
         >
           <div class="artist-album-cover">
             <BilibiliCoverImage v-if="album.coverUrl" :src="album.coverUrl" loading="lazy">

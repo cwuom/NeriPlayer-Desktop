@@ -35,6 +35,7 @@ graph TD
     app --> lt[neri-listentogether]
     app --> lan[neri-lanltw]
     app --> mods[neri-mod]
+    app --> update[neri-update]
     app --> model[neri-model]
     app --> common[neri-common]
     library --> playback
@@ -64,6 +65,7 @@ graph TD
 | [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | LAN Listen Together protocol, room state machine, transport, and room discovery | dnssd |
 | [`neri-mod`](../src-tauri/crates/neri-mod/README.md) | Mods: script engine, isolated process, packages, permission checks, and networking, with the same interface as Android | common |
 | [`neri-dnssd`](../src-tauri/crates/neri-dnssd/README.md) | macOS system DNS-SD (mDNSResponder) registration and browsing | — |
+| [`neri-update`](../src-tauri/crates/neri-update/README.md) | In-app incremental updates: manifest, Ed25519 signatures, patches, file replacement, GitHub and proxy routes | — |
 
 ### Dependency rules
 

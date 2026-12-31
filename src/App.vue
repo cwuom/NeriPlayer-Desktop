@@ -490,6 +490,11 @@ watch(
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 
 onMounted(async () => {
+  const damagedDatabase = preloadedUserData()?.damagedDatabase
+  if (damagedDatabase) {
+    useToastStore().error(i18n.global.t('library.database_damaged', { file: damagedDatabase }), 15_000)
+  }
+
   // NVIDIA + WebKitGTK 下整页 opacity/transform 过渡会触发大面积重绘并闪烁；
   // 后端确认是 NVIDIA 后加类，让 CSS 把路由切换降为瞬时切换（不动画整页）。
   // Full-page opacity/transform transitions repaint a large area and flicker on
@@ -591,7 +596,7 @@ onMounted(async () => {
     },
     // 覆盖所有实际存在的弹层根类，弹层打开时不响应全局播放快捷键（UI-002）
     isOverlayOpen: () => document.querySelector(
-      '.m3-dialog-overlay, .dialog-overlay, .context-menu-overlay, .atp-overlay, .lt-overlay, .queue-overlay, .comments-overlay, .home-panel-overlay, .debug-dialog-overlay',
+      '.m3-dialog-overlay, .dialog-overlay, .context-menu-overlay, .atp-overlay, .lt-overlay, .queue-overlay, .comments-overlay, .home-panel-overlay, .debug-dialog-overlay, .lsd-overlay, .mod-dialog-overlay, .np-more-overlay, .cover-preview',
     ) !== null,
   }
   uninstallShortcuts = installGlobalShortcuts(

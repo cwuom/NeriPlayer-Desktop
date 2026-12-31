@@ -6,7 +6,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { watch, type Ref, type WatchStopHandle } from 'vue'
 import i18n from '@/i18n'
 import { usePlayerStore } from '@/stores/player'
-import { setLanTakeover, type LanPersistedSession, type LanTakeoverHandlers } from '@/stores/player/lanTakeover'
+import { setLanTakeover, type LanPersistedSession, type LanTakeoverHandlers, type QueueBatchResult } from '@/stores/player/lanTakeover'
 import { useToastStore } from '@/stores/toast'
 import type { TrackInfo } from '@/types/track'
 import type { ListenTogetherTrack } from '@/stores/listenTogether/protocol'
@@ -20,7 +20,9 @@ interface BridgeContext {
   hostTracks: Map<string, TrackInfo>
   request: (intent: string, track: unknown, positionSeconds: number) => void
   /** 没有权限、没发出去时返回 false */
-  editQueue: (...edits: LanQueueEdit[]) => boolean
+  editQueue: (edit: LanQueueEdit) => boolean
+  /** 逐条按先后发出；没有权限或没发出去时返回 false */
+  editQueueInOrder: (edits: LanQueueEdit[]) => Promise<boolean>
   suspend: () => void
 }
 
@@ -141,9 +143,10 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
     if (lanTrack) ctx.editQueue({ type: 'INSERT', placement, tracks: [lanTrack] })
   }
 
-  async function addMany(additions: Addition[], placement: InsertPlacement, current: number) {
+  /** `additions` 的先后就是想要的播放顺序；没有权限、没发出去或者离开了房间时返回 null */
+  async function insertAll(additions: Addition[], placement: InsertPlacement, current: number): Promise<QueueBatchResult | null> {
     const mapped = await Promise.all(additions.map(async addition => ({ ...addition, lanTrack: await toLanTrack(addition.track) })))
-    if (current !== session) return
+    if (current !== session) return null
     const wanted = mapped.filter(({ stillWanted }) => stillWanted())
     const sources = new Map<string, TrackInfo>()
     const shareable = wanted.flatMap(({ track, lanTrack }) => {
@@ -151,13 +154,22 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       sources.set(lanTrack.stableKey, track)
       return [lanTrack]
     })
+    const playing = currentLanTrack()?.stableKey
     const { edits, taken } = planInsertion(roomQueue() ?? { acceptsBatch: ctx.state.value.hosting }, shareable, placement)
-    if (edits.length && !ctx.editQueue(...edits)) return
+    // 房间收下后马上可能要放，得先记住文件在哪
     if (ctx.state.value.hosting) {
       for (const { stableKey } of edits.flatMap(edit => edit.tracks ?? [])) ctx.hostTracks.set(stableKey, sources.get(stableKey)!)
     }
-    const refused = wanted.length - shareable.filter(track => taken.has(track.stableKey)).length
-    if (refused) useToastStore().error(i18n.global.t('lan.songs_refused', { count: refused }))
+    if (edits.length && !await ctx.editQueueInOrder(edits)) return null
+    return {
+      added: [...sources.keys()].filter(key => key !== playing && taken.has(key)).length,
+      refused: wanted.length - shareable.filter(track => taken.has(track.stableKey)).length,
+    }
+  }
+
+  async function addMany(additions: Addition[], placement: InsertPlacement, current: number) {
+    const result = await insertAll(additions, placement, current)
+    if (result?.refused) useToastStore().error(i18n.global.t('lan.songs_refused', { count: result.refused }))
   }
 
   let gathering: { placement: InsertPlacement, additions: Addition[] } | null = null
@@ -216,6 +228,7 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       if (entry) ctx.editQueue({ type: 'SELECT', targetId: entry.id })
     },
     addNext(track) { gather({ track, stillWanted: () => true }, 'next') },
+    addAllNext(tracks) { return insertAll(tracks.map(track => ({ track, stillWanted: () => true })), 'next', session) },
     addEnd(track, stillWanted = () => true) { gather({ track, stillWanted }, 'end') },
     move(fromIndex, toIndex) {
       const list = entries()

@@ -4,7 +4,7 @@
 
 ## 中文
 
-播放引擎。依赖 `neri-common`、`neri-model`、`neri-platform`（取流请求头策略），不依赖 Tauri。
+播放引擎。依赖 `neri-common`、`neri-model`、`neri-platform`（取流请求头策略）、`neri-neural`（人声分离与歌词对齐），不依赖 Tauri。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -35,7 +35,7 @@ cargo test -p neri-playback
 
 ## English
 
-Playback engine. Depends on `neri-common`, `neri-model`, and `neri-platform` (stream request header policy); not on Tauri.
+Playback engine. Depends on `neri-common`, `neri-model`, `neri-platform` (stream request header policy), and `neri-neural` (vocal separation and lyric alignment); not on Tauri.
 
 | Module | Responsibility |
 | --- | --- |

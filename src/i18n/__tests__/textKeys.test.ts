@@ -31,3 +31,13 @@ describe('names of texts in the interface', () => {
     expect([...new Set(missing)]).toEqual([])
   })
 })
+
+describe('characters', () => {
+  // 日文也用“来、会、个”，不算进去
+  it.each([
+    ['zh-TW', JSON.stringify(zhTW), /[网过这们个对时说为来发会经现实开关]/g],
+    ['ja', JSON.stringify(ja), /[网过这们对时说为发经现实开关]/g],
+  ])('of simplified Chinese stay out of %s', (_, texts, simplified) => {
+    expect(texts.match(simplified) ?? []).toEqual([])
+  })
+})

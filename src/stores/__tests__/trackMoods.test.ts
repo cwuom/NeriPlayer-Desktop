@@ -115,9 +115,12 @@ describe('track moods store', () => {
     expect(calls('lookup_track_mood')).toHaveLength(0)
     expect(calls('analyze_track_mood')[0][1]).toMatchObject({ lyrics: ['歌词'], requestGeneration: 7, track: { id: '1' } })
 
+    expect(calls('stop_mood_analysis')).toHaveLength(0)
     settings.trackMoodEnabled = false
     await flushPromises()
     expect(store.moods).toEqual({})
+    // 前面几个用例留下的 store 也在监听同一份设置
+    expect(calls('stop_mood_analysis').length).toBeGreaterThan(0)
   })
 
   it('keeps the platform answer when the audio cannot be analysed', async () => {

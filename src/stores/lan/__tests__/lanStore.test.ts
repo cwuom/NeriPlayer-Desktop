@@ -485,6 +485,40 @@ describe('lan store', () => {
     expect(mocks.calls.filter(([command]) => command === 'lan_request_playback').map(([, args]) => args!.intent)).toEqual(['PLAY_PAUSE'])
   })
 
+  it('sends a selection one by one so that it plays in its own order', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState())
+    const online = (id: string) => ({ id: `netease:${id}`, title: id, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '', source: 'netease' })
+    const file = { ...online('x'), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' }
+    const addAllNext = (tracks: unknown[]) => mocks.takeover!.addAllNext(tracks) as unknown as Promise<unknown>
+    const sent = () => mocks.calls.filter(([command]) => command === 'lan_queue_edit')
+      .map(([, args]) => args!.edit as { placement: string, tracks: Array<{ audioId: string }> })
+      .map(edit => `${edit.placement} ${edit.tracks[0].audioId}`)
+
+    // 2 正在播放，留在原处；成员的本地文件别的设备播不了
+    expect(await addAllNext([online('5'), online('2'), file, online('1')])).toEqual({ added: 2, refused: 1 })
+    expect(sent()).toEqual(['next 1', 'next 5'])
+
+    mocks.calls.length = 0
+    expect(await addAllNext(Array.from({ length: 130 }, (_, index) => online(`${100 + index}`)))).toEqual({ added: 100, refused: 30 })
+    expect(sent()).toHaveLength(100)
+    expect(sent()[0]).toBe('next 199')
+
+    mocks.calls.length = 0
+    emit(roomState({ room: { ...roomState().room!, playback: undefined, queue: { revision: 3, entries: [] } } }))
+    expect(await addAllNext([online('5'), online('6')])).toEqual({ added: 2, refused: 0 })
+    expect(sent()).toEqual(['end 5', 'end 6'])
+
+    mocks.failures.set('lan_queue_edit', 'NOPE')
+    expect(await addAllNext([online('5')])).toBeNull()
+    mocks.calls.length = 0
+    emit(roomState({ room: { ...roomState().room!, permissions: { playPause: true, seek: false, volume: false } } }))
+    expect(await addAllNext([online('5')])).toBeNull()
+    expect(sent()).toEqual([])
+    expect(mocks.toasts.at(-1)).toBe('t:lan.errors.DENIED')
+  })
+
   it('drops a slow queue mapping once a newer choice or leaving has replaced it', async () => {
     const lan = useLanStore()
     await lan.init()

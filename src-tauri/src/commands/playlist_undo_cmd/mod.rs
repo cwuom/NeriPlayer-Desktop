@@ -1,0 +1,184 @@
+//! 一次加进多首歌，之后还能撤销。每次加歌都会给歌曲写上新的成员标识，撤销时只认那一次的标识，
+//! 后来又加进去的歌、别的设备加的歌都留着（对齐 Android LocalPlaylistAddUndo）
+
+use std::collections::HashSet;
+
+use neri_common::error::AppResult;
+use neri_library::library::lyric_offsets;
+use neri_library::library::playlist::PlaylistStore;
+use neri_library::sync::manager;
+use neri_model::sync::models::SyncCausalToken;
+use tauri::{AppHandle, Emitter};
+
+use super::library_cmd::{insert_tracks, sync_tokens};
+use crate::state::TrackInfo;
+
+/// 返回真正加进去的每一首歌的标识，全都在歌单里时为空
+#[tauri::command]
+pub async fn add_tracks_with_marks(
+    app: AppHandle,
+    playlist_id: i64,
+    mut tracks: Vec<TrackInfo>,
+) -> AppResult<Vec<SyncCausalToken>> {
+    let marks = PlaylistStore::update(|store| {
+        lyric_offsets::forget_reset(&mut tracks)?;
+        let mut marks = Vec::new();
+        insert_tracks(store, playlist_id, tracks, |count| {
+            marks = sync_tokens(&app, count)?;
+            Ok(marks.clone())
+        })?;
+        let changed = !marks.is_empty();
+        Ok((marks, changed))
+    })?;
+    if !marks.is_empty() {
+        let _ = app.emit("playlists-changed", ());
+    }
+    Ok(marks)
+}
+
+/// 返回歌单里少了几首歌；别处也加过的歌只去掉这一次的标识，歌还在
+#[tauri::command]
+pub async fn take_back_marked_tracks(
+    app: AppHandle,
+    playlist_id: i64,
+    marks: Vec<SyncCausalToken>,
+) -> AppResult<usize> {
+    let marks: HashSet<_> = marks.into_iter().collect();
+    let device_id = manager::get_or_create_device_id_pub(&crate::sync_state::TauriSyncState(&app));
+    let (removed, changed) = PlaylistStore::update(|store| {
+        let result = take_back(store, playlist_id, &marks, &device_id);
+        Ok((result, result.1))
+    })?;
+    if changed {
+        let _ = app.emit("playlists-changed", ());
+    }
+    Ok(removed)
+}
+
+/// 返回 (少了几首歌, 歌单有没有变)
+fn take_back(
+    store: &mut PlaylistStore,
+    playlist_id: i64,
+    marks: &HashSet<SyncCausalToken>,
+    device_id: &str,
+) -> (usize, bool) {
+    let Some(playlist) = store.playlists.iter_mut().find(|p| p.id == playlist_id) else {
+        return (0, false);
+    };
+    let before = playlist.tracks.len();
+    let mut taken = Vec::new();
+    playlist.tracks.retain_mut(|track| {
+        let Some(song) = track.sync_payload.as_mut() else {
+            return true;
+        };
+        let (mine, others): (Vec<_>, Vec<_>) = song
+            .sync_membership_tokens
+            .iter()
+            .cloned()
+            .partition(|token| marks.contains(token));
+        if mine.is_empty() {
+            return true;
+        }
+        let added_elsewhere = !others.is_empty();
+        song.sync_membership_tokens = others;
+        let mut deletion =
+            manager::track_to_playlist_song_deletion_pub(playlist_id, track, device_id.to_owned());
+        // 只删这一次加的，同步时别的设备加的不会被一起删掉
+        deletion.removed_membership_tokens = mine;
+        taken.push(deletion);
+        added_elsewhere
+    });
+    if taken.is_empty() {
+        return (0, false);
+    }
+    playlist.modified_at = chrono::Utc::now().timestamp_millis() as u64;
+    let removed = before - playlist.tracks.len();
+    store.record_playlist_song_deletions(taken);
+    (removed, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neri_library::library::playlist::Playlist;
+
+    fn token(device: &str, counter: i64) -> SyncCausalToken {
+        SyncCausalToken {
+            device_id: device.into(),
+            counter,
+        }
+    }
+
+    fn song(id: &str) -> TrackInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": id, "artist": "A", "album": "", "duration_ms": 1000,
+            "cover_url": null, "url": "", "source": "netease",
+        }))
+        .unwrap()
+    }
+
+    fn ids(store: &PlaylistStore) -> Vec<&str> {
+        let tracks = &store.playlists[0].tracks;
+        tracks.iter().map(|track| track.id.as_str()).collect()
+    }
+
+    #[test]
+    fn undo_takes_out_only_what_that_addition_put_in() {
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![Playlist {
+            id: 1,
+            name: "Favorites".into(),
+            tracks: Vec::new(),
+            modified_at: 1,
+        }];
+        let add = |store: &mut PlaylistStore, songs: &[&str], first: i64| {
+            let mut marks = Vec::new();
+            let songs = songs.iter().map(|id| song(id)).collect();
+            insert_tracks(store, 1, songs, |count| {
+                marks = (0..count as i64)
+                    .map(|n| token("desktop", first + n))
+                    .collect();
+                Ok(marks.clone())
+            })
+            .unwrap();
+            marks.into_iter().collect::<HashSet<_>>()
+        };
+        add(&mut store, &["netease:1"], 1);
+        let marks = add(
+            &mut store,
+            &["netease:1", "netease:2", "netease:3", "netease:4"],
+            10,
+        );
+        assert_eq!(
+            marks.len(),
+            3,
+            "a song that was there already is not added again"
+        );
+
+        // 手机也收藏过 3；4 取消后又收藏了一次
+        let playlist = &mut store.playlists[0];
+        let shared = playlist
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "netease:3")
+            .unwrap();
+        let tokens = &mut shared.sync_payload.as_mut().unwrap().sync_membership_tokens;
+        tokens.push(token("phone", 7));
+        playlist.tracks.retain(|track| track.id != "netease:4");
+        add(&mut store, &["netease:4"], 20);
+
+        assert_eq!(take_back(&mut store, 1, &marks, "desktop"), (1, true));
+        assert_eq!(ids(&store), ["netease:4", "netease:3", "netease:1"]);
+        let kept = store.playlists[0].tracks[1].sync_payload.as_ref().unwrap();
+        assert_eq!(kept.sync_membership_tokens, [token("phone", 7)]);
+        let mut deleted: Vec<_> = store
+            .playlist_song_deletions
+            .iter()
+            .flat_map(|deletion| deletion.removed_membership_tokens.clone())
+            .collect();
+        deleted.sort_by_key(|token| token.counter);
+        assert_eq!(deleted, [token("desktop", 10), token("desktop", 11)]);
+
+        assert_eq!(take_back(&mut store, 1, &marks, "desktop"), (0, false));
+    }
+}

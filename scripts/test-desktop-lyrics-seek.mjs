@@ -23,6 +23,7 @@ async function loadModule(path, dependencies = {}) {
 
 const styleModule = await loadModule('../src/modules/desktopLyrics/style.ts')
 const timelineModule = await loadModule('../src/modules/desktopLyrics/timeline.ts')
+const pollModule = await loadModule('../src/modules/desktopLyrics/playbackPoll.ts', { vue: { watch } })
 const frameModule = await loadModule('../src/modules/desktopLyrics/frame.ts', {
   './style': styleModule, './timeline': timelineModule,
 })
@@ -55,15 +56,15 @@ async function withRuntime(run, { playing = true, speed = 1 } = {}) {
   const frames = []
   const intervals = new Map()
   const originalNow = Date.now
-  const originalInterval = globalThis.setInterval
-  const originalClearInterval = globalThis.clearInterval
+  const originalTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  let timerId = 0
   Date.now = () => now
-  globalThis.setInterval = callback => {
-    const id = intervals.size + 1
-    intervals.set(id, callback)
-    return id
+  globalThis.setTimeout = callback => {
+    intervals.set(++timerId, callback)
+    return timerId
   }
-  globalThis.clearInterval = id => intervals.delete(id)
+  globalThis.clearTimeout = id => intervals.delete(id)
   const clock = new Function('performance', 'initialPlaying', 'initialSpeed', `
     let pendingSeek = null;
     let _interpIsPlaying = initialPlaying;
@@ -105,6 +106,7 @@ async function withRuntime(run, { playing = true, speed = 1 } = {}) {
     const bridgeModule = await loadModule('../src/modules/desktopLyrics/bridge.ts', { vue: { ref } })
     const integration = await loadModule('../src/integrations/desktopLyrics.ts', {
       vue: { watch },
+      '@/modules/desktopLyrics/playbackPoll': pollModule,
       '@tauri-apps/api/core': { invoke: async (command, args) => {
         if (command === 'publish_desktop_lyrics') frames.push(args.frame)
       } },
@@ -130,7 +132,7 @@ async function withRuntime(run, { playing = true, speed = 1 } = {}) {
       desktopAt: (delta = 0) => timelineModule.anchoredPositionMs(frames.at(-1), now + delta),
       async tick(delta = 150) {
         now += delta
-        for (const callback of intervals.values()) callback()
+        for (const callback of [...intervals.values()]) callback()
         await flush()
       },
     }
@@ -138,8 +140,8 @@ async function withRuntime(run, { playing = true, speed = 1 } = {}) {
   } finally {
     dispose?.()
     Date.now = originalNow
-    globalThis.setInterval = originalInterval
-    globalThis.clearInterval = originalClearInterval
+    globalThis.setTimeout = originalTimeout
+    globalThis.clearTimeout = originalClearTimeout
   }
 }
 

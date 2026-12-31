@@ -5,7 +5,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 import { KARAOKE_REGISTRY, KARAOKE_WAKE } from './registry'
 import type { DesktopLyricsFrameLine } from '@/modules/desktopLyrics/frame'
 import type { DesktopLyricsAlign, DesktopLyricsKaraoke } from '@/modules/desktopLyrics/style'
-import { hasWordTiming, highlightWidth, longLineScrollOffset } from '@/modules/desktopLyrics/timeline'
+import { hasWordTiming, highlightWidth, longLineScrollOffset, nextLineChange } from '@/modules/desktopLyrics/timeline'
 
 const props = defineProps<{
   line: DesktopLyricsFrameLine | null
@@ -82,11 +82,11 @@ function paint(width: number, offset: number) {
   }
 }
 
-/** 父组件每帧调用；timeMs 已加歌词偏移 */
-function update(timeMs: number) {
+/** 父组件每次醒来时调用；timeMs 已加歌词偏移 */
+function update(timeMs: number): number {
   const element = fill.value
   const line = props.line
-  if (!element) return
+  if (!element) return timeMs
   if (lastTimeMs !== null && timeMs < lastTimeMs - SCROLL_CLOCK_CORRECTION_MS) scrollStartedMs = null
   lastTimeMs = timeMs
   let width = 0
@@ -99,10 +99,13 @@ function update(timeMs: number) {
   else scrollStartedMs = null
   const offset = Math.round(longLineScrollOffset(textWidth - availableWidth, scrollStartedMs === null ? 0 : timeMs - scrollStartedMs) * 2) / 2
   const rounded = Math.round(width * 2) / 2
-  if (rounded === lastWidth && offset === lastOffset) return
-  lastWidth = rounded
-  lastOffset = offset
-  paint(rounded, offset)
+  if (rounded !== lastWidth || offset !== lastOffset) {
+    lastWidth = rounded
+    lastOffset = offset
+    paint(rounded, offset)
+  }
+  if (!line || props.upcoming) return Number.POSITIVE_INFINITY
+  return nextLineChange(line, props.endMs, timeMs, props.karaoke, textWidth - availableWidth)
 }
 
 const register = inject(KARAOKE_REGISTRY, null)

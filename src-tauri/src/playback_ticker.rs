@@ -3,6 +3,7 @@
 
 mod media;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,13 @@ const TRAY_CHECKPOINT_TICKS: u32 = 75;
 const UNCHANGED_POSITION_TICKS: u32 = 5;
 /// 在锁外等音频线程回答"是否已经播完"的上限
 const FINISHED_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// 页面是否正画着随音乐律动的背景；没有画面在用时不发电平，免得一直唤醒页面
+static AUDIO_LEVEL_WANTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn want_audio_level(wanted: bool) {
+    AUDIO_LEVEL_WANTED.store(wanted, Ordering::Relaxed);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaybackFinishState {
@@ -378,7 +386,7 @@ impl Ticker {
                 }),
             );
         }
-        if snapshot.playing {
+        if snapshot.playing && AUDIO_LEVEL_WANTED.load(Ordering::Relaxed) {
             if let Some((level, beat)) = SharedAudioLevel::try_snapshot(&snapshot.shared_level) {
                 let _ = self.app.emit(
                     "player:audio-level",

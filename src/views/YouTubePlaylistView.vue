@@ -15,6 +15,7 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
@@ -132,6 +133,7 @@ const {
   toggleSelectAllVisible,
   invertSelectionVisible,
 } = useTrackSelection(tracks, filteredTracks)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode)
 
 // 正在播放的行优先用 player store 回传的真实时长（列表数据可能缺时长）
 function displayDurationMs(track: TrackInfo): number {
@@ -314,10 +316,8 @@ function openAddToPlaylist(track: TrackInfo) {
 
 function openBatchAddToPlaylist() {
   if (selectedTracks.value.length === 0) return
-  const targets = [...selectedTracks.value]
-  leaveSelectionMode()
   addToPlaylistTarget.value = null
-  addToPlaylistTargets.value = targets
+  addToPlaylistTargets.value = [...selectedTracks.value]
   showAddToPlaylist.value = true
 }
 
@@ -422,7 +422,7 @@ onMounted(() => {
 <template>
   <div ref="viewRef" class="detail-view" @scroll="onTrackListScroll">
     <header class="detail-header" data-tauri-drag-region>
-      <button class="back-btn" @click="router.back()">
+      <button class="back-btn" :title="t('common.back')" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
       <div class="header-search" v-if="!isLoading && tracks.length > 0">
@@ -505,7 +505,9 @@ onMounted(() => {
           @select-all="toggleSelectAllVisible"
           @invert-selection="invertSelectionVisible"
           @play="playSelected"
+          @play-next="playSelectedNext"
           @queue="queueSelected"
+          @favorite="favoriteSelected"
           @playlist="openBatchAddToPlaylist"
           @download="downloadSelected"
           @exit="leaveSelectionMode"
@@ -523,7 +525,7 @@ onMounted(() => {
             @focusin="player.prefetchIntent(track)"
             @contextmenu.prevent.stop="openTrackContextMenu($event, track)"
           >
-            <button v-if="selectionMode" class="track-select" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
+            <button v-if="selectionMode" class="track-select" :title="t('download.select')" :aria-label="t('download.select')" :aria-pressed="selectedIds.has(track.id)" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
               <span class="material-symbols-rounded filled">{{ selectedIds.has(track.id) ? 'check_circle' : 'radio_button_unchecked' }}</span>
             </button>
             <div v-else class="track-index">
@@ -536,12 +538,12 @@ onMounted(() => {
               </BilibiliCoverImage>
               <span v-else class="material-symbols-rounded filled">music_note</span>
             </div>
-            <div class="track-info">
+            <div class="track-info" role="button" tabindex="0" data-press>
               <div class="track-title">{{ track.title }}</div>
               <div class="track-meta">{{ track.artist }}</div>
             </div>
             <div class="track-duration">{{ formatDuration(displayDurationMs(track)) }}</div>
-            <button v-if="!selectionMode" class="track-more" @click.stop="openTrackMenu($event, track)">
+            <button v-if="!selectionMode" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, track)">
               <span class="material-symbols-rounded">more_vert</span>
             </button>
           </div>
@@ -565,7 +567,7 @@ onMounted(() => {
       @click="handleTrackMenuClick"
     />
 
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" @added="finishSelection" />
   </div>
 </template>
 

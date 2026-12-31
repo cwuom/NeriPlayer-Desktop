@@ -10,6 +10,12 @@ export interface LanPersistedSession {
   shuffle: boolean
 }
 
+/** 一批歌放进队列的结果：`added` 首会接着播放，`refused` 首房间收不下或放不了 */
+export interface QueueBatchResult {
+  added: number
+  refused: number
+}
+
 /**
  * 局域网一起听接管播放器期间，本地的播放与队列操作都转成房间请求：
  * 播放引擎由后端房间会话按共同时刻驱动，本地直接改引擎会和其他设备分叉
@@ -27,6 +33,8 @@ export interface LanTakeoverHandlers {
   playQueue(tracks: TrackInfo[], index: number): void
   playQueueItem(index: number): void
   addNext(track: TrackInfo): void
+  /** 按给定顺序接在正在播放的后面；没有权限或没发出去时返回 null，原因已经提示过 */
+  addAllNext(tracks: TrackInfo[]): Promise<QueueBatchResult | null>
   /** @param stillWanted 提交给房间前再问一次，返回 false 就不加了：映射曲目是异步的，期间队列可能已经换过 */
   addEnd(track: TrackInfo, stillWanted?: () => boolean): void
   move(fromIndex: number, toIndex: number): void

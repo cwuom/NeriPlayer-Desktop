@@ -26,7 +26,7 @@ const { t } = useI18n()
 
 <template>
   <div class="np-more-sub-header">
-    <button class="np-more-back" @click="emit('back')">
+    <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="emit('back')">
       <span class="material-symbols-rounded">arrow_back</span>
     </button>
     <h4 class="np-more-title">{{ t('player.font_scale') }}</h4>
