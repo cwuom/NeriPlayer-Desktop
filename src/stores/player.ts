@@ -1041,6 +1041,8 @@ export const usePlayerStore = defineStore('player', () => {
       await pause(commandSource)
       return
     }
+    // 没有歌可放时翻成播放中，引擎不会发快照纠正，界面和托盘会一直当作在放歌
+    if (!isPlaying.value && !currentTrack.value) return
     // 恢复后首次播放：需要重新加载曲目
     if (!isPlaying.value && currentTrack.value && _needsReload) {
       await reloadCurrentTrack(currentTrack.value, commandSource)

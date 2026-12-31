@@ -99,6 +99,7 @@ pub(super) fn spawn_loudness_scan(
     let spawned = thread::Builder::new()
         .name("loudness-scan".into())
         .spawn(move || {
+            neri_neural::priority::lower_current_thread();
             run_loudness_scan(
                 &source,
                 output_rate,

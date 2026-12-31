@@ -246,6 +246,10 @@ const bridgeSource = await readFile(new URL('../src/integrations/tray.ts', impor
 const bridgeCompiled = ts.transpileModule(bridgeSource, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
+const pollSource = await readFile(new URL('../src/modules/desktopLyrics/playbackPoll.ts', import.meta.url), 'utf8')
+const pollCompiled = ts.transpileModule(pollSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
 const dataUrl = text => `data:image/png;base64,${Buffer.from(text).toString('base64')}`
 
 function bridgeRuntime(url, mac = false) {
@@ -264,8 +268,15 @@ function bridgeRuntime(url, mac = false) {
   )
   const root = { classList: { contains: () => true } }
   let observers = 0
+  // 轮询的定时器单独存放，由 tick() 推进；flush() 只触发托盘自己的合并定时器
+  const pollModule = {}
+  new Function('require', 'exports', 'setTimeout', 'clearTimeout', pollCompiled)(
+    () => vue, pollModule,
+    callback => { intervals.add(callback); return callback }, timer => intervals.delete(timer),
+  )
   const dependencies = {
     vue,
+    '@/modules/desktopLyrics/playbackPoll': pollModule,
     '@tauri-apps/api/core': {
       isTauri: () => true,
       invoke: async (command, args) => {
@@ -290,18 +301,17 @@ function bridgeRuntime(url, mac = false) {
     '@/utils/logSanitizer': { summarizeLogError: error => error.message },
   }
   const exports = {}
-  new Function('require', 'exports', 'document', 'getComputedStyle', 'MutationObserver', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', bridgeCompiled)(
+  new Function('require', 'exports', 'document', 'getComputedStyle', 'MutationObserver', 'setTimeout', 'clearTimeout', bridgeCompiled)(
     name => { assert.ok(name in dependencies, `missing bridge dependency ${name}`); return dependencies[name] },
     exports, { documentElement: root }, () => ({ getPropertyValue: () => '' }),
     class { observe() { observers++ } disconnect() { observers-- } },
     callback => { timers.add(callback); return callback }, timer => timers.delete(timer),
-    callback => { intervals.add(callback); return callback }, timer => intervals.delete(timer),
   )
   let stop = () => {}
   return {
     player, snapshots, settings, lyrics, offsets, events,
     get consumers() { return consumers },
-    tick() { for (const callback of intervals) callback() },
+    tick() { for (const callback of [...intervals]) callback() },
     prepare: source => cache.resolve(source),
     resolve: (source, value) => {
       const request = requests.get(source)
@@ -413,14 +423,17 @@ await test('other platforms do not acquire lyrics for a restored macOS preferenc
   } finally { bridge.stop() }
 })
 
+// 托盘封面只有 52px 见方，取小图
+const thumbnail = url => `${url}?param=300y300`
+
 await test('a cover resolved after the first tray snapshot is republished as validated image data', async () => {
   const url = 'https://p4.music.126.net/song.jpg'
   const bridge = bridgeRuntime(url)
-  const pending = bridge.prepare(url)
+  const pending = bridge.prepare(thumbnail(url))
   bridge.start()
   try {
-    assert.equal(bridge.snapshots.at(-1).track.coverUrl, url)
-    bridge.resolve(url, dataUrl('resolved-cover'))
+    assert.equal(bridge.snapshots.at(-1).track.coverUrl, thumbnail(url))
+    bridge.resolve(thumbnail(url), dataUrl('resolved-cover'))
     await pending
     await bridge.flush()
     assert.equal(bridge.snapshots.at(-1).track.coverUrl, dataUrl('resolved-cover'))
@@ -431,17 +444,17 @@ await test('a previous track cover resolving late cannot replace the current tra
   const first = 'https://p4.music.126.net/first.jpg'
   const second = 'https://p4.music.126.net/second.jpg'
   const bridge = bridgeRuntime(first)
-  const oldCover = bridge.prepare(first)
+  const oldCover = bridge.prepare(thumbnail(first))
   bridge.start()
   try {
-    const currentCover = bridge.prepare(second)
+    const currentCover = bridge.prepare(thumbnail(second))
     bridge.player.currentTrack = { id: '2', title: 'Second song', artist: 'Artist', coverUrl: second }
     await bridge.flush()
-    bridge.resolve(second, dataUrl('second-cover'))
+    bridge.resolve(thumbnail(second), dataUrl('second-cover'))
     await currentCover
     await bridge.flush()
     assert.equal(bridge.snapshots.at(-1).track.coverUrl, dataUrl('second-cover'))
-    bridge.resolve(first, dataUrl('first-cover'))
+    bridge.resolve(thumbnail(first), dataUrl('first-cover'))
     await oldCover
     await bridge.flush()
     assert.equal(bridge.snapshots.at(-1).track.title, 'Second song')
@@ -452,12 +465,12 @@ await test('a previous track cover resolving late cannot replace the current tra
 await test('disposing the tray bridge prevents a pending cover from publishing late', async () => {
   const url = 'https://p4.music.126.net/disposed.jpg'
   const bridge = bridgeRuntime(url)
-  const pending = bridge.prepare(url)
+  const pending = bridge.prepare(thumbnail(url))
   bridge.start()
   await bridge.flush()
   const count = bridge.snapshots.length
   bridge.stop()
-  bridge.resolve(url, dataUrl('disposed-cover'))
+  bridge.resolve(thumbnail(url), dataUrl('disposed-cover'))
   await pending
   await bridge.flush()
   assert.equal(bridge.snapshots.length, count)
@@ -466,26 +479,26 @@ await test('disposing the tray bridge prevents a pending cover from publishing l
 await test('oversized cached cover data falls back to its URL instead of being cleared by the tray backend', async () => {
   const url = 'https://p4.music.126.net/oversized.jpg'
   const bridge = bridgeRuntime(url)
-  const pending = bridge.prepare(url)
-  bridge.resolve(url, dataUrl('a'.repeat(800_000)))
+  const pending = bridge.prepare(thumbnail(url))
+  bridge.resolve(thumbnail(url), dataUrl('a'.repeat(800_000)))
   await pending
   bridge.start()
   try {
     await bridge.flush()
-    assert.ok(bridge.snapshots.at(-1).track.coverUrl === url, 'oversized data must retain its original URL')
+    assert.ok(bridge.snapshots.at(-1).track.coverUrl === thumbnail(url), 'oversized data must retain its original URL')
   } finally { bridge.stop() }
 })
 
 await test('oversized cover data resolving after publication keeps the original URL', async () => {
   const url = 'https://p4.music.126.net/oversized-pending.jpg'
   const bridge = bridgeRuntime(url)
-  const pending = bridge.prepare(url)
+  const pending = bridge.prepare(thumbnail(url))
   bridge.start()
   try {
-    bridge.resolve(url, dataUrl('b'.repeat(800_000)))
+    bridge.resolve(thumbnail(url), dataUrl('b'.repeat(800_000)))
     await pending
     await bridge.flush()
-    assert.ok(bridge.snapshots.at(-1).track.coverUrl === url, 'oversized resolved data must retain its original URL')
+    assert.ok(bridge.snapshots.at(-1).track.coverUrl === thumbnail(url), 'oversized resolved data must retain its original URL')
   } finally { bridge.stop() }
 })
 

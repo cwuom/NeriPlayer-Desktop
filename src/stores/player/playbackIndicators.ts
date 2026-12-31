@@ -1,4 +1,5 @@
-import { computed, ref, watch, type Ref } from 'vue'
+import { computed, onUnmounted, ref, watch, type Ref } from 'vue'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { formatTimeMs as formatTime } from '@/utils/timeFormat'
 
 /** 加载持续超过 1s 才置真, 供播放按钮转圈; 短加载不闪 spinner */
@@ -35,6 +36,27 @@ export function createAudioLevel(isPlaying: Ref<boolean>) {
     beatImpulse.value = 0
   })
   return { audioLevel, beatImpulse }
+}
+
+/** 只在页面看得见、又有画面用得到时让后端推送音频电平 */
+export function useAudioLevelFeed(needed: () => boolean) {
+  if (!isTauri()) return
+  let sent = false
+  function update() {
+    send(needed() && !document.hidden)
+  }
+  function send(wanted: boolean) {
+    if (wanted === sent) return
+    sent = wanted
+    // 送不到时背景只是不随音乐律动，下次状态变化会再送
+    void invoke('set_audio_level_wanted', { wanted }).catch(() => { if (sent === wanted) sent = !wanted })
+  }
+  watch(needed, update, { immediate: true })
+  document.addEventListener('visibilitychange', update)
+  onUnmounted(() => {
+    document.removeEventListener('visibilitychange', update)
+    send(false)
+  })
 }
 
 /** 进度展示：插值位置由 store 的 rAF 循环写入，这里只做派生 */

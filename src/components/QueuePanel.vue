@@ -63,10 +63,20 @@ const displayQueue = computed(() => {
 const currentDisplayIndex = computed(() => isPlaybackOrderView.value
   ? player.queueDisplayCurrentIndex
   : player.queueIndex)
-const { visibleItems: visibleQueue, onScroll: onQueueScroll, expand, ensureIndex } = useIncrementalList(
-  () => displayQueue.value,
-)
+const {
+  visibleItems, startIndex, onScroll: onQueueScrollForward, onScrollBack, expand, jumpTo, ensureIndex,
+} = useIncrementalList(() => displayQueue.value)
+const visibleQueue = computed(() => visibleItems.value.map((entry, offset) => ({ entry, index: startIndex.value + offset })))
 const queueListRef = ref<HTMLElement | null>(null)
+// 每行一样高，前面没渲染的行用留白占住，滚动条的长度和位置与全部渲染时相同
+const queueRowHeight = ref(0)
+const queueRow = (index: number) => queueListRef.value
+  ?.querySelectorAll<HTMLElement>('.queue-item')[index - startIndex.value]
+
+function onQueueScroll(event: Event) {
+  onQueueScrollForward(event)
+  onScrollBack((event.currentTarget as HTMLElement).scrollTop, queueRowHeight.value)
+}
 const canReorderQueue = computed(() => player.queue.length > 1
   && !listenTogether.localControlRestriction && !isPlaybackOrderView.value)
 const queueDragIndex = ref(-1)
@@ -77,11 +87,18 @@ async function locateCurrentTrack(behavior: ScrollBehavior = 'smooth') {
   // 列表切换可能先重置分块窗口，等其完成后再扩展目标行
   await nextTick()
   const index = currentDisplayIndex.value
-  if (queuePanelUnmounted || !queueListRef.value || !ensureIndex(index)) return
+  if (queuePanelUnmounted || !queueListRef.value) return
+  if (!(behavior === 'auto' ? jumpTo(index) : ensureIndex(index))) return
   await nextTick()
+  if (startIndex.value > 0) {
+    queueRowHeight.value = queueRow(index)?.getBoundingClientRect().height ?? 0
+    // 量不到行高就没法留白，退回从头渲染
+    if (queueRowHeight.value <= 0) ensureIndex(0)
+    await nextTick()
+  }
   if (queuePanelUnmounted || currentDisplayIndex.value !== index) return
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  queueListRef.value?.querySelectorAll<HTMLElement>('.queue-item')[index]?.scrollIntoView({
+  queueRow(index)?.scrollIntoView({
     block: 'center', behavior: reducedMotion ? 'auto' : behavior,
   })
 }
@@ -134,10 +151,10 @@ function updateQueueDragTarget() {
   if (!list || queueDragIndex.value < 0) return
   const offset = queueDragPointerY - queueDragStartY + list.scrollTop - queueDragStartScrollTop
   queueDragRow?.style.setProperty('--queue-drag-offset', `${offset}px`)
-  let targetIndex = 0
+  let targetIndex = startIndex.value
   const rows = list.querySelectorAll<HTMLElement>('.queue-item')
-  rows.forEach((row, index) => {
-    if (index === queueDragIndex.value) return
+  rows.forEach((row, offset) => {
+    if (startIndex.value + offset === queueDragIndex.value) return
     const rect = row.getBoundingClientRect()
     if (queueDragPointerY > rect.top + rect.height / 2) targetIndex++
   })
@@ -218,8 +235,9 @@ async function moveQueueByKeyboard(event: KeyboardEvent, index: number) {
   if (player.moveQueueItem(index, toIndex)) {
     await nextTick()
     ensureIndex(Math.max(index, toIndex))
+    ensureIndex(toIndex)
     await nextTick()
-    queueListRef.value?.querySelectorAll<HTMLElement>('.qi-drag-handle')[toIndex]?.focus()
+    queueRow(toIndex)?.querySelector<HTMLElement>('.qi-drag-handle')?.focus()
   }
 }
 
@@ -365,8 +383,9 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
       </div>
 
       <div v-else ref="queueListRef" class="queue-list" @scroll="onQueueScroll">
+        <div v-if="startIndex > 0" aria-hidden="true" :style="{ height: `${startIndex * queueRowHeight}px` }" />
         <div
-          v-for="(entry, index) in visibleQueue"
+          v-for="{ entry, index } in visibleQueue"
           :key="`${index}:${entry.queueIndex}:${entry.track.id}`"
           class="queue-item"
           :class="{
@@ -384,7 +403,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
             <span v-else class="qi-num">{{ index + 1 }}</span>
           </div>
           <div class="qi-cover">
-            <BilibiliCoverImage v-if="entry.track.coverUrl" :src="entry.track.coverUrl" loading="lazy">
+            <BilibiliCoverImage v-if="entry.track.coverUrl" :src="entry.track.coverUrl" :thumbnail="[88, 88]" loading="lazy">
               <span class="material-symbols-rounded filled">music_note</span>
             </BilibiliCoverImage>
             <span v-else class="material-symbols-rounded filled">music_note</span>

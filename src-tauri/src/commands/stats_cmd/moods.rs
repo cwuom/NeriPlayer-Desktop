@@ -1,8 +1,8 @@
 //! 音乐情绪命令：播放时向网易云询问并分析正在播放的音频，统计页读取合成后的结论。
 //! 结论跟着收听统计同步，请求失败不落库，下次播放再问
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::AtomicBool;
+use std::collections::{btree_map::Entry, BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,23 +27,45 @@ const MAX_BACKFILL_BATCH: usize = 20;
 const MAX_BACKFILL_FAILURES: usize = 3;
 const MAX_LYRIC_LINES: usize = 2_000;
 
-/// 正在等待或分析的歌，同一首不重复开工
-static ANALYSING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// 正在等待或分析的歌和叫停它的标志，同一首不重复开工
+static ANALYSING: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
+/// 连着切歌时一首一首来，不同时解码好几首
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct AnalysisSlot(String);
+struct AnalysisSlot {
+    identity_key: String,
+    cancel: Arc<AtomicBool>,
+}
 
 impl AnalysisSlot {
     fn claim(identity_key: &str) -> Option<Self> {
-        ANALYSING
-            .lock()
-            .insert(identity_key.to_string())
-            .then(|| Self(identity_key.to_string()))
+        let mut analysing = ANALYSING.lock();
+        let Entry::Vacant(free) = analysing.entry(identity_key.to_string()) else {
+            return None;
+        };
+        let cancel = Arc::clone(free.insert(Arc::default()));
+        Some(Self {
+            identity_key: identity_key.to_string(),
+            cancel,
+        })
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
     }
 }
 
 impl Drop for AnalysisSlot {
     fn drop(&mut self) {
-        ANALYSING.lock().remove(&self.0);
+        ANALYSING.lock().remove(&self.identity_key);
+    }
+}
+
+/// 关掉识别时停下所有等待中和分析到一半的歌
+#[tauri::command]
+pub fn stop_mood_analysis() {
+    for cancel in ANALYSING.lock().values() {
+        cancel.store(true, Ordering::Release);
     }
 }
 
@@ -191,7 +213,7 @@ pub async fn analyze_track_mood(
     state: State<'_, AppState>,
 ) -> AppResult<bool> {
     let identity_key = playback_stats_identity_key_pub(&track);
-    let Some(_slot) = AnalysisSlot::claim(&identity_key) else {
+    let Some(slot) = AnalysisSlot::claim(&identity_key) else {
         return Ok(false);
     };
     let Some(current) = playing(&state)
@@ -219,15 +241,18 @@ pub async fn analyze_track_mood(
         return Ok(false);
     };
 
+    let _turn = ONE_AT_A_TIME.lock().await;
+    if slot.cancelled() {
+        return Ok(false);
+    }
     let started = std::time::Instant::now();
     lyrics.truncate(MAX_LYRIC_LINES);
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
     neri_playback::insight::spawn_file_analysis(
         &path,
         track.title,
         lyrics,
-        cancel,
+        Arc::clone(&slot.cancel),
         move |result| {
             let _ = sender.send(result);
         },
@@ -235,8 +260,11 @@ pub async fn analyze_track_mood(
     .map_err(AppError::Audio)?;
     let found = receiver
         .await
-        .map_err(|error| AppError::Audio(error.to_string()))?
-        .map_err(AppError::Audio)?;
+        .map_err(|error| AppError::Audio(error.to_string()))?;
+    if slot.cancelled() {
+        return Ok(false);
+    }
+    let found = found.map_err(AppError::Audio)?;
     log::info!(
         target: "track-mood",
         "local analysis finished audio_ms={} moods={} elapsed_ms={}",
@@ -478,6 +506,18 @@ mod tests {
         assert!(AnalysisSlot::claim("slot-test-other").is_some());
         drop(slot);
         assert!(AnalysisSlot::claim("slot-test").is_some());
+    }
+
+    #[test]
+    fn turning_recognition_off_reaches_every_waiting_song() {
+        let slots = ["stop-test-a", "stop-test-b"].map(|key| AnalysisSlot::claim(key).unwrap());
+        assert!(!slots.iter().any(AnalysisSlot::cancelled));
+
+        stop_mood_analysis();
+
+        assert!(slots.iter().all(AnalysisSlot::cancelled));
+        drop(slots);
+        assert!(!AnalysisSlot::claim("stop-test-a").unwrap().cancelled());
     }
 
     #[tokio::test]
