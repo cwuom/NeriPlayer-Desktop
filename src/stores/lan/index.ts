@@ -270,10 +270,12 @@ export const useLanStore = defineStore('lan', () => {
     return true
   }
 
-  /** 先后有讲究的一批改动。命令在后端并发执行，前一条交出去了再交下一条；没有权限或没交出去时返回 false */
-  async function editQueueInOrder(edits: LanQueueEdit[]): Promise<boolean> {
+  /** 先后有讲究的一批改动。命令在后端并发执行，前一条交出去了再交下一条；没有权限、没交出去或者中途换了房间时返回 false */
+  async function editQueueInOrder(edits: LanQueueEdit[], sameRoom: () => boolean): Promise<boolean> {
     if (!canEditQueue.value) { toast().error(errorText('DENIED')); return false }
     for (const edit of edits) {
+      // 剩下的歌不能落进后来进的房间
+      if (!sameRoom()) return false
       if (!await run('lan_queue_edit', { edit: { baseRevision: queue.value?.revision ?? 0, ...edit } })) return false
     }
     return true

@@ -1,7 +1,7 @@
 import { toRaw } from 'vue'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
-import { isSameSong } from '@/modules/playback/playbackQueue'
+import { isSameSong } from '@/modules/playback/songPart'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
 import {
   shouldThrottlePlaybackRefresh,

@@ -1,6 +1,3 @@
-import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
-import type { TrackInfo } from '@/types/track'
-
 export interface PlaybackQueueTrackIdentity {
   id: string
   playlistKey?: string
@@ -87,13 +84,3 @@ export function passedOver(from: number, to: number, queueSize: number): number[
   const range = (start: number, end: number) => Array.from({ length: Math.max(0, end - start) }, (_, offset) => start + offset)
   return to >= from ? range(from, to) : [...range(from, queueSize), ...range(0, to)]
 }
-
-/** 是不是同一首。同步来的分 P 共用视频的 id，两边都知道是哪一 P 时不一样才算两首 */
-export function isSameSong(one: TrackInfo, other: TrackInfo): boolean {
-  if (one.id !== other.id) return false
-  const parts = [resolveBiliVideoSkipCid(one), resolveBiliVideoSkipCid(other)]
-  return parts[0] === parts[1] || parts.includes(null)
-}
-
-/** 用来去重、比对选中的歌，知道是哪一 P 的分开算 */
-export const songPartKey = (track: TrackInfo): string => `${track.id}|${resolveBiliVideoSkipCid(track) ?? ''}`
