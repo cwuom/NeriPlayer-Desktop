@@ -245,7 +245,13 @@ regression('every reader of the per-frame position has decided how often it need
     .filter(name => /\.(vue|ts)$/.test(name) && !name.includes('__tests__'))
     .map(name => name.replaceAll('\\', '/'))
     .filter(name => /player\.(interpolatedPositionMs|interpolatedProgress|currentTimeFormatted)\b/.test(readFileSync(new URL(name, root), 'utf8')))
-  assert.deepEqual(readers.sort(), ['components/MiniPlayer.vue', 'components/NowPlaying.vue', 'components/bilibili/BiliVideoSkipDialog.vue'])
+  // 桌面歌词和菜单栏只在暂停时读，播放中读了就会每帧重跑
+  const whilePaused = ['integrations/desktopLyrics.ts', 'integrations/tray.ts']
+  assert.deepEqual(readers.sort(), ['components/MiniPlayer.vue', 'components/NowPlaying.vue', 'components/bilibili/BiliVideoSkipDialog.vue', ...whilePaused])
+  for (const name of whilePaused) {
+    const guarded = readFileSync(new URL(name, root), 'utf8').replaceAll('player.isPlaying ? null : player.interpolatedPositionMs', '')
+    assert.doesNotMatch(guarded, /player\.interpolated/, `${name} must not follow every frame while playing`)
+  }
 })
 
 console.log(`Playback interpolation regressions: ${passed} passed, ${failed} failed`)
