@@ -106,6 +106,14 @@ describe('lan routing', () => {
     expect(local.addTracksToQueueNext).toHaveBeenCalledOnce()
   })
 
+  it('keeps every chosen part of a Bilibili video', async () => {
+    const { local, routing } = setup()
+    const part = (cid: number) => track('bilibili:7', { source: 'bilibili', album: `Bilibili|${cid}|BV1` })
+    const parts = [part(1), part(2)]
+    await routing.addTracksToQueueNext([...parts, part(1)])
+    expect(local.addTracksToQueueNext).toHaveBeenCalledWith(parts)
+  })
+
   it('shuffles a copy of the tracks for the room and ignores empty lists', () => {
     const { routing } = setup()
     const lan = lanHandlers()

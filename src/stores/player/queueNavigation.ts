@@ -1,6 +1,7 @@
 import { toRaw } from 'vue'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
+import { isSameSong } from '@/modules/playback/playbackQueue'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
 import {
   shouldThrottlePlaybackRefresh,
@@ -418,10 +419,22 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     savePlayerState()
   }
 
-  /** 一批歌插在哪：选中的那首后面，它还没播时在它前面，什么都没选中时在开头。`places` 是各首挪动以后的位置 */
-  function batchPlace(places: number[], beforeSelection: boolean): number {
+  /** 一批歌插在哪：选中的那首后面，由这批歌接替它时在它前面，什么都没选中时在开头。`places` 是各首挪动以后的位置 */
+  function batchPlace(places: number[], takesSelection: boolean): number {
     if (queueIndex.value < 0) return 0
-    return places[queueIndex.value] + (beforeSelection ? 0 : 1)
+    return places[queueIndex.value] + (takesSelection ? 0 : 1)
+  }
+
+  /** 队列里和它同一首的第一个位置 */
+  function firstCopyFinder(): (track: TrackInfo) => number | undefined {
+    const places = new Map<string, number[]>()
+    const tracks = toRaw(queue.value)
+    tracks.forEach((item, index) => {
+      const same = places.get(item.id)
+      if (same) same.push(index)
+      else places.set(item.id, [index])
+    })
+    return track => places.get(track.id)?.find(index => isSameSong(tracks[index], track))
   }
 
   /**
@@ -430,30 +443,30 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
    */
   function addTracksToQueueNext(tracks: readonly TrackInfo[], limit = Infinity): { added: number, full: number } {
     const beforeSelection = selectionIsWaiting()
-    const playingId = beforeSelection ? undefined : queue.value[queueIndex.value]?.id
-    const firstCopies = new Map<string, number>()
-    toRaw(queue.value).forEach((item, index) => {
-      if (!firstCopies.has(item.id)) firstCopies.set(item.id, index)
-    })
+    // 正在播的那首被移除后，选中的只是替代它的歌，还没播，也可以挪
+    const playing = queueSelectionNeedsPlayback.value ? undefined : queue.value[queueIndex.value]
+    const firstCopy = firstCopyFinder()
     let room = limit - queue.value.length
-    const wanted = tracks.filter(track => track.id !== playingId)
-    const added = wanted.filter(track => firstCopies.has(track.id) || room-- > 0)
+    const wanted = tracks.filter(track => !playing || !isSameSong(playing, track))
+    const added = wanted.filter(track => firstCopy(track) !== undefined || room-- > 0)
     const result = { added: added.length, full: wanted.length - added.length }
     if (added.length === 0) return result
     pendingReplayTrackId = null
 
-    const moved = new Set(added.flatMap(track => firstCopies.get(track.id) ?? []))
+    const moved = new Set(added.flatMap(track => firstCopy(track) ?? []))
     const kept: TrackInfo[] = []
     // 队列位置 -> 挪走重复的歌以后的位置
     const places = queue.value.map((item, index) => (moved.has(index) ? kept.length : kept.push(item) - 1))
-    const at = batchPlace(places, beforeSelection)
+    const takesSelection = beforeSelection || moved.has(queueIndex.value)
+    const at = batchPlace(places, takesSelection)
     const shifted = (indices: number[]) => indices.filter(index => !moved.has(index))
       .map(index => (places[index] >= at ? places[index] + added.length : places[index]))
 
     queue.value = [...kept.slice(0, at), ...added, ...kept.slice(at)]
-    if (beforeSelection) {
+    if (takesSelection) {
       queueIndex.value = at
       currentTrack.value = queue.value[at]
+      nextQueueOffset.value = 0
     } else if (queueIndex.value >= 0) {
       queueIndex.value = at - 1
     }
