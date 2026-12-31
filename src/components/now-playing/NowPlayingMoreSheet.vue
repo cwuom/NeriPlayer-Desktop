@@ -43,6 +43,7 @@ import { useTrackNavigation } from './useTrackNavigation'
 import { useArtistDislike } from './sheet/useArtistDislike'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 import { useNeteasePlaylistCollection } from '@/composables/useNeteaseSyncPlaylists'
+import { isImeKey } from '@/utils/imeKey'
 
 const log = createLogger('now-playing')
 
@@ -582,7 +583,7 @@ async function switchQuality(key: string) {
               v-model="searchQuery"
               class="np-more-input"
               :placeholder="t('player.search_song')"
-              @keydown.enter="doSearch"
+              @keydown.enter="isImeKey($event) || doSearch()"
             />
             <button class="np-more-search-btn" @click="doSearch" :disabled="isSearching">
               <span class="material-symbols-rounded">search</span>

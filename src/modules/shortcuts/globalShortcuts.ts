@@ -19,6 +19,7 @@ import {
 } from './bindings'
 import { hasNativeMouseHook, isEditableTarget, ownsKey } from './platform'
 import { shortcutRecording } from './recording'
+import { isImeKey } from '@/utils/imeKey'
 
 export interface ShortcutActions {
   togglePlay: () => void
@@ -75,7 +76,7 @@ export function installGlobalShortcuts(
 
     // Escape 是唯一在输入态也要响应的键：先让输入框失焦，再关弹层
     if (event.key === 'Escape') {
-      if (event.repeat) return
+      if (event.repeat || isImeKey(event)) return
       if (isEditableTarget(event.target)) {
         ;(event.target as HTMLElement).blur()
         event.preventDefault()

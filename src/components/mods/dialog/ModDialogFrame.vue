@@ -3,6 +3,7 @@
 import { ref } from 'vue'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { isImeKey } from '@/utils/imeKey'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -25,7 +26,7 @@ function pressOutside(event: MouseEvent) {
 // 刚打开时焦点在窗口本身，这时的回车和按住不放的连发都不算确认
 function onEnter(event: KeyboardEvent) {
   const target = event.target as HTMLElement
-  if (event.defaultPrevented || event.isComposing || event.repeat || target === panel.value) return
+  if (event.defaultPrevented || isImeKey(event) || event.repeat || target === panel.value) return
   if (target.closest('textarea, button, [role="button"]')) return
   event.preventDefault()
   emit('confirm')

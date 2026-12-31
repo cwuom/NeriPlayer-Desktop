@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { getCurrentInstance, ref } from 'vue'
+import { isImeKey } from '@/utils/imeKey'
 
 const model = defineModel<string>({ default: '' })
 const props = withDefaults(defineProps<{
@@ -19,7 +20,7 @@ const instance = getCurrentInstance()
 // 父组件监听了 enter 时由输入框自己处理回车，并标记为已处理：
 // 外层 M3Dialog 的回车确认看到 defaultPrevented 就不再重复确认（否则新建歌单会建两个）
 function onEnter(event: KeyboardEvent) {
-  if (props.disabled || !instance?.vnode.props?.onEnter) return
+  if (isImeKey(event) || props.disabled || !instance?.vnode.props?.onEnter) return
   event.preventDefault()
   emit('enter')
 }

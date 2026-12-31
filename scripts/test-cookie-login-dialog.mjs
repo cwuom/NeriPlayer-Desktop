@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import * as vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const require = createRequire(import.meta.url)
 const componentUrl = new URL('../src/components/settings/CookieLoginDialog.vue', import.meta.url)
@@ -30,7 +31,8 @@ function transpile(source) {
 }
 const escapeSource = await readFile(new URL('../src/composables/useEscapeClose.ts', import.meta.url), 'utf8')
 const escapeExports = {}
-new Function('require', 'exports', transpile(escapeSource))(require, escapeExports)
+const sources = loadSourceModules(['@/utils/imeKey'])
+new Function('require', 'exports', transpile(escapeSource))(name => sources[name] ?? require(name), escapeExports)
 
 async function loadComponent(url, dependencies) {
   const source = await readFile(url, 'utf8')
@@ -44,6 +46,7 @@ async function loadComponent(url, dependencies) {
 const dialog = await loadComponent(new URL('../src/components/ui/M3Dialog.vue', import.meta.url), {
   vue: runtime,
   'vue-i18n': { useI18n: () => ({ t: translate }) },
+  ...sources,
   '@/composables/useEscapeClose': escapeExports,
   // 这里的节点没有焦点，焦点行为由 useDialogFocus.test.ts 覆盖
   '@/composables/useDialogFocus': { useDialogFocus: () => ({ keepTabInside() {} }) },

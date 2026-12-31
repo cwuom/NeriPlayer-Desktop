@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { useLanStore } from '@/stores/lan'
 import LanLobby from './listen-together/LanLobby.vue'
 import LanRoomView from './listen-together/LanRoomView.vue'
+import { isImeKey } from '@/utils/imeKey'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
@@ -59,7 +60,7 @@ function close() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (!props.open || event.key !== 'Escape' || event.defaultPrevented) return
+  if (!props.open || event.key !== 'Escape' || event.defaultPrevented || isImeKey(event)) return
   // 消费掉 ESC, 阻止全局快捷键继续关闭下层 (对齐 Android 返回语义)
   event.preventDefault()
   close()

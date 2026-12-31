@@ -29,6 +29,7 @@ import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { collectionWebUrl } from '@/utils/collectionLinks'
 import { formatTrackDuration } from '@/utils/timeFormat'
+import { isImeKey } from '@/utils/imeKey'
 
 defineOptions({ name: 'NeteaseHomeListView' })
 
@@ -150,7 +151,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
       </button>
       <div v-if="itemCount > 0" class="header-search">
         <span class="material-symbols-rounded search-icon" aria-hidden="true">search</span>
-        <input v-model="searchQuery" class="search-input" :placeholder="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" :aria-label="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" @keydown.esc="searchQuery = ''" />
+        <input v-model="searchQuery" class="search-input" :placeholder="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" :aria-label="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" @keydown.esc="isImeKey($event) || (searchQuery = '')" />
       </div>
     </header>
 

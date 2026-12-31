@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createRenderer, defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import ts from 'typescript'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const require = createRequire(import.meta.url)
 const source = await readFile(new URL('../src/composables/useEscapeClose.ts', import.meta.url), 'utf8')
@@ -23,7 +24,8 @@ globalThis.document = {
   },
 }
 const exports = {}
-new Function('require', 'exports', compiled)(require, exports)
+const sources = loadSourceModules(['@/utils/imeKey'])
+new Function('require', 'exports', compiled)(name => sources[name] ?? require(name), exports)
 const { useEscapeClose } = exports
 
 function pressEscape({ prevented = false, key = 'Escape' } = {}) {

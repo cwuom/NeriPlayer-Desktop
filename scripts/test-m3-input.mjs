@@ -3,15 +3,17 @@ import { readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const source = await readFile(new URL('../src/components/ui/M3Input.vue', import.meta.url), 'utf8')
 const script = compileScript(parse(source).descriptor, { id: 'm3-input-test', genDefaultAs: 'component', inlineTemplate: true })
 const compiled = ts.transpileModule(script.content, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
+const dependencies = { vue, ...loadSourceModules(['@/utils/imeKey']) }
 const component = new Function('require', 'exports', `${compiled}\nreturn component`)(name => {
-  assert.equal(name, 'vue')
-  return vue
+  assert.ok(name in dependencies, `unexpected dependency ${name}`)
+  return dependencies[name]
 }, {})
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
 globalThis.document = { activeElement: null }

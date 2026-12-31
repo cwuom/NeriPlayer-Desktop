@@ -40,6 +40,7 @@ import { neteaseFailureText } from '@/modules/search/neteaseFailure'
 import { homeFeedItemToTrack, youtubeHomeItemKind } from '@/modules/youtube/youtubeHomeLayout'
 import { biliPlaylistRoute } from '@/modules/library/biliPlaylistReference'
 import { biliPlaylistWebUrl } from '@/components/library/favoriteLinks'
+import { isImeKey } from '@/utils/imeKey'
 
 const router = useRouter()
 const route = useRoute()
@@ -605,7 +606,7 @@ onMounted(() => {
         data-shortcut-search
         @focus="isFocused = true"
         @blur="isFocused = false"
-        @keydown.enter="rememberSearch"
+        @keydown.enter="isImeKey($event) || rememberSearch()"
       />
       <button v-if="searchQuery" class="clear-btn" @click="searchQuery = ''; searchStore.clear()">
         <span class="material-symbols-rounded" style="font-size: 20px">close</span>

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import GlidePill from '@/components/ui/GlidePill.vue'
 import type { SettingsNavGroup, SettingsNavItem, SettingsSectionId } from './useSettingsSections'
 import type { SettingsSearchResult } from './useSettingsSearch'
+import { isImeKey } from '@/utils/imeKey'
 
 // 设置页左列：搜索框、搜索结果与分区导航。状态归设置页所有，这里只负责呈现和键盘交互
 const props = defineProps<{
@@ -44,7 +45,7 @@ function moveSelection(step: number) {
 
 function onSettingsSearchKeydown(event: KeyboardEvent) {
   // 输入法选词时的回车和方向键不归搜索框管
-  if (event.isComposing) return
+  if (isImeKey(event)) return
   if (event.key === 'Enter') {
     event.preventDefault()
     emit('openResult', props.settingsSearchResults[selectedResult.value])

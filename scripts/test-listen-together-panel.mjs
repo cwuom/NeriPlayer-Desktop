@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const transpile = source => ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -66,6 +67,7 @@ function mount({ open = true, savedNickname = '' } = {}) {
     './listen-together/LanLobby.vue': { default: { render: () => null } },
     './listen-together/LanRoomView.vue': { default: { render: () => null } },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
+    ...loadSourceModules(['@/utils/imeKey']),
   }
   const component = new Function('require', 'exports', 'window', 'document', 'setInterval', 'clearInterval', `${compiledPanel}\nreturn component`)(
     name => {

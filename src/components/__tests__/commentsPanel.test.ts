@@ -61,4 +61,29 @@ describe('CommentsPanel', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('comment on 2'))
     expect(document.body.textContent).not.toContain('comment on 1')
   })
+
+  it('does not post the draft with the Enter that finishes an input-method word', async () => {
+    const invoke = mocks.router = createInvokeRouter()
+    invoke.on('get_comments', () => pageWith('first'))
+    invoke.on('send_comment', () => ({ kind: 'success' }))
+    app = createApp({ render: () => h(CommentsPanel, { open: true, track: track('netease:1') }) })
+    app.mount(document.body.appendChild(document.createElement('div')))
+    await flushPromises()
+
+    const draft = await vi.waitFor(() => {
+      const field = document.querySelector('textarea')
+      expect(field).not.toBeNull()
+      return field!
+    })
+    draft.value = 'にほん'
+    draft.dispatchEvent(new Event('input'))
+    await nextTick()
+    const enter = (keyCode: number) => draft.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode, bubbles: true, cancelable: true }))
+    enter(229)
+    await flushPromises()
+    expect(invoke.callsOf('send_comment')).toHaveLength(0)
+    enter(13)
+    await flushPromises()
+    expect(invoke.callsOf('send_comment')).toHaveLength(1)
+  })
 })
