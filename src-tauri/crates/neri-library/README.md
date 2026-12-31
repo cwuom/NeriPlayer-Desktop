@@ -10,7 +10,7 @@
 | --- | --- |
 | `db` | SQLite 用户库（schema、迁移、旧版 JSON 导入、缓存表） |
 | `library` | 歌单、收藏、播放历史、播放队列快照、歌词偏移、本地音乐扫描与文件夹监视索引 |
-| `lyrics` | 歌词获取（网易云/QQ/LRCLIB/内嵌/旁挂）、匹配、清洗、LRC/TTML 解析与生成 |
+| `lyrics` | 歌词获取（网易云/QQ/酷狗/LRCLIB/AMLL TTML/自建服务器/内嵌/旁挂）、匹配、清洗、LRC/TTML 解析与生成 |
 | `stats` | 播放统计的存储与查询 |
 | `insight` | 音乐情绪的存储、随播放统计的同步、网易云标签解析，以及平台与本地两份结论的合成 |
 | `download_metadata` / `downloads` | 下载文件的元数据旁挂、标签写入，以及下载完整性校验（长度/MD5/可解码时长） |
@@ -40,7 +40,7 @@ User data and sync. Depends on `neri-common`, `neri-model`, `neri-platform`, and
 | --- | --- |
 | `db` | SQLite user database (schema, migrations, legacy JSON import, cache tables) |
 | `library` | Playlists, favorites, play history, queue snapshots, lyric offsets, local music scanning and the watched-folder index |
-| `lyrics` | Lyrics fetching (NetEase/QQ/LRCLIB/embedded/sidecar), matching, sanitizing, LRC/TTML parsing and writing |
+| `lyrics` | Lyrics fetching (NetEase/QQ/Kugou/LRCLIB/AMLL TTML/self-hosted servers/embedded/sidecar), matching, sanitizing, LRC/TTML parsing and writing |
 | `stats` | Playback statistics storage and queries |
 | `insight` | Music mood storage and its sync with listening stats, NetEase label parsing, and fusion of the platform and on-device results |
 | `download_metadata` / `downloads` | Sidecar metadata and tag writing for downloads, plus download integrity checks (length/MD5/decodable duration) |
