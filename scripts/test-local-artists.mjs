@@ -129,7 +129,7 @@ async function mountArtist(data = artistTracks) {
     TrackContextMenu: Vue.defineComponent({ setup: () => () => null }),
     recordPlaylistOpen: open => opened.push(open),
     ...await import(matcherUrl),
-    ...loadSourceModules(['@/utils/imeKey'])['@/utils/imeKey'],
+    ...loadSourceModules(['@/modules/shortcuts/imeKey'])['@/modules/shortcuts/imeKey'],
   }
   const dependencies = { exports: {} }
   for (const statement of viewScript.statements) {

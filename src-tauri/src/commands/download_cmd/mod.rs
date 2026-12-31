@@ -593,7 +593,7 @@ pub async fn set_download_dir(app: AppHandle, path: String) -> AppResult<String>
     // 网络盘可能很慢，不占用异步线程
     tokio::task::spawn_blocking(move || {
         let chosen = prepare_download_dir(std::path::Path::new(&path))?;
-        crate::asset_scope::allow_folder(&app, std::path::Path::new(&chosen));
+        crate::startup::asset_scope::allow_folder(&app, std::path::Path::new(&chosen));
         Ok(chosen)
     })
     .await

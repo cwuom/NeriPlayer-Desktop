@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isTauri } from '@tauri-apps/api/core'
 import { usePlayerStore } from '@/stores/player'
-import { useUndoActions } from '@/composables/useUndoActions'
+import { useUndoActions } from '@/composables/player/useUndoActions'
 import {
   AUDIO_EFFECT_PRESETS, GRAPHIC_EQ_FREQUENCIES, SOUND_CONTROLS,
   AudioEffectsImportError, type AudioEffectsNotice, type AudioEffectsSound, type ParametricEqBand, type SpeakerOptimizerSettings,

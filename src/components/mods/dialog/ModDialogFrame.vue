@@ -3,7 +3,7 @@
 import { ref } from 'vue'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const props = withDefaults(defineProps<{
   title: string

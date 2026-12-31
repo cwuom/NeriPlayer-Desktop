@@ -3,7 +3,7 @@ import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const { t } = useI18n()
 

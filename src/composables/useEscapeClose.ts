@@ -1,5 +1,5 @@
 import { onActivated, onDeactivated, onMounted, onUnmounted, watch } from 'vue'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 interface OverlayEntry {
   isOpen: () => boolean

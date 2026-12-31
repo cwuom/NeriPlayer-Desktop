@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import GlidePill from '@/components/ui/GlidePill.vue'
 import type { SettingsNavGroup, SettingsNavItem, SettingsSectionId } from './useSettingsSections'
 import type { SettingsSearchResult } from './useSettingsSearch'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 // 设置页左列：搜索框、搜索结果与分区导航。状态归设置页所有，这里只负责呈现和键盘交互
 const props = defineProps<{

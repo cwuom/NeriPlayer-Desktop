@@ -168,7 +168,7 @@ use neri_library::library::local_index::{self, LocalLibrarySnapshot};
 /// 页面拿到曲目之前先放行它们的文件夹，封面才读得到；中途插上的移动硬盘也从这里补上
 fn open_to_page(app: &AppHandle, snapshot: LocalLibrarySnapshot) -> LocalLibrarySnapshot {
     let available = snapshot.folders.iter().filter(|folder| folder.available);
-    crate::asset_scope::allow_folders(app, available.map(|folder| &folder.path));
+    crate::startup::asset_scope::allow_folders(app, available.map(|folder| &folder.path));
     snapshot
 }
 

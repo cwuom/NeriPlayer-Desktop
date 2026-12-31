@@ -8,7 +8,7 @@ import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
-import { useUndoActions } from '@/composables/useUndoActions'
+import { useUndoActions } from '@/composables/player/useUndoActions'
 import { resolveQueueEntryIndex } from '@/modules/playback/playbackQueue'
 import {
   createContextMenuItem,
@@ -18,7 +18,7 @@ import {
   type ContextMenuPosition,
 } from '@/utils/contextMenu'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const emit = defineEmits<{ close: [] }>()
 const player = usePlayerStore()

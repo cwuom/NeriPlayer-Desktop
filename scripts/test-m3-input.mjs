@@ -10,7 +10,7 @@ const script = compileScript(parse(source).descriptor, { id: 'm3-input-test', ge
 const compiled = ts.transpileModule(script.content, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
-const dependencies = { vue, ...loadSourceModules(['@/utils/imeKey']) }
+const dependencies = { vue, ...loadSourceModules(['@/modules/shortcuts/imeKey']) }
 const component = new Function('require', 'exports', `${compiled}\nreturn component`)(name => {
   assert.ok(name in dependencies, `unexpected dependency ${name}`)
   return dependencies[name]

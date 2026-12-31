@@ -145,7 +145,7 @@ function mountPanel() {
     vue,
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     '@/modules/lyrics/lyricMatch': match,
-    ...loadSourceModules(['@/utils/imeKey']),
+    ...loadSourceModules(['@/modules/shortcuts/imeKey']),
     '@/utils/logger': { createLogger: () => ({ warn() {} }) },
   }
   const component = new Function('require', 'exports', 'HTMLElement', `${compiledPanel}\nreturn component`)(name => {

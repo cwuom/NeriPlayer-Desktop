@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { InputBlock } from '@/modules/mods/page/model'
 import { usePageScene } from './scene'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const props = defineProps<{ block: InputBlock }>()
 const MAX_CHARS = 10_000

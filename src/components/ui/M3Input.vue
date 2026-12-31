@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { getCurrentInstance, ref } from 'vue'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const model = defineModel<string>({ default: '' })
 const props = withDefaults(defineProps<{

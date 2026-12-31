@@ -29,7 +29,7 @@ import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { collectionWebUrl } from '@/utils/collectionLinks'
 import { formatTrackDuration } from '@/utils/timeFormat'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 defineOptions({ name: 'NeteaseHomeListView' })
 

@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
-import { useUndoActions } from '@/composables/useUndoActions'
+import { useUndoActions } from '@/composables/player/useUndoActions'
 import { AUDIO_EFFECT_PRESETS } from '@/modules/audioEffects/model'
 import CustomSelect from './ui/CustomSelect.vue'
 import EditableRangeValue from './ui/EditableRangeValue.vue'

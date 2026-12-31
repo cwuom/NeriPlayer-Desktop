@@ -40,7 +40,7 @@ import { homeSectionFailureText, neteaseFailureText } from '@/modules/search/net
 import { homeFeedItemToTrack, youtubeHomeItemKind } from '@/modules/youtube/youtubeHomeLayout'
 import { biliPlaylistRoute } from '@/modules/library/biliPlaylistReference'
 import { biliPlaylistWebUrl } from '@/components/library/favoriteLinks'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const router = useRouter()
 const route = useRoute()

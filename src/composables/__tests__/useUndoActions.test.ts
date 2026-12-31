@@ -2,18 +2,19 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import { useUndoActions } from '@/composables/useUndoActions'
+import { useUndoActions } from '@/composables/player/useUndoActions'
+import { LEGACY_PLAYER_STATE_KEY } from '@/modules/persistence/userData'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
+import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import type { TrackInfo } from '@/types/track'
 
 const invoke = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<unknown> => null))
 vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => true, convertFileSrc: (path: string) => path }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: async () => {}, listen: async () => () => {} }))
-vi.mock('vue-i18n', async original => ({
-  ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }),
-}))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key, locale: { value: 'en' } } } }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }))
 
 const track = (id: string): TrackInfo =>
@@ -30,24 +31,28 @@ async function undo(text: string) {
 describe('undo', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    localStorage.clear()
+    vi.stubGlobal('localStorage', new MemoryStorage())
     invoke.mockClear()
     setActivePinia(createPinia())
   })
-  afterEach(() => { vi.useRealTimers() })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
 
   it('brings a cleared queue back, with the songs heartbeat mode added', async () => {
+    const heartbeat = { enabled: true, insertedKeys: ['netease:c'] }
+    localStorage.setItem('neri:heartbeat-state', JSON.stringify(heartbeat))
+    localStorage.setItem(LEGACY_PLAYER_STATE_KEY, JSON.stringify({ queue: ['a', 'b', 'c'].map(track), queueIndex: 1 }))
+    useSettingsStore().keepPlaybackMode = true
     const player = usePlayerStore()
-    player.queue = ['a', 'b', 'c'].map(track)
-    player.queueIndex = 1
-    player.currentTrack = player.queue[1]
-    player.restoreHeartbeatState({ enabled: true, insertedKeys: ['netease:c'], pinnedNextKeys: [] })
     useUndoActions().clearQueue()
     expect([player.queue.length, player.queueIndex, player.currentTrack?.title]).toEqual([0, -1, 'b'])
     await undo('player.queue_cleared')
     expect(player.queue.map(item => item.title)).toEqual(['a', 'b', 'c'])
     expect(player.queueIndex).toBe(1)
     expect(player.queue.map(item => player.isHeartbeatInserted(item))).toEqual([false, false, true])
+    expect(JSON.parse(localStorage.getItem('neri:heartbeat-state')!)).toEqual(heartbeat)
   })
 
   it('puts a deleted preset back in its place and selects it again', async () => {

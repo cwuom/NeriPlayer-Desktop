@@ -67,7 +67,7 @@ function mount({ open = true, savedNickname = '' } = {}) {
     './listen-together/LanLobby.vue': { default: { render: () => null } },
     './listen-together/LanRoomView.vue': { default: { render: () => null } },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
-    ...loadSourceModules(['@/utils/imeKey']),
+    ...loadSourceModules(['@/modules/shortcuts/imeKey']),
   }
   const component = new Function('require', 'exports', 'window', 'document', 'setInterval', 'clearInterval', `${compiledPanel}\nreturn component`)(
     name => {

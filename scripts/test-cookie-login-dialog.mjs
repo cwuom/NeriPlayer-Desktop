@@ -31,7 +31,7 @@ function transpile(source) {
 }
 const escapeSource = await readFile(new URL('../src/composables/useEscapeClose.ts', import.meta.url), 'utf8')
 const escapeExports = {}
-const sources = loadSourceModules(['@/utils/imeKey'])
+const sources = loadSourceModules(['@/modules/shortcuts/imeKey'])
 new Function('require', 'exports', transpile(escapeSource))(name => sources[name] ?? require(name), escapeExports)
 
 async function loadComponent(url, dependencies) {

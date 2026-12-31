@@ -11,7 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { useLanStore } from '@/stores/lan'
 import LanLobby from './listen-together/LanLobby.vue'
 import LanRoomView from './listen-together/LanRoomView.vue'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()

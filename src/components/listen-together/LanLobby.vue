@@ -6,7 +6,7 @@ import { usePlayerStore } from '@/stores/player'
 import { LAN_NICKNAME_MAX_LENGTH } from '@/stores/lan/types'
 import { coverImageUrl } from '@/utils/bilibiliCover'
 import LanRadar from './LanRadar.vue'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const { t } = useI18n()
 const lan = useLanStore()

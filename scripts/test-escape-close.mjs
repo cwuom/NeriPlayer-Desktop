@@ -24,7 +24,7 @@ globalThis.document = {
   },
 }
 const exports = {}
-const sources = loadSourceModules(['@/utils/imeKey'])
+const sources = loadSourceModules(['@/modules/shortcuts/imeKey'])
 new Function('require', 'exports', compiled)(name => sources[name] ?? require(name), exports)
 const { useEscapeClose } = exports
 

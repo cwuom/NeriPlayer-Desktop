@@ -19,7 +19,7 @@ import {
 } from './bindings'
 import { hasNativeMouseHook, isEditableTarget, ownsKey } from './platform'
 import { shortcutRecording } from './recording'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 export interface ShortcutActions {
   togglePlay: () => void

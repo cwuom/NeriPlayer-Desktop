@@ -14,7 +14,7 @@ import {
   type LyricMatchSource,
 } from '@/modules/lyrics/lyricMatch'
 import { createLogger } from '@/utils/logger'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const props = defineProps<{
   title: string

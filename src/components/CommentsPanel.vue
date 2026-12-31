@@ -11,7 +11,7 @@ import { useEscapeClose } from '@/composables/useEscapeClose'
 import type { ContextMenuActionItem } from '@/utils/contextMenu'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
-import { isImeKey } from '@/utils/imeKey'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 /// 评论（对齐 Android CommentSheet）：网易云歌曲评论与 B 站视频评论，YouTube / 本地没有评论入口
 const props = defineProps<{ open: boolean; track: TrackInfo | null }>()
