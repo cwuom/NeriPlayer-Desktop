@@ -85,7 +85,7 @@ fn track(id: i32) -> Value {
         "name":"Song","artist":"Artist","durationMs":120_000})
 }
 
-fn receivers<'a>(sent: &'a [(String, Value)], matches: impl Fn(&Value) -> bool) -> Vec<&'a str> {
+fn receivers(sent: &[(String, Value)], matches: impl Fn(&Value) -> bool) -> Vec<&str> {
     let sent = sent.iter().filter(|(_, message)| matches(message));
     sent.map(|(id, _)| id.as_str()).collect()
 }
