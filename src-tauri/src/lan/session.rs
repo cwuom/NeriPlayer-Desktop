@@ -19,6 +19,7 @@ use neri_lanltw::net::clock::now_ms;
 use neri_lanltw::net::ws_client::{ClientEvent, LanWsClient};
 use neri_lanltw::net::ws_server::ServerEvent;
 use neri_lanltw::ntp::LanNtpEstimator;
+use neri_lanltw::policy::LAN_SYNC_CLOCK;
 use neri_lanltw::queue_transfer::{LanQueueAssembler, MAX_ENTRIES};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
@@ -866,7 +867,10 @@ impl Session {
             "SYNCING"
         };
         if first_sync {
-            self.send(LanMessage::new("SYNC"));
+            self.send(LanMessage {
+                intent: Some(LAN_SYNC_CLOCK.into()),
+                ..LanMessage::new("SYNC")
+            });
             self.flush_ready();
         }
     }

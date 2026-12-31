@@ -17,6 +17,8 @@ NeriPlayer 局域网一起听 v9 的协议和房间逻辑。宿主注入 `LanClo
 
 按 Android 规则省略 JSON 默认值。HELLO 或 WELCOME 缺少 `protocolVersion` 时按 v2 读取。
 
+成员因为来电等原因没有声音时，用 `AUDIO_SUSPENDED` 拒绝起播。主控不等它，其他设备照常切歌和跳转；它发来 `SYNC` 或按播放后重新算进来，对时完成后自动发的 `SYNC`（intent 为 `CLOCK`）除外。主控自己没有声音时整个房间仍会停下。
+
 ```bash
 cargo test -p neri-lanltw
 ```
@@ -35,6 +37,8 @@ The protocol and room logic for NeriPlayer LAN Listen Together v9. The host supp
 | `net` | WebSocket server/client, session media server (Bearer token + Range), upstream relay, and room discovery (system DNS-SD on macOS via `neri-dnssd`, mdns-sd elsewhere) |
 
 JSON defaults are omitted according to Android rules. A HELLO or WELCOME without `protocolVersion` is decoded as v2.
+
+A member without sound, for example during a call, refuses a start with `AUDIO_SUSPENDED`. The host does not wait for it, and the other devices keep changing tracks and seeking. It counts again after it sends `SYNC` or presses play, except for the `SYNC` sent when its clock becomes ready (intent `CLOCK`). A host without sound still stops the whole room.
 
 ```bash
 cargo test -p neri-lanltw

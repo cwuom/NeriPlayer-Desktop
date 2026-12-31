@@ -7,7 +7,7 @@ use crate::model::{
     LanPermissions, LanPlayback, LanQueueEdit, LanQueueEditResult, LanQueueState, LanRoom,
     LanRoomEvent, LanStreamResource, LanTrack, LAN_PROTOCOL_VERSION,
 };
-use crate::policy::{LanRoomPolicy, LAN_AUDIO_NOT_SEEKABLE};
+use crate::policy::{LanRoomPolicy, LAN_AUDIO_NOT_SEEKABLE, LAN_SYNC_CLOCK};
 use crate::room_queue::{LanQueueChange, LanRoomQueue};
 use crate::schedule::LanSchedule;
 use crate::timing::{LanAudioTransferBudget, LanPeerLiveness, LanPeerStatus, LanPeerTiming};
@@ -29,11 +29,36 @@ impl<F: Fn() -> f64> LanClock for F {
     }
 }
 
+/// 没有声音的成员不参与起播：只跳过这一次，或者一直跳过，直到它自己恢复
+#[derive(Clone, Copy, PartialEq)]
+enum Silence {
+    None,
+    ThisStart,
+    UntilResumed,
+}
+
 struct Peer {
     member: LanMember,
     timing: LanPeerTiming,
     seen: f64,
     liveness: LanPeerLiveness,
+    silence: Silence,
+}
+
+impl Peer {
+    fn silent(&self) -> bool {
+        self.silence != Silence::None
+    }
+
+    /// 起播不等静音的成员，界面上也不该写着“正在等待”它
+    fn displayed_member(&self) -> LanMember {
+        let silent = self.silent();
+        LanMember {
+            ready: silent || self.member.ready,
+            output_ready: silent || self.member.output_ready,
+            ..self.member.clone()
+        }
+    }
 }
 
 struct Preparation {
@@ -146,7 +171,7 @@ impl<C: LanClock> LanRoomEngine<C> {
         LanRoom {
             id: self.room_id.clone(),
             name: self.room_name.clone(),
-            members: self.peers.iter().map(|peer| peer.member.clone()).collect(),
+            members: self.peers.iter().map(Peer::displayed_member).collect(),
             permissions: self.permissions,
             volume: self.global_volume,
             playback: self.displayed_playback(),
@@ -198,6 +223,7 @@ impl<C: LanClock> LanRoomEngine<C> {
             seen: self.clock.now_ms(),
             timing: LanPeerTiming::default(),
             liveness: LanPeerLiveness::new(PEER_SILENCE_MS),
+            silence: Silence::None,
         };
         if let Some(index) = self.peer_index(id) {
             self.peers[index] = peer;
@@ -275,12 +301,12 @@ impl<C: LanClock> LanRoomEngine<C> {
             "LAN_PRESENTATION_PUBLISHED" => self.presentation_published(message),
             "LAN_QUEUE_EDIT" => self.request_queue_edit(id, host, message),
             "LAN_TRANSFER_PROGRESS" => self.transfer_progress(index, &message),
-            "PLAY" => self.request_play(id, host, message),
+            "PLAY" => self.request_play(index, host, message),
             "PAUSE" => self.request_pause(id, host),
-            "SYNC" => self.sync(id, &message),
+            "SYNC" => self.sync(index, &message),
             "AUDIO_SOURCE_READY" => self.ready(index, &message),
             "LAN_OUTPUT_READY" => self.output_ready(index, &message),
-            "LAN_LOAD_FAILED" => self.load_failed(&message),
+            "LAN_LOAD_FAILED" => self.load_failed(index, &message),
             "LAN_REQUEST_STEP" => self.request_step(id, host, &message),
             _ => self.configure(id, host, message),
         }
@@ -321,6 +347,10 @@ impl<C: LanClock> LanRoomEngine<C> {
             .map(|peer| peer.member.id.as_str())
     }
 
+    fn participants(&self) -> impl Iterator<Item = &Peer> {
+        self.peers.iter().filter(|peer| !peer.silent())
+    }
+
     fn pending_preparation(&self) -> Option<&Preparation> {
         self.awaiting_source.as_ref().or(self.loading.as_ref())
     }
@@ -354,7 +384,8 @@ impl<C: LanClock> LanRoomEngine<C> {
         }
     }
 
-    fn request_play(&mut self, id: &str, host: bool, mut message: LanMessage) {
+    fn request_play(&mut self, index: usize, host: bool, mut message: LanMessage) {
+        let id = &self.peers[index].member.id.clone();
         let current = self.displayed_playback();
         let intent = message
             .intent
@@ -362,6 +393,9 @@ impl<C: LanClock> LanRoomEngine<C> {
             .unwrap_or_else(|| "PLAY_PAUSE".to_owned());
         if matches!(intent.as_str(), "START" | "START_PAUSED") {
             self.request_initial_playback(id, host, &current, message);
+            return;
+        }
+        if self.rejoins_playing_room(index, &intent, &current) {
             return;
         }
         if intent == "RETRY" {
@@ -384,6 +418,19 @@ impl<C: LanClock> LanRoomEngine<C> {
             return;
         }
         self.apply_play_intent(id, &intent, track, decision.position);
+    }
+
+    /// 静音的成员按播放就是恢复了声音；房间还在放时带上它重新对齐，和“重新同步”一样不需要播放权限
+    fn rejoins_playing_room(&mut self, index: usize, intent: &str, current: &LanPlayback) -> bool {
+        if !matches!(intent, "PLAY_PAUSE" | "RETRY") || !self.returns_from_silence(index) {
+            return false;
+        }
+        self.prepare_joined_playback();
+        current.playing || current.play_after_preparation
+    }
+
+    fn returns_from_silence(&mut self, index: usize) -> bool {
+        mem::replace(&mut self.peers[index].silence, Silence::None) != Silence::None
     }
 
     fn request_initial_playback(
@@ -531,12 +578,12 @@ impl<C: LanClock> LanRoomEngine<C> {
                 }
                 LanAudioTransferBudget::new(
                     self.clock.now_ms(),
-                    self.peers.iter().map(|peer| peer.member.id.clone()),
+                    self.participants().map(|peer| peer.member.id.clone()),
                 )
             });
         let load = self.load_message(&pending);
         self.loading = Some(pending);
-        self.broadcast(load);
+        self.send_to_participants(load);
         self.broadcast_state();
     }
 
@@ -968,7 +1015,8 @@ impl<C: LanClock> LanRoomEngine<C> {
         let Some(pending) = &self.loading else {
             return;
         };
-        if !self.matches_load(pending, message) {
+        // 静音的成员也可能把中断前的那次装载做完，起播已经不等它
+        if !self.matches_load(pending, message) || self.peers[index].silent() {
             return;
         }
         if pending.complete_transfer_expired(&self.clock) {
@@ -1017,22 +1065,28 @@ impl<C: LanClock> LanRoomEngine<C> {
         peer.member.output_ready = true;
         let pending = self.loading.as_mut().expect("armed load");
         pending.output_ready_members.insert(peer.member.id.clone());
-        if self
-            .peers
-            .iter()
-            .all(|peer| pending.output_ready_members.contains(&peer.member.id))
-        {
-            let pending = self.loading.take().expect("armed load");
-            self.publish_plan(
-                pending.track,
-                pending.position,
-                true,
-                pending.generation,
-                true,
-            );
-        } else {
+        self.start_if_outputs_ready();
+    }
+
+    fn start_if_outputs_ready(&mut self) {
+        let ready = self.loading.as_ref().is_some_and(|pending| {
+            pending.armed
+                && self
+                    .participants()
+                    .all(|peer| pending.output_ready_members.contains(&peer.member.id))
+        });
+        if !ready {
             self.broadcast_state();
+            return;
         }
+        let pending = self.loading.take().expect("armed load");
+        self.publish_plan(
+            pending.track,
+            pending.position,
+            true,
+            pending.generation,
+            true,
+        );
     }
 
     fn finish_loading_if_ready(&mut self) {
@@ -1044,8 +1098,7 @@ impl<C: LanClock> LanRoomEngine<C> {
             .is_some_and(|host| pending.ready_members.contains(host));
         if !host_ready
             || !self
-                .peers
-                .iter()
+                .participants()
                 .all(|peer| pending.ready_members.contains(&peer.member.id))
         {
             return;
@@ -1070,7 +1123,7 @@ impl<C: LanClock> LanRoomEngine<C> {
         pending.armed = true;
         pending.deadline = deadline;
         let arm = self.arm_message(self.loading.as_ref().expect("armed load"));
-        self.broadcast(arm);
+        self.send_to_participants(arm);
     }
 
     fn arm_message(&self, pending: &Preparation) -> LanMessage {
@@ -1103,28 +1156,79 @@ impl<C: LanClock> LanRoomEngine<C> {
             .map(|stream| stream.media_id.clone())
     }
 
-    fn load_failed(&mut self, message: &LanMessage) {
+    fn load_failed(&mut self, index: usize, message: &LanMessage) {
+        // 起播已经不等它，它再报失败也不影响别人；再回一次暂停状态，它又会报一次失败
+        if self.peers[index].silent() {
+            return;
+        }
         let code = stream_error(message.code.as_deref());
         if let Some(pending) = &self.loading {
-            if self.matches_load(pending, message)
-                && message
+            if !self.matches_load(pending, message)
+                || message
                     .revision
-                    .is_none_or(|revision| revision == pending.generation)
+                    .is_some_and(|revision| revision != pending.generation)
             {
-                self.fail(pending.track.clone(), pending.position, code);
+                return;
+            }
+            let (track, position) = (pending.track.clone(), pending.position);
+            if self.falls_silent(index, message) {
+                self.start_without(index);
+            } else {
+                self.fail(track, position, code);
             }
             return;
         }
-        let Some(track) = &self.playback.track else {
+        let Some(track) = self.playback.track.clone() else {
             return;
         };
-        if self.playback.playing
-            && message.revision == Some(self.playback.revision)
-            && message.load_generation == Some(self.playback.revision)
-            && self.matches_current_stream(message)
+        if !self.playback.playing
+            || message.revision != Some(self.playback.revision)
+            || message.load_generation != Some(self.playback.revision)
+            || !self.matches_current_stream(message)
         {
-            self.fail(track.clone(), self.control_position(&self.playback), code);
+            return;
         }
+        if self.falls_silent(index, message) {
+            let id = self.peers[index].member.id.clone();
+            self.send(&id, self.paused_state());
+        } else {
+            self.fail(track, self.control_position(&self.playback), code);
+        }
+    }
+
+    /// 来电或拔掉耳机的成员没有声音，不会和别人错开，房间不必陪它停下；房主没了声音仍要停。
+    /// 带修订号的回报说明成员记着这次中断，恢复时会告诉房主；不带的是系统在装载时没让出声，
+    /// 旧版应用自己没有记下，下次起播再问它
+    fn falls_silent(&mut self, index: usize, message: &LanMessage) -> bool {
+        let peer = &mut self.peers[index];
+        if message.code.as_deref() != Some("AUDIO_SUSPENDED") || peer.member.host {
+            return false;
+        }
+        peer.silence = if message.revision.is_none() {
+            Silence::ThisStart
+        } else {
+            Silence::UntilResumed
+        };
+        true
+    }
+
+    fn start_without(&mut self, index: usize) {
+        let now = self.clock.now_ms();
+        let Some(pending) = self.loading.as_mut() else {
+            return;
+        };
+        if pending.expired(now) {
+            let (track, position) = (pending.track.clone(), pending.position);
+            self.fail(track, position, "LOAD_TIMEOUT");
+            return;
+        }
+        if let Some(budget) = &mut pending.transfer_budget {
+            budget.ready(&self.peers[index].member.id);
+        }
+        if !pending.armed {
+            self.finish_loading_if_ready();
+        }
+        self.start_if_outputs_ready();
     }
 
     fn fail(&mut self, track: LanTrack, position: f64, code: &str) {
@@ -1160,6 +1264,9 @@ impl<C: LanClock> LanRoomEngine<C> {
             peer.member.output_ready = false;
             peer.member.received_bytes = 0;
             peer.member.total_bytes = 0;
+            if peer.silence == Silence::ThisStart {
+                peer.silence = Silence::None;
+            }
         }
         self.broadcast(LanMessage {
             revision: Some(generation),
@@ -1195,7 +1302,7 @@ impl<C: LanClock> LanRoomEngine<C> {
             revision: generation,
             ..LanPlayback::default()
         };
-        self.broadcast(LanMessage {
+        self.send_to_participants(LanMessage {
             scheduled_action: Some(scheduled_action),
             server_time_to_execute: Some(at),
             revision: Some(generation),
@@ -1204,10 +1311,26 @@ impl<C: LanClock> LanRoomEngine<C> {
             presentation_resource: self.current_presentation.clone(),
             ..LanMessage::new("SCHEDULED_ACTION")
         });
+        // 静音的成员停在起播位置，换歌后也能显示正确的歌曲，不会一直显示准备中
+        let paused = self.paused_state();
+        let silent = self.peers.iter().filter(|peer| peer.silent());
+        self.outbox
+            .extend(silent.map(|peer| (peer.member.id.clone(), paused.clone())));
         self.broadcast_state();
     }
 
-    fn sync(&mut self, id: &str, request: &LanMessage) {
+    fn paused_state(&self) -> LanMessage {
+        LanMessage {
+            track: self.playback.track.clone(),
+            track_time_seconds: Some(self.playback.position_seconds),
+            revision: Some(self.playback.revision),
+            stream_resource: self.current_stream.clone(),
+            presentation_resource: self.current_presentation.clone(),
+            ..LanMessage::new("LAN_PAUSED_STATE")
+        }
+    }
+
+    fn sync(&mut self, index: usize, request: &LanMessage) {
         if request
             .revision
             .is_some_and(|revision| revision != self.revision)
@@ -1215,6 +1338,11 @@ impl<C: LanClock> LanRoomEngine<C> {
         {
             return;
         }
+        if request.intent.as_deref() == Some(LAN_SYNC_CLOCK) && self.peers[index].silent() {
+            return;
+        }
+        let returns = self.returns_from_silence(index);
+        let id = &self.peers[index].member.id.clone();
         if let Some(error) = self.source_failure.clone() {
             self.reject(id, &error);
             return;
@@ -1223,7 +1351,7 @@ impl<C: LanClock> LanRoomEngine<C> {
             return;
         }
         if self.loading.is_some() {
-            self.sync_preparing_member(id, request);
+            self.sync_preparing_member(index, request, returns);
             return;
         }
         let Some(track) = self.playback.track.clone() else {
@@ -1240,35 +1368,25 @@ impl<C: LanClock> LanRoomEngine<C> {
             }
             return;
         }
-        self.send(
-            id,
-            LanMessage {
-                track: Some(track),
-                track_time_seconds: Some(self.playback.position_seconds),
-                revision: Some(self.playback.revision),
-                stream_resource: self.current_stream.clone(),
-                presentation_resource: self.current_presentation.clone(),
-                ..LanMessage::new("LAN_PAUSED_STATE")
-            },
-        );
+        self.send(id, self.paused_state());
     }
 
-    fn sync_preparing_member(&mut self, id: &str, request: &LanMessage) {
+    fn sync_preparing_member(&mut self, index: usize, request: &LanMessage, returns: bool) {
         let pending = self.loading.as_mut().expect("matched load");
-        if request.intent.as_deref() == Some("REPREPARE") {
+        if returns || request.intent.as_deref() == Some("REPREPARE") {
             let (track, position, playing) =
                 (pending.track.clone(), pending.position, pending.playing);
             self.restart_loading(track, position, playing);
             return;
         }
-        pending.ready_members.remove(id);
-        pending.output_ready_members.remove(id);
-        if let Some(index) = self.peer_index(id) {
-            self.peers[index].member.ready = false;
-            self.peers[index].member.output_ready = false;
-        }
+        let member = &mut self.peers[index].member;
+        pending.ready_members.remove(&member.id);
+        pending.output_ready_members.remove(&member.id);
+        member.ready = false;
+        member.output_ready = false;
+        let id = member.id.clone();
         self.send(
-            id,
+            &id,
             self.load_message(self.loading.as_ref().expect("matched load")),
         );
         self.broadcast_state();
@@ -1378,6 +1496,15 @@ impl<C: LanClock> LanRoomEngine<C> {
 
     fn send(&mut self, id: &str, message: LanMessage) {
         self.outbox.push((id.to_owned(), message));
+    }
+
+    fn send_to_participants(&mut self, message: LanMessage) {
+        let ids: Vec<_> = self
+            .participants()
+            .map(|peer| peer.member.id.clone())
+            .collect();
+        self.outbox
+            .extend(ids.into_iter().map(|id| (id, message.clone())));
     }
 
     fn broadcast(&mut self, message: LanMessage) {
