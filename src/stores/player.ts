@@ -305,8 +305,13 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function clearQueueLocal() {
+    const session = heartbeatSession()
     clearHeartbeatInsertedSongs()
-    clearQueueItems()
+    const undo = clearQueueItems()
+    return () => {
+      undo()
+      if (session.enabled && heartbeatEnabled.value) restoreHeartbeatState(session)
+    }
   }
 
   // 局域网一起听接管期间，队列与切歌操作都转成房间请求（见 player/lanRouting）

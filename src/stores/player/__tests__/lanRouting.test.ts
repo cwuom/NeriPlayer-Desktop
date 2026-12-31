@@ -79,7 +79,8 @@ describe('lan routing', () => {
     await routing.playQueueItem(2)
     expect(routing.moveQueueItem(0, 2)).toBe(true)
     routing.removeFromQueue(1)
-    routing.clearQueue()
+    // 房间的队列清掉后本机恢复不了，不给撤销
+    expect(routing.clearQueue()).toBeNull()
     expect(lan.next).toHaveBeenCalledOnce()
     expect(lan.previous).toHaveBeenCalledOnce()
     expect(lan.addNext).toHaveBeenCalledWith(tracks[0])

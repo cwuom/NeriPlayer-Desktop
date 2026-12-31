@@ -8,6 +8,7 @@ import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
+import { useUndoActions } from '@/composables/useUndoActions'
 import { resolveQueueEntryIndex } from '@/modules/playback/playbackQueue'
 import {
   createContextMenuItem,
@@ -21,6 +22,7 @@ import { isImeKey } from '@/utils/imeKey'
 
 const emit = defineEmits<{ close: [] }>()
 const player = usePlayerStore()
+const { clearQueue } = useUndoActions()
 const listenTogether = useListenTogetherStore()
 const { t } = useI18n()
 
@@ -268,11 +270,6 @@ function playFromQueue(index: number) {
 
 function removeFromQueue(index: number) {
   player.removeFromQueue(index)
-}
-
-function clearQueue() {
-  player.clearQueue()
-  player.queueIndex = -1
 }
 
 function openQueueContextMenu(event: MouseEvent, index: number) {

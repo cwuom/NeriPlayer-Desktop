@@ -1,0 +1,104 @@
+// @vitest-environment happy-dom
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import { useUndoActions } from '@/composables/useUndoActions'
+import { usePlayerStore } from '@/stores/player'
+import { useSettingsStore } from '@/stores/settings'
+import { useToastStore } from '@/stores/toast'
+import type { TrackInfo } from '@/types/track'
+
+const invoke = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<unknown> => null))
+vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => true, convertFileSrc: (path: string) => path }))
+vi.mock('@tauri-apps/api/event', () => ({ emit: async () => {}, listen: async () => () => {} }))
+vi.mock('vue-i18n', async original => ({
+  ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }),
+}))
+vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }))
+
+const track = (id: string): TrackInfo =>
+  ({ id: `netease:${id}`, title: id, artist: 'artist', album: '', durationMs: 1000, coverUrl: '', audioUrl: '' })
+
+/** 点最后一条提示上的撤销 */
+async function undo(text: string) {
+  const message = useToastStore().messages.at(-1)!
+  expect(message).toMatchObject({ text, action: { label: 'common.undo' } })
+  await message.action!.handler()
+  await nextTick()
+}
+
+describe('undo', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    invoke.mockClear()
+    setActivePinia(createPinia())
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('brings a cleared queue back, with the songs heartbeat mode added', async () => {
+    const player = usePlayerStore()
+    player.queue = ['a', 'b', 'c'].map(track)
+    player.queueIndex = 1
+    player.currentTrack = player.queue[1]
+    player.restoreHeartbeatState({ enabled: true, insertedKeys: ['netease:c'], pinnedNextKeys: [] })
+    useUndoActions().clearQueue()
+    expect([player.queue.length, player.queueIndex, player.currentTrack?.title]).toEqual([0, -1, 'b'])
+    await undo('player.queue_cleared')
+    expect(player.queue.map(item => item.title)).toEqual(['a', 'b', 'c'])
+    expect(player.queueIndex).toBe(1)
+    expect(player.queue.map(item => player.isHeartbeatInserted(item))).toEqual([false, false, true])
+  })
+
+  it('puts a deleted preset back in its place and selects it again', async () => {
+    const player = usePlayerStore()
+    const ids = ['one', 'two', 'three'].map(name => player.saveAudioEffectsPreset(name))
+    player.setAudioEffectsPreset(ids[1])
+    useUndoActions().deletePreset(ids[1])
+    expect(player.audioEffects.userPresets.map(preset => preset.name)).toEqual(['one', 'three'])
+    await undo('dsp.preset_deleted')
+    expect(player.audioEffects.userPresets.map(preset => preset.name)).toEqual(['one', 'two', 'three'])
+    expect(player.audioEffectsProfile.presetId).toBe(ids[1])
+  })
+
+  it('does not touch the sound that was changed after the preset was deleted', async () => {
+    const player = usePlayerStore()
+    const id = player.saveAudioEffectsPreset('one')
+    useUndoActions().deletePreset(id)
+    player.updateAudioEffectsSound({ bassDb: 5 })
+    await undo('dsp.preset_deleted')
+    expect(player.audioEffects.userPresets).toHaveLength(1)
+    expect(player.audioEffectsProfile).toMatchObject({ presetId: 'custom', sound: { bassDb: 5 } })
+  })
+
+  it('brings every reset effect back to the player and the audio engine', async () => {
+    const player = usePlayerStore()
+    const settings = useSettingsStore()
+    player.updateAudioEffectsProfile({ enabled: true, sound: { ...player.audioEffectsProfile.sound, bassDb: 5 } })
+    await player.setSpeed(1.25)
+    await player.setPitch(1.5)
+    await player.setLoudnessGain(300)
+    await player.setVinylEffect(true)
+    await vi.advanceTimersByTimeAsync(500)
+
+    useUndoActions().resetEffects()
+    player.saveAudioEffectsPreset('new')
+    await vi.advanceTimersByTimeAsync(500)
+    expect([player.playbackSpeed, player.playbackPitch, player.loudnessGainMb, player.vinylEffectEnabled]).toEqual([1, 1, 0, false])
+    expect(player.audioEffectsProfile.enabled).toBe(false)
+
+    invoke.mockClear()
+    await undo('player.effects_reset')
+    await vi.advanceTimersByTimeAsync(500)
+    expect([player.playbackSpeed, player.playbackPitch, player.loudnessGainMb, player.vinylEffectEnabled]).toEqual([1.25, 1.5, 300, true])
+    expect(player.audioEffectsProfile).toMatchObject({ enabled: true, sound: { bassDb: 5 } })
+    expect(settings.audioEffects.userPresets.map(preset => preset.name)).toEqual(['new'])
+    expect(invoke).toHaveBeenCalledWith('set_speed', { speed: 1.25 })
+    expect(invoke).toHaveBeenCalledWith('set_pitch', { pitch: 1.5 })
+    expect(invoke).toHaveBeenCalledWith('set_loudness_gain', { gainMb: 300 })
+    expect(invoke).toHaveBeenCalledWith('set_vinyl_effect', { enabled: true })
+    expect(invoke).toHaveBeenCalledWith('set_audio_effects', expect.objectContaining({
+      settings: expect.objectContaining({ main: expect.objectContaining({ enabled: true }) }),
+    }))
+  })
+})

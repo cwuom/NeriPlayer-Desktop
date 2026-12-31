@@ -1,0 +1,55 @@
+import { useI18n } from 'vue-i18n'
+import { usePlayerStore } from '@/stores/player'
+import { useSettingsStore } from '@/stores/settings'
+import { useToastStore } from '@/stores/toast'
+
+const UNDO_MS = 6_000
+
+/** 一点就生效、丢掉的东西又补不回来的几个按钮：照旧立刻执行，随后给一次撤销 */
+export function useUndoActions() {
+  const { t } = useI18n()
+  const player = usePlayerStore()
+  const settings = useSettingsStore()
+  const toast = useToastStore()
+
+  function offerUndo(text: string, undo: () => void) {
+    toast.show(text, 'info', { duration: UNDO_MS, action: { label: t('common.undo'), handler: undo } })
+  }
+
+  function clearQueue() {
+    const undo = player.clearQueue()
+    if (undo) offerUndo(t('player.queue_cleared'), undo)
+  }
+
+  function deletePreset(id: string) {
+    const index = settings.audioEffects.userPresets.findIndex(preset => preset.id === id)
+    if (index < 0) return
+    const preset = settings.audioEffects.userPresets[index]
+    const wasActive = player.audioEffectsProfile.presetId === id
+    player.deleteAudioEffectsPreset(id)
+    const sound = JSON.stringify(player.audioEffectsProfile.sound)
+    offerUndo(t('dsp.preset_deleted', { name: preset.name }), () => {
+      const userPresets = [...settings.audioEffects.userPresets]
+      userPresets.splice(index, 0, preset)
+      player.updateAudioEffects({ userPresets })
+      // 删除后又调过音效或换过预设，就只把预设放回列表
+      if (wasActive && player.audioEffectsProfile.presetId === 'custom'
+        && JSON.stringify(player.audioEffectsProfile.sound) === sound) player.updateAudioEffectsProfile({ presetId: id })
+    })
+  }
+
+  function resetEffects() {
+    const {
+      audioEffects, loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands,
+      playbackSpeed, playbackPitch, vinylEffectEnabled,
+    } = settings
+    void player.resetAudioEffects()
+    // 播放器跟随设置，写回设置就会重新下发；这期间新存的预设要留下
+    offerUndo(t('player.effects_reset'), () => Object.assign(settings, {
+      audioEffects: { ...audioEffects, userPresets: settings.audioEffects.userPresets },
+      loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands, playbackSpeed, playbackPitch, vinylEffectEnabled,
+    }))
+  }
+
+  return { clearQueue, deletePreset, resetEffects }
+}
