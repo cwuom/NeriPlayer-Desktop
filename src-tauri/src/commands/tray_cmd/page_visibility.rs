@@ -39,6 +39,9 @@ impl Hidden {
     }
 }
 
+#[cfg(windows)]
+const TRIM_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+
 static HIDDEN: Mutex<Hidden> = Mutex::new(Hidden::NONE);
 
 /// 新建的页面默认可见。上一个窗口留下的状态不能带过来，否则之后的显示或隐藏会被当成没有变化
@@ -88,7 +91,31 @@ pub fn pause_while_minimized(window: &WebviewWindow) {
 fn apply(window: &WebviewWindow) {
     with_controller(window, |controller| {
         let visible = HIDDEN.lock().page_visible();
+        if visible {
+            set_memory_target(controller, true);
+        }
         set_visible(controller, visible);
+    });
+    if !HIDDEN.lock().page_visible() {
+        trim_later(window.clone());
+    }
+}
+
+/// 收起来再马上打开很常见，过一会儿仍然藏着才归还内存，否则重新显示时还要再读回来
+#[cfg(windows)]
+fn trim_later(window: WebviewWindow) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(TRIM_DELAY).await;
+        // 主窗口可能已经释放或重建，重建的页面是可见的
+        if HIDDEN.lock().page_visible() {
+            return;
+        }
+        with_controller(&window, |controller| {
+            // 排到 UI 线程时可能刚好又显示了
+            if !HIDDEN.lock().page_visible() {
+                set_memory_target(controller, false);
+            }
+        });
     });
 }
 
@@ -102,6 +129,33 @@ type Controller = webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Co
 fn with_controller(window: &WebviewWindow, action: impl FnOnce(&Controller) + Send + 'static) {
     if let Err(error) = window.with_webview(move |webview| action(&webview.controller())) {
         log::warn!(target: "window", "could not reach the webview to set visibility: {error}");
+    }
+}
+
+/// 页面看不见时让 WebView2 清掉缓存、把暂时用不到的内存还给系统，页面里的播放和同步照常运行。
+/// 114 之前的 WebView2 没有这个接口，维持原样
+#[cfg(windows)]
+fn set_memory_target(controller: &Controller, visible: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let level = if visible {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    };
+    // SAFETY: 只从 with_webview 的回调调用，在 UI 线程上执行，控制器在窗口存活期间有效
+    let result = unsafe {
+        controller
+            .CoreWebView2()
+            .and_then(|webview| webview.cast::<ICoreWebView2_19>())
+            .and_then(|webview| webview.SetMemoryUsageTargetLevel(level))
+    };
+    if let Err(error) = result {
+        log::debug!(target: "window", "WebView2 memory target not set: {error}");
     }
 }
 
