@@ -29,6 +29,7 @@ use crate::sandbox::{Launcher, Sandbox, SandboxEvents};
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const REAP_INTERVAL: Duration = Duration::from_secs(30);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const FETCH: &str = "http.fetch";
 
 pub type Pending<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -391,7 +392,8 @@ impl Runtime {
 
     fn request(&self, host: Arc<dyn RuntimeHost>, session: Arc<Session>, request: Request) {
         let id = request.id;
-        let (caller, cancelled) = match session.begin_request(id, request.call) {
+        let online = request.operation == FETCH;
+        let (caller, cancelled) = match session.begin_request(id, request.call, online) {
             Ok(begun) => begun,
             Err(error) => return session.settle_request(id, Err(error)),
         };

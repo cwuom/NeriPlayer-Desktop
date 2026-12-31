@@ -12,8 +12,7 @@ use super::json::{null, Json};
 use super::{CallError, Caller, Place};
 use crate::sandbox::Sandbox;
 
-/// 一个音源的请求几乎都发给同一台服务器，超过这个数就先停掉没人等的
-const BUSY_REQUESTS: usize = 16;
+/// 一个模组同时最多有这么多请求，和 Android 端一致
 const MAX_REQUESTS: usize = 32;
 
 pub(super) type Answer = Result<Json, CallError>;
@@ -26,6 +25,7 @@ struct Call {
 /// 丢掉 `cancel` 就等于取消。`call` 是发出它的那次调用，0 表示不属于任何一次
 struct Request {
     call: u32,
+    online: bool,
     _cancel: oneshot::Sender<()>,
 }
 
@@ -182,12 +182,11 @@ impl Session {
         &self,
         id: u64,
         call: u32,
+        online: bool,
     ) -> Result<(Option<Arc<Caller>>, oneshot::Receiver<()>), CallError> {
         let mut work = self.work.lock();
-        if work.requests.len() >= BUSY_REQUESTS {
-            work.drop_abandoned();
-        }
-        if work.closed || work.requests.len() >= MAX_REQUESTS {
+        let full = work.requests.len() >= MAX_REQUESTS;
+        if work.closed || (full && !work.drop_abandoned()) {
             return Err(CallError::new("too many concurrent requests"));
         }
         let (cancel, cancelled) = oneshot::channel();
@@ -195,6 +194,7 @@ impl Session {
         let caller = work.calls.get(&call).and_then(|call| call.caller.clone());
         let request = Request {
             call,
+            online,
             _cancel: cancel,
         };
         work.requests.insert(id, request);
@@ -248,17 +248,21 @@ impl Session {
 }
 
 impl Work {
-    /// 停掉最早一个没人等的请求：发起它的那次调用已经有别的来源答上了，或者用户切走了。
-    /// 脚本常常让几次调用共用一个请求，马上停会连累还在等的那一次，所以名额快用完时才停
-    fn drop_abandoned(&mut self) {
-        let oldest = self
-            .requests
-            .iter()
-            .find(|(_, request)| request.call != 0 && !self.calls.contains_key(&request.call))
-            .map(|(id, _)| *id);
-        if let Some(id) = oldest {
-            self.requests.remove(&id);
-        }
+    /// 停掉最早一个没人等的联网请求：发起它的那次调用已经有别的来源答上了，或者用户切走了。
+    /// 一个都没有时返回 false。
+    ///
+    /// 脚本常常让几次调用共用一个请求，这里看不出后面还有谁在等，所以还放得下时谁也不停。
+    /// 读写存储、改页面、登录这些从来不停，停了会丢掉用户的改动
+    fn drop_abandoned(&mut self) -> bool {
+        let abandoned = |request: &Request| {
+            request.online && request.call != 0 && !self.calls.contains_key(&request.call)
+        };
+        let mut requests = self.requests.iter();
+        let oldest = requests.find(|(_, request)| abandoned(request));
+        let Some(id) = oldest.map(|(id, _)| *id) else {
+            return false;
+        };
+        self.requests.remove(&id).is_some()
     }
 }
 
