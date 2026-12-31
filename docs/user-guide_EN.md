@@ -140,6 +140,10 @@ Settings → About, rather than only `1.0.0` or the package filename.
   an info bar with the cover thumbnail. The poster counts wrapped visual lines (up to 24); the canvas is 1080
   wide and grows between 1080 and 2400. Lyric text and the rendered image stay on this machine, and export
   is a PNG file or a clipboard image.
+- **LRC export**: for word-timed lyrics, the download button at the top right of "Select lyrics" saves the original lyrics of
+  the whole song as `.lrc`, whichever lines are ticked. Translation and romanization are not written. The times already include the lyric
+  offset, so other players can use the file as it is; the desktop app and Android undo the offset when reading it back and keep the word
+  times. If saving fails, an existing file with that name stays as it was.
 - **Bilibili CC subtitles**: signed-in accounts can display video captions in Now Playing and desktop lyrics,
   with language/track selection, AI fallback, bilingual interval matching, and a separate default offset.
   Changes from Settings or Now Playing apply immediately. Saved lyrics, local sidecars, and the preferred

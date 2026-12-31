@@ -2,11 +2,11 @@
 use super::inline_times::{self, ParsedLine};
 use super::sanitize::{is_lyric_notice_or_promotion, lyric_credit_metadata_mask};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricLine {
     pub start_ms: u64,
     pub duration_ms: u64,
@@ -17,7 +17,7 @@ pub struct LyricLine {
     pub words: Vec<LyricWord>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricWord {
     pub start_ms: u64,
     pub duration_ms: u64,

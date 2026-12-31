@@ -170,6 +170,7 @@ fn commands() -> Handler {
         image_cmd::fetch_bilibili_cover,
         lyrics_cmd::parse_lrc_content,
         lyrics_cmd::load_lyrics_file,
+        lyrics_cmd::export_lyrics_lrc,
         lyrics_cmd::fetch_lyrics,
         lyrics_cmd::get_bili_subtitle_tracks,
         lyrics_cmd::get_bili_subtitle_payload,

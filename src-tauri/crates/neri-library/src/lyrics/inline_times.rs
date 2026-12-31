@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 const LAST_LINE_MS: u64 = 5000;
 
 /// 应用自己导出的 LRC 第一行这样开头，后面写着已经从所有时间里减掉的歌词偏移，单位毫秒
-const EXPORTED_LRC_SHIFT_TAG: &str = "[nerishift:";
+pub(super) const EXPORTED_LRC_SHIFT_TAG: &str = "[nerishift:";
 
 /// 分钟、秒、小数三段，兼容网易旧格式的 `mm:ss:ff`
 const TIMESTAMP: &str = r"(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?";
