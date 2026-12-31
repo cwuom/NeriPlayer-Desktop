@@ -1,6 +1,7 @@
 import { ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { disabledReason, playableSongs } from '@/modules/mods/source/playable'
+import { songPartKey } from '@/modules/bilibili/songPart'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { useLikedSongsStore } from '@/stores/likedSongs'
 import { usePlayerStore } from '@/stores/player'
@@ -24,8 +25,8 @@ export function useSelectionActions(selected: Readonly<Ref<TrackInfo[]>>, leave:
 
   /** 等结果的时候用户可能又选了别的歌，那时不能替他退出多选 */
   function finish(songs: readonly TrackInfo[]) {
-    const done = new Set(songs.map(track => track.id))
-    if (selected.value.length > 0 && selected.value.every(track => done.has(track.id))) leave()
+    const done = new Set(songs.map(songPartKey))
+    if (selected.value.length > 0 && selected.value.every(track => done.has(songPartKey(track)))) leave()
   }
 
   async function handOver(act: (songs: TrackInfo[]) => Promise<boolean>) {
