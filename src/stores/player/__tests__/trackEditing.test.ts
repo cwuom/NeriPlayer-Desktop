@@ -120,6 +120,24 @@ describe('createTrackEditing', () => {
     expect(player.currentTrack.value?.coverUrl).toBe('own cover')
   })
 
+  it('drops a name the user had set when it is cleared', () => {
+    const own = { name: 'own', artist: 'singer' }
+    const player = editingQueue(
+      { ...track('a'), title: 'mine', artist: 'me', syncPayload: { ...own, customName: 'mine', custom_artist: 'me', originalName: 'first', originalArtist: 'band' } },
+      // 手机上改过名的歌可能没记着原来的
+      { ...track('b'), title: 'mine', artist: 'me', syncPayload: { ...own, custom_name: 'mine', customArtist: 'me' } },
+    )
+    for (const [index, before] of [['first', 'band'], ['own', 'singer']].entries()) {
+      if (index) player.playAt(index)
+      player.save({ title: '', artist: '' })
+      // 留着的话，同步以后又会显示出来
+      expect(customInfoOnly(player.currentTrack.value!, ['title', 'artist']).syncPayload)
+        .toEqual({ customName: null, originalName: before[0], customArtist: null, originalArtist: before[1] })
+      player.restoreOriginalTrackInfo()
+      expect(player.currentTrack.value).toMatchObject({ title: before[0], artist: before[1] })
+    }
+  })
+
   it('clears only what was edited, so names saved in a playlist stay', () => {
     const player = editingQueue(track('a'))
     player.save({ artist: 'me' })

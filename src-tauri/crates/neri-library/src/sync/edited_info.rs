@@ -58,10 +58,10 @@ pub(super) fn keep_own_originals(
     merged: &mut Value,
 ) {
     let cover = stored.cover_url.as_deref().unwrap_or_default();
-    for (field, shown) in [
-        (NAME, stored.title.as_str()),
-        (ARTIST, stored.artist.as_str()),
-        (COVER, cover),
+    for (field, own, shown) in [
+        (NAME, "name", stored.title.as_str()),
+        (ARTIST, "artist", stored.artist.as_str()),
+        (COVER, "coverUrl", cover),
     ] {
         let (custom, original) = field;
         if is_restored(edited, field)
@@ -78,6 +78,10 @@ pub(super) fn keep_own_originals(
         merged[original] = match text(before.get(original)) {
             Some(own) => own.into(),
             None if changed && first => shown.into(),
+            // 清空以后自定义值没了，不记的话就还原不回去
+            None if changed && text(edited.get(custom)).is_none() => {
+                text(before.get(own)).map_or(Value::Null, Value::from)
+            }
             None => Value::Null,
         };
     }
@@ -297,6 +301,21 @@ mod tests {
         playing.artist = "Download".into();
         let undo = json!({ "customArtist": null, "originalArtist": null });
         assert_eq!(edit(&edited, &playing, undo).artist, "");
+    }
+
+    /// 手机上改过名的歌可能没记着原来的，清空以后要还原得回去
+    #[test]
+    fn a_cleared_name_is_gone_and_can_still_be_restored() {
+        let payload = json!({ "id": 1, "name": "Own", "customName": "Mine" });
+        let stored = track("Mine", "Artist", payload);
+        let playing = track("", "Artist", Value::Null);
+        let clear = json!({ "customName": null, "originalName": "of the playing copy" });
+        let cleared = edit(&stored, &playing, clear);
+        let song = cleared.sync_payload.as_ref().unwrap();
+        assert_eq!(song.custom_name, None);
+        assert_eq!(song.original_name.as_deref(), Some("Own"));
+        let undo = json!({ "customName": null, "originalName": null });
+        assert_eq!(edit(&cleared, &playing, undo).title, "Own");
     }
 
     /// B 站稍后再看里的视频可能没有 UP 主和封面，载荷里缺的显示信息会从外层补

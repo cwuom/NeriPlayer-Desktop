@@ -49,8 +49,11 @@ export function withUpdatedCustomInfoPayload(
     const cleared = !value.trim()
     // 清空的歌名和歌手不存自定义值，但要记下原来的才能还原。清空的封面不记：显示封面时会拿它来补
     if (!cleared || field.label !== 'coverUrl') Object.assign(base, remembered(base, field, original[field.label]))
-    // 清空歌名和歌手时自定义值留着，外层的空名字说了算；封面外层是空的，就会拿它来显示
-    if (cleared && field.label !== 'coverUrl') continue
+    // 清空的不留自定义值，否则同步以后又会显示出来。没记着原来的歌名和歌手，就记歌曲自己的
+    if (cleared && field.label !== 'coverUrl' && text(base, field.custom) && !text(base, field.original)) {
+      const own = text(base, field.own)
+      if (own) base[field.original[0]] = own
+    }
     delete base[field.custom[1]]
     if (cleared) delete base[field.custom[0]]
     else base[field.custom[0]] = value
