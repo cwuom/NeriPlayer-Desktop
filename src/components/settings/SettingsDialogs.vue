@@ -30,7 +30,7 @@ const {
   showGitHubDialog, githubPhase, githubToken, githubUsername, githubIsValidating, githubRepoMode,
   githubNewRepoName, githubExistingRepo, githubIsSettingRepo, githubValidateToken, githubFinishSetup, openGitHubTokenPage,
   showWebDavDialog, webdavUrl, webdavUsername, webdavPassword, webdavBasePath, webdavConfiguring, configureWebDav,
-  showClearGitHubConfirm, confirmClearGitHub,
+  showClearGitHubConfirm, confirmClearGitHub, showClearWebDavConfirm, confirmClearWebDav,
   configTransferMode, applyImportedConfig,
 } = props.sync
 const { showLogoutConfirm, logoutTargetLabel, confirmLogout, showCookieLogin, cookieLoginPlatform } = props.accounts
@@ -280,6 +280,16 @@ const {
       />
       <p class="field-hint">{{ t('settings.dns_over_https_desc') }}</p>
     </div>
+  </M3Dialog>
+
+  <M3Dialog
+    v-model:open="showClearWebDavConfirm"
+    :title="t('settings.clear_config_title')"
+    :confirm-text="t('settings.clear_config_confirm')"
+    confirm-danger
+    @confirm="confirmClearWebDav"
+  >
+    {{ t('settings.clear_config_msg') }}
   </M3Dialog>
 
   <CookieLoginDialog v-model:open="showCookieLogin" :platform="cookieLoginPlatform" />
