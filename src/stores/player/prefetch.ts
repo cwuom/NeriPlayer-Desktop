@@ -58,17 +58,24 @@ export function createPlaybackPrefetch(
       .filter(track => !!track && isRemotePlaybackTrack(track))
   }
 
-  /** 接下来会依次播到的位置，只取预取用得到的前两个；转回当前这首就不再往后看 */
-  function upcomingIndices(skips: QueueSkips): number[] {
+  /** 顺序播放时后面依次轮到的位置，列表循环时接着从头数；转回当前这首就不再往后看 */
+  function* indicesInOrder(): Generator<number> {
     const size = queue.value.length
     const start = queueIndex.value + nextQueueOffset.value
-    const order = shuffleEnabled.value ? upcomingShuffled() : null
-    const steps = order ? order.length : repeatMode.value === 'all' ? size : size - start
+    const steps = repeatMode.value === 'all' ? size : size - start
+    for (let step = 0; step < steps; step++) {
+      const index = (start + step) % size
+      if (step > 0 && index === queueIndex.value) return
+      yield index
+    }
+  }
+
+  /** 接下来会依次播到的位置，只取预取用得到的前两个 */
+  function upcomingIndices(skips: QueueSkips): number[] {
     const upcoming: number[] = []
-    for (let step = 0; step < steps && upcoming.length < 2; step++) {
-      const index = order ? order[step] : (start + step) % size
-      if (!order && step > 0 && index === queueIndex.value) break
+    for (const index of shuffleEnabled.value ? upcomingShuffled() : indicesInOrder()) {
       if (!skips(index)) upcoming.push(index)
+      if (upcoming.length === 2) break
     }
     return upcoming
   }
