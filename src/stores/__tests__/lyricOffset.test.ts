@@ -226,6 +226,23 @@ describe('lyricOffset store', () => {
       expect(mocks.payloadWrites).toEqual([{ id: '1', userLyricOffsetMs: 250 }])
     })
 
+    it('keeps a synced offset reset although it was never adjusted here', () => {
+      mocks.preloaded = snapshot({})
+      const played = track('netease:1', { syncPayload: { userLyricOffsetMs: 500 } })
+      player.currentTrack = { ...played }
+      const offsets = useLyricOffsetStore()
+      offsets.setUserOffsetMs(player.currentTrack, 0)
+
+      // 播放历史里的那一份还带着旧偏移
+      expect(offsets.getUserOffsetMs(played)).toBe(0)
+      // 没有偏移的歌恢复默认，不用记
+      player.currentTrack = track('netease:2')
+      offsets.setUserOffsetMs(player.currentTrack, 0)
+      expect(mocks.persisted).toEqual([{ command: 'set_lyric_offset', args: { trackKey: 'netease:1', offsetMs: 0 } }])
+      offsets.replaceFromSync({ 'netease:1': 300 })
+      expect(offsets.getUserOffsetMs(played)).toBe(300)
+    })
+
     it('does not touch the playing track when another track is edited', () => {
       player.currentTrack = track('netease:1')
       const offsets = useLyricOffsetStore()

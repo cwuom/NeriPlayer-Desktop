@@ -1,6 +1,6 @@
 // 逐曲歌词偏移（用户 delta）：SQLite 持久化
 //
-// 只保存手动调整过的曲目；有效偏移 = 来源默认偏移 + delta。
+// 只保存在本机调整过或恢复过默认的曲目；有效偏移 = 来源默认偏移 + delta。
 // 恢复默认后记成 0：播放队列和播放历史里还有带着旧偏移的副本，要靠这条记录压过它们
 use std::collections::{BTreeMap, HashMap};
 
@@ -20,14 +20,6 @@ pub fn load_from(connection: &Connection) -> AppResult<BTreeMap<String, i64>> {
 
 pub fn set(transaction: &Transaction<'_>, track_key: &str, offset_ms: i64) -> AppResult<()> {
     if track_key.is_empty() {
-        return Ok(());
-    }
-    if offset_ms == 0 {
-        // 没调过的歌不用记
-        transaction.execute(
-            "UPDATE lyric_offset SET offset_ms = 0, updated_at = ?2 WHERE track_key = ?1",
-            params![track_key, chrono::Utc::now().timestamp_millis()],
-        )?;
         return Ok(());
     }
     record(transaction, track_key, offset_ms)
@@ -112,20 +104,25 @@ mod tests {
     use neri_model::TrackSource;
 
     #[test]
-    fn only_adjusted_songs_are_recorded_and_a_reset_stays_on_record() {
+    fn a_reset_stays_on_record_even_when_the_offset_came_from_another_device() {
         let database = UserDatabase::open_in_memory().unwrap();
         database
             .write(|transaction| {
                 set(transaction, "netease:1", 300)?;
                 set(transaction, "netease:2", -50)?;
                 set(transaction, "netease:2", 0)?;
+                // 偏移是同步来的，本机没有记录
                 set(transaction, "netease:3", 0)?;
                 Ok(())
             })
             .unwrap();
         assert_eq!(
             database.read(load_from).unwrap(),
-            BTreeMap::from([("netease:1".to_string(), 300), ("netease:2".to_string(), 0)])
+            BTreeMap::from([
+                ("netease:1".to_string(), 300),
+                ("netease:2".to_string(), 0),
+                ("netease:3".to_string(), 0),
+            ])
         );
         database
             .write(|transaction| {

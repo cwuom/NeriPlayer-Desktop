@@ -228,10 +228,11 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     return calibratedSource !== undefined && calibratedSource !== 'none' && calibratedSource !== nextSource
   }
 
-  function writeLocalOffset(key: string, delta: number) {
+  function writeLocalOffset(key: string, delta: number, hadOffset: boolean) {
     const next = { ...offsets.value }
-    // 没调过的歌归零不用记，与后端 lyric_offsets::set 一致
-    if (delta !== 0 || key in next) next[key] = delta
+    // 没有偏移的歌归零不用记；偏移是同步来的要记，播放历史里的副本还带着它
+    if (delta === 0 && !hadOffset && !(key in next)) return
+    next[key] = delta
     offsets.value = next
     persistOffsets('set_lyric_offset', { trackKey: key, offsetMs: Math.round(delta) }, next)
   }
@@ -240,7 +241,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   function clearLocalUserOffset(track: OffsetTrack) {
     const key = lyricUserOffsetStorageKey(track)
     if (!key) return
-    writeLocalOffset(key, 0)
+    writeLocalOffset(key, 0, getUserOffsetMs(track) !== 0)
     updateMeta(meta => { delete meta[key] })
   }
 
@@ -252,13 +253,14 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     const key = lyricUserOffsetStorageKey(track)
     if (!key) return
     const delta = clampLyricOffsetMs(value)
-    writeLocalOffset(key, delta)
 
     // 写回 syncPayload.userLyricOffsetMs, 对齐 Android SongItem 字段, 供同步上传
     const player = usePlayerStore()
     const current = player.currentTrack
     const sameTrack = current
       && (lyricUserOffsetStorageKey(current) === key || (!!track?.id && current.id === track.id))
+    // 没在播放的歌，歌单里的那一份不会改，记成 0 的话同步又会换成它
+    writeLocalOffset(key, delta, !!sameTrack && getUserOffsetMs(track) !== 0)
     if (sameTrack && current) {
       player.patchCurrentTrackSyncPayload(withUpdatedUserOffsetPayload(current.syncPayload, delta))
       if (player.currentTrack) void persistTrackSyncPayload(editedOnly(player.currentTrack, ['userLyricOffsetMs']))
