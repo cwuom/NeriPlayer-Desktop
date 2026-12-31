@@ -424,6 +424,17 @@ describe('lan store', () => {
       expect(mocks.toasts).toEqual(['t:lan.songs_refused:30'])
     })
 
+    it('stop going to an older host once the room has been left', async () => {
+      const takeover = await enter(false)
+      const batch = takeover.addAllNext(songs(20))
+      while (inserted().length < 3) await Promise.resolve()
+      emit({ ...EMPTY_LAN_STATE })
+      emit(roomState({ engineGeneration: 8 }))
+      expect(await batch).toBeNull()
+      await settle()
+      expect(inserted()).toHaveLength(3)
+    })
+
     it('leave out only the songs the room cannot share or nobody wants any more', async () => {
       const takeover = await enter(true)
       let wanted = true
