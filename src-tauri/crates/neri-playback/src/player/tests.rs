@@ -184,8 +184,8 @@ fn android_alignment_output_selection_falls_back_and_recovers_after_disconnect()
 
 use super::{
     channel_sample, clamp_position, duration_to_frames, ensure_generation,
-    ensure_preparation_current, make_decoder_for_position, take_latest_seek, wait_for_newer_seek,
-    AudioCmd, AudioSource, GenerationToken, PlaybackClock, SEEK_SUPERSEDED,
+    ensure_preparation_current, make_decoder_for_position, start_decoder_at, take_latest_seek,
+    wait_for_newer_seek, AudioCmd, AudioSource, GenerationToken, PlaybackClock, SEEK_SUPERSEDED,
 };
 use std::collections::VecDeque;
 use std::path::Path;
@@ -560,6 +560,50 @@ fn android_alignment_growing_reader_uses_session_and_disarmed_prepare_cancellati
     session.store(true, Ordering::Release);
     assert!(reader.read(&mut [0; 1]).is_err());
     assert!(!buffer.is_aborted());
+}
+
+/// 两份素材前 0.1 秒没有声音，之后是 1 kHz 正弦波
+#[test]
+fn a_room_counts_positions_from_the_start_of_the_recording() {
+    let sound_starts = |file: &[u8], in_room: bool, position_ms: u64| {
+        let buffer = crate::growing::GrowingAudioBuffer::new();
+        buffer.append(file);
+        buffer.finish();
+        let reader = buffer.reader();
+        let reader = if in_room {
+            reader.counted_from_recording_start()
+        } else {
+            reader
+        };
+        let source = AudioSource::growing(reader, 0);
+        let mut decoder = make_decoder_for_position(&source, 0, false).unwrap();
+        start_decoder_at(&source, decoder.as_mut(), position_ms).unwrap();
+        let channels = usize::from(decoder.channels());
+        decoder.position(|sample| sample.abs() > 0.2).unwrap() / channels
+    };
+    let edit_list = include_bytes!("../fixtures/m4a/aac-onset-edit-list.m4a");
+    let gapless_tag = include_bytes!("../fixtures/m4a/aac-onset-itunsmpb.m4a");
+    let mut unstated = edit_list.to_vec();
+    let name = edit_list.windows(4).position(|name| name == b"edts");
+    unstated[name.unwrap()..][..4].copy_from_slice(b"free");
+    let near = |found: usize, expected: usize| found.abs_diff(expected) <= 8;
+    for (file, lead) in [
+        (edit_list.as_slice(), 1_024),
+        (gapless_tag.as_slice(), 2_112),
+        (unstated.as_slice(), 0),
+    ] {
+        let expected = if lead == 0 { 4_410 + 1_024 } else { 4_410 };
+        let from_start = sound_starts(file, true, 0);
+        assert!(near(from_start, expected), "{lead}: {from_start}");
+        let after_seek = sound_starts(file, true, 50);
+        assert!(near(after_seek, expected - 2_205), "{lead}: {after_seek}");
+
+        // 平时播放的位置不变
+        let alone = sound_starts(file, false, 0);
+        assert!(near(alone, expected + lead), "{lead}: {alone}");
+        let alone = sound_starts(file, false, 50);
+        assert!(near(alone, expected + lead - 2_205), "{lead}: {alone}");
+    }
 }
 
 #[test]
