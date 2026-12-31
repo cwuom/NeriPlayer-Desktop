@@ -438,6 +438,29 @@ describe('lan store', () => {
       expect(mocks.toasts).toEqual(['t:lan.songs_refused:2'])
     })
 
+    it.each([['addNext', 'next'], ['addEnd', 'end']] as const)('leave the playing song alone before the room queue has arrived (%s)', async (add, placement) => {
+      const lan = useLanStore()
+      await lan.init()
+      const { room } = roomState()
+      emit(roomState({ room: { ...room!, queue: undefined } }))
+      const chosen = [online(2), online(5), online(6)]
+      // 排在下一首的歌是倒着加的，旧版主控每首都插在正在播放的歌后面，也是倒着交
+      for (const track of placement === 'next' ? [...chosen].reverse() : chosen) mocks.takeover![add](track)
+      await settle()
+      expect(inserted().map(edit => [edit.placement, edit.tracks[0].audioId]))
+        .toEqual((placement === 'next' ? ['6', '5'] : ['5', '6']).map(id => [placement, id]))
+      expect(mocks.toasts).toEqual([])
+    })
+
+    it('start in their order in a room where nothing was played yet', async () => {
+      const lan = useLanStore()
+      await lan.init()
+      const { room } = roomState()
+      emit(roomState({ room: { ...room!, queue: undefined, playback: undefined } }))
+      expect(await mocks.takeover!.addAllNext([online(5), online(6)])).toEqual({ added: 2, refused: 0 })
+      expect(inserted().map(edit => [edit.placement, edit.tracks[0].audioId])).toEqual([['end', '5'], ['end', '6']])
+    })
+
     it('are refused once when members may not edit the queue', async () => {
       const takeover = await enter(false, { room: { ...roomState().room!, permissions: { playPause: true, seek: false, volume: false } } })
       songs(5).forEach(track => takeover.addEnd(track))

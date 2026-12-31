@@ -406,6 +406,38 @@ it('does not let a restricted room member toggle playback', async () => {
   expect(player.isPlaying).toBe(false)
 })
 
+describe('playing a selection next in an online room', () => {
+  async function enterRoom(role: 'controller' | 'listener') {
+    const { useListenTogetherStore } = await import('@/stores/listenTogether')
+    const room = useListenTogetherStore()
+    room.roomId = 'ABC234'
+    room.role = role
+    return room
+  }
+
+  it('leaves out songs the others cannot play and those the room has no place for', async () => {
+    const queued = Array.from({ length: 1_999 }, (_, index) => onlineTrack(`q${index}`))
+    await player.playAll(queued)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await enterRoom('controller')
+
+    const result = await player.addTracksToQueueNext([onlineTrack('x'), localTrack('mine'), onlineTrack('y')])
+    expect(result).toEqual({ added: 1, refused: 2 })
+    expect(player.queue).toHaveLength(2_000)
+    expect(player.queue[1].title).toBe('x')
+  })
+
+  it('changes nothing for a member without control', async () => {
+    await player.playAll([onlineTrack('a')])
+    await vi.advanceTimersByTimeAsync(1_000)
+    const room = await enterRoom('listener')
+    room.$patch({ roomState: { roomStatus: 'controller_offline' } })
+
+    expect(await player.addTracksToQueueNext([onlineTrack('x')])).toBeNull()
+    expect(player.queue.map(item => item.title)).toEqual(['a'])
+  })
+})
+
 describe('seeking while paused', () => {
   beforeEach(async () => {
     await player.playAll([onlineTrack('a'), onlineTrack('b')])
@@ -481,13 +513,14 @@ describe('seeking while paused', () => {
     ['keeps that position while other songs leave the queue', () => player.removeFromQueue(1), 'b', 8_000],
     // 「下一首播放」把选中的换成了 d，它没被拖动过
     ['does not hand that position to another song', () => player.addToQueueNext(onlineTrack('d')), 'd', 0],
+    ['does not hand that position to a selection either', () => player.addTracksToQueueNext([onlineTrack('d'), onlineTrack('e')]), 'd', 0],
   ])('%s', async (_, change, selected, startMs) => {
     await player.seekTo(12_000)
     await vi.advanceTimersByTimeAsync(1_000)
     player.addToQueueEnd(onlineTrack('c'))
     player.removeFromQueue(0)
     await player.seekTo(8_000)
-    change()
+    await change()
     expect(player.currentTrack?.title).toBe(selected)
     expect(player.positionMs).toBe(startMs)
     await player.togglePlayPause()
@@ -1028,6 +1061,62 @@ describe('songs on the dislike list', () => {
     expect(titles(engine.loads)).toEqual(['a', 'c'])
   })
 
+  it('are not among the songs still to come', async () => {
+    const untilMs = Date.now() + 60_000
+    await dislike(disliked('b'), disliked('e', { permanent: false, blockUntilMs: untilMs }))
+    expect(player.remainingInQueue()).toBeNull()
+    player.playAll(tracks('a', 'b', 'c', 'd', 'e'))
+    await settled()
+    expect(player.remainingInQueue()).toBe(2)
+    await player.next()
+    expect(player.remainingInQueue()).toBe(1)
+    await player.toggleShuffle()
+    // 随机播放时 a 又成了没播过的
+    expect(player.remainingInQueue()).toBe(2)
+    await player.pause()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(player.remainingInQueue()).toBe(3)
+  })
+
+  it('all count as still to come when there is nothing else', async () => {
+    await dislike(disliked('a'), disliked('b'), disliked('c'))
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    expect(player.remainingInQueue()).toBe(2)
+  })
+
+  it('are announced when their skips are used up and they play again', async () => {
+    const back = { ...counted('b', 2, 2), title: 'b' }
+    await dislike(back)
+    const answer = host.invoke
+    host.invoke = async (command, args) => {
+      const result = await answer(command, args)
+      return command === 'record_dislike_outcome' ? { ...result as object, released: [back] } : result
+    }
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    await player.next()
+    await settled()
+    const { useToastStore } = await import('@/stores/toast')
+    const { default: i18n } = await import('@/i18n')
+    expect(playing()).toBe('b')
+    expect(useToastStore().messages.map(({ text }) => text))
+      .toEqual([i18n.global.t('player.heartbeat_dislike_song_released', { artist: 'artist', count: 2, song: 'b' })])
+  })
+
+  it('are still skipped when counting the skip fails', async () => {
+    await dislike(counted('b', 2))
+    host.invoke = async (command, args) => {
+      if (command === 'record_dislike_outcome') throw new Error('database is locked')
+      return engine.invoke(command, args)
+    }
+    player.playAll(tracks('a', 'b', 'c'))
+    await endOfSong()
+    expect([playing(), player.isPlaying]).toEqual(['c', true])
+    const { useToastStore } = await import('@/stores/toast')
+    expect(useToastStore().messages).toEqual([])
+  })
+
   it('come back by themselves once their days are over', async () => {
     await dislike(disliked('b', { permanent: false, blockUntilMs: Date.now() + 60_000 }))
     player.playAll(tracks('a', 'b', 'c'))
@@ -1047,5 +1136,54 @@ describe('songs on the dislike list', () => {
     expect(player.queueSkips()(1)).toBe(true)
     useListenTogetherStore().roomId = 'room'
     expect(player.queueSkips()(1)).toBe(false)
+  })
+})
+
+describe('a sleep timer inside a LAN room', () => {
+  let suspended: number
+
+  /** 房间接管后，安全暂停只停本机，切歌由主控决定 */
+  async function enterLanRoom() {
+    suspended = 0
+    const { setLanTakeover } = await import('@/stores/player/lanTakeover')
+    setLanTakeover({ suspend: () => { suspended++ }, persistedSession: () => null } as Parameters<typeof setLanTakeover>[0])
+  }
+
+  beforeEach(async () => {
+    await player.playAll([localTrack('a'), localTrack('b')])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await enterLanRoom()
+  })
+
+  it('stops this device when the song it waits for is over', async () => {
+    player.startSleepTimerEndOfTrack()
+    await player.stopLanAtTrackEnd(false)
+    expect(suspended).toBe(1)
+    expect(player.sleepTimerMode).toBeNull()
+  })
+
+  it('waits for the last song of the room when it was set to the end of the queue', async () => {
+    player.startSleepTimerEndOfQueue()
+    await player.stopLanAtTrackEnd(false)
+    expect(suspended).toBe(0)
+    expect(player.sleepTimerMode).toBe('end_of_queue')
+    await player.stopLanAtTrackEnd(true)
+    expect(suspended).toBe(1)
+    expect(player.sleepTimerMode).toBeNull()
+  })
+
+  it('leaves a running countdown alone', async () => {
+    player.startSleepTimer(30)
+    await player.stopLanAtTrackEnd(true)
+    expect(suspended).toBe(0)
+    expect(player.sleepTimerMode).toBe('countdown')
+  })
+
+  it('also stops when this device reaches the end itself, and never picks the next song', async () => {
+    player.startSleepTimerEndOfTrack()
+    await vi.advanceTimersByTimeAsync(TRACK_MS + 2_000)
+    expect(suspended).toBe(1)
+    expect(player.sleepTimerMode).toBeNull()
+    expect(engine.loads).toEqual([file('a')])
   })
 })

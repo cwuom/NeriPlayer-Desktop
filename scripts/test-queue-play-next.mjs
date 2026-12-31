@@ -11,6 +11,7 @@ const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
 const names = [
   'addToQueueNext',
+  'selectionIsWaiting',
   'shiftShuffleIndicesForPlayNext',
   'shiftShuffleIndicesForRemove',
 ]

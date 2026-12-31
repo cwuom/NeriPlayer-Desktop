@@ -15,6 +15,18 @@ function tellReleased(entry: DislikeEntry, track: TrackInfo) {
   }))
 }
 
+/** 每个放行的条目由哪首歌说出来：用上的歌里第一首归它管的 */
+function firstReleased(
+  released: DislikeFilterResult<TrackInfo>['released'], used: readonly TrackInfo[],
+): Map<DislikeEntry, TrackInfo> {
+  const back = new Map<DislikeEntry, TrackInfo>()
+  for (const track of used) {
+    const entry = released.get(track)
+    if (entry && !back.has(entry)) back.set(entry, track)
+  }
+  return back
+}
+
 /**
  * 手机上可以给歌曲和歌手设「跳过 N 次」：一批歌用上了才算一次跳过，`used` 是真正用上的，被丢弃的批次不用调用。
  * 次数用完后第一次放行时说一声，免得用户以为屏蔽失效了
@@ -22,11 +34,7 @@ function tellReleased(entry: DislikeEntry, track: TrackInfo) {
 export async function recordDislikeOutcome(
   { rejected, released }: Pick<DislikeFilterResult<TrackInfo>, 'rejected' | 'released'>, used: readonly TrackInfo[],
 ) {
-  const back = new Map<DislikeEntry, TrackInfo>()
-  for (const track of used) {
-    const entry = released.get(track)
-    if (entry && !back.has(entry)) back.set(entry, track)
-  }
+  const back = firstReleased(released, used)
   if (rejected.length === 0 && back.size === 0) return
   try {
     const announced = await useDislikesStore().recordOutcome(rejected, [...back.keys()])

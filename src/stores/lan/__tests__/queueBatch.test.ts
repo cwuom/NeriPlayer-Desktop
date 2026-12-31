@@ -132,6 +132,46 @@ describe('adding many songs to a room', () => {
     expect(afterPlaying(olderHost(room, edits))).toEqual(chosen.slice(0, -1))
   })
 
+  /** 同一批歌一直加到房间都收下，`placed` 是最后一次收下的 */
+  function addUntilTaken(room: LanQueueState, chosen: number[], placement: InsertPlacement) {
+    let queue = room, placed: number[] = [], rounds = 0
+    for (; rounds < 12 && placed.length < chosen.length; rounds++) {
+      const { edits, taken } = planInsertion(queue, chosen.map(id => song(id)), placement)
+      expect(edits.length).toBeLessThanOrEqual(100)
+      queue = olderHost(queue, edits)
+      placed = chosen.filter(id => taken.has(`netease:${id}`))
+      // 说收下了的歌都要在该在的位置上，中间不能夹着别的
+      const row = afterPlaying(queue)
+      const at = placement === 'end' ? row.lastIndexOf(chosen[0]) : 0
+      expect(row.slice(at, at + placed.length)).toEqual(placed)
+    }
+    return { queue, placed, rounds }
+  }
+
+  it('lets no later song of the choice stay in front when nothing can be added behind another song', () => {
+    const chosen = numbers(1, 101)
+    const { queue, placed, rounds } = addUntilTaken(olderRoom([0, 101, ...numbers(1, 100), 500]), chosen, 'next')
+    expect(rounds).toBe(1)
+    expect(placed).toEqual(chosen)
+    expect(afterPlaying(queue)).toEqual([...chosen, 500])
+  })
+
+  it.each<InsertPlacement>(['end', 'next'])('gets a long choice into order though its later songs wait among the first ones (%s)', placement => {
+    const chosen = numbers(1, 400)
+    const late = (from: number, count: number) => numbers(from, count).reverse()
+    for (const waiting of [
+      [350, ...numbers(1, 100)],
+      [...numbers(1, 100), 350, ...numbers(101, 100)],
+      [...late(250, 150), ...numbers(1, 100)],
+      [...numbers(1, 100), ...late(250, 150)],
+      [...chosen].reverse(),
+    ]) {
+      const { queue, placed } = addUntilTaken(olderRoom([0, ...waiting]), chosen, placement)
+      expect(placed).toEqual(chosen)
+      expect(afterPlaying(queue)).toEqual(chosen)
+    }
+  })
+
   it.each<[InsertPlacement, number[]]>([
     ['end', [5, 11, 12, 13, 14]],
     ['next', [11, 12, 13, 14, 5]],

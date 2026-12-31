@@ -50,14 +50,51 @@ interface Delivery {
   placed: ListenTogetherTrack[]
 }
 
-/** `wanted` 开头有几首已经按先后排在该在的位置上。夹在中间的是更后面的歌，轮到时会挪走，不影响 */
-function settledSongs(waiting: number[], atEnd: boolean): number {
-  const stranger = waiting.indexOf(-1)
-  const row = atEnd
-    ? waiting.slice(Math.max(0, waiting.lastIndexOf(0)))
-    : waiting.slice(0, stranger < 0 ? waiting.length : stranger)
-  if (row.includes(-1)) return 0
-  return row.reduce((count, index) => index === count ? count + 1 : count, 0)
+/** `row` 里从 0 开始按先后排着的有几首，中间可以夹着别的 */
+const inOrder = (row: number[]) => row.reduce((count, index) => index === count ? count + 1 : count, 0)
+
+/** `row` 开头有几首正好是第 0、1、2……首，中间没有夹着别的 */
+function inPlace(row: number[]): number {
+  const misplaced = row.findIndex((index, place) => index !== place)
+  return misplaced < 0 ? row.length : misplaced
+}
+
+/** 不用再交的有几首。中间夹着的歌只有会跟着挪走时才能不算，否则它们会抢在前面播放 */
+function settledSongs(row: number[], atEnd: boolean): number {
+  const ordered = inOrder(row)
+  const strangers = row.includes(-1)
+  if (atEnd) return strangers ? 0 : ordered
+  const exact = inPlace(row)
+  const movable = !strangers && (exact >= OLDER_HOST_SONGS || row.length - ordered < OLDER_HOST_SONGS)
+  const settled = movable ? ordered : exact
+  // 下一首播放时每首都紧跟着正在播放的歌插进去，排好的不够一次的量就从头再交一遍
+  return settled >= OLDER_HOST_SONGS ? settled : 0
+}
+
+/** 排好的 `settled` 首后面接着交哪几首。夹在中间的一起交，挪到这一次的歌后面去 */
+function nextTurn(row: number[], settled: number, count: number): number[] {
+  const rest = Array.from({ length: count - settled }, (_, index) => settled + index)
+  const strays = new Set(settled ? row.filter(index => index >= settled) : [])
+  // 夹着的太多，一次挪不完，按先后几次挪完
+  if (strays.size >= OLDER_HOST_SONGS) return rest.slice(0, OLDER_HOST_SONGS)
+  const added = new Set(rest.filter(index => !strays.has(index)).slice(0, OLDER_HOST_SONGS - strays.size))
+  return rest.filter(index => strays.has(index) || added.has(index))
+}
+
+/** 交完以后，从第一首该在的位置起依次是第几首 */
+function rowAfter(row: number[], settled: number, turn: number[], appends: boolean): number[] {
+  const others = row.filter(index => !turn.includes(index))
+  if (!appends) return [...turn, ...others]
+  return settled ? [...others, ...turn] : turn
+}
+
+/** 正在播放的歌后面依次是 `wanted` 里的第几首，不在里面的是 -1 */
+function waitingPlaces(queue: LanQueueState, wanted: ListenTogetherTrack[]): number[] {
+  const entries = queue.entries ?? []
+  const order = new Map(wanted.map((track, index) => [track.stableKey, index]))
+  return entries
+    .slice(entries.findIndex(entry => entry.id === queue.currentId) + 1)
+    .map(entry => order.get(entry.track.stableKey) ?? -1)
 }
 
 /**
@@ -65,24 +102,19 @@ function settledSongs(waiting: number[], atEnd: boolean): number {
  * 已经排好的不再动，从它们后面接着加，几次加完和一次加完的先后一样
  */
 function oneByOne(queue: LanQueueState, wanted: ListenTogetherTrack[], atEnd: boolean): Delivery {
-  const entries = queue.entries ?? []
-  const order = new Map(wanted.map((track, index) => [track.stableKey, index]))
-  // 正在播放的歌后面依次是 wanted 里的第几首，不在里面的是 -1
-  const waiting = entries
-    .slice(entries.findIndex(entry => entry.id === queue.currentId) + 1)
-    .map(entry => order.get(entry.track.stableKey) ?? -1)
-  const inPlace = settledSongs(waiting, atEnd)
-  // 下一首播放时每首都紧跟着正在播放的歌插进去，排好的不够一次的量就从头再交一遍
-  const settled = atEnd || inPlace >= OLDER_HOST_SONGS ? inPlace : 0
+  const waiting = waitingPlaces(queue, wanted)
+  // 加在最后时只看最后那一段，更前面的歌不影响
+  const row = atEnd ? waiting.slice(Math.max(0, waiting.lastIndexOf(0))) : waiting
+  const settled = settledSongs(row, atEnd)
   const appends = atEnd || settled > 0
   // 旧版主控插不到队列中间，排好的歌后面还有别的歌时只能停在这里，硬插会打乱先后
-  const blocked = !atEnd && appends && waiting.includes(-1)
-  const turn = blocked ? [] : wanted.slice(settled, settled + OLDER_HOST_SONGS)
+  const blocked = !atEnd && appends && row.includes(-1)
+  const turn = blocked ? [] : nextTurn(row, settled, wanted.length)
   return {
     // 每首都插在正在播放的歌后面时，倒着交出去才能保持原来的先后
-    tracks: appends ? turn : [...turn].reverse(),
+    tracks: (appends ? turn : [...turn].reverse()).map(index => wanted[index]),
     placement: appends ? 'end' : 'next',
-    placed: [...wanted.slice(0, settled), ...turn],
+    placed: wanted.slice(0, inPlace(rowAfter(row, settled, turn, appends))),
   }
 }
 

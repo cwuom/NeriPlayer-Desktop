@@ -291,11 +291,14 @@ export const usePlayerStore = defineStore('player', () => {
     if (currentTrack.value !== selected) showUnplayedSelection()
   }
 
+  /** 清空队列后还在播放的那首也算有歌在放 */
+  const nothingToPlay = () => !currentTrack.value && queue.value.length === 0
+
   async function addTracksToQueueNextLocal(tracks: TrackInfo[]) {
     if (blockedByListenTogether('local')) return null
     const songs = songsForRoom(tracks)
     const refused = tracks.length - songs.length
-    if (!currentTrack.value && queue.value.length === 0 && songs.length > 0) {
+    if (nothingToPlay() && songs.length > 0) {
       return playAllLocal(songs) ? { added: songs.length, refused } : null
     }
     for (const track of songs) releaseHeartbeatOwnership(track, { playNext: true })
@@ -1332,18 +1335,19 @@ export const usePlayerStore = defineStore('player', () => {
     }))
   }
 
-  /**
-   * 播放结束自动触发（对齐 Android handleTrackEnded）
-   * - repeat_one: 重新播放当前
-   * - repeat_all: next(force=true) 强制推进
-   * - off: 还有下一首则推进，否则停止播放但保留队列
-   */
+  /** 局域网房间里一首歌播完：睡眠定时等的就是它时，本机停下 */
   async function stopLanAtTrackEnd(lastInPlaylist: boolean) {
     if (sleepTimerMode.value !== 'end_of_track' && !(sleepTimerMode.value === 'end_of_queue' && lastInPlaylist)) return
     await pause('local_safety')
     cancelSleepTimer()
   }
 
+  /**
+   * 播放结束自动触发（对齐 Android handleTrackEnded）
+   * - repeat_one: 重新播放当前
+   * - repeat_all: next(force=true) 强制推进
+   * - off: 还有下一首则推进，否则停止播放但保留队列
+   */
   async function handleTrackEnded() {
     // 局域网房间由主控上报播完并决定下一首，本机不推进；是不是整个队列的末尾也以主控的通知为准
     if (lanTakeover()) return stopLanAtTrackEnd(false)

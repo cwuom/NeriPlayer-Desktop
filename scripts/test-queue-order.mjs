@@ -10,10 +10,10 @@ const playerFiles = [new URL('../src/stores/player.ts', import.meta.url), new UR
 const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')))).join('\n')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
 const names = [
-  'next', 'previous', 'resume', 'reloadCurrentTrack', 'nextPrefetchTracks', 'upcomingIndices', 'rebuildShuffleBag',
+  'next', 'previous', 'resume', 'reloadCurrentTrack', 'nextPrefetchTracks', 'upcomingIndices', 'indicesInOrder', 'rebuildShuffleBag',
   'upcomingShuffled', 'takeShuffled', 'nextShuffled', 'nextInOrder', 'openingIndex', 'pendingReplayIndex',
-  'addToQueueNext', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
-  'removeFromQueue', 'moveQueueItem', 'clearQueue', 'playQueueItem', 'rejectsQueueStart', 'playAll', 'shufflePlay', 'applyListenTogetherPlaybackMode',
+  'addToQueueNext', 'selectionIsWaiting', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
+  'removeFromQueue', 'selectAfterRemoval', 'moveQueueItem', 'clearQueue', 'playQueueItem', 'rejectsQueueStart', 'playAll', 'shufflePlay', 'replaceQueue', 'applyListenTogetherPlaybackMode',
 ]
 const functions = new Map(), declarations = new Map()
 function visit(node) {
