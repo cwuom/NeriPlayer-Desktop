@@ -81,20 +81,37 @@ function nextTurn(row: number[], settled: number, count: number): number[] {
   return rest.filter(index => strays.has(index) || added.has(index))
 }
 
-/** 交完以后，从第一首该在的位置起依次是第几首 */
-function rowAfter(row: number[], settled: number, turn: number[], appends: boolean): number[] {
-  const others = row.filter(index => !turn.includes(index))
+/** 交完以后，从第一首该在的位置起依次是第几首。`moves` 是各个位置上的是不是会被挪走的那一份 */
+function rowAfter(row: number[], moves: boolean[], settled: number, turn: number[], appends: boolean): number[] {
+  const others = row.filter((index, place) => !moves[place] || !turn.includes(index))
   if (!appends) return [...turn, ...others]
   return settled ? [...others, ...turn] : turn
 }
 
-/** 正在播放的歌后面依次是 `wanted` 里的第几首，不在里面的是 -1 */
-function waitingPlaces(queue: LanQueueState, wanted: ListenTogetherTrack[]): number[] {
-  const entries = queue.entries ?? []
+interface Waiting {
+  /** `wanted` 里的第几首，不在里面的是 -1 */
+  index: number
+  /** 是不是队列里的第一份。旧版主控只挪第一份，重复的留在原处 */
+  moves: boolean
+}
+
+/** 正在播放的歌后面依次是什么 */
+function waitingPlaces(queue: LanQueueState, wanted: ListenTogetherTrack[]): Waiting[] {
   const order = new Map(wanted.map((track, index) => [track.stableKey, index]))
-  return entries
-    .slice(entries.findIndex(entry => entry.id === queue.currentId) + 1)
-    .map(entry => order.get(entry.track.stableKey) ?? -1)
+  const seen = new Set<string>()
+  const entries = (queue.entries ?? []).map(({ id, track: { stableKey } }) => {
+    const moves = !seen.has(stableKey)
+    seen.add(stableKey)
+    return { id, index: order.get(stableKey) ?? -1, moves }
+  })
+  return entries.slice(entries.findIndex(entry => entry.id === queue.currentId) + 1)
+}
+
+/** 不会被挪走、又没排在该在的位置上的那一份，和不相干的歌一样夹在中间：挪不动的，或者排好的歌多出来的 */
+function strayCopies(places: Waiting[]): number[] {
+  let ordered = 0
+  const settled = places.map(({ index }) => index === ordered && ordered++ >= 0)
+  return places.map(({ index, moves }, place) => settled[place] || (moves && index >= ordered) ? index : -1)
 }
 
 /**
@@ -104,7 +121,8 @@ function waitingPlaces(queue: LanQueueState, wanted: ListenTogetherTrack[]): num
 function oneByOne(queue: LanQueueState, wanted: ListenTogetherTrack[], atEnd: boolean): Delivery {
   const waiting = waitingPlaces(queue, wanted)
   // 加在最后时只看最后那一段，更前面的歌不影响
-  const row = atEnd ? waiting.slice(Math.max(0, waiting.lastIndexOf(0))) : waiting
+  const places = atEnd ? waiting.slice(Math.max(0, waiting.map(({ index }) => index).lastIndexOf(0))) : waiting
+  const row = strayCopies(places)
   const settled = settledSongs(row, atEnd)
   const appends = atEnd || settled > 0
   // 旧版主控插不到队列中间，排好的歌后面还有别的歌时只能停在这里，硬插会打乱先后
@@ -114,7 +132,7 @@ function oneByOne(queue: LanQueueState, wanted: ListenTogetherTrack[], atEnd: bo
     // 每首都插在正在播放的歌后面时，倒着交出去才能保持原来的先后
     tracks: (appends ? turn : [...turn].reverse()).map(index => wanted[index]),
     placement: appends ? 'end' : 'next',
-    placed: wanted.slice(0, inPlace(rowAfter(row, settled, turn, appends))),
+    placed: wanted.slice(0, inPlace(rowAfter(row, places.map(place => place.moves), settled, turn, appends))),
   }
 }
 
