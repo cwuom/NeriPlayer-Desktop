@@ -639,6 +639,33 @@ fn renaming_back_reaches_both_targets_after_a_later_drag() {
     assert_eq!([first.name(), second.name()], ["old", "old"]);
 }
 
+/// 两个名字都用过一轮之后再改回其中一个，不能把很早以前的交替当成两个目标在互相覆盖
+#[test]
+fn a_name_used_twice_before_reaches_both_targets_after_a_later_drag() {
+    for renamed_uploaded_first in [true, false] {
+        let (mut first, mut second, mut clouds) = synced_pair_with_two_targets();
+        let mut now = 1_000;
+        for name in ["another", "old"] {
+            first.rename(name, now);
+            for _ in 0..2 {
+                first.sync_all(&mut clouds, &mut now);
+                second.sync_all(&mut clouds, &mut now);
+            }
+        }
+        first.rename("another", 2_000);
+        second.drag_playlists(3_000);
+        now = 4_000;
+        if renamed_uploaded_first {
+            first.sync_all(&mut clouds, &mut now);
+        }
+        for _ in 0..2 {
+            second.sync_all(&mut clouds, &mut now);
+            first.sync_all(&mut clouds, &mut now);
+        }
+        assert_eq!([first.name(), second.name()], ["another", "another"]);
+    }
+}
+
 /// 三个版本，而且两台设备的同步交错在一起
 #[test]
 fn three_versions_do_not_chase_each_other_through_two_targets() {

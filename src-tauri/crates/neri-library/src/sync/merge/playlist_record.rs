@@ -16,7 +16,7 @@ pub struct PlaylistRecord {
     /// 正要上传的名字，还不知道远端有没有收到
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publishing: Option<String>,
-    /// 换成现在这样之前的几个名字和歌曲指纹，最近的在最后
+    /// 换成现在这样之前的几个名字和歌曲指纹，最近的在最后，写成“换掉时歌单的修改时间:内容”
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -50,28 +50,33 @@ impl PlaylistRecord {
         received.unwrap_or(&self.name)
     }
 
-    fn rename(&mut self, name: &str) {
+    fn rename(&mut self, name: &str, modified_at: i64) {
         self.publishing = None;
         if self.name != name {
             let earlier = std::mem::replace(&mut self.name, name.into());
-            remember(&mut self.earlier_names, earlier);
+            remember(&mut self.earlier_names, &earlier, modified_at);
         }
     }
 
-    fn replace_members(&mut self, members: String) {
+    fn replace_members(&mut self, members: String, modified_at: i64) {
         if self.members.as_ref() != Some(&members) {
             if let Some(earlier) = self.members.replace(members) {
-                remember(&mut self.earlier_members, earlier);
+                remember(&mut self.earlier_members, &earlier, modified_at);
             }
         }
     }
 }
 
-fn remember(earlier: &mut Vec<String>, value: String) {
+fn remember(earlier: &mut Vec<String>, value: &str, modified_at: i64) {
     if earlier.len() == EARLIER_LIMIT {
         earlier.remove(0);
     }
-    earlier.push(value);
+    earlier.push(replaced_at(value, modified_at));
+}
+
+/// 拖动歌单会抬高两端时间，不带上时间的话，很早以前的交替会否决用户这次改回旧名
+fn replaced_at(value: &str, modified_at: i64) -> String {
+    format!("{modified_at}:{value}")
 }
 
 /// 本机和远端各自有没有改过
@@ -126,26 +131,38 @@ impl SyncBase {
 
     /// 同时开着两个同步目标时，本机的改动可能只是刚从另一个目标收到的。几台设备带着不同的改动时，
     /// 会沿着两个目标互相覆盖，每轮都上传。这个目标现在的样子和本机的样子都已经轮到过一次，
-    /// 两边时间又相同，说明没有新的改动，这时不能再听本机的，要按固定的规则选
+    /// 并且两次替换都发生在当前这个修改时间下，说明没有新的改动，这时不能再听本机的，要按固定的规则选
     pub(super) fn names_alternate(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> bool {
         self.records.get(&local.id).is_some_and(|record| {
-            local.modified_at == remote.modified_at
-                && record.earlier_names.contains(&record.name)
-                && record.earlier_names.contains(&local.name)
+            alternate(
+                &record.earlier_names,
+                [&record.name, &local.name],
+                local,
+                remote,
+            )
         })
     }
 
     pub(super) fn members_alternate(&self, local: &SyncPlaylist, remote: &SyncPlaylist) -> bool {
         self.records.get(&local.id).is_some_and(|record| {
-            let earlier = &record.earlier_members;
-            local.modified_at == remote.modified_at
-                && record
-                    .members
-                    .as_ref()
-                    .is_some_and(|current| earlier.contains(current))
-                && earlier.contains(&member_fingerprint(&local.songs))
+            record.members.as_ref().is_some_and(|current| {
+                let here = member_fingerprint(&local.songs);
+                alternate(&record.earlier_members, [current, &here], local, remote)
+            })
         })
     }
+}
+
+fn alternate(
+    earlier: &[String],
+    versions: [&str; 2],
+    local: &SyncPlaylist,
+    remote: &SyncPlaylist,
+) -> bool {
+    local.modified_at == remote.modified_at
+        && versions
+            .iter()
+            .all(|version| earlier.contains(&replaced_at(version, local.modified_at)))
 }
 
 pub(in crate::sync) fn record_playlists(
@@ -159,8 +176,8 @@ pub(in crate::sync) fn record_playlists(
             let mut record = previous
                 .remove(&playlist.id)
                 .unwrap_or_else(|| PlaylistRecord::named(&playlist.name));
-            record.rename(&playlist.name);
-            record.replace_members(member_fingerprint(&playlist.songs));
+            record.rename(&playlist.name, playlist.modified_at);
+            record.replace_members(member_fingerprint(&playlist.songs), playlist.modified_at);
             record.details = Some(record_details(&playlist.songs, record.details.as_ref()));
             record.publishing_details.clear();
             (playlist.id.clone(), record)
@@ -207,7 +224,7 @@ pub(in crate::sync) fn confirm_published(
             .entry(local.id.clone())
             .or_insert_with(|| PlaylistRecord::named(&local.name));
         if local.name == published.name {
-            record.rename(&published.name);
+            record.rename(&published.name, published.modified_at);
         }
         let details = confirm_details(record.details.as_ref(), &local.songs, &published.songs);
         record.details = Some(details);
