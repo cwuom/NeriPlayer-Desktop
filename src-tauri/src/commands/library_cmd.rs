@@ -7,6 +7,7 @@ use neri_library::library::{
 };
 use neri_library::sync::{edited_info, manager};
 use neri_model::mod_song::ModSongRef;
+use neri_model::sync::local_files::is_local_media_uri;
 use neri_model::sync::models::SyncCausalToken;
 use neri_model::sync::models::SyncFavoritePlaylist;
 use serde::{Deserialize, Serialize};
@@ -549,7 +550,8 @@ pub async fn record_playlist_open(
 #[tauri::command]
 pub async fn record_lyric_override(track: TrackInfo) -> AppResult<()> {
     let song = manager::track_to_sync_song(&track);
-    if song.lyric_sync_revision <= 0 {
+    // 覆盖记录只用来同步，本地文件不参与
+    if song.lyric_sync_revision <= 0 || is_local_media_uri(&song.media_uri) {
         return Ok(());
     }
     tokio::task::spawn_blocking(move || {

@@ -7,7 +7,7 @@ use neri_common::error::AppResult;
 use neri_library::library::lyric_offsets;
 use neri_library::library::playlist::PlaylistStore;
 use neri_library::sync::manager;
-use neri_model::sync::models::SyncCausalToken;
+use neri_model::sync::models::{SyncCausalToken, UNDONE_ADDITION_AT};
 use tauri::{AppHandle, Emitter};
 
 use super::library_cmd::{insert_tracks, sync_tokens};
@@ -85,6 +85,7 @@ fn take_back(
             manager::track_to_playlist_song_deletion_pub(playlist_id, track, device_id.to_owned());
         // 只删这一次加的，同步时别的设备加的不会被一起删掉
         deletion.removed_membership_tokens = mine;
+        deletion.deleted_at = UNDONE_ADDITION_AT;
         taken.push(deletion);
         added_elsewhere
     });
@@ -185,5 +186,56 @@ mod tests {
         assert_eq!(deleted, [token("desktop", 10), token("desktop", 11)]);
 
         assert_eq!(take_back(&mut store, 1, &marks, "desktop"), (0, false));
+    }
+
+    /// 回归：撤销的记录带着删除时间，第一次同步时把云端早就收藏的同一首歌（旧版写的，没有令牌）一起删了
+    #[test]
+    fn an_undo_leaves_an_older_copy_in_the_cloud_alone() {
+        use neri_library::sync::merge::{three_way_merge, SyncBase};
+        use neri_model::sync::models::{SyncData, SyncPlaylist};
+
+        let playlist_id = -1001;
+        for added_at in [5, 0] {
+            let playlist = |tracks| Playlist {
+                id: playlist_id,
+                name: "Mix".into(),
+                tracks,
+                modified_at: 1,
+            };
+            let mut store = PlaylistStore::default();
+            store.playlists = vec![playlist(Vec::new())];
+            let marks = vec![token("desktop", 1)];
+            insert_tracks(&mut store, playlist_id, vec![song("netease:1")], |_| {
+                Ok(marks.clone())
+            })
+            .unwrap();
+            let added = store.playlists[0].tracks[0].sync_payload.clone().unwrap();
+            let marks = marks.into_iter().collect();
+            assert_eq!(take_back(&mut store, playlist_id, &marks, "desktop").0, 1);
+
+            let data = |songs, modified_at| SyncData {
+                playlists: vec![SyncPlaylist {
+                    id: playlist_id.to_string(),
+                    name: "Mix".into(),
+                    songs,
+                    created_at: 1,
+                    modified_at,
+                    is_deleted: false,
+                    song_order_version: 1,
+                }],
+                ..Default::default()
+            };
+            let mut local = data(Vec::new(), store.playlists[0].modified_at as i64);
+            local.playlist_song_deletions = store.playlist_song_deletions.clone();
+            let mut old = added.clone();
+            old.sync_membership_tokens.clear();
+            old.added_at = added_at;
+            let merged = three_way_merge(&local, &data(vec![old], 5), 0, &SyncBase::default());
+            assert_eq!(merged.playlists[0].songs.len(), 1, "added at {added_at}");
+
+            // 撤销之前已经传上去的那一次加入照样收回
+            let merged = three_way_merge(&local, &data(vec![added], 5), 0, &SyncBase::default());
+            assert!(merged.playlists[0].songs.is_empty());
+        }
     }
 }

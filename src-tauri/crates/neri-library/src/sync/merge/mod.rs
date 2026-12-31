@@ -38,8 +38,8 @@ pub(super) use playlist_record::{
     confirm_published, note_publishing, record_playlists, PendingRenames,
 };
 use playlist_record::{shared_playlists, Changed};
-pub(super) use playlists::pending_renames;
 use playlists::*;
+pub(super) use playlists::{pending_renames, system_names};
 use recent::*;
 use song_details::*;
 use songs::*;

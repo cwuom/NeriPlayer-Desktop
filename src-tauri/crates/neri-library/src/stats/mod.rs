@@ -14,7 +14,8 @@ use chrono::{Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::sync::models::{
-    SyncData, SyncPlaybackCounterShard, SyncPlaybackStatBucket, SyncTrackStat,
+    is_shareable_cover_url, SyncData, SyncPlaybackCounterShard, SyncPlaybackStatBucket,
+    SyncTrackStat,
 };
 
 mod history;
@@ -415,6 +416,7 @@ impl StatsStore {
     ) {
         // 回写时重新合并当前分片和清除时间，保留同步期间产生的本机变更
         let (current_stats, current_buckets, current_cleared_at) = self.sync_snapshot();
+        let covers = LocalCovers::of(&current_stats, &current_buckets);
         let current = SyncData {
             device_id: device_id.to_string(),
             playback_stats: current_stats,
@@ -437,6 +439,7 @@ impl StatsStore {
             stat.moods = Vec::new();
         }
         self.buckets = merged.playback_stat_buckets;
+        covers.restore(&mut self.stats, &mut self.buckets);
         self.track_shards = self
             .stats
             .iter()
@@ -849,6 +852,45 @@ pub fn save_checked(store: &StatsStore) -> neri_common::error::AppResult<()> {
     crate::db::user_db()?.write(|transaction| storage::save_into(transaction, store))
 }
 
+/// 只在本机能打开的封面不进同步数据，写回时留着本机原来的
+struct LocalCovers {
+    stats: HashMap<String, String>,
+    buckets: HashMap<String, String>,
+}
+
+impl LocalCovers {
+    fn of(stats: &[SyncTrackStat], buckets: &[SyncPlaybackStatBucket]) -> Self {
+        let local =
+            |cover: &Option<String>| cover.clone().filter(|url| !is_shareable_cover_url(url));
+        Self {
+            stats: stats
+                .iter()
+                .filter_map(|stat| Some((stat.identity_key.clone(), local(&stat.cover_url)?)))
+                .collect(),
+            buckets: buckets
+                .iter()
+                .filter_map(|bucket| {
+                    let key = daily_shard_key(bucket.day_start_at, &bucket.identity_key);
+                    Some((key, local(&bucket.cover_url)?))
+                })
+                .collect(),
+        }
+    }
+
+    fn restore(&self, stats: &mut [SyncTrackStat], buckets: &mut [SyncPlaybackStatBucket]) {
+        for stat in stats.iter_mut().filter(|stat| stat.cover_url.is_none()) {
+            stat.cover_url = self.stats.get(&stat.identity_key).cloned();
+        }
+        for bucket in buckets
+            .iter_mut()
+            .filter(|bucket| bucket.cover_url.is_none())
+        {
+            let key = daily_shard_key(bucket.day_start_at, &bucket.identity_key);
+            bucket.cover_url = self.buckets.get(&key).cloned();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1133,6 +1175,50 @@ mod tests {
         let shards = &store.track_shards["k"];
         assert_eq!(shards.len(), 1);
         assert_eq!(shards[0].device_id, "desktop");
+    }
+
+    /// 本地歌曲不上传、在线歌曲的本机封面也不上传，但统计页里的不能因此消失
+    #[test]
+    fn what_stays_out_of_the_cloud_is_still_there_after_a_sync() {
+        let mut store = StatsStore::default();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut online = session("1|Album|", 60_000, 1);
+        online.cover_url = Some("/Users/me/cover.jpg".into());
+        let mut file = session("0|Album|local:/Users/me/a.flac", 60_000, 1);
+        file.media_uri = Some("/Users/me/a.flac".into());
+        file.cover_url = None;
+        store.record(&online, "desktop", now);
+        store.record(&file, "desktop", now);
+
+        let (playback_stats, playback_stat_buckets, cleared_at) = store.sync_snapshot();
+        let shared = SyncData {
+            playback_stats,
+            playback_stat_buckets,
+            ..Default::default()
+        }
+        .without_local_files();
+        assert_eq!(
+            (
+                shared.playback_stats.len(),
+                shared.playback_stat_buckets.len()
+            ),
+            (1, 1)
+        );
+        store.apply_merged(
+            &shared.playback_stats,
+            &shared.playback_stat_buckets,
+            cleared_at,
+            "desktop",
+        );
+        assert_eq!((store.stats.len(), store.buckets.len()), (2, 2));
+        let covers: Vec<_> = store
+            .stats
+            .iter()
+            .map(|stat| &stat.cover_url)
+            .chain(store.buckets.iter().map(|bucket| &bucket.cover_url))
+            .flatten()
+            .collect();
+        assert_eq!(covers, ["/Users/me/cover.jpg", "/Users/me/cover.jpg"]);
     }
 
     #[test]

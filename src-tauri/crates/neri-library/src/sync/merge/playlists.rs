@@ -122,7 +122,7 @@ fn clear_recorded(
     playlist.songs.is_empty()
         && deletions.iter().any(|deletion| {
             deletion.playlist_id == playlist.id
-                && deletion.deleted_at > last_sync_time
+                && deletion.deleted_at > last_sync_time.max(UNDONE_ADDITION_AT)
                 && deletion.deleted_at <= playlist.modified_at
         })
 }
@@ -227,6 +227,15 @@ pub(in crate::sync) fn pending_renames(
                 NameSource::Pending
             )
         })
+        .map(|(local, remote)| (local.id.clone(), remote.name.clone()))
+        .collect()
+}
+
+/// 系统歌单在云端的名字。各端按自己的语言或旧数据起名，上传时沿用云端的，
+/// 否则两台设备会轮流把它改成自己的
+pub(in crate::sync) fn system_names(local: &SyncData, remote: &SyncData) -> PendingRenames {
+    shared_playlists(&local.playlists, &remote.playlists)
+        .filter(|(local, remote)| is_system(local) && !remote.name.trim().is_empty())
         .map(|(local, remote)| (local.id.clone(), remote.name.clone()))
         .collect()
 }
@@ -337,10 +346,9 @@ fn latest_song_deletions<'a>(
     deletions: impl IntoIterator<Item = &'a SyncPlaylistSongDeletion>,
 ) -> HashMap<String, i64> {
     let mut latest = HashMap::new();
-    for deletion in deletions
-        .into_iter()
-        .filter(|deletion| deletion.playlist_id == playlist_id)
-    {
+    for deletion in deletions.into_iter().filter(|deletion| {
+        deletion.playlist_id == playlist_id && deletion.deleted_at != UNDONE_ADDITION_AT
+    }) {
         let time = latest
             .entry(deletion.song_identity_key())
             .or_insert(deletion.deleted_at);
