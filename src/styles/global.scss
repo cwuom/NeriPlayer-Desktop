@@ -333,6 +333,9 @@ a { color: inherit; text-decoration: none; }
   outline-offset: 2px;
 }
 
+/* 弹窗打开时焦点先落在窗口自己身上，不画环 */
+:where([role='dialog']):focus-visible { outline: none; }
+
 /* 键盘可点的行、卡片（integrations/rowKeys.ts）：环画在里面，列表的滚动容器裁不掉 */
 [data-press]:focus-visible { outline-offset: -2px; }
 

@@ -41,6 +41,7 @@ import { useSheetResize } from './sheet/useSheetResize'
 import { useTrackInfoEditing } from './useTrackInfoEditing'
 import { useTrackNavigation } from './useTrackNavigation'
 import { useArtistDislike } from './sheet/useArtistDislike'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 import { useNeteasePlaylistCollection } from '@/composables/useNeteaseSyncPlaylists'
 
@@ -68,6 +69,7 @@ const PERSISTENT_SHEET_VIEWS = new Set(['lyrics-fill', 'search', 'editinfo', 'ly
 const sheetPersistent = computed(() => PERSISTENT_SHEET_VIEWS.has(moreSheetView.value))
 const sheetNudge = ref(false)
 const sheetRef = ref<HTMLElement | null>(null)
+const { keepTabInside } = useDialogFocus(() => player.hasPlaybackSession && showMoreSheet.value, sheetRef)
 
 // 整个面板是同一个滚动容器：从主菜单底部点进较长的子视图时，不能停在主菜单的滚动位置
 function scrollSheetToTop() {
@@ -225,11 +227,14 @@ async function switchQuality(key: string) {
         ref="sheetRef"
         class="np-more-sheet"
         role="dialog"
+        aria-modal="true"
         :aria-label="t('player.more_options')"
+        tabindex="-1"
         :class="{ 'np-more-sheet--nudge': sheetNudge, 'np-more-sheet--menu': settledView === 'main', 'np-more-sheet--wide': PERSISTENT_SHEET_VIEWS.has(settledView) }"
         @click.stop
         @pointerdown.capture="onSheetTouched"
         @keydown.capture="onSheetTouched"
+        @keydown.tab="keepTabInside"
         @animationend.self="sheetNudge = false"
       >
         <button

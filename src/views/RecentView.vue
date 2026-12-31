@@ -16,6 +16,7 @@ import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import {
   createContextMenuItem,
@@ -33,6 +34,8 @@ const { t, locale } = useI18n()
 const searchQuery = ref('')
 const showClearConfirm = ref(false)
 useEscapeClose(() => showClearConfirm.value, () => { showClearConfirm.value = false })
+const clearDialogRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => showClearConfirm.value, clearDialogRef)
 const trackMenu = ref<{ show: boolean; x: number; y: number; track: TrackInfo | null }>({
   show: false, x: 0, y: 0, track: null,
 })
@@ -349,7 +352,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
     <!-- 清空确认对话框 -->
     <Teleport to="body">
       <div v-if="showClearConfirm" class="dialog-overlay" @click="showClearConfirm = false">
-        <div class="dialog-card" @click.stop>
+        <div ref="clearDialogRef" class="dialog-card" role="dialog" aria-modal="true" :aria-label="t('recent.clear_history')" tabindex="-1" @click.stop @keydown.tab="keepTabInside">
           <h3>{{ t('recent.clear_history') }}</h3>
           <p>{{ t('recent.clear_confirm_msg') }}</p>
           <div class="dialog-actions">

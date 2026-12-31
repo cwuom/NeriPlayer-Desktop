@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useI18n } from 'vue-i18n'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useIncrementalList } from '@/composables/useIncrementalList'
 import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
@@ -30,6 +31,8 @@ function handleEscKeydown(event: KeyboardEvent) {
   event.preventDefault()
   emit('close')
 }
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => true, panelRef)
 onMounted(() => document.addEventListener('keydown', handleEscKeydown))
 onUnmounted(() => {
   document.removeEventListener('keydown', handleEscKeydown)
@@ -322,7 +325,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
 
 <template>
   <div class="queue-overlay" @click.self="emit('close')">
-    <div class="queue-panel">
+    <div ref="panelRef" class="queue-panel" role="dialog" aria-modal="true" :aria-label="t('player.queue')" tabindex="-1" @keydown.tab="keepTabInside">
       <header class="queue-header">
         <h3>{{ t('player.queue') }}</h3>
         <span class="queue-count">{{ player.queue.length }}</span>

@@ -1,5 +1,7 @@
 import { nextTick, onBeforeUnmount, watch, type Ref } from 'vue'
 
+type Panel = Readonly<Ref<HTMLElement | null | undefined>>
+
 const FOCUSABLE = 'a[href], button, input, select, textarea, [contenteditable="true"], [tabindex]'
 
 function focusableItems(panel: HTMLElement): HTMLElement[] {
@@ -7,22 +9,49 @@ function focusableItems(panel: HTMLElement): HTMLElement[] {
     element.tabIndex >= 0 && !element.matches(':disabled') && element.getClientRects().length > 0)
 }
 
+/** 每一步都自己移：macOS 的 WebView 默认跳过按钮，只拦首尾两个控件会从中间漏出窗口 */
+function moveTab(element: HTMLElement, event: KeyboardEvent) {
+  event.preventDefault()
+  const items = focusableItems(element)
+  const index = items.findIndex(item => item === document.activeElement)
+  const next = event.shiftKey ? (index > 0 ? index : items.length) - 1 : (index + 1) % items.length
+  ;(items[next] ?? element).focus()
+}
+
+// 按打开的先后排，最后打开的在最上面
+const openPanels: Panel[] = []
+
+/** 焦点所在的控件被移除（切换子页面、从队列里删歌）后焦点掉回 body，窗口收不到这次 Tab，要在这里接住 */
+function catchLostTab(event: KeyboardEvent) {
+  if (event.key !== 'Tab' || event.defaultPrevented || document.activeElement !== document.body) return
+  const element = openPanels[openPanels.length - 1]?.value
+  if (element?.getClientRects().length) moveTab(element, event)
+}
+
 /**
  * 模态窗口的焦点：打开时移进窗口，Tab 只在窗口里循环，关闭后回到打开它的控件。
  * 内容自己把焦点放到输入框里的不抢；关闭时焦点已经去了别处也不拉回来
  */
-export function useDialogFocus(isOpen: () => boolean, panel: Ref<HTMLElement | undefined>) {
+export function useDialogFocus(isOpen: () => boolean, panel: Panel) {
   let opener: HTMLElement | null = null
 
   async function moveInside() {
+    if (!openPanels.length) document.addEventListener('keydown', catchLostTab)
+    openPanels.push(panel)
     const active = document.activeElement
     opener = active instanceof HTMLElement && active !== document.body ? active : null
+    // 这里可能比渲染先收到开关变化，第一次只等到渲染排进队列，第二次才等到它画完
+    await nextTick()
     await nextTick()
     const element = panel.value
     if (isOpen() && element && !element.contains(document.activeElement)) element.focus({ preventScroll: true })
   }
 
   function restore() {
+    const index = openPanels.indexOf(panel)
+    if (index < 0) return
+    openPanels.splice(index, 1)
+    if (!openPanels.length) document.removeEventListener('keydown', catchLostTab)
     const target = opener
     opener = null
     const active = document.activeElement
@@ -30,15 +59,8 @@ export function useDialogFocus(isOpen: () => boolean, panel: Ref<HTMLElement | u
     if (target?.isConnected && focusLeftBehind) target.focus({ preventScroll: true })
   }
 
-  /** 每一步都自己移：macOS 的 WebView 默认跳过按钮，只拦首尾两个控件会从中间漏出窗口 */
   function keepTabInside(event: KeyboardEvent) {
-    const element = panel.value
-    if (!element || event.defaultPrevented) return
-    event.preventDefault()
-    const items = focusableItems(element)
-    const index = items.findIndex(item => item === document.activeElement)
-    const next = event.shiftKey ? (index > 0 ? index : items.length) - 1 : (index + 1) % items.length
-    ;(items[next] ?? element).focus()
+    if (panel.value && !event.defaultPrevented) moveTab(panel.value, event)
   }
 
   // sync：打开它的那一刻焦点还在触发控件上，等渲染完再记就可能已经丢了

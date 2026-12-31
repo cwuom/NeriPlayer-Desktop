@@ -7,6 +7,7 @@ import type { TrackInfo } from '@/stores/player'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 import { resolveCommentTarget, type CommentTarget } from '@/modules/playback/commentTarget'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import type { ContextMenuActionItem } from '@/utils/contextMenu'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
@@ -129,6 +130,8 @@ const likeEnabled = computed(() => !busy.value && !sending.value)
 
 const isOpen = () => props.open
 useEscapeClose(isOpen, () => emit('update:open', false))
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(isOpen, panelRef)
 
 // ---------- 加载 ----------
 
@@ -593,7 +596,7 @@ function enterDelay(index: number): string {
   <Teleport to="body">
     <Transition name="comments-sheet">
       <div v-if="open" class="comments-overlay" @click.self="emit('update:open', false)">
-        <aside class="comments-panel" role="dialog" :aria-label="t('player.comments')">
+        <aside ref="panelRef" class="comments-panel" role="dialog" aria-modal="true" :aria-label="t('player.comments')" tabindex="-1" @keydown.tab="keepTabInside">
           <header class="comments-header">
             <div class="comments-heading">
               <h3>{{ t('player.comments') }}</h3>

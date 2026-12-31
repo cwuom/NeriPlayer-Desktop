@@ -8,6 +8,7 @@ import {
   type ContextMenuItem,
   type ContextMenuPosition,
 } from '@/utils/contextMenu'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 
 const props = defineProps<{
@@ -157,6 +158,8 @@ function close() {
 }
 
 useEscapeClose(() => props.open, close)
+// 菜单收起后焦点回到打开它的按钮或行：从菜单打开的弹窗才知道关掉以后该还给谁
+useDialogFocus(() => props.open, menuRef)
 
 function handleOverlayClick(event: MouseEvent) {
   if (event.target === event.currentTarget) close()
@@ -204,7 +207,9 @@ watch(
     await nextTick()
     updatePosition()
     observeMenuSize()
-    focusFirstItem()
+    // 定位前菜单是 visibility: hidden，浏览器不让聚焦；等它显示出来
+    await nextTick()
+    if (props.open) focusFirstItem()
   },
   { immediate: true },
 )

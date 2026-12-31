@@ -63,6 +63,8 @@ function mount({ open = true, savedNickname = '' } = {}) {
     '@/stores/listenTogether/protocol': protocol,
     // 局域网页签由各自测试覆盖，这里只要求它不打扰云端页签
     '@/stores/lan': { useLanStore: () => vue.reactive({ active: false, phase: 'IDLE', hosting: false, init: async () => {} }) },
+    // 焦点由 overlayFocus.test.ts 覆盖
+    '@/composables/useDialogFocus': { useDialogFocus: () => ({ keepTabInside() {} }) },
     './listen-together/LanLobby.vue': { default: { render: () => null } },
     './listen-together/LanRoomView.vue': { default: { render: () => null } },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },

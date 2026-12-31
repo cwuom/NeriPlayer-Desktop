@@ -9,6 +9,7 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModAddTargets from '@/components/mods/source/ModAddTargets.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { isBackendCover } from '@/utils/cover/serverCover'
 import { createLogger } from '@/utils/logger'
@@ -153,6 +154,8 @@ function close() {
 
 // 消费掉 ESC, 阻止全局快捷键继续关闭下层 (对齐 Android 返回语义)
 useEscapeClose(() => props.open, close)
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => props.open, panelRef)
 
 onMounted(() => {
   void loadPlaylists()
@@ -165,11 +168,14 @@ onMounted(() => {
     <Transition name="dialog">
       <div v-if="open" class="atp-overlay" @click="close">
         <div
+          ref="panelRef"
           class="atp-dialog"
           role="dialog"
           aria-modal="true"
           :aria-label="t('player.add_to_local_playlist')"
+          tabindex="-1"
           @click.stop
+          @keydown.tab="keepTabInside"
         >
           <div class="atp-header">
             <span class="material-symbols-rounded" style="font-size: 24px; color: var(--md-primary)">playlist_add</span>
