@@ -69,7 +69,7 @@ tar xzf NeriPlayer_*.AppImage.tar.gz && chmod +x NeriPlayer_*.AppImage
 
 ### 更新
 
-在「设置 → 关于」里检查更新，优先下载增量包，安装前会校验文件；「自动检查更新」默认关闭。
+在「设置 → 关于」里检查更新，优先下载增量包，取不到时改下完整文件，安装前会校验文件；「自动检查更新」默认关闭。
 Windows 安装版、macOS 和 AppImage 可以直接在应用内装好；deb、rpm 请下载新的安装包，Flatpak 用 `flatpak update`。
 更新中途断电或被杀掉，下次启动会先恢复到能用的版本。更新前请保留重要歌单和配置的备份。
 

@@ -71,7 +71,7 @@ Release workflow artifact and is still experimental. If the interface does not o
 
 ### Updates
 
-Check for updates in Settings → About. The app prefers small incremental packages and verifies files before installing them;
+Check for updates in Settings → About. The app prefers small incremental packages, falls back to the full files when it cannot get those, and verifies files before installing them;
 Automatic update checks are off by default. The Windows installer version, macOS, and the AppImage update inside the app.
 For deb and rpm, download the new package; for Flatpak, run `flatpak update`.
 If an update is cut short by a power loss or a killed process, the next start first restores a working version.
