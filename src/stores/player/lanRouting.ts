@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import type { RepeatMode, TrackInfo } from '@/types/track'
+import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
 import { isQueueReplacement } from '@/modules/playback/playbackQueue'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { lanTakeover, type LanTakeoverHandlers, type QueueBatchResult } from './lanTakeover'
@@ -78,7 +79,8 @@ export function createLanRouting(local: LocalQueueActions, modes: ModeState) {
     addToQueueNext: (track: TrackInfo) => route(lan => lan.addNext(track), () => local.addToQueueNext(track)),
     addTracksToQueueNext: (tracks: TrackInfo[]) => {
       const seen = new Set<string>()
-      const songs = tracks.filter(track => !seen.has(track.id) && !!seen.add(track.id))
+      const keyOf = (track: TrackInfo) => `${track.id}|${resolveBiliVideoSkipCid(track) ?? ''}`
+      const songs = tracks.filter(track => !seen.has(keyOf(track)) && !!seen.add(keyOf(track)))
       return route(lan => lan.addAllNext(songs), () => local.addTracksToQueueNext(songs))
     },
     addToQueueEnd: (...args: Parameters<LanTakeoverHandlers['addEnd']>) =>

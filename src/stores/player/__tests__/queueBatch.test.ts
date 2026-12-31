@@ -9,18 +9,18 @@ vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}
 
 const track = (id: string, title = id) => ({ id, title }) as TrackInfo
 
-function setup(ids: string, playing: number, { shuffle = false, removed = false } = {}) {
+function setup(ids: string, playing: number, { shuffle = false, removed = false, removedLast = false } = {}) {
   const tracks = [...ids].map(id => track(id))
   const context = {
     queue: ref(tracks), queueIndex: ref(playing), currentTrack: ref(tracks[playing] ?? null),
-    nextQueueOffset: ref(removed ? 0 : 1), shuffleEnabled: ref(shuffle),
+    nextQueueOffset: ref(removed ? 0 : 1), queueSelectionNeedsPlayback: ref(removed || removedLast), shuffleEnabled: ref(shuffle),
     shuffleBag: ref([0, 4]), shuffleHistory: ref([1]), shuffleFuture: ref([3]),
     savePlayerState: vi.fn(),
   }
   const { addTracksToQueueNext } = createQueueNavigation(context as unknown as QueueNavigationContext)
   const add = (chosen: string, limit?: number) => addTracksToQueueNext([...chosen].map(id => track(id)), limit)
   const order = () => context.queue.value.map(item => item.id).join('')
-  return { ...context, add, order }
+  return { ...context, add, addTracks: addTracksToQueueNext, order }
 }
 
 describe('playing a selection next', () => {
@@ -83,5 +83,42 @@ describe('playing a selection next', () => {
     expect(songsAt(player.shuffleFuture.value)).toBe('dyax')
     expect(songsAt(player.shuffleBag.value)).toBe('e')
     expect(songsAt(player.shuffleHistory.value)).toBe('b')
+  })
+
+  it('also moves the waiting song with shuffle on, it has not been played yet', () => {
+    const player = setup('abcde', 2, { shuffle: true, removed: true })
+    expect(player.add('cx')).toEqual({ added: 2, full: 0 })
+    expect(player.order()).toBe('abcxde')
+    expect(player.queue.value[player.queueIndex.value]).toBe(player.currentTrack.value)
+    expect(player.currentTrack.value?.id).toBe('c')
+    expect(player.shuffleFuture.value.map(place => player.queue.value[place].id).join('')).toBe('dxc')
+  })
+
+  it('starts with the chosen songs when the last song was removed and the one before it is chosen again', () => {
+    const player = setup('ab', 1, { removedLast: true })
+    expect(player.add('bx')).toEqual({ added: 2, full: 0 })
+    expect(player.order()).toBe('abx')
+    expect(player.queueIndex.value + player.nextQueueOffset.value).toBe(1)
+  })
+
+  describe('parts of one Bilibili video', () => {
+    const part = (cid?: number) => ({
+      ...track('bilibili:7', `part ${cid}`), source: 'bilibili', album: cid ? `Bilibili|${cid}|BV1` : 'Bilibili',
+    }) as TrackInfo
+    const titles = (player: ReturnType<typeof setup>) => player.queue.value.map(item => item.title)
+
+    it('are different songs', () => {
+      const player = setup('ab', 0)
+      player.queue.value = [part(1), track('a'), part(2)]
+      expect(player.addTracks([part(3), part(2)])).toEqual({ added: 2, full: 0 })
+      expect(titles(player)).toEqual(['part 1', 'part 3', 'part 2', 'a'])
+    })
+
+    it('stay the same song when one side does not say which part it is', () => {
+      const player = setup('ab', 0)
+      player.queue.value = [part(), track('a')]
+      expect(player.addTracks([part(1)])).toEqual({ added: 0, full: 0 })
+      expect(titles(player)).toEqual(['part undefined', 'a'])
+    })
   })
 })
