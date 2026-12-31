@@ -36,7 +36,8 @@ const songKey = (track: TrackInfo) => JSON.stringify([track.id, track.playlistKe
 function splitEdits(edits: InfoEdits) {
   const fields = Object.keys(edits) as (keyof CustomInfo)[]
   const values: CustomInfo = {}
-  for (const field of fields) values[field] = edits[field] ?? undefined
+  // 还原的不能带空值，补改动时会把歌名抹掉
+  for (const field of fields) if (edits[field] !== null) values[field] = edits[field]
   const restored = INFO_LABELS.filter(label => edits[label] === null)
   return { fields, values, restored }
 }

@@ -233,6 +233,16 @@ describe('song info editor', () => {
       expect(mocks.player.currentTrack!.title).toBe('own')
     })
 
+    it('keeps the title when a failed restore is saved again without playing the song anew', async () => {
+      const editor = await replayedAfter(async () => {})
+      vi.mocked(persistTrackSyncPayload).mockReset().mockResolvedValueOnce(null)
+      await editor.restoreInfo()
+      editor.openEditInfo()
+      await editor.saveEditInfo()
+      expect(sent()).toMatchObject({ title: 'own', syncPayload: { customName: null } })
+      expect(mocks.player.currentTrack!.title).toBe('own')
+    })
+
     it('prefers what is typed now', async () => {
       const editor = await replayedAfter((form) => { form.editTitle.value = 'newer'; return form.saveEditInfo() })
       editor.editTitle.value = 'mine'
