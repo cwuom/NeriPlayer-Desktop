@@ -149,8 +149,7 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
     const result = await this.open(next, run)
     if (run !== this.run) return
     this.starting = false
-    // 新场景没开起来时，旧场景的歌多半还在放，接着给它补歌，别让它放完就停
-    const current = result.kind === 'opened' ? next : previous && this.isStillPlaying(previous) ? previous : null
+    const current = result.kind === 'opened' ? next : this.stillPlayingOrNull(previous)
     this.playing = current
     // 换场景没换成又接回来时，断网的可以马上再试；被名单拦下的再取还是那些，不能再算一次跳过
     if (current && current.held.length === 0) current.refillBlockedAt = null
@@ -351,15 +350,20 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
     if (run !== this.run) return
     // 退出或换了账号时这批是上一个账号的推荐，交给 check 停下电台
     const accepted = this.port.accountKey(session.mode) !== session.account || this.appendRefill(session, added, queueKept)
-    if (!accepted) {
-      session.refillBlockedAt = currentId
-      session.held = added && queueKept ? added.held : []
-      session.blockedAtFailure = added ? null : blockedAtRequest
-      // 放完这首就没有了，说一声是名单拦的，不然看着像电台自己停了
-      if (session.held.length > 0 && this.port.remaining() === 0) this.callbacks.onFailure('all_disliked', undefined)
-    }
+    if (!accepted) this.pauseRefill(session, currentId, added, blockedAtRequest)
     this.refilling = false
     this.check()
+  }
+
+  /** 这首歌上先不再补，记下怎样才值得提前再试；`added` 为 null 是没有取成 */
+  private pauseRefill(
+    session: Session<Mode>, currentId: string, added: NewSongs | null, blockedAtRequest: ReadonlySet<string>,
+  ): void {
+    session.refillBlockedAt = currentId
+    session.held = added?.held ?? []
+    session.blockedAtFailure = added ? null : blockedAtRequest
+    // 放完这首就没有了，说一声是名单拦的，不然看着像电台自己停了
+    if (session.held.length > 0 && this.port.remaining() === 0) this.callbacks.onFailure('all_disliked', undefined)
   }
 
   /** 没取到歌，或者加歌没有立刻生效（局域网房间要等主控确认，也可能被拒绝）时返回 false，等下一首再补 */
@@ -406,26 +410,38 @@ export class RoamingStation<Mode extends StationMode = RoamingMode> {
       && this.port.accountKey(session.mode) === session.account
   }
 
+  /** 新场景没开起来时，旧场景的歌多半还在放，接着给它补歌，别让它放完就停 */
+  private stillPlayingOrNull(previous: Session<Mode> | null): Session<Mode> | null {
+    return previous && this.isStillPlaying(previous) ? previous : null
+  }
+
+  /** 一次取回来的歌里没放过的：要放的马上记作放过，名单拦下的另外放着，放出来以后还能再取到 */
+  private sortBatch(batch: readonly TrackInfo[], { songIds }: Session<Mode>, queued: ReadonlySet<string>): NewSongs {
+    const songs: TrackInfo[] = []
+    const held: TrackInfo[] = []
+    for (const song of batch) {
+      if (songIds.has(song.id)) continue
+      if (!queued.has(song.id) && this.port.dislikes.blocks(song)) {
+        held.push(song)
+        continue
+      }
+      songIds.add(song.id)
+      if (!queued.has(song.id)) songs.push(song)
+    }
+    return { songs, held }
+  }
+
   /** 取歌直到拿到没放过、也不在名单里的；试满几轮都没有就只带回被拦下的 */
   private async collectNewSongs(session: Session<Mode>, run: number, queued: ReadonlySet<string> = new Set()): Promise<NewSongs> {
     const held = new Map<string, TrackInfo>()
     let lastHeld: ReadonlySet<string> = new Set()
     for (let round = 0; round < ROAMING_MAX_FETCH_ROUNDS && run === this.run; round++) {
-      const songs: TrackInfo[] = []
-      const heldNow = new Set<string>()
-      for (const song of await this.callbacks.fetchBatch(session.mode)) {
-        if (session.songIds.has(song.id)) continue
-        if (!queued.has(song.id) && this.port.dislikes.blocks(song)) {
-          held.set(song.id, song)
-          heldNow.add(song.id)
-          continue
-        }
-        session.songIds.add(song.id)
-        if (!queued.has(song.id)) songs.push(song)
-      }
+      const batch = this.sortBatch(await this.callbacks.fetchBatch(session.mode), session, queued)
+      for (const song of batch.held) held.set(song.id, song)
+      const heldNow = new Set(batch.held.map(song => song.id))
       // 没放过的又和上一次一样，都被名单拦着：有的音源每次都给同一批，再取也没有别的
       const givesTheSame = heldNow.size > 0 && sameSet(heldNow, lastHeld)
-      if (songs.length > 0 || givesTheSame) return { songs, held: [...held.values()] }
+      if (batch.songs.length > 0 || givesTheSame) return { songs: batch.songs, held: [...held.values()] }
       lastHeld = heldNow
     }
     return { songs: [], held: [...held.values()] }
