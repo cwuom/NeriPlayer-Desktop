@@ -1,4 +1,5 @@
 mod external;
+mod inline_times;
 pub mod lrc_text;
 mod lrclib;
 pub mod manager;
