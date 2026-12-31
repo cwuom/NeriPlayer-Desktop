@@ -94,10 +94,38 @@ fn import_sync_playlists(
     app: &AppHandle,
     imported: Vec<neri_model::sync::models::SyncPlaylist>,
 ) -> AppResult<()> {
-    neri_library::sync::manager::update_synced_playlists(
-        &crate::sync_state::TauriSyncState(app),
-        |data| merge_imported_playlists(&mut data.playlists, imported),
-    )
+    let state = crate::sync_state::TauriSyncState(app);
+    neri_library::sync::manager::update_synced_playlists(&state, |data| {
+        let replaced = merge_imported_playlists(&mut data.playlists, imported);
+        renew_deleted_memberships(data, |count| {
+            neri_library::sync::manager::next_sync_causal_tokens_pub(&state, count)
+        })?;
+        Ok(replaced)
+    })
+}
+
+/// 备份里的歌后来删过：删除记录还在，照原来的标识写回，下次同步又会被它删掉。
+/// 用户要的是恢复，当成重新加了一次
+pub(super) fn renew_deleted_memberships(
+    data: &mut neri_model::sync::models::SyncData,
+    allocate: impl FnOnce(usize) -> AppResult<Vec<neri_model::sync::models::SyncCausalToken>>,
+) -> AppResult<()> {
+    let deletions = &data.playlist_song_deletions;
+    let mut deleted = Vec::new();
+    for (at, playlist) in data.playlists.iter().enumerate() {
+        if !playlist.is_deleted {
+            let songs = neri_library::sync::merge::deleted_members(
+                &playlist.id,
+                &playlist.songs,
+                deletions,
+            );
+            deleted.extend(songs.into_iter().map(|song| (at, song)));
+        }
+    }
+    for ((playlist, song), token) in deleted.iter().zip(allocate(deleted.len())?) {
+        data.playlists[*playlist].songs[*song].sync_membership_tokens = vec![token];
+    }
+    Ok(())
 }
 
 /// id 对得上的先归位，剩下的才按名字找还没被本次导入占用的歌单；

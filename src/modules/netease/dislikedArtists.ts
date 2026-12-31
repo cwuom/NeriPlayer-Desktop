@@ -93,7 +93,8 @@ export function dislikeArtistChoices(
   return [...choices.values()]
 }
 
-function countExhausted(entry: DislikeEntry): boolean {
+/** 屏蔽次数用完了 */
+export function countExhausted(entry: DislikeEntry): boolean {
   return entry.suppressCount !== null && entry.suppressUsed >= entry.suppressCount
 }
 

@@ -1154,11 +1154,11 @@ fn resolve_system_id(sp_id: &str, sp_name: &str) -> i64 {
 /// `edit` 返回换了 id 的歌单（新 id → 被它取代的本地 id），本地文件和封面照样从原来那份接过来
 pub fn update_synced_playlists(
     state: &dyn SyncStateStore,
-    edit: impl FnOnce(&mut SyncData) -> HashMap<String, String>,
+    edit: impl FnOnce(&mut SyncData) -> AppResult<HashMap<String, String>>,
 ) -> AppResult<()> {
     let _guard = playlist::lock_io();
     let mut data = build_local_sync_data(state, None, None, None)?;
-    let replaced = edit(&mut data);
+    let replaced = edit(&mut data)?;
     save_synced_playlists_locked(&data, &replaced)
 }
 

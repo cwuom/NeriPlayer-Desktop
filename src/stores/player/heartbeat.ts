@@ -9,7 +9,8 @@ import { useListenTogetherStore } from '@/stores/listenTogether'
 import { useToastStore } from '@/stores/toast'
 import { neteaseArtistsOfSong, neteaseNameOnlyArtistsOfSong } from '@/modules/library/artistNavigation'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
-import { filterDisliked, songDislikeKeys, type DislikeFilterResult } from '@/modules/netease/dislikeRules'
+import { countExhausted } from '@/modules/netease/dislikedArtists'
+import { entryKey, filterDisliked, songDislikeKeys, type DislikeFilterResult } from '@/modules/netease/dislikeRules'
 import {
   HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate, type HeartbeatSession,
   heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
@@ -51,7 +52,7 @@ export function readPersistedHeartbeatState(raw: string | null): PersistedHeartb
 
 export interface HeartbeatContext extends Pick<PlayerCoreState,
   'settings' | 'queue' | 'queueIndex' | 'currentTrack' | 'isPlaying' | 'shuffleEnabled'>,
-  Pick<PlaybackDislikes, 'dislikeRevision' | 'blockedKeys' | 'queueSkips'> {
+  Pick<PlaybackDislikes, 'dislikeRevision' | 'queueSkips'> {
   savePlayerState: () => void
   maybePrefetchNext: () => void
 }
@@ -61,7 +62,7 @@ export interface HeartbeatContext extends Pick<PlayerCoreState,
  * 快播完再补；关闭时把插进去的歌删掉，队列回到开启前的样子
  */
 export function createHeartbeat(ctx: HeartbeatContext) {
-  const { settings, queue, queueIndex, currentTrack, isPlaying, savePlayerState, maybePrefetchNext, dislikeRevision, blockedKeys, queueSkips } = ctx
+  const { settings, queue, queueIndex, currentTrack, isPlaying, savePlayerState, maybePrefetchNext, dislikeRevision, queueSkips } = ctx
   const t = i18n.global.t
 
   const heartbeatEnabled = ref(false)
@@ -74,6 +75,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   let sessionGeneration = 0
   /** 每次切歌 +1：请求期间 A→B→A 切回来，锚点歌曲虽然一样，结果也算过期 */
   let trackRevision = 0
+  let marksRevision = 0
   let fillInFlight = false
   /** 「拿不到推荐」每个会话只说一次，熔断时不再重复 */
   let failureNoticeShown = false
@@ -198,6 +200,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     if (!anchor) return
     const generation = sessionGeneration
     const revision = trackRevision
+    const marks = marksRevision
     const batch = await fetchFillBatch(anchor, generation, reason === 'enable')
     if (inSharedRoom()) return
     if (isStaleFill(generation, revision)) {
@@ -208,7 +211,8 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     const added = insertFillBatch(batch.accepted, reason)
     void recordDislikeOutcome(batch, added)
     if (added.length === 0) noteEmptyFill(reason, batch.allBlocked)
-    else void recheck()
+    // 没拿到歌时只有期间改过标记才再查，否则会一直重试
+    if (added.length > 0 || marks !== marksRevision) void recheck()
   }
 
   async function recheck() {
@@ -332,11 +336,15 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     void fillHeartbeatQueue('songChanged')
   })
   // 后面的推荐被标成不喜欢后不会再播，剩下的可能不够了；取消标记后，之前全被拦下的推荐又能用了。
-  // 补歌自己也会记一次跳过，拦的还是那几个就不再补，否则会一直重试，直到次数用完
-  watch([dislikeRevision, blockedKeys], (_, [, before]) => {
-    const now = blockedKeys()
-    const changed = now.size !== before.size || [...now].some(key => !before.has(key))
-    if (isPlaying.value && changed) void fillHeartbeatQueue('dislikesChanged')
+  // 补歌自己也会记一次跳过，拦的还是那几个、或者只是次数刚用完，都不再补，否则会接着把别的次数也用掉。
+  // 推荐总是按整份名单筛，不看「播放时也跳过」的开关
+  const markedKeys = () => useDislikesStore().rules.blockedKeys(Date.now())
+  watch([dislikeRevision, markedKeys], (_, [, before]) => {
+    const now = markedKeys(), used = new Set(useDislikesStore().entries.filter(countExhausted).map(entryKey))
+    const changed = [...now].some(key => !before.has(key)) || [...before].some(key => !now.has(key) && !used.has(key))
+    if (!changed) return
+    marksRevision++
+    if (isPlaying.value) void fillHeartbeatQueue('dislikesChanged')
   })
   // 关着「记住播放模式」时不落盘；中途打开要立刻补存一份，否则重启后插进来的推荐就删不掉了
   watch(() => settings.keepPlaybackMode, persistHeartbeatState)
