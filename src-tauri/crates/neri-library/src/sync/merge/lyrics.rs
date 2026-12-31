@@ -167,17 +167,42 @@ fn holds_legacy_state(song: &SyncSong) -> bool {
     song.lyric_sync_edited == Some(true) && song.lyric_sync_revision == 1 && has_lyric_text(song)
 }
 
+/// 正在播放的那份可能是同步之前的，不知道别的设备（时钟还可能更快）改过歌词，
+/// 它的修订号比存着的小，这次编辑就会在同步时被旧歌词盖掉
+fn newer_than_stored(
+    extensions: &serde_json::Map<String, serde_json::Value>,
+    song: &SyncSong,
+) -> SyncSong {
+    let mut song = normalize_lyric_state(song);
+    let key = song.identity().stable_key();
+    let stored = extensions
+        .get("lyricOverrides")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| serde_json::from_value::<SyncSong>(value.clone()).ok())
+        .filter(|stored| {
+            stored.identity().stable_key() == key
+                && lyric_payload_key(stored) != lyric_payload_key(&song)
+        })
+        .map(|stored| stored.lyric_sync_revision.saturating_add(1))
+        .max();
+    song.lyric_sync_revision = song.lyric_sync_revision.max(stored.unwrap_or_default());
+    song
+}
+
 /// 把一首歌当前的歌词状态并入覆盖记录，修订号更高才替换（对齐 Android SyncLyricOverrideStore）
 pub fn record_lyric_override(
     extensions: &mut serde_json::Map<String, serde_json::Value>,
     song: &SyncSong,
 ) -> neri_common::error::AppResult<()> {
+    let song = newer_than_stored(extensions, song);
     let mut data = SyncData {
         extensions: std::mem::take(extensions),
         playlists: vec![SyncPlaylist {
             id: String::new(),
             name: String::new(),
-            songs: vec![song.clone()],
+            songs: vec![song],
             created_at: 0,
             modified_at: 0,
             is_deleted: false,

@@ -778,15 +778,36 @@ fn edited_lyrics(revision: i64, text: &str) -> SyncSong {
     }
 }
 
+/// 回归：同步前就在播放的那份歌词修订号较旧，手机的时钟又快，电脑上刚改的歌词下次同步就被手机的盖掉
 #[test]
-fn recorded_lyric_overrides_keep_the_highest_revision() {
+fn a_recorded_lyric_edit_is_newer_than_every_edit_known_here() {
     let mut extensions = serde_json::Map::new();
-    record_lyric_override(&mut extensions, &edited_lyrics(10, "first")).unwrap();
-    record_lyric_override(&mut extensions, &edited_lyrics(5, "older")).unwrap();
-    assert_eq!(extensions["lyricOverrides"][0]["matchedLyric"], "first");
-    record_lyric_override(&mut extensions, &edited_lyrics(20, "newer")).unwrap();
-    assert_eq!(extensions["lyricOverrides"].as_array().unwrap().len(), 1);
-    assert_eq!(extensions["lyricOverrides"][0]["matchedLyric"], "newer");
+    let mut record = |revision, text| {
+        record_lyric_override(&mut extensions, &edited_lyrics(revision, text)).unwrap();
+        let stored = extensions["lyricOverrides"].as_array().unwrap();
+        assert_eq!(stored.len(), 1);
+        let revision = stored[0]["lyricSyncRevision"].as_i64().unwrap();
+        (
+            stored[0]["matchedLyric"].as_str().unwrap().to_string(),
+            revision,
+        )
+    };
+    assert_eq!(record(1_600, "phone"), ("phone".into(), 1_600));
+    assert_eq!(record(1_000, "desk"), ("desk".into(), 1_601));
+    assert_eq!(record(1_000, "desk"), ("desk".into(), 1_601), "not an edit");
+    assert_eq!(record(2_000, "later"), ("later".into(), 2_000));
+
+    record_lyric_override(&mut extensions, &edited_lyrics(1_000, "desk")).unwrap();
+    let local = SyncData {
+        extensions,
+        ..sync_data(vec![playlist(vec![edited_lyrics(1_000, "desk")])])
+    };
+    let remote = sync_data(vec![playlist(vec![edited_lyrics(2_000, "later")])]);
+    for (first, second) in [(&local, &remote), (&remote, &local)] {
+        let merged = three_way_merge(first, second, 0, &SyncBase::default());
+        let lyric = &merged.playlists[0].songs[0].matched_lyric;
+        assert_eq!(lyric.as_deref(), Some("desk"));
+    }
 }
 
 #[test]
