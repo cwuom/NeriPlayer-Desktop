@@ -8,7 +8,7 @@ import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { toEditableLyricsText, toEditableTranslationText } from '@/modules/lyrics/lyricsFormat'
 import { fetchLyrics, fetchQqSongLyrics } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
-import { customInfoOnly, type CustomInfo } from '@/modules/lyrics/customInfo'
+import { customInfoOnly, INFO_LABELS, withoutCustomInfo, type CustomInfo } from '@/modules/lyrics/customInfo'
 import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
 import { runPageWork } from '@/modules/persistence/pageWork'
@@ -25,9 +25,21 @@ import type { InfoSearchPlatform, InfoSearchResult, NowPlayingSheetContext } fro
 
 const log = createLogger('now-playing')
 
-type InfoField = keyof CustomInfo
-/** 改了却没能存进歌单的几项。关掉播放页或换歌再回来，再保存一次仍能补上 */
-const unsavedFields = new Map<string, ReadonlySet<InfoField>>()
+/** 改成了什么，null 是还原 */
+type InfoEdits = Partial<Record<keyof CustomInfo, string | null>>
+/** 没能存进歌单的改动。关掉播放页、换歌或从歌单重新点播以后，再保存一次仍能补上 */
+const unsavedEdits = new Map<string, InfoEdits>()
+
+/** 同步来的分 P 可能共用一个 id，各记各的 */
+const songKey = (track: TrackInfo) => JSON.stringify([track.id, track.playlistKey, resolveBiliVideoSkipCid(track)])
+
+function splitEdits(edits: InfoEdits) {
+  const fields = Object.keys(edits) as (keyof CustomInfo)[]
+  const values: CustomInfo = {}
+  for (const field of fields) values[field] = edits[field] ?? undefined
+  const restored = INFO_LABELS.filter(label => edits[label] === null)
+  return { fields, values, restored }
+}
 
 /** 「获取歌曲信息」搜索并按字段回填，以及手工「编辑歌曲信息」 */
 export function useTrackInfoEditing(context: NowPlayingSheetContext) {
@@ -61,17 +73,21 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   const { lockEditTarget, editTargetChanged } = useEditTarget()
 
   /** 把刚改的几项写进歌单，连同上次没写成的，返回写成没有 */
-  async function persistInfo(changed: readonly InfoField[]): Promise<boolean> {
-    const track = player.currentTrack
-    if (!track) return true
-    // 同步来的分 P 可能共用一个 id，各记各的
-    const song = JSON.stringify([track.id, track.playlistKey, resolveBiliVideoSkipCid(track)])
-    const fields = [...new Set([...changed, ...unsavedFields.get(song) ?? []])]
+  async function persistInfo(changed: InfoEdits): Promise<boolean> {
+    if (!player.currentTrack) return true
+    const song = songKey(player.currentTrack)
+    const edits = { ...unsavedEdits.get(song), ...changed }
+    const { fields, values, restored } = splitEdits(edits)
     if (!fields.length) return true
-    const saved = await persistTrackSyncPayload(customInfoOnly(track, fields)) !== null
+    // 从歌单重新点播的那一份没有上次的改动，先补上
+    if (fields.some(field => !(field in changed))) {
+      player.saveCustomTrackInfo(values)
+      player.restoreOriginalTrackInfo(restored)
+    }
+    const saved = await persistTrackSyncPayload(customInfoOnly(player.currentTrack, fields, restored)) !== null
     // 等的时候可能又有别的写入，只动这一次的几项
-    const others = [...unsavedFields.get(song) ?? []].filter(field => !fields.includes(field))
-    unsavedFields.set(song, new Set(saved ? others : [...others, ...fields]))
+    const others = Object.entries(unsavedEdits.get(song) ?? {}).filter(([field]) => !(field in edits))
+    unsavedEdits.set(song, { ...Object.fromEntries(others), ...(saved ? {} : edits) })
     return saved
   }
 
@@ -171,7 +187,7 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
       if (result.id) patch.matchedSongId = String(result.id)
       // 展示字段与 syncPayload custom* 一起更新, 并写回本地歌单供同步上传 (对齐 Android)
       player.saveCustomTrackInfo(patch)
-      saved = await persistInfo(Object.keys(patch) as InfoField[])
+      saved = await persistInfo(patch)
     }
     const lyricsError = applyInfoFields.value.lyrics ? await applySearchResultLyrics(result, track, switches) : null
     if (lyricsError) toast.error(lyricsError)
@@ -271,10 +287,18 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
   /** 打开表单时显示的内容，用来认出用户改了哪几项 */
   let openedInfo = { title: '', artist: '', coverUrl: '' }
 
+  /** 上次没存进歌单的改动也显示出来，从歌单重新点播的那一份没有 */
+  function shownInfo(track: TrackInfo | null) {
+    const { values, restored } = splitEdits((track && unsavedEdits.get(songKey(track))) ?? {})
+    const shown: Partial<TrackInfo> = { ...track, ...(track && withoutCustomInfo(track, restored)) }
+    return {
+      title: values.title ?? shown.title ?? '', artist: values.artist ?? shown.artist ?? '', coverUrl: values.coverUrl ?? shown.coverUrl ?? '',
+    }
+  }
+
   function openEditInfo() {
     lockEditTarget()
-    const { title, artist, coverUrl } = player.currentTrack ?? {}
-    openedInfo = { title: title || '', artist: artist || '', coverUrl: coverUrl || '' }
+    openedInfo = shownInfo(player.currentTrack)
     editTitle.value = openedInfo.title
     editArtist.value = openedInfo.artist
     editCoverUrl.value = openedInfo.coverUrl
@@ -289,19 +313,20 @@ export function useTrackInfoEditing(context: NowPlayingSheetContext) {
     if (editTitle.value !== openedInfo.title) info.title = editTitle.value
     if (editArtist.value !== openedInfo.artist) info.artist = editArtist.value
     if (editCoverUrl.value !== openedInfo.coverUrl) info.coverUrl = editCoverUrl.value
-    const fields = Object.keys(info) as InfoField[]
     // 手工编辑与匹配同路: custom* 进 syncPayload 并落盘, 否则重启即丢且不同步
-    if (fields.length) player.saveCustomTrackInfo(info)
+    if (Object.keys(info).length) player.saveCustomTrackInfo(info)
     // 先回主页：等写完再回，会关掉用户这期间打开的别的页面
     goBackToMain()
-    reportSaved(await persistInfo(fields), t('player.info_applied'))
+    reportSaved(await persistInfo(info), t('player.info_applied'))
   }
 
   async function restoreInfo() {
     if (editTargetChanged()) return
-    const restored = player.restoreOriginalTrackInfo()
+    const unsaved = player.currentTrack && unsavedEdits.get(songKey(player.currentTrack))
+    // 上次没写成的也一起还原，不能再补上
+    const restored = [...player.restoreOriginalTrackInfo(), ...INFO_LABELS.filter(label => unsaved && label in unsaved)]
     goBackToMain()
-    reportSaved(await persistInfo(restored), t('player.info_restored'))
+    reportSaved(await persistInfo(Object.fromEntries(restored.map(label => [label, null]))), t('player.info_restored'))
   }
 
   return {

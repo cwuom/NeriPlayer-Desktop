@@ -13,6 +13,8 @@ const FIELDS = [
   { label: 'coverUrl', custom: ['customCoverUrl', 'custom_cover_url'], original: ['originalCoverUrl', 'original_cover_url'], own: ['coverUrl', 'cover_url'] },
 ] as const
 
+export const INFO_LABELS: readonly Label[] = FIELDS.map(({ label }) => label)
+
 function text(payload: Payload | null | undefined, keys: readonly string[]): string | undefined {
   return keys.map(key => payload?.[key]).find((value): value is string => typeof value === 'string' && !!value.trim())
 }
@@ -102,14 +104,19 @@ export function lyricsOnly(track: TrackInfo, romanized: boolean, offset: boolean
   ])
 }
 
-/** 载荷里只留这次改的歌曲信息。没有自定义值的也带上 null，后端才知道这一项改过 */
-export function customInfoOnly(track: TrackInfo, fields: readonly (keyof CustomInfo)[]): TrackInfo {
+/**
+ * 载荷里只留这次改的歌曲信息。没有自定义值的也带上 null，后端才知道这一项改过。
+ * `restored` 是其中还原的几项，正在播放的那一份没改过时也要让歌单里的还原
+ */
+export function customInfoOnly(
+  track: TrackInfo, fields: readonly (keyof CustomInfo)[], restored: readonly Label[] = [],
+): TrackInfo {
   const payload = track.syncPayload
   const edited = editedOnly(track, [])
-  for (const { custom, original } of FIELDS.filter(({ label }) => fields.includes(label))) {
+  for (const { label, custom, original } of FIELDS.filter(field => fields.includes(field.label))) {
     edited.syncPayload[custom[0]] = text(payload, custom) ?? null
     // 没记着原来的就不带，歌单里记着的要留着；null 是还原时有意清空的
-    const before = text(payload, original) ?? payload?.[original[0]]
+    const before = restored.includes(label) ? null : text(payload, original) ?? payload?.[original[0]]
     if (before !== undefined) edited.syncPayload[original[0]] = before
   }
   if (fields.includes('matchedSongId')) edited.syncPayload.matchedSongId = payload?.matchedSongId

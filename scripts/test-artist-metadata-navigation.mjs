@@ -502,7 +502,7 @@ async function lyricActions(fields, {
       toastErrors.push(message)
     } }, t: key => key,
     lyricMatchTarget: { value: 'track' },
-    persistInfo: async fields => await sync.persistTrackSyncPayload(customInfo.customInfoOnly(player.currentTrack, fields)) !== null,
+    persistInfo: async edits => await sync.persistTrackSyncPayload(customInfo.customInfoOnly(player.currentTrack, Object.keys(edits))) !== null,
     reportSaved: saved => assert.ok(saved),
     runPageWork: work => work(), editTargetChanged: () => false,
     infoApplyCandidate: { value: result }, applyInfoFields: { value: fields }, isApplyingInfo: { value: false },

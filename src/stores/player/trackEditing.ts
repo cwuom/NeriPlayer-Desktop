@@ -67,9 +67,8 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
     }))
   }
 
-  /** 返回还原了哪几项 */
-  function restoreOriginalTrackInfo() {
-    const labels = customLabels(currentTrack.value)
+  /** 还原 `labels`，不给就是所有改过的。返回还原了哪几项 */
+  function restoreOriginalTrackInfo(labels = customLabels(currentTrack.value)) {
     if (labels.length) changeCurrentTrack((_, original) => withoutCustomInfo(original, labels))
     return labels
   }
