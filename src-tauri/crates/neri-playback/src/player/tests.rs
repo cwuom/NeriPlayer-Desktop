@@ -976,6 +976,50 @@ pub(super) fn render_test_shared(
     })
 }
 
+/// 缓冲满着时解码线程等了多久；`wake` 在它等的时候运行
+fn waited_for_room(shared: &Arc<super::PlaybackShared>, wake: impl FnOnce()) -> Duration {
+    let waiting = Arc::clone(shared);
+    let (ready, started) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        ready.send(()).unwrap();
+        let since = std::time::Instant::now();
+        waiting.wait_for_room();
+        since.elapsed()
+    });
+    started.recv().unwrap();
+    wake();
+    waiter.join().unwrap()
+}
+
+#[test]
+fn a_paused_decoder_with_a_full_buffer_sleeps_until_it_is_needed() {
+    let shared = render_test_shared(1, 8);
+    while shared.ring.try_push_frame(&[0.5]) {}
+    shared.paused.store(true, Ordering::Release);
+
+    assert!(waited_for_room(&shared, || {}) >= Duration::from_millis(300));
+
+    // 继续和停止随时可能赶在它睡下之前，一次都不能错过
+    for _ in 0..200 {
+        shared.paused.store(true, Ordering::Release);
+        assert!(waited_for_room(&shared, || shared.resume()) < Duration::from_millis(300));
+    }
+    shared.paused.store(true, Ordering::Release);
+    let stopped = waited_for_room(&shared, || {
+        shared.cancelled.store(true, Ordering::Release);
+        shared.wake_waiters();
+    });
+    assert!(stopped < Duration::from_millis(300));
+}
+
+#[test]
+fn a_paused_decoder_keeps_filling_a_buffer_that_is_not_full() {
+    let shared = render_test_shared(1, 8);
+    shared.paused.store(true, Ordering::Release);
+
+    assert!(waited_for_room(&shared, || {}) < Duration::from_millis(300));
+}
+
 #[test]
 fn full_decode_buffer_refills_after_output_consumes_frames() {
     let shared = render_test_shared(1, 8);

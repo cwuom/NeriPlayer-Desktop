@@ -34,9 +34,12 @@ const SCROLL_PIXELS_PER_SECOND = 38
 const SCROLL_MIN_MS = 2_200
 const SCROLL_MAX_MS = 9_000
 
+/** 放不下的长句才来回滚动 */
+const SCROLL_MIN_OVERFLOW_PX = 2
+
 /** 长句往返的位移，使用播放时钟，让暂停时的文字也停住 */
 export function longLineScrollOffset(overflow: number, elapsedMs: number): number {
-  if (!Number.isFinite(overflow) || overflow <= 2 || !Number.isFinite(elapsedMs) || elapsedMs <= SCROLL_DELAY_MS) return 0
+  if (!Number.isFinite(overflow) || overflow <= SCROLL_MIN_OVERFLOW_PX || !Number.isFinite(elapsedMs) || elapsedMs <= SCROLL_DELAY_MS) return 0
   const duration = Math.min(SCROLL_MAX_MS, Math.max(SCROLL_MIN_MS, overflow / SCROLL_PIXELS_PER_SECOND * 1_000))
   const phase = (elapsedMs - SCROLL_DELAY_MS) % (duration * 2) / duration
   const progress = phase <= 1 ? phase : 2 - phase
@@ -115,4 +118,24 @@ export function highlightWidth(
     return Math.min(totalWidth, Math.max(0, width))
   }
   return totalWidth * lineProgress(line, endMs, timeMs)
+}
+
+/**
+ * 一行的画面下一次会变的歌词时间：返回当前时间表示下一帧就要，之后不再变时返回 Infinity
+ *
+ * 只有正在填充的字和放不下的长句需要逐帧，其余时间画面是静止的
+ */
+export function nextLineChange(
+  line: TimedLine,
+  endMs: number,
+  timeMs: number,
+  karaoke: 'word' | 'line' | 'off',
+  overflow: number,
+): number {
+  if (timeMs < line.startMs) return line.startMs
+  if (overflow > SCROLL_MIN_OVERFLOW_PX) return timeMs
+  if (karaoke === 'off') return Number.POSITIVE_INFINITY
+  if (karaoke !== 'word' || !hasWordTiming(line)) return timeMs < endMs ? timeMs : Number.POSITIVE_INFINITY
+  const pending = line.words.find(word => timeMs < word.startMs + word.durationMs)
+  return pending ? Math.max(timeMs, pending.startMs) : Number.POSITIVE_INFINITY
 }

@@ -7,6 +7,7 @@ const source = await readFile(new URL('../src/components/QueuePanel.vue', import
 const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
 const parsed = ts.createSourceFile('QueuePanel.ts', script, ts.ScriptTarget.ES2022, true)
 const names = [
+  'queueRow',
   'canReorderQueue', 'queueDragIndex', 'queueDropIndex', 'queueDragRowStyle',
   'queueDragPointerId', 'queueDragHandle', 'queueDragRow', 'queueDragSnapshot', 'queueDragStartY',
   'queueDragPointerY', 'queueDragStartScrollTop', 'queueDragFrame',
@@ -34,7 +35,7 @@ function fixture(count = 4) {
     getBoundingClientRect: () => ({ top: 100, bottom: 300 }),
     querySelectorAll: selector => player.queue.map((_, index) => ({
       getBoundingClientRect: () => ({ top: 100 + index * 50 - list.scrollTop, height: 50 }),
-      ...(selector === '.qi-drag-handle' ? { focus: () => focused.push(index) } : {}),
+      querySelector: child => child === '.qi-drag-handle' && selector === '.queue-item' ? { focus: () => focused.push(index) } : null,
     })),
   }
   const captured = new Set()
@@ -53,7 +54,7 @@ function fixture(count = 4) {
   }
   player.moveQueueItem = (from, to, snapshot) => { calls.push({ from, to, snapshot }); return true }
   const context = {
-    computed, ref, player, listenTogether, queueListRef: ref(list), isPlaybackOrderView: ref(false),
+    computed, ref, player, listenTogether, queueListRef: ref(list), startIndex: ref(0), isPlaybackOrderView: ref(false),
     window: {
       addEventListener: (type, fn) => listeners.set(type, fn),
       removeEventListener: type => listeners.delete(type),

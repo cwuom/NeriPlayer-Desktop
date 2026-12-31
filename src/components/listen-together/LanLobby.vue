@@ -6,6 +6,7 @@ import { usePlayerStore } from '@/stores/player'
 import { LAN_NICKNAME_MAX_LENGTH } from '@/stores/lan/types'
 import { coverImageUrl } from '@/utils/bilibiliCover'
 import LanRadar from './LanRadar.vue'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const { t } = useI18n()
 const lan = useLanStore()
@@ -125,9 +126,9 @@ onUnmounted(() => { void lan.setDiscovery(false) })
           spellcheck="false"
           placeholder="192.168.1.20:41235"
           :aria-invalid="manualInvalid"
-          @keydown.enter="joinManual"
+          @keydown.enter="isImeKey($event) || joinManual()"
         />
-        <button class="lt-btn" :disabled="!manualTarget || nicknameInvalid || busy" @click="joinManual">
+        <button class="lt-btn" :disabled="!manualTarget || nicknameInvalid || busy" :title="t('listen_together.join_room')" :aria-label="t('listen_together.join_room')" @click="joinManual">
           <span class="material-symbols-rounded">arrow_forward</span>
         </button>
       </div>

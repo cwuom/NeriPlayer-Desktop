@@ -14,6 +14,7 @@ import { BACKGROUND_TINT_DEFAULT, BACKGROUND_TINT_STRENGTH_DEFAULT, clampTintStr
 import { normalizeInsightSource, type InsightSource } from '@/modules/insight/musicMood'
 import { normalizeLibraryTabOrder, type LibraryTabKey } from '@/modules/library/libraryTabOrder'
 import { defaultHomeLayout, normalizeHomeLayout, type HomeLayout } from '@/modules/home/homeLayout'
+import { localeOfSystem } from '@/i18n/systemLocale'
 
 const log = createLogger('settings')
 
@@ -485,11 +486,7 @@ function detectLocale(): string {
     const stored = localStorage.getItem('locale')
     if (stored && ['zh-CN', 'zh-TW', 'en', 'ja'].includes(stored)) return stored
   }
-  const language = typeof navigator !== 'undefined' ? navigator.language : 'zh-CN'
-  if (language === 'zh-TW' || language === 'zh-Hant') return 'zh-TW'
-  if (language.startsWith('zh')) return 'zh-CN'
-  if (language.startsWith('ja')) return 'ja'
-  return 'en'
+  return localeOfSystem(typeof navigator !== 'undefined' ? navigator.language : 'zh-CN')
 }
 
 function parseLegacyValue(key: string): unknown {

@@ -25,6 +25,7 @@ import {
 import { biliPlaylistWebUrl, favoriteRoute, favoriteWebUrl } from '@/components/library/favoriteLinks'
 import { isProtectedPlaylist, playlistDragKey, type LocalPlaylistSummary } from '@/components/library/libraryPlaylists'
 import { hasProxiedCoverFallback, toDisplayableLibraryCoverUrl, useLibraryCovers } from '@/components/library/useLibraryCovers'
+import LibraryLoadFailed from '@/components/library/LibraryLoadFailed.vue'
 import { useLibraryTabs } from '@/components/library/useLibraryTabs'
 import { useLocalPlaylists } from '@/components/library/useLocalPlaylists'
 import { usePlaylistActions } from '@/components/library/usePlaylistActions'
@@ -94,6 +95,7 @@ const {
   plDragItemStyle,
   startPlaylistDrag,
   loadPlaylists,
+  playlistsFailure,
 } = localPlaylists
 
 const { isLibraryCoverFailed, markLibraryCoverFailed } = useLibraryCovers()
@@ -185,6 +187,7 @@ const {
   modFavoriteLabel,
   favoriteArtistPlatformLabel,
   loadFavorites,
+  favoritesFailure,
   cancelPendingFavoritesLoad,
   importFollowedArtists,
 } = useFavoritePlaylists({ ipc: libraryIpc, query: tabQuery })
@@ -473,10 +476,9 @@ onUnmounted(() => {
             class="artist-card"
             role="button"
             tabindex="0"
+            data-press
             @click="openLocalArtist(artist)"
             @contextmenu="collectionMenuRef?.open($event, { route: { name: 'local-artist', params: { name: artist.name } }, subject: localArtist(artist.name, artist.tracks.length) })"
-            @keydown.enter="openLocalArtist(artist)"
-            @keydown.space.prevent="openLocalArtist(artist)"
           >
             <div class="artist-cover">
               <BilibiliCoverImage v-if="artist.coverUrl" :src="artist.coverUrl" loading="lazy">
@@ -506,7 +508,7 @@ onUnmounted(() => {
       <!-- 新建歌单（对齐 Android：+ 新建歌单 行）；右侧从 M3U 文件导入 -->
       <div class="new-playlist-row" @click="openCreateDialog">
         <span class="material-symbols-rounded" style="font-size: 20px">add</span>
-        <span>{{ t('library.create_playlist') }}</span>
+        <span role="button" tabindex="0" data-press>{{ t('library.create_playlist') }}</span>
         <button
           type="button"
           class="import-m3u-btn"
@@ -578,7 +580,7 @@ onUnmounted(() => {
           />
           <span v-else class="material-symbols-rounded filled" style="font-size: 22px">library_music</span>
         </div>
-        <div class="pl-info">
+        <div class="pl-info" role="button" tabindex="0" data-press>
           <div class="pl-name">{{ displayName(pl) }}</div>
           <div class="pl-count">{{ t('player.track_count', { count: pl.track_count }) }}</div>
         </div>
@@ -592,7 +594,7 @@ onUnmounted(() => {
           @click.stop
         >drag_handle</span>
         <!-- 受保护歌单不显示三点菜单 -->
-        <button v-else-if="!isProtectedPlaylist(pl) && !isMultiSelectMode" class="pl-more" @click.stop="openContextMenu($event, pl)">
+        <button v-else-if="!isProtectedPlaylist(pl) && !isMultiSelectMode" class="pl-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openContextMenu($event, pl)">
           <span class="material-symbols-rounded" style="font-size: 20px">more_vert</span>
         </button>
       </div>
@@ -621,7 +623,8 @@ onUnmounted(() => {
       </div>
       </Transition>
 
-      <div v-if="playlists.length === 0" class="empty-tab">
+      <LibraryLoadFailed v-if="playlistsFailure" class="empty-tab" :error="playlistsFailure" @retry="loadPlaylists" />
+      <div v-else-if="playlists.length === 0" class="empty-tab">
         <div class="empty-circle"><span class="material-symbols-rounded" style="font-size: 40px">library_music</span></div>
         <p class="empty-title">{{ t('library.playlist_empty_title') }}</p>
         <p class="empty-desc">{{ t('library.playlist_empty_desc') }}</p>
@@ -755,6 +758,7 @@ onUnmounted(() => {
           <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
         </div>
       </TransitionGroup>
+      <LibraryLoadFailed v-else-if="favoritesFailure" key="fav-failed" class="empty-tab" :error="favoritesFailure" @retry="loadFavorites" />
       <div v-else class="empty-tab" :key="'fav-empty-' + favoriteCategory">
         <div class="empty-circle">
           <span class="material-symbols-rounded" style="font-size: 40px">
@@ -826,7 +830,7 @@ onUnmounted(() => {
               />
               <span v-else class="material-symbols-rounded filled" style="font-size: 22px">album</span>
             </div>
-            <div class="pl-info">
+            <div class="pl-info" role="button" tabindex="0" data-press>
               <div class="pl-name">{{ album.name }}</div>
               <div class="pl-count">{{ album.artist }} · {{ t('player.track_count', { count: album.trackCount }) }}</div>
             </div>
@@ -897,7 +901,7 @@ onUnmounted(() => {
             />
             <span v-else class="material-symbols-rounded filled" style="font-size: 22px">library_music</span>
           </div>
-          <div class="pl-info">
+          <div class="pl-info" role="button" tabindex="0" data-press>
             <div class="pl-name">{{ npl.name }}</div>
             <div class="pl-count">{{ t('library.track_count', { count: npl.trackCount || 0 }) }}</div>
           </div>
@@ -1062,7 +1066,7 @@ onUnmounted(() => {
             />
             <span v-else class="material-symbols-rounded filled" style="font-size: 22px">subscriptions</span>
           </div>
-          <div class="pl-info">
+          <div class="pl-info" role="button" tabindex="0" data-press>
             <div class="pl-name">{{ ypl.name }}</div>
             <div class="pl-count">{{ ypl.description || 'YouTube Music' }}</div>
           </div>

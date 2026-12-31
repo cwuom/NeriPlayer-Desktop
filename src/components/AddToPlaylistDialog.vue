@@ -7,8 +7,10 @@ import { useToastStore } from '@/stores/toast'
 import M3Input from '@/components/ui/M3Input.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModAddTargets from '@/components/mods/source/ModAddTargets.vue'
+import LibraryLoadFailed from '@/components/library/LibraryLoadFailed.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { isBackendCover } from '@/utils/cover/serverCover'
 import { createLogger } from '@/utils/logger'
@@ -56,6 +58,7 @@ function coverFor(pl: PlaylistInfo): string | null {
 }
 
 const playlists = ref<PlaylistInfo[]>([])
+const loadFailure = ref('')
 const isLoading = ref(false)
 const isSubmitting = ref(false)
 const showCreateInput = ref(false)
@@ -78,8 +81,10 @@ async function loadPlaylists() {
   loadRequest = invoke<PlaylistInfo[]>('list_playlists')
     .then(result => {
       playlists.value = result
+      loadFailure.value = ''
     })
     .catch(e => {
+      if (playlists.value.length === 0) loadFailure.value = String(e)
       log.error('Load local playlists failed:', e)
     })
     .finally(() => {
@@ -153,6 +158,8 @@ function close() {
 
 // 消费掉 ESC, 阻止全局快捷键继续关闭下层 (对齐 Android 返回语义)
 useEscapeClose(() => props.open, close)
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => props.open, panelRef)
 
 onMounted(() => {
   void loadPlaylists()
@@ -165,11 +172,14 @@ onMounted(() => {
     <Transition name="dialog">
       <div v-if="open" class="atp-overlay" @click="close">
         <div
+          ref="panelRef"
           class="atp-dialog"
           role="dialog"
           aria-modal="true"
           :aria-label="t('player.add_to_local_playlist')"
+          tabindex="-1"
           @click.stop
+          @keydown.tab="keepTabInside"
         >
           <div class="atp-header">
             <span class="material-symbols-rounded" style="font-size: 24px; color: var(--md-primary)">playlist_add</span>
@@ -180,9 +190,9 @@ onMounted(() => {
           </div>
 
           <!-- 快速新建 -->
-          <div class="atp-create" @click="toggleCreateInput">
+          <div class="atp-create" role="button" tabindex="0" data-press :aria-expanded="showCreateInput" @click="toggleCreateInput">
             <div class="atp-create-icon">
-              <span class="material-symbols-rounded">add</span>
+              <span class="material-symbols-rounded" aria-hidden="true">add</span>
             </div>
             <span class="atp-create-label">{{ t('library.create_playlist') }}</span>
           </div>
@@ -236,7 +246,7 @@ onMounted(() => {
                 />
                 <span v-else class="material-symbols-rounded filled" style="font-size: 20px">queue_music</span>
               </div>
-              <div class="atp-item-info">
+              <div class="atp-item-info" role="button" tabindex="0" data-press>
                 <div class="atp-item-name">{{ localPlaylistDisplayName(pl, systemPlaylistLabels()) }}</div>
                 <div class="atp-item-count">{{ t('library.track_count', { count: pl.track_count }) }}</div>
               </div>
@@ -247,7 +257,9 @@ onMounted(() => {
             <span class="material-symbols-rounded">progress_activity</span>
           </div>
 
-          <div v-else-if="!isLoading" class="atp-empty">
+          <LibraryLoadFailed v-else-if="loadFailure" :error="loadFailure" @retry="loadPlaylists" />
+
+          <div v-else class="atp-empty">
             <p>{{ t('library.playlist_empty_title') }}</p>
           </div>
         </div>

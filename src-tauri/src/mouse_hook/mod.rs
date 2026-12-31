@@ -166,7 +166,10 @@ pub fn set_bound_bindings(combos: &[String]) -> bool {
     };
     // 不只在绑定变化时才装：钩子上次没装上（被安全软件拒绝等）时，
     // 重新应用同样的绑定也要能再试一次；两个线程各自幂等，不会重复启动
-    if !desired.is_empty() {
+    // 没有绑定就把钩子摘掉，否则系统里每动一下鼠标都要经过本进程
+    if desired.is_empty() {
+        stop_hook();
+    } else {
         start_hook();
     }
     changed
@@ -187,6 +190,12 @@ fn start_hook() {
             "global mouse shortcuts are only available on Windows"
         );
     }
+}
+
+/// 摘掉钩子；没装过时什么都不做
+fn stop_hook() {
+    #[cfg(windows)]
+    platform::stop_hook_thread();
 }
 
 /// 启动派发线程，已在运行时直接返回 true；线程起不来时返回 false
@@ -220,33 +229,94 @@ fn start_dispatcher() -> bool {
 #[cfg(windows)]
 mod platform {
     use super::{bound_bindings, event_sender, modifiers, MouseButton};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{HINSTANCE, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, MSG,
-        MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MBUTTONDOWN, WM_XBUTTONDOWN,
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+        UnhookWindowsHookEx, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL,
+        WM_MBUTTONDOWN, WM_QUIT, WM_XBUTTONDOWN,
     };
 
-    /// 钩子线程是否已经启动
-    static RUNNING: AtomicBool = AtomicBool::new(false);
+    struct HookThread {
+        /// 停下的线程只收走自己的登记，不碰后来新开的那个
+        serial: u64,
+        id: u32,
+    }
+
+    #[derive(Default)]
+    struct HookState {
+        last_serial: u64,
+        running: Option<HookThread>,
+    }
+
+    static HOOK: Mutex<HookState> = Mutex::new(HookState {
+        last_serial: 0,
+        running: None,
+    });
+
+    fn hook_state() -> std::sync::MutexGuard<'static, HookState> {
+        HOOK.lock().unwrap_or_else(|error| error.into_inner())
+    }
 
     /// 启动钩子线程：低级钩子必须装在有消息泵的线程上
     pub fn start_hook_thread() {
-        if RUNNING.swap(true, Ordering::AcqRel) {
+        let mut state = hook_state();
+        if state.running.is_some() {
             return;
         }
+        let serial = state.last_serial + 1;
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("mouse-hook".into())
-            .spawn(|| unsafe { hook_thread() })
-            .is_ok();
-        if !spawned {
-            RUNNING.store(false, Ordering::Release);
+            .spawn(move || {
+                unsafe {
+                    let mut message: MSG = std::mem::zeroed();
+                    // 先建好本线程的消息队列再报出线程号，之后投来的退出消息才不会丢
+                    PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                    let _ = ready_tx.send(GetCurrentThreadId());
+                    hook_thread();
+                }
+                let mut state = hook_state();
+                if state
+                    .running
+                    .as_ref()
+                    .is_some_and(|thread| thread.serial == serial)
+                {
+                    state.running = None;
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!(target: "mouse-hook", "starting the hook thread failed: {error}");
+            return;
         }
+        if let Ok(id) = ready_rx.recv() {
+            state.last_serial = serial;
+            state.running = Some(HookThread { serial, id });
+        }
+    }
+
+    /// 让钩子线程退出消息循环，由它自己摘掉钩子
+    pub fn stop_hook_thread() {
+        let mut state = hook_state();
+        let Some(thread) = state.running.as_ref() else {
+            return;
+        };
+        if unsafe { PostThreadMessageW(thread.id, WM_QUIT, 0, 0) } == 0 {
+            log::warn!(target: "mouse-hook", "the hook thread did not take the quit message");
+            return;
+        }
+        state.running = None;
+    }
+
+    #[cfg(test)]
+    pub fn running_thread() -> Option<u32> {
+        hook_state().running.as_ref().map(|thread| thread.id)
     }
 
     /// 钩子线程：装钩子后进入消息循环
@@ -254,13 +324,11 @@ mod platform {
         let module: HMODULE = GetModuleHandleW(std::ptr::null());
         if module.is_null() {
             log::warn!(target: "mouse-hook", "the current module handle is unavailable");
-            RUNNING.store(false, Ordering::Release);
             return;
         }
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module as HINSTANCE, 0);
         if hook.is_null() {
             log::warn!(target: "mouse-hook", "SetWindowsHookExW returned null");
-            RUNNING.store(false, Ordering::Release);
             return;
         }
         log::info!(target: "mouse-hook", "the global mouse hook is installed");
@@ -273,7 +341,6 @@ mod platform {
         }
         UnhookWindowsHookEx(hook);
         log::info!(target: "mouse-hook", "the global mouse hook was removed");
-        RUNNING.store(false, Ordering::Release);
     }
 
     /// 当前按住的修饰键掩码
@@ -380,8 +447,21 @@ mod tests {
     fn bound_bindings_update_is_reported_once_per_change() {
         let combos = vec!["MouseBack".to_string()];
         assert!(set_bound_bindings(&combos));
+        #[cfg(windows)]
+        let first = platform::running_thread().expect("the hook thread runs while a key is bound");
         assert!(!set_bound_bindings(&combos));
+        #[cfg(windows)]
+        assert_eq!(platform::running_thread(), Some(first));
         assert!(set_bound_bindings(&[]));
+        // 摘掉后再绑定要能重新装上，之后也能再摘掉
+        #[cfg(windows)]
+        {
+            assert_eq!(platform::running_thread(), None);
+            assert!(set_bound_bindings(&combos));
+            assert!(platform::running_thread().is_some());
+            assert!(set_bound_bindings(&[]));
+            assert_eq!(platform::running_thread(), None);
+        }
     }
 
     #[test]

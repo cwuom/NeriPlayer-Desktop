@@ -4,6 +4,7 @@ import * as pinia from 'pinia'
 import * as vue from 'vue'
 import ts from 'typescript'
 import { loadAudioEffectsModel } from './audio-effects-model-loader.mjs'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const read = path => readFile(new URL(path, import.meta.url), 'utf8')
 const storage = new Map()
@@ -46,6 +47,7 @@ function load(source, dependencies = {}) {
 
 const settingsModule = load(await read('../src/stores/settings.ts'), {
   '@/modules/neural/karaoke': load(await read('../src/modules/neural/karaoke.ts'), { '@tauri-apps/api/core': bridge }),
+  ...loadSourceModules(['@/i18n/systemLocale']),
   pinia,
   vue,
   '@tauri-apps/api/core': bridge,

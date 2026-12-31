@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { appIconUrl } from '@/modules/settings/appIcon'
 import { usePlayerStore } from '@/stores/player'
@@ -148,6 +149,8 @@ function close() {
 }
 
 useEscapeClose(() => props.open, close)
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => props.open, panelRef)
 
 function toggleLine(index: number) {
   const next = new Set(selected.value)
@@ -304,7 +307,7 @@ async function copyPosterImage() {
   <Teleport to="body">
     <Transition name="lsd">
       <div v-if="open" class="lsd-overlay" @click="close">
-        <div class="lsd-dialog" role="dialog" aria-modal="true" :aria-label="t('lyrics.select_lines')" @click.stop>
+        <div ref="panelRef" class="lsd-dialog" role="dialog" aria-modal="true" :aria-label="t('lyrics.select_lines')" tabindex="-1" @click.stop @keydown.tab="keepTabInside">
           <div class="lsd-header">
             <span class="material-symbols-rounded lsd-icon">lyrics</span>
             <h3 class="lsd-title">{{ stage === 'select' ? t('lyrics.select_lines') : t('lyrics.poster_preview') }}</h3>
