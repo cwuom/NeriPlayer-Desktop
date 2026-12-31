@@ -161,8 +161,9 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       sources.set(lanTrack.stableKey, track)
       return [lanTrack]
     })
-    const playing = currentLanTrack()?.stableKey
-    const { edits, taken } = planInsertion(queueToExtend(), shareable, placement)
+    const room = queueToExtend()
+    const playing = room.entries.find(entry => entry.id === room.currentId)?.track.stableKey
+    const { edits, taken } = planInsertion(room, shareable, placement)
     // 房间收下后马上可能要放，得先记住文件在哪
     if (ctx.state.value.hosting) {
       for (const { stableKey } of edits.flatMap(edit => edit.tracks ?? [])) ctx.hostTracks.set(stableKey, sources.get(stableKey)!)
