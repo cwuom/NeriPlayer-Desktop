@@ -671,16 +671,23 @@ fn fill_missing_identity(track: &TrackInfo, song: &mut SyncSong) {
     }
 }
 
-/// 外层曲目显示的可能是用户改过的名字和封面，记着原来的就用原来的
+/// 外层曲目显示的可能是用户改过的名字和封面，记着原来的就用原来的。
+/// 改过歌手或封面又没记着原来的，说明原来就是空的，补上的话还原不回去
 fn fill_missing_display_info(track: &TrackInfo, song: &mut SyncSong) {
     let fill = |value: &mut String, original: &Option<String>, shown: &str| {
         if value.trim().is_empty() {
             *value = original.clone().unwrap_or_else(|| shown.to_string());
         }
     };
+    let unless_custom = |custom: &Option<String>, shown| match trimmed_text(custom.as_deref()) {
+        Some(_) => "",
+        None => shown,
+    };
+    let artist = unless_custom(&song.custom_artist, track.artist.as_str());
     let cover = track.cover_url.as_deref().unwrap_or_default();
+    let cover = unless_custom(&song.custom_cover_url, cover);
     fill(&mut song.name, &song.original_name, &track.title);
-    fill(&mut song.artist, &song.original_artist, &track.artist);
+    fill(&mut song.artist, &song.original_artist, artist);
     fill(&mut song.cover_url, &song.original_cover_url, cover);
     if song.duration_ms <= 0 {
         song.duration_ms = track.duration_ms.try_into().unwrap_or(i64::MAX);

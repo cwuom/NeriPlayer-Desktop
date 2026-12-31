@@ -233,4 +233,34 @@ mod tests {
         let undo = json!({ "customArtist": null, "originalArtist": null });
         assert_eq!(edit(&edited, &playing, undo).artist, "");
     }
+
+    /// B 站稍后再看里的视频可能没有 UP 主和封面，载荷里缺的显示信息会从外层补
+    #[test]
+    fn a_video_without_artist_and_cover_gets_them_empty_again() {
+        let video = |artist: &str, cover: Option<&str>| TrackInfo {
+            id: "bilibili:BV1xx411c7mD".into(),
+            source: neri_model::TrackSource::Bilibili,
+            cover_url: cover.map(str::to_string),
+            ..track("Video", artist, Value::Null)
+        };
+        let edited = edit(
+            &video("", None),
+            &video("Me", Some("mine")),
+            json!({ "customArtist": "Me", "customCoverUrl": "mine" }),
+        );
+        assert_eq!(
+            (edited.artist.as_str(), edited.cover_url.as_deref()),
+            ("Me", Some("mine"))
+        );
+        let undo = json!({
+            "customArtist": null, "originalArtist": null,
+            "customCoverUrl": null, "originalCoverUrl": null,
+        });
+        let restored = edit(&edited, &video("", None), undo);
+        assert_eq!((restored.artist.as_str(), &restored.cover_url), ("", &None));
+        // 载荷里的也不能是用户改过的，否则同步以后又会显示出来
+        let song = restored.sync_payload.unwrap();
+        assert_eq!((song.name.as_str(), song.artist.as_str()), ("Video", ""));
+        assert_eq!(song.cover_url, "");
+    }
 }
