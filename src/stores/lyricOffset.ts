@@ -5,7 +5,7 @@
 // 有效偏移 = 当前歌词来源的默认 + delta。界面显示和编辑有效偏移（绝对值），这里换算成 delta 存。
 // delta 以曲目 id 为键存本地, 并可从同步载荷里读取 Android 写下的逐曲值(sync-in)。
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import {
   clampLyricOffsetMs,
@@ -38,6 +38,8 @@ const STORAGE_KEY = LEGACY_LYRIC_OFFSETS_KEY
 // 每首调过偏移的歌的本机记录（见 SongOffsetMeta），只存本机
 const META_STORAGE_KEY = 'neri:lyric-offset-meta'
 const LEGACY_SOURCES_STORAGE_KEY = 'neri:lyric-offset-sources'
+const FIRST_RETRY_MS = 2_000
+const LONGEST_RETRY_MS = 60_000
 const log = createLogger('lyric-offset')
 
 type OffsetTrack =
@@ -152,6 +154,16 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   const setting = new Map<string, number>()
   let setCount = 0
   let saving = false
+  let retryDelay = FIRST_RETRY_MS
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  onScopeDispose(() => clearTimeout(retryTimer))
+
+  /** 没写进去多半是数据库正忙，过一会儿再试，一直不行就越隔越久 */
+  function retryLater() {
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => { void saveRebased() }, retryDelay)
+    retryDelay = Math.min(retryDelay * 2, LONGEST_RETRY_MS)
+  }
 
   /**
    * 一次只写一批：上一批没存上时，这次要从数据库里的旧值换算到最新值。
@@ -173,11 +185,15 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
       // 写的时候又手动调过、或者同步换过的，已经不是这一条了
       const current = batch.filter(({ key, change }) => unsaved.get(key) === change)
       if (failed) {
-        // 写的时候又换算过的还没试过，再写一次；没有新的就等下次改动
+        // 写的时候又换算过的还没试过，再写一次；没有新的就过一会儿再试
         const tried = new Set(current.filter(({ change, sent }) => change.to === sent.to).map(({ key }) => key))
-        if ([...unsaved.keys()].every(key => tried.has(key) || setting.has(key))) break
+        if ([...unsaved.keys()].every(key => tried.has(key) || setting.has(key))) {
+          retryLater()
+          break
+        }
         continue
       }
+      retryDelay = FIRST_RETRY_MS
       for (const { key, change, sent } of current) {
         if (change.to === sent.to) unsaved.delete(key)
         else change.from = sent.to
@@ -186,17 +202,20 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     saving = false
   }
 
-  async function saveOffset(trackKey: string, offsetMs: number) {
+  /** `edited` 是正在播放的那首，歌单里的那一份也要改；两边有一边没写上，之后就一起补写 */
+  async function saveOffset(trackKey: string, offsetMs: number, edited: TrackInfo | null) {
     const turn = ++setCount
     setting.set(trackKey, turn)
     unsaved.delete(trackKey)
     let failed = false
+    const inPlaylists = edited && Promise.resolve().then(() => persistTrackSyncPayload(edited))
     try {
       await persistUserData('set_lyric_offset', { trackKey, offsetMs })
     } catch (error) {
       log.error('set_lyric_offset failed:', error)
       failed = true
     }
+    if (inPlaylists && await inPlaylists === null) failed = true
     // 又调了一次，由那一次接着处理
     if (setting.get(trackKey) !== turn) return
     setting.delete(trackKey)
@@ -207,6 +226,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
       else if (offsets.value[trackKey] === offsetMs) unsaved.set(trackKey, { from: null, to: offsetMs })
     }
     if (isWaiting) await saveRebased()
+    else if (failed) retryLater()
   }
 
   function defaults(): Record<LyricOffsetSource, number> {
@@ -285,16 +305,23 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     return calibratedSource !== undefined && calibratedSource !== 'none' && calibratedSource !== nextSource
   }
 
-  function writeLocalOffset(key: string, delta: number, hadOffset: boolean) {
+  function writeLocalOffset(key: string, delta: number, hadOffset: boolean, edited: TrackInfo | null = null) {
     const next = { ...offsets.value }
     // 没有偏移的歌归零不用记；偏移是同步来的要记，播放历史里的副本还带着它
-    if (delta === 0 && !hadOffset && !recordedLyricOffsetKey(next, key)) return
+    if (delta === 0 && !hadOffset && !recordedLyricOffsetKey(next, key)) {
+      if (edited) void persistTrackSyncPayload(edited)
+      return
+    }
     // 整个视频名下的那一条由这一集接手，与后端 lyric_offsets::set 一致
     if (!hasOtherParts(next, key)) delete next[wholeVideoOffsetKey(key)]
     next[key] = delta
     offsets.value = next
-    if (preloadedUserData()) void saveOffset(key, delta)
-    else writeStored(next)
+    if (preloadedUserData()) {
+      void saveOffset(key, delta, edited)
+      return
+    }
+    writeStored(next)
+    if (edited) void persistTrackSyncPayload(edited)
   }
 
   // 歌词替换会一起写入新的曲目载荷，这里只清掉本地偏移
@@ -319,11 +346,10 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     const current = player.currentTrack
     const sameTrack = current && lyricUserOffsetStorageKey(current) === key
     // 没在播放的歌，歌单里的那一份不会改，记成 0 的话同步又会换成它
-    writeLocalOffset(key, delta, !!sameTrack && getUserOffsetMs(track) !== 0)
-    if (sameTrack && current) {
-      player.patchCurrentTrackSyncPayload(withUpdatedUserOffsetPayload(current.syncPayload, delta))
-      if (player.currentTrack) void persistTrackSyncPayload(editedOnly(player.currentTrack, ['userLyricOffsetMs']))
-    }
+    const hadOffset = !!sameTrack && getUserOffsetMs(track) !== 0
+    if (sameTrack && current) player.patchCurrentTrackSyncPayload(withUpdatedUserOffsetPayload(current.syncPayload, delta))
+    const edited = sameTrack && player.currentTrack ? editedOnly(player.currentTrack, ['userLyricOffsetMs']) : null
+    writeLocalOffset(key, delta, hadOffset, edited)
     updateMeta((meta) => {
       if (delta !== 0) {
         meta[key] = { source: source ?? 'none' }
@@ -350,8 +376,12 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   /** 同步把其它设备胜出的逐曲偏移写进了数据库，换成数据库里的新映射（不再回写） */
   function replaceFromSync(map: Record<string, number>) {
     const next = sanitizeOffsets(map)
+    for (const [key, change] of unsaved) {
+      // 数据库里已经不是换算之前的值，是同步换过的，听它的；还没写进去的手动调整要留着
+      if (change.from !== null && next[key] !== change.from) unsaved.delete(key)
+      else next[key] = change.to
+    }
     offsets.value = next
-    unsaved.clear()
     // 恢复了默认的歌和在本机归零一样，不再固定按调整时的来源算
     const reset = Object.keys(next).filter(key => next[key] === 0 && metaOf(key))
     if (reset.length) updateMeta((meta) => { for (const key of reset) forgetMeta(meta, key) })

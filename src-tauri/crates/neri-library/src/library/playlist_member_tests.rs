@@ -787,4 +787,14 @@ fn a_new_default_offset_reaches_the_playlists_so_a_sync_keeps_it() {
     let payload = tracks[2].sync_payload.as_ref().unwrap();
     assert_eq!(payload.user_lyric_offset_ms, -130);
     assert!(!force());
+
+    // 第一次调就没写进歌单的，歌单里还是没调过的 0
+    let key = lyric_offsets::track_key(&tracks[1]);
+    let forced = BTreeMap::from([(key, OffsetChange { from: None, to: 60 })]);
+    database
+        .write(|transaction| rebase_lyric_offsets(transaction, &forced))
+        .unwrap();
+    let tracks = load(&database).playlists.remove(0).tracks;
+    let payload = tracks[1].sync_payload.as_ref().unwrap();
+    assert_eq!(payload.user_lyric_offset_ms, 60);
 }
