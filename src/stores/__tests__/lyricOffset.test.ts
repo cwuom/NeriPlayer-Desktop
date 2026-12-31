@@ -215,14 +215,15 @@ describe('lyricOffset store', () => {
     })
 
     it('writes the delta into the playing track payload for sync', () => {
-      const current = track('netease:1', { syncPayload: { sync_metadata_version: 0, user_lyric_offset_ms: 9 } })
+      const current = track('netease:1', { syncPayload: { id: '1', sync_metadata_version: 0, user_lyric_offset_ms: 9, addedAt: 5, customName: 'old' } })
       player.currentTrack = current
       const offsets = useLyricOffsetStore()
 
       offsets.setUserOffsetMs(current, 250)
 
-      expect(player.currentTrack?.syncPayload).toEqual({ userLyricOffsetMs: 250, syncMetadataVersion: 1 })
-      expect(mocks.payloadWrites).toEqual([{ userLyricOffsetMs: 250, syncMetadataVersion: 1 }])
+      expect(player.currentTrack?.syncPayload).toEqual({ id: '1', userLyricOffsetMs: 250, syncMetadataVersion: 1, addedAt: 5, customName: 'old' })
+      // 从播放历史放起的歌，别的几项可能比歌单里的旧
+      expect(mocks.payloadWrites).toEqual([{ id: '1', userLyricOffsetMs: 250 }])
     })
 
     it('does not touch the playing track when another track is edited', () => {

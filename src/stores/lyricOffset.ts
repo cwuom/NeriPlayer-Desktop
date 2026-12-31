@@ -21,6 +21,7 @@ import {
   withUpdatedUserOffsetPayload,
   type LyricOffsetSource,
 } from '@/modules/lyrics/lyricOffset'
+import { editedOnly } from '@/modules/lyrics/customInfo'
 import { lyricSourceOf } from '@/modules/lyrics/lyricSource'
 import { persistTrackSyncPayload } from '@/modules/lyrics/syncTrackPayload'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
@@ -260,7 +261,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
       && (lyricUserOffsetStorageKey(current) === key || (!!track?.id && current.id === track.id))
     if (sameTrack && current) {
       player.patchCurrentTrackSyncPayload(withUpdatedUserOffsetPayload(current.syncPayload, delta))
-      void persistTrackSyncPayload(player.currentTrack)
+      if (player.currentTrack) void persistTrackSyncPayload(editedOnly(player.currentTrack, ['userLyricOffsetMs']))
     }
     updateMeta((meta) => {
       if (delta !== 0) {

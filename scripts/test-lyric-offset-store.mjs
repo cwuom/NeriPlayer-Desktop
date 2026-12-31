@@ -38,6 +38,7 @@ globalThis.localStorage = {
 
 const offsetModule = await loadModule('../src/modules/lyrics/lyricOffset.ts', {})
 const sourceModule = await loadModule('../src/modules/lyrics/lyricSource.ts', { vue })
+const customInfo = await loadModule('../src/modules/lyrics/customInfo.ts', { '@/modules/mods/app/labels': { originalOf: song => song } })
 
 async function runtime({ hydrated = true, savedOffsets = null, savedMeta = null } = {}) {
   storage.clear()
@@ -57,6 +58,7 @@ async function runtime({ hydrated = true, savedOffsets = null, savedMeta = null 
     '@/stores/settings': { useSettingsStore: () => settings },
     '@/modules/lyrics/lyricOffset': offsetModule,
     '@/modules/lyrics/lyricSource': sourceModule,
+    '@/modules/lyrics/customInfo': customInfo,
     '@/modules/lyrics/syncTrackPayload': { persistTrackSyncPayload: async () => {} },
     '@/stores/player': { usePlayerStore: () => player },
     '@/modules/persistence/userData': {
