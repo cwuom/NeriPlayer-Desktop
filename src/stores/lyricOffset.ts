@@ -133,16 +133,6 @@ function writeSongMeta(map: Record<string, SongOffsetMeta>) {
   }
 }
 
-function persistOffsets(command: string, args: Record<string, unknown>, map: Record<string, number>) {
-  if (preloadedUserData()) {
-    void persistUserData(command, args).catch((error) => {
-      log.error(`${command} failed:`, error)
-    })
-    return
-  }
-  writeStored(map)
-}
-
 function writeStored(map: Record<string, number>) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(map))
@@ -155,6 +145,46 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   const settings = useSettingsStore()
   const offsets = ref<Record<string, number>>(readStored())
   const songMeta = ref<Record<string, SongOffsetMeta>>(readSongMeta())
+
+  /** 还没写进数据库的换算，`from` 是数据库里现有的值；手动调整没存上的不看现有的值，记成 null */
+  const unsaved = new Map<string, { from: number | null; to: number }>()
+  let saving = false
+
+  /**
+   * 一次只写一批：上一批没存上时，这次要从数据库里的旧值换算到最新值。
+   * 按界面上的值算会对不上，后端当成同步刚换过，之后每次换算都被跳过
+   */
+  async function saveRebased() {
+    if (saving) return
+    saving = true
+    try {
+      while (unsaved.size > 0) {
+        const changes = Object.fromEntries(unsaved)
+        await persistUserData('rebase_lyric_offsets', { changes })
+        for (const [key, sent] of Object.entries(changes)) {
+          const latest = unsaved.get(key)
+          if (latest === sent) unsaved.delete(key)
+          else if (latest?.from === sent.from) latest.from = sent.to
+        }
+      }
+    } catch (error) {
+      log.error('rebase_lyric_offsets failed:', error)
+    } finally {
+      saving = false
+    }
+  }
+
+  async function saveOffset(trackKey: string, offsetMs: number) {
+    unsaved.delete(trackKey)
+    try {
+      await persistUserData('set_lyric_offset', { trackKey, offsetMs })
+    } catch (error) {
+      log.error('set_lyric_offset failed:', error)
+      if (offsets.value[trackKey] === offsetMs) unsaved.set(trackKey, { from: null, to: offsetMs })
+      return
+    }
+    await saveRebased()
+  }
 
   function defaults(): Record<LyricOffsetSource, number> {
     return Object.fromEntries(
@@ -240,7 +270,8 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     if (!hasOtherParts(next, key)) delete next[wholeVideoOffsetKey(key)]
     next[key] = delta
     offsets.value = next
-    persistOffsets('set_lyric_offset', { trackKey: key, offsetMs: Math.round(delta) }, next)
+    if (preloadedUserData()) void saveOffset(key, delta)
+    else writeStored(next)
   }
 
   // 歌词替换会一起写入新的曲目载荷，这里只清掉本地偏移
@@ -297,6 +328,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   function replaceFromSync(map: Record<string, number>) {
     const next = sanitizeOffsets(map)
     offsets.value = next
+    unsaved.clear()
     // 恢复了默认的歌和在本机归零一样，不再固定按调整时的来源算
     const reset = Object.keys(next).filter(key => next[key] === 0 && metaOf(key))
     if (reset.length) updateMeta((meta) => { for (const key of reset) forgetMeta(meta, key) })
@@ -306,7 +338,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   function rebaseSource(source: LyricOffsetSource, prevDefault: number, newDefault: number) {
     if (prevDefault === newDefault) return
     const next = { ...offsets.value }
-    const changes: Record<string, { from: number; to: number }> = {}
+    let changed = false
     for (const key of Object.keys(next)) {
       const recorded = metaOf(key)?.source ?? inferredSongSource(key)
       const songSource = recorded === 'none' ? inferredSongSource(key) : recorded
@@ -314,12 +346,15 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
       if (!shouldRebaseLyricOffset(songSource === 'none' ? null : songSource, source, delta)) continue
       // 换算成 0 也要记着：播放队列和播放历史里的副本还带着旧偏移
       next[key] = clampLyricOffsetMs(rebaseLyricUserOffsetMs(delta, prevDefault, newDefault))
-      changes[key] = { from: Math.round(delta), to: next[key] }
+      // 只送换算过的，这里的其余几首可能比数据库里的旧
+      const waiting = unsaved.get(key)
+      unsaved.set(key, { from: waiting ? waiting.from : Math.round(delta), to: next[key] })
+      changed = true
     }
-    if (!Object.keys(changes).length) return
+    if (!changed) return
     offsets.value = next
-    // 只送换算过的，这里的其余几首可能比数据库里的旧
-    persistOffsets('rebase_lyric_offsets', { changes }, next)
+    if (preloadedUserData()) void saveRebased()
+    else writeStored(next)
   }
 
   // 读入磁盘设置（hydration）时只更新基线；之后用户改默认才 rebase。
