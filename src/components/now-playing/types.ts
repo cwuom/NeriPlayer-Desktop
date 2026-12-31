@@ -1,6 +1,6 @@
 import type { ComputedRef, Ref } from 'vue'
 import type { LyricLine, TrackInfo } from '@/types/track'
-import type { LyricPart } from '@/modules/lyrics/syncTrackPayload'
+import type { UntouchedLyrics } from '@/modules/lyrics/syncTrackPayload'
 import type { CommentTarget } from '@/modules/playback/commentTarget'
 import type { useAudioQuality } from './useAudioQuality'
 
@@ -98,7 +98,7 @@ export interface NowPlayingSheetContext {
     source?: string | null,
     nextRomanized?: string | null,
     resetOffset?: boolean,
-    keeps?: readonly LyricPart[],
+    untouched?: UntouchedLyrics,
   ) => Promise<void>
   copyText: (text: string) => Promise<void>
   shareSong: () => Promise<void>

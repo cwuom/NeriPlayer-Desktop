@@ -425,6 +425,38 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:20'])
   })
 
+  it('refills when a timed mark runs out during a song', async () => {
+    const state = setup(['netease:1'])
+    vi.useFakeTimers()
+    try {
+      useDislikesStore().entries = [songEntry('netease:20', { permanent: false, blockUntilMs: Date.now() + 5_000 })]
+      mocks.invoke = async () => ({ status: 'ok', songs: [song(20)] })
+      state.setHeartbeatEnabled(true)
+      state.isPlaying.value = true
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(ids(state.queue.value)).toEqual(['netease:1'])
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:20'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refills when playback starts skipping disliked songs', async () => {
+    const state = setup()
+    mocks.invoke = async () => ({ status: 'ok', songs: [song(10), song(11), song(12), song(13), song(14)] })
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    mocks.invoke = async () => ({ status: 'ok', songs: [song(20)] })
+    state.isPlaying.value = true
+    await flushPromises()
+    expect(ids(state.queue.value)).not.toContain('netease:20')
+    skippedIds = new Set(['netease:13', 'netease:14'])
+    state.settings.dislikeListInPlaybackEnabled = true
+    await flushPromises()
+    expect(ids(state.queue.value)).toContain('netease:20')
+  })
+
   it('asks again when the mark was taken back while an empty answer was on its way', async () => {
     const state = setup(['netease:1'])
     useDislikesStore().entries = [songEntry('netease:20')]

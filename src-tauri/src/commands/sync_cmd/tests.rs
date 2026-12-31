@@ -1674,7 +1674,7 @@ fn songs_from_an_old_backup_keep_their_known_memberships() {
 /// 回归：备份里的歌后来删过，恢复后本机看得到，下次同步又被那条删除记录删掉
 #[test]
 fn restoring_a_deleted_song_from_a_backup_survives_the_next_sync() {
-    use super::playlists::{merge_imported_playlists, renew_deleted_memberships};
+    use super::playlists::{members, merge_imported_playlists, renew_deleted_memberships};
     use neri_library::sync::merge::{three_way_merge, SyncBase};
     use neri_model::sync::models::{SyncCausalToken, SyncData, SyncPlaylistSongDeletion, SyncSong};
 
@@ -1707,16 +1707,20 @@ fn restoring_a_deleted_song_from_a_backup_survives_the_next_sync() {
         ..Default::default()
     };
     let mut local = synced.clone();
+    // 没删过的 3 一直在，4 是别的设备删的，这边还没同步过来
+    local.playlists[0].songs = vec![song("3", vec![token("phone", 3)])];
     let backup = neri_model::sync::models::SyncPlaylist {
         songs: vec![
             song("1", vec![token("phone", 1)]),
             song("2", vec![]),
             song("3", vec![token("phone", 3)]),
+            song("4", vec![token("phone", 4)]),
         ],
         ..imported_playlist("10", "Mix", 50)
     };
+    let before = members(&local.playlists);
     merge_imported_playlists(&mut local.playlists, vec![backup]);
-    renew_deleted_memberships(&mut local, |count| {
+    renew_deleted_memberships(&mut local, &before, |count| {
         Ok((1..=count as i64)
             .map(|counter| token("desktop", counter))
             .collect())
@@ -1727,14 +1731,19 @@ fn restoring_a_deleted_song_from_a_backup_survives_the_next_sync() {
     assert_eq!(songs[1].sync_membership_tokens, [token("desktop", 2)]);
     // 没删过的歌还是原来那次加入
     assert_eq!(songs[2].sync_membership_tokens, [token("phone", 3)]);
+    assert_eq!(songs[3].sync_membership_tokens, [token("desktop", 3)]);
 
+    let mut synced = synced;
+    synced.playlists[0].songs = vec![song("3", vec![token("phone", 3)])];
+    let late = deletion("4", vec![token("phone", 4)]);
+    synced.playlist_song_deletions.push(late);
     let merged = three_way_merge(&local, &synced, 70, &SyncBase::default());
     let ids: Vec<_> = merged.playlists[0]
         .songs
         .iter()
         .map(|it| it.id.as_str())
         .collect();
-    assert_eq!(ids, ["1", "2", "3"]);
+    assert_eq!(ids, ["1", "2", "3", "4"]);
 }
 
 /// 回归：导入旧备份会把歌单版本改小，删除记录比备份新时，恢复的歌单下次同步又被删掉

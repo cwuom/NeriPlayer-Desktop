@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   player: null as PlayerStub | null,
   preloaded: null as UserDataSnapshot | null,
   failing: false,
+  payloadFailing: false,
   hold: null as ((command: string, args: Record<string, unknown>) => Promise<void>) | null,
   persisted: [] as Array<{ command: string; args: Record<string, unknown> }>,
   payloadWrites: [] as Array<Record<string, unknown> | null | undefined>,
@@ -42,7 +43,10 @@ vi.mock('@/utils/logger', () => ({
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => mocks.settings }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => mocks.player }))
 vi.mock('@/modules/lyrics/syncTrackPayload', () => ({
-  persistTrackSyncPayload: async (track: TrackInfo | null) => { mocks.payloadWrites.push(track?.syncPayload) },
+  persistTrackSyncPayload: async (track: TrackInfo | null) => {
+    mocks.payloadWrites.push(track?.syncPayload)
+    return mocks.payloadFailing ? null : 1
+  },
 }))
 vi.mock('@/modules/persistence/userData', () => ({
   LEGACY_LYRIC_OFFSETS_KEY: 'neri.lyric-user-offsets',
@@ -106,6 +110,7 @@ describe('lyricOffset store', () => {
     mocks.preloaded = null
     mocks.persisted = []
     mocks.failing = false
+    mocks.payloadFailing = false
     mocks.hold = null
     mocks.payloadWrites = []
     setActivePinia(createPinia())
@@ -505,6 +510,54 @@ describe('lyricOffset store', () => {
       expect(held[1].args).toEqual({ changes: { 'netease:1': { from: 200, to: 300 }, 'qq:1': { from: 40, to: 140 } } })
       await held[1].finish(new Error('disk full'))
       expect(held).toHaveLength(2)
+    })
+
+    describe('when a write failed', () => {
+      beforeEach(() => { vi.useFakeTimers() })
+      afterEach(() => { vi.useRealTimers() })
+      const forced = (to: number) => [{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: null, to } } } }]
+
+      it('tries again on its own, less and less often', async () => {
+        mocks.preloaded = snapshot({ 'netease:1': 200 })
+        const offsets = useLyricOffsetStore()
+        await hydrate()
+        mocks.failing = true
+        offsets.setUserOffsetMs(track('netease:1'), 70)
+        await vi.advanceTimersByTimeAsync(3_000)
+        mocks.failing = false
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(mocks.persisted).toEqual([])
+        await vi.advanceTimersByTimeAsync(2_000)
+        expect(mocks.persisted).toEqual(forced(70))
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(mocks.persisted).toHaveLength(1)
+      })
+
+      it('writes the playlists again when only they were not saved', async () => {
+        mocks.preloaded = snapshot({ 'netease:1': 200 })
+        const playing = track('netease:1', { syncPayload: { userLyricOffsetMs: 200 } })
+        player.currentTrack = playing
+        const offsets = useLyricOffsetStore()
+        await hydrate()
+        mocks.payloadFailing = true
+        offsets.setUserOffsetMs(playing, 70)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(mocks.persisted.slice(1)).toEqual(forced(70))
+      })
+
+      it('keeps what is not saved yet when a sync returns other songs', async () => {
+        mocks.preloaded = snapshot({ 'netease:1': 200, 'netease:2': 50 })
+        const offsets = useLyricOffsetStore()
+        await hydrate()
+        mocks.failing = true
+        offsets.setUserOffsetMs(track('netease:1'), 70)
+        await vi.advanceTimersByTimeAsync(0)
+        mocks.failing = false
+        offsets.replaceFromSync({ 'netease:1': 200, 'netease:2': 90 })
+        expect(offsets.offsets).toEqual({ 'netease:1': 70, 'netease:2': 90 })
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(mocks.persisted).toEqual(forced(70))
+      })
     })
 
     it('writes a delta that became zero later when the first write failed', async () => {

@@ -92,12 +92,18 @@ pub fn rebase_lyric_offsets(
     let before = lyric_offsets::load_from(transaction)?;
     lyric_offsets::rebase(transaction, &before, changes)?;
     let after = lyric_offsets::load_from(transaction)?;
-    // 只读调过的那几行：没调过的占绝大多数，又带着整份歌词
-    let (mut members, _) = readable_members(
-        transaction,
-        r#"instr(member_payload_json, '"userLyricOffsetMs":') > 0
-           AND instr(member_payload_json, '"userLyricOffsetMs":0') = 0"#,
-    )?;
+    // 只读调过的那几行：没调过的占绝大多数，又带着整份歌词。
+    // 手动调的那次没写进歌单的，歌单里可能还是没调过的样子，这时都要看
+    let mut members = if changes.values().any(|change| change.from.is_none()) {
+        readable_members(transaction, "1")?.0
+    } else {
+        readable_members(
+            transaction,
+            r#"instr(member_payload_json, '"userLyricOffsetMs":') > 0
+               AND instr(member_payload_json, '"userLyricOffsetMs":0') = 0"#,
+        )?
+        .0
+    };
     let mut playlists = BTreeSet::new();
     for member in &mut members {
         let key = lyric_offsets::track_key(&member.track);
