@@ -47,7 +47,7 @@ fn whole_video_key(track_key: &str) -> Option<&str> {
 }
 
 /// 这首歌的偏移。旧版记在整个视频名下的，没有别的分 P 的记录时才算这一集的
-fn recorded(offsets: &BTreeMap<String, i64>, track_key: &str) -> Option<i64> {
+pub(super) fn recorded(offsets: &BTreeMap<String, i64>, track_key: &str) -> Option<i64> {
     if let Some(offset) = offsets.get(track_key) {
         return Some(*offset);
     }

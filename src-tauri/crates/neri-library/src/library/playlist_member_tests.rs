@@ -610,3 +610,109 @@ fn a_song_that_cannot_be_read_is_left_as_it_is_and_tried_again() {
     assert!(!recognize_once(&database));
     assert_eq!(ids(&load(&database), 0), [MOD_SONG, OTHER_MOD_SONG]);
 }
+
+/// 改了来源的默认偏移以后，歌单里还是旧偏移的话，下次同步会拿它盖掉本机换算好的
+#[test]
+fn a_new_default_offset_reaches_the_playlists_so_a_sync_keeps_it() {
+    const VIDEO: &str = "bilibili:170001";
+    let song = |id: &str, offset| {
+        let mut track = track(id, "");
+        let mut song = track_to_sync_song(&track);
+        song.user_lyric_offset_ms = offset;
+        track.sync_payload = Some(song);
+        track
+    };
+    let part = |cid: &str, offset| {
+        let mut part = song(VIDEO, offset);
+        part.sync_payload.as_mut().unwrap().sub_audio_id = Some(cid.into());
+        part
+    };
+    let database = UserDatabase::open_in_memory().unwrap();
+    let mut store = PlaylistStore::default();
+    for name in ["Mixed", "Untouched"] {
+        store.create(name.into());
+    }
+    // netease:3 的偏移和本机记录的不一样，netease:4 本机没有记录
+    store.playlists[0].tracks = vec![
+        song("netease:1", 500),
+        song("netease:2", 200),
+        song("netease:3", 70),
+        song("netease:4", 500),
+        part("11", 500),
+        part("22", -40),
+    ];
+    store.playlists[1].tracks = vec![song("qq:1", 500)];
+    for playlist in &mut store.playlists {
+        playlist.modified_at = 1;
+    }
+    save(&database, &store);
+
+    let records = |entries: &[(&str, i64)]| -> BTreeMap<String, i64> {
+        entries
+            .iter()
+            .map(|(key, offset)| (key.to_string(), *offset))
+            .collect()
+    };
+    let (first, second) = (format!("{VIDEO}:11"), format!("{VIDEO}:22"));
+    let before = [
+        ("netease:1", 500),
+        ("netease:2", 200),
+        ("netease:3", 90),
+        ("qq:1", 500),
+        (first.as_str(), 500),
+        (second.as_str(), -40),
+    ];
+    // 网易云默认多了 200：归零的不再有记录
+    let after = [
+        ("netease:1", 300),
+        ("netease:3", -110),
+        ("qq:1", 500),
+        (first.as_str(), 300),
+        (second.as_str(), -40),
+    ];
+    let rebase = |offsets: &[(&str, i64)]| {
+        let offsets = records(offsets);
+        database
+            .write(|transaction| rebase_lyric_offsets(transaction, &offsets))
+            .unwrap()
+    };
+    database
+        .write(|transaction| lyric_offsets::replace(transaction, &records(&before)))
+        .unwrap();
+    let playlists_changed = rebase(&after);
+
+    let stored = load(&database);
+    let offsets = |playlist: usize| -> Vec<(String, i64)> {
+        let tracks = stored.playlists[playlist].tracks.iter();
+        tracks
+            .map(|track| {
+                let offset = track.sync_payload.as_ref().unwrap().user_lyric_offset_ms;
+                (lyric_offsets::track_key(track), offset)
+            })
+            .collect()
+    };
+    // 同步汇总的就是歌单里的这些；说法不一的那一首仍听歌单的
+    let mixed = offsets(0);
+    let synced = mixed
+        .iter()
+        .filter(|(key, offset)| *offset != 0 && key != "netease:3")
+        .map(|(key, offset)| (key.clone(), vec![*offset]))
+        .collect();
+    let adopted = database
+        .write(|transaction| lyric_offsets::reconcile_with_synced(transaction, &synced))
+        .unwrap();
+    assert_eq!(adopted, None);
+
+    assert_eq!(
+        mixed.iter().map(|(_, offset)| *offset).collect::<Vec<_>>(),
+        [300, 0, 70, 500, 300, -40]
+    );
+    assert!(stored.playlists[0].modified_at > 1);
+    assert_eq!(
+        (offsets(1), stored.playlists[1].modified_at),
+        (vec![("qq:1".to_string(), 500)], 1)
+    );
+    assert!(playlists_changed);
+    // 没有变化就不动歌单
+    assert!(!rebase(&after));
+}

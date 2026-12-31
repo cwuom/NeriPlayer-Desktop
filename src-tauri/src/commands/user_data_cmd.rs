@@ -11,7 +11,9 @@ use tauri::{AppHandle, Emitter, State};
 use crate::state::AppState;
 use neri_common::error::{AppError, AppResult};
 use neri_library::db::{self, meta, UserDatabase};
-use neri_library::library::{bili_video_skip, lyric_offsets, play_history, playback_queue};
+use neri_library::library::{
+    bili_video_skip, lyric_offsets, play_history, playback_queue, playlist_member,
+};
 use neri_library::sync::{merge, storage};
 use neri_platform::api::bilibili::sponsorblock::{
     BiliSponsorBlockClient, BiliSponsorBlockSegment, BiliSponsorBlockTarget,
@@ -186,19 +188,29 @@ pub async fn set_lyric_offset(track_key: String, offset_ms: i64) -> AppResult<()
 }
 
 #[tauri::command]
-pub async fn replace_lyric_offsets(offsets: BTreeMap<String, i64>) -> AppResult<()> {
-    write_lyric_offsets(move |transaction| lyric_offsets::replace(transaction, &offsets)).await
+pub async fn replace_lyric_offsets(
+    app: AppHandle,
+    offsets: BTreeMap<String, i64>,
+) -> AppResult<()> {
+    let playlists_changed = write_lyric_offsets(move |transaction| {
+        playlist_member::rebase_lyric_offsets(transaction, &offsets)
+    })
+    .await?;
+    if playlists_changed {
+        let _ = app.emit("playlists-changed", ());
+    }
+    Ok(())
 }
 
 /// 与同步共用写入版本：正在进行的同步是按旧值合并的，写回时不能盖掉这次调整
-async fn write_lyric_offsets(
-    write: impl FnOnce(&rusqlite::Transaction<'_>) -> AppResult<()> + Send + 'static,
-) -> AppResult<()> {
+async fn write_lyric_offsets<T: Send + 'static>(
+    write: impl FnOnce(&rusqlite::Transaction<'_>) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
     blocking(move |database| {
         let _guard = neri_library::library::playlist::lock_io();
-        database.write(write)?;
+        let written = database.write(write)?;
         neri_library::library::playlist::mark_io_changed();
-        Ok(())
+        Ok(written)
     })
     .await
 }

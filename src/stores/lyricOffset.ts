@@ -53,7 +53,7 @@ interface SongOffsetMeta {
   /// 调整时用的是哪个来源的默认。调过的歌固定按它算有效偏移，歌词来源后来变了（换成
   /// AMLL 逐字歌词、缓存过期改用别的源）也不跳；改这个来源的默认时据此 rebase
   source: SongSource
-  /** 本机最后写进同步载荷的 delta；rebase 只改本地表，载荷里留的还是它 */
+  /** 本机最后写进同步载荷的 delta；rebase 只改记录和歌单，队列和播放历史的载荷里留的还是它 */
   payload?: number
   /** rebase 把 delta 归零、本地记录被删时，载荷里那份旧 delta；读到它时按 0 算 */
   zeroedPayload?: number

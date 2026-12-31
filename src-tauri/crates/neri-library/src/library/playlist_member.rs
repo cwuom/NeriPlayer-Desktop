@@ -4,10 +4,11 @@
 //! 期间别的读取全在排队。写完把 `members_hash` 清零：内容摘要不再可信，
 //! 下次整份保存会把这个歌单重写一遍，不会误判成没有变化。
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use super::lyric_offsets;
 use super::playlist::{
     clamp_u64, clear_song_deletions, insert_member, load_song_deletions, lock_io, mark_io_changed,
     parse_member, record_song_deletions, save_song_deletions_into,
@@ -79,6 +80,44 @@ pub fn update_members(
         mark_io_changed();
     }
     Ok(updated)
+}
+
+/// 改了来源的默认偏移：换掉逐曲偏移的记录，歌单里和旧记录一样的也跟着换，
+/// 否则下次同步又会拿旧的盖回来（对齐 Android rebaseLyricOffsetsForSource）。返回歌单改了没有。
+/// 要在持有歌单锁时调用
+pub fn rebase_lyric_offsets(
+    transaction: &Transaction<'_>,
+    offsets: &BTreeMap<String, i64>,
+) -> AppResult<bool> {
+    let before = lyric_offsets::load_from(transaction)?;
+    lyric_offsets::replace(transaction, offsets)?;
+    // 只读调过的那几行：没调过的占绝大多数，又带着整份歌词
+    let (mut members, _) = readable_members(
+        transaction,
+        r#"instr(member_payload_json, '"userLyricOffsetMs":') > 0
+           AND instr(member_payload_json, '"userLyricOffsetMs":0') = 0"#,
+    )?;
+    let mut playlists = BTreeSet::new();
+    for member in &mut members {
+        let key = lyric_offsets::track_key(&member.track);
+        let old = lyric_offsets::recorded(&before, &key);
+        // 归零的不再有记录
+        let new = lyric_offsets::recorded(offsets, &key).unwrap_or(0);
+        let Some(song) = member.track.sync_payload.as_mut() else {
+            continue;
+        };
+        if old != Some(song.user_lyric_offset_ms) || old == Some(new) {
+            continue;
+        }
+        song.user_lyric_offset_ms = new;
+        write_member(transaction, member)?;
+        playlists.insert(member.playlist_id);
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    for playlist_id in &playlists {
+        refresh_playlist_row(transaction, *playlist_id, now)?;
+    }
+    Ok(!playlists.is_empty())
 }
 
 fn add_member_in(
