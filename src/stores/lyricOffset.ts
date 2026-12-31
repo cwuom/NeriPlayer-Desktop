@@ -165,6 +165,16 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     retryDelay = Math.min(retryDelay * 2, LONGEST_RETRY_MS)
   }
 
+  async function isWritten(command: 'set_lyric_offset' | 'rebase_lyric_offsets', args: Record<string, unknown>): Promise<boolean> {
+    try {
+      await persistUserData(command, args)
+      return true
+    } catch (error) {
+      log.error(`${command} failed:`, error)
+      return false
+    }
+  }
+
   /**
    * 一次只写一批：上一批没存上时，这次要从数据库里的旧值换算到最新值。
    * 按界面上的值算会对不上，后端当成同步刚换过，之后每次换算都被跳过
@@ -175,16 +185,10 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     for (;;) {
       const batch = [...unsaved].filter(([key]) => !setting.has(key)).map(([key, change]) => ({ key, change, sent: { ...change } }))
       if (batch.length === 0) break
-      let failed = false
-      try {
-        await persistUserData('rebase_lyric_offsets', { changes: Object.fromEntries(batch.map(({ key, sent }) => [key, sent])) })
-      } catch (error) {
-        log.error('rebase_lyric_offsets failed:', error)
-        failed = true
-      }
+      const saved = await isWritten('rebase_lyric_offsets', { changes: Object.fromEntries(batch.map(({ key, sent }) => [key, sent])) })
       // 写的时候又手动调过、或者同步换过的，已经不是这一条了
       const current = batch.filter(({ key, change }) => unsaved.get(key) === change)
-      if (failed) {
+      if (!saved) {
         // 写的时候又换算过的还没试过，再写一次；没有新的就过一会儿再试
         const tried = new Set(current.filter(({ change, sent }) => change.to === sent.to).map(({ key }) => key))
         if ([...unsaved.keys()].every(key => tried.has(key) || setting.has(key))) {
@@ -207,15 +211,9 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     const turn = ++setCount
     setting.set(trackKey, turn)
     unsaved.delete(trackKey)
-    let failed = false
     const inPlaylists = edited && Promise.resolve().then(() => persistTrackSyncPayload(edited))
-    try {
-      await persistUserData('set_lyric_offset', { trackKey, offsetMs })
-    } catch (error) {
-      log.error('set_lyric_offset failed:', error)
-      failed = true
-    }
-    if (inPlaylists && await inPlaylists === null) failed = true
+    const isRecorded = await isWritten('set_lyric_offset', { trackKey, offsetMs })
+    const failed = await inPlaylists === null && edited !== null || !isRecorded
     // 又调了一次，由那一次接着处理
     if (setting.get(trackKey) !== turn) return
     setting.delete(trackKey)
