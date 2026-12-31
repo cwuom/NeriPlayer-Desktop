@@ -1119,6 +1119,7 @@
     "heartbeat_dislike_artist_removed": "已取消不喜欢 {name}",
     "heartbeat_dislike_artist_failed": "没有保存成功，请重试",
     "heartbeat_dislike_artist_released": "{artist} 的歌已跳过 {count} 次，这次照常推荐「{song}」",
+    "heartbeat_dislike_song_released": "「{song}」已跳过 {count} 次，这次照常推荐",
     "heartbeat_recommended": "心动推荐",
     "lyric_offset": "歌词偏移",
     "lyric_offset_default_of": "{source} 默认 {value}",

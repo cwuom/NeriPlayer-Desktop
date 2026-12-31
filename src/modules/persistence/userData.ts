@@ -1,4 +1,4 @@
-// 前端用户状态（播放队列、播放历史、逐曲歌词偏移）的数据库持久化
+// 前端用户状态（播放队列、播放历史、逐曲歌词偏移、「不喜欢」名单）的数据库持久化
 //
 // 启动时在创建 store 之前一次性拉取快照，store 仍可同步恢复；旧版 localStorage
 // 数据按数据域导入一次。写入经串行队列发出，先发出的命令一定先落库
@@ -14,6 +14,7 @@ export const LEGACY_PLAYER_STATE_KEY = 'neri:player-state'
 export const LEGACY_HISTORY_KEY = 'neri:play-history'
 export const LEGACY_HISTORY_DELETIONS_KEY = 'neri:play-history-deletions'
 export const LEGACY_LYRIC_OFFSETS_KEY = 'neri.lyric-user-offsets'
+export const LEGACY_DISLIKED_SONGS_KEY = 'neri:heartbeat-disliked'
 
 export interface PersistedHistory {
   entries: Array<{ track: unknown; playedAt: number }>
@@ -26,14 +27,15 @@ export interface UserDataSnapshot {
   history: PersistedHistory
   lyricOffsets: Record<string, number>
   biliVideoSkipRules?: BiliVideoSkipRule[]
-  dislikedArtists?: DislikeEntry[]
-  migrated: { playbackState: boolean; history: boolean; lyricOffsets: boolean }
+  dislikes?: DislikeEntry[]
+  migrated: { playbackState: boolean; history: boolean; lyricOffsets: boolean; dislikedSongs: boolean }
 }
 
 export interface LegacyUserData {
   playbackState: Record<string, unknown> | null
   history: PersistedHistory | null
   lyricOffsets: Record<string, number> | null
+  dislikedSongs: string[] | null
 }
 
 type StorageLike = Pick<Storage, 'getItem' | 'removeItem'>
@@ -118,6 +120,12 @@ function normalizeLegacyOffsets(raw: unknown): Record<string, number> | null {
   return offsets
 }
 
+/** 旧版的「不喜欢」歌曲只存曲目 id，从旧到新排列 */
+function normalizeLegacyDislikedSongs(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw.filter((key): key is string => typeof key === 'string' && !!key.trim())
+}
+
 /** 读取旧版 localStorage 中的用户状态（只读，不删除） */
 export function readLegacyUserData(storage: StorageLike): LegacyUserData {
   return {
@@ -127,11 +135,12 @@ export function readLegacyUserData(storage: StorageLike): LegacyUserData {
       parseJson(storage, LEGACY_HISTORY_DELETIONS_KEY),
     ),
     lyricOffsets: normalizeLegacyOffsets(parseJson(storage, LEGACY_LYRIC_OFFSETS_KEY)),
+    dislikedSongs: normalizeLegacyDislikedSongs(parseJson(storage, LEGACY_DISLIKED_SONGS_KEY)),
   }
 }
 
 function needsLegacyImport(migrated: UserDataSnapshot['migrated']): boolean {
-  return !migrated.playbackState || !migrated.history || !migrated.lyricOffsets
+  return !migrated.playbackState || !migrated.history || !migrated.lyricOffsets || !migrated.dislikedSongs
 }
 
 /**
@@ -147,6 +156,7 @@ export async function preloadUserData(storage: StorageLike | undefined = globalT
         playbackState: loaded.migrated.playbackState ? null : legacy.playbackState,
         history: loaded.migrated.history ? null : legacy.history,
         lyricOffsets: loaded.migrated.lyricOffsets ? null : legacy.lyricOffsets,
+        dislikedSongs: loaded.migrated.dislikedSongs ? null : legacy.dislikedSongs,
       })
     }
     if (storage) {
@@ -156,6 +166,7 @@ export async function preloadUserData(storage: StorageLike | undefined = globalT
         storage.removeItem(LEGACY_HISTORY_DELETIONS_KEY)
       }
       if (loaded.migrated.lyricOffsets) storage.removeItem(LEGACY_LYRIC_OFFSETS_KEY)
+      if (loaded.migrated.dislikedSongs) storage.removeItem(LEGACY_DISLIKED_SONGS_KEY)
       legacyPlayerStateCleanupPending = loaded.migrated.playbackState
         && storage.getItem(LEGACY_PLAYER_STATE_KEY) !== null
     }

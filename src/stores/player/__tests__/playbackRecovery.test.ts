@@ -175,7 +175,7 @@ async function openPlayer(saved?: TrayPlaybackState) {
     vi.spyOn(userData, 'preloadedUserData').mockReturnValue({
       playbackState: JSON.parse(localStorage.getItem('neri:player-state') ?? 'null'),
       trayRestore: { snapshot: { playback: saved }, loadedGeneration: null, positionMs: 0, durationMs: 0, isPlaying: false, ended: false },
-      history: { recent: [] }, lyricOffsets: {}, migrated: { playbackState: true, history: true, lyricOffsets: true },
+      history: { recent: [] }, lyricOffsets: {}, migrated: { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true },
     } as never)
   }
   const { usePlayerStore } = await import('@/stores/player')

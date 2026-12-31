@@ -1119,6 +1119,7 @@
     "heartbeat_dislike_artist_removed": "{name} の好きじゃないマークを解除しました",
     "heartbeat_dislike_artist_failed": "保存できませんでした。もう一度お試しください",
     "heartbeat_dislike_artist_released": "{artist} の曲を {count} 回スキップしたため、今回は「{song}」をおすすめします",
+    "heartbeat_dislike_song_released": "「{song}」を {count} 回スキップしたため、今回はおすすめします",
     "heartbeat_recommended": "ハートビートのおすすめ",
     "lyric_offset": "歌詞オフセット",
     "lyric_offset_default_of": "{source} の既定 {value}",

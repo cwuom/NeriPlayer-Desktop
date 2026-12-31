@@ -2424,11 +2424,11 @@ fn marking_an_artist_on_desktop_keeps_phone_entries_and_beats_newer_tombstones()
     assert_eq!(merged, merge_extensions(&phone, &desktop));
     assert_eq!(merged["dislikeEntries"], desktop["dislikeEntries"]);
     assert_eq!(
-        disliked_artists(&merged)
+        dislikes(&merged)
             .iter()
             .map(|entry| serde_json::to_value(entry).unwrap()["key"].clone())
             .collect::<Vec<_>>(),
-        ["artist:逃跑计划", "netease-artist:7"]
+        ["artist:逃跑计划", "netease-artist:7", "netease:2"]
     );
     assert!(mark_disliked_artist(&mut desktop, " ", "Beta", 1).is_err());
 }
@@ -2472,21 +2472,16 @@ fn unmarking_an_artist_does_not_come_back_from_the_phone() {
 #[test]
 fn skips_are_counted_per_batch_until_the_artist_is_released_once() {
     let mut extensions = phone_dislikes();
-    let current = |extensions: &serde_json::Map<String, serde_json::Value>| {
-        disliked_artists(extensions).remove(0)
-    };
+    let current =
+        |extensions: &serde_json::Map<String, serde_json::Value>| dislikes(extensions).remove(0);
     let used = |extensions: &serde_json::Map<String, serde_json::Value>| {
         extensions["dislikeEntries"][0]["suppressUsed"].clone()
     };
     for expected in [1, 2] {
         let entry = current(&extensions);
-        let (changed, announced) = record_disliked_artist_outcome(
-            &mut extensions,
-            &[entry.clone(), entry.clone()],
-            &[],
-            20,
-        )
-        .unwrap();
+        let (changed, announced) =
+            record_dislike_outcome(&mut extensions, &[entry.clone(), entry.clone()], &[], 20)
+                .unwrap();
         assert!(changed && announced.is_empty());
         assert_eq!(used(&extensions), expected);
     }
@@ -2494,17 +2489,15 @@ fn skips_are_counted_per_batch_until_the_artist_is_released_once() {
     let entry = current(&extensions);
     let rejected = std::slice::from_ref(&entry);
     assert!(
-        !record_disliked_artist_outcome(&mut extensions, rejected, &[], 20)
+        !record_dislike_outcome(&mut extensions, rejected, &[], 20)
             .unwrap()
             .0
     );
-    let (_, announced) =
-        record_disliked_artist_outcome(&mut extensions, &[], rejected, 20).unwrap();
+    let (_, announced) = record_dislike_outcome(&mut extensions, &[], rejected, 20).unwrap();
     assert_eq!(announced.len(), 1);
     assert_eq!(used(&extensions), 3);
     assert_eq!(extensions["dislikeEntries"][0]["updatedAtMs"], 10);
-    let (changed, announced) =
-        record_disliked_artist_outcome(&mut extensions, &[], rejected, 20).unwrap();
+    let (changed, announced) = record_dislike_outcome(&mut extensions, &[], rejected, 20).unwrap();
     assert!(!changed && announced.is_empty());
 
     // 判定之后手机改了处理方式，旧结果不能算到新规则头上
@@ -2512,10 +2505,65 @@ fn skips_are_counted_per_batch_until_the_artist_is_released_once() {
     let stale = current(&edited);
     edited["dislikeEntries"][0]["updatedAtMs"] = 11.into();
     assert!(
-        !record_disliked_artist_outcome(&mut edited, &[stale], &[], 20)
+        !record_dislike_outcome(&mut edited, &[stale], &[], 20)
             .unwrap()
             .0
     );
+}
+
+#[test]
+fn songs_marked_on_desktop_follow_the_same_rules_as_on_the_phone() {
+    let mut phone = phone_dislikes();
+    // 手机时钟更快，墓碑时刻比本机现在还晚
+    phone["dislikeDeletions"][1]["deletedAt"] = 500.into();
+    let mut desktop = phone.clone();
+    assert!(mark_disliked_song(&mut desktop, "netease:3", " Song ", " A / B ", 100).unwrap());
+    // 手机上设了次数和天数的条目保持原样
+    assert!(!mark_disliked_song(&mut desktop, "netease:2", "x", "y", 100).unwrap());
+    assert_eq!(
+        desktop["dislikeEntries"][2],
+        serde_json::json!({"key":"netease:3","kind":"SONG","suppressCount":null,"suppressUsed":0,"blockUntilMs":null,"permanent":true,"createdAtMs":100,"updatedAtMs":501,"title":"Song","subtitle":"A / B"})
+    );
+    assert_eq!(desktop["dislikeEntries"][1], phone["dislikeEntries"][1]);
+    let merged = merge_extensions(&phone, &desktop);
+    assert_eq!(merged["dislikeEntries"], desktop["dislikeEntries"]);
+
+    // 取消以后不会从手机上回来，同名的歌手键不受影响
+    let keys = ["netease:3".to_string(), "artist:逃跑计划".to_string()];
+    assert!(unmark_disliked_songs(&mut desktop, &keys, 4).unwrap());
+    let merged = merge_extensions(&desktop, &merged);
+    assert_eq!(dislike_keys(&merged), ["artist:逃跑计划", "netease:2"]);
+    assert!(merged["dislikeDeletions"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!({"key":"netease:3","kind":"SONG","deletedAt":502})));
+}
+
+#[test]
+fn songs_from_the_old_desktop_list_join_the_synced_one() {
+    let mut extensions = phone_dislikes();
+    let phone_song = extensions["dislikeEntries"][1].clone();
+    // 旧名单按标记先后排列；3 在手机上取消过，但本机这个标记一直都在
+    let keys: Vec<String> = ["netease:9", "netease:2", " ", "netease:3", "netease:4"]
+        .map(String::from)
+        .into();
+    assert!(import_disliked_songs(&mut extensions, &keys, 100).unwrap());
+    let songs = &extensions["dislikeEntries"].as_array().unwrap()[1..];
+    let seen: Vec<_> = songs
+        .iter()
+        .map(|entry| (entry["key"].as_str().unwrap(), entry["permanent"].as_bool()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("netease:2", Some(false)),
+            ("netease:9", Some(true)),
+            ("netease:3", Some(true)),
+            ("netease:4", Some(true)),
+        ]
+    );
+    assert_eq!(songs[0], phone_song);
+    assert_eq!(songs[3]["title"], serde_json::Value::Null);
 }
 
 #[test]
@@ -2525,7 +2573,7 @@ fn unreadable_dislike_lists_are_never_overwritten_by_local_edits() {
         {"key":"netease-artist:8","kind":"ARTIST","suppressCount":"many"},
     ]);
     let mut extensions = dislike_extensions(broken.clone(), serde_json::json!([]));
-    assert_eq!(disliked_artists(&extensions).len(), 1);
+    assert_eq!(dislikes(&extensions).len(), 1);
     assert!(mark_disliked_artist(&mut extensions, "artist:a", "A", 1).is_err());
     assert_eq!(extensions["dislikeEntries"], broken);
 }

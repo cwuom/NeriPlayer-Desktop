@@ -24,14 +24,14 @@ describe('disliked artists store', () => {
   let router: ReturnType<typeof createInvokeRouter>
 
   /** 快照是模块级状态，每个用例重新加载模块 */
-  async function load(dislikedArtists?: DislikeEntry[]) {
+  async function load(dislikes?: DislikeEntry[]) {
     vi.resetModules()
     router = createInvokeRouter()
     mocks.invoke = router.invoke
-    if (dislikedArtists) {
+    if (dislikes) {
       router.on('load_user_data_snapshot', () => ({
-        playbackState: null, history: { entries: [], deletions: [] }, lyricOffsets: {}, dislikedArtists,
-        migrated: { playbackState: true, history: true, lyricOffsets: true },
+        playbackState: null, history: { entries: [], deletions: [] }, lyricOffsets: {}, dislikes,
+        migrated: { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true },
       }))
       const { preloadUserData } = await import('@/modules/persistence/userData')
       await preloadUserData(undefined)
@@ -43,8 +43,9 @@ describe('disliked artists store', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
   it('starts from the synced list and removes every key that marks the artist', async () => {
-    const store = await load([entry('artist:beyond'), entry('beyond'), entry('netease-artist:1')])
+    const store = await load([entry('artist:beyond'), entry('beyond'), entry('netease-artist:1'), entry('netease:1', { kind: 'SONG' })])
     expect(store.isDisliked(beyond)).toBe(true)
+    expect(store.isDisliked({ name: 'x', keys: ['netease:1'] })).toBe(false)
 
     router.on('set_artist_dislike', () => [entry('netease-artist:1')])
     await expect(store.toggle(beyond)).resolves.toBe(false)
@@ -52,7 +53,6 @@ describe('disliked artists store', () => {
       keys: ['artist:beyond', 'beyond'], name: 'Beyond', disliked: false,
     })
     expect(store.isDisliked(beyond)).toBe(false)
-    expect(store.entries).toHaveLength(1)
   })
 
   it('marks with the id key and keeps the old list when saving fails', async () => {
@@ -64,28 +64,5 @@ describe('disliked artists store', () => {
     })
     await expect(store.toggle(beyond)).rejects.toThrow('locked')
     expect(store.isDisliked(beyond)).toBe(true)
-  })
-
-  it('replaces the list after recording skips and returns the artists to announce', async () => {
-    const store = await load()
-    const counted = entry('artist:a', { permanent: false, suppressCount: 1, suppressUsed: 1 })
-    const updated = { ...counted, suppressUsed: 2 }
-    router.on('record_artist_dislike_outcome', () => ({ entries: [updated], released: [updated] }))
-    await expect(store.recordOutcome([], [counted])).resolves.toEqual([updated])
-    expect(store.entries).toEqual([updated])
-  })
-
-  it('rereads after a sync only with a database, and survives a failed read', async () => {
-    const detached = await load()
-    await detached.reload()
-    expect(router.calls).toHaveLength(0)
-
-    setActivePinia(createPinia())
-    const store = await load([entry('artist:a')])
-    router.on('get_disliked_artists', () => { throw new Error('busy') }, () => [entry('artist:b')])
-    await store.reload()
-    expect(store.entries[0].key).toBe('artist:a')
-    await store.reload()
-    expect(store.entries[0].key).toBe('artist:b')
   })
 })

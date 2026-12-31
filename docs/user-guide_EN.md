@@ -118,7 +118,7 @@ Settings → About, rather than only `1.0.0` or the package filename.
   Shuffle shows the actual playback order; switch to the original order to drag tracks into place.
 - **Heartbeat mode**: with a NetEase login the shuffle button gains a heartbeat step that queues NetEase's
   official recommendations after the current song, refills before they run out, and restores the original
-  queue when turned off. Songs and artists can be marked as disliked, and disliked artists are shared with
+  queue when turned off. Songs and artists can be marked as disliked, and the list is shared with
   the Android app through cloud sync; unavailable in Listen Together rooms.
 - **Native audio and effects**: output devices, channel balance, 0.1x–4x speed, 0.25x–2x independent pitch,
   vinyl mode, loudness normalization, graphic/parametric EQ, AutoEQ, tone and spatial processing,

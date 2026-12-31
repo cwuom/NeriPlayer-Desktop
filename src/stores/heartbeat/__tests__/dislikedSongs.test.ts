@@ -1,45 +1,55 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
-import { DISLIKED_SONGS_LIMIT, decodeDislikedKeys, useDislikedSongsStore } from '@/stores/heartbeat/dislikedSongs'
+import type { DislikeEntry } from '@/modules/netease/dislikedArtists'
+import { createInvokeRouter } from '@/stores/__tests__/storeTestUtils'
+import { useDislikedSongsStore } from '../dislikedSongs'
+import { useDislikesStore } from '../dislikes'
 
+const mocks = vi.hoisted(() => ({ invoke: null as null | ((command: string, args?: Record<string, unknown>) => Promise<unknown>) }))
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (command: string, args?: Record<string, unknown>) => mocks.invoke!(command, args),
+}))
 vi.mock('@/utils/logger', () => ({
   createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }),
 }))
 
-const song = (id: number) => ({ id: `netease:${id}` })
+const song = (id: number) => ({ id: `netease:${id}`, title: `Song ${id}`, artist: 'A / B' })
+
+function entry(key: string, kind: DislikeEntry['kind'] = 'SONG'): DislikeEntry {
+  return {
+    key, kind, permanent: true, suppressCount: null, suppressUsed: 0, blockUntilMs: null,
+    createdAtMs: 1, updatedAtMs: 1, title: null, subtitle: null,
+  }
+}
 
 describe('useDislikedSongsStore', () => {
-  let storage: MemoryStorage
+  let router: ReturnType<typeof createInvokeRouter>
 
   beforeEach(() => {
     setActivePinia(createPinia())
-    storage = new MemoryStorage()
-    vi.stubGlobal('localStorage', storage)
+    router = createInvokeRouter()
+    mocks.invoke = router.invoke
   })
 
-  it('toggles a mark and persists it', () => {
+  it('counts songs marked on another device, but not artists with the same key', () => {
+    useDislikesStore().entries = [entry('netease:1'), entry('netease:2', 'ARTIST')]
     const store = useDislikedSongsStore()
-    expect(store.toggle(song(1))).toBe(true)
     expect(store.isDisliked(song(1))).toBe(true)
-    expect(JSON.parse(storage.getItem('neri:heartbeat-disliked')!)).toEqual(['netease:1'])
-    expect(store.toggle(song(1))).toBe(false)
-    expect(store.isDisliked(song(1))).toBe(false)
+    expect(store.isDisliked(song(2))).toBe(false)
+    expect(store.isDisliked(null)).toBe(false)
   })
 
-  it('drops the oldest marks past the limit instead of the newest', () => {
-    storage.setItem('neri:heartbeat-disliked', JSON.stringify(
-      Array.from({ length: DISLIKED_SONGS_LIMIT }, (_, index) => `netease:${index}`)))
+  it('writes marks to the shared list and keeps the state when saving fails', async () => {
     const store = useDislikedSongsStore()
-    store.toggle(song(9999))
-    expect(store.keys).toHaveLength(DISLIKED_SONGS_LIMIT)
-    expect(store.isDisliked(song(9999))).toBe(true)
-    expect(store.isDisliked(song(0))).toBe(false)
-  })
-
-  it('ignores corrupt or malformed storage', () => {
-    expect(decodeDislikedKeys('{oops')).toEqual([])
-    expect(decodeDislikedKeys('{"a":1}')).toEqual([])
-    expect(decodeDislikedKeys('["a", 1, " ", "a", "b"]')).toEqual(['a', 'b'])
+    router.on('set_song_dislike', () => [entry('netease:1')], () => { throw new Error('locked') }, () => [])
+    await expect(store.toggle(song(1))).resolves.toBe(true)
+    expect(router.callsOf('set_song_dislike')[0].args).toEqual({
+      key: 'netease:1', title: 'Song 1', artist: 'A / B', disliked: true,
+    })
+    await expect(store.toggle(song(1))).rejects.toThrow('locked')
+    expect(store.isDisliked(song(1))).toBe(true)
+    await expect(store.toggle(song(1))).resolves.toBe(false)
+    expect(router.callsOf('set_song_dislike')[2].args).toMatchObject({ disliked: false })
+    expect(store.isDisliked(song(1))).toBe(false)
   })
 })

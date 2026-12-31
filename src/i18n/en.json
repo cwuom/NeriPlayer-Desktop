@@ -1119,6 +1119,7 @@
     "heartbeat_dislike_artist_removed": "{name} is no longer disliked",
     "heartbeat_dislike_artist_failed": "Couldn't save. Please try again",
     "heartbeat_dislike_artist_released": "Skipped {artist} {count} times; playing \"{song}\" this time",
+    "heartbeat_dislike_song_released": "Skipped \"{song}\" {count} times; playing it this time",
     "heartbeat_recommended": "Heartbeat pick",
     "lyric_offset": "Lyrics Offset",
     "lyric_offset_default_of": "{source} default {value}",

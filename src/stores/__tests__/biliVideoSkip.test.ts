@@ -35,7 +35,7 @@ function snapshot(rules: unknown[]): UserDataSnapshot {
     history: { entries: [], deletions: [] },
     lyricOffsets: {},
     biliVideoSkipRules: rules as BiliVideoSkipRule[],
-    migrated: { playbackState: true, history: true, lyricOffsets: true },
+    migrated: { playbackState: true, history: true, lyricOffsets: true, dislikedSongs: true },
   }
 }
 

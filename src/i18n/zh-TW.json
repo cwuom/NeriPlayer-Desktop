@@ -1119,6 +1119,7 @@
     "heartbeat_dislike_artist_removed": "已取消不喜歡 {name}",
     "heartbeat_dislike_artist_failed": "沒有儲存成功，請重試",
     "heartbeat_dislike_artist_released": "{artist} 的歌已跳過 {count} 次，這次照常推薦「{song}」",
+    "heartbeat_dislike_song_released": "「{song}」已跳過 {count} 次，這次照常推薦",
     "heartbeat_recommended": "心動推薦",
     "lyric_offset": "歌詞偏移",
     "lyric_offset_default_of": "{source} 預設 {value}",

@@ -4,8 +4,7 @@ import { reactive, ref } from 'vue'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { createHeartbeat, readPersistedHeartbeatState, type HeartbeatContext } from '@/stores/player/heartbeat'
 import type { DislikeEntry } from '@/modules/netease/dislikedArtists'
-import { useDislikedArtistsStore } from '@/stores/heartbeat/dislikedArtists'
-import { useDislikedSongsStore } from '@/stores/heartbeat/dislikedSongs'
+import { useDislikesStore } from '@/stores/heartbeat/dislikes'
 import { deferred, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
 import { hasPageWork } from '@/modules/persistence/pageWork'
@@ -48,6 +47,8 @@ function artistEntry(key: string, overrides: Partial<DislikeEntry> = {}): Dislik
     createdAtMs: 1, updatedAtMs: 1, title: null, subtitle: null, ...overrides,
   }
 }
+
+const songEntry = (key: string, overrides: Partial<DislikeEntry> = {}) => artistEntry(key, { kind: 'SONG', ...overrides })
 
 function setup(queueIds = ['netease:1', 'netease:2', 'netease:3'], index = 0) {
   const queue = ref(queueIds.map(track))
@@ -139,8 +140,7 @@ describe('createHeartbeat', () => {
   })
 
   it('skips disliked songs and tells the user when nothing could be found on enable', async () => {
-    useDislikedSongsStore().toggle(track('netease:10'))
-    useDislikedSongsStore().toggle(track('netease:11'))
+    useDislikesStore().entries = [songEntry('netease:10'), songEntry('netease:11')]
     const state = setup()
     state.setHeartbeatEnabled(true)
     await flushPromises()
@@ -158,7 +158,7 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toContain('netease:10')
 
     // 与 Android 一样，标记之后不清理已经排进队列的推荐歌
-    useDislikedArtistsStore().entries = [artistEntry('netease-artist:7'), artistEntry('artist:a'), artistEntry('artist:nameless')]
+    useDislikesStore().entries = [artistEntry('netease-artist:7'), artistEntry('artist:a'), artistEntry('artist:nameless')]
     await flushPromises()
     expect(ids(state.queue.value)).toContain('netease:10')
 
@@ -177,12 +177,12 @@ describe('createHeartbeat', () => {
   it('counts skips only for batches that were used and announces a released artist once', async () => {
     const counted = artistEntry('netease-artist:7', { permanent: false, suppressCount: 2, suppressUsed: 1 })
     const spent = artistEntry('netease-artist:8', { permanent: false, suppressCount: 3, suppressUsed: 3, title: 'Eight' })
-    useDislikedArtistsStore().entries = [counted, spent]
+    useDislikesStore().entries = [counted, spent]
     const songs = [songBy(20, [7, 'Seven']), songBy(21, [8, 'Eight']), songBy(22, [8, 'Eight'])]
     const first = deferred<unknown>()
     const outcomes: unknown[] = []
     mocks.invoke = async (command, args) => {
-      if (command === 'record_artist_dislike_outcome') {
+      if (command === 'record_dislike_outcome') {
         outcomes.push(args)
         return { entries: [], released: args!.released }
       }
@@ -204,8 +204,33 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:21', 'netease:22', 'netease:3'])
   })
 
+  it('follows the skip limits set on the phone for single songs', async () => {
+    const counted = songEntry('netease:10', { permanent: false, suppressCount: 2, suppressUsed: 1 })
+    const spent = songEntry('netease:11', { permanent: false, suppressCount: 3, suppressUsed: 3 })
+    const expired = songEntry('netease:12', { permanent: false, blockUntilMs: 1 })
+    useDislikesStore().entries = [counted, spent, expired]
+    const outcomes: unknown[] = []
+    mocks.invoke = async (command, args) => {
+      if (command === 'record_dislike_outcome') {
+        outcomes.push(args)
+        return { entries: [], released: args!.released }
+      }
+      requests.push(args)
+      return { status: 'ok', songs: [song(10), song(11), song(12)] }
+    }
+    const state = setup()
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+
+    // 按次数屏蔽的歌要取回来才能计次
+    expect(requests[0]?.excludeIds).toEqual([1, 2, 3])
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:11', 'netease:12', 'netease:2', 'netease:3'])
+    expect(outcomes).toEqual([{ rejected: [counted], released: [spent] }])
+    expect(mocks.toasts).toEqual(['player.heartbeat_dislike_song_released'])
+  })
+
   it('keeps asking when every recommendation was blocked by artist, since the service still works', async () => {
-    useDislikedArtistsStore().entries = [artistEntry('artist:a')]
+    useDislikesStore().entries = [artistEntry('artist:a')]
     const state = setup(['netease:1', 'netease:2', 'netease:3', 'netease:4', 'netease:5'])
     state.setHeartbeatEnabled(true)
     await flushPromises()

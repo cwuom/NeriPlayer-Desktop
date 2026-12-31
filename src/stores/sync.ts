@@ -5,7 +5,7 @@ import { useToastStore } from './toast'
 import { useHistoryStore, type HistorySyncPayload } from './history'
 import { useLyricOffsetStore } from './lyricOffset'
 import { useBiliVideoSkipStore } from './biliVideoSkip'
-import { useDislikedArtistsStore } from './heartbeat/dislikedArtists'
+import { useDislikesStore } from './heartbeat/dislikes'
 import type { BiliVideoSkipRule } from '@/modules/playback/biliVideoSkip'
 import { useSettingsStore } from './settings'
 import { useAuthStore } from './auth'
@@ -837,7 +837,7 @@ export const useSyncStore = defineStore('sync', () => {
   function applySyncedLyricOffsets(result: { lyricOffsets?: Record<string, number>; biliVideoSkipRules?: BiliVideoSkipRule[] } | null | undefined) {
     if (result?.lyricOffsets) useLyricOffsetStore().replaceFromSync(result.lyricOffsets)
     if (result?.biliVideoSkipRules) useBiliVideoSkipStore().replaceFromSync(result.biliVideoSkipRules)
-    if (result) void useDislikedArtistsStore().reload()
+    if (result) void useDislikesStore().reload()
   }
 
   /** 记下需要补同步的提供商，不传时取所有已开启自动同步的提供商 */

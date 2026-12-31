@@ -2,14 +2,14 @@ import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import i18n from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
-import { useDislikedArtistsStore } from '@/stores/heartbeat/dislikedArtists'
-import { useDislikedSongsStore } from '@/stores/heartbeat/dislikedSongs'
+import { useDislikesStore } from '@/stores/heartbeat/dislikes'
 import { useListenTogetherStore } from '@/stores/listenTogether'
 import { lanTakeover } from './lanTakeover'
 import { useToastStore } from '@/stores/toast'
 import { neteaseArtistsOfSong, neteaseNameOnlyArtistsOfSong } from '@/modules/library/artistNavigation'
 import { parseNeteaseSong } from '@/modules/library/neteaseHome'
-import { dislikeArtistKeys, filterDislikedArtists, type ArtistFilterResult, type DislikeEntry } from '@/modules/netease/dislikedArtists'
+import type { DislikeEntry } from '@/modules/netease/dislikedArtists'
+import { filterDisliked, songDislikeKeys, type DislikeFilterResult } from '@/modules/netease/dislikeRules'
 import {
   HEARTBEAT_BATCH_SIZE, HEARTBEAT_REFILL_THRESHOLD, HeartbeatFailureGate, type HeartbeatSession,
   heartbeatKey, heartbeatSongId, planHeartbeatInsertion, planHeartbeatRemoval, upcomingHeartbeatCount,
@@ -30,8 +30,8 @@ interface HeartbeatBatchResponse {
 
 type PersistedHeartbeatState = HeartbeatSession
 
-interface HeartbeatBatch extends ArtistFilterResult<TrackInfo> {
-  /** 有候选，只是全被歌手名单拦下了：接口是正常的，不算取歌失败 */
+interface HeartbeatBatch extends DislikeFilterResult<TrackInfo> {
+  /** 有候选，只是全被名单拦下了：接口是正常的，不算取歌失败 */
   allBlocked: boolean
 }
 
@@ -114,20 +114,19 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   }
 
   function excludedSongIds(): number[] {
-    const keys = [...queue.value.map(heartbeatKey), ...useDislikedSongsStore().keys]
+    // 按次数屏蔽的歌要取回来才能计次，只有永久屏蔽的不用再要
+    const blocked = useDislikesStore().entries.filter(entry => entry.kind === 'SONG' && entry.permanent)
+    const keys = [...queue.value.map(heartbeatKey), ...blocked.map(entry => entry.key)]
     const ids = keys.map(id => heartbeatSongId({ id })).filter((id): id is number => id !== null)
     return [...new Set(ids)]
   }
 
   function selectBatch(songs: readonly unknown[]): HeartbeatBatch {
-    const dislikedSongs = useDislikedSongsStore().snapshot()
     const candidates = songs.flatMap((raw) => {
       const track = parseNeteaseSong(raw)
-      if (!track || dislikedSongs.has(heartbeatKey(track))) return []
-      const artistKeys = dislikeArtistKeys(track.artist, neteaseArtistsOfSong(raw), neteaseNameOnlyArtistsOfSong(raw))
-      return [{ item: track, artistKeys }]
+      return track ? [{ item: track, keys: songDislikeKeys(track, neteaseArtistsOfSong(raw), neteaseNameOnlyArtistsOfSong(raw)) }] : []
     })
-    const result = filterDislikedArtists(candidates, useDislikedArtistsStore().entries, Date.now())
+    const result = filterDisliked(candidates, useDislikesStore().rules, Date.now())
     return { ...result, allBlocked: candidates.length > 0 && result.accepted.length === 0 }
   }
 
@@ -194,10 +193,10 @@ export function createHeartbeat(ctx: HeartbeatContext) {
   }
 
   /**
-   * 手机上可以给歌手设「跳过 N 次」：一批推荐被采用才算一次跳过，被丢弃的不算。
+   * 手机上可以给歌曲和歌手设「跳过 N 次」：一批推荐被采用才算一次跳过，被丢弃的不算。
    * 次数用完后第一次放行时说一声，免得用户以为屏蔽失效了
    */
-  async function recordArtistSkips(batch: HeartbeatBatch, added: readonly TrackInfo[]) {
+  async function recordSkips(batch: HeartbeatBatch, added: readonly TrackInfo[]) {
     const released = new Map<string, { entry: DislikeEntry; track: TrackInfo }>()
     for (const track of added) {
       const entry = batch.released.get(track)
@@ -205,17 +204,18 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     }
     if (batch.rejected.length === 0 && released.size === 0) return
     try {
-      const announced = await useDislikedArtistsStore()
+      const announced = await useDislikesStore()
         .recordOutcome(batch.rejected, [...released.values()].map(item => item.entry))
       for (const entry of announced) {
         const track = released.get(entry.key)?.track
         if (!track) continue
-        useToastStore().show(t('player.heartbeat_dislike_artist_released', {
+        const text = entry.kind === 'SONG' ? 'player.heartbeat_dislike_song_released' : 'player.heartbeat_dislike_artist_released'
+        useToastStore().show(t(text, {
           artist: entry.title?.trim() || track.artist, count: entry.suppressCount, song: track.title,
         }))
       }
     } catch (error) {
-      log.warn('record artist skips failed:', error)
+      log.warn('record skips failed:', error)
     }
   }
 
@@ -236,7 +236,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
       return
     }
     const added = insertFillBatch(batch.accepted, reason)
-    void recordArtistSkips(batch, added)
+    void recordSkips(batch, added)
     if (added.length === 0) noteEmptyFill(reason, batch.allBlocked)
     else void recheck()
   }

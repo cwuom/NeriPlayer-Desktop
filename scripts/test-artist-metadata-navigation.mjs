@@ -444,7 +444,7 @@ async function lyricActions(fields, {
   }
   const invoke = async (command, args) => {
     if (command === 'load_user_data_snapshot') {
-      return { lyricOffsets: {}, migrated: { lyricOffsets: true, playbackState: true, history: true } }
+      return { lyricOffsets: {}, migrated: { lyricOffsets: true, playbackState: true, history: true, dislikedSongs: true } }
     }
     if (command === 'set_lyric_offset') {
       stored.push({ command, ...args })
