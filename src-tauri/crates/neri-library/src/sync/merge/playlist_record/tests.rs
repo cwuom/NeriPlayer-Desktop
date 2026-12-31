@@ -339,6 +339,27 @@ fn a_song_added_twice_survives_the_removal_of_one_copy() {
 }
 
 /// 还没收到新歌的旧版把歌单清空：它删掉的歌有删除记录，没见过的那首不能跟着消失
+/// 没有令牌的删除记录分不清删的是哪一次加入，带令牌的歌只听令牌的，和 Android 一样留下
+#[test]
+fn a_song_added_again_survives_a_deletion_without_tokens() {
+    for removal_uploaded_first in [true, false] {
+        let songs = vec![added("2", 200), added("1", 10)];
+        let (mut first, mut second, mut cloud) = synced_pair(songs);
+        second.edit().songs.retain(|song| song.id == "1");
+        second.edit().modified_at = 300;
+        second.data.playlist_song_deletions = vec![deletion("2", 300)];
+        first.drag_playlists(400);
+        if removal_uploaded_first {
+            second.sync(&mut cloud, 410);
+        } else {
+            first.sync(&mut cloud, 410);
+        }
+        settle(&mut first, &mut second, &mut cloud);
+        assert_eq!(first.song_ids(), ["2", "1"]);
+    }
+}
+
+/// 还没收到新歌的旧版把歌单清空：它删掉的歌有删除记录，没见过的那首不能跟着消失
 #[test]
 fn clearing_a_playlist_elsewhere_keeps_a_song_it_never_had() {
     for recorded in [true, false] {

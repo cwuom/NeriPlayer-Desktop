@@ -206,11 +206,11 @@ fn merge_members(
     let one_sided = changed.filter(|changed| changed.local != changed.remote && !clear_recorded);
     if let Some(changed) = one_sided {
         let merged = if !changed.local {
-            merge_member_edit(remote, local, deletions)
+            merge_member_edit(remote, local)
         } else if base.members_alternate(local, remote) {
             merge_songs_with_deterministic_payload(&local.songs, &remote.songs)
         } else {
-            merge_member_edit(local, remote, deletions)
+            merge_member_edit(local, remote)
         };
         return apply_playlist_song_deletions(&local.id, &merged, deletions);
     }
@@ -290,7 +290,7 @@ pub(super) fn apply_playlist_song_deletions(
 }
 
 /// 歌单里每个歌曲身份最后一次被删除的时间
-pub(super) fn latest_song_deletions<'a>(
+fn latest_song_deletions<'a>(
     playlist_id: &str,
     deletions: impl IntoIterator<Item = &'a SyncPlaylistSongDeletion>,
 ) -> HashMap<String, i64> {
@@ -307,7 +307,7 @@ pub(super) fn latest_song_deletions<'a>(
     latest
 }
 
-pub(super) fn deleted_since_added(song: &SyncSong, deleted_at: &HashMap<String, i64>) -> bool {
+fn deleted_since_added(song: &SyncSong, deleted_at: &HashMap<String, i64>) -> bool {
     if deleted_at.is_empty() {
         return false;
     }

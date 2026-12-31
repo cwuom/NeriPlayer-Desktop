@@ -1134,9 +1134,10 @@ fn a_song_uploaded_late_survives_the_next_edit_on_another_device() {
     assert!(!has_data_changed(&published, &cloud), "both devices settle");
 }
 
+/// 没记令牌的删除管不到带令牌的歌，和 Android 一样留下，下次再删就带上令牌了
 #[test]
 fn a_deleted_song_is_not_revived_from_the_side_that_looks_unchanged() {
-    for record_tokens in [true, false] {
+    for (record_tokens, expected) in [(true, vec!["1"]), (false, vec!["2", "1"])] {
         let mut cloud = SyncData::default();
         let mut desktop = SimulatedDevice::new(vec![
             song_with_token("1", 10, "desktop", 1),
@@ -1149,9 +1150,9 @@ fn a_deleted_song_is_not_revived_from_the_side_that_looks_unchanged() {
         // 删除方上传时云端看着没改过，另一台设备合并时则是本机看着没改过
         desktop.delete("2", 200, record_tokens);
         desktop.sync(&mut cloud, 300);
-        assert_eq!(desktop.song_ids(), ["1"]);
+        assert_eq!(desktop.song_ids(), expected);
         phone.sync(&mut cloud, 400);
-        assert_eq!(phone.song_ids(), ["1"]);
+        assert_eq!(phone.song_ids(), expected);
     }
 }
 
