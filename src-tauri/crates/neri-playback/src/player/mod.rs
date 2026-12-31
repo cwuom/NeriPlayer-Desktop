@@ -20,6 +20,7 @@ use crate::effects::{
 };
 use crate::ffmpeg::ByteInput;
 use crate::growing::GrowingAudioReader;
+use crate::m4a_lead::stated_lead;
 use crate::metrics::{
     self, CommandStamps, FirstFrameProbe, MetricsReporter, OutputMetrics, StartKind,
 };

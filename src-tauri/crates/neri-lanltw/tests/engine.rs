@@ -18,6 +18,8 @@ mod playback;
 mod refill;
 #[path = "engine/relay.rs"]
 mod relay;
+#[path = "engine/silence.rs"]
+mod silence;
 #[path = "engine/source_validation.rs"]
 mod source_validation;
 

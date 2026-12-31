@@ -4,6 +4,9 @@ use crate::model::{
 
 pub const LAN_AUDIO_NOT_SEEKABLE: &str = "AUDIO_NOT_SEEKABLE";
 
+/// 对时完成后自动发的 SYNC 不是用户要求恢复，静音的成员不因此重新算进来；旧版主控照普通的处理
+pub const LAN_SYNC_CLOCK: &str = "CLOCK";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayDecision {
     pub track: Option<LanTrack>,

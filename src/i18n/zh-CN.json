@@ -2742,6 +2742,7 @@
     "cloud_active_desc": "云端房间与局域网房间不能同时使用，先离开云端房间。",
     "lan_active_title": "局域网房间进行中",
     "lan_active_desc": "云端房间与局域网房间不能同时使用，先离开局域网房间。",
+    "songs_refused": "有 {count} 首歌没能放进房间",
     "errors": {
       "UNKNOWN": "局域网一起听出错（{code}）",
       "DENIED": "主控没有开放这项操作",

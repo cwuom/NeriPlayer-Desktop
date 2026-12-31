@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use neri_lanltw::client::{
-    can_retry_playback, play_pause_intent, LanInitialQueueHandoff, LanQueueControlAdmission,
-    LanQueueControlDecision, LanSessionState,
+    can_retry_playback, finished_last_in_playlist, play_pause_intent, resumes_only_this_device,
+    track_finished, LanInitialQueueHandoff, LanQueueControlAdmission, LanQueueControlDecision,
+    LanSessionState,
 };
 use neri_lanltw::codec;
 use neri_lanltw::model::{
@@ -19,6 +20,7 @@ use neri_lanltw::net::clock::now_ms;
 use neri_lanltw::net::ws_client::{ClientEvent, LanWsClient};
 use neri_lanltw::net::ws_server::ServerEvent;
 use neri_lanltw::ntp::LanNtpEstimator;
+use neri_lanltw::policy::LAN_SYNC_CLOCK;
 use neri_lanltw::queue_transfer::{LanQueueAssembler, MAX_ENTRIES};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
@@ -685,6 +687,11 @@ impl Session {
                     self.queue_edit_result(&result);
                 }
             }
+            "LAN_TRACK_BOUNDARY" => {
+                if let Some(last) = finished_last_in_playlist(self.ui.room.as_ref(), &message) {
+                    let _ = self.app.emit(super::EVENT_TRACK_END, last);
+                }
+            }
             _ => {}
         }
     }
@@ -866,7 +873,10 @@ impl Session {
             "SYNCING"
         };
         if first_sync {
-            self.send(LanMessage::new("SYNC"));
+            self.send(LanMessage {
+                intent: Some(LAN_SYNC_CLOCK.into()),
+                ..LanMessage::new("SYNC")
+            });
             self.flush_ready();
         }
     }
@@ -1121,10 +1131,13 @@ impl Session {
                     self.report_error("NETWORK");
                     return;
                 }
-                // 本机挂起时的播放键只恢复本机：重新对齐房间，而不是去暂停或重试整个房间
                 if self.ui.audio_suspended && matches!(intent.as_str(), "TOGGLE" | "PLAY_PAUSE") {
-                    self.resync();
-                    return;
+                    // 房间还在放时只恢复本机：重新对齐房间，而不是去暂停或重试整个房间
+                    if resumes_only_this_device(&self.client_state()) {
+                        self.resync();
+                        return;
+                    }
+                    self.end_suspension();
                 }
                 let intent = if intent == "TOGGLE" {
                     play_pause_intent(&self.client_state(), self.output.play_scheduled())
@@ -1390,11 +1403,15 @@ impl Session {
         self.report_error("AUDIO_SUSPENDED");
     }
 
+    fn end_suspension(&mut self) {
+        self.ui.audio_suspended = false;
+        self.ui.error = None;
+    }
+
     /// 重新对齐房间；本机挂起也由此解除
     fn resync(&mut self) {
         if self.ui.audio_suspended {
-            self.ui.audio_suspended = false;
-            self.ui.error = None;
+            self.end_suspension();
         }
         self.output.reset_recovery();
         self.send(LanMessage::new("SYNC"));
@@ -1436,12 +1453,8 @@ impl Session {
             return;
         };
         let revision = self.output.revision;
-        self.send(LanMessage {
-            audio_source: Some(audio_source),
-            media_id: Some(media_id),
-            revision: Some(revision),
-            ..LanMessage::new("LAN_TRACK_FINISHED")
-        });
+        let message = track_finished(audio_source, media_id, revision, self.queue());
+        self.send(message);
     }
 }
 

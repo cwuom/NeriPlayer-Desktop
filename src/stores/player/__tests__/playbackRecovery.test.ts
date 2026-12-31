@@ -936,3 +936,52 @@ describe('songs the player may not play', () => {
     expect(player.isPlaying).toBe(false)
   })
 })
+
+describe('a sleep timer inside a LAN room', () => {
+  let suspended: number
+
+  /** 房间接管后，安全暂停只停本机，切歌由主控决定 */
+  async function enterLanRoom() {
+    suspended = 0
+    const { setLanTakeover } = await import('@/stores/player/lanTakeover')
+    setLanTakeover({ suspend: () => { suspended++ }, persistedSession: () => null } as Parameters<typeof setLanTakeover>[0])
+  }
+
+  beforeEach(async () => {
+    await player.playAll([localTrack('a'), localTrack('b')])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await enterLanRoom()
+  })
+
+  it('stops this device when the song it waits for is over', async () => {
+    player.startSleepTimerEndOfTrack()
+    await player.stopLanAtTrackEnd(false)
+    expect(suspended).toBe(1)
+    expect(player.sleepTimerMode).toBeNull()
+  })
+
+  it('waits for the last song of the room when it was set to the end of the queue', async () => {
+    player.startSleepTimerEndOfQueue()
+    await player.stopLanAtTrackEnd(false)
+    expect(suspended).toBe(0)
+    expect(player.sleepTimerMode).toBe('end_of_queue')
+    await player.stopLanAtTrackEnd(true)
+    expect(suspended).toBe(1)
+    expect(player.sleepTimerMode).toBeNull()
+  })
+
+  it('leaves a running countdown alone', async () => {
+    player.startSleepTimer(30)
+    await player.stopLanAtTrackEnd(true)
+    expect(suspended).toBe(0)
+    expect(player.sleepTimerMode).toBe('countdown')
+  })
+
+  it('also stops when this device reaches the end itself, and never picks the next song', async () => {
+    player.startSleepTimerEndOfTrack()
+    await vi.advanceTimersByTimeAsync(TRACK_MS + 2_000)
+    expect(suspended).toBe(1)
+    expect(player.sleepTimerMode).toBeNull()
+    expect(engine.loads).toEqual([file('a')])
+  })
+})

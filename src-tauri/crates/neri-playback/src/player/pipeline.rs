@@ -496,10 +496,8 @@ pub(super) fn prepare_session(
         .with_encoded_bitrate(source.encoded_byte_length(), decoder.total_duration());
     let start_position_ms = clamp_position(start_position_ms, duration_ms);
     // 字节跳转路径已经在目标附近顺序打开，不再走 format.seek（它会扫全文件）
-    if start_position_ms > 0 && !use_byte_seek {
-        decoder
-            .try_seek(Duration::from_millis(start_position_ms))
-            .map_err(|error| format!("Could not seek decoder: {error}"))?;
+    if !use_byte_seek {
+        start_decoder_at(&decoder_source, decoder.as_mut(), start_position_ms)?;
     } else if start_position_ms > 0 && use_byte_seek {
         let discarded_ms = segment_start_ms.map_or(0, |segment_start| {
             discard_until_target(decoder.as_mut(), segment_start, start_position_ms)
@@ -731,6 +729,50 @@ fn make_decoder_with_start(
     Ok((decoder, None))
 }
 
+/// 让 `position_ms` 处的声音成为第一个出声的样本
+pub(super) fn start_decoder_at(
+    source: &AudioSource,
+    decoder: &mut dyn AudioDecoder,
+    position_ms: u64,
+) -> Result<(), String> {
+    let lead = untrimmed_lead(source, decoder)
+        .map_err(|error| format!("Could not read the encoder delay: {error}"))?;
+    if position_ms == 0 {
+        // 还没下完的流不能跳转，开头这一小段解出来丢掉
+        let frames = (lead.as_secs_f64() * f64::from(decoder.sample_rate())).round() as u64;
+        let samples = frames * u64::from(decoder.channels().max(1));
+        discard_samples(decoder, samples);
+        return Ok(());
+    }
+    let mut target = Duration::from_millis(position_ms) + lead;
+    if let Some(total) = decoder.total_duration().filter(|total| !total.is_zero()) {
+        target = target.min(total);
+    }
+    decoder
+        .try_seek(target)
+        .map_err(|error| format!("Could not seek decoder: {error}"))
+}
+
+/// 要从录音本身的开头数起时，解码器还留着多长的编码空白；FFmpeg 已经裁掉了
+fn untrimmed_lead(source: &AudioSource, decoder: &dyn AudioDecoder) -> std::io::Result<Duration> {
+    match source {
+        AudioSource::Growing(reader, _, _)
+            if reader.counts_from_recording_start()
+                && decoder.backend() == decoder::DecoderBackend::Symphonia =>
+        {
+            stated_lead(&mut reader.clone(), decoder.sample_rate())
+        }
+        _ => Ok(Duration::ZERO),
+    }
+}
+
+fn discard_samples(decoder: &mut dyn AudioDecoder, samples: u64) {
+    let mut discarded = 0u64;
+    while discarded < samples && decoder.next().is_some() {
+        discarded += 1;
+    }
+}
+
 /// 字节跳转落在分片开头：解码并丢掉分片起点到目标之间的音频，让第一个出声的样本就是目标位置，
 /// 和设成目标的播放时钟对上。分片约 5 秒，不丢的话时钟（以及歌词）会领先声音最多一个分片
 pub(super) fn discard_until_target(
@@ -744,9 +786,6 @@ pub(super) fn discard_until_target(
     }
     let samples = lead_ms.saturating_mul(u64::from(decoder.sample_rate())) / 1_000
         * u64::from(decoder.channels().max(1));
-    let mut discarded = 0u64;
-    while discarded < samples && decoder.next().is_some() {
-        discarded += 1;
-    }
+    discard_samples(decoder, samples);
     lead_ms
 }

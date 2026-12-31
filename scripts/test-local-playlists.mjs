@@ -95,6 +95,7 @@ const local = await readPlaylistHandlers('LocalPlaylistView', [
   toggleSelected: key => selections.push(key),
   trackSelectionKey: track => track.playlistKey,
   tracePlaybackUi() {},
+  lan: { active: false },
   toast: { success() {} },
   t: key => key,
 })

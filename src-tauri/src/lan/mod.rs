@@ -25,6 +25,7 @@ pub(crate) const EVENT_STATE: &str = "lan:state";
 const EVENT_NEARBY: &str = "lan:nearby";
 pub(crate) const EVENT_PRESENTATION: &str = "lan:presentation";
 pub(crate) const EVENT_HOST_SOURCE: &str = "lan:host_source";
+pub(crate) const EVENT_TRACK_END: &str = "lan:track_end";
 const NUDGE_LIMIT_MS: i32 = 2_000;
 
 /// 前端看到的会话状态；房间字段直接沿用协议线格式
