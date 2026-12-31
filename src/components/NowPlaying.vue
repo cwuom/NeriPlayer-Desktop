@@ -750,7 +750,7 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
 
     <!-- 顶栏（融合模式下由 TitleBar 接管） -->
     <header v-if="!props.hideHeader" class="np-header">
-      <button class="np-icon-btn" @click.stop="emit('collapse')">
+      <button class="np-icon-btn" :title="t('explore.collapse')" :aria-label="t('explore.collapse')" @click.stop="emit('collapse')">
         <span class="material-symbols-rounded">keyboard_arrow_down</span>
       </button>
       <div class="np-header-center">
@@ -764,7 +764,7 @@ const { canViewAlbum, albumLinkLabel, openCurrentAlbum } = useTrackNavigation(sh
         </transition>
       </div>
       <ModBarButtons v-if="player.hasPlaybackSession" place="player.top" />
-      <button v-if="player.hasPlaybackSession" class="np-icon-btn" @click="showMoreSheet = !showMoreSheet">
+      <button v-if="player.hasPlaybackSession" class="np-icon-btn" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click="showMoreSheet = !showMoreSheet">
         <span class="material-symbols-rounded">more_vert</span>
       </button>
       <span v-else class="np-header-spacer" aria-hidden="true" />

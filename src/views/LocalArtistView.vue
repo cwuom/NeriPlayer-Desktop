@@ -90,7 +90,7 @@ onMounted(load)
 <template>
   <div class="detail-view" @scroll.passive="onScroll">
     <div class="detail-header" data-tauri-drag-region>
-      <button class="back-btn" @click="router.back()">
+      <button class="back-btn" :title="t('common.back')" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
       <div class="header-title">{{ artistName }}</div>

@@ -882,13 +882,13 @@ function enterDelay(index: number): string {
               <button class="comments-icon-btn lightbox-close" :aria-label="t('common.close')" @click="preview = null">
                 <span class="material-symbols-rounded">close</span>
               </button>
-              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav prev" @click="stepPreview(-1)">
+              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav prev" :title="t('home.previous_page')" :aria-label="t('home.previous_page')" @click="stepPreview(-1)">
                 <span class="material-symbols-rounded">chevron_left</span>
               </button>
               <Transition name="comments-fade" mode="out-in">
                 <BilibiliCoverImage :key="preview.images[preview.index].url" :src="preview.images[preview.index].url" class="lightbox-image" />
               </Transition>
-              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav next" @click="stepPreview(1)">
+              <button v-if="preview.images.length > 1" class="comments-icon-btn lightbox-nav next" :title="t('home.next_page')" :aria-label="t('home.next_page')" @click="stepPreview(1)">
                 <span class="material-symbols-rounded">chevron_right</span>
               </button>
               <span v-if="preview.images.length > 1" class="lightbox-index">{{ preview.index + 1 }} / {{ preview.images.length }}</span>

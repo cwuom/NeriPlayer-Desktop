@@ -607,7 +607,7 @@ onMounted(() => {
         @blur="isFocused = false"
         @keydown.enter="rememberSearch"
       />
-      <button v-if="searchQuery" class="clear-btn" @click="searchQuery = ''; searchStore.clear()">
+      <button v-if="searchQuery" class="clear-btn" :title="t('common.clear')" :aria-label="t('common.clear')" @click="searchQuery = ''; searchStore.clear()">
         <span class="material-symbols-rounded" style="font-size: 20px">close</span>
       </button>
     </div>

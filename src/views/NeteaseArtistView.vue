@@ -243,7 +243,7 @@ onUnmounted(() => { generation++ })
 <template>
   <div class="detail-view" @scroll.passive="onViewScroll">
     <header class="detail-header" data-tauri-drag-region>
-      <button class="back-btn" @click="router.back()">
+      <button class="back-btn" :title="t('common.back')" :aria-label="t('common.back')" @click="router.back()">
         <span class="material-symbols-rounded">arrow_back</span>
       </button>
       <div class="artist-header-title">{{ header?.name || String(route.query.name || '') }}</div>

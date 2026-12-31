@@ -249,7 +249,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
               @focusin="player.prefetchIntent(track)"
               @contextmenu.prevent.stop="openTrackMenu($event, track)"
             >
-              <button v-if="selectionMode" type="button" class="track-select" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
+              <button v-if="selectionMode" type="button" class="track-select" :title="t('download.select')" :aria-label="t('download.select')" :aria-pressed="selectedIds.has(track.id)" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
                 <span class="material-symbols-rounded filled">{{ selectedIds.has(track.id) ? 'check_circle' : 'radio_button_unchecked' }}</span>
               </button>
               <div v-else class="track-index">
@@ -268,7 +268,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
               </div>
               <div class="track-album">{{ track.album }}</div>
               <div class="track-duration">{{ formatTrackDuration(track.durationMs) }}</div>
-              <button v-if="!selectionMode" type="button" class="track-more" @click.stop="openTrackMenu($event, track)">
+              <button v-if="!selectionMode" type="button" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, track)">
                 <span class="material-symbols-rounded">more_vert</span>
               </button>
             </div>

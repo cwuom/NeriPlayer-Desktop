@@ -591,7 +591,7 @@ onUnmounted(() => {
           @click.stop
         >drag_handle</span>
         <!-- 受保护歌单不显示三点菜单 -->
-        <button v-else-if="!isProtectedPlaylist(pl) && !isMultiSelectMode" class="pl-more" @click.stop="openContextMenu($event, pl)">
+        <button v-else-if="!isProtectedPlaylist(pl) && !isMultiSelectMode" class="pl-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openContextMenu($event, pl)">
           <span class="material-symbols-rounded" style="font-size: 20px">more_vert</span>
         </button>
       </div>

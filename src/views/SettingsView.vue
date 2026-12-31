@@ -1306,6 +1306,8 @@ for (const dialog of [
                 </div>
                 <button
                   class="download-cancel-btn"
+                  :title="t('download.cancel_task')"
+                  :aria-label="t('download.cancel_task')"
                   :disabled="task.status === 'cancelling' || task.status === 'cancelled' || task.status === 'error' || task.status === 'already_exists'"
                   @click="cancelDownload(task.trackId)"
                 >

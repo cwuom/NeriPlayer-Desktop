@@ -290,7 +290,7 @@ onUnmounted(() => {
           </template>
         </div>
       </div>
-      <button class="lt-close" @click="close">
+      <button class="lt-close" :title="t('common.close')" :aria-label="t('common.close')" @click="close">
         <span class="material-symbols-rounded">close</span>
       </button>
     </header>

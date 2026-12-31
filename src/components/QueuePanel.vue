@@ -342,7 +342,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
         <button v-if="player.queue.length > 0" class="queue-clear" @click="clearQueue">
           {{ t('player.clear_queue') }}
         </button>
-        <button class="queue-close" @click="emit('close')">
+        <button class="queue-close" :title="t('common.close')" :aria-label="t('common.close')" @click="emit('close')">
           <span class="material-symbols-rounded">close</span>
         </button>
       </header>
@@ -418,10 +418,10 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
           >
             <span class="material-symbols-rounded">drag_handle</span>
           </button>
-          <button class="qi-more" :title="t('player.more_options')" @click.stop="openQueueContextMenu($event, entry.queueIndex)">
+          <button class="qi-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openQueueContextMenu($event, entry.queueIndex)">
             <span class="material-symbols-rounded">more_vert</span>
           </button>
-          <button class="qi-remove" @click.stop="removeFromQueue(entry.queueIndex)">
+          <button class="qi-remove" :title="t('server.remove')" :aria-label="t('server.remove')" @click.stop="removeFromQueue(entry.queueIndex)">
             <span class="material-symbols-rounded">close</span>
           </button>
         </div>
