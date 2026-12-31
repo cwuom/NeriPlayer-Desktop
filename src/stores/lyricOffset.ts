@@ -206,14 +206,20 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
     saving = false
   }
 
-  /** `edited` 是正在播放的那首，歌单里的那一份也要改；两边有一边没写上，之后就一起补写 */
+  /** `edited` 是正在播放的那首，歌单里的那一份也要改；两边都写上了才算 */
+  async function isEditWritten(trackKey: string, offsetMs: number, edited: TrackInfo | null): Promise<boolean> {
+    const isRecorded = isWritten('set_lyric_offset', { trackKey, offsetMs })
+    if (!edited) return isRecorded
+    // 两次写入按发出的先后排队
+    const inPlaylists = await persistTrackSyncPayload(edited)
+    return await isRecorded && inPlaylists !== null
+  }
+
   async function saveOffset(trackKey: string, offsetMs: number, edited: TrackInfo | null) {
     const turn = ++setCount
     setting.set(trackKey, turn)
     unsaved.delete(trackKey)
-    const inPlaylists = edited && Promise.resolve().then(() => persistTrackSyncPayload(edited))
-    const isRecorded = await isWritten('set_lyric_offset', { trackKey, offsetMs })
-    const failed = await inPlaylists === null && edited !== null || !isRecorded
+    const failed = !await isEditWritten(trackKey, offsetMs, edited)
     // 又调了一次，由那一次接着处理
     if (setting.get(trackKey) !== turn) return
     setting.delete(trackKey)
