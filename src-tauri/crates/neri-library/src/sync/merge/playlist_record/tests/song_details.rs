@@ -415,3 +415,56 @@ fn a_title_edited_after_an_interrupted_first_sync_survives_a_later_drag() {
     assert_eq!(second.title("2"), Some("new"));
     assert_eq!(second.name(), "renamed elsewhere");
 }
+
+impl Device {
+    /// 改了来源的默认偏移，歌单里的跟着换算：歌单时间只比上次的改动晚一点，见 `rebase_lyric_offsets`
+    fn convert_offset(&mut self, offset: i64) {
+        let at = self.playlist().modified_at + 1;
+        self.edit_song("1", at, |song| song.user_lyric_offset_ms = offset);
+    }
+}
+
+fn pair_with_an_offset() -> (Device, Device, Cloud) {
+    synced_pair(vec![SyncSong {
+        user_lyric_offset_ms: 500,
+        ..added("1", 10)
+    }])
+}
+
+/// 甲改了歌名还没同步，乙随后改了默认偏移：换算是自动的，不能盖掉甲的改动，另一台是旧版也一样
+#[test]
+fn a_converted_offset_does_not_undo_an_edit_elsewhere() {
+    for outdated in [false, true] {
+        for second_first in [true, false] {
+            let (mut first, mut second, mut cloud) = pair_with_an_offset();
+            if outdated {
+                first.outdated = true;
+                forget_records(&mut first);
+            }
+            first.retitle("1", "title", 200);
+            second.convert_offset(400);
+            if second_first {
+                second.sync(&mut cloud, 310);
+            }
+            settle(&mut first, &mut second, &mut cloud);
+            assert_eq!(second.title("1"), Some("title"), "outdated: {outdated}");
+        }
+    }
+}
+
+/// 甲没动过这首歌，只是拖动过歌单也一样；来回换算两次也不能变回去
+#[test]
+fn a_converted_offset_reaches_the_other_device() {
+    for dragged in [false, true] {
+        let (mut first, mut second, mut cloud) = pair_with_an_offset();
+        if dragged {
+            first.drag_playlists(300);
+        }
+        for offset in [400, 500, 400] {
+            second.convert_offset(offset);
+            settle(&mut first, &mut second, &mut cloud);
+            assert_eq!(first.song("1").user_lyric_offset_ms, offset);
+            assert_eq!(second.song("1").user_lyric_offset_ms, offset);
+        }
+    }
+}

@@ -112,9 +112,10 @@ pub fn rebase_lyric_offsets(
         write_member(transaction, member)?;
         playlists.insert(member.playlist_id);
     }
-    let now = chrono::Utc::now().timestamp_millis();
     for playlist_id in &playlists {
-        refresh_playlist_row(transaction, *playlist_id, Some(now))?;
+        // 不是用户改的歌单，时间只比上次的改动晚一点：记成现在的话，
+        // 别的设备刚改、还没同步过来的歌名会被这边整组盖掉
+        refresh_playlist_row(transaction, *playlist_id, Some(0))?;
     }
     Ok(!playlists.is_empty())
 }

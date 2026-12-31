@@ -751,7 +751,8 @@ fn a_new_default_offset_reaches_the_playlists_so_a_sync_keeps_it() {
         mixed.iter().map(|(_, offset)| *offset).collect::<Vec<_>>(),
         [300, 0, 70, 500, 300, -40]
     );
-    assert!(stored.playlists[0].modified_at > 1);
+    // 比上次的改动晚，又不抢在别的设备刚改的歌名前面
+    assert_eq!(stored.playlists[0].modified_at, 2);
     assert_eq!(
         (offsets(1), stored.playlists[1].modified_at),
         (vec![("qq:1".to_string(), 500)], 1)
