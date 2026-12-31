@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { RepeatMode, TrackInfo } from '@/types/track'
 import { isQueueReplacement } from '@/modules/playback/playbackQueue'
-import { songPartKey } from '@/modules/playback/songPart'
+import { songPartKey } from '@/modules/bilibili/songPart'
 import { loadedPlaybackTrackKey } from '@/modules/playback/playbackRequest'
 import { lanTakeover, type LanTakeoverHandlers, type QueueBatchResult } from './lanTakeover'
 import type { PlaybackCommandSource, PlayerCoreState } from './types'
