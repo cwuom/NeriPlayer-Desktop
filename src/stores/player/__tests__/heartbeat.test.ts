@@ -413,6 +413,19 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toContain('netease:20')
   })
 
+  it('refills after a mark that blocked every recommendation is taken back', async () => {
+    const state = setup(['netease:1'])
+    useDislikesStore().entries = [songEntry('netease:20')]
+    mocks.invoke = async () => ({ status: 'ok', songs: [song(20)] })
+    state.setHeartbeatEnabled(true)
+    state.isPlaying.value = true
+    await flushPromises()
+    expect(ids(state.queue.value)).toEqual(['netease:1'])
+    useDislikesStore().entries = []
+    await flushPromises()
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:20'])
+  })
+
   it('does not ask again just because skipping its own recommendations was counted', async () => {
     const state = setup(['netease:1'])
     state.setHeartbeatEnabled(true)

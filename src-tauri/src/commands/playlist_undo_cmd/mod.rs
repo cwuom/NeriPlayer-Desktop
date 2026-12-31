@@ -7,7 +7,8 @@ use neri_common::error::AppResult;
 use neri_library::library::lyric_offsets;
 use neri_library::library::playlist::PlaylistStore;
 use neri_library::sync::manager;
-use neri_model::sync::models::{SyncCausalToken, UNDONE_ADDITION_AT};
+use neri_library::sync::merge::known_without_token;
+use neri_model::sync::models::{SyncCausalToken, SyncPlaylistSongDeletion};
 use tauri::{AppHandle, Emitter};
 
 use super::library_cmd::{insert_tracks, sync_tokens};
@@ -79,14 +80,13 @@ fn take_back(
         if mine.is_empty() {
             return true;
         }
+        // 云端早就有这首歌，只是旧版没给它写标识。刚同步过，现在它认的就是这一次的标识，不能收回
+        if mine.iter().any(known_without_token) {
+            return true;
+        }
         let added_elsewhere = !others.is_empty();
         song.sync_membership_tokens = others;
-        let mut deletion =
-            manager::track_to_playlist_song_deletion_pub(playlist_id, track, device_id.to_owned());
-        // 只删这一次加的，同步时别的设备加的不会被一起删掉
-        deletion.removed_membership_tokens = mine;
-        deletion.deleted_at = UNDONE_ADDITION_AT;
-        taken.push(deletion);
+        taken.extend(mine);
         added_elsewhere
     });
     if taken.is_empty() {
@@ -94,7 +94,12 @@ fn take_back(
     }
     playlist.touch(chrono::Utc::now().timestamp_millis());
     let removed = before - playlist.tracks.len();
-    store.record_playlist_song_deletions(taken);
+    store.record_playlist_song_deletion(SyncPlaylistSongDeletion::undone_additions(
+        playlist_id.to_string(),
+        taken,
+        chrono::Utc::now().timestamp_millis(),
+        device_id.to_owned(),
+    ));
     (removed, true)
 }
 
@@ -102,6 +107,8 @@ fn take_back(
 mod tests {
     use super::*;
     use neri_library::library::playlist::Playlist;
+    use neri_library::sync::merge::{remember_untokened, three_way_merge, SyncBase};
+    use neri_model::sync::models::{SyncData, SyncPlaylist, SyncSong};
 
     fn token(device: &str, counter: i64) -> SyncCausalToken {
         SyncCausalToken {
@@ -191,9 +198,6 @@ mod tests {
     /// 回归：撤销的记录带着删除时间，第一次同步时把云端早就收藏的同一首歌（旧版写的，没有令牌）一起删了
     #[test]
     fn an_undo_leaves_an_older_copy_in_the_cloud_alone() {
-        use neri_library::sync::merge::{three_way_merge, SyncBase};
-        use neri_model::sync::models::{SyncData, SyncPlaylist};
-
         let playlist_id = -1001;
         for added_at in [5, 0] {
             let playlist = |tracks| Playlist {
@@ -237,5 +241,88 @@ mod tests {
             let merged = three_way_merge(&local, &data(vec![added], 5), 0, &SyncBase::default());
             assert!(merged.playlists[0].songs.is_empty());
         }
+    }
+
+    fn favorites(songs: Vec<SyncSong>, modified_at: i64) -> SyncData {
+        SyncData {
+            playlists: vec![SyncPlaylist {
+                id: "-1001".into(),
+                name: "Mix".into(),
+                songs,
+                created_at: 1,
+                modified_at,
+                is_deleted: false,
+                song_order_version: 1,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn untokened(id: &str) -> SyncSong {
+        SyncSong {
+            added_at: 5,
+            ..manager::track_to_sync_song(&song(id))
+        }
+    }
+
+    /// 回归：加歌后撤销，空收藏传上去，另一台设备第一次同步时把自己的旧收藏清空了
+    #[test]
+    fn an_undone_addition_does_not_empty_the_favorites_of_another_device() {
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![Playlist {
+            id: -1001,
+            name: "Mix".into(),
+            tracks: Vec::new(),
+            modified_at: 1,
+        }];
+        let marks = vec![token("undo-first", 1)];
+        insert_tracks(&mut store, -1001, vec![song("netease:1")], |_| {
+            Ok(marks.clone())
+        })
+        .unwrap();
+        take_back(
+            &mut store,
+            -1001,
+            &marks.into_iter().collect(),
+            "undo-first",
+        );
+        let mut cloud = favorites(Vec::new(), store.playlists[0].modified_at as i64);
+        cloud.playlist_song_deletions = store.playlist_song_deletions;
+        let other = favorites(vec![untokened("netease:1"), untokened("netease:2")], 5);
+        for (local, remote) in [(&other, &cloud), (&cloud, &other)] {
+            let merged = three_way_merge(local, remote, 0, &SyncBase::default());
+            assert_eq!(merged.playlists[0].songs.len(), 2);
+        }
+    }
+
+    /// 回归：云端早就收藏过的歌又加了一次，第一次同步完再撤销，云端那一份也没了
+    #[test]
+    fn an_undo_after_the_first_sync_keeps_what_the_cloud_already_had() {
+        let marks = vec![token("undo-later", 1), token("undo-later", 2)];
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![Playlist {
+            id: -1001,
+            name: "Mix".into(),
+            tracks: Vec::new(),
+            modified_at: 1,
+        }];
+        insert_tracks(
+            &mut store,
+            -1001,
+            vec![song("netease:1"), song("netease:2")],
+            |_| Ok(marks.clone()),
+        )
+        .unwrap();
+        let songs = store.playlists[0].tracks.iter();
+        let local = favorites(
+            songs
+                .map(|track| track.sync_payload.clone().unwrap())
+                .collect(),
+            9,
+        );
+        remember_untokened(&local, &favorites(vec![untokened("netease:1")], 5));
+        let marks = marks.into_iter().collect();
+        assert_eq!(take_back(&mut store, -1001, &marks, "undo-later").0, 1);
+        assert_eq!(ids(&store), ["netease:1"]);
     }
 }

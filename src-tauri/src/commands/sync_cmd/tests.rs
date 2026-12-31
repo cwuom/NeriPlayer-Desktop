@@ -1634,6 +1634,11 @@ fn songs_from_an_old_backup_keep_their_known_memberships() {
     };
     assert_eq!(tokens(&local[0].songs), [vec![1], vec![2], vec![]]);
 
+    // 备份之后删掉又加回来过：现在的令牌也要留着，否则再删时只收回备份里那个旧的
+    let mut readded = vec![playlist("10", vec![song("1", &[7])])];
+    merge_imported_playlists(&mut readded, vec![playlist("10", vec![song("1", &[1])])]);
+    assert_eq!(tokens(&readded[0].songs), [vec![1, 7]]);
+
     let removed = local[0].songs.remove(0);
     let edited = SyncData {
         playlists: local,

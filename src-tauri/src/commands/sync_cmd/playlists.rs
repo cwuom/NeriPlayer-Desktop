@@ -170,7 +170,7 @@ pub(super) fn merge_imported_playlists(
     replaced
 }
 
-/// 旧备份没有成员令牌。同一个歌单里还是那首歌就沿用原来的，
+/// 旧备份没有成员令牌，或者只有备份那时的。同一个歌单里还是那首歌就并上现在的，
 /// 否则导入后删掉它，删除记录对不上云端那次加入，下次同步又会回来
 fn inherit_memberships(
     imported: &mut neri_model::sync::models::SyncPlaylist,
@@ -184,9 +184,11 @@ fn inherit_memberships(
             .extend_from_slice(&song.sync_membership_tokens);
     }
     for song in &mut imported.songs {
-        if song.sync_membership_tokens.is_empty() {
-            let known = tokens.get(&song.identity().stable_key()).cloned();
-            song.sync_membership_tokens = known.unwrap_or_default();
+        if let Some(known) = tokens.get(&song.identity().stable_key()) {
+            song.sync_membership_tokens.extend_from_slice(known);
+            song.sync_membership_tokens = neri_model::sync::models::normalize_sync_causal_tokens(
+                &song.sync_membership_tokens,
+            );
         }
     }
 }

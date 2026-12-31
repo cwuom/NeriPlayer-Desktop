@@ -1,5 +1,8 @@
 // 三方合并算法：对齐 Android GitHubSyncManager.performThreeWayMerge
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use parking_lot::Mutex;
 
 use super::models::*;
 
@@ -43,6 +46,7 @@ pub(super) use playlists::{pending_renames, system_names};
 use recent::*;
 use song_details::*;
 use songs::*;
+pub use songs::{known_without_token, remember_untokened};
 use stats::*;
 // 同步引擎在 sync 内部直接复用的局部合并
 pub(super) use recent::{merge_recent_play_deletions, merge_recent_plays};

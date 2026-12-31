@@ -1343,6 +1343,35 @@ mod tests {
     }
 
     /// 回归：移出本地歌曲时把文件的完整路径记进了删除记录，下次同步就上传了
+    /// 回归：在线歌曲的载荷里记着本机的缓存文件，删除时整条记录被当成本地文件丢掉，下次同步歌又回来了
+    #[test]
+    fn removing_an_online_song_with_a_cached_file_is_recorded_without_the_path() {
+        use crate::sync::manager::track_to_playlist_song_deletion_pub;
+        let track: TrackInfo = serde_json::from_value(serde_json::json!({
+            "id": "netease:7", "title": "T", "artist": "A", "album": "Album", "duration_ms": 1000,
+            "cover_url": null, "url": "", "source": "netease",
+            "sync_payload": {
+                "id": 7, "name": "T", "artist": "A", "album": "Album", "albumId": 0, "durationMs": 1000,
+                "coverUrl": null, "mediaUri": "content://media/external/audio/7", "addedAt": 5,
+                "channelId": "netease", "audioId": "7",
+                "syncMembershipTokens": [{"deviceId": "phone", "counter": 3}],
+            },
+        }))
+        .unwrap();
+        let mut store = PlaylistStore::default();
+        store.record_playlist_song_deletion(track_to_playlist_song_deletion_pub(
+            1,
+            &track,
+            "desktop".into(),
+        ));
+        let [deletion] = &store.playlist_song_deletions[..] else {
+            panic!("{:?}", store.playlist_song_deletions);
+        };
+        assert_eq!(deletion.media_uri, None);
+        assert_eq!(deletion.song_id, "7");
+        assert_eq!(deletion.removed_membership_tokens[0].counter, 3);
+    }
+
     #[test]
     fn removing_a_local_song_leaves_no_deletion_record() {
         let mut store = PlaylistStore::default();
