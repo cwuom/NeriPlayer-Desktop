@@ -1058,7 +1058,7 @@ impl SimulatedDevice {
             })
             .collect();
         let previous = std::mem::take(&mut self.base.records);
-        self.base.records = record_playlists(&self.data.playlists, previous);
+        self.base.records = record_playlists(&self.data.playlists, &Default::default(), previous);
         self.last_sync_time = now;
     }
 

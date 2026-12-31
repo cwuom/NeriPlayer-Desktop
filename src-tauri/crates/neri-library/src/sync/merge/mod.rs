@@ -33,9 +33,12 @@ pub(super) use lyrics::{
 use moods::merge_moods;
 pub(crate) use moods::{mood_lessons, normalize_moods};
 use playlist_order::*;
-use playlist_record::Changed;
 pub use playlist_record::PlaylistRecord;
-pub(super) use playlist_record::{confirm_published, note_publishing, record_playlists};
+pub(super) use playlist_record::{
+    confirm_published, note_publishing, record_playlists, PendingRenames,
+};
+use playlist_record::{shared_playlists, Changed};
+pub(super) use playlists::pending_renames;
 use playlists::*;
 use recent::*;
 use song_details::*;

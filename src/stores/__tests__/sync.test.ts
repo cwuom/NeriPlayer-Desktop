@@ -211,6 +211,20 @@ describe('sync store', () => {
       expect(router.callsOf('get_github_sync_config')).toHaveLength(1)
     })
 
+    it.each([
+      ['sync_github', 'syncGitHub'],
+      ['sync_webdav', 'syncWebDav'],
+    ] as const)('asks to settle playlists renamed on both sides after %s', async (command, method) => {
+      const pendingRenames = [{ localName: 'here', remoteName: 'there' }, { localName: 'a', remoteName: 'b' }]
+      router.set(command, () => ({ success: true, message: 'ok', pendingRenames }))
+      const sync = useSyncStore()
+
+      await sync[method]()
+      await sync[method](true)
+
+      expect(mocks.toasts).toEqual(['info:settings.sync_rename_pending|{"count":2,"local":"here","remote":"there"}'])
+    })
+
     it('drops the result when GitHub is disconnected mid-sync but still keeps lyric offsets', async () => {
       const pending = deferred<unknown>()
       router.on('sync_github', () => pending.promise)

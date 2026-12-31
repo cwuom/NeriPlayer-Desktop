@@ -2078,6 +2078,7 @@
     "github_disconnected": "GitHub sync disconnected",
     "webdav_sync_success": "WebDAV sync complete",
     "sync_deferred": "Local data changed during sync. Another sync will run shortly.",
+    "sync_rename_pending": "{count} playlist names differ. Here “{local}”, in the cloud “{remote}”. Rename one and sync again.",
     "github_token_expired": "The GitHub token is invalid or has expired. Connect GitHub sync again.",
     "github_create_repo_denied": "This token cannot create repositories. A classic token needs the repo scope; a fine-grained token needs Administration read/write access. Alternatively, create the repository on GitHub first and choose \"Use Existing Repository\".",
     "github_rate_limited": "GitHub is rate limiting requests. Sync will retry automatically at {time}.",

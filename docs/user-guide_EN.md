@@ -435,8 +435,9 @@ Current sync targets:
   rather than replacing the whole library with the last write. When playlists were dragged on several devices,
   the last drag normally decides their order.
   A playlist's name and song order follow the device that really changed them, so dragging playlists elsewhere
-  later does not undo the change. When two devices renamed the same playlist, the name from the device
-  that synced last is kept. Custom song titles, artists, covers and lyric offsets also follow the device
+  later does not undo the change. When two devices gave the same playlist different names, the cloud keeps
+  the one synced first and each device keeps showing its own; a manual sync points this out, and renaming
+  the playlist on either side settles it. Custom song titles, artists, covers and lyric offsets also follow the device
   that really changed them.
 - **Conditional publication**: reads use a fixed commit, and publication checks the branch head.
   Branch conflicts are reported or trigger a new merge rather than force-overwriting another device's commit.

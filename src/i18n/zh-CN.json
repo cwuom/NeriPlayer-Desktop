@@ -2078,6 +2078,7 @@
     "github_disconnected": "已断开 GitHub 同步",
     "webdav_sync_success": "WebDAV 同步完成",
     "sync_deferred": "同步期间本地数据有变化，稍后会自动再同步一次",
+    "sync_rename_pending": "有 {count} 个歌单名称待确认。本机“{local}”，云端“{remote}”。请在一端改名后再次同步。",
     "github_token_expired": "GitHub 令牌无效或已失效，请重新连接 GitHub 同步",
     "github_create_repo_denied": "当前 Token 没有创建仓库的权限。经典 Token 需勾选 repo 权限，细粒度 Token 需授予 Administration 读写权限；也可以先在 GitHub 手动建好仓库，再选择“使用已有仓库”。",
     "github_rate_limited": "GitHub 请求过于频繁，将在 {time} 自动重试",

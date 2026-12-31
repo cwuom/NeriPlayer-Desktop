@@ -2078,6 +2078,7 @@
     "github_disconnected": "GitHub同期を解除しました",
     "webdav_sync_success": "WebDAV同期完了",
     "sync_deferred": "同期中にローカルデータが変更されました。まもなく再同期します。",
+    "sync_rename_pending": "{count}件のプレイリスト名が異なります。このPCは「{local}」、クラウドは「{remote}」。片方を変更して再同期してください。",
     "github_token_expired": "GitHub トークンが無効か、有効期限が切れています。GitHub 同期を再接続してください。",
     "github_create_repo_denied": "このトークンにはリポジトリを作成する権限がありません。クラシックトークンは repo スコープ、細粒度トークンは Administration の読み書き権限が必要です。先に GitHub でリポジトリを作成し、「既存リポジトリを使用」を選ぶこともできます。",
     "github_rate_limited": "GitHub のリクエスト制限中です。{time} に自動で再試行します。",

@@ -146,7 +146,10 @@ fn merge_single_playlist(
         .map_or((local, remote), |(local, remote)| (local, remote));
     SyncPlaylist {
         id: local.id.clone(),
-        name: merge_name(local, remote, last_sync_time, base).to_string(),
+        name: match name_source(local, remote, last_sync_time, base) {
+            NameSource::Remote => remote.name.clone(),
+            NameSource::Local | NameSource::Pending => local.name.clone(),
+        },
         songs: merge_members(
             local,
             remote,
@@ -162,31 +165,70 @@ fn merge_single_playlist(
     }
 }
 
-/// 只有一边改过名就听那一边；两边都改过时留本机的，另一台下次同步会认出只有远端改过。
-/// 按修改时间裁决会让快钟设备永远赢，两台设备的结果也可能不同
-fn merge_name<'a>(
-    local: &'a SyncPlaylist,
-    remote: &'a SyncPlaylist,
+enum NameSource {
+    Local,
+    Remote,
+    /// 两边各改了一个名字：本机和远端各留各的，等用户改其中一个
+    Pending,
+}
+
+/// 只有一边改过名就听那一边。两边都改过时按修改时间裁决会让快钟设备永远赢，
+/// 听本机的又会盖掉另一台设备先同步上去的名字（对齐 Android SyncPlaylistNamePolicy）
+fn name_source(
+    local: &SyncPlaylist,
+    remote: &SyncPlaylist,
     last_sync_time: i64,
     base: &SyncBase,
-) -> &'a str {
-    let changed = base
-        .name_changes(local, remote)
-        .unwrap_or_else(|| Changed::since(last_sync_time, local, remote));
-    let takes_remote = match changed {
-        Changed { local: true, .. } => {
-            base.names_alternate(local, remote) && remote.name > local.name
-        }
-        Changed { remote: true, .. } => true,
-        // 没有记录、看时间又都没改过：本机的名字早就同步过，多半是对方晚上传的改名。坚持本机的话，
-        // 两台设备会轮流上传；本机时间更晚则是刚从另一个同步目标收到的
-        _ => remote.modified_at >= local.modified_at,
-    };
-    if takes_remote {
-        &remote.name
-    } else {
-        &local.name
+) -> NameSource {
+    if local.name == remote.name || is_system(local) || is_system(remote) {
+        return NameSource::Local;
     }
+    let recorded = base.name_changes(local, remote);
+    let takes_remote =
+        match recorded.unwrap_or_else(|| Changed::since(last_sync_time, local, remote)) {
+            Changed {
+                local: true,
+                remote: true,
+            } => return NameSource::Pending,
+            Changed { local: true, .. } => {
+                base.names_alternate(local, remote) && remote.name > local.name
+            }
+            Changed { remote: true, .. } => true,
+            // 上次就在等用户处理，之后谁都没再改
+            _ if recorded.is_some() => return NameSource::Pending,
+            // 没有记录、看时间又都没改过：本机的名字早就同步过，多半是对方晚上传的改名。坚持本机的话，
+            // 两台设备会轮流上传；本机时间更晚则是刚从另一个同步目标收到的
+            _ => remote.modified_at >= local.modified_at,
+        };
+    if takes_remote {
+        NameSource::Remote
+    } else {
+        NameSource::Local
+    }
+}
+
+/// 系统歌单的名字由各端自己定，不是用户改的
+fn is_system(playlist: &SyncPlaylist) -> bool {
+    let id = playlist.id.parse();
+    id.is_ok_and(|id| crate::sync::manager::is_system_playlist(id, &playlist.name))
+}
+
+/// 合并结果里留着本机名字、上传时要换成远端名字的歌单
+pub(in crate::sync) fn pending_renames(
+    local: &SyncData,
+    remote: &SyncData,
+    last_sync_time: i64,
+    base: &SyncBase,
+) -> PendingRenames {
+    shared_playlists(&local.playlists, &remote.playlists)
+        .filter(|(local, remote)| {
+            matches!(
+                name_source(local, remote, last_sync_time, base),
+                NameSource::Pending
+            )
+        })
+        .map(|(local, remote)| (local.id.clone(), remote.name.clone()))
+        .collect()
 }
 
 fn merge_members(

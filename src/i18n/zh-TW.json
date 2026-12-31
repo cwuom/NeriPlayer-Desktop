@@ -2078,6 +2078,7 @@
     "github_disconnected": "已斷開 GitHub 同步",
     "webdav_sync_success": "WebDAV 同步完成",
     "sync_deferred": "同步期間本機資料有變更，稍後會自動再同步一次",
+    "sync_rename_pending": "有 {count} 個播放清單名稱待確認。本機「{local}」，雲端「{remote}」。請在一端改名後再次同步。",
     "github_token_expired": "GitHub 權杖無效或已失效，請重新連線 GitHub 同步",
     "github_create_repo_denied": "目前的 Token 沒有建立儲存庫的權限。傳統 Token 需勾選 repo 權限，細粒度 Token 需授予 Administration 讀寫權限；也可以先在 GitHub 手動建立儲存庫，再選擇「使用已有儲存庫」。",
     "github_rate_limited": "GitHub 請求過於頻繁，將於 {time} 自動重試",
