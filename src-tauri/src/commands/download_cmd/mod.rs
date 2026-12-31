@@ -35,6 +35,7 @@ use validation::{sweep_stale_download_markers, validate_manifest_files};
 pub(crate) use neri_library::download_metadata as metadata;
 use neri_library::downloads::{validate_download_audio, DownloadedTrack};
 use neri_library::lyrics::lrc_text::build_translation_lrc_text;
+use neri_platform::api::netease::album_placement::AlbumPlacement;
 
 mod artwork;
 
@@ -382,6 +383,26 @@ async fn fetch_original_download_lyrics(
     }
 }
 
+/// 音频已经下好了，不能为了几个标签一直等
+const ALBUM_PLACEMENT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 查不到、超时或来自其他平台时标签照写，下载不算失败
+async fn fetch_album_placement(client: &reqwest::Client, track_id: &str) -> Option<AlbumPlacement> {
+    let id = extract_netease_id(track_id)?;
+    let netease = neri_platform::api::netease::client::NeteaseClient::new(client);
+    match tokio::time::timeout(ALBUM_PLACEMENT_TIMEOUT, netease.get_album_placement(id)).await {
+        Ok(Ok(placement)) => placement,
+        Ok(Err(error)) => {
+            log::warn!(target: "download", "album placement lookup failed: {error}");
+            None
+        }
+        Err(_) => {
+            log::warn!(target: "download", "album placement lookup timed out");
+            None
+        }
+    }
+}
+
 /// 自建服务器和模组的歌本来就可能没有封面，给的也可能是空的或坏的
 fn is_optional_cover(url: &str) -> bool {
     resource::is_server_resource(url) || neri_platform::api::mod_media::is_cover(url)
@@ -466,7 +487,16 @@ async fn write_download_sidecars(
         };
         Ok::<_, AppError>((original_bundle, lyrics))
     };
-    let (cover, (original_bundle, lyrics)) = tokio::try_join!(fetch_cover, fetch_lyrics)?;
+    let fetch_placement = async {
+        // 关掉元数据补齐时不写标签，不用查
+        if !require_cover {
+            return Ok(None);
+        }
+        Ok(fetch_album_placement(client, &track.id).await)
+    };
+    let (cover, (original_bundle, lyrics), placement) =
+        tokio::try_join!(fetch_cover, fetch_lyrics, fetch_placement)?;
+    metadata.album_placement = placement;
     if let Some(lrc_text) = original_bundle
         .as_ref()
         .map(|bundle| bundle.0.clone())

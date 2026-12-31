@@ -362,6 +362,9 @@ check live performances, covers, and edited versions manually.
   When metadata completion is enabled, artwork or tag processing failures mark the task as failed and allow retry.
 - Metadata completion is enabled by default; standardized lyric embedding is disabled by default.
   Information absent from the source is not invented.
+- Songs downloaded from NetEase get their track number, disc number, and album artist written into the file, so other
+  players keep duets in the same album and in its original order. If the lookup fails, these tags are left out.
+  Files downloaded earlier are not changed; download them again if you need the tags.
 - Startup restores unfinished tasks and resolves/downloads them again.
   Cancellation and retry do not provide byte-range resume.
 - A redownload prepares the audio, tags, lyrics, and artwork in `.tmp` inside the download folder, then replaces

@@ -1209,6 +1209,16 @@ impl NeteaseClient {
         .await
     }
 
+    /// 歌曲在专辑里的位置；`None` 表示平台上没有这首歌
+    pub async fn get_album_placement(
+        &self,
+        song_id: u64,
+    ) -> AppResult<Option<super::album_placement::AlbumPlacement>> {
+        let request = super::encyclopedia::EncyclopediaRequest::SongDetail(song_id);
+        let body = self.encyclopedia_get(request).await?;
+        super::album_placement::parse_album_placement(&body, song_id)
+    }
+
     async fn encyclopedia_get(
         &self,
         request: super::encyclopedia::EncyclopediaRequest,

@@ -7,11 +7,14 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use neri_common::error::{AppError, AppResult};
 use neri_model::{TrackInfo, TrackSource};
+use neri_platform::api::netease::album_placement::AlbumPlacement;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +56,9 @@ pub struct DownloadMetadata {
     pub metadata_embedding_state: Option<String>,
     pub audio_file_name: Option<String>,
     pub restorable_metadata: Option<serde_json::Value>,
+    /// 只在下载时写进音频标签，不存进元数据文件
+    #[serde(skip)]
+    pub album_placement: Option<AlbumPlacement>,
 }
 
 impl DownloadMetadata {
@@ -436,6 +442,84 @@ pub fn supports_audio_tags(audio: &Path) -> bool {
         .is_some_and(|probe| probe.read().is_ok())
 }
 
+/// 写入专辑艺术家、曲目号和碟号，返回写了哪些；平台没给的保留文件里原有的（对齐 Android applyAlbumPlacement）
+///
+/// 专辑艺术家不能照抄单曲的完整歌手，否则合作曲会被播放器当成另一张专辑。网易云的歌没查到时宁可空着：
+/// 客串的歌手可能排在第一位。其他平台没有地方可查，才用第一位歌手
+fn apply_album_placement(tag: &mut Tag, metadata: &DownloadMetadata) -> Vec<(ItemKey, String)> {
+    let known = metadata
+        .album_placement
+        .as_ref()
+        .filter(|placement| placement.is_for(metadata.album.as_deref().unwrap_or_default()));
+    let artist = metadata.artist.as_deref().unwrap_or_default();
+    let existing: Vec<_> = tag
+        .get_strings(&ItemKey::AlbumArtist)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let copies_track = existing.is_empty() || existing == [artist.trim()];
+    let guessed = || {
+        let can_be_looked_up = metadata.channel_id.as_deref() == Some("netease");
+        (copies_track && !can_be_looked_up)
+            .then(|| primary_artist(artist))
+            .flatten()
+    };
+    let album_artist = known
+        .and_then(|placement| placement.album_artist.clone())
+        .or_else(guessed);
+    let mut placed = Vec::new();
+    if let Some(name) = album_artist {
+        placed.push((ItemKey::AlbumArtist, name));
+    }
+    for (key, total, number) in [
+        (
+            ItemKey::TrackNumber,
+            ItemKey::TrackTotal,
+            known.and_then(|placement| placement.track_number),
+        ),
+        (
+            ItemKey::DiscNumber,
+            ItemKey::DiscTotal,
+            known.and_then(|placement| placement.disc_number),
+        ),
+    ] {
+        let existing = tag
+            .get_string(&key)
+            .and_then(|text| text.split('/').next()?.trim().parse::<u32>().ok());
+        // 数字没变时不动，文件里原有的总数也就留着
+        if let Some(number) = number.filter(|number| existing != Some(*number)) {
+            tag.remove_key(&total);
+            placed.push((key, number.to_string()));
+        }
+    }
+    for (key, value) in &placed {
+        tag.insert_text(key.clone(), value.clone());
+    }
+    placed
+}
+
+/// 几位歌手里的第一位，拆法与 Android splitLocalArtistNames 一致；`AC/DC` 这样两段都是短大写的算一个名字
+fn primary_artist(artists: &str) -> Option<String> {
+    static SEPARATOR: OnceLock<Regex> = OnceLock::new();
+    static SHORT_NAME: OnceLock<Regex> = OnceLock::new();
+    let separator = SEPARATOR.get_or_init(|| {
+        Regex::new(r"(?i)\s+(?:feat\.?|ft\.?|with|和|与)\s+|[\x00;；、，]|\s+[/／]\s+").unwrap()
+    });
+    let short_name = SHORT_NAME.get_or_init(|| Regex::new("^[A-Z0-9]{1,4}$").unwrap());
+    let name = separator
+        .split(artists)
+        .map(str::trim)
+        .find(|name| !name.is_empty())?;
+    let parts: Vec<_> = name.split(['/', '／']).map(str::trim).collect();
+    if parts.len() == 2 && parts.iter().all(|part| short_name.is_match(part)) {
+        return Some(name.to_string());
+    }
+    parts
+        .into_iter()
+        .find(|part| !part.is_empty())
+        .map(str::to_string)
+}
+
 pub fn prepare_audio_tags(
     audio: &Path,
     metadata: &DownloadMetadata,
@@ -479,7 +563,6 @@ pub fn prepare_audio_tags(
         .filter(|text| !text.trim().is_empty())
     {
         tag.set_artist(artist.clone());
-        tag.insert_text(ItemKey::AlbumArtist, artist.clone());
     }
     if let Some(album) = metadata
         .album
@@ -488,6 +571,7 @@ pub fn prepare_audio_tags(
     {
         tag.set_album(album.clone());
     }
+    let placed = apply_album_placement(tag, metadata);
     let lyrics = embedded_lyrics(metadata, standardized);
     if let Some(lyrics) = &lyrics {
         tag.insert_text(ItemKey::Lyrics, lyrics.clone());
@@ -580,7 +664,6 @@ pub fn prepare_audio_tags(
     for (key, expected) in [
         (ItemKey::TrackTitle, metadata.name.as_deref()),
         (ItemKey::TrackArtist, metadata.artist.as_deref()),
-        (ItemKey::AlbumArtist, metadata.artist.as_deref()),
         (ItemKey::AlbumTitle, metadata.album.as_deref()),
         (ItemKey::Lyrics, lyrics.as_deref()),
         (
@@ -607,7 +690,13 @@ pub fn prepare_audio_tags(
             custom_key(tag_type, "NERI_SOURCE"),
             metadata.channel_id.as_deref(),
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        placed
+            .iter()
+            .map(|(key, value)| (key.clone(), Some(value.as_str()))),
+    ) {
         if let Some(expected) = expected.filter(|text| !text.trim().is_empty()) {
             if tag.get_string(&key) != Some(expected) {
                 return Err(AppError::Metadata(format!("音频标签写入验证失败：{key:?}")));
@@ -897,6 +986,92 @@ mod tests {
         assert_eq!(tag.album().as_deref(), Some("测试专辑"));
     }
 
+    fn tag_downloaded(audio: &Path, metadata: &DownloadMetadata) -> Tag {
+        let prepared = prepare_audio_tags(audio, metadata, false).unwrap();
+        prepared.persist(audio).unwrap();
+        let tagged = lofty::read_from_path(audio).unwrap();
+        tagged.primary_tag().unwrap().clone()
+    }
+
+    #[test]
+    fn album_artist_is_never_copied_from_a_duet() {
+        let root = tempfile::tempdir().unwrap();
+        for (channel, artist, expected) in [
+            ("bilibili", "Empty old City / 水槽", Some("Empty old City")),
+            ("bilibili", "AC/DC", Some("AC/DC")),
+            ("youtube", "甲、乙 feat. 丙", Some("甲")),
+            ("qq", "甲/乙", Some("甲")),
+            // 客串的歌手可能排在第一位，没查到时不猜
+            ("netease", "Empty old City / 水槽", None),
+        ] {
+            let audio = root.path().join("Song.aac");
+            let mut metadata = fixture(&audio);
+            metadata.channel_id = Some(channel.into());
+            metadata.artist = Some(artist.into());
+            let tag = tag_downloaded(&audio, &metadata);
+            assert_eq!(tag.artist().as_deref(), Some(artist));
+            assert_eq!(tag.get_string(&ItemKey::AlbumArtist), expected, "{artist}");
+        }
+    }
+
+    #[test]
+    fn album_position_is_written_only_for_the_same_album() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = root.path().join("Song.aac");
+        let mut metadata = fixture(&audio);
+        metadata.channel_id = Some("netease".into());
+        let tags = |tag: &Tag| {
+            [
+                ItemKey::AlbumArtist,
+                ItemKey::TrackNumber,
+                ItemKey::DiscNumber,
+            ]
+            .map(|key| tag.get_string(&key).map(str::to_string))
+        };
+        let placement = AlbumPlacement {
+            album: "别的专辑".into(),
+            album_artist: Some("群星".into()),
+            track_number: Some(3),
+            disc_number: Some(1),
+        };
+        metadata.album_placement = Some(placement.clone());
+        assert_eq!(tags(&tag_downloaded(&audio, &metadata)), [None, None, None]);
+
+        metadata.album_placement = Some(AlbumPlacement {
+            album: "测试专辑".into(),
+            ..placement
+        });
+        let expected = ["群星", "3", "1"].map(|value| Some(value.to_string()));
+        assert_eq!(tags(&tag_downloaded(&audio, &metadata)), expected);
+
+        // 没查到时保留文件里已有的
+        metadata.album_placement = None;
+        assert_eq!(tags(&tag_downloaded(&audio, &metadata)), expected);
+    }
+
+    #[test]
+    fn unchanged_track_number_keeps_the_total_from_the_file() {
+        let mut metadata = DownloadMetadata {
+            album: Some("测试专辑".into()),
+            album_placement: Some(AlbumPlacement {
+                album: "测试专辑".into(),
+                track_number: Some(7),
+                ..AlbumPlacement::default()
+            }),
+            ..DownloadMetadata::default()
+        };
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.insert_text(ItemKey::TrackNumber, "7".into());
+        tag.insert_text(ItemKey::TrackTotal, "12".into());
+        assert_eq!(apply_album_placement(&mut tag, &metadata), []);
+        assert_eq!(tag.get_string(&ItemKey::TrackTotal), Some("12"));
+
+        metadata.album_placement.as_mut().unwrap().track_number = Some(8);
+        apply_album_placement(&mut tag, &metadata);
+        assert_eq!(tag.get_string(&ItemKey::TrackNumber), Some("8"));
+        assert_eq!(tag.get_string(&ItemKey::TrackTotal), None);
+    }
+
     #[test]
     fn supported_download_containers_roundtrip_all_available_metadata_and_audio() {
         let root = tempfile::tempdir().unwrap();
@@ -937,6 +1112,12 @@ mod tests {
             std::fs::write(&audio, &bytes).unwrap();
             metadata.media_uri = Some("https://example.test/track/42".into());
             metadata.channel_id = Some("netease".into());
+            metadata.album_placement = Some(AlbumPlacement {
+                album: "测试专辑".into(),
+                album_artist: Some("专辑艺术家".into()),
+                track_number: Some(3),
+                disc_number: Some(2),
+            });
             let cover = root.path().join("Covers/cover.png");
             std::fs::create_dir_all(cover.parent().unwrap()).unwrap();
             image::RgbImage::from_pixel(2, 2, image::Rgb([40, 80, 120]))
@@ -958,11 +1139,13 @@ mod tests {
             assert_eq!(tag.title().as_deref(), Some("测试歌曲"), "{extension}");
             assert_eq!(tag.artist().as_deref(), Some("测试歌手"), "{extension}");
             assert_eq!(tag.album().as_deref(), Some("测试专辑"), "{extension}");
-            assert_eq!(
-                tag.get_string(&ItemKey::AlbumArtist),
-                Some("测试歌手"),
-                "{extension}"
-            );
+            for (key, expected) in [
+                (ItemKey::AlbumArtist, "专辑艺术家"),
+                (ItemKey::TrackNumber, "3"),
+                (ItemKey::DiscNumber, "2"),
+            ] {
+                assert_eq!(tag.get_string(&key), Some(expected), "{extension}: {key:?}");
+            }
             assert_eq!(
                 tag.get_string(&ItemKey::Lyrics),
                 Some("[ar:测试歌手]\n[00:01.00]你好\n[00:01.00]Hello"),
