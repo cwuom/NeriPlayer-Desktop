@@ -301,7 +301,13 @@ export const usePlayerStore = defineStore('player', () => {
     const limit = useListenTogetherStore().roomId ? MAX_SHAREABLE_QUEUE_SIZE : undefined
     if (nothingToPlay() && songs.length > 0) {
       const started = songs.slice(0, limit)
-      return playAllLocal(started) ? { added: started.length, refused: tracks.length - started.length } : null
+      if (!playAllLocal(started)) return null
+      // 和队列里已经有歌时一样，随机播放也照选的先后放完这一批
+      if (shuffleEnabled.value) {
+        shuffleBag.value = []
+        shuffleFuture.value = started.map((_, index) => index).slice(1).reverse()
+      }
+      return { added: started.length, refused: tracks.length - started.length }
     }
     for (const track of songs) releaseHeartbeatOwnership(track, { playNext: true })
     const selected = currentTrack.value
