@@ -427,6 +427,15 @@ describe('playing a selection next in an online room', () => {
     expect(player.queue[1].title).toBe('x')
   })
 
+  it('starts an empty queue with no more songs than the room can hold', async () => {
+    await enterRoom('controller')
+    const chosen = Array.from({ length: 2_003 }, (_, index) => onlineTrack(`s${index}`))
+    expect(await player.addTracksToQueueNext(chosen)).toEqual({ added: 2_000, refused: 3 })
+    expect(player.queue).toHaveLength(2_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(titles(engine.loads)).toEqual(['s0'])
+  })
+
   it('changes nothing for a member without control', async () => {
     await player.playAll([onlineTrack('a')])
     await vi.advanceTimersByTimeAsync(1_000)
