@@ -63,6 +63,7 @@ function setup(queueIds = ['netease:1', 'netease:2', 'netease:3'], index = 0) {
     savePlayerState: vi.fn(),
     maybePrefetchNext: vi.fn(),
     dislikeRevision: computed(() => ({ rules: useDislikesStore().rules, expirations: 0 })),
+    blockedKeys: () => useDislikesStore().rules.blockedKeys(Date.now()),
     queueSkips: () => (skipped: number) => skippedIds.has(queue.value[skipped].id),
   }
   return { ...ctx, ...createHeartbeat(ctx) }
@@ -410,6 +411,25 @@ describe('createHeartbeat', () => {
     useDislikesStore().entries = [songEntry('netease:13'), songEntry('netease:14')]
     await flushPromises()
     expect(ids(state.queue.value)).toContain('netease:20')
+  })
+
+  it('does not ask again just because skipping its own recommendations was counted', async () => {
+    const state = setup(['netease:1'])
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    const counted = (suppressUsed: number) => songEntry('netease:20', { permanent: false, suppressCount: 50, suppressUsed })
+    let fills = 0
+    mocks.invoke = async (command) => {
+      if (command === 'record_dislike_outcome') return { entries: [counted(fills)], released: [] }
+      fills++
+      return { status: 'ok', songs: [song(20)] }
+    }
+    useDislikesStore().entries = [counted(0)]
+    state.isPlaying.value = true
+    for (let round = 0; round < 20; round++) await flushPromises()
+    expect(fills).toBeGreaterThan(0)
+    expect(fills).toBeLessThanOrEqual(2)
+    expect(ids(state.queue.value)).not.toContain('netease:20')
   })
 
   it('stops owning a recommendation the user removed from the queue', async () => {

@@ -51,7 +51,7 @@ export function readPersistedHeartbeatState(raw: string | null): PersistedHeartb
 
 export interface HeartbeatContext extends Pick<PlayerCoreState,
   'settings' | 'queue' | 'queueIndex' | 'currentTrack' | 'isPlaying' | 'shuffleEnabled'>,
-  Pick<PlaybackDislikes, 'dislikeRevision' | 'queueSkips'> {
+  Pick<PlaybackDislikes, 'dislikeRevision' | 'blockedKeys' | 'queueSkips'> {
   savePlayerState: () => void
   maybePrefetchNext: () => void
 }
@@ -61,7 +61,7 @@ export interface HeartbeatContext extends Pick<PlayerCoreState,
  * 快播完再补；关闭时把插进去的歌删掉，队列回到开启前的样子
  */
 export function createHeartbeat(ctx: HeartbeatContext) {
-  const { settings, queue, queueIndex, currentTrack, isPlaying, savePlayerState, maybePrefetchNext, dislikeRevision, queueSkips } = ctx
+  const { settings, queue, queueIndex, currentTrack, isPlaying, savePlayerState, maybePrefetchNext, dislikeRevision, blockedKeys, queueSkips } = ctx
   const t = i18n.global.t
 
   const heartbeatEnabled = ref(false)
@@ -331,9 +331,10 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     pinnedNextKeys.delete(id)
     void fillHeartbeatQueue('songChanged')
   })
-  // 后面的推荐被标成不喜欢后不会再播，剩下的可能不够了
-  watch(dislikeRevision, () => {
-    if (isPlaying.value) void fillHeartbeatQueue('dislikesChanged')
+  // 后面的推荐被标成不喜欢后不会再播，剩下的可能不够了。补歌自己也会记一次跳过，
+  // 只有多拦了别的才再补，否则拿回来的还是那几首时会一直重试，直到次数用完
+  watch([dislikeRevision, blockedKeys], (_, [, before]) => {
+    if (isPlaying.value && [...blockedKeys()].some(key => !before.has(key))) void fillHeartbeatQueue('dislikesChanged')
   })
   // 关着「记住播放模式」时不落盘；中途打开要立刻补存一份，否则重启后插进来的推荐就删不掉了
   watch(() => settings.keepPlaybackMode, persistHeartbeatState)
