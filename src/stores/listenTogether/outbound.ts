@@ -24,7 +24,7 @@ import {
 } from './queue'
 import { resolveExpectedPosition } from './playbackSync'
 import { MEMBER_REQUEST_TTL_MS, TRACKED_MEMBER_REQUESTS } from './watchdog'
-import type { LtSession } from './session'
+import { serverNow, type LtSession } from './session'
 import { randomUuid } from '@/utils/compat/uuid'
 
 const log = createLogger('listen-together')
@@ -89,7 +89,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
 
   function hasPendingListenerQueueEvent(): boolean {
     return !isController.value && !!(session.queueEventInFlight || session.queuedQueueEvent)
-      && Date.now() - _queueEventPendingSince <= MEMBER_REQUEST_TTL_MS
+      && performance.now() - _queueEventPendingSince <= MEMBER_REQUEST_TTL_MS
   }
 
   // 事件发送
@@ -195,7 +195,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
   }
 
   function shouldSkipControlEvent(type: string) {
-    const now = Date.now()
+    const now = performance.now()
     if (_lastSentControlType === type && now - _lastSentControlAt < CONTROL_EVENT_DEDUP_MS) {
       return true
     }
@@ -205,7 +205,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
   }
 
   function shouldSkipSeekEvent(positionMs: number) {
-    const now = Date.now()
+    const now = performance.now()
     if (
       _lastSentSeekPosition !== null
       && Math.abs(_lastSentSeekPosition - positionMs) < SEEK_EVENT_MIN_DELTA_MS
@@ -379,7 +379,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
   }
 
   function sendQueueEvent(snapshot: ListenTogetherEvent, forceSnapshot = false) {
-    _queueEventPendingSince = Date.now()
+    _queueEventPendingSince = performance.now()
     if (session.queueEventInFlight) {
       session.queuedQueueEvent = snapshot
       return
@@ -527,7 +527,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
       && !player.lastSeekCommand.fromPlaybackStart
     reportQueueEvent({
       positionMs: loadingRemoteState && player.isLoadingAudio && !hasLocalSeek
-        ? resolveExpectedPosition(state, Date.now() + session.serverClockOffsetMs)
+        ? resolveExpectedPosition(state, serverNow(session))
         : player.positionMs,
       shouldPlay: loadingRemoteState ? state.playback.state === 'playing' : intendsToPlay(),
     })
@@ -587,7 +587,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
       return
     }
     if (TRACKED_MEMBER_REQUESTS.has(type)) {
-      const now = Date.now()
+      const now = performance.now()
       session.pendingMemberRequest = { event, createdAt: now, lastSentAt: now, attempts: 1 }
     }
     void sendEvent(event)

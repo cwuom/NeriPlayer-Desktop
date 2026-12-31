@@ -137,31 +137,33 @@ export function acceptRoomState(
   return candidate
 }
 
-export interface ServerClockOffsetInput {
-  previousOffsetMs: number
+/** 服务器时间 = performance.now() + offsetMs。按单调时钟记，系统校时不会让期望位置跳一下 */
+export interface ServerClock {
+  offsetMs: number
+  /** 至少有一个往返样本；单向样本含网络延迟，只在这之前用 */
+  roundTrip: boolean
+  /** 本机时钟变过，下一个样本直接取代它，不再平滑 */
+  stale?: boolean
+}
+
+export interface ServerClockSample {
   serverNowMs?: number | null
-  sentAtWallMs?: number
+  /** 往返样本才有：请求发出时的 performance.now() */
   sentAtElapsedMs?: number
-  nowWallMs: number
   nowElapsedMs: number
 }
 
-export function updateServerClockOffset(input: ServerClockOffsetInput): number {
-  const serverNow = input.serverNowMs
-  if (serverNow == null || !Number.isFinite(serverNow) || serverNow <= 0) {
-    return input.previousOffsetMs
-  }
-  const hasRoundTrip = (input.sentAtWallMs ?? 0) > 0 && (input.sentAtElapsedMs ?? 0) > 0
-  const rtt = hasRoundTrip ? input.nowElapsedMs - input.sentAtElapsedMs! : 0
-  if (!Number.isFinite(rtt) || rtt < 0 || rtt > MAX_CLOCK_SAMPLE_RTT_MS) {
-    return input.previousOffsetMs
-  }
-  const reference = hasRoundTrip ? input.sentAtWallMs! + Math.trunc(rtt / 2) : input.nowWallMs
-  if (!Number.isFinite(reference)) return input.previousOffsetMs
-  const sample = serverNow - reference
-  return Math.trunc(input.previousOffsetMs === 0
-    ? sample
-    : (input.previousOffsetMs * 7 + sample * 3) / 10)
+export function updateServerClock(previous: ServerClock | null, sample: ServerClockSample): ServerClock | null {
+  const { serverNowMs, sentAtElapsedMs, nowElapsedMs } = sample
+  if (serverNowMs == null || !Number.isFinite(serverNowMs) || serverNowMs <= 0) return previous
+  const roundTrip = sentAtElapsedMs !== undefined
+  const rtt = roundTrip ? nowElapsedMs - sentAtElapsedMs : 0
+  if (rtt < 0 || rtt > MAX_CLOCK_SAMPLE_RTT_MS) return previous
+  const current = previous?.stale ? null : previous
+  if (!roundTrip && current?.roundTrip) return current
+  const offsetMs = serverNowMs - nowElapsedMs + rtt / 2
+  if (!current || (roundTrip && !current.roundTrip)) return { offsetMs, roundTrip }
+  return { offsetMs: (current.offsetMs * 7 + offsetMs * 3) / 10, roundTrip }
 }
 
 export interface TrackOccurrence {

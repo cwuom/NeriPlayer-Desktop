@@ -16,7 +16,7 @@ const {
   resolvePositionSync,
   resolveSoftSyncRecheckAction,
   acceptRoomState,
-  updateServerClockOffset,
+  updateServerClock,
   trackOccurrenceAt,
   findTrackOccurrenceIndex,
 } = await import(`data:text/javascript;base64,${Buffer.from(transpiled.outputText).toString('base64')}`)
@@ -99,18 +99,19 @@ assert.equal(acceptRoomState(state, { ...state, version: Number.NaN }, state.roo
 const newer = { ...state, version: 6 }
 assert.equal(acceptRoomState(state, newer, state.roomId), newer)
 
-const clock = {
-  previousOffsetMs: 0, serverNowMs: 10_200, sentAtWallMs: 10_000,
-  sentAtElapsedMs: 1000, nowWallMs: 10_200, nowElapsedMs: 1200,
+const roundTrip = { serverNowMs: 10_200, sentAtElapsedMs: 1000, nowElapsedMs: 1200 }
+const measured = { offsetMs: 9100, roundTrip: true }
+assert.deepEqual(updateServerClock(null, roundTrip), measured)
+assert.deepEqual(updateServerClock(null, { serverNowMs: 10_200, nowElapsedMs: 1200 }), { offsetMs: 9000, roundTrip: false })
+assert.deepEqual(updateServerClock({ offsetMs: 9200, roundTrip: true }, roundTrip), { offsetMs: 9170, roundTrip: true })
+assert.deepEqual(updateServerClock({ offsetMs: 5000, roundTrip: false }, roundTrip), measured, 'the first round trip replaces one-way guesses')
+assert.deepEqual(updateServerClock({ offsetMs: 5000, roundTrip: true, stale: true }, roundTrip), measured, 'a clock that changed is measured afresh')
+assert.deepEqual(updateServerClock({ offsetMs: 5000, roundTrip: true, stale: true }, { serverNowMs: 10_200, nowElapsedMs: 1200 }),
+  { offsetMs: 9000, roundTrip: false }, 'servers without np_pong only give one-way samples')
+for (const useless of [{ serverNowMs: 0 }, { serverNowMs: Number.NaN }, { serverNowMs: null }, { nowElapsedMs: 999 }, { nowElapsedMs: 31_001 }, { sentAtElapsedMs: undefined }]) {
+  assert.equal(updateServerClock(measured, { ...roundTrip, ...useless }), measured)
 }
-assert.equal(updateServerClockOffset(clock), 100)
-assert.equal(updateServerClockOffset({ ...clock, previousOffsetMs: 200 }), 170)
-assert.equal(updateServerClockOffset({ ...clock, sentAtWallMs: 0 }), 0)
-assert.equal(updateServerClockOffset({ ...clock, previousOffsetMs: 200, serverNowMs: 0 }), 200)
-assert.equal(updateServerClockOffset({ ...clock, previousOffsetMs: 200, serverNowMs: Number.NaN }), 200)
-assert.equal(updateServerClockOffset({ ...clock, previousOffsetMs: 200, nowElapsedMs: 999 }), 200)
-assert.equal(updateServerClockOffset({ ...clock, previousOffsetMs: 200, nowElapsedMs: 31_001 }), 200)
-assert.equal(updateServerClockOffset({ ...clock, nowElapsedMs: 31_000 }), -14_800)
+assert.deepEqual(updateServerClock(null, { ...roundTrip, nowElapsedMs: 31_000 }), { offsetMs: -5800, roundTrip: true })
 
 const duplicates = [{ stableKey: 'a' }, { stableKey: 'b' }, { stableKey: 'a' }, { stableKey: 'a' }]
 assert.deepEqual(trackOccurrenceAt(duplicates, 2), { stableKey: 'a', occurrence: 1 })

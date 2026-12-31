@@ -1,3 +1,4 @@
+import type { ServerClock } from './playbackSync'
 import type { ListenTogetherEvent } from './protocol'
 import type { PendingMemberRequest } from './watchdog'
 
@@ -14,7 +15,7 @@ export interface LtSession {
   legacyPing: boolean
   // 房主断线期间自己改过播放：重连时的 welcome/房态只更新房间，不能把这些改动撤回去
   hostControlledOffline: boolean
-  // 半开连接检测（对齐 Android SocketHealthOwner）：最后一次收到任何消息、最后一次发 ping 的时间
+  // 半开连接检测（对齐 Android SocketHealthOwner）：最后一次收到任何消息、最后一次发 ping 时的 performance.now()
   lastSocketMessageAt: number
   pingSentAt: number
   // 收到过解析不了的消息：漏掉的很可能是房态更新，下一次自检时补拉
@@ -35,10 +36,11 @@ export interface LtSession {
   lastReportedIsPlaying: boolean | null
   lastReportedRepeatMode: number | null
   lastReportedShuffle: boolean | null
-  // 服务器时钟偏移估计（对齐 Android estimatedServerClockOffsetMs）：
-  // 期望播放位置须用服务器时钟推算，直接用本机 Date.now() 会因两端时钟差恒定偏移
-  serverClockOffsetMs: number
-  // np_ping 的发送时间 -> 发送时的单调时钟，用来算往返时间
+  // 期望播放位置须用服务器时钟推算，直接用本机 Date.now() 会因两端时钟差恒定偏移。每条连接重新估计
+  serverClock: ServerClock | null
+  // 上次看到的 Date.now() - performance.now()，变了就是系统校过时，或者电脑睡眠过
+  wallSkewMs: number
+  // np_ping 带的时间戳 -> 发送时的 performance.now()，用来算往返时间
   pingSentElapsed: Map<number, number>
   joinSecret: string | null
 }
@@ -69,8 +71,14 @@ export function createLtSession(): LtSession {
     lastReportedIsPlaying: null,
     lastReportedRepeatMode: null,
     lastReportedShuffle: null,
-    serverClockOffsetMs: 0,
+    serverClock: null,
+    wallSkewMs: 0,
     pingSentElapsed: new Map<number, number>(),
     joinSecret: null,
   }
+}
+
+/** 服务器现在的时间；还没有样本时只能当作两端时钟一致 */
+export function serverNow(session: LtSession): number {
+  return session.serverClock ? performance.now() + session.serverClock.offsetMs : Date.now()
 }
