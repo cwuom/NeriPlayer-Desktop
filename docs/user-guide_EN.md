@@ -178,7 +178,8 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Music mood** combines NetEase labels, on-device audio analysis and available lyrics in Chinese, English, Japanese and Korean.
   When lyrics are missing, the title without bracketed notes provides a weak clue.
   Listening stats show the mood distribution, genre tags, and the most played songs of each mood.
-  You can switch to on-device analysis only or turn it off. With cloud sync on, results travel with the listening stats,
+  You can switch to on-device analysis only or turn it off; turning it off stops a running analysis at once.
+  On-device analysis handles one song at a time and yields the processor to other programs. With cloud sync on, results travel with the listening stats,
   so other devices do not have to recognize the same songs again.
 - **Listen Together**: create/join rooms, invitations, playback and queue sync, member controls,
   reconnection, repeat/shuffle modes, custom servers, and configurable session playback URL sharing.

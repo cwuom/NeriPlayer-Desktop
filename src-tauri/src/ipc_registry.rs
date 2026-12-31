@@ -332,6 +332,7 @@ fn commands() -> Handler {
         stats_cmd::get_playback_stat_tracks,
         stats_cmd::moods::lookup_track_mood,
         stats_cmd::moods::analyze_track_mood,
+        stats_cmd::moods::stop_mood_analysis,
         stats_cmd::moods::get_track_moods,
         stats_cmd::moods::get_song_analysis,
         stats_cmd::moods::backfill_track_moods,
