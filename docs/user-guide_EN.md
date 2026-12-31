@@ -201,7 +201,8 @@ Under **Settings → General → Startup & window**, enable **Minimize to Tray o
 the main WebView while music continues playing. Track changes and tray controls can briefly
 reload the interface in the background. Reopening the window restores the previous page and
 playback position. Desktop lyrics, Listen Together, sleep timers, and downloads keep the interface
-loaded while they need it.
+loaded while they need it. On Linux the hidden page is kept while music plays and released after
+60 seconds of pause or stop.
 [View the Lightweight Mode settings (Chinese)](lightweight-mode.png)
 
 ### Default shortcuts
@@ -310,7 +311,7 @@ to be asked again, open the mod's page and click "Ask again".
   See the [security notes](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/security_EN.md) for details
 - When you sign in to an account inside a mod, what you type into its form is given to it. Do this only for authors you trust
 
-A mod that fails three times within a short while is turned off, and the app tells you why. Its settings and data are kept, and you can turn it on again on its page.
+A mod that stops answering, uses up its memory, or crashes the process it runs in three times within ten minutes is turned off, and the app tells you why. Ordinary script errors are only logged. Its settings and data are kept, and you can turn it on again on its page.
 
 ### What differs from the phone
 
@@ -369,8 +370,8 @@ check live performances, covers, and edited versions manually.
 - Songs downloaded from NetEase get their track number, disc number, and album artist written into the file, so other
   players keep duets in the same album and in its original order. If the lookup fails, these tags are left out.
   Files downloaded earlier are not changed; download them again if you need the tags.
-- Startup restores unfinished tasks and resolves/downloads them again.
-  Cancellation and retry do not provide byte-range resume.
+- Automatic retries within one task continue from the bytes already received when the server confirms
+  the file is unchanged. After a cancel, a manual retry, or an app restart the download starts over.
 - A redownload prepares the audio, tags, lyrics, and artwork in `.tmp` inside the download folder, then replaces
   the old download in one step, so the disk needs room for both copies. If the old file is playing, playback pauses
   briefly and continues from the same position. If another program holds the old file and it cannot be replaced,
@@ -492,14 +493,15 @@ Sync does not transfer audio files or automatically repair local paths on anothe
 
 - Search, login, playback, and lyrics may be affected by connectivity, proxies, region, account permissions, or API changes.
   Check whether the content is available on the source platform, then check the app's login state and proxy settings.
-- Proxy settings include a “Bypass system proxy” option. Choose according to your network rather than always enabling or disabling it.
+- Proxy settings include a “Bypass Proxy” option. Choose according to your network rather than always enabling or disabling it.
 - Debug connectivity probes only show that the transport received a response; they do not prove successful API requests, account authorization, or playback.
 
 ### Limitations
 
 - **Decoding and audio devices**: format support depends on built-in and loaded FFmpeg decoders;
   output and media-key behavior also depend on the OS and device.
-- **Download recovery**: unfinished tasks download again without byte-range resume.
+- **Download recovery**: automatic retries within one task can continue where they stopped.
+  After a cancel, a manual retry, or an app restart the download starts over.
   Metadata processing failures can also leave an already-transferred task marked as failed.
 - **Lyric matching**: translations and phonetics depend on source data, and so does line timing in most cases.
   Automatic word timing only adds timing to lyrics you already have; it does not transcribe them.
