@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ref } from 'vue'
 import { SongCorrections } from '@/modules/mods/app/corrections'
+import { customInfoOnly } from '@/modules/lyrics/customInfo'
 import { originalOf, relabeled } from '@/modules/mods/app/labels'
 import { createTrackEditing } from '@/stores/player/trackEditing'
 import type { TrackInfo } from '@/types/track'
@@ -105,6 +106,18 @@ describe('createTrackEditing', () => {
     const player = editingQueue({ ...track('a'), coverUrl: 'own cover' })
     player.save({ coverUrl: '' })
     expect(getTrackCoverUrl(player.currentTrack.value)).toBe('')
+  })
+
+  it.each(['customCoverUrl', 'custom_cover_url'])('drops a cover the user had set as %s when it is cleared', (key) => {
+    const player = editingQueue({ ...track('a'), coverUrl: 'mine', syncPayload: { [key]: 'mine', originalCoverUrl: 'own cover' } })
+    player.save({ coverUrl: '' })
+    for (const song of [player.currentTrack.value!, player.queue.value[0]]) {
+      expect(getTrackCoverUrl(song)).toBe('own cover')
+      // 歌单里存着的也要清掉，原来的留着
+      expect(customInfoOnly(song, ['coverUrl']).syncPayload).toEqual({ customCoverUrl: null, originalCoverUrl: 'own cover' })
+    }
+    player.restoreOriginalTrackInfo()
+    expect(player.currentTrack.value?.coverUrl).toBe('own cover')
   })
 
   it('clears only what was edited, so names saved in a playlist stay', () => {
