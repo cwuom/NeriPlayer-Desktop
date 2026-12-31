@@ -490,6 +490,11 @@ watch(
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 
 onMounted(async () => {
+  const damagedDatabase = preloadedUserData()?.damagedDatabase
+  if (damagedDatabase) {
+    useToastStore().error(i18n.global.t('library.database_damaged', { file: damagedDatabase }), 15_000)
+  }
+
   // NVIDIA + WebKitGTK 下整页 opacity/transform 过渡会触发大面积重绘并闪烁；
   // 后端确认是 NVIDIA 后加类，让 CSS 把路由切换降为瞬时切换（不动画整页）。
   // Full-page opacity/transform transitions repaint a large area and flicker on

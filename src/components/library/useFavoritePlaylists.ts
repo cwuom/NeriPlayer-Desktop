@@ -41,6 +41,7 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
   const toast = useToastStore()
 
   const favoritePlaylists = ref<FavoritePlaylist[]>([])
+  const favoritesFailure = ref('')
   let favoritesLoadVersion = 0
 
   // 收藏分类: 歌单 / 歌手 / 热点 (对齐 Android FavoritePlaylistList 的二级分类)
@@ -121,7 +122,9 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
       const raw = await ipc.listFavoritePlaylists()
       if (request !== favoritesLoadVersion) return
       favoritePlaylists.value = parseFavoritePlaylists(raw)
+      favoritesFailure.value = ''
     } catch (e) {
+      if (request === favoritesLoadVersion && favoritePlaylists.value.length === 0) favoritesFailure.value = String(e)
       log.error('Load favorites failed:', e)
     }
   }
@@ -166,6 +169,7 @@ export function useFavoritePlaylists(options: FavoritePlaylistsOptions) {
     modFavoriteLabel,
     favoriteArtistPlatformLabel,
     loadFavorites,
+    favoritesFailure,
     cancelPendingFavoritesLoad,
     importFollowedArtists,
   }

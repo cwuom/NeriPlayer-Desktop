@@ -7,6 +7,7 @@ import { useToastStore } from '@/stores/toast'
 import M3Input from '@/components/ui/M3Input.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModAddTargets from '@/components/mods/source/ModAddTargets.vue'
+import LibraryLoadFailed from '@/components/library/LibraryLoadFailed.vue'
 import { localPlaylistDisplayName } from '@/modules/library/localPlaylists'
 import { toBackendTrack } from '@/modules/lyrics/syncTrackPayload'
 import { useEscapeClose } from '@/composables/useEscapeClose'
@@ -56,6 +57,7 @@ function coverFor(pl: PlaylistInfo): string | null {
 }
 
 const playlists = ref<PlaylistInfo[]>([])
+const loadFailure = ref('')
 const isLoading = ref(false)
 const isSubmitting = ref(false)
 const showCreateInput = ref(false)
@@ -78,8 +80,10 @@ async function loadPlaylists() {
   loadRequest = invoke<PlaylistInfo[]>('list_playlists')
     .then(result => {
       playlists.value = result
+      loadFailure.value = ''
     })
     .catch(e => {
+      if (playlists.value.length === 0) loadFailure.value = String(e)
       log.error('Load local playlists failed:', e)
     })
     .finally(() => {
@@ -247,7 +251,9 @@ onMounted(() => {
             <span class="material-symbols-rounded">progress_activity</span>
           </div>
 
-          <div v-else-if="!isLoading" class="atp-empty">
+          <LibraryLoadFailed v-else-if="loadFailure" :error="loadFailure" @retry="loadPlaylists" />
+
+          <div v-else class="atp-empty">
             <p>{{ t('library.playlist_empty_title') }}</p>
           </div>
         </div>
