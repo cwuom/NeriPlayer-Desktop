@@ -5,6 +5,8 @@ import { createApp, nextTick, reactive, type App } from 'vue'
 import { createInvokeRouter, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
 import { useAuthStore } from '@/stores/auth'
+// 放在测试里现加载的话，电脑忙时会超过单条测试的时限
+import ExploreView from '@/views/ExploreView.vue'
 
 const mocks = vi.hoisted(() => ({
   router: null as ReturnType<typeof import('@/stores/__tests__/storeTestUtils').createInvokeRouter> | null,
@@ -31,7 +33,6 @@ const retry = () => [...page().querySelectorAll('button')].find(button => button
 const offline = () => { throw 'Network error: error sending request' }
 
 async function open() {
-  const { default: ExploreView } = await import('@/views/ExploreView.vue')
   const pinia = createPinia()
   setActivePinia(pinia)
   useAuthStore().statusChecked = true

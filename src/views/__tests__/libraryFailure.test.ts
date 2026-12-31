@@ -4,6 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createApp, nextTick, reactive, type App } from 'vue'
 import { createInvokeRouter, flushPromises } from '@/stores/__tests__/storeTestUtils'
 import { MemoryStorage } from '@/modules/__tests__/memoryStorage'
+// 整页的代码不少，放在测试里现加载的话，电脑忙时会超过单条测试的时限
+import LibraryView from '@/views/LibraryView.vue'
 
 const mocks = vi.hoisted(() => ({
   router: null as ReturnType<typeof import('@/stores/__tests__/storeTestUtils').createInvokeRouter> | null,
@@ -44,7 +46,6 @@ afterEach(() => {
 })
 
 async function open() {
-  const { default: LibraryView } = await import('@/views/LibraryView.vue')
   const pinia = createPinia()
   setActivePinia(pinia)
   app = createApp(LibraryView)
