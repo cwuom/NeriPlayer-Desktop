@@ -698,9 +698,33 @@ function stablePlaybackCacheKey(
     return `subsonic-${trackValue(track, kind)}-${normalizedQuality}`
   }
 
-  const cid = bilibiliCid(track)
-  const base = `bili-${trackValue(track, kind)}`
-  return cid ? `${base}-${cid}-${normalizedQuality}` : `${base}-${normalizedQuality}`
+  return bilibiliCacheKey(track, bilibiliPartTag(track) ?? bilibiliCid(track), normalizedQuality)
+}
+
+function bilibiliCacheKey(track: TrackInfo, part: string | undefined, quality: string): string {
+  return ['bili', trackValue(track, 'bilibili'), part, quality].filter(Boolean).join('-')
+}
+
+/**
+ * 没写明分 P 的歌按歌名选分 P，同一视频的两首可能不是同一段音频，靠它分开存（对齐 Android biliPartTag）。
+ * 开头的字母让它不会和数字的 cid 混淆；歌曲自己写明了分 P 时为空
+ */
+function bilibiliPartTag(track: TrackInfo): string | undefined {
+  if (Number.parseInt(bilibiliCid(track) ?? '', 10) > 0) return undefined
+  const { title, legacyId } = bilibiliSongHints(track)
+  // 数字 id 还要看它是不是旧版打包的分 P 编号
+  const packed = legacyId && isNumericBiliId(trackValue(track, 'bilibili'))
+  return `n${packed ? 'p' : ''}|${title.trim()}`
+}
+
+const isNumericBiliId = (id: string): boolean => /^\d+$/.test(id)
+
+/** 旧版不看歌名就存。视频只有一段时那份一定是这首歌，改到新键下接着用；有几段时说不准，不再读它 */
+async function adoptSharedBilibiliCache(track: TrackInfo, cacheKey: string, quality: string): Promise<void> {
+  const fromKey = bilibiliCacheKey(track, bilibiliCid(track), quality)
+  if (fromKey === cacheKey) return
+  // 换不过来就照常下载，原因由后端记下
+  await invoke('adopt_cached_audio', { fromKey, toKey: cacheKey }).catch(() => false)
 }
 
 function isGoogleVideoHost(hostname: string): boolean {
@@ -1086,6 +1110,8 @@ interface BiliAudioResult extends BiliAudioCandidate {
   cid?: number
   /** 实际分 P 的时长，社区跳过片段按它核对视频版本 */
   duration_ms?: number | null
+  /** 视频只有一个分 P */
+  single_part?: boolean
 }
 
 /** 首选流解不了（FFmpeg 没加载上时的杜比 E-AC-3）就换成第一条能解的候选，不必等播放失败再回退 */
@@ -1110,7 +1136,7 @@ function resolveBilibili(
   options: PlaybackResolveOptions = {},
 ): Promise<ResolvedPlaybackSource | null> {
   const biliId = trackValue(track, 'bilibili')
-  const isAvid = /^\d+$/.test(biliId)
+  const isAvid = isNumericBiliId(biliId)
   const cid = bilibiliCid(track)
   const quality = settings.biliQuality
 
@@ -1122,7 +1148,7 @@ function resolveBilibili(
     quality,
     requestGeneration: options.requestGeneration,
     hints: bilibiliSongHints(track),
-  }).then(preferDecodableBiliStream).then(result => {
+  }).then(preferDecodableBiliStream).then(async result => {
     if (!result.url) return null
     const candidates = (result.candidates ?? [])
       .filter(candidate => isDirectStreamUrl(candidate.url))
@@ -1135,7 +1161,9 @@ function resolveBilibili(
     if (biliVideoSkipTarget && typeof result.duration_ms === 'number' && result.duration_ms > 0) {
       biliVideoSkipTarget.durationMs = result.duration_ms
     }
-    const preferredKey = stablePlaybackCacheKey(track, 'bilibili', preferredCacheQuality('bilibili', quality))
+    const preferredQuality = preferredCacheQuality('bilibili', quality)
+    const preferredKey = stablePlaybackCacheKey(track, 'bilibili', preferredQuality)
+    if (result.single_part && !isAvid) await adoptSharedBilibiliCache(track, preferredKey, preferredQuality)
     const mimeType = normalizeMimeType(result.mime_type) || mimeTypeForCodec(result.codecs)
     const codec = normalizeCodecName(result.codecs)
     // 只列出这条视频实际提供的音质（对齐 Android），首选音质不可用时不应出现在切换列表里

@@ -33,7 +33,7 @@ impl LanRoomQueue {
     }
 
     pub fn edit(&mut self, edit: &LanQueueEdit, host: bool, allowed: bool) -> LanQueueChange {
-        let empty = LanQueueState::default();
+        let empty = empty_queue();
         let before = self.state.as_ref().unwrap_or(&empty);
         if let Some(error) = admission_error(edit, host, allowed, before) {
             return rejected(error);
@@ -83,7 +83,7 @@ impl LanRoomQueue {
     }
 
     pub fn select_track(&mut self, track: &LanTrack, allow_append: bool) -> bool {
-        let empty = LanQueueState::default();
+        let empty = empty_queue();
         let before = self.state.as_ref().unwrap_or(&empty);
         if matching_current(before, track).is_some() {
             return true;
@@ -240,13 +240,16 @@ impl LanRoomQueue {
         tracks: Vec<LanTrack>,
         mut before: LanQueueState,
     ) -> Option<LanQueueState> {
-        let [track] = <[_; 1]>::try_from(tracks).ok()?;
         let placement = edit.placement.as_deref();
         if !matches!(placement, Some("next" | "end")) {
             return None;
         }
+        let track = match <[_; 1]>::try_from(tracks) {
+            Ok([track]) => track,
+            Err(tracks) => return self.insert_all(edit, tracks, before),
+        };
 
-        let existing = find_track(&before, &track.stable_key);
+        let existing = copy_to_move(&before, &track.stable_key);
         let added = if let Some(entry) = existing {
             if placement == Some("next") && before.current_id.as_ref() == Some(&entry.id) {
                 return Some(before);
@@ -260,13 +263,61 @@ impl LanRoomQueue {
             return None;
         };
 
-        let index = if placement == Some("next") {
-            current_index(&before).map_or(before.entries.len(), |index| index + 1)
-        } else {
-            before.entries.len()
-        };
+        let index = insertion_index(edit, &before);
         before.current_id.get_or_insert_with(|| added.id.clone());
         before.entries.insert(index, added);
+        Some(before)
+    }
+
+    /// 一次插入很多首，先后与 `tracks` 一致。正在播放的歌留在原处，队列里已经有的挪到新位置，编号不变。
+    /// 队列里原来就重复的歌只挪第一份，与一首一首插入的结果相同
+    fn insert_all(
+        &mut self,
+        edit: &LanQueueEdit,
+        tracks: Vec<LanTrack>,
+        mut before: LanQueueState,
+    ) -> Option<LanQueueState> {
+        if tracks.is_empty() {
+            return None;
+        }
+        let playing = find_entry(&before, before.current_id.as_deref())
+            .map(|entry| entry.track.stable_key.clone());
+        let mut wanted: Vec<LanTrack> = Vec::new();
+        let mut places = HashMap::new();
+        for track in tracks {
+            if playing.as_ref() == Some(&track.stable_key) {
+                continue;
+            }
+            match places.get(&track.stable_key) {
+                Some(&place) => wanted[place] = track,
+                None => {
+                    places.insert(track.stable_key.clone(), wanted.len());
+                    wanted.push(track);
+                }
+            }
+        }
+
+        let mut moved = HashMap::new();
+        before.entries.retain(|entry| {
+            let key = &entry.track.stable_key;
+            let moves = places.contains_key(key) && !moved.contains_key(key);
+            if moves {
+                moved.insert(key.clone(), entry.id.clone());
+            }
+            !moves
+        });
+        let added: Vec<_> = wanted
+            .into_iter()
+            .map(|track| match moved.remove(&track.stable_key) {
+                Some(id) => LanQueueEntry { id, track },
+                None => self.entry(track),
+            })
+            .collect();
+        let index = insertion_index(edit, &before);
+        if before.current_id.is_none() {
+            before.current_id = added.first().map(|entry| entry.id.clone());
+        }
+        before.entries.splice(index..index, added);
         Some(before)
     }
 
@@ -318,6 +369,28 @@ impl LanRoomQueue {
         }
         LanQueueEntry { id, track }
     }
+}
+
+fn empty_queue() -> LanQueueState {
+    LanQueueState {
+        accepts_batch: true,
+        ..LanQueueState::default()
+    }
+}
+
+fn insertion_index(edit: &LanQueueEdit, queue: &LanQueueState) -> usize {
+    current_index(queue)
+        .filter(|_| edit.placement.as_deref() == Some("next"))
+        .map_or(queue.entries.len(), |index| index + 1)
+}
+
+/// 同一首歌有好几份时先挪没在播的那份，把在播的挪到队尾会跳过后面所有的歌
+fn copy_to_move<'a>(queue: &'a LanQueueState, key: &str) -> Option<&'a LanQueueEntry> {
+    queue
+        .entries
+        .iter()
+        .find(|entry| entry.track.stable_key == key && queue.current_id.as_ref() != Some(&entry.id))
+        .or_else(|| find_track(queue, key))
 }
 
 fn admission_error(
@@ -408,6 +481,9 @@ fn clean_track(track: &LanTrack) -> LanTrack {
 const SELECTION_HEADROOM: usize = 64;
 
 fn fits_snapshot(queue: &LanQueueState, reserve: bool) -> bool {
+    if queue.entries.len() > MAX_ENTRIES {
+        return false;
+    }
     let message = LanMessage {
         queue_state: Some(queue.clone()),
         ..LanMessage::new("LAN_QUEUE_STATE")

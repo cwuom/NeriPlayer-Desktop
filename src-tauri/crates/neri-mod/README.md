@@ -4,7 +4,7 @@
 
 ## 中文
 
-NeriPlayer 桌面端的模组系统。与 Android 端使用同一套接口和同一份运行库脚本（`assets/`），手机上的 `.js` 和 ZIP 模组可以直接装。
+NeriPlayer 桌面端的模组系统。与 Android 端使用同一套接口和同一份运行库脚本（`vendor/NeriPlayer-Core/mod`），手机上的 `.js` 和 ZIP 模组可以直接装。
 给作者看的文档只有一份，在 Android 仓库的 [docs/mod](https://github.com/cwuom/NeriPlayer/tree/master/docs/mod)；
 桌面端和手机不一样的地方写在[使用手册](../../../docs/user-guide.md#模组)里。
 
@@ -60,7 +60,7 @@ NERI_MOD_SAMPLES=/path/to/mods cargo test -p neri-mod local_samples_run -- --noc
 
 ## English
 
-The mod system of NeriPlayer Desktop. It uses the same interface and the same runtime scripts (`assets/`) as the Android app, so `.js` and ZIP mods made for the phone install unchanged.
+The mod system of NeriPlayer Desktop. It uses the same interface and the same runtime scripts (`vendor/NeriPlayer-Core/mod`) as the Android app, so `.js` and ZIP mods made for the phone install unchanged.
 There is one set of docs for authors, in the Android repository under [docs/mod](https://github.com/cwuom/NeriPlayer/tree/master/docs/mod);
 what differs on a computer is described in the [user guide](../../../docs/user-guide_EN.md#mods).
 

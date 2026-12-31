@@ -703,6 +703,7 @@ export const useSyncStore = defineStore('sync', () => {
     } catch (e) {
       if (!isCurrentConfiguration('github', generation)) return
       log.error('disconnectGitHub:', e)
+      toast.error(describeSyncError(e))
     }
   }
 
@@ -809,6 +810,7 @@ export const useSyncStore = defineStore('sync', () => {
     } catch (e) {
       if (!isCurrentConfiguration('webdav', generation)) return
       log.error('disconnectWebDav:', e)
+      toast.error(describeSyncError(e))
     }
   }
 

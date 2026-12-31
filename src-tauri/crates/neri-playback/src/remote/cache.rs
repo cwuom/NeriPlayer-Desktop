@@ -409,6 +409,34 @@ impl RemoteAudioCache {
         self.published_entry().is_some()
     }
 
+    /// 把另一个键下已经下完的音频改到这个键下；那边没有完整的一份，或这边已经有了，返回 false
+    pub fn adopt_entry(&self, from: &Self) -> io::Result<bool> {
+        if self.has_published_entry() || !from.has_published_entry() {
+            return Ok(false);
+        }
+        let Some(source) = from.ready_path() else {
+            return Ok(false);
+        };
+        let marker = std::fs::read_to_string(&from.ready_path)?;
+        let Some(CacheMarker::Validated {
+            content_length,
+            sha256,
+            file_name,
+        }) = parse_cache_marker(marker.trim())
+        else {
+            return Ok(false);
+        };
+        let file_name = file_name.replacen(&from.digest, &self.digest, 1);
+        std::fs::create_dir_all(&self.cache_dir)?;
+        std::fs::rename(source, self.cache_dir.join(&file_name))?;
+        atomic_write_cache_marker(
+            &self.ready_path,
+            &format_cache_marker(content_length, &sha256, &file_name),
+        )?;
+        std::fs::remove_file(&from.ready_path)?;
+        Ok(true)
+    }
+
     fn published_entry(&self) -> Option<PathBuf> {
         let marker = std::fs::read_to_string(&self.ready_path).ok()?;
         let CacheMarker::Validated {

@@ -211,6 +211,17 @@ describe('sync store', () => {
       expect(router.callsOf('get_github_sync_config')).toHaveLength(1)
     })
 
+    it.each(['github', 'webdav'] as const)('says so when %s could not be disconnected and stays configured', async provider => {
+      router.on(`disconnect_${provider}_sync`, () => { throw 'keychain is locked' })
+      const sync = useSyncStore()
+      sync[provider].configured = true
+
+      await (provider === 'github' ? sync.disconnectGitHub() : sync.disconnectWebDav())
+
+      expect(sync[provider].configured).toBe(true)
+      expect(mocks.toasts).toEqual(['error:keychain is locked'])
+    })
+
     it.each([
       ['sync_github', 'syncGitHub'],
       ['sync_webdav', 'syncWebDav'],

@@ -178,6 +178,8 @@ async function runtime(options = {}) {
     '@/modules/playback/queueDisplayOrder': queueDisplayOrder,
     '@/modules/playback/longFormProgress': longForm,
     '@/stores/listenTogether/streamQuality': streamQuality,
+    '@/stores/listenTogether/protocol': ltProtocol,
+    '@/stores/listenTogether/mapper': { MAX_SHAREABLE_QUEUE_SIZE: 2000, trackInfoToLtTrack: track => ({ channelId: track.source }) },
     '@/modules/playback/playbackRequest': request,
     '@/modules/playback/playerState': state,
     '@/utils/logger': { createLogger: () => ({ info() {}, warn() {}, error() {} }) },

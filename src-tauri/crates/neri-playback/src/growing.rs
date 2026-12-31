@@ -41,6 +41,7 @@ pub struct GrowingAudioReader {
     // 播放请求超时可通过它打断 read，避免音频控制线程无限期卡死
     cancel: Option<Arc<AtomicBool>>,
     read_cancellation: Option<RemoteReadCancellation>,
+    from_recording_start: bool,
 }
 
 impl Default for GrowingAudioBuffer {
@@ -82,6 +83,7 @@ impl GrowingAudioBuffer {
             pos: 0,
             cancel: None,
             read_cancellation: None,
+            from_recording_start: false,
         }
     }
 
@@ -207,6 +209,16 @@ impl GrowingAudioBuffer {
 }
 
 impl GrowingAudioReader {
+    /// 播放位置从录音本身的开头数起，文件里写明的编码空白不算在内。局域网房间用，各台设备说的“第几秒”才是同一处声音
+    pub fn counted_from_recording_start(mut self) -> Self {
+        self.from_recording_start = true;
+        self
+    }
+
+    pub(crate) fn counts_from_recording_start(&self) -> bool {
+        self.from_recording_start
+    }
+
     pub fn cache_entry_id(&self) -> Option<String> {
         self.inner.cache_entry.get().cloned()
     }

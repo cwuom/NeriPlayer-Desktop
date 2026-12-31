@@ -71,7 +71,7 @@ Release workflow artifact and is still experimental. If the interface does not o
 
 ### Updates
 
-Check for updates in Settings → About. The app prefers small incremental packages and verifies files before installing them;
+Check for updates in Settings → About. The app prefers small incremental packages, falls back to the full files when it cannot get those, and verifies files before installing them;
 Automatic update checks are off by default. The Windows installer version, macOS, and the AppImage update inside the app.
 For deb and rpm, download the new package; for Flatpak, run `flatpak update`.
 If an update is cut short by a power loss or a killed process, the next start first restores a working version.
@@ -84,7 +84,8 @@ to turn on the GitHub proxy. You can also turn it on yourself in Settings → Ab
   The app uses `gh-proxy.com`, then `gh-proxy.org`, or your own https address instead.
 - Proxies are only used for app updates, and every check tries GitHub first. Sign-in, music, and sync never go through them.
 - Updates from a proxy have to pass the same signature and file checks, so anything that was changed is not installed.
-  A proxy could still hand out old update information, which would delay when you see a new version.
+  A proxy could still hand out old update information. When it reports nothing new, the app also asks the other routes you allowed;
+  if all of them are out of date, you see the new version later.
 - Turning the proxy off or changing its address during an update stops any check or download that uses it.
   Files that already finished are kept and are not downloaded again.
 
@@ -144,6 +145,10 @@ Settings → About, rather than only `1.0.0` or the package filename.
   an info bar with the cover thumbnail. The poster counts wrapped visual lines (up to 24); the canvas is 1080
   wide and grows between 1080 and 2400. Lyric text and the rendered image stay on this machine, and export
   is a PNG file or a clipboard image.
+- **LRC export**: for word-timed lyrics, the download button at the top right of "Select lyrics" saves the original lyrics of
+  the whole song as `.lrc`, whichever lines are ticked. Translation and romanization are not written. The times already include the lyric
+  offset, so other players can use the file as it is; the desktop app and Android undo the offset when reading it back and keep the word
+  times. If saving fails, an existing file with that name stays as it was.
 - **Bilibili CC subtitles**: signed-in accounts can display video captions in Now Playing and desktop lyrics,
   with language/track selection, AI fallback, bilingual interval matching, and a separate default offset.
   Changes from Settings or Now Playing apply immediately. Saved lyrics, local sidecars, and the preferred
@@ -160,6 +165,9 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Library interactions**: single-click playback by default, with double-click playback available
   in Settings → Playback → Double-click to play tracks.
   The current track keeps its full-row highlight and outline while paused.
+  Selected songs can be played next in their listed order, queued, saved as favorites in one go (with undo
+  in the message), added to a playlist, or downloaded; they stay selected if that fails or is cancelled.
+  Saving a selection writes only to the local favorites and does not press the NetEase heart.
   Drag or use the arrows in Settings → Home & content → Library Tab Order to reorder the tabs at the top
   of the library. After launch the library opens on the first tab; a tab you switch to stays
   selected until you restart.
@@ -182,7 +190,8 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Music mood** combines NetEase labels, on-device audio analysis and available lyrics in Chinese, English, Japanese and Korean.
   When lyrics are missing, the title without bracketed notes provides a weak clue.
   Listening stats show the mood distribution, genre tags, and the most played songs of each mood.
-  You can switch to on-device analysis only or turn it off. With cloud sync on, results travel with the listening stats,
+  You can switch to on-device analysis only or turn it off; turning it off stops a running analysis at once.
+  On-device analysis handles one song at a time and yields the processor to other programs. With cloud sync on, results travel with the listening stats,
   so other devices do not have to recognize the same songs again.
 - **Listen Together**: create/join rooms, invitations, playback and queue sync, member controls,
   reconnection, repeat/shuffle modes, custom servers, and configurable session playback URL sharing.
@@ -201,7 +210,8 @@ Under **Settings → General → Startup & window**, enable **Minimize to Tray o
 the main WebView while music continues playing. Track changes and tray controls can briefly
 reload the interface in the background. Reopening the window restores the previous page and
 playback position. Desktop lyrics, Listen Together, sleep timers, and downloads keep the interface
-loaded while they need it.
+loaded while they need it. On Linux the hidden page is kept while music plays and released after
+60 seconds of pause or stop.
 [View the Lightweight Mode settings (Chinese)](lightweight-mode.png)
 
 ### Default shortcuts
@@ -220,6 +230,8 @@ Record, clear, or restore bindings in Settings → Shortcuts; conflicts and regi
 | `L` / `D` | Like/unlike; toggle desktop lyrics |
 | `Mod + P` / `Mod + F` | Expand Now Playing; search |
 | `Esc` | Close dialogs, panels, or Now Playing in order |
+
+When `Tab` has moved to a row such as a song, playlist or setting, `Enter` or `Space` acts like a click on it; `Space` does not control playback then.
 
 Global shortcuts are disabled by default. Once enabled, `Mod + Alt + P` controls playback,
 `Mod + Alt + ←/→` changes tracks, `Mod + Alt + ↑/↓` changes volume,
@@ -310,7 +322,7 @@ to be asked again, open the mod's page and click "Ask again".
   See the [security notes](https://github.com/cwuom/NeriPlayer/blob/master/docs/mod/security_EN.md) for details
 - When you sign in to an account inside a mod, what you type into its form is given to it. Do this only for authors you trust
 
-A mod that fails three times within a short while is turned off, and the app tells you why. Its settings and data are kept, and you can turn it on again on its page.
+A mod that stops answering, uses up its memory, or crashes the process it runs in three times within ten minutes is turned off, and the app tells you why. Ordinary script errors are only logged. Its settings and data are kept, and you can turn it on again on its page.
 
 ### What differs from the phone
 
@@ -366,8 +378,11 @@ check live performances, covers, and edited versions manually.
   When metadata completion is enabled, artwork or tag processing failures mark the task as failed and allow retry.
 - Metadata completion is enabled by default; standardized lyric embedding is disabled by default.
   Information absent from the source is not invented.
-- Startup restores unfinished tasks and resolves/downloads them again.
-  Cancellation and retry do not provide byte-range resume.
+- Songs downloaded from NetEase get their track number, disc number, and album artist written into the file, so other
+  players keep duets in the same album and in its original order. If the lookup fails, these tags are left out.
+  Files downloaded earlier are not changed; download them again if you need the tags.
+- Automatic retries within one task continue from the bytes already received when the server confirms
+  the file is unchanged. After a cancel, a manual retry, or an app restart the download starts over.
 - A redownload prepares the audio, tags, lyrics, and artwork in `.tmp` inside the download folder, then replaces
   the old download in one step, so the disk needs room for both copies. If the old file is playing, playback pauses
   briefly and continues from the same position. If another program holds the old file and it cannot be replaced,
@@ -490,14 +505,15 @@ Sync does not transfer audio files or automatically repair local paths on anothe
 
 - Search, login, playback, and lyrics may be affected by connectivity, proxies, region, account permissions, or API changes.
   Check whether the content is available on the source platform, then check the app's login state and proxy settings.
-- Proxy settings include a “Bypass system proxy” option. Choose according to your network rather than always enabling or disabling it.
+- Proxy settings include a “Bypass Proxy” option. Choose according to your network rather than always enabling or disabling it.
 - Debug connectivity probes only show that the transport received a response; they do not prove successful API requests, account authorization, or playback.
 
 ### Limitations
 
 - **Decoding and audio devices**: format support depends on built-in and loaded FFmpeg decoders;
   output and media-key behavior also depend on the OS and device.
-- **Download recovery**: unfinished tasks download again without byte-range resume.
+- **Download recovery**: automatic retries within one task can continue where they stopped.
+  After a cancel, a manual retry, or an app restart the download starts over.
   Metadata processing failures can also leave an already-transferred task marked as failed.
 - **Lyric matching**: translations and phonetics depend on source data, and so does line timing in most cases.
   Automatic word timing only adds timing to lyrics you already have; it does not transcribe them.

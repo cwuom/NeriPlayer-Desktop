@@ -733,6 +733,7 @@
 .ctrl-btn {
   width: 46px;
   height: 46px;
+  flex-shrink: 0;
   border-radius: var(--radius-full);
   display: flex;
   align-items: center;
@@ -1205,6 +1206,7 @@
 .tool-btn {
   width: 42px;
   height: 42px;
+  flex-shrink: 0;
   border-radius: var(--radius-full);
   display: flex;
   align-items: center;
@@ -1578,3 +1580,27 @@
 
 /* 封面可点击放大预览（#52） */
 .cover-wrap--previewable { cursor: zoom-in; }
+
+/* 窄窗口：左栏放不下原来的留白和按钮，整排一起收小，不挤扁个别按钮 */
+@media (max-width: 900px) {
+  .np-body.np-body--cover-mode .np-left {
+    padding: 16px 20px 20px 24px;
+  }
+
+  .np-controls { gap: 8px; }
+  .np-toolbar { gap: 2px; }
+
+  .np-toolbar .tool-btn {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+/* 最矮的窗口：封面让出一点高度，工具栏才不会出窗 */
+@media (max-height: 560px) {
+  .cover-wrap {
+    width: min(100%, 340px, 36vh);
+  }
+
+  .np-left-stack { gap: 8px; }
+}

@@ -9,6 +9,7 @@ pub mod growing;
 pub mod hls;
 pub mod insight;
 pub mod lyric_alignment;
+mod m4a_lead;
 pub mod media_session;
 pub mod metrics;
 pub mod pcm;

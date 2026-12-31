@@ -56,7 +56,7 @@ const trackDetailCacheStatus = computed(() => {
 
 <template>
   <div class="np-more-sub-header">
-    <button class="np-more-back" @click="goBackToMain()">
+    <button class="np-more-back" :title="t('common.back')" :aria-label="t('common.back')" @click="goBackToMain()">
       <span class="material-symbols-rounded">arrow_back</span>
     </button>
     <h4 class="np-more-title">{{ t('player.track_detail') }}</h4>

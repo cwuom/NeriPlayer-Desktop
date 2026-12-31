@@ -322,14 +322,50 @@ pub fn can_retry_playback(error: Option<&str>) -> bool {
     )
 }
 
+/// 本机静音时按播放键：房间还在放就只恢复这台设备，房间停着就要让它播起来
+pub fn resumes_only_this_device(state: &LanSessionState) -> bool {
+    state.audio_suspended && state.room.as_ref().is_some_and(room_plays)
+}
+
+fn room_plays(room: &LanRoom) -> bool {
+    room.playback.playing || room.playback.play_after_preparation
+}
+
+/// 主控报告自然播完；成员的睡眠定时要知道这首是不是队列里的最后一首，还没有队列时不说
+pub fn track_finished(
+    audio_source: String,
+    media_id: String,
+    revision: i64,
+    queue: Option<&LanQueueState>,
+) -> LanMessage {
+    LanMessage {
+        audio_source: Some(audio_source),
+        media_id: Some(media_id),
+        revision: Some(revision),
+        last_in_playlist: queue.map(at_queue_end),
+        ..LanMessage::new("LAN_TRACK_FINISHED")
+    }
+}
+
+/// 与手机一致：只看位置，列表循环和单曲循环时放完最后一首也算
+fn at_queue_end(queue: &LanQueueState) -> bool {
+    let last = queue.entries.last();
+    last.is_none_or(|last| queue.current_id.as_ref() == Some(&last.id))
+}
+
+/// 主控宣布播完的正是房间在放的这首时，返回它是不是队列里的最后一首
+pub fn finished_last_in_playlist(room: Option<&LanRoom>, message: &LanMessage) -> Option<bool> {
+    let playback = &room?.playback;
+    let ended = playback.track.as_ref()?.stable_key.as_str();
+    (message.revision == Some(playback.revision) && message.audio_source.as_deref() == Some(ended))
+        .then_some(message.last_in_playlist)
+        .flatten()
+}
+
 pub fn play_pause_intent(state: &LanSessionState, scheduled: bool) -> &'static str {
-    let play_requested = state.pending_playback.unwrap_or_else(|| {
-        scheduled
-            || state
-                .room
-                .as_ref()
-                .is_some_and(|room| room.playback.playing || room.playback.play_after_preparation)
-    });
+    let play_requested = state
+        .pending_playback
+        .unwrap_or_else(|| scheduled || state.room.as_ref().is_some_and(room_plays));
     if play_requested && !state.audio_suspended && !can_retry_playback(state.error.as_deref()) {
         "PAUSE"
     } else {

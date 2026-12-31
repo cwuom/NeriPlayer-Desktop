@@ -438,8 +438,13 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     savePlayerState()
   }
 
-  // 清空队列
-  function clearQueue() {
+  /** 清空队列，返回撤销用的函数 */
+  function clearQueue(): () => void {
+    const cleared = {
+      queue: queue.value, index: queueIndex.value, needsPlayback: queueSelectionNeedsPlayback.value,
+      offset: nextQueueOffset.value, bag: shuffleBag.value, history: shuffleHistory.value, future: shuffleFuture.value,
+      shuffled: shuffleEnabled.value, trackId: currentTrack.value?.id,
+    }
     queue.value = []
     queueEpoch.value++
     queueIndex.value = -1
@@ -449,6 +454,29 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     shuffleHistory.value = []
     shuffleFuture.value = []
     savePlayerState()
+    const epoch = queueEpoch.value
+
+    return () => {
+      // 清空后已经放了别的列表，不能再把它换掉
+      if (queueEpoch.value !== epoch) return
+      const known = new Set(cleared.queue.map(track => track.id))
+      const added = queue.value.filter(track => !known.has(track.id))
+      const sameTrack = currentTrack.value?.id === cleared.trackId
+      queue.value = [...cleared.queue, ...added]
+      queueEpoch.value++
+      queueIndex.value = sameTrack ? cleared.index : queue.value.findIndex(track => track.id === currentTrack.value?.id)
+      queueSelectionNeedsPlayback.value = sameTrack && cleared.needsPlayback
+      nextQueueOffset.value = sameTrack ? cleared.offset : 1
+      shuffleHistory.value = cleared.history
+      shuffleFuture.value = cleared.future
+      shuffleBag.value = [...cleared.bag, ...added.map((_, place) => cleared.queue.length + place)]
+      if (shuffleEnabled.value && !(cleared.shuffled && sameTrack)) {
+        shuffleHistory.value = []
+        shuffleFuture.value = []
+        rebuildShuffleBag()
+      }
+      savePlayerState()
+    }
   }
 
   return {

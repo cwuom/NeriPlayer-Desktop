@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
@@ -416,8 +417,52 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     savePlayerState()
   }
 
+  /**
+   * 选中的一批歌按给定顺序接在正在播放的后面，已经在队列里的挪过来，正在播放的那首留在原处（对齐 Android insertAll）。
+   * 队列最多放 `limit` 首，返回会接着播放的和放不下的各有几首
+   */
+  function addTracksToQueueNext(tracks: readonly TrackInfo[], limit = Infinity): { added: number, full: number } {
+    // 正在播放的歌刚被移除时，选中的是还没播的下一首，新歌要排到它前面（见 addToQueueNext）
+    const beforeSelection = !shuffleEnabled.value && nextQueueOffset.value === 0
+    const playingId = beforeSelection ? undefined : queue.value[queueIndex.value]?.id
+    const firstCopies = new Map<string, number>()
+    toRaw(queue.value).forEach((item, index) => {
+      if (!firstCopies.has(item.id)) firstCopies.set(item.id, index)
+    })
+    let room = limit - queue.value.length
+    const wanted = tracks.filter(track => track.id !== playingId)
+    const added = wanted.filter(track => firstCopies.has(track.id) || room-- > 0)
+    const result = { added: added.length, full: wanted.length - added.length }
+    if (added.length === 0) return result
+    pendingReplayTrackId = null
+
+    const moved = new Set(added.flatMap(track => firstCopies.get(track.id) ?? []))
+    const kept: TrackInfo[] = []
+    // 队列位置 -> 挪走重复的歌以后的位置
+    const places = queue.value.map((item, index) => (moved.has(index) ? kept.length : kept.push(item) - 1))
+    const at = queueIndex.value < 0 ? 0 : places[queueIndex.value] + (beforeSelection ? 0 : 1)
+    const shifted = (indices: number[]) => indices.filter(index => !moved.has(index))
+      .map(index => (places[index] >= at ? places[index] + added.length : places[index]))
+
+    queue.value = [...kept.slice(0, at), ...added, ...kept.slice(at)]
+    if (beforeSelection) {
+      queueIndex.value = at
+      currentTrack.value = queue.value[at]
+    } else if (queueIndex.value >= 0) {
+      queueIndex.value = at - 1
+    }
+    if (shuffleEnabled.value) {
+      shuffleBag.value = shifted(shuffleBag.value)
+      shuffleHistory.value = shifted(shuffleHistory.value)
+      // 待播栈后进先出，倒着放进去才按给定顺序播放
+      shuffleFuture.value = [...shifted(shuffleFuture.value), ...added.map((_, index) => at + index).reverse()]
+    }
+    savePlayerState()
+    return result
+  }
+
   return {
-    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, discardSupersededReplay,
+    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, addTracksToQueueNext, discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, confirmPlaybackProgress, handlePlaybackFailure,
     recoverStalledPlayback,
   }

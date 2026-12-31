@@ -565,7 +565,7 @@ export const useRecommendStore = defineStore('recommend', () => {
     return startHomeFeed(cursor)
   }
 
-  /** 获取精品歌单 */
+  /** 获取精品歌单；取不到就抛出去，页面要分清是没有还是没取到 */
   async function fetchHighQualityPlaylists(cat?: string, limit = 30): Promise<PlaylistInfo[]> {
     isLoading.value = true
     try {
@@ -577,7 +577,7 @@ export const useRecommendStore = defineStore('recommend', () => {
       }))
     } catch (e) {
       log.error('fetchHighQualityPlaylists:', e)
-      return []
+      throw e
     } finally {
       isLoading.value = false
     }

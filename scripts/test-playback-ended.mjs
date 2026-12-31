@@ -62,7 +62,7 @@ function fixture({
     let _interpIsPlaying = true, lastTrackEndedId = null, lastTrackEndedTime = 0, lastTrackEndedRequestToken = -1
     ${compiled}
     return {
-      handleTrackEnded,
+      handleTrackEnded, stopLanAtTrackEnd,
       replaceTrack(id) { playbackRequestToken++; currentTrack.value = { id, durationMs: 180000 } },
     }
   `)(...Object.values(context))
@@ -135,6 +135,28 @@ for (const sleepTimerMode of [null, 'end_of_track']) {
     assert.deepEqual(lanCalls, sleepTimerMode ? ['suspend'] : [])
   })
 }
+
+for (const [sleepTimerMode, lastInPlaylist, stops] of [
+  [null, true, false], ['countdown', true, false],
+  ['end_of_track', false, true], ['end_of_track', true, true],
+  ['end_of_queue', false, false], ['end_of_queue', true, true],
+]) {
+  await test(`the end notice of a LAN host stops the timer that waits for it (${sleepTimerMode}, last=${lastInPlaylist})`, async () => {
+    const lanCalls = []
+    const state = fixture({ sleepTimerMode, lan: { suspend: () => lanCalls.push('suspend') } })
+    await state.stopLanAtTrackEnd(lastInPlaylist)
+    assert.deepEqual(lanCalls, stops ? ['suspend'] : [])
+    assert.deepEqual(state.calls, stops ? ['cancelSleepTimer'] : [])
+  })
+}
+
+await test('the own end of a song in a LAN room is not the end of the queue', async () => {
+  const lanCalls = []
+  const state = fixture({ last: true, sleepTimerMode: 'end_of_queue', lan: { suspend: () => lanCalls.push('suspend') } })
+  await state.handleTrackEnded()
+  assert.deepEqual(lanCalls, [])
+  assert.deepEqual(state.calls, [])
+})
 
 await test('a pending replay advances a last track with repeat off', async () => {
   const state = fixture({ inRoom: false, last: true, pendingReplay: 0 })

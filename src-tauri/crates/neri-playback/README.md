@@ -4,7 +4,7 @@
 
 ## 中文
 
-播放引擎。依赖 `neri-common`、`neri-model`、`neri-platform`（取流请求头策略），不依赖 Tauri。
+播放引擎。依赖 `neri-common`、`neri-model`、`neri-platform`（取流请求头策略）、`neri-neural`（人声分离与歌词对齐），不依赖 Tauri。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -26,6 +26,7 @@
 
 - 宿主必须在启动时调用 `runtime::install`，让远程拉流与命令处理共用一个运行时和 reqwest 连接池。
 - 宿主侧触碰 `PlayerEngine` 锁的命令走 `run_player_blocking`，不要在异步命令里直接持锁。
+- 播放位置从 symphonia 解出的第一个样本数起，M4A 开头的编码空白也算在内。局域网房间改用 `GrowingAudioReader::counted_from_recording_start`：文件用编辑表或 `iTunSMPB` 写明空白时，从录音本身的开头数起，与 Android 一致。
 - 音频/解码线程上不能 panic；测试用的音频样本在 `src/fixtures/`，生成方法见其中的 README。
 
 ```bash
@@ -34,7 +35,7 @@ cargo test -p neri-playback
 
 ## English
 
-Playback engine. Depends on `neri-common`, `neri-model`, and `neri-platform` (stream request header policy); not on Tauri.
+Playback engine. Depends on `neri-common`, `neri-model`, `neri-platform` (stream request header policy), and `neri-neural` (vocal separation and lyric alignment); not on Tauri.
 
 | Module | Responsibility |
 | --- | --- |
@@ -56,6 +57,7 @@ Constraints:
 
 - The host must call `runtime::install` at startup so remote streaming and command handling share one runtime and reqwest connection pool.
 - Host commands that touch the `PlayerEngine` lock use `run_player_blocking`; never hold the lock inside an async command.
+- Positions count from the first sample symphonia decodes, including the encoder delay at the start of an M4A. LAN rooms use `GrowingAudioReader::counted_from_recording_start` instead: when an edit list or `iTunSMPB` states the delay, positions count from the start of the recording itself, as on Android.
 - Never panic on the audio/decode threads. Test audio samples live in `src/fixtures/`; see the README there for how they were generated.
 
 ```bash

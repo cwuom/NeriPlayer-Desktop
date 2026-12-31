@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,12 @@ const DEFAULT_HEIGHT: f64 = 180.0;
 const DEFAULT_BOTTOM_MARGIN: f64 = 72.0;
 /// 锁定时检测光标的间隔
 const LOCK_POLL: Duration = Duration::from_millis(80);
+/// 光标离歌词窗口很远时最多隔这么久检测一次
+const LOCK_POLL_FAR: Duration = Duration::from_millis(480);
+/// 光标按每毫秒移动这么多物理像素估计，离得多远就睡多久，移到窗口上时仍赶得上原来的节奏
+const CURSOR_PIXELS_PER_MS: f64 = 4.0;
+/// 窗口位置在移动、缩放时重读；没有收到事件也隔这么久核对一次
+const GEOMETRY_REFRESH: Duration = Duration::from_secs(5);
 /// 读不到光标位置的桌面上，锁定后解锁按钮先显示这么久
 const UNLOCK_HINT: Duration = Duration::from_secs(4);
 /// 拖动、缩放停下这么久后才把位置告诉主窗口保存
@@ -761,6 +767,70 @@ async fn reveal_unlock_button(app: AppHandle, generation: u64) {
     }
 }
 
+/// 歌词窗口内容区的位置，物理像素
+#[derive(Clone, Copy, Debug)]
+struct LyricsArea {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+}
+
+impl LyricsArea {
+    /// WebView 从客户区原点开始布局，命中计算必须用 inner 坐标
+    fn read(window: &WebviewWindow) -> Option<Self> {
+        let origin = window.inner_position().ok()?;
+        let size = window.inner_size().ok()?;
+        Some(Self {
+            x: f64::from(origin.x),
+            y: f64::from(origin.y),
+            width: f64::from(size.width),
+            height: f64::from(size.height),
+            scale: window.scale_factor().ok()?.max(0.1),
+        })
+    }
+
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= 0.0 && y >= 0.0 && x < self.width && y < self.height
+    }
+
+    /// 坐标相对内容区左上角；离得越远睡得越久
+    fn poll_delay(&self, x: f64, y: f64) -> Duration {
+        let horizontal = (-x).max(x - self.width).max(0.0);
+        let vertical = (-y).max(y - self.height).max(0.0);
+        let millis = horizontal.hypot(vertical) / CURSOR_PIXELS_PER_MS;
+        if millis.is_nan() {
+            return LOCK_POLL;
+        }
+        Duration::from_millis(millis as u64).clamp(LOCK_POLL, LOCK_POLL_FAR)
+    }
+}
+
+/// 记住窗口位置：读一次要去主线程问好几趟，锁定后窗口基本不动
+#[derive(Default)]
+struct LyricsAreaCache {
+    known: Option<(LyricsArea, u64, Instant)>,
+}
+
+impl LyricsAreaCache {
+    fn get(
+        &mut self,
+        generation: u64,
+        now: Instant,
+        read: impl FnOnce() -> Option<LyricsArea>,
+    ) -> Option<LyricsArea> {
+        if let Some((area, seen, read_at)) = self.known {
+            if seen == generation && now.duration_since(read_at) < GEOMETRY_REFRESH {
+                return Some(area);
+            }
+        }
+        let area = read();
+        self.known = area.map(|area| (area, generation, now));
+        area
+    }
+}
+
 async fn poll_locked_cursor(app: AppHandle, generation: u64) {
     if !cursor_position_known() {
         return reveal_unlock_button(app, generation).await;
@@ -768,8 +838,10 @@ async fn poll_locked_cursor(app: AppHandle, generation: u64) {
     let mut inside = false;
     let mut passthrough = true;
     let mut was_pressed = primary_button_pressed();
+    let mut area_cache = LyricsAreaCache::default();
+    let mut delay = LOCK_POLL;
     loop {
-        tokio::time::sleep(LOCK_POLL).await;
+        tokio::time::sleep(delay).await;
         let (region, resync) = {
             let mut state = snapshot().lock();
             if !state.lock.locked || state.lock.generation != generation {
@@ -780,19 +852,19 @@ async fn poll_locked_cursor(app: AppHandle, generation: u64) {
         let Some(window) = app.get_webview_window(WINDOW_LABEL) else {
             break;
         };
-        // WebView 从客户区原点开始布局，命中计算必须用 inner 坐标
-        let (Ok(cursor), Ok(origin), Ok(size), Ok(scale)) = (
-            app.cursor_position(),
-            window.inner_position(),
-            window.inner_size(),
-            window.scale_factor(),
-        ) else {
+        delay = LOCK_POLL;
+        let area = area_cache.get(
+            bounds_generation().load(Ordering::Acquire),
+            Instant::now(),
+            || LyricsArea::read(&window),
+        );
+        let (Ok(cursor), Some(area)) = (app.cursor_position(), area) else {
             continue;
         };
-        let x = cursor.x - f64::from(origin.x);
-        let y = cursor.y - f64::from(origin.y);
-        let now_inside =
-            x >= 0.0 && y >= 0.0 && x < f64::from(size.width) && y < f64::from(size.height);
+        let x = cursor.x - area.x;
+        let y = cursor.y - area.y;
+        delay = area.poll_delay(x, y);
+        let now_inside = area.contains(x, y);
         if now_inside != inside || resync {
             inside = now_inside;
             let _ = app.emit_to(
@@ -801,9 +873,8 @@ async fn poll_locked_cursor(app: AppHandle, generation: u64) {
                 serde_json::json!({"inside":inside}),
             );
         }
-        let scale = scale.max(0.1);
-        let on_button =
-            now_inside && region.is_some_and(|region| region.contains(x / scale, y / scale));
+        let on_button = now_inside
+            && region.is_some_and(|region| region.contains(x / area.scale, y / area.scale));
         // Linux 上可点区域已经只剩按钮，不用跟着光标切换
         if on_button == passthrough && !cfg!(target_os = "linux") {
             passthrough = !on_button;
@@ -884,6 +955,42 @@ pub fn desktop_lyrics_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LYRICS_AREA: LyricsArea = LyricsArea {
+        x: 500.0,
+        y: 800.0,
+        width: 860.0,
+        height: 180.0,
+        scale: 1.0,
+    };
+
+    #[test]
+    fn the_locked_window_is_checked_less_often_while_the_cursor_is_far_away() {
+        assert_eq!(LYRICS_AREA.poll_delay(400.0, 90.0), LOCK_POLL, "在窗口里");
+        assert_eq!(LYRICS_AREA.poll_delay(-40.0, 90.0), LOCK_POLL, "就在旁边");
+        assert_eq!(
+            LYRICS_AREA.poll_delay(400.0, -800.0),
+            Duration::from_millis(200)
+        );
+        assert_eq!(LYRICS_AREA.poll_delay(-9_000.0, 90.0), LOCK_POLL_FAR);
+        assert_eq!(LYRICS_AREA.poll_delay(f64::NAN, 90.0), LOCK_POLL);
+    }
+
+    #[test]
+    fn the_window_position_is_read_again_after_a_move_or_a_while() {
+        let start = Instant::now();
+        let mut cache = LyricsAreaCache::default();
+        let mut reads = 0;
+        for (generation, seconds) in [(0, 0), (0, 1), (1, 1), (1, 5), (1, 6)] {
+            let area = cache.get(generation, start + Duration::from_secs(seconds), || {
+                reads += 1;
+                Some(LYRICS_AREA)
+            });
+            assert!(area.is_some());
+        }
+        assert_eq!(reads, 3, "开头、移动之后、隔了太久");
+        assert!(cache.get(2, start, || None).is_none());
+    }
 
     const DISCONNECTED_WEBVIEW: &str = "runtime error: failed to create webview: WebView2 error: WindowsError(Error { code: HRESULT(0x80010108), message: disconnected })";
 

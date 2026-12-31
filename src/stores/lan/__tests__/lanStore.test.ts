@@ -30,7 +30,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }))
 vi.mock('@/utils/logger', () => ({ createLogger: () => ({ trace() {}, debug() {}, info() {}, warn() {}, error() {} }) }))
-vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, params?: Record<string, unknown>) => (params?.code ? `unknown:${params.code}` : key.endsWith('NOPE') ? key : `t:${key}`) } } }))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string, params?: Record<string, unknown>) => (params?.code ? `unknown:${params.code}` : key.endsWith('NOPE') ? key : `t:${key}${params?.count ? `:${params.count}` : ''}`) } } }))
 vi.mock('@/stores/toast', () => ({ useToastStore: () => ({ error: (text: string) => mocks.toasts.push(text), show: (text: string) => mocks.toasts.push(text) }) }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => ({ nickname: 'Desk' }) }))
 vi.mock('@/stores/player/lanTakeover', () => ({ setLanTakeover: (next: Record<string, (...args: unknown[]) => void> | null) => { mocks.takeover = next } }))
@@ -86,6 +86,8 @@ describe('lan store', () => {
         this.heartbeatEnabled = enabled
         return true
       },
+      trackEnds: [] as unknown[],
+      stopLanAtTrackEnd(last: unknown) { (this.trackEnds as unknown[]).push(last) },
       adopted: [] as unknown[],
       adoptLanPlayback(snapshot: unknown) { (this.adopted as unknown[]).push(snapshot) },
       resolveShareableStreamUrls: async () => ['https://cdn/a.mp3#q'],
@@ -98,6 +100,21 @@ describe('lan store', () => {
     expect(isValidLanNickname(' Desk ')).toBe(true)
     expect(normalizeLanAddress('192.168.1.2:4000')).not.toBeNull()
     expect(normalizeLanAddress('')).toBeNull()
+  })
+
+  it('passes the end notices of the host to the sleep timer only while in a room', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const end = (last: boolean) => mocks.listeners.get('lan:track_end')!({ payload: last })
+    end(true)
+    expect(mocks.player!.trackEnds).toEqual([])
+    emit(roomState())
+    end(false)
+    end(true)
+    expect(mocks.player!.trackEnds).toEqual([false, true])
+    emit({ ...EMPTY_LAN_STATE })
+    end(true)
+    expect(mocks.player!.trackEnds).toEqual([false, true])
   })
 
   it('attaches to the player while in a room and hands control back on leave', async () => {
@@ -373,6 +390,63 @@ describe('lan store', () => {
     expect((toggled.track as { stableKey: string }).stableKey).toBe('netease:2')
   })
 
+  describe('many songs added at once', () => {
+    const online = (id: number) => ({ id: `netease:${id}`, title: `${id}`, artist: 'A', album: '', durationMs: 1000, coverUrl: '', audioUrl: '', source: 'netease' })
+    const songs = (count: number) => Array.from({ length: count }, (_, index) => online(100 + index))
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+    const inserted = () => mocks.calls.filter(([command]) => command === 'lan_queue_edit')
+      .map(([, args]) => args!.edit as { type: string, placement: string, tracks: Array<{ audioId: string }> })
+    async function enter(acceptsBatch: boolean, overrides: Partial<LanUiState> = {}) {
+      const lan = useLanStore()
+      await lan.init()
+      const state = roomState(overrides)
+      emit({ ...state, room: { ...state.room!, queue: { ...state.room!.queue!, acceptsBatch } } })
+      return mocks.takeover!
+    }
+
+    it('reach the room in one message with their order', async () => {
+      const takeover = await enter(true)
+      songs(300).forEach(track => takeover.addEnd(track))
+      // 排在下一首的歌是倒着加的
+      songs(3).reverse().forEach(track => takeover.addNext(track))
+      await settle()
+      expect(inserted().map(edit => [edit.type, edit.placement, edit.tracks.length])).toEqual([['INSERT', 'end', 300], ['INSERT', 'next', 3]])
+      expect(inserted()[0].tracks.map(item => item.audioId)).toEqual(songs(300).map(item => item.title))
+      expect(inserted()[1].tracks.map(item => item.audioId)).toEqual(['100', '101', '102'])
+      expect(mocks.toasts).toEqual([])
+    })
+
+    it('go one by one to an older host, and the ones left out are told', async () => {
+      const takeover = await enter(false)
+      songs(130).forEach(track => takeover.addEnd(track))
+      await settle()
+      expect(inserted().map(edit => edit.tracks.map(item => item.audioId))).toEqual(songs(100).map(item => [item.title]))
+      expect(mocks.toasts).toEqual(['t:lan.songs_refused:30'])
+    })
+
+    it('leave out only the songs the room cannot share or nobody wants any more', async () => {
+      const takeover = await enter(true)
+      let wanted = true
+      takeover.addEnd(online(5))
+      takeover.addEnd({ ...online(6), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' })
+      takeover.addEnd({ ...online(7), id: 'qq:1', source: 'qq' })
+      takeover.addEnd(online(8), () => wanted)
+      wanted = false
+      takeover.addEnd(online(9))
+      await settle()
+      expect(inserted().map(edit => edit.tracks.map(item => item.audioId))).toEqual([['5', '9']])
+      expect(mocks.toasts).toEqual(['t:lan.songs_refused:2'])
+    })
+
+    it('are refused once when members may not edit the queue', async () => {
+      const takeover = await enter(false, { room: { ...roomState().room!, permissions: { playPause: true, seek: false, volume: false } } })
+      songs(5).forEach(track => takeover.addEnd(track))
+      await settle()
+      expect(inserted()).toEqual([])
+      expect(mocks.toasts).toEqual(['t:lan.errors.DENIED'])
+    })
+  })
+
   it('maps tracks a member picks and refuses files other devices cannot reach', async () => {
     const lan = useLanStore()
     await lan.init()
@@ -385,7 +459,9 @@ describe('lan store', () => {
     takeover.playTrack(online('9'))
     takeover.addNext(online('9'))
     takeover.addEnd(online('9'))
+    await settle()
     takeover.addEnd({ ...online('x'), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' })
+    await settle()
     takeover.addEnd({ ...online('q'), id: 'qq:1', source: 'qq' })
     await settle()
     takeover.playQueue([{ ...online('x'), id: 'local:/m/x.flac', source: 'local' }, online('7'), online('8')], 2)
@@ -407,6 +483,40 @@ describe('lan store', () => {
     // 本地曲目要先算摘要，提示的先后不固定
     expect([...mocks.toasts].sort()).toEqual(['t:lan.errors.PRIVATE_SOURCE', 't:lan.errors.UNSUPPORTED_TRACK', 't:lan.errors.UNSUPPORTED_TRACK'])
     expect(mocks.calls.filter(([command]) => command === 'lan_request_playback').map(([, args]) => args!.intent)).toEqual(['PLAY_PAUSE'])
+  })
+
+  it('sends a selection one by one so that it plays in its own order', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    emit(roomState())
+    const online = (id: string) => ({ id: `netease:${id}`, title: id, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '', source: 'netease' })
+    const file = { ...online('x'), id: 'local:/m/x.flac', source: 'local', audioUrl: '/m/x.flac' }
+    const addAllNext = (tracks: unknown[]) => mocks.takeover!.addAllNext(tracks) as unknown as Promise<unknown>
+    const sent = () => mocks.calls.filter(([command]) => command === 'lan_queue_edit')
+      .map(([, args]) => args!.edit as { placement: string, tracks: Array<{ audioId: string }> })
+      .map(edit => `${edit.placement} ${edit.tracks[0].audioId}`)
+
+    // 2 正在播放，留在原处；成员的本地文件别的设备播不了
+    expect(await addAllNext([online('5'), online('2'), file, online('1')])).toEqual({ added: 2, refused: 1 })
+    expect(sent()).toEqual(['next 1', 'next 5'])
+
+    mocks.calls.length = 0
+    expect(await addAllNext(Array.from({ length: 130 }, (_, index) => online(`${100 + index}`)))).toEqual({ added: 100, refused: 30 })
+    expect(sent()).toHaveLength(100)
+    expect(sent()[0]).toBe('next 199')
+
+    mocks.calls.length = 0
+    emit(roomState({ room: { ...roomState().room!, playback: undefined, queue: { revision: 3, entries: [] } } }))
+    expect(await addAllNext([online('5'), online('6')])).toEqual({ added: 2, refused: 0 })
+    expect(sent()).toEqual(['end 5', 'end 6'])
+
+    mocks.failures.set('lan_queue_edit', 'NOPE')
+    expect(await addAllNext([online('5')])).toBeNull()
+    mocks.calls.length = 0
+    emit(roomState({ room: { ...roomState().room!, permissions: { playPause: true, seek: false, volume: false } } }))
+    expect(await addAllNext([online('5')])).toBeNull()
+    expect(sent()).toEqual([])
+    expect(mocks.toasts.at(-1)).toBe('t:lan.errors.DENIED')
   })
 
   it('drops a slow queue mapping once a newer choice or leaving has replaced it', async () => {

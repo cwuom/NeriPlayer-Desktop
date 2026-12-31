@@ -412,12 +412,12 @@ fn create_with_tracks(
     Ok((id, name, added))
 }
 
-fn sync_tokens(app: &AppHandle, count: usize) -> AppResult<Vec<SyncCausalToken>> {
+pub(super) fn sync_tokens(app: &AppHandle, count: usize) -> AppResult<Vec<SyncCausalToken>> {
     manager::next_sync_causal_tokens_pub(&crate::sync_state::TauriSyncState(app), count)
 }
 
 /// 把歌单里还没有的歌曲按给定顺序放到最前面，返回加入的数量
-fn insert_tracks(
+pub(super) fn insert_tracks(
     store: &mut PlaylistStore,
     playlist_id: i64,
     tracks: Vec<TrackInfo>,

@@ -345,6 +345,87 @@ fn insert_moves_existing_songs_and_replacement_retains_their_entry_identities() 
 }
 
 #[test]
+fn inserting_many_songs_keeps_their_order_and_moves_the_ones_already_queued() {
+    for (placement, order) in [("next", [1, 2, 5, 3, 6, 4]), ("end", [1, 2, 4, 5, 3, 6])] {
+        let mut queue = queue(&[1, 2, 3, 4], 1);
+        let before = state(&queue).clone();
+        assert_eq!(
+            serde_json::to_value(&before).unwrap()["acceptsBatch"],
+            serde_json::json!(true)
+        );
+        let change = edit(&mut queue, insert(&[5, 3, 2, 6, 5], placement));
+        assert_eq!(change.error, None, "{placement}");
+        assert_eq!(keys(&queue), order.map(|id| format!("netease:{id}")));
+        assert_eq!(state(&queue).revision, before.revision + 1);
+        assert_eq!(state(&queue).current_id, before.current_id);
+        let moved = state(&queue)
+            .entries
+            .iter()
+            .find(|entry| entry.track.stable_key == "netease:3");
+        assert_eq!(moved.unwrap().id, before.entries[2].id);
+        assert!(!change.play && !change.current_changed && !change.pause);
+    }
+}
+
+#[test]
+fn inserting_many_songs_leaves_other_copies_in_the_queue_as_single_inserts_do() {
+    for placement in ["next", "end"] {
+        let mut batch = queue(&[1, 2, 2, 3], 0);
+        let mut single = queue(&[1, 2, 2, 3], 0);
+        let mut copies = entry_ids(&state(&batch).entries);
+        assert_eq!(edit(&mut batch, insert(&[2, 3], placement)).error, None);
+        let one_by_one = if placement == "next" { [3, 2] } else { [2, 3] };
+        for id in one_by_one {
+            edit(&mut single, insert(&[id], placement));
+        }
+        assert_eq!(keys(&batch), keys(&single), "{placement}");
+        let mut kept = entry_ids(&state(&batch).entries);
+        copies.sort();
+        kept.sort();
+        assert_eq!(kept, copies);
+    }
+}
+
+#[test]
+fn inserting_many_songs_into_an_empty_queue_starts_with_the_first() {
+    for placement in ["next", "end"] {
+        let mut queue = queue(&[], 0);
+        assert!(edit(&mut queue, insert(&[4, 5, 6], placement)).play);
+        assert_eq!(keys(&queue), ["netease:4", "netease:5", "netease:6"]);
+        assert_eq!(selected_key(&queue), Some("netease:4"));
+    }
+}
+
+#[test]
+fn many_songs_are_taken_or_refused_together() {
+    let mut full = queue(&(1..=1999).collect::<Vec<_>>(), 0);
+    let before = state(&full).clone();
+    let refused = edit(&mut full, insert(&[2001, 2002], "end"));
+    assert_eq!(refused.error, Some("QUEUE_LIMIT"));
+    assert_eq!(state(&full), &before);
+    assert_eq!(edit(&mut full, insert(&[2001, 7], "end")).error, None);
+    assert_eq!(state(&full).entries.len(), 2000);
+
+    let mut mixed = insert(&[1, 2], "end");
+    mixed.tracks[1].stable_key = "netease:mismatch".into();
+    assert_eq!(edit(&mut queue(&[3], 0), mixed).error, Some("SOURCE"));
+    let misplaced = edit(&mut queue(&[3], 0), insert(&[1, 2], "bad"));
+    assert_eq!(misplaced.error, Some("INVALID"));
+}
+
+#[test]
+fn moving_a_repeated_song_takes_the_copy_that_is_not_playing() {
+    let mut queue = queue(&[1, 2, 1, 3], 0);
+    let ids = entry_ids(&state(&queue).entries);
+    edit(&mut queue, insert(&[1], "end"));
+    assert_eq!(
+        entry_ids(&state(&queue).entries),
+        [&ids[0], &ids[1], &ids[3], &ids[2]].map(String::clone)
+    );
+    assert_eq!(state(&queue).current_id.as_ref(), Some(&ids[0]));
+}
+
+#[test]
 fn invalid_requests_are_rejected_without_changing_confirmed_queue_or_modes() {
     let mut queue = queue(&[1, 2], 0);
     let before = state(&queue).clone();

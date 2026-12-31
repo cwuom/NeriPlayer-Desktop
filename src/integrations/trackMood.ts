@@ -33,7 +33,7 @@ export async function availableLyricLines(track: TrackInfo): Promise<string[]> {
   return lines.map(line => line.text).filter(text => text.trim())
 }
 
-/** 返回值停止识别；已经开始的那首会做完 */
+/** 返回值停止识别；已经开始的那首会做完，用户关掉识别时才中途停下 */
 export function installTrackMoodRecognition(): () => void {
   const settings = useSettingsStore()
   const player = usePlayerStore()

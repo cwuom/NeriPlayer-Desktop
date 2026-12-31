@@ -502,7 +502,7 @@ impl Session {
         self.output.preparing = Some(tokio::spawn(async move {
             let state = app.state::<AppState>();
             let generation = state.playback_generation.fetch_add(1, Ordering::AcqRel) + 1;
-            let reader = buffer.reader();
+            let reader = buffer.reader().counted_from_recording_start();
             let start_ms = (position * 1_000.0).round() as u64;
             let result = crate::commands::player_cmd::run_player_play(
                 Arc::clone(&state.player),

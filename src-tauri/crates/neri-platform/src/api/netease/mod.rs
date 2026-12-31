@@ -1,3 +1,4 @@
+pub mod album_placement;
 pub mod client;
 pub mod clientlog;
 pub mod cloud;

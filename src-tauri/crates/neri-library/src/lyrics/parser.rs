@@ -1,11 +1,12 @@
 // LRC / YRC 歌词解析器
+use super::inline_times::{self, ParsedLine};
 use super::sanitize::{is_lyric_notice_or_promotion, lyric_credit_metadata_mask};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricLine {
     pub start_ms: u64,
     pub duration_ms: u64,
@@ -16,7 +17,7 @@ pub struct LyricLine {
     pub words: Vec<LyricWord>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricWord {
     pub start_ms: u64,
     pub duration_ms: u64,
@@ -134,90 +135,46 @@ pub fn parse_yrc(content: &str) -> Vec<LyricLine> {
     lines
 }
 
-/// 只匹配【行首】的单个时间标签：毫秒段可选，分隔符兼容 '.' 与 ':'（网易 legacy [mm:ss:ff]），
-/// 分钟 1~2 位（对齐 Android LyricTimestampNormalizer，LY-1）
-fn lrc_tag_regex() -> &'static Regex {
-    static TAG_RE: OnceLock<Regex> = OnceLock::new();
-    TAG_RE.get_or_init(|| Regex::new(r"^\[(\d{1,2}):(\d{2})(?:[.:](\d{2,3}))?\]").unwrap())
-}
-
 /// 有没有哪一行以 parse_lrc 认得的时间标签开头；只在正文中间出现的 [12:34] 解析不出任何行
 pub fn has_lrc_line_timestamp(content: &str) -> bool {
-    content.lines().any(|line| lrc_tag_regex().is_match(line))
+    let tag = inline_times::leading_line_tag();
+    content.lines().any(|line| tag.is_match(line))
 }
 
 /// 一行歌词可以挂任意多个时间戳，展开时每个都复制一份正文；构造出来的几百 KB 文件能展开成几个 GB。
 /// 正常歌词展开后也就几百 KB
 const MAX_EXPANDED_LRC_BYTES: usize = 16 * 1024 * 1024;
 
-/// 解析标准 LRC 格式
+/// 解析 LRC，含行内逐字时间的增强型 LRC
 pub fn parse_lrc(content: &str) -> Vec<LyricLine> {
-    // 循环消费行首标签可支持压缩多标签行（LY-8）
-    let tag_re = lrc_tag_regex();
-    // Enhanced LRC 行内音节标签 <mm:ss.xx>，在循环外只编译一次（LY-9）
-    static WORD_TAG_RE: OnceLock<Regex> = OnceLock::new();
-    let word_tag =
-        WORD_TAG_RE.get_or_init(|| Regex::new(r"<\d{1,2}:\d{2}(?:[.:]\d{2,3})?>").unwrap());
-    let mut lines: Vec<LyricLine> = Vec::new();
+    let tag = inline_times::leading_line_tag();
+    let mut rows = Vec::new();
     let mut expanded_bytes = 0_usize;
 
     for line in content.lines() {
         // 逐个吃掉行首连续时间标签，收集全部时间戳（压缩 LRC `[a][b]text` 一行多时间）
         let mut rest = line;
         let mut stamps: Vec<u64> = Vec::new();
-        while let Some(caps) = tag_re.captures(rest) {
-            let min: u64 = caps[1].parse().unwrap_or(0);
-            let sec: u64 = caps[2].parse().unwrap_or(0);
-            let ms: u64 = match caps.get(3).map(|m| m.as_str()) {
-                Some(ms_str) if ms_str.len() == 2 => ms_str.parse::<u64>().unwrap_or(0) * 10,
-                Some(ms_str) => ms_str.parse().unwrap_or(0),
-                None => 0,
-            };
-            stamps.push(min * 60000 + sec * 1000 + ms);
-            let consumed = caps.get(0).map(|m| m.end()).unwrap_or(0);
-            if consumed == 0 {
-                break;
-            }
-            rest = &rest[consumed..];
+        while let Some(caps) = tag.captures(rest) {
+            stamps.push(inline_times::timestamp_ms(&caps));
+            rest = &rest[caps[0].len()..];
         }
         if stamps.is_empty() {
             continue;
         }
-        // 去掉 Enhanced LRC 行内音节标签 <mm:ss.xx>，否则会作为字面文本显示（LY-9）
-        let text = word_tag.replace_all(rest.trim(), "").trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        expanded_bytes = expanded_bytes.saturating_add(text.len().saturating_mul(stamps.len()));
+        let parsed = ParsedLine::new(rest, &stamps);
+        expanded_bytes = expanded_bytes.saturating_add(parsed.expanded_bytes());
         if expanded_bytes > MAX_EXPANDED_LRC_BYTES {
             log::warn!(target: "lyrics", "LRC expands past {MAX_EXPANDED_LRC_BYTES} bytes, ignoring the rest");
             break;
         }
-        for start_ms in stamps {
-            lines.push(LyricLine {
-                start_ms,
-                duration_ms: 0,
-                text: text.clone(),
-                translation: None,
-                roman: None,
-                words: Vec::new(),
-            });
-        }
+        rows.extend(parsed.rows());
     }
 
-    // 先按开始时间稳定排序：在野 LRC 存在乱序时间轴，直接按行序差分会 u64 下溢
-    // （debug panic / release 得到天文数字时长）；同刻多行保持原文相对顺序
-    lines.sort_by_key(|line| line.start_ms);
-
-    // 计算每行持续时间；saturating_sub 兜底防御排序后仍可能出现的相等时间戳
-    for i in 0..lines.len() {
-        if i + 1 < lines.len() {
-            lines[i].duration_ms = lines[i + 1].start_ms.saturating_sub(lines[i].start_ms);
-        } else {
-            lines[i].duration_ms = 5000;
-        }
-    }
-
+    // 在野 LRC 存在乱序时间轴，先稳定排序再算时长；同刻多行保持原文相对顺序
+    rows.sort_by_key(|row| row.start_ms);
+    let mut lines = inline_times::fold_translations(inline_times::into_lines(rows));
+    inline_times::restore_exported_shift(&mut lines, content);
     lines
 }
 

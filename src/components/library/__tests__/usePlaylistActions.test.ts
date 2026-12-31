@@ -18,13 +18,14 @@ const summary = (patch: Partial<M3uImportSummary> = {}): M3uImportSummary =>
 
 function setup(importM3u: (paths: string[]) => Promise<M3uImportSummary>) {
   const loadPlaylists = vi.fn(async () => undefined)
+  const ipc = { createPlaylist: vi.fn(), renamePlaylist: vi.fn(), deletePlaylist: vi.fn(), importM3u }
   const actions = usePlaylistActions({
-    ipc: { createPlaylist: vi.fn(), renamePlaylist: vi.fn(), deletePlaylist: vi.fn(), importM3u },
+    ipc,
     local: { playlists: ref([]), filteredPlaylists: ref([]), isMultiSelectMode: ref(false), selectedPlaylists: ref(new Set()), loadPlaylists },
     createInputRef: ref(),
     renameInputRef: ref(),
   } as unknown as PlaylistActionsOptions)
-  return { actions, loadPlaylists }
+  return { actions, loadPlaylists, ipc }
 }
 
 describe('M3U import', () => {
@@ -71,5 +72,36 @@ describe('M3U import', () => {
     await actions.importPlaylistFiles(['/a.m3u'])
     expect(toast.success).toHaveBeenCalledTimes(1)
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('creating a playlist', () => {
+  it('makes one playlist when Create is pressed again while the dialog closes', async () => {
+    const { actions, ipc } = setup(vi.fn())
+    actions.openCreateDialog()
+    actions.newPlaylistName.value = 'Mix'
+    const first = actions.confirmCreate()
+    await actions.confirmCreate()
+    await first
+    // 窗口还在播收起的动画，这时仍点得到
+    await actions.confirmCreate()
+    expect(ipc.createPlaylist).toHaveBeenCalledTimes(1)
+
+    actions.openCreateDialog()
+    actions.newPlaylistName.value = 'Mix 2'
+    await actions.confirmCreate()
+    expect(ipc.createPlaylist).toHaveBeenLastCalledWith('Mix 2')
+  })
+
+  it('can be tried again in the same dialog after a failure', async () => {
+    const { actions, ipc } = setup(vi.fn())
+    ipc.createPlaylist.mockRejectedValueOnce(new Error('disk full'))
+    actions.openCreateDialog()
+    actions.newPlaylistName.value = 'Mix'
+    await actions.confirmCreate()
+    expect(actions.showCreateDialog.value).toBe(true)
+    await actions.confirmCreate()
+    expect(ipc.createPlaylist).toHaveBeenCalledTimes(2)
+    expect(actions.showCreateDialog.value).toBe(false)
   })
 })
