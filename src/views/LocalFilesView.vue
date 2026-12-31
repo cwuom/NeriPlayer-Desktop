@@ -7,6 +7,7 @@ import { useLibraryStore } from '@/stores/library'
 import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { duplicateScanTrackIds, existingScanTrackIds, filterScanTracks } from '@/modules/library/localScanPreview'
@@ -100,6 +101,7 @@ const {
   selectedIds, selectedItems, visibleSelectedCount, allVisibleSelected,
   toggleSelected, toggleSelectAllVisible, invertSelectionVisible, leaveSelectionMode, pruneSelection,
 } = useTrackSelection(sortedTracks, filteredTracks)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedItems, leaveSelectionMode)
 
 function changeSortBy(value: string) {
   const option = sortOptions.value.find(option => option.value === value)
@@ -293,7 +295,7 @@ onMounted(() => {
         :selected-count="selectedItems.length" :tracks="selectedItems" :visible-selected-count="visibleSelectedCount"
         :all-visible-selected="allVisibleSelected" :show-download="false"
         @select-all="toggleSelectAllVisible" @invert-selection="invertSelectionVisible" @exit="leaveSelectionMode"
-        @play="playSelected" @queue="queueSelected" @playlist="importSelected"
+        @play="playSelected" @play-next="playSelectedNext" @queue="queueSelected" @favorite="favoriteSelected" @playlist="importSelected"
       />
       <div class="scan-track-list">
         <div
@@ -344,7 +346,7 @@ onMounted(() => {
       <summary>{{ t('library.local_scan_skipped', { count: library.scanSkipped.length }) }}</summary>
       <div v-for="(item, index) in library.scanSkipped.slice(0, 100)" :key="index"><strong>{{ item.path }}</strong><p>{{ item.reason }}</p></div>
     </details>
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :tracks="importTargets" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :tracks="importTargets" @added="finishSelection" />
     <ContextMenu
       v-model:open="folderMenu.open"
       :x="folderMenu.x"

@@ -333,6 +333,19 @@ describe('removing the song that is playing', () => {
     expect(titles(engine.loads)).toEqual(['a', 'e', 'd', 'b', 'c'])
   })
 
+  it('plays a whole selection next, and starts it when nothing is queued', async () => {
+    expect(await player.addTracksToQueueNext([localTrack('d'), localTrack('c')])).toEqual({ added: 2, refused: 0 })
+    await vi.advanceTimersByTimeAsync(4 * (TRACK_MS + 2_000))
+    expect(titles(engine.loads)).toEqual(['a', 'd', 'c', 'b'])
+
+    while (player.queue.length > 0) player.removeFromQueue(0)
+    engine.loads.length = 0
+    expect(await player.addTracksToQueueNext([localTrack('e'), localTrack('b')])).toEqual({ added: 2, refused: 0 })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(titles(engine.loads)).toEqual(['e'])
+    expect(player.queue.map(item => item.title)).toEqual(['e', 'b'])
+  })
+
   it('moves a queued song to the front on Play Next', async () => {
     player.removeFromQueue(0)
     player.addToQueueNext(localTrack('c'))

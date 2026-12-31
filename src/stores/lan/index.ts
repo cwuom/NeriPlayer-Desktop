@@ -128,7 +128,7 @@ export const useLanStore = defineStore('lan', () => {
     return text === key ? t('lan.errors.UNKNOWN', { code }) : text
   }
 
-  const bridge = createLanPlayerBridge({ state, presentation, hostTracks, request, editQueue, suspend })
+  const bridge = createLanPlayerBridge({ state, presentation, hostTracks, request, editQueue, editQueueInOrder, suspend })
 
   function applyState(next: LanUiState) {
     const wasActive = active.value
@@ -266,6 +266,15 @@ export const useLanStore = defineStore('lan', () => {
   function editQueue(edit: LanQueueEdit): boolean {
     if (!canEditQueue.value) { toast().error(errorText('DENIED')); return false }
     void run('lan_queue_edit', { edit: { baseRevision: queue.value?.revision ?? 0, ...edit } })
+    return true
+  }
+
+  /** 先后有讲究的一批改动，前一条交出去了再交下一条；没有权限或没交出去时返回 false */
+  async function editQueueInOrder(edits: LanQueueEdit[]): Promise<boolean> {
+    if (!canEditQueue.value) { toast().error(errorText('DENIED')); return false }
+    for (const edit of edits) {
+      if (!await run('lan_queue_edit', { edit: { baseRevision: queue.value?.revision ?? 0, ...edit } })) return false
+    }
     return true
   }
 

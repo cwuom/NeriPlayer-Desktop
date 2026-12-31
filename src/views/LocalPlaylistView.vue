@@ -26,6 +26,7 @@ import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocalPlaylistNeteaseSync from '@/components/library/LocalPlaylistNeteaseSync.vue'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import {
   createContextMenuItem,
@@ -212,6 +213,7 @@ const { fabVisible: locateFabVisible, locate: locateCurrentTrack } = useLocateCu
 })
 
 const selectedTracks = computed(() => shownTracks.value.filter(t => selectedIds.value.has(trackSelectionKey(t))))
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode)
 const selectedCount = computed(() => selectedIds.value.size)
 // 选择操作仍基于完整过滤结果，不限于当前窗口
 const visibleSelectedCount = computed(() => filteredTracks.value.filter(t => selectedIds.value.has(trackSelectionKey(t))).length)
@@ -941,6 +943,7 @@ onUnmounted(() => {
           :tracks="selectedTracks"
           :visible-selected-count="visibleSelectedCount"
           :all-visible-selected="allVisibleSelected"
+          :show-favorite="!isFavorites"
           show-delete
           show-netease-sync
           :netease-sync-disabled="neteaseSyncBusy"
@@ -948,7 +951,9 @@ onUnmounted(() => {
           @select-all="toggleSelectAllVisible"
           @invert-selection="invertSelectionVisible"
           @play="playSelected"
+          @play-next="playSelectedNext"
           @queue="addSelectedToQueueEnd"
+          @favorite="favoriteSelected"
           @playlist="openBatchAddToPlaylist"
           @download="downloadSelected"
           @netease-sync="neteaseSync?.startPlaylistSync(selectedTracks)"
@@ -1060,7 +1065,7 @@ onUnmounted(() => {
       <p class="dialog-msg">{{ removeMode === 'batch' ? t('library.batch_remove_confirm', { count: selectedCount }) : t('library.remove_confirm_msg', { name: removeTarget?.title || '' }) }}</p>
     </M3Dialog>
 
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" @added="finishSelection" />
     <LocalPlaylistNeteaseSync
       ref="neteaseSync"
       @update:busy="neteaseSyncBusy = $event"

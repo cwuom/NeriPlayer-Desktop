@@ -16,6 +16,7 @@ import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import ExpandableText from '@/components/ui/ExpandableText.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
@@ -165,6 +166,7 @@ const {
   toggleSelectAllVisible,
   invertSelectionVisible,
 } = useTrackSelection(shownTracks, filteredTracks)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode)
 
 // 总时长
 const totalDuration = computed(() => {
@@ -383,7 +385,6 @@ function openBatchAddToPlaylist() {
   closeTrackMenu()
   addToPlaylistTarget.value = null
   addToPlaylistTargets.value = [...selectedTracks.value]
-  leaveSelectionMode()
   showAddToPlaylist.value = true
 }
 
@@ -603,7 +604,9 @@ onMounted(() => {
           @select-all="toggleSelectAllVisible"
           @invert-selection="invertSelectionVisible"
           @play="playSelected"
+          @play-next="playSelectedNext"
           @queue="queueSelected"
+          @favorite="favoriteSelected"
           @playlist="openBatchAddToPlaylist"
           @download="downloadSelected"
           @exit="leaveSelectionMode"
@@ -667,7 +670,7 @@ onMounted(() => {
       @click="handleTrackMenuClick"
     />
 
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" @added="finishSelection" />
   </div>
 </template>
 

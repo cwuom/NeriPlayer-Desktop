@@ -13,7 +13,7 @@ import { trustedInboundStreamUrls } from '@/modules/playback/streamTrust'
 type PayloadRecord = Record<string, unknown>
 
 // 可分享队列上限（对齐 Android LISTEN_TOGETHER_MAX_SHAREABLE_QUEUE_SIZE）
-const MAX_SHAREABLE_QUEUE_SIZE = 2000
+export const MAX_SHAREABLE_QUEUE_SIZE = 2000
 
 function readPayloadString(
   payload: PayloadRecord | null | undefined,

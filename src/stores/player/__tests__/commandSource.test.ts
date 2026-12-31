@@ -39,4 +39,14 @@ describe('songs other room members cannot play', () => {
     expect(blocksLocalSongInRoom(track('local:/a.flac', 'local'), 'local')).toBe(false)
     expect(mocks.errors).toEqual([])
   })
+
+  it('knows which songs of a selection a cloud room can take', () => {
+    const { songsForRoom } = createCommandSource(ref(null))
+    const online = track('netease:1', 'netease')
+    const chosen = [server, online, track('local:/a.flac', 'local'), track('qq:1', 'qq')]
+    expect(songsForRoom(chosen)).toEqual([online])
+    mocks.roomId = null
+    expect(songsForRoom(chosen)).toBe(chosen)
+    expect(mocks.errors).toEqual([])
+  })
 })

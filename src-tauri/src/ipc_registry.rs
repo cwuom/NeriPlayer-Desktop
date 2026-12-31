@@ -12,8 +12,9 @@ use crate::commands::discover::{comment_cmd, explore_cmd, recommend_cmd, search_
 use crate::commands::{
     auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, external_cmd, image_cmd,
     lan_cmd, library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mod_cmd, mouse_cmd,
-    neural_cmd, play_history_cmd, playback_fallback_cmd, player_cmd, settings_cmd, stats_cmd,
-    storage_cmd, subsonic_cmd, sync_cmd, tray_cmd, update_cmd, user_data_cmd,
+    neural_cmd, play_history_cmd, playback_fallback_cmd, player_cmd, playlist_undo_cmd,
+    settings_cmd, stats_cmd, storage_cmd, subsonic_cmd, sync_cmd, tray_cmd, update_cmd,
+    user_data_cmd,
 };
 
 type Handler = Box<dyn Fn(Invoke<Wry>) -> bool + Send + Sync + 'static>;
@@ -136,6 +137,8 @@ fn commands() -> Handler {
         library_cmd::get_playlist_tracks,
         library_cmd::add_to_playlist,
         library_cmd::add_tracks_to_playlist,
+        playlist_undo_cmd::add_tracks_with_marks,
+        playlist_undo_cmd::take_back_marked_tracks,
         library_cmd::remove_from_playlist,
         library_cmd::remove_tracks_from_playlist,
         library_cmd::reorder_playlist_tracks,

@@ -68,6 +68,7 @@ async function mountPage(options = {}) {
     '@/utils/contextMenu': { createContextMenuItem: () => ({}), createContextMenuSeparator: () => ({}) },
     '@/modules/persistence/pageWork': { runPageWork: work => work() },
     '@/composables/useTrackSelection': load(await read('../src/composables/useTrackSelection.ts'), { vue: Vue }),
+    '@/composables/selection/useSelectionActions': { useSelectionActions: () => ({}) },
     '@/modules/library/localScanPreview': load(await read('../src/modules/library/localScanPreview.ts')),
   }
   const source = await read('../src/views/LocalFilesView.vue')
