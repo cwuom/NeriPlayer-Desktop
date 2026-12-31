@@ -850,7 +850,7 @@
       "vocalRemoval": "削弱中央人聲，效果取決於混音，可能同時影響伴奏",
       "stereoWidth": "1x 為原始寬度，0x 為單聲道，2x 為最大擴展",
       "monoBassHz": "0 為關閉；40 至 250 Hz 以下的低頻合併為單聲道",
-      "crossfeed": "讓左右聲道少量混合，緩和耳機中过度分離的聲場",
+      "crossfeed": "讓左右聲道少量混合，緩和耳機中過度分離的聲場",
       "compressorThresholdDb": "超過此電平的訊號開始壓縮",
       "compressorRatio": "1x 不壓縮；數值越大壓縮越強",
       "compressorAttackMs": "越短越快壓低瞬態峰值",
