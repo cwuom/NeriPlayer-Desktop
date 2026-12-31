@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: async (command: string) => answ
 
 const snapshot = (done: boolean) => ({
   playbackState: null, history: { entries: [], deletions: [] }, lyricOffsets: {},
-  migrated: { playbackState: done, history: done, lyricOffsets: done },
+  migrated: { playbackState: done, history: done, lyricOffsets: done, dislikedSongs: done },
 })
 
 beforeEach(() => answers.clear())
