@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   player: null as PlayerStub | null,
   preloaded: null as UserDataSnapshot | null,
   failing: false,
+  hold: null as ((command: string, args: Record<string, unknown>) => Promise<void>) | null,
   persisted: [] as Array<{ command: string; args: Record<string, unknown> }>,
   payloadWrites: [] as Array<Record<string, unknown> | null | undefined>,
 }))
@@ -48,6 +49,7 @@ vi.mock('@/modules/persistence/userData', () => ({
   preloadedUserData: () => mocks.preloaded,
   persistUserData: async (command: string, args: Record<string, unknown>) => {
     if (mocks.failing) throw new Error('disk full')
+    if (mocks.hold) await mocks.hold(command, args)
     mocks.persisted.push({ command, args })
   },
 }))
@@ -104,6 +106,7 @@ describe('lyricOffset store', () => {
     mocks.preloaded = null
     mocks.persisted = []
     mocks.failing = false
+    mocks.hold = null
     mocks.payloadWrites = []
     setActivePinia(createPinia())
   })
@@ -441,6 +444,80 @@ describe('lyricOffset store', () => {
       const written = mocks.persisted.map(item => (item.args.changes as Record<string, unknown>)['netease:1'])
       expect(written.at(-1)).toMatchObject({ to: 400 })
       expect(written).toEqual(written.length === 1 ? [{ from: 200, to: 400 }] : [{ from: 200, to: 300 }, { from: 300, to: 400 }])
+    })
+
+    /** 把写入卡住，逐个放行或者让它失败 */
+    function holdWrites() {
+      const held: Array<{ command: string; args: Record<string, unknown>; finish: (error?: Error) => Promise<void> }> = []
+      mocks.hold = (command, args) => new Promise<void>((resolve, reject) => {
+        held.push({ command, args, finish: async (error) => { if (error) reject(error); else resolve(); await flushPromises() } })
+      })
+      return held
+    }
+
+    it.each([false, true])('waits for a manual change before converting it (write fails: %s)', async (fails) => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      const offsets = useLyricOffsetStore()
+      await hydrate()
+      const held = holdWrites()
+      offsets.setUserOffsetMs(track('netease:1'), 60)
+      offsets.setUserOffsetMs(track('netease:1'), 70)
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      expect(held.map(write => write.command)).toEqual(['set_lyric_offset', 'set_lyric_offset'])
+      await held[0].finish()
+      expect(held).toHaveLength(2)
+      await held[1].finish(fails ? new Error('disk full') : undefined)
+      expect(held[2]).toMatchObject({ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: fails ? null : 70, to: 170 } } } })
+      await held[2].finish()
+      expect(held).toHaveLength(3)
+    })
+
+    it('does not mistake a manual change for the conversion being written', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      const offsets = useLyricOffsetStore()
+      await hydrate()
+      const held = holdWrites()
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      // 写到一半又调回原来的数，再改一次默认
+      offsets.setUserOffsetMs(track('netease:1'), 200)
+      settings.cloudMusicOffset = 800
+      await flushPromises()
+      await held[1].finish()
+      await held[0].finish()
+      expect(held[2].args).toEqual({ changes: { 'netease:1': { from: 200, to: 300 } } })
+      await held[2].finish()
+      expect(held).toHaveLength(3)
+    })
+
+    it('tries again when more songs were converted during a failed write', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200, 'qq:1': 40 })
+      useLyricOffsetStore()
+      await hydrate()
+      const held = holdWrites()
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      settings.qqMusicOffset = 400
+      await flushPromises()
+      expect(held).toHaveLength(1)
+      await held[0].finish(new Error('disk full'))
+      expect(held[1].args).toEqual({ changes: { 'netease:1': { from: 200, to: 300 }, 'qq:1': { from: 40, to: 140 } } })
+      await held[1].finish(new Error('disk full'))
+      expect(held).toHaveLength(2)
+    })
+
+    it('writes a delta that became zero later when the first write failed', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      useLyricOffsetStore()
+      await hydrate()
+      mocks.failing = true
+      settings.cloudMusicOffset = 1200
+      await flushPromises()
+      mocks.failing = false
+      settings.cloudMusicOffset = 1300
+      await flushPromises()
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 0 } } } }])
     })
 
     it('keeps a reset from another device when a default changes', async () => {

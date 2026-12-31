@@ -105,7 +105,12 @@ pub fn rebase_lyric_offsets(
         let (Some(new), Some(song)) = (new, member.track.sync_payload.as_mut()) else {
             continue;
         };
-        if old != Some(song.user_lyric_offset_ms) || old == Some(new) {
+        // 手动调的那次没记上时，歌单里可能已经是调过的，和记录对不上也要换
+        let is_forced = changes
+            .get(&key)
+            .is_some_and(|change| change.from.is_none());
+        let is_followed = is_forced || old == Some(song.user_lyric_offset_ms);
+        if !is_followed || song.user_lyric_offset_ms == new {
             continue;
         }
         song.user_lyric_offset_ms = new;

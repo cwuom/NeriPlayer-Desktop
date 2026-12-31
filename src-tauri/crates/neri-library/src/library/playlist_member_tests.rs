@@ -767,4 +767,24 @@ fn a_new_default_offset_reaches_the_playlists_so_a_sync_keeps_it() {
     // 同一次改动送来两遍也不会换算两次
     assert!(!rebase());
     assert_eq!(recorded(), records(&after));
+
+    // 手动调的那次记录没写成，歌单里已经是 70。不管两边现在是多少都换成最后的
+    let forced = BTreeMap::from([(
+        "netease:3".to_string(),
+        OffsetChange {
+            from: None,
+            to: -130,
+        },
+    )]);
+    let force = || {
+        database
+            .write(|transaction| rebase_lyric_offsets(transaction, &forced))
+            .unwrap()
+    };
+    assert!(force());
+    assert_eq!(recorded()["netease:3"], -130);
+    let tracks = load(&database).playlists.remove(0).tracks;
+    let payload = tracks[2].sync_payload.as_ref().unwrap();
+    assert_eq!(payload.user_lyric_offset_ms, -130);
+    assert!(!force());
 }
