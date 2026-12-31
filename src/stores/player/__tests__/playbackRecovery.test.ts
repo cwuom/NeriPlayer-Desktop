@@ -207,6 +207,12 @@ afterEach(() => {
 })
 
 describe('streams that load but never play', () => {
+  it('stays stopped when play is pressed with nothing in the queue', async () => {
+    await player.togglePlayPause()
+    expect(player.isPlaying).toBe(false)
+    expect(engine.commands).not.toContain('resume')
+  })
+
   it('retries twice and then moves on to the next song', async () => {
     engine.silent.add(stream('a'))
     await player.playAll([onlineTrack('a'), onlineTrack('b')])
