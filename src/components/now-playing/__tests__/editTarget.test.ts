@@ -289,6 +289,22 @@ describe('lyrics editor', () => {
     expect(mocks.toasts).toEqual(REFUSED)
   })
 
+  it('names the parts that were not edited, unless they were only shown and never stored', async () => {
+    const stored = { matchedLyric: '[00:01.00]a', matchedRomanizedLyric: 'a' }
+    const keeps = async (payload: Record<string, string>, edit: (editor: ReturnType<typeof useLyricsEditing>) => void) => {
+      mocks.player.currentTrack = { id: 'a', title: 'a', syncPayload: payload } as never
+      const editor = useLyricsEditing(context())
+      editor.openLyricsEditor()
+      edit(editor)
+      await editor.applyLyricsFromEditor()
+      return commitLyricsToTrack.mock.lastCall?.[5]
+    }
+    expect(await keeps(stored, (editor) => { editor.lyricsEditorText.value = '[00:01.00]b' })).toEqual(['translated', 'romanized'])
+    expect(await keeps(stored, (editor) => { editor.lyricsTranslationEditorText.value = 'b' })).toEqual(['original', 'romanized'])
+    expect(await keeps(stored, (editor) => { editor.lyricsRomanizationEditorText.value = '' })).toEqual(['original', 'translated'])
+    expect(await keeps({}, (editor) => { editor.lyricsTranslationEditorText.value = 'b' })).toEqual([])
+  })
+
   it('still clears the lyrics of the song being edited', async () => {
     const editor = useLyricsEditing(context())
     editor.openLyricsEditor()

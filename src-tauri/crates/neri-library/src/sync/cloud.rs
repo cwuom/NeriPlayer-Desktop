@@ -41,7 +41,7 @@ impl Snapshot {
                 SyncProtocolUpgrade::new(backend, target.into(), content, loaded.protocol)
             }),
             has_local_files: loaded.data.mentions_local_files(),
-            data: loaded.data.without_local_files(),
+            data: loaded.data.without_local_files().with_shareable_covers(),
             paths: loaded.paths,
             protocol: loaded.protocol,
             misplaced: false,
@@ -188,7 +188,9 @@ where
         });
     }
     Ok(Snapshot {
-        data: serializer::deserialize(content)?.without_local_files(),
+        data: serializer::deserialize(content)?
+            .without_local_files()
+            .with_shareable_covers(),
         paths: HashSet::new(),
         protocol: 0,
         misplaced: false,

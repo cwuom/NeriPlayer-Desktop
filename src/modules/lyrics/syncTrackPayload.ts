@@ -60,12 +60,15 @@ export async function persistTrackSyncPayload(
   }
 }
 
+/** 歌词里可以单独改的部分 */
+export type LyricPart = 'original' | 'translated' | 'romanized'
+
 /** 歌词编辑另记一份覆盖记录：不在任何歌单里的歌也能同步出去（对齐 Android SyncLyricOverrideStore）。
- *  `keepsRomanized` 表示这次没有改音译：播放中的那份可能还没收到别的设备加的音译，不能当成清空了 */
-export async function recordLyricOverride(track: TrackInfo | null | undefined, keepsRomanized = false): Promise<void> {
+ *  `keeps` 是这次没有改的部分：播放中的那份可能还没收到别的设备改的，不能拿它盖回去 */
+export async function recordLyricOverride(track: TrackInfo | null | undefined, keeps: readonly LyricPart[]): Promise<void> {
   if (!track?.id) return
   try {
-    await invoke('record_lyric_override', { track: toBackendTrack(track), keepsRomanized })
+    await invoke('record_lyric_override', { track: toBackendTrack(track), keeps })
   } catch (e) {
     log.warn('recordLyricOverride failed:', e)
   }

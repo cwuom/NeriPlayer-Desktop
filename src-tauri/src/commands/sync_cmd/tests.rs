@@ -1671,6 +1671,72 @@ fn songs_from_an_old_backup_keep_their_known_memberships() {
     assert_eq!(tokens(&other[0].songs), [vec![0_i64; 0], vec![], vec![]]);
 }
 
+/// 回归：备份里的歌后来删过，恢复后本机看得到，下次同步又被那条删除记录删掉
+#[test]
+fn restoring_a_deleted_song_from_a_backup_survives_the_next_sync() {
+    use super::playlists::{merge_imported_playlists, renew_deleted_memberships};
+    use neri_library::sync::merge::{three_way_merge, SyncBase};
+    use neri_model::sync::models::{SyncCausalToken, SyncData, SyncPlaylistSongDeletion, SyncSong};
+
+    let token = |device: &str, counter| SyncCausalToken {
+        device_id: device.into(),
+        counter,
+    };
+    let song = |id: &str, tokens| SyncSong {
+        id: id.into(),
+        album: "netease".into(),
+        added_at: 5,
+        sync_membership_tokens: tokens,
+        ..Default::default()
+    };
+    let deletion = |id: &str, tokens| SyncPlaylistSongDeletion {
+        playlist_id: "10".into(),
+        song_id: id.into(),
+        album: "netease".into(),
+        deleted_at: 60,
+        device_id: "phone".into(),
+        removed_membership_tokens: tokens,
+        ..Default::default()
+    };
+    let synced = SyncData {
+        playlists: vec![imported_playlist("10", "Mix", 60)],
+        playlist_song_deletions: vec![
+            deletion("1", vec![token("phone", 1)]),
+            deletion("2", vec![]),
+        ],
+        ..Default::default()
+    };
+    let mut local = synced.clone();
+    let backup = neri_model::sync::models::SyncPlaylist {
+        songs: vec![
+            song("1", vec![token("phone", 1)]),
+            song("2", vec![]),
+            song("3", vec![token("phone", 3)]),
+        ],
+        ..imported_playlist("10", "Mix", 50)
+    };
+    merge_imported_playlists(&mut local.playlists, vec![backup]);
+    renew_deleted_memberships(&mut local, |count| {
+        Ok((1..=count as i64)
+            .map(|counter| token("desktop", counter))
+            .collect())
+    })
+    .unwrap();
+    let songs = &local.playlists[0].songs;
+    assert_eq!(songs[0].sync_membership_tokens, [token("desktop", 1)]);
+    assert_eq!(songs[1].sync_membership_tokens, [token("desktop", 2)]);
+    // 没删过的歌还是原来那次加入
+    assert_eq!(songs[2].sync_membership_tokens, [token("phone", 3)]);
+
+    let merged = three_way_merge(&local, &synced, 70, &SyncBase::default());
+    let ids: Vec<_> = merged.playlists[0]
+        .songs
+        .iter()
+        .map(|it| it.id.as_str())
+        .collect();
+    assert_eq!(ids, ["1", "2", "3"]);
+}
+
 /// 回归：导入旧备份会把歌单版本改小，删除记录比备份新时，恢复的歌单下次同步又被删掉
 #[test]
 fn an_imported_playlist_is_newer_than_every_version_seen_here() {

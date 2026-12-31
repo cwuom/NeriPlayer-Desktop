@@ -438,6 +438,14 @@ await test('explicit queue selection preserves the chosen duplicate slot and con
   assert.equal(state.queueIndex.value, 2)
 })
 
+await test('picking the song that is up next from the queue uses up its place, a later replay stays', async () => {
+  const state = fixture({ future: [3, 1, 2, 1], bag: [4] })
+  await state.playQueueItem(1)
+  assert.deepEqual(state.shuffleFuture.value, [3, 1, 2])
+  await state.next()
+  assert.equal(state.queueIndex.value, 2)
+})
+
 await test('shuffle next and previous preserve two identical object occurrences', async () => {
   const duplicate = track('same')
   const state = fixture({ tracks: [duplicate, track('b'), duplicate], bag: [2, 1] })

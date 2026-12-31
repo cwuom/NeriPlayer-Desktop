@@ -130,6 +130,11 @@ describe('playing a selection next', () => {
       expect(player.addTracks([part(1), part(2)], 2)).toEqual({ added: 1, full: 1 })
       expect(titles(player)).toEqual(['a', 'part 1'])
 
+      // 选中的里也有没写的，不能把另一 P 能用的位置占了
+      player.queue.value = [part(1), part()]
+      expect(player.addTracks([part(), part(2)], 2)).toEqual({ added: 1, full: 0 })
+      expect(titles(player)).toEqual(['part 1', 'part 2'])
+
       // 正在播的没写是哪一 P，也只能当成其中一首
       player.queue.value = [part(), track('a')]
       expect(player.addTracks([part(1), part(2)])).toEqual({ added: 1, full: 0 })

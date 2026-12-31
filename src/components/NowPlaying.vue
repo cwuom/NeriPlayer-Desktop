@@ -28,7 +28,7 @@ import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useKaraokeStore } from '@/stores/neural/karaoke'
 import { isEditableTarget, isMacPlatform } from '@/modules/shortcuts/platform'
 import { lyricsOnly } from '@/modules/lyrics/customInfo'
-import { persistTrackSyncPayload, recordLyricOverride } from '@/modules/lyrics/syncTrackPayload'
+import { persistTrackSyncPayload, recordLyricOverride, type LyricPart } from '@/modules/lyrics/syncTrackPayload'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
 import HyperBackground from './background/HyperBackground.vue'
 import CoverBlurBackground from './background/CoverBlurBackground.vue'
@@ -173,7 +173,7 @@ function removeCachedLyricsForCurrentTrack() {
 
 /**
  * 编辑后的歌词写回 syncPayload + 本地歌单, 供同步上传 (对齐 Android)
- * nextRomanized 不传时音译保持不变；传 null 清空
+ * nextRomanized 不传时音译保持不变；传 null 清空。keeps 是用户没有动过的部分
  */
 async function commitLyricsToTrack(
   nextLyric: string | null,
@@ -181,6 +181,7 @@ async function commitLyricsToTrack(
   source?: string | null,
   nextRomanized?: string | null,
   resetOffset = false,
+  keeps: readonly LyricPart[] = nextRomanized === undefined ? ['romanized'] : [],
 ) {
   const track = player.currentTrack
   if (!track) return
@@ -199,8 +200,8 @@ async function commitLyricsToTrack(
   if (resetOffset) lyricOffsetStore.clearLocalUserOffset(track)
   const updatedTrack = player.currentTrack
   if (updatedTrack) {
-    await persistTrackSyncPayload(lyricsOnly(updatedTrack, nextRomanized !== undefined, resetOffset))
-    await recordLyricOverride(updatedTrack, nextRomanized === undefined)
+    await persistTrackSyncPayload(lyricsOnly(updatedTrack, keeps, resetOffset))
+    await recordLyricOverride(updatedTrack, keeps)
   }
 }
 

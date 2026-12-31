@@ -39,17 +39,17 @@ fn keep_online_song(song: &mut SyncSong) -> bool {
     is_online(
         song.channel_id.as_deref(),
         &song.album,
-        has_number(&song.id),
+        has_number(&song.id) || trimmed_text(song.audio_id.as_deref()).is_some(),
     )
 }
 
-/// 很早的版本没有记来源，专辑名以平台名开头、又有歌曲编号的是在线歌曲（与 `normalized_channel_id` 一致）
-fn is_online(channel: Option<&str>, album: &str, has_number: bool) -> bool {
+/// 很早的版本没有记来源，专辑名以平台名开头、又有歌曲编号或音频编号的是在线歌曲（与 `normalized_channel_id` 一致）
+fn is_online(channel: Option<&str>, album: &str, is_known: bool) -> bool {
     if let Some(channel) = trimmed_text(channel) {
         return !channel.eq_ignore_ascii_case("local");
     }
     let album = album.to_ascii_lowercase();
-    has_number && (album.starts_with("netease") || album.starts_with("bilibili"))
+    is_known && (album.starts_with("netease") || album.starts_with("bilibili"))
 }
 
 /// 本机文件的编号是 0
@@ -76,7 +76,7 @@ fn keep_online_record(record: &mut Value) -> bool {
     is_online(
         record["channelId"].as_str(),
         record["album"].as_str().unwrap_or_default(),
-        record_has_number(record),
+        record_has_number(record) || trimmed_text(record["audioId"].as_str()).is_some(),
     )
 }
 
@@ -98,15 +98,43 @@ fn keep_shareable_cover(cover: &mut Option<String>) {
 }
 
 impl SyncData {
-    /// 有没有歌曲记录写着本机文件的地址。发布会沿用旧归档里没改过的内容，有的话要整份重写
+    /// 归档里有没有写着本机文件的地址。发布会沿用旧归档里没改过的内容，有的话要整份重写
     pub fn mentions_local_files(&self) -> bool {
+        self.songs_mention_local_files() || self.records_mention_local_files()
+    }
+
+    fn records_mention_local_files(&self) -> bool {
+        let deletions = self.playlist_song_deletions.iter();
+        let recent = self.recent_play_deletions.iter();
+        let stats = self.playback_stats.iter();
+        let buckets = self.playback_stat_buckets.iter();
+        self.favorite_playlists
+            .iter()
+            .any(|playlist| is_local_media_uri(&playlist.cover_url))
+            || deletions.map(|it| &it.media_uri).any(is_local)
+            || recent
+                .map(|it| &it.media_uri)
+                .any(|uri| is_local_media_uri(uri))
+            || stats
+                .map(|it| (&it.identity_key, &it.media_uri, &it.cover_url))
+                .chain(buckets.map(|it| (&it.identity_key, &it.media_uri, &it.cover_url)))
+                .any(|(key, uri, cover)| describes_local_file(key, uri) || is_local(cover))
+    }
+
+    fn songs_mention_local_files(&self) -> bool {
         let songs = self.playlists.iter().flat_map(|playlist| &playlist.songs);
         let favorites = self.favorite_playlists.iter();
         let mut songs = songs
             .chain(favorites.flat_map(|playlist| &playlist.songs))
             .chain(self.recent_plays.iter().map(|play| &play.song));
         let records = self.extensions.values().filter_map(Value::as_array);
-        songs.any(|song| is_local_media_uri(&song.media_uri))
+        let names_file = |song: &SyncSong| {
+            is_local_media_uri(&song.media_uri)
+                || is_local_media_uri(&song.cover_url)
+                || is_local(&song.custom_cover_url)
+                || is_local(&song.original_cover_url)
+        };
+        songs.any(names_file)
             || records
                 .flatten()
                 .any(|record| record["mediaUri"].as_str().is_some_and(is_local_media_uri))
@@ -120,9 +148,6 @@ impl SyncData {
         }
         for playlist in &mut self.favorite_playlists {
             playlist.songs.retain_mut(keep_online_song);
-            if is_local_media_uri(&playlist.cover_url) {
-                playlist.cover_url.clear();
-            }
         }
         self.recent_plays
             .retain_mut(|play| keep_online_song(&mut play.song));
@@ -257,11 +282,14 @@ mod tests {
                 "coverUrl": "", "mediaUri": path, "addedAt": 1,
             })
         };
+        let mut unnumbered = song(0, "Bilibili|44");
+        unnumbered["audioId"] = json!("44");
         let songs = json!([
             song(1, "netease"),
             song(2, "Bilibili|33"),
             song(3, "Mix"),
-            song(0, "NetEase Hits")
+            song(0, "NetEase Hits"),
+            unnumbered,
         ]);
         let deletion = |id: i64| json!({"playlistId": 1, "songId": id, "album": "Mix", "mediaUri": path, "deletedAt": 5});
         let data: SyncData = serde_json::from_value(json!({
@@ -273,23 +301,26 @@ mod tests {
         .unwrap();
         assert!(data.mentions_local_files());
         let shared = data.without_local_files();
-        assert!(!shared.mentions_local_files());
+        assert!(!shared.songs_mention_local_files());
         let kept: Vec<_> = shared.playlists[0]
             .songs
             .iter()
             .map(|song| &song.id)
             .collect();
-        assert_eq!(kept, ["1", "2"]);
+        assert_eq!(kept, ["1", "2", "0"]);
         assert_eq!(
             shared.extensions["lyricOverrides"]
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            3
         );
         assert_eq!(shared.playlist_song_deletions.len(), 1);
         assert_eq!(shared.playlist_song_deletions[0].media_uri, None);
-        assert_eq!(shared.favorite_playlists[0].cover_url, "");
+        // 收藏歌单的封面本机还要用，只在上传的那份里去掉
+        let uploaded = shared.with_shareable_covers();
+        assert_eq!(uploaded.favorite_playlists[0].cover_url, "");
+        assert!(!uploaded.mentions_local_files());
     }
 
     #[test]
