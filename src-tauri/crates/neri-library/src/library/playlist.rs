@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::{self, UserDatabase};
 use crate::sync::models::{normalize_sync_causal_tokens, SyncPlaylistSongDeletion, SyncSong};
 use neri_common::error::{AppError, AppResult};
+use neri_model::sync::local_files::is_local_media_uri;
 use neri_model::{TrackInfo, TrackSource};
 
 const MAX_SAFE_PLAYLIST_ID: i64 = (1_i64 << 53) - 1;
@@ -628,7 +629,14 @@ pub(super) fn record_song_deletions(
             known.legacy = Some(position);
         }
     }
-    for mut deletion in deletions {
+    // 本地文件不参与同步，没有要告诉别的设备的，也不能留下带路径的记录
+    let shared = deletions.into_iter().filter(|deletion| {
+        !deletion
+            .media_uri
+            .as_deref()
+            .is_some_and(is_local_media_uri)
+    });
+    for mut deletion in shared {
         deletion.removed_membership_tokens =
             normalize_sync_causal_tokens(&deletion.removed_membership_tokens);
         let known = index.entry(deletion.identity()).or_default();
@@ -1334,6 +1342,24 @@ mod tests {
     }
 
     #[test]
+    /// 回归：移出本地歌曲时把文件的完整路径记进了删除记录，下次同步就上传了
+    #[test]
+    fn removing_a_local_song_leaves_no_deletion_record() {
+        let mut store = PlaylistStore::default();
+        for path in ["local:/Users/me/Music/a.flac", "local:D:\\Music\\a.flac"] {
+            store.record_playlist_song_deletion(SyncPlaylistSongDeletion {
+                media_uri: Some(path.into()),
+                ..deletion(100, "a", vec![token("desktop", 1)])
+            });
+        }
+        assert!(store.playlist_song_deletions.is_empty());
+        store.record_playlist_song_deletion(SyncPlaylistSongDeletion {
+            media_uri: Some("ytmusic://video/a".into()),
+            ..deletion(100, "a", vec![token("desktop", 1)])
+        });
+        assert_eq!(store.playlist_song_deletions.len(), 1);
+    }
+
     fn causal_deletion_snapshots_union_all_observed_tokens() {
         let mut store = PlaylistStore::default();
         store.record_playlist_song_deletion(deletion(100, "a", vec![token("phone", 1)]));

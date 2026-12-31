@@ -38,7 +38,7 @@ impl Snapshot {
             challenge: (loaded.protocol < PROTOCOL).then(|| {
                 SyncProtocolUpgrade::new(backend, target.into(), content, loaded.protocol)
             }),
-            data: loaded.data,
+            data: loaded.data.without_local_files(),
             paths: loaded.paths,
             protocol: loaded.protocol,
             misplaced: false,
@@ -185,7 +185,7 @@ where
         });
     }
     Ok(Snapshot {
-        data: serializer::deserialize(content)?,
+        data: serializer::deserialize(content)?.without_local_files(),
         paths: HashSet::new(),
         protocol: 0,
         misplaced: false,
@@ -1262,6 +1262,64 @@ mod tests {
             assert_eq!(uploaded.data.playlists[0].name, there);
             assert_eq!(uploaded.data.playlists[0].songs.len(), 1);
         }
+    }
+
+    /// 旧版写出的归档里有本机路径：移出本地歌曲的记录、听过的本地歌曲、本地歌曲的歌词
+    fn with_leaked_paths(data: &SyncData) -> SyncData {
+        let path = "/Users/me/Music/secret.flac";
+        let id = format!("local:{path}");
+        let mut value = serde_json::to_value(data).unwrap();
+        value["playlistSongDeletions"] = serde_json::json!([{
+            "playlistId": 99, "songId": 0, "album": "Album", "mediaUri": id, "deletedAt": 5,
+            "deviceId": "old", "removedMembershipTokens": [{"deviceId": "old", "counter": 1}],
+        }]);
+        let stats = serde_json::json!([{
+            "identityKey": format!("0|Album|{id}"), "name": "secret", "mediaUri": path, "id": 0,
+            "totalListenMs": 5, "playCount": 1, "lastPlayedAt": 9, "firstPlayedAt": 9,
+            "dayStartAt": 1,
+        }]);
+        value["playbackStats"] = stats.clone();
+        value["playbackStatBuckets"] = stats;
+        value["lyricOverrides"] = serde_json::json!([{
+            "id": 0, "album": "Album", "mediaUri": id, "matchedLyric": "词",
+            "lyricSyncRevision": 3, "lyricSyncEdited": true,
+        }]);
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// 云端已有的路径不单独触发上传：旧版会写回去，两个版本就会一直轮流上传；下次真的有改动时一起去掉
+    #[tokio::test]
+    async fn local_paths_in_the_cloud_are_dropped_by_the_next_real_change() {
+        let library = |name: &str| SyncData {
+            playlists: vec![SyncPlaylist {
+                song_order_version: 1,
+                ..named_playlist(name, Vec::new())
+            }],
+            ..Default::default()
+        };
+        let old = with_leaked_paths(&library("Mix"));
+        let published = load_prepared(archive::prepare(&old, None, None).unwrap()).await;
+        assert!(serde_json::to_string(&published.data)
+            .unwrap()
+            .contains("secret.flac"));
+        let remote = Snapshot::archived(published, "github", "target", b"");
+
+        let base = SyncBase::default();
+        let settled = plan(&library("Mix"), Some(&remote), 1, &base)
+            .await
+            .unwrap();
+        assert!(settled.upload.is_none());
+        assert!(!serde_json::to_string(&settled.merged)
+            .unwrap()
+            .contains("secret"));
+
+        let mut renamed = library("Mix");
+        renamed.playlists[0].name = "Renamed".into();
+        renamed.playlists[0].modified_at = 100;
+        let planned = plan(&renamed, Some(&remote), 50, &base).await.unwrap();
+        let uploaded = load_prepared(planned.upload.unwrap()).await.data;
+        assert_eq!(uploaded.playlists[0].name, "Renamed");
+        assert!(!serde_json::to_string(&uploaded).unwrap().contains("secret"));
     }
 
     /// 更新应用之后，V4 远端也要先确认每台设备都已更新：确认前不合并也不上传，确认后整份改写成 V5
