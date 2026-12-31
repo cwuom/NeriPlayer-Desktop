@@ -47,13 +47,8 @@ export function withUpdatedCustomInfoPayload(
     const value = updates[field.label]
     if (value === undefined) continue
     const cleared = !value.trim()
-    // 清空的歌名和歌手不存自定义值，但要记下原来的才能还原。清空的封面不记：显示封面时会拿它来补
-    if (!cleared || field.label !== 'coverUrl') Object.assign(base, remembered(base, field, original[field.label]))
-    // 清空的不留自定义值，否则同步以后又会显示出来。没记着原来的歌名和歌手，就记歌曲自己的
-    if (cleared && field.label !== 'coverUrl' && text(base, field.custom) && !text(base, field.original)) {
-      const own = text(base, field.own)
-      if (own) base[field.original[0]] = own
-    }
+    if (!cleared) Object.assign(base, remembered(base, field, original[field.label]))
+    // 清空的不留自定义值，否则同步以后又会显示出来
     delete base[field.custom[1]]
     if (cleared) delete base[field.custom[0]]
     else base[field.custom[0]] = value
@@ -67,10 +62,25 @@ export function withUpdatedCustomInfoPayload(
   return base
 }
 
+/**
+ * 清空的歌名和歌手显示歌曲自己的，与 Android、同步以后重建的一样。`shown` 是清空之前显示的。
+ * 必须与 Rust `edited_info::shown_after_edit` 一致
+ */
+export function clearedLabels(
+  payload: Payload | null | undefined, info: CustomInfo, shown: Partial<Record<Label, string>>,
+): Partial<Record<Label, string>> {
+  const cleared = FIELDS.filter(({ label }) => label !== 'coverUrl' && info[label]?.trim() === '')
+  return Object.fromEntries(cleared.map(({ label, custom, original, own }) => {
+    // 没有自定义值时显示的就是自己的
+    const unknown = text(payload, custom) === undefined || label === 'title' ? shown[label] : undefined
+    return [label, text(payload, own) ?? text(payload, original) ?? unknown ?? '']
+  }))
+}
+
 /** 用户改过哪几项 */
 export function customLabels(shown: TrackInfo | null | undefined): Label[] {
   if (!shown) return []
-  // 清空的歌名，模组可能又补了一个来显示
+  // 旧版清空的歌名留着空的，模组可能又补了一个来显示
   const track = originalOf(shown)
   return FIELDS.filter(({ label, custom, original }) =>
     text(track.syncPayload, custom) !== undefined || (!track[label]?.trim() && text(track.syncPayload, original) !== undefined))

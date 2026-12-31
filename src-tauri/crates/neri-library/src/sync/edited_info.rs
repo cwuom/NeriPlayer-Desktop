@@ -58,10 +58,10 @@ pub(super) fn keep_own_originals(
     merged: &mut Value,
 ) {
     let cover = stored.cover_url.as_deref().unwrap_or_default();
-    for (field, own, shown) in [
-        (NAME, "name", stored.title.as_str()),
-        (ARTIST, "artist", stored.artist.as_str()),
-        (COVER, "coverUrl", cover),
+    for (field, shown) in [
+        (NAME, stored.title.as_str()),
+        (ARTIST, stored.artist.as_str()),
+        (COVER, cover),
     ] {
         let (custom, original) = field;
         if is_restored(edited, field)
@@ -78,16 +78,13 @@ pub(super) fn keep_own_originals(
         merged[original] = match text(before.get(original)) {
             Some(own) => own.into(),
             None if changed && first => shown.into(),
-            // 清空以后自定义值没了，不记的话就还原不回去
-            None if changed && text(edited.get(custom)).is_none() => {
-                text(before.get(own)).map_or(Value::Null, Value::from)
-            }
             None => Value::Null,
         };
     }
 }
 
-/// 只带着改动的载荷写进 `stored` 以后显示的歌名、歌手和封面。没提到的不变，还原的用它自己原来的
+/// 只带着改动的载荷写进 `stored` 以后显示的歌名、歌手和封面。没提到的不变，还原的用它自己原来的，
+/// 清空的歌名和歌手用歌曲自己的，与同步以后重建的一样
 pub fn shown_after_edit(
     stored: &TrackInfo,
     edited: &Map<String, Value>,
@@ -96,18 +93,21 @@ pub fn shown_after_edit(
     let song = track_to_sync_song(stored);
     let shown = |field: (&str, &str), labels: [&str; 2], custom, original, own: &str| {
         let [stored, playing] = labels;
-        let label = if !edited.contains_key(field.0) {
-            stored
-        } else if !is_restored(edited, field) {
-            playing
-        } else if let Some(before) = filled(original) {
-            before
-        } else if filled(custom).is_some() {
+        let restored = is_restored(edited, field);
+        let cleared = field != COVER && text(edited.get(field.0)).is_none();
+        if !edited.contains_key(field.0) {
+            return stored.to_string();
+        }
+        if !restored && !cleared {
+            return playing.to_string();
+        }
+        let base = Some(own).filter(|own| !restored && !own.trim().is_empty());
+        let unknown = if filled(custom).is_some() {
             own
         } else {
             stored
         };
-        label.to_string()
+        base.or(filled(original)).unwrap_or(unknown).to_string()
     };
     let title = shown(
         NAME,
@@ -141,7 +141,7 @@ fn filled(value: &Option<String>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::manager::edited_sync_payload;
+    use crate::sync::manager::{edited_sync_payload, sync_song_to_track_pub};
     use serde_json::json;
 
     fn track(title: &str, artist: &str, payload: Value) -> TrackInfo {
@@ -196,47 +196,35 @@ mod tests {
         assert_eq!(edit(&restored, &playing, undo).title, "In the playlist");
     }
 
+    /// 清空就是不要自定义的了，显示歌曲自己的（对齐 Android displayName）。
+    /// 必须和同步以后重建出来的一样，否则过一会儿自己又变了
     #[test]
-    fn a_cleared_name_stays_empty_until_it_is_restored() {
-        let stored = track("Song", "A", Value::Null);
-        let renamed = edit(
-            &stored,
-            &track("Mine", "A", Value::Null),
-            json!({ "customName": "Mine", "originalName": "Song" }),
-        );
-        let playing = track("", "A", Value::Null);
-        let cleared = edit(
-            &renamed,
-            &playing,
-            json!({ "customName": "Mine", "originalName": "Song" }),
-        );
-        assert_eq!(cleared.title, "");
-        // 接着只改歌手，歌名仍是空的
-        let artist = edit(
-            &cleared,
-            &track("", "Me", Value::Null),
-            json!({ "customArtist": "Me", "originalArtist": "A" }),
-        );
-        assert_eq!((artist.title.as_str(), artist.artist.as_str()), ("", "Me"));
-        let restored = edit(
-            &artist,
-            &playing,
-            json!({ "customName": null, "originalName": null }),
-        );
-        assert_eq!(
-            (restored.title.as_str(), restored.artist.as_str()),
-            ("Song", "Me")
-        );
-
-        let cleared = edit(
-            &stored,
-            &playing,
-            json!({ "customName": null, "originalName": "Download" }),
-        );
-        assert_eq!(
-            (cleared.title.as_str(), original_name(&cleared)),
-            ("", Some("Song"))
-        );
+    fn a_cleared_name_shows_what_it_will_be_after_a_sync() {
+        let playing = track("Download", "Download", Value::Null);
+        let clear = json!({ "customName": null, "customArtist": null, "originalName": "Download" });
+        for (payload, own) in [
+            (Value::Null, ["Mine", "Me"]),
+            (
+                json!({ "id": 1, "name": "Song", "artist": "A" }),
+                ["Song", "A"],
+            ),
+            (
+                json!({ "id": 1, "name": "Song", "artist": "", "customName": "Mine", "customArtist": "Me" }),
+                ["Song", ""],
+            ),
+            (
+                json!({ "id": 1, "name": "Song", "artist": "A", "customName": "Mine", "customArtist": "Me",
+                    "originalName": "First", "originalArtist": "B" }),
+                ["Song", "A"],
+            ),
+        ] {
+            let cleared = edit(&track("Mine", "Me", payload), &playing, clear.clone());
+            assert_eq!([&cleared.title, &cleared.artist], own);
+            let song = cleared.sync_payload.as_ref().unwrap();
+            assert_eq!((&song.custom_name, &song.custom_artist), (&None, &None));
+            let synced = sync_song_to_track_pub(song);
+            assert_eq!([&synced.title, &synced.artist], own);
+        }
     }
 
     #[test]
@@ -301,21 +289,6 @@ mod tests {
         playing.artist = "Download".into();
         let undo = json!({ "customArtist": null, "originalArtist": null });
         assert_eq!(edit(&edited, &playing, undo).artist, "");
-    }
-
-    /// 手机上改过名的歌可能没记着原来的，清空以后要还原得回去
-    #[test]
-    fn a_cleared_name_is_gone_and_can_still_be_restored() {
-        let payload = json!({ "id": 1, "name": "Own", "customName": "Mine" });
-        let stored = track("Mine", "Artist", payload);
-        let playing = track("", "Artist", Value::Null);
-        let clear = json!({ "customName": null, "originalName": "of the playing copy" });
-        let cleared = edit(&stored, &playing, clear);
-        let song = cleared.sync_payload.as_ref().unwrap();
-        assert_eq!(song.custom_name, None);
-        assert_eq!(song.original_name.as_deref(), Some("Own"));
-        let undo = json!({ "customName": null, "originalName": null });
-        assert_eq!(edit(&cleared, &playing, undo).title, "Own");
     }
 
     /// B 站稍后再看里的视频可能没有 UP 主和封面，载荷里缺的显示信息会从外层补

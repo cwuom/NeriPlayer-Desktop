@@ -878,10 +878,11 @@ mod tests {
         let updated = updated_playlist_track(&stored, &online("New"), Some(&rename)).unwrap();
         assert_eq!(updated.title, "New");
 
-        // 在编辑页清空名字：界面仍带着原来的自定义名字，显示的以界面为准
-        let blank = payload(serde_json::json!({ "customName": "Mine" }));
-        let updated = updated_playlist_track(&stored, &online(""), Some(&blank)).unwrap();
-        assert_eq!(updated.title, "");
+        // 在编辑页清空名字就是不要自定义的了，显示歌曲自己的
+        let blank = payload(serde_json::json!({ "customName": null }));
+        let updated = updated_playlist_track(&stored, &online("Old name"), Some(&blank)).unwrap();
+        assert_eq!(updated.title, "Song");
+        assert_eq!(updated.sync_payload.unwrap().custom_name, None);
 
         // 还原信息时写成 null，歌单里存着的自定义名字也要清掉
         let cleared = payload(serde_json::json!({ "customName": null, "originalName": null }));

@@ -3,7 +3,7 @@ import { keepAsWritten, labelsOf, originalOf, relabeled } from '@/modules/mods/a
 import { isSameSong } from '@/modules/mods/app/sameSong'
 import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
 import {
-  customLabels, keepingCustomInfo, withoutCustomInfo, withUpdatedCustomInfoPayload, type CustomInfo,
+  clearedLabels, customLabels, keepingCustomInfo, withoutCustomInfo, withUpdatedCustomInfoPayload, type CustomInfo,
 } from '@/modules/lyrics/customInfo'
 import type { TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
@@ -53,7 +53,9 @@ export function createTrackEditing(currentTrack: Ref<TrackInfo | null>, queue: R
   function saveCustomTrackInfo(info: CustomInfo) {
     const { matchedSongId: _, ...labels } = info
     changeCurrentTrack((track, original) => ({
-      ...labels, syncPayload: withUpdatedCustomInfoPayload(track.syncPayload, info, labelsOf(original)),
+      ...labels,
+      ...clearedLabels(track.syncPayload, info, labelsOf(original)),
+      syncPayload: withUpdatedCustomInfoPayload(track.syncPayload, info, labelsOf(original)),
     }))
   }
 
