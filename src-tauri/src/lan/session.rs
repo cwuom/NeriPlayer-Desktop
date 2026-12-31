@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use neri_lanltw::client::{
-    can_retry_playback, play_pause_intent, resumes_only_this_device, LanInitialQueueHandoff,
-    LanQueueControlAdmission, LanQueueControlDecision, LanSessionState,
+    can_retry_playback, finished_last_in_playlist, play_pause_intent, resumes_only_this_device,
+    track_finished, LanInitialQueueHandoff, LanQueueControlAdmission, LanQueueControlDecision,
+    LanSessionState,
 };
 use neri_lanltw::codec;
 use neri_lanltw::model::{
@@ -684,6 +685,11 @@ impl Session {
             "LAN_QUEUE_EDIT_RESULT" => {
                 if let Some(result) = message.queue_edit_result {
                     self.queue_edit_result(&result);
+                }
+            }
+            "LAN_TRACK_BOUNDARY" => {
+                if let Some(last) = finished_last_in_playlist(self.ui.room.as_ref(), &message) {
+                    let _ = self.app.emit(super::EVENT_TRACK_END, last);
                 }
             }
             _ => {}
@@ -1447,12 +1453,8 @@ impl Session {
             return;
         };
         let revision = self.output.revision;
-        self.send(LanMessage {
-            audio_source: Some(audio_source),
-            media_id: Some(media_id),
-            revision: Some(revision),
-            ..LanMessage::new("LAN_TRACK_FINISHED")
-        });
+        let message = track_finished(audio_source, media_id, revision, self.queue());
+        self.send(message);
     }
 }
 

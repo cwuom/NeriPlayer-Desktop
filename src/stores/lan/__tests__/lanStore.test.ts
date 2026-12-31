@@ -86,6 +86,8 @@ describe('lan store', () => {
         this.heartbeatEnabled = enabled
         return true
       },
+      trackEnds: [] as unknown[],
+      stopLanAtTrackEnd(last: unknown) { (this.trackEnds as unknown[]).push(last) },
       adopted: [] as unknown[],
       adoptLanPlayback(snapshot: unknown) { (this.adopted as unknown[]).push(snapshot) },
       resolveShareableStreamUrls: async () => ['https://cdn/a.mp3#q'],
@@ -98,6 +100,21 @@ describe('lan store', () => {
     expect(isValidLanNickname(' Desk ')).toBe(true)
     expect(normalizeLanAddress('192.168.1.2:4000')).not.toBeNull()
     expect(normalizeLanAddress('')).toBeNull()
+  })
+
+  it('passes the end notices of the host to the sleep timer only while in a room', async () => {
+    const lan = useLanStore()
+    await lan.init()
+    const end = (last: boolean) => mocks.listeners.get('lan:track_end')!({ payload: last })
+    end(true)
+    expect(mocks.player!.trackEnds).toEqual([])
+    emit(roomState())
+    end(false)
+    end(true)
+    expect(mocks.player!.trackEnds).toEqual([false, true])
+    emit({ ...EMPTY_LAN_STATE })
+    end(true)
+    expect(mocks.player!.trackEnds).toEqual([false, true])
   })
 
   it('attaches to the player while in a room and hands control back on leave', async () => {

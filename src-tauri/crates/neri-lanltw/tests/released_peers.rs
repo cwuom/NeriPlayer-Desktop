@@ -161,3 +161,40 @@ fn queue_states_are_read_with_missing_and_unknown_fields() {
     let later = codec::decode(&later.to_string()).unwrap().queue_state;
     assert_eq!(later.unwrap().entries, read.queue_state.unwrap().entries);
 }
+
+#[test]
+fn every_end_is_announced_once_and_only_by_a_host_that_reports_the_queue_position() {
+    let everyone = ["host", "released"];
+    for (repeat_mode, last) in [
+        (0, None),
+        (0, Some(true)),
+        (1, Some(true)),
+        (2, Some(false)),
+    ] {
+        let mut room = Room::new(&everyone[1..]);
+        let generation = room.play(&everyone);
+        room.send(
+            "host",
+            json!({"type":"LAN_QUEUE_EDIT","queueEdit":{"type":"INITIAL","currentIndex":0,
+                "tracks":[track(1)],"repeatMode":repeat_mode,"requestId":"start"}}),
+        );
+        let mut finished = json!({"type":"LAN_TRACK_FINISHED","audioSource":"netease:1",
+            "mediaId":MEDIA_ID,"revision":generation});
+        if let Some(last) = last {
+            finished["lastInPlaylist"] = json!(last);
+        }
+        let mut sent = room.send("host", finished.clone());
+        sent.extend(room.send("host", finished));
+        sent.retain(|(_, message)| message["type"] == "LAN_TRACK_BOUNDARY");
+        let expected = last.map(|last| {
+            json!({"type":"LAN_TRACK_BOUNDARY","audioSource":"netease:1","mediaId":MEDIA_ID,
+                "revision":generation,"lastInPlaylist":last})
+        });
+        let expected: Vec<_> = everyone
+            .iter()
+            .flat_map(|id| expected.clone().map(|message| (id.to_string(), message)))
+            .collect();
+        assert_eq!(sent, expected);
+        assert!(!room.0.snapshot().playback.playing);
+    }
+}

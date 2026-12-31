@@ -1308,15 +1308,15 @@ export const usePlayerStore = defineStore('player', () => {
    * - repeat_all: next(force=true) 强制推进
    * - off: 还有下一首则推进，否则停止播放但保留队列
    */
-  async function stopLanAtTrackEnd() {
-    if (sleepTimerMode.value !== 'end_of_track') return
+  async function stopLanAtTrackEnd(lastInPlaylist: boolean) {
+    if (sleepTimerMode.value !== 'end_of_track' && !(sleepTimerMode.value === 'end_of_queue' && lastInPlaylist)) return
     await pause('local_safety')
     cancelSleepTimer()
   }
 
   async function handleTrackEnded() {
-    // 局域网房间由主控上报播完并决定下一首，本机不推进；播完即停的睡眠定时只停这台设备
-    if (lanTakeover()) return stopLanAtTrackEnd()
+    // 局域网房间由主控上报播完并决定下一首，本机不推进；是不是整个队列的末尾也以主控的通知为准
+    if (lanTakeover()) return stopLanAtTrackEnd(false)
     const finishedRequestToken = playbackRequestToken
     // Track End 去重：200ms ticker 可能重复触发
     const trackId = currentTrack.value?.id ?? null
@@ -1783,7 +1783,7 @@ export const usePlayerStore = defineStore('player', () => {
     deleteAudioEffectsPreset, exportAudioEffectsPreset, importAudioEffectsPreset, importAutoEq, refreshAudioEffectsStats,
     progress, interpolatedPositionMs, interpolatedProgress, addPositionView: _interpFrames.addView, livePositionMs, isPlaybackClockAdvancing, effectivePlaybackSpeed,
     currentTimeFormatted, durationFormatted,
-    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback,
+    initEvents, play, togglePlayPause, pause, resume, seekTo, next, previous, adoptLanPlayback, stopLanAtTrackEnd,
     // 入房前交给后端对齐代际基线（见 lan_cmd）
     playbackGenerationFloor: () => playbackRequestToken,
     /** loadedPlaybackTrackKey 那首歌的播放代际 */

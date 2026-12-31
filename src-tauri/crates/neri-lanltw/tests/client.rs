@@ -1,7 +1,7 @@
 use neri_lanltw::client::{
-    can_retry_playback, play_pause_intent, resumes_only_this_device, LanInitialQueueHandoff,
-    LanQueueControlAdmission, LanQueueControlDecision, LanQueueIngress, LanQueueIngressAction,
-    LanSessionState,
+    can_retry_playback, finished_last_in_playlist, play_pause_intent, resumes_only_this_device,
+    track_finished, LanInitialQueueHandoff, LanQueueControlAdmission, LanQueueControlDecision,
+    LanQueueIngress, LanQueueIngressAction, LanSessionState,
 };
 use neri_lanltw::engine::LanRoomEngine;
 use neri_lanltw::model::{
@@ -766,4 +766,61 @@ fn session_state_uses_android_defaults_and_camel_case_json() {
         serde_json::from_value::<LanSessionState>(serialized).unwrap(),
         active
     );
+}
+
+#[test]
+fn the_host_says_whether_the_finished_song_was_the_last_of_the_queue() {
+    let mut playing = queue(1, "a");
+    playing.entries.push(LanQueueEntry {
+        id: "b".into(),
+        track: track(1),
+    });
+    let finish = |queue: Option<&LanQueueState>| {
+        serde_json::to_value(track_finished("netease:1".into(), "m".into(), 4, queue)).unwrap()
+    };
+    let mut expected = json!({"type":"LAN_TRACK_FINISHED","audioSource":"netease:1",
+        "mediaId":"m","revision":4});
+    assert_eq!(finish(None), expected);
+    // 与手机一致：只看位置，循环方式不影响
+    for repeat_mode in 0..=2 {
+        playing.repeat_mode = repeat_mode;
+        for (current, last) in [("a", false), ("b", true)] {
+            playing.current_id = Some(current.into());
+            expected["lastInPlaylist"] = json!(last);
+            assert_eq!(finish(Some(&playing)), expected);
+        }
+    }
+}
+
+#[test]
+fn an_end_notice_counts_only_for_the_song_the_room_plays() {
+    let room = LanRoom {
+        playback: LanPlayback {
+            track: Some(track(1)),
+            revision: 4,
+            ..LanPlayback::default()
+        },
+        ..LanRoom::default()
+    };
+    let read = |notice: serde_json::Value| {
+        let notice = serde_json::from_value(notice).unwrap();
+        finished_last_in_playlist(Some(&room), &notice)
+    };
+    let notice = json!({"type":"LAN_TRACK_BOUNDARY","audioSource":"netease:1","mediaId":"m",
+        "revision":4,"lastInPlaylist":true});
+    assert_eq!(read(notice.clone()), Some(true));
+    for (field, value, expected) in [
+        ("lastInPlaylist", json!(false), Some(false)),
+        ("lastInPlaylist", json!(null), None),
+        ("revision", json!(3), None),
+        ("revision", json!(null), None),
+        ("audioSource", json!("netease:2"), None),
+        ("audioSource", json!(null), None),
+    ] {
+        let mut changed = notice.clone();
+        changed[field] = value;
+        assert_eq!(read(changed), expected, "{field}");
+    }
+    let notice = serde_json::from_value(notice).unwrap();
+    assert_eq!(finished_last_in_playlist(None, &notice), None);
 }

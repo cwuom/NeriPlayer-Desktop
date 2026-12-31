@@ -166,6 +166,7 @@ export const useLanStore = defineStore('lan', () => {
     await listen<LanNearbyRoom[]>('lan:nearby', event => { nearby.value = event.payload })
     await listen<LanPresentation | null>('lan:presentation', event => { presentation.value = event.payload })
     await listen<LanHostSourceRequest>('lan:host_source', event => { void resolveHostSource(event.payload) })
+    await listen<boolean>('lan:track_end', event => { if (active.value) void usePlayerStore().stopLanAtTrackEnd(event.payload) })
     try {
       applyState(await invoke<LanUiState>('lan_state'))
     } catch (error) {
