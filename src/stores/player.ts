@@ -284,11 +284,14 @@ export const usePlayerStore = defineStore('player', () => {
     if (currentTrack.value !== selected) showUnplayedSelection()
   }
 
+  /** 清空队列后还在播放的那首也算有歌在放 */
+  const nothingToPlay = () => !currentTrack.value && queue.value.length === 0
+
   async function addTracksToQueueNextLocal(tracks: TrackInfo[]) {
     if (blockedByListenTogether('local')) return null
     const songs = songsForRoom(tracks)
     const refused = tracks.length - songs.length
-    if (!currentTrack.value && queue.value.length === 0 && songs.length > 0) {
+    if (nothingToPlay() && songs.length > 0) {
       return playAllLocal(songs) ? { added: songs.length, refused } : null
     }
     for (const track of songs) releaseHeartbeatOwnership(track, { playNext: true })
