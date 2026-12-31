@@ -105,6 +105,28 @@ pub async fn has_cached_audio(cache_keys: Vec<String>, app: AppHandle) -> AppRes
     .map_err(|error| AppError::Other(error.to_string()))
 }
 
+/// 旧版本存在另一个键下的整首音频改到新键下，不必重新下载；没有可换的返回 false
+#[tauri::command]
+pub async fn adopt_cached_audio(
+    from_key: String,
+    to_key: String,
+    app: AppHandle,
+) -> AppResult<bool> {
+    let Some(root) = playback_cache_root(&app) else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let from = RemoteAudioCache::new(root.clone(), &from_key, 0, None, 0)?;
+        let to = RemoteAudioCache::new(root, &to_key, 0, None, 0)?;
+        to.adopt_entry(&from).map_err(|error| {
+            log::warn!(target: "playback_cache", "cached audio not moved to its new key: {error}");
+            AppError::Other(error.to_string())
+        })
+    })
+    .await
+    .map_err(|error| AppError::Other(error.to_string()))?
+}
+
 /// 按当前上限裁剪音频与封面缓存：启动时与调小缓存上限后执行（对齐 Android 启动即裁剪），
 /// 否则要等下一首下载完成才会裁剪
 pub fn prune_media_caches(app: &AppHandle, max_cache_size_mb: i32) {

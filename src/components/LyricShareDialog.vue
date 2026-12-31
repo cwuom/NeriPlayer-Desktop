@@ -8,10 +8,14 @@ import { appIconUrl } from '@/modules/settings/appIcon'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
+import { useCurrentLyricsStore } from '@/stores/currentLyrics'
+import { useLyricOffsetStore } from '@/stores/lyricOffset'
 import { getTrackCoverUrl } from '@/utils/trackCover'
 import { renderPoster, loadPosterLogo, posterToBlob, createPosterMeasure, writePosterToClipboard, type RenderedPoster } from '@/modules/lyrics/posterCanvas'
 import { MAX_POSTER_VISUAL_LINES, posterVisualLines } from '@/modules/lyrics/posterLayout'
 import { LYRIC_COPY_PARTS, lyricCopyText, readLyricCopyParts, writeLyricCopyParts, type LyricCopyLine, type LyricCopyPart } from '@/modules/lyrics/lyricCopy'
+import { exportLyricsAsLrc } from '@/modules/lyrics/share/lrcExport'
+import { hasWordTimedEntries } from '@/modules/lyrics/lyricsFormat'
 import { readImageBytes, safeFileName, saveImageWithDialog } from '@/utils/imageTransfer'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
@@ -32,6 +36,8 @@ const { t } = useI18n()
 const toast = useToastStore()
 const player = usePlayerStore()
 const settings = useSettingsStore()
+const currentLyrics = useCurrentLyricsStore()
+const lyricOffset = useLyricOffsetStore()
 
 const title = computed(() => player.currentTrack?.title || '')
 const artist = computed(() => player.currentTrack?.artist || '')
@@ -174,6 +180,27 @@ async function copySelectedText() {
   }
 }
 
+const canExportLrc = computed(() => stage.value === 'select' && hasWordTimedEntries(currentLyrics.lines))
+const exportingLrc = ref(false)
+
+/** 导出整首歌，与勾选了哪几句无关（对齐 Android LyricLrcExportButton） */
+async function exportLrc() {
+  const track = player.currentTrack
+  if (!track || exportingLrc.value) return
+  exportingLrc.value = true
+  try {
+    const saved = await exportLyricsAsLrc(track, currentLyrics.lines, lyricOffset.effectiveOffsetMs(track))
+    if (!saved) return
+    toast.success(t('lyrics.export_lrc_done'))
+    close()
+  } catch (error) {
+    log.warn('lyrics export failed:', summarizeLogError(error))
+    toast.error(t('lyrics.export_lrc_failed'))
+  } finally {
+    exportingLrc.value = false
+  }
+}
+
 async function generatePoster() {
   if (!canSubmit.value) return
   busy.value = true
@@ -284,6 +311,16 @@ async function copyPosterImage() {
           <div class="lsd-header">
             <span class="material-symbols-rounded lsd-icon">lyrics</span>
             <h3 class="lsd-title">{{ stage === 'select' ? t('lyrics.select_lines') : t('lyrics.poster_preview') }}</h3>
+            <button
+              v-if="canExportLrc"
+              class="lsd-close"
+              :title="t('lyrics.export_lrc')"
+              :aria-label="t('lyrics.export_lrc')"
+              :disabled="exportingLrc"
+              @click="exportLrc"
+            >
+              <span class="material-symbols-rounded">download</span>
+            </button>
             <button class="lsd-close" :title="t('common.close')" :aria-label="t('common.close')" @click="close">
               <span class="material-symbols-rounded">close</span>
             </button>
