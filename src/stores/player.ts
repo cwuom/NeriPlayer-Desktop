@@ -294,6 +294,16 @@ export const usePlayerStore = defineStore('player', () => {
   /** 清空队列后还在播放的那首也算有歌在放 */
   const nothingToPlay = () => !currentTrack.value && queue.value.length === 0
 
+  /** 和队列里已经有歌时一样，随机播放也照选的先后放完这一批 */
+  function playInOrder(tracks: TrackInfo[]): boolean {
+    if (!playAllLocal(tracks)) return false
+    if (shuffleEnabled.value) {
+      shuffleBag.value = []
+      shuffleFuture.value = tracks.map((_, index) => index).slice(1).reverse()
+    }
+    return true
+  }
+
   async function addTracksToQueueNextLocal(tracks: TrackInfo[]) {
     if (blockedByListenTogether('local')) return null
     const songs = songsForRoom(tracks)
@@ -301,13 +311,7 @@ export const usePlayerStore = defineStore('player', () => {
     const limit = useListenTogetherStore().roomId ? MAX_SHAREABLE_QUEUE_SIZE : undefined
     if (nothingToPlay() && songs.length > 0) {
       const started = songs.slice(0, limit)
-      if (!playAllLocal(started)) return null
-      // 和队列里已经有歌时一样，随机播放也照选的先后放完这一批
-      if (shuffleEnabled.value) {
-        shuffleBag.value = []
-        shuffleFuture.value = started.map((_, index) => index).slice(1).reverse()
-      }
-      return { added: started.length, refused: tracks.length - started.length }
+      return playInOrder(started) ? { added: started.length, refused: tracks.length - started.length } : null
     }
     for (const track of songs) releaseHeartbeatOwnership(track, { playNext: true })
     const selected = currentTrack.value
