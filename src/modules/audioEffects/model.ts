@@ -461,11 +461,27 @@ function effectiveSound(value: AudioEffectsSound): AudioEffectsSound {
   return sound
 }
 
+/** 导入时要告诉用户的话，只有名字和数值，显示的地方按 `dsp.import_notice.*` 翻译 */
+export interface AudioEffectsNotice {
+  code: string
+  params?: Record<string, string | number>
+}
+
+export class AudioEffectsImportError extends Error {
+  constructor(readonly notice: AudioEffectsNotice, options?: ErrorOptions) {
+    super(notice.code, options)
+  }
+}
+
+function refuse(code: string, params?: AudioEffectsNotice['params'], options?: ErrorOptions): never {
+  throw new AudioEffectsImportError({ code, ...(params ? { params } : {}) }, options)
+}
+
 export interface AutoEqImport {
   sound: Partial<AudioEffectsSound>
   imported: number
   skipped: number
-  warnings: string[]
+  warnings: AudioEffectsNotice[]
 }
 
 const APO_TYPES: Record<string, ParametricEqBandType> = {
@@ -476,22 +492,23 @@ const APO_TYPES: Record<string, ParametricEqBandType> = {
 const NUMBER_TOKEN = '[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?'
 
 function importText(text: string, limit = IMPORT_TEXT_LIMIT): string {
-  if (typeof text !== 'string' || !text.trim()) throw new Error('导入内容为空')
+  if (typeof text !== 'string' || !text.trim()) refuse('empty')
   if (text.length > limit || new TextEncoder().encode(text).length > limit) {
-    throw new Error(`导入内容超过 ${limit / 1024} KiB 限制`)
+    refuse('too_large', { limit: limit / 1024 })
   }
   return text.trim().replace(/^\uFEFF/, '')
 }
 
-function importedNumber(token: string, label: string): number {
+function importedNumber(token: string): number {
   const value = Number(token)
-  if (!Number.isFinite(value)) throw new Error(`${label}必须是有限数值`)
+  if (!Number.isFinite(value)) refuse('not_finite')
   return value
 }
 
-function clampImported(value: number, min: number, max: number, label: string, warnings: string[]): number {
+function clampImported(value: number, min: number, max: number, code: string, warnings: AudioEffectsNotice[],
+  params?: AudioEffectsNotice['params']): number {
   const clamped = Math.max(min, Math.min(max, value))
-  if (clamped !== value) warnings.push(`${label}超出范围，已限制到 ${clamped}`)
+  if (clamped !== value) warnings.push({ code, params: { ...params, value: clamped } })
   return clamped
 }
 
@@ -507,81 +524,81 @@ function interpolateLog(frequency: number, points: Array<[number, number]>): num
 export function importAutoEq(text: string): AutoEqImport {
   const content = importText(text)
   const lines = content.split(/\r?\n/).map(line => line.replace(/\s*#.*$/, '').trim()).filter(Boolean)
-  const warnings: string[] = []
+  const warnings: AudioEffectsNotice[] = []
   let preampDb = 0, preampFound = false, skipped = 0
   const bands: ParametricEqBand[] = []
   let graphic: string | undefined
   for (const line of lines) {
-    if (/\b(?:NaN|Infinity)\b/i.test(line)) throw new Error('AutoEQ 参数必须是有限数值')
+    if (/\b(?:NaN|Infinity)\b/i.test(line)) refuse('not_finite')
     if (/^preamp\s*:/i.test(line)) {
       const match = new RegExp(`^preamp\\s*:\\s*(${NUMBER_TOKEN})\\s*dB\\s*$`, 'i').exec(line)
-      if (!match) throw new Error('前级增益格式无效')
-      if (preampFound) warnings.push('存在多个前级增益，以最后一个为准')
+      if (!match) refuse('preamp_invalid')
+      if (preampFound) warnings.push({ code: 'preamp_repeated' })
       preampFound = true
-      preampDb = clampImported(importedNumber(match[1], '前级增益'), -24, 6, '前级增益', warnings)
+      preampDb = clampImported(importedNumber(match[1]), -24, 6, 'clamped_preamp', warnings)
       continue
     }
     const graphicMatch = /^graphiceq\s*:(.*)$/i.exec(line)
     if (graphicMatch) {
-      if (graphic !== undefined) throw new Error('只支持一个 GraphicEQ 定义')
+      if (graphic !== undefined) refuse('graphic_repeated')
       graphic = graphicMatch[1]
       continue
     }
-    if (!/^filter(?:\s|\d|:|$)/i.test(line)) { warnings.push(`已忽略不支持的指令: ${line.slice(0, 80)}`); continue }
+    if (!/^filter(?:\s|\d|:|$)/i.test(line)) { warnings.push({ code: 'line_ignored', params: { line: line.slice(0, 80) } }); continue }
     const filter = /^filter\s*\d*\s*:\s*(on|off)\s+([a-z]+)\b(.*)$/i.exec(line)
-    if (!filter) throw new Error('Filter 格式无效')
+    if (!filter) refuse('filter_invalid')
     const type = APO_TYPES[filter[2].toUpperCase()]
-    if (!type) { skipped++; warnings.push(`已跳过不支持的滤波器 ${filter[2]}`); continue }
+    if (!type) { skipped++; warnings.push({ code: 'filter_unsupported', params: { type: filter[2] } }); continue }
     const readParameter = (key: string, unit: string, required: boolean, fallback: number): number => {
       const match = new RegExp(`\\b${key}\\s+(${NUMBER_TOKEN})${unit ? `\\s*${unit}` : ''}(?=\\s|$)`, 'i').exec(filter[3])
       if (!match) {
-        if (required || new RegExp(`\\b${key}\\b`, 'i').test(filter[3])) throw new Error(`Filter 的 ${key} 参数无效或缺失`)
+        if (required || new RegExp(`\\b${key}\\b`, 'i').test(filter[3])) refuse('parameter_invalid', { name: key })
         return fallback
       }
-      return importedNumber(match[1], key)
+      return importedNumber(match[1])
     }
     const gainType = type === 'peak' || type === 'low_shelf' || type === 'high_shelf'
     const frequencyHz = readParameter('Fc', 'Hz', true, 1000)
-    if (frequencyHz <= 0) throw new Error('滤波器频率必须大于 0')
+    if (frequencyHz <= 0) refuse('frequency_not_positive')
     const band: ParametricEqBand = {
       enabled: filter[1].toLowerCase() === 'on', type,
-      frequencyHz: clampImported(frequencyHz, 20, 20000, '滤波器频率', warnings),
-      gainDb: clampImported(readParameter('Gain', 'dB', gainType, 0), -30, 24, '滤波器增益', warnings),
-      q: clampImported(readParameter('Q', '', false, 0.707), 0.1, 20, '滤波器 Q', warnings),
+      frequencyHz: clampImported(frequencyHz, 20, 20000, 'clamped_frequency', warnings),
+      gainDb: clampImported(readParameter('Gain', 'dB', gainType, 0), -30, 24, 'clamped_gain', warnings),
+      q: clampImported(readParameter('Q', '', false, 0.707), 0.1, 20, 'clamped_q', warnings),
     }
-    if (bands.length >= 10) { skipped++; warnings.push('参数均衡最多 10 段，已跳过额外滤波器') }
+    if (bands.length >= 10) { skipped++; warnings.push({ code: 'too_many_bands' }) }
     else bands.push(band)
   }
   if (graphic !== undefined) {
-    if (bands.length) throw new Error('不能同时导入 GraphicEQ 和参数 Filter')
+    if (bands.length) refuse('graphic_and_filters')
     const points: Array<[number, number]> = graphic.split(';').filter(entry => entry.trim()).map(entry => {
       const match = new RegExp(`^\\s*(${NUMBER_TOKEN})\\s+(${NUMBER_TOKEN})\\s*$`).exec(entry)
-      if (!match) throw new Error('GraphicEQ 频率和增益格式无效')
-      const frequency = importedNumber(match[1], 'GraphicEQ 频率')
-      if (frequency <= 0) throw new Error('GraphicEQ 频率必须大于 0')
-      return [frequency, importedNumber(match[2], 'GraphicEQ 增益')]
+      if (!match) refuse('graphic_invalid')
+      const frequency = importedNumber(match[1])
+      if (frequency <= 0) refuse('frequency_not_positive')
+      return [frequency, importedNumber(match[2])]
     })
     points.sort((left, right) => left[0] - right[0])
     if (points.length < 2 || points.some((point, index) => index > 0 && point[0] === points[index - 1][0])) {
-      throw new Error('GraphicEQ 至少需要两个不同频率的点')
+      refuse('graphic_too_few_points')
     }
     const equalizerBandsDb = GRAPHIC_EQ_FREQUENCIES.map(frequency => clampImported(
-      interpolateLog(frequency, points), -12, 12, `${frequency} Hz 增益`, warnings))
+      interpolateLog(frequency, points), -12, 12, 'clamped_band', warnings, { frequency }))
     return { sound: { preampDb, equalizerEnabled: true, equalizerBandsDb }, imported: points.length, skipped, warnings }
   }
-  if (!bands.length) throw new Error('未找到有效的 AutoEQ 滤波器或 GraphicEQ')
+  if (!bands.length) refuse('nothing_found')
   return { sound: { preampDb, parametricEnabled: true, parametricBands: bands }, imported: bands.length, skipped, warnings }
 }
 
 function validateImportedJson(value: unknown, depth = 0, budget = { remaining: 12000 }): void {
-  if (depth > 16 || --budget.remaining < 0) throw new Error('音效 JSON 结构过深或过大')
-  if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('音效参数必须是有限数值')
+  if (depth > 16 || --budget.remaining < 0) refuse('json_too_complex')
+  if (typeof value === 'number' && !Number.isFinite(value)) refuse('not_finite')
   if (value === null || typeof value !== 'object') return
   if (Array.isArray(value)) {
     for (const item of value) validateImportedJson(item, depth + 1, budget)
   } else {
     for (const [key, item] of Object.entries(value)) {
-      if (!safeKey(key)) throw new Error('音效 JSON 含不允许的属性')
+      if (!safeKey(key)) refuse('json_property')
       validateImportedJson(item, depth + 1, budget)
     }
   }
@@ -591,28 +608,28 @@ function validateImportedSound(value: Record<string, unknown>): void {
   const requireNumber = (input: Record<string, unknown>, key: string) => {
     const number = own(input, key)
     if (number !== undefined && (typeof number !== 'number' || !Number.isFinite(number))) {
-      throw new Error(`${key}必须是有限数值`)
+      refuse('number_invalid', { name: key })
     }
   }
   const requireFlag = (input: Record<string, unknown>, key: string) => {
     const enabled = own(input, key)
-    if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error(`${key}必须为布尔值`)
+    if (enabled !== undefined && typeof enabled !== 'boolean') refuse('flag_invalid', { name: key })
   }
   for (const item of SOUND_CONTROLS) requireNumber(value, item.key)
   for (const key of BOOLEAN_SOUND_KEYS) requireFlag(value, key)
   const graphic = own(value, 'equalizerBandsDb')
   if (graphic !== undefined && (!Array.isArray(graphic) || graphic.length > 10
     || graphic.some(gain => typeof gain !== 'number' || !Number.isFinite(gain)))) {
-    throw new Error('图形均衡器必须是最多 10 段的有限数值数组')
+    refuse('graphic_bands_invalid')
   }
   const parametric = own(value, 'parametricBands')
   if (parametric === undefined) return
-  if (!Array.isArray(parametric) || parametric.length > 10) throw new Error('参数均衡器必须是最多 10 段的数组')
+  if (!Array.isArray(parametric) || parametric.length > 10) refuse('parametric_bands_invalid')
   for (const item of parametric) {
-    if (item === null || typeof item !== 'object' || Array.isArray(item)) throw new Error('参数均衡器段格式无效')
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) refuse('parametric_bands_invalid')
     const band = record(item)
     const type = own(band, 'type')
-    if (type !== undefined && !PARAMETRIC_TYPES.includes(type as ParametricEqBandType)) throw new Error('参数均衡器滤波类型无效')
+    if (type !== undefined && !PARAMETRIC_TYPES.includes(type as ParametricEqBandType)) refuse('parametric_bands_invalid')
     for (const key of ['frequencyHz', 'gainDb', 'q']) requireNumber(band, key)
     requireFlag(band, 'enabled')
   }
@@ -633,7 +650,8 @@ export function exportAudioEffectsProfile(profile: AudioEffectsProfile, name = '
 function parseImportedJson(text: string, limit = IMPORT_TEXT_LIMIT): unknown {
   let parsed: unknown
   try { parsed = JSON.parse(importText(text, limit)) } catch (error) {
-    throw new Error(error instanceof SyntaxError ? '音效 JSON 格式无效' : error instanceof Error ? error.message : '音效导入失败', { cause: error })
+    if (error instanceof AudioEffectsImportError) throw error
+    refuse('json_invalid', undefined, { cause: error })
   }
   return parsed
 }
@@ -646,12 +664,12 @@ export function importAudioEffectsProfile(text: string): { name: string, profile
 
 function importProfileObject(parsed: unknown): { name: string, profile: AudioEffectsProfile } {
   const input = record(parsed)
-  if (own(input, 'format') !== undefined && own(input, 'format') !== PROFILE_FORMAT) throw new Error('不是 NeriPlayer 音效配置')
+  if (own(input, 'format') !== undefined && own(input, 'format') !== PROFILE_FORMAT) refuse('wrong_format')
   const version = own(input, 'version')
-  if (version !== undefined && version !== 1 && version !== 2) throw new Error('不支持的音效配置版本')
+  if (version !== undefined && version !== 1 && version !== 2) refuse('wrong_version')
   const candidate = record(own(input, 'profile') ?? own(input, 'main') ?? input)
   const rawSound = own(candidate, 'sound')
-  if (rawSound === null || typeof rawSound !== 'object' || Array.isArray(rawSound)) throw new Error('音效配置缺少有效的 sound 对象')
+  if (rawSound === null || typeof rawSound !== 'object' || Array.isArray(rawSound)) refuse('sound_missing')
   validateImportedSound(record(rawSound))
   const userId = textValue(own(candidate, 'id'), PRESET_ID_LIMIT)
   const normalized = normalizeAudioEffectsProfile({ ...candidate,
@@ -687,10 +705,10 @@ function looksLikeFullSettings(input: Record<string, unknown>): boolean {
 function importSettingsObject(input: Record<string, unknown>,
   source: 'android_backup' | 'settings'): AudioEffectsImport {
   const version = own(input, 'version')
-  if (version !== undefined && (typeof version !== 'number' || version < 0 || version > 2)) throw new Error('不支持的音效配置版本')
+  if (version !== undefined && (typeof version !== 'number' || version < 0 || version > 2)) refuse('wrong_version')
   const main = own(input, 'main')
   if (main !== undefined) {
-    if (main === null || typeof main !== 'object' || Array.isArray(main)) throw new Error('音效配置的 main 格式无效')
+    if (main === null || typeof main !== 'object' || Array.isArray(main)) refuse('sound_missing')
     const sound = own(record(main), 'sound')
     if (sound !== undefined) validateImportedSound(record(sound))
   }
@@ -723,7 +741,7 @@ export function importAudioEffects(text: string): AudioEffectsImport {
   if (own(input, 'kind') === ANDROID_CONFIG_KIND) {
     // 备份里其余设置（账号、同步……）一概不读，只取音效这一项再按普通导入校验
     const raw = own(record(own(record(own(input, 'settings')), 'strings')), ANDROID_AUDIO_EFFECTS_KEY)
-    if (typeof raw !== 'string' || !raw.trim()) throw new Error('这份 Android 备份里没有音效设置，请先在手机上调过音效再导出')
+    if (typeof raw !== 'string' || !raw.trim()) refuse('backup_without_effects')
     const inner = parseImportedJson(raw)
     validateImportedJson(inner)
     return importSettingsObject(record(inner), 'android_backup')

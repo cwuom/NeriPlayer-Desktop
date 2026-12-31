@@ -6,7 +6,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { usePlayerStore } from '@/stores/player'
 import {
   AUDIO_EFFECT_PRESETS, GRAPHIC_EQ_FREQUENCIES, SOUND_CONTROLS,
-  type AudioEffectsSound, type ParametricEqBand, type SpeakerOptimizerSettings,
+  AudioEffectsImportError, type AudioEffectsNotice, type AudioEffectsSound, type ParametricEqBand, type SpeakerOptimizerSettings,
 } from '@/modules/audioEffects/model'
 import { LISTENING_CONTROLS, protectListeningSound, type ListeningControlKey } from '@/modules/audioEffects/listening'
 import { loadAudioEffectsEditorLayout, saveAudioEffectsEditorLayout } from '@/modules/audioEffects/editorLayout'
@@ -145,7 +145,9 @@ function setRate(key: 'speed' | 'pitch', value: number) {
   if (key === 'speed') player.setSpeed(value)
   else player.setPitch(value)
 }
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+const noticeText = (notice: AudioEffectsNotice) => t(`dsp.import_notice.${notice.code}`, notice.params ?? {})
+const errorText = (error: unknown) => error instanceof AudioEffectsImportError ? noticeText(error.notice)
+  : error instanceof Error ? error.message : String(error)
 function showPresetStatus(text: string, error = false) {
   presetStatus.value = { text, error }
   clearTimeout(presetStatusTimer)
@@ -189,7 +191,7 @@ async function copyShareCode() {
 function importAutoEq() {
   try {
     const result = player.importAutoEq(autoEqText.value)
-    autoEqStatus.value = { text: [t('dsp.autoeq_result', { imported: result.imported, skipped: result.skipped }), ...result.warnings].join(' '), error: false }
+    autoEqStatus.value = { text: [t('dsp.autoeq_result', { imported: result.imported, skipped: result.skipped }), ...result.warnings.map(noticeText)].join(' '), error: false }
   } catch (error) { autoEqStatus.value = { text: errorText(error), error: true } }
 }
 async function readAutoEqFile(event: Event) {
