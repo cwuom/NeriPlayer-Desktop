@@ -228,6 +228,7 @@ fn main() {
                         state.apply_network_route(route);
                     }
                     settings_cmd::apply_runtime_settings(&handle, &loaded.settings);
+                    neri_player_desktop::asset_scope::allow_configured_folders(&handle, loaded.settings.download_dir.clone());
                     let handle_prune = handle.clone();
                     let cache_limit = loaded.settings.max_cache_size;
                     tauri::async_runtime::spawn_blocking(move || {

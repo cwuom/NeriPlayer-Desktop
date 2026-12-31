@@ -165,13 +165,21 @@ pub fn cancel_local_scan(session_id: String) -> bool {
 
 use neri_library::library::local_index::{self, LocalLibrarySnapshot};
 
+/// 页面拿到曲目之前先放行它们的文件夹，封面才读得到；中途插上的移动硬盘也从这里补上
+fn open_to_page(app: &AppHandle, snapshot: LocalLibrarySnapshot) -> LocalLibrarySnapshot {
+    let available = snapshot.folders.iter().filter(|folder| folder.available);
+    crate::asset_scope::allow_folders(app, available.map(|folder| &folder.path));
+    snapshot
+}
+
 #[tauri::command]
 pub async fn local_library_snapshot(
+    app: AppHandle,
     name_template: Option<String>,
 ) -> AppResult<LocalLibrarySnapshot> {
     tokio::task::spawn_blocking(move || {
         local_index::set_name_template(name_template);
-        local_index::snapshot()
+        open_to_page(&app, local_index::snapshot())
     })
     .await
     .map_err(|error| AppError::Other(error.to_string()))
@@ -179,12 +187,13 @@ pub async fn local_library_snapshot(
 
 #[tauri::command]
 pub async fn local_library_add_folder(
+    app: AppHandle,
     path: String,
     name_template: Option<String>,
 ) -> AppResult<LocalLibrarySnapshot> {
     tokio::task::spawn_blocking(move || {
         local_index::set_name_template(name_template);
-        local_index::add_folder(&path)
+        local_index::add_folder(&path).map(|snapshot| open_to_page(&app, snapshot))
     })
     .await
     .map_err(|error| AppError::Other(error.to_string()))?

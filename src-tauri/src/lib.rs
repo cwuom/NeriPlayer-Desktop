@@ -6,6 +6,8 @@
 pub mod app_icon;
 /// 应用运行期的窗口与退出事件（收进托盘、退出前落盘、红绿灯复位）
 pub mod app_lifecycle;
+/// 页面能直接读哪些文件夹里的封面
+pub mod asset_scope;
 pub mod auth;
 pub mod commands;
 pub mod events;
