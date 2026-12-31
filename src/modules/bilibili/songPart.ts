@@ -13,7 +13,7 @@ export const songPartKey = (track: TrackInfo): string => `${track.id}|${resolveB
 
 /**
  * 选中的歌各自对应队列里的哪个位置，一个位置只给一首。
- * 没写是哪一 P 的能算作任何一 P，所以先配写明了同一 P 的，再给写明的认队列里没写的，没写的最后挑。
+ * 没写是哪一 P 的能算作任何一 P，所以先配写明了同一 P 的，再给写明的认队列里没写的，没写的先配同样没写的，剩下的最后挑。
  * `playing` 是正在播放的位置，有几份一样的歌时先认它
  */
 export function claimQueuedCopies(queue: readonly TrackInfo[], tracks: readonly TrackInfo[], playing = -1): Map<TrackInfo, number> {
@@ -38,6 +38,7 @@ export function claimQueuedCopies(queue: readonly TrackInfo[], tracks: readonly 
   const isNamed = (track: TrackInfo) => resolveBiliVideoSkipCid(track) !== null
   claim((one, other) => isNamed(other) && songPartKey(one) === songPartKey(other))
   claim((one, other) => isNamed(other) && isSameSong(one, other))
+  claim((one, other) => songPartKey(one) === songPartKey(other))
   claim(isSameSong)
   return claims
 }

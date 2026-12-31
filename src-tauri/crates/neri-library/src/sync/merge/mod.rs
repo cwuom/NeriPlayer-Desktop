@@ -29,7 +29,7 @@ pub use equality::has_data_changed;
 use extensions::*;
 pub use extensions::{record_local_playlist_play, record_playlist_open};
 use favorites::*;
-pub use lyrics::{converge_lyrics, record_lyric_override, LyricPart};
+pub use lyrics::{converge_lyrics, record_lyric_override, LyricPart, UntouchedLyrics};
 pub(super) use lyrics::{
     legacy_lyric_candidate, lyric_state_key, strip_container_lyrics, LyricStateKey,
 };

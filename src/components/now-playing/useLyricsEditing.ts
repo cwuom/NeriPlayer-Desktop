@@ -20,7 +20,7 @@ import {
 import { lyricMatchOffsetSource, lyricMatchSourceTag, type LyricMatchResult } from '@/modules/lyrics/lyricMatch'
 import { fetchNeteaseRomanization } from '@/modules/lyrics/lyricsFetch'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
-import type { LyricPart } from '@/modules/lyrics/syncTrackPayload'
+import type { UntouchedLyrics } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import { useEditTarget } from './editTarget'
@@ -101,8 +101,8 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
     }
   }
 
-  /** 用户没动过、播放中的那份里也存着的部分。只是显示出来、还没存过的要跟着这次一起存 */
-  function untouchedParts(original: string, translation: string, romanization: string): LyricPart[] {
+  /** 用户没动过的部分 */
+  function untouchedParts(original: string, translation: string, romanization: string): UntouchedLyrics {
     const payload = player.currentTrack?.syncPayload
     const parts = [
       ['original', original, lyricsEditorInitial.original, resolveStoredLyricStateFromPayload],
@@ -110,10 +110,13 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
       ['romanized', romanization, lyricsEditorInitial.romanization, resolveStoredRomanizedLyricStateFromPayload],
     ] as const
     // 换成了匹配来的歌词，只有候选里没带的音译可能还是原来的
-    return parts
-      .filter(([part]) => !lyricsEditorSource.value || part === 'romanized')
-      .filter(([, text, initial, stored]) => text === initial.trim() && (!text || stored(payload).kind === 'present'))
-      .map(([part]) => part)
+    const untouched = parts.filter(([part, text, initial]) =>
+      (!lyricsEditorSource.value || part === 'romanized') && text === initial.trim())
+    const isSaved = ([, text, , stored]: typeof parts[number]) => !text || stored(payload).kind === 'present'
+    return {
+      keeps: untouched.filter(isSaved).map(([part]) => part),
+      shown: untouched.filter(part => !isSaved(part)).map(([part]) => part),
+    }
   }
 
   async function applyLyricsFromEditor() {
@@ -147,10 +150,10 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
       currentLyrics.replace(nextLyrics)
       cacheLyricsForTrack(player.currentTrack, nextLyrics)
       // 原文保留编辑器文本(YRC/LRC), 与 Android toEditableLyricsText 往返一致
-      const keeps = untouchedParts(text, translationText, romanizationText)
+      const untouched = untouchedParts(text, translationText, romanizationText)
       const romanizedForCommit = romanizationText
         || (lyricsRomanizationEditorInitial.value.trim() ? null : undefined)
-      await commitLyricsToTrack(text, translationText || null, source, romanizedForCommit, false, keeps)
+      await commitLyricsToTrack(text, translationText || null, source, romanizedForCommit, false, untouched)
       toast.success(t('player.lyrics_applied'))
     } catch (e) {
       log.error('Parse lyrics failed:', e)

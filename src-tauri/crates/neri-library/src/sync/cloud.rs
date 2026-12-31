@@ -11,6 +11,7 @@ use super::models::{GitHubSyncConfig, SyncData, WebDavSyncConfig};
 use super::webdav_archive::{self, Lease, RemoteFile, WebDavArchiveClient};
 use super::{manager, serializer};
 use neri_common::error::{AppError, AppResult};
+use neri_model::sync::local_files::is_local_media_uri;
 
 const RETRIES: usize = 3;
 const LEGACY_FILE: &str = "neriplayer-sync.json";
@@ -376,11 +377,25 @@ async fn plan(
         .map(|playlist| (playlist.id.clone(), playlist.name.clone()))
         .collect();
     rename_playlists(&mut checked, &own_names);
+    keep_local_covers(&mut checked, &merged);
     Ok(Plan {
         merged: checked,
         pending_renames,
         upload: Some(prepared),
     })
+}
+
+/// 本机的封面没有传上去，读回来的是空的，写回本机之前要补上
+fn keep_local_covers(data: &mut SyncData, local: &SyncData) {
+    for playlist in &mut data.favorite_playlists {
+        let same = local
+            .favorite_playlists
+            .iter()
+            .find(|own| own.id == playlist.id && own.source == playlist.source);
+        if let Some(own) = same.filter(|own| is_local_media_uri(&own.cover_url)) {
+            playlist.cover_url.clone_from(&own.cover_url);
+        }
+    }
 }
 
 fn rename_playlists(data: &mut SyncData, names: &PendingRenames) {
@@ -1379,6 +1394,24 @@ mod tests {
         let uploaded = load_prepared(planned.upload.unwrap()).await.data;
         assert_eq!(uploaded.playlists[0].name, "Renamed");
         assert!(!serde_json::to_string(&uploaded).unwrap().contains("secret"));
+    }
+
+    /// 回归：本机的封面传不上去，上传成功以后本机收藏的歌单也没了封面
+    #[tokio::test]
+    async fn an_upload_keeps_the_local_cover_of_a_saved_playlist() {
+        let cover = "D:\\Pictures\\cover.jpg";
+        let library = SyncData {
+            favorite_playlists: vec![serde_json::from_value(serde_json::json!({
+                "id": "7", "name": "Saved", "source": "netease", "coverUrl": cover,
+                "addedTime": 5, "modifiedAt": 5,
+            }))
+            .unwrap()],
+            ..Default::default()
+        };
+        let planned = plan(&library, None, 0, &SyncBase::default()).await.unwrap();
+        assert_eq!(planned.merged.favorite_playlists[0].cover_url, cover);
+        let uploaded = load_prepared(planned.upload.unwrap()).await.data;
+        assert_eq!(uploaded.favorite_playlists[0].cover_url, "");
     }
 
     /// 更新应用之后，V4 远端也要先确认每台设备都已更新：确认前不合并也不上传，确认后整份改写成 V5

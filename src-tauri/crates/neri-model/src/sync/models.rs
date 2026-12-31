@@ -716,7 +716,9 @@ impl SyncSong {
     pub fn identity_keys(&self) -> Vec<String> {
         let primary = self.identity().stable_key();
         let raw = self.raw_identity().stable_key();
-        if primary == raw {
+        // 编号是 0 又没有地址时，同一张专辑里的歌都是这一个标识，不能用来认歌
+        let names_a_song = !matches!(self.id.trim(), "" | "0") || !self.media_uri.is_empty();
+        if primary == raw || !names_a_song {
             vec![primary]
         } else {
             vec![primary, raw]
