@@ -352,6 +352,16 @@ describe('removing the song that is playing', () => {
     expect(player.queue.map(item => item.title)).toEqual(['e', 'b'])
   })
 
+  it('plays a selection in its own order when it starts an empty shuffled queue', async () => {
+    while (player.queue.length > 0) player.removeFromQueue(0)
+    player.toggleShuffle()
+    engine.loads.length = 0
+    const chosen = ['e', 'g', 'f', 'h', 'b', 'd', 'c']
+    await player.addTracksToQueueNext(chosen.map(name => localTrack(name)))
+    await vi.advanceTimersByTimeAsync(chosen.length * (TRACK_MS + 2_000))
+    expect(titles(engine.loads).slice(0, chosen.length)).toEqual(chosen)
+  })
+
   it('moves a queued song to the front on Play Next', async () => {
     player.removeFromQueue(0)
     player.addToQueueNext(localTrack('c'))
