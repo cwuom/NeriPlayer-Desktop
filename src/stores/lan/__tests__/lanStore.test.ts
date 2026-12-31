@@ -539,6 +539,14 @@ describe('lan store', () => {
     expect(sent()).toHaveLength(100)
     expect(sent()[0]).toBe('next 199')
 
+    // 切到 1 时队列先到，播放状态还停在 2
+    mocks.calls.length = 0
+    const queue = roomState().room!.queue!
+    const next = queue.entries!.find(entry => entry.track.audioId === '1')!
+    emit(roomState({ room: { ...roomState().room!, queue: { ...queue, currentId: next.id } } }))
+    expect(await addAllNext([online('1')])).toEqual({ added: 0, refused: 0 })
+    expect(sent()).toEqual([])
+
     mocks.calls.length = 0
     emit(roomState({ room: { ...roomState().room!, playback: undefined, queue: { revision: 3, entries: [] } } }))
     expect(await addAllNext([online('5'), online('6')])).toEqual({ added: 2, refused: 0 })
