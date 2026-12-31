@@ -86,6 +86,7 @@ fn commands() -> Handler {
         player_cmd::stop,
         player_cmd::set_speed,
         player_cmd::set_pitch,
+        player_cmd::set_audio_level_wanted,
         player_cmd::set_vinyl_effect,
         player_cmd::set_audio_effects,
         player_cmd::get_audio_effects_stats,
