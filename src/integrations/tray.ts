@@ -17,7 +17,9 @@ import {
   openDesktopLyricsWindow,
 } from '@/modules/desktopLyrics/bridge'
 import { getTrackCoverUrl } from '@/utils/trackCover'
-import { coverImageUrl, normalizeProxiedCoverUrl, peekCoverImage, resolveCoverImage } from '@/utils/bilibiliCover'
+import { buildBiliThumbnailUrl, coverImageUrl, normalizeProxiedCoverUrl, peekCoverImage, resolveCoverImage } from '@/utils/bilibiliCover'
+import type { TrackInfo } from '@/types/track'
+import { pollPlayback } from '@/modules/desktopLyrics/playbackPoll'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
@@ -70,6 +72,11 @@ function currentLocale(): string {
   return (i18n.global.locale as unknown as { value: string }).value
 }
 
+/** 托盘里只有 52px 见方，不为它去下原图 */
+function trayCover(track: TrackInfo | null): string {
+  return buildBiliThumbnailUrl(getTrackCoverUrl(track, 'list'), 156, 156)
+}
+
 function displayCover(raw: string, resolved = peekCoverImage(raw)): string {
   if (!raw) return ''
   return resolved && resolved.length <= MAX_TRAY_COVER_URL_CHARS ? resolved : coverImageUrl(raw)
@@ -87,7 +94,7 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
   let releases: UnlistenFn[] = []
   const coverUrl = ref('')
   const menuBarLyric = ref('')
-  let lyricTimer: ReturnType<typeof setInterval> | null = null
+  let stopLyricPoll: (() => void) | null = null
   let releaseLyrics: (() => void) | null = null
 
   function updateMenuBarLyric() {
@@ -107,14 +114,22 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
   const stopLyricWatch = watch(
     () => isMacPlatform && settings.showMenuBarLyrics && player.hasPlaybackSession,
     enabled => {
-      if (lyricTimer) clearInterval(lyricTimer)
-      lyricTimer = null
+      stopLyricPoll?.()
+      stopLyricPoll = null
       releaseLyrics?.()
       releaseLyrics = null
       if (enabled && lyrics) {
         releaseLyrics = lyrics.acquire()
         // 主窗口隐藏后 rAF 会停，菜单栏仍按播放时钟换行
-        lyricTimer = setInterval(updateMenuBarLyric, MENU_BAR_LYRIC_POLL_MS)
+        stopLyricPoll = pollPlayback({
+          isPlaying: () => player.isPlaying,
+          changes: () => [
+            offsets?.effectiveOffsetMs(player.currentTrack),
+            player.isPlaying ? null : player.interpolatedPositionMs,
+          ],
+          intervalMs: MENU_BAR_LYRIC_POLL_MS,
+          run: updateMenuBarLyric,
+        })
       }
       updateMenuBarLyric()
     },
@@ -165,7 +180,7 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
 
   // 缓存解析结果不会改变曲目的原始 URL，需要单独发布给托盘窗口
   const stopCoverWatch = watch(
-    () => player.hasPlaybackSession ? getTrackCoverUrl(player.currentTrack, 'original') : '',
+    () => player.hasPlaybackSession ? trayCover(player.currentTrack) : '',
     (raw, _, onCleanup) => {
       let active = true
       onCleanup(() => { active = false })
@@ -187,7 +202,7 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
       player.currentTrack?.id,
       player.currentTrack?.title,
       player.currentTrack?.artist,
-      getTrackCoverUrl(player.currentTrack, 'original'),
+      trayCover(player.currentTrack),
       coverUrl.value,
       currentLocale(),
       desktopLyricsOpen.value,
@@ -236,7 +251,7 @@ export function installTrayBridge(options: TrayBridgeOptions): () => void {
     stopCoverWatch()
     stopLyricWatch()
     stopLyricContentWatch()
-    if (lyricTimer) clearInterval(lyricTimer)
+    stopLyricPoll?.()
     releaseLyrics?.()
     observer.disconnect()
     releases.forEach(release => release())
