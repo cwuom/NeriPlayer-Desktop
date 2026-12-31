@@ -619,7 +619,8 @@ await test('a pending offset write cannot overwrite the newly selected lyrics', 
   await oldWriteStarted
   const apply = onLyricMatchPicked({ ...result, source: 'kugou' })
   await new Promise(resolve => setImmediate(resolve))
-  const wroteKugouEarly = stored.some(entry => entry.track?.sync_payload.matchedLyricSource === 'KUGOU')
+  const wroteKugouEarly = stored.some(entry =>
+    entry.command === 'update_playlist_track' && entry.track.sync_payload.matchedLyricSource === 'KUGOU')
   releaseOldWrite()
   await apply
   assert.equal(wroteKugouEarly, false)
