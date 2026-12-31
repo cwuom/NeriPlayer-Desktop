@@ -8,8 +8,6 @@ const TEXT = 2
 const INTERPOLATION = 5
 const DIRECTIVE = 7
 const ICON = /material-symbols-rounded/
-// 断开 WebDAV 的按钮和确认框一起改，名字在那边补
-const PENDING = new Set(['sync-disconnect-btn'])
 
 const src = new URL('../src/', import.meta.url)
 const files = (await readdir(src, { recursive: true }))
@@ -38,7 +36,7 @@ function visit(node, file) {
   buttons++
   const before = icons
   const silent = !node.children.some(speaks) && icons > before
-  if (silent && !PENDING.has(staticClass(node)) && !has(node, 'aria-label') && !has(node, 'title')) unnamed.push(`${file}:${node.loc.start.line} ${staticClass(node)}`)
+  if (silent && !has(node, 'aria-label') && !has(node, 'title')) unnamed.push(`${file}:${node.loc.start.line} ${staticClass(node)}`)
 }
 for (const file of files) {
   const template = parse(await readFile(new URL(file, src), 'utf8'), { filename: file }).descriptor.template
