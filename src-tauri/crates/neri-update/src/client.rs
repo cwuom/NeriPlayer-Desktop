@@ -93,18 +93,28 @@ impl HttpFetcher {
     }
 
     /// 取回并校验清单：签名不通过一律当作没有更新信息处理，不解析内容。
+    /// 代理可能缓存着旧清单：不比正在运行的 `installed`（构建时间）新时，还要问过别的线路才算数
     pub async fn fetch_manifest(
         &self,
         manifest_url: &str,
         public_key: &str,
+        installed: u64,
     ) -> UpdateResult<ReleaseManifest> {
         let url = parse_url(manifest_url)?;
         let signature_url = parse_url(&format!("{manifest_url}.sig"))?;
         let mut attempts = Attempts::new(&self.run);
         let mut legs = self.run.legs(&url, Purpose::Manifest);
+        let mut old: Vec<(Leg, ReleaseManifest)> = Vec::new();
         while let Some(leg) = legs.next() {
+            // 两个代理都说没有新版就信，不再为此久等没有回应的线路
+            if leg.patient && old.len() > 1 {
+                break;
+            }
             let signed = self.fetch_signed(&leg, &url, &signature_url, public_key);
             match signed.await {
+                Ok(manifest) if leg.route.is_proxy() && manifest.build_epoch <= installed => {
+                    old.push((leg, manifest));
+                }
                 Ok(manifest) => {
                     self.run.worked(&leg)?;
                     return Ok(manifest);
@@ -115,7 +125,13 @@ impl HttpFetcher {
                 }
             }
         }
-        Err(attempts.conclude(self.connected))
+        // 一样新时取先问到的那个
+        let newest = (old.into_iter().rev()).max_by_key(|(_, manifest)| manifest.build_epoch);
+        let Some((leg, manifest)) = newest else {
+            return Err(attempts.conclude(self.connected));
+        };
+        self.run.worked(&leg)?;
+        Ok(manifest)
     }
 
     /// 清单和签名从同一条线路取，免得代理缓存的旧清单配上新签名

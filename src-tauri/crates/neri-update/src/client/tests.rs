@@ -9,6 +9,7 @@ use net::{serve, Asked, FakeNet, Reply};
 
 mod net;
 mod patience;
+mod stale;
 
 /// 签好名的清单
 struct Signed {
@@ -18,16 +19,19 @@ struct Signed {
 }
 
 fn signed(version: &str) -> Signed {
-    let (private_key, key) = generate_keypair().unwrap();
+    signed_at(&generate_keypair().unwrap(), version, 1)
+}
+
+fn signed_at((private_key, key): &(String, String), version: &str, build_epoch: u64) -> Signed {
     let manifest = format!(
-        r#"{{"schema":1,"version":"{version}","buildEpoch":1,"releaseTag":"t","releaseUrl":"u","platforms":{{}}}}"#
+        r#"{{"schema":1,"version":"{version}","buildEpoch":{build_epoch},"releaseTag":"t","releaseUrl":"u","platforms":{{}}}}"#
     )
     .into_bytes();
-    let signature = sign(&manifest, &private_key).unwrap().into_bytes();
+    let signature = sign(&manifest, private_key).unwrap().into_bytes();
     Signed {
         manifest,
         signature,
-        key,
+        key: key.clone(),
     }
 }
 
@@ -125,7 +129,7 @@ async fn a_proxy_is_not_contacted_while_github_answers() {
     let net = FakeNet::start(move |asked| served.reply(asked)).await;
     let access = net.access(&["a.test", "b.test"]);
     let manifest = (net.fetcher(&access))
-        .fetch_manifest(&net.url("m.json"), &release.key)
+        .fetch_manifest(&net.url("m.json"), &release.key, 0)
         .await
         .unwrap();
     assert_eq!(manifest.version, "2.0.0");
@@ -137,12 +141,12 @@ async fn without_a_proxy_a_blocked_github_is_reported_and_nobody_else_is_asked()
     let net = FakeNet::start(|_| Reply::Hangup).await;
     let url = net.url("m.json");
     let mut fetcher = net.fetcher(&net.access(&[]));
-    let error = fetcher.fetch_manifest(&url, "").await.unwrap_err();
+    let error = fetcher.fetch_manifest(&url, "", 0).await.unwrap_err();
     assert_eq!(error.code(), "network");
     assert_eq!(net.asked(), ["github.com m.json"]);
 
     fetcher.connected = || false;
-    let error = fetcher.fetch_manifest(&url, "").await.unwrap_err();
+    let error = fetcher.fetch_manifest(&url, "", 0).await.unwrap_err();
     assert_eq!(error.code(), "offline");
 }
 
@@ -160,7 +164,7 @@ async fn a_silent_github_gives_way_to_the_proxies_in_order() {
     let mut fetcher = net.fetcher(&access);
     fetcher.limits.direct_response = Duration::from_millis(100);
     let url = net.url("m.json");
-    let manifest = fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    let manifest = fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     assert_eq!(manifest.version, "2.0.0");
     let expected = [
         "github.com m.json",
@@ -173,7 +177,7 @@ async fn a_silent_github_gives_way_to_the_proxies_in_order() {
     // 再查一次：仍先问 GitHub，代理里从走通过的那个开始
     let mut fetcher = net.fetcher(&access);
     fetcher.limits.direct_response = Duration::from_millis(100);
-    fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     let expected = ["github.com m.json", "b.test m.json", "b.test m.json.sig"];
     assert_eq!(net.asked()[4..], expected);
 }
@@ -194,12 +198,12 @@ async fn a_manifest_a_proxy_changed_is_never_accepted() {
     .await;
     let url = net.url("m.json");
     let fetcher = net.fetcher(&net.access(&["a.test", "b.test"]));
-    let manifest = fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    let manifest = fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     assert_eq!(manifest.version, "2.0.0");
 
     honest.store(false, Ordering::Relaxed);
     let fetcher = net.fetcher(&net.access(&["a.test", "b.test"]));
-    let error = fetcher.fetch_manifest(&url, &release.key).await;
+    let error = fetcher.fetch_manifest(&url, &release.key, 0).await;
     assert_eq!(error.unwrap_err().code(), "signature");
 }
 
@@ -215,7 +219,9 @@ async fn an_old_manifest_with_a_new_signature_is_not_mixed_across_routes() {
     })
     .await;
     let fetcher = net.fetcher(&net.access(&["a.test", "b.test"]));
-    let manifest = fetcher.fetch_manifest(&net.url("m.json"), &new.key).await;
+    let manifest = fetcher
+        .fetch_manifest(&net.url("m.json"), &new.key, 0)
+        .await;
     assert_eq!(manifest.unwrap().version, "2.0.0");
     assert_eq!(net.asked()[3..], ["b.test m.json", "b.test m.json.sig"]);
 }
@@ -230,7 +236,7 @@ async fn turning_the_proxy_off_stops_a_running_check_at_once() {
     let access = net.access(&["a.test", "b.test"]);
     let fetcher = net.fetcher(&access);
     let url = net.url("m.json");
-    let check = tokio::spawn(async move { fetcher.fetch_manifest(&url, "").await });
+    let check = tokio::spawn(async move { fetcher.fetch_manifest(&url, "", 0).await });
     while net.asked().len() < 2 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -359,7 +365,7 @@ async fn refusals_are_told_apart_from_an_unreachable_server() {
     ] {
         let net = FakeNet::start(move |_| Reply::Refuse(status, headers, body)).await;
         let fetcher = net.fetcher(&net.access(&[]));
-        let error = fetcher.fetch_manifest(&net.url("m.json"), "").await;
+        let error = fetcher.fetch_manifest(&net.url("m.json"), "", 0).await;
         assert_eq!(error.unwrap_err().code(), code, "{status} {headers}{body}");
     }
 }

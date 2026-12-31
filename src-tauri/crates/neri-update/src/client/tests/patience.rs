@@ -105,7 +105,7 @@ async fn a_manifest_that_is_already_arriving_is_not_given_up_for_a_proxy() {
     let mut fetcher = net.fetcher(&net.access(&["a.test"]));
     fetcher.limits.direct_response = Duration::from_millis(500);
     let url = net.url("m.json");
-    fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     assert_eq!(net.hosts(), ["github.com", "github.com"]);
 }
 
@@ -223,7 +223,7 @@ async fn github_gets_the_usual_time_once_the_proxies_have_failed() {
     let mut fetcher = net.fetcher(&net.access(&["a.test"]));
     fetcher.limits.direct_response = Duration::from_millis(100);
     let url = net.url("m.json");
-    let manifest = fetcher.fetch_manifest(&url, &release.key).await.unwrap();
+    let manifest = fetcher.fetch_manifest(&url, &release.key, 0).await.unwrap();
     assert_eq!(manifest.version, "2.0.0");
     let expected = [
         "github.com m.json",
@@ -241,7 +241,7 @@ async fn routes_that_never_answer_are_waited_for_only_once_more() {
     fetcher.limits.direct_response = Duration::from_millis(50);
     fetcher.limits.proxy_response = Duration::from_millis(50);
     fetcher.limits.small_file = Duration::from_millis(100);
-    let error = fetcher.fetch_manifest(&net.url("m.json"), "").await;
+    let error = fetcher.fetch_manifest(&net.url("m.json"), "", 0).await;
     assert_eq!(error.unwrap_err().code(), "proxyUnreachable");
     assert_eq!(
         net.hosts(),
