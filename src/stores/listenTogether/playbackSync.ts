@@ -153,16 +153,22 @@ export interface ServerClockSample {
   nowElapsedMs: number
 }
 
+/** 这个样本测出的偏移；往返样本按往返时间的中点算，服务器没给时间或往返离谱时是 null */
+function sampledOffset({ serverNowMs, sentAtElapsedMs, nowElapsedMs }: ServerClockSample): number | null {
+  if (serverNowMs == null || !Number.isFinite(serverNowMs) || serverNowMs <= 0) return null
+  const rtt = sentAtElapsedMs === undefined ? 0 : nowElapsedMs - sentAtElapsedMs
+  if (rtt < 0 || rtt > MAX_CLOCK_SAMPLE_RTT_MS) return null
+  return serverNowMs - nowElapsedMs + rtt / 2
+}
+
 export function updateServerClock(previous: ServerClock | null, sample: ServerClockSample): ServerClock | null {
-  const { serverNowMs, sentAtElapsedMs, nowElapsedMs } = sample
-  if (serverNowMs == null || !Number.isFinite(serverNowMs) || serverNowMs <= 0) return previous
-  const roundTrip = sentAtElapsedMs !== undefined
-  const rtt = roundTrip ? nowElapsedMs - sentAtElapsedMs : 0
-  if (rtt < 0 || rtt > MAX_CLOCK_SAMPLE_RTT_MS) return previous
+  const offsetMs = sampledOffset(sample)
+  if (offsetMs === null) return previous
+  const roundTrip = sample.sentAtElapsedMs !== undefined
   const current = previous?.stale ? null : previous
   if (!roundTrip && current?.roundTrip) return current
-  const offsetMs = serverNowMs - nowElapsedMs + rtt / 2
-  if (!current || (roundTrip && !current.roundTrip)) return { offsetMs, roundTrip }
+  // 第一个往返样本直接取代之前单向样本的估计
+  if (!current || current.roundTrip !== roundTrip) return { offsetMs, roundTrip }
   return { offsetMs: (current.offsetMs * 7 + offsetMs * 3) / 10, roundTrip }
 }
 

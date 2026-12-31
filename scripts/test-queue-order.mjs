@@ -12,7 +12,7 @@ const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, 
 const names = [
   'next', 'previous', 'resume', 'reloadCurrentTrack', 'nextPrefetchTracks', 'upcomingIndices', 'indicesInOrder', 'rebuildShuffleBag',
   'upcomingShuffled', 'takeShuffled', 'nextShuffled', 'nextInOrder', 'openingIndex', 'pendingReplayIndex',
-  'addToQueueNext', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
+  'addToQueueNext', 'selectionIsWaiting', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
   'removeFromQueue', 'selectAfterRemoval', 'moveQueueItem', 'clearQueue', 'playQueueItem', 'rejectsQueueStart', 'playAll', 'shufflePlay', 'replaceQueue', 'applyListenTogetherPlaybackMode',
 ]
 const functions = new Map(), declarations = new Map()
