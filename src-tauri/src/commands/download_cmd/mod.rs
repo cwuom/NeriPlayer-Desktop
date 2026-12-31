@@ -589,11 +589,15 @@ pub(super) fn legacy_downloads_dir(app: &AppHandle) -> AppResult<PathBuf> {
 
 /// 验证并设置下载目录
 #[tauri::command]
-pub async fn set_download_dir(path: String) -> AppResult<String> {
+pub async fn set_download_dir(app: AppHandle, path: String) -> AppResult<String> {
     // 网络盘可能很慢，不占用异步线程
-    tokio::task::spawn_blocking(move || prepare_download_dir(std::path::Path::new(&path)))
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        let chosen = prepare_download_dir(std::path::Path::new(&path))?;
+        crate::startup::asset_scope::allow_folder(&app, std::path::Path::new(&chosen));
+        Ok(chosen)
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
 }
 
 /// 创建目录并确认可写，返回规范化路径

@@ -16,6 +16,7 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import { createLogger } from '@/utils/logger'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const log = createLogger('local-artist-view')
 
@@ -101,7 +102,7 @@ onMounted(load)
           class="search-input"
           :placeholder="t('player.search_tracks')"
           :aria-label="t('player.search_tracks')"
-          @keydown.esc="searchQuery = ''"
+          @keydown.esc="isImeKey($event) || (searchQuery = '')"
         />
         <button
           v-if="searchQuery"

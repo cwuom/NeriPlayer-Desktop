@@ -23,6 +23,8 @@ export interface PersistedHistory {
 export interface UserDataSnapshot {
   playbackState: Record<string, unknown> | null
   trayRestore?: TrayRestore
+  /** 数据库损坏后被另存的文件名，只在换成空库后的第一次加载里有 */
+  damagedDatabase?: string
   history: PersistedHistory
   lyricOffsets: Record<string, number>
   biliVideoSkipRules?: BiliVideoSkipRule[]
@@ -141,6 +143,7 @@ function needsLegacyImport(migrated: UserDataSnapshot['migrated']): boolean {
 export async function preloadUserData(storage: StorageLike | undefined = globalThis.localStorage): Promise<boolean> {
   try {
     let loaded = await invoke<UserDataSnapshot>('load_user_data_snapshot')
+    const { damagedDatabase } = loaded
     if (storage && needsLegacyImport(loaded.migrated)) {
       const legacy = readLegacyUserData(storage)
       loaded = await invoke<UserDataSnapshot>('import_legacy_user_data', {
@@ -159,7 +162,8 @@ export async function preloadUserData(storage: StorageLike | undefined = globalT
       legacyPlayerStateCleanupPending = loaded.migrated.playbackState
         && storage.getItem(LEGACY_PLAYER_STATE_KEY) !== null
     }
-    snapshot = loaded
+    // 新建的空库总要走一遍旧数据导入，导入后返回的快照里没有这一项
+    snapshot = damagedDatabase ? { ...loaded, damagedDatabase } : loaded
     return true
   } catch (error) {
     log.warn('database unavailable, falling back to localStorage:', error)

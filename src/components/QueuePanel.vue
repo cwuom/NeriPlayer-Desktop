@@ -9,6 +9,7 @@ import BilibiliCoverImage from './BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
+import { useUndoActions } from '@/composables/player/useUndoActions'
 import { resolveQueueEntryIndex } from '@/modules/playback/playbackQueue'
 import {
   createContextMenuItem,
@@ -18,16 +19,18 @@ import {
   type ContextMenuPosition,
 } from '@/utils/contextMenu'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const emit = defineEmits<{ close: [] }>()
 const player = usePlayerStore()
+const { clearQueue } = useUndoActions()
 const listenTogether = useListenTogetherStore()
 const { t } = useI18n()
 
 // ESC 只关本面板并消费事件, 阻止全局快捷键继续关闭下层 (对齐 Android 返回语义)
 // 组件仅在面板打开时挂载, 不需要 open 状态判断
 function handleEscKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (event.key !== 'Escape' || event.defaultPrevented || isImeKey(event)) return
   event.preventDefault()
   emit('close')
 }
@@ -288,11 +291,6 @@ function playFromQueue(index: number) {
 
 function removeFromQueue(index: number) {
   player.removeFromQueue(index)
-}
-
-function clearQueue() {
-  player.clearQueue()
-  player.queueIndex = -1
 }
 
 function openQueueContextMenu(event: MouseEvent, index: number) {

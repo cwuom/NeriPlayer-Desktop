@@ -199,7 +199,7 @@ const {
 const syncSettings = useSyncSettings(openExternalUrl)
 const {
   syncFrequencyOptions, configTransferMode, showGitHubDialog, openGitHubSetup, showWebDavDialog, formatSyncTime,
-  showClearGitHubConfirm,
+  showClearGitHubConfirm, showClearWebDavConfirm,
 } = syncSettings
 
 // 启动时检查登录状态
@@ -1131,7 +1131,7 @@ for (const dialog of [
                 </div>
               </div>
               <span v-if="syncStore.isSyncing" class="material-symbols-rounded spinning" style="font-size: 20px">progress_activity</span>
-              <button v-else-if="syncStore.webdav.configured" class="sync-disconnect-btn" @click.stop="syncStore.disconnectWebDav()">
+              <button v-else-if="syncStore.webdav.configured" class="sync-disconnect-btn" :title="t('settings.clear_config')" :aria-label="t('settings.clear_config')" @click.stop="showClearWebDavConfirm = true">
                 <span class="material-symbols-rounded" style="font-size: 18px">link_off</span>
               </button>
               <span v-else class="material-symbols-rounded" style="font-size: 20px; opacity: 0.3">chevron_right</span>

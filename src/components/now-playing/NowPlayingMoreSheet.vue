@@ -44,6 +44,7 @@ import { useArtistDislike } from './sheet/useArtistDislike'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useHeartbeatDislike } from '@/composables/useHeartbeatDislike'
 import { useNeteasePlaylistCollection } from '@/composables/useNeteaseSyncPlaylists'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const log = createLogger('now-playing')
 
@@ -587,7 +588,7 @@ async function switchQuality(key: string) {
               v-model="searchQuery"
               class="np-more-input"
               :placeholder="t('player.search_song')"
-              @keydown.enter="doSearch"
+              @keydown.enter="isImeKey($event) || doSearch()"
             />
             <button class="np-more-search-btn" :title="t('nav.search')" :aria-label="t('nav.search')" @click="doSearch" :disabled="isSearching">
               <span class="material-symbols-rounded">search</span>

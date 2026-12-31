@@ -12,6 +12,7 @@ import { useLanStore } from '@/stores/lan'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import LanLobby from './listen-together/LanLobby.vue'
 import LanRoomView from './listen-together/LanRoomView.vue'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
@@ -63,7 +64,7 @@ const panelRef = ref<HTMLElement>()
 const { keepTabInside } = useDialogFocus(() => props.open, panelRef)
 
 function handleKeydown(event: KeyboardEvent) {
-  if (!props.open || event.key !== 'Escape' || event.defaultPrevented) return
+  if (!props.open || event.key !== 'Escape' || event.defaultPrevented || isImeKey(event)) return
   // 消费掉 ESC, 阻止全局快捷键继续关闭下层 (对齐 Android 返回语义)
   event.preventDefault()
   close()

@@ -25,6 +25,7 @@ import {
 import { biliPlaylistWebUrl, favoriteRoute, favoriteWebUrl } from '@/components/library/favoriteLinks'
 import { isProtectedPlaylist, playlistDragKey, type LocalPlaylistSummary } from '@/components/library/libraryPlaylists'
 import { hasProxiedCoverFallback, toDisplayableLibraryCoverUrl, useLibraryCovers } from '@/components/library/useLibraryCovers'
+import LibraryLoadFailed from '@/components/library/LibraryLoadFailed.vue'
 import { useLibraryTabs } from '@/components/library/useLibraryTabs'
 import { useLocalPlaylists } from '@/components/library/useLocalPlaylists'
 import { usePlaylistActions } from '@/components/library/usePlaylistActions'
@@ -94,6 +95,7 @@ const {
   plDragItemStyle,
   startPlaylistDrag,
   loadPlaylists,
+  playlistsFailure,
 } = localPlaylists
 
 const { isLibraryCoverFailed, markLibraryCoverFailed } = useLibraryCovers()
@@ -185,6 +187,7 @@ const {
   modFavoriteLabel,
   favoriteArtistPlatformLabel,
   loadFavorites,
+  favoritesFailure,
   cancelPendingFavoritesLoad,
   importFollowedArtists,
 } = useFavoritePlaylists({ ipc: libraryIpc, query: tabQuery })
@@ -620,7 +623,8 @@ onUnmounted(() => {
       </div>
       </Transition>
 
-      <div v-if="playlists.length === 0" class="empty-tab">
+      <LibraryLoadFailed v-if="playlistsFailure" class="empty-tab" :error="playlistsFailure" @retry="loadPlaylists" />
+      <div v-else-if="playlists.length === 0" class="empty-tab">
         <div class="empty-circle"><span class="material-symbols-rounded" style="font-size: 40px">library_music</span></div>
         <p class="empty-title">{{ t('library.playlist_empty_title') }}</p>
         <p class="empty-desc">{{ t('library.playlist_empty_desc') }}</p>
@@ -754,6 +758,7 @@ onUnmounted(() => {
           <span class="material-symbols-rounded" style="font-size: 18px; opacity: 0.3">chevron_right</span>
         </div>
       </TransitionGroup>
+      <LibraryLoadFailed v-else-if="favoritesFailure" key="fav-failed" class="empty-tab" :error="favoritesFailure" @retry="loadFavorites" />
       <div v-else class="empty-tab" :key="'fav-empty-' + favoriteCategory">
         <div class="empty-circle">
           <span class="material-symbols-rounded" style="font-size: 40px">

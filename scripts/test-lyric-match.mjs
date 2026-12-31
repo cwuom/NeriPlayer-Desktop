@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import * as vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 // 歌词匹配的前端部分：默认平台、结果校验映射、来源标签、时长显示（打分在后端 matcher.rs）
 async function loadModule(relativePath, dependencies) {
@@ -144,6 +145,7 @@ function mountPanel() {
     vue,
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     '@/modules/lyrics/lyricMatch': match,
+    ...loadSourceModules(['@/modules/shortcuts/imeKey']),
     '@/utils/logger': { createLogger: () => ({ warn() {} }) },
   }
   const component = new Function('require', 'exports', 'HTMLElement', `${compiledPanel}\nreturn component`)(name => {

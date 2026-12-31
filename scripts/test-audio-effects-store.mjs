@@ -294,7 +294,7 @@ await regression('Android config backup imports the main sound, user presets, ro
   assert.equal(JSON.stringify(r.settings.audioEffects).includes('secret'), false)
   r.importAudioEffectsPreset(backup)
   assert.equal(r.settings.audioEffects.userPresets.length, 2, 'importing the same backup twice adds nothing')
-  assert.throws(() => r.importAudioEffectsPreset(JSON.stringify({ kind: 'moe.ouom.neriplayer.config', settings: { strings: {} } })), /没有音效设置/)
+  assert.throws(() => r.importAudioEffectsPreset(JSON.stringify({ kind: 'moe.ouom.neriplayer.config', settings: { strings: {} } })), /backup_without_effects/)
 })
 
 await regression('runtime statistics reflect physical output identity', async r => {

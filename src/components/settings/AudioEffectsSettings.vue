@@ -4,9 +4,10 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isTauri } from '@tauri-apps/api/core'
 import { usePlayerStore } from '@/stores/player'
+import { useUndoActions } from '@/composables/player/useUndoActions'
 import {
   AUDIO_EFFECT_PRESETS, GRAPHIC_EQ_FREQUENCIES, SOUND_CONTROLS,
-  type AudioEffectsSound, type ParametricEqBand, type SpeakerOptimizerSettings,
+  AudioEffectsImportError, type AudioEffectsNotice, type AudioEffectsSound, type ParametricEqBand, type SpeakerOptimizerSettings,
 } from '@/modules/audioEffects/model'
 import { LISTENING_CONTROLS, protectListeningSound, type ListeningControlKey } from '@/modules/audioEffects/listening'
 import { loadAudioEffectsEditorLayout, saveAudioEffectsEditorLayout } from '@/modules/audioEffects/editorLayout'
@@ -17,6 +18,7 @@ import ParametricEqList from './effects/ParametricEqList.vue'
 
 const player = usePlayerStore()
 const { t } = useI18n()
+const { deletePreset, resetEffects } = useUndoActions()
 const sound = computed(() => player.audioEffectsProfile.sound)
 const currentOutput = computed(() => player.audioEffectsOutputDevice === 'system_default' ? t('dsp.system_default') : player.audioEffectsOutputDevice)
 const root = ref<HTMLElement | null>(null)
@@ -145,7 +147,9 @@ function setRate(key: 'speed' | 'pitch', value: number) {
   if (key === 'speed') player.setSpeed(value)
   else player.setPitch(value)
 }
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+const noticeText = (notice: AudioEffectsNotice) => t(`dsp.import_notice.${notice.code}`, notice.params ?? {})
+const errorText = (error: unknown) => error instanceof AudioEffectsImportError ? noticeText(error.notice)
+  : error instanceof Error ? error.message : String(error)
 function showPresetStatus(text: string, error = false) {
   presetStatus.value = { text, error }
   clearTimeout(presetStatusTimer)
@@ -189,7 +193,7 @@ async function copyShareCode() {
 function importAutoEq() {
   try {
     const result = player.importAutoEq(autoEqText.value)
-    autoEqStatus.value = { text: [t('dsp.autoeq_result', { imported: result.imported, skipped: result.skipped }), ...result.warnings].join(' '), error: false }
+    autoEqStatus.value = { text: [t('dsp.autoeq_result', { imported: result.imported, skipped: result.skipped }), ...result.warnings.map(noticeText)].join(' '), error: false }
   } catch (error) { autoEqStatus.value = { text: errorText(error), error: true } }
 }
 async function readAutoEqFile(event: Event) {
@@ -220,7 +224,7 @@ async function readAutoEqFile(event: Event) {
               :aria-label="preset.label" :aria-pressed="player.audioEffectsProfile.presetId === preset.value"
               @click="player.setAudioEffectsPreset(preset.value)"><strong>{{ preset.label }}</strong><span v-if="preset.description">{{ preset.description }}</span></button>
             <button v-if="preset.user" type="button" class="effects-preset-delete" :aria-label="`${t('dsp.delete_preset')} ${preset.label}`" :title="t('dsp.delete_preset')"
-              @click="player.deleteAudioEffectsPreset(preset.value)"><span class="material-symbols-rounded" aria-hidden="true">delete</span></button>
+              @click="deletePreset(preset.value)"><span class="material-symbols-rounded" aria-hidden="true">delete</span></button>
           </div>
         </div>
         <p v-if="!presetOptions.length" class="effects-empty">{{ t('dsp.no_user_presets') }}</p>
@@ -404,7 +408,7 @@ async function readAutoEqFile(event: Event) {
                 <div><dt>{{ t('dsp.limiter_reduction') }}</dt><dd>{{ stats.limiterReductionDb.toFixed(1) }} dB</dd></div>
               </dl>
             </template><p v-else class="setting-desc">{{ t('dsp.runtime_unavailable') }}</p></div>
-          <div class="setting-card"><div class="setting-info"><div class="setting-title">{{ t('player.reset_effects') }}</div><p class="setting-desc">{{ t('settings.audio_effects_reset_desc') }}</p></div><button type="button" class="m3-chip danger" @click="player.resetAudioEffects()">{{ t('player.reset_effects') }}</button></div>
+          <div class="setting-card"><div class="setting-info"><div class="setting-title">{{ t('player.reset_effects') }}</div><p class="setting-desc">{{ t('settings.audio_effects_reset_desc') }}</p></div><button type="button" class="m3-chip danger" @click="resetEffects">{{ t('player.reset_effects') }}</button></div>
         </div>
       </div>
     </details>

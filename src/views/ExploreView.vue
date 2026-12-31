@@ -36,10 +36,11 @@ import { platformPlaylistFavoriteTarget } from '@/modules/library/playlistFavori
 import { collectionWebUrl, type CollectionMenuTarget, type MenuCollection } from '@/utils/collectionLinks'
 import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { biliCreatorStats } from '@/modules/search/creatorMeta'
-import { neteaseFailureText } from '@/modules/search/neteaseFailure'
+import { homeSectionFailureText, neteaseFailureText } from '@/modules/search/neteaseFailure'
 import { homeFeedItemToTrack, youtubeHomeItemKind } from '@/modules/youtube/youtubeHomeLayout'
 import { biliPlaylistRoute } from '@/modules/library/biliPlaylistReference'
 import { biliPlaylistWebUrl } from '@/components/library/favoriteLinks'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const router = useRouter()
 const route = useRoute()
@@ -166,6 +167,12 @@ const youtubeDiscoveryShelves = ref<DiscoveryShelf[]>([])
 const isLoadingBiliDiscovery = ref(false)
 const isLoadingYoutubeDiscovery = ref(false)
 
+/** 默认内容取完了还是空的平台，带着没取到的原因（只是没有内容时为 null） */
+const emptyPlatforms = shallowRef<Partial<Record<SearchPlatform, { error: unknown }>>>({})
+function markEmpty(platform: SearchPlatform, empty: { error: unknown } | undefined) {
+  emptyPlatforms.value = { ...emptyPlatforms.value, [platform]: empty }
+}
+
 // query 是平台侧的搜索词，不随界面语言变化
 const biliDiscoveryQueries = [
   { key: 'bili-hot', labelKey: 'explore.bili_shelf_live', query: '音乐现场' },
@@ -186,6 +193,7 @@ function resetYoutubeDiscoveryShelves() {
   discoveryRequestIds.youtube++
   youtubeDiscoveryShelves.value = []
   isLoadingYoutubeDiscovery.value = false
+  markEmpty('youtube', undefined)
 }
 
 async function loadDiscoveryShelves(platform: 'bilibili' | 'youtube') {
@@ -196,18 +204,24 @@ async function loadDiscoveryShelves(platform: 'bilibili' | 'youtube') {
 
   const requestId = ++discoveryRequestIds[platform]
   loading.value = true
+  markEmpty(platform, undefined)
+  let failure: unknown = null
   try {
     const results = await Promise.all(queries.map(async q => {
       try {
         const items = await invoke<SearchResult[]>('search', { query: q.query, platform })
         return { key: q.key, labelKey: q.labelKey, platform, items: items.slice(0, 10) }
-      } catch {
+      } catch (error) {
+        failure ??= error
         return { key: q.key, labelKey: q.labelKey, platform, items: [] }
       }
     }))
     if (requestId === discoveryRequestIds[platform]) target.value = results.filter(shelf => shelf.items.length > 0)
   } finally {
-    if (requestId === discoveryRequestIds[platform]) loading.value = false
+    if (requestId === discoveryRequestIds[platform]) {
+      loading.value = false
+      if (!target.value.length) markEmpty(platform, { error: failure })
+    }
   }
 }
 
@@ -217,6 +231,7 @@ const youtubeFeedShelves = computed(() => recommend.homeFeedShelves.filter(shelf
 /// Android getExplorePlaylists 登录时先给资料库歌单、游客只取首页歌单卡，这里仍沿用桌面端的货架展示
 async function loadYoutubeDiscovery() {
   if (!auth.statusChecked) return
+  markEmpty('youtube', undefined)
   await recommend.ensureHomeFeed(auth.youtube.loggedIn)
   if (activeTab.value === 'youtube' && youtubeFeedShelves.value.length === 0) void loadDiscoveryShelves('youtube')
 }
@@ -236,13 +251,17 @@ async function loadQualityByTag(tagKey: string) {
   const requestId = ++tagRequestSeq
   selectedTag.value = tagKey
   isLoadingPlaylists.value = true
-  try {
-    const cat = TAG_TO_CAT[tagKey] || '全部'
-    const playlists = await recommend.fetchHighQualityPlaylists(cat, 30)
-    if (requestId === tagRequestSeq) qualityPlaylists.value = playlists
-  } finally {
-    if (requestId === tagRequestSeq) isLoadingPlaylists.value = false
-  }
+  markEmpty('netease', undefined)
+  const cat = TAG_TO_CAT[tagKey] || '全部'
+  let failure: unknown = null
+  const playlists = await recommend.fetchHighQualityPlaylists(cat, 30).catch((error: unknown): PlaylistInfo[] => {
+    failure = error
+    return []
+  })
+  if (requestId !== tagRequestSeq) return
+  qualityPlaylists.value = playlists
+  markEmpty('netease', playlists.length ? undefined : { error: failure })
+  isLoadingPlaylists.value = false
 }
 
 // 搜索逻辑
@@ -296,6 +315,22 @@ const searchFailureText = computed(() => {
   const failure = neteaseFailureText(searchStore.error)
   return failure ? t(failure.key, failure.params) : t('explore.search_failed')
 })
+
+/** 默认内容是空的时候要说的话；还在取、已经有内容时为 null */
+const emptyNotice = computed(() => {
+  const empty = searchPlatform.value && emptyPlatforms.value[searchPlatform.value]
+  // 首页那边后来取到了信息流，这里也跟着有内容
+  if (!empty || (searchPlatform.value === 'youtube' && youtubeFeedShelves.value.length > 0)) return null
+  if (empty.error === null) return { icon: 'search_off', text: t('player.no_results') }
+  const { key, params } = homeSectionFailureText(empty.error)
+  return { icon: 'wifi_off', text: t(key, params ?? {}) }
+})
+
+function reloadDefaultContent() {
+  if (activeTab.value === 'netease') void loadQualityByTag(selectedTag.value)
+  else if (activeTab.value === 'bilibili') void loadDiscoveryShelves('bilibili')
+  else if (activeTab.value === 'youtube') void loadYoutubeDiscovery()
+}
 
 async function pasteLink() {
   try {
@@ -605,7 +640,7 @@ onMounted(() => {
         data-shortcut-search
         @focus="isFocused = true"
         @blur="isFocused = false"
-        @keydown.enter="rememberSearch"
+        @keydown.enter="isImeKey($event) || rememberSearch()"
       />
       <button v-if="searchQuery" class="clear-btn" :title="t('common.clear')" :aria-label="t('common.clear')" @click="searchQuery = ''; searchStore.clear()">
         <span class="material-symbols-rounded" style="font-size: 20px">close</span>
@@ -883,6 +918,13 @@ onMounted(() => {
           </section>
         </div>
       </template>
+
+      <!-- 默认内容没取到：说明原因，网络恢复后点一下就能重来 -->
+      <div v-if="emptyNotice" class="empty-state" style="padding: 40px 0">
+        <span class="material-symbols-rounded" style="font-size: 32px; opacity: 0.4">{{ emptyNotice.icon }}</span>
+        <p class="empty-desc failure-desc" style="margin-top: 8px">{{ emptyNotice.text }}</p>
+        <button class="retry-btn" @click="reloadDefaultContent">{{ t('player.retry') }}</button>
+      </div>
     </template>
     <TrackContextMenu ref="trackMenuRef" @play="playFromMenu" />
     <CollectionContextMenu ref="collectionMenuRef" />

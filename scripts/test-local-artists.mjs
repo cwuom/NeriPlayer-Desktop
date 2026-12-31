@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import ts from 'typescript'
 import * as Vue from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
+import { loadSourceModules } from './source-module-loader.mjs'
 
 const source = await readFile(new URL('../src/modules/library/localArtists.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, {
@@ -128,6 +129,7 @@ async function mountArtist(data = artistTracks) {
     TrackContextMenu: Vue.defineComponent({ setup: () => () => null }),
     recordPlaylistOpen: open => opened.push(open),
     ...await import(matcherUrl),
+    ...loadSourceModules(['@/modules/shortcuts/imeKey'])['@/modules/shortcuts/imeKey'],
   }
   const dependencies = { exports: {} }
   for (const statement of viewScript.statements) {

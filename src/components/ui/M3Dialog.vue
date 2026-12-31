@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const { t } = useI18n()
 
@@ -56,7 +57,7 @@ function onOverlayClick(e: MouseEvent) {
 // 刚打开时焦点在窗口本身，这时的回车和按住不放的连发都不算确认：用回车打开窗口不能顺带把它确认掉
 function onEnter(e: KeyboardEvent) {
   const target = e.target as HTMLElement
-  if (e.defaultPrevented || e.isComposing || e.repeat || target === panelRef.value) return
+  if (e.defaultPrevented || isImeKey(e) || e.repeat || target === panelRef.value) return
   if (target.closest('textarea, button, [contenteditable="true"]')) return
   e.preventDefault()
   confirm()

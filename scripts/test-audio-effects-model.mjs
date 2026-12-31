@@ -252,7 +252,8 @@ regression('malformed, nonfinite, prototype and oversized JSON imports are rejec
 })
 
 regression('import size limits count UTF-8 bytes before accepting otherwise valid JSON', () => {
-  assert.throws(() => m.importAudioEffectsProfile(JSON.stringify({ name: '文'.repeat(44000), sound: {} })), /128 KiB/)
+  assert.throws(() => m.importAudioEffectsProfile(JSON.stringify({ name: '文'.repeat(44000), sound: {} })),
+    error => error.notice.code === 'too_large' && error.notice.params.limit === 128)
 })
 
 regression('frequency response is an actual RBJ cascade with preamp and section enable state', () => {

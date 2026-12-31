@@ -63,20 +63,25 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
   // M3 Dialog 创建播放列表
   const showCreateDialog = ref(false)
   const newPlaylistName = ref('')
+  // 建成后不放开，到下次打开窗口再重置：收起动画期间按钮仍点得到，会再建一个
+  let creating = false
 
   function openCreateDialog() {
     newPlaylistName.value = ''
+    creating = false
     showCreateDialog.value = true
     nextTick(() => createInputRef.value?.focus())
   }
 
   async function confirmCreate() {
-    if (!newPlaylistName.value.trim()) return
+    if (creating || !newPlaylistName.value.trim()) return
+    creating = true
     try {
       await ipc.createPlaylist(newPlaylistName.value.trim())
       showCreateDialog.value = false
       await loadPlaylists()
     } catch (e) {
+      creating = false
       log.error('Create playlist failed:', e)
       toast.error(t('library.create_playlist_failed'))
     }
