@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   settings: null as SettingsStub | null,
   player: null as PlayerStub | null,
   preloaded: null as UserDataSnapshot | null,
+  failing: false,
   persisted: [] as Array<{ command: string; args: Record<string, unknown> }>,
   payloadWrites: [] as Array<Record<string, unknown> | null | undefined>,
 }))
@@ -46,6 +47,7 @@ vi.mock('@/modules/persistence/userData', () => ({
   LEGACY_LYRIC_OFFSETS_KEY: 'neri.lyric-user-offsets',
   preloadedUserData: () => mocks.preloaded,
   persistUserData: async (command: string, args: Record<string, unknown>) => {
+    if (mocks.failing) throw new Error('disk full')
     mocks.persisted.push({ command, args })
   },
 }))
@@ -101,6 +103,7 @@ describe('lyricOffset store', () => {
     mocks.player = player
     mocks.preloaded = null
     mocks.persisted = []
+    mocks.failing = false
     mocks.payloadWrites = []
     setActivePinia(createPinia())
   })
@@ -399,6 +402,45 @@ describe('lyricOffset store', () => {
 
       expect(offsets.offsets).toEqual({ 'netease:1': 300 })
       expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 300 } } } }])
+    })
+
+    it('converts from what the database holds after a write failed', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200, 'netease:2': 50 })
+      const offsets = useLyricOffsetStore()
+      await hydrate()
+
+      mocks.failing = true
+      settings.cloudMusicOffset = 900
+      await flushPromises()
+      offsets.setUserOffsetMs(track('netease:2'), 70)
+      await flushPromises()
+      expect(offsets.offsets).toEqual({ 'netease:1': 300, 'netease:2': 70 })
+
+      mocks.failing = false
+      settings.cloudMusicOffset = 800
+      await flushPromises()
+      expect(offsets.offsets).toEqual({ 'netease:1': 400, 'netease:2': 170 })
+      expect(mocks.persisted).toEqual([{
+        command: 'rebase_lyric_offsets',
+        args: { changes: { 'netease:1': { from: 200, to: 400 }, 'netease:2': { from: null, to: 170 } } },
+      }])
+
+      settings.cloudMusicOffset = 700
+      await flushPromises()
+      expect(mocks.persisted[1].args).toEqual({ changes: { 'netease:1': { from: 400, to: 500 }, 'netease:2': { from: 170, to: 270 } } })
+    })
+
+    it('follows on from a conversion that is still being written', async () => {
+      mocks.preloaded = snapshot({ 'netease:1': 200 })
+      useLyricOffsetStore()
+      await hydrate()
+      settings.cloudMusicOffset = 900
+      await Promise.resolve()
+      settings.cloudMusicOffset = 800
+      await flushPromises()
+      const written = mocks.persisted.map(item => (item.args.changes as Record<string, unknown>)['netease:1'])
+      expect(written.at(-1)).toMatchObject({ to: 400 })
+      expect(written).toEqual(written.length === 1 ? [{ from: 200, to: 400 }] : [{ from: 200, to: 300 }, { from: 300, to: 400 }])
     })
 
     it('keeps a reset from another device when a default changes', async () => {

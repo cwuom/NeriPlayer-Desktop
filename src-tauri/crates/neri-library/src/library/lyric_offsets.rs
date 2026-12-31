@@ -80,10 +80,11 @@ fn record(transaction: &Transaction<'_>, track_key: &str, offset_ms: i64) -> App
     Ok(())
 }
 
-/// 默认偏移变化后一首歌的换算，`to` 是按 `from` 算出来的
+/// 默认偏移变化后一首歌的换算，`to` 是按 `from` 算出来的。
+/// 用户手动调的值上次没存上时没有 `from`，不管现有的记录是多少都要写
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct OffsetChange {
-    pub from: i64,
+    pub from: Option<i64>,
     pub to: i64,
 }
 
@@ -94,7 +95,7 @@ pub(super) fn rebase(
     changes: &BTreeMap<String, OffsetChange>,
 ) -> AppResult<()> {
     for (key, change) in changes {
-        if stored.get(key) == Some(&change.from) {
+        if change.from.is_none() || stored.get(key).copied() == change.from {
             record(transaction, key, change.to)?;
         }
     }
@@ -163,6 +164,31 @@ mod tests {
     use crate::db::UserDatabase;
     use neri_model::sync::models::SyncSong;
     use neri_model::TrackSource;
+
+    /// 手动调的值上次没存上，界面不知道数据库里是多少，补写时不能因为对不上又跳过
+    #[test]
+    fn an_offset_that_failed_to_save_is_written_whatever_is_on_record() {
+        let database = UserDatabase::open_in_memory().unwrap();
+        let changes: BTreeMap<String, OffsetChange> = serde_json::from_value(serde_json::json!({
+            "netease:1": {"from": null, "to": 70},
+            "netease:2": {"from": null, "to": 80},
+            "netease:3": {"from": 10, "to": 90},
+        }))
+        .unwrap();
+        let written = database
+            .write(|transaction| {
+                set(transaction, "netease:1", 5)?;
+                set(transaction, "netease:3", 20)?;
+                rebase(transaction, &load_from(transaction)?, &changes)?;
+                load_from(transaction)
+            })
+            .unwrap();
+        let expected = [("netease:1", 70), ("netease:2", 80), ("netease:3", 20)];
+        assert_eq!(
+            written,
+            BTreeMap::from(expected.map(|(key, offset)| (key.to_string(), offset)))
+        );
+    }
 
     #[test]
     fn a_reset_stays_on_record_even_when_the_offset_came_from_another_device() {

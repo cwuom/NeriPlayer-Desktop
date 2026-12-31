@@ -704,7 +704,13 @@ fn a_new_default_offset_reaches_the_playlists_so_a_sync_keeps_it() {
     .into_iter()
     .map(|(key, from)| {
         let to = from - 200;
-        (key.to_string(), OffsetChange { from, to })
+        (
+            key.to_string(),
+            OffsetChange {
+                from: Some(from),
+                to,
+            },
+        )
     })
     .collect();
     let rebase = || {
