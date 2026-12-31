@@ -331,10 +331,12 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     pinnedNextKeys.delete(id)
     void fillHeartbeatQueue('songChanged')
   })
-  // 后面的推荐被标成不喜欢后不会再播，剩下的可能不够了。补歌自己也会记一次跳过，
-  // 只有多拦了别的才再补，否则拿回来的还是那几首时会一直重试，直到次数用完
+  // 后面的推荐被标成不喜欢后不会再播，剩下的可能不够了；取消标记后，之前全被拦下的推荐又能用了。
+  // 补歌自己也会记一次跳过，拦的还是那几个就不再补，否则会一直重试，直到次数用完
   watch([dislikeRevision, blockedKeys], (_, [, before]) => {
-    if (isPlaying.value && [...blockedKeys()].some(key => !before.has(key))) void fillHeartbeatQueue('dislikesChanged')
+    const now = blockedKeys()
+    const changed = now.size !== before.size || [...now].some(key => !before.has(key))
+    if (isPlaying.value && changed) void fillHeartbeatQueue('dislikesChanged')
   })
   // 关着「记住播放模式」时不落盘；中途打开要立刻补存一份，否则重启后插进来的推荐就删不掉了
   watch(() => settings.keepPlaybackMode, persistHeartbeatState)

@@ -122,7 +122,7 @@ fn clear_recorded(
     playlist.songs.is_empty()
         && deletions.iter().any(|deletion| {
             deletion.playlist_id == playlist.id
-                && deletion.deleted_at > last_sync_time.max(UNDONE_ADDITION_AT)
+                && deletion.deleted_at > last_sync_time
                 && deletion.deleted_at <= playlist.modified_at
         })
 }
@@ -346,9 +346,10 @@ fn latest_song_deletions<'a>(
     deletions: impl IntoIterator<Item = &'a SyncPlaylistSongDeletion>,
 ) -> HashMap<String, i64> {
     let mut latest = HashMap::new();
-    for deletion in deletions.into_iter().filter(|deletion| {
-        deletion.playlist_id == playlist_id && deletion.deleted_at != UNDONE_ADDITION_AT
-    }) {
+    for deletion in deletions
+        .into_iter()
+        .filter(|deletion| deletion.playlist_id == playlist_id)
+    {
         let time = latest
             .entry(deletion.song_identity_key())
             .or_insert(deletion.deleted_at);

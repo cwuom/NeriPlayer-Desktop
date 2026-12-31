@@ -199,7 +199,7 @@ async function commitLyricsToTrack(
   const updatedTrack = player.currentTrack
   if (updatedTrack) {
     await persistTrackSyncPayload(updatedTrack)
-    await recordLyricOverride(updatedTrack)
+    await recordLyricOverride(updatedTrack, nextRomanized === undefined)
   }
 }
 

@@ -29,6 +29,8 @@ struct Snapshot {
     challenge: Option<SyncProtocolUpgrade>,
     /// 远端的 V5 归档，再次发布只写相对它的改动
     archive: Option<RemoteArchive>,
+    /// 远端写着本机文件的路径。增量发布会沿用原来的对象，要整份重写才能去掉
+    has_local_files: bool,
     github_proof: Option<GitHubArchiveProof>,
 }
 
@@ -38,6 +40,7 @@ impl Snapshot {
             challenge: (loaded.protocol < PROTOCOL).then(|| {
                 SyncProtocolUpgrade::new(backend, target.into(), content, loaded.protocol)
             }),
+            has_local_files: loaded.data.mentions_local_files(),
             data: loaded.data.without_local_files(),
             paths: loaded.paths,
             protocol: loaded.protocol,
@@ -191,6 +194,7 @@ where
         misplaced: false,
         challenge: Some(SyncProtocolUpgrade::new(backend, target.into(), content, 0)),
         archive: None,
+        has_local_files: false,
         github_proof: None,
     })
 }
@@ -315,6 +319,9 @@ async fn plan(
     if let Some(snapshot) = snapshot {
         snapshot.require_approval()?;
     }
+    if let Some(snapshot) = snapshot {
+        merge::remember_untokened(local, &snapshot.data);
+    }
     let merged = snapshot
         .map(|snapshot| merge::three_way_merge(local, &snapshot.data, last_sync_time, base))
         .unwrap_or_else(|| local.normalized_for_sync());
@@ -345,6 +352,7 @@ async fn plan(
             upload: None,
         });
     }
+    let remote = remote.filter(|_| snapshot.is_some_and(|snapshot| !snapshot.has_local_files));
     let prepared = archive::prepare(&shareable, remote, Some(uuid::Uuid::new_v4().to_string()))?;
     let mut checked =
         archive::load(&prepared.content, |path| {
@@ -1591,6 +1599,58 @@ mod tests {
         assert_eq!(
             published.data.extensions[CANDIDATES],
             remote.data.extensions[CANDIDATES]
+        );
+    }
+
+    /// 回归：旧歌词里写着本机路径的 V5 归档，之后每次发布都沿用那一份，路径一直留在云端
+    #[tokio::test]
+    async fn publishing_rewrites_an_archive_that_names_local_files() {
+        let old = |id: &str| SyncSong {
+            id: id.into(),
+            album: "netease".into(),
+            matched_lyric: Some(format!("歌词 {id}")),
+            ..Default::default()
+        };
+        let data = SyncData {
+            playlists: vec![named_playlist("歌单", Vec::new())],
+            extensions: serde_json::Map::from_iter([(
+                CANDIDATES.into(),
+                serde_json::json!([old("1"), old("2")]),
+            )]),
+            ..Default::default()
+        };
+        let clean = load_prepared(archive::prepare(&data, None, None).unwrap()).await;
+        let clean = Snapshot::archived(clean, "github", "target", &[]);
+        let (mut local, settled) = settle(data, clean).await;
+        let mut leaking = settled.data;
+        leaking.extensions[CANDIDATES][0]["mediaUri"] = "content://media/secret".into();
+        let loaded = load_prepared(archive::prepare(&leaking, None, None).unwrap()).await;
+        assert!(loaded.data.mentions_local_files());
+        let remote = Snapshot::archived(loaded, "github", "target", &[]);
+
+        let idle = plan(&local, Some(&remote), 0, &SyncBase::default())
+            .await
+            .unwrap();
+        assert!(
+            idle.upload.is_none(),
+            "a path alone does not start an upload"
+        );
+
+        let last_sync_time = local.playlists[0].modified_at;
+        local.playlists[0].name = "改名后的歌单".into();
+        local.playlists[0].modified_at += 1;
+        let changed = plan(&local, Some(&remote), last_sync_time, &SyncBase::default())
+            .await
+            .unwrap();
+        let published = load_prepared(changed.upload.unwrap()).await;
+        assert_eq!(published.protocol, PROTOCOL);
+        assert!(!published.data.mentions_local_files());
+        assert_eq!(
+            published.data.extensions[CANDIDATES]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
         );
     }
 

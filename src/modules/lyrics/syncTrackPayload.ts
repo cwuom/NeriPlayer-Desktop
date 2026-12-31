@@ -60,11 +60,12 @@ export async function persistTrackSyncPayload(
   }
 }
 
-/** 歌词编辑另记一份覆盖记录：不在任何歌单里的歌也能同步出去（对齐 Android SyncLyricOverrideStore） */
-export async function recordLyricOverride(track: TrackInfo | null | undefined): Promise<void> {
+/** 歌词编辑另记一份覆盖记录：不在任何歌单里的歌也能同步出去（对齐 Android SyncLyricOverrideStore）。
+ *  `keepsRomanized` 表示这次没有改音译：播放中的那份可能还没收到别的设备加的音译，不能当成清空了 */
+export async function recordLyricOverride(track: TrackInfo | null | undefined, keepsRomanized = false): Promise<void> {
   if (!track?.id) return
   try {
-    await invoke('record_lyric_override', { track: toBackendTrack(track) })
+    await invoke('record_lyric_override', { track: toBackendTrack(track), keepsRomanized })
   } catch (e) {
     log.warn('recordLyricOverride failed:', e)
   }

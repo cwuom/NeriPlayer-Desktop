@@ -376,7 +376,7 @@ fn registry_text_of_unknown_origin_survives_being_replaced() {
     assert!(candidates(&replaced).is_empty());
 
     let mut extensions = with_override(&legacy).extensions;
-    record_lyric_override(&mut extensions, &edited).unwrap();
+    record_lyric_override(&mut extensions, &edited, false).unwrap();
     assert_eq!(extensions[CANDIDATES].as_array().unwrap().len(), 1);
 }
 
@@ -783,7 +783,7 @@ fn edited_lyrics(revision: i64, text: &str) -> SyncSong {
 fn a_recorded_lyric_edit_is_newer_than_every_edit_known_here() {
     let mut extensions = serde_json::Map::new();
     let mut record = |revision, text| {
-        record_lyric_override(&mut extensions, &edited_lyrics(revision, text)).unwrap();
+        record_lyric_override(&mut extensions, &edited_lyrics(revision, text), false).unwrap();
         let stored = extensions["lyricOverrides"].as_array().unwrap();
         assert_eq!(stored.len(), 1);
         let revision = stored[0]["lyricSyncRevision"].as_i64().unwrap();
@@ -797,7 +797,7 @@ fn a_recorded_lyric_edit_is_newer_than_every_edit_known_here() {
     assert_eq!(record(1_000, "desk"), ("desk".into(), 1_601), "not an edit");
     assert_eq!(record(2_000, "later"), ("later".into(), 2_000));
 
-    record_lyric_override(&mut extensions, &edited_lyrics(1_000, "desk")).unwrap();
+    record_lyric_override(&mut extensions, &edited_lyrics(1_000, "desk"), false).unwrap();
     let local = SyncData {
         extensions,
         ..sync_data(vec![playlist(vec![edited_lyrics(1_000, "desk")])])
@@ -808,6 +808,26 @@ fn a_recorded_lyric_edit_is_newer_than_every_edit_known_here() {
         let lyric = &merged.playlists[0].songs[0].matched_lyric;
         assert_eq!(lyric.as_deref(), Some("desk"));
     }
+}
+
+/// 回归：播放中的那份还没收到手机刚加的音译，在电脑上只改原文，两边的音译都没了
+#[test]
+fn editing_only_the_words_keeps_the_romanized_lyric_from_another_device() {
+    let with_romanized = |romanized: &str| SyncSong {
+        matched_romanized_lyric: Some(romanized.into()),
+        ..edited_lyrics(1_600, "phone")
+    };
+    let mut extensions = serde_json::Map::new();
+    record_lyric_override(&mut extensions, &with_romanized("romaji"), false).unwrap();
+    record_lyric_override(&mut extensions, &edited_lyrics(1_000, "desk"), true).unwrap();
+    let stored = extensions["lyricOverrides"][0].clone();
+    assert_eq!(stored["matchedLyric"], "desk");
+    assert_eq!(stored["matchedRomanizedLyric"], "romaji");
+    assert_eq!(stored["lyricSyncRevision"], 1_601);
+
+    // 有意清空音译照样清空
+    record_lyric_override(&mut extensions, &edited_lyrics(1_000, "desk"), false).unwrap();
+    assert!(extensions["lyricOverrides"][0]["matchedRomanizedLyric"].is_null());
 }
 
 #[test]

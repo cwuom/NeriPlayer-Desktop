@@ -182,7 +182,7 @@ async function importLegacyUserData(loaded: UserDataSnapshot, legacy: LegacyUser
 export async function preloadUserData(storage: StorageLike | undefined = globalThis.localStorage): Promise<boolean> {
   try {
     let loaded = await invoke<UserDataSnapshot>('load_user_data_snapshot')
-    const { damagedDatabase } = loaded
+    const { damagedDatabase, trayRestore } = loaded
     if (storage) {
       const legacy = readLegacyUserData(storage)
       if (needsLegacyImport(loaded, legacy)) loaded = await importLegacyUserData(loaded, legacy)
@@ -196,8 +196,8 @@ export async function preloadUserData(storage: StorageLike | undefined = globalT
       legacyPlayerStateCleanupPending = loaded.migrated.playbackState
         && storage.getItem(LEGACY_PLAYER_STATE_KEY) !== null
     }
-    // 新建的空库总要走一遍旧数据导入，导入后返回的快照里没有这一项
-    snapshot = damagedDatabase ? { ...loaded, damagedDatabase } : loaded
+    // 导入后返回的快照里没有这两项：空库的提示，和从托盘重新打开时要恢复的页面
+    snapshot = { ...loaded, ...(damagedDatabase && { damagedDatabase }), ...(trayRestore && { trayRestore }) }
     return true
   } catch (error) {
     log.warn('database unavailable, falling back to localStorage:', error)
