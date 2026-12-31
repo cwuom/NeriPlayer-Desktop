@@ -322,14 +322,19 @@ pub fn can_retry_playback(error: Option<&str>) -> bool {
     )
 }
 
+/// 本机静音时按播放键：房间还在放就只恢复这台设备，房间停着就要让它播起来
+pub fn resumes_only_this_device(state: &LanSessionState) -> bool {
+    state.audio_suspended && state.room.as_ref().is_some_and(room_plays)
+}
+
+fn room_plays(room: &LanRoom) -> bool {
+    room.playback.playing || room.playback.play_after_preparation
+}
+
 pub fn play_pause_intent(state: &LanSessionState, scheduled: bool) -> &'static str {
-    let play_requested = state.pending_playback.unwrap_or_else(|| {
-        scheduled
-            || state
-                .room
-                .as_ref()
-                .is_some_and(|room| room.playback.playing || room.playback.play_after_preparation)
-    });
+    let play_requested = state
+        .pending_playback
+        .unwrap_or_else(|| scheduled || state.room.as_ref().is_some_and(room_plays));
     if play_requested && !state.audio_suspended && !can_retry_playback(state.error.as_deref()) {
         "PAUSE"
     } else {

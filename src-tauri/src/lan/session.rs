@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use neri_lanltw::client::{
-    can_retry_playback, play_pause_intent, LanInitialQueueHandoff, LanQueueControlAdmission,
-    LanQueueControlDecision, LanSessionState,
+    can_retry_playback, play_pause_intent, resumes_only_this_device, LanInitialQueueHandoff,
+    LanQueueControlAdmission, LanQueueControlDecision, LanSessionState,
 };
 use neri_lanltw::codec;
 use neri_lanltw::model::{
@@ -1125,10 +1125,13 @@ impl Session {
                     self.report_error("NETWORK");
                     return;
                 }
-                // 本机挂起时的播放键只恢复本机：重新对齐房间，而不是去暂停或重试整个房间
                 if self.ui.audio_suspended && matches!(intent.as_str(), "TOGGLE" | "PLAY_PAUSE") {
-                    self.resync();
-                    return;
+                    // 房间还在放时只恢复本机：重新对齐房间，而不是去暂停或重试整个房间
+                    if resumes_only_this_device(&self.client_state()) {
+                        self.resync();
+                        return;
+                    }
+                    self.end_suspension();
                 }
                 let intent = if intent == "TOGGLE" {
                     play_pause_intent(&self.client_state(), self.output.play_scheduled())
@@ -1394,11 +1397,15 @@ impl Session {
         self.report_error("AUDIO_SUSPENDED");
     }
 
+    fn end_suspension(&mut self) {
+        self.ui.audio_suspended = false;
+        self.ui.error = None;
+    }
+
     /// 重新对齐房间；本机挂起也由此解除
     fn resync(&mut self) {
         if self.ui.audio_suspended {
-            self.ui.audio_suspended = false;
-            self.ui.error = None;
+            self.end_suspension();
         }
         self.output.reset_recovery();
         self.send(LanMessage::new("SYNC"));

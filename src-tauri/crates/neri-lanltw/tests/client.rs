@@ -1,6 +1,7 @@
 use neri_lanltw::client::{
-    can_retry_playback, play_pause_intent, LanInitialQueueHandoff, LanQueueControlAdmission,
-    LanQueueControlDecision, LanQueueIngress, LanQueueIngressAction, LanSessionState,
+    can_retry_playback, play_pause_intent, resumes_only_this_device, LanInitialQueueHandoff,
+    LanQueueControlAdmission, LanQueueControlDecision, LanQueueIngress, LanQueueIngressAction,
+    LanSessionState,
 };
 use neri_lanltw::engine::LanRoomEngine;
 use neri_lanltw::model::{
@@ -683,6 +684,25 @@ fn scheduled_or_prepared_playback_can_be_paused_unless_resume_or_retry_is_needed
     assert_eq!(play_pause_intent(&state, true), "PLAY_PAUSE");
     state.error = Some("NETWORK".into());
     assert_eq!(play_pause_intent(&state, true), "PAUSE");
+}
+
+#[test]
+fn a_silent_device_resumes_alone_only_while_the_room_plays() {
+    let mut state = LanSessionState {
+        room: Some(LanRoom::default()),
+        audio_suspended: true,
+        ..LanSessionState::default()
+    };
+    assert!(!resumes_only_this_device(&state));
+    state.room.as_mut().unwrap().playback.play_after_preparation = true;
+    assert!(resumes_only_this_device(&state));
+    state.room.as_mut().unwrap().playback = LanPlayback {
+        playing: true,
+        ..LanPlayback::default()
+    };
+    assert!(resumes_only_this_device(&state));
+    state.audio_suspended = false;
+    assert!(!resumes_only_this_device(&state));
 }
 
 #[test]
