@@ -167,12 +167,21 @@ fn holds_legacy_state(song: &SyncSong) -> bool {
     song.lyric_sync_edited == Some(true) && song.lyric_sync_revision == 1 && has_lyric_text(song)
 }
 
+/// 一次编辑里可以单独不动的部分
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LyricPart {
+    Original,
+    Translated,
+    Romanized,
+}
+
 /// 正在播放的那份可能是同步之前的，不知道别的设备（时钟还可能更快）改过歌词，
 /// 它的修订号比存着的小，这次编辑就会在同步时被旧歌词盖掉
 fn newer_than_stored(
     extensions: &serde_json::Map<String, serde_json::Value>,
     song: &SyncSong,
-    keeps_romanized: bool,
+    keeps: &[LyricPart],
 ) -> SyncSong {
     let mut song = normalize_lyric_state(song);
     let key = song.identity().stable_key();
@@ -187,10 +196,25 @@ fn newer_than_stored(
     let Some(stored) = stored else {
         return song;
     };
-    // 用户没改音译，播放中的那份又可能还没收到别的设备加的，用存着的
-    if keeps_romanized && stored.lyric_sync_edited != Some(false) {
-        song.matched_romanized_lyric = stored.matched_romanized_lyric.clone();
-        song.original_romanized_lyric = stored.original_romanized_lyric.clone();
+    // 用户没动的部分，播放中的那份又可能还没收到别的设备改的，用存着的
+    if stored.lyric_sync_edited != Some(false) {
+        for part in keeps {
+            match part {
+                LyricPart::Original => {
+                    song.matched_lyric = stored.matched_lyric.clone();
+                    song.original_lyric = stored.original_lyric.clone();
+                    song.matched_lyric_source = stored.matched_lyric_source.clone();
+                }
+                LyricPart::Translated => {
+                    song.matched_translated_lyric = stored.matched_translated_lyric.clone();
+                    song.original_translated_lyric = stored.original_translated_lyric.clone();
+                }
+                LyricPart::Romanized => {
+                    song.matched_romanized_lyric = stored.matched_romanized_lyric.clone();
+                    song.original_romanized_lyric = stored.original_romanized_lyric.clone();
+                }
+            }
+        }
     }
     if lyric_payload_key(&stored) != lyric_payload_key(&song) {
         song.lyric_sync_revision = song
@@ -201,13 +225,13 @@ fn newer_than_stored(
 }
 
 /// 把一首歌当前的歌词状态并入覆盖记录，修订号更高才替换（对齐 Android SyncLyricOverrideStore）。
-/// `keeps_romanized` 表示这次编辑没有动音译
+/// `keeps` 是这次编辑没有动的部分
 pub fn record_lyric_override(
     extensions: &mut serde_json::Map<String, serde_json::Value>,
     song: &SyncSong,
-    keeps_romanized: bool,
+    keeps: &[LyricPart],
 ) -> neri_common::error::AppResult<()> {
-    let song = newer_than_stored(extensions, song, keeps_romanized);
+    let song = newer_than_stored(extensions, song, keeps);
     let mut data = SyncData {
         extensions: std::mem::take(extensions),
         playlists: vec![SyncPlaylist {

@@ -63,7 +63,6 @@ function setup(queueIds = ['netease:1', 'netease:2', 'netease:3'], index = 0) {
     savePlayerState: vi.fn(),
     maybePrefetchNext: vi.fn(),
     dislikeRevision: computed(() => ({ rules: useDislikesStore().rules, expirations: 0 })),
-    blockedKeys: () => useDislikesStore().rules.blockedKeys(Date.now()),
     queueSkips: () => (skipped: number) => skippedIds.has(queue.value[skipped].id),
   }
   return { ...ctx, ...createHeartbeat(ctx) }
@@ -424,6 +423,43 @@ describe('createHeartbeat', () => {
     useDislikesStore().entries = []
     await flushPromises()
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:20'])
+  })
+
+  it('asks again when the mark was taken back while an empty answer was on its way', async () => {
+    const state = setup(['netease:1'])
+    useDislikesStore().entries = [songEntry('netease:20')]
+    const first = deferred<unknown>()
+    let asked = 0
+    mocks.invoke = async () => (++asked === 1 ? first.promise : { status: 'ok', songs: [song(20)] })
+    state.isPlaying.value = true
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    useDislikesStore().entries = []
+    await flushPromises()
+    first.resolve({ status: 'ok', songs: [] })
+    await flushPromises()
+    expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:20'])
+    expect(asked).toBe(2)
+  })
+
+  it('does not use up other marks because its own count of one ran out', async () => {
+    const state = setup(['netease:1'])
+    const entries = (used: number) => [
+      songEntry('netease:20', { permanent: false, suppressCount: 1, suppressUsed: Math.min(used, 1) }),
+      songEntry('netease:21', { permanent: false, suppressCount: 2, suppressUsed: Math.min(used, 2) }),
+    ]
+    let fills = 0
+    mocks.invoke = async (command) => {
+      if (command === 'record_dislike_outcome') return { entries: entries(fills), released: [] }
+      fills++
+      return { status: 'ok', songs: [song(20), song(21)] }
+    }
+    useDislikesStore().entries = entries(0)
+    await flushPromises()
+    state.isPlaying.value = true
+    state.setHeartbeatEnabled(true)
+    for (let round = 0; round < 10; round++) await flushPromises()
+    expect(fills).toBe(1)
   })
 
   it('does not ask again just because skipping its own recommendations was counted', async () => {

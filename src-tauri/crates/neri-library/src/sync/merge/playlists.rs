@@ -306,12 +306,33 @@ pub(super) fn apply_playlist_song_deletions(
     songs: &[SyncSong],
     deletions: &[SyncPlaylistSongDeletion],
 ) -> Vec<SyncSong> {
+    let left = members_left(playlist_id, songs, deletions);
+    left.into_iter().flatten().collect()
+}
+
+/// 歌单里哪些位置的歌会被删除记录删掉
+pub fn deleted_members(
+    playlist_id: &str,
+    songs: &[SyncSong],
+    deletions: &[SyncPlaylistSongDeletion],
+) -> Vec<usize> {
+    let left = members_left(playlist_id, songs, deletions);
+    let deleted = left.iter().enumerate().filter(|(_, song)| song.is_none());
+    deleted.map(|(index, _)| index).collect()
+}
+
+/// 逐首算出删除记录之后还剩什么，被删掉的是 None
+fn members_left(
+    playlist_id: &str,
+    songs: &[SyncSong],
+    deletions: &[SyncPlaylistSongDeletion],
+) -> Vec<Option<SyncSong>> {
     let relevant: Vec<&SyncPlaylistSongDeletion> = deletions
         .iter()
         .filter(|deletion| deletion.playlist_id == playlist_id)
         .collect();
     if relevant.is_empty() {
-        return songs.to_vec();
+        return songs.iter().cloned().map(Some).collect();
     }
     let causal_tokens: HashSet<SyncCausalToken> = relevant
         .iter()
@@ -320,7 +341,7 @@ pub(super) fn apply_playlist_song_deletions(
     let deleted_at = latest_song_deletions(playlist_id, deletions);
     songs
         .iter()
-        .filter_map(|song| {
+        .map(|song| {
             let song_tokens = normalize_sync_causal_tokens(&song.sync_membership_tokens);
             if song_tokens.is_empty() {
                 return (!deleted_since_added(song, &deleted_at)).then(|| song.clone());

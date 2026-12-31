@@ -212,11 +212,12 @@ async function runtime(options = {}) {
     '@/modules/library/neteaseHome': { parseNeteaseSong: () => null },
     '@/stores/auth': { useAuthStore: () => ({ netease: { loggedIn: false } }) },
     '@/modules/library/artistNavigation': { neteaseArtistsOfSong: () => [], neteaseNameOnlyArtistsOfSong: () => [] },
+    '@/modules/netease/dislikedArtists': { countExhausted() {} },
     '@/modules/netease/dislikeRules': {
       DislikeRules: class { isEmpty = true; nextDeadline = () => null; blockedKeys = () => new Set() },
       entryKey: String, songDislikeKeys: () => ({}), filterDisliked: () => ({ accepted: [], rejected: [], released: new Map() }),
     },
-    '@/stores/heartbeat/dislikes': { useDislikesStore: () => ({ entries: [] }) },
+    '@/stores/heartbeat/dislikes': { useDislikesStore: () => ({ entries: [], rules: { blockedKeys: () => new Set() } }) },
     '@/stores/heartbeat/dislikeOutcome': { recordDislikeOutcome: async () => {} },
     '@/modules/audioEffects/eqPresets': eqPresets,
   }

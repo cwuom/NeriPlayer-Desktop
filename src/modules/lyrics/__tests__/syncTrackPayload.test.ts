@@ -4,7 +4,7 @@ import {
   persistTrackSyncPayload,
   toBackendTrack,
 } from '@/modules/lyrics/syncTrackPayload'
-import { customInfoOnly, withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
+import { customInfoOnly, lyricsOnly, withUpdatedCustomInfoPayload } from '@/modules/lyrics/customInfo'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
@@ -87,6 +87,26 @@ describe('toBackendTrack', () => {
 
   it('keeps an explicit source even if the id prefix disagrees', () => {
     expect(toBackendTrack(track({ id: 'netease:1', source: 'youtube' })).source).toBe('youtube')
+  })
+})
+
+describe('lyricsOnly', () => {
+  const syncPayload = {
+    id: '1', customName: '改过的名字', userLyricOffsetMs: 40, lyricSyncEdited: true, lyricSyncRevision: 5,
+    matchedLyric: 'a', originalLyric: 'A', matchedLyricSource: 'LOCAL_EDIT',
+    matchedTranslatedLyric: 'b', originalTranslatedLyric: null, matchedRomanizedLyric: null,
+  }
+
+  it('leaves out the lyrics that were not edited, which may be older than the playlist copy', () => {
+    const { syncPayload: sent } = lyricsOnly(track({ syncPayload }), ['original', 'romanized'], false)
+    expect(sent).toEqual({
+      id: '1', lyricSyncEdited: true, lyricSyncRevision: 5, matchedTranslatedLyric: 'b', originalTranslatedLyric: null,
+    })
+  })
+
+  it('sends cleared lyrics and the offset that was reset with them', () => {
+    const { customName: _, ...lyrics } = syncPayload
+    expect(lyricsOnly(track({ syncPayload }), [], true).syncPayload).toEqual(lyrics)
   })
 })
 

@@ -29,7 +29,7 @@ pub use equality::has_data_changed;
 use extensions::*;
 pub use extensions::{record_local_playlist_play, record_playlist_open};
 use favorites::*;
-pub use lyrics::{converge_lyrics, record_lyric_override};
+pub use lyrics::{converge_lyrics, record_lyric_override, LyricPart};
 pub(super) use lyrics::{
     legacy_lyric_candidate, lyric_state_key, strip_container_lyrics, LyricStateKey,
 };
@@ -41,6 +41,7 @@ pub(super) use playlist_record::{
     confirm_published, note_publishing, record_playlists, PendingRenames,
 };
 use playlist_record::{shared_playlists, Changed};
+pub use playlists::deleted_members;
 use playlists::*;
 pub(super) use playlists::{pending_renames, system_names};
 use recent::*;

@@ -148,6 +148,9 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
 
   /** 还没写进数据库的换算，`from` 是数据库里现有的值；手动调整没存上的不看现有的值，记成 null */
   const unsaved = new Map<string, { from: number | null; to: number }>()
+  /** 正在写的手动调整，值是最后一次的序号。写完之前它的换算先等着：数据库里还不是界面上的值 */
+  const setting = new Map<string, number>()
+  let setCount = 0
   let saving = false
 
   /**
@@ -157,33 +160,53 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   async function saveRebased() {
     if (saving) return
     saving = true
-    try {
-      while (unsaved.size > 0) {
-        const changes = Object.fromEntries(unsaved)
-        await persistUserData('rebase_lyric_offsets', { changes })
-        for (const [key, sent] of Object.entries(changes)) {
-          const latest = unsaved.get(key)
-          if (latest === sent) unsaved.delete(key)
-          else if (latest?.from === sent.from) latest.from = sent.to
-        }
+    for (;;) {
+      const batch = [...unsaved].filter(([key]) => !setting.has(key)).map(([key, change]) => ({ key, change, sent: { ...change } }))
+      if (batch.length === 0) break
+      let failed = false
+      try {
+        await persistUserData('rebase_lyric_offsets', { changes: Object.fromEntries(batch.map(({ key, sent }) => [key, sent])) })
+      } catch (error) {
+        log.error('rebase_lyric_offsets failed:', error)
+        failed = true
       }
-    } catch (error) {
-      log.error('rebase_lyric_offsets failed:', error)
-    } finally {
-      saving = false
+      // 写的时候又手动调过、或者同步换过的，已经不是这一条了
+      const current = batch.filter(({ key, change }) => unsaved.get(key) === change)
+      if (failed) {
+        // 写的时候又换算过的还没试过，再写一次；没有新的就等下次改动
+        const tried = new Set(current.filter(({ change, sent }) => change.to === sent.to).map(({ key }) => key))
+        if ([...unsaved.keys()].every(key => tried.has(key) || setting.has(key))) break
+        continue
+      }
+      for (const { key, change, sent } of current) {
+        if (change.to === sent.to) unsaved.delete(key)
+        else change.from = sent.to
+      }
     }
+    saving = false
   }
 
   async function saveOffset(trackKey: string, offsetMs: number) {
+    const turn = ++setCount
+    setting.set(trackKey, turn)
     unsaved.delete(trackKey)
+    let failed = false
     try {
       await persistUserData('set_lyric_offset', { trackKey, offsetMs })
     } catch (error) {
       log.error('set_lyric_offset failed:', error)
-      if (offsets.value[trackKey] === offsetMs) unsaved.set(trackKey, { from: null, to: offsetMs })
-      return
+      failed = true
     }
-    await saveRebased()
+    // 又调了一次，由那一次接着处理
+    if (setting.get(trackKey) !== turn) return
+    setting.delete(trackKey)
+    const isWaiting = unsaved.size > 0
+    if (failed) {
+      const waiting = unsaved.get(trackKey)
+      if (waiting) waiting.from = null
+      else if (offsets.value[trackKey] === offsetMs) unsaved.set(trackKey, { from: null, to: offsetMs })
+    }
+    if (isWaiting) await saveRebased()
   }
 
   function defaults(): Record<LyricOffsetSource, number> {
@@ -348,10 +371,15 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
       next[key] = clampLyricOffsetMs(rebaseLyricUserOffsetMs(delta, prevDefault, newDefault))
       // 只送换算过的，这里的其余几首可能比数据库里的旧
       const waiting = unsaved.get(key)
-      unsaved.set(key, { from: waiting ? waiting.from : Math.round(delta), to: next[key] })
+      if (waiting) waiting.to = next[key]
+      else unsaved.set(key, { from: Math.round(delta), to: next[key] })
       changed = true
     }
-    if (!changed) return
+    if (!changed) {
+      // 换算成 0 以后没存上的，再改默认时不用再换算，也要补写
+      if (unsaved.size > 0) void saveRebased()
+      return
+    }
     offsets.value = next
     if (preloadedUserData()) void saveRebased()
     else writeStored(next)

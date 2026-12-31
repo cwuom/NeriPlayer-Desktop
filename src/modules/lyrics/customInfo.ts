@@ -1,5 +1,6 @@
 // 用户改过的歌名、歌手和封面。改之前的样子记在同步载荷的 original* 里，跟着歌单和队列走，重启后也还在
 import { originalOf } from '@/modules/mods/app/labels'
+import type { LyricPart } from '@/modules/lyrics/syncTrackPayload'
 import type { TrackInfo } from '@/types/track'
 
 type Payload = Record<string, unknown>
@@ -108,16 +109,19 @@ export function editedOnly(track: TrackInfo, keys: readonly string[]): TrackInfo
   return { ...track, syncPayload: pick(track.syncPayload, key => IDENTITY_KEYS.has(key) || keys.includes(key)) }
 }
 
-const LYRIC_KEYS = [
-  'matchedLyric', 'matchedTranslatedLyric', 'matchedLyricSource', 'originalLyric', 'originalTranslatedLyric',
-  'lyricSyncEdited', 'lyricSyncRevision',
-]
-const ROMANIZED_LYRIC_KEYS = ['matchedRomanizedLyric', 'originalRomanizedLyric']
+const LYRIC_KEYS = ['lyricSyncEdited', 'lyricSyncRevision']
+const LYRIC_PART_KEYS: Record<LyricPart, readonly string[]> = {
+  original: ['matchedLyric', 'originalLyric', 'matchedLyricSource'],
+  translated: ['matchedTranslatedLyric', 'originalTranslatedLyric'],
+  romanized: ['matchedRomanizedLyric', 'originalRomanizedLyric'],
+}
+const LYRIC_PARTS = Object.keys(LYRIC_PART_KEYS) as LyricPart[]
 
-/** 只留这次改的歌词，以及一起改了的音译和偏移 */
-export function lyricsOnly(track: TrackInfo, romanized: boolean, offset: boolean): TrackInfo {
+/** 只留这次改的歌词，`keeps` 是没改的部分；一起归零的还有偏移 */
+export function lyricsOnly(track: TrackInfo, keeps: readonly LyricPart[], offset: boolean): TrackInfo {
+  const edited = LYRIC_PARTS.filter(part => !keeps.includes(part))
   return editedOnly(track, [
-    ...LYRIC_KEYS, ...(romanized ? ROMANIZED_LYRIC_KEYS : []), ...(offset ? ['userLyricOffsetMs'] : []),
+    ...LYRIC_KEYS, ...edited.flatMap(part => LYRIC_PART_KEYS[part]), ...(offset ? ['userLyricOffsetMs'] : []),
   ])
 }
 

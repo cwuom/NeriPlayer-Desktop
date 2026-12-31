@@ -550,7 +550,7 @@ pub async fn record_playlist_open(
 #[tauri::command]
 pub async fn record_lyric_override(
     track: TrackInfo,
-    keeps_romanized: Option<bool>,
+    keeps: Vec<neri_library::sync::merge::LyricPart>,
 ) -> AppResult<()> {
     let song = manager::track_to_sync_song(&track);
     // 覆盖记录只用来同步，本地文件不参与。扫描到的本地歌曲编辑后，载荷里没有路径，要看来源
@@ -563,11 +563,7 @@ pub async fn record_lyric_override(
         let _guard = neri_library::library::playlist::lock_io();
         neri_library::db::user_db()?.write(|transaction| {
             neri_library::sync::storage::update_archive_extensions(transaction, |extensions| {
-                neri_library::sync::merge::record_lyric_override(
-                    extensions,
-                    &song,
-                    keeps_romanized.unwrap_or_default(),
-                )
+                neri_library::sync::merge::record_lyric_override(extensions, &song, &keeps)
             })
         })?;
         neri_library::library::playlist::mark_io_changed();
