@@ -107,10 +107,10 @@ export function createQueueEditing(ctx: QueueEditingContext) {
           : resolvePlaybackQueueStartIndex(queue.value, track.id, track.playlistKey)
       if (shuffleEnabled.value && !shuffleNavigation) {
         if (nextQueueIndex !== previousQueueIndex || queueSelectionNeedsPlayback.value) {
-          // 直接点了待播的那首也算播过，否则下一首又是它
-          const isUnplayed = (index: number) => index !== nextQueueIndex
-          shuffleBag.value = shuffleBag.value.filter(isUnplayed)
-          shuffleFuture.value = shuffleFuture.value.filter(isUnplayed)
+          shuffleBag.value = shuffleBag.value.filter(index => index !== nextQueueIndex)
+          // 插进来的一批歌接替了被移除的那首，第一首既被选中又排在待播最前面，直接播它时要取走，否则下一首又是它
+          const upNext = shuffleFuture.value[shuffleFuture.value.length - 1]
+          if (queueSelectionNeedsPlayback.value && upNext === nextQueueIndex) shuffleFuture.value.pop()
         }
         if (previousQueueIndex >= 0 && nextQueueIndex !== previousQueueIndex && !queueSelectionNeedsPlayback.value) {
           shuffleHistory.value.push(previousQueueIndex)
