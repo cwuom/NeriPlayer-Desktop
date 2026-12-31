@@ -60,17 +60,21 @@ function settledSongs(waiting: number[], atEnd: boolean): number {
   return row.reduce((count, index) => index === count ? count + 1 : count, 0)
 }
 
+/** 正在播放的歌后面依次是 `wanted` 里的第几首，不在里面的是 -1 */
+function waitingPlaces(queue: LanQueueState, wanted: ListenTogetherTrack[]): number[] {
+  const entries = queue.entries ?? []
+  const order = new Map(wanted.map((track, index) => [track.stableKey, index]))
+  return entries
+    .slice(entries.findIndex(entry => entry.id === queue.currentId) + 1)
+    .map(entry => order.get(entry.track.stableKey) ?? -1)
+}
+
 /**
  * 旧版主控这一次收哪几首。超过 `OLDER_HOST_SONGS` 首时同一批歌要加几次，
  * 已经排好的不再动，从它们后面接着加，几次加完和一次加完的先后一样
  */
 function oneByOne(queue: LanQueueState, wanted: ListenTogetherTrack[], atEnd: boolean): Delivery {
-  const entries = queue.entries ?? []
-  const order = new Map(wanted.map((track, index) => [track.stableKey, index]))
-  // 正在播放的歌后面依次是 wanted 里的第几首，不在里面的是 -1
-  const waiting = entries
-    .slice(entries.findIndex(entry => entry.id === queue.currentId) + 1)
-    .map(entry => order.get(entry.track.stableKey) ?? -1)
+  const waiting = waitingPlaces(queue, wanted)
   const inPlace = settledSongs(waiting, atEnd)
   // 下一首播放时每首都紧跟着正在播放的歌插进去，排好的不够一次的量就从头再交一遍
   const settled = atEnd || inPlace >= OLDER_HOST_SONGS ? inPlace : 0
