@@ -1,5 +1,7 @@
+import { toRaw } from 'vue'
 import i18n from '@/i18n'
 import { useToastStore } from '@/stores/toast'
+import { claimQueuedCopies } from '@/modules/bilibili/songPart'
 import { getPlaybackSourceKind, isRemotePlaybackTrack } from '@/modules/playback/playbackSource'
 import {
   shouldThrottlePlaybackRefresh,
@@ -381,6 +383,14 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     return queue.value.findIndex(item => item.id === pendingReplayTrackId)
   }
 
+  /**
+   * 正在播放的歌刚被移除时，选中的就是还没播的下一首，新歌要插到它前面。
+   * 随机播放的下一首由 shuffleFuture 决定，不受影响
+   */
+  function selectionIsWaiting(): boolean {
+    return !shuffleEnabled.value && nextQueueOffset.value === 0
+  }
+
   // Insert directly after the current track ("play next")
   function addToQueueNext(track: TrackInfo) {
     const existing = queue.value.findIndex(t => t.id === track.id)
@@ -400,9 +410,8 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
       queue.value.splice(existing, 1)
       if (existing < queueIndex.value) queueIndex.value--
     }
-    // 正在播放的歌刚被移除时，选中的就是待播的下一首：新歌要插到它前面并改为选中，否则先播的还是它。
-    // 随机播放的下一首由 shuffleFuture 决定，不受影响
-    const beforeSelection = !shuffleEnabled.value && nextQueueOffset.value === 0
+    // 插到待播的那首前面还要改为选中，否则先播的还是它
+    const beforeSelection = selectionIsWaiting()
     const idx = beforeSelection ? queueIndex.value : queueIndex.value + 1
     queue.value.splice(idx, 0, track)
     if (beforeSelection) currentTrack.value = queue.value[idx]
@@ -410,8 +419,57 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
     savePlayerState()
   }
 
+  /** 一批歌插在哪：选中的那首后面，由这批歌接替它时在它前面，什么都没选中时在开头。`places` 是各首挪动以后的位置 */
+  function batchPlace(places: number[], takesSelection: boolean): number {
+    if (queueIndex.value < 0) return 0
+    return places[queueIndex.value] + (takesSelection ? 0 : 1)
+  }
+
+  /**
+   * 选中的一批歌按给定顺序接在正在播放的后面，已经在队列里的挪过来，正在播放的那首留在原处（对齐 Android insertAll）。
+   * 队列最多放 `limit` 首，返回会接着播放的和放不下的各有几首
+   */
+  function addTracksToQueueNext(tracks: readonly TrackInfo[], limit = Infinity): { added: number, full: number } {
+    const beforeSelection = selectionIsWaiting()
+    // 正在播的那首被移除后，选中的只是替代它的歌，还没播，也可以挪
+    const playing = queueSelectionNeedsPlayback.value ? -1 : queueIndex.value
+    const queued = claimQueuedCopies(toRaw(queue.value), tracks, playing)
+    let room = limit - queue.value.length
+    const wanted = tracks.filter(track => playing < 0 || queued.get(track) !== playing)
+    const added = wanted.filter(track => queued.has(track) || room-- > 0)
+    const result = { added: added.length, full: wanted.length - added.length }
+    if (added.length === 0) return result
+    pendingReplayTrackId = null
+
+    const moved = new Set(added.flatMap(track => queued.get(track) ?? []))
+    const kept: TrackInfo[] = []
+    // 队列位置 -> 挪走重复的歌以后的位置
+    const places = queue.value.map((item, index) => (moved.has(index) ? kept.length : kept.push(item) - 1))
+    const takesSelection = beforeSelection || moved.has(queueIndex.value)
+    const at = batchPlace(places, takesSelection)
+    const shifted = (indices: number[]) => indices.filter(index => !moved.has(index))
+      .map(index => (places[index] >= at ? places[index] + added.length : places[index]))
+
+    queue.value = [...kept.slice(0, at), ...added, ...kept.slice(at)]
+    if (takesSelection) {
+      queueIndex.value = at
+      currentTrack.value = queue.value[at]
+      nextQueueOffset.value = 0
+    } else if (queueIndex.value >= 0) {
+      queueIndex.value = at - 1
+    }
+    if (shuffleEnabled.value) {
+      shuffleBag.value = shifted(shuffleBag.value)
+      shuffleHistory.value = shifted(shuffleHistory.value)
+      // 待播栈后进先出，倒着放进去才按给定顺序播放
+      shuffleFuture.value = [...shifted(shuffleFuture.value), ...added.map((_, index) => at + index).reverse()]
+    }
+    savePlayerState()
+    return result
+  }
+
   return {
-    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, discardSupersededReplay,
+    next, previous, toggleShuffle, pendingReplayIndex, addToQueueNext, addTracksToQueueNext, discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, confirmPlaybackProgress, handlePlaybackFailure,
     recoverStalledPlayback,
   }

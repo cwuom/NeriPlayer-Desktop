@@ -11,7 +11,7 @@ const source = (await Promise.all(playerFiles.map(file => readFile(file, 'utf8')
 const parsed = ts.createSourceFile('player.ts', source, ts.ScriptTarget.ES2022, true)
 const names = [
   'next', 'previous', 'resume', 'reloadCurrentTrack', 'nextPrefetchTracks', 'rebuildShuffleBag', 'pendingReplayIndex',
-  'addToQueueNext', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
+  'addToQueueNext', 'selectionIsWaiting', 'addToQueueEnd', 'shiftShuffleIndicesForPlayNext', 'shiftShuffleIndicesForRemove',
   'removeFromQueue', 'moveQueueItem', 'clearQueue', 'playQueueItem', 'rejectsQueueStart', 'playAll', 'shufflePlay', 'applyListenTogetherPlaybackMode',
 ]
 const functions = new Map(), declarations = new Map()
@@ -434,6 +434,14 @@ await test('explicit queue selection preserves the chosen duplicate slot and con
   await state.next()
   assert.equal(state.queueIndex.value, 1)
   await state.previous()
+  assert.equal(state.queueIndex.value, 2)
+})
+
+await test('picking the song that is up next from the queue uses up its place, a later replay stays', async () => {
+  const state = fixture({ future: [3, 1, 2, 1], bag: [4] })
+  await state.playQueueItem(1)
+  assert.deepEqual(state.shuffleFuture.value, [3, 1, 2])
+  await state.next()
   assert.equal(state.queueIndex.value, 2)
 })
 

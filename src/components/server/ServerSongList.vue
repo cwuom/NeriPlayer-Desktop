@@ -9,6 +9,7 @@ import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import ModBadges from '@/components/mods/source/ModBadges.vue'
 import { useTrackActivation } from '@/composables/useTrackActivation'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { disabledReason, playableSongs, playOrExplain } from '@/modules/mods/source/playable'
 import { useDownloadStore } from '@/stores/download'
@@ -43,6 +44,7 @@ const {
   selectionMode, selectedIds, selectedItems, visibleSelectedCount, allVisibleSelected,
   enterSelectionMode, leaveSelectionMode, toggleSelected, toggleSelectAllVisible, invertSelectionVisible, pruneSelection,
 } = useTrackSelection(queue, all)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedItems, leaveSelectionMode)
 
 watch(() => props.resetKey, leaveSelectionMode)
 watch(queue, () => { if (selectionMode.value) pruneSelection() })
@@ -84,7 +86,7 @@ function queueSelected() {
 }
 
 function addSelectedToPlaylist() {
-  playlistTracks.value = takeSelected()
+  playlistTracks.value = [...selectedItems.value]
   playlistDialogOpen.value = playlistTracks.value.length > 0
 }
 
@@ -112,7 +114,9 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), leaveSelectionMod
       @select-all="toggleSelectAllVisible"
       @invert-selection="invertSelectionVisible"
       @play="playSelected"
+      @play-next="playSelectedNext"
       @queue="queueSelected"
+      @favorite="favoriteSelected"
       @playlist="addSelectedToPlaylist"
       @download="downloadSelected"
       :show-delete="removable"
@@ -180,7 +184,7 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), leaveSelectionMod
       @select="enterSelectionMode($event)"
       @action="(id, track) => id === 'remove' && emit('remove', [track])"
     />
-    <AddToPlaylistDialog v-model:open="playlistDialogOpen" :tracks="playlistTracks" />
+    <AddToPlaylistDialog v-model:open="playlistDialogOpen" :tracks="playlistTracks" @added="finishSelection" />
   </div>
 </template>
 

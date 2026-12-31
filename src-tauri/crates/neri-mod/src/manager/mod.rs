@@ -190,7 +190,11 @@ impl Mods {
             let failed_here = error.code.is_none();
             if failed_here {
                 self.registry.change(mod_id, |known| {
-                    *known = std::mem::take(known).halted(ModHalt::Faulty, &error.message, false);
+                    // 试启动的工夫用户又把它关了，没启动成不是它的错
+                    if known.enabled {
+                        *known =
+                            std::mem::take(known).halted(ModHalt::Faulty, &error.message, false);
+                    }
                 });
             } else {
                 self.logs.append(mod_id, 'e', &error.message);
@@ -222,6 +226,10 @@ impl Mods {
 impl RuntimeHost for Mods {
     fn load_boot(&self, mod_id: &str) -> Result<IsolateBoot, CallError> {
         let installed = self.installed(mod_id)?;
+        // 调用前看过一次，排队的工夫它可能刚被停用。洛雪脚本的总开关关着时照样可以试一下，所以只看它自己的开关
+        if !installed.switched_on() {
+            return Err(CallError::stopped());
+        }
         let settings = self.setting_values(&installed);
         let language = self.language();
         self.with_code(&installed, |code| {

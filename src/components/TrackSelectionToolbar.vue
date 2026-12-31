@@ -11,6 +11,8 @@ withDefaults(defineProps<{
   allVisibleSelected: boolean
   showPlay?: boolean
   showQueue?: boolean
+  /** 这一页就是我喜欢的音乐时不用再收藏一遍 */
+  showFavorite?: boolean
   showPlaylist?: boolean
   showDownload?: boolean
   showDelete?: boolean
@@ -23,6 +25,7 @@ withDefaults(defineProps<{
   tracks: () => [],
   showPlay: true,
   showQueue: true,
+  showFavorite: true,
   showPlaylist: true,
   showDownload: true,
   showDelete: false,
@@ -35,7 +38,9 @@ const emit = defineEmits<{
   selectAll: []
   invertSelection: []
   play: []
+  playNext: []
   queue: []
+  favorite: []
   playlist: []
   download: []
   neteaseSync: []
@@ -59,8 +64,14 @@ const { t } = useI18n()
       <button v-if="showPlay" class="selection-btn" type="button" :disabled="selectedCount === 0" :title="t('common.play_selected')" @click="emit('play')">
         <span class="material-symbols-rounded">play_arrow</span>
       </button>
+      <button v-if="showQueue" class="selection-btn" type="button" :disabled="selectedCount === 0" :title="t('common.play_next_selected')" :aria-label="t('common.play_next_selected')" @click="emit('playNext')">
+        <span class="material-symbols-rounded">queue_play_next</span>
+      </button>
       <button v-if="showQueue" class="selection-btn" type="button" :disabled="selectedCount === 0" :title="t('common.queue_selected')" @click="emit('queue')">
         <span class="material-symbols-rounded">add_to_queue</span>
+      </button>
+      <button v-if="showFavorite" class="selection-btn" type="button" :disabled="selectedCount === 0" :title="t('common.favorite_selected')" :aria-label="t('common.favorite_selected')" @click="emit('favorite')">
+        <span class="material-symbols-rounded">favorite</span>
       </button>
       <button v-if="showPlaylist" class="selection-btn" type="button" :disabled="selectedCount === 0" :title="t('common.playlist_selected')" @click="emit('playlist')">
         <span class="material-symbols-rounded">playlist_add</span>
@@ -92,8 +103,10 @@ const { t } = useI18n()
 <style scoped lang="scss">
 .selection-toolbar {
   display: flex;
+  /* 窄窗口里一行放不下时，按钮换到下一行 */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 4px 12px;
   padding: 8px 12px;
   margin-bottom: 12px;
   border-radius: 14px;
@@ -112,7 +125,7 @@ const { t } = useI18n()
   }
 }
 .selection-count { flex: 1; font-size: var(--fs-13); font-weight: 700; color: var(--md-primary); }
-.selection-actions { display: flex; align-items: center; gap: 4px; }
+.selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .selection-btn { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
 .selection-btn:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
 .selection-btn:disabled { opacity: 0.4; cursor: not-allowed; }

@@ -54,6 +54,7 @@ describe('what a mod puts on the screen', () => {
   const answers = () => calls.filter(({ cmd }) => cmd === 'mod_answer').map(({ args }) => JSON.parse(String(args.value ?? 'null')) as unknown)
   const played: string[] = []
   const stops: Array<() => void> = []
+  let asking = new AbortController()
 
   async function start(shown: Component | null, props: Record<string, unknown> = {}, address = '/') {
     router = createRouter({ history: createWebHashHistory(), routes: [
@@ -74,7 +75,7 @@ describe('what a mod puts on the screen', () => {
     const { listen } = await import('@tauri-apps/api/event')
     await listen('mod-changed', () => void mods.refresh())
     await listen<Asked>('mod-request', ({ payload: { id, modId, modName, operation, input } }) => {
-      runModOperation(operation, JSON.parse(input), { modId, modName, signal: new AbortController().signal })
+      runModOperation(operation, JSON.parse(input), { modId, modName, signal: asking.signal })
         .then(value => answerMod(id, value), (error: unknown) => refuseMod(id, toModFailure(error))).catch(() => {})
     })
   }
@@ -84,6 +85,7 @@ describe('what a mod puts on the screen', () => {
     warnings.length = 0
     played.length = 0
     calls = []
+    asking = new AbortController()
     for (const name of ['IntersectionObserver', 'ResizeObserver']) vi.stubGlobal(name, class { observe() {} disconnect() {} unobserve() {} })
     i18n.global.locale.value = 'zh-CN'
     const { respondMods } = await import('@/dev/previewMods')
@@ -95,6 +97,8 @@ describe('what a mod puts on the screen', () => {
   })
 
   afterEach(() => {
+    // 弹窗、权限询问和提示条不随组件收走，中途失败的用例会把它们留给下一个
+    asking.abort()
     app.unmount()
     stops.splice(0).forEach(stop => stop())
     clearMocks()
@@ -161,9 +165,12 @@ describe('what a mod puts on the screen', () => {
     confirm()?.click()
     await until(() => answers().some(answer => JSON.stringify(answer) === JSON.stringify({ name: '周末', pin: true, moods: ['现场'] })))
 
+    // 表单收起来还要一会儿，它也有开关，等它走了才看得出内容块画好没有
+    await until(() => !dialog())
     press('内容块')
-    await until(() => dialog()?.querySelector('.page-control'))
-    press('保存', dialog())
+    const save = () => [...dialog()?.querySelectorAll<HTMLButtonElement>('.actions button') ?? []].find(button => button.textContent === '保存')
+    await until(() => dialog()?.querySelector('.page-control') && save()?.disabled === false)
+    save()?.click()
     await until(() => answers().some(answer => JSON.stringify(answer).includes('"button":"保存"') && JSON.stringify(answer).includes('"level":60')))
     expect(warnings).toEqual([])
   })

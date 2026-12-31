@@ -13,6 +13,7 @@ function localActions(): LocalQueueActions {
   const resolved = () => vi.fn(() => Promise.resolve())
   return {
     next: resolved(), previous: resolved(), addToQueueNext: vi.fn(), addToQueueEnd: vi.fn(), playAll: vi.fn(() => false),
+    addTracksToQueueNext: vi.fn(() => Promise.resolve(null)),
     shufflePlay: vi.fn(() => false), playQueueItem: resolved(), moveQueueItem: vi.fn(() => false), removeFromQueue: vi.fn(),
     clearQueue: vi.fn(), toggleRepeatMode: resolved(), toggleShuffle: resolved(), cyclePlayMode: resolved(),
   }
@@ -20,7 +21,7 @@ function localActions(): LocalQueueActions {
 
 function lanHandlers() {
   const keys = ['toggle', 'pause', 'suspend', 'resume', 'seek', 'next', 'previous', 'playTrack', 'playQueue', 'playQueueItem',
-    'addNext', 'addEnd', 'move', 'remove', 'clear', 'setMode', 'persistedSession'] as const
+    'addNext', 'addAllNext', 'addEnd', 'move', 'remove', 'clear', 'setMode', 'persistedSession'] as const
   return Object.fromEntries(keys.map(key => [key, vi.fn()])) as unknown as { [K in keyof LanTakeoverHandlers]: ReturnType<typeof vi.fn> }
 }
 
@@ -91,6 +92,26 @@ describe('lan routing', () => {
     expect(lan.remove).toHaveBeenCalledWith(1)
     expect(lan.clear).toHaveBeenCalledOnce()
     expect(Object.values(local).every(fn => (fn as ReturnType<typeof vi.fn>).mock.calls.length === 0)).toBe(true)
+  })
+
+  it('hands over a selection without repeats, to the room or to the own queue', async () => {
+    const { local, routing } = setup()
+    const [first, second, again] = [track('a'), track('b'), track('a', { playlistKey: 'x' })]
+    await routing.addTracksToQueueNext([first, second, again])
+    expect(local.addTracksToQueueNext).toHaveBeenCalledWith([first, second])
+    const lan = lanHandlers()
+    setLanTakeover(lan)
+    await routing.addTracksToQueueNext([second, first, second])
+    expect(lan.addAllNext).toHaveBeenCalledWith([second, first])
+    expect(local.addTracksToQueueNext).toHaveBeenCalledOnce()
+  })
+
+  it('keeps every chosen part of a Bilibili video', async () => {
+    const { local, routing } = setup()
+    const part = (cid: number) => track('bilibili:7', { source: 'bilibili', album: `Bilibili|${cid}|BV1` })
+    const parts = [part(1), part(2)]
+    await routing.addTracksToQueueNext([...parts, part(1)])
+    expect(local.addTracksToQueueNext).toHaveBeenCalledWith(parts)
   })
 
   it('shuffles a copy of the tracks for the room and ignores empty lists', () => {

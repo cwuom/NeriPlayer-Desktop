@@ -16,6 +16,7 @@ import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { onNeteaseAccountChanged } from '@/composables/useNeteaseCloudSongs'
 import { TODAY, useNeteaseHomeList } from '@/composables/useNeteaseHomeList'
 import { useTrackActivation } from '@/composables/useTrackActivation'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { NETEASE_HOME_SECTIONS, type HomePlaylist } from '@/modules/library/neteaseHome'
 import { platformPlaylistFavoriteTarget } from '@/modules/library/playlistFavorite'
@@ -87,6 +88,7 @@ const {
   selectionMode, selectedIds, selectedItems, visibleSelectedCount, allVisibleSelected,
   enterSelectionMode, leaveSelectionMode, toggleSelected, toggleSelectAllVisible, invertSelectionVisible, pruneSelection,
 } = useTrackSelection(songs, visibleSongs)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedItems, leaveSelectionMode)
 watch(songs, () => pruneSelection())
 
 const trackMenuRef = ref<InstanceType<typeof TrackContextMenu> | null>(null)
@@ -128,7 +130,7 @@ function playSelected() {
 }
 
 function addSelectedToPlaylist() {
-  addTargets.value = takeSelection()
+  addTargets.value = [...selectedItems.value]
   showAddToPlaylist.value = addTargets.value.length > 0
 }
 
@@ -231,6 +233,8 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
             @select-all="toggleSelectAllVisible"
             @invert-selection="invertSelectionVisible"
             @play="playSelected"
+            @play-next="playSelectedNext"
+            @favorite="favoriteSelected"
             @queue="takeSelection().forEach(track => player.addToQueueEnd(track))"
             @playlist="addSelectedToPlaylist"
             @download="takeSelection().forEach(track => void downloads.downloadTrack(track))"
@@ -300,7 +304,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
     <LocateTrackFab :visible="fabVisible" :label="t('player.locate_current')" @click="locate" />
     <TrackContextMenu ref="trackMenuRef" selectable @play="playTrack" @select="enterSelectionMode" />
     <CollectionContextMenu ref="playlistMenuRef" />
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="null" :tracks="addTargets" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="null" :tracks="addTargets" @added="finishSelection" />
   </div>
 </template>
 

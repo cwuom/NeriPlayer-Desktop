@@ -38,6 +38,25 @@ describe('AddToPlaylistDialog', () => {
     document.body.innerHTML = ''
   })
 
+  it('tells the page only when the songs are really in the playlist', async () => {
+    const tracks = [track('netease:1'), track('netease:2')]
+    const added = vi.fn()
+    mocks.router = createInvokeRouter()
+    mocks.router.on('list_playlists', () => [{ id: 7, name: 'Mix', track_count: 0 }])
+    mocks.router.on('add_tracks_to_playlist', () => { throw new Error('disk') }, () => 2)
+    app = createApp(() => h(AddToPlaylistDialog, { open: true, tracks, onAdded: added }))
+    app.use(createPinia()).mount(document.body.appendChild(document.createElement('div')))
+    await flushPromises()
+    const row = [...document.querySelectorAll<HTMLElement>('.atp-dialog .atp-item')].find(item => item.textContent?.includes('Mix'))!
+    row.click()
+    await flushPromises()
+    document.querySelector<HTMLElement>('.atp-close-btn')!.click()
+    expect(added).not.toHaveBeenCalled()
+    row.click()
+    await flushPromises()
+    expect(added).toHaveBeenCalledExactlyOnceWith(tracks)
+  })
+
   // 存成 local 的歌同步时会被当作只在本机有的文件而跳过
   it('saves every song under its own platform so that sync does not skip it', async () => {
     const tracks = [

@@ -20,8 +20,14 @@ interface BridgeContext {
   request: (intent: string, track: unknown, positionSeconds: number) => void
   /** 没有权限、没发出去时返回 false */
   editQueue: (edit: LanQueueEdit) => boolean
+  /** 逐条按先后发出；没有权限或没发出去时返回 false */
+  editQueueInOrder: (edits: LanQueueEdit[]) => Promise<boolean>
   suspend: () => void
 }
+
+/** 房间一条改动只收一首歌，一次最多发这么多条（对齐 Android LanQueueBatch 对旧主控的上限） */
+const MAX_BATCH_SONGS = 100
+const MAX_ROOM_SONGS = 2000
 
 // 当前曲目单独记下：清空队列后仍在播放的那首不在队列里
 type LocalSession = LanPersistedSession
@@ -174,6 +180,23 @@ export function createLanPlayerBridge(ctx: BridgeContext) {
       void lanTrackFor(track, () => current === session).then(lanTrack => {
         if (lanTrack) ctx.editQueue({ type: 'INSERT', placement: 'next', tracks: [lanTrack] })
       })
+    },
+    async addAllNext(tracks) {
+      const current = session
+      const mapped = await toLanQueue(tracks, -1, reachable)
+      if (current !== session) return null
+      const playing = currentLanTrack()
+      const known = new Set(entries().map(entry => entry.track.stableKey))
+      let room = Math.max(0, MAX_ROOM_SONGS - known.size)
+      const songs = mapped.tracks.filter(track => track.stableKey !== playing?.stableKey)
+      const fitting = songs.filter(track => known.has(track.stableKey) || room-- > 0).slice(0, MAX_BATCH_SONGS)
+      if (ctx.state.value.hosting) mapped.sources.forEach((item, key) => ctx.hostTracks.set(key, item))
+      // 每首都插在正在播放的后面，倒着发才是给定的顺序；还没有正在播放的歌时一首首接在末尾
+      const anchored = currentIndex() >= 0
+      const edits = (anchored ? fitting.reverse() : fitting)
+        .map((track): LanQueueEdit => ({ type: 'INSERT', placement: anchored ? 'next' : 'end', tracks: [track] }))
+      if (!await ctx.editQueueInOrder(edits)) return null
+      return { added: edits.length, refused: tracks.length - mapped.tracks.length + songs.length - edits.length }
     },
     addEnd(track, stillWanted = () => true) {
       const current = session

@@ -339,6 +339,29 @@ describe('removing the song that is playing', () => {
     expect(titles(engine.loads)).toEqual(['a', 'e', 'd', 'b', 'c'])
   })
 
+  it('plays a whole selection next, and starts it when nothing is queued', async () => {
+    expect(await player.addTracksToQueueNext([localTrack('d'), localTrack('c')])).toEqual({ added: 2, refused: 0 })
+    await vi.advanceTimersByTimeAsync(4 * (TRACK_MS + 2_000))
+    expect(titles(engine.loads)).toEqual(['a', 'd', 'c', 'b'])
+
+    while (player.queue.length > 0) player.removeFromQueue(0)
+    engine.loads.length = 0
+    expect(await player.addTracksToQueueNext([localTrack('e'), localTrack('b')])).toEqual({ added: 2, refused: 0 })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(titles(engine.loads)).toEqual(['e'])
+    expect(player.queue.map(item => item.title)).toEqual(['e', 'b'])
+  })
+
+  it('plays a selection in its own order when it starts an empty shuffled queue', async () => {
+    while (player.queue.length > 0) player.removeFromQueue(0)
+    player.toggleShuffle()
+    engine.loads.length = 0
+    const chosen = ['e', 'g', 'f', 'h', 'b', 'd', 'c']
+    await player.addTracksToQueueNext(chosen.map(name => localTrack(name)))
+    await vi.advanceTimersByTimeAsync(chosen.length * (TRACK_MS + 2_000))
+    expect(titles(engine.loads).slice(0, chosen.length)).toEqual(chosen)
+  })
+
   it('moves a queued song to the front on Play Next', async () => {
     player.removeFromQueue(0)
     player.addToQueueNext(localTrack('c'))
@@ -391,6 +414,47 @@ it('does not let a restricted room member toggle playback', async () => {
   // 跟随房间的同步不受限制
   await player.togglePlayPause('remote_sync')
   expect(player.isPlaying).toBe(false)
+})
+
+describe('playing a selection next in an online room', () => {
+  async function enterRoom(role: 'controller' | 'listener') {
+    const { useListenTogetherStore } = await import('@/stores/listenTogether')
+    const room = useListenTogetherStore()
+    room.roomId = 'ABC234'
+    room.role = role
+    return room
+  }
+
+  it('leaves out songs the others cannot play and those the room has no place for', async () => {
+    const queued = Array.from({ length: 1_999 }, (_, index) => onlineTrack(`q${index}`))
+    await player.playAll(queued)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await enterRoom('controller')
+
+    const result = await player.addTracksToQueueNext([onlineTrack('x'), localTrack('mine'), onlineTrack('y')])
+    expect(result).toEqual({ added: 1, refused: 2 })
+    expect(player.queue).toHaveLength(2_000)
+    expect(player.queue[1].title).toBe('x')
+  })
+
+  it('starts an empty queue with no more songs than the room can hold', async () => {
+    await enterRoom('controller')
+    const chosen = Array.from({ length: 2_003 }, (_, index) => onlineTrack(`s${index}`))
+    expect(await player.addTracksToQueueNext(chosen)).toEqual({ added: 2_000, refused: 3 })
+    expect(player.queue).toHaveLength(2_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(titles(engine.loads)).toEqual(['s0'])
+  })
+
+  it('changes nothing for a member without control', async () => {
+    await player.playAll([onlineTrack('a')])
+    await vi.advanceTimersByTimeAsync(1_000)
+    const room = await enterRoom('listener')
+    room.$patch({ roomState: { roomStatus: 'controller_offline' } })
+
+    expect(await player.addTracksToQueueNext([onlineTrack('x')])).toBeNull()
+    expect(player.queue.map(item => item.title)).toEqual(['a'])
+  })
 })
 
 describe('seeking while paused', () => {
@@ -468,13 +532,14 @@ describe('seeking while paused', () => {
     ['keeps that position while other songs leave the queue', () => player.removeFromQueue(1), 'b', 8_000],
     // 「下一首播放」把选中的换成了 d，它没被拖动过
     ['does not hand that position to another song', () => player.addToQueueNext(onlineTrack('d')), 'd', 0],
+    ['does not hand that position to a selection either', () => player.addTracksToQueueNext([onlineTrack('d'), onlineTrack('e')]), 'd', 0],
   ])('%s', async (_, change, selected, startMs) => {
     await player.seekTo(12_000)
     await vi.advanceTimersByTimeAsync(1_000)
     player.addToQueueEnd(onlineTrack('c'))
     player.removeFromQueue(0)
     await player.seekTo(8_000)
-    change()
+    await change()
     expect(player.currentTrack?.title).toBe(selected)
     expect(player.positionMs).toBe(startMs)
     await player.togglePlayPause()

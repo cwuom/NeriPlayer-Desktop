@@ -26,6 +26,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
+  /** 真的加进去了才发出，取消或失败时没有 */
+  added: [tracks: TrackInfo[]]
 }>()
 
 const { t } = useI18n()
@@ -112,6 +114,7 @@ async function addToPlaylist(playlistId: number) {
       await invoke('add_tracks_to_playlist', { playlistId, tracks: targets.map(toBackendTrack) })
     }
     toast.success(t('library.added_to_playlist'))
+    emit('added', targets)
     emit('update:open', false)
   } catch (e) {
     log.error('Add to playlist failed:', e)
@@ -142,6 +145,7 @@ async function createAndAdd() {
       }
     })
     toast.success(t('library.added_to_playlist'))
+    emit('added', targets)
     emit('update:open', false)
   } catch (e) {
     log.error('Create & add failed:', e)

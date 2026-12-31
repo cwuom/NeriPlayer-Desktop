@@ -13,6 +13,7 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
@@ -60,6 +61,7 @@ const {
   toggleSelectAllVisible,
   invertSelectionVisible,
 } = useTrackSelection(allHistoryTracks, visibleHistoryTracks, historyEntryKey)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode)
 
 // 历史不设上限：首屏只画一批，滚动接近底部再扩
 const RENDER_CHUNK = 100
@@ -211,10 +213,8 @@ function queueSelected() {
 
 function openBatchAddToPlaylist() {
   if (selectedTracks.value.length === 0) return
-  const targets = [...selectedTracks.value]
-  leaveSelectionMode()
   addToPlaylistTarget.value = null
-  addToPlaylistTargets.value = targets
+  addToPlaylistTargets.value = [...selectedTracks.value]
   showAddToPlaylist.value = true
 }
 
@@ -302,7 +302,9 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
         @select-all="toggleSelectAllVisible"
         @invert-selection="invertSelectionVisible"
         @play="playSelected"
+        @play-next="playSelectedNext"
         @queue="queueSelected"
+        @favorite="favoriteSelected"
         @playlist="openBatchAddToPlaylist"
         @download="downloadSelected"
         @exit="leaveSelectionMode"
@@ -379,7 +381,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
       @click="handleTrackMenuClick"
     />
 
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" @added="finishSelection" />
   </div>
 </template>
 

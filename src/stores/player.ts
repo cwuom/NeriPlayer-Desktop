@@ -3,6 +3,7 @@ import { ref, shallowReactive } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizePlaybackSpeed, normalizePlaybackPitch, useSettingsStore } from './settings'
 import { useListenTogetherStore } from './listenTogether'
+import { MAX_SHAREABLE_QUEUE_SIZE } from '@/stores/listenTogether/mapper'
 import { useBiliVideoSkipStore } from './biliVideoSkip'
 import {
   getPlaybackSourceKind, isDirectStreamUrl, isRemotePlaybackTrack, playbackUrlResolver,
@@ -207,7 +208,7 @@ export const usePlayerStore = defineStore('player', () => {
     createPauseGuard(currentRenderedPosition, setRenderedPosition)
   const {
     lastCommandSource, lastCommandSequence, markCommandSource, blockedByListenTogether,
-    internalFollowUpSource, blocksLocalSongInRoom, isRemoteSyncGuardActive,
+    internalFollowUpSource, blocksLocalSongInRoom, songsForRoom, isRemoteSyncGuardActive,
   } = createCommandSource(currentTrack)
   const { rebuildShuffleBag, shiftShuffleIndicesForPlayNext, shiftShuffleIndicesForRemove } = createShuffleOrder(core)
   const {
@@ -237,7 +238,7 @@ export const usePlayerStore = defineStore('player', () => {
   })
   const {
     next: nextLocal, previous: previousLocal, toggleShuffle: toggleShuffleOrder, pendingReplayIndex,
-    addToQueueNext: insertQueueNext, discardSupersededReplay,
+    addToQueueNext: insertQueueNext, addTracksToQueueNext: insertTracksNext, discardSupersededReplay,
     schedulePlaybackStartupWatchdog, resetPlaybackFailures, confirmPlaybackProgress, handlePlaybackFailure,
     recoverStalledPlayback,
   } = createQueueNavigation({
@@ -283,6 +284,35 @@ export const usePlayerStore = defineStore('player', () => {
     if (currentTrack.value !== selected) showUnplayedSelection()
   }
 
+  /** 清空队列后还在播放的那首也算有歌在放 */
+  const nothingToPlay = () => !currentTrack.value && queue.value.length === 0
+
+  /** 和队列里已经有歌时一样，随机播放也照选的先后放完这一批 */
+  function playInOrder(tracks: TrackInfo[]): boolean {
+    if (!playAllLocal(tracks)) return false
+    if (shuffleEnabled.value) {
+      shuffleBag.value = []
+      shuffleFuture.value = tracks.map((_, index) => index).slice(queueIndex.value + 1).reverse()
+    }
+    return true
+  }
+
+  async function addTracksToQueueNextLocal(tracks: TrackInfo[]) {
+    if (blockedByListenTogether('local')) return null
+    const songs = songsForRoom(tracks)
+    const refused = tracks.length - songs.length
+    const limit = useListenTogetherStore().roomId ? MAX_SHAREABLE_QUEUE_SIZE : undefined
+    if (nothingToPlay() && songs.length > 0) {
+      const started = songs.slice(0, limit)
+      return playInOrder(started) ? { added: started.length, refused: tracks.length - started.length } : null
+    }
+    for (const track of songs) releaseHeartbeatOwnership(track, { playNext: true })
+    const selected = currentTrack.value
+    const { added, full } = insertTracksNext(songs, limit)
+    if (currentTrack.value !== selected) showUnplayedSelection()
+    return { added, refused: refused + full }
+  }
+
   function addToQueueEndLocal(track: TrackInfo) {
     releaseHeartbeatOwnership(track)
     appendToQueue(track)
@@ -316,10 +346,11 @@ export const usePlayerStore = defineStore('player', () => {
 
   // 局域网一起听接管期间，队列与切歌操作都转成房间请求（见 player/lanRouting）
   const {
-    next, previous, addToQueueNext, addToQueueEnd, playAll, shufflePlay, playQueueItem, moveQueueItem,
+    next, previous, addToQueueNext, addTracksToQueueNext, addToQueueEnd, playAll, shufflePlay, playQueueItem, moveQueueItem,
     removeFromQueue, clearQueue, toggleRepeatMode, toggleShuffle, cyclePlayMode,
   } = createLanRouting({
     next: nextLocal, previous: previousLocal, addToQueueNext: addToQueueNextLocal, addToQueueEnd: addToQueueEndLocal,
+    addTracksToQueueNext: addTracksToQueueNextLocal,
     playAll: playAllLocal, shufflePlay: shufflePlayLocal, playQueueItem: playQueueItemLocal,
     moveQueueItem: moveQueueItemLocal, removeFromQueue: removeFromQueueLocal, clearQueue: clearQueueLocal,
     toggleRepeatMode: toggleRepeatModeLocal, toggleShuffle: toggleShuffleLocal, cyclePlayMode: cyclePlayModeLocal,
@@ -1803,7 +1834,8 @@ export const usePlayerStore = defineStore('player', () => {
     setLoudnessGain, setEqualizer, setEqualizerPreset, resetAudioEffects,
     applyPersistedSettings, decoderCapabilities,
     startSleepTimer, startSleepTimerEndOfTrack, startSleepTimerEndOfQueue, cancelSleepTimer,
-    playAll, shufflePlay, playQueueItem, addToQueueNext, addToQueueEnd, moveQueueItem, rearrangeQueue, removeFromQueue, clearQueue,
+    playAll, shufflePlay, playQueueItem, addToQueueNext, addTracksToQueueNext, addToQueueEnd, moveQueueItem, rearrangeQueue, removeFromQueue,
+    clearQueue,
     prefetchPlaybackTracks, prefetchIntent, upcomingTrack: () => nextPrefetchTracks()[0] ?? null,
     updateCurrentTrackInfo, saveCustomTrackInfo, patchCurrentTrackSyncPayload, restoreOriginalTrackInfo, hasOriginalTrackInfo, relabelTracks,
     handleDownloadedFileRemoved, withReleasedAudioFile, audioFileOperationFinished, replayWithQuality, downloadedTrackForPlayback,

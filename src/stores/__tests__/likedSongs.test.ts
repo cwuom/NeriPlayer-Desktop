@@ -100,6 +100,40 @@ describe('likedSongs store', () => {
     await flushPromises(60)
   }
 
+  describe('saving a selection', () => {
+    const marks = [{ deviceId: 'd', counter: 1 }]
+
+    it('adds only what is not a favorite yet, without touching the NetEase heart', async () => {
+      const liked = await withFavorites([storedRow('netease:1'), storedRow('bilibili:170001:11', { album: 'Bilibili|11|BV1abc' })])
+      router.on('add_tracks_with_marks', () => marks)
+      expect(await liked.addFavorites([track('netease:1'), biliPart(11), track('netease:2'), biliPart(12)])).toEqual(marks)
+      const sent = router.callsOf('add_tracks_with_marks')[0].args as { playlistId: number, tracks: Array<{ id: string }> }
+      expect(sent.playlistId).toBe(FAVORITES_ID)
+      expect(sent.tracks.map(item => item.id)).toEqual(['netease:2', 'bilibili:170001:12'])
+      expect(mocks.cloudLikes).toEqual([])
+
+      expect(await liked.addFavorites([track('netease:1')])).toEqual([])
+      expect(router.callsOf('add_tracks_with_marks')).toHaveLength(1)
+    })
+
+    it('undoes by the marks of that addition', async () => {
+      const liked = await withFavorites([storedRow('netease:1')])
+      router.on('take_back_marked_tracks', () => 1)
+      expect(await liked.undoAddFavorites(marks)).toBe(1)
+      expect(router.callsOf('take_back_marked_tracks')[0].args).toEqual({ playlistId: FAVORITES_ID, marks })
+    })
+
+    it('fails when the favorites cannot be read or written, and a later try works', async () => {
+      const liked = useLikedSongsStore()
+      router.on('list_playlists', () => { throw new Error('locked') }, () => [{ id: FAVORITES_ID, name: '' }])
+      router.on('get_playlist_tracks', () => [])
+      router.on('add_tracks_with_marks', () => { throw new Error('disk') }, () => marks)
+      await expect(liked.addFavorites([track('netease:1')])).rejects.toThrow('favorites are not readable')
+      await expect(liked.addFavorites([track('netease:1')])).rejects.toThrow('disk')
+      expect(await liked.addFavorites([track('netease:1')])).toEqual(marks)
+    })
+  })
+
   describe('loadLikedPlaylist', () => {
     it('finds the system favorites playlist and mirrors its tracks', async () => {
       const liked = await withFavorites([storedRow('netease:1', { playlist_key: 'k1', sync_payload: { a: 1 } })])

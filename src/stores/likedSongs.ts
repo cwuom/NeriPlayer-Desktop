@@ -24,6 +24,12 @@ interface PlaylistInfo {
 
 type LikedTrack = Pick<TrackInfo, 'id' | 'album' | 'source' | 'syncPayload' | 'playlistKey'>
 
+/** 后端给每次加歌写上的标识，撤销时凭它只拿掉那一次加的 */
+interface MemberMark {
+  deviceId: string
+  counter: number
+}
+
 const DEFAULT_LIKED_PLAYLIST_NAME = FAVORITES_PLAYLIST_NAMES[0]
 
 export const useLikedSongsStore = defineStore('likedSongs', () => {
@@ -176,9 +182,9 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
 
   /** 写完以重读到的内容为准，不在本地拼结果：分 P 的歌单键由后端生成，别的入口也可能同时在改，
    *  按晚到的回执去改列表会盖掉更新的内容 */
-  async function writeAndReload(write: () => Promise<unknown>) {
+  async function writeAndReload<T>(write: () => Promise<T>): Promise<T> {
     const before = changes
-    await write()
+    const result = await write()
     // 变化通知比回执先到时，重读已经开始甚至读完，等它就行
     if (changes === before) {
       changes++
@@ -186,14 +192,37 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     } else if (loadedChanges !== changes) {
       await (queuedLoad ?? loadLikedPlaylist())
     }
+    return result
   }
 
   /** 逐个执行：上一次写完并重读之后，才能判断这一次是收藏还是取消 */
-  function toggleTrack(track: TrackInfo, identity?: BiliCollectionIdentity) {
-    const run = toggles.then(() => applyToggle(track, identity))
+  function inTurn<T>(change: () => Promise<T>): Promise<T> {
+    const run = toggles.then(change)
     toggles = run.catch(() => undefined)
     return run
   }
+
+  const toggleTrack = (track: TrackInfo, identity?: BiliCollectionIdentity) => inTurn(() => applyToggle(track, identity))
+
+  /** 一次收藏多首，已经收藏过的不动。返回新收藏的每一首的标识；没读到收藏或没写成时抛出 */
+  const addFavorites = (tracks: readonly TrackInfo[]) => inTurn(async (): Promise<MemberMark[]> => {
+    if (!isCurrent() && !await (queuedLoad ?? loadLikedPlaylist())) throw new Error('favorites are not readable')
+    const savedIds = new Set(likedTracks.value.map(track => track.id))
+    // 除了 B 站的分 P，id 不同就不是同一首，几百首歌不用逐首比对整张歌单
+    const isSaved = (track: TrackInfo) =>
+      (savedIds.has(track.id) || !!resolveBiliVideoReference(track)) && isTrackLiked(track)
+    const songs = tracks.filter(track => !isSaved(track)).map(toBackendTrack)
+    if (songs.length === 0) return []
+    const playlistId = await ensureLikedPlaylist()
+    return writeAndReload(() => invoke<MemberMark[]>('add_tracks_with_marks', { playlistId, tracks: songs }))
+  })
+
+  /** 只拿掉那一次收藏进去的，返回拿掉了几首；期间取消后又收藏的、别的设备也收藏过的都留着 */
+  const undoAddFavorites = (marks: readonly MemberMark[]) => inTurn(async (): Promise<number> => {
+    const playlistId = likedPlaylistId.value
+    if (playlistId === null) return 0
+    return writeAndReload(() => invoke<number>('take_back_marked_tracks', { playlistId, marks }))
+  })
 
   async function applyToggle(track: TrackInfo, identity?: BiliCollectionIdentity) {
     if (!isCurrent() && !await (queuedLoad ?? loadLikedPlaylist())) return false
@@ -272,6 +301,8 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     isTrackLiked,
     requestToggleTrack,
     toggleTrack,
+    addFavorites,
+    undoAddFavorites,
     start,
     stop,
   }

@@ -14,6 +14,7 @@ import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
@@ -108,6 +109,7 @@ const {
   toggleSelectAllVisible,
   invertSelectionVisible,
 } = useTrackSelection(shownTracks, filteredTracks)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode)
 
 // 定位到当前播放
 const viewRef = ref<HTMLElement | null>(null)
@@ -458,10 +460,8 @@ function openAddToPlaylist(track: TrackInfo) {
 
 function openBatchAddToPlaylist() {
   if (selectedTracks.value.length === 0) return
-  const targets = [...selectedTracks.value]
-  leaveSelectionMode()
   addToPlaylistTarget.value = null
-  addToPlaylistTargets.value = targets
+  addToPlaylistTargets.value = [...selectedTracks.value]
   showAddToPlaylist.value = true
 }
 
@@ -639,7 +639,9 @@ onMounted(() => {
           @select-all="toggleSelectAllVisible"
           @invert-selection="invertSelectionVisible"
           @play="playSelected"
+          @play-next="playSelectedNext"
           @queue="queueSelected"
+          @favorite="favoriteSelected"
           @playlist="openBatchAddToPlaylist"
           @download="downloadSelected"
           @exit="leaveSelectionMode"
@@ -712,7 +714,7 @@ onMounted(() => {
       @click="handleTrackMenuClick"
     />
 
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" @added="finishSelection" />
   </div>
 </template>
 
