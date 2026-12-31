@@ -312,6 +312,46 @@ fn updating_an_unknown_video_part_leaves_the_known_ones_alone() {
     assert_eq!(update(known[..1].to_vec()), ["Edited"]);
 }
 
+/// 知道放的是哪一集、歌单里也有这一集时，说不准是哪一集的整个视频不能跟着改
+#[test]
+fn updating_a_known_video_part_leaves_the_whole_video_alone_unless_it_is_playing() {
+    let database = library();
+    let part = |album: &str, title: &str| TrackInfo {
+        title: title.into(),
+        album: album.into(),
+        source: TrackSource::Bilibili,
+        ..track("bilibili:170001", "")
+    };
+    let whole = part("", "Whole");
+    let mut playing = part("Bilibili|1|BV1", "Edited");
+    let update = |tracks: &[TrackInfo], playing: &TrackInfo| {
+        let mut store = load(&database);
+        store.playlists[0].tracks = tracks.to_vec();
+        save(&database, &store);
+        let rename = |existing: &TrackInfo| {
+            Ok(TrackInfo {
+                title: "Edited".into(),
+                ..existing.clone()
+            })
+        };
+        update_members_in(&database, None, playing, 9, rename).unwrap();
+        let tracks = load(&database).playlists[0].tracks.clone();
+        tracks.into_iter().map(|it| it.title).collect::<Vec<_>>()
+    };
+    let rows = [
+        whole.clone(),
+        part("Bilibili|1|BV1", "One"),
+        part("Bilibili|2|BV1", "Two"),
+    ];
+
+    assert_eq!(update(&rows, &playing), ["Whole", "Edited", "Two"]);
+    assert_eq!(update(&rows[..1], &playing), ["Edited"]);
+
+    // 从整个视频那一行放起来，播放时才查出是第一集
+    playing.playlist_key = Some(playlist_track_identity_key_pub(&whole));
+    assert_eq!(update(&rows, &playing), ["Edited", "Edited", "Two"]);
+}
+
 #[test]
 fn adding_again_withdraws_only_deletions_without_tokens() {
     let database = library();

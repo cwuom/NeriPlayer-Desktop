@@ -189,10 +189,15 @@ fn update_members_in(
         has_key(&member.track, &key)
             || (same_id && !are_different_video_parts(&member.track, track))
     });
-    // 不知道放的是哪一个分 P，歌单里又有好几个时，只认说得准的那一行
+    // 有的行不知道是哪一个分 P：有说得准的那一行就只认它，还有正在播放的那一行
+    let part = video_part(track);
     let parts: BTreeSet<_> = members.iter().map(|it| video_part(&it.track)).collect();
-    if video_part(track).is_none() && parts.len() > 1 {
-        members.retain(|member| has_key(&member.track, &key));
+    if parts.len() > 1 {
+        let playing = track.playlist_key.as_deref().unwrap_or(&key);
+        members.retain(|member| match part {
+            Some(_) => video_part(&member.track) == part || has_key(&member.track, playing),
+            None => has_key(&member.track, &key),
+        });
     }
     if members.is_empty() {
         return Ok(0);
