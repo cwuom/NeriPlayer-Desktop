@@ -4,6 +4,8 @@
 mod error;
 pub mod json;
 mod session;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -443,17 +445,18 @@ impl Runtime {
             )
         };
         drop(checks);
-        for session in sessions.values() {
-            session.close(&CallError::new("mod sandbox died"));
-        }
         // 只记正在执行代码的。几个同时在运行时说不清是谁，这次就都不记
-        let [suspect] = suspects else {
-            return;
+        let culprit = match suspects {
+            [suspect] => sessions.values().find(|session| session.number == *suspect),
+            _ => None,
         };
-        let culprit = sessions.values().find(|session| session.number == *suspect);
+        // 先记账再告诉等着的人：谁一收到失败就再调用它，也得先看到它已经被停用
         if let (Some(culprit), Some(host)) = (culprit, self.host.upgrade()) {
             let message = "the script process crashed while this mod was running";
             host.on_fault(&culprit.mod_id, Failure::Crashed, message);
+        }
+        for session in sessions.values() {
+            session.close(&CallError::new("mod sandbox died"));
         }
     }
 }
