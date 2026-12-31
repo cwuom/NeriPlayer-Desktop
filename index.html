@@ -13,7 +13,8 @@
         font-style: normal;
         font-weight: 100 700;
         font-display: block;
-        src: url(/fonts/MaterialSymbolsRounded.woff2) format('woff2');
+        /* 固定 GRAD=0、opsz=24，保留全部图标与填充/字重变化；TTF 避免 FreeType 按字号重复解压 */
+        src: url(/fonts/MaterialSymbolsRounded.ttf) format('truetype');
       }
       @font-face {
         font-family: 'Inter';

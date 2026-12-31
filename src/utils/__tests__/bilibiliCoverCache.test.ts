@@ -250,7 +250,7 @@ describe('BilibiliCoverImage component contract', () => {
       new URL('../../components/BilibiliCoverImage.vue', import.meta.url),
       'utf8',
     )
-    expect(componentSource).toMatch(/buildBiliThumbnailUrl\(props\.src, \.\.\.props\.thumbnail\)/)
+    expect(componentSource).toMatch(/buildBiliThumbnailUrl\(src, \.\.\.props\.thumbnail\)/)
     expect(componentSource).toMatch(/watch\(source, /)
     expect(componentSource).toMatch(/normalizeProxiedCoverUrl\(source\.value\)/)
   })

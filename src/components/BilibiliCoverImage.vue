@@ -8,6 +8,7 @@ import {
   resolveCoverImage,
 } from '@/utils/bilibiliCover'
 import { isBackendCover } from '@/utils/cover/serverCover'
+import { withCoverSize } from '@/utils/trackCover'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 
@@ -16,7 +17,7 @@ defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<{
   src?: string | null
   alt?: string
-  /** 列表行按显示尺寸（设备像素）取 B 站缩略图，不拉原图；其它来源不受影响 */
+  /** 按显示尺寸（设备像素）取 B 站、网易云缩略图；后端管理的封面保留原地址 */
   thumbnail?: readonly [number, number]
 }>(), {
   src: '',
@@ -29,9 +30,15 @@ const resolvedSrc = ref('')
 let resolveRequestToken = 0
 let renderRetryCount = 0
 
-const source = computed(() => props.src && props.thumbnail
-  ? buildBiliThumbnailUrl(props.src, ...props.thumbnail)
-  : props.src || '')
+const source = computed(() => {
+  const src = props.src || ''
+  if (!props.thumbnail || isBackendCover(src)) return src
+  return withCoverSize(
+    buildBiliThumbnailUrl(src, ...props.thumbnail),
+    Math.max(...props.thumbnail),
+    true,
+  )
+})
 
 watch(source, (src) => {
   resolveRequestToken++

@@ -16,7 +16,7 @@ const emit = defineEmits<{ open: [] }>()
   <button type="button" class="home-card" :class="{ round }" data-rove :title="name" @click="emit('open')">
     <span class="card-cover">
       <span class="material-symbols-rounded" aria-hidden="true">{{ round ? 'person' : 'queue_music' }}</span>
-      <BilibiliCoverImage v-if="coverUrl" :src="coverUrl" loading="lazy" />
+      <BilibiliCoverImage v-if="coverUrl" :src="coverUrl" :thumbnail="[368, 368]" loading="lazy" />
     </span>
     <span class="card-name">{{ name }}</span>
     <span v-if="meta" class="card-meta">{{ meta }}</span>

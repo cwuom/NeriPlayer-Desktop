@@ -6,6 +6,28 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
 
 const read = path => readFile(new URL(path, import.meta.url), 'utf8')
+// FreeType 为 WOFF2 的每个字号/变体复制整份解压数据，图标字体要保留为共享的 SFNT。
+const iconFont = await readFile(new URL('../public/fonts/MaterialSymbolsRounded.ttf', import.meta.url))
+assert.equal(iconFont.readUInt32BE(0), 0x00010000, 'icons must use an uncompressed TrueType font')
+const iconTables = new Map(Array.from({ length: iconFont.readUInt16BE(4) }, (_, index) => [
+  iconFont.toString('ascii', 12 + index * 16, 16 + index * 16),
+  iconFont.readUInt32BE(20 + index * 16),
+]))
+for (const table of ['cmap', 'glyf', 'GSUB', 'fvar']) {
+  assert.ok(iconTables.has(table), 'icon font must retain ' + table)
+}
+assert.equal(iconFont.readUInt16BE(iconTables.get('maxp') + 4), 6524, 'keep every icon glyph')
+const variationTable = iconTables.get('fvar')
+const axesOffset = variationTable + iconFont.readUInt16BE(variationTable + 4)
+const axisCount = iconFont.readUInt16BE(variationTable + 8)
+const axisSize = iconFont.readUInt16BE(variationTable + 10)
+const axes = Array.from({ length: axisCount }, (_, index) => {
+  const offset = axesOffset + index * axisSize
+  return [iconFont.toString('ascii', offset, offset + 4), ...[4, 8, 12].map(field =>
+    iconFont.readInt32BE(offset + field) / 65536)]
+})
+assert.deepEqual(axes, [['FILL', 0, 0, 1], ['wght', 100, 400, 700]])
+assert.match(await read('../index.html'), /MaterialSymbolsRounded\.ttf\) format\('truetype'\)/)
 const fontsPath = new URL('../src/modules/settings/fonts.ts', import.meta.url)
 assert.ok(existsSync(fontsPath), 'appearance font controls must provide independent font stacks')
 

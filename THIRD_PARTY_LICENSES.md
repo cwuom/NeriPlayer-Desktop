@@ -31,9 +31,11 @@ NeriPlayer Desktop 按根目录的 [GPL-3.0-or-later 许可证](LICENSE) 发布�
 | 字体 | 位置 | 许可 |
 | --- | --- | --- |
 | Inter | `public/fonts/Inter-Variable.woff2` | SIL Open Font License 1.1 |
-| Material Symbols Rounded | `public/fonts/MaterialSymbolsRounded.woff2` | Apache-2.0 |
+| Material Symbols Rounded | `public/fonts/MaterialSymbolsRounded.ttf` | Apache-2.0 |
 | MiSans | `public/fonts/MiSans-*.woff2`、`public/fonts/misans-normal/` | 小米 MiSans 字体知识产权许可协议，以官方协议为准 |
 | Fraunces、Geist Mono、Caveat | npm 包 `@fontsource-variable/*` | SIL Open Font License 1.1 |
+
+Material Symbols Rounded 经本项目修改为未压缩 TTF，并固定 `GRAD=0`、`opsz=24`；保留全部图标与填充、字重变化。生成脚本为 `scripts/prepare-icon-font.py`。
 
 ## English
 
@@ -65,6 +67,8 @@ license notices, and the notices shipped with the component prevail. Use `cargo 
 | Font | Location | License |
 | --- | --- | --- |
 | Inter | `public/fonts/Inter-Variable.woff2` | SIL Open Font License 1.1 |
-| Material Symbols Rounded | `public/fonts/MaterialSymbolsRounded.woff2` | Apache-2.0 |
+| Material Symbols Rounded | `public/fonts/MaterialSymbolsRounded.ttf` | Apache-2.0 |
 | MiSans | `public/fonts/MiSans-*.woff2`, `public/fonts/misans-normal/` | Xiaomi MiSans font license; the official agreement prevails |
 | Fraunces, Geist Mono, Caveat | npm packages `@fontsource-variable/*` | SIL Open Font License 1.1 |
+
+Material Symbols Rounded is modified into an uncompressed TTF with `GRAD=0` and `opsz=24` fixed, retaining all icons and fill/weight variations. The preparation script is `scripts/prepare-icon-font.py`.

@@ -59,7 +59,7 @@ onMounted(() => void local.start())
           >
             <span class="playlist-cover">
               <span class="material-symbols-rounded" aria-hidden="true">queue_music</span>
-              <BilibiliCoverImage v-if="item.coverUrl" :src="item.coverUrl" loading="lazy" />
+              <BilibiliCoverImage v-if="item.coverUrl" :src="item.coverUrl" :thumbnail="[72, 72]" loading="lazy" />
             </span>
             <span v-if="!collapsed" class="playlist-name">{{ item.name }}</span>
           </a>

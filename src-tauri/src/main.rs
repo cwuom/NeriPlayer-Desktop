@@ -11,7 +11,23 @@ use neri_player_desktop::state::AppState;
 use std::time::Duration;
 use tauri::Manager;
 
+/// 尽早限制 glibc arena 数与大分配阈值，让启动时的临时数据更容易在释放后归还系统。
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tune_linux_allocator() {
+    const SMALL_HEAP: i32 = 128 * 1024;
+    const MAX_ARENAS: i32 = 4;
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, SMALL_HEAP);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, SMALL_HEAP);
+        libc::mallopt(libc::M_ARENA_MAX, MAX_ARENAS);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn tune_linux_allocator() {}
+
 fn main() {
+    tune_linux_allocator();
     // 被自己启动来运行模组的那个进程只做这一件事，应用的其余部分一概不初始化
     if std::env::args().nth(1).as_deref() == Some(neri_mod::SANDBOX_ARGUMENT) {
         neri_mod::run_sandbox();
