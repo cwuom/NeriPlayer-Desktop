@@ -65,6 +65,9 @@ async function component(path, dependencyOverrides = {}) {
     vue, 'vue-i18n': { useI18n: () => ({ t: translate }) },
     '@tauri-apps/api/core': { isTauri: () => true },
     '@/stores/player': { usePlayerStore: () => player },
+    '@/composables/player/useUndoActions': { useUndoActions: () => ({
+      deletePreset: id => player.deleteAudioEffectsPreset(id), resetEffects: () => player.resetAudioEffects(),
+    }) },
     '@/modules/audioEffects/model': model,
     '@/modules/audioEffects/listening': listening,
     '@/modules/audioEffects/editorLayout': editorLayout,

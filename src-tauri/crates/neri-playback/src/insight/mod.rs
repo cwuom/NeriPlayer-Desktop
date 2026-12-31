@@ -53,7 +53,10 @@ pub fn spawn_file_analysis(
     let stop = Arc::clone(&cancel);
     let handle = thread::Builder::new()
         .name("mood-analysis".into())
-        .spawn(move || done(analyze_file(&source, &title, &lyrics, &stop)))
+        .spawn(move || {
+            neri_neural::priority::lower_current_thread();
+            done(analyze_file(&source, &title, &lyrics, &stop));
+        })
         .map_err(|error| error.to_string())?;
     crate::player::register_file_scan(&path.to_string_lossy(), cancel, handle);
     Ok(())

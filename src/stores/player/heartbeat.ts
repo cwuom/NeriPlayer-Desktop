@@ -336,10 +336,10 @@ export function createHeartbeat(ctx: HeartbeatContext) {
 
   /**
    * 冷启动只恢复开关和插入记录，不补歌：开始播放或切歌时再检查。
-   * fromTray：从托盘重建页面不是冷启动，心动会话照旧接回，不看「记住播放模式」
+   * session：从托盘重建页面、撤销清空队列都不是冷启动，心动会话照旧接回，不看「记住播放模式」
    */
-  function restoreHeartbeatState(fromTray: HeartbeatSession | null = null) {
-    const state = fromTray
+  function restoreHeartbeatState(session: HeartbeatSession | null = null) {
+    const state = session
       ?? (settings.keepPlaybackMode ? readPersistedHeartbeatState(localStorage.getItem(STORAGE_KEY)) : null)
     if (!state) return
     const queued = new Set(queue.value.map(heartbeatKey))
@@ -347,6 +347,7 @@ export function createHeartbeat(ctx: HeartbeatContext) {
     setInsertedKeys(stillQueued(state.insertedKeys))
     pinnedNextKeys = stillQueued(state.pinnedNextKeys)
     heartbeatEnabled.value = state.enabled
+    if (session) persistHeartbeatState()
   }
 
   function isHeartbeatInserted(track: TrackInfo): boolean {

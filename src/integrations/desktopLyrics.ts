@@ -20,6 +20,7 @@ import {
   type DesktopLyricsStyle,
 } from '@/modules/desktopLyrics/style'
 import { anchoredPositionMs, type PlaybackAnchor } from '@/modules/desktopLyrics/timeline'
+import { pollPlayback } from '@/modules/desktopLyrics/playbackPoll'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
 import { randomUuid } from '@/utils/compat/uuid'
@@ -51,7 +52,7 @@ export function installDesktopLyricsBridge(options: DesktopLyricsBridgeOptions =
   const lyrics = useCurrentLyricsStore()
   let active = false
   let disposed = false
-  let timer: ReturnType<typeof setInterval> | null = null
+  let stopPoll: (() => void) | null = null
   let stopLines: WatchStopHandle | null = null
   let stopLock: WatchStopHandle | null = null
   let releaseLyrics: (() => void) | null = null
@@ -209,8 +210,8 @@ export function installDesktopLyricsBridge(options: DesktopLyricsBridgeOptions =
     stopLines = null
     stopLock?.()
     stopLock = null
-    if (timer) clearInterval(timer)
-    timer = null
+    stopPoll?.()
+    stopPoll = null
     releaseLyrics?.()
     releaseLyrics = null
     lastSent = ''
@@ -243,7 +244,15 @@ export function installDesktopLyricsBridge(options: DesktopLyricsBridgeOptions =
     releaseLyrics = lyrics.acquire()
     stopLines = watch(() => lyrics.lines, () => publish(true))
     stopLock = watch(() => style().locked, () => applyLock())
-    timer = setInterval(() => publish(), 150)
+    stopPoll = pollPlayback({
+      isPlaying: () => player.isPlaying,
+      changes: () => [
+        player.currentTrack, offsets.effectiveOffsetMs(player.currentTrack), settings.desktopLyrics, settings.locale,
+        player.isPlaying ? null : player.interpolatedPositionMs,
+      ],
+      intervalMs: 150,
+      run: publish,
+    })
     publish()
   }
 

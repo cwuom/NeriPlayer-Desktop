@@ -9,8 +9,10 @@ import {
 } from '@/stores/listenTogether/protocol'
 import { useI18n } from 'vue-i18n'
 import { useLanStore } from '@/stores/lan'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import LanLobby from './listen-together/LanLobby.vue'
 import LanRoomView from './listen-together/LanRoomView.vue'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
@@ -58,8 +60,11 @@ function close() {
   emit('update:open', false)
 }
 
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => props.open, panelRef)
+
 function handleKeydown(event: KeyboardEvent) {
-  if (!props.open || event.key !== 'Escape' || event.defaultPrevented) return
+  if (!props.open || event.key !== 'Escape' || event.defaultPrevented || isImeKey(event)) return
   // 消费掉 ESC, 阻止全局快捷键继续关闭下层 (对齐 Android 返回语义)
   event.preventDefault()
   close()
@@ -254,11 +259,14 @@ onUnmounted(() => {
     <Transition name="dialog">
       <div v-if="open" class="lt-overlay" @click="close">
         <div
+          ref="panelRef"
           class="lt-dialog"
           role="dialog"
           aria-modal="true"
           :aria-label="t('listen_together.title')"
+          tabindex="-1"
           @click.stop
+          @keydown.tab="keepTabInside"
         >
     <header class="lt-header">
       <div class="lt-header-icon">
@@ -283,7 +291,7 @@ onUnmounted(() => {
           </template>
         </div>
       </div>
-      <button class="lt-close" @click="close">
+      <button class="lt-close" :title="t('common.close')" :aria-label="t('common.close')" @click="close">
         <span class="material-symbols-rounded">close</span>
       </button>
     </header>

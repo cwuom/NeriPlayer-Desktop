@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
-import { ref } from 'vue'
+import { ref, toRaw } from 'vue'
 import ts from 'typescript'
 
 // player store 拆成 player.ts 与 player/ 下的切片，拼接全部源码后按名称查找实现
@@ -60,7 +60,7 @@ function fixture({
     queue, queueIndex, currentTrack, positionMs, isPlaying, isLoadingAudio, hasPlaybackSession, queueSelectionNeedsPlayback: ref(false),
     lastCommandSource, lastCommandSequence, lastSeekCommand,
     shuffleEnabled: ref(shuffle), repeatMode: ref('all'), volume: ref(0.6), durationMs: ref(180000),
-    buildPersistedPlaybackQueue,
+    buildPersistedPlaybackQueue, toRaw,
     // 没有模组改过歌名
     originalsOf: tracks => tracks, originalOf: track => track,
     useSettingsStore: () => ({ keepProgress: true, keepPlaybackMode: true }),

@@ -30,6 +30,7 @@ import { usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useToastStore } from '@/stores/toast'
 import { collectionWebUrl } from '@/utils/collectionLinks'
 import { formatTrackDuration } from '@/utils/timeFormat'
+import { isImeKey } from '@/modules/shortcuts/imeKey'
 
 defineOptions({ name: 'NeteaseHomeListView' })
 
@@ -152,7 +153,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
       </button>
       <div v-if="itemCount > 0" class="header-search">
         <span class="material-symbols-rounded search-icon" aria-hidden="true">search</span>
-        <input v-model="searchQuery" class="search-input" :placeholder="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" :aria-label="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" @keydown.esc="searchQuery = ''" />
+        <input v-model="searchQuery" class="search-input" :placeholder="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" :aria-label="t(isSongs ? 'player.search_tracks' : 'home.search_playlists')" @keydown.esc="isImeKey($event) || (searchQuery = '')" />
       </div>
     </header>
 
@@ -253,7 +254,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
               @focusin="player.prefetchIntent(track)"
               @contextmenu.prevent.stop="openTrackMenu($event, track)"
             >
-              <button v-if="selectionMode" type="button" class="track-select" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
+              <button v-if="selectionMode" type="button" class="track-select" :title="t('download.select')" :aria-label="t('download.select')" :aria-pressed="selectedIds.has(track.id)" @click.stop="onTrackClick($event, () => toggleSelected(track.id), true)">
                 <span class="material-symbols-rounded filled">{{ selectedIds.has(track.id) ? 'check_circle' : 'radio_button_unchecked' }}</span>
               </button>
               <div v-else class="track-index">
@@ -264,7 +265,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
                 <BilibiliCoverImage v-if="track.coverUrl" :src="track.coverUrl" loading="lazy" />
                 <span v-else class="material-symbols-rounded filled">music_note</span>
               </div>
-              <div class="track-info">
+              <div class="track-info" role="button" tabindex="0" data-press>
                 <div class="track-title">{{ track.title }}</div>
                 <div class="track-meta">
                   <span v-if="content.reasons[track.id]" class="track-reason">{{ content.reasons[track.id] }}</span>{{ track.artist }}<span v-if="track.album" class="track-meta-album"> · {{ track.album }}</span>
@@ -272,7 +273,7 @@ function openPlaylistMenu(event: MouseEvent, playlist: HomePlaylist) {
               </div>
               <div class="track-album">{{ track.album }}</div>
               <div class="track-duration">{{ formatTrackDuration(track.durationMs) }}</div>
-              <button v-if="!selectionMode" type="button" class="track-more" @click.stop="openTrackMenu($event, track)">
+              <button v-if="!selectionMode" type="button" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, track)">
                 <span class="material-symbols-rounded">more_vert</span>
               </button>
             </div>

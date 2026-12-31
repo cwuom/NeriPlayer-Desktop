@@ -19,7 +19,7 @@ export interface LocalQueueActions {
   playQueueItem(index: number, commandSource?: PlaybackCommandSource): Promise<void>
   moveQueueItem(fromIndex: number, toIndex: number, expectedQueue?: readonly TrackInfo[]): boolean
   removeFromQueue(index: number): void
-  clearQueue(): void
+  clearQueue(): (() => void) | null
   toggleRepeatMode(): Promise<void>
   toggleShuffle(): Promise<void>
   cyclePlayMode(): Promise<void>
@@ -99,7 +99,8 @@ export function createLanRouting(local: LocalQueueActions, modes: ModeState) {
     moveQueueItem: (...args: Parameters<LocalQueueActions['moveQueueItem']>) =>
       route(lan => { lan.move(args[0], args[1]); return true }, () => local.moveQueueItem(...args)),
     removeFromQueue: (index: number) => route(lan => lan.remove(index), () => local.removeFromQueue(index)),
-    clearQueue: () => route(lan => lan.clear(), () => local.clearQueue()),
+    // 房间的队列归主持人，本机恢复不了
+    clearQueue: () => route(lan => { lan.clear(); return null }, () => local.clearQueue()),
     toggleRepeatMode: () => route(
       lan => settled(() => lan.setMode(NEXT_REPEAT[modes.repeatMode.value], modes.shuffleEnabled.value)),
       () => local.toggleRepeatMode(),

@@ -86,8 +86,13 @@ const PCM_CAPACITY: Duration = Duration::from_secs(4);
 /// 新会话不再等人声以后，到真正接过声音要用的时间
 const HANDOVER: Duration = Duration::from_millis(300);
 const DECODE_IDLE_SLEEP: Duration = Duration::from_millis(2);
-const DECODE_FULL_WAIT: Duration = Duration::from_millis(10);
-const DECODE_PAUSED_WAIT: Duration = Duration::from_millis(20);
+/// 缓冲满了以后隔多久再补一次；不超过律动分析一帧的时长，界面拿到的电平和以前一样密
+const DECODE_FULL_WAIT: Duration = Duration::from_millis(40);
+/// 还在等别的线程（人声、预缓冲）时多久看一次
+const DECODE_PENDING_WAIT: Duration = Duration::from_millis(10);
+/// 暂停而且无事可做时的上限；继续、停止都会马上叫醒，这里只兜住没人叫醒的两种情况：
+/// 已经换到别的歌、暂停中打开卡拉 OK
+const DECODE_PAUSED_WAIT: Duration = Duration::from_millis(500);
 const READY_POLL: Duration = Duration::from_millis(20);
 const FADE_STEP: Duration = Duration::from_millis(10);
 /// 流出错后每次错误回调歇这么久再返回
@@ -457,6 +462,7 @@ impl PlaybackShared {
             self.gain_reset.store(true, Ordering::Release);
         }
         self.paused.store(false, Ordering::Release);
+        self.wake_waiters();
     }
 
     /// 不带淡入的继续：淡出暂停停在 0 增益，不恢复的话整首歌都没有声音
@@ -486,19 +492,27 @@ impl PlaybackShared {
         duration_to_frames(EFFECTS_RECOVER_TARGET, self.sample_rate).max(1)
     }
 
-    /// 解码线程没事可做时等一会儿：暂停时输出回调不消费，播放时每 10ms 只腾出 10ms 的空间，
-    /// 2ms 忙眠一秒唤醒 500 次纯耗电。condvar 有界等待，resume/stop 会 notify 立即唤醒；
-    /// ring 有 4 秒容量，这点解码延迟不可能造成欠载
+    /// 解码线程没事可做时等一会儿，`resume`、`stop` 会马上叫醒它。
+    /// 拿到锁以后才看状态，叫醒的一方也先拿锁，所以不会刚看完就错过，一直睡到上限
     fn wait_for_room(&self) {
-        let wait = if self.paused.load(Ordering::Acquire) {
+        let Ok(guard) = self.wake_lock.lock() else {
+            thread::sleep(DECODE_IDLE_SLEEP);
+            return;
+        };
+        if !self.cancelled.load(Ordering::Acquire) {
+            let _ = self.wake.wait_timeout(guard, self.idle_wait());
+        }
+    }
+
+    fn idle_wait(&self) -> Duration {
+        let settled = self.finished.load(Ordering::Acquire)
+            || self.ring.writable_samples() < self.channels.max(1);
+        if !settled || self.buffering.load(Ordering::Acquire) {
+            DECODE_PENDING_WAIT
+        } else if self.paused.load(Ordering::Acquire) {
             DECODE_PAUSED_WAIT
         } else {
             DECODE_FULL_WAIT
-        };
-        if let Ok(guard) = self.wake_lock.lock() {
-            let _ = self.wake.wait_timeout(guard, wait);
-        } else {
-            thread::sleep(DECODE_IDLE_SLEEP);
         }
     }
 
@@ -670,8 +684,6 @@ impl FileReleaseRequest {
 impl PlaybackSession {
     fn play(&self) -> Result<(), String> {
         self.shared.resume();
-        // 唤醒可能在暂停态长睡的解码线程（见 PlaybackShared::wait_for_room）
-        self.shared.wake.notify_all();
         self.stream.play()
     }
 
@@ -684,7 +696,7 @@ impl PlaybackSession {
 
     fn stop(&mut self) {
         self.shared.cancelled.store(true, Ordering::Release);
-        self.shared.wake.notify_all();
+        self.shared.wake_waiters();
         let _ = self.stream.pause();
         // stop 是会话终态，此后只会读它的 source 重建新会话（seek 回滚也是）。
         // 独占流不能等会话 drop 才归还设备，否则同一设备上的新会话打不开

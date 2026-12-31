@@ -149,7 +149,7 @@ pub async fn update_check(state: State<'_, UpdaterState>) -> CommandResult<Updat
         return Ok(result);
     };
     let manifest = fetcher(state.routes.start())?
-        .fetch_manifest(MANIFEST_URL, public_key)
+        .fetch_manifest(MANIFEST_URL, public_key, current_build_epoch())
         .await
         .inspect_err(|error| log::warn!(target: "update", "check failed: {error}"))?;
     if manifest.build_epoch <= current_build_epoch() {

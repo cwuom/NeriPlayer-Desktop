@@ -21,6 +21,7 @@ use neri_common::error::{AppError, AppResult};
 pub const DATABASE_FILE: &str = "neri_user_data.db";
 
 static USER_DATABASE: OnceLock<UserDatabase> = OnceLock::new();
+static DAMAGED_FILE: Mutex<Option<String>> = Mutex::new(None);
 static OPEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 用户数据根目录（与历史 JSON 文件同目录，便于迁移与备份）
@@ -46,7 +47,8 @@ impl UserDatabase {
     /// 打开（或创建）数据库文件并迁移到最新 schema
     ///
     /// 文件损坏时把原文件连同 WAL 一起隔离到 `.corrupt-<ts>` 保留现场，再建新库。
-    /// 新库没有同步基线，下一轮同步只会从云端补回数据而不会传播删除
+    /// 新库没有同步基线，下一轮同步只会从云端补回数据而不会传播删除。
+    /// 隔离后的文件名留给页面提示一次，见 [`take_damaged_file`]
     pub fn open(path: &Path) -> AppResult<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -58,6 +60,10 @@ impl UserDatabase {
                     target: "database",
                     "用户数据库损坏, 原文件已隔离到 {quarantined:?}, 重新建库: {error}"
                 );
+                *DAMAGED_FILE.lock() = quarantined
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned());
                 Self::open_checked(path)
             }
             result => result,
@@ -118,6 +124,11 @@ impl UserDatabase {
         transaction.commit()?;
         Ok(value)
     }
+}
+
+/// 本次启动隔离的损坏数据库文件名，取走一次后不再返回
+pub fn take_damaged_file() -> Option<String> {
+    DAMAGED_FILE.lock().take()
 }
 
 /// 进程级用户数据库，首次访问时打开、迁移并导入旧版 JSON
@@ -264,6 +275,9 @@ mod tests {
                     .starts_with(&format!("{DATABASE_FILE}.corrupt-"))
             });
         assert!(quarantined, "the corrupt original must be preserved");
+        let name = take_damaged_file().expect("the page must be told once");
+        assert!(name.starts_with(&format!("{DATABASE_FILE}.corrupt-")));
+        assert_eq!(take_damaged_file(), None);
     }
 
     #[test]

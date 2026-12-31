@@ -301,6 +301,11 @@ The `1.0.0` in package / Cargo metadata is packaging metadata, unrelated to the 
     download metadata, and cloud sync.
   - `neri-listentogether`: Listen Together protocol, sessions, and WebSocket; the frontend part lives in
     `src/stores/listenTogether/`.
+  - `neri-lanltw`: LAN Listen Together protocol, room state machine, transport, and room discovery.
+  - `neri-dnssd`: macOS system DNS-SD (mDNSResponder) registration and browsing.
+  - `neri-mod`: script engine, isolated process, packages, permission checks, and networking of mods, with the same
+    interface as Android.
+  - `neri-update`: manifest, signatures, patches, and file replacement of in-app incremental updates.
   - `neri-common`, `neri-model`: errors, atomic writes, credential storage, config backup codec, and shared models.
 - `scripts/`, `tools/quality/`, `.github/workflows/`
   - Frontend regressions, development startup, FFmpeg and inference runtime builds, interoperability helpers, quality gates, CI, and releases.
@@ -387,7 +392,8 @@ The app itself takes no new platforms; write a mod for a new source. This sectio
 #### 3. Modify downloads, local music, or tags
 
 1. Inspect `src/modules/download/`, `src/stores/download.ts`, `commands/download_cmd/` (`mod.rs`, `publish.rs`,
-   `sidecars.rs`, `handover.rs`, `catalog.rs`, `recovery.rs`, `validation.rs`, `artwork.rs`), and
+   `sidecars.rs`, `handover.rs`, `catalog.rs`, `recovery.rs`, `validation.rs`, `artwork.rs`,
+   `resume.rs`, `parallel_range.rs`, `reservation.rs`, `extension.rs`), and
    `download_metadata.rs` / `downloads.rs` in `neri-library`.
 2. For scans and tags, inspect `commands/local_files_cmd.rs` plus `library/local_index.rs`
    and `library/local_file_tags.rs` in `neri-library`. Distinguish indexes, playlist entries, and actual files.
@@ -514,7 +520,7 @@ and the lyrics page visibly janky. The compatibility layer therefore sets `WEBKI
 unpatched WebKit ignores it. Separately, nvidia-drm does not support `drmWaitVBlank`, so WebKit falls back to a 60Hz
 timer and the WebView tops out at 60fps on NVIDIA-driven displays.
 
-Settings → Motion Settings → High refresh rate (`src-tauri/src/linux_high_refresh.rs`, off by default, applied on restart)
+Settings → Performance & diagnostics → High refresh rate (`src-tauri/src/linux_high_refresh.rs`, off by default, applied on restart)
 lifts that cap: when the driver refuses, a `drmWaitVBlank` exported by the executable emulates vblank at the CRTC's
 refresh period, WebKit's `PreferPageRenderingUpdatesNear60FPS` is turned off before the page loads, and the GTK3
 frame clock is given the monitor's refresh interval. While it is on and `WEBKIT_FORCE_VBLANK_TIMER` is not set
@@ -646,7 +652,8 @@ Current workflow boundaries:
   regression scripts and Vitest (with a coverage summary), and the build; quality gates (module boundaries,
   IPC contract, and their self-tests); rustfmt, debug / release Clippy, the full workspace test suite, and Rust
   coverage (`cargo llvm-cov`) on Linux; locked Rust checks and selected tests for four targets; and bundled
-  FFmpeg decoder checks on Windows x64, macOS arm64, and Linux x64.
+  FFmpeg decoder checks plus checks of the inference runtime with the real models on Windows x64, macOS arm64,
+  and Linux x64.
 - **Artifacts / `artifacts.yml`**: main / master pushes or manual dispatch. Produces four-target test packages,
   retaining installers for 3 days and metadata for 14 days, without publishing a GitHub Release.
 - **Launch smoke test / `scripts/smoke/`**: Artifacts and Release install and start every freshly built package once. It passes when

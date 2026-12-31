@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 import { IDENTITY, clampPan, panBy, zoomAround, type ViewerTransform } from '@/modules/viewer/zoom'
 import { createWheelInterpreter } from '@/modules/viewer/trackpad'
@@ -198,6 +199,8 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 useEscapeClose(() => props.open, () => emit('close'))
+const panelRef = ref<HTMLElement>()
+const { keepTabInside } = useDialogFocus(() => props.open, panelRef)
 </script>
 
 <template>
@@ -205,10 +208,13 @@ useEscapeClose(() => props.open, () => emit('close'))
     <Transition name="cover-preview">
       <div
         v-if="open"
+        ref="panelRef"
         class="cover-preview"
         role="dialog"
         aria-modal="true"
         :aria-label="title || t('player.cover_preview')"
+        tabindex="-1"
+        @keydown.tab="keepTabInside"
         @wheel="onWheel"
         @gesturestart="onGestureStart"
         @gesturechange="onGestureChange"

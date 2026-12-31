@@ -236,6 +236,12 @@ pub async fn set_pitch(pitch: f32, state: State<'_, AppState>) -> AppResult<()> 
     Ok(())
 }
 
+/// 页面开始或停止画随音乐律动的背景
+#[tauri::command]
+pub fn set_audio_level_wanted(wanted: bool) {
+    crate::playback_ticker::want_audio_level(wanted);
+}
+
 #[tauri::command]
 pub async fn set_vinyl_effect(enabled: bool, state: State<'_, AppState>) -> AppResult<()> {
     state.player.lock().set_vinyl_effect(enabled);

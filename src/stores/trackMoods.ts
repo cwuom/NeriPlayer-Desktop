@@ -11,6 +11,7 @@ import {
   backfillTrackMoods,
   fetchTrackMoods,
   lookupTrackMood,
+  stopMoodAnalysis,
 } from '@/modules/insight/trackMoodApi'
 import { createLogger } from '@/utils/logger'
 import { summarizeLogError } from '@/utils/logSanitizer'
@@ -92,6 +93,11 @@ export const useTrackMoodsStore = defineStore('trackMoods', () => {
   watch([shownKeys, () => settings.trackMoodEnabled, () => settings.trackInsightSource], () => {
     void reload()
     backfill()
+  })
+
+  watch(() => settings.trackMoodEnabled, enabled => {
+    if (enabled) return
+    stopMoodAnalysis().catch(error => log.warn('mood analysis not stopped:', summarizeLogError(error)))
   })
 
   /**

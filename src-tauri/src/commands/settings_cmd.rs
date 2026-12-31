@@ -298,6 +298,8 @@ pub struct BiliAudioResult {
     pub mime_type: String,
     /// 实际分 P 的时长（view 给出），社区跳过片段用它核对视频版本
     pub duration_ms: Option<u64>,
+    /// 视频只有一个分 P：没写明分 P 的歌放的一定是它
+    pub single_part: bool,
 }
 
 #[derive(Serialize)]
@@ -374,6 +376,13 @@ impl<'a, L: BiliVideoLookup> RecordedViews<'a, L> {
         info
     }
 
+    fn has_single_part(&self, bvid: &str) -> bool {
+        self.seen
+            .lock()
+            .iter()
+            .any(|info| info.bvid == bvid && info.pages.len() == 1)
+    }
+
     fn page_duration_ms(&self, bvid: &str, cid: u64) -> Option<u64> {
         self.seen
             .lock()
@@ -446,6 +455,7 @@ pub async fn get_bili_audio_url(
     let candidates = build_bili_audio_candidates(&fallback_streams);
     let quality_key = bili_quality_key(&best).to_string();
     let duration_ms = views.page_duration_ms(&real_bvid, real_cid);
+    let single_part = views.has_single_part(&real_bvid);
     Ok(BiliAudioResult {
         bvid: real_bvid,
         cid: real_cid,
@@ -456,6 +466,7 @@ pub async fn get_bili_audio_url(
         quality_key,
         mime_type: best.mime_type,
         duration_ms,
+        single_part,
     })
 }
 
@@ -1739,6 +1750,7 @@ mod tests {
         // 被放弃的视频里有同一个 cid，也不能借用它的时长
         assert_eq!(views.page_duration_ms("BV123", 22), Some(245_000));
         assert_eq!(views.page_duration_ms("BV123", 99), None);
+        assert!(!views.has_single_part("BV123"));
 
         let untimed = FakeViews::default().with_avid(video(456, "song", vec![intro()]));
         let views = RecordedViews::new(&untimed);
@@ -1746,6 +1758,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(views.page_duration_ms("BV456", 11), None, "时长未知时不猜");
+        assert!(views.has_single_part("BV456"));
     }
 
     const SPEC_BVID: &str = "BV1uVRiBXETe";

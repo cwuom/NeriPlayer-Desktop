@@ -274,6 +274,10 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
   - `neri-platform`：平台请求、授权、元数据与 Cookie Jar；不在前端复制平台签名或凭据逻辑。
   - `neri-library`：数据库、本地扫描与标签、歌单、歌词解析 / 匹配、统计、下载元数据与云同步。
   - `neri-listentogether`：一起听协议、会话与 WebSocket；前端部分在 `src/stores/listenTogether/`。
+  - `neri-lanltw`：局域网一起听协议、房间状态机、传输与房间发现。
+  - `neri-dnssd`：macOS 系统 DNS-SD（mDNSResponder）注册与浏览封装。
+  - `neri-mod`：模组的脚本引擎、隔离进程、安装包、权限核对与联网，与 Android 端同一套接口。
+  - `neri-update`：应用内增量更新的清单、签名、补丁与替换文件。
   - `neri-common`、`neri-model`：错误、原子写入、凭据存储、配置备份编解码与共享数据模型。
 - `scripts/`、`tools/quality/`、`.github/workflows/`
   - 前端回归、开发启动、FFmpeg 与推理运行库构建、跨端辅助检查、质量门禁与 CI / 发布。
@@ -346,7 +350,7 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
 
 1. 查看 `src/modules/download/`、`src/stores/download.ts` 与
    `commands/download_cmd/`（`mod.rs`、`publish.rs`、`sidecars.rs`、`handover.rs`、`catalog.rs`、`recovery.rs`、
-   `validation.rs`、`artwork.rs`），以及 `neri-library` 的 `download_metadata.rs`、`downloads.rs`。
+   `validation.rs`、`artwork.rs`、`resume.rs`、`parallel_range.rs`、`reservation.rs`、`extension.rs`），以及 `neri-library` 的 `download_metadata.rs`、`downloads.rs`。
 2. 修改扫描和标签时检查 `commands/local_files_cmd.rs`，以及 `neri-library` 的 `library/local_index.rs`
    与 `library/local_file_tags.rs`，区分索引、歌单记录和真实文件。
 3. 保留任务取消、恢复、sidecar 与清单一致性；使用测试文件验证失败 / 取消不会破坏原文件。
@@ -453,7 +457,7 @@ Debian / Ubuntu 打包的 WebKitGTK（含 AppImage 内置的 Ubuntu 22.04 版）
 `WEBKIT_FORCE_DMABUF_RENDERER=1`；未打补丁的 WebKit 不读取该变量。另外 nvidia-drm 不支持
 `drmWaitVBlank`，WebKit 会退回 60Hz 定时器，NVIDIA 驱动的显示器上 WebView 最高 60fps。
 
-「设置 → 动效设置 → 高刷新率」（`src-tauri/src/linux_high_refresh.rs`，默认关闭，重启生效）解除这个上限：
+「设置 → 性能与诊断 → 高刷新率」（`src-tauri/src/linux_high_refresh.rs`，默认关闭，重启生效）解除这个上限：
 驱动不支持时由可执行文件导出的 `drmWaitVBlank` 按 CRTC 刷新周期模拟 vblank，在页面加载前关闭 WebKit 的
 `PreferPageRenderingUpdatesNear60FPS`，并给 GTK3 帧时钟补上显示器的刷新间隔。开启时若未显式设置
 `WEBKIT_FORCE_VBLANK_TIMER`，会把它设为 `0`，兼容层不再强制定时 vblank。开关存为配置目录下的空文件

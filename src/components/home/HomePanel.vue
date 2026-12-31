@@ -1,30 +1,24 @@
 <script setup lang="ts">
 // 从首页右上角按钮下面展开的面板；不用居中弹窗，展开后首页仍然看得见
-import { nextTick, ref, watch } from 'vue'
+import { ref } from 'vue'
+import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
 
 const open = defineModel<boolean>('open', { required: true })
 defineProps<{ title: string }>()
 
-const panelRef = ref<HTMLElement | null>(null)
-let opener: Element | null = null
+const panelRef = ref<HTMLElement>()
 
 useEscapeClose(() => open.value, () => { open.value = false })
-
-// 面板挂在 body 末尾，打开时把焦点带进来，关掉再还给原来的按钮，键盘才能接着用
-watch(open, async isOpen => {
-  if (isOpen) opener = document.activeElement
-  await nextTick()
-  if (isOpen) panelRef.value?.focus({ preventScroll: true })
-  else if (opener instanceof HTMLElement) opener.focus({ preventScroll: true })
-})
+// 遮罩虽然不压暗，后面的首页一样点不到
+const { keepTabInside } = useDialogFocus(() => open.value, panelRef)
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="home-panel">
       <div v-if="open" class="home-panel-overlay" @click.self="open = false">
-        <section ref="panelRef" class="home-panel" role="dialog" tabindex="-1" :aria-label="title">
+        <section ref="panelRef" class="home-panel" role="dialog" aria-modal="true" tabindex="-1" :aria-label="title" @keydown.tab="keepTabInside">
           <header class="home-panel-header">
             <h3>{{ title }}</h3>
             <slot name="actions" />

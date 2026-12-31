@@ -78,4 +78,20 @@ describe('AddToPlaylistDialog', () => {
     expect(saved.tracks.map(item => item.source)).toEqual(['subsonic', 'subsonic', 'netease', 'local'])
     expect(saved.tracks.map(item => item.id)).toEqual(tracks.map(item => item.id))
   })
+
+  it('says that the playlists could not be read and loads them after Retry', async () => {
+    mocks.router!.set('list_playlists', () => { throw 'Database error: unable to open database file' },
+      () => [{ id: 7, name: 'Mix', track_count: 0 }])
+    app = createApp(() => h(AddToPlaylistDialog, { open: true, tracks: [track('netease:1')] }))
+    app.use(createPinia()).mount(document.body.appendChild(document.createElement('div')))
+    await flushPromises()
+    const dialog = document.querySelector('.atp-dialog')!
+    expect(dialog.textContent).toContain('library.load_failed_reason')
+    expect(dialog.textContent).not.toContain('library.playlist_empty_title')
+
+    dialog.querySelector<HTMLElement>('.load-failed-retry')!.click()
+    await flushPromises()
+    expect(dialog.querySelector('.load-failed')).toBeNull()
+    expect(dialog.textContent).toContain('Mix')
+  })
 })
