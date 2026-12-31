@@ -1028,6 +1028,62 @@ describe('songs on the dislike list', () => {
     expect(titles(engine.loads)).toEqual(['a', 'c'])
   })
 
+  it('are not among the songs still to come', async () => {
+    const untilMs = Date.now() + 60_000
+    await dislike(disliked('b'), disliked('e', { permanent: false, blockUntilMs: untilMs }))
+    expect(player.remainingInQueue()).toBeNull()
+    player.playAll(tracks('a', 'b', 'c', 'd', 'e'))
+    await settled()
+    expect(player.remainingInQueue()).toBe(2)
+    await player.next()
+    expect(player.remainingInQueue()).toBe(1)
+    await player.toggleShuffle()
+    // 随机播放时 a 又成了没播过的
+    expect(player.remainingInQueue()).toBe(2)
+    await player.pause()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(player.remainingInQueue()).toBe(3)
+  })
+
+  it('all count as still to come when there is nothing else', async () => {
+    await dislike(disliked('a'), disliked('b'), disliked('c'))
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    expect(player.remainingInQueue()).toBe(2)
+  })
+
+  it('are announced when their skips are used up and they play again', async () => {
+    const back = { ...counted('b', 2, 2), title: 'b' }
+    await dislike(back)
+    const answer = host.invoke
+    host.invoke = async (command, args) => {
+      const result = await answer(command, args)
+      return command === 'record_dislike_outcome' ? { ...result as object, released: [back] } : result
+    }
+    player.playAll(tracks('a', 'b', 'c'))
+    await settled()
+    await player.next()
+    await settled()
+    const { useToastStore } = await import('@/stores/toast')
+    const { default: i18n } = await import('@/i18n')
+    expect(playing()).toBe('b')
+    expect(useToastStore().messages.map(({ text }) => text))
+      .toEqual([i18n.global.t('player.heartbeat_dislike_song_released', { artist: 'artist', count: 2, song: 'b' })])
+  })
+
+  it('are still skipped when counting the skip fails', async () => {
+    await dislike(counted('b', 2))
+    host.invoke = async (command, args) => {
+      if (command === 'record_dislike_outcome') throw new Error('database is locked')
+      return engine.invoke(command, args)
+    }
+    player.playAll(tracks('a', 'b', 'c'))
+    await endOfSong()
+    expect([playing(), player.isPlaying]).toEqual(['c', true])
+    const { useToastStore } = await import('@/stores/toast')
+    expect(useToastStore().messages).toEqual([])
+  })
+
   it('come back by themselves once their days are over', async () => {
     await dislike(disliked('b', { permanent: false, blockUntilMs: Date.now() + 60_000 }))
     player.playAll(tracks('a', 'b', 'c'))
