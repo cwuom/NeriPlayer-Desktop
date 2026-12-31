@@ -398,7 +398,7 @@ describe('lyricOffset store', () => {
       await flushPromises()
 
       expect(offsets.offsets).toEqual({ 'netease:1': 300 })
-      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: { 'netease:1': 300 } } }])
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 300 } } } }])
     })
 
     it('keeps a reset from another device when a default changes', async () => {
@@ -410,7 +410,7 @@ describe('lyricOffset store', () => {
       await flushPromises()
 
       expect(offsets.offsets).toEqual({ 'netease:1': 300, 'netease:2': 0 })
-      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: { 'netease:1': 300, 'netease:2': 0 } } }])
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:1': { from: 200, to: 300 } } } }])
     })
 
     it('keeps a delta that became zero on record, so old copies cannot bring it back', async () => {
@@ -423,7 +423,8 @@ describe('lyricOffset store', () => {
       await flushPromises()
 
       expect(offsets.offsets).toEqual({ 'netease:5': 0, 'qq:1': 40 })
-      expect(mocks.persisted).toEqual([{ command: 'replace_lyric_offsets', args: { offsets: { 'netease:5': 0, 'qq:1': 40 } } }])
+      // 只送这次换算的，别的歌可能刚被同步改过
+      expect(mocks.persisted).toEqual([{ command: 'rebase_lyric_offsets', args: { changes: { 'netease:5': { from: 500, to: 0 } } } }])
       expect(offsets.getUserOffsetMs(synced)).toBe(0)
       expect(offsets.effectiveOffsetMs(synced)).toBe(1500)
       offsets.replaceFromSync({ 'netease:5': 300 })

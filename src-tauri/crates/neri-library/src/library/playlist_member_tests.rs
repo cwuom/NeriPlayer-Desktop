@@ -691,24 +691,39 @@ fn a_new_default_offset_reaches_the_playlists_so_a_sync_keeps_it() {
         (first.as_str(), 500),
         (second.as_str(), -40),
     ];
-    // 网易云默认多了 200：归零的不再有记录
+    database
+        .write(|transaction| lyric_offsets::replace(transaction, &records(&before)))
+        .unwrap();
+    // 网易云默认多了 200。界面还不知道 netease:3 已经被同步从 40 改成了 90
+    let changes: BTreeMap<String, OffsetChange> = [
+        ("netease:1", 500),
+        ("netease:2", 200),
+        ("netease:3", 40),
+        (first.as_str(), 500),
+    ]
+    .into_iter()
+    .map(|(key, from)| {
+        let to = from - 200;
+        (key.to_string(), OffsetChange { from, to })
+    })
+    .collect();
+    let rebase = || {
+        database
+            .write(|transaction| rebase_lyric_offsets(transaction, &changes))
+            .unwrap()
+    };
+    let playlists_changed = rebase();
+    // 换算成 0 的也留着记录
     let after = [
         ("netease:1", 300),
-        ("netease:3", -110),
+        ("netease:2", 0),
+        ("netease:3", 90),
         ("qq:1", 500),
         (first.as_str(), 300),
         (second.as_str(), -40),
     ];
-    let rebase = |offsets: &[(&str, i64)]| {
-        let offsets = records(offsets);
-        database
-            .write(|transaction| rebase_lyric_offsets(transaction, &offsets))
-            .unwrap()
-    };
-    database
-        .write(|transaction| lyric_offsets::replace(transaction, &records(&before)))
-        .unwrap();
-    let playlists_changed = rebase(&after);
+    let recorded = || database.read(lyric_offsets::load_from).unwrap();
+    assert_eq!(recorded(), records(&after));
 
     let stored = load(&database);
     let offsets = |playlist: usize| -> Vec<(String, i64)> {
@@ -742,6 +757,7 @@ fn a_new_default_offset_reaches_the_playlists_so_a_sync_keeps_it() {
         (vec![("qq:1".to_string(), 500)], 1)
     );
     assert!(playlists_changed);
-    // 没有变化就不动歌单
-    assert!(!rebase(&after));
+    // 同一次改动送来两遍也不会换算两次
+    assert!(!rebase());
+    assert_eq!(recorded(), records(&after));
 }

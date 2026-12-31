@@ -133,11 +133,6 @@ function writeSongMeta(map: Record<string, SongOffsetMeta>) {
   }
 }
 
-/** 后端按整数毫秒存储，clamp 之后的值可能带小数 */
-function roundedOffsets(map: Record<string, number>): Record<string, number> {
-  return Object.fromEntries(Object.entries(map).map(([key, value]) => [key, Math.round(value)]))
-}
-
 function persistOffsets(command: string, args: Record<string, unknown>, map: Record<string, number>) {
   if (preloadedUserData()) {
     void persistUserData(command, args).catch((error) => {
@@ -311,7 +306,7 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
   function rebaseSource(source: LyricOffsetSource, prevDefault: number, newDefault: number) {
     if (prevDefault === newDefault) return
     const next = { ...offsets.value }
-    let changed = false
+    const changes: Record<string, { from: number; to: number }> = {}
     for (const key of Object.keys(next)) {
       const recorded = metaOf(key)?.source ?? inferredSongSource(key)
       const songSource = recorded === 'none' ? inferredSongSource(key) : recorded
@@ -319,12 +314,12 @@ export const useLyricOffsetStore = defineStore('lyricOffset', () => {
       if (!shouldRebaseLyricOffset(songSource === 'none' ? null : songSource, source, delta)) continue
       // 换算成 0 也要记着：播放队列和播放历史里的副本还带着旧偏移
       next[key] = clampLyricOffsetMs(rebaseLyricUserOffsetMs(delta, prevDefault, newDefault))
-      changed = true
+      changes[key] = { from: Math.round(delta), to: next[key] }
     }
-    if (changed) {
-      offsets.value = next
-      persistOffsets('replace_lyric_offsets', { offsets: roundedOffsets(next) }, next)
-    }
+    if (!Object.keys(changes).length) return
+    offsets.value = next
+    // 只送换算过的，这里的其余几首可能比数据库里的旧
+    persistOffsets('rebase_lyric_offsets', { changes }, next)
   }
 
   // 读入磁盘设置（hydration）时只更新基线；之后用户改默认才 rebase。
