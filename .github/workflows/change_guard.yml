@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Look for weakened tests, relaxed checks and data that no longer loads
-        uses: cwuom/NeriGuard@ad2d44f84283ad5913ef1d2117e2bcfa131c6072 # v1.1.0 之后，加上了 saved-data 与 data-at-risk
+        uses: cwuom/NeriGuard@08f7829e2609fec7541a4a7b1aa7d71cc44b1bf9 # v1.1.0 之后，加上了 saved-data 与 data-at-risk
 
       # 只列出，不会失败：检查都绿了以后，照着这份清单在真机上试就行
       - name: List what to try on a real computer
