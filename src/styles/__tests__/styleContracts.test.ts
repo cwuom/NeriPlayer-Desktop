@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
+import { compileString } from 'sass'
 import { describe, expect, it } from 'vitest'
+import { parse } from 'vue/compiler-sfc'
 
 const files = readdirSync('src', { recursive: true, encoding: 'utf8' })
   .filter(path => /\.(?:vue|scss)$/.test(path))
@@ -13,6 +15,19 @@ describe('style contracts', () => {
   // 只写深色底、不换文字颜色的面板，在浅色主题下是深底黑字
   it('draws the dark player panels through the shared mixin', () => {
     expect(filesWith(/var\(--np-panel\)/)).toEqual(['styles/np-panel.scss'])
+  })
+
+  // 按钮平时是透明的，模糊一直开着就会跟着歌词每帧重算
+  it('blurs behind the lyric display buttons only while they are shown', () => {
+    const source = parse(readFileSync('src/components/LyricsView.vue', 'utf8')).descriptor.styles[0].content
+    const css = compileString(source.replaceAll('@/', ''), { loadPaths: ['src'] }).css
+    const rules = [...css.matchAll(/([^{}]*\.lyrics-display-controls[^{}]*)\{([^{}]*)\}/g)]
+      .map(([, selector, body]) => ({ selector: selector.trim(), body }))
+    const blurred = rules.filter(({ body }) => /(?<!-webkit-)backdrop-filter: blur/.test(body))
+    const shown = rules.filter(({ body }) => /opacity: 1/.test(body))
+
+    expect(shown).toHaveLength(3)
+    expect(blurred).toEqual(shown)
   })
 
   // MiSans 700 以上只有一个 5 MB 的 Bold 文件，界面上用一个字就要当场解压；只有歌词需要这么粗

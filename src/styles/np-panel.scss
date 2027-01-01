@@ -23,3 +23,18 @@
   --state-hover: rgb(255 255 255 / 0.08);
   --state-pressed: rgb(255 255 255 / 0.13);
 }
+
+/* 毛玻璃底色：要和 panel 一起用。模糊由 glass-blur 单独给，平时看不见的面板不必一直算 */
+@mixin glass-tint {
+  background: color-mix(in oklab, var(--np-panel) 54%, transparent);
+
+  /* 没有 backdrop-filter 的 WebKitGTK 用回不透明底色，后面的歌词才不会透上来 */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    background: var(--np-panel);
+  }
+}
+
+@mixin glass-blur {
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
+}
