@@ -28,7 +28,6 @@ rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rquickjs = { workspace = true, features = ["allocator"] }
-dlmalloc.workspace = true
 rsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -38,6 +37,9 @@ tokio.workspace = true
 url.workspace = true
 urlencoding.workspace = true
 uuid.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+dlmalloc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

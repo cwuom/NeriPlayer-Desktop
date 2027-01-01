@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 mod heap;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -11,7 +12,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::api::transport::FallbackHttp;
-use heap::SolverHeap;
 use neri_common::error::{AppError, AppResult};
 
 const MAX_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
@@ -405,14 +405,22 @@ async fn on_solver_thread<T: Send + 'static>(
         .map_err(|_| AppError::Api("YouTube JS challenge task cancelled".into()))?
 }
 
+/// Windows 释放后本来就会把大块内存还给系统。dlmalloc 在那里只退回内存、不退回地址，每解一次都会漏一段
+fn new_runtime() -> rquickjs::Result<Runtime> {
+    #[cfg(windows)]
+    return Runtime::new();
+    #[cfg(not(windows))]
+    Runtime::new_with_alloc(heap::SolverHeap::new())
+}
+
 fn evaluate(
     script: &str,
     budget: Duration,
     memory_bytes: usize,
     stack_bytes: usize,
 ) -> AppResult<String> {
-    let runtime = Runtime::new_with_alloc(SolverHeap::new())
-        .map_err(|_| AppError::Api("YouTube JS runtime unavailable".into()))?;
+    let runtime =
+        new_runtime().map_err(|_| AppError::Api("YouTube JS runtime unavailable".into()))?;
     runtime.set_memory_limit(memory_bytes);
     runtime.set_max_stack_size(stack_bytes);
     let deadline = Instant::now() + budget;
