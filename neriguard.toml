@@ -1,0 +1,73 @@
+# NeriGuard 的设置，用法见 tools/quality/README.md 的“防止走捷径”，每一项的含义见
+# https://github.com/cwuom/NeriGuard/blob/main/docs/configuration.md
+
+[paths]
+tests = [
+    "**/__tests__/**", "**/*.test.*", "**/tests/**", "**/tests.rs", "**/*_tests.rs", "**/test_*.py",
+    "scripts/test-*.mjs",
+]
+# 跑全部回归脚本的那个文件自己不含检查
+ignore = ["scripts/test-frontend.mjs", "**/fixtures/**", "vendor/**"]
+
+[tests]
+# #[ignore] 的用例要真实网址、真实曲库或真实声卡，只在本机手动跑；把平时会跑的用例改成 #[ignore] 仍会报告
+switched_off = ["ignore"]
+
+# 判断对错的脚本；它们和产品代码不能在同一个 PR 里改
+[gates]
+paths = [
+    # 只写首字母：测试 test_*.py 不是裁判，可以和产品代码一起改
+    "tools/quality/c*.py", "tools/quality/d*.py", "tools/quality/i*.py", "tools/quality/m*.py", "tools/quality/q*.py", "tools/quality/ts_complexity.mjs",
+    "eslint.config.js", ".github/workflows/change_guard.yml",
+]
+
+# 工作流里少跑一项就会报告；cargo test、clippy、vitest 这些常见命令 NeriGuard 自己认得
+[checks]
+names = [
+    'pnpm (?:test|lint|typecheck|unit:coverage|build)\b', 'cargo llvm-cov\b', 'check-(?:runtime-deps|glibc|appimage-tray)\b',
+    'tools/quality/\w+\.py\b', 'node --test\b',
+]
+
+# 下面的数字和名单只能往严的方向改
+[[ratchet.limits]]
+file = "config/quality/crap-scope.json"
+keys = ["unscoped_failure_baseline"]
+looser = "higher"
+
+[[ratchet.lists]]
+file = "config/quality/crap-scope.json"
+key = "source_patterns"
+looser = "shorter"
+
+[[ratchet.lists]]
+file = "config/quality/ipc-contract.json"
+key = "unreferenced_baseline"
+looser = "longer"
+
+[[ratchet.limits]]
+file = "config/quality/module-boundaries.json"
+keys = ["rust.max_*", "frontend.max_*", "frontend.legacy_*.*", "frontend.ui_invoke_baseline.*"]
+looser = "higher"
+
+[[ratchet.limits]]
+file = ".github/workflows/build.yml"
+pattern = '--fail-under-lines (\d+)'
+looser = "lower"
+
+# 旧版本写进磁盘或同步盘、新版本还要读的类型。只在同一个版本的前后端之间传的（多数命令、托盘窗口）不算
+[saved]
+types = [
+    "src-tauri/crates/neri-common/src/config_backup.rs",
+    "src-tauri/crates/neri-library/src/**.rs",
+    "src-tauri/crates/neri-model/src/**.rs",
+    "src-tauri/crates/neri-mod/src/manifest/*.rs",
+    "src-tauri/crates/neri-mod/src/store/*.rs",
+    "src-tauri/crates/neri-neural/src/align/store.rs",
+    "src-tauri/crates/neri-platform/src/api/subsonic/*.rs",
+    "src-tauri/crates/neri-platform/src/auth/state.rs",
+    "src-tauri/crates/neri-playback/src/processing/dsp_settings.rs",
+    "src-tauri/src/commands/download_cmd/*.rs",
+    "src-tauri/src/commands/sync_cmd/config_file.rs",
+    "src-tauri/src/settings/*.rs",
+    "src-tauri/src/startup/guard.rs",
+]
