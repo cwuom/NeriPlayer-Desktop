@@ -60,7 +60,9 @@ export function useDialogFocus(isOpen: () => boolean, panel: Panel) {
     const active = document.activeElement
     // 停在底部提示上时也要接走，提示过几秒就没了
     const focusLeftBehind = !active || active === document.body || !!panel.value?.contains(active) || active.matches(TOAST_ACTION)
-    if (target?.isConnected && focusLeftBehind) target.focus({ preventScroll: true })
+    // 打开它的控件已经不在了（例如提示里的按钮），就回到下面还开着的窗口
+    const next = target?.isConnected ? target : openPanels[openPanels.length - 1]?.value
+    if (focusLeftBehind) next?.focus({ preventScroll: true })
   }
 
   function keepTabInside(event: KeyboardEvent) {

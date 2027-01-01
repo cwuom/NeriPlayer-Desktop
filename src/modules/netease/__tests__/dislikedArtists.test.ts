@@ -21,7 +21,13 @@ describe('artist keys match Android DislikeArtistKeyTest', () => {
   })
 
   it('splits the display artist and keeps the legacy string when there is no artist list', () => {
-    expect(dislikeArtistKeys(' Beta // Alpha /  ', [])).toEqual(new Set(['artist:beta', 'artist:alpha', 'beta // alpha /']))
+    expect(dislikeArtistKeys(' Beta // Alpha /  ', [])).toEqual(new Set(['artist:beta', 'artist:alpha', 'beta // alpha /', 'artist:beta, alpha']))
+  })
+
+  it('finds and takes back the mark an older desktop version made for the whole name', () => {
+    const old = [...dislikeArtistKeys('Alpha, Beta', [])][0]
+    expect(dislikeArtistKeys('Alpha / Beta', [])).toContain(old)
+    expect(dislikeArtistChoices('Alpha / Beta', []).every(choice => choice.keys.includes(old))).toBe(true)
   })
 
   it('prefers the provider id for new marks', () => {

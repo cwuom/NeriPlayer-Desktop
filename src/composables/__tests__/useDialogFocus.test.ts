@@ -110,6 +110,25 @@ describe('dialog focus', () => {
     expect(focused(), 'the toast is gone in a few seconds').toBe(element('#opener'))
   })
 
+  it('returns to the dialog below when the button that opened the upper one is gone', async () => {
+    mount()
+    await show()
+    const action = document.body.appendChild(document.createElement('button'))
+    action.focus()
+    const upperOpen = ref(true)
+    const upper = createApp(() => h(M3Dialog, { open: upperOpen.value, title: 'Update' }))
+    upper.use(createI18n({ legacy: false, locale: 'en', messages: { en: { common: { confirm: 'OK', cancel: 'Cancel' } } } }))
+    upper.mount(document.body.appendChild(document.createElement('div')))
+    await nextTick()
+    await nextTick()
+    expect(focused()).toBe(document.querySelectorAll('.m3-dialog')[1])
+    action.remove()
+    upperOpen.value = false
+    await nextTick()
+    expect(focused()).toBe(panel())
+    upper.unmount()
+  })
+
   it('leaves focus alone when the content took it or it already moved elsewhere', async () => {
     mount(true)
     await show()
