@@ -111,9 +111,10 @@ export function createQueueEditing(ctx: QueueEditingContext) {
         if (nextQueueIndex !== previousQueueIndex || queueSelectionNeedsPlayback.value) {
           shuffleBag.value = shuffleBag.value.filter(index => index !== nextQueueIndex)
           // 插进来的一批歌接替了被移除的那首，第一首既被选中又排在待播里；在队列里直接点了待播的任何一首也一样。
-          // 播它时要取走，否则过一会儿又播一次
+          // 播它时要取走最近的那一次，否则过一会儿又播一遍；之后另外点的重播还留着
           const picked = queueSelectionNeedsPlayback.value || requestedQueueIndex !== undefined
-          if (picked) shuffleFuture.value = shuffleFuture.value.filter(index => index !== nextQueueIndex)
+          const waiting = shuffleFuture.value.lastIndexOf(nextQueueIndex)
+          if (picked && waiting >= 0) shuffleFuture.value.splice(waiting, 1)
         }
         if (previousQueueIndex >= 0 && nextQueueIndex !== previousQueueIndex && !queueSelectionNeedsPlayback.value) {
           shuffleHistory.value.push(previousQueueIndex)
