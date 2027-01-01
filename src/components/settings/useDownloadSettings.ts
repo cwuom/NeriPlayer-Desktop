@@ -143,15 +143,15 @@ export function useDownloadSettings(ipc: SettingsIpc) {
   }
 
   function cancelAllDownloads() {
-    downloadStore.cancelAllDownloads()
+    void downloadStore.cancelAllDownloads()
   }
 
   function cancelDownload(trackId: string) {
-    downloadStore.cancelDownload(trackId)
+    void downloadStore.cancelDownload(trackId)
   }
 
   function goToDownloads() {
-    router.push('/downloads')
+    void router.push('/downloads')
   }
 
   return {

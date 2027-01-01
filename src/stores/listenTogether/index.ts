@@ -763,7 +763,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
         if (!stillCurrent()) return
       }
       if (urls.length === 0) {
-        sendEvent({ type: 'LINK_UNAVAILABLE', requestTrackStableKey: stableKey })
+        void sendEvent({ type: 'LINK_UNAVAILABLE', requestTrackStableKey: stableKey })
         return
       }
       const { queue, resolvedIndex } = toShareableQueueSnapshot(
@@ -772,7 +772,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
       const track = queue[resolvedIndex]
       if (!track || track.stableKey !== stableKey || !track.streamUrl) return
       // 只带这首歌和它的直链，不附整份队列（对齐 Android LINK_READY）
-      sendEvent({
+      void sendEvent({
         type: 'LINK_READY',
         track,
         currentIndex: resolvedIndex,
@@ -799,7 +799,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     _lastRequestedLinkStableKey = track.stableKey
     _lastRequestedLinkAt = now
     const player = usePlayerStore()
-    sendEvent({
+    void sendEvent({
       type: 'REQUEST_LINK',
       track,
       currentIndex,
@@ -1175,7 +1175,7 @@ export const useListenTogetherStore = defineStore('listenTogether', () => {
     if (!liveRoomSettings.value || !isController.value) return
     liveRoomSettings.value = { ...liveRoomSettings.value, ...newSettings }
     if (connectionState.value === 'connected') {
-      sendEvent({
+      void sendEvent({
         type: 'UPDATE_SETTINGS',
         roomSettings: liveRoomSettings.value,
       })

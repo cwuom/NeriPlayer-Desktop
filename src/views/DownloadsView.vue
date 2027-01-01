@@ -62,7 +62,7 @@ const downloadContextMenuTarget = ref<DownloadContextTarget | null>(null)
 
 onMounted(() => {
   void downloadStore.initEvents().catch(error => log.error('Download listener failed:', error))
-  downloadStore.loadDownloads()
+  void downloadStore.loadDownloads()
 })
 
 const sortedDownloads = computed(() => {
@@ -281,7 +281,7 @@ function playDownloadedTrack(track: DownloadedTrack) {
     toggleSelected(track.id)
     return
   }
-  player.play(downloadToTrack(track))
+  void player.play(downloadToTrack(track))
 }
 
 function openDownloadContextMenu(event: MouseEvent, target: DownloadContextTarget) {

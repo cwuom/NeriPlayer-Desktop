@@ -354,4 +354,30 @@ mod tests {
     fn schema_version_matches_migration_count() {
         assert_eq!(SCHEMA_VERSION as usize, MIGRATIONS.len());
     }
+
+    /// 已经发布过的迁移不会再跑一次：改了旧脚本，新装的和升级上来的数据库就不一样了。
+    /// 要改结构就加一个新版本，把它的摘要加在最后
+    #[test]
+    fn published_migrations_never_change() {
+        use sha2::{Digest, Sha256};
+
+        let digests: Vec<String> = MIGRATIONS
+            .iter()
+            .map(|migration| {
+                let digest = Sha256::digest(migration.replace("\r\n", "\n").as_bytes());
+                digest[..8]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect()
+            })
+            .collect();
+        let published = [
+            "09fb66f18bdd7785",
+            "44eb9eea347e9fa0",
+            "550395fc8524a8d9",
+            "bce79a5eaa0f48bf",
+            "d5ddc95991e0770e",
+        ];
+        assert_eq!(digests, published);
+    }
 }

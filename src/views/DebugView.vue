@@ -82,9 +82,9 @@ async function probePlatform(platform: string): Promise<'success' | 'failed'> {
 }
 
 function testAll() {
-  testNetease()
-  testBilibili()
-  testYouTube()
+  void testNetease()
+  void testBilibili()
+  void testYouTube()
 }
 
 function probeStatusText(status: string): string {
@@ -111,13 +111,13 @@ function formatSyncTime(ts: number, configured: boolean): string {
 }
 
 function goBack() {
-  router.push('/')
+  void router.push('/')
 }
 
 function hideDebugMode() {
   settingsStore.devModeEnabled = false
   toast.success(t('settings.debug_hidden_toast'))
-  router.push('/settings')
+  void router.push('/settings')
 }
 
 async function loadDebugCookieStorageStatus() {

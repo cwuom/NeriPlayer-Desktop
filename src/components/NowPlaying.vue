@@ -261,11 +261,11 @@ const {
 } = useNowPlayingCover()
 
 function onSeek(progress: number) {
-  player.seekTo(Math.round(progress * player.durationMs))
+  void player.seekTo(Math.round(progress * player.durationMs))
 }
 
 function onLyricSeek(ms: number) {
-  player.seekTo(ms)
+  void player.seekTo(ms)
 }
 
 const isFavorite = computed(() => likedSongs.isTrackLiked(player.currentTrack, true))
@@ -377,17 +377,17 @@ function triggerControlFeedbackPulse(direction: 'prev' | 'next' | 'misc' = 'misc
 function handlePrevClick() {
   trackSwitchDirection.value = 'prev'
   triggerControlFeedbackPulse('prev')
-  player.previous()
+  void player.previous()
 }
 
 function handleNextClick() {
   trackSwitchDirection.value = 'next'
   triggerControlFeedbackPulse('next')
-  player.next()
+  void player.next()
 }
 
 function handleTogglePlayPause() {
-  player.togglePlayPause()
+  void player.togglePlayPause()
 }
 
 const shuffleMode = useShuffleModeButton()
@@ -399,7 +399,7 @@ function handleToggleShuffle() {
 
 function handleToggleRepeatMode() {
   triggerControlFeedbackPulse('misc')
-  player.toggleRepeatMode()
+  void player.toggleRepeatMode()
 }
 
 function handleOpenQueue() {

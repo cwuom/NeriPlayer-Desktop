@@ -103,11 +103,14 @@ fn slow_connections_are_combined_to_outpace_the_bitrate() {
     let (counter, highest) = (Arc::clone(&active), Arc::clone(&peak));
     let url = serve_ranges(Arc::clone(&body), move |_, slice, stream| {
         highest.fetch_max(counter.fetch_add(1, Ordering::AcqRel) + 1, Ordering::AcqRel);
-        for piece in slice.chunks(PER_CONNECTION_BPS / 50) {
+        // 按时间点发，不按间隔睡：忙的机器每次都会睡过头，攒起来单连接就比写的慢得多
+        let started = Instant::now();
+        for (sent, piece) in slice.chunks(PER_CONNECTION_BPS / 50).enumerate() {
+            let due = started + Duration::from_millis(20) * sent as u32;
+            thread::sleep(due.saturating_duration_since(Instant::now()));
             if stream.write_all(piece).is_err() {
                 break;
             }
-            thread::sleep(Duration::from_millis(20));
         }
         counter.fetch_sub(1, Ordering::AcqRel);
     });

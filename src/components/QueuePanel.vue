@@ -330,7 +330,7 @@ function handleQueueContextMenuClick(item: ContextMenuActionItem) {
       void downloadFromMenu()
       break
     case 'dislike':
-      toggleDislike(track)
+      void toggleDislike(track)
       break
     case 'remove':
       removeFromQueue(index)

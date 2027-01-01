@@ -842,7 +842,7 @@ function schedulePlaylistRefresh() {
 }
 
 onMounted(async () => {
-  loadDetail()
+  void loadDetail()
   try {
     const unlisten = await listen('playlists-changed', () => {
       schedulePlaylistRefresh()

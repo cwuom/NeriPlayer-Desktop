@@ -88,11 +88,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      # 回归脚本 + Vitest 单测
-      - name: Test frontend
-        run: pnpm test
+      - name: Regression scripts
+        run: node scripts/test-frontend.mjs
 
-      - name: Unit test coverage
+      # Vitest 全部单测只在这里跑一次，同时算出覆盖率
+      - name: Unit tests and coverage
         run: pnpm unit:coverage
 
       # 与 Android 仓库相同的 CRAP 门禁：受检范围内函数 CRAP > 9 失败，范围外超标数只能下降
@@ -287,11 +287,12 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
 
-      - name: Test native configuration backups and authentication
-        if: ${{ (runner.arch == 'X64' && startsWith(matrix.target, 'x86_64-')) || (runner.arch == 'ARM64' && startsWith(matrix.target, 'aarch64-')) }}
+      # 编译占了这一步的大半时间，挑着跑省不下多少，却会漏掉只在 Windows 或 macOS 上出现的问题。
+      # Linux 上的全部用例由 Rust tests and coverage 跑
+      - name: Test the workspace
+        if: ${{ (runner.os == 'Windows' && startsWith(matrix.target, 'x86_64-')) || (runner.os == 'macOS' && runner.arch == 'ARM64' && startsWith(matrix.target, 'aarch64-')) }}
         working-directory: src-tauri
-        run: |
-          cargo test --locked --workspace --target ${{ matrix.target }} --lib -- config_backup::tests auth:: commands::auth_cmd::tests commands::sync_cmd::tests api::youtube::account::tests api::youtube::client::tests api::youtube::session::tests api::bilibili:: settings::store:: --test-threads=1
+        run: cargo test --locked --workspace --lib --target ${{ matrix.target }}
 
       # 隔离进程放弃系统能力的办法每个平台各不相同，用真的可执行文件启动一次才算数
       - name: Test the mod engine and its sandbox process
