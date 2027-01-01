@@ -72,6 +72,14 @@ class DeviceChecksTest(unittest.TestCase):
                 with self.subTest(area=area["area"], pattern=pattern):
                     self.assertTrue(any(re.search(pattern, path) for path in shipped))
 
+    def test_the_root_file_of_a_store_belongs_to_the_area_of_its_folder(self) -> None:
+        areas = json.loads(device_checks.CONFIG.read_text(encoding="utf-8"))
+        for path, area in (("src/stores/player.ts", "播放与音频输出"), ("src/stores/player/transport.ts", "播放与音频输出"), ("src/stores/auth.ts", "登录"),
+                           ("src/stores/download.ts", "下载与本地音乐"), ("src/stores/sync.ts", "与手机同步"), ("src/stores/settings.ts", "旧版本的数据"),
+                           ("src-tauri/src/commands/player_cmd/mod.rs", "播放与音频输出"), ("src-tauri/src/commands/listen_together_cmd.rs", "一起听")):
+            with self.subTest(path=path):
+                self.assertIn(area, [one["area"] for one in areas if any(re.search(pattern, path) for pattern in one["paths"])])
+
 
 if __name__ == "__main__":
     unittest.main()

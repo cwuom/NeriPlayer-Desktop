@@ -3,7 +3,9 @@
     "area": "播放与音频输出",
     "paths": [
       "^src-tauri/crates/neri-playback/(src|native)/(?!media_session)",
-      "^src/stores/player/"
+      "^src-tauri/src/playback_ticker",
+      "^src-tauri/src/commands/(player_cmd|playback_fallback_cmd)",
+      "^src/stores/player(/|\\.ts$)"
     ],
     "try": "播放一首无损和一首在线歌曲，拖动进度，切换输出设备，拔掉再插上耳机；Windows 上再开一次独占输出"
   },
@@ -22,7 +24,9 @@
     "paths": [
       "^src-tauri/crates/neri-library/src/(db|library)/",
       "^src-tauri/crates/neri-common/src/config_backup",
-      "^src-tauri/src/(settings|startup)/"
+      "^src-tauri/src/(settings|startup)",
+      "^src-tauri/src/commands/(settings_cmd|storage_cmd|user_data_cmd)",
+      "^src/stores/settings\\.ts$"
     ],
     "try": "在有歌单和播放历史的旧版本上直接升级，看歌单、设置和队列都在；再导出、导入一次配置"
   },
@@ -30,7 +34,8 @@
     "area": "与手机同步",
     "paths": [
       "^src-tauri/crates/neri-library/src/sync/",
-      "^src-tauri/src/commands/sync_cmd/",
+      "^src-tauri/src/(sync_state\\.rs$|commands/sync_cmd/)",
+      "^src/stores/sync\\.ts$",
       "^src-tauri/crates/neri-model/src/"
     ],
     "try": "和手机各改一个歌单后同步，其中一端用上一个正式版"
@@ -38,7 +43,8 @@
   {
     "area": "下载与本地音乐",
     "paths": [
-      "^src-tauri/src/commands/download_cmd/",
+      "^src-tauri/src/commands/(download_cmd|local_files_cmd)",
+      "^src/stores/download\\.ts$",
       "^src-tauri/crates/neri-library/src/(downloads|library/scanner)",
       "^src/views/(DownloadsView|LocalFilesView)\\.vue$"
     ],
@@ -47,7 +53,7 @@
   {
     "area": "一起听",
     "paths": [
-      "^src-tauri/src/lan/",
+      "^src-tauri/src/(lan/|commands/(lan_cmd|listen_together_cmd))",
       "^src-tauri/crates/neri-(lanltw|dnssd)/",
       "^src/stores/(lan|listenTogether)/"
     ],
@@ -57,7 +63,7 @@
     "area": "模组",
     "paths": [
       "^src-tauri/crates/neri-mod/src/",
-      "^src-tauri/src/mods/",
+      "^src-tauri/src/(mods|commands/mod_cmd)/",
       "^src/stores/mods/"
     ],
     "try": "装一个模组包，打开它的页面，关掉，再卸载"
@@ -66,15 +72,16 @@
     "area": "本机模型",
     "paths": [
       "^src-tauri/crates/neri-neural/(src|native)/",
-      "^src-tauri/src/commands/neural_cmd/"
+      "^src-tauri/src/commands/neural_cmd/",
+      "^src/stores/neural/"
     ],
     "try": "分离一首歌的人声，生成一次逐字歌词，留意内存占用"
   },
   {
     "area": "窗口与界面",
     "paths": [
-      "^src/(views|components|styles)/",
-      "^src-tauri/src/(window|lib|main)",
+      "^src/(App\\.vue$|(views|components|styles|shaders)/)",
+      "^src-tauri/src/(window|webview|platform_webview|linux_|macos_|lib|main)",
       "^src-tauri/tauri.*\\.json$"
     ],
     "try": "把窗口缩到最小再放到最大，切换深浅色，打开播放页；改到的页面逐个点一遍"
@@ -83,7 +90,8 @@
     "area": "登录",
     "paths": [
       "^src-tauri/crates/neri-platform/src/auth/",
-      "^src-tauri/src/commands/auth_cmd"
+      "^src-tauri/src/(auth/|commands/auth_cmd)",
+      "^src/stores/auth\\.ts$"
     ],
     "try": "退出再登录改到的平台，重启后仍然是登录状态"
   }
