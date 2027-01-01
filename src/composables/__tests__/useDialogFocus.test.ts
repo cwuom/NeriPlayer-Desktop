@@ -103,6 +103,11 @@ describe('dialog focus', () => {
     expect(focused()).toBe(undo)
     press('Tab')
     expect(focused()).toBe(element('#field'))
+
+    undo.focus()
+    open.value = false
+    await nextTick()
+    expect(focused(), 'the toast is gone in a few seconds').toBe(element('#opener'))
   })
 
   it('leaves focus alone when the content took it or it already moved elsewhere', async () => {

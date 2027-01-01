@@ -29,11 +29,11 @@ export function useUndoActions() {
     const wasActive = player.audioEffectsProfile.presetId === id
     player.deleteAudioEffectsPreset(id)
     const sound = JSON.stringify(player.audioEffectsProfile.sound)
-    offerUndo(t('dsp.preset_deleted', { name: preset.name }), () => {
+    function putBack() {
       const userPresets = [...settings.audioEffects.userPresets]
-      // 腾出来的位置已经存了新的，放回去会把最后一个挤掉
+      // 腾出来的位置已经存了新的，放回去会把最后一个挤掉。撤销还留着，删掉一个就能再试
       if (userPresets.length >= USER_PRESET_LIMIT) {
-        toast.error(t('dsp.preset_limit'))
+        offerUndo(t('dsp.preset_limit'), putBack)
         return
       }
       userPresets.splice(index, 0, preset)
@@ -41,7 +41,8 @@ export function useUndoActions() {
       // 删除后又调过音效或换过预设，就只把预设放回列表
       if (wasActive && player.audioEffectsProfile.presetId === 'custom'
         && JSON.stringify(player.audioEffectsProfile.sound) === sound) player.updateAudioEffectsProfile({ presetId: id })
-    })
+    }
+    offerUndo(t('dsp.preset_deleted', { name: preset.name }), putBack)
   }
 
   function resetEffects() {

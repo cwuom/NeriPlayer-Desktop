@@ -75,7 +75,10 @@ describe('undo', () => {
     await undo('dsp.preset_deleted')
     const names = player.audioEffects.userPresets.map(preset => preset.name)
     expect([names.length, names.at(-1), names.includes('preset 3')]).toEqual([USER_PRESET_LIMIT, 'new', false])
-    expect(useToastStore().messages.at(-1)).toMatchObject({ text: 'dsp.preset_limit', type: 'error' })
+
+    player.deleteAudioEffectsPreset(ids[5])
+    await undo('dsp.preset_limit')
+    expect(player.audioEffects.userPresets[3].name).toBe('preset 3')
   })
 
   it('does not bring the heartbeat marks back when another list plays by then', async () => {
