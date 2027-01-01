@@ -13,6 +13,8 @@
 | 模块边界 | `module_boundaries.py` | Rust crate 登记与依赖方向、Tauri 隔离、文件与目录容量；前端分层导入、UI 层 IPC 基线、文件容量 |
 | IPC 契约 | `ipc_contract.py` | `#[tauri::command]` 定义、`generate_handler!` 注册与前端 `invoke()` 三方一致 |
 | CRAP | `crap_report.py`、`ts_complexity.mjs` | 结合函数复杂度与 Vitest 覆盖率检查风险分，公式与阈值对齐 Android 仓库 |
+| 防止走捷径 | [NeriGuard](https://github.com/cwuom/NeriGuard)，设置在 [`neriguard.toml`](../../neriguard.toml) | 找出让检查变绿、代码却没有变好的改动，以及读不出旧数据的改动 |
+| 真机清单 | `device_checks.py` | 按改动的文件列出要在真机上试的步骤 |
 | 可维护性度量 | `maintainability.py` | 汇总上述检查与测试、覆盖率、文档、CI 的原始指标并按公开规则评分 |
 
 ## 运行
@@ -85,6 +87,46 @@ CRAP = C² × (1 − cov)³ + C
 - `unscoped_failure_baseline`：受检范围外 CRAP > 9 的函数数，只能下降
 - `cov` 是路径覆盖率的近似；`scripts/test-*.mjs` 回归脚本不计入 v8 覆盖率，Vue 组件与 Rust 不在统计范围
 
+## 防止走捷径
+
+`Change guard` 作业比较改动前后的两个版本，只读文件，不运行 PR 的代码。几秒钟出结果，红灯表示需要维护者看一眼，不阻止合并。
+
+| 会拦下 | 例子 |
+| --- | --- |
+| 削弱测试 | 删除测试、`it.skip`、`#[ignore]`、断言变松、没有断言的新测试 |
+| 从一开始就没用的测试 | 拿自己和自己比、只问自己准备的假对象、在源码里搜某一行而不运行它 |
+| 放宽限制 | 调高 `module-boundaries.json` 的上限、缩小 CRAP 受检范围、降低覆盖率下限、工作流里少跑一项检查 |
+| 掩盖问题 | 吞掉写入失败、`@ts-nocheck`、只在测试里走另一条路 |
+| 读不出旧版本的数据 | 存盘或同步的类型新增了没有默认值的字段、删掉枚举值。哪些类型算，写在 `[saved]` 里 |
+| 没有测试的修复 | 标题是 `fix`，却没有改任何测试 |
+
+另外会列出新加的、没有测试碰到的删除和覆盖写入。它们不一定有错，但丢数据多半出在这种行上，值得逐行读。
+
+设置取自改动前的提交，所以先放宽设置再使用至少要两个 PR。推送前在本地跑：
+
+```bash
+git clone https://github.com/cwuom/NeriGuard ../NeriGuard
+PYTHONPATH=../NeriGuard python3 -B -m neriguard check --base origin/main --title "fix: 打算用的 PR 标题"
+```
+
+新加要存盘的类型时，把文件补进 `[saved]`。
+
+## 数据安全
+
+- **迁移脚本发布后不能改。** `schema.rs` 里的测试核对每个已发布版本的摘要。已经装过的用户不会再跑旧脚本，改了它，新装和升级的数据库就不一样。要改结构就加一个新版本。
+- **存盘的类型只能往能读旧数据的方向改。** 新字段写 `#[serde(default)]`，改名时用 `#[serde(alias = "旧名")]`，由 `Change guard` 检查。
+- **写文件先写到旁边再改名。** 用 `neri_common::fsutil::atomic_write`。直接覆盖时中途退出，新旧两份都没了。
+
+## 真机清单
+
+CI 插不了耳机，也没有系统托盘。`Change guard` 的摘要最后列出这个 PR 碰到了哪些只有真机才试得出来的部分，各要试哪几步。检查都绿了以后照着试就行：
+
+```bash
+python3 -B tools/quality/device_checks.py --base origin/main
+```
+
+范围和步骤写在 [`device-checks.json`](../../config/quality/device-checks.json)。某个问题只有真机才暴露时，把对应的路径和步骤补进去。
+
 ## 基线（ratchet）
 
 `legacy_oversized`、`legacy_crowded_directories`、`ui_invoke_baseline`、`unreferenced_baseline` 与 `unscoped_failure_baseline` 记录历史技术债：
@@ -95,5 +137,5 @@ CRAP = C² × (1 − cov)³ + C
 
 ## 工具回归
 
-`test_module_boundaries.py`、`test_ipc_contract.py`、`test_crap_report.py` 与 `test_maintainability.py` 在临时目录构造夹具，`ts_complexity.test.mjs` 与 ESLint 比对复杂度，验证每类违规都会被拒绝、
+`test_module_boundaries.py`、`test_ipc_contract.py`、`test_crap_report.py`、`test_device_checks.py` 与 `test_maintainability.py` 在临时目录构造夹具，`ts_complexity.test.mjs` 与 ESLint 比对复杂度，验证每类违规都会被拒绝、
 合规结构能通过。它们验证门禁工具本身，不替代业务测试。
