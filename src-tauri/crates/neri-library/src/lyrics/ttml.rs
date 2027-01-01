@@ -341,6 +341,10 @@ fn gather_words(
                     && (child.attr("end").is_some() || child.attr("dur").is_some());
                 if explicitly_timed && !nested_timing {
                     let value = text(child, true);
+                    // 第一个字之前的文字没有自己的时间，并进这个字，不然逐字显示和导出时会少一段
+                    let lead = Some(output.trim_start())
+                        .filter(|lead| words.is_empty() && !lead.is_empty())
+                        .map(str::to_owned);
                     output.push_str(&value);
                     if let Some((start, end)) = interval
                         .0
@@ -351,7 +355,7 @@ fn gather_words(
                             words.push(LyricWord {
                                 start_ms: start,
                                 duration_ms: end - start,
-                                text: value,
+                                text: lead.unwrap_or_default() + &value,
                             });
                         }
                     }
@@ -494,6 +498,15 @@ mod tests {
       <p begin="00:00:01.000" end="00:00:03.000"><span begin="1s" end="1.5s">Hello </span><span begin="1.5s" end="3s">&amp; world&#33;</span><span ttm:role="x-translation">你好</span><span ttm:role="x-roman">ni hao</span><span ttm:role="x-bg" begin="2s" end="3s"><span begin="2s" end="3s">echo</span></span></p>
       <p begin="4s" end="6s">plain line</p>
     </div></body></tt>"#;
+
+    /// 逐字显示和导出都只看 words，第一个字之前的文字不能丢
+    #[test]
+    fn text_before_the_first_timed_word_is_kept() {
+        let text = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s" end="4s">Hello <span begin="2s" end="4s">world</span></p></div></body></tt>"#;
+        let lines = parse(text).unwrap();
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(lines[0].words[0].text, "Hello world");
+    }
 
     #[test]
     fn ttml_preserves_words_entities_translation_and_background() {
