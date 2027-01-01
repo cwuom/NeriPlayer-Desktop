@@ -30,4 +30,15 @@ describe('bundled fonts', () => {
     expect(page).toContain('/fonts/misans.css')
     expect(page).not.toMatch(/MiSans-(Regular|Medium|Semibold|Bold)\.woff2/)
   })
+
+  // WebKit copies every range of a weight for each font size in use; 14,000 scattered ranges took 230 KB a copy
+  it('describe the slices of a weight with few ranges', () => {
+    const counts = new Map<string, number>()
+    for (const rule of read('public/fonts/misans.css').split('\n').filter(Boolean)) {
+      const [, weight, ranges] = rule.match(/font-weight:([^;]+);.*unicode-range:([^;}]+)/)!
+      counts.set(weight, (counts.get(weight) ?? 0) + ranges.split(',').length)
+    }
+    expect([...counts.keys()].sort()).toEqual(['400', '500', '600', '700', '800 900'])
+    for (const [weight, count] of counts) expect(count, weight).toBeLessThan(400)
+  })
 })
