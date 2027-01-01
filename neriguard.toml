@@ -28,6 +28,10 @@ names = [
     'tools/quality/\w+\.py\b', 'node --test\b',
 ]
 
+# 新加的删除和覆盖写入要有测试碰到，没有就是红灯。以前只列出来，得有人去读那几行代码
+[rules]
+data-at-risk = "decide"
+
 # 下面的数字和名单只能往严的方向改
 [[ratchet.limits]]
 file = "config/quality/crap-scope.json"

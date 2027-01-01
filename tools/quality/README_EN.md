@@ -99,9 +99,8 @@ The `Change guard` job compares the two versions of a change. It only reads file
 | Relaxed limits | A higher limit in `module-boundaries.json`, a smaller CRAP scope, a lower coverage floor, one check less in a workflow |
 | Hidden problems | A swallowed write error, `@ts-nocheck`, a branch that only runs in tests |
 | Data of older versions that cannot be read | A new field without a default in a stored or synced type, a removed enum value. `[saved]` says which types count |
+| Data that may get lost | New deletes and overwrites in place that no test of the change touches |
 | A fix without a test | The title says `fix` and no test changed |
-
-It also lists new deletes and overwrites that no test touches. They are not necessarily wrong, but lost data usually starts at such a line, so read them one by one.
 
 The settings come from the commit before the change, so relaxing a setting and using it takes at least two PRs. To run it before a push:
 
