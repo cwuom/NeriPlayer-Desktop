@@ -37,6 +37,20 @@ export default tseslint.config(
     },
   },
   {
+    // 这几条要知道类型才能判断，都是真会出事的：没等结果的异步操作失败时没人知道，
+    // Promise 直接当条件永远为真。确实不用等的写 void，表示是故意的
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/**/__tests__/**'],
+    languageOptions: {
+      parserOptions: { project: ['./tsconfig.app.json'], extraFileExtensions: ['.vue'] },
+    },
+    rules: {
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-misused-promises': ['error', { checksVoidReturn: false }],
+      '@typescript-eslint/await-thenable': 'error',
+    },
+  },
+  {
     // 统一日志工具是唯一允许直接写 console 的出口
     files: ['src/utils/logger.ts'],
     rules: { 'no-console': 'off' },

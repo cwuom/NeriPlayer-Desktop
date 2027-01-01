@@ -213,7 +213,7 @@ function playTrack(track: TrackInfo) {
 }
 
 function openAlbum(album: ArtistAlbum) {
-  router.push({ name: 'netease-album', params: { id: String(album.id) } })
+  void router.push({ name: 'netease-album', params: { id: String(album.id) } })
 }
 
 const collectionMenuRef = ref<InstanceType<typeof CollectionContextMenu> | null>(null)

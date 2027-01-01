@@ -554,7 +554,7 @@ function playFromMenu(track: TrackInfo) {
 }
 
 function goToPlaylist(pl: PlaylistInfo) {
-  router.push({ name: 'netease-playlist', params: { id: pl.id } })
+  void router.push({ name: 'netease-playlist', params: { id: pl.id } })
 }
 
 function playDiscoveryItem(item: SearchResult) {
@@ -609,14 +609,14 @@ function goToYoutubeShelfItem(item: HomeFeedItem, shelfTitle: string) {
     return
   }
   const track = homeFeedItemToTrack(item, shelfTitle)
-  if (track) player.play(track)
+  if (track) void player.play(track)
 }
 
 // 初始化
 onMounted(() => {
   // 首次加载网易云精品歌单
   if (qualityPlaylists.value.length === 0) {
-    loadQualityByTag('tag_all')
+    void loadQualityByTag('tag_all')
   }
   if (activeTab.value === 'bilibili') void loadDiscoveryShelves('bilibili')
   if (activeTab.value === 'youtube') void loadYoutubeDiscovery()

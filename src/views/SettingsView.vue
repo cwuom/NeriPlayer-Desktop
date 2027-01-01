@@ -204,14 +204,14 @@ const {
 
 // 启动时检查登录状态
 onMounted(() => {
-  auth.checkStatus()
-  syncStore.loadConfigs()
+  void auth.checkStatus()
+  void syncStore.loadConfigs()
   void downloadStore.initEvents().catch(error => log.error('Download listener failed:', error))
-  downloadStore.loadDownloads()
+  void downloadStore.loadDownloads()
   // 加载构建信息
-  loadBuildInfo()
+  void loadBuildInfo()
   // 加载默认下载目录
-  loadDefaultDownloadDir()
+  void loadDefaultDownloadDir()
   void loadAudioOutputDevices()
   void restoreSettingsScrollPosition(activeSettingsSection.value)
   lyricsSettings.refreshDesktopLyricsAccent()

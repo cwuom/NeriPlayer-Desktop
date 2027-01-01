@@ -557,7 +557,7 @@ function handleTrackMenuClick(item: ContextMenuActionItem) {
 }
 
 onMounted(() => {
-  downloadStore.initEvents()
+  void downloadStore.initEvents()
   void downloadStore.loadDownloads()
   void loadDetail()
 })

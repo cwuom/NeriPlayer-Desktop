@@ -90,7 +90,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 async function fontsReady() {
-  if (!document.fonts?.ready) return
+  if (!document.fonts) return
   await Promise.race([
     document.fonts.ready,
     new Promise(resolve => setTimeout(resolve, FONT_READY_TIMEOUT_MS)),
