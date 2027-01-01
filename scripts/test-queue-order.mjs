@@ -60,6 +60,7 @@ function fixture({ tracks = ['a', 'b', 'c', 'd', 'e'].map(id => track(id)), curr
     isRemotePlaybackTrack: () => true, getPlaybackSourceKindForPrefetch: () => source,
     savePlayerState: () => saved.push([...queue.value]), maybePrefetchNext() {},
     useListenTogetherStore: () => ({ reportQueueReorder() {} }),
+    inSharedRoom: () => false,
     pause: async () => {}, seekTo: position => seeks.push(position),
     currentAudioFileMutation: () => null, isLoadingAudio: ref(false), isPlaying: ref(false),
     shouldDeferPlaybackSeek: () => false, shouldRefreshUrlBeforeResume: () => false,
