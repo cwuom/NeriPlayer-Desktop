@@ -947,9 +947,9 @@ mod tests {
                 payload.len()
             );
             if self.trickle_first_at == Some(start) && attempt == 1 {
-                // 被限速的那条连接：每 20ms 只给 16 字节
+                // 被限速的那条连接：每 100ms 只给 16 字节
                 for piece in payload.chunks(16) {
-                    std::thread::sleep(Duration::from_millis(20));
+                    std::thread::sleep(Duration::from_millis(100));
                     if stream.write_all(piece).is_err() {
                         return;
                     }
@@ -991,6 +991,12 @@ mod tests {
         tick: Duration::from_millis(10),
     };
 
+    /// 机器忙的时候正常的连接也会显得慢，不测重取的用例不能让它插进来
+    const NO_HEDGE: Tuning = Tuning {
+        hedge_min_delay: Duration::from_secs(600),
+        ..HTTP_TUNING
+    };
+
     async fn download(
         server: &RangeServer,
         resumed: &[u8],
@@ -1028,7 +1034,7 @@ mod tests {
     async fn signed_ranges_are_fetched_concurrently_and_written_in_order() {
         let mut server = RangeServer::new(body(4_500));
         server.respond_delay = Duration::from_millis(200);
-        let (result, written, job, progress) = download(&server, &[], HTTP_TUNING).await;
+        let (result, written, job, progress) = download(&server, &[], NO_HEDGE).await;
         result.unwrap();
         assert!(written == *server.body);
         assert_eq!(server.starts(), [0, 1_024, 2_048, 3_072, 4_096]);
@@ -1158,13 +1164,18 @@ mod tests {
         let mut server = RangeServer::new(body(4_500));
         server.trickle_first_at = Some(0);
         let started = Instant::now();
-        let (result, written, _, progress) = download(&server, &[], HTTP_TUNING).await;
+        // 等得久一点，别的连接只是被机器拖慢时不会也重取一份
+        let tuning = Tuning {
+            hedge_min_delay: Duration::from_millis(500),
+            ..HTTP_TUNING
+        };
+        let (result, written, _, progress) = download(&server, &[], tuning).await;
         result.unwrap();
         assert!(written == *server.body);
         assert_eq!(server.starts(), [0, 0, 1_024, 2_048, 3_072, 4_096]);
-        // 慢连接按每 20ms 16 字节要 1.3 秒才拉得完
+        // 慢连接按每 100ms 16 字节要 6.4 秒才拉得完
         assert!(
-            started.elapsed() < Duration::from_millis(1_000),
+            started.elapsed() < Duration::from_secs(5),
             "{:?}",
             started.elapsed()
         );
