@@ -2,6 +2,7 @@ import { useI18n } from 'vue-i18n'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
+import { USER_PRESET_LIMIT } from '@/modules/audioEffects/model'
 
 const UNDO_MS = 6_000
 
@@ -30,6 +31,11 @@ export function useUndoActions() {
     const sound = JSON.stringify(player.audioEffectsProfile.sound)
     offerUndo(t('dsp.preset_deleted', { name: preset.name }), () => {
       const userPresets = [...settings.audioEffects.userPresets]
+      // 腾出来的位置已经存了新的，放回去会把最后一个挤掉
+      if (userPresets.length >= USER_PRESET_LIMIT) {
+        toast.error(t('dsp.preset_limit'))
+        return
+      }
       userPresets.splice(index, 0, preset)
       player.updateAudioEffects({ userPresets })
       // 删除后又调过音效或换过预设，就只把预设放回列表

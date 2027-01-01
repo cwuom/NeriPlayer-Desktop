@@ -305,7 +305,7 @@ describe('createHeartbeat', () => {
     expect(state.isHeartbeatInserted(track('netease:2'))).toBe(true)
     expect(requests).toHaveLength(0)
 
-    state.releaseHeartbeatOwnership(track('netease:2'))
+    state.releaseHeartbeatOwnership([track('netease:2')])
     state.setHeartbeatEnabled(false)
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:3'])
   })
@@ -348,8 +348,8 @@ describe('createHeartbeat', () => {
   it('keeps a Play Next pick ahead of new recommendations after the page was rebuilt', async () => {
     const before = setup(['netease:1', 'netease:9', 'netease:2'])
     before.restoreHeartbeatState({ enabled: true, insertedKeys: [] })
-    before.releaseHeartbeatOwnership(track('netease:9'), { playNext: true })
-    before.releaseHeartbeatOwnership(track('netease:gone'), { playNext: true })
+    before.releaseHeartbeatOwnership([track('netease:9')], { playNext: true })
+    before.releaseHeartbeatOwnership([track('netease:gone')], { playNext: true })
     const session = before.heartbeatSession()
     expect(session.pinnedNextKeys).toEqual(['netease:9', 'netease:gone'])
 
@@ -372,7 +372,7 @@ describe('createHeartbeat', () => {
     await flushPromises()
     // 请求还没回来时用户点了「下一首播放」
     const next = track('netease:9')
-    state.releaseHeartbeatOwnership(next, { playNext: true })
+    state.releaseHeartbeatOwnership([next], { playNext: true })
     state.queue.value = [state.queue.value[0], next, ...state.queue.value.slice(1)]
     pending.resolve({ status: 'ok', songs: [song(10)] })
     await flushPromises()

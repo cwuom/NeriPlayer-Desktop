@@ -93,6 +93,18 @@ describe('dialog focus', () => {
     expect(focused()).toBe(document.body)
   })
 
+  it('also reaches the undo of a toast and comes back from it', async () => {
+    mount()
+    await show()
+    const undo = document.body.appendChild(document.createElement('button'))
+    undo.className = 'toast-action'
+    element('#field').focus()
+    press('Tab', { shiftKey: true })
+    expect(focused()).toBe(undo)
+    press('Tab')
+    expect(focused()).toBe(element('#field'))
+  })
+
   it('leaves focus alone when the content took it or it already moved elsewhere', async () => {
     mount(true)
     await show()

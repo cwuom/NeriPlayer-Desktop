@@ -285,7 +285,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function addToQueueNextLocal(track: TrackInfo) {
-    releaseHeartbeatOwnership(track, { playNext: true })
+    releaseHeartbeatOwnership([track], { playNext: true })
     const selected = currentTrack.value
     insertQueueNext(track)
     if (currentTrack.value !== selected) showUnplayedSelection()
@@ -313,7 +313,7 @@ export const usePlayerStore = defineStore('player', () => {
       const started = songs.slice(0, limit)
       return playInOrder(started) ? { added: started.length, refused: tracks.length - started.length } : null
     }
-    for (const track of songs) releaseHeartbeatOwnership(track, { playNext: true })
+    releaseHeartbeatOwnership(songs, { playNext: true })
     const selected = currentTrack.value
     const { added, full } = insertTracksNext(songs, limit)
     if (currentTrack.value !== selected) showUnplayedSelection()
@@ -321,7 +321,7 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function addToQueueEndLocal(track: TrackInfo) {
-    releaseHeartbeatOwnership(track)
+    releaseHeartbeatOwnership([track])
     appendToQueue(track)
   }
 
@@ -346,8 +346,7 @@ export const usePlayerStore = defineStore('player', () => {
     clearHeartbeatInsertedSongs()
     const undo = clearQueueItems()
     return () => {
-      undo()
-      if (session.enabled && heartbeatEnabled.value) restoreHeartbeatState(session)
+      if (undo() && session.enabled && heartbeatEnabled.value) restoreHeartbeatState(session)
     }
   }
 

@@ -6,6 +6,8 @@ import { createQueueEditing, createShuffleOrder, type QueueEditingContext } from
 import { createSleepTimer } from '@/stores/player/sleepTimer'
 import type { TrackInfo } from '@/types/track'
 
+const inSharedRoom = vi.hoisted(() => vi.fn(() => false))
+vi.mock('@/stores/heartbeat/playbackDislikes', () => ({ inSharedRoom }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: vi.fn(() => ({ reportQueueReorder() {} })) }))
 
 function track(id: string): TrackInfo {
@@ -155,6 +157,14 @@ describe('createQueueEditing', () => {
     createTrackCommit(queue.value[1], 1, false)()
     expect(context.shuffleFuture.value).toEqual([2])
 
+    // 一批待播里没点第一首，点了后面的
+    context.currentTrack.value = queue.value[0]
+    context.queueIndex.value = 0
+    context.shuffleFuture.value = [2, 1, 0]
+    createTrackCommit(queue.value[2], 2, false, 2)()
+    expect(context.shuffleFuture.value).toEqual([1, 0])
+    context.shuffleFuture.value = [2]
+
     // 随机切歌自己已经取走了要播的那首，不会再动这里
     createTrackCommit(queue.value[2], 2, true)()
     expect(context.shuffleFuture.value).toEqual([2])
@@ -198,6 +208,28 @@ describe('createQueueEditing', () => {
     playAll([track('x')])
     undo()
     expect(queue.value.map(item => item.id)).toEqual(['x'])
+  })
+
+  it('does not hand the cleared queue to a room that was joined since', () => {
+    const { clearQueue, queue } = editing()
+    const undo = clearQueue()
+    inSharedRoom.mockReturnValue(true)
+    expect(undo()).toBe(false)
+    expect(queue.value).toEqual([])
+    inSharedRoom.mockReturnValue(false)
+    expect(undo()).toBe(true)
+  })
+
+  it('keeps another part of the same video that was added after clearing', () => {
+    const { clearQueue, addToQueueEnd, queue, context } = editing()
+    const part = (cid: string) => ({ ...track('bili:av1'), playlistKey: cid })
+    queue.value = [track('a'), part('1')]
+    context.queueIndex.value = 0
+    const undo = clearQueue()
+    addToQueueEnd(part('2'))
+    undo()
+    expect(queue.value.map(({ id, playlistKey }) => [id, playlistKey]))
+      .toEqual([['a', undefined], ['bili:av1', '1'], ['bili:av1', '2']])
   })
 
   it('stands on the song that plays now when it changed after clearing', () => {
