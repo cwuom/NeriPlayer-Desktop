@@ -93,6 +93,8 @@ zstd = "0.13"
 # 更新清单的 Ed25519 签名；锁文件里已有同版本
 ring = "0.17"
 rquickjs = { version = "0.14", default-features = false }
+# YouTube 求解脚本专用的内存：直接向系统申请，用完整片归还
+dlmalloc = "0.2"
 quick-xml = "0.39"
 souvlaki = "0.7"
 raw-window-handle = "0.6"

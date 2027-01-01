@@ -342,7 +342,7 @@
 }
 
 .cover-wrap--switching {
-  .cover-card,
+  // 卡片自己有圆角裁切，投影画了也会被裁掉，只给唱片加
   .cover-disc {
     filter: drop-shadow(0 22px 54px rgba(0,0,0,0.54));
   }

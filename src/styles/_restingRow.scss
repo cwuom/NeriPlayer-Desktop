@@ -1,0 +1,12 @@
+// 横向滑动的一排，鼠标不在上面时不让它自己滚。
+// WebKit 会给每个能滚的区域单独做一张和全部内容一样宽的画布，首页十几排加起来有几十 MB；
+// 换成 hidden 以后直接画在页面上，样子、滚动位置和翻页按钮都不变。
+// 触屏没有悬停，按下去就要能拖，所以有触屏的设备照旧。data-live 见 useScrollRow
+
+@mixin resting-row {
+  overflow-x: auto;
+
+  @media (hover: hover) and (not (any-pointer: coarse)) {
+    &:not([data-live]) { overflow-x: hidden; }
+  }
+}
