@@ -1,4 +1,4 @@
-import type { LyricLine } from '@/types/track'
+import type { LyricLine, LyricWord } from '@/types/track'
 import { normalizeDesktopLyricsStyle, type DesktopLyricsStyle } from './style'
 import { activeLineIndex } from './timeline'
 
@@ -85,12 +85,23 @@ function finite(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
+/** 一个词太长就拆成几个，时间按字数分。逐字模式只画这些词，截断的话后半段就看不到了 */
+function frameWords(word: LyricWord): DesktopLyricsFrameWord[] {
+  const text = word.text || ''
+  const startMs = Math.max(0, finite(word.startMs))
+  const durationMs = Math.max(0, finite(word.durationMs))
+  const pieces: DesktopLyricsFrameWord[] = []
+  for (let from = 0; from < text.length && pieces.length < FRAME_MAX_WORDS;) {
+    const piece = boundedText(text.slice(from, from + FRAME_WORD_BYTES), FRAME_WORD_BYTES)
+    const share = durationMs / text.length
+    pieces.push({ startMs: startMs + share * from, durationMs: share * piece.length, text: piece })
+    from += piece.length
+  }
+  return pieces.length ? pieces : [{ startMs, durationMs, text: '' }]
+}
+
 function frameLine(line: LyricLine): DesktopLyricsFrameLine {
-  const words = (line.words || []).slice(0, FRAME_MAX_WORDS).map(word => ({
-    startMs: Math.max(0, finite(word.startMs)),
-    durationMs: Math.max(0, finite(word.durationMs)),
-    text: boundedText(word.text || '', FRAME_WORD_BYTES),
-  }))
+  const words = (line.words || []).flatMap(frameWords).slice(0, FRAME_MAX_WORDS)
   return {
     startMs: Math.max(0, finite(line.startMs)),
     durationMs: Math.max(0, finite(line.durationMs)),
