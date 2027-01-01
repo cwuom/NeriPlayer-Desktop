@@ -1055,7 +1055,7 @@ mod tests {
     #[tokio::test]
     async fn signed_download_resumes_after_the_durable_prefix() {
         let server = RangeServer::new(body(4_500));
-        let (result, written, _, _) = download(&server, &server.body[..2_048], HTTP_TUNING).await;
+        let (result, written, _, _) = download(&server, &server.body[..2_048], NO_HEDGE).await;
         result.unwrap();
         assert!(written == *server.body);
         assert_eq!(server.starts(), [2_048, 3_072, 4_096]);
@@ -1103,7 +1103,7 @@ mod tests {
         server.max_range_len = Some(131_072);
         let tuning = Tuning {
             slice_bytes: 262_144,
-            ..HTTP_TUNING
+            ..NO_HEDGE
         };
         let (result, written, _, _) = download(&server, &[], tuning).await;
         result.unwrap();
@@ -1132,7 +1132,7 @@ mod tests {
     async fn a_node_that_serves_only_the_head_of_a_range_is_asked_again_for_the_rest() {
         let mut server = RangeServer::new(body(4_500));
         server.max_served_len = Some(300);
-        let (result, written, _, _) = download(&server, &[], HTTP_TUNING).await;
+        let (result, written, _, _) = download(&server, &[], NO_HEDGE).await;
         result.unwrap();
         assert!(written == *server.body);
         let mut first_slice = server
