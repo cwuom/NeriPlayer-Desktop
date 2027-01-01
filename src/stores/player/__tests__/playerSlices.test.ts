@@ -161,7 +161,7 @@ describe('createQueueEditing', () => {
     context.currentTrack.value = queue.value[0]
     context.queueIndex.value = 0
     context.shuffleFuture.value = [2, 1, 0]
-    createTrackCommit(queue.value[2], 2, false, 2)()
+    createTrackCommit(queue.value[2], 2, false)()
     expect(context.shuffleFuture.value).toEqual([1, 0])
     context.shuffleFuture.value = [2]
 

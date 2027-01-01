@@ -284,10 +284,18 @@ export const usePlayerStore = defineStore('player', () => {
     return started
   }
 
+  /** 房主切歌后的几秒里队列变化不会自动上报，自己加的歌要直接发出去，否则下一份房间状态会把它冲掉 */
+  function tellRoomAboutQueue(before: TrackInfo[]) {
+    if (queue.value.length === before.length && queue.value.every((track, index) => track === before[index])) return
+    useListenTogetherStore().reportQueueReorder()
+  }
+
   function addToQueueNextLocal(track: TrackInfo) {
     releaseHeartbeatOwnership([track], { playNext: true })
     const selected = currentTrack.value
+    const before = [...queue.value]
     insertQueueNext(track)
+    tellRoomAboutQueue(before)
     if (currentTrack.value !== selected) showUnplayedSelection()
   }
 
@@ -315,7 +323,9 @@ export const usePlayerStore = defineStore('player', () => {
     }
     releaseHeartbeatOwnership(songs, { playNext: true })
     const selected = currentTrack.value
+    const before = [...queue.value]
     const { added, full } = insertTracksNext(songs, limit)
+    tellRoomAboutQueue(before)
     if (currentTrack.value !== selected) showUnplayedSelection()
     return { added, refused: refused + full }
   }

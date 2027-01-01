@@ -144,6 +144,18 @@ describe('createHeartbeat', () => {
     expect(ids(state.queue.value)).toEqual(['netease:1', 'netease:2', 'netease:20', 'netease:3'])
   })
 
+  it('drops a batch that arrives after signing out', async () => {
+    const state = setup()
+    const batch = deferred<unknown>()
+    mocks.invoke = async () => batch.promise
+    state.setHeartbeatEnabled(true)
+    await flushPromises()
+    mocks.auth!.netease.loggedIn = false
+    batch.resolve({ status: 'ok', songs: [song(10)] })
+    await flushPromises()
+    expect(ids(state.queue.value)).not.toContain('netease:10')
+  })
+
   it('skips disliked songs and tells the user when nothing could be found on enable', async () => {
     useDislikesStore().entries = [songEntry('netease:10'), songEntry('netease:11')]
     const state = setup()

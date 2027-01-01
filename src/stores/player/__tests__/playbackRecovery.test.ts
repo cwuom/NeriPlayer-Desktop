@@ -362,6 +362,17 @@ describe('removing the song that is playing', () => {
     expect(titles(engine.loads).slice(0, chosen.length)).toEqual(chosen)
   })
 
+  it('tells the room at once when songs are put next, and only when the queue changed', async () => {
+    const { useListenTogetherStore } = await import('@/stores/listenTogether')
+    const report = vi.spyOn(useListenTogetherStore(), 'reportQueueReorder').mockImplementation(() => {})
+    await player.addTracksToQueueNext([localTrack('d'), localTrack('e')])
+    expect(report).toHaveBeenCalledTimes(1)
+    player.addToQueueNext(localTrack('f'))
+    expect(report).toHaveBeenCalledTimes(2)
+    await player.addTracksToQueueNext([player.currentTrack!])
+    expect(report).toHaveBeenCalledTimes(2)
+  })
+
   it('moves a queued song to the front on Play Next', async () => {
     player.removeFromQueue(0)
     player.addToQueueNext(localTrack('c'))

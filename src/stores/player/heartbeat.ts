@@ -166,6 +166,8 @@ export function createHeartbeat(ctx: HeartbeatContext) {
 
   function isStaleFill(generation: number, revision: number): boolean {
     return generation !== sessionGeneration || revision !== trackRevision || !heartbeatEnabled.value
+      // 退出登录后才回来的是上一个账号的推荐
+      || !useAuthStore().netease.loggedIn
   }
 
   /** 首批就拿不到要立刻说明，否则用户点了心动却什么都没发生；之后连续失败到熔断再说，每个会话只说一次 */
