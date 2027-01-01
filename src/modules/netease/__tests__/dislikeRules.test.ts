@@ -41,6 +41,12 @@ describe('dislike rules', () => {
     expect(rules.blocking(songDislikeKeys({ id: 'netease:1', artist: 'Beta' }, [{ id: 8, name: 'Beta' }]), 0)).toBeUndefined()
   })
 
+  it('does not take a name with a comma for two artists', () => {
+    const rules = new DislikeRules([entry('netease-artist:7', { title: 'Tyler' }), entry('netease-artist:8', { title: 'Beta' })])
+    const blocks = (artist: string) => !!rules.blocking(songDislikeKeys({ id: 'netease:1', artist }), 0)
+    expect(['Tyler, The Creator', 'Alpha / Beta', 'Tyler'].map(blocks)).toEqual([false, true, true])
+  })
+
   it('knows when the next dated entry runs out and which entries still block', () => {
     const rules = new DislikeRules([entry('netease:1', { blockUntilMs: 50 }), entry('netease:2', { blockUntilMs: 20 }), entry('netease:3', { permanent: true })])
     expect([rules.nextDeadline(0), rules.nextDeadline(20), rules.nextDeadline(50)]).toEqual([20, 50, null])

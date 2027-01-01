@@ -18,6 +18,7 @@ import {
   type AudioEffectsSettings,
   type AudioEffectsSound,
   type SoundSection,
+  USER_PRESET_LIMIT,
 } from '@/modules/audioEffects/model'
 import {
   applyListeningTuning,
@@ -124,7 +125,7 @@ export function createAudioEffects(ctx: AudioEffectsContext) {
   function saveAudioEffectsPreset(name: string) {
     const normalizedName = Array.from(name.trim()).slice(0, 24).join('')
     if (!normalizedName) throw new Error(i18n.global.t('dsp.preset_name'))
-    if (settings.audioEffects.userPresets.length >= 50) throw new Error(i18n.global.t('dsp.preset_limit'))
+    if (settings.audioEffects.userPresets.length >= USER_PRESET_LIMIT) throw new Error(i18n.global.t('dsp.preset_limit'))
     const id = `user_${randomUuid()}`
     updateAudioEffects({ userPresets: [...settings.audioEffects.userPresets,
       { id, name: normalizedName, sound: audioEffectsProfile.value.sound }] })

@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { useUndoActions } from '@/composables/player/useUndoActions'
+import { USER_PRESET_LIMIT } from '@/modules/audioEffects/model'
 import { LEGACY_PLAYER_STATE_KEY } from '@/modules/persistence/userData'
 import { usePlayerStore } from '@/stores/player'
 import { useSettingsStore } from '@/stores/settings'
@@ -64,6 +65,32 @@ describe('undo', () => {
     await undo('dsp.preset_deleted')
     expect(player.audioEffects.userPresets.map(preset => preset.name)).toEqual(['one', 'two', 'three'])
     expect(player.audioEffectsProfile.presetId).toBe(ids[1])
+  })
+
+  it('keeps the preset saved into the free place when the list is full again', async () => {
+    const player = usePlayerStore()
+    const ids = Array.from({ length: USER_PRESET_LIMIT }, (_, index) => player.saveAudioEffectsPreset(`preset ${index}`))
+    useUndoActions().deletePreset(ids[3])
+    player.saveAudioEffectsPreset('new')
+    await undo('dsp.preset_deleted')
+    const names = player.audioEffects.userPresets.map(preset => preset.name)
+    expect([names.length, names.at(-1), names.includes('preset 3')]).toEqual([USER_PRESET_LIMIT, 'new', false])
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    player.deleteAudioEffectsPreset(ids[5])
+    await undo('dsp.preset_deleted · dsp.preset_limit')
+    expect(player.audioEffects.userPresets[3].name).toBe('preset 3')
+  })
+
+  it('does not bring the heartbeat marks back when another list plays by then', async () => {
+    localStorage.setItem('neri:heartbeat-state', JSON.stringify({ enabled: true, insertedKeys: ['netease:c'] }))
+    localStorage.setItem(LEGACY_PLAYER_STATE_KEY, JSON.stringify({ queue: ['a', 'b', 'c'].map(track), queueIndex: 1 }))
+    useSettingsStore().keepPlaybackMode = true
+    const player = usePlayerStore()
+    useUndoActions().clearQueue()
+    player.playAll(['x', 'c'].map(track))
+    await undo('player.queue_cleared')
+    expect(player.queue.map(item => [item.title, player.isHeartbeatInserted(item)])).toEqual([['x', false], ['c', false]])
   })
 
   it('does not touch the sound that was changed after the preset was deleted', async () => {

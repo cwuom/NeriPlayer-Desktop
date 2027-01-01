@@ -19,6 +19,7 @@ import {
 } from '@/modules/lyrics/lyricsFormat'
 import { lyricMatchOffsetSource, lyricMatchSourceTag, type LyricMatchResult } from '@/modules/lyrics/lyricMatch'
 import { fetchNeteaseRomanization } from '@/modules/lyrics/lyricsFetch'
+import { readSyncedLyricSource } from '@/modules/lyrics/lyricOffset'
 import { rememberLyricSource } from '@/modules/lyrics/lyricSource'
 import type { UntouchedLyrics } from '@/modules/lyrics/syncTrackPayload'
 import { createLogger } from '@/utils/logger'
@@ -81,6 +82,8 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
       if (!text || !stillEditing || lyricsRomanizationEditorText.value.trim()) return
       lyricsRomanizationEditorText.value = text
       lyricsRomanizationEditorInitial.value = text
+      // 自动填的不是用户写的，不能拿它盖掉别的设备上改好的音译
+      lyricsEditorInitial.romanization = text
     } catch (error) {
       log.warn('editor romanization prefill unavailable:', summarizeLogError(error))
     }
@@ -145,7 +148,9 @@ export function useLyricsEditing(context: NowPlayingSheetContext) {
       )
       // 解析期间也可能切歌
       if (editTargetChanged()) return
-      const source = lyricsEditorSource.value ?? 'LOCAL_EDIT'
+      // 只改了翻译或音译时原文还是那一份，来源一变默认偏移也跟着变，歌词会突然快或慢一秒
+      const storedSource = text === lyricsEditorInitial.original.trim() ? readSyncedLyricSource(player.currentTrack?.syncPayload) : null
+      const source = lyricsEditorSource.value ?? storedSource ?? 'LOCAL_EDIT'
       rememberLyricSource(player.currentTrack, source)
       currentLyrics.replace(nextLyrics)
       cacheLyricsForTrack(player.currentTrack, nextLyrics)

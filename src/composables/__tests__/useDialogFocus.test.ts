@@ -93,6 +93,42 @@ describe('dialog focus', () => {
     expect(focused()).toBe(document.body)
   })
 
+  it('also reaches the undo of a toast and comes back from it', async () => {
+    mount()
+    await show()
+    const undo = document.body.appendChild(document.createElement('button'))
+    undo.className = 'toast-action'
+    element('#field').focus()
+    press('Tab', { shiftKey: true })
+    expect(focused()).toBe(undo)
+    press('Tab')
+    expect(focused()).toBe(element('#field'))
+
+    undo.focus()
+    open.value = false
+    await nextTick()
+    expect(focused(), 'the toast is gone in a few seconds').toBe(element('#opener'))
+  })
+
+  it('returns to the dialog below when the button that opened the upper one is gone', async () => {
+    mount()
+    await show()
+    const action = document.body.appendChild(document.createElement('button'))
+    action.focus()
+    const upperOpen = ref(true)
+    const upper = createApp(() => h(M3Dialog, { open: upperOpen.value, title: 'Update' }))
+    upper.use(createI18n({ legacy: false, locale: 'en', messages: { en: { common: { confirm: 'OK', cancel: 'Cancel' } } } }))
+    upper.mount(document.body.appendChild(document.createElement('div')))
+    await nextTick()
+    await nextTick()
+    expect(focused()).toBe(document.querySelectorAll('.m3-dialog')[1])
+    action.remove()
+    upperOpen.value = false
+    await nextTick()
+    expect(focused()).toBe(panel())
+    upper.unmount()
+  })
+
   it('leaves focus alone when the content took it or it already moved elsewhere', async () => {
     mount(true)
     await show()

@@ -40,6 +40,11 @@ function splitArtists(artist: string): string[] {
   return artist.split('/').map(name => name.trim()).filter(Boolean)
 }
 
+/** 旧版桌面端的网易云歌单、专辑和歌手页用逗号连接歌手名，没有 id 的合唱会整串记成一位歌手 */
+function commaJoinedKey(names: readonly string[]): string[] {
+  return names.length > 1 ? [dislikeArtistKey(0, names.join(', '))] : []
+}
+
 /**
  * 一首歌会被哪些歌手 key 拦下；没有歌手 id 时按名字拆开。
  *
@@ -51,7 +56,8 @@ export function dislikeArtistKeys(
 ): Set<string> {
   const keys = new Set<string>()
   if (artists.length === 0) {
-    for (const name of splitArtists(artist)) keys.add(dislikeArtistKey(0, name))
+    const names = splitArtists(artist)
+    for (const key of [...names.map(name => dislikeArtistKey(0, name)), ...commaJoinedKey(names)]) keys.add(key)
   }
   for (const { id, name } of artists) {
     if (id > 0) keys.add(dislikeArtistKey(id, name))
@@ -75,12 +81,12 @@ export function dislikeArtistChoices(
 ): DislikeArtistChoice[] {
   const named = artists.filter(item => item.name.trim())
   const links = named.length ? named : splitArtists(artist).map(name => ({ id: 0, name }))
-  const joinedKey = artistIdentityKey(artist, artists)
+  const joinedKeys = [artistIdentityKey(artist, artists), ...(artists.length ? [] : commaJoinedKey(splitArtists(artist)))]
   const choices = new Map<string, DislikeArtistChoice>()
   for (const { id, name } of links) {
     const key = dislikeArtistKey(id, name)
     if (choices.has(key)) continue
-    const keys = new Set([key, dislikeArtistKey(0, name), joinedKey].filter(Boolean))
+    const keys = new Set([key, dislikeArtistKey(0, name), ...joinedKeys].filter(Boolean))
     choices.set(key, { name: name.trim(), keys: [...keys] })
   }
   const covered = new Set([...choices.values()].flatMap(choice => choice.keys))

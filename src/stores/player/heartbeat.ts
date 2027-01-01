@@ -166,6 +166,8 @@ export function createHeartbeat(ctx: HeartbeatContext) {
 
   function isStaleFill(generation: number, revision: number): boolean {
     return generation !== sessionGeneration || revision !== trackRevision || !heartbeatEnabled.value
+      // 退出登录后才回来的是上一个账号的推荐
+      || !useAuthStore().netease.loggedIn
   }
 
   /** 首批就拿不到要立刻说明，否则用户点了心动却什么都没发生；之后连续失败到熔断再说，每个会话只说一次 */
@@ -277,18 +279,19 @@ export function createHeartbeat(ctx: HeartbeatContext) {
    * 用户自己把这首歌加进队列后，它不再算心动插入的，关心动时不能删。
    * 「下一首播放」还要记下来，之后补进来的推荐排在它后面
    */
-  function releaseHeartbeatOwnership(track: TrackInfo, options: { playNext?: boolean } = {}) {
-    const key = heartbeatKey(track)
-    if (options.playNext) pinnedNextKeys = new Set([...pinnedNextKeys, key])
-    if (!insertedKeys.value.has(key)) return
-    setInsertedKeys([...insertedKeys.value].filter(item => item !== key))
+  function releaseHeartbeatOwnership(tracks: readonly TrackInfo[], options: { playNext?: boolean } = {}) {
+    const keys = new Set(tracks.map(heartbeatKey))
+    if (options.playNext) pinnedNextKeys = new Set([...pinnedNextKeys, ...keys])
+    const kept = [...insertedKeys.value].filter(key => !keys.has(key))
+    if (kept.length === insertedKeys.value.size) return
+    setInsertedKeys(kept)
     persistHeartbeatState()
   }
 
   /** 用户从队列删掉的歌之后再被别处加回来，就是用户自己的歌了，关心动时不能删 */
   function forgetHeartbeatTrack(track: TrackInfo) {
     pinnedNextKeys.delete(heartbeatKey(track))
-    releaseHeartbeatOwnership(track)
+    releaseHeartbeatOwnership([track])
   }
 
   /** 整体替换队列（换歌单播放、清空）后，队列里的歌都不归心动模式所有 */

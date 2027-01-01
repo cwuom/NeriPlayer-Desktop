@@ -5,7 +5,7 @@ import { firstPlayable, lastPlayable, resolvePlaybackQueueStartIndex } from '@/m
 import { buildQueueDisplayOrder } from '@/modules/playback/queueDisplayOrder'
 import type { LocalPlaylistSourceSnapshot } from '@/modules/playback/playerState'
 import { createLogger } from '@/utils/logger'
-import type { PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
+import { inSharedRoom, type PlaybackDislikes } from '@/stores/heartbeat/playbackDislikes'
 import type { RepeatMode, TrackInfo } from '@/types/track'
 import { publishMediaMetadata } from './mediaMetadata'
 import { tracePlaybackUi } from './trace'
@@ -110,11 +110,11 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       if (shuffleEnabled.value && !shuffleNavigation) {
         if (nextQueueIndex !== previousQueueIndex || queueSelectionNeedsPlayback.value) {
           shuffleBag.value = shuffleBag.value.filter(index => index !== nextQueueIndex)
-          // 插进来的一批歌接替了被移除的那首，第一首既被选中又排在待播最前面；在队列里直接点了待播的第一首也一样。
-          // 播它时要取走，否则下一首又是它
-          const upNext = shuffleFuture.value[shuffleFuture.value.length - 1]
+          // 插进来的一批歌接替了被移除的那首，第一首既被选中又排在待播里；在队列里直接点了待播的任何一首也一样。
+          // 播它时要取走最近的那一次，否则过一会儿又播一遍；之后另外点的重播还留着
           const picked = queueSelectionNeedsPlayback.value || requestedQueueIndex !== undefined
-          if (picked && upNext === nextQueueIndex) shuffleFuture.value.pop()
+          const waiting = shuffleFuture.value.lastIndexOf(nextQueueIndex)
+          if (picked && waiting >= 0) shuffleFuture.value.splice(waiting, 1)
         }
         if (previousQueueIndex >= 0 && nextQueueIndex !== previousQueueIndex && !queueSelectionNeedsPlayback.value) {
           shuffleHistory.value.push(previousQueueIndex)
@@ -444,12 +444,14 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     savePlayerState()
   }
 
-  /** 清空队列，返回撤销用的函数 */
-  function clearQueue(): () => void {
+  /** 清空队列，返回撤销用的函数；撤销没有生效时它返回 false */
+  function clearQueue(): () => boolean {
+    // 同一个视频的各个分 P 编号相同，要连分 P 一起认
+    const keyOf = (track: TrackInfo | null | undefined) => track && `${track.id}|${track.playlistKey ?? ''}`
     const cleared = {
       queue: queue.value, index: queueIndex.value, needsPlayback: queueSelectionNeedsPlayback.value,
       offset: nextQueueOffset.value, bag: shuffleBag.value, history: shuffleHistory.value, future: shuffleFuture.value,
-      shuffled: shuffleEnabled.value, trackId: currentTrack.value?.id,
+      shuffled: shuffleEnabled.value, track: keyOf(currentTrack.value), inRoom: inSharedRoom(),
     }
     queue.value = []
     queueEpoch.value++
@@ -463,14 +465,14 @@ export function createQueueEditing(ctx: QueueEditingContext) {
     const epoch = queueEpoch.value
 
     return () => {
-      // 清空后已经放了别的列表，不能再把它换掉
-      if (queueEpoch.value !== epoch) return
-      const known = new Set(cleared.queue.map(track => track.id))
-      const added = queue.value.filter(track => !known.has(track.id))
-      const sameTrack = currentTrack.value?.id === cleared.trackId
+      // 清空后已经放了别的列表，不能再把它换掉；进了房间也不行，房间里的人会看到这份队列
+      if (queueEpoch.value !== epoch || inSharedRoom() !== cleared.inRoom) return false
+      const known = new Set(cleared.queue.map(keyOf))
+      const added = queue.value.filter(track => !known.has(keyOf(track)))
+      const sameTrack = keyOf(currentTrack.value) === cleared.track
       queue.value = [...cleared.queue, ...added]
       queueEpoch.value++
-      queueIndex.value = sameTrack ? cleared.index : queue.value.findIndex(track => track.id === currentTrack.value?.id)
+      queueIndex.value = sameTrack ? cleared.index : queue.value.findIndex(track => keyOf(track) === keyOf(currentTrack.value))
       queueSelectionNeedsPlayback.value = sameTrack && cleared.needsPlayback
       nextQueueOffset.value = sameTrack ? cleared.offset : 1
       shuffleHistory.value = cleared.history
@@ -482,6 +484,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
         rebuildShuffleBag()
       }
       savePlayerState()
+      return true
     }
   }
 

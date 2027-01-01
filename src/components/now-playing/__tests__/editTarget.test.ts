@@ -8,6 +8,7 @@ import type { NowPlayingSheetContext } from '../types'
 import { useLyricsEditing } from '../useLyricsEditing'
 import { useTrackInfoEditing } from '../useTrackInfoEditing'
 
+const romanization = vi.hoisted(() => vi.fn(async () => ''))
 const mocks = vi.hoisted(() => ({
   player: null as unknown as Record<string, unknown> & { currentTrack: { id: string; title: string } | null },
   toasts: [] as string[],
@@ -28,7 +29,7 @@ vi.mock('@/stores/toast', () => ({
   }),
 }))
 vi.mock('@/modules/lyrics/lyricsFetch', () => ({
-  fetchLyrics: vi.fn(), fetchQqSongLyrics: vi.fn(), fetchNeteaseRomanization: async () => '',
+  fetchLyrics: vi.fn(), fetchQqSongLyrics: vi.fn(), fetchNeteaseRomanization: romanization,
 }))
 vi.mock('@/modules/lyrics/lyricSource', () => ({ rememberLyricSource: vi.fn() }))
 vi.mock('@/modules/lyrics/syncTrackPayload', () => ({
@@ -303,6 +304,33 @@ describe('lyrics editor', () => {
     expect(await keeps(stored, (editor) => { editor.lyricsTranslationEditorText.value = 'b' })).toEqual({ keeps: ['original', 'romanized'], shown: [] })
     expect(await keeps(stored, (editor) => { editor.lyricsRomanizationEditorText.value = '' })).toEqual({ keeps: ['original', 'translated'], shown: [] })
     expect(await keeps({}, (editor) => { editor.lyricsTranslationEditorText.value = 'b' })).toEqual({ keeps: [], shown: ['original', 'romanized'] })
+  })
+
+  it('keeps the source of the lyrics, and with it their timing, when only the translation was edited', async () => {
+    mocks.player.currentTrack = { id: 'a', title: 'a', syncPayload: { matchedLyric: '[00:01.00]a', matchedLyricSource: 'QQ_MUSIC' } } as never
+    const editor = useLyricsEditing(context())
+    editor.openLyricsEditor()
+    editor.lyricsTranslationEditorText.value = 'b'
+    await editor.applyLyricsFromEditor()
+    expect(commitLyricsToTrack.mock.lastCall?.[2]).toBe('QQ_MUSIC')
+    editor.openLyricsEditor()
+    editor.lyricsEditorText.value = '[00:01.00]b'
+    await editor.applyLyricsFromEditor()
+    expect(commitLyricsToTrack.mock.lastCall?.[2]).toBe('LOCAL_EDIT')
+  })
+
+  it('does not take a transliteration it filled in itself for an edit', async () => {
+    mocks.player.currentTrack = { id: 'netease:1', title: 'a', syncPayload: { matchedLyric: '[00:01.00]a' } } as never
+    romanization.mockResolvedValueOnce('[00:01.00]filled in')
+    const editor = useLyricsEditing({
+      ...context(), moreSheetView: ref('lyrics-editor'), editableLyricsOfCurrentTrack: () => ({ original: '[00:01.00]a', translation: '', romanization: '' }),
+    } as NowPlayingSheetContext)
+    editor.openLyricsEditor()
+    await flushPromises()
+    expect(editor.lyricsRomanizationEditorText.value).toContain('filled in')
+    editor.lyricsTranslationEditorText.value = 'b'
+    await editor.applyLyricsFromEditor()
+    expect(commitLyricsToTrack.mock.lastCall?.[5]).toMatchObject({ shown: ['romanized'] })
   })
 
   it('still clears the lyrics of the song being edited', async () => {
