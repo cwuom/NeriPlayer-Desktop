@@ -76,8 +76,9 @@ describe('undo', () => {
     const names = player.audioEffects.userPresets.map(preset => preset.name)
     expect([names.length, names.at(-1), names.includes('preset 3')]).toEqual([USER_PRESET_LIMIT, 'new', false])
 
+    await vi.advanceTimersByTimeAsync(30_000)
     player.deleteAudioEffectsPreset(ids[5])
-    await undo('dsp.preset_limit')
+    await undo('dsp.preset_deleted · dsp.preset_limit')
     expect(player.audioEffects.userPresets[3].name).toBe('preset 3')
   })
 
