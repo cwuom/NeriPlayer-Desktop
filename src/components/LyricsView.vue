@@ -900,7 +900,17 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
 <style scoped lang="scss">
 @use '@/styles/np-panel.scss' as np;
 
+@mixin display-controls-shown {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+  transition-delay: 0s;
+  @include np.glass-blur;
+}
+
 .lyrics-view {
+  // 译文、音译按钮连同下方间距占的高度，歌词要在碰到它之前淡出
+  --lyrics-controls-space: 50px;
   // 页面缩放会缩小 CSS 视口，补回比例以让歌词跟随整页一起缩放
   --amll-lp-font-size: calc(max(5vh * var(--app-ui-scale, 1), 2.5vw * var(--app-ui-scale, 1), 12px) * var(--lyric-font-scale, 1));
   position: relative;
@@ -914,20 +924,23 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
 .lyrics-display-controls {
   position: absolute;
   z-index: 3;
-  bottom: 16px;
+  bottom: 4px;
   left: 50%;
   display: flex;
-  gap: 2px;
+  gap: 4px;
   max-width: calc(100% - 24px);
   padding: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 999px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+  // 歌词铺满时下方只有 12px，阴影再大会被切出一条边
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
   opacity: 0;
   pointer-events: none;
   transform: translate(-50%, 6px);
-  transition: opacity 180ms ease, transform 180ms ease;
+  // 模糊只在显示时开，淡出结束后再关
+  transition: opacity 180ms ease, transform 180ms ease, -webkit-backdrop-filter 0s linear 180ms, backdrop-filter 0s linear 180ms;
   @include np.panel;
+  @include np.glass-tint;
 }
 
 .translation-notice {
@@ -947,15 +960,11 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
 }
 
 .lyrics-view:hover .lyrics-display-controls {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translate(-50%, 0);
+  @include display-controls-shown;
 }
 
 .lyrics-display-controls:has(:focus-visible) {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translate(-50%, 0);
+  @include display-controls-shown;
 }
 
 .lyrics-display-toggle {
@@ -968,7 +977,7 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.6);
+  color: rgba(255, 255, 255, 0.76);
   font: inherit;
   font-size: var(--fs-13);
   font-weight: 600;
@@ -1006,9 +1015,7 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
 
 @media (hover: none), (pointer: coarse) {
   .lyrics-display-controls {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translate(-50%, 0);
+    @include display-controls-shown;
   }
 }
 
@@ -1026,20 +1033,20 @@ watch(() => props.seekSeq, (seq, oldSeq) => {
   position: relative;
   text-align: left;
   color: white;
-  /* 底部提前淡出，避免歌词贴底难读 */
+  /* 底部提前淡出，避免歌词贴底难读，也不从译文、音译按钮后面透出来 */
   mask-image: linear-gradient(
     to bottom,
     transparent 0%,
     black 10%,
     black 72%,
-    transparent 94%
+    transparent min(94%, calc(100% - var(--lyrics-controls-space) - 8px))
   );
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
     black 10%,
     black 72%,
-    transparent 94%
+    transparent min(94%, calc(100% - var(--lyrics-controls-space) - 8px))
   );
   --amll-lp-color: white;
 }
