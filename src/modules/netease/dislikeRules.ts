@@ -17,9 +17,7 @@ export function songDislikeKeys(
 ): SongDislikeKeys {
   const artist = originalArtist(track)
   // 几位歌手之间是带空格的斜杠，AC/DC 这样的名字不拆开，免得对上名叫 DC 的另一位
-  // 歌单和歌手页用逗号隔开，可“Tyler, The Creator”是一位，所以整个名字也要对一遍
-  const names = artists.length || heartbeatSongId(track) === null ? []
-    : artist.split(' / ').flatMap(name => [name, ...name.split(', ')]).filter(name => name.trim())
+  const names = artists.length || heartbeatSongId(track) === null ? [] : artist.split(' / ').filter(name => name.trim())
   return {
     song: heartbeatKey(track),
     artists: dislikeArtistKeys(artist, artists, nameOnly),

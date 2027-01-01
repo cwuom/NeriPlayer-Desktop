@@ -245,7 +245,7 @@ async function loadDetail() {
       tracks.value = asArray(dig(data, 'songs')).map(s => ({
         id: `netease:${String(dig(s, 'id'))}`,
         title: String(dig(s, 'name') || ''),
-        artist: asArray(dig(s, 'ar')).map(a => dig(a, 'name')).join(', '),
+        artist: asArray(dig(s, 'ar')).map(a => dig(a, 'name')).join(' / '),
         album: String(dig(s, 'al', 'name') || album.name || ''),
         durationMs: Number(dig(s, 'dt')) || 0,
         // 专辑曲目 al.picUrl 常为空，回退到专辑封面
@@ -268,7 +268,7 @@ async function loadDetail() {
       tracks.value = asArray(pl.tracks).map(s => ({
         id: `netease:${String(dig(s, 'id'))}`,
         title: String(dig(s, 'name') || ''),
-        artist: asArray(dig(s, 'ar')).map(a => dig(a, 'name')).join(', '),
+        artist: asArray(dig(s, 'ar')).map(a => dig(a, 'name')).join(' / '),
         album: String(dig(s, 'al', 'name') || ''),
         durationMs: Number(dig(s, 'dt')) || 0,
         coverUrl: resolveNeteaseCover(dig(s, 'al', 'picUrl'), dig(s, 'al', 'pic')),

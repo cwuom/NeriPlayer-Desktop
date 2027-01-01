@@ -161,7 +161,7 @@ async function load() {
       tracks.value = asArray(dig(songsRes.value, 'songs')).map(s => ({
         id: `netease:${String(dig(s, 'id'))}`,
         title: String(dig(s, 'name') || ''),
-        artist: asArray(dig(s, 'ar')).map(a => dig(a, 'name')).join(', '),
+        artist: asArray(dig(s, 'ar')).map(a => dig(a, 'name')).join(' / '),
         album: String(dig(s, 'al', 'name') || ''),
         durationMs: Number(dig(s, 'dt')) || 0,
         coverUrl: resolveNeteaseCover(dig(s, 'al', 'picUrl'), dig(s, 'al', 'pic')),

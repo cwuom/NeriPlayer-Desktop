@@ -41,13 +41,10 @@ describe('dislike rules', () => {
     expect(rules.blocking(songDislikeKeys({ id: 'netease:1', artist: 'Beta' }, [{ id: 8, name: 'Beta' }]), 0)).toBeUndefined()
   })
 
-  it('also finds an artist in the comma list of a playlist page, and a name that has a comma itself', () => {
-    const rules = new DislikeRules([
-      entry('netease-artist:7', { title: 'Beta' }), entry('netease-artist:8', { title: 'Tyler, The Creator' }),
-    ])
+  it('does not take a name with a comma for two artists', () => {
+    const rules = new DislikeRules([entry('netease-artist:7', { title: 'Tyler' }), entry('netease-artist:8', { title: 'Beta' })])
     const blocks = (artist: string) => !!rules.blocking(songDislikeKeys({ id: 'netease:1', artist }), 0)
-    expect(['Alpha, Beta', 'Alpha / Beta', 'Tyler, The Creator', 'Tyler', 'Alphabeta, Gamma'].map(blocks))
-      .toEqual([true, true, true, false, false])
+    expect(['Tyler, The Creator', 'Alpha / Beta', 'Tyler'].map(blocks)).toEqual([false, true, true])
   })
 
   it('knows when the next dated entry runs out and which entries still block', () => {
