@@ -1533,6 +1533,7 @@ fn importing_playlists_that_share_a_name_keeps_all_of_them() {
             imported_playlist("10", "Mix", 5),
             imported_playlist("11", "Mix", 6),
         ],
+        0,
     );
     assert_eq!(summary(&fresh), [pair("10", 5), pair("11", 6)]);
 
@@ -1547,6 +1548,7 @@ fn importing_playlists_that_share_a_name_keeps_all_of_them() {
             imported_playlist("10", "Mix", 5),
             imported_playlist("11", "Mix", 6),
         ],
+        0,
     );
     assert_eq!(
         summary(&existing),
@@ -1561,6 +1563,7 @@ fn importing_playlists_that_share_a_name_keeps_all_of_them() {
     let replaced = merge_imported_playlists(
         &mut renamed,
         vec![deleted, imported_playlist("10", "Mix", 5)],
+        0,
     );
     assert_eq!(summary(&renamed), [pair("10", 5)]);
     assert_eq!(
@@ -1576,6 +1579,7 @@ fn importing_playlists_that_share_a_name_keeps_all_of_them() {
             imported_playlist("42", "Liked Songs", 5),
             imported_playlist("-7", "我喜欢的音乐", 6),
         ],
+        0,
     );
     assert_eq!(summary(&system), [pair("-1001", 6), pair("42", 5)]);
     assert!(replaced.is_empty());
@@ -1583,6 +1587,7 @@ fn importing_playlists_that_share_a_name_keeps_all_of_them() {
     merge_imported_playlists(
         &mut ordinary,
         vec![imported_playlist("-1001", "Liked Songs", 6)],
+        0,
     );
     assert_eq!(summary(&ordinary), [pair("42", 5), pair("-1001", 6)]);
 }
@@ -1620,7 +1625,7 @@ fn songs_from_an_old_backup_keep_their_known_memberships() {
     ]))
     .unwrap();
     let mut local = vec![playlist("10", known())];
-    merge_imported_playlists(&mut local, vec![playlist("10", backup.clone())]);
+    merge_imported_playlists(&mut local, vec![playlist("10", backup.clone())], 0);
     let tokens = |songs: &[SyncSong]| -> Vec<Vec<i64>> {
         songs
             .iter()
@@ -1636,7 +1641,7 @@ fn songs_from_an_old_backup_keep_their_known_memberships() {
 
     // 备份之后删掉又加回来过：现在的令牌也要留着，否则再删时只收回备份里那个旧的
     let mut readded = vec![playlist("10", vec![song("1", &[7])])];
-    merge_imported_playlists(&mut readded, vec![playlist("10", vec![song("1", &[1])])]);
+    merge_imported_playlists(&mut readded, vec![playlist("10", vec![song("1", &[1])])], 0);
     assert_eq!(tokens(&readded[0].songs), [vec![1, 7]]);
 
     let removed = local[0].songs.remove(0);
@@ -1667,7 +1672,7 @@ fn songs_from_an_old_backup_keep_their_known_memberships() {
 
     // 按名字取代了另一个歌单时，那些令牌属于别的歌单，不能带过来
     let mut other = vec![playlist("11", known())];
-    merge_imported_playlists(&mut other, vec![playlist("10", backup)]);
+    merge_imported_playlists(&mut other, vec![playlist("10", backup)], 0);
     assert_eq!(tokens(&other[0].songs), [vec![0_i64; 0], vec![], vec![]]);
 }
 
@@ -1715,11 +1720,12 @@ fn restoring_a_deleted_song_from_a_backup_survives_the_next_sync() {
             song("2", vec![]),
             song("3", vec![token("phone", 3)]),
             song("4", vec![token("phone", 4)]),
+            song("5", vec![]),
         ],
         ..imported_playlist("10", "Mix", 50)
     };
     let before = members(&local.playlists);
-    merge_imported_playlists(&mut local.playlists, vec![backup]);
+    merge_imported_playlists(&mut local.playlists, vec![backup], 0);
     renew_deleted_memberships(&mut local, &before, |count| {
         Ok((1..=count as i64)
             .map(|counter| token("desktop", counter))
@@ -1731,19 +1737,44 @@ fn restoring_a_deleted_song_from_a_backup_survives_the_next_sync() {
     assert_eq!(songs[1].sync_membership_tokens, [token("desktop", 2)]);
     // 没删过的歌还是原来那次加入
     assert_eq!(songs[2].sync_membership_tokens, [token("phone", 3)]);
-    assert_eq!(songs[3].sync_membership_tokens, [token("desktop", 3)]);
+    // 本机没见过它的删除记录，备份里的标识也留着
+    assert_eq!(
+        songs[3].sync_membership_tokens,
+        [token("desktop", 3), token("phone", 4)]
+    );
+    assert_eq!(songs[4].sync_membership_tokens, [token("desktop", 4)]);
 
     let mut synced = synced;
     synced.playlists[0].songs = vec![song("3", vec![token("phone", 3)])];
     let late = deletion("4", vec![token("phone", 4)]);
     synced.playlist_song_deletions.push(late);
+    synced.playlist_song_deletions.push(deletion("5", vec![]));
     let merged = three_way_merge(&local, &synced, 70, &SyncBase::default());
     let ids: Vec<_> = merged.playlists[0]
         .songs
         .iter()
         .map(|it| it.id.as_str())
         .collect();
-    assert_eq!(ids, ["1", "2", "3", "4"]);
+    assert_eq!(ids, ["1", "2", "3", "4", "5"]);
+}
+
+/// 回归：新设备先恢复备份再连接同步，手机上删过的歌单又被删掉
+#[test]
+fn a_playlist_restored_on_a_new_device_survives_an_older_deletion() {
+    use super::playlists::merge_imported_playlists;
+    use neri_library::sync::merge::{three_way_merge, SyncBase};
+    use neri_model::sync::models::SyncData;
+
+    let mut local = SyncData::default();
+    let backup = imported_playlist("10", "Mix", 50);
+    merge_imported_playlists(&mut local.playlists, vec![backup], 80);
+    let mut synced = SyncData {
+        playlists: vec![imported_playlist("10", "Mix", 60)],
+        ..Default::default()
+    };
+    synced.playlists[0].is_deleted = true;
+    let merged = three_way_merge(&local, &synced, 90, &SyncBase::default());
+    assert!(!merged.playlists[0].is_deleted);
 }
 
 /// 回归：导入旧备份会把歌单版本改小，删除记录比备份新时，恢复的歌单下次同步又被删掉
@@ -1767,6 +1798,7 @@ fn an_imported_playlist_is_newer_than_every_version_seen_here() {
             imported_playlist("12", "Old", 7),
             imported_playlist("13", "New", 8),
         ],
+        0,
     );
     let versions: Vec<_> = local
         .iter()
@@ -1783,7 +1815,7 @@ fn an_imported_playlist_is_newer_than_every_version_seen_here() {
         tracks: Vec::new(),
         modified_at: 9,
     };
-    assert!(merge_desktop_playlists(&mut store, vec![restored]));
+    assert!(merge_desktop_playlists(&mut store, vec![restored], 0));
     assert_eq!(store.playlists[0].modified_at, 91);
     assert!(store.deleted_playlist_ids.is_empty());
 }

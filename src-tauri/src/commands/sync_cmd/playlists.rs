@@ -98,7 +98,8 @@ fn import_sync_playlists(
     let state = crate::sync_state::TauriSyncState(app);
     neri_library::sync::manager::update_synced_playlists(&state, |data| {
         let before = members(&data.playlists);
-        let replaced = merge_imported_playlists(&mut data.playlists, imported);
+        let now = chrono::Utc::now().timestamp_millis();
+        let replaced = merge_imported_playlists(&mut data.playlists, imported, now);
         renew_deleted_memberships(data, &before, |count| {
             neri_library::sync::manager::next_sync_causal_tokens_pub(&state, count)
         })?;
@@ -121,7 +122,8 @@ pub(super) fn members(playlists: &[neri_model::sync::models::SyncPlaylist]) -> H
 }
 
 /// 备份里的歌后来删过：删除记录还在，照原来的标识写回，下次同步又会被它删掉。
-/// 用户要的是恢复，当成重新加了一次。导入 `before` 时本机没有的歌也算：删除记录可能还在云端没同步过来
+/// 用户要的是恢复，当成重新加了一次。导入 `before` 时本机没有的歌也算：删除记录可能还在云端没同步过来。
+/// 备份里的标识也留着，云端那次加入可能还有效，以后删掉这首歌时要一起收回
 pub(super) fn renew_deleted_memberships(
     data: &mut neri_model::sync::models::SyncData,
     before: &HashSet<Member>,
@@ -137,8 +139,7 @@ pub(super) fn renew_deleted_memberships(
                 deletions,
             );
             let restored = playlist.songs.iter().enumerate().filter(|(_, song)| {
-                !song.sync_membership_tokens.is_empty()
-                    && !before.contains(&(playlist.id.clone(), song.identity().stable_key()))
+                !before.contains(&(playlist.id.clone(), song.identity().stable_key()))
             });
             let songs: BTreeSet<usize> = songs
                 .into_iter()
@@ -147,8 +148,16 @@ pub(super) fn renew_deleted_memberships(
             deleted.extend(songs.into_iter().map(|song| (at, song)));
         }
     }
+    let removed: Vec<_> = data
+        .playlist_song_deletions
+        .iter()
+        .flat_map(|deletion| deletion.removed_membership_tokens.iter().cloned())
+        .collect();
     for ((playlist, song), token) in deleted.iter().zip(allocate(deleted.len())?) {
-        data.playlists[*playlist].songs[*song].sync_membership_tokens = vec![token];
+        let tokens = &mut data.playlists[*playlist].songs[*song].sync_membership_tokens;
+        tokens.retain(|old| !removed.contains(old));
+        tokens.push(token);
+        *tokens = neri_model::sync::models::normalize_sync_causal_tokens(tokens);
     }
     Ok(())
 }
@@ -157,10 +166,11 @@ pub(super) fn renew_deleted_memberships(
 /// 否则备份里两个同名歌单会先后覆盖同一项，只剩最后一个。
 /// 系统歌单只按 id 对应：旧备份里的其他负数 id 先换成固定 id，用户自建的同名歌单仍是普通歌单。
 /// 按名字取代的歌单用备份里的 id（沿用本地 id 会撞上云端那个 id 的删除记录，下次同步又被删掉），
-/// 返回它们各自取代了哪个本地 id
+/// 返回它们各自取代了哪个本地 id。版本写成 `now`（对齐 Android）：云端可能删过这个歌单，而这台设备还不知道
 pub(super) fn merge_imported_playlists(
     playlists: &mut Vec<neri_model::sync::models::SyncPlaylist>,
     imported: Vec<neri_model::sync::models::SyncPlaylist>,
+    now: i64,
 ) -> std::collections::HashMap<String, String> {
     let mut replaced = std::collections::HashMap::new();
     let known_ids: std::collections::HashSet<String> = playlists
@@ -203,7 +213,7 @@ pub(super) fn merge_imported_playlists(
             .filter(|(at, seen)| Some(*at) == index || seen.id == playlist.id)
             .map(|(_, seen)| seen.modified_at.saturating_add(1))
             .max();
-        playlist.modified_at = playlist.modified_at.max(seen.unwrap_or_default());
+        playlist.modified_at = playlist.modified_at.max(now).max(seen.unwrap_or_default());
         match index {
             Some(index) => {
                 claimed.insert(index);
@@ -250,6 +260,7 @@ fn inherit_memberships(
 pub(super) fn merge_desktop_playlists(
     store: &mut neri_library::library::playlist::PlaylistStore,
     imported: Vec<neri_library::library::playlist::Playlist>,
+    now: u64,
 ) -> bool {
     let mut changed = false;
     for mut playlist in imported {
@@ -267,6 +278,7 @@ pub(super) fn merge_desktop_playlists(
         {
             playlist.id = store.allocate_id();
         }
+        playlist.modified_at = playlist.modified_at.max(now);
         store.restore(playlist);
         changed = true;
     }
@@ -309,7 +321,11 @@ pub async fn import_playlists(app: AppHandle) -> AppResult<Value> {
             if let Ok(imported) = serde_json::from_value::<Vec<Playlist>>(parsed.clone()) {
                 count = imported.len();
                 PlaylistStore::update(|store| {
-                    let changed = merge_desktop_playlists(store, imported);
+                    let changed = merge_desktop_playlists(
+                        store,
+                        imported,
+                        chrono::Utc::now().timestamp_millis().unsigned_abs(),
+                    );
                     Ok(((), changed))
                 })?;
                 // 恢复的歌单以前可能删过几首

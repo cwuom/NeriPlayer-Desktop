@@ -3,7 +3,8 @@
 use serde_json::Value;
 
 use super::models::{
-    is_shareable_cover_url, trimmed_text, SyncData, SyncPlaylistSongDeletion, SyncSong,
+    is_shareable_cover_url, trimmed_text, SyncData, SyncPlaylistSongDeletion,
+    SyncRecentPlayDeletion, SyncSong,
 };
 
 const LOCAL_SCHEMES: [&str; 4] = ["local:", "file:", "content:", "android.resource:"];
@@ -64,6 +65,15 @@ fn keep_online_deletion(deletion: &mut SyncPlaylistSongDeletion) -> bool {
         return true;
     }
     deletion.media_uri = None;
+    has_number(&deletion.song_id)
+}
+
+/// 播放记录的删除也一样
+fn keep_online_play_deletion(deletion: &mut SyncRecentPlayDeletion) -> bool {
+    if !is_local_media_uri(&deletion.media_uri) {
+        return true;
+    }
+    deletion.media_uri.clear();
     has_number(&deletion.song_id)
 }
 
@@ -152,7 +162,7 @@ impl SyncData {
         self.recent_plays
             .retain_mut(|play| keep_online_song(&mut play.song));
         self.recent_play_deletions
-            .retain(|deletion| !is_local_media_uri(&deletion.media_uri));
+            .retain_mut(keep_online_play_deletion);
         self.playlist_song_deletions
             .retain_mut(keep_online_deletion);
         self.playback_stats.retain_mut(|stat| {
@@ -312,6 +322,7 @@ mod tests {
             "playlists": [{"id": 1, "name": "Mix", "songs": songs}],
             "favoritePlaylists": [{"id": 2, "songs": [], "coverUrl": "/Users/me/cover.jpg"}],
             "playlistSongDeletions": [deletion(0), deletion(7)],
+            "recentPlayDeletions": [deletion(0), deletion(7)],
             "lyricOverrides": songs,
         }))
         .unwrap();
@@ -324,6 +335,12 @@ mod tests {
             .map(|song| &song.id)
             .collect();
         assert_eq!(kept, ["1", "2", "0"]);
+        let deleted = &shared.recent_play_deletions;
+        let deleted: Vec<_> = deleted
+            .iter()
+            .map(|it| (&*it.song_id, &*it.media_uri))
+            .collect();
+        assert_eq!(deleted, [("7", "")]);
         assert_eq!(
             shared.extensions["lyricOverrides"]
                 .as_array()
