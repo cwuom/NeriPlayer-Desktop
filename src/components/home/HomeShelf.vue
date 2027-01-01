@@ -65,6 +65,7 @@ onUpdated(() => ensureRovingTabStop(rowRef.value))
 
 <style scoped lang="scss">
 @use './homeSection.scss' as section;
+@use '@/styles/restingRow' as row;
 
 .shelf-header { @include section.header; }
 .shelf-title { @include section.title; }
@@ -93,7 +94,7 @@ onUpdated(() => ensureRovingTabStop(rowRef.value))
   grid-auto-flow: column;
   grid-auto-columns: clamp(140px, 14cqi, 184px);
   gap: 20px;
-  overflow-x: auto;
+  @include row.resting-row;
   overscroll-behavior-x: contain;
   scroll-snap-type: x proximity;
   scroll-padding-inline: 24px;

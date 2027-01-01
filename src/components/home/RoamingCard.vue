@@ -161,6 +161,7 @@ function centerActive() {
 
 <style scoped lang="scss">
 @use './homeSection.scss' as section;
+@use '@/styles/restingRow' as row;
 
 .feature-card { @include section.feature; }
 .feature-title { @include section.feature-title; }
@@ -286,7 +287,7 @@ function centerActive() {
 .roaming-row {
   height: 76px;
   padding: 4px var(--feature-pad);
-  overflow-x: auto;
+  @include row.resting-row;
   scrollbar-width: none;
   @include section.edge-fade;
   &::-webkit-scrollbar { display: none; }

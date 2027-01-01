@@ -853,6 +853,10 @@ onUnmounted(() => {
 .app-side-nav.covered,
 .content.covered { content-visibility: hidden; }
 
+/* 能滚动的容器在 WebKit 里单独占一张和正文一样长的画布，不渲染时也留着。
+   改成不可滚动就会还回去，scrollTop 不变 */
+.content.covered { overflow: hidden; }
+
 .content {
   flex: 1;
   min-width: 0;
