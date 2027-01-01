@@ -63,6 +63,27 @@ describe('tab stops after a refresh', () => {
   })
 })
 
+describe('a long song list', () => {
+  it('makes only the nearby columns and keeps the width of the others', async () => {
+    const section = reactive({ songs: Array.from({ length: 50 }, (_, index) => song(String(index))), loading: false, error: null }) as unknown as HomeSectionState
+    await mount(() => h(HomeTrackList, { title: 'Songs', section, boxed: true }))
+    // 一列五首，先有三列，剩下七列空着
+    expect(items()).toHaveLength(15)
+    expect(document.querySelectorAll('.column-gap')).toHaveLength(7)
+    expect(items()[0].getAttribute('aria-setsize')).toBe('50')
+  })
+
+  it('has every song ready as soon as the keyboard comes in', async () => {
+    const section = reactive({ songs: Array.from({ length: 50 }, (_, index) => song(String(index))), loading: false, error: null }) as unknown as HomeSectionState
+    await mount(() => h(HomeTrackList, { title: 'Songs', section, boxed: true }))
+    items()[0].focus()
+    await nextTick()
+    items()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    expect(document.activeElement).toBe(items()[49])
+    expect(document.querySelectorAll('.column-gap')).toHaveLength(0)
+  })
+})
+
 describe('song row actions', () => {
   it('never starts playback from the area around the buttons', async () => {
     const section = reactive({ songs: [song('a')], loading: false, error: null }) as unknown as HomeSectionState

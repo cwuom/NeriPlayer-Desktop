@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import GlidePill from '@/components/ui/GlidePill.vue'
+import { useColumnWindow } from '@/composables/useColumnWindow'
 import { useScrollRow } from '@/composables/useScrollRow'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import type { HomeSectionState } from '@/modules/library/neteaseHome'
@@ -39,13 +40,15 @@ const player = usePlayerStore()
 const { onTrackClick, onTrackDoubleClick } = useTrackActivation()
 const scrollerRef = ref<HTMLElement | null>(null)
 const { canPrev, canNext, updateEdges, pageBy } = useScrollRow(scrollerRef)
+const { rendered, grow, growAll } = useColumnWindow(scrollerRef, () => columns.value, () => props.boxed ? 1 : 4)
 
 const songs = computed(() => props.section.songs)
 watch(songs, () => ensureRovingTabStop(scrollerRef.value), { flush: 'post' })
 const rowLimit = computed(() => props.boxed ? 5 : 4)
 const rows = computed(() => Math.min(rowLimit.value, Math.max(1, songs.value.length)))
 /** 歌不够铺满整行时，列数以歌曲为准，右边不空着 */
-const filledColumns = computed(() => Math.max(1, Math.ceil(songs.value.length / rows.value)))
+const columns = computed(() => Math.max(1, Math.ceil(songs.value.length / rows.value)))
+const shownSongs = computed(() => songs.value.slice(0, rendered.value * rows.value))
 const errorText = computed(() => {
   if (!props.section.error || props.section.hidden) return ''
   const failure = homeSectionFailureText(props.section.error)
@@ -54,6 +57,17 @@ const errorText = computed(() => {
 
 const isCurrent = (song: TrackInfo) => player.currentTrack?.id === song.id
 const play = (index: number) => emit('play', songs.value, index)
+
+function onScroll() {
+  updateEdges()
+  grow()
+}
+
+/** 方向键、Home、End 在已有的行里找下一个，键盘进来时先补齐 */
+function onFocusIn(event: FocusEvent) {
+  growAll()
+  syncRovingTabStop(event)
+}
 
 /** 菜单键和 Shift+F10 在 macOS 上不会触发 contextmenu，由这里补发一个落在行内的 */
 function openMenuFromKeyboard(event: KeyboardEvent) {
@@ -75,7 +89,7 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
 </script>
 
 <template>
-  <section class="home-tracks" :class="{ 'home-card-panel': boxed, ranked }" :style="{ '--rows': rows, '--filled': filledColumns }" :aria-label="title">
+  <section class="home-tracks" :class="{ 'home-card-panel': boxed, ranked }" :style="{ '--rows': rows, '--filled': columns }" :aria-label="title">
     <header class="tracks-header">
       <h2 class="tracks-title">{{ title }}</h2>
       <span v-if="note" class="tracks-note">{{ note }}</span>
@@ -105,13 +119,13 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
       ref="scrollerRef"
       class="tracks-grid"
       role="list"
-      @scroll.passive="updateEdges"
-      @focusin="syncRovingTabStop"
+      @scroll.passive="onScroll"
+      @focusin="onFocusIn"
       @keydown="moveRovingFocus($event, { axis: 'vertical', stride: rows })"
     >
       <GlidePill />
       <div
-        v-for="(song, index) in songs"
+        v-for="(song, index) in shownSongs"
         :key="song.playlistKey ?? `${song.id}:${index}`"
         class="home-track"
         data-rove
@@ -120,6 +134,8 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
         :tabindex="index === 0 ? 0 : -1"
         :class="{ current: isCurrent(song), snap: index % rows === 0 }"
         :aria-current="isCurrent(song) || undefined"
+        :aria-setsize="songs.length"
+        :aria-posinset="index + 1"
         :aria-label="`${song.title} · ${song.artist}`"
         @click="onTrackClick($event, () => play(index))"
         @dblclick="onTrackDoubleClick($event, () => play(index))"
@@ -151,6 +167,8 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
           </span>
         </span>
       </div>
+      <!-- 还没滑到的列先空着，总宽度和吸附位置不变 -->
+      <i v-for="column in columns - rendered" :key="`column-${rendered + column}`" class="column-gap" aria-hidden="true" />
     </div>
     <div v-if="section.loading && !songs.length" class="tracks-grid loading" :style="{ '--rows': rowLimit }" role="status" :aria-label="t('player.loading')">
       <div v-for="index in rowLimit * 4" :key="index" class="track-skeleton"><i /><b /></div>
@@ -161,6 +179,7 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
 
 <style scoped lang="scss">
 @use './homeSection.scss' as section;
+@use '@/styles/restingRow' as row;
 
 .home-tracks { --cols: 1; --column-gap: 20px; container-type: inline-size; min-width: 0; }
 
@@ -209,7 +228,7 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
   --shown: min(var(--cols), max(var(--filled, 1), var(--min-cols)));
   grid-auto-columns: calc((100% - (var(--shown) - 1) * var(--column-gap)) / var(--shown));
   column-gap: var(--column-gap);
-  overflow-x: auto;
+  @include row.resting-row;
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
@@ -235,6 +254,8 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
   &.current .track-title { color: var(--md-primary); }
   &:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
 }
+
+.column-gap { grid-row: 1 / -1; scroll-snap-align: start; }
 
 .track-cover {
   position: relative;
