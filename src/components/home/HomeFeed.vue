@@ -146,7 +146,7 @@ function shelfError(section: HomeSectionView): string {
 function playSection(section: HomeSectionView, songs: TrackInfo[], index: number) {
   const song = songs[index]
   if (!song) return
-  if (section.single) player.play(song)
+  if (section.single) void player.play(song)
   else player.playAll(songs, song.id, song.playlistKey)
 }
 

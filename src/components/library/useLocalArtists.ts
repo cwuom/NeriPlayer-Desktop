@@ -77,7 +77,7 @@ export function useLocalArtists(options: LocalArtistsOptions) {
   }
 
   function openLocalArtist(artist: LocalArtistSummary) {
-    router.push({ name: 'local-artist', params: { name: artist.name } })
+    void router.push({ name: 'local-artist', params: { name: artist.name } })
   }
 
   function playLocalArtist(artist: LocalArtistSummary) {

@@ -116,7 +116,7 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     _startInterpolationLoop()
 
     // 监听后端播放位置更新
-    listen<{
+    void listen<{
       positionMs: number
       durationMs: number
       requestGeneration: number
@@ -142,13 +142,13 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     })
 
     // 监听音频电平
-    listen<{ level: number; beat: number }>('player:audio-level', (e) => {
+    void listen<{ level: number; beat: number }>('player:audio-level', (e) => {
       audioLevel.value = e.payload.level
       beatImpulse.value = e.payload.beat
     })
 
     // 监听播放完成（对齐 Android handleTrackEnded）
-    listen<{
+    void listen<{
       requestGeneration: number
       endedTransition: number
       positionMs: number
@@ -159,7 +159,7 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
 
     // 系统媒体键事件（SMTC / MPRIS，来自 Rust 后端）
     // 曲中断流: 后端发 stalled 而非 track-ended, 从当前位置重试当前曲, 超限再跳（PB-02）
-    listen<{ positionMs: number; requestGeneration: number; forbidden?: boolean }>('player:playback-stalled', (e) => {
+    void listen<{ positionMs: number; requestGeneration: number; forbidden?: boolean }>('player:playback-stalled', (e) => {
       // 局域网房间的音源由房间重新准备，本机不自行重试或跳歌
       if (!isCurrentRequest(e.payload.requestGeneration) || lanTakeover()) return
       // 直链被远端拒绝（403）：重新解析前交回后端作废它的令牌，否则下一次解析还会拿到同一个被拒的令牌
@@ -173,7 +173,7 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     // 和睡眠定时一样属于安全操作，一起听里也要生效
     // 通知发出后用户可能已经继续播放（同一 tick 先发出的媒体键、等待期间的操作），
     // 先向后端确认仍停在拔出造成的暂停上，不覆盖用户的意图
-    listen<{ requestGeneration: number }>('player:output-device-removed', (e) => {
+    void listen<{ requestGeneration: number }>('player:output-device-removed', (e) => {
       const { requestGeneration } = e.payload
       if (!isCurrentRequest(requestGeneration)) return
       // play() 要等加载与延迟 seek 完成才置 isPlaying；后端只通知一次，先暂存，提交后再确认
@@ -195,35 +195,35 @@ export function createPlayerEvents(ctx: PlayerEventsContext) {
     }, { flush: 'sync' })
 
     // 暂停态下输出会话重建失败被丢弃：下次继续时从当前位置重新装载，不自动开始播放
-    listen<{ requestGeneration: number }>('player:output-session-lost', (e) => {
+    void listen<{ requestGeneration: number }>('player:output-session-lost', (e) => {
       if (isCurrentRequest(e.payload.requestGeneration)) markNeedsReload()
     })
 
-    listen('media:play', () => {
+    void listen('media:play', () => {
       void resume()
     })
 
-    listen('media:pause', () => {
+    void listen('media:pause', () => {
       void pause()
     })
 
-    listen('media:toggle', () => {
+    void listen('media:toggle', () => {
       if (currentTrack.value) void togglePlayPause()
     })
 
-    listen('media:next', () => {
-      next()
+    void listen('media:next', () => {
+      void next()
     })
 
-    listen('media:previous', () => {
-      previous()
+    void listen('media:previous', () => {
+      void previous()
     })
 
-    listen<{ positionMs: number }>('media:seek-requested', (e) => {
+    void listen<{ positionMs: number }>('media:seek-requested', (e) => {
       void seekTo(e.payload.positionMs)
     })
 
-    listen<{ volume: number }>('media:volume-changed', (e) => {
+    void listen<{ volume: number }>('media:volume-changed', (e) => {
       adoptVolume(e.payload.volume)
     })
   }

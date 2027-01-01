@@ -522,7 +522,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked --workspace --all-tar
 cargo test --manifest-path src-tauri/Cargo.toml --locked --workspace
 ```
 
-`pnpm test` 先通过 `scripts/test-frontend.mjs` 枚举并串行运行 `package.json` 的全部 `test:*`，再运行 Vitest 单测（`src/**/__tests__/*.test.ts`，单独运行用 `pnpm unit`，覆盖率用 `pnpm unit:coverage`）。
+`pnpm test` 先通过 `scripts/test-frontend.mjs` 枚举并按处理器数并行运行 `package.json` 的全部 `test:*`，再运行 Vitest 单测（`src/**/__tests__/*.test.ts`，单独运行用 `pnpm unit`，覆盖率用 `pnpm unit:coverage`）。
 这些脚本覆盖纯逻辑、store、组件 / IPC mock 与源码约束，不是浏览器端到端测试。
 其中 `test:config-backup-codec` 使用项目固定 Rust 工具链运行实际配置编解码器与 Node 加密互通检查，
 因此 `pnpm test` 也需要 Rust。测试工作目录位于被忽略的 `docs/tmp/`，结束后自动清理。

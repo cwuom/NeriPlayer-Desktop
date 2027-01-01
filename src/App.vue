@@ -525,7 +525,7 @@ onMounted(async () => {
   }
   uninstallDesktopLyrics = installDesktopLyricsBridge({
     openSettings: () => {
-      if (isNowPlayingOpen.value) closeNowPlaying()
+      if (isNowPlayingOpen.value) void closeNowPlaying()
       // 带上时间戳：已经在设置页时也能再次跳到桌面歌词分区
       void router.push({ name: 'settings', query: { section: 'desktop_lyrics', focus: 'desktop-lyrics', at: String(Date.now()) } })
     },
@@ -564,7 +564,7 @@ onMounted(async () => {
     toggleMute: () => void player.setVolume(muteToggledVolume(player.volume)),
     toggleNowPlaying: () => {
       if (isNowPlayingOpen.value) void closeNowPlaying()
-      else if (player.hasPlaybackSession) openNowPlaying()
+      else if (player.hasPlaybackSession) void openNowPlaying()
     },
     closeOverlay: () => {
       if (!isNowPlayingOpen.value) return false

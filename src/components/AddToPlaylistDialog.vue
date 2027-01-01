@@ -127,7 +127,7 @@ async function addToPlaylist(playlistId: number) {
 function toggleCreateInput() {
   showCreateInput.value = !showCreateInput.value
   if (showCreateInput.value) {
-    nextTick(() => createInputRef.value?.focus())
+    void nextTick(() => createInputRef.value?.focus())
   }
 }
 

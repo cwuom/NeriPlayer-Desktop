@@ -106,7 +106,7 @@ function onProgressPointerMove(e: PointerEvent) {
 function onProgressPointerUp(e: PointerEvent) {
   if (!isDraggingProgress.value) return
   updateDragRatio(e)
-  player.seekTo(dragRatio.value * player.durationMs)
+  void player.seekTo(dragRatio.value * player.durationMs)
   endProgressDrag()
 }
 
