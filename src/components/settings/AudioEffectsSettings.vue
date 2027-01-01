@@ -144,8 +144,8 @@ function changeSpeaker(key: keyof SpeakerOptimizerSettings, value: number | stri
     ...(key === 'size' && mode.value === 'simple' ? { protectionHz: 0 } : {}) } })
 }
 function setRate(key: 'speed' | 'pitch', value: number) {
-  if (key === 'speed') player.setSpeed(value)
-  else player.setPitch(value)
+  if (key === 'speed') void player.setSpeed(value)
+  else void player.setPitch(value)
 }
 const noticeText = (notice: AudioEffectsNotice) => t(`dsp.import_notice.${notice.code}`, notice.params ?? {})
 const errorText = (error: unknown) => error instanceof AudioEffectsImportError ? noticeText(error.notice)

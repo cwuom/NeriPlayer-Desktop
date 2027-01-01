@@ -163,7 +163,7 @@ function playAllFiltered() {
 function shuffleAllFiltered() {
   if (!filteredTracks.value.length) return
   const start = filteredTracks.value[Math.floor(Math.random() * filteredTracks.value.length)]
-  if (!player.shuffleEnabled) player.toggleShuffle()
+  if (!player.shuffleEnabled) void player.toggleShuffle()
   player.playAll(filteredTracks.value, start.id)
 }
 

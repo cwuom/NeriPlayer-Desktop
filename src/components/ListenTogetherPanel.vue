@@ -85,7 +85,7 @@ const roomSettingOptions: { key: RoomSettingKey; title: string; desc: string }[]
 ]
 
 function toggleRoomSetting(key: RoomSettingKey, event: Event) {
-  lt.updateRoomSettings({ [key]: (event.target as HTMLInputElement).checked })
+  void lt.updateRoomSettings({ [key]: (event.target as HTMLInputElement).checked })
 }
 
 const nowTick = ref(Date.now())
@@ -185,7 +185,7 @@ const connectedBanner = computed(() => {
 function handleCreate() {
   if (nicknameInvalid.value) return
   lt.nickname = nicknameDraft.value.trim()
-  lt.createRoom()
+  void lt.createRoom()
 }
 
 function handleJoin() {
@@ -193,11 +193,11 @@ function handleJoin() {
   if (!target || nicknameInvalid.value) return
   lt.nickname = nicknameDraft.value.trim()
   // 邀请里的服务器只用于这次加入，不改写设置里的服务器地址
-  lt.joinRoom(target.roomId, target.joinSecret, target.baseUrl)
+  void lt.joinRoom(target.roomId, target.joinSecret, target.baseUrl)
 }
 
 function handleLeave() {
-  lt.leaveRoom()
+  void lt.leaveRoom()
 }
 
 // 剪贴板里的新邀请只替换上次自动填入的内容，不覆盖用户手动输入
@@ -228,12 +228,12 @@ watch(() => props.open, (open) => {
     if (lan.active) tab.value = 'lan'
     else if (cloudBusy.value) tab.value = 'cloud'
     nicknameDraft.value = lt.nickname
-    checkClipboard()
+    void checkClipboard()
   }
 })
 
 function checkClipboardWhenOpen() {
-  if (props.open) checkClipboard()
+  if (props.open) void checkClipboard()
 }
 
 onMounted(() => {
@@ -241,7 +241,7 @@ onMounted(() => {
   nowTimer = setInterval(() => {
     nowTick.value = Date.now()
   }, 15_000)
-  if (props.open) checkClipboard()
+  if (props.open) void checkClipboard()
   window.addEventListener('focus', checkClipboardWhenOpen)
   document.addEventListener('keydown', handleKeydown)
 })

@@ -70,7 +70,7 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
     newPlaylistName.value = ''
     creating = false
     showCreateDialog.value = true
-    nextTick(() => createInputRef.value?.focus())
+    void nextTick(() => createInputRef.value?.focus())
   }
 
   async function confirmCreate() {
@@ -148,7 +148,7 @@ export function usePlaylistActions(options: PlaylistActionsOptions) {
     renameTarget.value = pl
     renameValue.value = pl.name
     showRenameDialog.value = true
-    nextTick(() => renameInputRef.value?.focus())
+    void nextTick(() => renameInputRef.value?.focus())
   }
 
   const playlistMenuItems = computed<ContextMenuItem[]>(() => {

@@ -224,7 +224,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
     const player = usePlayerStore()
     const binding = controlBindingFields()
     if (!binding.track || shouldSkipControlEvent('PLAY')) return
-    sendEvent({
+    void sendEvent({
       type: 'PLAY',
       ...binding,
       positionMs: player.positionMs,
@@ -236,7 +236,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
     const player = usePlayerStore()
     const binding = controlBindingFields()
     if (!binding.track || shouldSkipControlEvent('PAUSE')) return
-    sendEvent({
+    void sendEvent({
       type: 'PAUSE',
       ...binding,
       positionMs: player.positionMs,
@@ -247,7 +247,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
   function reportSeekEvent(positionMs: number) {
     const binding = controlBindingFields()
     if (!binding.track || shouldSkipSeekEvent(positionMs)) return
-    sendEvent({
+    void sendEvent({
       type: 'SEEK',
       ...binding,
       positionMs,
@@ -261,7 +261,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
     const shuffleEnabled = !!player.shuffleEnabled
     session.lastReportedRepeatMode = repeatMode
     session.lastReportedShuffle = shuffleEnabled
-    sendEvent({
+    void sendEvent({
       type: 'PLAYBACK_MODE',
       repeatMode,
       shuffleEnabled,
@@ -542,7 +542,7 @@ export function createLtOutbound(ctx: LtOutboundContext) {
     if (!finishedTrackId || player.currentTrack?.id !== finishedTrackId) return
     const finishedLtTrack = player.currentTrack ? trackInfoToLtTrack(player.currentTrack) : null
     if (!finishedLtTrack || !isShareableChannel(finishedLtTrack.channelId)) return
-    sendEvent({
+    void sendEvent({
       type: 'TRACK_FINISHED',
       finishedTrackStableKey: finishedLtTrack.stableKey,
       // 服务端以它作为完成位置；不带时退回服务端推算的位置，可能还差几秒（对齐 Android EventFactory）

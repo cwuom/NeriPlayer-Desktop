@@ -337,7 +337,7 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
 
     // 媒体键、托盘、全局快捷键、桌面歌词都汇到这里，偏好只需在此判断一次
     if (shouldRestartOnPrevious(positionMs.value, settings.prevRestartsTrack)) {
-      seekTo(0, commandSource)
+      void seekTo(0, commandSource)
       return
     }
 
@@ -352,7 +352,7 @@ export function createQueueNavigation(ctx: QueueNavigationContext) {
         recordPassed([], queue.value[prevIdx])
         await play(queue.value[prevIdx], commandSource, 0, false, false, prevIdx, true)
       } else {
-        seekTo(0, commandSource) // 无历史，重新开始当前曲目
+        void seekTo(0, commandSource) // 无历史，重新开始当前曲目
       }
       return
     }

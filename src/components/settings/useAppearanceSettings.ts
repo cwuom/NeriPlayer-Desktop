@@ -100,7 +100,7 @@ export function useAppearanceSettings(ipc: SettingsIpc) {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
     const x = rect.left + rect.width / 2
     const y = rect.top + rect.height / 2
-    setLocaleWithTransition(code, x, y, false)
+    void setLocaleWithTransition(code, x, y, false)
   }
 
   const defaultScreenOptions = computed(() => [
