@@ -4,7 +4,7 @@ use tauri::Manager;
 
 use super::*;
 use crate::commands::image_cmd;
-use crate::state::MediaMetadataMirror;
+use crate::state::{MediaMetadataMirror, PublishedTracks};
 
 #[tauri::command]
 pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerStateDto> {
@@ -30,14 +30,16 @@ pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerSta
 /// 心跳就不会把新曲目当成正在放的那首；已被更新的请求取代的旧曲目不再写回去
 pub(super) fn publish_metadata(
     generation: &AtomicU64,
-    mirror: &parking_lot::Mutex<Option<MediaMetadataMirror>>,
+    tracks: &parking_lot::Mutex<PublishedTracks>,
     metadata: MediaMetadataMirror,
     request_generation: Option<u64>,
 ) -> bool {
-    let mut mirror = mirror.lock();
+    let mut tracks = tracks.lock();
     let current = request_generation.is_none_or(|request| claim_generation(generation, request));
     if current {
-        *mirror = Some(metadata);
+        // 只改显示文字的推送不带请求号，改的就是最近请求的那首
+        let request = request_generation.unwrap_or_else(|| generation.load(Ordering::Acquire));
+        tracks.publish(request, metadata);
     }
     current
 }
@@ -83,12 +85,9 @@ pub async fn update_media_metadata(
                 return;
             };
             let state = app.state::<AppState>();
-            let mut current = state.media_metadata.lock();
-            if current.as_ref() == Some(&metadata) {
-                *current = Some(MediaMetadataMirror {
-                    cover_url: Some(file.to_string_lossy().into_owned()),
-                    ..metadata
-                });
+            let mut tracks = state.media_metadata.lock();
+            if let Some(track) = tracks.latest_mut().filter(|track| **track == metadata) {
+                track.cover_url = Some(file.to_string_lossy().into_owned());
             }
         });
     }

@@ -149,7 +149,31 @@ fn steady_playback_stays_silent_and_keeps_the_position_fresh() {
         clock.observe("a", tick * 200, playing(tick * 200 + 40));
     }
     assert_eq!(clock.version(), before);
-    assert_eq!(clock.snapshot()["playback"]["positionMs"], 10_040);
+    let current: Value = serde_json::from_str(&clock.hub.current().unwrap()).unwrap();
+    assert_eq!(current["playback"]["positionMs"], 10_040);
+}
+
+#[test]
+fn a_late_subscriber_shares_the_baseline_drift_is_measured_from() {
+    let clock = Clock::new();
+    clock.observe("a", 0, playing(0));
+    clock.observe("a", 200, playing(440));
+    let joined = clock.snapshot()["playback"].clone();
+    assert_eq!(joined["sampledAtMs"], 1_000_200);
+    assert_eq!(joined["positionMs"], 200);
+
+    // 进度往回偏也没到要校准的程度，客户端推算出的 400 与实际相差 240
+    let before = clock.version();
+    clock.observe("a", 400, playing(160));
+    assert_eq!(clock.version(), before);
+
+    // 新快照会发给所有订阅者，都换成准确的进度
+    clock
+        .hub
+        .set_lyrics(lyrics("a", LyricsState::Ready, "[00:01.000]A"));
+    assert_eq!(clock.snapshot()["playback"]["positionMs"], 160);
+    clock.observe("a", 600, playing(360));
+    assert_eq!(clock.snapshot()["playback"]["positionMs"], 360);
 }
 
 #[test]

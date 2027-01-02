@@ -12,6 +12,10 @@ use neri_platform::auth::state::AuthState;
 use neri_playback::player::PlayerEngine;
 use neri_playback::queue::PlayQueue;
 
+mod published_tracks;
+
+pub use published_tracks::PublishedTracks;
+
 // 曲目模型定义在 neri-model；AppState 持有队列与当前曲目，命令层沿用 crate::state 路径
 pub use neri_model::{RepeatMode, TrackInfo, TrackSource};
 
@@ -312,7 +316,7 @@ pub struct AppState {
     /// 播放统计, 启动时从磁盘恢复
     pub stats: Mutex<neri_library::stats::StatsStore>,
     /// 前端切歌时镜像的媒体会话元数据（PlayQueue 从不被前端填充, 不能作为元数据源, PB-01）
-    pub media_metadata: Mutex<Option<MediaMetadataMirror>>,
+    pub media_metadata: Mutex<PublishedTracks>,
     /// 供其他软件读取当前歌词的本地接口
     pub lyrics_api: neri_lyrics_api::LyricsApi,
 }
@@ -349,7 +353,7 @@ impl AppState {
                 neri_platform::api::youtube::refresh::YouTubeCookieRotationGate::default(),
             ),
             stats: Mutex::new(neri_library::stats::load()),
-            media_metadata: Mutex::new(None),
+            media_metadata: Mutex::new(PublishedTracks::default()),
             lyrics_api: neri_lyrics_api::LyricsApi::default(),
         }
     }

@@ -309,7 +309,7 @@ await run('resolving a local Bilibili page keeps its aid identity after normaliz
   const compiledApply = ts.transpileModule(apply.getText(parsed), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const context = { ...policy, currentTrack: { value: page }, currentBiliVideoSkipTarget: { value: null },
     biliVideoSkipTracker: { reset() {} }, useListenTogetherStore: () => ({ roomId: null }), savePlayerState() {},
-    biliSponsorBlock: { resolve() {} },
+    biliSponsorBlock: { resolve() {} }, trackPartId: track => track.id, announceResolvedPart() {},
   }
   const applyResolved = new Function(...Object.keys(context), `const playbackRequestToken=7, biliVideoSkipRequestToken=7;\n${compiledApply}\nreturn applyResolvedBiliVideoSkipTarget`)(...Object.values(context))
   applyResolved(page, { bvid: 'BV1actual', cid: 222 }, 7)

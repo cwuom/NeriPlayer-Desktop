@@ -59,13 +59,18 @@ impl LyricsApi {
         *self.wanted.lock() = port;
     }
 
-    /// 正在使用的令牌
-    pub async fn token(&self) -> Option<String> {
-        self.running
-            .lock()
-            .await
-            .as_ref()
-            .map(|running| running.token.clone())
+    /// 正在使用的令牌，没在运行时用 `stored` 去取。
+    ///
+    /// 取令牌会在没有时新建一个，所以与启停、更换排队进行，不会各建各的
+    pub async fn token<F>(&self, stored: impl FnOnce() -> F) -> Option<String>
+    where
+        F: Future<Output = Option<String>>,
+    {
+        let running = self.running.lock().await;
+        match running.as_ref() {
+            Some(running) => Some(running.token.clone()),
+            None => stored().await,
+        }
     }
 
     /// 按最新要求启停；已经符合就不动，也不去读令牌。
@@ -83,12 +88,18 @@ impl LyricsApi {
         self.restart(&mut running, wanted, token).await
     }
 
-    /// 换成新令牌，用旧令牌连着的软件立即断开；没开启时什么也不做
-    pub async fn replace_token(&self, token: String) -> Status {
+    /// 换成 `create` 新建的令牌，用旧令牌连着的软件立即断开。没建成时返回 None，旧的照常使用
+    pub async fn replace_token<F>(&self, create: impl FnOnce() -> F) -> Option<Status>
+    where
+        F: Future<Output = Option<String>>,
+    {
         let mut running = self.running.lock().await;
+        let token = create().await?;
         let wanted = *self.wanted.lock();
-        self.restart(&mut running, wanted, || async { Some(token) })
-            .await
+        let status = self
+            .restart(&mut running, wanted, || async { Some(token) })
+            .await;
+        Some(status)
     }
 
     async fn restart<F>(
@@ -169,6 +180,10 @@ mod tests {
         api.reconcile(|| async { Some("one".into()) }).await
     }
 
+    async fn used_token(api: &LyricsApi) -> Option<String> {
+        api.token(|| async { None }).await
+    }
+
     fn listening(port: u16) -> bool {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
     }
@@ -190,20 +205,49 @@ mod tests {
         assert_eq!(apply(&api, None).await, Status::default());
         assert!(!listening(port));
         assert_eq!(api.status(), Status::default());
-        assert_eq!(api.token().await, None);
+        assert_eq!(used_token(&api).await, None);
     }
 
     #[tokio::test]
     async fn a_new_token_takes_over_the_same_port() {
         let api = LyricsApi::default();
-        assert_eq!(api.replace_token("two".into()).await, Status::default());
+        let two = || async { Some("two".to_owned()) };
+        assert_eq!(api.replace_token(two).await, Some(Status::default()));
 
         let port = free_port();
         apply(&api, Some(port)).await;
-        assert_eq!(api.token().await.as_deref(), Some("one"));
-        assert_eq!(api.replace_token("two".into()).await.port, Some(port));
-        assert_eq!(api.token().await.as_deref(), Some("two"));
+        assert_eq!(used_token(&api).await.as_deref(), Some("one"));
+        assert_eq!(api.replace_token(|| async { None }).await, None);
+        assert_eq!(used_token(&api).await.as_deref(), Some("one"));
+        let replaced = api.replace_token(two).await.unwrap();
+        assert_eq!(replaced.port, Some(port));
+        assert_eq!(used_token(&api).await.as_deref(), Some("two"));
         assert!(listening(port));
+    }
+
+    #[tokio::test]
+    async fn copying_while_starting_never_creates_a_second_token() {
+        let api = LyricsApi::default();
+        api.want(Some(free_port()));
+        let saved = Mutex::new(None::<String>);
+        let load_or_create = |name: &'static str| {
+            let saved = &saved;
+            move || async move {
+                let known = saved.lock().clone();
+                // 读和写之间让出，没有排队的话另一边会在这里也读到「没有」
+                tokio::task::yield_now().await;
+                known.or_else(|| {
+                    *saved.lock() = Some(name.to_owned());
+                    Some(name.to_owned())
+                })
+            }
+        };
+        let (copied, status) = tokio::join!(
+            api.token(load_or_create("copied")),
+            api.reconcile(load_or_create("started")),
+        );
+        assert_eq!(status.error, None);
+        assert_eq!(copied, used_token(&api).await);
     }
 
     #[tokio::test]

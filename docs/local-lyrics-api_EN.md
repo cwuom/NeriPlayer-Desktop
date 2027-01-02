@@ -67,7 +67,7 @@ Example snapshot:
 - `lyrics.spl` is plain LRC, with `<time>` marks for word timing. When there is a pause between two words, an extra mark gives the end of the first one. A line without word timing is written as a single word when a pause follows it or it is the last line, so that its end is known. A translation follows its line with the same line time. Angle brackets in the text are replaced with full-width ones so they can't be mistaken for marks.
 - Romanization is not provided, and `lyrics.ttml` is always empty.
 - A positive `lyrics.offsetMs` delays the lyrics, the opposite of the offset shown in NeriPlayer. It is not applied to `spl`; apply it once.
-- `lyrics.status` is only `ready`, `loading`, or `unavailable`; `playback.state` is only `playing`, `paused`, or `stopped`.
+- `lyrics.status` is only `ready`, `loading`, or `unavailable`, and lyrics larger than 1 MiB are reported as `unavailable`; `playback.state` is only `playing`, `paused`, or `stopped`.
 - `lyrics.source` is one of `netease`, `qq`, `kugou`, `lrclib`, `amll_ttml`, `bilibili_cc`, `youtube`, `subsonic`, `local`, `localedit`, or `mod`, and empty when unknown.
 
 ## Security

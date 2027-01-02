@@ -10,7 +10,7 @@ vi.mock('@/utils/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }))
 
 const release = vi.fn()
 const settings = reactive({ localLyricsApiEnabled: true })
-const player = reactive({ hasPlaybackSession: true, currentTrack: null as { id: string } | null })
+const player = reactive({ hasPlaybackSession: true, currentTrack: null as { id: string, album?: string } | null })
 const lyrics = reactive({ lines: [] as object[], pending: false, acquire: vi.fn(() => release) })
 const offset = reactive({ user: 0, effective: 0 })
 const source = reactive({ value: null as string | null })
@@ -50,6 +50,13 @@ describe('publishing lyrics for other apps', () => {
       trackId: 'netease:1', state: 'ready', source: 'netease', sourceName: 'NetEase Cloud Music',
       spl: '[00:01.000]一', trackOffsetMs: -200, sourceOffsetMs: -1_000,
     }])
+  })
+
+  it('names the part of a video the way the media session does', async () => {
+    player.currentTrack = { id: 'bilibili:170001', album: 'Bilibili|11|BV1' }
+    stop = installLyricsApi()
+    await settle()
+    expect(published().map(({ trackId }) => trackId)).toEqual(['bilibili:170001:11'])
   })
 
   it('says when lyrics are loading and when there are none', async () => {

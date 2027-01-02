@@ -25,7 +25,7 @@ new Function('exports', ts.transpileModule(readFileSync(new URL('../src/modules/
 }).outputText)(policy)
 const track = { id: 'bilibili:BVtest', album: 'Bilibili|101', syncPayload: { originalName: 'Song' } }
 function runtime({ roomId = null, playing = true, loading = false, generation = 7, loadedGeneration = 7, fixtureTrack = track, sponsorEnabled = false, sponsorSegments = [] } = {}) {
-  const calls = [], state = { roomId }, sponsorQueries = []
+  const calls = [], announced = [], state = { roomId }, sponsorQueries = []
   const currentTrack = ref({ ...fixtureTrack, syncPayload: { ...fixtureTrack.syncPayload } })
   const currentBiliVideoSkipTarget = ref(null), rules = ref([{ bvid: 'BVtest', cid: 101, intervals: [{ startMs: 1000, endMs: 5000 }], modifiedAt: 100, isDeleted: false }])
   const biliSponsorBlock = new policy.BiliSponsorBlockSession(() => sponsorEnabled && !state.roomId, async target => {
@@ -41,11 +41,13 @@ function runtime({ roomId = null, playing = true, loading = false, generation = 
     seekTo: async (ms, commandSource) => { calls.push({ ms, commandSource }) },
     handleTrackEnded: async () => { calls.push({ ended: true }) },
     invoke: async command => { assert.equal(command, 'get_bili_video_skip_targets'); return [] },
+    trackPartId: track => `${track.id}|${track.album}`,
+    announceResolvedPart: (current, knownAs, requestGeneration) => { announced.push({ knownAs, album: current.value.album, requestGeneration }) },
     savePlayerState: () => {}, log: { warn: () => {} },
   }
   const methods = new Function(...Object.keys(context), `let playbackRequestToken=${generation}, loadedPlaybackRequestToken=${loadedGeneration}, biliVideoSkipRequestToken=0, _needsReload=false, pendingSeek=null;\n${compiled}\nreturn {prepareBiliVideoSkipTrack, applyResolvedBiliVideoSkipTarget, maybeAutoSkipBiliVideoInterval, changeGeneration: () => playbackRequestToken++, setPendingSeek: value => pendingSeek = value };`)(...Object.values(context))
   methods.prepareBiliVideoSkipTrack(currentTrack.value, generation)
-  return { ...methods, ...context, state, rules, calls, sponsorQueries }
+  return { ...methods, ...context, state, rules, calls, announced, sponsorQueries }
 }
 let cases = 0
 function regression(name, run) { run(); cases++; console.log(`ok - ${name}`) }
@@ -80,6 +82,7 @@ regression('resolved targets replace pages and persist offline origin identity',
   assert.equal(r.currentTrack.value.syncPayload.originalName, 'Song')
   assert.equal(r.currentTrack.value.syncPayload.subAudioId, '102')
   assert.equal(r.currentTrack.value.syncPayload.album, 'Bilibili|102|BVtest')
+  assert.deepEqual(r.announced, [{ knownAs: 'bilibili:BVtest|Bilibili|101', album: 'Bilibili|102|BVtest', requestGeneration: 7 }])
   assert.equal(r.maybeAutoSkipBiliVideoInterval(1000, 10000), false)
 })
 regression('active room playback retains its received source identity while resolving the runtime target', () => {

@@ -71,6 +71,30 @@ describe('letting other apps read lyrics', () => {
     expect(setting.statusText.value).toBe('http://127.0.0.1:50000')
   })
 
+  it('still knows the state after a change that is taken back', async () => {
+    // 180 毫秒内改回原值时设置不会保存，后端也就不会再报告一次
+    const setting = await open()
+    state.localLyricsApiEnabled = false
+    state.localLyricsApiEnabled = true
+    expect(setting.running.value).toBe(true)
+
+    report({ port: null, error: 'port_in_use' })
+    setting.changePort({ value: '50000' } as HTMLInputElement)
+    expect(setting.statusText.value).toBe('lyrics_api.starting')
+    expect(setting.status.value.error).toBeNull()
+    setting.changePort({ value: '47832' } as HTMLInputElement)
+    expect(setting.statusText.value).toBe('lyrics_api.port_in_use{"port":47832}')
+  })
+
+  it('keeps news that arrives while the first query is pending', async () => {
+    api.getLyricsApiStatus.mockImplementation(async () => {
+      report(running)
+      return { port: null, error: null }
+    })
+    const setting = await open()
+    expect(setting.running.value).toBe(true)
+  })
+
   it('keeps the port when the input is not one', async () => {
     const setting = await open()
     for (const value of ['80', '70000', 'abc', '', '5000.5']) {

@@ -40,21 +40,26 @@ impl PublishedLyrics {
         let fits = !self.track_id.is_empty()
             && self.track_id.len() <= MAX_TRACK_ID_BYTES
             && self.source.len() <= MAX_LABEL_BYTES
-            && self.source_name.len() <= MAX_LABEL_BYTES
-            && self.spl.len() <= MAX_LYRICS_BYTES;
+            && self.source_name.len() <= MAX_LABEL_BYTES;
         if !fits {
             return Err(AppError::Other("lyrics are out of range".into()));
+        }
+        // 不收的话，其他软件会一直拿着这首歌编辑之前的歌词
+        let too_long = self.spl.len() > MAX_LYRICS_BYTES;
+        if too_long {
+            log::warn!(target: "lyrics-api", "lyrics are too long to share: {} bytes", self.spl.len());
         }
         Ok(LyricsUpdate {
             track_id: self.track_id,
             state: match self.state {
+                _ if too_long => LyricsState::Unavailable,
                 PublishedState::Ready => LyricsState::Ready,
                 PublishedState::Loading => LyricsState::Loading,
                 PublishedState::Unavailable => LyricsState::Unavailable,
             },
             source: self.source,
             source_name: self.source_name,
-            spl: self.spl,
+            spl: if too_long { String::new() } else { self.spl },
             track_offset_ms: self.track_offset_ms,
             source_offset_ms: self.source_offset_ms,
         })
@@ -79,22 +84,22 @@ pub async fn get_local_lyrics_api_status(state: State<'_, AppState>) -> AppResul
 /// 供用户复制到其他软件里的访问令牌
 #[tauri::command]
 pub async fn get_local_lyrics_api_token(state: State<'_, AppState>) -> AppResult<String> {
-    let token = match state.lyrics_api.token().await {
-        Some(token) => Some(token),
-        None => stored_token().await,
-    };
-    token.ok_or_else(token_unavailable)
+    state
+        .lyrics_api
+        .token(stored_token)
+        .await
+        .ok_or_else(token_unavailable)
 }
 
 /// 换一个新令牌，还在用旧令牌的软件立即断开
 #[tauri::command]
 pub async fn reset_local_lyrics_api_token(app: AppHandle) -> AppResult<()> {
-    let token = blocking(new_token).await.ok_or_else(token_unavailable)?;
     let status = app
         .state::<AppState>()
         .lyrics_api
-        .replace_token(token)
-        .await;
+        .replace_token(|| blocking(new_token))
+        .await
+        .ok_or_else(token_unavailable)?;
     let _ = app.emit(STATUS_EVENT, status);
     Ok(())
 }
@@ -176,13 +181,22 @@ mod tests {
     }
 
     #[test]
-    fn refuses_oversized_or_anonymous_lyrics() {
-        for value in [
-            published("a".repeat(MAX_LYRICS_BYTES + 1), "netease:1"),
-            published(String::new(), ""),
+    fn refuses_lyrics_without_a_song() {
+        let lyrics: PublishedLyrics = serde_json::from_value(published(String::new(), "")).unwrap();
+        assert!(lyrics.into_update().is_err());
+    }
+
+    #[test]
+    fn lyrics_that_are_too_long_become_unavailable() {
+        for (length, state) in [
+            (MAX_LYRICS_BYTES, LyricsState::Ready),
+            (MAX_LYRICS_BYTES + 1, LyricsState::Unavailable),
         ] {
-            let lyrics: PublishedLyrics = serde_json::from_value(value).unwrap();
-            assert!(lyrics.into_update().is_err());
+            let lyrics: PublishedLyrics =
+                serde_json::from_value(published("a".repeat(length), "netease:1")).unwrap();
+            let update = lyrics.into_update().unwrap();
+            assert_eq!(update.state, state);
+            assert_eq!(update.spl.is_empty(), state == LyricsState::Unavailable);
         }
     }
 }

@@ -2,6 +2,7 @@ import { computed, watch } from 'vue'
 import { publishLyrics, type PublishedLyrics } from '@/modules/lyricsApi/client'
 import { serializeLyrics } from '@/modules/lyricsApi/serialize'
 import { describeLyricSource } from '@/modules/lyricsApi/source'
+import { trackPartId } from '@/modules/lyrics/lyricOffsetKey'
 import { lyricSourceOf } from '@/modules/lyrics/lyricSource'
 import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useLyricOffsetStore } from '@/stores/lyricOffset'
@@ -30,7 +31,8 @@ export function installLyricsApi(): () => void {
     const text = spl.value
     const userOffsetMs = offsets.getUserOffsetMs(track)
     return {
-      trackId: track.id,
+      // 与推给系统媒体会话的标识一致，后端靠它把歌词配到正在放的那首
+      trackId: trackPartId(track),
       state: text ? 'ready' : lyrics.pending ? 'loading' : 'unavailable',
       ...describeLyricSource(text ? lyricSourceOf(track) : null),
       spl: text,

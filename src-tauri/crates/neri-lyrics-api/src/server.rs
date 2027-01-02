@@ -114,7 +114,7 @@ async fn handle(mut stream: TcpStream, shared: Arc<Shared>) {
 }
 
 async fn current(stream: &mut TcpStream, hub: &Hub) -> io::Result<()> {
-    let (_, body) = hub.snapshot()?;
+    let body = hub.current()?;
     send(stream, &json_response(200, "OK", None, body.as_bytes())).await
 }
 

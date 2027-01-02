@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -24,7 +24,10 @@ export function useLyricsApiSetting() {
   const toast = useToastStore()
   const { localLyricsApiEnabled: enabled, localLyricsApiPort: port } = storeToRefs(useSettingsStore())
 
-  const status = ref(STARTING)
+  const reported = ref(STARTING)
+  /** 报告里只有出错时不带端口，记下说的是哪个，换端口后不再当成新端口的错 */
+  const reportedPort = ref<number | null>(null)
+  const status = computed(() => (reported.value.error && reportedPort.value !== port.value ? STARTING : reported.value))
   const confirmingReset = ref(false)
   const resetting = ref(false)
   const portInvalid = ref(false)
@@ -36,17 +39,25 @@ export function useLyricsApiSetting() {
     return status.value.error ? t(`lyrics_api.${status.value.error}`, { port: port.value }) : t('lyrics_api.starting')
   })
 
-  // 设置保存后后端才会启停，这之前手上的状态说的是改动之前的事
-  watch([enabled, port], () => { status.value = STARTING }, { flush: 'sync' })
+  function accept(next: LyricsApiStatus) {
+    reported.value = next
+    reportedPort.value = port.value
+  }
 
   let disposed = false
   let unlisten: (() => void) | null = null
   onMounted(async () => {
     try {
-      const stop = await onLyricsApiStatus((next) => { status.value = next })
+      let heard = false
+      const stop = await onLyricsApiStatus((next) => {
+        heard = true
+        accept(next)
+      })
       if (disposed) return stop()
       unlisten = stop
-      status.value = await getLyricsApiStatus()
+      const current = await getLyricsApiStatus()
+      // 查询期间收到的通知更新，不能拿查到的旧状态盖掉
+      if (!heard) accept(current)
     } catch (error) {
       log.error('Lyrics API status not read:', summarizeLogError(error))
     }

@@ -90,8 +90,23 @@ struct Current {
     artists: Vec<String>,
     /// 客户端据以推算的进度：上次发出通知时的那一份
     announced: Anchor,
-    /// 最近一次采样；新订阅者和快照拿这一份，不用从很久以前开始推算
+    /// 最近一次采样
     latest: Anchor,
+}
+
+impl Current {
+    /// 给订阅者的进度：从上次通知的那一份推算到最近一次采样。
+    /// 误差就是相对那一份算的，中途连上的客户端拿实际进度当起点，误差会比约定的大
+    fn shared_anchor(&self) -> Anchor {
+        let position_ms = self.announced.expected_position(self.latest.at).round() as u64;
+        Anchor {
+            sample: PlaybackSample {
+                position_ms,
+                ..self.announced.sample
+            },
+            ..self.latest
+        }
+    }
 }
 
 #[derive(Default)]
@@ -230,6 +245,10 @@ impl Hub {
             was_updating || different
         };
         if changed && (was_shown || state.lyrics().is_some()) {
+            // 所有订阅者都会收到新快照，顺便换成准确的进度
+            if let Some(current) = &mut state.current {
+                current.announced = current.latest;
+            }
             self.bump_revision();
         }
     }
@@ -246,8 +265,17 @@ impl Hub {
         *self.version.borrow()
     }
 
-    /// 完整快照，以及它对应的版本
+    /// 只查一次的客户端不会再收到校准，给它最近一次采样
+    pub(crate) fn current(&self) -> serde_json::Result<String> {
+        Ok(self.render(|current| current.latest)?.1)
+    }
+
+    /// 给订阅者的完整快照，以及它对应的版本
     pub(crate) fn snapshot(&self) -> serde_json::Result<(Version, String)> {
+        self.render(Current::shared_anchor)
+    }
+
+    fn render(&self, anchor: fn(&Current) -> Anchor) -> serde_json::Result<(Version, String)> {
         let state = self.state.lock();
         // 版本只在持有状态锁时改动，这里读到的与内容对得上
         let version = self.version();
@@ -271,7 +299,7 @@ impl Hub {
                 album: &current.track.album,
                 duration_ms: current.track.duration_ms,
             }),
-            playback: current.map_or_else(stopped, |current| playback(&current.latest)),
+            playback: current.map_or_else(stopped, |current| playback(&anchor(current))),
             lyrics: lyrics_view(&state),
             emitted_at_ms: epoch_ms(),
         })?;
@@ -292,7 +320,7 @@ impl Hub {
             track_revision: state.track_revision,
             track_key: &current.key,
             playback_revision: version.playback_revision,
-            playback: playback(&current.latest),
+            playback: playback(&current.shared_anchor()),
             duration_ms: current.track.duration_ms,
             reason: state.reason,
         })?;
