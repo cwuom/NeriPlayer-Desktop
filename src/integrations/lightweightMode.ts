@@ -58,6 +58,13 @@ function globalShortcutActions() {
   return actions
 }
 
+/** 其他软件读取歌词时，取词和随后的逐字、译文补全要在页面里做完；曲目和进度由原生端给 */
+function lyricsStillArriving() {
+  if (!useSettingsStore().localLyricsApiEnabled) return false
+  const lyrics = useCurrentLyricsStore()
+  return lyrics.pending || lyrics.improving
+}
+
 function needsPlaybackController(sources: LightweightModeSources) {
   const settings = useSettingsStore()
   const player = usePlayerStore()
@@ -68,9 +75,7 @@ function needsPlaybackController(sources: LightweightModeSources) {
   // 删除当前队列项后，选中项已经改变，原生引擎可能还在播放上一首。
   const track = player.currentTrack
   if (player.isPlaying && track && player.loadedPlaybackTrackKey !== loadedPlaybackTrackKey(track)) return true
-  if (desktopLyricsOpen.value || (isMacPlatform && settings.showMenuBarLyrics)) return true
-  // 其他软件读取歌词只需要取词这一步在页面里做完，曲目和进度由原生端给
-  if (settings.localLyricsApiEnabled && useCurrentLyricsStore().pending) return true
+  if (desktopLyricsOpen.value || (isMacPlatform && settings.showMenuBarLyrics) || lyricsStillArriving()) return true
   // 建房、加入房间的请求还在途时 roomId 仍为空，连接中也要保留页面
   return useListenTogetherStore().isInSession || useLanStore().active || useLanStore().starting
 }

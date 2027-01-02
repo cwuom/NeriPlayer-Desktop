@@ -36,7 +36,7 @@ const stats = {
 const lan = reactive({ active: false, starting: false })
 const listenTogether = reactive({ isInSession: false })
 const playHistoryPage = reactive({ needed: false })
-const currentLyrics = reactive({ pending: false })
+const currentLyrics = reactive({ pending: false, improving: false })
 const biliParts = reactive({ collection: null as object | null })
 const auth = reactive({ loggingIn: null, statusChecked: true })
 
@@ -80,6 +80,7 @@ describe('lightweight tray mode', () => {
     playHistoryPage.needed = false
     settings.localLyricsApiEnabled = false
     currentLyrics.pending = false
+    currentLyrics.improving = false
     biliParts.collection = null
     playHistory.listenedMs = null
     downloads.runningDownloadCount = 0
@@ -302,7 +303,12 @@ describe('lightweight tray mode', () => {
     mode.enterTray()
     await settle()
     expect(invoke).not.toHaveBeenCalled()
+    // 已有歌词，逐字时间和译文还在路上
     currentLyrics.pending = false
+    currentLyrics.improving = true
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    currentLyrics.improving = false
     await settle()
     expect(invoke).toHaveBeenCalledWith('release_main_window', expect.anything())
   })

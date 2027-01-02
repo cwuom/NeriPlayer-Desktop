@@ -27,16 +27,24 @@ function lineBody(line: Line): string {
   return `${timed}[${timestamp(last.startMs + Math.max(0, last.durationMs))}]`
 }
 
+function hasText(line: Line): boolean {
+  return [line.text, ...(line.words ?? []).map(word => word.text)].some(text => text.trim())
+}
+
+/** 双语 LRC 把译文写成同一时间的下一行，没有逐字时间，也没有另附译文 */
+function isPlain(line: Line): boolean {
+  return !line.words?.length && !line.translation
+}
+
 export function serializeLyrics(lines: readonly Line[]): string {
   const rows: string[] = []
   let previousStart = -1
   let previousLineStart = Number.NaN
-  for (const line of lines) {
-    if (!line.text.trim() && !line.words?.some(word => word.text.trim())) continue
+  for (const line of lines.filter(hasText)) {
     const lineStart = Math.round(line.startMs) || 0
-    // 双语 LRC 把译文写成同一时间的下一行，保留相同时间对方才认得出；逐字的对唱错开 1 ms，免得也被当成译文
-    const isPlain = !line.words?.length && !line.translation
-    const startMs = isPlain && lineStart === previousLineStart ? previousStart : Math.max(previousStart + 1, lineStart)
+    // 译文保留相同时间对方才认得出；逐字的对唱错开 1 ms，免得也被当成译文
+    const shared = isPlain(line) && lineStart === previousLineStart
+    const startMs = shared ? previousStart : Math.max(previousStart + 1, lineStart)
     previousStart = startMs
     previousLineStart = lineStart
     const start = `[${timestamp(startMs)}]`
