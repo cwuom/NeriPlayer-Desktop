@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, reactive, ref, type App } from 'vue'
 import { flushPromises } from '@/stores/__tests__/storeTestUtils'
 import type { TrackInfo } from '@/types/track'
+import { installMemoryStorage } from '@/utils/__tests__/memoryStorage'
 import NeteasePlaylistView from '../NeteasePlaylistView.vue'
 
 type Attrs = Record<string, unknown>
@@ -30,6 +31,7 @@ vi.mock('vue-router', () => ({ useRoute: () => reactive({ params: { id: '111' } 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: { value: 'en' } }) }))
 vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => ({ currentTrack: null }) }))
+vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => ({ trackPlays: vi.fn() }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ statusConfirmed: true, netease: { loggedIn: false, accountId: null } }) }))
 vi.mock('@/stores/download', () => ({
   useDownloadStore: () => ({
@@ -66,6 +68,10 @@ vi.mock('@/components/library/TrackListHeader.vue', blank)
 vi.mock('@/components/ui/ExpandableText.vue', blank)
 
 let app: App | null = null
+beforeEach(() => {
+  vi.clearAllMocks()
+  installMemoryStorage()
+})
 afterEach(() => {
   app?.unmount()
   app = null
@@ -76,18 +82,24 @@ async function act(attrs: Attrs, listener: string, ...args: unknown[]) {
   (attrs[listener] as (...values: unknown[]) => void)(...args)
   await nextTick()
 }
+async function open() {
+  app = createApp(NeteasePlaylistView)
+  app.mount(document.body.appendChild(document.createElement('div')))
+  await flushPromises()
+}
+async function selectFrom(row: number) {
+  document.querySelectorAll('.track-item')[row]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+  await nextTick()
+  await act(mocks.menu, 'onClick', { id: 'select' })
+}
 const sentToDialog = () => (mocks.dialog.tracks as TrackInfo[]).map(track => [track.id, track.addedAt])
 
 describe('adding songs of a NetEase playlist to a local playlist', () => {
   it('keeps the NetEase times for the whole playlist but not for a few picked songs', async () => {
-    app = createApp(NeteasePlaylistView)
-    app.mount(document.body.appendChild(document.createElement('div')))
-    await flushPromises()
+    await open()
     expect(mocks.writeCache.mock.calls[0]![1].addedTimes).toEqual({ 'netease:1': 900, 'netease:2': 500, 'netease:3': 100 })
 
-    document.querySelectorAll('.track-item')[1]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
-    await nextTick()
-    await act(mocks.menu, 'onClick', { id: 'select' })
+    await selectFrom(1)
     await act(mocks.toolbar, 'onPlaylist')
     expect(sentToDialog()).toEqual([['netease:2', undefined]])
     expect(mocks.dialog['keep-added-at']).toBe(false)
@@ -98,5 +110,17 @@ describe('adding songs of a NetEase playlist to a local playlist', () => {
     expect(sentToDialog()).toEqual([['netease:1', 900], ['netease:2', 500], ['netease:3', 100]])
     expect(mocks.dialog['keep-added-at']).toBe(true)
     expect(mocks.timed()?.map(track => track.addedAt)).toEqual([900, 500, 100])
+  })
+  // 后端以收到的顺序为准去微调时间，按页面排序交过去会把网易云的时间改乱
+  it('sends the whole playlist in its own order even when the page is sorted', async () => {
+    localStorage.setItem('neri:playlist-sort', JSON.stringify({ 'netease:111': { by: 'title', descending: true } }))
+    await open()
+    expect([...document.querySelectorAll('.track-title')].map(title => title.textContent)).toEqual(['c', 'b', 'a'])
+
+    await selectFrom(0)
+    await act(mocks.toolbar, 'onSelectAll')
+    await act(mocks.toolbar, 'onPlaylist')
+    expect(sentToDialog()).toEqual([['netease:1', 900], ['netease:2', 500], ['netease:3', 100]])
+    expect(mocks.timed()?.map(track => track.id)).toEqual(['netease:1', 'netease:2', 'netease:3'])
   })
 })

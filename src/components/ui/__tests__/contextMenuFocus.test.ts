@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
+import type { ContextMenuItem } from '@/utils/contextMenu'
 import ContextMenu from '../ContextMenu.vue'
 
+const PLAIN: ContextMenuItem[] = [{ id: 'play', label: 'Play' }, { id: 'add', label: 'Add' }]
 const open = ref(false)
+const items = ref(PLAIN)
 let app: App | null = null
 const settle = async () => { for (let i = 0; i < 6; i++) await nextTick() }
 
@@ -12,7 +15,7 @@ beforeEach(() => {
   app = createApp(() => [
     h('button', { id: 'more' }),
     h(ContextMenu, {
-      open: open.value, x: 0, y: 0, items: [{ id: 'play', label: 'Play' }, { id: 'add', label: 'Add' }],
+      open: open.value, x: 0, y: 0, items: items.value,
       'onUpdate:open': (value: boolean) => { open.value = value },
     }),
   ])
@@ -22,6 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   app?.unmount()
   open.value = false
+  items.value = PLAIN
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
@@ -44,5 +48,17 @@ describe('ContextMenu focus', () => {
     await settle()
     expect(open.value).toBe(false)
     expect(document.activeElement).toBe(more)
+  })
+
+  it('tells which choice is selected and reaches it with the arrow keys', async () => {
+    items.value = [{ id: 'title', label: 'Title', checked: false }, { id: 'artist', label: 'Artist', checked: true }]
+    open.value = true
+    await settle()
+    const choices = [...document.querySelectorAll('[role="menuitemradio"]')]
+    expect(choices.map(choice => choice.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    expect(document.activeElement).toBe(choices[0])
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(choices[1])
   })
 })

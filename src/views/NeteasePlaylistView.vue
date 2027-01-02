@@ -10,12 +10,15 @@ import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
+import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
+import PlaylistSortDetail from '@/components/library/PlaylistSortDetail.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import ExpandableText from '@/components/ui/ExpandableText.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import { usePlaylistSort } from '@/composables/library/usePlaylistSort'
 import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useTrackActivation } from '@/composables/useTrackActivation'
@@ -67,6 +70,7 @@ const description = ref('')
 const creator = ref('')
 const searchQuery = ref('')
 
+/** 不写进曲目：收藏的歌单快照会比较添加时间，写进去会让每张收藏都重新上传一遍 */
 const addedTimes = ref<NeteaseAddedTimes>({})
 const tracks: Ref<TrackInfo[]> = props.isCloud ? cloud.tracks : ref<TrackInfo[]>([])
 // 云盘翻页没完成时列表只是前缀，整列播放会把队列截断
@@ -150,10 +154,13 @@ const {
   () => tracks.value,
 )
 
+// 专辑页没有排序按钮，又可能和歌单同号，键要分开
+const playlistSort = usePlaylistSort(props.isCloud ? 'netease:cloud' : `${props.isAlbum ? 'netease-album' : 'netease'}:${String(route.params.id)}`)
 /** 模组整理过的样子，没有模组要整理时就是原来那一份。云盘不是歌单，不交给模组 */
-const shownTracks = props.isCloud ? tracks : useShownPlaylist(() => ({
+const arrangedTracks = props.isCloud ? tracks : useShownPlaylist(() => ({
   source: 'netease', id: `${props.isAlbum ? 'album-' : ''}${String(route.params.id)}`, title: playlistName.value,
 }), () => tracks.value)
+const shownTracks = playlistSort.apply(arrangedTracks, track => addedTimes.value[track.id])
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, shownTracks.value, trackSearchTokens))
 
 // 大歌单分块渲染（网易云歌单可达上千行，一次性渲染在 WebKitGTK 上卡顿）
@@ -176,7 +183,7 @@ const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActi
 
 /** 选中了整张歌单时带上网易云的加入时间，否则为 null */
 function importedSelection() {
-  return wholePlaylistWithTimes(selectedTracks.value, shownTracks.value, addedTimes.value)
+  return wholePlaylistWithTimes(selectedTracks.value, arrangedTracks.value, addedTimes.value)
 }
 
 // 总时长
@@ -577,6 +584,7 @@ onMounted(() => {
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" :disabled="!canPlayWholeList" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
             </button>
+            <PlaylistSortButton v-if="!isAlbum" :sort="playlistSort" />
             <button
               v-if="isCloud"
               class="hero-icon-btn"
@@ -627,7 +635,7 @@ onMounted(() => {
           @download="downloadSelected"
           @exit="leaveSelectionMode"
         />
-        <TrackListHeader album more />
+        <TrackListHeader album more :sort="playlistSort" />
         <div class="track-list">
         <div
           v-for="(track, index) in visibleTracks"
@@ -661,6 +669,7 @@ onMounted(() => {
             <div class="track-meta">{{ track.artist }}<span v-if="track.album" class="track-meta-album"> · {{ track.album }}</span></div>
           </div>
           <div class="track-album">{{ track.album }}</div>
+          <PlaylistSortDetail :sort="playlistSort" :track="track" album-shown />
           <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
           <button v-if="!selectionMode" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, track)">
             <span class="material-symbols-rounded">more_vert</span>

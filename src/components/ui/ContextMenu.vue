@@ -66,6 +66,11 @@ function itemIsDisabled(item: ContextMenuItem) {
   return isActionItem(item) && item.disabled === true
 }
 
+/** 普通操作没有选中与否，返回 undefined */
+function itemChecked(item: ContextMenuItem) {
+  return isActionItem(item) ? item.checked : undefined
+}
+
 function itemIsDanger(item: ContextMenuItem) {
   return isActionItem(item) && item.danger === true
 }
@@ -90,7 +95,7 @@ function updatePosition() {
 function getFocusableItems() {
   return menuRef.value
     ? Array.from(menuRef.value.querySelectorAll<HTMLButtonElement>(
-        '[role="menuitem"]:not(:disabled)',
+        '[role^="menuitem"]:not(:disabled)',
       ))
     : []
 }
@@ -266,7 +271,8 @@ onBeforeUnmount(() => {
               :aria-disabled="itemIsDisabled(item) || undefined"
               :tabindex="itemIsDisabled(item) ? -1 : 0"
               type="button"
-              role="menuitem"
+              :role="itemChecked(item) === undefined ? 'menuitem' : 'menuitemradio'"
+              :aria-checked="itemChecked(item)"
               @click="selectItem(item)"
             >
               <span

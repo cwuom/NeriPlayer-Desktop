@@ -19,6 +19,7 @@ import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
 import { useDialogFocus } from '@/composables/useDialogFocus'
 import { useEscapeClose } from '@/composables/useEscapeClose'
+import { useRelativeTime } from '@/composables/library/useRelativeTime'
 import {
   createContextMenuItem,
   type ContextMenuActionItem,
@@ -30,7 +31,7 @@ const router = useRouter()
 const player = usePlayerStore()
 const history = useHistoryStore()
 const downloadStore = useDownloadStore()
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 const searchQuery = ref('')
 const showClearConfirm = ref(false)
@@ -105,17 +106,7 @@ const { fabVisible: locateFabVisible, locate: locateCurrentTrack } = useLocateCu
   },
 })
 
-function formatRelativeTime(timestamp: number): string {
-  const diff = Date.now() - timestamp
-  const minutes = Math.floor(diff / 60000)
-  if (minutes < 1) return t('recent.just_now')
-  if (minutes < 60) return t('recent.minutes_ago', { count: minutes })
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return t('recent.hours_ago', { count: hours })
-  const days = Math.floor(hours / 24)
-  if (days < 7) return t('recent.days_ago', { count: days })
-  return new Date(timestamp).toLocaleDateString(locale.value)
-}
+const formatRelativeTime = useRelativeTime()
 
 function playAll() {
   // 搜索只用来定位歌曲：点击后仍按完整列表排队，从这首开始播放，不把队列缩成搜索结果

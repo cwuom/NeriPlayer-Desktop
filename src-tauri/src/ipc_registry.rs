@@ -332,6 +332,7 @@ fn commands() -> Handler {
         stats_cmd::get_playback_stats_overview,
         stats_cmd::query_playback_history,
         stats_cmd::get_track_playback_stat,
+        stats_cmd::get_tracks_playback_plays,
         stats_cmd::clear_playback_stats,
         stats_cmd::remove_playback_stats,
         stats_cmd::playback_stats_identity_key,

@@ -115,6 +115,13 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Library and artists**: local playlists, favorite playlists and artists, downloads,
   NetEase playlists/albums, Bilibili favorites, and YouTube Music playlists;
   category search, load-more lists, multi-selection, drag-and-drop, and context menus.
+- **Sorting inside a playlist**: the sort button on a playlist page orders songs by default order, title, artist,
+  album, duration, date added, play count, listening time, or last played, in either direction, and playback follows
+  that order. With the last four, each song shows its date added, plays, listening time, or last play; hover a date for
+  the exact time. Listening numbers match the statistics page and are read once when you open the playlist or change
+  the sorting, so the list does not jump while you listen. Each playlist remembers its own choice
+  on this computer. The playlist's own order stays the same and nothing is synced; switch back to the default order to
+  drag songs. Date added is hidden when the platform does not provide it, as with YouTube Music.
 - **Queue and resume**: shuffle, repeat, reordering, saved playback progress, and long-form resume.
   Shuffle shows the actual playback order; switch to the original order to drag tracks into place.
 - **Heartbeat mode**: with a NetEase login the shuffle button gains a heartbeat step that queues NetEase's
@@ -209,9 +216,9 @@ Settings → About, rather than only `1.0.0` or the package filename.
   media keys, in-app/global shortcuts, macOS menu bar lyrics, recent logs, and diagnostic reports.
 
 Under **Settings → General → Startup & window**, enable **Minimize to Tray on Close** to use
-**Lightweight Mode**. This option is off by default. When enabled, closing to the tray unloads
-the main WebView while music continues playing. Track changes and tray controls can briefly
-reload the interface in the background. Reopening the window restores the previous page and
+**Lightweight Mode**. It is on for new installs; if your previous version already had this switch, an update leaves it as it was. Closing to the tray then unloads
+the main WebView while music continues playing. Shortly before a song ends, and when you
+use the tray controls, the interface loads briefly in the background, so the next song starts without an extra pause. Reopening the window restores the previous page and
 playback position. Desktop lyrics, Listen Together, sleep timers, and downloads keep the interface
 loaded while they need it. On Linux the hidden page is kept while music plays and released after
 60 seconds of pause or stop.

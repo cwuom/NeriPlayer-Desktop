@@ -16,6 +16,7 @@ describe('importing a NetEase playlist', () => {
     const times = { 'netease:1': 900 }
     expect(wholePlaylistWithTimes(all, all, times)?.map(item => [item.id, item.addedAt]))
       .toEqual([['netease:1', 900], ['netease:2', 0]])
+    expect(wholePlaylistWithTimes([...all].reverse(), all, times)?.map(item => item.id)).toEqual(['netease:1', 'netease:2'])
     expect(wholePlaylistWithTimes([all[0]], all, times)).toBeNull()
     expect(wholePlaylistWithTimes([], [], times)).toBeNull()
   })
