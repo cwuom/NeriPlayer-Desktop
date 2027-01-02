@@ -1,5 +1,5 @@
 // 轻量模式：主页面释放前交出播放会话，从托盘重建后接回仍在播放的原生引擎；页面重新加载（F5）走同一条路径
-import type { Ref } from 'vue'
+import { computed, type Ref } from 'vue'
 import { preloadedUserData } from '@/modules/persistence/userData'
 import type { AudioInfo } from '@/modules/playback/playbackAudioInfo'
 import { biliAutoSkipMayApply, type BiliVideoSkipRule, type BiliVideoSkipTarget } from '@/modules/playback/biliVideoSkip'
@@ -56,12 +56,21 @@ export interface TrayHandoffContext extends PlayerCoreState {
   restoreHeartbeatState: (fromTray: HeartbeatSession | null) => void
   setResolvedStreamUrls: (urls: string[]) => void
   prepareBiliVideoSkipTrack: (track: TrackInfo, generation: number) => void
+  playbackRate: () => number
+  maybePrefetchNext: () => void
   readPlaybackAudioInfo: (generation: number) => void
   applyPersistedSettings: () => Promise<void>
 }
 
+// 原生端在曲终前 15 秒重建页面（playback_ticker.rs）。这里留得更长，页面回来后不会又被释放
+const NEXT_TRACK_KEEP_MS = 20_000
+
 export function createTrayHandoff(ctx: TrayHandoffContext) {
   const { queue, queueIndex, currentTrack, request } = ctx
+
+  /** 快放完了：下一首由页面接着放，重建页面会让两首歌之间多停顿约一秒 */
+  const nearTrackEnd = computed(() => ctx.isPlaying.value && ctx.durationMs.value > 0
+    && ctx.durationMs.value - ctx.positionMs.value <= NEXT_TRACK_KEEP_MS * ctx.playbackRate())
 
   /** 当前曲目已不在队列的当前槽位上（清空队列、删掉当前项后它仍在播放），数据库里找不回它 */
   function detachedTrack(): TrackInfo | null {
@@ -101,10 +110,10 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
 
   /**
    * 起播看门狗和 B 站自动跳过都由页面里的计时器、进度回调执行，原生端不会在那些时刻唤醒页面；
-   * 它们生效期间页面不能释放。改标签、删文件时播放会先停下，写完由页面接着播，也要等它结束
+   * 它们生效期间页面不能释放，快放完时也一样。改标签、删文件时播放会先停下，写完由页面接着播，也要等它结束
    */
   function needsPageForPlayback(): boolean {
-    if (ctx.startupPending.value || ctx.audioFileMutations.size > 0) return true
+    if (ctx.startupPending.value || ctx.audioFileMutations.size > 0 || nearTrackEnd.value) return true
     const track = currentTrack.value
     return !!track && biliAutoSkipMayApply(
       track, ctx.biliSkipRules(), ctx.currentBiliVideoSkipTarget.value, ctx.settings.biliSponsorBlockEnabled,
@@ -147,6 +156,8 @@ export function createTrayHandoff(ctx: TrayHandoffContext) {
     if (restore.isPlaying) ctx.startInterpolationFromRenderedPosition()
     ctx.prepareBiliVideoSkipTrack(track, generation)
     if (!saved.audioInfo) ctx.readPlaybackAudioInfo(generation)
+    // 预取结果随旧页面一起没了，重新备好下一首
+    if (restore.isPlaying) ctx.maybePrefetchNext()
   }
 
   /** 返回是否接回了引擎 */

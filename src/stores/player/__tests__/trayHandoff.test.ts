@@ -13,7 +13,7 @@ function track(id: string, extra: Partial<TrackInfo> = {}): TrackInfo {
 }
 
 function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
-  const request = { token: 7, loadedToken: 7, needsReload: false, needsFreshUrl: false, downloadPath: null as string | null, resolvedAt: 0 }
+  const request = { token: 7, loadedToken: 7, needsReload: false, needsFreshUrl: false, downloadPath: null as string | null, resolvedAt: 0, rate: 1 }
   let localSource: TrayPlaybackState['localPlaylistSource'] = null
   const ctx = {
     settings: { biliSponsorBlockEnabled: false },
@@ -69,6 +69,8 @@ function setup(tracks: TrackInfo[] = [track('a'), track('b')], index = 0) {
     restoreHeartbeatState: vi.fn(),
     setResolvedStreamUrls: vi.fn(),
     prepareBiliVideoSkipTrack: vi.fn(),
+    playbackRate: () => request.rate,
+    maybePrefetchNext: vi.fn(),
     readPlaybackAudioInfo: vi.fn(),
     applyPersistedSettings: vi.fn(async () => {}),
   }
@@ -275,6 +277,18 @@ describe('restoring a released page', () => {
     expect(rebuilt.ctx.request.abandon).not.toHaveBeenCalled()
   })
 
+  it('looks up the next song again once a playing song is taken over', () => {
+    const before = setup()
+    const playing = setup()
+    userData.trayRestore = restoreOf(before.handoff.trayPlaybackState())
+    playing.handoff.restoreOnStartup()
+    expect(playing.ctx.maybePrefetchNext).toHaveBeenCalledOnce()
+    const paused = setup()
+    userData.trayRestore = restoreOf(before.handoff.trayPlaybackState(), { isPlaying: false })
+    paused.handoff.restoreOnStartup()
+    expect(paused.ctx.maybePrefetchNext).not.toHaveBeenCalled()
+  })
+
   it('applies the persisted playback settings on a normal start', () => {
     const { ctx, handoff } = setup()
     handoff.restoreOnStartup()
@@ -298,6 +312,21 @@ describe('keeping the page for playback work', () => {
     expect(needsPage.value).toBe(true)
     ctx.audioFileMutations.delete('/music/a.flac')
     expect(needsPage.value).toBe(false)
+  })
+
+  it('stays for the last seconds of a song, measured in listening time', () => {
+    const { ctx, request, handoff } = setup()
+    ctx.durationMs.value = 200_000
+    ctx.positionMs.value = 170_000
+    expect(handoff.needsPageForPlayback()).toBe(false)
+    request.rate = 2
+    ctx.positionMs.value = 170_001
+    expect(handoff.needsPageForPlayback()).toBe(true)
+    request.rate = 1
+    ctx.positionMs.value = 180_000
+    expect(handoff.needsPageForPlayback()).toBe(true)
+    ctx.isPlaying.value = false
+    expect(handoff.needsPageForPlayback()).toBe(false)
   })
 
   it('stays while Bilibili segments may be skipped', () => {

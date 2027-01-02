@@ -216,6 +216,18 @@ describe('settings store', () => {
       expect(storage.getItem('neri:download_dir')).toBe('"/music"')
     })
 
+    it.each([
+      ['on for a new install', { persisted: false, settings: {} }, true],
+      ['off when it was saved as off', { persisted: true, settings: { lightweightMode: false } }, false],
+    ])('leaves lightweight mode %s', async (_, loaded, expected) => {
+      router.on('get_settings', () => loaded)
+      const settings = useSettingsStore()
+
+      await settings.hydrate()
+
+      expect(settings.lightweightMode).toBe(expected)
+    })
+
     it('migrates legacy localStorage values into the database on first launch', async () => {
       storage.setItem('theme-mode', 'light')
       legacy(storage, 'qq_offset', 250)
