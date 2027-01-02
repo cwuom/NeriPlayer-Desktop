@@ -115,6 +115,26 @@ mod tests {
         }));
     }
 
+    /// 播放页每帧都产生临时对象，引擎默认攒到约 200 MB 才清理；调低增长上限后约 100 MB 就清，每次停顿仍是几毫秒。
+    /// --optimize-for-size 占用更低，但每次清理停顿是原来的四倍，慢电脑上歌词会顿
+    #[test]
+    fn the_page_engine_cleans_up_earlier_without_longer_pauses() {
+        let config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let args = config.app.windows[0]
+            .additional_browser_args
+            .as_deref()
+            .unwrap_or_default();
+        let flags: Vec<_> = args
+            .split_whitespace()
+            .filter(|arg| arg.starts_with("--js-flags="))
+            .collect();
+        assert_eq!(
+            flags,
+            ["--js-flags=--sqrt-allocation-limits-max-growing-factor=1.5"]
+        );
+    }
+
     #[test]
     fn without_a_custom_proxy_the_window_configuration_is_untouched() {
         let mut config = config();

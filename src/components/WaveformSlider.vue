@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { cancelFrame, scheduleFrame } from '@/utils/frameLoop'
+import { createFrameBudget } from '@/utils/motion/frameBudget'
 
 const props = withDefaults(defineProps<{
   /** 传读取函数时只有本组件逐帧跟随，父组件不必因进度变化每帧重渲染 */
@@ -33,12 +34,15 @@ const WAVE_AMPLITUDE = 2
 const WAVE_FREQ = 0.15
 const PHASE_CYCLE = 2000
 const AMP_TRANSITION = 500
+// 波形每秒只移动约 20px，更高的频率看不出差别，却要重新生成并解析两条路径
+const WAVE_FRAME_MS = 1000 / 60
 
 let phase = 0
 let currentAmp = 0
 let animFrame = 0
 let lastTime = 0
 let looping = false
+const budget = createFrameBudget()
 
 let pathActive: SVGPathElement | null = null
 let pathInactive: SVGPathElement | null = null
@@ -69,6 +73,15 @@ function animate(timestamp: number) {
     looping = false
     lastTime = 0
     return
+  }
+  // 拖动时要逐帧跟手
+  if (isDragging.value) {
+    budget.reset()
+  } else if (!budget.isDue(timestamp)) {
+    animFrame = scheduleFrame(animate)
+    return
+  } else {
+    budget.spend(timestamp, WAVE_FRAME_MS)
   }
   if (!lastTime) lastTime = timestamp
   const dt = timestamp - lastTime
@@ -113,6 +126,7 @@ function startLoop() {
   if (looping || props.suspended) return
   looping = true
   lastTime = 0
+  budget.reset()
   animFrame = scheduleFrame(animate)
 }
 
