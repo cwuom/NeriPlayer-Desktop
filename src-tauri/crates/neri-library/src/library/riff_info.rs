@@ -177,9 +177,12 @@ fn common_char_permille(encoding: &'static Encoding, text: &str) -> usize {
     common * 1000 / total.max(1)
 }
 
+const HIDDEN_ID: &[u8; 4] = b"JUNK";
+
 /// 把指定位置的块标识读成 `JUNK`，解析器会按长度跳过这些块；不用把整个文件读进内存
 struct HiddenChunks {
     inner: BufReader<File>,
+    /// 从小到大排列
     offsets: Vec<u64>,
 }
 
@@ -187,8 +190,16 @@ impl Read for HiddenChunks {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let start = self.inner.stream_position()?;
         let read = self.inner.read(buffer)?;
-        for offset in &self.offsets {
-            for (position, byte) in (*offset..).zip(b"JUNK") {
+        let end = start + read as u64;
+        // 解析器逐块读取，每次都从头找会让块很多的文件变成平方级耗时
+        let first = self
+            .offsets
+            .partition_point(|offset| offset + HIDDEN_ID.len() as u64 <= start);
+        for offset in self.offsets[first..]
+            .iter()
+            .take_while(|offset| **offset < end)
+        {
+            for (position, byte) in (*offset..).zip(HIDDEN_ID) {
                 let index = position
                     .checked_sub(start)
                     .and_then(|index| usize::try_from(index).ok());
@@ -209,11 +220,14 @@ impl Seek for HiddenChunks {
 
 #[cfg(test)]
 mod tests {
+    use super::{find_info_lists, HiddenChunks};
     use crate::library::scanner::scan_directory;
     use encoding_rs::{Encoding, BIG5, GBK, SHIFT_JIS, WINDOWS_1252};
     use lofty::prelude::*;
     use lofty::tag::{Tag, TagType};
     use neri_model::TrackInfo;
+    use std::fs::File;
+    use std::io::{BufReader, Read, Seek};
     use std::path::Path;
 
     const WAV: &[u8] =
@@ -329,22 +343,80 @@ mod tests {
         assert_eq!((&*track.title, &*track.artist), ("夏影", "折戸伸治"));
     }
 
+    /// 先由 lofty 写入 ID3v2，再把 INFO 块插到最前面
+    fn write_wav_with_id3v2(path: &Path, tag: &Tag, list: &[u8]) {
+        write_wav(path, &[], &[]);
+        tag.save_to_path(path, lofty::config::WriteOptions::default())
+            .unwrap();
+        let tagged = std::fs::read(path).unwrap();
+        let mut bytes = [&tagged[..12], list, &tagged[12..]].concat();
+        let size = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(path, bytes).unwrap();
+    }
+
     #[test]
     fn id3v2_tags_win_over_a_broken_info_list() {
         let root = tempfile::tempdir().unwrap();
-        let audio = root.path().join("04.wav");
-        write_wav(&audio, &[], &[]);
         let mut tag = Tag::new(TagType::Id3v2);
         tag.set_title("夏影".into());
-        tag.save_to_path(&audio, lofty::config::WriteOptions::default())
-            .unwrap();
-        let tagged = std::fs::read(&audio).unwrap();
         let list = info_list(&[(b"INAM", &encode(GBK, "别的歌名"))]);
-        let mut bytes = [&tagged[..12], &list, &tagged[12..]].concat();
-        let size = (bytes.len() - 8) as u32;
-        bytes[4..8].copy_from_slice(&size.to_le_bytes());
-        std::fs::write(&audio, bytes).unwrap();
+        write_wav_with_id3v2(&root.path().join("04.wav"), &tag, &list);
         assert_eq!(scan_one(root.path()).title, "夏影");
+    }
+
+    /// 回归：ID3v2 只有封面或缺字段时，INFO 里的歌名被忽略，列表显示文件名
+    #[test]
+    fn info_fills_in_what_id3v2_leaves_out() {
+        for title in [encode(GBK, "夏影"), "夏影".as_bytes().to_vec()] {
+            let root = tempfile::tempdir().unwrap();
+            let mut tag = Tag::new(TagType::Id3v2);
+            tag.set_artist("Lia".into());
+            let list = info_list(&[(b"INAM", &title), (b"IART", b"Other")]);
+            write_wav_with_id3v2(&root.path().join("04.wav"), &tag, &list);
+            let track = scan_one(root.path());
+            assert_eq!((&*track.title, &*track.artist), ("夏影", "Lia"));
+        }
+    }
+
+    #[test]
+    fn hidden_chunks_change_only_the_info_ids_at_any_read_size() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("lists.wav");
+        let list = info_list(&[(b"INAM", b"Song")]);
+        write_wav(&path, &list.repeat(3), &list);
+        let original = std::fs::read(&path).unwrap();
+        let mut file = BufReader::new(File::open(&path).unwrap());
+        let offsets: Vec<u64> = find_info_lists(&mut file)
+            .unwrap()
+            .iter()
+            .map(|list| list.offset)
+            .collect();
+        assert_eq!(offsets.len(), 4);
+        let mut expected = original;
+        for offset in &offsets {
+            let start = *offset as usize;
+            assert_eq!(&expected[start..start + 4], b"LIST");
+            expected[start..start + 4].copy_from_slice(b"JUNK");
+        }
+        for size in [1, 3, 4, 7, 64, 8192] {
+            file.rewind().unwrap();
+            let mut reader = HiddenChunks {
+                inner: file,
+                offsets: offsets.clone(),
+            };
+            let mut actual: Vec<u8> = Vec::new();
+            let mut buffer = vec![0; size];
+            loop {
+                let read = reader.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                actual.extend(&buffer[..read]);
+            }
+            assert!(actual == expected, "read size {size}");
+            file = reader.inner;
+        }
     }
 
     #[test]

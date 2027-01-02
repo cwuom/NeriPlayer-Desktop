@@ -476,6 +476,8 @@ fn read_track_info(
 
     // 尝试读取标签
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+    // WAV 的 ID3v2 可能只有封面，歌名等写在 INFO 里
+    let info = tagged.tag(lofty::tag::TagType::RiffInfo);
     let file_stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -484,13 +486,19 @@ fn read_track_info(
     let parsed = parse_file_name_metadata(path, name_template);
 
     let raw_title = tag
-        .and_then(|t| t.title().map(|s| s.to_string()))
+        .and_then(|t| t.title())
+        .or_else(|| info.and_then(|t| t.title()))
+        .map(|s| s.to_string())
         .unwrap_or_else(|| file_stem.clone());
     let raw_artist = tag
-        .and_then(|t| t.artist().map(|s| s.to_string()))
+        .and_then(|t| t.artist())
+        .or_else(|| info.and_then(|t| t.artist()))
+        .map(|s| s.to_string())
         .unwrap_or_else(|| "Unknown Artist".to_string());
     let raw_album = tag
-        .and_then(|t| t.album().map(|s| s.to_string()))
+        .and_then(|t| t.album())
+        .or_else(|| info.and_then(|t| t.album()))
+        .map(|s| s.to_string())
         .unwrap_or_else(|| "Unknown Album".to_string());
 
     let title = if should_use_parsed_title(&raw_title, &file_stem) {
