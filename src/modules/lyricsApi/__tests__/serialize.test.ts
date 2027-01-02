@@ -23,6 +23,18 @@ describe('lyrics handed to other apps', () => {
       .toBe('[00:00.000]<00:00.000>Hello <00:00.100>world[00:00.200]')
   })
 
+  it('writes where a word ends when the singer pauses before the next one', () => {
+    expect(serializeLyrics([{ startMs: 1_000, text: 'AB', words: [word(1_000, 100, 'A'), word(2_000, 500, 'B')] }]))
+      .toBe('[00:01.000]<00:01.000>A<00:01.100><00:02.000>B[00:02.500]')
+  })
+
+  it('never writes marks that go back in time or end a word of unknown length', () => {
+    expect(serializeLyrics([{ startMs: 1_000, text: 'AB', words: [word(1_000, 800, 'A'), word(1_500, 500, 'B')] }]))
+      .toBe('[00:01.000]<00:01.000>A<00:01.500>B[00:02.000]')
+    expect(serializeLyrics([{ startMs: 1_000, text: 'AB', words: [word(1_000, 0, 'A'), word(1_500, 500, 'B')] }]))
+      .toBe('[00:01.000]<00:01.000>A<00:01.500>B[00:02.000]')
+  })
+
   it('keeps the two rows of a bilingual LRC file together', () => {
     expect(serializeLyrics([
       { startMs: 1_000, text: '第一句', words: [] }, { startMs: 1_000, text: 'First line', words: [] },

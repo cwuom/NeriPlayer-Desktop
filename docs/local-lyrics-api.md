@@ -64,7 +64,7 @@ curl -N -H "Authorization: Bearer 你的令牌" http://127.0.0.1:47832/v1/events
 ## NeriPlayer 的取值
 
 - `track` 与系统媒体会话（Windows 媒体控件、macOS「播放中」、Linux MPRIS）用同一份信息，可以用歌名、歌手和时长把两边对上。
-- `lyrics.spl` 是普通 LRC，逐字歌词带 `<时间>` 标记；译文在原文的下一行，行首时间相同。正文里的尖括号换成了全角，不会和标记混淆。
+- `lyrics.spl` 是普通 LRC，逐字歌词带 `<时间>` 标记，字与字之间有停顿时，前一个字的后面会多一个结束标记；译文在原文的下一行，行首时间相同。正文里的尖括号换成了全角，不会和标记混淆。
 - 不提供音译，`lyrics.ttml` 始终为空。
 - `lyrics.offsetMs` 正值表示延后显示，与 NeriPlayer 界面里的偏移方向相反。`spl` 没有叠加偏移，只应用一次。
 - `lyrics.status` 只会是 `ready`、`loading` 或 `unavailable`；`playback.state` 只会是 `playing`、`paused` 或 `stopped`。

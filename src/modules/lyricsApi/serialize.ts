@@ -1,6 +1,6 @@
 // 把当前歌词写成其他桌面歌词软件能读的文本：逐行是普通 LRC，逐字是 <时间> 扩展 LRC，
 // 译文另起一行、沿用同一个行首时间。音译不写：同一时间的第二行会被当成译文
-import type { LyricLine } from '@/types/track'
+import type { LyricLine, LyricWord } from '@/types/track'
 
 type Line = Pick<LyricLine, 'startMs' | 'text' | 'translation'> & { words?: LyricLine['words'] }
 
@@ -19,12 +19,22 @@ function plainText(text: string): string {
     .replaceAll('<', '＜').replaceAll('>', '＞')
 }
 
+const endOf = (word: LyricWord) => word.startMs + Math.max(0, word.durationMs)
+
+/** 两个字之间有停顿时写出前一个字的结束，否则对方会一直唱到下一个字。
+ *  重叠时不写：标记只能依次往后，与 SPW Lyrics 的写法相同 */
+function pauseBefore(word: LyricWord, previous: LyricWord | undefined): string {
+  if (!previous) return ''
+  const end = endOf(previous)
+  return end > previous.startMs && end < word.startMs ? `<${timestamp(end)}>` : ''
+}
+
 function lineBody(line: Line): string {
   const words = (line.words ?? []).filter(word => word.text)
   if (!words.length) return plainText(line.text).trim()
-  const last = words[words.length - 1]
-  const timed = words.map(word => `<${timestamp(word.startMs)}>${plainText(word.text)}`).join('')
-  return `${timed}[${timestamp(last.startMs + Math.max(0, last.durationMs))}]`
+  const timed = words.map((word, index) =>
+    `${pauseBefore(word, words[index - 1])}<${timestamp(word.startMs)}>${plainText(word.text)}`).join('')
+  return `${timed}[${timestamp(endOf(words[words.length - 1]))}]`
 }
 
 function hasText(line: Line): boolean {
