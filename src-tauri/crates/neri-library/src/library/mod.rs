@@ -1,3 +1,4 @@
+pub mod added_time;
 pub mod bili_video_skip;
 pub mod favorite_playlist;
 pub mod favorites;

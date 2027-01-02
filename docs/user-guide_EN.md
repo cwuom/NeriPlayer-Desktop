@@ -168,6 +168,9 @@ Settings → About, rather than only `1.0.0` or the package filename.
   Selected songs can be played next in their listed order, queued, saved as favorites in one go (with undo
   in the message), added to a playlist, or downloaded; they stay selected if that fails or is cancelled.
   Saving a selection writes only to the local favorites and does not press the NetEase heart.
+  Selecting every song of a NetEase playlist and adding them to a local playlist or the favorites keeps the
+  time each song was added on NetEase, so they are sorted in with the songs already there; when only some are
+  selected they count as just added and go on top.
   Drag or use the arrows in Settings → Home & content → Library Tab Order to reorder the tabs at the top
   of the library. After launch the library opens on the first tab; a tab you switch to stays
   selected until you restart.

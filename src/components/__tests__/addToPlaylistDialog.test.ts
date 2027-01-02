@@ -57,6 +57,26 @@ describe('AddToPlaylistDialog', () => {
     expect(added).toHaveBeenCalledExactlyOnceWith(tracks)
   })
 
+  it.each([
+    { keepAddedAt: true, count: 2, command: 'add_tracks_to_playlist' },
+    { keepAddedAt: true, count: 1, command: 'add_tracks_to_playlist' },
+    { keepAddedAt: false, count: 1, command: 'add_to_playlist' },
+  ])('asks to keep the added times only for an import: $count, $keepAddedAt', async ({ keepAddedAt, count, command }) => {
+    const tracks = [track('netease:1'), track('netease:2')].slice(0, count).map((item, index) => ({ ...item, addedAt: 900 - index }))
+    mocks.router!.on('add_to_playlist', () => undefined)
+    app = createApp(() => h(AddToPlaylistDialog, { open: true, tracks, keepAddedAt }))
+    app.use(createPinia()).mount(document.body.appendChild(document.createElement('div')))
+    await flushPromises()
+    const row = [...document.querySelectorAll<HTMLElement>('.atp-dialog .atp-item')].find(item => item.textContent?.includes('Mix'))!
+    row.click()
+    await flushPromises()
+    expect(mocks.router!.callsOf(command)).toHaveLength(1)
+    if (!keepAddedAt) return
+    const sent = mocks.router!.callsOf(command)[0].args as { keepAddedAt: boolean, tracks: Array<{ added_at: number }> }
+    expect(sent.keepAddedAt).toBe(true)
+    expect(sent.tracks.map(item => item.added_at)).toEqual([900, 899].slice(0, count))
+  })
+
   // 存成 local 的歌同步时会被当作只在本机有的文件而跳过
   it('saves every song under its own platform so that sync does not skip it', async () => {
     const tracks = [

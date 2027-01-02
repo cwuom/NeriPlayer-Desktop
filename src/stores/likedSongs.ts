@@ -204,8 +204,9 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
 
   const toggleTrack = (track: TrackInfo, identity?: BiliCollectionIdentity) => inTurn(() => applyToggle(track, identity))
 
-  /** 一次收藏多首，已经收藏过的不动。返回新收藏的每一首的标识；没读到收藏或没写成时抛出 */
-  const addFavorites = (tracks: readonly TrackInfo[]) => inTurn(async (): Promise<MemberMark[]> => {
+  /** 一次收藏多首，已经收藏过的不动。返回新收藏的每一首的标识；没读到收藏或没写成时抛出。
+   *  `keepAddedAt` 时按歌曲自带的加入时间排，否则都算刚收藏 */
+  const addFavorites = (tracks: readonly TrackInfo[], keepAddedAt = false) => inTurn(async (): Promise<MemberMark[]> => {
     if (!isCurrent() && !await (queuedLoad ?? loadLikedPlaylist())) throw new Error('favorites are not readable')
     const savedIds = new Set(likedTracks.value.map(track => track.id))
     // 除了 B 站的分 P，id 不同就不是同一首，几百首歌不用逐首比对整张歌单
@@ -214,7 +215,7 @@ export const useLikedSongsStore = defineStore('likedSongs', () => {
     const songs = tracks.filter(track => !isSaved(track)).map(toBackendTrack)
     if (songs.length === 0) return []
     const playlistId = await ensureLikedPlaylist()
-    return writeAndReload(() => invoke<MemberMark[]>('add_tracks_with_marks', { playlistId, tracks: songs }))
+    return writeAndReload(() => invoke<MemberMark[]>('add_tracks_with_marks', { playlistId, tracks: songs, keepAddedAt }))
   })
 
   /** 只拿掉那一次收藏进去的，返回拿掉了几首；期间取消后又收藏的、别的设备也收藏过的都留着 */

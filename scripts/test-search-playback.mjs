@@ -166,7 +166,7 @@ assert.equal(playlistDialogOpen.value, true)
 const writes = []
 const payloadSource = await readFile(new URL('src/modules/lyrics/syncTrackPayload.ts', root), 'utf8')
 const { toBackendTrack } = evaluate(declarations(payloadSource, ['toBackendTrack', 'inferTrackSource']), { exports: {}, originalOf: track => track }, ['toBackendTrack'])
-const { addToPlaylist } = evaluate(declarations(addScript, ['targetTracks', 'addToPlaylist']), {
+const { addToPlaylist } = evaluate(declarations(addScript, ['targetTracks', 'saveTracks', 'addToPlaylist']), {
   toBackendTrack,
   props: { track: playlistTarget.value }, isSubmitting: ref(false),
   invoke: async (command, args) => writes.push({ command, args }),

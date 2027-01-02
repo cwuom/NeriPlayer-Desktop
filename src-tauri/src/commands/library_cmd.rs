@@ -1,7 +1,7 @@
 use crate::state::{AppState, TrackInfo, TrackSource};
 use neri_common::error::{AppError, AppResult};
 use neri_library::library::{
-    favorite_playlist, lyric_offsets,
+    added_time, favorite_playlist, lyric_offsets,
     playlist::{self, PlaylistStore},
     playlist_member, scanner,
 };
@@ -368,15 +368,20 @@ pub async fn add_to_playlist(app: AppHandle, playlist_id: i64, track: TrackInfo)
     Ok(())
 }
 
+/// `keep_added_at` 为真时沿用歌曲自带的加入时间，见 [`Placement::AddedTime`]
 #[tauri::command]
 pub async fn add_tracks_to_playlist(
     app: AppHandle,
     playlist_id: i64,
     mut tracks: Vec<TrackInfo>,
+    keep_added_at: Option<bool>,
 ) -> AppResult<usize> {
+    let placement = Placement::keeping_added_at(keep_added_at);
     let added = PlaylistStore::update(|store| {
         lyric_offsets::forget_reset(&mut tracks)?;
-        let added = insert_tracks(store, playlist_id, tracks, |count| sync_tokens(&app, count))?;
+        let added = insert_tracks(store, playlist_id, tracks, placement, |count| {
+            sync_tokens(&app, count)
+        })?;
         Ok((added, added > 0))
     })?;
     if added > 0 {
@@ -409,7 +414,7 @@ fn create_with_tracks(
 ) -> AppResult<(i64, String, usize)> {
     let name = store.sanitized_name(name, None)?;
     let id = store.create(name.clone()).id;
-    let added = insert_tracks(store, id, tracks, next_tokens)?;
+    let added = insert_tracks(store, id, tracks, Placement::Top, next_tokens)?;
     Ok((id, name, added))
 }
 
@@ -417,11 +422,32 @@ pub(super) fn sync_tokens(app: &AppHandle, count: usize) -> AppResult<Vec<SyncCa
     manager::next_sync_causal_tokens_pub(&crate::sync_state::TauriSyncState(app), count)
 }
 
-/// 把歌单里还没有的歌曲按给定顺序放到最前面，返回加入的数量
+/// 新加入的歌放在歌单的什么位置
+#[derive(Clone, Copy)]
+pub(super) enum Placement {
+    /// 算作刚刚加入，放在最前面
+    Top,
+    /// 整张平台歌单导入：沿用在平台上的加入时间，和歌单里原有的歌一起按时间排。
+    /// 平台一首的时间都没给时和 `Top` 一样
+    AddedTime,
+}
+
+impl Placement {
+    pub(super) fn keeping_added_at(keep: Option<bool>) -> Self {
+        if keep.unwrap_or_default() {
+            Self::AddedTime
+        } else {
+            Self::Top
+        }
+    }
+}
+
+/// 把歌单里还没有的歌曲按给定顺序加进去，返回加入的数量
 pub(super) fn insert_tracks(
     store: &mut PlaylistStore,
     playlist_id: i64,
     tracks: Vec<TrackInfo>,
+    placement: Placement,
     next_tokens: impl FnOnce(usize) -> AppResult<Vec<SyncCausalToken>>,
 ) -> AppResult<usize> {
     let new_tracks: Vec<TrackInfo> = {
@@ -450,15 +476,24 @@ pub(super) fn insert_tracks(
             .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
         next_track_added_at(&pl.tracks, added)
     };
+    let kept_times = match placement {
+        Placement::Top => None,
+        Placement::AddedTime => {
+            let times: Vec<i64> = new_tracks.iter().map(|track| track.added_at).collect();
+            added_time::newest_first_times(&times)
+        }
+    };
+    let added_times = kept_times.unwrap_or_else(|| {
+        (0..added as i64)
+            .map(|index| newest_added_at.saturating_sub(index))
+            .collect()
+    });
     let tokens = next_tokens(added)?;
     let stamped_tracks: Vec<TrackInfo> = new_tracks
         .into_iter()
+        .zip(added_times)
         .zip(tokens)
-        .enumerate()
-        .map(|(index, (track, token))| {
-            let added_at = newest_added_at.saturating_sub(index as i64).max(1);
-            stamp_track_for_playlist_insert(track, added_at, token)
-        })
+        .map(|((track, added_at), token)| stamp_track_for_playlist_insert(track, added_at, token))
         .collect();
     store.clear_playlist_song_deletions(
         &playlist_id.to_string(),
@@ -469,7 +504,9 @@ pub(super) fn insert_tracks(
         .iter_mut()
         .find(|p| p.id == playlist_id)
         .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-    pl.tracks.splice(0..0, stamped_tracks);
+    // 刚加入的时间比原有的都晚，自然排在最前
+    pl.tracks = added_time::place_by_added_time(std::mem::take(&mut pl.tracks), stamped_tracks);
+    // 歌单是现在改的，和歌曲的加入时间无关：同步靠它判断哪边改得更晚
     pl.touch(newest_added_at);
     Ok(added)
 }
@@ -980,7 +1017,10 @@ mod tests {
                 .collect())
         };
         let tracks = [1, 2, 3, 2].map(online).to_vec();
-        assert_eq!(insert_tracks(&mut store, 1, tracks, tokens).unwrap(), 2);
+        assert_eq!(
+            insert_tracks(&mut store, 1, tracks, Placement::Top, tokens).unwrap(),
+            2
+        );
 
         let tracks = &store.playlists[0].tracks;
         let ids: Vec<_> = tracks.iter().map(|track| track.id.as_str()).collect();
@@ -995,6 +1035,74 @@ mod tests {
             })
             .collect();
         assert_eq!(left, [("2", true), ("4", false)]);
+    }
+
+    #[test]
+    fn importing_a_platform_playlist_keeps_its_times_and_leaves_the_other_songs_alone() {
+        let online = |id: u32, added_at: i64| TrackInfo {
+            source: TrackSource::Netease,
+            added_at,
+            ..track(&format!("netease:{id}"), "", None)
+        };
+        let tokens = |count: usize| {
+            let token = |counter| SyncCausalToken {
+                device_id: "desktop".into(),
+                counter,
+            };
+            Ok((1..=count as i64).map(token).collect())
+        };
+        let times = |store: &PlaylistStore| -> Vec<(String, i64)> {
+            let tracks = store.playlists[0].tracks.iter();
+            tracks.map(|it| (it.id.clone(), it.added_at)).collect()
+        };
+        let song = |id: u32, added_at: i64| (format!("netease:{id}"), added_at);
+        let mut store = PlaylistStore::default();
+        store.playlists = vec![playlist(1, "Mix")];
+        store.playlists[0].tracks = vec![online(9, 800), online(1, 300)];
+
+        // 歌单里已有的 1 在平台上的时间不同，也不能改它
+        let incoming = vec![
+            online(2, 900),
+            online(1, 700),
+            online(3, 500),
+            online(4, 100),
+        ];
+        let before = chrono::Utc::now().timestamp_millis() as u64;
+        let added = insert_tracks(&mut store, 1, incoming, Placement::AddedTime, tokens);
+        assert_eq!(added.unwrap(), 3);
+        let expected = [
+            song(2, 900),
+            song(9, 800),
+            song(3, 500),
+            song(1, 300),
+            song(4, 100),
+        ];
+        assert_eq!(times(&store), expected);
+        assert!(store.playlists[0].modified_at >= before);
+
+        // 同步会按加入时间重排，结果要和这里看到的一样
+        let synced = manager::tracks_to_sync_songs_pub(&store.playlists[0].tracks);
+        assert!(synced
+            .windows(2)
+            .all(|pair| pair[0].added_at > pair[1].added_at));
+
+        // 别的设备在导入之前删过这首歌：加入时间比删除还早，也不能当成已经删掉的
+        let deletion =
+            manager::track_to_playlist_song_deletion_pub(1, &online(3, 500), "phone".into());
+        assert!(deletion.deleted_at > 500);
+        let deleted = neri_library::sync::merge::deleted_members("1", &synced, &[deletion]);
+        assert!(deleted.is_empty());
+
+        // 平台没给时间：保持给定顺序，放在最前面
+        let untimed = vec![online(6, 0), online(5, 0)];
+        insert_tracks(&mut store, 1, untimed, Placement::AddedTime, tokens).unwrap();
+        let after = times(&store);
+        assert_eq!(
+            (after[0].0.as_str(), after[1].0.as_str()),
+            ("netease:6", "netease:5")
+        );
+        assert!(after[1].1 as u64 >= before);
+        assert_eq!(after[2..], expected);
     }
 
     #[test]
@@ -1039,7 +1147,10 @@ mod tests {
 
         let tokens = |count: usize| Ok((0..count).map(|_| SyncCausalToken::default()).collect());
         let songs = vec![track("a", "A", None)];
-        assert_eq!(insert_tracks(&mut store, 1, songs, tokens).unwrap(), 1);
+        assert_eq!(
+            insert_tracks(&mut store, 1, songs, Placement::Top, tokens).unwrap(),
+            1
+        );
         assert_eq!(store.playlists[1].modified_at, phone + 2);
     }
 

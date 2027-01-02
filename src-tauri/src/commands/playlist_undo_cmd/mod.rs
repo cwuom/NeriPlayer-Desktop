@@ -11,7 +11,7 @@ use neri_library::sync::merge::known_without_token;
 use neri_model::sync::models::{SyncCausalToken, SyncPlaylistSongDeletion};
 use tauri::{AppHandle, Emitter};
 
-use super::library_cmd::{insert_tracks, sync_tokens};
+use super::library_cmd::{insert_tracks, sync_tokens, Placement};
 use crate::state::TrackInfo;
 
 /// 返回真正加进去的每一首歌的标识，全都在歌单里时为空
@@ -20,11 +20,13 @@ pub async fn add_tracks_with_marks(
     app: AppHandle,
     playlist_id: i64,
     mut tracks: Vec<TrackInfo>,
+    keep_added_at: Option<bool>,
 ) -> AppResult<Vec<SyncCausalToken>> {
+    let placement = Placement::keeping_added_at(keep_added_at);
     let marks = PlaylistStore::update(|store| {
         lyric_offsets::forget_reset(&mut tracks)?;
         let mut marks = Vec::new();
-        insert_tracks(store, playlist_id, tracks, |count| {
+        insert_tracks(store, playlist_id, tracks, placement, |count| {
             marks = sync_tokens(&app, count)?;
             Ok(marks.clone())
         })?;
@@ -142,7 +144,7 @@ mod tests {
         let add = |store: &mut PlaylistStore, songs: &[&str], first: i64| {
             let mut marks = Vec::new();
             let songs = songs.iter().map(|id| song(id)).collect();
-            insert_tracks(store, 1, songs, |count| {
+            insert_tracks(store, 1, songs, Placement::Top, |count| {
                 marks = (0..count as i64)
                     .map(|n| token("desktop", first + n))
                     .collect();
@@ -209,9 +211,13 @@ mod tests {
             let mut store = PlaylistStore::default();
             store.playlists = vec![playlist(Vec::new())];
             let marks = vec![token("desktop", 1)];
-            insert_tracks(&mut store, playlist_id, vec![song("netease:1")], |_| {
-                Ok(marks.clone())
-            })
+            insert_tracks(
+                &mut store,
+                playlist_id,
+                vec![song("netease:1")],
+                Placement::Top,
+                |_| Ok(marks.clone()),
+            )
             .unwrap();
             let added = store.playlists[0].tracks[0].sync_payload.clone().unwrap();
             let marks = marks.into_iter().collect();
@@ -276,9 +282,13 @@ mod tests {
             modified_at: 1,
         }];
         let marks = vec![token("undo-first", 1)];
-        insert_tracks(&mut store, -1001, vec![song("netease:1")], |_| {
-            Ok(marks.clone())
-        })
+        insert_tracks(
+            &mut store,
+            -1001,
+            vec![song("netease:1")],
+            Placement::Top,
+            |_| Ok(marks.clone()),
+        )
         .unwrap();
         take_back(
             &mut store,
@@ -310,6 +320,7 @@ mod tests {
             &mut store,
             -1001,
             vec![song("netease:1"), song("netease:2")],
+            Placement::Top,
             |_| Ok(marks.clone()),
         )
         .unwrap();

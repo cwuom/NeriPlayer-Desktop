@@ -38,6 +38,7 @@ import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { asArray, asRecord, dig } from '@/utils/json'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
 import { formatStorageSize } from '@/utils/storage'
+import { neteaseAddedTimes, wholePlaylistWithTimes, type NeteaseAddedTimes } from '@/modules/netease/playlistImport'
 import { canQueueNeteaseCloudTracks, neteaseCloudCoverUrl } from '@/modules/netease/cloudSongs'
 import { onNeteaseAccountChanged, useNeteaseCloudSongs } from '@/composables/useNeteaseCloudSongs'
 
@@ -66,6 +67,7 @@ const description = ref('')
 const creator = ref('')
 const searchQuery = ref('')
 
+const addedTimes = ref<NeteaseAddedTimes>({})
 const tracks: Ref<TrackInfo[]> = props.isCloud ? cloud.tracks : ref<TrackInfo[]>([])
 // 云盘翻页没完成时列表只是前缀，整列播放会把队列截断
 const canPlayWholeList = computed(() => !props.isCloud || canQueueNeteaseCloudTracks(tracks.value.length > 0, cloud.incomplete.value))
@@ -97,6 +99,8 @@ interface NeteaseDetailCache {
   description: string
   creator: string
   tracks: TrackInfo[]
+  /** 旧版存下的缓存里没有 */
+  addedTimes?: NeteaseAddedTimes
 }
 
 function applyDetailCache(cache: NeteaseDetailCache) {
@@ -107,6 +111,7 @@ function applyDetailCache(cache: NeteaseDetailCache) {
   description.value = cache.description
   creator.value = cache.creator
   tracks.value = cache.tracks
+  addedTimes.value = cache.addedTimes ?? {}
 }
 
 function saveDetailCache(cacheKey: string) {
@@ -118,6 +123,7 @@ function saveDetailCache(cacheKey: string) {
     description: description.value,
     creator: creator.value,
     tracks: tracks.value,
+    addedTimes: addedTimes.value,
   })
 }
 
@@ -166,7 +172,12 @@ const {
   toggleSelectAllVisible,
   invertSelectionVisible,
 } = useTrackSelection(shownTracks, filteredTracks)
-const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode, importedSelection)
+
+/** 选中了整张歌单时带上网易云的加入时间，否则为 null */
+function importedSelection() {
+  return wholePlaylistWithTimes(selectedTracks.value, shownTracks.value, addedTimes.value)
+}
 
 // 总时长
 const totalDuration = computed(() => {
@@ -264,6 +275,7 @@ async function loadDetail() {
       playCount.value = Number(pl.playCount) || 0
       description.value = String(pl.description || '')
       creator.value = String(dig(pl, 'creator', 'nickname') || '')
+      addedTimes.value = neteaseAddedTimes(pl)
 
       tracks.value = asArray(pl.tracks).map(s => ({
         id: `netease:${String(dig(s, 'id'))}`,
@@ -343,6 +355,7 @@ const trackMenu = ref<{ show: boolean; x: number; y: number; track: TrackInfo | 
 const showAddToPlaylist = ref(false)
 const addToPlaylistTarget = ref<TrackInfo | null>(null)
 const addToPlaylistTargets = ref<TrackInfo[]>([])
+const addToPlaylistKeepsTimes = ref(false)
 
 function openTrackMenu(e: MouseEvent, track: TrackInfo) {
   if (selectionMode.value) {
@@ -377,6 +390,7 @@ function openAddToPlaylist(track: TrackInfo) {
   closeTrackMenu()
   addToPlaylistTarget.value = track
   addToPlaylistTargets.value = []
+  addToPlaylistKeepsTimes.value = false
   showAddToPlaylist.value = true
 }
 
@@ -384,7 +398,9 @@ function openBatchAddToPlaylist() {
   if (selectedTracks.value.length === 0) return
   closeTrackMenu()
   addToPlaylistTarget.value = null
-  addToPlaylistTargets.value = [...selectedTracks.value]
+  const imported = importedSelection()
+  addToPlaylistTargets.value = imported ?? [...selectedTracks.value]
+  addToPlaylistKeepsTimes.value = !!imported
   showAddToPlaylist.value = true
 }
 
@@ -670,7 +686,7 @@ onMounted(() => {
       @click="handleTrackMenuClick"
     />
 
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" @added="finishSelection" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" :keep-added-at="addToPlaylistKeepsTimes" @added="finishSelection" />
   </div>
 </template>
 
