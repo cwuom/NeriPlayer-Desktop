@@ -705,7 +705,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 0 0 12px;
+  margin-bottom: 12px;
   padding: 10px 14px;
   border-radius: var(--radius-lg);
   background: var(--md-surface-container);

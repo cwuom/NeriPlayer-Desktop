@@ -36,5 +36,5 @@ const content = usePagedContent<ModItems>({
 @use '@/styles/detail-view.scss' as *;
 
 .detail-view { --server-selection-top: calc(var(--titlebar-height, 48px) + 4px); }
-.mod-section-name { margin: 8px 0 20px; }
+.mod-section-name { margin-top: 8px; margin-bottom: 20px; }
 </style>
