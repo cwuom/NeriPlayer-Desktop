@@ -1655,42 +1655,22 @@ fn operation_guard_stops_killing_reads_after_disarm() {
     assert!(reader_copy.is_cancelled(), "previous.stop() 仍要能停掉读");
 }
 
-/// 读线程刚确认守卫有效就被切走，回来时守卫已经解除、代际也变了，不能拿旧结论去比新代际
+/// 读线程看到一半被切走，回来时会话已经提交、用户又跳转了，不能拿旧的守卫去比新代际
 #[test]
 fn a_seek_right_after_disarm_never_cancels_a_read_in_progress() {
-    for _ in 0..3_000 {
-        let generation = Arc::new(AtomicU64::new(1));
-        let cancellation = RemoteReadCancellation::new(
-            Arc::new(AtomicBool::new(false)),
-            Some((Arc::clone(&generation), 1)),
-        );
-        let reading = AtomicBool::new(false);
-        let done = AtomicBool::new(false);
-        let cancelled = thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                let mut cancelled = false;
-                while !done.load(Ordering::Acquire) {
-                    cancelled |= cancellation.is_cancelled();
-                    reading.store(true, Ordering::Release);
-                }
-                cancelled
-            });
-            while !reading.load(Ordering::Acquire) {
-                std::hint::spin_loop();
-            }
-            cancellation.disarm_operation_guard();
-            generation.store(2, Ordering::Release);
-            for _ in 0..50 {
-                std::hint::spin_loop();
-            }
-            done.store(true, Ordering::Release);
-            reader.join().unwrap()
-        });
-        assert!(
-            !cancelled,
-            "a submitted session was cancelled by a later seek"
-        );
-    }
+    let generation = Arc::new(AtomicU64::new(1));
+    let cancellation = RemoteReadCancellation::new(
+        Arc::new(AtomicBool::new(false)),
+        Some((Arc::clone(&generation), 1)),
+    );
+    let cancelled = cancellation.is_cancelled_with(|| {
+        cancellation.disarm_operation_guard();
+        generation.store(2, Ordering::Release);
+    });
+    assert!(
+        !cancelled,
+        "a submitted session was cancelled by a later seek"
+    );
 }
 
 /// 回归：迟到的 prepare 超时旗标不得杀死已提交的会话

@@ -287,6 +287,11 @@ impl RemoteReadCancellation {
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
+        self.is_cancelled_with(|| {})
+    }
+
+    /// `between_reads` 在两次读取之间执行，测试用它固定会话恰好在这时提交
+    fn is_cancelled_with(&self, between_reads: impl FnOnce()) -> bool {
         if self.session_cancelled.load(Ordering::Acquire) {
             return true;
         }
@@ -301,6 +306,7 @@ impl RemoteReadCancellation {
                 .is_some_and(|(generation, expected)| {
                     generation.load(Ordering::Acquire) != *expected
                 });
+        between_reads();
         // 守卫放在最后读：先读的话，两次读取之间会话提交、用户又跳转，就会误停正在播放的会话
         interrupted && self.operation_armed.load(Ordering::Acquire)
     }
