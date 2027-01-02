@@ -10,8 +10,8 @@ fn playback_ratios_reject_non_finite_values() {
 
 use super::{
     balance_centi, claim_candidate, claim_generation, is_generation_current, media_route,
-    playback_referer, playback_trace_field, store_complete_audio, stream_length_matches,
-    CachedAudioPlaybackRequest, PlaybackUiTraceRequest, RemoteAudioCache,
+    playback_referer, playback_trace_field, queue::publish_metadata, store_complete_audio,
+    stream_length_matches, CachedAudioPlaybackRequest, PlaybackUiTraceRequest, RemoteAudioCache,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -104,6 +104,35 @@ fn playback_generation_never_moves_backwards() {
     assert!(claim_generation(&generation, 11));
     assert!(is_generation_current(&generation, 11));
     assert!(!is_generation_current(&generation, 10));
+}
+
+#[test]
+fn a_new_track_is_published_only_with_its_playback_request() {
+    use crate::state::MediaMetadataMirror;
+    let track = |id: &str| MediaMetadataMirror {
+        id: id.into(),
+        ..MediaMetadataMirror::default()
+    };
+    let generation = AtomicU64::new(10);
+    let mirror = parking_lot::Mutex::new(Some(track("a")));
+    let shown = || mirror.lock().as_ref().map(|track| track.id.clone());
+
+    // 元数据比播放请求先到，也要让装着的旧会话立刻算作过期
+    assert!(publish_metadata(&generation, &mirror, track("b"), Some(11)));
+    assert!(!is_generation_current(&generation, 10));
+    assert_eq!(shown().as_deref(), Some("b"));
+
+    assert!(!publish_metadata(
+        &generation,
+        &mirror,
+        track("late"),
+        Some(10)
+    ));
+    assert_eq!(shown().as_deref(), Some("b"));
+
+    // 只改显示文字的推送不属于任何播放请求
+    assert!(publish_metadata(&generation, &mirror, track("c"), None));
+    assert!(is_generation_current(&generation, 11));
 }
 
 /// 首块 206，之后一律 403：直链起播成功，读到首块之后被拒

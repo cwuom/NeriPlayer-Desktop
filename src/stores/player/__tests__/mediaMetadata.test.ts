@@ -18,6 +18,11 @@ describe('system media metadata mirror', () => {
     })
   })
 
+  it('carries the playback request a new track belongs to', () => {
+    publishMediaMetadata({ id: 'netease:2', title: 'Next', artist: 'A' } as TrackInfo, undefined, 42)
+    expect(invoke).toHaveBeenCalledWith('update_media_metadata', expect.objectContaining({ id: 'netease:2', requestGeneration: 42 }))
+  })
+
   it('fills missing optional fields and swallows a failed update', async () => {
     invoke.mockImplementationOnce(() => Promise.reject(new Error('no session')))
     publishMediaMetadata({ id: 'lan:1', title: 'Song', artist: 'A' } as TrackInfo)

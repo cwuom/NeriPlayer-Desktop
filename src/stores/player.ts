@@ -835,7 +835,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (start.seekSeq !== null) appliedLoadSeekSeq = start.seekSeq
     }
 
-    const commitTrack = createTrackCommit(track, requestedQueueIndex, shuffleNavigation)
+    const commitTrack = createTrackCommit(track, requestedQueueIndex, shuffleNavigation, token)
 
     // 加入队列
     if (!queue.value.find(t => t.id === track.id)) {
@@ -1448,7 +1448,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   // 房间状态接管播放器显示（见 player/lanRouting）
   const { adoptLanPlayback } = createLanAdoption(core, {
-    publishMetadata: publishMediaMetadata,
+    publishMetadata: track => publishMediaMetadata(track),
     setRenderedPosition: (position) => { setRenderedPosition(position) },
     commitBackendPosition: (position) => commitBackendPosition(position, undefined, true),
     adoptGeneration: (generation, trackKey) => {

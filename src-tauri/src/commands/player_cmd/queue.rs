@@ -4,6 +4,7 @@ use tauri::Manager;
 
 use super::*;
 use crate::commands::image_cmd;
+use crate::state::MediaMetadataMirror;
 
 #[tauri::command]
 pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerStateDto> {
@@ -25,7 +26,25 @@ pub async fn get_player_state(state: State<'_, AppState>) -> AppResult<PlayerSta
     })
 }
 
+/// 换歌的元数据和播放请求是两次独立的调用，先到哪个都可能。先登记请求再换曲目，
+/// 心跳就不会把新曲目当成正在放的那首；已被更新的请求取代的旧曲目不再写回去
+pub(super) fn publish_metadata(
+    generation: &AtomicU64,
+    mirror: &parking_lot::Mutex<Option<MediaMetadataMirror>>,
+    metadata: MediaMetadataMirror,
+    request_generation: Option<u64>,
+) -> bool {
+    let mut mirror = mirror.lock();
+    let current = request_generation.is_none_or(|request| claim_generation(generation, request));
+    if current {
+        *mirror = Some(metadata);
+    }
+    current
+}
+
 /// 前端切歌时推送当前曲目元数据到 AppState 镜像, 供 ticker 更新系统媒体会话（PB-01）
+// Tauri 命令签名由 IPC 契约决定：参数必须平铺
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn update_media_metadata(
     app: AppHandle,
@@ -35,12 +54,13 @@ pub async fn update_media_metadata(
     album: String,
     cover_url: Option<String>,
     duration_ms: u64,
+    request_generation: Option<u64>,
 ) -> AppResult<()> {
     // 自建服务器和模组的封面要由应用取，系统读不了；先不带封面，取到本地后再补上
     let server_cover = cover_url
         .clone()
         .filter(|url| image_cmd::server_cover::is_reference(url));
-    let metadata = crate::state::MediaMetadataMirror {
+    let metadata = MediaMetadataMirror {
         id,
         title,
         artist,
@@ -48,7 +68,15 @@ pub async fn update_media_metadata(
         cover_url: cover_url.filter(|_| server_cover.is_none()),
         duration_ms,
     };
-    *app.state::<AppState>().media_metadata.lock() = Some(metadata.clone());
+    let state = app.state::<AppState>();
+    if !publish_metadata(
+        &state.playback_generation,
+        &state.media_metadata,
+        metadata.clone(),
+        request_generation,
+    ) {
+        return Ok(());
+    }
     if let Some(reference) = server_cover {
         tauri::async_runtime::spawn(async move {
             let Some(file) = image_cmd::server_cover::local_file(&app, &reference).await else {
@@ -57,7 +85,7 @@ pub async fn update_media_metadata(
             let state = app.state::<AppState>();
             let mut current = state.media_metadata.lock();
             if current.as_ref() == Some(&metadata) {
-                *current = Some(crate::state::MediaMetadataMirror {
+                *current = Some(MediaMetadataMirror {
                     cover_url: Some(file.to_string_lossy().into_owned()),
                     ..metadata
                 });

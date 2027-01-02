@@ -427,7 +427,7 @@ impl Ticker {
         // 元数据来源是前端镜像：PlayQueue 从不被前端填充，读它 SMTC/MPRIS 永远拿不到曲目信息（PB-01）
         let state = self.app.state::<AppState>();
         let metadata = state.media_metadata.lock().clone();
-        // 界面先登记请求再推曲目，所以在取到曲目之后核对，不会把新曲目配上旧进度
+        // 换上新曲目时请求已经登记，所以在取到曲目之后核对，不会把新曲目配上旧进度
         let loaded = state.playback_generation.load(Ordering::Acquire) == snapshot.generation;
         let sample = PlaybackSample {
             // 播完最后一首后引擎仍算在播放，位置却不再前进
