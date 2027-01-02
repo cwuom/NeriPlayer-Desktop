@@ -10,4 +10,5 @@ pub mod playback_queue;
 pub mod playlist;
 pub mod playlist_member;
 pub mod playlist_usage;
+mod riff_info;
 pub mod scanner;

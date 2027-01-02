@@ -421,16 +421,25 @@ fn read_ignoring_ape_tags(path: &Path) -> lofty::error::Result<lofty::file::Tagg
 pub(crate) fn read_tagged_file(path: &Path) -> AppResult<lofty::file::TaggedFile> {
     use lofty::probe::Probe;
 
-    let read = || Probe::open(path)?.guess_file_type()?.read();
     contain_panic(path, || {
-        match read() {
-        Ok(tagged) => Ok(tagged),
-        Err(error) if is_ape_tag_error(&error) => read_ignoring_ape_tags(path).map_err(|fallback| {
-            log::warn!(target: "scanner", "APE tag fallback failed for {}: {fallback}", path.display());
-            neri_common::error::AppError::Metadata(error.to_string())
-        }),
-        Err(error) => Err(neri_common::error::AppError::Metadata(error.to_string())),
-    }
+        let read = || Probe::open(path)?.guess_file_type()?.read();
+        let error = match read() {
+            Ok(tagged) => return Ok(tagged),
+            Err(error) => error,
+        };
+        let fallback = if is_ape_tag_error(&error) {
+            read_ignoring_ape_tags(path).map(Some)
+        } else {
+            super::riff_info::read_wav_with_legacy_info(path)
+        };
+        match fallback {
+            Ok(Some(tagged)) => return Ok(tagged),
+            Ok(None) => {}
+            Err(fallback) => {
+                log::warn!(target: "scanner", "tag fallback failed for {}: {fallback}", path.display());
+            }
+        }
+        Err(neri_common::error::AppError::Metadata(error.to_string()))
     })
 }
 
