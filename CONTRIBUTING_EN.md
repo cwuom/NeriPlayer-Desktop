@@ -33,6 +33,8 @@ Use the documents according to their purpose:
   - For users: what the app does, how to install it, and where to start. `draw.py` and `compose.py` in `docs/images/readme/` produce the pictures.
 - [docs/user-guide_EN.md](docs/user-guide_EN.md) / [docs/user-guide.md](docs/user-guide.md)
   - For users: details and limits of every feature, sync, privacy, and what to do when the app does not open.
+- [docs/local-lyrics-api_EN.md](docs/local-lyrics-api_EN.md) / [docs/local-lyrics-api.md](docs/local-lyrics-api.md)
+  - For developers of other lyrics software: how to read the current song, position, and lyrics.
 - [CONTRIBUTING_EN.md](CONTRIBUTING_EN.md) / [CONTRIBUTING.md](CONTRIBUTING.md)
   - Development environment, modules, extension paths, validation, and contribution requirements.
 - [src-tauri/crates/neri-neural/README.md](src-tauri/crates/neri-neural/README.md)
@@ -303,6 +305,7 @@ The `1.0.0` in package / Cargo metadata is packaging metadata, unrelated to the 
     `src/stores/listenTogether/`.
   - `neri-lanltw`: LAN Listen Together protocol, room state machine, transport, and room discovery.
   - `neri-dnssd`: macOS system DNS-SD (mDNSResponder) registration and browsing.
+  - `neri-lyrics-api`: local read-only interface that lets other software read the current lyrics.
   - `neri-mod`: script engine, isolated process, packages, permission checks, and networking of mods, with the same
     interface as Android.
   - `neri-update`: manifest, signatures, patches, and file replacement of in-app incremental updates.

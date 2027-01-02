@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use neri_lyrics_api::Track;
 use neri_playback::media_session::{
     MediaAction, MediaSessionController, PlaybackProgress, TrackMetadata,
 };
@@ -72,6 +73,21 @@ fn track_from(meta: MediaMetadataMirror) -> Option<TrackMetadata> {
         cover_url: meta.cover_url,
         duration_ms: meta.duration_ms,
     })
+}
+
+/// 曲目自带的时长有时要到起播后才知道，缺的时候用播放器读到的
+pub(super) fn lyrics_track(meta: &MediaMetadataMirror, player_duration_ms: u64) -> Track {
+    Track {
+        id: meta.id.clone(),
+        title: meta.title.clone(),
+        artist: meta.artist.clone(),
+        album: meta.album.clone(),
+        duration_ms: if meta.duration_ms > 0 {
+            meta.duration_ms
+        } else {
+            player_duration_ms
+        },
+    }
 }
 
 /// 决定何时把播放器音量报给媒体会话。
@@ -180,5 +196,25 @@ mod tests {
             (track.id.as_str(), track.title.as_str()),
             ("local:1", "Song")
         );
+    }
+
+    #[test]
+    fn the_lyrics_api_describes_the_same_track_as_the_media_session() {
+        let mut meta = MediaMetadataMirror {
+            id: "netease:1".into(),
+            title: "Song".into(),
+            artist: "A / B".into(),
+            album: "Album".into(),
+            ..MediaMetadataMirror::default()
+        };
+        let track = lyrics_track(&meta, 180_000);
+        let shown = track_from(meta.clone()).expect("track");
+        assert_eq!(
+            (track.title, track.artist, track.album),
+            (shown.title, shown.artist, shown.album)
+        );
+        assert_eq!(track.duration_ms, 180_000);
+        meta.duration_ms = 200_000;
+        assert_eq!(lyrics_track(&meta, 180_000).duration_ms, 200_000);
     }
 }

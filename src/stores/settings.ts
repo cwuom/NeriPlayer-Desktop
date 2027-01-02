@@ -7,6 +7,7 @@ import { normalizeDesktopLyricsStyle, sanitizeFontFamily, type DesktopLyricsStyl
 import { normalizeShortcutBindings, type ShortcutBindings } from '@/modules/shortcuts/bindings'
 import { migrateLegacyAudioEffects, normalizeAudioEffectsSettings, type AudioEffectsSettings } from '@/modules/audioEffects/model'
 import { DEFAULT_LYRIC_SOURCES, type DefaultLyricSource } from '@/modules/lyrics/lyricSourcePreference'
+import { DEFAULT_LYRICS_API_PORT, normalizeLyricsApiPort } from '@/modules/lyricsApi/port'
 import { normalizeKaraokeSettings, type KaraokeSettings } from '@/modules/neural/karaoke'
 import { normalizeUiScale, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from '@/modules/settings/uiScaleRange'
 import { normalizeTextScale, TEXT_SCALE_DEFAULT } from '@/modules/settings/textScale'
@@ -58,6 +59,9 @@ export interface AppSettings {
   /** 开机自启拉起时不弹出主窗口，留在托盘；手动打开照常显示 */
   autostartToTray: boolean
   showMenuBarLyrics: boolean
+  /** 允许其他软件经本机接口读取当前歌词 */
+  localLyricsApiEnabled: boolean
+  localLyricsApiPort: number
   showCoverBadge: boolean
   showNowPlayingTitle: boolean
   showToolbarDock: boolean
@@ -388,6 +392,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   desktopLyrics: normalizeDesktopLyricsStyle(null),
   karaoke: normalizeKaraokeSettings(null),
   showMenuBarLyrics: false,
+  localLyricsApiEnabled: false,
+  localLyricsApiPort: DEFAULT_LYRICS_API_PORT,
   shortcutBindings: { local: {}, global: {} },
   globalShortcutsEnabled: false,
 }
@@ -650,6 +656,7 @@ function normalizeSnapshot(input: unknown): AppSettings {
     MIN_MEDIA_CACHE_SIZE_MB,
     MAX_MEDIA_CACHE_SIZE_MB,
   )
+  result.localLyricsApiPort = normalizeLyricsApiPort(result.localLyricsApiPort)
   result.volume = clamp(result.volume, 0, 1)
   result.audioOutputDevice = result.audioOutputDevice.trim()
   result.playbackSpeed = normalizePlaybackSpeed(result.playbackSpeed)
@@ -884,6 +891,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const desktopLyrics = ref<DesktopLyricsStyle>(initial.desktopLyrics)
   const karaoke = ref<KaraokeSettings>(initial.karaoke)
   const showMenuBarLyrics = ref(initial.showMenuBarLyrics)
+  const localLyricsApiEnabled = ref(initial.localLyricsApiEnabled)
+  const localLyricsApiPort = ref(initial.localLyricsApiPort)
   const shortcutBindings = ref<ShortcutBindings>(initial.shortcutBindings)
   const globalShortcutsEnabled = ref(initial.globalShortcutsEnabled)
 
@@ -915,7 +924,7 @@ export const useSettingsStore = defineStore('settings', () => {
     downloadYoutubeQuality, downloadBiliQuality,
     ltAllowMemberControl, ltAutoPauseOnMemberChange, ltShareAudioLinks, volume, audioOutputDevice, audioExclusiveMode,
     playbackSpeed, playbackPitch, vinylEffectEnabled, audioEffects, loudnessGainMb, equalizerEnabled, equalizerPresetId,
-    equalizerBands, desktopLyrics, karaoke, showMenuBarLyrics, shortcutBindings, globalShortcutsEnabled,
+    equalizerBands, desktopLyrics, karaoke, showMenuBarLyrics, localLyricsApiEnabled, localLyricsApiPort, shortcutBindings, globalShortcutsEnabled,
   }
 
   const isHydrated = ref(false)
@@ -1053,7 +1062,7 @@ export const useSettingsStore = defineStore('settings', () => {
     downloadFollowPlaybackQuality, downloadNeteaseQuality, downloadQqMusicQuality,
     downloadYoutubeQuality, downloadBiliQuality,
     ltAutoPauseOnMemberChange, ltShareAudioLinks, volume, audioOutputDevice, audioExclusiveMode, playbackSpeed, playbackPitch, vinylEffectEnabled, audioEffects,
-    loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands, desktopLyrics, karaoke, showMenuBarLyrics,
+    loudnessGainMb, equalizerEnabled, equalizerPresetId, equalizerBands, desktopLyrics, karaoke, showMenuBarLyrics, localLyricsApiEnabled, localLyricsApiPort,
     shortcutBindings, globalShortcutsEnabled,
   }
 })

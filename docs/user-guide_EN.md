@@ -157,6 +157,9 @@ Settings → About, rather than only `1.0.0` or the package filename.
   fonts, gradients, outlines, shadows, opacity, backgrounds, saved position and size, locking, and click-through.
   On Windows, WebView2 disconnect error `0x80010108` during window creation triggers one retry
   with a dedicated browser data directory; the recovery result is logged.
+- **Lyrics for other apps**: turn it on in Settings → Desktop Lyrics to let taskbar or desktop lyrics software on this computer
+  read the current song, position, and lyrics. Compatible with the SPW Lyrics Local Lyrics API v1 and off by default.
+  See [Local lyrics API](local-lyrics-api_EN.md).
 - **Local files**: multiple library folders, incremental scans, scan previews and cancellation,
   search and multi-selection, local artist grouping, direct playback, playlist import,
   and editing of title, artist, and album tags.
@@ -627,6 +630,9 @@ do not attach full configuration exports or databases.
 - LAN Listen Together connects directly within the local network: the host listens on one WebSocket
   port and one media port and announces the room over mDNS. Audio is served only to members that
   completed the handshake, using a per-session token that stops working when they leave.
+- Letting other apps read lyrics is off by default. When on, it listens on one `127.0.0.1` port that other devices can't reach,
+  and programs on this computer with the access token can read only the current song, position, and lyrics.
+  The token stays out of cloud sync and configuration exports and can be replaced at any time.
 - Release builds use application-encrypted files for platform authorization and sync credentials.
   Debug builds use plaintext credential files; the two have different security boundaries.
 - Full configuration exports support password encryption. Including login state may add cookies, tokens, and sync passwords.

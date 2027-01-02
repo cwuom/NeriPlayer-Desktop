@@ -36,6 +36,7 @@ graph TD
     app --> lan[neri-lanltw]
     app --> mods[neri-mod]
     app --> update[neri-update]
+    app --> lyricsapi[neri-lyrics-api]
     app --> model[neri-model]
     app --> common[neri-common]
     library --> playback
@@ -65,6 +66,7 @@ graph TD
 | [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | LAN Listen Together protocol, room state machine, transport, and room discovery | dnssd |
 | [`neri-mod`](../src-tauri/crates/neri-mod/README.md) | Mods: script engine, isolated process, packages, permission checks, and networking, with the same interface as Android | common |
 | [`neri-dnssd`](../src-tauri/crates/neri-dnssd/README.md) | macOS system DNS-SD (mDNSResponder) registration and browsing | — |
+| [`neri-lyrics-api`](../src-tauri/crates/neri-lyrics-api/README.md) | Local read-only HTTP / SSE interface that lets other software read the current lyrics | — |
 | [`neri-update`](../src-tauri/crates/neri-update/README.md) | In-app incremental updates: manifest, Ed25519 signatures, patches, file replacement, GitHub and proxy routes | — |
 
 ### Dependency rules
@@ -97,7 +99,7 @@ The NetEase comment token also needs a WebView; only the command layer uses it, 
 | --- | --- |
 | `main.rs` | Composition root: the order of the Tauri builder, plugins, managed state, and startup steps |
 | `ipc_registry.rs` | The single `generate_handler![...]` list and the IPC guard that only admits the main window (desktop lyrics and the tray popup get a few read-only commands) |
-| `playback_ticker.rs`, `playback_ticker/media.rs` | The 200 ms playback heartbeat: position and level events, track-end and stall detection; two-way track, progress, and volume sync with SMTC / MPRIS |
+| `playback_ticker.rs`, `playback_ticker/media.rs` | The 200 ms playback heartbeat: position and level events, track-end and stall detection; two-way track, progress, and volume sync with SMTC / MPRIS; feeds the track and position to the local lyrics API |
 | `startup/` | Startup guard (switches to compatibility rendering after repeated failed starts), reload and recovery when a WebView process fails, startup failure message, autostart, system summary |
 | `linux_graphics.rs`, `linux_webkit_compositor.rs`, `linux_high_refresh.rs` | Linux: NVIDIA and WebKitGTK compositor workarounds, high refresh rate; environment variables must be set before GTK initializes |
 | `app_lifecycle.rs` | Run events: close to tray, flush cookies before exit, traffic-light reset |

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use neri_lyrics_api::PlaybackSample;
 use neri_playback::analyzer::SharedAudioLevel;
 use neri_playback::media_session::{MediaAction, MediaSessionController, PlaybackProgress};
 use neri_playback::player::OutputFormatInfo;
@@ -260,6 +261,8 @@ impl Ticker {
         let Some(snapshot) = snapshot else {
             self.last_stalled = None;
             self.media.stop();
+            let state = self.app.state::<AppState>();
+            state.lyrics_api.hub().observe(None);
             return;
         };
         self.emit_position(&snapshot);
@@ -398,7 +401,23 @@ impl Ticker {
 
     fn sync_media_session(&mut self, snapshot: &PlaybackSnapshot) {
         // 元数据来源是前端镜像：PlayQueue 从不被前端填充，读它 SMTC/MPRIS 永远拿不到曲目信息（PB-01）
-        let metadata = self.app.state::<AppState>().media_metadata.lock().clone();
+        let state = self.app.state::<AppState>();
+        let metadata = state.media_metadata.lock().clone();
+        // 与媒体会话用同一份曲目信息：桌面歌词软件靠两边的歌名、歌手一致来配对
+        state
+            .lyrics_api
+            .hub()
+            .observe(metadata.as_ref().map(|metadata| {
+                (
+                    media::lyrics_track(metadata, snapshot.duration_ms),
+                    PlaybackSample {
+                        // 播完最后一首后引擎仍算在播放，位置却不再前进
+                        playing: snapshot.playing && snapshot.ended_transition.is_none(),
+                        position_ms: snapshot.position_ms,
+                        rate: f64::from(snapshot.speed),
+                    },
+                )
+            }));
         self.media.playback(
             metadata,
             PlaybackProgress {

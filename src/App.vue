@@ -14,6 +14,7 @@ import { detectPlatform } from '@/utils/platform'
 import { shortcutRecording } from '@/modules/shortcuts/recording'
 import { closeDesktopLyricsWindow, desktopLyricsOpen, openDesktopLyricsWindow } from '@/modules/desktopLyrics/bridge'
 import { installDesktopLyricsBridge } from '@/integrations/desktopLyrics'
+import { installLyricsApi } from '@/integrations/lyricsApi'
 import { installTrayBridge } from '@/integrations/tray'
 import { installTrackMoodRecognition } from '@/integrations/trackMood'
 import { installMods } from '@/integrations/mods'
@@ -119,6 +120,7 @@ let uninstallHistoryNavigation: (() => void) | null = null
 let uninstallScrolledState: (() => void) | null = null
 let stopSystemShortcuts: (() => void) | null = null
 let uninstallDesktopLyrics: (() => void) | null = null
+let uninstallLyricsApi: (() => void) | null = null
 let uninstallMods: Promise<() => void> | null = null
 const contentRef = ref<HTMLElement | null>(null)
 const miniPlayerRef = ref<InstanceType<typeof MiniPlayer> | null>(null)
@@ -523,6 +525,7 @@ onMounted(async () => {
       linuxNoticeOpen.value = true
     })
   }
+  uninstallLyricsApi = installLyricsApi()
   uninstallDesktopLyrics = installDesktopLyricsBridge({
     openSettings: () => {
       if (isNowPlayingOpen.value) void closeNowPlaying()
@@ -705,6 +708,8 @@ onUnmounted(() => {
   void uninstallMods?.then(stop => stop())
   uninstallDesktopLyrics?.()
   uninstallDesktopLyrics = null
+  uninstallLyricsApi?.()
+  uninstallLyricsApi = null
   void player.flushPlayerState()
   uninstallShortcuts?.()
   uninstallShortcuts = null

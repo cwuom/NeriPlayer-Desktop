@@ -10,6 +10,7 @@ import { effectiveShortcuts, toAccelerator } from '@/modules/shortcuts/bindings'
 import type { AutoSyncDeadlines } from '@/modules/sync/autoSyncTimers'
 import { useAuthStore } from '@/stores/auth'
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
+import { useCurrentLyricsStore } from '@/stores/currentLyrics'
 import { useDownloadStore } from '@/stores/download'
 import { useLanStore } from '@/stores/lan'
 import { useListenTogetherStore } from '@/stores/listenTogether'
@@ -68,6 +69,8 @@ function needsPlaybackController(sources: LightweightModeSources) {
   const track = player.currentTrack
   if (player.isPlaying && track && player.loadedPlaybackTrackKey !== loadedPlaybackTrackKey(track)) return true
   if (desktopLyricsOpen.value || (isMacPlatform && settings.showMenuBarLyrics)) return true
+  // 其他软件读取歌词只需要取词这一步在页面里做完，曲目和进度由原生端给
+  if (settings.localLyricsApiEnabled && useCurrentLyricsStore().pending) return true
   // 建房、加入房间的请求还在途时 roomId 仍为空，连接中也要保留页面
   return useListenTogetherStore().isInSession || useLanStore().active || useLanStore().starting
 }

@@ -313,6 +313,8 @@ pub struct AppState {
     pub stats: Mutex<neri_library::stats::StatsStore>,
     /// 前端切歌时镜像的媒体会话元数据（PlayQueue 从不被前端填充, 不能作为元数据源, PB-01）
     pub media_metadata: Mutex<Option<MediaMetadataMirror>>,
+    /// 供其他软件读取当前歌词的本地接口
+    pub lyrics_api: neri_lyrics_api::LyricsApi,
 }
 
 impl Default for AppState {
@@ -348,6 +350,7 @@ impl AppState {
             ),
             stats: Mutex::new(neri_library::stats::load()),
             media_metadata: Mutex::new(None),
+            lyrics_api: neri_lyrics_api::LyricsApi::default(),
         }
     }
 
