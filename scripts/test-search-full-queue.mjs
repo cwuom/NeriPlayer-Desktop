@@ -24,8 +24,10 @@ for (const [name, expected] of Object.entries(views)) {
 // 这几页播放的是模组整理过的那份。它要来自完整的歌单，搜索结果又从它里面挑，不能反过来
 for (const name of ['LocalPlaylistView', 'NeteasePlaylistView', 'BiliPlaylistView']) {
   const source = await readFile(new URL(`../src/views/${name}.vue`, import.meta.url), 'utf8')
-  const shown = /const shownTracks = [\s\S]*?\n(?=\n|const )/.exec(source)?.[0]
+  // 网易云页先留下排序前的那份，再从它排出显示的顺序，两步要连起来看
+  const shown = /(?:const arrangedTracks = [\s\S]*?\n)?const shownTracks = [\s\S]*?\n(?=\n|const )/.exec(source)?.[0]
   assert.ok(shown, `${name}: the shown playlist not found`)
+  if (shown.includes('arrangedTracks')) assert.match(shown, /shownTracks = playlistSort\.apply\(arrangedTracks\b/, `${name}: the sorted list must come from the arranged one`)
   assert.match(shown, /\btracks\b/, `${name}: the queue must come from the whole playlist`)
   assert.doesNotMatch(shown, /filtered|searchQuery/, `${name}: the queue must not depend on the search`)
 }

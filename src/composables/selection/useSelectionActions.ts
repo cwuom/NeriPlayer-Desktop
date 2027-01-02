@@ -14,8 +14,13 @@ const log = createLogger('selection-actions')
 /** 提示里带撤销时要留久一点，看完再点得到 */
 const UNDO_DURATION_MS = 8000
 
-/** 选中的歌接着播放、一次收藏、放进歌单。办成了才退出多选，没办成或取消时选中的歌都留着（对齐 Android SelectionTrayHost） */
-export function useSelectionActions(selected: Readonly<Ref<TrackInfo[]>>, leave: () => void) {
+/** 选中的歌接着播放、一次收藏、放进歌单。办成了才退出多选，没办成或取消时选中的歌都留着（对齐 Android SelectionTrayHost）。
+ *  `timed` 返回带着原来加入时间的同一批歌，收藏时沿用这些时间；返回 null 时都算刚收藏 */
+export function useSelectionActions(
+  selected: Readonly<Ref<TrackInfo[]>>,
+  leave: () => void,
+  timed: () => TrackInfo[] | null = () => null,
+) {
   const { t } = useI18n()
   const player = usePlayerStore()
   const liked = useLikedSongsStore()
@@ -58,7 +63,8 @@ export function useSelectionActions(selected: Readonly<Ref<TrackInfo[]>>, leave:
   })
 
   const favoriteSelected = () => handOver(songs => runPageWork(async () => {
-    const marks = await liked.addFavorites(songs)
+    const imported = timed()
+    const marks = await liked.addFavorites(imported ?? songs, !!imported)
     if (marks.length === 0) {
       toast.show(t('player.selection_favorite_already'), 'info')
       return true

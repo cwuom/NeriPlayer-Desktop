@@ -41,7 +41,7 @@ import { formatTrackDuration as formatDuration } from '@/utils/timeFormat'
 import { asArray, asRecord, dig } from '@/utils/json'
 import { resolveNeteaseCover } from '@/utils/neteaseCover'
 import { formatStorageSize } from '@/utils/storage'
-import { neteaseAddedTimes, type NeteaseAddedTimes } from '@/modules/netease/playlistImport'
+import { neteaseAddedTimes, wholePlaylistWithTimes, type NeteaseAddedTimes } from '@/modules/netease/playlistImport'
 import { canQueueNeteaseCloudTracks, neteaseCloudCoverUrl } from '@/modules/netease/cloudSongs'
 import { onNeteaseAccountChanged, useNeteaseCloudSongs } from '@/composables/useNeteaseCloudSongs'
 
@@ -157,9 +157,10 @@ const {
 // 专辑页没有排序按钮，又可能和歌单同号，键要分开
 const playlistSort = usePlaylistSort(props.isCloud ? 'netease:cloud' : `${props.isAlbum ? 'netease-album' : 'netease'}:${String(route.params.id)}`)
 /** 模组整理过的样子，没有模组要整理时就是原来那一份。云盘不是歌单，不交给模组 */
-const shownTracks = playlistSort.apply(props.isCloud ? tracks : useShownPlaylist(() => ({
+const arrangedTracks = props.isCloud ? tracks : useShownPlaylist(() => ({
   source: 'netease', id: `${props.isAlbum ? 'album-' : ''}${String(route.params.id)}`, title: playlistName.value,
-}), () => tracks.value), track => addedTimes.value[track.id])
+}), () => tracks.value)
+const shownTracks = playlistSort.apply(arrangedTracks, track => addedTimes.value[track.id])
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, shownTracks.value, trackSearchTokens))
 
 // 大歌单分块渲染（网易云歌单可达上千行，一次性渲染在 WebKitGTK 上卡顿）
@@ -178,7 +179,12 @@ const {
   toggleSelectAllVisible,
   invertSelectionVisible,
 } = useTrackSelection(shownTracks, filteredTracks)
-const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode)
+const { playSelectedNext, favoriteSelected, finishSelection } = useSelectionActions(selectedTracks, leaveSelectionMode, importedSelection)
+
+/** 选中了整张歌单时带上网易云的加入时间，否则为 null */
+function importedSelection() {
+  return wholePlaylistWithTimes(selectedTracks.value, arrangedTracks.value, addedTimes.value)
+}
 
 // 总时长
 const totalDuration = computed(() => {
@@ -356,6 +362,7 @@ const trackMenu = ref<{ show: boolean; x: number; y: number; track: TrackInfo | 
 const showAddToPlaylist = ref(false)
 const addToPlaylistTarget = ref<TrackInfo | null>(null)
 const addToPlaylistTargets = ref<TrackInfo[]>([])
+const addToPlaylistKeepsTimes = ref(false)
 
 function openTrackMenu(e: MouseEvent, track: TrackInfo) {
   if (selectionMode.value) {
@@ -390,6 +397,7 @@ function openAddToPlaylist(track: TrackInfo) {
   closeTrackMenu()
   addToPlaylistTarget.value = track
   addToPlaylistTargets.value = []
+  addToPlaylistKeepsTimes.value = false
   showAddToPlaylist.value = true
 }
 
@@ -397,7 +405,9 @@ function openBatchAddToPlaylist() {
   if (selectedTracks.value.length === 0) return
   closeTrackMenu()
   addToPlaylistTarget.value = null
-  addToPlaylistTargets.value = [...selectedTracks.value]
+  const imported = importedSelection()
+  addToPlaylistTargets.value = imported ?? [...selectedTracks.value]
+  addToPlaylistKeepsTimes.value = !!imported
   showAddToPlaylist.value = true
 }
 
@@ -685,7 +695,7 @@ onMounted(() => {
       @click="handleTrackMenuClick"
     />
 
-    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" @added="finishSelection" />
+    <AddToPlaylistDialog v-model:open="showAddToPlaylist" :track="addToPlaylistTarget" :tracks="addToPlaylistTargets" :keep-added-at="addToPlaylistKeepsTimes" @added="finishSelection" />
   </div>
 </template>
 

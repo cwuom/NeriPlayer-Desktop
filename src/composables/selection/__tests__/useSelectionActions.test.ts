@@ -9,7 +9,7 @@ interface Toast { text: string, type: string, undo?: () => void | Promise<void> 
 const mocks = vi.hoisted(() => ({
   toasts: [] as Toast[],
   next: null as unknown as (tracks: TrackInfo[]) => Promise<{ added: number, refused: number } | null>,
-  add: null as unknown as (tracks: TrackInfo[]) => Promise<Mark[]>,
+  add: null as unknown as (tracks: TrackInfo[], keepAddedAt?: boolean) => Promise<Mark[]>,
   undone: [] as Mark[][],
   undo: null as unknown as () => Promise<number>,
 }))
@@ -22,7 +22,7 @@ vi.mock('@/modules/persistence/pageWork', () => ({ runPageWork: (work: () => unk
 vi.mock('@/stores/player', () => ({ usePlayerStore: () => ({ addTracksToQueueNext: (tracks: TrackInfo[]) => mocks.next(tracks) }) }))
 vi.mock('@/stores/likedSongs', () => ({
   useLikedSongsStore: () => ({
-    addFavorites: (tracks: TrackInfo[]) => mocks.add(tracks),
+    addFavorites: (tracks: TrackInfo[], keepAddedAt?: boolean) => mocks.add(tracks, keepAddedAt),
     undoAddFavorites: (marks: Mark[]) => { mocks.undone.push(marks); return mocks.undo() },
   }),
 }))
@@ -70,6 +70,15 @@ describe('actions on selected songs', () => {
     mocks.next = () => { page.selected.value = [part(2)]; return Promise.resolve({ added: 1, refused: 0 }) }
     await page.playSelectedNext()
     expect(page.leave).not.toHaveBeenCalled()
+  })
+
+  it('favorites an imported playlist with its own added times', async () => {
+    const sent: [number | undefined, boolean | undefined][] = []
+    mocks.add = (tracks, keepAddedAt) => { sent.push([tracks[0].addedAt, keepAddedAt]); return Promise.resolve([]) }
+    const selected = ref([track('netease:1')])
+    await useSelectionActions(selected, vi.fn(), () => [{ ...selected.value[0], addedAt: 900 }]).favoriteSelected()
+    await useSelectionActions(selected, vi.fn(), () => null).favoriteSelected()
+    expect(sent).toEqual([[900, true], [undefined, false]])
   })
 
   it('keeps the selection when nothing was queued', async () => {

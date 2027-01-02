@@ -107,8 +107,9 @@ describe('likedSongs store', () => {
       const liked = await withFavorites([storedRow('netease:1'), storedRow('bilibili:170001:11', { album: 'Bilibili|11|BV1abc' })])
       router.on('add_tracks_with_marks', () => marks)
       expect(await liked.addFavorites([track('netease:1'), biliPart(11), track('netease:2'), biliPart(12)])).toEqual(marks)
-      const sent = router.callsOf('add_tracks_with_marks')[0].args as { playlistId: number, tracks: Array<{ id: string }> }
+      const sent = router.callsOf('add_tracks_with_marks')[0].args as { playlistId: number, tracks: Array<{ id: string }>, keepAddedAt: boolean }
       expect(sent.playlistId).toBe(FAVORITES_ID)
+      expect(sent.keepAddedAt).toBe(false)
       expect(sent.tracks.map(item => item.id)).toEqual(['netease:2', 'bilibili:170001:12'])
       expect(mocks.cloudLikes).toEqual([])
 

@@ -22,6 +22,8 @@ const props = defineProps<{
   open: boolean
   track?: TrackInfo | null
   tracks?: TrackInfo[]
+  /** 按 tracks 自带的加入时间排进歌单，否则都算刚加入，放在最前面 */
+  keepAddedAt?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -103,16 +105,20 @@ function targetTracks(): TrackInfo[] {
   return props.track ? [props.track] : []
 }
 
+async function saveTracks(playlistId: number, targets: TrackInfo[]) {
+  if (targets.length === 1 && !props.keepAddedAt) {
+    await invoke('add_to_playlist', { playlistId, track: toBackendTrack(targets[0]) })
+  } else {
+    await invoke('add_tracks_to_playlist', { playlistId, tracks: targets.map(toBackendTrack), keepAddedAt: props.keepAddedAt })
+  }
+}
+
 async function addToPlaylist(playlistId: number) {
   const targets = targetTracks()
   if (targets.length === 0 || isSubmitting.value) return
   isSubmitting.value = true
   try {
-    if (targets.length === 1) {
-      await invoke('add_to_playlist', { playlistId, track: toBackendTrack(targets[0]) })
-    } else {
-      await invoke('add_tracks_to_playlist', { playlistId, tracks: targets.map(toBackendTrack) })
-    }
+    await saveTracks(playlistId, targets)
     toast.success(t('library.added_to_playlist'))
     emit('added', targets)
     emit('update:open', false)
@@ -138,11 +144,7 @@ async function createAndAdd() {
   try {
     await runPageWork(async () => {
       const pl = await invoke<PlaylistInfo>('create_playlist', { name: newName.value.trim() })
-      if (targets.length === 1) {
-        await invoke('add_to_playlist', { playlistId: pl.id, track: toBackendTrack(targets[0]) })
-      } else {
-        await invoke('add_tracks_to_playlist', { playlistId: pl.id, tracks: targets.map(toBackendTrack) })
-      }
+      await saveTracks(pl.id, targets)
     })
     toast.success(t('library.added_to_playlist'))
     emit('added', targets)
