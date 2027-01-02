@@ -1655,6 +1655,24 @@ fn operation_guard_stops_killing_reads_after_disarm() {
     assert!(reader_copy.is_cancelled(), "previous.stop() 仍要能停掉读");
 }
 
+/// 读线程看到一半被切走，回来时会话已经提交、用户又跳转了，不能拿旧的守卫去比新代际
+#[test]
+fn a_seek_right_after_disarm_never_cancels_a_read_in_progress() {
+    let generation = Arc::new(AtomicU64::new(1));
+    let cancellation = RemoteReadCancellation::new(
+        Arc::new(AtomicBool::new(false)),
+        Some((Arc::clone(&generation), 1)),
+    );
+    let cancelled = cancellation.is_cancelled_with(|| {
+        cancellation.disarm_operation_guard();
+        generation.store(2, Ordering::Release);
+    });
+    assert!(
+        !cancelled,
+        "a submitted session was cancelled by a later seek"
+    );
+}
+
 /// 回归：迟到的 prepare 超时旗标不得杀死已提交的会话
 ///
 /// 回包超时与提交存在竞态窗口：命令侧 recv 超时置位旗标的一瞬，

@@ -1,4 +1,4 @@
-use crate::commands::tray_cmd;
+use crate::commands::{lyrics_api_cmd, tray_cmd};
 use crate::settings::media_cache;
 use crate::settings::store::{self, AppSettings, SettingsLoadResult};
 use crate::startup;
@@ -103,6 +103,7 @@ pub async fn save_settings(app: AppHandle, mut settings: AppSettings) -> AppResu
 pub fn apply_runtime_settings(app: &AppHandle, settings: &AppSettings) {
     crate::app_icon::apply(app, &settings.app_icon);
     media_cache::set_custom_root(&settings.media_cache_dir);
+    lyrics_api_cmd::apply(app, settings);
     neri_platform::api::youtube::set_locale_preferences(
         settings.internationalization_enabled,
         &settings.locale,

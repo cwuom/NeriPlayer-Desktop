@@ -46,7 +46,7 @@ function load(source, dependencies = {}) {
 
 const settingsModule = load(await read('../src/stores/settings.ts'), {
   '@/modules/neural/karaoke': load(await read('../src/modules/neural/karaoke.ts'), { '@tauri-apps/api/core': bridge }),
-  ...loadSourceModules(['@/i18n/systemLocale']),
+  ...loadSourceModules(['@/i18n/systemLocale', '@/modules/lyricsApi/port']),
   '@/modules/audioEffects/model': await loadAudioEffectsModel(),
   pinia,
   vue,
@@ -425,6 +425,18 @@ await regression('the menu bar lyric preference defaults off and survives persis
   assert.equal(store.showMenuBarLyrics, true)
   store.applySnapshot({ showMenuBarLyrics: 'true' })
   assert.equal(store.showMenuBarLyrics, false)
+})
+
+await regression('the lyrics interface for other apps is off until chosen and keeps a usable port', async store => {
+  await store.hydrate()
+  assert.deepEqual([store.localLyricsApiEnabled, store.localLyricsApiPort], [false, 47832])
+  Object.assign(store, { localLyricsApiEnabled: true, localLyricsApiPort: 50000 })
+  await flushPersist()
+  assert.deepEqual([saved.at(-1).localLyricsApiEnabled, saved.at(-1).localLyricsApiPort], [true, 50000])
+  for (const port of [80, 70000, '50000', null]) {
+    store.applySnapshot({ localLyricsApiEnabled: true, localLyricsApiPort: port })
+    assert.equal(store.localLyricsApiPort, 47832, JSON.stringify(port))
+  }
 })
 
 await regression('integer-backed settings never reach save_settings as fractions', async store => {

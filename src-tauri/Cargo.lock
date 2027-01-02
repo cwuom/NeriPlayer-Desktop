@@ -3267,6 +3267,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "neri-lyrics-api"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "log",
+ "parking_lot",
+ "rand",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "neri-mod"
 version = "1.0.0"
 dependencies = [
@@ -3438,6 +3455,7 @@ dependencies = [
  "neri-lanltw",
  "neri-library",
  "neri-listentogether",
+ "neri-lyrics-api",
  "neri-mod",
  "neri-model",
  "neri-neural",

@@ -67,7 +67,7 @@ function fixture({ tracks = ['a', 'b', 'c', 'd', 'e'].map(id => track(id)), curr
     currentStreamUrl: ref(null), getPlaybackSourceKind: () => source,
     startInterpolationFromRenderedPosition() {}, sendResume: async () => {},
     setLocalPlaylistSource() {}, tracePlaybackUi() {},
-    resolvePlaybackQueueStartIndex, invoke: async () => {}, publishMediaMetadata() {},
+    resolvePlaybackQueueStartIndex, invoke: async () => {}, publishMediaMetadata() {}, requestGeneration: 1,
     settings: { prevRestartsTrack }, shouldRestartOnPrevious,
     play: async (track, commandSource, start, force, remembered, requestedQueueIndex, shuffleNavigation = false) => {
       played.push({ track, index: requestedQueueIndex })

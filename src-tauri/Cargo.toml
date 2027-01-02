@@ -32,6 +32,7 @@ neri-dnssd = { path = "crates/neri-dnssd" }
 neri-update = { path = "crates/neri-update", default-features = false }
 neri-neural = { path = "crates/neri-neural" }
 neri-mod = { path = "crates/neri-mod" }
+neri-lyrics-api = { path = "crates/neri-lyrics-api" }
 
 # 第三方依赖：版本集中声明，成员 crate 只引用需要的部分
 tauri = "2"
@@ -161,6 +162,7 @@ neri-neural.workspace = true
 neri-library.workspace = true
 neri-listentogether.workspace = true
 neri-lanltw.workspace = true
+neri-lyrics-api.workspace = true
 neri-update = { workspace = true, features = ["client"] }
 # image-png: 歌词海报复制图片到剪贴板走 Image.fromBytes(PNG)，核心解码需要它
 tauri = { workspace = true, features = ["protocol-asset", "tray-icon", "image-png"] }

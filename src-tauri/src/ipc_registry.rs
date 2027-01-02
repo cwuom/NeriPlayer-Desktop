@@ -11,10 +11,10 @@ use tauri::Wry;
 use crate::commands::discover::{comment_cmd, explore_cmd, recommend_cmd, search_cmd};
 use crate::commands::{
     auth_cmd, cache_cmd, debug_cmd, desktop_lyrics_cmd, download_cmd, external_cmd, image_cmd,
-    lan_cmd, library_cmd, listen_together_cmd, local_files_cmd, lyrics_cmd, mod_cmd, mouse_cmd,
-    neural_cmd, play_history_cmd, playback_fallback_cmd, player_cmd, playlist_undo_cmd,
-    settings_cmd, stats_cmd, storage_cmd, subsonic_cmd, sync_cmd, tray_cmd, update_cmd,
-    user_data_cmd,
+    lan_cmd, library_cmd, listen_together_cmd, local_files_cmd, lyrics_api_cmd, lyrics_cmd,
+    mod_cmd, mouse_cmd, neural_cmd, play_history_cmd, playback_fallback_cmd, player_cmd,
+    playlist_undo_cmd, settings_cmd, stats_cmd, storage_cmd, subsonic_cmd, sync_cmd, tray_cmd,
+    update_cmd, user_data_cmd,
 };
 
 type Handler = Box<dyn Fn(Invoke<Wry>) -> bool + Send + Sync + 'static>;
@@ -64,6 +64,11 @@ fn commands() -> Handler {
         desktop_lyrics_cmd::set_desktop_lyrics_lock,
         desktop_lyrics_cmd::desktop_lyrics_hit_region,
         desktop_lyrics_cmd::desktop_lyrics_action,
+        // 供其他软件读取歌词的本地接口
+        lyrics_api_cmd::publish_local_lyrics,
+        lyrics_api_cmd::get_local_lyrics_api_status,
+        lyrics_api_cmd::get_local_lyrics_api_token,
+        lyrics_api_cmd::reset_local_lyrics_api_token,
         player_cmd::trace_playback_ui,
         player_cmd::begin_playback_request,
         player_cmd::abandon_previous_playback,
@@ -502,6 +507,16 @@ mod tests {
             "desktop-lyrics",
             "tray_popup_action"
         ));
+    }
+
+    #[test]
+    fn only_the_main_window_reads_the_lyrics_api_token() {
+        for command in ["get_local_lyrics_api_token", "reset_local_lyrics_api_token"] {
+            assert!(window_command_allowed("main", command));
+            for label in ["desktop-lyrics", "tray-popup", "youtube-login"] {
+                assert!(!window_command_allowed(label, command), "{label}");
+            }
+        }
     }
 
     #[test]

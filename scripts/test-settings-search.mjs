@@ -57,6 +57,7 @@ const childFiles = {
   performance: ['graphics/GraphicsModeSetting', 'graphics/HighRefreshRateSetting'],
   audio: ['settings/neural/KaraokeSetting'],
   lyrics: ['settings/neural/WordAlignmentSetting'],
+  desktop_lyrics: ['settings/lyrics/LyricsApiSetting'],
   mods: ['mods/manage/ModList'],
   about: ['settings/update/GitHubProxySettings'],
 }

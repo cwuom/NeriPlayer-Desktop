@@ -290,6 +290,10 @@ pub struct AppSettings {
     pub lyric_word_alignment_enabled: bool,
     /// macOS 菜单栏歌词独立于桌面歌词窗口，默认关闭以免占用菜单栏空间
     pub show_menu_bar_lyrics: bool,
+    /// 允许其他软件经本机接口读取当前歌词；会开一个本地端口，默认关闭
+    pub local_lyrics_api_enabled: bool,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub local_lyrics_api_port: i32,
     /// 快捷键改键：{ local: {动作: 组合键}, global: {...} }，只存与默认不同的项，
     /// 逐项规整在前端 normalizeShortcutBindings；这里只保证是对象且不过大
     pub shortcut_bindings: serde_json::Value,
@@ -571,6 +575,8 @@ impl Default for AppSettings {
             karaoke: serde_json::Value::Object(serde_json::Map::new()),
             lyric_word_alignment_enabled: false,
             show_menu_bar_lyrics: false,
+            local_lyrics_api_enabled: false,
+            local_lyrics_api_port: i32::from(neri_lyrics_api::DEFAULT_PORT),
             shortcut_bindings: serde_json::Value::Object(serde_json::Map::new()),
             global_shortcuts_enabled: false,
         }
@@ -596,6 +602,12 @@ impl AppSettings {
             "home",
         );
         self.app_icon = crate::app_icon::known(&self.app_icon).into();
+        // 夹到边界会得到用户没填过的端口，超出范围时直接用默认值
+        if !(i32::from(neri_lyrics_api::MIN_PORT)..=i32::from(u16::MAX))
+            .contains(&self.local_lyrics_api_port)
+        {
+            self.local_lyrics_api_port = i32::from(neri_lyrics_api::DEFAULT_PORT);
+        }
         self.library_tab_order = normalize_library_tab_order(&self.library_tab_order);
         self.track_insight_source =
             normalize_choice(&self.track_insight_source, &["netease", "local"], "netease");
@@ -2015,6 +2027,38 @@ mod tests {
         assert_eq!(saved["showMenuBarLyrics"], true);
         let restored: AppSettings = serde_json::from_value(saved).unwrap();
         assert!(restored.show_menu_bar_lyrics);
+    }
+
+    #[test]
+    fn local_lyrics_api_is_opt_in_and_keeps_a_usable_port() {
+        let port_of = |value: serde_json::Value| {
+            serde_json::from_value::<AppSettings>(
+                serde_json::json!({ "localLyricsApiPort": value }),
+            )
+            .unwrap()
+            .normalized()
+            .local_lyrics_api_port
+        };
+        let default_port = i32::from(neri_lyrics_api::DEFAULT_PORT);
+        let missing: AppSettings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!missing.local_lyrics_api_enabled);
+        assert_eq!(missing.local_lyrics_api_port, default_port);
+
+        assert_eq!(port_of(serde_json::json!(1024)), 1024);
+        assert_eq!(port_of(serde_json::json!(65535)), 65535);
+        for invalid in [0, 80, 65536, -1] {
+            assert_eq!(port_of(serde_json::json!(invalid)), default_port);
+        }
+
+        let enabled = AppSettings {
+            local_lyrics_api_enabled: true,
+            local_lyrics_api_port: 50000,
+            ..AppSettings::default()
+        };
+        let restored: AppSettings =
+            serde_json::from_value(serde_json::to_value(enabled).unwrap()).unwrap();
+        assert!(restored.local_lyrics_api_enabled);
+        assert_eq!(restored.local_lyrics_api_port, 50000);
     }
 
     #[test]

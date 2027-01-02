@@ -9,6 +9,7 @@ const settings = reactive({
   lightweightMode: true,
   globalShortcutsEnabled: false,
   rememberLongFormProgress: false,
+  localLyricsApiEnabled: false,
   persistNow: vi.fn(),
 })
 const player = reactive({
@@ -35,6 +36,7 @@ const stats = {
 const lan = reactive({ active: false, starting: false })
 const listenTogether = reactive({ isInSession: false })
 const playHistoryPage = reactive({ needed: false })
+const currentLyrics = reactive({ pending: false, improving: false })
 const biliParts = reactive({ collection: null as object | null })
 const auth = reactive({ loggingIn: null, statusChecked: true })
 
@@ -51,6 +53,7 @@ vi.mock('@/stores/player', () => ({ usePlayerStore: () => player }))
 vi.mock('@/stores/roaming', () => ({ useRoamingStore: () => ({ session: () => roaming }) }))
 vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => stats }))
 vi.mock('@/stores/biliVideoParts', () => ({ useBiliVideoPartsStore: () => biliParts }))
+vi.mock('@/stores/currentLyrics', () => ({ useCurrentLyricsStore: () => currentLyrics }))
 vi.mock('@/stores/download', () => ({ useDownloadStore: () => downloads }))
 vi.mock('@/stores/lan', () => ({ useLanStore: () => lan }))
 vi.mock('@/stores/listenTogether', () => ({ useListenTogetherStore: () => listenTogether }))
@@ -75,6 +78,9 @@ describe('lightweight tray mode', () => {
     player.pageNeeded = false
     listenTogether.isInSession = false
     playHistoryPage.needed = false
+    settings.localLyricsApiEnabled = false
+    currentLyrics.pending = false
+    currentLyrics.improving = false
     biliParts.collection = null
     playHistory.listenedMs = null
     downloads.runningDownloadCount = 0
@@ -289,6 +295,22 @@ describe('lightweight tray mode', () => {
     player.pageNeeded = false
     await settle()
     expect(invoke).toHaveBeenCalledOnce()
+  })
+
+  it('fetches lyrics for other apps before releasing the page', async () => {
+    settings.localLyricsApiEnabled = true
+    currentLyrics.pending = true
+    mode.enterTray()
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    // 已有歌词，逐字时间和译文还在路上
+    currentLyrics.pending = false
+    currentLyrics.improving = true
+    await settle()
+    expect(invoke).not.toHaveBeenCalled()
+    currentLyrics.improving = false
+    await settle()
+    expect(invoke).toHaveBeenCalledWith('release_main_window', expect.anything())
   })
 
   it('keeps the page while Bilibili history or a Listen Together connection needs it', async () => {

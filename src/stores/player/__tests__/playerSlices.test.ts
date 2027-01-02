@@ -154,19 +154,19 @@ describe('createQueueEditing', () => {
     // 正在播的那首被移除后插进来的一批歌：选中的就是待播的第一首
     context.queueSelectionNeedsPlayback.value = true
     context.shuffleFuture.value = [2, 1]
-    createTrackCommit(queue.value[1], 1, false)()
+    createTrackCommit(queue.value[1], 1, false, 1)()
     expect(context.shuffleFuture.value).toEqual([2])
 
     // 一批待播里没点第一首，点了后面的
     context.currentTrack.value = queue.value[0]
     context.queueIndex.value = 0
     context.shuffleFuture.value = [2, 1, 0]
-    createTrackCommit(queue.value[2], 2, false)()
+    createTrackCommit(queue.value[2], 2, false, 1)()
     expect(context.shuffleFuture.value).toEqual([1, 0])
     context.shuffleFuture.value = [2]
 
     // 随机切歌自己已经取走了要播的那首，不会再动这里
-    createTrackCommit(queue.value[2], 2, true)()
+    createTrackCommit(queue.value[2], 2, true, 1)()
     expect(context.shuffleFuture.value).toEqual([2])
   })
 

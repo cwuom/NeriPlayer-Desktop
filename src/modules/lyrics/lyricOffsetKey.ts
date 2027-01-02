@@ -1,20 +1,24 @@
 // 逐曲歌词偏移记在哪个键下
 import { resolveBiliVideoSkipCid } from '@/modules/playback/biliVideoSkip'
 
+type KeyedTrack = { id?: string | null; album?: string; syncPayload?: Record<string, unknown> | null }
+
+/** 区分到分 P 的曲目 id。同步回来的 B 站分 P 共用整个视频的 id，知道是哪一集时补上 cid，与本地歌单播放时的 id 一致 */
+export function trackPartId(track: KeyedTrack | null | undefined): string {
+  const id = (track?.id ?? '').trim()
+  if (!track || !id.startsWith('bilibili:')) return id
+  const cid = resolveBiliVideoSkipCid({ id, album: track.album, syncPayload: track.syncPayload })
+  return cid ? `bilibili:${id.split(':')[1]}:${cid}` : id
+}
+
 /**
  * 逐曲偏移的稳定键: 优先曲目 id(如 netease:123, 同步回来的曲目也会重建成同一 id), 兜底 playlistKey。
- * 同步回来的 B 站分 P 共用整个视频的 id，知道是哪一集时补上 cid，与本地歌单播放时的 id 一致。
  * 必须与 Rust `lyric_offsets::track_key` 一致
  */
 export function lyricUserOffsetStorageKey(
-  track: { id?: string | null; album?: string; syncPayload?: Record<string, unknown> | null; playlistKey?: string | null } | null | undefined,
+  track: (KeyedTrack & { playlistKey?: string | null }) | null | undefined,
 ): string {
-  if (!track) return ''
-  const id = (track.id ?? '').trim()
-  if (!id) return (track.playlistKey ?? '').trim()
-  if (!id.startsWith('bilibili:')) return id
-  const cid = resolveBiliVideoSkipCid({ id, album: track.album, syncPayload: track.syncPayload })
-  return cid ? `bilibili:${id.split(':')[1]}:${cid}` : id
+  return trackPartId(track) || (track?.playlistKey ?? '').trim()
 }
 
 /** 分 P 的键对应的整个视频的键；旧版几个分 P 共用它 */

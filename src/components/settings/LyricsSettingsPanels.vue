@@ -42,6 +42,7 @@ import {
 } from '@/stores/settings'
 import SettingReveal from './content/SettingReveal.vue'
 import FontFamilyControl from './FontFamilyControl.vue'
+import LyricsApiSetting from './lyrics/LyricsApiSetting.vue'
 import WordAlignmentSetting from './neural/WordAlignmentSetting.vue'
 import { CUSTOM_FONT, lyricOffsetSettings, type LyricsSettings } from './useLyricsSettings'
 import type { SettingsSectionId } from './useSettingsSections'
@@ -301,6 +302,8 @@ const {
     </div>
     <label class="m3-switch"><input type="checkbox" v-model="showMenuBarLyrics" :aria-label="t('desktop_lyrics.menu_bar')" /><span class="track"><span class="thumb"><span v-if="showMenuBarLyrics" class="material-symbols-rounded" style="font-size: 14px">check</span></span></span></label>
   </div>
+
+  <LyricsApiSetting />
 
   <div class="setting-card dl-preview-card">
     <div class="dl-preview" :aria-label="t('desktop_lyrics.preview')">

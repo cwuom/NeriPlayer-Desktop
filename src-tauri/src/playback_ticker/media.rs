@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use neri_lyrics_api::{PlaybackSample, Track};
 use neri_playback::media_session::{
     MediaAction, MediaSessionController, PlaybackProgress, TrackMetadata,
 };
@@ -63,6 +64,24 @@ impl MediaSync {
     }
 }
 
+/// 不用交叉淡化时，装载新歌期间上一首已经静音，引擎却仍算在播放，只有位置能看出来
+#[derive(Default)]
+pub(super) struct AudibleProgress {
+    position_ms: u64,
+}
+
+impl AudibleProgress {
+    /// `loaded` 表示引擎装着的就是最新请求的那首
+    pub fn observe(&mut self, loaded: bool, sample: PlaybackSample) -> PlaybackSample {
+        let moved =
+            std::mem::replace(&mut self.position_ms, sample.position_ms) != sample.position_ms;
+        PlaybackSample {
+            playing: sample.playing && (loaded || moved),
+            ..sample
+        }
+    }
+}
+
 fn track_from(meta: MediaMetadataMirror) -> Option<TrackMetadata> {
     (!meta.id.is_empty()).then_some(TrackMetadata {
         id: meta.id,
@@ -72,6 +91,21 @@ fn track_from(meta: MediaMetadataMirror) -> Option<TrackMetadata> {
         cover_url: meta.cover_url,
         duration_ms: meta.duration_ms,
     })
+}
+
+/// 曲目自带的时长有时要到起播后才知道，缺的时候用播放器读到的
+pub(super) fn lyrics_track(meta: &MediaMetadataMirror, player_duration_ms: u64) -> Track {
+    Track {
+        id: meta.id.clone(),
+        title: meta.title.clone(),
+        artist: meta.artist.clone(),
+        album: meta.album.clone(),
+        duration_ms: if meta.duration_ms > 0 {
+            meta.duration_ms
+        } else {
+            player_duration_ms
+        },
+    }
 }
 
 /// 决定何时把播放器音量报给媒体会话。
@@ -180,5 +214,45 @@ mod tests {
             (track.id.as_str(), track.title.as_str()),
             ("local:1", "Song")
         );
+    }
+
+    #[test]
+    fn a_silenced_previous_track_is_reported_as_paused() {
+        let mut progress = AudibleProgress::default();
+        let mut playing = |loaded, position_ms| {
+            let sample = PlaybackSample {
+                playing: true,
+                position_ms,
+                rate: 1.0,
+            };
+            progress.observe(loaded, sample).playing
+        };
+        assert!(playing(true, 9_000));
+        // 交叉淡化：上一首还在响
+        assert!(playing(false, 9_200));
+        assert!(!playing(false, 9_200));
+        // 新歌装好、还没开始走
+        assert!(playing(true, 0));
+        assert!(playing(true, 0));
+    }
+
+    #[test]
+    fn the_lyrics_api_describes_the_same_track_as_the_media_session() {
+        let mut meta = MediaMetadataMirror {
+            id: "netease:1".into(),
+            title: "Song".into(),
+            artist: "A / B".into(),
+            album: "Album".into(),
+            ..MediaMetadataMirror::default()
+        };
+        let track = lyrics_track(&meta, 180_000);
+        let shown = track_from(meta.clone()).expect("track");
+        assert_eq!(
+            (track.title, track.artist, track.album),
+            (shown.title, shown.artist, shown.album)
+        );
+        assert_eq!(track.duration_ms, 180_000);
+        meta.duration_ms = 200_000;
+        assert_eq!(lyrics_track(&meta, 180_000).duration_ms, 200_000);
     }
 }

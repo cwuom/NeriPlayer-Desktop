@@ -91,7 +91,12 @@ export function createQueueEditing(ctx: QueueEditingContext) {
   const queueDisplayCurrentIndex = computed(() => queueDisplayOrder.value.currentIndex)
 
   /** play 在异步解析前和加载完成后各提交一次选中曲目，同一次请求只生效一次 */
-  function createTrackCommit(track: TrackInfo, requestedQueueIndex: number | undefined, shuffleNavigation: boolean) {
+  function createTrackCommit(
+    track: TrackInfo,
+    requestedQueueIndex: number | undefined,
+    shuffleNavigation: boolean,
+    requestGeneration: number,
+  ) {
     let trackCommitted = false
 
     function commitTrack() {
@@ -124,7 +129,7 @@ export function createQueueEditing(ctx: QueueEditingContext) {
       nextQueueOffset.value = 1
       currentTrack.value = track
       queueIndex.value = nextQueueIndex
-      publishMediaMetadata(track)
+      publishMediaMetadata(track, undefined, requestGeneration)
       trackCommitted = true
     }
 

@@ -275,6 +275,10 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return previewAuthStatus()
     case 'get_netease_heartbeat_songs':
       return heartbeatSongs(args)
+    case 'get_local_lyrics_api_status':
+      return { port: 47832, error: null }
+    case 'get_local_lyrics_api_token':
+      return 'browser-preview-token'
     case 'get_graphics_status':
       return previewGraphics
     case 'set_graphics_mode':

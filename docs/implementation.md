@@ -34,6 +34,7 @@ graph TD
     app --> lan[neri-lanltw]
     app --> mods[neri-mod]
     app --> update[neri-update]
+    app --> lyricsapi[neri-lyrics-api]
     app --> model[neri-model]
     app --> common[neri-common]
     library --> playback
@@ -63,6 +64,7 @@ graph TD
 | [`neri-lanltw`](../src-tauri/crates/neri-lanltw/README.md) | 局域网一起听协议、房间状态机、传输与房间发现 | dnssd |
 | [`neri-mod`](../src-tauri/crates/neri-mod/README.md) | 模组：脚本引擎、隔离进程、安装包、权限核对与联网，与 Android 端同一套接口 | common |
 | [`neri-dnssd`](../src-tauri/crates/neri-dnssd/README.md) | macOS 系统 DNS-SD（mDNSResponder）注册与浏览封装 | — |
+| [`neri-lyrics-api`](../src-tauri/crates/neri-lyrics-api/README.md) | 供其他软件读取当前歌词的本机只读 HTTP / SSE 接口 | — |
 | [`neri-update`](../src-tauri/crates/neri-update/README.md) | 应用内增量更新：清单、Ed25519 签名、补丁、替换文件、GitHub 与代理线路 | — |
 
 ### 依赖规则
@@ -91,7 +93,7 @@ graph TD
 | --- | --- |
 | `main.rs` | 组装根：Tauri Builder、插件、托管状态与启动步骤的顺序 |
 | `ipc_registry.rs` | 唯一的 `generate_handler![...]` 注册表，以及只放行主窗口（桌面歌词、托盘面板各开放几条只读命令）的 IPC 护栏 |
-| `playback_ticker.rs`、`playback_ticker/media.rs` | 每 200ms 的播放心跳：位置与电平事件、曲终与断流检测；与 SMTC / MPRIS 互相同步曲目、进度和音量 |
+| `playback_ticker.rs`、`playback_ticker/media.rs` | 每 200ms 的播放心跳：位置与电平事件、曲终与断流检测；与 SMTC / MPRIS 互相同步曲目、进度和音量，并把曲目与进度交给本地歌词接口 |
 | `startup/` | 启动守护（接连起不来时改用兼容渲染）、WebView 进程失败后的重新加载与恢复、启动失败说明、开机自启、系统信息摘要 |
 | `linux_graphics.rs`、`linux_webkit_compositor.rs`、`linux_high_refresh.rs` | Linux：NVIDIA 与 WebKitGTK 合成器的规避、高刷新率；必须在 GTK 初始化前设置环境变量 |
 | `app_lifecycle.rs` | 运行期事件：关闭收进托盘、退出前落盘 Cookie、红绿灯复位 |

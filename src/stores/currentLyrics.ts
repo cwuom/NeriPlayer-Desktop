@@ -53,6 +53,9 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   const loading = ref(false)
   /** 正在取词，比 `loading` 早：查缓存的时候界面还不用显示在加载 */
   const pending = ref(false)
+  /** 已经有歌词可看，但逐字、译文或模组的改动还在路上的任务数，只算当前这次取词的 */
+  const improvements = ref(0)
+  const improving = computed(() => improvements.value > 0)
   const subtitle = shallowRef<BiliSubtitleLyrics | null>(null)
   /** 当前歌词是按歌名自动搜来的（含缓存的自动结果），而不是同步、本地、编辑或字幕；界面据此请用户核对 */
   const autoMatched = ref(false)
@@ -65,6 +68,23 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
   let request = 0
   /** 已经按哪首歌、哪套歌词设置取过；没有界面时换歌只清空，下次 acquire 再取 */
   let loadedKey: string | null = null
+
+  /** 作废进行中的取词和后台补全，返回新的编号 */
+  function nextRequest(): number {
+    improvements.value = 0
+    return ++request
+  }
+
+  /** 登记一项后台补全；换歌或编辑后才结束的不再算数 */
+  async function improve(id: number, task: Promise<unknown>) {
+    if (id !== request) return
+    improvements.value++
+    try {
+      await task
+    } finally {
+      if (id === request) improvements.value--
+    }
+  }
 
   /** Persist nonempty music lyrics; the cache layer excludes session-bound CC subtitles. */
   function cache(track: TrackInfo | null | undefined, value: LyricLine[]) {
@@ -121,7 +141,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     const baseline = lines.value
     if (!settings.preferWordTimedLyrics || !getPlaybackSourceKind(track) || hasWordTimedLyrics(baseline)) return
     if (resolveStoredLyricStateFromPayload(track.syncPayload).kind !== 'absent') return
-    void loadLyricsSingleFlight(track, () => fetchWordTimedLyrics({
+    void improve(id, loadLyricsSingleFlight(track, () => fetchWordTimedLyrics({
       title: track.title, artist: track.artist, durationMs: track.durationMs || 0,
     }), 'word-timed').then(({ lines: upgrade, source }) => {
       const current = player.currentTrack
@@ -133,7 +153,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       lines.value = merged
       cache(current, merged)
       backfillSecondaryLyrics(current, id)
-    }).catch(error => log.warn('word timed lyric upgrade unavailable:', summarizeLogError(error)))
+    }).catch(error => log.warn('word timed lyric upgrade unavailable:', summarizeLogError(error))))
   }
 
   function supplementDurationMs(track: TrackInfo): number {
@@ -155,7 +175,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     if (normalizeLyricSource(lyricSourceOf(track)) === 'kugou') {
       const needs = kugouSecondaryLyricNeeds(lines.value, track.syncPayload, lyricSourceOf(track))
       if (!needs.translation && !needs.romanization) return
-      void supplementKugouLyrics({ ...track, durationMs: supplementDurationMs(track) }, lines.value, needs).then((supplement) => {
+      void improve(id, supplementKugouLyrics({ ...track, durationMs: supplementDurationMs(track) }, lines.value, needs).then((supplement) => {
         const current = player.currentTrack
         if (id !== request || !sameSong(current, track) || !current) return
         const remaining = kugouSecondaryLyricNeeds(lines.value, current.syncPayload, lyricSourceOf(current))
@@ -165,7 +185,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
         if (!merged.some((line, index) => line.translation !== baseline[index].translation || line.roman !== baseline[index].roman)) return
         lines.value = merged
         cache(current, merged)
-      }).catch(error => log.warn('kugou secondary lyrics unavailable:', summarizeLogError(error)))
+      }).catch(error => log.warn('kugou secondary lyrics unavailable:', summarizeLogError(error))))
       return
     }
 
@@ -174,7 +194,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       && normalizeLyricSource(lyricSourceOf(player.currentTrack)) !== 'kugou'
       && shouldBackfillNeteaseRomanization(player.currentTrack?.syncPayload, lines.value)
     const songId = resolveKnownNeteaseLyricSongId(track)
-    void fetchNeteaseRomanization(track, songId).then(async (text) => {
+    void improve(id, fetchNeteaseRomanization(track, songId).then(async (text) => {
       if (!text || !stillWanted()) return
       const roman = mapBackendLyrics(await invoke<unknown>('parse_lrc_content', { content: text }))
       if (!stillWanted()) return
@@ -182,12 +202,12 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       if (!merged.some(line => line.roman)) return
       lines.value = merged
       cache(track, merged)
-    }).catch(error => log.warn('netease romanization backfill unavailable:', summarizeLogError(error)))
+    }).catch(error => log.warn('netease romanization backfill unavailable:', summarizeLogError(error))))
   }
 
   /** Replace old lyrics immediately, then apply saved/local, preferred, CC and music fallbacks in order. */
   async function load() {
-    const id = ++request
+    const id = nextRequest()
     pending.value = true
     try {
       await loadLines(id)
@@ -319,7 +339,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
       void load()
       return
     }
-    request++
+    nextRequest()
     loadedKey = null
     lines.value = []
     subtitle.value = null
@@ -353,7 +373,7 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
 
   /** 用户编辑、匹配、获取歌曲信息换上的歌词：作废进行中的加载与升级，免得被它们盖回去 */
   function replace(next: LyricLine[]) {
-    request++
+    nextRequest()
     loadedKey = loadKey()
     loading.value = false
     pending.value = false
@@ -367,11 +387,15 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     let wanted = true
     onCleanup(() => { wanted = false })
     const track = player.currentTrack
-    const changed = track && source.length && changers ? await modLyrics()?.change(track, source).catch(error => {
+    const asked = track && source.length && changers ? modLyrics()?.change(track, source).catch(error => {
       log.warn('lyrics not changed by mods:', summarizeLogError(error))
       return null
     }) : null
-    if (wanted) modded.value = changed ? { source, lines: changed } : null
+    const apply = async () => {
+      const changed = await asked
+      if (wanted) modded.value = changed ? { source, lines: changed } : null
+    }
+    await improve(request, apply())
   })
 
   /** 去掉制作信息的歌词。补上时长这类曲目变化不影响内容时，沿用同一个数组 */
@@ -389,5 +413,5 @@ export const useCurrentLyricsStore = defineStore('currentLyrics', () => {
     wordTimed.value = timed ? { source, lines: timed } : null
   }
 
-  return { lines: displayLines, sourceLines, loading, pending, subtitle, autoMatched, inUse, acquire, replace, applyWordTimes }
+  return { lines: displayLines, sourceLines, loading, pending, improving, subtitle, autoMatched, inUse, acquire, replace, applyWordTimes }
 })

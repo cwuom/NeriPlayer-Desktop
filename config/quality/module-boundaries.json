@@ -54,6 +54,9 @@
       "neri-dnssd": {
         "allowed": []
       },
+      "neri-lyrics-api": {
+        "allowed": []
+      },
       "neri-update": {
         "allowed": []
       },

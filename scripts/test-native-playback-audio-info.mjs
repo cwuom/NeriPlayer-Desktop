@@ -75,6 +75,7 @@ const failure = await load(await readFile(new URL('modules/playback/playbackFail
 const longForm = await load(await readFile(new URL('modules/playback/longFormProgress.ts', root), 'utf8'))
 const heartbeat = await load(await readFile(new URL('modules/playback/heartbeat.ts', root), 'utf8'), { './playbackQueue': queue })
 const biliVideoSkip = await load(await readFile(new URL('modules/playback/biliVideoSkip.ts', root), 'utf8'))
+const lyricOffsetKey = await load(await readFile(new URL('modules/lyrics/lyricOffsetKey.ts', root), 'utf8'), { '@/modules/playback/biliVideoSkip': biliVideoSkip })
 const songPart = await load(await readFile(new URL('modules/bilibili/songPart.ts', root), 'utf8'), { '@/modules/playback/biliVideoSkip': biliVideoSkip })
 const ltProtocol = await load(await readFile(new URL('stores/listenTogether/protocol.ts', root), 'utf8'))
 const streamQuality = await load(await readFile(new URL('stores/listenTogether/streamQuality.ts', root), 'utf8'), { './protocol': ltProtocol })
@@ -177,6 +178,7 @@ async function runtime(options = {}) {
     '@/modules/playback/playbackPolicy': { ...policy, PlaybackStartupWatchdog: class { cancel() {} schedule() {} } },
     '@/modules/playback/playbackQueue': queue,
     '@/modules/bilibili/songPart': songPart,
+    '@/modules/lyrics/lyricOffsetKey': lyricOffsetKey,
     '@/modules/playback/queueDisplayOrder': queueDisplayOrder,
     '@/modules/playback/longFormProgress': longForm,
     '@/stores/listenTogether/streamQuality': streamQuality,

@@ -47,7 +47,7 @@ function load(source, dependencies = {}) {
 
 const settingsModule = load(await read('../src/stores/settings.ts'), {
   '@/modules/neural/karaoke': load(await read('../src/modules/neural/karaoke.ts'), { '@tauri-apps/api/core': bridge }),
-  ...loadSourceModules(['@/i18n/systemLocale']),
+  ...loadSourceModules(['@/i18n/systemLocale', '@/modules/lyricsApi/port']),
   pinia,
   vue,
   '@tauri-apps/api/core': bridge,

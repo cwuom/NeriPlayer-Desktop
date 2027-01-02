@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use neri_lyrics_api::PlaybackSample;
 use neri_playback::analyzer::SharedAudioLevel;
 use neri_playback::media_session::{MediaAction, MediaSessionController, PlaybackProgress};
 use neri_playback::player::OutputFormatInfo;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use self::media::MediaSync;
+use self::media::{AudibleProgress, MediaSync};
 use crate::commands::{auth_cmd, tray_cmd};
 use crate::lan::LanService;
 use crate::state::AppState;
@@ -220,6 +221,8 @@ fn is_near_end(position_ms: u64, duration_ms: u64, speed: f32) -> bool {
 struct Ticker {
     app: AppHandle,
     media: MediaSync,
+    /// 歌词接口报告的进度，与实际在放的声音一致
+    audible: AudibleProgress,
     ticks: u32,
     last_output_format: Option<OutputFormatInfo>,
     /// 上次报告的断流（加载代次、过渡代次），同一次断流只通知一次
@@ -233,6 +236,7 @@ impl Ticker {
         Self {
             app,
             media: MediaSync::new(media_session),
+            audible: AudibleProgress::default(),
             ticks: 0,
             last_output_format: None,
             last_stalled: None,
@@ -273,6 +277,9 @@ impl Ticker {
             self.last_stalled = None;
             self.near_end = false;
             self.media.stop();
+            self.audible = AudibleProgress::default();
+            let state = self.app.state::<AppState>();
+            state.lyrics_api.hub().observe(None);
             return;
         };
         self.emit_position(&snapshot);
@@ -418,7 +425,28 @@ impl Ticker {
 
     fn sync_media_session(&mut self, snapshot: &PlaybackSnapshot) {
         // 元数据来源是前端镜像：PlayQueue 从不被前端填充，读它 SMTC/MPRIS 永远拿不到曲目信息（PB-01）
-        let metadata = self.app.state::<AppState>().media_metadata.lock().clone();
+        let state = self.app.state::<AppState>();
+        // 歌词接口要让曲目和进度属于同一首歌，按引擎装着的那次请求取，与界面选到哪首无关
+        let (metadata, audible) = {
+            let mut tracks = state.media_metadata.lock();
+            let audible = tracks
+                .audible(snapshot.generation)
+                .map(|track| media::lyrics_track(track, snapshot.duration_ms));
+            (tracks.latest().cloned(), audible)
+        };
+        let loaded = state.playback_generation.load(Ordering::Acquire) == snapshot.generation;
+        let sample = PlaybackSample {
+            // 播完最后一首后引擎仍算在播放，位置却不再前进
+            playing: snapshot.playing && snapshot.ended_transition.is_none(),
+            position_ms: snapshot.position_ms,
+            rate: f64::from(snapshot.speed),
+        };
+        let sample = self.audible.observe(loaded, sample);
+        // 与媒体会话用同一份曲目信息：桌面歌词软件靠两边的歌名、歌手一致来配对
+        state
+            .lyrics_api
+            .hub()
+            .observe(audible.map(|track| (track, sample)));
         self.media.playback(
             metadata,
             PlaybackProgress {

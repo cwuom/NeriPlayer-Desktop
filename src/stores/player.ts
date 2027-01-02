@@ -28,6 +28,7 @@ import {
   normalizeBiliVideoSkipTarget, resolveBiliVideoSkipBvid, resolveBiliVideoSkipCid, resolveBiliVideoSkipTarget,
   selectBiliVideoSkipOption, type BiliSponsorBlockSegment, type BiliVideoSkipTarget, type ResolvedBiliVideoTarget,
 } from '@/modules/playback/biliVideoSkip'
+import { trackPartId } from '@/modules/lyrics/lyricOffsetKey'
 import { runPageWork } from '@/modules/persistence/pageWork'
 import { createPlaybackDislikes } from './heartbeat/playbackDislikes'
 import { createAudioEffects } from './player/audioEffects'
@@ -41,7 +42,7 @@ import { createPlayerPersistence } from './player/persistence'
 import { createPositionFrames, easePosition, POSITION_SETTLED_MS } from './player/positionFrames'
 import { createPlaybackPrefetch } from './player/prefetch'
 import { createQueueEditing, createShuffleOrder } from './player/queueEditing'
-import { publishMediaMetadata } from './player/mediaMetadata'
+import { announceResolvedPart, publishMediaMetadata } from './player/mediaMetadata'
 import { createQueueNavigation } from './player/queueNavigation'
 import { createSleepTimer } from './player/sleepTimer'
 import {
@@ -677,6 +678,7 @@ export const usePlayerStore = defineStore('player', () => {
     biliSponsorBlock.resolve(track.id, requestGeneration, biliSponsorBlockTarget({ ...normalized, durationMs: target.durationMs }, track.durationMs))
     // 房间曲目身份来自权威状态，本机解析的 BV/CID 只用于当前播放
     if (useListenTogetherStore().roomId) return
+    const knownAs = trackPartId(currentTrack.value)
     // 保存真正播放的分 P，缓存或下载播放时仍能恢复同一条区间规则
     track.album = `Bilibili|${normalized.cid}|${normalized.bvid}`
     if (track.syncPayload) {
@@ -694,6 +696,7 @@ export const usePlayerStore = defineStore('player', () => {
         album: track.album,
       }
     }
+    announceResolvedPart(currentTrack, knownAs, requestGeneration)
     savePlayerState()
   }
 
@@ -835,7 +838,7 @@ export const usePlayerStore = defineStore('player', () => {
       if (start.seekSeq !== null) appliedLoadSeekSeq = start.seekSeq
     }
 
-    const commitTrack = createTrackCommit(track, requestedQueueIndex, shuffleNavigation)
+    const commitTrack = createTrackCommit(track, requestedQueueIndex, shuffleNavigation, token)
 
     // 加入队列
     if (!queue.value.find(t => t.id === track.id)) {
@@ -1448,7 +1451,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   // 房间状态接管播放器显示（见 player/lanRouting）
   const { adoptLanPlayback } = createLanAdoption(core, {
-    publishMetadata: publishMediaMetadata,
+    publishMetadata: track => publishMediaMetadata(track),
     setRenderedPosition: (position) => { setRenderedPosition(position) },
     commitBackendPosition: (position) => commitBackendPosition(position, undefined, true),
     adoptGeneration: (generation, trackKey) => {

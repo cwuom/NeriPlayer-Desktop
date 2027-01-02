@@ -166,6 +166,8 @@ Lyrics float above your other windows, with your choice of font, colors, outline
 
 On a Mac, lyrics can also live in the menu bar.
 
+Prefer another lyrics app? Turn on “Let other apps read lyrics” in Settings and it can use the lyrics from here. [How to connect](./docs/local-lyrics-api_EN.md)
+
 ### No need to switch back
 
 - **Media keys** work as they are, and the system's media panel shows the cover and progress

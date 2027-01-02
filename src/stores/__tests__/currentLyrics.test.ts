@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   automatic: null as null | ((track: TrackInfo, preferWordTimed: boolean) => Promise<{ lines: LyricLine[]; source: string; searchTitle?: string | null }>),
   preferred: null as null | ((track: TrackInfo, source: string) => Promise<{ lines: LyricLine[]; source: string } | null>),
   subtitles: null as null | ((track: TrackInfo) => Promise<{ lines: LyricLine[]; source: string } | null>),
+  wordTimed: null as null | (() => Promise<{ lines: LyricLine[]; source: string }>),
   flights: [] as unknown[][],
 }))
 
@@ -68,7 +69,7 @@ vi.mock('@/modules/lyrics/lyricsFetch', () => ({
   fetchAutomaticLyrics: (track: TrackInfo, _source: string | null, preferWordTimed: boolean) => mocks.automatic!(track, preferWordTimed),
   fetchPreferredSourceLyrics: (track: TrackInfo, source: string) => mocks.preferred!(track, source),
   fetchNeteaseRomanization: async () => null,
-  fetchWordTimedLyrics: async () => ({ lines: [], source: 'amll_ttml' }),
+  fetchWordTimedLyrics: () => mocks.wordTimed!(),
   preferredLyricMatchSource: (_kind: string | null, preference: string) => (preference === 'automatic' ? null : preference),
 }))
 vi.mock('@/modules/lyrics/biliSubtitleLoader', async () => {
@@ -125,6 +126,7 @@ describe('currentLyrics store', () => {
     mocks.automatic = async target => ({ lines: lines(`auto ${target.id}`), source: 'netease' })
     mocks.preferred = async () => null
     mocks.subtitles = async () => null
+    mocks.wordTimed = async () => ({ lines: [], source: 'amll_ttml' })
     mocks.flights = []
     setActivePinia(createPinia())
   })
@@ -632,5 +634,66 @@ describe('currentLyrics store', () => {
     expect(mocks.saved.map(([, saved]) => saved)).toEqual([['auto netease:1'], ['auto netease:2']])
     release()
     expect(store.inUse).toBe(false)
+  })
+
+  it('says while word timing is still on its way, for the current song only', async () => {
+    settings.preferWordTimedLyrics = true
+    const first = deferred<{ lines: LyricLine[]; source: string }>()
+    const second = deferred<{ lines: LyricLine[]; source: string }>()
+    const answers = [first, second]
+    mocks.wordTimed = () => answers.shift()!.promise
+    playing(track('netease:1'))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    expect([store.pending, store.improving]).toEqual([false, true])
+
+    playing(track('netease:2'))
+    await flushPromises()
+    first.resolve({ lines: [], source: 'amll_ttml' })
+    await flushPromises()
+    expect(store.improving).toBe(true)
+
+    second.resolve({ lines: [{ ...line('auto netease:2'), words: [{ startMs: 0, durationMs: 500, text: 'auto netease:2' }] }], source: 'amll_ttml' })
+    await flushPromises()
+    expect(store.improving).toBe(false)
+    expect(store.lines[0].words).toHaveLength(1)
+  })
+
+  it('stops waiting for improvements when they fail or the lyrics are edited', async () => {
+    settings.preferWordTimedLyrics = true
+    const answers = [deferred<{ lines: LyricLine[]; source: string }>(), deferred<{ lines: LyricLine[]; source: string }>()]
+    const [failing, abandoned] = answers
+    mocks.wordTimed = () => answers.shift()!.promise
+    playing(track('netease:1'))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    failing.reject(new Error('offline'))
+    await flushPromises()
+    expect(store.improving).toBe(false)
+
+    playing(track('netease:2'))
+    await flushPromises()
+    expect(store.improving).toBe(true)
+    store.replace(lines('edited'))
+    expect(store.improving).toBe(false)
+    abandoned.resolve({ lines: [], source: 'amll_ttml' })
+    await flushPromises()
+    expect(store.improving).toBe(false)
+  })
+
+  it('waits for a mod that is still changing the lyrics', async () => {
+    const answer = deferred<LyricLine[] | null>()
+    setModLyrics({ fetch: async () => null, change: () => answer.promise, changers: () => 'mod@1' })
+    playing(track('netease:1'))
+    const store = useCurrentLyricsStore()
+    store.acquire()
+    await flushPromises()
+    expect(store.improving).toBe(true)
+    answer.resolve(lines('changed'))
+    await flushPromises()
+    setModLyrics(null)
+    expect([store.improving, texts(store)]).toEqual([false, ['changed']])
   })
 })

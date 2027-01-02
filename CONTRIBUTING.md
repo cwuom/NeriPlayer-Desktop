@@ -32,6 +32,8 @@
   - 面向用户，说明能做什么、怎么安装、怎么开始用。配图由 `docs/images/readme/` 里的 `draw.py` 和 `compose.py` 生成。
 - [docs/user-guide.md](docs/user-guide.md) / [docs/user-guide_EN.md](docs/user-guide_EN.md)
   - 面向用户，说明每项功能的细节、限制、同步与隐私，以及打不开时的排查方法。
+- [docs/local-lyrics-api.md](docs/local-lyrics-api.md) / [docs/local-lyrics-api_EN.md](docs/local-lyrics-api_EN.md)
+  - 面向其他歌词软件的开发者，说明怎么读取当前歌曲、进度和歌词。
 - [CONTRIBUTING.md](CONTRIBUTING.md) / [CONTRIBUTING_EN.md](CONTRIBUTING_EN.md)
   - 面向开发者，说明环境、模块、扩展方式、验证和提交要求。
 - [src-tauri/crates/neri-neural/README.md](src-tauri/crates/neri-neural/README.md)
@@ -276,6 +278,7 @@ macOS 使用 ad-hoc 签名，未经 Apple 公证。Release 检查 dylib 架构�
   - `neri-listentogether`：一起听协议、会话与 WebSocket；前端部分在 `src/stores/listenTogether/`。
   - `neri-lanltw`：局域网一起听协议、房间状态机、传输与房间发现。
   - `neri-dnssd`：macOS 系统 DNS-SD（mDNSResponder）注册与浏览封装。
+  - `neri-lyrics-api`：供其他软件读取当前歌词的本机只读接口。
   - `neri-mod`：模组的脚本引擎、隔离进程、安装包、权限核对与联网，与 Android 端同一套接口。
   - `neri-update`：应用内增量更新的清单、签名、补丁与替换文件。
   - `neri-common`、`neri-model`：错误、原子写入、凭据存储、配置备份编解码与共享数据模型。
