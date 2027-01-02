@@ -73,7 +73,15 @@ export interface ModPageTarget {
   section: Record<string, unknown> | null
 }
 
-export interface ModPageSpec { id: string, title: string, icon: ModIcon | null, description: string, inset: number | null }
+export interface ModPageSpec {
+  id: string
+  title: string
+  icon: ModIcon | null
+  description: string
+  inset: number | null
+  /** 只给卡片、标签或别的页面用，不列在模组详情里。照样能打开 */
+  hidden: boolean
+}
 
 export interface ModBarButton {
   id: string

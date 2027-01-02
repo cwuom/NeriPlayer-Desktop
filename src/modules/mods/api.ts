@@ -40,6 +40,8 @@ export async function tapMod(modId: string, method: string, input: unknown = nul
 
 /** 通知订阅了的模组，不等它们处理 */
 export const emitToMods = (hook: string, value: unknown) => run(invoke<void>('mod_emit', { hook, value: text(value) }))
+/** 应用用起来了。后端每次启动只告诉模组一回，多说几遍也没关系 */
+export const reportAppStart = () => run(invoke<void>('mod_report_start'))
 /** 只告诉一个模组，它没在运行就算了 */
 export const tellMod = (modId: string, name: string, value: unknown) =>
   run(invoke<void>('mod_tell', { modId, name, value: text(value) }))

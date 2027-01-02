@@ -1,5 +1,6 @@
 // 一直有个样子的那些：刚订阅时先说现在是什么样，之后有变化才说
-import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { reportAppStart } from '@/modules/mods/api'
 import { emitHook } from '@/modules/mods/hooks'
 import { modSongRefOf } from '@/modules/mods/songRef'
 import { outputKind, qualityReport, timerReport } from '@/modules/mods/app/signals'
@@ -7,8 +8,11 @@ import { roundedVolume } from '@/modules/mods/app/volume'
 import { usePlayerStore } from '@/stores/player'
 import { useModsStore } from '../../index'
 import { shareSong } from '../../songs'
-import { afterQuiet, listened, listenersOf, pageVisible, whileWanted } from '../follow'
+import { createLogger } from '@/utils/logger'
+import { afterQuiet, appInUse, listened, listenersOf, pageVisible, whileWanted } from '../follow'
 import { currentLimit, limitReport } from '../player'
+
+const log = createLogger('mods')
 
 /** 音频信息分几步写进来，等它们都到齐 */
 const QUALITY_QUIET_MS = 300
@@ -38,9 +42,7 @@ function darkTheme(): Ref<boolean> {
 function tellState(hook: string, quietMs: number, open: () => () => object | null): void {
   whileWanted([hook], () => {
     const read = open()
-    const player = usePlayerStore()
-    const visible = pageVisible()
-    const inUse = computed(() => visible.value || player.isPlaying)
+    const inUse = appInUse()
     let told = ''
     const tell = afterQuiet(quietMs, () => {
       const value = read()
@@ -81,4 +83,16 @@ export function tellStates(): void {
     const dark = darkTheme()
     return () => ({ dark: dark.value })
   })
+}
+
+/** 不看有没有人订阅，后来才装上的不能再收到。页面收进托盘后会重建，说没说过由后端记着 */
+export function tellStart(): void {
+  const mods = useModsStore()
+  const inUse = appInUse()
+  let told = false
+  watch(() => mods.ready && inUse.value, (started) => {
+    if (!started || told) return
+    told = true
+    reportAppStart().catch(error => log.warn('mods were not told about the start:', error))
+  }, { immediate: true })
 }

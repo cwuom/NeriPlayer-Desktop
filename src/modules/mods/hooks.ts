@@ -27,6 +27,7 @@ const HOOKS: Record<string, { permission: ModPermissionId, timeoutMs?: number }>
   'power.changed': { permission: 'device.state' },
   'app.visible': { permission: 'device.state' },
   'app.theme': { permission: 'device.state' },
+  'app.started': { permission: 'device.state' },
   'playback.resolve': { permission: 'playback.modify', timeoutMs: 15_000 },
   'playback.quality': { permission: 'playback.modify', timeoutMs: 2_000 },
   'playback.limited': { permission: 'playback.modify', timeoutMs: 3_000 },

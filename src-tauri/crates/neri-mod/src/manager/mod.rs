@@ -14,6 +14,7 @@ mod web_login;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -63,6 +64,8 @@ pub struct Environment {
     pub app_version: String,
     /// 界面语言标签
     pub language: String,
+    /// 应用这次启动的时刻，毫秒。模组拿它和存下来的比，就知道应用是不是重新打开过
+    pub started_at: i64,
     pub host: Arc<dyn ModHost>,
     pub clients: Arc<dyn HttpClients>,
     pub vault: Arc<dyn Vault>,
@@ -71,6 +74,9 @@ pub struct Environment {
 pub struct Mods {
     app_version: String,
     language: RwLock<String>,
+    started_at: i64,
+    /// 这次启动已经告诉过模组了
+    start_told: AtomicBool,
     host: Arc<dyn ModHost>,
     clients: Arc<dyn HttpClients>,
     vault: Arc<dyn Vault>,
@@ -116,6 +122,8 @@ impl Mods {
             Self {
                 app_version: environment.app_version,
                 language: RwLock::new(environment.language),
+                started_at: environment.started_at,
+                start_told: AtomicBool::new(false),
                 host: environment.host,
                 clients: environment.clients,
                 vault: environment.vault,
@@ -233,7 +241,14 @@ impl RuntimeHost for Mods {
         let settings = self.setting_values(&installed);
         let language = self.language();
         self.with_code(&installed, |code| {
-            boot::boot(&installed, code, settings, &self.app_version, &language)
+            boot::boot(
+                &installed,
+                code,
+                settings,
+                &self.app_version,
+                &language,
+                self.started_at,
+            )
         })
     }
 

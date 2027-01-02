@@ -62,6 +62,7 @@ struct Boot<'a> {
     api: u32,
     app_version: &'a str,
     language: &'a str,
+    started_at: i64,
     minimum_interval: u64,
     absent: &'a [&'a str],
     #[serde(rename = "mod")]
@@ -100,6 +101,7 @@ pub(super) fn boot(
     settings: Fields,
     app_version: &str,
     language: &str,
+    started_at: i64,
 ) -> Result<IsolateBoot, CallError> {
     let manifest = &installed.manifest;
     let is_lx = manifest.kind == ModKind::Lx;
@@ -115,6 +117,7 @@ pub(super) fn boot(
         api: manifest.api,
         app_version,
         language,
+        started_at,
         minimum_interval: MINIMUM_INTERVAL_MS,
         absent: ABSENT,
         identity: Identity {

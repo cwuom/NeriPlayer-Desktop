@@ -53,6 +53,7 @@ pub fn start(app: &AppHandle) {
         directory,
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         language: FALLBACK_LANGUAGE.to_owned(),
+        started_at: chrono::Utc::now().timestamp_millis(),
         host: bridge.clone(),
         clients: clients.clone(),
         vault: Arc::new(vault::SecretVault),

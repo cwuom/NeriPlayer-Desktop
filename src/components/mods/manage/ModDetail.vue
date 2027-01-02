@@ -15,6 +15,7 @@ import ModHomeOwner from './ModHomeOwner.vue'
 import ModLxScripts from './ModLxScripts.vue'
 import ModMutedRows from './ModMutedRows.vue'
 import ModOwnSettings from './ModOwnSettings.vue'
+import ModPageRows from './ModPageRows.vue'
 import ModPermissionRows from './ModPermissionRows.vue'
 import ModQualityRows from './ModQualityRows.vue'
 import ModSwitch from './ModSwitch.vue'
@@ -56,6 +57,7 @@ const grant = (permission: ModPermissionId, on: boolean) => manage.setGranted(id
   <ModAccountCard v-if="mod.contributions.source?.login" :mod="mod" class="mod-detail-gap" />
   <ModSyncRows :mod="mod" />
   <ModOwnSettings :mod="mod" :title="t('mods.settings_title')" />
+  <ModPageRows :mod="mod" />
   <ModHomeOwner v-if="wantsHome" />
   <ModQualityRows :mod="mod" />
   <ModPermissionRows :manifest="mod.manifest" :hosts="hosts" :granted="mod.grants" :apply="grant" />

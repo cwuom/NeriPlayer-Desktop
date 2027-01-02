@@ -66,6 +66,7 @@ async fn a_mod_runs_in_a_process_of_its_own() {
         directory: directory.path().to_owned(),
         app_version: "1.0.0".into(),
         language: "zh".into(),
+        started_at: 1,
         host: app.clone(),
         clients: Arc::new(Nothing),
         vault: Arc::new(Nothing),

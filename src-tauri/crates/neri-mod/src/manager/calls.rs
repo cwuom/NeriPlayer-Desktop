@@ -1,5 +1,6 @@
 //! 应用叫模组做事：音源的方法、钩子、菜单、按钮、页面和事件
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use serde_json::value::RawValue;
 
 use super::Mods;
 use crate::manifest::{hook_permission, Permission};
+use crate::runtime::json::json;
 use crate::runtime::{codes, CallError, Caller, Json};
 use crate::store::InstalledMod;
 
@@ -121,6 +123,14 @@ impl Mods {
                     mods.logs.append(&id, 'w', &message);
                 }
             });
+        }
+    }
+
+    /// 应用用起来了。每次启动只说一回，这以后才装上或打开的模组不算赶上了这次启动
+    pub fn report_start(&self) {
+        if !self.start_told.swap(true, Ordering::Relaxed) {
+            let started = serde_json::json!({ "startedAt": self.started_at });
+            self.emit("app.started", json(&started));
         }
     }
 

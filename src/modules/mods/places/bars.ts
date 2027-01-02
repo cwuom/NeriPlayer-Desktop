@@ -34,6 +34,8 @@ const inBars = (mods: readonly InstalledMod[]): InstalledMod[] => mods.filter(mo
 
 /** 能打开的页面 */
 export const openablePages = (mod: InstalledMod): ModPageSpec[] => (allows(mod, 'ui.page') ? mod.contributions.pages : [])
+/** 模组详情里列出来的，标了隐藏的不在里面 */
+export const listedPages = (mod: InstalledMod): ModPageSpec[] => openablePages(mod).filter(page => !page.hidden)
 export const pageSpecOf = (mod: InstalledMod | null, page: string): ModPageSpec | null =>
   (mod ? openablePages(mod).find(spec => spec.id === page) ?? null : null)
 

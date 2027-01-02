@@ -1,5 +1,5 @@
 // 有模组订阅时才跟着看的那些变化。都要在 effectScope 里用，scope 停下时一起停
-import { effectScope, onScopeDispose, ref, watch, type EffectScope, type Ref } from 'vue'
+import { computed, effectScope, onScopeDispose, ref, watch, type ComputedRef, type EffectScope, type Ref } from 'vue'
 import { hasHook, hookListeners } from '@/modules/mods/hooks'
 import { usePlayerStore } from '@/stores/player'
 import { createLogger } from '@/utils/logger'
@@ -96,3 +96,10 @@ export function listened<T>(target: Target, events: readonly string[], read: () 
 }
 
 export const pageVisible = (): Ref<boolean> => listened(document, ['visibilitychange'], () => document.visibilityState !== 'hidden')
+
+/** 界面显示着或者正在放歌。两样都不是时，不为了说一件事去启动模组 */
+export function appInUse(): ComputedRef<boolean> {
+  const player = usePlayerStore()
+  const visible = pageVisible()
+  return computed(() => visible.value || player.isPlaying)
+}

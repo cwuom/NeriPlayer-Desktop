@@ -99,6 +99,43 @@ describe('everything mods can do with the app', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 
+  describe('the start of the app', () => {
+    const starts = () => invoke.mock.calls.filter(([command]) => command === 'mod_report_start').length
+    const show = async (visibilityState: string) => {
+      Object.assign(document, { visibilityState })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await nextTick()
+    }
+
+    it('is reported once, when the mods are there and the app is on screen', async () => {
+      await show('hidden')
+      useModsStore().ready = true
+      await nextTick()
+      expect(starts()).toBe(0)
+      await show('visible')
+      expect(starts()).toBe(1)
+      await show('hidden')
+      await show('visible')
+      await install('app.started')
+      expect(starts()).toBe(1)
+    })
+
+    it('waits for the mods', async () => {
+      await nextTick()
+      expect(starts()).toBe(0)
+      useModsStore().ready = true
+      await nextTick()
+      expect(starts()).toBe(1)
+    })
+
+    it('counts a song that plays while the window is hidden', async () => {
+      await show('hidden')
+      useModsStore().ready = true
+      await play('a')
+      expect(starts()).toBe(1)
+    })
+  })
+
   it('tells when the next part of a video starts, although both share one id', async () => {
     // 播放历史里的多集视频就是这样
     await install('player.track')
