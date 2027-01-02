@@ -123,5 +123,18 @@ regression('the rendered word uses the configured threshold without altering its
   assert.equal(line.splittedWords[0].shouldEmphasize, false)
 })
 
+// WebKit 在悬停触发样式重算时会把 composite: add 的结果再叠到自己身上，已唱的字会整行上下跳
+regression('the sung word lift replaces the transform instead of adding to it', () => {
+  const calls = []
+  const wordEl = { animate: (frames, options) => { calls.push({ frames, options }); return { pause() {} } } }
+  for (const isBG of [false, true]) {
+    const line = Object.assign(Object.create(LyricLineEl.prototype), { lyricLine: { startTime: 1000, isBG } })
+    line.initFloatAnimation({ word: '年', startTime: 1300, endTime: 1600 }, wordEl)
+  }
+  assert.deepEqual(calls.map(({ options }) => options.composite), ['replace', 'replace'])
+  assert.deepEqual(calls.map(({ frames }) => frames.at(-1).transform), ['translateY(-0.05em)', 'translateY(-0.1em)'])
+  assert.deepEqual(calls.map(({ options }) => [options.delay, options.duration, options.fill]), [[300, 1000, 'both'], [300, 1000, 'both']])
+})
+
 console.log(`${cases} lyric animation regressions passed, ${failures} failed`)
 if (failures) process.exitCode = 1
